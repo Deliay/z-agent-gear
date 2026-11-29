@@ -58,6 +58,60 @@ export interface PromptPartInput {
   data?: string;
   mimeType?: string;
   name?: string;
+  /** resource / resource_link 资源 URI */
+  uri?: string;
+  title?: string;
+  description?: string;
+  size?: number;
+}
+
+/** 附件输入（契约 MessageAttachmentInput）：image/audio/resource/resource_link 归一进 parts 链路 */
+export interface MessageAttachmentInput {
+  type: string;
+  data?: string | null;
+  mimeType?: string | null;
+  uri?: string | null;
+  text?: string | null;
+  name?: string | null;
+  description?: string | null;
+  size?: number | null;
+  title?: string | null;
+}
+
+const SUPPORTED_ATTACHMENT_TYPES = new Set(['image', 'audio', 'resource', 'resource_link']);
+
+/** 判断归一后的 parts 元素是否具备有效载荷（无效片段静默过滤，全空抛 BAD_USER_INPUT） */
+export function isEffectivePromptPart(part: PromptPartInput): boolean {
+  switch (part.type) {
+    case 'image':
+    case 'audio':
+      return typeof part.data === 'string' && part.data.length > 0;
+    case 'resource':
+      return Boolean(
+        (typeof part.uri === 'string' && part.uri.length > 0)
+        || (typeof part.text === 'string' && part.text.trim() !== '')
+        || (typeof part.data === 'string' && part.data.length > 0),
+      );
+    case 'resource_link':
+      return typeof part.uri === 'string' && part.uri.length > 0;
+    default:
+      return typeof part.text === 'string' && part.text.trim() !== '';
+  }
+}
+
+/** 附件归一为有序 parts 元素（与 PromptPartInput 同形） */
+export function attachmentToPromptPart(attachment: MessageAttachmentInput): PromptPartInput {
+  return {
+    type: attachment.type,
+    ...(typeof attachment.data === 'string' ? { data: attachment.data } : {}),
+    ...(typeof attachment.mimeType === 'string' ? { mimeType: attachment.mimeType } : {}),
+    ...(typeof attachment.uri === 'string' ? { uri: attachment.uri } : {}),
+    ...(typeof attachment.text === 'string' ? { text: attachment.text } : {}),
+    ...(typeof attachment.name === 'string' ? { name: attachment.name } : {}),
+    ...(typeof attachment.description === 'string' ? { description: attachment.description } : {}),
+    ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
+    ...(typeof attachment.title === 'string' ? { title: attachment.title } : {}),
+  };
 }
 
 /**
@@ -368,6 +422,8 @@ export class SessionService {
      * 缺省 / 显式 `[]` 均不注入。签发期校验条目存在且当前工作区可见。
      */
     customMcpServerIds?: string[];
+    /** 附加工作目录（透传 acp:start；Agent supportsAdditionalDirectories=true 时生效） */
+    additionalDirectories?: string[];
     /** 工作流内部打标（引擎编排节点会话时使用，不暴露到 GraphQL CreateSessionInput） */
     workflowInstanceId?: string;
     workflowNodeId?: string;
@@ -745,6 +801,9 @@ export class SessionService {
       mcpEndpoint,
       ...(input.modeId ? { modeId: input.modeId } : {}),
       ...(input.modelId ? { modelId: input.modelId } : {}),
+      ...(input.additionalDirectories && input.additionalDirectories.length > 0
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
     });
 
     return this.mapSession(session.toObject());
@@ -888,15 +947,29 @@ export class SessionService {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
     if (!session) return false;
     if (session.status !== 'idling') return false;
-    const configOptions = (session as Record<string, unknown>).configOptions as unknown[] | undefined;
+    const configOptions = (session as Record<string, unknown>).configOptions as Array<Record<string, unknown>> | undefined;
     if (!configOptions || configOptions.length === 0) return false;
+
+    // 类型权威裁决（D1）：boolean 配置项仅接受 true/false（大小写归一）并转布尔下发；
+    // 其他类型字符串原样透传（既有行为零回归）；非法值不下发。
+    const definition = configOptions.find((option) => option.id === configId);
+    let commandValue: string | boolean = value;
+    if (definition?.type === 'boolean') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized !== 'true' && normalized !== 'false') {
+        throw new GraphQLError(`invalid boolean value for config option '${configId}'`, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      commandValue = normalized === 'true';
+    }
 
     const redis = getRedisClient();
     await publish('session:command', {
       type: 'acp:set-config-option',
       sessionId,
       configId,
-      value,
+      value: commandValue,
     });
     return true;
   }
@@ -916,7 +989,7 @@ export class SessionService {
     return true;
   }
 
-  async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }): Promise<{ success: boolean; status: string; error?: string }> {
+  async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }, additionalDirectories?: string[]): Promise<{ success: boolean; status: string; error?: string }> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) {
       return { success: false, status: 'ended', error: 'Session not found' };
@@ -954,6 +1027,11 @@ export class SessionService {
       // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
       ...(initial?.modeId ? { modeId: initial.modeId } : {}),
       ...(initial?.modelId ? { modelId: initial.modelId } : {}),
+      // 附加工作目录：Agent 明确不支持时不下发（优雅降级）；未知（旧快照）时透传由 bridge 裁决
+      ...(additionalDirectories && additionalDirectories.length > 0
+        && (session as { supportsAdditionalDirectories?: boolean }).supportsAdditionalDirectories !== false
+        ? { additionalDirectories }
+        : {}),
     });
     return { success: true, status: 'connecting' };
   }
@@ -1251,19 +1329,25 @@ export class SessionService {
     return messages.reverse().map(this.mapMessage.bind(this));
   }
 
-  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[] }): Promise<Record<string, unknown>> {
+  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[] }): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
     let keptParts: PromptPartInput[] | undefined;
-    if (message.parts !== undefined) {
-      // 多片段输入（裁决 6/8）：服务端再过滤 trim 空文本片段 / 无 data 图片；
-      // 过滤后全空抛 BAD_USER_INPUT('empty prompt')；合并文本写 content（标题取自合并文本）；
-      // metadata = {parts}（全量含图片）；体积 >12MB 拒绝（Mongo 16MB 文档上限安全余量）。
-      const kept = message.parts.filter((part) =>
-        part.type === 'image'
-          ? typeof part.data === 'string' && part.data.length > 0
-          : typeof part.text === 'string' && part.text.trim() !== '',
-      );
+    const attachmentParts = (message.attachments ?? []).map((attachment) => {
+      if (!SUPPORTED_ATTACHMENT_TYPES.has(attachment.type)) {
+        throw new GraphQLError(`unsupported attachment type: ${attachment.type}`, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      return attachmentToPromptPart(attachment);
+    });
+    const combinedParts = [...(message.parts ?? []), ...attachmentParts];
+    if (message.parts !== undefined || attachmentParts.length > 0) {
+      // 多片段输入（裁决 6/8）：服务端再过滤无效片段（文本 trim 空 / 图片音频无 data /
+      // 资源缺 uri 与内容）；过滤后全空抛 BAD_USER_INPUT('empty prompt')；
+      // 合并文本写 content（标题取自合并文本）；metadata = {parts}（全量，含非文本）；
+      // parts 在前、attachments 追加（保序）；体积 >12MB 拒绝（Mongo 16MB 文档上限安全余量）。
+      const kept = combinedParts.filter(isEffectivePromptPart);
       if (kept.length === 0) {
         throw new GraphQLError('empty prompt', { extensions: { code: 'BAD_USER_INPUT' } });
       }

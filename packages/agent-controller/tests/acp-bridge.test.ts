@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { CONTROLLER_VERSION } from '../src/version.js';
 
 function buildMockConn() {
   return {
@@ -89,7 +90,7 @@ describe('AcpSessionBridge', () => {
           },
           elicitation: { form: {}, url: {} },
         },
-        clientInfo: { name: 'agent-gear', version: '1.1.5' },
+        clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
       });
       expect(mc().newSession).toHaveBeenCalledWith({
         cwd: '/home/user',

@@ -1,5 +1,4 @@
 import { io as createSocketIOClient, type Socket } from 'socket.io-client';
-import { createRequire } from 'node:module';
 import * as acp from '@agentclientprotocol/sdk';
 import { hostname, platform } from 'os';
 import { readdir, access } from 'fs/promises';
@@ -29,15 +28,13 @@ import { WorkloadExecutor, type WorkloadRunPayload, collectSecretValues, redactS
 import { EXIT_SERVER_SHUTDOWN, resolveShutdownExitCode } from './exit-codes.js';
 import { logger as rootLogger, type ObservationLogger } from './observability/logger.js';
 import { injectTraceparent, withSpan } from './observability/trace.js';
+import { CONTROLLER_VERSION } from './version.js';
 
 // 版本号唯一事实源为 package.json（register 上报的完整版本；服务端按 MIN_WORKER_VERSION=2.2.0 门禁）。
 // 2.23.0 起仓库知识库扫描新增第三来源 `docs-root`（docs 一层文件夹，跳过 knowledges 容器）；
 // 2.8.0 起 `kimi_code` 使用前登录闸门（`kimi login` stdio 判定 + `harness:login:*` 事件族）；
 // 2.6.0 起支持 `workload:run.githubAuth` 与云电脑 Github 凭据管理器（该能力自 2.10.0 起，当前 harness 基线 MIN_HARNESS_WORKER_VERSION=2.12.0）；
 // 2.5.0 起支持云电脑双连接（`/worker` + controller-api）与 `harness prepare`。
-const { version: CONTROLLER_VERSION } = createRequire(import.meta.url)('../package.json') as {
-  version: string;
-};
 // 进程内全局单实例：工作负载批次严格串行（新批次打断旧批次，见 workload-executor）。
 const workloadExecutor = new WorkloadExecutor();
 // shutdown 到达时若仍有 post 批次在跑，最多等待该时长后退出（契约 §2.8）。

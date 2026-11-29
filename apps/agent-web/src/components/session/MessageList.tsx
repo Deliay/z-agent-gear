@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import type { ContentChunk } from '@agentclientprotocol/sdk';
+import type { ContentBlock, ContentChunk } from '@agentclientprotocol/sdk';
 import { groupMessages, parseSessionUpdate, type AcpMessage } from './group-messages';
-import MessageItem from './MessageItem';
+import MessageItem, { type MessageSegment } from './MessageItem';
 import ThoughtBlock from './ThoughtBlock';
 import ToolCallCard from './ToolCallCard';
 import PlanCard from './PlanCard';
@@ -19,24 +19,51 @@ import InteractionCard from './InteractionCard';
 import type { SessionInteractionData } from '../../graphql/types';
 
 
-function mergeMessageChunks(messages: AcpMessage[]): string {
-  const parts: string[] = [];
+/**
+ * 合并同一消息组的 chunk：连续文本合并（保持既有 debounce/flush 语义），
+ * 非文本内容块（image/audio/resource/resource_link）按原始顺序独立保留。
+ * 文本与非文本交错时按出现顺序稳定输出（T-CHUNK3）。
+ */
+function mergeMessageSegments(messages: AcpMessage[]): MessageSegment[] {
+  const segments: MessageSegment[] = [];
+  let buffer = '';
+  const flush = () => {
+    if (buffer) {
+      segments.push({ type: 'text', text: buffer });
+      buffer = '';
+    }
+  };
   for (const msg of messages) {
     const parsed = parseSessionUpdate(msg.content);
     if (
       parsed &&
       'sessionUpdate' in parsed &&
       (parsed.sessionUpdate === 'agent_message_chunk' || parsed.sessionUpdate === 'user_message_chunk') &&
-      'content' in parsed &&
-      parsed.content &&
-      typeof parsed.content === 'object' &&
-      'type' in parsed.content &&
-      (parsed.content as { type: string }).type === 'text'
+      'content' in parsed
     ) {
-      parts.push((parsed.content as { text: string }).text || '');
+      const content = (parsed as { content?: unknown }).content;
+      if (content && typeof content === 'object' && 'type' in content) {
+        const block = content as ContentBlock;
+        if (block.type === 'text') {
+          buffer += block.text || '';
+        } else {
+          flush();
+          segments.push({ type: 'content', block });
+        }
+      }
     }
   }
-  if (parts.length === 0) {
+  flush();
+  return segments;
+}
+
+function mergeMessageChunks(messages: AcpMessage[]): string {
+  const segments = mergeMessageSegments(messages);
+  const text = segments
+    .filter((segment): segment is { type: 'text'; text: string } => segment.type === 'text')
+    .map((segment) => segment.text)
+    .join('');
+  if (segments.length === 0) {
     const lastContent = messages[messages.length - 1]?.content;
     if (typeof lastContent === 'string') return lastContent || '';
     return JSON.stringify(lastContent) || '';
@@ -46,7 +73,7 @@ function mergeMessageChunks(messages: AcpMessage[]): string {
   if (last && 'sessionUpdate' in last) {
     return JSON.stringify({
       ...last,
-      content: { type: 'text', text: parts.join('') },
+      content: { type: 'text', text },
     });
   }
   const lastContent = messages[messages.length - 1]?.content;
@@ -388,6 +415,7 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                       ...group.messages[0],
                       content: mergeMessageChunks(group.messages),
                     }}
+                    segments={mergeMessageSegments(group.messages)}
                   />
                 );
               case 'sub_agent':

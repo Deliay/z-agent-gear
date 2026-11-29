@@ -39,9 +39,10 @@ const CREATE_WORKSPACE = `
 `;
 
 const LIST_HISTORY_SESSIONS = `
-  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!) {
-    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId) {
-      sessionId title cwd updatedAt
+  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $cursor: String) {
+    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, cursor: $cursor) {
+      sessions { sessionId title cwd updatedAt }
+      nextCursor
     }
   }
 `;
@@ -57,7 +58,8 @@ const IMPORT_HISTORY_SESSIONS = `
 const LIST_HISTORY_SESSIONS_WITH_TYPE = `
   query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType) {
-      sessionId title cwd updatedAt
+      sessions { sessionId title cwd updatedAt }
+      nextCursor
     }
   }
 `;
@@ -132,14 +134,18 @@ async function createTestWorkspace(controllerId: string): Promise<string> {
 }
 
 function autoRespondToSyncEvents(socket: ClientSocket) {
-  socket.on('acp:list-sessions', (payload: { requestId: string; cwd: string }) => {
+  socket.on('acp:list-sessions', (payload: { requestId: string; cwd: string; cursor?: string }) => {
+    const isSecondPage = payload.cursor === 'page-2';
     socket.emit('acp:list-sessions:result', {
       requestId: payload.requestId,
       success: true,
-      sessions: [
-        { sessionId: 'acp_sync_sess_1', title: 'Sync Session 1', cwd: payload.cwd, updatedAt: new Date().toISOString() },
-        { sessionId: 'acp_sync_sess_2', title: null, cwd: payload.cwd, updatedAt: null },
-      ],
+      sessions: isSecondPage
+        ? [{ sessionId: 'acp_sync_sess_3', title: 'Sync Session 3', cwd: payload.cwd, updatedAt: null }]
+        : [
+          { sessionId: 'acp_sync_sess_1', title: 'Sync Session 1', cwd: payload.cwd, updatedAt: new Date().toISOString() },
+          { sessionId: 'acp_sync_sess_2', title: null, cwd: payload.cwd, updatedAt: null },
+        ],
+      ...(isSecondPage ? {} : { nextCursor: 'page-2' }),
     });
   });
 
@@ -211,9 +217,43 @@ describe('History Session Sync API', () => {
       }, authToken);
       const body = await res.json();
       expect(body.errors).toBeUndefined();
-      const sessions = body.data.listHistorySessions;
+      const page = body.data.listHistorySessions;
+      const sessions = page.sessions;
       expect(Array.isArray(sessions)).toBe(true);
       expect(sessions.length).toBeGreaterThanOrEqual(1);
+
+      client.disconnect();
+    }, 15000);
+
+    it('API-ACPB6/T-CUR API 分页续拉不重不漏：nextCursor 续拉后续页返回新会话', async () => {
+      const { controllerId, client } = await createFreshController();
+      const wsId = await createTestWorkspace(controllerId);
+
+      autoRespondToSyncEvents(client);
+
+      const first = await gqlRequest(LIST_HISTORY_SESSIONS, {
+        controllerId,
+        workspaceId: wsId,
+      }, authToken);
+      const firstBody = await first.json();
+      expect(firstBody.errors).toBeUndefined();
+      const firstPage = firstBody.data.listHistorySessions;
+      expect(firstPage.sessions.length).toBeGreaterThanOrEqual(1);
+      expect(typeof firstPage.nextCursor).toBe('string');
+
+      const second = await gqlRequest(LIST_HISTORY_SESSIONS, {
+        controllerId,
+        workspaceId: wsId,
+        cursor: firstPage.nextCursor,
+      }, authToken);
+      const secondBody = await second.json();
+      expect(secondBody.errors).toBeUndefined();
+      const secondPage = secondBody.data.listHistorySessions;
+      expect(secondPage.sessions.length).toBeGreaterThanOrEqual(1);
+      expect(secondPage.nextCursor).toBeNull();
+
+      const ids = [...firstPage.sessions, ...secondPage.sessions].map((s: { sessionId: string }) => s.sessionId);
+      expect(new Set(ids).size).toBe(ids.length);
 
       client.disconnect();
     }, 15000);
@@ -231,7 +271,8 @@ describe('History Session Sync API', () => {
       }, authToken);
       const body = await res.json();
       expect(body.errors).toBeUndefined();
-      const sessions = body.data.listHistorySessions;
+      const page = body.data.listHistorySessions;
+      const sessions = page.sessions;
       expect(Array.isArray(sessions)).toBe(true);
       expect(sessions.length).toBeGreaterThanOrEqual(1);
 
@@ -342,7 +383,7 @@ describe('History Session Sync API', () => {
       }, authToken);
       const listBody = await listRes.json();
       expect(listBody.errors).toBeUndefined();
-      const listedIds = listBody.data.listHistorySessions.map((s: { sessionId: string }) => s.sessionId);
+      const listedIds = listBody.data.listHistorySessions.sessions.map((s: { sessionId: string }) => s.sessionId);
       expect(listedIds).not.toContain('acp_sync_sess_1');
       expect(listedIds).toContain('acp_sync_sess_2');
 

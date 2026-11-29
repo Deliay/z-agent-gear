@@ -261,3 +261,18 @@ cd tests/e2e && BASE_URL=<agent-web> API_URL=<agent-api>/graphql \
 - 开发规范：`docs/engineering/common-rules.md`（TDD Workflow / Domain Model Sync）、`docs/engineering/plan/AGENTS.md`
 - 领域模型文档：`docs/knowledges/domain/50-会话与交互/00-上下文概览.md`、`docs/knowledges/domain/50-会话与交互/01-聚合与实体.md`、`docs/knowledges/domain/30-控制器/00-上下文概览.md`
 - 先例参考：[[20261127-fix-question-timeout-300s.md]]（跨四端口径同步与长超时测试注入先例）、[[20261105-feat-session-interaction-content-preview.md]]（parts 有序链路与 `acp:message` 透传先例）
+
+## 11. 实现记录（2026-11-29）
+
+- **Phase 0 契约**：`agent-session.graphql` 增补 `HistorySessionPage` / `listHistorySessions(cursor)` 与三处注释口径；`agent-session-websocket.md` 增补 §2.7.1 `session_info_update`、`AcpPromptPart` 五类扩展、`acp:list-sessions` cursor/nextCursor 与 §2.21/§2.21.1 回执口径。
+- **Phase 1 SDK**：`servers/controller-api` 与 `apps/agent-web` 精确锁定 `1.9.0` 并更新各自 `pnpm-lock.yaml`；`T-SDK1` 守卫落 `packages/agent-controller/src/version.test.ts`。
+- **Phase 2 agent-controller**：新增 `src/version.ts` 单源；bridge `setConfigOption` 字符串二次归一 + `mapPromptPart` 五类映射；sync-bridge/socketio-client 同源版本；capabilities `prompt.image` / `session.additionalDirectories` → `full` 并回填断言。
+- **Phase 3 controller-api**：`acp:set-config-option:result` 监听 + pending/超时兜底（默认 15s、构造参数可注入）；`session_info_update` 元信息分支（不落消息、title 变更幂等）；`title`/`configOptionError` 经 `session:status` 扩展；`list-sessions` cursor/nextCursor 与 `additionalDirectories` 透传。
+- **Phase 4 agent-api**：`setConfigOption` 按 `configOption.type` 校验转换；`addMessage` attachments 归一进有序 parts；`additionalDirectories`（create/resume）与 `listHistorySessions(cursor)` 接线；resolver/schema 双写。
+- **Phase 5 agent-web**：`MessageList` 有序片段合并 + `MessageItem` 复用 `ContentBlockView`；遗留 `session_info_update` 降级；SSE `title:changed` / `session_error` 消费；`ConfigOptionsPanel` 校验与失败提示；历史会话分页「加载更多」。
+- **单元测试**：四包全绿（agent-controller 753、controller-api 712、agent-api 2691、agent-web 1639；以本轮实测为准，后续用例增减不再回写具体数字）。
+- **API 测试**：新增 `tests/api/src/agent-api/acp-baseline-fix.test.ts`（API-ACPB1~6：配置项失败/成功、`session_info_update` 标题、attachments 全链路、additionalDirectories 到 `acp:start`、历史分页不重不漏），并更新 `history-session-sync` 返回结构与分页用例。
+  Aspire 实测：`pnpm exec vitest run src/agent-api/acp-baseline-fix.test.ts` → 6 passed。
+- **E2E 测试**：新增 `tests/e2e/src/acp-baseline-fix.spec.ts`（E2E-ACPB1~3：布尔配置失败与快照修正、多模态渲染、标题实时刷新），`E2E-ACPB4` 历史分页落在 `settings-history-session.spec.ts`。
+  Aspire 实测（连续 2 次）：`pnpm exec playwright test --grep "E2E-ACPB" --workers=1` → 4 passed / 4 passed（image 夹具使用合法 1x1 PNG base64，避免 onError 降级导致的时序 flaky）。
+- **返工修订（2026-11-29）**：手写 `CreateSessionInput` 补 `additionalDirectories` + 双写守卫；控制面补 sessionId/configId/title 上限与超时发布异常兜底；纯非文本消息不挂复制操作条。

@@ -293,12 +293,17 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `type` | `string` | 是 | `text` 或 `image` |
+| `type` | `string` | 是 | `text` / `image` / `audio` / `resource` / `resource_link` |
 | `text` | `string` | type=text 时必填 | 文本内容 |
-| `data` | `string` | type=image 时必填 | base64（不含 `data:` 前缀） |
-| `mimeType` | `string` | type=image 时必填 | 如 `image/png` |
+| `data` | `string` | type=image/audio 时必填；type=resource 可选（二进制 blob） | base64（不含 `data:` 前缀） |
+| `mimeType` | `string` | type=image/audio 时必填 | 如 `image/png`、`audio/mpeg` |
+| `uri` | `string` | type=resource/resource_link 时必填 | 资源 URI |
+| `name` / `title` / `description` | `string` | 否 | 资源展示元信息（resource_link） |
+| `size` | `number` | 否 | 资源字节数（resource_link） |
 
-**客户端行为：** 将消息写入 OpenCode 的 stdin（JSON-RPC 格式）；`parts` 非空时按序映射为 ContentBlock（`text`→`{type:'text',text}`、`image`→`{type:'image',data,mimeType}`），为空时沿用旧形态（`[...attachments, {type:'text', text: content}]`）。
+**客户端行为：** 将消息写入 OpenCode 的 stdin（JSON-RPC 格式）；`parts` 非空时按序映射为 ContentBlock（`text`→`{type:'text',text}`、`image`→`{type:'image',data,mimeType}`、`audio`→`{type:'audio',data,mimeType}`、`resource_link`→`{type:'resource_link',uri,name?,title?,description?,mimeType?,size?}`、`resource`→`{type:'resource',resource:{uri,mimeType?,...(text?{text}:{blob:data})}}`），为空时沿用旧形态（`[...attachments, {type:'text', text: content}]`）。
+
+> 输入链路（agent-api）：`sendSessionMessage.attachments`（`image/audio/resource/resource_link`）与 `parts` 归一进同一有序数组——`parts` 在前、`attachments` 追加；`type` 非法抛 `BAD_USER_INPUT`，体积沿用 12MB 上限。
 
 ### 2.7 `acp:message`（Controller → Server）
 
@@ -325,6 +330,20 @@ Controller 转发 ACP 输出。
 1. 持久化消息到 MongoDB（含 `messageId`，可选）
 2. 通过 Redis Pub/Sub 通知 agent-api
 3. agent-api 推送到 SSE 连接
+
+#### 2.7.1 `session_info_update`（Controller → Server，经 `acp:message` 透传）
+
+ACP `session_info_update` 为**元信息事件**，不是对话消息：
+
+**Payload 示例：** `{ "sessionUpdate": "session_info_update", "title": "新标题" }`
+
+**服务端行为（controller-api）：**
+
+1. 不落 `AcpMessage`、不进 SSE `message` 流（避免消息污染与原始 JSON 渲染）
+2. `title` 非空且与当前 `Session.title` 不同时更新 `Session.title`，并经 `session:status` 载荷附加 `title` 下发
+3. agent-api `session-sse` 消费为 SSE `title:changed`（`{ sessionId, title }`），前端据此实时刷新顶栏/会话列表标题
+4. `title` 缺失或为空仅忽略（不误改标题）；同值高频重复幂等（不重复写库/推送）
+5. 历史导入 `loadSession` 的 title 提取路径保持不变
 
 ### 2.8 `acp:stop`（Server → Controller）
 
@@ -551,7 +570,7 @@ Controller 转发 ACP 输出。
 | `nextCursor` | `string \| null` | 否 | 下一页游标（ACP 返回时透传） |
 | `error` | `string` | 否 | 失败原因 |
 
-> 取舍说明：当前 Server 端只消费第一页结果，忽略 `nextCursor`（不发起翻页请求）。后续如需完整列表可基于 `cursor`/`nextCursor` 扩展。
+> 取舍说明：Server 端已消费 `nextCursor`：GraphQL `listHistorySessions(cursor)` 续拉分页，`nextCursor` 为空即末页。
 
 **SessionInfo 结构：**
 
@@ -719,7 +738,7 @@ Server将用户审批结果返回给Controller。
 | `requestId` | `string` | 否 | 请求 ID（当前 Server 端未发送，保留用于匹配响应） |
 | `sessionId` | `string` | 是 | Session ID |
 | `configId` | `string` | 是 | 配置项 ID |
-| `value` | `string` | 是 | 配置值（全程字符串；boolean 配置项传 `'true'`/`'false'`） |
+| `value` | `string \| boolean` | 是 | 配置值。agent-api 已按 `configOption.type` 转换：boolean 配置项发布尔，其余类型发字符串（兼容旧 agent-api 的字符串形态，bridge 按本地快照二次归一） |
 
 **客户端行为：**
 
@@ -731,6 +750,12 @@ Server将用户审批结果返回给Controller。
 ### 2.21.1 `acp:set-config-option:result`（Controller → Server）
 
 设置配置项的成功/失败回执。新值以 `acp:config-options` 快照为准，本事件仅表示调用结果。
+
+**服务端（controller-api）消费口径：**
+
+- 成功：清除 pending 等待（配置项快照已由 `acp:config-options` 链路落库并推送，不重复写）
+- 失败：清除 pending，`session:status` 载荷附加 `configOptionError: { configId, error }` → agent-api SSE `session_error`（含 configId 与文案）；前端提示并把配置项展示修正为真实值（回读快照）
+- 超时：下发后登记 pending + 超时计时器，超时未回执按失败处理（旧版 agent-gear 不回传时防悬挂）
 
 **Payload:**
 

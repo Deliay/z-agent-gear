@@ -45,8 +45,9 @@ export default function HistorySessionDialog({
   const [progress, setProgress] = useState<{ total: number; completed: number } | null>(null);
   const [results, setResults] = useState<ImportSessionResultData[]>([]);
   const [acpServerType, setAcpServerType] = useState('opencode');
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  const { data, loading, error, refetch } = useQuery<ListHistorySessionsQuery>(LIST_HISTORY_SESSIONS, {
+  const { data, loading, error, refetch, fetchMore } = useQuery<ListHistorySessionsQuery>(LIST_HISTORY_SESSIONS, {
     variables: { controllerId, workspaceId, acpServerType },
     skip: !open || !workspaceId,
     fetchPolicy: 'network-only',
@@ -63,7 +64,38 @@ export default function HistorySessionDialog({
     }
   }, [open]);
 
-  const sessions = data?.listHistorySessions ?? [];
+  const page = data?.listHistorySessions;
+  const sessions = page?.sessions ?? [];
+  const nextCursor = page?.nextCursor ?? null;
+  const hasMore = Boolean(nextCursor);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      await fetchMore({
+        variables: { controllerId, workspaceId, acpServerType, cursor: nextCursor },
+        updateQuery: (previous, { fetchMoreResult }) => {
+          if (!fetchMoreResult) return previous;
+          const previousSessions = previous.listHistorySessions.sessions;
+          const seen = new Set(previousSessions.map((s) => s.sessionId));
+          return {
+            listHistorySessions: {
+              sessions: [
+                ...previousSessions,
+                ...fetchMoreResult.listHistorySessions.sessions.filter((s) => !seen.has(s.sessionId)),
+              ],
+              nextCursor: fetchMoreResult.listHistorySessions.nextCursor,
+            },
+          };
+        },
+      });
+    } catch (err) {
+      logger.error({ err }, 'Load more history sessions failed');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [nextCursor, loadingMore, fetchMore, controllerId, workspaceId, acpServerType]);
   const visibleSessions = importing
     ? sessions.filter((s) => selectedIds.has(s.sessionId))
     : sessions;
@@ -215,6 +247,20 @@ export default function HistorySessionDialog({
                 </li>
               ))}
             </ul>
+
+            {hasMore && !importing && (
+              <div className="text-center">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleLoadMore}
+                  disabled={loadingMore}
+                  data-testid="history-load-more"
+                >
+                  {loadingMore ? '加载中...' : '加载更多'}
+                </Button>
+              </div>
+            )}
 
             {results.length > 0 && (
               <div className="space-y-1 rounded-lg border p-3 text-sm">

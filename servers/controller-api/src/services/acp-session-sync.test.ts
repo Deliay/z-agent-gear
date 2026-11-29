@@ -56,6 +56,29 @@ describe('AcpSessionSyncService', () => {
       expect(result.sessions![0].sessionId).toBe('hist-1');
     });
 
+    it('T-CUR1 should forward cursor and expose nextCursor', async () => {
+      const socket = createMockSocket();
+      const resultPromise = service.listSessions(socket as never, 'opencode', '/home/user', 'page-1');
+
+      await vi.waitFor(() => {
+        expect(socket.emit).toHaveBeenCalledWith('acp:list-sessions', expect.objectContaining({
+          cwd: '/home/user',
+          cursor: 'page-1',
+        }));
+      });
+
+      const emitArgs = socket.emit.mock.calls.find((c) => c[0] === 'acp:list-sessions');
+      const requestId = (emitArgs?.[1] as Record<string, unknown>)?.requestId as string;
+      service.handleListResult(requestId, {
+        success: true,
+        sessions: [],
+        nextCursor: 'page-2',
+      });
+
+      const result = await resultPromise;
+      expect(result.nextCursor).toBe('page-2');
+    });
+
     it('should pass custom serverType to acp:list-sessions', async () => {
       const socket = createMockSocket();
       service.listSessions(socket as never, 'claude_code', '/home/user');

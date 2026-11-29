@@ -41,6 +41,15 @@ src/
   重复 requestId 先清旧 timer；controller `disconnect` 调 `clearForSocket` 清理该 socket 的 pending 与 timer。
 - `acp:start:result.capabilities` 落库前有 64 KiB 体积防护：超限时保留 20 项 `features`，仅把 `raw` 替换为
   `{ truncated: true, originalBytes, preview }`（Agent 可控 `_meta` 不得放大 Mongo 文档）。
+- `acp:set-config-option:result`（controller → server，契约 §2.21.1）：`socketio.ts` 注册监听 →
+  `ACPSessionManager.handleSetConfigOptionResult` 白名单校验（sessionId/configId 非空、success 布尔，error 截断 200，非法丢弃 + warn）。
+  `setConfigOption` 下发时登记 pending + 超时计时器（默认 15s，模型构造参数可注入短超时供测试）；成功仅清 pending（快照走 `acp:config-options`），
+  失败/超时经 `session:status` 载荷 `configOptionError:{configId,error}` 下发（agent-api 转 SSE `session_error`）。
+- 实时 `session_info_update`（契约 §2.7.1）：`processControllerMessage` 早返回分支——**不落 `AcpMessage`**；
+  `title` 非空且变更才更新 `Session.title` 并经 `session:status` 附加 `title`（agent-api SSE `title:changed`）；
+  同值幂等、无 title 忽略；历史导入 `loadSession` 路径不变。
+- `acp:list-sessions` 分页：`acpSessionSyncService.listSessions(socket, serverType, cwd, cursor?)` 透传 `cursor` 并回传 `nextCursor`；
+  `session-command` 从命令载荷读取 `cursor`。`acp:start`/`acp:resume` 载荷的 `additionalDirectories` 透传到 `startSession`/`resumeSession`。
 - Elicitation 超时：controller-api `TIMEOUT_MS=1_800_000（1800s）` 是提问的唯一用户可见超时，到点同时“回 Agent cancel + 发布 resolved(timeout) + 回前端 cancel”。
 - **`permission:resolved`（Redis 频道，需求 #490）**：`PermissionManager.handleTimeout` 在 900s 超时回 Agent
   `cancelled` 的同时发布 `{requestId,sessionId,userId,controllerId,reason:'timeout',detail:'controller-api timeout (900s)'}`；
