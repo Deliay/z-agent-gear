@@ -10,7 +10,7 @@ import { gql } from '@apollo/client';
  */
 
 export type WorkgroupStatus = 'ACTIVE' | 'ARCHIVED';
-export type WorkgroupMemberKind = 'ORCHESTRATOR' | 'MEMBER';
+export type WorkgroupMemberKind = 'ORCHESTRATOR' | 'MEMBER' | 'HUMAN';
 export type WorkgroupMemberState = 'CREATING' | 'ACTIVE' | 'DESTROYED' | 'FAILED';
 
 export interface WorkgroupMemberData {
@@ -41,6 +41,8 @@ export interface WorkgroupMessageData {
   sender: string;
   /** 接收者角色 slug；空数组 = 全员广播 */
   receivers: string[];
+  /** 该消息对 @人类 未读（含广播，排除 @人类 自己发送） */
+  unreadForHuman: boolean;
   createdAt: string;
 }
 
@@ -51,6 +53,8 @@ export interface WorkgroupData {
   controllerId: string;
   workspaceId: string;
   createdAt: string;
+  /** 发给 @人类（含广播）且未读的消息数 */
+  unreadForHuman: number;
   members: WorkgroupMemberData[];
   messages: WorkgroupMessageData[];
 }
@@ -83,6 +87,7 @@ const WORKGROUP_MESSAGE_FIELDS = gql`
     description
     sender
     receivers
+    unreadForHuman
     createdAt
   }
 `;
@@ -95,6 +100,7 @@ const WORKGROUP_FIELDS = gql`
     controllerId
     workspaceId
     createdAt
+    unreadForHuman
     members {
       ...WorkgroupMemberFields
     }
@@ -166,4 +172,48 @@ export interface ArchiveWorkgroupMutation {
 
 export interface DeleteWorkgroupMutation {
   deleteWorkgroup: boolean;
+}
+
+export interface CreateWorkgroupInputData {
+  name: string;
+  goal: string;
+  controllerId: string;
+  acpServerType: string;
+  controllerWorkspaceId: string;
+  modeId?: string | null;
+  modelId?: string | null;
+}
+
+export interface WorkgroupMessageInputData {
+  slug?: string | null;
+  subject?: string | null;
+  description?: string | null;
+  body: string;
+  receivers?: string[] | null;
+}
+
+export const CREATE_WORKGROUP = gql`
+  mutation CreateWorkgroup($input: CreateWorkgroupInput!) {
+    createWorkgroup(input: $input) {
+      ...WorkgroupFields
+    }
+  }
+  ${WORKGROUP_FIELDS}
+`;
+
+export const SEND_WORKGROUP_MESSAGE = gql`
+  mutation SendWorkgroupMessage($id: ID!, $input: WorkgroupMessageInput!) {
+    sendWorkgroupMessage(id: $id, input: $input) {
+      ...WorkgroupMessageFields
+    }
+  }
+  ${WORKGROUP_MESSAGE_FIELDS}
+`;
+
+export interface CreateWorkgroupMutation {
+  createWorkgroup: WorkgroupData;
+}
+
+export interface SendWorkgroupMessageMutation {
+  sendWorkgroupMessage: WorkgroupMessageData;
 }

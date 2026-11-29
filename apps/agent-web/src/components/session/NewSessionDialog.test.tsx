@@ -205,7 +205,7 @@ function makeWorkspace(overrides: Partial<ControllerWorkspaceData> = {}): Contro
 }
 
 interface MockDialogOptions {
-  mcpServers?: Array<{ id: string; name: string; enabled: boolean }>;
+  mcpServers?: Array<{ id: string; name: string; enabled: boolean; systemAutoInjected?: boolean }>;
   customMcpServers?: CustomMcpServerData[];
   workspaces?: ControllerWorkspaceData[];
   options?: {
@@ -497,7 +497,7 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
 
     expect(screen.getByText('MCP 服务')).toBeInTheDocument();
     expect(screen.getByText('自定义 MCP（工作区）')).toBeInTheDocument();
-    // 既有个人级 MCP 过滤口径（enabled && name !== agent-cloud-host-tools）不变
+    // 既有个人级 MCP 过滤口径（enabled && 非系统自动注入）不变，系统自动注入改由服务端派生字段判定
     expect(screen.getByLabelText('MCP A')).toBeChecked();
     // 自定义组无「控制器默认注入」语义，缺省不勾选
     expect(screen.getByLabelText(/内部文档 MCP/)).not.toBeChecked();
@@ -528,6 +528,55 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
     const args = onCreate.mock.calls[0];
     expect(args[5]).toEqual([]);
     expect(args[9]).toEqual(['cmcp-1']);
+  });
+
+  it('T-PAS9: 系统自动注入的平台服务只读展示，不出现在可勾选项', () => {
+    mockDialogQueries({
+      mcpServers: [
+        { id: 'm1', name: 'MCP A', enabled: true },
+        { id: 'p1', name: 'agent-session-preview-tools', enabled: true, systemAutoInjected: true },
+        { id: 'p2', name: 'agent-workgroup-tools', enabled: true, systemAutoInjected: true },
+      ],
+    });
+    render(
+      <NewSessionDialog
+        controllers={[{ id: 'ctrl-1', name: 'Controller 1', status: 'online' }]}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
+
+    expect(screen.getByLabelText('MCP A')).toBeInTheDocument();
+    expect(screen.queryByLabelText('agent-session-preview-tools')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('agent-workgroup-tools')).not.toBeInTheDocument();
+
+    const autoInjected = screen.getByTestId('new-session-auto-injected-mcp');
+    expect(autoInjected).toHaveTextContent('系统自动注入');
+    expect(autoInjected).toHaveTextContent('agent-session-preview-tools');
+    expect(autoInjected).toHaveTextContent('agent-workgroup-tools');
+  });
+
+  it('T-PAS10: 全量默认不把系统自动注入服务计入提交的 mcpServerIds', async () => {
+    mockDialogQueries({
+      mcpServers: [
+        { id: 'm1', name: 'MCP A', enabled: true },
+        { id: 'p1', name: 'agent-session-preview-tools', enabled: true, systemAutoInjected: true },
+      ],
+    });
+    const onCreate = await renderSessionDialog(vi.fn(), [
+      {
+        id: 'ctrl-1',
+        name: 'Controller 1',
+        status: 'online',
+        defaultMcp: { useAllEnabled: true, serverIds: [] },
+      },
+    ]);
+
+    fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
+
+    const args = onCreate.mock.calls[0];
+    expect(args[5]).toEqual(['m1']);
   });
 
   it('未勾选自定义 MCP 时第 10 参为 undefined（保持旧报文形状）', async () => {

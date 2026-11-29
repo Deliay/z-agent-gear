@@ -250,6 +250,9 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       await page.goto(`/workgroups/${workgroupId}`);
       await expect(page.getByTestId('workgroup-page')).toBeVisible({ timeout: 15000 });
       await expect(page.getByTestId('workgroup-member-row-orchestrator')).toBeVisible();
+      // 建组自动生成 @人类（不可销毁、无会话）
+      await expect(page.getByTestId('workgroup-member-row-human')).toBeVisible();
+      await expect(page.getByTestId('workgroup-member-row-human')).toContainText('人类参与者');
       await expect(page.getByTestId('workgroup-session-pane')).toHaveAttribute(
         'data-session-id',
         orchestrator.sessionId!,
@@ -260,6 +263,15 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       await expect(page.getByText('暂无消息')).toBeVisible();
       await page.getByTestId('workgroup-tab-graph').click();
       await expect(page.getByTestId('workgroup-graph')).toBeVisible();
+      await page.getByTestId('workgroup-tab-dashboard').click();
+
+      // E2E-WGO4: 点击 @人类 行切 Messages tab，左侧会话保持不变
+      await page.getByTestId('workgroup-member-row-human').click();
+      await expect(page.getByTestId('workgroup-message-composer')).toBeVisible();
+      await expect(page.getByTestId('workgroup-session-pane')).toHaveAttribute(
+        'data-session-id',
+        orchestrator.sessionId!,
+      );
       await page.getByTestId('workgroup-tab-dashboard').click();
 
       // E2E-WG3: role_create → Dashboard 出现成员 → 点击切换左侧会话
@@ -319,15 +331,34 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       await expect(page.getByTestId('workgroup-message-row-dev-progress')).toBeVisible({
         timeout: 15000,
       });
+      // E2E-WGO3: 广播对 @人类 未读高亮 → 展开正文即收敛
+      await expect(page.getByTestId('workgroup-message-unread-dev-progress')).toBeVisible();
       await page.getByTestId('workgroup-message-row-dev-progress').click();
       await expect(page.getByTestId('workgroup-message-body-dev-progress')).toContainText(
         '这是开发正文',
       );
+      await expect(page.getByTestId('workgroup-message-unread-dev-progress')).toHaveCount(0);
+
+      // E2E-WGO2: 人类仅填正文即可发给 @orchestrator（默认接收者）
+      await page.getByLabel('消息正文').fill('人类请求协助');
+      await page.getByRole('button', { name: '发送消息' }).click();
+      await expect(page.getByText('人类请求协助')).toBeVisible({ timeout: 15000 });
+      const orchestrationUnread = await mcpCall(publisher, subscriber, {
+        sessionId: orchestrator.sessionId!,
+        token: orchestratorToken,
+        serverName: MEMBER_TOOLS,
+        name: 'messages_unread',
+      });
+      expect(orchestrationUnread.ok).toBe(true);
+      expect(orchestrationUnread.value as Array<{ sender: string }>).toEqual(
+        expect.arrayContaining([expect.objectContaining({ sender: 'human' })]),
+      );
 
       // E2E-WG5: Graph 出边（dev → 全体广播 = dev→orchestrator 一条）
       await page.getByTestId('workgroup-tab-graph').click();
-      await expect(page.locator('.react-flow__node')).toHaveCount(2);
-      await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+      // dev 广播 → orchestrator + @人类；再加人类定向 @orchestrator
+      await expect(page.locator('.react-flow__node')).toHaveCount(3);
+      await expect(page.locator('.react-flow__edge')).toHaveCount(3);
       await page.getByTestId('workgroup-tab-dashboard').click();
 
       // E2E-WG6: role_destroy → 成员会话只读回看且无「继续」
@@ -373,6 +404,22 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       await expect(page).toHaveURL(/\/$/, { timeout: 15000 });
       await page.getByTestId('rail-item-workgroups').click();
       await expect(page.getByTestId(`workgroup-link-${workgroupId}`)).toHaveCount(0);
+
+      // E2E-WGO1: 侧边栏「+」新建工作组 → 详情页 @orchestrator 会话拉起 + @人类 就位
+      await page.getByLabel('新建工作组').first().click();
+      const dialog = page.getByTestId('create-workgroup-dialog');
+      await expect(dialog).toBeVisible();
+      await dialog.getByLabel('工作组名称').fill(`UI 工作组 ${Date.now()}`);
+      await dialog.getByLabel('工作组目标').fill('UI 创建验收');
+      await dialog.getByLabel('控制器').selectOption(controller.controllerId);
+      await expect(dialog.getByLabel('Harness')).not.toHaveValue('', { timeout: 15000 });
+      await expect(dialog.getByLabel('项目工作区')).not.toHaveValue('', { timeout: 15000 });
+      await dialog.getByRole('button', { name: '创建工作组' }).click();
+      await expect(page.getByTestId('workgroup-page')).toBeVisible({ timeout: 30000 });
+      await expect(page.getByTestId('workgroup-member-row-orchestrator')).toBeVisible({
+        timeout: 30000,
+      });
+      await expect(page.getByTestId('workgroup-member-row-human')).toBeVisible();
     } finally {
       controller.disconnect();
       await publisher.quit();

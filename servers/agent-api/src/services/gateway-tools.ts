@@ -17,7 +17,9 @@ import { GATEWAY_PROMPT_RESOURCES, getGatewayPromptResource } from './gateway-pr
  * - 未知方法 / 未知工具 → JSON-RPC `METHOD_NOT_FOUND`。
  */
 
-export const GATEWAY_TOOLS_SERVER_NAME = 'agent-gateway-tools';
+import { GATEWAY_TOOLS_SERVER_NAME } from './platform-mcp-servers.js';
+
+export { GATEWAY_TOOLS_SERVER_NAME };
 
 /** 工具 description 统一附加的发现引导（与 resources URI 同源） */
 export const GATEWAY_DISCOVERY_HINT =

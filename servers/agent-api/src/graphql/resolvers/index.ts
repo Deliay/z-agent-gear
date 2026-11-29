@@ -88,6 +88,9 @@ export const resolvers = {
   TodoItem: {
     ...todoResolvers.TodoItem,
   },
+  McpServer: {
+    ...mcpServerResolvers.McpServer,
+  },
   PermissionRequestData: {
     ...todoResolvers.PermissionRequestData,
   },

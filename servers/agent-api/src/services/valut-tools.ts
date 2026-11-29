@@ -14,7 +14,9 @@ import { valutService } from './valut-service.js';
  * 服务层强制 `workspaceId=当前工作区`（无 ALS 上下文返回空集，不误拒绝）。
  */
 
-export const VALUT_TOOLS_SERVER_NAME = 'agent-valut-tools';
+import { VALUT_TOOLS_SERVER_NAME } from './platform-mcp-servers.js';
+
+export { VALUT_TOOLS_SERVER_NAME };
 
 interface ToolDefinition {
   name: string;

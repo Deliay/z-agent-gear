@@ -122,6 +122,8 @@ vi.mock('./workgroup/platform-servers.js', () => ({
   WORKGROUP_MEMBER_TOOLS_SERVER_NAME: 'agent-workgroup-member-tools',
   WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME: 'agent-workgroup-orchestrator-tools',
   ensureWorkgroupToolsServer: vi.fn(async () => 'mcp-workgroup-tools'),
+  ensureMemberToolsServer: vi.fn(async () => 'mcp-workgroup-member-tools'),
+  ensureOrchestratorToolsServer: vi.fn(async () => 'mcp-workgroup-orchestrator-tools'),
 }));
 
 vi.mock('../middleware/redis.js', () => ({

@@ -14,8 +14,18 @@ vi.mock('../../services/workflow/admin-tools.js', () => ({
   ADMIN_PLATFORM_SERVER_NAME: 'agent-workflow-admin-tools',
 }));
 
+vi.mock('../../services/platform-mcp-servers.js', () => ({
+  isPlatformAutoInjectedMcpServer: vi.fn((name: string) => name === 'agent-session-preview-tools'),
+}));
+
+vi.mock('../../services/platform-mcp-ensure.js', () => ({
+  ensurePlatformMcpServers: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { McpServer } from '../../models/mcp-server.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
+import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
+import { isPlatformAutoInjectedMcpServer } from '../../services/platform-mcp-servers.js';
 
 const mockContext = {
   currentUser: { id: 'user1', username: 'testuser' },
@@ -102,11 +112,33 @@ describe('McpServer Resolvers', () => {
       expect(McpServer.find).toHaveBeenCalledWith({ userId: 'user1' });
     });
 
+    it('T-PAS4: 读路径幂等装配全部系统自动注入平台服务（未建过会话也可预览）', async () => {
+      vi.mocked(McpServer.find).mockReturnValue({
+        sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+      } as never);
+
+      await mcpServerResolvers.Query.mcpServers({}, {}, mockContext);
+
+      expect(ensurePlatformMcpServers).toHaveBeenCalledWith('user1');
+      // 可勾选的工作流管理工具集仍单独确保注册
+      expect(ensureAdminToolsServer).toHaveBeenCalledWith('user1');
+    });
+
     it('should throw when not authenticated', async () => {
       await expect(
         mcpServerResolvers.Query.mcpServers({}, {}, emptyContext),
       ).rejects.toThrow('Not authenticated');
       expect(ensureAdminToolsServer).not.toHaveBeenCalled();
+      expect(ensurePlatformMcpServers).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('McpServer.systemAutoInjected', () => {
+    it('T-PAS5: 由服务端单一来源判定，前端不再硬编码服务名', () => {
+      const resolver = mcpServerResolvers.McpServer.systemAutoInjected;
+
+      expect(resolver({ name: 'agent-session-preview-tools' })).toBe(true);
+      expect(isPlatformAutoInjectedMcpServer).toHaveBeenCalledWith('agent-session-preview-tools');
     });
   });
 

@@ -9,6 +9,7 @@ vi.mock('../session.js', () => ({
     create: vi.fn(async () => ({ id: '507f1f77bcf86cd7994390a1' })),
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
+    cancelGeneration: vi.fn(async () => true),
   },
 }));
 
@@ -89,6 +90,7 @@ beforeEach(async () => {
   );
   vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
   vi.mocked(sessionService.close).mockResolvedValue(true as never);
+  vi.mocked(sessionService.cancelGeneration).mockResolvedValue(true as never);
   await Promise.all([
     Workgroup.deleteMany({}),
     WorkgroupMember.deleteMany({}),
@@ -363,7 +365,11 @@ describe('agent-workgroup-orchestrator-tools（T-WGMCP7/T-WGMCP8）', () => {
   });
 });
 
-describe('T-WGMCP9: 平台 MCP 两处清单静态守卫', () => {
+describe('T-WGMCP9: 平台 MCP 清单单一来源静态守卫', () => {
+  const singleSource = readFileSync(
+    resolve(process.cwd(), 'src/services/platform-mcp-servers.ts'),
+    'utf-8',
+  );
   const sessionSource = readFileSync(resolve(process.cwd(), 'src/services/session.ts'), 'utf-8');
   const controllerSource = readFileSync(
     resolve(process.cwd(), 'src/services/controller.ts'),
@@ -374,10 +380,59 @@ describe('T-WGMCP9: 平台 MCP 两处清单静态守卫', () => {
     'WORKGROUP_TOOLS_SERVER_NAME',
     'WORKGROUP_MEMBER_TOOLS_SERVER_NAME',
     'WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME',
-  ])('%s 同时出现在 session $nin 与 setDefaultMcp 两处', (name) => {
-    // session.ts：默认 MCP 排除清单（第 7~9 名）
-    expect(sessionSource.match(new RegExp(name, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(2);
-    // controller.ts：$nin 校验 + $in 探测清单
-    expect(controllerSource.match(new RegExp(name, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(3);
+  ])('%s 归属单一来源名单，session/controller 不再各自枚举', (name) => {
+    // 单一来源：服务名常量 + 自动注入名单各出现一次
+    expect(singleSource.match(new RegExp(name, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(2);
+    // 两处装配口径改为引用名单常量，避免再次出现「漏同步一处即口径漂移」
+    expect(sessionSource).not.toContain(name);
+    expect(controllerSource).not.toContain(name);
+  });
+
+  it('session $nin 与 setDefaultMcp（$nin + $in）共用同一名单常量', () => {
+    expect(sessionSource.match(/PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(1);
+    // import + $nin + $in
+    expect(controllerSource.match(/PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('T-WGMCP10~11: @all 归一与 human 保留标识', () => {
+  it('T-WGMCP10: message_send 传 @all 归一为广播', async () => {
+    const { workgroupId } = await setupWorkgroup();
+    const caller = {
+      userId: USER_ID,
+      sessionId: '507f1f77bcf86cd7994390a1',
+      workgroup: { workgroupId, memberSlug: ORCHESTRATOR_SLUG },
+    };
+    await callWorkgroupMemberTool(caller, 'message_send', {
+      slug: 'all-1',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      receivers: ['@all'],
+    });
+    expect(
+      (await WorkgroupMessage.findOne({ workgroupId, slug: 'all-1' }).lean())!.receiverSlugs,
+    ).toEqual([]);
+  });
+
+  it('T-WGMCP11: role_create / role_destroy 拒绝 human 保留 slug', async () => {
+    const { workgroupId } = await setupWorkgroup();
+    const caller = {
+      userId: USER_ID,
+      sessionId: '507f1f77bcf86cd7994390a1',
+      workgroup: { workgroupId, memberSlug: ORCHESTRATOR_SLUG },
+    };
+    await expect(
+      callWorkgroupOrchestratorTool(caller, 'role_create', {
+        slug: 'human',
+        subject: '人类',
+        initial_prompt: '',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      callWorkgroupOrchestratorTool(caller, 'role_destroy', { slug: 'human' }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 });

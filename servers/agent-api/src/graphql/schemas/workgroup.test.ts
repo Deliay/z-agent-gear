@@ -23,6 +23,8 @@ const COMPARED_DEFINITIONS = [
   'WorkgroupMember',
   'WorkgroupMessage',
   'WorkgroupMessageBody',
+  'CreateWorkgroupInput',
+  'WorkgroupMessageInput',
   'Query',
   'Mutation',
 ] as const;
