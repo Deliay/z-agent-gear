@@ -38,6 +38,18 @@ export interface SessionAuthStateUpdate {
   authMethods?: unknown[];
 }
 
+/** 读取会话当前认证状态（认证结果发布口径：登出成功重发 auth:required 需保留 authMethods；登出失败保持原状态） */
+export async function readSessionAuthState(
+  sessionId: string,
+): Promise<{ authRequired: boolean; authMethods: unknown[] }> {
+  const session = await Session.findById(sessionId).lean();
+  const record = (session ?? {}) as { authRequired?: unknown; authMethods?: unknown };
+  return {
+    authRequired: record.authRequired === true,
+    authMethods: Array.isArray(record.authMethods) ? record.authMethods : [],
+  };
+}
+
 /**
  * 统一写入 `sessions.authRequired` / `sessions.authMethods` 与能力缓存（`session:{id}:authRequired` /
  * `:authMethods`，EX 86400）。仅写显式传入的字段，未传入字段保持原值（认证成功不清空 authMethods）。

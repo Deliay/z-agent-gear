@@ -18,13 +18,14 @@ vi.mock('./session.js', () => ({
 
 vi.mock('./acp-session-manager.js', () => ({
   applySessionAuthState: vi.fn(),
+  readSessionAuthState: vi.fn(),
 }));
 
 import { publish } from '../middleware/publish.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { Controller } from '../models/controller.js';
 import { sessionService } from './session.js';
-import { applySessionAuthState } from './acp-session-manager.js';
+import { applySessionAuthState, readSessionAuthState } from './acp-session-manager.js';
 import {
   AcpAuthService,
   ACP_AUTH_RESULT_TTL_SECONDS,
@@ -74,6 +75,7 @@ describe('AcpAuthService', () => {
       get: vi.fn().mockResolvedValue(null),
       del: vi.fn().mockResolvedValue(1),
     };
+    vi.mocked(readSessionAuthState).mockResolvedValue({ authRequired: true, authMethods });
     vi.mocked(getRedisClient).mockReturnValue(mockRedisClient as never);
     vi.mocked(Controller.findById).mockReturnValue({
       lean: vi.fn().mockResolvedValue({
@@ -247,7 +249,6 @@ describe('AcpAuthService', () => {
   });
 
   it('T-CAU4: logout result success → authRequired=true（authMethods 保留）并发布 auth:required', async () => {
-    mockRedisClient.get.mockResolvedValue(JSON.stringify(authMethods));
     const service = new AcpAuthService();
     service.start(mockIO as never);
 
@@ -270,7 +271,8 @@ describe('AcpAuthService', () => {
     });
   });
 
-  it('T-CAU4b: logout result 失败 → 状态不变、发布 auth:changed 带 error', async () => {
+  it('T-CAU4b: logout result 失败 → 状态不变（当前 authRequired 原值）、发布 auth:changed 带 error', async () => {
+    vi.mocked(readSessionAuthState).mockResolvedValue({ authRequired: false, authMethods });
     const service = new AcpAuthService();
     service.start(mockIO as never);
 
@@ -285,6 +287,7 @@ describe('AcpAuthService', () => {
     expect(publishedEvents('session:auth')[0]).toMatchObject({
       sessionId: 'sess-1',
       event: 'auth:changed',
+      authRequired: false,
       error: 'logout failed',
     });
   });

@@ -5,7 +5,7 @@ import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { sessionService } from './session.js';
-import { applySessionAuthState } from './acp-session-manager.js';
+import { applySessionAuthState, readSessionAuthState } from './acp-session-manager.js';
 
 /**
  * `session:auth` 通道（controller-api → agent-api，契约 §3 领域事件）。
@@ -270,11 +270,12 @@ export class AcpAuthService {
     });
 
     if (!success) {
-      // 失败：状态不变，仅回传失败结果与原因
+      // 失败：状态不变（读取当前 authRequired 原值，仅回传失败原因）
+      const state = await readSessionAuthState(sessionId);
       await publish(SESSION_AUTH_CHANNEL, {
         sessionId,
         event: 'auth:changed',
-        authRequired: true,
+        authRequired: state.authRequired,
         ...(error ? { error } : {}),
       });
       return;
@@ -282,25 +283,13 @@ export class AcpAuthService {
 
     // 成功：登出 = 回到未认证状态；authMethods 保留（可直接再认证）
     await applySessionAuthState(sessionId, { authRequired: true });
-    const authMethods = await this.readAuthMethods(sessionId);
+    const state = await readSessionAuthState(sessionId);
     await publish(SESSION_AUTH_CHANNEL, {
       sessionId,
       event: 'auth:required',
       authRequired: true,
-      authMethods,
+      authMethods: state.authMethods,
     });
-  }
-
-  /** 登出成功后重发 auth:required 需要原 authMethods（保留语义，不清空） */
-  private async readAuthMethods(sessionId: string): Promise<AcpAuthMethodPayload[]> {
-    const redis = getRedisClient();
-    try {
-      const cached = await redis.get(`session:${sessionId}:authMethods`);
-      if (cached) return JSON.parse(cached) as AcpAuthMethodPayload[];
-    } catch (err) {
-      this.logger.warn({ sessionId, err }, 'failed to read cached authMethods');
-    }
-    return [];
   }
 }
 
