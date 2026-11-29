@@ -1,0 +1,88 @@
+ZeroAsh Personal Revocable Public License (ZPRPL)
+
+Copyright (c) 2026 Zero Ash. All rights reserved.
+
+This project ("the Software") is a personal, source-available project owned
+exclusively by Zero Ash ("the Author").
+
+1. Ownership and Final Interpretation
+   All copyright, title, and intellectual property rights in and to the
+   Software belong solely and exclusively to the Author. To the fullest extent
+   permitted by applicable law, the Author retains the sole and final right of
+   interpretation regarding this License, the scope of any granted permissions,
+   and all matters relating to the Software. In the event of any ambiguity or
+   dispute, the Author's interpretation shall prevail.
+
+2. Conditional and Revocable Grant of License
+   Subject to your strict compliance with the terms of this License, the Author
+   hereby grants you a worldwide, royalty-free, non-exclusive, revocable
+   license (except where made perpetual and irrevocable under Section 5) to
+   use, copy, modify, and distribute the Software, provided that this copyright
+   notice and this License text are retained in all copies or substantial
+   portions of the Software.
+
+3. Open-Source Requirement for Modifications and Derivative Works
+   If you modify the Software or create any derivative work based on the
+   Software—specifically, any modification, extension, or derivative work that
+   would not exist but for the Software—you must publicly release the complete
+   corresponding source code of those modifications and derivative works as
+   open source (either under an OSI-approved open-source license or under this
+   License), while retaining the original copyright notice and attribution to
+   the Author.
+
+4. Right of Revocation (Non-Retroactive)
+   Except as expressly exempted in Section 5, the Author reserves the absolute
+   right to revoke or terminate this License, either generally or with respect
+   to any specific individual, group, or entity, at any time and for any reason
+   or no reason, upon notice (including direct notification or public notice
+   posted in the official repository).
+
+   - Non-Retroactivity: Revocation shall apply prospectively only and shall not
+     retroactively invalidate lawful use, modification, or distribution
+     performed prior to the effective time of revocation.
+   - Immediate Cessation: Upon receiving notice of revocation, you must
+     immediately cease all use, distribution, and modification of the Software
+     and any derivative works thereof.
+
+5. Exemptions from Revocation (Perpetual and Irrevocable Grant)
+   Notwithstanding Section 4, the following uses and entities are automatically
+   granted a perpetual, irrevocable license under this License and are exempt
+   from the Author's right of revocation, provided they continue to meet the
+   applicable qualifying criteria and comply with the remaining terms of this
+   License (including Sections 2 and 3):
+
+   a. Open-Source Projects:
+      Any bona fide open-source project that uses, references, incorporates, is
+      built upon, or relates to the Software or any of its components is
+      permanently permitted to use, copy, modify, and distribute the Software
+      and is exempt from revocation.
+
+   b. Public-Interest and Non-Profit Organizations:
+      Open-source foundations, charitable organizations, and other non-profit
+      or public-interest organizations operating not for profit are exempt from
+      revocation.
+
+   c. Students and Educational Institutions:
+      Schools, universities, and educational institutions (when using the
+      Software in an educational or academic setting), as well as individual
+      students, are exempt from revocation.
+
+6. Acceptance of Terms
+   By accessing, using, copying, modifying, or distributing the Software (in
+   whole or in part), you acknowledge that you have read, understood, and
+   unconditionally agree to be bound by all terms of this License. If you do
+   not agree to these terms, no license is granted to you, and you may not use,
+   copy, modify, or distribute the Software.
+
+7. Reservation of Rights
+   All rights not expressly granted under this License are reserved by the
+   Author. No license or right is granted by implication, estoppel, or
+   otherwise.
+
+8. Disclaimer of Warranty and Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
