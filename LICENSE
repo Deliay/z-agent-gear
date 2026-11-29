@@ -14,75 +14,128 @@ exclusively by Zero Ash ("the Author").
    dispute, the Author's interpretation shall prevail.
 
 2. Conditional and Revocable Grant of License
-   Subject to your strict compliance with the terms of this License, the Author
+   Subject to your strict compliance with all terms of this License, the Author
    hereby grants you a worldwide, royalty-free, non-exclusive, revocable
    license (except where made perpetual and irrevocable under Section 5) to
-   use, copy, modify, and distribute the Software, provided that this copyright
-   notice and this License text are retained in all copies or substantial
-   portions of the Software.
+   use, copy, modify, and distribute the Software, provided that:
+   a. This copyright notice and the full text of this License are retained in
+      all copies or substantial portions of the Software; and
+   b. The Software itself remains governed by this License. You may not
+      sublicense or relicense the Software in any manner that restricts,
+      removes, or circumvents the Author's rights or any obligations under this
+      License.
 
 3. Open-Source Requirement for Modifications and Derivative Works
    If you modify the Software or create any derivative work based on the
-   Software—specifically, any modification, extension, or derivative work that
-   would not exist but for the Software—you must publicly release the complete
-   corresponding source code of those modifications and derivative works as
-   open source (either under an OSI-approved open-source license or under this
-   License), while retaining the original copyright notice and attribution to
-   the Author.
+   Software—specifically, any modification, extension, component, or derivative
+   work that would not exist but for the Software—you must publicly release the
+   complete corresponding source code of such modifications and derivative
+   works as open source (under this License or a compatible OSI-approved
+   open-source license), while retaining the original copyright notice,
+   attribution to the Author, and the applicability of this License to the
+   Software.
+
+   This open-source obligation applies both when you distribute such
+   modifications or derivative works and when you make their functionality
+   accessible to third parties over a network (including SaaS, hosted, or cloud
+   deployments).
 
 4. Right of Revocation (Non-Retroactive)
    Except as expressly exempted in Section 5, the Author reserves the absolute
    right to revoke or terminate this License, either generally or with respect
-   to any specific individual, group, or entity, at any time and for any reason
-   or no reason, upon notice (including direct notification or public notice
-   posted in the official repository).
+   to any specific individual, group, or entity (including its parent entities,
+   subsidiaries, affiliates, and agents acting on its behalf), at any time and
+   for any reason or no reason, upon notice.
 
-   - Non-Retroactivity: Revocation shall apply prospectively only and shall not
+   - Notice: Revocation takes effect immediately upon the earlier of (i) direct
+     notification to the affected party, or (ii) publication of a revocation
+     notice in the Software's official repository.
+   - Non-Retroactivity: Revocation applies prospectively only and shall not
      retroactively invalidate lawful use, modification, or distribution
-     performed prior to the effective time of revocation.
-   - Immediate Cessation: Upon receiving notice of revocation, you must
-     immediately cease all use, distribution, and modification of the Software
+     performed in full compliance with this License prior to the effective time
+     of revocation.
+   - Immediate Cessation: Upon the effective time of revocation, the affected
+     party (and its affiliates and agents) must immediately cease all use,
+     modification, distribution, and network/hosted deployment of the Software
      and any derivative works thereof.
 
 5. Exemptions from Revocation (Perpetual and Irrevocable Grant)
-   Notwithstanding Section 4, the following uses and entities are automatically
-   granted a perpetual, irrevocable license under this License and are exempt
-   from the Author's right of revocation, provided they continue to meet the
-   applicable qualifying criteria and comply with the remaining terms of this
-   License (including Sections 2 and 3):
+   Notwithstanding Section 4, the following qualifying uses and entities are
+   automatically granted a perpetual, irrevocable license under this License
+   and are exempt from the Author's right of revocation, strictly for so long
+   as they continue to meet the qualifying criteria below and comply with all
+   other terms of this License (including Sections 2 and 3):
 
    a. Open-Source Projects:
-      Any bona fide open-source project that uses, references, incorporates, is
-      built upon, or relates to the Software or any of its components is
-      permanently permitted to use, copy, modify, and distribute the Software
-      and is exempt from revocation.
+      Any bona fide open-source project—meaning a project whose complete
+      corresponding source code is publicly and freely available to the general
+      public under an OSI-approved open-source license—that uses, references,
+      incorporates, is built upon, or relates to the Software or any of its
+      components is permanently permitted to use, copy, modify, and distribute
+      the Software and is exempt from revocation.
+      Anti-Laundering Rule: This exemption applies solely to the qualifying
+      open-source project itself. It does not extend to, nor shield from
+      revocation, any closed-source or proprietary product, service, or
+      commercial deployment that wraps, bundles, or incorporates the Software
+      or an exempt open-source project.
 
    b. Public-Interest and Non-Profit Organizations:
-      Open-source foundations, charitable organizations, and other non-profit
-      or public-interest organizations operating not for profit are exempt from
-      revocation.
+      Open-source foundations, charitable organizations, and other bona fide
+      non-profit or public-interest organizations operating not for profit are
+      exempt from revocation solely for their non-profit, public-interest
+      activities. This exemption may not be assigned, sublicensed, or used as a
+      proxy for any for-profit entity or commercial purpose.
 
    c. Students and Educational Institutions:
-      Schools, universities, and educational institutions (when using the
-      Software in an educational or academic setting), as well as individual
-      students, are exempt from revocation.
+      Schools, universities, and accredited educational institutions (solely
+      for non-commercial teaching, academic research, and internal educational
+      use), as well as individual students (solely for personal, non-commercial
+      learning, coursework, or academic research), are exempt from revocation.
+      This exemption does not apply to commercial products, paid services, or
+      work performed on behalf of a for-profit entity.
 
-6. Acceptance of Terms
-   By accessing, using, copying, modifying, or distributing the Software (in
-   whole or in part), you acknowledge that you have read, understood, and
-   unconditionally agree to be bound by all terms of this License. If you do
-   not agree to these terms, no license is granted to you, and you may not use,
-   copy, modify, or distribute the Software.
+6. Automatic Termination Upon Breach
+   Any failure to comply with any term of this License (including failure to
+   open-source modifications or derivative works under Section 3, removal of
+   copyright notices, or misuse of a Section 5 exemption) automatically and
+   immediately terminates all rights and exemptions granted to you under this
+   License from the moment of breach, without requiring prior notice from the
+   Author. Non-retroactivity under Section 4 does not excuse or legalize any
+   prior breach.
 
-7. Reservation of Rights
-   All rights not expressly granted under this License are reserved by the
-   Author. No license or right is granted by implication, estoppel, or
-   otherwise.
+7. Contributions
+   Unless explicitly agreed otherwise in writing by the Author, any
+   contribution (including pull requests, patches, or code submissions)
+   submitted to the official repository is provided under a perpetual,
+   irrevocable, worldwide, royalty-free license to the Author to use, modify,
+   distribute, relicense, and enforce as part of the Software.
 
-8. Disclaimer of Warranty and Limitation of Liability
-   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-   AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN
-   ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
-   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+8. No Trademark Rights or Endorsement
+   This License does not grant any rights to use the Author's name, "ZeroAsh",
+   "z-agent-gear", or any associated logos or trademarks, except as reasonably
+   required for attribution under Sections 2 and 3. You may not imply that your
+   modifications, derivative works, or services are endorsed by or affiliated
+   with the Author.
+
+9. Acceptance of Terms
+   By accessing, using, copying, modifying, hosting, or distributing the
+   Software (in whole or in part), you acknowledge that you have read,
+   understood, and unconditionally agree to be bound by all terms of this
+   License. If you do not agree to these terms, no license is granted to you,
+   and you may not use, copy, modify, host, or distribute the Software.
+
+10. Reservation of Rights and Severability
+    All rights not expressly granted under this License are reserved by the
+    Author. No license or right is granted by implication, estoppel, or
+    otherwise. If any provision of this License is held invalid or
+    unenforceable under applicable law, such provision shall be enforced to the
+    maximum extent permissible, and the remaining provisions shall remain in
+    full force and effect.
+
+11. Disclaimer of Warranty and Limitation of Liability
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN
+    AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN
+    CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
