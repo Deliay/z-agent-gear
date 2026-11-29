@@ -44,7 +44,7 @@ flowchart TD
 | F2 | agent-api 无 harness-login-service，`respondHarnessLogin` 为 fire-and-forget | `agent-api/src/graphql/resolvers/todo.ts:136-164` 直接 publish，无超时轮询 | 新增 `services/harness-login-service.ts` 落结果键，登录/登出/状态查询统一走它 |
 | F3 | `~/.kimi-code/credentials` 代码零引用 | 20261025 plan D1「平台不读写、不解析凭证文件」；全仓 grep 仅文档提及 | stat `*.json` 存在性判定与登出删除属**有意收窄放宽**（见 D5/D6） |
 | F4 | `ensureFresh()` / `hadToken` 是 kimi CLI 内部行为 | `kimi-login.ts:8` TTL 常量、`socketio-client.ts:785/:828/:1010` 三处 `authGate.ensure` 强制拦截 | TTL 语义与强制拦截是本仓代码，直接删除/降级即可，不依赖 CLI 改动 |
-| F5 | `KIMI_AUTH_CACHE_TTL_MS` 硬编码 30 分钟且无外部配置面 | `kimi-login.ts:8`、`auth-gate.ts:81-82/:116-117` | TTL 语义整体下线，常量随 Phase 1 删除 |
+| F5 | `KIMI_AUTH_CACHE_TTL_MS` 硬编码 5 分钟（`DEFAULT_KIMI_AUTH_CACHE_TTL_MS=300_000`）且无外部配置面 | `kimi-login.ts:8`、`auth-gate.ts:81-82/:116-117` | TTL 语义整体下线，常量随 Phase 1 删除 |
 | F6 | agent-gear 版本策略三处生效 | `acp-runtime-manager.ts:256` 阻断、`bridge.ts:890` harness 可用性、`bridge.ts:762` 自愈 | 版本门禁沿 `agentGearVersion` / `compareVersions`，阈值 2.26.0（D8） |
 | F7 | harness:login:succeeded 会 `DEL acp:options:<controllerId>:kimi_code` | `harness-login-manager.ts:226-227` | 登出/登录成功后必须同路径失效 options 键，防旧授权参数残留 |
 | F8 | 三处 `authGate.ensure` 调用点语义不同 | `socketio-client.ts:785`（会话 start）、`:828`（startWork）、`:1010`（发消息） | `:785/:1010` 降级为探测+提示；`:828` 拦截整体移除（功能点 5） |
@@ -223,6 +223,11 @@ aspire start
 | R3 | 登出二次确认（返工 3） | 复用 `ConfirmDialog`（标题「确认登出 Harness」，确认文案「确认登出」），确认后才调 `logoutHarness`。 |
 | R4 | 单飞行释放（返工 4） | controller-api 设置源请求表使「无 required 直接成功/失败/断线」也 publish `harness:login:resolved`，agent-api `markResolved` 释放；新增对应 controller-api 单测与 API 用例。 |
 | R5 | 文档与测试缺口（返工 5） | 修正 agent-web AGENTS 中「（未见）」笔误；E2E 覆盖取消后重试 / 登录后状态自动更新 / 登出二次确认；API T-HGL 单飞行改为无条件断言（fake 控制器不自动成功）并新增取消释放用例。 |
+| R6 | **HarnessType 大小写（返工二轮阻断 1）** | 云电脑 `harnessTypes` 为契约大写枚举（`KIMI_CODE`），与 ACP slug（`kimi_code`）不同：前端新增 `HARNESS_TYPE_FOR_SERVER` 单一映射并把候选判定入参收紧为 `HarnessType[]`；后端新增 `HARNESS_TYPE_FOR_ACP_SERVER`（`HARNESS_ACP_TYPES` 反向派生）并用于聚合候选；云电脑 `CloudHost` 查询补 `...actorFilter(userId)`。单测夹具改为真实大写取值并补「云电脑 + KIMI_CODE → 候选 / 聚合 LOGGED_IN」正例；新增组件用例（云/非云）与 API 云候选用例。 |
+| R7 | 断线重复 resolved（返工二轮次要 2） | `clearForSocket` 以 `Set` 去重：同一 requestId 同时在 pending 与设置源请求表时只 publish 一次；新增双表断线用例。 |
+| R8 | 失败文案与归属键回收（返工二轮次要 3） | ack 失败无 error 时按 `status` 映射 `harness login cancelled/expired/failed`；`clearInFlight` 同步回收 `harness:login:owner:{requestId}`；新增 T-HGL-F1/F2。 |
+| R9 | 领域模型 TTL 口径（返工二轮次要 4） | `50-会话与交互/00` 与计划 F5 的「30 分钟 TTL」更正为 5 分钟（`DEFAULT_KIMI_AUTH_CACHE_TTL_MS=300_000`）。 |
+| R10 | 设置页体验（返工二轮次要 5） | `?section=harness-login` 深链改为「候选就绪后有限重试定位」；`startHarnessLogin` 回执后立即 + 1.5s 各刷新一次（覆盖无 required 的快速路径）。 |
 
 ## 10. 相关文档
 

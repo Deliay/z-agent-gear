@@ -28,6 +28,11 @@ export const HARNESS_ACP_TYPES: Record<HarnessType, string> = {
   DEEPSEEK_HARNESS: 'deepseek_harness',
 };
 
+/** 反向映射（ACP ServerType slug → HarnessType 大写枚举），供云电脑 harnessTypes 判定复用。 */
+export const HARNESS_TYPE_FOR_ACP_SERVER: Record<string, HarnessType> = Object.fromEntries(
+  Object.entries(HARNESS_ACP_TYPES).map(([harnessType, acpType]) => [acpType, harnessType as HarnessType]),
+) as Record<string, HarnessType>;
+
 /**
  * 前台云电脑（集合 `cloudhosts`）。
  *

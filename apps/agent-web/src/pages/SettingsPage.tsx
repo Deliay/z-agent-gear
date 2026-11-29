@@ -138,16 +138,31 @@ export default function SettingsPage() {
   const [activeSectionId, setActiveSectionId] = useState<string>('account-section');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
-  // 会话页未登录提示深链：/settings?section=harness-login → 滚动到 Harness 登录分区
+  // 会话页未登录提示深链：/settings?section=harness-login → 候选就绪、分区渲染后再滚动定位
+  // （冷加载时 homeOverview 未到，一次性 setTimeout 会落空 → 有限重试）
+  const harnessDeepLink = searchParams.get('section') === 'harness-login';
   useEffect(() => {
-    if (searchParams.get('section') !== 'harness-login') return;
-    const timer = setTimeout(() => {
-      document.getElementById('harness-login-section')?.scrollIntoView({ behavior: 'smooth' });
-    }, 0);
-    return () => clearTimeout(timer);
-    // 仅挂载时处理一次
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!harnessDeepLink || !harnessLoginAvailable) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tryScroll = () => {
+      if (cancelled) return;
+      const el = document.getElementById('harness-login-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+      attempts += 1;
+      if (attempts >= 20) return;
+      timer = setTimeout(tryScroll, 100);
+    };
+    timer = setTimeout(tryScroll, 0);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [harnessDeepLink, harnessLoginAvailable]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;

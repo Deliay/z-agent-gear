@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { GraphQLError } from 'graphql';
 import { Controller } from '../models/controller.js';
-import { CloudHost } from '../models/cloud-host.js';
+import { CloudHost, HARNESS_TYPE_FOR_ACP_SERVER, type HarnessType } from '../models/cloud-host.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
@@ -26,6 +26,9 @@ export const HARNESS_CONTROLLER_OFFLINE_ERROR = 'controller offline';
 export const HARNESS_LOGIN_IN_PROGRESS_ERROR = 'login already in progress';
 export const HARNESS_VERSION_TOO_OLD_ERROR = 'controller agent-gear version too old';
 export const HARNESS_LOGIN_TIMEOUT_ERROR = 'harness login timed out';
+export const HARNESS_LOGIN_FAILED_ERROR = 'harness login failed';
+export const HARNESS_LOGIN_CANCELLED_ERROR = 'harness login cancelled';
+export const HARNESS_LOGIN_EXPIRED_ERROR = 'harness login expired';
 export const HARNESS_LOGOUT_TIMEOUT_ERROR = 'harness logout timed out';
 export const HARNESS_STATUS_TIMEOUT_ERROR = 'harness status timed out';
 
@@ -117,7 +120,12 @@ export class HarnessLoginService {
       throw error;
     }
 
-    const outcome = await this.poll<{ dispatched?: boolean; success?: boolean; error?: string }>(
+    const outcome = await this.poll<{
+      dispatched?: boolean;
+      success?: boolean;
+      status?: string;
+      error?: string;
+    }>(
       `harness:login:${requestId}`,
       this.ackAttempts,
     );
@@ -131,7 +139,7 @@ export class HarnessLoginService {
     }
     if (outcome.result.success === false && outcome.result.dispatched !== true) {
       this.clearInFlight(requestId);
-      throw new GraphQLError(outcome.result.error || HARNESS_LOGIN_TIMEOUT_ERROR);
+      throw new GraphQLError(outcome.result.error || mapLoginFailure(outcome.result.status));
     }
     return { requestId, dispatched: true };
   }
@@ -263,6 +271,8 @@ export class HarnessLoginService {
     if (this.inFlight.get(controllerId)?.requestId === requestId) {
       this.inFlight.delete(controllerId);
     }
+    // 失败/超时/取消同样回收归属键，避免 respondHarnessLogin(cancel) 对未运行登录返回 true
+    void this.forgetOwner(requestId);
   }
 
   private assertServerType(serverType: string): void {
@@ -321,11 +331,13 @@ export class HarnessLoginService {
         const host = await CloudHost.findOne({
           controllerId: String(controller._id),
           deletedAt: null,
+          ...actorFilter(userId),
         })
           .select('harnessTypes')
           .lean();
-        const harnessTypes = (host as { harnessTypes?: string[] } | null)?.harnessTypes ?? [];
-        if (!harnessTypes.includes(KIMI_SERVER_TYPE)) continue;
+        // 云电脑 harnessTypes 为契约 HarnessType 大写枚举（KIMI_CODE），≠ ACP slug（kimi_code）
+        const harnessTypes = (host as { harnessTypes?: HarnessType[] } | null)?.harnessTypes ?? [];
+        if (!harnessTypes.includes(HARNESS_TYPE_FOR_ACP_SERVER[KIMI_SERVER_TYPE])) continue;
       }
       return String(controller._id);
     }
@@ -353,6 +365,13 @@ function mapStatus(status: string | undefined): HarnessLoginStatusValue {
   if (status === 'logged_in') return 'LOGGED_IN';
   if (status === 'logged_out') return 'LOGGED_OUT';
   return 'UNKNOWN';
+}
+
+/** 终态失败文案按 status 映射（无 error 时不再误报超时）。 */
+function mapLoginFailure(status: string | undefined): string {
+  if (status === 'cancelled') return HARNESS_LOGIN_CANCELLED_ERROR;
+  if (status === 'expired') return HARNESS_LOGIN_EXPIRED_ERROR;
+  return HARNESS_LOGIN_FAILED_ERROR;
 }
 
 export const harnessLoginService = new HarnessLoginService();

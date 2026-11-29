@@ -550,9 +550,17 @@ export class HarnessLoginManager {
 
   /** controller 断线收敛：发布 resolved(failed) 并清注册表，挂起动作由超时守卫的绝对上限结算。 */
   clearForSocket(socketId: string): void {
+    // 设备码产生后同一 requestId 同时存在于两张表：pending 优先，settings 侧去重避免重复 publish
+    const resolved = new Set<string>();
+    for (const [requestId, pending] of this.pendingRequests) {
+      if (pending.socketId !== socketId) continue;
+      resolved.add(requestId);
+    }
     for (const [requestId, settings] of this.settingsRequests) {
       if (settings.socketId !== socketId) continue;
       this.settingsRequests.delete(requestId);
+      if (resolved.has(requestId)) continue;
+      resolved.add(requestId);
       void Promise.resolve()
         .then(() => publish(RESOLVED_CHANNEL, {
           requestId: settings.requestId,

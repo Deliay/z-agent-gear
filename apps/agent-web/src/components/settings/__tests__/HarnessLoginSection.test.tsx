@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import HarnessLoginSection from '../HarnessLoginSection';
 import { hasHarnessLoginCandidate, isHarnessLoginCandidate } from '@/lib/harness-login';
-import type { ControllerData } from '@/graphql/types';
+import type { ControllerData, HarnessType } from '@/graphql/types';
 import { START_HARNESS_LOGIN } from '@/graphql/mutations';
 
 const START_HARNESS_LOGIN_DOC = START_HARNESS_LOGIN;
@@ -93,7 +93,7 @@ describe('harness login candidate 判定（T-HGG）', () => {
   });
 
   it('云电脑需 harnessTypes 含 kimi_code 且未软删', () => {
-    const cloud = (harnessTypes: string[], deletedAt: string | null = null) =>
+    const cloud = (harnessTypes: HarnessType[], deletedAt: string | null = null) =>
       controller({
         type: 'cloud',
         cloudHost: {
@@ -116,14 +116,17 @@ describe('harness login candidate 判定（T-HGG）', () => {
           agentGearVersion: null,
         },
       });
-    expect(isHarnessLoginCandidate(cloud(['kimi_code']))).toBe(true);
-    expect(isHarnessLoginCandidate(cloud(['opencode']))).toBe(false);
-    expect(isHarnessLoginCandidate(cloud(['kimi_code'], '2026-01-01T00:00:00Z'))).toBe(false);
+    // 契约 HarnessType 为大写枚举：KIMI_CODE 命中，OPENCODE 不命中
+    expect(isHarnessLoginCandidate(cloud(['KIMI_CODE']))).toBe(true);
+    expect(isHarnessLoginCandidate(cloud(['OPENCODE']))).toBe(false);
+    expect(isHarnessLoginCandidate(cloud(['KIMI_CODE'], '2026-01-01T00:00:00Z'))).toBe(false);
   });
 });
 
 describe('HarnessLoginSection（设置页登录分区）', () => {
   it('展示登录态与「立即登录/登出」，点击发起登录', async () => {
+    const refetchStatus = vi.fn();
+    mockUseQuery.mockReturnValue({ data: { harnessLoginStatus: 'LOGGED_OUT' }, refetch: refetchStatus });
     render(<HarnessLoginSection />);
     expect(screen.getByTestId('harness-login-status')).toHaveTextContent('未登录');
 
@@ -132,6 +135,8 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
       variables: { input: { controllerId: 'ctrl-1', serverType: 'kimi_code' } },
     }));
     expect(mockToastSuccess).toHaveBeenCalled();
+    // 已登录快速路径不产生 required（无弹窗）→ 回执后也刷新登录态
+    await waitFor(() => expect(refetchStatus).toHaveBeenCalled());
   });
 
   it('登出需二次确认，确认后才调用 logoutHarness', async () => {
@@ -200,6 +205,74 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
 
   it('无合格控制器时不渲染（旧版隐藏入口，D8）', () => {
     mockHome.mockReturnValue({ data: { controllers: [controller({ version: '2.25.0' })] } });
+    const { container } = render(<HarnessLoginSection />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('云电脑 + harnessTypes=[KIMI_CODE] 时渲染分区（主使用场景）', () => {
+    mockHome.mockReturnValue({
+      data: {
+        controllers: [
+          controller({
+            type: 'cloud',
+            name: '云电脑 Kimi',
+            cloudHost: {
+              id: 'ch',
+              name: '云电脑 Kimi',
+              status: 'RUNNING',
+              harnessTypes: ['KIMI_CODE'],
+              defaultSessionId: null,
+              activeSessionCount: 0,
+              failureReason: null,
+              deletedAt: null,
+              defaultWorkspace: null,
+              hasDefaultWorkspace: false,
+              workloadInstalling: false,
+              githubAccountId: null,
+              workspaceId: null,
+              storage: null,
+              storageRestoring: false,
+              spec: null,
+              agentGearVersion: null,
+            },
+          }),
+        ],
+      },
+    });
+    render(<HarnessLoginSection />);
+    expect(screen.getByRole('heading', { name: 'Harness 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '立即登录' })).toBeEnabled();
+  });
+
+  it('云电脑 harnessTypes 不含 KIMI_CODE 时不渲染', () => {
+    mockHome.mockReturnValue({
+      data: {
+        controllers: [
+          controller({
+            type: 'cloud',
+            cloudHost: {
+              id: 'ch',
+              name: '云电脑 OpenCode',
+              status: 'RUNNING',
+              harnessTypes: ['OPENCODE'],
+              defaultSessionId: null,
+              activeSessionCount: 0,
+              failureReason: null,
+              deletedAt: null,
+              defaultWorkspace: null,
+              hasDefaultWorkspace: false,
+              workloadInstalling: false,
+              githubAccountId: null,
+              workspaceId: null,
+              storage: null,
+              storageRestoring: false,
+              spec: null,
+              agentGearVersion: null,
+            },
+          }),
+        ],
+      },
+    });
     const { container } = render(<HarnessLoginSection />);
     expect(container).toBeEmptyDOMElement();
   });

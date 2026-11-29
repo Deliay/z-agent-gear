@@ -6,7 +6,10 @@ vi.mock('../services/workspace-context.js', () => ({ actorFilter: (userId: strin
 vi.mock('../models/controller.js', () => ({
   Controller: { findOne: vi.fn(), find: vi.fn() },
 }));
-vi.mock('../models/cloud-host.js', () => ({ CloudHost: { findOne: vi.fn() } }));
+vi.mock('../models/cloud-host.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../models/cloud-host.js')>();
+  return { ...actual, CloudHost: { findOne: vi.fn() } };
+});
 
 import {
   HarnessLoginService,
@@ -157,8 +160,15 @@ describe('HarnessLoginService', () => {
     vi.mocked(Controller.find).mockReturnValue({
       sort: () => ({ lean: async () => [{ _id: 'ctrl-cloud', type: 'cloud', version: '2.26.0' }] }),
     } as never);
+    // 云电脑 harnessTypes 为契约大写枚举：KIMI_CODE 命中 → 走探测并返回 LOGGED_IN
     vi.mocked(CloudHost.findOne).mockReturnValue({
-      select: () => ({ lean: async () => ({ harnessTypes: ['opencode'] }) }),
+      select: () => ({ lean: async () => ({ harnessTypes: ['KIMI_CODE'] }) }),
+    } as never);
+    redis.get.mockResolvedValue(JSON.stringify({ success: true, status: 'logged_in' }));
+    await expect(service.resolveSettingsStatus('u1')).resolves.toBe('LOGGED_IN');
+
+    vi.mocked(CloudHost.findOne).mockReturnValue({
+      select: () => ({ lean: async () => ({ harnessTypes: ['OPENCODE'] }) }),
     } as never);
     await expect(service.resolveSettingsStatus('u1')).resolves.toBe('UNKNOWN');
   });
@@ -216,5 +226,46 @@ describe('HarnessLoginService（设置源取消，D10）', () => {
     redis.get.mockResolvedValue(null);
     await expect(service.cancelOwnedByUser('u1', 'req-missing')).resolves.toBe(false);
     expect(publish).not.toHaveBeenCalled();
+  });
+});
+
+describe('HarnessLoginService（失败文案与归属键回收）', () => {
+  let service: HarnessLoginService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+    vi.mocked(publish).mockResolvedValue(undefined as never);
+    redis.get.mockResolvedValue(null);
+    redis.set.mockResolvedValue('OK');
+    redis.del.mockResolvedValue(1);
+    vi.mocked(Controller.findOne).mockReturnValue(controllerQuery(ONLINE_CONTROLLER) as never);
+    service = new HarnessLoginService({
+      pollIntervalMs: 1,
+      ackAttempts: 3,
+      logoutAttempts: 3,
+      statusAttempts: 3,
+    });
+  });
+
+  it('T-HGL-F1: 终态 cancelled 无 error → 文案按 status 映射（不误报超时）并回收归属键', async () => {
+    redis.get.mockResolvedValue(JSON.stringify({ success: false, status: 'cancelled' }));
+    await expect(
+      service.start({ userId: 'u1', controllerId: 'ctrl-1', serverType: 'kimi_code' }),
+    ).rejects.toThrow('harness login cancelled');
+    await vi.waitFor(() => {
+      expect(redis.del).toHaveBeenCalledWith(expect.stringContaining('harness:login:owner:'));
+    });
+  });
+
+  it('T-HGL-F2: ack 超时 → harness login timed out 且回收归属键', async () => {
+    redis.get.mockResolvedValue(null);
+    await expect(
+      service.start({ userId: 'u1', controllerId: 'ctrl-1', serverType: 'kimi_code' }),
+    ).rejects.toThrow('harness login timed out');
+    await vi.waitFor(() => {
+      expect(redis.del).toHaveBeenCalledWith(expect.stringContaining('harness:login:owner:'));
+    });
+    expect(service.isInFlight('ctrl-1')).toBe(false);
   });
 });

@@ -155,6 +155,8 @@ pnpm run test    # Run tests
   **未输出设备码**（无 `required` → 无 pending），上行 `succeeded`/`failed` 也按请求表归属**必 publish
   `harness:login:resolved`**，释放 agent-api 单飞行并驱动 SSE；socket 断线时逐条 publish `failed`
   （`controller disconnected`）。`harness:login:cancel` 在无 pending 时同样按请求表定向 emit。
+  **断线去重**：设备码产生后同一 requestId 同时在 pending 与请求表，`clearForSocket` 以 `Set` 去重，
+  同一 requestId 只 publish 一次（避免前端重复 toast）。
 - **结果键**（`EX 120`，对齐 `acp:authenticate:{requestId}` 先例）：`harness:login:{requestId}`
   （下发成功即写 ack `{dispatched:true}`；上行 `succeeded`/`failed` 复写同键为终态
   `{success, status:'succeeded'|'failed'|'cancelled'|'expired', account?/error?}`）、

@@ -94,6 +94,15 @@ export default function HarnessLoginSection() {
     refreshStatus();
   }, [controllerId, refreshStatus]);
 
+  // 发起登录后的延迟兜底刷新（快速路径无弹窗）
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, []);
+
   const handleStart = async () => {
     if (!controllerId) return;
     try {
@@ -101,6 +110,13 @@ export default function HarnessLoginSection() {
         variables: { input: { controllerId, serverType: HARNESS_SERVER_TYPE } },
       });
       toast.success('已发起登录，请按弹窗提示完成授权');
+      // 已登录快速路径不产生 required（无弹窗）→ 回执后立即与稍后各刷新一次，保证状态自动更新
+      refreshStatus();
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        refreshStatus();
+      }, 1500);
     } catch (error) {
       logger.error({ err: error }, 'start harness login failed');
       toast.error(error instanceof Error ? error.message : '发起登录失败，请重试');

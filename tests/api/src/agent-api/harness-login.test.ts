@@ -783,3 +783,44 @@ describe('Harness Login API: 设置项主动发起', () => {
     expect(['controller offline', 'controller not found']).toContain(body.errors?.[0]?.message);
   });
 });
+
+describe.skipIf(!HAS_MONGO)('Harness Login API: 云电脑（KIMI_CODE）候选', () => {
+  it('T-HGG-CLOUD: 云电脑 harnessTypes=[KIMI_CODE] → settingsOverview 探测为 LOGGED_IN', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken);
+    const db = await mongoDb();
+    if (!db) throw new Error('MONGODB_URI required');
+    const controllerDoc = await db
+      .collection('controllers')
+      .findOne({ _id: new mongoose.Types.ObjectId(controllerId) });
+    if (!controllerDoc) throw new Error('controller doc not found');
+
+    try {
+      // 标记为云电脑控制器并插入云电脑（harnessTypes 为契约大写枚举）
+      await db
+        .collection('controllers')
+        .updateOne({ _id: controllerDoc._id }, { $set: { type: 'cloud' } });
+      await db.collection('cloudhosts').insertOne({
+        userId: controllerDoc.userId,
+        tenantId: controllerDoc.tenantId,
+        controllerId,
+        name: 'hl-cloud-host',
+        status: 'RUNNING',
+        harnessTypes: ['KIMI_CODE'],
+        deletedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const res = await gqlRequest(SETTINGS_HARNESS_STATUS, undefined, authToken);
+      const body = await res.json();
+      expect(body.errors).toBeUndefined();
+      expect(body.data.settingsOverview.harnessLoginStatus).toBe('LOGGED_IN');
+    } finally {
+      await db.collection('cloudhosts').deleteMany({ controllerId });
+      await db
+        .collection('controllers')
+        .updateOne({ _id: controllerDoc._id }, { $set: { type: 'local' } });
+      client.disconnect();
+    }
+  });
+});

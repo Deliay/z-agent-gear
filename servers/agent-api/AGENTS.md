@@ -161,8 +161,12 @@ pnpm run start   # Start production server
   返回 true，未命中仍抛 `Todo item not found or already handled`（不泄露存在性）。终态 `markResolved` 同时清理归属键。
 - **单飞行释放**：不再只依赖 `required → resolved`——controller-api 对设置源命令按 requestId 维护归属，
   无设备码直接成功/失败/断线也 publish `harness:login:resolved`，agent-api 订阅侧 `markResolved` 释放。
-- **设置页聚合**：`harnessLoginStatus` 分支选取当前用户首个在线控制器（云电脑需 `harnessTypes` 含 `kimi_code`，
-  跳过 `<2.26.0` 旧版避免空等）探测，无候选/任一失败 degrade `UNKNOWN`（D9）。
+- **设置页聚合**：`harnessLoginStatus` 分支选取当前用户首个在线控制器（云电脑需 `harnessTypes` 含
+  **`KIMI_CODE`**——经 `HARNESS_TYPE_FOR_ACP_SERVER` 从 ACP slug 映射为契约大写枚举，并对云电脑查询加
+  `...actorFilter(userId)`；跳过 `<2.26.0` 旧版避免空等）探测，无候选/任一失败 degrade `UNKNOWN`（D9）。
+- **失败文案**：`startHarnessLogin` ack 失败无 `error` 时按终态 `status` 映射
+  `harness login cancelled / harness login expired / harness login failed`（不再误报 timed out）；
+  任一失败分支（含 ack 超时）同时回收归属键 `harness:login:owner:{requestId}`。
 - 回归：`services/harness-login-service.test.ts`（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO）、
   `graphql/resolvers/settings.test.ts`（15 分支）、`graphql/schemas/settings.test.ts`（枚举双写）、
   `tests/api/src/agent-api/harness-login.test.ts`（设置项主动发起 API 组）。

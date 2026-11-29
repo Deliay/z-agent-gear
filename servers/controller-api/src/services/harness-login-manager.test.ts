@@ -405,5 +405,18 @@ describe('HarnessLoginManager', () => {
         ]);
       });
     });
+
+    it('T-HLM: 设备码产生后断线不重复 publish resolved（双表去重）', async () => {
+      await manager.handleLoginStart({ requestId: 'req-both', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      // 设置源也经过 required 建 pending（同一 requestId 同时出现在两张表）
+      await manager.handleLoginRequired(socket as never, { ...VALID_REQUIRED, requestId: 'req-both', trigger: 'settings' } as never);
+      manager.clearForSocket(socket.id);
+      await vi.waitFor(() => {
+        const resolvedEvents = published('harness:login:resolved').filter(
+          (item) => item.requestId === 'req-both',
+        );
+        expect(resolvedEvents).toHaveLength(1);
+      });
+    });
   });
 });
