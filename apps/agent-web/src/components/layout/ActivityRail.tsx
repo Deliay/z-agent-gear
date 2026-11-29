@@ -9,6 +9,7 @@ import {
   PanelLeftOpen,
   Server,
   Settings,
+  Users,
 } from 'lucide-react';
 import type { ContextDomainKey } from '@/lib/sidebar-prefs';
 
@@ -38,6 +39,7 @@ const DOMAIN_ITEMS: Array<{
 }> = [
   { key: 'sessions', label: '会话', icon: MessageSquare },
   { key: 'workflows', label: '工作流', icon: GitBranch },
+  { key: 'workgroups', label: '工作组', icon: Users },
   { key: 'knowledgeBases', label: '知识库', icon: BookOpen },
   { key: 'hosts', label: '主机', icon: Server },
 ];
@@ -65,13 +67,14 @@ function resolveActiveRailKey(
   if (pathname.startsWith('/settings')) return 'settings';
   if (pathname.startsWith('/sessions')) return 'sessions';
   if (pathname.startsWith('/workflows')) return 'workflows';
+  if (pathname.startsWith('/workgroups')) return 'workgroups';
   if (pathname.startsWith('/knowledge-bases')) return 'knowledgeBases';
   return 'home';
 }
 
 /**
  * 三层工作区架构之一级导航轨（Activity Rail，56px 固定窄轨，Surface-0 `bg-rail`）：
- * - 顶部：工作台概览（Home）与四大核心工作域（会话 / 工作流 / 知识库 / 主机）
+ * - 顶部：工作台概览（Home）与五大核心工作域（会话 / 工作流 / 工作组 / 知识库 / 主机）
  * - 底部：在线主机计数、二级列表栏折叠开关（⌘B）、费用中心（Billing）与设置中心（Settings）
  */
 export default function ActivityRail({

@@ -57,6 +57,7 @@ import * as migration026ExternalLogins from './migrations/026-external-logins.js
 import * as migration027OidcBindingOptimization from './migrations/027-oidc-binding-optimization.js';
 import * as migration028KnowledgeBase from './migrations/028-knowledge-base.js';
 import * as migration029GithubBindingPerRepo from './migrations/029-github-binding-per-repo.js';
+import * as migration030WorkgroupIndexes from './migrations/030-workgroup-indexes.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
@@ -79,6 +80,7 @@ import { interruptRetryScheduler } from './services/workflow/interrupt-retry-sch
 import { registerPrCheckRunSyncHooks } from './services/workflow/pr-check-run-sync.js';
 import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscriber.js';
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
+import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 
 const app = express();
 
@@ -232,6 +234,7 @@ async function start() {
       migration027OidcBindingOptimization,
       migration028KnowledgeBase,
       migration029GithubBindingPerRepo,
+      migration030WorkgroupIndexes,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -314,6 +317,10 @@ async function start() {
         });
       }
     });
+
+    // 工作组成员会话意外 ended/removed → 成员置 FAILED（Dashboard 显示异常，PRD 3.5）
+    startWorkgroupMemberStatusSync();
+    logger.info({ component: 'workgroup-member-status-sync' }, 'workgroup member status sync started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();

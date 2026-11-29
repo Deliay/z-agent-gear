@@ -18,6 +18,7 @@ export interface ContextPanelHeaderProps {
 const MOBILE_DOMAINS: Array<{ key: ContextDomainKey; label: string }> = [
   { key: 'sessions', label: '会话' },
   { key: 'workflows', label: '工作流' },
+  { key: 'workgroups', label: '工作组' },
   { key: 'knowledgeBases', label: '知识库' },
   { key: 'hosts', label: '主机' },
 ];
@@ -52,7 +53,7 @@ export default function ContextPanelHeader({
           role="tablist"
           aria-label="切换领域"
           data-testid="mobile-domain-tabs"
-          className="grid grid-cols-4 gap-1 rounded-lg border border-sidebar-border bg-background/60 p-0.5"
+          className="grid grid-cols-5 gap-1 rounded-lg border border-sidebar-border bg-background/60 p-0.5"
         >
           {MOBILE_DOMAINS.map((item) => {
             const active = item.key === activeDomain;

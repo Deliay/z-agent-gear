@@ -660,6 +660,8 @@ export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
   | 'CONTROLLER_MISSING'
   | 'CLOUD_HOST_DESTROYED'
+  | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_ARCHIVED'
 
 export interface SessionData {
   id: string

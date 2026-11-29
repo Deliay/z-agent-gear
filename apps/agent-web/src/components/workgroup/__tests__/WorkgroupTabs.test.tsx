@@ -1,0 +1,200 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { WorkgroupMemberData, WorkgroupMessageData } from '@/graphql/workgroup';
+import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
+import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
+import WorkgroupGraphTab from '../WorkgroupGraphTab';
+
+vi.mock('@apollo/client/react', () => ({
+  useLazyQuery: () => [vi.fn(), { loading: false }],
+}));
+
+vi.mock('@xyflow/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xyflow/react')>();
+  return {
+    ...actual,
+    ReactFlow: ({
+      nodes,
+      edges,
+    }: {
+      nodes: Array<{ id: string; data: { label: string } }>;
+      edges: Array<{ id: string; label?: string }>;
+    }) => (
+      <div data-testid="react-flow-mock">
+        {nodes.map((node) => (
+          <span key={node.id} data-testid={`graph-node-${node.id}`}>
+            {node.data.label}
+          </span>
+        ))}
+        {edges.map((edge) => (
+          <span key={edge.id} data-testid={`graph-edge-${edge.id}`}>
+            {edge.label}
+          </span>
+        ))}
+      </div>
+    ),
+    Background: () => null,
+    Controls: () => null,
+  };
+});
+
+const members: WorkgroupMemberData[] = [
+  {
+    id: 'm-1',
+    slug: 'orchestrator',
+    kind: 'ORCHESTRATOR',
+    subject: '编排者',
+    statusSubject: '拆解任务',
+    statusDescription: '正在安排角色',
+    state: 'ACTIVE',
+    sessionId: 's-1',
+    createdAt: '2026-11-28T00:00:00.000Z',
+    destroyedAt: null,
+  },
+  {
+    id: 'm-2',
+    slug: 'backend',
+    kind: 'MEMBER',
+    subject: '后端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'DESTROYED',
+    sessionId: 's-2',
+    createdAt: '2026-11-28T00:01:00.000Z',
+    destroyedAt: '2026-11-28T01:00:00.000Z',
+  },
+  {
+    id: 'm-3',
+    slug: 'frontend',
+    kind: 'MEMBER',
+    subject: '前端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'FAILED',
+    sessionId: null,
+    createdAt: '2026-11-28T00:01:30.000Z',
+    destroyedAt: null,
+  },
+];
+
+const messages: WorkgroupMessageData[] = [
+  {
+    id: 'msg-1',
+    slug: 'm1',
+    subject: '审查代码',
+    description: '请检查依赖图实现',
+    sender: 'orchestrator',
+    receivers: ['backend'],
+    createdAt: '2026-11-28T00:02:00.000Z',
+  },
+  {
+    id: 'msg-2',
+    slug: 'm2',
+    subject: '全员通告',
+    description: '今天 18:00 收工',
+    sender: 'orchestrator',
+    receivers: [],
+    createdAt: '2026-11-28T00:03:00.000Z',
+  },
+  {
+    id: 'msg-3',
+    slug: 'm3',
+    subject: '审查代码',
+    description: '再次审查',
+    sender: 'orchestrator',
+    receivers: ['backend'],
+    createdAt: '2026-11-28T00:04:00.000Z',
+  },
+];
+
+describe('WorkgroupDashboardTab', () => {
+  it('渲染成员行、角色徽标、状态与当前状态描述，并支持行点击切换', () => {
+    const onSelectMember = vi.fn();
+    render(
+      <WorkgroupDashboardTab
+        members={members}
+        selectedSlug="orchestrator"
+        onSelectMember={onSelectMember}
+      />,
+    );
+
+    expect(screen.getByTestId('workgroup-member-row-orchestrator')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-member-row-backend')).toBeInTheDocument();
+
+    const orchestratorRow = screen.getByTestId('workgroup-member-row-orchestrator');
+    // 编排者徽标 + 角色主题（同文案）
+    expect(within(orchestratorRow).getAllByText('编排者')).toHaveLength(2);
+    expect(within(orchestratorRow).getByText('活跃')).toBeInTheDocument();
+    expect(within(orchestratorRow).getByText('拆解任务')).toBeInTheDocument();
+
+    const backendRow = screen.getByTestId('workgroup-member-row-backend');
+    expect(within(backendRow).getByText('后端开发')).toBeInTheDocument();
+    expect(within(backendRow).getByText('已销毁')).toBeInTheDocument();
+    expect(within(backendRow).getByText('会话已结束，可只读回看。')).toBeInTheDocument();
+    expect(within(screen.getByTestId('workgroup-member-row-frontend')).getByText('失败')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-row-backend'));
+    expect(onSelectMember).toHaveBeenCalledWith(expect.objectContaining({ slug: 'backend' }));
+  });
+
+  it('归档时展示只读提示', () => {
+    render(
+      <WorkgroupDashboardTab members={members} onSelectMember={vi.fn()} archived />,
+    );
+    expect(screen.getByTestId('workgroup-dashboard-archived')).toBeInTheDocument();
+  });
+});
+
+describe('WorkgroupMessagesTab', () => {
+  it('渲染消息元数据（发送者 → 接收者 / 全员），展开时按需加载正文', async () => {
+    const onLoadBody = vi.fn(async () => '消息正文内容');
+    render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
+
+    expect(screen.getByTestId('workgroup-message-row-m1')).toBeInTheDocument();
+    expect(screen.getAllByText('审查代码')).toHaveLength(2);
+    expect(screen.getByText('请检查依赖图实现')).toBeInTheDocument();
+    // 定向消息展示接收者；广播展示「全员」
+    expect(screen.getByTestId('workgroup-message-row-m2')).toHaveTextContent('全员');
+    expect(onLoadBody).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
+
+    await waitFor(() => expect(onLoadBody).toHaveBeenCalledWith('msg-1'));
+    expect(await screen.findByText('消息正文内容')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-message-body-m1')).toBeInTheDocument();
+  });
+
+  it('正文加载失败时就地展示错误（不吞错）', async () => {
+    const onLoadBody = vi.fn(async () => {
+      throw new Error('正文加载失败');
+    });
+    render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
+
+    fireEvent.click(screen.getByTestId('workgroup-message-row-m2'));
+
+    expect(await screen.findByText('正文加载失败')).toBeInTheDocument();
+  });
+
+  it('无消息时展示空态', () => {
+    render(<WorkgroupMessagesTab messages={[]} />);
+    expect(screen.getByText('暂无消息')).toBeInTheDocument();
+  });
+});
+
+describe('WorkgroupGraphTab', () => {
+  it('按成员渲染节点、按同向消息聚合边并展示主题 ×次数', () => {
+    render(<WorkgroupGraphTab members={members} messages={messages} />);
+
+    expect(screen.getByTestId('react-flow-mock')).toBeInTheDocument();
+    expect(screen.getByTestId('graph-node-orchestrator')).toHaveTextContent('编排者');
+    expect(screen.getByTestId('graph-node-backend')).toHaveTextContent('后端开发');
+    // m1 + m2（广播）+ m3 同向聚合为一条，label 为主题 ×条数
+    expect(screen.getByTestId('graph-edge-orchestrator->backend')).toHaveTextContent('审查代码 ×3');
+    expect(screen.getByText(/共 3 个角色、2 条依赖边/)).toBeInTheDocument();
+  });
+
+  it('无成员时展示空态', () => {
+    render(<WorkgroupGraphTab members={[]} messages={[]} />);
+    expect(screen.getByText('暂无成员')).toBeInTheDocument();
+  });
+});
