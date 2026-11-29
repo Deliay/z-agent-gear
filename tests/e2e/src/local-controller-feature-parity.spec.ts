@@ -146,8 +146,12 @@ test.describe('本地控制器能力开放', () => {
       await dialog.getByRole('button', { name: '保存' }).click();
       await expect(dialog).toBeHidden({ timeout: 15000 });
 
-      await expect(page.getByText('本地项目流程')).toBeVisible();
-      await expect(page.getByText('.zag/workflow/templates/local.json')).toBeVisible();
+      // 模板行与已配置行同为「本地项目流程」：断言收敛到已配置行，避免 strict mode 竞态
+      const configured = page
+        .locator('[data-testid^="repo-configured-"]')
+        .filter({ hasText: '本地项目流程' });
+      await expect(configured).toBeVisible();
+      await expect(configured).toContainText('.zag/workflow/templates/local.json');
     } finally {
       fixture.fake.disconnect();
     }

@@ -14,8 +14,9 @@ export type IssueTriggerStatus = (typeof ISSUE_TRIGGER_STATUSES)[number];
 /**
  * Issue 触发记录（集合 `issue_workflow_triggers`）。
  *
- * 唯一索引 `(controllerId, repoFullName, labelName, issueId)` 是
- * 「这个 Issue 对这条配置未曾创建过工作流」的权威幂等闸。
+ * 唯一索引 `(controllerId, repoFullName, labelName, issueId, linkageId)` 是
+ * 「这个 Issue 对这条联动配置未曾创建过工作流」的权威幂等闸（#613 追加 linkageId：
+ * 同控制器不同工作区复用同标签时各配置独立触发；迁移 032 同名替换）。
  * 快照字段保证配置删除后仍可继续推进/留档。
  */
 const issueWorkflowTriggerSchema = new mongoose.Schema(
