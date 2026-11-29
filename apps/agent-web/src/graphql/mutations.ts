@@ -983,3 +983,23 @@ export const UNBIND_EXTERNAL_LOGIN = gql`
     unbindExternalLogin(id: $id)
   }
 `
+
+/** 设置页：主动发起 Harness 登录（返回发起回执，终态经 SSE 收敛）。 */
+export const START_HARNESS_LOGIN = gql`
+  mutation StartHarnessLogin($input: StartHarnessLoginInput!) {
+    startHarnessLogin(input: $input) {
+      requestId
+      dispatched
+    }
+  }
+`
+
+/** 设置页：主动登出 Harness。 */
+export const LOGOUT_HARNESS = gql`
+  mutation LogoutHarness($input: LogoutHarnessInput!) {
+    logoutHarness(input: $input) {
+      requestId
+      success
+    }
+  }
+`

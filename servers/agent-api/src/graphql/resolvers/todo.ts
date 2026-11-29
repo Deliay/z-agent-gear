@@ -3,6 +3,7 @@ import { todoService } from '../../services/todo-service.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionSSEService } from '../../services/session-sse.js';
 import { publish } from '../../middleware/publish.js';
+import { harnessLoginService } from '../../services/harness-login-service.js';
 import type { AuthContext } from './auth.js';
 
 type RespondedInteraction = {
@@ -149,7 +150,15 @@ export const todoResolvers = {
         'harness_login_request',
       );
       if (!owned) {
-        throw new GraphQLError('Todo item not found or already handled');
+        // 设置项主动发起（D10）不建待办：按 requestId 归属键校验后直接下发 cancel
+        const cancelled = await harnessLoginService.cancelOwnedByUser(
+          context.currentUser.id,
+          args.requestId,
+        );
+        if (!cancelled) {
+          throw new GraphQLError('Todo item not found or already handled');
+        }
+        return true;
       }
 
       await publish('harness:login:cancel', { requestId: args.requestId });

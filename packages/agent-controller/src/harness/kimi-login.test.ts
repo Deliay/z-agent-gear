@@ -1,8 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   KimiLoginFlow,
+  KimiLogoutFlow,
   classifyExit,
+  detectKimiLoggedIn,
   parseKimiLoginLine,
   resolveKimiLoginWaitMs,
   sanitizeErrorSummary,
@@ -218,5 +223,60 @@ describe('KimiLoginFlow', () => {
     expect(onLineMatched).not.toHaveBeenCalled();
     child.emit('exit', 1, null);
     await expect(pending).resolves.toMatchObject({ state: 'failed', reason: 'error' });
+  });
+});
+
+describe('KimiLogoutFlow（2.26.0 主动登出）', () => {
+  function logoutSetup(exitCode: number | null = 0) {
+    const child = createFakeChild();
+    const spawnFn = vi.fn(() => child);
+    const credentialsDir = mkdtempSync(join(tmpdir(), "kimi-logout-"));
+    const flow = new KimiLogoutFlow({ spawnFn: spawnFn as never, credentialsDir });
+    return { child, spawnFn, flow, credentialsDir };
+  }
+
+  it('T-HLO1: kimi logout 退出码 0 → 成功且清理凭据目录', async () => {
+    const { child, spawnFn, flow, credentialsDir } = logoutSetup(0);
+    writeFileSync(join(credentialsDir, 'kimi.json'), '{}');
+    const pending = flow.run();
+    await tick();
+    child.emit('exit', 0, null);
+    await expect(pending).resolves.toEqual({ success: true, usedFallback: false });
+    expect(spawnFn).toHaveBeenCalledWith('kimi', ['logout'], expect.anything());
+    expect(existsSync(credentialsDir)).toBe(false);
+  });
+
+  it('T-HLO2: 非零退出 → 回退删除凭据目录且判成功', async () => {
+    const { child, flow, credentialsDir } = logoutSetup(1);
+    writeFileSync(join(credentialsDir, 'kimi.json'), '{}');
+    const pending = flow.run();
+    await tick();
+    child.emit('exit', 1, null);
+    await expect(pending).resolves.toEqual({ success: true, usedFallback: true });
+    expect(existsSync(credentialsDir)).toBe(false);
+  });
+
+  it('T-HLO3: spawn 不可用（ENOENT）→ 回退删除凭据目录', async () => {
+    const credentialsDir = mkdtempSync(join(tmpdir(), "kimi-logout-"));
+    writeFileSync(join(credentialsDir, 'kimi.json'), '{}');
+    const flow = new KimiLogoutFlow({
+      spawnFn: (() => {
+        throw Object.assign(new Error('spawn kimi ENOENT'), { code: 'ENOENT' });
+      }) as never,
+      credentialsDir,
+    });
+    await expect(flow.run()).resolves.toEqual({ success: true, usedFallback: true });
+    expect(existsSync(credentialsDir)).toBe(false);
+  });
+
+  it('T-HLO4: 登录态探测只 stat 凭据目录（存在/不存在/异常）', async () => {
+    const credentialsDir = join(mkdtempSync(join(tmpdir(), 'kimi-detect-')), 'credentials');
+    await expect(detectKimiLoggedIn(credentialsDir)).resolves.toBe(false);
+    mkdirSync(credentialsDir, { recursive: true });
+    writeFileSync(join(credentialsDir, 'other.txt'), 'x');
+    await expect(detectKimiLoggedIn(credentialsDir)).resolves.toBe(false);
+    writeFileSync(join(credentialsDir, 'creds.json'), '{}');
+    await expect(detectKimiLoggedIn(credentialsDir)).resolves.toBe(true);
+    await expect(detectKimiLoggedIn(join(credentialsDir, 'missing'))).resolves.toBe(false);
   });
 });

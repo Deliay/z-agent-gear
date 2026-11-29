@@ -489,6 +489,17 @@ export function connectToServer(
       socket.emit(event, payload);
     },
   });
+  // 2.26.0 起登录作为设置项主动操作：使用动作前只做登录态温和探测（不发起登录、不阻断）。
+  const nudgeHarnessLogin = async (serverType: string, trigger: 'probe-options' | 'acp:start' | 'acp:resume'): Promise<void> => {
+    if (serverType !== 'kimi_code') return;
+    const loggedIn = await authGate.isLoggedIn(serverType);
+    if (!loggedIn) {
+      log.warn(
+        { event: 'harness_login_nudge', serverType, trigger },
+        'harness not logged in; please sign in from settings (usage is not blocked)',
+      );
+    }
+  };
   const handleWorkload = options?.handleWorkload !== false;
   // 双连接（云电脑）只启动一个本地 MCP 回环服务：worker 连接传 skipLocalMcpStart=true，
   // controller-api 标准连接负责启动（ACP 会话的 `mcpEndpoint` 走标准连接）。
@@ -782,7 +793,7 @@ export function connectToServer(
   socket.on('acp:probe-options', async (data: AcpProbeOptionsPayload) => {
     log.info({ event: 'acp_probe_options', requestId: data.requestId, serverType: data.serverType }, 'acp:probe-options received');
     try {
-      await authGate.ensure(data.serverType, 'probe-options');
+      await nudgeHarnessLogin(data.serverType, 'probe-options');
       const options = await probeAcpServerOptions(data.serverType);
       log.info(
         {
@@ -825,7 +836,7 @@ export function connectToServer(
     );
 
     try {
-      await authGate.ensure(data.serverType, 'acp:start');
+      await nudgeHarnessLogin(data.serverType, 'acp:start');
       // 同 sessionId 重复 start（如 start 超时后的兜底 resume/重试与迟到初始化交叠）：
       // 先停掉旧 bridge，避免同会话双进程、旧 bridge 泄漏
       const existingBridge = acpBridges.get(data.sessionId);
@@ -1007,7 +1018,7 @@ export function connectToServer(
     );
 
     try {
-      await authGate.ensure(data.serverType, 'acp:resume');
+      await nudgeHarnessLogin(data.serverType, 'acp:resume');
       // 同 sessionId 重复 resume/start：先停掉旧 bridge（同 acp:start 的防双进程处理）
       const existingBridge = acpBridges.get(data.sessionId);
       if (existingBridge) {
@@ -1140,6 +1151,65 @@ export function connectToServer(
       return;
     }
     authGate.cancel(data.requestId);
+  });
+
+  // 主动发起登录（Server → Controller，契约 §2.38.1）：设置页「立即登录」；
+  // 终态经既有 `harness:login:required` / `harness:login:succeeded` / `harness:login:failed` 上行。
+  socket.on('harness:login:start', (data: { requestId?: string; serverType?: string }) => {
+    if (!data || typeof data.requestId !== 'string' || data.requestId.length === 0
+      || typeof data.serverType !== 'string' || data.serverType.length === 0) {
+      log.warn({ event: 'harness_login_start_invalid' }, 'harness:login:start ignored: invalid payload');
+      return;
+    }
+    const { requestId, serverType } = data;
+    log.info({ event: 'harness_login_start', requestId, serverType }, 'harness:login:start received');
+    void authGate.startLogin(serverType, requestId).catch((error: Error) => {
+      log.error({ event: 'harness_login_start_failed', requestId, err: error }, 'harness:login:start failed');
+      socket.emit('harness:login:failed', { requestId, reason: 'error', error: 'login flow failed' });
+    });
+  });
+
+  // 主动登出（Server → Controller，契约 §2.38.2）
+  socket.on('harness:logout', (data: { requestId?: string; serverType?: string }) => {
+    if (!data || typeof data.requestId !== 'string' || data.requestId.length === 0
+      || typeof data.serverType !== 'string' || data.serverType.length === 0) {
+      log.warn({ event: 'harness_logout_invalid' }, 'harness:logout ignored: invalid payload');
+      return;
+    }
+    const { requestId, serverType } = data;
+    log.info({ event: 'harness_logout', requestId, serverType }, 'harness:logout received');
+    void authGate.logout(serverType)
+      .then((result) => {
+        socket.emit('harness:logout:result', {
+          requestId,
+          success: result.success,
+          ...(result.error ? { error: result.error } : {}),
+        });
+      })
+      .catch((error: Error) => {
+        log.error({ event: 'harness_logout_failed', requestId, err: error }, 'harness:logout failed');
+        socket.emit('harness:logout:result', { requestId, success: false, error: 'logout failed' });
+      });
+  });
+
+  // 登录态探测（Server → Controller，契约 §2.38.3）：只 stat 凭据目录，不读取不解析
+  socket.on('harness:login:status', (data: { requestId?: string; serverType?: string }) => {
+    if (!data || typeof data.requestId !== 'string' || data.requestId.length === 0
+      || typeof data.serverType !== 'string' || data.serverType.length === 0) {
+      log.warn({ event: 'harness_login_status_invalid' }, 'harness:login:status ignored: invalid payload');
+      return;
+    }
+    const { requestId, serverType } = data;
+    void authGate.isLoggedIn(serverType)
+      .then((loggedIn) => {
+        socket.emit('harness:login:status:result', {
+          requestId,
+          status: loggedIn ? 'logged_in' : 'logged_out',
+        });
+      })
+      .catch(() => {
+        socket.emit('harness:login:status:result', { requestId, status: 'unknown' });
+      });
   });
 
   socket.on('acp:list-sessions', async (data: AcpListSessionsPayload) => {

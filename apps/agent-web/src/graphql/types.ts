@@ -1049,7 +1049,7 @@ export interface HarnessLoginRequestDataFields {
   requestId: string
   controllerId: string
   serverType: string
-  /** 触发登录检查的使用动作：probe-options / acp:start / acp:resume */
+  /** 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（settings 源不建待办） */
   trigger: string
   /** `kimi login` stdio 原文登录链接（http(s)） */
   url: string
@@ -1403,6 +1403,33 @@ export interface SettingsOverviewData {
   authProviders: AuthProviderOptionData[]
   cloudStorageCapabilities: CloudStorageCapabilitiesData
   cloudStorages: CloudStorageData[]
+  /** 第 15 分支：Harness 登录态（无候选/探测失败为 UNKNOWN） */
+  harnessLoginStatus: HarnessLoginStatusValue
+}
+
+/** Harness（Agent 工具）登录态（contracts/settings.graphql） */
+export type HarnessLoginStatusValue = 'LOGGED_IN' | 'LOGGED_OUT' | 'UNKNOWN'
+
+export interface StartHarnessLoginPayloadData {
+  requestId: string
+  dispatched: boolean
+}
+
+export interface StartHarnessLoginMutation {
+  startHarnessLogin: StartHarnessLoginPayloadData
+}
+
+export interface LogoutHarnessPayloadData {
+  requestId: string
+  success: boolean
+}
+
+export interface LogoutHarnessMutation {
+  logoutHarness: LogoutHarnessPayloadData
+}
+
+export interface HarnessLoginStatusQuery {
+  harnessLoginStatus: HarnessLoginStatusValue
 }
 
 export interface SettingsOverviewQuery {
