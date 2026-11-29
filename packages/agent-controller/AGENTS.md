@@ -74,8 +74,8 @@ src/
   前 8KiB 检出 NUL 判二进制；产出 `{success, content, truncated, sizeBytes}` 或 `{success:false, error}`，
   错误文案白名单 `file too large`/`binary file`/`not found`/`permission denied`（白名单拒绝统一 `not found`，不读盘）。
   `socketio-client` 注册 `fs:read-file` 事件 → `fs:read-file:result` 回包（字段与契约逐字一致）。
-- **有序 `parts`（契约 §2.6）**：`bridge.sendInput/processPrompt` 可选 `parts`（`AcpPromptPart`：text/image）——
-  非空时**保序**映射 ContentBlock 且不再追加 content 文本块（content 为合并文本兼容字段）；
+- **有序 `parts`（契约 §2.6）**：`bridge.sendInput/processPrompt` 可选 `parts`（`AcpPromptPart`：text/image/audio/resource/resource_link）——
+  非空时**保序**映射 ContentBlock（`mapPromptPart` 单一映射函数）且不再追加 content 文本块（content 为合并文本兼容字段）；
   为空/缺省沿用旧形态 `[...attachments, {type:'text', text: content}]`（零回归）；activePrompt 排队按序消费。
 - **MCP 按 serverName 超时（契约 §2.12.1，裁决 9）**：`mcp/relay.ts` `SERVER_TIMEOUT_OVERRIDES` 仅
   `agent-session-preview-tools` 放宽至 `MCP_REVIEW_TIMEOUT_MS`（默认 1_800_000，env 可调），其余 server 保持 60s。
@@ -325,6 +325,9 @@ ZAG_CONTROLLER_KEY=zag_k_1_abc123... ZAG_SERVER_ENDPOINT=http://localhost:4001 p
 - `setMode`/`setModel` 的 config-option 通道复用 `setConfigOption`：响应全量快照刷新 `this.configOptions`
   并回发 `acp:config-options`；确认要求对应 category 的 `currentValue === 请求值`。旧 `session/setMode`
   通道无协议级回读，不抛错即视为 applied。
+- **Boolean 配置项 wire 形态**：`typeof value === 'boolean'` 时发 `{ value, type: 'boolean' }`；
+  字符串形态按本地 `configOptions` 快照二次归一（`type==='boolean'` 的 `'true'/'false'` 大小写不敏感转布尔，
+  无定义信息时保持字符串原样），防御旧上游/旧调用方。
 - 失败重试一次（`INITIAL_CONFIG_RETRY_DELAY_MS`，默认 300ms）；仍失败记 `failed`，不再静默。
 - 缺少可用通道（session/new 未带 configOptions 且 model 无旧通道）时挂起等待：首个 `config_option_update`
   到达后补应用并确认，上限 `INITIAL_CONFIG_PENDING_TIMEOUT_MS`（默认 10000ms），超时按 `failed` 收敛；
@@ -346,9 +349,18 @@ ZAG_CONTROLLER_KEY=zag_k_1_abc123... ZAG_SERVER_ENDPOINT=http://localhost:4001 p
   本端不依赖服务端能力门禁。
 - 回归：`tests/acp-bridge.test.ts`（input 透传/未初始化抛错）、`tests/socketio-client.test.ts`（T-AGC1~4 requestId 回带 / input 透传 / 日志脱敏）。
 
+## 版本号单一来源（src/version.ts）
+
+- `src/version.ts` 通过 `createRequire(import.meta.url)('../package.json')` 导出 `CONTROLLER_VERSION`；
+  bridge / sync-bridge 的 `clientInfo.version`、socketio-client 的 register 上报均引用同源，
+  禁止再出现 `1.1.5` / `1.0.0` 等硬编码字面量。
+- 回归：`src/version.test.ts`（T-VER1 版本一致 + T-SDK1 三包 `@agentclientprotocol/sdk` 精确锁定 `1.9.0`）。
+
 ## ACP 能力快照（capabilities.ts）
 
 - `src/acp/capabilities.ts` 是 FeatureId 全集（20 项）与平台支持矩阵的**唯一事实源**；其他位置不得复制清单或矩阵。
+- 平台支持现状：`prompt.image` 与 `session.additionalDirectories` 均为 `full`（附件与附加目录入口已接线，
+  不再展示 `partial`）；其余 `'none'` 项保持无入口。
 - `normalizeCapabilities()` 是纯函数（无 socket/fs 依赖）：状态 = Agent 声明 × 平台支持（declared=false → unsupported；declared + full → supported；declared + partial/none → partial）。
 - 快照 `raw` 保留 `initialize` 原文（`authMethodsRaw`，不是 `type→kind` 转换后的展示产物），单份上限 16 KiB，超限替换为 `{ truncated, originalBytes, preview }`。
 - `CLIENT_CAPABILITIES` 常量由 `bridge.ts` 与 `sync-bridge.ts` 共用；`bridge` 在 `acp:initialized` 事件中携带 `capabilities`，`socketio-client.buildAcpInitResult()` 是 `acp:start:result`/`acp:resume:result` 的唯一出口。

@@ -1741,4 +1741,118 @@ describe('ACPSessionManager.handleInitialConfigResult (acp:initial-config:result
     };
     expect(Object.keys(updateData.initialConfigError).sort()).toEqual(['at']);
   });
+
+  describe('acp:set-config-option:result 回执（T-CFG6~7）', () => {
+    function seedSession(sessionId = 'sess-1') {
+      const socket = createMockSocket();
+      (manager as unknown as { sessions: Map<string, unknown> })
+        .sessions.set(sessionId, { controllerSocket: socket, sessionId, controllerId: 'ctrl-1', userId: 'user-1' });
+      return socket;
+    }
+
+    function configErrorPublishes() {
+      return mockRedis.publish.mock.calls
+        .filter((call) => call[0] === 'session:status')
+        .map((call) => JSON.parse(call[1] as string) as Record<string, unknown>)
+        .filter((payload) => payload.configOptionError);
+    }
+
+    it('T-CFG6 成功：清 pending，不推送失败', async () => {
+      const socket = seedSession();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling' }) } as never);
+
+      await manager.setConfigOption('sess-1', 'flag', true);
+      expect(socket.emit).toHaveBeenCalledWith('acp:set-config-option', expect.anything());
+      mockRedis.publish.mockClear();
+
+      await manager.handleSetConfigOptionResult({ sessionId: 'sess-1', configId: 'flag', success: true });
+
+      expect(configErrorPublishes()).toHaveLength(0);
+    });
+
+    it('T-CFG6 失败：推送 configOptionError（含 configId 与文案，截断 200）', async () => {
+      seedSession();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling' }) } as never);
+
+      await manager.setConfigOption('sess-1', 'flag', false);
+      mockRedis.publish.mockClear();
+
+      await manager.handleSetConfigOptionResult({
+        sessionId: 'sess-1',
+        configId: 'flag',
+        success: false,
+        error: 'e'.repeat(500),
+      });
+
+      const publishes = configErrorPublishes();
+      expect(publishes).toHaveLength(1);
+      expect(publishes[0].configOptionError).toEqual({ configId: 'flag', error: 'e'.repeat(200) });
+    });
+
+    it('T-CFG6 非法回执：整包丢弃且不推送', async () => {
+      seedSession();
+      await manager.handleSetConfigOptionResult({ sessionId: '', configId: 'flag', success: false } as never);
+      await manager.handleSetConfigOptionResult({ sessionId: 'sess-1', configId: 'flag', success: 'yes' } as never);
+      await manager.handleSetConfigOptionResult({ sessionId: 's'.repeat(201), configId: 'flag', success: false } as never);
+      await manager.handleSetConfigOptionResult({ sessionId: 'sess-1', configId: 'c'.repeat(201), success: false } as never);
+      expect(configErrorPublishes()).toHaveLength(0);
+    });
+
+    it('T-CFG7 无回执超时：按失败推送（旧版 agent-gear 防悬挂）', async () => {
+      const shortManager = new ACPSessionManager(undefined, testLog.logger, 5);
+      const socket = createMockSocket();
+      (shortManager as unknown as { sessions: Map<string, unknown> })
+        .sessions.set('sess-1', { controllerSocket: socket, sessionId: 'sess-1', controllerId: 'ctrl-1', userId: 'user-1' });
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling' }) } as never);
+
+      await shortManager.setConfigOption('sess-1', 'flag', true);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      const publishes = mockRedis.publish.mock.calls
+        .filter((call) => call[0] === 'session:status')
+        .map((call) => JSON.parse(call[1] as string) as Record<string, unknown>)
+        .filter((payload) => payload.configOptionError);
+      expect(publishes).toHaveLength(1);
+      expect(publishes[0].configOptionError).toEqual({
+        configId: 'flag',
+        error: 'ACP set-config-option timeout',
+      });
+    });
+  });
+
+  describe('session_info_update 元信息（T-TITLE1）', () => {
+    it('更新 Session.title 并经 session:status 推送 title，且不落 AcpMessage', async () => {
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ title: 'old', status: 'idling' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      await manager.handleControllerMessage('sess-1', { sessionUpdate: 'session_info_update', title: '新标题' } as never);
+
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: '新标题' });
+      expect(AcpMessage.create).not.toHaveBeenCalled();
+      expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"title":"新标题"'));
+    });
+
+    it('无 title 不误改；同值幂等不重复写库/推送', async () => {
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ title: 'same', status: 'idling' }) } as never);
+
+      await manager.handleControllerMessage('sess-1', { sessionUpdate: 'session_info_update' } as never);
+      await manager.handleControllerMessage('sess-1', { sessionUpdate: 'session_info_update', title: 'same' } as never);
+
+      expect(Session.findByIdAndUpdate).not.toHaveBeenCalled();
+      expect(AcpMessage.create).not.toHaveBeenCalled();
+      expect(mockRedis.publish).not.toHaveBeenCalledWith('session:status', expect.stringContaining('"title"'));
+    });
+
+    it('超长 title 截断到 200 字符后落库/推送', async () => {
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ title: 'old', status: 'idling' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      await manager.handleControllerMessage('sess-1', {
+        sessionUpdate: 'session_info_update',
+        title: 't'.repeat(500),
+      } as never);
+
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: 't'.repeat(200) });
+    });
+  });
 });

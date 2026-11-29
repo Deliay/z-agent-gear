@@ -34,7 +34,7 @@ function gqlRequest(query: string, variables?: Record<string, unknown>, token?: 
 
 const CREATE_KEY = `mutation CreateControllerKey($input: CreateKeyInput!) { createControllerKey(input: $input) { rawKey } }`;
 const CREATE_WORKSPACE = `mutation CreateWorkspace($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id controllerId path } }`;
-const LIST_HISTORY = `query ListHistorySessions($controllerId: ID!, $workspaceId: ID!) { listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId) { sessionId title cwd updatedAt } }`;
+const LIST_HISTORY = `query ListHistorySessions($controllerId: ID!, $workspaceId: ID!) { listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId) { sessions { sessionId title cwd updatedAt } nextCursor } }`;
 const IMPORT_HISTORY = `mutation ImportHistorySessions($controllerId: ID!, $workspaceId: ID!, $sessionIds: [String!]!) { importHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, sessionIds: $sessionIds) { sessionId acpSessionId title success error messageCount } }`;
 const CONTROLLER_QUERY = `query Controller($id: ID!) { controller(id: $id) { id status hostname } }`;
 
@@ -167,7 +167,7 @@ describe('ACP Real Session Import with minefield-online', () => {
       console.error('List errors:', JSON.stringify(listBody.errors));
     }
     expect(listBody.errors).toBeUndefined();
-    const sessions = listBody.data.listHistorySessions;
+    const sessions = listBody.data.listHistorySessions.sessions;
     console.log(`Found ${sessions.length} sessions:`, JSON.stringify(sessions));
 
     // Import the specific session

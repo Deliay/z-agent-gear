@@ -79,8 +79,10 @@ function setupQueries(overrides: {
   configured?: unknown[];
   templatesLoading?: boolean;
   refetchTemplates?: ReturnType<typeof vi.fn>;
+  workspaceList?: Array<Record<string, unknown>>;
 } = {}) {
   const refetchTemplates = overrides.refetchTemplates ?? vi.fn();
+  const workspaceList = overrides.workspaceList ?? workspaces;
   h.home.mockReturnValue({
     data: {
       configuredWorkflows: (overrides.configured ?? []).map((workflow) => ({
@@ -93,7 +95,7 @@ function setupQueries(overrides: {
   });
   h.useQuery.mockImplementation((query: unknown) => {
     if (query === GET_CONTROLLER_WORKSPACES) {
-      return { data: { controllerWorkspaces: workspaces }, loading: false, refetch: vi.fn() };
+      return { data: { controllerWorkspaces: workspaceList }, loading: false, refetch: vi.fn() };
     }
     if (query === REPO_WORKFLOW_TEMPLATES) {
       return {
@@ -162,6 +164,35 @@ describe('RepoWorkflowSection 状态与版本（T-RW-WEB2）', () => {
     render(<RepoWorkflowSection {...baseProps} controllerVersion="2.17.0" />);
     expect(screen.getByText('升级云电脑工作组件后可检测项目模板')).toBeInTheDocument();
   });
+
+  it('T-LRW-WEB4 云电脑 soft-delete（cloudHost=null）仍按云类型展示，不误判为本地', () => {
+    setupQueries();
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerType="cloud"
+        controllerVersion="2.18.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+    expect(screen.getByText('云电脑运行中才可检测与配置')).toBeInTheDocument();
+    expect(screen.queryByText('本地控制器在线才可检测与配置')).toBeNull();
+  });
+
+  it('T-LRW-WEB4b 本地类型（cloudHost=null）展示本地在线/升级文案', () => {
+    setupQueries();
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerType="local"
+        controllerVersion="2.17.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+    expect(screen.getByText('升级本地控制器 agent-gear 后可检测项目模板')).toBeInTheDocument();
+  });
 });
 
 describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
@@ -224,5 +255,74 @@ describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
         expect.objectContaining({ variables: { id: 'repo-1' } }),
       );
     });
+  });
+});
+
+describe('RepoWorkflowSection 本地控制器（T-LRW-WEB3）', () => {
+  it('本地在线 + 版本支持：可检测；默认选中第一个启用工作区', () => {
+    setupQueries({ templates: [validTemplate] });
+
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.18.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+
+    const select = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    expect(select.value).toBe('ws-default');
+    expect(screen.getByText('开发流程')).toBeInTheDocument();
+  });
+
+  it('本地离线 → 「本地控制器在线才可检测与配置」；版本不足 → 升级提示', () => {
+    setupQueries({ templates: [] });
+
+    const { unmount } = render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.18.0"
+        controllerStatus="offline"
+        cloudHost={null}
+      />,
+    );
+    expect(screen.getByText('本地控制器在线才可检测与配置')).toBeInTheDocument();
+    unmount();
+
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.17.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+    expect(
+      screen.getByText('升级本地控制器 agent-gear 后可检测项目模板'),
+    ).toBeInTheDocument();
+  });
+
+  it('T-LRW-WEB3b 本地首个工作区被停用 → 默认选中第一个启用工作区并跳过停用项', () => {
+    setupQueries({
+      templates: [validTemplate],
+      workspaceList: [
+        { ...workspaces[0], isEnabled: false },
+        workspaces[1],
+      ],
+    });
+
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.18.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+
+    const select = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.value)).toEqual(['ws-other']);
+    expect(select.value).toBe('ws-other');
   });
 });

@@ -356,6 +356,11 @@ export const GET_CONTROLLERS = gql`
         useAllEnabled
         serverIds
       }
+      agentGearVersion {
+        currentVersion
+        latestVersion
+        upgradeAvailable
+      }
       cloudHost {
         ...CloudHostFields
       }
@@ -677,12 +682,15 @@ export const GET_HOME_DIRECTORY = gql`
 `
 
 export const LIST_HISTORY_SESSIONS = gql`
-  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType = opencode) {
-    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType) {
-      sessionId
-      title
-      cwd
-      updatedAt
+  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType = opencode, $cursor: String) {
+    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, cursor: $cursor) {
+      sessions {
+        sessionId
+        title
+        cwd
+        updatedAt
+      }
+      nextCursor
     }
   }
 `
@@ -826,7 +834,7 @@ export const GET_GITHUB_APP_URL = gql`
   }
 `
 
-/** 当前成员的提交人设置（成员独立、无共享/继承；仅对云容器环境生效） */
+/** 当前成员的提交人设置（成员独立、无共享/继承；对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定） */
 export const GET_COMMIT_SETTINGS = gql`
   query GetCommitSettings {
     commitSettings {
@@ -1010,6 +1018,7 @@ export const CLOUD_HOST_ISSUES_LINKAGES = gql`
     cloudHostIssuesLinkages(controllerId: $controllerId) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName

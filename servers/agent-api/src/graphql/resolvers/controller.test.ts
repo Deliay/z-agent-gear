@@ -34,9 +34,14 @@ vi.mock('../../models/mcp-server.js', () => ({
   },
 }));
 
+vi.mock('../../services/agent-gear-version.js', () => ({
+  getLatestAgentGearVersion: vi.fn(),
+}));
+
 import { controllerKeyService } from '../../services/controller-key.js';
 import { controllerService } from '../../services/controller.js';
 import { McpServer } from '../../models/mcp-server.js';
+import { getLatestAgentGearVersion } from '../../services/agent-gear-version.js';
 
 const mockContext = {
   currentUser: { id: 'user1', username: 'testuser' },
@@ -483,5 +488,60 @@ describe('Controller Resolvers', () => {
       expect(err).not.toBeInstanceOf(GraphQLError);
       expect((err as Error).message).toBe('Failed to revoke old key from cache.');
     });
+  });
+});
+
+describe('Controller.agentGearVersion（T-LGV1/T-LGV2）', () => {
+  const resolveAgentGearVersion = () =>
+    (controllerResolvers.Controller as unknown as {
+      agentGearVersion: (parent: Record<string, unknown>) => Promise<unknown>;
+    }).agentGearVersion;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-LGV1 本地：当前/最新版本与 upgradeAvailable 真假', async () => {
+    vi.mocked(getLatestAgentGearVersion).mockResolvedValue('2.24.0');
+
+    await expect(
+      resolveAgentGearVersion()({ id: 'c1', type: 'local', version: '2.23.0' }),
+    ).resolves.toEqual({
+      currentVersion: '2.23.0',
+      latestVersion: '2.24.0',
+      upgradeAvailable: true,
+    });
+
+    await expect(
+      resolveAgentGearVersion()({ id: 'c1', type: 'local', version: '2.24.0' }),
+    ).resolves.toEqual({
+      currentVersion: '2.24.0',
+      latestVersion: '2.24.0',
+      upgradeAvailable: false,
+    });
+  });
+
+  it('T-LGV1b 最新版本获取失败降级 latestVersion=null（不阻塞查询）', async () => {
+    vi.mocked(getLatestAgentGearVersion).mockRejectedValue(new Error('registry down'));
+
+    await expect(
+      resolveAgentGearVersion()({ id: 'c1', type: 'local', version: '2.23.0' }),
+    ).resolves.toEqual({
+      currentVersion: '2.23.0',
+      latestVersion: null,
+      upgradeAvailable: false,
+    });
+  });
+
+  it('T-LGV2 非 local（cloud / github）返回 null', async () => {
+    vi.mocked(getLatestAgentGearVersion).mockResolvedValue('2.24.0');
+
+    await expect(
+      resolveAgentGearVersion()({ id: 'c1', type: 'cloud', version: '2.23.0' }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveAgentGearVersion()({ id: 'c2', type: 'github', version: '2.23.0' }),
+    ).resolves.toBeNull();
+    expect(getLatestAgentGearVersion).not.toHaveBeenCalled();
   });
 });

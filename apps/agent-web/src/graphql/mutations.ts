@@ -254,8 +254,8 @@ export const DELETE_HISTORY_SESSION = gql`
 `
 
 export const SEND_SESSION_MESSAGE = gql`
-  mutation SendSessionMessage($sessionId: ID!, $content: String!, $type: AcpMessageType, $parts: [PromptPartInput!]) {
-    sendSessionMessage(sessionId: $sessionId, content: $content, type: $type, parts: $parts) {
+  mutation SendSessionMessage($sessionId: ID!, $content: String!, $type: AcpMessageType, $parts: [PromptPartInput!], $attachments: [MessageAttachmentInput!]) {
+    sendSessionMessage(sessionId: $sessionId, content: $content, type: $type, parts: $parts, attachments: $attachments) {
       id
       sessionId
       direction
@@ -701,6 +701,7 @@ export const CREATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     createCloudHostIssuesLinkage(input: $input) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName
@@ -716,6 +717,7 @@ export const UPDATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     updateCloudHostIssuesLinkage(id: $id, input: $input) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName

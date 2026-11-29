@@ -73,7 +73,8 @@ const DELETE_HISTORY_SESSION = `
 const LIST_HISTORY_SESSIONS = `
   query ListHistorySessions($controllerId: ID!, $workspaceId: ID!) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId) {
-      sessionId title cwd updatedAt
+      sessions { sessionId title cwd updatedAt }
+      nextCursor
     }
   }
 `;
@@ -799,7 +800,7 @@ describe('Controller API ACP WebSocket', () => {
       expect(listData.cwd).toBeDefined();
 
       expect(listBody.errors).toBeUndefined();
-      const sessions = listBody.data.listHistorySessions;
+      const sessions = listBody.data.listHistorySessions.sessions;
       expect(Array.isArray(sessions)).toBe(true);
       expect(sessions.length).toBeGreaterThanOrEqual(1);
       expect(sessions.some((s: { sessionId: string }) => s.sessionId === 'cursor_sess_1')).toBe(true);

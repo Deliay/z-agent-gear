@@ -231,7 +231,7 @@ export const sessionResolvers = {
     },
     listHistorySessions: async (
       _parent: unknown,
-      args: { controllerId: string; workspaceId: string; acpServerType?: string },
+      args: { controllerId: string; workspaceId: string; acpServerType?: string; cursor?: string | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -243,6 +243,7 @@ export const sessionResolvers = {
           args.controllerId,
           args.workspaceId,
           args.acpServerType ?? 'opencode',
+          args.cursor ?? undefined,
         );
       } catch (err) {
         throw new GraphQLError((err as Error).message);
@@ -287,7 +288,7 @@ export const sessionResolvers = {
   Mutation: {
     createSession: async (
       _parent: unknown,
-      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; modeId?: string | null; modelId?: string | null } },
+      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; additionalDirectories?: string[] | null; modeId?: string | null; modelId?: string | null } },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -311,6 +312,7 @@ export const sessionResolvers = {
           mcpServerIds: explicitMcpServerIds,
           // 自定义 MCP：与 mcpServerIds 正交（缺省/[]均不注入，null 归一 undefined）
           customMcpServerIds: args.input.customMcpServerIds ?? undefined,
+          additionalDirectories: args.input.additionalDirectories ?? undefined,
           modeId: args.input.modeId ?? undefined,
           modelId: args.input.modelId ?? undefined,
         });
@@ -453,6 +455,17 @@ export const sessionResolvers = {
         sessionId: string;
         content: string;
         type: string;
+        attachments?: Array<{
+          type: string;
+          data?: string | null;
+          mimeType?: string | null;
+          uri?: string | null;
+          text?: string | null;
+          name?: string | null;
+          description?: string | null;
+          size?: number | null;
+          title?: string | null;
+        }>;
         parts?: Array<{ type: string; text?: string; data?: string; mimeType?: string; name?: string }>;
       },
       context: AuthContext,
@@ -476,6 +489,7 @@ export const sessionResolvers = {
         type: args.type,
         content: args.content,
         ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
+        ...(args.attachments && args.attachments.length > 0 ? { attachments: args.attachments } : {}),
       });
     },
     submitSessionReview: async (
@@ -512,13 +526,18 @@ export const sessionResolvers = {
     },
     resumeSession: async (
       _parent: unknown,
-      args: { id: string },
+      args: { id: string; additionalDirectories?: string[] | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.resume(args.id, context.currentUser.id);
+      return sessionService.resume(
+        args.id,
+        context.currentUser.id,
+        undefined,
+        args.additionalDirectories ?? undefined,
+      );
     },
     setSessionMode: async (
       _parent: unknown,

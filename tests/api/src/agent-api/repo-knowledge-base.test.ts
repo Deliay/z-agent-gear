@@ -76,14 +76,17 @@ const GET_MCP_SERVERS = `query GetMcpServers { mcpServers { id name source enabl
 
 const REPO_KNOWLEDGE_BASE_HOSTS = `
   query RepoKnowledgeBaseHosts {
-    repoKnowledgeBaseHosts { cloudHostId cloudHostName workspaceId scanSupported }
+    repoKnowledgeBaseHosts {
+      controllerId controllerName controllerType cloudHostId cloudHostName workspaceId workspaceName scanSupported
+    }
   }
 `;
 
 const REPO_KNOWLEDGE_BASES = `
   query RepoKnowledgeBases($workspaceId: ID!, $refresh: Boolean) {
     repoKnowledgeBases(workspaceId: $workspaceId, refresh: $refresh) {
-      id name description source folder workspaceId cloudHostId cloudHostName
+      id name description source folder workspaceId
+      controllerId controllerName cloudHostId cloudHostName
       valid errors documentCount truncated
     }
   }
@@ -258,6 +261,10 @@ async function insertRunningCloudHost(input: {
 }): Promise<string> {
   const db = await mongoDb();
   const _id = new mongoose.Types.ObjectId();
+  // 多租户二期：独占型资源按租户工作区可见（个人全局工作区 id ≠ userId，需查库）
+  const globalWorkspace = await db
+    .collection('workspaces')
+    .findOne({ tenantId: new mongoose.Types.ObjectId(input.user.tenantId), type: 'global' });
   await db.collection('cloudhosts').insertOne({
     _id,
     userId: new mongoose.Types.ObjectId(input.user.userId),
@@ -268,7 +275,7 @@ async function insertRunningCloudHost(input: {
     controllerId: new mongoose.Types.ObjectId(input.controllerId),
     keyId: new mongoose.Types.ObjectId(),
     workspaceId: new mongoose.Types.ObjectId(input.workspaceId),
-    resourceWorkspaceId: null,
+    resourceWorkspaceId: globalWorkspace ? globalWorkspace._id : null,
     deletedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -281,9 +288,12 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
   let fake: FakeController;
   let oldFake: FakeController;
   let legacyFake: FakeController;
+  let localFake: FakeController;
   let workspaceId = '';
   let oldWorkspaceId = '';
   let legacyWorkspaceId = '';
+  let localWorkspaceId = '';
+  let localWorkspaceId2 = '';
   let hostId = '';
   let oldHostId = '';
   let legacyHostId = '';
@@ -322,12 +332,31 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
       workspaceId: legacyWorkspaceId,
       name: '旧版两来源云电脑',
     });
+
+    // 本地控制器候选（无云电脑）：仅项目工作区（两个启用工作区覆盖 key 唯一性）
+    localFake = await registerFakeController(user.token, 'local', '2.19.0');
+    localWorkspaceId = await createWorkspace(user.token, localFake.controllerId);
+    localWorkspaceId2 = await createWorkspace(user.token, localFake.controllerId);
+
+    // 云电脑夹具：controller 类型回归真实语义（fake 注册默认 local；不改会走本地分支）
+    const db = await mongoDb();
+    await db.collection('controllers').updateMany(
+      {
+        _id: {
+          $in: [fake, oldFake, legacyFake].map(
+            (item) => new mongoose.Types.ObjectId(item.controllerId),
+          ),
+        },
+      },
+      { $set: { type: 'cloud' } },
+    );
   }, 60_000);
 
   afterAll(async () => {
     fake?.client.disconnect();
     oldFake?.client.disconnect();
     legacyFake?.client.disconnect();
+    localFake?.client.disconnect();
     if (HAS_MONGO && mongoose.connection.readyState !== 0) await mongoose.disconnect();
   }, 60_000);
 
@@ -363,6 +392,47 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
     expect(current).toMatchObject({ workspaceId, scanSupported: true, cloudHostName: '云电脑甲' });
     expect(old).toMatchObject({ workspaceId: oldWorkspaceId, scanSupported: false });
     expect(fake.scans.length + oldFake.scans.length).toBe(before);
+  });
+
+  it('API-LKB1 本地控制器候选：在线启用工作区各一条（controllerId/controllerName/workspaceName）', async () => {
+    const data = await gql(REPO_KNOWLEDGE_BASE_HOSTS, undefined, user.token);
+    const hosts = data.repoKnowledgeBaseHosts as Array<Record<string, unknown>>;
+
+    const local = hosts.find((host) => host.workspaceId === localWorkspaceId);
+    const local2 = hosts.find((host) => host.workspaceId === localWorkspaceId2);
+    expect(local).toMatchObject({
+      controllerId: localFake.controllerId,
+      controllerName: expect.stringContaining('rkb-local-'),
+      controllerType: 'local',
+      cloudHostId: localFake.controllerId,
+      cloudHostName: expect.stringContaining('rkb-local-'),
+      workspaceName: expect.stringContaining('rkb-test-'),
+      scanSupported: true,
+    });
+    // 同一控制器两个启用工作区：两条候选，workspaceId 唯一（前端 key/testid 依赖）
+    expect(local2).toMatchObject({ controllerId: localFake.controllerId });
+    expect(local?.workspaceName).not.toBe(local2?.workspaceName);
+
+    // 云电脑候选保持原口径，且追加在本地候选之前（D11）
+    const cloudIndex = hosts.findIndex((host) => host.cloudHostId === hostId);
+    const localIndex = hosts.findIndex((host) => host.workspaceId === localWorkspaceId);
+    expect(cloudIndex).toBeGreaterThanOrEqual(0);
+    expect(localIndex).toBeGreaterThan(cloudIndex);
+  });
+
+  it('API-LKB2 本地工作区展开：触发本地控制器扫描并返回仓库知识库', async () => {
+    const before = localFake.scans.length;
+    const data = await gql(REPO_KNOWLEDGE_BASES, { workspaceId: localWorkspaceId }, user.token);
+    const list = data.repoKnowledgeBases as Array<Record<string, unknown>>;
+
+    expect(localFake.scans.length).toBe(before + 1);
+    expect(localFake.scans[localFake.scans.length - 1].path).toContain('/tmp/rkb-test-');
+    expect(list.length).toBeGreaterThan(0);
+    expect(list[0]).toMatchObject({
+      controllerId: localFake.controllerId,
+      cloudHostId: localFake.controllerId,
+      workspaceId: localWorkspaceId,
+    });
   });
 
   it('T-RKB-API3 首次展开触发一次扫描并缓存；refresh 强制重扫；三来源形状', async () => {
@@ -407,7 +477,7 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
 
     const deep = await gql(REPO_KB_CHILDREN, { id: kb.id, path: '/api' }, user.token);
     expect(deep.repoKnowledgeBaseDocumentChildren).toEqual([
-      { kind: 'DOCUMENT', name: 'rest', path: '/api/rest', error: null },
+      { kind: 'DOCUMENT', name: 'REST', path: '/api/rest', error: null },
     ]);
 
     const doc = await gql(REPO_KB_DOCUMENT, { id: kb.id, path: '/api/rest' }, user.token);
@@ -525,7 +595,11 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
       { $set: { status: 'offline' } },
     );
     try {
-      const offlineRes = await gqlRequest(REPO_KNOWLEDGE_BASES, { workspaceId }, user.token);
+      const offlineRes = await gqlRequest(
+        REPO_KNOWLEDGE_BASES,
+        { workspaceId, refresh: true },
+        user.token,
+      );
       const offlineBody = await offlineRes.json();
       expect(offlineBody.errors?.[0]?.message).toBe('repo knowledge base scan failed');
     } finally {
@@ -598,6 +672,21 @@ describe('知识库 MCP prompts API（T-RKB-API6）', () => {
     user = await createFrontUser();
     fake = await registerFakeController(user.token, 'mcp');
     const workspaceId = await createWorkspace(user.token, fake.controllerId);
+    // 平台 MCP 服务行在会话创建时 ensure；先建一个普通会话触发注册（该用例只关心注册表可见性）
+    const warmStart = waitForEvent<Record<string, any>>(fake.client, 'acp:start');
+    const warm = await gql(
+      CREATE_SESSION,
+      { input: { controllerId: fake.controllerId, acpServerType: 'opencode', workspaceId } },
+      user.token,
+    );
+    const warmEvent = await warmStart;
+    fake.client.emit('acp:start:result', {
+      requestId: warmEvent.requestId,
+      sessionId: warm.createSession.session.id,
+      success: true,
+    });
+    await gql(DELETE_SESSION, { id: warm.createSession.session.id }, user.token);
+
     const servers = await gql(GET_MCP_SERVERS, undefined, user.token);
     const kbTools = (servers.mcpServers as Array<{ id: string; name: string }>).find(
       (server) => server.name === 'agent-knowledge-base-tools',

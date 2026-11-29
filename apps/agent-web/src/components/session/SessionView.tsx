@@ -148,6 +148,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [availableModels, setAvailableModels] = useState<AgentModelInfoData[]>([]);
   const [currentModelId, setCurrentModelId] = useState<string | null>(null);
   const [configOptions, setConfigOptions] = useState<SessionConfigOptionData[]>([]);
+  // 配置项设置失败提示（SSE session_error：configId + 文案）；快照回读后清除并修正展示
+  const [configOptionError, setConfigOptionError] = useState<{ configId: string; error: string } | null>(null);
   const { commands: availableCommands, updateCommands } = useCommandState();
   const client = useApolloClient();
 
@@ -465,10 +467,37 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         if (data.data.currentModeId) setCurrentModeId(data.data.currentModeId);
         if (data.data.availableModels) mergeModelSources(data.data.availableModels);
         if (data.data.currentModelId) setCurrentModelId(data.data.currentModelId);
-        if (data.data.configOptions != null) setConfigOptions(data.data.configOptions);
+        if (data.data.configOptions != null) {
+          setConfigOptions(data.data.configOptions);
+          // 快照（含成功回执后的真实值）到达即清除失败提示
+          setConfigOptionError(null);
+        }
         if (data.data.initialConfigError) setInitialConfigError(data.data.initialConfigError);
       } else if (data.type === 'config:changed') {
-        if (data.data.configOptions != null) setConfigOptions(data.data.configOptions);
+        if (data.data.configOptions != null) {
+          setConfigOptions(data.data.configOptions);
+          // 成功快照到达：清除失败提示并把展示修正为真实值
+          setConfigOptionError(null);
+        }
+      } else if (data.type === 'session_error') {
+        // 配置项设置失败（acp:set-config-option:result 失败/超时）：提示并保留快照展示
+        const configId = typeof data.data?.configId === 'string' ? data.data.configId : '';
+        const message = typeof data.data?.error === 'string' && data.data.error
+          ? data.data.error
+          : '设置配置项失败，请稍后重试';
+        if (configId) {
+          setConfigOptionError({ configId, error: message });
+          toast.error(`设置配置项失败：${message}`);
+        }
+      } else if (data.type === 'title:changed') {
+        // 实时 session_info_update：更新 Apollo cache，顶栏与会话列表标题实时刷新
+        const title = typeof data.data?.title === 'string' ? data.data.title : '';
+        if (title) {
+          client.cache.updateQuery<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => (previous?.session ? { ...previous, session: { ...previous.session, title } } : previous),
+          );
+        }
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
       } else if (data.type === 'model:changed') {
@@ -504,7 +533,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -675,10 +704,12 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     try {
       const { data } = await setSessionConfigOption({ variables: { sessionId: id, configId, value } });
       if (data?.setSessionConfigOption === false) {
+        setConfigOptionError({ configId, error: '设置未生效' });
         toast.error('设置配置项失败，请稍后重试');
       }
     } catch (error) {
       logger.error({ err: error }, 'Failed to set config option');
+      setConfigOptionError({ configId, error: (error as Error).message || '设置失败' });
       toast.error('设置配置项失败，请稍后重试');
     }
   };
@@ -955,6 +986,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
               availableCommands={availableCommands}
               configOptions={configOptions}
               onSetConfigOption={handleSetConfigOption}
+              configOptionError={configOptionError}
               capabilities={capabilities}
             />
           )}

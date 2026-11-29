@@ -328,13 +328,16 @@ describe('工作流模板项目持久化 API', () => {
     }
   });
 
-  it('T-REPO-API5a 非 cloud 控制器 → repo workflow only supports cloud host', async () => {
-    const res = await gqlRequest(
+  it('T-REPO-API5a 本地控制器允许配置项目工作流（#613）', async () => {
+    const data = await gql(
       CONFIGURE_REPO_WORKFLOW,
       { input: { workspaceId, fileName: 'dev.json', name: '项目流', nodes: configuredNodesFromTemplate() } },
       token,
     );
-    expect((await res.json()).errors[0].message).toBe('repo workflow only supports cloud host');
+    expect(data.configureRepoWorkflow).toMatchObject({
+      sourceKind: 'REPO',
+      sourceWorkspaceId: workspaceId,
+    });
   });
 
   it('T-REPO-API6 存量行为：configureWorkflow 落库 sourceKind 归一为 PLATFORM', async () => {
@@ -344,7 +347,36 @@ describe('工作流模板项目持久化 API', () => {
       CONFIGURE_WORKFLOW,
       {
         templateId: tpl.createWorkflowTemplate.id,
-        input: { name, controllerId: fake.controllerId, nodes: configuredNodesFromTemplate() },
+        input: {
+          name,
+          controllerId: fake.controllerId,
+          nodes: [
+            {
+              nodeKey: 'input',
+              type: 'HUMAN',
+              name: '需求输入',
+              stage: '阶段一',
+              dependsOn: [],
+              requiresWorktree: false,
+            },
+            {
+              nodeKey: 'exec',
+              type: 'AI',
+              name: 'AI执行',
+              stage: '阶段一',
+              prompts: ['阅读上游产物并完成执行'],
+              artifactTitles: ['执行结果'],
+              dependsOn: ['input'],
+              requiresWorktree: false,
+              agentConfig: {
+                acpServerType: 'opencode',
+                modeId: null,
+                modelId: null,
+                initNewWorktree: false,
+              },
+            },
+          ],
+        },
       },
       token,
     );
@@ -422,12 +454,41 @@ describe('工作流模板项目持久化 API', () => {
         {
           input: {
             ...base,
-            nodes: [{ nodeKey: 'ai', type: 'AI', name: 'AI 首节点', stage: 's', prompts: ['p'], dependsOn: [], requiresWorktree: false, agentConfig: { acpServerType: 'opencode' } }],
+            nodes: [{ nodeKey: 'ai', type: 'AI', name: 'AI 首节点', stage: 's', prompts: ['p'], dependsOn: [], requiresWorktree: false, agentConfig: { acpServerType: 'opencode', initNewWorktree: false } }],
           },
         },
         token,
       );
       expect((await badGraph.json()).errors[0].message).toContain('首节点必须是人类节点');
+    });
+
+    it('API-LRW1 github 控制器拒绝：文案逐字 repo workflow only supports cloud host or local controller', async () => {
+      await db.collection('controllers').updateOne(
+        { _id: new mongoose.Types.ObjectId(fake.controllerId) },
+        { $set: { type: 'github' } },
+      );
+      try {
+        const res = await gqlRequest(
+          CONFIGURE_REPO_WORKFLOW,
+          {
+            input: {
+              workspaceId,
+              fileName: 'dev.json',
+              name: '项目流',
+              nodes: configuredNodesFromTemplate(),
+            },
+          },
+          token,
+        );
+        expect((await res.json()).errors[0].message).toBe(
+          'repo workflow only supports cloud host or local controller',
+        );
+      } finally {
+        await db.collection('controllers').updateOne(
+          { _id: new mongoose.Types.ObjectId(fake.controllerId) },
+          { $set: { type: 'cloud' } },
+        );
+      }
     });
 
     it('T-REPO-API7 deleteCloudHost 级联删除 REPO，PLATFORM 保留', async () => {

@@ -145,3 +145,34 @@ describe('CreateSessionInput.customMcpServerIds 契约对齐（Phase 3 / T-CF1�
     expect(print(field!.type as never)).toBe('[ID!]');
   });
 });
+
+describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 双写守卫）', () => {
+  it('契约与 agent-api GraphQL schema 均声明 additionalDirectories: [String!]', () => {
+    const contract = readFileSync(
+      resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+      'utf-8',
+    );
+    // 契约注释里含 `}`：先剔除注释行再切 input 块，避免块被注释截断
+    const withoutComments = contract
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    const contractInput = withoutComments.match(/input\s+CreateSessionInput\s*\{([^}]*)\}/);
+    expect(contractInput).not.toBeNull();
+    expect(contractInput![1]).toMatch(/^\s*additionalDirectories:\s*\[String!\]/m);
+
+    const document = parse(sessionTypeDefs);
+    const inputDefinition = document.definitions.find(
+      (definition) =>
+        definition.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION &&
+        definition.name.value === 'CreateSessionInput',
+    );
+    expect(inputDefinition).toBeDefined();
+    const fields =
+      (inputDefinition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ??
+      [];
+    const field = fields.find((entry) => entry.name.value === 'additionalDirectories');
+    expect(field).toBeDefined();
+    expect(print(field!.type as never)).toBe('[String!]');
+  });
+});

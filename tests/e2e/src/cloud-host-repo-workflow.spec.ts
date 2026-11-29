@@ -157,7 +157,7 @@ test.describe('云电脑项目工作流模板', () => {
     }
   });
 
-  test('E2E-RW5 零回归：非 cloud 控制器无「工作流」页签', async ({ page }) => {
+  test('E2E-RW5 零回归与扩展：本地控制器开放「工作流」页签（#613）', async ({ page }) => {
     const user = await registerUser(page);
     const { rawKey } = await createControllerKey(page, user.token);
     const fake = await registerController(rawKey, { version: '2.18.0' });
@@ -165,7 +165,7 @@ test.describe('云电脑项目工作流模板', () => {
       await loginViaUI(page, user.username);
       await page.goto(`/settings?controllerId=${fake.controllerId}`);
       await expect(page.getByTestId('config-tab-workspace')).toBeVisible();
-      await expect(page.getByTestId('config-tab-workflow')).toHaveCount(0);
+      await expect(page.getByTestId('config-tab-workflow')).toBeVisible();
     } finally {
       fake.disconnect();
     }
