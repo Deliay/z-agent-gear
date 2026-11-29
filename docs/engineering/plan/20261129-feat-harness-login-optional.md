@@ -228,6 +228,7 @@ aspire start
 | R8 | 失败文案与归属键回收（返工二轮次要 3） | ack 失败无 error 时按 `status` 映射 `harness login cancelled/expired/failed`；`clearInFlight` 同步回收 `harness:login:owner:{requestId}`；新增 T-HGL-F1/F2。 |
 | R9 | 领域模型 TTL 口径（返工二轮次要 4） | `50-会话与交互/00` 与计划 F5 的「30 分钟 TTL」更正为 5 分钟（`DEFAULT_KIMI_AUTH_CACHE_TTL_MS=300_000`）。 |
 | R10 | 设置页体验（返工二轮次要 5） | `?section=harness-login` 深链改为「候选就绪后有限重试定位」；`startHarnessLogin` 回执后立即 + 1.5s 各刷新一次（覆盖无 required 的快速路径）。 |
+| R11 | **类型门禁（返工三轮阻断 1）** | `HarnessLoginSection.test.tsx` 夹具按 `CloudHostData` 类型修正：`defaultWorkspace: null` 删除（可选 `string`）、`workloadInstalling: false` → `null`；用例标题改为 `KIMI_CODE`。**门禁口径修正**：agent-web 为 `files: []` 的 project references 工程，`tsc --noEmit` 不检查任何文件——必须用 `npx tsc -b --force`（或 `tsc --noEmit -p tsconfig.app.json`）/ `pnpm build`；后续验证一律以 `tsc -b` 为准。 |
 
 ## 10. 相关文档
 

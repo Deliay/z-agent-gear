@@ -92,7 +92,7 @@ describe('harness login candidate 判定（T-HGG）', () => {
     expect(hasHarnessLoginCandidate([controller({ version: '2.25.0' })])).toBe(false);
   });
 
-  it('云电脑需 harnessTypes 含 kimi_code 且未软删', () => {
+  it('云电脑需 harnessTypes 含 KIMI_CODE 且未软删', () => {
     const cloud = (harnessTypes: HarnessType[], deletedAt: string | null = null) =>
       controller({
         type: 'cloud',
@@ -105,9 +105,9 @@ describe('harness login candidate 判定（T-HGG）', () => {
           activeSessionCount: 0,
           failureReason: null,
           deletedAt,
-          defaultWorkspace: null,
+
           hasDefaultWorkspace: false,
-          workloadInstalling: false,
+          workloadInstalling: null,
           githubAccountId: null,
           workspaceId: null,
           storage: null,
@@ -225,9 +225,9 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
               activeSessionCount: 0,
               failureReason: null,
               deletedAt: null,
-              defaultWorkspace: null,
+
               hasDefaultWorkspace: false,
-              workloadInstalling: false,
+              workloadInstalling: null,
               githubAccountId: null,
               workspaceId: null,
               storage: null,
@@ -259,9 +259,9 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
               activeSessionCount: 0,
               failureReason: null,
               deletedAt: null,
-              defaultWorkspace: null,
+
               hasDefaultWorkspace: false,
-              workloadInstalling: false,
+              workloadInstalling: null,
               githubAccountId: null,
               workspaceId: null,
               storage: null,
