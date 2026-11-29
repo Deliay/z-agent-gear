@@ -24,6 +24,9 @@ const STOP_ACK_TTL_SECONDS = 60;
 const CONFIG_OPTION_ACK_TIMEOUT_MS = 15_000;
 // 回执错误文案上限（controller payload 不可信）
 const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
+const CONFIG_OPTION_ID_MAX_LENGTH = 200;
+// session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
+const SESSION_INFO_TITLE_MAX_LENGTH = 200;
 // 能力快照落库体积上限（features 固定 20 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
 
@@ -381,7 +384,9 @@ export class ACPSessionManager {
     // title 非空且变更才写库 + 推送；同值高频重复幂等（D5/R6）。
     if (message.sessionUpdate === 'session_info_update') {
       const update = message as Record<string, unknown>;
-      const title = typeof update.title === 'string' ? update.title.trim() : '';
+      const title = typeof update.title === 'string'
+        ? update.title.trim().slice(0, SESSION_INFO_TITLE_MAX_LENGTH)
+        : '';
       if (!title) return;
       const current = await Session.findById(sessionId).lean();
       const currentTitle = (current as { title?: unknown } | null)?.title;
@@ -859,13 +864,18 @@ export class ACPSessionManager {
   }
 
   private async publishConfigOptionFailure(sessionId: string, configId: string, error: string): Promise<void> {
-    const currentStatus = await this.getCurrentSessionStatus(sessionId);
-    await this.publishStatus(sessionId, currentStatus, undefined, {
-      configOptionError: {
-        configId,
-        error: error.slice(0, CONFIG_OPTION_ERROR_MAX_LENGTH),
-      },
-    });
+    try {
+      const currentStatus = await this.getCurrentSessionStatus(sessionId);
+      await this.publishStatus(sessionId, currentStatus, undefined, {
+        configOptionError: {
+          configId,
+          error: error.slice(0, CONFIG_OPTION_ERROR_MAX_LENGTH),
+        },
+      });
+    } catch (err) {
+      // 超时计时器以 void 调用：Redis/DB 异常不得成为未捕获 rejection
+      this.logger.warn({ sessionId, configId, err }, 'failed to publish config option failure');
+    }
   }
 
   /**
@@ -882,7 +892,12 @@ export class ACPSessionManager {
   }): Promise<void> {
     const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
     const configId = typeof data?.configId === 'string' ? data.configId : '';
-    if (!sessionId || !configId || typeof data.success !== 'boolean') {
+    if (
+      !sessionId || !configId
+      || sessionId.length > CONFIG_OPTION_ID_MAX_LENGTH
+      || configId.length > CONFIG_OPTION_ID_MAX_LENGTH
+      || typeof data.success !== 'boolean'
+    ) {
       this.logger.warn(
         { event: 'acp:set-config-option:result', hasSessionId: Boolean(sessionId), hasConfigId: Boolean(configId) },
         'invalid set-config-option result payload ignored',

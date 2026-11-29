@@ -443,6 +443,17 @@ pnpm test
 | resume → acp:resume → success → verify idling | 创建 session → 关闭 → resume → fake controller 收到 acp:resume → 响应 success → 验证 idling |
 | resume → acp:resume → failure → verify ended | 创建 session → 关闭 → resume → fake controller 响应 failure → 验证 ended |
 
+### ACP v1 基线修复 API (`agent-api/acp-baseline-fix.test.ts`)
+
+| 测试 | 描述 |
+|------|------|
+| API-ACPB1 配置项失败回执 | `setSessionConfigOption` → fake `acp:set-config-option:result{success:false}` → SSE `session_error` 含 configId 与文案 |
+| API-ACPB2 配置项成功快照 | fake 发 `acp:config-options` 全量快照 → SSE `status.configOptions` 更新且 `Session.configOptions` 落库 |
+| API-ACPB3 标题实时更新 | fake 发 `session_info_update{title}` → SSE `title:changed`、`Session.title` 更新、`sessionMessages` 无该事件 |
+| API-ACPB4 attachments 全链路 | `sendSessionMessage` 携 audio/resource/resource_link → fake controller 收到有序 `parts`，`metadata.parts` 同步 |
+| API-ACPB5 additionalDirectories | `CreateSessionInput.additionalDirectories` → fake controller `acp:start` 载荷携带该字段 |
+| API-ACPB6 历史分页 | `listHistorySessions(cursor)` 两页 id 不重复、末页 `nextCursor=null` |
+
 ### History Session Sync API (`agent-api/history-session-sync.test.ts`)
 
 | 测试 | 描述 |

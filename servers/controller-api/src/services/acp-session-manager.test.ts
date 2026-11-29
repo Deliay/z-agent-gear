@@ -1730,6 +1730,8 @@ describe('ACPSessionManager.handleInitialConfigResult (acp:initial-config:result
       seedSession();
       await manager.handleSetConfigOptionResult({ sessionId: '', configId: 'flag', success: false } as never);
       await manager.handleSetConfigOptionResult({ sessionId: 'sess-1', configId: 'flag', success: 'yes' } as never);
+      await manager.handleSetConfigOptionResult({ sessionId: 's'.repeat(201), configId: 'flag', success: false } as never);
+      await manager.handleSetConfigOptionResult({ sessionId: 'sess-1', configId: 'c'.repeat(201), success: false } as never);
       expect(configErrorPublishes()).toHaveLength(0);
     });
 
@@ -1776,6 +1778,18 @@ describe('ACPSessionManager.handleInitialConfigResult (acp:initial-config:result
       expect(Session.findByIdAndUpdate).not.toHaveBeenCalled();
       expect(AcpMessage.create).not.toHaveBeenCalled();
       expect(mockRedis.publish).not.toHaveBeenCalledWith('session:status', expect.stringContaining('"title"'));
+    });
+
+    it('超长 title 截断到 200 字符后落库/推送', async () => {
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ title: 'old', status: 'idling' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      await manager.handleControllerMessage('sess-1', {
+        sessionUpdate: 'session_info_update',
+        title: 't'.repeat(500),
+      } as never);
+
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: 't'.repeat(200) });
     });
   });
 });

@@ -685,6 +685,48 @@ describe('SessionService', () => {
       vi.useRealTimers();
     });
 
+    it('T-ADIR1 include additionalDirectories in acp:start command when provided', async () => {
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+
+      await sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        additionalDirectories: ['/tmp/extra-a', '/tmp/extra-b'],
+      });
+
+      const startCall = mockRedis.publish.mock.calls.find((c) => String(c[1]).includes('"type":"acp:start"'));
+      expect(startCall).toBeDefined();
+      const payload = JSON.parse(String(startCall?.[1])) as { additionalDirectories?: string[] };
+      expect(payload.additionalDirectories).toEqual(['/tmp/extra-a', '/tmp/extra-b']);
+    });
+
+    it('T-ADIR1 omit additionalDirectories when absent/empty', async () => {
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+
+      await sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        additionalDirectories: [],
+      });
+
+      const startCall = mockRedis.publish.mock.calls.find((c) => String(c[1]).includes('"type":"acp:start"'));
+      expect(String(startCall?.[1])).not.toContain('additionalDirectories');
+    });
+
     it('should include modeId/modelId in acp:start command when provided', async () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),

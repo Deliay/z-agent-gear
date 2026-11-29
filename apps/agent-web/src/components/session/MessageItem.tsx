@@ -132,6 +132,8 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
   };
 
   const typeLabel = getTypeLabel(displayType);
+  // 仅非空文本消息挂复制操作条（纯非文本内容块复制无意义，与 AGENTS 口径一致）
+  const showMessageActions = !isUser && displayType === 'text' && displayContent.trim().length > 0;
 
   return (
     <div className={`group flex ${isUser ? 'justify-end' : 'justify-start'}`} data-testid="message-row">
@@ -144,12 +146,12 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
             : `max-w-[85%] rounded-lg px-4 py-2 ${getMessageStyle(displayType)}`
         }`}
       >
-        {(typeLabel || (!isUser && displayType === 'text')) && (
+        {(typeLabel || showMessageActions) && (
           <div className="mb-1 flex items-center gap-2">
             {typeLabel && (
               <div className="text-xs font-medium opacity-75">{typeLabel}</div>
             )}
-            {!isUser && displayType === 'text' && (
+            {showMessageActions && (
               <div className="ml-auto">
                 <MessageActions
                   content={displayContent}

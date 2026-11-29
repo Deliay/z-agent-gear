@@ -225,7 +225,7 @@ describe('History Session Sync API', () => {
       client.disconnect();
     }, 15000);
 
-    it('T-CUR API 分页续拉不重不漏：nextCursor 续拉后续页返回新会话', async () => {
+    it('API-ACPB6/T-CUR API 分页续拉不重不漏：nextCursor 续拉后续页返回新会话', async () => {
       const { controllerId, client } = await createFreshController();
       const wsId = await createTestWorkspace(controllerId);
 

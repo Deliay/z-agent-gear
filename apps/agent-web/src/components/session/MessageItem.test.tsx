@@ -153,3 +153,24 @@ describe('MessageItem 实时元信息与多模态片段', () => {
     expect(container.querySelector('img')).not.toBeNull();
   });
 });
+
+describe('MessageItem 纯非文本内容块', () => {
+  it('T-CHUNK1 无文本片段时不渲染复制操作条', () => {
+    render(
+      <MessageItem
+        message={{
+          id: '3',
+          sessionId: 'sess-1',
+          direction: 'output',
+          type: 'text',
+          content: '',
+          metadata: null,
+          createdAt: '2026-05-19T10:00:02.000Z',
+        }}
+        segments={[{ type: 'content', block: { type: 'image', data: 'IMG', mimeType: 'image/png' } }]}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: '复制 Markdown' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '复制纯文本' })).toBeNull();
+  });
+});

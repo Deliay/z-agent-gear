@@ -532,6 +532,28 @@ describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
     vi.clearAllMocks();
   });
 
+  it('T-ADIR3 createSession 透传 additionalDirectories 到 create', async () => {
+    vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-1' } as never);
+
+    await sessionResolvers.Mutation.createSession(
+      {},
+      {
+        input: {
+          controllerId: 'ctrl-1',
+          acpServerType: 'opencode',
+          workspaceId: 'ws-1',
+          additionalDirectories: ['/tmp/extra'],
+        },
+      },
+      context,
+    );
+
+    expect(sessionService.create).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ additionalDirectories: ['/tmp/extra'] }),
+    );
+  });
+
   it('T-ATT2 sendSessionMessage 透传 attachments 到 addMessage', async () => {
     vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' } as never);
     vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined as never);

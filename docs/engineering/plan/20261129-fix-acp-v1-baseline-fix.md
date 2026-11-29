@@ -270,4 +270,7 @@ cd tests/e2e && BASE_URL=<agent-web> API_URL=<agent-api>/graphql \
 - **Phase 3 controller-api**：`acp:set-config-option:result` 监听 + pending/超时兜底（默认 15s、构造参数可注入）；`session_info_update` 元信息分支（不落消息、title 变更幂等）；`title`/`configOptionError` 经 `session:status` 扩展；`list-sessions` cursor/nextCursor 与 `additionalDirectories` 透传。
 - **Phase 4 agent-api**：`setConfigOption` 按 `configOption.type` 校验转换；`addMessage` attachments 归一进有序 parts；`additionalDirectories`（create/resume）与 `listHistorySessions(cursor)` 接线；resolver/schema 双写。
 - **Phase 5 agent-web**：`MessageList` 有序片段合并 + `MessageItem` 复用 `ContentBlockView`；遗留 `session_info_update` 降级；SSE `title:changed` / `session_error` 消费；`ConfigOptionsPanel` 校验与失败提示；历史会话分页「加载更多」。
-- **单元测试**：四包全绿（agent-controller 753、controller-api 710、agent-api 2687、agent-web 1638）。API 用例 `T-CUR API 分页` 已随 `tests/api` 更新（需 Aspire 环境执行）；E2E 待在测试环境按 `E2E-ACPB1~4` 补齐执行。
+- **单元测试**：四包全绿（agent-controller 753、controller-api 710、agent-api 2687、agent-web 1638）。
+- **API 测试**：新增 `tests/api/src/agent-api/acp-baseline-fix.test.ts`（API-ACPB1~6：配置项失败/成功、`session_info_update` 标题、attachments 全链路、additionalDirectories 到 `acp:start`、历史分页不重不漏），并更新 `history-session-sync` 返回结构与分页用例。
+- **E2E 测试**：新增 `tests/e2e/src/acp-baseline-fix.spec.ts`（E2E-ACPB1~3：布尔配置失败与快照修正、多模态渲染、标题实时刷新），`E2E-ACPB4` 历史分页落在 `settings-history-session.spec.ts`。
+- **返工修订（2026-11-29）**：手写 `CreateSessionInput` 补 `additionalDirectories` + 双写守卫；控制面补 sessionId/configId/title 上限与超时发布异常兜底；纯非文本消息不挂复制操作条。
