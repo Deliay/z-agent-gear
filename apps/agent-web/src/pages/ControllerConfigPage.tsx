@@ -276,11 +276,73 @@ function CloudHostPanel({
   );
 }
 
+/**
+ * 本地控制器顶部信息卡（需求 #613，D12）：当前 / 最新 agent-gear 版本 + 手动升级引导。
+ * 只读派生，不提供「立即升级」（本地不做远程升级）；最新版本获取失败仅展示当前版本。
+ */
+function LocalAgentGearVersionCard({ controller }: { controller: GetControllersQuery['controllers'][number] }) {
+  const version = controller.agentGearVersion;
+  const currentVersion = version?.currentVersion ?? controller.version ?? null;
+  const latestVersion = version?.latestVersion ?? null;
+  const command = 'npm i -g agent-gear@latest';
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      toast.success('已复制升级命令');
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error('复制失败，请手动复制升级命令');
+    }
+  };
+
+  return (
+    <div
+      className="mb-4 rounded-lg border border-border p-4 text-sm"
+      data-testid="local-agent-gear-version"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Cpu className="size-4 shrink-0" />
+        <span className="font-medium">本地控制器工作组件</span>
+        <span className="min-w-0 break-words text-muted-foreground">
+          当前版本 {currentVersion ?? '—'}
+          {latestVersion ? ` · 最新版本 ${latestVersion}` : ''}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="ml-auto"
+          aria-label="复制升级命令"
+          onClick={() => void handleCopy()}
+        >
+          {copied ? '已复制' : '复制升级命令'}
+        </Button>
+      </div>
+      <p className="mt-1 break-all rounded bg-muted px-2 py-1 font-mono text-xs text-muted-foreground">
+        {command}
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {version?.upgradeAvailable
+          ? '有新版本可用：本地控制器需手动升级并重启 agent-gear 后生效。'
+          : latestVersion
+            ? '已是可用最新版本；本地控制器需手动升级并重启 agent-gear 后生效。'
+            : '暂时无法获取最新版本；本地控制器需手动升级并重启 agent-gear 后生效。'}
+      </p>
+    </div>
+  );
+}
+
 export default function ControllerConfigPage({ controllerId, onBack, onOpenStorage }: ControllerConfigPageProps) {
   const { data: controllerData, refetch } = useQuery<GetControllersQuery>(GET_CONTROLLERS);
   const { refetch: refetchHome } = useHomeOverview();
   const controller = controllerData?.controllers.find((c) => c.id === controllerId);
   const cloudHost = controller?.type === 'cloud' ? controller.cloudHost : null;
+  /** 非云专属能力对本地控制器开放（#613）：云电脑与原「仅云」能力门控统一由该判定承接 */
+  const supportsRepoFeatures = controller?.type === 'cloud' || controller?.type === 'local';
+  const isLocal = controller?.type === 'local';
   const isMobile = useIsMobile();
 
   const [activeSection, setActiveSection] = useState<'workspace' | 'harness' | 'mcp' | 'workloads' | 'github' | 'workflow'>('workspace');
@@ -303,11 +365,13 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
   };
 
   /**
-   * 检测项目工作流模板（D4/D5）：仅云电脑 RUNNING 且控制器版本支持、同会话未提示过时发起一次；
+   * 检测项目工作流模板（D4/D5）：云电脑 RUNNING / 本地控制器在线且版本支持、同会话未提示过时发起一次；
    * 存在合法模板才弹提示（空结果/失败/版本不足均不打扰）。
    */
   const detectRepoWorkflow = async (workspaceId: string) => {
-    if (!cloudHost || cloudHost.status !== 'RUNNING' || cloudHost.deletedAt) return;
+    const cloudHostReady = Boolean(cloudHost && cloudHost.status === 'RUNNING' && !cloudHost.deletedAt);
+    const localReady = isLocal && controller?.status === 'online';
+    if (!cloudHostReady && !localReady) return;
     if (!isRepoTemplateScanSupported(controller?.version)) return;
     if (hasPromptedRepoWorkflow(workspaceId)) return;
     try {
@@ -356,32 +420,39 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
     </div>
   ) : null;
 
-  const githubSection = cloudHost ? (
+  const githubSection = supportsRepoFeatures ? (
     <div className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground">
-          GitHub 项目设置：安装后自动克隆仓库并初始化项目工作区。
-        </p>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-label="GitHub 项目设置"
-          disabled={cloudHost.status !== 'RUNNING' || Boolean(cloudHost.deletedAt)}
-          onClick={() => setGithubSetupOpen(true)}
-        >
-          <GitBranch className="size-3.5" />
-          GitHub 项目设置
-        </Button>
-      </div>
-      <CloudHostIssuesLinkageSection controllerId={controllerId} onConfigureWorkflow={onBack} />
+      {cloudHost && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted-foreground">
+            GitHub 项目设置：安装后自动克隆仓库并初始化项目工作区。
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label="GitHub 项目设置"
+            disabled={cloudHost.status !== 'RUNNING' || Boolean(cloudHost.deletedAt)}
+            onClick={() => setGithubSetupOpen(true)}
+          >
+            <GitBranch className="size-3.5" />
+            GitHub 项目设置
+          </Button>
+        </div>
+      )}
+      <CloudHostIssuesLinkageSection
+        controllerId={controllerId}
+        controllerType={controller?.type}
+        onConfigureWorkflow={onBack}
+      />
     </div>
   ) : null;
 
-  const workflowSection = cloudHost ? (
+  const workflowSection = supportsRepoFeatures ? (
     <RepoWorkflowSection
       controllerId={controllerId}
       controllerVersion={controller?.version}
+      controllerStatus={controller?.status}
       cloudHost={cloudHost}
       onChanged={refreshHostData}
     />
@@ -396,7 +467,36 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       onOpenStorage={() => (onOpenStorage ?? onBack)()}
       onUpgraded={refreshHostData}
     />
+  ) : isLocal && controller ? (
+    <LocalAgentGearVersionCard controller={controller} />
   ) : null;
+
+  const repoWorkflowDialogs = (
+    <>
+      <RepoWorkflowPromptDialog
+        open={Boolean(repoPrompt)}
+        onOpenChange={(open) => {
+          if (!open) setRepoPrompt(null);
+        }}
+        workspaceId={repoPrompt?.workspaceId ?? ''}
+        templates={repoPrompt?.templates ?? []}
+        onConfigure={(template) => {
+          if (!repoPrompt) return;
+          setRepoConfigure({ workspaceId: repoPrompt.workspaceId, template });
+          setRepoPrompt(null);
+        }}
+      />
+      <ConfigureRepoWorkflowDialog
+        open={Boolean(repoConfigure)}
+        onOpenChange={(open) => {
+          if (!open) setRepoConfigure(null);
+        }}
+        workspaceId={repoConfigure?.workspaceId ?? ''}
+        controllerId={controllerId}
+        template={repoConfigure?.template ?? null}
+      />
+    </>
+  );
 
   const dialogs = cloudHost && controller ? (
     <>
@@ -430,29 +530,10 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
         }}
         onFinished={handleGithubFinished}
       />
-      <RepoWorkflowPromptDialog
-        open={Boolean(repoPrompt)}
-        onOpenChange={(open) => {
-          if (!open) setRepoPrompt(null);
-        }}
-        workspaceId={repoPrompt?.workspaceId ?? ''}
-        templates={repoPrompt?.templates ?? []}
-        onConfigure={(template) => {
-          if (!repoPrompt) return;
-          setRepoConfigure({ workspaceId: repoPrompt.workspaceId, template });
-          setRepoPrompt(null);
-        }}
-      />
-      <ConfigureRepoWorkflowDialog
-        open={Boolean(repoConfigure)}
-        onOpenChange={(open) => {
-          if (!open) setRepoConfigure(null);
-        }}
-        workspaceId={repoConfigure?.workspaceId ?? ''}
-        controllerId={controllerId}
-        template={repoConfigure?.template ?? null}
-      />
+      {repoWorkflowDialogs}
     </>
+  ) : controller ? (
+    repoWorkflowDialogs
   ) : null;
 
   if (isMobile) {
@@ -471,10 +552,10 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
           {cloudHost && (
             <button type="button" data-testid="config-tab-workloads" onClick={() => setActiveSection('workloads')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'workloads' ? 'bg-accent' : 'hover:bg-accent'}`}>工作负载</button>
           )}
-          {cloudHost && (
+          {supportsRepoFeatures && (
             <button type="button" data-testid="config-tab-github" onClick={() => setActiveSection('github')} className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'github' ? 'bg-accent' : 'hover:bg-accent'}`}>GitHub</button>
           )}
-          {cloudHost && (
+          {supportsRepoFeatures && (
             <button type="button" data-testid="config-tab-workflow" onClick={() => setActiveSection('workflow')} className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'workflow' ? 'bg-accent' : 'hover:bg-accent'}`}>工作流</button>
           )}
         </div>
@@ -554,7 +635,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
                 工作负载
               </button>
             )}
-            {cloudHost && (
+            {supportsRepoFeatures && (
               <button
                 type="button"
                 data-testid="config-tab-github"
@@ -564,7 +645,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
                 GitHub
               </button>
             )}
-            {cloudHost && (
+            {supportsRepoFeatures && (
               <button
                 type="button"
                 data-testid="config-tab-workflow"

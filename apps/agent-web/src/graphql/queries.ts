@@ -356,6 +356,11 @@ export const GET_CONTROLLERS = gql`
         useAllEnabled
         serverIds
       }
+      agentGearVersion {
+        currentVersion
+        latestVersion
+        upgradeAvailable
+      }
       cloudHost {
         ...CloudHostFields
       }
@@ -1009,6 +1014,7 @@ export const CLOUD_HOST_ISSUES_LINKAGES = gql`
     cloudHostIssuesLinkages(controllerId: $controllerId) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName

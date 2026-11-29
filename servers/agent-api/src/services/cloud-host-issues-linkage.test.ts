@@ -11,6 +11,11 @@ vi.mock('./github.js', () => ({
     deleteIssueLabel: vi.fn(),
   },
 }));
+vi.mock('./controller-workspace.js', () => ({
+  controllerWorkspaceService: {
+    findById: vi.fn(),
+  },
+}));
 vi.mock('../models/cloud-host-issues-linkage.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../models/cloud-host-issues-linkage.js')>();
   return {
@@ -31,6 +36,7 @@ import { Controller } from '../models/controller.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
 import { CloudHostIssuesLinkage } from '../models/cloud-host-issues-linkage.js';
 import { githubService } from './github.js';
+import { controllerWorkspaceService } from './controller-workspace.js';
 
 const userId = 'user-1';
 const controllerId = '507f1f77bcf86cd799439011';
@@ -241,5 +247,127 @@ describe('cloudHostIssuesLinkageService.update / remove / cleanup', () => {
     vi.mocked(CloudHostIssuesLinkage.deleteMany).mockResolvedValue({ deletedCount: 3 } as never);
     await expect(cloudHostIssuesLinkageService.deleteByController(controllerId)).resolves.toBe(3);
     expect(CloudHostIssuesLinkage.deleteMany).toHaveBeenCalledWith({ controllerId });
+  });
+});
+
+describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
+  const workspaceId = '507f1f77bcf86cd799439014';
+
+  function mockLocalController() {
+    vi.mocked(Controller.findOne).mockReturnValue(
+      lean({ _id: controllerId, type: 'local', status: 'online' }) as never,
+    );
+  }
+
+  function mockLocalWorkspace(overrides: Record<string, unknown> = {}) {
+    vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({
+      id: workspaceId,
+      controllerId,
+      name: '项目甲',
+      path: '/w/a',
+      isEnabled: true,
+      ...overrides,
+    } as never);
+  }
+
+  beforeEach(() => {
+    mockLocalController();
+    mockLocalWorkspace();
+  });
+
+  it('T-LIL1 本地：工作区必填 / 仅 1 仓库 / 越权工作区', async () => {
+    await expect(
+      cloudHostIssuesLinkageService.create(userId, baseInput()),
+    ).rejects.toThrow('workspace not found');
+
+    await expect(
+      cloudHostIssuesLinkageService.create(
+        userId,
+        baseInput({ controllerWorkspaceId: workspaceId, repoFullNames: ['a/b', 'c/d'] }),
+      ),
+    ).rejects.toThrow('local linkage requires exactly 1 repo');
+
+    mockLocalWorkspace({ controllerId: '507f1f77bcf86cd799439099' });
+    await expect(
+      cloudHostIssuesLinkageService.create(
+        userId,
+        baseInput({ controllerWorkspaceId: workspaceId }),
+      ),
+    ).rejects.toThrow('workspace not found');
+  });
+
+  it('T-LIL1b 非 cloud/local 控制器拒绝', async () => {
+    vi.mocked(Controller.findOne).mockReturnValue(
+      lean({ _id: controllerId, type: 'github' }) as never,
+    );
+    await expect(cloudHostIssuesLinkageService.create(userId, baseInput())).rejects.toThrow(
+      'controller not supported: only cloud host or local controller',
+    );
+  });
+
+  it('T-LIL2 本地创建成功：落 controllerWorkspaceId，标签唯一性按控制器 + 工作区划分', async () => {
+    vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(null) as never);
+    vi.mocked(CloudHostIssuesLinkage.create).mockResolvedValue({
+      _id: linkageId,
+      controllerId,
+      controllerWorkspaceId: workspaceId,
+      configuredWorkflowId: workflowId,
+      configuredWorkflowName: '开发流程',
+      labelName: 'start-开发',
+      repoFullNames: ['Deliay/z-agent-gear'],
+      createdAt: new Date('2026-11-29T00:00:00Z'),
+      updatedAt: new Date('2026-11-29T00:00:00Z'),
+    } as never);
+
+    const result = await cloudHostIssuesLinkageService.create(
+      userId,
+      baseInput({ controllerWorkspaceId: workspaceId }),
+    );
+
+    expect(CloudHostIssuesLinkage.create).toHaveBeenCalledWith(
+      expect.objectContaining({ controllerWorkspaceId: workspaceId }),
+    );
+    expect(CloudHostIssuesLinkage.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ controllerWorkspaceId: workspaceId }),
+    );
+    expect(result).toMatchObject({ controllerWorkspaceId: workspaceId });
+  });
+
+  it('T-LIL3 云电脑：controllerWorkspaceId 归一为 null（多选仓库零回归）', async () => {
+    mockCloudController();
+    vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(null) as never);
+    vi.mocked(CloudHostIssuesLinkage.create).mockResolvedValue({ _id: linkageId } as never);
+
+    await cloudHostIssuesLinkageService.create(
+      userId,
+      baseInput({
+        controllerWorkspaceId: '507f1f77bcf86cd799439015',
+        repoFullNames: ['a/b', 'c/d'],
+      }),
+    );
+
+    expect(CloudHostIssuesLinkage.create).toHaveBeenCalledWith(
+      expect.objectContaining({ controllerWorkspaceId: null, repoFullNames: ['a/b', 'c/d'] }),
+    );
+    expect(controllerWorkspaceService.findById).not.toHaveBeenCalled();
+  });
+
+  it('T-LIL4 本地 cleanup：按配置标签 × 仓库删标签后删配置行', async () => {
+    vi.mocked(CloudHostIssuesLinkage.find).mockReturnValue(
+      lean([
+        {
+          controllerWorkspaceId: workspaceId,
+          labelName: 'start-开发',
+          repoFullNames: ['a/b'],
+        },
+      ]) as never,
+    );
+    vi.mocked(githubService.deleteIssueLabel).mockResolvedValue(undefined);
+    vi.mocked(CloudHostIssuesLinkage.deleteMany).mockResolvedValue({ deletedCount: 1 } as never);
+
+    const result = await cloudHostIssuesLinkageService.cleanup(userId, controllerId);
+
+    expect(result.deleted).toEqual(['a/b#start-开发']);
+    expect(CloudHostIssuesLinkage.deleteMany).toHaveBeenCalledWith({ userId, controllerId });
   });
 });

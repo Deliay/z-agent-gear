@@ -328,13 +328,16 @@ describe('工作流模板项目持久化 API', () => {
     }
   });
 
-  it('T-REPO-API5a 非 cloud 控制器 → repo workflow only supports cloud host', async () => {
-    const res = await gqlRequest(
+  it('T-REPO-API5a 本地控制器允许配置项目工作流（#613）', async () => {
+    const data = await gql(
       CONFIGURE_REPO_WORKFLOW,
       { input: { workspaceId, fileName: 'dev.json', name: '项目流', nodes: configuredNodesFromTemplate() } },
       token,
     );
-    expect((await res.json()).errors[0].message).toBe('repo workflow only supports cloud host');
+    expect(data.configureRepoWorkflow).toMatchObject({
+      sourceKind: 'REPO',
+      sourceWorkspaceId: workspaceId,
+    });
   });
 
   it('T-REPO-API6 存量行为：configureWorkflow 落库 sourceKind 归一为 PLATFORM', async () => {

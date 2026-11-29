@@ -310,7 +310,12 @@ export type RepoKnowledgeBaseSourceData = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
 export type RepoKnowledgeBaseNodeKindData = 'FOLDER' | 'DOCUMENT';
 
 export interface RepoKnowledgeBaseHostData {
+  /** 通用归属字段：云电脑 = CloudHost id/name；本地 = Controller id/name */
+  controllerId: string;
+  controllerName: string;
+  /** @deprecated 使用 controllerId（本地场景与 controllerId 同值） */
   cloudHostId: string;
+  /** @deprecated 使用 controllerName（本地场景与 controllerName 同值） */
   cloudHostName: string;
   workspaceId: string;
   scanSupported: boolean;
@@ -323,7 +328,12 @@ export interface RepoKnowledgeBaseData {
   source: RepoKnowledgeBaseSourceData;
   folder: string;
   workspaceId: string;
+  /** 通用归属字段：云电脑 = CloudHost id/name；本地 = Controller id/name */
+  controllerId: string;
+  controllerName: string;
+  /** @deprecated 使用 controllerId（本地场景与 controllerId 同值） */
   cloudHostId: string;
+  /** @deprecated 使用 controllerName（本地场景与 controllerName 同值） */
   cloudHostName: string;
   valid: boolean;
   errors: string[];
@@ -348,6 +358,8 @@ export interface RepoKnowledgeBaseDocumentData {
 export const GET_REPO_KNOWLEDGE_BASE_HOSTS = gql`
   query GetRepoKnowledgeBaseHosts {
     repoKnowledgeBaseHosts {
+      controllerId
+      controllerName
       cloudHostId
       cloudHostName
       workspaceId
@@ -365,6 +377,8 @@ export const GET_REPO_KNOWLEDGE_BASES = gql`
       source
       folder
       workspaceId
+      controllerId
+      controllerName
       cloudHostId
       cloudHostName
       valid

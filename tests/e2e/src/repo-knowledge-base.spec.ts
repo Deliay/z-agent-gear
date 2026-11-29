@@ -295,7 +295,9 @@ test.describe('仓库内建知识库 E2E', () => {
 
     const oldHost = page.getByRole('button', { name: new RegExp(oldHostName) });
     await expect(oldHost).toBeDisabled();
-    await expect(page.getByTestId('repo-kb-upgrade-hint')).toContainText('升级云电脑工作组件后可加载');
+    await expect(page.getByTestId('repo-kb-upgrade-hint')).toContainText(
+      '升级主机工作组件 agent-gear 后可加载',
+    );
     expect(oldFake.scans).toHaveLength(0);
   });
 

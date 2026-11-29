@@ -226,3 +226,49 @@ describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {
     });
   });
 });
+
+describe('RepoWorkflowSection 本地控制器（T-LRW-WEB3）', () => {
+  it('本地在线 + 版本支持：可检测；默认选中第一个启用工作区', () => {
+    setupQueries({ templates: [validTemplate] });
+
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.18.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+
+    const select = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    expect(select.value).toBe('ws-default');
+    expect(screen.getByText('开发流程')).toBeInTheDocument();
+  });
+
+  it('本地离线 → 「本地控制器在线才可检测与配置」；版本不足 → 升级提示', () => {
+    setupQueries({ templates: [] });
+
+    const { unmount } = render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.18.0"
+        controllerStatus="offline"
+        cloudHost={null}
+      />,
+    );
+    expect(screen.getByText('本地控制器在线才可检测与配置')).toBeInTheDocument();
+    unmount();
+
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.17.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+    expect(
+      screen.getByText('升级本地控制器 agent-gear 后可检测项目模板'),
+    ).toBeInTheDocument();
+  });
+});

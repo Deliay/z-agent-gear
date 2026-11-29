@@ -54,6 +54,8 @@ vi.mock('sonner', () => ({
 
 function host(overrides: Partial<RepoKnowledgeBaseHostData> = {}): RepoKnowledgeBaseHostData {
   return {
+    controllerId: 'h1',
+    controllerName: '云电脑一',
     cloudHostId: 'h1',
     cloudHostName: '云电脑一',
     workspaceId: 'ws-1',
@@ -70,6 +72,8 @@ function kb(overrides: Partial<RepoKnowledgeBaseData> = {}): RepoKnowledgeBaseDa
     source: 'ZAG',
     folder: 'a-base',
     workspaceId: 'ws-1',
+    controllerId: 'h1',
+    controllerName: '云电脑一',
     cloudHostId: 'h1',
     cloudHostName: '云电脑一',
     valid: true,
@@ -166,7 +170,9 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     setup([host({ scanSupported: false })]);
     const { rerender } = renderSection([host({ scanSupported: false })]);
 
-    expect(screen.getByTestId('repo-kb-upgrade-hint')).toHaveTextContent('升级云电脑工作组件后可加载');
+    expect(screen.getByTestId('repo-kb-upgrade-hint')).toHaveTextContent(
+      '升级主机工作组件 agent-gear 后可加载',
+    );
     fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
     expect(queryOptions.GetRepoKnowledgeBases).toEqual(expect.objectContaining({ skip: true }));
     expect(screen.queryByTestId('repo-kb-refresh')).not.toBeInTheDocument();

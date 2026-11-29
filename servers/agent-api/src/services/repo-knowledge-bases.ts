@@ -1,5 +1,7 @@
+import mongoose from 'mongoose';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
+import { ControllerWorkspace } from '../models/controller-workspace.js';
 import { controllerWorkspaceService } from './controller-workspace.js';
 import { actorFilter } from './workspace-context.js';
 import { publish } from '../middleware/publish.js';
@@ -38,6 +40,10 @@ export type RepoKnowledgeBaseSource = 'ZAG' | 'DOCS' | 'DOCS_ROOT';
 export type RepoKnowledgeBaseNodeKind = 'FOLDER' | 'DOCUMENT';
 
 export interface RepoKnowledgeBaseHost {
+  /** 通用归属字段：云电脑 = CloudHost id / name；本地 = Controller id / name */
+  controllerId: string;
+  controllerName: string;
+  /** 兼容旧前端（本地场景与 controllerId/controllerName 同值，D1） */
   cloudHostId: string;
   cloudHostName: string;
   workspaceId: string;
@@ -51,6 +57,10 @@ export interface RepoKnowledgeBaseView {
   source: RepoKnowledgeBaseSource;
   folder: string;
   workspaceId: string;
+  /** 通用归属字段：云电脑 = CloudHost id / name；本地 = Controller id / name */
+  controllerId: string;
+  controllerName: string;
+  /** 兼容旧前端（本地场景与 controllerId/controllerName 同值，D1） */
   cloudHostId: string;
   cloudHostName: string;
   valid: boolean;
@@ -124,6 +134,9 @@ interface CachedRepoKnowledgeBase {
   source: RepoKnowledgeBaseSource;
   folder: string;
   workspaceId: string;
+  /** 通用归属字段（旧缓存可能缺失，读取时回退 cloudHostId/cloudHostName） */
+  controllerId?: string;
+  controllerName?: string;
   cloudHostId: string;
   cloudHostName: string;
   valid: boolean;
@@ -136,9 +149,25 @@ interface CachedRepoKnowledgeBase {
 
 interface RepoKnowledgeBaseCache {
   workspaceId: string;
+  controllerId?: string;
+  controllerName?: string;
   cloudHostId: string;
   cloudHostName: string;
   knowledgeBases: CachedRepoKnowledgeBase[];
+}
+
+/**
+ * 工作区 host 解析结果（统一云 / 本地，D10）。
+ *
+ * 身份标识按控制器类型取：云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`。
+ */
+interface ResolvedRepoHost {
+  workspaceId: string;
+  /** 工作区绝对路径（扫描请求的 path） */
+  path: string;
+  controllerId: string;
+  controllerName: string;
+  controllerDocId: string;
 }
 
 interface DecodedRepoKnowledgeBaseId {
@@ -417,7 +446,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 class RepoKnowledgeBaseService {
-  /** 候选云电脑骨架：纯 DB 读，不触发任何仓库扫描（D14）。 */
+  /**
+   * 候选主机骨架：纯 DB 读，不触发任何仓库扫描（D14）。
+   *
+   * - 云电脑候选：现状口径零变化（RUNNING + 已建默认工作区 + 未软删），排序口径不变；
+   * - 本地候选：**追加在云候选之后**（D11）——在线 `type=local` 控制器 × 每个启用项目工作区一条，
+   *   离线本地控制器不展示。
+   */
   async listHosts(userId: string): Promise<RepoKnowledgeBaseHost[]> {
     const hosts = (await CloudHost.find({
       ...actorFilter(userId),
@@ -444,12 +479,16 @@ class RepoKnowledgeBaseService {
           }>);
     const controllerById = new Map(controllers.map((row) => [String(row._id), row]));
 
-    return hosts
+    const cloudCandidates = hosts
       .map((host) => {
         const controller = controllerById.get(String(host.controllerId));
+        const hostId = String(host._id);
+        const hostName = typeof host.name === 'string' ? host.name : hostId;
         return {
-          cloudHostId: String(host._id),
-          cloudHostName: typeof host.name === 'string' ? host.name : String(host._id),
+          controllerId: hostId,
+          controllerName: hostName,
+          cloudHostId: hostId,
+          cloudHostName: hostName,
           workspaceId: String(host.workspaceId ?? ''),
           scanSupported:
             controller?.status === 'online' &&
@@ -461,27 +500,131 @@ class RepoKnowledgeBaseService {
         const diff = a.cloudHostName.localeCompare(b.cloudHostName);
         return diff !== 0 ? diff : a.cloudHostId.localeCompare(b.cloudHostId);
       });
+
+    const localCandidates = await this.listLocalHosts(userId);
+    return [...cloudCandidates, ...localCandidates];
   }
 
-  /** 单云电脑默认工作区的知识库列表；缓存优先，miss/refresh 触发扫描。 */
-  async listKnowledgeBases(
+  /** 本地候选：在线本地控制器 × 启用项目工作区各一条（离线控制器不展示）。 */
+  private async listLocalHosts(userId: string): Promise<RepoKnowledgeBaseHost[]> {
+    const localControllers = (await Controller.find({
+      ...actorFilter(userId),
+      type: 'local',
+      status: 'online',
+    }).lean()) as unknown as Array<{
+      _id: unknown;
+      name?: unknown;
+      status?: unknown;
+      version?: unknown;
+    }>;
+    if (localControllers.length === 0) return [];
+
+    const controllerIds = localControllers.map((controller) => controller._id);
+    const workspaces = (await ControllerWorkspace.find({
+      controllerId: { $in: controllerIds },
+      isEnabled: true,
+    } as never).lean()) as unknown as Array<{
+      _id: unknown;
+      name?: unknown;
+      path?: unknown;
+      controllerId?: unknown;
+      isEnabled?: unknown;
+    }>;
+
+    const controllerById = new Map(
+      localControllers.map((controller) => [String(controller._id), controller]),
+    );
+    return workspaces
+      .filter((workspace) => workspace.isEnabled !== false)
+      .map((workspace) => {
+        const controller = controllerById.get(String(workspace.controllerId));
+        if (!controller) return null;
+        const controllerId = String(controller._id);
+        const controllerName =
+          typeof controller.name === 'string' && controller.name.trim() !== ''
+            ? controller.name
+            : controllerId;
+        return {
+          controllerId,
+          controllerName,
+          cloudHostId: controllerId,
+          cloudHostName: controllerName,
+          workspaceId: String(workspace._id),
+          scanSupported:
+            controller.status === 'online' &&
+            isRepoKnowledgeBaseScanSupported(controller.version),
+        };
+      })
+      .filter((item): item is RepoKnowledgeBaseHost => item !== null)
+      .sort((a, b) => {
+        // 本地段稳定排序：控制器 id → 工作区 id（云段排序口径不变，D11）
+        const diff = a.controllerId.localeCompare(b.controllerId);
+        return diff !== 0 ? diff : a.workspaceId.localeCompare(b.workspaceId);
+      });
+  }
+
+  /**
+   * 统一工作区 → host 解析（D10）：云 / 本地两分支共用 `Workspace not found` 错误口径。
+   *
+   * - 云电脑：workspaceId 为某 RUNNING 且未删除云电脑的默认工作区（现状不变）；
+   * - 本地：`ControllerWorkspace` 可见 → 控制器 `type=local`（离线/版本不足在扫描期收敛为
+   *   `repo knowledge base scan failed`）。
+   */
+  async resolveHostForWorkspace(
     userId: string,
     workspaceId: string,
-    refresh?: boolean,
-  ): Promise<RepoKnowledgeBaseView[]> {
+  ): Promise<ResolvedRepoHost> {
     const workspace = await controllerWorkspaceService.findById(workspaceId, userId);
     if (!workspace) throw new Error(WORKSPACE_NOT_FOUND);
+    const controllerDocId = String(workspace.controllerId ?? '');
+    const workspacePath = typeof workspace.path === 'string' ? workspace.path : '';
 
     const host = (await CloudHost.findOne({
       workspaceId,
       status: 'RUNNING',
       deletedAt: null,
       ...actorFilter(userId),
-    }).lean()) as unknown as {
-      _id: unknown;
-      name?: unknown;
-    } | null;
-    if (!host) throw new Error(WORKSPACE_NOT_FOUND);
+    }).lean()) as unknown as { _id: unknown; name?: unknown } | null;
+    if (host) {
+      const hostId = String(host._id);
+      const hostName = typeof host.name === 'string' ? host.name : hostId;
+      return {
+        workspaceId,
+        path: workspacePath,
+        controllerId: hostId,
+        controllerName: hostName,
+        controllerDocId,
+      };
+    }
+
+    const controller = (await Controller.findOne({
+      _id: controllerDocId,
+      ...actorFilter(userId),
+    }).lean()) as unknown as { _id: unknown; name?: unknown; type?: unknown } | null;
+    if (!controller || controller.type !== 'local') {
+      throw new Error(WORKSPACE_NOT_FOUND);
+    }
+    const controllerId = String(controller._id);
+    const controllerName =
+      typeof controller.name === 'string' && controller.name.trim() !== ''
+        ? controller.name
+        : controllerId;
+    return {
+      workspaceId,
+      path: workspacePath,
+      controllerId,
+      controllerName,
+      controllerDocId,
+    };
+  }
+
+  /** 单工作区的知识库列表；缓存优先，miss/refresh 触发扫描。 */
+  async listKnowledgeBases(
+    userId: string,
+    workspaceId: string,
+    refresh?: boolean,
+  ): Promise<RepoKnowledgeBaseView[]> {
+    const host = await this.resolveHostForWorkspace(userId, workspaceId);
 
     const cacheKey = `${REPO_KB_CACHE_KEY_PREFIX}${workspaceId}`;
     const redis = getRedisClient();
@@ -493,7 +636,7 @@ class RepoKnowledgeBaseService {
         try {
           const parsedCache = JSON.parse(cached) as RepoKnowledgeBaseCache;
           if (Array.isArray(parsedCache.knowledgeBases)) {
-            return this.mapCacheToViews(parsedCache);
+            return this.mapCacheToViews(parsedCache, host);
           }
         } catch {
           // 缓存损坏：忽略并按 miss 重扫
@@ -501,11 +644,11 @@ class RepoKnowledgeBaseService {
       }
     }
 
-    const cache = await this.scanWorkspace(userId, workspace, host);
+    const cache = await this.scanWorkspace(userId, workspaceId, host);
     await redis
       .set(cacheKey, JSON.stringify(cache), 'EX', REPO_KB_CACHE_TTL_SECONDS)
       .catch(() => undefined);
-    return this.mapCacheToViews(cache);
+    return this.mapCacheToViews(cache, host);
   }
 
   /** 知识库内某目录的直接子条目；任何不可达统一 `[]`。 */
@@ -557,15 +700,12 @@ class RepoKnowledgeBaseService {
     userId: string,
     decoded: DecodedRepoKnowledgeBaseId,
   ): Promise<CachedRepoKnowledgeBase | null> {
-    const workspace = await controllerWorkspaceService.findById(decoded.workspaceId, userId);
-    if (!workspace) return null;
-    const host = (await CloudHost.findOne({
-      workspaceId: decoded.workspaceId,
-      status: 'RUNNING',
-      deletedAt: null,
-      ...actorFilter(userId),
-    }).lean()) as unknown as { _id: unknown; name?: unknown } | null;
-    if (!host) return null;
+    let host: ResolvedRepoHost;
+    try {
+      host = await this.resolveHostForWorkspace(userId, decoded.workspaceId);
+    } catch {
+      return null;
+    }
 
     const cacheKey = `${REPO_KB_CACHE_KEY_PREFIX}${decoded.workspaceId}`;
     const redis = getRedisClient();
@@ -582,7 +722,7 @@ class RepoKnowledgeBaseService {
     if (!cache) {
       // 缓存 miss：触发一次重扫（等价一次列表加载）；失败按不可达收敛
       try {
-        cache = await this.scanWorkspace(userId, workspace, host);
+        cache = await this.scanWorkspace(userId, decoded.workspaceId, host);
         await redis
           .set(cacheKey, JSON.stringify(cache), 'EX', REPO_KB_CACHE_TTL_SECONDS)
           .catch(() => undefined);
@@ -599,14 +739,13 @@ class RepoKnowledgeBaseService {
 
   private async scanWorkspace(
     userId: string,
-    workspace: Record<string, unknown>,
-    host: { _id: unknown; name?: unknown },
+    workspaceId: string,
+    host: ResolvedRepoHost,
   ): Promise<RepoKnowledgeBaseCache> {
-    const workspaceId = String(workspace.id ?? workspace._id ?? '');
     // 进程内 single-flight：并发首次展开同一工作区只触发一次扫描（单实例部署前提与既有中继链路一致）
     const existing = scanInFlight.get(workspaceId);
     if (existing) return existing;
-    const pending = this.scanWorkspaceUncached(userId, workspace, host, workspaceId).finally(() => {
+    const pending = this.scanWorkspaceUncached(userId, host).finally(() => {
       scanInFlight.delete(workspaceId);
     });
     scanInFlight.set(workspaceId, pending);
@@ -615,12 +754,10 @@ class RepoKnowledgeBaseService {
 
   private async scanWorkspaceUncached(
     userId: string,
-    workspace: Record<string, unknown>,
-    host: { _id: unknown; name?: unknown },
-    workspaceId: string,
+    host: ResolvedRepoHost,
   ): Promise<RepoKnowledgeBaseCache> {
-    const controllerId = String(workspace.controllerId ?? '');
-    const path = typeof workspace.path === 'string' ? workspace.path : '';
+    const controllerId = host.controllerDocId;
+    const path = host.path;
 
     const controller = (await Controller.findOne({
       _id: controllerId,
@@ -655,23 +792,13 @@ class RepoKnowledgeBaseService {
         throw scanFailed();
       }
       if (!parsed.success || !Array.isArray(parsed.sources)) throw scanFailed();
-      return this.buildCache(
-        parsed.sources as RawSource[],
-        workspaceId,
-        String(host._id),
-        typeof host.name === 'string' ? host.name : String(host._id),
-      );
+      return this.buildCache(parsed.sources as RawSource[], host);
     }
 
     throw scanFailed();
   }
 
-  private buildCache(
-    rawSources: RawSource[],
-    workspaceId: string,
-    cloudHostId: string,
-    cloudHostName: string,
-  ): RepoKnowledgeBaseCache {
+  private buildCache(rawSources: RawSource[], host: ResolvedRepoHost): RepoKnowledgeBaseCache {
     const bySource = new Map<string, RawSource>();
     for (const source of rawSources) {
       if (!isRecord(source)) continue;
@@ -689,34 +816,39 @@ class RepoKnowledgeBaseService {
       for (const rawEntry of entries) {
         if (!isRecord(rawEntry)) continue;
         if (typeof rawEntry.folder !== 'string' || rawEntry.folder.trim() === '') continue;
-        mapped.push(
-          this.buildKnowledgeBase(source, rawEntry, workspaceId, cloudHostId, cloudHostName),
-        );
+        mapped.push(this.buildKnowledgeBase(source, rawEntry, host));
       }
       mapped.sort((a, b) => a.folder.localeCompare(b.folder));
       knowledgeBases.push(...mapped);
     }
 
-    return { workspaceId, cloudHostId, cloudHostName, knowledgeBases };
+    return {
+      workspaceId: host.workspaceId,
+      controllerId: host.controllerId,
+      controllerName: host.controllerName,
+      cloudHostId: host.controllerId,
+      cloudHostName: host.controllerName,
+      knowledgeBases,
+    };
   }
 
   private buildKnowledgeBase(
     source: RepoKnowledgeBaseSource,
     raw: RawKnowledgeBase,
-    workspaceId: string,
-    cloudHostId: string,
-    cloudHostName: string,
+    host: ResolvedRepoHost,
   ): CachedRepoKnowledgeBase {
     const folder = String(raw.folder);
     const base: CachedRepoKnowledgeBase = {
-      id: encodeRepoKnowledgeBaseId(workspaceId, source, folder),
+      id: encodeRepoKnowledgeBaseId(host.workspaceId, source, folder),
       name: '',
       description: '',
       source,
       folder,
-      workspaceId,
-      cloudHostId,
-      cloudHostName,
+      workspaceId: host.workspaceId,
+      controllerId: host.controllerId,
+      controllerName: host.controllerName,
+      cloudHostId: host.controllerId,
+      cloudHostName: host.controllerName,
       valid: false,
       errors: [],
       documentCount: 0,
@@ -790,11 +922,18 @@ class RepoKnowledgeBaseService {
     };
   }
 
-  private mapCacheToViews(cache: RepoKnowledgeBaseCache): RepoKnowledgeBaseView[] {
+  private mapCacheToViews(
+    cache: RepoKnowledgeBaseCache,
+    host?: ResolvedRepoHost,
+  ): RepoKnowledgeBaseView[] {
     const result: RepoKnowledgeBaseView[] = [];
     for (const source of SOURCE_ORDER) {
       const subset = cache.knowledgeBases.filter((item) => item.source === source);
       for (const item of subset) {
+        // 兼容旧缓存（仅 cloudHostId/cloudHostName）与本地场景同值回退（D1）
+        const controllerId = item.controllerId ?? item.cloudHostId ?? host?.controllerId ?? '';
+        const controllerName =
+          item.controllerName ?? item.cloudHostName ?? host?.controllerName ?? '';
         result.push({
           id: item.id,
           name: item.name,
@@ -802,8 +941,10 @@ class RepoKnowledgeBaseService {
           source: item.source,
           folder: item.folder,
           workspaceId: item.workspaceId,
-          cloudHostId: item.cloudHostId,
-          cloudHostName: item.cloudHostName,
+          controllerId,
+          controllerName,
+          cloudHostId: item.cloudHostId ?? controllerId,
+          cloudHostName: item.cloudHostName ?? controllerName,
           valid: item.valid,
           errors: item.errors,
           documentCount: item.documentCount,

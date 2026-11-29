@@ -504,6 +504,15 @@ export interface ControllerData {
   defaultMcp?: ControllerDefaultMcpData | null
   /** cloud 类型主机返回其云电脑；local/github 为 null */
   cloudHost?: CloudHostData | null
+  /** agent-gear 版本信息：仅 type=local 求值（云主机走 CloudHost.agentGearVersion） */
+  agentGearVersion?: AgentGearVersionData | null
+}
+
+/** 本地控制器 agent-gear 版本信息（contracts/agent-controller.graphql） */
+export interface AgentGearVersionData {
+  currentVersion: string | null
+  latestVersion: string | null
+  upgradeAvailable: boolean
 }
 
 export interface ControllerWorkspaceData {
@@ -1499,6 +1508,8 @@ export interface GetMyBillingApiCallsQuery {
 export interface CloudHostIssuesLinkageData {
   id: string
   controllerId: string
+  /** 本地控制器绑定的项目工作区；云电脑为 null */
+  controllerWorkspaceId: string | null
   configuredWorkflowId: string
   configuredWorkflowName: string
   labelName: string
@@ -1513,6 +1524,8 @@ export interface CloudHostIssuesLinkagesQuery {
 
 export interface CloudHostIssuesLinkageInput {
   controllerId: string
+  /** 本地控制器必填（属于该控制器）；云电脑忽略 */
+  controllerWorkspaceId?: string | null
   configuredWorkflowId: string
   labelName: string
   repoFullNames: string[]

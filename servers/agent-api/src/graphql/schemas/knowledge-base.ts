@@ -85,8 +85,10 @@ export const knowledgeBaseTypeDefs = `#graphql
   }
 
   type RepoKnowledgeBaseHost {
-    cloudHostId: ID!
-    cloudHostName: String!
+    controllerId: ID!
+    controllerName: String!
+    cloudHostId: ID! @deprecated(reason: "use controllerId")
+    cloudHostName: String! @deprecated(reason: "use controllerName")
     workspaceId: ID!
     scanSupported: Boolean!
   }
@@ -98,8 +100,10 @@ export const knowledgeBaseTypeDefs = `#graphql
     source: RepoKnowledgeBaseSource!
     folder: String!
     workspaceId: ID!
-    cloudHostId: ID!
-    cloudHostName: String!
+    controllerId: ID!
+    controllerName: String!
+    cloudHostId: ID! @deprecated(reason: "use controllerId")
+    cloudHostName: String! @deprecated(reason: "use controllerName")
     valid: Boolean!
     errors: [String!]!
     documentCount: Int!

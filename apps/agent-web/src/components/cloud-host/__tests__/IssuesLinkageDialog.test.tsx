@@ -170,4 +170,85 @@ describe('IssuesLinkageDialog', () => {
     });
     expect(onSaved).toHaveBeenCalled();
   });
+
+  it('T-LIL-WEB2 本地：项目工作区必填（默认首个）+ 仓库单选 + 提交携带 controllerWorkspaceId', async () => {
+    h.home.mockReturnValue({
+      data: { configuredWorkflows: [{ controllerId: 'ctrl-1', ...humanWorkflow }] },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    h.useQuery.mockImplementation((query: { definitions?: Array<{ name?: { value?: string } }> }) => {
+      const name = query?.definitions?.[0]?.name?.value ?? '';
+      if (name === 'GetControllerWorkspaces') {
+        return {
+          data: {
+            controllerWorkspaces: [
+              { id: 'ws-1', controllerId: 'ctrl-1', name: '项目甲', path: '/w/a', isEnabled: true },
+              { id: 'ws-2', controllerId: 'ctrl-1', name: '项目乙', path: '/w/b', isEnabled: true },
+            ],
+          },
+        };
+      }
+      return {
+        data: {
+          githubAccounts: [
+            { installations: [{ repos: [{ fullName: 'a/b' }, { fullName: 'c/d' }] }] },
+          ],
+        },
+      };
+    });
+    h.create.mockResolvedValue({ data: {} });
+
+    render(
+      <IssuesLinkageDialog
+        open
+        controllerId="ctrl-1"
+        controllerType="local"
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    const workspaceSelect = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    expect([...workspaceSelect.options].map((o) => o.textContent)).toEqual([
+      '项目甲（/w/a）',
+      '项目乙（/w/b）',
+    ]);
+
+    const repoA = screen.getByLabelText('a/b') as HTMLInputElement;
+    const repoC = screen.getByLabelText('c/d') as HTMLInputElement;
+    expect(repoA.type).toBe('radio');
+    expect(repoC.type).toBe('radio');
+
+    fireEvent.click(repoA);
+    fireEvent.click(repoC);
+    expect(repoA).not.toBeChecked();
+    expect(repoC).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      expect(h.create).toHaveBeenCalledWith({
+        variables: {
+          input: expect.objectContaining({
+            controllerWorkspaceId: 'ws-1',
+            repoFullNames: ['c/d'],
+          }),
+        },
+      });
+    });
+  });
+
+  it('T-LIL-WEB3 云电脑：多选仓库保持不变（checkbox）且不携带工作区', async () => {
+    setup([humanWorkflow]);
+    const repoA = screen.getByLabelText('a/b') as HTMLInputElement;
+    expect(repoA.type).toBe('checkbox');
+
+    fireEvent.click(repoA);
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      const input = h.create.mock.calls[0][0].variables.input;
+      expect(input.repoFullNames).toEqual(['a/b']);
+      expect(input).not.toHaveProperty('controllerWorkspaceId');
+    });
+  });
 });

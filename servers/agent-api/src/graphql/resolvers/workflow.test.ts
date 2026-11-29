@@ -450,12 +450,12 @@ describe('workflow resolvers', () => {
 
     it('configureRepoWorkflow 服务错误包装为 GraphQLError（白名单文案逐字）', async () => {
       vi.mocked(configuredWorkflowService.configureFromRepo).mockRejectedValue(
-        new Error('repo workflow only supports cloud host'),
+        new Error('repo workflow only supports cloud host or local controller'),
       );
 
       await expect(
         workflowResolvers.Mutation.configureRepoWorkflow({}, { input: {} as never }, ctx),
-      ).rejects.toThrow('repo workflow only supports cloud host');
+      ).rejects.toThrow('repo workflow only supports cloud host or local controller');
     });
 
     it('instantiateWorkflow 委托服务并映射实例', async () => {

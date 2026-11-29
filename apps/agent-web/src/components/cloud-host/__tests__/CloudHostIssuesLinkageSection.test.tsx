@@ -17,6 +17,7 @@ const linkages = [
   {
     id: 'link-1',
     controllerId: 'ctrl-1',
+    controllerWorkspaceId: null,
     configuredWorkflowId: 'wf-1',
     configuredWorkflowName: '开发流程',
     labelName: 'start-开发',
@@ -65,5 +66,20 @@ describe('CloudHostIssuesLinkageSection', () => {
     });
     render(<CloudHostIssuesLinkageSection controllerId="ctrl-1" />);
     expect(screen.getByText('暂无 Issue 联动配置。')).toBeInTheDocument();
+  });
+
+  it('T-LIL-WEB1 本地控制器列表展示绑定项目工作区', () => {
+    h.useQuery.mockReturnValue({
+      data: {
+        cloudHostIssuesLinkages: [
+          { ...linkages[0], controllerWorkspaceId: 'ws-1' },
+        ],
+        controllerWorkspaces: [],
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    render(<CloudHostIssuesLinkageSection controllerId="ctrl-1" controllerType="local" />);
+    expect(screen.getByText(/项目工作区：ws-1/)).toBeInTheDocument();
   });
 });

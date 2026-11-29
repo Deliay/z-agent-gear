@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Controller } from '../models/controller.js';
 import { actorFilter } from './workspace-context.js';
 import { ConfiguredWorkflow } from '../models/configured-workflow.js';
+import { controllerWorkspaceService } from './controller-workspace.js';
 import {
   CloudHostIssuesLinkage,
   dedupeRepoNames,
@@ -15,6 +16,8 @@ type Doc = Record<string, unknown>;
 export interface CloudHostIssuesLinkageInput {
   /** create 时必传；update 时忽略（以 id 定位） */
   controllerId: string;
+  /** 本地控制器必填（属于该控制器）；云电脑忽略并归一为 null */
+  controllerWorkspaceId?: string | null;
   configuredWorkflowId: string;
   labelName: string;
   repoFullNames: string[];
@@ -26,6 +29,11 @@ export interface CloudHostIssuesLabelCleanupResult {
 }
 
 const REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** 支持 Issues 联动的控制器类型（`type=github` 等其它类型拒绝）。 */
+const SUPPORTED_CONTROLLER_TYPES = new Set(['cloud', 'local']);
+const UNSUPPORTED_CONTROLLER = 'controller not supported: only cloud host or local controller';
+const WORKSPACE_NOT_FOUND = 'workspace not found';
+const LOCAL_REPO_COUNT_INVALID = 'local linkage requires exactly 1 repo';
 
 function iso(value: unknown): string {
   return value instanceof Date ? value.toISOString() : new Date(0).toISOString();
@@ -38,18 +46,18 @@ function sameRepoSet(left: string[], right: string[]): boolean {
 }
 
 /**
- * 云电脑 GitHub Issues 联动配置服务。
+ * 控制器 GitHub Issues 联动配置服务（名称沿用历史 CloudHost 前缀）。
  *
  * 业务规则集中在此（resolver 只做参数透传与错误映射）：
- * - 控制器须为当前用户的 `type=cloud` 主机；
- * - 工作流须属于该控制器且至少含一个 HUMAN 节点；
- * - 标签名 trim 后非空、≤50、不含逗号；同控制器内大小写不敏感唯一；
- * - 仓库至少 1 个、去重后 ≤50，且均在用户 GitHub 安装授权内；
+ * - 控制器须为当前用户的 `type=cloud` 或 `type=local`；
+ * - 本地：`controllerWorkspaceId` 必填且属于该控制器，`repoFullNames` 恰好 1 个；
+ * - 云电脑：`controllerWorkspaceId` 恒 null（继续从 `CloudHost.workspaceId` 推导），仓库 1~50 多选零变化；
+ * - 标签唯一性按 `(controllerId, controllerWorkspaceId, labelNameLower)` 划分；
  * - create/update 落库后逐仓库同步标签，失败汇总 `label sync failed: a,b`（配置已保存）。
  */
 class CloudHostIssuesLinkageService {
   async list(userId: string, controllerId: string): Promise<Doc[]> {
-    await this.requireCloudController(userId, controllerId);
+    await this.requireSupportedController(userId, controllerId);
     const rows = await CloudHostIssuesLinkage.find({ userId, controllerId })
       .sort({ createdAt: 1 })
       .lean();
@@ -58,12 +66,15 @@ class CloudHostIssuesLinkageService {
 
   async create(userId: string, input: CloudHostIssuesLinkageInput): Promise<Doc> {
     const controllerId = input.controllerId;
-    await this.requireCloudController(userId, controllerId);
-    const validated = await this.validate(userId, controllerId, input);
+    const controller = await this.requireSupportedController(userId, controllerId);
+    const isLocal = controller.type === 'local';
+    const validated = await this.validate(userId, controllerId, isLocal, input);
+    const workspaceId = validated.controllerWorkspaceId;
 
-    // 幂等重试：同标签同工作流同仓库 = 上次同步失败后的重发，直接重同步
+    // 幂等重试：同标签同工作区同仓库 = 上次同步失败后的重发，直接重同步
     const existing = await CloudHostIssuesLinkage.findOne({
       controllerId,
+      controllerWorkspaceId: workspaceId ?? null,
       labelNameLower: validated.labelName.toLowerCase(),
     }).lean();
     if (existing) {
@@ -84,6 +95,7 @@ class CloudHostIssuesLinkageService {
       created = (await CloudHostIssuesLinkage.create({
         userId,
         controllerId,
+        controllerWorkspaceId: workspaceId ?? null,
         configuredWorkflowId: validated.workflowId,
         configuredWorkflowName: validated.workflowName,
         labelName: validated.labelName,
@@ -102,12 +114,16 @@ class CloudHostIssuesLinkageService {
   async update(userId: string, id: string, input: CloudHostIssuesLinkageInput): Promise<Doc> {
     const existing = await this.findOwned(userId, id);
     const controllerId = String(existing.controllerId);
-    const validated = await this.validate(userId, controllerId, input, id);
+    const controller = await this.requireSupportedController(userId, controllerId);
+    const isLocal = controller.type === 'local';
+    const validated = await this.validate(userId, controllerId, isLocal, input, id);
+    const workspaceId = validated.controllerWorkspaceId;
 
     await CloudHostIssuesLinkage.updateOne(
       { _id: id, userId },
       {
         $set: {
+          controllerWorkspaceId: workspaceId ?? null,
           configuredWorkflowId: validated.workflowId,
           configuredWorkflowName: validated.workflowName,
           labelName: validated.labelName,
@@ -131,9 +147,12 @@ class CloudHostIssuesLinkageService {
     return (result.deletedCount ?? 0) > 0;
   }
 
-  /** 销毁云电脑前清理标签：逐（配置标签 × 配置仓库）删除，404 视为成功；完成后删除配置行。 */
+  /**
+   * 解绑/销毁前清理标签：逐（配置标签 × 配置仓库）删除，404 视为成功；完成后删除配置行。
+   * 云电脑与本地控制器同口径（本地按配置的标签 × 仓库删除，不同工作区复用同标签名互不干扰）。
+   */
   async cleanup(userId: string, controllerId: string): Promise<CloudHostIssuesLabelCleanupResult> {
-    await this.requireCloudController(userId, controllerId);
+    await this.requireSupportedController(userId, controllerId);
     const rows = await CloudHostIssuesLinkage.find({ userId, controllerId }).lean();
     const deleted: string[] = [];
     const failed: string[] = [];
@@ -155,20 +174,26 @@ class CloudHostIssuesLinkageService {
     return { deleted, failed };
   }
 
-  /** 云电脑删除级联：清空该控制器的联动配置行（失败由调用方告警，不阻断删除）。 */
+  /** 控制器删除级联：清空该控制器的联动配置行（失败由调用方告警，不阻断删除）。 */
   async deleteByController(controllerId: string): Promise<number> {
     const result = await CloudHostIssuesLinkage.deleteMany({ controllerId });
     return result.deletedCount ?? 0;
   }
 
-  private async requireCloudController(userId: string, controllerId: string): Promise<void> {
+  private async requireSupportedController(
+    userId: string,
+    controllerId: string,
+  ): Promise<{ type?: unknown }> {
     if (!mongoose.isValidObjectId(controllerId)) throw new Error('cloud host not found');
     const controller = await Controller.findOne({
       _id: controllerId,
       ...actorFilter(userId),
-      type: 'cloud',
     }).lean();
     if (!controller) throw new Error('cloud host not found');
+    if (!SUPPORTED_CONTROLLER_TYPES.has(String(controller.type))) {
+      throw new Error(UNSUPPORTED_CONTROLLER);
+    }
+    return controller as { type?: unknown };
   }
 
   private async findOwned(userId: string, id: string): Promise<Doc> {
@@ -181,6 +206,7 @@ class CloudHostIssuesLinkageService {
   private async validate(
     userId: string,
     controllerId: string,
+    isLocal: boolean,
     input: CloudHostIssuesLinkageInput,
     excludeId?: string,
   ): Promise<{
@@ -188,6 +214,7 @@ class CloudHostIssuesLinkageService {
     workflowName: string;
     labelName: string;
     repoFullNames: string[];
+    controllerWorkspaceId: string | null;
   }> {
     const labelName = typeof input.labelName === 'string' ? input.labelName.trim() : '';
     if (!labelName || labelName.length > LABEL_NAME_MAX_LENGTH || labelName.includes(',')) {
@@ -196,11 +223,24 @@ class CloudHostIssuesLinkageService {
 
     const repoFullNames = dedupeRepoNames(input.repoFullNames ?? []);
     if (repoFullNames.length === 0) throw new Error('at least one repo is required');
+    if (isLocal && repoFullNames.length !== 1) throw new Error(LOCAL_REPO_COUNT_INVALID);
     if (repoFullNames.length > REPO_FULL_NAMES_MAX) throw new Error('too many repos');
     for (const repoFullName of repoFullNames) {
       if (!REPO_FULL_NAME_PATTERN.test(repoFullName)) {
         throw new Error(`repo not authorized: ${repoFullName}`);
       }
+    }
+
+    let controllerWorkspaceId: string | null = null;
+    if (isLocal) {
+      const rawWorkspaceId =
+        typeof input.controllerWorkspaceId === 'string' ? input.controllerWorkspaceId : '';
+      if (!mongoose.isValidObjectId(rawWorkspaceId)) throw new Error(WORKSPACE_NOT_FOUND);
+      const workspace = await controllerWorkspaceService.findById(rawWorkspaceId, userId);
+      if (!workspace || String(workspace.controllerId) !== controllerId) {
+        throw new Error(WORKSPACE_NOT_FOUND);
+      }
+      controllerWorkspaceId = String(workspace.id ?? rawWorkspaceId);
     }
 
     const workflowId = String(input.configuredWorkflowId ?? '');
@@ -212,9 +252,10 @@ class CloudHostIssuesLinkageService {
     );
     if (!workflow || !hasHuman) throw new Error('workflow must contain a human node');
 
-    // 重复标签前置校验（唯一索引 11000 兜底走同一文案）
+    // 重复标签前置校验（唯一索引 11000 兜底走同一文案）：按工作区维度划分
     const duplicate = await CloudHostIssuesLinkage.findOne({
       controllerId,
+      controllerWorkspaceId: controllerWorkspaceId ?? null,
       labelNameLower: labelName.toLowerCase(),
       ...(excludeId && mongoose.isValidObjectId(excludeId) ? { _id: { $ne: excludeId } } : {}),
     }).lean();
@@ -226,6 +267,7 @@ class CloudHostIssuesLinkageService {
       workflowName: String(workflow.name ?? ''),
       labelName,
       repoFullNames,
+      controllerWorkspaceId,
     };
   }
 
@@ -259,6 +301,7 @@ class CloudHostIssuesLinkageService {
     return {
       id: String(row._id ?? row.id),
       controllerId: String(row.controllerId),
+      controllerWorkspaceId: row.controllerWorkspaceId ? String(row.controllerWorkspaceId) : null,
       configuredWorkflowId: String(row.configuredWorkflowId),
       configuredWorkflowName: String(row.configuredWorkflowName ?? ''),
       labelName: String(row.labelName ?? ''),

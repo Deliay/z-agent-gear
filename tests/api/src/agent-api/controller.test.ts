@@ -45,6 +45,15 @@ const CONTROLLER_QUERY = `
   }
 `;
 
+const CONTROLLERS_AGENT_GEAR_QUERY = `
+  query ControllersAgentGear {
+    controllers {
+      id type version
+      agentGearVersion { currentVersion latestVersion upgradeAvailable }
+    }
+  }
+`;
+
 const CREATE_KEY = `
   mutation CreateControllerKey($input: CreateKeyInput!) {
     createControllerKey(input: $input) {
@@ -381,6 +390,40 @@ describe('Controller Online Status', () => {
     expect(online).toBeDefined();
     expect(online.status).toBe('online');
     expect(online.hostname).toBe('list-test-host');
+
+    client.disconnect();
+  });
+
+  it('API-LGV1 本地控制器 agentGearVersion 求值：currentVersion=version；非 local 为 null', async () => {
+    const client = createWSClient();
+    const registered = waitForEvent<{ controllerId: string }>(client, 'registered');
+    const keyRes = await gqlRequest(
+      CREATE_KEY,
+      { input: { name: `agent-gear-version-${Date.now()}`, type: 'local' } },
+      authToken,
+    );
+    const keyBody = await keyRes.json();
+    const key = keyBody.data.createControllerKey.rawKey;
+    client.emit('register', { key, hostname: 'version-test-host', version: '2.23.0' });
+    const reg = await registered;
+    await new Promise((r) => setTimeout(r, 200));
+
+    const res = await gqlRequest(CONTROLLERS_AGENT_GEAR_QUERY, undefined, authToken);
+    const body = await res.json();
+    expect(body.errors).toBeUndefined();
+    const local = body.data.controllers.find(
+      (c: { id: string }) => c.id === reg.controllerId,
+    );
+    expect(local.type).toBe('local');
+    expect(local.agentGearVersion).toMatchObject({
+      currentVersion: '2.23.0',
+      upgradeAvailable: false,
+    });
+
+    // 非 local（github 等）契约返回 null：仅断言存在的非 local 行行为一致
+    for (const controller of body.data.controllers as Array<{ type: string; agentGearVersion: unknown }>) {
+      if (controller.type !== 'local') expect(controller.agentGearVersion).toBeNull();
+    }
 
     client.disconnect();
   });

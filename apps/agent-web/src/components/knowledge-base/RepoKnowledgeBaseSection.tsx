@@ -300,7 +300,7 @@ function HostNode({ host }: { host: RepoKnowledgeBaseHostData }) {
   };
 
   return (
-    <li data-testid={`repo-kb-host-${host.cloudHostId}`}>
+    <li data-testid={`repo-kb-host-${host.controllerId ?? host.cloudHostId}`}>
       <div className="flex w-full min-w-0 items-center gap-1">
         <button
           type="button"
@@ -318,7 +318,9 @@ function HostNode({ host }: { host: RepoKnowledgeBaseHostData }) {
           ) : (
             <AlertCircle className="size-3 shrink-0" />
           )}
-          <span className="min-w-0 flex-1 truncate">{host.cloudHostName}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {host.controllerName ?? host.cloudHostName}
+          </span>
         </button>
         {host.scanSupported && (
           <button
@@ -339,7 +341,7 @@ function HostNode({ host }: { host: RepoKnowledgeBaseHostData }) {
           className="px-6 pb-1 text-xs text-muted-foreground/60"
           data-testid="repo-kb-upgrade-hint"
         >
-          升级云电脑工作组件后可加载
+          升级主机工作组件 agent-gear 后可加载
         </div>
       )}
       {host.scanSupported && expanded && (
@@ -381,7 +383,7 @@ export default function RepoKnowledgeBaseSection({
       </div>
       <ul className="space-y-0.5">
         {hosts.map((host) => (
-          <HostNode key={host.cloudHostId} host={host} />
+          <HostNode key={host.controllerId ?? host.cloudHostId} host={host} />
         ))}
       </ul>
     </div>

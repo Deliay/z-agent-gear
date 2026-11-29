@@ -10,6 +10,7 @@ import { ControllerWorkspace } from '../../models/controller-workspace.js';
 import { GitHubAccount } from '../../models/github-account.js';
 import { IssueWorkflowTrigger } from '../../models/issue-workflow-trigger.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
+import { Workspace } from '../../models/workspace.js';
 import { cloudHostGithubService } from '../cloud-host-github-service.js';
 import { cloudHostService } from '../cloud-host-service.js';
 import { sanitizeOperationError } from '../cloud-host-workload-service.js';
@@ -143,6 +144,10 @@ async function handleIssuesEventInner(event: IssuesEventPayload): Promise<Issues
         // 显式继承联动配置的租户：事件入口无 ALS 上下文，省略会被写成 `tenantId = userId`
         tenantId: linkage.tenantId as mongoose.Types.ObjectId,
         controllerId: linkage.controllerId as mongoose.Types.ObjectId,
+        // 本地控制器：创建期即复制联动配置绑定的项目工作区（云电脑准备期再回写）
+        workspaceId: linkage.controllerWorkspaceId
+          ? (linkage.controllerWorkspaceId as mongoose.Types.ObjectId)
+          : null,
         linkageId: linkage._id as mongoose.Types.ObjectId,
         configuredWorkflowId: linkage.configuredWorkflowId as mongoose.Types.ObjectId,
         labelName: String(linkage.labelName ?? ''),
@@ -266,8 +271,22 @@ export class IssuesTriggerRunner {
       const controllerId = trigger.controllerId;
       if (!controllerId || !mongoose.isValidObjectId(controllerId)) return undefined;
       const controller = await Controller.findById(controllerId).select('workspaceId').lean();
-      if (!controller?.workspaceId) return undefined;
-      return await workspaceService.systemWorkspaceContext(String(controller.workspaceId));
+      if (controller?.workspaceId) {
+        return await workspaceService.systemWorkspaceContext(String(controller.workspaceId));
+      }
+      // 本地控制器可能未落 resourceWorkspaceId：用联动配置租户的全局工作区兜底（不越权）
+      const linkageId = trigger.linkageId;
+      if (!linkageId || !mongoose.isValidObjectId(linkageId)) return undefined;
+      const linkage = await CloudHostIssuesLinkage.findById(linkageId).select('tenantId').lean();
+      if (!linkage?.tenantId) return undefined;
+      const global = await Workspace.findOne({
+        tenantId: linkage.tenantId,
+        type: 'global',
+      })
+        .select('_id')
+        .lean();
+      if (!global) return undefined;
+      return await workspaceService.systemWorkspaceContext(String(global._id));
     } catch {
       return undefined;
     }
@@ -280,45 +299,99 @@ export class IssuesTriggerRunner {
     );
   }
 
-  /** PENDING_WORKSPACE：云电脑 RUNNING 校验 → 工作区判定/初始化 → 回写 workspaceId。 */
+  /** PENDING_WORKSPACE：云电脑走 RUNNING + 自动 clone；本地直接复用联动配置绑定的已存在工作区。 */
   private async prepareWorkspace(trigger: Doc): Promise<void> {
     const userId = String(trigger.userId);
     const controllerId = String(trigger.controllerId);
     const repoFullName = String(trigger.repoFullName);
     try {
+      const controller = await Controller.findById(controllerId).select('type status').lean();
+      if (controller?.type === 'local') {
+        await this.prepareLocalWorkspace(trigger, controllerId);
+        return;
+      }
       const host = await cloudHostService.findOwnedRawHostByController(controllerId, userId);
       if (!host || host.status !== 'RUNNING') {
         await this.fail(trigger._id, 'CLOUD_HOST_NOT_RUNNING');
         return;
       }
-      // 云电脑已设置过项目工作区（Git 项目设置成功后 CAS 回写 `CloudHost.workspaceId`）：
-      // 直接复用，不再重复 Git 初始化/设置工作区，避免把已 clone 的仓库再套一层目录。
-      const hostWorkspaceId = host.workspaceId ? String(host.workspaceId) : '';
-      if (hostWorkspaceId && mongoose.isValidObjectId(hostWorkspaceId)) {
-        const ready = await ControllerWorkspace.findOne({
-          _id: hostWorkspaceId,
-          controllerId,
-        }).lean();
-        if (ready) {
-          await this.markWorkspaceReady(trigger._id, String(ready._id));
-          return;
-        }
-      }
-      const prefix = await cloudHostService.defaultWorkspace(host);
-      const clonePath = resolveClonePath(normalizeWorkspacePrefix(prefix), repoFullName);
-      const existing = await ControllerWorkspace.findOne({ controllerId, path: clonePath }).lean();
-      if (existing) {
-        await this.markWorkspaceReady(trigger._id, String(existing._id));
-        return;
-      }
-      const workspaceId = await this.setupMutex.runExclusive(
-        `issues-setup:${controllerId}`,
-        () => this.ensureWorkspaceForRepo(trigger, { userId, controllerId, repoFullName, prefix, clonePath }),
-      );
-      if (workspaceId) await this.markWorkspaceReady(trigger._id, workspaceId);
+      await this.prepareCloudHostWorkspace(trigger, { userId, controllerId, repoFullName, host });
     } catch (err) {
       await this.fail(trigger._id, (err as Error).message);
     }
+  }
+
+  /**
+   * 本地控制器：`status==='online'` + 联动配置的 `controllerWorkspaceId` 存在且属于该控制器
+   * → 直接 `markWorkspaceReady`（跳过 setup operation / clone / GitHub 工作负载，不降级）。
+   */
+  private async prepareLocalWorkspace(trigger: Doc, controllerId: string): Promise<void> {
+    const controller = await Controller.findById(controllerId).select('status').lean();
+    if (controller?.status !== 'online') {
+      await this.fail(trigger._id, 'LOCAL_CONTROLLER_OFFLINE');
+      return;
+    }
+    const linkageId = trigger.linkageId ? String(trigger.linkageId) : '';
+    const linkage =
+      linkageId && mongoose.isValidObjectId(linkageId)
+        ? await CloudHostIssuesLinkage.findById(linkageId).select('controllerWorkspaceId').lean()
+        : null;
+    const workspaceId = linkage?.controllerWorkspaceId
+      ? String(linkage.controllerWorkspaceId)
+      : trigger.workspaceId
+        ? String(trigger.workspaceId)
+        : '';
+    if (!workspaceId || !mongoose.isValidObjectId(workspaceId)) {
+      await this.fail(trigger._id, 'LOCAL_WORKSPACE_NOT_READY');
+      return;
+    }
+    const workspace = await ControllerWorkspace.findOne({
+      _id: workspaceId,
+      controllerId,
+    }).lean();
+    if (!workspace) {
+      await this.fail(trigger._id, 'LOCAL_WORKSPACE_NOT_READY');
+      return;
+    }
+    await this.markWorkspaceReady(trigger._id, String(workspace._id));
+  }
+
+  /** 云电脑：现状口径不变（RUNNING 校验 → 复用已有工作区 → 必要时 setup / clone）。 */
+  private async prepareCloudHostWorkspace(
+    trigger: Doc,
+    ctx: {
+      userId: string;
+      controllerId: string;
+      repoFullName: string;
+      host: Record<string, unknown> & { workspaceId?: unknown };
+    },
+  ): Promise<void> {
+    const { userId, controllerId, repoFullName, host } = ctx;
+    // 云电脑已设置过项目工作区（Git 项目设置成功后 CAS 回写 `CloudHost.workspaceId`）：
+    // 直接复用，不再重复 Git 初始化/设置工作区，避免把已 clone 的仓库再套一层目录。
+    const hostWorkspaceId = host.workspaceId ? String(host.workspaceId) : '';
+    if (hostWorkspaceId && mongoose.isValidObjectId(hostWorkspaceId)) {
+      const ready = await ControllerWorkspace.findOne({
+        _id: hostWorkspaceId,
+        controllerId,
+      }).lean();
+      if (ready) {
+        await this.markWorkspaceReady(trigger._id, String(ready._id));
+        return;
+      }
+    }
+    const prefix = await cloudHostService.defaultWorkspace(host);
+    const clonePath = resolveClonePath(normalizeWorkspacePrefix(prefix), repoFullName);
+    const existing = await ControllerWorkspace.findOne({ controllerId, path: clonePath }).lean();
+    if (existing) {
+      await this.markWorkspaceReady(trigger._id, String(existing._id));
+      return;
+    }
+    const workspaceId = await this.setupMutex.runExclusive(
+      `issues-setup:${controllerId}`,
+      () => this.ensureWorkspaceForRepo(trigger, { userId, controllerId, repoFullName, prefix, clonePath }),
+    );
+    if (workspaceId) await this.markWorkspaceReady(trigger._id, workspaceId);
   }
 
   /** 工作区初始化（`issues-setup:{controllerId}` 串行内执行；失败已落库，返回 null）。 */

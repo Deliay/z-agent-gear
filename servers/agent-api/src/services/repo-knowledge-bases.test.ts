@@ -14,6 +14,12 @@ vi.mock('../models/controller.js', () => ({
   },
 }));
 
+vi.mock('../models/controller-workspace.js', () => ({
+  ControllerWorkspace: {
+    find: vi.fn(),
+  },
+}));
+
 vi.mock('./controller-workspace.js', () => ({
   controllerWorkspaceService: {
     findById: vi.fn(),
@@ -43,6 +49,7 @@ import {
 } from './repo-knowledge-bases.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
+import { ControllerWorkspace } from '../models/controller-workspace.js';
 import { controllerWorkspaceService } from './controller-workspace.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -303,6 +310,7 @@ describe('repoKnowledgeBaseService', () => {
     vi.mocked(Controller.find).mockReturnValue(
       lean([{ _id: 'ctrl-1', status: 'online', version: '2.19.0' }]),
     );
+    vi.mocked(ControllerWorkspace.find).mockReturnValue(lean([]));
   });
 
   afterEach(() => {
@@ -316,22 +324,177 @@ describe('repoKnowledgeBaseService', () => {
         { _id: 'h1', name: 'A 主机', workspaceId: 'ws-1', controllerId: 'ctrl-1' },
       ]),
     );
-    vi.mocked(Controller.find).mockReturnValue(
+    vi.mocked(Controller.find)
+      .mockReturnValueOnce(
+        lean([
+          { _id: 'ctrl-1', status: 'online', version: '2.19.0' },
+          { _id: 'ctrl-2', status: 'offline', version: '2.19.0' },
+        ]),
+      )
+      .mockReturnValueOnce(lean([]));
+
+    const hosts = await repoKnowledgeBaseService.listHosts('user-1');
+
+    expect(hosts).toEqual([
+      {
+        controllerId: 'h1',
+        controllerName: 'A 主机',
+        cloudHostId: 'h1',
+        cloudHostName: 'A 主机',
+        workspaceId: 'ws-1',
+        scanSupported: true,
+      },
+      {
+        controllerId: 'h2',
+        controllerName: 'B 主机',
+        cloudHostId: 'h2',
+        cloudHostName: 'B 主机',
+        workspaceId: 'ws-2',
+        scanSupported: false,
+      },
+    ]);
+    expect(publish).not.toHaveBeenCalled();
+    expect(CloudHost.find).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'RUNNING', workspaceId: { $ne: null }, deletedAt: null }),
+    );
+  });
+
+  it('T-LKB1 本地候选：在线本地控制器 × 启用工作区各一条、追加在云候选之后（D11）', async () => {
+    vi.mocked(CloudHost.find).mockReturnValue(
+      lean([{ _id: 'h1', name: 'A 主机', workspaceId: 'ws-1', controllerId: 'ctrl-c' }]),
+    );
+    vi.mocked(Controller.find)
+      .mockReturnValueOnce(lean([{ _id: 'ctrl-c', status: 'online', version: '2.19.0' }]))
+      .mockReturnValueOnce(
+        lean([
+          { _id: 'ctrl-l2', name: '本地乙', status: 'online', version: '2.18.0' },
+          { _id: 'ctrl-l1', name: '本地甲', status: 'online', version: '2.19.0' },
+        ]),
+      );
+    vi.mocked(ControllerWorkspace.find).mockReturnValue(
       lean([
-        { _id: 'ctrl-1', status: 'online', version: '2.19.0' },
-        { _id: 'ctrl-2', status: 'offline', version: '2.19.0' },
+        { _id: 'ws-l1', name: '项目甲', path: '/w/a', controllerId: 'ctrl-l1', isEnabled: true },
+        { _id: 'ws-l2', name: '项目乙', path: '/w/b', controllerId: 'ctrl-l1', isEnabled: true },
+        { _id: 'ws-l3', name: '项目丙', path: '/w/c', controllerId: 'ctrl-l2', isEnabled: true },
+        { _id: 'ws-l4', name: '停用', path: '/w/d', controllerId: 'ctrl-l2', isEnabled: false },
       ]),
     );
 
     const hosts = await repoKnowledgeBaseService.listHosts('user-1');
 
-    expect(hosts).toEqual([
-      { cloudHostId: 'h1', cloudHostName: 'A 主机', workspaceId: 'ws-1', scanSupported: true },
-      { cloudHostId: 'h2', cloudHostName: 'B 主机', workspaceId: 'ws-2', scanSupported: false },
+    expect(hosts[0].controllerId).toBe('h1');
+    expect(hosts.slice(1)).toEqual([
+      {
+        controllerId: 'ctrl-l1',
+        controllerName: '本地甲',
+        cloudHostId: 'ctrl-l1',
+        cloudHostName: '本地甲',
+        workspaceId: 'ws-l1',
+        scanSupported: true,
+      },
+      {
+        controllerId: 'ctrl-l1',
+        controllerName: '本地甲',
+        cloudHostId: 'ctrl-l1',
+        cloudHostName: '本地甲',
+        workspaceId: 'ws-l2',
+        scanSupported: true,
+      },
+      {
+        controllerId: 'ctrl-l2',
+        controllerName: '本地乙',
+        cloudHostId: 'ctrl-l2',
+        cloudHostName: '本地乙',
+        workspaceId: 'ws-l3',
+        scanSupported: false,
+      },
     ]);
-    expect(publish).not.toHaveBeenCalled();
-    expect(CloudHost.find).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'RUNNING', workspaceId: { $ne: null }, deletedAt: null }),
+    expect(Controller.find).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'local', status: 'online' }),
+    );
+  });
+
+  it('T-LKB3 resolveHostForWorkspace：云 / 本地分支与 Workspace not found 口径', async () => {
+    // 云分支
+    vi.mocked(CloudHost.findOne).mockReturnValueOnce(lean(HOST));
+    await expect(
+      repoKnowledgeBaseService.resolveHostForWorkspace('u', 'ws-1'),
+    ).resolves.toMatchObject({
+      workspaceId: 'ws-1',
+      controllerId: 'host-1',
+      controllerName: '云电脑一',
+      controllerDocId: 'ctrl-1',
+    });
+
+    // 本地分支
+    vi.mocked(CloudHost.findOne).mockReturnValueOnce(lean(null));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(
+      lean({ _id: 'ctrl-1', name: '本地甲', type: 'local', status: 'offline' }),
+    );
+    await expect(
+      repoKnowledgeBaseService.resolveHostForWorkspace('u', 'ws-1'),
+    ).resolves.toMatchObject({ controllerId: 'ctrl-1', controllerName: '本地甲' });
+
+    // 非 local（github）/不存在 → Workspace not found
+    vi.mocked(CloudHost.findOne).mockReturnValueOnce(lean(null));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(
+      lean({ _id: 'ctrl-1', name: 'GH', type: 'github' }),
+    );
+    await expect(
+      repoKnowledgeBaseService.resolveHostForWorkspace('u', 'ws-1'),
+    ).rejects.toThrow('Workspace not found');
+
+    // 工作区不可见
+    vi.mocked(controllerWorkspaceService.findById).mockResolvedValueOnce(null);
+    await expect(
+      repoKnowledgeBaseService.resolveHostForWorkspace('u', 'ws-x'),
+    ).rejects.toThrow('Workspace not found');
+  });
+
+  it('T-LKB4 本地扫描成功：新旧字段并存且本地旧字段填控制器 id/name（D1）', async () => {
+    vi.mocked(CloudHost.findOne).mockReturnValue(lean(null));
+    vi.mocked(Controller.findOne)
+      // resolveHostForWorkspace → 本地控制器
+      .mockReturnValueOnce(lean({ _id: 'ctrl-l1', name: '本地甲', type: 'local' }))
+      // 扫描期在线/版本校验
+      .mockReturnValueOnce(lean({ status: 'online', version: '2.19.0' }));
+    redis.get.mockImplementation(async (key: string) =>
+      key.startsWith('knowledge-bases:scan:') ? JSON.stringify(SCAN_RESULT) : null,
+    );
+
+    const list = await repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1');
+
+    expect(list).toHaveLength(4);
+    expect(list[0]).toMatchObject({
+      controllerId: 'ctrl-l1',
+      controllerName: '本地甲',
+      cloudHostId: 'ctrl-l1',
+      cloudHostName: '本地甲',
+      workspaceId: 'ws-1',
+    });
+    expect(publish).toHaveBeenCalledWith(
+      'session:command',
+      expect.objectContaining({ type: 'knowledge-bases:scan', controllerId: 'ctrl-1' }),
+    );
+  });
+
+  it('T-LKB5 展开瞬间本地离线 / 版本不足 → repo knowledge base scan failed', async () => {
+    vi.mocked(CloudHost.findOne).mockReturnValue(lean(null));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(
+      lean({ _id: 'ctrl-1', name: '本地甲', type: 'local' }),
+    );
+    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ status: 'offline', version: '2.19.0' }));
+    await expect(repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1')).rejects.toThrow(
+      'repo knowledge base scan failed',
+    );
+
+    vi.mocked(CloudHost.findOne).mockReturnValue(lean(null));
+    vi.mocked(Controller.findOne).mockReturnValueOnce(
+      lean({ _id: 'ctrl-1', name: '本地甲', type: 'local' }),
+    );
+    vi.mocked(Controller.findOne).mockReturnValueOnce(lean({ status: 'online', version: '2.18.0' }));
+    await expect(repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1')).rejects.toThrow(
+      'repo knowledge base scan failed',
     );
   });
 

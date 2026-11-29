@@ -231,10 +231,12 @@ type CloudHostCapabilities {
   supportedHarnesses: [HarnessType!]!
 }
 
-# 云电脑 GitHub Issues 联动配置（每控制器多条）
+# 控制器 GitHub Issues 联动配置（每控制器多条；名称沿用历史 CloudHost 前缀）
 type CloudHostIssuesLinkage {
   id: ID!
   controllerId: ID!
+  # 本地控制器绑定的项目工作区（本地必填、1 仓库 + 1 已存在工作区）；云电脑为 null（走 CloudHost.workspaceId 推导）
+  controllerWorkspaceId: ID
   configuredWorkflowId: ID!
   # 工作流名称快照（配置删除后仍可读）
   configuredWorkflowName: String!
@@ -248,9 +250,11 @@ type CloudHostIssuesLinkage {
 input CloudHostIssuesLinkageInput {
   # update 时忽略（以 id 定位）
   controllerId: ID!
+  # 本地控制器必填且须属于该控制器、repoFullNames 恰好 1 个；云电脑可空缺省由 CloudHost.workspaceId 推导
+  controllerWorkspaceId: ID
   configuredWorkflowId: ID!
   labelName: String!
-  # 至少 1 个；去重后 ≤50
+  # 云电脑：至少 1 个、去重后 ≤50；本地：恰好 1 个
   repoFullNames: [String!]!
 }
 
