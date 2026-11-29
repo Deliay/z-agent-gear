@@ -110,6 +110,31 @@ pnpm run test    # Run tests
   `packages/agent-controller/AGENTS.md`）；旧版本 worker 忽略未知字段优雅降级。
 - 契约：`contracts/agent-session-websocket.md` §3.12 + Redis relay 附录。
 
+## ACP Auth 认证中继（#628）
+
+- **上行三监听**（`socketio.ts` `onEvent`，模式同 `acp:protocol-version-mismatch`）：
+  `acp:auth:required` → `acpAuthService.handleAuthRequired`（落库 `authRequired=true` + `authMethods` 并发布
+  `session:auth auth:required`）；`acp:authenticate:result` / `acp:logout:result` →
+  `handleAuthenticateResult` / `handleLogoutResult`（落库状态 + 结果键 + 发布 `session:auth auth:changed|auth:required`）。
+- **下行白名单**：`session:command` 新增 `acp:authenticate`（`requestId`/`controllerId`/`sessionId`/`methodId` 必填，
+  `input` 可选）与 `acp:logout`（`requestId`/`controllerId`/`sessionId`），缺任一必填字段忽略不分发 →
+  `acp-auth-service` `socket.emit` 转发（`withTraceMeta` 包络）。
+- **结果键**：`acp:authenticate:{requestId}` / `acp:logout:{requestId}`，`EX 120`；控制器查不到/离线/socket 缺失
+  **必写失败结果键** `{success:false, error:'controller offline'}`（与 `fs-read-file-service` 仅记日志不同，D1：
+  发起方 GraphQL 不悬挂至 60s 超时）。
+- **旧版兜底**：≤2.24.x agent-gear 回执无 `requestId`，按 `sessionId` 匹配 in-flight pending（单 in-flight，
+  新请求覆盖旧值并 warn；60s 定时清理）。
+- **状态写口径**：`acp-session-manager.ts` 导出 `applySessionAuthState`（start/resume result 与
+  `acp:auth:required` 上行三处同源，D4）——`authRequired` 与 `authMethods` 只写显式传入字段，
+  同时刷新能力缓存 `session:{sessionId}:authMethods`/`:authRequired`（EX 86400）。
+  口径：认证成功 → `authRequired=false`（`authMethods` 保留）；认证失败 → 保持 `true` + `error`；
+  登出成功 → `authRequired=true` 且重发 `auth:required`（`authMethods` 保留）；登出失败 → 状态不变。
+- **凭据红线**：`input` 仅内存透传，日志只记 `requestId/sessionId/methodId`，不落库、不进日志。
+- **镜像模型字段对齐**：`models/session.ts` 的 `authMethods` 子文档为 `{id, kind, name, description, url}`（与 agent-api
+  镜像模型/契约 `AuthMethodInfo` 一致，API-ACPAUTH 实测发现 name 曾被 Mongoose strict 丢弃）。
+- 契约：`contracts/agent-session-websocket.md` §2.25-2.29（零结构变更）；回归：`acp-auth-service.test.ts`（T-CAU/T-CAD）、
+  `session-command.test.ts`、`socketio.test.ts`、`acp-session-manager.test.ts`（T-CAU2）。
+
 ## fs:read-file relay 与 parts 透传（#461，2.17.0 口径）
 
 - **`fs:read-file` relay（契约 §3.25/§3.26）**：`session:command` 白名单新增 `fs:read-file`

@@ -68,6 +68,7 @@ import { valutService } from './services/valut-service.js';
 import { permissionSubscriberService } from './services/permission-subscriber.js';
 import { elicitationSubscriberService } from './services/elicitation-subscriber.js';
 import { harnessLoginSubscriberService } from './services/harness-login-subscriber.js';
+import { sessionAuthSubscriberService } from './services/session-auth-subscriber.js';
 import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
@@ -296,6 +297,10 @@ async function start() {
     // Start harness login subscriber (Kimi Code login guidance)
     harnessLoginSubscriberService.start();
     logger.info({ component: 'harness-login-subscriber' }, 'harness login subscriber started');
+
+    // ACP 认证状态事件（auth:required / auth:changed）→ SSE 增量推送
+    sessionAuthSubscriberService.start();
+    logger.info({ component: 'session-auth-subscriber' }, 'session auth subscriber started');
 
     // Revoke session MCP endpoints when sessions reach a terminal status
     mcpEndpointRevokeSubscriber.start();

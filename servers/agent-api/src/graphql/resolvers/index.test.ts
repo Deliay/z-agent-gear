@@ -54,6 +54,13 @@ describe('graphql resolver registry', () => {
     }
   });
 
+  it('registers authenticateAcpSession / logoutAcpSession mutation resolvers（T-AGG2）', () => {
+    const mutationType = schema.getType('Mutation') as GraphQLObjectType;
+    const fields = mutationType.getFields();
+    expect(fields.authenticateAcpSession.resolve).toEqual(expect.any(Function));
+    expect(fields.logoutAcpSession.resolve).toEqual(expect.any(Function));
+  });
+
   it('registers McpServer.systemAutoInjected（#615 派生字段登记守卫）', () => {
     const fields = (schema.getType('McpServer') as GraphQLObjectType).getFields();
     const resolve = fields.systemAutoInjected.resolve as

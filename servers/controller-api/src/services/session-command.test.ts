@@ -84,6 +84,13 @@ vi.mock('./workflow-templates-service.js', () => ({
   },
 }));
 
+vi.mock('./acp-auth-service.js', () => ({
+  acpAuthService: {
+    handleAuthenticate: vi.fn(),
+    handleLogout: vi.fn(),
+  },
+}));
+
 vi.mock('./knowledge-bases-service.js', () => ({
   knowledgeBasesService: {
     handleScan: vi.fn(),
@@ -102,6 +109,7 @@ import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
+import { acpAuthService } from './acp-auth-service.js';
 import { createTestLogger } from '../observability/testing.js';
 
 function createMockRedis() {
@@ -1136,5 +1144,81 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
         content: 'plain',
       });
     });
+  });
+});
+
+describe('acp:authenticate / acp:logout 白名单分发（T-CAD1）', () => {
+  it('字段齐备分发到 acp-auth-service（含 optional input）', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:authenticate',
+      requestId: 'req-auth-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      methodId: 'env',
+      input: { API_KEY: 'sk-secret' },
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpAuthService.handleAuthenticate).toHaveBeenCalledWith({
+        requestId: 'req-auth-1',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        methodId: 'env',
+        input: { API_KEY: 'sk-secret' },
+      });
+    });
+  });
+
+  it('acp:logout 字段齐备分发', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:logout',
+      requestId: 'req-logout-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpAuthService.handleLogout).toHaveBeenCalledWith({
+        requestId: 'req-logout-1',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+      });
+    });
+  });
+
+  it('缺任一必填字段（methodId / requestId）忽略不分发', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:authenticate',
+      requestId: 'req-auth-2',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+    }));
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:logout',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(acpAuthService.handleAuthenticate).not.toHaveBeenCalled();
+    expect(acpAuthService.handleLogout).not.toHaveBeenCalled();
   });
 });

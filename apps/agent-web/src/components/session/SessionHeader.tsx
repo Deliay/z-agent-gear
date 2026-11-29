@@ -10,11 +10,12 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitFork, GitBranch, Folder, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown } from 'lucide-react';
+import { GitFork, GitBranch, Folder, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
 import type { AgentCapabilitiesController } from '../../hooks/useAgentCapabilities';
-import type { SessionData } from '../../graphql/types';
+import type { SessionData, AuthMethodInfoData } from '../../graphql/types';
 import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
@@ -34,6 +35,8 @@ interface Session {
   worktreeBranch?: string | null;
   /** 归档状态（true=已归档，展示「已归档」徽标并把入口切换为「取消归档」） */
   archived?: boolean;
+  /** Agent 声明的认证方式（非空才展示「登出」入口，D9） */
+  authMethods?: AuthMethodInfoData[] | null;
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
@@ -77,6 +80,14 @@ interface SessionHeaderProps {
   onArchiveToggle?: () => void;
   /** 归档/取消归档进行中（按钮禁用） */
   archiving?: boolean;
+  /** ACP 登出（二次确认后由上层执行 mutation 与 toast）；不传则不渲染入口 */
+  onLogout?: () => void | Promise<void>;
+  /** 登出进行中（按钮禁用） */
+  loggingOut?: boolean;
+  /** 当前是否需要认证（PRD 功能点 4：需要认证 / 已认证 持久状态展示；仅 authMethods 非空时渲染） */
+  authRequired?: boolean;
+  /** 认证方式（上层会话级 state；优先于 session.authMethods，保证 SSE 增量即时生效） */
+  authMethods?: AuthMethodInfoData[] | null;
   /** 分屏布局模式（chat/horizontal/vertical；偏好按会话记忆） */
   splitMode?: SplitMode;
   onSplitModeChange?: (mode: SplitMode) => void;
@@ -89,9 +100,14 @@ interface SessionHeaderProps {
   workspaceName?: string | null;
 }
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, onExport, onArchiveToggle, archiving, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, workspaceName }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, workspaceName }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
+  // （D9：已认证但 authMethods 非空仍可登出；PRD 功能点 4：需要认证 / 已认证 持久可见）
+  const hasAuthMethods = (authMethods ?? session?.authMethods ?? []).length > 0;
+  const showLogout = Boolean(onLogout) && hasAuthMethods;
 
   const continueBlocked = (capabilities?.isBlocked('session.resume') ?? false)
     && (capabilities?.isBlocked('session.load') ?? false);
@@ -129,6 +145,25 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
         {session?.archived && (
           <span data-testid="session-archived-badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
             已归档
+          </span>
+        )}
+        {hasAuthMethods && (
+          <span
+            data-testid="session-auth-status-badge"
+            data-auth-required={authRequired ? 'true' : 'false'}
+            title={authRequired ? '需要认证' : '已认证'}
+            className={
+              authRequired
+                ? 'inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning-text'
+                : 'inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-xs font-medium text-success-text'
+            }
+          >
+            {authRequired ? (
+              <ShieldAlert className="size-3 shrink-0" aria-hidden />
+            ) : (
+              <ShieldCheck className="size-3 shrink-0" aria-hidden />
+            )}
+            {authRequired ? '需要认证' : '已认证'}
           </span>
         )}
         {(workspaceLabel || branchLabel) && !isMobile && (
@@ -306,6 +341,16 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 {archiving ? '归档中...' : session?.archived ? '取消归档' : '归档'}
               </DropdownMenuItem>
             )}
+            {showLogout && (
+              <DropdownMenuItem
+                data-testid="overflow-logout"
+                onClick={() => setLogoutConfirmOpen(true)}
+                disabled={loggingOut}
+              >
+                {loggingOut ? <Loader2 className="size-4 animate-spin" /> : <LogOut className="size-4" />}
+                {loggingOut ? '登出中...' : '登出'}
+              </DropdownMenuItem>
+            )}
             {(showClose || showContinue) && <DropdownMenuSeparator />}
             {showClose && (
               <DropdownMenuItem
@@ -434,6 +479,28 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               )}
             </Button>
           )}
+          {showLogout && (
+            <Button
+              variant="outline"
+              onClick={() => setLogoutConfirmOpen(true)}
+              disabled={loggingOut}
+              aria-label="登出"
+              title="登出"
+              data-testid="session-header-logout"
+            >
+              {loggingOut ? (
+                <span className="flex items-center gap-1">
+                  <Loader2 className="size-4 animate-spin" />
+                  登出中...
+                </span>
+              ) : (
+                <span className="flex items-center gap-1">
+                  <LogOut className="size-4" />
+                  登出
+                </span>
+              )}
+            </Button>
+          )}
           {showClose && (
             <Button
               variant="destructive"
@@ -474,6 +541,18 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
         open={capabilityOpen}
         onOpenChange={setCapabilityOpen}
         session={capabilitySession ?? null}
+      />
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        onOpenChange={setLogoutConfirmOpen}
+        title="登出当前认证？"
+        description="登出后会话将回到未认证状态，需要重新完成认证才能继续使用。"
+        confirmLabel="确认登出"
+        loading={loggingOut}
+        onConfirm={async () => {
+          setLogoutConfirmOpen(false);
+          await onLogout?.();
+        }}
       />
     </div>
   );

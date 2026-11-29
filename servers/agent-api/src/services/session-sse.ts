@@ -239,6 +239,26 @@ export class SessionSSEService {
     }
   }
 
+  broadcastAuthRequired(sessionId: string, authMethods: Array<Record<string, unknown>>): void {
+    const data = JSON.stringify({ type: 'auth:required', data: { sessionId, authMethods } });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
+  broadcastAuthChanged(sessionId: string, authRequired: boolean, error?: string): void {
+    const payload: Record<string, unknown> = { sessionId, authRequired };
+    if (error) payload.error = error;
+    const data = JSON.stringify({ type: 'auth:changed', data: payload });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
   broadcastProtocolVersionMismatch(sessionId: string, expectedVersion: number, agentVersion: number): void {
     const data = JSON.stringify({
       type: 'protocol-version-mismatch',
