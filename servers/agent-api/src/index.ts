@@ -80,6 +80,7 @@ import { interruptRetryScheduler } from './services/workflow/interrupt-retry-sch
 import { registerPrCheckRunSyncHooks } from './services/workflow/pr-check-run-sync.js';
 import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscriber.js';
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
+import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 
 const app = express();
 
@@ -316,6 +317,10 @@ async function start() {
         });
       }
     });
+
+    // 工作组成员会话意外 ended/removed → 成员置 FAILED（Dashboard 显示异常，PRD 3.5）
+    startWorkgroupMemberStatusSync();
+    logger.info({ component: 'workgroup-member-status-sync' }, 'workgroup member status sync started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();

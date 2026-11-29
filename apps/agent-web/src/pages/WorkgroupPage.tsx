@@ -137,12 +137,13 @@ export default function WorkgroupPage() {
         {/* 左栏：成员会话（默认 orchestrator，点击成员切换） */}
         <section
           data-testid="workgroup-session-pane"
+          data-session-id={selectedSessionId ?? ''}
           aria-label="成员会话"
           className="flex min-h-[50vh] min-w-0 flex-col border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
         >
           {selectedMember && selectedSessionId ? (
             <SessionView
-              key={selectedMember.sessionId}
+              key={`${selectedMember.sessionId}:${selectedMember.state}:${workgroup.status}`}
               sessionId={selectedSessionId}
               onDeleted={() => navigate('/')}
             />

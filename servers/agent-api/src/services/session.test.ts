@@ -57,6 +57,18 @@ vi.mock('../models/controller-workspace.js', () => ({
   },
 }));
 
+vi.mock('../models/workgroup.js', () => ({
+  Workgroup: {
+    findOne: vi.fn(),
+  },
+}));
+
+vi.mock('../models/workgroup-member.js', () => ({
+  WorkgroupMember: {
+    findOne: vi.fn(),
+  },
+}));
+
 vi.mock('../models/mcp-server.js', () => ({
   McpServer: {
     countDocuments: vi.fn(),
@@ -149,6 +161,8 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { Workgroup } from '../models/workgroup.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { McpServer } from '../models/mcp-server.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -3199,6 +3213,93 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
 
     vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
     await expect(sessionService.resolveSessionReadOnlyReason(session, 'user-1')).resolves.toBeNull();
+  });
+
+  it('T-RO8: 工作组成员 DESTROYED / 工作组 ARCHIVED → 会话只读且 resume 拒绝', async () => {
+    const workgroupSession = mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(workgroupSession));
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+
+    // 成员 DESTROYED → 只读 + 写路径/resume 拒绝
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery({ state: 'DESTROYED' }));
+
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_MEMBER_DESTROYED');
+    await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).rejects.toThrow(
+      'session is ended',
+    );
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+    expect(mcpEndpointService.reissueEndpoint).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    // 成员 ACTIVE 且工作组 ACTIVE → 可写
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery({ state: 'ACTIVE' }));
+    await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
+
+    // 工作组 ARCHIVED（成员仍 ACTIVE）→ 全部成员会话只读
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ARCHIVED', deletedAt: null }),
+    );
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_ARCHIVED');
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+
+    // 工作组软删同样只读
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: new Date() }),
+    );
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_ARCHIVED');
   });
 
   it('T-RO7: resume 收敛统一判定——门禁文案不变，控制器缺失/工作区缺失返回 session is ended', async () => {

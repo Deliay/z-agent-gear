@@ -737,9 +737,15 @@ export class WorkgroupService {
     return true;
   }
 
-  /** 查询单个工作组（含成员与消息元数据） */
+  /** 查询单个工作组（含成员与消息元数据）；不可见/不存在返回 null（读口径对齐知识库先例） */
   async get(userId: string, workgroupId: string): Promise<WorkgroupView | null> {
-    const group = await this.loadGroup(userId, workgroupId);
+    if (!mongoose.isValidObjectId(workgroupId)) return null;
+    const group = await Workgroup.findOne({
+      _id: workgroupId,
+      ...actorFilter(userId),
+      deletedAt: null,
+    }).lean();
+    if (!group) return null;
     const [members, messages] = await Promise.all([
       WorkgroupMember.find({ workgroupId }).sort({ kind: -1, createdAt: 1 }).lean(),
       WorkgroupMessage.find({ workgroupId }).sort({ createdAt: 1 }).lean(),
@@ -777,8 +783,15 @@ export class WorkgroupService {
     if (!mongoose.isValidObjectId(messageId)) return null;
     const message = await WorkgroupMessage.findOne({ _id: messageId }).lean();
     if (!message) return null;
-    // 归属校验：消息所属工作组必须在当前用户可见范围内
-    await this.loadGroup(userId, String(message.workgroupId));
+    // 归属校验：消息所属工作组必须在当前用户可见范围内；不可见/不存在统一返回 null
+    const group = await Workgroup.findOne({
+      _id: message.workgroupId,
+      ...actorFilter(userId),
+      deletedAt: null,
+    })
+      .select('_id')
+      .lean();
+    if (!group) return null;
     return { id: String(message._id), body: String(message.body) };
   }
 }

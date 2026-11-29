@@ -248,7 +248,7 @@ export const sessionTypeDefs = `#graphql
     endedAt: String
   }
 
-  # 会话只读原因（统一只读判定的三场景，由服务端字段 resolver 实时计算，不落库）
+  # 会话只读原因（统一只读判定场景，由服务端字段 resolver 实时计算，不落库）
   enum SessionReadOnlyReason {
     # 项目工作区已删除
     WORKSPACE_MISSING
@@ -256,6 +256,10 @@ export const sessionTypeDefs = `#graphql
     CONTROLLER_MISSING
     # 云电脑已停止/销毁/删除
     CLOUD_HOST_DESTROYED
+    # 工作组角色已销毁（role_destroy / 归档后的成员会话）
+    WORKGROUP_MEMBER_DESTROYED
+    # 工作组已归档或已删除（全部成员会话只读）
+    WORKGROUP_ARCHIVED
   }
 
   # 删除工作区影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）

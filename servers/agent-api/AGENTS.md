@@ -687,9 +687,14 @@ pnpm run start   # Start production server
   workgroup-service 拉起成员会话时经显式 `mcpServerIds` 追加 member（orchestrator 再追加 orchestrator tools）；
   `controller.ts` `setDefaultMcp` `$nin`/`$in` 同步三名；`mcp-dispatch` platform 链尾追加三分支。
 - **GraphQL 与会话隔离**：`schemas|resolvers/workgroup.ts` 只读查询（`workgroups`/`workgroup`/
-  `workgroupMessageBody`，列表不含 body）+ `archiveWorkgroup`/`deleteWorkgroup`；`findAllByUser` 默认同时排除
-  `workflowInstanceId` 与 `workgroupInstanceId`，`setArchived` 拒绝工作组会话
-  （`ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED`），`matchWorkspaceSessions` 同步排除。
+  `workgroupMessageBody`；后两者对不可见/不存在/已删除统一返回 null，对齐知识库先例，写操作仍抛错）+
+  `archiveWorkgroup`/`deleteWorkgroup`；`findAllByUser` 默认同时排除 `workflowInstanceId` 与
+  `workgroupInstanceId`，`setArchived` 拒绝工作组会话（`ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED`），
+  `matchWorkspaceSessions` 同步排除。
+- **只读与异常**：`sessionService.resolveReadOnlyReason` 增 `WORKGROUP_MEMBER_DESTROYED`（成员非 ACTIVE）/
+  `WORKGROUP_ARCHIVED`（归档/软删），覆盖 resume / sendSessionMessage / cancelGeneration（D18）；
+  `services/workgroup/member-status-sync.ts` 订阅 `onSessionStatus`，成员会话意外 `ended/removed` 时
+  ACTIVE→FAILED + failReason（D19，受控销毁/归档已先置 DESTROYED 不被覆盖）。
 - **测试**：`services/workgroup/service.test.ts`（T-WG1~8）、`handler.test.ts`（T-WGMCP1~9，含两处清单静态守卫）、
   `graphql/schemas/workgroup.test.ts`（T-WGSCHEMA1 双写）、`migrations/030-workgroup-indexes.test.ts`（T-WGMIG1~3）、
   `tests/api/src/agent-api/workgroup.test.ts`（API-WG1~5）、`tests/e2e/src/workgroup.spec.ts`（E2E-WG*）。

@@ -8,6 +8,8 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { Workgroup } from '../models/workgroup.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
@@ -101,7 +103,9 @@ export function resolveInitialMcpServerIds(
 export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
   | 'CONTROLLER_MISSING'
-  | 'CLOUD_HOST_DESTROYED';
+  | 'CLOUD_HOST_DESTROYED'
+  | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_ARCHIVED';
 
 /** 统一只读判定所需的会话上下文（原始 lean 文档与 `mapSession` 输出均满足） */
 interface WritableSessionContext {
@@ -109,6 +113,9 @@ interface WritableSessionContext {
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
   worktreePath?: unknown;
+  /** 工作组角色会话打标（存在时叠加角色/工作组只读判定） */
+  workgroupInstanceId?: unknown;
+  workgroupMemberId?: unknown;
 }
 
 /** `archiveByWorkspace` / `matchWorkspaceSessions` 的工作区入参（原始文档与 `mapWorkspace` 输出均满足） */
@@ -249,7 +256,8 @@ export class SessionService {
 
   /**
    * `Session.readOnlyReason` 字段 resolver 入口（D5：与写路径同一判定函数的只读版，实时计算不落库）。
-   * 返回四态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED。
+   * 返回五态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED /
+   * WORKGROUP_MEMBER_DESTROYED / WORKGROUP_ARCHIVED。
    */
   async resolveSessionReadOnlyReason(
     session: Record<string, unknown>,
@@ -261,6 +269,8 @@ export class SessionService {
         controllerWorkspaceId: session.controllerWorkspaceId,
         cwd: session.cwd,
         worktreePath: session.worktreePath,
+        workgroupInstanceId: session.workgroupInstanceId,
+        workgroupMemberId: session.workgroupMemberId,
       },
       userId,
     );
@@ -271,6 +281,30 @@ export class SessionService {
     session: WritableSessionContext,
     userId: string,
   ): Promise<SessionReadOnlyReason | null> {
+    // 工作组角色会话：成员销毁 / 工作组归档或删除后一律只读（PRD 3.5、C0 不变量 2）。
+    // 先判工作组，避免归档后仍做控制器/工作区查询。
+    if (session.workgroupInstanceId) {
+      const group = await Workgroup.findOne({
+        _id: session.workgroupInstanceId as mongoose.Types.ObjectId,
+        ...actorFilter(userId),
+      })
+        .select('status archivedAt deletedAt')
+        .lean();
+      if (!group || (group as { deletedAt?: unknown }).deletedAt || group.status === 'ARCHIVED') {
+        return 'WORKGROUP_ARCHIVED';
+      }
+      if (session.workgroupMemberId) {
+        const member = await WorkgroupMember.findOne({
+          _id: session.workgroupMemberId as mongoose.Types.ObjectId,
+          ...actorFilter(userId),
+        })
+          .select('state')
+          .lean();
+        // 成员行缺失（数据清理）或状态非 ACTIVE（DESTROYED/FAILED）→ 会话不可继续
+        if (!member || member.state !== 'ACTIVE') return 'WORKGROUP_MEMBER_DESTROYED';
+      }
+    }
+
     const controllerRef = session.controllerId as mongoose.Types.ObjectId;
     const controller = await Controller.findOne({
       _id: controllerRef,

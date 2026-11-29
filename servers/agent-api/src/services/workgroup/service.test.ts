@@ -587,8 +587,9 @@ describe('WorkgroupService 参数与归属校验矩阵', () => {
   it('get/list/archive/delete：未知工作组与空列表', async () => {
     expect(await workgroupService.list(USER_ID)).toEqual([]);
     const unknown = new mongoose.Types.ObjectId().toString();
-    await expectCode(workgroupService.get(USER_ID, unknown), 'NOT_FOUND');
-    await expectCode(workgroupService.get(USER_ID, 'bad-id'), 'NOT_FOUND');
+    // 读口径：不可见/不存在统一 null（知识库先例）；写操作仍抛错
+    expect(await workgroupService.get(USER_ID, unknown)).toBeNull();
+    expect(await workgroupService.get(USER_ID, 'bad-id')).toBeNull();
     await expectCode(workgroupService.archive(USER_ID, unknown), 'NOT_FOUND');
     await expectCode(workgroupService.delete(USER_ID, unknown), 'NOT_FOUND');
   });
@@ -702,9 +703,7 @@ describe('WorkgroupService 归档与删除（T-WG6）', () => {
     expect(row).toMatchObject({ status: 'ARCHIVED' });
     expect(row!.deletedAt).toBeInstanceOf(Date);
     expect(await workgroupService.listViews(USER_ID)).toEqual([]);
-    await expect(workgroupService.get(USER_ID, workgroupId)).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-    });
+    expect(await workgroupService.get(USER_ID, workgroupId)).toBeNull();
   });
 
   it('归档后拒绝继续发消息/创建角色', async () => {

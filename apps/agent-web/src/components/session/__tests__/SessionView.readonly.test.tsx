@@ -97,6 +97,8 @@ const READ_ONLY_CASES: Array<{
   { reason: 'WORKSPACE_MISSING', notice: '工作区已不存在，会话记录仅供只读回看。' },
   { reason: 'CONTROLLER_MISSING', notice: '控制器已不存在，会话记录仅供只读回看。' },
   { reason: 'CLOUD_HOST_DESTROYED', notice: '云电脑已销毁，会话记录仅供只读回看。', cloud: true },
+  { reason: 'WORKGROUP_MEMBER_DESTROYED', notice: '角色已销毁，会话记录仅供只读回看。' },
+  { reason: 'WORKGROUP_ARCHIVED', notice: '工作组已归档，会话记录仅供只读回看。' },
 ];
 
 describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {

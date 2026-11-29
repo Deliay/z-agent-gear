@@ -112,7 +112,7 @@ export default function WorkgroupDashboardTab({
                 {ended ? (
                   <p className="mt-1 text-xs text-muted-foreground">会话已结束，可只读回看。</p>
                 ) : member.state === 'FAILED' ? (
-                  <p className="mt-1 text-xs text-destructive-text">会话拉起失败，需编排者重建角色。</p>
+                  <p className="mt-1 text-xs text-destructive-text">会话异常结束或拉起失败，需编排者重建角色。</p>
                 ) : !member.sessionId ? (
                   <p className="mt-1 text-xs text-muted-foreground">会话创建中…</p>
                 ) : null}

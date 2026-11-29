@@ -544,3 +544,7 @@ pnpm run preview  # Preview production build
   15s 轮询 + 就地重试），条目 `workgroup-link-<id>` 点击进入详情；空态「暂无工作组」。
 - **写操作**：仅 `archiveWorkgroup` / `deleteWorkgroup` 两个 mutation（写入口其余收敛在平台 MCP）；归档成功 toast +
   refetch；删除经 ConfirmDialog 后导航回 `/`。
+- **只读与刷新**：`SessionView` 的 `GET_SESSION` 使用 `cache-and-network`，且左栏 `SessionView` 的 key 含
+  `sessionId:member.state:group.status`——成员被销毁/工作组归档后重挂载并 network 校验，服务端
+  `readOnlyReason`（`WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED`）立即生效并隐藏「继续」。
+  服务端权威拒绝（resume/send/cancel）由 API/E2E 覆盖。
