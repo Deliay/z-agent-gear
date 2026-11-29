@@ -548,3 +548,23 @@ pnpm run preview  # Preview production build
   `sessionId:member.state:group.status`——成员被销毁/工作组归档后重挂载并 network 校验，服务端
   `readOnlyReason`（`WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED`）立即生效并隐藏「继续」。
   服务端权威拒绝（resume/send/cancel）由 API/E2E 覆盖。
+
+### 工作组优化（#614）
+
+- **新建入口与对话框**：侧边栏 `WorkgroupsPanel` 标题行「+」（`aria-label="新建工作组"`）与空态旁入口，
+  打开 `components/workgroup/CreateWorkgroupDialog.tsx`——名称（≤64）/ 目标（≤2000）/ 控制器
+  （`status==='online'` 且云电脑 `RUNNING` 且未软删）/ Harness（`GET_ACP_CAPABILITIES`）/ 项目工作区
+  （`GET_CONTROLLER_WORKSPACES_ENABLED`）/ 模式·模型（`GET_ACP_SERVER_OPTIONS`，「默认」不传）；
+  提交中禁用、服务端错误原样展示且保持打开，成功 toast + `refetchQueries: [GET_WORKGROUPS]` +
+  `navigate('/workgroups/:id')`。
+- **人类发送表单**：`WorkgroupMessagesTab` 提供「发送消息」表单——正文必填、接收者默认 `@orchestrator`
+  可选其他 Agent 成员或 `@all`，主题/摘要/slug 折叠可选；提交 `sendWorkgroupMessage` 后清空并刷新
+  `GET_WORKGROUP` / `GET_WORKGROUPS`。
+- **未读呈现**：`WorkgroupsPanel` 条目 `unreadForHuman > 0` 显示徽标（0 隐藏）；消息行
+  `unreadForHuman && !expanded` 高亮（`data-unread-for-human`），展开正文（`workgroupMessageBody` 记
+  `(messageId,'human')` 已读）后经 `client.refetchQueries` 同步收敛高亮与徽标。
+- **Dashboard @人类**：`WorkgroupDashboardTab` 渲染「人类参与者」徽标，点击不切左侧 `SessionView`，
+  改切右侧 Messages tab（`onSelectHuman`）；页头与侧边栏成员数统一排除 `kind==='HUMAN'`。
+- **测试**：`components/workgroup/__tests__/CreateWorkgroupDialog.test.tsx`（T-WGOW1）、
+  `components/sidebar/__tests__/WorkgroupsPanel.test.tsx`（T-WGOW2）、
+  `components/workgroup/__tests__/WorkgroupTabs.test.tsx`（T-WGOW3~5）。

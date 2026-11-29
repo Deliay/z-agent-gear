@@ -31,6 +31,10 @@ async function handleStatusEvent(event: SessionStatusEvent): Promise<void> {
   const memberId = (session as { workgroupMemberId?: unknown } | null)?.workgroupMemberId;
   if (!memberId) return;
 
+  const member = await WorkgroupMember.findById(memberId).select('kind').lean();
+  // @人类 无会话（防御性跳过，正常不会携带 workgroupMemberId）
+  if (member?.kind === 'HUMAN') return;
+
   const reason =
     event.status === 'removed'
       ? `成员会话已被移除${event.error ? `（${event.error}）` : ''}`

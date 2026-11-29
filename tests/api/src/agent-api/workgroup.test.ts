@@ -55,14 +55,26 @@ const MY_WORKSPACES = `
 `;
 
 const WORKGROUP_FIELDS = `
-  id name status controllerId workspaceId createdAt
+  id name status controllerId workspaceId createdAt unreadForHuman
   members { id slug kind subject statusSubject statusDescription state sessionId createdAt destroyedAt }
-  messages { id slug subject description sender receivers createdAt }
+  messages { id slug subject description sender receivers unreadForHuman createdAt }
 `;
 
 const WORKGROUPS = `query { workgroups { ${WORKGROUP_FIELDS} } }`;
 const WORKGROUP = `query Workgroup($id: ID!) { workgroup(id: $id) { ${WORKGROUP_FIELDS} } }`;
 const MESSAGE_BODY = `query Body($id: ID!) { workgroupMessageBody(id: $id) { id body } }`;
+const CREATE_WORKGROUP = `
+mutation CreateWorkgroup($input: CreateWorkgroupInput!) {
+  createWorkgroup(input: $input) { id name status members { slug kind } }
+}
+`;
+const SEND_WORKGROUP_MESSAGE = `
+mutation SendWorkgroupMessage($id: ID!, $input: WorkgroupMessageInput!) {
+  sendWorkgroupMessage(id: $id, input: $input) {
+    id slug subject description sender receivers unreadForHuman createdAt
+  }
+}
+`;
 const ARCHIVE = `mutation Archive($id: ID!) { archiveWorkgroup(id: $id) { id status members { slug state } } }`;
 const DELETE = `mutation Delete($id: ID!) { deleteWorkgroup(id: $id) }`;
 const SESSIONS = `query { sessions { id workflowInstanceId workgroupInstanceId } }`;
@@ -120,6 +132,7 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
     const groupId = new mongoose.Types.ObjectId();
     const orchestratorId = new mongoose.Types.ObjectId();
     const devId = new mongoose.Types.ObjectId();
+    const humanId = new mongoose.Types.ObjectId();
     const sessionId = new mongoose.Types.ObjectId();
     const broadcastId = new mongoose.Types.ObjectId();
     const directedId = new mongoose.Types.ObjectId();
@@ -176,6 +189,25 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
         kind: 'MEMBER',
         subject: '开发',
         initialPrompt: '实现',
+        state: 'ACTIVE',
+        sessionId: null,
+        statusSubject: null,
+        statusDescription: null,
+        statusUpdatedAt: null,
+        destroyedAt: null,
+        failReason: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        _id: humanId,
+        userId: new mongoose.Types.ObjectId(user.userId),
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        workgroupId: groupId,
+        slug: 'human',
+        kind: 'HUMAN',
+        subject: '@人类',
+        initialPrompt: '',
         state: 'ACTIVE',
         sessionId: null,
         statusSubject: null,
@@ -292,7 +324,8 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
         name: string;
         status: string;
         members: Array<{ slug: string; kind: string; state: string; sessionId: string | null }>;
-        messages: Array<{ id: string; slug: string; sender: string; receivers: string[] }>;
+        unreadForHuman: number;
+        messages: Array<{ id: string; slug: string; sender: string; receivers: string[]; unreadForHuman: boolean }>;
       }>;
     }>(await gql(WORKGROUPS, undefined, user.token));
 
@@ -302,7 +335,12 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
 
     const group = list.workgroups.find((entry) => entry.id === seeded.groupId)!;
     expect(group).toMatchObject({ name: 'API 工作组', status: 'ACTIVE' });
-    expect(group.members.map((member) => member.slug)).toEqual(['orchestrator', 'dev']);
+    expect(group.members.map((member) => member.slug)).toEqual([
+      'orchestrator',
+      'dev',
+      'human',
+    ]);
+    expect(group.unreadForHuman).toBe(1);
     expect(group.members.find((member) => member.slug === 'orchestrator')).toMatchObject({
       kind: 'ORCHESTRATOR',
       state: 'ACTIVE',
@@ -314,6 +352,8 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
     ]);
     expect(group.messages[0]).toMatchObject({ sender: 'orchestrator', receivers: [] });
     expect(group.messages[1]).toMatchObject({ receivers: ['dev'] });
+    expect(group.messages[0].unreadForHuman).toBe(true);
+    expect(group.messages[1].unreadForHuman).toBe(false);
     // 契约不含正文
     expect(group.messages[0]).not.toHaveProperty('body');
 
@@ -326,6 +366,65 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
       await gql(WORKGROUP, { id: otherGroupId }, user.token),
     );
     expect(foreign.workgroup).toBeNull();
+  });
+
+  it('API-WGO1: createWorkgroup 参数校验与越权可见性（不建会话分支）', async () => {
+    const invalid = await gql(
+      CREATE_WORKGROUP,
+      {
+        input: {
+          name: '  ',
+          goal: '目标',
+          controllerId: new mongoose.Types.ObjectId().toString(),
+          acpServerType: 'opencode',
+          controllerWorkspaceId: new mongoose.Types.ObjectId().toString(),
+        },
+      },
+      user.token,
+    );
+    expect(invalid.errors?.[0]?.message).toBe('name 不能为空');
+
+    const foreign = await gql(
+      CREATE_WORKGROUP,
+      {
+        input: {
+          name: '组',
+          goal: '目标',
+          controllerId: new mongoose.Types.ObjectId().toString(),
+          acpServerType: 'opencode',
+          controllerWorkspaceId: new mongoose.Types.ObjectId().toString(),
+        },
+      },
+      user.token,
+    );
+    expect(foreign.errors?.[0]?.message).toBe('Workspace not found');
+  });
+
+  it('API-WGO2: sendWorkgroupMessage 仅正文即可发送并默认发 @orchestrator', async () => {
+    const result = expectNoErrors<{
+      sendWorkgroupMessage: {
+        slug: string;
+        subject: string;
+        description: string;
+        sender: string;
+        receivers: string[];
+        unreadForHuman: boolean;
+      };
+    }>(
+      await gql(
+        SEND_WORKGROUP_MESSAGE,
+        { id: seeded.groupId, input: { body: '人类提问
+第二行' } },
+        user.token,
+      ),
+    );
+    expect(result.sendWorkgroupMessage).toMatchObject({
+      sender: 'human',
+      receivers: ['orchestrator'],
+      subject: '人类提问 第二行',
+      unreadForHuman: false,
+    });
+    expect(result.sendWorkgroupMessage.slug).toMatch(/^human-\d+-[a-z0-9]+$/);
   });
 
   it('API-WG2: workgroupMessageBody 正文分离 + 越权不可见', async () => {
@@ -343,16 +442,34 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
       otherUser.token,
     );
     expect(expectNoErrors(foreign).workgroupMessageBody).toBeNull();
+
+    // D5：展开正文记 @人类 已读（工作组级共享），不影响其他成员
+    const reads = await mongoose.connection.db!
+      .collection('workgroupmessagereads')
+      .find({ workgroupId: new mongoose.Types.ObjectId(seeded.groupId), memberSlug: 'human' })
+      .toArray();
+    expect(reads.map((row) => String(row.messageId))).toContain(seeded.broadcastId);
+    const after = expectNoErrors<{
+      workgroup: { unreadForHuman: number; messages: Array<{ slug: string; unreadForHuman: boolean }> };
+    }>(await gql(WORKGROUP, { id: seeded.groupId }, user.token));
+    expect(after.workgroup.unreadForHuman).toBe(0);
+    expect(
+      after.workgroup.messages.find((message) => message.slug === 'broadcast-1')!.unreadForHuman,
+    ).toBe(false);
   });
 
   it('API-WG3: archiveWorkgroup 成员 DESTROYED + ARCHIVED，幂等', async () => {
     const first = expectNoErrors<{
-      archiveWorkgroup: { status: string; members: Array<{ state: string }> };
+      archiveWorkgroup: { status: string; members: Array<{ slug: string; state: string }> };
     }>(await gql(ARCHIVE, { id: seeded.groupId }, user.token));
     expect(first.archiveWorkgroup.status).toBe('ARCHIVED');
-    expect(first.archiveWorkgroup.members.every((member) => member.state === 'DESTROYED')).toBe(
-      true,
-    );
+    const human = first.archiveWorkgroup.members.find((member) => member.slug === 'human');
+    expect(human).toMatchObject({ state: 'ACTIVE' });
+    expect(
+      first.archiveWorkgroup.members
+        .filter((member) => member.slug !== 'human')
+        .every((member) => member.state === 'DESTROYED'),
+    ).toBe(true);
 
     const second = expectNoErrors<{ archiveWorkgroup: { status: string } }>(
       await gql(ARCHIVE, { id: seeded.groupId }, user.token),
