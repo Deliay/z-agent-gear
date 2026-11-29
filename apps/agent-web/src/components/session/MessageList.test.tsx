@@ -343,3 +343,69 @@ describe('MessageList scroll following', () => {
     expect(scrollSpy).toHaveBeenCalled();
   });
 });
+
+describe('MessageList 多模态内容块（T-CHUNK1~4）', () => {
+  function chunk(id: string, content: Record<string, unknown>, messageId: string | null = 'msg-1') {
+    return {
+      id,
+      sessionId: 'sess-1',
+      direction: 'output',
+      type: 'text',
+      content: JSON.stringify({
+        sessionUpdate: 'agent_message_chunk',
+        content,
+        ...(messageId ? { messageId } : {}),
+      }),
+      metadata: null,
+      createdAt: '2026-05-19T10:00:01.000Z',
+    };
+  }
+
+  it('T-CHUNK1 image/audio/resource_link 内容块在主对话流完整渲染', () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          chunk('1', { type: 'text', text: 'before ' }),
+          chunk('2', { type: 'image', data: 'BASE64IMG', mimeType: 'image/png' }),
+          chunk('3', { type: 'audio', data: 'BASE64AUDIO', mimeType: 'audio/mpeg' }),
+          chunk('4', { type: 'resource_link', uri: 'https://example.com/a.txt', name: 'a.txt' }),
+        ]}
+      />,
+    );
+
+    expect(container.querySelectorAll('[data-testid="message-content-block"]')).toHaveLength(3);
+    expect(container.querySelector('img')).not.toBeNull();
+    expect(container.querySelector('audio')).not.toBeNull();
+    expect(screen.getByText('a.txt')).toBeDefined();
+  });
+
+  it('T-CHUNK2 文本合并零回归：连续 text chunk 合并为一个 markdown 段落', () => {
+    render(
+      <MessageList
+        messages={[
+          chunk('1', { type: 'text', text: 'Hello ' }, null),
+          chunk('2', { type: 'text', text: 'world' }, null),
+        ]}
+      />,
+    );
+    expect(screen.getByText('Hello world')).toBeDefined();
+  });
+
+  it('T-CHUNK3 文本与非文本交错顺序稳定', () => {
+    const { container } = render(
+      <MessageList
+        messages={[
+          chunk('1', { type: 'text', text: 'first' }),
+          chunk('2', { type: 'image', data: 'IMG', mimeType: 'image/png' }),
+          chunk('3', { type: 'text', text: 'second' }),
+        ]}
+      />,
+    );
+    const segments = container.querySelector('[data-testid="message-content-segments"]');
+    expect(segments).not.toBeNull();
+    const children = Array.from(segments!.children).map((el) => el.getAttribute('data-testid') ?? el.textContent);
+    expect(children[0]).toBe('first');
+    expect(children[1]).toBe('message-content-block');
+    expect(children[2]).toBe('second');
+  });
+});

@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import type { SessionUpdate } from '@agentclientprotocol/sdk';
+import type { ContentBlock, SessionUpdate } from '@agentclientprotocol/sdk';
 import MarkdownContent from './MarkdownContent';
 import MessageActions from './MessageActions';
+import { ContentBlockView } from './ContentBlockRenderer';
 import { markdownToPlainText } from '../../lib/markdown-plain-text';
 
 interface AcpMessage {
@@ -14,11 +15,21 @@ interface AcpMessage {
   createdAt: string;
 }
 
+/**
+ * 合并后的消息片段：连续文本合并为 text，非文本内容块按原始顺序独立保留。
+ * 主对话流与历史回看共用同一渲染路径（T-CHUNK1~4）。
+ */
+export type MessageSegment =
+  | { type: 'text'; text: string }
+  | { type: 'content'; block: ContentBlock };
+
 interface MessageItemProps {
   message: AcpMessage;
+  /** 非文本内容块的有序片段（由 MessageList 合并 chunk 后传入） */
+  segments?: MessageSegment[];
 }
 
-export default function MessageItem({ message }: MessageItemProps) {
+export default function MessageItem({ message, segments }: MessageItemProps) {
   const isUser = message.direction === 'input';
   const [zoomImage, setZoomImage] = useState<string | null>(null);
   // 多片段历史（裁决 16）：metadata.parts 提取图片片段（text 片段已并入 content 渲染）
@@ -73,6 +84,20 @@ export default function MessageItem({ message }: MessageItemProps) {
     if (acpUpdate.sessionUpdate === 'tool_call_update') return acpUpdate.title;
     return null;
   })();
+
+  // 实时 session_info_update 已由 controller-api 作为元信息处理（不落消息）；
+  // 历史遗留 type:'text' 消息优雅降级：不渲染原始 JSON（D5/PRD 异常表）。
+  if (acpUpdate?.sessionUpdate === 'session_info_update') {
+    return (
+      <div className="flex justify-start" data-testid="session-info-update">
+        <div className="rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+          会话信息已更新
+        </div>
+      </div>
+    );
+  }
+
+  const hasContentSegments = Boolean(segments?.some((segment) => segment.type === 'content'));
 
   const getMessageStyle = (type: string) => {
     switch (type) {
@@ -135,7 +160,25 @@ export default function MessageItem({ message }: MessageItemProps) {
           </div>
         )}
         <div className="prose prose-sm max-w-none break-words">
-          {displayType === 'image' ? (
+          {hasContentSegments ? (
+            <div className="flex flex-col gap-2" data-testid="message-content-segments">
+              {segments!.map((segment, index) => {
+                if (segment.type === 'text') {
+                  if (!segment.text) return null;
+                  return isUser ? (
+                    <div key={index} className="whitespace-pre-wrap break-all">{segment.text}</div>
+                  ) : (
+                    <MarkdownContent key={index} content={segment.text} />
+                  );
+                }
+                return (
+                  <div key={index} data-testid="message-content-block" data-block-type={segment.block.type}>
+                    <ContentBlockView block={segment.block} />
+                  </div>
+                );
+              })}
+            </div>
+          ) : displayType === 'image' ? (
             <img
               src={displayContent.startsWith('data:') || displayContent.startsWith('http') ? displayContent : `data:image/png;base64,${displayContent}`}
               alt="ACP output"

@@ -261,3 +261,13 @@ cd tests/e2e && BASE_URL=<agent-web> API_URL=<agent-api>/graphql \
 - 开发规范：`docs/engineering/common-rules.md`（TDD Workflow / Domain Model Sync）、`docs/engineering/plan/AGENTS.md`
 - 领域模型文档：`docs/knowledges/domain/50-会话与交互/00-上下文概览.md`、`docs/knowledges/domain/50-会话与交互/01-聚合与实体.md`、`docs/knowledges/domain/30-控制器/00-上下文概览.md`
 - 先例参考：[[20261127-fix-question-timeout-300s.md]]（跨四端口径同步与长超时测试注入先例）、[[20261105-feat-session-interaction-content-preview.md]]（parts 有序链路与 `acp:message` 透传先例）
+
+## 11. 实现记录（2026-11-29）
+
+- **Phase 0 契约**：`agent-session.graphql` 增补 `HistorySessionPage` / `listHistorySessions(cursor)` 与三处注释口径；`agent-session-websocket.md` 增补 §2.7.1 `session_info_update`、`AcpPromptPart` 五类扩展、`acp:list-sessions` cursor/nextCursor 与 §2.21/§2.21.1 回执口径。
+- **Phase 1 SDK**：`servers/controller-api` 与 `apps/agent-web` 精确锁定 `1.9.0` 并更新各自 `pnpm-lock.yaml`；`T-SDK1` 守卫落 `packages/agent-controller/src/version.test.ts`。
+- **Phase 2 agent-controller**：新增 `src/version.ts` 单源；bridge `setConfigOption` 字符串二次归一 + `mapPromptPart` 五类映射；sync-bridge/socketio-client 同源版本；capabilities `prompt.image` / `session.additionalDirectories` → `full` 并回填断言。
+- **Phase 3 controller-api**：`acp:set-config-option:result` 监听 + pending/超时兜底（默认 15s、构造参数可注入）；`session_info_update` 元信息分支（不落消息、title 变更幂等）；`title`/`configOptionError` 经 `session:status` 扩展；`list-sessions` cursor/nextCursor 与 `additionalDirectories` 透传。
+- **Phase 4 agent-api**：`setConfigOption` 按 `configOption.type` 校验转换；`addMessage` attachments 归一进有序 parts；`additionalDirectories`（create/resume）与 `listHistorySessions(cursor)` 接线；resolver/schema 双写。
+- **Phase 5 agent-web**：`MessageList` 有序片段合并 + `MessageItem` 复用 `ContentBlockView`；遗留 `session_info_update` 降级；SSE `title:changed` / `session_error` 消费；`ConfigOptionsPanel` 校验与失败提示；历史会话分页「加载更多」。
+- **单元测试**：四包全绿（agent-controller 753、controller-api 710、agent-api 2687、agent-web 1638）。API 用例 `T-CUR API 分页` 已随 `tests/api` 更新（需 Aspire 环境执行）；E2E 待在测试环境按 `E2E-ACPB1~4` 补齐执行。

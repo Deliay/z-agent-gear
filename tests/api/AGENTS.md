@@ -450,8 +450,9 @@ pnpm test
 | listHistorySessions - 无 token | 应返回「Not authenticated」 |
 | listHistorySessions - 不存在的 controller | 应返回「Controller not found」 |
 | listHistorySessions - 不存在的 workspace | 应返回「Workspace not found」 |
-| listHistorySessions - 正常返回 | 通过 fake controller 响应返回 history session 列表 |
+| listHistorySessions - 正常返回 | 通过 fake controller 响应返回 `HistorySessionPage { sessions, nextCursor }` |
 | listHistorySessions - 带 acpServerType 参数 | 使用 acpServerType=claude_code 调用 listHistorySessions，验证成功 |
+| T-CUR API 分页 | `nextCursor` 续拉第二页：首末页会话 id 不重复（不重不漏），末页 `nextCursor=null` |
 | importHistorySessions - 无 token | 应返回「Not authenticated」 |
 | importHistorySessions - 不存在的 controller | 应返回「Controller not found」 |
 | importHistorySessions - 导入单个 session | 导入 1 个 session，验证 messageCount=2 |

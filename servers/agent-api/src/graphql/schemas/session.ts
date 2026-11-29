@@ -314,6 +314,12 @@ export const sessionTypeDefs = `#graphql
     updatedAt: String
   }
 
+  # 历史会话分页结果：nextCursor 为空表示末页
+  type HistorySessionPage {
+    sessions: [HistorySessionInfo!]!
+    nextCursor: String
+  }
+
   type ImportSessionResult {
     sessionId: ID!
     acpSessionId: String!
@@ -417,7 +423,8 @@ export const sessionTypeDefs = `#graphql
     sessionMessages(sessionId: ID!, before: ID, limit: Int): [AcpMessage!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
     acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
-    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode): [HistorySessionInfo!]!
+    # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
+    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, cursor: String): HistorySessionPage!
     # Review 查询：status 过滤；sessionId 过滤；缺省返回当前用户全部（PENDING 在前）
     sessionReview(id: ID!): SessionReview
     sessionReviews(status: SessionReviewStatus, sessionId: ID): [SessionReview!]!
@@ -438,14 +445,19 @@ export const sessionTypeDefs = `#graphql
     workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!
     # parts 为有序提示词片段（text/image）；parts 非空时以 parts 为准组装提示词，content 保留合并文本兼容。
     # 服务端过滤 trim 为空的文本片段，全空抛 BAD_USER_INPUT('empty prompt')。
+    # parts 为有序提示词片段（text/image）；attachments（image/audio/resource/resource_link）
+    # 归一进同一有序 parts 链路（parts 在前、attachments 追加），12MB 上限，非法 type 抛 BAD_USER_INPUT。
     sendSessionMessage(sessionId: ID!, content: String!, type: AcpMessageType = text, attachments: [MessageAttachmentInput!], parts: [PromptPartInput!]): AcpMessage!
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
     cancelGeneration(sessionId: ID!): Boolean!
-    resumeSession(id: ID!): ResumeSessionPayload!
+    # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
+    resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
     importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
     setSessionMode(sessionId: ID!, modeId: String!): Boolean!
     setSessionModel(sessionId: ID!, modelId: String!): Boolean!
+    # value 为字符串承载；服务端按 configOption.type 校验：boolean 仅接受 "true"/"false"
+    #（大小写归一）并转布尔下发；非法值抛 BAD_USER_INPUT；其他类型原样透传。
     setSessionConfigOption(sessionId: ID!, configId: String!, value: String!): Boolean!
     deleteHistorySession(sessionId: ID!, syncAgent: Boolean = true): DeleteHistorySessionPayload!
     refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!

@@ -1294,6 +1294,39 @@ describe('AcpSessionBridge - processPrompt 有序 parts（2.17.0）', () => {
     expect(prompt.mock.calls[1][0].prompt).toEqual([{ type: 'text', text: 'plain' }]);
   });
 
+  it('T-ATT1 parts 非文本映射：audio/resource/resource_link 与 text/image 保序一致', async () => {
+    const bridge = createBridge();
+    await bridge.start();
+    const prompt = connectionPrompt();
+
+    bridge.sendInput({
+      type: 'text',
+      content: 'x',
+      parts: [
+        { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+        { type: 'resource_link', uri: 'https://example.com/a.txt', name: 'a.txt', size: 12 },
+        { type: 'resource', uri: 'file:///tmp/b.txt', text: 'body', mimeType: 'text/plain' },
+        { type: 'text', text: 'tail' },
+      ],
+    });
+
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+    expect(prompt.mock.calls[0][0].prompt).toEqual([
+      { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+      {
+        type: 'resource_link',
+        uri: 'https://example.com/a.txt',
+        name: 'a.txt',
+        size: 12,
+      },
+      {
+        type: 'resource',
+        resource: { uri: 'file:///tmp/b.txt', text: 'body', mimeType: 'text/plain' },
+      },
+      { type: 'text', text: 'tail' },
+    ]);
+  });
+
   it('T-BR3 activePrompt 排队：parts 报文入队后按序消费', async () => {
     const bridge = createBridge();
     await bridge.start();
@@ -1312,5 +1345,110 @@ describe('AcpSessionBridge - processPrompt 有序 parts（2.17.0）', () => {
       { type: 'image', data: 'IMG', mimeType: 'image/jpeg' },
       { type: 'text', text: 'second' },
     ]);
+  });
+});
+
+describe('AcpSessionBridge - setConfigOption 布尔归一（T-CFG1~4）', () => {
+  let mockSocket: ReturnType<typeof createMockSocket>;
+  let mockSpawner: MockAcpSpawner;
+
+  function createBridge() {
+    return new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-cfg', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSocket = createMockSocket();
+    mockSpawner = new MockAcpSpawner();
+    testLog = createTestLogger('acp-bridge-cfg');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function startedBridge() {
+    mockNewSession.mockResolvedValueOnce({
+      sessionId: 'acp-sess-abc',
+      configOptions: [
+        { id: 'flag', name: 'Flag', type: 'boolean', currentValue: false },
+        { id: 'mode', name: 'Mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] },
+      ],
+    });
+    const bridge = createBridge();
+    await bridge.start();
+    return bridge;
+  }
+
+  it('T-CFG1 布尔值 wire 形态：{ value: bool, type: "boolean" }', async () => {
+    const bridge = await startedBridge();
+    mockSetSessionConfigOption.mockResolvedValueOnce({});
+
+    await bridge.setConfigOption('flag', true);
+
+    expect(mockSetSessionConfigOption).toHaveBeenCalledWith({
+      sessionId: 'acp-sess-abc',
+      configId: 'flag',
+      value: true,
+      type: 'boolean',
+    });
+  });
+
+  it('T-CFG2 字符串二次归一：本地快照为 boolean 时 "TRUE"/"false" 均转布尔', async () => {
+    const bridge = await startedBridge();
+    mockSetSessionConfigOption.mockResolvedValue({});
+
+    await bridge.setConfigOption('flag', 'TRUE');
+    await bridge.setConfigOption('flag', 'false');
+
+    expect(mockSetSessionConfigOption).toHaveBeenNthCalledWith(1, {
+      sessionId: 'acp-sess-abc',
+      configId: 'flag',
+      value: true,
+      type: 'boolean',
+    });
+    expect(mockSetSessionConfigOption).toHaveBeenNthCalledWith(2, {
+      sessionId: 'acp-sess-abc',
+      configId: 'flag',
+      value: false,
+      type: 'boolean',
+    });
+  });
+
+  it('T-CFG3 非 boolean 配置项零回归：字符串原样、无 type 字段', async () => {
+    const bridge = await startedBridge();
+    mockSetSessionConfigOption.mockResolvedValue({});
+
+    await bridge.setConfigOption('mode', 'code');
+    await bridge.setConfigOption('unknown', 'true');
+
+    expect(mockSetSessionConfigOption).toHaveBeenNthCalledWith(1, {
+      sessionId: 'acp-sess-abc',
+      configId: 'mode',
+      value: 'code',
+    });
+    expect(mockSetSessionConfigOption).toHaveBeenNthCalledWith(2, {
+      sessionId: 'acp-sess-abc',
+      configId: 'unknown',
+      value: 'true',
+    });
+  });
+
+  it('T-CFG4 成功响应快照回发 acp:config-options（零回归）', async () => {
+    const bridge = await startedBridge();
+    mockSetSessionConfigOption.mockResolvedValueOnce({
+      configOptions: [{ id: 'flag', name: 'Flag', type: 'boolean', currentValue: true }],
+    });
+
+    await bridge.setConfigOption('flag', 'true');
+
+    expect(mockSocket.emit).toHaveBeenCalledWith('acp:config-options', {
+      sessionId: 'sess-cfg',
+      configOptions: [expect.objectContaining({ id: 'flag', type: 'boolean', currentValue: 'true' })],
+    });
   });
 });

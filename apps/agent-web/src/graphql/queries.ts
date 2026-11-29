@@ -677,12 +677,15 @@ export const GET_HOME_DIRECTORY = gql`
 `
 
 export const LIST_HISTORY_SESSIONS = gql`
-  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType = opencode) {
-    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType) {
-      sessionId
-      title
-      cwd
-      updatedAt
+  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType = opencode, $cursor: String) {
+    listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, cursor: $cursor) {
+      sessions {
+        sessionId
+        title
+        cwd
+        updatedAt
+      }
+      nextCursor
     }
   }
 `

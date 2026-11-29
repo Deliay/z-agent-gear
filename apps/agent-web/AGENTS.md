@@ -178,6 +178,20 @@ pnpm run preview  # Preview production build
 - **计划展示**：`PlanCard`/`PlanFloatingCard` 摘要三态（全部完成 / x/y / N 项任务）由 `plan-summary.ts` 统一，完成条目内容 `line-through`。
 - **测试入口**：`components/session/__tests__/`（tool-call-state / ToolCallCard / ToolCards / ContentBlockRenderer / MessageActions / ScrollToBottomButton / PlanCard / DiffView / AcpCard / TerminalOutput）、`components/session/markdown/__tests__/`、`src/lib/__tests__/`（diff/terminal-buffer/terminal-theme/language-from-path/export-thread）、`tests/e2e/src/session-rendering.spec.ts`（E2E-CREN1~10）。
 
+## ACP 多模态渲染与实时标题（#627）
+
+- **多模态主对话流**：`MessageList` 的 `mergeMessageSegments` 将同一消息组 chunk 归一为有序片段——连续文本合并（`type:'text'`），
+  `image/audio/resource/resource_link` 内容块独立保留（`type:'content'`）；`MessageItem.segments` 复用 `ContentBlockView` 渲染，
+  文本与非文本按原始顺序稳定输出（历史回看与实时流同一路径）。非文本消息不挂复制操作条。
+- **遗留元信息消息降级**：`session_info_update` 历史遗留 `type:'text'` 消息由 `MessageItem` 渲染为轻量「会话信息已更新」占位，
+  不渲染原始 JSON。
+- **标题实时刷新**：`SessionView` 消费 SSE `title:changed`，经 `client.cache.updateQuery(GET_SESSION)` 更新 Apollo cache，
+  顶栏与会话列表跟随刷新；不再落消息流。
+- **配置项失败提示**：`ConfigOptionsPanel` 布尔开关提交前显式校验（仅 `'true'/'false'`）；`SessionView` 消费 SSE
+  `session_error`（`configId` + 文案）→ toast + 面板 inline 提示；`status` 快照 `configOptions` 到达时清除错误并修正为真实值。
+- **历史会话分页**：`HistorySessionDialog` 消费 `listHistorySessions(cursor)` 返回的 `{ sessions, nextCursor }`，
+  `fetchMore` 按 `nextCursor` 续拉并去重，末页（`nextCursor=null`）隐藏「加载更多」。
+
 ## UI 优化四期（侧边栏与工作流视图）
 
 > 纯前端展示层；计划见 `docs/engineering/plan/20261030-feat-ui-optimization-phase4.md`。

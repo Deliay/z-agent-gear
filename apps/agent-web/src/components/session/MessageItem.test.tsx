@@ -113,3 +113,43 @@ describe('MessageItem', () => {
     expect(screen.queryByRole('button', { name: '复制纯文本' })).toBeNull();
   });
 });
+
+describe('MessageItem 实时元信息与多模态片段', () => {
+  const agentMessage = {
+    id: '2',
+    sessionId: 'sess-1',
+    direction: 'output',
+    type: 'text',
+    content: 'Hello User',
+    metadata: null,
+    createdAt: '2026-05-19T10:00:01.000Z',
+  };
+
+  it('T-TITLE3 历史遗留 session_info_update 优雅降级，不渲染原始 JSON', () => {
+    const { container } = render(
+      <MessageItem
+        message={{
+          ...agentMessage,
+          content: JSON.stringify({ sessionUpdate: 'session_info_update', title: '新标题' }),
+        }}
+      />,
+    );
+    expect(screen.getByTestId('session-info-update')).toBeDefined();
+    expect(container.textContent).not.toContain('sessionUpdate');
+    expect(container.textContent).not.toContain('新标题');
+  });
+
+  it('T-CHUNK1 segments 渲染非文本内容块并保留文本片段', () => {
+    const { container } = render(
+      <MessageItem
+        message={agentMessage}
+        segments={[
+          { type: 'text', text: 'caption' },
+          { type: 'content', block: { type: 'image', data: 'IMG', mimeType: 'image/png' } },
+        ]}
+      />,
+    );
+    expect(screen.getByText('caption')).toBeDefined();
+    expect(container.querySelector('img')).not.toBeNull();
+  });
+});
