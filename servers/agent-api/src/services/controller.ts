@@ -6,17 +6,7 @@ import { CloudHost } from '../models/cloud-host.js';
 import { McpServer } from '../models/mcp-server.js';
 import { evictKeyById } from './key-cache.js';
 import { commandService } from './command.js';
-import { CLOUD_HOST_TOOLS_SERVER_NAME } from './cloud-host-tools.js';
-import { SESSION_PREVIEW_TOOLS_SERVER_NAME } from './session-preview-tools.js';
-import { VALUT_TOOLS_SERVER_NAME } from './valut-tools.js';
-import { CUSTOM_TOOLS_SERVER_NAME } from './custom-tools-mcp.js';
-import { KNOWLEDGE_BASE_TOOLS_SERVER_NAME } from './knowledge-base-tools.js';
-import { GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
-import {
-  WORKGROUP_TOOLS_SERVER_NAME,
-  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
-  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
-} from './workgroup/platform-servers.js';
+import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 
 export interface ControllerDefaultMcpInput {
   useAllEnabled: boolean;
@@ -160,39 +150,15 @@ export class ControllerService {
           _id: { $in: serverIds },
           userId,
           enabled: true,
-          name: {
-            $nin: [
-              CLOUD_HOST_TOOLS_SERVER_NAME,
-              SESSION_PREVIEW_TOOLS_SERVER_NAME,
-              VALUT_TOOLS_SERVER_NAME,
-              CUSTOM_TOOLS_SERVER_NAME,
-              KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-              GATEWAY_TOOLS_SERVER_NAME,
-              WORKGROUP_TOOLS_SERVER_NAME,
-              WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
-              WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
-            ],
-          },
+          name: { $nin: PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES },
         });
         if (selectable !== serverIds.length) {
-          // C-11：平台云工具服务由系统自动注入，不可手动选择——给出专用错误，
+          // C-11：系统自动注入的平台服务不可手动选择——给出专用错误，
           // 而不是笼统的「MCP 不存在」，便于前端提示可操作的原因。
           const platformSelected = await McpServer.exists({
             _id: { $in: serverIds },
             userId,
-            name: {
-              $in: [
-                CLOUD_HOST_TOOLS_SERVER_NAME,
-                SESSION_PREVIEW_TOOLS_SERVER_NAME,
-                VALUT_TOOLS_SERVER_NAME,
-                CUSTOM_TOOLS_SERVER_NAME,
-                KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-                GATEWAY_TOOLS_SERVER_NAME,
-                WORKGROUP_TOOLS_SERVER_NAME,
-                WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
-                WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
-              ],
-            },
+            name: { $in: PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES },
           });
           throw new Error(platformSelected ? 'MCP_SERVER_NOT_SELECTABLE' : 'MCP_SERVER_NOT_FOUND');
         }

@@ -18,7 +18,9 @@ import { getWorkspaceContext } from './workspace-context.js';
  * 安全红线：本模块不记录任何参数、渲染中间值与响应正文日志。
  */
 
-export const CUSTOM_TOOLS_SERVER_NAME = 'agent-custom-tools';
+import { CUSTOM_TOOLS_SERVER_NAME } from './platform-mcp-servers.js';
+
+export { CUSTOM_TOOLS_SERVER_NAME };
 
 const MCP_SAFE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 

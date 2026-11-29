@@ -363,7 +363,11 @@ describe('agent-workgroup-orchestrator-tools（T-WGMCP7/T-WGMCP8）', () => {
   });
 });
 
-describe('T-WGMCP9: 平台 MCP 两处清单静态守卫', () => {
+describe('T-WGMCP9: 平台 MCP 清单单一来源静态守卫', () => {
+  const singleSource = readFileSync(
+    resolve(process.cwd(), 'src/services/platform-mcp-servers.ts'),
+    'utf-8',
+  );
   const sessionSource = readFileSync(resolve(process.cwd(), 'src/services/session.ts'), 'utf-8');
   const controllerSource = readFileSync(
     resolve(process.cwd(), 'src/services/controller.ts'),
@@ -374,10 +378,19 @@ describe('T-WGMCP9: 平台 MCP 两处清单静态守卫', () => {
     'WORKGROUP_TOOLS_SERVER_NAME',
     'WORKGROUP_MEMBER_TOOLS_SERVER_NAME',
     'WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME',
-  ])('%s 同时出现在 session $nin 与 setDefaultMcp 两处', (name) => {
-    // session.ts：默认 MCP 排除清单（第 7~9 名）
-    expect(sessionSource.match(new RegExp(name, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(2);
-    // controller.ts：$nin 校验 + $in 探测清单
-    expect(controllerSource.match(new RegExp(name, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(3);
+  ])('%s 归属单一来源名单，session/controller 不再各自枚举', (name) => {
+    // 单一来源：服务名常量 + 自动注入名单各出现一次
+    expect(singleSource.match(new RegExp(name, 'g'))?.length ?? 0).toBeGreaterThanOrEqual(2);
+    // 两处装配口径改为引用名单常量，避免再次出现「漏同步一处即口径漂移」
+    expect(sessionSource).not.toContain(name);
+    expect(controllerSource).not.toContain(name);
+  });
+
+  it('session $nin 与 setDefaultMcp（$nin + $in）共用同一名单常量', () => {
+    expect(sessionSource.match(/PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(1);
+    // import + $nin + $in
+    expect(controllerSource.match(/PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES/g)?.length ?? 0)
+      .toBeGreaterThanOrEqual(3);
   });
 });

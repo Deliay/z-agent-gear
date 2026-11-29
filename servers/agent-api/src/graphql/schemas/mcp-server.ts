@@ -28,6 +28,8 @@ export const mcpServerTypeDefs = `#graphql
     transport: McpServerTransport!
     source: McpServerSource!
     enabled: Boolean!
+    # 派生字段（不落库）：true = 由服务端按会话类型自动注入、用户不可手动勾选（#615）
+    systemAutoInjected: Boolean!
     command: String
     url: String
     hostname: String

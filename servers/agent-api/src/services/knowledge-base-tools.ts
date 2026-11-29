@@ -22,7 +22,9 @@ import { getWorkspaceContext } from './workspace-context.js';
  *   JSON-RPC `METHOD_NOT_FOUND`。
  */
 
-export const KNOWLEDGE_BASE_TOOLS_SERVER_NAME = 'agent-knowledge-base-tools';
+import { KNOWLEDGE_BASE_TOOLS_SERVER_NAME } from './platform-mcp-servers.js';
+
+export { KNOWLEDGE_BASE_TOOLS_SERVER_NAME };
 
 interface ToolDefinition {
   name: string;
