@@ -146,7 +146,7 @@ src/
   - `harness:logout {requestId, serverType}` → `KimiLogoutFlow`：优先 `kimi logout`（退出码 0 判成功），
     不可用/失败回退删除凭据目录（只删不读）；结果上行 `harness:logout:result {requestId, success, error?}`。
   - `harness:login:status {requestId, serverType}` → 探测后上行 `harness:login:status:result {requestId,
-    status:'logged_in'|'logged_out'|'unknown'}`。
+    status:'logged_in'|'logged_out'}`（探测异常按未登录 `logged_out` 保守处理；agent-gear 不上行 `unknown`）。
 - `src/harness/kimi-login.ts`：`kimi login` 子进程（stdin 关闭、stdout+stderr 合并解析、8 KiB 行缓冲、
   默认等待 30 分钟）；设备码链接/验证码仅按契约 `harness:login:required` 上抛，原始输出不入日志。
 - `harness:login:cancel` 按 requestId 定向终止；`CONTROLLER_VERSION` 从 `package.json` 读取（单一来源）。

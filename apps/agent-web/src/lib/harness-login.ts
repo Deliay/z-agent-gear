@@ -68,7 +68,7 @@ export interface HarnessLoginStatusLabel {
   tone: 'success' | 'muted' | 'warning'
 }
 
-/** 契约错误文案 → 中文提示（未命中回退原文；契约见 contracts/agent-session.graphql 新字段注释）。 */
+/** 契约错误文案 → 中文提示（未命中回退原文，含「控制器上报的脱敏错误摘要」逐字透传；契约见 contracts/agent-session.graphql 新字段注释）。 */
 export const HARNESS_LOGIN_ERROR_MESSAGES: Record<string, string> = {
   'controller not found': '控制器不存在或已被删除',
   'controller offline': '控制器离线，请稍后重试',
@@ -87,7 +87,7 @@ export function mapHarnessLoginError(message: string | null | undefined): string
   return HARNESS_LOGIN_ERROR_MESSAGES[message] ?? message
 }
 
-/** 登录态展示文案（UNKNOWN 保守按未登录提示，不误报已登录） */
+/** 登录态展示文案：`UNKNOWN` 展示「未知」；会话温和提示只在 `LOGGED_OUT` 渲染（UNKNOWN 不引导，避免旧版控制器虚假入口）。 */
 export function harnessLoginStatusLabel(
   status: string | null | undefined,
 ): HarnessLoginStatusLabel {

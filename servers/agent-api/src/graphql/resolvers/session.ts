@@ -231,8 +231,8 @@ export const sessionResolvers = {
           controllerId: args.controllerId,
           serverType: args.serverType ?? 'kimi_code',
         });
-      } catch (err) {
-        if (err instanceof GraphQLError) return 'UNKNOWN';
+      } catch {
+        // 契约：harnessLoginStatus 不抛错——离线/版本过旧/超时/异常一律保守返回 UNKNOWN
         return 'UNKNOWN';
       }
     },

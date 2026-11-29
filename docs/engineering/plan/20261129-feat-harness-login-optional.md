@@ -185,7 +185,7 @@ aspire start
 
 | 风险 | 缓解 |
 |------|------|
-| stat 存在性判定误报（凭据文件存在但已失效） | 探测失败/异常统一 degrade `UNKNOWN`（D9）；`UNKNOWN` 时前端按未登录温和提示，不阻断 |
+| stat 存在性判定误报（凭据文件存在但已失效） | 探测失败/异常统一 degrade `UNKNOWN`（D9）；前端 `UNKNOWN` 展示「未知」且**不渲染会话温和提示**（旧版 <2.26.0 控制器恒 UNKNOWN 且设置入口被 D8 隐藏，避免虚假引导），不阻断使用 |
 | `kimi logout` 子命令不存在/行为差异 | D5 双路径回退（删凭据文件 + `authGate.reset()`）；单测覆盖两路径（T-HLO3/T-HLO4） |
 | 三命令与既有 `harness:login:cancel` 频道混淆 | 专用频道命名 `harness:login:start` / `harness:logout` / `harness:login:status`，与 cancel 并列不复用 |
 | ack 与终态复写同键导致前端误读 | D3 明确 ack 形态 `{dispatched:true}`；轮询按 `dispatched` 字段区分回执与终态 |
@@ -234,6 +234,7 @@ aspire start
 | R14 | **登录进行中防抖（返工五轮 PRD 3.5）** | `HarnessLoginSection` 以 `useHarnessLoginDialogState().current`（controllerId 匹配）驱动「登录进行中…」禁用态，避免弹窗未关闭时重复发起；新增 `lib/harness-login.ts#mapHarnessLoginError` 中文映射（`login already in progress` 等）并接入 start/logout toast；新增组件与 lib 用例。 |
 | R15 | **websocket 契约与计划旧口径（返工六轮）** | `contracts/agent-session-websocket.md` §2.35–2.37 增加 agent-gear 版本分界（<2.26.0 旧自动闸门 / ≥2.26.0 设置项主动），`trigger` 枚举补 `settings`，服务端行为按来源分流（会话源建待办并回放字段 / settings 源不建待办仅 SSE），并修正 TTL、认证失败文案与「平台不读写凭证」口径（改为只 stat/可删）。计划正文（F9/Phase 0/Phase 3/D12/回滚/§9 验收项）统一标注被 I2/R13 取代。删除同类死代码 `HARNESS_LOGIN_ACK_POLL_INTERVAL_MS`。 |
 | R16 | **文档漂移收口（返工七轮）** | `docs/engineering/AGENTS.md` 计划索引改为「`HarnessLoginRequestData` 保持完整字段」且 section id 改 `harness-login-section`；计划 D9 按实现口径重写（三态枚举、无 `requiresLogin`/`account`、候选条件），Phase 4 NAV 描述与 §9 测试数字更新；契约 §2.38 取消行为加版本限定。`startHarnessLogin` 改为**先写 owner 归属键再 publish**，消除「已弹窗但归属键未写」的取消落空窗口（新增调用顺序断言）。 |
+| R17 | **契约错误/状态文案如实化（返工八轮）** | 契约 mutation 错误表补 `controller not found` 与「控制器上报的脱敏错误摘要（≤200，逐字透传）」，AGENTS 同步；§2.38.3 改为「探测异常按未登录 `logged_out` 保守处理，`unknown` 仅为服务端对契约外取值/链路失败的归一」，agent-gear/controller-api AGENTS 同步；plan §8 风险缓解与 `harnessLoginStatusLabel` 注释改为「UNKNOWN 展示『未知』且不渲染会话温和提示（旧版控制器无入口，避免虚假引导）」；`session.ts` 的 `harnessLoginStatus` catch 简化为单分支 `return 'UNKNOWN'`。 |
 
 ## 10. 相关文档
 

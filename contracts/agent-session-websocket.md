@@ -1171,7 +1171,9 @@ Controller 在（旧链路）执行使用动作（探测/拉起/恢复）前或�
 | `serverType` | `'kimi_code'` | 是 | 本期仅 Kimi Code |
 
 **客户端行为：** 探测 `~/.kimi-code/credentials/*.json` 是否存在，上行
-`harness:login:status:result {requestId, status:'logged_in'|'logged_out'|'unknown'}`（探测异常 → `unknown`）。
+`harness:login:status:result {requestId, status:'logged_in'|'logged_out'}`。
+**探测异常按未登录（`logged_out`）保守处理**（agent-gear `AcpAuthGate.isLoggedIn` / `detectKimiLoggedIn` 内部全 catch，不会 reject）；
+`unknown` 仅为 controller-api / agent-api 对**契约外取值或链路失败**的归一值（agent-gear 侧不可达）。
 
 ### 2.38.4 `harness:logout:result`（Controller → Server）
 

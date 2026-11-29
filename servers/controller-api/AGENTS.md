@@ -163,7 +163,7 @@ pnpm run test    # Run tests
   `harness:logout:{requestId}`、`harness:login:status:{requestId}`；控制器/ socket 缺失**必写失败结果键**
   `{success:false, error:'controller offline'}`（`status` 为 `unknown`），发起方不悬挂。
 - **两上行监听**（`socketio.ts` `onEvent`）：`harness:logout:result {requestId, success, error?}`、
-  `harness:login:status:result {requestId, status}`（契约外 status 归一 `unknown`）。
+  `harness:login:status:result {requestId, status}`（agent-gear 仅上行 `logged_in`/`logged_out`；契约外取值归一 `unknown`；链路失败写 `unknown`）。
 - `harness:login:required` 的 `trigger` 枚举扩展 `settings`（设置源合法，仍发布 `harness:login:required`；
   是否建待办由 agent-api 按 trigger 分流）。
 - 回归：`services/harness-login-manager.test.ts`（T-HLM/T-HLS/T-HLST 三命令与结果键 + 无 required 直接终态 / 取消 / 断线）。

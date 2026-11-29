@@ -676,12 +676,15 @@ type Mutation {
   # `Todo item not found or already handled`（与 respondElicitation 同口径）
   respondHarnessLogin(requestId: String!, action: HarnessLoginAction!): Boolean!
   # 设置页主动发起 Harness 登录：仅下发命令并返回发起回执（终态经 SSE harness_login_required/resolved 收敛）。
-  # 错误文案：controller offline / login already in progress / controller agent-gear version too old /
-  # harness login timed out / harness login cancelled|expired|failed / unsupported harness server type（非 kimi_code）。
+  # 错误文案：controller not found / controller offline / login already in progress /
+  # controller agent-gear version too old / harness login timed out /
+  # harness login cancelled|expired|failed / unsupported harness server type（非 kimi_code）；
+  # 另有「控制器上报的脱敏错误摘要（≤200，逐字透传）」（如 spawn failed，来自 kimi login 失败摘要）。
   startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!
   # 设置页主动登出 Harness：kimi logout 子命令 + 凭据目录回退删除，成功返回 true。
-  # 错误文案：controller offline / controller agent-gear version too old / harness logout timed out /
-  # unsupported harness server type（非 kimi_code）。
+  # 错误文案：controller not found / controller offline / controller agent-gear version too old /
+  # harness logout timed out / unsupported harness server type（非 kimi_code）；
+  # 另有「控制器上报的脱敏错误摘要（≤200，逐字透传）」（如 logout failed）。
   logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!
   refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
   respondPermission(requestId: String!, outcome: String!, optionId: String): Boolean!
