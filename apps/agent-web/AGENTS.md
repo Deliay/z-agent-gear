@@ -539,6 +539,8 @@ pnpm run preview  # Preview production build
 
 ## 设置页聚合查询（#584；Harness 登录分区 #633）
 
+- **导航顺序单一来源**：`SettingsPage` 的 `navItems` 由 `navGroups.flatMap(items)` 派生，**必须与 DOM 区块顺序一致**（帐号 → Harness 登录 → GitHub 绑定 → Git → 供应商 → 模型 → 控制器 → MCP → Valut → 自定义 MCP → 自定义工具 → 工作流 → 云存储）；scroll-spy 取「最后一个 top ≤ 容器顶 80px」的 id，手工追加导航项会导致高亮错位（回归 `T-SET-NAV-ORDER`）。
+
 - **单请求下发**：`SettingsPage` 仅发起一次 `SETTINGS_OVERVIEW`（`fetchPolicy: 'cache-and-network'`，**不轮询**），经 `stores/settingsOverview.ts` 的 `useSettingsOverview()` 下发；各设置区块删除自身只读 `useQuery`，改消费 Context；写操作 `refetchQueries: [{ query: SETTINGS_OVERVIEW }]`。
 - **Harness 登录分区**：`components/settings/HarnessLoginSection.tsx`（section id `harness-login-section`，NAV 归「帐号」组）——控制器候选来自 `homeOverview.controllers`（在线 ∧ 云电脑 `harnessTypes` 含 **`KIMI_CODE`（契约 HarnessType 大写枚举，≠ ACP slug）** 且未软删 ∧ `version ≥ 2.26.0`，`lib/harness-login.ts#isHarnessLoginCandidate` / `HARNESS_TYPE_FOR_SERVER` 单一映射）；无候选时整区不渲染、导航项不出现（D8 旧版隐藏入口）。登录态读 `harnessLoginStatus` 查询（`HARNESS_LOGIN_STATUS`，`skip` 无控制器），回退设置页聚合分支；「立即登录」调 `startHarnessLogin`（回执后由 SSE 弹全局 `HarnessLoginDialog`，并立即 + 1.5s 后各刷新一次以覆盖无 required 的快速路径）、「登出」经 `ConfirmDialog` 二次确认后调 `logoutHarness`、「刷新状态」重探。文案与状态色由 `harnessLoginStatusLabel` 单一来源（已登录/未登录/未知）。
 - **会话温和提示**：`components/session/HarnessLoginNudge.tsx` 挂在 `SessionView`（`PendingElicitationBanner` 之后）——仅 `kimi_code` 会话且探测为 `LOGGED_OUT` 时渲染 `data-testid="harness-login-nudge"` 提示条与「前往设置页登录」（`/settings?section=harness-login`），**不弹框、不阻断收发**；`SettingsPage` 在候选就绪、分区实际渲染后（有限重试 ≤20×100ms）再滚动定位，避免冷加载落空。

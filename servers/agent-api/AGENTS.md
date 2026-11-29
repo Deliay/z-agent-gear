@@ -167,6 +167,10 @@ pnpm run start   # Start production server
 - **失败文案**：`startHarnessLogin` ack 失败无 `error` 时按终态 `status` 映射
   `harness login cancelled / harness login expired / harness login failed`（不再误报 timed out）；
   任一失败分支（含 ack 超时）同时回收归属键 `harness:login:owner:{requestId}`。
+- **错误文案白名单**（契约 `contracts/agent-session.graphql` 已列）：`controller not found` /
+  `controller offline` / `login already in progress` / `controller agent-gear version too old` /
+  `harness login timed out` / `harness login cancelled|expired|failed` / `harness logout timed out` /
+  `harness status timed out` / `unsupported harness server type`（非 `kimi_code` 入参）。
 - 回归：`services/harness-login-service.test.ts`（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO）、
   `graphql/resolvers/settings.test.ts`（15 分支）、`graphql/schemas/settings.test.ts`（枚举双写）、
   `tests/api/src/agent-api/harness-login.test.ts`（设置项主动发起 API 组）。

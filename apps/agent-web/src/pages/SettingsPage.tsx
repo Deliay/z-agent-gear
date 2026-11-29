@@ -113,27 +113,25 @@ export default function SettingsPage() {
   const storageEnabled = settings?.cloudStorageCapabilities?.enabled === true;
   const { data: homeData } = useHomeOverview();
   const harnessLoginAvailable = hasHarnessLoginCandidate(homeData?.controllers);
-  const navItems = useMemo(
+  const navGroups = useMemo(
     () => [
-      ...NAV_ITEMS,
-      ...(harnessLoginAvailable ? [HARNESS_NAV_ITEM] : []),
-      ...(storageEnabled ? [STORAGE_NAV_ITEM] : []),
+      {
+        label: '帐号',
+        items: [NAV_ITEMS[0], ...(harnessLoginAvailable ? [HARNESS_NAV_ITEM] : [])],
+      },
+      { label: 'Git', items: [NAV_ITEMS[1], NAV_ITEMS[2]] },
+      { label: '模型设置', items: [NAV_ITEMS[3], NAV_ITEMS[4]] },
+      { label: '本地控制器', items: [NAV_ITEMS[5]] },
+      // D5：「MCP 代理」入口移除后组名收敛为「MCP」（组内保留「MCP 管理」项）
+      { label: 'MCP', items: [NAV_ITEMS[6], NAV_ITEMS[7], NAV_ITEMS[8], NAV_ITEMS[9]] },
+      { label: '工作流', items: [NAV_ITEMS[10]] },
+      ...(storageEnabled ? [{ label: '云存储', items: [STORAGE_NAV_ITEM] }] : []),
     ],
     [harnessLoginAvailable, storageEnabled],
   );
-  const navGroups = [
-    {
-      label: '帐号',
-      items: [NAV_ITEMS[0], ...(harnessLoginAvailable ? [HARNESS_NAV_ITEM] : [])],
-    },
-    { label: 'Git', items: [NAV_ITEMS[1], NAV_ITEMS[2]] },
-    { label: '模型设置', items: [NAV_ITEMS[3], NAV_ITEMS[4]] },
-    { label: '本地控制器', items: [NAV_ITEMS[5]] },
-    // D5：「MCP 代理」入口移除后组名收敛为「MCP」（组内保留「MCP 管理」项）
-    { label: 'MCP', items: [NAV_ITEMS[6], NAV_ITEMS[7], NAV_ITEMS[8], NAV_ITEMS[9]] },
-    { label: '工作流', items: [NAV_ITEMS[10]] },
-    ...(storageEnabled ? [{ label: '云存储', items: [STORAGE_NAV_ITEM] }] : []),
-  ];
+  // 导航项顺序必须与 DOM 区块顺序一致（scroll-spy 取「最后一个 top ≤ 容器顶 80px」的 id），
+  // 由 navGroups 扁平化生成，避免手工追加导致高亮错位（Harness 登录位于「帐号」之后）。
+  const navItems = useMemo(() => navGroups.flatMap((group) => group.items), [navGroups]);
 
   const [activeSectionId, setActiveSectionId] = useState<string>('account-section');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);

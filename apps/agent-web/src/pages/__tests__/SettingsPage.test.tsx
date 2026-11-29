@@ -10,10 +10,15 @@ const mocks = vi.hoisted(() => ({
 
 const mockUseQuery = vi.fn();
 const mockUseMutation = vi.fn();
+const mockHomeOverview = vi.fn();
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: (...args: unknown[]) => mockUseMutation(...args),
+}));
+
+vi.mock('@/stores/homeOverview', () => ({
+  useHomeOverview: () => mockHomeOverview(),
 }));
 
 vi.mock('react-router-dom', () => ({
@@ -79,6 +84,7 @@ describe('SettingsPage（D5 代理入口移除 / 新增 Valut 与自定义 MCP�
     mocks.searchParams = new URLSearchParams();
     mockQueries();
     mockUseMutation.mockReturnValue([vi.fn(), { loading: false }]);
+    mockHomeOverview.mockReturnValue({ data: null, loading: false, error: undefined, refetch: vi.fn() });
   });
 
   it('T-WEB3：「MCP 代理」三处入口全部消失，区块标题改为「MCP 管理」', () => {
@@ -194,5 +200,71 @@ describe('SettingsPage（D5 代理入口移除 / 新增 Valut 与自定义 MCP�
 
     fireEvent.scroll(scrollContainer);
     expect(within(nav).getByRole('button', { name: 'MCP 管理' })).toHaveAttribute('data-active', 'true');
+  });
+
+  it('T-SET-NAV-ORDER：Harness 登录入口按 DOM 顺序插入，滚动联动不错位', () => {
+    mockHomeOverview.mockReturnValue({
+      data: {
+        controllers: [
+          {
+            id: 'ctrl-kimi',
+            name: '本机控制器',
+            hostname: 'host',
+            type: 'local',
+            status: 'online',
+            keyId: 'k1',
+            version: '2.26.0',
+            lastHeartbeatAt: null,
+            createdAt: '2026-01-01T00:00:00Z',
+            updatedAt: '2026-01-01T00:00:00Z',
+            defaultMcp: null,
+            cloudHost: null,
+            agentGearVersion: null,
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+      refetch: vi.fn(),
+    });
+    render(<SettingsPage />);
+    const nav = screen.getByRole('navigation', { name: '设置导航' });
+
+    // 导航顺序与 DOM 区块顺序一致：Harness 登录紧随「帐号」、在「GitHub 绑定」之前
+    const labels = within(nav)
+      .getAllByRole('button')
+      .map((button) => button.textContent ?? '');
+    expect(labels.indexOf('Harness 登录')).toBe(labels.indexOf('帐号') + 1);
+    expect(labels.indexOf('Harness 登录')).toBeLessThan(labels.indexOf('GitHub 绑定'));
+
+    // 滚动到 #mcp-section 时高亮 MCP 管理，而不是位置在上方的 Harness 登录
+    const scrollContainer = screen.getByTestId('settings-scroll-container');
+    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
+      top: 0, bottom: 800, left: 0, right: 800, width: 800, height: 800, x: 0, y: 0, toJSON: () => ({}),
+    });
+    const sectionTops: Record<string, number> = {
+      'account-section': -600,
+      'harness-login-section': -400,
+      'github-section': -300,
+      'git-section': -250,
+      'provider-section': -200,
+      'model-section': -150,
+      'controller-section': -100,
+      'mcp-section': 40,
+      'valut-section': 500,
+      'custom-mcp-section': 600,
+      'custom-tool-section': 700,
+      'workflow-section': 800,
+    };
+    for (const [id, top] of Object.entries(sectionTops)) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+        top, bottom: top + 300, left: 0, right: 800, width: 800, height: 300, x: 0, y: top, toJSON: () => ({}),
+      });
+    }
+    fireEvent.scroll(scrollContainer);
+    expect(within(nav).getByRole('button', { name: 'MCP 管理' })).toHaveAttribute('data-active', 'true');
+    expect(within(nav).getByRole('button', { name: 'Harness 登录' })).not.toHaveAttribute('data-active', 'true');
   });
 });

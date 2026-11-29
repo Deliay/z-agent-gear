@@ -629,7 +629,8 @@ type Query {
   # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序
   sessionInteractions(sessionId: ID!): [SessionInteraction!]!
   # Harness 登录态探测（设置页/会话温和提示）：委托控制器 stat 凭据目录，
-  # 无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一返回 UNKNOWN（不抛错）。
+  # 无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一返回 UNKNOWN（不抛错；
+  # 非 kimi_code 入参亦按 UNKNOWN 返回）。
   harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
 }
 
@@ -671,10 +672,12 @@ type Mutation {
   # `Todo item not found or already handled`（与 respondElicitation 同口径）
   respondHarnessLogin(requestId: String!, action: HarnessLoginAction!): Boolean!
   # 设置页主动发起 Harness 登录：仅下发命令并返回发起回执（终态经 SSE harness_login_required/resolved 收敛）。
-  # 控制器离线 / 单飞行冲突 / 控制器 agent-gear 版本过旧分别抛 controller offline /
-  # login already in progress / controller agent-gear version too old。
+  # 错误文案：controller offline / login already in progress / controller agent-gear version too old /
+  # harness login timed out / harness login cancelled|expired|failed / unsupported harness server type（非 kimi_code）。
   startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!
-  # 设置页主动登出 Harness：kimi logout 子命令 + 凭据目录回退删除，成功返回 true，失败抛 GraphQLError。
+  # 设置页主动登出 Harness：kimi logout 子命令 + 凭据目录回退删除，成功返回 true。
+  # 错误文案：controller offline / controller agent-gear version too old / harness logout timed out /
+  # unsupported harness server type（非 kimi_code）。
   logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!
   refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
   respondPermission(requestId: String!, outcome: String!, optionId: String): Boolean!

@@ -229,6 +229,7 @@ aspire start
 | R9 | 领域模型 TTL 口径（返工二轮次要 4） | `50-会话与交互/00` 与计划 F5 的「30 分钟 TTL」更正为 5 分钟（`DEFAULT_KIMI_AUTH_CACHE_TTL_MS=300_000`）。 |
 | R10 | 设置页体验（返工二轮次要 5） | `?section=harness-login` 深链改为「候选就绪后有限重试定位」；`startHarnessLogin` 回执后立即 + 1.5s 各刷新一次（覆盖无 required 的快速路径）。 |
 | R11 | **类型门禁（返工三轮阻断 1）** | `HarnessLoginSection.test.tsx` 夹具按 `CloudHostData` 类型修正：`defaultWorkspace: null` 删除（可选 `string`）、`workloadInstalling: false` → `null`；用例标题改为 `KIMI_CODE`。**门禁口径修正**：agent-web 为 `files: []` 的 project references 工程，`tsc --noEmit` 不检查任何文件——必须用 `npx tsc -b --force`（或 `tsc --noEmit -p tsconfig.app.json`）/ `pnpm build`；后续验证一律以 `tsc -b` 为准。 |
+| R12 | **导航顺序与契约文案（返工四轮）** | `SettingsPage` 的 `navItems` 改为由 `navGroups.flatMap(items)` 派生（与 DOM 顺序一致：Harness 登录紧随「帐号」），修复 scroll-spy 恒高亮 Harness 登录；新增 `T-SET-NAV-ORDER` 回归。契约 `agent-session.graphql` 三字段注释补齐错误文案（含 `unsupported harness server type` 与 `harness login cancelled/expired/failed`、`harness logout/status timed out`、`controller not found`），agent-api AGENTS 同步白名单。 |
 
 ## 10. 相关文档
 
