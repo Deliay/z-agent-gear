@@ -23,6 +23,7 @@ import {
   HARNESS_SERVER_TYPE,
   harnessLoginStatusLabel,
   isHarnessLoginCandidate,
+  mapHarnessLoginError,
 } from '@/lib/harness-login';
 
 /**
@@ -119,7 +120,7 @@ export default function HarnessLoginSection() {
       }, 1500);
     } catch (error) {
       logger.error({ err: error }, 'start harness login failed');
-      toast.error(error instanceof Error ? error.message : '发起登录失败，请重试');
+      toast.error(mapHarnessLoginError(error instanceof Error ? error.message : null));
     }
   };
 
@@ -134,7 +135,7 @@ export default function HarnessLoginSection() {
     } catch (error) {
       setConfirmingLogout(false);
       logger.error({ err: error }, 'harness logout failed');
-      toast.error(error instanceof Error ? error.message : '登出失败，请重试');
+      toast.error(mapHarnessLoginError(error instanceof Error ? error.message : null));
     }
   };
 
@@ -143,6 +144,10 @@ export default function HarnessLoginSection() {
   };
 
   if (candidates.length === 0) return null;
+
+  // 登录进行中：同控制器的引导弹窗未关闭（登录仍在控制器上执行）→ 防抖，不重复提交（PRD 3.5）
+  const loginInProgress = activeDialog != null && activeDialog.controllerId === controllerId;
+  const startBusy = startState.loading || loginInProgress;
 
   const statusLabel = harnessLoginStatusLabel(status);
   const statusTone =
@@ -197,9 +202,9 @@ export default function HarnessLoginSection() {
           <Button
             type="button"
             onClick={() => void handleStart()}
-            disabled={startState.loading || status === 'LOGGED_IN'}
+            disabled={startBusy || status === 'LOGGED_IN'}
           >
-            立即登录
+            {startBusy ? '登录进行中…' : '立即登录'}
           </Button>
           <Button
             type="button"

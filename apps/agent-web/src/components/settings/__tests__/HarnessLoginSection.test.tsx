@@ -209,6 +209,39 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('登录弹窗未关闭时「立即登录」禁用且不重复提交（PRD 3.5 防抖）', () => {
+    const dialogState = {
+      current: {
+        requestId: 'req-active',
+        controllerId: 'ctrl-1',
+        serverType: 'kimi_code',
+        trigger: 'settings',
+        url: 'https://kimi.test/login',
+        userCode: 'CODE',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      open: vi.fn(),
+      close: vi.fn(),
+      resolve: vi.fn(),
+    };
+    mockDialog.mockReturnValue(dialogState);
+    render(<HarnessLoginSection />);
+
+    const button = screen.getByRole('button', { name: '登录进行中…' });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(mockStartLogin).not.toHaveBeenCalled();
+  });
+
+  it('服务端 login already in progress 映射为中文提示', async () => {
+    mockStartLogin.mockRejectedValueOnce(new Error('login already in progress'));
+    render(<HarnessLoginSection />);
+    fireEvent.click(screen.getByRole('button', { name: '立即登录' }));
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith('登录进行中，请完成当前登录或取消后再试'),
+    );
+  });
+
   it('云电脑 + harnessTypes=[KIMI_CODE] 时渲染分区（主使用场景）', () => {
     mockHome.mockReturnValue({
       data: {

@@ -1049,7 +1049,7 @@ export interface HarnessLoginRequestDataFields {
   requestId: string
   controllerId: string
   serverType: string
-  /** 触发登录检查的使用动作：probe-options / acp:start / acp:resume */
+  /** 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（settings 源不建待办） */
   trigger: string
   /** `kimi login` stdio 原文登录链接（http(s)） */
   url: string

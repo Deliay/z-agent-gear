@@ -212,7 +212,7 @@ aspire start
 | # | 约定/偏差 | 说明 |
 |---|-----------|------|
 | I1 | 枚举名用 `AcpServerType` | 计划写 `serverType: ServerType!`，仓库既有枚举为 `AcpServerType`（`agent-session.graphql:12`），新输入/查询统一引用之，避免新增重复枚举（D14 只定义 `HarnessLoginStatus`）。 |
-| I2 | `HarnessLoginRequestData` 采用「标记弃用」而非删除 | 计划允许「标记弃用或删除」；`TodoListPanel` 从待办重开弹窗仍需 `url/userCode`，故字段保留并 `@deprecated`，设置源新增 payload 不再落库这些字段（SSE 承载）。 |
+| I2 | `HarnessLoginRequestData` 保持完整字段（返工修订） | 契约与实现按真实口径统一：**会话源**（probe-options/acp:start/acp:resume）仍完整落库并回放 `trigger/url/userCode/expiresAt`（`TodoListPanel` 重开弹窗依赖）；**设置源**（settings）不建待办、仅 SSE 承载。原「标记弃用」方案与实现相反，已改为如实描述并移除 `@deprecated`。 |
 | I3 | 单飞行释放点 | agent-api `harness-login-service` 进程内 `inFlight` 由 `harness-login-subscriber` 收到 `harness:login:resolved` 时 `markResolved(requestId)` 释放；超 31 分钟惰性清理。 |
 | I4 | agent-gear `ensure()` 语义 | 保留方法名但仅探测 + `warn`（不抛错、不发起登录）；新增 `isLoggedIn` / `startLogin` / `logout`，`AuthRequiredError` 仅保留导出。 |
 | I5 | 登出双路径 | `KimiLogoutFlow`：`kimi logout` 退出码 0 判成功（并尽力清理凭据目录）；失败/ENOENT 回退 `rm -rf ~/.kimi-code/credentials`（只删不读）。 |
@@ -230,6 +230,8 @@ aspire start
 | R10 | 设置页体验（返工二轮次要 5） | `?section=harness-login` 深链改为「候选就绪后有限重试定位」；`startHarnessLogin` 回执后立即 + 1.5s 各刷新一次（覆盖无 required 的快速路径）。 |
 | R11 | **类型门禁（返工三轮阻断 1）** | `HarnessLoginSection.test.tsx` 夹具按 `CloudHostData` 类型修正：`defaultWorkspace: null` 删除（可选 `string`）、`workloadInstalling: false` → `null`；用例标题改为 `KIMI_CODE`。**门禁口径修正**：agent-web 为 `files: []` 的 project references 工程，`tsc --noEmit` 不检查任何文件——必须用 `npx tsc -b --force`（或 `tsc --noEmit -p tsconfig.app.json`）/ `pnpm build`；后续验证一律以 `tsc -b` 为准。 |
 | R12 | **导航顺序与契约文案（返工四轮）** | `SettingsPage` 的 `navItems` 改为由 `navGroups.flatMap(items)` 派生（与 DOM 顺序一致：Harness 登录紧随「帐号」），修复 scroll-spy 恒高亮 Harness 登录；新增 `T-SET-NAV-ORDER` 回归。契约 `agent-session.graphql` 三字段注释补齐错误文案（含 `unsupported harness server type` 与 `harness login cancelled/expired/failed`、`harness logout/status timed out`、`controller not found`），agent-api AGENTS 同步白名单。 |
+| R13 | **契约如实化与死代码（返工五轮）** | `HarnessLoginRequestData` 契约/手写 schema/前端注释按真实口径改写：会话源仍完整落库并回放 `trigger/url/userCode/expiresAt`（TodoListPanel 依赖），settings 源不建待办仅 SSE；移除 `@deprecated`，I2 同步更正。删除未使用的 `HARNESS_LOGIN_POLL_ATTEMPTS` / `HARNESS_STATUS_TIMEOUT_ERROR`，并从 AGENTS 白名单移除 `harness status timed out`（`harnessLoginStatus` 明确不抛错）。 |
+| R14 | **登录进行中防抖（返工五轮 PRD 3.5）** | `HarnessLoginSection` 以 `useHarnessLoginDialogState().current`（controllerId 匹配）驱动「登录进行中…」禁用态，避免弹窗未关闭时重复发起；新增 `lib/harness-login.ts#mapHarnessLoginError` 中文映射（`login already in progress` 等）并接入 start/logout toast；新增组件与 lib 用例。 |
 
 ## 10. 相关文档
 

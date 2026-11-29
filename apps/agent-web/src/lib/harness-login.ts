@@ -68,6 +68,25 @@ export interface HarnessLoginStatusLabel {
   tone: 'success' | 'muted' | 'warning'
 }
 
+/** 契约错误文案 → 中文提示（未命中回退原文；契约见 contracts/agent-session.graphql 新字段注释）。 */
+export const HARNESS_LOGIN_ERROR_MESSAGES: Record<string, string> = {
+  'controller not found': '控制器不存在或已被删除',
+  'controller offline': '控制器离线，请稍后重试',
+  'login already in progress': '登录进行中，请完成当前登录或取消后再试',
+  'controller agent-gear version too old': '控制器工作组件版本过低（需 ≥ 2.26.0），请先升级',
+  'harness login timed out': '登录发起超时，请重试',
+  'harness login cancelled': '登录已取消',
+  'harness login expired': '登录已过期，请重新发起',
+  'harness login failed': '登录失败，请重试',
+  'harness logout timed out': '登出超时，请重试',
+  'unsupported harness server type': '不支持的 Harness 类型',
+}
+
+export function mapHarnessLoginError(message: string | null | undefined): string {
+  if (!message) return '操作失败，请重试'
+  return HARNESS_LOGIN_ERROR_MESSAGES[message] ?? message
+}
+
 /** 登录态展示文案（UNKNOWN 保守按未登录提示，不误报已登录） */
 export function harnessLoginStatusLabel(
   status: string | null | undefined,

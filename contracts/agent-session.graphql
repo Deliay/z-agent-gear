@@ -359,18 +359,22 @@ enum ElicitationResolution {
   failed
 }
 
-# harness 登录引导数据（required 事件落库；仅承载定位所需的身份字段）
-# 登录链接/验证码由用户级 SSE `harness_login_required` 承载（不再落库/回放）。
+# harness 登录引导数据（`harness:login:required` 落库，供待办列表重开引导弹窗）
+# 口径：会话源（trigger=probe-options / acp:start / acp:resume）仍完整落库并在待办中回放
+# `trigger/url/userCode/expiresAt`，`TodoListPanel` 仍以该数据重开 `HarnessLoginDialog`；
+# 设置项主动发起源（trigger=settings）**不建待办**，仅经用户级 SSE `harness_login_required` 承载。
 type HarnessLoginRequestData {
   requestId: String!
   controllerId: ID!
   serverType: AcpServerType!
-  # 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（设置页主动发起）
-  trigger: String! @deprecated(reason: "由 SSE harness_login_required 承载，随设置项主动发起取消依赖")
-  # 登录链接/验证码：仅 SSE 承载，落库字段不再保证存在（历史行保留）
-  url: String! @deprecated(reason: "改由 SSE harness_login_required 承载")
-  userCode: String! @deprecated(reason: "改由 SSE harness_login_required 承载")
-  expiresAt: String! @deprecated(reason: "改由 SSE harness_login_required 承载")
+  # 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（设置页主动发起，不建待办）
+  trigger: String!
+  # `kimi login` stdio 原文登录链接（http(s)，≤2048）；会话源回放用
+  url: String!
+  # `kimi login` stdio 原文设备码（≤64）；会话源回放用
+  userCode: String!
+  # 设备码到期时间（ISO 字符串）；会话源回放用
+  expiresAt: String!
 }
 
 # 设置页主动发起 Harness 登录（复用 `kimi login` 设备码流程）

@@ -170,7 +170,8 @@ pnpm run start   # Start production server
 - **错误文案白名单**（契约 `contracts/agent-session.graphql` 已列）：`controller not found` /
   `controller offline` / `login already in progress` / `controller agent-gear version too old` /
   `harness login timed out` / `harness login cancelled|expired|failed` / `harness logout timed out` /
-  `harness status timed out` / `unsupported harness server type`（非 `kimi_code` 入参）。
+  `unsupported harness server type`（非 `kimi_code` 入参）。`harnessLoginStatus` **不抛错**：
+  轮询超时/非法响应/离线/版本过旧一律返回 `UNKNOWN`（无 `harness status timed out` 文案）。
 - 回归：`services/harness-login-service.test.ts`（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO）、
   `graphql/resolvers/settings.test.ts`（15 分支）、`graphql/schemas/settings.test.ts`（枚举双写）、
   `tests/api/src/agent-api/harness-login.test.ts`（设置项主动发起 API 组）。

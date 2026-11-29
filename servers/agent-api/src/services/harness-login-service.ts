@@ -15,8 +15,6 @@ export const HARNESS_LOGIN_ACK_POLL_INTERVAL_MS = 500;
 /** 发起回执轮询，500ms × 10 = 5s（D3：mutation 不长轮询登录终态）。 */
 export const HARNESS_LOGIN_ACK_POLL_ATTEMPTS = 10;
 export const HARNESS_LOGIN_POLL_INTERVAL_MS = 500;
-/** 登录终态轮询（预留，登录终态由 SSE 承载，本服务不阻塞等待）。 */
-export const HARNESS_LOGIN_POLL_ATTEMPTS = 120;
 export const HARNESS_LOGOUT_POLL_ATTEMPTS = 120;
 export const HARNESS_STATUS_POLL_ATTEMPTS = 12;
 
@@ -30,7 +28,6 @@ export const HARNESS_LOGIN_FAILED_ERROR = 'harness login failed';
 export const HARNESS_LOGIN_CANCELLED_ERROR = 'harness login cancelled';
 export const HARNESS_LOGIN_EXPIRED_ERROR = 'harness login expired';
 export const HARNESS_LOGOUT_TIMEOUT_ERROR = 'harness logout timed out';
-export const HARNESS_STATUS_TIMEOUT_ERROR = 'harness status timed out';
 
 export type HarnessLoginStatusValue = 'LOGGED_IN' | 'LOGGED_OUT' | 'UNKNOWN';
 
