@@ -591,6 +591,32 @@ describe('repoKnowledgeBaseService', () => {
     expect(publish).toHaveBeenCalledTimes(2);
   });
 
+  it('T-RKB-SVC9d 缓存命中 + 本地控制器离线：按缓存返回（不回查在线、零扫描）', async () => {
+    // 首次（本地在线）扫描写入缓存
+    vi.mocked(CloudHost.findOne).mockReturnValue(lean(null));
+    vi.mocked(Controller.findOne).mockReturnValue(
+      lean({ _id: 'ctrl-1', name: '本地甲', type: 'local', status: 'online', version: '2.19.0' }),
+    );
+    redis.get.mockImplementation(async (key: string) =>
+      key.startsWith('knowledge-bases:scan:') ? JSON.stringify(SCAN_RESULT) : null,
+    );
+    await repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1');
+    const cachedPayload = redis.set.mock.calls[0][1] as string;
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    // 热缓存 + 本地控制器离线
+    vi.mocked(Controller.findOne).mockReturnValueOnce(
+      lean({ _id: 'ctrl-1', name: '本地甲', type: 'local', status: 'offline' }),
+    );
+    redis.get.mockResolvedValue(cachedPayload);
+
+    const cachedList = await repoKnowledgeBaseService.listKnowledgeBases('u', 'ws-1');
+    expect(cachedList).toHaveLength(4);
+    expect(cachedList[0]).toMatchObject({ controllerId: 'ctrl-1', controllerName: '本地甲' });
+    // 未触发新扫描
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('T-RKB-SVC9c 并发首次展开 single-flight：同一工作区只触发一次扫描（S4）', async () => {
     redis.get.mockImplementation(async (key: string) =>
       key.startsWith('knowledge-bases:scan:') ? JSON.stringify(SCAN_RESULT) : null,

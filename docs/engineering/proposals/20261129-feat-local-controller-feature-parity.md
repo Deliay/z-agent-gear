@@ -336,8 +336,8 @@ sequenceDiagram
 - 扫描支持门禁：`controller.status === 'online'` 且 `version >= 2.19.0`（沿用 `REPO_KNOWLEDGE_BASE_MIN_AGENT_GEAR_VERSION`，repo-knowledge-bases.ts:28）；在线但版本不足时候选仍展示、`scanSupported=false`，前端提示升级本地控制器。
 - 新增统一解析 `resolveHostForWorkspace(userId, workspaceId)`：
   - 云主机：按 workspaceId 找 `RUNNING` 且未删除的 CloudHost（现状不变，475~484 / 560~568 行逻辑并入）；
-  - 本地：`controllerWorkspaceService.findById` → 控制器 `type=local` 且 `status=online`；
-  - `listKnowledgeBases` / `listChildren` / `getDocument` 复用该函数；工作区不可见 / 不存在统一 `Workspace not found`；展开瞬间本地离线 / 版本不足统一 `repo knowledge base scan failed`。
+  - 本地：`controllerWorkspaceService.findById` → 控制器 `type=local`（在线状态与版本门禁在扫描期判定，见下；缓存命中不回查在线）；
+  - `listKnowledgeBases` / `listChildren` / `getDocument` 复用该函数；工作区不可见 / 不存在统一 `Workspace not found`；无缓存或 `refresh:true` 时本地离线 / 版本不足统一 `repo knowledge base scan failed`；5 分钟缓存 TTL 内命中热缓存按缓存返回（不触发扫描、不回查在线，与「缓存优先」口径一致）。
 - `buildCache` 身份标识按类型取：云主机用 `CloudHost._id/name`，本地用 `Controller._id/name`（新通用字段；旧 `cloudHostId/cloudHostName` 本地填控制器 id / name 保证旧前端不崩）。
 - 扫描命令、Redis 结果键 `knowledge-bases:scan:{requestId}`、缓存键 `repo-knowledge-bases:ws:{workspaceId}` 均不变；扫描发布仍用 `workspace.controllerId`。
 - 前端 `KnowledgeBaseSection` / `RepoKnowledgeBaseSection`：候选分组文案「云电脑」→「主机」/「控制器」；本地候选展示「控制器名 + 工作区名」；版本不足提示「升级本地控制器 agent-gear 后可加载」；折叠懒加载、只读、重新检测、front matter 表格、错误文档标记零变化。

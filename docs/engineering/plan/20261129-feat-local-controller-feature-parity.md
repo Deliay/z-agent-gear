@@ -1,5 +1,5 @@
 ---
-description: 功能不区分云主机和本地控制器实现计划：契约先行（knowledge-base/cloud-host/agent-controller/workflow 四契约增量）→ 仓库知识库 host 统一解析 resolveHostForWorkspace 与本地候选 → configureFromRepo 放开 local + 本地工作流 tab 与新建工作区自动检测 → Git 提交人设置文案/测试锁定（零服务端逻辑改动）→ Controller.agentGearVersion 本地版本卡与手动升级引导（不下发 agent-gear:upgrade）→ GitHub Issues 联动 controllerWorkspaceId（迁移 031 先建后删换索引）+ 本地跳过 clone 直接 markWorkspaceReady + 解绑级联清理 → tests/api + E2E-LCP 收口；含 F1~F17 代码事实核对、D1~D12 计划期裁决与 T-LKB*/T-LRW*/T-LGS*/T-LGV*/T-LIL*/T-LIEH*/T-MIG31*/API-LCP*/E2E-LCP* 测试矩阵
+description: 功能不区分云主机和本地控制器实现计划：契约先行（knowledge-base/cloud-host/agent-controller/workflow 四契约增量）→ 仓库知识库 host 统一解析 resolveHostForWorkspace 与本地候选 → configureFromRepo 放开 local + 本地工作流 tab 与新建工作区自动检测 → Git 提交人设置文案/测试锁定（零服务端逻辑改动）→ Controller.agentGearVersion 本地版本卡与手动升级引导（不下发 agent-gear:upgrade）→ GitHub Issues 联动 controllerWorkspaceId（迁移 031 先建后删换索引 + 触发幂等键 linkageId（迁移 032 同名替换））+ 本地跳过 clone 直接 markWorkspaceReady + 解绑级联清理 → tests/api + E2E-LCP 收口；含 F1~F17 代码事实核对、D1~D13 计划期裁决与 T-LKB*/T-LRW*/T-LGS*/T-LGV*/T-LIL*/T-LIEH*/T-MIG31*/T-MIG32*/API-LCP*/E2E-LCP* 测试矩阵
 type: Permanent
 ---
 
@@ -98,8 +98,8 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 
 1. `src/services/repo-knowledge-bases.ts`（修改）：
    - `listHosts` 云电脑候选保持原逻辑零变化（F1 现状 421~432 行口径）；**追加本地候选** = 在线 `type=local` 控制器 × 每个 `ControllerWorkspace.isEnabled=true` 项目工作区一条（离线本地控制器不展示）；`scanSupported = controller.status==='online' && version >= 2.19.0`（沿用 `REPO_KNOWLEDGE_BASE_MIN_AGENT_GEAR_VERSION`，D12 门禁不新增常量）。
-   - 新增统一解析 `resolveHostForWorkspace(userId, workspaceId)`（D10）：云主机按 workspaceId 找 `RUNNING` 且未删除 CloudHost（现状不变）；本地 `controllerWorkspaceService.findById` → 控制器 `type=local` 且 `online`；`listKnowledgeBases` / `listChildren` / `getDocument` 三查询改走该函数。
-   - 错误口径：工作区不可见 / 不存在统一 `Workspace not found`；展开瞬间本地离线 / 版本不足统一 `repo knowledge base scan failed`。
+   - 新增统一解析 `resolveHostForWorkspace(userId, workspaceId)`（D10）：云主机按 workspaceId 找 `RUNNING` 且未删除 CloudHost（现状不变）；本地 `controllerWorkspaceService.findById` → 控制器 `type=local`（在线 / 版本门禁在扫描期判定；缓存命中不回查在线）。
+   - 错误口径：工作区不可见 / 不存在统一 `Workspace not found`；无缓存或 `refresh:true` 时本地离线 / 版本不足统一 `repo knowledge base scan failed`；5 分钟缓存 TTL 内命中热缓存按缓存返回（不回查在线）。
    - `buildCache` / 输出装配身份：云主机取 `CloudHost._id/name`、本地取 `Controller._id/name`；新通用字段 `controllerId/controllerName` 恒填，旧 `cloudHostId/cloudHostName` 本地同值填控制器 id / name（D1）。
    - 扫描命令、`knowledge-bases:scan:{requestId}`、`repo-knowledge-bases:ws:{workspaceId}` 键全部不变；扫描发布仍用 `workspace.controllerId`。
 2. `src/graphql/schemas/knowledge-base.ts` + `src/graphql/resolvers/knowledge-base.ts`（修改）：新字段装配与登记（F12）。
@@ -186,7 +186,7 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 
 | 套件 | 命令（摘要） | 结果 |
 |---|---|---|
-| agent-api 单测 | `cd servers/agent-api && npx vitest run` | 204 files / 2685 tests 全绿 |
+| agent-api 单测 | `cd servers/agent-api && npx vitest run` | 204 files / 2686 tests 全绿 |
 | agent-web 单测 | `cd apps/agent-web && npx vitest run` | 197 files / 1630 tests 全绿 |
 | agent-controller | `cd packages/agent-controller && npx vitest run src/worktree-handler.test.ts` | 26 tests 全绿 |
 | 构建 / Lint | `npm run build`（agent-api / agent-web）、`npm run lint`（agent-web） | build 通过；lint 0 error（仅既有 warning） |
@@ -195,6 +195,8 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 | tests/e2e 云回归 | `npx playwright test src/repo-knowledge-base.spec.ts -g "E2E-RKB5"` | **1 passed**（云电脑版本提示文案） |
 | tests/e2e 云回归（Git 文案） | `npx playwright test src/settings-git.spec.ts -g "E2E-GIT1"` | **1 passed**（「对云电脑与本地 Worktree 生效」） |
 | tests/e2e 云回归（团队只读） | `npx playwright test src/workspace.spec.ts -g "E2E-WS6"` | **1 passed** |
+| tests/e2e 云回归（知识库全量） | `npx playwright test src/repo-knowledge-base.spec.ts` | **9 passed**（E2E-RKB1~9） |
+| tests/e2e 云回归（项目工作流） | `npx playwright test src/cloud-host-repo-workflow.spec.ts` | **3 passed**（E2E-RW1/2/5） |
 
 **既有套件基线问题（与本需求无关，返工时顺手修正夹具后可跑）**：`tests/e2e/src/repo-knowledge-base.spec.ts` 其余用例仍受三层工作区外壳改版后的选择器漂移影响；`tests/api` 的 `T-RKB-API*` / `T-REPO-API*` 旧夹具已在本轮修正（`controllerworkspaces` 集合名、个人全局工作区 `resourceWorkspaceId`、云控制器 `type=cloud`、模板 `agentConfig` 夹具）后通过，未再改动产品代码。
 
@@ -290,7 +292,7 @@ cd tests/e2e && BASE_URL=<agent-web> API_URL=<agent-api>/graphql \
 
 ## 10. 相关文档
 
-- 关联提案：[[../proposals/20261129-feat-local-controller-feature-parity.md]]（§3 契约、§4 数据模型、§5 核心流程与实现点、§6 决策 D1~D12、附录 A 代码事实 F1~F12）
+- 关联提案：[[../proposals/20261129-feat-local-controller-feature-parity.md]]（§3 契约、§4 数据模型、§5 核心流程与实现点、§6 决策 D1~D13、附录 A 代码事实 F1~F12）
 - 关联 PRD：[[../../product/draft/20261129-local-controller-feature-parity.md]]
 - 需求来源：[Deliay/z-agent-gear#613](https://github.com/Deliay/z-agent-gear/issues/613)；需求总 PR：[PR #618](https://github.com/Deliay/z-agent-gear/pull/618)（feat/local-controller-feature-parity → main，APPROVED）
 - 关联 Contract：`contracts/knowledge-base.graphql`、`contracts/cloud-host.graphql`、`contracts/agent-controller.graphql`、`contracts/workflow.graphql`

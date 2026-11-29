@@ -1,4 +1,3 @@
-import mongoose from 'mongoose';
 import { CloudHost } from '../models/cloud-host.js';
 import { Controller } from '../models/controller.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
