@@ -57,7 +57,7 @@ src/
 - `post` 批次不参与必须判定（`required` 固定 `false`，即使携带 `true` 也不短路）。
 - 无 `required` 字段时行为与旧版完全一致（非必须项失败后继续执行后续条目）。
 
-- 版本：包版本 `2.23.0`（major 保持 2；仓库知识库扫描新增第三来源 `docs-root` 自 2.23.0 起；项目级 Github 凭据 `github-token` 子命令 / `workload:run.githubRepoFullName` 自 2.22.0 起；仓库内建知识库扫描上限二期口径（单文件夹直接子项 1000 / 单文件 1MiB / 无总额限制）自 2.21.0 起；`agent-gear:upgrade` 升级事件与运行期模型下发 `harness:models` / 多 vendor 重写与 `ZAG_MODEL_PROVIDERS` 自 2.20.0 起；仓库内建知识库扫描 `knowledge-bases:scan` 自 2.19.0 起；项目工作流模板扫描 `workflow-templates:scan` 自 2.18.0 起；`fs:read-file` 白名单读取 / `acp:message` 有序 `parts` / MCP 按 serverName 超时表 / 已有 Worktree 共同作者同步 `git:worktree:coauthor` 自 2.17.0 起——**注意：npm 上 `2.17.0` 的发布产物缺失 `fs:read-file`（撞版本导致流水线跳过发布），改用 `2.17.1`**；`SESSION_REPLACED` 接管语义自 2.16.0 起；`deepseek_harness` 平台渠道模型注入与 `harness prepare` 按
+- 版本：包版本 `2.25.0`（major 保持 2；`acp:authenticate` / `acp:logout` 的 `requestId`/`input` 与 result 回带 `requestId` 自 2.25.0 起；仓库知识库扫描新增第三来源 `docs-root` 自 2.23.0 起；项目级 Github 凭据 `github-token` 子命令 / `workload:run.githubRepoFullName` 自 2.22.0 起；仓库内建知识库扫描上限二期口径（单文件夹直接子项 1000 / 单文件 1MiB / 无总额限制）自 2.21.0 起；`agent-gear:upgrade` 升级事件与运行期模型下发 `harness:models` / 多 vendor 重写与 `ZAG_MODEL_PROVIDERS` 自 2.20.0 起；仓库内建知识库扫描 `knowledge-bases:scan` 自 2.19.0 起；项目工作流模板扫描 `workflow-templates:scan` 自 2.18.0 起；`fs:read-file` 白名单读取 / `acp:message` 有序 `parts` / MCP 按 serverName 超时表 / 已有 Worktree 共同作者同步 `git:worktree:coauthor` 自 2.17.0 起——**注意：npm 上 `2.17.0` 的发布产物缺失 `fs:read-file`（撞版本导致流水线跳过发布），改用 `2.17.1`**；`SESSION_REPLACED` 接管语义自 2.16.0 起；`deepseek_harness` 平台渠道模型注入与 `harness prepare` 按
   `ZAG_HARNESS_TYPES` 分流自 2.9.0 起；`cordis.patch.yml` 的 insert 形态第 5 受管条目
   `header-masq`（dsh-header-masq 会话标识请求头注入）自 2.11.0 起——含 `deepseek_harness` 的云电脑
   注册门禁自 2.17.1 起为当前基线；opencode 配置模型上下文长度 `limit.context` 自 2.7.0 起，2.7.1 修正为
@@ -337,6 +337,17 @@ ZAG_CONTROLLER_KEY=zag_k_1_abc123... ZAG_SERVER_ENDPOINT=http://localhost:4001 p
   在 apply 前装载，`buildInitializedPayload` 不得再重复吸收旧快照，否则会覆盖生效值）。
 - 回归：`bridge.test.ts`（确认/重试/挂起/超时/时序）、`initial-config.integration.test.ts`
   （真实 SDK + 假 Agent 进程，覆盖异步 `config_option_update` 补应用跨协议路径）。
+
+## ACP 认证（authenticate / logout，2.25.0）
+
+- **事件契约（§2.25~2.29）**：`acp:auth:required {sessionId, authMethods}` 上行（`initialize` 后 `authMethods` 非空时发出）；
+  `acp:authenticate {requestId, sessionId, methodId, input?}` / `acp:logout {requestId, sessionId}` 下行；
+  回执 `acp:authenticate:result` / `acp:logout:result` **必须回带同一 `requestId`**（成功与失败两路）。
+- **`input` 凭据红线**：`AuthenticateRequest` 透传 `{methodId, input}`（SDK 1.9.0 类型未声明 `input`，按 wire 透传）；
+  `input` 仅内存透传，**不落库、不进日志、不进消息记录**——`log.info`/`log.error` 只记 `requestId/sessionId/methodId`。
+- **旧版兼容**：≤2.24.x 回执无 `requestId`，controller-api 按 sessionId 兜底匹配（`acp-auth-service` pending 表）；
+  本端不依赖服务端能力门禁。
+- 回归：`tests/acp-bridge.test.ts`（input 透传/未初始化抛错）、`tests/socketio-client.test.ts`（T-AGC1~4 requestId 回带 / input 透传 / 日志脱敏）。
 
 ## 版本号单一来源（src/version.ts）
 

@@ -255,9 +255,29 @@ export class SessionSSEService {
     }
   }
 
+  broadcastAuthRequired(sessionId: string, authMethods: Array<Record<string, unknown>>): void {
+    const data = JSON.stringify({ type: 'auth:required', data: { sessionId, authMethods } });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
   /** 实时 session_info_update → 会话标题变更（顶栏/列表实时刷新，不进入消息流）。 */
   broadcastTitleChanged(sessionId: string, title: string): void {
     const data = JSON.stringify({ type: 'title:changed', data: { sessionId, title } });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
+  broadcastAuthChanged(sessionId: string, authRequired: boolean, error?: string): void {
+    const payload: Record<string, unknown> = { sessionId, authRequired };
+    if (error) payload.error = error;
+    const data = JSON.stringify({ type: 'auth:changed', data: payload });
     for (const [key, connection] of connections) {
       if (connection.sessionId === sessionId) {
         connection.res.write(`data: ${data}\n\n`);

@@ -371,6 +371,36 @@ pnpm run preview  # Preview production build
 - **轮询口径**：不可用标识随详情 5s 轮询与首页聚合 15s 轮询自然出现/消失（控制器恢复在线即消失），不新增订阅。
 - **测试入口**：`components/workflow/__tests__/WorkflowInstanceCard.test.tsx`（T-WEB1）、`components/workflow/__tests__/ContinueWorkflowDialog.test.tsx`（T-WEB2~4）、`pages/__tests__/WorkflowInstancePage.test.tsx`（T-WEB5）。
 
+## 会话 ACP 认证交互（#628）
+
+> 契约 `contracts/agent-session.openapi.yaml`（SSE `auth:required` / `auth:changed`）、`contracts/agent-session.graphql`
+> （`Session.authRequired/authMethods`、`authenticateAcpSession` / `logoutAcpSession`）。
+
+- **状态收敛（D7）**：认证状态落 `SessionView` 会话级 state（`authRequired` / `authMethods` / `authSubmittingMethodId` / `authError`）。
+  初态取 `GET_SESSION` 的 `Session.authRequired/authMethods`，**只在首次加载时同步一次**（`authInitializedRef`）；
+  之后仅由 mutation 结果与 SSE 增量更新，终态单调——认证成功收起后不被后到的 `auth:required`/缓存刷新拉起。
+- **SSE 增量事件**：`SessionView` EventSource switch 新增 `auth:required`（实时出现，`authMethods` 随事件下发）与
+  `auth:changed`（`authRequired=false` 收起；`true` 保留卡片并展示 `error`）。
+- **认证引导卡片**：`components/session/SessionAuthCard.tsx` 嵌入会话内容区顶部（标题栏之下、消息列表之上），
+  按 `authMethods[].kind` 三形态渲染 + 未知/缺失降级（`components/session/auth-method-form.ts` 的 `authMethodFormOf` 单一来源）：
+  - `env_var`：单个敏感值输入（`type="password"`、`autoComplete="off"`），提交 `authenticateAcpSession(methodId, { value })`
+    后清空本地受控 state 不回显（D8；Agent 侧字段名 schema 不在平台声明范围内，统一以 `value` 透传）；
+  - `terminal`：`description` 指引 + 复制 → 「已完成，发起认证」；
+  - `agent`：说明 + `url` 新页打开/复制 → 「已完成授权，发起认证」；
+  - `kind` 为 null/未知：`description` + 「发起认证」。
+  进行中禁用全部提交按钮防重复提交；失败原因原样展示（`role="alert"`）可重试；成功 toast「已认证」并收起。
+- **认证状态可见（PRD 功能点 4）**：`SessionHeader` 在 `authMethods` 非空时渲染认证状态徽标
+  `data-testid="session-auth-status-badge"`（`data-auth-required` + 文案「需要认证／已认证」）：初态取
+  `GET_SESSION.authRequired`，SSE `auth:required`/`auth:changed` 与 mutation 结果实时更新，卡片收起后仍持久可见。
+- **登出入口（D9）**：`SessionHeader` 在 `session.authMethods` 非空时展示「登出」——桌面工具栏按钮
+  （`data-testid="session-header-logout"`）与移动端溢出菜单项（`data-testid="overflow-logout"`），
+  点击经 `ConfirmDialog` 二次确认后由 `SessionView.handleLogout` 调 `logoutAcpSession`：成功 toast「已登出」并
+  重现认证引导（`authMethods` 保留），失败 toast 原样展示 GraphQL error；无认证能力会话（`authMethods` 空）
+  零新增展示。
+- **测试入口**：`components/session/__tests__/SessionAuthCard.test.tsx`（T-WEB1/2）、
+  `components/session/__tests__/SessionView.auth.test.tsx`（T-WEB3~5，SSE stub 驱动）、
+  `components/session/SessionHeader.test.tsx`（登出入口渲染/二次确认）。
+
 ## 会话归档与只读（会话管理优化）
 
 > 契约：`contracts/agent-session.graphql`（`Session.archived` / `SessionReadOnlyReason` / `archiveSession` / `workspaceArchiveImpact`）、`contracts/home.graphql`（归档清单已退出 `homeOverview`，改为 `sessions(archived:true)` 按需拉取，#584）。实现计划见 `docs/engineering/plan/20261104-feat-session-management-optimization.md` Phase 6~8。

@@ -200,6 +200,7 @@ flowchart LR
 - [[draft/20261128-workgroup.md]] — Workgroup（工作组）（与「工作流」对等的另一种 Agent 编排模式：以群聊消息空间 GroupMessage 为共享工作空间、角色化多 Agent 协作、创建后默认 @orchestrator 角色、成员能力「查看消息元数据/查看正文/发送消息/更新状态/获得未读」与编排者能力「创建角色/销毁角色」、前端左侧默认 @orchestrator 会话 + 右侧 Dashboard/Messages/Graph 三 tab）
 - [[draft/20261129-local-controller-feature-parity.md]] — 功能不区分云主机和本地控制器（非云专属能力对本地控制器开放：仓库内建知识库候选扩展到本地已启用项目工作区、项目工作流模板检测与配置放开本地、Git 提交人设置对本地 Worktree 生效（文案修正）、本地配置页顶部 agent-gear 版本展示 + 手动升级引导、GitHub Issues 联动本地绑定 1 仓库 + 1 已存在工作区并跳过自动克隆；工作负载 / 云硬盘等云专属能力保持仅云主机、云主机零行为变化）
 - [[draft/20261129-workgroup-optimization.md]] — Workgroup 优化（用户主动创建工作组：侧边栏「+」新建对话框选控制器/Harness/项目工作区、创建即拉起 @orchestrator 下达目标；消息「先停后发」即时触达：接收者立即被停止并收到合成通知、广播 @all 全员打断、按接收者保序；@人类 角色：建组自动生成不可销毁无会话、人类仅填正文发消息默认交 @orchestrator 整理转发、未读徽标与高亮展开即收敛、成员数与 Dashboard 行为适配）
+- [[draft/20261129-acp-auth.md]] — 打通 ACP Auth 认证交互全链路（需要认证的 Agent 工具可在会话内完成登录、登出与状态同步：认证需求实时提示引导卡片、按认证方式类型展示指引/表单/授权链接并一键完成认证、会话操作菜单登出入口与二次确认、认证状态实时可见、与具体认证协议解耦前向兼容；现有无需认证工具与工具登录门控零回归）
 
 ### 实现中文档（`shipping/`）
 

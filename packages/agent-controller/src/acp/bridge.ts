@@ -745,11 +745,14 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     return response;
   }
 
-  async authenticate(methodId: string): Promise<void> {
+  async authenticate(methodId: string, input?: Record<string, unknown>): Promise<void> {
     if (!this.connection) {
       throw new Error('ACP bridge is not initialized');
     }
-    await this.connection.authenticate({ methodId });
+    // 契约 §2.26：`input` 承载认证所需用户输入（如环境变量值），凭据仅内存透传，
+    // 不落库、不进日志。SDK 1.9.0 的 AuthenticateRequest 类型尚未声明 `input`，
+    // 按原始 wire 透传（Agent 侧按 schema 自行消费，未知字段忽略）。
+    await this.connection.authenticate({ methodId, input } as unknown as acp.AuthenticateRequest);
   }
 
   async logout(): Promise<void> {

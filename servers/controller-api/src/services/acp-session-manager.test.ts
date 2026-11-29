@@ -132,6 +132,67 @@ describe('ACPSessionManager', () => {
       expect(result.externalSessionId).toBe('ext-123');
     });
 
+    it('T-CAU2: start result 带 authMethods 时与上行同口径落库（authRequired=true + authMethods）', async () => {
+      const socket = createMockSocket();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      const resultPromise = manager.startSession(
+        socket as never, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/tmp',
+      );
+
+      await vi.waitFor(() => {
+        expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.anything());
+      });
+      const emitArgs = socket.emit.mock.calls.find((c) => c[0] === 'acp:start');
+      const requestId = (emitArgs?.[1] as Record<string, unknown>)?.requestId as string;
+      const authMethods = [{ id: 'env', kind: 'env_var', description: 'api key' }];
+
+      socket._trigger('acp:start:result', {
+        requestId,
+        sessionId: 'sess-1',
+        success: true,
+        externalSessionId: 'ext-1',
+        authMethods,
+      });
+      await resultPromise;
+
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { authRequired: true, authMethods });
+      // 能力缓存同源写入（供 auth:required 重发与 agent-api 读取）
+      expect(mockRedis.set).toHaveBeenCalledWith('session:sess-1:authMethods', JSON.stringify(authMethods), 'EX', 86400);
+      expect(mockRedis.set).toHaveBeenCalledWith('session:sess-1:authRequired', 'true', 'EX', 86400);
+    });
+
+    it('T-CAU2b: start result 无 authMethods 时 authRequired=false 且不覆盖历史 authMethods', async () => {
+      const socket = createMockSocket();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      const resultPromise = manager.startSession(
+        socket as never, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/tmp',
+      );
+
+      await vi.waitFor(() => {
+        expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.anything());
+      });
+      const emitArgs = socket.emit.mock.calls.find((c) => c[0] === 'acp:start');
+      const requestId = (emitArgs?.[1] as Record<string, unknown>)?.requestId as string;
+
+      socket._trigger('acp:start:result', {
+        requestId,
+        sessionId: 'sess-1',
+        success: true,
+        externalSessionId: 'ext-1',
+      });
+      await resultPromise;
+
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { authRequired: false });
+      const authMethodWrites = vi.mocked(Session.findByIdAndUpdate).mock.calls.filter(
+        ([, update]) => update && Object.prototype.hasOwnProperty.call(update, 'authMethods'),
+      );
+      expect(authMethodWrites).toHaveLength(0);
+    });
+
     it('should include mcpEndpoint in acp:start payload when provided', async () => {
       const socket = createMockSocket();
       vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
@@ -1067,7 +1128,9 @@ describe('ACPSessionManager', () => {
       });
 
       await resultPromise;
-      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { status: 'idling', modes: [], availableModels: [], authRequired: false });
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { status: 'idling', modes: [], availableModels: [] });
+      // 认证状态写口径同源（D4）：authRequired 由 applySessionAuthState 单独落库
+      expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { authRequired: false });
       expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"idling"'));
     });
 

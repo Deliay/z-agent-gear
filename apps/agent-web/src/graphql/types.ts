@@ -658,10 +658,26 @@ export interface AgentInfoData {
 
 export interface AuthMethodInfoData {
   id: string
-  kind: string
+  /** 契约 AuthMethodKind：null/缺失 = 平台无法理解的方式（前端降级通用形态） */
+  kind?: string | null
   name?: string | null
   description?: string | null
   url?: string | null
+}
+
+/** ACP 认证结果（契约 AuthenticateSessionPayload） */
+export interface AuthenticateSessionPayloadData {
+  success: boolean
+  authRequired?: boolean | null
+  error?: string | null
+}
+
+export interface AuthenticateAcpSessionMutation {
+  authenticateAcpSession: AuthenticateSessionPayloadData
+}
+
+export interface LogoutAcpSessionMutation {
+  logoutAcpSession: boolean
 }
 
 /** 会话只读原因（服务端字段 resolver 实时计算；null/缺失 = 可写） */
