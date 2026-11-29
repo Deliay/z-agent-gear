@@ -1403,6 +1403,33 @@ export interface SettingsOverviewData {
   authProviders: AuthProviderOptionData[]
   cloudStorageCapabilities: CloudStorageCapabilitiesData
   cloudStorages: CloudStorageData[]
+  /** 第 15 分支：Harness 登录态（无候选/探测失败为 UNKNOWN） */
+  harnessLoginStatus: HarnessLoginStatusValue
+}
+
+/** Harness（Agent 工具）登录态（contracts/settings.graphql） */
+export type HarnessLoginStatusValue = 'LOGGED_IN' | 'LOGGED_OUT' | 'UNKNOWN'
+
+export interface StartHarnessLoginPayloadData {
+  requestId: string
+  dispatched: boolean
+}
+
+export interface StartHarnessLoginMutation {
+  startHarnessLogin: StartHarnessLoginPayloadData
+}
+
+export interface LogoutHarnessPayloadData {
+  requestId: string
+  success: boolean
+}
+
+export interface LogoutHarnessMutation {
+  logoutHarness: LogoutHarnessPayloadData
+}
+
+export interface HarnessLoginStatusQuery {
+  harnessLoginStatus: HarnessLoginStatusValue
 }
 
 export interface SettingsOverviewQuery {

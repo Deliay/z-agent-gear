@@ -1206,10 +1206,18 @@ export const SETTINGS_OVERVIEW = gql`
       cloudStorages {
         ...CloudStorageFields
       }
+      harnessLoginStatus
     }
   }
   ${CLOUD_STORAGE_FIELDS}
   ${CUSTOM_TOOL_FIELDS}
+`
+
+/** Harness 登录态探测（设置页/会话温和提示）：控制器离线/版本过旧统一 UNKNOWN。 */
+export const HARNESS_LOGIN_STATUS = gql`
+  query HarnessLoginStatus($controllerId: ID!) {
+    harnessLoginStatus(controllerId: $controllerId, serverType: kimi_code)
+  }
 `
 
 export const GET_WORKSPACE_MEMBERS = gql`

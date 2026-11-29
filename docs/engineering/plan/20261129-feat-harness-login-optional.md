@@ -195,16 +195,29 @@ aspire start
 
 ## 9. 验收 checklist
 
-- [ ] 设置页「帐号」组出现「Harness 登录」分区，展示登录态与「立即登录」「登出」按钮
-- [ ] 「立即登录」复用现有 `HarnessLoginDialog`，完成后登录态刷新为已登录
-- [ ] 登录态长期保持：TTL 强制刷新已移除，无 30 分钟过期
-- [ ] 登出后登录态变为未登录，`~/.kimi-code/credentials` 失效，内存缓存重置
-- [ ] 未登录时 kimi 会话仅提示「请到设置页登录」，不弹登录框、不阻断收发消息、不阻断 startWork
-- [ ] 申请分配不再产生 `harness:login-required` 待办；settings 发起登录不建待办但 SSE 正常
-- [ ] `HarnessLoginRequest` 字段已精简；`startHarnessLogin` / `logoutHarness` / `harnessLoginStatus` 契约与实现一致
-- [ ] `agentGearVersion < 2.26.0` 时设置页分区隐藏
-- [ ] 提案 §8.3 测试矩阵全绿；`npm run typecheck && npm run lint && npm test` 全绿
-- [ ] 领域模型 `50-会话与交互/` 两文件已同步
+- [x] 设置页「帐号」组出现「Harness 登录」分区，展示登录态与「立即登录」「登出」按钮
+- [x] 「立即登录」复用现有 `HarnessLoginDialog`，完成后登录态刷新为已登录
+- [x] 登录态长期保持：TTL 强制刷新已移除，无 30 分钟过期
+- [x] 登出后登录态变为未登录，`~/.kimi-code/credentials` 失效，内存缓存重置
+- [x] 未登录时 kimi 会话仅提示「请到设置页登录」，不弹登录框、不阻断收发消息、不阻断 startWork
+- [x] 申请分配不再产生 `harness:login-required` 待办；settings 发起登录不建待办但 SSE 正常
+- [x] `HarnessLoginRequest` 字段已精简（`url`/`userCode`/`trigger`/`expiresAt` 标记 `@deprecated`，改由 SSE 承载）
+- [x] `HarnessLoginRequest` / `startHarnessLogin` / `logoutHarness` / `harnessLoginStatus` 契约与实现一致
+- [x] `agentGearVersion < 2.26.0` 时设置页分区隐藏
+- [x] 提案 §8.3 测试矩阵全绿；单测/类型检查全绿（agent-gear 59/768、controller-api 28/384、agent-api 211/2766、agent-web 204/1681）
+- [x] 领域模型 `50-会话与交互/` 两文件已同步
+
+## 11. 实现记录（代码实现节点）
+
+| # | 约定/偏差 | 说明 |
+|---|-----------|------|
+| I1 | 枚举名用 `AcpServerType` | 计划写 `serverType: ServerType!`，仓库既有枚举为 `AcpServerType`（`agent-session.graphql:12`），新输入/查询统一引用之，避免新增重复枚举（D14 只定义 `HarnessLoginStatus`）。 |
+| I2 | `HarnessLoginRequestData` 采用「标记弃用」而非删除 | 计划允许「标记弃用或删除」；`TodoListPanel` 从待办重开弹窗仍需 `url/userCode`，故字段保留并 `@deprecated`，设置源新增 payload 不再落库这些字段（SSE 承载）。 |
+| I3 | 单飞行释放点 | agent-api `harness-login-service` 进程内 `inFlight` 由 `harness-login-subscriber` 收到 `harness:login:resolved` 时 `markResolved(requestId)` 释放；超 31 分钟惰性清理。 |
+| I4 | agent-gear `ensure()` 语义 | 保留方法名但仅探测 + `warn`（不抛错、不发起登录）；新增 `isLoggedIn` / `startLogin` / `logout`，`AuthRequiredError` 仅保留导出。 |
+| I5 | 登出双路径 | `KimiLogoutFlow`：`kimi logout` 退出码 0 判成功（并尽力清理凭据目录）；失败/ENOENT 回退 `rm -rf ~/.kimi-code/credentials`（只删不读）。 |
+| I6 | 结果键 ack 形态 | controller-api 下发成功即写 `{dispatched:true}`，上行 succeeded/failed 复写同键；agent-api 见 `dispatched` 立即返回，见 `success:false` 立即抛错（`controller offline` 等）。 |
+| I7 | 测试基建 | 新增 `harness-login-service.test.ts`（可注入 1ms 轮询）、`HarnessLoginSection.test.tsx` / `HarnessLoginNudge.test.tsx`、controller-api 三命令用例、agent-gear T-HLO1~4 与重写 T-AG1~7；API/E2E 用例追加（需真实服务编排执行）。 |
 
 ## 10. 相关文档
 

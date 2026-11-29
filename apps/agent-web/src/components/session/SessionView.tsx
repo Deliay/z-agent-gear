@@ -49,6 +49,7 @@ import MessageList from './MessageList';
 import InputBox from './InputBox';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
+import HarnessLoginNudge from './HarnessLoginNudge';
 import { useCommandState } from '../../hooks/useCommandState';
 import { useAgentCapabilities } from '../../hooks/useAgentCapabilities';
 import { threadToMarkdown, downloadThreadMarkdown } from '../../lib/export-thread';
@@ -933,6 +934,10 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         />
       )}
       <PendingElicitationBanner sessionId={id} />
+      <HarnessLoginNudge
+        controllerId={sessionData?.session?.controllerId}
+        acpServerType={sessionData?.session?.acpServerType}
+      />
       {readOnly && readOnlyReason && (
         <div
           className="border-b border-border bg-muted/50 px-4 py-2 text-sm text-muted-foreground"

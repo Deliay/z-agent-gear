@@ -4,6 +4,7 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { todoService, type ElicitationResolution } from './todo-service.js';
 import { sessionSSEService } from './session-sse.js';
+import { harnessLoginService } from './harness-login-service.js';
 
 const HARNESS_LOGIN_REQUIRED_CHANNEL = 'harness:login:required';
 const HARNESS_LOGIN_RESOLVED_CHANNEL = 'harness:login:resolved';
@@ -107,6 +108,27 @@ export class HarnessLoginSubscriberService {
       return;
     }
 
+    // D10：设置项主动发起（trigger=settings）不建 `harness:login-required` 待办，仍推送 SSE 引导弹窗。
+    if (data.trigger === 'settings') {
+      const expiresInSeconds = Number.isFinite(data.expiresInSeconds) && (data.expiresInSeconds ?? 0) > 0
+        ? (data.expiresInSeconds as number)
+        : 1800;
+      sessionSSEService.pushToUser(data.userId, {
+        type: 'harness_login_required',
+        data: {
+          requestId: data.requestId,
+          controllerId: data.controllerId,
+          serverType: data.serverType,
+          trigger: data.trigger,
+          url: data.url,
+          userCode: data.userCode,
+          expiresAt: new Date(Date.now() + expiresInSeconds * 1000).toISOString(),
+        },
+      });
+      logger.debug({ event: 'required-settings', requestId: data.requestId }, 'settings harness login required (SSE only)');
+      return;
+    }
+
     const { todo, created } = await todoService.createHarnessLoginTodo(data);
     logger.debug({ event: 'required', requestId: data.requestId, created }, 'harness login required');
 
@@ -134,6 +156,8 @@ export class HarnessLoginSubscriberService {
   }
 
   private async handleResolved(data: HarnessLoginResolvedData): Promise<void> {
+    // 终态释放单飞行（成功/失败/取消/超时均到达此处）
+    if (data.requestId) harnessLoginService.markResolved(data.requestId);
     if (!data.userId || !data.requestId) {
       logger.warn(
         { event: 'resolved-no-target', requestId: data.requestId ?? null },
@@ -155,11 +179,11 @@ export class HarnessLoginSubscriberService {
     const updated = await todoService.markHarnessLoginResolved(data.requestId, finalResolution, {
       userId: data.userId,
     });
-    // 已终结（单调守卫）或归属不匹配：正常幂等场景
+    // 已终结（单调守卫）/ 归属不匹配 / 设置项主动发起（无待办）：正常幂等场景
     if (updated === 0) {
-      logger.warn(
+      logger.debug(
         { event: 'resolved-skipped', requestId: data.requestId },
-        'resolved write skipped (already terminal or tenant mismatch)',
+        'resolved write skipped (already terminal, tenant mismatch, or settings-origin without todo)',
       );
     }
     await todoService.markTodoAsResponded(data.requestId, data.userId);

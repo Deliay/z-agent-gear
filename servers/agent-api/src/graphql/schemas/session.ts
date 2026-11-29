@@ -337,6 +337,28 @@ export const sessionTypeDefs = `#graphql
     error: String
   }
 
+  # 设置页主动发起 Harness 登录（复用 kimi login 设备码流程）
+  input StartHarnessLoginInput {
+    controllerId: ID!
+    serverType: AcpServerType! = kimi_code
+  }
+
+  type StartHarnessLoginPayload {
+    requestId: String!
+    # 命令是否已下发到控制器（终态由 SSE harness_login_required/resolved 收敛）
+    dispatched: Boolean!
+  }
+
+  input LogoutHarnessInput {
+    controllerId: ID!
+    serverType: AcpServerType! = kimi_code
+  }
+
+  type LogoutHarnessPayload {
+    requestId: String!
+    success: Boolean!
+  }
+
   type DeleteHistorySessionPayload {
     success: Boolean!
     syncedToAgent: Boolean!
@@ -442,6 +464,8 @@ export const sessionTypeDefs = `#graphql
     sessionFileContent(sessionId: ID!, path: String!): SessionFileContent!
     # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序
     sessionInteractions(sessionId: ID!): [SessionInteraction!]!
+    # Harness 登录态探测：无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一 UNKNOWN（不抛错）
+    harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
   }
 
   extend type Mutation {
@@ -474,6 +498,10 @@ export const sessionTypeDefs = `#graphql
     authenticateAcpSession(sessionId: ID!, methodId: String!, input: JSON): AuthenticateSessionPayload!
     # ACP 登出（成功 true；失败/超时抛 GraphQLError）
     logoutAcpSession(sessionId: ID!): Boolean!
+    # 设置页主动发起 Harness 登录（仅下发命令并返回发起回执；离线/单飞行/版本过旧分别抛错）
+    startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!
+    # 设置页主动登出 Harness（kimi logout + 凭据目录回退删除；失败抛 GraphQLError）
+    logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!
     refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
     # 删除该 controllerId+acpServerType 的探测缓存并立即重新探测（失败返回空选项）
     refreshAcpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!

@@ -1,9 +1,11 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
+import { Controller } from '../models/controller.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
+import { sessionService } from './session.js';
 import { harnessLoginRegistry, type HarnessLoginRegistry } from './harness-login-registry.js';
 
 /** 上行 `harness:login:required`（controller payload 不可信，逐字段校验）。 */
@@ -34,6 +36,13 @@ export interface HarnessLoginCancelData {
   requestId: string;
 }
 
+/** 设置项主动发起的 Harness 命令（Server → Controller，agent-api 发布到专用 Redis 频道）。 */
+export interface HarnessCommandData {
+  requestId: string;
+  controllerId: string;
+  serverType: string;
+}
+
 interface PendingLogin {
   requestId: string;
   socketId: string;
@@ -46,9 +55,17 @@ interface PendingLogin {
 const REQUIRED_CHANNEL = 'harness:login:required';
 const RESOLVED_CHANNEL = 'harness:login:resolved';
 const CANCEL_CHANNEL = 'harness:login:cancel';
+/** 设置项主动发起的三个下行命令频道（与 cancel 并列不复用，D2）。 */
+const LOGIN_START_CHANNEL = 'harness:login:start';
+const LOGOUT_COMMAND_CHANNEL = 'harness:logout';
+const LOGIN_STATUS_CHANNEL = 'harness:login:status';
+/** 结果键 TTL（对齐 `acp:authenticate:{requestId}` 先例，覆盖发起方 60s 轮询窗口）。 */
+export const HARNESS_RESULT_TTL_SECONDS = 120;
+/** 中继失败错误文案单一来源（agent-api GraphQL 逐字透传）。 */
+export const HARNESS_CONTROLLER_OFFLINE_ERROR = 'controller offline';
 
 const KIMI_SERVER_TYPE = 'kimi_code';
-const TRIGGERS = new Set(['probe-options', 'acp:start', 'acp:resume']);
+const TRIGGERS = new Set(['probe-options', 'acp:start', 'acp:resume', 'settings']);
 const FAILED_REASONS = new Set<HarnessLoginFailedReason>(['cancelled', 'timeout', 'error']);
 
 const REQUEST_ID_MAX_LENGTH = 200;
@@ -109,27 +126,173 @@ export class HarnessLoginManager {
     const redis = getRedisClient();
     this.subscriber = redis.duplicate();
 
-    this.subscriber.subscribe(CANCEL_CHANNEL, (err) => {
-      if (err) {
-        this.logger.error({ err, channel: CANCEL_CHANNEL }, 'failed to subscribe to channel');
-      }
-    });
+    this.subscriber.subscribe(
+      CANCEL_CHANNEL,
+      LOGIN_START_CHANNEL,
+      LOGOUT_COMMAND_CHANNEL,
+      LOGIN_STATUS_CHANNEL,
+      (err) => {
+        if (err) {
+          this.logger.error({ err, channel: CANCEL_CHANNEL }, 'failed to subscribe to channel');
+        }
+      },
+    );
 
     this.subscriber.on('message', (channel: string, message: string) => {
-      if (channel !== CANCEL_CHANNEL) return;
+      if (
+        channel !== CANCEL_CHANNEL
+        && channel !== LOGIN_START_CHANNEL
+        && channel !== LOGOUT_COMMAND_CHANNEL
+        && channel !== LOGIN_STATUS_CHANNEL
+      ) {
+        return;
+      }
       try {
-        const data = JSON.parse(message) as HarnessLoginCancelData & { _meta?: { traceparent?: string } };
+        const data = JSON.parse(message) as (HarnessLoginCancelData & HarnessCommandData) & {
+          _meta?: { traceparent?: string };
+        };
         const parent = extractTraceparent(data._meta);
         void withSpan(
-          `${CANCEL_CHANNEL} handle`,
+          `${channel} handle`,
           { 'messaging.system': 'redis', 'messaging.destination.name': channel, requestId: data.requestId },
-          () => this.handleCancel(data),
+          () => this.handleCommand(channel, data),
           { parent },
         );
       } catch (err) {
-        this.logger.error({ err, channel }, 'error handling harness login cancel');
+        this.logger.error({ err, channel }, 'error handling harness login command');
       }
     });
+  }
+
+  private async handleCommand(
+    channel: string,
+    data: HarnessLoginCancelData & HarnessCommandData,
+  ): Promise<void> {
+    if (channel === CANCEL_CHANNEL) {
+      this.handleCancel(data);
+      return;
+    }
+    const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+    const controllerId = typeof data.controllerId === 'string' ? data.controllerId : '';
+    const serverType = typeof data.serverType === 'string' ? data.serverType : '';
+    if (requestId.length === 0 || requestId.length > REQUEST_ID_MAX_LENGTH
+      || controllerId.length === 0 || serverType !== KIMI_SERVER_TYPE) {
+      this.logger.warn({ channel, requestId, controllerId, serverType }, 'dropped invalid harness command');
+      return;
+    }
+
+    if (channel === LOGIN_START_CHANNEL) {
+      await this.handleLoginStart({ requestId, controllerId, serverType });
+      return;
+    }
+    if (channel === LOGOUT_COMMAND_CHANNEL) {
+      await this.handleLogoutCommand({ requestId, controllerId, serverType });
+      return;
+    }
+    await this.handleLoginStatus({ requestId, controllerId, serverType });
+  }
+
+  /** 设置项「立即登录」：下发 `harness:login:start` 并写 ack 结果键（终态复写同键）。 */
+  async handleLoginStart(data: HarnessCommandData): Promise<void> {
+    const emitted = await this.forwardToController(LOGIN_START_CHANNEL, data, {
+      requestId: data.requestId,
+      serverType: data.serverType,
+    });
+    if (emitted) {
+      await this.writeResultKey(`harness:login:${data.requestId}`, { dispatched: true });
+    } else {
+      await this.writeResultKey(`harness:login:${data.requestId}`, {
+        success: false,
+        error: HARNESS_CONTROLLER_OFFLINE_ERROR,
+      });
+    }
+  }
+
+  /** 设置项「登出」：下发 `harness:logout`，结果由上行 `harness:logout:result` 写回。 */
+  async handleLogoutCommand(data: HarnessCommandData): Promise<void> {
+    const emitted = await this.forwardToController('harness:logout', data, {
+      requestId: data.requestId,
+      serverType: data.serverType,
+    });
+    if (!emitted) {
+      await this.writeResultKey(`harness:logout:${data.requestId}`, {
+        success: false,
+        error: HARNESS_CONTROLLER_OFFLINE_ERROR,
+      });
+    }
+  }
+
+  /** 设置项登录态探测：下发 `harness:login:status`，结果由上行 `harness:login:status:result` 写回。 */
+  async handleLoginStatus(data: HarnessCommandData): Promise<void> {
+    const emitted = await this.forwardToController('harness:login:status', data, {
+      requestId: data.requestId,
+      serverType: data.serverType,
+    });
+    if (!emitted) {
+      await this.writeResultKey(`harness:login:status:${data.requestId}`, {
+        success: false,
+        status: 'unknown',
+        error: HARNESS_CONTROLLER_OFFLINE_ERROR,
+      });
+    }
+  }
+
+  /** Controller → socket 定向 emit；控制器/socket 缺失返回 false（调用方写失败结果键，不悬挂）。 */
+  private async forwardToController(
+    event: string,
+    data: HarnessCommandData,
+    payload: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (!this.io) return false;
+    const controller = await Controller.findById(data.controllerId).lean();
+    if (!controller) {
+      this.logger.warn({ controllerId: data.controllerId, event }, 'controller not found (harness command dropped)');
+      return false;
+    }
+    const socketId = await sessionService.getSocketId(controller.keyId.toString());
+    if (!socketId) {
+      this.logger.warn({ controllerId: data.controllerId, event }, 'controller offline (harness command dropped)');
+      return false;
+    }
+    const socket = this.io.sockets.sockets.get(socketId);
+    if (!socket) {
+      this.logger.warn({ controllerId: data.controllerId, socketId, event }, 'controller socket not found');
+      return false;
+    }
+    socket.emit(event, withTraceMeta(payload));
+    return true;
+  }
+
+  private async writeResultKey(key: string, payload: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(key, JSON.stringify(payload), 'EX', HARNESS_RESULT_TTL_SECONDS);
+  }
+
+  /** 上行 `harness:logout:result` → 结果键。 */
+  async handleLogoutResult(payload: { requestId?: string; success?: boolean; error?: string }): Promise<void> {
+    const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
+    if (requestId.length === 0) {
+      this.logger.warn('dropped logout result without requestId');
+      return;
+    }
+    const error = typeof payload.error === 'string' ? payload.error.slice(0, ERROR_MAX_LENGTH) : undefined;
+    await this.writeResultKey(`harness:logout:${requestId}`, {
+      success: payload.success === true,
+      ...(error ? { error } : {}),
+    });
+  }
+
+  /** 上行 `harness:login:status:result` → 结果键（契约外取值按 unknown）。 */
+  async handleLoginStatusResult(payload: { requestId?: string; status?: string }): Promise<void> {
+    const requestId = typeof payload?.requestId === 'string' ? payload.requestId : '';
+    if (requestId.length === 0) {
+      this.logger.warn('dropped login status result without requestId');
+      return;
+    }
+    const status = payload.status === 'logged_in' || payload.status === 'logged_out'
+      ? payload.status
+      : 'unknown';
+    await this.writeResultKey(`harness:login:status:${requestId}`, { success: true, status });
   }
 
   async handleLoginRequired(socket: Socket, data: HarnessLoginRequiredData): Promise<void> {
@@ -218,6 +381,14 @@ export class HarnessLoginManager {
   async handleLoginSucceeded(socket: Socket, data: HarnessLoginSucceededData): Promise<void> {
     const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
     const account = typeof data?.account === 'string' ? data.account.slice(0, ACCOUNT_MAX_LENGTH) : undefined;
+    // 设置项主动发起（origin='settings'）的终态结果键：与 ack `{dispatched:true}` 同键复写（D3）。
+    if (requestId) {
+      await this.writeResultKey(`harness:login:${requestId}`, {
+        success: true,
+        status: 'succeeded',
+        ...(account ? { account } : {}),
+      });
+    }
     const pending = this.takePending(socket, requestId, 'succeeded');
     if (!pending) return;
 
@@ -244,9 +415,17 @@ export class HarnessLoginManager {
     }
 
     const pending = this.takePending(socket, requestId, 'failed');
+    const error = typeof data.error === 'string' ? data.error.slice(0, ERROR_MAX_LENGTH) : undefined;
+    // 设置项主动发起的终态结果键（reason 映射与 resolved 事件一致）。
+    if (requestId) {
+      await this.writeResultKey(`harness:login:${requestId}`, {
+        success: false,
+        status: reason === 'cancelled' ? 'cancelled' : reason === 'timeout' ? 'expired' : 'failed',
+        ...(error ? { error } : {}),
+      });
+    }
     if (!pending) return;
 
-    const error = typeof data.error === 'string' ? data.error.slice(0, ERROR_MAX_LENGTH) : undefined;
     const result = reason === 'cancelled' ? 'cancelled' : reason === 'timeout' ? 'expired' : 'failed';
 
     await publish(RESOLVED_CHANNEL, {

@@ -256,3 +256,95 @@ test.describe('Harness Login E2E', () => {
     }
   });
 });
+
+/** 2.26.0 控制器：支持设置项主动发起三命令（start / logout / status）。 */
+function registerCommandController(rawKey: string): Promise<FakeController> {
+  return new Promise((resolve, reject) => {
+    const client = SocketIOClient(CONTROLLER_API_URL, {
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
+    const timer = setTimeout(() => {
+      client.disconnect();
+      reject(new Error('Timeout registering command controller'));
+    }, 10000);
+
+    client.on('harness:login:start', (data: { requestId: string }) => {
+      client.emit('harness:login:required', {
+        requestId: data.requestId,
+        serverType: 'kimi_code',
+        trigger: 'settings',
+        url: LOGIN_URL,
+        userCode: LOGIN_CODE,
+        expiresInSeconds: 1800,
+      });
+    });
+    client.on('harness:logout', (data: { requestId: string }) => {
+      client.emit('harness:logout:result', { requestId: data.requestId, success: true });
+    });
+    client.on('harness:login:status', (data: { requestId: string }) => {
+      client.emit('harness:login:status:result', { requestId: data.requestId, status: 'logged_in' });
+    });
+
+    client.once('registered', (data: { controllerId: string }) => {
+      clearTimeout(timer);
+      resolve({
+        controllerId: data.controllerId,
+        socket: client,
+        disconnect: () => client.disconnect(),
+      });
+    });
+    client.once('error', (data: { message: string }) => {
+      clearTimeout(timer);
+      client.disconnect();
+      reject(new Error(`Failed to register: ${data.message}`));
+    });
+    client.emit('register', { key: rawKey, hostname: 'e2e-hl-cmd-host', version: '2.26.0' });
+  });
+}
+
+test.describe('Harness 登录作为设置项（Issue #633）', () => {
+  test.skip(!HARNESS_ENABLED, 'HARNESS_ENABLED=false：云电脑入口关闭');
+  test.setTimeout(60000);
+
+  test('E2E-HARNESSLOGIN: 设置页「立即登录」→ 弹窗呈现设备码', async ({ page }) => {
+    const { token, username } = await registerUser(page);
+    const rawKey = await createControllerKey(page, token);
+    const controller = await registerCommandController(rawKey);
+    await loginViaUI(page, username);
+
+    try {
+      await page.goto('/settings');
+      const section = page.locator('#harness-login-section');
+      await expect(section).toBeVisible({ timeout: 15000 });
+      await expect(section.getByTestId('harness-login-status')).toHaveText(/已登录|未登录|未知/);
+
+      await section.getByRole('button', { name: '立即登录' }).click();
+
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: 'Kimi Code 需要登录' })).toBeVisible({
+        timeout: 15000,
+      });
+      await expect(dialog.getByTestId('harness-login-url')).toHaveText(LOGIN_URL);
+      await expect(dialog.getByTestId('harness-login-code')).toHaveText(LOGIN_CODE);
+    } finally {
+      controller.disconnect();
+    }
+  });
+
+  test('E2E-HARNESSLOGIN: 旧版控制器隐藏设置页登录分区（D8）', async ({ page }) => {
+    const { token, username } = await registerUser(page);
+    const rawKey = await createControllerKey(page, token);
+    const controller = await registerController(rawKey); // 2.8.0 旧版
+    await loginViaUI(page, username);
+
+    try {
+      await page.goto('/settings');
+      await expect(page.getByRole('heading', { name: '设置' })).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('#harness-login-section')).toHaveCount(0);
+    } finally {
+      controller.disconnect();
+    }
+  });
+});

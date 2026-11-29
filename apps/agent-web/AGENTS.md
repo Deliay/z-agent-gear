@@ -537,9 +537,11 @@ pnpm run preview  # Preview production build
 - **升级流程（D14）**：点击 → `UPGRADE_CLOUD_HOST_AGENT_GEAR({ controllerId })` → 升级中态（按钮禁用 + spinner）→ 每 **2s** `CLOUD_HOST`（`fetchPolicy: network-only`）轮询 → `currentVersion === latestVersion` toast「工作组件已升级到 {version}」，**3 分钟**超时 toast 可重试/等待自动升级；组件卸载清理定时器不残留；成功后 `refetch` 控制器列表刷新版本信息。
 - **错误文案单一来源**：`lib/cloud-host-agent-gear.ts` 的 `CLOUD_HOST_AGENT_GEAR_ERROR_MESSAGES`（契约六条 + `internal error` 兜底，未命中原样展示）；`isAgentGearUpgradeAvailable` 为按钮可见性纯函数。测试入口：`lib/__tests__/cloud-host-agent-gear.test.ts`（T-UPG-W-L）与 `pages/__tests__/ControllerConfigPage.test.tsx`（T-UPG-W1~W5）。
 
-## 设置页聚合查询（#584）
+## 设置页聚合查询（#584；Harness 登录分区 #633）
 
 - **单请求下发**：`SettingsPage` 仅发起一次 `SETTINGS_OVERVIEW`（`fetchPolicy: 'cache-and-network'`，**不轮询**），经 `stores/settingsOverview.ts` 的 `useSettingsOverview()` 下发；各设置区块删除自身只读 `useQuery`，改消费 Context；写操作 `refetchQueries: [{ query: SETTINGS_OVERVIEW }]`。
+- **Harness 登录分区**：`components/settings/HarnessLoginSection.tsx`（section id `harness-login-section`，NAV 归「帐号」组）——控制器候选来自 `homeOverview.controllers`（在线 ∧ 云电脑 `harnessTypes` 含 `kimi_code` 且未软删 ∧ `version ≥ 2.26.0`，`lib/harness-login.ts#isHarnessLoginCandidate`）；无候选时整区不渲染、导航项不出现（D8 旧版隐藏入口）。登录态读 `harnessLoginStatus` 查询（`HARNESS_LOGIN_STATUS`，`skip` 无控制器），回退设置页聚合分支；「立即登录」调 `startHarnessLogin`（回执后由 SSE 弹全局 `HarnessLoginDialog`）、「登出」调 `logoutHarness`、「刷新状态」重探。文案与状态色由 `harnessLoginStatusLabel` 单一来源（已登录/未登录/未知）。
+- **会话温和提示**：`components/session/HarnessLoginNudge.tsx` 挂在 `SessionView`（`PendingElicitationBanner` 之后）——仅 `kimi_code` 会话且探测为 `LOGGED_OUT` 时渲染 `data-testid="harness-login-nudge"` 提示条与「前往设置页登录」（`/settings?section=harness-login`），**不弹框、不阻断收发**；`SettingsPage` 挂载时按 `?section=harness-login` 滚动定位（未见）。
 - **复用与按需**：控制器在线状态改读 `homeOverview.controllers`（与首页同源同新鲜度，`ControllerListSection` 移除 `pollInterval`）；模板/已配置工作流改读 `homeOverview`（`WorkflowSection`/`InstantiateWorkflowDialog`/`ConfigureWorkflowDialog`/`IssuesLinkageDialog`/`RepoWorkflowSection` 打开时 `refetch()` HOME_OVERVIEW）；**模板/项目模板的写操作 `refetchQueries` 指向 `HOME_OVERVIEW`**（`TemplateEditorDialog` / `ConfigureRepoWorkflowDialog`），不再使用已无观察者的 `GET_WORKFLOW_TEMPLATES` / `GET_CONFIGURED_WORKFLOWS`；`GET_VALUT_MANUAL_OPTIONS`、`CLOUD_STORAGES(includeDestroyed:true)`、`personalGithubAccounts`、`workspaces`/`detectGitRepo`/`acpServerCapabilities` 等弹窗/切换类查询保持按需。
 - **云存储**：主列表读聚合分支；「含已销毁」切换仍按需 `CLOUD_STORAGES(includeDestroyed:true)`。
 - **githubAppUrl**：仅随首次加载/显式 refetch 求值（签发一次性 OAuth state），不因轮询放大签发频率。

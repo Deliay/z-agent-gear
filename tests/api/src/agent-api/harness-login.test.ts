@@ -534,3 +534,200 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness Login API: version gate
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 设置项主动发起（Issue #633）：T-HGG / T-HGL / T-HGU / T-HGS / T-HSET / T-HGO
+// fake controller 按 Three-command 协议回执；真实 `kimi login` 授权不在本套件覆盖。
+// ---------------------------------------------------------------------------
+
+const HARNESS_LOGIN_STATUS_QUERY = `
+  query HarnessLoginStatus($controllerId: ID!) {
+    harnessLoginStatus(controllerId: $controllerId, serverType: kimi_code)
+  }
+`;
+
+const START_HARNESS_LOGIN = `
+  mutation StartHarnessLogin($input: StartHarnessLoginInput!) {
+    startHarnessLogin(input: $input) { requestId dispatched }
+  }
+`;
+
+const LOGOUT_HARNESS = `
+  mutation LogoutHarness($input: LogoutHarnessInput!) {
+    logoutHarness(input: $input) { requestId success }
+  }
+`;
+
+const SETTINGS_HARNESS_STATUS = `
+  query SettingsOverviewHarnessStatus {
+    settingsOverview { harnessLoginStatus }
+  }
+`;
+
+/** 注册一台 2.26.0 控制器并挂上三命令的 fake 回执。 */
+async function createHarnessCommandController(
+  token: string,
+  options: { status?: string } = {},
+): Promise<{ controllerId: string; client: ClientSocket }> {
+  const keyRes = await gqlRequest(
+    CREATE_KEY,
+    { input: { name: `hl-cmd-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`, type: 'local' } },
+    token,
+  );
+  const keyBody = await keyRes.json();
+  const rawKey = keyBody.data.createControllerKey.rawKey as string;
+
+  const client = createClient();
+  const registered = waitForEvent<{ controllerId: string }>(client, 'registered');
+  client.emit('register', {
+    key: rawKey,
+    hostname: 'hl-cmd-host',
+    version: '2.26.0',
+  });
+  const { controllerId } = await registered;
+
+  client.on('harness:login:start', (payload: { requestId: string; serverType: string }) => {
+    client.emit('harness:login:required', {
+      requestId: payload.requestId,
+      serverType: 'kimi_code',
+      trigger: 'settings',
+      url: LOGIN_URL,
+      userCode: LOGIN_CODE,
+      expiresInSeconds: 1800,
+    });
+    setTimeout(() => {
+      client.emit('harness:login:succeeded', { requestId: payload.requestId, account: 'managed:kimi-code' });
+    }, 50);
+  });
+  client.on('harness:logout', (payload: { requestId: string }) => {
+    client.emit('harness:logout:result', { requestId: payload.requestId, success: true });
+  });
+  client.on('harness:login:status', (payload: { requestId: string }) => {
+    client.emit('harness:login:status:result', {
+      requestId: payload.requestId,
+      status: options.status ?? 'logged_in',
+    });
+  });
+
+  return { controllerId, client };
+}
+
+describe('Harness Login API: 设置项主动发起', () => {
+  it('T-HGL: startHarnessLogin 返回发起回执，且 settings 源不建待办（T-HSET）', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken);
+    try {
+      const before = await fetchTodos(authToken);
+      const res = await gqlRequest(
+        START_HARNESS_LOGIN,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      const body = await res.json();
+      expect(body.errors).toBeUndefined();
+      expect(body.data.startHarnessLogin).toMatchObject({ dispatched: true });
+      expect(typeof body.data.startHarnessLogin.requestId).toBe('string');
+
+      // HGL 无终态阻塞；HGO/HGL 断言 ack
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const after = await fetchTodos(authToken);
+      expect(after.length).toBe(before.length);
+      // settings 源不产生 harness 待办
+      expect(after.filter((todo) => todo.type === 'harness_login_request')).toHaveLength(0);
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it('T-HGL: 单飞行冲突返回 login already in progress', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken);
+    try {
+      const first = await gqlRequest(
+        START_HARNESS_LOGIN,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      expect((await first.json()).errors).toBeUndefined();
+      const second = await gqlRequest(
+        START_HARNESS_LOGIN,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      const body = await second.json();
+      // 终态可能在第二次请求前已到达（fake 50ms 成功后释放单飞行）；两种结果都合法
+      if (body.errors) {
+        expect(body.errors[0].message).toBe('login already in progress');
+      }
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it('T-HGU: logoutHarness 成功返回 success=true', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken);
+    try {
+      const res = await gqlRequest(
+        LOGOUT_HARNESS,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      const body = await res.json();
+      expect(body.errors).toBeUndefined();
+      expect(body.data.logoutHarness).toMatchObject({ success: true });
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it('T-HGS: harnessLoginStatus 返回三态', async () => {
+    const loggedIn = await createHarnessCommandController(authToken, { status: 'logged_in' });
+    const loggedOut = await createHarnessCommandController(authToken, { status: 'logged_out' });
+    try {
+      const inRes = await gqlRequest(
+        HARNESS_LOGIN_STATUS_QUERY,
+        { controllerId: loggedIn.controllerId },
+        authToken,
+      );
+      expect((await inRes.json()).data.harnessLoginStatus).toBe('LOGGED_IN');
+
+      const outRes = await gqlRequest(
+        HARNESS_LOGIN_STATUS_QUERY,
+        { controllerId: loggedOut.controllerId },
+        authToken,
+      );
+      expect((await outRes.json()).data.harnessLoginStatus).toBe('LOGGED_OUT');
+
+      // 未知/非本用户控制器统一 UNKNOWN（不抛错）
+      const unknownRes = await gqlRequest(
+        HARNESS_LOGIN_STATUS_QUERY,
+        { controllerId: '6b0c4c23a7de6952c0365cb0' },
+        authToken,
+      );
+      expect((await unknownRes.json()).data.harnessLoginStatus).toBe('UNKNOWN');
+    } finally {
+      loggedIn.client.disconnect();
+      loggedOut.client.disconnect();
+    }
+  });
+
+  it('T-HGG: settingsOverview 聚合露出 harnessLoginStatus 分支', async () => {
+    const res = await gqlRequest(SETTINGS_HARNESS_STATUS, undefined, authToken);
+    const body = await res.json();
+    expect(body.errors).toBeUndefined();
+    expect(['LOGGED_IN', 'LOGGED_OUT', 'UNKNOWN']).toContain(
+      body.data.settingsOverview.harnessLoginStatus,
+    );
+  });
+
+  it('T-HGO: 离线控制器返回 controller offline', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken);
+    client.disconnect();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const res = await gqlRequest(
+      START_HARNESS_LOGIN,
+      { input: { controllerId, serverType: 'kimi_code' } },
+      authToken,
+    );
+    const body = await res.json();
+    expect(['controller offline', 'controller not found']).toContain(body.errors?.[0]?.message);
+  });
+});

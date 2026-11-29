@@ -57,7 +57,7 @@ src/
 - `post` 批次不参与必须判定（`required` 固定 `false`，即使携带 `true` 也不短路）。
 - 无 `required` 字段时行为与旧版完全一致（非必须项失败后继续执行后续条目）。
 
-- 版本：包版本 `2.25.0`（major 保持 2；`acp:authenticate` / `acp:logout` 的 `requestId`/`input` 与 result 回带 `requestId` 自 2.25.0 起；仓库知识库扫描新增第三来源 `docs-root` 自 2.23.0 起；项目级 Github 凭据 `github-token` 子命令 / `workload:run.githubRepoFullName` 自 2.22.0 起；仓库内建知识库扫描上限二期口径（单文件夹直接子项 1000 / 单文件 1MiB / 无总额限制）自 2.21.0 起；`agent-gear:upgrade` 升级事件与运行期模型下发 `harness:models` / 多 vendor 重写与 `ZAG_MODEL_PROVIDERS` 自 2.20.0 起；仓库内建知识库扫描 `knowledge-bases:scan` 自 2.19.0 起；项目工作流模板扫描 `workflow-templates:scan` 自 2.18.0 起；`fs:read-file` 白名单读取 / `acp:message` 有序 `parts` / MCP 按 serverName 超时表 / 已有 Worktree 共同作者同步 `git:worktree:coauthor` 自 2.17.0 起——**注意：npm 上 `2.17.0` 的发布产物缺失 `fs:read-file`（撞版本导致流水线跳过发布），改用 `2.17.1`**；`SESSION_REPLACED` 接管语义自 2.16.0 起；`deepseek_harness` 平台渠道模型注入与 `harness prepare` 按
+- 版本：包版本 `2.26.0`（major 保持 2；Harness 登录作为设置项主动发起——`harness:login:start` / `harness:logout` / `harness:login:status` 三命令、去 TTL 强制化与 stat 登录态判定、`kimi logout` 双路径回退——自 2.26.0 起；`acp:authenticate` / `acp:logout` 的 `requestId`/`input` 与 result 回带 `requestId` 自 2.25.0 起；仓库知识库扫描新增第三来源 `docs-root` 自 2.23.0 起；项目级 Github 凭据 `github-token` 子命令 / `workload:run.githubRepoFullName` 自 2.22.0 起；仓库内建知识库扫描上限二期口径（单文件夹直接子项 1000 / 单文件 1MiB / 无总额限制）自 2.21.0 起；`agent-gear:upgrade` 升级事件与运行期模型下发 `harness:models` / 多 vendor 重写与 `ZAG_MODEL_PROVIDERS` 自 2.20.0 起；仓库内建知识库扫描 `knowledge-bases:scan` 自 2.19.0 起；项目工作流模板扫描 `workflow-templates:scan` 自 2.18.0 起；`fs:read-file` 白名单读取 / `acp:message` 有序 `parts` / MCP 按 serverName 超时表 / 已有 Worktree 共同作者同步 `git:worktree:coauthor` 自 2.17.0 起——**注意：npm 上 `2.17.0` 的发布产物缺失 `fs:read-file`（撞版本导致流水线跳过发布），改用 `2.17.1`**；`SESSION_REPLACED` 接管语义自 2.16.0 起；`deepseek_harness` 平台渠道模型注入与 `harness prepare` 按
   `ZAG_HARNESS_TYPES` 分流自 2.9.0 起；`cordis.patch.yml` 的 insert 形态第 5 受管条目
   `header-masq`（dsh-header-masq 会话标识请求头注入）自 2.11.0 起——含 `deepseek_harness` 的云电脑
   注册门禁自 2.17.1 起为当前基线；opencode 配置模型上下文长度 `limit.context` 自 2.7.0 起，2.7.1 修正为
@@ -133,16 +133,25 @@ src/
 - ACP：`src/acp/detector.ts` 以 `dsh --version` 探测 `deepseek_harness`（预发布段保留），spawner 为
   `dsh --profile acp`；bridge/prober 通用逻辑零改动。
 
-## Kimi Code 登录闸门（2.8.0）
+## Kimi Code 登录（2.8.0 起自动闸门；2.26.0 起登录作为设置项主动发起，Issue #633）
 
-- 仅 `kimi_code`：`acp:probe-options` / `acp:start` / `acp:resume` 三处 handler 最前
-  `await authGate.ensure(serverType, trigger)`；其它 serverType 立即放行（零开销）。
+- **使用动作不再自动登录（2.26.0）**：`acp:probe-options` / `acp:start` / `acp:resume` 三处仅做**登录态温和探测**
+  （`nudgeHarnessLogin`：未登录只 `warn`，**不发起登录、不抛错、不阻断**）；`AuthRequiredError` 保留导出与文案，
+  但使用动作不再冒泡 `reason:'auth'`。
+- **登录态判定（D6）**：`stat ~/.kimi-code/credentials/*.json` 存在性（**只 stat，不读取不解析**，目录可用
+  `KIMI_CREDENTIALS_DIR` env 覆盖）；`KIMI_AUTH_CACHE_TTL_MS` 进程内 TTL 语义**已下线**，登录一次长期有效。
+- **三命令（契约 §2.38.1~2.38.3）**：
+  - `harness:login:start {requestId, serverType}` → `AcpAuthGate.startLogin` 拉起 `kimi login`（设备码命中时上行
+    `harness:login:required {trigger:'settings', url, userCode, expiresInSeconds}`，结束上行 `succeeded`/`failed`）。
+  - `harness:logout {requestId, serverType}` → `KimiLogoutFlow`：优先 `kimi logout`（退出码 0 判成功），
+    不可用/失败回退删除凭据目录（只删不读）；结果上行 `harness:logout:result {requestId, success, error?}`。
+  - `harness:login:status {requestId, serverType}` → 探测后上行 `harness:login:status:result {requestId,
+    status:'logged_in'|'logged_out'|'unknown'}`。
 - `src/harness/kimi-login.ts`：`kimi login` 子进程（stdin 关闭、stdout+stderr 合并解析、8 KiB 行缓冲、
   默认等待 30 分钟）；设备码链接/验证码仅按契约 `harness:login:required` 上抛，原始输出不入日志。
-- `src/acp/auth-gate.ts`：进程内 TTL 缓存（`KIMI_AUTH_CACHE_TTL_MS`，默认 5 分钟）+ single-flight；
-  失败抛 `AuthRequiredError`（文案 `Kimi Code 未登录`），result 带 `reason:'auth'`；
-  `harness:login:cancel` 按 requestId 定向终止。
-- `CONTROLLER_VERSION` 从 `package.json` 读取（单一来源）。
+- `harness:login:cancel` 按 requestId 定向终止；`CONTROLLER_VERSION` 从 `package.json` 读取（单一来源）。
+- 回归：`auth-gate.test.ts`（T-AG1~7 新语义）、`socketio-client.auth-gate.test.ts`（三命令接线）、
+  `kimi-login.test.ts`（T-HLO1~4 登出双路径 + 登录态探测）。
 
 ## 容器级 env 与 secret 脱敏（2.5.0）
 

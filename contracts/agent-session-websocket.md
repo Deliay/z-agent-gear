@@ -1103,6 +1103,89 @@ Controller 在执行使用动作（探测/拉起/恢复）前检查 harness 登�
 1. `AcpAuthGate.cancel(requestId)`：`requestId` 不匹配时忽略；匹配时终止 `kimi login` 子进程并标记 `cancelled`。
 2. 随后上行 `harness:login:failed {requestId, reason:'cancelled'}`，原使用动作按失败结算。
 
+### 2.38.1 `harness:login:start`（Server → Controller）
+
+设置页「立即登录」主动发起登录（agent-gear ≥ 2.26.0）。与 2.35 的自动使用前登录闸门解耦：
+`AcpAuthGate` 不再在使用动作前自动发起登录，仅做登录态探测与温和提示。
+
+**Payload:**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 服务端生成的请求 ID（结果键 `harness:login:{requestId}`，≤200） |
+| `serverType` | `'kimi_code'` | 是 | 本期仅 Kimi Code |
+
+**客户端行为：**
+
+1. 拉起 `kimi login`（stdio 无 TTY），设备码命中时上行 `harness:login:required {requestId, serverType, trigger:'settings', url, userCode, expiresInSeconds}`。
+2. 结束（退出码 0 判成功）后上行 `harness:login:succeeded` / `harness:login:failed`，`requestId` 原样回带。
+3. 同时进行中的登录（单飞行）由服务端 `startHarnessLogin` 拒绝（`login already in progress`），Controller 侧不额外拦截。
+
+### 2.38.2 `harness:logout`（Server → Controller）
+
+设置页「登出」主动登出（agent-gear ≥ 2.26.0）。
+
+**Payload:**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 服务端生成的请求 ID（结果键 `harness:logout:{requestId}`） |
+| `serverType` | `'kimi_code'` | 是 | 本期仅 Kimi Code |
+
+**客户端行为：**
+
+1. 优先执行 `kimi logout` 子命令；子命令不可用/失败时回退删除 `~/.kimi-code/credentials`（**只删不读**）。
+2. 退出码 0（或回退删除成功）→ 清内存登录态；上行 `harness:logout:result {requestId, success:true}`。
+3. 失败 → 上行 `harness:logout:result {requestId, success:false, error}`（脱敏摘要 ≤200）。
+
+### 2.38.3 `harness:login:status`（Server → Controller）
+
+登录态探测（设置页聚合与会话温和提示）。**只 `stat` 凭证目录，不读取不解析凭证内容**。
+
+**Payload:**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 服务端生成的请求 ID（结果键 `harness:login:status:{requestId}`） |
+| `serverType` | `'kimi_code'` | 是 | 本期仅 Kimi Code |
+
+**客户端行为：** 探测 `~/.kimi-code/credentials/*.json` 是否存在，上行
+`harness:login:status:result {requestId, status:'logged_in'|'logged_out'|'unknown'}`（探测异常 → `unknown`）。
+
+### 2.38.4 `harness:logout:result`（Controller → Server）
+
+`harness:logout` 的结果回执。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 对应下行 `harness:logout` 的请求 ID |
+| `success` | `boolean` | 是 | 是否登出成功 |
+| `error` | `string` | 否 | 脱敏摘要（≤200，不含凭证原文） |
+
+controller-api 写结果键 `harness:logout:{requestId}`（`EX 120`）；控制器离线/查不到 socket 时不悬挂，
+由 controller-api 直接写失败结果键 `{success:false, error:'controller offline'}`。
+
+### 2.38.5 `harness:login:status:result`（Controller → Server）
+
+`harness:login:status` 的结果回执。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 对应下行 `harness:login:status` 的请求 ID |
+| `status` | `'logged_in' \| 'logged_out' \| 'unknown'` | 是 | 登录态（契约外取值按 `unknown` 处理） |
+
+controller-api 写结果键 `harness:login:status:{requestId}`（`EX 120`）。
+
+### 2.38.6 设置项主动发起的登录结果键
+
+| 结果键 | 写入时机 | 载荷 |
+|--------|----------|------|
+| `harness:login:{requestId}` | 命令下发成功（ack）与终态复写同一键 | ack `{dispatched:true}`；终态 `{success:true, status:'succeeded'}` / `{success:false, status:'failed'\|'cancelled'\|'expired', error?}` |
+| `harness:logout:{requestId}` | 登出结果 | `{success:boolean, error?}` |
+| `harness:login:status:{requestId}` | 状态探测结果 | `{success:boolean, status:'logged_in'\|'logged_out'\|'unknown', error?}` |
+
+三者 TTL 均为 120s（对齐 `acp:authenticate:{requestId}` 先例）。
+
 ### 2.39 `acp:initial-config:result`（Controller → Server）
 
 上报初始模式/模型的应用确认结果。仅当 `acp:start`/`acp:resume` 携带了 `modeId`/`modelId` 时发送；
