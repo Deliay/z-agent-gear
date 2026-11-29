@@ -7,6 +7,7 @@ vi.mock('../session.js', () => ({
     create: vi.fn(async () => ({ id: '507f1f77bcf86cd7994390a1' })),
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
+    cancelGeneration: vi.fn(async () => true),
   },
 }));
 
@@ -26,6 +27,9 @@ const { WorkgroupMember, ORCHESTRATOR_SLUG } = await import('../../models/workgr
 const { WorkgroupMessage } = await import('../../models/workgroup-message.js');
 const { WorkgroupMessageRead } = await import('../../models/workgroup-message-read.js');
 const { Session } = await import('../../models/session.js');
+const { Controller } = await import('../../models/controller.js');
+const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
+const { runWithWorkspace } = await import('../workspace-context.js');
 
 let server: MongoMemoryServer;
 const USER_ID = '507f1f77bcf86cd799439011';
@@ -72,17 +76,20 @@ afterAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  vi.mocked(sessionService.create).mockImplementation(
+  vi.mocked(sessionService.create).mockReset().mockImplementation(
     async () => ({ id: '507f1f77bcf86cd7994390a1' }) as never,
   );
-  vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
-  vi.mocked(sessionService.close).mockResolvedValue(true as never);
+  vi.mocked(sessionService.addMessage).mockReset().mockResolvedValue({} as never);
+  vi.mocked(sessionService.close).mockReset().mockResolvedValue(true as never);
+  vi.mocked(sessionService.cancelGeneration).mockReset().mockResolvedValue(true as never);
   await Promise.all([
     Workgroup.deleteMany({}),
     WorkgroupMember.deleteMany({}),
     WorkgroupMessage.deleteMany({}),
     WorkgroupMessageRead.deleteMany({}),
     Session.deleteMany({}),
+    Controller.deleteMany({}),
+    ControllerWorkspace.deleteMany({}),
   ]);
 });
 
@@ -107,7 +114,10 @@ describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
       },
     });
 
-    const member = await WorkgroupMember.findOne({ workgroupId: group!._id }).lean();
+    const member = await WorkgroupMember.findOne({
+      workgroupId: group!._id,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
     expect(member).toMatchObject({
       slug: ORCHESTRATOR_SLUG,
       kind: 'ORCHESTRATOR',
@@ -145,8 +155,16 @@ describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
     await expect(createGroup()).rejects.toThrow(/编排者会话拉起失败/);
 
     const members = await WorkgroupMember.find({}).lean();
-    expect(members).toHaveLength(1);
-    expect(members[0]).toMatchObject({ state: 'FAILED', failReason: 'boom' });
+    expect(members).toHaveLength(2);
+    expect(members.find((member) => member.kind === 'ORCHESTRATOR')).toMatchObject({
+      state: 'FAILED',
+      failReason: 'boom',
+    });
+    expect(members.find((member) => member.kind === 'HUMAN')).toMatchObject({
+      slug: 'human',
+      state: 'ACTIVE',
+      sessionId: null,
+    });
   });
 
   it('T-WG1: 会话已建但首条提示词失败时关闭孤儿会话并置 FAILED', async () => {
@@ -680,18 +698,23 @@ describe('WorkgroupService 归档与删除（T-WG6）', () => {
       initialPrompt: '实现',
     });
     const members = await WorkgroupMember.find({ workgroupId }).lean();
-    expect(members).toHaveLength(2);
+    expect(members).toHaveLength(3);
 
     const archived = await workgroupService.archive(USER_ID, workgroupId);
     expect(archived.status).toBe('ARCHIVED');
     expect(sessionService.close).toHaveBeenCalledTimes(2);
     const after = await WorkgroupMember.find({ workgroupId }).lean();
-    expect(after.every((member) => member.state === 'DESTROYED')).toBe(true);
+    expect(
+      after
+        .filter((member) => member.kind !== 'HUMAN')
+        .every((member) => member.state === 'DESTROYED'),
+    ).toBe(true);
+    expect(after.find((member) => member.kind === 'HUMAN')).toMatchObject({ state: 'ACTIVE' });
 
     const once = await WorkgroupMember.countDocuments({ workgroupId, state: 'DESTROYED' });
     await workgroupService.archive(USER_ID, workgroupId);
     expect(await WorkgroupMember.countDocuments({ workgroupId, state: 'DESTROYED' })).toBe(once);
-    expect(await WorkgroupMember.countDocuments({ workgroupId })).toBe(2);
+    expect(await WorkgroupMember.countDocuments({ workgroupId })).toBe(3);
   });
 
   it('delete：先归档再软删，查询列表过滤，幂等', async () => {
@@ -724,5 +747,370 @@ describe('WorkgroupService 归档与删除（T-WG6）', () => {
         initialPrompt: 'x',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+});
+
+describe('Workgroup 优化（T-WGO*）', () => {
+  const CONTROLLER_OBJECT_ID = new mongoose.Types.ObjectId(CONTROLLER_ID);
+  const CONTROLLER_WORKSPACE_OBJECT_ID = new mongoose.Types.ObjectId(CONTROLLER_WORKSPACE_ID);
+
+  const workspaceContext = {
+    id: WORKSPACE_ID,
+    tenantId: USER_ID,
+    type: 'normal' as const,
+    role: 'admin' as const,
+    readOnly: false,
+    globalWorkspaceId: WORKSPACE_ID,
+  };
+
+  async function seedController(controllerId = CONTROLLER_ID, workspaceId = CONTROLLER_WORKSPACE_ID) {
+    await Controller.create({
+      _id: controllerId,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      name: 'ctrl',
+      hostname: 'host',
+      type: 'local',
+      status: 'online',
+      keyId: new mongoose.Types.ObjectId(),
+      version: '1.0.0',
+    });
+    await ControllerWorkspace.create({
+      _id: workspaceId,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      controllerId,
+      name: 'ws',
+      path: '/workspace',
+    });
+  }
+
+  async function seedReceiverSession(sessionId = '507f1f77bcf86cd7994390a1') {
+    const existing = await Session.findById(sessionId).lean();
+    if (existing) return sessionId;
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: 'idling',
+    });
+    return sessionId;
+  }
+
+  it('T-WGO1: createByUser 显式参数透传并复用建组下层方法（含 @人类）', async () => {
+    await seedController();
+    const view = await runWithWorkspace(workspaceContext, () =>
+      workgroupService.createByUser(USER_ID, {
+        name: '用户组',
+        goal: '完成目标',
+        controllerId: CONTROLLER_ID,
+        acpServerType: 'opencode',
+        controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        modeId: 'mode-x',
+        modelId: 'model-y',
+      }),
+    );
+
+    expect(view).toMatchObject({ name: '用户组', status: 'ACTIVE', unreadForHuman: 0 });
+    expect(view.members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ slug: 'orchestrator', kind: 'ORCHESTRATOR' }),
+        expect.objectContaining({ slug: 'human', kind: 'HUMAN', sessionId: null, state: 'ACTIVE' }),
+      ]),
+    );
+    const group = await Workgroup.findById(view.id).lean();
+    expect(group).toMatchObject({
+      workspaceId: new mongoose.Types.ObjectId(WORKSPACE_ID),
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_OBJECT_ID,
+      agentConfig: {
+        acpServerType: 'opencode',
+        modeId: 'mode-x',
+        modelId: 'model-y',
+        initNewWorktree: true,
+      },
+    });
+    expect(String(group!.orchestratorMemberId)).toBeTruthy();
+    expect(sessionService.create).toHaveBeenCalledWith(
+      USER_ID,
+      expect.objectContaining({
+        controllerId: CONTROLLER_ID,
+        acpServerType: 'opencode',
+        modeId: 'mode-x',
+        modelId: 'model-y',
+      }),
+    );
+  });
+
+  it('T-WGO1: createByUser 只读工作区/跨控制器工作区/长度校验', async () => {
+    await seedController();
+    await expect(
+      runWithWorkspace({ ...workspaceContext, readOnly: true }, () =>
+        workgroupService.createByUser(USER_ID, {
+          name: 'x',
+          goal: 'y',
+          controllerId: CONTROLLER_ID,
+          acpServerType: 'opencode',
+          controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'global workspace is read-only' });
+
+    const otherController = new mongoose.Types.ObjectId().toString();
+    const otherWorkspace = new mongoose.Types.ObjectId().toString();
+    await seedController(otherController, otherWorkspace);
+    await expect(
+      runWithWorkspace(workspaceContext, () =>
+        workgroupService.createByUser(USER_ID, {
+          name: 'x',
+          goal: 'y',
+          controllerId: CONTROLLER_ID,
+          acpServerType: 'opencode',
+          controllerWorkspaceId: otherWorkspace,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Workspace not found' });
+
+    await expect(
+      runWithWorkspace(workspaceContext, () =>
+        workgroupService.createByUser(USER_ID, {
+          name: ' '.repeat(2),
+          goal: 'y',
+          controllerId: CONTROLLER_ID,
+          acpServerType: 'opencode',
+          controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('T-WGO2/T-WGO3: 两条建组链路各仅一个 @人类；归档跳过 @人类', async () => {
+    const { workgroupId } = await createGroup('MCP 组');
+    expect(
+      await WorkgroupMember.countDocuments({ workgroupId, kind: 'HUMAN' }),
+    ).toBe(1);
+    const human = await WorkgroupMember.findOne({ workgroupId, slug: 'human' }).lean();
+    expect(human).toMatchObject({ kind: 'HUMAN', state: 'ACTIVE', sessionId: null, destroyedAt: null });
+
+    await workgroupService.archive(USER_ID, workgroupId);
+    expect(await WorkgroupMember.findOne({ workgroupId, slug: 'human' }).lean()).toMatchObject({
+      state: 'ACTIVE',
+      destroyedAt: null,
+    });
+    expect(
+      await WorkgroupMember.findOne({ workgroupId, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'DESTROYED' });
+  });
+
+  it('T-WGO4: 人类仅填正文即可发送，缺省 slug/subject/description 并默认发 @orchestrator', async () => {
+    const { workgroupId } = await createGroup();
+    const view = await runWithWorkspace(workspaceContext, () =>
+      workgroupService.sendMessageByHuman(USER_ID, workgroupId, {
+        body: '帮我看一下\n\n构建失败',
+      }),
+    );
+    expect(view.slug).toMatch(/^human-\d+-[a-z0-9]+$/);
+    expect(view.sender).toBe('human');
+    expect(view.receivers).toEqual(['orchestrator']);
+    expect(view.subject).toBe('帮我看一下 构建失败');
+    expect(view.unreadForHuman).toBe(false);
+
+    const row = await WorkgroupMessage.findOne({ workgroupId, slug: view.slug }).lean();
+    expect(row).toMatchObject({ senderSlug: 'human', body: '帮我看一下\n\n构建失败' });
+
+    await expect(
+      runWithWorkspace(workspaceContext, () =>
+        workgroupService.sendMessageByHuman(USER_ID, workgroupId, { body: '  ' }),
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('T-WGO5: @all 归一广播、混用拒绝、不参与成员校验', async () => {
+    const { workgroupId } = await createGroup();
+    await workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'dev',
+      subject: '开发',
+      initialPrompt: '实现',
+    });
+    await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'all-1',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      receivers: ['@all'],
+    });
+    expect((await WorkgroupMessage.findOne({ workgroupId, slug: 'all-1' }).lean())!.receiverSlugs).toEqual([]);
+    await expect(
+      workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+        slug: 'all-mixed',
+        subject: 's',
+        description: 'd',
+        body: 'b',
+        receivers: ['@all', 'dev'],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('T-WGO6/T-WGO7: 调度排除 sender/HUMAN/非 ACTIVE/结束会话，先停后发 best-effort', async () => {
+    const { workgroupId } = await createGroup();
+    await workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'dev',
+      subject: '开发',
+      initialPrompt: '实现',
+    });
+    await seedReceiverSession();
+    vi.mocked(sessionService.cancelGeneration).mockClear();
+    vi.mocked(sessionService.addMessage).mockClear();
+
+    const created = await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'notify-1',
+      subject: '同步',
+      description: '请查看',
+      body: 'body',
+      receivers: ['orchestrator', 'human'],
+    });
+
+    await vi.waitFor(() => {
+      expect(sessionService.cancelGeneration).toHaveBeenCalledWith(
+        '507f1f77bcf86cd7994390a1',
+        USER_ID,
+      );
+      expect(sessionService.addMessage).toHaveBeenCalledWith(
+        '507f1f77bcf86cd7994390a1',
+        expect.objectContaining({
+          direction: 'input',
+          type: 'text',
+          content: expect.stringContaining(`消息 ID：${created.messageId}`),
+        }),
+      );
+    });
+    // sender 自身与 @人类 不参与调度
+    expect(vi.mocked(sessionService.cancelGeneration).mock.calls).toHaveLength(1);
+
+    // 调度失败仅 warn，不影响发送返回；失败也不写已读
+    vi.mocked(sessionService.cancelGeneration).mockRejectedValueOnce(new Error('cancel boom'));
+    vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('send boom'));
+    await expect(
+      workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+        slug: 'notify-2',
+        subject: 's',
+        description: 'd',
+        body: 'b',
+        receivers: ['orchestrator'],
+      }),
+    ).resolves.toMatchObject({ slug: 'notify-2' });
+
+    // 会话已结束 → 跳过调度
+    await Session.updateOne({ _id: '507f1f77bcf86cd7994390a1' }, { $set: { status: 'ended' } });
+    vi.mocked(sessionService.cancelGeneration).mockClear();
+    await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'notify-3',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      receivers: ['orchestrator'],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
+  });
+
+  it('T-WGO8: 同一接收者连续消息按落库序注入', async () => {
+    const { workgroupId } = await createGroup();
+    await workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'dev',
+      subject: '开发',
+      initialPrompt: '实现',
+    });
+    await seedReceiverSession();
+    vi.mocked(sessionService.addMessage).mockClear();
+    const order: string[] = [];
+    vi.mocked(sessionService.addMessage).mockImplementation(async (_id, message) => {
+      const content = String((message as { content: unknown }).content);
+      order.push(content.includes('first') ? 'first' : content.includes('second') ? 'second' : 'other');
+      return {} as never;
+    });
+
+    await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'order-1',
+      subject: 'first',
+      description: 'd',
+      body: 'b',
+      receivers: ['orchestrator'],
+    });
+    await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'order-2',
+      subject: 'second',
+      description: 'd',
+      body: 'b',
+      receivers: ['orchestrator'],
+    });
+
+    await vi.waitFor(() => expect(order.filter((item) => item !== 'other')).toHaveLength(2));
+    expect(order.filter((item) => item !== 'other')).toEqual(['first', 'second']);
+  });
+
+  it('T-WGO9: role_create/role_destroy 拒绝 human 保留标识', async () => {
+    const { workgroupId } = await createGroup();
+    await expect(
+      workgroupService.createMember(USER_ID, workgroupId, {
+        slug: 'human',
+        subject: 's',
+        initialPrompt: '',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      workgroupService.destroyMember(USER_ID, workgroupId, 'human'),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('T-WGO11/T-WGO12: 人类未读装配与展开正文记已读（不影响其他成员）', async () => {
+    const { workgroupId } = await createGroup();
+    await workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'dev',
+      subject: '开发',
+      initialPrompt: '实现',
+    });
+    const broadcast = await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'b1',
+      subject: '广播',
+      description: 'd',
+      body: 'b',
+    });
+    await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
+      slug: 'to-dev',
+      subject: '定向',
+      description: 'd',
+      body: 'b',
+      receivers: ['dev'],
+    });
+    await runWithWorkspace(workspaceContext, () =>
+      workgroupService.sendMessageByHuman(USER_ID, workgroupId, { body: '我发的' }),
+    );
+
+    const before = await workgroupService.get(USER_ID, workgroupId);
+    expect(before!.unreadForHuman).toBe(1);
+    expect(
+      before!.messages.find((message) => message.slug === 'b1')!.unreadForHuman,
+    ).toBe(true);
+    expect(
+      before!.messages.find((message) => message.sender === 'human')!.unreadForHuman,
+    ).toBe(false);
+    // 投递不写人类已读
+    expect(await WorkgroupMessageRead.countDocuments({ memberSlug: 'human' })).toBe(0);
+
+    await workgroupService.getMessageBodyForUser(USER_ID, broadcast.messageId);
+    const after = await workgroupService.get(USER_ID, workgroupId);
+    expect(after!.unreadForHuman).toBe(0);
+    expect(
+      after!.messages.find((message) => message.slug === 'b1')!.unreadForHuman,
+    ).toBe(false);
+    // 幂等且不影响 dev 的未读
+    await workgroupService.getMessageBodyForUser(USER_ID, broadcast.messageId);
+    expect(await WorkgroupMessageRead.countDocuments({ memberSlug: 'human' })).toBe(1);
+    expect(after!.messages.find((message) => message.slug === 'to-dev')!.unreadForHuman).toBe(false);
   });
 });

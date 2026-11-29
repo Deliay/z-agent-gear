@@ -9,6 +9,7 @@ vi.mock('../session.js', () => ({
     create: vi.fn(async () => ({ id: '507f1f77bcf86cd7994390a1' })),
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
+    cancelGeneration: vi.fn(async () => true),
   },
 }));
 
@@ -89,6 +90,7 @@ beforeEach(async () => {
   );
   vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
   vi.mocked(sessionService.close).mockResolvedValue(true as never);
+  vi.mocked(sessionService.cancelGeneration).mockResolvedValue(true as never);
   await Promise.all([
     Workgroup.deleteMany({}),
     WorkgroupMember.deleteMany({}),
@@ -392,5 +394,45 @@ describe('T-WGMCP9: 平台 MCP 清单单一来源静态守卫', () => {
     // import + $nin + $in
     expect(controllerSource.match(/PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES/g)?.length ?? 0)
       .toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('T-WGMCP10~11: @all 归一与 human 保留标识', () => {
+  it('T-WGMCP10: message_send 传 @all 归一为广播', async () => {
+    const { workgroupId } = await setupWorkgroup();
+    const caller = {
+      userId: USER_ID,
+      sessionId: '507f1f77bcf86cd7994390a1',
+      workgroup: { workgroupId, memberSlug: ORCHESTRATOR_SLUG },
+    };
+    await callWorkgroupMemberTool(caller, 'message_send', {
+      slug: 'all-1',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      receivers: ['@all'],
+    });
+    expect(
+      (await WorkgroupMessage.findOne({ workgroupId, slug: 'all-1' }).lean())!.receiverSlugs,
+    ).toEqual([]);
+  });
+
+  it('T-WGMCP11: role_create / role_destroy 拒绝 human 保留 slug', async () => {
+    const { workgroupId } = await setupWorkgroup();
+    const caller = {
+      userId: USER_ID,
+      sessionId: '507f1f77bcf86cd7994390a1',
+      workgroup: { workgroupId, memberSlug: ORCHESTRATOR_SLUG },
+    };
+    await expect(
+      callWorkgroupOrchestratorTool(caller, 'role_create', {
+        slug: 'human',
+        subject: '人类',
+        initial_prompt: '',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      callWorkgroupOrchestratorTool(caller, 'role_destroy', { slug: 'human' }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 });

@@ -703,6 +703,40 @@ pnpm run start   # Start production server
   `graphql/schemas/workgroup.test.ts`（T-WGSCHEMA1 双写）、`migrations/030-workgroup-indexes.test.ts`（T-WGMIG1~3）、
   `tests/api/src/agent-api/workgroup.test.ts`（API-WG1~5）、`tests/e2e/src/workgroup.spec.ts`（E2E-WG*）。
 
+### 工作组优化（#614）
+
+> 契约 `contracts/workgroup.graphql`（`CreateWorkgroupInput` / `WorkgroupMessageInput` / `createWorkgroup` /
+> `sendWorkgroupMessage` / `WorkgroupMemberKind.HUMAN` / `Workgroup.unreadForHuman` /
+> `WorkgroupMessage.unreadForHuman`）；提案 `docs/engineering/proposals/20261129-feat-workgroup-optimization.md`；
+> 计划 `docs/engineering/plan/20261129-feat-workgroup-optimization.md`。
+
+- **建组双链路**：私有 `createGroupCore(userId, params)` 统一 MCP `create()`（调用会话快照推导）与用户
+  `createByUser()`（显式 controller/acpServerType/controllerWorkspaceId/mode/model）——建组 → 生成
+  `@orchestrator` + `@人类` 两行 → `startMemberSession` → 回写 `orchestratorMemberId`，失败置 `FAILED`
+  保留行。`createByUser` 入口 `assertWorkspaceWritable`（普通 Error 归一 `FORBIDDEN` +
+  `global workspace is read-only`）→ 名称/目标校验 → 控制器可见集与 `controllerWorkspaceId` 归属校验
+  （统一 `Workspace not found` 不泄露存在性）→ 返回 `WorkgroupView`。
+- **`@人类`（slug=`human`，kind=`HUMAN`）**：建组自动生成、`state` 恒 ACTIVE、`sessionId` 恒 null；
+  `role_create` 拒绝保留 slug、`role_destroy` 拒绝销毁；`archiveGroup` 显式跳过（不置 DESTROYED、不关会话）；
+  `member-status-sync` 防御性跳过。无 MongoDB 迁移（kind 为字符串枚举）。
+- **人类发消息**：`sendMessageByHuman` 仅 `body` 必填——`human-message-defaults.ts` 兜底
+  `slug=human-<ts>-<shortId>`、`subject` 正文单行化前 80 字、`description` 前 200 字；`receivers` 缺省
+  `['orchestrator']`；归一后复用 `sendMessage(HUMAN_SLUG, …)`（同一鉴权/落库/调度，无第二套实现）。
+- **先停后发调度**：`sendMessage` 落库后 `void dispatchMessage(...).catch(warn)`——目标集合 = 定向或广播
+  （`@all`/空数组）展开，排除 sender 自身 / HUMAN / 非 ACTIVE / 空 sessionId；调度前会话文档不存在或
+  `status==='ended'` 跳过；每接收者进程内 `KeyedMutex`（`workgroup-dispatch:<workgroupId>:<slug>`）串行，
+  先 `cancelGeneration` 再 `addMessage(buildMessageNotification())`，两步 best-effort、不 resume、不写已读；
+  同一接收者按落库序保序、不同接收者并行。
+- **`@all`**：在成员存在性校验之前归一为 `receiverSlugs: []`；与具体 slug 混用 → `INVALID_PARAMS`。
+- **人类未读**：`human-unread.ts` 纯函数单一来源（`buildHumanUnreadFlags` 同时产出单条标记与聚合计数）；
+  `get`/`listMessages`/`listUnread` 装配 `unreadForHuman`；`getMessageBodyForUser`（GraphQL
+  `workgroupMessageBody`）返回正文前幂等 upsert `(messageId,'human')` 已读（不改其他成员未读）。
+- **提示词/工具描述**：`workgroup-prompts.ts` 增补 `@all` 广播、被打断说明、`@人类` 角色、编排者整理转发
+  人类消息职责与合成通知模板；`platform-servers.ts` 的 `message_send.receivers` 描述同步 `@all`。
+- **测试**：`service.test.ts` 的 T-WGO1~12、`human-unread.test.ts` T-WGO10、
+  `human-message-defaults.test.ts` T-WGO4a、`handler.test.ts` T-WGMCP10~11、
+  `graphql/schemas/workgroup.test.ts` T-WGSCHEMA1 扩展、`graphql/resolvers/workgroup.test.ts`。
+
 ## Related Rules
 
 - [Common Rules](../../docs/engineering/common-rules.md)

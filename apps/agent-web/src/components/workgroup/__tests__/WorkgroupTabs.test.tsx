@@ -5,8 +5,15 @@ import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
 import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
 import WorkgroupGraphTab from '../WorkgroupGraphTab';
 
+const { sendMessageMock, refetchQueriesMock } = vi.hoisted(() => ({
+  sendMessageMock: vi.fn(async () => ({ data: {} })),
+  refetchQueriesMock: vi.fn(),
+}));
+
 vi.mock('@apollo/client/react', () => ({
   useLazyQuery: () => [vi.fn(), { loading: false }],
+  useMutation: () => [sendMessageMock, { loading: false }],
+  useApolloClient: () => ({ refetchQueries: refetchQueriesMock }),
 }));
 
 vi.mock('@xyflow/react', async (importOriginal) => {
@@ -85,6 +92,7 @@ const messages: WorkgroupMessageData[] = [
     description: '请检查依赖图实现',
     sender: 'orchestrator',
     receivers: ['backend'],
+    unreadForHuman: false,
     createdAt: '2026-11-28T00:02:00.000Z',
   },
   {
@@ -94,6 +102,7 @@ const messages: WorkgroupMessageData[] = [
     description: '今天 18:00 收工',
     sender: 'orchestrator',
     receivers: [],
+    unreadForHuman: false,
     createdAt: '2026-11-28T00:03:00.000Z',
   },
   {
@@ -103,11 +112,42 @@ const messages: WorkgroupMessageData[] = [
     description: '再次审查',
     sender: 'orchestrator',
     receivers: ['backend'],
+    unreadForHuman: false,
     createdAt: '2026-11-28T00:04:00.000Z',
   },
 ];
 
 describe('WorkgroupDashboardTab', () => {
+  it('T-WGOW5: @人类 行展示人类参与者徽标，点击切 Messages tab 而不切会话', () => {
+    const onSelectHuman = vi.fn();
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          ...members,
+          {
+            id: 'm-human',
+            slug: 'human',
+            kind: 'HUMAN',
+            subject: '@人类',
+            statusSubject: null,
+            statusDescription: null,
+            state: 'ACTIVE',
+            sessionId: null,
+            createdAt: '2026-11-28T00:05:00.000Z',
+            destroyedAt: null,
+          },
+        ]}
+        onSelectMember={vi.fn()}
+        onSelectHuman={onSelectHuman}
+      />,
+    );
+    const row = screen.getByTestId('workgroup-member-row-human');
+    expect(within(row).getByText('人类参与者')).toBeInTheDocument();
+    expect(within(row).getByText('人类参与者 · 点击查看消息')).toBeInTheDocument();
+    fireEvent.click(row);
+    expect(onSelectHuman).toHaveBeenCalledWith(expect.objectContaining({ slug: 'human' }));
+  });
+
   it('渲染成员行、角色徽标、状态与当前状态描述，并支持行点击切换', () => {
     const onSelectMember = vi.fn();
     render(
@@ -146,6 +186,36 @@ describe('WorkgroupDashboardTab', () => {
 });
 
 describe('WorkgroupMessagesTab', () => {
+  it('T-WGOW3/T-WGOW4: 仅填正文即可发送（默认 @orchestrator），未读消息高亮', async () => {
+    const sendMessage = sendMessageMock;
+    sendMessage.mockClear();
+    render(
+      <WorkgroupMessagesTab
+        messages={[{ ...messages[0], unreadForHuman: true }]}
+        workgroupId="wg-1"
+        members={members}
+      />,
+    );
+    expect(screen.getByTestId('workgroup-message-unread-m1')).toBeInTheDocument();
+    const composer = screen.getByTestId('workgroup-message-composer');
+    fireEvent.change(within(composer).getByLabelText('消息正文'), {
+      target: { value: '请帮忙看一下' },
+    });
+    fireEvent.click(within(composer).getByText('发送消息'));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith({
+      variables: {
+        id: 'wg-1',
+        input: {
+          body: '请帮忙看一下',
+          receivers: ['orchestrator'],
+          slug: undefined,
+          subject: undefined,
+          description: undefined,
+        },
+      },
+    }));
+  });
+
   it('渲染消息元数据（发送者 → 接收者 / 全员），展开时按需加载正文', async () => {
     const onLoadBody = vi.fn(async () => '消息正文内容');
     render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
