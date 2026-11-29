@@ -197,8 +197,9 @@ test.describe('ACP v1 基线修复 E2E（E2E-ACPB1~3）', () => {
     });
 
     await expect(page.getByTestId('session-title')).toHaveText('实时标题-E2E', { timeout: 15000 });
-    await expect(page.getByTestId('message-reading-column')).not.toContainText('sessionUpdate');
-    await expect(page.getByTestId('message-reading-column')).not.toContainText('实时标题-E2E');
+    // 元信息事件不落消息：消息区整体不存在，页面也无原始 JSON
+    await expect(page.locator('[data-testid="message-reading-column"]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('sessionUpdate');
 
     disconnect();
   });

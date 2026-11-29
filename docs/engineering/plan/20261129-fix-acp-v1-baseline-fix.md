@@ -272,5 +272,7 @@ cd tests/e2e && BASE_URL=<agent-web> API_URL=<agent-api>/graphql \
 - **Phase 5 agent-web**：`MessageList` 有序片段合并 + `MessageItem` 复用 `ContentBlockView`；遗留 `session_info_update` 降级；SSE `title:changed` / `session_error` 消费；`ConfigOptionsPanel` 校验与失败提示；历史会话分页「加载更多」。
 - **单元测试**：四包全绿（agent-controller 753、controller-api 712、agent-api 2691、agent-web 1639；以本轮实测为准，后续用例增减不再回写具体数字）。
 - **API 测试**：新增 `tests/api/src/agent-api/acp-baseline-fix.test.ts`（API-ACPB1~6：配置项失败/成功、`session_info_update` 标题、attachments 全链路、additionalDirectories 到 `acp:start`、历史分页不重不漏），并更新 `history-session-sync` 返回结构与分页用例。
+  Aspire 实测：`pnpm exec vitest run src/agent-api/acp-baseline-fix.test.ts` → 6 passed。
 - **E2E 测试**：新增 `tests/e2e/src/acp-baseline-fix.spec.ts`（E2E-ACPB1~3：布尔配置失败与快照修正、多模态渲染、标题实时刷新），`E2E-ACPB4` 历史分页落在 `settings-history-session.spec.ts`。
+  Aspire 实测：`pnpm exec playwright test --grep "E2E-ACPB" --workers=1` → 4 passed。
 - **返工修订（2026-11-29）**：手写 `CreateSessionInput` 补 `additionalDirectories` + 双写守卫；控制面补 sessionId/configId/title 上限与超时发布异常兜底；纯非文本消息不挂复制操作条。
