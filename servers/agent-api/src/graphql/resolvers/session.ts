@@ -10,6 +10,7 @@ import { cloudHostService } from '../../services/cloud-host-service.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionAuthService } from '../../services/session-auth-service.js';
+import { harnessLoginService } from '../../services/harness-login-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -215,6 +216,26 @@ export const sessionResolvers = {
       }
       return sessionService.getAcpCapabilities(args.controllerId, context.currentUser.id);
     },
+    // Harness 登录态探测：无在线 kimi_code 控制器/版本过旧/探测失败统一 UNKNOWN（不抛错）
+    harnessLoginStatus: async (
+      _parent: unknown,
+      args: { controllerId: string; serverType?: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await harnessLoginService.status({
+          userId: context.currentUser.id,
+          controllerId: args.controllerId,
+          serverType: args.serverType ?? 'kimi_code',
+        });
+      } catch {
+        // 契约：harnessLoginStatus 不抛错——离线/版本过旧/超时/异常一律保守返回 UNKNOWN
+        return 'UNKNOWN';
+      }
+    },
     acpServerOptions: async (
       _parent: unknown,
       args: { controllerId: string; acpServerType: string },
@@ -418,6 +439,46 @@ export const sessionResolvers = {
         return await sessionAuthService.logout({
           userId: context.currentUser.id,
           sessionId: args.sessionId,
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // 设置页主动发起 Harness 登录：仅下发命令并返回发起回执（终态经 SSE 收敛）
+    startHarnessLogin: async (
+      _parent: unknown,
+      args: { input: { controllerId: string; serverType?: string } },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await harnessLoginService.start({
+          userId: context.currentUser.id,
+          controllerId: args.input.controllerId,
+          serverType: args.input.serverType ?? 'kimi_code',
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // 设置页主动登出 Harness：成功 true；失败/超时抛 GraphQLError（error 逐字透传）
+    logoutHarness: async (
+      _parent: unknown,
+      args: { input: { controllerId: string; serverType?: string } },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await harnessLoginService.logout({
+          userId: context.currentUser.id,
+          controllerId: args.input.controllerId,
+          serverType: args.input.serverType ?? 'kimi_code',
         });
       } catch (err) {
         if (err instanceof GraphQLError) throw err;

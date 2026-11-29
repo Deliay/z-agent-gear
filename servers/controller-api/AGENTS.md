@@ -144,6 +144,30 @@ pnpm run test    # Run tests
 - 契约：`contracts/agent-session-websocket.md` §2.25-2.29（零结构变更）；回归：`acp-auth-service.test.ts`（T-CAU/T-CAD）、
   `session-command.test.ts`、`socketio.test.ts`、`acp-session-manager.test.ts`（T-CAU2）。
 
+## Harness 登录中继（设置项主动发起，Issue #633）
+
+- **三下行频道**（`harness-login-manager` 订阅，与 `harness:login:cancel` 并列不复用，D2）：
+  `harness:login:start` / `harness:logout` / `harness:login:status`（payload `{requestId, controllerId, serverType}`，
+  `serverType` 仅 `kimi_code`，非法丢弃并 warn）→ `Controller → sessionService.getSocketId → socket.emit`
+  （`withTraceMeta` 包络）。
+- **设置源请求表（返工修订）**：`harness:login:start` 下发成功即按 socket 记录
+  `{requestId, socketId, controllerId, userId}`（`socket.data.userId`）。即使 `kimi login` 因已登录快速路径
+  **未输出设备码**（无 `required` → 无 pending），上行 `succeeded`/`failed` 也按请求表归属**必 publish
+  `harness:login:resolved`**，释放 agent-api 单飞行并驱动 SSE；socket 断线时逐条 publish `failed`
+  （`controller disconnected`）。`harness:login:cancel` 在无 pending 时同样按请求表定向 emit。
+  **断线去重**：设备码产生后同一 requestId 同时在 pending 与请求表，`clearForSocket` 以 `Set` 去重，
+  同一 requestId 只 publish 一次（避免前端重复 toast）。
+- **结果键**（`EX 120`，对齐 `acp:authenticate:{requestId}` 先例）：`harness:login:{requestId}`
+  （下发成功即写 ack `{dispatched:true}`；上行 `succeeded`/`failed` 复写同键为终态
+  `{success, status:'succeeded'|'failed'|'cancelled'|'expired', account?/error?}`）、
+  `harness:logout:{requestId}`、`harness:login:status:{requestId}`；控制器/ socket 缺失**必写失败结果键**
+  `{success:false, error:'controller offline'}`（`status` 为 `unknown`），发起方不悬挂。
+- **两上行监听**（`socketio.ts` `onEvent`）：`harness:logout:result {requestId, success, error?}`、
+  `harness:login:status:result {requestId, status}`（agent-gear 仅上行 `logged_in`/`logged_out`；契约外取值归一 `unknown`；链路失败写 `unknown`）。
+- `harness:login:required` 的 `trigger` 枚举扩展 `settings`（设置源合法，仍发布 `harness:login:required`；
+  是否建待办由 agent-api 按 trigger 分流）。
+- 回归：`services/harness-login-manager.test.ts`（T-HLM/T-HLS/T-HLST 三命令与结果键 + 无 required 直接终态 / 取消 / 断线）。
+
 ## fs:read-file relay 与 parts 透传（#461，2.17.0 口径）
 
 - **`fs:read-file` relay（契约 §3.25/§3.26）**：`session:command` 白名单新增 `fs:read-file`

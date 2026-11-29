@@ -449,6 +449,25 @@ export function createSocketIOServer(
       }
     });
 
+    // 设置项主动发起的登出/登录态探测结果（契约 §2.38.4 / §2.38.5）
+    onEvent(socket, 'harness:logout:result', async (data: { requestId: string; success: boolean; error?: string }) => {
+      if (!authenticated) return;
+      try {
+        await harnessLoginManager.handleLogoutResult(data);
+      } catch (error) {
+        logger.error({ event: 'harness:logout:result', err: error, requestId: data.requestId }, 'error handling harness logout result');
+      }
+    });
+
+    onEvent(socket, 'harness:login:status:result', async (data: { requestId: string; status: string }) => {
+      if (!authenticated) return;
+      try {
+        await harnessLoginManager.handleLoginStatusResult(data);
+      } catch (error) {
+        logger.error({ event: 'harness:login:status:result', err: error, requestId: data.requestId }, 'error handling harness login status result');
+      }
+    });
+
     onEvent(socket, 'acp:check:result', async (payload: { requestId: string; servers: Array<{ type: string; available: boolean; version?: string }> }) => {
       if (!authenticated) return;
       acpCapabilityDetector.handleCheckResult(payload.requestId, payload.servers);

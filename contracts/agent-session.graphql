@@ -359,16 +359,46 @@ enum ElicitationResolution {
   failed
 }
 
-# harness 登录引导数据（required 事件落库；链接/验证码为 `kimi login` stdio 原文）
+# harness 登录引导数据（`harness:login:required` 落库，供待办列表重开引导弹窗）
+# 口径：会话源（trigger=probe-options / acp:start / acp:resume）仍完整落库并在待办中回放
+# `trigger/url/userCode/expiresAt`，`TodoListPanel` 仍以该数据重开 `HarnessLoginDialog`；
+# 设置项主动发起源（trigger=settings）**不建待办**，仅经用户级 SSE `harness_login_required` 承载。
 type HarnessLoginRequestData {
   requestId: String!
   controllerId: ID!
   serverType: AcpServerType!
-  # 触发登录检查的使用动作：probe-options / acp:start / acp:resume
+  # 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（设置页主动发起，不建待办）
   trigger: String!
+  # `kimi login` stdio 原文登录链接（http(s)，≤2048）；会话源回放用
   url: String!
+  # `kimi login` stdio 原文设备码（≤64）；会话源回放用
   userCode: String!
+  # 设备码到期时间（ISO 字符串）；会话源回放用
   expiresAt: String!
+}
+
+# 设置页主动发起 Harness 登录（复用 `kimi login` 设备码流程）
+input StartHarnessLoginInput {
+  controllerId: ID!
+  serverType: AcpServerType! = kimi_code
+}
+
+type StartHarnessLoginPayload {
+  # 本次登录请求 ID（与 SSE harness_login_required/resolved 的 requestId 一致）
+  requestId: String!
+  # 命令是否已下发到控制器（终态由 SSE 收敛）
+  dispatched: Boolean!
+}
+
+# 设置页主动登出 Harness
+input LogoutHarnessInput {
+  controllerId: ID!
+  serverType: AcpServerType! = kimi_code
+}
+
+type LogoutHarnessPayload {
+  requestId: String!
+  success: Boolean!
 }
 
 # 登录引导弹窗动作（本期仅支持取消；关闭弹窗等同取消）
@@ -602,6 +632,10 @@ type Query {
   sessionFileContent(sessionId: ID!, path: String!): SessionFileContent!
   # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序
   sessionInteractions(sessionId: ID!): [SessionInteraction!]!
+  # Harness 登录态探测（设置页/会话温和提示）：委托控制器 stat 凭据目录，
+  # 无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一返回 UNKNOWN（不抛错；
+  # 非 kimi_code 入参亦按 UNKNOWN 返回）。
+  harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
 }
 
 type Mutation {
@@ -641,6 +675,17 @@ type Mutation {
   # 响应用户侧的 harness 登录引导（本期仅 cancel）；未命中/非本人/已收敛抛错
   # `Todo item not found or already handled`（与 respondElicitation 同口径）
   respondHarnessLogin(requestId: String!, action: HarnessLoginAction!): Boolean!
+  # 设置页主动发起 Harness 登录：仅下发命令并返回发起回执（终态经 SSE harness_login_required/resolved 收敛）。
+  # 错误文案：controller not found / controller offline / login already in progress /
+  # controller agent-gear version too old / harness login timed out /
+  # harness login cancelled|expired|failed / unsupported harness server type（非 kimi_code）；
+  # 另有「控制器上报的脱敏错误摘要（≤200，逐字透传）」（如 spawn failed，来自 kimi login 失败摘要）。
+  startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!
+  # 设置页主动登出 Harness：kimi logout 子命令 + 凭据目录回退删除，成功返回 true。
+  # 错误文案：controller not found / controller offline / controller agent-gear version too old /
+  # harness logout timed out / unsupported harness server type（非 kimi_code）；
+  # 另有「控制器上报的脱敏错误摘要（≤200，逐字透传）」（如 logout failed）。
+  logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!
   refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
   respondPermission(requestId: String!, outcome: String!, optionId: String): Boolean!
   markTodoRead(todoId: ID!): Boolean!

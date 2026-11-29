@@ -85,12 +85,13 @@ export const todoTypeDefs = `#graphql
     url: String
   }
 
-  # harness 登录引导数据（required 事件落库；链接/验证码为 kimi login stdio 原文）
+  # harness 登录引导数据（harness:login:required 落库；链接/验证码为 kimi login stdio 原文）
+  # 会话源（probe-options/acp:start/acp:resume）完整回放四字段；settings 源不建待办（仅 SSE）。
   type HarnessLoginRequestData {
     requestId: String!
     controllerId: ID!
     serverType: AcpServerType!
-    # 触发登录检查的使用动作：probe-options / acp:start / acp:resume
+    # 触发登录检查的来源：probe-options / acp:start / acp:resume / settings
     trigger: String!
     url: String!
     userCode: String!

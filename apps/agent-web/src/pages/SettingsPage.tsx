@@ -1,6 +1,6 @@
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/stores/auth';
 import MobileBackButton from '../components/MobileBackButton';
 import { Button } from '@/components/ui/button';
@@ -36,6 +36,9 @@ import GitSettingsSection from '@/components/settings/GitSettingsSection';
 import WorkflowSection from '@/components/settings/WorkflowSection';
 import WorkspaceContextBanner from '@/components/settings/WorkspaceContextBanner';
 import CloudStorageSection from '@/components/settings/CloudStorageSection';
+import HarnessLoginSection from '@/components/settings/HarnessLoginSection';
+import { hasHarnessLoginCandidate } from '@/lib/harness-login';
+import { useHomeOverview } from '@/stores/homeOverview';
 import ControllerConfigPage from './ControllerConfigPage';
 import {
   User,
@@ -67,15 +70,9 @@ const NAV_ITEMS = [
 
 const STORAGE_NAV_ITEM = { id: 'storage-section', label: '云存储', icon: HardDrive };
 
-const NAV_GROUPS = [
-  { label: '帐号', items: [NAV_ITEMS[0]] },
-  { label: 'Git', items: [NAV_ITEMS[1], NAV_ITEMS[2]] },
-  { label: '模型设置', items: [NAV_ITEMS[3], NAV_ITEMS[4]] },
-  { label: '本地控制器', items: [NAV_ITEMS[5]] },
-  // D5：「MCP 代理」入口移除后组名收敛为「MCP」（组内保留「MCP 管理」项）
-  { label: 'MCP', items: [NAV_ITEMS[6], NAV_ITEMS[7], NAV_ITEMS[8], NAV_ITEMS[9]] },
-  { label: '工作流', items: [NAV_ITEMS[10]] },
-];
+/** Harness 登录分区（Issue #633）：有可主动登录的控制器（≥2.26.0）时才出现导航项。 */
+const HARNESS_NAV_ITEM = { id: 'harness-login-section', label: 'Harness 登录', icon: KeyRound };
+
 
 export default function SettingsPage() {
   const { user, logout } = useAuth();
@@ -114,22 +111,62 @@ export default function SettingsPage() {
     });
   const settings = settingsData?.settingsOverview ?? null;
   const storageEnabled = settings?.cloudStorageCapabilities?.enabled === true;
-  const navItems = storageEnabled ? [...NAV_ITEMS, STORAGE_NAV_ITEM] : NAV_ITEMS;
-  const navGroups = storageEnabled
-    ? [...NAV_GROUPS, { label: '云存储', items: [STORAGE_NAV_ITEM] }]
-    : NAV_GROUPS;
+  const { data: homeData } = useHomeOverview();
+  const harnessLoginAvailable = hasHarnessLoginCandidate(homeData?.controllers);
+  const navGroups = useMemo(
+    () => [
+      {
+        label: '帐号',
+        items: [NAV_ITEMS[0], ...(harnessLoginAvailable ? [HARNESS_NAV_ITEM] : [])],
+      },
+      { label: 'Git', items: [NAV_ITEMS[1], NAV_ITEMS[2]] },
+      { label: '模型设置', items: [NAV_ITEMS[3], NAV_ITEMS[4]] },
+      { label: '本地控制器', items: [NAV_ITEMS[5]] },
+      // D5：「MCP 代理」入口移除后组名收敛为「MCP」（组内保留「MCP 管理」项）
+      { label: 'MCP', items: [NAV_ITEMS[6], NAV_ITEMS[7], NAV_ITEMS[8], NAV_ITEMS[9]] },
+      { label: '工作流', items: [NAV_ITEMS[10]] },
+      ...(storageEnabled ? [{ label: '云存储', items: [STORAGE_NAV_ITEM] }] : []),
+    ],
+    [harnessLoginAvailable, storageEnabled],
+  );
+  // 导航项顺序必须与 DOM 区块顺序一致（scroll-spy 取「最后一个 top ≤ 容器顶 80px」的 id），
+  // 由 navGroups 扁平化生成，避免手工追加导致高亮错位（Harness 登录位于「帐号」之后）。
+  const navItems = useMemo(() => navGroups.flatMap((group) => group.items), [navGroups]);
 
   const [activeSectionId, setActiveSectionId] = useState<string>('account-section');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // 会话页未登录提示深链：/settings?section=harness-login → 候选就绪、分区渲染后再滚动定位
+  // （冷加载时 homeOverview 未到，一次性 setTimeout 会落空 → 有限重试）
+  const harnessDeepLink = searchParams.get('section') === 'harness-login';
+  useEffect(() => {
+    if (!harnessDeepLink || !harnessLoginAvailable) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tryScroll = () => {
+      if (cancelled) return;
+      const el = document.getElementById('harness-login-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+      attempts += 1;
+      if (attempts >= 20) return;
+      timer = setTimeout(tryScroll, 100);
+    };
+    timer = setTimeout(tryScroll, 0);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [harnessDeepLink, harnessLoginAvailable]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
 
-    const sectionIds = [
-      ...NAV_ITEMS.map((item) => item.id),
-      ...(storageEnabled ? [STORAGE_NAV_ITEM.id] : []),
-    ];
+    const sectionIds = navItems.map((item) => item.id);
     const handleScroll = () => {
       const containerTop = container.getBoundingClientRect().top;
       let current = sectionIds[0];
@@ -145,7 +182,7 @@ export default function SettingsPage() {
 
     container.addEventListener('scroll', handleScroll, { passive: true });
     return () => container.removeEventListener('scroll', handleScroll);
-  }, [storageEnabled]);
+  }, [navItems]);
 
   const handleLogout = () => {
     logout();
@@ -291,6 +328,8 @@ export default function SettingsPage() {
               <ExternalLoginBindingSection />
             </div>
           </section>
+
+          <HarnessLoginSection />
 
           <section id="github-section" className="mb-8 md:mb-10">
             <GithubBindingSection />

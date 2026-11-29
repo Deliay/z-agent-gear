@@ -25,6 +25,8 @@ const login = vi.hoisted(() => ({
     cancel: ReturnType<typeof vi.fn>;
     finish: (outcome: unknown) => void;
   }>,
+  logout: vi.fn(async () => ({ success: true, usedFallback: false })),
+  loggedIn: vi.fn(async () => false),
 }));
 
 vi.mock('./harness/kimi-login.js', async (importOriginal) => {
@@ -41,7 +43,15 @@ vi.mock('./harness/kimi-login.js', async (importOriginal) => {
       login.instances.push(this as never);
     }
   }
-  return { ...actual, KimiLoginFlow: FakeKimiLoginFlow };
+  class FakeKimiLogoutFlow {
+    run = vi.fn(() => login.logout());
+  }
+  return {
+    ...actual,
+    KimiLoginFlow: FakeKimiLoginFlow,
+    KimiLogoutFlow: FakeKimiLogoutFlow,
+    detectKimiLoggedIn: vi.fn(() => login.loggedIn()),
+  };
 });
 
 import { connectToServer } from './socketio-client.js';
@@ -51,6 +61,8 @@ function setup() {
   fake.handlers.clear();
   fake.socket.emit.mockClear();
   login.instances.length = 0;
+  login.logout.mockClear();
+  login.loggedIn.mockReset().mockResolvedValue(false);
   probe.probeAcpServerOptions.mockReset().mockResolvedValue({
     modes: [],
     availableModels: [],
@@ -80,7 +92,7 @@ describe('CONTROLLER_VERSION', () => {
   });
 });
 
-describe('harness 登录闸门接线', () => {
+describe('harness 登录闸门接线（2.26.0 设置项主动发起）', () => {
   it('非 kimi_code: 零登录流程零事件，探测直接执行', async () => {
     setup();
     await fake.handlers.get('acp:probe-options')?.({
@@ -92,106 +104,83 @@ describe('harness 登录闸门接线', () => {
     expect(emitted('harness:login:required')).toHaveLength(0);
   });
 
-  it('kimi_code: required 上行形状 → 登录成功后自动继续探测', async () => {
+  it('kimi_code 未登录：只探测提示，不发起登录且不阻断动作', async () => {
     setup();
-    const pending = fake.handlers.get('acp:probe-options')?.({
+    await fake.handlers.get('acp:start')?.({
       requestId: 'r2',
+      sessionId: 's2',
       serverType: 'kimi_code',
+      cwd: '/tmp',
     });
+    expect(login.instances).toHaveLength(0);
+    expect(emitted('harness:login:required')).toHaveLength(0);
+    // 未登录不产生 reason:auth（动作未被拦截），失败原因是真实启动错误
+    expect(emitted('acp:start:result')[0]).not.toMatchObject({ reason: 'auth' });
+  });
+
+  it('harness:login:start 下行 → 设备码 required/succeeded 上行（requestId 回带、trigger=settings）', async () => {
+    setup();
+    fake.handlers.get('harness:login:start')?.({ requestId: 'req-1', serverType: 'kimi_code' });
     await tick();
     expect(login.instances).toHaveLength(1);
-    expect(emitted('harness:login:required')).toHaveLength(0);
 
     (login.instances[0] as any).handlersRef.onDeviceFlow({
       url: 'https://www.kimi.com/code/authorize_device?user_code=4CQ4-0XIG',
       userCode: '4CQ4-0XIG',
       expiresInSeconds: 1800,
     });
-    const required = emitted('harness:login:required')[0];
-    expect(required).toEqual({
-      requestId: expect.any(String),
+    expect(emitted('harness:login:required')[0]).toEqual({
+      requestId: 'req-1',
       serverType: 'kimi_code',
-      trigger: 'probe-options',
+      trigger: 'settings',
       url: 'https://www.kimi.com/code/authorize_device?user_code=4CQ4-0XIG',
       userCode: '4CQ4-0XIG',
       expiresInSeconds: 1800,
     });
 
     (login.instances[0] as any).resolveRef({ state: 'logged-in', account: 'managed:kimi-code' });
-    await pending;
+    await tick();
     expect(emitted('harness:login:succeeded')[0]).toEqual({
-      requestId: required.requestId,
+      requestId: 'req-1',
       account: 'managed:kimi-code',
     });
-    expect(emitted('acp:probe-options:result')[0]).toMatchObject({ requestId: 'r2', success: true });
   });
 
-  it('acp:start 失败：result 带 reason:auth + 文案，并上行 failed', async () => {
+  it('harness:logout 下行 → logout:result 回执', async () => {
     setup();
-    const pending = fake.handlers.get('acp:start')?.({
-      requestId: 'r3',
-      sessionId: 's3',
-      serverType: 'kimi_code',
-      cwd: '/tmp',
-    });
+    fake.handlers.get('harness:logout')?.({ requestId: 'req-out', serverType: 'kimi_code' });
     await tick();
-    (login.instances[0] as any).resolveRef({ state: 'failed', reason: 'timeout' });
-    await pending;
-    expect(emitted('harness:login:failed')[0]).toEqual({
-      requestId: expect.any(String),
-      reason: 'timeout',
-      // error 缺省不输出该键
-    });
-    expect(emitted('acp:start:result')[0]).toEqual({
-      requestId: 'r3',
-      sessionId: 's3',
-      success: false,
-      error: 'Kimi Code 未登录',
-      reason: 'auth',
-    });
+    expect(login.logout).toHaveBeenCalledTimes(1);
+    expect(emitted('harness:logout:result')[0]).toEqual({ requestId: 'req-out', success: true });
   });
 
-  it('acp:resume 失败：result 带 reason:auth', async () => {
+  it('harness:login:status 下行 → status:result 回执', async () => {
     setup();
-    const pending = fake.handlers.get('acp:resume')?.({
-      requestId: 'r4',
-      sessionId: 's4',
-      serverType: 'kimi_code',
-      cwd: '/tmp',
-      externalSessionId: 'ext-4',
-    });
+    login.loggedIn.mockResolvedValueOnce(true);
+    fake.handlers.get('harness:login:status')?.({ requestId: 'req-status', serverType: 'kimi_code' });
     await tick();
-    (login.instances[0] as any).resolveRef({ state: 'failed', reason: 'cancelled' });
-    await pending;
-    expect(emitted('acp:resume:result')[0]).toMatchObject({
-      success: false,
-      error: 'Kimi Code 未登录',
-      reason: 'auth',
+    expect(emitted('harness:login:status:result')[0]).toEqual({
+      requestId: 'req-status',
+      status: 'logged_in',
     });
   });
 
   it('harness:login:cancel 下行：requestId 匹配才 cancel', async () => {
     setup();
-    const pending = fake.handlers.get('acp:probe-options')?.({
-      requestId: 'r5',
-      serverType: 'kimi_code',
-    });
+    fake.handlers.get('harness:login:start')?.({ requestId: 'req-cancel', serverType: 'kimi_code' });
     await tick();
     const flow = login.instances[0];
-    (flow as any).handlersRef.onDeviceFlow({
-      url: 'https://kimi.test/login',
-      userCode: 'CODE-1',
-      expiresInSeconds: 1800,
-    });
-    const requestId = (emitted('harness:login:required')[0] as any).requestId;
 
     fake.handlers.get('harness:login:cancel')?.({ requestId: 'req-other' });
     expect(flow.cancel).not.toHaveBeenCalled();
-    fake.handlers.get('harness:login:cancel')?.({ requestId });
+    fake.handlers.get('harness:login:cancel')?.({ requestId: 'req-cancel' });
     expect(flow.cancel).toHaveBeenCalledTimes(1);
 
     (flow as any).resolveRef({ state: 'failed', reason: 'cancelled' });
-    await pending;
-    expect(emitted('acp:probe-options:result')[0]).toMatchObject({ success: false, reason: 'auth' });
+    await tick();
+    expect(emitted('harness:login:failed')[0]).toMatchObject({
+      requestId: 'req-cancel',
+      reason: 'cancelled',
+    });
   });
 });

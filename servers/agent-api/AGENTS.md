@@ -140,7 +140,42 @@ pnpm run start   # Start production server
 
 ## 设置页聚合查询（settingsOverview）
 
-`graphql/resolvers/settings.ts` + `graphql/schemas/settings.ts`（契约 `contracts/settings.graphql`）把设置页只读数据收敛为 **14 分支**：`commitSettings` / `providers` / `models` / `controllerKeys` / `mcpServers` / `valutEntries` / `customMcpServers` / `customTools` / `githubAccounts` / `githubAppUrl` / `myExternalLogins` / `authProviders` / `cloudStorageCapabilities` / `cloudStorages`。各分支原样复用被替代查询的服务调用，`Promise.all` + per-branch `degrade()`；非空分支兜底形态：`commitSettings` UNSET、`githubAppUrl {url:'',state:''}`、`cloudStorageCapabilities {enabled:false}`。**不放宽任何权限过滤**：`githubAppUrl` 求值即签发一次性 OAuth state（只读上下文抛错经 degrade 降级，settingsOverview 不轮询）；`controllers` 复用 `homeOverview.controllers`；`workflowTemplates`/`configuredWorkflows` 在 `homeOverview`；`valutManualOptions`、`cloudStorages(includeDestroyed:true)` 等仍按需查询。
+`graphql/resolvers/settings.ts` + `graphql/schemas/settings.ts`（契约 `contracts/settings.graphql`）把设置页只读数据收敛为 **15 分支**：`commitSettings` / `providers` / `models` / `controllerKeys` / `mcpServers` / `valutEntries` / `customMcpServers` / `customTools` / `githubAccounts` / `githubAppUrl` / `myExternalLogins` / `authProviders` / `cloudStorageCapabilities` / `cloudStorages` / `harnessLoginStatus`。各分支原样复用被替代查询的服务调用，`Promise.all` + per-branch `degrade()`；非空分支兜底形态：`commitSettings` UNSET、`githubAppUrl {url:'',state:''}`、`cloudStorageCapabilities {enabled:false}`、`harnessLoginStatus UNKNOWN`。**不放宽任何权限过滤**：`githubAppUrl` 求值即签发一次性 OAuth state（只读上下文抛错经 degrade 降级，settingsOverview 不轮询）；`controllers` 复用 `homeOverview.controllers`；`workflowTemplates`/`configuredWorkflows` 在 `homeOverview`；`valutManualOptions`、`cloudStorages(includeDestroyed:true)` 等仍按需查询。
+
+## Harness 登录作为设置项（Issue #633）
+
+- **服务层单一读写口**：`services/harness-login-service.ts`（`startHarnessLogin` / `logoutHarness` / `harnessLoginStatus`）——
+  归属校验 `Controller.findOne({_id, ...actorFilter(userId)})`；在线 + `agent-gear ≥ 2.26.0`（`HARNESS_MIN_AGENT_GEAR_VERSION`，
+  低于抛 `controller agent-gear version too old`）；进程内单飞行（同控制器 `login already in progress`，终态经
+  `harness-login-subscriber` 的 resolved 事件 `markResolved` 释放，超 31 分钟自动陈旧释放）。
+- **命令与结果键**：发布专用 Redis 频道 `harness:login:start` / `harness:logout` / `harness:login:status`（不进 `session:command`）；
+  `start` 仅轮询 ack `harness:login:{requestId}`（500ms × 10 = 5s，`{dispatched:true}` 即返回，D3 不长轮询终端）；
+  `logout` 500ms × 120；`status` 500ms × 12；结果键 TTL 120s（controller-api 写）。
+- **GraphQL**：`startHarnessLogin(input){requestId,dispatched}` / `logoutHarness(input){requestId,success}` /
+  `harnessLoginStatus(controllerId, serverType)`（三态枚举，探测失败/离线统一 `UNKNOWN`，不抛错）。
+- **设置源不建待办**：`harness-login-subscriber` 对 `trigger==='settings'` 只推 SSE `harness_login_required`
+  （`expiresAt` 按 `expiresInSeconds` 计算），**不创建** `harness_login_request` 待办；会话源（probe/acp:start/acp:resume）行为不变。
+- **设置源取消（返工修订）**：`startHarnessLogin` 写入归属键 Redis `harness:login:owner:{requestId}`
+  （`{userId,controllerId,serverType}`，EX 1860）；`respondHarnessLogin` 在无待办时调
+  `harnessLoginService.cancelOwnedByUser(userId, requestId)`——归属命中则发布 `harness:login:cancel` 并删键、
+  返回 true，未命中仍抛 `Todo item not found or already handled`（不泄露存在性）。终态 `markResolved` 同时清理归属键。
+- **单飞行释放**：不再只依赖 `required → resolved`——controller-api 对设置源命令按 requestId 维护归属，
+  无设备码直接成功/失败/断线也 publish `harness:login:resolved`，agent-api 订阅侧 `markResolved` 释放。
+- **设置页聚合**：`harnessLoginStatus` 分支选取当前用户首个在线控制器（云电脑需 `harnessTypes` 含
+  **`KIMI_CODE`**——经 `HARNESS_TYPE_FOR_ACP_SERVER` 从 ACP slug 映射为契约大写枚举，并对云电脑查询加
+  `...actorFilter(userId)`；跳过 `<2.26.0` 旧版避免空等）探测，无候选/任一失败 degrade `UNKNOWN`（D9）。
+- **失败文案**：`startHarnessLogin` ack 失败无 `error` 时按终态 `status` 映射
+  `harness login cancelled / harness login expired / harness login failed`（不再误报 timed out）；
+  任一失败分支（含 ack 超时）同时回收归属键 `harness:login:owner:{requestId}`。
+- **错误文案白名单**（契约 `contracts/agent-session.graphql` 已列）：`controller not found` /
+  `controller offline` / `login already in progress` / `controller agent-gear version too old` /
+  `harness login timed out` / `harness login cancelled|expired|failed` / `harness logout timed out` /
+  `unsupported harness server type`（非 `kimi_code` 入参），以及**控制器上报的脱敏错误摘要（≤200，逐字透传）**
+  （如 `spawn failed` / `logout failed`，来自 controller-api 写入的 `error`）。
+  `harnessLoginStatus` **不抛错**：轮询超时/非法响应/离线/版本过旧一律返回 `UNKNOWN`（无 `harness status timed out` 文案）。
+- 回归：`services/harness-login-service.test.ts`（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO）、
+  `graphql/resolvers/settings.test.ts`（15 分支）、`graphql/schemas/settings.test.ts`（枚举双写）、
+  `tests/api/src/agent-api/harness-login.test.ts`（设置项主动发起 API 组）。
 
 新增 Query/类型级 resolver（含 `WorkflowInstance.workspace` / `controller`）必须登记 `graphql/resolvers/index.ts`，否则线上不生效。
 
