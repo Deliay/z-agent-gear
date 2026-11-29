@@ -127,8 +127,8 @@ async function mockGitGraphQL(
 async function openSettings(page: Page): Promise<void> {
   const { username } = await registerUser(page);
   await loginViaUI(page, username);
-  await page.click('a[href="/settings"]');
-  await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+  await page.getByRole('button', { name: '设置中心' }).click();
+  await expect(page).toHaveURL(/\/settings/);
 }
 
 function gitSection(page: Page) {
@@ -143,7 +143,7 @@ const SAVE_TOAST = '对成员的会话/工作流 Worktree 生效';
 const INVALID_COMMITTER_MESSAGE = '提交人用户名或邮箱格式不正确';
 
 test.describe('Settings Git E2E', () => {
-  test('E2E-GIT1: 「Git」区块与云电脑提示可见，提交人自定义/未设置可切换并保存', async ({
+  test('E2E-GIT1: 「Git」区块与本地 Worktree 生效提示可见，提交人自定义/未设置可切换并保存', async ({
     page,
   }) => {
     const mocked = await mockGitGraphQL(page);
@@ -152,7 +152,7 @@ test.describe('Settings Git E2E', () => {
     const git = gitSection(page);
     await expect(git.getByTestId('git-settings-section')).toBeVisible();
     await expect(git.getByRole('heading', { name: 'Git', exact: true })).toBeVisible();
-    await expect(git.getByText('仅对云电脑环境生效')).toBeVisible();
+    await expect(git.getByText('对云电脑与本地 Worktree 生效')).toBeVisible();
 
     // 旧的「Commit 设置」区块与「提交人模式」单选组已下线
     await expect(page.getByText('Commit 设置')).toHaveCount(0);

@@ -324,6 +324,9 @@ function LocalAgentGearVersionCard({ controller }: { controller: GetControllersQ
       <p className="mt-1 break-all rounded bg-muted px-2 py-1 font-mono text-xs text-muted-foreground">
         {command}
       </p>
+      <p className="mt-1 break-all font-mono text-xs text-muted-foreground" data-testid="local-agent-gear-pnpm-command">
+        或 pnpm add -g agent-gear@latest
+      </p>
       <p className="mt-1 text-xs text-muted-foreground">
         {version?.upgradeAvailable
           ? '有新版本可用：本地控制器需手动升级并重启 agent-gear 后生效。'

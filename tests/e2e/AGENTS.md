@@ -166,12 +166,12 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 ### Settings Git E2E (`settings-git.spec.ts`)
 
 > 仅前端交互与文案；`commitSettings` / `updateCommitSettings` / `personalGithubAccounts` 经 `page.route` mock，
-> 不依赖真实 GitHub 与云容器。区块为 `#git-section`（标题「Git」+ 提示「仅对云电脑环境生效」），
+> 不依赖真实 GitHub 与云容器。区块为 `#git-section`（标题「Git」+ 提示「对云电脑与本地 Worktree 生效」），
 > 提交人为成员级二选一（自定义 / 未设置），并有「与 bot 共同提交」勾选项（仅自定义可用），样式对齐 `settings-github-binding.spec.ts`。
 
 | 测试 | 描述 |
 |------|------|
-| E2E-GIT1 | 「Git」区块与云电脑提示可见；`提交人` 自定义/未设置可切换并保存成功 toast「对成员的会话/工作流 Worktree 生效」；页面不再出现「Commit 设置」与「提交人模式」 |
+| E2E-GIT1 | 「Git」区块与本地 Worktree 生效提示可见；`提交人` 自定义/未设置可切换并保存成功 toast「对成员的会话/工作流 Worktree 生效」；页面不再出现「Commit 设置」与「提交人模式」 |
 | E2E-GIT2 | 「导入Github帐号信息」弹窗列出 `personalGithubAccounts`（头像 + 帐号名）→ 选择后回填用户名=login、邮箱=`<githubUserId>+<login>@users.noreply.github.com`，可继续编辑并保存 |
 | E2E-GIT2b | 无个人绑定时弹窗空态「先到『GitHub 绑定』绑定帐号」，不渲染帐号列表 |
 | E2E-GIT3 | 自定义校验：空用户名 / 非法邮箱 / 双空 → 提示「提交人用户名或邮箱格式不正确」且保存禁用，不发起 `updateCommitSettings` |

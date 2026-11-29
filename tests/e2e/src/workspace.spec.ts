@@ -307,7 +307,7 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     await expect(
       page.getByText('全局工作区对开发者只读，不可修改 Commit 设置'),
     ).toHaveCount(0);
-    await expect(gitSectionFor(page).getByText('仅对云电脑环境生效')).toBeVisible();
+    await expect(gitSectionFor(page).getByText('对云电脑与本地 Worktree 生效')).toBeVisible();
     await expect(
       gitSectionFor(page).getByRole('button', { name: '保存 Git 设置' }),
     ).toBeEnabled();

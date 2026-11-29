@@ -193,6 +193,8 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 | tests/api | `API_URL=… CONTROLLER_API_URL=… MONGODB_URI=… INTERNAL_API_TOKEN=… npx vitest run src/agent-api/{cloud-host-issues-linkage,repo-workflow,repo-knowledge-base,controller}.test.ts` | **4 files / 68 passed / 3 skipped** |
 | tests/e2e（#613） | `BASE_URL=… CONTROLLER_API_URL=… MONGODB_URI=… INTERNAL_API_TOKEN=… npx playwright test src/local-controller-feature-parity.spec.ts src/cloud-host-issues-linkage.spec.ts -g "E2E-LCP"` | **5 passed**（E2E-LCP1/2/4/5/7） |
 | tests/e2e 云回归 | `npx playwright test src/repo-knowledge-base.spec.ts -g "E2E-RKB5"` | **1 passed**（云电脑版本提示文案） |
+| tests/e2e 云回归（Git 文案） | `npx playwright test src/settings-git.spec.ts -g "E2E-GIT1"` | **1 passed**（「对云电脑与本地 Worktree 生效」） |
+| tests/e2e 云回归（团队只读） | `npx playwright test src/workspace.spec.ts -g "E2E-WS6"` | **1 passed** |
 
 **既有套件基线问题（与本需求无关，返工时顺手修正夹具后可跑）**：`tests/e2e/src/repo-knowledge-base.spec.ts` 其余用例仍受三层工作区外壳改版后的选择器漂移影响；`tests/api` 的 `T-RKB-API*` / `T-REPO-API*` 旧夹具已在本轮修正（`controllerworkspaces` 集合名、个人全局工作区 `resourceWorkspaceId`、云控制器 `type=cloud`、模板 `agentConfig` 夹具）后通过，未再改动产品代码。
 

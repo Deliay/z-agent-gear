@@ -565,7 +565,7 @@ pnpm run preview  # Preview production build
   面包屑与 `activeSection` 逻辑不变。
 - **本地版本信息卡**：`LocalAgentGearVersionCard`（`data-testid="local-agent-gear-version"`）仅本地控制器渲染——
   当前版本 `agentGearVersion.currentVersion ?? controller.version`、最新版本 `latestVersion`（网络不可用时不展示
-  该段，不阻塞配置页）；「复制升级命令」写入 `npm i -g agent-gear@latest`；无「立即升级」按钮；
+  该段，不阻塞配置页）；「复制升级命令」写入 `npm i -g agent-gear@latest`，并附 `pnpm add -g agent-gear@latest` 变体（PRD 3.2）；无「立即升级」按钮；
   小字「本地控制器需手动升级并重启 agent-gear 后生效」。
 - **GitHub tab**：本地仅渲染 `CloudHostIssuesLinkageSection`（不展示「GitHub 项目设置」按钮 /
   `GithubProjectSetupDialog`）；云电脑保持「项目设置 + Issues 联动」。`IssuesLinkageDialog` 本地新增

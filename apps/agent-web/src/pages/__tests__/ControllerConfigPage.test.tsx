@@ -883,6 +883,9 @@ describe('ControllerConfigPage 本地控制器能力开放（#613）', () => {
     expect(card.textContent).toContain('最新版本 2.24.0');
     expect(screen.queryByRole('button', { name: '立即升级' })).toBeNull();
     expect(card.textContent).toContain('npm i -g agent-gear@latest');
+    expect(screen.getByTestId('local-agent-gear-pnpm-command').textContent).toContain(
+      'pnpm add -g agent-gear@latest',
+    );
 
     fireEvent.click(screen.getByRole('button', { name: '复制升级命令' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('npm i -g agent-gear@latest'));
