@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { CONTROLLER_VERSION } from '../src/version.js';
 
 function buildMockConn() {
   return {
@@ -70,7 +71,7 @@ describe('AcpSyncBridge', () => {
           session: { configOptions: { boolean: {} } },
           elicitation: { form: {}, url: {} },
         },
-        clientInfo: { name: 'agent-gear', version: '1.0.0' },
+        clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
       });
     });
 
@@ -121,6 +122,21 @@ describe('AcpSyncBridge', () => {
       expect(result.sessions).toHaveLength(1);
       expect(result.sessions[0].sessionId).toBe('hist-1');
       expect(result.sessions[0].title).toBe('Session 1');
+    });
+
+    it('T-CUR1 should forward cursor to ACP session/list and expose nextCursor', async () => {
+      mc().listSessions.mockResolvedValueOnce({
+        sessions: [{ sessionId: 'hist-2', title: 'Session 2', cwd: '/home/user', updatedAt: null }],
+        nextCursor: 'page-2',
+      });
+      const mockSpawner = new MockAcpSpawner();
+      const bridge = createBridge(mockSpawner);
+      await bridge.connect();
+
+      const result = await bridge.listSessions('/home/user', 'page-1');
+
+      expect(mc().listSessions).toHaveBeenCalledWith({ cwd: '/home/user', cursor: 'page-1' });
+      expect(result.nextCursor).toBe('page-2');
     });
 
     it('should return empty list when no sessions', async () => {

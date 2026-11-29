@@ -721,6 +721,48 @@ describe('SessionService', () => {
       vi.useRealTimers();
     });
 
+    it('T-ADIR1 include additionalDirectories in acp:start command when provided', async () => {
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+
+      await sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        additionalDirectories: ['/tmp/extra-a', '/tmp/extra-b'],
+      });
+
+      const startCall = mockRedis.publish.mock.calls.find((c) => String(c[1]).includes('"type":"acp:start"'));
+      expect(startCall).toBeDefined();
+      const payload = JSON.parse(String(startCall?.[1])) as { additionalDirectories?: string[] };
+      expect(payload.additionalDirectories).toEqual(['/tmp/extra-a', '/tmp/extra-b']);
+    });
+
+    it('T-ADIR1 omit additionalDirectories when absent/empty', async () => {
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+
+      await sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        additionalDirectories: [],
+      });
+
+      const startCall = mockRedis.publish.mock.calls.find((c) => String(c[1]).includes('"type":"acp:start"'));
+      expect(String(startCall?.[1])).not.toContain('additionalDirectories');
+    });
+
     it('should include modeId/modelId in acp:start command when provided', async () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
@@ -2297,6 +2339,44 @@ describe('SessionService', () => {
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"configId":"model"'));
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"value":"model-1"'));
     });
+
+    it('T-CFG5 boolean 归一：大小写 true/false 转布尔下发，非法值抛 BAD_USER_INPUT 且不下发', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({
+          status: 'idling',
+          configOptions: [{ id: 'flag', type: 'boolean', currentValue: 'false' }],
+        })),
+      } as never);
+
+      const ok = await sessionService.setConfigOption('sess-1', 'user-1', 'flag', 'TRUE');
+      expect(ok).toBe(true);
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"value":true'),
+      );
+
+      mockRedis.publish.mockClear();
+      await expect(
+        sessionService.setConfigOption('sess-1', 'user-1', 'flag', 'yes'),
+      ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('T-CFG5 非 boolean 配置项零回归：字符串原样下发', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({
+          status: 'idling',
+          configOptions: [{ id: 'level', type: 'select', currentValue: 'low' }],
+        })),
+      } as never);
+
+      await sessionService.setConfigOption('sess-1', 'user-1', 'level', 'high');
+
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"value":"high"'),
+      );
+    });
   });
 
   describe('workflow tagging', () => {
@@ -3677,5 +3757,65 @@ describe('SessionService.addMessage parts', () => {
     const publishCall = mockRedis.publish.mock.calls.find((c) => c[0] === 'session:message');
     const payload = JSON.parse(String(publishCall![1])) as { message: { parts?: unknown[] } };
     expect(payload.message.parts).toBeUndefined();
+  });
+
+  it('T-ATT2 attachments 归一：audio/resource/resource_link 映射进 parts，parts 在前、attachments 追加', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: 'hello',
+      parts: [{ type: 'text', text: 'hello' }, { type: 'image', data: 'IMG', mimeType: 'image/png' }],
+      attachments: [
+        { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+        { type: 'resource', uri: 'file:///tmp/a.txt', text: 'body', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: 'https://example.com/b.txt', name: 'b.txt', size: 12 },
+      ],
+    });
+
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(JSON.parse(doc.metadata as string)).toEqual({
+      parts: [
+        { type: 'text', text: 'hello' },
+        { type: 'image', data: 'IMG', mimeType: 'image/png' },
+        { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+        { type: 'resource', uri: 'file:///tmp/a.txt', text: 'body', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: 'https://example.com/b.txt', name: 'b.txt', size: 12 },
+      ],
+    });
+
+    const publishCall = mockRedis.publish.mock.calls.find((c) => c[0] === 'session:message');
+    const payload = JSON.parse(String(publishCall![1])) as { message: { parts?: unknown[] } };
+    expect(payload.message.parts).toHaveLength(5);
+  });
+
+  it('T-ATT3 非法 attachment type 拒绝且不落库', async () => {
+    await expect(
+      sessionService.addMessage('sess-1', {
+        direction: 'input',
+        type: 'text',
+        content: '',
+        attachments: [{ type: 'video', data: 'X' }],
+      }),
+    ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+
+    expect(AcpMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('T-ATT3 仅 attachments（无文本片段）也可发送：content 为空字符串、metadata 携带全部片段', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: '',
+      attachments: [{ type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' }],
+    });
+
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(doc.content).toEqual({
+      sessionUpdate: 'user_message_chunk',
+      content: { type: 'text', text: '' },
+    });
+    expect(JSON.parse(doc.metadata as string)).toEqual({
+      parts: [{ type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' }],
+    });
   });
 });

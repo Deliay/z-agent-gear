@@ -19,6 +19,11 @@ export interface HistorySessionInfo {
   updatedAt: string | null;
 }
 
+export interface HistorySessionPage {
+  sessions: HistorySessionInfo[];
+  nextCursor: string | null;
+}
+
 export interface ImportSessionResult {
   sessionId: string;
   acpSessionId: string;
@@ -46,7 +51,8 @@ export class SessionImportService {
     controllerId: string,
     workspaceId: string,
     acpServerType: string = 'opencode',
-  ): Promise<HistorySessionInfo[]> {
+    cursor?: string,
+  ): Promise<HistorySessionPage> {
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -71,10 +77,11 @@ export class SessionImportService {
       controllerId,
       serverType: acpServerType,
       cwd,
+      ...(cursor ? { cursor } : {}),
     });
 
     // Poll Redis cache for result
-    const result = await this.pollRedisCache<{ success: boolean; sessions?: HistorySessionInfo[]; error?: string }>(
+    const result = await this.pollRedisCache<{ success: boolean; sessions?: HistorySessionInfo[]; nextCursor?: string | null; error?: string }>(
       `acp:list-sessions:${requestId}`,
       120,
       500,
@@ -92,7 +99,11 @@ export class SessionImportService {
       externalSessionId: { $exists: true, $ne: null },
     }).distinct('externalSessionId');
 
-    return rawSessions.filter((s) => !existingIds.includes(s.sessionId));
+    return {
+      sessions: rawSessions.filter((s) => !existingIds.includes(s.sessionId)),
+      // 游标原样透出：单页被过滤后可能为空，但仍有下一页
+      nextCursor: result.nextCursor ?? null,
+    };
   }
 
   async deleteHistorySession(

@@ -283,4 +283,48 @@ test.describe('Settings History Session E2E', () => {
 
     client.disconnect();
   });
+
+  test('E2E-ACPB4 历史会话分页：nextCursor 续拉且末页收敛', async ({ page }) => {
+    const { token, username } = await registerUser(page);
+    const { rawKey } = await createControllerKey(page, token);
+
+    const client = SocketIOClient(CONTROLLER_API_URL, {
+      transports: ['websocket'], reconnection: false, forceNew: true,
+    });
+    const controllerId = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => { client.disconnect(); reject(new Error('Timeout')); }, 10000);
+      client.on('acp:list-sessions', (data: { requestId: string; cwd: string; cursor?: string }) => {
+        const isSecond = data.cursor === 'page-2';
+        client.emit('acp:list-sessions:result', {
+          requestId: data.requestId,
+          success: true,
+          sessions: isSecond
+            ? [{ sessionId: 'e2e_sess_3', title: 'E2E Test Session 3', cwd: data.cwd, updatedAt: null }]
+            : [
+              { sessionId: 'e2e_sess_1', title: 'E2E Test Session 1', cwd: data.cwd, updatedAt: new Date().toISOString() },
+              { sessionId: 'e2e_sess_2', title: 'E2E Test Session 2', cwd: data.cwd, updatedAt: null },
+            ],
+          ...(isSecond ? {} : { nextCursor: 'page-2' }),
+        });
+      });
+      client.once('registered', (data: { controllerId: string }) => { clearTimeout(timer); resolve(data.controllerId); });
+      client.once('error', (data: { message: string }) => { clearTimeout(timer); client.disconnect(); reject(new Error(data.message)); });
+      client.emit('register', { key: rawKey, hostname: `e2e-acpb-page-host-${Date.now()}`, version: '2.0.0' });
+    });
+    await createWorkspace(page, controllerId, '/home/user/acpb-page', token);
+
+    await loginViaUI(page, username);
+    await page.goto('/settings');
+    await goToConfigPage(page);
+
+    await page.getByRole('button', { name: '历史会话' }).click();
+    await expect(page.getByText('2 个可导入的会话')).toBeVisible({ timeout: 15000 });
+
+    await page.getByTestId('history-load-more').click();
+    await expect(page.getByText('E2E Test Session 3')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('3 个可导入的会话')).toBeVisible();
+    await expect(page.getByTestId('history-load-more')).not.toBeVisible();
+
+    client.disconnect();
+  });
 });

@@ -512,6 +512,20 @@ export function createSocketIOServer(
       }
     });
 
+    onEvent(socket, 'acp:set-config-option:result', async (payload: {
+      sessionId: string;
+      success: boolean;
+      configId: string;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpSessionManager.handleSetConfigOptionResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:set-config-option:result', err, sessionId: payload?.sessionId }, 'ACP set-config-option result error');
+      }
+    });
+
     onEvent(socket, 'acp:initial-config:result', async (payload: {
       sessionId: string;
       modeId?: string;
@@ -581,12 +595,14 @@ export function createSocketIOServer(
       requestId: string;
       success: boolean;
       sessions?: Array<{ sessionId: string; title: string | null; cwd: string; updatedAt: string | null }>;
+      nextCursor?: string | null;
       error?: string;
     }) => {
       if (!authenticated) return;
       const result = {
         success: payload.success,
         sessions: payload.sessions,
+        nextCursor: payload.nextCursor,
         error: payload.error,
       };
       try {

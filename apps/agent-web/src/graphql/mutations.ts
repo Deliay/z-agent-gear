@@ -236,8 +236,8 @@ export const DELETE_HISTORY_SESSION = gql`
 `
 
 export const SEND_SESSION_MESSAGE = gql`
-  mutation SendSessionMessage($sessionId: ID!, $content: String!, $type: AcpMessageType, $parts: [PromptPartInput!]) {
-    sendSessionMessage(sessionId: $sessionId, content: $content, type: $type, parts: $parts) {
+  mutation SendSessionMessage($sessionId: ID!, $content: String!, $type: AcpMessageType, $parts: [PromptPartInput!], $attachments: [MessageAttachmentInput!]) {
+    sendSessionMessage(sessionId: $sessionId, content: $content, type: $type, parts: $parts, attachments: $attachments) {
       id
       sessionId
       direction

@@ -93,7 +93,8 @@ const GET_HOME_DIRECTORY = `
 const LIST_HISTORY_SESSIONS = `
   query ListHistorySessions($controllerId: ID!, $workspaceId: ID!) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId) {
-      sessionId title cwd updatedAt
+      sessions { sessionId title cwd updatedAt }
+      nextCursor
     }
   }
 `;
@@ -2718,8 +2719,8 @@ describe('多租户二期：8 个资源集合的工作区隔离（T-WS-ISO）', 
         normalId,
       );
       expect(devHistory.errors, JSON.stringify(devHistory.errors)).toBeUndefined();
-      expect(Array.isArray(devHistory.data.listHistorySessions)).toBe(true);
-      expect(devHistory.data.listHistorySessions.length).toBeGreaterThanOrEqual(1);
+      expect(Array.isArray(devHistory.data.listHistorySessions.sessions)).toBe(true);
+      expect(devHistory.data.listHistorySessions.sessions.length).toBeGreaterThanOrEqual(1);
 
       // admin 在 admin 自己的项目工作区同样可拉取（同一 fake controller 应答）
       const adminHistory = await gql(
@@ -2729,7 +2730,7 @@ describe('多租户二期：8 个资源集合的工作区隔离（T-WS-ISO）', 
         normalId,
       );
       expect(adminHistory.errors, JSON.stringify(adminHistory.errors)).toBeUndefined();
-      expect(adminHistory.data.listHistorySessions.length).toBeGreaterThanOrEqual(1);
+      expect(adminHistory.data.listHistorySessions.sessions.length).toBeGreaterThanOrEqual(1);
 
       // 问询待办：团队会话的 elicitation 待办必须归属团队租户，当前工作区可见、个人工作区不可见。
       const elicitationRequestId = `iso-elic-${Date.now()}`;

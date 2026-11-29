@@ -38,6 +38,21 @@ src/
   `markTodoAsResponded` / `markElicitationCompleted` 缺 `userId` 直接返回 false（Mongoose 会剥离 undefined 条件，必须显式拒绝）。
 - 新增或修改 `Session` 字段级 resolver 时，必须在 `graphql/resolvers/index.ts` 的 `Session` 键登记，否则线上字段不生效（backend-rules 陷阱）。
 
+## ACP 输入/配置项接线（#627）
+
+- **配置项类型裁决**：`sessionService.setConfigOption` 从 `session.configOptions` 查 `configId` 定义；`type==='boolean'`
+  仅接受 `"true"/"false"`（trim + 大小写归一）并转布尔随 `session:command` 下发（bridge wire `{type:'boolean',value:bool}`）；
+  非法值抛 `BAD_USER_INPUT` 且不下发；其他类型字符串原样（零回归）。契约签名保持 `value: String!`。
+- **attachments**：`sendSessionMessage` resolver 声明并透传 `attachments`；`addMessage` 将
+  `image/audio/resource/resource_link` 归一进有序 `parts`（`parts` 在前、`attachments` 追加），复用既有过滤 / 12MB 上限 /
+  `metadata={parts}` 口径；非法 type 抛 `BAD_USER_INPUT`。
+- **additionalDirectories**：`createSession`（`CreateSessionInput`）与 `resumeSession` 透传到 `session:command` 的
+  `acp:start`/`acp:resume` 载荷；resume 时 `session.supportsAdditionalDirectories === false` 不下发（优雅降级）。
+- **历史会话分页**：`listHistorySessions(..., cursor)` 返回 `HistorySessionPage { sessions, nextCursor }`；命令载荷透传
+  `cursor`，过滤已导入会话后 `nextCursor` 原样透出（单页可能为空但仍有下一页）。
+- **SSE 事件**：`session-sse` 消费 `session:status` 的 `title` → `title:changed`、`configOptionError` → `session_error`
+  （含 `configId` 与文案）；`configOptions` 快照到达时前端清除失败提示并修正为真实值。
+
 ## 会话交互卡片（sessioninteractions）
 
 > 需求 #490；契约 `contracts/agent-session.graphql` / `workflow.graphql`；计划

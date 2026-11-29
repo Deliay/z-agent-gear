@@ -511,6 +511,15 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 | T-E39 移动端问询 | 移动视口 → 提示条可见、可打开弹窗（Sidebar 未挂载场景） |
 | T-E40 初始配置失败 toast | fake controller 发 `acp:initial-config:result{modelStatus:'failed',error}` → 会话页 toast「模式/模型设置未生效：<error>」+ 副行「当前生效模型」 |
 
+### ACP v1 基线修复 E2E (`acp-baseline-fix.spec.ts`)
+
+| 测试 | 描述 |
+|------|------|
+| E2E-ACPB1 布尔配置失败与快照修正 | 切换开关 → fake `acp:set-config-option:result{success:false}` → `config-option-error` 含 Flag/文案且开关保持 false；`acp:config-options` 快照 currentValue=true → 错误消失、开关 checked |
+| E2E-ACPB2 多模态主对话流 | fake 发 text/image/audio/resource_link `agent_message_chunk` → 文本、img、audio、资源链接均可见 |
+| E2E-ACPB3 标题实时刷新 | fake 发 `session_info_update{title}` → `session-title` 实时更新，消息区不出现 sessionUpdate/原始 JSON |
+| E2E-ACPB4 历史会话分页 | fake 返回 `nextCursor=page-2` → 点「加载更多」续拉第 3 条，末页按钮消失（见 settings-history-session.spec.ts） |
+
 ### Kimi Code 登录引导 E2E (`harness-login.spec.ts`)
 
 > 需要 `HARNESS_ENABLED=true` + Aspire 全量服务（agent-web / agent-api / controller-api / Redis）。fake controller 注入 `harness:login:required/succeeded/failed` 驱动全局弹窗（SSE 即时下发）；真实 `kimi login` 浏览器授权链路列部署侧手工验收（计划 §3 A20）。

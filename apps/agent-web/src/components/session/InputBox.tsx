@@ -45,6 +45,8 @@ interface InputBoxProps {
   availableCommands?: Command[];
   configOptions?: SessionConfigOptionData[];
   onSetConfigOption?: (configId: string, value: string) => Promise<void>;
+  /** 配置项设置失败提示（SSE session_error） */
+  configOptionError?: { configId: string; error: string } | null;
   /** 会话能力门控（缺省 = 未知能力，全部放行） */
   capabilities?: AgentCapabilitiesController;
 }
@@ -54,7 +56,7 @@ const PARTS_STORAGE_PREFIX = 'session_input_parts_';
 
 const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
-export default function InputBox({ onSend, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, capabilities }: InputBoxProps) {
+export default function InputBox({ onSend, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
   const [input, setInput] = useState(() => {
     if (sessionId) {
       return localStorage.getItem(STORAGE_PREFIX + sessionId) || '';
@@ -253,6 +255,7 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
             status={status}
             onSetConfigOption={onSetConfigOption}
             booleanBlocked={capabilities?.isBlocked('config.boolean') ?? false}
+            configOptionError={configOptionError}
           />
         )}
         {/* 提示词片段区（文本片段首行摘要 + 来源徽标；图片缩略 + 名称；逐行删除） */}

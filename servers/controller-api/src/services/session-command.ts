@@ -36,6 +36,10 @@ interface SessionCommandPayload {
   modelId?: string;
   configId?: string;
   value?: string | boolean;
+  /** acp:list-sessions 分页游标（透传 ACP session/list cursor） */
+  cursor?: string | null;
+  /** acp:start / acp:resume 附加工作目录（Agent supportsAdditionalDirectories=true 时生效） */
+  additionalDirectories?: string[];
   parentPath?: string;
   folderName?: string;
   /** fs:read-file 读取上限（缺省 512KiB，agent-gear 侧硬上限 2MiB 钳制） */
@@ -152,9 +156,9 @@ export class SessionCommandService {
 
   private async dispatchCommand(command: SessionCommandPayload): Promise<void> {
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[] }));
     } else if (command.type === 'acp:resume' && command.sessionId && command.controllerId && command.externalSessionId) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[] }));
     } else if (command.type === 'acp:cancel' && command.sessionId) {
       await this.handleAcpCancel(command.sessionId);
     } else if (command.type === 'acp:check' && command.requestId && command.controllerId) {
@@ -182,7 +186,7 @@ export class SessionCommandService {
     } else if (command.type === 'acp:capability:query' && command.requestId && command.controllerId) {
       await this.handleAcpCapabilityQuery(command.requestId, command.controllerId);
     } else if (command.type === 'acp:list-sessions' && command.requestId && command.controllerId && command.cwd) {
-      await this.handleAcpListSessions(command.requestId, command.controllerId, command.cwd, command.serverType ?? 'opencode');
+      await this.handleAcpListSessions(command.requestId, command.controllerId, command.cwd, command.serverType ?? 'opencode', command.cursor ?? undefined);
     } else if (command.type === 'acp:load-session' && command.requestId && command.controllerId && command.sessionId && command.cwd) {
       await this.handleAcpLoadSession(command.requestId, command.controllerId, command.sessionId, command.cwd, command.serverType ?? 'opencode');
     } else if (command.type === 'acp:delete-history-session' && command.requestId && command.controllerId && command.sessionId && command.externalSessionId && command.cwd) {
@@ -230,6 +234,7 @@ export class SessionCommandService {
     mcpEndpoint?: { token: string; serverNames: string[] };
     modeId?: string;
     modelId?: string;
+    additionalDirectories?: string[];
   }): Promise<void> {
     if (!this.io) return;
 
@@ -267,6 +272,7 @@ export class SessionCommandService {
       command.cwd || process.cwd(),
       command.mcpEndpoint,
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
+      command.additionalDirectories,
     );
 
     if (!result.success) {
@@ -342,6 +348,7 @@ export class SessionCommandService {
     mcpEndpoint?: { token: string; serverNames: string[] };
     modeId?: string;
     modelId?: string;
+    additionalDirectories?: string[];
   }): Promise<void> {
     if (!this.io) return;
 
@@ -377,6 +384,7 @@ export class SessionCommandService {
       command.cwd || process.cwd(),
       command.mcpEndpoint,
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
+      command.additionalDirectories,
     );
 
     if (!result.success) {
@@ -482,7 +490,7 @@ export class SessionCommandService {
     this.logger.info({ controllerId, requestId, count: servers.length }, 'capability query completed');
   }
 
-  private async handleAcpListSessions(requestId: string, controllerId: string, cwd: string, serverType: string = 'opencode'): Promise<void> {
+  private async handleAcpListSessions(requestId: string, controllerId: string, cwd: string, serverType: string = 'opencode', cursor?: string): Promise<void> {
     if (!this.io) return;
 
     const controller = await Controller.findById(controllerId).lean();
@@ -504,7 +512,7 @@ export class SessionCommandService {
       return;
     }
 
-    const result = await acpSessionSyncService.listSessions(socket, serverType, cwd);
+    const result = await acpSessionSyncService.listSessions(socket, serverType, cwd, cursor);
     await acpSessionSyncService.cacheListResult(requestId, result);
   }
 
