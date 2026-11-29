@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import mongoose from 'mongoose';
 import { createFrontUser } from '../support/front-users.js';
 
 /**
@@ -203,5 +204,179 @@ describe('T-GHIL 云电脑 Issues 联动配置', () => {
       token,
     );
     expect(Array.isArray(cleanup.cleanupCloudHostIssuesLabels.deleted)).toBe(true);
+  });
+});
+
+/**
+ * 本地控制器 Issues 联动（API-LIL1/2，#613）：直连 Mongo 构造本地控制器 + 项目工作区。
+ * 标签同步依赖真实 GitHub App 凭据，本期仅覆盖「落库前校验」与「唯一性维度」；同步链路沿用云电脑既有套件。
+ */
+const HAS_MONGO = Boolean(process.env.MONGODB_URI);
+
+async function localMongoDb(): Promise<mongoose.mongo.Db> {
+  if (mongoose.connection.readyState === 0) await mongoose.connect(process.env.MONGODB_URI as string);
+  return mongoose.connection.db as mongoose.mongo.Db;
+}
+
+describe.skipIf(!HAS_MONGO)('本地控制器 Issues 联动 API（API-LIL1/2）', () => {
+  let user: Awaited<ReturnType<typeof createFrontUser>>;
+  let controllerId = '';
+  let workspaceId = '';
+  let workspace2Id = '';
+  let otherControllerId = '';
+  let otherWorkspaceId = '';
+
+  beforeAll(async () => {
+    user = await createFrontUser(undefined, 'Passw0rd!');
+    const db = await localMongoDb();
+    const now = new Date();
+    const makeController = async () => {
+      const _id = new mongoose.Types.ObjectId();
+      await db.collection('controllers').insertOne({
+        _id,
+        userId: new mongoose.Types.ObjectId(user.userId),
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        name: `local-${_id.toString().slice(-6)}`,
+        hostname: `local-${_id.toString().slice(-6)}`,
+        type: 'local',
+        status: 'online',
+        keyId: new mongoose.Types.ObjectId(),
+        version: '2.19.0',
+        workspaceId: new mongoose.Types.ObjectId(user.userId),
+        createdAt: now,
+        updatedAt: now,
+      });
+      return _id;
+    };
+    const makeWorkspace = async (cid: mongoose.Types.ObjectId, path: string) => {
+      const _id = new mongoose.Types.ObjectId();
+      await db.collection('controller_workspaces').insertOne({
+        _id,
+        userId: new mongoose.Types.ObjectId(user.userId),
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        controllerId: cid,
+        name: path.split('/').pop(),
+        path,
+        isEnabled: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return _id;
+    };
+
+    const controller = await makeController();
+    controllerId = controller.toString();
+    workspaceId = (await makeWorkspace(controller, '/tmp/lil-ws-a')).toString();
+    workspace2Id = (await makeWorkspace(controller, '/tmp/lil-ws-a2')).toString();
+    const other = await makeController();
+    otherControllerId = other.toString();
+    otherWorkspaceId = (await makeWorkspace(other, '/tmp/lil-ws-b')).toString();
+  }, 60_000);
+
+  it('API-LIL1 本地校验：工作区必填 / 归属 / 仓库恰好 1 个', async () => {
+    const noWorkspace = await gqlRequest(
+      CREATE_LINKAGE,
+      {
+        input: {
+          controllerId,
+          configuredWorkflowId: '507f1f77bcf86cd799439012',
+          labelName: 'start-local',
+          repoFullNames: ['a/b'],
+        },
+      },
+      user.token,
+    );
+    expect((await noWorkspace.json()).errors[0].message).toBe('workspace not found');
+
+    const wrongWorkspace = await gqlRequest(
+      CREATE_LINKAGE,
+      {
+        input: {
+          controllerId,
+          controllerWorkspaceId: otherWorkspaceId,
+          configuredWorkflowId: '507f1f77bcf86cd799439012',
+          labelName: 'start-local',
+          repoFullNames: ['a/b'],
+        },
+      },
+      user.token,
+    );
+    expect((await wrongWorkspace.json()).errors[0].message).toBe('workspace not found');
+
+    const tooManyRepos = await gqlRequest(
+      CREATE_LINKAGE,
+      {
+        input: {
+          controllerId,
+          controllerWorkspaceId: workspaceId,
+          configuredWorkflowId: '507f1f77bcf86cd799439012',
+          labelName: 'start-local',
+          repoFullNames: ['a/b', 'c/d'],
+        },
+      },
+      user.token,
+    );
+    expect((await tooManyRepos.json()).errors[0].message).toBe(
+      'local linkage requires exactly 1 repo',
+    );
+  });
+
+  it('API-LIL1b 非 cloud/local 控制器拒绝：文案逐字', async () => {
+    const db = await localMongoDb();
+    await db.collection('controllers').updateOne(
+      { _id: new mongoose.Types.ObjectId(controllerId) },
+      { $set: { type: 'github' } },
+    );
+    try {
+      const res = await gqlRequest(LIST_LINKAGES, { controllerId }, user.token);
+      expect((await res.json()).errors[0].message).toBe(
+        'controller not supported: only cloud host or local controller',
+      );
+    } finally {
+      await db.collection('controllers').updateOne(
+        { _id: new mongoose.Types.ObjectId(controllerId) },
+        { $set: { type: 'local' } },
+      );
+    }
+  });
+
+  it('API-LIL2 唯一性按控制器 + 工作区分维度：同控制器不同工作区可复用同标签', async () => {
+    const db = await localMongoDb();
+    const now = new Date();
+    const base = {
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      controllerId: new mongoose.Types.ObjectId(controllerId),
+      configuredWorkflowId: new mongoose.Types.ObjectId('507f1f77bcf86cd799439012'),
+      configuredWorkflowName: '本地流程',
+      labelName: 'start-dup',
+      labelNameLower: 'start-dup',
+      repoFullNames: ['a/b'],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.collection('cloud_host_issues_linkages').insertOne({
+      ...base,
+      _id: new mongoose.Types.ObjectId(),
+      controllerWorkspaceId: new mongoose.Types.ObjectId(workspaceId),
+    });
+
+    // 同控制器第二个工作区：同标签名允许（唯一键含 controllerWorkspaceId）
+    await expect(
+      db.collection('cloud_host_issues_linkages').insertOne({
+        ...base,
+        _id: new mongoose.Types.ObjectId(),
+        controllerWorkspaceId: new mongoose.Types.ObjectId(workspace2Id),
+      }),
+    ).resolves.toMatchObject({ acknowledged: true });
+
+    // 同工作区重复标签：唯一索引拒绝
+    await expect(
+      db.collection('cloud_host_issues_linkages').insertOne({
+        ...base,
+        _id: new mongoose.Types.ObjectId(),
+        controllerWorkspaceId: new mongoose.Types.ObjectId(workspaceId),
+      }),
+    ).rejects.toMatchObject({ code: 11000 });
   });
 });

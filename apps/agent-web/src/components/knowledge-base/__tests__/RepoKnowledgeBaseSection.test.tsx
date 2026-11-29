@@ -59,6 +59,7 @@ function host(overrides: Partial<RepoKnowledgeBaseHostData> = {}): RepoKnowledge
     cloudHostId: 'h1',
     cloudHostName: '云电脑一',
     workspaceId: 'ws-1',
+    workspaceName: '',
     scanSupported: true,
     ...overrides,
   };
@@ -171,7 +172,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     const { rerender } = renderSection([host({ scanSupported: false })]);
 
     expect(screen.getByTestId('repo-kb-upgrade-hint')).toHaveTextContent(
-      '升级主机工作组件 agent-gear 后可加载',
+      '升级云电脑工作组件后可加载',
     );
     fireEvent.click(screen.getByRole('button', { name: /云电脑一/ }));
     expect(queryOptions.GetRepoKnowledgeBases).toEqual(expect.objectContaining({ skip: true }));
@@ -345,5 +346,36 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
     expect(screen.queryByRole('button', { name: /big/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /正常文档/ }));
     expect(mockNavigate).toHaveBeenCalledWith('/knowledge-bases/repo:ws-1:zag:a-base/ok');
+  });
+
+  it('T-LKB-WEB1 本地候选：展示「控制器名 · 工作区名」，同控制器多工作区 key/testid 唯一', () => {
+    const localHosts = [
+      host({
+        controllerId: 'ctrl-l1',
+        controllerName: '本地甲',
+        cloudHostId: 'ctrl-l1',
+        cloudHostName: '本地甲',
+        workspaceId: 'ws-a',
+        workspaceName: '项目甲',
+        scanSupported: false,
+      }),
+      host({
+        controllerId: 'ctrl-l1',
+        controllerName: '本地甲',
+        cloudHostId: 'ctrl-l1',
+        cloudHostName: '本地甲',
+        workspaceId: 'ws-b',
+        workspaceName: '项目乙',
+        scanSupported: false,
+      }),
+    ];
+    setup(localHosts);
+    renderSection(localHosts);
+
+    expect(screen.getByTestId('repo-kb-host-ws-a')).toHaveTextContent('本地甲 · 项目甲');
+    expect(screen.getByTestId('repo-kb-host-ws-b')).toHaveTextContent('本地甲 · 项目乙');
+    expect(screen.getAllByTestId('repo-kb-upgrade-hint')[0]).toHaveTextContent(
+      '升级本地控制器 agent-gear 后可加载',
+    );
   });
 });

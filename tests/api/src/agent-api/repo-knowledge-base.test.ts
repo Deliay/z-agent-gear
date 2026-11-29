@@ -77,7 +77,7 @@ const GET_MCP_SERVERS = `query GetMcpServers { mcpServers { id name source enabl
 const REPO_KNOWLEDGE_BASE_HOSTS = `
   query RepoKnowledgeBaseHosts {
     repoKnowledgeBaseHosts {
-      controllerId controllerName cloudHostId cloudHostName workspaceId scanSupported
+      controllerId controllerName cloudHostId cloudHostName workspaceId workspaceName scanSupported
     }
   }
 `;
@@ -289,6 +289,7 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
   let oldWorkspaceId = '';
   let legacyWorkspaceId = '';
   let localWorkspaceId = '';
+  let localWorkspaceId2 = '';
   let hostId = '';
   let oldHostId = '';
   let legacyHostId = '';
@@ -328,9 +329,10 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
       name: '旧版两来源云电脑',
     });
 
-    // 本地控制器候选（无云电脑）：仅项目工作区
+    // 本地控制器候选（无云电脑）：仅项目工作区（两个启用工作区覆盖 key 唯一性）
     localFake = await registerFakeController(user.token, 'local', '2.19.0');
     localWorkspaceId = await createWorkspace(user.token, localFake.controllerId);
+    localWorkspaceId2 = await createWorkspace(user.token, localFake.controllerId);
   }, 60_000);
 
   afterAll(async () => {
@@ -375,18 +377,23 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
     expect(fake.scans.length + oldFake.scans.length).toBe(before);
   });
 
-  it('API-LKB1 本地控制器候选：在线启用工作区各一条（controllerId/controllerName 新字段）', async () => {
+  it('API-LKB1 本地控制器候选：在线启用工作区各一条（controllerId/controllerName/workspaceName）', async () => {
     const data = await gql(REPO_KNOWLEDGE_BASE_HOSTS, undefined, user.token);
     const hosts = data.repoKnowledgeBaseHosts as Array<Record<string, unknown>>;
 
     const local = hosts.find((host) => host.workspaceId === localWorkspaceId);
+    const local2 = hosts.find((host) => host.workspaceId === localWorkspaceId2);
     expect(local).toMatchObject({
       controllerId: localFake.controllerId,
       controllerName: expect.stringContaining('rkb-local-'),
       cloudHostId: localFake.controllerId,
       cloudHostName: expect.stringContaining('rkb-local-'),
+      workspaceName: expect.stringContaining('rkb-test-'),
       scanSupported: true,
     });
+    // 同一控制器两个启用工作区：两条候选，workspaceId 唯一（前端 key/testid 依赖）
+    expect(local2).toMatchObject({ controllerId: localFake.controllerId });
+    expect(local?.workspaceName).not.toBe(local2?.workspaceName);
 
     // 云电脑候选保持原口径，且追加在本地候选之前（D11）
     const cloudIndex = hosts.findIndex((host) => host.cloudHostId === hostId);

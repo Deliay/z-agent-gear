@@ -47,6 +47,8 @@ export interface RepoKnowledgeBaseHost {
   cloudHostId: string;
   cloudHostName: string;
   workspaceId: string;
+  /** 项目工作区展示名：本地 = ControllerWorkspace.name；云电脑为空串 */
+  workspaceName: string;
   scanSupported: boolean;
 }
 
@@ -490,6 +492,7 @@ class RepoKnowledgeBaseService {
           cloudHostId: hostId,
           cloudHostName: hostName,
           workspaceId: String(host.workspaceId ?? ''),
+          workspaceName: '',
           scanSupported:
             controller?.status === 'online' &&
             isRepoKnowledgeBaseScanSupported(controller.version),
@@ -550,6 +553,12 @@ class RepoKnowledgeBaseService {
           cloudHostId: controllerId,
           cloudHostName: controllerName,
           workspaceId: String(workspace._id),
+          workspaceName:
+            typeof workspace.name === 'string' && workspace.name.trim() !== ''
+              ? workspace.name
+              : typeof workspace.path === 'string' && workspace.path.trim() !== ''
+                ? workspace.path
+                : String(workspace._id),
           scanSupported:
             controller.status === 'online' &&
             isRepoKnowledgeBaseScanSupported(controller.version),

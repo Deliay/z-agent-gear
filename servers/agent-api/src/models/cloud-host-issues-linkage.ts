@@ -5,7 +5,8 @@ import { applyTenantScope } from '../services/tenant-scope.js';
  * 云电脑 GitHub Issues 联动配置（集合 `cloud_host_issues_linkages`）。
  *
  * 每条配置 = 一个已配置工作流 + 一个触发标签 + 一组仓库；
- * 同一控制器内标签名唯一（大小写不敏感，冗余 `labelNameLower` 参与唯一索引）。
+ * 同一控制器同一工作区内标签名唯一（大小写不敏感，冗余 `labelNameLower` 参与唯一索引）；
+ * 云电脑行 `controllerWorkspaceId=null` 保持「同云电脑内标签唯一」原语义。
  */
 const cloudHostIssuesLinkageSchema = new mongoose.Schema(
   {

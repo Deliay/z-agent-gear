@@ -1117,11 +1117,12 @@ pnpm test
 ## 非云专属能力对本地控制器开放（#613）
 
 - API-LKB1（`src/agent-api/repo-knowledge-base.test.ts`）：`repoKnowledgeBaseHosts` 含本地控制器候选
-  （`controllerId/controllerName` 为控制器 id/name）且追加在云电脑候选之后。
+  （`controllerId/controllerName/workspaceName`；同一控制器多工作区各一条且 `workspaceId` 唯一）且追加在云电脑候选之后。
 - API-LKB2：`repoKnowledgeBases(本地工作区)` 触发本地控制器 `knowledge-bases:scan` 并返回仓库知识库。
 - API-LGV1（`src/agent-api/controller.test.ts`）：`controllers.agentGearVersion` 仅 `type=local` 求值
   （`currentVersion=version`），非 local 为 null。
-- API-LRW1（`src/agent-api/repo-workflow.test.ts`）：本地控制器允许 `configureRepoWorkflow`；
-  `github` 等其它类型拒绝文案 `repo workflow only supports cloud host or local controller`（单测 T-LRW1 覆盖）。
-- Issues 联动本地口径（`controllerWorkspaceId`、1 仓库 + 1 工作区、标签唯一性按控制器 + 工作区）由
-  `cloud-host-issues-linkage.test.ts` 的 T-LIL1~4 单元用例覆盖；API 黑盒沿用既有 `cloud-host-issues-linkage.test.ts` 的云端套件。
+- API-LRW1（`src/agent-api/repo-workflow.test.ts`，需 `MONGODB_URI`）：本地控制器允许 `configureRepoWorkflow`；
+  `github` 等其它类型拒绝文案 `repo workflow only supports cloud host or local controller`。
+- API-LIL1/2（`src/agent-api/cloud-host-issues-linkage.test.ts`，需 `MONGODB_URI`）：本地 Issues 联动
+  `controllerWorkspaceId` 必填/归属/仓库恰好 1 个、非 cloud/local 拒绝；唯一性按控制器 + 工作区分维度
+  （同控制器不同工作区复用同标签允许、同工作区重名 11000）。标签同步依赖真实 GitHub App 凭据，API 层不覆盖同步链路。

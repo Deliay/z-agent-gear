@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const h = vi.hoisted(() => ({
   triggerFindById: vi.fn(),
   triggerUpdateOne: vi.fn(),
+  triggerCreate: vi.fn(),
+  triggerFind: vi.fn(),
   controllerFindById: vi.fn(),
   workspaceFindOne: vi.fn(),
   linkageFindById: vi.fn(),
@@ -18,8 +20,8 @@ vi.mock('../../models/issue-workflow-trigger.js', () => ({
   IssueWorkflowTrigger: {
     findById: h.triggerFindById,
     updateOne: h.triggerUpdateOne,
-    create: vi.fn(),
-    find: vi.fn(),
+    create: h.triggerCreate,
+    find: h.triggerFind,
   },
 }));
 vi.mock('../../models/controller.js', () => ({
@@ -44,7 +46,7 @@ vi.mock('../cloud-host-service.js', () => ({
   },
 }));
 
-import { IssuesTriggerRunner } from './issues-event-handler.js';
+import { IssuesTriggerRunner, handleIssuesEvent } from './issues-event-handler.js';
 
 function chain(value: unknown) {
   const builder = {
@@ -149,6 +151,53 @@ describe('IssuesTriggerRunner 本地控制器工作区准备（T-LIEH*）', () =
     expect(h.triggerUpdateOne).toHaveBeenCalledWith(
       { _id: triggerId, status: 'PENDING_WORKSPACE' },
       { $set: { workspaceId, status: 'PENDING_INSTANTIATE' } },
+    );
+  });
+});
+
+describe('handleIssuesEvent 本地触发记录归属（T-LIEH4）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.triggerCreate.mockResolvedValue({ _id: triggerId });
+    h.triggerUpdateOne.mockResolvedValue({});
+  });
+
+  it('controllerWorkspaceId 复制到 IssueWorkflowTrigger.workspaceId，tenantId 继承联动配置', async () => {
+    const tenantId = '507f1f77bcf86cd799439020';
+    h.linkageFind.mockImplementation(() =>
+      chain([
+        {
+          _id: linkageId,
+          userId: '507f1f77bcf86cd799439021',
+          tenantId,
+          controllerId,
+          controllerWorkspaceId: workspaceId,
+          configuredWorkflowId: '507f1f77bcf86cd799439022',
+          labelName: 'start-dev',
+          labelNameLower: 'start-dev',
+          repoFullNames: ['Deliay/z-agent-gear'],
+        },
+      ]),
+    );
+
+    const result = await handleIssuesEvent({
+      action: 'labeled',
+      repoFullName: 'Deliay/z-agent-gear',
+      issueId: 1001,
+      issueNumber: 1,
+      title: '本地触发',
+      issueUrl: 'https://github.com/Deliay/z-agent-gear/issues/1',
+      labels: ['start-dev'],
+    } as never);
+
+    expect(result.handled).toBe(true);
+    expect(h.triggerCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId,
+        controllerId,
+        workspaceId,
+        linkageId,
+      }),
     );
   });
 });

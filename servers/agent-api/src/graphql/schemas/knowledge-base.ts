@@ -90,6 +90,7 @@ export const knowledgeBaseTypeDefs = `#graphql
     cloudHostId: ID! @deprecated(reason: "use controllerId")
     cloudHostName: String! @deprecated(reason: "use controllerName")
     workspaceId: ID!
+    workspaceName: String!
     scanSupported: Boolean!
   }
 

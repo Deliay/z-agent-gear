@@ -318,6 +318,8 @@ export interface RepoKnowledgeBaseHostData {
   /** @deprecated 使用 controllerName（本地场景与 controllerName 同值） */
   cloudHostName: string;
   workspaceId: string;
+  /** 项目工作区展示名：本地 = ControllerWorkspace.name；云电脑为空串 */
+  workspaceName: string;
   scanSupported: boolean;
 }
 
@@ -363,6 +365,7 @@ export const GET_REPO_KNOWLEDGE_BASE_HOSTS = gql`
       cloudHostId
       cloudHostName
       workspaceId
+      workspaceName
       scanSupported
     }
   }

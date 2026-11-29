@@ -322,7 +322,7 @@ extend type Query {
   # 创建期 harness 选择走 `harnessTypes` 多选（不在此目录，避免双入口）
   cloudHostWorkloadCatalog: [CloudHostWorkloadItem!]!
   cloudHostSetupOperation(id: ID!): CloudHostSetupOperation
-  # 云电脑 GitHub Issues 联动配置列表（仅本人云电脑；无配置返回 []）
+  # 控制器 GitHub Issues 联动配置列表（云电脑与本地控制器；无配置返回 []）
   cloudHostIssuesLinkages(controllerId: ID!): [CloudHostIssuesLinkage!]!
   # 云电脑创建/运行报价（服务端权威价目；计费不可用时 availableBalance=null、价格回退默认值）
   cloudHostBillingQuote: CloudHostBillingQuote!

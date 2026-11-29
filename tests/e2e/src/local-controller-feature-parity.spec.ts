@@ -66,6 +66,7 @@ const VALID_TEMPLATE = JSON.stringify({
 interface LocalFixture {
   controllerId: string;
   workspaceId: string;
+  workspace2Id: string;
   username: string;
   fake: FakeController;
 }
@@ -79,9 +80,16 @@ async function setupLocalFixture(page: Page): Promise<LocalFixture> {
     workflowTemplates: [{ fileName: 'local.json', content: VALID_TEMPLATE }],
   });
   const workspace = await createWorkspace(page, fake.controllerId, '/home/fake/local-project', user.token);
+  const workspace2 = await createWorkspace(
+    page,
+    fake.controllerId,
+    '/home/fake/local-project-2',
+    user.token,
+  );
   return {
     controllerId: fake.controllerId,
     workspaceId: workspace.id,
+    workspace2Id: workspace2.id,
     username: user.username,
     fake,
   };
@@ -96,8 +104,12 @@ test.describe('本地控制器能力开放', () => {
       await expect(page.locator(KB_SECTION)).toBeVisible();
       await expect(page.locator('[data-testid="repo-knowledge-base-section"]')).toBeVisible();
 
-      const host = page.getByTestId(`repo-kb-host-${fixture.controllerId}`);
+      const host = page.getByTestId(`repo-kb-host-${fixture.workspaceId}`);
+      const host2 = page.getByTestId(`repo-kb-host-${fixture.workspace2Id}`);
       await expect(host).toBeVisible();
+      await expect(host2).toBeVisible();
+      await expect(host).toContainText('local-project');
+      await expect(host2).toContainText('local-project-2');
       await host.getByRole('button').first().click();
 
       const library = page.getByText('本地规范');

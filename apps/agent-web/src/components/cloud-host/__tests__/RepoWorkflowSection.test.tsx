@@ -79,8 +79,10 @@ function setupQueries(overrides: {
   configured?: unknown[];
   templatesLoading?: boolean;
   refetchTemplates?: ReturnType<typeof vi.fn>;
+  workspaceList?: Array<Record<string, unknown>>;
 } = {}) {
   const refetchTemplates = overrides.refetchTemplates ?? vi.fn();
+  const workspaceList = overrides.workspaceList ?? workspaces;
   h.home.mockReturnValue({
     data: {
       configuredWorkflows: (overrides.configured ?? []).map((workflow) => ({
@@ -93,7 +95,7 @@ function setupQueries(overrides: {
   });
   h.useQuery.mockImplementation((query: unknown) => {
     if (query === GET_CONTROLLER_WORKSPACES) {
-      return { data: { controllerWorkspaces: workspaces }, loading: false, refetch: vi.fn() };
+      return { data: { controllerWorkspaces: workspaceList }, loading: false, refetch: vi.fn() };
     }
     if (query === REPO_WORKFLOW_TEMPLATES) {
       return {
@@ -270,5 +272,28 @@ describe('RepoWorkflowSection 本地控制器（T-LRW-WEB3）', () => {
     expect(
       screen.getByText('升级本地控制器 agent-gear 后可检测项目模板'),
     ).toBeInTheDocument();
+  });
+
+  it('T-LRW-WEB3b 本地首个工作区被停用 → 默认选中第一个启用工作区并跳过停用项', () => {
+    setupQueries({
+      templates: [validTemplate],
+      workspaceList: [
+        { ...workspaces[0], isEnabled: false },
+        workspaces[1],
+      ],
+    });
+
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerVersion="2.18.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+
+    const select = screen.getByLabelText('项目工作区') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.value)).toEqual(['ws-other']);
+    expect(select.value).toBe('ws-other');
   });
 });

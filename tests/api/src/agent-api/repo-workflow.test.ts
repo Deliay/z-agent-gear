@@ -433,6 +433,35 @@ describe('工作流模板项目持久化 API', () => {
       expect((await badGraph.json()).errors[0].message).toContain('首节点必须是人类节点');
     });
 
+    it('API-LRW1 github 控制器拒绝：文案逐字 repo workflow only supports cloud host or local controller', async () => {
+      await db.collection('controllers').updateOne(
+        { _id: new mongoose.Types.ObjectId(fake.controllerId) },
+        { $set: { type: 'github' } },
+      );
+      try {
+        const res = await gqlRequest(
+          CONFIGURE_REPO_WORKFLOW,
+          {
+            input: {
+              workspaceId,
+              fileName: 'dev.json',
+              name: '项目流',
+              nodes: configuredNodesFromTemplate(),
+            },
+          },
+          token,
+        );
+        expect((await res.json()).errors[0].message).toBe(
+          'repo workflow only supports cloud host or local controller',
+        );
+      } finally {
+        await db.collection('controllers').updateOne(
+          { _id: new mongoose.Types.ObjectId(fake.controllerId) },
+          { $set: { type: 'cloud' } },
+        );
+      }
+    });
+
     it('T-REPO-API7 deleteCloudHost 级联删除 REPO，PLATFORM 保留', async () => {
       const controllerDoc = await db.collection('controllers').findOne({
         _id: new mongoose.Types.ObjectId(fake.controllerId),

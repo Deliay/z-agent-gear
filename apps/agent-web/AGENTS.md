@@ -572,8 +572,9 @@ pnpm run preview  # Preview production build
   提交携带 `controllerWorkspaceId`；云电脑保持 checkbox 多选 1~50 且不携带该字段。
   `CloudHostIssuesLinkageSection` 列表项在本地展示绑定工作区名称（`controllerWorkspaceId` → 工作区 name）。
 - **工作流 tab**：见「工作流区块」段；`RepoWorkflowSection` 以 `controllerStatus`（本地）或 `cloudHost`（云）判定可用态。
-- **仓库知识库**：候选主机统一读取 `controllerId/controllerName`；版本门禁提示文案
-  「升级主机工作组件 agent-gear 后可加载」。
+- **仓库知识库**：候选主机统一读取 `controllerId/controllerName` 与 `workspaceName`（本地显示「控制器名 · 工作区名」）；
+  HostNode 的 React key / `data-testid` 使用 `workspaceId`（同一控制器多工作区唯一）；版本门禁提示按类型
+  「升级本地控制器 agent-gear 后可加载」/「升级云电脑工作组件后可加载」。
 - **Git 提交人设置**：标题提示「对云电脑与本地 Worktree 生效」（服务端本就对任意控制器生效）。
 - **测试入口**：`pages/__tests__/ControllerConfigPage.test.tsx`（T-LGV-WEB1/2、T-LIL-WEB1/3、T-LRW-WEB2）、
   `components/cloud-host/__tests__/{IssuesLinkageDialog,CloudHostIssuesLinkageSection,RepoWorkflowSection}.test.tsx`、

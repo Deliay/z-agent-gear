@@ -735,8 +735,9 @@ fake OIDC 端口 `MOCK_OIDC_PORT=19419`、fake GitHub `MOCK_GITHUB_PORT=19418`�
 
 ## 非云专属能力对本地控制器开放（`src/local-controller-feature-parity.spec.ts`，#613）
 
-- E2E-LCP1：本地控制器（`type=local`）项目工作区作为仓库知识库候选；展开触发扫描、逐级打开文档。
+- E2E-LCP1：本地控制器（`type=local`）项目工作区作为仓库知识库候选（同一控制器多工作区各自一条、`data-testid` 按 `workspaceId` 唯一）；展开触发扫描、逐级打开文档。
 - E2E-LCP2：本地控制器「工作流」页签检测 `.zag/workflow/templates`、配置模板并出现在已配置列表。
+- E2E-LCP3（环境阻塞）：本地 Worktree 提交作者需真实 agent-gear 控制器与磁盘 git 仓库；由 agent-controller `T-LGS2` + agent-api `T-LGS1`/`T-WF-C3` 锁定命令与载荷。
 - E2E-LCP4：本地配置页顶部版本信息卡（当前版本 / 复制升级命令）且无「立即升级」。
-- E2E-LCP5：本地 GitHub 页签仅 Issues 联动，无「GitHub 项目设置」入口。
+- E2E-LCP5：本地 Issue 触发使用已存在工作区——直接插入 `PENDING_WORKSPACE` 触发记录驱动 runner，断言无 setup/clone 且 `workspaceId` = 联动配置工作区（webhook 验签入口由既有 API 套件覆盖）。
 - E2E-LCP6（云主机零回归）：由既有 `cloud-host-repo-workflow.spec.ts` / `repo-knowledge-base.spec.ts` 承接口径。

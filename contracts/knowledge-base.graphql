@@ -142,13 +142,15 @@ enum RepoKnowledgeBaseSource {
 # 候选主机骨架（纯 DB 读，不触发仓库扫描）。
 # 云电脑 = Controller(type=cloud) + CloudHost；本地控制器 = Controller(type=local) 的启用项目工作区。
 type RepoKnowledgeBaseHost {
-  # 通用归属字段：云电脑取 CloudHost 对应控制器 id，本地取 Controller id
+  # 通用归属字段：云电脑取 CloudHost id/name，本地取 Controller id/name
   controllerId: ID!
   controllerName: String!
   # 兼容旧前端：云电脑 = 云电脑 id/name；本地场景同值填控制器 id/name（D1）
   cloudHostId: ID! @deprecated(reason: "use controllerId")
   cloudHostName: String! @deprecated(reason: "use controllerName")
   workspaceId: ID!
+  # 项目工作区展示名：本地控制器取 ControllerWorkspace.name；云电脑为空串（无「控制器 × 工作区」多候选语义）
+  workspaceName: String!
   # 工作组件版本是否支持扫描（false 时前端展示升级提示，不发起加载）
   scanSupported: Boolean!
 }
@@ -162,7 +164,7 @@ type RepoKnowledgeBase {
   source: RepoKnowledgeBaseSource!
   folder: String!
   workspaceId: ID!
-  # 通用归属字段：云电脑取 CloudHost 对应控制器 id，本地取 Controller id
+  # 通用归属字段：云电脑取 CloudHost id/name，本地取 Controller id/name
   controllerId: ID!
   controllerName: String!
   # 兼容旧前端：云电脑 = 云电脑 id/name；本地场景同值填控制器 id/name（D1）

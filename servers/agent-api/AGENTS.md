@@ -597,7 +597,8 @@ pnpm run start   # Start production server
   `repo-knowledge-bases:ws:{workspaceId}`（EX 300，缓存**解析后的知识库全集含文档内容**）→ GraphQL 四个只读查询。
 - **四级懒加载（D7）**：`repoKnowledgeBaseHosts`（纯 DB 骨架：云电脑候选 = `CloudHost.find` RUNNING +
   workspaceId 非空 + deletedAt:null；本地候选 = 在线 `type=local` 控制器 × 启用项目工作区各一条，
-  **追加在云候选之后**（#613 D11）；读 Controller `status/version` 得到 `scanSupported`，**不触发任何 publish**）→
+  **追加在云候选之后**（#613 D11）；读 Controller `status/version` 得到 `scanSupported`，**不触发任何 publish**；
+  本地候选额外输出 `workspaceName`（项目工作区名；云电脑为空串）供前端展示「控制器名 · 工作区名」）→
   `repoKnowledgeBases(workspaceId, refresh)`（首次展开才扫描；缓存命中直接返回；`refresh=true` 先 DEL 再重扫）→
   `repoKnowledgeBaseDocumentChildren(id, path)`（缓存派生直接子条目，FOLDER 在前）→
   `repoKnowledgeBaseDocument(id, path)`（返回原文全文，**含 front matter**）。
@@ -607,7 +608,8 @@ pnpm run start   # Start production server
   扫描链路任何失败（离线/版本 <2.19.0/超时/`success:false`/非法 JSON）统一 `repo knowledge base scan failed`；
   children/document 对任何不可达统一 `[]` / `null`（不泄露存在性）。resolver `wrap()` 白名单追加上述两条（共 16 条）。
 - **身份字段（#613 D1）**：`RepoKnowledgeBaseHost` / `RepoKnowledgeBase` 输出 `controllerId/controllerName`
-  （云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`）；旧 `cloudHostId/cloudHostName` 保留
+  （云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`）；`RepoKnowledgeBaseHost.workspaceName`
+  为项目工作区展示名（本地 = `ControllerWorkspace.name`，云电脑为空串）；旧 `cloudHostId/cloudHostName` 保留
   `@deprecated`，本地场景同值填控制器 id/name（旧前端不崩）。扫描命令 / 结果键 / 缓存键
   （`repo-knowledge-bases:ws:{workspaceId}`）不变，扫描仍用 `workspace.controllerId`。
 - **解析纯函数层**：`parseRepoKnowledgeBaseSchema`（JSON/name 1..64/description ≤1024，文案逐字见计划 D8）、

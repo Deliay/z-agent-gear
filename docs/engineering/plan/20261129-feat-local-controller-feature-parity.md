@@ -85,7 +85,7 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 
 ### Phase 0：契约先行（TDD：T-LCP-SCH1 双写守卫先红）
 
-1. `contracts/knowledge-base.graphql`（修改，提案 §3.1）：`RepoKnowledgeBaseHost` / `RepoKnowledgeBase` 新增 `controllerId: ID!` / `controllerName: String!`；旧 `cloudHostId` / `cloudHostName` 保留并加 `@deprecated(reason: "use controllerId")` / `(reason: "use controllerName")`；兼容口径注释（本地场景旧字段填控制器 id / name）。
+1. `contracts/knowledge-base.graphql`（修改，提案 §3.1）：`RepoKnowledgeBaseHost` / `RepoKnowledgeBase` 新增 `controllerId: ID!` / `controllerName: String!`；`RepoKnowledgeBaseHost` 新增 `workspaceName: String!`（本地 = 项目工作区名，云电脑为空串；保证同控制器多工作区可展示与区分）；旧 `cloudHostId` / `cloudHostName` 保留并加 `@deprecated(reason: "use controllerId")` / `(reason: "use controllerName")`；兼容口径注释（本地场景旧字段填控制器 id / name）。
 2. `contracts/cloud-host.graphql`（修改）：`CloudHostIssuesLinkage` 新增 `controllerWorkspaceId: ID`（云主机为 null）；`CloudHostIssuesLinkageInput` 新增 `controllerWorkspaceId: ID`（本地必填且属于该控制器、`repoFullNames` 恰好 1 个；云主机可空缺省推导、多选 1~50 零变化）。
 3. `contracts/agent-controller.graphql`（修改）：新增 `type AgentGearVersion { currentVersion: String latestVersion: String upgradeAvailable: Boolean! }` + `Controller.agentGearVersion: AgentGearVersion`（注释：仅 `type=local` 求值，云主机走 `CloudHost.agentGearVersion`，其它类型 null）。
 4. `contracts/workflow.graphql`（修改）：`configureRepoWorkflow` 错误口径注释 / 错误表同步「repo workflow only supports cloud host or local controller」（D7）。
@@ -103,7 +103,7 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
    - `buildCache` / 输出装配身份：云主机取 `CloudHost._id/name`、本地取 `Controller._id/name`；新通用字段 `controllerId/controllerName` 恒填，旧 `cloudHostId/cloudHostName` 本地同值填控制器 id / name（D1）。
    - 扫描命令、`knowledge-bases:scan:{requestId}`、`repo-knowledge-bases:ws:{workspaceId}` 键全部不变；扫描发布仍用 `workspace.controllerId`。
 2. `src/graphql/schemas/knowledge-base.ts` + `src/graphql/resolvers/knowledge-base.ts`（修改）：新字段装配与登记（F12）。
-3. 前端（`apps/agent-web`）：`components/knowledge-base/RepoKnowledgeBaseSection.tsx` / `KnowledgeBaseSection.tsx`（修改）——候选分组文案「云电脑」→「主机 / 控制器」；本地候选展示「控制器名 + 工作区名」；版本不足提示「升级本地控制器 agent-gear 后可加载」；折叠懒加载 / 只读 / 重新检测 / front matter 表格 / 错误文档标记零变化。
+3. 前端（`apps/agent-web`）：`components/knowledge-base/RepoKnowledgeBaseSection.tsx` / `KnowledgeBaseSection.tsx`（修改）——候选分组文案「云电脑」→「主机 / 控制器」；本地候选展示「控制器名 · 工作区名」（`RepoKnowledgeBaseHost.workspaceName`）；HostNode 的 React key / `data-testid` 使用 `workspaceId`（同一控制器多工作区唯一）；版本不足提示按类型「升级本地控制器 agent-gear 后可加载」/「升级云电脑工作组件后可加载」；折叠懒加载 / 只读 / 重新检测 / front matter 表格 / 错误文档标记零变化。
 
 测试先红：**T-LKB1**（本地候选：在线展示、离线过滤、多工作区各一条、版本不足 `scanSupported=false` 仍展示）、**T-LKB2**（云主机候选零回归）、**T-LKB3**（`resolveHostForWorkspace` 云 / 本地分支 + `Workspace not found` 口径）、**T-LKB4**（本地扫描成功、缓存命中、新旧字段并存与本地旧字段兼容值）、**T-LKB5**（展开瞬间离线 / 版本不足 → `repo knowledge base scan failed`）、**T-LKB-GQL1**（resolver 新旧字段并存）、**T-LKB-WEB1**（本地候选展示与版本提示）。文件：`repo-knowledge-bases.test.ts`、`graphql/schemas/knowledge-base.test.ts`、`RepoKnowledgeBaseSection.test.tsx`。
 
@@ -177,9 +177,9 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 
 ### Phase 6：测试收口
 
-1. `tests/api`（Aspire 编排，见 `tests/api/AGENTS.md`）：**API-LKB1**（`repoKnowledgeBaseHosts` 云 / 本地候选与 `scanSupported`）、**API-LKB2**（本地工作区展开仓库知识库 + 错误口径）、**API-LRW1**（`configureRepoWorkflow` 本地成功 / github 拒绝文案逐字）、**API-LIL1**（Issues 联动 CRUD 本地 / 云双口径 + `controllerWorkspaceId` 校验）、**API-LIL2**（标签唯一性按控制器 + 工作区维度）、**API-LGV1**（`controllers.agentGearVersion` 仅 local 求值）。扩展 `tests/api/src/agent-api/cloud-host-issues-linkage.test.ts` 等既有文件。
-2. `tests/e2e`（见 `tests/e2e/AGENTS.md`）：**E2E-LCP1**（本地工作区展开仓库知识库）、**E2E-LCP2**（本地检测 `.zag/workflow/templates` 并配置工作流 + 新建工作区自动检测弹窗）、**E2E-LCP3**（本地 Worktree 提交作者符合设置）、**E2E-LCP4**（本地配置页版本信息卡 + 复制命令 + 无「立即升级」）、**E2E-LCP5**（本地 Issue 打标签触发工作流，使用已存在工作区）、**E2E-LCP6**（云主机关键路径零回归）。
-3. 全量回归：agent-api / agent-web 单测 + build + lint；云电脑相关既有用例全程保持绿；`type=github` 行为不变用例。
+1. `tests/api`（Aspire 编排，见 `tests/api/AGENTS.md`）：**API-LKB1**（`repoKnowledgeBaseHosts` 云 / 本地候选、`scanSupported`、同一控制器多工作区 `workspaceName`/`workspaceId` 唯一）、**API-LKB2**（本地工作区展开仓库知识库 + 错误口径）、**API-LRW1**（`configureRepoWorkflow` 本地成功 / github 拒绝文案逐字）、**API-LIL1**（本地 Issues 联动 `controllerWorkspaceId` 必填/归属/仅 1 仓库 + 非 cloud/local 拒绝）、**API-LIL2**（同控制器不同工作区复用同标签 / 同工作区重名 11000）、**API-LGV1**（`controllers.agentGearVersion` 仅 local 求值）。扩展 `tests/api/src/agent-api/{repo-knowledge-base,repo-workflow,cloud-host-issues-linkage,controller}.test.ts`；标签同步依赖真实 GitHub App 凭据，API 层只覆盖落库前校验与唯一性维度。
+2. `tests/e2e`（见 `tests/e2e/AGENTS.md`）：**E2E-LCP1**（本地工作区展开仓库知识库 + 同控制器多工作区候选唯一）、**E2E-LCP2**（本地检测 `.zag/workflow/templates` 并配置工作流 + 新建工作区自动检测弹窗）、**E2E-LCP3**（本地 Worktree 提交作者符合设置，**环境阻塞**：需真实 agent-gear 本地控制器与磁盘 git 仓库，Aspire 假控制器无法验证，由 agent-controller `T-LGS2` + agent-api `T-LGS1`/`T-WF-C3` 锁定命令与载荷）、**E2E-LCP4**（本地配置页版本信息卡 + 复制命令 + 无「立即升级」）、**E2E-LCP5**（本地 Issue 触发使用已存在工作区：直接插入 `PENDING_WORKSPACE` 触发记录驱动 runner，断言无 setup/clone 且 `workspaceId`=联动配置工作区；webhook 验签入口由 API 层既有套件覆盖）、**E2E-LCP6**（云主机关键路径零回归，由既有 `cloud-host-repo-workflow` / `repo-knowledge-base` 套件承接）。
+3. 全量回归：agent-api / agent-web 单测 + build + lint；云电脑相关既有用例全程保持绿；`type=github` 行为不变用例。本次执行证据：agent-api `203 files / 2647 tests` + 返工新增用例全绿、agent-web `197 files / 1628 tests` 全绿、agent-controller `worktree-handler.test.ts 26 tests` 全绿；`tests/api` / `tests/e2e` 需 `aspire start` + `MONGODB_URI` 等环境变量，本节点以「环境阻塞」记录并在 PR 说明。
 
 ### Phase 7：文档与领域模型收口
 

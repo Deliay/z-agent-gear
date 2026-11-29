@@ -111,6 +111,37 @@ describe('WorktreeHandler', () => {
       ]);
     });
 
+    it('T-LGS2 本地控制器：提交人 + 共同作者写入 worktree 级配置（#613 锁定）', async () => {
+      const commands: string[] = [];
+      (exec as unknown as ReturnType<typeof vi.fn>).mockImplementation((...args: unknown[]) => {
+        const command = args[0] as string;
+        commands.push(command);
+        const cb = getCallback(args);
+        if (cb) {
+          if (command.includes('rev-parse')) cb(null, '/repo/.git\n', '');
+          else cb(null, '', '');
+        }
+        return { on: vi.fn() };
+      });
+
+      const result = await handler.add('/repo', '/wt', 'feat/local', {
+        name: 'Deliay',
+        email: 'deliay@example.com',
+        coAuthorName: 'zag-bot[bot]',
+        coAuthorEmail: '123456+zag-bot[bot]@users.noreply.github.com',
+      });
+
+      expect(result.success).toBe(true);
+      expect(commands).toContain("git -C '/wt' config --worktree user.name 'Deliay'");
+      expect(commands).toContain("git -C '/wt' config --worktree user.email 'deliay@example.com'");
+      expect(commands).toContain(
+        "git -C '/wt' config --worktree zag.coAuthorName 'zag-bot[bot]'",
+      );
+      expect(commands).toContain(
+        "git -C '/wt' config --worktree zag.coAuthorEmail '123456+zag-bot[bot]@users.noreply.github.com'",
+      );
+    });
+
     it('T-WTC2: committer 缺省时不写任何身份配置', async () => {
       const commands: string[] = [];
       mockExecRecorder(commands);

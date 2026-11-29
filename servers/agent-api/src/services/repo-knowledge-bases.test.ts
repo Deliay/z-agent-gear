@@ -342,6 +342,7 @@ describe('repoKnowledgeBaseService', () => {
         cloudHostId: 'h1',
         cloudHostName: 'A 主机',
         workspaceId: 'ws-1',
+        workspaceName: '',
         scanSupported: true,
       },
       {
@@ -350,6 +351,7 @@ describe('repoKnowledgeBaseService', () => {
         cloudHostId: 'h2',
         cloudHostName: 'B 主机',
         workspaceId: 'ws-2',
+        workspaceName: '',
         scanSupported: false,
       },
     ]);
@@ -390,6 +392,7 @@ describe('repoKnowledgeBaseService', () => {
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
         workspaceId: 'ws-l1',
+        workspaceName: '项目甲',
         scanSupported: true,
       },
       {
@@ -398,6 +401,7 @@ describe('repoKnowledgeBaseService', () => {
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
         workspaceId: 'ws-l2',
+        workspaceName: '项目乙',
         scanSupported: true,
       },
       {
@@ -406,9 +410,12 @@ describe('repoKnowledgeBaseService', () => {
         cloudHostId: 'ctrl-l2',
         cloudHostName: '本地乙',
         workspaceId: 'ws-l3',
+        workspaceName: '项目丙',
         scanSupported: false,
       },
     ]);
+    // 同一控制器多工作区：workspaceId 唯一（前端 key/testid 依赖）
+    expect(new Set(hosts.map((host) => host.workspaceId)).size).toBe(hosts.length);
     expect(Controller.find).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'local', status: 'online' }),
     );

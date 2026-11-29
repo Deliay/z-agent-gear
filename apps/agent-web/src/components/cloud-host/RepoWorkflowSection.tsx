@@ -67,19 +67,24 @@ export default function RepoWorkflowSection({
     () => workspacesData?.controllerWorkspaces ?? [],
     [workspacesData],
   )
+  // 本地控制器只允许选/扫启用工作区（云电脑保持现状口径：#613 Phase 2）
+  const selectableWorkspaces = useMemo(
+    () => (isCloud ? workspaces : workspaces.filter((ws) => ws.isEnabled !== false)),
+    [workspaces, isCloud],
+  )
 
-  // 默认匹配云电脑 defaultWorkspace；未命中回退第一个工作区
+  // 默认匹配云电脑 defaultWorkspace；未命中回退第一个启用工作区（本地按启用过滤）
   useEffect(() => {
-    if (workspaces.length === 0) {
+    if (selectableWorkspaces.length === 0) {
       setWorkspaceId('')
       return
     }
-    if (workspaceId && workspaces.some((ws) => ws.id === workspaceId)) return
+    if (workspaceId && selectableWorkspaces.some((ws) => ws.id === workspaceId)) return
     const preferred = cloudHost?.defaultWorkspace
-      ? workspaces.find((ws) => ws.path === cloudHost.defaultWorkspace)
+      ? selectableWorkspaces.find((ws) => ws.path === cloudHost.defaultWorkspace)
       : undefined
-    setWorkspaceId((preferred ?? workspaces[0]).id)
-  }, [workspaces, workspaceId, cloudHost?.defaultWorkspace])
+    setWorkspaceId((preferred ?? selectableWorkspaces[0]).id)
+  }, [selectableWorkspaces, workspaceId, cloudHost?.defaultWorkspace])
 
   const scanEnabled = running && versionSupported && Boolean(workspaceId)
   const {
@@ -152,12 +157,12 @@ export default function RepoWorkflowSection({
           className="w-full rounded-md border bg-background px-3 py-2 text-sm"
           value={workspaceId}
           onChange={(e) => setWorkspaceId(e.target.value)}
-          disabled={workspaces.length === 0}
+          disabled={selectableWorkspaces.length === 0}
         >
-          {workspaces.length === 0 ? (
+          {selectableWorkspaces.length === 0 ? (
             <option value="">暂无工作区</option>
           ) : (
-            workspaces.map((ws: ControllerWorkspaceData) => (
+            selectableWorkspaces.map((ws: ControllerWorkspaceData) => (
               <option key={ws.id} value={ws.id}>
                 {ws.name}（{ws.path}）
               </option>
