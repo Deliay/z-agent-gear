@@ -17,6 +17,7 @@ import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
+import { acpAuthService } from './acp-auth-service.js';
 
 const SESSION_COMMAND_CHANNEL = 'session:command';
 const SESSION_MESSAGE_CHANNEL = 'session:message';
@@ -30,6 +31,9 @@ interface SessionCommandPayload {
   cwd?: string;
   path?: string;
   reason?: string;
+  /** ACP 认证命令字段（acp:authenticate 必填 methodId；input 仅内存透传，不落库不进日志） */
+  methodId?: string;
+  input?: Record<string, unknown>;
   externalSessionId?: string;
   acpSessionId?: string;
   modeId?: string;
@@ -191,6 +195,20 @@ export class SessionCommandService {
       await fsMkdirService.handleMkdir(command.requestId, command.controllerId, command.parentPath as string, command.folderName as string);
     } else if (command.type === 'fs:read-file' && command.requestId && command.controllerId && command.path) {
       await fsReadFileService.handleReadFile(command.requestId, command.controllerId, command.path as string, command.maxBytes);
+    } else if (command.type === 'acp:authenticate' && command.requestId && command.controllerId && command.sessionId && command.methodId) {
+      await acpAuthService.handleAuthenticate({
+        requestId: command.requestId,
+        sessionId: command.sessionId,
+        controllerId: command.controllerId,
+        methodId: command.methodId,
+        input: command.input,
+      });
+    } else if (command.type === 'acp:logout' && command.requestId && command.controllerId && command.sessionId) {
+      await acpAuthService.handleLogout({
+        requestId: command.requestId,
+        sessionId: command.sessionId,
+        controllerId: command.controllerId,
+      });
     } else if (command.type === 'workflow-templates:scan' && command.requestId && command.controllerId && command.path) {
       await workflowTemplatesService.handleScan(command.requestId, command.controllerId, command.path as string);
     } else if (command.type === 'knowledge-bases:scan' && command.requestId && command.controllerId && command.path) {

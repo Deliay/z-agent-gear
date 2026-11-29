@@ -30,6 +30,38 @@ interface ACPSession {
   userId: string;
 }
 
+/** Session 认证状态写口径（D4：controller-api 单一写方，start / resume / acp:auth:required / 认证登出结果同源） */
+export interface SessionAuthStateUpdate {
+  /** 是否需要认证（true=待认证 / false=已认证） */
+  authRequired?: boolean;
+  /** Agent 声明的认证方式（缺省不覆盖既有值） */
+  authMethods?: unknown[];
+}
+
+/**
+ * 统一写入 `sessions.authRequired` / `sessions.authMethods` 与能力缓存（`session:{id}:authRequired` /
+ * `:authMethods`，EX 86400）。仅写显式传入的字段，未传入字段保持原值（认证成功不清空 authMethods）。
+ */
+export async function applySessionAuthState(
+  sessionId: string,
+  state: SessionAuthStateUpdate,
+): Promise<void> {
+  const update: Record<string, unknown> = {};
+  if (state.authRequired !== undefined) update.authRequired = state.authRequired;
+  if (state.authMethods !== undefined) update.authMethods = state.authMethods;
+  if (Object.keys(update).length === 0) return;
+
+  await Session.findByIdAndUpdate(sessionId, update);
+
+  const redis = getRedisClient();
+  if (state.authMethods !== undefined) {
+    await redis.set(`session:${sessionId}:authMethods`, JSON.stringify(state.authMethods), 'EX', EXTERNAL_SESSION_CACHE_TTL);
+  }
+  if (state.authRequired !== undefined) {
+    await redis.set(`session:${sessionId}:authRequired`, String(state.authRequired), 'EX', EXTERNAL_SESSION_CACHE_TTL);
+  }
+}
+
 interface PendingRequest {
   requestId: string;
   resolve: (value: { success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown> }) => void;
@@ -189,7 +221,6 @@ export class ACPSessionManager {
         if (payload.configOptions) updateData.configOptions = payload.configOptions;
         if (payload.promptCapabilities) updateData.promptCapabilities = payload.promptCapabilities;
         if (payload.agentInfo) updateData.agentInfo = payload.agentInfo;
-        if (payload.authMethods) updateData.authMethods = payload.authMethods;
         if (payload.supportsAdditionalDirectories != null) {
           updateData.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
         }
@@ -197,16 +228,18 @@ export class ACPSessionManager {
           // 旧 controller 不上报时不覆盖历史快照（避免 undefined 抹掉）
           updateData.agentCapabilities = this.capCapabilitiesSnapshot(payload.capabilities);
         }
-        updateData.authRequired = Boolean(payload.authMethods?.length);
         await Session.findByIdAndUpdate(sessionId, updateData);
+        // 认证状态写口径与其他入口同源（D4）
+        await applySessionAuthState(sessionId, {
+          authRequired: Boolean(payload.authMethods?.length),
+          ...(payload.authMethods ? { authMethods: payload.authMethods } : {}),
+        });
         await this.cacheModes(sessionId, payload.modes, payload.currentModeId, payload.currentModel, payload.availableModels, payload.currentModelId);
         await this.cacheConfigOptions(sessionId, payload.configOptions);
         await this.cacheCapabilities(sessionId, {
           promptCapabilities: payload.promptCapabilities,
           agentInfo: payload.agentInfo,
-          authMethods: payload.authMethods,
           supportsAdditionalDirectories: payload.supportsAdditionalDirectories,
-          authRequired: payload.authMethods?.length ? true : undefined,
         });
         const statusExtra: Record<string, unknown> = {};
         if (payload.modes?.length) statusExtra.modes = payload.modes;
@@ -654,7 +687,6 @@ export class ACPSessionManager {
         if (payload.configOptions) updateData.configOptions = payload.configOptions;
         if (payload.promptCapabilities) updateData.promptCapabilities = payload.promptCapabilities;
         if (payload.agentInfo) updateData.agentInfo = payload.agentInfo;
-        if (payload.authMethods) updateData.authMethods = payload.authMethods;
         if (payload.supportsAdditionalDirectories != null) {
           updateData.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
         }
@@ -662,8 +694,12 @@ export class ACPSessionManager {
           // 旧 controller 不上报时不覆盖历史快照（避免 undefined 抹掉）
           updateData.agentCapabilities = this.capCapabilitiesSnapshot(payload.capabilities);
         }
-        updateData.authRequired = Boolean(payload.authMethods?.length);
         await Session.findByIdAndUpdate(sessionId, updateData);
+        // 认证状态写口径与其他入口同源（D4）
+        await applySessionAuthState(sessionId, {
+          authRequired: Boolean(payload.authMethods?.length),
+          ...(payload.authMethods ? { authMethods: payload.authMethods as unknown as Array<Record<string, unknown>> } : {}),
+        });
         await this.refreshSessionCache(sessionId);
         await this.cacheConfigOptions(sessionId, payload.configOptions);
         const statusExtra: Record<string, unknown> = {};

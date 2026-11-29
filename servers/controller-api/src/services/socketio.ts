@@ -21,6 +21,7 @@ import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
+import { acpAuthService } from './acp-auth-service.js';
 import { gatewayRelayService } from './gateway-relay.js';
 import { permissionManager } from './permission-manager.js';
 import { elicitationManager } from './elicitation-manager.js';
@@ -525,6 +526,46 @@ export function createSocketIOServer(
         await acpSessionManager.handleInitialConfigResult(payload);
       } catch (err) {
         logger.error({ event: 'acp:initial-config:result', err, sessionId: payload?.sessionId }, 'ACP initial-config result error');
+      }
+    });
+
+    onEvent(socket, 'acp:auth:required', async (payload: {
+      sessionId: string;
+      authMethods?: Array<{ id: string; kind?: string | null; name?: string | null; description?: string | null; url?: string | null }>;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpAuthService.handleAuthRequired(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:auth:required', err, sessionId: payload?.sessionId }, 'ACP auth required error');
+      }
+    });
+
+    onEvent(socket, 'acp:authenticate:result', async (payload: {
+      requestId?: string;
+      sessionId: string;
+      success: boolean;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpAuthService.handleAuthenticateResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:authenticate:result', err, sessionId: payload?.sessionId }, 'ACP authenticate result error');
+      }
+    });
+
+    onEvent(socket, 'acp:logout:result', async (payload: {
+      requestId?: string;
+      sessionId: string;
+      success: boolean;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpAuthService.handleLogoutResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:logout:result', err, sessionId: payload?.sessionId }, 'ACP logout result error');
       }
     });
 
