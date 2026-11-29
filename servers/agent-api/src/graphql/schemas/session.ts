@@ -323,7 +323,15 @@ export const sessionTypeDefs = `#graphql
     messageCount: Int
   }
 
-  type DeleteHistorySessionPayload {
+  type AuthenticateSessionPayload {
+  success: Boolean!
+  # 认证后是否仍需认证（成功=false；失败/超时=true）
+  authRequired: Boolean
+  # 失败原因（含超时 authentication timed out）
+  error: String
+}
+
+type DeleteHistorySessionPayload {
     success: Boolean!
     syncedToAgent: Boolean!
     error: String
@@ -448,6 +456,10 @@ export const sessionTypeDefs = `#graphql
     setSessionModel(sessionId: ID!, modelId: String!): Boolean!
     setSessionConfigOption(sessionId: ID!, configId: String!, value: String!): Boolean!
     deleteHistorySession(sessionId: ID!, syncAgent: Boolean = true): DeleteHistorySessionPayload!
+    # 提交 ACP 认证（失败走 {success:false, authRequired:true, error}，含超时；非本人抛 Session not found）
+    authenticateAcpSession(sessionId: ID!, methodId: String!, input: JSON): AuthenticateSessionPayload!
+    # ACP 登出（成功 true；失败/超时抛 GraphQLError）
+    logoutAcpSession(sessionId: ID!): Boolean!
     refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
     # 删除该 controllerId+acpServerType 的探测缓存并立即重新探测（失败返回空选项）
     refreshAcpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!

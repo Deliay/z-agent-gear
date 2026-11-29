@@ -38,6 +38,26 @@ src/
   `markTodoAsResponded` / `markElicitationCompleted` 缺 `userId` 直接返回 false（Mongoose 会剥离 undefined 条件，必须显式拒绝）。
 - 新增或修改 `Session` 字段级 resolver 时，必须在 `graphql/resolvers/index.ts` 的 `Session` 键登记，否则线上字段不生效（backend-rules 陷阱）。
 
+## ACP 认证（authenticate / logout，#628）
+
+- **服务层单一读写口**：`services/session-auth-service.ts` —— `authenticate({userId, sessionId, methodId, input})`
+  先做归属校验（`Session.findOne({_id, ...actorFilter(userId)})`，非本人/不存在统一抛 `Session not found`），
+  再发布 `session:command` `acp:authenticate`（`requestId` = randomUUID，`input` 仅内存透传、不落库不进日志）/
+  `acp:logout`，最后轮询 controller-api 结果键 `acp:authenticate:{requestId}` / `acp:logout:{requestId}`
+  （`AUTH_POLL_INTERVAL_MS=500` × `AUTH_POLL_ATTEMPTS=120` = 60s 上限，D2）。
+- **GraphQL 语义（D10）**：`authenticateAcpSession` 失败/超时返回 `{success:false, authRequired:true, error}`，
+  超时文案 `authentication timed out`；`logoutAcpSession` 返回 `Boolean!`，失败/超时抛 `GraphQLError`
+  （error 逐字透传，超时 `logout timed out`）。schema 与契约 `AuthenticateSessionPayload` / 两 mutation 双写，
+  守卫见 `graphql/schemas/session.test.ts`（T-AGG1）与 `graphql/resolvers/index.test.ts`（T-AGG2）。
+- **SSE 增量事件**：`session-auth-subscriber.ts` 订阅 `session:auth` 通道（controller-api 发布）→
+  `sessionSSEService.broadcastAuthRequired(sessionId, authMethods)` / `broadcastAuthChanged(sessionId, authRequired, error?)`
+  → 会话级 SSE `auth:required` / `auth:changed`（`contracts/agent-session.openapi.yaml`）；连接建立初态**不推送**
+  （由 GraphQL `Session.authRequired` / `Session.authMethods` 兜底，D14）。
+- 返回/数据来源：`sessions.authRequired` / `authMethods` 由 controller-api 单一写方落库（agent-api 只读，
+  `mapSession` 透出，`mapAuthMethods` kind 白名单 `env_var/terminal/agent`，非法置 null）。
+- 回归：`session-auth-service.test.ts`（T-AGS1~4）、`session-auth-subscriber.test.ts`（T-SSE3）、
+  `session-sse.test.ts`（T-SSE1/2）、schema/resolver 守卫。
+
 ## 会话交互卡片（sessioninteractions）
 
 > 需求 #490；契约 `contracts/agent-session.graphql` / `workflow.graphql`；计划

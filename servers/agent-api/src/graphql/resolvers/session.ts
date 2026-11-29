@@ -9,6 +9,7 @@ import { inferModelSource } from '../../services/model-source.js';
 import { cloudHostService } from '../../services/cloud-host-service.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
+import { sessionAuthService } from '../../services/session-auth-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -376,6 +377,46 @@ export const sessionResolvers = {
       }
       try {
         return await sessionService.setArchived(context.currentUser.id, args.id, args.archived);
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // ACP 认证（契约 §619-620）：失败走 {success:false, error}（服务层统一文案），非本人抛 Session not found
+    authenticateAcpSession: async (
+      _parent: unknown,
+      args: { sessionId: string; methodId: string; input?: Record<string, unknown> | null },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionAuthService.authenticate({
+          userId: context.currentUser.id,
+          sessionId: args.sessionId,
+          methodId: args.methodId,
+          ...(args.input != null ? { input: args.input } : {}),
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // ACP 登出：成功 true；失败/超时抛 GraphQLError（error 逐字透传）
+    logoutAcpSession: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionAuthService.logout({
+          userId: context.currentUser.id,
+          sessionId: args.sessionId,
+        });
       } catch (err) {
         if (err instanceof GraphQLError) throw err;
         throw new GraphQLError((err as Error).message);
