@@ -771,6 +771,7 @@ export const GET_MCP_SERVERS = gql`
       transport
       source
       enabled
+      systemAutoInjected
       command
       url
       hostname
@@ -1088,6 +1089,7 @@ export const SETTINGS_OVERVIEW = gql`
         transport
         source
         enabled
+        systemAutoInjected
         command
         url
         hostname

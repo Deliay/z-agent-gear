@@ -159,7 +159,7 @@ describe('McpDefaultSection', () => {
     expect(screen.getByLabelText('MCP B')).toBeChecked()
   })
 
-  it('C-11: MCP_SERVER_NOT_SELECTABLE 映射为平台云工具专用提示', async () => {
+  it('C-11: MCP_SERVER_NOT_SELECTABLE 映射为系统自动注入平台服务提示', async () => {
     mockSaveDefaultMcp.mockRejectedValueOnce(new Error('MCP_SERVER_NOT_SELECTABLE'))
     render(<McpDefaultSection controller={makeController()} />)
 
@@ -167,9 +167,121 @@ describe('McpDefaultSection', () => {
 
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain(
-        '平台云工具服务由系统自动注入，不可手动选择',
+        '系统自动注入的平台服务不可手动选择',
       ),
     )
+  })
+
+  it('T-PAS6: 系统自动注入的平台服务不作为可选项，仅只读展示', () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        mcpServers: [
+          ...servers,
+          {
+            id: 'p1',
+            name: 'agent-session-preview-tools',
+            source: 'platform',
+            enabled: true,
+            status: 'active',
+            systemAutoInjected: true,
+          },
+          {
+            id: 'p2',
+            name: 'agent-workgroup-tools',
+            source: 'platform',
+            enabled: true,
+            status: 'active',
+            systemAutoInjected: true,
+          },
+          {
+            id: 'a1',
+            name: 'agent-workflow-admin-tools',
+            source: 'platform',
+            enabled: true,
+            status: 'active',
+            systemAutoInjected: false,
+          },
+        ],
+      },
+      loading: false,
+    })
+    render(
+      <McpDefaultSection
+        controller={makeController({ defaultMcp: { useAllEnabled: false, serverIds: [] } })}
+      />,
+    )
+
+    // 系统自动注入服务不可勾选（曾经会渲染 checkbox，勾选保存报 MCP_SERVER_NOT_SELECTABLE）
+    expect(screen.queryByLabelText('agent-session-preview-tools')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('agent-workgroup-tools')).not.toBeInTheDocument()
+    // agent-workflow-admin-tools 属于用户可按需勾选的平台工具集
+    expect(screen.getByLabelText('agent-workflow-admin-tools')).toBeInTheDocument()
+
+    const autoInjected = screen.getByTestId('platform-auto-injected-servers')
+    expect(autoInjected).toHaveTextContent('系统自动注入')
+    expect(autoInjected).toHaveTextContent('agent-session-preview-tools')
+    expect(autoInjected).toHaveTextContent('agent-workgroup-tools')
+  })
+
+  it('T-PAS7: 全量注入计数与勾选集合不含系统自动注入服务', () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        mcpServers: [
+          ...servers,
+          {
+            id: 'p1',
+            name: 'agent-session-preview-tools',
+            source: 'platform',
+            enabled: true,
+            status: 'active',
+            systemAutoInjected: true,
+          },
+        ],
+      },
+      loading: false,
+    })
+    render(<McpDefaultSection controller={makeController()} />)
+
+    expect(screen.getByText('已启用 2 个 MCP 服务，全部自动注入')).toBeInTheDocument()
+  })
+
+  it('T-PAS8: 历史 defaultMcp 残留的平台服务 id 读侧剔除，保存只提交可选 id', async () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        mcpServers: [
+          ...servers,
+          {
+            id: 'p1',
+            name: 'agent-session-preview-tools',
+            source: 'platform',
+            enabled: true,
+            status: 'active',
+            systemAutoInjected: true,
+          },
+        ],
+      },
+      loading: false,
+    })
+    render(
+      <McpDefaultSection
+        controller={makeController({
+          defaultMcp: { useAllEnabled: false, serverIds: ['m1', 'p1'] },
+        })}
+      />,
+    )
+
+    // 不误报为「已删除条目」
+    expect(
+      screen.queryByText('已选择的 MCP 中有已删除条目，请重新选择'),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存默认 MCP' }))
+
+    await waitFor(() => {
+      expect(mockSaveDefaultMcp).toHaveBeenCalledWith({
+        variables: { controllerId: 'ctrl-1', useAllEnabled: false, serverIds: ['m1'] },
+      })
+    })
   })
 
   it('MCP_SERVER_NOT_FOUND 映射为中文提示', async () => {

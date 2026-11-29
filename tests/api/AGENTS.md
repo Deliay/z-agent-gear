@@ -964,6 +964,13 @@ pnpm test
   重名 / 删除未命中错误文案逐字；匿名访问 endpoint 仍 401、他人网关列表为空。
 - 前置：`aspire start`（agent-api + controller-api）+ `INTERNAL_API_TOKEN`（开户）；无需 `MONGODB_URI`。
 
+## 平台自动注入 MCP 语义（`src/agent-api/mcp-server.test.ts`，#615）
+
+- `mcpServers` 读路径幂等装配 9 个系统自动注入平台服务（**无需先建会话**），出参 `systemAutoInjected=true`；
+  `agent-workflow-admin-tools` 等可勾选装配的服务为 `false`。服务端名单单一来源见 agent-api
+  `services/platform-mcp-servers.ts`，前端据此过滤可勾选列表（不再硬编码服务名）。
+- 前置：`aspire start`（agent-api + controller-api）+ `INTERNAL_API_TOKEN`（开户）。
+
 ## 第三方登录 OAuth/OIDC（#503）
 
 | 文件 | 说明 |

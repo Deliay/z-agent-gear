@@ -1346,6 +1346,8 @@ export interface McpServerData {
   transport: string
   source: 'proxy' | 'manual' | 'platform'
   enabled: boolean
+  /** 派生字段：true = 服务端按会话类型自动注入，用户不可手动勾选（#615） */
+  systemAutoInjected: boolean
   command: string | null
   url: string | null
   hostname: string | null

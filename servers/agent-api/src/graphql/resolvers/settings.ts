@@ -14,6 +14,7 @@ import { modelService } from '../../services/model.js';
 import { providerService } from '../../services/provider.js';
 import { valutService } from '../../services/valut-service.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
+import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
 import { mapMcpServer } from './mcp-server.js';
 import type { AuthContext } from './auth.js';
 
@@ -85,8 +86,9 @@ export const settingsResolvers = {
         ),
         degrade<Doc[]>(
           async () => {
-            // 与 mcpServers 查询同口径：读路径确保平台工作流工具集已注册
+            // 与 mcpServers 查询同口径：读路径确保平台工作流工具集与系统自动注入服务已注册
             await ensureAdminToolsServer(userId);
+            await ensurePlatformMcpServers(userId);
             const servers = await McpServer.find({ userId }).sort({ createdAt: -1 }).lean();
             return servers.map((server) => mapMcpServer(server as never)) as unknown as Doc[];
           },

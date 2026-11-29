@@ -16,24 +16,14 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { McpServer } from '../models/mcp-server.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { mcpEndpointService, type CustomMcpSnapshotEntry } from './mcp-endpoint.js';
-import { ensureCloudHostToolsServer, CLOUD_HOST_TOOLS_SERVER_NAME } from './cloud-host-tools.js';
-import {
-  ensureSessionPreviewToolsServer,
-  SESSION_PREVIEW_TOOLS_SERVER_NAME,
-} from './session-preview-tools.js';
-import { ensureValutToolsServer, VALUT_TOOLS_SERVER_NAME } from './valut-tools.js';
-import { ensureCustomToolsServer, CUSTOM_TOOLS_SERVER_NAME } from './custom-tools-mcp.js';
-import {
-  ensureKnowledgeBaseToolsServer,
-  KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-} from './knowledge-base-tools.js';
-import { ensureGatewayToolsServer, GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
-import {
-  ensureWorkgroupToolsServer,
-  WORKGROUP_TOOLS_SERVER_NAME,
-  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
-  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
-} from './workgroup/platform-servers.js';
+import { ensureCloudHostToolsServer } from './cloud-host-tools.js';
+import { ensureSessionPreviewToolsServer } from './session-preview-tools.js';
+import { ensureValutToolsServer } from './valut-tools.js';
+import { ensureCustomToolsServer } from './custom-tools-mcp.js';
+import { ensureKnowledgeBaseToolsServer } from './knowledge-base-tools.js';
+import { ensureGatewayToolsServer } from './gateway-tools.js';
+import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
+import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
@@ -454,25 +444,12 @@ export class SessionService {
     // 未显式指定（含 undefined）时按控制器 defaultMcp 解析；显式空数组表示不注入。
     let mcpServerIds = input.mcpServerIds;
     if (mcpServerIds === undefined) {
-      // 平台内置服务（agent-cloud-host-tools / agent-session-preview-tools / agent-valut-tools /
-      // agent-custom-tools / agent-knowledge-base-tools / agent-gateway-tools）仅由会话创建时自动并入
+      // 平台内置服务（见 PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES 单一来源）仅由会话创建时自动并入
       // （与前端可选列表口径一致），不作为「默认 MCP」候选（裁决 5：排除口径 $ne → $nin）。
       const enabledServers = await McpServer.find({
         userId,
         enabled: true,
-        name: {
-          $nin: [
-            CLOUD_HOST_TOOLS_SERVER_NAME,
-            SESSION_PREVIEW_TOOLS_SERVER_NAME,
-            VALUT_TOOLS_SERVER_NAME,
-            CUSTOM_TOOLS_SERVER_NAME,
-            KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-            GATEWAY_TOOLS_SERVER_NAME,
-            WORKGROUP_TOOLS_SERVER_NAME,
-            WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
-            WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
-          ],
-        },
+        name: { $nin: PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES },
       })
         .select('_id')
         .lean();

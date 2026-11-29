@@ -1,4 +1,9 @@
 import { McpServer } from '../../models/mcp-server.js';
+import {
+  WORKGROUP_TOOLS_SERVER_NAME,
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
+} from '../platform-mcp-servers.js';
 
 /**
  * Workgroup 三组平台 MCP 的注册与装配单一来源（提案 §3.2）。
@@ -7,12 +12,17 @@ import { McpServer } from '../../models/mcp-server.js';
  * 避免 `session → handler → service → session` 的循环依赖。
  */
 
-/** 全部会话公共装配：拉起工作组、列出工作组 */
-export const WORKGROUP_TOOLS_SERVER_NAME = 'agent-workgroup-tools';
-/** 仅工作组内会话装配：成员五能力 */
-export const WORKGROUP_MEMBER_TOOLS_SERVER_NAME = 'agent-workgroup-member-tools';
-/** 仅 @orchestrator 会话装配：创建/销毁角色 */
-export const WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME = 'agent-workgroup-orchestrator-tools';
+/**
+ * 三组平台 MCP 服务名（单一来源：`services/platform-mcp-servers.ts`）——
+ * `agent-workgroup-tools` 全部会话公共装配（拉起/列出工作组）；
+ * `agent-workgroup-member-tools` 仅工作组内会话装配（成员五能力）；
+ * `agent-workgroup-orchestrator-tools` 仅 @orchestrator 会话装配（创建/销毁角色）。
+ */
+export {
+  WORKGROUP_TOOLS_SERVER_NAME,
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
+};
 
 export const WORKGROUP_PLATFORM_SERVER_NAMES = [
   WORKGROUP_TOOLS_SERVER_NAME,

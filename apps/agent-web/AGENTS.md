@@ -60,8 +60,8 @@ pnpm run preview  # Preview production build
 ## 新建会话与「+」列表刷新
 
 - **工作区/工作流列表实时刷新**：`NewSessionDialog` 的 `GET_CONTROLLER_WORKSPACES_ENABLED`、`InstantiateWorkflowDialog` 的来源查询、`WorkflowSection` 的来源列表统一 `cache-and-network` + 打开/挂载 `refetch()`；加载分支只认 `loading && !data`，刷新期间不卸载表单、不清空输入，失败展示「刷新失败，可重试」并保留旧列表。
-- **默认 MCP 预选**：按 `controller.defaultMcp` 在「打开 / 切换控制器」时计算一次（`useAllEnabled=false` 取 `serverIds` 与已启用集合交集，否则全部已启用）；用户调整后后台轮询不得覆盖。提交时**显式传数组**：`[]` = 不注入，`undefined` 才走服务端默认。
-- **默认 MCP 设置**：控制器配置页「默认 MCP」页签（`McpDefaultSection`）保存 `SET_CONTROLLER_DEFAULT_MCP`；`MCP_SERVER_NOT_FOUND` 映射为「所选 MCP 已停用或不存在，请重新选择」，成功后提示「对后续新建会话生效」。移动端 tab 常驻滚动容器外。
+- **默认 MCP 预选**：按 `controller.defaultMcp` 在「打开 / 切换控制器」时计算一次（`useAllEnabled=false` 取 `serverIds` 与已启用集合交集，否则全部已启用）；用户调整后后台轮询不得覆盖。提交时**显式传数组**：`[]` = 不注入，`undefined` 才走服务端默认。可勾选集合排除 `systemAutoInjected=true` 的平台服务（服务端派生，见 agent-api `platform-mcp-servers.ts`），这些服务在对话框内以「系统自动注入」只读分组展示，不参与预选、勾选与提交（#615）。
+- **默认 MCP 设置**：控制器配置页「默认 MCP」页签（`McpDefaultSection`）保存 `SET_CONTROLLER_DEFAULT_MCP`；`MCP_SERVER_NOT_FOUND` 映射为「所选 MCP 已停用或不存在，请重新选择」，`MCP_SERVER_NOT_SELECTABLE` 映射为「系统自动注入的平台服务不可手动选择」，成功后提示「对后续新建会话生效」。可勾选列表过滤 `systemAutoInjected=true`（服务端派生），此类服务以 `data-testid="platform-auto-injected-servers"` 只读分组展示（#615）；「MCP 目录」（`McpRegistrySection`）对同类服务展示「系统自动注入」徽标并禁用启停（禁用会破坏会话装配）。移动端 tab 常驻滚动容器外。
 - **模式/模型前置选择**：选定 ACP 工具后读 `acpServerOptions`（与工作流节点同源），下拉首项「默认」= 不传 `modeId/modelId`；「刷新」调 `refreshAcpServerOptions` 后就地替换选项，探测中/无选项不阻断提交。`onCreate` 为 **10 个位置参数**（`controllerId, acpServerType, workspaceId, enableWorktree?, worktreeBranchSuffix?, mcpServerIds?, existingWorktreePath?, modeId?, modelId?, customMcpServerIds?`），三个调用点 `Sidebar`、`SessionPage`、`WorktreeSidebarGroup` 必须同步透传全部参数（`WorktreeSidebarGroup` 的 `existingWorktreePath` 回退预选路径）；每个调用点保留映射单测，防止位置参数演进漏改。
 - **自定义 MCP 分组（D9）**：`NewSessionDialog` 的 MCP 选择分两组——「MCP 服务」组（`GET_MCP_SERVERS`，过滤口径 `enabled && name !== agent-cloud-host-tools` 不变）+「自定义 MCP（工作区）」组（`GET_CUSTOM_MCP_SERVERS`）；两组勾选状态独立，自定义组**无控制器默认注入语义、缺省不勾选**。第 10 参仅在勾选时携带；三调用点以条件展开注入 `input.customMcpServerIds`——`undefined`/`[]` 一律**不下发该键**，保持旧报文形状（服务端 `[]` 与缺省同义，均为不注入）。
 

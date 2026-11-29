@@ -53,6 +53,8 @@ interface McpServer {
   source: string;
   enabled: boolean;
   status: string;
+  /** 派生字段：true = 服务端按会话类型自动注入，用户不可手动勾选 */
+  systemAutoInjected?: boolean;
 }
 
 interface GetMcpServersData {
@@ -86,8 +88,6 @@ interface NewSessionDialogProps {
 
 /** Radix Select 不接受空字符串 value；用哨兵表示「不传」 */
 const DEFAULT_OPTION_VALUE = '__default__';
-/** 云会话自动装配的平台 MCP，前端不作为可选项 */
-const AGENT_CLOUD_HOST_TOOLS_MCP = 'agent-cloud-host-tools';
 
 export default function NewSessionDialog({
   controllers,
@@ -150,9 +150,14 @@ export default function NewSessionDialog({
   // 「自定义 MCP（工作区）」组：随 x-workspace-id 上下文切换，与个人级 MCP 分组展示
   const { data: customMcpData } = useQuery<GetCustomMcpServersData>(GET_CUSTOM_MCP_SERVERS);
 
-  // 云会话由服务端自动并入 agent-cloud-host-tools，前端不作为可选项
-  const enabledMcpServers = (mcpData?.mcpServers ?? []).filter(
-    (s) => s.enabled && s.name !== AGENT_CLOUD_HOST_TOOLS_MCP,
+  // 系统自动注入的平台服务（#615）：由服务端 systemAutoInjected 派生，不作为可勾选项
+  const enabledMcpServers = useMemo(
+    () => (mcpData?.mcpServers ?? []).filter((s) => s.enabled && !s.systemAutoInjected),
+    [mcpData],
+  );
+  const autoInjectedMcpServers = useMemo(
+    () => (mcpData?.mcpServers ?? []).filter((s) => s.enabled && s.systemAutoInjected),
+    [mcpData],
   );
   const customMcpServers = customMcpData?.customMcpServers ?? [];
   const filteredMcpServers = mcpSearch
@@ -581,7 +586,9 @@ export default function NewSessionDialog({
                     : '按控制器默认设置预选，可调整；全部取消则不注入'}
                 </p>
                 {enabledMcpServers.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">暂无已启用的 MCP 服务</p>
+                  <p className="text-sm text-muted-foreground">
+                    {autoInjectedMcpServers.length > 0 ? '暂无可选 MCP 服务' : '暂无已启用的 MCP 服务'}
+                  </p>
                 ) : (
                   <>
                     {enabledMcpServers.length > 8 && (
@@ -620,6 +627,28 @@ export default function NewSessionDialog({
                       )}
                     </div>
                   </>
+                )}
+
+                {autoInjectedMcpServers.length > 0 && (
+                  <div
+                    data-testid="new-session-auto-injected-mcp"
+                    className="mt-3 rounded-md border border-border bg-muted/40 p-2"
+                  >
+                    <p className="text-xs font-medium text-foreground">系统自动注入</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      以下平台服务随会话自动装配，无需也无法在此勾选
+                    </p>
+                    <ul className="mt-1 space-y-0.5">
+                      {autoInjectedMcpServers.map((server) => (
+                        <li
+                          key={server.id}
+                          className="truncate text-xs text-muted-foreground"
+                        >
+                          {server.name}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </div>
             </div>

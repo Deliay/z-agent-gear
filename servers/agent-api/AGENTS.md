@@ -70,6 +70,10 @@ src/
 
 ## 默认 MCP 与 ACP 选项缓存
 
+- **平台自动注入名单单一来源（#615）**：`services/platform-mcp-servers.ts` 为**叶子模块（零 import）**，导出 9 个平台服务名常量、`PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES` 与 `isPlatformAutoInjectedMcpServer()`；各服务模块（`cloud-host-tools` / `session-preview-tools` / `valut-tools` / `custom-tools-mcp` / `knowledge-base-tools` / `gateway-tools` / `workgroup/platform-servers`）从此处 re-export 自己的服务名。**叶子化是硬约束**：`cloud-host-tools → cloud-host-workload-service → cloud-host-service → session.ts` 反向依赖使「名单模块 import 服务模块」形成循环，会让服务名常量在求值期变 `undefined`（修复时实测）。
+- **三处口径共用名单**：`sessionService.create` 的默认 MCP 候选 `$nin`、`controllerService.setDefaultMcp` 的 `$nin`/`$in`（选平台服务仍 `MCP_SERVER_NOT_SELECTABLE`）、读出参派生 `McpServer.systemAutoInjected` 全部引用同一常量，禁止再逐处枚举服务名（`services/workgroup/handler.test.ts` 的 T-WGMCP9 静态守卫）。
+- **读路径幂等装配**：`services/platform-mcp-ensure.ts` 的 `ensurePlatformMcpServers(userId)` 并行 ensure 名单内全部平台服务；`Query.mcpServers` 与 `settingsOverview.mcpServers` 分支在查询前调用（与既有 `ensureAdminToolsServer` 同点），使从未建过会话的用户也能在设置页看到完整平台服务清单（只读展示）。该文件与叶子名单分文件的原因同上（需要 import 服务模块）。
+- **`McpServer.systemAutoInjected: Boolean!`** 为字段级派生 resolver（`graphql/resolvers/mcp-server.ts` 的 `McpServer` 键，已登记 `resolvers/index.ts`），不落库、不做迁移；前端据此过滤可勾选列表，不再硬编码服务名。
 - **默认 MCP 口径**：`Controller.defaultMcp`（`{useAllEnabled, serverIds}`）为字段级 resolver，历史行归一为 `{useAllEnabled:true, serverIds:[]}`，并剔除已删除 MCP id。`setControllerDefaultMcp` 校验 `MCP_SERVER_NOT_FOUND` 后落库。
 - **会话注入（`services/session.ts` 的 `resolveInitialMcpServerIds` 纯函数）**：`CreateSessionInput.mcpServerIds` **undefined 才走控制器默认**（`useAllEnabled` → 全部已启用；否则 `serverIds ∩ 已启用`）；显式 `[]` 表示不注入。云会话额外自动并入 `agent-cloud-host-tools`，与用户选择互不影响。
 - **选项缓存**：controller-api `acp:options:<controllerId>:<serverType>` 成功 TTL 300s、失败 60s；`refreshAcpServerOptions` 主动清缓存并重探测（失败返回空选项，不阻断建会话）；`Model` mutation（增删改/排序/启停）经 `services/acp-options-cache.ts` 的 SCAN 失效当前用户全部控制器缓存；后台（系统内置 / global）模型变更不在 agent-api 作用域内，最长由 300s TTL 兜底（PRD v1.2 取舍），「刷新」按钮可立即重取。

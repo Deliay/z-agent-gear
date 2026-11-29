@@ -21,6 +21,8 @@ interface McpServerItem {
   source: string
   enabled: boolean
   status: string
+  /** 派生字段：true = 服务端按会话类型自动注入，用户不可手动勾选 */
+  systemAutoInjected?: boolean
 }
 
 interface GetMcpServersData {
@@ -35,7 +37,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 function parseError(error: unknown): string {
   const message = error instanceof Error ? error.message : ''
-  if (message.includes('MCP_SERVER_NOT_SELECTABLE')) return '平台云工具服务由系统自动注入，不可手动选择'
+  if (message.includes('MCP_SERVER_NOT_SELECTABLE')) return '系统自动注入的平台服务不可手动选择'
   if (message.includes('MCP_SERVER_NOT_FOUND')) return '所选 MCP 已停用或不存在，请重新选择'
   if (message.includes('Controller not found')) return '控制器不存在或已删除'
   return message || '保存失败，请稍后重试'
@@ -84,13 +86,21 @@ export default function McpDefaultSection({ controller }: McpDefaultSectionProps
   }, [controller.id, defaultMcp?.useAllEnabled, serverIdsKey])
 
   const servers = useMemo(
-    // 云会话由服务端自动并入 agent-cloud-host-tools，不作为可配置项
-    () => (mcpData?.mcpServers ?? []).filter((server) => server.name !== 'agent-cloud-host-tools'),
+    // 系统自动注入的平台服务（#615）不可手动勾选：只读展示，避免勾选保存报 MCP_SERVER_NOT_SELECTABLE
+    () => (mcpData?.mcpServers ?? []).filter((server) => !server.systemAutoInjected),
+    [mcpData],
+  )
+  const autoInjectedServers = useMemo(
+    () => (mcpData?.mcpServers ?? []).filter((server) => server.systemAutoInjected),
     [mcpData],
   )
   const enabledServers = servers.filter((server) => server.enabled)
-  const effectiveSelection = useAllEnabled ? enabledServers.map((s) => s.id) : serverIds
-  const staleIds = serverIds.filter((id) => !servers.some((s) => s.id === id))
+  // 历史 defaultMcp 可能残留平台自动注入服务 id（曾按旧校验口径保存成功）：读侧统一剔除，
+  // 避免保存时再次命中原有 MCP_SERVER_NOT_SELECTABLE，也避免显示为「已删除条目」。
+  const autoInjectedIdSet = new Set(autoInjectedServers.map((server) => server.id))
+  const visibleServerIds = serverIds.filter((id) => !autoInjectedIdSet.has(id))
+  const effectiveSelection = useAllEnabled ? enabledServers.map((s) => s.id) : visibleServerIds
+  const staleIds = visibleServerIds.filter((id) => !servers.some((s) => s.id === id))
 
   const toggleServer = (serverId: string, checked: boolean) => {
     dirtyRef.current = true
@@ -106,7 +116,7 @@ export default function McpDefaultSection({ controller }: McpDefaultSectionProps
         variables: {
           controllerId: controller.id,
           useAllEnabled,
-          serverIds: useAllEnabled ? [] : serverIds,
+          serverIds: useAllEnabled ? [] : visibleServerIds,
         },
       })
       // N-2：保存成功后解除 dirty，并立即回写服务端权威值（不能永久短路同步 effect）
@@ -129,6 +139,7 @@ export default function McpDefaultSection({ controller }: McpDefaultSectionProps
         <CardTitle>默认 MCP</CardTitle>
         <CardDescription>
           新建会话时默认注入的 MCP 服务；会话内仍可单独调整。Git 项目自动创建的会话同样生效。
+          系统自动注入的平台服务不可勾选，仅作展示。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -193,10 +204,34 @@ export default function McpDefaultSection({ controller }: McpDefaultSectionProps
           </div>
         )}
 
+        {autoInjectedServers.length > 0 && (
+          <div
+            data-testid="platform-auto-injected-servers"
+            className="rounded-md border border-border bg-muted/40 p-3"
+          >
+            <p className="text-sm font-medium text-foreground">系统自动注入</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              以下平台服务由会话按类型自动装配，无需也无法在此勾选
+            </p>
+            <ul className="mt-2 space-y-1">
+              {autoInjectedServers.map((server) => (
+                <li key={server.id} className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+                    {server.name}
+                  </span>
+                  <Badge variant="outline" className="shrink-0">
+                    系统自动注入
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {!useAllEnabled && staleIds.length > 0 && (
           <p className="text-xs text-warning-text">已选择的 MCP 中有已删除条目，请重新选择</p>
         )}
-        {!useAllEnabled && serverIds.length === 0 && (
+        {!useAllEnabled && visibleServerIds.length === 0 && (
           <p className="text-xs text-muted-foreground">未选择任何 MCP：新建会话不注入 MCP</p>
         )}
         {error && (

@@ -10,7 +10,9 @@ import {
   type CloudHostWorkloadService,
 } from './cloud-host-workload-service.js';
 
-export const CLOUD_HOST_TOOLS_SERVER_NAME = 'agent-cloud-host-tools';
+import { CLOUD_HOST_TOOLS_SERVER_NAME } from './platform-mcp-servers.js';
+
+export { CLOUD_HOST_TOOLS_SERVER_NAME };
 
 interface ToolDefinition {
   name: string;

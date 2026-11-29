@@ -11,6 +11,9 @@ vi.mock('../../services/controller-key.js', () => ({
 vi.mock('../../services/workflow/admin-tools.js', () => ({
   ensureAdminToolsServer: vi.fn(),
 }));
+vi.mock('../../services/platform-mcp-ensure.js', () => ({
+  ensurePlatformMcpServers: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('../../models/mcp-server.js', () => ({
   McpServer: { find: vi.fn() },
 }));
@@ -44,6 +47,7 @@ import { providerService } from '../../services/provider.js';
 import { modelService } from '../../services/model.js';
 import { controllerKeyService } from '../../services/controller-key.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
+import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
 import { McpServer } from '../../models/mcp-server.js';
 import { valutService } from '../../services/valut-service.js';
 import { customMcpService } from '../../services/custom-mcp-service.js';
@@ -96,6 +100,7 @@ describe('settingsOverview resolver', () => {
     const result = await settingsResolvers.Query.settingsOverview({}, {}, ctx);
 
     expect(ensureAdminToolsServer).toHaveBeenCalledWith('user-1');
+    expect(ensurePlatformMcpServers).toHaveBeenCalledWith('user-1');
     expect(githubService.getAppUrl).toHaveBeenCalledWith('user-1');
     expect(cloudStorageService.list).toHaveBeenCalledWith({ includeDestroyed: false });
     expect(result.commitSettings).toMatchObject({ committerType: 'CUSTOM' });
