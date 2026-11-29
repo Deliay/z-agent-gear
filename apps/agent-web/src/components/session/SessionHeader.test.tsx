@@ -556,3 +556,71 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
     expect(item.closest('[data-disabled], [aria-disabled="true"]')).not.toBeNull();
   });
 });
+
+describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
+  const authSession = {
+    id: 'sess-auth',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    acpServerType: 'opencode',
+    status: 'idling',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+    authMethods: [{ id: 'env', kind: 'env_var' }],
+  };
+
+  it('authMethods 非空时展示「登出」入口；空/缺失时不渲染', () => {
+    const { rerender } = render(
+      <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={vi.fn()} />,
+    );
+    expect(screen.getByTestId('session-header-logout')).toBeInTheDocument();
+
+    rerender(
+      <SessionHeader
+        session={{ ...authSession, authMethods: [] }}
+        status="idling"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('session-header-logout')).toBeNull();
+  });
+
+  it('未传 onLogout 时不渲染入口（零新增展示）', () => {
+    render(<SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} />);
+    expect(screen.queryByTestId('session-header-logout')).toBeNull();
+  });
+
+  it('点击登出打开二次确认，确认后才回调 onLogout（取消无变化）', async () => {
+    const onLogout = vi.fn();
+    render(
+      <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={onLogout} />,
+    );
+
+    fireEvent.click(screen.getByTestId('session-header-logout'));
+    await screen.findByText('登出当前认证？');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onLogout).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('session-header-logout'));
+    fireEvent.click(await screen.findByRole('button', { name: '确认登出' }));
+    expect(onLogout).toHaveBeenCalledOnce();
+  });
+
+  it('移动端下拉菜单含「登出」入口', async () => {
+    const onLogout = vi.fn();
+    render(
+      <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={onLogout} />,
+    );
+
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    await screen.findByTestId('session-header-overflow-menu');
+    fireEvent.click(within(screen.getByTestId('session-header-overflow-menu')).getByText('登出'));
+    expect(await screen.findByText('登出当前认证？')).toBeInTheDocument();
+  });
+});
