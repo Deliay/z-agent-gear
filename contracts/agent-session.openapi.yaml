@@ -64,9 +64,29 @@ paths:
                     data: {"type":"config:changed","data":{"sessionId":"sess_1","configOptions":[{"id":"model","name":"Model","type":"select","currentValue":"claude-4","options":[{"value":"claude-4","name":"Claude 4"}]}]}}
 
                 auth_required:
-                  summary: Agent 要求认证
+                  summary: Agent 要求认证（initialize 后声明 authMethods / 登出成功后重新引导）
+                  description: |
+                    认证状态为 `authRequired=true` 时推送，`authMethods` 为 Agent 声明的全部可用认证方式
+                    （`kind` 可空 = 平台无法理解的方式，前端按通用形态降级）。
+                    时机：ACP Server `initialize` 返回 `authMethods`（`acp:auth:required` 上行）、
+                    会话 start/resume result 携带非空 `authMethods`、`logout` 成功后（`authMethods` 保留）。
                   value: |
                     data: {"type":"auth:required","data":{"sessionId":"sess_1","authMethods":[{"id":"env","kind":"env_var","description":"Sign in with GitHub"}]}}
+
+                auth_changed:
+                  summary: 认证结果状态变更（认证成功 / 认证失败）
+                  description: |
+                    认证结果状态变更时推送。`authRequired=false` 表示认证成功、引导卡片收起；
+                    `authRequired=true` 表示认证失败，仅失败形态携带 `error`。
+                    连接建立初态由 GraphQL `Session.authRequired` / `Session.authMethods` 兜底，本事件仅作增量推送；
+                    前端需与 mutation 返回值幂等收敛（终态单调：成功收起不被后到事件拉起）。
+                  value: |
+                    data: {"type":"auth:changed","data":{"sessionId":"sess_1","authRequired":false}}
+
+                auth_changed_error:
+                  summary: 认证失败（带 error）
+                  value: |
+                    data: {"type":"auth:changed","data":{"sessionId":"sess_1","authRequired":true,"error":"authentication failed"}}
 
                 heartbeat:
                   summary: 心跳（每30s）

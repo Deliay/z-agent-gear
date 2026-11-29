@@ -72,6 +72,7 @@ vi.mock('../src/acp/bridge.js', async () => {
     }
     sendInput() {}
     cancel() {}
+    settlePendingOnDisconnect() {}
   }
   return { AcpSessionBridge: FakeAcpSessionBridge };
 });
@@ -925,6 +926,143 @@ describe('SocketIO Client', () => {
 
       await vi.waitFor(() => {
         expect(processRegistry.deregister).toHaveBeenCalledWith('sess-1');
+      });
+    });
+  });
+
+  describe('acp:authenticate / acp:logout（T-AGC1~4）', () => {
+    function setup() {
+      bridgeInstances.length = 0;
+      const mockSocket = createMockSocket();
+      vi.mocked(io).mockReturnValue(mockSocket as never);
+      connectToServer('http://localhost:4001', 'zag_k_1_abc123', { logger: testLog.logger });
+      return mockSocket;
+    }
+
+    async function startSession(mockSocket: ReturnType<typeof createMockSocket>) {
+      mockSocket._trigger('acp:start', {
+        requestId: 'req-start',
+        sessionId: 'sess-1',
+        serverType: 'opencode',
+        cwd: '/home/user/wt-1',
+      });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'acp:start:result',
+          expect.objectContaining({ sessionId: 'sess-1', success: true }),
+        );
+      });
+      return bridgeInstances[0] as unknown as {
+        authenticate: ReturnType<typeof vi.fn>;
+        logout: ReturnType<typeof vi.fn>;
+      };
+    }
+
+    it('T-AGC1: acp:authenticate 成功/失败两路均回带 requestId', async () => {
+      const mockSocket = setup();
+      const bridge = await startSession(mockSocket);
+      bridge.authenticate = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('bad credentials'));
+
+      mockSocket._trigger('acp:authenticate', { requestId: 'req-auth-1', sessionId: 'sess-1', methodId: 'env' });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('acp:authenticate:result', {
+          requestId: 'req-auth-1',
+          sessionId: 'sess-1',
+          success: true,
+        });
+      });
+
+      mockSocket._trigger('acp:authenticate', { requestId: 'req-auth-2', sessionId: 'sess-1', methodId: 'env' });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('acp:authenticate:result', {
+          requestId: 'req-auth-2',
+          sessionId: 'sess-1',
+          success: false,
+          error: 'bad credentials',
+        });
+      });
+    });
+
+    it('T-AGC2: input 透传 bridge.authenticate(methodId, input)（缺省 undefined）', async () => {
+      const mockSocket = setup();
+      const bridge = await startSession(mockSocket);
+      bridge.authenticate = vi.fn().mockResolvedValue(undefined);
+
+      mockSocket._trigger('acp:authenticate', {
+        requestId: 'req-auth-1',
+        sessionId: 'sess-1',
+        methodId: 'env',
+        input: { API_KEY: 'sk-secret-value' },
+      });
+      await vi.waitFor(() => {
+        expect(bridge.authenticate).toHaveBeenCalledWith('env', { API_KEY: 'sk-secret-value' });
+      });
+
+      mockSocket._trigger('acp:authenticate', { requestId: 'req-auth-2', sessionId: 'sess-1', methodId: 'oauth' });
+      await vi.waitFor(() => {
+        expect(bridge.authenticate).toHaveBeenCalledWith('oauth', undefined);
+      });
+    });
+
+    it('T-AGC3: input 不进日志（凭据红线）', async () => {
+      const mockSocket = setup();
+      const bridge = await startSession(mockSocket);
+      bridge.authenticate = vi.fn().mockRejectedValue(new Error('failed'));
+
+      mockSocket._trigger('acp:authenticate', {
+        requestId: 'req-auth-1',
+        sessionId: 'sess-1',
+        methodId: 'env',
+        input: { API_KEY: 'sk-secret-value' },
+      });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'acp:authenticate:result',
+          expect.objectContaining({ requestId: 'req-auth-1', success: false }),
+        );
+      });
+
+      const logs = JSON.stringify(testLog.records);
+      expect(logs).not.toContain('sk-secret-value');
+      expect(logs).toContain('req-auth-1');
+    });
+
+    it('T-AGC4: bridge 未找到（未初始化）→ success:false 且回带 requestId', async () => {
+      const mockSocket = setup();
+
+      mockSocket._trigger('acp:authenticate', { requestId: 'req-auth-404', sessionId: 'sess-missing', methodId: 'env' });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('acp:authenticate:result', {
+          requestId: 'req-auth-404',
+          sessionId: 'sess-missing',
+          success: false,
+          error: 'ACP bridge not found for session',
+        });
+      });
+    });
+
+    it('T-AGC1: acp:logout 成功/失败两路均回带 requestId', async () => {
+      const mockSocket = setup();
+      const bridge = await startSession(mockSocket);
+      bridge.logout = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('logout failed'));
+
+      mockSocket._trigger('acp:logout', { requestId: 'req-logout-1', sessionId: 'sess-1' });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('acp:logout:result', {
+          requestId: 'req-logout-1',
+          sessionId: 'sess-1',
+          success: true,
+        });
+      });
+
+      mockSocket._trigger('acp:logout', { requestId: 'req-logout-2', sessionId: 'sess-1' });
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('acp:logout:result', {
+          requestId: 'req-logout-2',
+          sessionId: 'sess-1',
+          success: false,
+          error: 'logout failed',
+        });
       });
     });
   });

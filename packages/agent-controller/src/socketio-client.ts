@@ -247,11 +247,15 @@ interface AcpDeleteHistorySessionPayload {
 }
 
 interface AcpAuthenticatePayload {
+  requestId: string;
   sessionId: string;
   methodId: string;
+  /** 认证所需用户输入（如环境变量值）：仅内存透传，**不落库、不进日志**（契约 §2.26 红线） */
+  input?: Record<string, unknown>;
 }
 
 interface AcpLogoutPayload {
+  requestId: string;
   sessionId: string;
 }
 
@@ -1453,18 +1457,27 @@ export function connectToServer(
   });
 
   socket.on('acp:authenticate', async (data: AcpAuthenticatePayload) => {
-    log.info({ event: 'acp_authenticate', sessionId: data.sessionId, methodId: data.methodId }, 'acp:authenticate received');
+    // `input` 承载认证凭据：日志只记 sessionId/methodId/requestId，禁止打印 input（契约 §2.26 红线）
+    log.info(
+      { event: 'acp_authenticate', requestId: data.requestId, sessionId: data.sessionId, methodId: data.methodId },
+      'acp:authenticate received',
+    );
     const bridge = acpBridges.get(data.sessionId);
     try {
       if (!bridge) throw new Error('ACP bridge not found for session');
-      await bridge.authenticate(data.methodId);
+      await bridge.authenticate(data.methodId, data.input);
       socket.emit('acp:authenticate:result', {
+        requestId: data.requestId,
         sessionId: data.sessionId,
         success: true,
       });
     } catch (error) {
-      log.error({ event: 'acp_authenticate_failed', sessionId: data.sessionId, err: error }, 'authenticate failed');
+      log.error(
+        { event: 'acp_authenticate_failed', requestId: data.requestId, sessionId: data.sessionId, err: error },
+        'authenticate failed',
+      );
       socket.emit('acp:authenticate:result', {
+        requestId: data.requestId,
         sessionId: data.sessionId,
         success: false,
         error: (error as Error).message,
@@ -1473,18 +1486,23 @@ export function connectToServer(
   });
 
   socket.on('acp:logout', async (data: AcpLogoutPayload) => {
-    log.info({ event: 'acp_logout', sessionId: data.sessionId }, 'acp:logout received');
+    log.info({ event: 'acp_logout', requestId: data.requestId, sessionId: data.sessionId }, 'acp:logout received');
     const bridge = acpBridges.get(data.sessionId);
     try {
       if (!bridge) throw new Error('ACP bridge not found for session');
       await bridge.logout();
       socket.emit('acp:logout:result', {
+        requestId: data.requestId,
         sessionId: data.sessionId,
         success: true,
       });
     } catch (error) {
-      log.error({ event: 'acp_logout_failed', sessionId: data.sessionId, err: error }, 'logout failed');
+      log.error(
+        { event: 'acp_logout_failed', requestId: data.requestId, sessionId: data.sessionId, err: error },
+        'logout failed',
+      );
       socket.emit('acp:logout:result', {
+        requestId: data.requestId,
         sessionId: data.sessionId,
         success: false,
         error: (error as Error).message,
