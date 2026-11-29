@@ -128,6 +128,8 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     render(<SessionView sessionId="session-1" />);
 
     expect(screen.getByTestId('session-auth-card')).toBeInTheDocument();
+    expect(screen.getByTestId('session-auth-status-badge')).toHaveAttribute('data-auth-required', 'true');
+    expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('需要认证');
     const input = screen.getByTestId('session-auth-input-env') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'sk-secret' } });
     fireEvent.click(screen.getByTestId('session-auth-submit-env'));
@@ -141,6 +143,9 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     );
     await waitFor(() => expect(screen.queryByTestId('session-auth-card')).toBeNull());
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith('已认证');
+    // PRD 功能点 4：认证状态持久可见（卡片收起后徽标变为「已认证」）
+    expect(screen.getByTestId('session-auth-status-badge')).toHaveAttribute('data-auth-required', 'false');
+    expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('已认证');
   });
 
   it('T-WEB4b: 认证失败展示原因并保留卡片（可重试）', async () => {
@@ -168,6 +173,9 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
 
     emitSse('auth:changed', { sessionId: 'session-1', authRequired: false });
     await waitFor(() => expect(screen.queryByTestId('session-auth-card')).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByTestId('session-auth-status-badge')).toHaveAttribute('data-auth-required', 'false'),
+    );
   });
 
   it('T-WEB4d: SSE auth:changed(authRequired:true, error) 展示失败原因', async () => {
@@ -188,6 +196,7 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     render(<SessionView sessionId="session-1" />);
 
     expect(screen.queryByTestId('session-auth-card')).toBeNull();
+    expect(screen.queryByTestId('session-auth-status-badge')).toBeNull();
     expect(screen.queryByTestId('session-header-logout')).toBeNull();
     expect(screen.queryByTestId('overflow-logout')).toBeNull();
   });

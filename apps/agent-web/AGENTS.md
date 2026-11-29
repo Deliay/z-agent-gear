@@ -372,6 +372,9 @@ pnpm run preview  # Preview production build
   - `agent`：说明 + `url` 新页打开/复制 → 「已完成授权，发起认证」；
   - `kind` 为 null/未知：`description` + 「发起认证」。
   进行中禁用全部提交按钮防重复提交；失败原因原样展示（`role="alert"`）可重试；成功 toast「已认证」并收起。
+- **认证状态可见（PRD 功能点 4）**：`SessionHeader` 在 `authMethods` 非空时渲染认证状态徽标
+  `data-testid="session-auth-status-badge"`（`data-auth-required` + 文案「需要认证／已认证」）：初态取
+  `GET_SESSION.authRequired`，SSE `auth:required`/`auth:changed` 与 mutation 结果实时更新，卡片收起后仍持久可见。
 - **登出入口（D9）**：`SessionHeader` 在 `session.authMethods` 非空时展示「登出」——桌面工具栏按钮
   （`data-testid="session-header-logout"`）与移动端溢出菜单项（`data-testid="overflow-logout"`），
   点击经 `ConfirmDialog` 二次确认后由 `SessionView.handleLogout` 调 `logoutAcpSession`：成功 toast「已登出」并

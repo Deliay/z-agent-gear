@@ -15,7 +15,13 @@ vi.mock('../middleware/publish.js', () => ({
 }));
 
 import { GraphQLError } from 'graphql';
-import { SessionAuthService, AUTH_TIMEOUT_ERROR, LOGOUT_TIMEOUT_ERROR } from './session-auth-service.js';
+import {
+  SessionAuthService,
+  AUTH_TIMEOUT_ERROR,
+  LOGOUT_TIMEOUT_ERROR,
+  AUTH_RESULT_INVALID_ERROR,
+  LOGOUT_RESULT_INVALID_ERROR,
+} from './session-auth-service.js';
 import { Session } from '../models/session.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -119,6 +125,21 @@ describe('SessionAuthService', () => {
       });
     });
 
+    it('T-AGS3d: 结果键 JSON 脏数据 → 明确错误（不伪装成超时）', async () => {
+      mockRedis.get.mockResolvedValue('not-json');
+
+      const promise = service.authenticate({ userId: 'user-1', sessionId: 'sess-1', methodId: 'env' });
+      await vi.advanceTimersByTimeAsync(500);
+
+      await expect(promise).resolves.toEqual({
+        success: false,
+        authRequired: true,
+        error: AUTH_RESULT_INVALID_ERROR,
+      });
+      expect(AUTH_RESULT_INVALID_ERROR).toBe('invalid authentication result');
+      expect(AUTH_RESULT_INVALID_ERROR).not.toBe(AUTH_TIMEOUT_ERROR);
+    });
+
     it('T-AGS3c: 60s（500ms × 120）无结果 → 超时文案逐字 authentication timed out', async () => {
       const promise = service.authenticate({ userId: 'user-1', sessionId: 'sess-1', methodId: 'env' });
       await vi.advanceTimersByTimeAsync(500 * 120 + 1);
@@ -158,10 +179,14 @@ describe('SessionAuthService', () => {
       mockRedis.get.mockResolvedValue(JSON.stringify({ success: false, error: 'logout failed' }));
 
       const promise = service.logout({ userId: 'user-1', sessionId: 'sess-1' });
+      // 先挂 rejection handler（计时器推进期间立即拒绝，迟挂会触发 Unhandled Rejection）
+      const errorPromise = promise.catch((err: unknown) => err);
       await vi.advanceTimersByTimeAsync(500);
 
-      await expect(promise).rejects.toBeInstanceOf(GraphQLError);
-      await expect(promise).rejects.toThrow('logout failed');
+      // 单次消费（同一 rejected promise 不得重复挂 handler）
+      const error = await errorPromise;
+      expect(error).toBeInstanceOf(GraphQLError);
+      expect((error as GraphQLError).message).toBe('logout failed');
     });
 
     it('T-AGS4b: 超时抛 GraphQLError(logout timed out)', async () => {
@@ -170,6 +195,19 @@ describe('SessionAuthService', () => {
       await vi.advanceTimersByTimeAsync(500 * 120 + 1);
       await assertion;
       expect(LOGOUT_TIMEOUT_ERROR).toBe('logout timed out');
+    });
+
+    it('T-AGS4c: 结果键 JSON 脏数据 → 明确错误（不伪装成超时）', async () => {
+      mockRedis.get.mockResolvedValue('not-json');
+
+      const promise = service.logout({ userId: 'user-1', sessionId: 'sess-1' });
+      const errorPromise = promise.catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(500);
+
+      const error = await errorPromise;
+      expect(error).toBeInstanceOf(GraphQLError);
+      expect((error as GraphQLError).message).toBe(LOGOUT_RESULT_INVALID_ERROR);
+      expect(LOGOUT_RESULT_INVALID_ERROR).not.toBe(LOGOUT_TIMEOUT_ERROR);
     });
 
     it('成功返回 true', async () => {

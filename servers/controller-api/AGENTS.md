@@ -130,6 +130,8 @@ pnpm run test    # Run tests
   口径：认证成功 → `authRequired=false`（`authMethods` 保留）；认证失败 → 保持 `true` + `error`；
   登出成功 → `authRequired=true` 且重发 `auth:required`（`authMethods` 保留）；登出失败 → 状态不变。
 - **凭据红线**：`input` 仅内存透传，日志只记 `requestId/sessionId/methodId`，不落库、不进日志。
+- **镜像模型字段对齐**：`models/session.ts` 的 `authMethods` 子文档为 `{id, kind, name, description, url}`（与 agent-api
+  镜像模型/契约 `AuthMethodInfo` 一致，API-ACPAUTH 实测发现 name 曾被 Mongoose strict 丢弃）。
 - 契约：`contracts/agent-session-websocket.md` §2.25-2.29（零结构变更）；回归：`acp-auth-service.test.ts`（T-CAU/T-CAD）、
   `session-command.test.ts`、`socketio.test.ts`、`acp-session-manager.test.ts`（T-CAU2）。
 

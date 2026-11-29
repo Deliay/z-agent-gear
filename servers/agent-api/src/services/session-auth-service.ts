@@ -3,6 +3,7 @@ import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
+import { logger as rootLogger } from '../observability/logger.js';
 import { actorFilter } from './workspace-context.js';
 
 /** 认证结果轮询口径（D2：500ms × 120 = 60s 上限，覆盖终端登录/第三方授权等人工操作） */
@@ -11,6 +12,8 @@ export const AUTH_POLL_ATTEMPTS = 120;
 /** 错误文案单一来源（D13：跨层逐字断言，前端不拼接） */
 export const AUTH_TIMEOUT_ERROR = 'authentication timed out';
 export const LOGOUT_TIMEOUT_ERROR = 'logout timed out';
+export const AUTH_RESULT_INVALID_ERROR = 'invalid authentication result';
+export const LOGOUT_RESULT_INVALID_ERROR = 'invalid logout result';
 export const SESSION_NOT_FOUND_ERROR = 'Session not found';
 
 export interface AuthenticateSessionPayloadData {
@@ -36,6 +39,12 @@ interface AuthResultKey {
   error?: string;
 }
 
+/** 结果键轮询结果：区分「超时」与「脏数据（JSON 解析失败）」，后者不得伪装成超时（返工意见 4） */
+type PollOutcome =
+  | { kind: 'result'; result: AuthResultKey }
+  | { kind: 'timeout' }
+  | { kind: 'invalid' };
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -51,6 +60,8 @@ function sleep(ms: number): Promise<void> {
  * GraphQL 语义（D10）：`authenticateAcpSession` 失败走 `{success:false, authRequired:true, error}`；
  * `logoutAcpSession` 走 `Boolean!`，失败抛 `GraphQLError(error)`（error 逐字透传）。
  */
+const logger = rootLogger.child({ component: 'session-auth-service' });
+
 export class SessionAuthService {
   async authenticate(input: AuthenticateInput): Promise<AuthenticateSessionPayloadData> {
     const session = await this.assertSession(input.userId, input.sessionId);
@@ -65,15 +76,18 @@ export class SessionAuthService {
       ...(input.input !== undefined ? { input: input.input } : {}),
     });
 
-    const result = await this.pollResult(`acp:authenticate:${requestId}`);
-    if (!result) {
+    const outcome = await this.pollResult(`acp:authenticate:${requestId}`);
+    if (outcome.kind === 'timeout') {
       return { success: false, authRequired: true, error: AUTH_TIMEOUT_ERROR };
     }
-    const success = result.success === true;
+    if (outcome.kind === 'invalid') {
+      return { success: false, authRequired: true, error: AUTH_RESULT_INVALID_ERROR };
+    }
+    const success = outcome.result.success === true;
     return {
       success,
       authRequired: !success,
-      ...(success ? {} : { error: this.errorOf(result, AUTH_TIMEOUT_ERROR) }),
+      ...(success ? {} : { error: this.errorOf(outcome.result, AUTH_TIMEOUT_ERROR) }),
     };
   }
 
@@ -88,12 +102,15 @@ export class SessionAuthService {
       controllerId: String(session.controllerId),
     });
 
-    const result = await this.pollResult(`acp:logout:${requestId}`);
-    if (!result) {
+    const outcome = await this.pollResult(`acp:logout:${requestId}`);
+    if (outcome.kind === 'timeout') {
       throw new GraphQLError(LOGOUT_TIMEOUT_ERROR);
     }
-    if (result.success !== true) {
-      throw new GraphQLError(this.errorOf(result, LOGOUT_TIMEOUT_ERROR));
+    if (outcome.kind === 'invalid') {
+      throw new GraphQLError(LOGOUT_RESULT_INVALID_ERROR);
+    }
+    if (outcome.result.success !== true) {
+      throw new GraphQLError(this.errorOf(outcome.result, LOGOUT_TIMEOUT_ERROR));
     }
     return true;
   }
@@ -110,20 +127,21 @@ export class SessionAuthService {
     return session as { controllerId: unknown };
   }
 
-  /** 轮询结果键；超时返回 null（调用方映射文案常量） */
-  private async pollResult(key: string): Promise<AuthResultKey | null> {
+  /** 轮询结果键：超时与脏数据分别返回明确结果（调用方映射文案常量，脏数据不伪装成超时） */
+  private async pollResult(key: string): Promise<PollOutcome> {
     const redis = getRedisClient();
     for (let attempt = 0; attempt < AUTH_POLL_ATTEMPTS; attempt++) {
       await sleep(AUTH_POLL_INTERVAL_MS);
       const raw = await redis.get(key);
       if (!raw) continue;
       try {
-        return JSON.parse(raw) as AuthResultKey;
-      } catch {
-        return null;
+        return { kind: 'result', result: JSON.parse(raw) as AuthResultKey };
+      } catch (err) {
+        logger.warn({ key, err }, 'acp auth result key has invalid JSON');
+        return { kind: 'invalid' };
       }
     }
-    return null;
+    return { kind: 'timeout' };
   }
 }
 

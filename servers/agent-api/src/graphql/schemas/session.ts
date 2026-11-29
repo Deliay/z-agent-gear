@@ -324,14 +324,14 @@ export const sessionTypeDefs = `#graphql
   }
 
   type AuthenticateSessionPayload {
-  success: Boolean!
-  # 认证后是否仍需认证（成功=false；失败/超时=true）
-  authRequired: Boolean
-  # 失败原因（含超时 authentication timed out）
-  error: String
-}
+    success: Boolean!
+    # 认证后是否仍需认证（成功=false；失败/超时=true）
+    authRequired: Boolean
+    # 失败原因（含超时 authentication timed out）
+    error: String
+  }
 
-type DeleteHistorySessionPayload {
+  type DeleteHistorySessionPayload {
     success: Boolean!
     syncedToAgent: Boolean!
     error: String

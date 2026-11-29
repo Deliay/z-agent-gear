@@ -591,6 +591,41 @@ describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
     expect(screen.queryByTestId('session-header-logout')).toBeNull();
   });
 
+  it('认证状态徽标：需要认证 / 已认证 持久展示，且仅 authMethods 非空渲染', () => {
+    const { rerender } = render(
+      <SessionHeader session={authSession} status="idling" authRequired onClose={vi.fn()} onDelete={vi.fn()} onLogout={vi.fn()} />,
+    );
+    const pendingBadge = screen.getByTestId('session-auth-status-badge');
+    expect(pendingBadge).toHaveTextContent('需要认证');
+    expect(pendingBadge).toHaveAttribute('data-auth-required', 'true');
+
+    rerender(
+      <SessionHeader
+        session={authSession}
+        status="idling"
+        authRequired={false}
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+    const authedBadge = screen.getByTestId('session-auth-status-badge');
+    expect(authedBadge).toHaveTextContent('已认证');
+    expect(authedBadge).toHaveAttribute('data-auth-required', 'false');
+
+    rerender(
+      <SessionHeader
+        session={{ ...authSession, authMethods: [] }}
+        status="idling"
+        authRequired
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('session-auth-status-badge')).toBeNull();
+  });
+
   it('未传 onLogout 时不渲染入口（零新增展示）', () => {
     render(<SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} />);
     expect(screen.queryByTestId('session-header-logout')).toBeNull();

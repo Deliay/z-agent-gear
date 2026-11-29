@@ -883,6 +883,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         onExport={handleExportThread}
         onLogout={handleLogout}
         loggingOut={loggingOut}
+        authRequired={authRequired}
+        authMethods={authMethods}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
         archiving={archiving}
         splitMode={splitMode}

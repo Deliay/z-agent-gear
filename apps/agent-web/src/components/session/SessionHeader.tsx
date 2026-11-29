@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitFork, GitBranch, Folder, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut } from 'lucide-react';
+import { GitFork, GitBranch, Folder, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
@@ -84,6 +84,10 @@ interface SessionHeaderProps {
   onLogout?: () => void | Promise<void>;
   /** 登出进行中（按钮禁用） */
   loggingOut?: boolean;
+  /** 当前是否需要认证（PRD 功能点 4：需要认证 / 已认证 持久状态展示；仅 authMethods 非空时渲染） */
+  authRequired?: boolean;
+  /** 认证方式（上层会话级 state；优先于 session.authMethods，保证 SSE 增量即时生效） */
+  authMethods?: AuthMethodInfoData[] | null;
   /** 分屏布局模式（chat/horizontal/vertical；偏好按会话记忆） */
   splitMode?: SplitMode;
   onSplitModeChange?: (mode: SplitMode) => void;
@@ -96,12 +100,14 @@ interface SessionHeaderProps {
   workspaceName?: string | null;
 }
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, onExport, onArchiveToggle, archiving, onLogout, loggingOut, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, workspaceName }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, workspaceName }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
-  // 「登出」入口仅对声明过认证方式的 Agent 工具展示（D9：已认证但 authMethods 非空仍可登出）
-  const showLogout = Boolean(onLogout) && (session?.authMethods?.length ?? 0) > 0;
+  // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
+  // （D9：已认证但 authMethods 非空仍可登出；PRD 功能点 4：需要认证 / 已认证 持久可见）
+  const hasAuthMethods = (authMethods ?? session?.authMethods ?? []).length > 0;
+  const showLogout = Boolean(onLogout) && hasAuthMethods;
 
   const continueBlocked = (capabilities?.isBlocked('session.resume') ?? false)
     && (capabilities?.isBlocked('session.load') ?? false);
@@ -139,6 +145,25 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
         {session?.archived && (
           <span data-testid="session-archived-badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
             已归档
+          </span>
+        )}
+        {hasAuthMethods && (
+          <span
+            data-testid="session-auth-status-badge"
+            data-auth-required={authRequired ? 'true' : 'false'}
+            title={authRequired ? '需要认证' : '已认证'}
+            className={
+              authRequired
+                ? 'inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning-text'
+                : 'inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-xs font-medium text-success-text'
+            }
+          >
+            {authRequired ? (
+              <ShieldAlert className="size-3 shrink-0" aria-hidden />
+            ) : (
+              <ShieldCheck className="size-3 shrink-0" aria-hidden />
+            )}
+            {authRequired ? '需要认证' : '已认证'}
           </span>
         )}
         {(workspaceLabel || branchLabel) && !isMobile && (
