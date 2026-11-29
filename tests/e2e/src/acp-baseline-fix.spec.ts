@@ -175,11 +175,17 @@ test.describe('ACP v1 基线修复 E2E（E2E-ACPB1~3）', () => {
       });
     };
     emitChunk({ type: 'text', text: 'caption' });
-    emitChunk({ type: 'image', data: 'BASE64IMG', mimeType: 'image/png' });
+    // 合法 1x1 透明 PNG（非法 base64 会触发 <img> onError 降级为「图片加载失败」，造成时序 flaky）
+    emitChunk({
+      type: 'image',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      mimeType: 'image/png',
+    });
     emitChunk({ type: 'audio', data: 'BASE64AUDIO', mimeType: 'audio/mpeg' });
     emitChunk({ type: 'resource_link', uri: 'https://example.com/a.txt', name: 'a.txt', title: 'a.txt' });
 
     await expect(page.getByText('caption')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-testid="message-content-block"][data-block-type="image"]')).toBeVisible();
     await expect(page.locator('img[alt="工具产出图片"]').first()).toBeVisible();
     await expect(page.locator('audio').first()).toBeVisible();
     await expect(page.locator('a[href="https://example.com/a.txt"]')).toBeVisible();
