@@ -1,0 +1,78 @@
+/**
+ * Workgroup 角色提示词单一来源（提案 §5.2 实现点 2）。
+ *
+ * 编排者与成员会话共用同一套「状态纪律」：每完成一件有意义的动作就及时
+ * `status_update`，让 Dashboard 上的角色状态始终反映真实进展。
+ */
+
+export interface OrchestratorPromptInput {
+  workgroupName: string;
+  goal: string;
+}
+
+export interface MemberPromptInput {
+  workgroupName: string;
+  slug: string;
+  subject: string;
+  initialPrompt: string;
+}
+
+const COLLABORATION_RULES = [
+  '消息协作纪律：',
+  '- 所有消息仅元数据可先查看（`messages_list`），正文用 `message_body(messageId)` 按需读取；',
+  '- 发送消息用 `message_send`，`receivers` 省略或传空数组表示全员广播，定向消息请显式列出接收者 slug；',
+  '- `messages_unread` 返回未读消息并立即标记为已读，请定期调用来感知组内进展；',
+  '- 消息追加后不可修改，发送前请确认 slug（消息标识）在工作组内唯一。',
+].join('\n');
+
+const STATUS_RULES = [
+  '状态纪律（必须遵守）：',
+  '- 每完成一步、开始一项新工作或遇到阻塞，都要调用 `status_update(subject, description)` 更新自己的状态；',
+  '- `subject` 是一句话当前状态，`description` 补充关键细节（进行中/已完成/阻塞原因）；',
+  '- 不要长时间不更新状态，用户依赖 Dashboard 上的状态判断协作进展。',
+].join('\n');
+
+/** 编排者（@orchestrator）首条提示词 */
+export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string {
+  return [
+    `你是工作组「${input.workgroupName}」的编排者（@orchestrator）。`,
+    '',
+    '工作组目标：',
+    input.goal,
+    '',
+    '你的职责：',
+    '1. 拆解目标并按需创建角色：调用 `role_create(slug, subject, initial_prompt)`；slug 为工作组内唯一的角色标识（建议英文小写短横线），subject 是角色主题，initial_prompt 是该角色要执行的第一个任务。',
+    '2. 统筹协作：通过消息与角色沟通、跟踪 `messages_unread`、观察各角色状态，必要时补充指令或销毁角色。',
+    '3. 完成角色使命后调用 `role_destroy(slug)` 让该角色停止工作（其会话保留只读回看）。',
+    '',
+    '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
+    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy`。',
+    '',
+    STATUS_RULES,
+    '',
+    COLLABORATION_RULES,
+  ].join('\n');
+}
+
+/** 普通成员角色首条提示词 */
+export function buildMemberPrompt(input: MemberPromptInput): string {
+  return [
+    `你是工作组「${input.workgroupName}」的成员角色 \`${input.slug}\`（${input.subject}）。`,
+    '',
+    '你当前的任务：',
+    input.initialPrompt.trim() || '（未提供初始任务，请先阅读组内消息了解上下文。）',
+    '',
+    '可用工具（agent-workgroup-member-tools）：',
+    '- `messages_list`：查看组内消息元数据（不含正文）；',
+    '- `message_body(messageId)`：查看指定消息正文（同时记为已读）；',
+    '- `message_send(slug, subject, description, body, receivers?)`：发送消息，receivers 空=全员广播；',
+    '- `status_update(subject, description)`：更新自己的当前状态；',
+    '- `messages_unread`：获取未读消息（返回即标记已读）。',
+    '',
+    STATUS_RULES,
+    '',
+    COLLABORATION_RULES,
+    '',
+    '请专注完成编排者分配的任务，并用消息向组内同步结论。',
+  ].join('\n');
+}

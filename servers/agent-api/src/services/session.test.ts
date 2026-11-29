@@ -57,6 +57,18 @@ vi.mock('../models/controller-workspace.js', () => ({
   },
 }));
 
+vi.mock('../models/workgroup.js', () => ({
+  Workgroup: {
+    findOne: vi.fn(),
+  },
+}));
+
+vi.mock('../models/workgroup-member.js', () => ({
+  WorkgroupMember: {
+    findOne: vi.fn(),
+  },
+}));
+
 vi.mock('../models/mcp-server.js', () => ({
   McpServer: {
     countDocuments: vi.fn(),
@@ -105,6 +117,13 @@ vi.mock('./gateway-tools.js', () => ({
   ensureGatewayToolsServer: vi.fn(async () => 'mcp-gateway-tools'),
 }));
 
+vi.mock('./workgroup/platform-servers.js', () => ({
+  WORKGROUP_TOOLS_SERVER_NAME: 'agent-workgroup-tools',
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME: 'agent-workgroup-member-tools',
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME: 'agent-workgroup-orchestrator-tools',
+  ensureWorkgroupToolsServer: vi.fn(async () => 'mcp-workgroup-tools'),
+}));
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
@@ -142,6 +161,8 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { Workgroup } from '../models/workgroup.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { McpServer } from '../models/mcp-server.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -217,7 +238,7 @@ describe('SessionService', () => {
 
       const result = await sessionService.findAllByUser('user-1');
 
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('sess-1');
     });
@@ -730,9 +751,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -767,9 +789,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -901,9 +924,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [{ id: customId, name: 'custom-a' }],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -932,9 +956,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [{ id: customId, name: 'custom-a' }],
+        undefined,
       );
     });
 
@@ -2311,12 +2336,13 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         {
           instanceId: 'inst-1',
           nodeId: 'node-1',
         },
         [],
+        undefined,
       );
     });
 
@@ -2326,7 +2352,7 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1');
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
     });
 
     it('findAllByUser should include workflow sessions when includeWorkflowSessions=true', async () => {
@@ -2775,6 +2801,9 @@ describe('SessionService.create default MCP injection', () => {
           'agent-custom-tools',
           'agent-knowledge-base-tools',
           'agent-gateway-tools',
+          'agent-workgroup-tools',
+          'agent-workgroup-member-tools',
+          'agent-workgroup-orchestrator-tools',
         ],
       },
     });
@@ -2789,9 +2818,11 @@ describe('SessionService.create default MCP injection', () => {
         'mcp-custom-tools',
         'mcp-kb-tools',
         'mcp-gateway-tools',
+        'mcp-workgroup-tools',
       ],
       undefined,
       [],
+      undefined,
     );
   });
 
@@ -2819,9 +2850,11 @@ describe('SessionService.create default MCP injection', () => {
         'mcp-custom-tools',
         'mcp-kb-tools',
         'mcp-gateway-tools',
+        'mcp-workgroup-tools',
       ],
       undefined,
       [],
+      undefined,
     );
   });
 
@@ -2999,6 +3032,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: null,
     });
 
@@ -3006,6 +3040,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: { $ne: null },
     });
 
@@ -3019,6 +3054,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: null,
       controllerId: 'ctrl-1',
     });
@@ -3179,6 +3215,93 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     await expect(sessionService.resolveSessionReadOnlyReason(session, 'user-1')).resolves.toBeNull();
   });
 
+  it('T-RO8: 工作组成员 DESTROYED / 工作组 ARCHIVED → 会话只读且 resume 拒绝', async () => {
+    const workgroupSession = mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(workgroupSession));
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+
+    // 成员 DESTROYED → 只读 + 写路径/resume 拒绝
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery({ state: 'DESTROYED' }));
+
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_MEMBER_DESTROYED');
+    await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).rejects.toThrow(
+      'session is ended',
+    );
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+    expect(mcpEndpointService.reissueEndpoint).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    // 成员 ACTIVE 且工作组 ACTIVE → 可写
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery({ state: 'ACTIVE' }));
+    await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
+
+    // 工作组 ARCHIVED（成员仍 ACTIVE）→ 全部成员会话只读
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ARCHIVED', deletedAt: null }),
+    );
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_ARCHIVED');
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+
+    // 工作组软删同样只读
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: new Date() }),
+    );
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_ARCHIVED');
+  });
+
   it('T-RO7: resume 收敛统一判定——门禁文案不变，控制器缺失/工作区缺失返回 session is ended', async () => {
     // 门禁：非 ended/disconnected 依旧拒绝
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(mockSessionDoc({ status: 'running' })));
@@ -3264,12 +3387,14 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
     expect(Session.find).toHaveBeenNthCalledWith(1, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       userId: 'user-1',
       controllerWorkspaceId: 'ws-1',
     });
     expect(Session.find).toHaveBeenNthCalledWith(2, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       userId: 'user-1',
       controllerWorkspaceId: null,
     });

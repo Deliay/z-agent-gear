@@ -1,0 +1,277 @@
+import { useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useMutation, useQuery } from '@apollo/client/react';
+import { toast } from 'sonner';
+import { Archive, MessageSquare, Network, Trash2, Users } from 'lucide-react';
+import {
+  ARCHIVE_WORKGROUP,
+  DELETE_WORKGROUP,
+  GET_WORKGROUP,
+  GET_WORKGROUPS,
+  type ArchiveWorkgroupMutation,
+  type DeleteWorkgroupMutation,
+  type GetWorkgroupQuery,
+  type WorkgroupMemberData,
+} from '@/graphql/workgroup';
+import SessionView from '@/components/session/SessionView';
+import MobileBackButton from '@/components/MobileBackButton';
+import WorkgroupDashboardTab from '@/components/workgroup/WorkgroupDashboardTab';
+import WorkgroupMessagesTab from '@/components/workgroup/WorkgroupMessagesTab';
+import WorkgroupGraphTab from '@/components/workgroup/WorkgroupGraphTab';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { formatDateTime } from '@/lib/format';
+import { workgroupStatusVisual } from '@/lib/status-matrix';
+import { cn } from '@/lib/utils';
+
+type WorkgroupTab = 'dashboard' | 'messages' | 'graph';
+
+const TABS: Array<{ key: WorkgroupTab; label: string; testId: string }> = [
+  { key: 'dashboard', label: 'Dashboard', testId: 'workgroup-tab-dashboard' },
+  { key: 'messages', label: 'Messages', testId: 'workgroup-tab-messages' },
+  { key: 'graph', label: 'Graph', testId: 'workgroup-tab-graph' },
+];
+
+/**
+ * 工作组详情页 `/workgroups/:id`：
+ * - 左栏复用 `SessionView`（默认展示编排者 `orchestrator` 的会话，点击成员切换）；
+ * - 右栏头部（名称/状态/成员数/创建时间） + 三 tab（Dashboard / Messages / Graph）；
+ * - 归档 / 删除两个生命周期操作（写入口其余收敛在平台 MCP）；
+ * - 5s 轮询，`notifyOnNetworkStatusChange:false` 避免轮询卸载整页。
+ */
+export default function WorkgroupPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<WorkgroupTab>('dashboard');
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const { data, loading, refetch } = useQuery<GetWorkgroupQuery>(GET_WORKGROUP, {
+    variables: { id: id ?? '' },
+    skip: !id,
+    pollInterval: 5000,
+    notifyOnNetworkStatusChange: false,
+  });
+
+  const [archiveWorkgroup] = useMutation<ArchiveWorkgroupMutation>(ARCHIVE_WORKGROUP, {
+    refetchQueries: [{ query: GET_WORKGROUPS }],
+  });
+  const [deleteWorkgroup] = useMutation<DeleteWorkgroupMutation>(DELETE_WORKGROUP);
+
+  const workgroup = data?.workgroup;
+  const members = workgroup?.members ?? [];
+
+  // 默认选中编排者；其会话是工作组的入口。成员被销毁后仍保留会话供只读回看。
+  const orchestrator =
+    members.find((member) => member.kind === 'ORCHESTRATOR') ?? members[0] ?? null;
+  const selectedMember =
+    members.find((member) => member.slug === selectedSlug) ?? orchestrator;
+  const selectedSessionId = selectedMember?.sessionId ?? null;
+  const archived = workgroup?.status === 'ARCHIVED';
+
+  const handleSelectMember = (member: WorkgroupMemberData) => {
+    setSelectedSlug(member.slug);
+  };
+
+  const handleArchive = async () => {
+    if (!workgroup) return;
+    setArchiving(true);
+    try {
+      await archiveWorkgroup({ variables: { id: workgroup.id } });
+      toast.success('工作组已归档，成员会话仅供只读回看');
+      setArchiveOpen(false);
+      await refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '归档失败，请重试');
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!workgroup) return;
+    setDeleting(true);
+    try {
+      await deleteWorkgroup({
+        variables: { id: workgroup.id },
+        refetchQueries: [{ query: GET_WORKGROUPS }],
+      });
+      toast.success('工作组已删除');
+      navigate('/');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '删除失败，请重试');
+      setDeleting(false);
+      setDeleteOpen(false);
+    }
+  };
+
+  if (loading && !workgroup) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-muted border-t-primary" />
+      </div>
+    );
+  }
+
+  if (!workgroup) {
+    return (
+      <div className="p-6">
+        <p className="text-muted-foreground">工作组不存在或不可访问</p>
+      </div>
+    );
+  }
+
+  const statusVisual = workgroupStatusVisual(workgroup.status);
+
+  return (
+    <div
+      data-testid="workgroup-page"
+      className="flex h-full min-h-0 flex-col overflow-y-auto bg-background lg:overflow-hidden"
+    >
+      <div className="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_460px]">
+        {/* 左栏：成员会话（默认 orchestrator，点击成员切换） */}
+        <section
+          data-testid="workgroup-session-pane"
+          data-session-id={selectedSessionId ?? ''}
+          aria-label="成员会话"
+          className="flex min-h-[50vh] min-w-0 flex-col border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
+        >
+          {selectedMember && selectedSessionId ? (
+            <SessionView
+              key={`${selectedMember.sessionId}:${selectedMember.state}:${workgroup.status}`}
+              sessionId={selectedSessionId}
+              onDeleted={() => navigate('/')}
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center">
+              <EmptyState
+                icon={MessageSquare}
+                title={selectedMember ? '该成员暂无会话' : '暂无成员会话'}
+                description={
+                  selectedMember
+                    ? selectedMember.state === 'FAILED'
+                      ? '成员会话拉起失败，需编排者重建角色。'
+                      : selectedMember.state === 'DESTROYED'
+                        ? '成员已销毁，历史会话不可用。'
+                        : '成员会话仍在创建中，请稍后刷新。'
+                    : '工作组创建后会自动拉起编排者（orchestrator）角色。'
+                }
+              />
+            </div>
+          )}
+        </section>
+
+        {/* 右栏：头部 + 三 tab */}
+        <aside className="flex min-h-0 min-w-0 flex-col">
+          <header className="shrink-0 space-y-2 border-b border-border bg-card/60 px-4 py-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <MobileBackButton to="/" />
+              <h1 className="min-w-0 max-w-full truncate text-base font-semibold text-foreground">
+                {workgroup.name}
+              </h1>
+              <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-xs font-medium', statusVisual.badge)}>
+                {statusVisual.label}
+              </span>
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={archived || archiving}
+                  onClick={() => setArchiveOpen(true)}
+                  title={archived ? '工作组已归档' : '归档工作组'}
+                >
+                  <Archive />
+                  {archived ? '已归档' : '归档'}
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => setDeleteOpen(true)}
+                  title="删除工作组"
+                >
+                  <Trash2 />
+                  删除
+                </Button>
+              </div>
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1">
+                <Users className="size-3.5 shrink-0" />
+                <Badge variant="secondary" className="px-1.5 py-0">
+                  {members.length}
+                </Badge>
+                名成员
+              </span>
+              <span className="min-w-0 truncate">创建于 {formatDateTime(workgroup.createdAt)}</span>
+              {archived && <span>已归档，成员会话仅只读回看</span>}
+            </div>
+          </header>
+
+          <div
+            role="tablist"
+            aria-label="工作组视图"
+            className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-2"
+          >
+            {TABS.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                data-testid={tab.testId}
+                aria-selected={activeTab === tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  activeTab === tab.key ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60',
+                )}
+              >
+                {tab.key === 'graph' && <Network className="size-3.5" />}
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            {activeTab === 'dashboard' && (
+              <WorkgroupDashboardTab
+                members={members}
+                selectedSlug={selectedMember?.slug ?? null}
+                onSelectMember={handleSelectMember}
+                archived={archived}
+              />
+            )}
+            {activeTab === 'messages' && <WorkgroupMessagesTab messages={workgroup.messages} />}
+            {activeTab === 'graph' && (
+              <WorkgroupGraphTab members={members} messages={workgroup.messages} />
+            )}
+          </div>
+        </aside>
+      </div>
+
+      <ConfirmDialog
+        open={archiveOpen}
+        onOpenChange={setArchiveOpen}
+        title={`归档工作组「${workgroup.name}」？`}
+        description="归档将结束全部成员会话（历史会话可只读回看），并把工作组置为已归档。此操作可重复执行。"
+        confirmLabel="确认归档"
+        loading={archiving}
+        onConfirm={handleArchive}
+      />
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title={`删除工作组「${workgroup.name}」？`}
+        description="删除将先归档（结束全部成员会话）再软删除工作组；删除后不再出现在列表中，且不可恢复。"
+        confirmLabel={deleting ? '删除中…' : '确认删除'}
+        loading={deleting}
+        onConfirm={handleDelete}
+      />
+    </div>
+  );
+}

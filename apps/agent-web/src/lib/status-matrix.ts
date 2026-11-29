@@ -1,5 +1,6 @@
 import type { CloudHostStatus } from '@/graphql/types'
 import type { WorkflowNodeStatus } from '@/graphql/workflow'
+import type { WorkgroupMemberState, WorkgroupStatus } from '@/graphql/workgroup'
 
 /**
  * 跨领域状态语义矩阵：会话 / 云电脑 / 工作流节点的状态 → 视觉与文案唯一映射。
@@ -114,6 +115,44 @@ export const CLOUD_HOST_STATUS_MATRIX: Record<CloudHostStatus, StatusVisual> = {
   },
 }
 
+/** 规范 §2.4 同源：工作组生命周期 2 态 */
+export const WORKGROUP_STATUS_MATRIX: Record<WorkgroupStatus, StatusVisual> = {
+  ACTIVE: {
+    dot: 'bg-success',
+    badge: 'bg-success/15 text-success-text',
+    label: '进行中',
+  },
+  ARCHIVED: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '已归档',
+  },
+}
+
+/** 工作组角色成员 4 态（CREATING → ACTIVE / FAILED → DESTROYED） */
+export const WORKGROUP_MEMBER_STATE_MATRIX: Record<WorkgroupMemberState, StatusVisual> = {
+  CREATING: {
+    dot: 'bg-warning animate-pulse',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '创建中',
+  },
+  ACTIVE: {
+    dot: 'bg-success',
+    badge: 'bg-success/15 text-success-text',
+    label: '活跃',
+  },
+  FAILED: {
+    dot: 'bg-destructive',
+    badge: 'bg-destructive/15 text-destructive-text',
+    label: '失败',
+  },
+  DESTROYED: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '已销毁',
+  },
+}
+
 /**
  * 工作流节点 8 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
  * - `REJECT` 并入 warning（静态琥珀，与 REWORK 的脉冲区分）
@@ -191,6 +230,20 @@ export function sessionStatusVisual(status: string): StatusVisual {
 export function cloudHostStatusVisual(status?: CloudHostStatus | string | null): StatusVisual {
   if (!status) return STATUS_FALLBACK
   return CLOUD_HOST_STATUS_MATRIX[status as CloudHostStatus] ?? { ...STATUS_FALLBACK, label: status }
+}
+
+export function workgroupStatusVisual(status?: WorkgroupStatus | string | null): StatusVisual {
+  if (!status) return STATUS_FALLBACK
+  return WORKGROUP_STATUS_MATRIX[status as WorkgroupStatus] ?? { ...STATUS_FALLBACK, label: status }
+}
+
+export function workgroupMemberStateVisual(
+  state?: WorkgroupMemberState | string | null,
+): StatusVisual {
+  if (!state) return STATUS_FALLBACK
+  return (
+    WORKGROUP_MEMBER_STATE_MATRIX[state as WorkgroupMemberState] ?? { ...STATUS_FALLBACK, label: state }
+  )
 }
 
 export function workflowNodeStatusVisual(status: string): WorkflowNodeStatusVisual {

@@ -94,11 +94,13 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
-/** 只读提示文案：三场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
+/** 只读提示文案：各场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
 const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   WORKSPACE_MISSING: '工作区已不存在，会话记录仅供只读回看。',
   CONTROLLER_MISSING: '控制器已不存在，会话记录仅供只读回看。',
   CLOUD_HOST_DESTROYED: '云电脑已销毁，会话记录仅供只读回看。',
+  WORKGROUP_MEMBER_DESTROYED: '角色已销毁，会话记录仅供只读回看。',
+  WORKGROUP_ARCHIVED: '工作组已归档，会话记录仅供只读回看。',
 };
 
 interface SessionViewProps {
@@ -297,6 +299,9 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
 
   const { data: sessionData, loading: sessionLoading, error: sessionError } = useQuery<GetSessionQuery>(GET_SESSION, {
     variables: { id },
+    // 只读原因由服务端实时判定（含工作组成员销毁/归档）：工作组页面在成员状态变化时重挂载，
+    // 必须 network 校验，避免 Apollo 缓存旧 readOnlyReason=null 掩盖只读态。
+    fetchPolicy: 'cache-and-network',
   });
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {

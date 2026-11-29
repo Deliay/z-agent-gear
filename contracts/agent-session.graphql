@@ -430,6 +430,10 @@ type Session {
   workflowInstanceId: ID
   # 归属实例节点（工作流节点会话才有，普通会话为 null）
   workflowNodeId: ID
+  # 归属工作组（工作组角色会话才有，普通会话为 null）；不进 CreateSessionInput，随会话只读透出
+  workgroupInstanceId: ID
+  # 归属工作组成员（工作组角色会话才有，普通会话为 null）；不进 CreateSessionInput，随会话只读透出
+  workgroupMemberId: ID
   # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
   archived: Boolean!
   # 只读原因：null=可写；取值见 SessionReadOnlyReason。
@@ -440,7 +444,7 @@ type Session {
   endedAt: String
 }
 
-# 会话只读原因（统一只读判定的三场景，由服务端字段 resolver 实时计算，不落库）
+# 会话只读原因（统一只读判定场景，由服务端字段 resolver 实时计算，不落库）
 enum SessionReadOnlyReason {
   # 项目工作区已删除
   WORKSPACE_MISSING
@@ -448,6 +452,10 @@ enum SessionReadOnlyReason {
   CONTROLLER_MISSING
   # 云电脑已停止/销毁/删除
   CLOUD_HOST_DESTROYED
+  # 工作组角色已销毁（role_destroy / 归档后的成员会话）
+  WORKGROUP_MEMBER_DESTROYED
+  # 工作组已归档或已删除（全部成员会话只读）
+  WORKGROUP_ARCHIVED
 }
 
 # 删除工作区影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）
@@ -591,7 +599,8 @@ type Mutation {
   closeSession(id: ID!): Boolean!
   deleteSession(id: ID!): Boolean!
   # 归档/取消归档会话（仅分组展示差异，不终止进程、不触发 acp 命令）；
-  # 工作流节点会话拒绝 ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED
+  # 工作流节点会话拒绝 ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED；工作组角色会话拒绝
+  # ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED（会话由 /workgroups/:id 页面承载）
   archiveSession(id: ID!, archived: Boolean!): Boolean!
   # 删除工作区影响预查询：将连带归档的普通会话数（用于删除确认提示，数量与实际归档一致）
   workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!

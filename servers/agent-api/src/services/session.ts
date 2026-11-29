@@ -8,6 +8,8 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { Workgroup } from '../models/workgroup.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
@@ -26,6 +28,12 @@ import {
   KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
 } from './knowledge-base-tools.js';
 import { ensureGatewayToolsServer, GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
+import {
+  ensureWorkgroupToolsServer,
+  WORKGROUP_TOOLS_SERVER_NAME,
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
+} from './workgroup/platform-servers.js';
 import { sessionReviewService } from './session-review-service.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
@@ -95,7 +103,9 @@ export function resolveInitialMcpServerIds(
 export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
   | 'CONTROLLER_MISSING'
-  | 'CLOUD_HOST_DESTROYED';
+  | 'CLOUD_HOST_DESTROYED'
+  | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_ARCHIVED';
 
 /** 统一只读判定所需的会话上下文（原始 lean 文档与 `mapSession` 输出均满足） */
 interface WritableSessionContext {
@@ -103,6 +113,9 @@ interface WritableSessionContext {
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
   worktreePath?: unknown;
+  /** 工作组角色会话打标（存在时叠加角色/工作组只读判定） */
+  workgroupInstanceId?: unknown;
+  workgroupMemberId?: unknown;
 }
 
 /** `archiveByWorkspace` / `matchWorkspaceSessions` 的工作区入参（原始文档与 `mapWorkspace` 输出均满足） */
@@ -178,10 +191,11 @@ export class SessionService {
     userId: string,
     options: { includeWorkflowSessions?: boolean; controllerId?: string; archived?: boolean } = {},
   ): Promise<Record<string, unknown>[]> {
-    // 默认排除工作流节点会话（workflowInstanceId != null）
+    // 默认排除工作流节点会话（workflowInstanceId != null）与工作组角色会话
+    // （workgroupInstanceId != null，由 /workgroups/:id 页面承载）
     const filter: Record<string, unknown> = options.includeWorkflowSessions
       ? { ...actorFilter(userId) }
-      : { ...actorFilter(userId), workflowInstanceId: null };
+      : { ...actorFilter(userId), workflowInstanceId: null, workgroupInstanceId: null };
     // 归档口径与节点会话排除正交：缺省/false=活跃（未归档），true=已归档
     filter.archivedAt = options.archived ? { $ne: null } : null;
     if (options.controllerId) {
@@ -211,6 +225,9 @@ export class SessionService {
     if (session.workflowInstanceId != null) {
       throw new Error('ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED');
     }
+    if (session.workgroupInstanceId != null) {
+      throw new Error('ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED');
+    }
     await Session.updateOne(
       { _id: id, ...actorFilter(userId) },
       { $set: { archivedAt: archived ? new Date() : null } },
@@ -239,7 +256,8 @@ export class SessionService {
 
   /**
    * `Session.readOnlyReason` 字段 resolver 入口（D5：与写路径同一判定函数的只读版，实时计算不落库）。
-   * 返回四态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED。
+   * 返回五态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED /
+   * WORKGROUP_MEMBER_DESTROYED / WORKGROUP_ARCHIVED。
    */
   async resolveSessionReadOnlyReason(
     session: Record<string, unknown>,
@@ -251,6 +269,8 @@ export class SessionService {
         controllerWorkspaceId: session.controllerWorkspaceId,
         cwd: session.cwd,
         worktreePath: session.worktreePath,
+        workgroupInstanceId: session.workgroupInstanceId,
+        workgroupMemberId: session.workgroupMemberId,
       },
       userId,
     );
@@ -261,6 +281,30 @@ export class SessionService {
     session: WritableSessionContext,
     userId: string,
   ): Promise<SessionReadOnlyReason | null> {
+    // 工作组角色会话：成员销毁 / 工作组归档或删除后一律只读（PRD 3.5、C0 不变量 2）。
+    // 先判工作组，避免归档后仍做控制器/工作区查询。
+    if (session.workgroupInstanceId) {
+      const group = await Workgroup.findOne({
+        _id: session.workgroupInstanceId as mongoose.Types.ObjectId,
+        ...actorFilter(userId),
+      })
+        .select('status archivedAt deletedAt')
+        .lean();
+      if (!group || (group as { deletedAt?: unknown }).deletedAt || group.status === 'ARCHIVED') {
+        return 'WORKGROUP_ARCHIVED';
+      }
+      if (session.workgroupMemberId) {
+        const member = await WorkgroupMember.findOne({
+          _id: session.workgroupMemberId as mongoose.Types.ObjectId,
+          ...actorFilter(userId),
+        })
+          .select('state')
+          .lean();
+        // 成员行缺失（数据清理）或状态非 ACTIVE（DESTROYED/FAILED）→ 会话不可继续
+        if (!member || member.state !== 'ACTIVE') return 'WORKGROUP_MEMBER_DESTROYED';
+      }
+    }
+
     const controllerRef = session.controllerId as mongoose.Types.ObjectId;
     const controller = await Controller.findOne({
       _id: controllerRef,
@@ -337,6 +381,11 @@ export class SessionService {
     /** 工作流内部打标（引擎编排节点会话时使用，不暴露到 GraphQL CreateSessionInput） */
     workflowInstanceId?: string;
     workflowNodeId?: string;
+    /** 工作组打标（workgroup-service 拉起角色会话时使用，不暴露到 GraphQL CreateSessionInput） */
+    workgroupInstanceId?: string;
+    workgroupMemberId?: string;
+    /** 工作组 token 作用域 slug（仅签发用，不落库；D3） */
+    workgroupMemberSlug?: string;
     /** 租户工作区归属（引擎内部链路显式传值；GraphQL 链路由 workspace-scope 插件写入） */
     resourceWorkspaceId?: string;
     /** 初始工作模式/模型（工作流节点配置，harness 会话启动时应用） */
@@ -419,6 +468,9 @@ export class SessionService {
             CUSTOM_TOOLS_SERVER_NAME,
             KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
             GATEWAY_TOOLS_SERVER_NAME,
+            WORKGROUP_TOOLS_SERVER_NAME,
+            WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+            WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
           ],
         },
       })
@@ -431,7 +483,7 @@ export class SessionService {
       );
     }
 
-    // 平台内置服务（上述六个）在下方自动并入，
+    // 平台内置服务（workgroup 三组 + 上述六个）在下方自动并入，
     // 不参与「用户所选 MCP 有效性」前置校验（平台 id 由装配点保证存在且启用）。
     const userSelectedMcpIds = mcpServerIds ?? [];
 
@@ -470,6 +522,12 @@ export class SessionService {
     {
       const gatewayToolsId = await ensureGatewayToolsServer(userId);
       mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
+    }
+
+    // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
+    {
+      const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
+      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
     }
 
     const workspace = await ControllerWorkspace.findOne(
@@ -646,6 +704,8 @@ export class SessionService {
       ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
       ...(input.workflowInstanceId ? { workflowInstanceId: input.workflowInstanceId } : {}),
       ...(input.workflowNodeId ? { workflowNodeId: input.workflowNodeId } : {}),
+      ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
+      ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -682,6 +742,12 @@ export class SessionService {
             ? { instanceId: input.workflowInstanceId, nodeId: input.workflowNodeId }
             : undefined,
           customMcpServers,
+          input.workgroupInstanceId && input.workgroupMemberSlug
+            ? {
+                workgroupId: input.workgroupInstanceId,
+                memberSlug: input.workgroupMemberSlug,
+              }
+            : undefined,
         );
       } catch (err) {
         // 当会话显式携带 MCP 选择时 fail-fast：删除已创建的会话并抛错
@@ -971,6 +1037,7 @@ export class SessionService {
     const baseFilter: Record<string, unknown> = {
       controllerId: workspace.controllerId,
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       ...actorFilter(userId),
     };
     const exact: Record<string, unknown>[] = workspaceId
@@ -1462,6 +1529,12 @@ export class SessionService {
         ? (session as any).workflowInstanceId.toString()
         : null,
       workflowNodeId: (session as any).workflowNodeId || null,
+      workgroupInstanceId: (session as any).workgroupInstanceId
+        ? (session as any).workgroupInstanceId.toString()
+        : null,
+      workgroupMemberId: (session as any).workgroupMemberId
+        ? (session as any).workgroupMemberId.toString()
+        : null,
       // 归档状态（契约 `Session.archived`；不透出 archivedAt 原文）
       archived: Boolean(session.archivedAt),
       // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）

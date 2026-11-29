@@ -283,6 +283,9 @@ describe('ControllerService', () => {
             'agent-custom-tools',
             'agent-knowledge-base-tools',
             'agent-gateway-tools',
+            'agent-workgroup-tools',
+            'agent-workgroup-member-tools',
+            'agent-workgroup-orchestrator-tools',
           ],
         },
       });

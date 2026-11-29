@@ -39,6 +39,20 @@ import {
   handleGatewayToolsMcpRequest,
   GATEWAY_TOOLS_SERVER_NAME,
 } from './gateway-tools.js';
+import {
+  handleWorkgroupToolsMcpRequest,
+} from './workgroup/tool-handlers.js';
+import {
+  handleWorkgroupMemberToolsMcpRequest,
+} from './workgroup/member-tools.js';
+import {
+  handleWorkgroupOrchestratorToolsMcpRequest,
+} from './workgroup/orchestrator-tools.js';
+import {
+  WORKGROUP_TOOLS_SERVER_NAME,
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
+} from './workgroup/platform-servers.js';
 import { workspaceService } from './workspace-service.js';
 import { runWithWorkspace, type WorkspaceContext } from './workspace-context.js';
 
@@ -48,6 +62,8 @@ interface McpTokenPayload {
   serverNames?: string[];
   /** 节点作用域：工作流节点会话的实例节点映射 */
   workflow?: { instanceId: string; nodeId: string };
+  /** 工作组作用域：工作组内会话的角色映射 */
+  workgroup?: { workgroupId: string; memberSlug: string };
 }
 
 interface DispatchInput {
@@ -230,7 +246,33 @@ export const dispatch = async (input: DispatchInput): Promise<DispatchResult> =>
                           { userId: payload.userId ?? '', sessionId: payload.sessionId ?? '' },
                           request,
                         )
-                      : { error: { code: 'SERVER_NOT_FOUND', message: 'Unsupported platform server' } },
+                      : serverName === WORKGROUP_TOOLS_SERVER_NAME
+                        ? await handleWorkgroupToolsMcpRequest(
+                            {
+                              userId: payload.userId ?? '',
+                              sessionId: payload.sessionId ?? '',
+                            },
+                            request,
+                          )
+                        : serverName === WORKGROUP_MEMBER_TOOLS_SERVER_NAME
+                          ? await handleWorkgroupMemberToolsMcpRequest(
+                              {
+                                userId: payload.userId ?? '',
+                                sessionId: payload.sessionId ?? '',
+                                workgroup: payload.workgroup,
+                              },
+                              request,
+                            )
+                          : serverName === WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME
+                            ? await handleWorkgroupOrchestratorToolsMcpRequest(
+                                {
+                                  userId: payload.userId ?? '',
+                                  sessionId: payload.sessionId ?? '',
+                                  workgroup: payload.workgroup,
+                                },
+                                request,
+                              )
+                            : { error: { code: 'SERVER_NOT_FOUND', message: 'Unsupported platform server' } },
     );
     if (isPlatformNotification) {
       return { status: 202, body: undefined };

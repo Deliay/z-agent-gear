@@ -118,7 +118,7 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 
 1. `src/graphql/schemas/workgroup.ts`（新增，与契约双写 F6）+ `src/graphql/resolvers/workgroup.ts`（新增：`workgroups`/`workgroup`/`workgroupMessageBody`/`archiveWorkgroup`/`deleteWorkgroup`）；`schemas/index.ts`/`resolvers/index.ts` 手工登记；`schemas/session.ts` Session 输出登记两标记字段。
 2. `src/services/session.ts`（修改，D5）：`findAllByUser` 默认过滤增 `workgroupInstanceId: null`（会话由 `/workgroups/:id` 页面承载）、`setArchived` 拒绝 workgroup 会话（同 workflow 先例 F12）。
-3. 测试先红：**API-WG1**（`workgroups`/`workgroup` 查询：归属、跨租户不可见、messages 元数据不含 body）、**API-WG2**（`workgroupMessageBody` 正文分离 + 计已读）、**API-WG3**（`archiveWorkgroup`：全部成员会话结束、成员 DESTROYED、ARCHIVED、幂等）、**API-WG4**（`deleteWorkgroup`：先归档语义后软删、列表过滤、幂等）、**API-WG5**（workgroup 会话不出现在 `sessions`、`archiveSession` 拒绝）。文件：`tests/api/src/agent-api/workgroup.test.ts`。
+3. 测试先红：**API-WG1**（`workgroups`/`workgroup` 查询：归属、跨租户不可见、messages 元数据不含 body）、**API-WG2**（`workgroupMessageBody` 正文分离；按 D16 GraphQL 人类预览不写已读，已读语义仅 MCP `message_body`/`messages_unread`）、**API-WG3**（`archiveWorkgroup`：全部成员会话结束、成员 DESTROYED、ARCHIVED、幂等）、**API-WG4**（`deleteWorkgroup`：先归档语义后软删、列表过滤、幂等）、**API-WG5**（workgroup 会话不出现在 `sessions`、`archiveSession` 拒绝）。文件：`tests/api/src/agent-api/workgroup.test.ts`。
 
 ### Phase 5：agent-web 两栏三 tab + 侧边栏（TDD：T-WGW* 先红）
 
@@ -168,6 +168,12 @@ C0-工作群组 两文件已由提案阶段建（F14），本计划**小修对�
 | D12 | 三个新平台名同步进 `session.ts` 默认 MCP `$nin`（L412-423）与 `setDefaultMcp` `$nin`+`$in` 探测清单 | F4：两处清单漏一处即平台 MCP 出现在用户可选 MCP 列表（提案 §5.2 实现点 1 风险点）；T-WGMCP9 静态守卫 |
 | D13 | handler 鉴权链固定顺序：`WorkgroupScope` 归属校验 → 成员归属校验 → 能力判定（`role_*` 仅 orchestrator、`status_update` 仅自己、跨工作组拒绝） | F9 scope 先行范式；鉴权短路前置避免服务层被越权调用穿透 |
 | D14 | `archiveWorkgroup` = 关全部成员会话（`suppressFallback`）+ 成员收敛 DESTROYED + `status=ARCHIVED`；`deleteWorkgroup` = 先**幂等**走归档语义再软删 `deletedAt`（查询默认过滤） | 提案 §3.1 归档/删除语义 + 「归档=结束全部会话、删除=软删」；删除前归档保证会话必收敛，幂等保证重复调用安全 |
+| D15 | `workgroups` 增补 `controllerWorkspaceId`（项目工作区落点，来自调用会话）；`workspaceId` 保持租户工作区可见性口径 | 实现期代码事实：成员会话必须落在具体 `ControllerWorkspace`（`sessionService.create` 必填 `workspaceId`），提案 §4.1 仅列 `workspaceId` 无法区分两者 |
+| D16 | GraphQL `workgroupMessageBody` 仅人类只读预览，**不写已读**；`message_body`（MCP）与 `messages_unread` 才写已读；未读判定额外排除自己发送的消息 | 人类查看不应吞掉 Agent 成员的未读信号；自己发送的广播消息不构成自身未读（IM 直觉） |
+| D17 | `role_create` 对已存在且 `state=FAILED` 的同 slug 视为**重试**（复用成员行，重置 CREATING 后重新拉起）；其余状态同 slug 一律 `SLUG_CONFLICT` | 落实 R6「orchestrator 观察 Dashboard 后重建」：FAILED 行保留可见，且唯一索引下无法新建同 slug 行，重试是唯一可行恢复路径 |
+| D18 | 工作组只读由**服务端权威判定**：`resolveReadOnlyReason` 对带 `workgroupInstanceId` 的会话查成员/工作组，成员非 ACTIVE → `WORKGROUP_MEMBER_DESTROYED`、工作组 ARCHIVED/软删 → `WORKGROUP_ARCHIVED`；resume/sendSessionMessage/cancelGeneration 统一拒绝；契约枚举双写 + 前端文案 | 审核 P1-1：PRD 3.5 要求销毁后只读回看不可继续；仅前端隐藏「继续」可被直接调 GraphQL 绕过 |
+| D19 | 成员会话意外 `ended/removed` → `workgroup-member-status-sync` 将 ACTIVE 成员 CAS 置 `FAILED` + `failReason`；DESTROYED 不被覆盖 | 审核 P2-1：Dashboard 需体现异常；CAS 只更新 ACTIVE 保证受控销毁/归档优先 |
+| D20 | 读查询 `workgroup`/`workgroupMessageBody` 对不可见/已删除统一返回 `null`（对齐知识库先例）；`archiveWorkgroup`/`deleteWorkgroup` 仍抛业务错误 | 审核 P1-2：服务层与 API 测试口径统一，且不泄漏存在性 |
 
 ## 7. 命令参考
 

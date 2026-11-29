@@ -234,6 +234,10 @@ export const sessionTypeDefs = `#graphql
     permissionTimeoutAction: PermissionTimeoutAction
     workflowInstanceId: ID
     workflowNodeId: String
+    # 归属工作组（工作组角色会话才有，普通会话为 null）
+    workgroupInstanceId: ID
+    # 归属工作组成员（工作组角色会话才有，普通会话为 null）
+    workgroupMemberId: ID
     # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
     archived: Boolean!
     # 只读原因：null=可写；取值见 SessionReadOnlyReason。
@@ -244,7 +248,7 @@ export const sessionTypeDefs = `#graphql
     endedAt: String
   }
 
-  # 会话只读原因（统一只读判定的三场景，由服务端字段 resolver 实时计算，不落库）
+  # 会话只读原因（统一只读判定场景，由服务端字段 resolver 实时计算，不落库）
   enum SessionReadOnlyReason {
     # 项目工作区已删除
     WORKSPACE_MISSING
@@ -252,6 +256,10 @@ export const sessionTypeDefs = `#graphql
     CONTROLLER_MISSING
     # 云电脑已停止/销毁/删除
     CLOUD_HOST_DESTROYED
+    # 工作组角色已销毁（role_destroy / 归档后的成员会话）
+    WORKGROUP_MEMBER_DESTROYED
+    # 工作组已归档或已删除（全部成员会话只读）
+    WORKGROUP_ARCHIVED
   }
 
   # 删除工作区影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）

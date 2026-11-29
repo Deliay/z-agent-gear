@@ -12,6 +12,11 @@ import { VALUT_TOOLS_SERVER_NAME } from './valut-tools.js';
 import { CUSTOM_TOOLS_SERVER_NAME } from './custom-tools-mcp.js';
 import { KNOWLEDGE_BASE_TOOLS_SERVER_NAME } from './knowledge-base-tools.js';
 import { GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
+import {
+  WORKGROUP_TOOLS_SERVER_NAME,
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
+} from './workgroup/platform-servers.js';
 
 export interface ControllerDefaultMcpInput {
   useAllEnabled: boolean;
@@ -163,6 +168,9 @@ export class ControllerService {
               CUSTOM_TOOLS_SERVER_NAME,
               KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
               GATEWAY_TOOLS_SERVER_NAME,
+              WORKGROUP_TOOLS_SERVER_NAME,
+              WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+              WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
             ],
           },
         });
@@ -180,6 +188,9 @@ export class ControllerService {
                 CUSTOM_TOOLS_SERVER_NAME,
                 KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
                 GATEWAY_TOOLS_SERVER_NAME,
+                WORKGROUP_TOOLS_SERVER_NAME,
+                WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+                WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
               ],
             },
           });

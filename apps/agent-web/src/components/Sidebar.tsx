@@ -20,6 +20,7 @@ import ContextPanelFooter from './sidebar/ContextPanelFooter';
 import SessionsPanel from './sidebar/SessionsPanel';
 import WorkflowsPanel from './sidebar/WorkflowsPanel';
 import KnowledgeBasesPanel from './sidebar/KnowledgeBasesPanel';
+import WorkgroupsPanel from './sidebar/WorkgroupsPanel';
 import HostsPanel from './sidebar/HostsPanel';
 import {
   isContextDomainKey,
@@ -71,7 +72,7 @@ function ControllerPicker({
 
 /**
  * Tier 2 — 领域聚焦上下文列表栏（Context Panel，Surface-1 `bg-sidebar`）：
- * - 一次仅渲染当前激活领域的专属视图（会话 / 工作流 / 知识库 / 主机）
+ * - 一次仅渲染当前激活领域的专属视图（会话 / 工作流 / 工作组 / 知识库 / 主机）
  * - 统一顶部工作区切换、领域标题/计数/主新建按钮与本地筛选框
  * - 统一管理领域弹窗与精简底栏
  */
@@ -265,6 +266,11 @@ export default function Sidebar({
           )}
         </div>
       ) : null;
+  } else if (activeDomain === 'workgroups') {
+    headerTitle = '工作组';
+    // 列表数据由 WorkgroupsPanel 独立查询持有（不并入 HOME_OVERVIEW）
+    headerCount = undefined;
+    showFilter = false;
   } else if (activeDomain === 'knowledgeBases') {
     headerTitle = '知识库';
     headerCount = undefined;
@@ -324,6 +330,8 @@ export default function Sidebar({
           onClearFilter={() => setFilterQuery('')}
         />
       )}
+
+      {activeDomain === 'workgroups' && <WorkgroupsPanel />}
 
       {activeDomain === 'knowledgeBases' && <KnowledgeBasesPanel />}
 
