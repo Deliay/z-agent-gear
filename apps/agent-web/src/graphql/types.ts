@@ -873,7 +873,10 @@ export interface ImportSessionResultData {
 }
 
 export interface ListHistorySessionsQuery {
-  listHistorySessions: HistorySessionInfoData[]
+  listHistorySessions: {
+    sessions: HistorySessionInfoData[]
+    nextCursor: string | null
+  }
 }
 
 export interface ImportHistorySessionsMutation {

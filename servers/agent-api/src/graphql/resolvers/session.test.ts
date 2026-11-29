@@ -71,6 +71,7 @@ vi.mock('../../models/cloud-host.js', () => ({
 
 import { sessionResolvers } from './session.js';
 import { sessionService } from '../../services/session.js';
+import { sessionImportService } from '../../services/session-import.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { controllerWorkspaceService } from '../../services/controller-workspace.js';
 import { modelService } from '../../services/model.js';
@@ -522,5 +523,82 @@ describe('Query.sessionInteractions', () => {
     ).resolves.toEqual(rows);
     expect(sessionService.findById).toHaveBeenCalledWith('sess-1', 'user-1');
     expect(sessionInteractionService.listBySession).toHaveBeenCalledWith('sess-1');
+  });
+});
+
+describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
+  const context = { currentUser: { id: 'user-1' } } as never;
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-ADIR3 createSession 透传 additionalDirectories 到 create', async () => {
+    vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-1' } as never);
+
+    await sessionResolvers.Mutation.createSession(
+      {},
+      {
+        input: {
+          controllerId: 'ctrl-1',
+          acpServerType: 'opencode',
+          workspaceId: 'ws-1',
+          additionalDirectories: ['/tmp/extra'],
+        },
+      },
+      context,
+    );
+
+    expect(sessionService.create).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ additionalDirectories: ['/tmp/extra'] }),
+    );
+  });
+
+  it('T-ATT2 sendSessionMessage 透传 attachments 到 addMessage', async () => {
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' } as never);
+    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined as never);
+    vi.mocked(sessionService.addMessage).mockResolvedValue({ id: 'msg-1' } as never);
+
+    const attachments = [
+      { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+      { type: 'resource_link', uri: 'https://example.com/a.txt', name: 'a.txt' },
+    ];
+    await sessionResolvers.Mutation.sendSessionMessage(
+      {},
+      { sessionId: 'sess-1', content: 'hi', type: 'text', attachments },
+      context,
+    );
+
+    expect(sessionService.addMessage).toHaveBeenCalledWith('sess-1', expect.objectContaining({ attachments }));
+  });
+
+  it('T-ADIR3 resumeSession 透传 additionalDirectories 到 resume', async () => {
+    vi.mocked(sessionService.resume).mockResolvedValue({ success: true, status: 'connecting' } as never);
+
+    await sessionResolvers.Mutation.resumeSession(
+      {},
+      { id: 'sess-1', additionalDirectories: ['/tmp/extra'] },
+      context,
+    );
+
+    expect(sessionService.resume).toHaveBeenCalledWith('sess-1', 'user-1', undefined, ['/tmp/extra']);
+  });
+
+  it('T-CUR1 listHistorySessions 透传 cursor 并返回分页结构', async () => {
+    vi.mocked(sessionImportService.listHistorySessions).mockResolvedValue({
+      sessions: [],
+      nextCursor: 'page-2',
+    } as never);
+
+    const result = await sessionResolvers.Query.listHistorySessions(
+      {},
+      { controllerId: 'ctrl-1', workspaceId: 'ws-1', cursor: 'page-1' },
+      context,
+    );
+
+    expect(sessionImportService.listHistorySessions).toHaveBeenCalledWith(
+      'user-1', 'ctrl-1', 'ws-1', 'opencode', 'page-1',
+    );
+    expect(result).toEqual({ sessions: [], nextCursor: 'page-2' });
   });
 });

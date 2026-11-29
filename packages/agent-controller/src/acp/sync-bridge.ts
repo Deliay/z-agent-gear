@@ -2,6 +2,7 @@ import * as acp from '@agentclientprotocol/sdk';
 import { AcpSpawner } from './spawner.js';
 import { CLIENT_CAPABILITIES } from './capabilities.js';
 import { logger } from '../observability/logger.js';
+import { CONTROLLER_VERSION } from '../version.js';
 
 const log = logger.child({ component: 'acp-sync-bridge' });
 
@@ -55,7 +56,7 @@ export class AcpSyncBridge implements acp.Client {
     const initPromise = this.connection.initialize({
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: CLIENT_CAPABILITIES,
-      clientInfo: { name: 'agent-gear', version: '1.0.0' },
+      clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
     });
 
     const result = await withTimeout(

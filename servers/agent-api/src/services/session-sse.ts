@@ -166,10 +166,24 @@ export class SessionSSEService {
             if (parsed.currentModelId) extra.currentModelId = parsed.currentModelId;
             if (Array.isArray(parsed.configOptions) && parsed.configOptions.length) extra.configOptions = parsed.configOptions;
             if (parsed.initialConfigError) extra.initialConfigError = parsed.initialConfigError;
+            if (typeof parsed.title === 'string' && parsed.title) extra.title = parsed.title;
+            if (parsed.configOptionError) extra.configOptionError = parsed.configOptionError;
             this.dispatchStatus(sessionId, status, error, extra);
           }
           this.broadcastModeChanged(sessionId, parsed);
           this.broadcastModelChanged(sessionId, parsed);
+          if (typeof parsed.title === 'string' && parsed.title) {
+            this.broadcastTitleChanged(sessionId, parsed.title);
+          }
+          if (parsed.configOptionError && typeof parsed.configOptionError === 'object') {
+            const configOptionError = parsed.configOptionError as { configId?: unknown; error?: unknown };
+            if (typeof configOptionError.configId === 'string') {
+              this.broadcastSessionError(sessionId, {
+                configId: configOptionError.configId,
+                error: typeof configOptionError.error === 'string' ? configOptionError.error : '',
+              });
+            }
+          }
           if (parsed.protocolVersionMismatch) {
             const mismatch = parsed.protocolVersionMismatch as { expectedVersion?: number; agentVersion?: number };
             if (typeof mismatch.expectedVersion === 'number' && typeof mismatch.agentVersion === 'number') {
@@ -210,6 +224,8 @@ export class SessionSSEService {
       if (extra.currentModelId) payload.currentModelId = extra.currentModelId;
       if (Array.isArray(extra.configOptions) && extra.configOptions.length) payload.configOptions = extra.configOptions;
       if (extra.initialConfigError) payload.initialConfigError = extra.initialConfigError;
+      if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
+      if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
     }
     const data = JSON.stringify({ type: 'status', data: payload });
     for (const [key, connection] of connections) {
@@ -232,6 +248,29 @@ export class SessionSSEService {
   broadcastModelChanged(sessionId: string, payload: Record<string, unknown>): void {
     if (!payload.currentModelId) return;
     const data = JSON.stringify({ type: 'model:changed', data: { sessionId, modelId: payload.currentModelId } });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
+  /** 实时 session_info_update → 会话标题变更（顶栏/列表实时刷新，不进入消息流）。 */
+  broadcastTitleChanged(sessionId: string, title: string): void {
+    const data = JSON.stringify({ type: 'title:changed', data: { sessionId, title } });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
+  /** 配置项设置失败（acp:set-config-option:result 失败/超时）：携带 configId 与文案。 */
+  broadcastSessionError(sessionId: string, detail: { configId: string; error: string }): void {
+    const data = JSON.stringify({
+      type: 'session_error',
+      data: { sessionId, configId: detail.configId, error: detail.error },
+    });
     for (const [key, connection] of connections) {
       if (connection.sessionId === sessionId) {
         connection.res.write(`data: ${data}\n\n`);

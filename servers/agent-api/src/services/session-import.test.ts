@@ -127,9 +127,46 @@ describe('SessionImportService', () => {
       await advancePollTimers(500, 3);
       const result = await promise;
 
-      expect(result).toHaveLength(1);
-      expect(result[0].sessionId).toBe('hist-2');
-      expect(result[0].title).toBe('New Session');
+      expect(result.sessions).toHaveLength(1);
+      expect(result.sessions[0].sessionId).toBe('hist-2');
+      expect(result.sessions[0].title).toBe('New Session');
+      expect(result.nextCursor).toBeNull();
+      vi.useRealTimers();
+    });
+
+    it('T-CUR1 cursor 透传命令载荷并原样透出 nextCursor（过滤已存在会话后不重不漏）', async () => {
+      vi.useFakeTimers();
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'dev-machine' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(mockRedis.publish).mockResolvedValue(1);
+      vi.mocked(mockRedis.get)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(JSON.stringify({
+          success: true,
+          sessions: [
+            { sessionId: 'hist-1', title: 'Existing', cwd: '/home/user/project', updatedAt: null },
+            { sessionId: 'hist-2', title: 'New Session', cwd: '/home/user/project', updatedAt: null },
+          ],
+          nextCursor: 'page-2',
+        }));
+      vi.mocked(Session.find).mockReturnValue({
+        distinct: vi.fn().mockResolvedValue(['hist-1']),
+      } as never);
+
+      const promise = sessionImportService.listHistorySessions('user-1', 'ctrl-1', 'ws-1', 'opencode', 'page-1');
+      await advancePollTimers(500, 3);
+      const result = await promise;
+
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"cursor":"page-1"'),
+      );
+      expect(result.sessions.map((s) => s.sessionId)).toEqual(['hist-2']);
+      expect(result.nextCursor).toBe('page-2');
       vi.useRealTimers();
     });
 
@@ -176,7 +213,8 @@ describe('SessionImportService', () => {
       await advancePollTimers(500, 3);
       const result = await promise;
 
-      expect(result).toEqual([]);
+      expect(result.sessions).toEqual([]);
+      expect(result.nextCursor).toBeNull();
       vi.useRealTimers();
     });
 
@@ -264,7 +302,8 @@ describe('SessionImportService', () => {
       await advancePollTimers(500, 3);
       const result = await promise;
 
-      expect(result).toEqual([]);
+      expect(result.sessions).toEqual([]);
+      expect(result.nextCursor).toBeNull();
       vi.useRealTimers();
     });
   });
