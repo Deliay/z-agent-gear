@@ -101,7 +101,7 @@ flowchart TD
 | 文件 | 修改 |
 |------|------|
 | `src/components/settings/HarnessLoginSection.tsx`（新增） | 「立即登录」「登出」按钮 + `useSettingsOverview()` 读 `harnessLoginStatus`；登录触发复用全站单例 `HarnessLoginDialog`（store 驱动，F10） |
-| `src/pages/SettingsPage.tsx` | `NAV_ITEMS`（`:54-65`）增 `harness-section`，`NAV_GROUPS`（`:70-78`）归「帐号」组 |
+| `src/pages/SettingsPage.tsx` | `navGroups`「帐号」组增 `HARNESS_NAV_ITEM`（section id `harness-login-section`），`navItems` 由 navGroups 扁平化派生 |
 | `src/components/session/HarnessLoginNudge.tsx`（新增） | 会话页温和提示条「尚未登录 Harness，请到设置页登录」（T-HNUDGE），不弹框不阻断 |
 | `src/hooks/useUserEventStream.ts` / 会话页 | 未登录探测结果接入 `HarnessLoginNudge`（沿 `:113-129` 既有 store 写入模式） |
 | 版本门禁 | `agentGearVersion < 2.26.0` 时隐藏设置页登录分区（D8） |
@@ -151,7 +151,7 @@ flowchart TD
 | D6 | 登录态判定 = stat `~/.kimi-code/credentials/*.json` 存在性；`KIMI_AUTH_CACHE_TTL_MS` TTL 语义整体下线 | 功能点 2 长期保持；有意收窄放宽 20261025 plan D1「不读写凭证文件」为「只 stat/删，不读不解析」（F3） |
 | D7 | 未登录提示数据 = standalone query `harnessLoginStatus` 派生，不改 `acp:start` result 载荷 | 改 acp:start 会牵动 `bridges.ts:245-284` 解析与 `syncToSession`，破坏面大 |
 | D8 | 版本门禁 `agentGearVersion ≥ 2.26.0` 才显示设置页登录分区；旧版隐藏入口不报错 | 沿 `agentGearVersion` / `compareVersions`（F6）；graceful degradation |
-| D9 | `SettingsOverview.harnessLoginStatus` 枚举：在线控制器 × kimi_code 出行、`requiresLogin=true` 才探测；`account` 恒 `null`；任一失败 degrade `UNKNOWN` | 对齐 `SettingsAccount` degrade 口径（`settings.graphql:14-21`）；UNKNOWN 保守不误报 |
+| D9（实现期修订） | `SettingsOverview.harnessLoginStatus` 取值 `HarnessLoginStatus` 三态（无 `requiresLogin`/`account` 字段，实现未引入）：候选 = 在线控制器 × `version≥2.26.0` ×（云电脑 `harnessTypes` 含 `KIMI_CODE`）；探测 `harness:login:status`；无候选/离线/版本过旧/超时/异常一律 degrade `UNKNOWN` | 对齐 `settings.graphql` 第 15 分支 degrade 口径；UNKNOWN 保守不误报 |
 | D10 | settings 发起源不建待办，仍推 SSE `harness_login_required/resolved` | 只去 `createHarnessLoginTodo`（`harness-login-subscriber.ts:33`），通知链路不动 |
 | D11 | 单飞行：controller 级 harness login in-flight 时 `startHarnessLogin` 拒绝 | 复用 `inFlightByController`；防止重复登录流程（`login already in progress`） |
 | D12（**已被 I2/R13 取代**）| 原计划精简 `HarnessLoginRequest` 为 `{requestId, controllerId, serverType}`；实际保留完整字段（会话源回放 + settings 源仅 SSE） | 字段已冗余（`agent-session.graphql:362-372`）；失败抛 `GraphQLError`，文案常量：`controller offline` / `login already in progress` / `controller agent-gear version too old` / `harness login timed out` |
@@ -204,7 +204,7 @@ aspire start
 - [x] `HarnessLoginRequestData` 与实现口径一致：会话源完整落库并回放 `trigger`/`url`/`userCode`/`expiresAt`（无 `@deprecated`），settings 源不建待办仅 SSE（I2/R13）
 - [x] `HarnessLoginRequest` / `startHarnessLogin` / `logoutHarness` / `harnessLoginStatus` 契约与实现一致
 - [x] `agentGearVersion < 2.26.0` 时设置页分区隐藏
-- [x] 提案 §8.3 测试矩阵全绿；单测/类型检查全绿（agent-gear 59/768、controller-api 28/384、agent-api 211/2766、agent-web 204/1681）
+- [x] 提案 §8.3 测试矩阵全绿；单测/类型检查全绿（agent-gear 59/768、controller-api 28/389、agent-api 211/2772、agent-web 205/1692）
 - [x] 领域模型 `50-会话与交互/` 两文件已同步
 
 ## 11. 实现记录（代码实现节点）
@@ -233,6 +233,7 @@ aspire start
 | R13 | **契约如实化与死代码（返工五轮）** | `HarnessLoginRequestData` 契约/手写 schema/前端注释按真实口径改写：会话源仍完整落库并回放 `trigger/url/userCode/expiresAt`（TodoListPanel 依赖），settings 源不建待办仅 SSE；移除 `@deprecated`，I2 同步更正。删除未使用的 `HARNESS_LOGIN_POLL_ATTEMPTS` / `HARNESS_STATUS_TIMEOUT_ERROR`，并从 AGENTS 白名单移除 `harness status timed out`（`harnessLoginStatus` 明确不抛错）。 |
 | R14 | **登录进行中防抖（返工五轮 PRD 3.5）** | `HarnessLoginSection` 以 `useHarnessLoginDialogState().current`（controllerId 匹配）驱动「登录进行中…」禁用态，避免弹窗未关闭时重复发起；新增 `lib/harness-login.ts#mapHarnessLoginError` 中文映射（`login already in progress` 等）并接入 start/logout toast；新增组件与 lib 用例。 |
 | R15 | **websocket 契约与计划旧口径（返工六轮）** | `contracts/agent-session-websocket.md` §2.35–2.37 增加 agent-gear 版本分界（<2.26.0 旧自动闸门 / ≥2.26.0 设置项主动），`trigger` 枚举补 `settings`，服务端行为按来源分流（会话源建待办并回放字段 / settings 源不建待办仅 SSE），并修正 TTL、认证失败文案与「平台不读写凭证」口径（改为只 stat/可删）。计划正文（F9/Phase 0/Phase 3/D12/回滚/§9 验收项）统一标注被 I2/R13 取代。删除同类死代码 `HARNESS_LOGIN_ACK_POLL_INTERVAL_MS`。 |
+| R16 | **文档漂移收口（返工七轮）** | `docs/engineering/AGENTS.md` 计划索引改为「`HarnessLoginRequestData` 保持完整字段」且 section id 改 `harness-login-section`；计划 D9 按实现口径重写（三态枚举、无 `requiresLogin`/`account`、候选条件），Phase 4 NAV 描述与 §9 测试数字更新；契约 §2.38 取消行为加版本限定。`startHarnessLogin` 改为**先写 owner 归属键再 publish**，消除「已弹窗但归属键未写」的取消落空窗口（新增调用顺序断言）。 |
 
 ## 10. 相关文档
 

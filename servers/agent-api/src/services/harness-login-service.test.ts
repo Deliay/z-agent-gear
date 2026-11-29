@@ -199,7 +199,7 @@ describe('HarnessLoginService（设置源取消，D10）', () => {
     });
   });
 
-  it('T-HSET-C1: start 写入归属键（无待办时可取消）', async () => {
+  it('T-HSET-C1: start 写入归属键（无待办时可取消），且先写键再下发命令', async () => {
     redis.get.mockResolvedValue(JSON.stringify({ dispatched: true }));
     const result = await service.start({ userId: 'u1', controllerId: 'ctrl-1', serverType: 'kimi_code' });
     expect(redis.set).toHaveBeenCalledWith(
@@ -208,6 +208,10 @@ describe('HarnessLoginService（设置源取消，D10）', () => {
       'EX',
       expect.any(Number),
     );
+    // 归属键先于命令下发，消除「已弹窗但 owner 键未写」的取消落空窗口
+    const setOrder = redis.set.mock.invocationCallOrder[0];
+    const publishOrder = vi.mocked(publish).mock.invocationCallOrder[0];
+    expect(setOrder).toBeLessThan(publishOrder);
   });
 
   it('T-HSET-C2: 归属命中 → 发布 cancel + 清理归属键；他人 → false 且不发布', async () => {

@@ -1119,7 +1119,10 @@ Controller 在（旧链路）执行使用动作（探测/拉起/恢复）前或�
 **客户端行为：**
 
 1. `AcpAuthGate.cancel(requestId)`：`requestId` 不匹配时忽略；匹配时终止 `kimi login` 子进程并标记 `cancelled`。
-2. 随后上行 `harness:login:failed {requestId, reason:'cancelled'}`，原使用动作按失败结算。
+2. 随后上行 `harness:login:failed {requestId, reason:'cancelled'}`：
+   **旧链路（<2.26.0）** 原使用动作按失败结算（`Kimi Code 未登录`）；
+   **设置源（≥2.26.0，trigger=settings）** 不存在挂起的「使用动作」，仅以 `failed(cancelled)` 收敛引导弹窗、
+   写入终态结果键并释放发起方单飞行（见 §2.38.6）。
 
 ### 2.38.1 `harness:login:start`（Server → Controller）
 

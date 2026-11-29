@@ -104,13 +104,13 @@ export class HarnessLoginService {
     this.requestControllers.set(requestId, input.controllerId);
 
     try {
+      // 先写归属键再下发命令，消除「required SSE 已弹窗但 owner 键未写」时取消落空的窗口（返工七轮非阻断项）
+      await this.rememberOwner(requestId, input);
       await publish('harness:login:start', {
         requestId,
         controllerId: input.controllerId,
         serverType: input.serverType,
       });
-      // 设置源无待办：写入归属键，供「关闭弹窗=取消」与取消时的归属校验。
-      await this.rememberOwner(requestId, input);
     } catch (error) {
       this.clearInFlight(requestId);
       throw error;
