@@ -145,7 +145,11 @@ export default function CloudHostIssuesLinkageSection({
               </div>
               {pendingDelete === linkage.id && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2 text-sm">
-                  <span>删除后该配置不再触发，仓库标签保留，确认删除？</span>
+                  <span>
+                    {isLocal
+                      ? '删除后将同步清理仓库标签，确认删除？'
+                      : '删除后该配置不再触发，仓库标签保留，确认删除？'}
+                  </span>
                   <Button
                     type="button"
                     size="sm"

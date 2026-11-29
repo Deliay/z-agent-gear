@@ -352,7 +352,8 @@ sequenceDiagram
   - 「工作流」tab 渲染条件 `cloudHost`（283 行、567~572 行）→ `controller.type === 'cloud' || controller.type === 'local'`（移动端同）；
   - `detectRepoWorkflow` 与 `RepoWorkflowPromptDialog` / `ConfigureRepoWorkflowDialog` 挂载条件放开至 local（本地判断 `controller.status === 'online'` 且版本满足）；
   - 新建 / 添加本地项目工作区后自动触发首次检测并弹窗提示一键配置（同会话仅一次；空结果 / 失败 / 版本不足静默）。
-- `RepoWorkflowSection`（components/cloud-host/RepoWorkflowSection.tsx）props 从强依赖 `cloudHost` 改为「controller + 可选 cloudHost」：
+- `RepoWorkflowSection`（components/cloud-host/RepoWorkflowSection.tsx）props 从强依赖 `cloudHost` 改为「controllerType + 可选 cloudHost」：
+  - 类型判定：`isCloud = controllerType === 'cloud'`（缺省回退 `Boolean(cloudHost)`）；云电脑 soft-delete 后 `cloudHost=null` 仍按云文案，不误判为本地；
   - 状态提示：云看 `cloudHost.status === 'RUNNING' && !deletedAt`；本地看 `controller.status === 'online'`；
   - 版本门禁统一用 `controller.version`（前端镜像常量 `apps/agent-web/src/lib/repo-workflow.ts:5`）；
   - 工作区下拉：云默认 `cloudHost.defaultWorkspace`；本地默认第一个启用工作区（无 defaultWorkspace 概念，仅初始选中）；
@@ -396,7 +397,7 @@ sequenceDiagram
   - 触发记录创建时把 `controllerWorkspaceId` 复制到 `IssueWorkflowTrigger.workspaceId`，`tenantId` 继承联动配置；
   - `resolveWorkspace`：优先 `Controller.workspaceId`（本地注册时由 ControllerKey 带入的资源工作区）；为空时用联动配置的租户 / 工作区上下文兜底；
   - `instantiateWorkflow` 及后续链路与控制器类型无关，零改动。
-- 清理：删除单条配置沿用 `cleanup`（云 / 本地一致）；本地控制器解绑 / 删除时 `cleanup` + `deleteByController` 清理联动配置与标签（best-effort，失败仅告警）；云电脑销毁原清理不变。
+- 清理：删除单条配置时，本地按该配置（标签 × 仓库）best-effort 删除仓库标签后删配置行（404 视为成功、失败不阻断）；云电脑保持仅删配置行、标签保留（行为零变化）。本地控制器解绑 / 删除时 `cleanup` + `deleteByController` 清理联动配置与标签（best-effort，失败仅告警）；云电脑销毁原清理不变。
 - 前端：本地控制器配置页新增「GitHub」入口，仅展示 `CloudHostIssuesLinkageSection`（不含「GitHub 项目设置」按钮）；表单新增「项目工作区」下拉（必填）+ 仓库选择器收口为**单选**；列表项补充展示绑定工作区名称；云电脑 GitHub 入口保持「GitHub 项目设置 + Issues 联动（多选仓库）」现状。
 
 ## 6. 技术决策
@@ -492,10 +493,10 @@ z-agent-gear/
 ### 8.3 用例矩阵（按能力）
 
 - **仓库知识库**：`repo-knowledge-bases.test.ts`——云主机候选零回归、本地候选（在线 / 离线过滤 / 版本不足 / 多工作区）、本地扫描成功、缓存命中、错误口径（`Workspace not found` / `repo knowledge base scan failed`）；契约 schema 新旧字段并存；前端 `RepoKnowledgeBaseSection` 本地候选与版本门禁；E2E 本地工作区展开仓库知识库。
-- **项目工作流模板**：`configured.test.ts`——本地允许、github 拒绝、云零回归；`repo-templates.test.ts`——本地在线 / 离线 / 版本不足；`ControllerConfigPage.test.tsx`——本地渲染工作流 tab、新建工作区自动检测弹窗、默认工作区、版本提示；`RepoWorkflowSection.test.tsx`——云 / 本地状态与工作区选择；E2E 本地检测 `.zag/workflow/templates` 并配置。
+- **项目工作流模板**：`configured.test.ts`——本地允许、github 拒绝、云零回归；`repo-templates.test.ts`——本地在线 / 离线 / 版本不足；`ControllerConfigPage.test.tsx`——本地渲染工作流 tab、新建工作区自动检测弹窗、默认工作区、版本提示；`RepoWorkflowSection.test.tsx`——云 / 本地状态与工作区选择、云电脑 cloudHost=null 不误判本地；E2E 本地检测 `.zag/workflow/templates` 并配置。
 - **Git 提交人**：`session.test.ts`——本地 + Worktree 下发 committer、非 Worktree 不下发；worktree-handler 本地模式写入提交人 / 共同作者；前端文案测试；E2E 本地 Worktree 提交作者符合设置。
 - **版本展示**：resolver 测试——当前 / 最新版本、升级可用、最新版本不可用降级；前端——顶部信息卡、复制命令、无「立即升级」；云主机版本区块回归。
-- **Issues 联动**：`cloud-host-issues-linkage.test.ts`——本地允许、工作区必填 / 越权 / 不存在、多仓库拒绝、同控制器不同工作区复用同标签允许、同工作区同标签拒绝、云零回归、cleanup；`issues-event-handler.test.ts`——本地在线 + 工作区存在直接实例化、本地离线 / 工作区缺失明确失败、云自动 clone 零回归；`IssueWorkflowTrigger` 租户 / 工作区归属与 `linkageId` 幂等维度（T-LIEH5 同仓库同标签两条联动配置各自创建）；迁移 032（T-MIG32 同名索引替换、幂等、双配置插入 / 同配置 11000）；前端本地 GitHub tab / 工作区选择 / 仓库单选 / 云 tab 回归；E2E 本地 Issue 打标签触发工作流。
+- **Issues 联动**：`cloud-host-issues-linkage.test.ts`——本地允许、工作区必填 / 越权 / 不存在、多仓库拒绝、同控制器不同工作区复用同标签允许、同工作区同标签拒绝、云零回归、cleanup、删除单条（本地按标签 × 仓库清标签且失败不阻断 / 云仅删行不删标签）；`issues-event-handler.test.ts`——本地在线 + 工作区存在直接实例化、本地离线 / 工作区缺失明确失败、云自动 clone 零回归；`IssueWorkflowTrigger` 租户 / 工作区归属与 `linkageId` 幂等维度（T-LIEH5 同仓库同标签两条联动配置各自创建）；迁移 032（T-MIG32 同名索引替换、幂等、双配置插入 / 同配置 11000）；前端本地 GitHub tab / 工作区选择 / 仓库单选 / 删除确认文案 / 云 tab 回归；E2E 本地 Issue 打标签触发工作流。
 - **回归**：云电脑全部相关用例保持绿；`type=github` 行为不变用例。
 
 ## 9. 部署方案

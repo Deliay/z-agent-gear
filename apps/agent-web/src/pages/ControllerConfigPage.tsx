@@ -454,6 +454,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
   const workflowSection = supportsRepoFeatures ? (
     <RepoWorkflowSection
       controllerId={controllerId}
+      controllerType={controller?.type}
       controllerVersion={controller?.version}
       controllerStatus={controller?.status}
       cloudHost={cloudHost}

@@ -143,6 +143,26 @@ class CloudHostIssuesLinkageService {
   }
 
   async remove(userId: string, id: string): Promise<boolean> {
+    if (!mongoose.isValidObjectId(id)) return false;
+    const row = await CloudHostIssuesLinkage.findOne({ _id: id, userId }).lean();
+    if (!row) return false;
+
+    // 本地控制器：删除单条配置时同步清理该配置（标签 × 仓库）的仓库标签；云电脑保持「仅解除触发关系、标签保留」零变化
+    const controller = (await Controller.findOne({
+      _id: row.controllerId,
+      ...actorFilter(userId),
+    }).lean()) as { type?: unknown } | null;
+    if (controller && String(controller.type) === 'local') {
+      const labelName = String(row.labelName ?? '');
+      for (const repoFullName of (row.repoFullNames ?? []) as string[]) {
+        try {
+          await githubService.deleteIssueLabel(userId, repoFullName, labelName);
+        } catch {
+          // best-effort：标签清理失败不阻断删除配置行
+        }
+      }
+    }
+
     const result = await CloudHostIssuesLinkage.deleteOne({ _id: id, userId });
     return (result.deletedCount ?? 0) > 0;
   }

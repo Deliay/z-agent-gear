@@ -571,8 +571,9 @@ pnpm run preview  # Preview production build
   `GithubProjectSetupDialog`）；云电脑保持「项目设置 + Issues 联动」。`IssuesLinkageDialog` 本地新增
   「项目工作区」必填下拉（来源 `GET_CONTROLLER_WORKSPACES`，默认首个启用工作区）+ 仓库选择器收口为 **radio 单选**，
   提交携带 `controllerWorkspaceId`；云电脑保持 checkbox 多选 1~50 且不携带该字段。
-  `CloudHostIssuesLinkageSection` 列表项在本地展示绑定工作区名称（`controllerWorkspaceId` → 工作区 name）。
-- **工作流 tab**：见「工作流区块」段；`RepoWorkflowSection` 以 `controllerStatus`（本地）或 `cloudHost`（云）判定可用态。
+  `CloudHostIssuesLinkageSection` 列表项在本地展示绑定工作区名称（`controllerWorkspaceId` → 工作区 name）；
+  删除确认文案本地为「删除后将同步清理仓库标签」（服务端同步清理标签），云电脑保持「仓库标签保留」。
+- **工作流 tab**：见「工作流区块」段；`RepoWorkflowSection` 以 `controllerType` 判定云 / 本地（`cloudHost` 仅提供 RUNNING/defaultWorkspace），云电脑 soft-delete 后 `cloudHost=null` 仍按云文案，不误判为本地。
 - **仓库知识库**：候选主机统一读取 `controllerId/controllerName`、`controllerType` 与 `workspaceName`
   （本地显示「控制器名 · 工作区名」）；HostNode 的 React key / `data-testid` 使用 `workspaceId`（同一控制器多工作区唯一）；
   版本门禁提示按 `controllerType` 展示「升级本地控制器 agent-gear 后可加载」/「升级云电脑工作组件后可加载」。

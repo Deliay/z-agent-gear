@@ -51,11 +51,19 @@ describe('CloudHostIssuesLinkageSection', () => {
     render(<CloudHostIssuesLinkageSection controllerId="ctrl-1" />);
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     expect(screen.getByText(/确认删除？/)).toBeInTheDocument();
+    // 云电脑：仅解除触发关系，标签保留
+    expect(screen.getByText('删除后该配置不再触发，仓库标签保留，确认删除？')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '确认删除 start-开发' }));
     await waitFor(() => {
       expect(h.remove).toHaveBeenCalledWith({ variables: { id: 'link-1' } });
     });
+  });
+
+  it('T-LIL-WEB4 本地删除确认文案：同步清理仓库标签', () => {
+    render(<CloudHostIssuesLinkageSection controllerId="ctrl-1" controllerType="local" />);
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(screen.getByText('删除后将同步清理仓库标签，确认删除？')).toBeInTheDocument();
   });
 
   it('空列表展示引导文案', () => {

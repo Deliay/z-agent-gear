@@ -164,6 +164,35 @@ describe('RepoWorkflowSection 状态与版本（T-RW-WEB2）', () => {
     render(<RepoWorkflowSection {...baseProps} controllerVersion="2.17.0" />);
     expect(screen.getByText('升级云电脑工作组件后可检测项目模板')).toBeInTheDocument();
   });
+
+  it('T-LRW-WEB4 云电脑 soft-delete（cloudHost=null）仍按云类型展示，不误判为本地', () => {
+    setupQueries();
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerType="cloud"
+        controllerVersion="2.18.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+    expect(screen.getByText('云电脑运行中才可检测与配置')).toBeInTheDocument();
+    expect(screen.queryByText('本地控制器在线才可检测与配置')).toBeNull();
+  });
+
+  it('T-LRW-WEB4b 本地类型（cloudHost=null）展示本地在线/升级文案', () => {
+    setupQueries();
+    render(
+      <RepoWorkflowSection
+        controllerId="ctrl-1"
+        controllerType="local"
+        controllerVersion="2.17.0"
+        controllerStatus="online"
+        cloudHost={null}
+      />,
+    );
+    expect(screen.getByText('升级本地控制器 agent-gear 后可检测项目模板')).toBeInTheDocument();
+  });
 });
 
 describe('RepoWorkflowSection 操作（T-RW-WEB3 / T-RW-WEB8）', () => {

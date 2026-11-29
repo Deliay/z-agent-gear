@@ -370,4 +370,46 @@ describe('cloudHostIssuesLinkageService 本地控制器（T-LIL*）', () => {
     expect(result.deleted).toEqual(['a/b#start-开发']);
     expect(CloudHostIssuesLinkage.deleteMany).toHaveBeenCalledWith({ userId, controllerId });
   });
+
+  it('T-LIL4b 本地删除单条配置：先按标签 × 仓库删标签（失败不阻断）再删行；云电脑不删标签', async () => {
+    const row = {
+      _id: linkageId,
+      controllerId,
+      controllerWorkspaceId: workspaceId,
+      labelName: 'start-开发',
+      repoFullNames: ['a/b'],
+    };
+    vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(row) as never);
+    vi.mocked(githubService.deleteIssueLabel).mockResolvedValue(undefined);
+    vi.mocked(CloudHostIssuesLinkage.deleteOne).mockResolvedValue({ deletedCount: 1 } as never);
+
+    await expect(cloudHostIssuesLinkageService.remove(userId, linkageId)).resolves.toBe(true);
+    expect(githubService.deleteIssueLabel).toHaveBeenCalledWith(userId, 'a/b', 'start-开发');
+    expect(CloudHostIssuesLinkage.deleteOne).toHaveBeenCalledWith({
+      _id: linkageId,
+      userId,
+    });
+
+    // 标签删除失败仍删除配置行（best-effort）
+    vi.clearAllMocks();
+    mockLocalController();
+    vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(row) as never);
+    vi.mocked(githubService.deleteIssueLabel).mockRejectedValue(new Error('github down'));
+    vi.mocked(CloudHostIssuesLinkage.deleteOne).mockResolvedValue({ deletedCount: 1 } as never);
+    await expect(cloudHostIssuesLinkageService.remove(userId, linkageId)).resolves.toBe(true);
+    expect(CloudHostIssuesLinkage.deleteOne).toHaveBeenCalled();
+
+    // 云电脑删除不调用标签删除（零回归）
+    vi.clearAllMocks();
+    mockCloudController();
+    vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(row) as never);
+    vi.mocked(CloudHostIssuesLinkage.deleteOne).mockResolvedValue({ deletedCount: 1 } as never);
+    await expect(cloudHostIssuesLinkageService.remove(userId, linkageId)).resolves.toBe(true);
+    expect(githubService.deleteIssueLabel).not.toHaveBeenCalled();
+
+    // 不存在 / 非法 id → false（不抛错）
+    vi.mocked(CloudHostIssuesLinkage.findOne).mockReturnValue(lean(null) as never);
+    await expect(cloudHostIssuesLinkageService.remove(userId, linkageId)).resolves.toBe(false);
+    await expect(cloudHostIssuesLinkageService.remove(userId, 'bad-id')).resolves.toBe(false);
+  });
 });

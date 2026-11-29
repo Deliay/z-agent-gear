@@ -950,6 +950,8 @@ pnpm run start   # Start production server
   `status==='online'` + 工作区存在 → 直接 `markWorkspaceReady`（跳过 clone/setup，失败码
   `LOCAL_CONTROLLER_OFFLINE` / `LOCAL_WORKSPACE_NOT_READY`，不降级）并复制 `controllerWorkspaceId`
   到 `IssueWorkflowTrigger.workspaceId`；`resolveWorkspace` 在 `Controller.workspaceId` 缺失时回退联动配置租户的全局工作区。
+  删除单条配置 `remove`：本地先按配置标签 × 仓库 best-effort `deleteIssueLabel`（404 视为成功、失败不阻断）再删行；
+  云电脑仅删配置行（标签保留，零变化）。
 - **解绑级联（D5）**：`controllerService.unbind` 对 local 控制器 best-effort 清理该控制器 REPO 来源已配置工作流
   （`deleteRepoScopedByController`）与 Issues 联动配置 + 标签（`cleanup` → `deleteByController`），失败仅告警不阻断。
 - **测试**：`repo-knowledge-bases.test.ts`（T-LKB1/3/4/5）、`configured.repo.test.ts`（T-LRW1）、

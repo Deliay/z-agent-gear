@@ -23,6 +23,8 @@ interface RepoWorkflowTemplatesQuery {
 
 export interface RepoWorkflowSectionProps {
   controllerId: string
+  /** 控制器类型：cloud / local（文案与门禁按类型判定，cloudHost 为空时不误判为本地） */
+  controllerType?: string | null
   /** 控制器上报版本（agent-gear 2.18.0 起支持项目模板扫描） */
   controllerVersion?: string | null
   /** 本地控制器连接态（非 cloud 时用于「在线才可检测」判定） */
@@ -44,6 +46,7 @@ export interface RepoWorkflowSectionProps {
  */
 export default function RepoWorkflowSection({
   controllerId,
+  controllerType,
   controllerVersion,
   controllerStatus,
   cloudHost,
@@ -53,9 +56,10 @@ export default function RepoWorkflowSection({
   const [configureTemplate, setConfigureTemplate] = useState<RepoWorkflowTemplateData | null>(null)
   const [configureOpen, setConfigureOpen] = useState(false)
 
-  const isCloud = Boolean(cloudHost)
-  const running = cloudHost
-    ? cloudHost.status === 'RUNNING' && !cloudHost.deletedAt
+  // 类型优先（已删除云电脑 cloudHost=null 时仍按云文案）；旧调用方未传类型时回退 cloudHost 存在性
+  const isCloud = controllerType ? controllerType === 'cloud' : Boolean(cloudHost)
+  const running = isCloud
+    ? Boolean(cloudHost && cloudHost.status === 'RUNNING' && !cloudHost.deletedAt)
     : controllerStatus === 'online'
   const versionSupported = isRepoTemplateScanSupported(controllerVersion)
 
