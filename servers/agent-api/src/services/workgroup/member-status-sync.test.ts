@@ -15,6 +15,7 @@ vi.mock('../../models/session.js', () => ({
 vi.mock('../../models/workgroup-member.js', () => ({
   WorkgroupMember: {
     updateOne: vi.fn(),
+    findById: vi.fn(),
   },
 }));
 
@@ -31,9 +32,16 @@ function sessionLookup(doc: Record<string, unknown> | null) {
   } as never;
 }
 
+function memberLookup(doc: Record<string, unknown> | null) {
+  return {
+    select: () => ({ lean: vi.fn().mockResolvedValue(doc) }),
+  } as never;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(WorkgroupMember.updateOne).mockResolvedValue({ acknowledged: true } as never);
+  vi.mocked(WorkgroupMember.findById).mockReturnValue(memberLookup({ kind: 'MEMBER' }));
 });
 
 describe('workgroup member status sync（P2-1）', () => {

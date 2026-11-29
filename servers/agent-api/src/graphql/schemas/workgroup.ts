@@ -9,6 +9,7 @@ export const workgroupTypeDefs = `#graphql
   enum WorkgroupMemberKind {
     ORCHESTRATOR
     MEMBER
+    HUMAN
   }
 
   enum WorkgroupMemberState {
@@ -25,6 +26,7 @@ export const workgroupTypeDefs = `#graphql
     controllerId: ID!
     workspaceId: ID!
     createdAt: String!
+    unreadForHuman: Int!
     members: [WorkgroupMember!]!
     messages: [WorkgroupMessage!]!
   }
@@ -49,12 +51,31 @@ export const workgroupTypeDefs = `#graphql
     description: String!
     sender: String!
     receivers: [String!]!
+    unreadForHuman: Boolean!
     createdAt: String!
   }
 
   type WorkgroupMessageBody {
     id: ID!
     body: String!
+  }
+
+  input CreateWorkgroupInput {
+    name: String!
+    goal: String!
+    controllerId: ID!
+    acpServerType: String!
+    controllerWorkspaceId: ID!
+    modeId: String
+    modelId: String
+  }
+
+  input WorkgroupMessageInput {
+    slug: String
+    subject: String
+    description: String
+    body: String!
+    receivers: [String!]
   }
 
   extend type Query {
@@ -64,6 +85,8 @@ export const workgroupTypeDefs = `#graphql
   }
 
   extend type Mutation {
+    createWorkgroup(input: CreateWorkgroupInput!): Workgroup!
+    sendWorkgroupMessage(id: ID!, input: WorkgroupMessageInput!): WorkgroupMessage!
     archiveWorkgroup(id: ID!): Workgroup!
     deleteWorkgroup(id: ID!): Boolean!
   }

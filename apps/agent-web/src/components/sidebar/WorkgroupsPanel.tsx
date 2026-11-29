@@ -1,10 +1,16 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Users } from 'lucide-react';
+import { Plus, Users } from 'lucide-react';
 import { GET_WORKGROUPS, type GetWorkgroupsQuery, type WorkgroupData } from '@/graphql/workgroup';
+import CreateWorkgroupDialog from '@/components/workgroup/CreateWorkgroupDialog';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
 import { cn } from '@/lib/utils';
+
+/** 成员数展示排除 @人类（D10：仅统计 Agent 成员） */
+function agentMemberCount(workgroup: WorkgroupData): number {
+  return workgroup.members.filter((member) => member.kind !== 'HUMAN').length;
+}
 
 /** 列表排序：createdAt 倒序 + id tie-break（防轮询跳动） */
 function sortWorkgroups(items: WorkgroupData[]): WorkgroupData[] {
@@ -21,6 +27,7 @@ function sortWorkgroups(items: WorkgroupData[]): WorkgroupData[] {
  * 自有轮询与就地错误重试；条目点击进入 `/workgroups/:id`。
  */
 export default function WorkgroupsPanel() {
+  const [createOpen, setCreateOpen] = useState(false);
   const { data, loading, error, refetch } = useQuery<GetWorkgroupsQuery>(GET_WORKGROUPS, {
     fetchPolicy: 'cache-and-network',
     pollInterval: 15000,
@@ -34,6 +41,19 @@ export default function WorkgroupsPanel() {
       data-testid="context-panel-domain-workgroups"
       className="min-h-0 flex-1 overflow-y-auto p-2"
     >
+      <div className="mb-1 flex items-center justify-between px-1">
+        <span className="text-xs font-medium text-muted-foreground">工作组</span>
+        <button
+          type="button"
+          aria-label="新建工作组"
+          title="新建工作组"
+          onClick={() => setCreateOpen(true)}
+          className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2 py-0.5 text-xs text-card-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Plus className="size-3" />
+          新建
+        </button>
+      </div>
       {loading && !data ? (
         <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
       ) : error ? (
@@ -48,9 +68,17 @@ export default function WorkgroupsPanel() {
           </button>
         </div>
       ) : workgroups.length === 0 ? (
-        <p data-testid="workgroups-empty" className="px-2.5 py-1.5 text-xs text-muted-foreground">
-          暂无工作组
-        </p>
+        <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
+          <p data-testid="workgroups-empty">暂无工作组</p>
+          <button
+            type="button"
+            aria-label="新建工作组"
+            onClick={() => setCreateOpen(true)}
+            className="mt-1 underline hover:text-foreground"
+          >
+            新建工作组
+          </button>
+        </div>
       ) : (
         <ul className="space-y-0.5">
           {workgroups.map((workgroup) => {
@@ -72,6 +100,15 @@ export default function WorkgroupsPanel() {
                   <span className="flex min-w-0 items-center gap-1.5">
                     <Users className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 truncate font-medium">{workgroup.name}</span>
+                    {workgroup.unreadForHuman > 0 && (
+                      <span
+                        data-testid={`workgroup-unread-${workgroup.id}`}
+                        aria-label={`${workgroup.unreadForHuman} 条未读消息`}
+                        className="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-xs font-medium tabular-nums text-primary-foreground"
+                      >
+                        {workgroup.unreadForHuman}
+                      </span>
+                    )}
                     <span
                       className={cn(
                         'ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
@@ -82,7 +119,7 @@ export default function WorkgroupsPanel() {
                     </span>
                   </span>
                   <span className="pl-5 text-xs tabular-nums text-muted-foreground">
-                    {workgroup.members.length} 名成员
+                    {agentMemberCount(workgroup)} 名成员
                   </span>
                 </NavLink>
               </li>
@@ -90,6 +127,7 @@ export default function WorkgroupsPanel() {
           })}
         </ul>
       )}
+      {createOpen && <CreateWorkgroupDialog onClose={() => setCreateOpen(false)} />}
     </div>
   );
 }

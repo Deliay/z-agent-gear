@@ -10,6 +10,8 @@ export interface WorkgroupDashboardTabProps {
   selectedSlug?: string | null;
   /** 点击成员行：切换左侧会话 */
   onSelectMember: (member: WorkgroupMemberData) => void;
+  /** 点击 @人类 行：切右侧 Messages tab（不切左侧会话，D11） */
+  onSelectHuman?: (member: WorkgroupMemberData) => void;
   /** 工作组已归档：成员会话仅只读回看 */
   archived?: boolean;
 }
@@ -17,11 +19,13 @@ export interface WorkgroupDashboardTabProps {
 const KIND_LABELS: Record<WorkgroupMemberData['kind'], string> = {
   ORCHESTRATOR: '编排者',
   MEMBER: '成员',
+  HUMAN: '人类参与者',
 };
 
 const KIND_CLASSES: Record<WorkgroupMemberData['kind'], string> = {
   ORCHESTRATOR: 'border-transparent bg-primary/10 text-primary',
   MEMBER: 'border-transparent bg-secondary text-secondary-foreground',
+  HUMAN: 'border-transparent bg-accent text-accent-foreground',
 };
 
 /**
@@ -34,6 +38,7 @@ export default function WorkgroupDashboardTab({
   members,
   selectedSlug = null,
   onSelectMember,
+  onSelectHuman,
   archived = false,
 }: WorkgroupDashboardTabProps) {
   if (members.length === 0) {
@@ -58,8 +63,9 @@ export default function WorkgroupDashboardTab({
       )}
       <ul className="space-y-2">
         {members.map((member) => {
-          const visual = workgroupMemberStateVisual(member.state);
-          const selected = member.slug === selectedSlug;
+          const isHuman = member.kind === 'HUMAN';
+          const visual = isHuman ? null : workgroupMemberStateVisual(member.state);
+          const selected = !isHuman && member.slug === selectedSlug;
           const ended = member.state === 'DESTROYED';
 
           return (
@@ -68,8 +74,9 @@ export default function WorkgroupDashboardTab({
                 type="button"
                 data-testid={`workgroup-member-row-${member.slug}`}
                 data-state={member.state}
+                data-kind={member.kind}
                 aria-pressed={selected}
-                onClick={() => onSelectMember(member)}
+                onClick={() => (isHuman ? onSelectHuman?.(member) : onSelectMember(member))}
                 className={cn(
                   'w-full min-w-0 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   selected
@@ -89,19 +96,25 @@ export default function WorkgroupDashboardTab({
                   >
                     {KIND_LABELS[member.kind]}
                   </span>
-                  <span
-                    className={cn(
-                      'ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
-                      visual.badge,
-                    )}
-                  >
-                    {visual.label}
-                  </span>
+                  {visual && (
+                    <span
+                      className={cn(
+                        'ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
+                        visual.badge,
+                      )}
+                    >
+                      {visual.label}
+                    </span>
+                  )}
                 </div>
                 <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">
                   {member.subject || member.slug}
                 </p>
-                {member.statusSubject || member.statusDescription ? (
+                {isHuman ? (
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    人类参与者 · 点击查看消息
+                  </p>
+                ) : member.statusSubject || member.statusDescription ? (
                   <p className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground">
                     <span className="text-foreground">{member.statusSubject || '状态更新'}</span>
                     {member.statusDescription ? ` · ${member.statusDescription}` : ''}
@@ -109,7 +122,7 @@ export default function WorkgroupDashboardTab({
                 ) : (
                   <p className="mt-0.5 text-xs text-muted-foreground">暂无状态更新</p>
                 )}
-                {ended ? (
+                {isHuman ? null : ended ? (
                   <p className="mt-1 text-xs text-muted-foreground">会话已结束，可只读回看。</p>
                 ) : member.state === 'FAILED' ? (
                   <p className="mt-1 text-xs text-destructive-text">会话异常结束或拉起失败，需编排者重建角色。</p>

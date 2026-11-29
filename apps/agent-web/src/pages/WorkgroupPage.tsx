@@ -65,6 +65,7 @@ export default function WorkgroupPage() {
 
   const workgroup = data?.workgroup;
   const members = workgroup?.members ?? [];
+  const agentMembers = members.filter((member) => member.kind !== 'HUMAN');
 
   // 默认选中编排者；其会话是工作组的入口。成员被销毁后仍保留会话供只读回看。
   const orchestrator =
@@ -75,6 +76,11 @@ export default function WorkgroupPage() {
   const archived = workgroup?.status === 'ARCHIVED';
 
   const handleSelectMember = (member: WorkgroupMemberData) => {
+    if (member.kind === 'HUMAN') {
+      // D11：@人类 无会话，点击切右侧 Messages tab（左侧会话保持不变）
+      setActiveTab('messages');
+      return;
+    }
     setSelectedSlug(member.slug);
   };
 
@@ -203,7 +209,7 @@ export default function WorkgroupPage() {
               <span className="inline-flex items-center gap-1">
                 <Users className="size-3.5 shrink-0" />
                 <Badge variant="secondary" className="px-1.5 py-0">
-                  {members.length}
+                  {agentMembers.length}
                 </Badge>
                 名成员
               </span>
@@ -242,10 +248,18 @@ export default function WorkgroupPage() {
                 members={members}
                 selectedSlug={selectedMember?.slug ?? null}
                 onSelectMember={handleSelectMember}
+                onSelectHuman={handleSelectMember}
                 archived={archived}
               />
             )}
-            {activeTab === 'messages' && <WorkgroupMessagesTab messages={workgroup.messages} />}
+            {activeTab === 'messages' && (
+              <WorkgroupMessagesTab
+                messages={workgroup.messages}
+                workgroupId={workgroup.id}
+                members={members}
+                onSent={() => void refetch()}
+              />
+            )}
             {activeTab === 'graph' && (
               <WorkgroupGraphTab members={members} messages={workgroup.messages} />
             )}
