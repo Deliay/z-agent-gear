@@ -21,10 +21,10 @@ import { sourceLabel } from '@/lib/repo-knowledge-base';
  *
  * - hosts 骨架由父级 `KnowledgeBaseSection` 查询并以 props 下发（`cache-and-network`），
  *   初始加载**不触发任何仓库扫描**；
- * - **全部层级默认折叠**：展开云电脑才发 `GET_REPO_KNOWLEDGE_BASES`；
+ * - **全部层级默认折叠**：展开主机 / 本地项目工作区才发 `GET_REPO_KNOWLEDGE_BASES`；
  *   展开知识库/目录才发 `GET_REPO_KNOWLEDGE_BASE_CHILDREN`（逐级懒加载）；
  * - 各节点独立加载/失败态与「重试」，失败不扩散兄弟节点；
- * - 「重新检测」在云电脑条目标题行尾部、仅图标；折叠态走 `client.query(refresh:true)`
+ * - 「重新检测」在主机条目标题行尾部、仅图标；折叠态走 `client.query(refresh:true)`
  *   （结果写缓存，展开时自然取到），展开态走 `refetch`；随后失效子查询缓存；
  * - 条目只读（无「+」/设置齿轮）；`scanSupported=false` 展示升级提示且不发起加载。
  */
@@ -367,7 +367,7 @@ export default function RepoKnowledgeBaseSection({
 }: RepoKnowledgeBaseSectionProps) {
   if (error) return <LoadError onRetry={onRetry} />;
   if (loading && hosts.length === 0) return <Loading />;
-  // 无候选云电脑：整个子分组不渲染（D12）
+  // 无候选主机（云电脑 / 本地项目工作区）：整个子分组不渲染（D12）
   if (hosts.length === 0) return null;
 
   return (

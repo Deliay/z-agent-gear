@@ -1207,7 +1207,7 @@ export interface UnbindGitHubAccountMutation {
 /** 提交人类型：仅自定义 / 未设置（GITHUB_ACCOUNT 已移除） */
 export type CommitterType = 'CUSTOM' | 'UNSET'
 
-/** 成员级提交人设置（仅对云容器环境生效，成员独立、无共享/继承） */
+/** 成员级提交人设置（对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定；成员独立、无共享/继承） */
 export interface CommitSettings {
   committerType: CommitterType
   /** committerType = CUSTOM 时为自定义用户名/邮箱，其余为 null */

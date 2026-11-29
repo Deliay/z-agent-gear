@@ -125,9 +125,9 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 
 ### Phase 3：Git 提交人设置（TDD：T-LGS* 先红，零服务端逻辑改动）
 
-1. `apps/agent-web/src/components/settings/GitSettingsSection.tsx`（修改）：注释 :50 与文案 :144「仅对云电脑环境生效」→「对云电脑与本地 Worktree 生效」。
-2. `apps/agent-web/src/graphql/queries.ts` / `graphql/types.ts`（修改）：相关注释同步。
-3. 文档口径（D 系列同步项）：`apps/agent-web/AGENTS.md`、`servers/agent-api/AGENTS.md`、Commit 设置相关 PRD / shipping 文档范围描述同步。
+1. `apps/agent-web/src/components/settings/GitSettingsSection.tsx`（修改）：注释 :50 与文案 :144「仅对云电脑环境生效」→「对云电脑与本地 Worktree 生效」；`contracts/github.graphql` 与 `servers/agent-api/src/graphql/schemas/github.ts` 的 `commitSettings` 描述逐字同步为「对云电脑与本地 Worktree 生效（本地非 Worktree 提交仍由本机 git 配置决定）」（描述级，不改 GraphQL 结构）。
+2. `apps/agent-web/src/graphql/queries.ts` / `graphql/types.ts` 与 `servers/agent-api/src/models/user-commit-setting.ts`（修改）：相关注释同步为同一口径。
+3. 文档口径（D 系列同步项）：`apps/agent-web/AGENTS.md`、`servers/agent-api/AGENTS.md`、`docs/product/shipping/20261029-commit-author-settings-optimization.md`、`docs/product/draft/20261031-commit-with-bot-coauthor.md` 范围描述同步。
 4. `servers/agent-api/src/services/session.ts`：**零逻辑改动**，仅按需补注释（F16：该链路本就对任意控制器生效）。
 
 测试先红：**T-LGS1**（session.test.ts：本地控制器 + Worktree 会话下发 `committer`；非 Worktree 不下发；解析失败降级不阻断建会话）、**T-LGS2**（worktree-handler 本地模式写入提交人 / 共同作者，含 `coAuthor*`）、**T-LGS-WEB1**（前端文案断言）。版本门禁按语义锁定（`committer` 2.12.0 / `coAuthor*` 2.13.0 为契约 / 文档基线非常量，F16 提案 F5 口径；不引用不存在的常量）。
@@ -182,7 +182,7 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 2. `tests/e2e`（见 `tests/e2e/AGENTS.md`）：**E2E-LCP1**（本地工作区展开仓库知识库 + 同控制器多工作区候选唯一）、**E2E-LCP2**（本地检测 `.zag/workflow/templates` 并配置工作流 + 新建工作区自动检测弹窗）、**E2E-LCP3**（本地 Worktree 提交作者符合设置，**环境阻塞**：需真实 agent-gear 本地控制器与磁盘 git 仓库，Aspire 假控制器无法验证，由 agent-controller `T-LGS2` + agent-api `T-LGS1`/`T-WF-C3` 锁定命令与载荷）、**E2E-LCP4**（本地配置页版本信息卡 + 复制命令 + 无「立即升级」）、**E2E-LCP5**（本地 Issue 触发使用已存在工作区：直接插入 `PENDING_WORKSPACE` 触发记录驱动 runner，断言无 setup/clone 且 `workspaceId`=联动配置工作区；webhook 验签入口由 API 层既有套件覆盖）、**E2E-LCP6**（云主机关键路径零回归，由既有 `cloud-host-repo-workflow` / `repo-knowledge-base` 套件承接）。
 3. 全量回归：agent-api / agent-web 单测 + build + lint；云电脑相关既有用例全程保持绿；`type=github` 行为不变用例。
 
-**执行证据（返工 v2，Aspire 实例已启动）**
+**执行证据（返工 v4，Aspire 实例已启动）**
 
 | 套件 | 命令（摘要） | 结果 |
 |---|---|---|
@@ -198,7 +198,7 @@ TDD 总口径：每 Phase 先写测试（红）→ 实现（绿）→ 重构收�
 | tests/e2e 云回归（知识库全量） | `npx playwright test src/repo-knowledge-base.spec.ts` | **9 passed**（E2E-RKB1~9） |
 | tests/e2e 云回归（项目工作流） | `npx playwright test src/cloud-host-repo-workflow.spec.ts` | **3 passed**（E2E-RW1/2/5） |
 
-**既有套件基线问题（与本需求无关，返工时顺手修正夹具后可跑）**：`tests/e2e/src/repo-knowledge-base.spec.ts` 其余用例仍受三层工作区外壳改版后的选择器漂移影响；`tests/api` 的 `T-RKB-API*` / `T-REPO-API*` 旧夹具已在本轮修正（`controllerworkspaces` 集合名、个人全局工作区 `resourceWorkspaceId`、云控制器 `type=cloud`、模板 `agentConfig` 夹具）后通过，未再改动产品代码。
+**既有套件夹具修正（与本需求无关的基线问题）**：`tests/api` 的 `T-RKB-API*` / `T-REPO-API*` 旧夹具已修正（`controllerworkspaces` 集合名、个人全局工作区 `resourceWorkspaceId`、云控制器 `type=cloud`、模板 `agentConfig` 夹具）后通过；`tests/e2e/src/repo-knowledge-base.spec.ts` 的 5 条陈旧断言/选择器（文档 first() 命中、无主机仍强制 repo 分组、testid 精确匹配、刷新图标全局计数、二次点击折叠）已在返工 v4 修复，现 **9 passed（E2E-RKB1~9）**，未再改动产品代码。
 
 ### Phase 7：文档与领域模型收口
 

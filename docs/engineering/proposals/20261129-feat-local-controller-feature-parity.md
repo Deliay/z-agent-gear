@@ -363,8 +363,9 @@ sequenceDiagram
 - 现状已打通：`sessionService.create` 对**任意控制器**的 Worktree 会话解析并下发 `worktreeCommitter`（session.ts:598~610，`git:worktree:add` 的 `committer` 字段），已有 Worktree 会话经 `git:worktree:coauthor` 同步共同作者；无 `controller.type` 门禁。
 - 本期改动仅口径同步：
   - `GitSettingsSection`（apps/agent-web/src/components/settings/GitSettingsSection.tsx:50/144）文案「仅对云电脑环境生效」→「对云电脑与本地 Worktree 生效」；
-  - `graphql/queries.ts` / `graphql/types.ts` 注释同步；
-  - `apps/agent-web/AGENTS.md`、`servers/agent-api/AGENTS.md`、Commit 设置相关 PRD / shipping 文档同步范围描述。
+  - `contracts/github.graphql` 与 `servers/agent-api/src/graphql/schemas/github.ts` 的 `commitSettings` 描述逐字同步为「对云电脑与本地 Worktree 生效（本地非 Worktree 提交仍由本机 git 配置决定）」（描述级，不改结构）；
+  - `graphql/queries.ts` / `graphql/types.ts` 与 `models/user-commit-setting.ts` 注释同步；
+  - `apps/agent-web/AGENTS.md`、`servers/agent-api/AGENTS.md`、`docs/product/shipping/20261029-commit-author-settings-optimization.md`、`docs/product/draft/20261031-commit-with-bot-coauthor.md` 范围描述同步。
 - **版本门禁事实修正（F5）**：`committer` 2.12.0 / `coAuthor*` 2.13.0 并非代码常量，而是契约 / 文档基线（`contracts/agent-session-websocket.md:1321`、`cloud-controller/src/services/worker-version.ts:17` 注释）；旧版本 agent-gear 忽略未知字段优雅降级、不阻断建会话。现行硬门禁常量为 `MIN_HARNESS_WORKER_VERSION='2.17.1'`（已覆盖上述基线）。测试按语义锁定，不引用不存在的常量。
 - 服务端仅补测试锁定「本地控制器创建 Worktree 会话时携带 committer；非 Worktree 不下发」。
 
