@@ -22,7 +22,7 @@ import { publish } from '../middleware/publish.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 
-const redis = { get: vi.fn() };
+const redis = { get: vi.fn(), set: vi.fn(), del: vi.fn() };
 
 const ONLINE_CONTROLLER = { _id: 'ctrl-1', status: 'online', version: '2.26.0', keyId: 'k1' };
 
@@ -38,6 +38,8 @@ describe('HarnessLoginService', () => {
     vi.mocked(getRedisClient).mockReturnValue(redis as never);
     vi.mocked(publish).mockResolvedValue(undefined as never);
     redis.get.mockResolvedValue(null);
+    redis.set.mockResolvedValue('OK');
+    redis.del.mockResolvedValue(1);
     vi.mocked(Controller.findOne).mockReturnValue(controllerQuery(ONLINE_CONTROLLER) as never);
     service = new HarnessLoginService({
       pollIntervalMs: 1,
@@ -165,5 +167,54 @@ describe('HarnessLoginService', () => {
     await expect(
       service.start({ userId: 'u1', controllerId: 'ctrl-1', serverType: 'opencode' }),
     ).rejects.toThrow('unsupported harness server type');
+  });
+});
+
+describe('HarnessLoginService（设置源取消，D10）', () => {
+  let service: HarnessLoginService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+    vi.mocked(publish).mockResolvedValue(undefined as never);
+    redis.get.mockResolvedValue(null);
+    redis.set.mockResolvedValue('OK');
+    redis.del.mockResolvedValue(1);
+    vi.mocked(Controller.findOne).mockReturnValue(controllerQuery(ONLINE_CONTROLLER) as never);
+    service = new HarnessLoginService({
+      pollIntervalMs: 1,
+      ackAttempts: 3,
+      logoutAttempts: 3,
+      statusAttempts: 3,
+    });
+  });
+
+  it('T-HSET-C1: start 写入归属键（无待办时可取消）', async () => {
+    redis.get.mockResolvedValue(JSON.stringify({ dispatched: true }));
+    const result = await service.start({ userId: 'u1', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+    expect(redis.set).toHaveBeenCalledWith(
+      `harness:login:owner:${result.requestId}`,
+      expect.stringContaining('"userId":"u1"'),
+      'EX',
+      expect.any(Number),
+    );
+  });
+
+  it('T-HSET-C2: 归属命中 → 发布 cancel + 清理归属键；他人 → false 且不发布', async () => {
+    redis.get.mockResolvedValue(JSON.stringify({ userId: 'u1', controllerId: 'ctrl-1', serverType: 'kimi_code' }));
+    await expect(service.cancelOwnedByUser('u1', 'req-cancel')).resolves.toBe(true);
+    expect(publish).toHaveBeenCalledWith('harness:login:cancel', { requestId: 'req-cancel' });
+    expect(redis.del).toHaveBeenCalledWith('harness:login:owner:req-cancel');
+
+    vi.clearAllMocks();
+    redis.get.mockResolvedValue(JSON.stringify({ userId: 'u1' }));
+    await expect(service.cancelOwnedByUser('other-user', 'req-cancel')).resolves.toBe(false);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('T-HSET-C3: 归属键缺失（未知 requestId）→ false', async () => {
+    redis.get.mockResolvedValue(null);
+    await expect(service.cancelOwnedByUser('u1', 'req-missing')).resolves.toBe(false);
+    expect(publish).not.toHaveBeenCalled();
   });
 });

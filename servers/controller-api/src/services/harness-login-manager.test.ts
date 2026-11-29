@@ -359,5 +359,51 @@ describe('HarnessLoginManager', () => {
       await manager.handleLoginRequired(socket as never, { ...VALID_REQUIRED, trigger: 'settings' } as never);
       expect(published('harness:login:required')[0]).toMatchObject({ trigger: 'settings' });
     });
+
+    it('T-HLM: 设置源无 required 直接成功 → 仍 publish resolved（释放发起方单飞行）', async () => {
+      await manager.handleLoginStart({ requestId: 'req-direct', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      // 未注入 required，pending 为空
+      expect(manager.getPendingCount()).toBe(0);
+      await manager.handleLoginSucceeded(socket as never, { requestId: 'req-direct', account: 'kimi' });
+      expect(published('harness:login:resolved')).toEqual([
+        { requestId: 'req-direct', controllerId: 'ctrl-1', userId: 'user-1', result: 'succeeded', account: 'kimi' },
+      ]);
+      // 请求表已清理：再次上报不重复 publish
+      await manager.handleLoginSucceeded(socket as never, { requestId: 'req-direct' });
+      expect(published('harness:login:resolved')).toHaveLength(1);
+    });
+
+    it('T-HLM: 设置源启动失败（无设备码）→ publish resolved failed', async () => {
+      await manager.handleLoginStart({ requestId: 'req-fail', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      await manager.handleLoginFailed(socket as never, { requestId: 'req-fail', reason: 'error', error: 'spawn failed' });
+      expect(published('harness:login:resolved')).toEqual([
+        { requestId: 'req-fail', controllerId: 'ctrl-1', userId: 'user-1', result: 'failed', error: 'spawn failed' },
+      ]);
+    });
+
+    it('T-HLM: 设置源取消（无 pending）→ 定向 emit cancel 到发起 socket', async () => {
+      await manager.handleLoginStart({ requestId: 'req-cxl', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      manager.handleCancel({ requestId: 'req-cxl' });
+      expect(socket.emit).toHaveBeenCalledWith(
+        'harness:login:cancel',
+        expect.objectContaining({ requestId: 'req-cxl' }),
+      );
+    });
+
+    it('T-HLM: 设置源断线 → publish resolved failed 并清请求表', async () => {
+      await manager.handleLoginStart({ requestId: 'req-disc', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      manager.clearForSocket(socket.id);
+      await vi.waitFor(() => {
+        expect(published('harness:login:resolved')).toEqual([
+          {
+            requestId: 'req-disc',
+            controllerId: 'ctrl-1',
+            userId: 'user-1',
+            result: 'failed',
+            error: 'controller disconnected',
+          },
+        ]);
+      });
+    });
   });
 });

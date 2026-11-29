@@ -150,6 +150,11 @@ pnpm run test    # Run tests
   `harness:login:start` / `harness:logout` / `harness:login:status`（payload `{requestId, controllerId, serverType}`，
   `serverType` 仅 `kimi_code`，非法丢弃并 warn）→ `Controller → sessionService.getSocketId → socket.emit`
   （`withTraceMeta` 包络）。
+- **设置源请求表（返工修订）**：`harness:login:start` 下发成功即按 socket 记录
+  `{requestId, socketId, controllerId, userId}`（`socket.data.userId`）。即使 `kimi login` 因已登录快速路径
+  **未输出设备码**（无 `required` → 无 pending），上行 `succeeded`/`failed` 也按请求表归属**必 publish
+  `harness:login:resolved`**，释放 agent-api 单飞行并驱动 SSE；socket 断线时逐条 publish `failed`
+  （`controller disconnected`）。`harness:login:cancel` 在无 pending 时同样按请求表定向 emit。
 - **结果键**（`EX 120`，对齐 `acp:authenticate:{requestId}` 先例）：`harness:login:{requestId}`
   （下发成功即写 ack `{dispatched:true}`；上行 `succeeded`/`failed` 复写同键为终态
   `{success, status:'succeeded'|'failed'|'cancelled'|'expired', account?/error?}`）、
@@ -159,7 +164,7 @@ pnpm run test    # Run tests
   `harness:login:status:result {requestId, status}`（契约外 status 归一 `unknown`）。
 - `harness:login:required` 的 `trigger` 枚举扩展 `settings`（设置源合法，仍发布 `harness:login:required`；
   是否建待办由 agent-api 按 trigger 分流）。
-- 回归：`services/harness-login-manager.test.ts`（T-HLM/T-HLS/T-HLST 三命令与结果键）。
+- 回归：`services/harness-login-manager.test.ts`（T-HLM/T-HLS/T-HLST 三命令与结果键 + 无 required 直接终态 / 取消 / 断线）。
 
 ## fs:read-file relay 与 parts 透传（#461，2.17.0 口径）
 

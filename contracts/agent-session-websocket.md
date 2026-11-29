@@ -1186,6 +1186,14 @@ controller-api 写结果键 `harness:login:status:{requestId}`（`EX 120`）。
 
 三者 TTL 均为 120s（对齐 `acp:authenticate:{requestId}` 先例）。
 
+**设置源请求归属（返工修订）**：controller-api 在下发 `harness:login:start` 时按 socket 记录
+`{requestId, socketId, controllerId, userId}`。因此设置源登录**即使未输出设备码**（`kimi login` 已登录快速路径，
+无 `harness:login:required`）也必定发布 `harness:login:resolved`（succeeded/failed），发起方据此释放单飞行；
+socket 断线时按该表发布 `resolved {result:'failed', error:'controller disconnected'}`。
+`harness:login:cancel` 在无 pending 时同样按该表定向下发。
+agent-api 侧以 Redis `harness:login:owner:{requestId}`（`{userId,controllerId,serverType}`，EX 1860）
+承载设置源归属，`respondHarnessLogin` 对无待办的 requestId 走该键校验后发布 cancel。
+
 ### 2.39 `acp:initial-config:result`（Controller → Server）
 
 上报初始模式/模型的应用确认结果。仅当 `acp:start`/`acp:resume` 携带了 `modeId`/`modelId` 时发送；

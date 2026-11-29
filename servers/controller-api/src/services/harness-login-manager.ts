@@ -52,6 +52,14 @@ interface PendingLogin {
   deadlineMs: number;
 }
 
+/** 设置源登录请求（无 required 直接成功/失败时仍需 publish resolved 释放单飞行与 SSE）。 */
+interface SettingsLoginRequest {
+  requestId: string;
+  socketId: string;
+  controllerId: string;
+  userId: string;
+}
+
 const REQUIRED_CHANNEL = 'harness:login:required';
 const RESOLVED_CHANNEL = 'harness:login:resolved';
 const CANCEL_CHANNEL = 'harness:login:cancel';
@@ -103,6 +111,7 @@ export interface HarnessLoginManagerOptions {
  */
 export class HarnessLoginManager {
   private pendingRequests = new Map<string, PendingLogin>();
+  private readonly settingsRequests = new Map<string, SettingsLoginRequest>();
   private io: SocketIOServer | null = null;
   private subscriber: ReturnType<typeof getRedisClient> | null = null;
   private readonly registry: HarnessLoginRegistry;
@@ -260,6 +269,19 @@ export class HarnessLoginManager {
       return false;
     }
     socket.emit(event, withTraceMeta(payload));
+    // 设置源登录：记录归属，保证「无 required 直接成功/失败」也能 publish resolved（D3/返工 4）
+    if (event === LOGIN_START_CHANNEL) {
+      const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+      const userId = typeof socket.data.userId === 'string' ? socket.data.userId : '';
+      if (requestId && userId) {
+        this.settingsRequests.set(requestId, {
+          requestId,
+          socketId: socket.id,
+          controllerId: data.controllerId,
+          userId,
+        });
+      }
+    }
     return true;
   }
 
@@ -390,20 +412,35 @@ export class HarnessLoginManager {
       });
     }
     const pending = this.takePending(socket, requestId, 'succeeded');
-    if (!pending) return;
+    const settings = this.takeSettingsRequest(requestId);
 
-    // 探测失败会写 60s 空结果缓存，不失效会导致「登录后仍拿不到模型」。
-    const redis = getRedisClient();
-    const key = `acp:options:${pending.controllerId}:${KIMI_SERVER_TYPE}`;
-    await redis.del(key);
+    if (pending) {
+      // 探测失败会写 60s 空结果缓存，不失效会导致「登录后仍拿不到模型」。
+      const redis = getRedisClient();
+      const key = `acp:options:${pending.controllerId}:${KIMI_SERVER_TYPE}`;
+      await redis.del(key);
 
-    await publish(RESOLVED_CHANNEL, {
-      requestId: pending.requestId,
-      controllerId: pending.controllerId,
-      userId: pending.userId,
-      result: 'succeeded',
-      ...(account ? { account } : {}),
-    });
+      await publish(RESOLVED_CHANNEL, {
+        requestId: pending.requestId,
+        controllerId: pending.controllerId,
+        userId: pending.userId,
+        result: 'succeeded',
+        ...(account ? { account } : {}),
+      });
+      return;
+    }
+
+    // 设置源无 required（已登录快速路径）：按命令归属发布 resolved，释放发起方单飞行与 SSE
+    if (settings) {
+      await this.invalidateOptions(settings.controllerId);
+      await publish(RESOLVED_CHANNEL, {
+        requestId: settings.requestId,
+        controllerId: settings.controllerId,
+        userId: settings.userId,
+        result: 'succeeded',
+        ...(account ? { account } : {}),
+      });
+    }
   }
 
   async handleLoginFailed(socket: Socket, data: HarnessLoginFailedData): Promise<void> {
@@ -415,7 +452,9 @@ export class HarnessLoginManager {
     }
 
     const pending = this.takePending(socket, requestId, 'failed');
+    const settings = this.takeSettingsRequest(requestId);
     const error = typeof data.error === 'string' ? data.error.slice(0, ERROR_MAX_LENGTH) : undefined;
+    const result = reason === 'cancelled' ? 'cancelled' : reason === 'timeout' ? 'expired' : 'failed';
     // 设置项主动发起的终态结果键（reason 映射与 resolved 事件一致）。
     if (requestId) {
       await this.writeResultKey(`harness:login:${requestId}`, {
@@ -424,17 +463,41 @@ export class HarnessLoginManager {
         ...(error ? { error } : {}),
       });
     }
-    if (!pending) return;
+    if (pending) {
+      await publish(RESOLVED_CHANNEL, {
+        requestId: pending.requestId,
+        controllerId: pending.controllerId,
+        userId: pending.userId,
+        result,
+        ...(error ? { error } : {}),
+      });
+      return;
+    }
 
-    const result = reason === 'cancelled' ? 'cancelled' : reason === 'timeout' ? 'expired' : 'failed';
+    // 设置源无 required（如启动失败/取消）：按命令归属发布 resolved，释放发起方单飞行与 SSE
+    if (settings) {
+      await publish(RESOLVED_CHANNEL, {
+        requestId: settings.requestId,
+        controllerId: settings.controllerId,
+        userId: settings.userId,
+        result,
+        ...(error ? { error } : {}),
+      });
+    }
+  }
 
-    await publish(RESOLVED_CHANNEL, {
-      requestId: pending.requestId,
-      controllerId: pending.controllerId,
-      userId: pending.userId,
-      result,
-      ...(error ? { error } : {}),
-    });
+  private takeSettingsRequest(requestId: string): SettingsLoginRequest | null {
+    if (!requestId) return null;
+    const entry = this.settingsRequests.get(requestId);
+    if (!entry) return null;
+    this.settingsRequests.delete(requestId);
+    return entry;
+  }
+
+  private async invalidateOptions(controllerId: string): Promise<void> {
+    // 探测失败会写 60s 空结果缓存，不失效会导致「登录后仍拿不到模型」。
+    const redis = getRedisClient();
+    await redis.del(`acp:options:${controllerId}:${KIMI_SERVER_TYPE}`);
   }
 
   /** 从 pending/注册表移除并返回；归属不符或未命中时告警并返回 null。 */
@@ -462,7 +525,18 @@ export class HarnessLoginManager {
     const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
     const pending = requestId ? this.pendingRequests.get(requestId) : undefined;
     if (!pending) {
-      this.logger.warn({ requestId }, 'cancel for unknown requestId (dropped)');
+      // 设置源无待办：按命令归属定向 emit（请求表在终态事件到达时清理）
+      const settings = requestId ? this.settingsRequests.get(requestId) : undefined;
+      if (!settings) {
+        this.logger.warn({ requestId }, 'cancel for unknown requestId (dropped)');
+        return;
+      }
+      const target = this.io?.sockets.sockets.get(settings.socketId);
+      if (!target) {
+        this.logger.warn({ socketId: settings.socketId, requestId }, 'cancel target socket not connected (dropped)');
+        return;
+      }
+      target.emit(CANCEL_CHANNEL, withTraceMeta({ requestId: settings.requestId }));
       return;
     }
 
@@ -476,6 +550,21 @@ export class HarnessLoginManager {
 
   /** controller 断线收敛：发布 resolved(failed) 并清注册表，挂起动作由超时守卫的绝对上限结算。 */
   clearForSocket(socketId: string): void {
+    for (const [requestId, settings] of this.settingsRequests) {
+      if (settings.socketId !== socketId) continue;
+      this.settingsRequests.delete(requestId);
+      void Promise.resolve()
+        .then(() => publish(RESOLVED_CHANNEL, {
+          requestId: settings.requestId,
+          controllerId: settings.controllerId,
+          userId: settings.userId,
+          result: 'failed',
+          error: 'controller disconnected',
+        }))
+        .catch((err: unknown) => {
+          this.logger.error({ err, requestId }, 'failed to publish harness login resolved (settings disconnect)');
+        });
+    }
     for (const [requestId, pending] of this.pendingRequests) {
       if (pending.socketId !== socketId) continue;
       this.pendingRequests.delete(requestId);

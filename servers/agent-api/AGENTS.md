@@ -155,8 +155,14 @@ pnpm run start   # Start production server
   `harnessLoginStatus(controllerId, serverType)`（三态枚举，探测失败/离线统一 `UNKNOWN`，不抛错）。
 - **设置源不建待办**：`harness-login-subscriber` 对 `trigger==='settings'` 只推 SSE `harness_login_required`
   （`expiresAt` 按 `expiresInSeconds` 计算），**不创建** `harness_login_request` 待办；会话源（probe/acp:start/acp:resume）行为不变。
-- **设置页聚合**：`harnessLoginStatus` 分支选取当前用户首个在线控制器（云电脑需 `harnessTypes` 含 `kimi_code`）探测，
-  无候选/任一失败 degrade `UNKNOWN`（D9）。
+- **设置源取消（返工修订）**：`startHarnessLogin` 写入归属键 Redis `harness:login:owner:{requestId}`
+  （`{userId,controllerId,serverType}`，EX 1860）；`respondHarnessLogin` 在无待办时调
+  `harnessLoginService.cancelOwnedByUser(userId, requestId)`——归属命中则发布 `harness:login:cancel` 并删键、
+  返回 true，未命中仍抛 `Todo item not found or already handled`（不泄露存在性）。终态 `markResolved` 同时清理归属键。
+- **单飞行释放**：不再只依赖 `required → resolved`——controller-api 对设置源命令按 requestId 维护归属，
+  无设备码直接成功/失败/断线也 publish `harness:login:resolved`，agent-api 订阅侧 `markResolved` 释放。
+- **设置页聚合**：`harnessLoginStatus` 分支选取当前用户首个在线控制器（云电脑需 `harnessTypes` 含 `kimi_code`，
+  跳过 `<2.26.0` 旧版避免空等）探测，无候选/任一失败 degrade `UNKNOWN`（D9）。
 - 回归：`services/harness-login-service.test.ts`（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO）、
   `graphql/resolvers/settings.test.ts`（15 分支）、`graphql/schemas/settings.test.ts`（枚举双写）、
   `tests/api/src/agent-api/harness-login.test.ts`（设置项主动发起 API 组）。

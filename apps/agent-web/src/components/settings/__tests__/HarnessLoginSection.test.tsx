@@ -11,6 +11,7 @@ const mockUseQuery = vi.fn();
 const mockUseMutation = vi.fn();
 const mockSettings = vi.fn();
 const mockHome = vi.fn();
+const mockDialog = vi.fn();
 const mockStartLogin = vi.fn();
 const mockLogout = vi.fn();
 const mockToastSuccess = vi.fn();
@@ -27,6 +28,10 @@ vi.mock('@/stores/settingsOverview', () => ({
 
 vi.mock('@/stores/homeOverview', () => ({
   useHomeOverview: () => mockHome(),
+}));
+
+vi.mock('@/stores/harnessLoginDialog', () => ({
+  useHarnessLoginDialogState: () => mockDialog(),
 }));
 
 vi.mock('sonner', () => ({
@@ -54,6 +59,12 @@ function controller(overrides: Partial<ControllerData> = {}): ControllerData {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockDialog.mockReturnValue({
+    current: null,
+    open: vi.fn(),
+    close: vi.fn(),
+    resolve: vi.fn(),
+  });
   mockSettings.mockReturnValue({
     data: { harnessLoginStatus: 'LOGGED_OUT' },
     loading: false,
@@ -123,12 +134,62 @@ describe('HarnessLoginSection（设置页登录分区）', () => {
     expect(mockToastSuccess).toHaveBeenCalled();
   });
 
-  it('登出成功后刷新登录态', async () => {
+  it('登出需二次确认，确认后才调用 logoutHarness', async () => {
     mockUseQuery.mockReturnValue({ data: { harnessLoginStatus: 'LOGGED_IN' }, refetch: vi.fn() });
     render(<HarnessLoginSection />);
     fireEvent.click(screen.getByRole('button', { name: '登出' }));
+    expect(mockLogout).not.toHaveBeenCalled();
+    expect(screen.getByText('确认登出 Harness')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认登出' }));
     await waitFor(() => expect(mockLogout).toHaveBeenCalled());
     expect(mockToastSuccess).toHaveBeenCalledWith('已登出 Harness');
+  });
+
+  it('登出不写永久本地覆盖：状态仍以探测结果为准', async () => {
+    const refetchStatus = vi.fn();
+    mockUseQuery.mockReturnValue({ data: { harnessLoginStatus: 'LOGGED_IN' }, refetch: refetchStatus });
+    render(<HarnessLoginSection />);
+    fireEvent.click(screen.getByRole('button', { name: '登出' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认登出' }));
+    await waitFor(() => expect(mockLogout).toHaveBeenCalled());
+    // 探测结果不变时仍显示已登录（证明没有写入 statusOverride）
+    expect(screen.getByTestId('harness-login-status')).toHaveTextContent('已登录');
+    await waitFor(() => expect(refetchStatus).toHaveBeenCalled());
+  });
+
+  it('登录弹窗关闭后自动刷新登录态（T-HGL 自动更新）', async () => {
+    const refetchStatus = vi.fn();
+    const refetchSettings = vi.fn();
+    mockUseQuery.mockReturnValue({ data: { harnessLoginStatus: 'LOGGED_OUT' }, refetch: refetchStatus });
+    mockSettings.mockReturnValue({
+      data: { harnessLoginStatus: 'LOGGED_OUT' },
+      loading: false,
+      error: null,
+      refetch: refetchSettings,
+    });
+    const dialogState = {
+      current: {
+        requestId: 'req-1',
+        controllerId: 'ctrl-1',
+        serverType: 'kimi_code',
+        trigger: 'settings',
+        url: 'https://kimi.test/login',
+        userCode: 'CODE',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      open: vi.fn(),
+      close: vi.fn(),
+      resolve: vi.fn(),
+    };
+    mockDialog.mockReturnValue(dialogState);
+    const { rerender } = render(<HarnessLoginSection />);
+    expect(refetchStatus).not.toHaveBeenCalled();
+
+    mockDialog.mockReturnValue({ ...dialogState, current: null });
+    rerender(<HarnessLoginSection />);
+    await waitFor(() => expect(refetchStatus).toHaveBeenCalled());
+    expect(refetchSettings).toHaveBeenCalled();
   });
 
   it('已登录时禁用「立即登录」，未登录时禁用「登出」', () => {

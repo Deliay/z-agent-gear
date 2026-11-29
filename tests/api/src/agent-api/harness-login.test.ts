@@ -567,7 +567,7 @@ const SETTINGS_HARNESS_STATUS = `
 /** 注册一台 2.26.0 控制器并挂上三命令的 fake 回执。 */
 async function createHarnessCommandController(
   token: string,
-  options: { status?: string } = {},
+  options: { status?: string; autoSucceedMs?: number | null } = {},
 ): Promise<{ controllerId: string; client: ClientSocket }> {
   const keyRes = await gqlRequest(
     CREATE_KEY,
@@ -595,9 +595,11 @@ async function createHarnessCommandController(
       userCode: LOGIN_CODE,
       expiresInSeconds: 1800,
     });
-    setTimeout(() => {
-      client.emit('harness:login:succeeded', { requestId: payload.requestId, account: 'managed:kimi-code' });
-    }, 50);
+    if (options.autoSucceedMs !== null) {
+      setTimeout(() => {
+        client.emit('harness:login:succeeded', { requestId: payload.requestId, account: 'managed:kimi-code' });
+      }, options.autoSucceedMs ?? 50);
+    }
   });
   client.on('harness:logout', (payload: { requestId: string }) => {
     client.emit('harness:logout:result', { requestId: payload.requestId, success: true });
@@ -638,25 +640,75 @@ describe('Harness Login API: 设置项主动发起', () => {
     }
   });
 
-  it('T-HGL: 单飞行冲突返回 login already in progress', async () => {
-    const { controllerId, client } = await createHarnessCommandController(authToken);
+  it('T-HGL: 单飞行冲突返回 login already in progress（登录未终结期间）', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken, { autoSucceedMs: null });
     try {
       const first = await gqlRequest(
         START_HARNESS_LOGIN,
         { input: { controllerId, serverType: 'kimi_code' } },
         authToken,
       );
-      expect((await first.json()).errors).toBeUndefined();
+      const firstBody = await first.json();
+      expect(firstBody.errors).toBeUndefined();
+
       const second = await gqlRequest(
         START_HARNESS_LOGIN,
         { input: { controllerId, serverType: 'kimi_code' } },
         authToken,
       );
       const body = await second.json();
-      // 终态可能在第二次请求前已到达（fake 50ms 成功后释放单飞行）；两种结果都合法
-      if (body.errors) {
-        expect(body.errors[0].message).toBe('login already in progress');
-      }
+      expect(body.errors?.[0]?.message).toBe('login already in progress');
+
+      // 终结登录后释放单飞行，可再次发起
+      client.emit('harness:login:failed', {
+        requestId: firstBody.data.startHarnessLogin.requestId,
+        reason: 'cancelled',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const third = await gqlRequest(
+        START_HARNESS_LOGIN,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      expect((await third.json()).errors).toBeUndefined();
+    } finally {
+      client.disconnect();
+    }
+  });
+
+  it('T-HSET-C: 设置源取消 → 控制器收到 cancel 且释放单飞行（可再次发起）', async () => {
+    const { controllerId, client } = await createHarnessCommandController(authToken, { autoSucceedMs: null });
+    try {
+      const startRes = await gqlRequest(
+        START_HARNESS_LOGIN,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      const startBody = await startRes.json();
+      const requestId = startBody.data.startHarnessLogin.requestId as string;
+
+      const cancelEvent = new Promise<{ requestId: string }>((resolve) => {
+        client.once('harness:login:cancel', resolve);
+      });
+      const cancelRes = await gqlRequest(
+        RESPOND_HARNESS_LOGIN,
+        { requestId, action: 'cancel' },
+        authToken,
+      );
+      const cancelBody = await cancelRes.json();
+      expect(cancelBody.errors).toBeUndefined();
+      expect(cancelBody.data.respondHarnessLogin).toBe(true);
+      await expect(cancelEvent).resolves.toMatchObject({ requestId });
+
+      // 控制器回 failed(cancelled) → inFlight 释放
+      client.emit('harness:login:failed', { requestId, reason: 'cancelled' });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const retry = await gqlRequest(
+        START_HARNESS_LOGIN,
+        { input: { controllerId, serverType: 'kimi_code' } },
+        authToken,
+      );
+      expect((await retry.json()).errors).toBeUndefined();
     } finally {
       client.disconnect();
     }

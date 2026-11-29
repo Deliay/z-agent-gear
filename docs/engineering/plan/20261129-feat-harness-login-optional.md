@@ -218,6 +218,11 @@ aspire start
 | I5 | 登出双路径 | `KimiLogoutFlow`：`kimi logout` 退出码 0 判成功（并尽力清理凭据目录）；失败/ENOENT 回退 `rm -rf ~/.kimi-code/credentials`（只删不读）。 |
 | I6 | 结果键 ack 形态 | controller-api 下发成功即写 `{dispatched:true}`，上行 succeeded/failed 复写同键；agent-api 见 `dispatched` 立即返回，见 `success:false` 立即抛错（`controller offline` 等）。 |
 | I7 | 测试基建 | 新增 `harness-login-service.test.ts`（可注入 1ms 轮询）、`HarnessLoginSection.test.tsx` / `HarnessLoginNudge.test.tsx`、controller-api 三命令用例、agent-gear T-HLO1~4 与重写 T-AG1~7；API/E2E 用例追加（需真实服务编排执行）。 |
+| R1 | 设置源取消（返工 1） | 新增 Redis 归属键 `harness:login:owner:{requestId}`（EX 1860，start 写入、终态清理）；`respondHarnessLogin` 无待办时按归属键校验并发布 `harness:login:cancel`；controller-api 无 pending 时按设置源请求表定向 emit cancel。 |
+| R2 | 状态自动刷新（返工 2） | `HarnessLoginSection` 消费全站单例弹窗 store：弹窗关闭（成功/失败/取消）与切换控制器时自动 refetch `harnessLoginStatus` + `SETTINGS_OVERVIEW`；**删除本地 statusOverride**（以服务端探测为唯一事实源）。 |
+| R3 | 登出二次确认（返工 3） | 复用 `ConfirmDialog`（标题「确认登出 Harness」，确认文案「确认登出」），确认后才调 `logoutHarness`。 |
+| R4 | 单飞行释放（返工 4） | controller-api 设置源请求表使「无 required 直接成功/失败/断线」也 publish `harness:login:resolved`，agent-api `markResolved` 释放；新增对应 controller-api 单测与 API 用例。 |
+| R5 | 文档与测试缺口（返工 5） | 修正 agent-web AGENTS 中「（未见）」笔误；E2E 覆盖取消后重试 / 登录后状态自动更新 / 登出二次确认；API T-HGL 单飞行改为无条件断言（fake 控制器不自动成功）并新增取消释放用例。 |
 
 ## 10. 相关文档
 

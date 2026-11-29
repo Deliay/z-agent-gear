@@ -31,6 +31,11 @@ export const HARNESS_STATUS_TIMEOUT_ERROR = 'harness status timed out';
 
 export type HarnessLoginStatusValue = 'LOGGED_IN' | 'LOGGED_OUT' | 'UNKNOWN';
 
+/** 设置源登录的归属键（requestId → userId/controllerId），供无待办时的取消与上报归属校验。 */
+export const HARNESS_LOGIN_OWNER_KEY_PREFIX = 'harness:login:owner:';
+/** 归属键 TTL（登录最长 30 分钟 + 余量）。 */
+export const HARNESS_LOGIN_OWNER_TTL_SECONDS = 1860;
+
 export interface HarnessCommandInput {
   userId: string;
   controllerId: string;
@@ -105,6 +110,8 @@ export class HarnessLoginService {
         controllerId: input.controllerId,
         serverType: input.serverType,
       });
+      // 设置源无待办：写入归属键，供「关闭弹窗=取消」与取消时的归属校验。
+      await this.rememberOwner(requestId, input);
     } catch (error) {
       this.clearInFlight(requestId);
       throw error;
@@ -193,6 +200,55 @@ export class HarnessLoginService {
   /** 终止登录（成功/失败/取消）后释放单飞行；由 harness-login-subscriber 调用。 */
   markResolved(requestId: string): void {
     this.clearInFlight(requestId);
+    void this.forgetOwner(requestId);
+  }
+
+  /**
+   * 设置源登录取消（无待办场景，D10）：归属校验通过后发布 `harness:login:cancel`。
+   * 返回 false 表示 requestId 不存在或不属于该用户（调用方按未命中处理，不泄露存在性）。
+   */
+  async cancelOwnedByUser(userId: string, requestId: string): Promise<boolean> {
+    const owner = await this.readOwner(requestId);
+    if (!owner || owner.userId !== userId) return false;
+    await publish('harness:login:cancel', { requestId });
+    await this.forgetOwner(requestId);
+    return true;
+  }
+
+  private async rememberOwner(requestId: string, input: HarnessCommandInput): Promise<void> {
+    try {
+      const redis = getRedisClient();
+      await redis.set(
+        `${HARNESS_LOGIN_OWNER_KEY_PREFIX}${requestId}`,
+        JSON.stringify({ userId: input.userId, controllerId: input.controllerId, serverType: input.serverType }),
+        'EX',
+        HARNESS_LOGIN_OWNER_TTL_SECONDS,
+      );
+    } catch (error) {
+      // 归属键仅服务取消路径；写入失败不阻断登录发起
+      logger.warn({ err: error, requestId }, 'failed to record harness login owner');
+    }
+  }
+
+  private async readOwner(requestId: string): Promise<{ userId: string } | null> {
+    try {
+      const redis = getRedisClient();
+      const raw = await redis.get(`${HARNESS_LOGIN_OWNER_KEY_PREFIX}${requestId}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { userId?: string };
+      return typeof parsed.userId === 'string' ? { userId: parsed.userId } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async forgetOwner(requestId: string): Promise<void> {
+    try {
+      const redis = getRedisClient();
+      await redis.del(`${HARNESS_LOGIN_OWNER_KEY_PREFIX}${requestId}`);
+    } catch {
+      /* 归属键过期即失效，删除失败不阻断 */
+    }
   }
 
   /** 进程内单飞行快照（测试/诊断）。 */

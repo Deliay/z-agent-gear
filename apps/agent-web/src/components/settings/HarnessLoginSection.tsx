@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   LOGOUT_HARNESS,
   START_HARNESS_LOGIN,
@@ -16,6 +17,7 @@ import type {
 } from '@/graphql/types';
 import { useSettingsOverview } from '@/stores/settingsOverview';
 import { useHomeOverview } from '@/stores/homeOverview';
+import { useHarnessLoginDialogState } from '@/stores/harnessLoginDialog';
 import { logger } from '@/lib/logger';
 import {
   HARNESS_SERVER_TYPE,
@@ -32,14 +34,14 @@ export default function HarnessLoginSection() {
   const { data: settings, refetch: refetchSettings } = useSettingsOverview();
   const [startLogin, startState] = useMutation<StartHarnessLoginMutation>(START_HARNESS_LOGIN);
   const [logout, logoutState] = useMutation<LogoutHarnessMutation>(LOGOUT_HARNESS);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  /** 登出成功后的本地覆盖值（避免等到下一次探测返回） */
-  const [statusOverride, setStatusOverride] = useState<HarnessLoginStatusValue | null>(null);
 
   const candidates = useMemo(
     () => (home?.controllers ?? []).filter(isHarnessLoginCandidate),
     [home?.controllers],
   );
+  const [selectedId, setSelectedId] = useState<string | null>(() => candidates[0]?.id ?? null);
+  const [confirmingLogout, setConfirmingLogout] = useState(false);
+  const { current: activeDialog } = useHarnessLoginDialogState();
 
   useEffect(() => {
     if (candidates.length === 0) {
@@ -65,7 +67,32 @@ export default function HarnessLoginSection() {
 
   // 探测结果优先；未探测/降级时回退设置页聚合分支（UNKNOWN 保守按未知展示）
   const status: HarnessLoginStatusValue | null =
-    statusOverride ?? statusData?.harnessLoginStatus ?? settings?.harnessLoginStatus ?? null;
+    statusData?.harnessLoginStatus ?? settings?.harnessLoginStatus ?? null;
+
+  // 刷新凭据（登录弹窗收敛与切换控制器时使用）
+  const refreshStatus = useCallback(() => {
+    void refetchStatus();
+    void refetchSettings();
+  }, [refetchStatus, refetchSettings]);
+
+  // 登录弹窗关闭（resolved/取消）→ 自动刷新登录态（PRD：秒级反馈，无需手点刷新）
+  const previousRequestId = useRef<string | null>(null);
+  const activeRequestId = activeDialog?.requestId ?? null;
+  useEffect(() => {
+    const previous = previousRequestId.current;
+    previousRequestId.current = activeRequestId;
+    if (activeRequestId === null && previous !== null) {
+      refreshStatus();
+    }
+  }, [activeRequestId, refreshStatus]);
+
+  // 切换控制器 → 立即重探（不同控制器登录态相互独立）
+  const previousControllerId = useRef<string | null>(controllerId);
+  useEffect(() => {
+    if (previousControllerId.current === controllerId) return;
+    previousControllerId.current = controllerId;
+    refreshStatus();
+  }, [controllerId, refreshStatus]);
 
   const handleStart = async () => {
     if (!controllerId) return;
@@ -85,19 +112,18 @@ export default function HarnessLoginSection() {
     try {
       await logout({ variables: { input: { controllerId, serverType: HARNESS_SERVER_TYPE } } });
       toast.success('已登出 Harness');
-      setStatusOverride('LOGGED_OUT');
-      void refetchStatus();
-      void refetchSettings();
+      setConfirmingLogout(false);
+      // 立即重探登录态（不保留本地覆盖值，避免后续登录成功时仍显示未登录）
+      refreshStatus();
     } catch (error) {
+      setConfirmingLogout(false);
       logger.error({ err: error }, 'harness logout failed');
       toast.error(error instanceof Error ? error.message : '登出失败，请重试');
     }
   };
 
   const handleRefresh = () => {
-    setStatusOverride(null);
-    void refetchStatus();
-    void refetchSettings();
+    refreshStatus();
   };
 
   if (candidates.length === 0) return null;
@@ -162,7 +188,7 @@ export default function HarnessLoginSection() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => void handleLogout()}
+            onClick={() => setConfirmingLogout(true)}
             disabled={logoutState.loading || status === 'LOGGED_OUT'}
           >
             登出
@@ -175,6 +201,15 @@ export default function HarnessLoginSection() {
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmingLogout}
+        onOpenChange={setConfirmingLogout}
+        title="确认登出 Harness"
+        description="登出后 Kimi Code（Harness）将回到未登录状态，新会话需要重新登录后才能正常使用。"
+        confirmLabel="确认登出"
+        loading={logoutState.loading}
+        onConfirm={handleLogout}
+      />
     </section>
   );
 }
