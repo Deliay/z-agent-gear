@@ -1019,16 +1019,24 @@ TodoItem 的 5 分钟 `expiresAt` 仅为通知保留窗口（TTL 清理），不
 
 ### 2.35 `harness:login:required`（Controller → Server）
 
-Controller 在执行使用动作（探测/拉起/恢复）前检查 harness 登录态；未登录时拉起 `kimi login` 设备码流程，
-把 stdio 原文中的登录链接与验证码上抛。服务端据此创建 `harness_login_request` 待办并经用户级 SSE 推送引导弹窗。
+> **版本分界（agent-gear ≥ 2.26.0，Issue #633）**：以下 2.35–2.37 描述**两条链路**——
+> ① **旧自动闸门链路（agent-gear < 2.26.0）**：使用动作前自动拉起 `kimi login`，`trigger` 为 probe-options / acp:start / acp:resume，
+> 登录态以进程内 TTL（5 分钟）缓存，失败时原使用动作以 `Kimi Code 未登录` 失败结算；
+> ② **设置项主动链路（agent-gear ≥ 2.26.0）**：使用动作**不再自动登录**（只做登录态探测 + 日志提示），
+> 登录由 §2.38.1 `harness:login:start` 触发，`trigger` 为 `settings`；无进程内 TTL，
+> 登录态 = `~/.kimi-code/credentials/*.json` 存在性（只 stat，不读取不解析；登出可删目录）。
+
+Controller 在（旧链路）执行使用动作（探测/拉起/恢复）前或（新链路）收到 `harness:login:start` 时拉起
+`kimi login` 设备码流程，把 stdio 原文中的登录链接与验证码上抛。服务端据此推送引导弹窗；
+`trigger=settings` 时**不创建待办**（仅 SSE），其余来源创建 `harness_login_request` 待办。
 
 **Payload（Controller 上行，字段不可信，由 controller-api 校验）：**
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `requestId` | `string` | 是 | Controller 生成的请求 ID（single-flight 归并键，≤200） |
+| `requestId` | `string` | 是 | 请求 ID（旧链路由 Controller 生成；设置源回带服务端 `harness:login:start` 的 requestId，single-flight 归并键，≤200） |
 | `serverType` | `'kimi_code'` | 是 | 本期仅 Kimi Code |
-| `trigger` | `'probe-options' \| 'acp:start' \| 'acp:resume'` | 是 | 触发登录检查的使用动作 |
+| `trigger` | `'probe-options' \| 'acp:start' \| 'acp:resume' \| 'settings'` | 是 | 触发来源；`settings` 为设置页主动发起（≥2.26.0） |
 | `url` | `string` | 是 | `kimi login` stdio 原文链接（`http(s)`，≤2048） |
 | `userCode` | `string` | 是 | `kimi login` stdio 原文验证码（≤64） |
 | `expiresInSeconds` | `number` | 否 | stdio 解析的有效期秒数（60~3600，缺省 1800） |
@@ -1041,33 +1049,41 @@ Controller 在执行使用动作（探测/拉起/恢复）前检查 harness 登�
    `{requestId, controllerId, userId, serverType, trigger, url, userCode, expiresInSeconds, receivedAt}`。
 2. 非法字段直接丢弃并告警，不建待办、不冻结既有超时。
 3. 同一 `controllerId` 已有进行中的 `requestId` 时，新 `required` 仅告警并忽略（single-flight 防御）。
-4. agent-api 创建 `harness_login_request` 待办（priority `immediate`，`requestId + userId` 幂等），
-   并推送用户级 SSE `harness_login_required`。
+4. agent-api 按 `trigger` 分流：
+   - `probe-options` / `acp:start` / `acp:resume`（会话源）：创建 `harness_login_request` 待办（priority `immediate`，
+     `requestId + userId` 幂等，**完整落库并可回放** `trigger/url/userCode/expiresAt`，供待办列表重开弹窗）；
+   - `settings`（设置源，≥2.26.0）：**不创建待办**，仅推送用户级 SSE `harness_login_required`（`expiresAt` 按 `expiresInSeconds` 计算）。
+   两条路径都推送/复用 `harness_login_required`。
 
 **语义：**
 
-- 登录进行中时，原有探测（30s）与 `acp:start` / `acp:resume`（30s）超时不结算，重新挂起；
+- **旧链路（<2.26.0）**：登录进行中时，原有探测（30s）与 `acp:start` / `acp:resume`（30s）超时不结算，重新挂起；
   登录结束（succeeded/failed）后由真实结果事件结算，绝对上限为登录等待上限 + 60s。
-- 登录只发生在使用前：初始化脚本不做登录，凭证只在容器 `~/.kimi-code/`，平台不读写。
+  初始化脚本不做登录，凭据只在容器 `~/.kimi-code/`，平台不读写。
+- **新链路（≥2.26.0）**：不存在「挂起的使用动作」——使用动作只探测并记录提示，不因未登录失败；
+  设置页由 `startHarnessLogin` 发起并等待 SSE 终态，平台对凭据目录**只 stat / 可删除**（不读取不解析）。
 
 ### 2.36 `harness:login:succeeded`（Controller → Server）
 
-`kimi login` 退出码 0（含已登录快速路径）。Controller 同时写入进程内登录缓存（默认 5 分钟），
-挂起的使用动作自动继续。
+`kimi login` 退出码 0（含已登录快速路径）。
+
+> 版本分界：**<2.26.0** 时 Controller 同时写入进程内登录缓存（TTL 5 分钟），挂起的使用动作自动继续；
+> **≥2.26.0** 时无进程内 TTL（登录态由凭据目录存在性判定），使用动作在入参时已结束探测，不存在自动继续的使用动作。
 
 **Payload:**
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `requestId` | `string` | 是 | 对应 `harness:login:required` 的请求 ID |
+| `requestId` | `string` | 是 | 对应 `harness:login:required` / `harness:login:start` 的请求 ID |
 | `account` | `string` | 否 | provider 名（≤200，不展示） |
 
 **服务端行为：**
 
 1. controller-api 发布 Redis `harness:login:resolved {requestId, controllerId, userId, result:'succeeded', account}`，
-   清除进行中注册表，并失效 `acp:options:<controllerId>:kimi_code` 缓存（探测失败写入的 60s 空结果缓存）。
-2. agent-api 收敛待办 `resolution=accepted`、`isRead=true`，并推送用户级 SSE `harness_login_resolved`。
-3. 原使用动作（探测/拉起/恢复）由 Controller 自动继续，用户无需重试。
+   清除进行中注册表，并失效 `acp:options:<controllerId>:kimi_code` 缓存（探测失败写入的 60s 空结果缓存）；
+   设置源命令按请求表归属发布（即使无 required 也发布，见 §2.38.6）。
+2. agent-api 收敛待办 `resolution=accepted`、`isRead=true`（设置源无待办则跳过），并推送用户级 SSE `harness_login_resolved`。
+3. 旧链路（<2.26.0）原使用动作由 Controller 自动继续，用户无需重试；新链路（≥2.26.0）由用户在设置页看到状态更新。
 
 ### 2.37 `harness:login:failed`（Controller → Server）
 
@@ -1085,8 +1101,10 @@ Controller 在执行使用动作（探测/拉起/恢复）前检查 harness 登�
 
 1. controller-api 发布 Redis `harness:login:resolved`，`result` 按 `reason` 映射：
    `cancelled → cancelled`、`timeout → expired`、`error → failed`；清除注册表。
-2. agent-api 收敛待办（`cancelled → cancelled`、`expired → expired`、其它 `failed`），`isRead=true`。
-3. 原使用动作失败，错误文案统一 `Kimi Code 未登录`（`acp:start:result.error` / 探测失败 error）。
+2. agent-api 收敛待办（`cancelled → cancelled`、`expired → expired`、其它 `failed`），`isRead=true`（设置源无待办则跳过）。
+3. **旧链路（<2.26.0）**：原使用动作失败，错误文案统一 `Kimi Code 未登录`（`acp:start:result.error` / 探测失败 error）。
+   **新链路（≥2.26.0）**：使用动作从未被挂起或拦截，不产生该失败；仅 `startHarnessLogin` 的调用方按终态结果键抛
+   `harness login cancelled / expired / failed`（见 §2.38.6）。
 
 ### 2.38 `harness:login:cancel`（Server → Controller）
 

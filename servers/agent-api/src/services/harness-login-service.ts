@@ -11,7 +11,6 @@ import { compareVersions } from './version.js';
 /** 设置项主动发起 Harness 登录所需的最小 agent-gear 版本（D8）。 */
 export const HARNESS_MIN_AGENT_GEAR_VERSION = '2.26.0';
 
-export const HARNESS_LOGIN_ACK_POLL_INTERVAL_MS = 500;
 /** 发起回执轮询，500ms × 10 = 5s（D3：mutation 不长轮询登录终态）。 */
 export const HARNESS_LOGIN_ACK_POLL_ATTEMPTS = 10;
 export const HARNESS_LOGIN_POLL_INTERVAL_MS = 500;

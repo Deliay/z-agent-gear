@@ -48,7 +48,7 @@ flowchart TD
 | F6 | agent-gear 版本策略三处生效 | `acp-runtime-manager.ts:256` 阻断、`bridge.ts:890` harness 可用性、`bridge.ts:762` 自愈 | 版本门禁沿 `agentGearVersion` / `compareVersions`，阈值 2.26.0（D8） |
 | F7 | harness:login:succeeded 会 `DEL acp:options:<controllerId>:kimi_code` | `harness-login-manager.ts:226-227` | 登出/登录成功后必须同路径失效 options 键，防旧授权参数残留 |
 | F8 | 三处 `authGate.ensure` 调用点语义不同 | `socketio-client.ts:785`（会话 start）、`:828`（startWork）、`:1010`（发消息） | `:785/:1010` 降级为探测+提示；`:828` 拦截整体移除（功能点 5） |
-| F9 | `HarnessLoginRequestData` 现含 `url` / `userCode` | `contracts/agent-session.graphql:362-372` | 精简为 `{requestId, controllerId, serverType}`，url/userCode 由 SSE 承载（D12） |
+| F9 | `HarnessLoginRequestData` 现含 `url` / `userCode` | `contracts/agent-session.graphql:362-372` | 原计划精简为 `{requestId, controllerId, serverType}`（D12），**实现期裁决改为保留完整字段**（会话源回放 + settings 源仅 SSE，见 I2/R13） |
 | F10 | 前端 `HarnessLoginDialog` 全站单例、store 驱动 | `MainLayout.tsx:356` 挂载、`useUserEventStream.ts:113-129` 写 store | 设置页登录复用同 dialog，不新建组件 |
 | F11 | `useSettingsOverview()` 已有 11 个消费点先例 | `stores/settingsOverview.ts`、`HealthDashboard.tsx` 等 | 设置页分区数据取自该 store，`HarnessLoginStatus` 并入 `SettingsOverview` |
 | F12 | 测试基建齐全 | `auth-gate.test.ts`（T-AG1~7）、`harness-login-manager.test.ts`、`harness-login-subscriber.test.ts`、`tests/api/src/agent-api/harness-login.test.ts`、`tests/e2e/src/harness-login.spec.ts` | 既有用例按新语义改写/扩展，不另起炉灶 |
@@ -60,7 +60,7 @@ flowchart TD
 | 文件 | 修改 |
 |------|------|
 | `contracts/settings.graphql` | 新增 `enum HarnessLoginStatus { LOGGED_IN LOGGED_OUT UNKNOWN }`；`SettingsOverview` 增字段 `harnessLoginStatus: HarnessLoginStatus!`（默认 degrade 为 `UNKNOWN`，沿现有 14 分支 degrade 口径为第 15 分支） |
-| `contracts/agent-session.graphql` | `HarnessLoginRequest` 精简为 `{requestId, controllerId, serverType}`；`HarnessLoginRequestData` 的 `url`/`userCode` 标记弃用或删除；新增 mutation `startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!`、`logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!`，新增 query `harnessLoginStatus(controllerId: ID!, serverType: ServerType!): HarnessLoginStatus!` |
+| `contracts/agent-session.graphql` | 新增 mutation 与 query（`HarnessLoginRequestData` **保持完整字段**：会话源仍落库并回放 `trigger/url/userCode/expiresAt`，settings 源不建待办——见 I2/R13，原「精简为 {requestId, controllerId, serverType}」已被取代）；新增 mutation `startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!`、`logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!`，新增 query `harnessLoginStatus(controllerId: ID!, serverType: ServerType!): HarnessLoginStatus!` |
 | `contracts/agent-session-websocket.md` | 三下行命令：`harness:login:start` / `harness:logout` / `harness:login:status`（payload 均含 `requestId`）；两新上行事件：`harness:logout:result` / `harness:login:status:result`；`trigger` 枚举增 `settings` |
 | `contracts/AGENTS.md` | 索引如需补条目同步（与既有契约索引保持一致） |
 
@@ -89,11 +89,11 @@ flowchart TD
 |------|------|
 | `src/services/harness-login-service.ts`（新增） | 统一登录/登出/状态查询：写结果键 → 500ms 轮询（登录回执 10 次、终态沿登录 120 次 / 登出 120 次 / 状态 12 次，EX 120，D3/D4）→ 超时抛 `GraphQLError`（文案常量见 D12）；`origin: 'settings' \| 'session'` |
 | `src/graphql/schema/settings.graphql.ts` | `HarnessLoginStatus` 枚举 + `SettingsOverview.harnessLoginStatus` |
-| `src/graphql/schema/agent-session.graphql.ts` | `startHarnessLogin` / `logoutHarness` mutation、`harnessLoginStatus` query、`HarnessLoginRequest` 精简 |
+| `src/graphql/schema/agent-session.graphql.ts` | `startHarnessLogin` / `logoutHarness` mutation、`harnessLoginStatus` query（`HarnessLoginRequestData` 保持完整字段，见 I2/R13） |
 | `src/graphql/resolvers/settings.ts` | `SettingsOverview.harnessLoginStatus` 解析（在线控制器 × kimi_code 出行，stat 探测委托 agent-gear；失败 degrade `UNKNOWN`，D9） |
 | `src/graphql/resolvers/agent-session.ts` | `startHarnessLogin` / `logoutHarness` / `harnessLoginStatus` resolver，委托 `harness-login-service` |
 | `src/graphql/resolvers/todo.ts` | `respondHarnessLogin` 保持不动（会话链路保留） |
-| `src/services/harness-login-subscriber.ts` | `origin: 'settings'` 时**不创建** `harness:login-required` 待办（仍推 SSE `harness_login_required/resolved`，D10）；`HarnessLoginRequest` 字段精简适配（D12） |
+| `src/services/harness-login-subscriber.ts` | `origin: 'settings'` 时**不创建** `harness:login-required` 待办（仍推 SSE `harness_login_required/resolved`，D10）；`HarnessLoginRequestData` 保持完整字段（D12 已被 I2/R13 取代） |
 | 测试 | `tests/api/src/agent-api/harness-login.test.ts` 扩展（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO/T-HLM/T-HLS/T-HLST/T-HSET，fake controller 注入沿既有基建） |
 
 ### Phase 4 agent-web `apps/agent-web`
@@ -154,7 +154,7 @@ flowchart TD
 | D9 | `SettingsOverview.harnessLoginStatus` 枚举：在线控制器 × kimi_code 出行、`requiresLogin=true` 才探测；`account` 恒 `null`；任一失败 degrade `UNKNOWN` | 对齐 `SettingsAccount` degrade 口径（`settings.graphql:14-21`）；UNKNOWN 保守不误报 |
 | D10 | settings 发起源不建待办，仍推 SSE `harness_login_required/resolved` | 只去 `createHarnessLoginTodo`（`harness-login-subscriber.ts:33`），通知链路不动 |
 | D11 | 单飞行：controller 级 harness login in-flight 时 `startHarnessLogin` 拒绝 | 复用 `inFlightByController`；防止重复登录流程（`login already in progress`） |
-| D12 | `HarnessLoginRequest` 精简为 `{requestId, controllerId, serverType}`；`url`/`userCode` 由 SSE 承载 | 字段已冗余（`agent-session.graphql:362-372`）；失败抛 `GraphQLError`，文案常量：`controller offline` / `login already in progress` / `controller agent-gear version too old` / `harness login timed out` |
+| D12（**已被 I2/R13 取代**）| 原计划精简 `HarnessLoginRequest` 为 `{requestId, controllerId, serverType}`；实际保留完整字段（会话源回放 + settings 源仅 SSE） | 字段已冗余（`agent-session.graphql:362-372`）；失败抛 `GraphQLError`，文案常量：`controller offline` / `login already in progress` / `controller agent-gear version too old` / `harness login timed out` |
 | D13 | 测试编号沿提案 §8.3（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO/T-HLM/T-HLS/T-HLST/T-HSET/T-HNUDGE/API-HARNESSLOGIN/E2E-HARNESSLOGIN） | 与提案测试矩阵可追溯 |
 | D14 | `HarnessLoginStatus` 定义落 `contracts/settings.graphql`，session schema 引用 | 设置域归属；session 侧只引用枚举不重复定义 |
 
@@ -191,7 +191,7 @@ aspire start
 | ack 与终态复写同键导致前端误读 | D3 明确 ack 形态 `{dispatched:true}`；轮询按 `dispatched` 字段区分回执与终态 |
 | 旧 agent-gear 无新命令导致挂起 | D8 版本门禁隐藏入口；结果键超时抛 `harness login timed out`（D12） |
 
-**回滚**：契约新增字段/端点均为增量（不删不改既有字段语义，`url`/`userCode` 仅标记弃用），回滚 = revert 提交即恢复旧行为；agent-gear 版本号回退 2.25.0。
+**回滚**：契约新增字段/端点均为增量（不删不改既有字段语义，`HarnessLoginRequestData` 保持完整字段，见 I2/R13），回滚 = revert 提交即恢复旧行为；agent-gear 版本号回退 2.25.0。
 
 ## 9. 验收 checklist
 
@@ -201,7 +201,7 @@ aspire start
 - [x] 登出后登录态变为未登录，`~/.kimi-code/credentials` 失效，内存缓存重置
 - [x] 未登录时 kimi 会话仅提示「请到设置页登录」，不弹登录框、不阻断收发消息、不阻断 startWork
 - [x] 申请分配不再产生 `harness:login-required` 待办；settings 发起登录不建待办但 SSE 正常
-- [x] `HarnessLoginRequest` 字段已精简（`url`/`userCode`/`trigger`/`expiresAt` 标记 `@deprecated`，改由 SSE 承载）
+- [x] `HarnessLoginRequestData` 与实现口径一致：会话源完整落库并回放 `trigger`/`url`/`userCode`/`expiresAt`（无 `@deprecated`），settings 源不建待办仅 SSE（I2/R13）
 - [x] `HarnessLoginRequest` / `startHarnessLogin` / `logoutHarness` / `harnessLoginStatus` 契约与实现一致
 - [x] `agentGearVersion < 2.26.0` 时设置页分区隐藏
 - [x] 提案 §8.3 测试矩阵全绿；单测/类型检查全绿（agent-gear 59/768、controller-api 28/384、agent-api 211/2766、agent-web 204/1681）
@@ -232,6 +232,7 @@ aspire start
 | R12 | **导航顺序与契约文案（返工四轮）** | `SettingsPage` 的 `navItems` 改为由 `navGroups.flatMap(items)` 派生（与 DOM 顺序一致：Harness 登录紧随「帐号」），修复 scroll-spy 恒高亮 Harness 登录；新增 `T-SET-NAV-ORDER` 回归。契约 `agent-session.graphql` 三字段注释补齐错误文案（含 `unsupported harness server type` 与 `harness login cancelled/expired/failed`、`harness logout/status timed out`、`controller not found`），agent-api AGENTS 同步白名单。 |
 | R13 | **契约如实化与死代码（返工五轮）** | `HarnessLoginRequestData` 契约/手写 schema/前端注释按真实口径改写：会话源仍完整落库并回放 `trigger/url/userCode/expiresAt`（TodoListPanel 依赖），settings 源不建待办仅 SSE；移除 `@deprecated`，I2 同步更正。删除未使用的 `HARNESS_LOGIN_POLL_ATTEMPTS` / `HARNESS_STATUS_TIMEOUT_ERROR`，并从 AGENTS 白名单移除 `harness status timed out`（`harnessLoginStatus` 明确不抛错）。 |
 | R14 | **登录进行中防抖（返工五轮 PRD 3.5）** | `HarnessLoginSection` 以 `useHarnessLoginDialogState().current`（controllerId 匹配）驱动「登录进行中…」禁用态，避免弹窗未关闭时重复发起；新增 `lib/harness-login.ts#mapHarnessLoginError` 中文映射（`login already in progress` 等）并接入 start/logout toast；新增组件与 lib 用例。 |
+| R15 | **websocket 契约与计划旧口径（返工六轮）** | `contracts/agent-session-websocket.md` §2.35–2.37 增加 agent-gear 版本分界（<2.26.0 旧自动闸门 / ≥2.26.0 设置项主动），`trigger` 枚举补 `settings`，服务端行为按来源分流（会话源建待办并回放字段 / settings 源不建待办仅 SSE），并修正 TTL、认证失败文案与「平台不读写凭证」口径（改为只 stat/可删）。计划正文（F9/Phase 0/Phase 3/D12/回滚/§9 验收项）统一标注被 I2/R13 取代。删除同类死代码 `HARNESS_LOGIN_ACK_POLL_INTERVAL_MS`。 |
 
 ## 10. 相关文档
 
