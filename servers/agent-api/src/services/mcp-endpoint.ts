@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { McpServer } from '../models/mcp-server.js';
 import { McpSessionEndpoint, type CustomMcpSnapshotEntry } from '../models/mcp-session-endpoint.js';
 import { Session } from '../models/session.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { config } from '../config/index.js';
 import { getRedisClient } from '../middleware/redis.js';
 
@@ -21,6 +22,12 @@ export interface WorkflowScope {
   nodeId: string;
 }
 
+/** 工作组作用域：工作组内会话（orchestrator + member）的 token 映射到成员角色 */
+export interface WorkgroupScope {
+  workgroupId: string;
+  memberSlug: string;
+}
+
 export class McpEndpointService {
   /**
    * 签发会话 MCP 端点（Phase 3 / D2）：
@@ -35,6 +42,7 @@ export class McpEndpointService {
     mcpServerIds: string[],
     workflow?: WorkflowScope,
     customMcpServers: CustomMcpSnapshotEntry[] = [],
+    workgroup?: WorkgroupScope,
   ): Promise<McpEndpointInfo> {
     const servers = await McpServer.find({ _id: { $in: mcpServerIds }, userId, enabled: true });
     if (servers.length !== mcpServerIds.length) {
@@ -51,7 +59,13 @@ export class McpEndpointService {
     const isWorkflow = Boolean(workflow);
 
     const token = jwt.sign(
-      { sessionId, userId, serverNames, ...(workflow ? { workflow } : {}) },
+      {
+        sessionId,
+        userId,
+        serverNames,
+        ...(workflow ? { workflow } : {}),
+        ...(workgroup ? { workgroup } : {}),
+      },
       config.mcpEndpointJwtSecret,
       isWorkflow ? {} : { expiresIn: `${ttl}s` },
     );
@@ -115,7 +129,20 @@ export class McpEndpointService {
       session?.workflowInstanceId && session?.workflowNodeId
         ? { instanceId: session.workflowInstanceId.toString(), nodeId: session.workflowNodeId }
         : undefined;
-    return this.createEndpoint(sessionId, userId, mcpServerIds, workflow, customMcpServers);
+    // 工作组会话重签：经 workgroupMemberId 回查成员 slug 重建作用域（D3，不落双源）
+    let workgroup: WorkgroupScope | undefined;
+    if (session?.workgroupInstanceId && session?.workgroupMemberId) {
+      const member = await WorkgroupMember.findById(session.workgroupMemberId)
+        .select('slug')
+        .lean();
+      if (member?.slug) {
+        workgroup = {
+          workgroupId: session.workgroupInstanceId.toString(),
+          memberSlug: String(member.slug),
+        };
+      }
+    }
+    return this.createEndpoint(sessionId, userId, mcpServerIds, workflow, customMcpServers, workgroup);
   }
 
   async getStatus(sessionId: string): Promise<string> {

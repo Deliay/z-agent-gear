@@ -66,6 +66,11 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   },
   // 前台外部身份（第三方登录）：集合矩阵注册；迁移 013 的存量回填对新集合为 no-op
   { collection: 'externallogins', model: 'ExternalLogin' },
+  // C0-工作群组（#608）：四集合注册（存量回填为 no-op，创建路径由 applyTenantScope 直接写入）
+  { collection: 'workgroups', model: 'Workgroup' },
+  { collection: 'workgroupmembers', model: 'WorkgroupMember' },
+  { collection: 'workgroupmessages', model: 'WorkgroupMessage' },
+  { collection: 'workgroupmessagereads', model: 'WorkgroupMessageRead' },
 ];
 
 /**

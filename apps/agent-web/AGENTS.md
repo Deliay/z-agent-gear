@@ -519,3 +519,28 @@ pnpm run preview  # Preview production build
 - **会话时间线与输入浮岛（Phase 4）**：`MessageList` 阅读列 `max-w-3xl` 居中；用户消息浅色气泡 `bg-muted/60`、AI 消息无边框流式（`MessageItem[data-direction]`）；`InputBox` 为一体化浮岛（`input-island`，`rounded-xl + max-w-3xl`），模式/模型/配置/附件/片段收进底栏，主按钮固定中文「发送 ⌘↵ / 停止」。
 - **移动端底部导航（Phase 10）**：`<768px` 由 `MainLayout` 渲染 `data-testid="mobile-bottom-nav"`（概览/会话/工作流/费用/设置），桌面端不渲染 ActivityRail/SidebarResizer；详情页保留 MobileBackButton 且 `documentElement.scrollWidth <= clientWidth`。
 - **性能不变量零改动**：本次重构不新增任何查询/轮询/订阅；`HOME_OVERVIEW` 15s 单轮询、`SETTINGS_OVERVIEW` 单次聚合、归档分组无计数按需懒加载、`loading && !data` 轮询不卸载等口径保持不变（`E2E-HP*` / `E2E-SET1` 守卫）。
+
+## 工作组（Workgroup，#608）
+
+> 契约 `contracts/workgroup.graphql`；提案 `docs/engineering/proposals/20261128-feat-workgroup.md` §5.2 实现点 4；
+> 计划 `docs/engineering/plan/20261128-feat-workgroup.md` Phase 5。
+
+- **路由与页面**：`App.tsx` 新增 `workgroups/:id`（MainLayout 下）→ `pages/WorkgroupPage.tsx` 两栏：
+  左栏复用 `SessionView`（默认 `kind=ORCHESTRATOR` 成员的 `sessionId`，点击 Dashboard 成员行切换，`key=sessionId`
+  强制重挂载）；右栏头部（名称/状态/成员数/创建时间 + 归档/删除）+ 三 tab（Dashboard / Messages / Graph）。
+  `GET_WORKGROUP` `pollInterval: 5000` 且 `notifyOnNetworkStatusChange: false`（轮询不卸载整页）。
+  data-testid：`workgroup-page`、`workgroup-session-pane`、`workgroup-tab-{dashboard|messages|graph}`、
+  `workgroup-member-row-<slug>`、`workgroup-message-row-<slug>`、`workgroup-message-body-<slug>`、`workgroup-graph`。
+- **组件**：`components/workgroup/WorkgroupDashboardTab.tsx`（成员行 kind/state 徽标 + 当前状态 + 行选中）、
+  `WorkgroupMessagesTab.tsx`（元数据列表；点击行经 `onLoadBody` 懒取 `workgroupMessageBody`，默认 Apollo `useLazyQuery`；
+  正文不进入列表查询）、`WorkgroupGraphTab.tsx`（React Flow + dagre `layoutGraphNodes`；节点=角色，边=Sender→Receiver，
+  广播展开为多边，同向边聚合 `主题 ×count`；入/出边计数徽标）。状态取色统一走 `lib/status-matrix.ts` 的
+  `WORKGROUP_*_MATRIX`（单一来源，无硬编码色值）。
+- **图模型纯函数**：`lib/workgroup-graph.ts#buildWorkgroupGraph`（广播展开、自环/未知 slug 跳过、同向聚合 count+labels、
+  入/出边数），单测 `lib/__tests__/workgroup-graph.test.ts`（T-WGW3）。
+- **侧边栏「工作组」分组**：`ContextDomainKey` 增 `workgroups`（`lib/sidebar-prefs.ts`，`domainFromPathname` 支持
+  `/workgroups`），`ActivityRail` DOMAIN_ITEMS 增「工作组」（`Users`，data-testid `rail-item-workgroups`），
+  `Sidebar` 渲染 `components/sidebar/WorkgroupsPanel.tsx`：**独立 `GET_WORKGROUPS` 查询**（不并入 `HOME_OVERVIEW`，D11，
+  15s 轮询 + 就地重试），条目 `workgroup-link-<id>` 点击进入详情；空态「暂无工作组」。
+- **写操作**：仅 `archiveWorkgroup` / `deleteWorkgroup` 两个 mutation（写入口其余收敛在平台 MCP）；归档成功 toast +
+  refetch；删除经 ConfirmDialog 后导航回 `/`。

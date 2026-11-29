@@ -26,6 +26,12 @@ import {
   KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
 } from './knowledge-base-tools.js';
 import { ensureGatewayToolsServer, GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
+import {
+  ensureWorkgroupToolsServer,
+  WORKGROUP_TOOLS_SERVER_NAME,
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
+} from './workgroup/platform-servers.js';
 import { sessionReviewService } from './session-review-service.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
@@ -178,10 +184,11 @@ export class SessionService {
     userId: string,
     options: { includeWorkflowSessions?: boolean; controllerId?: string; archived?: boolean } = {},
   ): Promise<Record<string, unknown>[]> {
-    // 默认排除工作流节点会话（workflowInstanceId != null）
+    // 默认排除工作流节点会话（workflowInstanceId != null）与工作组角色会话
+    // （workgroupInstanceId != null，由 /workgroups/:id 页面承载）
     const filter: Record<string, unknown> = options.includeWorkflowSessions
       ? { ...actorFilter(userId) }
-      : { ...actorFilter(userId), workflowInstanceId: null };
+      : { ...actorFilter(userId), workflowInstanceId: null, workgroupInstanceId: null };
     // 归档口径与节点会话排除正交：缺省/false=活跃（未归档），true=已归档
     filter.archivedAt = options.archived ? { $ne: null } : null;
     if (options.controllerId) {
@@ -210,6 +217,9 @@ export class SessionService {
     }
     if (session.workflowInstanceId != null) {
       throw new Error('ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED');
+    }
+    if (session.workgroupInstanceId != null) {
+      throw new Error('ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED');
     }
     await Session.updateOne(
       { _id: id, ...actorFilter(userId) },
@@ -337,6 +347,11 @@ export class SessionService {
     /** 工作流内部打标（引擎编排节点会话时使用，不暴露到 GraphQL CreateSessionInput） */
     workflowInstanceId?: string;
     workflowNodeId?: string;
+    /** 工作组打标（workgroup-service 拉起角色会话时使用，不暴露到 GraphQL CreateSessionInput） */
+    workgroupInstanceId?: string;
+    workgroupMemberId?: string;
+    /** 工作组 token 作用域 slug（仅签发用，不落库；D3） */
+    workgroupMemberSlug?: string;
     /** 租户工作区归属（引擎内部链路显式传值；GraphQL 链路由 workspace-scope 插件写入） */
     resourceWorkspaceId?: string;
     /** 初始工作模式/模型（工作流节点配置，harness 会话启动时应用） */
@@ -419,6 +434,9 @@ export class SessionService {
             CUSTOM_TOOLS_SERVER_NAME,
             KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
             GATEWAY_TOOLS_SERVER_NAME,
+            WORKGROUP_TOOLS_SERVER_NAME,
+            WORKGROUP_MEMBER_TOOLS_SERVER_NAME,
+            WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME,
           ],
         },
       })
@@ -431,7 +449,7 @@ export class SessionService {
       );
     }
 
-    // 平台内置服务（上述六个）在下方自动并入，
+    // 平台内置服务（workgroup 三组 + 上述六个）在下方自动并入，
     // 不参与「用户所选 MCP 有效性」前置校验（平台 id 由装配点保证存在且启用）。
     const userSelectedMcpIds = mcpServerIds ?? [];
 
@@ -470,6 +488,12 @@ export class SessionService {
     {
       const gatewayToolsId = await ensureGatewayToolsServer(userId);
       mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
+    }
+
+    // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
+    {
+      const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
+      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
     }
 
     const workspace = await ControllerWorkspace.findOne(
@@ -646,6 +670,8 @@ export class SessionService {
       ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
       ...(input.workflowInstanceId ? { workflowInstanceId: input.workflowInstanceId } : {}),
       ...(input.workflowNodeId ? { workflowNodeId: input.workflowNodeId } : {}),
+      ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
+      ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -682,6 +708,12 @@ export class SessionService {
             ? { instanceId: input.workflowInstanceId, nodeId: input.workflowNodeId }
             : undefined,
           customMcpServers,
+          input.workgroupInstanceId && input.workgroupMemberSlug
+            ? {
+                workgroupId: input.workgroupInstanceId,
+                memberSlug: input.workgroupMemberSlug,
+              }
+            : undefined,
         );
       } catch (err) {
         // 当会话显式携带 MCP 选择时 fail-fast：删除已创建的会话并抛错
@@ -971,6 +1003,7 @@ export class SessionService {
     const baseFilter: Record<string, unknown> = {
       controllerId: workspace.controllerId,
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       ...actorFilter(userId),
     };
     const exact: Record<string, unknown>[] = workspaceId
@@ -1462,6 +1495,12 @@ export class SessionService {
         ? (session as any).workflowInstanceId.toString()
         : null,
       workflowNodeId: (session as any).workflowNodeId || null,
+      workgroupInstanceId: (session as any).workgroupInstanceId
+        ? (session as any).workgroupInstanceId.toString()
+        : null,
+      workgroupMemberId: (session as any).workgroupMemberId
+        ? (session as any).workgroupMemberId.toString()
+        : null,
       // 归档状态（契约 `Session.archived`；不透出 archivedAt 原文）
       archived: Boolean(session.archivedAt),
       // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）

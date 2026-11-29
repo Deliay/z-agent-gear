@@ -650,12 +650,49 @@ pnpm run start   # Start production server
   `zag://agent-gateway-tools/prompt/gateway-exposure-guidance`（Vite `base` / `allowedHosts` / `hmr: false`、
   Next/Nuxt/Spring 映射、登录 401、30s 超时、上限 5、命名 `[a-zA-Z0-9_-]{1,50}`、禁拼 `localhost`）；
   防漂移守卫 `gateway-prompts.test.ts` 的 T-GP1~4。
-- **装配与路由四处接线**：`session.ts` 的 `$nin` 六名 + 公共路径 `ensureGatewayToolsServer` 恒装配；
-  `controller.ts` 的 `setDefaultMcp` `$nin`/`$in` 同步六名（选择平台服务仍 `MCP_SERVER_NOT_SELECTABLE`）；
+- **装配与路由四处接线**：`session.ts` 的 `$nin` 九名（含工作组三组）+ 公共路径 `ensureGatewayToolsServer` 恒装配；
+  `controller.ts` 的 `setDefaultMcp` `$nin`/`$in` 同步九名（选择平台服务仍 `MCP_SERVER_NOT_SELECTABLE`）；
   `mcp-dispatch` platform 链尾追加 `GATEWAY_TOOLS_SERVER_NAME` 分支（未知 serverName 仍 `SERVER_NOT_FOUND`）。
 - **测试**：`gateway-endpoint.test.ts`（T-GWE1~6）、`gateway.test.ts`（T-GWS1~4 + `T-GMCP-REPRO-1`）、
   `gateway-tools.test.ts`（T-GT1~8 + `T-GMCP-REPRO-2`）、`gateway-prompts.test.ts`（T-GP1~4），
   `session.test.ts` / `controller.test.ts` / `mcp-dispatch.test.ts` 增补装配与路由断言。
+
+## 工作组（Workgroup，#608）
+
+> 契约 `contracts/workgroup.graphql`、`contracts/agent-session.graphql`（Session 两标记）；提案
+> `docs/engineering/proposals/20261128-feat-workgroup.md`；计划
+> `docs/engineering/plan/20261128-feat-workgroup.md`；领域模型 `docs/knowledges/domain/C0-工作群组/`。
+
+- **四集合**（agent-api 唯一写方；迁移 `030-workgroup-indexes` 幂等建索引）：`workgroups`（含 `goal`、
+  `controllerWorkspaceId` 项目工作区落点、`agentConfig` 快照、`orchestratorMemberId`）、`workgroupmembers`
+  （`unique(workgroupId, slug)` + 状态机 CAS）、`workgroupmessages`（`unique(workgroupId, slug)`、追加式不可变、
+  `receiverSlugs` 空=广播）、`workgroupmessagereads`（`unique(messageId, memberSlug)`）。四集合同挂
+  `userId + tenantId + applyTenantScope`；`workgroups` 另挂 `workspaceId + applyWorkspaceScope`。
+  T-ISO 矩阵 22→**26**、迁移 013 `TENANT_ID_COLLECTIONS` 同步注册。
+- **服务层**：`services/workgroup/service.ts` 唯一读写口。`create` 从调用会话快照推导 controller / 项目工作区 /
+  `agentConfig`（`currentModeId/currentModelId` → `modeId/modelId`，`initNewWorktree` 恒 true），经
+  `sessionService.create` + 单条 `addMessage` 拉起角色（orchestrator 范式），失败置 `FAILED` 保留行；
+  `role_create` 对同 slug 的 FAILED 行视为重试；销毁走 CAS + `close(suppressFallback, reason)`，会话保留只读回看；
+  `messages_unread` 排除自己发送、返回即批量写已读；归档=关全部会话+成员 DESTROYED+ARCHIVED（幂等），删除=先归档再软删。
+  提示词单一来源 `services/workgroup/workgroup-prompts.ts`（状态纪律 + 消息协作纪律）。
+- **三组平台 MCP**（`services/workgroup/platform-servers.ts` 注册 + `tool-handlers.ts` / `member-tools.ts` /
+  `orchestrator-tools.ts`，均 `transport/source=platform`，错误 `{code,message}` isError）：
+  `agent-workgroup-tools`（全部会话：`workgroup_create`/`workgroup_list`）、
+  `agent-workgroup-member-tools`（工作组内会话：五能力）、
+  `agent-workgroup-orchestrator-tools`（仅 `@orchestrator`：`role_create`/`role_destroy`）。
+  鉴权链：`WorkgroupScope {workgroupId, memberSlug}` 归属 → 成员归属 → 能力判定（`role_*` 仅 orchestrator、
+  `status_update` 仅自己、跨工作组拒绝）。JWT 由 `mcp-endpoint.ts` 扩展 `workgroup` 声明（普通 TTL，close 照常 revoke；
+  `reissueEndpoint` 经 `workgroupMemberId → members` 重建）。
+- **装配与路由**：`session.ts` 公共路径 `ensureWorkgroupToolsServer` 恒装配 + 默认 MCP `$nin` 增三名（共 **9** 名）；
+  workgroup-service 拉起成员会话时经显式 `mcpServerIds` 追加 member（orchestrator 再追加 orchestrator tools）；
+  `controller.ts` `setDefaultMcp` `$nin`/`$in` 同步三名；`mcp-dispatch` platform 链尾追加三分支。
+- **GraphQL 与会话隔离**：`schemas|resolvers/workgroup.ts` 只读查询（`workgroups`/`workgroup`/
+  `workgroupMessageBody`，列表不含 body）+ `archiveWorkgroup`/`deleteWorkgroup`；`findAllByUser` 默认同时排除
+  `workflowInstanceId` 与 `workgroupInstanceId`，`setArchived` 拒绝工作组会话
+  （`ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED`），`matchWorkspaceSessions` 同步排除。
+- **测试**：`services/workgroup/service.test.ts`（T-WG1~8）、`handler.test.ts`（T-WGMCP1~9，含两处清单静态守卫）、
+  `graphql/schemas/workgroup.test.ts`（T-WGSCHEMA1 双写）、`migrations/030-workgroup-indexes.test.ts`（T-WGMIG1~3）、
+  `tests/api/src/agent-api/workgroup.test.ts`（API-WG1~5）、`tests/e2e/src/workgroup.spec.ts`（E2E-WG*）。
 
 ## Related Rules
 

@@ -1,0 +1,20 @@
+import { describe, expect, it } from 'vitest';
+import { domainFromPathname, isContextDomainKey } from '../sidebar-prefs';
+
+describe('sidebar-prefs：工作组领域', () => {
+  it('/workgroups/:id 推导为 workgroups 领域', () => {
+    expect(domainFromPathname('/workgroups/x')).toBe('workgroups');
+    expect(domainFromPathname('/workgroups/abc-123')).toBe('workgroups');
+  });
+
+  it('workgroups 为合法上下文领域 key', () => {
+    expect(isContextDomainKey('workgroups')).toBe(true);
+  });
+
+  it('既有领域推导不变', () => {
+    expect(domainFromPathname('/sessions/1')).toBe('sessions');
+    expect(domainFromPathname('/workflows/1')).toBe('workflows');
+    expect(domainFromPathname('/knowledge-bases/kb/doc')).toBe('knowledgeBases');
+    expect(domainFromPathname('/billing')).toBeNull();
+  });
+});

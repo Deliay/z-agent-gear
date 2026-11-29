@@ -20,6 +20,12 @@ vi.mock('../models/session.js', () => ({
   },
 }));
 
+vi.mock('../models/workgroup-member.js', () => ({
+  WorkgroupMember: {
+    findById: vi.fn(),
+  },
+}));
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
@@ -27,6 +33,7 @@ vi.mock('../middleware/redis.js', () => ({
 import { McpServer } from '../models/mcp-server.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { Session } from '../models/session.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 
@@ -250,6 +257,63 @@ describe('McpEndpointService', () => {
 
       const payload = jwt.decode(result!.token) as { workflow?: { instanceId: string; nodeId: string } };
       expect(payload.workflow).toEqual({ instanceId: 'inst-1', nodeId: 'node-1' });
+    });
+
+    it('工作组会话重签时经 workgroupMemberId 重建 workgroup 作用域', async () => {
+      vi.mocked(McpSessionEndpoint.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          sessionId: 'session-1',
+          mcpServerIds: ['server-1'],
+        }),
+      } as never);
+      vi.mocked(Session.findById).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          workgroupInstanceId: { toString: () => 'wg-1' },
+          workgroupMemberId: { toString: () => 'member-1' },
+        }),
+      } as never);
+      vi.mocked(WorkgroupMember.findById).mockReturnValue({
+        select: () => ({ lean: vi.fn().mockResolvedValue({ slug: 'orchestrator' }) }),
+      } as never);
+      vi.mocked(McpServer.find).mockResolvedValue([
+        { _id: 'server-1', name: 'agent-workgroup-member-tools' },
+      ] as never);
+      vi.mocked(McpSessionEndpoint.findOneAndUpdate).mockResolvedValue({} as never);
+
+      const result = await mcpEndpointService.reissueEndpoint('session-1', 'user-1');
+
+      const payload = jwt.decode(result!.token) as {
+        workgroup?: { workgroupId: string; memberSlug: string };
+        workflow?: unknown;
+      };
+      expect(payload.workgroup).toEqual({
+        workgroupId: 'wg-1',
+        memberSlug: 'orchestrator',
+      });
+      expect(payload).not.toHaveProperty('workflow');
+    });
+
+    it('createEndpoint 签发 workgroup 作用域（普通 TTL，不含 workflow）', async () => {
+      vi.mocked(McpServer.find).mockResolvedValue([
+        { _id: 'server-1', name: 'agent-workgroup-member-tools' },
+      ] as never);
+      vi.mocked(McpSessionEndpoint.findOneAndUpdate).mockResolvedValue({} as never);
+
+      const result = await mcpEndpointService.createEndpoint(
+        'session-1',
+        'user-1',
+        ['server-1'],
+        undefined,
+        [],
+        { workgroupId: 'wg-1', memberSlug: 'dev' },
+      );
+
+      const payload = jwt.decode(result.token) as {
+        workgroup?: { workgroupId: string; memberSlug: string };
+        exp?: number;
+      };
+      expect(payload.workgroup).toEqual({ workgroupId: 'wg-1', memberSlug: 'dev' });
+      expect(typeof payload.exp).toBe('number');
     });
 
     it('普通会话重签时不带 workflow 字段', async () => {

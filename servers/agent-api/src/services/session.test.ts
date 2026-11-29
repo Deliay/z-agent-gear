@@ -105,6 +105,13 @@ vi.mock('./gateway-tools.js', () => ({
   ensureGatewayToolsServer: vi.fn(async () => 'mcp-gateway-tools'),
 }));
 
+vi.mock('./workgroup/platform-servers.js', () => ({
+  WORKGROUP_TOOLS_SERVER_NAME: 'agent-workgroup-tools',
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME: 'agent-workgroup-member-tools',
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME: 'agent-workgroup-orchestrator-tools',
+  ensureWorkgroupToolsServer: vi.fn(async () => 'mcp-workgroup-tools'),
+}));
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
@@ -217,7 +224,7 @@ describe('SessionService', () => {
 
       const result = await sessionService.findAllByUser('user-1');
 
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('sess-1');
     });
@@ -730,9 +737,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -767,9 +775,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -901,9 +910,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [{ id: customId, name: 'custom-a' }],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -932,9 +942,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [{ id: customId, name: 'custom-a' }],
+        undefined,
       );
     });
 
@@ -2311,12 +2322,13 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         {
           instanceId: 'inst-1',
           nodeId: 'node-1',
         },
         [],
+        undefined,
       );
     });
 
@@ -2326,7 +2338,7 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1');
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
     });
 
     it('findAllByUser should include workflow sessions when includeWorkflowSessions=true', async () => {
@@ -2775,6 +2787,9 @@ describe('SessionService.create default MCP injection', () => {
           'agent-custom-tools',
           'agent-knowledge-base-tools',
           'agent-gateway-tools',
+          'agent-workgroup-tools',
+          'agent-workgroup-member-tools',
+          'agent-workgroup-orchestrator-tools',
         ],
       },
     });
@@ -2789,9 +2804,11 @@ describe('SessionService.create default MCP injection', () => {
         'mcp-custom-tools',
         'mcp-kb-tools',
         'mcp-gateway-tools',
+        'mcp-workgroup-tools',
       ],
       undefined,
       [],
+      undefined,
     );
   });
 
@@ -2819,9 +2836,11 @@ describe('SessionService.create default MCP injection', () => {
         'mcp-custom-tools',
         'mcp-kb-tools',
         'mcp-gateway-tools',
+        'mcp-workgroup-tools',
       ],
       undefined,
       [],
+      undefined,
     );
   });
 
@@ -2999,6 +3018,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: null,
     });
 
@@ -3006,6 +3026,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: { $ne: null },
     });
 
@@ -3019,6 +3040,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: null,
       controllerId: 'ctrl-1',
     });
@@ -3264,12 +3286,14 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
     expect(Session.find).toHaveBeenNthCalledWith(1, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       userId: 'user-1',
       controllerWorkspaceId: 'ws-1',
     });
     expect(Session.find).toHaveBeenNthCalledWith(2, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       userId: 'user-1',
       controllerWorkspaceId: null,
     });

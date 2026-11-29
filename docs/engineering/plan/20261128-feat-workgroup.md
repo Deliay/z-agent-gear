@@ -168,6 +168,9 @@ C0-工作群组 两文件已由提案阶段建（F14），本计划**小修对�
 | D12 | 三个新平台名同步进 `session.ts` 默认 MCP `$nin`（L412-423）与 `setDefaultMcp` `$nin`+`$in` 探测清单 | F4：两处清单漏一处即平台 MCP 出现在用户可选 MCP 列表（提案 §5.2 实现点 1 风险点）；T-WGMCP9 静态守卫 |
 | D13 | handler 鉴权链固定顺序：`WorkgroupScope` 归属校验 → 成员归属校验 → 能力判定（`role_*` 仅 orchestrator、`status_update` 仅自己、跨工作组拒绝） | F9 scope 先行范式；鉴权短路前置避免服务层被越权调用穿透 |
 | D14 | `archiveWorkgroup` = 关全部成员会话（`suppressFallback`）+ 成员收敛 DESTROYED + `status=ARCHIVED`；`deleteWorkgroup` = 先**幂等**走归档语义再软删 `deletedAt`（查询默认过滤） | 提案 §3.1 归档/删除语义 + 「归档=结束全部会话、删除=软删」；删除前归档保证会话必收敛，幂等保证重复调用安全 |
+| D15 | `workgroups` 增补 `controllerWorkspaceId`（项目工作区落点，来自调用会话）；`workspaceId` 保持租户工作区可见性口径 | 实现期代码事实：成员会话必须落在具体 `ControllerWorkspace`（`sessionService.create` 必填 `workspaceId`），提案 §4.1 仅列 `workspaceId` 无法区分两者 |
+| D16 | GraphQL `workgroupMessageBody` 仅人类只读预览，**不写已读**；`message_body`（MCP）与 `messages_unread` 才写已读；未读判定额外排除自己发送的消息 | 人类查看不应吞掉 Agent 成员的未读信号；自己发送的广播消息不构成自身未读（IM 直觉） |
+| D17 | `role_create` 对已存在且 `state=FAILED` 的同 slug 视为**重试**（复用成员行，重置 CREATING 后重新拉起）；其余状态同 slug 一律 `SLUG_CONFLICT` | 落实 R6「orchestrator 观察 Dashboard 后重建」：FAILED 行保留可见，且唯一索引下无法新建同 slug 行，重试是唯一可行恢复路径 |
 
 ## 7. 命令参考
 

@@ -234,6 +234,10 @@ export const sessionTypeDefs = `#graphql
     permissionTimeoutAction: PermissionTimeoutAction
     workflowInstanceId: ID
     workflowNodeId: String
+    # 归属工作组（工作组角色会话才有，普通会话为 null）
+    workgroupInstanceId: ID
+    # 归属工作组成员（工作组角色会话才有，普通会话为 null）
+    workgroupMemberId: ID
     # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
     archived: Boolean!
     # 只读原因：null=可写；取值见 SessionReadOnlyReason。

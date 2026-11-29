@@ -430,6 +430,10 @@ type Session {
   workflowInstanceId: ID
   # 归属实例节点（工作流节点会话才有，普通会话为 null）
   workflowNodeId: ID
+  # 归属工作组（工作组角色会话才有，普通会话为 null）；不进 CreateSessionInput，随会话只读透出
+  workgroupInstanceId: ID
+  # 归属工作组成员（工作组角色会话才有，普通会话为 null）；不进 CreateSessionInput，随会话只读透出
+  workgroupMemberId: ID
   # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
   archived: Boolean!
   # 只读原因：null=可写；取值见 SessionReadOnlyReason。
