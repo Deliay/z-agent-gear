@@ -339,6 +339,7 @@ describe('repoKnowledgeBaseService', () => {
       {
         controllerId: 'h1',
         controllerName: 'A 主机',
+        controllerType: 'cloud',
         cloudHostId: 'h1',
         cloudHostName: 'A 主机',
         workspaceId: 'ws-1',
@@ -348,6 +349,7 @@ describe('repoKnowledgeBaseService', () => {
       {
         controllerId: 'h2',
         controllerName: 'B 主机',
+        controllerType: 'cloud',
         cloudHostId: 'h2',
         cloudHostName: 'B 主机',
         workspaceId: 'ws-2',
@@ -389,6 +391,7 @@ describe('repoKnowledgeBaseService', () => {
       {
         controllerId: 'ctrl-l1',
         controllerName: '本地甲',
+        controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
         workspaceId: 'ws-l1',
@@ -398,6 +401,7 @@ describe('repoKnowledgeBaseService', () => {
       {
         controllerId: 'ctrl-l1',
         controllerName: '本地甲',
+        controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
         workspaceId: 'ws-l2',
@@ -407,6 +411,7 @@ describe('repoKnowledgeBaseService', () => {
       {
         controllerId: 'ctrl-l2',
         controllerName: '本地乙',
+        controllerType: 'local',
         cloudHostId: 'ctrl-l2',
         cloudHostName: '本地乙',
         workspaceId: 'ws-l3',

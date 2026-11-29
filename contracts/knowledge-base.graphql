@@ -145,6 +145,8 @@ type RepoKnowledgeBaseHost {
   # 通用归属字段：云电脑取 CloudHost id/name，本地取 Controller id/name
   controllerId: ID!
   controllerName: String!
+  # 控制器类型：cloud（云电脑）/ local（本地控制器）；前端据此选择提示文案（不依赖 workspaceName 是否为空）
+  controllerType: ControllerType!
   # 兼容旧前端：云电脑 = 云电脑 id/name；本地场景同值填控制器 id/name（D1）
   cloudHostId: ID! @deprecated(reason: "use controllerId")
   cloudHostName: String! @deprecated(reason: "use controllerName")

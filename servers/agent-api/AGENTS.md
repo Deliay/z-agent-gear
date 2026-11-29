@@ -608,7 +608,8 @@ pnpm run start   # Start production server
   扫描链路任何失败（离线/版本 <2.19.0/超时/`success:false`/非法 JSON）统一 `repo knowledge base scan failed`；
   children/document 对任何不可达统一 `[]` / `null`（不泄露存在性）。resolver `wrap()` 白名单追加上述两条（共 16 条）。
 - **身份字段（#613 D1）**：`RepoKnowledgeBaseHost` / `RepoKnowledgeBase` 输出 `controllerId/controllerName`
-  （云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`）；`RepoKnowledgeBaseHost.workspaceName`
+  （云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`）；`RepoKnowledgeBaseHost.controllerType`
+  为控制器类型（cloud/local，前端提示文案依据）；`RepoKnowledgeBaseHost.workspaceName`
   为项目工作区展示名（本地 = `ControllerWorkspace.name`，云电脑为空串）；旧 `cloudHostId/cloudHostName` 保留
   `@deprecated`，本地场景同值填控制器 id/name（旧前端不崩）。扫描命令 / 结果键 / 缓存键
   （`repo-knowledge-bases:ws:{workspaceId}`）不变，扫描仍用 `workspace.controllerId`。
@@ -941,7 +942,10 @@ pnpm run start   # Start production server
 - **Issues 联动**：`CloudHostIssuesLinkage.controllerWorkspaceId`（可空；本地必填且属于该控制器、仓库恰好 1 个，
   云电脑 null 继续从 `CloudHost.workspaceId` 推导）；唯一索引升级为
   `uniq_cloud_host_issues_linkage_workspace_label {controllerId, controllerWorkspaceId, labelNameLower}`
-  （迁移 `031-issues-linkage-workspace-label-index` 先建后删、存量不回填）；`requireSupportedController` 允许
+  （迁移 `031-issues-linkage-workspace-label-index` 先建后删、存量不回填）；触发幂等闸
+  `uniq_issue_workflow_trigger` 升级为 `{controllerId, repoFullName, labelName, issueId, linkageId}`
+  （迁移 `032-issue-trigger-linkage-index` 同名替换，同控制器不同工作区复用同标签时两条配置各自触发一次）；
+  `requireSupportedController` 允许
   cloud/local（`controller not supported: only cloud host or local controller`）；`prepareWorkspace` 本地分支
   `status==='online'` + 工作区存在 → 直接 `markWorkspaceReady`（跳过 clone/setup，失败码
   `LOCAL_CONTROLLER_OFFLINE` / `LOCAL_WORKSPACE_NOT_READY`，不降级）并复制 `controllerWorkspaceId`

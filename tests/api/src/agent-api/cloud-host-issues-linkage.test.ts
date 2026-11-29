@@ -26,6 +26,19 @@ async function gql<T = Record<string, any>>(
   return body.data as T;
 }
 
+/** 同 `gql`，但保留 GraphQL errors（错误文案逐字断言用）。 */
+function gqlRequest(
+  query: string,
+  variables: Record<string, unknown> | undefined,
+  token: string,
+): Promise<Response> {
+  return fetch(AGENT_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ query, variables }),
+  });
+}
+
 const LIST_LINKAGES = `
   query ListLinkages($controllerId: ID!) {
     cloudHostIssuesLinkages(controllerId: $controllerId) {
@@ -230,6 +243,10 @@ describe.skipIf(!HAS_MONGO)('本地控制器 Issues 联动 API（API-LIL1/2）',
     user = await createFrontUser(undefined, 'Passw0rd!');
     const db = await localMongoDb();
     const now = new Date();
+    const globalWorkspace = await db
+      .collection('workspaces')
+      .findOne({ tenantId: new mongoose.Types.ObjectId(user.tenantId), type: 'global' });
+    const globalWorkspaceId = globalWorkspace!._id as mongoose.Types.ObjectId;
     const makeController = async () => {
       const _id = new mongoose.Types.ObjectId();
       await db.collection('controllers').insertOne({
@@ -242,7 +259,7 @@ describe.skipIf(!HAS_MONGO)('本地控制器 Issues 联动 API（API-LIL1/2）',
         status: 'online',
         keyId: new mongoose.Types.ObjectId(),
         version: '2.19.0',
-        workspaceId: new mongoose.Types.ObjectId(user.userId),
+        workspaceId: globalWorkspaceId,
         createdAt: now,
         updatedAt: now,
       });
@@ -250,7 +267,7 @@ describe.skipIf(!HAS_MONGO)('本地控制器 Issues 联动 API（API-LIL1/2）',
     };
     const makeWorkspace = async (cid: mongoose.Types.ObjectId, path: string) => {
       const _id = new mongoose.Types.ObjectId();
-      await db.collection('controller_workspaces').insertOne({
+      await db.collection('controllerworkspaces').insertOne({
         _id,
         userId: new mongoose.Types.ObjectId(user.userId),
         tenantId: new mongoose.Types.ObjectId(user.tenantId),

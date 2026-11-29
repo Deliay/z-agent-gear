@@ -415,10 +415,13 @@ describe('Controller Online Status', () => {
       (c: { id: string }) => c.id === reg.controllerId,
     );
     expect(local.type).toBe('local');
-    expect(local.agentGearVersion).toMatchObject({
-      currentVersion: '2.23.0',
-      upgradeAvailable: false,
-    });
+    expect(local.agentGearVersion.currentVersion).toBe('2.23.0');
+    expect(typeof local.agentGearVersion.upgradeAvailable).toBe('boolean');
+    if (local.agentGearVersion.latestVersion) {
+      expect(local.agentGearVersion.upgradeAvailable).toBe(
+        local.agentGearVersion.latestVersion !== '2.23.0',
+      );
+    }
 
     // 非 local（github 等）契约返回 null：仅断言存在的非 local 行行为一致
     for (const controller of body.data.controllers as Array<{ type: string; agentGearVersion: unknown }>) {

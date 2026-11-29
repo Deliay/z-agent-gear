@@ -77,7 +77,7 @@ const GET_MCP_SERVERS = `query GetMcpServers { mcpServers { id name source enabl
 const REPO_KNOWLEDGE_BASE_HOSTS = `
   query RepoKnowledgeBaseHosts {
     repoKnowledgeBaseHosts {
-      controllerId controllerName cloudHostId cloudHostName workspaceId workspaceName scanSupported
+      controllerId controllerName controllerType cloudHostId cloudHostName workspaceId workspaceName scanSupported
     }
   }
 `;
@@ -261,6 +261,10 @@ async function insertRunningCloudHost(input: {
 }): Promise<string> {
   const db = await mongoDb();
   const _id = new mongoose.Types.ObjectId();
+  // 多租户二期：独占型资源按租户工作区可见（个人全局工作区 id ≠ userId，需查库）
+  const globalWorkspace = await db
+    .collection('workspaces')
+    .findOne({ tenantId: new mongoose.Types.ObjectId(input.user.tenantId), type: 'global' });
   await db.collection('cloudhosts').insertOne({
     _id,
     userId: new mongoose.Types.ObjectId(input.user.userId),
@@ -271,7 +275,7 @@ async function insertRunningCloudHost(input: {
     controllerId: new mongoose.Types.ObjectId(input.controllerId),
     keyId: new mongoose.Types.ObjectId(),
     workspaceId: new mongoose.Types.ObjectId(input.workspaceId),
-    resourceWorkspaceId: null,
+    resourceWorkspaceId: globalWorkspace ? globalWorkspace._id : null,
     deletedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -333,6 +337,19 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
     localFake = await registerFakeController(user.token, 'local', '2.19.0');
     localWorkspaceId = await createWorkspace(user.token, localFake.controllerId);
     localWorkspaceId2 = await createWorkspace(user.token, localFake.controllerId);
+
+    // 云电脑夹具：controller 类型回归真实语义（fake 注册默认 local；不改会走本地分支）
+    const db = await mongoDb();
+    await db.collection('controllers').updateMany(
+      {
+        _id: {
+          $in: [fake, oldFake, legacyFake].map(
+            (item) => new mongoose.Types.ObjectId(item.controllerId),
+          ),
+        },
+      },
+      { $set: { type: 'cloud' } },
+    );
   }, 60_000);
 
   afterAll(async () => {
@@ -386,6 +403,7 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
     expect(local).toMatchObject({
       controllerId: localFake.controllerId,
       controllerName: expect.stringContaining('rkb-local-'),
+      controllerType: 'local',
       cloudHostId: localFake.controllerId,
       cloudHostName: expect.stringContaining('rkb-local-'),
       workspaceName: expect.stringContaining('rkb-test-'),
@@ -459,7 +477,7 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
 
     const deep = await gql(REPO_KB_CHILDREN, { id: kb.id, path: '/api' }, user.token);
     expect(deep.repoKnowledgeBaseDocumentChildren).toEqual([
-      { kind: 'DOCUMENT', name: 'rest', path: '/api/rest', error: null },
+      { kind: 'DOCUMENT', name: 'REST', path: '/api/rest', error: null },
     ]);
 
     const doc = await gql(REPO_KB_DOCUMENT, { id: kb.id, path: '/api/rest' }, user.token);
@@ -577,7 +595,11 @@ describe.skipIf(!HAS_MONGO)('仓库内建知识库 API（T-RKB-API1~5/8）', () 
       { $set: { status: 'offline' } },
     );
     try {
-      const offlineRes = await gqlRequest(REPO_KNOWLEDGE_BASES, { workspaceId }, user.token);
+      const offlineRes = await gqlRequest(
+        REPO_KNOWLEDGE_BASES,
+        { workspaceId, refresh: true },
+        user.token,
+      );
       const offlineBody = await offlineRes.json();
       expect(offlineBody.errors?.[0]?.message).toBe('repo knowledge base scan failed');
     } finally {
@@ -650,6 +672,21 @@ describe('知识库 MCP prompts API（T-RKB-API6）', () => {
     user = await createFrontUser();
     fake = await registerFakeController(user.token, 'mcp');
     const workspaceId = await createWorkspace(user.token, fake.controllerId);
+    // 平台 MCP 服务行在会话创建时 ensure；先建一个普通会话触发注册（该用例只关心注册表可见性）
+    const warmStart = waitForEvent<Record<string, any>>(fake.client, 'acp:start');
+    const warm = await gql(
+      CREATE_SESSION,
+      { input: { controllerId: fake.controllerId, acpServerType: 'opencode', workspaceId } },
+      user.token,
+    );
+    const warmEvent = await warmStart;
+    fake.client.emit('acp:start:result', {
+      requestId: warmEvent.requestId,
+      sessionId: warm.createSession.session.id,
+      success: true,
+    });
+    await gql(DELETE_SESSION, { id: warm.createSession.session.id }, user.token);
+
     const servers = await gql(GET_MCP_SERVERS, undefined, user.token);
     const kbTools = (servers.mcpServers as Array<{ id: string; name: string }>).find(
       (server) => server.name === 'agent-knowledge-base-tools',

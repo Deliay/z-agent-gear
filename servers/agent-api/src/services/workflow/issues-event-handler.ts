@@ -342,6 +342,19 @@ export class IssuesTriggerRunner {
         ? String(trigger.workspaceId)
         : '';
     if (!workspaceId || !mongoose.isValidObjectId(workspaceId)) {
+      logger.warn(
+        {
+          event: 'local-workspace-not-ready',
+          triggerId: String(trigger._id ?? ''),
+          linkageId,
+          hasLinkage: Boolean(linkage),
+          linkageWorkspaceId: linkage?.controllerWorkspaceId
+            ? String(linkage.controllerWorkspaceId)
+            : null,
+          triggerWorkspaceId: trigger.workspaceId ? String(trigger.workspaceId) : null,
+        },
+        'local workspace id missing',
+      );
       await this.fail(trigger._id, 'LOCAL_WORKSPACE_NOT_READY');
       return;
     }
@@ -350,6 +363,15 @@ export class IssuesTriggerRunner {
       controllerId,
     }).lean();
     if (!workspace) {
+      logger.warn(
+        {
+          event: 'local-workspace-not-found',
+          triggerId: String(trigger._id ?? ''),
+          workspaceId,
+          controllerId,
+        },
+        'local workspace row not found',
+      );
       await this.fail(trigger._id, 'LOCAL_WORKSPACE_NOT_READY');
       return;
     }

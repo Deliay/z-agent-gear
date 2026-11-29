@@ -347,7 +347,36 @@ describe('工作流模板项目持久化 API', () => {
       CONFIGURE_WORKFLOW,
       {
         templateId: tpl.createWorkflowTemplate.id,
-        input: { name, controllerId: fake.controllerId, nodes: configuredNodesFromTemplate() },
+        input: {
+          name,
+          controllerId: fake.controllerId,
+          nodes: [
+            {
+              nodeKey: 'input',
+              type: 'HUMAN',
+              name: '需求输入',
+              stage: '阶段一',
+              dependsOn: [],
+              requiresWorktree: false,
+            },
+            {
+              nodeKey: 'exec',
+              type: 'AI',
+              name: 'AI执行',
+              stage: '阶段一',
+              prompts: ['阅读上游产物并完成执行'],
+              artifactTitles: ['执行结果'],
+              dependsOn: ['input'],
+              requiresWorktree: false,
+              agentConfig: {
+                acpServerType: 'opencode',
+                modeId: null,
+                modelId: null,
+                initNewWorktree: false,
+              },
+            },
+          ],
+        },
       },
       token,
     );
@@ -425,7 +454,7 @@ describe('工作流模板项目持久化 API', () => {
         {
           input: {
             ...base,
-            nodes: [{ nodeKey: 'ai', type: 'AI', name: 'AI 首节点', stage: 's', prompts: ['p'], dependsOn: [], requiresWorktree: false, agentConfig: { acpServerType: 'opencode' } }],
+            nodes: [{ nodeKey: 'ai', type: 'AI', name: 'AI 首节点', stage: 's', prompts: ['p'], dependsOn: [], requiresWorktree: false, agentConfig: { acpServerType: 'opencode', initNewWorktree: false } }],
           },
         },
         token,

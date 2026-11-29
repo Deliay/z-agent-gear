@@ -87,6 +87,7 @@ export const knowledgeBaseTypeDefs = `#graphql
   type RepoKnowledgeBaseHost {
     controllerId: ID!
     controllerName: String!
+    controllerType: ControllerType!
     cloudHostId: ID! @deprecated(reason: "use controllerId")
     cloudHostName: String! @deprecated(reason: "use controllerName")
     workspaceId: ID!

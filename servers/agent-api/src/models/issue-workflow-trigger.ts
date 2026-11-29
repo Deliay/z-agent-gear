@@ -67,9 +67,11 @@ const issueWorkflowTriggerSchema = new mongoose.Schema(
   { collection: 'issue_workflow_triggers', timestamps: true },
 );
 
-// 幂等闸：同一 Issue 对同一（云电脑 × 仓库 × 标签）只触发一次
+// 幂等闸：同一 Issue 对同一（控制器 × 仓库 × 标签 × 联动配置）只触发一次。
+// 联动配置维度（linkageId）承载本地「同控制器不同工作区复用同标签」语义（#613）：
+// 两条配置各自幂等，互不吞并；云电脑因标签唯一性天然一条。
 issueWorkflowTriggerSchema.index(
-  { controllerId: 1, repoFullName: 1, labelName: 1, issueId: 1 },
+  { controllerId: 1, repoFullName: 1, labelName: 1, issueId: 1, linkageId: 1 },
   { unique: true, name: 'uniq_issue_workflow_trigger' },
 );
 // 启动扫描 / 定时恢复

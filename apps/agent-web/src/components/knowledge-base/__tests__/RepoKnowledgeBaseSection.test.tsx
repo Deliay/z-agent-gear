@@ -56,6 +56,7 @@ function host(overrides: Partial<RepoKnowledgeBaseHostData> = {}): RepoKnowledge
   return {
     controllerId: 'h1',
     controllerName: '云电脑一',
+    controllerType: 'cloud',
     cloudHostId: 'h1',
     cloudHostName: '云电脑一',
     workspaceId: 'ws-1',
@@ -353,6 +354,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
       host({
         controllerId: 'ctrl-l1',
         controllerName: '本地甲',
+        controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
         workspaceId: 'ws-a',
@@ -362,6 +364,7 @@ describe('RepoKnowledgeBaseSection（T-RKB-WEB1~6 / T-RKB2-WEB4~5）', () => {
       host({
         controllerId: 'ctrl-l1',
         controllerName: '本地甲',
+        controllerType: 'local',
         cloudHostId: 'ctrl-l1',
         cloudHostName: '本地甲',
         workspaceId: 'ws-b',

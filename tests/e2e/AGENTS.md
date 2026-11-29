@@ -365,7 +365,7 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 | E2E-RKB9 | `docs-root` 来源：独立徽标 `docs/`（title「docs（一层文件夹）」）；展开知识库/目录并阅读文档，URL 含 `docs-root` |
 | E2E-RKB3 | 预览 front matter 渲染为键值表格（含自定义键），正文紧随其后；无编辑/删除/历史入口；`?edit=1` 仍为只读 |
 | E2E-RKB4 | 折叠态点云电脑条目尾部「重新检测」→ 修改 fixture 后展开即看到新文档（缓存刷新） |
-| E2E-RKB5 | 版本 2.18.0 云电脑展示「升级主机工作组件 agent-gear 后可加载」提示且 `scans[]` 保持为空 |
+| E2E-RKB5 | 版本 2.18.0 云电脑展示「升级云电脑工作组件后可加载」提示且 `scans[]` 保持为空 |
 | E2E-RKB6 | 平台知识库零回归（新建库仍出现在同一分区树中）；未放置知识库的云电脑展开为空态 |
 | E2E-RKB7 | 空态三态（独立用户隔离）：平台空 + 仓库有内容 → 无「暂无知识库」；两者皆空 → 有；平台非空 → 无 |
 | E2E-RKB8 | 刷新图标在云电脑条目标题行尾部、无文字、`aria-label`/`title`「重新检测」；折叠态点击生效；重复点击不异常 |
@@ -733,11 +733,12 @@ fake OIDC 端口 `MOCK_OIDC_PORT=19419`、fake GitHub `MOCK_GITHUB_PORT=19418`�
 | E2E-SET1 | 设置页打开请求 ≤3（1 次 SETTINGS_OVERVIEW + 少量按需），各区块内容完整、操作后即时更新 |
 | E2E-SARCH1/SARCH2 | 「已归档」无数量 + 展开加载；归档/取消归档行为不变 |
 
-## 非云专属能力对本地控制器开放（`src/local-controller-feature-parity.spec.ts`，#613）
+## 非云专属能力对本地控制器开放（`src/local-controller-feature-parity.spec.ts` + `src/cloud-host-issues-linkage.spec.ts` 的 `Local Issues linkage`，#613）
 
 - E2E-LCP1：本地控制器（`type=local`）项目工作区作为仓库知识库候选（同一控制器多工作区各自一条、`data-testid` 按 `workspaceId` 唯一）；展开触发扫描、逐级打开文档。
 - E2E-LCP2：本地控制器「工作流」页签检测 `.zag/workflow/templates`、配置模板并出现在已配置列表。
 - E2E-LCP3（环境阻塞）：本地 Worktree 提交作者需真实 agent-gear 控制器与磁盘 git 仓库；由 agent-controller `T-LGS2` + agent-api `T-LGS1`/`T-WF-C3` 锁定命令与载荷。
 - E2E-LCP4：本地配置页顶部版本信息卡（当前版本 / 复制升级命令）且无「立即升级」。
-- E2E-LCP5：本地 Issue 触发使用已存在工作区——直接插入 `PENDING_WORKSPACE` 触发记录驱动 runner，断言无 setup/clone 且 `workspaceId` = 联动配置工作区（webhook 验签入口由既有 API 套件覆盖）。
+- E2E-LCP5（`cloud-host-issues-linkage.spec.ts`）：本地 Issue 触发使用已存在工作区——直接插入 `PENDING_WORKSPACE` 触发记录驱动 runner，断言无 setup/clone 且 `workspaceId` = 联动配置工作区（webhook 验签入口由既有 API 套件覆盖）。
+- E2E-LCP7（`local-controller-feature-parity.spec.ts`）：本地 GitHub 页签仅渲染 Issues 联动，无「GitHub 项目设置」入口（云电脑保持项目设置 + 联动）。
 - E2E-LCP6（云主机零回归）：由既有 `cloud-host-repo-workflow.spec.ts` / `repo-knowledge-base.spec.ts` 承接口径。

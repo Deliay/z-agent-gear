@@ -43,6 +43,8 @@ export interface RepoKnowledgeBaseHost {
   /** 通用归属字段：云电脑 = CloudHost id / name；本地 = Controller id / name */
   controllerId: string;
   controllerName: string;
+  /** 控制器类型：云电脑 / 本地控制器（前端提示文案依据） */
+  controllerType: 'cloud' | 'local';
   /** 兼容旧前端（本地场景与 controllerId/controllerName 同值，D1） */
   cloudHostId: string;
   cloudHostName: string;
@@ -489,6 +491,7 @@ class RepoKnowledgeBaseService {
         return {
           controllerId: hostId,
           controllerName: hostName,
+          controllerType: 'cloud' as const,
           cloudHostId: hostId,
           cloudHostName: hostName,
           workspaceId: String(host.workspaceId ?? ''),
@@ -539,7 +542,7 @@ class RepoKnowledgeBaseService {
     );
     return workspaces
       .filter((workspace) => workspace.isEnabled !== false)
-      .map((workspace) => {
+      .map((workspace): RepoKnowledgeBaseHost | null => {
         const controller = controllerById.get(String(workspace.controllerId));
         if (!controller) return null;
         const controllerId = String(controller._id);
@@ -550,6 +553,7 @@ class RepoKnowledgeBaseService {
         return {
           controllerId,
           controllerName,
+          controllerType: 'local' as const,
           cloudHostId: controllerId,
           cloudHostName: controllerName,
           workspaceId: String(workspace._id),

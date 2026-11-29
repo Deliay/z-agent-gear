@@ -201,3 +201,65 @@ describe('handleIssuesEvent 本地触发记录归属（T-LIEH4）', () => {
     );
   });
 });
+
+describe('handleIssuesEvent 同控制器多工作区同标签（T-LIEH5）', () => {
+  it('同一仓库同标签的两条联动配置（不同 linkageId/工作区）各自创建触发记录', async () => {
+    vi.clearAllMocks();
+    const tenantId = '507f1f77bcf86cd799439030';
+    const linkageA = '507f1f77bcf86cd799439031';
+    const linkageB = '507f1f77bcf86cd799439032';
+    const workspaceA = '507f1f77bcf86cd799439033';
+    const workspaceB = '507f1f77bcf86cd799439034';
+    h.linkageFind.mockImplementation(() =>
+      chain([
+        {
+          _id: linkageA,
+          userId: '507f1f77bcf86cd799439035',
+          tenantId,
+          controllerId,
+          controllerWorkspaceId: workspaceA,
+          configuredWorkflowId: '507f1f77bcf86cd799439036',
+          labelName: 'start-dev',
+          labelNameLower: 'start-dev',
+          repoFullNames: ['a/b'],
+        },
+        {
+          _id: linkageB,
+          userId: '507f1f77bcf86cd799439035',
+          tenantId,
+          controllerId,
+          controllerWorkspaceId: workspaceB,
+          configuredWorkflowId: '507f1f77bcf86cd799439037',
+          labelName: 'start-dev',
+          labelNameLower: 'start-dev',
+          repoFullNames: ['a/b'],
+        },
+      ]),
+    );
+    h.triggerCreate
+      .mockResolvedValueOnce({ _id: '507f1f77bcf86cd799439038' })
+      .mockResolvedValueOnce({ _id: '507f1f77bcf86cd799439039' });
+    h.triggerUpdateOne.mockResolvedValue({});
+
+    const result = await handleIssuesEvent({
+      action: 'labeled',
+      repoFullName: 'a/b',
+      issueId: 9101,
+      issueNumber: 1,
+      title: '双工作区同标签',
+      issueUrl: 'https://github.com/a/b/issues/1',
+      labels: ['start-dev'],
+    } as never);
+
+    expect(h.triggerCreate).toHaveBeenCalledTimes(2);
+    expect(h.triggerCreate).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ linkageId: linkageA, workspaceId: workspaceA }),
+    );
+    expect(h.triggerCreate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ linkageId: linkageB, workspaceId: workspaceB }),
+    );
+    expect(result.results.filter((item) => item.action === 'CREATE_TRIGGER')).toHaveLength(2);
+  });
+});

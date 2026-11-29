@@ -214,6 +214,7 @@ async function setupLocalIssueFixture(page: Page): Promise<{
   controllerId: mongoose.Types.ObjectId;
   workspaceId: mongoose.Types.ObjectId;
   linkageId: mongoose.Types.ObjectId;
+  username: string;
   cleanup: () => Promise<void>;
 }> {
   const { username } = await registerUser(page);
@@ -244,7 +245,7 @@ async function setupLocalIssueFixture(page: Page): Promise<{
     createdAt: now,
     updatedAt: now,
   });
-  await db.collection('controller_workspaces').insertOne({
+  await db.collection('controllerworkspaces').insertOne({
     _id: workspaceId,
     userId,
     tenantId: userId,
@@ -315,11 +316,12 @@ async function setupLocalIssueFixture(page: Page): Promise<{
     controllerId,
     workspaceId,
     linkageId,
+    username,
     cleanup: async () => {
       await db.collection('issue_workflow_triggers').deleteMany({ controllerId });
       await db.collection('cloud_host_issues_linkages').deleteMany({ controllerId });
       await db.collection('configuredworkflows').deleteMany({ controllerId });
-      await db.collection('controller_workspaces').deleteMany({ controllerId });
+      await db.collection('controllerworkspaces').deleteMany({ controllerId });
       await db.collection('controllers').deleteOne({ _id: controllerId });
     },
   };

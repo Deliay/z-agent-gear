@@ -7,17 +7,14 @@ import {
   registerUser,
   type FakeController,
 } from './helpers';
-import { sectionToggle } from './phase4-helpers';
 
 /**
- * 非云专属能力对本地控制器开放（E2E-LCP1/2/4/5，需求 #613）。
+ * 非云专属能力对本地控制器开放（E2E-LCP1/2/4/7，需求 #613）。
  *
  * 前置：Aspire 全量（agent-web / agent-api / controller-api）。fake controller 以 `type=local` 注册
  * （无云电脑），应答 `knowledge-bases:scan` / `workflow-templates:scan`（fixture 与 agent-gear 真实回包同形态）。
  * 云电脑零回归由既有 `cloud-host-repo-workflow.spec.ts` / `repo-knowledge-base.spec.ts` 覆盖（E2E-LCP6）。
  */
-
-const KB_SECTION = '[data-testid="sidebar-section-knowledgeBases"]';
 
 const SCAN_FIXTURE = {
   success: true,
@@ -100,9 +97,9 @@ test.describe('本地控制器能力开放', () => {
     const fixture = await setupLocalFixture(page);
     try {
       await loginViaUI(page, fixture.username);
-      await page.locator(sectionToggle('knowledgeBases')).click();
-      await expect(page.locator(KB_SECTION)).toBeVisible();
-      await expect(page.locator('[data-testid="repo-knowledge-base-section"]')).toBeVisible();
+      await page.getByRole('button', { name: '聚焦知识库分区' }).click();
+      await expect(page.getByTestId('sidebar-section-content-knowledgeBases')).toBeVisible();
+      await expect(page.getByTestId('repo-knowledge-base-section')).toBeVisible({ timeout: 15000 });
 
       const host = page.getByTestId(`repo-kb-host-${fixture.workspaceId}`);
       const host2 = page.getByTestId(`repo-kb-host-${fixture.workspace2Id}`);
@@ -172,7 +169,7 @@ test.describe('本地控制器能力开放', () => {
     }
   });
 
-  test('E2E-LCP5 本地 GitHub 页签仅 Issues 联动（无 GitHub 项目设置入口）', async ({ page }) => {
+  test('E2E-LCP7 本地 GitHub 页签仅 Issues 联动（无 GitHub 项目设置入口）', async ({ page }) => {
     const fixture = await setupLocalFixture(page);
     try {
       await loginViaUI(page, fixture.username);

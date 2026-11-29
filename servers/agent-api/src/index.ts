@@ -59,6 +59,7 @@ import * as migration028KnowledgeBase from './migrations/028-knowledge-base.js';
 import * as migration029GithubBindingPerRepo from './migrations/029-github-binding-per-repo.js';
 import * as migration030WorkgroupIndexes from './migrations/030-workgroup-indexes.js';
 import * as migration031IssuesLinkageWorkspaceLabelIndex from './migrations/031-issues-linkage-workspace-label-index.js';
+import * as migration032IssueTriggerLinkageIndex from './migrations/032-issue-trigger-linkage-index.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
@@ -237,6 +238,7 @@ async function start() {
       migration029GithubBindingPerRepo,
       migration030WorkgroupIndexes,
       migration031IssuesLinkageWorkspaceLabelIndex,
+      migration032IssueTriggerLinkageIndex,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

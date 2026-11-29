@@ -342,7 +342,7 @@ function HostNode({ host }: { host: RepoKnowledgeBaseHostData }) {
           className="px-6 pb-1 text-xs text-muted-foreground/60"
           data-testid="repo-kb-upgrade-hint"
         >
-          {host.workspaceName
+          {host.controllerType === 'local'
             ? '升级本地控制器 agent-gear 后可加载'
             : '升级云电脑工作组件后可加载'}
         </div>

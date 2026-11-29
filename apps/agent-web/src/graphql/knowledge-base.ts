@@ -313,6 +313,8 @@ export interface RepoKnowledgeBaseHostData {
   /** 通用归属字段：云电脑 = CloudHost id/name；本地 = Controller id/name */
   controllerId: string;
   controllerName: string;
+  /** 控制器类型：cloud / local（版本提示文案依据） */
+  controllerType: string;
   /** @deprecated 使用 controllerId（本地场景与 controllerId 同值） */
   cloudHostId: string;
   /** @deprecated 使用 controllerName（本地场景与 controllerName 同值） */
@@ -362,6 +364,7 @@ export const GET_REPO_KNOWLEDGE_BASE_HOSTS = gql`
     repoKnowledgeBaseHosts {
       controllerId
       controllerName
+      controllerType
       cloudHostId
       cloudHostName
       workspaceId

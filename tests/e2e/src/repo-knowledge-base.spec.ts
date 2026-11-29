@@ -10,7 +10,6 @@ import {
   type FakeController,
   type FakeControllerOptions,
 } from './helpers';
-import { sectionToggle } from './phase4-helpers';
 
 /**
  * 仓库内建知识库 E2E（E2E-RKB1~6，需求 #545）。
@@ -21,7 +20,7 @@ import { sectionToggle } from './phase4-helpers';
  */
 
 const MONGODB_URI = process.env.MONGODB_URI ?? '';
-const KB_SECTION = '[data-testid="sidebar-section-knowledgeBases"]';
+const KB_SECTION = '[data-testid="sidebar-section-content-knowledgeBases"]';
 
 const scanFixture: Record<string, any> = {
   success: true,
@@ -98,6 +97,10 @@ async function insertCloudHost(input: {
 }) {
   const db = await mongoDb();
   const _id = new mongoose.Types.ObjectId();
+  // 多租户二期：独占型资源按租户工作区可见（个人全局工作区 id ≠ userId）
+  const globalWorkspace = await db
+    .collection('workspaces')
+    .findOne({ tenantId: new mongoose.Types.ObjectId(input.tenantId), type: 'global' });
   await db.collection('cloudhosts').insertOne({
     _id,
     userId: new mongoose.Types.ObjectId(input.userId),
@@ -108,7 +111,7 @@ async function insertCloudHost(input: {
     controllerId: new mongoose.Types.ObjectId(input.controllerId),
     keyId: new mongoose.Types.ObjectId(),
     workspaceId: new mongoose.Types.ObjectId(input.workspaceId),
-    resourceWorkspaceId: null,
+    resourceWorkspaceId: globalWorkspace ? globalWorkspace._id : null,
     deletedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -117,9 +120,12 @@ async function insertCloudHost(input: {
 }
 
 async function openRepoGroup(page: Page) {
-  await page.locator(sectionToggle('knowledgeBases')).click();
-  await expect(page.locator(KB_SECTION)).toBeVisible();
-  await expect(page.locator('[data-testid="repo-knowledge-base-section"]')).toBeVisible();
+  // 三层工作区外壳：先聚焦知识库分区，内容直接渲染（embedded 形态无折叠按钮）
+  await page.getByRole('button', { name: '聚焦知识库分区' }).click();
+  await expect(page.getByTestId('sidebar-section-content-knowledgeBases')).toBeVisible();
+  await expect(page.locator('[data-testid="repo-knowledge-base-section"]')).toBeVisible({
+    timeout: 15000,
+  });
 }
 
 test.describe('仓库内建知识库 E2E', () => {
@@ -189,6 +195,18 @@ test.describe('仓库内建知识库 E2E', () => {
       workspaceId: emptyWorkspace.id,
       name: emptyHostName,
     });
+    // fake controller 默认注册为 local；云电脑夹具需回归真实类型（否则同时出现本地候选）
+    const db = await mongoDb();
+    await db.collection('controllers').updateMany(
+      {
+        _id: {
+          $in: [fake, oldFake, emptyFake].map(
+            (item) => new mongoose.Types.ObjectId(item.controllerId),
+          ),
+        },
+      },
+      { $set: { type: 'cloud' } },
+    );
     await page.close();
   });
 
@@ -296,7 +314,7 @@ test.describe('仓库内建知识库 E2E', () => {
     const oldHost = page.getByRole('button', { name: new RegExp(oldHostName) });
     await expect(oldHost).toBeDisabled();
     await expect(page.getByTestId('repo-kb-upgrade-hint')).toContainText(
-      '升级主机工作组件 agent-gear 后可加载',
+      '升级云电脑工作组件后可加载',
     );
     expect(oldFake.scans).toHaveLength(0);
   });
