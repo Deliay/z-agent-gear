@@ -952,7 +952,7 @@ pnpm test
 - T-REPO-API1：未认证查询/变更均 `Not authenticated`。
 - T-REPO-API2：`repoWorkflowTemplates` 形状（合法/不合法/逐文件隔离）；他人工作区 `Workspace not found`。
 - T-REPO-API3：控制器版本 `2.17.0` → `[]`（不发扫描事件、降级不抛错）。
-- T-REPO-API5a：非 cloud 控制器 `configureRepoWorkflow` → `repo workflow only supports cloud host`。
+- T-REPO-API5a：本地控制器（local）允许 `configureRepoWorkflow` 并落库 `sourceKind=REPO`（#613；`github` 等其它类型仍拒绝，错误文案 `repo workflow only supports cloud host or local controller`）。
 - T-REPO-API6：存量 `configureWorkflow` 落库 `sourceKind` 归一为 `PLATFORM`（回归基线）。
 - T-REPO-API4 / 5b / 7（需 `MONGODB_URI`）：cloud 控制器配置成功与列表透出；错误白名单逐字；`deleteCloudHost` 级联删除 REPO、PLATFORM 保留。
 - 前提：`INTERNAL_API_TOKEN`；fake controller 应答 `workflow-templates:scan`（fixture 与 agent-gear 真实回包同形态）。
@@ -1132,3 +1132,16 @@ pnpm test
 | T-SET1 | `settingsOverview` 14 分支与直查各原查询逐字段一致 |
 | T-SET2 | 单分支降级不拖垮整页（API 层只读上下文触发 githubAppUrl 正常降级，其余 13 分支正常返回；degrade catch 路径由单元 T-SO2 覆盖，本期不做 API 故障注入） |
 | E2E-HP1~3 / E2E-WSF1 / E2E-SET1 / E2E-SARCH1~2 | 首屏无归档清单请求、展开才拉取且无数量、workspaceContext/模板/配置随轮询刷新、离线/删除控制器工作区不展示、设置页打开请求 ≤3、归档计数文案改写（E2E-HP2 折叠再展开按 `cache-and-network` 重新取数，不承诺复用缓存） |
+
+## 非云专属能力对本地控制器开放（#613）
+
+- API-LKB1（`src/agent-api/repo-knowledge-base.test.ts`）：`repoKnowledgeBaseHosts` 含本地控制器候选
+  （`controllerId/controllerName/workspaceName`；同一控制器多工作区各一条且 `workspaceId` 唯一）且追加在云电脑候选之后。
+- API-LKB2：`repoKnowledgeBases(本地工作区)` 触发本地控制器 `knowledge-bases:scan` 并返回仓库知识库。
+- API-LGV1（`src/agent-api/controller.test.ts`）：`controllers.agentGearVersion` 仅 `type=local` 求值
+  （`currentVersion=version`），非 local 为 null。
+- API-LRW1（`src/agent-api/repo-workflow.test.ts`，需 `MONGODB_URI`）：本地控制器允许 `configureRepoWorkflow`；
+  `github` 等其它类型拒绝文案 `repo workflow only supports cloud host or local controller`。
+- API-LIL1/2（`src/agent-api/cloud-host-issues-linkage.test.ts`，需 `MONGODB_URI`）：本地 Issues 联动
+  `controllerWorkspaceId` 必填/归属/仓库恰好 1 个、非 cloud/local 拒绝；唯一性按控制器 + 工作区分维度
+  （同控制器不同工作区复用同标签允许、同工作区重名 11000）。标签同步依赖真实 GitHub App 凭据，API 层不覆盖同步链路。

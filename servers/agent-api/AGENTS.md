@@ -250,7 +250,7 @@ pnpm run start   # Start production server
 - bot 身份：`githubService.resolveAppBotIdentity()`（App JWT `GET /app` 取 slug →
   **匿名** `GET /users/{slug}[bot]` 取 id；该公开端点不支持 App JWT，携带会 401 导致共同作者静默失效，回归 #567），
   Redis `github:app-bot-identity` 成功 24h、失败 sentinel 60s，进程内 Map 兜底。
-- 仅云容器生效；本地控制器链路零改动；agent-gear ≥2.12.0 提供 worktree 身份能力（门禁见 cloud-controller）。
+- 云容器与本地 Worktree 同一链路生效（#613：`session.ts` 无 controller.type 门禁，调用方显式传入优先、否则 `resolveWorktreeCommitter(userId)`，失败降级 null 不阻断建会话）；agent-gear ≥2.12.0 提供 worktree 身份能力（门禁见 cloud-controller）。
 
 ## 日志与可观测性
 
@@ -614,15 +614,24 @@ pnpm run start   # Start production server
   → controller-api 白名单中继写 Redis `knowledge-bases:scan:{requestId}`（EX 60）→ agent-api
   `services/repo-knowledge-bases.ts` 轮询消费（500ms × 60 ≈ 30s，读后即删）并解析校验 → 工作区级缓存
   `repo-knowledge-bases:ws:{workspaceId}`（EX 300，缓存**解析后的知识库全集含文档内容**）→ GraphQL 四个只读查询。
-- **四级懒加载（D7）**：`repoKnowledgeBaseHosts`（纯 DB 骨架：`CloudHost.find` RUNNING + workspaceId 非空 +
-  deletedAt:null，读 Controller `status/version` 得到 `scanSupported`，**不触发任何 publish**）→
+- **四级懒加载（D7）**：`repoKnowledgeBaseHosts`（纯 DB 骨架：云电脑候选 = `CloudHost.find` RUNNING +
+  workspaceId 非空 + deletedAt:null；本地候选 = 在线 `type=local` 控制器 × 启用项目工作区各一条，
+  **追加在云候选之后**（#613 D11）；读 Controller `status/version` 得到 `scanSupported`，**不触发任何 publish**；
+  本地候选额外输出 `workspaceName`（项目工作区名；云电脑为空串）供前端展示「控制器名 · 工作区名」）→
   `repoKnowledgeBases(workspaceId, refresh)`（首次展开才扫描；缓存命中直接返回；`refresh=true` 先 DEL 再重扫）→
   `repoKnowledgeBaseDocumentChildren(id, path)`（缓存派生直接子条目，FOLDER 在前）→
   `repoKnowledgeBaseDocument(id, path)`（返回原文全文，**含 front matter**）。
-- **归属与错误口径**：`listKnowledgeBases` 先 `controllerWorkspaceService.findById`，再要求该工作区为某 RUNNING
-  云电脑默认工作区，否则 `Workspace not found`；扫描链路任何失败（离线/版本 <2.19.0/超时/`success:false`/
-  非法 JSON）统一 `repo knowledge base scan failed`；children/document 对任何不可达统一 `[]` / `null`（不泄露存在性）。
-  resolver `wrap()` 白名单追加上述两条（共 16 条）。
+- **归属与错误口径**：`resolveHostForWorkspace(userId, workspaceId)` 为云 / 本地**唯一解析口径**（#613 D10）——
+  `controllerWorkspaceService.findById` 不可见 → `Workspace not found`；云电脑要求该工作区为某 RUNNING
+  未删除云电脑默认工作区；本地要求所属控制器 `type=local`（离线/版本不足在扫描期收敛）。
+  扫描链路任何失败（离线/版本 <2.19.0/超时/`success:false`/非法 JSON）统一 `repo knowledge base scan failed`；
+  children/document 对任何不可达统一 `[]` / `null`（不泄露存在性）。resolver `wrap()` 白名单追加上述两条（共 16 条）。
+- **身份字段（#613 D1）**：`RepoKnowledgeBaseHost` / `RepoKnowledgeBase` 输出 `controllerId/controllerName`
+  （云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`）；`RepoKnowledgeBaseHost.controllerType`
+  为控制器类型（cloud/local，前端提示文案依据）；`RepoKnowledgeBaseHost.workspaceName`
+  为项目工作区展示名（本地 = `ControllerWorkspace.name`，云电脑为空串）；旧 `cloudHostId/cloudHostName` 保留
+  `@deprecated`，本地场景同值填控制器 id/name（旧前端不崩）。扫描命令 / 结果键 / 缓存键
+  （`repo-knowledge-bases:ws:{workspaceId}`）不变，扫描仍用 `workspace.controllerId`。
 - **解析纯函数层**：`parseRepoKnowledgeBaseSchema`（JSON/name 1..64/description ≤1024，文案逐字见计划 D8）、
   `splitRepoFrontMatter` + `parseRepoDocument`（极简 front matter：`---\n` 开头 + 前 4KiB 内闭合；三键
   title 1..200 / tags ≤16×1..32 去重 / description ≤1024；标题回退链 fm.title → 首个 `# ` → 文件名；
@@ -893,7 +902,8 @@ pnpm run start   # Start production server
 - **逐文件解析（`parseRepoTemplate` 纯函数）**：JSON 语法 → 顶层形状（`name` 非空 string / `description` 可选 string /
   `nodes` 非空数组）→ 节点字段类型归一（`prompts/artifactTitles/dependsOn` 字符串数组等）→ `validateTemplateGraph`
   （错误文案原样透传）；逐文件隔离，输出按 `fileName` 排序。`RepoWorkflowTemplate` 追加 `nodes` 节点图（valid=true 时非空）。
-- **`configureFromRepo`**：工作区可见性 → `controllerId` 推导 → **仅 `type='cloud'`**（否则 `repo workflow only supports cloud host`）
+- **`configureFromRepo`**：工作区可见性 → `controllerId` 推导 → **仅 `type=cloud` / `type=local`**（#613 D7；否则
+  `repo workflow only supports cloud host or local controller`，常量 `REPO_WORKFLOW_UNSUPPORTED_CONTROLLER` 单一来源）
   → `fileName` 归一（trim 非空、`.json` 结尾、不含 `/`/`\`/`..`/NUL，否则 `invalid template file name`）→ `name` 1~64
   （否则 `invalid workflow name`）→ `normalizeConfiguredNodes` + `validateTemplateGraph` + `validateAgentConfigs`
   （与 `configureFromContent` 完全一致）→ 落库 `sourceKind:'REPO'`、`sourceRepoPath:'.zag/workflow/templates/<fileName>'`、
@@ -963,3 +973,41 @@ pnpm run start   # Start production server
 - **创建链路**：`CreateCloudHostInput.specId` 必填；`cloud-host-service.create` 在扣费/落库前 `findVisibleById`，不可见/不存在抛 `spec not found`（已列 resolver 白名单）；落 `cloudhosts.specId/specName/specCpu/specMemoryGi/specEphemeralStorageGi` 快照并随 `startHarness` 下发 `spec`（旧链路无该字段）。规格删除/修改只影响后续创建（计费与展示均以快照为准，不回查规格表）。
 - **GraphQL**：`cloudHostSpecs`（每档 `hourlyCredits` 经 `/internal/billing/spec-quote` 填充；失败降级 `fallbackSpecHourlyCredits` 本地默认价并 warn，常量与 admin-api `pricing.ts` 同步）、`cloudHostSpecBillingQuote(specId)`（实时报价 + 余额）、`CloudHost.spec` 字段级 resolver（按快照装配，不回查规格表）。
 - **测试**：`cloud-host-spec-service.test.ts`（T-SPVIS/快照/降级）、`cloud-host-service.test.ts`（T-CHS1/2）；API 见 `tests/api/src/agent-api/cloud-host-spec.test.ts`。
+
+## 非云专属能力对本地控制器开放（#613）
+
+> 需求 #613；提案 `docs/engineering/proposals/20261129-feat-local-controller-feature-parity.md`；
+> 计划 `docs/engineering/plan/20261129-feat-local-controller-feature-parity.md`。云主机（`type=cloud`）行为零变更，
+> `type=github` 不在本期范围；controller-api / agent-gear 零改动。
+
+- **仓库知识库**：`repo-knowledge-bases.ts` 的 `listHosts` 追加本地候选（在线 `type=local` × 启用项目工作区各一条，
+  云候选在前）；`resolveHostForWorkspace` 为三查询统一解析（云 RUNNING 云电脑 / 本地 `type=local`），
+  错误口径 `Workspace not found` → 扫描失败 `repo knowledge base scan failed`；输出 `controllerId/controllerName`
+  （云=`CloudHost._id/name`、本地=`Controller._id/name`），旧 `cloudHostId/cloudHostName` 同值 + deprecated。
+- **项目工作流模板**：`configureFromRepo` 允许 cloud/local（`REPO_WORKFLOW_UNSUPPORTED_CONTROLLER` 单一文案）；
+  `repo-templates.ts` 零改动（online + 2.18.0 门禁本就不区分类型）。
+- **Git 提交人设置**：服务端零逻辑改动（`sessionService.create` 对任意控制器生效）；仅文案/AGENTS 口径修正。
+- **本地控制器版本展示**：`Controller.agentGearVersion` 字段级 resolver（`resolvers/controller.ts`）——
+  仅 `type=local` 求值；`currentVersion=Controller.version`、`latestVersion=getLatestAgentGearVersion()`
+  （失败 null）、`upgradeAvailable` 两者非空且不等；**不下发 `agent-gear:upgrade`**（本地不做远程升级）。
+  契约/schema 落 `agent-controller.graphql` 的 `extend type Controller` 与 `type AgentGearVersion`（双写守卫
+  `schemas/controller.test.ts`）。
+- **Issues 联动**：`CloudHostIssuesLinkage.controllerWorkspaceId`（可空；本地必填且属于该控制器、仓库恰好 1 个，
+  云电脑 null 继续从 `CloudHost.workspaceId` 推导）；唯一索引升级为
+  `uniq_cloud_host_issues_linkage_workspace_label {controllerId, controllerWorkspaceId, labelNameLower}`
+  （迁移 `031-issues-linkage-workspace-label-index` 先建后删、存量不回填）；触发幂等闸
+  `uniq_issue_workflow_trigger` 升级为 `{controllerId, repoFullName, labelName, issueId, linkageId}`
+  （迁移 `032-issue-trigger-linkage-index` 同名替换，同控制器不同工作区复用同标签时两条配置各自触发一次）；
+  `requireSupportedController` 允许
+  cloud/local（`controller not supported: only cloud host or local controller`）；`prepareWorkspace` 本地分支
+  `status==='online'` + 工作区存在 → 直接 `markWorkspaceReady`（跳过 clone/setup，失败码
+  `LOCAL_CONTROLLER_OFFLINE` / `LOCAL_WORKSPACE_NOT_READY`，不降级）并复制 `controllerWorkspaceId`
+  到 `IssueWorkflowTrigger.workspaceId`；`resolveWorkspace` 在 `Controller.workspaceId` 缺失时回退联动配置租户的全局工作区。
+  删除单条配置 `remove`：本地先按配置标签 × 仓库 best-effort `deleteIssueLabel`（404 视为成功、失败不阻断）再删行；
+  云电脑仅删配置行（标签保留，零变化）。
+- **解绑级联（D5）**：`controllerService.unbind` 对 local 控制器 best-effort 清理该控制器 REPO 来源已配置工作流
+  （`deleteRepoScopedByController`）与 Issues 联动配置 + 标签（`cleanup` → `deleteByController`），失败仅告警不阻断。
+- **测试**：`repo-knowledge-bases.test.ts`（T-LKB1/3/4/5）、`configured.repo.test.ts`（T-LRW1）、
+  `controller.test.ts`（T-LRW3）、`cloud-host-issues-linkage.test.ts`（T-LIL1~4）、
+  `issues-event-handler.local.test.ts`（T-LIEH1~3）、`031-issues-linkage-workspace-label-index.test.ts`（T-MIG31）、
+  `graphql/resolvers/controller.test.ts`（T-LGV1/2）、`graphql/schemas/controller.test.ts`（T-LCP-SCH1）。

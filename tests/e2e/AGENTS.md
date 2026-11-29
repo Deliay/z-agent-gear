@@ -166,12 +166,12 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 ### Settings Git E2E (`settings-git.spec.ts`)
 
 > 仅前端交互与文案；`commitSettings` / `updateCommitSettings` / `personalGithubAccounts` 经 `page.route` mock，
-> 不依赖真实 GitHub 与云容器。区块为 `#git-section`（标题「Git」+ 提示「仅对云电脑环境生效」），
+> 不依赖真实 GitHub 与云容器。区块为 `#git-section`（标题「Git」+ 提示「对云电脑与本地 Worktree 生效」），
 > 提交人为成员级二选一（自定义 / 未设置），并有「与 bot 共同提交」勾选项（仅自定义可用），样式对齐 `settings-github-binding.spec.ts`。
 
 | 测试 | 描述 |
 |------|------|
-| E2E-GIT1 | 「Git」区块与云电脑提示可见；`提交人` 自定义/未设置可切换并保存成功 toast「对成员的会话/工作流 Worktree 生效」；页面不再出现「Commit 设置」与「提交人模式」 |
+| E2E-GIT1 | 「Git」区块与本地 Worktree 生效提示可见；`提交人` 自定义/未设置可切换并保存成功 toast「对成员的会话/工作流 Worktree 生效」；页面不再出现「Commit 设置」与「提交人模式」 |
 | E2E-GIT2 | 「导入Github帐号信息」弹窗列出 `personalGithubAccounts`（头像 + 帐号名）→ 选择后回填用户名=login、邮箱=`<githubUserId>+<login>@users.noreply.github.com`，可继续编辑并保存 |
 | E2E-GIT2b | 无个人绑定时弹窗空态「先到『GitHub 绑定』绑定帐号」，不渲染帐号列表 |
 | E2E-GIT3 | 自定义校验：空用户名 / 非法邮箱 / 双空 → 提示「提交人用户名或邮箱格式不正确」且保存禁用，不发起 `updateCommitSettings` |
@@ -663,7 +663,7 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 
 - E2E-RW1：云电脑配置页「工作流」页签展示合法模板可配置、不合法项标示原因，「重新检测」刷新。
 - E2E-RW2：选模板 → 补 AI 节点 Harness 工具 → 提交 → 已配置列表出现并展示来源路径。
-- E2E-RW5：非 cloud 控制器无「工作流」页签（零回归）。
+- E2E-RW5：本地控制器开放「工作流」页签（#613；云电脑行为零回归由 E2E-RW1/2 覆盖）。
 - 依赖：`MONGODB_URI`（云电脑/控制器夹具）、`INTERNAL_API_TOKEN`；fake controller 注册 version `2.18.0` 并应答 `workflow-templates:scan`。
 - 检测提示（GitHub 设置成功 / 手工新增工作目录）由 `ControllerConfigPage` 组件单测覆盖触发接线。
 
@@ -741,3 +741,13 @@ fake OIDC 端口 `MOCK_OIDC_PORT=19419`、fake GitHub `MOCK_GITHUB_PORT=19418`�
 | E2E-WSF1 | 「新建工作流」弹窗与工作区列表不展示离线/删除控制器工作区 |
 | E2E-SET1 | 设置页打开请求 ≤3（1 次 SETTINGS_OVERVIEW + 少量按需），各区块内容完整、操作后即时更新 |
 | E2E-SARCH1/SARCH2 | 「已归档」无数量 + 展开加载；归档/取消归档行为不变 |
+
+## 非云专属能力对本地控制器开放（`src/local-controller-feature-parity.spec.ts` + `src/cloud-host-issues-linkage.spec.ts` 的 `Local Issues linkage`，#613）
+
+- E2E-LCP1：本地控制器（`type=local`）项目工作区作为仓库知识库候选（同一控制器多工作区各自一条、`data-testid` 按 `workspaceId` 唯一）；展开触发扫描、逐级打开文档。
+- E2E-LCP2：本地控制器「工作流」页签检测 `.zag/workflow/templates`、配置模板并出现在已配置列表。
+- E2E-LCP3（环境阻塞）：本地 Worktree 提交作者需真实 agent-gear 控制器与磁盘 git 仓库；由 agent-controller `T-LGS2` + agent-api `T-LGS1`/`T-WF-C3` 锁定命令与载荷。
+- E2E-LCP4：本地配置页顶部版本信息卡（当前版本 / 复制升级命令）且无「立即升级」。
+- E2E-LCP5（`cloud-host-issues-linkage.spec.ts`）：本地 Issue 触发使用已存在工作区——直接插入 `PENDING_WORKSPACE` 触发记录驱动 runner，断言无 setup/clone 且 `workspaceId` = 联动配置工作区（webhook 验签入口由既有 API 套件覆盖）。
+- E2E-LCP7（`local-controller-feature-parity.spec.ts`）：本地 GitHub 页签仅渲染 Issues 联动，无「GitHub 项目设置」入口（云电脑保持项目设置 + 联动）。
+- E2E-LCP6（云主机零回归）：由既有 `cloud-host-repo-workflow.spec.ts` / `repo-knowledge-base.spec.ts` 承接口径。

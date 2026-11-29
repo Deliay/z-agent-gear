@@ -683,6 +683,7 @@ export const CREATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     createCloudHostIssuesLinkage(input: $input) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName
@@ -698,6 +699,7 @@ export const UPDATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     updateCloudHostIssuesLinkage(id: $id, input: $input) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName

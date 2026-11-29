@@ -38,11 +38,21 @@ export const controllerTypeDefs = `#graphql
     status: ControllerStatus!
     keyId: ID!
     version: String!
-    lastHeartbeatAt: String
     worktreeDir: String
+    lastHeartbeatAt: String
     createdAt: String!
     updatedAt: String!
+  }
+
+  extend type Controller {
     defaultMcp: ControllerDefaultMcp!
+    agentGearVersion: AgentGearVersion
+  }
+
+  type AgentGearVersion {
+    currentVersion: String
+    latestVersion: String
+    upgradeAvailable: Boolean!
   }
 
   # 新建会话默认注入的 MCP（存量控制器缺失时归一为 { useAllEnabled: true, serverIds: [] }）

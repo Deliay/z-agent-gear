@@ -174,10 +174,11 @@ export const cloudHostTypeDefs = `#graphql
     supportedHarnesses: [HarnessType!]!
   }
 
-  # 云电脑 GitHub Issues 联动配置（每控制器多条）
+  # 控制器 GitHub Issues 联动配置（每控制器多条；名称沿用历史 CloudHost 前缀）
   type CloudHostIssuesLinkage {
     id: ID!
     controllerId: ID!
+    controllerWorkspaceId: ID
     configuredWorkflowId: ID!
     configuredWorkflowName: String!
     labelName: String!
@@ -188,6 +189,7 @@ export const cloudHostTypeDefs = `#graphql
 
   input CloudHostIssuesLinkageInput {
     controllerId: ID!
+    controllerWorkspaceId: ID
     configuredWorkflowId: ID!
     labelName: String!
     repoFullNames: [String!]!

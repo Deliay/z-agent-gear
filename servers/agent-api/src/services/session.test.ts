@@ -563,6 +563,42 @@ describe('SessionService', () => {
         expect(types).not.toContain('git:worktree:add');
       });
 
+      it('T-LGS1: 本地控制器（type=local）+ Worktree 会话下发 committer；非 Worktree 不下发', async () => {
+        vi.mocked(Controller.findOne).mockReturnValue({
+          lean: vi
+            .fn()
+            .mockResolvedValue({ name: 'my-server', type: 'local', worktreeDir: '/worktrees' }),
+        } as never);
+        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+          lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
+        } as never);
+        mockRedis.publish.mockResolvedValue(1);
+        mockRedis.get
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(
+            JSON.stringify({ success: true, worktreePath: '/worktrees/my-project/feat-1-abc12345' }),
+          );
+        vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+        vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue({
+          name: 'Deliay',
+          email: 'deliay@example.com',
+        });
+
+        await sessionService.create('user-1', {
+          controllerId: 'ctrl-1',
+          acpServerType: 'opencode',
+          workspaceId: 'ws-1',
+          enableWorktree: true,
+          worktreeBranchSuffix: 'feat-1',
+        });
+
+        expect(commitSettingsService.resolveWorktreeCommitter).toHaveBeenCalledWith('user-1');
+        expect(addPayload()?.committer).toEqual({
+          name: 'Deliay',
+          email: 'deliay@example.com',
+        });
+      });
+
       it('C3e: 已有 Worktree 会话按当前设置同步共同作者（不重建 Worktree）', async () => {
         vi.mocked(Controller.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ name: 'my-server', worktreeDir: '/worktrees' }),

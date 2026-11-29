@@ -203,3 +203,170 @@ test.describe('Cloud Host Issues linkage', () => {
     }
   });
 });
+
+/**
+ * E2E-LCP5 本地控制器 Issue 触发：使用联动配置绑定的**已存在项目工作区**，不创建 setup/clone。
+ *
+ * 事件入口（webhook 验签）由 API 层覆盖；此处直接插入 PENDING_WORKSPACE 触发记录，驱动 agent-api
+ * 的 IssuesTriggerRunner（1s 扫描）走本地 prepareWorkspace 分支，并断言未产生任何 setup operation。
+ */
+async function setupLocalIssueFixture(page: Page): Promise<{
+  controllerId: mongoose.Types.ObjectId;
+  workspaceId: mongoose.Types.ObjectId;
+  linkageId: mongoose.Types.ObjectId;
+  username: string;
+  cleanup: () => Promise<void>;
+}> {
+  const { username } = await registerUser(page);
+  const db = (await mongoDb())!;
+  const userDoc = await db.collection('users').findOne({ username });
+  const userId = userDoc!._id;
+  const globalWorkspace = await db
+    .collection('workspaces')
+    .findOne({ tenantId: userId, type: 'global' });
+  const globalWorkspaceId = globalWorkspace!._id as mongoose.Types.ObjectId;
+  const now = new Date();
+  const controllerId = new mongoose.Types.ObjectId();
+  const workspaceId = new mongoose.Types.ObjectId();
+  const workflowId = new mongoose.Types.ObjectId();
+  const linkageId = new mongoose.Types.ObjectId();
+
+  await db.collection('controllers').insertOne({
+    _id: controllerId,
+    userId,
+    tenantId: userId,
+    name: `local-issues-${controllerId.toString().slice(-6)}`,
+    hostname: `local-issues-${controllerId.toString().slice(-6)}`,
+    type: 'local',
+    status: 'online',
+    keyId: new mongoose.Types.ObjectId(),
+    version: '2.19.0',
+    workspaceId: globalWorkspaceId,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.collection('controllerworkspaces').insertOne({
+    _id: workspaceId,
+    userId,
+    tenantId: userId,
+    controllerId,
+    name: 'local-project',
+    path: '/home/fake/local-project',
+    isEnabled: true,
+    isGitRepo: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.collection('configuredworkflows').insertOne({
+    _id: workflowId,
+    userId,
+    tenantId: userId,
+    controllerId,
+    resourceWorkspaceId: globalWorkspaceId,
+    name: '本地 Issue 流程',
+    nodes: [
+      {
+        nodeKey: 'human',
+        type: 'HUMAN',
+        name: '需求确认',
+        stage: '默认阶段',
+        dependsOn: [],
+        requiresWorktree: false,
+        linkUpstreamPullRequest: false,
+      },
+    ],
+    createdBy: 'HUMAN',
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.collection('cloud_host_issues_linkages').insertOne({
+    _id: linkageId,
+    userId,
+    tenantId: userId,
+    controllerId,
+    controllerWorkspaceId: workspaceId,
+    configuredWorkflowId: workflowId,
+    configuredWorkflowName: '本地 Issue 流程',
+    labelName: 'start-local-issue',
+    labelNameLower: 'start-local-issue',
+    repoFullNames: ['a/b'],
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.collection('issue_workflow_triggers').insertOne({
+    userId,
+    tenantId: userId,
+    controllerId,
+    controllerWorkspaceId: workspaceId,
+    linkageId,
+    configuredWorkflowId: workflowId,
+    labelName: 'start-local-issue',
+    repoFullName: 'a/b',
+    issueId: 9001,
+    issueNumber: 1,
+    issueTitle: '本地触发',
+    issueUrl: 'https://github.com/a/b/issues/1',
+    workspaceId,
+    status: 'PENDING_WORKSPACE',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  return {
+    controllerId,
+    workspaceId,
+    linkageId,
+    username,
+    cleanup: async () => {
+      await db.collection('issue_workflow_triggers').deleteMany({ controllerId });
+      await db.collection('cloud_host_issues_linkages').deleteMany({ controllerId });
+      await db.collection('configuredworkflows').deleteMany({ controllerId });
+      await db.collection('controllerworkspaces').deleteMany({ controllerId });
+      await db.collection('controllers').deleteOne({ _id: controllerId });
+    },
+  };
+}
+
+test.describe('Local Issues linkage', () => {
+  test.skip(!HAS_MONGO, '需要 MONGODB_URI 写入本地控制器 fixture');
+
+  test('E2E-LCP5 本地 Issue 触发使用已存在工作区（无 clone / setup operation）', async ({ page }) => {
+    const fixture = await setupLocalIssueFixture(page);
+    const db = (await mongoDb())!;
+    try {
+      await loginViaUI(page, fixture.username);
+
+      // runner 1s 扫描：等待触发记录离开 PENDING_WORKSPACE
+      await expect
+        .poll(
+          async () => {
+            const row = await db
+              .collection('issue_workflow_triggers')
+              .findOne({ controllerId: fixture.controllerId });
+            return String(row?.status ?? '');
+          },
+          { timeout: 90_000, intervals: [500, 1000, 2000] },
+        )
+        .not.toBe('PENDING_WORKSPACE');
+
+      const trigger = await db
+        .collection('issue_workflow_triggers')
+        .findOne({ controllerId: fixture.controllerId });
+      expect(String(trigger?.workspaceId)).toBe(fixture.workspaceId.toString());
+      // prepare 成功标志：进入后续状态；若因非 Git 工作区无法解析默认分支则明确为该原因
+      if (trigger?.status === 'FAILED') {
+        expect(String(trigger.failureReason)).toContain('cannot resolve workspace default branch');
+      }
+      expect(['PENDING_INSTANTIATE', 'PENDING_HUMAN_NODE', 'COMPLETED', 'FAILED']).toContain(
+        String(trigger?.status),
+      );
+
+      const setupOperations = await db
+        .collection('cloud_host_setup_operations')
+        .countDocuments({ controllerId: fixture.controllerId });
+      expect(setupOperations).toBe(0);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+});

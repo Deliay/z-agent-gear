@@ -504,6 +504,15 @@ export interface ControllerData {
   defaultMcp?: ControllerDefaultMcpData | null
   /** cloud 类型主机返回其云电脑；local/github 为 null */
   cloudHost?: CloudHostData | null
+  /** agent-gear 版本信息：仅 type=local 求值（云主机走 CloudHost.agentGearVersion） */
+  agentGearVersion?: AgentGearVersionData | null
+}
+
+/** 本地控制器 agent-gear 版本信息（contracts/agent-controller.graphql） */
+export interface AgentGearVersionData {
+  currentVersion: string | null
+  latestVersion: string | null
+  upgradeAvailable: boolean
 }
 
 export interface ControllerWorkspaceData {
@@ -1201,7 +1210,7 @@ export interface UnbindGitHubAccountMutation {
 /** 提交人类型：仅自定义 / 未设置（GITHUB_ACCOUNT 已移除） */
 export type CommitterType = 'CUSTOM' | 'UNSET'
 
-/** 成员级提交人设置（仅对云容器环境生效，成员独立、无共享/继承） */
+/** 成员级提交人设置（对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定；成员独立、无共享/继承） */
 export interface CommitSettings {
   committerType: CommitterType
   /** committerType = CUSTOM 时为自定义用户名/邮箱，其余为 null */
@@ -1504,6 +1513,8 @@ export interface GetMyBillingApiCallsQuery {
 export interface CloudHostIssuesLinkageData {
   id: string
   controllerId: string
+  /** 本地控制器绑定的项目工作区；云电脑为 null */
+  controllerWorkspaceId: string | null
   configuredWorkflowId: string
   configuredWorkflowName: string
   labelName: string
@@ -1518,6 +1529,8 @@ export interface CloudHostIssuesLinkagesQuery {
 
 export interface CloudHostIssuesLinkageInput {
   controllerId: string
+  /** 本地控制器必填（属于该控制器）；云电脑忽略 */
+  controllerWorkspaceId?: string | null
   configuredWorkflowId: string
   labelName: string
   repoFullNames: string[]
