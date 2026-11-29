@@ -95,7 +95,7 @@ pnpm run preview  # Preview production build
 - 数据：`GET_COMMIT_SETTINGS` / `UPDATE_COMMIT_SETTINGS`（仅 `committerType/customName/customEmail`）+
   `GET_PERSONAL_GITHUB_ACCOUNTS`（导入弹窗数据源）；类型手写于 `graphql/types.ts`
   （`CommitterType = 'CUSTOM' | 'UNSET'`，无 CommitterMode / source / readOnly）。
-- 交互：标题「Git」+ 常驻提示「仅对云电脑环境生效」；「提交人」单选组二选一（自定义 / 未设置）；
+- 交互：标题「Git」+ 常驻提示「对云电脑与本地 Worktree 生效」；「提交人」单选组二选一（自定义 / 未设置）；
   自定义时展示用户名、邮箱与「导入Github帐号信息」按钮（`ImportGithubAccountDialog`）；保存为**成员级**设置，
   与当前工作区无关（无共享/继承、无只读禁用）。
 - 「与 bot 共同提交」：提交人下方的 checkbox，默认不勾选；仅 `committerType=CUSTOM` 可用，
@@ -219,15 +219,18 @@ pnpm run preview  # Preview production build
 
 - **分组挂载与 hosts 上提**：`KnowledgeBaseSection` 平台库列表之后渲染 `<RepoKnowledgeBaseSection />`（D12），
   **不新增** `SidebarSectionKey`。hosts 查询上提到 `KnowledgeBaseSection`（`GET_REPO_KNOWLEDGE_BASE_HOSTS`，
-  `cache-and-network`），以 props `{hosts, loading, error, onRetry}` 下发，避免二次请求；无候选云电脑时
-  整个子分组不渲染。
+  `cache-and-network`），以 props `{hosts, loading, error, onRetry}` 下发，避免二次请求；无候选主机时
+  整个子分组不渲染。候选主机含云电脑（`controllerId/controllerName` = 云电脑 id/name）与本地控制器
+  （= 控制器 id/name，每个启用项目工作区一条，`#613`）；组件读取 `controllerId/controllerName`，
+  旧 `cloudHostId/cloudHostName` 仅作回退。
 - **「暂无知识库」双空口径（D9）**：仅当平台树为空、hosts 查询成功且已定态为空时才展示「暂无知识库」；
   平台空 + hosts 在途展示「加载中…」；hosts 查询失败不展示空态，由仓库分组自渲染「加载失败 + 重试」。
   平台非空行为不变。
 - **折叠懒加载**：云电脑/知识库/目录全部默认折叠，展开云电脑才发 `GET_REPO_KNOWLEDGE_BASES(workspaceId)`
   （`skip: !expanded`），展开知识库/目录才发 `GET_REPO_KNOWLEDGE_BASE_CHILDREN(id, path)`；
   各节点独立 `loading && !data` / 失败 + 「重试」，失败不扩散兄弟节点。
-- **版本门禁**：`scanSupported=false` 展示「升级云电脑工作组件后可加载」且不发起 bases 查询、不渲染刷新入口；
+- **版本门禁**：`scanSupported=false` 按控制器类型展示「升级云电脑工作组件后可加载」（云电脑）/
+  「升级本地控制器 agent-gear 后可加载」（本地控制器），且不发起 bases 查询、不渲染刷新入口；
   `scanSupported=true` 且列表为空展示「未检测到仓库知识库」。
 - **只读语义**：知识库/目录/文档条目无「+」、无设置齿轮、无编辑/删除/历史入口；不合法库灰显并展示
   `errors[0]`；来源 Badge 显示 `zag`/`docs`（title 为完整目录标识），并展示 `documentCount`（不含错误文档）。
@@ -376,23 +379,26 @@ pnpm run preview  # Preview production build
 - **文案映射**：`storage is not archivable / has no archive / is not restorable / is restoring / is not forkable / not allowed to restore storage` 等映射中文。
 - **测试入口**：`components/cloud-host/__tests__/StopCloudHostDialog.test.tsx`（T-WEB1）、`lib/__tests__/cloud-storage.test.ts`（T-WEB2/T-WEB4）。
 
-## 云电脑「工作流」区块（#469 项目模板持久化）
+## 「工作流」区块（#469 项目模板持久化；#613 本地控制器开放）
 
-- **入口与区块**：`ControllerConfigPage` 仅 `controller.type==='cloud'` 时渲染 `config-tab-workflow`（移动端 + 桌面端双份）；
-  `RepoWorkflowSection` 工作区下拉默认匹配 `cloudHost.defaultWorkspace`，经 `REPO_WORKFLOW_TEMPLATES` 扫描
+- **入口与区块**：`ControllerConfigPage` 在 `controller.type` 为 `cloud` 或 `local` 时渲染 `config-tab-workflow`（移动端 + 桌面端双份）；
+  `RepoWorkflowSection` props 为 `controllerId / controllerVersion / controllerStatus / cloudHost?`（本地控制器 `cloudHost=null`）；
+  工作区下拉云默认匹配 `cloudHost.defaultWorkspace`、本地默认第一个启用工作区，经 `REPO_WORKFLOW_TEMPLATES` 扫描
   `.zag/workflow/templates/*.json`（`cache-and-network` + 「重新检测」refetch）。合法项展示名称/文件名/节点数 + 「配置」；
   不合法项灰色并展示 `errors[0]`；空态「未检测到项目工作流模板」。
-- **状态提示**：云电脑非 RUNNING/已删除 →「云电脑运行中才可检测与配置」；控制器版本 `<2.18.0`（`lib/repo-workflow.ts`
-  `isRepoTemplateScanSupported`，仅展示用）→「升级云电脑工作组件后可检测项目模板」。
+- **状态提示**：云电脑非 RUNNING/已删除 →「云电脑运行中才可检测与配置」；本地控制器离线 →「本地控制器在线才可检测与配置」；
+  控制器版本 `<2.18.0`（`lib/repo-workflow.ts` `isRepoTemplateScanSupported`，仅展示用）→ 云「升级云电脑工作组件后可检测项目模板」/
+  本地「升级本地控制器 agent-gear 后可检测项目模板」。
 - **配置弹窗**：`ConfigureRepoWorkflowDialog` 复用 `WorkflowGraphEditor` + `template-validation`，以扫描模板 `nodes` 预填
   （`templateNodeToEditable`，agentConfig 待选），名称默认模板名/文件名；提交 `CONFIGURE_REPO_WORKFLOW`
-  `{workspaceId, fileName, name, nodes}`，`controllerId` 由云电脑上下文固定。
+  `{workspaceId, fileName, name, nodes}`，`controllerId` 由当前控制器上下文固定。
 - **已配置列表**：`RepoWorkflowSection` 以 `GET_CONFIGURED_WORKFLOWS` 过滤 `sourceKind==='REPO'`，展示 `sourceRepoPath`，
   删除复用 `DELETE_CONFIGURED_WORKFLOW`；设置页 `WorkflowSection` 与 `InstantiateWorkflowDialog` 对 REPO 条目追加「项目模板」徽标。
-- **检测提示接线**：`WorkspaceSection` 新增可选 `onWorkspaceCreated`（仅云电脑配置页传入，普通主机/设置页零行为变化）；
+- **检测提示接线**：`WorkspaceSection` 新增可选 `onWorkspaceCreated`（云电脑与本地控制器配置页传入，普通主机/设置页零行为变化）；
   `GithubProjectSetupDialog` 透传 `onFinished`，成功终态后 refetch `GET_CONTROLLER_WORKSPACES` 并按
   `path === cloudHost.defaultWorkspace` 定位工作区。两处均仅在「存在合法模板」时弹 `RepoWorkflowPromptDialog`；
   `stores/repo-workflow-prompt.ts` 模块级 `Set<workspaceId>` 保证同页面会话不再自动弹（取消/去配置均记入）。
+  本地控制器的检测门禁为 `controller.status==='online'`（云为 `cloudHost.status==='RUNNING' && !deletedAt`），空结果/失败/版本不足静默不打扰。
 
 ## 自定义工具 / FragmentEditor（设置页，#449）
 
@@ -548,3 +554,30 @@ pnpm run preview  # Preview production build
   `sessionId:member.state:group.status`——成员被销毁/工作组归档后重挂载并 network 校验，服务端
   `readOnlyReason`（`WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED`）立即生效并隐藏「继续」。
   服务端权威拒绝（resume/send/cancel）由 API/E2E 覆盖。
+
+## 非云专属能力对本地控制器开放（#613）
+
+> 需求 #613；契约 `contracts/{knowledge-base,cloud-host,agent-controller}.graphql`；计划
+> `docs/engineering/plan/20261129-feat-local-controller-feature-parity.md`。云电脑行为零变更，`type=github` 不加入口。
+
+- **控制器配置页 tab 门控**：`supportsRepoFeatures = controller.type === 'cloud' || controller.type === 'local'`
+  统一承接「GitHub」「工作流」两 tab（桌面 + 移动）；工作负载/云电脑面板仍仅 `cloudHost`。
+  面包屑与 `activeSection` 逻辑不变。
+- **本地版本信息卡**：`LocalAgentGearVersionCard`（`data-testid="local-agent-gear-version"`）仅本地控制器渲染——
+  当前版本 `agentGearVersion.currentVersion ?? controller.version`、最新版本 `latestVersion`（网络不可用时不展示
+  该段，不阻塞配置页）；「复制升级命令」写入 `npm i -g agent-gear@latest`，并附 `pnpm add -g agent-gear@latest` 变体（PRD 3.2）；无「立即升级」按钮；
+  小字「本地控制器需手动升级并重启 agent-gear 后生效」。
+- **GitHub tab**：本地仅渲染 `CloudHostIssuesLinkageSection`（不展示「GitHub 项目设置」按钮 /
+  `GithubProjectSetupDialog`）；云电脑保持「项目设置 + Issues 联动」。`IssuesLinkageDialog` 本地新增
+  「项目工作区」必填下拉（来源 `GET_CONTROLLER_WORKSPACES`，默认首个启用工作区）+ 仓库选择器收口为 **radio 单选**，
+  提交携带 `controllerWorkspaceId`；云电脑保持 checkbox 多选 1~50 且不携带该字段。
+  `CloudHostIssuesLinkageSection` 列表项在本地展示绑定工作区名称（`controllerWorkspaceId` → 工作区 name）；
+  删除确认文案本地为「删除后将同步清理仓库标签」（服务端同步清理标签），云电脑保持「仓库标签保留」。
+- **工作流 tab**：见「工作流区块」段；`RepoWorkflowSection` 以 `controllerType` 判定云 / 本地（`cloudHost` 仅提供 RUNNING/defaultWorkspace），云电脑 soft-delete 后 `cloudHost=null` 仍按云文案，不误判为本地。
+- **仓库知识库**：候选主机统一读取 `controllerId/controllerName`、`controllerType` 与 `workspaceName`
+  （本地显示「控制器名 · 工作区名」）；HostNode 的 React key / `data-testid` 使用 `workspaceId`（同一控制器多工作区唯一）；
+  版本门禁提示按 `controllerType` 展示「升级本地控制器 agent-gear 后可加载」/「升级云电脑工作组件后可加载」。
+- **Git 提交人设置**：标题提示「对云电脑与本地 Worktree 生效」（服务端本就对任意控制器生效）。
+- **测试入口**：`pages/__tests__/ControllerConfigPage.test.tsx`（T-LGV-WEB1/2、T-LIL-WEB1/3、T-LRW-WEB2）、
+  `components/cloud-host/__tests__/{IssuesLinkageDialog,CloudHostIssuesLinkageSection,RepoWorkflowSection}.test.tsx`、
+  `components/knowledge-base/__tests__/RepoKnowledgeBaseSection.test.tsx`、`components/settings/__tests__/GitSettingsSection.test.tsx`。

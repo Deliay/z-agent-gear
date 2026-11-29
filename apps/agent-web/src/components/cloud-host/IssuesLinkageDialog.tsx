@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
-import { GET_GITHUB_ACCOUNTS } from '../../graphql/queries'
+import { GET_CONTROLLER_WORKSPACES, GET_GITHUB_ACCOUNTS } from '../../graphql/queries'
 import { useHomeOverview } from '../../stores/homeOverview'
 import {
   CREATE_CLOUD_HOST_ISSUES_LINKAGE,
@@ -9,6 +9,7 @@ import {
 import type {
   CloudHostIssuesLinkageData,
   CreateCloudHostIssuesLinkageMutation,
+  GetControllerWorkspacesQuery,
   GetGithubAccountsQuery,
   UpdateCloudHostIssuesLinkageMutation,
 } from '../../graphql/types'
@@ -29,6 +30,8 @@ const LABEL_MAX = 50
 interface IssuesLinkageDialogProps {
   open: boolean
   controllerId: string
+  /** 控制器类型：local 时要求项目工作区 + 仓库单选 */
+  controllerType?: string
   /** 编辑态：传入现有配置；新建为 null/undefined */
   linkage?: CloudHostIssuesLinkageData | null
   onClose: () => void
@@ -54,15 +57,18 @@ export function validateLinkageLabel(labelName: string): string | null { // esli
 export default function IssuesLinkageDialog({
   open,
   controllerId,
+  controllerType,
   linkage,
   onClose,
   onSaved,
   onConfigureWorkflow,
 }: IssuesLinkageDialogProps) {
   const editing = Boolean(linkage)
+  const isLocal = controllerType === 'local'
   const [workflowId, setWorkflowId] = useState('')
   const [labelName, setLabelName] = useState('')
   const [labelDirty, setLabelDirty] = useState(false)
+  const [workspaceId, setWorkspaceId] = useState('')
   const [selectedRepos, setSelectedRepos] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -71,6 +77,14 @@ export default function IssuesLinkageDialog({
   const { data: accountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
     skip: !open,
   })
+  const { data: workspacesData } = useQuery<GetControllerWorkspacesQuery>(
+    GET_CONTROLLER_WORKSPACES,
+    { variables: { controllerId }, skip: !open || !isLocal },
+  )
+  const workspaces = useMemo(
+    () => (workspacesData?.controllerWorkspaces ?? []).filter((ws) => ws.isEnabled !== false),
+    [workspacesData],
+  )
 
   const workflows = useMemo(
     () =>
@@ -99,8 +113,15 @@ export default function IssuesLinkageDialog({
     setWorkflowId(linkage?.configuredWorkflowId ?? '')
     setLabelName(linkage?.labelName ?? '')
     setLabelDirty(Boolean(linkage))
+    setWorkspaceId(linkage?.controllerWorkspaceId ?? '')
     setSelectedRepos(linkage?.repoFullNames ?? [])
   }, [open, linkage, refetchHome])
+
+  // 本地：默认选中首个启用工作区（编辑态已回填）
+  useEffect(() => {
+    if (!open || !isLocal || workspaceId) return
+    if (workspaces.length > 0) setWorkspaceId(workspaces[0].id)
+  }, [open, isLocal, workspaceId, workspaces])
 
   const selectedWorkflow = workflows.find((workflow) => workflow.id === workflowId)
 
@@ -115,14 +136,22 @@ export default function IssuesLinkageDialog({
   }, [open, editing, workflowId, workflows])
 
   const labelError = validateLinkageLabel(labelName)
+  const repoError = isLocal && selectedRepos.length !== 1 ? '本地控制器需且仅需选择 1 个仓库' : null
+  const workspaceError = isLocal && !workspaceId ? '请选择项目工作区' : null
   const canSubmit =
     !submitting &&
     Boolean(workflowId) &&
     !labelError &&
+    !repoError &&
+    !workspaceError &&
     selectedRepos.length > 0 &&
     workflows.length > 0
 
   const toggleRepo = (fullName: string, checked: boolean) => {
+    if (isLocal) {
+      setSelectedRepos(checked ? [fullName] : [])
+      return
+    }
     setSelectedRepos((current) =>
       checked
         ? current.includes(fullName) ? current : [...current, fullName]
@@ -137,6 +166,7 @@ export default function IssuesLinkageDialog({
     setError(null)
     const input = {
       controllerId,
+      ...(isLocal ? { controllerWorkspaceId: workspaceId } : {}),
       configuredWorkflowId: workflowId,
       labelName: labelName.trim(),
       repoFullNames: selectedRepos,
@@ -191,6 +221,36 @@ export default function IssuesLinkageDialog({
             )}
           </div>
 
+          {isLocal && (
+            <div>
+              <label htmlFor="issue-linkage-workspace" className="text-sm font-medium">
+                项目工作区
+              </label>
+              {workspaces.length === 0 ? (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  暂无可用项目工作区，请先在「工作区」页签创建或绑定工作区。
+                </p>
+              ) : (
+                <select
+                  id="issue-linkage-workspace"
+                  aria-label="项目工作区"
+                  className="mt-1 flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
+                  value={workspaceId}
+                  onChange={(event) => setWorkspaceId(event.target.value)}
+                >
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.name}（{ws.path}）
+                    </option>
+                  ))}
+                </select>
+              )}
+              {workspaceError && (
+                <p className="mt-1 text-xs text-destructive-text">{workspaceError}</p>
+              )}
+            </div>
+          )}
+
           <div>
             <label htmlFor="issue-linkage-label" className="text-sm font-medium">标签名</label>
             <Input
@@ -212,6 +272,9 @@ export default function IssuesLinkageDialog({
 
           <div>
             <span className="text-sm font-medium">仓库</span>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {isLocal ? '本地控制器需且仅需选择 1 个仓库' : '可多选，同一标签同步到所选仓库'}
+            </p>
             {repos.length === 0 ? (
               <p className="mt-1 text-sm text-muted-foreground">
                 未找到可用仓库，请先在设置页绑定 Github 帐号。
@@ -221,7 +284,8 @@ export default function IssuesLinkageDialog({
                 {repos.map((repo) => (
                   <label key={repo.fullName} className="flex items-center gap-2 text-sm">
                     <input
-                      type="checkbox"
+                      type={isLocal ? 'radio' : 'checkbox'}
+                      name={isLocal ? 'issue-linkage-repo' : undefined}
                       aria-label={repo.fullName}
                       checked={selectedRepos.includes(repo.fullName)}
                       onChange={(event) => toggleRepo(repo.fullName, event.target.checked)}
@@ -231,6 +295,7 @@ export default function IssuesLinkageDialog({
                 ))}
               </div>
             )}
+            {repoError && <p className="mt-1 text-xs text-destructive-text">{repoError}</p>}
           </div>
 
           <p className="text-sm text-muted-foreground" data-testid="issue-linkage-sync-hint">

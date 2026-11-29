@@ -78,7 +78,7 @@ graph TD
 |------|---------|------|
 | 前端 | React + TypeScript + Vite（apps/agent-web） | 组件级改动 + graphql/types.ts、queries.ts 同步 |
 | 后端 | Node.js + Express + GraphQL + Mongoose（servers/agent-api） | 服务层分支 + resolver 派生字段 |
-| 数据库 | MongoDB | 仅 CloudHostIssuesLinkage 追加字段 + 索引替换（迁移 031） |
+| 数据库 | MongoDB | CloudHostIssuesLinkage 追加字段 + 索引替换（迁移 031）；IssueWorkflowTrigger 唯一键追加 `linkageId`（迁移 032，同名幂等替换） |
 | 缓存 | Redis | 既有键零变更（repo-knowledge-bases:ws:*、knowledge-bases:scan:*、agent-gear:latest-version） |
 | 其他 | agent-gear（本地控制器） | 版本门禁沿用既有常量；不新增事件 |
 
@@ -229,10 +229,22 @@ type Controller {
 - 存量数据无需回填（云主机行保持 null 即原语义）；
 - 生产 autoIndex=false 兜底由迁移承担；迁移日志走 `logger.child({ component: 'migration/031-...' })`（no-console 守卫覆盖 migrations 目录）。
 
+**迁移 032（servers/agent-api/src/migrations/032-issue-trigger-linkage-index.ts）**：
+
+- 触发幂等闸同名替换：`uniq_issue_workflow_trigger` 由 `{controllerId, repoFullName, labelName, issueId}` 改为
+  `{controllerId, repoFullName, labelName, issueId, linkageId}`；
+- `ensureIndex` 同名不同键先删后建、幂等；`linkageId` 为既有字段，存量行无需回填（历史 null 语义）；
+- 生产 autoIndex=false 兜底由迁移承担；迁移日志走 `logger.child({ component: 'migration/032-...' })`。
+
 #### IssueWorkflowTrigger（issue_workflow_triggers）
 
 - `workspaceId` 字段已存在（ref ControllerWorkspace，default null），无需新增；
 - 本地触发记录创建时把联动配置的 `controllerWorkspaceId` 复制到 `IssueWorkflowTrigger.workspaceId`，`tenantId` 继承联动配置（事件入口无 ALS，显式继承）。
+- **索引升级（迁移 032）**：唯一幂等闸由 `{controllerId, repoFullName, labelName, issueId}` 改为
+  `{controllerId, repoFullName, labelName, issueId, linkageId}`（同名 `uniq_issue_workflow_trigger`，
+  `ensureIndex` 同名不同键先删后建、幂等、存量不回填——base 模型已含 `linkageId` 字段，历史行为 null）。
+  原因：本地允许「同控制器不同工作区复用同标签名 + 同仓库」，旧唯一键会让第二条联动配置静默落成
+  `ALREADY_TRIGGERED`；追加联动配置维度后每条配置各自幂等。云电脑因标签唯一性天然一条，语义不变。
 
 #### 其它
 
@@ -324,8 +336,8 @@ sequenceDiagram
 - 扫描支持门禁：`controller.status === 'online'` 且 `version >= 2.19.0`（沿用 `REPO_KNOWLEDGE_BASE_MIN_AGENT_GEAR_VERSION`，repo-knowledge-bases.ts:28）；在线但版本不足时候选仍展示、`scanSupported=false`，前端提示升级本地控制器。
 - 新增统一解析 `resolveHostForWorkspace(userId, workspaceId)`：
   - 云主机：按 workspaceId 找 `RUNNING` 且未删除的 CloudHost（现状不变，475~484 / 560~568 行逻辑并入）；
-  - 本地：`controllerWorkspaceService.findById` → 控制器 `type=local` 且 `status=online`；
-  - `listKnowledgeBases` / `listChildren` / `getDocument` 复用该函数；工作区不可见 / 不存在统一 `Workspace not found`；展开瞬间本地离线 / 版本不足统一 `repo knowledge base scan failed`。
+  - 本地：`controllerWorkspaceService.findById` → 控制器 `type=local`（在线状态与版本门禁在扫描期判定，见下；缓存命中不回查在线）；
+  - `listKnowledgeBases` / `listChildren` / `getDocument` 复用该函数；工作区不可见 / 不存在统一 `Workspace not found`；无缓存或 `refresh:true` 时本地离线 / 版本不足统一 `repo knowledge base scan failed`；5 分钟缓存 TTL 内命中热缓存按缓存返回（不触发扫描、不回查在线，与「缓存优先」口径一致）。
 - `buildCache` 身份标识按类型取：云主机用 `CloudHost._id/name`，本地用 `Controller._id/name`（新通用字段；旧 `cloudHostId/cloudHostName` 本地填控制器 id / name 保证旧前端不崩）。
 - 扫描命令、Redis 结果键 `knowledge-bases:scan:{requestId}`、缓存键 `repo-knowledge-bases:ws:{workspaceId}` 均不变；扫描发布仍用 `workspace.controllerId`。
 - 前端 `KnowledgeBaseSection` / `RepoKnowledgeBaseSection`：候选分组文案「云电脑」→「主机」/「控制器」；本地候选展示「控制器名 + 工作区名」；版本不足提示「升级本地控制器 agent-gear 后可加载」；折叠懒加载、只读、重新检测、front matter 表格、错误文档标记零变化。
@@ -340,7 +352,8 @@ sequenceDiagram
   - 「工作流」tab 渲染条件 `cloudHost`（283 行、567~572 行）→ `controller.type === 'cloud' || controller.type === 'local'`（移动端同）；
   - `detectRepoWorkflow` 与 `RepoWorkflowPromptDialog` / `ConfigureRepoWorkflowDialog` 挂载条件放开至 local（本地判断 `controller.status === 'online'` 且版本满足）；
   - 新建 / 添加本地项目工作区后自动触发首次检测并弹窗提示一键配置（同会话仅一次；空结果 / 失败 / 版本不足静默）。
-- `RepoWorkflowSection`（components/cloud-host/RepoWorkflowSection.tsx）props 从强依赖 `cloudHost` 改为「controller + 可选 cloudHost」：
+- `RepoWorkflowSection`（components/cloud-host/RepoWorkflowSection.tsx）props 从强依赖 `cloudHost` 改为「controllerType + 可选 cloudHost」：
+  - 类型判定：`isCloud = controllerType === 'cloud'`（缺省回退 `Boolean(cloudHost)`）；云电脑 soft-delete 后 `cloudHost=null` 仍按云文案，不误判为本地；
   - 状态提示：云看 `cloudHost.status === 'RUNNING' && !deletedAt`；本地看 `controller.status === 'online'`；
   - 版本门禁统一用 `controller.version`（前端镜像常量 `apps/agent-web/src/lib/repo-workflow.ts:5`）；
   - 工作区下拉：云默认 `cloudHost.defaultWorkspace`；本地默认第一个启用工作区（无 defaultWorkspace 概念，仅初始选中）；
@@ -351,8 +364,9 @@ sequenceDiagram
 - 现状已打通：`sessionService.create` 对**任意控制器**的 Worktree 会话解析并下发 `worktreeCommitter`（session.ts:598~610，`git:worktree:add` 的 `committer` 字段），已有 Worktree 会话经 `git:worktree:coauthor` 同步共同作者；无 `controller.type` 门禁。
 - 本期改动仅口径同步：
   - `GitSettingsSection`（apps/agent-web/src/components/settings/GitSettingsSection.tsx:50/144）文案「仅对云电脑环境生效」→「对云电脑与本地 Worktree 生效」；
-  - `graphql/queries.ts` / `graphql/types.ts` 注释同步；
-  - `apps/agent-web/AGENTS.md`、`servers/agent-api/AGENTS.md`、Commit 设置相关 PRD / shipping 文档同步范围描述。
+  - `contracts/github.graphql` 与 `servers/agent-api/src/graphql/schemas/github.ts` 的 `commitSettings` 描述逐字同步为「对云电脑与本地 Worktree 生效（本地非 Worktree 提交仍由本机 git 配置决定）」（描述级，不改结构）；
+  - `graphql/queries.ts` / `graphql/types.ts` 与 `models/user-commit-setting.ts` 注释同步；
+  - `apps/agent-web/AGENTS.md`、`servers/agent-api/AGENTS.md`、`docs/product/shipping/20261029-commit-author-settings-optimization.md`、`docs/product/draft/20261031-commit-with-bot-coauthor.md` 范围描述同步。
 - **版本门禁事实修正（F5）**：`committer` 2.12.0 / `coAuthor*` 2.13.0 并非代码常量，而是契约 / 文档基线（`contracts/agent-session-websocket.md:1321`、`cloud-controller/src/services/worker-version.ts:17` 注释）；旧版本 agent-gear 忽略未知字段优雅降级、不阻断建会话。现行硬门禁常量为 `MIN_HARNESS_WORKER_VERSION='2.17.1'`（已覆盖上述基线）。测试按语义锁定，不引用不存在的常量。
 - 服务端仅补测试锁定「本地控制器创建 Worktree 会话时携带 committer；非 Worktree 不下发」。
 
@@ -373,6 +387,7 @@ sequenceDiagram
   - `requireCloudController` → `requireSupportedController`（允许 `cloud` / `local`；`type=github` 等拒绝）；
   - 本地校验：`controllerWorkspaceId` 必填、属于该控制器、工作区可见；`repoFullNames.length === 1`（多仓库建多条配置）；云电脑路径保持原校验与 `CloudHost.workspaceId` 推导；
   - 幂等重试与重复标签校验纳入 `controllerWorkspaceId`（同控制器不同工作区可复用同标签名；同工作区内 `labelNameLower` 唯一）；
+  - 事件触发幂等按联动配置维度：`IssueWorkflowTrigger` 唯一键含 `linkageId`（迁移 032），同控制器不同工作区复用同标签时各自触发一次，不互相吞并；
   - `cleanup` 本地同样可用：按该条配置的标签 × 仓库删除标签后删配置行；不同工作区复用同标签名但绑定不同仓库互不干扰；
   - 重名文案沿用 `label name already exists: 标签名`（E11000 收敛同文案）。
 - `issues-event-handler.ts` `prepareWorkspace`（284~322 行）按 `controller.type` 分支：
@@ -382,7 +397,7 @@ sequenceDiagram
   - 触发记录创建时把 `controllerWorkspaceId` 复制到 `IssueWorkflowTrigger.workspaceId`，`tenantId` 继承联动配置；
   - `resolveWorkspace`：优先 `Controller.workspaceId`（本地注册时由 ControllerKey 带入的资源工作区）；为空时用联动配置的租户 / 工作区上下文兜底；
   - `instantiateWorkflow` 及后续链路与控制器类型无关，零改动。
-- 清理：删除单条配置沿用 `cleanup`（云 / 本地一致）；本地控制器解绑 / 删除时 `cleanup` + `deleteByController` 清理联动配置与标签（best-effort，失败仅告警）；云电脑销毁原清理不变。
+- 清理：删除单条配置时，本地按该配置（标签 × 仓库）best-effort 删除仓库标签后删配置行（404 视为成功、失败不阻断）；云电脑保持仅删配置行、标签保留（行为零变化）。本地控制器解绑 / 删除时 `cleanup` + `deleteByController` 清理联动配置与标签（best-effort，失败仅告警）；云电脑销毁原清理不变。
 - 前端：本地控制器配置页新增「GitHub」入口，仅展示 `CloudHostIssuesLinkageSection`（不含「GitHub 项目设置」按钮）；表单新增「项目工作区」下拉（必填）+ 仓库选择器收口为**单选**；列表项补充展示绑定工作区名称；云电脑 GitHub 入口保持「GitHub 项目设置 + Issues 联动（多选仓库）」现状。
 
 ## 6. 技术决策
@@ -398,11 +413,12 @@ sequenceDiagram
 | D5 | 本地升级方式 | 远程下发 agent-gear:upgrade | 仅展示 + 手动升级命令 | B | 本地进程退出无人拉起（Issue 明确不做远程升级） |
 | D6 | 本地 Issues 工作区 | 自动 clone | 仅绑定已存在工作区（1 仓库 + 1 工作区） | B | 本地无云上编排能力；失败明确不降级（Issue 结论） |
 | D7 | configureFromRepo 门禁 | 静默放行全部类型 | 仅 cloud + local，错误文案明确支持范围 | B | github 等类型本期不动；文案可诊断 |
-| D8 | 索引替换策略 | 直接删旧建新 | 先建后删幂等迁移（031） | B | 避免线上唯一性真空与冲突（迁移 010/029 先例） |
+| D8 | 索引替换策略 | 直接删旧建新 | 先建后删幂等迁移（031 标签唯一索引、032 触发幂等索引同名替换） | B | 避免线上唯一性真空与冲突（迁移 010/029 先例） |
 | D9 | host 解析 | 各查询各自分支 | 统一 resolveHostForWorkspace | B | 三查询口径一致，减少漂移 |
 | D10 | Git 提交人 | 服务端补逻辑 | 零逻辑改动 + 测试锁定 + 文档同步 | B | 现状已对任意控制器生效（F5），仅口径需修正 |
 | D11 | 本地解绑清理 | 仅删配置行 | cleanup 标签 + deleteRepoScopedByController | B | 与云电脑销毁口径对齐，避免残留标签 / 孤儿配置 |
 | D12 | 版本门禁 | 新增常量 | 沿用 REPO_KNOWLEDGE_BASE_MIN_AGENT_GEAR_VERSION(2.19.0) / REPO_TEMPLATE_MIN_AGENT_GEAR_VERSION(2.18.0) | B | 扫描能力门禁已存在，无需新口径 |
+| D13 | 触发幂等键维度 | 仅 controller + repo + label + issue | 追加 `linkageId`（每条联动配置各自幂等） | B | 开放同控制器多工作区复用同标签后，旧键会静默吞掉另一工作区；云电脑标签唯一天然一条，语义不变 |
 
 ### 6.2 依赖与约束
 
@@ -439,7 +455,8 @@ z-agent-gear/
 │   │   ├── agent-controller.ts         # Controller.agentGearVersion 派生
 │   │   └── knowledge-base.ts           # 新通用字段装配
 │   └── migrations/
-│       └── 031-issues-linkage-workspace-label-index.ts  # 唯一索引先建后删
+│       ├── 031-issues-linkage-workspace-label-index.ts  # 标签唯一索引先建后删
+│       └── 032-issue-trigger-linkage-index.ts           # 触发幂等键追加 linkageId（同名替换）
 ├── apps/agent-web/src/
 │   ├── pages/ControllerConfigPage.tsx  # 工作流/GitHub tab 放开 local + 顶部版本卡
 │   ├── components/
@@ -469,17 +486,17 @@ z-agent-gear/
 |------|------|---------|
 | 单元测试 | vitest（servers/agent-api、apps/agent-web） | 服务层分支、校验、派生字段、前端组件 |
 | 契约测试 | schema 双写守卫 | knowledge-base / cloud-host / agent-controller 新旧字段并存 |
-| 迁移测试 | 迁移单测 | 031 幂等、先建后删、重复执行 |
+| 迁移测试 | 迁移单测 | 031 幂等、先建后删、重复执行；032 同名索引替换、重复执行幂等、同控制器双配置各自插入 |
 | API 测试 | tests/api | 本地 / 云双口径查询与错误文案 |
 | E2E | tests/e2e | 本地控制器 5 能力 + 云主机零回归 |
 
 ### 8.3 用例矩阵（按能力）
 
 - **仓库知识库**：`repo-knowledge-bases.test.ts`——云主机候选零回归、本地候选（在线 / 离线过滤 / 版本不足 / 多工作区）、本地扫描成功、缓存命中、错误口径（`Workspace not found` / `repo knowledge base scan failed`）；契约 schema 新旧字段并存；前端 `RepoKnowledgeBaseSection` 本地候选与版本门禁；E2E 本地工作区展开仓库知识库。
-- **项目工作流模板**：`configured.test.ts`——本地允许、github 拒绝、云零回归；`repo-templates.test.ts`——本地在线 / 离线 / 版本不足；`ControllerConfigPage.test.tsx`——本地渲染工作流 tab、新建工作区自动检测弹窗、默认工作区、版本提示；`RepoWorkflowSection.test.tsx`——云 / 本地状态与工作区选择；E2E 本地检测 `.zag/workflow/templates` 并配置。
+- **项目工作流模板**：`configured.test.ts`——本地允许、github 拒绝、云零回归；`repo-templates.test.ts`——本地在线 / 离线 / 版本不足；`ControllerConfigPage.test.tsx`——本地渲染工作流 tab、新建工作区自动检测弹窗、默认工作区、版本提示；`RepoWorkflowSection.test.tsx`——云 / 本地状态与工作区选择、云电脑 cloudHost=null 不误判本地；E2E 本地检测 `.zag/workflow/templates` 并配置。
 - **Git 提交人**：`session.test.ts`——本地 + Worktree 下发 committer、非 Worktree 不下发；worktree-handler 本地模式写入提交人 / 共同作者；前端文案测试；E2E 本地 Worktree 提交作者符合设置。
 - **版本展示**：resolver 测试——当前 / 最新版本、升级可用、最新版本不可用降级；前端——顶部信息卡、复制命令、无「立即升级」；云主机版本区块回归。
-- **Issues 联动**：`cloud-host-issues-linkage.test.ts`——本地允许、工作区必填 / 越权 / 不存在、多仓库拒绝、同控制器不同工作区复用同标签允许、同工作区同标签拒绝、云零回归、cleanup；`issues-event-handler.test.ts`——本地在线 + 工作区存在直接实例化、本地离线 / 工作区缺失明确失败、云自动 clone 零回归；`IssueWorkflowTrigger` 租户 / 工作区归属；前端本地 GitHub tab / 工作区选择 / 仓库单选 / 云 tab 回归；E2E 本地 Issue 打标签触发工作流。
+- **Issues 联动**：`cloud-host-issues-linkage.test.ts`——本地允许、工作区必填 / 越权 / 不存在、多仓库拒绝、同控制器不同工作区复用同标签允许、同工作区同标签拒绝、云零回归、cleanup、删除单条（本地按标签 × 仓库清标签且失败不阻断 / 云仅删行不删标签）；`issues-event-handler.test.ts`——本地在线 + 工作区存在直接实例化、本地离线 / 工作区缺失明确失败、云自动 clone 零回归；`IssueWorkflowTrigger` 租户 / 工作区归属与 `linkageId` 幂等维度（T-LIEH5 同仓库同标签两条联动配置各自创建）；迁移 032（T-MIG32 同名索引替换、幂等、双配置插入 / 同配置 11000）；前端本地 GitHub tab / 工作区选择 / 仓库单选 / 删除确认文案 / 云 tab 回归；E2E 本地 Issue 打标签触发工作流。
 - **回归**：云电脑全部相关用例保持绿；`type=github` 行为不变用例。
 
 ## 9. 部署方案
@@ -489,12 +506,12 @@ z-agent-gear/
 | 环境 | 用途 | 部署方式 |
 |------|------|---------|
 | 开发 / 测试 | Aspire 本地编排（MongoDB + Redis + 全服务） | `aspire start` |
-| 生产 | 既有部署管线 | agent-api / agent-web 发布；迁移 031 随 agent-api 启动执行 |
+| 生产 | 既有部署管线 | agent-api / agent-web 发布；迁移 031（标签唯一索引先建后删）与 032（触发幂等键同名替换）随 agent-api 启动执行 |
 
 发布顺序与兼容：
 
 1. 契约先行合入（schema 双写守卫绿）；
-2. agent-api（含迁移 031：先建新唯一索引、后删旧索引；存量云主机行 null 不回填）；
+2. agent-api（含迁移 031：先建新唯一索引、后删旧索引；迁移 032：`uniq_issue_workflow_trigger` 同名替换为含 `linkageId`，均不回填存量）；
 3. agent-web（新字段消费 + 文案）；
 4. agent-gear 无需升级（零改动）；本地低版本走既有降级口径。
 
@@ -503,7 +520,7 @@ z-agent-gear/
 ### 9.2 配置管理
 
 - 零新增环境变量；沿用 `AGENT_GEAR_REGISTRY_URL` / `AGENT_GEAR_VERSION_REFRESH_INTERVAL_MS`（最新版本服务）与既有版本门禁常量。
-- 迁移 031 编号需与并行需求协调（当前 agent-api 迁移已占用至 030）。
+- 迁移 031 / 032 编号需与并行需求协调（当前基线 agent-api 迁移已占用至 030）。
 
 ## 10. 验收标准
 
@@ -511,7 +528,7 @@ z-agent-gear/
 - [ ] Contract 评审通过（knowledge-base / cloud-host / agent-controller / workflow 增量 + schema 双写守卫）
 - [ ] 领域模型已同步更新（30-控制器 / B0-知识库 / 60-工作流 / A0-GitHub集成 / 40-云资源与Harness / 02-上下文地图）
 - [ ] 代码实现完成（服务端 + 前端，agent-controller 零改动）
-- [ ] 单元测试覆盖达标（≥80%，含迁移 031 幂等测试）
+- [ ] 单元测试覆盖达标（≥80%，含迁移 031/032 幂等测试）
 - [ ] API 测试通过（本地 + 云双口径）
 - [ ] E2E 测试通过（本地 5 能力 + 云零回归）
 - [ ] 云主机相关既有用例全程保持绿
@@ -535,9 +552,9 @@ z-agent-gear/
 | F4 | 模板扫描不区分类型 | `services/workflow/repo-templates.ts:14`（2.18.0）、:192（online + 版本）；前端镜像 `apps/agent-web/src/lib/repo-workflow.ts:5` |
 | F5 | committer 任意控制器下发；2.12.0/2.13.0 非代码常量 | `services/session.ts:598-610` 无 type 门禁；`GitSettingsSection.tsx:50/144`「仅对云电脑环境生效」；2.12.0/2.13.0 仅契约注释（agent-session-websocket.md:1321）与文档基线，硬门禁为 `MIN_HARNESS_WORKER_VERSION='2.17.1'` |
 | F6 | 最新版本服务与云版本字段 | `services/agent-gear-version.ts:126`、Redis `agent-gear:latest-version`；`cloud-host.graphql:67-73` CloudHostAgentGearVersion；`agent-controller.graphql:33-40` Controller.version |
-| F7 | 联动模型与触发链路 | 模型唯一索引 `uniq_cloud_host_issues_linkage_label {controllerId,labelNameLower}`（迁移 010 建立）；`requireCloudController` 限 cloud（cloud-host-issues-linkage.ts:164-171）；`prepareWorkspace` 要求 RUNNING + 自动 clone（issues-event-handler.ts:284-349）；IssueWorkflowTrigger.workspaceId 已存在 |
+| F7 | 联动模型与触发链路 | 模型唯一索引 `uniq_cloud_host_issues_linkage_label {controllerId,labelNameLower}`（迁移 010 建立）；`requireCloudController` 限 cloud（cloud-host-issues-linkage.ts:164-171）；`prepareWorkspace` 要求 RUNNING + 自动 clone（issues-event-handler.ts:284-349）；IssueWorkflowTrigger.workspaceId 已存在，但唯一键不含联动配置维度（迁移 032 追加 linkageId） |
 | F8 | 前端 tab 门控 | `ControllerConfigPage.tsx:283/567-572`（cloudHost 非空门控，与 type==='cloud' 等价）；`RepoWorkflowSection.tsx:24/53/72-74` 强依赖 cloudHost.status/defaultWorkspace |
 | F9 | 契约文件面 | contracts/ 共 47 文件，本期改 4 个 |
-| F10 | 迁移惯例 | `servers/agent-api/src/migrations/`（001~030）；raw createIndex 幂等、先建后删（010/029 先例） |
+| F10 | 迁移惯例 | `servers/agent-api/src/migrations/`（001~030 历史；本期新增 031/032）；raw createIndex 幂等、先建后删（010/029 先例） |
 | F11 | 本地 agent-gear 现版本 | 2.24.0（已支持 committer / coAuthor 字段），低版本忽略未知字段优雅降级 |
 | F12 | 知识库只读语义零变化 | 折叠懒加载、front matter 表格、错误文档标记、重新检测均为知识库优化一/二期口径，本期不动 |

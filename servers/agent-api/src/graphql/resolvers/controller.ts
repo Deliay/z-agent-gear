@@ -9,6 +9,7 @@ import {
   CLOUD_CONTROLLER_UNBIND_REJECTED,
 } from '../../services/controller.js';
 import { McpServer } from '../../models/mcp-server.js';
+import { getLatestAgentGearVersion } from '../../services/agent-gear-version.js';
 import type { AuthContext } from './auth.js';
 
 type Doc = Record<string, unknown>;
@@ -49,6 +50,31 @@ export const controllerResolvers = {
         .lean();
       const existingIds = new Set(existing.map((server) => String(server._id)));
       return { useAllEnabled, serverIds: serverIds.filter((id) => existingIds.has(id)) };
+    },
+    /**
+     * 本地控制器 agent-gear 版本信息（只读派生，D12）：
+     * 仅 `type=local` 求值；云主机 / 其它类型返回 null（云走 `CloudHost.agentGearVersion`）。
+     * 最新版本获取失败只降级 `latestVersion=null`，不拖垮 `controllers` 查询。
+     */
+    agentGearVersion: async (parent: Doc) => {
+      if (parent.type !== 'local') return null;
+      const currentVersion =
+        typeof parent.version === 'string' && parent.version.trim() !== ''
+          ? parent.version
+          : null;
+      let latestVersion: string | null = null;
+      try {
+        latestVersion = await getLatestAgentGearVersion();
+      } catch {
+        latestVersion = null;
+      }
+      return {
+        currentVersion,
+        latestVersion,
+        upgradeAvailable: Boolean(
+          currentVersion && latestVersion && currentVersion !== latestVersion,
+        ),
+      };
     },
   },
   Query: {

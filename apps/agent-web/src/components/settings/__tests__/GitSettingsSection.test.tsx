@@ -91,7 +91,7 @@ describe('GitSettingsSection', () => {
       render(<GitSettingsSection />);
 
       expect(screen.getByRole('heading', { name: 'Git' })).toBeInTheDocument();
-      expect(screen.getByText('仅对云电脑环境生效')).toBeInTheDocument();
+      expect(screen.getByText('对云电脑与本地 Worktree 生效')).toBeInTheDocument();
       expect(typeGroup().getByRole('radio', { name: '未设置' })).toBeChecked();
       expect(typeGroup().getByRole('radio', { name: '自定义' })).not.toBeChecked();
       expect(screen.queryByLabelText('用户名')).not.toBeInTheDocument();

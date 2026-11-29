@@ -47,7 +47,7 @@ function mapCommitSettingsError(error: unknown): string {
 
 /**
  * 设置页「Git」区块：成员级提交人设置（自定义 / 未设置）。
- * 仅对云电脑环境生效；服务端校验为权威，前端拦截只做即时反馈。
+ * 对云电脑与本地 Worktree 生效；服务端校验为权威，前端拦截只做即时反馈。
  */
 export default function GitSettingsSection() {
   const { data: settingsData, loading: settingsLoading } = useSettingsOverview()
@@ -141,7 +141,7 @@ export default function GitSettingsSection() {
     <section className="space-y-4 border-t pt-6" data-testid="git-settings-section">
       <div>
         <h3 className="text-lg font-medium text-foreground">Git</h3>
-        <p className="mt-1 text-sm text-muted-foreground">仅对云电脑环境生效</p>
+        <p className="mt-1 text-sm text-muted-foreground">对云电脑与本地 Worktree 生效</p>
       </div>
 
       <div className="space-y-2" role="radiogroup" aria-label="提交人">

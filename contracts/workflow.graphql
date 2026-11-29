@@ -504,7 +504,9 @@ type Mutation {
   updateConfiguredWorkflow(id: ID!, input: ConfigureWorkflowInput!): ConfiguredWorkflow!
   # 实例已快照自包含，删除配置不影响实例
   deleteConfiguredWorkflow(id: ID!): Boolean!
-  # 从项目（仓库）模板配置工作流：以客户端提交的全量节点图为权威快照落库（sourceKind=REPO）
+  # 从项目（仓库）模板配置工作流：以客户端提交的全量节点图为权威快照落库（sourceKind=REPO）。
+  # 仅支持 cloud（云电脑）与 local（本地控制器）工作区；其余类型（如 github）拒绝：
+  # `repo workflow only supports cloud host or local controller`。
   configureRepoWorkflow(input: ConfigureRepoWorkflowInput!): ConfiguredWorkflow!
   # 统一实例化（三来源 CONFIGURED/TEMPLATE/BLANK）；首节点（人类）READY，其余 INITIALIZING
   instantiateWorkflow(input: InstantiateWorkflowInput!): WorkflowInstance!

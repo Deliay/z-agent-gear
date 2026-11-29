@@ -53,6 +53,19 @@ type ControllerDefaultMcp {
 
 extend type Controller {
   defaultMcp: ControllerDefaultMcp!
+  # agent-gear 版本信息：仅 `type=local` 求值（云主机走 CloudHost.agentGearVersion，其它类型 null）。
+  # 只读派生，不提供远程升级；本地控制器需按「复制升级命令」引导手动升级并重启。
+  agentGearVersion: AgentGearVersion
+}
+
+# 本地控制器工作组件（agent-gear）版本信息（只读派生）
+type AgentGearVersion {
+  # 当前运行版本（Controller.version）
+  currentVersion: String
+  # 发布源最新版本（agent-api 每 10 分钟刷新；尚未成功抓取时为 null）
+  latestVersion: String
+  # current 与 latest 均存在且字符串不等
+  upgradeAvailable: Boolean!
 }
 
 # 云电脑约定（ControllerType.cloud）：
@@ -77,7 +90,8 @@ extend type Controller {
 # | unbindController        | cloud controller cannot be unbound            | false                       |
 # | regenerateControllerKey | cloud controller key cannot be regenerated    | Controller not found        |
 #
-# 无新增字段；`cloudHost` 字段由 contracts/cloud-host.graphql 扩展。
+# 新增 `Controller.agentGearVersion`（仅 type=local 求值，见下方 extend）；
+# `cloudHost` 字段由 contracts/cloud-host.graphql 扩展。
 
 input CreateKeyInput {
   name: String!

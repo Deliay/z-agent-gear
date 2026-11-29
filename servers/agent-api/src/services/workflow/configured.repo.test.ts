@@ -125,11 +125,30 @@ describe('ConfiguredWorkflowService.configureFromRepo', () => {
     );
   });
 
-  it('T-CFR2 校验矩阵：非 cloud / fileName 非法 / name 非法 → 白名单文案', async () => {
-    mockCloudController('local');
+  it('T-CFR2/ T-LRW1 校验矩阵：github 拒绝 / 本地允许 / fileName 非法 / name 非法 → 白名单文案', async () => {
+    mockCloudController('github');
     await expect(
       configuredWorkflowService.configureFromRepo('user-1', makeInput() as never),
-    ).rejects.toThrow('repo workflow only supports cloud host');
+    ).rejects.toThrow('repo workflow only supports cloud host or local controller');
+
+    mockCloudController('local');
+    await runWithWorkspace(
+      {
+        id: 'ws-team',
+        tenantId: 'tenant-team',
+        type: 'normal',
+        role: 'developer',
+        readOnly: false,
+        globalWorkspaceId: 'ws-global',
+      },
+      async () => {
+        await configuredWorkflowService.configureFromRepo('user-1', makeInput() as never);
+      },
+    );
+    expect(ConfiguredWorkflow.create).toHaveBeenCalledWith(
+      expect.objectContaining({ controllerId: 'ctrl-1', sourceKind: 'REPO' }),
+    );
+    vi.mocked(ConfiguredWorkflow.create).mockClear();
 
     mockCloudController('cloud');
     for (const fileName of ['../x.json', 'a/b.json', 'a\\b.json', 'x.txt', '  ', 'x..json']) {

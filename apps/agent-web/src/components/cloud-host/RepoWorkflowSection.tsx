@@ -23,26 +23,32 @@ interface RepoWorkflowTemplatesQuery {
 
 export interface RepoWorkflowSectionProps {
   controllerId: string
+  /** 控制器类型：cloud / local（文案与门禁按类型判定，cloudHost 为空时不误判为本地） */
+  controllerType?: string | null
   /** 控制器上报版本（agent-gear 2.18.0 起支持项目模板扫描） */
   controllerVersion?: string | null
-  /** 云电脑运行态（非 RUNNING 整区块只读） */
-  cloudHost: {
+  /** 本地控制器连接态（非 cloud 时用于「在线才可检测」判定） */
+  controllerStatus?: string | null
+  /** 云电脑运行态（type=cloud 时传入；本地控制器为 null） */
+  cloudHost?: {
     status: string
     deletedAt?: string | null
     defaultWorkspace?: string | null
-  }
+  } | null
   /** 配置/删除后通知父级刷新 */
   onChanged?: () => void
 }
 
 /**
- * 云电脑配置页「工作流」区块：
+ * 控制器配置页「工作流」区块（云电脑 / 本地控制器统一）：
  * 项目工作区选择 → 扫描仓库 `.zag/workflow/templates/*.json` → 模板列表（合法可配置、不合法标示原因）→
  * 已配置的项目来源工作流列表（sourceKind=REPO，展示来源路径，可删除）。
  */
 export default function RepoWorkflowSection({
   controllerId,
+  controllerType,
   controllerVersion,
+  controllerStatus,
   cloudHost,
   onChanged,
 }: RepoWorkflowSectionProps) {
@@ -50,7 +56,11 @@ export default function RepoWorkflowSection({
   const [configureTemplate, setConfigureTemplate] = useState<RepoWorkflowTemplateData | null>(null)
   const [configureOpen, setConfigureOpen] = useState(false)
 
-  const running = cloudHost.status === 'RUNNING' && !cloudHost.deletedAt
+  // 类型优先（已删除云电脑 cloudHost=null 时仍按云文案）；旧调用方未传类型时回退 cloudHost 存在性
+  const isCloud = controllerType ? controllerType === 'cloud' : Boolean(cloudHost)
+  const running = isCloud
+    ? Boolean(cloudHost && cloudHost.status === 'RUNNING' && !cloudHost.deletedAt)
+    : controllerStatus === 'online'
   const versionSupported = isRepoTemplateScanSupported(controllerVersion)
 
   const { data: workspacesData, loading: workspacesLoading } = useQuery<GetControllerWorkspacesQuery>(
@@ -61,17 +71,24 @@ export default function RepoWorkflowSection({
     () => workspacesData?.controllerWorkspaces ?? [],
     [workspacesData],
   )
+  // 本地控制器只允许选/扫启用工作区（云电脑保持现状口径：#613 Phase 2）
+  const selectableWorkspaces = useMemo(
+    () => (isCloud ? workspaces : workspaces.filter((ws) => ws.isEnabled !== false)),
+    [workspaces, isCloud],
+  )
 
-  // 默认匹配云电脑 defaultWorkspace；未命中回退第一个工作区
+  // 默认匹配云电脑 defaultWorkspace；未命中回退第一个启用工作区（本地按启用过滤）
   useEffect(() => {
-    if (workspaces.length === 0) {
+    if (selectableWorkspaces.length === 0) {
       setWorkspaceId('')
       return
     }
-    if (workspaceId && workspaces.some((ws) => ws.id === workspaceId)) return
-    const preferred = workspaces.find((ws) => ws.path === cloudHost.defaultWorkspace)
-    setWorkspaceId((preferred ?? workspaces[0]).id)
-  }, [workspaces, workspaceId, cloudHost.defaultWorkspace])
+    if (workspaceId && selectableWorkspaces.some((ws) => ws.id === workspaceId)) return
+    const preferred = cloudHost?.defaultWorkspace
+      ? selectableWorkspaces.find((ws) => ws.path === cloudHost.defaultWorkspace)
+      : undefined
+    setWorkspaceId((preferred ?? selectableWorkspaces[0]).id)
+  }, [selectableWorkspaces, workspaceId, cloudHost?.defaultWorkspace])
 
   const scanEnabled = running && versionSupported && Boolean(workspaceId)
   const {
@@ -144,12 +161,12 @@ export default function RepoWorkflowSection({
           className="w-full rounded-md border bg-background px-3 py-2 text-sm"
           value={workspaceId}
           onChange={(e) => setWorkspaceId(e.target.value)}
-          disabled={workspaces.length === 0}
+          disabled={selectableWorkspaces.length === 0}
         >
-          {workspaces.length === 0 ? (
+          {selectableWorkspaces.length === 0 ? (
             <option value="">暂无工作区</option>
           ) : (
-            workspaces.map((ws: ControllerWorkspaceData) => (
+            selectableWorkspaces.map((ws: ControllerWorkspaceData) => (
               <option key={ws.id} value={ws.id}>
                 {ws.name}（{ws.path}）
               </option>
@@ -160,11 +177,11 @@ export default function RepoWorkflowSection({
 
       {!running ? (
         <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-          云电脑运行中才可检测与配置
+          {isCloud ? '云电脑运行中才可检测与配置' : '本地控制器在线才可检测与配置'}
         </div>
       ) : !versionSupported ? (
         <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-          升级云电脑工作组件后可检测项目模板
+          {isCloud ? '升级云电脑工作组件后可检测项目模板' : '升级本地控制器 agent-gear 后可检测项目模板'}
         </div>
       ) : (
         <div className="space-y-2" data-testid="repo-workflow-templates">

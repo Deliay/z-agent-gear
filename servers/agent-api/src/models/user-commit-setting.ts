@@ -5,7 +5,7 @@ export const COMMITTER_TYPES = ['custom', 'unset'] as const;
 export type CommitterType = (typeof COMMITTER_TYPES)[number];
 
 /**
- * 成员级提交人设置（集合 `user_commit_settings`，仅对云容器环境生效）。
+ * 成员级提交人设置（集合 `user_commit_settings`，对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定）。
  *
  * 键回归 `userId`（每个成员一份，团队内成员相互独立、无共享/继承）；
  * 唯一索引 `uniq_user_commit_setting`（`{userId:1}`）由迁移 019 以「先建后删」方式创建，

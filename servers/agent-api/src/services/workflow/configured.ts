@@ -8,6 +8,15 @@ import { validateTemplateGraph, assertAiOwned, type WorkflowCreatedBy } from './
 import { getAvailableServerTypes } from './capability.js';
 import { normalizeNodeSessionBehavior } from './node-config.js';
 
+/**
+ * 项目（仓库）工作流模板支持的控制器类型（需求 #613）：
+ * 云电脑与本地控制器统一开放；`type=github` 等其它类型继续拒绝。
+ */
+export const REPO_WORKFLOW_SUPPORTED_CONTROLLER_TYPES = new Set(['cloud', 'local']);
+/** 拒绝文案单一来源（契约错误表 / 测试 / 领域模型逐字同步，D7）。 */
+export const REPO_WORKFLOW_UNSUPPORTED_CONTROLLER =
+  'repo workflow only supports cloud host or local controller';
+
 export interface AgentNodeConfigInput {
   acpServerType: string;
   modeId?: string | null;
@@ -323,7 +332,7 @@ class ConfiguredWorkflowService {
 
   /**
    * 从项目（仓库）模板配置工作流（快照语义）：
-   * 工作区可见性 → controllerId 推导 → 仅云电脑 → 文件名/名称归一 →
+   * 工作区可见性 → controllerId 推导 → 仅 cloud / local → 文件名/名称归一 →
    * 全量图校验 + agentConfig 校验（与 configureFromContent 完全一致）→ 落库 sourceKind=REPO。
    * 服务端不回读仓库文件二次校验（模板后续变更不影响本副本）。
    */
@@ -338,8 +347,8 @@ class ConfiguredWorkflowService {
       _id: controllerId,
       ...actorFilter(userId),
     }).lean();
-    if (!controller || controller.type !== 'cloud') {
-      throw new Error('repo workflow only supports cloud host');
+    if (!controller || !REPO_WORKFLOW_SUPPORTED_CONTROLLER_TYPES.has(String(controller.type))) {
+      throw new Error(REPO_WORKFLOW_UNSUPPORTED_CONTROLLER);
     }
 
     const fileName = normalizeRepoFileName(input.fileName);
