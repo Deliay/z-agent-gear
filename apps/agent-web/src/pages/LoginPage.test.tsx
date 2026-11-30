@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AuthProvider } from '../stores/AuthProvider';
+import { ThemeProvider } from '../contexts/ThemeContext';
 import LoginPage from './LoginPage';
 
 const mocks = vi.hoisted(() => ({
@@ -23,9 +24,11 @@ vi.mock('@apollo/client/react', () => ({
 function renderLogin(entry = '/login') {
   return render(
     <MemoryRouter initialEntries={[entry]}>
-      <AuthProvider>
-        <LoginPage />
-      </AuthProvider>
+      <ThemeProvider>
+        <AuthProvider>
+          <LoginPage />
+        </AuthProvider>
+      </ThemeProvider>
     </MemoryRouter>,
   );
 }
@@ -98,8 +101,9 @@ describe('LoginPage', () => {
     const card = container.querySelector('.max-w-\\[400px\\]');
     expect(card).not.toBeNull();
     expect(card?.className).toContain('w-full');
-    // 外层居中
-    expect(container.firstElementChild?.className).toContain('justify-center');
+    // 桌面端 50/50 分栏 + 右侧卡片区居中
+    expect(container.firstElementChild?.className).toContain('lg:grid-cols-2');
+    expect(card?.parentElement?.className).toContain('justify-center');
 
     const oidc = screen.getByRole('button', { name: '使用 公司 SSO 登录' });
     const github = screen.getByRole('button', { name: '使用 GitHub 登录' });

@@ -178,12 +178,12 @@ export function TodoListPanel() {
                     key={todo.id}
                     className={`p-3 rounded-lg border cursor-pointer hover:bg-accent ${
                       !todo.isRead ? 'bg-accent/50' : ''
-                    } ${todo.priority === 'immediate' ? 'border-destructive' : ''}`}
+                    } ${todo.priority === 'immediate' ? 'border-l-4 border-l-warning border-warning/40 bg-warning/8' : ''}`}
                     onClick={() => handleTodoClick(todo)}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium">{todo.title}</span>
-                      <div className="flex items-center gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium">{todo.title}</span>
+                      <div className="flex shrink-0 items-center gap-1">
                         {todo.type === 'permission_request' && (
                           <Badge variant="outline" className="text-xs">权限</Badge>
                         )}
@@ -194,7 +194,7 @@ export function TodoListPanel() {
                           <Badge variant="outline" className="text-xs">登录</Badge>
                         )}
                         {todo.type === 'workflow_intervention' && (
-                          <Badge variant="destructive" className="text-xs">人工介入</Badge>
+                          <Badge className="border border-warning/30 bg-warning/15 text-xs text-warning-text">人工介入</Badge>
                         )}
                         {!todo.isRead && (
                           <div className="h-2 w-2 rounded-full bg-info" />

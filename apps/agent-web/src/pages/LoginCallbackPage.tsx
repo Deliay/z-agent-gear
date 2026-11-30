@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { gql } from '@apollo/client';
 import { useMutation } from '@apollo/client/react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth, type User } from '@/stores/auth';
 import { mapOauthError } from '@/lib/auth-oauth';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { AgentGearLogo } from '@/components/brand/AgentGearLogo';
 
 const EXCHANGE_LOGIN_TICKET = gql`
   mutation ExchangeLoginTicket($ticket: String!) {
@@ -69,21 +71,35 @@ export default function LoginCallbackPage() {
   }, []);
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-[400px] rounded-xl">
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10">
+      <div className="mb-6">
+        <AgentGearLogo size={28} showWordmark />
+      </div>
+      <Card className="w-full max-w-[420px] rounded-xl border border-border bg-card shadow-sm">
         <CardHeader>
-          <CardTitle className="text-center text-2xl">正在登录…</CardTitle>
+          <CardTitle className="text-center text-xl font-semibold tracking-tight">
+            {message ? '登录未完成' : '正在验证登录凭证…'}
+          </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4 text-center">
           {message ? (
             <>
-              <p role="alert" className="text-sm text-destructive-text">{message}</p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-left text-sm text-destructive-text"
+              >
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>{message}</span>
+              </div>
               <Button className="w-full" onClick={() => navigate('/login', { replace: true })}>
                 返回登录
               </Button>
             </>
           ) : (
-            <p className="text-sm text-muted-foreground">正在完成第三方登录，请稍候…</p>
+            <div className="flex flex-col items-center gap-3 py-2">
+              <Loader2 className="size-6 text-primary motion-safe:animate-spin" aria-hidden="true" />
+              <p className="text-sm text-muted-foreground">正在完成第三方登录，请稍候…</p>
+            </div>
           )}
         </CardContent>
       </Card>

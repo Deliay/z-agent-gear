@@ -1,6 +1,7 @@
 import type React from 'react';
 import { Search, X } from 'lucide-react';
 import WorkspaceSwitcher from '../WorkspaceSwitcher';
+import { SegmentedControl } from '../ui/segmented-control';
 import type { ContextDomainKey } from '@/lib/sidebar-prefs';
 
 export interface ContextPanelHeaderProps {
@@ -15,20 +16,17 @@ export interface ContextPanelHeaderProps {
   onSelectDomain?: (domain: ContextDomainKey) => void;
 }
 
-const MOBILE_DOMAINS: Array<{ key: ContextDomainKey; label: string }> = [
-  { key: 'sessions', label: '会话' },
-  { key: 'workflows', label: '工作流' },
-  { key: 'workgroups', label: '工作组' },
-  { key: 'knowledgeBases', label: '知识库' },
-  { key: 'hosts', label: '主机' },
+const MOBILE_SESSION_SWITCH: Array<{ value: 'sessions' | 'workgroups'; label: string }> = [
+  { value: 'sessions', label: '会话' },
+  { value: 'workgroups', label: '工作组' },
 ];
 
 /**
  * 上下文列表栏顶部固定区：
  * - 租户/工作区切换器
- * - 移动端紧凑 4 领域切换栏（桌面端由 ActivityRail 承担）
+ * - 移动端「会话 / 工作组」轻量切换（废弃旧版 5 Tab `MOBILE_DOMAINS`）
  * - 领域标题 + 等宽计数徽标 + 领域主操作按钮
- * - 会话/工作流领域轻量本地关键词筛选框
+ * - 会话/工作流领域轻量本地关键词筛选框（含 `⌘K` 快捷键提示胶囊）
  */
 export default function ContextPanelHeader({
   activeDomain,
@@ -41,44 +39,32 @@ export default function ContextPanelHeader({
   mobile = false,
   onSelectDomain,
 }: ContextPanelHeaderProps) {
+  const showMobileSessionSwitch =
+    mobile &&
+    onSelectDomain &&
+    (activeDomain === 'sessions' || activeDomain === 'workgroups');
+
   return (
     <div
       data-testid="context-panel-header"
-      className="shrink-0 space-y-2 border-b border-sidebar-border px-3 py-2.5"
+      className="shrink-0 space-y-2.5 border-b border-sidebar-border px-3 py-2.5"
     >
       <WorkspaceSwitcher />
 
-      {mobile && onSelectDomain && (
-        <div
-          role="tablist"
-          aria-label="切换领域"
-          data-testid="mobile-domain-tabs"
-          className="grid grid-cols-5 gap-1 rounded-lg border border-sidebar-border bg-background/60 p-0.5"
-        >
-          {MOBILE_DOMAINS.map((item) => {
-            const active = item.key === activeDomain;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSelectDomain(item.key)}
-                className={`rounded-md px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                  active
-                    ? 'bg-card text-primary shadow-2xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+      {showMobileSessionSwitch && (
+        <div data-testid="mobile-session-domain-switch">
+          <SegmentedControl
+            aria-label="切换会话或工作组"
+            value={activeDomain === 'workgroups' ? 'workgroups' : 'sessions'}
+            onValueChange={(next) => onSelectDomain(next)}
+            options={MOBILE_SESSION_SWITCH}
+            className="w-full"
+          />
         </div>
       )}
 
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-xs font-semibold tracking-wide text-muted-foreground">
             {title}
           </h2>
@@ -99,6 +85,7 @@ export default function ContextPanelHeader({
           <Search
             aria-hidden="true"
             className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            strokeWidth={1.75}
           />
           <input
             type="text"
@@ -107,9 +94,9 @@ export default function ContextPanelHeader({
             onChange={(event) => onFilterChange(event.target.value)}
             placeholder={`筛选${title}...`}
             aria-label={`筛选${title}`}
-            className="h-8 w-full rounded-md border border-input bg-background pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="h-8 w-full rounded-md border border-input bg-card/80 pl-8 pr-12 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
-          {filterQuery && (
+          {filterQuery ? (
             <button
               type="button"
               aria-label="清空筛选"
@@ -119,6 +106,10 @@ export default function ContextPanelHeader({
             >
               <X className="size-3.5" />
             </button>
+          ) : (
+            <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded-sm border border-border bg-muted px-1 font-mono text-xs text-muted-foreground md:inline-block">
+              ⌘K
+            </kbd>
           )}
         </div>
       )}

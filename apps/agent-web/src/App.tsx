@@ -16,6 +16,8 @@ import BillingPage from './pages/BillingPage'
 import WorkspacePage from './pages/WorkspacePage'
 import TenantMembersPage from './pages/TenantMembersPage'
 import ProtectedRoute from './components/ProtectedRoute'
+import { TooltipProvider } from './components/ui/tooltip'
+import WorkflowsIndexPage from './pages/WorkflowsIndexPage'
 
 const basename = (import.meta.env.BASE_URL || '/').replace(/\/$/, '')
 
@@ -33,6 +35,7 @@ function App() {
             跳到主要内容
           </a>
           <Toaster position="top-right" />
+          <TooltipProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/login/callback" element={<LoginCallbackPage />} />
@@ -42,6 +45,7 @@ function App() {
                 <Route index element={<HomePage />} />
                 <Route path="sessions" element={<SessionPageRoute />} />
                 <Route path="sessions/:id" element={<SessionPageRoute />} />
+                <Route path="workflows" element={<WorkflowsIndexPage />} />
                 <Route path="workflows/:id" element={<WorkflowInstancePage />} />
                 <Route path="workgroups/:id" element={<WorkgroupPage />} />
                 <Route path="knowledge-bases/:kbId/*" element={<KnowledgeBasePage />} />
@@ -52,6 +56,7 @@ function App() {
               </Route>
             </Route>
           </Routes>
+          </TooltipProvider>
         </AuthProvider>
       </ThemeProvider>
     </BrowserRouter>

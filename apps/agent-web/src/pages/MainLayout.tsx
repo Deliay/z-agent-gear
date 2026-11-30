@@ -1,7 +1,7 @@
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { CreditCard, GitBranch, Home, MessageSquare, Settings } from 'lucide-react';
+import { GitBranch, LayoutDashboard, MessageSquare, Settings } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../stores/auth';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -245,22 +245,24 @@ export default function MainLayout() {
       </div>
     );
   } else {
-    // Mobile: 列表路由（/、/sessions）全屏展示 Sidebar；其余所有激活路由渲染 <Outlet />
+    // Mobile: /sessions 渲染会话/工作组列表；/ 渲染 HomePage；/workflows 渲染工作流列表；其余路由渲染 <Outlet />
     const path = location.pathname;
-    const isListRoute = path === '/' || path === '/sessions';
+    const isSessionsListRoute = path === '/sessions';
+    const showBottomNav =
+      path === '/' || path === '/sessions' || path === '/workflows' || path === '/settings';
 
-    const content = !isListRoute ? (
-      <main id="main-content" className="h-full overflow-auto">
-        <Outlet />
-      </main>
-    ) : (
-      <main id="main-content" className="h-full">
+    const content = isSessionsListRoute ? (
+      <main id="main-content" className="h-full min-w-0">
         <Sidebar
           name={user?.name ?? ''}
           mobile
-          activeDomain={activeDomain}
+          activeDomain={activeDomain === 'workgroups' ? 'workgroups' : 'sessions'}
           onSelectDomain={handleSelectRailDomain}
         />
+      </main>
+    ) : (
+      <main id="main-content" className="h-full min-w-0 overflow-auto">
+        <Outlet />
       </main>
     );
 
@@ -268,20 +270,15 @@ export default function MainLayout() {
       {
         key: 'home',
         label: '概览',
-        icon: Home,
-        active: path === '/' && activeDomain !== 'workflows',
-        onClick: () => {
-          if (activeDomain === 'workflows') {
-            handleSelectRailDomain('sessions');
-          }
-          navigate('/');
-        },
+        icon: LayoutDashboard,
+        active: path === '/',
+        onClick: () => navigate('/'),
       },
       {
         key: 'sessions',
         label: '会话',
         icon: MessageSquare,
-        active: path.startsWith('/sessions'),
+        active: path === '/sessions' || path.startsWith('/sessions/') || path.startsWith('/workgroups/'),
         onClick: () => {
           handleSelectRailDomain('sessions');
           navigate('/sessions');
@@ -291,20 +288,11 @@ export default function MainLayout() {
         key: 'workflows',
         label: '工作流',
         icon: GitBranch,
-        active: path.startsWith('/workflows') || (path === '/' && activeDomain === 'workflows'),
+        active: path === '/workflows' || path.startsWith('/workflows/'),
         onClick: () => {
           handleSelectRailDomain('workflows');
-          if (!isListRoute) {
-            navigate('/');
-          }
+          navigate('/workflows');
         },
-      },
-      {
-        key: 'billing',
-        label: '费用',
-        icon: CreditCard,
-        active: path.startsWith('/billing'),
-        onClick: () => navigate('/billing'),
       },
       {
         key: 'settings',
@@ -316,34 +304,36 @@ export default function MainLayout() {
     ];
 
     layout = (
-      <div className="flex h-screen flex-col">
-        <div className="min-h-0 flex-1">{content}</div>
-        <nav
-          aria-label="移动端主导航"
-          data-testid="mobile-bottom-nav"
-          className="flex h-14 shrink-0 items-center justify-around border-t border-border bg-background px-2 pb-[env(safe-area-inset-bottom)]"
-        >
-          {mobileNavItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                data-testid={`mobile-nav-${item.key}`}
-                aria-current={item.active ? 'page' : undefined}
-                onClick={item.onClick}
-                className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                  item.active
-                    ? 'bg-accent text-accent-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                }`}
-              >
-                <Icon className="size-4 shrink-0" aria-hidden="true" />
-                <span className="truncate leading-none">{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+      <div className="flex h-screen min-w-0 flex-col overflow-x-hidden">
+        <div className="min-h-0 min-w-0 flex-1">{content}</div>
+        {showBottomNav && (
+          <nav
+            aria-label="移动端主导航"
+            data-testid="mobile-bottom-nav"
+            className="flex h-14 shrink-0 items-center justify-around border-t border-border bg-card px-2 pb-[env(safe-area-inset-bottom)]"
+          >
+            {mobileNavItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  data-testid={`mobile-nav-${item.key}`}
+                  aria-current={item.active ? 'page' : undefined}
+                  onClick={item.onClick}
+                  className={`flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    item.active
+                      ? 'bg-accent text-primary'
+                      : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
+                  }`}
+                >
+                  <Icon className="size-4 shrink-0" strokeWidth={item.active ? 2 : 1.75} aria-hidden="true" />
+                  <span className="truncate leading-none">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
     );
   }

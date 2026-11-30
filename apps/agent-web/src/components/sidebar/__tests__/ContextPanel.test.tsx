@@ -220,7 +220,7 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
     expect(screen.getByText('历史归档会话')).toBeInTheDocument();
   });
 
-  it('T-SIDEBAR-6: 桌面端底栏移除重复的费用/设置/新建会话按钮；移动端保留费用/设置直达与领域切换标签', () => {
+  it('T-SIDEBAR-6: 桌面端与移动端底栏移除重复的费用/设置链接；移动端会话页保留会话/工作组切换', () => {
     const { rerender } = render(<Sidebar name="tester" activeDomain="sessions" />);
     const footer = screen.getByTestId('context-panel-footer');
     expect(footer).toHaveTextContent('tester');
@@ -228,9 +228,10 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
     expect(footer.querySelector('a[href="/settings"]')).toBeNull();
 
     rerender(<Sidebar name="tester" activeDomain="sessions" mobile />);
-    expect(screen.getByTestId('mobile-domain-tabs')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-session-domain-switch')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-domain-tabs')).toBeNull();
     const mobileFooter = screen.getByTestId('context-panel-footer');
-    expect(mobileFooter.querySelector('a[href="/billing"]')).not.toBeNull();
-    expect(mobileFooter.querySelector('a[href="/settings"]')).not.toBeNull();
+    expect(mobileFooter.querySelector('a[href="/billing"]')).toBeNull();
+    expect(mobileFooter.querySelector('a[href="/settings"]')).toBeNull();
   });
 });

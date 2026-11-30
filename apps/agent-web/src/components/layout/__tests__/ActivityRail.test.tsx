@@ -77,7 +77,7 @@ describe('ActivityRail 三层工作区一级导航轨', () => {
 
     const indicator = screen.getByTestId('rail-active-indicator');
     expect(indicator).toHaveClass('bg-primary');
-    expect(indicator).toHaveClass('w-0.5');
+    expect(indicator).toHaveClass('w-[3px]');
 
     const onlineCount = screen.getByTestId('rail-online-count');
     expect(onlineCount).toHaveTextContent('3');

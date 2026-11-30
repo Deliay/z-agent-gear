@@ -86,7 +86,15 @@ export default function QuickCreatePanel() {
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    const handleOpenEvent = () => {
+      setOpen(true);
+      setActiveIndex(0);
+    };
+    window.addEventListener('agent-web:open-quick-create', handleOpenEvent);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('agent-web:open-quick-create', handleOpenEvent);
+    };
   }, []);
 
   // 打开时把焦点移入第一项，保证键盘可达
