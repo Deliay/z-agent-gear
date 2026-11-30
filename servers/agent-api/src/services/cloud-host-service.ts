@@ -1246,6 +1246,9 @@ export function mapAgentGearUpgradeError(err: unknown): string {
   'global workspace is read-only',
   // Issues 联动配置
   'cloud host not found',
+  'controller not supported: only cloud host or local controller',
+  'workspace not found',
+  'local linkage requires exactly 1 repo',
   'workflow must contain a human node',
   'invalid label name',
   'at least one repo is required',

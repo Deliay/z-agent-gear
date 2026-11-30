@@ -9,6 +9,7 @@ import MainLayout from './pages/MainLayout'
 import SettingsPage from './pages/SettingsPage'
 import SessionPage from './pages/SessionPage'
 import WorkflowInstancePage from './pages/WorkflowInstancePage'
+import WorkgroupPage from './pages/WorkgroupPage'
 import KnowledgeBasePage from './pages/KnowledgeBasePage'
 import HomePage from './pages/HomePage'
 import BillingPage from './pages/BillingPage'
@@ -42,6 +43,7 @@ function App() {
                 <Route path="sessions" element={<SessionPageRoute />} />
                 <Route path="sessions/:id" element={<SessionPageRoute />} />
                 <Route path="workflows/:id" element={<WorkflowInstancePage />} />
+                <Route path="workgroups/:id" element={<WorkgroupPage />} />
                 <Route path="knowledge-bases/:kbId/*" element={<KnowledgeBasePage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="billing" element={<BillingPage />} />

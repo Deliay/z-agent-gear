@@ -60,8 +60,8 @@ pnpm run preview  # Preview production build
 ## 新建会话与「+」列表刷新
 
 - **工作区/工作流列表实时刷新**：`NewSessionDialog` 的 `GET_CONTROLLER_WORKSPACES_ENABLED`、`InstantiateWorkflowDialog` 的来源查询、`WorkflowSection` 的来源列表统一 `cache-and-network` + 打开/挂载 `refetch()`；加载分支只认 `loading && !data`，刷新期间不卸载表单、不清空输入，失败展示「刷新失败，可重试」并保留旧列表。
-- **默认 MCP 预选**：按 `controller.defaultMcp` 在「打开 / 切换控制器」时计算一次（`useAllEnabled=false` 取 `serverIds` 与已启用集合交集，否则全部已启用）；用户调整后后台轮询不得覆盖。提交时**显式传数组**：`[]` = 不注入，`undefined` 才走服务端默认。
-- **默认 MCP 设置**：控制器配置页「默认 MCP」页签（`McpDefaultSection`）保存 `SET_CONTROLLER_DEFAULT_MCP`；`MCP_SERVER_NOT_FOUND` 映射为「所选 MCP 已停用或不存在，请重新选择」，成功后提示「对后续新建会话生效」。移动端 tab 常驻滚动容器外。
+- **默认 MCP 预选**：按 `controller.defaultMcp` 在「打开 / 切换控制器」时计算一次（`useAllEnabled=false` 取 `serverIds` 与已启用集合交集，否则全部已启用）；用户调整后后台轮询不得覆盖。提交时**显式传数组**：`[]` = 不注入，`undefined` 才走服务端默认。可勾选集合排除 `systemAutoInjected=true` 的平台服务（服务端派生，见 agent-api `platform-mcp-servers.ts`），这些服务在对话框内以「系统自动注入」只读分组展示，不参与预选、勾选与提交（#615）。
+- **默认 MCP 设置**：控制器配置页「默认 MCP」页签（`McpDefaultSection`）保存 `SET_CONTROLLER_DEFAULT_MCP`；`MCP_SERVER_NOT_FOUND` 映射为「所选 MCP 已停用或不存在，请重新选择」，`MCP_SERVER_NOT_SELECTABLE` 映射为「系统自动注入的平台服务不可手动选择」，成功后提示「对后续新建会话生效」。可勾选列表过滤 `systemAutoInjected=true`（服务端派生），此类服务以 `data-testid="platform-auto-injected-servers"` 只读分组展示（#615）；「MCP 目录」（`McpRegistrySection`）对同类服务展示「系统自动注入」徽标并禁用启停（禁用会破坏会话装配）。移动端 tab 常驻滚动容器外。
 - **模式/模型前置选择**：选定 ACP 工具后读 `acpServerOptions`（与工作流节点同源），下拉首项「默认」= 不传 `modeId/modelId`；「刷新」调 `refreshAcpServerOptions` 后就地替换选项，探测中/无选项不阻断提交。`onCreate` 为 **10 个位置参数**（`controllerId, acpServerType, workspaceId, enableWorktree?, worktreeBranchSuffix?, mcpServerIds?, existingWorktreePath?, modeId?, modelId?, customMcpServerIds?`），三个调用点 `Sidebar`、`SessionPage`、`WorktreeSidebarGroup` 必须同步透传全部参数（`WorktreeSidebarGroup` 的 `existingWorktreePath` 回退预选路径）；每个调用点保留映射单测，防止位置参数演进漏改。
 - **自定义 MCP 分组（D9）**：`NewSessionDialog` 的 MCP 选择分两组——「MCP 服务」组（`GET_MCP_SERVERS`，过滤口径 `enabled && name !== agent-cloud-host-tools` 不变）+「自定义 MCP（工作区）」组（`GET_CUSTOM_MCP_SERVERS`）；两组勾选状态独立，自定义组**无控制器默认注入语义、缺省不勾选**。第 10 参仅在勾选时携带；三调用点以条件展开注入 `input.customMcpServerIds`——`undefined`/`[]` 一律**不下发该键**，保持旧报文形状（服务端 `[]` 与缺省同义，均为不注入）。
 
@@ -95,7 +95,7 @@ pnpm run preview  # Preview production build
 - 数据：`GET_COMMIT_SETTINGS` / `UPDATE_COMMIT_SETTINGS`（仅 `committerType/customName/customEmail`）+
   `GET_PERSONAL_GITHUB_ACCOUNTS`（导入弹窗数据源）；类型手写于 `graphql/types.ts`
   （`CommitterType = 'CUSTOM' | 'UNSET'`，无 CommitterMode / source / readOnly）。
-- 交互：标题「Git」+ 常驻提示「仅对云电脑环境生效」；「提交人」单选组二选一（自定义 / 未设置）；
+- 交互：标题「Git」+ 常驻提示「对云电脑与本地 Worktree 生效」；「提交人」单选组二选一（自定义 / 未设置）；
   自定义时展示用户名、邮箱与「导入Github帐号信息」按钮（`ImportGithubAccountDialog`）；保存为**成员级**设置，
   与当前工作区无关（无共享/继承、无只读禁用）。
 - 「与 bot 共同提交」：提交人下方的 checkbox，默认不勾选；仅 `committerType=CUSTOM` 可用，
@@ -178,6 +178,20 @@ pnpm run preview  # Preview production build
 - **计划展示**：`PlanCard`/`PlanFloatingCard` 摘要三态（全部完成 / x/y / N 项任务）由 `plan-summary.ts` 统一，完成条目内容 `line-through`。
 - **测试入口**：`components/session/__tests__/`（tool-call-state / ToolCallCard / ToolCards / ContentBlockRenderer / MessageActions / ScrollToBottomButton / PlanCard / DiffView / AcpCard / TerminalOutput）、`components/session/markdown/__tests__/`、`src/lib/__tests__/`（diff/terminal-buffer/terminal-theme/language-from-path/export-thread）、`tests/e2e/src/session-rendering.spec.ts`（E2E-CREN1~10）。
 
+## ACP 多模态渲染与实时标题（#627）
+
+- **多模态主对话流**：`MessageList` 的 `mergeMessageSegments` 将同一消息组 chunk 归一为有序片段——连续文本合并（`type:'text'`），
+  `image/audio/resource/resource_link` 内容块独立保留（`type:'content'`）；`MessageItem.segments` 复用 `ContentBlockView` 渲染，
+  文本与非文本按原始顺序稳定输出（历史回看与实时流同一路径）。非文本消息不挂复制操作条。
+- **遗留元信息消息降级**：`session_info_update` 历史遗留 `type:'text'` 消息由 `MessageItem` 渲染为轻量「会话信息已更新」占位，
+  不渲染原始 JSON。
+- **标题实时刷新**：`SessionView` 消费 SSE `title:changed`，经 `client.cache.updateQuery(GET_SESSION)` 更新 Apollo cache，
+  顶栏与会话列表跟随刷新；不再落消息流。
+- **配置项失败提示**：`ConfigOptionsPanel` 布尔开关提交前显式校验（仅 `'true'/'false'`）；`SessionView` 消费 SSE
+  `session_error`（`configId` + 文案）→ toast + 面板 inline 提示；`status` 快照 `configOptions` 到达时清除错误并修正为真实值。
+- **历史会话分页**：`HistorySessionDialog` 消费 `listHistorySessions(cursor)` 返回的 `{ sessions, nextCursor }`，
+  `fetchMore` 按 `nextCursor` 续拉并去重，末页（`nextCursor=null`）隐藏「加载更多」。
+
 ## UI 优化四期（侧边栏与工作流视图）
 
 > 纯前端展示层；计划见 `docs/engineering/plan/20261030-feat-ui-optimization-phase4.md`。
@@ -219,15 +233,18 @@ pnpm run preview  # Preview production build
 
 - **分组挂载与 hosts 上提**：`KnowledgeBaseSection` 平台库列表之后渲染 `<RepoKnowledgeBaseSection />`（D12），
   **不新增** `SidebarSectionKey`。hosts 查询上提到 `KnowledgeBaseSection`（`GET_REPO_KNOWLEDGE_BASE_HOSTS`，
-  `cache-and-network`），以 props `{hosts, loading, error, onRetry}` 下发，避免二次请求；无候选云电脑时
-  整个子分组不渲染。
+  `cache-and-network`），以 props `{hosts, loading, error, onRetry}` 下发，避免二次请求；无候选主机时
+  整个子分组不渲染。候选主机含云电脑（`controllerId/controllerName` = 云电脑 id/name）与本地控制器
+  （= 控制器 id/name，每个启用项目工作区一条，`#613`）；组件读取 `controllerId/controllerName`，
+  旧 `cloudHostId/cloudHostName` 仅作回退。
 - **「暂无知识库」双空口径（D9）**：仅当平台树为空、hosts 查询成功且已定态为空时才展示「暂无知识库」；
   平台空 + hosts 在途展示「加载中…」；hosts 查询失败不展示空态，由仓库分组自渲染「加载失败 + 重试」。
   平台非空行为不变。
 - **折叠懒加载**：云电脑/知识库/目录全部默认折叠，展开云电脑才发 `GET_REPO_KNOWLEDGE_BASES(workspaceId)`
   （`skip: !expanded`），展开知识库/目录才发 `GET_REPO_KNOWLEDGE_BASE_CHILDREN(id, path)`；
   各节点独立 `loading && !data` / 失败 + 「重试」，失败不扩散兄弟节点。
-- **版本门禁**：`scanSupported=false` 展示「升级云电脑工作组件后可加载」且不发起 bases 查询、不渲染刷新入口；
+- **版本门禁**：`scanSupported=false` 按控制器类型展示「升级云电脑工作组件后可加载」（云电脑）/
+  「升级本地控制器 agent-gear 后可加载」（本地控制器），且不发起 bases 查询、不渲染刷新入口；
   `scanSupported=true` 且列表为空展示「未检测到仓库知识库」。
 - **只读语义**：知识库/目录/文档条目无「+」、无设置齿轮、无编辑/删除/历史入口；不合法库灰显并展示
   `errors[0]`；来源 Badge 显示 `zag`/`docs`（title 为完整目录标识），并展示 `documentCount`（不含错误文档）。
@@ -354,6 +371,36 @@ pnpm run preview  # Preview production build
 - **轮询口径**：不可用标识随详情 5s 轮询与首页聚合 15s 轮询自然出现/消失（控制器恢复在线即消失），不新增订阅。
 - **测试入口**：`components/workflow/__tests__/WorkflowInstanceCard.test.tsx`（T-WEB1）、`components/workflow/__tests__/ContinueWorkflowDialog.test.tsx`（T-WEB2~4）、`pages/__tests__/WorkflowInstancePage.test.tsx`（T-WEB5）。
 
+## 会话 ACP 认证交互（#628）
+
+> 契约 `contracts/agent-session.openapi.yaml`（SSE `auth:required` / `auth:changed`）、`contracts/agent-session.graphql`
+> （`Session.authRequired/authMethods`、`authenticateAcpSession` / `logoutAcpSession`）。
+
+- **状态收敛（D7）**：认证状态落 `SessionView` 会话级 state（`authRequired` / `authMethods` / `authSubmittingMethodId` / `authError`）。
+  初态取 `GET_SESSION` 的 `Session.authRequired/authMethods`，**只在首次加载时同步一次**（`authInitializedRef`）；
+  之后仅由 mutation 结果与 SSE 增量更新，终态单调——认证成功收起后不被后到的 `auth:required`/缓存刷新拉起。
+- **SSE 增量事件**：`SessionView` EventSource switch 新增 `auth:required`（实时出现，`authMethods` 随事件下发）与
+  `auth:changed`（`authRequired=false` 收起；`true` 保留卡片并展示 `error`）。
+- **认证引导卡片**：`components/session/SessionAuthCard.tsx` 嵌入会话内容区顶部（标题栏之下、消息列表之上），
+  按 `authMethods[].kind` 三形态渲染 + 未知/缺失降级（`components/session/auth-method-form.ts` 的 `authMethodFormOf` 单一来源）：
+  - `env_var`：单个敏感值输入（`type="password"`、`autoComplete="off"`），提交 `authenticateAcpSession(methodId, { value })`
+    后清空本地受控 state 不回显（D8；Agent 侧字段名 schema 不在平台声明范围内，统一以 `value` 透传）；
+  - `terminal`：`description` 指引 + 复制 → 「已完成，发起认证」；
+  - `agent`：说明 + `url` 新页打开/复制 → 「已完成授权，发起认证」；
+  - `kind` 为 null/未知：`description` + 「发起认证」。
+  进行中禁用全部提交按钮防重复提交；失败原因原样展示（`role="alert"`）可重试；成功 toast「已认证」并收起。
+- **认证状态可见（PRD 功能点 4）**：`SessionHeader` 在 `authMethods` 非空时渲染认证状态徽标
+  `data-testid="session-auth-status-badge"`（`data-auth-required` + 文案「需要认证／已认证」）：初态取
+  `GET_SESSION.authRequired`，SSE `auth:required`/`auth:changed` 与 mutation 结果实时更新，卡片收起后仍持久可见。
+- **登出入口（D9）**：`SessionHeader` 在 `session.authMethods` 非空时展示「登出」——桌面工具栏按钮
+  （`data-testid="session-header-logout"`）与移动端溢出菜单项（`data-testid="overflow-logout"`），
+  点击经 `ConfirmDialog` 二次确认后由 `SessionView.handleLogout` 调 `logoutAcpSession`：成功 toast「已登出」并
+  重现认证引导（`authMethods` 保留），失败 toast 原样展示 GraphQL error；无认证能力会话（`authMethods` 空）
+  零新增展示。
+- **测试入口**：`components/session/__tests__/SessionAuthCard.test.tsx`（T-WEB1/2）、
+  `components/session/__tests__/SessionView.auth.test.tsx`（T-WEB3~5，SSE stub 驱动）、
+  `components/session/SessionHeader.test.tsx`（登出入口渲染/二次确认）。
+
 ## 会话归档与只读（会话管理优化）
 
 > 契约：`contracts/agent-session.graphql`（`Session.archived` / `SessionReadOnlyReason` / `archiveSession` / `workspaceArchiveImpact`）、`contracts/home.graphql`（归档清单已退出 `homeOverview`，改为 `sessions(archived:true)` 按需拉取，#584）。实现计划见 `docs/engineering/plan/20261104-feat-session-management-optimization.md` Phase 6~8。
@@ -376,23 +423,26 @@ pnpm run preview  # Preview production build
 - **文案映射**：`storage is not archivable / has no archive / is not restorable / is restoring / is not forkable / not allowed to restore storage` 等映射中文。
 - **测试入口**：`components/cloud-host/__tests__/StopCloudHostDialog.test.tsx`（T-WEB1）、`lib/__tests__/cloud-storage.test.ts`（T-WEB2/T-WEB4）。
 
-## 云电脑「工作流」区块（#469 项目模板持久化）
+## 「工作流」区块（#469 项目模板持久化；#613 本地控制器开放）
 
-- **入口与区块**：`ControllerConfigPage` 仅 `controller.type==='cloud'` 时渲染 `config-tab-workflow`（移动端 + 桌面端双份）；
-  `RepoWorkflowSection` 工作区下拉默认匹配 `cloudHost.defaultWorkspace`，经 `REPO_WORKFLOW_TEMPLATES` 扫描
+- **入口与区块**：`ControllerConfigPage` 在 `controller.type` 为 `cloud` 或 `local` 时渲染 `config-tab-workflow`（移动端 + 桌面端双份）；
+  `RepoWorkflowSection` props 为 `controllerId / controllerVersion / controllerStatus / cloudHost?`（本地控制器 `cloudHost=null`）；
+  工作区下拉云默认匹配 `cloudHost.defaultWorkspace`、本地默认第一个启用工作区，经 `REPO_WORKFLOW_TEMPLATES` 扫描
   `.zag/workflow/templates/*.json`（`cache-and-network` + 「重新检测」refetch）。合法项展示名称/文件名/节点数 + 「配置」；
   不合法项灰色并展示 `errors[0]`；空态「未检测到项目工作流模板」。
-- **状态提示**：云电脑非 RUNNING/已删除 →「云电脑运行中才可检测与配置」；控制器版本 `<2.18.0`（`lib/repo-workflow.ts`
-  `isRepoTemplateScanSupported`，仅展示用）→「升级云电脑工作组件后可检测项目模板」。
+- **状态提示**：云电脑非 RUNNING/已删除 →「云电脑运行中才可检测与配置」；本地控制器离线 →「本地控制器在线才可检测与配置」；
+  控制器版本 `<2.18.0`（`lib/repo-workflow.ts` `isRepoTemplateScanSupported`，仅展示用）→ 云「升级云电脑工作组件后可检测项目模板」/
+  本地「升级本地控制器 agent-gear 后可检测项目模板」。
 - **配置弹窗**：`ConfigureRepoWorkflowDialog` 复用 `WorkflowGraphEditor` + `template-validation`，以扫描模板 `nodes` 预填
   （`templateNodeToEditable`，agentConfig 待选），名称默认模板名/文件名；提交 `CONFIGURE_REPO_WORKFLOW`
-  `{workspaceId, fileName, name, nodes}`，`controllerId` 由云电脑上下文固定。
+  `{workspaceId, fileName, name, nodes}`，`controllerId` 由当前控制器上下文固定。
 - **已配置列表**：`RepoWorkflowSection` 以 `GET_CONFIGURED_WORKFLOWS` 过滤 `sourceKind==='REPO'`，展示 `sourceRepoPath`，
   删除复用 `DELETE_CONFIGURED_WORKFLOW`；设置页 `WorkflowSection` 与 `InstantiateWorkflowDialog` 对 REPO 条目追加「项目模板」徽标。
-- **检测提示接线**：`WorkspaceSection` 新增可选 `onWorkspaceCreated`（仅云电脑配置页传入，普通主机/设置页零行为变化）；
+- **检测提示接线**：`WorkspaceSection` 新增可选 `onWorkspaceCreated`（云电脑与本地控制器配置页传入，普通主机/设置页零行为变化）；
   `GithubProjectSetupDialog` 透传 `onFinished`，成功终态后 refetch `GET_CONTROLLER_WORKSPACES` 并按
   `path === cloudHost.defaultWorkspace` 定位工作区。两处均仅在「存在合法模板」时弹 `RepoWorkflowPromptDialog`；
   `stores/repo-workflow-prompt.ts` 模块级 `Set<workspaceId>` 保证同页面会话不再自动弹（取消/去配置均记入）。
+  本地控制器的检测门禁为 `controller.status==='online'`（云为 `cloudHost.status==='RUNNING' && !deletedAt`），空结果/失败/版本不足静默不打扰。
 
 ## 自定义工具 / FragmentEditor（设置页，#449）
 
@@ -487,9 +537,15 @@ pnpm run preview  # Preview production build
 - **升级流程（D14）**：点击 → `UPGRADE_CLOUD_HOST_AGENT_GEAR({ controllerId })` → 升级中态（按钮禁用 + spinner）→ 每 **2s** `CLOUD_HOST`（`fetchPolicy: network-only`）轮询 → `currentVersion === latestVersion` toast「工作组件已升级到 {version}」，**3 分钟**超时 toast 可重试/等待自动升级；组件卸载清理定时器不残留；成功后 `refetch` 控制器列表刷新版本信息。
 - **错误文案单一来源**：`lib/cloud-host-agent-gear.ts` 的 `CLOUD_HOST_AGENT_GEAR_ERROR_MESSAGES`（契约六条 + `internal error` 兜底，未命中原样展示）；`isAgentGearUpgradeAvailable` 为按钮可见性纯函数。测试入口：`lib/__tests__/cloud-host-agent-gear.test.ts`（T-UPG-W-L）与 `pages/__tests__/ControllerConfigPage.test.tsx`（T-UPG-W1~W5）。
 
-## 设置页聚合查询（#584）
+## 设置页聚合查询（#584；Harness 登录分区 #633）
+
+- **导航顺序单一来源**：`SettingsPage` 的 `navItems` 由 `navGroups.flatMap(items)` 派生，**必须与 DOM 区块顺序一致**（帐号 → Harness 登录 → GitHub 绑定 → Git → 供应商 → 模型 → 控制器 → MCP → Valut → 自定义 MCP → 自定义工具 → 工作流 → 云存储）；scroll-spy 取「最后一个 top ≤ 容器顶 80px」的 id，手工追加导航项会导致高亮错位（回归 `T-SET-NAV-ORDER`）。
 
 - **单请求下发**：`SettingsPage` 仅发起一次 `SETTINGS_OVERVIEW`（`fetchPolicy: 'cache-and-network'`，**不轮询**），经 `stores/settingsOverview.ts` 的 `useSettingsOverview()` 下发；各设置区块删除自身只读 `useQuery`，改消费 Context；写操作 `refetchQueries: [{ query: SETTINGS_OVERVIEW }]`。
+- **Harness 登录分区**：`components/settings/HarnessLoginSection.tsx`（section id `harness-login-section`，NAV 归「帐号」组）——控制器候选来自 `homeOverview.controllers`（在线 ∧ 云电脑 `harnessTypes` 含 **`KIMI_CODE`（契约 HarnessType 大写枚举，≠ ACP slug）** 且未软删 ∧ `version ≥ 2.26.0`，`lib/harness-login.ts#isHarnessLoginCandidate` / `HARNESS_TYPE_FOR_SERVER` 单一映射）；无候选时整区不渲染、导航项不出现（D8 旧版隐藏入口）。登录态读 `harnessLoginStatus` 查询（`HARNESS_LOGIN_STATUS`，`skip` 无控制器），回退设置页聚合分支；「立即登录」调 `startHarnessLogin`（回执后由 SSE 弹全局 `HarnessLoginDialog`，并立即 + 1.5s 后各刷新一次以覆盖无 required 的快速路径）、「登出」经 `ConfirmDialog` 二次确认后调 `logoutHarness`、「刷新状态」重探。文案与状态色由 `harnessLoginStatusLabel` 单一来源（已登录/未登录/未知）。
+- **会话温和提示**：`components/session/HarnessLoginNudge.tsx` 挂在 `SessionView`（`PendingElicitationBanner` 之后）——仅 `kimi_code` 会话且探测为 `LOGGED_OUT` 时渲染 `data-testid="harness-login-nudge"` 提示条与「前往设置页登录」（`/settings?section=harness-login`），**不弹框、不阻断收发**；`SettingsPage` 在候选就绪、分区实际渲染后（有限重试 ≤20×100ms）再滚动定位，避免冷加载落空。
+- **状态自动更新与取消（返工修订）**：`HarnessLoginSection` 订阅全站单例 `useHarnessLoginDialogState()`——弹窗 `current` 由非空变空（登录成功/失败/取消均收敛）时自动 `refetch` `harnessLoginStatus` 与 `SETTINGS_OVERVIEW`；切换控制器亦重探。**不保留本地状态覆盖值**（以服务端探测为唯一事实源）。登出为二次确认（`ConfirmDialog`，确认后才调 `logoutHarness`）。设置源登录的「关闭弹窗 = 取消」经 agent-api requestId 归属键（`harness:login:owner:{requestId}`）走通 `respondHarnessLogin`，不再因无待办报 `Todo item not found or already handled`。
+- **登录进行中防抖（PRD 3.5）**：同控制器引导弹窗未关闭（`useHarnessLoginDialogState().current.controllerId === 当前控制器`）时按钮展示「登录进行中…」并禁用，不发起第二次 mutation；契约错误经 `lib/harness-login.ts#mapHarnessLoginError` 映射中文（如 `login already in progress` →「登录进行中，请完成当前登录或取消后再试」），未命中原样展示。
 - **复用与按需**：控制器在线状态改读 `homeOverview.controllers`（与首页同源同新鲜度，`ControllerListSection` 移除 `pollInterval`）；模板/已配置工作流改读 `homeOverview`（`WorkflowSection`/`InstantiateWorkflowDialog`/`ConfigureWorkflowDialog`/`IssuesLinkageDialog`/`RepoWorkflowSection` 打开时 `refetch()` HOME_OVERVIEW）；**模板/项目模板的写操作 `refetchQueries` 指向 `HOME_OVERVIEW`**（`TemplateEditorDialog` / `ConfigureRepoWorkflowDialog`），不再使用已无观察者的 `GET_WORKFLOW_TEMPLATES` / `GET_CONFIGURED_WORKFLOWS`；`GET_VALUT_MANUAL_OPTIONS`、`CLOUD_STORAGES(includeDestroyed:true)`、`personalGithubAccounts`、`workspaces`/`detectGitRepo`/`acpServerCapabilities` 等弹窗/切换类查询保持按需。
 - **云存储**：主列表读聚合分支；「含已销毁」切换仍按需 `CLOUD_STORAGES(includeDestroyed:true)`。
 - **githubAppUrl**：仅随首次加载/显式 refetch 求值（签发一次性 OAuth state），不因轮询放大签发频率。
@@ -519,3 +575,79 @@ pnpm run preview  # Preview production build
 - **会话时间线与输入浮岛（Phase 4）**：`MessageList` 阅读列 `max-w-3xl` 居中；用户消息浅色气泡 `bg-muted/60`、AI 消息无边框流式（`MessageItem[data-direction]`）；`InputBox` 为一体化浮岛（`input-island`，`rounded-xl + max-w-3xl`），模式/模型/配置/附件/片段收进底栏，主按钮固定中文「发送 ⌘↵ / 停止」。
 - **移动端底部导航（Phase 10）**：`<768px` 由 `MainLayout` 渲染 `data-testid="mobile-bottom-nav"`（概览/会话/工作流/费用/设置），桌面端不渲染 ActivityRail/SidebarResizer；详情页保留 MobileBackButton 且 `documentElement.scrollWidth <= clientWidth`。
 - **性能不变量零改动**：本次重构不新增任何查询/轮询/订阅；`HOME_OVERVIEW` 15s 单轮询、`SETTINGS_OVERVIEW` 单次聚合、归档分组无计数按需懒加载、`loading && !data` 轮询不卸载等口径保持不变（`E2E-HP*` / `E2E-SET1` 守卫）。
+
+## 工作组（Workgroup，#608）
+
+> 契约 `contracts/workgroup.graphql`；提案 `docs/engineering/proposals/20261128-feat-workgroup.md` §5.2 实现点 4；
+> 计划 `docs/engineering/plan/20261128-feat-workgroup.md` Phase 5。
+
+- **路由与页面**：`App.tsx` 新增 `workgroups/:id`（MainLayout 下）→ `pages/WorkgroupPage.tsx` 两栏：
+  左栏复用 `SessionView`（默认 `kind=ORCHESTRATOR` 成员的 `sessionId`，点击 Dashboard 成员行切换，`key=sessionId`
+  强制重挂载）；右栏头部（名称/状态/成员数/创建时间 + 归档/删除）+ 三 tab（Dashboard / Messages / Graph）。
+  `GET_WORKGROUP` `pollInterval: 5000` 且 `notifyOnNetworkStatusChange: false`（轮询不卸载整页）。
+  data-testid：`workgroup-page`、`workgroup-session-pane`、`workgroup-tab-{dashboard|messages|graph}`、
+  `workgroup-member-row-<slug>`、`workgroup-message-row-<slug>`、`workgroup-message-body-<slug>`、`workgroup-graph`。
+- **组件**：`components/workgroup/WorkgroupDashboardTab.tsx`（成员行 kind/state 徽标 + 当前状态 + 行选中）、
+  `WorkgroupMessagesTab.tsx`（元数据列表；点击行经 `onLoadBody` 懒取 `workgroupMessageBody`，默认 Apollo `useLazyQuery`；
+  正文不进入列表查询）、`WorkgroupGraphTab.tsx`（React Flow + dagre `layoutGraphNodes`；节点=角色，边=Sender→Receiver，
+  广播展开为多边，同向边聚合 `主题 ×count`；入/出边计数徽标）。状态取色统一走 `lib/status-matrix.ts` 的
+  `WORKGROUP_*_MATRIX`（单一来源，无硬编码色值）。
+- **图模型纯函数**：`lib/workgroup-graph.ts#buildWorkgroupGraph`（广播展开、自环/未知 slug 跳过、同向聚合 count+labels、
+  入/出边数），单测 `lib/__tests__/workgroup-graph.test.ts`（T-WGW3）。
+- **侧边栏「工作组」分组**：`ContextDomainKey` 增 `workgroups`（`lib/sidebar-prefs.ts`，`domainFromPathname` 支持
+  `/workgroups`），`ActivityRail` DOMAIN_ITEMS 增「工作组」（`Users`，data-testid `rail-item-workgroups`），
+  `Sidebar` 渲染 `components/sidebar/WorkgroupsPanel.tsx`：**独立 `GET_WORKGROUPS` 查询**（不并入 `HOME_OVERVIEW`，D11，
+  15s 轮询 + 就地重试），条目 `workgroup-link-<id>` 点击进入详情；空态「暂无工作组」。
+- **写操作**：仅 `archiveWorkgroup` / `deleteWorkgroup` 两个 mutation（写入口其余收敛在平台 MCP）；归档成功 toast +
+  refetch；删除经 ConfirmDialog 后导航回 `/`。
+- **只读与刷新**：`SessionView` 的 `GET_SESSION` 使用 `cache-and-network`，且左栏 `SessionView` 的 key 含
+  `sessionId:member.state:group.status`——成员被销毁/工作组归档后重挂载并 network 校验，服务端
+  `readOnlyReason`（`WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED`）立即生效并隐藏「继续」。
+  服务端权威拒绝（resume/send/cancel）由 API/E2E 覆盖。
+
+## 非云专属能力对本地控制器开放（#613）
+
+> 需求 #613；契约 `contracts/{knowledge-base,cloud-host,agent-controller}.graphql`；计划
+> `docs/engineering/plan/20261129-feat-local-controller-feature-parity.md`。云电脑行为零变更，`type=github` 不加入口。
+
+- **控制器配置页 tab 门控**：`supportsRepoFeatures = controller.type === 'cloud' || controller.type === 'local'`
+  统一承接「GitHub」「工作流」两 tab（桌面 + 移动）；工作负载/云电脑面板仍仅 `cloudHost`。
+  面包屑与 `activeSection` 逻辑不变。
+- **本地版本信息卡**：`LocalAgentGearVersionCard`（`data-testid="local-agent-gear-version"`）仅本地控制器渲染——
+  当前版本 `agentGearVersion.currentVersion ?? controller.version`、最新版本 `latestVersion`（网络不可用时不展示
+  该段，不阻塞配置页）；「复制升级命令」写入 `npm i -g agent-gear@latest`，并附 `pnpm add -g agent-gear@latest` 变体（PRD 3.2）；无「立即升级」按钮；
+  小字「本地控制器需手动升级并重启 agent-gear 后生效」。
+- **GitHub tab**：本地仅渲染 `CloudHostIssuesLinkageSection`（不展示「GitHub 项目设置」按钮 /
+  `GithubProjectSetupDialog`）；云电脑保持「项目设置 + Issues 联动」。`IssuesLinkageDialog` 本地新增
+  「项目工作区」必填下拉（来源 `GET_CONTROLLER_WORKSPACES`，默认首个启用工作区）+ 仓库选择器收口为 **radio 单选**，
+  提交携带 `controllerWorkspaceId`；云电脑保持 checkbox 多选 1~50 且不携带该字段。
+  `CloudHostIssuesLinkageSection` 列表项在本地展示绑定工作区名称（`controllerWorkspaceId` → 工作区 name）；
+  删除确认文案本地为「删除后将同步清理仓库标签」（服务端同步清理标签），云电脑保持「仓库标签保留」。
+- **工作流 tab**：见「工作流区块」段；`RepoWorkflowSection` 以 `controllerType` 判定云 / 本地（`cloudHost` 仅提供 RUNNING/defaultWorkspace），云电脑 soft-delete 后 `cloudHost=null` 仍按云文案，不误判为本地。
+- **仓库知识库**：候选主机统一读取 `controllerId/controllerName`、`controllerType` 与 `workspaceName`
+  （本地显示「控制器名 · 工作区名」）；HostNode 的 React key / `data-testid` 使用 `workspaceId`（同一控制器多工作区唯一）；
+  版本门禁提示按 `controllerType` 展示「升级本地控制器 agent-gear 后可加载」/「升级云电脑工作组件后可加载」。
+- **Git 提交人设置**：标题提示「对云电脑与本地 Worktree 生效」（服务端本就对任意控制器生效）。
+- **测试入口**：`pages/__tests__/ControllerConfigPage.test.tsx`（T-LGV-WEB1/2、T-LIL-WEB1/3、T-LRW-WEB2）、
+  `components/cloud-host/__tests__/{IssuesLinkageDialog,CloudHostIssuesLinkageSection,RepoWorkflowSection}.test.tsx`、
+  `components/knowledge-base/__tests__/RepoKnowledgeBaseSection.test.tsx`、`components/settings/__tests__/GitSettingsSection.test.tsx`。
+
+### 工作组优化（#614）
+
+- **新建入口与对话框**：侧边栏 `WorkgroupsPanel` 标题行「+」（`aria-label="新建工作组"`）与空态旁入口，
+  打开 `components/workgroup/CreateWorkgroupDialog.tsx`——名称（≤64）/ 目标（≤2000）/ 控制器
+  （`status==='online'` 且云电脑 `RUNNING` 且未软删）/ Harness（`GET_ACP_CAPABILITIES`）/ 项目工作区
+  （`GET_CONTROLLER_WORKSPACES_ENABLED`）/ 模式·模型（`GET_ACP_SERVER_OPTIONS`，「默认」不传）；
+  提交中禁用、服务端错误原样展示且保持打开，成功 toast + `refetchQueries: [GET_WORKGROUPS]` +
+  `navigate('/workgroups/:id')`。
+- **人类发送表单**：`WorkgroupMessagesTab` 提供「发送消息」表单——正文必填、接收者默认 `@orchestrator`
+  可选其他 Agent 成员或 `@all`，主题/摘要/slug 折叠可选；提交 `sendWorkgroupMessage` 后清空并刷新
+  `GET_WORKGROUP` / `GET_WORKGROUPS`。
+- **未读呈现**：`WorkgroupsPanel` 条目 `unreadForHuman > 0` 显示徽标（0 隐藏）；消息行
+  `unreadForHuman && !expanded` 高亮（`data-unread-for-human`），展开正文（`workgroupMessageBody` 记
+  `(messageId,'human')` 已读）后经 `client.refetchQueries` 同步收敛高亮与徽标。
+- **Dashboard @人类**：`WorkgroupDashboardTab` 渲染「人类参与者」徽标，点击不切左侧 `SessionView`，
+  改切右侧 Messages tab（`onSelectHuman`）；页头与侧边栏成员数统一排除 `kind==='HUMAN'`。
+- **测试**：`components/workgroup/__tests__/CreateWorkgroupDialog.test.tsx`（T-WGOW1）、
+  `components/sidebar/__tests__/WorkgroupsPanel.test.tsx`（T-WGOW2）、
+  `components/workgroup/__tests__/WorkgroupTabs.test.tsx`（T-WGOW3~5）。

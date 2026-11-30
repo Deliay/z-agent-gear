@@ -51,6 +51,70 @@ describe('AcpServerType 枚举契约对齐', () => {
   });
 });
 
+describe('ACP 认证双写守卫（T-AGG1，契约 ↔ 手写 schema）', () => {
+  const contractSdl = () =>
+    parse(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+
+  function objectFields(document: ReturnType<typeof parse>, typeName: string) {
+    const definition = document.definitions.find(
+      (item) => item.kind === Kind.OBJECT_TYPE_DEFINITION && item.name.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    const fields =
+      (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+        .fields ?? [];
+    return new Map(fields.map((field) => [field.name.value, field]));
+  }
+
+  /** `extend type Mutation` 与 `type Mutation` 合并取字段 */
+  function mutationFields(document: ReturnType<typeof parse>) {
+    const merged = new Map<string, { name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }>();
+    for (const definition of document.definitions) {
+      const isMutation =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Mutation';
+      if (!isMutation) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) merged.set(field.name.value, field);
+    }
+    return merged;
+  }
+
+  function describeField(field: { type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }) {
+    const args = (field.arguments ?? [])
+      .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+      .join(', ');
+    return `${print(field.type as never)}(${args})`;
+  }
+
+  it('AuthenticateSessionPayload 三字段与契约逐项一致（success/authRequired/error）', () => {
+    const contractPayload = objectFields(contractSdl(), 'AuthenticateSessionPayload');
+    const schemaPayload = objectFields(parse(sessionTypeDefs), 'AuthenticateSessionPayload');
+
+    expect([...schemaPayload.keys()].sort()).toEqual([...contractPayload.keys()].sort());
+    expect([...schemaPayload.keys()].sort()).toEqual(['authRequired', 'error', 'success']);
+    for (const [name, field] of contractPayload) {
+      expect(describeField(schemaPayload.get(name)!)).toBe(describeField(field));
+    }
+  });
+
+  it('authenticateAcpSession / logoutAcpSession 签名与契约一致', () => {
+    const contractMutations = mutationFields(contractSdl());
+    const schemaMutations = mutationFields(parse(sessionTypeDefs));
+
+    for (const name of ['authenticateAcpSession', 'logoutAcpSession']) {
+      expect(contractMutations.has(name)).toBe(true);
+      expect(schemaMutations.has(name)).toBe(true);
+      expect(describeField(schemaMutations.get(name)!)).toBe(describeField(contractMutations.get(name)!));
+    }
+  });
+});
+
 describe('CreateSessionInput.customMcpServerIds 契约对齐（Phase 3 / T-CF1）', () => {
   it('契约与 agent-api GraphQL schema 均声明 customMcpServerIds: [ID!]', () => {
     const contract = readFileSync(
@@ -79,5 +143,36 @@ describe('CreateSessionInput.customMcpServerIds 契约对齐（Phase 3 / T-CF1�
     const field = fields.find((entry) => entry.name.value === 'customMcpServerIds');
     expect(field).toBeDefined();
     expect(print(field!.type as never)).toBe('[ID!]');
+  });
+});
+
+describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 双写守卫）', () => {
+  it('契约与 agent-api GraphQL schema 均声明 additionalDirectories: [String!]', () => {
+    const contract = readFileSync(
+      resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+      'utf-8',
+    );
+    // 契约注释里含 `}`：先剔除注释行再切 input 块，避免块被注释截断
+    const withoutComments = contract
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    const contractInput = withoutComments.match(/input\s+CreateSessionInput\s*\{([^}]*)\}/);
+    expect(contractInput).not.toBeNull();
+    expect(contractInput![1]).toMatch(/^\s*additionalDirectories:\s*\[String!\]/m);
+
+    const document = parse(sessionTypeDefs);
+    const inputDefinition = document.definitions.find(
+      (definition) =>
+        definition.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION &&
+        definition.name.value === 'CreateSessionInput',
+    );
+    expect(inputDefinition).toBeDefined();
+    const fields =
+      (inputDefinition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ??
+      [];
+    const field = fields.find((entry) => entry.name.value === 'additionalDirectories');
+    expect(field).toBeDefined();
+    expect(print(field!.type as never)).toBe('[String!]');
   });
 });

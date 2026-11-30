@@ -38,6 +38,41 @@ src/
   `markTodoAsResponded` / `markElicitationCompleted` 缺 `userId` 直接返回 false（Mongoose 会剥离 undefined 条件，必须显式拒绝）。
 - 新增或修改 `Session` 字段级 resolver 时，必须在 `graphql/resolvers/index.ts` 的 `Session` 键登记，否则线上字段不生效（backend-rules 陷阱）。
 
+## ACP 认证（authenticate / logout，#628）
+
+- **服务层单一读写口**：`services/session-auth-service.ts` —— `authenticate({userId, sessionId, methodId, input})`
+  先做归属校验（`Session.findOne({_id, ...actorFilter(userId)})`，非本人/不存在统一抛 `Session not found`），
+  再发布 `session:command` `acp:authenticate`（`requestId` = randomUUID，`input` 仅内存透传、不落库不进日志）/
+  `acp:logout`，最后轮询 controller-api 结果键 `acp:authenticate:{requestId}` / `acp:logout:{requestId}`
+  （`AUTH_POLL_INTERVAL_MS=500` × `AUTH_POLL_ATTEMPTS=120` = 60s 上限，D2）。
+- **GraphQL 语义（D10）**：`authenticateAcpSession` 失败/超时返回 `{success:false, authRequired:true, error}`，
+  超时文案 `authentication timed out`；`logoutAcpSession` 返回 `Boolean!`，失败/超时抛 `GraphQLError`
+  （error 逐字透传，超时 `logout timed out`）。schema 与契约 `AuthenticateSessionPayload` / 两 mutation 双写，
+  守卫见 `graphql/schemas/session.test.ts`（T-AGG1）与 `graphql/resolvers/index.test.ts`（T-AGG2）。
+- **SSE 增量事件**：`session-auth-subscriber.ts` 订阅 `session:auth` 通道（controller-api 发布）→
+  `sessionSSEService.broadcastAuthRequired(sessionId, authMethods)` / `broadcastAuthChanged(sessionId, authRequired, error?)`
+  → 会话级 SSE `auth:required` / `auth:changed`（`contracts/agent-session.openapi.yaml`）；连接建立初态**不推送**
+  （由 GraphQL `Session.authRequired` / `Session.authMethods` 兜底，D14）。
+- 返回/数据来源：`sessions.authRequired` / `authMethods` 由 controller-api 单一写方落库（agent-api 只读，
+  `mapSession` 透出，`mapAuthMethods` kind 白名单 `env_var/terminal/agent`，非法置 null）。
+- 回归：`session-auth-service.test.ts`（T-AGS1~4）、`session-auth-subscriber.test.ts`（T-SSE3）、
+  `session-sse.test.ts`（T-SSE1/2）、schema/resolver 守卫。
+
+## ACP 输入/配置项接线（#627）
+
+- **配置项类型裁决**：`sessionService.setConfigOption` 从 `session.configOptions` 查 `configId` 定义；`type==='boolean'`
+  仅接受 `"true"/"false"`（trim + 大小写归一）并转布尔随 `session:command` 下发（bridge wire `{type:'boolean',value:bool}`）；
+  非法值抛 `BAD_USER_INPUT` 且不下发；其他类型字符串原样（零回归）。契约签名保持 `value: String!`。
+- **attachments**：`sendSessionMessage` resolver 声明并透传 `attachments`；`addMessage` 将
+  `image/audio/resource/resource_link` 归一进有序 `parts`（`parts` 在前、`attachments` 追加），复用既有过滤 / 12MB 上限 /
+  `metadata={parts}` 口径；非法 type 抛 `BAD_USER_INPUT`。
+- **additionalDirectories**：`createSession`（`CreateSessionInput`）与 `resumeSession` 透传到 `session:command` 的
+  `acp:start`/`acp:resume` 载荷；resume 时 `session.supportsAdditionalDirectories === false` 不下发（优雅降级）。
+- **历史会话分页**：`listHistorySessions(..., cursor)` 返回 `HistorySessionPage { sessions, nextCursor }`；命令载荷透传
+  `cursor`，过滤已导入会话后 `nextCursor` 原样透出（单页可能为空但仍有下一页）。
+- **SSE 事件**：`session-sse` 消费 `session:status` 的 `title` → `title:changed`、`configOptionError` → `session_error`
+  （含 `configId` 与文案）；`configOptions` 快照到达时前端清除失败提示并修正为真实值。
+
 ## 会话交互卡片（sessioninteractions）
 
 > 需求 #490；契约 `contracts/agent-session.graphql` / `workflow.graphql`；计划
@@ -70,6 +105,10 @@ src/
 
 ## 默认 MCP 与 ACP 选项缓存
 
+- **平台自动注入名单单一来源（#615）**：`services/platform-mcp-servers.ts` 为**叶子模块（零 import）**，导出 9 个平台服务名常量、`PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES` 与 `isPlatformAutoInjectedMcpServer()`；各服务模块（`cloud-host-tools` / `session-preview-tools` / `valut-tools` / `custom-tools-mcp` / `knowledge-base-tools` / `gateway-tools` / `workgroup/platform-servers`）从此处 re-export 自己的服务名。**叶子化是硬约束**：`cloud-host-tools → cloud-host-workload-service → cloud-host-service → session.ts` 反向依赖使「名单模块 import 服务模块」形成循环，会让服务名常量在求值期变 `undefined`（修复时实测）。
+- **三处口径共用名单**：`sessionService.create` 的默认 MCP 候选 `$nin`、`controllerService.setDefaultMcp` 的 `$nin`/`$in`（选平台服务仍 `MCP_SERVER_NOT_SELECTABLE`）、读出参派生 `McpServer.systemAutoInjected` 全部引用同一常量，禁止再逐处枚举服务名（`services/workgroup/handler.test.ts` 的 T-WGMCP9 静态守卫）。
+- **读路径幂等装配**：`services/platform-mcp-ensure.ts` 的 `ensurePlatformMcpServers(userId)` 并行 ensure 名单内全部平台服务；`Query.mcpServers` 与 `settingsOverview.mcpServers` 分支在查询前调用（与既有 `ensureAdminToolsServer` 同点），使从未建过会话的用户也能在设置页看到完整平台服务清单（只读展示）。该文件与叶子名单分文件的原因同上（需要 import 服务模块）。
+- **`McpServer.systemAutoInjected: Boolean!`** 为字段级派生 resolver（`graphql/resolvers/mcp-server.ts` 的 `McpServer` 键，已登记 `resolvers/index.ts`），不落库、不做迁移；前端据此过滤可勾选列表，不再硬编码服务名。
 - **默认 MCP 口径**：`Controller.defaultMcp`（`{useAllEnabled, serverIds}`）为字段级 resolver，历史行归一为 `{useAllEnabled:true, serverIds:[]}`，并剔除已删除 MCP id。`setControllerDefaultMcp` 校验 `MCP_SERVER_NOT_FOUND` 后落库。
 - **会话注入（`services/session.ts` 的 `resolveInitialMcpServerIds` 纯函数）**：`CreateSessionInput.mcpServerIds` **undefined 才走控制器默认**（`useAllEnabled` → 全部已启用；否则 `serverIds ∩ 已启用`）；显式 `[]` 表示不注入。云会话额外自动并入 `agent-cloud-host-tools`，与用户选择互不影响。
 - **选项缓存**：controller-api `acp:options:<controllerId>:<serverType>` 成功 TTL 300s、失败 60s；`refreshAcpServerOptions` 主动清缓存并重探测（失败返回空选项，不阻断建会话）；`Model` mutation（增删改/排序/启停）经 `services/acp-options-cache.ts` 的 SCAN 失效当前用户全部控制器缓存；后台（系统内置 / global）模型变更不在 agent-api 作用域内，最长由 300s TTL 兜底（PRD v1.2 取舍），「刷新」按钮可立即重取。
@@ -101,7 +140,42 @@ pnpm run start   # Start production server
 
 ## 设置页聚合查询（settingsOverview）
 
-`graphql/resolvers/settings.ts` + `graphql/schemas/settings.ts`（契约 `contracts/settings.graphql`）把设置页只读数据收敛为 **14 分支**：`commitSettings` / `providers` / `models` / `controllerKeys` / `mcpServers` / `valutEntries` / `customMcpServers` / `customTools` / `githubAccounts` / `githubAppUrl` / `myExternalLogins` / `authProviders` / `cloudStorageCapabilities` / `cloudStorages`。各分支原样复用被替代查询的服务调用，`Promise.all` + per-branch `degrade()`；非空分支兜底形态：`commitSettings` UNSET、`githubAppUrl {url:'',state:''}`、`cloudStorageCapabilities {enabled:false}`。**不放宽任何权限过滤**：`githubAppUrl` 求值即签发一次性 OAuth state（只读上下文抛错经 degrade 降级，settingsOverview 不轮询）；`controllers` 复用 `homeOverview.controllers`；`workflowTemplates`/`configuredWorkflows` 在 `homeOverview`；`valutManualOptions`、`cloudStorages(includeDestroyed:true)` 等仍按需查询。
+`graphql/resolvers/settings.ts` + `graphql/schemas/settings.ts`（契约 `contracts/settings.graphql`）把设置页只读数据收敛为 **15 分支**：`commitSettings` / `providers` / `models` / `controllerKeys` / `mcpServers` / `valutEntries` / `customMcpServers` / `customTools` / `githubAccounts` / `githubAppUrl` / `myExternalLogins` / `authProviders` / `cloudStorageCapabilities` / `cloudStorages` / `harnessLoginStatus`。各分支原样复用被替代查询的服务调用，`Promise.all` + per-branch `degrade()`；非空分支兜底形态：`commitSettings` UNSET、`githubAppUrl {url:'',state:''}`、`cloudStorageCapabilities {enabled:false}`、`harnessLoginStatus UNKNOWN`。**不放宽任何权限过滤**：`githubAppUrl` 求值即签发一次性 OAuth state（只读上下文抛错经 degrade 降级，settingsOverview 不轮询）；`controllers` 复用 `homeOverview.controllers`；`workflowTemplates`/`configuredWorkflows` 在 `homeOverview`；`valutManualOptions`、`cloudStorages(includeDestroyed:true)` 等仍按需查询。
+
+## Harness 登录作为设置项（Issue #633）
+
+- **服务层单一读写口**：`services/harness-login-service.ts`（`startHarnessLogin` / `logoutHarness` / `harnessLoginStatus`）——
+  归属校验 `Controller.findOne({_id, ...actorFilter(userId)})`；在线 + `agent-gear ≥ 2.26.0`（`HARNESS_MIN_AGENT_GEAR_VERSION`，
+  低于抛 `controller agent-gear version too old`）；进程内单飞行（同控制器 `login already in progress`，终态经
+  `harness-login-subscriber` 的 resolved 事件 `markResolved` 释放，超 31 分钟自动陈旧释放）。
+- **命令与结果键**：发布专用 Redis 频道 `harness:login:start` / `harness:logout` / `harness:login:status`（不进 `session:command`）；
+  `start` 仅轮询 ack `harness:login:{requestId}`（500ms × 10 = 5s，`{dispatched:true}` 即返回，D3 不长轮询终端）；
+  `logout` 500ms × 120；`status` 500ms × 12；结果键 TTL 120s（controller-api 写）。
+- **GraphQL**：`startHarnessLogin(input){requestId,dispatched}` / `logoutHarness(input){requestId,success}` /
+  `harnessLoginStatus(controllerId, serverType)`（三态枚举，探测失败/离线统一 `UNKNOWN`，不抛错）。
+- **设置源不建待办**：`harness-login-subscriber` 对 `trigger==='settings'` 只推 SSE `harness_login_required`
+  （`expiresAt` 按 `expiresInSeconds` 计算），**不创建** `harness_login_request` 待办；会话源（probe/acp:start/acp:resume）行为不变。
+- **设置源取消（返工修订）**：`startHarnessLogin` 写入归属键 Redis `harness:login:owner:{requestId}`
+  （`{userId,controllerId,serverType}`，EX 1860）；`respondHarnessLogin` 在无待办时调
+  `harnessLoginService.cancelOwnedByUser(userId, requestId)`——归属命中则发布 `harness:login:cancel` 并删键、
+  返回 true，未命中仍抛 `Todo item not found or already handled`（不泄露存在性）。终态 `markResolved` 同时清理归属键。
+- **单飞行释放**：不再只依赖 `required → resolved`——controller-api 对设置源命令按 requestId 维护归属，
+  无设备码直接成功/失败/断线也 publish `harness:login:resolved`，agent-api 订阅侧 `markResolved` 释放。
+- **设置页聚合**：`harnessLoginStatus` 分支选取当前用户首个在线控制器（云电脑需 `harnessTypes` 含
+  **`KIMI_CODE`**——经 `HARNESS_TYPE_FOR_ACP_SERVER` 从 ACP slug 映射为契约大写枚举，并对云电脑查询加
+  `...actorFilter(userId)`；跳过 `<2.26.0` 旧版避免空等）探测，无候选/任一失败 degrade `UNKNOWN`（D9）。
+- **失败文案**：`startHarnessLogin` ack 失败无 `error` 时按终态 `status` 映射
+  `harness login cancelled / harness login expired / harness login failed`（不再误报 timed out）；
+  任一失败分支（含 ack 超时）同时回收归属键 `harness:login:owner:{requestId}`。
+- **错误文案白名单**（契约 `contracts/agent-session.graphql` 已列）：`controller not found` /
+  `controller offline` / `login already in progress` / `controller agent-gear version too old` /
+  `harness login timed out` / `harness login cancelled|expired|failed` / `harness logout timed out` /
+  `unsupported harness server type`（非 `kimi_code` 入参），以及**控制器上报的脱敏错误摘要（≤200，逐字透传）**
+  （如 `spawn failed` / `logout failed`，来自 controller-api 写入的 `error`）。
+  `harnessLoginStatus` **不抛错**：轮询超时/非法响应/离线/版本过旧一律返回 `UNKNOWN`（无 `harness status timed out` 文案）。
+- 回归：`services/harness-login-service.test.ts`（T-HGG/T-HGL/T-HGU/T-HGS/T-HGO）、
+  `graphql/resolvers/settings.test.ts`（15 分支）、`graphql/schemas/settings.test.ts`（枚举双写）、
+  `tests/api/src/agent-api/harness-login.test.ts`（设置项主动发起 API 组）。
 
 新增 Query/类型级 resolver（含 `WorkflowInstance.workspace` / `controller`）必须登记 `graphql/resolvers/index.ts`，否则线上不生效。
 
@@ -231,7 +305,7 @@ pnpm run start   # Start production server
 - bot 身份：`githubService.resolveAppBotIdentity()`（App JWT `GET /app` 取 slug →
   **匿名** `GET /users/{slug}[bot]` 取 id；该公开端点不支持 App JWT，携带会 401 导致共同作者静默失效，回归 #567），
   Redis `github:app-bot-identity` 成功 24h、失败 sentinel 60s，进程内 Map 兜底。
-- 仅云容器生效；本地控制器链路零改动；agent-gear ≥2.12.0 提供 worktree 身份能力（门禁见 cloud-controller）。
+- 云容器与本地 Worktree 同一链路生效（#613：`session.ts` 无 controller.type 门禁，调用方显式传入优先、否则 `resolveWorktreeCommitter(userId)`，失败降级 null 不阻断建会话）；agent-gear ≥2.12.0 提供 worktree 身份能力（门禁见 cloud-controller）。
 
 ## 日志与可观测性
 
@@ -595,15 +669,24 @@ pnpm run start   # Start production server
   → controller-api 白名单中继写 Redis `knowledge-bases:scan:{requestId}`（EX 60）→ agent-api
   `services/repo-knowledge-bases.ts` 轮询消费（500ms × 60 ≈ 30s，读后即删）并解析校验 → 工作区级缓存
   `repo-knowledge-bases:ws:{workspaceId}`（EX 300，缓存**解析后的知识库全集含文档内容**）→ GraphQL 四个只读查询。
-- **四级懒加载（D7）**：`repoKnowledgeBaseHosts`（纯 DB 骨架：`CloudHost.find` RUNNING + workspaceId 非空 +
-  deletedAt:null，读 Controller `status/version` 得到 `scanSupported`，**不触发任何 publish**）→
+- **四级懒加载（D7）**：`repoKnowledgeBaseHosts`（纯 DB 骨架：云电脑候选 = `CloudHost.find` RUNNING +
+  workspaceId 非空 + deletedAt:null；本地候选 = 在线 `type=local` 控制器 × 启用项目工作区各一条，
+  **追加在云候选之后**（#613 D11）；读 Controller `status/version` 得到 `scanSupported`，**不触发任何 publish**；
+  本地候选额外输出 `workspaceName`（项目工作区名；云电脑为空串）供前端展示「控制器名 · 工作区名」）→
   `repoKnowledgeBases(workspaceId, refresh)`（首次展开才扫描；缓存命中直接返回；`refresh=true` 先 DEL 再重扫）→
   `repoKnowledgeBaseDocumentChildren(id, path)`（缓存派生直接子条目，FOLDER 在前）→
   `repoKnowledgeBaseDocument(id, path)`（返回原文全文，**含 front matter**）。
-- **归属与错误口径**：`listKnowledgeBases` 先 `controllerWorkspaceService.findById`，再要求该工作区为某 RUNNING
-  云电脑默认工作区，否则 `Workspace not found`；扫描链路任何失败（离线/版本 <2.19.0/超时/`success:false`/
-  非法 JSON）统一 `repo knowledge base scan failed`；children/document 对任何不可达统一 `[]` / `null`（不泄露存在性）。
-  resolver `wrap()` 白名单追加上述两条（共 16 条）。
+- **归属与错误口径**：`resolveHostForWorkspace(userId, workspaceId)` 为云 / 本地**唯一解析口径**（#613 D10）——
+  `controllerWorkspaceService.findById` 不可见 → `Workspace not found`；云电脑要求该工作区为某 RUNNING
+  未删除云电脑默认工作区；本地要求所属控制器 `type=local`（离线/版本不足在扫描期收敛）。
+  扫描链路任何失败（离线/版本 <2.19.0/超时/`success:false`/非法 JSON）统一 `repo knowledge base scan failed`；
+  children/document 对任何不可达统一 `[]` / `null`（不泄露存在性）。resolver `wrap()` 白名单追加上述两条（共 16 条）。
+- **身份字段（#613 D1）**：`RepoKnowledgeBaseHost` / `RepoKnowledgeBase` 输出 `controllerId/controllerName`
+  （云电脑 = `CloudHost._id/name`；本地 = `Controller._id/name`）；`RepoKnowledgeBaseHost.controllerType`
+  为控制器类型（cloud/local，前端提示文案依据）；`RepoKnowledgeBaseHost.workspaceName`
+  为项目工作区展示名（本地 = `ControllerWorkspace.name`，云电脑为空串）；旧 `cloudHostId/cloudHostName` 保留
+  `@deprecated`，本地场景同值填控制器 id/name（旧前端不崩）。扫描命令 / 结果键 / 缓存键
+  （`repo-knowledge-bases:ws:{workspaceId}`）不变，扫描仍用 `workspace.controllerId`。
 - **解析纯函数层**：`parseRepoKnowledgeBaseSchema`（JSON/name 1..64/description ≤1024，文案逐字见计划 D8）、
   `splitRepoFrontMatter` + `parseRepoDocument`（极简 front matter：`---\n` 开头 + 前 4KiB 内闭合；三键
   title 1..200 / tags ≤16×1..32 去重 / description ≤1024；标题回退链 fm.title → 首个 `# ` → 文件名；
@@ -650,12 +733,88 @@ pnpm run start   # Start production server
   `zag://agent-gateway-tools/prompt/gateway-exposure-guidance`（Vite `base` / `allowedHosts` / `hmr: false`、
   Next/Nuxt/Spring 映射、登录 401、30s 超时、上限 5、命名 `[a-zA-Z0-9_-]{1,50}`、禁拼 `localhost`）；
   防漂移守卫 `gateway-prompts.test.ts` 的 T-GP1~4。
-- **装配与路由四处接线**：`session.ts` 的 `$nin` 六名 + 公共路径 `ensureGatewayToolsServer` 恒装配；
-  `controller.ts` 的 `setDefaultMcp` `$nin`/`$in` 同步六名（选择平台服务仍 `MCP_SERVER_NOT_SELECTABLE`）；
+- **装配与路由四处接线**：`session.ts` 的 `$nin` 九名（含工作组三组）+ 公共路径 `ensureGatewayToolsServer` 恒装配；
+  `controller.ts` 的 `setDefaultMcp` `$nin`/`$in` 同步九名（选择平台服务仍 `MCP_SERVER_NOT_SELECTABLE`）；
   `mcp-dispatch` platform 链尾追加 `GATEWAY_TOOLS_SERVER_NAME` 分支（未知 serverName 仍 `SERVER_NOT_FOUND`）。
 - **测试**：`gateway-endpoint.test.ts`（T-GWE1~6）、`gateway.test.ts`（T-GWS1~4 + `T-GMCP-REPRO-1`）、
   `gateway-tools.test.ts`（T-GT1~8 + `T-GMCP-REPRO-2`）、`gateway-prompts.test.ts`（T-GP1~4），
   `session.test.ts` / `controller.test.ts` / `mcp-dispatch.test.ts` 增补装配与路由断言。
+
+## 工作组（Workgroup，#608）
+
+> 契约 `contracts/workgroup.graphql`、`contracts/agent-session.graphql`（Session 两标记）；提案
+> `docs/engineering/proposals/20261128-feat-workgroup.md`；计划
+> `docs/engineering/plan/20261128-feat-workgroup.md`；领域模型 `docs/knowledges/domain/C0-工作群组/`。
+
+- **四集合**（agent-api 唯一写方；迁移 `030-workgroup-indexes` 幂等建索引）：`workgroups`（含 `goal`、
+  `controllerWorkspaceId` 项目工作区落点、`agentConfig` 快照、`orchestratorMemberId`）、`workgroupmembers`
+  （`unique(workgroupId, slug)` + 状态机 CAS）、`workgroupmessages`（`unique(workgroupId, slug)`、追加式不可变、
+  `receiverSlugs` 空=广播）、`workgroupmessagereads`（`unique(messageId, memberSlug)`）。四集合同挂
+  `userId + tenantId + applyTenantScope`；`workgroups` 另挂 `workspaceId + applyWorkspaceScope`。
+  T-ISO 矩阵 22→**26**、迁移 013 `TENANT_ID_COLLECTIONS` 同步注册。
+- **服务层**：`services/workgroup/service.ts` 唯一读写口。`create` 从调用会话快照推导 controller / 项目工作区 /
+  `agentConfig`（`currentModeId/currentModelId` → `modeId/modelId`，`initNewWorktree` 恒 true），经
+  `sessionService.create` + 单条 `addMessage` 拉起角色（orchestrator 范式），失败置 `FAILED` 保留行；
+  `role_create` 对同 slug 的 FAILED 行视为重试；销毁走 CAS + `close(suppressFallback, reason)`，会话保留只读回看；
+  `messages_unread` 排除自己发送、返回即批量写已读；归档=关全部会话+成员 DESTROYED+ARCHIVED（幂等），删除=先归档再软删。
+  提示词单一来源 `services/workgroup/workgroup-prompts.ts`（状态纪律 + 消息协作纪律）。
+- **三组平台 MCP**（`services/workgroup/platform-servers.ts` 注册 + `tool-handlers.ts` / `member-tools.ts` /
+  `orchestrator-tools.ts`，均 `transport/source=platform`，错误 `{code,message}` isError）：
+  `agent-workgroup-tools`（全部会话：`workgroup_create`/`workgroup_list`）、
+  `agent-workgroup-member-tools`（工作组内会话：五能力）、
+  `agent-workgroup-orchestrator-tools`（仅 `@orchestrator`：`role_create`/`role_destroy`）。
+  鉴权链：`WorkgroupScope {workgroupId, memberSlug}` 归属 → 成员归属 → 能力判定（`role_*` 仅 orchestrator、
+  `status_update` 仅自己、跨工作组拒绝）。JWT 由 `mcp-endpoint.ts` 扩展 `workgroup` 声明（普通 TTL，close 照常 revoke；
+  `reissueEndpoint` 经 `workgroupMemberId → members` 重建）。
+- **装配与路由**：`session.ts` 公共路径 `ensureWorkgroupToolsServer` 恒装配 + 默认 MCP `$nin` 增三名（共 **9** 名）；
+  workgroup-service 拉起成员会话时经显式 `mcpServerIds` 追加 member（orchestrator 再追加 orchestrator tools）；
+  `controller.ts` `setDefaultMcp` `$nin`/`$in` 同步三名；`mcp-dispatch` platform 链尾追加三分支。
+- **GraphQL 与会话隔离**：`schemas|resolvers/workgroup.ts` 只读查询（`workgroups`/`workgroup`/
+  `workgroupMessageBody`；后两者对不可见/不存在/已删除统一返回 null，对齐知识库先例，写操作仍抛错）+
+  `archiveWorkgroup`/`deleteWorkgroup`；`findAllByUser` 默认同时排除 `workflowInstanceId` 与
+  `workgroupInstanceId`，`setArchived` 拒绝工作组会话（`ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED`），
+  `matchWorkspaceSessions` 同步排除。
+- **只读与异常**：`sessionService.resolveReadOnlyReason` 增 `WORKGROUP_MEMBER_DESTROYED`（成员非 ACTIVE）/
+  `WORKGROUP_ARCHIVED`（归档/软删），覆盖 resume / sendSessionMessage / cancelGeneration（D18）；
+  `services/workgroup/member-status-sync.ts` 订阅 `onSessionStatus`，成员会话意外 `ended/removed` 时
+  ACTIVE→FAILED + failReason（D19，受控销毁/归档已先置 DESTROYED 不被覆盖）。
+- **测试**：`services/workgroup/service.test.ts`（T-WG1~8）、`handler.test.ts`（T-WGMCP1~9，含两处清单静态守卫）、
+  `graphql/schemas/workgroup.test.ts`（T-WGSCHEMA1 双写）、`migrations/030-workgroup-indexes.test.ts`（T-WGMIG1~3）、
+  `tests/api/src/agent-api/workgroup.test.ts`（API-WG1~5）、`tests/e2e/src/workgroup.spec.ts`（E2E-WG*）。
+
+### 工作组优化（#614）
+
+> 契约 `contracts/workgroup.graphql`（`CreateWorkgroupInput` / `WorkgroupMessageInput` / `createWorkgroup` /
+> `sendWorkgroupMessage` / `WorkgroupMemberKind.HUMAN` / `Workgroup.unreadForHuman` /
+> `WorkgroupMessage.unreadForHuman`）；提案 `docs/engineering/proposals/20261129-feat-workgroup-optimization.md`；
+> 计划 `docs/engineering/plan/20261129-feat-workgroup-optimization.md`。
+
+- **建组双链路**：私有 `createGroupCore(userId, params)` 统一 MCP `create()`（调用会话快照推导）与用户
+  `createByUser()`（显式 controller/acpServerType/controllerWorkspaceId/mode/model）——建组 → 生成
+  `@orchestrator` + `@人类` 两行 → `startMemberSession` → 回写 `orchestratorMemberId`，失败置 `FAILED`
+  保留行。`createByUser` 入口 `assertWorkspaceWritable`（普通 Error 归一 `FORBIDDEN` +
+  `global workspace is read-only`）→ 名称/目标校验 → 控制器可见集与 `controllerWorkspaceId` 归属校验
+  （统一 `Workspace not found` 不泄露存在性）→ 返回 `WorkgroupView`。
+- **`@人类`（slug=`human`，kind=`HUMAN`）**：建组自动生成、`state` 恒 ACTIVE、`sessionId` 恒 null；
+  `role_create` 拒绝保留 slug、`role_destroy` 拒绝销毁；`archiveGroup` 显式跳过（不置 DESTROYED、不关会话）；
+  `member-status-sync` 防御性跳过。无 MongoDB 迁移（kind 为字符串枚举）。
+- **人类发消息**：`sendMessageByHuman` 仅 `body` 必填——`human-message-defaults.ts` 兜底
+  `slug=human-<ts>-<shortId>`、`subject` 正文单行化前 80 字、`description` 前 200 字；`receivers` 缺省
+  `['orchestrator']`；归一后复用 `sendMessage(HUMAN_SLUG, …)`（同一鉴权/落库/调度，无第二套实现）。
+- **先停后发调度**：`sendMessage` 落库后 `void dispatchMessage(...).catch(warn)`——目标集合 = 定向或广播
+  （`@all`/空数组）展开，排除 sender 自身 / HUMAN / 非 ACTIVE / 空 sessionId；调度前会话文档不存在或
+  `status==='ended'` 跳过；每接收者进程内 `KeyedMutex`（`workgroup-dispatch:<workgroupId>:<slug>`）串行，
+  先 `cancelGeneration` 再 `addMessage(buildMessageNotification())`，两步 best-effort、不 resume、不写已读；
+  同一接收者按落库序保序、不同接收者并行。
+- **`@all`**：在成员存在性校验之前归一为 `receiverSlugs: []`；与具体 slug 混用 → `INVALID_PARAMS`。
+- **人类未读**：`human-unread.ts` 纯函数单一来源（`buildHumanUnreadFlags` 同时产出单条标记与聚合计数）；
+  `get`/`listMessages`/`listUnread` 装配 `unreadForHuman`；`getMessageBodyForUser`（GraphQL
+  `workgroupMessageBody`）返回正文前幂等 upsert `(messageId,'human')` 已读（不改其他成员未读）。
+- **提示词/工具描述**：`workgroup-prompts.ts` 增补 `@all` 广播、被打断说明、`@人类` 角色、编排者整理转发
+  人类消息职责与合成通知模板；`platform-servers.ts` 的 `message_send.receivers` 描述同步 `@all`。
+- **测试**：`service.test.ts` 的 T-WGO1~12、`human-unread.test.ts` T-WGO10、
+  `human-message-defaults.test.ts` T-WGO4a、`handler.test.ts` T-WGMCP10~11、
+  `graphql/schemas/workgroup.test.ts` T-WGSCHEMA1 扩展、`graphql/resolvers/workgroup.test.ts`。
 
 ## Related Rules
 
@@ -798,7 +957,8 @@ pnpm run start   # Start production server
 - **逐文件解析（`parseRepoTemplate` 纯函数）**：JSON 语法 → 顶层形状（`name` 非空 string / `description` 可选 string /
   `nodes` 非空数组）→ 节点字段类型归一（`prompts/artifactTitles/dependsOn` 字符串数组等）→ `validateTemplateGraph`
   （错误文案原样透传）；逐文件隔离，输出按 `fileName` 排序。`RepoWorkflowTemplate` 追加 `nodes` 节点图（valid=true 时非空）。
-- **`configureFromRepo`**：工作区可见性 → `controllerId` 推导 → **仅 `type='cloud'`**（否则 `repo workflow only supports cloud host`）
+- **`configureFromRepo`**：工作区可见性 → `controllerId` 推导 → **仅 `type=cloud` / `type=local`**（#613 D7；否则
+  `repo workflow only supports cloud host or local controller`，常量 `REPO_WORKFLOW_UNSUPPORTED_CONTROLLER` 单一来源）
   → `fileName` 归一（trim 非空、`.json` 结尾、不含 `/`/`\`/`..`/NUL，否则 `invalid template file name`）→ `name` 1~64
   （否则 `invalid workflow name`）→ `normalizeConfiguredNodes` + `validateTemplateGraph` + `validateAgentConfigs`
   （与 `configureFromContent` 完全一致）→ 落库 `sourceKind:'REPO'`、`sourceRepoPath:'.zag/workflow/templates/<fileName>'`、
@@ -868,3 +1028,41 @@ pnpm run start   # Start production server
 - **创建链路**：`CreateCloudHostInput.specId` 必填；`cloud-host-service.create` 在扣费/落库前 `findVisibleById`，不可见/不存在抛 `spec not found`（已列 resolver 白名单）；落 `cloudhosts.specId/specName/specCpu/specMemoryGi/specEphemeralStorageGi` 快照并随 `startHarness` 下发 `spec`（旧链路无该字段）。规格删除/修改只影响后续创建（计费与展示均以快照为准，不回查规格表）。
 - **GraphQL**：`cloudHostSpecs`（每档 `hourlyCredits` 经 `/internal/billing/spec-quote` 填充；失败降级 `fallbackSpecHourlyCredits` 本地默认价并 warn，常量与 admin-api `pricing.ts` 同步）、`cloudHostSpecBillingQuote(specId)`（实时报价 + 余额）、`CloudHost.spec` 字段级 resolver（按快照装配，不回查规格表）。
 - **测试**：`cloud-host-spec-service.test.ts`（T-SPVIS/快照/降级）、`cloud-host-service.test.ts`（T-CHS1/2）；API 见 `tests/api/src/agent-api/cloud-host-spec.test.ts`。
+
+## 非云专属能力对本地控制器开放（#613）
+
+> 需求 #613；提案 `docs/engineering/proposals/20261129-feat-local-controller-feature-parity.md`；
+> 计划 `docs/engineering/plan/20261129-feat-local-controller-feature-parity.md`。云主机（`type=cloud`）行为零变更，
+> `type=github` 不在本期范围；controller-api / agent-gear 零改动。
+
+- **仓库知识库**：`repo-knowledge-bases.ts` 的 `listHosts` 追加本地候选（在线 `type=local` × 启用项目工作区各一条，
+  云候选在前）；`resolveHostForWorkspace` 为三查询统一解析（云 RUNNING 云电脑 / 本地 `type=local`），
+  错误口径 `Workspace not found` → 扫描失败 `repo knowledge base scan failed`；输出 `controllerId/controllerName`
+  （云=`CloudHost._id/name`、本地=`Controller._id/name`），旧 `cloudHostId/cloudHostName` 同值 + deprecated。
+- **项目工作流模板**：`configureFromRepo` 允许 cloud/local（`REPO_WORKFLOW_UNSUPPORTED_CONTROLLER` 单一文案）；
+  `repo-templates.ts` 零改动（online + 2.18.0 门禁本就不区分类型）。
+- **Git 提交人设置**：服务端零逻辑改动（`sessionService.create` 对任意控制器生效）；仅文案/AGENTS 口径修正。
+- **本地控制器版本展示**：`Controller.agentGearVersion` 字段级 resolver（`resolvers/controller.ts`）——
+  仅 `type=local` 求值；`currentVersion=Controller.version`、`latestVersion=getLatestAgentGearVersion()`
+  （失败 null）、`upgradeAvailable` 两者非空且不等；**不下发 `agent-gear:upgrade`**（本地不做远程升级）。
+  契约/schema 落 `agent-controller.graphql` 的 `extend type Controller` 与 `type AgentGearVersion`（双写守卫
+  `schemas/controller.test.ts`）。
+- **Issues 联动**：`CloudHostIssuesLinkage.controllerWorkspaceId`（可空；本地必填且属于该控制器、仓库恰好 1 个，
+  云电脑 null 继续从 `CloudHost.workspaceId` 推导）；唯一索引升级为
+  `uniq_cloud_host_issues_linkage_workspace_label {controllerId, controllerWorkspaceId, labelNameLower}`
+  （迁移 `031-issues-linkage-workspace-label-index` 先建后删、存量不回填）；触发幂等闸
+  `uniq_issue_workflow_trigger` 升级为 `{controllerId, repoFullName, labelName, issueId, linkageId}`
+  （迁移 `032-issue-trigger-linkage-index` 同名替换，同控制器不同工作区复用同标签时两条配置各自触发一次）；
+  `requireSupportedController` 允许
+  cloud/local（`controller not supported: only cloud host or local controller`）；`prepareWorkspace` 本地分支
+  `status==='online'` + 工作区存在 → 直接 `markWorkspaceReady`（跳过 clone/setup，失败码
+  `LOCAL_CONTROLLER_OFFLINE` / `LOCAL_WORKSPACE_NOT_READY`，不降级）并复制 `controllerWorkspaceId`
+  到 `IssueWorkflowTrigger.workspaceId`；`resolveWorkspace` 在 `Controller.workspaceId` 缺失时回退联动配置租户的全局工作区。
+  删除单条配置 `remove`：本地先按配置标签 × 仓库 best-effort `deleteIssueLabel`（404 视为成功、失败不阻断）再删行；
+  云电脑仅删配置行（标签保留，零变化）。
+- **解绑级联（D5）**：`controllerService.unbind` 对 local 控制器 best-effort 清理该控制器 REPO 来源已配置工作流
+  （`deleteRepoScopedByController`）与 Issues 联动配置 + 标签（`cleanup` → `deleteByController`），失败仅告警不阻断。
+- **测试**：`repo-knowledge-bases.test.ts`（T-LKB1/3/4/5）、`configured.repo.test.ts`（T-LRW1）、
+  `controller.test.ts`（T-LRW3）、`cloud-host-issues-linkage.test.ts`（T-LIL1~4）、
+  `issues-event-handler.local.test.ts`（T-LIEH1~3）、`031-issues-linkage-workspace-label-index.test.ts`（T-MIG31）、
+  `graphql/resolvers/controller.test.ts`（T-LGV1/2）、`graphql/schemas/controller.test.ts`（T-LCP-SCH1）。

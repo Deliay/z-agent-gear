@@ -46,8 +46,8 @@ const PLATFORM_SUPPORT: Record<string, PlatformSupport> = {
   'session.list': 'full',
   'session.delete': 'full',
   'session.fork': 'none',
-  'session.additionalDirectories': 'none',
-  'prompt.image': 'none',
+  'session.additionalDirectories': 'full',
+  'prompt.image': 'full',
   'prompt.audio': 'none',
   'prompt.embeddedContext': 'none',
   'auth.login': 'none',
@@ -112,8 +112,6 @@ const SOURCE_FIELD: Record<string, string> = {
 
 const PLATFORM_LIMITATION: Partial<Record<string, string>> = {
   'session.fork': '平台暂未提供入口',
-  'session.additionalDirectories': '平台暂未提供入口',
-  'prompt.image': '平台暂未提供附件入口',
   'prompt.audio': '平台暂未提供附件入口',
   'prompt.embeddedContext': '平台暂未提供附件入口',
   'auth.login': '平台暂未提供认证入口',

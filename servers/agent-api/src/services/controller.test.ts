@@ -32,12 +32,27 @@ vi.mock('../models/mcp-server.js', () => ({
   },
 }));
 
+vi.mock('./workflow/configured.js', () => ({
+  configuredWorkflowService: {
+    deleteRepoScopedByController: vi.fn().mockResolvedValue(0),
+  },
+}));
+
+vi.mock('./cloud-host-issues-linkage.js', () => ({
+  cloudHostIssuesLinkageService: {
+    cleanup: vi.fn().mockResolvedValue({ deleted: [], failed: [] }),
+    deleteByController: vi.fn().mockResolvedValue(0),
+  },
+}));
+
 import { controllerService } from '../services/controller.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { McpServer } from '../models/mcp-server.js';
 import { evictKeyById } from '../services/key-cache.js';
 import { commandService } from './command.js';
+import { configuredWorkflowService } from './workflow/configured.js';
+import { cloudHostIssuesLinkageService } from './cloud-host-issues-linkage.js';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -170,6 +185,47 @@ describe('ControllerService', () => {
       expect(ControllerKey.deleteOne).not.toHaveBeenCalled();
       expect(Controller.deleteOne).not.toHaveBeenCalled();
     });
+
+    it('T-LRW3: 本地控制器解绑级联清理 REPO 工作流与 Issues 联动（best-effort）', async () => {
+      vi.mocked(Controller.findOne).mockResolvedValue({
+        keyId: { toString: () => 'key-local' },
+        type: 'local',
+      } as never);
+      vi.mocked(commandService.sendShutdown).mockResolvedValue();
+      vi.mocked(evictKeyById).mockResolvedValue(true);
+      vi.mocked(ControllerKey.deleteOne).mockResolvedValue({} as never);
+      vi.mocked(Controller.deleteOne).mockResolvedValue({} as never);
+
+      await expect(controllerService.unbind('ctrl-local', 'user1')).resolves.toBe(true);
+
+      expect(configuredWorkflowService.deleteRepoScopedByController).toHaveBeenCalledWith(
+        'ctrl-local',
+      );
+      expect(cloudHostIssuesLinkageService.cleanup).toHaveBeenCalledWith('user1', 'ctrl-local');
+      expect(cloudHostIssuesLinkageService.deleteByController).toHaveBeenCalledWith('ctrl-local');
+      expect(Controller.deleteOne).toHaveBeenCalledWith({ _id: 'ctrl-local' });
+    });
+
+    it('T-LRW3b: 级联清理失败不阻断解绑', async () => {
+      vi.mocked(Controller.findOne).mockResolvedValue({
+        keyId: { toString: () => 'key-local' },
+        type: 'local',
+      } as never);
+      vi.mocked(configuredWorkflowService.deleteRepoScopedByController).mockRejectedValueOnce(
+        new Error('boom'),
+      );
+      vi.mocked(cloudHostIssuesLinkageService.cleanup).mockRejectedValueOnce(new Error('boom'));
+      vi.mocked(cloudHostIssuesLinkageService.deleteByController).mockRejectedValueOnce(
+        new Error('boom'),
+      );
+      vi.mocked(commandService.sendShutdown).mockResolvedValue();
+      vi.mocked(evictKeyById).mockResolvedValue(true);
+      vi.mocked(ControllerKey.deleteOne).mockResolvedValue({} as never);
+      vi.mocked(Controller.deleteOne).mockResolvedValue({} as never);
+
+      await expect(controllerService.unbind('ctrl-local', 'user1')).resolves.toBe(true);
+      expect(Controller.deleteOne).toHaveBeenCalledWith({ _id: 'ctrl-local' });
+    });
   });
 
   describe('setWorktreeDir', () => {
@@ -283,6 +339,9 @@ describe('ControllerService', () => {
             'agent-custom-tools',
             'agent-knowledge-base-tools',
             'agent-gateway-tools',
+            'agent-workgroup-tools',
+            'agent-workgroup-member-tools',
+            'agent-workgroup-orchestrator-tools',
           ],
         },
       });

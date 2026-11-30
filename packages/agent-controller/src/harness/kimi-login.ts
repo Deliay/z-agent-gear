@@ -1,11 +1,16 @@
 import { spawn } from 'node:child_process';
+import { rm, readdir, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 /** 设备码有效期缺省值（实机 `Code expires in 1800s.`）。 */
 export const DEFAULT_KIMI_EXPIRES_IN_SECONDS = 1800;
 /** 登录等待上限：默认 30 分钟（与设备码一致），可 env 覆盖。 */
 export const DEFAULT_KIMI_LOGIN_WAIT_MS = 1_800_000;
-/** 进程内登录缓存 TTL（5 分钟）。 */
-export const DEFAULT_KIMI_AUTH_CACHE_TTL_MS = 300_000;
+/** 登出子命令等待上限（登出为秒级操作）。 */
+export const DEFAULT_KIMI_LOGOUT_WAIT_MS = 30_000;
+/** `kimi login` 凭据目录（相对容器主目录）。 */
+export const KIMI_CREDENTIALS_DIR = '.kimi-code/credentials';
 const MAX_URL_LENGTH = 2048;
 const MAX_USER_CODE_LENGTH = 64;
 const MAX_LINE_BYTES = 8 * 1024;
@@ -81,8 +86,33 @@ export function resolveKimiLoginWaitMs(env: NodeJS.ProcessEnv = process.env): nu
   return positiveIntFromEnv(env.KIMI_LOGIN_WAIT_MS, DEFAULT_KIMI_LOGIN_WAIT_MS);
 }
 
-export function resolveKimiAuthCacheTtlMs(env: NodeJS.ProcessEnv = process.env): number {
-  return positiveIntFromEnv(env.KIMI_AUTH_CACHE_TTL_MS, DEFAULT_KIMI_AUTH_CACHE_TTL_MS);
+/** 登录态：凭据目录（`~/.kimi-code/credentials`，可用 env 覆盖，测试注入）。 */
+export function resolveKimiCredentialsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.KIMI_CREDENTIALS_DIR;
+  if (override && override.trim().length > 0) return override;
+  return join(homedir(), KIMI_CREDENTIALS_DIR);
+}
+
+/**
+ * 登录态探测（D6）：仅判断凭据目录内是否存在 `*.json` 普通文件——**不读取、不解析**。
+ * 目录不存在/无权限/异常统一视为未登录；不抛错。
+ */
+export async function detectKimiLoggedIn(credentialsDir: string): Promise<boolean> {
+  try {
+    const entries = await readdir(credentialsDir);
+    for (const name of entries) {
+      if (!name.toLowerCase().endsWith('.json')) continue;
+      try {
+        const info = await stat(join(credentialsDir, name));
+        if (info.isFile()) return true;
+      } catch {
+        continue;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export interface KimiExitClassification {
@@ -322,6 +352,121 @@ export class KimiLoginFlow {
         this.killTimer = null;
         this.killChild('SIGTERM');
         finish({ state: 'failed', reason: 'timeout' });
+      }, this.waitMs);
+    });
+  }
+}
+
+export interface KimiLogoutOptions {
+  command?: string;
+  args?: string[];
+  waitMs?: number;
+  env?: NodeJS.ProcessEnv;
+  spawnFn?: KimiSpawnFn;
+  /** 凭据目录（缺省 `~/.kimi-code/credentials`，可注 test 目录）。 */
+  credentialsDir?: string;
+}
+
+export interface KimiLogoutResult {
+  success: boolean;
+  error?: string;
+  /** 是否走了「删除凭据目录」回退（`kimi logout` 不可用/失败）。 */
+  usedFallback: boolean;
+}
+
+/** 删除凭据目录（只删不读）；目录不存在视为成功。 */
+export async function removeKimiCredentials(credentialsDir: string): Promise<boolean> {
+  try {
+    await rm(credentialsDir, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+  }
+}
+
+/**
+ * 主动登出（D5）：优先 `kimi logout` 子命令，退出码 0 判成功；
+ * 子命令不可用（ENOENT）/失败时回退删除凭据目录——「删除或失效」双路径。
+ */
+export class KimiLogoutFlow {
+  private readonly command: string;
+  private readonly args: string[];
+  private readonly waitMs: number;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly spawnFn: KimiSpawnFn;
+  private readonly credentialsDir: string;
+
+  constructor(options: KimiLogoutOptions = {}) {
+    this.command = options.command ?? 'kimi';
+    this.args = options.args ?? ['logout'];
+    this.waitMs = options.waitMs ?? DEFAULT_KIMI_LOGOUT_WAIT_MS;
+    this.env = options.env ?? process.env;
+    this.spawnFn = options.spawnFn ?? (spawn as unknown as KimiSpawnFn);
+    this.credentialsDir = options.credentialsDir ?? resolveKimiCredentialsDir(this.env);
+  }
+
+  async run(): Promise<KimiLogoutResult> {
+    const exit = await this.runCommand();
+    if (exit.success) {
+      // 子命令成功：尽力清理本地凭据，失败不影响结果（CLI 已登出）。
+      await removeKimiCredentials(this.credentialsDir);
+      return { success: true, usedFallback: false };
+    }
+    const removed = await removeKimiCredentials(this.credentialsDir);
+    if (removed) {
+      return { success: true, usedFallback: true };
+    }
+    return { success: false, error: exit.error, usedFallback: true };
+  }
+
+  /** 执行 `kimi logout`；spawn 失败/超时/非零退出统一按失败返回（含脱敏摘要）。 */
+  private runCommand(): Promise<{ success: boolean; error?: string }> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (result: { success: boolean; error?: string }): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        resolve(result);
+      };
+
+      let child: ChildLike;
+      try {
+        child = this.spawnFn(this.command, this.args, { stdio: ['ignore', 'pipe', 'pipe'], env: this.env });
+      } catch (error) {
+        finish({ success: false, error: sanitizeErrorSummary((error as Error).message) });
+        return;
+      }
+
+      let stderr = '';
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderr.length < 4096) stderr += chunk.toString();
+      });
+      child.on('error', (error: Error) => {
+        finish({ success: false, error: sanitizeErrorSummary(error?.message ?? String(error)) });
+      });
+      child.on('exit', (code: number | null, signal?: NodeJS.Signals | null) => {
+        if (code === 0) {
+          finish({ success: true });
+          return;
+        }
+        const summary = stderr.trim().length > 0
+          ? stderr
+          : `kimi logout exited with ${code === null ? signal ?? 'unknown signal' : `code ${code}`}`;
+        finish({ success: false, error: sanitizeErrorSummary(summary) });
+      });
+
+      timer = setTimeout(() => {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          /* 进程可能已退出 */
+        }
+        finish({ success: false, error: 'kimi logout timed out' });
       }, this.waitMs);
     });
   }

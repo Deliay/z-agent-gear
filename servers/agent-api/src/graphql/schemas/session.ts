@@ -234,6 +234,10 @@ export const sessionTypeDefs = `#graphql
     permissionTimeoutAction: PermissionTimeoutAction
     workflowInstanceId: ID
     workflowNodeId: String
+    # 归属工作组（工作组角色会话才有，普通会话为 null）
+    workgroupInstanceId: ID
+    # 归属工作组成员（工作组角色会话才有，普通会话为 null）
+    workgroupMemberId: ID
     # 归档状态（true=已归档，收纳进侧边栏「已归档」分组；仅分组展示差异，不影响会话数据与进程）
     archived: Boolean!
     # 只读原因：null=可写；取值见 SessionReadOnlyReason。
@@ -244,7 +248,7 @@ export const sessionTypeDefs = `#graphql
     endedAt: String
   }
 
-  # 会话只读原因（统一只读判定的三场景，由服务端字段 resolver 实时计算，不落库）
+  # 会话只读原因（统一只读判定场景，由服务端字段 resolver 实时计算，不落库）
   enum SessionReadOnlyReason {
     # 项目工作区已删除
     WORKSPACE_MISSING
@@ -252,6 +256,10 @@ export const sessionTypeDefs = `#graphql
     CONTROLLER_MISSING
     # 云电脑已停止/销毁/删除
     CLOUD_HOST_DESTROYED
+    # 工作组角色已销毁（role_destroy / 归档后的成员会话）
+    WORKGROUP_MEMBER_DESTROYED
+    # 工作组已归档或已删除（全部成员会话只读）
+    WORKGROUP_ARCHIVED
   }
 
   # 删除工作区影响预查询（删除确认提示的连带会话数量；与实际连带归档共用同一匹配口径）
@@ -306,6 +314,12 @@ export const sessionTypeDefs = `#graphql
     updatedAt: String
   }
 
+  # 历史会话分页结果：nextCursor 为空表示末页
+  type HistorySessionPage {
+    sessions: [HistorySessionInfo!]!
+    nextCursor: String
+  }
+
   type ImportSessionResult {
     sessionId: ID!
     acpSessionId: String!
@@ -313,6 +327,36 @@ export const sessionTypeDefs = `#graphql
     success: Boolean!
     error: String
     messageCount: Int
+  }
+
+  type AuthenticateSessionPayload {
+    success: Boolean!
+    # 认证后是否仍需认证（成功=false；失败/超时=true）
+    authRequired: Boolean
+    # 失败原因（含超时 authentication timed out）
+    error: String
+  }
+
+  # 设置页主动发起 Harness 登录（复用 kimi login 设备码流程）
+  input StartHarnessLoginInput {
+    controllerId: ID!
+    serverType: AcpServerType! = kimi_code
+  }
+
+  type StartHarnessLoginPayload {
+    requestId: String!
+    # 命令是否已下发到控制器（终态由 SSE harness_login_required/resolved 收敛）
+    dispatched: Boolean!
+  }
+
+  input LogoutHarnessInput {
+    controllerId: ID!
+    serverType: AcpServerType! = kimi_code
+  }
+
+  type LogoutHarnessPayload {
+    requestId: String!
+    success: Boolean!
   }
 
   type DeleteHistorySessionPayload {
@@ -396,6 +440,8 @@ export const sessionTypeDefs = `#graphql
     # 经平台代理转发提供——会话仅获得既有代理地址与会话级密钥，真实 endpoint/凭据不出服务端。
     # 签发时校验条目存在且当前工作区可见（不可见/不存在 → custom mcp server not found）
     customMcpServerIds: [ID!]
+    # 附加工作目录（绝对路径）：透传 acp:start / session/new，Agent supportsAdditionalDirectories=true 时生效
+    additionalDirectories: [String!]
     # 拉起前选择的模式/模型；缺省使用工具默认值
     modeId: ID
     modelId: ID
@@ -409,7 +455,8 @@ export const sessionTypeDefs = `#graphql
     sessionMessages(sessionId: ID!, before: ID, limit: Int): [AcpMessage!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
     acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
-    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode): [HistorySessionInfo!]!
+    # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
+    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, cursor: String): HistorySessionPage!
     # Review 查询：status 过滤；sessionId 过滤；缺省返回当前用户全部（PENDING 在前）
     sessionReview(id: ID!): SessionReview
     sessionReviews(status: SessionReviewStatus, sessionId: ID): [SessionReview!]!
@@ -417,6 +464,8 @@ export const sessionTypeDefs = `#graphql
     sessionFileContent(sessionId: ID!, path: String!): SessionFileContent!
     # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序
     sessionInteractions(sessionId: ID!): [SessionInteraction!]!
+    # Harness 登录态探测：无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一 UNKNOWN（不抛错）
+    harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
   }
 
   extend type Mutation {
@@ -430,16 +479,29 @@ export const sessionTypeDefs = `#graphql
     workspaceArchiveImpact(id: ID!): WorkspaceArchiveImpact!
     # parts 为有序提示词片段（text/image）；parts 非空时以 parts 为准组装提示词，content 保留合并文本兼容。
     # 服务端过滤 trim 为空的文本片段，全空抛 BAD_USER_INPUT('empty prompt')。
+    # parts 为有序提示词片段（text/image）；attachments（image/audio/resource/resource_link）
+    # 归一进同一有序 parts 链路（parts 在前、attachments 追加），12MB 上限，非法 type 抛 BAD_USER_INPUT。
     sendSessionMessage(sessionId: ID!, content: String!, type: AcpMessageType = text, attachments: [MessageAttachmentInput!], parts: [PromptPartInput!]): AcpMessage!
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
     cancelGeneration(sessionId: ID!): Boolean!
-    resumeSession(id: ID!): ResumeSessionPayload!
+    # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
+    resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
     importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
     setSessionMode(sessionId: ID!, modeId: String!): Boolean!
     setSessionModel(sessionId: ID!, modelId: String!): Boolean!
+    # value 为字符串承载；服务端按 configOption.type 校验：boolean 仅接受 "true"/"false"
+    #（大小写归一）并转布尔下发；非法值抛 BAD_USER_INPUT；其他类型原样透传。
     setSessionConfigOption(sessionId: ID!, configId: String!, value: String!): Boolean!
     deleteHistorySession(sessionId: ID!, syncAgent: Boolean = true): DeleteHistorySessionPayload!
+    # 提交 ACP 认证（失败走 {success:false, authRequired:true, error}，含超时；非本人抛 Session not found）
+    authenticateAcpSession(sessionId: ID!, methodId: String!, input: JSON): AuthenticateSessionPayload!
+    # ACP 登出（成功 true；失败/超时抛 GraphQLError）
+    logoutAcpSession(sessionId: ID!): Boolean!
+    # 设置页主动发起 Harness 登录（仅下发命令并返回发起回执；离线/单飞行/版本过旧分别抛错）
+    startHarnessLogin(input: StartHarnessLoginInput!): StartHarnessLoginPayload!
+    # 设置页主动登出 Harness（kimi logout + 凭据目录回退删除；失败抛 GraphQLError）
+    logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!
     refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
     # 删除该 controllerId+acpServerType 的探测缓存并立即重新探测（失败返回空选项）
     refreshAcpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!

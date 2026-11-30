@@ -6,6 +6,7 @@ vi.mock('../../models/workflow-template.js', () => ({
     findOne: vi.fn(),
     create: vi.fn(),
   },
+  WORKFLOW_NODE_SESSION_BEHAVIORS: ['NEW_SESSION', 'ORIGINAL_SESSION'],
 }));
 
 import {
@@ -130,6 +131,86 @@ describe('validateTemplateGraph', () => {
 
   it('空节点数组拒绝', () => {
     expect(() => validateTemplateGraph([])).toThrow(/至少/);
+  });
+
+  it('T10: AI 节点会话行为枚举合法/缺省通过，非法值逐字拒绝', () => {
+    const valid = [
+      makeNode({ nodeKey: 'A' }),
+      aiNode({
+        nodeKey: 'n2',
+        name: '节点B',
+        dependsOn: ['A'],
+        reworkSessionBehavior: 'NEW_SESSION',
+        resumeSessionBehavior: 'ORIGINAL_SESSION',
+      }),
+    ];
+    expect(validateTemplateGraph(valid)).toEqual(['A', 'n2']);
+
+    const defaulted = [
+      makeNode({ nodeKey: 'A' }),
+      aiNode({ nodeKey: 'n2', name: '节点B', dependsOn: ['A'] }),
+    ];
+    expect(validateTemplateGraph(defaulted)).toEqual(['A', 'n2']);
+
+    const reworkInvalid = [
+      makeNode({ nodeKey: 'A' }),
+      aiNode({
+        nodeKey: 'n2',
+        name: '节点B',
+        dependsOn: ['A'],
+        reworkSessionBehavior: 'REWORK_OLD' as never,
+      }),
+    ];
+    expect(() => validateTemplateGraph(reworkInvalid)).toThrow(
+      'Invalid session behavior in template node "n2": reworkSessionBehavior="REWORK_OLD" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    );
+
+    const resumeInvalid = [
+      makeNode({ nodeKey: 'A' }),
+      aiNode({
+        nodeKey: 'n2',
+        name: '节点B',
+        dependsOn: ['A'],
+        resumeSessionBehavior: '' as never,
+      }),
+    ];
+    expect(() => validateTemplateGraph(resumeInvalid)).toThrow(
+      'Invalid session behavior in template node "n2": resumeSessionBehavior="" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    );
+
+    const nonString = [
+      makeNode({ nodeKey: 'A' }),
+      aiNode({
+        nodeKey: 'n2',
+        name: '节点B',
+        dependsOn: ['A'],
+        resumeSessionBehavior: 123 as never,
+      }),
+    ];
+    expect(() => validateTemplateGraph(nonString)).toThrow(
+      'Invalid session behavior in template node "n2": resumeSessionBehavior="123" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    );
+  });
+
+  it('T10b: HUMAN/FLAG 携带会话行为字段（含垃圾值）不校验', () => {
+    const nodes = [
+      makeNode({
+        nodeKey: 'A',
+        reworkSessionBehavior: 'GARBAGE' as never,
+        reworkCompactOriginalContext: 'yes' as never,
+        resumeSessionBehavior: 42 as never,
+        resumeCompactOriginalContext: 1 as never,
+      }),
+      makeNode({
+        nodeKey: 'F',
+        type: 'FLAG',
+        name: '旗帜',
+        stage: '需求',
+        dependsOn: ['A'],
+        reworkSessionBehavior: 'WHATEVER' as never,
+      }),
+    ];
+    expect(validateTemplateGraph(nodes)).toEqual(['A', 'F']);
   });
 });
 

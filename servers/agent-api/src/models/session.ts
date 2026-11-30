@@ -44,6 +44,9 @@ const sessionSchema = new mongoose.Schema({
   // 工作流打标（引擎内部创建节点会话时写入；GraphQL CreateSessionInput 不暴露）
   workflowInstanceId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkflowInstance' },
   workflowNodeId: { type: String },
+  // 工作组打标（workgroup-service 创建角色会话时写入；CreateSessionInput 不暴露，Session 输出只读透出）
+  workgroupInstanceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Workgroup' },
+  workgroupMemberId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkgroupMember' },
   // 归档时间（对齐 WorkflowInstance.archivedAt：null=未归档；仅分组展示差异，不影响进程与消息）
   archivedAt: { type: Date, default: null },
   // 项目工作区归属（create/import 落库；旧数据为 null 走 cwd/worktree scope 回退匹配）

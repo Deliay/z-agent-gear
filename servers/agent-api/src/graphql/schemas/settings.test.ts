@@ -21,10 +21,23 @@ describe('settings schema 契约双写守卫（T-SCHEMA2）', () => {
     expect(() => parse(settingsTypeDefs)).not.toThrow();
   });
 
-  it('SettingsOverview 14 个只读分支与契约逐字段一致', () => {
+  it('SettingsOverview 15 个只读分支与契约逐字段一致', () => {
     const contractFields = fieldsOf(CONTRACT, 'SettingsOverview');
-    expect(contractFields).toHaveLength(14);
+    expect(contractFields).toHaveLength(15);
     expect(fieldsOf(settingsTypeDefs, 'SettingsOverview')).toEqual(contractFields);
+  });
+
+  it('HarnessLoginStatus 枚举与契约逐项一致', () => {
+    const valuesOf = (source: string): string[] => {
+      const doc = parse(source);
+      const type = doc.definitions.find(
+        (definition) => definition.kind === 'EnumTypeDefinition' && definition.name.value === 'HarnessLoginStatus',
+      );
+      if (!type || type.kind !== 'EnumTypeDefinition') return [];
+      return type.values?.map((value) => value.name.value) ?? [];
+    };
+    expect(valuesOf(settingsTypeDefs)).toEqual(valuesOf(CONTRACT));
+    expect(valuesOf(CONTRACT)).toEqual(['LOGGED_IN', 'LOGGED_OUT', 'UNKNOWN']);
   });
 
   it('settingsOverview 查询双写存在', () => {

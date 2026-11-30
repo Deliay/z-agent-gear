@@ -20,6 +20,13 @@ const STOP_ACK_TIMEOUT_MS = 5_000;
 const STOP_MAX_RETRIES = 1;
 // acp:stop:ack:{sessionId} 的 TTL，与提案统一为 60s
 const STOP_ACK_TTL_SECONDS = 60;
+// acp:set-config-option 回执等待窗口：超时按失败处理（旧版 agent-gear 不回传 result 时防悬挂）
+const CONFIG_OPTION_ACK_TIMEOUT_MS = 15_000;
+// 回执错误文案上限（controller payload 不可信）
+const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
+const CONFIG_OPTION_ID_MAX_LENGTH = 200;
+// session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
+const SESSION_INFO_TITLE_MAX_LENGTH = 200;
 // 能力快照落库体积上限（features 固定 20 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
 
@@ -28,6 +35,50 @@ interface ACPSession {
   sessionId: string;
   controllerId: string;
   userId: string;
+}
+
+/** Session 认证状态写口径（D4：controller-api 单一写方，start / resume / acp:auth:required / 认证登出结果同源） */
+export interface SessionAuthStateUpdate {
+  /** 是否需要认证（true=待认证 / false=已认证） */
+  authRequired?: boolean;
+  /** Agent 声明的认证方式（缺省不覆盖既有值） */
+  authMethods?: unknown[];
+}
+
+/** 读取会话当前认证状态（认证结果发布口径：登出成功重发 auth:required 需保留 authMethods；登出失败保持原状态） */
+export async function readSessionAuthState(
+  sessionId: string,
+): Promise<{ authRequired: boolean; authMethods: unknown[] }> {
+  const session = await Session.findById(sessionId).lean();
+  const record = (session ?? {}) as { authRequired?: unknown; authMethods?: unknown };
+  return {
+    authRequired: record.authRequired === true,
+    authMethods: Array.isArray(record.authMethods) ? record.authMethods : [],
+  };
+}
+
+/**
+ * 统一写入 `sessions.authRequired` / `sessions.authMethods` 与能力缓存（`session:{id}:authRequired` /
+ * `:authMethods`，EX 86400）。仅写显式传入的字段，未传入字段保持原值（认证成功不清空 authMethods）。
+ */
+export async function applySessionAuthState(
+  sessionId: string,
+  state: SessionAuthStateUpdate,
+): Promise<void> {
+  const update: Record<string, unknown> = {};
+  if (state.authRequired !== undefined) update.authRequired = state.authRequired;
+  if (state.authMethods !== undefined) update.authMethods = state.authMethods;
+  if (Object.keys(update).length === 0) return;
+
+  await Session.findByIdAndUpdate(sessionId, update);
+
+  const redis = getRedisClient();
+  if (state.authMethods !== undefined) {
+    await redis.set(`session:${sessionId}:authMethods`, JSON.stringify(state.authMethods), 'EX', EXTERNAL_SESSION_CACHE_TTL);
+  }
+  if (state.authRequired !== undefined) {
+    await redis.set(`session:${sessionId}:authRequired`, String(state.authRequired), 'EX', EXTERNAL_SESSION_CACHE_TTL);
+  }
 }
 
 interface PendingRequest {
@@ -43,14 +94,20 @@ interface PendingRequest {
 export class ACPSessionManager {
   private registry: HarnessLoginRegistry;
   private readonly logger: ObservationLogger;
+  private readonly configOptionAckTimeoutMs: number;
 
   constructor(
     registry: HarnessLoginRegistry = harnessLoginRegistry,
     logger: ObservationLogger = rootLogger.child({ component: 'acp-session-manager' }),
+    configOptionAckTimeoutMs: number = CONFIG_OPTION_ACK_TIMEOUT_MS,
   ) {
     this.registry = registry;
     this.logger = logger;
+    this.configOptionAckTimeoutMs = configOptionAckTimeoutMs;
   }
+  // acp:set-config-option 在途等待：sessionId → configId → timer。
+  // 成功/失败回执清除；超时按失败推送（D4 防悬挂）。
+  private pendingConfigOptions = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
   private sessions = new Map<string, ACPSession>();
   private socketToSessions = new Map<string, Set<string>>();
   // MCP 转发归属记录：在 acp:start/acp:resume 发出时即登记（早于 start:result），
@@ -121,6 +178,7 @@ export class ACPSessionManager {
     cwd: string,
     mcpEndpoint?: { token: string; serverNames: string[] },
     initial?: { modeId?: string; modelId?: string },
+    additionalDirectories?: string[],
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
     let statusAtStart = 'creating';
     const settleStarting = this.trackStarting(sessionId);
@@ -151,6 +209,9 @@ export class ACPSessionManager {
       }
       if (initial?.modelId) {
         startPayload.modelId = initial.modelId;
+      }
+      if (additionalDirectories && additionalDirectories.length > 0) {
+        startPayload.additionalDirectories = additionalDirectories;
       }
       controllerSocket.emit('acp:start', withTraceMeta(startPayload));
       // 发出即登记 MCP 归属：真实 agent 会在 session/new 期间发起 MCP initialize，
@@ -189,7 +250,6 @@ export class ACPSessionManager {
         if (payload.configOptions) updateData.configOptions = payload.configOptions;
         if (payload.promptCapabilities) updateData.promptCapabilities = payload.promptCapabilities;
         if (payload.agentInfo) updateData.agentInfo = payload.agentInfo;
-        if (payload.authMethods) updateData.authMethods = payload.authMethods;
         if (payload.supportsAdditionalDirectories != null) {
           updateData.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
         }
@@ -197,16 +257,18 @@ export class ACPSessionManager {
           // 旧 controller 不上报时不覆盖历史快照（避免 undefined 抹掉）
           updateData.agentCapabilities = this.capCapabilitiesSnapshot(payload.capabilities);
         }
-        updateData.authRequired = Boolean(payload.authMethods?.length);
         await Session.findByIdAndUpdate(sessionId, updateData);
+        // 认证状态写口径与其他入口同源（D4）
+        await applySessionAuthState(sessionId, {
+          authRequired: Boolean(payload.authMethods?.length),
+          ...(payload.authMethods ? { authMethods: payload.authMethods } : {}),
+        });
         await this.cacheModes(sessionId, payload.modes, payload.currentModeId, payload.currentModel, payload.availableModels, payload.currentModelId);
         await this.cacheConfigOptions(sessionId, payload.configOptions);
         await this.cacheCapabilities(sessionId, {
           promptCapabilities: payload.promptCapabilities,
           agentInfo: payload.agentInfo,
-          authMethods: payload.authMethods,
           supportsAdditionalDirectories: payload.supportsAdditionalDirectories,
-          authRequired: payload.authMethods?.length ? true : undefined,
         });
         const statusExtra: Record<string, unknown> = {};
         if (payload.modes?.length) statusExtra.modes = payload.modes;
@@ -361,6 +423,23 @@ export class ACPSessionManager {
         await Session.findByIdAndUpdate(sessionId, { currentModeId: modeId });
         await this.publishStatus(sessionId, 'idling', undefined, { currentModeId: modeId });
       }
+    }
+
+    // Handle session_info_update（元信息事件，不落 AcpMessage、不进消息流）：
+    // title 非空且变更才写库 + 推送；同值高频重复幂等（D5/R6）。
+    if (message.sessionUpdate === 'session_info_update') {
+      const update = message as Record<string, unknown>;
+      const title = typeof update.title === 'string'
+        ? update.title.trim().slice(0, SESSION_INFO_TITLE_MAX_LENGTH)
+        : '';
+      if (!title) return;
+      const current = await Session.findById(sessionId).lean();
+      const currentTitle = (current as { title?: unknown } | null)?.title;
+      if (currentTitle === title) return;
+      await Session.findByIdAndUpdate(sessionId, { title });
+      const currentStatus = await this.getCurrentSessionStatus(sessionId);
+      await this.publishStatus(sessionId, currentStatus, undefined, { title });
+      return;
     }
 
     const rawContent = message;
@@ -599,6 +678,7 @@ export class ACPSessionManager {
     cwd: string,
     mcpEndpoint?: { token: string; serverNames: string[] },
     initial?: { modeId?: string; modelId?: string },
+    additionalDirectories?: string[],
   ): Promise<{ success: boolean; error?: string }> {
     const settleStarting = this.trackStarting(sessionId);
     try {
@@ -625,6 +705,9 @@ export class ACPSessionManager {
       }
       if (initial?.modelId) {
         resumePayload.modelId = initial.modelId;
+      }
+      if (additionalDirectories && additionalDirectories.length > 0) {
+        resumePayload.additionalDirectories = additionalDirectories;
       }
       controllerSocket.emit('acp:resume', withTraceMeta(resumePayload));
       // 同 acp:start：发出即登记 MCP 归属，覆盖 resume 启动窗口内的 MCP 握手
@@ -654,7 +737,6 @@ export class ACPSessionManager {
         if (payload.configOptions) updateData.configOptions = payload.configOptions;
         if (payload.promptCapabilities) updateData.promptCapabilities = payload.promptCapabilities;
         if (payload.agentInfo) updateData.agentInfo = payload.agentInfo;
-        if (payload.authMethods) updateData.authMethods = payload.authMethods;
         if (payload.supportsAdditionalDirectories != null) {
           updateData.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
         }
@@ -662,8 +744,12 @@ export class ACPSessionManager {
           // 旧 controller 不上报时不覆盖历史快照（避免 undefined 抹掉）
           updateData.agentCapabilities = this.capCapabilitiesSnapshot(payload.capabilities);
         }
-        updateData.authRequired = Boolean(payload.authMethods?.length);
         await Session.findByIdAndUpdate(sessionId, updateData);
+        // 认证状态写口径与其他入口同源（D4）
+        await applySessionAuthState(sessionId, {
+          authRequired: Boolean(payload.authMethods?.length),
+          ...(payload.authMethods ? { authMethods: payload.authMethods as unknown as Array<Record<string, unknown>> } : {}),
+        });
         await this.refreshSessionCache(sessionId);
         await this.cacheConfigOptions(sessionId, payload.configOptions);
         const statusExtra: Record<string, unknown> = {};
@@ -793,7 +879,93 @@ export class ACPSessionManager {
     if (!session) return false;
 
     session.controllerSocket.emit('acp:set-config-option', withTraceMeta({ sessionId, configId, value }));
+    this.registerConfigOptionPending(sessionId, configId);
     return true;
+  }
+
+  /** 下发配置项后登记回执等待（同 session+configId 重复下发以最后一次计时为准）。 */
+  private registerConfigOptionPending(sessionId: string, configId: string): void {
+    let byConfig = this.pendingConfigOptions.get(sessionId);
+    if (!byConfig) {
+      byConfig = new Map();
+      this.pendingConfigOptions.set(sessionId, byConfig);
+    }
+    const existing = byConfig.get(configId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      byConfig?.delete(configId);
+      if (byConfig?.size === 0) this.pendingConfigOptions.delete(sessionId);
+      void this.publishConfigOptionFailure(sessionId, configId, 'ACP set-config-option timeout');
+    }, this.configOptionAckTimeoutMs);
+    // 计时器不应阻止进程退出
+    if (typeof timer.unref === 'function') timer.unref();
+    byConfig.set(configId, timer);
+  }
+
+  private clearConfigOptionPending(sessionId: string, configId: string): void {
+    const byConfig = this.pendingConfigOptions.get(sessionId);
+    if (!byConfig) return;
+    const timer = byConfig.get(configId);
+    if (timer) clearTimeout(timer);
+    byConfig.delete(configId);
+    if (byConfig.size === 0) this.pendingConfigOptions.delete(sessionId);
+  }
+
+  private async publishConfigOptionFailure(sessionId: string, configId: string, error: string): Promise<void> {
+    try {
+      const currentStatus = await this.getCurrentSessionStatus(sessionId);
+      await this.publishStatus(sessionId, currentStatus, undefined, {
+        configOptionError: {
+          configId,
+          error: error.slice(0, CONFIG_OPTION_ERROR_MAX_LENGTH),
+        },
+      });
+    } catch (err) {
+      // 超时计时器以 void 调用：Redis/DB 异常不得成为未捕获 rejection
+      this.logger.warn({ sessionId, configId, err }, 'failed to publish config option failure');
+    }
+  }
+
+  /**
+   * `acp:set-config-option:result` 消费（契约 §2.21.1）：
+   * - 白名单校验：sessionId/configId 非空、success 布尔，非法整包丢弃 + warn；
+   * - 成功：清 pending（快照已由 acp:config-options 链路落库推送，零重复写）；
+   * - 失败：清 pending 并发布失败回执（session:status.configOptionError → SSE session_error）。
+   */
+  async handleSetConfigOptionResult(data: {
+    sessionId?: unknown;
+    configId?: unknown;
+    success?: unknown;
+    error?: unknown;
+  }): Promise<void> {
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    const configId = typeof data?.configId === 'string' ? data.configId : '';
+    if (
+      !sessionId || !configId
+      || sessionId.length > CONFIG_OPTION_ID_MAX_LENGTH
+      || configId.length > CONFIG_OPTION_ID_MAX_LENGTH
+      || typeof data.success !== 'boolean'
+    ) {
+      this.logger.warn(
+        { event: 'acp:set-config-option:result', hasSessionId: Boolean(sessionId), hasConfigId: Boolean(configId) },
+        'invalid set-config-option result payload ignored',
+      );
+      return;
+    }
+    this.clearConfigOptionPending(sessionId, configId);
+    if (data.success) return;
+    const error = typeof data.error === 'string' && data.error
+      ? data.error
+      : 'ACP set-config-option failed';
+    await this.publishConfigOptionFailure(sessionId, configId, error);
+  }
+
+  /** 会话结束/断线时清理该会话的全部回执等待，避免迟到超时误报。 */
+  private clearConfigOptionPendingForSession(sessionId: string): void {
+    const byConfig = this.pendingConfigOptions.get(sessionId);
+    if (!byConfig) return;
+    for (const timer of byConfig.values()) clearTimeout(timer);
+    this.pendingConfigOptions.delete(sessionId);
   }
 
   async publishConfigOptions(sessionId: string, configOptions: Array<Record<string, unknown>>): Promise<void> {
@@ -932,6 +1104,8 @@ export class ACPSessionManager {
       if (Array.isArray(extra.configOptions) && extra.configOptions.length) payload.configOptions = extra.configOptions;
       if (extra.promptCompleted === true) payload.promptCompleted = true;
       if (extra.initialConfigError) payload.initialConfigError = extra.initialConfigError;
+      if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
+      if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
     }
     await publish('session:status', payload);
   }
@@ -1095,6 +1269,7 @@ export class ACPSessionManager {
 
     // Clean up session mapping immediately
     this.unregisterRelayOwner(sessionId);
+    this.clearConfigOptionPendingForSession(sessionId);
     this.sessions.delete(sessionId);
     this.pendingInputs.delete(sessionId);
     const socketSessions = this.socketToSessions.get(controllerSocket.id);

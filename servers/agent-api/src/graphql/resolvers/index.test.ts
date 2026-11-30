@@ -53,4 +53,25 @@ describe('graphql resolver registry', () => {
       expect(fields[name].resolve).toEqual(expect.any(Function));
     }
   });
+
+  it('registers authenticateAcpSession / logoutAcpSession mutation resolvers（T-AGG2）', () => {
+    const mutationType = schema.getType('Mutation') as GraphQLObjectType;
+    const fields = mutationType.getFields();
+    expect(fields.authenticateAcpSession.resolve).toEqual(expect.any(Function));
+    expect(fields.logoutAcpSession.resolve).toEqual(expect.any(Function));
+  });
+
+  it('registers McpServer.systemAutoInjected（#615 派生字段登记守卫）', () => {
+    const fields = (schema.getType('McpServer') as GraphQLObjectType).getFields();
+    const resolve = fields.systemAutoInjected.resolve as
+      | ((root: { name: string }) => boolean)
+      | undefined;
+    // 漏登记 `resolvers/index.ts` 的 McpServer 键时，非空字段会因默认解析器返回 undefined 而报错
+    expect(resolve).toEqual(expect.any(Function));
+    expect(resolve?.({ name: 'agent-session-preview-tools' })).toBe(true);
+    expect(resolve?.({ name: 'agent-workgroup-member-tools' })).toBe(true);
+    // 用户可按需勾选的平台工具集不标记为自动注入
+    expect(resolve?.({ name: 'agent-workflow-admin-tools' })).toBe(false);
+    expect(resolve?.({ name: 'github-mcp' })).toBe(false);
+  });
 });

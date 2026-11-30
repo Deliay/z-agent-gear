@@ -2,8 +2,8 @@
 
 export type SidebarSectionKey = 'hosts' | 'workflows' | 'sessions' | 'knowledgeBases' | 'gateways'
 
-/** 一级导航轨对应的四大聚焦工作域 */
-export type ContextDomainKey = 'sessions' | 'workflows' | 'knowledgeBases' | 'hosts'
+/** 一级导航轨对应的五大聚焦工作域 */
+export type ContextDomainKey = 'sessions' | 'workflows' | 'workgroups' | 'knowledgeBases' | 'hosts'
 
 export const SIDEBAR_ACTIVE_DOMAIN_KEY = 'sidebar-active-domain'
 export const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed'
@@ -12,6 +12,7 @@ export const SIDEBAR_SECTIONS_KEY = 'sidebar-sections-expanded'
 const VALID_DOMAINS: ReadonlySet<string> = new Set<ContextDomainKey>([
   'sessions',
   'workflows',
+  'workgroups',
   'knowledgeBases',
   'hosts',
 ])
@@ -58,6 +59,7 @@ export function persistSidebarCollapsed(collapsed: boolean): void {
 export function domainFromPathname(pathname: string): ContextDomainKey | null {
   if (pathname.startsWith('/sessions')) return 'sessions'
   if (pathname.startsWith('/workflows')) return 'workflows'
+  if (pathname.startsWith('/workgroups')) return 'workgroups'
   if (pathname.startsWith('/knowledge-bases')) return 'knowledgeBases'
   return null
 }

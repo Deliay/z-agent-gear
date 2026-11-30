@@ -1,17 +1,13 @@
 import mongoose from 'mongoose';
 import { Controller } from '../models/controller.js';
 import { actorFilter } from './workspace-context.js';
+import { logger as rootLogger } from '../observability/logger.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { McpServer } from '../models/mcp-server.js';
 import { evictKeyById } from './key-cache.js';
 import { commandService } from './command.js';
-import { CLOUD_HOST_TOOLS_SERVER_NAME } from './cloud-host-tools.js';
-import { SESSION_PREVIEW_TOOLS_SERVER_NAME } from './session-preview-tools.js';
-import { VALUT_TOOLS_SERVER_NAME } from './valut-tools.js';
-import { CUSTOM_TOOLS_SERVER_NAME } from './custom-tools-mcp.js';
-import { KNOWLEDGE_BASE_TOOLS_SERVER_NAME } from './knowledge-base-tools.js';
-import { GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
+import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 
 export interface ControllerDefaultMcpInput {
   useAllEnabled: boolean;
@@ -21,6 +17,8 @@ export interface ControllerDefaultMcpInput {
 /** 云控制器（type=cloud）拒绝文案（契约错误表逐字；resolver 白名单透传的单一来源）。 */
 export const CLOUD_CONTROLLER_RENAME_REJECTED = 'cloud controller cannot be renamed';
 export const CLOUD_CONTROLLER_UNBIND_REJECTED = 'cloud controller cannot be unbound';
+
+const log = rootLogger.child({ component: 'controller-service' });
 
 export class ControllerService {
   async findAllByUser(userId: string): Promise<Record<string, unknown>[]> {
@@ -104,6 +102,11 @@ export class ControllerService {
     }
 
     const keyId = controller.keyId.toString();
+    const controllerType = String(controller.type ?? '');
+
+    // 解绑级联（D5）：清理该控制器下 REPO 来源已配置工作流与 Issues 联动配置（含仓库标签），
+    // best-effort——失败只告警、不阻断解绑（对齐 cloudHostService.delete 先例）。
+    await this.cascadeRepoScopedResources(id, userId, controllerType);
 
     // Send shutdown to connected controller
     await commandService.sendShutdown(keyId);
@@ -116,6 +119,40 @@ export class ControllerService {
     await Controller.deleteOne({ _id: id });
 
     return true;
+  }
+
+  /**
+   * 解绑 / 删除前级联清理控制器下的关联资源（best-effort，D5）：
+   * - REPO 来源已配置工作流（`deleteRepoScopedByController`）；
+   * - GitHub Issues 联动配置 + 仓库触发标签（`cleanup` → 失败仍 `deleteByController` 兜底）。
+   *
+   * 使用动态 import 规避「controller ↔ controller-workspace ↔ configured」模块环；
+   * 单步失败只告警，不阻断解绑（工作流平台来源与实例历史不受影响）。
+   */
+  private async cascadeRepoScopedResources(
+    controllerId: string,
+    userId: string,
+    controllerType: string,
+  ): Promise<void> {
+    if (controllerType !== 'local' && controllerType !== 'cloud') return;
+    try {
+      const { configuredWorkflowService } = await import('./workflow/configured.js');
+      await configuredWorkflowService.deleteRepoScopedByController(controllerId);
+    } catch (err) {
+      log.warn({ err, controllerId }, 'cascade configured workflows failed');
+    }
+    if (controllerType !== 'local') return;
+    try {
+      const { cloudHostIssuesLinkageService } = await import('./cloud-host-issues-linkage.js');
+      try {
+        await cloudHostIssuesLinkageService.cleanup(userId, controllerId);
+      } catch (err) {
+        log.warn({ err, controllerId }, 'cascade issues linkage cleanup failed');
+      }
+      await cloudHostIssuesLinkageService.deleteByController(controllerId);
+    } catch (err) {
+      log.warn({ err, controllerId }, 'cascade issues linkage delete failed');
+    }
   }
 
   async setWorktreeDir(id: string, userId: string, worktreeDir: string): Promise<Record<string, unknown> | null> {
@@ -155,33 +192,15 @@ export class ControllerService {
           _id: { $in: serverIds },
           userId,
           enabled: true,
-          name: {
-            $nin: [
-              CLOUD_HOST_TOOLS_SERVER_NAME,
-              SESSION_PREVIEW_TOOLS_SERVER_NAME,
-              VALUT_TOOLS_SERVER_NAME,
-              CUSTOM_TOOLS_SERVER_NAME,
-              KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-              GATEWAY_TOOLS_SERVER_NAME,
-            ],
-          },
+          name: { $nin: PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES },
         });
         if (selectable !== serverIds.length) {
-          // C-11：平台云工具服务由系统自动注入，不可手动选择——给出专用错误，
+          // C-11：系统自动注入的平台服务不可手动选择——给出专用错误，
           // 而不是笼统的「MCP 不存在」，便于前端提示可操作的原因。
           const platformSelected = await McpServer.exists({
             _id: { $in: serverIds },
             userId,
-            name: {
-              $in: [
-                CLOUD_HOST_TOOLS_SERVER_NAME,
-                SESSION_PREVIEW_TOOLS_SERVER_NAME,
-                VALUT_TOOLS_SERVER_NAME,
-                CUSTOM_TOOLS_SERVER_NAME,
-                KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-                GATEWAY_TOOLS_SERVER_NAME,
-              ],
-            },
+            name: { $in: PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES },
           });
           throw new Error(platformSelected ? 'MCP_SERVER_NOT_SELECTABLE' : 'MCP_SERVER_NOT_FOUND');
         }

@@ -8,24 +8,22 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { Workgroup } from '../models/workgroup.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { McpServer } from '../models/mcp-server.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { mcpEndpointService, type CustomMcpSnapshotEntry } from './mcp-endpoint.js';
-import { ensureCloudHostToolsServer, CLOUD_HOST_TOOLS_SERVER_NAME } from './cloud-host-tools.js';
-import {
-  ensureSessionPreviewToolsServer,
-  SESSION_PREVIEW_TOOLS_SERVER_NAME,
-} from './session-preview-tools.js';
-import { ensureValutToolsServer, VALUT_TOOLS_SERVER_NAME } from './valut-tools.js';
-import { ensureCustomToolsServer, CUSTOM_TOOLS_SERVER_NAME } from './custom-tools-mcp.js';
-import {
-  ensureKnowledgeBaseToolsServer,
-  KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-} from './knowledge-base-tools.js';
-import { ensureGatewayToolsServer, GATEWAY_TOOLS_SERVER_NAME } from './gateway-tools.js';
+import { ensureCloudHostToolsServer } from './cloud-host-tools.js';
+import { ensureSessionPreviewToolsServer } from './session-preview-tools.js';
+import { ensureValutToolsServer } from './valut-tools.js';
+import { ensureCustomToolsServer } from './custom-tools-mcp.js';
+import { ensureKnowledgeBaseToolsServer } from './knowledge-base-tools.js';
+import { ensureGatewayToolsServer } from './gateway-tools.js';
+import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
+import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
@@ -60,6 +58,60 @@ export interface PromptPartInput {
   data?: string;
   mimeType?: string;
   name?: string;
+  /** resource / resource_link 资源 URI */
+  uri?: string;
+  title?: string;
+  description?: string;
+  size?: number;
+}
+
+/** 附件输入（契约 MessageAttachmentInput）：image/audio/resource/resource_link 归一进 parts 链路 */
+export interface MessageAttachmentInput {
+  type: string;
+  data?: string | null;
+  mimeType?: string | null;
+  uri?: string | null;
+  text?: string | null;
+  name?: string | null;
+  description?: string | null;
+  size?: number | null;
+  title?: string | null;
+}
+
+const SUPPORTED_ATTACHMENT_TYPES = new Set(['image', 'audio', 'resource', 'resource_link']);
+
+/** 判断归一后的 parts 元素是否具备有效载荷（无效片段静默过滤，全空抛 BAD_USER_INPUT） */
+export function isEffectivePromptPart(part: PromptPartInput): boolean {
+  switch (part.type) {
+    case 'image':
+    case 'audio':
+      return typeof part.data === 'string' && part.data.length > 0;
+    case 'resource':
+      return Boolean(
+        (typeof part.uri === 'string' && part.uri.length > 0)
+        || (typeof part.text === 'string' && part.text.trim() !== '')
+        || (typeof part.data === 'string' && part.data.length > 0),
+      );
+    case 'resource_link':
+      return typeof part.uri === 'string' && part.uri.length > 0;
+    default:
+      return typeof part.text === 'string' && part.text.trim() !== '';
+  }
+}
+
+/** 附件归一为有序 parts 元素（与 PromptPartInput 同形） */
+export function attachmentToPromptPart(attachment: MessageAttachmentInput): PromptPartInput {
+  return {
+    type: attachment.type,
+    ...(typeof attachment.data === 'string' ? { data: attachment.data } : {}),
+    ...(typeof attachment.mimeType === 'string' ? { mimeType: attachment.mimeType } : {}),
+    ...(typeof attachment.uri === 'string' ? { uri: attachment.uri } : {}),
+    ...(typeof attachment.text === 'string' ? { text: attachment.text } : {}),
+    ...(typeof attachment.name === 'string' ? { name: attachment.name } : {}),
+    ...(typeof attachment.description === 'string' ? { description: attachment.description } : {}),
+    ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
+    ...(typeof attachment.title === 'string' ? { title: attachment.title } : {}),
+  };
 }
 
 /**
@@ -95,7 +147,9 @@ export function resolveInitialMcpServerIds(
 export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
   | 'CONTROLLER_MISSING'
-  | 'CLOUD_HOST_DESTROYED';
+  | 'CLOUD_HOST_DESTROYED'
+  | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_ARCHIVED';
 
 /** 统一只读判定所需的会话上下文（原始 lean 文档与 `mapSession` 输出均满足） */
 interface WritableSessionContext {
@@ -103,6 +157,9 @@ interface WritableSessionContext {
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
   worktreePath?: unknown;
+  /** 工作组角色会话打标（存在时叠加角色/工作组只读判定） */
+  workgroupInstanceId?: unknown;
+  workgroupMemberId?: unknown;
 }
 
 /** `archiveByWorkspace` / `matchWorkspaceSessions` 的工作区入参（原始文档与 `mapWorkspace` 输出均满足） */
@@ -178,10 +235,11 @@ export class SessionService {
     userId: string,
     options: { includeWorkflowSessions?: boolean; controllerId?: string; archived?: boolean } = {},
   ): Promise<Record<string, unknown>[]> {
-    // 默认排除工作流节点会话（workflowInstanceId != null）
+    // 默认排除工作流节点会话（workflowInstanceId != null）与工作组角色会话
+    // （workgroupInstanceId != null，由 /workgroups/:id 页面承载）
     const filter: Record<string, unknown> = options.includeWorkflowSessions
       ? { ...actorFilter(userId) }
-      : { ...actorFilter(userId), workflowInstanceId: null };
+      : { ...actorFilter(userId), workflowInstanceId: null, workgroupInstanceId: null };
     // 归档口径与节点会话排除正交：缺省/false=活跃（未归档），true=已归档
     filter.archivedAt = options.archived ? { $ne: null } : null;
     if (options.controllerId) {
@@ -211,6 +269,9 @@ export class SessionService {
     if (session.workflowInstanceId != null) {
       throw new Error('ARCHIVE_WORKFLOW_SESSION_UNSUPPORTED');
     }
+    if (session.workgroupInstanceId != null) {
+      throw new Error('ARCHIVE_WORKGROUP_SESSION_UNSUPPORTED');
+    }
     await Session.updateOne(
       { _id: id, ...actorFilter(userId) },
       { $set: { archivedAt: archived ? new Date() : null } },
@@ -239,7 +300,8 @@ export class SessionService {
 
   /**
    * `Session.readOnlyReason` 字段 resolver 入口（D5：与写路径同一判定函数的只读版，实时计算不落库）。
-   * 返回四态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED。
+   * 返回五态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED /
+   * WORKGROUP_MEMBER_DESTROYED / WORKGROUP_ARCHIVED。
    */
   async resolveSessionReadOnlyReason(
     session: Record<string, unknown>,
@@ -251,6 +313,8 @@ export class SessionService {
         controllerWorkspaceId: session.controllerWorkspaceId,
         cwd: session.cwd,
         worktreePath: session.worktreePath,
+        workgroupInstanceId: session.workgroupInstanceId,
+        workgroupMemberId: session.workgroupMemberId,
       },
       userId,
     );
@@ -261,6 +325,30 @@ export class SessionService {
     session: WritableSessionContext,
     userId: string,
   ): Promise<SessionReadOnlyReason | null> {
+    // 工作组角色会话：成员销毁 / 工作组归档或删除后一律只读（PRD 3.5、C0 不变量 2）。
+    // 先判工作组，避免归档后仍做控制器/工作区查询。
+    if (session.workgroupInstanceId) {
+      const group = await Workgroup.findOne({
+        _id: session.workgroupInstanceId as mongoose.Types.ObjectId,
+        ...actorFilter(userId),
+      })
+        .select('status archivedAt deletedAt')
+        .lean();
+      if (!group || (group as { deletedAt?: unknown }).deletedAt || group.status === 'ARCHIVED') {
+        return 'WORKGROUP_ARCHIVED';
+      }
+      if (session.workgroupMemberId) {
+        const member = await WorkgroupMember.findOne({
+          _id: session.workgroupMemberId as mongoose.Types.ObjectId,
+          ...actorFilter(userId),
+        })
+          .select('state')
+          .lean();
+        // 成员行缺失（数据清理）或状态非 ACTIVE（DESTROYED/FAILED）→ 会话不可继续
+        if (!member || member.state !== 'ACTIVE') return 'WORKGROUP_MEMBER_DESTROYED';
+      }
+    }
+
     const controllerRef = session.controllerId as mongoose.Types.ObjectId;
     const controller = await Controller.findOne({
       _id: controllerRef,
@@ -334,9 +422,16 @@ export class SessionService {
      * 缺省 / 显式 `[]` 均不注入。签发期校验条目存在且当前工作区可见。
      */
     customMcpServerIds?: string[];
+    /** 附加工作目录（透传 acp:start；Agent supportsAdditionalDirectories=true 时生效） */
+    additionalDirectories?: string[];
     /** 工作流内部打标（引擎编排节点会话时使用，不暴露到 GraphQL CreateSessionInput） */
     workflowInstanceId?: string;
     workflowNodeId?: string;
+    /** 工作组打标（workgroup-service 拉起角色会话时使用，不暴露到 GraphQL CreateSessionInput） */
+    workgroupInstanceId?: string;
+    workgroupMemberId?: string;
+    /** 工作组 token 作用域 slug（仅签发用，不落库；D3） */
+    workgroupMemberSlug?: string;
     /** 租户工作区归属（引擎内部链路显式传值；GraphQL 链路由 workspace-scope 插件写入） */
     resourceWorkspaceId?: string;
     /** 初始工作模式/模型（工作流节点配置，harness 会话启动时应用） */
@@ -405,22 +500,12 @@ export class SessionService {
     // 未显式指定（含 undefined）时按控制器 defaultMcp 解析；显式空数组表示不注入。
     let mcpServerIds = input.mcpServerIds;
     if (mcpServerIds === undefined) {
-      // 平台内置服务（agent-cloud-host-tools / agent-session-preview-tools / agent-valut-tools /
-      // agent-custom-tools / agent-knowledge-base-tools / agent-gateway-tools）仅由会话创建时自动并入
+      // 平台内置服务（见 PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES 单一来源）仅由会话创建时自动并入
       // （与前端可选列表口径一致），不作为「默认 MCP」候选（裁决 5：排除口径 $ne → $nin）。
       const enabledServers = await McpServer.find({
         userId,
         enabled: true,
-        name: {
-          $nin: [
-            CLOUD_HOST_TOOLS_SERVER_NAME,
-            SESSION_PREVIEW_TOOLS_SERVER_NAME,
-            VALUT_TOOLS_SERVER_NAME,
-            CUSTOM_TOOLS_SERVER_NAME,
-            KNOWLEDGE_BASE_TOOLS_SERVER_NAME,
-            GATEWAY_TOOLS_SERVER_NAME,
-          ],
-        },
+        name: { $nin: PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES },
       })
         .select('_id')
         .lean();
@@ -431,7 +516,7 @@ export class SessionService {
       );
     }
 
-    // 平台内置服务（上述六个）在下方自动并入，
+    // 平台内置服务（workgroup 三组 + 上述六个）在下方自动并入，
     // 不参与「用户所选 MCP 有效性」前置校验（平台 id 由装配点保证存在且启用）。
     const userSelectedMcpIds = mcpServerIds ?? [];
 
@@ -470,6 +555,12 @@ export class SessionService {
     {
       const gatewayToolsId = await ensureGatewayToolsServer(userId);
       mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), gatewayToolsId]));
+    }
+
+    // 工作组工具集（agent-workgroup-tools）：全部类型会话公共路径装配并去重（#608）。
+    {
+      const workgroupToolsId = await ensureWorkgroupToolsServer(userId);
+      mcpServerIds = Array.from(new Set([...(mcpServerIds ?? []), workgroupToolsId]));
     }
 
     const workspace = await ControllerWorkspace.findOne(
@@ -646,6 +737,8 @@ export class SessionService {
       ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
       ...(input.workflowInstanceId ? { workflowInstanceId: input.workflowInstanceId } : {}),
       ...(input.workflowNodeId ? { workflowNodeId: input.workflowNodeId } : {}),
+      ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
+      ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -682,6 +775,12 @@ export class SessionService {
             ? { instanceId: input.workflowInstanceId, nodeId: input.workflowNodeId }
             : undefined,
           customMcpServers,
+          input.workgroupInstanceId && input.workgroupMemberSlug
+            ? {
+                workgroupId: input.workgroupInstanceId,
+                memberSlug: input.workgroupMemberSlug,
+              }
+            : undefined,
         );
       } catch (err) {
         // 当会话显式携带 MCP 选择时 fail-fast：删除已创建的会话并抛错
@@ -702,6 +801,9 @@ export class SessionService {
       mcpEndpoint,
       ...(input.modeId ? { modeId: input.modeId } : {}),
       ...(input.modelId ? { modelId: input.modelId } : {}),
+      ...(input.additionalDirectories && input.additionalDirectories.length > 0
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
     });
 
     return this.mapSession(session.toObject());
@@ -845,15 +947,29 @@ export class SessionService {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
     if (!session) return false;
     if (session.status !== 'idling') return false;
-    const configOptions = (session as Record<string, unknown>).configOptions as unknown[] | undefined;
+    const configOptions = (session as Record<string, unknown>).configOptions as Array<Record<string, unknown>> | undefined;
     if (!configOptions || configOptions.length === 0) return false;
+
+    // 类型权威裁决（D1）：boolean 配置项仅接受 true/false（大小写归一）并转布尔下发；
+    // 其他类型字符串原样透传（既有行为零回归）；非法值不下发。
+    const definition = configOptions.find((option) => option.id === configId);
+    let commandValue: string | boolean = value;
+    if (definition?.type === 'boolean') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized !== 'true' && normalized !== 'false') {
+        throw new GraphQLError(`invalid boolean value for config option '${configId}'`, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      commandValue = normalized === 'true';
+    }
 
     const redis = getRedisClient();
     await publish('session:command', {
       type: 'acp:set-config-option',
       sessionId,
       configId,
-      value,
+      value: commandValue,
     });
     return true;
   }
@@ -873,7 +989,7 @@ export class SessionService {
     return true;
   }
 
-  async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }): Promise<{ success: boolean; status: string; error?: string }> {
+  async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }, additionalDirectories?: string[]): Promise<{ success: boolean; status: string; error?: string }> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) {
       return { success: false, status: 'ended', error: 'Session not found' };
@@ -911,6 +1027,11 @@ export class SessionService {
       // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
       ...(initial?.modeId ? { modeId: initial.modeId } : {}),
       ...(initial?.modelId ? { modelId: initial.modelId } : {}),
+      // 附加工作目录：Agent 明确不支持时不下发（优雅降级）；未知（旧快照）时透传由 bridge 裁决
+      ...(additionalDirectories && additionalDirectories.length > 0
+        && (session as { supportsAdditionalDirectories?: boolean }).supportsAdditionalDirectories !== false
+        ? { additionalDirectories }
+        : {}),
     });
     return { success: true, status: 'connecting' };
   }
@@ -971,6 +1092,7 @@ export class SessionService {
     const baseFilter: Record<string, unknown> = {
       controllerId: workspace.controllerId,
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       ...actorFilter(userId),
     };
     const exact: Record<string, unknown>[] = workspaceId
@@ -1207,19 +1329,25 @@ export class SessionService {
     return messages.reverse().map(this.mapMessage.bind(this));
   }
 
-  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[] }): Promise<Record<string, unknown>> {
+  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[] }): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
     let keptParts: PromptPartInput[] | undefined;
-    if (message.parts !== undefined) {
-      // 多片段输入（裁决 6/8）：服务端再过滤 trim 空文本片段 / 无 data 图片；
-      // 过滤后全空抛 BAD_USER_INPUT('empty prompt')；合并文本写 content（标题取自合并文本）；
-      // metadata = {parts}（全量含图片）；体积 >12MB 拒绝（Mongo 16MB 文档上限安全余量）。
-      const kept = message.parts.filter((part) =>
-        part.type === 'image'
-          ? typeof part.data === 'string' && part.data.length > 0
-          : typeof part.text === 'string' && part.text.trim() !== '',
-      );
+    const attachmentParts = (message.attachments ?? []).map((attachment) => {
+      if (!SUPPORTED_ATTACHMENT_TYPES.has(attachment.type)) {
+        throw new GraphQLError(`unsupported attachment type: ${attachment.type}`, {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      return attachmentToPromptPart(attachment);
+    });
+    const combinedParts = [...(message.parts ?? []), ...attachmentParts];
+    if (message.parts !== undefined || attachmentParts.length > 0) {
+      // 多片段输入（裁决 6/8）：服务端再过滤无效片段（文本 trim 空 / 图片音频无 data /
+      // 资源缺 uri 与内容）；过滤后全空抛 BAD_USER_INPUT('empty prompt')；
+      // 合并文本写 content（标题取自合并文本）；metadata = {parts}（全量，含非文本）；
+      // parts 在前、attachments 追加（保序）；体积 >12MB 拒绝（Mongo 16MB 文档上限安全余量）。
+      const kept = combinedParts.filter(isEffectivePromptPart);
       if (kept.length === 0) {
         throw new GraphQLError('empty prompt', { extensions: { code: 'BAD_USER_INPUT' } });
       }
@@ -1462,6 +1590,12 @@ export class SessionService {
         ? (session as any).workflowInstanceId.toString()
         : null,
       workflowNodeId: (session as any).workflowNodeId || null,
+      workgroupInstanceId: (session as any).workgroupInstanceId
+        ? (session as any).workgroupInstanceId.toString()
+        : null,
+      workgroupMemberId: (session as any).workgroupMemberId
+        ? (session as any).workgroupMemberId.toString()
+        : null,
       // 归档状态（契约 `Session.archived`；不透出 archivedAt 原文）
       archived: Boolean(session.archivedAt),
       // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）

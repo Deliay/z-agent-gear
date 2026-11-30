@@ -10,7 +10,6 @@ import {
   type FakeController,
   type FakeControllerOptions,
 } from './helpers';
-import { sectionToggle } from './phase4-helpers';
 
 /**
  * 仓库内建知识库 E2E（E2E-RKB1~6，需求 #545）。
@@ -21,7 +20,7 @@ import { sectionToggle } from './phase4-helpers';
  */
 
 const MONGODB_URI = process.env.MONGODB_URI ?? '';
-const KB_SECTION = '[data-testid="sidebar-section-knowledgeBases"]';
+const KB_SECTION = '[data-testid="sidebar-section-content-knowledgeBases"]';
 
 const scanFixture: Record<string, any> = {
   success: true,
@@ -98,6 +97,10 @@ async function insertCloudHost(input: {
 }) {
   const db = await mongoDb();
   const _id = new mongoose.Types.ObjectId();
+  // 多租户二期：独占型资源按租户工作区可见（个人全局工作区 id ≠ userId）
+  const globalWorkspace = await db
+    .collection('workspaces')
+    .findOne({ tenantId: new mongoose.Types.ObjectId(input.tenantId), type: 'global' });
   await db.collection('cloudhosts').insertOne({
     _id,
     userId: new mongoose.Types.ObjectId(input.userId),
@@ -108,7 +111,7 @@ async function insertCloudHost(input: {
     controllerId: new mongoose.Types.ObjectId(input.controllerId),
     keyId: new mongoose.Types.ObjectId(),
     workspaceId: new mongoose.Types.ObjectId(input.workspaceId),
-    resourceWorkspaceId: null,
+    resourceWorkspaceId: globalWorkspace ? globalWorkspace._id : null,
     deletedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -116,10 +119,24 @@ async function insertCloudHost(input: {
   return _id.toString();
 }
 
+async function openHost(page: Page, name: string | RegExp) {
+  const host = page.getByRole('button', {
+    name: typeof name === 'string' ? new RegExp(name) : name,
+  });
+  if ((await host.getAttribute('aria-expanded')) !== 'true') await host.click();
+}
+
+async function focusKnowledgeBases(page: Page) {
+  // 三层工作区外壳：先聚焦知识库分区，内容直接渲染（embedded 形态无折叠按钮）
+  await page.getByRole('button', { name: '聚焦知识库分区' }).click();
+  await expect(page.getByTestId('sidebar-section-content-knowledgeBases')).toBeVisible();
+}
+
 async function openRepoGroup(page: Page) {
-  await page.locator(sectionToggle('knowledgeBases')).click();
-  await expect(page.locator(KB_SECTION)).toBeVisible();
-  await expect(page.locator('[data-testid="repo-knowledge-base-section"]')).toBeVisible();
+  await focusKnowledgeBases(page);
+  await expect(page.locator('[data-testid="repo-knowledge-base-section"]')).toBeVisible({
+    timeout: 15000,
+  });
 }
 
 test.describe('仓库内建知识库 E2E', () => {
@@ -189,6 +206,18 @@ test.describe('仓库内建知识库 E2E', () => {
       workspaceId: emptyWorkspace.id,
       name: emptyHostName,
     });
+    // fake controller 默认注册为 local；云电脑夹具需回归真实类型（否则同时出现本地候选）
+    const db = await mongoDb();
+    await db.collection('controllers').updateMany(
+      {
+        _id: {
+          $in: [fake, oldFake, emptyFake].map(
+            (item) => new mongoose.Types.ObjectId(item.controllerId),
+          ),
+        },
+      },
+      { $set: { type: 'cloud' } },
+    );
     await page.close();
   });
 
@@ -218,7 +247,7 @@ test.describe('仓库内建知识库 E2E', () => {
   test('E2E-RKB2 逐级展开与只读预览；已截断/文件过大标示', async ({ page }) => {
     await loginViaUI(page, user.username);
     await openRepoGroup(page);
-    await page.getByRole('button', { name: /仓库云电脑/ }).click();
+    await openHost(page, '仓库云电脑');
 
     await expect(page.getByText('团队规范')).toBeVisible();
     await expect(page.getByTestId('repo-kb-source-badge').first()).toHaveText('zag');
@@ -227,13 +256,14 @@ test.describe('仓库内建知识库 E2E', () => {
 
     await page.getByRole('button', { name: /团队规范/ }).click();
     await expect(page.getByTestId('repo-kb-folder-node')).toContainText('guides');
-    await page.getByTestId('repo-kb-document-link').first().click();
+    await page.getByRole('button', { name: /guides/ }).click();
+    await page.getByTestId('repo-kb-document-link').filter({ hasText: 'git' }).click();
     await expect(page).toHaveURL(/\/knowledge-bases\/repo:.*\/guides\/git$/);
     await expect(page.getByTestId('knowledge-base-title')).toHaveText('Git 规范');
 
     // 已截断徽标与「文件过大」不可点击节点（二期 #559）
     await openRepoGroup(page);
-    await page.getByRole('button', { name: /仓库云电脑/ }).click();
+    await openHost(page, '仓库云电脑');
     await expect(page.getByTestId('repo-kb-truncated-badge')).toHaveText('已截断');
     await page.getByRole('button', { name: /错误文档库/ }).click();
     await expect(page.getByTestId('repo-kb-document-error')).toHaveText('文件过大');
@@ -247,9 +277,10 @@ test.describe('仓库内建知识库 E2E', () => {
   test('E2E-RKB3 预览 front matter 表格与只读（?edit=1 忽略）', async ({ page }) => {
     await loginViaUI(page, user.username);
     await openRepoGroup(page);
-    await page.getByRole('button', { name: /仓库云电脑/ }).click();
+    await openHost(page, '仓库云电脑');
     await page.getByRole('button', { name: /团队规范/ }).click();
-    await page.getByTestId('repo-kb-document-link').first().click();
+    await page.getByRole('button', { name: /guides/ }).click();
+    await page.getByTestId('repo-kb-document-link').filter({ hasText: 'git' }).click();
 
     const table = page.getByTestId('repo-kb-front-matter-table');
     await expect(table).toBeVisible();
@@ -272,7 +303,8 @@ test.describe('仓库内建知识库 E2E', () => {
     // 折叠态即可刷新（D10）；不在展开区提供独立刷新行
     const row = hostRow(page, '仓库云电脑');
     await expect(row.getByTestId('repo-kb-refresh')).toBeVisible();
-    await expect(page.locator('[data-testid="repo-kb-refresh"]')).toHaveCount(1);
+    // 仅目标 host 行一个刷新入口（其它候选云电脑各有自己的行内刷新）
+    await expect(row.getByTestId('repo-kb-refresh')).toHaveCount(1);
 
     scanFixture.sources[0].knowledgeBases[0].documents.push({
       path: 'new-doc.md',
@@ -280,7 +312,7 @@ test.describe('仓库内建知识库 E2E', () => {
     });
     try {
       await row.getByTestId('repo-kb-refresh').click();
-      await page.getByRole('button', { name: /仓库云电脑/ }).click();
+      await openHost(page, '仓库云电脑');
       await expect(page.getByText('团队规范')).toBeVisible();
       await page.getByRole('button', { name: /团队规范/ }).click();
       await expect(page.getByText('新增文档')).toBeVisible();
@@ -295,7 +327,9 @@ test.describe('仓库内建知识库 E2E', () => {
 
     const oldHost = page.getByRole('button', { name: new RegExp(oldHostName) });
     await expect(oldHost).toBeDisabled();
-    await expect(page.getByTestId('repo-kb-upgrade-hint')).toContainText('升级云电脑工作组件后可加载');
+    await expect(page.getByTestId('repo-kb-upgrade-hint')).toContainText(
+      '升级云电脑工作组件后可加载',
+    );
     expect(oldFake.scans).toHaveLength(0);
   });
 
@@ -315,7 +349,7 @@ test.describe('仓库内建知识库 E2E', () => {
     await expect(page.locator(KB_SECTION)).toContainText(name);
 
     // 未放置知识库的云电脑展开为空态
-    await page.getByRole('button', { name: new RegExp(emptyHostName) }).click();
+    await openHost(page, emptyHostName);
     await expect(page.getByText('未检测到仓库知识库')).toBeVisible();
     expect(emptyFake.scans.length).toBeGreaterThanOrEqual(1);
   });
@@ -363,7 +397,8 @@ test.describe('仓库内建知识库 E2E', () => {
     try {
       const userB = await createFrontUser(pageB);
       await loginViaUI(pageB, userB.username);
-      await openRepoGroup(pageB);
+      // 无候选主机时 repo 分组不渲染，只校验知识库分区空态
+      await focusKnowledgeBases(pageB);
       await expect(pageB.getByText('暂无知识库')).toBeVisible();
     } finally {
       await pageB.close();
@@ -384,7 +419,8 @@ test.describe('仓库内建知识库 E2E', () => {
       const name = body.data.createKnowledgeBase.name as string;
 
       await loginViaUI(pageC, userC.username);
-      await openRepoGroup(pageC);
+      // 平台非空但无候选主机：repo 分组不渲染，只校验平台库与空态口径
+      await focusKnowledgeBases(pageC);
       await expect(pageC.getByText('暂无知识库')).toHaveCount(0);
       await expect(pageC.locator(KB_SECTION)).toContainText(name);
     } finally {
@@ -395,10 +431,10 @@ test.describe('仓库内建知识库 E2E', () => {
   test('E2E-RKB9 docs 一层文件夹来源：独立徽标、可展开并阅读文档', async ({ page }) => {
     await loginViaUI(page, user.username);
     await openRepoGroup(page);
-    await page.getByRole('button', { name: /仓库云电脑/ }).click();
+    await openHost(page, '仓库云电脑');
 
     const badge = page
-      .locator('[data-testid="repo-kb-item-"]')
+      .locator('[data-testid^="repo-kb-item-"]')
       .filter({ hasText: '仓库指南' })
       .getByTestId('repo-kb-source-badge');
     await expect(badge).toHaveText('docs/');
@@ -407,9 +443,9 @@ test.describe('仓库内建知识库 E2E', () => {
     await page.getByRole('button', { name: /仓库指南/ }).click();
     await page.getByRole('button', { name: 'api' }).click();
     await expect(page.getByText('rest')).toBeVisible();
-    await page.getByTestId('repo-kb-document-link').first().click();
+    await page.getByTestId('repo-kb-document-link').filter({ hasText: 'rest' }).click();
     await expect(page).toHaveURL(/\/knowledge-bases\/repo:.*docs-root.*\/api\/rest$/);
-    await expect(page.getByTestId('knowledge-base-title')).toHaveText('rest');
+    await expect(page.getByTestId('knowledge-base-title')).toHaveText('REST 指南');
     await expect(page.getByTestId('repo-knowledge-base-content')).toContainText('REST 指南');
   });
 

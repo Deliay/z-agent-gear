@@ -1,0 +1,135 @@
+# Workgroup（工作组）契约
+# 关联 PRD: docs/product/draft/20261129-workgroup-optimization.md
+# 关联提案: docs/engineering/proposals/20261129-feat-workgroup-optimization.md
+# 关联实现计划: docs/engineering/plan/20261129-feat-workgroup-optimization.md
+#
+# 写入口 = 角色级写收敛在平台 MCP（agent-workgroup-tools / agent-workgroup-member-tools /
+# agent-workgroup-orchestrator-tools）+ 用户侧 createWorkgroup / sendWorkgroupMessage 两个
+# GraphQL 入口；其余 GraphQL 以只读查询为主，仅保留归档/删除两个生命周期变更。
+#
+# 错误口径：resolver wrap() 逐字透传 WorkgroupError 文案与
+# `global workspace is read-only`；未命中一律收敛 `internal error`。
+
+enum WorkgroupStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum WorkgroupMemberKind {
+  ORCHESTRATOR
+  MEMBER
+  # 人类参与者：建组自动生成、不可销毁、不可占用、无会话（sessionId 恒 null）
+  HUMAN
+}
+
+# 成员状态机：CREATING → ACTIVE / FAILED → DESTROYED（一律 CAS，见提案 §4.1）
+# HUMAN 为例外：恒 ACTIVE，不参与状态机
+enum WorkgroupMemberState {
+  CREATING
+  ACTIVE
+  DESTROYED
+  FAILED
+}
+
+type Workgroup {
+  id: ID!
+  name: String!
+  status: WorkgroupStatus!
+  controllerId: ID!
+  workspaceId: ID!
+  createdAt: String!
+  # 发给 @人类（含广播）且未读的消息数（计算字段，非持久化）
+  unreadForHuman: Int!
+  # 全部成员（含 orchestrator 与 @人类）
+  members: [WorkgroupMember!]!
+  # 消息元数据（不含正文；正文经 workgroupMessageBody 按需取）
+  messages: [WorkgroupMessage!]!
+}
+
+type WorkgroupMember {
+  id: ID!
+  # 工作组内唯一；orchestrator 恒为 "orchestrator"，@人类 恒为 "human"
+  slug: String!
+  kind: WorkgroupMemberKind!
+  # 角色主题
+  subject: String!
+  # 当前状态·主题（status_update 写入）
+  statusSubject: String
+  # 当前状态·描述（status_update 写入）
+  statusDescription: String
+  state: WorkgroupMemberState!
+  # 当前会话（销毁后保留供只读回看；HUMAN 恒 null）
+  sessionId: ID
+  createdAt: String!
+  destroyedAt: String
+}
+
+type WorkgroupMessage {
+  id: ID!
+  # 工作组内唯一（消息标识）
+  slug: String!
+  subject: String!
+  description: String!
+  # 发送者角色 slug
+  sender: String!
+  # 接收者角色 slug；空数组 = 全员广播
+  receivers: [String!]!
+  # 该消息对 @人类 未读（含广播，排除 @人类 自己发送）
+  unreadForHuman: Boolean!
+  createdAt: String!
+}
+
+type WorkgroupMessageBody {
+  id: ID!
+  body: String!
+}
+
+# 用户主动创建工作组的入参（对齐 NewSessionDialog 口径）
+input CreateWorkgroupInput {
+  # 工作组名称（trim 后 1~64 字符）
+  name: String!
+  # 工作组目标（必填，≤2000 字符；写入 @orchestrator 初始提示词）
+  goal: String!
+  controllerId: ID!
+  # Harness / ACP 类型
+  acpServerType: String!
+  # 所选控制器下的项目工作区
+  controllerWorkspaceId: ID!
+  modeId: String
+  modelId: String
+}
+
+# 人类发消息入参：仅 body 必填，其余由服务端兜底
+input WorkgroupMessageInput {
+  # 消息标识；缺省由服务端生成 human-<ts>-<shortId>
+  slug: String
+  # 消息主题；缺省取正文单行化前 80 字
+  subject: String
+  # 消息描述；缺省取正文前 200 字
+  description: String
+  body: String!
+  # 接收者角色 slug；缺省默认 @orchestrator，空数组/@all = 全员广播
+  receivers: [String!]
+}
+
+extend type Query {
+  # 当前用户可见的工作组（不含已删除；包含已归档，由 status 区分）
+  workgroups: [Workgroup!]!
+  workgroup(id: ID!): Workgroup
+  # 消息正文按需单独取（列表查询不含 body）。
+  # 该查询不改变其他成员的未读，但会记 @人类 自身已读（(messageId, 'human')），
+  # 用于人类展开正文时收敛未读高亮与侧边栏徽标。人类只读预览的既有权限口径不变。
+  workgroupMessageBody(id: ID!): WorkgroupMessageBody
+}
+
+extend type Mutation {
+  # 用户主动创建：建组 + 生成 @orchestrator 与 @人类 + 立即拉起 @orchestrator 会话
+  createWorkgroup(input: CreateWorkgroupInput!): Workgroup!
+  # 人类发消息：sender 恒为 @人类；缺省 slug/subject/description 自动补齐，
+  # 缺省 receivers 默认 @orchestrator，并触发落库后「先停后发」调度
+  sendWorkgroupMessage(id: ID!, input: WorkgroupMessageInput!): WorkgroupMessage!
+  # 归档：结束全部成员会话（跳过 @人类），成员收敛 DESTROYED，工作组置 ARCHIVED（幂等）
+  archiveWorkgroup(id: ID!): Workgroup!
+  # 软删：先幂等走归档语义，再标记 deletedAt（查询默认过滤）
+  deleteWorkgroup(id: ID!): Boolean!
+}

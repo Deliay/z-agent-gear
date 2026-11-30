@@ -14,6 +14,15 @@
 # 本查询不轮询：仅设置页首次加载/显式 refetch 时求值一次（`githubAppUrl` 求值会签发
 # 一次性 OAuth state，不放大签发频率）。
 
+# Harness（Agent 工具）登录态（派生值，不落库）。
+# 判定口径 = agent-gear 对容器内 ~/.kimi-code/credentials/*.json 的存在性探测（只 stat，不读取不解析）。
+enum HarnessLoginStatus {
+  LOGGED_IN
+  LOGGED_OUT
+  # 无法判定（无在线 kimi_code 控制器 / 控制器版本过旧 / 探测超时或异常）
+  UNKNOWN
+}
+
 type SettingsOverview {
   # 替代 commitSettings
   commitSettings: CommitSettings!
@@ -43,6 +52,8 @@ type SettingsOverview {
   cloudStorageCapabilities: CloudStorageCapabilities!
   # 替代 cloudStorages(includeDestroyed:false)
   cloudStorages: [CloudStorage!]!
+  # 第 15 分支：Harness 登录态（在线 kimi_code 控制器派生；无候选/探测失败 degrade 为 UNKNOWN）
+  harnessLoginStatus: HarnessLoginStatus!
 }
 
 extend type Query {

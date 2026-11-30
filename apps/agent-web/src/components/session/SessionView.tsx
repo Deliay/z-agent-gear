@@ -20,6 +20,8 @@ import {
   SET_SESSION_MODEL,
   SET_SESSION_CONFIG_OPTION,
   ARCHIVE_SESSION,
+  AUTHENTICATE_ACP_SESSION,
+  LOGOUT_ACP_SESSION,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -35,14 +37,19 @@ import type {
   SessionReadOnlyReason,
   GetSessionInteractionsQuery,
   SessionInteractionEventPayload,
+  AuthMethodInfoData,
+  AuthenticateAcpSessionMutation,
+  LogoutAcpSessionMutation,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import SessionHeader from './SessionHeader';
+import SessionAuthCard from './SessionAuthCard';
 import MessageList from './MessageList';
 import InputBox from './InputBox';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
+import HarnessLoginNudge from './HarnessLoginNudge';
 import { useCommandState } from '../../hooks/useCommandState';
 import { useAgentCapabilities } from '../../hooks/useAgentCapabilities';
 import { threadToMarkdown, downloadThreadMarkdown } from '../../lib/export-thread';
@@ -94,11 +101,13 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
-/** 只读提示文案：三场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
+/** 只读提示文案：各场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
 const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   WORKSPACE_MISSING: '工作区已不存在，会话记录仅供只读回看。',
   CONTROLLER_MISSING: '控制器已不存在，会话记录仅供只读回看。',
   CLOUD_HOST_DESTROYED: '云电脑已销毁，会话记录仅供只读回看。',
+  WORKGROUP_MEMBER_DESTROYED: '角色已销毁，会话记录仅供只读回看。',
+  WORKGROUP_ARCHIVED: '工作组已归档，会话记录仅供只读回看。',
 };
 
 interface SessionViewProps {
@@ -115,7 +124,14 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
   // 断连「继续」确认后：会话 ready（SSE idling）时自动发送工作流继续提示词
   const autoPromptAfterResumeRef = useRef(false);
+  const authInitializedRef = useRef(false);
   const [closing, setClosing] = useState(false);
+  // ACP 认证引导（#628，D7）：会话维度状态，初态取 GraphQL Session.authRequired/authMethods，SSE 增量更新
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authMethods, setAuthMethods] = useState<AuthMethodInfoData[]>([]);
+  const [authSubmittingMethodId, setAuthSubmittingMethodId] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [modes, setModes] = useState<AgentModeData[]>([]);
@@ -133,6 +149,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [availableModels, setAvailableModels] = useState<AgentModelInfoData[]>([]);
   const [currentModelId, setCurrentModelId] = useState<string | null>(null);
   const [configOptions, setConfigOptions] = useState<SessionConfigOptionData[]>([]);
+  // 配置项设置失败提示（SSE session_error：configId + 文案）；快照回读后清除并修正展示
+  const [configOptionError, setConfigOptionError] = useState<{ configId: string; error: string } | null>(null);
   const { commands: availableCommands, updateCommands } = useCommandState();
   const client = useApolloClient();
 
@@ -297,6 +315,9 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
 
   const { data: sessionData, loading: sessionLoading, error: sessionError } = useQuery<GetSessionQuery>(GET_SESSION, {
     variables: { id },
+    // 只读原因由服务端实时判定（含工作组成员销毁/归档）：工作组页面在成员状态变化时重挂载，
+    // 必须 network 校验，避免 Apollo 缓存旧 readOnlyReason=null 掩盖只读态。
+    fetchPolicy: 'cache-and-network',
   });
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -338,6 +359,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [setSessionModel] = useMutation(SET_SESSION_MODEL);
   const [setSessionConfigOption] = useMutation<SetSessionConfigOptionMutation>(SET_SESSION_CONFIG_OPTION);
   const [archiveSession] = useMutation(ARCHIVE_SESSION);
+  const [authenticateAcpSession] = useMutation<AuthenticateAcpSessionMutation>(AUTHENTICATE_ACP_SESSION);
+  const [logoutAcpSession] = useMutation<LogoutAcpSessionMutation>(LOGOUT_ACP_SESSION);
 
   const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
     if (!id || parts.length === 0) return;
@@ -369,6 +392,12 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
       if (sessionData.session.availableModels) setAvailableModels(sessionData.session.availableModels as AgentModelInfoData[]);
       if (sessionData.session.currentModelId) setCurrentModelId(sessionData.session.currentModelId);
       if (sessionData.session.configOptions) setConfigOptions(sessionData.session.configOptions as SessionConfigOptionData[]);
+    }
+    // 认证初态只在首次加载时同步：mutation/SSE 已收敛的终态不被后续缓存刷新拉起（D7 幂等）
+    if (sessionData?.session && !authInitializedRef.current) {
+      authInitializedRef.current = true;
+      setAuthRequired(Boolean(sessionData.session.authRequired));
+      setAuthMethods((sessionData.session.authMethods ?? []) as AuthMethodInfoData[]);
     }
   }, [sessionData, id]);
 
@@ -439,14 +468,55 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         if (data.data.currentModeId) setCurrentModeId(data.data.currentModeId);
         if (data.data.availableModels) mergeModelSources(data.data.availableModels);
         if (data.data.currentModelId) setCurrentModelId(data.data.currentModelId);
-        if (data.data.configOptions != null) setConfigOptions(data.data.configOptions);
+        if (data.data.configOptions != null) {
+          setConfigOptions(data.data.configOptions);
+          // 快照（含成功回执后的真实值）到达即清除失败提示
+          setConfigOptionError(null);
+        }
         if (data.data.initialConfigError) setInitialConfigError(data.data.initialConfigError);
       } else if (data.type === 'config:changed') {
-        if (data.data.configOptions != null) setConfigOptions(data.data.configOptions);
+        if (data.data.configOptions != null) {
+          setConfigOptions(data.data.configOptions);
+          // 成功快照到达：清除失败提示并把展示修正为真实值
+          setConfigOptionError(null);
+        }
+      } else if (data.type === 'session_error') {
+        // 配置项设置失败（acp:set-config-option:result 失败/超时）：提示并保留快照展示
+        const configId = typeof data.data?.configId === 'string' ? data.data.configId : '';
+        const message = typeof data.data?.error === 'string' && data.data.error
+          ? data.data.error
+          : '设置配置项失败，请稍后重试';
+        if (configId) {
+          setConfigOptionError({ configId, error: message });
+          toast.error(`设置配置项失败：${message}`);
+        }
+      } else if (data.type === 'title:changed') {
+        // 实时 session_info_update：更新 Apollo cache，顶栏与会话列表标题实时刷新
+        const title = typeof data.data?.title === 'string' ? data.data.title : '';
+        if (title) {
+          client.cache.updateQuery<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => (previous?.session ? { ...previous, session: { ...previous.session, title } } : previous),
+          );
+        }
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
       } else if (data.type === 'model:changed') {
         if (data.data.modelId) setCurrentModelId(data.data.modelId);
+      } else if (data.type === 'auth:required') {
+        // Agent 声明需要认证（initialize 后 / 登出成功后），实时出现且无需刷新
+        setAuthMethods((data.data.authMethods ?? []) as AuthMethodInfoData[]);
+        setAuthRequired(true);
+        setAuthError(null);
+      } else if (data.type === 'auth:changed') {
+        // 认证结果状态变更：成功收起（幂等），失败保留卡片并展示原因
+        if (data.data.authRequired) {
+          setAuthRequired(true);
+          setAuthError(data.data.error ?? null);
+        } else {
+          setAuthRequired(false);
+          setAuthError(null);
+        }
       } else if (data.type === 'protocol-version-mismatch') {
         setProtocolMismatch({
           expectedVersion: data.data.expectedVersion,
@@ -464,7 +534,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -635,10 +705,12 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     try {
       const { data } = await setSessionConfigOption({ variables: { sessionId: id, configId, value } });
       if (data?.setSessionConfigOption === false) {
+        setConfigOptionError({ configId, error: '设置未生效' });
         toast.error('设置配置项失败，请稍后重试');
       }
     } catch (error) {
       logger.error({ err: error }, 'Failed to set config option');
+      setConfigOptionError({ configId, error: (error as Error).message || '设置失败' });
       toast.error('设置配置项失败，请稍后重试');
     }
   };
@@ -716,6 +788,51 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     );
   }
 
+  const handleAuthenticate = async (methodId: string, input?: Record<string, unknown>) => {
+      if (!id) return;
+      setAuthSubmittingMethodId(methodId);
+      setAuthError(null);
+      try {
+        const { data } = await authenticateAcpSession({
+          variables: {
+            sessionId: id,
+            methodId,
+            ...(input !== undefined ? { input } : {}),
+          },
+        });
+        const payload = data?.authenticateAcpSession;
+        if (payload?.success) {
+          setAuthRequired(false);
+          setAuthError(null);
+          toast.success('已认证');
+        } else {
+          setAuthError(payload?.error || '认证失败，请重试');
+        }
+      } catch (error) {
+        logger.error({ err: error }, 'Failed to authenticate ACP session');
+        setAuthError((error as Error).message || '认证失败，请重试');
+      } finally {
+        setAuthSubmittingMethodId(null);
+      }
+  };
+
+  const handleLogout = async () => {
+    if (!id) return;
+    setLoggingOut(true);
+    try {
+      await logoutAcpSession({ variables: { sessionId: id } });
+      toast.success('已登出');
+      // 登出 = 回到未认证状态：重新展示认证引导（authMethods 保留，可直接再认证）
+      setAuthRequired(true);
+      setAuthError(null);
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to logout ACP session');
+      toast.error((error as Error).message || '登出失败，请重试');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
   const handleExportThread = async () => {
     try {
       // R-1：导出前按 before 游标拉全历史，避免只导出 SSE 首帧已加载的窗口
@@ -782,6 +899,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
           updatedAt: sessionData.session.updatedAt,
           endedAt: sessionData.session.endedAt,
           archived: sessionData.session.archived,
+          authMethods: (sessionData.session.authMethods ?? []) as AuthMethodInfoData[],
         } : null}
         status={status}
         onClose={handleCloseSession}
@@ -795,6 +913,10 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         capabilitySession={sessionData?.session ?? null}
         readOnly={readOnly}
         onExport={handleExportThread}
+        onLogout={handleLogout}
+        loggingOut={loggingOut}
+        authRequired={authRequired}
+        authMethods={authMethods}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
         archiving={archiving}
         splitMode={splitMode}
@@ -803,7 +925,19 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
       />
+      {authRequired && (
+        <SessionAuthCard
+          authMethods={authMethods}
+          submittingMethodId={authSubmittingMethodId}
+          error={authError}
+          onSubmit={handleAuthenticate}
+        />
+      )}
       <PendingElicitationBanner sessionId={id} />
+      <HarnessLoginNudge
+        controllerId={sessionData?.session?.controllerId}
+        acpServerType={sessionData?.session?.acpServerType}
+      />
       {readOnly && readOnlyReason && (
         <div
           className="border-b border-border bg-muted/50 px-4 py-2 text-sm text-muted-foreground"
@@ -857,6 +991,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
               availableCommands={availableCommands}
               configOptions={configOptions}
               onSetConfigOption={handleSetConfigOption}
+              configOptionError={configOptionError}
               capabilities={capabilities}
             />
           )}

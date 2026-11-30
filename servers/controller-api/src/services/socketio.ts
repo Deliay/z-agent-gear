@@ -21,6 +21,7 @@ import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
+import { acpAuthService } from './acp-auth-service.js';
 import { gatewayRelayService } from './gateway-relay.js';
 import { permissionManager } from './permission-manager.js';
 import { elicitationManager } from './elicitation-manager.js';
@@ -448,6 +449,25 @@ export function createSocketIOServer(
       }
     });
 
+    // 设置项主动发起的登出/登录态探测结果（契约 §2.38.4 / §2.38.5）
+    onEvent(socket, 'harness:logout:result', async (data: { requestId: string; success: boolean; error?: string }) => {
+      if (!authenticated) return;
+      try {
+        await harnessLoginManager.handleLogoutResult(data);
+      } catch (error) {
+        logger.error({ event: 'harness:logout:result', err: error, requestId: data.requestId }, 'error handling harness logout result');
+      }
+    });
+
+    onEvent(socket, 'harness:login:status:result', async (data: { requestId: string; status: string }) => {
+      if (!authenticated) return;
+      try {
+        await harnessLoginManager.handleLoginStatusResult(data);
+      } catch (error) {
+        logger.error({ event: 'harness:login:status:result', err: error, requestId: data.requestId }, 'error handling harness login status result');
+      }
+    });
+
     onEvent(socket, 'acp:check:result', async (payload: { requestId: string; servers: Array<{ type: string; available: boolean; version?: string }> }) => {
       if (!authenticated) return;
       acpCapabilityDetector.handleCheckResult(payload.requestId, payload.servers);
@@ -512,6 +532,20 @@ export function createSocketIOServer(
       }
     });
 
+    onEvent(socket, 'acp:set-config-option:result', async (payload: {
+      sessionId: string;
+      success: boolean;
+      configId: string;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpSessionManager.handleSetConfigOptionResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:set-config-option:result', err, sessionId: payload?.sessionId }, 'ACP set-config-option result error');
+      }
+    });
+
     onEvent(socket, 'acp:initial-config:result', async (payload: {
       sessionId: string;
       modeId?: string;
@@ -525,6 +559,46 @@ export function createSocketIOServer(
         await acpSessionManager.handleInitialConfigResult(payload);
       } catch (err) {
         logger.error({ event: 'acp:initial-config:result', err, sessionId: payload?.sessionId }, 'ACP initial-config result error');
+      }
+    });
+
+    onEvent(socket, 'acp:auth:required', async (payload: {
+      sessionId: string;
+      authMethods?: Array<{ id: string; kind?: string | null; name?: string | null; description?: string | null; url?: string | null }>;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpAuthService.handleAuthRequired(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:auth:required', err, sessionId: payload?.sessionId }, 'ACP auth required error');
+      }
+    });
+
+    onEvent(socket, 'acp:authenticate:result', async (payload: {
+      requestId?: string;
+      sessionId: string;
+      success: boolean;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpAuthService.handleAuthenticateResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:authenticate:result', err, sessionId: payload?.sessionId }, 'ACP authenticate result error');
+      }
+    });
+
+    onEvent(socket, 'acp:logout:result', async (payload: {
+      requestId?: string;
+      sessionId: string;
+      success: boolean;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpAuthService.handleLogoutResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:logout:result', err, sessionId: payload?.sessionId }, 'ACP logout result error');
       }
     });
 
@@ -581,12 +655,14 @@ export function createSocketIOServer(
       requestId: string;
       success: boolean;
       sessions?: Array<{ sessionId: string; title: string | null; cwd: string; updatedAt: string | null }>;
+      nextCursor?: string | null;
       error?: string;
     }) => {
       if (!authenticated) return;
       const result = {
         success: payload.success,
         sessions: payload.sessions,
+        nextCursor: payload.nextCursor,
         error: payload.error,
       };
       try {

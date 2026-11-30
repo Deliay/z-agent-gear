@@ -63,11 +63,11 @@ describe('normalizeCapabilities', () => {
     for (const id of ['session.load', 'session.resume', 'session.close', 'session.list', 'session.delete']) {
       expect(statusOf(snapshot, id)?.status).toBe('supported');
     }
-    expect(statusOf(snapshot, 'prompt.image')?.status).toBe('partial');
+    expect(statusOf(snapshot, 'prompt.image')?.status).toBe('supported');
     expect(statusOf(snapshot, 'prompt.embeddedContext')?.status).toBe('partial');
     expect(statusOf(snapshot, 'prompt.audio')?.status).toBe('unsupported');
     expect(statusOf(snapshot, 'session.fork')?.status).toBe('partial');
-    expect(statusOf(snapshot, 'session.additionalDirectories')?.status).toBe('partial');
+    expect(statusOf(snapshot, 'session.additionalDirectories')?.status).toBe('supported');
     expect(statusOf(snapshot, 'config.model')?.status).toBe('supported');
     expect(statusOf(snapshot, 'config.mode')?.status).toBe('supported');
     expect(statusOf(snapshot, 'mcp.http')?.status).toBe('supported');

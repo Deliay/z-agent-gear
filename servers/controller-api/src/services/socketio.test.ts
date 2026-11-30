@@ -50,6 +50,14 @@ vi.mock('./session.js', () => ({
   },
 }));
 
+vi.mock('./acp-auth-service.js', () => ({
+  acpAuthService: {
+    handleAuthRequired: vi.fn(),
+    handleAuthenticateResult: vi.fn(),
+    handleLogoutResult: vi.fn(),
+  },
+}));
+
 vi.mock('bcryptjs', () => ({
   default: {
     compare: vi.fn(),
@@ -62,6 +70,7 @@ import { Controller } from '../models/controller.js';
 import { sessionService } from './session.js';
 import { lookupKey } from './key-cache.js';
 import { permissionManager } from './permission-manager.js';
+import { acpAuthService } from './acp-auth-service.js';
 import { getRedisClient } from '../middleware/redis.js';
 import bcrypt from 'bcryptjs';
 import { createTestLogger } from '../observability/testing.js';
@@ -919,5 +928,71 @@ describe('SocketIO Service - transport_error 日志（B1）', () => {
     expect(err?.message).toBe('transport boom');
     expect(typeof err?.stack).toBe('string');
     expect(rec).not.toHaveProperty('detail');
+  });
+});
+
+describe('SocketIO Service - ACP Auth 上行监听（T-CAU）', () => {
+  async function registerSocket() {
+    const mockSocket = createMockSocket();
+    const mockIO = createMockIO();
+
+    vi.mocked(lookupKey).mockResolvedValue({
+      keyId: 'key123',
+      keyHash: 'hashed-key',
+      userId: 'user1',
+      status: 'active',
+      type: 'local',
+    });
+    vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
+    vi.mocked(sessionService.takeoverSession).mockResolvedValue(null);
+    vi.mocked(Controller.findOneAndUpdate).mockResolvedValue({
+      _id: { toString: () => 'ctrl123' },
+    } as never);
+    vi.mocked(ControllerKey.updateOne).mockResolvedValue({} as never);
+
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(mockSocket);
+    mockSocket._trigger('register', { key: 'zag_k_1_abc123', hostname: 'dev-machine', version: '2.0.0' });
+    await vi.waitFor(() => {
+      expect(mockSocket.emit).toHaveBeenCalledWith('registered', expect.objectContaining({ controllerId: 'ctrl123' }));
+    });
+    return mockSocket;
+  }
+
+  it('acp:auth:required 分发到 acpAuthService.handleAuthRequired', async () => {
+    const mockSocket = await registerSocket();
+    const authMethods = [{ id: 'env', kind: 'env_var' }];
+
+    mockSocket._trigger('acp:auth:required', { sessionId: 'sess-1', authMethods });
+
+    await vi.waitFor(() => {
+      expect(acpAuthService.handleAuthRequired).toHaveBeenCalledWith({ sessionId: 'sess-1', authMethods });
+    });
+  });
+
+  it('acp:authenticate:result / acp:logout:result 分发到对应处理器', async () => {
+    const mockSocket = await registerSocket();
+
+    mockSocket._trigger('acp:authenticate:result', { requestId: 'req-1', sessionId: 'sess-1', success: true });
+    mockSocket._trigger('acp:logout:result', { requestId: 'req-2', sessionId: 'sess-1', success: false, error: 'boom' });
+
+    await vi.waitFor(() => {
+      expect(acpAuthService.handleAuthenticateResult).toHaveBeenCalledWith({ requestId: 'req-1', sessionId: 'sess-1', success: true });
+      expect(acpAuthService.handleLogoutResult).toHaveBeenCalledWith({ requestId: 'req-2', sessionId: 'sess-1', success: false, error: 'boom' });
+    });
+  });
+
+  it('未认证连接不处理 ACP Auth 上行事件', async () => {
+    const mockSocket = createMockSocket();
+    const mockIO = createMockIO();
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(mockSocket);
+
+    mockSocket._trigger('acp:auth:required', { sessionId: 'sess-1', authMethods: [] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(acpAuthService.handleAuthRequired).not.toHaveBeenCalled();
   });
 });

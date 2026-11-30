@@ -29,6 +29,7 @@ const GET_MCP_SERVERS = `
       transport
       source
       enabled
+      systemAutoInjected
       command
       url
       hostname
@@ -107,6 +108,35 @@ describe('MCP Server API (agent-api)', () => {
       expect(admin.enabled).toBe(true);
       expect(admin.source).toBe('platform');
       expect(admin.transport).toBe('platform');
+      // 可勾选装配的平台工具集不属于「系统自动注入」
+      expect(admin.systemAutoInjected).toBe(false);
+    });
+
+    it('#615: 系统自动注入的平台服务读路径即可见且标记 systemAutoInjected', async () => {
+      const res = await gqlRequest(GET_MCP_SERVERS, undefined, authToken);
+      const data = await res.json() as any;
+      expect(data.errors).toBeUndefined();
+
+      const servers = (data.data?.mcpServers ?? []) as any[];
+      const autoInjectedNames = [
+        'agent-cloud-host-tools',
+        'agent-session-preview-tools',
+        'agent-valut-tools',
+        'agent-custom-tools',
+        'agent-knowledge-base-tools',
+        'agent-gateway-tools',
+        'agent-workgroup-tools',
+        'agent-workgroup-member-tools',
+        'agent-workgroup-orchestrator-tools',
+      ];
+      // 从未建过会话的用户（本套件 beforeAll 新建用户）也应看到完整平台服务清单（读路径幂等 ensure）
+      for (const name of autoInjectedNames) {
+        const server = servers.find((s) => s.name === name);
+        expect(server, `mcpServers 应包含系统自动注入服务 ${name}`).toBeDefined();
+        expect(server.systemAutoInjected).toBe(true);
+      }
+      // 个人/自定义 MCP 不误标
+      expect(servers.every((s) => s.systemAutoInjected === (autoInjectedNames.includes(s.name)))).toBe(true);
     });
   });
 

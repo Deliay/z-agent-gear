@@ -56,6 +56,13 @@ type McpServer {
   transport: McpServerTransport!
   source: McpServerSource!
   enabled: Boolean!
+  # 派生字段（不落库）：true = 由服务端按会话类型自动注入、用户不可手动勾选
+  # （agent-cloud-host-tools / agent-session-preview-tools / agent-valut-tools / agent-custom-tools /
+  #  agent-knowledge-base-tools / agent-gateway-tools / agent-workgroup-tools /
+  #  agent-workgroup-member-tools / agent-workgroup-orchestrator-tools）。
+  # 前端据此只读展示「系统自动注入」，禁止把该字段为 true 的服务放进可勾选列表；
+  # `agent-workflow-admin-tools` 恒 false（用户可按需勾选装配）。
+  systemAutoInjected: Boolean!
   command: String
   url: String
   hostname: String

@@ -531,6 +531,91 @@ describe('SessionSSEService', () => {
     });
   });
 
+  describe('ACP 认证事件（T-SSE1 / T-SSE2）', () => {
+    it('T-SSE1: broadcastAuthRequired 只推目标会话连接', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const resTarget = createMockResponse();
+      const resOther = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-auth-1', 'user-1', resTarget as never);
+      await sessionSSEService.addConnection('sess-auth-2', 'user-1', resOther as never);
+
+      const targetBefore = resTarget._written.length;
+      const otherBefore = resOther._written.length;
+      sessionSSEService.broadcastAuthRequired('sess-auth-1', [{ id: 'env', kind: 'env_var' }]);
+
+      expect(resTarget._written.length).toBe(targetBefore + 1);
+      expect(resOther._written.length).toBe(otherBefore);
+    });
+
+    it('T-SSE2: auth:required 事件形态 {sessionId, authMethods}', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-auth-shape', 'user-1', res as never);
+      sessionSSEService.broadcastAuthRequired('sess-auth-shape', [
+        { id: 'env', kind: 'env_var', description: 'Sign in with GitHub' },
+      ]);
+
+      const event = JSON.parse(res._written.at(-1)!.replace(/^data: /, ''));
+      expect(event).toEqual({
+        type: 'auth:required',
+        data: {
+          sessionId: 'sess-auth-shape',
+          authMethods: [{ id: 'env', kind: 'env_var', description: 'Sign in with GitHub' }],
+        },
+      });
+    });
+
+    it('T-SSE2: auth:changed 事件形态 {sessionId, authRequired, error?}', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-auth-changed', 'user-1', res as never);
+
+      sessionSSEService.broadcastAuthChanged('sess-auth-changed', false);
+      const success = JSON.parse(res._written.at(-1)!.replace(/^data: /, ''));
+      expect(success).toEqual({
+        type: 'auth:changed',
+        data: { sessionId: 'sess-auth-changed', authRequired: false },
+      });
+
+      sessionSSEService.broadcastAuthChanged('sess-auth-changed', true, 'bad credentials');
+      const failure = JSON.parse(res._written.at(-1)!.replace(/^data: /, ''));
+      expect(failure).toEqual({
+        type: 'auth:changed',
+        data: { sessionId: 'sess-auth-changed', authRequired: true, error: 'bad credentials' },
+      });
+    });
+
+    it('T-SSE3: 连接初态不推送认证事件（由 GraphQL Session.authRequired/authMethods 兜底）', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({
+        id: 'sess-auth-initial',
+        status: 'idling',
+        authRequired: true,
+        authMethods: [{ id: 'env', kind: 'env_var' }],
+      });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-auth-initial', 'user-1', res as never);
+
+      const authEvents = res._written.filter((line) => line.includes('auth:required') || line.includes('auth:changed'));
+      expect(authEvents).toHaveLength(0);
+    });
+  });
+
   describe('removeConnections', () => {
     it('should end connections and clear heartbeat', async () => {
       vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });

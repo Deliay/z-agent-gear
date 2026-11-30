@@ -9,6 +9,7 @@ import {
 } from './capabilities.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
+import { CONTROLLER_VERSION } from '../version.js';
 
 const ACP_PROTOCOL_VERSION = 1;
 
@@ -49,10 +50,15 @@ interface QueuedInput {
 
 /** acp:message parts 元素（契约 agent-session-websocket.md §2.6 AcpPromptPart） */
 export interface AcpPromptPart {
-  type: 'text' | 'image';
+  type: 'text' | 'image' | 'audio' | 'resource' | 'resource_link';
   text?: string;
   data?: string;
   mimeType?: string;
+  uri?: string;
+  name?: string;
+  title?: string;
+  description?: string;
+  size?: number;
 }
 
 export interface SessionConfigOptionData {
@@ -176,6 +182,38 @@ export function extractConfigOptions(
       options,
     };
   });
+}
+
+/**
+ * 把 AcpPromptPart 映射为 ACP ContentBlock（契约 §2.6）。
+ * 非文本类型与 text/image 同口径保序；未知类型降级为文本块（防御旧上游）。
+ */
+export function mapPromptPart(part: AcpPromptPart): acp.ContentBlock {
+  switch (part.type) {
+    case 'image':
+      return { type: 'image', data: part.data ?? '', mimeType: part.mimeType ?? 'image/png' };
+    case 'audio':
+      return { type: 'audio', data: part.data ?? '', mimeType: part.mimeType ?? 'audio/mpeg' };
+    case 'resource_link':
+      return {
+        type: 'resource_link',
+        uri: part.uri ?? '',
+        name: part.name ?? part.title ?? part.uri ?? '',
+        ...(part.title ? { title: part.title } : {}),
+        ...(part.description ? { description: part.description } : {}),
+        ...(part.mimeType ? { mimeType: part.mimeType } : {}),
+        ...(typeof part.size === 'number' ? { size: part.size } : {}),
+      };
+    case 'resource': {
+      const resource = typeof part.text === 'string'
+        ? { uri: part.uri ?? '', text: part.text, ...(part.mimeType ? { mimeType: part.mimeType } : {}) }
+        : { uri: part.uri ?? '', blob: part.data ?? '', ...(part.mimeType ? { mimeType: part.mimeType } : {}) };
+      return { type: 'resource', resource };
+    }
+    case 'text':
+    default:
+      return { type: 'text', text: part.text ?? '' };
+  }
 }
 
 function findConfigByCategory(
@@ -681,10 +719,20 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     if (!this.connection || !this.acpSessionId) {
       throw new Error('ACP bridge is not initialized');
     }
+    // 布尔配置项按本地快照二次归一：兼容旧上游（agent-api 未转换时）传 'true'/'false' 字符串；
+    // 无定义信息时维持字符串原样（零回归）。
+    const definition = this.configOptions.find((opt) => opt.id === configId);
+    let wireValue: string | boolean = value;
+    if (typeof value === 'string' && definition?.type === 'boolean') {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === 'true' || normalized === 'false') {
+        wireValue = normalized === 'true';
+      }
+    }
     const response = await this.connection.setSessionConfigOption({
       sessionId: this.acpSessionId,
       configId,
-      ...(typeof value === 'boolean' ? { value, type: 'boolean' as const } : { value }),
+      ...(typeof wireValue === 'boolean' ? { value: wireValue, type: 'boolean' as const } : { value: wireValue }),
     });
     if (response.configOptions) {
       // SDK 1.3.0：set_config_option 响应携带全量快照，与 config_option_update 通知同源
@@ -697,11 +745,14 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     return response;
   }
 
-  async authenticate(methodId: string): Promise<void> {
+  async authenticate(methodId: string, input?: Record<string, unknown>): Promise<void> {
     if (!this.connection) {
       throw new Error('ACP bridge is not initialized');
     }
-    await this.connection.authenticate({ methodId });
+    // 契约 §2.26：`input` 承载认证所需用户输入（如环境变量值），凭据仅内存透传，
+    // 不落库、不进日志。SDK 1.9.0 的 AuthenticateRequest 类型尚未声明 `input`，
+    // 按原始 wire 透传（Agent 侧按 schema 自行消费，未知字段忽略）。
+    await this.connection.authenticate({ methodId, input } as unknown as acp.AuthenticateRequest);
   }
 
   async logout(): Promise<void> {
@@ -741,11 +792,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     if (message.parts && message.parts.length > 0) {
       // parts 非空：按序映射（保序），不追加 content 文本块（content 仅为合并文本兼容字段）
       for (const part of message.parts) {
-        if (part.type === 'text') {
-          prompt.push({ type: 'text' as const, text: part.text ?? '' });
-        } else {
-          prompt.push({ type: 'image' as const, data: part.data ?? '', mimeType: part.mimeType ?? 'image/png' });
-        }
+        prompt.push(mapPromptPart(part));
       }
     } else {
       for (const attachment of message.attachments ?? []) {
@@ -795,7 +842,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       clientCapabilities: CLIENT_CAPABILITIES,
       clientInfo: {
         name: 'agent-gear',
-        version: '1.1.5',
+        version: CONTROLLER_VERSION,
       },
     });
 

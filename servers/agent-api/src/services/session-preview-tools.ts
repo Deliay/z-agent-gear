@@ -13,7 +13,9 @@ import { logger } from '../observability/logger.js';
 const log = logger.child({ component: 'session-preview-tools' });
 
 /** 平台内建会话预览工具服务（全会话默认装配；Review 工具同步等待用户结论） */
-export const SESSION_PREVIEW_TOOLS_SERVER_NAME = 'agent-session-preview-tools';
+import { SESSION_PREVIEW_TOOLS_SERVER_NAME } from './platform-mcp-servers.js';
+
+export { SESSION_PREVIEW_TOOLS_SERVER_NAME };
 
 export const SESSION_REVIEW_MAX_FILES = 50;
 

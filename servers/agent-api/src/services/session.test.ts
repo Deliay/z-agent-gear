@@ -57,6 +57,18 @@ vi.mock('../models/controller-workspace.js', () => ({
   },
 }));
 
+vi.mock('../models/workgroup.js', () => ({
+  Workgroup: {
+    findOne: vi.fn(),
+  },
+}));
+
+vi.mock('../models/workgroup-member.js', () => ({
+  WorkgroupMember: {
+    findOne: vi.fn(),
+  },
+}));
+
 vi.mock('../models/mcp-server.js', () => ({
   McpServer: {
     countDocuments: vi.fn(),
@@ -105,6 +117,15 @@ vi.mock('./gateway-tools.js', () => ({
   ensureGatewayToolsServer: vi.fn(async () => 'mcp-gateway-tools'),
 }));
 
+vi.mock('./workgroup/platform-servers.js', () => ({
+  WORKGROUP_TOOLS_SERVER_NAME: 'agent-workgroup-tools',
+  WORKGROUP_MEMBER_TOOLS_SERVER_NAME: 'agent-workgroup-member-tools',
+  WORKGROUP_ORCHESTRATOR_TOOLS_SERVER_NAME: 'agent-workgroup-orchestrator-tools',
+  ensureWorkgroupToolsServer: vi.fn(async () => 'mcp-workgroup-tools'),
+  ensureMemberToolsServer: vi.fn(async () => 'mcp-workgroup-member-tools'),
+  ensureOrchestratorToolsServer: vi.fn(async () => 'mcp-workgroup-orchestrator-tools'),
+}));
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
@@ -142,6 +163,8 @@ import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
+import { Workgroup } from '../models/workgroup.js';
+import { WorkgroupMember } from '../models/workgroup-member.js';
 import { McpServer } from '../models/mcp-server.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -217,7 +240,7 @@ describe('SessionService', () => {
 
       const result = await sessionService.findAllByUser('user-1');
 
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('sess-1');
     });
@@ -540,6 +563,42 @@ describe('SessionService', () => {
         expect(types).not.toContain('git:worktree:add');
       });
 
+      it('T-LGS1: 本地控制器（type=local）+ Worktree 会话下发 committer；非 Worktree 不下发', async () => {
+        vi.mocked(Controller.findOne).mockReturnValue({
+          lean: vi
+            .fn()
+            .mockResolvedValue({ name: 'my-server', type: 'local', worktreeDir: '/worktrees' }),
+        } as never);
+        vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+          lean: vi.fn().mockResolvedValue({ path: '/home/user/project', name: 'my-project' }),
+        } as never);
+        mockRedis.publish.mockResolvedValue(1);
+        mockRedis.get
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(
+            JSON.stringify({ success: true, worktreePath: '/worktrees/my-project/feat-1-abc12345' }),
+          );
+        vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+        vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue({
+          name: 'Deliay',
+          email: 'deliay@example.com',
+        });
+
+        await sessionService.create('user-1', {
+          controllerId: 'ctrl-1',
+          acpServerType: 'opencode',
+          workspaceId: 'ws-1',
+          enableWorktree: true,
+          worktreeBranchSuffix: 'feat-1',
+        });
+
+        expect(commitSettingsService.resolveWorktreeCommitter).toHaveBeenCalledWith('user-1');
+        expect(addPayload()?.committer).toEqual({
+          name: 'Deliay',
+          email: 'deliay@example.com',
+        });
+      });
+
       it('C3e: 已有 Worktree 会话按当前设置同步共同作者（不重建 Worktree）', async () => {
         vi.mocked(Controller.findOne).mockReturnValue({
           lean: vi.fn().mockResolvedValue({ name: 'my-server', worktreeDir: '/worktrees' }),
@@ -662,6 +721,48 @@ describe('SessionService', () => {
       vi.useRealTimers();
     });
 
+    it('T-ADIR1 include additionalDirectories in acp:start command when provided', async () => {
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+
+      await sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        additionalDirectories: ['/tmp/extra-a', '/tmp/extra-b'],
+      });
+
+      const startCall = mockRedis.publish.mock.calls.find((c) => String(c[1]).includes('"type":"acp:start"'));
+      expect(startCall).toBeDefined();
+      const payload = JSON.parse(String(startCall?.[1])) as { additionalDirectories?: string[] };
+      expect(payload.additionalDirectories).toEqual(['/tmp/extra-a', '/tmp/extra-b']);
+    });
+
+    it('T-ADIR1 omit additionalDirectories when absent/empty', async () => {
+      vi.mocked(Controller.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
+      } as never);
+      vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({ path: '/home/user/project' }),
+      } as never);
+      vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+
+      await sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        additionalDirectories: [],
+      });
+
+      const startCall = mockRedis.publish.mock.calls.find((c) => String(c[1]).includes('"type":"acp:start"'));
+      expect(String(startCall?.[1])).not.toContain('additionalDirectories');
+    });
+
     it('should include modeId/modelId in acp:start command when provided', async () => {
       vi.mocked(Controller.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue({ name: 'my-server' }),
@@ -730,9 +831,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -767,9 +869,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -901,9 +1004,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [{ id: customId, name: 'custom-a' }],
+        undefined,
       );
       expect(mockRedis.publish).toHaveBeenCalledWith(
         'session:command',
@@ -932,9 +1036,10 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         undefined,
         [{ id: customId, name: 'custom-a' }],
+        undefined,
       );
     });
 
@@ -2234,6 +2339,44 @@ describe('SessionService', () => {
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"configId":"model"'));
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"value":"model-1"'));
     });
+
+    it('T-CFG5 boolean 归一：大小写 true/false 转布尔下发，非法值抛 BAD_USER_INPUT 且不下发', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({
+          status: 'idling',
+          configOptions: [{ id: 'flag', type: 'boolean', currentValue: 'false' }],
+        })),
+      } as never);
+
+      const ok = await sessionService.setConfigOption('sess-1', 'user-1', 'flag', 'TRUE');
+      expect(ok).toBe(true);
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"value":true'),
+      );
+
+      mockRedis.publish.mockClear();
+      await expect(
+        sessionService.setConfigOption('sess-1', 'user-1', 'flag', 'yes'),
+      ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('T-CFG5 非 boolean 配置项零回归：字符串原样下发', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({
+          status: 'idling',
+          configOptions: [{ id: 'level', type: 'select', currentValue: 'low' }],
+        })),
+      } as never);
+
+      await sessionService.setConfigOption('sess-1', 'user-1', 'level', 'high');
+
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"value":"high"'),
+      );
+    });
   });
 
   describe('workflow tagging', () => {
@@ -2311,12 +2454,13 @@ describe('SessionService', () => {
       expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
         'sess-1',
         'user-1',
-        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools'],
+        ['server-1', 'mcp-preview-tools', 'mcp-valut-tools', 'mcp-custom-tools', 'mcp-kb-tools', 'mcp-gateway-tools', 'mcp-workgroup-tools'],
         {
           instanceId: 'inst-1',
           nodeId: 'node-1',
         },
         [],
+        undefined,
       );
     });
 
@@ -2326,7 +2470,7 @@ describe('SessionService', () => {
       } as never);
 
       await sessionService.findAllByUser('user-1');
-      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, archivedAt: null });
+      expect(Session.find).toHaveBeenCalledWith({ userId: 'user-1', workflowInstanceId: null, workgroupInstanceId: null, archivedAt: null });
     });
 
     it('findAllByUser should include workflow sessions when includeWorkflowSessions=true', async () => {
@@ -2775,6 +2919,9 @@ describe('SessionService.create default MCP injection', () => {
           'agent-custom-tools',
           'agent-knowledge-base-tools',
           'agent-gateway-tools',
+          'agent-workgroup-tools',
+          'agent-workgroup-member-tools',
+          'agent-workgroup-orchestrator-tools',
         ],
       },
     });
@@ -2789,9 +2936,11 @@ describe('SessionService.create default MCP injection', () => {
         'mcp-custom-tools',
         'mcp-kb-tools',
         'mcp-gateway-tools',
+        'mcp-workgroup-tools',
       ],
       undefined,
       [],
+      undefined,
     );
   });
 
@@ -2819,9 +2968,11 @@ describe('SessionService.create default MCP injection', () => {
         'mcp-custom-tools',
         'mcp-kb-tools',
         'mcp-gateway-tools',
+        'mcp-workgroup-tools',
       ],
       undefined,
       [],
+      undefined,
     );
   });
 
@@ -2999,6 +3150,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: null,
     });
 
@@ -3006,6 +3158,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: { $ne: null },
     });
 
@@ -3019,6 +3172,7 @@ describe('SessionService 归档（T-ARCH1~4）', () => {
     expect(Session.find).toHaveBeenLastCalledWith({
       userId: 'user-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       archivedAt: null,
       controllerId: 'ctrl-1',
     });
@@ -3179,6 +3333,93 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     await expect(sessionService.resolveSessionReadOnlyReason(session, 'user-1')).resolves.toBeNull();
   });
 
+  it('T-RO8: 工作组成员 DESTROYED / 工作组 ARCHIVED → 会话只读且 resume 拒绝', async () => {
+    const workgroupSession = mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(workgroupSession));
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+
+    // 成员 DESTROYED → 只读 + 写路径/resume 拒绝
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery({ state: 'DESTROYED' }));
+
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_MEMBER_DESTROYED');
+    await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).rejects.toThrow(
+      'session is ended',
+    );
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+    expect(mcpEndpointService.reissueEndpoint).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    // 成员 ACTIVE 且工作组 ACTIVE → 可写
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery({ state: 'ACTIVE' }));
+    await expect(sessionService.assertSessionWritable('sess-1', 'user-1')).resolves.toBeUndefined();
+
+    // 工作组 ARCHIVED（成员仍 ACTIVE）→ 全部成员会话只读
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ARCHIVED', deletedAt: null }),
+    );
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_ARCHIVED');
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+
+    // 工作组软删同样只读
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: new Date() }),
+    );
+    expect(
+      await sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).toBe('WORKGROUP_ARCHIVED');
+  });
+
   it('T-RO7: resume 收敛统一判定——门禁文案不变，控制器缺失/工作区缺失返回 session is ended', async () => {
     // 门禁：非 ended/disconnected 依旧拒绝
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(mockSessionDoc({ status: 'running' })));
@@ -3264,12 +3505,14 @@ describe('SessionService 工作区删除连带归档（T-WSARC1~3、T-WSARC5）'
     expect(Session.find).toHaveBeenNthCalledWith(1, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       userId: 'user-1',
       controllerWorkspaceId: 'ws-1',
     });
     expect(Session.find).toHaveBeenNthCalledWith(2, {
       controllerId: 'ctrl-1',
       workflowInstanceId: null,
+      workgroupInstanceId: null,
       userId: 'user-1',
       controllerWorkspaceId: null,
     });
@@ -3514,5 +3757,65 @@ describe('SessionService.addMessage parts', () => {
     const publishCall = mockRedis.publish.mock.calls.find((c) => c[0] === 'session:message');
     const payload = JSON.parse(String(publishCall![1])) as { message: { parts?: unknown[] } };
     expect(payload.message.parts).toBeUndefined();
+  });
+
+  it('T-ATT2 attachments 归一：audio/resource/resource_link 映射进 parts，parts 在前、attachments 追加', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: 'hello',
+      parts: [{ type: 'text', text: 'hello' }, { type: 'image', data: 'IMG', mimeType: 'image/png' }],
+      attachments: [
+        { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+        { type: 'resource', uri: 'file:///tmp/a.txt', text: 'body', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: 'https://example.com/b.txt', name: 'b.txt', size: 12 },
+      ],
+    });
+
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(JSON.parse(doc.metadata as string)).toEqual({
+      parts: [
+        { type: 'text', text: 'hello' },
+        { type: 'image', data: 'IMG', mimeType: 'image/png' },
+        { type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' },
+        { type: 'resource', uri: 'file:///tmp/a.txt', text: 'body', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: 'https://example.com/b.txt', name: 'b.txt', size: 12 },
+      ],
+    });
+
+    const publishCall = mockRedis.publish.mock.calls.find((c) => c[0] === 'session:message');
+    const payload = JSON.parse(String(publishCall![1])) as { message: { parts?: unknown[] } };
+    expect(payload.message.parts).toHaveLength(5);
+  });
+
+  it('T-ATT3 非法 attachment type 拒绝且不落库', async () => {
+    await expect(
+      sessionService.addMessage('sess-1', {
+        direction: 'input',
+        type: 'text',
+        content: '',
+        attachments: [{ type: 'video', data: 'X' }],
+      }),
+    ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+
+    expect(AcpMessage.create).not.toHaveBeenCalled();
+  });
+
+  it('T-ATT3 仅 attachments（无文本片段）也可发送：content 为空字符串、metadata 携带全部片段', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: '',
+      attachments: [{ type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' }],
+    });
+
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(doc.content).toEqual({
+      sessionUpdate: 'user_message_chunk',
+      content: { type: 'text', text: '' },
+    });
+    expect(JSON.parse(doc.metadata as string)).toEqual({
+      parts: [{ type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' }],
+    });
   });
 });

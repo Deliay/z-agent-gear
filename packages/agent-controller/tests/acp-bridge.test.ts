@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { CONTROLLER_VERSION } from '../src/version.js';
 
 function buildMockConn() {
   return {
@@ -89,7 +90,7 @@ describe('AcpSessionBridge', () => {
           },
           elicitation: { form: {}, url: {} },
         },
-        clientInfo: { name: 'agent-gear', version: '1.1.5' },
+        clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
       });
       expect(mc().newSession).toHaveBeenCalledWith({
         cwd: '/home/user',
@@ -282,6 +283,36 @@ describe('AcpSessionBridge', () => {
         reason: 'error',
         error: 'new also failed',
       });
+    });
+  });
+
+  describe('authenticate / logout（T-AGC2）', () => {
+    it('透传 methodId 与 input（缺省 input 为 undefined）', async () => {
+      const bridge = createBridge();
+      bridge.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await bridge.authenticate('env', { API_KEY: 'sk-secret' });
+      await bridge.authenticate('oauth');
+
+      expect(mc().authenticate).toHaveBeenNthCalledWith(1, { methodId: 'env', input: { API_KEY: 'sk-secret' } });
+      expect(mc().authenticate).toHaveBeenNthCalledWith(2, { methodId: 'oauth', input: undefined });
+    });
+
+    it('logout 调 connection.logout({})', async () => {
+      const bridge = createBridge();
+      bridge.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await bridge.logout();
+
+      expect(mc().logout).toHaveBeenCalledWith({});
+    });
+
+    it('未初始化时抛 ACP bridge is not initialized（T-AGC4 前提）', async () => {
+      const bridge = createBridge();
+      await expect(bridge.authenticate('env')).rejects.toThrow('ACP bridge is not initialized');
+      await expect(bridge.logout()).rejects.toThrow('ACP bridge is not initialized');
     });
   });
 

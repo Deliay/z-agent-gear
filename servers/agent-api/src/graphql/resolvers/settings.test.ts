@@ -11,6 +11,9 @@ vi.mock('../../services/controller-key.js', () => ({
 vi.mock('../../services/workflow/admin-tools.js', () => ({
   ensureAdminToolsServer: vi.fn(),
 }));
+vi.mock('../../services/platform-mcp-ensure.js', () => ({
+  ensurePlatformMcpServers: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('../../models/mcp-server.js', () => ({
   McpServer: { find: vi.fn() },
 }));
@@ -31,6 +34,9 @@ vi.mock('../../models/auth-provider.js', () => ({
 vi.mock('../../services/cloud-storage-service.js', () => ({
   cloudStorageService: { getCapabilities: vi.fn(), list: vi.fn() },
 }));
+vi.mock('../../services/harness-login-service.js', () => ({
+  harnessLoginService: { resolveSettingsStatus: vi.fn() },
+}));
 vi.mock('../../middleware/redis.js', () => ({
   getRedisClient: () => ({ set: vi.fn().mockResolvedValue('OK') }),
 }));
@@ -44,6 +50,7 @@ import { providerService } from '../../services/provider.js';
 import { modelService } from '../../services/model.js';
 import { controllerKeyService } from '../../services/controller-key.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
+import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
 import { McpServer } from '../../models/mcp-server.js';
 import { valutService } from '../../services/valut-service.js';
 import { customMcpService } from '../../services/custom-mcp-service.js';
@@ -52,6 +59,7 @@ import { githubService } from '../../services/github.js';
 import { listExternalLogins } from '../../services/external-login.js';
 import { AuthProvider } from '../../models/auth-provider.js';
 import { cloudStorageService } from '../../services/cloud-storage-service.js';
+import { harnessLoginService } from '../../services/harness-login-service.js';
 
 const ctx = { currentUser: { id: 'user-1' } } as never;
 const emptyCtx = { currentUser: null } as never;
@@ -84,6 +92,7 @@ describe('settingsOverview resolver', () => {
     ]) as never);
     vi.mocked(cloudStorageService.getCapabilities).mockReturnValue({ enabled: true });
     vi.mocked(cloudStorageService.list).mockResolvedValue([{ id: 'cs1' }] as never);
+    vi.mocked(harnessLoginService.resolveSettingsStatus).mockResolvedValue('LOGGED_IN');
   });
 
   it('未认证拒绝', async () => {
@@ -92,10 +101,10 @@ describe('settingsOverview resolver', () => {
     );
   });
 
-  it('14 个分支原样组装（与被替代查询逐字段一致）', async () => {
+  it('15 个分支原样组装（与被替代查询逐字段一致）', async () => {
     const result = await settingsResolvers.Query.settingsOverview({}, {}, ctx);
-
     expect(ensureAdminToolsServer).toHaveBeenCalledWith('user-1');
+    expect(ensurePlatformMcpServers).toHaveBeenCalledWith('user-1');
     expect(githubService.getAppUrl).toHaveBeenCalledWith('user-1');
     expect(cloudStorageService.list).toHaveBeenCalledWith({ includeDestroyed: false });
     expect(result.commitSettings).toMatchObject({ committerType: 'CUSTOM' });
@@ -112,6 +121,7 @@ describe('settingsOverview resolver', () => {
     expect(result.authProviders).toEqual([{ id: 'ap1', type: 'github_oauth', displayName: 'GitHub' }]);
     expect(result.cloudStorageCapabilities).toEqual({ enabled: true });
     expect(result.cloudStorages).toHaveLength(1);
+    expect(result.harnessLoginStatus).toBe('LOGGED_IN');
   });
 
   it('单分支失败不拖垮整页：非空分支按 D12 兜底形态返回', async () => {

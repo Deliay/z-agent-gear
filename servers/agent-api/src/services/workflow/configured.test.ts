@@ -12,6 +12,7 @@ vi.mock('../../models/workflow-template.js', () => ({
   WorkflowTemplate: {
     findOne: vi.fn(),
   },
+  WORKFLOW_NODE_SESSION_BEHAVIORS: ['NEW_SESSION', 'ORIGINAL_SESSION'],
 }));
 
 vi.mock('../../models/workflow-instance.js', () => ({

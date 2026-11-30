@@ -57,6 +57,9 @@ import * as migration026ExternalLogins from './migrations/026-external-logins.js
 import * as migration027OidcBindingOptimization from './migrations/027-oidc-binding-optimization.js';
 import * as migration028KnowledgeBase from './migrations/028-knowledge-base.js';
 import * as migration029GithubBindingPerRepo from './migrations/029-github-binding-per-repo.js';
+import * as migration030WorkgroupIndexes from './migrations/030-workgroup-indexes.js';
+import * as migration031IssuesLinkageWorkspaceLabelIndex from './migrations/031-issues-linkage-workspace-label-index.js';
+import * as migration032IssueTriggerLinkageIndex from './migrations/032-issue-trigger-linkage-index.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
@@ -67,6 +70,7 @@ import { valutService } from './services/valut-service.js';
 import { permissionSubscriberService } from './services/permission-subscriber.js';
 import { elicitationSubscriberService } from './services/elicitation-subscriber.js';
 import { harnessLoginSubscriberService } from './services/harness-login-subscriber.js';
+import { sessionAuthSubscriberService } from './services/session-auth-subscriber.js';
 import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
@@ -79,6 +83,7 @@ import { interruptRetryScheduler } from './services/workflow/interrupt-retry-sch
 import { registerPrCheckRunSyncHooks } from './services/workflow/pr-check-run-sync.js';
 import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscriber.js';
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
+import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 
 const app = express();
 
@@ -232,6 +237,9 @@ async function start() {
       migration027OidcBindingOptimization,
       migration028KnowledgeBase,
       migration029GithubBindingPerRepo,
+      migration030WorkgroupIndexes,
+      migration031IssuesLinkageWorkspaceLabelIndex,
+      migration032IssueTriggerLinkageIndex,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -294,6 +302,10 @@ async function start() {
     harnessLoginSubscriberService.start();
     logger.info({ component: 'harness-login-subscriber' }, 'harness login subscriber started');
 
+    // ACP 认证状态事件（auth:required / auth:changed）→ SSE 增量推送
+    sessionAuthSubscriberService.start();
+    logger.info({ component: 'session-auth-subscriber' }, 'session auth subscriber started');
+
     // Revoke session MCP endpoints when sessions reach a terminal status
     mcpEndpointRevokeSubscriber.start();
     logger.info({ component: 'mcp-endpoint-subscriber' }, 'MCP endpoint revoke subscriber started');
@@ -314,6 +326,10 @@ async function start() {
         });
       }
     });
+
+    // 工作组成员会话意外 ended/removed → 成员置 FAILED（Dashboard 显示异常，PRD 3.5）
+    startWorkgroupMemberStatusSync();
+    logger.info({ component: 'workgroup-member-status-sync' }, 'workgroup member status sync started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();

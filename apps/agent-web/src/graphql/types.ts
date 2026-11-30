@@ -504,6 +504,15 @@ export interface ControllerData {
   defaultMcp?: ControllerDefaultMcpData | null
   /** cloud 类型主机返回其云电脑；local/github 为 null */
   cloudHost?: CloudHostData | null
+  /** agent-gear 版本信息：仅 type=local 求值（云主机走 CloudHost.agentGearVersion） */
+  agentGearVersion?: AgentGearVersionData | null
+}
+
+/** 本地控制器 agent-gear 版本信息（contracts/agent-controller.graphql） */
+export interface AgentGearVersionData {
+  currentVersion: string | null
+  latestVersion: string | null
+  upgradeAvailable: boolean
 }
 
 export interface ControllerWorkspaceData {
@@ -649,10 +658,26 @@ export interface AgentInfoData {
 
 export interface AuthMethodInfoData {
   id: string
-  kind: string
+  /** 契约 AuthMethodKind：null/缺失 = 平台无法理解的方式（前端降级通用形态） */
+  kind?: string | null
   name?: string | null
   description?: string | null
   url?: string | null
+}
+
+/** ACP 认证结果（契约 AuthenticateSessionPayload） */
+export interface AuthenticateSessionPayloadData {
+  success: boolean
+  authRequired?: boolean | null
+  error?: string | null
+}
+
+export interface AuthenticateAcpSessionMutation {
+  authenticateAcpSession: AuthenticateSessionPayloadData
+}
+
+export interface LogoutAcpSessionMutation {
+  logoutAcpSession: boolean
 }
 
 /** 会话只读原因（服务端字段 resolver 实时计算；null/缺失 = 可写） */
@@ -660,6 +685,8 @@ export type SessionReadOnlyReason =
   | 'WORKSPACE_MISSING'
   | 'CONTROLLER_MISSING'
   | 'CLOUD_HOST_DESTROYED'
+  | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_ARCHIVED'
 
 export interface SessionData {
   id: string
@@ -871,7 +898,10 @@ export interface ImportSessionResultData {
 }
 
 export interface ListHistorySessionsQuery {
-  listHistorySessions: HistorySessionInfoData[]
+  listHistorySessions: {
+    sessions: HistorySessionInfoData[]
+    nextCursor: string | null
+  }
 }
 
 export interface ImportHistorySessionsMutation {
@@ -1019,7 +1049,7 @@ export interface HarnessLoginRequestDataFields {
   requestId: string
   controllerId: string
   serverType: string
-  /** 触发登录检查的使用动作：probe-options / acp:start / acp:resume */
+  /** 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（settings 源不建待办） */
   trigger: string
   /** `kimi login` stdio 原文登录链接（http(s)） */
   url: string
@@ -1196,7 +1226,7 @@ export interface UnbindGitHubAccountMutation {
 /** 提交人类型：仅自定义 / 未设置（GITHUB_ACCOUNT 已移除） */
 export type CommitterType = 'CUSTOM' | 'UNSET'
 
-/** 成员级提交人设置（仅对云容器环境生效，成员独立、无共享/继承） */
+/** 成员级提交人设置（对云电脑与本地 Worktree 生效；本地非 Worktree 提交仍由本机 git 配置决定；成员独立、无共享/继承） */
 export interface CommitSettings {
   committerType: CommitterType
   /** committerType = CUSTOM 时为自定义用户名/邮箱，其余为 null */
@@ -1344,6 +1374,8 @@ export interface McpServerData {
   transport: string
   source: 'proxy' | 'manual' | 'platform'
   enabled: boolean
+  /** 派生字段：true = 服务端按会话类型自动注入，用户不可手动勾选（#615） */
+  systemAutoInjected: boolean
   command: string | null
   url: string | null
   hostname: string | null
@@ -1371,6 +1403,33 @@ export interface SettingsOverviewData {
   authProviders: AuthProviderOptionData[]
   cloudStorageCapabilities: CloudStorageCapabilitiesData
   cloudStorages: CloudStorageData[]
+  /** 第 15 分支：Harness 登录态（无候选/探测失败为 UNKNOWN） */
+  harnessLoginStatus: HarnessLoginStatusValue
+}
+
+/** Harness（Agent 工具）登录态（contracts/settings.graphql） */
+export type HarnessLoginStatusValue = 'LOGGED_IN' | 'LOGGED_OUT' | 'UNKNOWN'
+
+export interface StartHarnessLoginPayloadData {
+  requestId: string
+  dispatched: boolean
+}
+
+export interface StartHarnessLoginMutation {
+  startHarnessLogin: StartHarnessLoginPayloadData
+}
+
+export interface LogoutHarnessPayloadData {
+  requestId: string
+  success: boolean
+}
+
+export interface LogoutHarnessMutation {
+  logoutHarness: LogoutHarnessPayloadData
+}
+
+export interface HarnessLoginStatusQuery {
+  harnessLoginStatus: HarnessLoginStatusValue
 }
 
 export interface SettingsOverviewQuery {
@@ -1497,6 +1556,8 @@ export interface GetMyBillingApiCallsQuery {
 export interface CloudHostIssuesLinkageData {
   id: string
   controllerId: string
+  /** 本地控制器绑定的项目工作区；云电脑为 null */
+  controllerWorkspaceId: string | null
   configuredWorkflowId: string
   configuredWorkflowName: string
   labelName: string
@@ -1511,6 +1572,8 @@ export interface CloudHostIssuesLinkagesQuery {
 
 export interface CloudHostIssuesLinkageInput {
   controllerId: string
+  /** 本地控制器必填（属于该控制器）；云电脑忽略 */
+  controllerWorkspaceId?: string | null
   configuredWorkflowId: string
   labelName: string
   repoFullNames: string[]

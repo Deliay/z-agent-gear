@@ -10,10 +10,12 @@ import { customToolService } from '../../services/custom-tool-service.js';
 import { cloudStorageService } from '../../services/cloud-storage-service.js';
 import { listExternalLogins } from '../../services/external-login.js';
 import { githubService } from '../../services/github.js';
+import { harnessLoginService } from '../../services/harness-login-service.js';
 import { modelService } from '../../services/model.js';
 import { providerService } from '../../services/provider.js';
 import { valutService } from '../../services/valut-service.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
+import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
 import { mapMcpServer } from './mcp-server.js';
 import type { AuthContext } from './auth.js';
 
@@ -62,6 +64,7 @@ export const settingsResolvers = {
         authProviders,
         cloudStorageCapabilities,
         cloudStorages,
+        harnessLoginStatus,
       ] = await Promise.all([
         degrade<Doc>(
           async () => (await commitSettingsService.getCommitSettings(userId)) as unknown as Doc,
@@ -85,8 +88,9 @@ export const settingsResolvers = {
         ),
         degrade<Doc[]>(
           async () => {
-            // 与 mcpServers 查询同口径：读路径确保平台工作流工具集已注册
+            // 与 mcpServers 查询同口径：读路径确保平台工作流工具集与系统自动注入服务已注册
             await ensureAdminToolsServer(userId);
+            await ensurePlatformMcpServers(userId);
             const servers = await McpServer.find({ userId }).sort({ createdAt: -1 }).lean();
             return servers.map((server) => mapMcpServer(server as never)) as unknown as Doc[];
           },
@@ -166,6 +170,12 @@ export const settingsResolvers = {
           [],
           'cloudStorages',
         ),
+        // 第 15 分支：Harness 登录态（在线 kimi_code 控制器派生；无候选/任一失败 degrade UNKNOWN）
+        degrade<string>(
+          async () => harnessLoginService.resolveSettingsStatus(userId),
+          'UNKNOWN',
+          'harnessLoginStatus',
+        ),
       ]);
 
       return {
@@ -183,6 +193,7 @@ export const settingsResolvers = {
         authProviders,
         cloudStorageCapabilities,
         cloudStorages,
+        harnessLoginStatus,
       };
     },
   },

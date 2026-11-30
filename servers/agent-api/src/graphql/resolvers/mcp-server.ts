@@ -2,6 +2,8 @@ import { GraphQLError } from 'graphql';
 import type { Types } from 'mongoose';
 import { McpServer, type IMcpServer } from '../../models/mcp-server.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
+import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
+import { isPlatformAutoInjectedMcpServer } from '../../services/platform-mcp-servers.js';
 import type { AuthContext } from './auth.js';
 
 type McpServerDoc = IMcpServer & { _id: Types.ObjectId };
@@ -43,6 +45,13 @@ export function mapMcpServer(s: McpServerDoc): McpServerResult {
 }
 
 export const mcpServerResolvers = {
+  /**
+   * 字段级派生（不落库）：由服务端单一来源名单判定「系统自动注入」，前端据此只读展示、
+   * 不再各自硬编码服务名（#615：UI 与后端语义不一致）。
+   */
+  McpServer: {
+    systemAutoInjected: (server: { name: string }) => isPlatformAutoInjectedMcpServer(server.name),
+  },
   Query: {
     mcpServers: async (_parent: unknown, _args: unknown, context: AuthContext) => {
       if (!context.currentUser) {
@@ -53,6 +62,9 @@ export const mcpServerResolvers = {
       // 未跑过工作流的用户在 Registry/新建会话选择器中看不到该服务。
       // 读路径确保注册，覆盖存量与未来用户。
       await ensureAdminToolsServer(context.currentUser.id);
+      // 系统自动注入的平台服务同样在会话创建时才惰性注册；读路径幂等装配后，
+      // 从未建过会话的用户也能在设置页看到完整平台服务清单（只读展示）。
+      await ensurePlatformMcpServers(context.currentUser.id);
       const servers = await McpServer.find({ userId: context.currentUser.id }).sort({ createdAt: -1 }).lean();
       return servers.map(mapMcpServer);
     },

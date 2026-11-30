@@ -9,6 +9,8 @@ import { inferModelSource } from '../../services/model-source.js';
 import { cloudHostService } from '../../services/cloud-host-service.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
+import { sessionAuthService } from '../../services/session-auth-service.js';
+import { harnessLoginService } from '../../services/harness-login-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -214,6 +216,26 @@ export const sessionResolvers = {
       }
       return sessionService.getAcpCapabilities(args.controllerId, context.currentUser.id);
     },
+    // Harness 登录态探测：无在线 kimi_code 控制器/版本过旧/探测失败统一 UNKNOWN（不抛错）
+    harnessLoginStatus: async (
+      _parent: unknown,
+      args: { controllerId: string; serverType?: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await harnessLoginService.status({
+          userId: context.currentUser.id,
+          controllerId: args.controllerId,
+          serverType: args.serverType ?? 'kimi_code',
+        });
+      } catch {
+        // 契约：harnessLoginStatus 不抛错——离线/版本过旧/超时/异常一律保守返回 UNKNOWN
+        return 'UNKNOWN';
+      }
+    },
     acpServerOptions: async (
       _parent: unknown,
       args: { controllerId: string; acpServerType: string },
@@ -230,7 +252,7 @@ export const sessionResolvers = {
     },
     listHistorySessions: async (
       _parent: unknown,
-      args: { controllerId: string; workspaceId: string; acpServerType?: string },
+      args: { controllerId: string; workspaceId: string; acpServerType?: string; cursor?: string | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -242,6 +264,7 @@ export const sessionResolvers = {
           args.controllerId,
           args.workspaceId,
           args.acpServerType ?? 'opencode',
+          args.cursor ?? undefined,
         );
       } catch (err) {
         throw new GraphQLError((err as Error).message);
@@ -286,7 +309,7 @@ export const sessionResolvers = {
   Mutation: {
     createSession: async (
       _parent: unknown,
-      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; modeId?: string | null; modelId?: string | null } },
+      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; additionalDirectories?: string[] | null; modeId?: string | null; modelId?: string | null } },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -310,6 +333,7 @@ export const sessionResolvers = {
           mcpServerIds: explicitMcpServerIds,
           // 自定义 MCP：与 mcpServerIds 正交（缺省/[]均不注入，null 归一 undefined）
           customMcpServerIds: args.input.customMcpServerIds ?? undefined,
+          additionalDirectories: args.input.additionalDirectories ?? undefined,
           modeId: args.input.modeId ?? undefined,
           modelId: args.input.modelId ?? undefined,
         });
@@ -381,6 +405,86 @@ export const sessionResolvers = {
         throw new GraphQLError((err as Error).message);
       }
     },
+    // ACP 认证（契约 §619-620）：失败走 {success:false, error}（服务层统一文案），非本人抛 Session not found
+    authenticateAcpSession: async (
+      _parent: unknown,
+      args: { sessionId: string; methodId: string; input?: Record<string, unknown> | null },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionAuthService.authenticate({
+          userId: context.currentUser.id,
+          sessionId: args.sessionId,
+          methodId: args.methodId,
+          ...(args.input != null ? { input: args.input } : {}),
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // ACP 登出：成功 true；失败/超时抛 GraphQLError（error 逐字透传）
+    logoutAcpSession: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionAuthService.logout({
+          userId: context.currentUser.id,
+          sessionId: args.sessionId,
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // 设置页主动发起 Harness 登录：仅下发命令并返回发起回执（终态经 SSE 收敛）
+    startHarnessLogin: async (
+      _parent: unknown,
+      args: { input: { controllerId: string; serverType?: string } },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await harnessLoginService.start({
+          userId: context.currentUser.id,
+          controllerId: args.input.controllerId,
+          serverType: args.input.serverType ?? 'kimi_code',
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
+    // 设置页主动登出 Harness：成功 true；失败/超时抛 GraphQLError（error 逐字透传）
+    logoutHarness: async (
+      _parent: unknown,
+      args: { input: { controllerId: string; serverType?: string } },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await harnessLoginService.logout({
+          userId: context.currentUser.id,
+          controllerId: args.input.controllerId,
+          serverType: args.input.serverType ?? 'kimi_code',
+        });
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError((err as Error).message);
+      }
+    },
     // 删除工作区影响预查询：连带归档的普通会话数（与实际连带归档共用同一匹配函数）
     workspaceArchiveImpact: async (
       _parent: unknown,
@@ -412,6 +516,17 @@ export const sessionResolvers = {
         sessionId: string;
         content: string;
         type: string;
+        attachments?: Array<{
+          type: string;
+          data?: string | null;
+          mimeType?: string | null;
+          uri?: string | null;
+          text?: string | null;
+          name?: string | null;
+          description?: string | null;
+          size?: number | null;
+          title?: string | null;
+        }>;
         parts?: Array<{ type: string; text?: string; data?: string; mimeType?: string; name?: string }>;
       },
       context: AuthContext,
@@ -435,6 +550,7 @@ export const sessionResolvers = {
         type: args.type,
         content: args.content,
         ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
+        ...(args.attachments && args.attachments.length > 0 ? { attachments: args.attachments } : {}),
       });
     },
     submitSessionReview: async (
@@ -471,13 +587,18 @@ export const sessionResolvers = {
     },
     resumeSession: async (
       _parent: unknown,
-      args: { id: string },
+      args: { id: string; additionalDirectories?: string[] | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.resume(args.id, context.currentUser.id);
+      return sessionService.resume(
+        args.id,
+        context.currentUser.id,
+        undefined,
+        args.additionalDirectories ?? undefined,
+      );
     },
     setSessionMode: async (
       _parent: unknown,

@@ -1,0 +1,66 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { Kind, parse, print } from 'graphql';
+import { workgroupTypeDefs } from './workgroup.js';
+import { sessionTypeDefs } from './session.js';
+
+/**
+ * T-WGSCHEMA1：契约 ↔ 实现双写守卫（无 mock）。
+ * - `contracts/workgroup.graphql` 与 `graphql/schemas/workgroup.ts` 逐字段一致；
+ * - `contracts/agent-session.graphql` 与 `graphql/schemas/session.ts` 的 Session
+ *   `workgroupInstanceId` / `workgroupMemberId` 双向同现（D4）。
+ */
+
+const WORKGROUP_CONTRACT = resolve(process.cwd(), '../../contracts/workgroup.graphql');
+const SESSION_CONTRACT = resolve(process.cwd(), '../../contracts/agent-session.graphql');
+
+const COMPARED_DEFINITIONS = [
+  'WorkgroupStatus',
+  'WorkgroupMemberKind',
+  'WorkgroupMemberState',
+  'Workgroup',
+  'WorkgroupMember',
+  'WorkgroupMessage',
+  'WorkgroupMessageBody',
+  'CreateWorkgroupInput',
+  'WorkgroupMessageInput',
+  'Query',
+  'Mutation',
+] as const;
+
+const DEFINITION_KINDS: string[] = [
+  Kind.OBJECT_TYPE_DEFINITION,
+  Kind.INPUT_OBJECT_TYPE_DEFINITION,
+  Kind.OBJECT_TYPE_EXTENSION,
+  Kind.INPUT_OBJECT_TYPE_EXTENSION,
+  Kind.ENUM_TYPE_DEFINITION,
+];
+
+function definitionPrint(documentSource: string, name: string): string {
+  const document = parse(documentSource);
+  const definition = document.definitions.find(
+    (entry) =>
+      DEFINITION_KINDS.includes(entry.kind) &&
+      (entry as { name?: { value: string } }).name?.value === name,
+  );
+  if (!definition) {
+    throw new Error(`${name} not found`);
+  }
+  return print(definition);
+}
+
+describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
+  it.each(COMPARED_DEFINITIONS)('%s 与契约逐字段一致', (name) => {
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    expect(definitionPrint(workgroupTypeDefs, name)).toBe(definitionPrint(contract, name));
+  });
+
+  it('Session 输出含 workgroupInstanceId / workgroupMemberId 且契约双向同现', () => {
+    const contract = readFileSync(SESSION_CONTRACT, 'utf-8');
+    for (const field of ['workgroupInstanceId', 'workgroupMemberId']) {
+      expect(definitionPrint(sessionTypeDefs, 'Session')).toContain(`${field}: ID`);
+      expect(definitionPrint(contract, 'Session')).toContain(`${field}: ID`);
+    }
+  });
+});

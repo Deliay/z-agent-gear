@@ -4,6 +4,20 @@ vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
 
+const controllerMock = vi.hoisted(() => ({ findById: vi.fn() }));
+vi.mock('../models/controller.js', () => ({
+  Controller: {
+    findById: (...args: unknown[]) => controllerMock.findById(...args),
+  },
+}));
+
+const sessionMock = vi.hoisted(() => ({ getSocketId: vi.fn() }));
+vi.mock('./session.js', () => ({
+  sessionService: {
+    getSocketId: (...args: unknown[]) => sessionMock.getSocketId(...args),
+  },
+}));
+
 import { HarnessLoginManager } from './harness-login-manager.js';
 import { HarnessLoginRegistry } from './harness-login-registry.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -16,6 +30,7 @@ const mockRedis = {
   duplicate: vi.fn(),
   disconnect: vi.fn(),
   del: vi.fn(),
+  set: vi.fn(),
 };
 
 function createMockSocket(id = 'socket-123') {
@@ -262,6 +277,146 @@ describe('HarnessLoginManager', () => {
       await manager.handleLoginRequired(socket as never, VALID_REQUIRED as never);
       manager.clearForSocket('other-socket');
       expect(registry.pendingFor('ctrl-1')?.requestId).toBe('req-1');
+    });
+  });
+
+  describe('T-HLM/T-HLS/T-HLST 设置项主动发起三命令', () => {
+    /** 结果键断言（读 mockRedis.set 调用） */
+    function resultKey(key: string): Record<string, unknown> | null {
+      const call = [...mockRedis.set.mock.calls].reverse().find((item) => item[0] === key);
+      if (!call) return null;
+      return JSON.parse(call[1] as string) as Record<string, unknown>;
+    }
+
+    beforeEach(() => {
+      mockRedis.set.mockResolvedValue('OK');
+      controllerMock.findById.mockReturnValue({ lean: async () => ({ keyId: 'key-1' }) });
+      sessionMock.getSocketId.mockResolvedValue('socket-123');
+      io.sockets.sockets.set('socket-123', socket);
+    });
+
+    it('T-HLM: login:start 定向 emit 并写 ack 结果键', async () => {
+      await manager.handleLoginStart({ requestId: 'req-start', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      expect(socket.emit).toHaveBeenCalledWith(
+        'harness:login:start',
+        expect.objectContaining({ requestId: 'req-start', serverType: 'kimi_code' }),
+      );
+      expect(resultKey('harness:login:req-start')).toEqual({ dispatched: true });
+    });
+
+    it('T-HLM: 控制器离线 → 不 emit，写失败结果键（不悬挂）', async () => {
+      sessionMock.getSocketId.mockResolvedValue(null);
+      await manager.handleLoginStart({ requestId: 'req-off', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      expect(socket.emit).not.toHaveBeenCalled();
+      expect(resultKey('harness:login:req-off')).toEqual({ success: false, error: 'controller offline' });
+    });
+
+    it('T-HLM: 登录终态复写同键（succeeded/failed）', async () => {
+      await manager.handleLoginStart({ requestId: 'req-term', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      await manager.handleLoginRequired(socket as never, { ...VALID_REQUIRED, requestId: 'req-term' } as never);
+      await manager.handleLoginSucceeded(socket as never, { requestId: 'req-term', account: 'kimi' });
+      expect(resultKey('harness:login:req-term')).toEqual({
+        success: true,
+        status: 'succeeded',
+        account: 'kimi',
+      });
+
+      await manager.handleLoginStart({ requestId: 'req-term2', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      await manager.handleLoginFailed(socket as never, { requestId: 'req-term2', reason: 'timeout' });
+      expect(resultKey('harness:login:req-term2')).toEqual({ success: false, status: 'expired' });
+    });
+
+    it('T-HLS: logout 定向 emit；上行结果写结果键', async () => {
+      await manager.handleLogoutCommand({ requestId: 'req-out', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      expect(socket.emit).toHaveBeenCalledWith(
+        'harness:logout',
+        expect.objectContaining({ requestId: 'req-out', serverType: 'kimi_code' }),
+      );
+      await manager.handleLogoutResult({ requestId: 'req-out', success: false, error: 'boom' });
+      expect(resultKey('harness:logout:req-out')).toEqual({ success: false, error: 'boom' });
+    });
+
+    it('T-HLS: 控制器离线时 logout 直接写失败结果键', async () => {
+      sessionMock.getSocketId.mockResolvedValue(null);
+      await manager.handleLogoutCommand({ requestId: 'req-out2', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      expect(resultKey('harness:logout:req-out2')).toEqual({ success: false, error: 'controller offline' });
+    });
+
+    it('T-HLST: login:status 定向 emit；上行结果写结果键（契约外取值按 unknown）', async () => {
+      await manager.handleLoginStatus({ requestId: 'req-st', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      expect(socket.emit).toHaveBeenCalledWith(
+        'harness:login:status',
+        expect.objectContaining({ requestId: 'req-st', serverType: 'kimi_code' }),
+      );
+      await manager.handleLoginStatusResult({ requestId: 'req-st', status: 'logged_in' });
+      expect(resultKey('harness:login:status:req-st')).toEqual({ success: true, status: 'logged_in' });
+
+      await manager.handleLoginStatusResult({ requestId: 'req-st2', status: 'weird' });
+      expect(resultKey('harness:login:status:req-st2')).toEqual({ success: true, status: 'unknown' });
+    });
+
+    it('trigger=settings 的 required 合法（不丢弃）', async () => {
+      await manager.handleLoginRequired(socket as never, { ...VALID_REQUIRED, trigger: 'settings' } as never);
+      expect(published('harness:login:required')[0]).toMatchObject({ trigger: 'settings' });
+    });
+
+    it('T-HLM: 设置源无 required 直接成功 → 仍 publish resolved（释放发起方单飞行）', async () => {
+      await manager.handleLoginStart({ requestId: 'req-direct', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      // 未注入 required，pending 为空
+      expect(manager.getPendingCount()).toBe(0);
+      await manager.handleLoginSucceeded(socket as never, { requestId: 'req-direct', account: 'kimi' });
+      expect(published('harness:login:resolved')).toEqual([
+        { requestId: 'req-direct', controllerId: 'ctrl-1', userId: 'user-1', result: 'succeeded', account: 'kimi' },
+      ]);
+      // 请求表已清理：再次上报不重复 publish
+      await manager.handleLoginSucceeded(socket as never, { requestId: 'req-direct' });
+      expect(published('harness:login:resolved')).toHaveLength(1);
+    });
+
+    it('T-HLM: 设置源启动失败（无设备码）→ publish resolved failed', async () => {
+      await manager.handleLoginStart({ requestId: 'req-fail', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      await manager.handleLoginFailed(socket as never, { requestId: 'req-fail', reason: 'error', error: 'spawn failed' });
+      expect(published('harness:login:resolved')).toEqual([
+        { requestId: 'req-fail', controllerId: 'ctrl-1', userId: 'user-1', result: 'failed', error: 'spawn failed' },
+      ]);
+    });
+
+    it('T-HLM: 设置源取消（无 pending）→ 定向 emit cancel 到发起 socket', async () => {
+      await manager.handleLoginStart({ requestId: 'req-cxl', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      manager.handleCancel({ requestId: 'req-cxl' });
+      expect(socket.emit).toHaveBeenCalledWith(
+        'harness:login:cancel',
+        expect.objectContaining({ requestId: 'req-cxl' }),
+      );
+    });
+
+    it('T-HLM: 设置源断线 → publish resolved failed 并清请求表', async () => {
+      await manager.handleLoginStart({ requestId: 'req-disc', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      manager.clearForSocket(socket.id);
+      await vi.waitFor(() => {
+        expect(published('harness:login:resolved')).toEqual([
+          {
+            requestId: 'req-disc',
+            controllerId: 'ctrl-1',
+            userId: 'user-1',
+            result: 'failed',
+            error: 'controller disconnected',
+          },
+        ]);
+      });
+    });
+
+    it('T-HLM: 设备码产生后断线不重复 publish resolved（双表去重）', async () => {
+      await manager.handleLoginStart({ requestId: 'req-both', controllerId: 'ctrl-1', serverType: 'kimi_code' });
+      // 设置源也经过 required 建 pending（同一 requestId 同时出现在两张表）
+      await manager.handleLoginRequired(socket as never, { ...VALID_REQUIRED, requestId: 'req-both', trigger: 'settings' } as never);
+      manager.clearForSocket(socket.id);
+      await vi.waitFor(() => {
+        const resolvedEvents = published('harness:login:resolved').filter(
+          (item) => item.requestId === 'req-both',
+        );
+        expect(resolvedEvents).toHaveLength(1);
+      });
     });
   });
 });

@@ -213,6 +213,24 @@ export const ARCHIVE_SESSION = gql`
   }
 `
 
+/** ACP 认证提交（#628）：失败走 {success:false, authRequired:true, error}，超时文案由服务端给出 */
+export const AUTHENTICATE_ACP_SESSION = gql`
+  mutation AuthenticateAcpSession($sessionId: ID!, $methodId: String!, $input: JSON) {
+    authenticateAcpSession(sessionId: $sessionId, methodId: $methodId, input: $input) {
+      success
+      authRequired
+      error
+    }
+  }
+`
+
+/** ACP 登出（#628）：成功 true；失败/超时抛 GraphQL error（文案逐字展示） */
+export const LOGOUT_ACP_SESSION = gql`
+  mutation LogoutAcpSession($sessionId: ID!) {
+    logoutAcpSession(sessionId: $sessionId)
+  }
+`
+
 /**
  * 删除工作区影响预查询：将连带归档的普通会话数（删除/清空确认提示，与实际归档同口径）。
  * 契约位置为 Mutation（`contracts/agent-session.graphql`），必须经 `useMutation` 执行。
@@ -236,8 +254,8 @@ export const DELETE_HISTORY_SESSION = gql`
 `
 
 export const SEND_SESSION_MESSAGE = gql`
-  mutation SendSessionMessage($sessionId: ID!, $content: String!, $type: AcpMessageType, $parts: [PromptPartInput!]) {
-    sendSessionMessage(sessionId: $sessionId, content: $content, type: $type, parts: $parts) {
+  mutation SendSessionMessage($sessionId: ID!, $content: String!, $type: AcpMessageType, $parts: [PromptPartInput!], $attachments: [MessageAttachmentInput!]) {
+    sendSessionMessage(sessionId: $sessionId, content: $content, type: $type, parts: $parts, attachments: $attachments) {
       id
       sessionId
       direction
@@ -683,6 +701,7 @@ export const CREATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     createCloudHostIssuesLinkage(input: $input) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName
@@ -698,6 +717,7 @@ export const UPDATE_CLOUD_HOST_ISSUES_LINKAGE = gql`
     updateCloudHostIssuesLinkage(id: $id, input: $input) {
       id
       controllerId
+      controllerWorkspaceId
       configuredWorkflowId
       configuredWorkflowName
       labelName
@@ -961,5 +981,25 @@ export const CREATE_FRONT_BIND_TICKET = gql`
 export const UNBIND_EXTERNAL_LOGIN = gql`
   mutation UnbindExternalLogin($id: ID!) {
     unbindExternalLogin(id: $id)
+  }
+`
+
+/** 设置页：主动发起 Harness 登录（返回发起回执，终态经 SSE 收敛）。 */
+export const START_HARNESS_LOGIN = gql`
+  mutation StartHarnessLogin($input: StartHarnessLoginInput!) {
+    startHarnessLogin(input: $input) {
+      requestId
+      dispatched
+    }
+  }
+`
+
+/** 设置页：主动登出 Harness。 */
+export const LOGOUT_HARNESS = gql`
+  mutation LogoutHarness($input: LogoutHarnessInput!) {
+    logoutHarness(input: $input) {
+      requestId
+      success
+    }
   }
 `

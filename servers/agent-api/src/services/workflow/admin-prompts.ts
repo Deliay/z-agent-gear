@@ -75,6 +75,10 @@ const WORKFLOW_SCHEMA_PROMPT = `## 工作流 Schema 说明
 | \`prompts\` | string[] | 仅 AI 节点；至少 1 条去空白后非空的提示词 |
 | \`artifactTitles\` | string[] | 仅 AI 节点；可选，产物标题列表 |
 | \`linkUpstreamPullRequest\` | boolean | 仅 HUMAN 节点可设为 true；是否联动上游 Pull Request |
+| \`reworkSessionBehavior\` | \`NEW_SESSION\` \\| \`ORIGINAL_SESSION\` | 可选；仅 AI 节点；返工时会话行为，缺省 \`ORIGINAL_SESSION\`（继续原始会话） |
+| \`reworkCompactOriginalContext\` | boolean | 可选；仅 AI 节点；返工时=原始会话时是否先压缩上下文，缺省 false，仅在 \`ORIGINAL_SESSION\` 时生效 |
+| \`resumeSessionBehavior\` | \`NEW_SESSION\` \\| \`ORIGINAL_SESSION\` | 可选；仅 AI 节点；打回后会话行为，缺省 \`NEW_SESSION\`（拉起新会话） |
+| \`resumeCompactOriginalContext\` | boolean | 可选；仅 AI 节点；打回后=原始会话时是否先压缩上下文，缺省 false，仅在 \`ORIGINAL_SESSION\` 时生效 |
 | \`sortOrder\` | number | 可选；同层展示排序（必须为有限数字） |
 
 ### 4. 图校验规则
@@ -90,6 +94,7 @@ const WORKFLOW_SCHEMA_PROMPT = `## 工作流 Schema 说明
 7. AI 节点的提示词（prompts）至少需要 1 条非空内容。
 8. HUMAN / FLAG 节点不允许配置提示词（prompts）与产物标题（artifactTitles）。
 9. 仅人类节点可开启「联动上游 Pull Request」；AI / FLAG 节点设为 true 会被拒绝。
+10. 会话行为字段（\`reworkSessionBehavior\` / \`reworkCompactOriginalContext\` / \`resumeSessionBehavior\` / \`resumeCompactOriginalContext\`）仅对 AI 节点生效：HUMAN / FLAG 节点携带时归一为 null，不影响文件合法性；\`*CompactOriginalContext=true\` 仅在对应行为为 \`ORIGINAL_SESSION\` 时生效，行为为 \`NEW_SESSION\` 时归一为 false（不报错）；两个行为字段取值必须为 \`NEW_SESSION\` / \`ORIGINAL_SESSION\`，非法值拒绝整个文件（如 \`Invalid session behavior in template node "backend-impl": reworkSessionBehavior="REWORK_OLD" (expected one of: NEW_SESSION, ORIGINAL_SESSION)\`）。
 
 ### 5. AI 节点的 Agent 配置（agentConfig）
 
@@ -131,6 +136,7 @@ const WORKFLOW_PROJECT_PERSISTENCE_PROMPT = `## 工作流项目持久化指引
 \`\`\`
 
 - 节点图规则（nodeKey 唯一、首节点唯一且为 HUMAN、DAG 无环、AI 节点 prompts 至少 1 条、字段类型约束等）与 \`workflow-schema\` 片段完全一致。
+- AI 节点可选携带 4 个会话行为字段（\`reworkSessionBehavior\` / \`reworkCompactOriginalContext\` / \`resumeSessionBehavior\` / \`resumeCompactOriginalContext\`），语义与缺省值见 \`workflow-schema\`；随扫描快照持久化，配置 → 实例化全链路保留生效。
 - 项目文件**不包含** agentConfig：Agent 配置在平台侧「配置工作流」时补齐。
 
 ### 3. 文件约束
@@ -142,10 +148,10 @@ const WORKFLOW_PROJECT_PERSISTENCE_PROMPT = `## 工作流项目持久化指引
 
 ### 4. 检测、配置与生效方式
 
-- **检测时机**：文件随仓库提交后，在云电脑新增工作目录（含完成 GitHub 项目设置）时平台会自动检测并提示配置；也可在云电脑设置中随时手动检测与配置。
+- **检测时机**：文件随仓库提交后，在云电脑新增工作目录（含完成 GitHub 项目设置）或在本地控制器新增项目工作区时平台会自动检测并提示配置；也可在控制器设置中随时手动检测与配置。
 - **检测前置**：控制器需在线，且 agent-gear 版本 ≥2.18.0；版本低于要求时检测返回空列表（不报错）。
 - **快照语义**：配置时对模板做一次快照（来源标记为仓库来源）；仓库后续修改不会影响已配置的工作流，需要重新配置才会采用新内容。
-- **仅支持云电脑**：仓库模板仅能在云电脑（cloud 控制器）上检测与配置；本地控制器会返回 \`repo workflow only supports cloud host\`。
+- **支持范围**：云电脑（cloud）与本地控制器（local）均可检测与配置；其它控制器类型（如 github）会返回 \`repo workflow only supports cloud host or local controller\`。
 - **不合法文件处理**：逐个文件隔离校验，不合法文件会被标记 \`valid=false\` 并给出原因（JSON 语法错误 / 顶层形状错误 / 节点字段类型错误 / 图校验失败），不会静默忽略，也不会影响其它合法文件。
 `;
 

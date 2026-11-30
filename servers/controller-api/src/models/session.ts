@@ -31,7 +31,7 @@ const sessionSchema = new mongoose.Schema({
   configOptions: { type: [configOptionSchema], default: [] },
   promptCapabilities: { type: { image: Boolean, audio: Boolean, embeddedContext: Boolean } },
   agentInfo: { type: { name: String, version: String } },
-  authMethods: { type: [{ id: String, kind: String, description: String, url: String }], default: [] },
+  authMethods: { type: [{ id: String, kind: String, name: String, description: String, url: String }], default: [] },
   authRequired: { type: Boolean, default: false },
   supportsAdditionalDirectories: { type: Boolean, default: false },
   // 能力快照（controller 上报原文；旧 controller 不上报时为 null）

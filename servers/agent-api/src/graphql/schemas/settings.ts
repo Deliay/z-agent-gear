@@ -1,5 +1,13 @@
 // 对齐 contracts/settings.graphql（设置页聚合查询，已定稿契约）
 export const settingsTypeDefs = `#graphql
+  # Harness（Agent 工具）登录态（派生值，不落库）：stat ~/.kimi-code/credentials/*.json 存在性
+  enum HarnessLoginStatus {
+    LOGGED_IN
+    LOGGED_OUT
+    # 无法判定（无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常）
+    UNKNOWN
+  }
+
   type SettingsOverview {
     # 替代 commitSettings
     commitSettings: CommitSettings!
@@ -29,6 +37,8 @@ export const settingsTypeDefs = `#graphql
     cloudStorageCapabilities: CloudStorageCapabilities!
     # 替代 cloudStorages(includeDestroyed:false)
     cloudStorages: [CloudStorage!]!
+    # 第 15 分支：Harness 登录态（在线 kimi_code 控制器派生；无候选/探测失败 degrade 为 UNKNOWN）
+    harnessLoginStatus: HarnessLoginStatus!
   }
 
   extend type Query {

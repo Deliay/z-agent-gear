@@ -33,10 +33,17 @@ vi.mock('../../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
 
+vi.mock('../../services/harness-login-service.js', () => ({
+  harnessLoginService: {
+    cancelOwnedByUser: vi.fn(),
+  },
+}));
+
 import { todoService } from '../../services/todo-service.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionSSEService } from '../../services/session-sse.js';
 import { getRedisClient } from '../../middleware/redis.js';
+import { harnessLoginService } from '../../services/harness-login-service.js';
 
 const mockRedis = {
   publish: vi.fn(),
@@ -329,6 +336,7 @@ describe('Todo Resolvers - elicitation resolution', () => {
   describe('Mutation.respondHarnessLogin', () => {
     it('T-TD1a: 他人 requestId 拒绝（不 publish、不写终态）', async () => {
       vi.mocked(todoService.isRespondableTodo).mockResolvedValue(false);
+      vi.mocked(harnessLoginService.cancelOwnedByUser).mockResolvedValue(false);
 
       await expect(
         todoResolvers.Mutation.respondHarnessLogin(
@@ -338,6 +346,20 @@ describe('Todo Resolvers - elicitation resolution', () => {
 
       expect(todoService.isRespondableTodo).toHaveBeenCalledWith('user1', 'hl-of-other', 'harness_login_request');
       expect(mockRedis.publish).not.toHaveBeenCalled();
+      expect(todoService.markHarnessLoginResolved).not.toHaveBeenCalled();
+    });
+
+    it('T-TD1d: 设置源（无待办）归属命中 → 发布 cancel 并返回 true', async () => {
+      vi.mocked(todoService.isRespondableTodo).mockResolvedValue(false);
+      vi.mocked(harnessLoginService.cancelOwnedByUser).mockResolvedValue(true);
+
+      const result = await todoResolvers.Mutation.respondHarnessLogin(
+        {}, { requestId: 'hl-settings', action: 'cancel' }, mockContext,
+      );
+
+      expect(result).toBe(true);
+      expect(harnessLoginService.cancelOwnedByUser).toHaveBeenCalledWith('user1', 'hl-settings');
+      // 无待办不写待办终态
       expect(todoService.markHarnessLoginResolved).not.toHaveBeenCalled();
     });
 

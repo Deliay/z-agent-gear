@@ -16,6 +16,7 @@ function mockQuery(overrides: Record<string, unknown> = {}) {
     loading: false,
     error: null,
     refetch: vi.fn(),
+    fetchMore: vi.fn(),
     ...overrides,
   };
 }
@@ -50,7 +51,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should show empty state when no sessions', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: [] } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: [], nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -66,7 +67,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should display session list with titles', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -75,7 +76,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should show session count', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -83,7 +84,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should show dialog title with workspace name', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -91,7 +92,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should disable import button when no session selected', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -100,7 +101,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should enable import button when sessions selected', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -112,7 +113,7 @@ describe('HistorySessionDialog', () => {
   });
 
   it('should select all sessions when clicking select all', () => {
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -124,7 +125,7 @@ describe('HistorySessionDialog', () => {
 
   it('should show fallback title when session has no title', () => {
     const sessions = [{ sessionId: 'abc12345', title: null, cwd: '/home/user', updatedAt: null }];
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: sessions } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: sessions, nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -150,7 +151,7 @@ describe('HistorySessionDialog', () => {
       },
     });
     mockUseMutation.mockReturnValue([importMock]);
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -169,7 +170,7 @@ describe('HistorySessionDialog', () => {
       },
     });
     mockUseMutation.mockReturnValue([importMock]);
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -188,7 +189,7 @@ describe('HistorySessionDialog', () => {
       },
     });
     mockUseMutation.mockReturnValue([importMock]);
-    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: baseSessions() } }));
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
 
     render(<HistorySessionDialog {...defaultProps} />);
 
@@ -197,5 +198,28 @@ describe('HistorySessionDialog', () => {
 
     expect(await screen.findByText('完成')).toBeDefined();
     expect(screen.queryByRole('button', { name: '关闭', hidden: false })?.querySelector('.sr-only')).not.toBeNull();
+  });
+
+  it('T-CUR 前端分页：nextCursor 存在时展示「加载更多」并按 cursor 续拉，末页入口消失', () => {
+    const fetchMore = vi.fn().mockResolvedValue(undefined);
+    mockUseQuery.mockReturnValue(mockQuery({
+      data: { listHistorySessions: { sessions: baseSessions(), nextCursor: 'page-2' } },
+      fetchMore,
+    }));
+
+    render(<HistorySessionDialog {...defaultProps} />);
+
+    fireEvent.click(screen.getByTestId('history-load-more'));
+    expect(fetchMore).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ cursor: 'page-2' }),
+    }));
+  });
+
+  it('T-CUR 末页收敛：nextCursor 为空时不展示「加载更多」', () => {
+    mockUseQuery.mockReturnValue(mockQuery({ data: { listHistorySessions: { sessions: baseSessions(), nextCursor: null } } }));
+
+    render(<HistorySessionDialog {...defaultProps} />);
+
+    expect(screen.queryByTestId('history-load-more')).toBeNull();
   });
 });

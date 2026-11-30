@@ -580,12 +580,15 @@ describe('ControllerConfigPage 工作流页签（T-RW-WEB6）', () => {
     expect(scrollArea).toContainElement(screen.getByTestId('repo-workflow-section'));
   });
 
-  it('非 cloud 主机不渲染工作流页签', () => {
-    mockControllers([makeController({ type: 'local' })]);
-
-    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
-
+  it('github 主机不渲染工作流页签；本地控制器渲染（#613）', () => {
+    mockControllers([makeController({ type: 'github' })]);
+    const { unmount } = render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
     expect(screen.queryByTestId('config-tab-workflow')).not.toBeInTheDocument();
+    unmount();
+
+    mockControllers([makeController({ type: 'local', status: 'online' })]);
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    expect(screen.getByTestId('config-tab-workflow')).toBeInTheDocument();
   });
 
   it('手工新增工作目录后检测到合法模板 → 弹出提示（同工作区仅一次）', async () => {
@@ -847,5 +850,106 @@ describe('ControllerConfigPage 工作组件版本区块（T-UPG-W）', () => {
       expect(mockToastError).toHaveBeenCalledWith('云电脑未在线，请稍后重试或等待自动升级'),
     );
     expect(screen.getByRole('button', { name: '立即升级' })).toBeEnabled();
+  });
+});
+
+describe('ControllerConfigPage 本地控制器能力开放（#613）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetRepoWorkflowPrompted();
+    mockIsMobile.mockReturnValue(false);
+  });
+
+  it('T-LGV-WEB1 本地顶部信息卡：当前/最新版本 + 复制升级命令，无「立即升级」', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    mockControllers([
+      makeController({
+        type: 'local',
+        status: 'online',
+        version: '2.23.0',
+        agentGearVersion: {
+          currentVersion: '2.23.0',
+          latestVersion: '2.24.0',
+          upgradeAvailable: true,
+        },
+      }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    const card = screen.getByTestId('local-agent-gear-version');
+    expect(card.textContent).toContain('当前版本 2.23.0');
+    expect(card.textContent).toContain('最新版本 2.24.0');
+    expect(screen.queryByRole('button', { name: '立即升级' })).toBeNull();
+    expect(card.textContent).toContain('npm i -g agent-gear@latest');
+    expect(screen.getByTestId('local-agent-gear-pnpm-command').textContent).toContain(
+      'pnpm add -g agent-gear@latest',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '复制升级命令' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('npm i -g agent-gear@latest'));
+    expect(mockToastSuccess).toHaveBeenCalledWith('已复制升级命令');
+  });
+
+  it('T-LGV-WEB2 最新版本不可用 → 仅展示当前版本，不阻塞配置页', () => {
+    mockControllers([
+      makeController({
+        type: 'local',
+        agentGearVersion: { currentVersion: '2.23.0', latestVersion: null, upgradeAvailable: false },
+      }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    const card = screen.getByTestId('local-agent-gear-version');
+    expect(card.textContent).toContain('当前版本 2.23.0');
+    expect(card.textContent).not.toContain('· 最新版本');
+    expect(screen.getByTestId('workspace-section')).toBeInTheDocument();
+  });
+
+  it('T-LIL-WEB1 本地 GitHub tab 仅 Issues 联动、无「GitHub 项目设置」入口', () => {
+    mockControllers([makeController({ type: 'local', status: 'online' })]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('config-tab-github'));
+
+    expect(screen.getByTestId('cloud-host-issues-linkage-section')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'GitHub 项目设置' })).toBeNull();
+  });
+
+  it('T-LIL-WEB3 云电脑 GitHub tab 保持「项目设置 + Issues 联动」', () => {
+    mockControllers([
+      makeController({
+        type: 'cloud',
+        cloudHost: makeCloudHost({ status: 'RUNNING' }),
+      }),
+    ]);
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('config-tab-github'));
+
+    expect(screen.getByRole('button', { name: 'GitHub 项目设置' })).toBeInTheDocument();
+    expect(screen.getByTestId('cloud-host-issues-linkage-section')).toBeInTheDocument();
+  });
+
+  it('T-LRW-WEB2 本地新建工作区后自动检测模板并弹窗（同会话仅一次）', async () => {
+    mockControllers([makeController({ type: 'local', status: 'online', version: '2.18.0' })]);
+    mockClientQuery.mockResolvedValue({
+      data: {
+        repoWorkflowTemplates: [
+          { fileName: 'dev.json', name: '开发流程', valid: true, errors: [], nodes: [] },
+        ],
+      },
+    });
+
+    render(<ControllerConfigPage controllerId="ctrl-1" onBack={vi.fn()} />);
+
+    fireEvent.click(screen.getByText('mock-workspace-created'));
+    await waitFor(() => expect(screen.getByTestId('repo-workflow-prompt-dialog')).toBeInTheDocument());
+    expect(mockClientQuery).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText('mock-workspace-created'));
+    await waitFor(() => expect(mockClientQuery).toHaveBeenCalledTimes(1));
   });
 });

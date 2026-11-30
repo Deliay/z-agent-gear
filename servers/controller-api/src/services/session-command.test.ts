@@ -84,6 +84,13 @@ vi.mock('./workflow-templates-service.js', () => ({
   },
 }));
 
+vi.mock('./acp-auth-service.js', () => ({
+  acpAuthService: {
+    handleAuthenticate: vi.fn(),
+    handleLogout: vi.fn(),
+  },
+}));
+
 vi.mock('./knowledge-bases-service.js', () => ({
   knowledgeBasesService: {
     handleScan: vi.fn(),
@@ -102,6 +109,7 @@ import { fsMkdirService } from './fs-mkdir-service.js';
 import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
+import { acpAuthService } from './acp-auth-service.js';
 import { createTestLogger } from '../observability/testing.js';
 
 function createMockRedis() {
@@ -180,6 +188,7 @@ describe('SessionCommandService', () => {
           '/home/user',
           mcpEndpoint,
           undefined,
+          undefined,
         );
       });
     });
@@ -217,6 +226,7 @@ describe('SessionCommandService', () => {
           '/home/user',
           undefined,
           { modeId: 'code', modelId: 'gpt-5' },
+          undefined,
         );
       });
     });
@@ -250,6 +260,7 @@ describe('SessionCommandService', () => {
           'user-1',
           'opencode',
           '/home/user',
+          undefined,
           undefined,
           undefined,
         );
@@ -362,6 +373,7 @@ describe('SessionCommandService', () => {
           '/home/user',
           undefined,
           { modeId: 'code', modelId: 'gpt-5' },
+          undefined,
         );
       });
     });
@@ -405,6 +417,7 @@ describe('SessionCommandService', () => {
           expect.anything(),
           'claude_code',
           '/home/user',
+          undefined,
         );
       });
     });
@@ -434,6 +447,7 @@ describe('SessionCommandService', () => {
           expect.anything(),
           'opencode',
           '/home/user',
+          undefined,
         );
       });
     });
@@ -1136,5 +1150,174 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
         content: 'plain',
       });
     });
+  });
+
+  describe('T-ADIR/T-CUR 透传（additionalDirectories / cursor）', () => {
+    function seedControllerAndSocket() {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      vi.mocked(Controller.findById).mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          _id: 'ctrl-1',
+          keyId: { toString: () => 'key-1' },
+          userId: { toString: () => 'user-1' },
+        }),
+      } as never);
+      return mockRedis;
+    }
+
+    it('T-ADIR1 acp:start 的 additionalDirectories 透传到 startSession', async () => {
+      const mockRedis = seedControllerAndSocket();
+      const { sessionService } = await import('./session.js');
+      vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+      const io = createMockIO();
+      const socket = { id: 'socket-1', emit: vi.fn() };
+      io.sockets.sockets.set('socket-1', socket as never);
+      const service = new SessionCommandService();
+      service.start(io as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'acp:start',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        serverType: 'opencode',
+        cwd: '/home/user',
+        additionalDirectories: ['/tmp/extra'],
+      }));
+
+      await vi.waitFor(() => {
+        expect(acpSessionManager.startSession).toHaveBeenCalledWith(
+          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'],
+        );
+      });
+    });
+
+    it('T-ADIR2 acp:resume 的 additionalDirectories 透传到 resumeSession', async () => {
+      const mockRedis = seedControllerAndSocket();
+      const { sessionService } = await import('./session.js');
+      vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+      const io = createMockIO();
+      const socket = { id: 'socket-1', emit: vi.fn() };
+      io.sockets.sockets.set('socket-1', socket as never);
+      const service = new SessionCommandService();
+      service.start(io as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'acp:resume',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        externalSessionId: 'ext-1',
+        cwd: '/home/user',
+        additionalDirectories: ['/tmp/extra'],
+      }));
+
+      await vi.waitFor(() => {
+        expect(acpSessionManager.resumeSession).toHaveBeenCalledWith(
+          socket, 'sess-1', 'ext-1', 'ctrl-1', 'user-1', '/home/user', undefined, undefined, ['/tmp/extra'],
+        );
+      });
+    });
+
+    it('T-CUR2 acp:list-sessions 的 cursor 透传到 listSessions', async () => {
+      const mockRedis = seedControllerAndSocket();
+      const { sessionService } = await import('./session.js');
+      vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+      const { acpSessionSyncService } = await import('./acp-session-sync.js');
+      vi.mocked(acpSessionSyncService.listSessions).mockResolvedValue({ success: true, sessions: [], nextCursor: null });
+      const io = createMockIO();
+      const socket = { id: 'socket-1', emit: vi.fn() };
+      io.sockets.sockets.set('socket-1', socket as never);
+      const service = new SessionCommandService();
+      service.start(io as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'acp:list-sessions',
+        requestId: 'req-list-1',
+        controllerId: 'ctrl-1',
+        serverType: 'opencode',
+        cwd: '/home/user',
+        cursor: 'page-2',
+      }));
+
+      await vi.waitFor(() => {
+        expect(acpSessionSyncService.listSessions).toHaveBeenCalledWith(socket, 'opencode', '/home/user', 'page-2');
+      });
+    });
+  });
+});
+
+describe('acp:authenticate / acp:logout 白名单分发（T-CAD1）', () => {
+  it('字段齐备分发到 acp-auth-service（含 optional input）', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:authenticate',
+      requestId: 'req-auth-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      methodId: 'env',
+      input: { API_KEY: 'sk-secret' },
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpAuthService.handleAuthenticate).toHaveBeenCalledWith({
+        requestId: 'req-auth-1',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        methodId: 'env',
+        input: { API_KEY: 'sk-secret' },
+      });
+    });
+  });
+
+  it('acp:logout 字段齐备分发', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:logout',
+      requestId: 'req-logout-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpAuthService.handleLogout).toHaveBeenCalledWith({
+        requestId: 'req-logout-1',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+      });
+    });
+  });
+
+  it('缺任一必填字段（methodId / requestId）忽略不分发', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:authenticate',
+      requestId: 'req-auth-2',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+    }));
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:logout',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+    }));
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(acpAuthService.handleAuthenticate).not.toHaveBeenCalled();
+    expect(acpAuthService.handleLogout).not.toHaveBeenCalled();
   });
 });

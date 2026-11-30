@@ -1,0 +1,139 @@
+import type { WorkgroupMemberData } from '@/graphql/workgroup';
+import { cn } from '@/lib/utils';
+import { workgroupMemberStateVisual } from '@/lib/status-matrix';
+import { EmptyState } from '@/components/ui/empty-state';
+import { Users } from 'lucide-react';
+
+export interface WorkgroupDashboardTabProps {
+  members: WorkgroupMemberData[];
+  /** 当前左侧会话展示的成员 slug（高亮） */
+  selectedSlug?: string | null;
+  /** 点击成员行：切换左侧会话 */
+  onSelectMember: (member: WorkgroupMemberData) => void;
+  /** 点击 @人类 行：切右侧 Messages tab（不切左侧会话，D11） */
+  onSelectHuman?: (member: WorkgroupMemberData) => void;
+  /** 工作组已归档：成员会话仅只读回看 */
+  archived?: boolean;
+}
+
+const KIND_LABELS: Record<WorkgroupMemberData['kind'], string> = {
+  ORCHESTRATOR: '编排者',
+  MEMBER: '成员',
+  HUMAN: '人类参与者',
+};
+
+const KIND_CLASSES: Record<WorkgroupMemberData['kind'], string> = {
+  ORCHESTRATOR: 'border-transparent bg-primary/10 text-primary',
+  MEMBER: 'border-transparent bg-secondary text-secondary-foreground',
+  HUMAN: 'border-transparent bg-accent text-accent-foreground',
+};
+
+/**
+ * Dashboard 页签：成员（角色）列表与当前状态。
+ *
+ * 行点击切换左侧 `SessionView` 的会话；状态徽标复用 `lib/status-matrix`
+ * 的语义 Token（禁止新增固定色值）。
+ */
+export default function WorkgroupDashboardTab({
+  members,
+  selectedSlug = null,
+  onSelectMember,
+  onSelectHuman,
+  archived = false,
+}: WorkgroupDashboardTabProps) {
+  if (members.length === 0) {
+    return (
+      <EmptyState
+        icon={Users}
+        title="暂无成员"
+        description="工作组创建后会自动拉起编排者（orchestrator）角色。"
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-2" data-testid="workgroup-dashboard">
+      {archived && (
+        <p
+          data-testid="workgroup-dashboard-archived"
+          className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          工作组已归档，成员会话仅供只读回看。
+        </p>
+      )}
+      <ul className="space-y-2">
+        {members.map((member) => {
+          const isHuman = member.kind === 'HUMAN';
+          const visual = isHuman ? null : workgroupMemberStateVisual(member.state);
+          const selected = !isHuman && member.slug === selectedSlug;
+          const ended = member.state === 'DESTROYED';
+
+          return (
+            <li key={member.id}>
+              <button
+                type="button"
+                data-testid={`workgroup-member-row-${member.slug}`}
+                data-state={member.state}
+                data-kind={member.kind}
+                aria-pressed={selected}
+                onClick={() => (isHuman ? onSelectHuman?.(member) : onSelectMember(member))}
+                className={cn(
+                  'w-full min-w-0 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  selected
+                    ? 'border-primary/40 bg-primary/5'
+                    : 'border-border bg-card hover:bg-accent/40',
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                    @{member.slug}
+                  </span>
+                  <span
+                    className={cn(
+                      'shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-medium',
+                      KIND_CLASSES[member.kind],
+                    )}
+                  >
+                    {KIND_LABELS[member.kind]}
+                  </span>
+                  {visual && (
+                    <span
+                      className={cn(
+                        'ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
+                        visual.badge,
+                      )}
+                    >
+                      {visual.label}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">
+                  {member.subject || member.slug}
+                </p>
+                {isHuman ? (
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    人类参与者 · 点击查看消息
+                  </p>
+                ) : member.statusSubject || member.statusDescription ? (
+                  <p className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground">
+                    <span className="text-foreground">{member.statusSubject || '状态更新'}</span>
+                    {member.statusDescription ? ` · ${member.statusDescription}` : ''}
+                  </p>
+                ) : (
+                  <p className="mt-0.5 text-xs text-muted-foreground">暂无状态更新</p>
+                )}
+                {isHuman ? null : ended ? (
+                  <p className="mt-1 text-xs text-muted-foreground">会话已结束，可只读回看。</p>
+                ) : member.state === 'FAILED' ? (
+                  <p className="mt-1 text-xs text-destructive-text">会话异常结束或拉起失败，需编排者重建角色。</p>
+                ) : !member.sessionId ? (
+                  <p className="mt-1 text-xs text-muted-foreground">会话创建中…</p>
+                ) : null}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}

@@ -24,6 +24,8 @@ interface McpServer {
   transport: string;
   source: 'proxy' | 'manual' | 'platform';
   enabled: boolean;
+  /** 派生字段：true = 服务端按会话类型自动注入，用户不可启停 */
+  systemAutoInjected: boolean;
   command: string | null;
   url: string | null;
   hostname: string | null;
@@ -103,6 +105,9 @@ export default function McpRegistrySection() {
                     {!server.enabled && (
                       <Badge variant="outline">已停用</Badge>
                     )}
+                    {server.systemAutoInjected && (
+                      <Badge variant="outline">系统自动注入</Badge>
+                    )}
                   </div>
                   {server.command && (
                     <code className="text-sm text-muted-foreground">{server.command}</code>
@@ -119,10 +124,14 @@ export default function McpRegistrySection() {
                     </p>
                   )}
                 </div>
-                <label className="flex cursor-pointer items-center gap-2">
+                <label
+                  className={`flex items-center gap-2 ${server.systemAutoInjected ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
+                >
                   <input
                     type="checkbox"
                     checked={server.enabled}
+                    disabled={server.systemAutoInjected}
+                    title={server.systemAutoInjected ? '系统自动注入的服务由平台按会话类型装配，不可启停' : undefined}
                     onChange={() => handleToggleEnabled(server)}
                     className="h-4 w-4"
                   />
