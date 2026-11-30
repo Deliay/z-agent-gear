@@ -92,3 +92,11 @@ cd apps/admin-web && pnpm run dev
 ```
 
 > **本地地址说明**：手动启动（`pnpm run dev`，未注入任何 `VITE_API_URL` / `VITE_CONTROLLER_API_URL`）时，前端处于 Vite 开发模式，会**跳过线上入口探测**并直接使用本地默认地址：agent-api `http://localhost:4000`、controller-api `http://localhost:4001`，请求全程留在本地，不会误连生产环境。如需指向其他地址（如 Aspire 编排注入），显式设置 `VITE_API_URL` / `VITE_CONTROLLER_API_URL` 即可覆盖默认值。
+
+## 许可证
+
+Copyright (C) 2026 Zero Ash
+
+本项目采用 [GNU Affero General Public License v3.0](LICENSE)（SPDX：`AGPL-3.0-only`）授权。
+
+你可以在遵守 AGPL-3.0 条款的前提下自由使用、修改和分发本项目。若将修改后的版本分发，或作为网络服务提供给第三方使用，必须以同一许可证公开完整的对应源代码。如需闭源商用，需另行获得作者授权。
