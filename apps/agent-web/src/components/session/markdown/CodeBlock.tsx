@@ -41,17 +41,17 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
 
   return (
     <div className="group my-2 overflow-hidden rounded-lg border border-code-border bg-code" data-testid="code-block">
-      <div className="flex items-center justify-between gap-2 border-b border-code-border bg-code-header px-3 py-1">
-        <span className="min-w-0 truncate rounded bg-code-hover px-1.5 py-0.5 font-mono text-xs text-code-muted-foreground" data-testid="code-block-language">
+      <div className="flex items-center justify-between gap-2 border-b border-code-border bg-code-header px-3 py-1.5">
+        <span className="min-w-0 truncate rounded bg-code-hover px-1.5 py-0.5 font-mono text-xs font-medium text-code-muted-foreground" data-testid="code-block-language">
           {displayLanguage}
         </span>
-        <div className="flex shrink-0 items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             aria-label="复制代码"
             title="复制代码"
             onClick={handleCopy}
-            className="rounded p-1 text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground"
+            className="rounded p-1 text-code-muted-foreground transition-colors hover:bg-code-hover hover:text-code-foreground"
           >
             <Copy className="size-3.5" />
           </button>
@@ -61,7 +61,7 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
             title={wrap ? '关闭自动换行' : '自动换行'}
             aria-pressed={wrap}
             onClick={() => setWrap((prev) => !prev)}
-            className={`rounded p-1 hover:bg-code-hover hover:text-code-foreground ${wrap ? 'bg-code-hover text-code-foreground' : 'text-code-muted-foreground'}`}
+            className={`rounded p-1 transition-colors hover:bg-code-hover hover:text-code-foreground ${wrap ? 'bg-code-hover text-code-foreground' : 'text-code-muted-foreground'}`}
           >
             <WrapText className="size-3.5" />
           </button>
@@ -75,9 +75,11 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
             PreTag="pre"
             customStyle={{
               margin: 0,
-              padding: '0.75rem',
+              padding: '0.875rem 1rem',
               background: 'transparent',
               overflow: 'visible',
+              fontSize: '0.8125rem',
+              lineHeight: '1.6',
             }}
             codeTagProps={{
               className: wrap ? 'whitespace-pre-wrap break-all' : 'whitespace-pre',

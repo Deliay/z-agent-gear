@@ -226,7 +226,7 @@ describe('InteractionCard', () => {
     render(<InteractionCard interaction={permissionInteraction()} onResponded={onResponded} />);
 
     expect(screen.getAllByText('Bash: npm test').length).toBeGreaterThan(0);
-    expect(screen.getByText('npm test')).toBeDefined();
+    expect(screen.getByText('$ npm test')).toBeDefined();
 
     fireEvent.click(screen.getByText('Allow once'));
     await waitFor(() => {

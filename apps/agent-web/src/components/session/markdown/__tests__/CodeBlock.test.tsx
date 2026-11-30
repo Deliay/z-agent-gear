@@ -77,15 +77,14 @@ describe('CodeBlock', () => {
     expect(container.querySelector('code')!.className).not.toContain('whitespace-pre-wrap');
   });
 
-  it('T-CB6 should keep toolbar shrink-0 and hide until hover on desktop', () => {
+  it('T-CB6 should keep toolbar shrink-0 and always visible', () => {
     render(<CodeBlock code="x" />);
     const block = screen.getByTestId('code-block');
     const toolbar = block.firstElementChild as HTMLElement;
     expect(toolbar.className).toContain('justify-between');
     const actions = toolbar.lastElementChild as HTMLElement;
     expect(actions.className).toContain('shrink-0');
-    expect(actions.className).toContain('sm:opacity-0');
-    expect(actions.className).toContain('sm:group-hover:opacity-100');
+    expect(actions.className).not.toContain('sm:opacity-0');
   });
 
   it('T-CB7 should adapt syntax theme when html.dark toggles', () => {

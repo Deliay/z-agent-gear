@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
+import { Clock, Copy, ShieldAlert } from 'lucide-react';
+import { toast } from 'sonner';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { RESPOND_ELICITATION, RESPOND_PERMISSION } from '../../graphql/mutations';
@@ -229,6 +231,9 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
       className="min-w-0 rounded-lg border border-l-4 border-l-warning bg-card p-4 text-card-foreground shadow-md"
     >
       <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-warning/15 text-warning-text">
+          <ShieldAlert className="size-4" aria-hidden="true" />
+        </span>
         <Badge variant="secondary">{interaction.kind === 'PERMISSION' ? '权限审批' : '提问'}</Badge>
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
           {interaction.message || (interaction.kind === 'PERMISSION' ? 'Agent 请求权限' : 'Agent 请求输入')}
@@ -244,8 +249,9 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             data-testid="interaction-countdown"
             role="timer"
             aria-live="off"
-            className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2 py-0.5 font-mono text-xs text-warning-text tabular-nums"
           >
+            <Clock className="size-3" aria-hidden="true" />
             {formatRemaining(remainingMs)}
           </span>
         )}
@@ -302,9 +308,28 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             </div>
           )}
           {toolCallSummary && (
-            <pre className="overflow-auto rounded-md border border-code-border bg-code p-2 text-xs font-mono whitespace-pre-wrap break-all">
-              {toolCallSummary}
-            </pre>
+            <div className="flex items-start gap-2 rounded-lg border border-code-border bg-code px-3 py-2 text-code-foreground">
+              <pre className="min-w-0 flex-1 overflow-auto font-mono text-xs whitespace-pre-wrap break-all">
+                {interaction.toolCall?.kind === 'execute' ? `$ ${toolCallSummary}` : toolCallSummary}
+              </pre>
+              <button
+                type="button"
+                aria-label="复制命令"
+                title="复制命令"
+                onClick={async () => {
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+                    await navigator.clipboard.writeText(toolCallSummary);
+                    toast.success('已复制');
+                  } catch {
+                    toast.error('复制失败');
+                  }
+                }}
+                className="shrink-0 rounded p-1 text-code-muted-foreground transition-colors hover:bg-code-hover hover:text-code-foreground"
+              >
+                <Copy className="size-3.5" />
+              </button>
+            </div>
           )}
           {interaction.toolCall?.locations && interaction.toolCall.locations.length > 0 && (
             <ul className="text-xs font-mono text-muted-foreground space-y-0.5">
@@ -338,7 +363,13 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             (interaction.options ?? []).map((option) => (
               <Button
                 key={option.optionId}
-                variant={option.kind.startsWith('allow') ? 'default' : 'destructive'}
+                variant={
+                  option.kind.startsWith('allow_always')
+                    ? 'outline'
+                    : option.kind.startsWith('allow')
+                      ? 'default'
+                      : 'destructive'
+                }
                 onClick={() => handlePermission(option.optionId)}
                 disabled={responding}
               >

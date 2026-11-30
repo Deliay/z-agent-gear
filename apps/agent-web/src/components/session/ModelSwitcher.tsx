@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import { ModelSelectDialog } from './ModelSelectDialog';
 
@@ -43,13 +44,15 @@ export function ModelSwitcher({ currentModelId, availableModels, status, onSetMo
         type="button"
         onClick={() => setOpen(true)}
         disabled={disabled || loading}
-        className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:bg-muted/30 disabled:text-muted-foreground"
         title={title}
       >
-        {loading ? '切换中...' : (currentModel?.name || '模型')}
-        <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
+        <span
+          aria-hidden="true"
+          className={`size-1.5 shrink-0 rounded-full ${disabled ? 'bg-muted-foreground' : 'bg-success'}`}
+        />
+        <span>{loading ? '切换中...' : (currentModel?.name || '模型')}</span>
+        <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
       </button>
       <ModelSelectDialog
         open={open}
