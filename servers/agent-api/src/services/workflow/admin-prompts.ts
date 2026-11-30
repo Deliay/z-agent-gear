@@ -75,6 +75,10 @@ const WORKFLOW_SCHEMA_PROMPT = `## 工作流 Schema 说明
 | \`prompts\` | string[] | 仅 AI 节点；至少 1 条去空白后非空的提示词 |
 | \`artifactTitles\` | string[] | 仅 AI 节点；可选，产物标题列表 |
 | \`linkUpstreamPullRequest\` | boolean | 仅 HUMAN 节点可设为 true；是否联动上游 Pull Request |
+| \`reworkSessionBehavior\` | \`NEW_SESSION\` \\| \`ORIGINAL_SESSION\` | 可选；仅 AI 节点；返工时会话行为，缺省 \`ORIGINAL_SESSION\`（继续原始会话） |
+| \`reworkCompactOriginalContext\` | boolean | 可选；仅 AI 节点；返工时=原始会话时是否先压缩上下文，缺省 false，仅在 \`ORIGINAL_SESSION\` 时生效 |
+| \`resumeSessionBehavior\` | \`NEW_SESSION\` \\| \`ORIGINAL_SESSION\` | 可选；仅 AI 节点；打回后会话行为，缺省 \`NEW_SESSION\`（拉起新会话） |
+| \`resumeCompactOriginalContext\` | boolean | 可选；仅 AI 节点；打回后=原始会话时是否先压缩上下文，缺省 false，仅在 \`ORIGINAL_SESSION\` 时生效 |
 | \`sortOrder\` | number | 可选；同层展示排序（必须为有限数字） |
 
 ### 4. 图校验规则
@@ -90,6 +94,7 @@ const WORKFLOW_SCHEMA_PROMPT = `## 工作流 Schema 说明
 7. AI 节点的提示词（prompts）至少需要 1 条非空内容。
 8. HUMAN / FLAG 节点不允许配置提示词（prompts）与产物标题（artifactTitles）。
 9. 仅人类节点可开启「联动上游 Pull Request」；AI / FLAG 节点设为 true 会被拒绝。
+10. 会话行为字段（\`reworkSessionBehavior\` / \`reworkCompactOriginalContext\` / \`resumeSessionBehavior\` / \`resumeCompactOriginalContext\`）仅对 AI 节点生效：HUMAN / FLAG 节点携带时归一为 null，不影响文件合法性；\`*CompactOriginalContext=true\` 仅在对应行为为 \`ORIGINAL_SESSION\` 时生效，行为为 \`NEW_SESSION\` 时归一为 false（不报错）；两个行为字段取值必须为 \`NEW_SESSION\` / \`ORIGINAL_SESSION\`，非法值拒绝整个文件（如 \`Invalid session behavior in template node "backend-impl": reworkSessionBehavior="REWORK_OLD" (expected one of: NEW_SESSION, ORIGINAL_SESSION)\`）。
 
 ### 5. AI 节点的 Agent 配置（agentConfig）
 
@@ -131,6 +136,7 @@ const WORKFLOW_PROJECT_PERSISTENCE_PROMPT = `## 工作流项目持久化指引
 \`\`\`
 
 - 节点图规则（nodeKey 唯一、首节点唯一且为 HUMAN、DAG 无环、AI 节点 prompts 至少 1 条、字段类型约束等）与 \`workflow-schema\` 片段完全一致。
+- AI 节点可选携带 4 个会话行为字段（\`reworkSessionBehavior\` / \`reworkCompactOriginalContext\` / \`resumeSessionBehavior\` / \`resumeCompactOriginalContext\`），语义与缺省值见 \`workflow-schema\`；随扫描快照持久化，配置 → 实例化全链路保留生效。
 - 项目文件**不包含** agentConfig：Agent 配置在平台侧「配置工作流」时补齐。
 
 ### 3. 文件约束

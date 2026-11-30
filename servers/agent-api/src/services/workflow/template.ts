@@ -1,5 +1,10 @@
 import { actorOrBuiltinFilter } from '../workspace-context.js';
-import { WorkflowTemplate, type WorkflowCreatedBy } from '../../models/workflow-template.js';
+import {
+  WorkflowTemplate,
+  WORKFLOW_NODE_SESSION_BEHAVIORS,
+  type WorkflowCreatedBy,
+  type WorkflowNodeSessionBehavior,
+} from '../../models/workflow-template.js';
 
 export type { WorkflowCreatedBy };
 
@@ -14,7 +19,35 @@ export interface WorkflowTemplateNodeInput {
   dependsOn: string[];
   requiresWorktree: boolean;
   linkUpstreamPullRequest?: boolean;
+  /** 返工时会话行为（仅 AI 节点；缺省 ORIGINAL_SESSION） */
+  reworkSessionBehavior?: WorkflowNodeSessionBehavior | null;
+  /** 返工时=原始会话时是否先压缩上下文 */
+  reworkCompactOriginalContext?: boolean | null;
+  /** 打回后会话行为（仅 AI 节点；缺省 NEW_SESSION） */
+  resumeSessionBehavior?: WorkflowNodeSessionBehavior | null;
+  /** 打回后=原始会话时是否先压缩上下文 */
+  resumeCompactOriginalContext?: boolean | null;
   sortOrder?: number | null;
+}
+
+const SESSION_BEHAVIOR_FIELDS = ['reworkSessionBehavior', 'resumeSessionBehavior'] as const;
+
+/** 会话行为非法枚举错误文案（与领域模型登记的逐字文案一致，单行） */
+export function invalidSessionBehaviorMessage(
+  nodeKey: string,
+  field: string,
+  value: unknown,
+): string {
+  return `Invalid session behavior in template node "${nodeKey}": ${field}="${String(value)}" (expected one of: NEW_SESSION, ORIGINAL_SESSION)`;
+}
+
+/** 判定会话行为枚举值是否合法（null/undefined 视为缺省） */
+export function isSessionBehaviorValueValid(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  return (
+    typeof value === 'string' &&
+    (WORKFLOW_NODE_SESSION_BEHAVIORS as readonly string[]).includes(value)
+  );
 }
 
 export interface WorkflowTemplateCreationMeta {
@@ -71,6 +104,13 @@ export function validateTemplateGraph(nodes: WorkflowTemplateNodeInput[]): strin
   // 3. 节点类型字段约束
   for (const node of nodes) {
     if (node.type === 'AI') {
+      // 会话行为枚举早失败（HUMAN/FLAG 不校验，非法枚举拒绝而非静默降级）
+      for (const field of SESSION_BEHAVIOR_FIELDS) {
+        const value = node[field];
+        if (!isSessionBehaviorValueValid(value)) {
+          throw new Error(invalidSessionBehaviorMessage(node.nodeKey, field, value));
+        }
+      }
       const prompts = (node.prompts ?? []).filter((p) => p.trim().length > 0);
       if (prompts.length === 0) {
         throw new Error(`AI 节点「${node.name}」（${node.nodeKey}）至少需要 1 条提示词（prompts）`);

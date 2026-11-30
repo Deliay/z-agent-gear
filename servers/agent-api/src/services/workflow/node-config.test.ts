@@ -6,7 +6,28 @@ vi.mock('../../models/configured-workflow.js', () => ({
   },
 }));
 
+vi.mock('../../models/controller.js', () => ({
+  Controller: {
+    findOne: vi.fn(),
+  },
+}));
+
+vi.mock('../controller-workspace.js', () => ({
+  controllerWorkspaceService: {
+    findById: vi.fn(),
+  },
+}));
+
+vi.mock('../../middleware/redis.js', () => ({
+  getRedisClient: vi.fn(),
+}));
+
+vi.mock('../../middleware/publish.js', () => ({
+  publish: vi.fn(),
+}));
+
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
+import { parseRepoTemplate } from './repo-templates.js';
 import {
   DEFAULT_REWORK_SESSION_BEHAVIOR,
   DEFAULT_RESUME_SESSION_BEHAVIOR,
@@ -174,6 +195,83 @@ describe('loadNodeConfig 会话行为归一', () => {
     expect(config.reworkCompactOriginalContext).toBe(false);
     expect(config.resumeSessionBehavior).toBe('ORIGINAL_SESSION');
     expect(config.resumeCompactOriginalContext).toBe(true);
+  });
+
+  it('T-NSB5: 解析层归一输出 == normalizeNodeSessionBehavior 输出（对照防双轨）', () => {
+    const nodes = [
+      {
+        nodeKey: 'h',
+        type: 'HUMAN',
+        name: '需求',
+        stage: '需求',
+        dependsOn: [],
+        requiresWorktree: false,
+        reworkSessionBehavior: 'GARBAGE',
+        reworkCompactOriginalContext: 'yes',
+        resumeSessionBehavior: 42,
+        resumeCompactOriginalContext: 1,
+      },
+      {
+        nodeKey: 'a1',
+        type: 'AI',
+        name: '缺省',
+        stage: '执行',
+        prompts: ['p'],
+        dependsOn: ['h'],
+        requiresWorktree: false,
+      },
+      {
+        nodeKey: 'a2',
+        type: 'AI',
+        name: '新会话',
+        stage: '执行',
+        prompts: ['p'],
+        dependsOn: ['a1'],
+        requiresWorktree: false,
+        reworkSessionBehavior: 'NEW_SESSION',
+        reworkCompactOriginalContext: true,
+        resumeSessionBehavior: 'NEW_SESSION',
+        resumeCompactOriginalContext: true,
+      },
+      {
+        nodeKey: 'a3',
+        type: 'AI',
+        name: '原始会话',
+        stage: '执行',
+        prompts: ['p'],
+        dependsOn: ['a2'],
+        requiresWorktree: false,
+        reworkSessionBehavior: 'ORIGINAL_SESSION',
+        reworkCompactOriginalContext: true,
+        resumeSessionBehavior: 'ORIGINAL_SESSION',
+        resumeCompactOriginalContext: true,
+      },
+      {
+        nodeKey: 'flag',
+        type: 'FLAG',
+        name: '旗帜',
+        stage: '执行',
+        dependsOn: ['a3'],
+        requiresWorktree: false,
+        reworkSessionBehavior: 'WHATEVER',
+      },
+    ];
+
+    const parsed = parseRepoTemplate(JSON.stringify({ name: '对照', nodes }));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.nodes).toHaveLength(nodes.length);
+
+    for (let i = 0; i < nodes.length; i += 1) {
+      const expected = normalizeNodeSessionBehavior(
+        nodes[i] as unknown as Parameters<typeof normalizeNodeSessionBehavior>[0],
+      );
+      expect({
+        reworkSessionBehavior: parsed.nodes[i].reworkSessionBehavior,
+        reworkCompactOriginalContext: parsed.nodes[i].reworkCompactOriginalContext,
+        resumeSessionBehavior: parsed.nodes[i].resumeSessionBehavior,
+        resumeCompactOriginalContext: parsed.nodes[i].resumeCompactOriginalContext,
+      }).toEqual(expected);
+    }
   });
 
   it('T-NSB4d: 回查路径 HUMAN 节点四字段恒 null', async () => {
