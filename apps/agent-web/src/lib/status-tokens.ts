@@ -141,6 +141,8 @@ export const SESSION_STATUS: Record<SessionStatus, StatusEntry> = {
 
 export const WORKFLOW_NODE_STATUS: Record<WorkflowNodeStatusKey, StatusEntry> = {
   INITIALIZING: { key: 'active', label: '初始化中' },
+  // READY 的节点卡语义见 status-matrix.ts（D-09）：人类节点待办=琥珀「待审批」，
+  // 非人类节点等待上游=中性「待开始」。此处保留无类型上下文的通用「就绪」。
   READY: { key: 'neutral', label: '就绪' },
   RUNNING: { key: 'active', label: '运行中' },
   DONE: { key: 'ready', label: '已完成' },

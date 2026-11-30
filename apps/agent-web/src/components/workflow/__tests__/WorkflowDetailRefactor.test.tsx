@@ -140,8 +140,9 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
     expect(capsuleContent).toBeInTheDocument();
     expect(within(capsuleContent).getByText('cloud-dev-01')).toBeInTheDocument();
     expect(within(capsuleContent).getByText('feat/ui-refactor')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '画布' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: '列表' })).toBeInTheDocument();
-    expect(screen.getByRole('radio', { name: '拓扑图' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: '拓扑图' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
     expect(onOpenInspector).toHaveBeenCalledTimes(1);

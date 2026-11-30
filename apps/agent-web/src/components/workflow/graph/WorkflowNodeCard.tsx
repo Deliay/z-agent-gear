@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Loader2, RotateCcw, AlertCircle, Clock, GitPullRequest } from 'lucide-react'
+import { Loader2, RotateCcw, AlertCircle, Clock, FileText, GitPullRequest } from 'lucide-react'
 import HumanNodeActions from '../HumanNodeActions'
-import { NODE_STATUS_LABELS, NODE_STATUS_VISUAL } from '../WorkflowNodeTreeConstants'
+import { nodeStatusLabel, nodeStatusVisual } from '../WorkflowNodeTreeConstants'
 import { StatusDot } from '@/components/ui/status-badge'
 import { useNodeSessionActivity, type NodeLiveActivity } from '@/hooks/useNodeSessionActivity'
 import { ResourceChips } from './ResourceChip'
+import { nodeDurationText } from './node-duration'
 import type { WorkflowGraphNode } from './graph-layout'
 
 export type WorkflowNodeCardNode = WorkflowGraphNode
@@ -37,12 +38,26 @@ function formatStartedTime(startedAt: string | null | undefined): string | null 
 }
 
 export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
-  const visual = NODE_STATUS_VISUAL[data.status]
+  const visual = nodeStatusVisual(data.status, data.type)
   const isAiRunning =
     data.type === 'AI' && (data.status === 'RUNNING' || data.status === 'REWORK')
   const isWaitingApproval =
     data.actionable || data.hasPendingInteraction || data.status === 'REJECT' || data.status === 'REWORK'
   const startedTime = formatStartedTime(data.startedAt)
+  // 运行中耗时为实时派生：1s 心跳仅在执行中节点上开启，结束时立即停表
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!isAiRunning && data.status !== 'RUNNING' && data.status !== 'REWORK') return
+    if (!data.startedAt) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [isAiRunning, data.status, data.startedAt])
+  const duration = nodeDurationText(data.status, data.startedAt, new Date(now))
+  const artifactCount = data.resources.filter((resource) => resource.kind === 'blackboard').length
+  const hasMetaRow =
+    (data.type === 'AI' && Boolean(data.harness || data.model || startedTime)) ||
+    duration != null ||
+    artifactCount > 0
   // 首屏即为 DONE 的 AI 节点：短连一次拉 history 补 token；运行中完成的节点沿用已捕获用量
   const [doneOnMount] = useState(() => data.type === 'AI' && data.status === 'DONE')
   const { activity, tokenUsage } = useNodeSessionActivity({
@@ -109,7 +124,7 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
           data-status={data.status}
           className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${visual.badge}`}
         >
-          {NODE_STATUS_LABELS[data.status]}
+          {nodeStatusLabel(data.status, data.type)}
         </span>
       </button>
 
@@ -130,14 +145,14 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         </button>
       )}
 
-      {data.type === 'AI' && (data.harness || data.model || startedTime) && (
+      {hasMetaRow && (
         <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {data.harness && (
+          {data.type === 'AI' && data.harness && (
             <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-medium text-primary">
               {data.harness}
             </span>
           )}
-          {data.model && (
+          {data.type === 'AI' && data.model && (
             <span
               className="max-w-40 truncate rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
               title={data.model}
@@ -145,11 +160,35 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
               {data.model}
             </span>
           )}
-          {startedTime && (
-            <span className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground">
-              <Clock className="size-3 shrink-0" />
-              {startedTime}
+          {artifactCount > 0 && (
+            <span
+              data-testid={`node-artifact-count-${data.nodeId}`}
+              title="本节点黑板产物数量"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
+            >
+              <FileText className="size-3 shrink-0" />
+              产物 {artifactCount}
             </span>
+          )}
+          {duration != null ? (
+            <span
+              data-testid={`node-duration-${data.nodeId}`}
+              title="已耗时"
+              className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground"
+            >
+              <Clock className="size-3 shrink-0" />
+              {duration}
+            </span>
+          ) : (
+            startedTime && (
+              <span
+                title="开始时间"
+                className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground"
+              >
+                <Clock className="size-3 shrink-0" />
+                {startedTime}
+              </span>
+            )
           )}
         </div>
       )}
