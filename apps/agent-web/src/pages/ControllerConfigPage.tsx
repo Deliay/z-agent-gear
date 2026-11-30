@@ -30,7 +30,6 @@ import {
 import {
   canDeleteCloudHost,
   canStopCloudHost,
-  cloudHostStatusDotClass,
   cloudHostStatusText,
 } from '@/components/cloud-host/cloud-host-status';
 import { cloudStorageStatusLabel } from '@/lib/cloud-storage';
@@ -45,6 +44,8 @@ import { useHomeOverview } from '@/stores/homeOverview';
 import { useIsMobile } from '../hooks/useIsMobile';
 import MobileBackButton from '../components/MobileBackButton';
 import { Button } from '@/components/ui/button';
+import { StatusBadge, StatusDot } from '@/components/ui/status-badge';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Cloud, Cpu, GitBranch, HardDrive, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -156,15 +157,16 @@ function CloudHostPanel({
   };
 
   return (
-    <div data-testid="cloud-host-panel" className="mb-4 rounded-lg border border-border p-4">
+    <div data-testid="cloud-host-panel" className="mb-4 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <Cloud className="size-4 shrink-0" />
+          <Cloud className="size-4 shrink-0 text-muted-foreground" />
           <span className="font-medium">云电脑</span>
-          <span className="flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs">
-            <span className={`h-2 w-2 rounded-full ${cloudHostStatusDotClass(cloudHost.status)}`} />
-            {cloudHostStatusText(cloudHost)}
-          </span>
+          <StatusBadge
+            domain="cloudHost"
+            status={cloudHost.status}
+            label={cloudHostStatusText(cloudHost)}
+          />
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {(stoppable || cloudHost.status === 'STOPPING') && (
@@ -187,7 +189,7 @@ function CloudHostPanel({
       <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
         <div>
           <dt className="text-xs text-muted-foreground">活动会话</dt>
-          <dd>{cloudHost.activeSessionCount}</dd>
+          <dd className="tabular-nums font-medium">{cloudHost.activeSessionCount}</dd>
         </div>
         <div className="col-span-2 sm:col-span-1">
           <dt className="text-xs text-muted-foreground">Harness 工具</dt>
@@ -199,9 +201,9 @@ function CloudHostPanel({
           className="mt-3 flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border p-3 text-sm"
           data-testid="cloud-host-spec"
         >
-          <Cpu className="size-4 shrink-0" />
+          <Cpu className="size-4 shrink-0 text-muted-foreground" />
           <span className="font-medium">规格</span>
-          <span className="min-w-0 break-words text-muted-foreground">
+          <span className="min-w-0 break-words tabular-nums text-muted-foreground">
             {cloudHost.spec.name}
             {cloudHost.spec.unlimited
               ? ' · 不限制容器，随时可能会被系统销毁'
@@ -215,9 +217,9 @@ function CloudHostPanel({
         data-testid="cloud-host-agent-gear-version"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Cpu className="size-4 shrink-0" />
+          <Cpu className="size-4 shrink-0 text-muted-foreground" />
           <span className="font-medium">工作组件</span>
-          <span className="min-w-0 break-words text-muted-foreground">
+          <span className="min-w-0 break-words tabular-nums text-muted-foreground">
             当前版本 {version?.currentVersion ?? '—'} · 最新版本{' '}
             {version?.latestVersion ?? '—'}
           </span>
@@ -540,49 +542,64 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
     repoWorkflowDialogs
   ) : null;
 
+  const tabsNode = (
+    <Tabs
+      value={activeSection}
+      onValueChange={(v) => setActiveSection(v as typeof activeSection)}
+      variant="underline"
+      className="shrink-0"
+    >
+      <TabsList className="max-w-full overflow-x-auto" aria-label="控制器配置分区">
+        <TabsTrigger value="workspace" data-testid="config-tab-workspace">工作区</TabsTrigger>
+        <TabsTrigger value="harness" data-testid="config-tab-harness">Harness 工具</TabsTrigger>
+        <TabsTrigger value="mcp" data-testid="config-tab-mcp">默认 MCP</TabsTrigger>
+        {cloudHost && (
+          <TabsTrigger value="workloads" data-testid="config-tab-workloads">工作负载</TabsTrigger>
+        )}
+        {supportsRepoFeatures && (
+          <TabsTrigger value="github" data-testid="config-tab-github">GitHub 联动</TabsTrigger>
+        )}
+        {supportsRepoFeatures && (
+          <TabsTrigger value="workflow" data-testid="config-tab-workflow">仓库工作流</TabsTrigger>
+        )}
+      </TabsList>
+    </Tabs>
+  );
+
+  const sectionBody = (
+    <>
+      {activeSection === 'workspace' && (
+        <WorkspaceSection
+          controllerId={controllerId}
+          controllerOnline={controller?.status === 'online'}
+          onWorkspaceCreated={(workspace) => void detectRepoWorkflow(workspace.id)}
+        />
+      )}
+      {activeSection === 'harness' && <HarnessToolsSection controllerId={controllerId} />}
+      {activeSection === 'mcp' && controller && <McpDefaultSection controller={controller} />}
+      {activeSection === 'workloads' && workloadsSection}
+      {activeSection === 'github' && githubSection}
+      {activeSection === 'workflow' && workflowSection}
+    </>
+  );
+
+  const statusDot = (
+    <StatusDot domain="controller" status={controller?.status} />
+  );
+
   if (isMobile) {
     return (
-      <div className="flex h-full flex-col">
+      <div className="flex h-full min-w-0 flex-col">
         <div className="flex items-center gap-2 border-b px-4 py-3">
           <MobileBackButton to="/settings" />
-          <span className={`h-2 w-2 rounded-full shrink-0 ${controller?.status === 'online' ? 'bg-success' : 'bg-muted-foreground'}`} />
-          <span className="font-medium truncate">{controller?.name || '加载中...'}</span>
+          {statusDot}
+          <span className="truncate font-medium">{controller?.name || '加载中...'}</span>
         </div>
         {/* tab 常驻在滚动容器外，内容滚动时仍可切换 */}
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-b px-4 py-2">
-          <button type="button" data-testid="config-tab-workspace" onClick={() => setActiveSection('workspace')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'workspace' ? 'bg-accent' : 'hover:bg-accent'}`}>工作区</button>
-          <button type="button" data-testid="config-tab-harness" onClick={() => setActiveSection('harness')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'harness' ? 'bg-accent' : 'hover:bg-accent'}`}>Harness 工具</button>
-          <button type="button" data-testid="config-tab-mcp" onClick={() => setActiveSection('mcp')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'mcp' ? 'bg-accent' : 'hover:bg-accent'}`}>默认 MCP</button>
-          {cloudHost && (
-            <button type="button" data-testid="config-tab-workloads" onClick={() => setActiveSection('workloads')} className={`rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'workloads' ? 'bg-accent' : 'hover:bg-accent'}`}>工作负载</button>
-          )}
-          {supportsRepoFeatures && (
-            <button type="button" data-testid="config-tab-github" onClick={() => setActiveSection('github')} className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'github' ? 'bg-accent' : 'hover:bg-accent'}`}>GitHub</button>
-          )}
-          {supportsRepoFeatures && (
-            <button type="button" data-testid="config-tab-workflow" onClick={() => setActiveSection('workflow')} className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium ${activeSection === 'workflow' ? 'bg-accent' : 'hover:bg-accent'}`}>工作流</button>
-          )}
-        </div>
-        <div className="flex-1 overflow-y-auto" data-testid="mobile-section-scroll">
+        <div className="shrink-0 border-b px-4">{tabsNode}</div>
+        <div className="flex-1 overflow-y-auto overflow-x-hidden" data-testid="mobile-section-scroll">
           {panel && <div className="px-4 pt-4">{panel}</div>}
-          <div className="p-4">
-            {activeSection === 'workspace' && (
-              <WorkspaceSection
-                controllerId={controllerId}
-                controllerOnline={controller?.status === 'online'}
-                onWorkspaceCreated={(workspace) => void detectRepoWorkflow(workspace.id)}
-              />
-            )}
-            {activeSection === 'harness' && (
-              <HarnessToolsSection controllerId={controllerId} />
-            )}
-            {activeSection === 'mcp' && controller && (
-              <McpDefaultSection controller={controller} />
-            )}
-            {activeSection === 'workloads' && workloadsSection}
-            {activeSection === 'github' && githubSection}
-            {activeSection === 'workflow' && workflowSection}
-          </div>
+          <div className="p-4">{sectionBody}</div>
         </div>
         {dialogs}
       </div>
@@ -590,83 +607,12 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
   }
 
   return (
-    <div className="grid h-full grid-cols-[200px_1fr]">
-      <nav className="border-r p-4">
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={onBack}
-            className="w-full rounded-md px-3 py-2 text-sm text-left hover:bg-accent hover:text-accent-foreground"
-          >
-            ← 返回
-          </button>
-          <div className="mt-4 flex items-center gap-2 px-3">
-          <span className={`h-2 w-2 rounded-full shrink-0 ${controller?.status === 'online' ? 'bg-success' : 'bg-muted-foreground'}`} />
-            <span className="font-medium truncate">{controller?.name || '加载中...'}</span>
-          </div>
-          <div className="mt-6 space-y-1">
-            <button
-              type="button"
-              data-testid="config-tab-workspace"
-              onClick={() => setActiveSection('workspace')}
-              className={`w-full rounded-md px-3 py-2 text-sm text-left ${activeSection === 'workspace' ? 'bg-accent' : 'hover:bg-accent'}`}
-            >
-              工作区
-            </button>
-            <button
-              type="button"
-              data-testid="config-tab-harness"
-              onClick={() => setActiveSection('harness')}
-              className={`w-full rounded-md px-3 py-2 text-sm text-left ${activeSection === 'harness' ? 'bg-accent' : 'hover:bg-accent'}`}
-            >
-              可用 Harness 工具
-            </button>
-            <button
-              type="button"
-              data-testid="config-tab-mcp"
-              onClick={() => setActiveSection('mcp')}
-              className={`w-full rounded-md px-3 py-2 text-sm text-left ${activeSection === 'mcp' ? 'bg-accent' : 'hover:bg-accent'}`}
-            >
-              默认 MCP
-            </button>
-            {cloudHost && (
-              <button
-                type="button"
-                data-testid="config-tab-workloads"
-                onClick={() => setActiveSection('workloads')}
-                className={`w-full rounded-md px-3 py-2 text-sm text-left ${activeSection === 'workloads' ? 'bg-accent' : 'hover:bg-accent'}`}
-              >
-                工作负载
-              </button>
-            )}
-            {supportsRepoFeatures && (
-              <button
-                type="button"
-                data-testid="config-tab-github"
-                onClick={() => setActiveSection('github')}
-                className={`w-full rounded-md px-3 py-2 text-sm text-left ${activeSection === 'github' ? 'bg-accent' : 'hover:bg-accent'}`}
-              >
-                GitHub
-              </button>
-            )}
-            {supportsRepoFeatures && (
-              <button
-                type="button"
-                data-testid="config-tab-workflow"
-                onClick={() => setActiveSection('workflow')}
-                className={`w-full rounded-md px-3 py-2 text-sm text-left ${activeSection === 'workflow' ? 'bg-accent' : 'hover:bg-accent'}`}
-              >
-                工作流
-              </button>
-            )}
-          </div>
-        </div>
-      </nav>
-      <div className="overflow-y-auto p-8">
+    <div className="flex h-full min-w-0 flex-col bg-background">
+      <div className="shrink-0 border-b px-8 pt-6">
         <nav
           aria-label="控制器配置面包屑"
           data-testid="controller-config-breadcrumb"
-          className="mb-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+          className="mb-3 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground"
         >
           <button
             type="button"
@@ -676,47 +622,25 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
           >
             设置中心
           </button>
-          <span>/</span>
+          <span aria-hidden="true">/</span>
           <button
             type="button"
             onClick={onBack}
             className="cursor-pointer hover:text-foreground hover:underline"
           >
-            控制器管理
+            控制器与云电脑
           </button>
-          <span>/</span>
-          <span className="font-medium text-foreground">
-            {activeSection === 'workspace'
-              ? '工作区配置'
-              : activeSection === 'harness'
-                ? '可用 Harness 工具'
-                : activeSection === 'mcp'
-                  ? '默认 MCP'
-                  : activeSection === 'github'
-                    ? 'GitHub 设置'
-                    : activeSection === 'workflow'
-                      ? '工作流配置'
-                      : '工作负载'}
+          <span aria-hidden="true">/</span>
+          <span className="flex items-center gap-2 font-medium text-foreground">
+            {statusDot}
+            {controller?.name || '加载中...'}
           </span>
         </nav>
+        {tabsNode}
+      </div>
+      <div className="min-w-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden p-8">
         {panel}
-        {activeSection === 'workspace' ? (
-          <WorkspaceSection
-            controllerId={controllerId}
-            controllerOnline={controller?.status === 'online'}
-            onWorkspaceCreated={(workspace) => void detectRepoWorkflow(workspace.id)}
-          />
-        ) : activeSection === 'harness' ? (
-          <HarnessToolsSection controllerId={controllerId} />
-        ) : activeSection === 'mcp' ? (
-          controller ? <McpDefaultSection controller={controller} /> : null
-        ) : activeSection === 'github' ? (
-          githubSection
-        ) : activeSection === 'workflow' ? (
-          workflowSection
-        ) : (
-          workloadsSection
-        )}
+        {sectionBody}
       </div>
       {dialogs}
     </div>

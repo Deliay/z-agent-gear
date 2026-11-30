@@ -160,7 +160,7 @@ describe('ControllerConfigPage', () => {
 
     render(<ControllerConfigPage {...defaultProps} />);
 
-    expect(screen.getByText('← 返回')).toBeDefined();
+    expect(screen.getByTestId('breadcrumb-back-settings')).toBeDefined();
   });
 
   it('should call onBack when back button clicked', () => {
@@ -169,11 +169,11 @@ describe('ControllerConfigPage', () => {
 
     render(<ControllerConfigPage {...defaultProps} onBack={onBack} />);
 
-    fireEvent.click(screen.getByText('← 返回'));
+    fireEvent.click(screen.getByTestId('breadcrumb-back-settings'));
     expect(onBack).toHaveBeenCalledOnce();
   });
 
-  it('T-SET-BC: 面包屑「设置中心 / 控制器管理 / {分组}」+ 左侧分组切换（T-UIUX-CTRL1）', () => {
+  it('T-SET-BC: 面包屑「设置中心 / 控制器与云电脑 / 主机名」+ 顶部 Tabs 切换（T-UIUX-CTRL1）', () => {
     mockControllers([makeController({ id: 'ctrl-1', name: '生产主机-01' })]);
     const onBack = vi.fn();
 
@@ -182,15 +182,13 @@ describe('ControllerConfigPage', () => {
     const breadcrumb = screen.getByTestId('controller-config-breadcrumb');
     expect(breadcrumb).toBeDefined();
     expect(breadcrumb.textContent).toContain('设置中心');
-    expect(breadcrumb.textContent).toContain('控制器管理');
-    expect(breadcrumb.textContent).toContain('工作区配置');
+    expect(breadcrumb.textContent).toContain('控制器与云电脑');
+    expect(breadcrumb.textContent).toContain('生产主机-01');
 
     fireEvent.click(screen.getByTestId('breadcrumb-back-settings'));
     expect(onBack).toHaveBeenCalledOnce();
 
-    // 左侧分组切换后面包屑叶节点同步
-    fireEvent.click(screen.getByRole('button', { name: '可用 Harness 工具' }));
-    expect(screen.getByTestId('controller-config-breadcrumb').textContent).toContain('可用 Harness 工具');
+    fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
     expect(screen.getByTestId('harness-section')).toBeInTheDocument();
   });
 
@@ -224,7 +222,7 @@ describe('ControllerConfigPage', () => {
 
     render(<ControllerConfigPage {...defaultProps} />);
 
-    fireEvent.click(screen.getByText('可用 Harness 工具'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
 
     expect(screen.getByTestId('harness-section')).toBeDefined();
     expect(screen.queryByTestId('workspace-section')).toBeNull();
@@ -235,8 +233,8 @@ describe('ControllerConfigPage', () => {
 
     render(<ControllerConfigPage {...defaultProps} />);
 
-    fireEvent.click(screen.getByText('可用 Harness 工具'));
-    fireEvent.click(screen.getByText('工作区'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
+    fireEvent.click(screen.getByRole('tab', { name: '工作区' }));
 
     expect(screen.getByTestId('workspace-section')).toBeDefined();
   });
@@ -246,8 +244,8 @@ describe('ControllerConfigPage', () => {
 
     render(<ControllerConfigPage {...defaultProps} />);
 
-    expect(screen.getByText('工作区')).toBeDefined();
-    expect(screen.getByText('可用 Harness 工具')).toBeDefined();
+    expect(screen.getByRole('tab', { name: '工作区' })).toBeDefined();
+    expect(screen.getByRole('tab', { name: 'Harness 工具' })).toBeDefined();
   });
 
   describe('云电脑配置页', () => {
@@ -268,7 +266,7 @@ describe('ControllerConfigPage', () => {
       expect(screen.queryByRole('button', { name: '删除云电脑' })).not.toBeInTheDocument();
       expect(screen.getByTestId('workspace-section')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByText('可用 Harness 工具'));
+      fireEvent.click(screen.getByRole('tab', { name: 'Harness 工具' }));
       expect(screen.getByTestId('harness-section')).toBeInTheDocument();
     });
 
@@ -412,7 +410,7 @@ describe('ControllerConfigPage', () => {
 
       render(<ControllerConfigPage {...defaultProps} />);
 
-      fireEvent.click(screen.getByRole('button', { name: '工作负载' }));
+      fireEvent.click(screen.getByRole('tab', { name: '工作负载' }));
       expect(screen.getByTestId('cloud-host-workloads-section')).toHaveAttribute('data-controller-id', 'ctrl-1');
 
       fireEvent.click(screen.getByTestId('config-tab-github'));
@@ -441,7 +439,7 @@ describe('ControllerConfigPage', () => {
 
       render(<ControllerConfigPage {...defaultProps} />);
 
-      fireEvent.click(screen.getByRole('button', { name: '工作负载' }));
+      fireEvent.click(screen.getByRole('tab', { name: '工作负载' }));
       expect(screen.queryByRole('button', { name: 'GitHub 项目设置' })).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId('config-tab-github'));
@@ -469,8 +467,8 @@ describe('ControllerConfigPage', () => {
       render(<ControllerConfigPage {...defaultProps} />);
 
       const scrollArea = screen.getByTestId('mobile-section-scroll');
-      const workspaceTab = screen.getByRole('button', { name: '工作区' });
-      const harnessTab = screen.getByRole('button', { name: 'Harness 工具' });
+      const workspaceTab = screen.getByRole('tab', { name: '工作区' });
+      const harnessTab = screen.getByRole('tab', { name: 'Harness 工具' });
 
       expect(scrollArea).not.toContainElement(workspaceTab);
       expect(scrollArea).not.toContainElement(harnessTab);
@@ -504,8 +502,8 @@ describe('ControllerConfigPage', () => {
 
       render(<ControllerConfigPage {...defaultProps} />);
 
-      expect(screen.getByRole('button', { name: '工作区' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Harness 工具' })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: '工作区' })).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Harness 工具' })).toBeInTheDocument();
       expect(screen.queryByTestId('cloud-host-panel')).not.toBeInTheDocument();
     });
   });

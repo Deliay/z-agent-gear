@@ -517,12 +517,12 @@ export default function NewCloudHostDialog({
                           )}
                         </span>
                         {!spec.unlimited && (
-                          <span className="mt-0.5 block break-words text-xs text-muted-foreground">
+                          <span className="mt-0.5 block break-words text-xs tabular-nums text-muted-foreground">
                             CPU {spec.cpu} 核 · 内存 {spec.memoryGi} GiB · 临时存储{' '}
                             {spec.ephemeralStorageGi} GiB
                           </span>
                         )}
-                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                        <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">
                           {spec.hourlyCredits} credits/小时
                         </span>
                       </span>
@@ -793,7 +793,7 @@ export default function NewCloudHostDialog({
             ) : quoteLoading && !quote ? (
               <p className="text-xs text-muted-foreground">正在加载报价...</p>
             ) : quote ? (
-              <div className="space-y-1 text-xs text-muted-foreground">
+              <div className="space-y-1 text-xs tabular-nums text-muted-foreground">
                 <p>创建花费：{quote.createCredits} credits（一次性，确认创建即扣费）</p>
                 {!selectedSpec ? (
                   <p>请选择规格以查看运行费用</p>
