@@ -64,7 +64,7 @@ describe('AcpCard', () => {
         </AcpCard>,
       );
       const card = container.firstElementChild as HTMLElement;
-      expect(card.className).toContain('bg-muted');
+      expect(card.className).toContain('bg-card');
       expect(card.className).toContain('border-border');
       expect(card.className).not.toContain('animate-pulse');
       unmount();
@@ -90,11 +90,9 @@ describe('AcpCard', () => {
       </AcpCard>,
     );
     const card = container.firstElementChild as HTMLElement;
-    expect(card.className).toContain('bg-info/5');
-    expect(card.className).toContain('border-info/40');
+    expect(card.className).toContain('bg-card');
+    expect(card.className).toContain('border-border');
     expect(card.className).not.toContain('animate-pulse');
-    const header = screen.getByText('Tool Call').closest('button') as HTMLElement;
-    expect(header.className).toContain('text-info');
   });
 
   it('should apply same-family highlight with destructive summary for failed color', () => {
@@ -104,8 +102,8 @@ describe('AcpCard', () => {
       </AcpCard>,
     );
     const card = container.firstElementChild as HTMLElement;
-    expect(card.className).toContain('bg-info/5');
-    expect(card.className).toContain('border-info/40');
+    expect(card.className).toContain('bg-card');
+    expect(card.className).toContain('border-destructive/40');
     expect(card.className).not.toContain('animate-pulse');
     const summary = screen.getByText('✗');
     expect(summary.className).toContain('text-destructive-text');

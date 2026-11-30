@@ -32,6 +32,19 @@ function componentForPath(filePath: string): 'markdown' | 'html' | 'code' {
   return 'code';
 }
 
+function displayLanguageForPath(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.tsx')) return 'TypeScript JSX';
+  if (lower.endsWith('.ts')) return 'TypeScript';
+  if (lower.endsWith('.jsx')) return 'JavaScript JSX';
+  if (lower.endsWith('.js')) return 'JavaScript';
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'Markdown';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'HTML';
+  if (lower.endsWith('.css')) return 'CSS';
+  if (lower.endsWith('.json')) return 'JSON';
+  return 'Plain Text';
+}
+
 export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
@@ -82,6 +95,15 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
           </div>
         )}
       </div>
+      {active && active.kind === 'file' && (
+        <div
+          className="flex h-7 shrink-0 items-center justify-between border-t border-border bg-card/50 px-3 font-mono text-xs text-muted-foreground tabular-nums"
+          data-testid="preview-status-bar"
+        >
+          <span>{displayLanguageForPath(active.filePath)} · UTF-8</span>
+          <span>{active.focusLine ? `Ln ${active.focusLine}` : '只读预览'}</span>
+        </div>
+      )}
     </div>
   );
 }

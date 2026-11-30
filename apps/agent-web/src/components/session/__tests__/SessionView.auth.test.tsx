@@ -205,14 +205,16 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     mockQueries(makeSession({ authMethods }));
     render(<SessionView sessionId="session-1" />);
 
-    const logoutButton = screen.getByTestId('session-header-logout');
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    const logoutButton = await screen.findByTestId('session-header-logout');
     fireEvent.click(logoutButton);
 
     // 二次确认：取消不调用
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(mockLogout).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('session-header-logout'));
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    fireEvent.click(await screen.findByTestId('session-header-logout'));
     fireEvent.click(await screen.findByRole('button', { name: '确认登出' }));
 
     await waitFor(() =>

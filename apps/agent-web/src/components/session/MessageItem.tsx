@@ -4,6 +4,7 @@ import MarkdownContent from './MarkdownContent';
 import MessageActions from './MessageActions';
 import { ContentBlockView } from './ContentBlockRenderer';
 import { markdownToPlainText } from '../../lib/markdown-plain-text';
+import { AgentGearLogo } from '../brand/AgentGearLogo';
 
 interface AcpMessage {
   id: string;
@@ -134,89 +135,138 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
   const typeLabel = getTypeLabel(displayType);
   // 仅非空文本消息挂复制操作条（纯非文本内容块复制无意义，与 AGENTS 口径一致）
   const showMessageActions = !isUser && displayType === 'text' && displayContent.trim().length > 0;
+  const isAssistantText = !isUser && displayType === 'text';
+  const isUserPill = isUser && displayType === 'text';
+  const timeLabel = new Date(message.createdAt).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+
+  const renderContent = () => (
+    <>
+      <div className="prose prose-sm max-w-none break-words">
+        {hasContentSegments ? (
+          <div className="flex flex-col gap-2" data-testid="message-content-segments">
+            {segments!.map((segment, index) => {
+              if (segment.type === 'text') {
+                if (!segment.text) return null;
+                return isUser ? (
+                  <div key={index} className="whitespace-pre-wrap break-all">{segment.text}</div>
+                ) : (
+                  <MarkdownContent key={index} content={segment.text} />
+                );
+              }
+              return (
+                <div key={index} data-testid="message-content-block" data-block-type={segment.block.type}>
+                  <ContentBlockView block={segment.block} />
+                </div>
+              );
+            })}
+          </div>
+        ) : displayType === 'image' ? (
+          <img
+            src={displayContent.startsWith('data:') || displayContent.startsWith('http') ? displayContent : `data:image/png;base64,${displayContent}`}
+            alt="ACP output"
+            className="max-h-64 rounded"
+          />
+        ) : isUser ? (
+          <div className="whitespace-pre-wrap break-all">{displayContent}</div>
+        ) : (
+          <MarkdownContent content={displayContent} />
+        )}
+      </div>
+      {/* 多片段历史渲染（裁决 16）：metadata.parts 存在时追加图片缩略（点击放大）与片段分隔 */}
+      {partImages.length > 0 && (
+        <div className="mt-2 space-y-1 border-t border-current/10 pt-2" data-testid="message-parts">
+          {partImages.map((image, index) => (
+            <button
+              key={index}
+              type="button"
+              className="block"
+              onClick={() => setZoomImage(`data:${image.mimeType ?? 'image/png'};base64,${image.data}`)}
+              data-testid="message-part-image"
+            >
+              <img
+                src={`data:${image.mimeType ?? 'image/png'};base64,${image.data}`}
+                alt={image.name ?? 'image'}
+                className="max-h-32 rounded"
+              />
+              {image.name && <div className="text-xs opacity-70">{image.name}</div>}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div className={`group flex ${isUser ? 'justify-end' : 'justify-start'}`} data-testid="message-row">
-      <div
-        data-testid="message-bubble"
-        data-direction={isUser ? 'user' : 'agent'}
-        className={`overflow-hidden ${
-          !isUser && displayType === 'text'
-            ? 'max-w-full px-1 py-1'
-            : `max-w-[85%] rounded-lg px-4 py-2 ${getMessageStyle(displayType)}`
-        }`}
-      >
-        {(typeLabel || showMessageActions) && (
-          <div className="mb-1 flex items-center gap-2">
-            {typeLabel && (
-              <div className="text-xs font-medium opacity-75">{typeLabel}</div>
-            )}
-            {showMessageActions && (
-              <div className="ml-auto">
-                <MessageActions
-                  content={displayContent}
-                  getPlainText={() => markdownToPlainText(displayContent)}
-                />
-              </div>
-            )}
+      {isUserPill ? (
+        <div className="max-w-[85%] text-right">
+          <div
+            data-testid="message-bubble"
+            data-direction="user"
+            className="inline-block overflow-hidden rounded-2xl rounded-tr-sm border border-border/60 bg-muted/70 px-4 py-2.5 text-left text-foreground dark:bg-card"
+          >
+            {renderContent()}
           </div>
-        )}
-        <div className="prose prose-sm max-w-none break-words">
-          {hasContentSegments ? (
-            <div className="flex flex-col gap-2" data-testid="message-content-segments">
-              {segments!.map((segment, index) => {
-                if (segment.type === 'text') {
-                  if (!segment.text) return null;
-                  return isUser ? (
-                    <div key={index} className="whitespace-pre-wrap break-all">{segment.text}</div>
-                  ) : (
-                    <MarkdownContent key={index} content={segment.text} />
-                  );
-                }
-                return (
-                  <div key={index} data-testid="message-content-block" data-block-type={segment.block.type}>
-                    <ContentBlockView block={segment.block} />
-                  </div>
-                );
-              })}
+          <div className="mt-1.5 text-right text-xs tabular-nums text-muted-foreground">
+            {timeLabel}
+          </div>
+        </div>
+      ) : (
+        <div
+          data-testid="message-bubble"
+          data-direction={isUser ? 'user' : 'agent'}
+          className={`overflow-hidden ${
+            isAssistantText
+              ? 'w-full max-w-full px-1 py-1'
+              : `max-w-[85%] rounded-lg px-4 py-2 ${getMessageStyle(displayType)}`
+          }`}
+        >
+          {isAssistantText ? (
+            <div className="mb-1.5 flex items-center gap-2" data-testid="assistant-message-header">
+              <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                <AgentGearLogo size={14} />
+              </span>
+              <span className="text-xs font-semibold text-foreground">Agent Gear</span>
+              <span className="text-xs tabular-nums text-muted-foreground">{timeLabel}</span>
+              {showMessageActions && (
+                <div className="ml-auto">
+                  <MessageActions
+                    content={displayContent}
+                    getPlainText={() => markdownToPlainText(displayContent)}
+                  />
+                </div>
+              )}
             </div>
-          ) : displayType === 'image' ? (
-            <img
-              src={displayContent.startsWith('data:') || displayContent.startsWith('http') ? displayContent : `data:image/png;base64,${displayContent}`}
-              alt="ACP output"
-              className="max-h-64 rounded"
-            />
-          ) : isUser ? (
-            <div className="whitespace-pre-wrap break-all">{displayContent}</div>
           ) : (
-            <MarkdownContent content={displayContent} />
+            (typeLabel || showMessageActions) && (
+              <div className="mb-1 flex items-center gap-2">
+                {typeLabel && (
+                  <div className="text-xs font-medium opacity-75">{typeLabel}</div>
+                )}
+                {showMessageActions && (
+                  <div className="ml-auto">
+                    <MessageActions
+                      content={displayContent}
+                      getPlainText={() => markdownToPlainText(displayContent)}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          )}
+          {renderContent()}
+          {!isAssistantText && (
+            <div className="mt-1 text-xs tabular-nums text-muted-foreground">
+              {timeLabel}
+            </div>
           )}
         </div>
-        {/* 多片段历史渲染（裁决 16）：metadata.parts 存在时追加图片缩略（点击放大）与片段分隔 */}
-        {partImages.length > 0 && (
-          <div className="mt-2 space-y-1 border-t border-current/10 pt-2" data-testid="message-parts">
-            {partImages.map((image, index) => (
-              <button
-                key={index}
-                type="button"
-                className="block"
-                onClick={() => setZoomImage(`data:${image.mimeType ?? 'image/png'};base64,${image.data}`)}
-                data-testid="message-part-image"
-              >
-                <img
-                  src={`data:${image.mimeType ?? 'image/png'};base64,${image.data}`}
-                  alt={image.name ?? 'image'}
-                  className="max-h-32 rounded"
-                />
-                {image.name && <div className="text-xs opacity-70">{image.name}</div>}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="mt-1 text-xs tabular-nums text-muted-foreground">
-          {new Date(message.createdAt).toLocaleTimeString()}
-        </div>
-      </div>
+      )}
       {zoomImage && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/80"

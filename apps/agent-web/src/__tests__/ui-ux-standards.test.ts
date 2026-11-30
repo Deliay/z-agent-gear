@@ -41,7 +41,7 @@ const TABULAR_CHECKLIST: Array<{ file: string; marker: string; note: string }> =
   { file: '/pages/BillingPage.tsx', marker: 'invoice.amount < 0', note: '金额表格数值列' },
   { file: '/pages/HomePage.tsx', marker: 'onlineControllers.length', note: 'KPI 统计卡' },
   { file: '/components/harness/HarnessLoginDialog.tsx', marker: 'formatRemaining(remaining)', note: '设备登录倒计时' },
-  { file: '/components/session/InteractionCard.tsx', marker: 'font-mono text-xs text-muted-foreground tabular-nums', note: '交互卡片倒计时' },
+  { file: '/components/session/InteractionCard.tsx', marker: 'font-mono text-xs text-warning-text tabular-nums', note: '交互卡片倒计时' },
   { file: '/components/session/UsageCard.tsx', marker: 'text-sm font-medium text-foreground tabular-nums', note: 'Token / 费用用量' },
   { file: '/components/settings/ModelItem.tsx', marker: 'data-testid="model-context-length"', note: '模型最长上下文' },
   { file: '/components/session/preview/ReviewPanel.tsx', marker: 'data-testid="review-file-count"', note: '评审文件计数' },
