@@ -124,6 +124,141 @@ describe('parseRepoTemplate', () => {
     expect(broken.errors).toEqual(['不是合法的 JSON 文件']);
     expect(good.errors).toEqual([]);
   });
+
+  it('T-RT6 四字段保留 + AI 缺省补齐为显式值', () => {
+    const explicit = parseRepoTemplate(JSON.stringify(VALID_TEMPLATE));
+    expect(explicit.errors).toEqual([]);
+    expect(explicit.nodes[1]).toMatchObject({
+      reworkSessionBehavior: 'ORIGINAL_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'NEW_SESSION',
+      resumeCompactOriginalContext: false,
+    });
+
+    const withValues = JSON.parse(JSON.stringify(VALID_TEMPLATE)) as typeof VALID_TEMPLATE;
+    Object.assign(withValues.nodes[1], {
+      reworkSessionBehavior: 'ORIGINAL_SESSION',
+      reworkCompactOriginalContext: true,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    });
+    const parsed = parseRepoTemplate(JSON.stringify(withValues));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.nodes[1]).toMatchObject({
+      reworkSessionBehavior: 'ORIGINAL_SESSION',
+      reworkCompactOriginalContext: true,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    });
+  });
+
+  it('T-RT7 compact 归一不报错：NEW_SESSION 强制 false，ORIGINAL_SESSION 保留 true', () => {
+    const build = (overrides: Record<string, unknown>) => {
+      const doc = JSON.parse(JSON.stringify(VALID_TEMPLATE)) as typeof VALID_TEMPLATE;
+      Object.assign(doc.nodes[1], overrides);
+      return parseRepoTemplate(JSON.stringify(doc));
+    };
+
+    const newSession = build({
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: true,
+      resumeSessionBehavior: 'NEW_SESSION',
+      resumeCompactOriginalContext: true,
+    });
+    expect(newSession.errors).toEqual([]);
+    expect(newSession.nodes[1]).toMatchObject({
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'NEW_SESSION',
+      resumeCompactOriginalContext: false,
+    });
+
+    const original = build({
+      reworkSessionBehavior: 'ORIGINAL_SESSION',
+      reworkCompactOriginalContext: true,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    });
+    expect(original.errors).toEqual([]);
+    expect(original.nodes[1].reworkCompactOriginalContext).toBe(true);
+    expect(original.nodes[1].resumeCompactOriginalContext).toBe(true);
+  });
+
+  it('T-RT8 HUMAN/FLAG 携带四字段（含垃圾值）→ 归一 null 且文件合法', () => {
+    const humanGarbage = {
+      name: 'x',
+      nodes: [
+        {
+          nodeKey: 'h',
+          type: 'HUMAN',
+          name: '需求',
+          stage: '需求',
+          dependsOn: [],
+          requiresWorktree: false,
+          reworkSessionBehavior: 'GARBAGE',
+          reworkCompactOriginalContext: 'yes',
+          resumeSessionBehavior: 42,
+          resumeCompactOriginalContext: 1,
+        },
+        {
+          nodeKey: 'f',
+          type: 'FLAG',
+          name: '旗帜',
+          stage: '需求',
+          dependsOn: ['h'],
+          requiresWorktree: false,
+          reworkSessionBehavior: 'WHATEVER',
+          reworkCompactOriginalContext: true,
+          resumeSessionBehavior: 'ORIGINAL_SESSION',
+          resumeCompactOriginalContext: true,
+        },
+      ],
+    };
+    const parsed = parseRepoTemplate(JSON.stringify(humanGarbage));
+    expect(parsed.errors).toEqual([]);
+    for (const node of parsed.nodes) {
+      expect(node).toMatchObject({
+        reworkSessionBehavior: null,
+        reworkCompactOriginalContext: null,
+        resumeSessionBehavior: null,
+        resumeCompactOriginalContext: null,
+      });
+    }
+  });
+
+  it('T-RT9 非法枚举拒绝整个文件（核心文案逐字 + 统一前缀，逐文件隔离）', () => {
+    const build = (overrides: Record<string, unknown>) => {
+      const doc = JSON.parse(JSON.stringify(VALID_TEMPLATE)) as typeof VALID_TEMPLATE;
+      Object.assign(doc.nodes[1], overrides);
+      return parseRepoTemplate(JSON.stringify(doc));
+    };
+
+    const resumeInvalid = build({ resumeSessionBehavior: 'RESUME_OLD' });
+    expect(resumeInvalid.errors).toHaveLength(1);
+    expect(resumeInvalid.errors[0]).toBe(
+      '工作流模板格式不正确：Invalid session behavior in template node "design": resumeSessionBehavior="RESUME_OLD" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    );
+    expect(resumeInvalid.nodes).toEqual([]);
+
+    const reworkInvalid = build({ reworkSessionBehavior: 'REWORK_OLD' });
+    expect(reworkInvalid.errors[0]).toBe(
+      '工作流模板格式不正确：Invalid session behavior in template node "design": reworkSessionBehavior="REWORK_OLD" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    );
+
+    const nonString = build({ resumeSessionBehavior: 123 });
+    expect(nonString.errors[0]).toBe(
+      '工作流模板格式不正确：Invalid session behavior in template node "design": resumeSessionBehavior="123" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    );
+    expect(nonString.nodes).toEqual([]);
+  });
+
+  it('T-RT10 compact 字段非布尔 → 中文类型文案', () => {
+    const doc = JSON.parse(JSON.stringify(VALID_TEMPLATE)) as typeof VALID_TEMPLATE;
+    Object.assign(doc.nodes[1], { reworkCompactOriginalContext: 'yes' });
+    const parsed = parseRepoTemplate(JSON.stringify(doc));
+    expect(parsed.errors).toEqual(['工作流模板格式不正确：节点「design」的 reworkCompactOriginalContext 必须为布尔值']);
+    expect(parsed.nodes).toEqual([]);
+  });
 });
 
 describe('isRepoTemplateScanSupported', () => {
