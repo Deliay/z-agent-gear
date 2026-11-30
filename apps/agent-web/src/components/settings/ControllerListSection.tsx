@@ -5,6 +5,8 @@ import type { CreateControllerKeyMutation, RegenerateControllerKeyMutation } fro
 import { useSettingsOverview } from '@/stores/settingsOverview'
 import { useHomeOverview } from '@/stores/homeOverview'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { StatusBadge, StatusDot } from '@/components/ui/status-badge'
 import {
   Card,
   CardContent,
@@ -156,7 +158,7 @@ export default function ControllerListSection({ onNavigateToConfig }: Controller
     await navigator.clipboard.writeText(regeneratedKey.rawKey)
   }
 
-  const loading = keysLoading || controllersLoading
+  const loading = (keysLoading && !keyData) || (controllersLoading && !controllerData)
 
   return (
     <section className="space-y-6">
@@ -173,7 +175,10 @@ export default function ControllerListSection({ onNavigateToConfig }: Controller
         </CardHeader>
         <CardContent>
           {loading ? (
-            <div className="text-sm text-muted-foreground">加载中...</div>
+            <div className="space-y-2">
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
           ) : unboundKeys.length === 0 && boundControllers.length === 0 && unboundControllers.length === 0 ? (
             <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
               暂无控制器，点击「生成 Key」开始配置
@@ -209,21 +214,17 @@ export default function ControllerListSection({ onNavigateToConfig }: Controller
               ))}
 
               {boundControllers.map((ctrl: { id: string; name: string; hostname: string; type: string; status: string; keyId: string; version: string; lastHeartbeatAt: string | null }) => (
-                <div key={ctrl.id} className="flex items-center gap-3 rounded-lg border p-4">
-                  <div className={`h-2 w-2 rounded-full ${ctrl.status === 'online' ? 'bg-success' : 'bg-muted-foreground'}`} />
+                <div key={ctrl.id} className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
+                  <StatusDot domain="controller" status={ctrl.status} />
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-foreground">{ctrl.name || ctrl.hostname}</span>
                       <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                         {ctrl.type}
                       </span>
-                      <span className={`rounded px-1.5 py-0.5 text-xs ${
-                        ctrl.status === 'online' ? 'bg-success/15 text-success-text' : 'bg-muted text-muted-foreground'
-                      }`}>
-                        {ctrl.status === 'online' ? '在线' : '离线'}
-                      </span>
+                      <StatusBadge domain="controller" status={ctrl.status} size="sm" showDot={false} />
                     </div>
-                    <div className="mt-1 text-sm text-muted-foreground">
+                    <div className="mt-1 text-sm tabular-nums text-muted-foreground">
                       <span>{ctrl.hostname}</span>
                       <span className="ml-2">v{ctrl.version}</span>
                       {ctrl.lastHeartbeatAt && (
@@ -231,7 +232,7 @@ export default function ControllerListSection({ onNavigateToConfig }: Controller
                       )}
                     </div>
                   </div>
-                  <div className="flex gap-1">
+                  <div className="flex flex-wrap gap-1">
                     <Button variant="ghost" size="sm" onClick={() => onNavigateToConfig?.(ctrl.id)}>
                       配置
                     </Button>
