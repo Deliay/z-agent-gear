@@ -1,13 +1,13 @@
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
-  CreditCard,
+  CircleDollarSign,
+  Command,
   GitBranch,
   LayoutDashboard,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Server,
   Settings,
   Users,
@@ -15,6 +15,8 @@ import {
 import type { ContextDomainKey } from '@/lib/sidebar-prefs';
 import { AgentGearLogo } from '@/components/brand/AgentGearLogo';
 import { Tooltip } from '@/components/ui/tooltip';
+import ThemeToggle from '@/components/ThemeToggle';
+import { TodoListPanel } from '@/components/TodoListPanel';
 
 export type RailKey = 'home' | ContextDomainKey | 'billing' | 'settings';
 
@@ -33,6 +35,8 @@ export interface ActivityRailProps {
   hasPendingAttention?: boolean;
   /** 在线主机数量（底部状态徽标，展示型计数） */
   onlineHostCount?: number;
+  /** 当前用户展示名（用于底部头像缩写） */
+  userName?: string;
 }
 
 const DOMAIN_ITEMS: Array<{
@@ -58,6 +62,21 @@ function ActiveIndicator() {
   );
 }
 
+/** 从用户名派生 1-2 位头像缩写 */
+function getUserInitials(name?: string): string {
+  const trimmed = (name ?? '').trim();
+  if (!trimmed) return '?';
+  const parts = trimmed.split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+  }
+  const capitals = trimmed.match(/[A-Z]/g);
+  if (capitals && capitals.length >= 2) {
+    return `${capitals[0]}${capitals[1]}`;
+  }
+  return trimmed.slice(0, 2).toUpperCase();
+}
+
 /** 根据路由与显式聚焦状态派生唯一激活项（杜绝双高亮） */
 function resolveActiveRailKey(
   pathname: string,
@@ -78,7 +97,7 @@ function resolveActiveRailKey(
 /**
  * 三层工作区架构之一级导航轨（Activity Rail，56px 纯图标精密轨，Surface-0 `bg-rail`）：
  * - 顶部：AgentGearLogo + 工作台概览（Home）与五大核心工作域（会话 / 工作流 / 工作组 / 知识库 / 主机）
- * - 底部：快速新建（⌘K）、在线主机计数、二级列表栏折叠开关（⌘B）、费用中心（Billing）与设置中心（Settings）
+ * - 底部：快速新建（⌘K）、在线主机绿点计数、侧边栏折叠（⌘B）、费用（$）、设置、主题切换、待办铃铛与用户头像
  */
 export default function ActivityRail({
   activeRailKey,
@@ -88,6 +107,7 @@ export default function ActivityRail({
   onToggleCollapse,
   hasPendingAttention = false,
   onlineHostCount = 0,
+  userName,
 }: ActivityRailProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -96,11 +116,12 @@ export default function ActivityRail({
   const isHome = resolvedActive === 'home';
   const isBilling = resolvedActive === 'billing';
   const isSettings = resolvedActive === 'settings';
+  const initials = getUserInitials(userName);
 
   const buttonClass = (selected: boolean) =>
     `relative flex h-10 w-10 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
       selected
-        ? 'bg-accent text-foreground'
+        ? 'bg-primary/12 text-primary'
         : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground'
     }`;
 
@@ -172,7 +193,7 @@ export default function ActivityRail({
         })}
       </div>
 
-      <div className="flex w-full flex-col items-center gap-1.5 border-t border-sidebar-border px-2 pt-3">
+      <div className="flex w-full flex-col items-center gap-1 border-t border-sidebar-border px-2 pt-2.5">
         <Tooltip content="快速新建" shortcut="⌘K" side="right">
           <button
             type="button"
@@ -181,7 +202,7 @@ export default function ActivityRail({
             onClick={handleOpenQuickCreate}
             className="flex h-9 w-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Plus className="size-[18px]" strokeWidth={1.75} />
+            <Command className="size-[18px]" strokeWidth={1.75} />
           </button>
         </Tooltip>
 
@@ -190,8 +211,9 @@ export default function ActivityRail({
             <span
               data-testid="rail-online-count"
               tabIndex={0}
-              className="inline-flex h-6 min-w-7 items-center justify-center rounded-full bg-success/12 px-1.5 text-xs font-medium tabular-nums text-success-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-6 min-w-8 items-center justify-center gap-1 rounded-full bg-success/12 px-1.5 text-xs font-medium tabular-nums text-success-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
               {onlineHostCount}
             </span>
           </Tooltip>
@@ -224,7 +246,7 @@ export default function ActivityRail({
             className={buttonClass(isBilling)}
           >
             {isBilling && <ActiveIndicator />}
-            <CreditCard className="size-[18px] shrink-0" strokeWidth={isBilling ? 2 : 1.75} />
+            <CircleDollarSign className="size-[18px] shrink-0" strokeWidth={isBilling ? 2 : 1.75} />
           </button>
         </Tooltip>
 
@@ -240,6 +262,23 @@ export default function ActivityRail({
             {isSettings && <ActiveIndicator />}
             <Settings className="size-[18px] shrink-0" strokeWidth={isSettings ? 2 : 1.75} />
           </button>
+        </Tooltip>
+
+        <ThemeToggle />
+
+        <TodoListPanel
+          align="start"
+          triggerClassName="relative flex h-9 w-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        />
+
+        <Tooltip content={userName || '当前用户'} side="right">
+          <span
+            data-testid="rail-user-avatar"
+            aria-label={userName || '当前用户'}
+            className="mt-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary ring-1 ring-primary/25"
+          >
+            {initials}
+          </span>
         </Tooltip>
       </div>
     </aside>

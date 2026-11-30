@@ -15,7 +15,11 @@ const themeIcons = {
   system: Monitor,
 };
 
-export default function ThemeToggle() {
+export interface ThemeToggleProps {
+  className?: string;
+}
+
+export default function ThemeToggle({ className }: ThemeToggleProps = {}) {
   const { theme, setTheme } = useTheme();
 
   const handleClick = () => {
@@ -31,10 +35,14 @@ export default function ThemeToggle() {
     <button
       type="button"
       onClick={handleClick}
-      className="rounded p-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+      className={
+        className ??
+        'flex h-9 w-10 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+      }
       title={label}
+      aria-label={label}
     >
-      <Icon className="h-4 w-4" />
+      <Icon className="size-[18px]" strokeWidth={1.75} />
     </button>
   );
 }
