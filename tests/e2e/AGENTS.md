@@ -335,6 +335,7 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 | E2E-CREN8 导出 | 点击导出对话 → download 事件触发、文件名 `session-*.md` 且内容包含会话文本 |
 | E2E-CREN9 长会话导出拉全历史 | 注入 30 条后重载（首帧仅 25 条）→ 导出文件包含全部 30 条，验证分页补历史 |
 | E2E-CREN10 终端主题解耦 | 切换 `html.dark` 前后终端背景恒为 `rgb(5, 5, 5)`，彩色文本仍可读 |
+| E2E-CREN11 消息区底部间距（#653） | 注入 20 条消息后滚动容器 `padding-bottom` 为常规 `16px`（回归 `pb-44` 的 176px），贴底时最后一条消息与输入岛间距 ≤ 40px |
 
 ### Sidebar Phase 4 E2E (`sidebar-phase4.spec.ts`)
 
