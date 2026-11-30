@@ -245,4 +245,50 @@ describe('KnowledgeBasePage', () => {
     expect(screen.getByTestId('repo-kb-unavailable')).toHaveTextContent('知识库不存在或不可访问');
     expect(screen.queryByText('加载中…')).not.toBeInTheDocument();
   });
+
+  it('移动端（<768px）访问 ?edit=1 时展示桌面端编辑提示而非编辑器', () => {
+    const prevWidth = window.innerWidth;
+    window.innerWidth = 375;
+    router.params = { kbId: 'kb-1', '*': 'guides/setup' };
+    router.search = new URLSearchParams('edit=1');
+    mockUseQuery.mockImplementation((doc: { definitions?: unknown[] }) => {
+      const text = print(doc as never);
+      if (text.includes('knowledgeBaseTree')) {
+        return {
+          data: {
+            knowledgeBaseTree: [
+              { knowledgeBase: makeKb(), documents: [] } as KnowledgeBaseTreeItemData,
+            ],
+          },
+          loading: false,
+        };
+      }
+      return {
+        data: {
+          knowledgeBaseDocument: {
+            path: '/guides/setup',
+            title: '环境搭建',
+            tags: [],
+            description: '',
+            content: '正文',
+            createdByName: 'alice',
+            createdAt: '2026-11-01T00:00:00Z',
+            updatedByName: 'alice',
+            updatedAt: '2026-11-01T00:00:00Z',
+          } satisfies KnowledgeBaseDocumentData,
+        },
+        loading: false,
+      };
+    });
+
+    try {
+      render(<KnowledgeBasePage />);
+      expect(screen.getByTestId('knowledge-base-mobile-desktop-only')).toHaveTextContent(
+        '请在桌面端编辑文档',
+      );
+      expect(screen.queryByTestId('knowledge-base-editor')).not.toBeInTheDocument();
+    } finally {
+      window.innerWidth = prevWidth;
+    }
+  });
 });

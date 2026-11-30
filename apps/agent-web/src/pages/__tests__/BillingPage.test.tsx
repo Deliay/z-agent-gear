@@ -363,4 +363,18 @@ describe('前台我的费用', () => {
       expect(screen.getByText('已吊销')).toBeDefined();
     });
   });
+
+  it('移动端（<768px）展示余额、最近账单摘要与桌面端操作提示', async () => {
+    const prevWidth = window.innerWidth;
+    window.innerWidth = 375;
+    try {
+      renderPage();
+      expect(await screen.findByTestId('billing-mobile-invoices')).toBeDefined();
+      expect(screen.getByTestId('billing-mobile-desktop-notice')).toHaveTextContent('桌面端');
+      expect(screen.queryByText('模型调用记录')).toBeNull();
+      expect(screen.queryByText('消费汇总')).toBeNull();
+    } finally {
+      window.innerWidth = prevWidth;
+    }
+  });
 });

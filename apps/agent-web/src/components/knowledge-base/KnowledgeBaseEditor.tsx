@@ -198,7 +198,7 @@ export default function KnowledgeBaseEditor({
 
   return (
     <div className="min-w-0" data-testid="knowledge-base-editor">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
         <div className="min-w-0">
           <h1 className="truncate text-lg font-semibold">编辑文档</h1>
           <p className="truncate font-mono text-xs text-muted-foreground" title={path}>
@@ -207,25 +207,25 @@ export default function KnowledgeBaseEditor({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button variant="outline" onClick={onCancel} disabled={saving}>
-            <X className="size-3.5" />
+            <X className="size-3.5" strokeWidth={1.75} />
             取消
           </Button>
           <Button onClick={() => void handleSave()} disabled={saving}>
-            <Save className="size-3.5" />
+            <Save className="size-3.5" strokeWidth={1.75} />
             {saving ? '保存中…' : '保存'}
           </Button>
         </div>
       </div>
 
       {error && (
-        <p className="px-4 pb-2 text-xs text-destructive-text sm:px-6" role="alert" data-testid="knowledge-base-editor-error">
+        <p className="px-4 pt-3 pb-2 text-xs text-destructive-text sm:px-6" role="alert" data-testid="knowledge-base-editor-error">
           {error}
         </p>
       )}
 
-      <div className="grid min-w-0 grid-cols-1 gap-4 px-4 pb-6 sm:px-6 lg:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-4 px-4 pt-4 pb-6 sm:px-6 lg:grid-cols-2">
         <section
-          className="min-w-0 rounded-lg border border-border p-3"
+          className="min-w-0 rounded-lg border border-border bg-card p-4"
           aria-label="实时预览"
           data-testid="knowledge-base-editor-preview"
         >

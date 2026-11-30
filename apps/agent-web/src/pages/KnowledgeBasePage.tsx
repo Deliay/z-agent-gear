@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Info } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -24,6 +25,7 @@ import {
 } from '@/graphql/knowledge-base';
 import { breadcrumbOf, decodeDocumentPath, knowledgeBaseDocHref } from '@/lib/knowledge-base-path';
 import { decodeRepoKnowledgeBaseId, isRepoKnowledgeBaseId, sourceLabel } from '@/lib/repo-knowledge-base';
+import { useIsMobile } from '@/hooks/useIsMobile';
 import { knowledgeBaseErrorMessage } from '@/lib/knowledge-base';
 
 /**
@@ -39,6 +41,7 @@ export default function KnowledgeBasePage() {
   const path = useMemo(() => decodeDocumentPath(params['*']), [params]);
   const [searchParams, setSearchParams] = useSearchParams();
   const edit = searchParams.get('edit') === '1';
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const isRepo = isRepoKnowledgeBaseId(kbId);
   const decodedRepo = useMemo(() => decodeRepoKnowledgeBaseId(kbId), [kbId]);
@@ -162,7 +165,7 @@ export default function KnowledgeBasePage() {
               data-testid="repo-kb-breadcrumb"
             >
               <span className="min-w-0 truncate">{repoBase?.name ?? decodedRepo.folder}</span>
-              <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-xs">
+              <Badge variant="info" className="shrink-0">
                 {sourceLabel(decodedRepo.source)}
               </Badge>
               {crumbs.map((crumb) => (
@@ -178,12 +181,13 @@ export default function KnowledgeBasePage() {
             >
               {repoDocument.title}
             </h1>
-            <p
-              className="mb-4 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground"
+            <div
+              className="mb-6 flex items-center gap-2 rounded-lg border border-info/30 bg-info/10 px-3 py-2 text-xs text-info-text"
               data-testid="repo-kb-readonly-notice"
             >
-              仓库内建知识库为只读来源，内容随仓库同步，不支持在线编辑。
-            </p>
+              <Info className="size-4 shrink-0" strokeWidth={1.75} />
+              <span>仓库内建知识库为只读来源，内容随仓库同步，不支持在线编辑。</span>
+            </div>
             <RepoKnowledgeBaseContent document={repoDocument} />
           </div>
         </article>
@@ -216,6 +220,25 @@ export default function KnowledgeBasePage() {
   }
 
   const access = knowledgeBase.myAccess;
+
+  // 移动端（<768px）仅提供只读浏览：编辑/新建请在桌面端完成。
+  if (edit && isMobile) {
+    return (
+      <div className="flex h-full items-center justify-center p-6" data-testid="knowledge-base-page">
+        <div
+          className="max-w-md space-y-2 rounded-lg border border-border bg-card p-6 text-center"
+          role="alert"
+          data-testid="knowledge-base-mobile-desktop-only"
+        >
+          <p className="text-sm font-medium">请在桌面端编辑文档</p>
+          <p className="text-sm text-muted-foreground">移动端仅支持浏览知识库，编辑与新建文档需在桌面端完成。</p>
+          <Button variant="outline" onClick={openPreview}>
+            返回预览
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   // 编辑模式先等正文加载完成：避免 document 尚未到达时以空表单渲染编辑器
   // （随后 props 更新不会重置已初始化的表单状态，会吞掉已保存内容）。

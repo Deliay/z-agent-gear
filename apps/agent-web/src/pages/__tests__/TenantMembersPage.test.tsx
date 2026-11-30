@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import TenantMembersPage from '../TenantMembersPage';
 import type {
   TenantMembershipData,
@@ -116,7 +116,7 @@ describe('TenantMembersPage（仅 admin / last-admin 提示）', () => {
     expect(screen.getByTestId('tenant-member-row-u2')).toHaveTextContent('@dev1');
     expect(screen.getAllByText('开发').length).toBeGreaterThan(0);
 
-    fireEvent.change(screen.getByLabelText('变更 dev1 的角色'), { target: { value: 'admin' } });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '变更 dev1 的角色' })).getByRole('radio', { name: '管理员' }));
     await waitFor(() => {
       expect(mockChangeRole).toHaveBeenCalledWith({
         variables: { tenantId: 'tenant-t', userId: 'u2', role: 'admin' },
@@ -141,9 +141,7 @@ describe('TenantMembersPage（仅 admin / last-admin 提示）', () => {
     mockChangeRole.mockRejectedValue(new Error('last admin cannot be demoted'));
     render(<TenantMembersPage />);
 
-    fireEvent.change(screen.getByLabelText('变更 admin1 的角色'), {
-      target: { value: 'developer' },
-    });
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: '变更 admin1 的角色' })).getByRole('radio', { name: '开发' }));
 
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(
