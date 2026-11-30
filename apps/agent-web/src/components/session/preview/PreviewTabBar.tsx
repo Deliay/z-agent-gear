@@ -25,7 +25,8 @@ export interface PreviewTabBarProps {
 }
 
 function tabLabel(tab: PreviewTab): string {
-  if (tab.kind === 'review') return `Review ${tab.reviewId.slice(-6)}`;
+  // Review 标签对齐 Stitch「变更审查」语义；reviewId 仅作内部锚点，不暴露给用户
+  if (tab.kind === 'review') return '变更审查';
   const name = tab.filePath.split('/').pop() ?? tab.filePath;
   return name;
 }

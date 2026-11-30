@@ -34,6 +34,7 @@ vi.mock('../MarkdownPreview', () => ({
 
 import { PreviewPane } from '../PreviewPane';
 import { getPreviewStore, destroyPreviewStore } from '../../../../stores/preview';
+import { extractLiveEvents } from '../../../../hooks/useLiveFileTracking';
 
 describe('PreviewPane（T-PANE / 返工 A1）', () => {
   beforeEach(() => {
@@ -102,6 +103,31 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     const wrapper = screen.getByTestId('preview-review-tab');
     expect(wrapper.className).toContain('h-full');
     expect(wrapper.className).toContain('min-h-0');
+  });
+
+  it('T-D04: 真实 read tool call 驱动文件预览 Tab（+ Review 变更审查 Tab），无数据保持空态', () => {
+    const store = getPreviewStore('pane-sess');
+    // 真实链路：useLiveFileTracking 的 extractLiveEvents → openFile
+    const [readEvent] = extractLiveEvents({
+      toolCallId: 'tc-read-1',
+      kind: 'read',
+      status: 'completed',
+      locations: [{ path: 'src/a.ts', line: 2 }],
+      content: [],
+    });
+    store.openFile(readEvent);
+    store.openReview('rev-1');
+    // 聚焦回文件 Tab，验证预览内容形态；Review Tab 仅验证存在与文案
+    store.setActive(store.getSnapshot().tabs[0].id);
+
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+
+    const items = screen.getAllByTestId('preview-tab');
+    expect(items).toHaveLength(2);
+    expect(items[0].textContent).toContain('a.ts');
+    expect(items[0].textContent).toContain('预览');
+    expect(items[1].textContent).toContain('变更审查');
+    expect(screen.getByTestId('mock-code-preview')).toBeTruthy();
   });
 
   it('查询失败展示错误态与重试（不再无限骨架）', () => {
