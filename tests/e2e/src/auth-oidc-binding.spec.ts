@@ -45,7 +45,7 @@ test.describe.serial('OIDC 绑定优化', () => {
   }
 
   async function bindExisting(page: import('@playwright/test').Page, username: string) {
-    await page.getByLabel('用户名').fill(username);
+    await page.getByLabel('用户名 / 邮箱').fill(username);
     await page.getByLabel('密码').fill(FRONT_USER_PASSWORD);
     await page.getByRole('button', { name: '绑定并登录' }).click();
     await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 });
@@ -92,7 +92,7 @@ test.describe.serial('OIDC 绑定优化', () => {
     const user = await createFrontUser(page, { prefix: 'obo3' });
 
     await startOidcLogin(page);
-    await page.getByLabel('用户名').fill(user.username);
+    await page.getByLabel('用户名 / 邮箱').fill(user.username);
     await page.getByLabel('密码').fill('wrong-password');
     await page.getByRole('button', { name: '绑定并登录' }).click();
     await expect(page.getByRole('alert')).toContainText('Invalid username or password');
