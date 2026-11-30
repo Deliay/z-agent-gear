@@ -107,7 +107,21 @@ export function ContentBlockView({ block }: { block: ContentBlock }) {
   }
 }
 
+/**
+ * ACP 合法 ToolCallContent 仅 `content | diff | terminal`（SDK 1.9.0），
+ * 但历史/兼容载荷可能直接把 ContentBlock（text/image/audio/resource_link/resource）
+ * 塞进 toolCall.content；此类裸内容块按 ContentBlockView 渲染，不再落到未知占位。
+ */
+const BARE_CONTENT_BLOCK_TYPES = new Set(['text', 'image', 'audio', 'resource_link', 'resource']);
+
+function isBareContentBlock(item: ToolCallContent): item is ToolCallContent & ContentBlock {
+  return BARE_CONTENT_BLOCK_TYPES.has((item as { type?: string }).type ?? '');
+}
+
 function ToolCallContentItem({ item }: { item: ToolCallContent }) {
+  if (isBareContentBlock(item)) {
+    return <ContentBlockView block={item} />;
+  }
   if (item.type === 'content') {
     return <ContentBlockView block={item.content} />;
   }
