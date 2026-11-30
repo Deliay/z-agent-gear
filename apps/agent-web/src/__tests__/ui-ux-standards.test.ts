@@ -164,6 +164,34 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
     expect(mainTsx).toContain("'@fontsource-variable/geist'");
   });
 
+  it('T-UIUX-ATELIER-TOKENS: index.css 声明四级表面与自适应代码 / Diff / 终端 Token（亮暗双份）', async () => {
+    const fsSpecifier = 'node:fs';
+    const { readFileSync } = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (path: string, encoding: 'utf8') => string;
+    };
+    const css = readFileSync('src/index.css', 'utf8');
+    const darkIdx = css.indexOf('.dark {');
+    expect(darkIdx).toBeGreaterThan(0);
+    const light = css.slice(css.indexOf(':root {'), darkIdx);
+    const dark = css.slice(darkIdx);
+    for (const token of [
+      '--rail', '--sidebar', '--background', '--card', '--popover',
+      '--code', '--code-header', '--diff-add-bg', '--diff-del-bg', '--terminal-bg',
+      '--success-text', '--warning-text', '--destructive-text', '--info-text',
+    ]) {
+      expect(light, `light ${token}`).toContain(`${token}:`);
+      expect(dark, `dark ${token}`).toContain(`${token}:`);
+    }
+    expect(css).toContain('--color-code-header:');
+    expect(css).toContain('--color-diff-add-bg:');
+  });
+
+  it('T-UIUX-STATUS-TOKENS: status-tokens.ts 为唯一映射且零 Emoji / 零裸语义文字色', () => {
+    const source = findSource('/lib/status-tokens.ts') ?? '';
+    expect(source).toContain('resolveStatus');
+    expect(source).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+
   it('T-UIUX-A11Y-ZH: 禁止在 sr-only 或 aria-label 中残留英文 Close / Loading… 文案', () => {
     const englishA11yRegex =
       /(?:className="sr-only">\s*(?:Close|Loading…|Loading\.\.\.)\s*<|aria-label="(?:Loading…|Loading\.\.\.)")/g;

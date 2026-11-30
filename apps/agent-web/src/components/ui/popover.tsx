@@ -163,7 +163,7 @@ function PopoverContent({
     <div
       ref={contentRef}
       className={cn(
-        "fixed z-50 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 shadow-lg",
+        "fixed z-50 rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-lg",
         className
       )}
       style={position}
