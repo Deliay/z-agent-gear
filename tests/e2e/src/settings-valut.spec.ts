@@ -71,8 +71,8 @@ test.describe('Settings Valut E2E', () => {
     await expect(section.getByText('工作区', { exact: true })).toBeVisible();
     await expect(section.getByText('密钥值仅创建/编辑时填写，界面不展示')).toBeVisible();
     await expect(section.getByRole('button', { name: '新增条目' })).toBeVisible();
-    const nav = page.locator('nav[aria-label="设置导航"]');
-    await expect(nav.getByText('Valut', { exact: true })).toBeVisible();
+    const nav = page.locator('[data-testid="settings-category-rail"]');
+    await expect(nav.locator('button[data-category="mcp"]')).toHaveAttribute('data-active', 'true');
 
     const suffix = uniqueSuffix();
     const key = `e2e-valut-${suffix}`;

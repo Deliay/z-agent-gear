@@ -129,6 +129,7 @@ async function openSettings(page: Page): Promise<void> {
   await loginViaUI(page, username);
   await page.getByRole('button', { name: '设置中心' }).click();
   await expect(page).toHaveURL(/\/settings/);
+  await page.locator('[data-testid="settings-category-rail"] button[data-category="git"]').click();
 }
 
 function gitSection(page: Page) {

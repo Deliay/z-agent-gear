@@ -84,6 +84,7 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
 
 async function goToSettings(page: import('@playwright/test').Page) {
   await page.click('a[href="/settings"]');
+  await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
   await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 }
 

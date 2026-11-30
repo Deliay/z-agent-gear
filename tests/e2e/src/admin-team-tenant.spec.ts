@@ -209,16 +209,15 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
     await expect(page.locator(sidebar())).toBeVisible();
     await expect(page.getByTestId('workspace-switcher')).toBeVisible();
 
-    // 切换器按租户分组：optgroup label 含团队名与角色，组内为团队工作区
-    const teamGroup = page.locator(`#workspace-switcher-select optgroup[label*="${teamName}"]`);
+    // 切换器按租户分组：group label 含团队名与角色，组内为团队工作区
+    await page.getByLabel('切换工作区').click();
+    const teamGroup = page.locator('[role="group"]').filter({ hasText: teamName });
     await expect(teamGroup).toHaveCount(1);
-    expect(await teamGroup.getAttribute('label')).toContain('管理员');
-    const teamOptions = await teamGroup.locator('option').allTextContents();
+    await expect(teamGroup).toContainText('管理员');
+    const teamOptions = await teamGroup.getByRole('option').allTextContents();
     expect(teamOptions.some((text) => text.includes('（全局）'))).toBe(true);
 
-    const value = await teamGroup.locator('option').first().getAttribute('value');
-    expect(value).toBeTruthy();
-    await page.locator('#workspace-switcher-select').selectOption(value!);
+    await teamGroup.getByRole('option').first().click();
 
     await expect(page.getByRole('link', { name: '工作区管理' })).toBeVisible();
     await expect(page.getByRole('link', { name: '租户成员' })).toBeVisible();
@@ -274,12 +273,13 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
       // 成员登录：切换器出现该普通工作区，设置页可见 owner 创建的供应商
       await loginViaUI(page, member.username);
       await expect(page.getByTestId('workspace-switcher')).toBeVisible();
-      const option = page.locator(`#workspace-switcher-select option[value="${normalWorkspaceId}"]`);
+      await page.getByLabel('切换工作区').click();
+      const option = page.getByRole('option', { name: `collab-${suffix}` });
       await expect(option).toHaveCount(1);
-      await page.locator('#workspace-switcher-select').selectOption(normalWorkspaceId);
-      await expect(page.locator('#workspace-switcher-select')).toHaveValue(normalWorkspaceId);
+      await option.click();
+      await expect(page.getByLabel('切换工作区')).toContainText(`collab-${suffix}`);
 
-      await page.goto('/settings');
+      await page.goto('/settings?category=models');
       const providerItem = page.getByText(providerName, { exact: true }).first().locator('..');
       await expect(providerItem).toBeVisible({ timeout: 15000 });
       await expect(providerItem.getByTestId('resource-source-badge')).toHaveText('本工作区');
@@ -334,8 +334,16 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
     expect(personalGlobal, '个人租户全局工作区应存在').toBeTruthy();
 
     await loginViaUI(page, owner.username);
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await page.getByLabel('切换工作区').click();
+    await page.locator('[role="group"]').filter({ hasText: fixture.teamName }).getByRole('option', { name: /（全局）/ }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.localStorage.getItem(key),
+          `zag:current-workspace:${owner.userId}`,
+        ),
+      )
+      .toBe(fixture.globalWorkspaceId);
 
     await page.goto('/billing');
     await expect(page.getByText('可用余额').first().locator('..')).toContainText('10.00', {
@@ -343,8 +351,16 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
     });
 
     // 切回个人工作区：余额仍为 0，未被团队扣费污染
-    await page.locator('#workspace-switcher-select').selectOption(personalGlobal!.id);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(personalGlobal!.id);
+    await page.getByLabel('切换工作区').click();
+    await page.locator('[role="group"]').filter({ hasText: '个人' }).getByRole('option', { name: /（全局）/ }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.localStorage.getItem(key),
+          `zag:current-workspace:${owner.userId}`,
+        ),
+      )
+      .toBe(personalGlobal!.id);
     await page.goto('/billing');
     await expect(page.getByText('可用余额').first().locator('..')).toContainText('0.00', {
       timeout: 15000,

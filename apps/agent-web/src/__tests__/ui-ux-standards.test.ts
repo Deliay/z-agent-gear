@@ -192,6 +192,18 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
     expect(source).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 
+  it('T-UIUX-NO-RAW-EMOJI: 禁止业务组件出现原生 Emoji 图标（📄/🗑️/💭/⚠️），须使用 lucide-react', () => {
+    const rawEmojiRegex = /(?:📄|🗑️|💭|⚠️)/g;
+    const violations: string[] = [];
+    for (const [filePath, content] of Object.entries(agentWebSources)) {
+      const matches = content.match(rawEmojiRegex);
+      if (matches) {
+        violations.push(`${filePath}: ${[...new Set(matches)].join(', ')}`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   it('T-UIUX-A11Y-ZH: 禁止在 sr-only 或 aria-label 中残留英文 Close / Loading… 文案', () => {
     const englishA11yRegex =
       /(?:className="sr-only">\s*(?:Close|Loading…|Loading\.\.\.)\s*<|aria-label="(?:Loading…|Loading\.\.\.)")/g;

@@ -125,7 +125,7 @@ async function setupCloudFixture(page: Page): Promise<RepoFixture> {
     controllerId: new mongoose.Types.ObjectId(fake.controllerId),
     keyId: controllerDoc?.keyId,
     workspaceId: new mongoose.Types.ObjectId(workspace.id),
-    defaultWorkspace: workspace.path,
+    defaultWorkspace: (workspace as { id: string; path?: string }).path ?? '/tmp/workspace',
     containerId: `container-${Date.now()}`,
     defaultSessionId: null,
     createDefaultSession: false,

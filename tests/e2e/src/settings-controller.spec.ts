@@ -129,6 +129,7 @@ test.describe('Settings Controller E2E', () => {
     await loginViaUI(page, username);
 
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
   });
 
@@ -136,16 +137,18 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const nav = page.locator('nav[aria-label="设置导航"]');
 
-    await expect(nav.getByRole('button', { name: '控制器管理' })).toBeVisible();
+    await expect(nav.getByRole('button', { name: '控制器与云电脑' })).toBeVisible();
   });
 
   test('should show controller section with Key and Controller cards', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -157,6 +160,7 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -168,6 +172,7 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -178,6 +183,7 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -190,6 +196,7 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -202,9 +209,10 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
-    await page.locator('nav[aria-label="设置导航"]').getByRole('button', { name: '控制器管理' }).click();
+    await page.locator('[data-testid="settings-category-rail"]').getByRole('button', { name: '控制器与云电脑' }).click();
     await expect(page.locator('#controller-section')).toBeVisible();
   });
 
@@ -212,6 +220,7 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -228,6 +237,7 @@ test.describe('Settings Controller E2E', () => {
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -260,6 +270,7 @@ test.describe('Settings Controller E2E', () => {
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
@@ -323,6 +334,7 @@ test.describe('Settings Controller E2E', () => {
 
       await loginViaUI(page, username);
       await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
       await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
       const section = page.locator('#controller-section');
 

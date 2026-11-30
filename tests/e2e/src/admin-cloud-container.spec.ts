@@ -521,8 +521,8 @@ test.describe('Admin Cloud Container E2E', () => {
     });
     const resources = manifest.spec.template.spec.containers[0]!.resources;
     // cpu/memory 的 requests 由既有 JOB_RESOURCES 声明；ephemeral-storage 仅注入 limits
-    expect(resources.requests?.['ephemeral-storage']).toBeUndefined();
-    expect(resources.limits['ephemeral-storage']).toBe('10Gi');
+    expect(resources?.requests?.['ephemeral-storage']).toBeUndefined();
+    expect(resources?.limits?.['ephemeral-storage']).toBe('10Gi');
   });
 
   test('T-E20: container list shows the must-failure exit reason (direct Mongo)', async ({ page }) => {

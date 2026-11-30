@@ -144,10 +144,39 @@ async function createTeamFixture(page: Page): Promise<TeamFixture> {
   };
 }
 
-async function optionValues(page: Page): Promise<string[]> {
-  return page.locator('#workspace-switcher-select option').evaluateAll((nodes) =>
-    nodes.map((node) => (node as HTMLOptionElement).value),
-  );
+async function optionTexts(page: Page, tenantName: string): Promise<string[]> {
+  await page.getByLabel('切换工作区').click();
+  const texts = await page
+    .locator('[role="group"]')
+    .filter({ hasText: tenantName })
+    .getByRole('option')
+    .allTextContents();
+  await page.keyboard.press('Escape');
+  return texts;
+}
+
+async function selectWorkspaceOption(
+  page: Page,
+  tenantName: string,
+  optionName: string | RegExp,
+  expectedWorkspaceId?: string,
+  userId?: string,
+): Promise<void> {
+  await page.getByLabel('切换工作区').click();
+  const option = page
+    .locator('[role="group"]')
+    .filter({ hasText: tenantName })
+    .getByRole('option', { name: optionName })
+    .first();
+  await expect(option).toBeVisible({ timeout: 10000 });
+  await option.click();
+  if (expectedWorkspaceId && userId) {
+    await expect
+      .poll(() =>
+        page.evaluate((key) => window.localStorage.getItem(key), `zag:current-workspace:${userId}`),
+      )
+      .toBe(expectedWorkspaceId);
+  }
 }
 
 test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
@@ -158,12 +187,11 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     await expect(page.locator(sidebar())).toBeVisible();
     await expect(page.getByTestId('workspace-switcher')).toBeVisible();
 
-    const adminValues = await optionValues(page);
-    expect(adminValues).toContain(fixture.globalWorkspaceId);
-    expect(adminValues).toContain(fixture.normalWorkspaceId);
+    const adminOptions = await optionTexts(page, fixture.teamName);
+    expect(adminOptions.some((t) => t.includes('（全局）'))).toBe(true);
+    expect(adminOptions.some((t) => t.includes(fixture.normalWorkspaceName))).toBe(true);
     // 切到团队工作区后管理入口出现（仅 team admin）
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(page, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.owner.userId);
     await expect(page.getByRole('link', { name: '工作区管理' })).toBeVisible();
     await expect(page.getByRole('link', { name: '租户成员' })).toBeVisible();
 
@@ -172,12 +200,11 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     await loginViaUI(devPage, fixture.developer.username);
     await expect(devPage.locator(sidebar())).toBeVisible();
     await expect(devPage.getByTestId('workspace-switcher')).toBeVisible();
-    const devValues = await optionValues(devPage);
-    expect(devValues).toContain(fixture.globalWorkspaceId);
-    expect(devValues).not.toContain(fixture.normalWorkspaceId);
+    const devOptions = await optionTexts(devPage, fixture.teamName);
+    expect(devOptions.some((t) => t.includes('（全局）'))).toBe(true);
+    expect(devOptions.some((t) => t.includes(fixture.normalWorkspaceName))).toBe(false);
     // 即使切到团队全局工作区，developer 仍无管理入口
-    await devPage.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(devPage.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(devPage, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.developer.userId);
     await expect(devPage.getByRole('link', { name: '工作区管理' })).toHaveCount(0);
     await expect(devPage.getByRole('link', { name: '租户成员' })).toHaveCount(0);
     await devPage.context().close();
@@ -188,19 +215,17 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     await loginViaUI(page, fixture.owner.username);
     await expect(page.getByTestId('workspace-switcher')).toBeVisible();
 
-    const select = page.locator('#workspace-switcher-select');
-    await select.selectOption(fixture.normalWorkspaceId);
-    await expect(select).toHaveValue(fixture.normalWorkspaceId);
-
-    const stored = await page.evaluate(
-      (key) => window.localStorage.getItem(key),
-      `zag:current-workspace:${fixture.owner.userId}`,
+    await selectWorkspaceOption(
+      page,
+      fixture.teamName,
+      fixture.normalWorkspaceName,
+      fixture.normalWorkspaceId,
+      fixture.owner.userId,
     );
-    expect(stored).toBe(fixture.normalWorkspaceId);
 
     await page.reload();
     await expect(page.locator(sidebar())).toBeVisible();
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.normalWorkspaceId, {
+    await expect(page.getByLabel('切换工作区')).toContainText(fixture.normalWorkspaceName, {
       timeout: 15000,
     });
   });
@@ -208,8 +233,7 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
   test('E2E-WS3 工作区管理仅 team admin：可创建，developer 无权限', async ({ page }) => {
     const fixture = await createTeamFixture(page);
     await loginViaUI(page, fixture.owner.username);
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(page, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.owner.userId);
     await page.getByRole('link', { name: '工作区管理' }).click();
     await expect(page).toHaveURL(/\/workspaces$/);
     await expect(page.getByRole('button', { name: '新建工作区' })).toBeVisible();
@@ -227,8 +251,7 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
 
     const devPage = await newIsolatedPage(page);
     await loginViaUI(devPage, fixture.developer.username);
-    await devPage.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(devPage.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(devPage, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.developer.userId);
     await devPage.goto('/workspaces');
     await expect(
       devPage.getByText('仅租户管理员可访问工作区管理（开发角色无入口）。'),
@@ -242,8 +265,7 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     const member = await createFrontUser(page, { prefix: 'wsm' });
 
     await loginViaUI(page, fixture.owner.username);
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(page, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.owner.userId);
     await page.getByRole('link', { name: '租户成员' }).click();
     await expect(page).toHaveURL(new RegExp(`/tenants/${fixture.teamId}/members$`));
     await expect(page.getByTestId(`tenant-member-row-${fixture.owner.userId}`)).toBeVisible();
@@ -265,8 +287,11 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     await confirm.getByRole('button', { name: '移除' }).click();
     await expect(page.getByRole('alert')).toContainText('至少保留一名管理员', { timeout: 10000 });
 
-    // 变更角色：developer → admin
-    await page.getByLabel(`变更 ${member.username} 的角色`).selectOption('admin');
+    // 变更角色：developer → admin（SegmentedControl radiogroup）
+    await page
+      .getByRole('radiogroup', { name: `变更 ${member.username} 的角色` })
+      .getByRole('radio', { name: '管理员' })
+      .click();
     await expect(memberRow).toContainText('管理员', { timeout: 10000 });
 
     // developer 无成员管理入口
@@ -291,10 +316,9 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     const fixture = await createTeamFixture(page);
     await loginViaUI(page, fixture.developer.username);
     await expect(page.getByTestId('workspace-switcher')).toBeVisible();
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(page, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.developer.userId);
 
-    await page.goto('/settings');
+    await page.goto('/settings?category=git');
     const banner = page.getByTestId('workspace-context-banner');
     await expect(banner).toBeVisible({ timeout: 10000 });
     await expect(banner).toContainText(fixture.teamName);
@@ -430,9 +454,14 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
       expect(localProvider.errors, JSON.stringify(localProvider.errors)).toBeUndefined();
 
       await loginViaUI(page, fixture.owner.username);
-      await page.locator('#workspace-switcher-select').selectOption(fixture.normalWorkspaceId);
-      await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.normalWorkspaceId);
-      await page.goto('/settings');
+      await selectWorkspaceOption(
+        page,
+        fixture.teamName,
+        fixture.normalWorkspaceName,
+        fixture.normalWorkspaceId,
+        fixture.owner.userId,
+      );
+      await page.goto('/settings?category=models');
 
       const globalItem = page.getByText(globalProviderName, { exact: true }).first().locator('..');
       await expect(globalItem.getByTestId('resource-source-badge')).toHaveText('全局工作区', {
@@ -479,15 +508,19 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     };
 
     // ① 保存所在的工作区：回显本成员设置
-    await page.locator('#workspace-switcher-select').selectOption(fixture.normalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.normalWorkspaceId);
-    await page.goto('/settings');
+    await selectWorkspaceOption(
+      page,
+      fixture.teamName,
+      fixture.normalWorkspaceName,
+      fixture.normalWorkspaceId,
+      fixture.owner.userId,
+    );
+    await page.goto('/settings?category=git');
     await expectEcho();
 
     // ② 切到团队全局工作区：仍是同一份成员设置（不存在「继承自全局工作区 / 本工作区」三段语义）
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
-    await page.goto('/settings');
+    await selectWorkspaceOption(page, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.owner.userId);
+    await page.goto('/settings?category=git');
     await expectEcho();
     await expect(page.getByTestId('commit-settings-source')).toHaveCount(0);
   });

@@ -126,7 +126,6 @@ const BASE_COMPONENTS = {
   },
   img(props: CompProps) {
     const { node: _node, ...rest } = props;
-    // eslint-disable-next-line jsx-a11y/alt-text
     return <img className="!my-2 h-auto max-w-full rounded-md border border-border" loading="lazy" {...rest} />;
   },
   del(props: CompProps) {

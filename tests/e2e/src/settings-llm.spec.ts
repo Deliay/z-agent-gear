@@ -45,14 +45,14 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
-    const nav = page.locator('nav[aria-label="设置导航"]');
+    const nav = page.locator('[data-testid="settings-category-rail"]');
 
-    await expect(nav.getByRole('button', { name: '帐号' })).toBeVisible();
-    await expect(nav.getByText('模型设置')).toBeVisible();
-    await expect(nav.getByRole('button', { name: '供应商设置' })).toBeVisible();
-    await expect(nav.getByRole('button', { name: '可用模型' })).toBeVisible();
+    await expect(nav.getByRole('button', { name: '账号与安全' })).toBeVisible();
+    await expect(nav.getByRole('button', { name: '模型与供应商' })).toBeVisible();
+    await nav.locator('button[data-category="models"]').click();
 
     await expect(page.locator('#provider-section')).toBeVisible();
     await expect(page.locator('#model-section')).toBeVisible();
@@ -62,9 +62,10 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
-    await page.locator('nav[aria-label="设置导航"]').getByRole('button', { name: '供应商设置' }).click();
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible();
   });
 
@@ -72,9 +73,10 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
-    await page.locator('nav[aria-label="设置导航"]').getByRole('button', { name: '可用模型' }).click();
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#model-section')).toBeVisible();
   });
 
@@ -82,7 +84,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     const section = page.locator('#provider-section');
     await expect(section.getByText('供应商设置')).toBeVisible();
@@ -94,7 +97,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#provider-section').getByRole('button', { name: '添加供应商' }).click();
 
@@ -111,7 +115,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     const section = page.locator('#model-section');
     await expect(section.getByRole('heading', { name: '可用模型' })).toBeVisible();
@@ -123,7 +128,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#model-section').getByRole('button', { name: '自定义模型' }).click();
 
@@ -136,7 +142,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#provider-section').getByRole('button', { name: '添加供应商' }).click();
 
@@ -148,7 +155,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#provider-section').getByRole('button', { name: '添加供应商' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
@@ -161,7 +169,8 @@ test.describe('Settings LLM Provider & Model E2E', () => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+    await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#model-section').getByText('自定义模型').click();
     await expect(page.getByRole('dialog')).toBeVisible();
@@ -228,6 +237,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
 
       await loginViaUI(page, username);
       await page.click('a[href="/settings"]');
+      await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
       const section = page.locator('#model-section');
 
       const systemHeader = section.getByRole('button', { name: /系统内置/ });

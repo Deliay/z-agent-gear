@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
-import SettingsPage, { resolveSettingsCategory } from '../SettingsPage';
+import SettingsPage from '../SettingsPage';
+import { resolveSettingsCategory } from '@/lib/settings-categories';
 
 const mocks = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
