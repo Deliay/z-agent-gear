@@ -109,15 +109,15 @@ function renderPanel(overrides: {
 }
 
 describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）', () => {
-  it('T-D01：会话卡行 1 渲染 SESSION_STATUS_MATRIX 状态徽标', () => {
-    renderPanel({ sessions: [makeSession({ status: 'running' })] });
+  it('T-D01：移动端会话卡行 1 渲染 SESSION_STATUS_MATRIX 状态徽标', () => {
+    renderPanel({ mobile: true, sessions: [makeSession({ status: 'running' })] });
     const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
     const badge = within(card).getByTestId('session-card-status-badge');
     expect(badge).toHaveAttribute('data-status', 'running');
     expect(badge.textContent).toBe('工作中');
   });
 
-  it('T-D01b：六态状态文案全部来自状态矩阵', () => {
+  it('T-D01b：移动端六态状态文案全部来自状态矩阵', () => {
     const statuses = [
       ['creating', '创建中'],
       ['connecting', '连接中'],
@@ -127,10 +127,19 @@ describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）'
       ['ended', '已结束'],
     ] as const;
     renderPanel({
+      mobile: true,
       sessions: statuses.map(([status], index) => makeSession({ id: `s-${index}`, status })),
     });
     const badges = screen.getAllByTestId('session-card-status-badge');
     expect(badges.map((badge) => badge.textContent)).toEqual(statuses.map(([, label]) => label));
+  });
+
+  it('T-D01d：桌面会话卡保持 Stitch 02 布局——不显示状态文字徽标，时间仍在行 1', () => {
+    renderPanel({ mobile: false, sessions: [makeSession({ status: 'running' })] });
+    const card = screen.getByTestId('sidebar-session-list').querySelector('li')!;
+    expect(within(card).queryByTestId('session-card-status-badge')).toBeNull();
+    const firstRow = card.querySelector('.truncate')?.parentElement;
+    expect(firstRow?.textContent).toMatch(/\d+m|刚刚|昨天|\d+h|\d+d/);
   });
 
   it('T-D05：存在待处理权限审批的会话显示「待介入」徽标（桌面会话卡同源）', () => {
@@ -141,6 +150,8 @@ describe('SessionsPanel 会话卡状态/待介入徽标（D-01 / D-05 / D-12）'
     const cards = screen.getByTestId('sidebar-session-list').querySelectorAll('li');
     expect(within(cards[0] as HTMLElement).getByTestId('session-pending-badge').textContent).toBe('待介入');
     expect(within(cards[1] as HTMLElement).queryByTestId('session-pending-badge')).toBeNull();
+    // 桌面卡不加状态文字徽标（仅移动端）
+    expect(within(cards[0] as HTMLElement).queryByTestId('session-card-status-badge')).toBeNull();
   });
 
   it('T-D01c：已解决/已过期的审批不再标记待介入', () => {

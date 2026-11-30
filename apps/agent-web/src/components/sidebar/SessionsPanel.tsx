@@ -50,6 +50,7 @@ export function SessionListEntry({
   title,
   resolveWorkspaceName,
   pendingApproval = false,
+  mobile = false,
 }: {
   session: SessionData;
   controllerLabel?: string;
@@ -57,6 +58,8 @@ export function SessionListEntry({
   resolveWorkspaceName: (session: SessionData) => string;
   /** 存在待处理权限/问询（D-01/D-05，与桌面会话卡同源判定） */
   pendingApproval?: boolean;
+  /** 移动端卡：状态文字徽标 + 时间下沉行 2；桌面保持 Stitch 02 布局 */
+  mobile?: boolean;
 }) {
   const wsName = resolveWorkspaceName(session);
   const displayTitle = session.title || '未命名会话';
@@ -88,13 +91,18 @@ export function SessionListEntry({
                 待介入
               </span>
             )}
-            {statusVisual.label && (
+            {mobile && statusVisual.label && (
               <span
                 data-testid="session-card-status-badge"
                 data-status={session.status}
                 className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${statusVisual.badge}`}
               >
                 {statusVisual.label}
+              </span>
+            )}
+            {!mobile && relativeTime && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {relativeTime}
               </span>
             )}
           </div>
@@ -112,7 +120,7 @@ export function SessionListEntry({
                 <span className="font-sans text-muted-foreground/60">未知工作区</span>
               )}
             </span>
-            {relativeTime && (
+            {mobile && relativeTime && (
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {relativeTime}
               </span>
@@ -220,6 +228,7 @@ export default function SessionsPanel({
                     }
                     resolveWorkspaceName={resolveWorkspaceName}
                     pendingApproval={pendingSessionIds.has(session.id)}
+                    mobile={mobile}
                   />
                 );
               })}
