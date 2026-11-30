@@ -1,0 +1,174 @@
+{
+  "name": "zag-full-release-workflow",
+  "description": "ZAG 完整发版工作流：准备发版（从最新 main 强制重建 integration 分支、创建/复用以 integration→release 的发版 PR、按语义化版本更新 package.json）→ 集成测试（Aspire 集成环境运行 tests/api 与 tests/e2e，问题在节点内修复，严重缺陷失败并通知人类）→ 准备上线（生成上线单、合并发版 PR 并等待镜像构建完成）→ 执行上线（人类确认并执行上线前人工配置、AI 按上线单顺序调用自定义工具 rollout、完成上线后验证）→ 完成。",
+  "nodes": [
+    {
+      "nodeKey": "prepare-release",
+      "type": "HUMAN",
+      "name": "准备发版",
+      "description": "确认本次发版范围与目标 release 分支（默认 release）；填写版本策略（默认按语义化版本自动判定）、上线窗口、需要特别关注的上线前配置与风险。工作流起点。",
+      "stage": "准备发版",
+      "dependsOn": [],
+      "requiresWorktree": false
+    },
+    {
+      "nodeKey": "prepare-integration",
+      "type": "AI",
+      "name": "准备集成分支与发版 PR",
+      "description": "从最新 main 强制重建 integration 分支并推送远端，创建或复用 integration→release 的发版 PR；比对 integration 与 release 的差异，只读提交信息、关联 PR 与文档，不读代码；确定语义化版本号并更新 package.json。",
+      "stage": "准备发版",
+      "prompts": [
+        "读取上游「准备发版」节点输入（getParentNodeIds / getNodeArtifactKeys / getBlackboardValue），确定本次发版范围与目标 release 分支（默认 release）。若上游信息不足以确定发版范围或目标分支，调用 rejectCurrentNode 打回「准备发版」并说明缺失项。",
+        "准备集成分支：git fetch origin 后从最新 main 强制重建 integration（git checkout -B integration origin/main），并强制推送到远端（git push --force-with-lease origin integration）。确保 integration 的基线等于 origin/main 的最新提交；禁止把 main 直接合入 release。",
+        "创建或复用发版 PR：head=integration，base=目标 release 分支。若已存在同向 open PR 则复用并核对 base；否则使用 gh 创建。PR 标题与描述写明本次发版范围、integration 重置基线与版本号（版本号确定后回填）。",
+        "比对 integration 与 release 的差异：执行 git log --oneline origin/release..integration，结合 git diff --stat origin/release...integration 的变更面，读取提交信息、关联 PR 与相关文档（PRD / 技术提案 / 实现计划 / 运维说明）。按流程要求不要逐行阅读代码，只基于提交、PR 与文档判断变更性质与发版范围。",
+        "确定语义化版本号：优先读取目标 release 分支当前的版本号作为基线（如 git show origin/release:packages/agent-controller/package.json）；若 release 尚无版本，则以 packages/agent-controller/package.json 的 version 为基准。按变更性质递增：破坏性变更 → major，新增能力 → minor，仅修复 / 文档 / 内部调整 → patch。更新项目 package.json 的 version（本仓库版本事实源为 packages/agent-controller/package.json；如有其它显式版本文件一并同步），并在 CHANGELOG 的 Unreleased 下整理本次发布条目（仓库使用 CHANGELOG 时）。",
+        "提交并推送版本变更到 integration 分支（发版 PR 自动更新）。使用工作流工具将产物写入黑板，title 必须与 artifactTitles 完全一致：「集成分支」（分支名 + 基线 commit）、「发版PR」（PR 地址 + base/head）、「版本号」（旧版本 → 新版本 + 判定依据）、「发版变更概览」（提交 / PR / 文档清单，不含代码细节）。然后调用 completeCurrentNode 完成本节点。",
+        "若无法推送、创建 PR 或确定版本，调用 failCurrentNode 说明阻塞原因并等待人类处理。"
+      ],
+      "artifactTitles": [
+        "集成分支",
+        "发版PR",
+        "版本号",
+        "发版变更概览"
+      ],
+      "dependsOn": [
+        "prepare-release"
+      ],
+      "requiresWorktree": true
+    },
+    {
+      "nodeKey": "run-api-tests",
+      "type": "AI",
+      "name": "运行集成 API 测试",
+      "description": "使用 Aspire 拉起集成环境，在 integration 分支运行 tests/api；修复测试发现的问题；发现严重质量缺陷时让节点失败并通知人类处理。",
+      "stage": "集成测试",
+      "prompts": [
+        "检出 integration 分支并同步最新：git fetch origin && git checkout integration && git pull --ff-only。",
+        "使用 Aspire 拉起集成环境（aspire start，或项目约定的等价方式），等待 MongoDB、Redis 与各服务就绪；按 README / AGENTS.md 的环境要求准备必要配置。",
+        "运行 tests/api 的集成 API 测试（按 tests/api/package.json 或仓库脚本执行），记录实际命令、环境、用例数与结果。",
+        "对失败项定位并修复：在 integration 分支做最小化修复，必要时补充或修正测试；提交并推送后重跑受影响用例，再跑全量 API 集成测试直至通过。",
+        "若出现严重质量缺陷（核心链路不可用、大范围失败、数据损坏风险、需要产品或架构决策）且无法在节点内安全修复，调用 failCurrentNode，附失败摘要、影响范围、已尝试的修复与建议，通知人类处理。",
+        "使用工作流工具将产物「API测试报告」（命令、环境、用例数、通过 / 失败、耗时）与「API问题修复」（问题、根因、修复提交、复跑结果）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "API测试报告",
+        "API问题修复"
+      ],
+      "dependsOn": [
+        "prepare-integration"
+      ],
+      "requiresWorktree": true
+    },
+    {
+      "nodeKey": "run-e2e-tests",
+      "type": "AI",
+      "name": "运行集成 E2E 测试",
+      "description": "使用 Aspire 拉起集成环境，在 integration 分支运行 tests/e2e；修复测试发现的问题；发现严重质量缺陷时让节点失败并通知人类处理。",
+      "stage": "集成测试",
+      "prompts": [
+        "检出 integration 分支并同步最新：git fetch origin && git checkout integration && git pull --ff-only。",
+        "使用 Aspire 拉起集成环境（aspire start，或项目约定的等价方式），等待前后端与依赖全部就绪；按 README / AGENTS.md 的环境要求准备必要配置。",
+        "运行 tests/e2e 的 E2E 集成测试（按 tests/e2e/package.json 或仓库脚本执行），记录实际命令、环境、用例数与结果。",
+        "对失败项定位并修复：在 integration 分支做最小化修复，必要时补充或修正测试；提交并推送后重跑受影响用例，再跑全量 E2E 集成测试直至通过。",
+        "若出现严重质量缺陷（关键用户旅程不可用、大范围失败、数据损坏风险、需要产品或架构决策）且无法在节点内安全修复，调用 failCurrentNode，附失败摘要、影响范围、已尝试的修复与建议，通知人类处理。",
+        "使用工作流工具将产物「E2E测试报告」（命令、环境、用例数、通过 / 失败、耗时）与「E2E问题修复」（问题、根因、修复提交、复跑结果）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "E2E测试报告",
+        "E2E问题修复"
+      ],
+      "dependsOn": [
+        "run-api-tests"
+      ],
+      "requiresWorktree": true
+    },
+    {
+      "nodeKey": "generate-release-plan",
+      "type": "AI",
+      "name": "上线单生成",
+      "description": "结合改动内容与运维方案生成上线单，列明上线前准备（环境变量、新服务等）、逐服务上线顺序、验证与回滚；提交到 integration 分支。",
+      "stage": "准备上线",
+      "prompts": [
+        "读取上游产物（发版变更概览、集成分支、版本号；完整流程下还有 API / E2E 测试报告，快速流程下无测试报告则注明）与仓库中的运维方案与发布顺序说明（docs/engineering/plan、docs/engineering/proposals、各 AGENTS.md、deploy/）。",
+        "在 integration 分支生成上线单文档：docs/engineering/release/{YYYYMMDD}-{version}-release-plan.md（若仓库已有 release 文档目录则沿用；无则创建该目录）。文档必须包含：发版版本与范围、变更摘要、上线前准备（环境变量、密钥 / Secret、新服务或工作负载、数据库迁移、配置开关、依赖镜像与 tag）、上线顺序（逐服务，标明依赖与等待条件）、每步验证与回滚方案、风险与待确认事项。",
+        "上线顺序必须结合服务依赖与历史发布顺序（例如 agent-gear npm → controller-api → agent-api → agent-web；cloud-controller / worker 镜像按实际依赖），无法确定时在文档中列为待确认，不要臆造。",
+        "将上线单提交并推送到 integration 分支（随发版 PR 进入 release）。使用工作流工具将产物「上线单」（路径 + 摘要）、「上线顺序」（有序服务列表）、「上线前配置清单」（环境变量 / 密钥 / 新服务 / 迁移 / 镜像）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "上线单",
+        "上线顺序",
+        "上线前配置清单"
+      ],
+      "dependsOn": [
+        "run-e2e-tests"
+      ],
+      "requiresWorktree": true
+    },
+    {
+      "nodeKey": "merge-integration",
+      "type": "AI",
+      "name": "合并集成分支",
+      "description": "将 integration→release 的发版 PR 以 merge commit 合并，并等待本次上线需要的镜像与发布产物构建完成。",
+      "stage": "准备上线",
+      "prompts": [
+        "确认发版 PR（integration→release）的检查项通过、无冲突且上线单已提交；将 PR 以 merge commit 合并（gh pr merge <PR> --merge），保留提交历史，禁止 squash / rebase / reset / 强推。",
+        "合并后等待本次上线需要的镜像与发布产物完成：release 分支 push 会触发 build-*-image / deploy-agent-web / publish-agent-gear 等 workflow；使用 gh run list --branch release 与 gh run watch <run-id> 等待相关 workflow 完成，记录 workflow 名称、run id、镜像 tag / commit。",
+        "若 PR 无法合并、检查失败、镜像构建失败或等待超时，调用 failCurrentNode，附 PR 状态、失败 workflow 与日志摘要，等待人类处理。",
+        "使用工作流工具将产物「合并结果」（PR、merge commit、release HEAD）与「镜像构建等待结果」（workflow / run / 镜像 tag / 状态）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "合并结果",
+        "镜像构建等待结果"
+      ],
+      "dependsOn": [
+        "generate-release-plan"
+      ],
+      "requiresWorktree": true
+    },
+    {
+      "nodeKey": "execute-release-plan",
+      "type": "HUMAN",
+      "name": "执行上线单",
+      "description": "人工确认上线单、镜像构建结果与上线窗口，执行上线单中需要人工完成的上线前配置与审批（环境变量、密钥、新服务、迁移窗口等）；确认无误后进入 rollout。",
+      "stage": "执行上线",
+      "dependsOn": [
+        "merge-integration"
+      ],
+      "requiresWorktree": false,
+      "linkUpstreamPullRequest": true
+    },
+    {
+      "nodeKey": "rollout",
+      "type": "AI",
+      "name": "按上线单执行 rollout",
+      "description": "读取上线单与上线顺序，使用当前工作区提供的自定义 rollout 工具按顺序发布相关服务，逐步验证；失败时停止并通知人类。",
+      "stage": "执行上线",
+      "prompts": [
+        "读取「上线单」「上线顺序」「镜像构建等待结果」与人类在「执行上线单」中的确认信息，严格按上线单顺序执行 rollout。",
+        "使用当前工作区提供的自定义 rollout / 发布工具（agent-custom-tools 中的部署类工具；工具名与参数以 tools/list 实际结果为准，不要臆造）。每一步执行后按上线单的验证项检查服务健康、版本 / 镜像与关键接口，记录结果；需要等待时按上线单等待条件执行。",
+        "任何一步失败立即停止后续步骤并保留现场，调用 failCurrentNode，说明失败服务、使用的工具 / 命令、错误摘要、已完成与未完成步骤；人类处理后调用 resumeFailedNode 恢复并只继续剩余步骤。",
+        "全部步骤完成后执行上线后验证（健康检查、关键用户旅程、版本 / 镜像确认）。使用工作流工具将产物「Rollout结果」（每服务版本 / 镜像与执行状态）与「上线验证结果」（检查项与结论）写入黑板，然后调用 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "Rollout结果",
+        "上线验证结果"
+      ],
+      "dependsOn": [
+        "execute-release-plan"
+      ],
+      "requiresWorktree": true
+    },
+    {
+      "nodeKey": "done",
+      "type": "FLAG",
+      "name": "完成上线",
+      "description": "发版流程终结点：release 分支已合并、镜像已构建、上线单已执行并完成上线后验证。",
+      "stage": "执行上线",
+      "dependsOn": [
+        "rollout"
+      ],
+      "requiresWorktree": false
+    }
+  ]
+}
