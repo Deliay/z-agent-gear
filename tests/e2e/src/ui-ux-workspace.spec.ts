@@ -54,7 +54,8 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
     await expect(sidebar).toHaveCount(0);
 
     // Clicking a domain button in ActivityRail re-opens Context Panel and switches to focused domain view
-    await rail.getByRole('button', { name: '聚焦主机分区' }).click();
+    // v2 hosts 域 label 为「主机与网关」（aria-label「聚焦主机与网关分区」），用 §4.1 契约 testid 锚点定位
+    await rail.getByTestId('rail-item-hosts').click();
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByTestId('context-panel-domain-hosts')).toBeVisible();
     await expect(sidebar.getByTestId('context-panel-domain-sessions')).toHaveCount(0);
@@ -134,7 +135,7 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
     await page.locator('[data-testid="activity-rail"]').getByRole('button', { name: '设置中心' }).click();
     const settingsNav = page.locator('[data-testid="settings-category-rail"]');
     await expect(settingsNav).toBeVisible({ timeout: 15000 });
-    await expect(settingsNav.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+    await expect(settingsNav.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible();
 
     for (const category of ['账号与安全', 'Git 与 GitHub', '模型与供应商', '控制器与云电脑', 'MCP 与自定义工具', '工作流编排', '云存储']) {
       await expect(settingsNav.getByRole('button', { name: category, exact: true })).toBeVisible();
@@ -155,7 +156,7 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
     try {
       await loginViaUI(page, username);
       await page.locator('[data-testid="activity-rail"]').getByRole('button', { name: '设置中心' }).click();
-      await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible({ timeout: 15000 });
 
       const settingsNav = page.locator('[data-testid="settings-category-rail"]');
       await expect(settingsNav).toBeVisible();
@@ -184,7 +185,7 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
 
       // Click breadcrumb '设置中心' to return to settings overview
       await page.getByTestId('breadcrumb-back-settings').click();
-      await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible();
     } finally {
       controller.disconnect();
     }

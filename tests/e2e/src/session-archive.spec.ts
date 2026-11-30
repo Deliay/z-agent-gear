@@ -210,8 +210,9 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
       await expect(notice).toContainText('工作区已不存在，会话记录仅供只读回看。');
 
       // 输入框与「继续」隐藏，历史消息仍可见
-      await expect(page.getByRole('textbox')).toHaveCount(0);
-      await expect(page.getByRole('button', { name: /继续/ })).toHaveCount(0);
+      // 收窄到主舞台：v2 ContextPanel 常驻侧边栏筛选框（context-panel-filter），不属于会话输入区
+      await expect(page.getByRole('main').getByRole('textbox')).toHaveCount(0);
+      await expect(page.getByRole('main').getByRole('button', { name: /继续/ })).toHaveCount(0);
       await expect(page.getByText(historyText)).toBeVisible({ timeout: 15000 });
     } finally {
       disconnect();

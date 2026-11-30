@@ -95,12 +95,12 @@ test.describe('ACP Permission Reminder E2E', () => {
   // 待办并入 homeOverview 后统一 15s 轮询，放宽单测超时
   test.setTimeout(60000);
 
-  test('should show todo bell icon in sidebar', async ({ page }) => {
+  test('should show todo bell icon in activity rail', async ({ page }) => {
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
 
-    // Bell icon should be visible in sidebar
-    const bellButton = page.locator('nav[aria-label="侧边栏导航"] button').filter({ has: page.locator('svg.lucide-bell') });
+    // Bell icon should be visible in the activity rail (v2 底部工具栈)
+    const bellButton = page.getByRole('button', { name: '待办事项' });
     await expect(bellButton).toBeVisible({ timeout: 5000 });
   });
 
@@ -108,11 +108,11 @@ test.describe('ACP Permission Reminder E2E', () => {
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
 
-    // Bell icon should not have badge initially
-    const bellButton = page.locator('nav[aria-label="侧边栏导航"] button').filter({ has: page.locator('svg.lucide-bell') });
+    // Bell icon should not have badge initially（todo-unread-badge 仅在未读 > 0 时渲染）
+    const bellButton = page.getByRole('button', { name: '待办事项' });
     await expect(bellButton).toBeVisible();
-    const badge = bellButton.locator('[class*="badge"]');
-    await expect(badge).not.toBeVisible();
+    const badge = bellButton.getByTestId('todo-unread-badge');
+    await expect(badge).toHaveCount(0);
   });
 
   test('should open todo list popover on bell click', async ({ page }) => {
@@ -120,7 +120,7 @@ test.describe('ACP Permission Reminder E2E', () => {
     await loginViaUI(page, username);
 
     // Click bell icon
-    const bellButton = page.locator('nav[aria-label="侧边栏导航"] button').filter({ has: page.locator('svg.lucide-bell') });
+    const bellButton = page.getByRole('button', { name: '待办事项' });
     await bellButton.click();
 
     // Popover should appear with title
@@ -133,7 +133,7 @@ test.describe('ACP Permission Reminder E2E', () => {
     await loginViaUI(page, username);
 
     // Click bell icon
-    const bellButton = page.locator('nav[aria-label="侧边栏导航"] button').filter({ has: page.locator('svg.lucide-bell') });
+    const bellButton = page.getByRole('button', { name: '待办事项' });
     await bellButton.click();
 
     // Should show empty state

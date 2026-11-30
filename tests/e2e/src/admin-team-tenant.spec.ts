@@ -217,7 +217,8 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
     const teamOptions = await teamGroup.getByRole('option').allTextContents();
     expect(teamOptions.some((text) => text.includes('（全局）'))).toBe(true);
 
-    await teamGroup.getByRole('option').first().click();
+    // 切换到团队全局工作区（v2 Select 组内顺序未定义，按语义定位而非序号）
+    await teamGroup.getByRole('option', { name: /（全局）/ }).click();
 
     await expect(page.getByRole('link', { name: '工作区管理' })).toBeVisible();
     await expect(page.getByRole('link', { name: '租户成员' })).toBeVisible();

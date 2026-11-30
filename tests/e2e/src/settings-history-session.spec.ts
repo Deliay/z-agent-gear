@@ -156,6 +156,9 @@ function registerControllerWithMultiAcp(rawKey: string): Promise<{ controllerId:
 }
 
 async function goToConfigPage(page: import('@playwright/test').Page) {
+  // v2 设置 7 分类主从视图：先进入「控制器与云电脑」分类再点「配置」
+  await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
+  await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
   await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
   await expect(page).toHaveURL(/settings\?controllerId=/);
 }

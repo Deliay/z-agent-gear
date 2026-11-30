@@ -152,8 +152,9 @@ test.describe('Settings Controller E2E', () => {
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
 
-    await expect(section.getByRole('heading', { name: '控制器管理' })).toBeVisible();
-    await expect(section.getByText('控制器', { exact: true })).toBeVisible();
+    // v2 区块布局：「活跃计算实例」标题 + 实例计数徽标（原「控制器管理」标题与「控制器」卡片标题已随 Stitch 重构移除）
+    await expect(section.getByRole('heading', { name: '活跃计算实例' })).toBeVisible();
+    await expect(section.getByText(/实例已连接/)).toBeVisible();
   });
 
   test('should show key card with generate button and empty state', async ({ page }) => {
@@ -230,7 +231,7 @@ test.describe('Settings Controller E2E', () => {
 
     // The key should show "等待连接" status, not "重新生成Key" button
     // because it's not bound to a controller yet
-    await expect(section.getByRole('button', { name: '重新生成Key' })).not.toBeVisible();
+    await expect(section.getByRole('button', { name: '重新生成Key' })).toHaveCount(0);
   });
 
   test('should regenerate key and show unbound controller', async ({ page }) => {
@@ -338,7 +339,10 @@ test.describe('Settings Controller E2E', () => {
       await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
       const section = page.locator('#controller-section');
 
-      const cloudRow = section.locator('div.rounded-lg.border', { hasText: cloud.name }).first();
+      // v2 卡片类名为 rounded-[10px]，按 §4.1 契约 testid 锚点定位行（原 div.rounded-lg.border 失配导致 count(0) 恒真）
+      const cloudRow = section
+        .locator('[data-testid^="controller-card-"]', { hasText: cloud.name })
+        .first();
       await expect(cloudRow).toBeVisible({ timeout: 20000 });
       await expect(cloudRow.getByRole('button', { name: '配置' })).toBeVisible();
       await expect(cloudRow.getByRole('button', { name: '重命名' })).toHaveCount(0);
@@ -346,7 +350,7 @@ test.describe('Settings Controller E2E', () => {
       await expect(cloudRow.getByRole('button', { name: '解绑' })).toHaveCount(0);
 
       const localRow = section
-        .locator('div.rounded-lg.border', { hasText: 'e2e-host' })
+        .locator('[data-testid^="controller-card-"]', { hasText: 'e2e-host' })
         .first();
       await expect(localRow).toBeVisible({ timeout: 20000 });
       await expect(localRow.getByRole('button', { name: '配置' })).toBeVisible();

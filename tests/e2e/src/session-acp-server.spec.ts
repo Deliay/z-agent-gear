@@ -513,8 +513,10 @@ test.describe('Session ACP Server Type', () => {
     await page.goto('/sessions');
     await expect(page.locator('main').getByRole('button', { name: '新建会话' })).toBeVisible({ timeout: 5000 });
 
-    // Import the history session via settings
+    // Import the history session via settings（v2 设置 7 分类主从视图：先进入「控制器与云电脑」分类）
     await page.goto('/settings');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
+    await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
     await expect(page).toHaveURL(/settings\?controllerId=/);
     await page.getByRole('button', { name: '历史会话' }).click();

@@ -80,6 +80,7 @@ graph TD
 为最小化 205 个 Vitest 单测与 ~61 个 Playwright E2E 的无谓破坏，所有语义等价容器必须原样保留既有 `data-testid`：
 - 外壳与导航：`activity-rail`, `rail-item-*`, `context-panel-header`, `context-panel-domain-*`, `quick-create-panel`, `mobile-bottom-nav`
 - 会话与富文本：`session-header`, `session-title`, `session-status-badge`, `session-split-root`, `message-scroll-container`, `message-reading-column`, `input-island`, `input-send`, `input-stop`, `code-block`, `diff-view`, `terminal-output`, `preview-pane`
+- 设置与控制器（E2E 对齐补强，2026-11-30）：`settings-category-rail`, `controller-card-*`, `config-tab-*`, `breadcrumb-back-settings`, `todo-unread-badge`, `workspace-switcher`
 
 ### 4.2 单元测试（Vitest）与静态守卫更新计划
 
