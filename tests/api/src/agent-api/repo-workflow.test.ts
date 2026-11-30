@@ -68,7 +68,10 @@ const REPO_WORKFLOW_TEMPLATES = `
       nodeCount
       valid
       errors
-      nodes { nodeKey type name stage prompts artifactTitles dependsOn requiresWorktree linkUpstreamPullRequest sortOrder }
+      nodes {
+        nodeKey type name stage prompts artifactTitles dependsOn requiresWorktree linkUpstreamPullRequest sortOrder
+        reworkSessionBehavior reworkCompactOriginalContext resumeSessionBehavior resumeCompactOriginalContext
+      }
     }
   }
 `;
@@ -82,7 +85,11 @@ const CONFIGURE_REPO_WORKFLOW = `
       sourceKind
       sourceRepoPath
       sourceWorkspaceId
-      nodes { nodeKey type name agentConfig { acpServerType } }
+      nodes {
+        nodeKey type name
+        agentConfig { acpServerType }
+        reworkSessionBehavior reworkCompactOriginalContext resumeSessionBehavior resumeCompactOriginalContext
+      }
     }
   }
 `;
@@ -103,6 +110,7 @@ const CONFIGURE_WORKFLOW = `
   mutation ConfigureWorkflow($templateId: ID!, $input: ConfigureWorkflowInput!) {
     configureWorkflow(templateId: $templateId, input: $input) {
       id name sourceKind sourceRepoPath
+      nodes { nodeKey type reworkSessionBehavior reworkCompactOriginalContext resumeSessionBehavior resumeCompactOriginalContext }
     }
   }
 `;
@@ -132,6 +140,36 @@ const VALID_TEMPLATE = {
       artifactTitles: ['技术方案文档'],
       dependsOn: ['requirement'],
       requiresWorktree: true,
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    },
+  ],
+};
+
+const INVALID_SESSION_TEMPLATE = {
+  name: '非法会话行为',
+  description: 'resumeSessionBehavior 非法',
+  nodes: [
+    {
+      nodeKey: 'requirement',
+      type: 'HUMAN',
+      name: '产品需求',
+      stage: '需求',
+      dependsOn: [],
+      requiresWorktree: false,
+    },
+    {
+      nodeKey: 'design',
+      type: 'AI',
+      name: '技术方案',
+      stage: '设计',
+      prompts: ['产出技术方案'],
+      dependsOn: ['requirement'],
+      requiresWorktree: false,
+      reworkSessionBehavior: 'NEW_SESSION',
+      resumeSessionBehavior: 'RESUME_OLD',
     },
   ],
 };
@@ -176,6 +214,10 @@ function configuredNodesFromTemplate() {
       dependsOn: ['requirement'],
       requiresWorktree: true,
       agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
     },
   ];
 }
@@ -230,6 +272,7 @@ async function registerFakeController(
       templates: [
         { fileName: 'dev.json', content: JSON.stringify(VALID_TEMPLATE) },
         { fileName: 'broken.json', content: '{ not json' },
+        { fileName: 'invalid-session.json', content: JSON.stringify(INVALID_SESSION_TEMPLATE) },
         {
           fileName: 'wrong-shape.json',
           content: JSON.stringify({ name: '缺 nodes', nodes: [] }),
@@ -299,7 +342,12 @@ describe('工作流模板项目持久化 API', () => {
     const data = await gql(REPO_WORKFLOW_TEMPLATES, { workspaceId }, token);
     const templates = data.repoWorkflowTemplates as Array<Record<string, unknown>>;
 
-    expect(templates.map((item) => item.fileName)).toEqual(['broken.json', 'dev.json', 'wrong-shape.json']);
+    expect(templates.map((item) => item.fileName)).toEqual([
+      'broken.json',
+      'dev.json',
+      'invalid-session.json',
+      'wrong-shape.json',
+    ]);
     expect(templates[0]).toMatchObject({ valid: false, errors: ['不是合法的 JSON 文件'], nodes: [] });
     expect(templates[1]).toMatchObject({
       valid: true,
@@ -309,11 +357,50 @@ describe('工作流模板项目持久化 API', () => {
     });
     expect((templates[1].nodes as unknown[]).length).toBe(2);
     expect(templates[2].valid).toBe(false);
-    expect((templates[2].errors as string[])[0]).toContain('nodes');
+    expect(templates[2].nodes).toEqual([]);
+    expect(templates[3].valid).toBe(false);
+    expect((templates[3].errors as string[])[0]).toContain('nodes');
 
     const other = await createFrontUser();
     const res = await gqlRequest(REPO_WORKFLOW_TEMPLATES, { workspaceId }, other.token);
     expect((await res.json()).errors[0].message).toBe('Workspace not found');
+  });
+
+  it('T-REPO-API8 扫描回读保留会话行为字段，缺省字段补齐默认值', async () => {
+    const data = await gql(REPO_WORKFLOW_TEMPLATES, { workspaceId }, token);
+    const templates = data.repoWorkflowTemplates as Array<Record<string, unknown>>;
+    const dev = templates.find((item) => item.fileName === 'dev.json')!;
+    const nodes = dev.nodes as Array<Record<string, unknown>>;
+
+    expect(nodes[1]).toMatchObject({
+      nodeKey: 'design',
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    });
+    // HUMAN 节点四字段归一 null
+    expect(nodes[0]).toMatchObject({
+      nodeKey: 'requirement',
+      reworkSessionBehavior: null,
+      reworkCompactOriginalContext: null,
+      resumeSessionBehavior: null,
+      resumeCompactOriginalContext: null,
+    });
+  });
+
+  it('T-REPO-API9 非法会话行为枚举：逐字报错、整体拒绝且不影响同批合法文件', async () => {
+    const data = await gql(REPO_WORKFLOW_TEMPLATES, { workspaceId }, token);
+    const templates = data.repoWorkflowTemplates as Array<Record<string, unknown>>;
+    const invalid = templates.find((item) => item.fileName === 'invalid-session.json')!;
+
+    expect(invalid.valid).toBe(false);
+    expect(invalid.nodes).toEqual([]);
+    expect((invalid.errors as string[])).toEqual([
+      '工作流模板格式不正确：Invalid session behavior in template node "design": resumeSessionBehavior="RESUME_OLD" (expected one of: NEW_SESSION, ORIGINAL_SESSION)',
+    ]);
+    // 同批合法文件不受影响
+    expect(templates.find((item) => item.fileName === 'dev.json')).toMatchObject({ valid: true, errors: [] });
   });
 
   it('T-REPO-API3 控制器版本 2.17.0 → []（降级不抛错）', async () => {
@@ -337,6 +424,28 @@ describe('工作流模板项目持久化 API', () => {
     expect(data.configureRepoWorkflow).toMatchObject({
       sourceKind: 'REPO',
       sourceWorkspaceId: workspaceId,
+    });
+  });
+
+  it('T-REPO-API10 配置快照保留会话行为字段', async () => {
+    const name = `项目流-行为-${Date.now()}`;
+    const data = await gql(
+      CONFIGURE_REPO_WORKFLOW,
+      { input: { workspaceId, fileName: 'dev.json', name, nodes: configuredNodesFromTemplate() } },
+      token,
+    );
+    const nodes = (data.configureRepoWorkflow as { nodes: Array<Record<string, unknown>> }).nodes;
+    expect(nodes.find((node) => node.nodeKey === 'design')).toMatchObject({
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    });
+    expect(nodes.find((node) => node.nodeKey === 'requirement')).toMatchObject({
+      reworkSessionBehavior: null,
+      reworkCompactOriginalContext: null,
+      resumeSessionBehavior: null,
+      resumeCompactOriginalContext: null,
     });
   });
 
@@ -384,6 +493,16 @@ describe('工作流模板项目持久化 API', () => {
       name,
       sourceKind: 'PLATFORM',
       sourceRepoPath: null,
+    });
+    // 缺省字段走缺省补齐（与升级前有效行为一致）
+    const exec = (configured.configureWorkflow as { nodes: Array<Record<string, unknown>> }).nodes.find(
+      (node) => node.nodeKey === 'exec',
+    );
+    expect(exec).toMatchObject({
+      reworkSessionBehavior: 'ORIGINAL_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'NEW_SESSION',
+      resumeCompactOriginalContext: false,
     });
   });
 

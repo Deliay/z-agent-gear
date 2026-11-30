@@ -79,6 +79,19 @@ describe('admin-prompts 片段注册表（resources）', () => {
     expect(text).toContain('initNewWorktree');
     // F7/D10：模板层无名称长度归一，不得宣称「模板名称 1~64」
     expect(text).not.toMatch(/模板名称[^\n]{0,10}1~64/);
+    // #636：会话行为 4 字段（字段名 + 取值 + 缺省 + compact 约束 + 非法枚举拒绝）
+    for (const field of [
+      'reworkSessionBehavior',
+      'reworkCompactOriginalContext',
+      'resumeSessionBehavior',
+      'resumeCompactOriginalContext',
+    ]) {
+      expect(text).toContain(field);
+    }
+    expect(text).toContain('NEW_SESSION');
+    expect(text).toContain('ORIGINAL_SESSION');
+    expect(text).toContain('归一');
+    expect(text).toContain('拒绝整个文件');
   });
 
   it('T-AP5: workflow-project-persistence 文本与 agent-gear 扫描约束对齐（防漂移守卫）', () => {
@@ -91,5 +104,16 @@ describe('admin-prompts 片段注册表（resources）', () => {
     expect(text).toContain('不递归');
     expect(text).toContain('快照');
     expect(text).toContain('2.18.0');
+    // #636：会话行为 4 字段随项目文件持久化
+    for (const field of [
+      'reworkSessionBehavior',
+      'reworkCompactOriginalContext',
+      'resumeSessionBehavior',
+      'resumeCompactOriginalContext',
+    ]) {
+      expect(text).toContain(field);
+    }
+    expect(text).toContain('会话行为');
+    expect(text).toContain('保留');
   });
 });

@@ -41,6 +41,35 @@ const VALID_TEMPLATE = JSON.stringify({
       artifactTitles: ['技术方案文档'],
       dependsOn: ['requirement'],
       requiresWorktree: false,
+      reworkSessionBehavior: 'NEW_SESSION',
+      reworkCompactOriginalContext: false,
+      resumeSessionBehavior: 'ORIGINAL_SESSION',
+      resumeCompactOriginalContext: true,
+    },
+  ],
+});
+
+const INVALID_SESSION_TEMPLATE = JSON.stringify({
+  name: '非法会话行为',
+  description: 'resumeSessionBehavior 非法',
+  nodes: [
+    {
+      nodeKey: 'requirement',
+      type: 'HUMAN',
+      name: '产品需求',
+      stage: '需求',
+      dependsOn: [],
+      requiresWorktree: false,
+    },
+    {
+      nodeKey: 'design',
+      type: 'AI',
+      name: '技术方案',
+      stage: '设计',
+      prompts: ['产出技术方案'],
+      dependsOn: ['requirement'],
+      requiresWorktree: false,
+      resumeSessionBehavior: 'RESUME_OLD',
     },
   ],
 });
@@ -57,6 +86,7 @@ interface RepoFixture {
   controllerName: string;
   workspaceId: string;
   username: string;
+  token: string;
   fake: FakeController;
 }
 
@@ -68,6 +98,7 @@ async function setupCloudFixture(page: Page): Promise<RepoFixture> {
     workflowTemplates: [
       { fileName: 'dev.json', content: VALID_TEMPLATE },
       { fileName: 'broken.json', content: '{ not json' },
+      { fileName: 'invalid-session.json', content: INVALID_SESSION_TEMPLATE },
     ],
   });
   const workspace = await createWorkspace(page, fake.controllerId, '/home/worker/workspace/project', user.token);
@@ -104,7 +135,14 @@ async function setupCloudFixture(page: Page): Promise<RepoFixture> {
     updatedAt: now,
   });
 
-  return { controllerId: fake.controllerId, controllerName, workspaceId: workspace.id, username: user.username, fake };
+  return {
+    controllerId: fake.controllerId,
+    controllerName,
+    workspaceId: workspace.id,
+    username: user.username,
+    token: user.token,
+    fake,
+  };
 }
 
 test.describe('云电脑项目工作流模板', () => {
@@ -123,6 +161,12 @@ test.describe('云电脑项目工作流模板', () => {
       await expect(page.getByTestId('repo-template-dev.json').getByRole('button', { name: '配置' })).toBeVisible();
       await expect(page.getByTestId('repo-template-broken.json')).toContainText('不是合法的 JSON 文件');
       await expect(page.getByTestId('repo-template-broken.json').getByRole('button', { name: '配置' })).toHaveCount(0);
+      await expect(page.getByTestId('repo-template-invalid-session.json')).toContainText(
+        'Invalid session behavior in template node',
+      );
+      await expect(
+        page.getByTestId('repo-template-invalid-session.json').getByRole('button', { name: '配置' }),
+      ).toHaveCount(0);
 
       await page.getByRole('button', { name: '重新检测' }).click();
       await expect(page.getByTestId('repo-template-dev.json')).toBeVisible();
@@ -152,6 +196,92 @@ test.describe('云电脑项目工作流模板', () => {
 
       await expect(page.getByText('项目开发流程')).toBeVisible();
       await expect(page.getByText('.zag/workflow/templates/dev.json')).toBeVisible();
+    } finally {
+      fixture.fake.disconnect();
+    }
+  });
+
+  test('E2E-RW6 配置快照透出 AI 节点会话行为字段', async ({ page }) => {
+    const fixture = await setupCloudFixture(page);
+    try {
+      const name = `项目流行为-${Date.now()}`;
+      const configureRes = await gqlRequest(
+        page,
+        `mutation ConfigureRepoWorkflow($input: ConfigureRepoWorkflowInput!) {
+          configureRepoWorkflow(input: $input) {
+            id name sourceKind sourceRepoPath
+            nodes {
+              nodeKey
+              reworkSessionBehavior reworkCompactOriginalContext
+              resumeSessionBehavior resumeCompactOriginalContext
+            }
+          }
+        }`,
+        {
+          input: {
+            workspaceId: fixture.workspaceId,
+            fileName: 'dev.json',
+            name,
+            nodes: [
+              {
+                nodeKey: 'requirement',
+                type: 'HUMAN',
+                name: '产品需求',
+                stage: '需求',
+                dependsOn: [],
+                requiresWorktree: false,
+              },
+              {
+                nodeKey: 'design',
+                type: 'AI',
+                name: '技术方案',
+                stage: '设计',
+                prompts: ['产出技术方案'],
+                artifactTitles: ['技术方案文档'],
+                dependsOn: ['requirement'],
+                requiresWorktree: false,
+                agentConfig: { acpServerType: 'opencode', initNewWorktree: false },
+                reworkSessionBehavior: 'NEW_SESSION',
+                reworkCompactOriginalContext: false,
+                resumeSessionBehavior: 'ORIGINAL_SESSION',
+                resumeCompactOriginalContext: true,
+              },
+            ],
+          },
+        },
+        fixture.token,
+      );
+      const configureBody = await configureRes.json();
+      expect(configureBody.errors).toBeUndefined();
+      const configured = configureBody.data.configureRepoWorkflow as {
+        id: string;
+        nodes: Array<Record<string, unknown>>;
+      };
+      expect(configured.nodes.find((node) => node.nodeKey === 'design')).toMatchObject({
+        reworkSessionBehavior: 'NEW_SESSION',
+        reworkCompactOriginalContext: false,
+        resumeSessionBehavior: 'ORIGINAL_SESSION',
+        resumeCompactOriginalContext: true,
+      });
+
+      const listRes = await gqlRequest(
+        page,
+        `query ConfiguredWorkflows($controllerId: ID) {
+          configuredWorkflows(controllerId: $controllerId) { id name sourceKind sourceRepoPath }
+        }`,
+        { controllerId: fixture.controllerId },
+        fixture.token,
+      );
+      const listBody = await listRes.json();
+      expect(listBody.errors).toBeUndefined();
+      const listed = (listBody.data.configuredWorkflows as Array<Record<string, unknown>>).find(
+        (item) => item.id === configured.id,
+      );
+      expect(listed).toMatchObject({
+        name,
+        sourceKind: 'REPO',
+        sourceRepoPath: '.zag/workflow/templates/dev.json',
+      });
     } finally {
       fixture.fake.disconnect();
     }

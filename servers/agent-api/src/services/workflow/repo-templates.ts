@@ -4,7 +4,13 @@ import { actorFilter } from '../workspace-context.js';
 import { publish } from '../../middleware/publish.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { compareVersions } from '../version.js';
-import { validateTemplateGraph, type WorkflowTemplateNodeInput } from './template.js';
+import {
+  invalidSessionBehaviorMessage,
+  isSessionBehaviorValueValid,
+  validateTemplateGraph,
+  type WorkflowTemplateNodeInput,
+} from './template.js';
+import { normalizeNodeSessionBehavior } from './node-config.js';
 
 /** 项目模板扫描轮询口径（与 fs:read-file 同参数：500ms × 30 ≈ 15s） */
 export const REPO_TEMPLATE_POLL_INTERVAL_MS = 500;
@@ -102,9 +108,25 @@ function normalizeNode(raw: unknown, index: number): WorkflowTemplateNodeInput |
     return `节点「${node.nodeKey}」的 sortOrder 必须为数字`;
   }
 
+  // 会话行为：仅 AI 节点校验（HUMAN/FLAG 携带时零校验并归一 null）
+  if (node.type === 'AI') {
+    for (const field of ['reworkSessionBehavior', 'resumeSessionBehavior'] as const) {
+      if (!isSessionBehaviorValueValid(node[field])) {
+        return invalidSessionBehaviorMessage(node.nodeKey, field, node[field]);
+      }
+    }
+    for (const field of ['reworkCompactOriginalContext', 'resumeCompactOriginalContext'] as const) {
+      const value = node[field];
+      if (value !== undefined && value !== null && typeof value !== 'boolean') {
+        return `节点「${node.nodeKey}」的 ${field} 必须为布尔值`;
+      }
+    }
+  }
+
+  const type = node.type as 'HUMAN' | 'AI' | 'FLAG';
   return {
     nodeKey: node.nodeKey,
-    type: node.type as 'HUMAN' | 'AI' | 'FLAG',
+    type,
     name: node.name,
     description: (node.description as string | null | undefined) ?? null,
     stage: node.stage,
@@ -113,6 +135,14 @@ function normalizeNode(raw: unknown, index: number): WorkflowTemplateNodeInput |
     dependsOn: (node.dependsOn as string[] | undefined) ?? [],
     requiresWorktree: (node.requiresWorktree as boolean | undefined) ?? false,
     linkUpstreamPullRequest: (node.linkUpstreamPullRequest as boolean | undefined) ?? false,
+    // 缺省补齐与 compact 归一委托运行期唯一事实源（结构性消除双轨）
+    ...normalizeNodeSessionBehavior({
+      type,
+      reworkSessionBehavior: node.reworkSessionBehavior as string | null | undefined,
+      reworkCompactOriginalContext: node.reworkCompactOriginalContext as boolean | null | undefined,
+      resumeSessionBehavior: node.resumeSessionBehavior as string | null | undefined,
+      resumeCompactOriginalContext: node.resumeCompactOriginalContext as boolean | null | undefined,
+    }),
     sortOrder: (node.sortOrder as number | null | undefined) ?? null,
   };
 }
