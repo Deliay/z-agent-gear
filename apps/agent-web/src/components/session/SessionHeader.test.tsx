@@ -21,7 +21,7 @@ describe('SessionHeader', () => {
 
   it('should display controller name', () => {
     render(<SessionHeader session={baseSession} status="running" onClose={noop} onDelete={noop} />);
-    expect(screen.getByText('My Dev Machine')).toBeDefined();
+    expect(screen.getAllByText('My Dev Machine').length).toBeGreaterThan(0);
   });
 
   it('should display running status badge', () => {
@@ -76,35 +76,38 @@ describe('SessionHeader', () => {
     expect(within(screen.getByTestId('session-env-popover')).getByText(/2026/)).toBeDefined();
   });
 
-  it('should show Close button when status is running', () => {
+  it('should show Close button when status is running', async () => {
     render(<SessionHeader session={baseSession} status="running" onClose={noop} onDelete={noop} />);
-    expect(screen.getByText('关闭')).toBeDefined();
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    expect(await screen.findByTestId('session-header-close')).toBeDefined();
   });
 
-  it('should show Close button when status is idling', () => {
+  it('should show Close button when status is idling', async () => {
     render(<SessionHeader session={baseSession} status="idling" onClose={noop} onDelete={noop} />);
-    expect(screen.getByText('关闭')).toBeDefined();
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    expect(await screen.findByTestId('session-header-close')).toBeDefined();
   });
 
   it('should show Continue button instead of Close when status is disconnected', () => {
     render(<SessionHeader session={baseSession} status="disconnected" onClose={noop} onDelete={noop} onContinue={noop} controllerOnline />);
-    expect(screen.queryByText('关闭')).toBeNull();
+    expect(screen.queryByTestId('session-header-close')).toBeNull();
     expect(screen.getByText('继续')).toBeDefined();
   });
 
   it('should hide Close button when status is ended', () => {
     render(<SessionHeader session={baseSession} status="ended" onClose={noop} onDelete={noop} />);
-    expect(screen.queryByText('关闭')).toBeNull();
+    expect(screen.queryByTestId('session-header-close')).toBeNull();
   });
 
   it('should hide Close button when status is creating', () => {
     render(<SessionHeader session={baseSession} status="creating" onClose={noop} onDelete={noop} />);
-    expect(screen.queryByText('关闭')).toBeNull();
+    expect(screen.queryByTestId('session-header-close')).toBeNull();
   });
 
-  it('should always show Delete button', () => {
+  it('should always show Delete button', async () => {
     render(<SessionHeader session={baseSession} status="ended" onClose={noop} onDelete={noop} />);
-    expect(screen.getByText('删除')).toBeDefined();
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    expect(await screen.findByTestId('session-header-delete')).toBeDefined();
   });
 
   it('should show Continue button when status is ended', () => {
@@ -201,14 +204,16 @@ describe('SessionHeader', () => {
   it('should call onClose when Close button clicked', async () => {
     const onClose = vi.fn();
     render(<SessionHeader session={baseSession} status="running" onClose={onClose} onDelete={noop} />);
-    screen.getByText('关闭').click();
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    fireEvent.click(await screen.findByTestId('session-header-close'));
     expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('should call onDelete when Delete button clicked', async () => {
     const onDelete = vi.fn();
     render(<SessionHeader session={baseSession} status="running" onClose={noop} onDelete={onDelete} />);
-    screen.getByText('删除').click();
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    fireEvent.click(await screen.findByTestId('session-header-delete'));
     expect(onDelete).toHaveBeenCalledOnce();
   });
 
@@ -219,7 +224,7 @@ describe('SessionHeader', () => {
     expect(dot.className).toContain('bg-info');
   });
 
-  it('T-SESS-H1: 单行 h-12 顶栏 + 状态圆点 + 所属工作区/分支', () => {
+  it('T-SESS-H1: 单行 h-12 顶栏 + 状态圆点 + 分支胶囊', () => {
     render(
       <SessionHeader
         session={{ ...baseSession, worktreeBranch: 'feat/ui-rework' }}
@@ -228,12 +233,10 @@ describe('SessionHeader', () => {
         onDelete={noop}
       />,
     );
-    expect(screen.getByTestId('session-header').className).toContain('h-12');
-    // 状态圆点（非徽标）：容器内仅圆点 + sr-only 文案
+    expect(screen.getByTestId('session-header').className).toContain('md:h-12');
     const badge = screen.getByTestId('session-status-badge');
-    expect(badge.className).not.toContain('rounded-full bg-');
+    expect(badge).toHaveTextContent('工作中');
     expect(screen.getByTestId('session-status-dot')).toBeInTheDocument();
-    expect(screen.getByTestId('session-workspace')).toHaveTextContent('project');
     expect(screen.getByTestId('session-branch')).toHaveTextContent('feat/ui-rework');
   });
 
@@ -249,7 +252,7 @@ describe('SessionHeader', () => {
     const title = screen.getByTestId('session-title');
     expect(title).toHaveTextContent('修复登录流程');
     expect(title).not.toHaveTextContent('My Dev Machine');
-    expect(screen.getByTestId('session-env-capsule')).toHaveTextContent('控制器：My Dev Machine');
+    expect(screen.getByTestId('session-env-capsule')).toHaveTextContent('My Dev Machine');
   });
 
   it('T-SESS-H1: 环境胶囊收敛为紧凑 Popover，展开显示控制器 / Harness / 工作目录 / Worktree / 时间', () => {
@@ -262,11 +265,11 @@ describe('SessionHeader', () => {
       />,
     );
     const capsule = screen.getByTestId('session-env-capsule');
-    expect(capsule).toHaveTextContent('控制器：My Dev Machine');
+    expect(capsule).toHaveTextContent('My Dev Machine');
     expect(capsule).toHaveTextContent('OpenCode');
     expect(capsule).not.toHaveTextContent('/home/user/project');
     expect(capsule.getAttribute('title')).toContain('控制器');
-    expect(screen.getByTestId('session-env-controller')).toHaveTextContent('控制器：My Dev Machine');
+    expect(screen.getByTestId('session-env-controller')).toHaveTextContent('My Dev Machine');
 
     fireEvent.click(capsule);
     const popover = screen.getByTestId('session-env-popover');
@@ -573,11 +576,12 @@ describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
     authMethods: [{ id: 'env', kind: 'env_var' }],
   };
 
-  it('authMethods 非空时展示「登出」入口；空/缺失时不渲染', () => {
+  it('authMethods 非空时展示「登出」入口；空/缺失时不渲染', async () => {
     const { rerender } = render(
       <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={vi.fn()} />,
     );
-    expect(screen.getByTestId('session-header-logout')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    expect(await screen.findByTestId('session-header-logout')).toBeInTheDocument();
 
     rerender(
       <SessionHeader
@@ -637,12 +641,14 @@ describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
       <SessionHeader session={authSession} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onLogout={onLogout} />,
     );
 
-    fireEvent.click(screen.getByTestId('session-header-logout'));
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    fireEvent.click(await screen.findByTestId('session-header-logout'));
     await screen.findByText('登出当前认证？');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(onLogout).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('session-header-logout'));
+    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
+    fireEvent.click(await screen.findByTestId('session-header-logout'));
     fireEvent.click(await screen.findByRole('button', { name: '确认登出' }));
     expect(onLogout).toHaveBeenCalledOnce();
   });

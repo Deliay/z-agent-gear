@@ -8,8 +8,8 @@ describe('InputBox', () => {
     expect(screen.getByPlaceholderText(/输入消息/)).toBeDefined();
     expect(screen.getByRole('button', { name: /发送/ })).toBeDefined();
     const island = screen.getByTestId('input-island');
-    expect(island.className).toContain('rounded-xl');
-    expect(island.className).toContain('max-w-3xl');
+    expect(island.className).toContain('rounded-2xl');
+    expect(island.className).toContain('max-w-[780px]');
     expect(island.querySelector('[data-testid="input-island-footer"]')).not.toBeNull();
     expect(island.parentElement?.className).not.toContain('border-t');
   });

@@ -19,6 +19,7 @@ import type {
   WorkspaceMemberData,
 } from '@/graphql/types';
 import { useWorkspaceStore } from '@/stores/workspace';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -153,121 +154,125 @@ export default function TenantMembersPage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 md:p-8">
-      <div className="mb-4 flex items-center gap-2 md:hidden">
-        <MobileBackButton to="/" />
-        <h1 className="text-lg font-semibold">租户成员</h1>
-      </div>
+    <div className="h-full overflow-y-auto p-4 md:p-6">
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div className="flex items-center gap-2 md:hidden">
+          <MobileBackButton to="/" />
+          <h1 className="text-lg font-semibold">租户成员</h1>
+        </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{tenant.name} · 租户成员</CardTitle>
-          <p className="text-sm text-muted-foreground">
-            每租户至少保留一名管理员（last-admin 保护）。
-          </p>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {error && (
-            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive-text">
-              {error}
+        <Card>
+          <CardHeader>
+            <CardTitle>{tenant.name} · 租户成员</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              每租户至少保留一名管理员（last-admin 保护）。
             </p>
-          )}
-
-          {loading && members.length === 0 ? (
-            <div className="text-sm text-muted-foreground">加载中...</div>
-          ) : members.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-              <Users className="size-8 text-muted-foreground/50" />
-              暂无成员
-            </div>
-          ) : (
-            <ul className="space-y-2" aria-label="租户成员列表">
-              {members.map((member) => (
-                <li
-                  key={member.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                  data-testid={`tenant-member-row-${member.id}`}
-                >
-                  <div className="min-w-0">
-                    <span className="font-medium">{member.name}</span>
-                    <span className="ml-2 text-sm text-muted-foreground">@{member.username}</span>
-                    <Badge variant="secondary" className="ml-2">
-                      {member.role ? ROLE_LABEL[member.role] : '成员'}
-                    </Badge>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <select
-                      aria-label={`变更 ${member.username} 的角色`}
-                      className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm"
-                      value={member.role ?? 'developer'}
-                      onChange={(event) => {
-                        void handleChangeRole(member, event.target.value as TenantRole);
-                      }}
-                    >
-                      <option value="admin">管理员</option>
-                      <option value="developer">开发</option>
-                    </select>
-                    <Button variant="destructive" size="sm" onClick={() => setRemoveTarget(member)}>
-                      移除
-                    </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <div className="space-y-2 border-t pt-4">
-            <h3 className="text-sm font-medium">添加成员</h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                aria-label="搜索帐号"
-                placeholder="按登录名搜索帐号"
-                value={keyword}
-                onChange={(event) => setKeyword(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') handleSearch();
-                }}
-                className="max-w-xs"
-              />
-              <select
-                aria-label="新成员角色"
-                className="h-8 rounded-lg border border-input bg-transparent px-2 text-sm"
-                value={addRole}
-                onChange={(event) => setAddRole(event.target.value as TenantRole)}
-              >
-                <option value="developer">开发</option>
-                <option value="admin">管理员</option>
-              </select>
-              <Button size="sm" variant="outline" onClick={handleSearch}>
-                <Search className="mr-1 size-4" />
-                搜索
-              </Button>
-            </div>
-
-            {searching && <div className="text-sm text-muted-foreground">搜索中...</div>}
-            {submittedKeyword && !searching && searchResults.length === 0 && (
-              <div className="text-sm text-muted-foreground">未找到可添加的帐号</div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {error && (
+              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive-text">
+                {error}
+              </p>
             )}
-            {searchResults.length > 0 && (
-              <ul className="space-y-2" aria-label="搜索结果">
-                {searchResults.map((account) => (
+
+            {loading && !membersData ? (
+              <div className="text-sm text-muted-foreground">加载中...</div>
+            ) : members.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-6 text-sm text-muted-foreground">
+                <Users className="size-8 text-muted-foreground/50" strokeWidth={1.5} />
+                暂无成员
+              </div>
+            ) : (
+              <ul className="space-y-2" aria-label="租户成员列表">
+                {members.map((member) => (
                   <li
-                    key={account.userId}
-                    className="flex items-center justify-between gap-2 rounded border p-2 text-sm"
+                    key={member.id}
+                    className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
+                    data-testid={`tenant-member-row-${member.id}`}
                   >
-                    <span className="min-w-0 truncate">
-                      {account.name} <span className="text-muted-foreground">@{account.username}</span>
-                    </span>
-                    <Button size="sm" onClick={() => { void handleAdd(account.username); }}>
-                      添加
-                    </Button>
+                    <div className="min-w-0">
+                      <span className="font-medium">{member.name}</span>
+                      <span className="ml-2 text-sm text-muted-foreground">@{member.username}</span>
+                      <Badge variant={member.role === 'admin' ? 'primary' : 'secondary'} className="ml-2">
+                        {member.role ? ROLE_LABEL[member.role] : '成员'}
+                      </Badge>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <SegmentedControl
+                        aria-label={`变更 ${member.username} 的角色`}
+                        size="sm"
+                        value={member.role ?? 'developer'}
+                        onValueChange={(value) => {
+                          void handleChangeRole(member, value as TenantRole);
+                        }}
+                        options={[
+                          { value: 'admin', label: '管理员' },
+                          { value: 'developer', label: '开发' },
+                        ]}
+                      />
+                      <Button variant="destructive" size="sm" onClick={() => setRemoveTarget(member)}>
+                        移除
+                      </Button>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
-          </div>
-        </CardContent>
-      </Card>
+
+            <div className="space-y-2 border-t border-border pt-4">
+              <h3 className="text-sm font-medium">添加成员</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  aria-label="搜索帐号"
+                  placeholder="按登录名搜索帐号"
+                  value={keyword}
+                  onChange={(event) => setKeyword(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') handleSearch();
+                  }}
+                  className="w-full sm:max-w-xs"
+                />
+                <SegmentedControl
+                  aria-label="新成员角色"
+                  size="sm"
+                  value={addRole}
+                  onValueChange={(value) => setAddRole(value as TenantRole)}
+                  options={[
+                    { value: 'developer', label: '开发' },
+                    { value: 'admin', label: '管理员' },
+                  ]}
+                />
+                <Button size="sm" variant="outline" onClick={handleSearch}>
+                  <Search className="mr-1 size-4" strokeWidth={1.75} />
+                  搜索
+                </Button>
+              </div>
+
+              {searching && <div className="text-sm text-muted-foreground">搜索中...</div>}
+              {submittedKeyword && !searching && searchResults.length === 0 && (
+                <div className="text-sm text-muted-foreground">未找到可添加的帐号</div>
+              )}
+              {searchResults.length > 0 && (
+                <ul className="space-y-2" aria-label="搜索结果">
+                  {searchResults.map((account) => (
+                    <li
+                      key={account.userId}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-card p-2 text-sm"
+                    >
+                      <span className="min-w-0 truncate">
+                        {account.name} <span className="text-muted-foreground">@{account.username}</span>
+                      </span>
+                      <Button size="sm" onClick={() => { void handleAdd(account.username); }}>
+                        添加
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
       <ConfirmDialog
         open={removeTarget !== null}

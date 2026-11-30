@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { ImagePlus, Send, Slash, Square } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import type { SessionConfigOptionData } from '../../graphql/types';
 import type { Command } from '../../hooks/useCommandState';
@@ -242,12 +243,12 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
   };
 
   return (
-    <div ref={containerRef} className="relative px-4 pb-4 pt-2" data-testid="input-box">
+    <div ref={containerRef} className="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pb-4" data-testid="input-box">
       {/* 一体化浮岛（规范 §6-C）：模式/模型/配置/附件/片段全部收进输入卡片 */}
       <form
         onSubmit={handleSubmit}
         data-testid="input-island"
-        className="mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-sm"
+        className="mx-auto flex w-full max-w-[780px] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-lg focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/20"
       >
         {onSetConfigOption && (
           <ConfigOptionsPanel
@@ -369,7 +370,7 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
               blockedReason={capabilities?.detail('config.model')}
             />
           )}
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex items-center gap-1.5">
             {!imageBlocked && (
               <>
                 <input
@@ -385,34 +386,55 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
                 />
                 <button
                   type="button"
-                  className="rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   title="添加图片"
                   aria-label="添加图片"
                   onClick={() => fileInputRef.current?.click()}
                   data-testid="prompt-image-add"
                 >
-                  图片
+                  <ImagePlus className="size-4" aria-hidden="true" />
                 </button>
               </>
             )}
+            {availableCommands.length > 0 && (
+              <button
+                type="button"
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                title="斜杠命令"
+                aria-label="斜杠命令"
+                data-testid="prompt-slash-trigger"
+                onClick={() => {
+                  const next = input.startsWith('/') ? input : `/${input}`;
+                  setInput(next);
+                  updateCommandSuggest(next);
+                  textareaRef[0]?.focus();
+                }}
+              >
+                <Slash className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+            <span className="hidden px-1 text-xs text-muted-foreground sm:inline">
+              {IS_MAC ? '⌘↵' : 'Ctrl+↵'}
+            </span>
             {(sending || isWorking) ? (
               <button
                 type="button"
                 onClick={handleStop}
                 data-testid="input-stop"
-                className="rounded-md bg-destructive px-3 py-1.5 text-sm font-medium text-destructive-foreground hover:bg-destructive/90"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
               >
-                停止
+                <Square className="size-3 fill-current" aria-hidden="true" />
+                <span>停止</span>
               </button>
             ) : (
               <button
                 type="submit"
                 data-testid="input-send"
                 disabled={disabled || (!input.trim() && composerParts.length === 0)}
-                className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
               >
-                发送
-                <span className="ml-1 text-xs opacity-80">{IS_MAC ? '⌘↵' : 'Ctrl+↵'}</span>
+                <span>发送</span>
+                <Send className="size-3.5" aria-hidden="true" />
               </button>
             )}
           </div>

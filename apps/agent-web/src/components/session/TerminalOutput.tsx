@@ -62,7 +62,7 @@ export default function TerminalOutput({ output, maxHeight = '24rem' }: Terminal
       data-testid="terminal-output"
       data-terminal-theme="dark"
       aria-label="终端输出"
-      className="min-h-6 min-w-0 overflow-auto rounded-lg p-3 font-mono text-sm leading-relaxed"
+      className="min-h-6 min-w-0 overflow-auto rounded-lg border border-code-border p-3 font-mono text-sm leading-relaxed"
       style={{
         maxHeight,
         backgroundColor: TERMINAL_THEME.background,

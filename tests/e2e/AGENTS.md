@@ -226,7 +226,7 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 |------|------|
 | 后台开户用户并显示 controller section | 后台开户（无 signup）→ 登录 → 设置页显示 controller-section |
 | 导航显示本地控制器管理 | 设置页导航显示「本地控制器」和「控制器管理」 |
-| controller section 布局 | 显示「控制器管理」标题和「控制器」卡片 |
+| controller section 布局 | 显示「活跃计算实例」标题与「N 实例已连接」计数徽标（v2 Stitch 重构后原「控制器管理」标题与「控制器」卡片标题已移除） |
 | controller section 空状态 | 显示「生成 Key」按钮和「暂无控制器」空状态文字 |
 | controller 卡片空状态 | 显示「暂无控制器」空状态文字 |
 | 生成 Key 并显示在列表 | 点击「生成 Key」→ 列表出现新 Key（等待连接 + local 标签） |
@@ -286,7 +286,7 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 |------|------|
 | E2E-SARCH1 | 会话页「归档」→ toast「会话已归档」并返回 `/sessions` → 侧边栏活跃列表该条消失、常驻「已归档」分组（**无数量**）→ 展开分组按需加载条目可打开（`session-archived-badge` + 「取消归档」入口）→「取消归档」toast 后恢复活跃分组 |
 | E2E-SARCH2 | 删除工作区前置 `workspaceArchiveImpact` 取数：确认框文案「删除工作区将同时归档其下 2 个会话，是否继续？」→ 确认删除 → 配置页空态 + 侧边栏展开「已归档」后两条可打开 |
-| E2E-SRO1 | 删除工作区后的会话只读回看：`session-readonly-notice`（`data-readonly-reason=WORKSPACE_MISSING`，文案「工作区已不存在，会话记录仅供只读回看。」）出现、输入框（textbox）与「继续」按钮数量为 0、先前写入的历史消息仍可见。云电脑销毁只读回归由 `cloud-host-readonly.spec.ts`（T-AW10 / R2-10，需 `MONGODB_URI`，缺省 skip）覆盖，本套件不重复 |
+| E2E-SRO1 | 删除工作区后的会话只读回看：`session-readonly-notice`（`data-readonly-reason=WORKSPACE_MISSING`，文案「工作区已不存在，会话记录仅供只读回看。」）出现、会话主舞台输入框（textbox）与「继续」按钮数量为 0（v2 侧边栏常驻 `context-panel-filter` 筛选框，不属于会话输入区）、先前写入的历史消息仍可见。云电脑销毁只读回归由 `cloud-host-readonly.spec.ts`（T-AW10 / R2-10，需 `MONGODB_URI`，缺省 skip）覆盖，本套件不重复 |
 
 ### Settings History Session E2E (`settings-history-session.spec.ts`)
 
@@ -486,7 +486,7 @@ ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-u
 
 | 测试 | 描述 |
 |------|------|
-| 侧边栏显示待办铃铛图标 | 登录后侧边栏显示铃铛图标 |
+| 侧边栏显示待办铃铛图标 | 登录后 ActivityRail 底部工具栈显示待办铃铛（`aria-label="待办事项"`；v2 起自 ContextPanelFooter 迁入，不再位于侧边栏导航内） |
 | 初始未读数量为0 | 铃铛图标不显示badge |
 | 点击铃铛打开待办列表 | 点击铃铛 → 弹出待办列表面板，显示「待办事项」标题 |
 | 待办列表初始为空状态 | 打开待办列表 → 显示「暂无待办事项」 |
@@ -739,7 +739,7 @@ fake OIDC 端口 `MOCK_OIDC_PORT=19419`、fake GitHub `MOCK_GITHUB_PORT=19418`�
 | E2E-HP2 | 展开「已归档」才发归档请求；标题与列表无数量；空态可展开；折叠再展开按 `cache-and-network` 重新拉取（不承诺复用缓存） |
 | E2E-HP3 | workspaceContext/模板/配置随 15s 轮询刷新（建数据后一个周期内可见） |
 | E2E-WSF1 | 「新建工作流」弹窗与工作区列表不展示离线/删除控制器工作区 |
-| E2E-SET1 | 设置页打开请求 ≤3（1 次 SETTINGS_OVERVIEW + 少量按需），各区块内容完整、操作后即时更新 |
+| E2E-SET1 | 设置页打开请求 ≤3（1 次 SETTINGS_OVERVIEW + 少量按需），7 大分类逐类进入后各区块内容完整、操作后即时更新（v2 主从视图单分类渲染，逐 `?category=`/分类按钮巡览断言） |
 | E2E-SARCH1/SARCH2 | 「已归档」无数量 + 展开加载；归档/取消归档行为不变 |
 
 ## 非云专属能力对本地控制器开放（`src/local-controller-feature-parity.spec.ts` + `src/cloud-host-issues-linkage.spec.ts` 的 `Local Issues linkage`，#613）

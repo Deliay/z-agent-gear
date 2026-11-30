@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import SettingsPage from '../SettingsPage';
+import { resolveSettingsCategory } from '@/lib/settings-categories';
 
 const mocks = vi.hoisted(() => ({
   searchParams: new URLSearchParams(),
   setSearchParams: vi.fn(),
   navigate: vi.fn(),
+  isMobile: false,
 }));
 
 const mockUseQuery = vi.fn();
@@ -21,6 +23,10 @@ vi.mock('@/stores/homeOverview', () => ({
   useHomeOverview: () => mockHomeOverview(),
 }));
 
+vi.mock('@/hooks/useIsMobile', () => ({
+  useIsMobile: () => mocks.isMobile,
+}));
+
 vi.mock('react-router-dom', () => ({
   useSearchParams: () => [mocks.searchParams, mocks.setSearchParams],
   useNavigate: () => mocks.navigate,
@@ -30,7 +36,11 @@ vi.mock('@/stores/auth', () => ({
   useAuth: () => ({ user: { name: 'tester' }, logout: vi.fn() }),
 }));
 
-// 重的既有区块打桩，聚焦设置页装配（D5 代理入口移除 + 新增两区块）
+vi.mock('@/contexts/ThemeContext', () => ({
+  useTheme: () => ({ theme: 'system', setTheme: vi.fn(), resolvedTheme: 'light' }),
+}));
+
+// 重的既有区块打桩，聚焦设置页装配
 vi.mock('@/components/settings/ProviderSection', () => ({
   default: () => <div data-testid="stub-provider" />,
 }));
@@ -52,219 +62,284 @@ vi.mock('@/components/settings/WorkflowSection', () => ({
 vi.mock('@/components/settings/CloudStorageSection', () => ({
   default: () => <div data-testid="stub-storage" />,
 }));
-vi.mock('../ControllerConfigPage', () => ({ default: () => null }));
+vi.mock('../ControllerConfigPage', () => ({ default: () => <div data-testid="stub-config-page" /> }));
 vi.mock('../../components/MobileBackButton', () => ({ default: () => null }));
+vi.mock('@/components/cloud-host/NewCloudHostDialog', () => ({
+  default: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="stub-new-cloud-host-dialog" /> : null,
+}));
 
-function mockQueries() {
+interface QueryMockOptions {
+  storageEnabled?: boolean;
+  cloudHostEnabled?: boolean;
+  withHubData?: boolean;
+}
+
+function mockQueries(options: boolean | QueryMockOptions = false) {
+  const storageEnabled = typeof options === 'boolean' ? options : (options.storageEnabled ?? false);
+  const cloudHostEnabled = typeof options === 'boolean' ? false : (options.cloudHostEnabled ?? false);
+  const withHubData = typeof options === 'boolean' ? false : (options.withHubData ?? false);
   mockUseQuery.mockImplementation((query: { definitions?: Array<{ name?: { value?: string } }> }) => {
     const operationName = query?.definitions?.[0]?.name?.value;
+    if (operationName === 'SettingsOverview') {
+      return {
+        data: {
+          settingsOverview: {
+            cloudStorageCapabilities: { enabled: storageEnabled },
+            providers: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }],
+            models: Array.from({ length: 14 }, (_, i) => ({ id: `m${i}` })),
+            mcpServers: withHubData
+              ? ['mcp1', 'mcp2', 'mcp3'].map((id, index) => ({
+                  id,
+                  name: id,
+                  transport: 'stdio',
+                  source: 'manual',
+                  enabled: index < 2,
+                  systemAutoInjected: false,
+                  command: null,
+                  url: null,
+                  hostname: null,
+                  status: 'active',
+                  tools: [],
+                  lastHeartbeatAt: null,
+                  createdAt: '2026-01-01T00:00:00Z',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                }))
+              : [],
+            valutEntries: withHubData
+              ? [
+                  {
+                    namespace: { name: 'manual', displayName: '手动', managed: false },
+                    entries: ['v1', 'v2'].map((id) => ({
+                      id,
+                      namespace: 'manual',
+                      namespaceDisplayName: '手动',
+                      key: `KEY_${id}`,
+                      editable: true,
+                      deletable: true,
+                      refs: [],
+                      createdBy: 'tester',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      updatedAt: '2026-01-01T00:00:00Z',
+                    })),
+                  },
+                ]
+              : [],
+          },
+        },
+        loading: false,
+      };
+    }
+    if (operationName === 'CloudHostCapabilities') {
+      return {
+        data: {
+          cloudHostCapabilities: {
+            enabled: cloudHostEnabled,
+            supportedHarnesses: ['OPENCODE'],
+          },
+        },
+        loading: false,
+      };
+    }
     if (operationName === 'CloudStorageCapabilities') {
-      return { data: { cloudStorageCapabilities: { enabled: false } }, loading: false };
+      return { data: { cloudStorageCapabilities: { enabled: storageEnabled } }, loading: false };
     }
-    if (operationName === 'GetMcpServers') {
-      return { data: { mcpServers: [] }, loading: false };
-    }
-    if (operationName === 'GetValutEntries') {
-      return { data: { valutEntries: [] }, loading: false };
-    }
-    if (operationName === 'GetValutManualOptions') {
-      return { data: { valutManualOptions: [] }, loading: false };
-    }
-    if (operationName === 'GetCustomMcpServers') {
-      return { data: { customMcpServers: [] }, loading: false };
-    }
+    if (operationName === 'GetMcpServers') return { data: { mcpServers: [] }, loading: false };
+    if (operationName === 'GetValutEntries') return { data: { valutEntries: [] }, loading: false };
+    if (operationName === 'GetValutManualOptions') return { data: { valutManualOptions: [] }, loading: false };
+    if (operationName === 'GetCustomMcpServers') return { data: { customMcpServers: [] }, loading: false };
     return { data: undefined, loading: false };
   });
 }
 
-describe('SettingsPage（D5 代理入口移除 / 新增 Valut 与自定义 MCP）', () => {
+const rail = () => screen.getByRole('navigation', { name: '设置导航' });
+
+describe('SettingsPage 7 分类主从工作室', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
     mocks.searchParams = new URLSearchParams();
+    mocks.isMobile = false;
     mockQueries();
     mockUseMutation.mockReturnValue([vi.fn(), { loading: false }]);
     mockHomeOverview.mockReturnValue({ data: null, loading: false, error: undefined, refetch: vi.fn() });
   });
 
-  it('T-WEB3：「MCP 代理」三处入口全部消失，区块标题改为「MCP 管理」', () => {
+  it('左侧分类轨固定 7 类（云存储未开通时 6 类可见），默认账号分类', () => {
     render(<SettingsPage />);
+    const labels = within(rail()).getAllByRole('button').map((b) => b.textContent);
+    expect(labels).toEqual([
+      '账号与安全',
+      'Git 与 GitHub',
+      '模型与供应商',
+      '控制器与云电脑',
+      'MCP 与自定义工具',
+      '工作流编排',
+    ]);
+    expect(screen.getByText('个人资料')).toBeInTheDocument();
+    expect(screen.queryByTestId('stub-provider')).not.toBeInTheDocument();
+  });
 
-    // 1) 区块标题；2) NAV 组 label；3) Proxy Key 区块（组件已删除）
-    expect(screen.queryByText('MCP 代理')).not.toBeInTheDocument();
-    expect(screen.queryByText(/MCP proxy key/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/使用 MCP 代理密钥注册/)).not.toBeInTheDocument();
+  it('云存储能力开通后显示第 7 类', () => {
+    mockQueries(true);
+    render(<SettingsPage />);
+    expect(within(rail()).getByRole('button', { name: '云存储' })).toBeInTheDocument();
+  });
+
+  it('点击分类仅渲染该分类并同步 ?category=', () => {
+    render(<SettingsPage />);
+    fireEvent.click(within(rail()).getByRole('button', { name: '模型与供应商' }));
+    expect(mocks.setSearchParams).toHaveBeenCalledWith({ category: 'models' });
+  });
+
+  it('?category=models 渲染供应商与模型区块，且不渲染其它分类', () => {
+    mocks.searchParams = new URLSearchParams('category=models');
+    render(<SettingsPage />);
+    expect(screen.getByTestId('stub-provider')).toBeInTheDocument();
+    expect(screen.getByTestId('stub-model')).toBeInTheDocument();
+    expect(screen.queryByText('个人资料')).not.toBeInTheDocument();
+    expect(within(rail()).getByRole('button', { name: '模型与供应商' })).toHaveAttribute('data-active', 'true');
+  });
+
+  it('?category=mcp 渲染 MCP 管理、Valut、自定义 MCP', () => {
+    mocks.searchParams = new URLSearchParams('category=mcp');
+    render(<SettingsPage />);
     expect(screen.getByRole('heading', { name: 'MCP 管理' })).toBeInTheDocument();
-    // MCP 目录空态为中性文案（D5）
     expect(screen.getByText('暂无已注册的 MCP 服务')).toBeInTheDocument();
+    expect(screen.queryByText('MCP 代理')).not.toBeInTheDocument();
   });
 
-  it('T-WEB3：NAV 组名为「MCP」，组内含「MCP 管理」「Valut」「自定义 MCP」', () => {
-    render(<SettingsPage />);
-
-    expect(screen.getByText('MCP')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'MCP 管理' }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole('button', { name: 'Valut' }).length).toBeGreaterThan(0);
-    expect(screen.getAllByRole('button', { name: '自定义 MCP' }).length).toBeGreaterThan(0);
-  });
-
-  it('T-WEB3：Valut 与自定义 MCP 区块紧随 #mcp-section 挂载', () => {
-    render(<SettingsPage />);
-
-    const mcp = document.getElementById('mcp-section');
-    const valut = document.getElementById('valut-section');
-    const custom = document.getElementById('custom-mcp-section');
-    expect(mcp).toBeTruthy();
-    expect(valut).toBeTruthy();
-    expect(custom).toBeTruthy();
-    expect(screen.getByTestId('valut-section')).toBeInTheDocument();
-    expect(screen.getByTestId('custom-mcp-section')).toBeInTheDocument();
-
-    // 顺序：mcp → valut → custom-mcp
-    const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING;
-    expect((mcp as HTMLElement).compareDocumentPosition(valut as Node) & FOLLOWING).toBeTruthy();
-    expect((valut as HTMLElement).compareDocumentPosition(custom as Node) & FOLLOWING).toBeTruthy();
-    expect((mcp as HTMLElement).compareDocumentPosition(custom as Node) & FOLLOWING).toBeTruthy();
-  });
-
-  it('T-OBO-WEB1：?bind=success → 提示绑定成功并清理 URL 参数', () => {
-    mocks.searchParams = new URLSearchParams('bind=success&section=valut');
-    render(<SettingsPage />);
-
-    expect(screen.getByRole('status').textContent).toContain('第三方登录绑定成功');
-    expect(mocks.setSearchParams).toHaveBeenCalled();
-    const next = mocks.setSearchParams.mock.calls[0][0] as URLSearchParams;
-    expect(next.get('bind')).toBeNull();
-    expect(next.get('section')).toBe('valut');
-  });
-
-  it('T-OBO-WEB1：?bind=error&error=... → 映射错误码并清理参数', () => {
-    mocks.searchParams = new URLSearchParams('bind=error&error=invalid_bind_ticket');
-    render(<SettingsPage />);
-
-    expect(screen.getByRole('alert').textContent).toContain('绑定已过期，请重新发起');
-    const next = mocks.setSearchParams.mock.calls[0][0] as URLSearchParams;
-    expect(next.get('bind')).toBeNull();
-    expect(next.get('error')).toBeNull();
-  });
-
-  it('T-OBO-WEB1：帐号区块挂载第三方登录绑定区块（无配置时区块自隐藏）', () => {
-    render(<SettingsPage />);
-    expect(document.getElementById('account-section')).toBeTruthy();
-    // 无 provider/绑定数据时区块不渲染（PRD：未配置第三方登录时设置页与升级前一致）
-    expect(screen.queryByTestId('external-login-binding-section')).toBeNull();
-  });
-
-  it('T-SET-NAV: 200px 分组导航 + 分组标题 + data-active 激活高亮 + 可见 H1', () => {
-    render(<SettingsPage />);
-
-    const nav = screen.getByRole('navigation', { name: '设置导航' });
-    expect(nav.parentElement?.className).toContain('md:grid-cols-[200px_1fr]');
-    expect(nav.querySelector('h1')).toHaveTextContent('设置');
-
-    // 分组标题（含单项分组）
-    for (const label of ['帐号', 'Git', '模型设置', '本地控制器', 'MCP', '工作流']) {
-      expect(within(nav).getByText(label, { selector: 'div' })).toBeInTheDocument();
+  it('?category=git / controllers / workflows 分别渲染对应区块', () => {
+    for (const [cat, testId] of [
+      ['git', 'stub-github'],
+      ['controllers', 'stub-controller'],
+      ['workflows', 'stub-workflow'],
+    ]) {
+      mocks.searchParams = new URLSearchParams(`category=${cat}`);
+      const { unmount } = render(<SettingsPage />);
+      expect(screen.getByTestId(testId)).toBeInTheDocument();
+      unmount();
     }
-
-    const modelButtons = within(nav).getAllByRole('button', { name: '可用模型' });
-    fireEvent.click(modelButtons[0]);
-    expect(modelButtons[0]).toHaveAttribute('data-active', 'true');
-    expect(within(nav).getByRole('button', { name: '帐号' })).not.toHaveAttribute('data-active', 'true');
   });
 
-  it('T-UIUX-SET1：设置中心左侧导航支持激活态高亮切换与滚动联动（scroll-spy）', () => {
-    render(<SettingsPage />);
-    const nav = screen.getByRole('navigation', { name: '设置导航' });
-    const modelBtn = within(nav).getByRole('button', { name: '可用模型' });
-    fireEvent.click(modelBtn);
-    expect(modelBtn).toHaveAttribute('data-active', 'true');
-
-    // 模拟滚动到 #mcp-section 区域，导航高亮应同步切换
-    const scrollContainer = screen.getByTestId('settings-scroll-container');
-    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
-      top: 0, bottom: 800, left: 0, right: 800, width: 800, height: 800, x: 0, y: 0, toJSON: () => ({}),
-    });
-    const mcpSection = document.getElementById('mcp-section')!;
-    vi.spyOn(mcpSection, 'getBoundingClientRect').mockReturnValue({
-      top: 40, bottom: 400, left: 0, right: 800, width: 800, height: 360, x: 0, y: 40, toJSON: () => ({}),
-    });
-    for (const belowId of ['valut-section', 'custom-mcp-section', 'custom-tool-section', 'workflow-section']) {
-      const el = document.getElementById(belowId);
-      if (el) {
-        vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
-          top: 500, bottom: 900, left: 0, right: 800, width: 800, height: 400, x: 0, y: 500, toJSON: () => ({}),
-        });
-      }
-    }
-
-    fireEvent.scroll(scrollContainer);
-    expect(within(nav).getByRole('button', { name: 'MCP 管理' })).toHaveAttribute('data-active', 'true');
-  });
-
-  it('T-SET-NAV-ORDER：Harness 登录入口按 DOM 顺序插入，滚动联动不错位', () => {
-    mockHomeOverview.mockReturnValue({
-      data: {
-        controllers: [
-          {
-            id: 'ctrl-kimi',
-            name: '本机控制器',
-            hostname: 'host',
-            type: 'local',
-            status: 'online',
-            keyId: 'k1',
-            version: '2.26.0',
-            lastHeartbeatAt: null,
-            createdAt: '2026-01-01T00:00:00Z',
-            updatedAt: '2026-01-01T00:00:00Z',
-            defaultMcp: null,
-            cloudHost: null,
-            agentGearVersion: null,
-          },
-        ],
-      },
-      loading: false,
-      error: undefined,
-      refetch: vi.fn(),
-    });
-    render(<SettingsPage />);
-    const nav = screen.getByRole('navigation', { name: '设置导航' });
-
-    // 导航顺序与 DOM 区块顺序一致：Harness 登录紧随「帐号」、在「GitHub 绑定」之前
-    const labels = within(nav)
-      .getAllByRole('button')
-      .map((button) => button.textContent ?? '');
-    expect(labels.indexOf('Harness 登录')).toBe(labels.indexOf('帐号') + 1);
-    expect(labels.indexOf('Harness 登录')).toBeLessThan(labels.indexOf('GitHub 绑定'));
-
-    // 滚动到 #mcp-section 时高亮 MCP 管理，而不是位置在上方的 Harness 登录
-    const scrollContainer = screen.getByTestId('settings-scroll-container');
-    vi.spyOn(scrollContainer, 'getBoundingClientRect').mockReturnValue({
-      top: 0, bottom: 800, left: 0, right: 800, width: 800, height: 800, x: 0, y: 0, toJSON: () => ({}),
-    });
-    const sectionTops: Record<string, number> = {
-      'account-section': -600,
-      'harness-login-section': -400,
-      'github-section': -300,
-      'git-section': -250,
-      'provider-section': -200,
-      'model-section': -150,
-      'controller-section': -100,
-      'mcp-section': 40,
-      'valut-section': 500,
-      'custom-mcp-section': 600,
-      'custom-tool-section': 700,
-      'workflow-section': 800,
+  it('旧版 ?section= 深链映射到分类', () => {
+    const map: Record<string, string> = {
+      'harness-login': 'account',
+      valut: 'mcp',
+      github: 'git',
+      providers: 'models',
+      models: 'models',
+      controllers: 'controllers',
+      workflows: 'workflows',
+      'cloud-storage': 'storage',
     };
-    for (const [id, top] of Object.entries(sectionTops)) {
-      const el = document.getElementById(id);
-      if (!el) continue;
-      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
-        top, bottom: top + 300, left: 0, right: 800, width: 800, height: 300, x: 0, y: top, toJSON: () => ({}),
-      });
+    for (const [section, cat] of Object.entries(map)) {
+      expect(resolveSettingsCategory(new URLSearchParams(`section=${section}`))).toBe(cat);
     }
-    fireEvent.scroll(scrollContainer);
-    expect(within(nav).getByRole('button', { name: 'MCP 管理' })).toHaveAttribute('data-active', 'true');
-    expect(within(nav).getByRole('button', { name: 'Harness 登录' })).not.toHaveAttribute('data-active', 'true');
+    expect(resolveSettingsCategory(new URLSearchParams('category=git&section=valut'))).toBe('git');
+    expect(resolveSettingsCategory(new URLSearchParams('category=bogus'))).toBe('account');
+  });
+
+  it('?section=valut 自动落到 MCP 分类', () => {
+    mocks.searchParams = new URLSearchParams('section=valut');
+    render(<SettingsPage />);
+    expect(screen.getByRole('heading', { name: 'MCP 管理' })).toBeInTheDocument();
+  });
+
+  it('SETTINGS_OVERVIEW 查询仅一次，且带 controllerId 时 skip', () => {
+    mocks.searchParams = new URLSearchParams('controllerId=c1');
+    render(<SettingsPage />);
+    expect(screen.getByTestId('stub-config-page')).toBeInTheDocument();
+    const call = mockUseQuery.mock.calls.find(
+      (c) => (c[0] as { definitions?: Array<{ name?: { value?: string } }> })?.definitions?.[0]?.name?.value === 'SettingsOverview',
+    );
+    expect(call?.[1]).toMatchObject({ skip: true });
+  });
+
+  it('移动端：重型分类折叠为桌面端引导，可展开', () => {
+    mocks.isMobile = true;
+    mocks.searchParams = new URLSearchParams('category=models');
+    render(<SettingsPage />);
+    expect(screen.getByTestId('settings-mobile-guidance')).toBeInTheDocument();
+    expect(screen.queryByTestId('stub-provider')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /仍要在此查看/ }));
+    expect(screen.getByTestId('stub-provider')).toBeInTheDocument();
+  });
+
+  it('移动端：账号分类直接展示核心项（含外观主题切换）', () => {
+    mocks.isMobile = true;
+    render(<SettingsPage />);
+    expect(screen.queryByTestId('settings-mobile-guidance')).not.toBeInTheDocument();
+    expect(screen.getByText('个人资料')).toBeInTheDocument();
+    expect(screen.getByRole('radiogroup', { name: '外观主题' })).toBeInTheDocument();
+  });
+
+  it('D-10：controllers 分类主视图标题旁展示 ACP Mesh 胶囊与长描述', () => {
+    mocks.searchParams = new URLSearchParams('category=controllers');
+    render(<SettingsPage />);
+
+    expect(screen.getByRole('heading', { name: '控制器与云电脑' })).toBeInTheDocument();
+    expect(screen.getByText('ACP Mesh')).toBeInTheDocument();
+    expect(
+      screen.getByText('管理本地开发机控制器与云端隔离执行环境，为 Agent 协同提供双向加密的安全运行容器。'),
+    ).toBeInTheDocument();
+    // 不再污染左侧分类轨「设置中心」H1
+    expect(within(rail()).queryByText('ACP Mesh')).toBeNull();
+    expect(
+      within(rail()).queryByText('管理本地开发机控制器与云端隔离执行环境，为 Agent 协同提供双向加密的安全运行容器。'),
+    ).toBeNull();
+  });
+
+  it('D-10：仅 controllers 分类展示「+ 新建云电脑」，能力开启时打开创建对话框', () => {
+    mocks.searchParams = new URLSearchParams('category=controllers');
+    mockQueries({ cloudHostEnabled: true });
+    const { unmount } = render(<SettingsPage />);
+    const entry = screen.getByRole('button', { name: '新建云电脑' });
+    expect(entry).toBeInTheDocument();
+    fireEvent.click(entry);
+    expect(screen.getByTestId('stub-new-cloud-host-dialog')).toBeInTheDocument();
+    unmount();
+
+    // controllers + 能力关闭：隐藏
+    mockQueries({ cloudHostEnabled: false });
+    const { unmount: unmountDisabled } = render(<SettingsPage />);
+    expect(screen.queryByRole('button', { name: '新建云电脑' })).not.toBeInTheDocument();
+    unmountDisabled();
+
+    // 非 controllers 分类：即使能力开启也不展示
+    mocks.searchParams = new URLSearchParams('category=account');
+    mockQueries({ cloudHostEnabled: true });
+    render(<SettingsPage />);
+    expect(screen.queryByRole('button', { name: '新建云电脑' })).not.toBeInTheDocument();
+  });
+
+  it('D-10：仅 controllers 分类底部展示快捷枢纽双卡与安全声明条，卡片可切换分类', () => {
+    mocks.searchParams = new URLSearchParams('category=controllers');
+    mockQueries({ withHubData: true });
+    const { unmount } = render(<SettingsPage />);
+
+    expect(screen.getByText('关联合同与基础设施快捷枢纽')).toBeInTheDocument();
+    expect(screen.getByText('LLM 供应商与模型')).toBeInTheDocument();
+    expect(screen.getByText('MCP 服务与 Valut')).toBeInTheDocument();
+    expect(screen.getByText(/3 个已配置供应商/)).toBeInTheDocument();
+    expect(screen.getByText(/14 个可用模型/)).toBeInTheDocument();
+    expect(screen.getByText(/2 个已启用 MCP/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/所有运行在控制器上的自动化 Agent 代码执行均受 Human-in-the-Loop 策略限制与审计日志追踪。/),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /LLM 供应商与模型/ }));
+    expect(mocks.setSearchParams).toHaveBeenCalledWith({ category: 'models' });
+    unmount();
+
+    // 非 controllers 分类不得出现快捷枢纽/安全声明
+    mocks.searchParams = new URLSearchParams('category=account');
+    mockQueries({ withHubData: true });
+    render(<SettingsPage />);
+    expect(screen.queryByTestId('settings-quick-hub')).not.toBeInTheDocument();
+    expect(screen.queryByText('关联合同与基础设施快捷枢纽')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/所有运行在控制器上的自动化 Agent 代码执行均受 Human-in-the-Loop 策略限制与审计日志追踪。/),
+    ).not.toBeInTheDocument();
   });
 });

@@ -31,7 +31,14 @@ function isActionable(todo: TodoItemData): boolean {
   return isActionablePermission(todo) || isActionableElicitation(todo) || isActionableHarnessLogin(todo);
 }
 
-export function TodoListPanel() {
+export interface TodoListPanelProps {
+  /** Popover 对齐方式（在左侧 ActivityRail 中使用 'start'） */
+  align?: 'start' | 'center' | 'end';
+  /** 触发按钮自定义样式类 */
+  triggerClassName?: string;
+}
+
+export function TodoListPanel({ align = 'end', triggerClassName }: TodoListPanelProps = {}) {
   const [selectedTodoId, setSelectedTodoId] = useState<string | null>(null);
   const [immediateTodoId, setImmediateTodoId] = useState<string | null>(null);
   const processedImmediateRef = useRef<Set<string>>(new Set());
@@ -146,19 +153,24 @@ export function TodoListPanel() {
     <>
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="ghost" size="icon" className="relative" aria-label="待办事项">
-            <Bell className="h-5 w-5" />
+          <Button
+            variant="ghost"
+            size="icon"
+            className={triggerClassName ?? 'relative'}
+            aria-label="待办事项"
+          >
+            <Bell className="size-[18px]" strokeWidth={1.75} />
             {unreadCount > 0 && (
               <Badge
-                variant="destructive"
-                className="absolute -top-1 -right-1 h-5 w-5 rounded-full p-0 flex items-center justify-center text-xs tabular-nums"
+                data-testid="todo-unread-badge"
+                className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full border-0 bg-warning px-1 text-xs font-semibold tabular-nums text-warning-foreground"
               >
                 {unreadCount > 99 ? '99+' : unreadCount}
               </Badge>
             )}
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-80" align="end">
+        <PopoverContent className="w-80" align={align}>
           <div className="flex justify-between items-center mb-2">
             <h4 className="font-medium">待办事项</h4>
             <Button variant="ghost" size="sm" onClick={handleMarkAllRead}>
@@ -178,12 +190,12 @@ export function TodoListPanel() {
                     key={todo.id}
                     className={`p-3 rounded-lg border cursor-pointer hover:bg-accent ${
                       !todo.isRead ? 'bg-accent/50' : ''
-                    } ${todo.priority === 'immediate' ? 'border-destructive' : ''}`}
+                    } ${todo.priority === 'immediate' ? 'border-l-4 border-l-warning border-warning/40 bg-warning/8' : ''}`}
                     onClick={() => handleTodoClick(todo)}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium">{todo.title}</span>
-                      <div className="flex items-center gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium">{todo.title}</span>
+                      <div className="flex shrink-0 items-center gap-1">
                         {todo.type === 'permission_request' && (
                           <Badge variant="outline" className="text-xs">权限</Badge>
                         )}
@@ -194,7 +206,7 @@ export function TodoListPanel() {
                           <Badge variant="outline" className="text-xs">登录</Badge>
                         )}
                         {todo.type === 'workflow_intervention' && (
-                          <Badge variant="destructive" className="text-xs">人工介入</Badge>
+                          <Badge className="border border-warning/30 bg-warning/15 text-xs text-warning-text">人工介入</Badge>
                         )}
                         {!todo.isRead && (
                           <div className="h-2 w-2 rounded-full bg-info" />

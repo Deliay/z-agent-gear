@@ -75,7 +75,7 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
   await page.click('button[type="submit"]');
-  await expect(page.locator('nav[aria-label="侧边栏导航"]')).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('[data-testid="mobile-bottom-nav"]')).toBeVisible({ timeout: 10000 });
 }
 
 async function createSession(page: import('@playwright/test').Page, controllerId: string, token: string, workspaceId?: string) {
@@ -92,7 +92,7 @@ const sidebar = () => 'nav[aria-label="侧边栏导航"]';
 
 test.describe('Session Mobile Layout', () => {
 
-  test('E2E-RWD-2: 移动端核心任务四连（会话/费用/设置/待办入口可达）且无横向溢出', async ({ page }) => {
+  test('E2E-RWD-2: 移动端核心任务四连（概览/会话/工作流/设置入口可达，详情页隐藏底栏）且无横向溢出', async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
@@ -104,21 +104,26 @@ test.describe('Session Mobile Layout', () => {
       const nav = page.locator('[data-testid="mobile-bottom-nav"]');
       await expect(nav).toBeVisible();
 
-      // 1) 会话：列表可达并可进入详情（详情保留返回入口）
+      // 1) 概览：/ 渲染 HomePage
+      await expect(nav.getByRole('button', { name: '概览' })).toBeVisible();
+
+      // 2) 会话：列表可达并可进入详情（详情保留返回入口且隐藏底栏）
       await nav.getByRole('button', { name: '会话' }).click();
       await page.locator(sidebar()).getByText(/新建会话|e2e-rwd2/).first().waitFor({ timeout: 10000 });
       await page.goto(`/sessions/${sessionId}`);
       await expect(page.getByText('← 返回')).toBeVisible({ timeout: 15000 });
+      await expect(nav).toHaveCount(0);
 
-      // 2) 费用
-      await nav.getByRole('button', { name: '费用' }).click();
-      await expect(page.getByText('我的费用')).toBeVisible({ timeout: 15000 });
+      // 3) 工作流：/workflows 可达
+      await page.goto('/workflows');
+      await expect(nav).toBeVisible();
+      await nav.getByRole('button', { name: '工作流' }).click();
 
-      // 3) 设置
+      // 4) 设置
       await nav.getByRole('button', { name: '设置' }).click();
       await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible({ timeout: 15000 });
 
-      // 4) 待办入口（侧边栏铃铛 / 会话列表）在移动端仍可见
+      // 5) 待办入口（侧边栏铃铛 / 会话列表）在移动端仍可见
       await nav.getByRole('button', { name: '会话' }).click();
       await expect(page.locator(sidebar())).toBeVisible();
 
@@ -167,6 +172,7 @@ test.describe('Session Mobile Layout', () => {
     try {
       const sessionId = await createSession(page, controllerId, token, ws.id);
       await loginViaUI(page, username);
+      await page.goto('/sessions');
 
       // 控制器/工作区默认展开，直接点击会话链接（点击控制器会折叠）。
       await page.locator(sidebar()).locator('a[href^="/sessions/"]').first().click();
@@ -215,10 +221,10 @@ test.describe('Session Mobile Layout', () => {
     await expect(page.locator('h1')).toContainText('设置');
 
     // Tab buttons should be visible
-    await expect(page.getByRole('button', { name: '帐号', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '供应商设置', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '可用模型', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '控制器管理', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '账号与安全', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Git 与 GitHub', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '模型与供应商', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '控制器与云电脑', exact: true })).toBeVisible();
 
     // Back button should be visible
     await expect(page.getByText('← 返回')).toBeVisible();

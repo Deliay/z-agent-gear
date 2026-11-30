@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { Monitor } from 'lucide-react';
 import { usePreviewStore } from '../../../stores/preview';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 import { PreviewTabBar } from './PreviewTabBar';
 import { CodePreview } from './CodePreview';
 import { HtmlPreview } from './HtmlPreview';
@@ -30,9 +32,37 @@ function componentForPath(filePath: string): 'markdown' | 'html' | 'code' {
   return 'code';
 }
 
+function displayLanguageForPath(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.tsx')) return 'TypeScript JSX';
+  if (lower.endsWith('.ts')) return 'TypeScript';
+  if (lower.endsWith('.jsx')) return 'JavaScript JSX';
+  if (lower.endsWith('.js')) return 'JavaScript';
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'Markdown';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'HTML';
+  if (lower.endsWith('.css')) return 'CSS';
+  if (lower.endsWith('.json')) return 'JSON';
+  return 'Plain Text';
+}
+
 export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview }: PreviewPaneProps) {
+  const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
+
+  if (isMobile) {
+    return (
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="preview-pane">
+        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <Monitor className="size-5" strokeWidth={1.75} aria-hidden />
+        </div>
+        <p className="text-sm font-medium text-foreground">桌面端专属功能</p>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          分屏代码预览、DOM 元素拾取与逐行代码评审仅在桌面端提供，请前往桌面端进行完整操作。
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col" data-testid="preview-pane">
@@ -65,6 +95,15 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
           </div>
         )}
       </div>
+      {active && active.kind === 'file' && (
+        <div
+          className="flex h-7 shrink-0 items-center justify-between border-t border-border bg-card/50 px-3 font-mono text-xs text-muted-foreground tabular-nums"
+          data-testid="preview-status-bar"
+        >
+          <span>{displayLanguageForPath(active.filePath)} · UTF-8</span>
+          <span>{active.focusLine ? `Ln ${active.focusLine}` : '只读预览'}</span>
+        </div>
+      )}
     </div>
   );
 }

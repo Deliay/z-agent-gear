@@ -46,7 +46,7 @@ const BASE_COMPONENTS = {
     // 保留 language-* class 供 pre 覆写识别；块级代码最终由 pre 覆写消费
     return (
       <code
-        className={`${className ? `${className} ` : ''}rounded bg-muted px-1.5 py-0.5 text-sm font-mono break-all`}
+        className={`${className ? `${className} ` : ''}rounded border border-code-border bg-code px-1.5 py-0.5 font-mono text-[0.875em] break-all`}
       >
         {children}
       </code>
@@ -76,13 +76,13 @@ const BASE_COMPONENTS = {
     const { node: _node, ...rest } = props;
     return (
       <div className="!my-2 overflow-x-auto">
-        <table className="border-collapse text-sm" {...rest} />
+        <table className="w-full border-collapse text-sm" {...rest} />
       </div>
     );
   },
   th(props: CompProps) {
     const { node: _node, ...rest } = props;
-    return <th className="border border-border px-2 py-1 text-left font-medium break-words" {...rest} />;
+    return <th className="border border-border bg-muted/50 px-2 py-1 text-left font-medium break-words" {...rest} />;
   },
   td(props: CompProps) {
     const { node: _node, ...rest } = props;
@@ -91,6 +91,53 @@ const BASE_COMPONENTS = {
   a(props: CompProps) {
     const { node: _node, ...rest } = props;
     return <a className="break-all text-info-text underline" target="_blank" rel="noreferrer" {...rest} />;
+  },
+  h1(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <h1 className="!mb-2 !mt-5 text-xl font-semibold tracking-tight text-foreground first:!mt-0" {...rest} />;
+  },
+  h2(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <h2 className="!mb-2 !mt-4 text-lg font-semibold tracking-tight text-foreground first:!mt-0" {...rest} />;
+  },
+  h3(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <h3 className="!mb-1.5 !mt-3 text-base font-semibold text-foreground first:!mt-0" {...rest} />;
+  },
+  h4(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <h4 className="!mb-1 !mt-3 text-sm font-semibold text-foreground first:!mt-0" {...rest} />;
+  },
+  h5(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <h5 className="!mb-1 !mt-2 text-sm font-medium text-foreground first:!mt-0" {...rest} />;
+  },
+  h6(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <h6 className="!mb-1 !mt-2 text-sm font-medium text-muted-foreground first:!mt-0" {...rest} />;
+  },
+  blockquote(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <blockquote className="!my-2 border-l-2 border-primary pl-3 text-muted-foreground" {...rest} />;
+  },
+  hr(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <hr className="!my-4 border-0 border-t border-border" {...rest} />;
+  },
+  img(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <img className="!my-2 h-auto max-w-full rounded-md border border-border" loading="lazy" {...rest} />;
+  },
+  del(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    return <del className="text-muted-foreground" {...rest} />;
+  },
+  input(props: CompProps) {
+    const { node: _node, ...rest } = props;
+    if (rest.type === 'checkbox') {
+      return <input className="mr-1.5 size-3.5 translate-y-0.5 accent-primary" {...rest} disabled />;
+    }
+    return <input {...rest} />;
   },
   strong(props: CompProps) {
     const { node: _node, ...rest } = props;

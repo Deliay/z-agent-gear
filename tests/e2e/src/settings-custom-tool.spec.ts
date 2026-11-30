@@ -31,8 +31,8 @@ test.describe('Settings Custom Tool E2E', () => {
     await expect(section.getByText('工作区', { exact: true })).toBeVisible();
     await expect(section.getByText('暂无自定义工具')).toBeVisible();
 
-    const nav = page.locator('nav[aria-label="设置导航"]');
-    await expect(nav.getByText('自定义工具', { exact: true })).toBeVisible();
+    const nav = page.locator('[data-testid="settings-category-rail"]');
+    await expect(nav.locator('button[data-category="mcp"]')).toHaveAttribute('data-active', 'true');
 
     const suffix = uniqueSuffix();
     const name = `e2e-tool-${suffix}`;

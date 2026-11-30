@@ -44,12 +44,12 @@ const toolCall: MergedToolCall = {
 };
 
 describe('场景 C 会话时间线（T-SESS-TL）', () => {
-  it('T-SESS-TL1: 用户消息为浅色圆角气泡（bg-muted/60，非品牌实色）', () => {
+  it('T-SESS-TL1: 用户消息为浅色圆角气泡（bg-muted/70，非品牌实色）', () => {
     render(<MessageItem message={userMessage} />);
     const bubble = screen.getByTestId('message-bubble');
     expect(bubble.getAttribute('data-direction')).toBe('user');
-    expect(bubble.className).toContain('bg-muted/60');
-    expect(bubble.className).toContain('rounded-lg');
+    expect(bubble.className).toContain('bg-muted/70');
+    expect(bubble.className).toContain('rounded-2xl');
     expect(bubble.className).not.toContain('bg-primary');
   });
 

@@ -9,7 +9,8 @@ test.describe('Settings GitHub Binding E2E', () => {
     await loginViaUI(page, username);
 
     await page.click('a[href="/settings"]');
-    await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="git"]').click();
+    await expect(page.locator('#github-section')).toBeVisible({ timeout: 5000 });
   });
 
   test('should show GitHub binding section in settings page', async ({ page }) => {

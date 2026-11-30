@@ -10,6 +10,14 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 
+vi.mock('@/components/ThemeToggle', () => ({
+  default: () => <div data-testid="theme-toggle" />,
+}));
+
+vi.mock('@/components/TodoListPanel', () => ({
+  TodoListPanel: () => <div data-testid="todo-list-panel" />,
+}));
+
 describe('ActivityRail 三层工作区一级导航轨', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -77,7 +85,7 @@ describe('ActivityRail 三层工作区一级导航轨', () => {
 
     const indicator = screen.getByTestId('rail-active-indicator');
     expect(indicator).toHaveClass('bg-primary');
-    expect(indicator).toHaveClass('w-0.5');
+    expect(indicator).toHaveClass('w-[3px]');
 
     const onlineCount = screen.getByTestId('rail-online-count');
     expect(onlineCount).toHaveTextContent('3');

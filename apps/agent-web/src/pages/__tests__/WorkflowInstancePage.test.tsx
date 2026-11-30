@@ -172,6 +172,8 @@ describe('WorkflowInstancePage 轮询刷新不打断输入', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    // D-07：默认视图改为画布；本组用例针对列表视图交互，显式固定为 list
+    localStorage.setItem('workflow-view-mode', 'list');
   });
 
   it('轮询 refetch（loading=true 且已有数据）时保持内容渲染，不卸载成 spinner', () => {
@@ -209,6 +211,7 @@ describe('WorkflowInstancePage 轮询刷新不打断输入', () => {
 describe('WorkflowInstancePage 节点失败强提醒', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
   });
 
   function makeFailedInstance(): WorkflowInstanceData {
@@ -257,6 +260,7 @@ describe('WorkflowInstancePage 节点失败强提醒', () => {
 describe('WorkflowInstancePage 删除实例', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
     mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
   });
 
@@ -296,6 +300,7 @@ describe('WorkflowInstancePage 删除实例', () => {
 describe('WorkflowInstancePage 实例状态与归档', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
   });
 
   it('无执行中节点时展示最后执行节点及其状态 badge', () => {
@@ -349,6 +354,7 @@ describe('WorkflowInstancePage 实例状态与归档', () => {
 describe('WorkflowInstancePage 实例改名（T-RNWEB）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
     mockRename.mockResolvedValue({});
   });
 
@@ -421,6 +427,7 @@ describe('WorkflowInstancePage 关联 Pull Request 与追加提示词', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    localStorage.setItem('workflow-view-mode', 'list');
   });
 
   it('渲染两个只读区块并可展开查看内容', () => {
@@ -516,6 +523,7 @@ describe('WorkflowInstancePage 关联 Pull Request 与追加提示词', () => {
 describe('WorkflowInstancePage 重试用尽（T-FE4）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
   });
 
   function makeRetryFailedInstance(): WorkflowInstanceData {
@@ -570,9 +578,43 @@ describe('WorkflowInstancePage 重试用尽（T-FE4）', () => {
   });
 });
 
+describe('WorkflowInstancePage 视图默认与文案（D-07）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
+
+  it('无持久化偏好时默认进入画布视图', () => {
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('workflow-graph-view')).toBeInTheDocument();
+    expect(screen.queryByTestId('blackboard-panel')).not.toBeInTheDocument();
+  });
+
+  it('视图切换文案为「画布 / 列表」，默认画布选中', () => {
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByRole('radio', { name: '画布' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: '列表' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('radio', { name: '拓扑图' })).not.toBeInTheDocument();
+  });
+
+  it('已持久化列表偏好时仍进入列表视图', () => {
+    localStorage.setItem('workflow-view-mode', 'list');
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('blackboard-panel')).toBeInTheDocument();
+    expect(screen.queryByTestId('workflow-graph-view')).not.toBeInTheDocument();
+  });
+});
+
 describe('WorkflowInstancePage 不可用与接续（T-WEB5）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
     searchParamsRef.current = new URLSearchParams('')
   });
 

@@ -1,17 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { NavLink } from 'react-router-dom';
-import { useQuery } from '@apollo/client/react';
-import { Archive, ChevronDown, ChevronRight } from 'lucide-react';
-import { GET_ARCHIVED_SESSIONS } from '@/graphql/queries';
+import { ShieldAlert } from 'lucide-react';
 import type {
-  GetArchivedSessionsQuery,
   HomeOverviewControllerData,
   SessionData,
   SessionReviewSummaryData,
+  TodoItemData,
 } from '@/graphql/types';
+import { sessionStatusVisual } from '@/lib/status-matrix';
 import { getStatusDotColor } from '../session/status-colors';
 import ReviewSection from './ReviewSection';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
+import { countPendingApprovals, pendingApprovalSessionIds } from './session-approvals';
 
 export interface SessionsPanelProps {
   sessions: SessionData[];
@@ -20,38 +20,111 @@ export interface SessionsPanelProps {
   filterQuery: string;
   onClearFilter: () => void;
   resolveWorkspaceName: (session: SessionData) => string;
+  /** 首页聚合待办（D-01/D-05 待介入徽标 + D-12 移动端待审批横幅同源数据） */
+  todos?: TodoItemData[];
+  /** 移动端布局（仅移动端展示置顶审批横幅） */
+  mobile?: boolean;
+}
+
+/** 将 ISO 时间戳格式化为侧边栏紧凑相对时间 */
+function formatRelativeTime(isoDate?: string | null): string {
+  if (!isoDate) return '';
+  const ts = new Date(isoDate).getTime();
+  if (Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay === 1) return '昨天';
+  if (diffDay < 30) return `${diffDay}d`;
+  return new Date(ts).toLocaleDateString('zh-CN');
 }
 
 /** 会话条目（活跃列表与已归档分组共用同一两行卡片结构） */
-function SessionListEntry({
+export function SessionListEntry({
   session,
+  controllerLabel,
   title,
   resolveWorkspaceName,
+  pendingApproval = false,
+  mobile = false,
 }: {
   session: SessionData;
+  controllerLabel?: string;
   title: string | undefined;
   resolveWorkspaceName: (session: SessionData) => string;
+  /** 存在待处理权限/问询（D-01/D-05，与桌面会话卡同源判定） */
+  pendingApproval?: boolean;
+  /** 移动端卡：状态文字徽标 + 时间下沉行 2；桌面保持 Stitch 02 布局 */
+  mobile?: boolean;
 }) {
   const wsName = resolveWorkspaceName(session);
   const displayTitle = session.title || '未命名会话';
+  const relativeTime = formatRelativeTime(session.updatedAt || session.createdAt);
+  const statusVisual = sessionStatusVisual(session.status);
+
   return (
     <li>
       <NavLink
         to={`/sessions/${session.id}`}
         title={title}
         className={({ isActive }) =>
-          `flex items-center gap-2 rounded-md px-2.5 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          `flex items-start gap-2 rounded-md border-l-[3px] px-2.5 py-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
             isActive
-              ? 'bg-sidebar-accent font-medium text-sidebar-foreground'
-              : 'text-sidebar-foreground hover:bg-sidebar-accent/70'
+              ? 'border-l-primary bg-primary/10 font-medium text-foreground'
+              : 'border-l-transparent text-sidebar-foreground hover:bg-sidebar-accent/60'
           }`
         }
       >
-        <span className={`h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
+        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
         <div className="min-w-0 flex-1">
-          <div className="truncate">{displayTitle}</div>
-          <div className="truncate text-xs text-muted-foreground">
-            {wsName || <span className="text-muted-foreground/60">未知工作区</span>}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-sm leading-snug">{displayTitle}</span>
+            {pendingApproval && (
+              <span
+                data-testid="session-pending-badge"
+                className="shrink-0 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning-text"
+              >
+                待介入
+              </span>
+            )}
+            {mobile && statusVisual.label && (
+              <span
+                data-testid="session-card-status-badge"
+                data-status={session.status}
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${statusVisual.badge}`}
+              >
+                {statusVisual.label}
+              </span>
+            )}
+            {!mobile && relativeTime && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {relativeTime}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+              {controllerLabel && (
+                <>
+                  <span>{controllerLabel}</span>
+                  <span> · </span>
+                </>
+              )}
+              {wsName ? (
+                <span>{wsName}</span>
+              ) : (
+                <span className="font-sans text-muted-foreground/60">未知工作区</span>
+              )}
+            </span>
+            {mobile && relativeTime && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {relativeTime}
+              </span>
+            )}
           </div>
         </div>
       </NavLink>
@@ -59,78 +132,29 @@ function SessionListEntry({
   );
 }
 
-/** 已归档会话：常驻折叠、无计数、首次点击展开按需懒加载 */
-function ArchivedSessionGroup({
-  controllers,
-  resolveWorkspaceName,
-}: {
-  controllers: Array<{ id: string; name: string; hostname: string }>;
-  resolveWorkspaceName: (session: SessionData) => string;
-}) {
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  const { data, loading, error, refetch } = useQuery<GetArchivedSessionsQuery>(GET_ARCHIVED_SESSIONS, {
-    skip: !archivedOpen,
-    fetchPolicy: 'cache-and-network',
-  });
-  const sessions = sortByUpdatedAtDesc(
-    (data?.sessions ?? []).map((session) => ({ ...session, updatedAt: session.updatedAt ?? '' })),
-  );
-
+/** 移动端会话列表置顶待审批横幅（D-12，复用首页待办数据源） */
+export function MobilePendingApprovalsBanner({ count }: { count: number }) {
   return (
-    <div className="shrink-0 border-t border-sidebar-border px-2 py-1.5">
-      <button
-        type="button"
-        className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => setArchivedOpen((prev) => !prev)}
-        aria-expanded={archivedOpen}
-      >
-        {archivedOpen ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
-        <Archive className="size-3.5 shrink-0" />
-        <span>已归档</span>
-      </button>
-      {archivedOpen && (
-        <div className="mt-1 max-h-48 overflow-y-auto pl-2">
-          {loading && sessions.length === 0 ? (
-            <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
-          ) : error ? (
-            <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
-              加载失败
-              <button
-                type="button"
-                className="ml-2 underline hover:text-foreground"
-                onClick={() => void refetch()}
-              >
-                重试
-              </button>
-            </div>
-          ) : sessions.length === 0 ? (
-            <p className="px-2.5 py-1.5 text-xs text-muted-foreground">暂无归档</p>
-          ) : (
-            <ul className="space-y-0.5" data-testid="sidebar-archived-session-list">
-              {sessions.map((session) => {
-                const controller = controllers.find((item) => item.id === session.controllerId);
-                return (
-                  <SessionListEntry
-                    key={session.id}
-                    session={session}
-                    title={
-                      controller
-                        ? `${session.title || '未命名会话'} · ${controller.name || controller.hostname}`
-                        : undefined
-                    }
-                    resolveWorkspaceName={resolveWorkspaceName}
-                  />
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+    <div
+      data-testid="mobile-pending-approvals-banner"
+      role="status"
+      className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 border-l-4 border-l-warning bg-warning/10 px-3 py-2.5 text-warning-text"
+    >
+      <ShieldAlert className="mt-0.5 size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+          <span className="tabular-nums">{count} 项待处理审批</span>
+          <span className="rounded-full bg-warning/20 px-1.5 py-0.5 text-xs">需人工裁决</span>
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          存在等待你处理的权限确认或人工审批，打开会话即可处理。
+        </p>
+      </div>
     </div>
   );
 }
 
-/** 会话领域专视图：置顶 Review 提醒 + 本地筛选后的活跃会话列表 + 底部按需归档 */
+/** 会话领域专视图：置顶 Review 提醒 + 本地筛选后的活跃会话列表 */
 export default function SessionsPanel({
   sessions,
   controllers,
@@ -138,11 +162,16 @@ export default function SessionsPanel({
   filterQuery,
   onClearFilter,
   resolveWorkspaceName,
+  todos = [],
+  mobile = false,
 }: SessionsPanelProps) {
   const sortedSessions = useMemo(
     () => sortByUpdatedAtDesc(sessions.map((session) => ({ ...session, updatedAt: session.updatedAt ?? '' }))),
     [sessions],
   );
+
+  const pendingSessionIds = useMemo(() => pendingApprovalSessionIds(todos), [todos]);
+  const pendingApprovalCount = useMemo(() => countPendingApprovals(todos), [todos]);
 
   const normalizedQuery = filterQuery.trim().toLowerCase();
   const filteredSessions = useMemo(() => {
@@ -160,6 +189,9 @@ export default function SessionsPanel({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {mobile && pendingApprovalCount > 0 && (
+          <MobilePendingApprovalsBanner count={pendingApprovalCount} />
+        )}
         <ReviewSection sessionReviews={sessionReviews} />
 
         {filteredSessions.length === 0 && normalizedQuery ? (
@@ -176,30 +208,34 @@ export default function SessionsPanel({
         ) : filteredSessions.length === 0 ? (
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">暂无活跃会话</p>
         ) : (
-          <ul className="space-y-0.5" data-testid="sidebar-session-list">
-            {filteredSessions.map((session) => {
-              const controller = controllers.find((item) => item.id === session.controllerId);
-              return (
-                <SessionListEntry
-                  key={session.id}
-                  session={session}
-                  title={
-                    controller
-                      ? `${session.title || '未命名会话'} · ${controller.name || controller.hostname}`
-                      : undefined
-                  }
-                  resolveWorkspaceName={resolveWorkspaceName}
-                />
-              );
-            })}
-          </ul>
+          <>
+            <div className="px-2 pb-1 pt-1 text-xs font-medium text-muted-foreground">
+              最近活动
+            </div>
+            <ul className="space-y-0.5" data-testid="sidebar-session-list">
+              {filteredSessions.map((session) => {
+                const controller = controllers.find((item) => item.id === session.controllerId);
+                const controllerLabel = controller?.name || controller?.hostname || session.controllerName || undefined;
+                return (
+                  <SessionListEntry
+                    key={session.id}
+                    session={session}
+                    controllerLabel={controllerLabel}
+                    title={
+                      controllerLabel
+                        ? `${session.title || '未命名会话'} · ${controllerLabel}`
+                        : undefined
+                    }
+                    resolveWorkspaceName={resolveWorkspaceName}
+                    pendingApproval={pendingSessionIds.has(session.id)}
+                    mobile={mobile}
+                  />
+                );
+              })}
+            </ul>
+          </>
         )}
       </div>
-
-      <ArchivedSessionGroup
-        controllers={controllers}
-        resolveWorkspaceName={resolveWorkspaceName}
-      />
     </div>
   );
 }

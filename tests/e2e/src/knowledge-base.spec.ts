@@ -437,15 +437,15 @@ test.describe('知识库', () => {
 
     const select = page.getByTestId('knowledge-base-history-select');
     await expect(select).toBeVisible();
-    const options = select.locator('option');
+    await select.click();
+    const options = page.getByRole('option');
     await expect(options).toHaveCount(4);
     // 第一项为最新（重建 CREATE）
     await expect(options.first()).toContainText('创建');
 
     const deleteOptions = options.filter({ hasText: '删除' });
     await expect(deleteOptions).toHaveCount(1);
-    const deleteValue = await deleteOptions.first().getAttribute('value');
-    await select.selectOption(deleteValue!);
+    await deleteOptions.first().click();
     await expect(page.getByTestId('knowledge-base-history-preview')).toContainText('第二版内容');
   });
 
@@ -468,11 +468,15 @@ test.describe('知识库', () => {
       await openKnowledgeBases(page);
       await page.getByRole('button', { name: `${kbName} 设置` }).click();
 
-      // 全库历史时间倒序（先创建 /a 再创建 /b）
+      // 全库历史时间倒序（先创建 /a 再创建 /b）：按文档路径语义锚定，避免位置索引
       const events = page.getByTestId('knowledge-base-event');
-      await expect(events.first()).toContainText('创建');
+      const latestEvent = events.filter({ hasText: '/b' });
+      await expect(latestEvent).toHaveCount(1);
+      await expect(latestEvent).toContainText('创建');
       await expect(events.first()).toContainText('/b');
-      await expect(events.nth(1)).toContainText('/a');
+      const earlierEvent = events.filter({ hasText: '/a' });
+      await expect(earlierEvent).toHaveCount(1);
+      await expect(earlierEvent).toContainText('创建');
 
       // 改权限为 NONE → developer 刷新后不可见
       await page.getByRole('radio', { name: /NONE/ }).check();
@@ -522,7 +526,8 @@ test.describe('知识库', () => {
     await page.goto(docUrl(kb.id, doc.path));
     await expect(page.getByTestId('knowledge-base-title')).toHaveText('重建文档');
     await page.getByRole('button', { name: '历史版本' }).click();
-    const options = page.getByTestId('knowledge-base-history-select').locator('option');
+    await page.getByTestId('knowledge-base-history-select').click();
+    const options = page.getByRole('option');
     await expect(options.filter({ hasText: '删除' })).toHaveCount(1);
     await expect(options).toHaveCount(3);
   });
@@ -550,10 +555,10 @@ test.describe('知识库', () => {
 
     // 历史版本含「移动」记录且路径位展示 fromPath → path
     await page.getByRole('button', { name: '历史版本' }).click();
-    const options = page.getByTestId('knowledge-base-history-select').locator('option');
+    await page.getByTestId('knowledge-base-history-select').click();
+    const options = page.getByRole('option');
     await expect(options.filter({ hasText: '移动' })).toHaveCount(1);
-    const moveValue = await options.filter({ hasText: '移动' }).first().getAttribute('value');
-    await page.getByTestId('knowledge-base-history-select').selectOption(moveValue!);
+    await options.filter({ hasText: '移动' }).first().click();
     const pathLine = page.getByTestId('knowledge-base-history-path');
     await expect(pathLine).toContainText('/origin');
     await expect(pathLine).toContainText('/moved/target');
@@ -567,8 +572,10 @@ test.describe('知识库', () => {
     await page.goto(docUrl(kb.id, '/origin'));
     await expect(page.getByTestId('knowledge-base-title')).toHaveText('重建文档');
     await page.getByRole('button', { name: '历史版本' }).click();
-    const rebornOptions = page.getByTestId('knowledge-base-history-select').locator('option');
+    await page.getByTestId('knowledge-base-history-select').click();
+    const rebornOptions = page.getByRole('option');
     await expect(rebornOptions).toHaveCount(1);
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
 
     // 目标被占用：提示「该路径已存在文档」并保持编辑态

@@ -2,17 +2,13 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { Code2, Copy, Minus, Plus, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import CodeBlock from './CodeBlock';
+import { useIsDark } from '../useIsDark';
 
 interface MermaidBlockProps {
   code: string;
 }
 
 type MermaidTheme = 'dark' | 'default';
-
-function detectTheme(): MermaidTheme {
-  if (typeof document === 'undefined') return 'default';
-  return document.documentElement.classList.contains('dark') ? 'dark' : 'default';
-}
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3;
@@ -24,17 +20,10 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
   const [loading, setLoading] = useState(true);
   const [showSource, setShowSource] = useState(false);
   const [zoom, setZoom] = useState(1);
-  const [theme, setTheme] = useState<MermaidTheme>(() => detectTheme());
+  const isDark = useIsDark();
+  const theme: MermaidTheme = isDark ? 'dark' : 'default';
   const rawId = useId();
   const renderId = useMemo(() => `mermaid-${rawId.replace(/[^a-zA-Z0-9]/g, '')}`, [rawId]);
-
-  // 主题跟随：documentElement 的 dark class 变化时更新 theme，effect 依赖 theme 触发重渲染
-  useEffect(() => {
-    if (typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(() => setTheme(detectTheme()));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,12 +84,12 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
 
   return (
     <div
-      className="group my-2 overflow-hidden rounded-md border border-border bg-background"
+      className="group my-2 overflow-hidden rounded-lg border border-code-border bg-code"
       data-testid="mermaid-block"
       data-theme={theme}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/60 px-2 py-1">
-        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">mermaid</span>
+      <div className="flex items-center justify-between gap-2 border-b border-code-border bg-code-header px-3 py-1">
+        <span className="min-w-0 truncate font-mono text-xs text-code-muted-foreground">mermaid</span>
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
@@ -108,7 +97,7 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
             title="缩小"
             onClick={() => adjustZoom(-ZOOM_STEP)}
             disabled={zoom <= MIN_ZOOM}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className="rounded p-1 text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground disabled:opacity-40"
           >
             <Minus className="size-3.5" />
           </button>
@@ -117,7 +106,7 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
             aria-label="重置缩放"
             title="重置缩放"
             onClick={() => setZoom(1)}
-            className="rounded px-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="rounded px-1 text-xs tabular-nums text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground"
             data-testid="mermaid-zoom-value"
           >
             {Math.round(zoom * 100)}%
@@ -128,7 +117,7 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
             title="放大"
             onClick={() => adjustZoom(ZOOM_STEP)}
             disabled={zoom >= MAX_ZOOM}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className="rounded p-1 text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground disabled:opacity-40"
           >
             <Plus className="size-3.5" />
           </button>
@@ -137,7 +126,7 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
             aria-label={showSource ? '查看图形' : '查看源码'}
             title={showSource ? '查看图形' : '查看源码'}
             onClick={() => setShowSource((prev) => !prev)}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="rounded p-1 text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground"
           >
             {showSource ? <RotateCcw className="size-3.5" /> : <Code2 className="size-3.5" />}
           </button>

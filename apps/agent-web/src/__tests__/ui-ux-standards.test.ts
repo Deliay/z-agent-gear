@@ -41,7 +41,7 @@ const TABULAR_CHECKLIST: Array<{ file: string; marker: string; note: string }> =
   { file: '/pages/BillingPage.tsx', marker: 'invoice.amount < 0', note: '金额表格数值列' },
   { file: '/pages/HomePage.tsx', marker: 'onlineControllers.length', note: 'KPI 统计卡' },
   { file: '/components/harness/HarnessLoginDialog.tsx', marker: 'formatRemaining(remaining)', note: '设备登录倒计时' },
-  { file: '/components/session/InteractionCard.tsx', marker: 'font-mono text-xs text-muted-foreground tabular-nums', note: '交互卡片倒计时' },
+  { file: '/components/session/InteractionCard.tsx', marker: 'font-mono text-xs text-warning-text tabular-nums', note: '交互卡片倒计时' },
   { file: '/components/session/UsageCard.tsx', marker: 'text-sm font-medium text-foreground tabular-nums', note: 'Token / 费用用量' },
   { file: '/components/settings/ModelItem.tsx', marker: 'data-testid="model-context-length"', note: '模型最长上下文' },
   { file: '/components/session/preview/ReviewPanel.tsx', marker: 'data-testid="review-file-count"', note: '评审文件计数' },
@@ -162,6 +162,46 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
 
     const mainTsx = findSource('/main.tsx') ?? '';
     expect(mainTsx).toContain("'@fontsource-variable/geist'");
+  });
+
+  it('T-UIUX-ATELIER-TOKENS: index.css 声明四级表面与自适应代码 / Diff / 终端 Token（亮暗双份）', async () => {
+    const fsSpecifier = 'node:fs';
+    const { readFileSync } = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (path: string, encoding: 'utf8') => string;
+    };
+    const css = readFileSync('src/index.css', 'utf8');
+    const darkIdx = css.indexOf('.dark {');
+    expect(darkIdx).toBeGreaterThan(0);
+    const light = css.slice(css.indexOf(':root {'), darkIdx);
+    const dark = css.slice(darkIdx);
+    for (const token of [
+      '--rail', '--sidebar', '--background', '--card', '--popover',
+      '--code', '--code-header', '--diff-add-bg', '--diff-del-bg', '--terminal-bg',
+      '--success-text', '--warning-text', '--destructive-text', '--info-text',
+    ]) {
+      expect(light, `light ${token}`).toContain(`${token}:`);
+      expect(dark, `dark ${token}`).toContain(`${token}:`);
+    }
+    expect(css).toContain('--color-code-header:');
+    expect(css).toContain('--color-diff-add-bg:');
+  });
+
+  it('T-UIUX-STATUS-TOKENS: status-tokens.ts 为唯一映射且零 Emoji / 零裸语义文字色', () => {
+    const source = findSource('/lib/status-tokens.ts') ?? '';
+    expect(source).toContain('resolveStatus');
+    expect(source).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+
+  it('T-UIUX-NO-RAW-EMOJI: 禁止业务组件出现原生 Emoji 图标（📄/🗑️/💭/⚠️），须使用 lucide-react', () => {
+    const rawEmojiRegex = /(?:📄|🗑️|💭|⚠️)/g;
+    const violations: string[] = [];
+    for (const [filePath, content] of Object.entries(agentWebSources)) {
+      const matches = content.match(rawEmojiRegex);
+      if (matches) {
+        violations.push(`${filePath}: ${[...new Set(matches)].join(', ')}`);
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
   it('T-UIUX-A11Y-ZH: 禁止在 sr-only 或 aria-label 中残留英文 Close / Loading… 文案', () => {

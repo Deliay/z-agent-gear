@@ -54,7 +54,8 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
     await expect(sidebar).toHaveCount(0);
 
     // Clicking a domain button in ActivityRail re-opens Context Panel and switches to focused domain view
-    await rail.getByRole('button', { name: '聚焦主机分区' }).click();
+    // v2 hosts 域 label 为「主机与网关」（aria-label「聚焦主机与网关分区」），用 §4.1 契约 testid 锚点定位
+    await rail.getByTestId('rail-item-hosts').click();
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByTestId('context-panel-domain-hosts')).toBeVisible();
     await expect(sidebar.getByTestId('context-panel-domain-sessions')).toHaveCount(0);
@@ -111,7 +112,7 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
       // 工作流节点徽标：DONE/READY 状态使用矩阵 badge（data-status 同时落在卡片与徽标）
       const instance = env.instances[0];
       await page.goto(`/workflows/${instance.id}`);
-      await page.getByRole('button', { name: '图表' }).click();
+      await page.getByRole('radio', { name: '拓扑图' }).click();
       const nodeId = instance.nodes[0]?.id;
       const badge = page.getByTestId(`node-status-badge-${nodeId}`);
       await expect(badge).toBeVisible({ timeout: 15000 });
@@ -126,24 +127,24 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
     }
   });
 
-  test('E2E-UIUX-5: 设置导航激活态 + 分组标题复核', async ({ page }) => {
+  test('E2E-UIUX-5: 设置导航激活态 + 7 大分类复核', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     const { username } = await registerUser(page, { prefix: 'uiux5' });
     await loginViaUI(page, username);
 
     await page.locator('[data-testid="activity-rail"]').getByRole('button', { name: '设置中心' }).click();
-    const settingsNav = page.locator('nav[aria-label="设置导航"]');
+    const settingsNav = page.locator('[data-testid="settings-category-rail"]');
     await expect(settingsNav).toBeVisible({ timeout: 15000 });
-    await expect(settingsNav.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+    await expect(settingsNav.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible();
 
-    for (const group of ['帐号', 'Git', '模型设置', '本地控制器', 'MCP', '工作流']) {
-      await expect(settingsNav.getByText(group, { exact: true }).first()).toBeVisible();
+    for (const category of ['账号与安全', 'Git 与 GitHub', '模型与供应商', '控制器与云电脑', 'MCP 与自定义工具', '工作流编排', '云存储']) {
+      await expect(settingsNav.getByRole('button', { name: category, exact: true })).toBeVisible();
     }
 
-    const modelButton = settingsNav.getByRole('button', { name: '可用模型' });
+    const modelButton = settingsNav.locator('button[data-category="models"]');
     await modelButton.click();
     await expect(modelButton).toHaveAttribute('data-active', 'true');
-    await expect(settingsNav.getByRole('button', { name: '帐号' })).not.toHaveAttribute('data-active', 'true');
+    await expect(settingsNav.locator('button[data-category="account"]')).not.toHaveAttribute('data-active', 'true');
   });
 
   test('E2E-UIUX-2: Settings navigation highlights active section and Controller Config displays breadcrumb header', async ({ page }) => {
@@ -155,17 +156,17 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
     try {
       await loginViaUI(page, username);
       await page.locator('[data-testid="activity-rail"]').getByRole('button', { name: '设置中心' }).click();
-      await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible({ timeout: 15000 });
 
-      const settingsNav = page.locator('nav[aria-label="设置导航"]');
+      const settingsNav = page.locator('[data-testid="settings-category-rail"]');
       await expect(settingsNav).toBeVisible();
 
-      // Default active section is '帐号'
-      const accountBtn = settingsNav.getByRole('button', { name: '帐号', exact: true });
+      // Default active section is 'account' (账号与安全)
+      const accountBtn = settingsNav.locator('button[data-category="account"]');
       await expect(accountBtn).toHaveAttribute('data-active', 'true');
 
-      // Clicking '控制器管理' updates active nav highlight
-      const controllerBtn = settingsNav.getByRole('button', { name: '控制器管理', exact: true });
+      // Clicking '控制器与云电脑' updates active nav highlight
+      const controllerBtn = settingsNav.locator('button[data-category="controllers"]');
       await controllerBtn.click();
       await expect(controllerBtn).toHaveAttribute('data-active', 'true');
       await expect(accountBtn).not.toHaveAttribute('data-active', 'true');
@@ -174,16 +175,17 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
       await page.goto(`/settings?controllerId=${controller.controllerId}`);
       const breadcrumb = page.locator('nav[aria-label="控制器配置面包屑"]');
       await expect(breadcrumb).toBeVisible({ timeout: 15000 });
-      await expect(breadcrumb).toContainText('控制器');
-      await expect(breadcrumb).toContainText('工作区配置');
+      await expect(breadcrumb).toContainText('设置中心');
+      await expect(breadcrumb).toContainText('控制器与云电脑');
 
-      // Switch controller config section and verify breadcrumb updates active leaf
-      await page.getByRole('button', { name: '可用 Harness 工具' }).click();
-      await expect(breadcrumb).toContainText('可用 Harness 工具');
+      // Switch controller config tab and verify active tab state
+      const harnessTab = page.getByTestId('config-tab-harness');
+      await harnessTab.click();
+      await expect(harnessTab).toHaveAttribute('aria-selected', 'true');
 
-      // Click breadcrumb '设置' to return to settings overview
-      await breadcrumb.getByRole('button', { name: '设置' }).click();
-      await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible();
+      // Click breadcrumb '设置中心' to return to settings overview
+      await page.getByTestId('breadcrumb-back-settings').click();
+      await expect(page.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible();
     } finally {
       controller.disconnect();
     }
@@ -198,10 +200,10 @@ test.describe('UI/UX Workspace Shell & Navigation E2E', () => {
       await page.goto(`/workflows/${instance.id}`);
 
       await expect(page.getByTestId('workflow-top-bar')).toBeVisible({ timeout: 15000 });
-      await expect(page.getByTestId('workflow-progress-badge')).toContainText('已完成');
+      await expect(page.getByTestId('workflow-progress-badge')).toHaveAttribute('aria-label', /已完成/);
 
-      // 切换图表模式并打开实例资源抽屉
-      await page.getByRole('button', { name: '图表' }).click();
+      // 切换拓扑图模式并打开实例资源抽屉
+      await page.getByRole('radio', { name: '拓扑图' }).click();
       await expect(page.getByTestId('workflow-inspector-toggle')).toBeVisible();
       await page.getByTestId('workflow-inspector-toggle').click();
       await expect(page.getByTestId('workflow-inspector-drawer')).toBeVisible();

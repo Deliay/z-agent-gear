@@ -5,6 +5,9 @@ type: Permanent
 
 # 整体前端设计优化
 
+> [!NOTE]
+> **历史版本（Superseded by v2）**：本文档记录 2026-07-21 第一代前端视觉升级。当前最新设计语言与体验规范请参见 [20261130-agent-web-redesign-v2.md](../draft/20261130-agent-web-redesign-v2.md) 与 [docs/engineering/design/20261130-design-system-spec.md](../../engineering/design/20261130-design-system-spec.md)。
+
 **功能名称**: 整体前端设计优化（设计语言升级与视觉重构）
 **PRD 版本**: v1.0
 **创建日期**: 2026-07-21

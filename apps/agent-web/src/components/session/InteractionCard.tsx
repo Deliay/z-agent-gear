@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
+import { Clock, Copy, ShieldAlert } from 'lucide-react';
+import { toast } from 'sonner';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { RESPOND_ELICITATION, RESPOND_PERMISSION } from '../../graphql/mutations';
@@ -13,6 +15,7 @@ import {
 } from '../../lib/elicitation-form';
 import type {
   ElicitationAction,
+  PermissionOptionData,
   PermissionToolCallData,
   RespondElicitationMutation,
   RespondPermissionMutation,
@@ -27,6 +30,25 @@ interface InteractionCardProps {
 }
 
 const SUMMARY_MAX_LENGTH = 200;
+
+/** 权限卡按钮收敛（D-02）：主「允许本次」/ 次「拒绝」+ 「始终允许」文字链 */
+interface PermissionActions {
+  allowOnce?: PermissionOptionData;
+  allowAlways?: PermissionOptionData;
+  reject?: PermissionOptionData;
+}
+
+function pickPermissionActions(options: PermissionOptionData[] | null): PermissionActions {
+  const list = options ?? [];
+  const byKind = (kind: string) => list.find((option) => option.kind === kind);
+  const allowOnce =
+    byKind('allow_once') ??
+    list.find((option) => option.kind.startsWith('allow') && option.kind !== 'allow_always');
+  const allowAlways = byKind('allow_always');
+  const reject =
+    byKind('reject_once') ?? list.find((option) => option.kind.startsWith('reject'));
+  return { allowOnce, allowAlways, reject };
+}
 
 /** 生成工具调用参数摘要：execute→命令、edit/write/delete→文件路径、其他→JSON 摘要 */
 function summarizeToolCall(toolCall: PermissionToolCallData | null): string | null {
@@ -146,6 +168,10 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
   const acceptedOption = interaction.response?.optionId
     ? (interaction.options ?? []).find((option) => option.optionId === interaction.response?.optionId)
     : null;
+  const permissionActions = useMemo(
+    () => pickPermissionActions(interaction.options),
+    [interaction.options],
+  );
   const rejectedSelection =
     interaction.kind === 'PERMISSION' &&
     effectiveStatus === 'ACCEPTED' &&
@@ -226,12 +252,17 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
       data-interaction-id={interaction.interactionId}
       data-testid={`interaction-card-${interaction.interactionId}`}
       data-status={effectiveStatus}
-      className="min-w-0 rounded-lg border bg-card p-3 text-card-foreground shadow-sm"
+      className="min-w-0 rounded-lg border border-l-4 border-l-warning bg-card p-4 text-card-foreground shadow-md"
     >
       <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-warning/15 text-warning-text">
+          <ShieldAlert className="size-4" aria-hidden="true" />
+        </span>
         <Badge variant="secondary">{interaction.kind === 'PERMISSION' ? '权限审批' : '提问'}</Badge>
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
-          {interaction.message || (interaction.kind === 'PERMISSION' ? 'Agent 请求权限' : 'Agent 请求输入')}
+          {interaction.kind === 'PERMISSION'
+            ? '需要执行权限确认'
+            : interaction.message || 'Agent 请求输入'}
         </span>
         <span
           data-testid="interaction-status"
@@ -244,12 +275,22 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             data-testid="interaction-countdown"
             role="timer"
             aria-live="off"
-            className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums"
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2 py-0.5 font-mono text-xs text-warning-text tabular-nums"
           >
+            <Clock className="size-3" aria-hidden="true" />
             {formatRemaining(remainingMs)}
           </span>
         )}
       </div>
+
+      {interaction.kind === 'PERMISSION' && (
+        <p
+          data-testid="permission-description"
+          className="mt-1 text-xs text-muted-foreground wrap-anywhere"
+        >
+          {interaction.message || 'Agent 请求执行以下操作'}
+        </p>
+      )}
 
       {interaction.kind === 'ELICITATION' && interaction.mode === 'url' && interaction.url && (
         <div className="mt-3 space-y-1 rounded-lg bg-muted p-3">
@@ -302,9 +343,28 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             </div>
           )}
           {toolCallSummary && (
-            <pre className="overflow-auto rounded bg-muted p-2 text-xs font-mono whitespace-pre-wrap break-all">
-              {toolCallSummary}
-            </pre>
+            <div className="flex items-start gap-2 rounded-lg border border-code-border bg-code px-3 py-2 text-code-foreground">
+              <pre className="min-w-0 flex-1 overflow-auto font-mono text-xs whitespace-pre-wrap break-all">
+                {interaction.toolCall?.kind === 'execute' ? `$ ${toolCallSummary}` : toolCallSummary}
+              </pre>
+              <button
+                type="button"
+                aria-label="复制命令"
+                title="复制命令"
+                onClick={async () => {
+                  try {
+                    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+                    await navigator.clipboard.writeText(toolCallSummary);
+                    toast.success('已复制');
+                  } catch {
+                    toast.error('复制失败');
+                  }
+                }}
+                className="shrink-0 rounded p-1 text-code-muted-foreground transition-colors hover:bg-code-hover hover:text-code-foreground"
+              >
+                <Copy className="size-3.5" />
+              </button>
+            </div>
           )}
           {interaction.toolCall?.locations && interaction.toolCall.locations.length > 0 && (
             <ul className="text-xs font-mono text-muted-foreground space-y-0.5">
@@ -325,40 +385,60 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
       )}
 
       {pending && (
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+        <div className="mt-3 flex flex-col gap-2">
           {interaction.kind === 'ELICITATION' && interaction.mode === 'url' ? (
-            <Button onClick={handleOpenUrl} disabled={responding || !interaction.url}>
-              打开链接
-            </Button>
-          ) : interaction.kind === 'ELICITATION' ? (
-            <Button onClick={() => handleElicitation('accept')} disabled={responding || missingRequired.length > 0}>
-              提交
-            </Button>
-          ) : (
-            (interaction.options ?? []).map((option) => (
-              <Button
-                key={option.optionId}
-                variant={option.kind.startsWith('allow') ? 'default' : 'destructive'}
-                onClick={() => handlePermission(option.optionId)}
-                disabled={responding}
-              >
-                {option.name}
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+              <Button onClick={handleOpenUrl} disabled={responding || !interaction.url}>
+                打开链接
               </Button>
-            ))
-          )}
-          {interaction.kind === 'ELICITATION' ? (
-            <>
+              <Button variant="outline" onClick={() => handleElicitation('cancel')} disabled={responding}>
+                取消
+              </Button>
+            </div>
+          ) : interaction.kind === 'ELICITATION' ? (
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+              <Button onClick={() => handleElicitation('accept')} disabled={responding || missingRequired.length > 0}>
+                提交
+              </Button>
               <Button variant="destructive" onClick={() => handleElicitation('decline')} disabled={responding}>
                 拒绝
               </Button>
               <Button variant="outline" onClick={() => handleElicitation('cancel')} disabled={responding}>
                 取消
               </Button>
-            </>
+            </div>
           ) : (
-            <Button variant="outline" onClick={() => handlePermission()} disabled={responding}>
-              取消
-            </Button>
+            <>
+              <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                {permissionActions.allowOnce && (
+                  <Button
+                    onClick={() => handlePermission(permissionActions.allowOnce?.optionId)}
+                    disabled={responding}
+                  >
+                    允许本次
+                  </Button>
+                )}
+                {permissionActions.reject && (
+                  <Button
+                    variant="outline"
+                    onClick={() => handlePermission(permissionActions.reject?.optionId)}
+                    disabled={responding}
+                  >
+                    拒绝
+                  </Button>
+                )}
+              </div>
+              {permissionActions.allowAlways && (
+                <button
+                  type="button"
+                  className="self-start text-xs font-medium text-primary underline-offset-4 hover:underline disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => handlePermission(permissionActions.allowAlways?.optionId)}
+                  disabled={responding}
+                >
+                  始终允许当前会话自动放行
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

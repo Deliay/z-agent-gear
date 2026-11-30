@@ -68,9 +68,11 @@ describe('DiffView', () => {
 
     const removedRow = screen.getByText('−').parentElement as HTMLElement;
     const addedRow = screen.getByText('+').parentElement as HTMLElement;
-    expect(removedRow.className).toContain('bg-destructive/10');
-    expect(addedRow.className).toContain('bg-success/10');
+    expect(removedRow.className).toContain('bg-diff-del-bg');
+    expect(addedRow.className).toContain('bg-diff-add-bg');
     expect(container.querySelector('[data-testid="diff-view"]')).toBeTruthy();
+    expect(screen.getByText('+1')).toBeDefined();
+    expect(screen.getByText('−1')).toBeDefined();
   });
 
   it('should show a truncation notice for very large diffs', () => {

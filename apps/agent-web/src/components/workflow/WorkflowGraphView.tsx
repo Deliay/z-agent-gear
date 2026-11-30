@@ -3,6 +3,7 @@ import { useQuery } from '@apollo/client/react'
 import {
   ReactFlow,
   Background,
+  BackgroundVariant,
   Controls,
   MiniMap,
   useNodesState,
@@ -175,9 +176,9 @@ export default function WorkflowGraphView({
         fitViewOptions={{ padding: 0.2 }}
         minZoom={0.2}
         attributionPosition="bottom-left"
-        className="h-full w-full"
+        className="h-full w-full bg-background"
       >
-        <Background />
+        <Background variant={BackgroundVariant.Dots} gap={18} size={1.25} color="var(--color-border)" />
         <Controls className="!border-border !bg-card !text-foreground !shadow-sm [&>button]:!border-border [&>button]:!bg-card [&>button]:!fill-foreground hover:[&>button]:!bg-accent" />
         <MiniMap
           pannable

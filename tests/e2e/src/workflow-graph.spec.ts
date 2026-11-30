@@ -28,7 +28,7 @@ test.describe('工作流图表 UI 四期', () => {
 
   async function openGraph(page: Page, instanceId: string) {
     await page.goto(`/workflows/${instanceId}`)
-    await page.getByRole('button', { name: '图表' }).click()
+    await page.getByRole('radio', { name: '拓扑图' }).click()
     await expect(page.locator('.react-flow')).toBeVisible({ timeout: 15000 })
   }
 
@@ -356,7 +356,7 @@ test.describe('工作流迭代 · 图表自动定位与抽屉排序', () => {
 
   async function openGraph(page: Page, instanceId: string) {
     await page.goto(`/workflows/${instanceId}`)
-    await page.getByRole('button', { name: '图表' }).click()
+    await page.getByRole('radio', { name: '拓扑图' }).click()
     await expect(page.locator('.react-flow')).toBeVisible({ timeout: 15000 })
   }
 

@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom';
+import { ShieldAlert } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -34,17 +35,20 @@ export function PermissionDialog({ open, onOpenChange, todo }: PermissionDialogP
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className="max-w-xl border-l-4 border-l-warning">
         <DialogHeader>
-          <DialogTitle>{todo.title}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <ShieldAlert className="size-4 shrink-0 text-warning-text" strokeWidth={1.75} aria-hidden="true" />
+            <span>{todo.title}</span>
+          </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4" data-testid="permission-notice">
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm text-foreground">
             {todo.description || toolCallTitle || 'Agent 请求执行操作，需要你的确认。'}
           </p>
 
-          <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          <p className="rounded-lg border border-warning/25 bg-warning/10 px-3 py-2 text-xs text-warning-text">
             该请求将在约 15 分钟后过期；请在会话内的权限审批卡片中选择。
           </p>
 

@@ -25,7 +25,8 @@ export interface PreviewTabBarProps {
 }
 
 function tabLabel(tab: PreviewTab): string {
-  if (tab.kind === 'review') return `Review ${tab.reviewId.slice(-6)}`;
+  // Review 标签对齐 Stitch「变更审查」语义；reviewId 仅作内部锚点，不暴露给用户
+  if (tab.kind === 'review') return '变更审查';
   const name = tab.filePath.split('/').pop() ?? tab.filePath;
   return name;
 }
@@ -33,39 +34,46 @@ function tabLabel(tab: PreviewTab): string {
 export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, onClose }: PreviewTabBarProps) {
   if (tabs.length === 0) return null;
   return (
-    <div className="flex items-center gap-1 overflow-x-auto border-b border-border px-1 py-1" data-testid="preview-tab-bar">
-      {tabs.map((tab) => (
-        <div
-          key={tab.id}
-          className={`flex shrink-0 items-center gap-1 rounded-sm px-2 py-1 text-xs ${tab.id === activeTabId ? 'bg-muted font-medium' : 'text-muted-foreground hover:bg-muted/50'}`}
-          data-testid="preview-tab"
-          data-active={tab.id === activeTabId}
-          data-tab-kind={tab.kind}
-        >
-          <button type="button" className="min-w-0 truncate" onClick={() => onActivate(tab.id)}>
-            {tab.kind === 'review' && (
-              <span
-                className={`mr-1 ${REVIEW_STATUS_CLASSES[reviewStatuses[tab.reviewId] ?? 'PENDING']}`}
-                data-testid="review-tab-status"
-                data-review-status={reviewStatuses[tab.reviewId] ?? 'PENDING'}
-              >
-                ●
-              </span>
-            )}
-            {tabLabel(tab)}
-            {tab.kind === 'file' && tab.pinned && <span className="ml-1 text-xs text-muted-foreground">常开</span>}
-            {tab.kind === 'file' && !tab.pinned && <span className="ml-1 text-xs text-muted-foreground">预览</span>}
-          </button>
-          <button
-            type="button"
-            className="text-muted-foreground hover:text-destructive-text"
-            onClick={() => onClose(tab.id)}
-            data-testid="preview-tab-close"
+    <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-card/50 px-2 py-1.5" data-testid="preview-tab-bar">
+      {tabs.map((tab) => {
+        const isActive = tab.id === activeTabId;
+        return (
+          <div
+            key={tab.id}
+            className={`flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors ${isActive ? 'bg-muted font-medium text-foreground shadow-2xs' : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground'}`}
+            data-testid="preview-tab"
+            data-active={isActive}
+            data-tab-kind={tab.kind}
           >
-            ×
-          </button>
-        </div>
-      ))}
+            <button type="button" className="inline-flex min-w-0 items-center gap-1.5 truncate" onClick={() => onActivate(tab.id)}>
+              {tab.kind === 'file' && isActive && (
+                <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
+              )}
+              {tab.kind === 'review' && (
+                <span
+                  className={REVIEW_STATUS_CLASSES[reviewStatuses[tab.reviewId] ?? 'PENDING']}
+                  data-testid="review-tab-status"
+                  data-review-status={reviewStatuses[tab.reviewId] ?? 'PENDING'}
+                >
+                  ●
+                </span>
+              )}
+              <span>{tabLabel(tab)}</span>
+              {tab.kind === 'file' && tab.pinned && <span className="text-xs text-muted-foreground">常开</span>}
+              {tab.kind === 'file' && !tab.pinned && <span className="text-xs text-muted-foreground">预览</span>}
+            </button>
+            <button
+              type="button"
+              className="text-muted-foreground transition-colors hover:text-destructive-text"
+              onClick={() => onClose(tab.id)}
+              data-testid="preview-tab-close"
+              aria-label="关闭标签"
+            >
+              ×
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }

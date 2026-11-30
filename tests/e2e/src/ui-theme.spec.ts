@@ -73,25 +73,23 @@ test.describe('UI Theme and Component Tests', () => {
     const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
     await expect(sidebar).toBeVisible();
 
-    // 点击待办事项按钮
-    const bellButton = sidebar.locator('button[aria-label="待办事项"]');
-    if (await bellButton.isVisible()) {
-      await bellButton.click();
+    // 待办铃铛已迁至 ActivityRail（不在侧边栏内），按语义 aria-label 定位并真实断言弹层
+    const bellButton = page.getByRole('button', { name: '待办事项' });
+    await expect(bellButton).toBeVisible();
+    await bellButton.click();
+    await expect(page.getByRole('heading', { name: '待办事项' })).toBeVisible({ timeout: 5000 });
 
-      // 检查Popover是否显示
-      const popover = page.locator('.fixed.z-50.rounded-xl.bg-popover');
-      if (await popover.isVisible()) {
-        // 检查Popover是否在可视范围内
-        const popoverBox = await popover.boundingBox();
-        const viewport = page.viewportSize();
+    // Popover 必须打开且完整落在视口内（v2 Popover 容器为 rounded-lg bg-popover）
+    const popover = page.locator('.fixed.z-50.bg-popover');
+    await expect(popover).toBeVisible();
+    const popoverBox = await popover.boundingBox();
+    const viewport = page.viewportSize();
 
-        if (popoverBox && viewport) {
-          expect(popoverBox.x).toBeGreaterThanOrEqual(0);
-          expect(popoverBox.y).toBeGreaterThanOrEqual(0);
-          expect(popoverBox.x + popoverBox.width).toBeLessThanOrEqual(viewport.width);
-          expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(viewport.height);
-        }
-      }
-    }
+    expect(popoverBox).not.toBeNull();
+    expect(viewport).not.toBeNull();
+    expect(popoverBox!.x).toBeGreaterThanOrEqual(0);
+    expect(popoverBox!.y).toBeGreaterThanOrEqual(0);
+    expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(viewport!.width);
+    expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(viewport!.height);
   });
 });

@@ -5,6 +5,9 @@ type: Permanent
 
 # Web 端移动端布局适配
 
+> [!NOTE]
+> **历史版本（Superseded by v2）**：本文档记录 2026-05-27 初代移动端适配方案。当前最新移动端极简核心规范（4 Tab 底栏与桌面专属裁剪矩阵）请参见 [20261130-mobile-minimal-core-spec.md](../../engineering/design/20261130-mobile-minimal-core-spec.md)。
+
 **功能名称**: 移动端布局
 **PRD 版本**: v1.0
 **创建日期**: 2026-05-27

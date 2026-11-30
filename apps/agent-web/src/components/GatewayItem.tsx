@@ -36,7 +36,7 @@ export default function GatewayItem({ gateway, controllerId }: GatewayItemProps)
   return (
     <li className="flex items-center gap-2 rounded px-3 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-accent">
       <span className="flex-1 truncate">{gateway.name}</span>
-      <span className="text-xs text-muted-foreground">:{gateway.port}</span>
+      <span className="text-xs tabular-nums text-muted-foreground">:{gateway.port}</span>
       <span
         className={`text-xs ${
           gateway.status === 'active' ? 'text-success-text' : 'text-muted-foreground'

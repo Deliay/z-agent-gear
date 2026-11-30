@@ -23,13 +23,16 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Input } from '@/components/ui/input'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import MobileBackButton from '@/components/MobileBackButton'
+import { useIsMobile } from '@/hooks/useIsMobile'
 import { formatDateTime } from '@/lib/format'
 import { itemFormula, segmentLabel, unitLabel } from '@/lib/billing-format'
 
 export default function BillingPage() {
+  const isMobile = useIsMobile()
   const [granularity, setGranularity] = useState<'hour' | 'day'>('day')
   const range = useMemo(() => {
     const to = new Date()
@@ -120,17 +123,17 @@ export default function BillingPage() {
 
   if (accountQuery.loading && !account) {
     return (
-      <div className="container mx-auto max-w-4xl p-6">
+      <div className="container mx-auto max-w-6xl p-4 md:p-6">
         <p className="text-sm text-muted-foreground">费用数据加载中…</p>
       </div>
     )
   }
 
   return (
-    <div className="container mx-auto max-w-4xl space-y-6 p-6">
+    <div className="container mx-auto max-w-6xl space-y-6 p-4 md:p-6" data-testid="billing-page">
       <div className="flex items-center gap-2">
         <MobileBackButton to="/" />
-        <h1 className="font-heading text-xl font-medium">我的费用</h1>
+        <h1 className="font-heading text-xl font-semibold tracking-tight">我的费用</h1>
       </div>
 
       {accountQuery.error && (
@@ -148,28 +151,32 @@ export default function BillingPage() {
             <CardContent className="space-y-3">
               {account.availableBalance < 0 && (
                 <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive-text">
-                  账户已欠费（可用余额 {account.availableBalance.toFixed(2)} credits），
+                  账户已欠费（可用余额 <span className="tabular-nums">{account.availableBalance.toFixed(2)}</span> credits），
                   请联系系统管理员充值；持续欠费将导致云端容器被强制销毁。
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-4">
                 <div>
-                  <div className="text-muted-foreground">可用余额</div>
-                  <div className={account.availableBalance < 0 ? 'text-destructive-text tabular-nums' : 'tabular-nums'}>
+                  <div className="text-xs text-muted-foreground">可用余额</div>
+                  <div className={account.availableBalance < 0 ? 'text-base font-semibold text-destructive-text tabular-nums' : 'text-base font-semibold tabular-nums'}>
                     {account.availableBalance.toFixed(2)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-muted-foreground">现金</div>
-                  <div className="tabular-nums">{account.cashBalance.toFixed(2)}</div>
+                  <div className="text-xs text-muted-foreground">现金</div>
+                  <div className="text-base font-semibold tabular-nums">{account.cashBalance.toFixed(2)}</div>
                 </div>
                 <div>
-                  <div className="text-muted-foreground">冻结</div>
-                  <div className="tabular-nums">{account.frozenAmount.toFixed(2)}</div>
+                  <div className="text-xs text-muted-foreground">冻结</div>
+                  <div className="text-base font-semibold tabular-nums">{account.frozenAmount.toFixed(2)}</div>
                 </div>
                 <div>
-                  <div className="text-muted-foreground">状态</div>
-                  <div>{account.insufficientSince ? '欠费中' : '正常'}</div>
+                  <div className="text-xs text-muted-foreground">状态</div>
+                  <div className="mt-0.5">
+                    <Badge variant={account.insufficientSince ? 'destructive' : 'success'}>
+                      {account.insufficientSince ? '欠费中' : '正常'}
+                    </Badge>
+                  </div>
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">
@@ -178,6 +185,65 @@ export default function BillingPage() {
             </CardContent>
           </Card>
       )}
+
+      {isMobile ? (
+        <>
+          <Card data-testid="billing-mobile-invoices">
+            <CardHeader>
+              <CardTitle>最近账单</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {invoicesQuery.loading && !invoicesQuery.data ? (
+                <p className="text-sm text-muted-foreground">加载中…</p>
+              ) : invoicesQuery.error ? (
+                <div className="space-y-2 text-sm text-destructive-text">
+                  <p>账单加载失败：{invoicesQuery.error.message}</p>
+                  <Button size="sm" variant="outline" onClick={() => void invoicesQuery.refetch()}>
+                    重试
+                  </Button>
+                </div>
+              ) : invoices.length === 0 ? (
+                <p className="text-sm text-muted-foreground">暂无账单</p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {invoices.slice(0, 10).map((invoice) => (
+                    <li key={invoice.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <Badge variant="outline">
+                            {invoice.category === 'container' ? '容器' : invoice.category === 'model' ? '模型' : invoice.category === 'storage' ? '存储' : '手工'}
+                          </Badge>
+                          <span className="truncate text-sm font-medium">{invoice.description}</span>
+                        </div>
+                        <div className="text-xs tabular-nums text-muted-foreground">
+                          {formatDateTime(invoice.createdAt)}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <span className={`text-sm font-medium tabular-nums ${invoice.amount < 0 ? 'text-destructive-text' : invoice.type === 'recharge' ? 'text-success-text' : ''}`}>
+                          {invoice.amount.toFixed(2)}
+                        </span>
+                        {(invoice.type === 'charge' || invoice.receiptId) && (
+                          <Button size="sm" variant="ghost" onClick={() => setReceiptInvoice(invoice)}>
+                            收据
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card variant="subtle" data-testid="billing-mobile-desktop-notice">
+            <CardContent className="py-4 text-xs text-muted-foreground">
+              完整账单筛选、模型调用明细、消费汇总图表与 API Key 管理请在桌面端访问。
+            </CardContent>
+          </Card>
+        </>
+      ) : (
+        <>
 
       <Card>
         <CardHeader>
@@ -207,39 +273,47 @@ export default function BillingPage() {
                 }}
               />
             </label>
-            <label className="space-y-1">
+            <div className="space-y-1">
               <span className="block text-muted-foreground">类型</span>
-              <select
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
-                value={invoiceType}
-                onChange={(event) => {
-                  setInvoiceType(event.target.value as 'charge' | 'recharge' | 'adjust' | '')
-                  setInvoicePage(1)
-                }}
-              >
-                <option value="">全部</option>
-                <option value="charge">消费</option>
-                <option value="recharge">充值</option>
-                <option value="adjust">调整</option>
-              </select>
-            </label>
-            <label className="space-y-1">
+              <div className="max-w-full overflow-x-auto">
+                <SegmentedControl
+                  aria-label="账单类型"
+                  size="sm"
+                  value={invoiceType}
+                  onValueChange={(value) => {
+                    setInvoiceType(value as 'charge' | 'recharge' | 'adjust' | '')
+                    setInvoicePage(1)
+                  }}
+                  options={[
+                    { value: '', label: '全部' },
+                    { value: 'charge', label: '消费' },
+                    { value: 'recharge', label: '充值' },
+                    { value: 'adjust', label: '调整' },
+                  ]}
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
               <span className="block text-muted-foreground">来源</span>
-              <select
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
-                value={invoiceCategory}
-                onChange={(event) => {
-                  setInvoiceCategory(event.target.value as 'container' | 'model' | 'manual' | 'storage' | '')
-                  setInvoicePage(1)
-                }}
-              >
-                <option value="">全部</option>
-                <option value="container">容器</option>
-                <option value="model">模型</option>
-                <option value="manual">手工</option>
-                <option value="storage">存储</option>
-              </select>
-            </label>
+              <div className="max-w-full overflow-x-auto">
+                <SegmentedControl
+                  aria-label="账单来源"
+                  size="sm"
+                  value={invoiceCategory}
+                  onValueChange={(value) => {
+                    setInvoiceCategory(value as 'container' | 'model' | 'manual' | 'storage' | '')
+                    setInvoicePage(1)
+                  }}
+                  options={[
+                    { value: '', label: '全部' },
+                    { value: 'container', label: '容器' },
+                    { value: 'model', label: '模型' },
+                    { value: 'manual', label: '手工' },
+                    { value: 'storage', label: '存储' },
+                  ]}
+                />
+              </div>
+            </div>
           </div>
           {invoicesQuery.loading && !invoicesQuery.data ? (
             <p className="text-sm text-muted-foreground">加载中…</p>
@@ -272,7 +346,7 @@ export default function BillingPage() {
                   {invoices.map((invoice) => (
                     <tr key={invoice.id} className="border-b last:border-0">
                       <td className="py-2 pr-3 tabular-nums">{invoice.seq}</td>
-                      <td className="py-2 pr-3 text-xs tabular-nums text-muted-foreground">
+                      <td className="py-2 pr-3 text-sm tabular-nums text-muted-foreground">
                         {formatDateTime(invoice.createdAt)}
                       </td>
                       <td className="py-2 pr-3">
@@ -348,7 +422,7 @@ export default function BillingPage() {
                 <tbody>
                   {calls.map((call) => (
                     <tr key={call.id} className="border-b last:border-0">
-                      <td className="py-2 pr-3 text-xs tabular-nums text-muted-foreground">{formatDateTime(call.startedAt)}</td>
+                      <td className="py-2 pr-3 text-sm tabular-nums text-muted-foreground">{formatDateTime(call.startedAt)}</td>
                       <td className="py-2 pr-3">{call.modelName || call.modelId}</td>
                       <td className="py-2 pr-3 text-right tabular-nums">
                         {call.inputTokens}/{call.cachedInputTokens}/{call.outputTokens}
@@ -359,7 +433,9 @@ export default function BillingPage() {
                           variant={
                             call.status === 'aborted' || call.status === 'failed'
                               ? 'destructive'
-                              : 'outline'
+                              : call.status === 'started'
+                                ? 'warning'
+                                : 'success'
                           }
                         >
                           {call.status === 'aborted'
@@ -393,14 +469,16 @@ export default function BillingPage() {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>消费汇总</CardTitle>
-          <div className="flex gap-1">
-            <Button size="sm" variant={granularity === 'hour' ? 'default' : 'outline'} onClick={() => setGranularity('hour')}>
-              小时
-            </Button>
-            <Button size="sm" variant={granularity === 'day' ? 'default' : 'outline'} onClick={() => setGranularity('day')}>
-              天
-            </Button>
-          </div>
+          <SegmentedControl
+            aria-label="汇总粒度"
+            size="sm"
+            value={granularity}
+            onValueChange={(value) => setGranularity(value as 'hour' | 'day')}
+            options={[
+              { value: 'hour', label: '小时' },
+              { value: 'day', label: '天' },
+            ]}
+          />
         </CardHeader>
         <CardContent className="space-y-2">
           {rollupsQuery.error ? (
@@ -417,7 +495,7 @@ export default function BillingPage() {
           ) : (
             rollups.map((item) => (
               <div key={item.bucketStart} className="space-y-1">
-                <div className="flex justify-between text-xs text-muted-foreground">
+                <div className="flex justify-between text-sm text-muted-foreground">
                   <span className="tabular-nums">{formatDateTime(item.bucketStart)}</span>
                   <span className="tabular-nums">
                     消费 {item.chargeTotal.toFixed(2)} · {item.chargeCount} 笔
@@ -425,7 +503,7 @@ export default function BillingPage() {
                 </div>
                 <div className="h-2 rounded bg-muted">
                   <div
-                    className="h-2 rounded bg-primary/70"
+                    className="h-2 rounded bg-primary"
                     style={{ width: `${(item.chargeTotal / maxRollup) * 100}%` }}
                   />
                 </div>
@@ -447,7 +525,7 @@ export default function BillingPage() {
             </Button>
           </div>
           {secret && (
-            <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs">
+            <div className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
               <div className="mb-1 font-medium">完整 Key 仅显示一次，请立即保存：</div>
               <code className="break-all">{secret}</code>
               <Button size="sm" variant="ghost" className="mt-2" onClick={() => setSecret(null)}>
@@ -462,12 +540,12 @@ export default function BillingPage() {
               {keys.map((key) => (
                 <li key={key.id} className="flex items-center justify-between gap-2 text-sm">
                   <span>
-                    {key.name} <span className="font-mono text-xs text-muted-foreground">{key.keyPrefix}…</span>
+                    {key.name} <span className="font-mono text-sm text-muted-foreground">{key.keyPrefix}…</span>
                   </span>
                   <span className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
+                    <Badge variant={key.status === 'active' ? 'success' : 'outline'}>
                       {key.status === 'active' ? '有效' : '已吊销'}
-                    </span>
+                    </Badge>
                     {key.status === 'active' && (
                       <Button size="sm" variant="outline" onClick={() => setRevokeTarget(key.id)}>
                         吊销
@@ -480,6 +558,8 @@ export default function BillingPage() {
           )}
         </CardContent>
       </Card>
+        </>
+      )}
 
       <ConfirmDialog
         open={revokeTarget !== null}
@@ -516,7 +596,7 @@ export default function BillingPage() {
               </div>
               <div className="space-y-1 border-t pt-2">
                 {receiptInvoice.items.map((item, index) => (
-                  <div key={`${item.productId}-${index}`} className="flex justify-between gap-2 text-xs">
+                  <div key={`${item.productId}-${index}`} className="flex justify-between gap-2 text-sm">
                     <span>
                       {item.productId}
                       {item.segment ? `（${segmentLabel(item.segment)}）` : ''}

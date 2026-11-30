@@ -52,6 +52,17 @@ describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
     expect(onClose).toHaveBeenCalledWith('t2');
   });
 
+  it('T-D04: 文件预览 Tab 与「变更审查」Review Tab 并存（Stitch 形态）', () => {
+    render(
+      <PreviewTabBar tabs={tabs} activeTabId="t1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    const items = screen.getAllByTestId('preview-tab');
+    expect(items[0].textContent).toContain('a.ts');
+    expect(items[0].textContent).toContain('常开');
+    expect(items[1].textContent).toContain('预览');
+    expect(items[2].textContent).toContain('变更审查');
+  });
+
   it('空标签不渲染', () => {
     render(<PreviewTabBar tabs={[]} activeTabId={null} reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />);
     expect(screen.queryByTestId('preview-tab-bar')).toBeNull();
