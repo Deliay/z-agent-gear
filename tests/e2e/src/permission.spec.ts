@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { io as SocketIOClient, type Socket } from 'socket.io-client';
 import { registerUser } from './helpers';
+import { emitPermissionRequest } from './fixtures/conversation-fixtures';
 
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:4001';
@@ -203,14 +204,15 @@ test.describe('ACP Permission Reminder E2E', () => {
     await loginViaUI(page, username);
 
     const permissionRequestId = `perm_dialog_${Date.now()}`;
-    socket.emit('acp:permission', {
+    // D-02：夹具携带完整 ToolCall（title/kind/rawInput），与视觉复验 02/06 屏同源
+    emitPermissionRequest(socket, {
       requestId: permissionRequestId,
       sessionId,
-      toolCall: { toolCallId: 'call_dialog_001' },
-      options: [
-        { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-      ],
+      toolCallId: 'call_dialog_001',
+      title: 'Bash: pnpm exec playwright test',
+      kind: 'execute',
+      rawInput: { command: 'pnpm exec playwright test' },
+      locations: [{ path: 'tests/e2e/src/permission.spec.ts', line: 205 }],
     });
 
     await page.waitForTimeout(3000);
@@ -229,6 +231,11 @@ test.describe('ACP Permission Reminder E2E', () => {
     await expect(card.getByRole('button', { name: 'Allow once' })).toBeVisible();
     await expect(card.getByRole('button', { name: 'Reject' })).toBeVisible();
     await expect(card.getByRole('button', { name: '取消' })).toBeVisible();
+    // D-02：权限卡全形态（标题行 + kind 徽标 + `$ 命令` 摘要 + 位置），由夹具载荷驱动
+    await expect(card.getByText('Bash: pnpm exec playwright test', { exact: true })).toBeVisible();
+    await expect(card.getByText('execute', { exact: true })).toBeVisible();
+    await expect(card.getByText(/\$ pnpm exec playwright test/)).toBeVisible();
+    await expect(card.getByText('tests/e2e/src/permission.spec.ts:205', { exact: true })).toBeVisible();
 
     disconnect();
   });
@@ -344,20 +351,14 @@ test.describe('ACP Permission Reminder E2E', () => {
     await loginViaUI(page, username);
 
     const permissionRequestId = `perm_detail_${Date.now()}`;
-    socket.emit('acp:permission', {
+    emitPermissionRequest(socket, {
       requestId: permissionRequestId,
       sessionId,
-      toolCall: {
-        toolCallId: 'call_detail_e2e',
-        title: 'Bash: npm run danger',
-        kind: 'execute',
-        rawInput: { command: 'npm run danger' },
-        locations: [{ path: 'src/index.ts', line: 42 }],
-      },
-      options: [
-        { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-      ],
+      toolCallId: 'call_detail_e2e',
+      title: 'Bash: npm run danger',
+      kind: 'execute',
+      rawInput: { command: 'npm run danger' },
+      locations: [{ path: 'src/index.ts', line: 42 }],
     });
 
     await page.waitForTimeout(3000);

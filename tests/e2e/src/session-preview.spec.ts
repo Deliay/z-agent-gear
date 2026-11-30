@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import type { Socket } from 'socket.io-client';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace, respondFileReads } from './helpers';
+import { emitReadToolCall } from './fixtures/conversation-fixtures';
 
 /**
  * E2E-SPLIT1~3 / E2E-LIVE1~2 / E2E-ANN1~2 / E2E-RV1~2 / E2E-IB1~2：
@@ -120,29 +121,33 @@ test.describe('实况跟随（E2E-LIVE1~2）', () => {
     await page.getByTestId('live-toggle').click();
 
     for (const [index, path] of ['src/one.ts', 'src/two.ts'].entries()) {
-      ctx.socket.emit('acp:message', {
+      emitReadToolCall(ctx.socket, {
         sessionId: ctx.sessionId,
-        message: {
-          type: 'tool_call',
-          content: JSON.stringify({
-            sessionUpdate: 'tool_call',
-            toolCallId: `tc-read-${index}`,
-            title: 'Read',
-            kind: 'read',
-            status: 'completed',
-            locations: [{ path, line: 1 }],
-          }),
-        },
+        toolCallId: `tc-read-${index}`,
+        path,
+        line: 1,
       });
     }
 
     // 共享预览 tab：至多一个非 pinned file tab，最终展示 two.ts
     await expect(page.getByTestId('preview-tab')).toHaveCount(1, { timeout: 10000 });
-    await expect(page.getByTestId('preview-tab')).toContainText('two.ts');
+    // D-04：真实文件跟踪载荷驱动 PreviewTabBar（文件标签 + 「预览」语义 + 激活态）
+    const tabBar = page.getByTestId('preview-tab-bar');
+    await expect(tabBar).toBeVisible();
+    const activeTab = page.getByTestId('preview-tab').first();
+    await expect(activeTab).toHaveAttribute('data-tab-kind', 'file');
+    await expect(activeTab).toHaveAttribute('data-active', 'true');
+    await expect(activeTab).toContainText('two.ts');
+    await expect(activeTab).toContainText('预览');
+    await expect(activeTab).not.toContainText('常开');
     // 内容真的经 relay 返回：骨架消失、无错误态、编辑器挂载（无限骨架会卡在这里）
     await expect(page.getByTestId('preview-skeleton')).toHaveCount(0, { timeout: 15000 });
     await expect(page.getByTestId('preview-error')).toHaveCount(0);
     await expect(page.getByTestId('code-preview')).toBeVisible({ timeout: 15000 });
+    // PreviewPane 状态栏由 read 的 locations[0].line 驱动
+    const statusBar = page.getByTestId('preview-status-bar');
+    await expect(statusBar).toContainText('TypeScript · UTF-8');
+    await expect(statusBar).toContainText('Ln 1');
     ctx.disconnect();
   });
 });
@@ -164,19 +169,11 @@ test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
       });
     });
 
-    ctx.socket.emit('acp:message', {
+    emitReadToolCall(ctx.socket, {
       sessionId: ctx.sessionId,
-      message: {
-        type: 'tool_call',
-        content: JSON.stringify({
-          sessionUpdate: 'tool_call',
-          toolCallId: 'tc-read-ann',
-          title: 'Read',
-          kind: 'read',
-          status: 'completed',
-          locations: [{ path: 'notes.md', line: 3 }],
-        }),
-      },
+      toolCallId: 'tc-read-ann',
+      path: 'notes.md',
+      line: 3,
     });
 
     // MarkdownPreview 渲染（A1 高度链：内容区可见）

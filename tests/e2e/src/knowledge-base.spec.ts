@@ -468,11 +468,15 @@ test.describe('知识库', () => {
       await openKnowledgeBases(page);
       await page.getByRole('button', { name: `${kbName} 设置` }).click();
 
-      // 全库历史时间倒序（先创建 /a 再创建 /b）
+      // 全库历史时间倒序（先创建 /a 再创建 /b）：按文档路径语义锚定，避免位置索引
       const events = page.getByTestId('knowledge-base-event');
-      await expect(events.first()).toContainText('创建');
+      const latestEvent = events.filter({ hasText: '/b' });
+      await expect(latestEvent).toHaveCount(1);
+      await expect(latestEvent).toContainText('创建');
       await expect(events.first()).toContainText('/b');
-      await expect(events.nth(1)).toContainText('/a');
+      const earlierEvent = events.filter({ hasText: '/a' });
+      await expect(earlierEvent).toHaveCount(1);
+      await expect(earlierEvent).toContainText('创建');
 
       // 改权限为 NONE → developer 刷新后不可见
       await page.getByRole('radio', { name: /NONE/ }).check();
