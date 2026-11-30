@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import type { Socket } from 'socket.io-client';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace, respondFileReads } from './helpers';
-import { emitReadToolCall } from './fixtures/conversation-fixtures';
+import { emitReadToolCall, emitToolCall } from './fixtures/conversation-fixtures';
 
 /**
  * E2E-SPLIT1~3 / E2E-LIVE1~2 / E2E-ANN1~2 / E2E-RV1~2 / E2E-IB1~2：
@@ -11,6 +11,8 @@ import { emitReadToolCall } from './fixtures/conversation-fixtures';
 interface SessionContext {
   sessionId: string;
   token: string;
+  /** acp:start 下发的会话 MCP 端点 token（preview-tools 等平台工具经 relay 调用时必须携带） */
+  mcpToken?: string;
   socket: Socket;
   disconnect: () => void;
 }
@@ -19,8 +21,14 @@ async function setupSession(page: Page, workspacePath: string): Promise<SessionC
   const { token, username } = await registerUser(page, { prefix: 'preview' });
   const { rawKey } = await createControllerKey(page, token);
   const { controllerId, disconnect, socket } = await registerController(rawKey);
+  let resolveMcpToken!: (token?: string) => void;
+  const mcpTokenPromise = new Promise<string | undefined>((resolve) => {
+    resolveMcpToken = resolve;
+  });
 
-  socket.on('acp:start', (data: { requestId: string; sessionId: string }) => {
+  socket.on('acp:start', (data: { requestId: string; sessionId: string; mcpEndpoint?: { token?: string } }) => {
+    // acp:start 可能在 createSession mutation 返回之后才到达，用 promise 等首个端点下发
+    resolveMcpToken(data.mcpEndpoint?.token);
     socket.emit('acp:start:result', {
       requestId: data.requestId,
       success: true,
@@ -32,7 +40,11 @@ async function setupSession(page: Page, workspacePath: string): Promise<SessionC
   await loginViaUI(page, username);
   const workspace = await createWorkspace(page, controllerId, workspacePath, token);
   const sessionId = await createSession(page, controllerId, token, workspace.id);
-  return { sessionId, token, socket, disconnect };
+  const mcpToken = await Promise.race([
+    mcpTokenPromise,
+    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 10000)),
+  ]);
+  return { sessionId, token, mcpToken, socket, disconnect };
 }
 
 test.describe('会话分屏（E2E-SPLIT1~3）', () => {
@@ -79,23 +91,18 @@ test.describe('实况跟随（E2E-LIVE1~2）', () => {
     const ctx = await setupSession(page, `/tmp/e2e-live1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();
-    await page.getByTestId('live-toggle').click();
+    // v2：点击分栏入口即默认开启实况跟随，这里只断言开启态（再点会关闭）
+    await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-pressed', 'true');
 
     // fake 控制器推送带 diff 的 edit 工具调用
-    ctx.socket.emit('acp:message', {
+    emitToolCall(ctx.socket, {
       sessionId: ctx.sessionId,
-      message: {
-        type: 'tool_call',
-        content: JSON.stringify({
-          sessionUpdate: 'tool_call',
-          toolCallId: 'tc-live-1',
-          title: 'Edit',
-          kind: 'edit',
-          status: 'completed',
-          locations: [{ path: 'src/live.ts', line: 2 }],
-          content: [{ type: 'diff', path: 'src/live.ts', oldText: 'a\n', newText: 'a\nb\n' }],
-        }),
-      },
+      toolCallId: 'tc-live-1',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'completed',
+      locations: [{ path: 'src/live.ts', line: 2 }],
+      content: [{ type: 'diff', path: 'src/live.ts', oldText: 'a\n', newText: 'a\nb\n' }],
     });
 
     await expect(page.getByTestId('preview-tab').first()).toBeVisible({ timeout: 10000 });
@@ -110,15 +117,17 @@ test.describe('实况跟随（E2E-LIVE1~2）', () => {
   });
 
   test('E2E-LIVE2 fake 读→共享预览 tab 替换', async ({ page }) => {
-    const ctx = await setupSession(page, `/tmp/e2e-live2-${Date.now()}`);
-    // 预览内容经 fs:read-file relay 拉取；缺应答时前端会永久骨架（#487 回归）
+    const workspacePath = `/tmp/e2e-live2-${Date.now()}`;
+    const ctx = await setupSession(page, workspacePath);
+    // 预览内容经 fs:read-file relay 拉取；relay 透传工作区绝对路径（#487 回归）
     respondFileReads(ctx.socket, {
-      'src/one.ts': 'export const one = 1;\n',
-      'src/two.ts': 'export const two = 2;\n',
+      [`${workspacePath}/src/one.ts`]: 'export const one = 1;\n',
+      [`${workspacePath}/src/two.ts`]: 'export const two = 2;\n',
     });
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();
-    await page.getByTestId('live-toggle').click();
+    // v2：点击分栏入口即默认开启实况跟随，这里只断言开启态（再点会关闭）
+    await expect(page.getByTestId('live-toggle')).toHaveAttribute('aria-pressed', 'true');
 
     for (const [index, path] of ['src/one.ts', 'src/two.ts'].entries()) {
       emitReadToolCall(ctx.socket, {
@@ -197,7 +206,7 @@ test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
     await page.locator('textarea').fill('请按批注修改');
     await page.getByRole('button', { name: /发送/ }).click();
     await expect(page.getByTestId('prompt-part')).toHaveCount(0, { timeout: 10000 });
-    await expect(page.getByTestId('message-list')).toContainText('这段重写', { timeout: 10000 });
+    await expect(page.getByTestId('message-reading-column')).toContainText('这段重写', { timeout: 10000 });
     ctx.disconnect();
   });
 
@@ -236,7 +245,7 @@ test.describe('Review 闭环（E2E-RV1~2）', () => {
       requestId: `mcpreq_rv1_${Date.now()}`,
       sessionId: ctx.sessionId,
       serverName: 'agent-session-preview-tools',
-      token: ctx.token,
+      token: ctx.mcpToken ?? ctx.token,
       body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'review', arguments: { files: ['src/app.ts'] } } },
     });
 
