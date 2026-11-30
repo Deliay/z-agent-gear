@@ -17,6 +17,7 @@ import { AgentGearLogo } from '@/components/brand/AgentGearLogo';
 import { Tooltip } from '@/components/ui/tooltip';
 import ThemeToggle from '@/components/ThemeToggle';
 import { TodoListPanel } from '@/components/TodoListPanel';
+import { getUserInitials } from './user-initials';
 
 export type RailKey = 'home' | ContextDomainKey | 'billing' | 'settings';
 
@@ -60,21 +61,6 @@ function ActiveIndicator() {
       className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-primary"
     />
   );
-}
-
-/** 从用户名派生 1-2 位头像缩写 */
-function getUserInitials(name?: string): string {
-  const trimmed = (name ?? '').trim();
-  if (!trimmed) return '?';
-  const parts = trimmed.split(/\s+/);
-  if (parts.length >= 2) {
-    return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
-  }
-  const capitals = trimmed.match(/[A-Z]/g);
-  if (capitals && capitals.length >= 2) {
-    return `${capitals[0]}${capitals[1]}`;
-  }
-  return trimmed.slice(0, 2).toUpperCase();
 }
 
 /** 根据路由与显式聚焦状态派生唯一激活项（杜绝双高亮） */

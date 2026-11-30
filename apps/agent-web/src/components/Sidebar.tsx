@@ -77,7 +77,7 @@ function ControllerPicker({
  * - 统一管理领域弹窗与精简底栏
  */
 export default function Sidebar({
-  name: _name,
+  name,
   mobile = false,
   activeDomain: controlledDomain,
   onSelectDomain,
@@ -310,6 +310,7 @@ export default function Sidebar({
         onFilterChange={setFilterQuery}
         mobile={mobile}
         onSelectDomain={handleDomainChange}
+        userName={name}
       />
 
       {activeDomain === 'sessions' && (
@@ -320,6 +321,8 @@ export default function Sidebar({
           filterQuery={filterQuery}
           onClearFilter={() => setFilterQuery('')}
           resolveWorkspaceName={getWorkspaceNameForSession}
+          todos={data?.todos ?? []}
+          mobile={mobile}
         />
       )}
 

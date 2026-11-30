@@ -1,6 +1,8 @@
 import type React from 'react';
 import { Search, X } from 'lucide-react';
 import WorkspaceSwitcher from '../WorkspaceSwitcher';
+import { TodoListPanel } from '../TodoListPanel';
+import { getUserInitials } from '../layout/user-initials';
 import { SegmentedControl } from '../ui/segmented-control';
 import type { ContextDomainKey } from '@/lib/sidebar-prefs';
 
@@ -14,6 +16,8 @@ export interface ContextPanelHeaderProps {
   onFilterChange?: (value: string) => void;
   mobile?: boolean;
   onSelectDomain?: (domain: ContextDomainKey) => void;
+  /** 当前用户展示名（移动端顶栏头像缩写） */
+  userName?: string;
 }
 
 const MOBILE_SESSION_SWITCH: Array<{ value: 'sessions' | 'workgroups'; label: string }> = [
@@ -38,18 +42,39 @@ export default function ContextPanelHeader({
   onFilterChange,
   mobile = false,
   onSelectDomain,
+  userName,
 }: ContextPanelHeaderProps) {
   const showMobileSessionSwitch =
     mobile &&
     onSelectDomain &&
     (activeDomain === 'sessions' || activeDomain === 'workgroups');
+  const initials = getUserInitials(userName);
 
   return (
     <div
       data-testid="context-panel-header"
       className="shrink-0 space-y-2.5 border-b border-sidebar-border px-3 py-2.5"
     >
-      <WorkspaceSwitcher />
+      {mobile ? (
+        <div data-testid="mobile-context-topbar" className="flex min-w-0 items-center gap-1.5">
+          <div className="min-w-0 flex-1">
+            <WorkspaceSwitcher compact />
+          </div>
+          <TodoListPanel
+            align="end"
+            triggerClassName="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          <span
+            data-testid="mobile-user-avatar"
+            aria-label={userName || '当前用户'}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary ring-1 ring-primary/25"
+          >
+            {initials}
+          </span>
+        </div>
+      ) : (
+        <WorkspaceSwitcher />
+      )}
 
       {showMobileSessionSwitch && (
         <div data-testid="mobile-session-domain-switch">
