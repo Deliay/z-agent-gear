@@ -242,12 +242,12 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
   };
 
   return (
-    <div ref={containerRef} className="relative px-4 pb-4 pt-2" data-testid="input-box">
+    <div ref={containerRef} className="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pb-4" data-testid="input-box">
       {/* 一体化浮岛（规范 §6-C）：模式/模型/配置/附件/片段全部收进输入卡片 */}
       <form
         onSubmit={handleSubmit}
         data-testid="input-island"
-        className="mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-sm"
+        className="mx-auto flex w-full max-w-[780px] flex-col gap-2 rounded-2xl border border-border bg-card p-3 shadow-md focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/20"
       >
         {onSetConfigOption && (
           <ConfigOptionsPanel

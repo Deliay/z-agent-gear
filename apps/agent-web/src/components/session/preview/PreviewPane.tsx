@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { Monitor } from 'lucide-react';
 import { usePreviewStore } from '../../../stores/preview';
+import { useIsMobile } from '../../../hooks/useIsMobile';
 import { PreviewTabBar } from './PreviewTabBar';
 import { CodePreview } from './CodePreview';
 import { HtmlPreview } from './HtmlPreview';
@@ -31,8 +33,23 @@ function componentForPath(filePath: string): 'markdown' | 'html' | 'code' {
 }
 
 export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview }: PreviewPaneProps) {
+  const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
+
+  if (isMobile) {
+    return (
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center" data-testid="preview-pane">
+        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <Monitor className="size-5" strokeWidth={1.75} aria-hidden />
+        </div>
+        <p className="text-sm font-medium text-foreground">桌面端专属功能</p>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          分屏代码预览、DOM 元素拾取与逐行代码评审仅在桌面端提供，请前往桌面端进行完整操作。
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col" data-testid="preview-pane">

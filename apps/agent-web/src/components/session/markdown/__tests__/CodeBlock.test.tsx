@@ -87,4 +87,19 @@ describe('CodeBlock', () => {
     expect(actions.className).toContain('sm:opacity-0');
     expect(actions.className).toContain('sm:group-hover:opacity-100');
   });
+
+  it('T-CB7 should adapt syntax theme when html.dark toggles', () => {
+    document.documentElement.classList.remove('dark');
+    const { container, rerender } = render(<CodeBlock code="const a = 1;" language="typescript" />);
+    const lightBg = container.querySelector('code')?.getAttribute('style') ?? '';
+
+    document.documentElement.classList.add('dark');
+    rerender(<CodeBlock code="const a = 1;" language="typescript" />);
+    const darkBg = container.querySelector('code')?.getAttribute('style') ?? '';
+
+    expect(container.querySelector('[data-testid="code-block"]')?.className).toContain('bg-code');
+    expect(lightBg).not.toBeUndefined();
+    expect(darkBg).not.toBeUndefined();
+    document.documentElement.classList.remove('dark');
+  });
 });

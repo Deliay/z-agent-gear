@@ -121,7 +121,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const branchLabel = session?.worktreeBranch ?? null;
 
   return (
-    <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-4" data-testid="session-header">
+    <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs" data-testid="session-header">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {isMobile && <MobileBackButton to="/sessions" />}
         <h1 className="min-w-0 shrink truncate text-base font-semibold" data-testid="session-title">

@@ -95,12 +95,12 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
 
   return (
     <div
-      className="group my-2 overflow-hidden rounded-md border border-border bg-background"
+      className="group my-2 overflow-hidden rounded-lg border border-code-border bg-code"
       data-testid="mermaid-block"
       data-theme={theme}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/60 px-2 py-1">
-        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">mermaid</span>
+      <div className="flex items-center justify-between gap-2 border-b border-code-border bg-code-header px-3 py-1">
+        <span className="min-w-0 truncate font-mono text-xs text-code-muted-foreground">mermaid</span>
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
@@ -108,7 +108,7 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
             title="缩小"
             onClick={() => adjustZoom(-ZOOM_STEP)}
             disabled={zoom <= MIN_ZOOM}
-            className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className="rounded p-1 text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground disabled:opacity-40"
           >
             <Minus className="size-3.5" />
           </button>
@@ -117,7 +117,7 @@ export default function MermaidBlock({ code }: MermaidBlockProps) {
             aria-label="重置缩放"
             title="重置缩放"
             onClick={() => setZoom(1)}
-            className="rounded px-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="rounded px-1 text-xs tabular-nums text-code-muted-foreground hover:bg-code-hover hover:text-code-foreground"
             data-testid="mermaid-zoom-value"
           >
             {Math.round(zoom * 100)}%

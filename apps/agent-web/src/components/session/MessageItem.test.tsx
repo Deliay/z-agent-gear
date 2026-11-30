@@ -77,9 +77,12 @@ describe('MessageItem', () => {
     expect(screen.getByText('Hello Agent')).toBeDefined();
   });
 
-  it('should display formatted timestamp', () => {
+  it('should display formatted timestamp with muted-foreground contrast', () => {
     render(<MessageItem message={userMessage} />);
-    expect(screen.getByText(/\d{1,2}:\d{2}/)).toBeDefined();
+    const timeEl = screen.getByText(/\d{1,2}:\d{2}/);
+    expect(timeEl).toBeDefined();
+    expect(timeEl.className).toContain('text-muted-foreground');
+    expect(timeEl.className).not.toContain('text-primary-foreground/70');
   });
 
   it('should show copy actions for agent messages only', () => {

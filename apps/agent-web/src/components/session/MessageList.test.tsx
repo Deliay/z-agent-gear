@@ -128,7 +128,7 @@ describe('MessageList', () => {
 
   it('should render empty state when no messages', () => {
     render(<MessageList messages={[]} />);
-    expect(screen.getByText(/No messages yet/)).toBeDefined();
+    expect(screen.getByText(/暂无消息/)).toBeDefined();
   });
 
   it('should render messages', () => {
@@ -139,25 +139,25 @@ describe('MessageList', () => {
 
   it('should show Load earlier messages button when hasMore is true', () => {
     render(<MessageList messages={messages} hasMore={true} onLoadMore={vi.fn()} />);
-    expect(screen.getByText('Load earlier messages')).toBeDefined();
+    expect(screen.getByText('加载更早的消息')).toBeDefined();
   });
 
   it('should not show Load earlier messages when hasMore is false', () => {
     render(<MessageList messages={messages} hasMore={false} onLoadMore={vi.fn()} />);
-    expect(screen.queryByText('Load earlier messages')).toBeNull();
+    expect(screen.queryByText('加载更早的消息')).toBeNull();
   });
 
   it('should call onLoadMore when button clicked', () => {
     const onLoadMore = vi.fn();
     render(<MessageList messages={messages} hasMore={true} onLoadMore={onLoadMore} />);
-    fireEvent.click(screen.getByText('Load earlier messages'));
+    fireEvent.click(screen.getByText('加载更早的消息'));
     expect(onLoadMore).toHaveBeenCalledOnce();
   });
 
   it('should show loading spinner when loadingMore', () => {
     render(<MessageList messages={messages} hasMore={true} onLoadMore={vi.fn()} loadingMore={true} />);
-    expect(screen.getByText(/Loading earlier messages/)).toBeDefined();
-    expect(screen.queryByText('Load earlier messages')).toBeNull();
+    expect(screen.getByText(/正在加载更早的消息/)).toBeDefined();
+    expect(screen.queryByText('加载更早的消息')).toBeNull();
   });
 });
 
@@ -308,7 +308,7 @@ describe('MessageList scroll following', () => {
     const container = screen.getByTestId('message-scroll-container');
     setGeometry(container, { scrollHeight: 2000, clientHeight: 500, scrollTop: 100 });
 
-    fireEvent.click(screen.getByText('Load earlier messages'));
+    fireEvent.click(screen.getByText('加载更早的消息'));
     setGeometry(container, { scrollHeight: 3000, clientHeight: 500, scrollTop: 100 });
 
     const older = {

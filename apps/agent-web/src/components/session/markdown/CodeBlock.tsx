@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { Copy, WrapText } from 'lucide-react';
 import { toast } from 'sonner';
+import { useIsDark } from '../useIsDark';
 
 interface CodeBlockProps {
   code: string;
@@ -22,6 +23,7 @@ const HIGHLIGHT_ALIASES: Record<string, string> = {
 
 export default function CodeBlock({ code, language }: CodeBlockProps) {
   const [wrap, setWrap] = useState(false);
+  const isDark = useIsDark();
   const displayLanguage = language || 'text';
   const highlightLanguage = HIGHLIGHT_ALIASES[displayLanguage.toLowerCase()] ?? displayLanguage;
 
@@ -38,9 +40,9 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
   };
 
   return (
-    <div className="group my-2 overflow-hidden rounded-md border border-border bg-code" data-testid="code-block">
-      <div className="flex items-center justify-between gap-2 border-b border-code-border px-2 py-1">
-        <span className="min-w-0 truncate font-mono text-xs text-code-muted-foreground" data-testid="code-block-language">
+    <div className="group my-2 overflow-hidden rounded-lg border border-code-border bg-code" data-testid="code-block">
+      <div className="flex items-center justify-between gap-2 border-b border-code-border bg-code-header px-3 py-1">
+        <span className="min-w-0 truncate rounded bg-code-hover px-1.5 py-0.5 font-mono text-xs text-code-muted-foreground" data-testid="code-block-language">
           {displayLanguage}
         </span>
         <div className="flex shrink-0 items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
@@ -69,7 +71,7 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
         {language ? (
           <SyntaxHighlighter
             language={highlightLanguage}
-            style={oneDark}
+            style={isDark ? oneDark : oneLight}
             PreTag="pre"
             customStyle={{
               margin: 0,

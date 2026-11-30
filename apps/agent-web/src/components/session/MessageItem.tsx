@@ -103,7 +103,7 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
     switch (type) {
       case 'text':
         return isUser
-          ? 'bg-muted/60 text-foreground'
+          ? 'bg-muted/80 border border-border/70 text-foreground rounded-2xl rounded-tr-sm'
           : 'bg-transparent text-foreground';
       case 'tool_call':
         return 'bg-secondary text-secondary-foreground border border-border';
@@ -213,7 +213,7 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
             ))}
           </div>
         )}
-        <div className={`mt-1 text-xs tabular-nums ${isUser ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>
+        <div className="mt-1 text-xs tabular-nums text-muted-foreground">
           {new Date(message.createdAt).toLocaleTimeString()}
         </div>
       </div>

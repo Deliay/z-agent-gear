@@ -226,7 +226,7 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
       data-interaction-id={interaction.interactionId}
       data-testid={`interaction-card-${interaction.interactionId}`}
       data-status={effectiveStatus}
-      className="min-w-0 rounded-lg border bg-card p-3 text-card-foreground shadow-sm"
+      className="min-w-0 rounded-lg border border-l-4 border-l-warning bg-card p-4 text-card-foreground shadow-md"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="secondary">{interaction.kind === 'PERMISSION' ? '权限审批' : '提问'}</Badge>
@@ -302,7 +302,7 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             </div>
           )}
           {toolCallSummary && (
-            <pre className="overflow-auto rounded bg-muted p-2 text-xs font-mono whitespace-pre-wrap break-all">
+            <pre className="overflow-auto rounded-md border border-code-border bg-code p-2 text-xs font-mono whitespace-pre-wrap break-all">
               {toolCallSummary}
             </pre>
           )}
