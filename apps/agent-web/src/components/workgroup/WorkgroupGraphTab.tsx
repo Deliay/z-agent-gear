@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   Background,
+  BackgroundVariant,
   Controls,
   Handle,
   MarkerType,
@@ -41,7 +42,7 @@ function WorkgroupMemberNodeCard({ data }: NodeProps<WorkgroupMemberGraphNode>) 
   return (
     <div
       data-testid={`workgroup-graph-node-${data.id}`}
-      className="w-[280px] rounded-lg border border-border bg-card p-3 text-card-foreground shadow-sm"
+      className="w-[280px] rounded-[10px] border border-border bg-card p-3 text-card-foreground shadow-sm"
     >
       <Handle
         type="target"
@@ -164,7 +165,7 @@ export default function WorkgroupGraphTab({ members, messages }: WorkgroupGraphT
           proOptions={{ hideAttribution: true }}
           className="h-full w-full rounded-lg border border-border bg-background"
         >
-          <Background />
+          <Background variant={BackgroundVariant.Dots} gap={18} size={1.25} color="var(--color-border)" />
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>

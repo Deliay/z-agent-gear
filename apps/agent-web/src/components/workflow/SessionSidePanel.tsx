@@ -30,7 +30,7 @@ export default function SessionSidePanel({
         data-testid="session-side-panel"
         className="w-full gap-0 overflow-hidden p-0 sm:max-w-4xl"
       >
-        <SheetHeader className="flex-row items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-3 pr-12">
+        <SheetHeader className="flex-row items-center justify-between gap-2 border-b border-border bg-card px-4 py-3 pr-12">
           <div className="flex min-w-0 items-center gap-2">
             <SheetTitle className="truncate text-sm font-semibold">
               {nodeName ? `${nodeName} · 节点会话` : '节点会话'}

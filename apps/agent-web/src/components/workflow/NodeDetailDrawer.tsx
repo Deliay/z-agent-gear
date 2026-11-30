@@ -1,4 +1,4 @@
-import { Ban, ExternalLink, MessageSquare, RefreshCw, RotateCcw } from 'lucide-react'
+import { Ban, ExternalLink, MessageSquare, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import {
   Sheet,
   SheetContent,
@@ -123,9 +123,12 @@ function NodeDetail({ instance, node, onOpenSession, onRestartNode, unavailable 
       {actionable && (
         <section
           data-testid="drawer-human-actions-section"
-          className="rounded-lg border border-warning/30 bg-warning/5 p-3"
+          className="rounded-[10px] border border-warning/35 bg-warning/10 p-3"
         >
-          <div className="mb-1.5 text-xs font-semibold text-warning-text">待人工确认</div>
+          <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-warning-text">
+            <ShieldAlert className="size-3.5 shrink-0" />
+            <span>待人工确认</span>
+          </div>
           <HumanNodeActions instanceId={instance.id} node={node} disabled={unavailable} />
         </section>
       )}
