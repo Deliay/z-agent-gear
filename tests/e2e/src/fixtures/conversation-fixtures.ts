@@ -34,9 +34,6 @@ export interface PermissionRequestFixtureInput {
   rawInput: Record<string, unknown>;
   locations?: Array<{ path: string; line?: number }>;
   options?: PermissionOptionFixture[];
-  /** 权限请求外层标题/描述（可选，仅通知弹窗语义） */
-  headerTitle?: string;
-  headerDetail?: string;
 }
 
 /** 构造 `acp:permission` 载荷：完整 ToolCall 形态，避免权限卡退化为通用占位。 */
@@ -51,8 +48,6 @@ export function permissionRequestFixture(input: PermissionRequestFixtureInput): 
       rawInput: input.rawInput,
       ...(input.locations ? { locations: input.locations } : {}),
     },
-    ...(input.headerTitle ? { title: input.headerTitle } : {}),
-    ...(input.headerDetail ? { detail: input.headerDetail } : {}),
     options: input.options ?? DEFAULT_PERMISSION_OPTIONS,
   };
 }
@@ -73,22 +68,19 @@ export interface ToolCallFixtureInput {
   content?: unknown[];
 }
 
-/** 构造 ACP `tool_call` 的 `acp:message` 载荷。 */
+/** 构造 ACP `tool_call` 的 `acp:message` 载荷（`sessionUpdate` 顶层形态，与 session-rendering 一致）。 */
 export function toolCallFixture(input: ToolCallFixtureInput): Record<string, unknown> {
   return {
     sessionId: input.sessionId,
     message: {
-      type: 'tool_call',
-      content: JSON.stringify({
-        sessionUpdate: 'tool_call',
-        toolCallId: input.toolCallId,
-        title: input.title,
-        kind: input.kind,
-        status: input.status ?? 'completed',
-        ...(input.rawInput ? { rawInput: input.rawInput } : {}),
-        ...(input.locations ? { locations: input.locations } : {}),
-        ...(input.content ? { content: input.content } : {}),
-      }),
+      sessionUpdate: 'tool_call',
+      toolCallId: input.toolCallId,
+      title: input.title,
+      kind: input.kind,
+      status: input.status ?? 'completed',
+      ...(input.rawInput ? { rawInput: input.rawInput } : {}),
+      ...(input.locations ? { locations: input.locations } : {}),
+      ...(input.content ? { content: input.content } : {}),
     },
   };
 }
