@@ -68,12 +68,41 @@ function autoKeyName(): string {
 
 interface ControllerListSectionProps {
   onNavigateToConfig?: (controllerId: string) => void;
+  /** 云电脑能力是否开通：用于空态解释「新的云端入口」是否存在 */
+  cloudHostEnabled?: boolean;
 }
 
-export default function ControllerListSection({ onNavigateToConfig }: ControllerListSectionProps) {
+interface ControllerCloudHost {
+  activeSessionCount?: number;
+  spec?: { hourlyCredits?: number | null } | null;
+}
+
+interface ControllerCardData {
+  id: string;
+  name: string;
+  hostname: string;
+  type: string;
+  status: string;
+  keyId: string;
+  version: string;
+  lastHeartbeatAt: string | null;
+  cloudHost?: ControllerCloudHost | null;
+}
+
+/** 金额展示收敛浮点误差（credits 最多两位小数） */
+function formatCredits(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return `${rounded} Credits / 时`;
+}
+
+export default function ControllerListSection({
+  onNavigateToConfig,
+  cloudHostEnabled = false,
+}: ControllerListSectionProps) {
   const { data: keyData, loading: keysLoading, refetch: refetchKeys } = useSettingsOverview()
   // 控制器在线状态与首页同源同新鲜度（15s 全局轮询），设置页不再自带轮询
   const { data: controllerData, loading: controllersLoading, refetch: refetchControllers } = useHomeOverview()
+  const sessions = controllerData?.sessions ?? []
 
   const [createKey] = useMutation<CreateControllerKeyMutation>(CREATE_KEY)
   const [unbindController] = useMutation(UNBIND_CONTROLLER)
@@ -177,12 +206,51 @@ export default function ControllerListSection({ onNavigateToConfig }: Controller
         </div>
       ) : unboundKeys.length === 0 && boundControllers.length === 0 && unboundControllers.length === 0 ? (
         <div className="rounded-[10px] border border-dashed border-border bg-card/50 p-10 text-center text-sm text-muted-foreground">
-          暂无控制器，点击「生成 Key」开始配置
+          {cloudHostEnabled
+            ? '暂无控制器，点击右上角「+ 新建云电脑」创建云端实例，或点击「生成 Key」接入本地控制器。'
+            : '暂无控制器，点击「生成 Key」接入本地控制器；云电脑功能未开通，暂不显示云端入口。'}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {boundControllers.map((ctrl: { id: string; name: string; hostname: string; type: string; status: string; keyId: string; version: string; lastHeartbeatAt: string | null }) => {
+          {boundControllers.map((ctrl: ControllerCardData) => {
             const isCloud = ctrl.type === 'cloud'
+            const cloudHost = ctrl.cloudHost ?? null
+            const activeSessionCount =
+              isCloud && typeof cloudHost?.activeSessionCount === 'number'
+                ? cloudHost.activeSessionCount
+                : sessions.filter((session) => session.controllerId === ctrl.id).length
+            const hourlyCredits = isCloud ? cloudHost?.spec?.hourlyCredits : null
+            const fields = [
+              {
+                key: 'sessions',
+                label: '活跃执行会话',
+                value: `${activeSessionCount} 个活跃会话`,
+                title: undefined,
+              },
+              {
+                key: 'billing',
+                label: '算力计费',
+                value: typeof hourlyCredits === 'number' ? formatCredits(hourlyCredits) : '—',
+                title:
+                  typeof hourlyCredits === 'number'
+                    ? undefined
+                    : isCloud
+                      ? '算力计费暂不可用'
+                      : '本地控制器不计费',
+              },
+              {
+                key: 'ip',
+                label: 'IP',
+                value: '—',
+                title: '当前接口未提供控制器 IP 信息',
+              },
+              {
+                key: 'latency',
+                label: '延迟',
+                value: '—',
+                title: '当前接口未提供延迟数据',
+              },
+            ]
             return (
               <div
                 key={ctrl.id}
@@ -212,20 +280,21 @@ export default function ControllerListSection({ onNavigateToConfig }: Controller
                   </div>
 
                   <div className="mt-3 grid grid-cols-2 gap-2.5">
-                    <div className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2">
-                      <div className="text-xs text-muted-foreground">最后心跳</div>
-                      <div className="mt-0.5 truncate text-xs font-medium tabular-nums text-foreground">
-                        {ctrl.lastHeartbeatAt
-                          ? new Date(ctrl.lastHeartbeatAt).toLocaleTimeString()
-                          : '—'}
+                    {fields.map((field) => (
+                      <div
+                        key={field.key}
+                        data-field={field.key}
+                        className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2"
+                      >
+                        <div className="text-xs text-muted-foreground">{field.label}</div>
+                        <div
+                          className="mt-0.5 truncate text-xs font-medium tabular-nums text-foreground"
+                          title={field.title}
+                        >
+                          {field.value}
+                        </div>
                       </div>
-                    </div>
-                    <div className="rounded-lg border border-border/70 bg-muted/30 px-3 py-2">
-                      <div className="text-xs text-muted-foreground">通道类型</div>
-                      <div className="mt-0.5 truncate text-xs font-medium text-foreground">
-                        {isCloud ? '云端安全容器' : '本地守护进程'}
-                      </div>
-                    </div>
+                    ))}
                   </div>
                 </div>
 

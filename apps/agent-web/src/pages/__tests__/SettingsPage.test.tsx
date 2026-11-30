@@ -64,13 +64,80 @@ vi.mock('@/components/settings/CloudStorageSection', () => ({
 }));
 vi.mock('../ControllerConfigPage', () => ({ default: () => <div data-testid="stub-config-page" /> }));
 vi.mock('../../components/MobileBackButton', () => ({ default: () => null }));
+vi.mock('@/components/cloud-host/NewCloudHostDialog', () => ({
+  default: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="stub-new-cloud-host-dialog" /> : null,
+}));
 
-function mockQueries(storageEnabled = false) {
+interface QueryMockOptions {
+  storageEnabled?: boolean;
+  cloudHostEnabled?: boolean;
+  withHubData?: boolean;
+}
+
+function mockQueries(options: boolean | QueryMockOptions = false) {
+  const storageEnabled = typeof options === 'boolean' ? options : (options.storageEnabled ?? false);
+  const cloudHostEnabled = typeof options === 'boolean' ? false : (options.cloudHostEnabled ?? false);
+  const withHubData = typeof options === 'boolean' ? false : (options.withHubData ?? false);
   mockUseQuery.mockImplementation((query: { definitions?: Array<{ name?: { value?: string } }> }) => {
     const operationName = query?.definitions?.[0]?.name?.value;
     if (operationName === 'SettingsOverview') {
       return {
-        data: { settingsOverview: { cloudStorageCapabilities: { enabled: storageEnabled } } },
+        data: {
+          settingsOverview: {
+            cloudStorageCapabilities: { enabled: storageEnabled },
+            providers: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }],
+            models: Array.from({ length: 14 }, (_, i) => ({ id: `m${i}` })),
+            mcpServers: withHubData
+              ? ['mcp1', 'mcp2', 'mcp3'].map((id, index) => ({
+                  id,
+                  name: id,
+                  transport: 'stdio',
+                  source: 'manual',
+                  enabled: index < 2,
+                  systemAutoInjected: false,
+                  command: null,
+                  url: null,
+                  hostname: null,
+                  status: 'active',
+                  tools: [],
+                  lastHeartbeatAt: null,
+                  createdAt: '2026-01-01T00:00:00Z',
+                  updatedAt: '2026-01-01T00:00:00Z',
+                }))
+              : [],
+            valutEntries: withHubData
+              ? [
+                  {
+                    namespace: { name: 'manual', displayName: '手动', managed: false },
+                    entries: ['v1', 'v2'].map((id) => ({
+                      id,
+                      namespace: 'manual',
+                      namespaceDisplayName: '手动',
+                      key: `KEY_${id}`,
+                      editable: true,
+                      deletable: true,
+                      refs: [],
+                      createdBy: 'tester',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      updatedAt: '2026-01-01T00:00:00Z',
+                    })),
+                  },
+                ]
+              : [],
+          },
+        },
+        loading: false,
+      };
+    }
+    if (operationName === 'CloudHostCapabilities') {
+      return {
+        data: {
+          cloudHostCapabilities: {
+            enabled: cloudHostEnabled,
+            supportedHarnesses: ['OPENCODE'],
+          },
+        },
         loading: false,
       };
     }
@@ -205,5 +272,74 @@ describe('SettingsPage 7 分类主从工作室', () => {
     expect(screen.queryByTestId('settings-mobile-guidance')).not.toBeInTheDocument();
     expect(screen.getByText('个人资料')).toBeInTheDocument();
     expect(screen.getByRole('radiogroup', { name: '外观主题' })).toBeInTheDocument();
+  });
+
+  it('D-10：controllers 分类主视图标题旁展示 ACP Mesh 胶囊与长描述', () => {
+    mocks.searchParams = new URLSearchParams('category=controllers');
+    render(<SettingsPage />);
+
+    expect(screen.getByRole('heading', { name: '控制器与云电脑' })).toBeInTheDocument();
+    expect(screen.getByText('ACP Mesh')).toBeInTheDocument();
+    expect(
+      screen.getByText('管理本地开发机控制器与云端隔离执行环境，为 Agent 协同提供双向加密的安全运行容器。'),
+    ).toBeInTheDocument();
+    // 不再污染左侧分类轨「设置中心」H1
+    expect(within(rail()).queryByText('ACP Mesh')).toBeNull();
+    expect(
+      within(rail()).queryByText('管理本地开发机控制器与云端隔离执行环境，为 Agent 协同提供双向加密的安全运行容器。'),
+    ).toBeNull();
+  });
+
+  it('D-10：仅 controllers 分类展示「+ 新建云电脑」，能力开启时打开创建对话框', () => {
+    mocks.searchParams = new URLSearchParams('category=controllers');
+    mockQueries({ cloudHostEnabled: true });
+    const { unmount } = render(<SettingsPage />);
+    const entry = screen.getByRole('button', { name: '新建云电脑' });
+    expect(entry).toBeInTheDocument();
+    fireEvent.click(entry);
+    expect(screen.getByTestId('stub-new-cloud-host-dialog')).toBeInTheDocument();
+    unmount();
+
+    // controllers + 能力关闭：隐藏
+    mockQueries({ cloudHostEnabled: false });
+    const { unmount: unmountDisabled } = render(<SettingsPage />);
+    expect(screen.queryByRole('button', { name: '新建云电脑' })).not.toBeInTheDocument();
+    unmountDisabled();
+
+    // 非 controllers 分类：即使能力开启也不展示
+    mocks.searchParams = new URLSearchParams('category=account');
+    mockQueries({ cloudHostEnabled: true });
+    render(<SettingsPage />);
+    expect(screen.queryByRole('button', { name: '新建云电脑' })).not.toBeInTheDocument();
+  });
+
+  it('D-10：仅 controllers 分类底部展示快捷枢纽双卡与安全声明条，卡片可切换分类', () => {
+    mocks.searchParams = new URLSearchParams('category=controllers');
+    mockQueries({ withHubData: true });
+    const { unmount } = render(<SettingsPage />);
+
+    expect(screen.getByText('关联合同与基础设施快捷枢纽')).toBeInTheDocument();
+    expect(screen.getByText('LLM 供应商与模型')).toBeInTheDocument();
+    expect(screen.getByText('MCP 服务与 Valut')).toBeInTheDocument();
+    expect(screen.getByText(/3 个已配置供应商/)).toBeInTheDocument();
+    expect(screen.getByText(/14 个可用模型/)).toBeInTheDocument();
+    expect(screen.getByText(/2 个已启用 MCP/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/所有运行在控制器上的自动化 Agent 代码执行均受 Human-in-the-Loop 策略限制与审计日志追踪。/),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /LLM 供应商与模型/ }));
+    expect(mocks.setSearchParams).toHaveBeenCalledWith({ category: 'models' });
+    unmount();
+
+    // 非 controllers 分类不得出现快捷枢纽/安全声明
+    mocks.searchParams = new URLSearchParams('category=account');
+    mockQueries({ withHubData: true });
+    render(<SettingsPage />);
+    expect(screen.queryByTestId('settings-quick-hub')).not.toBeInTheDocument();
+    expect(screen.queryByText('关联合同与基础设施快捷枢纽')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/所有运行在控制器上的自动化 Agent 代码执行均受 Human-in-the-Loop 策略限制与审计日志追踪。/),
+    ).not.toBeInTheDocument();
   });
 });
