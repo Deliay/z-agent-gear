@@ -7,6 +7,15 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import {
+  Select,
+  SelectIcon,
+  SelectItem,
+  SelectItemText,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import MarkdownContent from '@/components/session/MarkdownContent';
 import {
@@ -66,22 +75,33 @@ export default function KnowledgeBaseHistoryDrawer({
           </p>
         ) : (
           <>
-            <label className="space-y-1 text-xs text-muted-foreground">
+            <div className="space-y-1 text-xs text-muted-foreground">
               <span>选择版本</span>
-              <select
-                aria-label="历史版本选择"
-                data-testid="knowledge-base-history-select"
-                className="w-full min-w-0 rounded-lg border border-input bg-transparent px-2 py-1.5 text-sm"
+              <Select
                 value={selected?.id ?? ''}
-                onChange={(event) => setSelectedId(event.target.value)}
+                onValueChange={(value) => {
+                  if (value) setSelectedId(value);
+                }}
               >
-                {events.map((event) => (
-                  <option key={event.id} value={event.id}>
-                    {EVENT_OP_LABELS[event.op]} · {formatDateTime(event.createdAt)} · {event.actorName}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <SelectTrigger aria-label="历史版本选择" data-testid="knowledge-base-history-select">
+                  <SelectValue>
+                    {selected
+                      ? `${EVENT_OP_LABELS[selected.op]} · ${formatDateTime(selected.createdAt)} · ${selected.actorName}`
+                      : '选择版本'}
+                  </SelectValue>
+                  <SelectIcon />
+                </SelectTrigger>
+                <SelectPopup>
+                  {events.map((event) => (
+                    <SelectItem key={event.id} value={event.id}>
+                      <SelectItemText>
+                        {EVENT_OP_LABELS[event.op]} · {formatDateTime(event.createdAt)} · {event.actorName}
+                      </SelectItemText>
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
 
             {selected && (
               <article className="min-w-0 space-y-2" data-testid="knowledge-base-history-preview">

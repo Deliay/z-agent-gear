@@ -150,71 +150,73 @@ export default function WorkspacePage() {
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 md:p-8">
-      <div className="mb-4 flex items-center gap-2 md:hidden">
-        <MobileBackButton to="/" />
-        <h1 className="text-lg font-semibold">工作区管理</h1>
-      </div>
+    <div className="h-full overflow-y-auto p-4 md:p-6">
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div className="flex items-center gap-2 md:hidden">
+          <MobileBackButton to="/" />
+          <h1 className="text-lg font-semibold">工作区管理</h1>
+        </div>
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle>工作区管理</CardTitle>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {tenant.name} · 工作区隔离资源并决定资源可见范围
-              </p>
+        <Card>
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle>工作区管理</CardTitle>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {tenant.name} · 工作区隔离资源并决定资源可见范围
+                </p>
+              </div>
+              <Button size="sm" onClick={openCreate}>
+                <Plus className="mr-1 size-4" strokeWidth={1.75} />
+                新建工作区
+              </Button>
             </div>
-            <Button size="sm" onClick={openCreate}>
-              <Plus className="mr-1 size-4" />
-              新建工作区
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {workspaces.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-              <Boxes className="size-8 text-muted-foreground/50" />
-              暂无工作区
-            </div>
-          ) : (
-            <ul className="space-y-2" aria-label="工作区列表">
-              {workspaces.map((workspace) => (
-                <li
-                  key={workspace.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"
-                  data-testid={`workspace-row-${workspace.id}`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate font-medium">{workspace.name}</span>
-                      <Badge variant={workspace.type === 'global' ? 'secondary' : 'outline'}>
-                        {workspace.type === 'global' ? '全局工作区' : '普通工作区'}
-                      </Badge>
+          </CardHeader>
+          <CardContent>
+            {workspaces.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+                <Boxes className="size-8 text-muted-foreground/50" strokeWidth={1.5} />
+                暂无工作区
+              </div>
+            ) : (
+              <ul className="space-y-2" aria-label="工作区列表">
+                {workspaces.map((workspace) => (
+                  <li
+                    key={workspace.id}
+                    className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
+                    data-testid={`workspace-row-${workspace.id}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-medium">{workspace.name}</span>
+                        <Badge variant={workspace.type === 'global' ? 'primary' : 'outline'}>
+                          {workspace.type === 'global' ? '全局工作区' : '普通工作区'}
+                        </Badge>
+                      </div>
+                      <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+                        {workspace.memberCount} 位成员
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {workspace.memberCount} 位成员
-                    </p>
-                  </div>
-                  {workspace.type === 'normal' && (
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <Button variant="outline" size="sm" onClick={() => openRename(workspace)}>
-                        改名
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => setMembersTarget(workspace)}>
-                        成员
-                      </Button>
-                      <Button variant="destructive" size="sm" onClick={() => setDeleteTarget(workspace)}>
-                        删除
-                      </Button>
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
+                    {workspace.type === 'normal' && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" onClick={() => openRename(workspace)}>
+                          改名
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => setMembersTarget(workspace)}>
+                          成员
+                        </Button>
+                        <Button variant="destructive" size="sm" onClick={() => setDeleteTarget(workspace)}>
+                          删除
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       <Dialog
         open={formMode !== null}
