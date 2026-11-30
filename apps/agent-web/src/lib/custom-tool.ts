@@ -29,6 +29,28 @@ export function customToolErrorMessage(error: unknown, fallback = '操作失败�
 export const ARG_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 export const MCP_SAFE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/
 
+/**
+ * 去掉 Apollo 缓存对象携带的 `__typename`。
+ *
+ * GraphQL 输入类型（如 `FragmentInput`）不声明该字段，把查询结果原样作为 mutation 变量回传
+ * 会被服务端拒绝：`Field "__typename" is not defined by type "FragmentInput"`（#646）。
+ * 递归复制，不修改调用方持有的 form 状态。
+ */
+export function stripTypename<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripTypename(item)) as unknown as T
+  }
+  if (value !== null && typeof value === 'object') {
+    const result: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (key === '__typename') continue
+      result[key] = stripTypename(item)
+    }
+    return result as T
+  }
+  return value
+}
+
 export function validateCustomToolName(raw: string): string | null {
   const name = raw.trim()
   if (!name) return '请输入名称'

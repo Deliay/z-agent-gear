@@ -462,7 +462,7 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
         onTouchMove={handleUserScrollIntent}
         onKeyDown={handleUserScrollIntent}
         data-testid="message-scroll-container"
-        className="flex-1 overflow-y-auto bg-background p-4 pb-44"
+        className="flex-1 overflow-y-auto bg-background p-4"
       >
       {messages.length === 0 && interactions.length === 0 ? (
         sseLoading ? (
