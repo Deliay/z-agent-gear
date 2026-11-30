@@ -6,6 +6,7 @@ vi.mock('@apollo/client/react', () => ({
 }))
 
 import CustomToolDialog from '../CustomToolDialog'
+import type { CustomToolData, FragmentData } from '@/graphql/custom-tool'
 
 function renderDialog(onSubmit = vi.fn().mockResolvedValue(undefined)) {
   render(
@@ -90,5 +91,43 @@ describe('CustomToolDialog（T-CTW2）', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     expect(await screen.findByText(/Header 2：header 名称重复/)).toBeInTheDocument()
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('编辑缓存中的 http 工具保存时剥离 __typename（#646）', async () => {
+    const cachedFragment = (value: string) =>
+      ({ __typename: 'Fragment', type: 'Plain', value, format: 'Generic' }) as unknown as FragmentData
+    const tool = {
+      id: '507f1f77bcf86cd7994390d1',
+      name: '更新镜像',
+      description: null,
+      type: 'http',
+      args: [],
+      prompt: null,
+      http: {
+        method: 'POST',
+        endpoint: [cachedFragment('https://example.com/api')],
+        insecure: false,
+        bodyType: 'json',
+        body: [cachedFragment('{"images":{}}')],
+        form: null,
+        headers: [{ key: 'Content-Type', value: [cachedFragment('application/json')] }],
+        queries: [],
+      },
+      workspaceId: 'ws-1',
+      createdBy: 'alice',
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-02T00:00:00Z',
+    } as unknown as CustomToolData
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    render(
+      <CustomToolDialog open tool={tool} onClose={() => undefined} onSubmit={onSubmit} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    const input = onSubmit.mock.calls[0][0]
+    expect(JSON.stringify(input)).not.toContain('__typename')
+    expect(input.http.endpoint).toEqual([{ type: 'Plain', value: 'https://example.com/api', format: 'Generic' }])
   })
 })
