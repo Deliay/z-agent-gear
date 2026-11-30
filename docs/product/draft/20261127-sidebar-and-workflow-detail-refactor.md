@@ -5,6 +5,9 @@ type: Permanent
 
 # 左侧导航面板与工作流实例详情重构
 
+> [!NOTE]
+> **已由 v2 方案替代（Superseded）**：本草稿已于 2026-11-30 整合升级至 [20261130-agent-web-redesign-v2.md](./20261130-agent-web-redesign-v2.md)（Atelier Console 全面重构方案），请以新文档为准。
+
 **功能名称**: 左侧导航面板与工作流实例详情重构
 **PRD 版本**: v1.0
 **创建日期**: 2026-11-27
