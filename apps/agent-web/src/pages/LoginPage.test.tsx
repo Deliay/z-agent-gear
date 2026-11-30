@@ -46,9 +46,27 @@ describe('LoginPage', () => {
 
   it('should render login form', () => {
     renderLogin();
-    expect(screen.getByRole('button', { name: '登录' })).toBeDefined();
-    expect(screen.getByLabelText('用户名')).toBeDefined();
+    expect(screen.getByRole('button', { name: '登录控制台' })).toBeDefined();
+    expect(screen.getByLabelText('用户名 / 邮箱')).toBeDefined();
     expect(screen.getByLabelText('密码')).toBeDefined();
+  });
+
+  it('D-14：登录文案统一为「用户名 / 邮箱」「登录控制台」并展示 AUTH v2 角标', () => {
+    renderLogin();
+    expect(screen.getByText('用户名 / 邮箱')).toBeDefined();
+    expect(screen.getByRole('button', { name: '登录控制台' })).toBeDefined();
+    expect(screen.getByText('AUTH v2')).toBeDefined();
+  });
+
+  it('D-13：左栏渲染节点实时拓扑装饰卡、版本胶囊与 MESH READY 状态胶囊', () => {
+    renderLogin();
+    expect(screen.getByText('v0.9.4-preview')).toBeDefined();
+    expect(screen.getByText('MESH READY')).toBeDefined();
+    expect(screen.getByText('节点实时拓扑')).toBeDefined();
+    expect(screen.getByText(/ACTIVE TOPOLOGY/)).toBeDefined();
+    expect(screen.getByText('MacBook Pro 宿主')).toBeDefined();
+    expect(screen.getByText('Cloud Runner #04')).toBeDefined();
+    expect(screen.getByText('DAG 调度通道: READY')).toBeDefined();
   });
 
   it('should not expose any registration entry (注册已硬关闭)', () => {
@@ -81,7 +99,7 @@ describe('LoginPage', () => {
       error: new Error('network'),
     });
     renderLogin();
-    expect(screen.getByRole('button', { name: '登录' })).toBeDefined();
+    expect(screen.getByRole('button', { name: '登录控制台' })).toBeDefined();
     expect(screen.queryByText('或使用第三方帐号登录')).toBeNull();
   });
 

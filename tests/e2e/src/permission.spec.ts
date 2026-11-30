@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { io as SocketIOClient, type Socket } from 'socket.io-client';
 import { registerUser } from './helpers';
+import { emitPermissionRequest } from './fixtures/conversation-fixtures';
 
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:4001';
@@ -203,14 +204,15 @@ test.describe('ACP Permission Reminder E2E', () => {
     await loginViaUI(page, username);
 
     const permissionRequestId = `perm_dialog_${Date.now()}`;
-    socket.emit('acp:permission', {
+    // D-02：夹具携带完整 ToolCall（title/kind/rawInput），与视觉复验 02/06 屏同源
+    emitPermissionRequest(socket, {
       requestId: permissionRequestId,
       sessionId,
-      toolCall: { toolCallId: 'call_dialog_001' },
-      options: [
-        { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-      ],
+      toolCallId: 'call_dialog_001',
+      title: 'Bash: pnpm exec playwright test',
+      kind: 'execute',
+      rawInput: { command: 'pnpm exec playwright test' },
+      locations: [{ path: 'tests/e2e/src/permission.spec.ts', line: 205 }],
     });
 
     await page.waitForTimeout(3000);
@@ -218,22 +220,29 @@ test.describe('ACP Permission Reminder E2E', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 25000 });
     await expect(dialog.getByText(/Agent请求权限/)).toBeVisible();
-    // 弹窗只通知：不承载审批按钮
-    await expect(dialog.getByRole('button', { name: 'Allow once' })).toHaveCount(0);
-    await expect(dialog.getByRole('button', { name: 'Reject' })).toHaveCount(0);
+    // 弹窗只通知：不承载审批按钮（D-02 收敛后为「允许本次/拒绝」）
+    await expect(dialog.getByRole('button', { name: '允许本次' })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: '拒绝' })).toHaveCount(0);
 
     await dialog.getByRole('button', { name: '前往会话处理' }).click();
     const card = page.locator(`[data-interaction-id="${permissionRequestId}"]`);
     await expect(card).toBeVisible({ timeout: 25000 });
     await expect(card.getByTestId('interaction-countdown')).toBeVisible();
-    await expect(card.getByRole('button', { name: 'Allow once' })).toBeVisible();
-    await expect(card.getByRole('button', { name: 'Reject' })).toBeVisible();
-    await expect(card.getByRole('button', { name: '取消' })).toBeVisible();
+    await expect(card.getByRole('button', { name: '允许本次' })).toBeVisible();
+    await expect(card.getByRole('button', { name: '拒绝' })).toBeVisible();
+    // D-02：权限卡全形态（卡头 + 描述行 + 标题行 + kind 徽标 + `$ 命令` 摘要 + 位置）
+    await expect(card.getByText('需要执行权限确认', { exact: true })).toBeVisible();
+    // agent-api 以 toolCall.title 作为权限待办 message → 描述行与工具标题行各出现一次
+    await expect(card.getByTestId('permission-description')).toContainText('Bash: pnpm exec playwright test');
+    await expect(card.getByText('Bash: pnpm exec playwright test', { exact: true })).toHaveCount(2);
+    await expect(card.getByText('execute', { exact: true })).toBeVisible();
+    await expect(card.getByText(/\$ pnpm exec playwright test/)).toBeVisible();
+    await expect(card.getByText('tests/e2e/src/permission.spec.ts:205', { exact: true })).toBeVisible();
 
     disconnect();
   });
 
-  test('E2E-SI3b: 卡片内「Allow once」回传 controller 并收敛为已批准', async ({ page }) => {
+  test('E2E-SI3b: 卡片内「允许本次」回传 controller 并收敛为已批准', async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, socket, disconnect } = await registerController(rawKey);
@@ -274,7 +283,7 @@ test.describe('ACP Permission Reminder E2E', () => {
 
     const card = page.locator(`[data-interaction-id="${permissionRequestId}"]`);
     await expect(card).toBeVisible({ timeout: 25000 });
-    await card.getByRole('button', { name: 'Allow once' }).click();
+    await card.getByRole('button', { name: '允许本次' }).click();
 
     const response = await responsePromise;
     expect(response.requestId).toBe(permissionRequestId);
@@ -344,20 +353,14 @@ test.describe('ACP Permission Reminder E2E', () => {
     await loginViaUI(page, username);
 
     const permissionRequestId = `perm_detail_${Date.now()}`;
-    socket.emit('acp:permission', {
+    emitPermissionRequest(socket, {
       requestId: permissionRequestId,
       sessionId,
-      toolCall: {
-        toolCallId: 'call_detail_e2e',
-        title: 'Bash: npm run danger',
-        kind: 'execute',
-        rawInput: { command: 'npm run danger' },
-        locations: [{ path: 'src/index.ts', line: 42 }],
-      },
-      options: [
-        { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-      ],
+      toolCallId: 'call_detail_e2e',
+      title: 'Bash: npm run danger',
+      kind: 'execute',
+      rawInput: { command: 'npm run danger' },
+      locations: [{ path: 'src/index.ts', line: 42 }],
     });
 
     await page.waitForTimeout(3000);
@@ -367,9 +370,11 @@ test.describe('ACP Permission Reminder E2E', () => {
 
     const card = page.locator(`[data-interaction-id="${permissionRequestId}"]`);
     await expect(card).toBeVisible({ timeout: 25000 });
-    await expect(card.getByText('Bash: npm run danger', { exact: true })).toBeVisible();
+    // 描述行（agent-api 取 toolCall.title）+ 工具标题行各一次
+    await expect(card.getByTestId('permission-description')).toContainText('Bash: npm run danger');
+    await expect(card.getByText('Bash: npm run danger', { exact: true })).toHaveCount(2);
     await expect(card.getByText('execute')).toBeVisible();
-    await expect(card.getByText('npm run danger', { exact: true })).toBeVisible();
+    await expect(card.getByText(/\$ npm run danger/)).toBeVisible();
     await expect(card.getByText('src/index.ts:42')).toBeVisible();
 
     disconnect();
@@ -410,7 +415,7 @@ test.describe('ACP Permission Reminder E2E', () => {
 
     const card = page.locator(`[data-interaction-id="${permissionRequestId}"]`);
     await expect(card).toBeVisible({ timeout: 25000 });
-    await card.getByRole('button', { name: 'Allow once' }).click();
+    await card.getByRole('button', { name: '允许本次' }).click();
 
     // 处理后卡片终态（通知侧已读收敛由 agent-api 同步完成）
     await expect(card.getByTestId('interaction-status')).toHaveText('已批准');

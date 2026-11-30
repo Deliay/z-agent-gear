@@ -8,8 +8,13 @@ import MobileBackButton from '../components/MobileBackButton';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
-import { SETTINGS_OVERVIEW } from '@/graphql/queries';
-import type { SettingsOverviewQuery } from '@/graphql/types';
+import { CLOUD_HOST_CAPABILITIES, SETTINGS_OVERVIEW } from '@/graphql/queries';
+import type {
+  CloudHostCapabilitiesData,
+  CloudHostData,
+  GetCloudHostCapabilitiesQuery,
+  SettingsOverviewQuery,
+} from '@/graphql/types';
 import { SettingsOverviewContext } from '@/stores/settingsOverview';
 import { mapOauthError } from '@/lib/auth-oauth';
 import {
@@ -41,17 +46,22 @@ import WorkflowSection from '@/components/settings/WorkflowSection';
 import WorkspaceContextBanner from '@/components/settings/WorkspaceContextBanner';
 import CloudStorageSection from '@/components/settings/CloudStorageSection';
 import HarnessLoginSection from '@/components/settings/HarnessLoginSection';
+import SettingsCloudHostEntry from '@/components/settings/SettingsCloudHostEntry';
 import { hasHarnessLoginCandidate } from '@/lib/harness-login';
 import { useHomeOverview } from '@/stores/homeOverview';
 import { useWorkspaceAccess } from '@/stores/workspace';
 import ControllerConfigPage from './ControllerConfigPage';
-import { Monitor, ChevronDown } from 'lucide-react';
+import { Boxes, ChevronDown, Monitor, Puzzle, ShieldAlert } from 'lucide-react';
 import {
   SETTINGS_CATEGORIES,
   resolveSettingsCategory,
   sectionAnchor,
   type SettingsCategoryKey,
 } from '@/lib/settings-categories';
+
+/** 设置主视图页头长描述（D-10，对齐 Stitch 04） */
+const SETTINGS_MESH_DESCRIPTION =
+  '管理本地开发机控制器与云端隔离执行环境，为 Agent 协同提供双向加密的安全运行容器。';
 
 export default function SettingsPage() {
   const { user, logout } = useAuth();
@@ -94,9 +104,23 @@ export default function SettingsPage() {
     });
   const settings = settingsData?.settingsOverview ?? null;
   const storageEnabled = settings?.cloudStorageCapabilities?.enabled === true;
-  const { data: homeData } = useHomeOverview();
+  const { data: capabilitiesData } = useQuery<GetCloudHostCapabilitiesQuery>(CLOUD_HOST_CAPABILITIES, {
+    skip: Boolean(controllerId),
+  });
+  const cloudHostCapabilities: CloudHostCapabilitiesData | undefined =
+    capabilitiesData?.cloudHostCapabilities;
+  const { data: homeData, refetch: refetchHome } = useHomeOverview();
   const { workspace } = useWorkspaceAccess();
   const harnessLoginAvailable = hasHarnessLoginCandidate(homeData?.controllers);
+
+  // 快捷枢纽计数（复用单次 SETTINGS_OVERVIEW 聚合数据）
+  const providerCount = settings?.providers?.length ?? 0;
+  const modelCount = settings?.models?.length ?? 0;
+  const enabledMcpCount = (settings?.mcpServers ?? []).filter((server) => server.enabled).length;
+  const valutEntryCount = (settings?.valutEntries ?? []).reduce(
+    (total, group) => total + (group.entries?.length ?? 0),
+    0,
+  );
 
   const requestedCategory = resolveSettingsCategory(searchParams);
   // 云存储为能力门控：数据到达前保留请求分类，已确认未开通则回退到账号分类
@@ -155,6 +179,15 @@ export default function SettingsPage() {
 
   const handleOpenStorage = () => {
     setSearchParams({ category: 'storage' });
+  };
+
+  const handleCloudHostCreated = (cloudHost: CloudHostData) => {
+    void refetchHome();
+    if (cloudHost.controllerId) {
+      setSearchParams({ controllerId: cloudHost.controllerId });
+      return;
+    }
+    setSearchParams({ category: 'controllers' });
   };
 
   if (controllerId) {
@@ -246,7 +279,10 @@ export default function SettingsPage() {
       case 'controllers':
         return (
           <section id="controller-section">
-            <ControllerListSection onNavigateToConfig={handleNavigateToConfig} />
+            <ControllerListSection
+              onNavigateToConfig={handleNavigateToConfig}
+              cloudHostEnabled={cloudHostCapabilities?.enabled === true}
+            />
           </section>
         );
       case 'mcp':
@@ -407,11 +443,89 @@ export default function SettingsPage() {
                   {bindNotice.message}
                 </div>
               )}
-              <header className="mb-6 hidden md:block">
-                <h2 className="text-2xl font-semibold tracking-tight text-foreground">{activeDef.label}</h2>
-                <p className="mt-1 text-sm text-muted-foreground">{activeDef.description}</p>
+              <header className="mb-6 hidden items-start justify-between gap-4 md:flex">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2 className="text-2xl font-semibold tracking-tight text-foreground">{activeDef.label}</h2>
+                    {activeCategory === 'controllers' && (
+                      <span className="shrink-0 rounded-full border border-border bg-card/80 px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                        ACP Mesh
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {activeCategory === 'controllers'
+                      ? SETTINGS_MESH_DESCRIPTION
+                      : activeDef.description}
+                  </p>
+                </div>
+                {activeCategory === 'controllers' && (
+                  <SettingsCloudHostEntry
+                    capabilities={cloudHostCapabilities}
+                    onCreated={handleCloudHostCreated}
+                  />
+                )}
               </header>
               {stage}
+
+              {!isMobile && activeCategory === 'controllers' && (
+                <div className="mt-8 space-y-4" data-testid="settings-quick-hub">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium text-foreground">关联合同与基础设施快捷枢纽</h3>
+                    <span className="text-xs text-muted-foreground">跨模块联动状态正常</span>
+                  </div>
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => selectCategory('models')}
+                      className="group flex items-center gap-4 rounded-[10px] border border-border bg-card p-4 text-left shadow-xs transition-colors hover:border-primary/40"
+                    >
+                      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                        <Boxes className="size-5" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-foreground">
+                          LLM 供应商与模型
+                        </span>
+                        <span className="mt-0.5 block truncate text-xs tabular-nums text-muted-foreground">
+                          {providerCount} 个已配置供应商 · {modelCount} 个可用模型
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs font-medium text-primary">前往管理 →</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => selectCategory('mcp')}
+                      className="group flex items-center gap-4 rounded-[10px] border border-border bg-card p-4 text-left shadow-xs transition-colors hover:border-primary/40"
+                    >
+                      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-info/10 text-info-text">
+                        <Puzzle className="size-5" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-foreground">
+                          MCP 服务与 Valut
+                        </span>
+                        <span className="mt-0.5 block truncate text-xs tabular-nums text-muted-foreground">
+                          {enabledMcpCount} 个已启用 MCP · {valutEntryCount} 项加密密钥
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-xs font-medium text-primary">前往管理 →</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-start gap-2.5 rounded-lg border border-warning/35 bg-warning/10 px-4 py-3">
+                    <ShieldAlert
+                      className="mt-0.5 size-4 shrink-0 text-warning-text"
+                      aria-hidden="true"
+                    />
+                    <p className="text-sm leading-relaxed text-warning-text">
+                      所有运行在控制器上的自动化 Agent 代码执行均受 Human-in-the-Loop
+                      策略限制与审计日志追踪。
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

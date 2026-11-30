@@ -24,16 +24,44 @@ import {
  * - 未加入任何 team（仅个人租户）时不渲染。
  * - 切换后清空 Apollo 缓存并重拉活跃查询（HOME_OVERVIEW 等单一数据源）。
  */
-export default function WorkspaceSwitcher() {
+export interface WorkspaceSwitcherProps {
+  /** 移动端顶部栏紧凑触发器（隐藏管理入口、收缩为单行） */
+  compact?: boolean;
+}
+
+export default function WorkspaceSwitcher({ compact = false }: WorkspaceSwitcherProps) {
   const { current, myWorkspaces, myTenants, initialized } = useWorkspaceStore();
   const client = useApolloClient();
 
-  if (!initialized || !shouldShowWorkspaceSwitcher({ current, myWorkspaces, myTenants, userId: null, initialized })) {
+  const currentLabel = current
+    ? `${current.name}${current.type === 'global' ? '（全局）' : ''}`
+    : '选择工作区';
+  const initial = (current?.name?.trim().slice(0, 1) || 'Z').toUpperCase();
+
+  const canSwitch =
+    initialized &&
+    shouldShowWorkspaceSwitcher({ current, myWorkspaces, myTenants, userId: null, initialized });
+  const groups = canSwitch ? buildWorkspaceGroups(myWorkspaces, myTenants) : [];
+
+  if (!canSwitch || groups.length === 0) {
+    // 移动端顶栏需常驻当前工作区标识；仅个人租户无可切换目标时降级为静态紧凑胶囊
+    if (compact && initialized && current) {
+      return (
+        <div className="min-w-0" data-testid="workspace-switcher" data-compact="true">
+          <span className="flex h-9 min-w-0 items-center gap-2 rounded-lg border border-border bg-card/60 px-2.5 text-sm text-sidebar-foreground">
+            <span
+              aria-hidden="true"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-primary/15 text-xs font-semibold text-primary"
+            >
+              {initial}
+            </span>
+            <span className="truncate font-medium">{currentLabel}</span>
+          </span>
+        </div>
+      );
+    }
     return null;
   }
-
-  const groups = buildWorkspaceGroups(myWorkspaces, myTenants);
-  if (groups.length === 0) return null;
 
   const isTeamAdmin = current?.tenant.type === 'team' && current.myRole === 'admin';
 
@@ -43,13 +71,16 @@ export default function WorkspaceSwitcher() {
     await client.resetStore().catch(() => undefined);
   };
 
-  const currentLabel = current
-    ? `${current.name}${current.type === 'global' ? '（全局）' : ''}`
-    : '选择工作区';
-  const initial = (current?.name?.trim().slice(0, 1) || 'Z').toUpperCase();
-
   return (
-    <div className="space-y-1.5 border-b border-sidebar-border pb-2.5" data-testid="workspace-switcher">
+    <div
+      className={
+        compact
+          ? 'min-w-0'
+          : 'space-y-1.5 border-b border-sidebar-border pb-2.5'
+      }
+      data-testid="workspace-switcher"
+      data-compact={compact ? 'true' : undefined}
+    >
       <Select
         value={current?.id ?? ''}
         onValueChange={(value) => {
@@ -58,7 +89,7 @@ export default function WorkspaceSwitcher() {
       >
         <SelectTrigger
           aria-label="切换工作区"
-          className="h-9 w-full rounded-lg border border-border bg-card/60 px-2.5 text-sm text-sidebar-foreground"
+          className="h-9 w-full min-w-0 rounded-lg border border-border bg-card/60 px-2.5 text-sm text-sidebar-foreground"
         >
           <span className="flex min-w-0 flex-1 items-center gap-2">
             <span
@@ -92,7 +123,7 @@ export default function WorkspaceSwitcher() {
           ))}
         </SelectPopup>
       </Select>
-      {isTeamAdmin && (
+      {isTeamAdmin && !compact && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-0.5 pt-0.5">
           <NavLink
             to="/workspaces"

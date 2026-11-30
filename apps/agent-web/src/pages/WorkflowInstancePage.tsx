@@ -70,10 +70,10 @@ export default function WorkflowInstancePage() {
   const [renameDraft, setRenameDraft] = useState('')
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
-  // 视图切换：List/Graph，localStorage 持久化
+  // 视图切换：画布（DAG）/列表，localStorage 持久化；未持久化时默认画布（D-07）
   const [viewMode, setViewMode] = useState<'list' | 'graph'>(() => {
     const saved = localStorage.getItem('workflow-view-mode')
-    return (saved === 'graph' || saved === 'list') ? saved : 'list'
+    return (saved === 'graph' || saved === 'list') ? saved : 'graph'
   })
 
   const isMobile = useIsMobile()

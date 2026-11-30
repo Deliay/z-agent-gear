@@ -1,13 +1,17 @@
 import { useMemo } from 'react';
 import { NavLink } from 'react-router-dom';
+import { ShieldAlert } from 'lucide-react';
 import type {
   HomeOverviewControllerData,
   SessionData,
   SessionReviewSummaryData,
+  TodoItemData,
 } from '@/graphql/types';
+import { sessionStatusVisual } from '@/lib/status-matrix';
 import { getStatusDotColor } from '../session/status-colors';
 import ReviewSection from './ReviewSection';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
+import { countPendingApprovals, pendingApprovalSessionIds } from './session-approvals';
 
 export interface SessionsPanelProps {
   sessions: SessionData[];
@@ -16,6 +20,10 @@ export interface SessionsPanelProps {
   filterQuery: string;
   onClearFilter: () => void;
   resolveWorkspaceName: (session: SessionData) => string;
+  /** 首页聚合待办（D-01/D-05 待介入徽标 + D-12 移动端待审批横幅同源数据） */
+  todos?: TodoItemData[];
+  /** 移动端布局（仅移动端展示置顶审批横幅） */
+  mobile?: boolean;
 }
 
 /** 将 ISO 时间戳格式化为侧边栏紧凑相对时间 */
@@ -41,15 +49,22 @@ export function SessionListEntry({
   controllerLabel,
   title,
   resolveWorkspaceName,
+  pendingApproval = false,
+  mobile = false,
 }: {
   session: SessionData;
   controllerLabel?: string;
   title: string | undefined;
   resolveWorkspaceName: (session: SessionData) => string;
+  /** 存在待处理权限/问询（D-01/D-05，与桌面会话卡同源判定） */
+  pendingApproval?: boolean;
+  /** 移动端卡：状态文字徽标 + 时间下沉行 2；桌面保持 Stitch 02 布局 */
+  mobile?: boolean;
 }) {
   const wsName = resolveWorkspaceName(session);
   const displayTitle = session.title || '未命名会话';
   const relativeTime = formatRelativeTime(session.updatedAt || session.createdAt);
+  const statusVisual = sessionStatusVisual(session.status);
 
   return (
     <li>
@@ -66,30 +81,76 @@ export function SessionListEntry({
       >
         <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${getStatusDotColor(session.status)}`} />
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate text-sm leading-snug">{displayTitle}</span>
-            {relativeTime && (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-sm leading-snug">{displayTitle}</span>
+            {pendingApproval && (
+              <span
+                data-testid="session-pending-badge"
+                className="shrink-0 rounded-full border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning-text"
+              >
+                待介入
+              </span>
+            )}
+            {mobile && statusVisual.label && (
+              <span
+                data-testid="session-card-status-badge"
+                data-status={session.status}
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${statusVisual.badge}`}
+              >
+                {statusVisual.label}
+              </span>
+            )}
+            {!mobile && relativeTime && (
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {relativeTime}
               </span>
             )}
           </div>
-          <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-            {controllerLabel && (
-              <>
-                <span>{controllerLabel}</span>
-                <span> · </span>
-              </>
-            )}
-            {wsName ? (
-              <span>{wsName}</span>
-            ) : (
-              <span className="font-sans text-muted-foreground/60">未知工作区</span>
+          <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+              {controllerLabel && (
+                <>
+                  <span>{controllerLabel}</span>
+                  <span> · </span>
+                </>
+              )}
+              {wsName ? (
+                <span>{wsName}</span>
+              ) : (
+                <span className="font-sans text-muted-foreground/60">未知工作区</span>
+              )}
+            </span>
+            {mobile && relativeTime && (
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {relativeTime}
+              </span>
             )}
           </div>
         </div>
       </NavLink>
     </li>
+  );
+}
+
+/** 移动端会话列表置顶待审批横幅（D-12，复用首页待办数据源） */
+export function MobilePendingApprovalsBanner({ count }: { count: number }) {
+  return (
+    <div
+      data-testid="mobile-pending-approvals-banner"
+      role="status"
+      className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 border-l-4 border-l-warning bg-warning/10 px-3 py-2.5 text-warning-text"
+    >
+      <ShieldAlert className="mt-0.5 size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+          <span className="tabular-nums">{count} 项待处理审批</span>
+          <span className="rounded-full bg-warning/20 px-1.5 py-0.5 text-xs">需人工裁决</span>
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          存在等待你处理的权限确认或人工审批，打开会话即可处理。
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -101,11 +162,16 @@ export default function SessionsPanel({
   filterQuery,
   onClearFilter,
   resolveWorkspaceName,
+  todos = [],
+  mobile = false,
 }: SessionsPanelProps) {
   const sortedSessions = useMemo(
     () => sortByUpdatedAtDesc(sessions.map((session) => ({ ...session, updatedAt: session.updatedAt ?? '' }))),
     [sessions],
   );
+
+  const pendingSessionIds = useMemo(() => pendingApprovalSessionIds(todos), [todos]);
+  const pendingApprovalCount = useMemo(() => countPendingApprovals(todos), [todos]);
 
   const normalizedQuery = filterQuery.trim().toLowerCase();
   const filteredSessions = useMemo(() => {
@@ -123,6 +189,9 @@ export default function SessionsPanel({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
+        {mobile && pendingApprovalCount > 0 && (
+          <MobilePendingApprovalsBanner count={pendingApprovalCount} />
+        )}
         <ReviewSection sessionReviews={sessionReviews} />
 
         {filteredSessions.length === 0 && normalizedQuery ? (
@@ -158,6 +227,8 @@ export default function SessionsPanel({
                         : undefined
                     }
                     resolveWorkspaceName={resolveWorkspaceName}
+                    pendingApproval={pendingSessionIds.has(session.id)}
+                    mobile={mobile}
                   />
                 );
               })}

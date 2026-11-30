@@ -2,6 +2,8 @@ import type { WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
 import {
   WORKFLOW_NODE_COLOR_VAR,
   WORKFLOW_NODE_STATUS_MATRIX,
+  workflowNodeStatusLabel,
+  workflowNodeStatusVisual,
 } from '@/lib/status-matrix'
 
 export const NODE_TYPE_LABELS: Record<WorkflowNodeType, string> = {
@@ -47,6 +49,25 @@ export const NODE_STATUS_BADGE: Record<WorkflowNodeStatus, string> = Object.from
     NODE_STATUS_VISUAL[status].badge,
   ]),
 ) as Record<WorkflowNodeStatus, string>
+
+/**
+ * 类型感知的状态文案 / 视觉（D-09）：
+ * READY 在人类节点上表示「待审批」（琥珀），在 AI/FLAG 上表示「待开始」（中性）。
+ * 能拿到节点类型的展示位一律使用这两个函数，避免第二套口径。
+ */
+export function nodeStatusLabel(
+  status: WorkflowNodeStatus | string,
+  type?: WorkflowNodeType | null,
+): string {
+  return workflowNodeStatusLabel(status, type)
+}
+
+export function nodeStatusVisual(
+  status: WorkflowNodeStatus | string,
+  type?: WorkflowNodeType | null,
+): { spine: string; tint: string; badge: string; dot: string; label: string } {
+  return workflowNodeStatusVisual(status, type)
+}
 
 export function instanceStatusText(instance: {
   currentNodeNames: string[]

@@ -7,6 +7,7 @@ import {
   WORKFLOW_NODE_STATUS_MATRIX,
   cloudHostStatusVisual,
   sessionStatusVisual,
+  workflowNodeStatusLabel,
   workflowNodeStatusVisual,
 } from '../status-matrix'
 
@@ -72,7 +73,26 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
     expect(WORKFLOW_NODE_STATUS_MATRIX.FAILED.badge).toContain('destructive')
     expect(WORKFLOW_NODE_STATUS_MATRIX.RETRY_FAILED.badge).toContain('destructive')
     expect(WORKFLOW_NODE_STATUS_MATRIX.INITIALIZING.badge).toContain('muted')
-    expect(WORKFLOW_NODE_STATUS_MATRIX.READY.badge).toContain('muted')
+    expect(WORKFLOW_NODE_STATUS_MATRIX.READY.badge).toContain('warning')
+  })
+
+  it('T-SMX1e: READY 语义词按节点类型区分（人类节点待办=琥珀「待审批」，其他=中性「待开始」）', () => {
+    // 人类节点待办：Signal Amber 人机介入语义
+    expect(WORKFLOW_NODE_STATUS_MATRIX.READY.label).toBe('待审批')
+    expect(WORKFLOW_NODE_STATUS_MATRIX.READY.badge).toContain('warning')
+    expect(WORKFLOW_NODE_STATUS_MATRIX.READY.spine).toContain('warning')
+    expect(workflowNodeStatusLabel('READY', 'HUMAN')).toBe('待审批')
+    expect(workflowNodeStatusVisual('READY', 'HUMAN').badge).toContain('warning')
+
+    // 非人类节点复用 READY（等待上游）：保持中性「待开始」，不误报待审批
+    expect(workflowNodeStatusLabel('READY', 'AI')).toBe('待开始')
+    expect(workflowNodeStatusLabel('READY', 'FLAG')).toBe('待开始')
+    expect(workflowNodeStatusVisual('READY', 'AI').badge).toContain('muted')
+    expect(workflowNodeStatusVisual('READY', 'AI').spine).toContain('border')
+
+    // 其他状态不受节点类型影响
+    expect(workflowNodeStatusLabel('RUNNING', 'AI')).toBe('执行中')
+    expect(workflowNodeStatusLabel('DONE', 'HUMAN')).toBe('已完成')
   })
 
   it('T-SMX1d: 矩阵内全部类名只使用语义 Token，禁止硬编码调色板色值', () => {

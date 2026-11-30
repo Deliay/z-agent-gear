@@ -2,7 +2,16 @@ import { useState } from 'react';
 import { gql } from '@apollo/client';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, GitBranch, MessageSquare, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Boxes,
+  GitBranch,
+  MessageSquare,
+  Monitor,
+  Network,
+  ShieldCheck,
+} from 'lucide-react';
 import { useAuth, type User } from '@/stores/auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -55,6 +64,9 @@ interface AuthProviderInfo {
   type: string;
   displayName: string;
 }
+
+/** 登录页顶部版本胶囊文案（来源：Stitch 01 登录桌面视觉稿，装饰性展示，非运行时版本） */
+const APP_VERSION_LABEL = 'v0.9.4-preview';
 
 const CAPABILITY_HIGHLIGHTS = [
   {
@@ -111,8 +123,17 @@ export default function LoginPage() {
     <div className="grid min-h-dvh grid-cols-1 bg-background lg:grid-cols-2">
       {/* 左侧品牌画布（桌面端 50%：点阵暖石背景 Surface-0 bg-rail） */}
       <aside className="hidden border-r border-border bg-rail bg-[radial-gradient(var(--border)_1px,transparent_1px)] [background-size:20px_20px] px-12 py-10 lg:flex lg:flex-col lg:justify-between">
-        <div>
-          <AgentGearLogo size={28} showWordmark />
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <AgentGearLogo size={28} showWordmark />
+            <span className="rounded-full border border-border bg-card/70 px-2 py-0.5 font-mono text-xs tabular-nums text-muted-foreground backdrop-blur-sm">
+              {APP_VERSION_LABEL}
+            </span>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2.5 py-1 text-xs font-medium tracking-wider text-success-text">
+            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+            MESH READY
+          </span>
         </div>
 
         <div className="max-w-lg space-y-6">
@@ -128,6 +149,66 @@ export default function LoginPage() {
             <p className="text-sm leading-relaxed text-muted-foreground">
               统一编排本地控制器、云端工作环境与自动化工作流，构建端到端可执行闭环。
             </p>
+          </div>
+
+          <div className="rounded-xl border border-border/70 bg-card/70 p-4 shadow-xs backdrop-blur-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                <Network className="size-4 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                <span>节点实时拓扑</span>
+                <span className="font-normal tracking-wider text-muted-foreground">
+                  (ACTIVE TOPOLOGY)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                <span>TLS 1.3 双向认证</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">8 活跃会话</span>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <div className="min-w-0 rounded-lg border border-border/70 bg-background/60 p-2.5">
+                <div className="flex items-center justify-between gap-1">
+                  <Monitor className="size-4 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="rounded bg-muted/70 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                    18ms
+                  </span>
+                </div>
+                <div className="mt-1.5 truncate text-xs font-medium text-foreground">
+                  MacBook Pro 宿主
+                </div>
+                <div className="truncate font-mono text-xs text-muted-foreground">local-runner-01</div>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-primary/30 bg-primary/5 p-2.5">
+                <div className="flex items-center justify-between gap-1">
+                  <Network className="size-4 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="rounded bg-primary px-1.5 py-0.5 text-xs font-medium text-primary-foreground">
+                    ACP 桥接
+                  </span>
+                </div>
+                <div className="mt-1.5 truncate text-xs font-medium text-foreground">ACP 协议网桥</div>
+                <div className="truncate font-mono text-xs text-muted-foreground">acp://gw-shanghai</div>
+              </div>
+
+              <div className="min-w-0 rounded-lg border border-border/70 bg-background/60 p-2.5">
+                <div className="flex items-center justify-between gap-1">
+                  <Boxes className="size-4 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="rounded bg-muted/70 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                    4 容器组
+                  </span>
+                </div>
+                <div className="mt-1.5 truncate text-xs font-medium text-foreground">Cloud Runner #04</div>
+                <div className="truncate font-mono text-xs text-muted-foreground">k8s-pod-sg-c92</div>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/60 pt-2.5 font-mono text-xs tabular-nums text-muted-foreground">
+              <span>DAG 调度通道: READY</span>
+              <span>PACKETS: 142.8K/s</span>
+            </div>
           </div>
         </div>
 
@@ -167,13 +248,18 @@ export default function LoginPage() {
 
         <Card className="w-full max-w-[400px] rounded-2xl border border-border bg-card shadow-sm">
           <CardHeader className="space-y-1.5">
-            <CardTitle className="text-xl font-semibold tracking-tight">登录工作台</CardTitle>
+            <div className="flex items-start justify-between gap-3">
+              <CardTitle className="text-xl font-semibold tracking-tight">登录工作台</CardTitle>
+              <span className="mt-0.5 shrink-0 rounded-md border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium tracking-wider text-muted-foreground">
+                AUTH v2
+              </span>
+            </div>
             <CardDescription>使用个人帐号或企业统一身份认证进入系统</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="username">用户名</Label>
+                <Label htmlFor="username">用户名 / 邮箱</Label>
                 <Input
                   id="username"
                   name="username"
@@ -182,7 +268,7 @@ export default function LoginPage() {
                   spellCheck={false}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="输入用户名…"
+                  placeholder="输入用户名或邮箱…"
                   required
                 />
               </div>
@@ -209,7 +295,7 @@ export default function LoginPage() {
                 </div>
               )}
               <Button type="submit" className="w-full gap-1.5" disabled={loading}>
-                <span>{loading ? '登录中…' : '登录'}</span>
+                <span>{loading ? '登录中…' : '登录控制台'}</span>
                 {!loading && <ArrowRight className="size-4" aria-hidden="true" />}
               </Button>
             </form>
