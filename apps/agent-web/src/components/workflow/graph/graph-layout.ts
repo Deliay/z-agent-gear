@@ -50,6 +50,7 @@ export interface NodeCardViewModel {
   /** 模型展示名（映射失败回退 modelId 原值） */
   model: string | null
   sessionId: string | null
+  startedAt?: string | null
   reworkCount: number
   prLinks: WorkflowPullRequestLinkData[]
   hasCheckRun: boolean
@@ -185,6 +186,7 @@ export function toNodeCardViewModel(
     harness: node.agentConfig?.acpServerType ? harnessLabel(node.agentConfig.acpServerType) : null,
     model: modelId ? (options.modelLabels?.[modelId] ?? modelId) : null,
     sessionId: node.sessionId,
+    startedAt: node.startedAt,
     reworkCount: node.reworkCount,
     prLinks,
     hasCheckRun: prLinks.some((link) => Boolean(link.checkRunUrl)),

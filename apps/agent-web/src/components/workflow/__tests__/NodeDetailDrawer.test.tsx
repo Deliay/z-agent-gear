@@ -163,9 +163,9 @@ describe('NodeDetailDrawer', () => {
     const text = document.body.textContent ?? ''
     expect(text.indexOf('关联 Pull Request')).toBeGreaterThanOrEqual(0)
     expect(text.indexOf('关联 Pull Request')).toBeLessThan(text.indexOf('产物（'))
-    // 人类节点就地操作（完成/打回）
-    expect(screen.getByRole('button', { name: /完成/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /打回/ })).toBeInTheDocument()
+    // 人类节点就地操作（批准并继续 / 打回重做）
+    expect(screen.getByRole('button', { name: /批准并继续/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /打回重做/ })).toBeInTheDocument()
 
     // 失败节点：来源展示（六来源映射）
     rerender(
@@ -295,7 +295,8 @@ describe('NodeDetailDrawer', () => {
       instance({ nodes: [node({ status: 'RUNNING', rejectInfo: null })] }),
     )
     expect(screen.getByLabelText('审核实现 完成输入')).toBeInTheDocument()
-    expect(screen.getByText('打回')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '批准并继续' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打回重做' })).toBeInTheDocument()
   })
 
   it('节点不存在时展示兜底文案', () => {

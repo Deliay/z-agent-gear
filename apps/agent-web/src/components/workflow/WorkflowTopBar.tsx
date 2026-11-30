@@ -87,7 +87,7 @@ export default function WorkflowTopBar({
             ? `执行中：${instance.currentNodeNames.join('、')}`
             : `已完成 ${doneCount}/${totalCount}`
         }
-        className="inline-flex shrink-0 items-center rounded-full border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
       >
         {doneCount}/{totalCount}
       </span>

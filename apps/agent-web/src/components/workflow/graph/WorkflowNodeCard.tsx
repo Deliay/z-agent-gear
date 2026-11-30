@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Loader2, RotateCcw, AlertCircle } from 'lucide-react'
+import { Loader2, RotateCcw, AlertCircle, Clock, GitPullRequest } from 'lucide-react'
 import HumanNodeActions from '../HumanNodeActions'
 import { NODE_STATUS_LABELS, NODE_STATUS_VISUAL } from '../WorkflowNodeTreeConstants'
 import { StatusDot } from '@/components/ui/status-badge'
@@ -27,10 +27,22 @@ function liveActivityLabel(activity: NodeLiveActivity | null): string {
   return '思考中...'
 }
 
+function formatStartedTime(startedAt: string | null | undefined): string | null {
+  if (!startedAt) return null
+  const date = new Date(startedAt)
+  if (Number.isNaN(date.getTime())) return null
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
 export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
   const visual = NODE_STATUS_VISUAL[data.status]
   const isAiRunning =
     data.type === 'AI' && (data.status === 'RUNNING' || data.status === 'REWORK')
+  const isWaitingApproval =
+    data.actionable || data.hasPendingInteraction || data.status === 'REJECT' || data.status === 'REWORK'
+  const startedTime = formatStartedTime(data.startedAt)
   // 首屏即为 DONE 的 AI 节点：短连一次拉 history 补 token；运行中完成的节点沿用已捕获用量
   const [doneOnMount] = useState(() => data.type === 'AI' && data.status === 'DONE')
   const { activity, tokenUsage } = useNodeSessionActivity({
@@ -40,14 +52,18 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
   })
   const activityLabel = liveActivityLabel(activity)
 
+  const borderClass = data.selected
+    ? 'border-primary ring-2 ring-primary/40'
+    : isWaitingApproval
+      ? 'border-warning/60 ring-1 ring-warning/40 shadow-[0_0_16px_-4px_color-mix(in_oklch,var(--color-warning)_30%,transparent)]'
+      : 'border-border'
+
   return (
     <div
       data-testid={`workflow-node-card-${data.nodeId}`}
       data-status={data.status}
       data-selected={data.selected ? 'true' : 'false'}
-      className={`relative flex flex-col gap-1.5 rounded-[10px] border ${
-        data.selected ? 'border-primary ring-2 ring-primary/40' : 'border-border'
-      } ${visual.tint} p-2.5 pl-3.5 text-card-foreground shadow-sm transition-shadow`}
+      className={`relative flex flex-col gap-1.5 rounded-[10px] border ${borderClass} ${visual.tint} p-2.5 pl-3.5 text-card-foreground shadow-sm transition-shadow`}
       style={{ width: '100%' }}
     >
       {/* 依赖连线连接点：视觉隐藏但保留几何尺寸，不拦截卡片点击（缺 Handle 会导致边不渲染） */}
@@ -114,19 +130,25 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         </button>
       )}
 
-      {data.type === 'AI' && (data.harness || data.model) && (
+      {data.type === 'AI' && (data.harness || data.model || startedTime) && (
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {data.harness && (
-            <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary">
+            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-medium text-primary">
               {data.harness}
             </span>
           )}
           {data.model && (
             <span
-              className="max-w-40 truncate rounded bg-secondary px-1.5 py-0.5 font-mono text-xs text-secondary-foreground"
+              className="max-w-40 truncate rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
               title={data.model}
             >
               {data.model}
+            </span>
+          )}
+          {startedTime && (
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground">
+              <Clock className="size-3 shrink-0" />
+              {startedTime}
             </span>
           )}
         </div>
@@ -162,17 +184,19 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
                 target="_blank"
                 rel="noreferrer"
                 title={link.pullRequestId}
-                className="rounded bg-primary/15 px-1 py-0.5 text-xs text-primary hover:underline"
+                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary hover:underline"
                 onClick={(event) => event.stopPropagation()}
               >
+                <GitPullRequest className="size-3 shrink-0" />
                 PR
               </a>
             ) : (
               <span
                 key={`pr-${link.pullRequestId}`}
                 title={link.pullRequestId}
-                className="rounded bg-primary/15 px-1 py-0.5 text-xs text-primary"
+                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary"
               >
+                <GitPullRequest className="size-3 shrink-0" />
                 PR
               </span>
             ),

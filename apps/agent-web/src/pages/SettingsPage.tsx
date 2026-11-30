@@ -43,6 +43,7 @@ import CloudStorageSection from '@/components/settings/CloudStorageSection';
 import HarnessLoginSection from '@/components/settings/HarnessLoginSection';
 import { hasHarnessLoginCandidate } from '@/lib/harness-login';
 import { useHomeOverview } from '@/stores/homeOverview';
+import { useWorkspaceAccess } from '@/stores/workspace';
 import ControllerConfigPage from './ControllerConfigPage';
 import { Monitor, ChevronDown } from 'lucide-react';
 import {
@@ -94,6 +95,7 @@ export default function SettingsPage() {
   const settings = settingsData?.settingsOverview ?? null;
   const storageEnabled = settings?.cloudStorageCapabilities?.enabled === true;
   const { data: homeData } = useHomeOverview();
+  const { workspace } = useWorkspaceAccess();
   const harnessLoginAvailable = hasHarnessLoginCandidate(homeData?.controllers);
 
   const requestedCategory = resolveSettingsCategory(searchParams);
@@ -348,11 +350,19 @@ export default function SettingsPage() {
 
         <div className="flex min-h-0 flex-1 overflow-hidden md:grid md:grid-cols-[240px_1fr]">
           <nav
-            className="hidden overflow-y-auto border-r bg-sidebar p-4 md:block"
+            className="hidden overflow-y-auto border-r border-border bg-sidebar p-4 md:block"
             aria-label="设置导航"
             data-testid="settings-category-rail"
           >
-            <h1 className="mb-3 px-3 text-xl font-semibold text-foreground">设置</h1>
+            <div className="mb-3 px-2">
+              <h1 className="text-lg font-semibold tracking-tight text-foreground">设置中心</h1>
+              {workspace && (
+                <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-border/80 bg-card/70 px-2.5 py-1.5 text-xs font-medium text-foreground">
+                  <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
+                  <span className="min-w-0 truncate">{workspace.name}</span>
+                </div>
+              )}
+            </div>
             <div className="space-y-1">
               {categories.map((item) => {
                 const isActive = activeCategory === item.key;
@@ -364,14 +374,14 @@ export default function SettingsPage() {
                     data-active={isActive ? 'true' : undefined}
                     aria-current={isActive ? 'page' : undefined}
                     onClick={() => selectCategory(item.key)}
-                    className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium transition-colors ${
+                    className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm transition-colors ${
                       isActive
-                        ? 'bg-accent text-accent-foreground'
-                        : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                        ? 'bg-primary/10 font-medium text-primary'
+                        : 'font-normal text-muted-foreground hover:bg-muted/60 hover:text-foreground'
                     }`}
                   >
-                    <item.icon className="size-4" aria-hidden="true" />
-                    {item.label}
+                    <item.icon className="size-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
@@ -383,24 +393,26 @@ export default function SettingsPage() {
             data-category-stage={activeCategory}
             className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-background p-4 md:p-8"
           >
-            <WorkspaceContextBanner />
-            {bindNotice && (
-              <div
-                role={bindNotice.type === 'error' ? 'alert' : 'status'}
-                className={`mb-4 rounded-md px-4 py-3 text-sm ${
-                  bindNotice.type === 'success'
-                    ? 'bg-success/10 text-success-text'
-                    : 'bg-destructive/10 text-destructive-text'
-                }`}
-              >
-                {bindNotice.message}
-              </div>
-            )}
-            <header className="mb-6 hidden md:block">
-              <h2 className="text-xl font-semibold text-foreground">{activeDef.label}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">{activeDef.description}</p>
-            </header>
-            {stage}
+            <div className="mx-auto max-w-4xl">
+              <WorkspaceContextBanner />
+              {bindNotice && (
+                <div
+                  role={bindNotice.type === 'error' ? 'alert' : 'status'}
+                  className={`mb-4 rounded-md px-4 py-3 text-sm ${
+                    bindNotice.type === 'success'
+                      ? 'bg-success/10 text-success-text'
+                      : 'bg-destructive/10 text-destructive-text'
+                  }`}
+                >
+                  {bindNotice.message}
+                </div>
+              )}
+              <header className="mb-6 hidden md:block">
+                <h2 className="text-2xl font-semibold tracking-tight text-foreground">{activeDef.label}</h2>
+                <p className="mt-1 text-sm text-muted-foreground">{activeDef.description}</p>
+              </header>
+              {stage}
+            </div>
           </div>
         </div>
       </div>

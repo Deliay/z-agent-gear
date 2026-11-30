@@ -53,10 +53,10 @@ function mockQueries(controllers: ControllerFixture[]) {
   mockSettings.mockReturnValue({ data: { controllerKeys: [] }, loading: false, refetch: vi.fn() });
 }
 
-/** 按控制器名称定位卡片行（行容器为带 rounded-lg 的 flex 卡片）。 */
+/** 按控制器名称定位卡片容器（rounded-[10px]）。 */
 function controllerRow(name: string): HTMLElement {
   let el: HTMLElement | null = screen.getByText(name).parentElement;
-  while (el && !el.className.includes('rounded-lg')) el = el.parentElement;
+  while (el && !el.dataset.testid?.startsWith('controller-card-')) el = el.parentElement;
   if (!el) throw new Error(`controller row for "${name}" not found`);
   return el;
 }
