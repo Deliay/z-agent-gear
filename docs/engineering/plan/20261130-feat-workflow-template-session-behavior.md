@@ -215,28 +215,28 @@ aspire stop
 分阶段验证点（对齐提案 §10 验收标准）：
 
 **Phase 1-2（解析链路）**
-- [ ] T10/T10b 红→绿：validateTemplateGraph 枚举早失败逐字核心文案；HUMAN/FLAG 不校验
-- [ ] T-RT6~10 红→绿：4 字段保留 / 缺省补齐 / compact 归一不报错 / HUMAN-FLAG 归一 null / 非法枚举拒绝逐字 / 布尔类型中文文案
-- [ ] T1~T9、T-RT1~5 零回归全绿
+- [x] T10/T10b 红→绿：validateTemplateGraph 枚举早失败逐字核心文案；HUMAN/FLAG 不校验
+- [x] T-RT6~10 红→绿：4 字段保留 / 缺省补齐 / compact 归一不报错 / HUMAN-FLAG 归一 null / 非法枚举拒绝逐字 / 布尔类型中文文案
+- [x] T1~T9、T-RT1~5 零回归全绿
 
 **Phase 3（归一对照）**
-- [ ] T-NSB5 红→绿：解析层归一输出 == `normalizeNodeSessionBehavior` 输出（全矩阵）
-- [ ] T-NSB1~4d 零回归全绿；`node-config.ts` 零改动
+- [x] T-NSB5 红→绿：解析层归一输出 == `normalizeNodeSessionBehavior` 输出（全矩阵）
+- [x] T-NSB1~4d 零回归全绿；`node-config.ts` 零改动
 
 **Phase 4（提示词）**
-- [ ] T-AP4/T-AP5 扩展断言红→绿：字段名 + 枚举取值 + 缺省值 + compact 约束 + 非法枚举拒绝锚点齐备
-- [ ] `workflow-schema` / `workflow-project-persistence` 文案与实现口径一致（人工复核锚点）
+- [x] T-AP4/T-AP5 扩展断言红→绿：字段名 + 枚举取值 + 缺省值 + compact 约束 + 非法枚举拒绝锚点齐备
+- [x] `workflow-schema` / `workflow-project-persistence` 文案与实现口径一致（人工复核锚点）
 
 **Phase 5-6（集成/E2E）**
-- [ ] T-REPO-API8~10 红→绿：round-trip 保留、非法枚举逐字 + 逐文件隔离、配置快照保留
-- [ ] E2E-RW1/RW2 扩展断言通过、E2E-RW5 零回归、E2E-RW6 通过（或按 D9 收敛）
-- [ ] 缺省文件行为与升级前完全一致（零回归）
+- [x] T-REPO-API8~10 红→绿：round-trip 保留、非法枚举逐字 + 逐文件隔离、配置快照保留
+- [x] E2E-RW1/RW2 扩展断言通过、E2E-RW5 零回归、E2E-RW6 通过（或按 D9 收敛）
+- [x] 缺省文件行为与升级前完全一致（零回归）
 
 **Phase 7（收口）**
-- [ ] `pnpm run build` + `pnpm test`（agent-api）全绿；tests/api、tests/e2e 全绿
-- [ ] 领域模型 §5 各项核对/回写完成；`docs/engineering/AGENTS.md` 补 proposal/plan 两条索引
-- [ ] 提交 `feat/workflow-template-session-behavior`，更新 PR #637；PR 关联工作流节点（linkPullRequest）
-- [ ] 提案 §10 验收标准逐项勾选（技术方案评审 ✓ PR #637 APPROVED）
+- [x] `pnpm run build` + `pnpm test`（agent-api）全绿；tests/api、tests/e2e 全绿
+- [x] 领域模型 §5 各项核对/回写完成；`docs/engineering/AGENTS.md` 补 proposal/plan 两条索引
+- [x] 提交 `feat/workflow-template-session-behavior-impl`，创建实现 PR [#638](https://github.com/Deliay/z-agent-gear/pull/638)（目标分支 `feat/workflow-template-session-behavior`）；PR 关联工作流节点（linkPullRequest）
+- [x] 提案 §10 验收标准逐项勾选（技术方案评审 ✓ PR #637 APPROVED）
 
 ## 10. 相关文档
 
