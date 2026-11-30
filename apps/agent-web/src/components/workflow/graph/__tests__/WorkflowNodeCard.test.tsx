@@ -105,10 +105,51 @@ describe('WorkflowNodeCard', () => {
     expect(screen.getByText('思考中...')).toBeInTheDocument()
   })
 
-  it('T-WF-NC: 人类节点静态展示类型徽标与状态徽标', () => {
+  it('T-WF-NC: 人类节点静态展示类型徽标与状态徽标（READY=待审批）', () => {
     renderCard({ type: 'HUMAN', status: 'READY', sessionId: null, actionable: true })
     expect(screen.getByText('人类')).toBeInTheDocument()
+    expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('待审批')
+    expect(screen.getByTestId('node-status-badge-n1').className).toContain('warning')
+    expect(screen.getByTestId('node-status-spine').className).toContain('warning')
+  });
+
+  it('T-D09-NC: READY 的非人类节点保持中性「待开始」（不误报待审批）', () => {
+    renderCard({ type: 'AI', status: 'READY', sessionId: null, actionable: false })
     expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('待开始')
+    expect(screen.getByTestId('node-status-badge-n1').className).toContain('muted')
+  });
+
+  it('T-D08-NC1 运行中节点 meta 行展示耗时 chip（真实 startedAt 派生）', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-30T10:02:14Z'))
+    try {
+      renderCard({ status: 'RUNNING', startedAt: '2026-11-30T10:00:00Z' })
+      const duration = screen.getByTestId('node-duration-n1')
+      expect(duration).toHaveTextContent('2m 14s')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('T-D08-NC2 无 startedAt 时不渲染耗时 chip（降级，不造假）', () => {
+    renderCard({ status: 'RUNNING', startedAt: null })
+    expect(screen.queryByTestId('node-duration-n1')).not.toBeInTheDocument()
+  })
+
+  it('T-D08-NC3 有黑板产物时 meta 行展示产物计数徽标', () => {
+    renderCard({
+      status: 'DONE',
+      resources: [
+        { id: 'r1', kind: 'blackboard', title: '设计方案.md', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'n1' },
+        { id: 'r2', kind: 'blackboard', title: '布局策略.md', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'n1' },
+      ],
+    })
+    expect(screen.getByTestId('node-artifact-count-n1')).toHaveTextContent('产物 2')
+  })
+
+  it('T-D08-NC4 无黑板产物时不渲染产物计数徽标', () => {
+    renderCard({ status: 'DONE', resources: [] })
+    expect(screen.queryByTestId('node-artifact-count-n1')).not.toBeInTheDocument()
   });
 
   it('T-UI4-NC1 七态渲染状态徽标与状态色脊', () => {

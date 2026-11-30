@@ -1,4 +1,4 @@
-import { Ban, ExternalLink, FileText, GitPullRequest, MessageSquare, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
+import { Ban, Check, ExternalLink, FileText, GitPullRequest, MessageSquare, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import {
   Sheet,
   SheetContent,
@@ -13,10 +13,10 @@ import MarkdownContent from '@/components/session/MarkdownContent'
 import { artifactsOf } from '@/lib/artifact-owners'
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow'
 import {
-  NODE_STATUS_BADGE,
-  NODE_STATUS_LABELS,
   NODE_TYPE_LABELS,
   failSourceText,
+  nodeStatusLabel,
+  nodeStatusVisual,
   retryProgressText,
 } from './WorkflowNodeTreeConstants'
 import { useFailNodeAction } from '@/hooks/useFailNodeAction'
@@ -67,6 +67,11 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
       node.status === 'RETRY_FAILED')
   const retryProgress = retryProgressText(node)
   const failAction = useFailNodeAction({ instanceId: instance.id, node })
+  const statusVisual = nodeStatusVisual(node.status, node.type)
+  const prDiffSynced = nodeLinks.some(
+    (link) => Boolean(link.lastSyncedCommitSha) || Boolean(link.lastSyncAt),
+  )
+  const syncedSha = nodeLinks.find((link) => link.lastSyncedCommitSha)?.lastSyncedCommitSha ?? null
 
   return (
     <div className="min-w-0 space-y-4">
@@ -77,9 +82,9 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
         </span>
         <span
           data-testid="drawer-node-status"
-          className={`rounded-full px-2 py-0.5 text-xs font-medium ${NODE_STATUS_BADGE[node.status]}`}
+          className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusVisual.badge}`}
         >
-          {NODE_STATUS_LABELS[node.status]}
+          {nodeStatusLabel(node.status, node.type)}
         </span>
         {node.reworkCount > 0 && (
           <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-xs tabular-nums text-warning-text">
@@ -140,9 +145,24 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
       {/* 3. 关联 Pull Request 前置（规范 §6-D） */}
       {nodeLinks.length > 0 && (
         <section data-testid="drawer-pr-section" className="space-y-2">
-          <div className="text-xs font-medium text-muted-foreground">关联 Pull Request</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-muted-foreground">关联 Pull Request</div>
+            <span
+              data-testid="drawer-pr-diff-sync"
+              title={
+                prDiffSynced
+                  ? `已拉取差异${syncedSha ? ` · commit ${syncedSha.slice(0, 7)}` : ''}`
+                  : '尚未拉取差异数据'
+              }
+              className={`inline-flex shrink-0 items-center gap-1 text-xs ${prDiffSynced ? 'text-success-text' : 'text-muted-foreground'}`}
+            >
+              {prDiffSynced && <Check className="size-3 shrink-0" />}
+              {prDiffSynced ? '已拉取差异' : '差异未同步'}
+            </span>
+          </div>
           {nodeLinks.map((link) => (
             <div key={`${link.nodeId}-${link.pullRequestId}`} className="min-w-0 rounded-[10px] border border-border bg-card p-3">
+              {/* 差异统计（+N/−N / 文件数）契约暂未提供：数据缺失时降级不渲染，禁止伪造 */}
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
                   <GitPullRequest className="size-3.5 shrink-0 text-primary" />
@@ -192,11 +212,22 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
         </section>
       )}
 
-      {/* 4. 节点产物列表 */}
+      {/* 4. 节点产物列表（产出工件；节点 DONE = 工件已被采纳，展示「已验证」徽标） */}
       {nodeArtifacts.length > 0 && (
         <section data-testid="drawer-artifacts-section" className="space-y-2 border-t border-border pt-3">
-          <div className="text-xs font-medium tabular-nums text-muted-foreground">
-            产物（{nodeArtifacts.length}）
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium tabular-nums text-muted-foreground">
+              产出工件（{nodeArtifacts.length}）
+            </div>
+            {node.status === 'DONE' && (
+              <span
+                data-testid="drawer-artifact-verified"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success-text"
+              >
+                <Check className="size-3 shrink-0" />
+                已验证
+              </span>
+            )}
           </div>
           <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
             {nodeArtifacts.map((artifact) => (
@@ -336,7 +367,7 @@ export default function NodeDetailDrawer({
   const description =
     target?.type === 'node'
       ? node
-        ? `${node.stage} · ${NODE_STATUS_LABELS[node.status]}`
+        ? `${node.stage} · ${nodeStatusLabel(node.status, node.type)}`
         : '节点不存在'
       : target?.type === 'resource'
         ? target.resource.kind === 'pr'
@@ -375,11 +406,12 @@ export default function NodeDetailDrawer({
             <Button
               variant="outline"
               size="sm"
-              className="w-full justify-center bg-card"
+              className="w-full justify-center gap-1.5 bg-card"
               onClick={() => onOpenSession(node.sessionId!)}
             >
               <MessageSquare className="size-3.5" />
-              打开节点会话
+              <span>打开节点会话与日志</span>
+              <ExternalLink className="size-3 opacity-70" />
             </Button>
           </SheetFooter>
         )}

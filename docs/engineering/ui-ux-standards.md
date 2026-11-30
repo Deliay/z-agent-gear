@@ -68,6 +68,24 @@ type: Permanent
 | **危险 / 失败 / 离线阻断** | `--destructive` | `oklch(0.55 0.21 25)` | `oklch(0.68 0.19 24)` | 节点 FAILED/RETRY_FAILED、控制器离线不可用、欠费告警、删除确认 |
 | **信息 / 等待 / 归档** | `--info` | `oklch(0.55 0.14 248)` | `oklch(0.70 0.13 245)` | 队列等待、能力提示、仓库只读知识库徽标 |
 
+### 3.3 工作流节点状态词表（Workflow Node Status Vocabulary）
+
+节点状态文案与配色唯一来源为 `apps/agent-web/src/lib/status-matrix.ts`（`WORKFLOW_NODE_STATUS_MATRIX`），组件禁止各自维护第二套映射。`READY` 需按节点类型区分语义：
+
+| 状态值 | 展示条件 | 中文词 | 语义色 | 说明 |
+|--------|----------|--------|--------|------|
+| `INITIALIZING` | 所有节点 | 等待中 | `muted` | 实例刚创建，尚未开始调度 |
+| `READY` | **人类节点**（待办） | **待审批** | **`warning`（琥珀）** | 人机介入检查点，需操作者批准/打回 |
+| `READY` | AI / FLAG（等待上游） | 待开始 | `muted`（中性） | 仅表示依赖未满足，不误报待人工审批 |
+| `RUNNING` | 所有节点 | 执行中 | `info` | 节点会话运行中 |
+| `DONE` | 所有节点 | 已完成 | `success` | 节点产物已写入黑板 |
+| `REJECT` | 所有节点 | 已打回 | `warning`（静态） | 人工打回，等待返工 |
+| `REWORK` | 所有节点 | 返工中 | `warning`（脉冲） | 返工执行中 |
+| `FAILED` | 所有节点 | 失败 | `destructive` | 需人工处理 |
+| `RETRY_FAILED` | 所有节点 | 重试失败 | `destructive` | 中断自动重试用尽 |
+
+> 「待人工审批」顶栏胶囊（`WorkflowTopBar`）汇总两类信号：人类节点 `READY`（待审批）与 `pendingInteractionSessionIds`（会话待处理提问/审批），按会话去重后展示；无信号时不渲染，避免误报。
+
 ---
 
 ## 4. 空间布局与工作区架构（Workspace Layout & Architecture）

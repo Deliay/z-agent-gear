@@ -20,6 +20,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { resolveStatus } from '@/lib/status-tokens';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { pendingApprovalSummary } from './pending-approval';
 import type { WorkflowInstanceData } from '@/graphql/workflow';
 
 export interface WorkflowTopBarProps {
@@ -34,8 +35,9 @@ export interface WorkflowTopBarProps {
 
 /**
  * 工作流实例详情页单行顶部上下文栏（对齐 UI 规范 §4.2 / §6-D）：
- * - 左侧：返回按钮、实例名 + 内联重命名、当前执行状态、节点完成进度（tabular-nums）、环境信息胶囊、关联 PR 快捷徽标
- * - 右侧：分段视图切换器（列表/图表）、实例资源抽屉入口、更多操作菜单（归档/删除）
+ * - 左侧：返回按钮、实例名 + 内联重命名、当前执行状态、节点完成进度（tabular-nums）、
+ *   待人工审批琥珀胶囊（人类节点待办 / 会话待处理交互）、环境信息胶囊、关联 PR 快捷徽标
+ * - 右侧：分段视图切换器（画布/列表）、实例资源抽屉入口、更多操作菜单（归档/删除）
  */
 export default function WorkflowTopBar({
   instance,
@@ -59,6 +61,8 @@ export default function WorkflowTopBar({
     instance.workspace?.name ||
     instance.workflowWorktreeBranch ||
     null;
+
+  const pendingApproval = pendingApprovalSummary(instance);
 
   return (
     <header
@@ -92,6 +96,18 @@ export default function WorkflowTopBar({
         {doneCount}/{totalCount}
       </span>
 
+      {pendingApproval.count > 0 && (
+        <span
+          data-testid="workflow-pending-approval"
+          aria-label={`待人工审批 ${pendingApproval.count} 项`}
+          title={`待人工审批：人类节点待办 ${pendingApproval.humanPending} 个 · 会话待处理交互 ${pendingApproval.pendingInteractions} 个`}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning-text"
+        >
+          <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-warning" />
+          待人工审批{pendingApproval.count > 1 ? ` ${pendingApproval.count}` : ''}
+        </span>
+      )}
+
       {instance.lastNodeStatus && instance.currentNodeNames.length === 0 && !isMobile && (
         <StatusBadge
           domain="workflowNode"
@@ -119,8 +135,8 @@ export default function WorkflowTopBar({
             value={viewMode}
             onValueChange={onViewModeChange}
             options={[
+              { value: 'graph', label: '画布' },
               { value: 'list', label: '列表' },
-              { value: 'graph', label: '拓扑图' },
             ]}
           />
         )}

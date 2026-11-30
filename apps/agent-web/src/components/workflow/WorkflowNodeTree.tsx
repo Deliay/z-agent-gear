@@ -17,9 +17,8 @@ import HumanNodeActions from './HumanNodeActions'
 import { artifactsOf } from '@/lib/artifact-owners'
 import {
   NODE_TYPE_LABELS,
-  NODE_STATUS_LABELS,
-  NODE_STATUS_BADGE,
-  NODE_STATUS_VISUAL,
+  nodeStatusLabel,
+  nodeStatusVisual,
   retryProgressText,
 } from './WorkflowNodeTreeConstants'
 import { ChevronDown, ChevronRight, MessageSquare, RotateCcw, Pencil, RefreshCw, PanelRight, AlertCircle } from 'lucide-react'
@@ -68,7 +67,7 @@ function NodeCard({
   const nodeArtifacts = artifactsOf(node, blackboard)
   const nodeLinks = pullRequestLinks.filter((link) => link.nodeId === node.id)
   const retryProgress = retryProgressText(node)
-  const visual = NODE_STATUS_VISUAL[node.status]
+  const visual = nodeStatusVisual(node.status, node.type)
 
   // 头部行折叠/展开均展示（类型、标题、状态 badge、返工次数、会话按钮）；折叠仅隐藏内容区
   return (
@@ -110,9 +109,9 @@ function NodeCard({
           </div>
         )}
         <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium ${NODE_STATUS_BADGE[node.status]}`}
+          className={`rounded-full px-2 py-0.5 text-xs font-medium ${visual.badge}`}
         >
-          {NODE_STATUS_LABELS[node.status]}
+          {nodeStatusLabel(node.status, node.type)}
         </span>
         {nodeLinks.map((link) =>
           link.prUrl ? (
