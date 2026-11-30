@@ -63,6 +63,14 @@ vi.mock('../../components/Sidebar', () => ({
   default: () => <div data-testid="sidebar" />,
 }));
 
+vi.mock('../../components/ThemeToggle', () => ({
+  default: () => <div data-testid="theme-toggle" />,
+}));
+
+vi.mock('../../components/TodoListPanel', () => ({
+  TodoListPanel: () => <div data-testid="todo-list-panel" />,
+}));
+
 const homeData = {
   homeOverview: {
     controllers: [],

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { gql } from '@apollo/client';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, GitBranch, MessageSquare, Server } from 'lucide-react';
+import { AlertTriangle, ArrowRight, GitBranch, MessageSquare, ShieldCheck } from 'lucide-react';
 import { useAuth, type User } from '@/stores/auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -59,18 +59,18 @@ interface AuthProviderInfo {
 const CAPABILITY_HIGHLIGHTS = [
   {
     icon: MessageSquare,
-    title: '多端 Agent 会话',
-    description: '支持代码 Diff、终端流式输出与实时权限审批',
+    title: 'ACP 协议会话',
+    description: '双向安全事件总线架构',
   },
   {
     icon: GitBranch,
-    title: '工作流 DAG 编排',
-    description: '多节点并行协作、人工审批介入与 PR 自动关联',
+    title: '多节点工作流 DAG',
+    description: '确定性状态机与调度拓扑',
   },
   {
-    icon: Server,
-    title: '云端容器与本地控制器',
-    description: '统一管理工作区、Git Worktree 与端口转发网关',
+    icon: ShieldCheck,
+    title: '端到端权限审批',
+    description: 'Human-in-the-Loop 实时裁决',
   },
 ] as const;
 
@@ -109,55 +109,66 @@ export default function LoginPage() {
 
   return (
     <div className="grid min-h-dvh grid-cols-1 bg-background lg:grid-cols-2">
-      {/* 左侧品牌画布（桌面端 50%：Surface-0 bg-rail） */}
-      <aside className="hidden border-r border-border bg-rail px-12 py-10 lg:flex lg:flex-col lg:justify-between">
+      {/* 左侧品牌画布（桌面端 50%：点阵暖石背景 Surface-0 bg-rail） */}
+      <aside className="hidden border-r border-border bg-rail bg-[radial-gradient(var(--border)_1px,transparent_1px)] [background-size:20px_20px] px-12 py-10 lg:flex lg:flex-col lg:justify-between">
         <div>
           <AgentGearLogo size={28} showWordmark />
         </div>
 
-        <div className="max-w-md space-y-8">
-          <div className="space-y-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              ZeroAsh&apos;s Agent Gear
-            </h1>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              面向高强度工程团队的多端 AI Agent 协作工作室，统一管理会话、工作流与云端工作环境。
-            </p>
+        <div className="max-w-lg space-y-6">
+          <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card/80 px-3 py-1 text-xs font-medium tracking-wider text-muted-foreground backdrop-blur-sm">
+            <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" />
+            <span>ORCHESTRATION CONSOLE · 多端协同系统</span>
           </div>
 
-          <ul className="space-y-4">
+          <div className="space-y-3">
+            <h1 className="text-3xl font-semibold tracking-tight text-foreground">
+              多端 Agent 协同指挥台
+            </h1>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              统一编排本地控制器、云端工作环境与自动化工作流，构建端到端可执行闭环。
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-6">
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {CAPABILITY_HIGHLIGHTS.map(({ icon: Icon, title, description }) => (
-              <li key={title} className="flex items-start gap-3">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-primary">
-                  <Icon className="size-4" strokeWidth={1.75} aria-hidden="true" />
+              <li
+                key={title}
+                className="rounded-xl border border-border/70 bg-card/65 p-3.5 shadow-xs backdrop-blur-sm"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Icon className="size-3.5 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="truncate">{title}</span>
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">{title}</div>
-                  <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                    {description}
-                  </div>
+                <div className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {description}
                 </div>
               </li>
             ))}
           </ul>
-        </div>
 
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span>Atelier Console</span>
-          <ThemeToggle />
+          <div className="text-xs text-muted-foreground">
+            <span>© 2025 ZeroAsh · Precision Atelier Engineering</span>
+          </div>
         </div>
       </aside>
 
       {/* 右侧登录卡片区 */}
-      <main className="flex flex-col items-center justify-center px-4 py-10 sm:px-8">
+      <main className="relative flex flex-col items-center justify-center px-4 py-10 sm:px-8">
+        <div className="absolute right-6 top-6">
+          <ThemeToggle className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/80 text-muted-foreground transition-colors hover:text-foreground" />
+        </div>
+
         <div className="mb-6 flex items-center gap-3 lg:hidden">
           <AgentGearLogo size={28} showWordmark />
         </div>
 
-        <Card className="w-full max-w-[400px] rounded-xl border border-border bg-card shadow-sm">
+        <Card className="w-full max-w-[400px] rounded-2xl border border-border bg-card shadow-sm">
           <CardHeader className="space-y-1.5">
-            <CardTitle className="text-xl font-semibold tracking-tight">欢迎回来</CardTitle>
-            <CardDescription>登录你的 Agent Gear 工作台</CardDescription>
+            <CardTitle className="text-xl font-semibold tracking-tight">登录工作台</CardTitle>
+            <CardDescription>使用个人帐号或企业统一身份认证进入系统</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -197,8 +208,9 @@ export default function LoginPage() {
                   <span>{error || oauthError}</span>
                 </div>
               )}
-              <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? '登录中…' : '登录'}
+              <Button type="submit" className="w-full gap-1.5" disabled={loading}>
+                <span>{loading ? '登录中…' : '登录'}</span>
+                {!loading && <ArrowRight className="size-4" aria-hidden="true" />}
               </Button>
             </form>
 

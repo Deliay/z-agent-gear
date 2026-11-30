@@ -1,37 +1,102 @@
-import { TodoListPanel } from '../TodoListPanel';
-import ThemeToggle from '../ThemeToggle';
+import { useState } from 'react';
+import { useQuery } from '@apollo/client/react';
+import { Archive, ChevronDown, ChevronRight } from 'lucide-react';
+import { GET_ARCHIVED_SESSIONS } from '@/graphql/queries';
+import type { GetArchivedSessionsQuery, SessionData } from '@/graphql/types';
+import { sortByUpdatedAtDesc, type ContextDomainKey } from '@/lib/sidebar-prefs';
+import { SessionListEntry } from './SessionsPanel';
 
 export interface ContextPanelFooterProps {
-  /** 当前用户展示名 */
-  name: string;
-  /** 移动端保留字段（v2 已由 4-Tab 底栏统一承担设置等入口，不再重复渲染费用/设置链接） */
-  mobile?: boolean;
+  /** 当前激活领域 */
+  activeDomain?: ContextDomainKey;
+  /** 控制器列表（用于已归档会话标题与副行信息） */
+  controllers?: Array<{ id: string; name: string; hostname: string }>;
+  /** 解析会话所属工作区名称 */
+  resolveWorkspaceName?: (session: SessionData) => string;
 }
 
 /**
  * 上下文列表栏精简底栏：
- * - 单行展示「用户名 + 待办提醒 + 主题切换」，移除移动端重复费用/设置链接
+ * - 1px 顶部分割线 + 仅展示「已归档」折叠入口（Archive 图标 + 文案 + 右侧箭头，无计数徽标）
+ * - 用户头像 / 待办铃铛 / 主题切换已统一迁入左侧 ActivityRail 底部工具栈
  */
-export default function ContextPanelFooter({ name }: ContextPanelFooterProps) {
+export default function ContextPanelFooter({
+  activeDomain = 'sessions',
+  controllers = [],
+  resolveWorkspaceName = () => '',
+}: ContextPanelFooterProps) {
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const { data, loading, error, refetch } = useQuery<GetArchivedSessionsQuery>(GET_ARCHIVED_SESSIONS, {
+    skip: activeDomain !== 'sessions' || !archivedOpen,
+    fetchPolicy: 'cache-and-network',
+  });
+
+  if (activeDomain !== 'sessions') {
+    return null;
+  }
+
+  const sessions = sortByUpdatedAtDesc(
+    (data?.sessions ?? []).map((session) => ({ ...session, updatedAt: session.updatedAt ?? '' })),
+  );
+
   return (
-    <div data-testid="context-panel-footer" className="shrink-0">
-      <div className="border-t border-sidebar-border px-3 py-2.5">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/12 text-xs font-medium text-primary"
-            >
-              {name ? name.slice(0, 1).toUpperCase() : '?'}
-            </span>
-            <span className="truncate text-sm font-medium text-sidebar-foreground">{name}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <TodoListPanel />
-            <ThemeToggle />
-          </div>
+    <div data-testid="context-panel-footer" className="shrink-0 border-t border-sidebar-border px-2 py-1.5">
+      <button
+        type="button"
+        className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => setArchivedOpen((prev) => !prev)}
+        aria-expanded={archivedOpen}
+      >
+        <span className="flex items-center gap-2">
+          <Archive className="size-3.5 shrink-0" strokeWidth={1.75} />
+          <span>已归档</span>
+        </span>
+        {archivedOpen ? (
+          <ChevronDown className="size-3.5 shrink-0" strokeWidth={1.75} />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0" strokeWidth={1.75} />
+        )}
+      </button>
+      {archivedOpen && (
+        <div className="mt-1 max-h-48 overflow-y-auto">
+          {loading && sessions.length === 0 ? (
+            <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
+          ) : error ? (
+            <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
+              加载失败
+              <button
+                type="button"
+                className="ml-2 underline hover:text-foreground"
+                onClick={() => void refetch()}
+              >
+                重试
+              </button>
+            </div>
+          ) : sessions.length === 0 ? (
+            <p className="px-2.5 py-1.5 text-xs text-muted-foreground">暂无归档</p>
+          ) : (
+            <ul className="space-y-0.5" data-testid="sidebar-archived-session-list">
+              {sessions.map((session) => {
+                const controller = controllers.find((item) => item.id === session.controllerId);
+                const controllerLabel = controller?.name || controller?.hostname || session.controllerName || undefined;
+                return (
+                  <SessionListEntry
+                    key={session.id}
+                    session={session}
+                    controllerLabel={controllerLabel}
+                    title={
+                      controllerLabel
+                        ? `${session.title || '未命名会话'} · ${controllerLabel}`
+                        : undefined
+                    }
+                    resolveWorkspaceName={resolveWorkspaceName}
+                  />
+                );
+              })}
+            </ul>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }

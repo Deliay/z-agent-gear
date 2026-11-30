@@ -71,7 +71,7 @@ export default function ContextPanelHeader({
           {count !== undefined && (
             <span
               data-testid="context-panel-count"
-              className="shrink-0 rounded-full bg-card px-1.5 py-0.5 text-xs font-medium tabular-nums text-foreground ring-1 ring-sidebar-border"
+              className="shrink-0 rounded-full bg-muted/80 px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground"
             >
               {count}
             </span>
@@ -92,9 +92,9 @@ export default function ContextPanelHeader({
             data-testid="context-panel-filter"
             value={filterQuery}
             onChange={(event) => onFilterChange(event.target.value)}
-            placeholder={`筛选${title}...`}
-            aria-label={`筛选${title}`}
-            className="h-8 w-full rounded-md border border-input bg-card/80 pl-8 pr-12 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            placeholder={`搜索${title}…`}
+            aria-label={`搜索${title}`}
+            className="h-8 w-full rounded-lg border border-border bg-card/60 pl-8 pr-12 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
           {filterQuery ? (
             <button
@@ -107,8 +107,8 @@ export default function ContextPanelHeader({
               <X className="size-3.5" />
             </button>
           ) : (
-            <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded-sm border border-border bg-muted px-1 font-mono text-xs text-muted-foreground md:inline-block">
-              ⌘K
+            <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded-sm border border-border bg-muted/70 px-1 font-mono text-xs text-muted-foreground md:inline-block">
+              ⌘F
             </kbd>
           )}
         </div>

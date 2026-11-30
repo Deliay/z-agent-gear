@@ -10,6 +10,14 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 
+vi.mock('@/components/ThemeToggle', () => ({
+  default: () => <div data-testid="theme-toggle" />,
+}));
+
+vi.mock('@/components/TodoListPanel', () => ({
+  TodoListPanel: () => <div data-testid="todo-list-panel" />,
+}));
+
 describe('ActivityRail 三层工作区一级导航轨', () => {
   beforeEach(() => {
     vi.clearAllMocks();

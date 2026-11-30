@@ -46,12 +46,10 @@ export default function WorkspaceSwitcher() {
   const currentLabel = current
     ? `${current.name}${current.type === 'global' ? '（全局）' : ''}`
     : '选择工作区';
+  const initial = (current?.name?.trim().slice(0, 1) || 'Z').toUpperCase();
 
   return (
     <div className="space-y-1.5 border-b border-sidebar-border pb-2.5" data-testid="workspace-switcher">
-      <div className="flex items-center justify-between px-0.5">
-        <span className="text-xs font-medium text-muted-foreground">工作区</span>
-      </div>
       <Select
         value={current?.id ?? ''}
         onValueChange={(value) => {
@@ -60,9 +58,17 @@ export default function WorkspaceSwitcher() {
       >
         <SelectTrigger
           aria-label="切换工作区"
-          className="h-8 w-full rounded-md border-sidebar-border bg-card/70 px-2.5 text-sm text-sidebar-foreground"
+          className="h-9 w-full rounded-lg border border-border bg-card/60 px-2.5 text-sm text-sidebar-foreground"
         >
-          <SelectValue className="truncate">{currentLabel}</SelectValue>
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-primary/15 text-xs font-semibold text-primary"
+            >
+              {initial}
+            </span>
+            <SelectValue className="truncate font-medium">{currentLabel}</SelectValue>
+          </span>
           <SelectIcon />
         </SelectTrigger>
         <SelectPopup>

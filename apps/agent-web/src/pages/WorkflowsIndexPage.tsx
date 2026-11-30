@@ -7,13 +7,14 @@ import { useHomeOverview } from '../stores/homeOverview';
 import Sidebar from '../components/Sidebar';
 import { EmptyState } from '../components/ui/empty-state';
 import { Button } from '../components/ui/button';
+import { Skeleton } from '../components/ui/skeleton';
 import { StatusBadge } from '../components/ui/status-badge';
 import InstantiateWorkflowDialog from '../components/workflow/InstantiateWorkflowDialog';
 
 export default function WorkflowsIndexPage() {
   const isMobile = useIsMobile();
   const { user } = useAuth();
-  const { data } = useHomeOverview();
+  const { data, loading } = useHomeOverview();
   const navigate = useNavigate();
   const [showInstantiateDialog, setShowInstantiateDialog] = useState<string | null>(null);
 
@@ -44,7 +45,14 @@ export default function WorkflowsIndexPage() {
         )}
       </div>
 
-      {workflowInstances.length === 0 ? (
+      {loading && !data ? (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="workflows-index-skeleton">
+          <Skeleton variant="card" />
+          <Skeleton variant="card" />
+          <Skeleton variant="card" />
+          <Skeleton variant="card" />
+        </div>
+      ) : workflowInstances.length === 0 ? (
         <EmptyState
           icon={GitBranch}
           title="暂无活跃工作流实例"

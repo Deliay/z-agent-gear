@@ -228,6 +228,7 @@ export default function MainLayout() {
           onToggleCollapse={toggleSidebarCollapsed}
           hasPendingAttention={hasPendingAttention}
           onlineHostCount={onlineControllerCount}
+          userName={user?.name ?? ''}
         />
         {!sidebarCollapsed && (
           <>

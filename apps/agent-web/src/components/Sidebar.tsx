@@ -77,7 +77,7 @@ function ControllerPicker({
  * - 统一管理领域弹窗与精简底栏
  */
 export default function Sidebar({
-  name,
+  name: _name,
   mobile = false,
   activeDomain: controlledDomain,
   onSelectDomain,
@@ -228,7 +228,7 @@ export default function Sidebar({
     headerAction = (
       <button
         type="button"
-        className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         title="新建会话"
         aria-label="新建会话"
         onClick={() => setShowNewDialog({})}
@@ -246,7 +246,7 @@ export default function Sidebar({
         <div className="relative">
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title="实例化工作流"
             aria-label="实例化工作流"
             aria-expanded={instantiatePickerOpen}
@@ -285,7 +285,7 @@ export default function Sidebar({
         aria-label="新建云电脑"
         title="新建云电脑"
         onClick={() => setShowNewCloudHost(true)}
-        className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Cloud className="size-3.5" />
         <span>新建云电脑</span>
@@ -348,7 +348,11 @@ export default function Sidebar({
         />
       )}
 
-      <ContextPanelFooter name={name} mobile={mobile} />
+      <ContextPanelFooter
+        activeDomain={activeDomain}
+        controllers={controllers}
+        resolveWorkspaceName={getWorkspaceNameForSession}
+      />
 
       {showNewCloudHost && capabilities && (
         <NewCloudHostDialog
