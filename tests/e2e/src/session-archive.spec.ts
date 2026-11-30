@@ -125,7 +125,8 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
-    const ws = await createWorkspace(page, controllerId, `/tmp/e2e-sarch2-${Date.now().toString(36)}`, token);
+    const wsPath = `/tmp/e2e-sarch2-${Date.now().toString(36)}`;
+    const ws = await createWorkspace(page, controllerId, wsPath, token);
     const s1 = await createSession(page, controllerId, token, ws.id);
     const s2 = await createSession(page, controllerId, token, ws.id);
 
@@ -134,10 +135,11 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
 
       // 设置 → 控制器配置页
       await page.click('a[href="/settings"]');
+      await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
       await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
       await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
       await expect(page.getByRole('heading', { name: '工作区' })).toBeVisible({ timeout: 5000 });
-      await expect(page.getByText(ws.path)).toBeVisible({ timeout: 5000 });
+      await expect(page.getByText(wsPath)).toBeVisible({ timeout: 5000 });
 
       // 删除前置 impact：确认文案含连带会话数量 2
       await page.getByRole('button', { name: '删除' }).first().click();
@@ -208,8 +210,9 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
       await expect(notice).toContainText('工作区已不存在，会话记录仅供只读回看。');
 
       // 输入框与「继续」隐藏，历史消息仍可见
-      await expect(page.getByRole('textbox')).toHaveCount(0);
-      await expect(page.getByRole('button', { name: /继续/ })).toHaveCount(0);
+      // 收窄到主舞台：v2 ContextPanel 常驻侧边栏筛选框（context-panel-filter），不属于会话输入区
+      await expect(page.getByRole('main').getByRole('textbox')).toHaveCount(0);
+      await expect(page.getByRole('main').getByRole('button', { name: /继续/ })).toHaveCount(0);
       await expect(page.getByText(historyText)).toBeVisible({ timeout: 15000 });
     } finally {
       disconnect();

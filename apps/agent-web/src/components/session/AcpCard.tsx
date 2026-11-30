@@ -24,41 +24,41 @@ const colorClasses = {
     chevron: 'text-info-text hover:opacity-70',
   },
   yellow: {
-    container: 'bg-muted border border-border',
+    container: 'bg-card border border-border shadow-xs',
     header: 'text-foreground',
     summary: 'text-muted-foreground',
     chevron: 'text-muted-foreground hover:text-foreground',
   },
   gray: {
-    container: 'bg-muted border border-border',
+    container: 'bg-card border border-border shadow-xs',
     header: 'text-foreground',
     summary: 'text-muted-foreground',
     chevron: 'text-muted-foreground hover:text-foreground',
   },
   blue: {
-    container: 'bg-muted border border-border',
+    container: 'bg-card border border-border shadow-xs',
     header: 'text-foreground',
     summary: 'text-muted-foreground',
     chevron: 'text-muted-foreground hover:text-foreground',
   },
-  // 恒高亮：进行中最强（脉冲），完成/失败减弱为同色系浅高亮，失败摘要用 destructive 略微区分
+  // 恒高亮：进行中最强（脉冲），完成/失败使用高对比度卡片容器
   active: {
-    container: 'bg-info/10 border border-info motion-safe:animate-pulse',
+    container: 'bg-info/10 border border-info/50 motion-safe:animate-pulse',
     header: 'text-info-text',
     summary: 'text-info-text',
     chevron: 'text-info-text hover:opacity-70',
   },
   completed: {
-    container: 'bg-info/5 border border-info/40',
-    header: 'text-info-text',
-    summary: 'text-info-text',
-    chevron: 'text-info-text/70 hover:opacity-70',
+    container: 'bg-card border border-border shadow-xs',
+    header: 'text-foreground',
+    summary: 'text-muted-foreground',
+    chevron: 'text-muted-foreground hover:text-foreground',
   },
   failed: {
-    container: 'bg-info/5 border border-info/40',
-    header: 'text-info-text',
+    container: 'bg-card border border-destructive/40 shadow-xs',
+    header: 'text-foreground',
     summary: 'text-destructive-text',
-    chevron: 'text-info-text/70 hover:opacity-70',
+    chevron: 'text-muted-foreground hover:text-foreground',
   },
   // 等待确认/待执行：弱化描边，不脉冲
   pending: {

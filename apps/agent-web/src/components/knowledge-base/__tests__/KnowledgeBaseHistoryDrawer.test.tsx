@@ -47,15 +47,21 @@ describe('KnowledgeBaseHistoryDrawer（T-KBW9）', () => {
       <KnowledgeBaseHistoryDrawer open onClose={() => {}} knowledgeBaseId="kb-1" path="/a/b" />,
     );
 
-    const select = screen.getByLabelText('历史版本选择') as HTMLSelectElement;
-    expect(within(select).getAllByRole('option').map((option) => option.textContent)).toHaveLength(2);
-    expect(select.value).toBe('e-new');
+    const trigger = screen.getByLabelText('历史版本选择');
+    expect(trigger).toHaveTextContent('更新 ·');
+    expect(trigger).toHaveTextContent('alice');
 
     const preview = screen.getByTestId('knowledge-base-history-preview');
     expect(preview).toHaveTextContent('最新版本');
     expect(preview).toHaveTextContent('最新内容');
 
-    fireEvent.change(select, { target: { value: 'e-old' } });
+    fireEvent.click(trigger);
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(2);
+    fireEvent.pointerDown(options[1]!);
+    fireEvent.pointerUp(options[1]!);
+    fireEvent.click(options[1]!);
+
     expect(preview).toHaveTextContent('删除前版本');
     expect(preview).toHaveTextContent('删除前内容');
     // 只读预览：抽屉内无编辑/保存入口
@@ -93,8 +99,11 @@ describe('KnowledgeBaseHistoryDrawer（T-KBW9）', () => {
     expect(pathLine).toHaveTextContent('/b');
 
     // 切回非 MOVE 版本：路径位只展示 path
-    const select = screen.getByLabelText('历史版本选择') as HTMLSelectElement;
-    fireEvent.change(select, { target: { value: 'e-new' } });
+    fireEvent.click(screen.getByLabelText('历史版本选择'));
+    const options = screen.getAllByRole('option');
+    fireEvent.pointerDown(options[1]!);
+    fireEvent.pointerUp(options[1]!);
+    fireEvent.click(options[1]!);
     expect(screen.getByTestId('knowledge-base-history-path')).toHaveTextContent('/a/b');
     expect(screen.getByTestId('knowledge-base-history-path')).not.toHaveTextContent('→');
   });

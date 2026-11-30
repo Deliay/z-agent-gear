@@ -5,6 +5,9 @@ type: Permanent
 
 # ZeroAsh's Agent Gear — UI 规范与全场景组件化设计文档（UI Specification）
 
+> [!NOTE]
+> **已由 v2 规范替代（Superseded）**：针对 `apps/agent-web` 的设计语言、Token 体系、全页面规范与移动端策略，已于 2026-11-30 由 **Agent Web v2（Atelier Console）** 权威规范全面替代。请以 [20261130-design-system-spec.md](../design/20261130-design-system-spec.md)、[20261130-pages-and-ia-spec.md](../design/20261130-pages-and-ia-spec.md) 与 [20261130-mobile-minimal-core-spec.md](../design/20261130-mobile-minimal-core-spec.md) 为准。本文档仅作历史基线存档（含 `admin-web` 历史参考）。
+
 **适用范围**：[`apps/agent-web`](../../../apps/agent-web)（多端 Agent 工作台）与 [`apps/admin-web`](../../../apps/admin-web)（平台运维与计费管理后台）  
 **配套原型**：[`20261126-ui-ux-workspace-overhaul.html`](./20261126-ui-ux-workspace-overhaul.html) · [`20261127-ui-specification.html`](./20261127-ui-specification.html)（交互式规范演示手册）  
 **关联规范**：[`../ui-ux-standards.md`](../ui-ux-standards.md) · [`../frontend-rules.md`](../frontend-rules.md)  

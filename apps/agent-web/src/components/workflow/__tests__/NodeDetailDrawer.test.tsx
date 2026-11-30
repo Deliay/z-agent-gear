@@ -148,7 +148,7 @@ describe('NodeDetailDrawer', () => {
     renderDrawer({ type: 'node', nodeId: 'n1' })
 
     const prTitle = screen.getByText('关联 Pull Request')
-    const artifactTitle = screen.getByText(/^产物（\d+）$/)
+    const artifactTitle = screen.getByText(/^产出工件（\d+）$/)
     // Node.DOCUMENT_POSITION_FOLLOWING：产物标题在 PR 标题之后
     expect(prTitle.compareDocumentPosition(artifactTitle)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -162,10 +162,10 @@ describe('NodeDetailDrawer', () => {
     )
     const text = document.body.textContent ?? ''
     expect(text.indexOf('关联 Pull Request')).toBeGreaterThanOrEqual(0)
-    expect(text.indexOf('关联 Pull Request')).toBeLessThan(text.indexOf('产物（'))
-    // 人类节点就地操作（完成/打回）
-    expect(screen.getByRole('button', { name: /完成/ })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /打回/ })).toBeInTheDocument()
+    expect(text.indexOf('关联 Pull Request')).toBeLessThan(text.indexOf('产出工件（'))
+    // 人类节点就地操作（批准并继续 / 打回重做）
+    expect(screen.getByRole('button', { name: /批准并继续/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /打回重做/ })).toBeInTheDocument()
 
     // 失败节点：来源展示（六来源映射）
     rerender(
@@ -222,7 +222,7 @@ describe('NodeDetailDrawer', () => {
   it('T-WFI-SH1b 仅产物或仅 PR 时展示正常', () => {
     const artifactsOnly = instance({ pullRequestLinks: [] })
     renderDrawer({ type: 'node', nodeId: 'n1' }, artifactsOnly)
-    expect(screen.getByText(/^产物（\d+）$/)).toBeInTheDocument()
+    expect(screen.getByText(/^产出工件（\d+）$/)).toBeInTheDocument()
     expect(screen.queryByText('关联 Pull Request')).not.toBeInTheDocument()
   })
 
@@ -295,7 +295,8 @@ describe('NodeDetailDrawer', () => {
       instance({ nodes: [node({ status: 'RUNNING', rejectInfo: null })] }),
     )
     expect(screen.getByLabelText('审核实现 完成输入')).toBeInTheDocument()
-    expect(screen.getByText('打回')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '批准并继续' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打回重做' })).toBeInTheDocument()
   })
 
   it('节点不存在时展示兜底文案', () => {
@@ -348,6 +349,75 @@ describe('NodeDetailDrawer 中断自动重试（T-FE2/T-FE3）', () => {
     renderRetry({ retryCount: 3, nextRetryAt: null })
     expect(screen.queryByText('自动重试')).not.toBeInTheDocument()
     expect(screen.queryByText(/正在恢复会话/)).not.toBeInTheDocument()
+  })
+})
+
+describe('NodeDetailDrawer D-08 信息增强', () => {
+  function renderWithSession(inst: WorkflowInstanceData, onOpenSession = vi.fn()) {
+    render(
+      <NodeDetailDrawer
+        open
+        onOpenChange={() => {}}
+        instance={inst}
+        target={{ type: 'node', nodeId: 'n1' }}
+        onOpenSession={onOpenSession}
+      />,
+    )
+    return { onOpenSession }
+  }
+
+  it('PR 卡展示「已拉取差异」同步态（真实 lastSyncedCommitSha 派生）', () => {
+    renderWithSession(instance())
+    const sync = screen.getByTestId('drawer-pr-diff-sync')
+    expect(sync).toHaveTextContent('已拉取差异')
+    expect(sync).toHaveAttribute('title', expect.stringContaining('abcdef1'))
+  })
+
+  it('未同步差异时降级为「差异未同步」，不伪造 +N/−N 统计', () => {
+    renderWithSession(
+      instance({
+        pullRequestLinks: [
+          {
+            pullRequestId: 'acme/repo#1',
+            prUrl: 'https://github.com/acme/repo/pull/1',
+            nodeId: 'n1',
+            nodeName: '审核实现',
+            registeredAt: '',
+            checkRunUrl: null,
+            lastSyncedCommitSha: null,
+            lastSyncAt: null,
+            lastSyncError: null,
+          },
+        ],
+      }),
+    )
+    expect(screen.getByTestId('drawer-pr-diff-sync')).toHaveTextContent('差异未同步')
+    expect(screen.queryByTestId('drawer-pr-diff-stats')).not.toBeInTheDocument()
+  })
+
+  it('节点 DONE 时产出工件展示「已验证」徽标；非终态不展示', () => {
+    const { unmount } = render(
+      <NodeDetailDrawer
+        open
+        onOpenChange={() => {}}
+        instance={instance({ nodes: [node({ status: 'DONE' })] })}
+        target={{ type: 'node', nodeId: 'n1' }}
+      />,
+    )
+    expect(screen.getByTestId('drawer-artifact-verified')).toHaveTextContent('已验证')
+    unmount()
+
+    renderDrawer({ type: 'node', nodeId: 'n1' }, instance({ nodes: [node({ status: 'RUNNING' })] }))
+    expect(screen.queryByTestId('drawer-artifact-verified')).not.toBeInTheDocument()
+  })
+
+  it('底部入口显性化为「打开节点会话与日志」并回调 sessionId', () => {
+    const { onOpenSession } = renderWithSession(
+      instance({ nodes: [node({ status: 'RUNNING', sessionId: 'sess-node-1' })] }),
+    )
+    const button = screen.getByRole('button', { name: /打开节点会话与日志/ })
+    fireEvent.click(button)
+    expect(onOpenSession).toHaveBeenCalledWith('sess-node-1')
   })
 })
 

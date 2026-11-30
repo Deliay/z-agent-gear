@@ -197,9 +197,14 @@ test.describe('Admin Cloud Container E2E', () => {
 
     const row = page.locator('tr', { hasText: created!.name }).first();
     await expect(row).toBeVisible();
-    // 「工作负载」列存在且无挂载时展示占位符（按列定位，避免命中名称中的连字符造成恒真断言）
-    await expect(page.getByRole('columnheader', { name: '工作负载' })).toBeVisible();
-    await expect(row.locator('td').nth(4)).toHaveText('-');
+    // 「工作负载」列存在且无挂载时展示占位符（按列头解析列序，避免位置索引依赖隐式 DOM 契约）
+    const table = page.getByRole('table');
+    await expect(table.getByRole('columnheader', { name: '工作负载' })).toBeVisible();
+    const workloadColumn = (await table.getByRole('columnheader').allTextContents()).findIndex(
+      (text) => text.trim() === '工作负载',
+    );
+    expect(workloadColumn, 'workload column header should exist').toBeGreaterThanOrEqual(0);
+    await expect(row.getByRole('cell').nth(workloadColumn)).toHaveText('-');
 
     // 日志入口可打开（无记录空态）
     await row.getByRole('button', { name: `工作负载日志 ${created!.name}` }).click();
@@ -521,8 +526,8 @@ test.describe('Admin Cloud Container E2E', () => {
     });
     const resources = manifest.spec.template.spec.containers[0]!.resources;
     // cpu/memory 的 requests 由既有 JOB_RESOURCES 声明；ephemeral-storage 仅注入 limits
-    expect(resources.requests?.['ephemeral-storage']).toBeUndefined();
-    expect(resources.limits['ephemeral-storage']).toBe('10Gi');
+    expect(resources?.requests?.['ephemeral-storage']).toBeUndefined();
+    expect(resources?.limits?.['ephemeral-storage']).toBe('10Gi');
   });
 
   test('T-E20: container list shows the must-failure exit reason (direct Mongo)', async ({ page }) => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import Sidebar from '../../Sidebar';
 import type { HomeOverviewData, SessionData } from '@/graphql/types';
 import type { WorkflowInstanceSummaryData } from '@/graphql/workflow';
@@ -220,17 +220,38 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
     expect(screen.getByText('历史归档会话')).toBeInTheDocument();
   });
 
-  it('T-SIDEBAR-6: 桌面端底栏移除重复的费用/设置/新建会话按钮；移动端保留费用/设置直达与领域切换标签', () => {
+  it('T-SIDEBAR-6: 桌面端与移动端底栏仅保留已归档折叠入口，移除重复的用户/费用/设置链接；移动端会话页保留会话/工作组切换', () => {
     const { rerender } = render(<Sidebar name="tester" activeDomain="sessions" />);
     const footer = screen.getByTestId('context-panel-footer');
-    expect(footer).toHaveTextContent('tester');
+    expect(footer).toHaveTextContent('已归档');
+    expect(footer).not.toHaveTextContent('tester');
     expect(footer.querySelector('a[href="/billing"]')).toBeNull();
     expect(footer.querySelector('a[href="/settings"]')).toBeNull();
 
     rerender(<Sidebar name="tester" activeDomain="sessions" mobile />);
-    expect(screen.getByTestId('mobile-domain-tabs')).toBeInTheDocument();
+    expect(screen.getByTestId('mobile-session-domain-switch')).toBeInTheDocument();
+    expect(screen.queryByTestId('mobile-domain-tabs')).toBeNull();
     const mobileFooter = screen.getByTestId('context-panel-footer');
-    expect(mobileFooter.querySelector('a[href="/billing"]')).not.toBeNull();
-    expect(mobileFooter.querySelector('a[href="/settings"]')).not.toBeNull();
+    expect(mobileFooter).toHaveTextContent('已归档');
+    expect(mobileFooter.querySelector('a[href="/billing"]')).toBeNull();
+    expect(mobileFooter.querySelector('a[href="/settings"]')).toBeNull();
+  });
+
+  it('T-D12: 移动端顶栏渲染紧凑工作区触发器、待办铃铛与用户头像', () => {
+    render(<Sidebar name="ZeroAsh" activeDomain="sessions" mobile />);
+
+    const topbar = screen.getByTestId('mobile-context-topbar');
+    expect(within(topbar).getByTestId('workspace-switcher')).toBeInTheDocument();
+    expect(within(topbar).getByTestId('todo-list-panel')).toBeInTheDocument();
+    const avatar = within(topbar).getByTestId('mobile-user-avatar');
+    expect(avatar.textContent).toBe('ZA');
+    expect(avatar).toHaveAttribute('aria-label', 'ZeroAsh');
+    // 移动端不再渲染桌面式整宽工作区切换器
+    expect(screen.getAllByTestId('workspace-switcher')).toHaveLength(1);
+  });
+
+  it('T-D12b: 桌面端不渲染移动端顶栏', () => {
+    render(<Sidebar name="ZeroAsh" activeDomain="sessions" />);
+    expect(screen.queryByTestId('mobile-context-topbar')).toBeNull();
   });
 });

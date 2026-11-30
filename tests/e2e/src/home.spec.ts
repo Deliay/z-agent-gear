@@ -323,17 +323,19 @@ test.describe('首页展示优化 E2E', () => {
     });
     expect(addRes.ok()).toBeTruthy();
 
-    // workspaceContext：团队全局工作区 option 在下一轮轮询后出现（以 id 精确断言，不用名称）
+    // workspaceContext：团队全局工作区在下一轮轮询后出现在切换器分组中
     await expect
       .poll(
-        async () =>
-          page
-            .getByLabel('切换工作区')
-            .locator(`option[value="${team.globalWorkspace.id}"]`)
-            .count(),
+        async () => {
+          if ((await page.getByRole('listbox').count()) === 0) {
+            await page.getByLabel('切换工作区').click();
+          }
+          return page.locator('[role="group"]').filter({ hasText: teamName }).count();
+        },
         { timeout: 30000, intervals: [1000] },
       )
       .toBeGreaterThanOrEqual(1);
+    await page.keyboard.press('Escape');
 
     // workflowTemplates / configuredWorkflows：登录后造数，断言后续 HomeOverview 轮询载荷包含
     const stamp = Date.now().toString(36);

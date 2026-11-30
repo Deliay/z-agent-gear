@@ -22,7 +22,7 @@ describe('AvailableCommandsCard', () => {
   it('should use muted style without in-progress pulse animation', () => {
     const { container } = render(<AvailableCommandsCard data={data} />);
     const card = container.firstElementChild as HTMLElement;
-    expect(card.className).toContain('bg-muted');
+    expect(card.className).toContain('bg-card');
     expect(card.className).not.toContain('animate-pulse');
   });
 });

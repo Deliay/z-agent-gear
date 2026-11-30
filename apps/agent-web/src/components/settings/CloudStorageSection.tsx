@@ -289,7 +289,7 @@ export default function CloudStorageSection() {
         </Button>
       </div>
 
-      {loading ? (
+      {loading && !settingsData ? (
         <p className="text-sm text-muted-foreground">正在加载云存储...</p>
       ) : mainQuery.error && !mainQuery.data ? (
         <div className="space-y-2">

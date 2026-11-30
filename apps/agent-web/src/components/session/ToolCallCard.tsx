@@ -1,4 +1,5 @@
 import type { ToolCallContent } from '@agentclientprotocol/sdk';
+import { Brain, FileText, Trash2 } from 'lucide-react';
 import AcpCard from './AcpCard';
 import DiffView from './DiffView';
 import TerminalOutput from './TerminalOutput';
@@ -84,7 +85,7 @@ export default function ToolCallCard({ toolCall, expanded, onExpandedChange }: T
               <div className="space-y-1">
                 {locations.map((loc, i) => (
                   <div key={i} className="flex items-center gap-2 text-sm text-foreground">
-                    <span className="text-muted-foreground">📄</span>
+                    <FileText className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden />
                     <span className="font-mono break-all">{loc.path}</span>
                     {loc.line != null && (
                       <span className="text-xs tabular-nums text-muted-foreground">:{loc.line}</span>
@@ -196,7 +197,7 @@ export default function ToolCallCard({ toolCall, expanded, onExpandedChange }: T
         <div className="space-y-2 text-sm">
           {filePath && (
             <div className="flex items-center gap-2 text-destructive-text">
-              <span className="text-base">🗑️</span>
+              <Trash2 className="size-4 shrink-0" strokeWidth={1.75} aria-hidden />
               <span className="font-mono break-all">{filePath}</span>
             </div>
           )}
@@ -237,7 +238,7 @@ export default function ToolCallCard({ toolCall, expanded, onExpandedChange }: T
       const thoughts = pick(rawOutput, ['thoughts', 'text', 'reasoning']);
       return (
         <div className="rounded border border-border bg-muted/50 p-2 text-sm">
-          <div className="mb-1 text-xs font-medium text-muted-foreground">💭 思考过程</div>
+          <div className="mb-1 flex items-center gap-1 text-xs font-medium text-muted-foreground"><Brain className="size-3.5" strokeWidth={1.75} aria-hidden />思考过程</div>
           <div className="whitespace-pre-wrap break-all text-foreground/80">{thoughts ?? '思考中...'}</div>
         </div>
       );

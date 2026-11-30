@@ -1,3 +1,4 @@
+import { AlertTriangle } from "lucide-react";
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { toast } from 'sonner';
@@ -878,8 +879,9 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     >
       {/* 标题栏（含协议提示/只读提示）独立占一行 */}
       {protocolMismatch && (
-        <div className="border-b border-warning/10 bg-warning/10 px-4 py-2 text-sm text-warning-text">
-          ⚠️ Agent 协议版本不兼容：期望 v{protocolMismatch.expectedVersion}，Agent 返回 v{protocolMismatch.agentVersion}。部分功能可能无法正常工作。
+        <div className="flex items-center gap-2 border-b border-warning/10 bg-warning/10 px-4 py-2 text-sm text-warning-text">
+          <AlertTriangle className="size-4 shrink-0" strokeWidth={1.75} aria-hidden />
+          Agent 协议版本不兼容：期望 v{protocolMismatch.expectedVersion}，Agent 返回 v{protocolMismatch.agentVersion}。部分功能可能无法正常工作。
         </div>
       )}
       <SessionHeader

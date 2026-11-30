@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import WorkspaceSwitcher from '../WorkspaceSwitcher';
 import type {
   TenantMembershipData,
@@ -87,7 +87,21 @@ describe('WorkspaceSwitcher（按角色过滤）', () => {
     expect(screen.queryByTestId('workspace-switcher')).toBeNull();
   });
 
-  it('admin 展示全部可见工作区、按租户分组与管理入口', () => {
+  it('T-D12: 个人租户 compact 模式降级为静态当前工作区胶囊（移动顶栏常驻）', () => {
+    syncWorkspaceContext({
+      workspaces: [PERSONAL_GLOBAL],
+      tenants: [PERSONAL_MEMBERSHIP],
+      userId: 'u1',
+    });
+    selectWorkspace('ws-p');
+    render(<WorkspaceSwitcher compact />);
+    const chip = screen.getByTestId('workspace-switcher');
+    expect(chip).toHaveAttribute('data-compact', 'true');
+    expect(chip.textContent).toContain('全局工作区');
+    expect(screen.queryByLabelText('切换工作区')).toBeNull();
+  });
+
+  it('admin 展示全部可见工作区、按租户分组与管理入口', async () => {
     renderAs(
       [PERSONAL_GLOBAL, TEAM_GLOBAL, TEAM_NORMAL],
       [PERSONAL_MEMBERSHIP, ADMIN_MEMBERSHIP],
@@ -95,9 +109,11 @@ describe('WorkspaceSwitcher（按角色过滤）', () => {
     );
 
     expect(screen.getByTestId('workspace-switcher')).toBeInTheDocument();
-    const select = screen.getByLabelText('切换工作区') as HTMLSelectElement;
-    expect(select.value).toBe('ws-tn');
-    expect(screen.getByRole('group', { name: '团队一（管理员）' })).toBeInTheDocument();
+    const trigger = screen.getByLabelText('切换工作区');
+    expect(trigger).toHaveTextContent('项目 A');
+
+    fireEvent.click(trigger);
+    expect(await screen.findByText('团队一（管理员）')).toBeInTheDocument();
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
       '全局工作区（全局）',
       '全局工作区（全局）',
@@ -107,7 +123,7 @@ describe('WorkspaceSwitcher（按角色过滤）', () => {
     expect(screen.getByLabelText('租户成员')).toBeInTheDocument();
   });
 
-  it('developer 无工作区管理/租户成员入口（仅保留自身可见工作区）', () => {
+  it('developer 无工作区管理/租户成员入口（仅保留自身可见工作区）', async () => {
     const devGlobal = ws('ws-tg', '全局工作区', 'global', TEAM, 'developer');
     const devNormal = ws('ws-tn', '项目 A', 'normal', TEAM, 'developer');
     renderAs(
@@ -117,7 +133,9 @@ describe('WorkspaceSwitcher（按角色过滤）', () => {
     );
 
     expect(screen.getByTestId('workspace-switcher')).toBeInTheDocument();
-    expect(screen.getByRole('group', { name: '团队一（开发）' })).toBeInTheDocument();
+    const trigger = screen.getByLabelText('切换工作区');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('团队一（开发）')).toBeInTheDocument();
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
       '全局工作区（全局）',
       '全局工作区（全局）',

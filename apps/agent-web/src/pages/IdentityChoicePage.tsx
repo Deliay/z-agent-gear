@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, KeyRound, UserPlus } from 'lucide-react';
 import { useAuth, type User } from '@/stores/auth';
 import {
   BIND_EXTERNAL_LOGIN_WITH_PASSWORD,
@@ -15,7 +16,8 @@ import { mapIdentityChoiceError } from '@/lib/auth-oauth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { AgentGearLogo } from '@/components/brand/AgentGearLogo';
 
 type AuthPayload = BindExternalLoginWithPasswordMutation['bindExternalLoginWithPassword'];
 
@@ -39,7 +41,6 @@ export default function IdentityChoicePage() {
   const navigate = useNavigate();
   const { login } = useAuth();
   const [pendingToken] = useState(() => searchParams.get('pending') ?? '');
-
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -97,35 +98,58 @@ export default function IdentityChoicePage() {
   };
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-[400px] rounded-xl">
-        <CardHeader>
-          <CardTitle className="text-center text-2xl">选择登录方式</CardTitle>
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10">
+      <div className="mb-6">
+        <AgentGearLogo size={28} showWordmark />
+      </div>
+      <Card className="w-full max-w-[400px] rounded-xl border border-border bg-card shadow-sm">
+        <CardHeader className="space-y-1">
+          <CardTitle className="text-center text-xl font-semibold tracking-tight">
+            选择登录方式
+          </CardTitle>
+          <CardDescription className="text-center">
+            首次使用外部身份登录，请关联已有帐号或创建新帐号
+          </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-5">
           {loading && !expired ? (
             <p className="text-center text-sm text-muted-foreground">正在加载登录信息…</p>
           ) : expired ? (
             <>
-              <p role="alert" className="text-sm text-destructive-text">
-                登录状态已过期，请重新登录
-              </p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive-text"
+              >
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>登录状态已过期，请重新登录</span>
+              </div>
               <Button className="w-full" onClick={() => navigate('/login', { replace: true })}>
                 返回登录
               </Button>
             </>
           ) : (
             <>
-              <div className="rounded-md bg-muted px-4 py-3 text-sm">
-                <p className="text-muted-foreground">第三方登录方式</p>
-                <p className="font-medium text-foreground">{info?.providerDisplayName}</p>
-                <p className="mt-2 text-muted-foreground">外部帐号</p>
-                <p className="font-medium text-foreground">{info?.externalUsername}</p>
+              <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-muted/50 px-4 py-3 text-sm">
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">第三方登录方式</p>
+                  <p className="mt-0.5 truncate font-medium text-foreground">
+                    {info?.providerDisplayName}
+                  </p>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs text-muted-foreground">外部帐号</p>
+                  <p className="mt-0.5 truncate font-medium text-foreground">
+                    {info?.externalUsername}
+                  </p>
+                </div>
               </div>
 
-              <form onSubmit={handleSubmit} className="space-y-3 border-t pt-4">
-                <h2 className="text-base font-semibold text-foreground">绑定已有帐号</h2>
-                <p className="text-sm text-muted-foreground">
+              <form onSubmit={handleSubmit} className="space-y-3 rounded-lg border border-border p-4">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="size-4 text-primary" aria-hidden="true" />
+                  <h2 className="text-base font-semibold text-foreground">绑定已有帐号</h2>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   输入平台已有帐号的用户名与密码，绑定后可直接登录原帐号。
                 </p>
                 <div className="space-y-2">
@@ -156,16 +180,25 @@ export default function IdentityChoicePage() {
                   />
                 </div>
                 {error && (
-                  <p role="alert" className="text-sm text-destructive-text">{error}</p>
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text"
+                  >
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                    <span>{error}</span>
+                  </div>
                 )}
                 <Button type="submit" className="w-full" disabled={binding || provisioning}>
                   {binding ? '绑定中…' : '绑定并登录'}
                 </Button>
               </form>
 
-              <div className="space-y-2 border-t pt-4">
-                <h2 className="text-base font-semibold text-foreground">创建新帐号</h2>
-                <p className="text-sm text-muted-foreground">
+              <div className="space-y-2.5 rounded-lg border border-border p-4">
+                <div className="flex items-center gap-2">
+                  <UserPlus className="size-4 text-primary" aria-hidden="true" />
+                  <h2 className="text-base font-semibold text-foreground">创建新帐号</h2>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   使用该第三方身份创建一个全新的平台帐号并登录。
                 </p>
                 <Button

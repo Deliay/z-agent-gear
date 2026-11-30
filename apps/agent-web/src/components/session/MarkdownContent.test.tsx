@@ -83,4 +83,29 @@ describe('MarkdownContent 窄面板溢出防护', () => {
 
     expect(screen.getByTestId('code-block-language').textContent).toBe('c++');
   });
+
+  it('渲染编辑级 Markdown 元素（h1-h6、blockquote、hr、del、GFM checkbox）', () => {
+    const md = [
+      '# 一级标题',
+      '## 二级标题',
+      '### 三级标题',
+      '> 引用段落',
+      '---',
+      '~~删除线~~',
+      '- [x] 已完成任务',
+      '- [ ] 待办任务',
+    ].join('\n\n');
+    const { container } = render(<MarkdownContent content={md} />);
+
+    expect(container.querySelector('h1')?.className).toContain('text-xl');
+    expect(container.querySelector('h2')?.className).toContain('text-lg');
+    expect(container.querySelector('h3')?.className).toContain('text-base');
+    expect(container.querySelector('blockquote')?.className).toContain('border-primary');
+    expect(container.querySelector('hr')).toBeTruthy();
+    expect(container.querySelector('del')?.className).toContain('text-muted-foreground');
+    const checkboxes = container.querySelectorAll('input[type="checkbox"]');
+    expect(checkboxes).toHaveLength(2);
+    expect((checkboxes[0] as HTMLInputElement).checked).toBe(true);
+    expect((checkboxes[1] as HTMLInputElement).checked).toBe(false);
+  });
 });

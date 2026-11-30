@@ -140,7 +140,8 @@ async function cleanupGlobalProviders(page: Page, token: string, prefix: string)
 async function openSettingsPage(page: Page, username: string) {
   await loginViaUI(page, username);
   await page.click('a[href="/settings"]');
-  await expect(page.getByText('退出登录')).toBeVisible({ timeout: 10000 });
+  await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
+  await expect(page.locator('#provider-section')).toBeVisible({ timeout: 10000 });
 }
 
 test.describe('模型下发与上下文编辑 E2E（E2E-MCS）', () => {

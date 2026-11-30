@@ -1,4 +1,5 @@
 import { useNavigate } from 'react-router-dom';
+import { HelpCircle } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -59,13 +60,20 @@ export function ElicitationDialog({ open, onOpenChange, todo, stale = false, onR
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className={`max-w-xl ${isFinished ? '' : 'border-l-4 border-l-warning'}`}>
         <DialogHeader>
-          <DialogTitle>{todo.title}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <HelpCircle
+              className={`size-4 shrink-0 ${isFinished ? 'text-muted-foreground' : 'text-warning-text'}`}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span>{todo.title}</span>
+          </DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4" data-testid="elicitation-notice">
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm text-foreground">
             {firstLine(data?.message || todo.description) || 'Agent 正在等待你的输入。'}
           </p>
 
@@ -74,13 +82,19 @@ export function ElicitationDialog({ open, onOpenChange, todo, stale = false, onR
               data-testid="elicitation-status"
               role="status"
               aria-live="polite"
-              className="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground"
+              className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground"
             >
               {statusMessage}
             </p>
           )}
 
-          <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          <p
+            className={`rounded-lg px-3 py-2 text-xs ${
+              isFinished
+                ? 'bg-muted text-muted-foreground'
+                : 'border border-warning/25 bg-warning/10 text-warning-text'
+            }`}
+          >
             {isFinished
               ? '该请求已结束，可在会话中查看处理结果。'
               : '该请求将在约 30 分钟后过期；请在会话内的提问卡片中填写并提交。'}

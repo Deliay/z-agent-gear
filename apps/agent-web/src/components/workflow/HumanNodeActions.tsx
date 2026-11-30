@@ -17,13 +17,25 @@ interface HumanNodeActionsProps {
   compact?: boolean
   /** 实例不可用（控制器离线/已删除）：禁用完成/打回 */
   disabled?: boolean
+  /** 抽屉等场景下可自定义按钮文案与布局 */
+  approveLabel?: string
+  rejectLabel?: string
+  stacked?: boolean
 }
 
 /**
  * 人类节点操作区（完成 / 打回）：列表视图、图表卡片、详情抽屉三处共用同一份 hook 与交互，
  * 保证草稿、校验、错误提示三处一致。
  */
-export default function HumanNodeActions({ instanceId, node, compact, disabled = false }: HumanNodeActionsProps) {
+export default function HumanNodeActions({
+  instanceId,
+  node,
+  compact,
+  disabled = false,
+  approveLabel = '完成',
+  rejectLabel = '打回',
+  stacked = false,
+}: HumanNodeActionsProps) {
   const {
     input,
     setInput,
@@ -50,9 +62,10 @@ export default function HumanNodeActions({ instanceId, node, compact, disabled =
         onClick={(e) => e.stopPropagation()}
         placeholder="输入内容（将作为节点产物写入黑板，可为空）"
       />
-      <div className="nodrag flex gap-2">
+      <div className={stacked ? 'nodrag flex flex-col gap-2' : 'nodrag flex gap-2'}>
         <Button
-          size="xs"
+          size={stacked ? 'sm' : 'xs'}
+          className={stacked ? 'w-full justify-center' : undefined}
           onClick={(e) => {
             e.stopPropagation()
             void handleComplete()
@@ -60,11 +73,16 @@ export default function HumanNodeActions({ instanceId, node, compact, disabled =
           disabled={submitting || disabled}
           title={disabled ? '实例不可用，请先接续' : undefined}
         >
-          完成
+          {approveLabel}
         </Button>
         <Button
-          size="xs"
+          size={stacked ? 'sm' : 'xs'}
           variant="outline"
+          className={
+            stacked
+              ? 'w-full justify-center border-destructive/40 text-destructive-text hover:bg-destructive/10'
+              : undefined
+          }
           onClick={(e) => {
             e.stopPropagation()
             setRejectOpen(true)
@@ -72,7 +90,7 @@ export default function HumanNodeActions({ instanceId, node, compact, disabled =
           disabled={submitting || disabled}
           title={disabled ? '实例不可用，请先接续' : undefined}
         >
-          打回
+          {rejectLabel}
         </Button>
       </div>
 

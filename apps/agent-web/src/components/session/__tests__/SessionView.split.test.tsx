@@ -134,7 +134,7 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
     );
 
     // 偏好为分屏时实况跟随默认开启（T-LIVE-DEF），无需手动打开
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
     expect(screen.getByTestId('preview-empty')).toBeVisible();
 
     // fake controller 推送 read 工具调用（对齐真实会话 6aed6ae1 的消息形状）
@@ -294,7 +294,7 @@ describe('开启分栏默认开启实况跟随（T-LIVE-DEF）', () => {
     render(<SessionView sessionId="sess-a" />);
 
     fireEvent.click(screen.getByTestId('split-mode-vertical'));
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
 
     // 不点 live-toggle，fake controller 推送 read 即应跟随
     const stream = eventSources[eventSources.length - 1];
@@ -332,20 +332,20 @@ describe('开启分栏默认开启实况跟随（T-LIVE-DEF）', () => {
     render(<SessionView sessionId="sess-a" />);
 
     fireEvent.click(screen.getByTestId('split-mode-horizontal'));
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
 
     fireEvent.click(screen.getByTestId('live-toggle'));
-    expect(screen.getByTestId('live-toggle').className).not.toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).not.toContain('bg-primary/10');
 
     // 手动关闭后切换分栏布局：点击分栏入口重新默认开启
     fireEvent.click(screen.getByTestId('split-mode-vertical'));
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
 
     // 重选当前模式同样重新默认开启
     fireEvent.click(screen.getByTestId('live-toggle'));
-    expect(screen.getByTestId('live-toggle').className).not.toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).not.toContain('bg-primary/10');
     fireEvent.click(screen.getByTestId('split-mode-vertical'));
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
   });
 
   it('T-LIVE-DEF3 挂载偏好为分屏默认开启；切回 chat 关闭、再开分栏重新默认开启', () => {
@@ -353,13 +353,13 @@ describe('开启分栏默认开启实况跟随（T-LIVE-DEF）', () => {
     installQueryMock('sess-a');
     render(<SessionView sessionId="sess-a" />);
 
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
 
     fireEvent.click(screen.getByTestId('split-mode-chat'));
     expect(screen.queryByTestId('live-toggle')).toBeNull();
 
     fireEvent.click(screen.getByTestId('split-mode-vertical'));
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
   });
 
   it('T-LIVE-DEF4 Review 深链临时分屏不开实况，点击分栏入口后默认开启', async () => {
@@ -369,10 +369,10 @@ describe('开启分栏默认开启实况跟随（T-LIVE-DEF）', () => {
 
     // 深链临时分屏：分栏已开、实况默认不开（Review 专注场景）
     expect(screen.getByTestId('session-preview-column')).toBeVisible();
-    expect(screen.getByTestId('live-toggle').className).not.toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).not.toContain('bg-primary/10');
 
     // 点击「左右分栏」（当前模式）→ 实况默认开启
     fireEvent.click(screen.getByTestId('split-mode-horizontal'));
-    expect(screen.getByTestId('live-toggle').className).toContain('bg-secondary');
+    expect(screen.getByTestId('live-toggle').className).toContain('bg-primary/10');
   });
 });

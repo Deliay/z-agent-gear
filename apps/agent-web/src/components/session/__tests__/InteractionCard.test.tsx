@@ -78,7 +78,9 @@ function permissionInteraction(overrides: Partial<SessionInteractionData> = {}):
     toolCall: { toolCallId: 'tc-1', title: 'Bash: npm test', kind: 'execute', rawInput: { command: 'npm test' } },
     options: [
       { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'allow_always', name: 'Allow always', kind: 'allow_always' },
       { optionId: 'reject_once', name: 'Reject once', kind: 'reject_once' },
+      { optionId: 'reject_always', name: 'Reject always', kind: 'reject_always' },
     ],
     ...overrides,
   };
@@ -221,14 +223,27 @@ describe('InteractionCard', () => {
     openSpy.mockRestore();
   });
 
-  it('T-IC8: permission PENDING 渲染工具调用摘要与审批选项，点击回传', async () => {
+  it('T-D02a: permission 卡头统一「需要执行权限确认」+ 描述行，保留工具标题/kind/rawInput 全形态', () => {
+    render(<InteractionCard interaction={permissionInteraction()} />);
+
+    expect(screen.getByText('需要执行权限确认')).toBeDefined();
+    expect(screen.getByTestId('permission-description').textContent).toBe('Bash: npm test');
+    expect(screen.getAllByText('Bash: npm test').length).toBeGreaterThan(0);
+    expect(screen.getByText('execute')).toBeDefined();
+    expect(screen.getByText('$ npm test')).toBeDefined();
+  });
+
+  it('T-IC8: permission PENDING 收敛为主次双按钮 + 文字链，点击回传选项', async () => {
     const onResponded = vi.fn();
     render(<InteractionCard interaction={permissionInteraction()} onResponded={onResponded} />);
 
-    expect(screen.getAllByText('Bash: npm test').length).toBeGreaterThan(0);
-    expect(screen.getByText('npm test')).toBeDefined();
+    expect(screen.getByRole('button', { name: '允许本次' })).toBeDefined();
+    expect(screen.getByRole('button', { name: '拒绝' })).toBeDefined();
+    expect(screen.getByRole('button', { name: '始终允许当前会话自动放行' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+    expect(screen.queryByText('Allow once')).toBeNull();
 
-    fireEvent.click(screen.getByText('Allow once'));
+    fireEvent.click(screen.getByRole('button', { name: '允许本次' }));
     await waitFor(() => {
       expect(mockRespondPermission).toHaveBeenCalledWith({
         variables: { requestId: 'perm-1', outcome: 'selected', optionId: 'allow_once' },
@@ -266,12 +281,22 @@ describe('InteractionCard', () => {
     expect(screen.getByTestId('interaction-selected-option').textContent).toBe('已拒绝：Reject once');
   });
 
-  it('T-IC10: permission 取消回传 outcome=cancelled', async () => {
-    render(<InteractionCard interaction={permissionInteraction()} />);
-    fireEvent.click(screen.getByText('取消'));
+  it('T-IC10: permission「拒绝」回传 reject_once，「始终允许」文字链回传 allow_always', async () => {
+    const { unmount } = render(<InteractionCard interaction={permissionInteraction()} />);
+    fireEvent.click(screen.getByRole('button', { name: '拒绝' }));
     await waitFor(() => {
       expect(mockRespondPermission).toHaveBeenCalledWith({
-        variables: { requestId: 'perm-1', outcome: 'cancelled', optionId: undefined },
+        variables: { requestId: 'perm-1', outcome: 'selected', optionId: 'reject_once' },
+      });
+    });
+    unmount();
+
+    mockRespondPermission.mockClear();
+    render(<InteractionCard interaction={permissionInteraction()} />);
+    fireEvent.click(screen.getByRole('button', { name: '始终允许当前会话自动放行' }));
+    await waitFor(() => {
+      expect(mockRespondPermission).toHaveBeenCalledWith({
+        variables: { requestId: 'perm-1', outcome: 'selected', optionId: 'allow_always' },
       });
     });
   });

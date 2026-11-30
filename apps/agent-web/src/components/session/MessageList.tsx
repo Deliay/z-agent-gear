@@ -462,23 +462,23 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
         onTouchMove={handleUserScrollIntent}
         onKeyDown={handleUserScrollIntent}
         data-testid="message-scroll-container"
-        className="flex-1 overflow-y-auto bg-background p-4"
+        className="flex-1 overflow-y-auto bg-background p-4 pb-44"
       >
       {messages.length === 0 && interactions.length === 0 ? (
         sseLoading ? (
           <div className="flex h-full items-center justify-center">
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <div className="h-4 w-4 animate-spin rounded-full border-2 border-input border-t-info" />
-              Loading messages...
+              正在加载消息…
             </div>
           </div>
         ) : sseError ? (
           <div className="flex h-full items-center justify-center text-sm text-destructive-text">
-            Failed to load messages. Connection error.
+            消息加载失败，请检查网络连接
           </div>
         ) : (
           <div className="flex h-full items-center justify-center text-muted-foreground">
-            No messages yet. Start a conversation!
+            暂无消息，开始一段对话吧
           </div>
         )
       ) : (
@@ -491,7 +491,7 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
               {loadingMore ? (
                 <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-primary" />
-                  Loading earlier messages...
+                  正在加载更早的消息…
                 </div>
               ) : (
                 <button
@@ -499,7 +499,7 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                   onClick={loadEarlier}
                   className="text-sm text-primary hover:text-primary/80"
                 >
-                  Load earlier messages
+                  加载更早的消息
                 </button>
               )}
             </div>

@@ -123,6 +123,7 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
@@ -138,11 +139,12 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
 
-    await expect(page.getByText('← 返回')).toBeVisible();
+    await expect(page.getByTestId('breadcrumb-back-settings')).toBeVisible();
     await expect(page.getByRole('heading', { name: '工作区' })).toBeVisible();
     await expect(page.getByText('可用 Harness 工具')).toBeVisible();
     await expect(page.getByRole('main').getByText(/e2e-cfg-host/)).toBeVisible();
@@ -160,16 +162,17 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
     await expect(page.getByText('暂无工作区，点击「添加」开始配置')).toBeVisible();
 
-    await page.getByRole('button', { name: '可用 Harness 工具' }).click();
+    await page.getByTestId('config-tab-harness').click();
     await expect(page.getByRole('heading', { name: '可用 Harness 工具' })).toBeVisible();
     await expect(page.getByRole('button', { name: '刷新' })).toBeVisible();
 
-    await page.getByRole('button', { name: '工作区', exact: true }).click();
+    await page.getByTestId('config-tab-workspace').click();
     await expect(page.getByText('暂无工作区，点击「添加」开始配置')).toBeVisible();
 
     disconnect();
@@ -182,10 +185,11 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
-    await page.getByRole('button', { name: '可用 Harness 工具' }).click();
+    await page.getByTestId('config-tab-harness').click();
 
     await expect(page.getByText('opencode')).toBeVisible({ timeout: 15000 });
     await expect(page.getByText('可用', { exact: true })).toBeVisible();
@@ -201,10 +205,11 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
-    await page.getByRole('button', { name: '可用 Harness 工具' }).click();
+    await page.getByTestId('config-tab-harness').click();
 
     await expect(page.getByText('opencode')).toBeVisible({ timeout: 15000 });
     await expect(page.getByText('github_copilot')).toBeVisible();
@@ -220,6 +225,7 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
@@ -241,6 +247,7 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();

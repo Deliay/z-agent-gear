@@ -191,6 +191,7 @@ test.describe('工作流节点会话行为', () => {
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="workflows"]').click();
     const section = page.locator('#workflow-section');
     await expect(section).toBeVisible({ timeout: 5000 });
 
@@ -401,7 +402,7 @@ test.describe('工作流节点会话行为', () => {
       );
       return list.some((m) => m.includes('重新获取上游产物')) ? list : undefined;
     }, 20000, 'resume continue prompt in original session');
-    expect(messages.some((m) => m.includes('completeCurrentNode'))).toBe(true);
+    expect(messages?.some((m) => m.includes('completeCurrentNode'))).toBe(true);
     expect(controller.starts.length).toBe(startCount);
     const finalInst = await apiGql(page, token, instanceQuery, { id: instanceId });
     const reviewNode = finalInst.workflowInstance.nodes.find((n: Record<string, unknown>) => n.nodeKey === 'review');

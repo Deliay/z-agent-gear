@@ -328,7 +328,7 @@ export default function WorkspaceSection({ controllerId, controllerOnline = fals
         </div>
       </div>
 
-      {loading ? (
+      {loading && !data ? (
         <div className="text-sm text-muted-foreground">加载中...</div>
       ) : workspaces.length === 0 ? (
         <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">

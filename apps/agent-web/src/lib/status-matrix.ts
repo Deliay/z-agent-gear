@@ -1,5 +1,5 @@
 import type { CloudHostStatus } from '@/graphql/types'
-import type { WorkflowNodeStatus } from '@/graphql/workflow'
+import type { WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
 import type { WorkgroupMemberState, WorkgroupStatus } from '@/graphql/workgroup'
 
 /**
@@ -157,7 +157,10 @@ export const WORKGROUP_MEMBER_STATE_MATRIX: Record<WorkgroupMemberState, StatusV
  * 工作流节点 8 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
  * - `REJECT` 并入 warning（静态琥珀，与 REWORK 的脉冲区分）
  * - `RETRY_FAILED` 并入 destructive
- * - `INITIALIZING` / `READY` 并入 muted-foreground（未开始）
+ * - `INITIALIZING` 并入 muted-foreground（等待中）
+ * - `READY`（主语义词）：人类节点待办 = Signal Amber「待审批」；
+ *   非人类节点复用 READY 表示「等待上游」时，经 `workflowNodeStatusVisual(status, type)`
+ *   降级为中性「待开始」（不误报待人工审批）。
  */
 export const WORKFLOW_NODE_STATUS_MATRIX: Record<WorkflowNodeStatus, WorkflowNodeStatusVisual> = {
   INITIALIZING: {
@@ -168,10 +171,10 @@ export const WORKFLOW_NODE_STATUS_MATRIX: Record<WorkflowNodeStatus, WorkflowNod
     tint: 'bg-card',
   },
   READY: {
-    dot: 'bg-muted-foreground',
-    badge: 'bg-muted text-muted-foreground',
-    label: '待开始',
-    spine: 'bg-border',
+    dot: 'bg-warning',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '待审批',
+    spine: 'bg-warning',
     tint: 'bg-card',
   },
   RUNNING: {
@@ -223,6 +226,18 @@ export function workflowNodeFallback(): WorkflowNodeStatusVisual {
   return { ...STATUS_FALLBACK, spine: 'bg-border', tint: 'bg-card' }
 }
 
+/**
+ * 非人类节点复用 READY（等待上游）时的中性视觉：
+ * 保留「待开始」语义，避免人类节点「待审批」的琥珀色误报。
+ */
+export const WORKFLOW_NODE_READY_WAITING_VISUAL: WorkflowNodeStatusVisual = {
+  dot: 'bg-muted-foreground',
+  badge: 'bg-muted text-muted-foreground',
+  label: '待开始',
+  spine: 'bg-border',
+  tint: 'bg-card',
+}
+
 export function sessionStatusVisual(status: string): StatusVisual {
   return SESSION_STATUS_MATRIX[status as SessionStatusValue] ?? STATUS_FALLBACK
 }
@@ -246,14 +261,29 @@ export function workgroupMemberStateVisual(
   )
 }
 
-export function workflowNodeStatusVisual(status: string): WorkflowNodeStatusVisual {
+export function workflowNodeStatusVisual(
+  status: string,
+  nodeType?: WorkflowNodeType | null,
+): WorkflowNodeStatusVisual {
+  // READY 语义按节点类型区分：人类节点 = 待审批（琥珀），其他节点 = 待开始（中性）
+  if (status === 'READY' && nodeType != null && nodeType !== 'HUMAN') {
+    return WORKFLOW_NODE_READY_WAITING_VISUAL
+  }
   return WORKFLOW_NODE_STATUS_MATRIX[status as WorkflowNodeStatus] ?? workflowNodeFallback()
+}
+
+/** 状态文案（类型感知）：与 `workflowNodeStatusVisual` 同一口径 */
+export function workflowNodeStatusLabel(
+  status: string,
+  nodeType?: WorkflowNodeType | null,
+): string {
+  return workflowNodeStatusVisual(status, nodeType).label
 }
 
 /** 状态 → 语义色 CSS 变量（Canvas / MiniMap / 连线等无法使用 Tailwind 类的场景） */
 export const WORKFLOW_NODE_COLOR_VAR: Record<WorkflowNodeStatus, string> = {
   INITIALIZING: 'var(--color-muted-foreground)',
-  READY: 'var(--color-border)',
+  READY: 'var(--color-warning)',
   RUNNING: 'var(--color-info)',
   DONE: 'var(--color-success)',
   REJECT: 'var(--color-warning)',

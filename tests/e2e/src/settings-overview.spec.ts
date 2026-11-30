@@ -34,11 +34,14 @@ test.describe('设置页聚合（E2E-SET1）', () => {
     await page.locator(sidebarSel).waitFor({ timeout: 15000 });
 
     const getCalls = await recordGraphqlCalls(page);
-    await page.getByRole('link', { name: 'Settings' }).click();
-    await expect(page.getByRole('heading', { name: '设置', exact: true })).toBeVisible({
+    // v2 设置入口为 ActivityRail「设置中心」按钮（旧侧边栏 Settings 链接已移除）
+    await page.getByRole('button', { name: '设置中心' }).click();
+    await expect(page.getByRole('heading', { name: '设置中心', exact: true })).toBeVisible({
       timeout: 15000,
     });
-    // 等待 SETTINGS_OVERVIEW 完成 + 区块渲染
+    // 等待 SETTINGS_OVERVIEW 完成 + 区块渲染（MCP 分类）
+    const categoryRail = page.locator('[data-testid="settings-category-rail"]');
+    await categoryRail.locator('button[data-category="mcp"]').click();
     await expect(page.getByRole('heading', { name: 'MCP 管理' })).toBeVisible({ timeout: 15000 });
     await page.waitForTimeout(1500);
 
@@ -74,13 +77,17 @@ test.describe('设置页聚合（E2E-SET1）', () => {
     const nonHomeCalls = calls.filter((call) => call.operation !== 'HomeOverview');
     expect(nonHomeCalls.length).toBeLessThanOrEqual(3);
 
-    // 区块内容完整（空态也可）
+    // 区块内容完整（空态也可）：v2 为 7 分类主从视图，逐分类进入断言（数据同源单次 SETTINGS_OVERVIEW）
+    await categoryRail.locator('button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible();
     await expect(page.locator('#model-section')).toBeVisible();
+    await categoryRail.locator('button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible();
+    await categoryRail.locator('button[data-category="workflows"]').click();
     await expect(page.locator('#workflow-section')).toBeVisible();
 
     // 操作后即时更新：保存 Git 设置 → mutation refetchQueries 触发第二次 SETTINGS_OVERVIEW
+    await categoryRail.locator('button[data-category="git"]').click();
     await page.getByRole('button', { name: '保存 Git 设置' }).click();
     await expect
       .poll(

@@ -216,10 +216,10 @@ export default function WorkgroupMessagesTab({
             className="rounded-md border border-input bg-background px-2 py-1 text-xs"
           />
           <input
-            aria-label="slug"
+            aria-label="消息标识符"
             value={slug}
             onChange={(event) => setSlug(event.target.value)}
-            placeholder="slug（缺省自动生成）"
+            placeholder="消息标识符（缺省自动生成）"
             className="rounded-md border border-input bg-background px-2 py-1 text-xs"
           />
         </div>

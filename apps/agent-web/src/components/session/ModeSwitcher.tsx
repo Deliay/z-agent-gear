@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ChevronDown, Code2 } from 'lucide-react';
 import ModeSelectDialog from './ModeSelectDialog';
 
 interface AgentMode {
@@ -53,10 +54,11 @@ export default function ModeSwitcher({ currentModeId, modes, status, onSetMode, 
         onClick={() => setDialogOpen(true)}
         disabled={disabled}
         title={title}
-        className="flex items-center gap-1 rounded-md border border-border px-2 py-1.5 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:bg-muted/30 disabled:text-muted-foreground"
       >
+        <Code2 className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>{currentMode?.name || '模式'}</span>
-        <span className="text-muted-foreground">▾</span>
+        <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
       </button>
       <ModeSelectDialog
         open={dialogOpen}

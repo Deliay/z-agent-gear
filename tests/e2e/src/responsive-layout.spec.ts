@@ -9,7 +9,9 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
   await page.click('button[type="submit"]');
-  await expect(page.locator('nav[aria-label="侧边栏导航"]')).toBeVisible({ timeout: 10000 });
+  await expect(
+    page.locator('nav[aria-label="侧边栏导航"], [data-testid="mobile-bottom-nav"]').first(),
+  ).toBeVisible({ timeout: 10000 });
 }
 
 const sidebar = () => 'nav[aria-label="侧边栏导航"]';
@@ -26,8 +28,11 @@ test.describe('Responsive Layout', () => {
 
     const bottomNav = page.locator('[data-testid="mobile-bottom-nav"]');
     await expect(bottomNav).toBeVisible();
-    await expect(bottomNav.getByRole('button', { name: '费用' })).toBeVisible();
+    await expect(bottomNav.getByRole('button', { name: '概览' })).toBeVisible();
+    await expect(bottomNav.getByRole('button', { name: '会话' })).toBeVisible();
+    await expect(bottomNav.getByRole('button', { name: '工作流' })).toBeVisible();
     await expect(bottomNav.getByRole('button', { name: '设置' })).toBeVisible();
+    await expect(bottomNav.getByRole('button', { name: '费用' })).toHaveCount(0);
 
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

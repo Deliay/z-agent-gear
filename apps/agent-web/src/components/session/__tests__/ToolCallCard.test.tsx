@@ -294,8 +294,8 @@ describe('ToolCallCard statuses', () => {
       title: 'Edit file',
     });
     const card = container.firstElementChild as HTMLElement;
-    expect(card.className).toContain('bg-info/5');
-    expect(card.className).toContain('border-info/40');
+    expect(card.className).toContain('bg-card');
+    expect(card.className).toContain('border-border');
     expect(card.className).not.toContain('animate-pulse');
     expect(card.className).not.toContain('bg-muted');
   });
@@ -309,7 +309,8 @@ describe('ToolCallCard statuses', () => {
       title: 'Edit file',
     });
     const card = container.firstElementChild as HTMLElement;
-    expect(card.className).toContain('bg-info/5');
+    expect(card.className).toContain('bg-card');
+    expect(card.className).toContain('border-destructive/40');
     expect(card.className).not.toContain('animate-pulse');
     expect(screen.getByText(/✗/).className).toContain('text-destructive-text');
   });

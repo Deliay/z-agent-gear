@@ -1142,6 +1142,7 @@ test.describe('Workflow E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="workflows"]').click();
     const section = page.locator('#workflow-section');
     await expect(section).toBeVisible({ timeout: 5000 });
 
@@ -1372,6 +1373,7 @@ test.describe('Workflow E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="workflows"]').click();
     const section = page.locator('#workflow-section');
     await expect(section).toBeVisible({ timeout: 5000 });
 
@@ -1632,6 +1634,7 @@ test.describe('Workflow E2E', () => {
 
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');
+    await page.locator('[data-testid="settings-category-rail"] button[data-category="workflows"]').click();
     const section = page.locator('#workflow-section');
     await expect(section).toBeVisible({ timeout: 5000 });
 
@@ -2298,8 +2301,8 @@ test.describe('Workflow E2E', () => {
     await expect(page.getByRole('heading', { name: instanceName })).toBeVisible({ timeout: 10000 });
 
     // 默认显示列表视图
-    const listButton = page.getByRole('button', { name: '列表' });
-    const graphButton = page.getByRole('button', { name: '图表' });
+    const listButton = page.getByRole('radio', { name: '列表' });
+    const graphButton = page.getByRole('radio', { name: '拓扑图' });
     await expect(listButton).toBeVisible();
 
     // 切换到图表视图
