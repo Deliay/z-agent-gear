@@ -43,7 +43,7 @@ flowchart TD
 ### 2.1 登录页（`/login` — `LoginPage`）
 
 - **桌面端分栏工作室布局（`lg:grid-cols-12`）**：
-  - **左侧品牌画布（7 列）**：柔和的表面纹理背景 + `AgentGearLogo` 几何徽标 + 产品名称「ZeroAsh's Agent Gear」+ 一句话定位与 3 条精炼能力锚点（多端 Agent 会话、工作流 DAG 编排、云端容器与本地控制器协同），底部展示版本号/主题快捷切换。
+  - **左侧品牌画布（7 列）**：柔和的表面纹理背景 + `AgentGearLogo` 几何徽标 + 版本胶囊 + `MESH READY` 状态胶囊 + 产品名称「ZeroAsh's Agent Gear」+ 一句话定位与 3 条精炼能力锚点（多端 Agent 会话、工作流 DAG 编排、云端容器与本地控制器协同）；中段展示品牌化「节点实时拓扑（ACTIVE TOPOLOGY）」装饰控制台卡（三节点 + DAG 调度状态），底部展示版本号/主题快捷切换。
   - **右侧登录卡片（5 列）**：居中 `max-w-md` 浮起卡片（`Surface-3`，`rounded-xl border p-8`）：
     - 标题「欢迎回来」与副标题。
     - 用户名 + 密码表单（`LOGIN_MUTATION`），校验错误以语义化 `destructive-text` 内联横幅呈现。
@@ -143,7 +143,7 @@ flowchart TD
 
 ### 4.3 工作流工作室与实例详情（`/workflows/:id` — `WorkflowInstancePage`）
 
-- **`WorkflowTopBar`（`h-12 border-b bg-card/70 px-4`）**：名称 + 重命名按钮 + 状态与节点完成进度胶囊（`4/6`，`tabular-nums`）+ `EnvCapsulePopover` + 关联 PR 芯片 + 分段视图切换器（`画布` / `列表`，持久化 `localStorage`）+「实例资源」抽屉按钮（画布模式随时呼出）+ 更多操作菜单（归档 / 删除）。
+- **`WorkflowTopBar`（`h-12 border-b bg-card/70 px-4`）**：名称 + 重命名按钮 + 状态与节点完成进度胶囊（`4/6`，`tabular-nums`）+ `EnvCapsulePopover` + 关联 PR 芯片 + 待人工审批琥珀胶囊（有人类节点待办/会话待处理交互时显示）+ 分段视图切换器（`画布` / `列表`，**默认画布**，持久化 `localStorage`）+「实例资源」抽屉按钮（画布模式随时呼出）+ 更多操作菜单（归档 / 删除）。
 - **`WorkflowAlertBanners`**：离线控制器/云主机保护横幅（含「迁移至在线环境继续」→ `ContinueWorkflowDialog`）+ 阻断/失败节点告警条（`AlertTriangle` 图标，点击直达对应节点抽屉或会话）。
 - **画布视图（`WorkflowGraphView`）**：`@xyflow/react` + `@dagrejs/dagre` 纵向 DAG；`WorkflowNodeCard` 采用 `Surface-3` 卡片 + 左侧 `4px` 语义状态竖条 + 返工次数徽标 + 模型/Harness 标签 + 待人工介入琥珀 `!` 脉冲标 + 选中态 `ring-2 ring-primary/60`；Controls 与 MiniMap 完整适配亮/暗 Token。
 - **列表视图（`WorkflowNodeTree` + 右侧 `BlackboardPanel` & `WorkflowContextPanel`）**：卡片化层级节点树 + 结构化黑板产物/垃圾桶/PR 链接/追加提示词面板。
