@@ -25,26 +25,30 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { formatDateTime } from '@/lib/format';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
 import { cn } from '@/lib/utils';
+import { useIsMobile } from '@/hooks/useIsMobile';
 
 type WorkgroupTab = 'dashboard' | 'messages' | 'graph';
 
 const TABS: Array<{ key: WorkgroupTab; label: string; testId: string }> = [
-  { key: 'dashboard', label: 'Dashboard', testId: 'workgroup-tab-dashboard' },
-  { key: 'messages', label: 'Messages', testId: 'workgroup-tab-messages' },
-  { key: 'graph', label: 'Graph', testId: 'workgroup-tab-graph' },
+  { key: 'dashboard', label: '成员概览', testId: 'workgroup-tab-dashboard' },
+  { key: 'messages', label: '群消息', testId: 'workgroup-tab-messages' },
+  { key: 'graph', label: '协作拓扑', testId: 'workgroup-tab-graph' },
 ];
 
 /**
  * 工作组详情页 `/workgroups/:id`：
  * - 左栏复用 `SessionView`（默认展示编排者 `orchestrator` 的会话，点击成员切换）；
- * - 右栏头部（名称/状态/成员数/创建时间） + 三 tab（Dashboard / Messages / Graph）；
+ * - 右栏头部（名称/状态/成员数/创建时间） + 三 tab（成员概览 / 群消息 / 协作拓扑；移动端隐藏拓扑）；
  * - 归档 / 删除两个生命周期操作（写入口其余收敛在平台 MCP）；
  * - 5s 轮询，`notifyOnNetworkStatusChange:false` 避免轮询卸载整页。
  */
 export default function WorkgroupPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<WorkgroupTab>('dashboard');
+  const isMobile = useIsMobile();
+  const [requestedTab, setActiveTab] = useState<WorkgroupTab>('dashboard');
+  const activeTab: WorkgroupTab = isMobile && requestedTab === 'graph' ? 'dashboard' : requestedTab;
+  const visibleTabs = isMobile ? TABS.filter((tab) => tab.key !== 'graph') : TABS;
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -119,7 +123,7 @@ export default function WorkgroupPage() {
   if (loading && !workgroup) {
     return (
       <div className="flex h-full items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-muted border-t-primary" />
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-muted border-t-primary" role="status" aria-label="加载中" />
       </div>
     );
   }
@@ -174,7 +178,7 @@ export default function WorkgroupPage() {
 
         {/* 右栏：头部 + 三 tab */}
         <aside className="flex min-h-0 min-w-0 flex-col">
-          <header className="shrink-0 space-y-2 border-b border-border bg-card/60 px-4 py-3">
+          <header className="shrink-0 space-y-2 border-b border-border bg-card px-4 py-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <MobileBackButton to="/" />
               <h1 className="min-w-0 max-w-full truncate text-base font-semibold text-foreground">
@@ -208,7 +212,7 @@ export default function WorkgroupPage() {
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1">
                 <Users className="size-3.5 shrink-0" />
-                <Badge variant="secondary" className="px-1.5 py-0">
+                <Badge variant="secondary" className="px-1.5 py-0 tabular-nums">
                   {agentMembers.length}
                 </Badge>
                 名成员
@@ -221,9 +225,9 @@ export default function WorkgroupPage() {
           <div
             role="tablist"
             aria-label="工作组视图"
-            className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-2"
+            className="flex shrink-0 items-center gap-1 border-b border-border px-3"
           >
-            {TABS.map((tab) => (
+            {visibleTabs.map((tab) => (
               <button
                 key={tab.key}
                 type="button"
@@ -232,8 +236,10 @@ export default function WorkgroupPage() {
                 aria-selected={activeTab === tab.key}
                 onClick={() => setActiveTab(tab.key)}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  activeTab === tab.key ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60',
+                  '-mb-px inline-flex h-10 items-center gap-1 border-b-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  activeTab === tab.key
+                    ? 'border-primary text-foreground'
+                    : 'border-transparent text-muted-foreground hover:text-foreground',
                 )}
               >
                 {tab.key === 'graph' && <Network className="size-3.5" />}

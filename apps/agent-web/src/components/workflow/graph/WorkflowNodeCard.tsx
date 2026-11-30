@@ -3,6 +3,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react'
 import { Loader2, RotateCcw, AlertCircle } from 'lucide-react'
 import HumanNodeActions from '../HumanNodeActions'
 import { NODE_STATUS_LABELS, NODE_STATUS_VISUAL } from '../WorkflowNodeTreeConstants'
+import { StatusDot } from '@/components/ui/status-badge'
 import { useNodeSessionActivity, type NodeLiveActivity } from '@/hooks/useNodeSessionActivity'
 import { ResourceChips } from './ResourceChip'
 import type { WorkflowGraphNode } from './graph-layout'
@@ -44,7 +45,7 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
       data-testid={`workflow-node-card-${data.nodeId}`}
       data-status={data.status}
       data-selected={data.selected ? 'true' : 'false'}
-      className={`relative flex flex-col gap-1.5 rounded-lg border ${
+      className={`relative flex flex-col gap-1.5 rounded-[10px] border ${
         data.selected ? 'border-primary ring-2 ring-primary/40' : 'border-border'
       } ${visual.tint} p-2.5 pl-3.5 text-card-foreground shadow-sm transition-shadow`}
       style={{ width: '100%' }}
@@ -60,7 +61,7 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
       <span
         aria-hidden
         data-testid="node-status-spine"
-        className={`absolute inset-y-0 left-0 w-1 rounded-l-lg ${visual.spine}`}
+        className={`absolute inset-y-0 left-0 w-1 rounded-l-[10px] ${visual.spine}`}
       />
 
       <button
@@ -69,6 +70,12 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         onClick={() => data.onOpenDetail(data.nodeId)}
         aria-label={`${data.name} 详情`}
       >
+        {(isAiRunning || data.actionable || data.hasPendingInteraction) && (
+          <StatusDot
+            domain="workflowNode"
+            status={data.actionable || data.hasPendingInteraction ? 'WAITING_HUMAN' : data.status}
+          />
+        )}
         <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
           {data.name}
         </span>
@@ -110,13 +117,13 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
       {data.type === 'AI' && (data.harness || data.model) && (
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {data.harness && (
-            <span className="rounded bg-primary/10 px-1 py-0.5 text-xs text-primary">
+            <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary">
               {data.harness}
             </span>
           )}
           {data.model && (
             <span
-              className="max-w-40 truncate rounded bg-secondary px-1 py-0.5 text-xs text-secondary-foreground"
+              className="max-w-40 truncate rounded bg-secondary px-1.5 py-0.5 font-mono text-xs text-secondary-foreground"
               title={data.model}
             >
               {data.model}

@@ -12,6 +12,7 @@ import {
 } from '@/graphql/workflow'
 import { GET_ACP_CAPABILITIES } from '@/graphql/queries'
 import type { GetAcpCapabilitiesQuery } from '@/graphql/types'
+import { useIsMobile } from '@/hooks/useIsMobile'
 import WorkflowTopBar from '@/components/workflow/WorkflowTopBar'
 import WorkflowAlertBanners from '@/components/workflow/WorkflowAlertBanners'
 import WorkflowInspectorDrawer from '@/components/workflow/WorkflowInspectorDrawer'
@@ -75,6 +76,7 @@ export default function WorkflowInstancePage() {
     return (saved === 'graph' || saved === 'list') ? saved : 'list'
   })
 
+  const isMobile = useIsMobile()
   const handleViewModeChange = (mode: 'list' | 'graph') => {
     setViewMode(mode)
     localStorage.setItem('workflow-view-mode', mode)
@@ -148,7 +150,7 @@ export default function WorkflowInstancePage() {
   if (loading && !instance) {
     return (
       <div className="flex h-full items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-muted border-t-primary" />
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-muted border-t-primary" role="status" aria-label="加载中" />
       </div>
     )
   }
@@ -247,7 +249,7 @@ export default function WorkflowInstancePage() {
         }}
       />
 
-      {viewMode === 'graph' ? (
+      {viewMode === 'graph' && !isMobile ? (
         <div className="min-h-0 min-w-0 flex-1 p-4 md:p-6">
           <WorkflowGraphView
             instance={instance}

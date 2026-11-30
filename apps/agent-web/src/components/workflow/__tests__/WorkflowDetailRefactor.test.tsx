@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent , within} from '@testing-library/react';
 import WorkflowTopBar from '../WorkflowTopBar';
 import WorkflowAlertBanners from '../WorkflowAlertBanners';
 import WorkflowInspectorDrawer from '../WorkflowInspectorDrawer';
@@ -132,13 +132,16 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
     );
 
     const progress = screen.getByTestId('workflow-progress-badge');
-    expect(progress).toHaveTextContent('已完成 1/2');
+    expect(progress).toHaveTextContent('1/2');
     expect(progress).toHaveClass('tabular-nums');
 
-    fireEvent.click(screen.getByTestId('workflow-env-capsule'));
-    expect(screen.getByText('运行环境信息')).toBeInTheDocument();
-    expect(screen.getByText('cloud-dev-01')).toBeInTheDocument();
-    expect(screen.getByText('feat/ui-refactor')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('env-capsule-trigger'));
+    const capsuleContent = screen.getByTestId('env-capsule-content');
+    expect(capsuleContent).toBeInTheDocument();
+    expect(within(capsuleContent).getByText('cloud-dev-01')).toBeInTheDocument();
+    expect(within(capsuleContent).getByText('feat/ui-refactor')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '列表' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '拓扑图' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
     expect(onOpenInspector).toHaveBeenCalledTimes(1);
