@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import Sidebar from '../../Sidebar';
 import type { HomeOverviewData, SessionData } from '@/graphql/types';
 import type { WorkflowInstanceSummaryData } from '@/graphql/workflow';
@@ -235,5 +235,23 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
     expect(mobileFooter).toHaveTextContent('已归档');
     expect(mobileFooter.querySelector('a[href="/billing"]')).toBeNull();
     expect(mobileFooter.querySelector('a[href="/settings"]')).toBeNull();
+  });
+
+  it('T-D12: 移动端顶栏渲染紧凑工作区触发器、待办铃铛与用户头像', () => {
+    render(<Sidebar name="ZeroAsh" activeDomain="sessions" mobile />);
+
+    const topbar = screen.getByTestId('mobile-context-topbar');
+    expect(within(topbar).getByTestId('workspace-switcher')).toBeInTheDocument();
+    expect(within(topbar).getByTestId('todo-list-panel')).toBeInTheDocument();
+    const avatar = within(topbar).getByTestId('mobile-user-avatar');
+    expect(avatar.textContent).toBe('ZA');
+    expect(avatar).toHaveAttribute('aria-label', 'ZeroAsh');
+    // 移动端不再渲染桌面式整宽工作区切换器
+    expect(screen.getAllByTestId('workspace-switcher')).toHaveLength(1);
+  });
+
+  it('T-D12b: 桌面端不渲染移动端顶栏', () => {
+    render(<Sidebar name="ZeroAsh" activeDomain="sessions" />);
+    expect(screen.queryByTestId('mobile-context-topbar')).toBeNull();
   });
 });

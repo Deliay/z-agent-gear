@@ -87,6 +87,20 @@ describe('WorkspaceSwitcher（按角色过滤）', () => {
     expect(screen.queryByTestId('workspace-switcher')).toBeNull();
   });
 
+  it('T-D12: 个人租户 compact 模式降级为静态当前工作区胶囊（移动顶栏常驻）', () => {
+    syncWorkspaceContext({
+      workspaces: [PERSONAL_GLOBAL],
+      tenants: [PERSONAL_MEMBERSHIP],
+      userId: 'u1',
+    });
+    selectWorkspace('ws-p');
+    render(<WorkspaceSwitcher compact />);
+    const chip = screen.getByTestId('workspace-switcher');
+    expect(chip).toHaveAttribute('data-compact', 'true');
+    expect(chip.textContent).toContain('全局工作区');
+    expect(screen.queryByLabelText('切换工作区')).toBeNull();
+  });
+
   it('admin 展示全部可见工作区、按租户分组与管理入口', async () => {
     renderAs(
       [PERSONAL_GLOBAL, TEAM_GLOBAL, TEAM_NORMAL],

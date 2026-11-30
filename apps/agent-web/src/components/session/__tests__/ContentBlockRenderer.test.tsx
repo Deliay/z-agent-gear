@@ -106,6 +106,18 @@ describe('ContentBlockRenderer', () => {
     expect(screen.getByText(/暂不支持的内容类型：hologram/)).toBeDefined();
   });
 
+  it('T-D03 should render bare ContentBlock items (legacy payload) instead of unsupported placeholder', () => {
+    const { container } = renderContent([
+      { type: 'text', text: '**裸文本块**' } as unknown as ToolCallContent,
+      { type: 'image', data: 'YWJj', mimeType: 'image/png' } as unknown as ToolCallContent,
+    ]);
+
+    expect(screen.queryByText(/暂不支持的工具内容类型：text/)).toBeNull();
+    expect(screen.getByText('裸文本块').tagName).toBe('STRONG');
+    expect(screen.getByAltText('工具产出图片')).toBeTruthy();
+    expect(container.querySelector('[data-testid="content-block-renderer"]')).toBeTruthy();
+  });
+
   it('should render diff and terminal content types', () => {
     const { container } = renderContent([
       { type: 'diff', path: 'a.ts', oldText: 'old', newText: 'new' },
