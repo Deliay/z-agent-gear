@@ -202,3 +202,17 @@ flowchart LR
 - 需求来源：[Deliay/z-agent-gear#636](https://github.com/Deliay/z-agent-gear/issues/636)
 - 领域模型：`docs/knowledges/domain/60-工作流/`
 - 技术方案：`docs/engineering/proposals/20261130-feat-workflow-template-session-behavior.md`
+
+## 七、需求追踪（Plan / Implementation / Acceptance）
+
+> 本表在实现与验收阶段持续更新：Plan 为技术方案章节，Implementation 为落地模块 / PR，Acceptance 为验收标准与证据（测试报告 / 验收链接）。
+
+| 需求条目 | Plan（技术方案章节） | Implementation（模块 / PR） | Acceptance（标准 / 证据） |
+|--|--|--|--|
+| 功能点 1：模板文件 AI 节点支持会话行为配置 | §3.1、§5.2 实现点 1/2 | `repo-templates.ts`、`template.ts`（待实现） | 验收标准 3.2-1（扫描/快照/实例全链路保留，待验收） |
+| 功能点 2：缺省语义与现状一致（零回归） | §6.1 决策、§8.2 快照测试 | `repo-templates.ts`、`template.test.ts`（待实现） | 验收标准 3.2-2（零回归快照，待验收） |
+| 功能点 3：会话行为语义约束自动归一 | §5.2 实现点 1、§6.1 决策 | `repo-templates.ts`、`node-config.test.ts` 对照测试（待实现） | 验收标准 3.2-3（归一不报错，待验收） |
+| 功能点 4：非 AI 节点携带字段安全归一 | §5.2 实现点 1、§6.1 决策 | `repo-templates.ts`（待实现） | 验收标准 3.2-4（HUMAN/FLAG 归一 null，待验收） |
+| 功能点 5：非法取值可读报错 | §3.2 内部接口、§5.2 实现点 1/2 | `repo-templates.ts`、`template.ts`（待实现） | 验收标准 3.2-5（可读错误，待验收） |
+| 功能点 6：模板规范说明同步 | §5.2 实现点 3/4 | `admin-prompts.ts`、`admin-prompts.test.ts`（待实现） | 验收标准 3.2-6（T-AP4/T-AP5 防漂移，待验收） |
+| 全链路 E2E | §8.2 测试类型 | tests/ E2E（待实现） | 扫描 → 配置工作流 → 实例节点会话行为正确（待验收） |
