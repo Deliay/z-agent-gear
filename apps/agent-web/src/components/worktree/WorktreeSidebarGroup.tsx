@@ -38,7 +38,7 @@ interface WorktreeSidebarGroupProps {
     existingWorktreePath?: string,
     modeId?: string,
     modelId?: string,
-    /** 第 10 参：自定义 MCP（工作区）；缺省/[] 均不注入 */
+    /** 第 10 参：自定义 MCP（工作区）；缺省=按控制器默认，[] = 显式不注入 */
     customMcpServerIds?: string[],
   ) => void
 }

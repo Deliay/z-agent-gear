@@ -32,6 +32,15 @@ vi.mock('../models/mcp-server.js', () => ({
   },
 }));
 
+vi.mock('../models/custom-mcp-server.js', () => ({
+  CustomMcpServer: {
+    find: vi.fn(() => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([]),
+    })),
+  },
+}));
+
 vi.mock('./workflow/configured.js', () => ({
   configuredWorkflowService: {
     deleteRepoScopedByController: vi.fn().mockResolvedValue(0),
@@ -49,6 +58,7 @@ import { controllerService } from '../services/controller.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { McpServer } from '../models/mcp-server.js';
+import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { evictKeyById } from '../services/key-cache.js';
 import { commandService } from './command.js';
 import { configuredWorkflowService } from './workflow/configured.js';
@@ -311,9 +321,14 @@ describe('ControllerService', () => {
       expect(doc.set).toHaveBeenCalledWith('defaultMcp', {
         useAllEnabled: true,
         serverIds: [],
+        customMcpServerIds: [],
       });
       expect(McpServer.countDocuments).not.toHaveBeenCalled();
-      expect(result?.defaultMcp).toEqual({ useAllEnabled: true, serverIds: [] });
+      expect(result?.defaultMcp).toEqual({
+        useAllEnabled: true,
+        serverIds: [],
+        customMcpServerIds: [],
+      });
     });
 
     it('dedupes and validates serverIds when useAllEnabled=false', async () => {
@@ -348,6 +363,7 @@ describe('ControllerService', () => {
       expect(doc.set).toHaveBeenCalledWith('defaultMcp', {
         useAllEnabled: false,
         serverIds: [id],
+        customMcpServerIds: [],
       });
     });
 
@@ -404,6 +420,89 @@ describe('ControllerService', () => {
       expect(doc.set).toHaveBeenCalledWith('defaultMcp', {
         useAllEnabled: false,
         serverIds: [],
+        customMcpServerIds: [],
+      });
+    });
+
+    // #669 回归：自定义 MCP 此前不在控制器默认 MCP 候选内。
+    it('#669: 校验并持久化 customMcpServerIds，且与 useAllEnabled 独立', async () => {
+      const doc = controllerDoc();
+      vi.mocked(Controller.findOne).mockResolvedValue(doc as never);
+      const customId = '64b0000000000000000000c1';
+      vi.mocked(CustomMcpServer.find).mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([{ _id: customId }]),
+      } as never);
+
+      const result = await controllerService.setDefaultMcp('user1', 'ctrl1', {
+        useAllEnabled: true,
+        customMcpServerIds: [customId, customId],
+      });
+
+      expect(CustomMcpServer.find).toHaveBeenCalledWith({ _id: { $in: [customId] } });
+      expect(doc.set).toHaveBeenCalledWith('defaultMcp', {
+        useAllEnabled: true,
+        serverIds: [],
+        customMcpServerIds: [customId],
+      });
+      expect(result?.defaultMcp).toEqual({
+        useAllEnabled: true,
+        serverIds: [],
+        customMcpServerIds: [customId],
+      });
+    });
+
+    it('#669: 不存在/不可见的自定义 MCP 返回 CUSTOM_MCP_SERVER_NOT_FOUND 且不写库', async () => {
+      const doc = controllerDoc();
+      vi.mocked(Controller.findOne).mockResolvedValue(doc as never);
+      vi.mocked(CustomMcpServer.find).mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([]),
+      } as never);
+
+      await expect(
+        controllerService.setDefaultMcp('user1', 'ctrl1', {
+          useAllEnabled: false,
+          serverIds: [],
+          customMcpServerIds: ['64b0000000000000000000c1'],
+        }),
+      ).rejects.toThrow('CUSTOM_MCP_SERVER_NOT_FOUND');
+      expect(doc.save).not.toHaveBeenCalled();
+    });
+
+    it('#669: 非法自定义 MCP id 直接拒绝（不查询）', async () => {
+      const doc = controllerDoc();
+      vi.mocked(Controller.findOne).mockResolvedValue(doc as never);
+
+      await expect(
+        controllerService.setDefaultMcp('user1', 'ctrl1', {
+          useAllEnabled: false,
+          serverIds: [],
+          customMcpServerIds: ['not-an-object-id'],
+        }),
+      ).rejects.toThrow('CUSTOM_MCP_SERVER_NOT_FOUND');
+      expect(CustomMcpServer.find).not.toHaveBeenCalled();
+    });
+
+    it('#669: 未传 customMcpServerIds 时保留控制器既有配置（旧客户端兼容）', async () => {
+      const doc = controllerDoc();
+      const existingCustomId = '64b0000000000000000000c2';
+      (doc as unknown as { defaultMcp?: unknown }).defaultMcp = {
+        useAllEnabled: false,
+        serverIds: [],
+        customMcpServerIds: [existingCustomId],
+      };
+      vi.mocked(Controller.findOne).mockResolvedValue(doc as never);
+
+      await controllerService.setDefaultMcp('user1', 'ctrl1', {
+        useAllEnabled: false,
+        serverIds: [],
+      });
+
+      expect(doc.set).toHaveBeenCalledWith('defaultMcp', {
+        useAllEnabled: false,
+        serverIds: [],
+        customMcpServerIds: [existingCustomId],
       });
     });
   });

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import McpDefaultSection from '../McpDefaultSection'
+import { GET_CUSTOM_MCP_SERVERS, GET_MCP_SERVERS } from '../../../graphql/queries'
 import type { ControllerData } from '../../../graphql/types'
 
 const mockUseQuery = vi.fn()
@@ -38,10 +39,40 @@ const servers = [
   { id: 'm3', name: 'MCP Off', source: 'manual', enabled: false, status: 'disabled' },
 ]
 
+const customServers = [
+  {
+    id: 'cmcp-1',
+    name: '内部文档 MCP',
+    description: null,
+    endpoint: 'https://doc.example.com/mcp',
+    authType: 'none' as const,
+    customHeaders: [],
+    bearerEntryId: null,
+    bearerEntryManaged: null,
+    workspaceId: 'ws-1',
+    createdBy: 'alice',
+    createdAt: '',
+    updatedAt: '',
+  },
+]
+
+type MockMcpServer = (typeof servers)[number] & { systemAutoInjected?: boolean }
+
+function mockMcpQueries(
+  options: { mcpServers?: MockMcpServer[]; customMcpServers?: typeof customServers } = {},
+) {
+  const { mcpServers = servers, customMcpServers = [] } = options
+  mockUseQuery.mockImplementation((query: unknown) => {
+    if (query === GET_MCP_SERVERS) return { data: { mcpServers }, loading: false }
+    if (query === GET_CUSTOM_MCP_SERVERS) return { data: { customMcpServers }, loading: false }
+    return { data: undefined, loading: false }
+  })
+}
+
 describe('McpDefaultSection', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockUseQuery.mockReturnValue({ data: { mcpServers: servers }, loading: false })
+    mockMcpQueries()
     mockSaveDefaultMcp.mockResolvedValue({ data: { setControllerDefaultMcp: makeController() } })
   })
 
@@ -69,7 +100,7 @@ describe('McpDefaultSection', () => {
 
     await waitFor(() => {
       expect(mockSaveDefaultMcp).toHaveBeenCalledWith({
-        variables: { controllerId: 'ctrl-1', useAllEnabled: false, serverIds: ['m2', 'm1'] },
+        variables: { controllerId: 'ctrl-1', useAllEnabled: false, serverIds: ['m2', 'm1'], customMcpServerIds: [] },
       })
     })
     expect(mockToastSuccess).toHaveBeenCalledWith('已保存，对后续新建会话生效')
@@ -82,7 +113,7 @@ describe('McpDefaultSection', () => {
 
     await waitFor(() => {
       expect(mockSaveDefaultMcp).toHaveBeenCalledWith({
-        variables: { controllerId: 'ctrl-1', useAllEnabled: true, serverIds: [] },
+        variables: { controllerId: 'ctrl-1', useAllEnabled: true, serverIds: [], customMcpServerIds: [] },
       })
     })
   })
@@ -173,37 +204,34 @@ describe('McpDefaultSection', () => {
   })
 
   it('T-PAS6: 系统自动注入的平台服务不作为可选项，仅只读展示', () => {
-    mockUseQuery.mockReturnValue({
-      data: {
-        mcpServers: [
-          ...servers,
-          {
-            id: 'p1',
-            name: 'agent-session-preview-tools',
-            source: 'platform',
-            enabled: true,
-            status: 'active',
-            systemAutoInjected: true,
-          },
-          {
-            id: 'p2',
-            name: 'agent-workgroup-tools',
-            source: 'platform',
-            enabled: true,
-            status: 'active',
-            systemAutoInjected: true,
-          },
-          {
-            id: 'a1',
-            name: 'agent-workflow-admin-tools',
-            source: 'platform',
-            enabled: true,
-            status: 'active',
-            systemAutoInjected: false,
-          },
-        ],
-      },
-      loading: false,
+    mockMcpQueries({
+      mcpServers: [
+        ...servers,
+        {
+          id: 'p1',
+          name: 'agent-session-preview-tools',
+          source: 'platform',
+          enabled: true,
+          status: 'active',
+          systemAutoInjected: true,
+        },
+        {
+          id: 'p2',
+          name: 'agent-workgroup-tools',
+          source: 'platform',
+          enabled: true,
+          status: 'active',
+          systemAutoInjected: true,
+        },
+        {
+          id: 'a1',
+          name: 'agent-workflow-admin-tools',
+          source: 'platform',
+          enabled: true,
+          status: 'active',
+          systemAutoInjected: false,
+        },
+      ],
     })
     render(
       <McpDefaultSection
@@ -224,21 +252,18 @@ describe('McpDefaultSection', () => {
   })
 
   it('T-PAS7: 全量注入计数与勾选集合不含系统自动注入服务', () => {
-    mockUseQuery.mockReturnValue({
-      data: {
-        mcpServers: [
-          ...servers,
-          {
-            id: 'p1',
-            name: 'agent-session-preview-tools',
-            source: 'platform',
-            enabled: true,
-            status: 'active',
-            systemAutoInjected: true,
-          },
-        ],
-      },
-      loading: false,
+    mockMcpQueries({
+      mcpServers: [
+        ...servers,
+        {
+          id: 'p1',
+          name: 'agent-session-preview-tools',
+          source: 'platform',
+          enabled: true,
+          status: 'active',
+          systemAutoInjected: true,
+        },
+      ],
     })
     render(<McpDefaultSection controller={makeController()} />)
 
@@ -246,21 +271,18 @@ describe('McpDefaultSection', () => {
   })
 
   it('T-PAS8: 历史 defaultMcp 残留的平台服务 id 读侧剔除，保存只提交可选 id', async () => {
-    mockUseQuery.mockReturnValue({
-      data: {
-        mcpServers: [
-          ...servers,
-          {
-            id: 'p1',
-            name: 'agent-session-preview-tools',
-            source: 'platform',
-            enabled: true,
-            status: 'active',
-            systemAutoInjected: true,
-          },
-        ],
-      },
-      loading: false,
+    mockMcpQueries({
+      mcpServers: [
+        ...servers,
+        {
+          id: 'p1',
+          name: 'agent-session-preview-tools',
+          source: 'platform',
+          enabled: true,
+          status: 'active',
+          systemAutoInjected: true,
+        },
+      ],
     })
     render(
       <McpDefaultSection
@@ -279,7 +301,7 @@ describe('McpDefaultSection', () => {
 
     await waitFor(() => {
       expect(mockSaveDefaultMcp).toHaveBeenCalledWith({
-        variables: { controllerId: 'ctrl-1', useAllEnabled: false, serverIds: ['m1'] },
+        variables: { controllerId: 'ctrl-1', useAllEnabled: false, serverIds: ['m1'], customMcpServerIds: [] },
       })
     })
   })
@@ -291,5 +313,74 @@ describe('McpDefaultSection', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存默认 MCP' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('所选 MCP 已停用或不存在，请重新选择')
+  })
+
+  // #669 回归：自定义 MCP（customMcpServers）此前不在控制器默认 MCP 候选内，无法选择自动注入。
+  it('#669: 自定义 MCP 展示为可勾选项并按 customMcpServerIds 保存', async () => {
+    mockMcpQueries({ customMcpServers: customServers })
+    render(
+      <McpDefaultSection
+        controller={makeController({
+          defaultMcp: {
+            useAllEnabled: false,
+            serverIds: ['m1'],
+            customMcpServerIds: ['cmcp-1'],
+          },
+        })}
+      />,
+    )
+
+    expect(screen.getByText('自定义 MCP（工作区）')).toBeInTheDocument()
+    expect(screen.getByLabelText('内部文档 MCP')).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存默认 MCP' }))
+
+    await waitFor(() => {
+      expect(mockSaveDefaultMcp).toHaveBeenCalledWith({
+        variables: {
+          controllerId: 'ctrl-1',
+          useAllEnabled: false,
+          serverIds: ['m1'],
+          customMcpServerIds: ['cmcp-1'],
+        },
+      })
+    })
+  })
+
+  it('#669: useAllEnabled 全量模式与自定义 MCP 选择互相独立', async () => {
+    mockMcpQueries({ customMcpServers: customServers })
+    render(
+      <McpDefaultSection
+        controller={makeController({
+          defaultMcp: { useAllEnabled: true, serverIds: [], customMcpServerIds: [] },
+        })}
+      />,
+    )
+
+    // 全量模式下仍可勾选自定义 MCP（自定义 MCP 没有 enabled 开关，必须显式选择）
+    fireEvent.click(screen.getByLabelText('内部文档 MCP'))
+    fireEvent.click(screen.getByRole('button', { name: '保存默认 MCP' }))
+
+    await waitFor(() => {
+      expect(mockSaveDefaultMcp).toHaveBeenCalledWith({
+        variables: {
+          controllerId: 'ctrl-1',
+          useAllEnabled: true,
+          serverIds: [],
+          customMcpServerIds: ['cmcp-1'],
+        },
+      })
+    })
+  })
+
+  it('#669: 自定义 MCP 不存在时映射专属错误提示', async () => {
+    mockSaveDefaultMcp.mockRejectedValueOnce(new Error('CUSTOM_MCP_SERVER_NOT_FOUND'))
+    render(<McpDefaultSection controller={makeController()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '保存默认 MCP' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '所选自定义 MCP 已删除或不可见，请重新选择',
+    )
   })
 })

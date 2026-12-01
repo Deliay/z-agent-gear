@@ -44,10 +44,9 @@ export default function SessionPage() {
             existingWorktreePath: existingWorktreePath || null,
             modeId: modeId || null,
             modelId: modelId || null,
-            // 第 10 参：自定义 MCP；undefined/[] 不注入（保持旧报文形状不含该键）
-            ...(customMcpServerIds && customMcpServerIds.length > 0
-              ? { customMcpServerIds }
-              : {}),
+            // 第 10 参：自定义 MCP；undefined = 省略该键（按控制器默认），[] = 显式不注入。
+            // 必须原样保留 []，否则「取消默认勾选」会被后端重新按控制器默认注入（#669）。
+            ...(customMcpServerIds !== undefined ? { customMcpServerIds } : {}),
           },
         },
         refetchQueries: [{ query: GET_SESSIONS }],

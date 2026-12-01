@@ -78,7 +78,7 @@ interface NewSessionDialogProps {
     existingWorktreePath?: string,
     modeId?: string,
     modelId?: string,
-    /** 第 10 参：自定义 MCP（工作区）；缺省/[] 均不注入，与 mcpServerIds 正交 */
+    /** 第 10 参：自定义 MCP（工作区）；缺省=按控制器默认，[] = 显式不注入，与 mcpServerIds 正交 */
     customMcpServerIds?: string[],
   ) => void;
   existingWorktreePath?: string;
@@ -102,7 +102,7 @@ export default function NewSessionDialog({
   const [selectedAcpServer, setSelectedAcpServer] = useState<string>('');
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>(existingWorkspaceId ?? '');
   const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>([]);
-  // D9：自定义 MCP 无「控制器默认注入」语义，缺省不勾选、两组勾选独立
+  // #669：自定义 MCP 支持控制器默认注入；两组勾选独立（与个人级 MCP 正交）
   const [selectedCustomMcpIds, setSelectedCustomMcpIds] = useState<string[]>([]);
   const [mcpSearch, setMcpSearch] = useState('');
   const [selectedModeId, setSelectedModeId] = useState('');
@@ -113,8 +113,10 @@ export default function NewSessionDialog({
   const [isGitRepo, setIsGitRepo] = useState(false);
   const [enableWorktree, setEnableWorktree] = useState(false);
   const [branchSuffix, setBranchSuffix] = useState('');
-  // 默认 MCP 预选只在「打开 / 切换控制器」时计算一次，用户手动调整后不被后台刷新覆盖
+  // 默认 MCP 预选只在「打开 / 切换控制器」时计算一次，用户手动调整后不被后台刷新覆盖。
+  // 个人级与自定义 MCP 使用独立初始化标记：任一数据源延迟/失败不得阻塞另一组预选。
   const mcpInitializedForRef = useRef<string | null>(null);
+  const customMcpInitializedForRef = useRef<string | null>(null);
   const [detectGitRepo] = useLazyQuery<{ detectGitRepo: GitRepoInfoData }>(DETECT_GIT_REPO, {
     fetchPolicy: 'network-only',
   });
@@ -159,13 +161,20 @@ export default function NewSessionDialog({
     () => (mcpData?.mcpServers ?? []).filter((s) => s.enabled && s.systemAutoInjected),
     [mcpData],
   );
-  const customMcpServers = customMcpData?.customMcpServers ?? [];
+  const customMcpServers = useMemo(
+    () => customMcpData?.customMcpServers ?? [],
+    [customMcpData],
+  );
   const filteredMcpServers = mcpSearch
     ? enabledMcpServers.filter((s) => s.name.toLowerCase().includes(mcpSearch.toLowerCase()))
     : enabledMcpServers;
   const enabledMcpIds = useMemo(
     () => enabledMcpServers.map((s) => s.id),
     [enabledMcpServers],
+  );
+  const availableCustomMcpIds = useMemo(
+    () => customMcpServers.map((s) => s.id),
+    [customMcpServers],
   );
 
   const { data: acpData, loading: acpLoading } = useQuery<{ acpCapabilities: AcpCapability[] }>(
@@ -257,7 +266,8 @@ export default function NewSessionDialog({
     }
   };
 
-  // 按控制器默认 MCP 预选：useAllEnabled → 全部已启用；否则取 serverIds 与已启用集合的交集
+  // 按控制器默认 MCP 预选（个人级）：useAllEnabled → 全部已启用；否则取 serverIds 交集。
+  // 只依赖 mcpData：自定义 MCP 查询失败/延迟不得阻塞个人级默认预选。
   useEffect(() => {
     if (!selectedController || mcpData === undefined) return;
     if (mcpInitializedForRef.current === selectedController) return;
@@ -265,10 +275,21 @@ export default function NewSessionDialog({
     const configured = controllers.find((c) => c.id === selectedController)?.defaultMcp;
     if (!configured || configured.useAllEnabled !== false) {
       setSelectedMcpServerIds(enabledMcpIds);
-      return;
+    } else {
+      setSelectedMcpServerIds(configured.serverIds.filter((id) => enabledMcpIds.includes(id)));
     }
-    setSelectedMcpServerIds(configured.serverIds.filter((id) => enabledMcpIds.includes(id)));
   }, [selectedController, mcpData, controllers, enabledMcpIds]);
+
+  // 自定义 MCP 独立按 defaultMcp.customMcpServerIds 预选（#669），并过滤已删除项。
+  useEffect(() => {
+    if (!selectedController || customMcpData === undefined) return;
+    if (customMcpInitializedForRef.current === selectedController) return;
+    customMcpInitializedForRef.current = selectedController;
+    const configured = controllers.find((c) => c.id === selectedController)?.defaultMcp;
+    setSelectedCustomMcpIds(
+      (configured?.customMcpServerIds ?? []).filter((id) => availableCustomMcpIds.includes(id)),
+    );
+  }, [selectedController, customMcpData, controllers, availableCustomMcpIds]);
 
   const selectedControllerUsesAllEnabledMcp =
     controllers.find((c) => c.id === selectedController)?.defaultMcp?.useAllEnabled !== false;
@@ -310,8 +331,8 @@ export default function NewSessionDialog({
         isPreselected ? existingWorktreePath : undefined,
         selectedModeId || undefined,
         selectedModelId || undefined,
-        // 第 10 参：自定义 MCP；未勾选不传（保持旧报文形状），勾选才注入
-        selectedCustomMcpIds.length > 0 ? selectedCustomMcpIds : undefined,
+        // 第 10 参：自定义 MCP；始终显式传数组（[] = 显式不注入，避免回落控制器默认）
+        selectedCustomMcpIds,
       );
       onClose();
     }
@@ -661,7 +682,7 @@ export default function NewSessionDialog({
               </label>
               <div className="rounded-md border border-border p-3">
                 <p className="mb-2 text-xs text-muted-foreground">
-                  工作区级自定义 MCP，默认不勾选；经平台代理转发
+                  工作区级自定义 MCP，按控制器默认预选；经平台代理转发
                 </p>
                 {customMcpServers.length === 0 ? (
                   <p className="text-sm text-muted-foreground">暂无自定义 MCP</p>

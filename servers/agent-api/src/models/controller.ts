@@ -18,10 +18,13 @@ const controllerSchema = new mongoose.Schema({
   worktreeDir: { type: String },
   homeDir: { type: String },
   platform: { type: String },
-  // 新建会话默认注入的 MCP；历史行缺失该字段时由 resolver 归一为 { useAllEnabled: true, serverIds: [] }
+  // 新建会话默认注入的 MCP；历史行缺失该字段时由 resolver 归一为
+  // { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }
   defaultMcp: {
     useAllEnabled: { type: Boolean, default: true },
     serverIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'McpServer' }],
+    // 工作区级自定义 MCP：独立于 useAllEnabled（无启用开关，仅显式列表）
+    customMcpServerIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'CustomMcpServer' }],
   },
 }, { timestamps: true });
 
