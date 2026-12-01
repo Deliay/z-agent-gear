@@ -204,86 +204,97 @@ export const ADMIN_CLOUD_WORKLOAD_LOGS = gql`
 
 // ---------- 费用中心（contracts/admin-billing.graphql） ----------
 
-const BILLING_ACCOUNT_FIELDS = `
-  id
-  ownerType
-  ownerId
-  ownerName
-  cashBalance
-  giftBalance
-  creditLimit
-  frozenAmount
-  availableBalance
-  status
-  insufficientSince
-  ledgerCount
-  createdAt
-  updatedAt
+const BILLING_ACCOUNT_FIELDS = gql`
+  fragment AdminBillingAccountFields on BillingAccount {
+    id
+    ownerType
+    ownerId
+    ownerName
+    cashBalance
+    giftBalance
+    creditLimit
+    frozenAmount
+    availableBalance
+    status
+    insufficientSince
+    ledgerCount
+    createdAt
+    updatedAt
+  }
 `
 
-const BILLING_INVOICE_FIELDS = `
-  id
-  accountId
-  seq
-  type
-  category
-  amount
-  balanceAfter
-  refType
-  refId
-  description
-  items { productId quantity unitPrice amount meteringRef segment }
-  receiptId
-  createdAt
+const BILLING_INVOICE_FIELDS = gql`
+  fragment AdminBillingInvoiceFields on BillingInvoice {
+    id
+    accountId
+    seq
+    type
+    category
+    amount
+    balanceAfter
+    refType
+    refId
+    description
+    items { productId quantity unitPrice amount meteringRef segment }
+    receiptId
+    createdAt
+  }
 `
 
-const BILLING_RECEIPT_FIELDS = `
-  id
-  receiptNo
-  invoiceId
-  accountId
-  amount
-  balanceAfter
-  issuedAt
+const BILLING_RECEIPT_FIELDS = gql`
+  fragment AdminBillingReceiptFields on BillingReceipt {
+    id
+    receiptNo
+    invoiceId
+    accountId
+    amount
+    balanceAfter
+    issuedAt
+  }
 `
 
 export const ADMIN_BILLING_ACCOUNTS = gql`
+  ${BILLING_ACCOUNT_FIELDS}
   query AdminBillingAccounts($keyword: String, $ownerType: BillingOwnerType, $page: Int, $pageSize: Int) {
     adminBillingAccounts(keyword: $keyword, ownerType: $ownerType, page: $page, pageSize: $pageSize) {
-      ${BILLING_ACCOUNT_FIELDS}
+      ...AdminBillingAccountFields
     }
   }
 `
 
 export const ADMIN_BILLING_ACCOUNT = gql`
+  ${BILLING_ACCOUNT_FIELDS}
   query AdminBillingAccount($id: ID!) {
     adminBillingAccount(id: $id) {
-      ${BILLING_ACCOUNT_FIELDS}
+      ...AdminBillingAccountFields
     }
   }
 `
 
 export const ADMIN_BILLING_INVOICES = gql`
+  ${BILLING_INVOICE_FIELDS}
   query AdminBillingInvoices($accountId: ID!, $from: String, $to: String, $type: BillingLedgerType, $category: BillingCategory, $page: Int, $pageSize: Int) {
     adminBillingInvoices(accountId: $accountId, from: $from, to: $to, type: $type, category: $category, page: $page, pageSize: $pageSize) {
-      ${BILLING_INVOICE_FIELDS}
+      ...AdminBillingInvoiceFields
     }
   }
 `
 
 export const ADMIN_BILLING_RECEIPTS = gql`
+  ${BILLING_RECEIPT_FIELDS}
   query AdminBillingReceipts($accountId: ID!, $page: Int, $pageSize: Int) {
     adminBillingReceipts(accountId: $accountId, page: $page, pageSize: $pageSize) {
-      ${BILLING_RECEIPT_FIELDS}
+      ...AdminBillingReceiptFields
     }
   }
 `
 
 // D-1：按账单直查收据，避免「账单分页 rank 与收据分页 rank 不一致」导致误报暂无收据。
 export const ADMIN_BILLING_RECEIPT = gql`
+  ${BILLING_RECEIPT_FIELDS}
   query AdminBillingReceipt($invoiceId: ID!) {
     adminBillingReceipt(invoiceId: $invoiceId) {
-      ${BILLING_RECEIPT_FIELDS}
+      ...AdminBillingReceiptFields
     }
   }
 `
