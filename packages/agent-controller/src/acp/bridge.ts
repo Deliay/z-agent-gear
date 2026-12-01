@@ -733,9 +733,7 @@ export class AcpSessionBridge extends EventEmitter {
 
     const prev = this.lastRunState;
     this.lastRunState = next;
-    if (next === 'running') {
-      this.promptDispatching = false;
-    }
+    this.promptDispatching = false;
 
     this.socket.emit('acp:session:state', {
       sessionId: this.sessionId,

@@ -162,7 +162,7 @@ describe('AcpV2Adapter', () => {
     expect(updates).toEqual([
       { sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'hello' } },
       { sessionUpdate: 'agent_thought_chunk', messageId: 't1', content: { type: 'text', text: 'thinking' } },
-      { sessionUpdate: 'tool_call_update', toolCallId: 'tc1', content: [{ type: 'content', content: { type: 'text', text: 'chunk' } }] },
+      { sessionUpdate: 'tool_call_content_chunk', toolCallId: 'tc1', content: { type: 'content', content: { type: 'text', text: 'chunk' } } },
     ]);
     adapter.close();
   });

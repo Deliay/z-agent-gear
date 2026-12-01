@@ -187,6 +187,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         capabilities: CLIENT_CAPABILITIES as unknown as acpV2.ClientCapabilities,
       })
       .then(() => {});
+    this.initReady.catch(() => {});
   }
 
   close(): void {
@@ -294,9 +295,9 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     if (kind === 'tool_call_content_chunk') {
       const chunk = update as acpV2.ToolCallContentChunk & { sessionUpdate: string };
       await this.callbacks.onUpdate({
-        sessionUpdate: 'tool_call_update',
+        sessionUpdate: 'tool_call_content_chunk',
         toolCallId: chunk.toolCallId,
-        content: [chunk.content],
+        content: chunk.content,
       } as unknown as acp.SessionUpdate);
       return;
     }

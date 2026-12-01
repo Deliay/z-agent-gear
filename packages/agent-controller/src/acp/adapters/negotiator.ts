@@ -193,6 +193,7 @@ export async function negotiateProtocol(
       acp.methods.agent.initialize,
       params as unknown as acp.InitializeRequest,
     );
+    initReq.catch(() => {});
     let mockTimer: ReturnType<typeof setTimeout> | undefined;
     const mockRacers: Array<Promise<unknown>> = [initReq];
     if (options.exitPromise) mockRacers.push(options.exitPromise);
@@ -258,7 +259,9 @@ export async function negotiateProtocol(
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const racers: Array<Promise<Record<string, unknown>>> = [readInitResponse()];
+  const initReadPromise = readInitResponse();
+  initReadPromise.catch(() => {});
+  const racers: Array<Promise<Record<string, unknown>>> = [initReadPromise];
   if (options.exitPromise) {
     racers.push(options.exitPromise);
   }

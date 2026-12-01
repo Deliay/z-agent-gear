@@ -173,4 +173,14 @@ describe('negotiateProtocol', () => {
       negotiateProtocol({ stream, exitPromise, timeoutMs: 5000 }),
     ).rejects.toThrow('ACP process exited unexpectedly');
   });
+
+  it('rejects cleanly on timeoutMs with a real ReadableStream without unhandled rejection', async () => {
+    const { stream } = createMockStream(() => {
+      // never respond
+    });
+
+    await expect(
+      negotiateProtocol({ stream, timeoutMs: 30 }),
+    ).rejects.toThrow('ACP initialize timed out after 30ms');
+  });
 });
