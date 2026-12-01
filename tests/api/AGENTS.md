@@ -1145,3 +1145,18 @@ pnpm test
 - API-LIL1/2（`src/agent-api/cloud-host-issues-linkage.test.ts`，需 `MONGODB_URI`）：本地 Issues 联动
   `controllerWorkspaceId` 必填/归属/仓库恰好 1 个、非 cloud/local 拒绝；唯一性按控制器 + 工作区分维度
   （同控制器不同工作区复用同标签允许、同工作区重名 11000）。标签同步依赖真实 GitHub App 凭据，API 层不覆盖同步链路。
+
+## Workgroup 优化（#648，`src/agent-api/workgroup-optimization.test.ts`）
+
+> 需 `INTERNAL_API_TOKEN` + `MONGODB_URI`（开户与存量/清理状态夹具）；套件用 fake controller 直连 controller-api，
+> MCP 工具经 `mcp:request` → `mcp:relay:request` → agent-api → `mcp:response` 全链路调用。
+> 用例与断言见 `docs/engineering/proposals/20261130-feat-workgroup-optimization/spec-workgroup-optimization-api.md`。
+
+| 测试 | 描述 |
+|------|------|
+| API-WGH1/2/5 | `harness_list` 仅返回 available 项且不新建会话；`harness_options` 返回清单与默认值；未知 harness → `HARNESS_NOT_AVAILABLE` + `availableHarnesses` |
+| API-WGH3 | 能力探测失败 → `HARNESS_OPTIONS_UNAVAILABLE`（可重试，非空列表成功形态） |
+| API-WGH4 | 普通成员 `FORBIDDEN`；无 workgroup scope 普通会话 `SCOPE_REQUIRED` |
+| API-WGC1~6 | 三项全有/全无（部分参数无成员行）、覆盖 harness 驱动 `acp:start` serverType、mode/model 留空不覆盖、不可用项硬拒绝、存量 `agentConfig=null`、清单为空跳过命中校验 |
+| API-WGWT1~8 | 列表含已销毁成员与 sessionStatus、存量 worktree 自动补登记；单个销毁先 `acp:stop` 后 `git:worktree:remove{force}`、会话保留 ended；批量逐项独立与统计；越界逐字拒绝且状态不变；幂等 skipped；HUMAN 拒绝；fs 回退；归档后可清理 |
+| API-WGAR1~6 | `workgroups(archived)` 三档；归档联动 destroyWorktrees true/false；删除缺省清理与显式 false；归档幂等零命令；控制器离线归档照常成功 + FAILED 可重试 |

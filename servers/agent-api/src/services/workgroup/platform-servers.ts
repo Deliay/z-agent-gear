@@ -114,13 +114,26 @@ export const WORKGROUP_MEMBER_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
 export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
   {
     name: 'role_create',
-    description: '创建角色并拉起其会话；slug 为工作组内唯一角色标识，initial_prompt 为首个任务。',
+    description:
+      '创建角色并拉起其会话；slug 为工作组内唯一角色标识，initial_prompt 为首个任务。可选成员级 harness 配置：acp_server_type / mode_id / model_id 三项需一并指定或全部不指定（mode_id/model_id 传空串 = 沿用该 harness 默认）。',
     inputSchema: {
       type: 'object',
       properties: {
         slug: { type: 'string', description: '角色 slug（工作组内唯一，1~64 位字母/数字/下划线/短横线）' },
         subject: { type: 'string', description: '角色主题' },
         initial_prompt: { type: 'string', description: '角色初始任务提示词' },
+        acp_server_type: {
+          type: 'string',
+          description: '成员级 harness 覆盖（须在 harness_list 可用清单内；三项全有或全无）',
+        },
+        mode_id: {
+          type: 'string',
+          description: '成员级模式覆盖；空串 = 沿用该 harness 默认模式（不覆盖）',
+        },
+        model_id: {
+          type: 'string',
+          description: '成员级模型覆盖；空串 = 沿用该 harness 默认模型（不覆盖）',
+        },
       },
       required: ['slug', 'subject', 'initial_prompt'],
     },
@@ -132,6 +145,24 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
       type: 'object',
       properties: { slug: { type: 'string', description: '角色 slug' } },
       required: ['slug'],
+    },
+  },
+  {
+    name: 'harness_list',
+    description:
+      '查询本工作组所在控制器当前可用的 harness 清单（仅实际可用项）。探测失败返回 HARNESS_OPTIONS_UNAVAILABLE，可稍后重试。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'harness_options',
+    description:
+      '查询指定 harness 在本工作组所在控制器上的模式/模型清单与默认模式/默认模型。探测失败返回 HARNESS_OPTIONS_UNAVAILABLE，可稍后重试。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        harness: { type: 'string', description: 'harness 标识（由 harness_list 获得，如 opencode）' },
+      },
+      required: ['harness'],
     },
   },
 ];

@@ -816,6 +816,37 @@ pnpm run start   # Start production server
   `human-message-defaults.test.ts` T-WGO4a、`handler.test.ts` T-WGMCP10~11、
   `graphql/schemas/workgroup.test.ts` T-WGSCHEMA1 扩展、`graphql/resolvers/workgroup.test.ts`。
 
+### 工作组优化（#648：成员配置快照 / 编排检索 / Worktree 管理）
+
+> 契约 `contracts/workgroup.graphql`（`workgroup(archived)`、`WorkgroupMember.agentConfig`、`WorkgroupWorktree*`、
+> `destroyWorkgroupWorktree(s)`、archive/delete 的 `destroyWorktrees`）；提案/后端方案
+> `docs/engineering/proposals/20261130-feat-workgroup-optimization/`；领域模型 `C0-工作群组`。
+
+- **新模块**：`harness-capability.ts`（编排检索适配 + `validateMemberAgentConfig` 纯函数）与
+  `worktree-cleanup.ts`（登记回写 / 列表装配 / 单个与批量强制销毁 / 归档联动）。
+  `errors.ts` 为叶子错误模块（`service.ts` re-export `WorkgroupError`，避免循环依赖）。
+- **成员快照**：`role_create` 新增 `acp_server_type/mode_id/model_id`（三项全有或全无）。`createMember` 在**落库前**
+  调 `resolveMemberAgentConfig`（`getAvailableServerTypes` + `getAcpServerOptions`）：只传部分先报
+  `INVALID_PARAMS`；harness 不在清单 `HARNESS_NOT_AVAILABLE`（带 `availableHarnesses`）；mode/model 未命中清单
+  `MODE/MODEL_NOT_AVAILABLE`（带可用清单）；清单为空（`probedAt` 空/探测失败）跳过 mode/model 命中校验；
+  `''` = 不覆盖。`startMemberSession` 快照优先、缺省回退组配置，创建成功后回写 `worktreePath/worktreeBranch`。
+- **编排检索**：`harness_list`（`getAvailableServerTypes`）与 `harness_options`（`getAcpServerOptions`，
+  `probedAt` 判定成败）仅 @orchestrator；探测失败统一 `HARNESS_OPTIONS_UNAVAILABLE`（可重试，**不返回空列表**）。
+  控制器范围锁定工作组 `controllerId`。
+- **Worktree 清理**：状态机 `NONE/FAILED → PENDING → REMOVED|FAILED` 全部 CAS；路径守卫先于 CAS
+  （`worktreeScopePrefix`，兼容 `~/` 未展开路径；越界抛 `WORKTREE_PATH_INVALID` / 逐字
+  `worktree path is not managed by this workspace` 且**不改状态**）；先 `close(suppressFallback)` 后
+  `git:worktree:remove{force:true}` → `fs:remove-dir` 回退；控制器离线快速 FAILED；批量逐项独立、并发 2。
+  归档/删除先走既有归档语义，再 best-effort 清理（失败不回滚归档）；`deleteWorkgroup` 缺省清理 true。
+- **迁移 033**：`workgroupmembers.worktreeCleanupState` 缺失/null → `NONE`；`worktreePath` 为空且 `sessionId`
+  非空按 `sessions` 一次 `$in` 回写（不覆盖既有值），幂等；不写存量 `agentConfig`（缺省 = 继承）。
+- **GraphQL**：`WorkgroupMember.agentConfig` 为**已登记**的字段级 resolver（空对象 → null）；
+  `workgroupWorktrees` 对不可见/不存在/已删除返回 `[]`。
+- **提示词**：`workgroup-prompts.ts` 增补 Git Worktree 交付纪律（及时提交/推送、归档强制销毁警示）。
+- **测试**：`harness-capability.test.ts`、`worktree-cleanup.test.ts`、`member-agent-config.test.ts`、
+  `orchestrator-tools.test.ts`、`migrations/033-*.test.ts`、`graphql/schemas|resolvers/workgroup.test.ts`；
+  API 套件 `tests/api/src/agent-api/workgroup-optimization.test.ts`。
+
 ## Related Rules
 
 - [Common Rules](../../docs/engineering/common-rules.md)

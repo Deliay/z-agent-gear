@@ -4,6 +4,7 @@ import {
 } from './platform-servers.js';
 import { ORCHESTRATOR_SLUG } from '../../models/workgroup-member.js';
 import { WorkgroupError, workgroupService } from './service.js';
+import { getHarnessOptions, listAvailableHarnesses } from './harness-capability.js';
 import {
   handleWorkgroupMcpRequest,
   requireStringParam,
@@ -23,12 +24,12 @@ function requireOrchestratorScope(caller: WorkgroupOrchestratorToolsCaller): str
     throw new WorkgroupError('SCOPE_REQUIRED', '当前会话缺少工作组作用域，无法调用编排者工具');
   }
   if (caller.workgroup.memberSlug !== ORCHESTRATOR_SLUG) {
-    throw new WorkgroupError('FORBIDDEN', '仅编排者 @orchestrator 可创建或销毁角色');
+    throw new WorkgroupError('FORBIDDEN', '仅编排者 @orchestrator 可执行编排操作');
   }
   return caller.workgroup.workgroupId;
 }
 
-/** 工具统一入口：role_create / role_destroy */
+/** 工具统一入口：role_create / role_destroy / harness_list / harness_options */
 export async function callWorkgroupOrchestratorTool(
   caller: WorkgroupOrchestratorToolsCaller,
   name: string,
@@ -48,11 +49,27 @@ export async function callWorkgroupOrchestratorTool(
         slug,
         subject,
         initialPrompt: args.initial_prompt,
+        acpServerType: args.acp_server_type,
+        modeId: args.mode_id,
+        modelId: args.model_id,
       });
     }
     case 'role_destroy': {
       const slug = requireStringParam(args, 'slug', '角色 slug 可从 Dashboard 或消息中获得。');
       return workgroupService.destroyMember(caller.userId, workgroupId, slug);
+    }
+    case 'harness_list': {
+      const controllerId = await workgroupService.getGroupControllerId(caller.userId, workgroupId);
+      return { harnesses: await listAvailableHarnesses(caller.userId, controllerId) };
+    }
+    case 'harness_options': {
+      const harness = requireStringParam(
+        args,
+        'harness',
+        'harness 标识可由 harness_list 获得，如 opencode。',
+      );
+      const controllerId = await workgroupService.getGroupControllerId(caller.userId, workgroupId);
+      return getHarnessOptions(caller.userId, controllerId, harness);
     }
     default:
       throw new Error(`unknown workgroup orchestrator tool: ${name}`);
