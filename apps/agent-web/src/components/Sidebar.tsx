@@ -317,7 +317,6 @@ export default function Sidebar({
         <SessionsPanel
           sessions={sessions}
           controllers={controllers}
-          sessionReviews={sessionReviews}
           filterQuery={filterQuery}
           onClearFilter={() => setFilterQuery('')}
           resolveWorkspaceName={getWorkspaceNameForSession}
@@ -355,6 +354,7 @@ export default function Sidebar({
         activeDomain={activeDomain}
         controllers={controllers}
         resolveWorkspaceName={getWorkspaceNameForSession}
+        sessionReviews={sessionReviews}
       />
 
       {showNewCloudHost && capabilities && (

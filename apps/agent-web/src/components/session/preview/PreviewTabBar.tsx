@@ -1,25 +1,19 @@
-/* eslint-disable react-refresh/only-export-components -- 状态色映射常量与组件同文件共享（既有口径） */
 import type { PreviewTab } from '../../../stores/preview';
-import type { SessionReviewData } from '../../../graphql/preview';
+import type { SessionReviewStatus } from '../../../graphql/preview';
+import { REVIEW_STATUS_CLASSES } from './review-status';
 
 /**
  * 预览区标签栏（提案 §5.2 实现点 6）：常开（pinned）/ 共享预览（预览语义）/
  * Review 标签；Review 图标四态色（PENDING 黄 / APPROVED 绿 / REJECTED 红 /
- * COMMENTED·CANCELLED 灰）。
+ * COMMENTED·CANCELLED 灰）。状态色单一来源见 `./review-status`（侧边栏共用）。
  */
 
-export const REVIEW_STATUS_CLASSES: Record<SessionReviewData['status'], string> = {
-  PENDING: 'text-warning-text',
-  APPROVED: 'text-success-text',
-  REJECTED: 'text-destructive-text',
-  COMMENTED: 'text-muted-foreground',
-  CANCELLED: 'text-muted-foreground italic',
-};
+export { REVIEW_STATUS_CLASSES };
 
 export interface PreviewTabBarProps {
   tabs: PreviewTab[];
   activeTabId: string | null;
-  reviewStatuses: Record<string, SessionReviewData['status']>;
+  reviewStatuses: Record<string, SessionReviewStatus>;
   onActivate: (id: string) => void;
   onClose: (id: string) => void;
 }

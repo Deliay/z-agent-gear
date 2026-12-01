@@ -304,9 +304,15 @@ pnpm run preview  # Preview production build
 - **Review**：`ReviewPanel`（左目录树+批注计数徽标 / 右扩展名分流组件只读+批注、`sessionFileContent`
   懒加载三态——加载中骨架 / **失败态 `review-file-error` + 重试 `review-file-retry`**（`useSessionFileContent`
   统一收敛，空响应也按失败处理，禁止无限骨架）/ 通过/驳回/仅评论提交、成功只读化结论徽标、失败 toast 可重试）；标签四态色
-  （PENDING 黄/APPROVED 绿/REJECTED 红/COMMENTED·CANCELLED 灰）；侧边栏 `components/sidebar/ReviewSection.tsx`
-  （待 Review 默认展开 / 已 Review 默认折叠、空分区不渲染、点击深链 `?review=`）；
-  用户级 SSE `session_review_*` 经 `useUserEventStream.onSessionReview` 触发 HOME_OVERVIEW refetch。
+  （PENDING 黄/APPROVED 绿/REJECTED 红/COMMENTED·CANCELLED 灰，`components/session/preview/review-status.ts` 单一来源）；
+  **侧边栏 Review 收纳行（#649）**：`components/sidebar/ReviewCollapseGroup.tsx` 挂载在 `ContextPanelFooter`
+  「已归档」行上方——`ClipboardCheck` +「Review」+ 展开箭头、默认收起、**无数量徽标**；仅有 PENDING 时渲染
+  （可见性复用 `homeOverview.sessionReviews`，零新增请求；清零即隐藏、来单即出现）；展开才按需查询
+  `GET_SIDEBAR_SESSION_REVIEWS`（别名双查询 `statuses:[PENDING]` / 四种终态，`skip: !open` 与已归档同口径），
+  待审查组 + 内层折叠「已审查」（状态色 + 中文状态词 + 取消原因），条目点击深链 `?review=`；
+  `SessionsPanel` 顶部常驻 `ReviewSection` 已删除；用户级 SSE `session_review_*` 经
+  `useUserEventStream.onSessionReview` 触发 HOME_OVERVIEW refetch 并广播 `components/sidebar/review-refresh.ts`
+  让展开中的面板就地刷新（不新增轮询）。
 - **InputBox 片段化**：`onSend(parts: PromptPart[])`（裁决 6）；片段区（文本首行摘要 ≤80 字 +
   来源徽标 / 图片缩略 / 逐行删除）；粘贴与文件选择加图片（单图 5MB、合计 10MB，超限 toast）；
   发送组装 `[...parts, ...(trim(input) ? [textPart] : [])]`；草稿 `session_input_parts_{id}`

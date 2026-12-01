@@ -4,19 +4,16 @@ import { ShieldAlert } from 'lucide-react';
 import type {
   HomeOverviewControllerData,
   SessionData,
-  SessionReviewSummaryData,
   TodoItemData,
 } from '@/graphql/types';
 import { sessionStatusVisual } from '@/lib/status-matrix';
 import { getStatusDotColor } from '../session/status-colors';
-import ReviewSection from './ReviewSection';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
 import { countPendingApprovals, pendingApprovalSessionIds } from './session-approvals';
 
 export interface SessionsPanelProps {
   sessions: SessionData[];
   controllers: HomeOverviewControllerData[];
-  sessionReviews: SessionReviewSummaryData[];
   filterQuery: string;
   onClearFilter: () => void;
   resolveWorkspaceName: (session: SessionData) => string;
@@ -154,11 +151,10 @@ export function MobilePendingApprovalsBanner({ count }: { count: number }) {
   );
 }
 
-/** 会话领域专视图：置顶 Review 提醒 + 本地筛选后的活跃会话列表 */
+/** 会话领域专视图：本地筛选后的活跃会话列表（Review 待办已收敛至底栏收纳行） */
 export default function SessionsPanel({
   sessions,
   controllers,
-  sessionReviews,
   filterQuery,
   onClearFilter,
   resolveWorkspaceName,
@@ -192,7 +188,6 @@ export default function SessionsPanel({
         {mobile && pendingApprovalCount > 0 && (
           <MobilePendingApprovalsBanner count={pendingApprovalCount} />
         )}
-        <ReviewSection sessionReviews={sessionReviews} />
 
         {filteredSessions.length === 0 && normalizedQuery ? (
           <div className="px-3 py-6 text-center text-xs text-muted-foreground">

@@ -29,6 +29,7 @@ import { HOME_OVERVIEW } from '../graphql/home';
 import type { HomeOverviewQuery } from '../graphql/types';
 import { HomeOverviewContext } from '../stores/homeOverview';
 import { useWorkspaceContextSync } from '../hooks/useWorkspaceContextSync';
+import { emitSessionReviewRefresh } from '../components/sidebar/review-refresh';
 
 /** 工作区上下文同步桥：必须在 HomeOverviewContext.Provider 内（消费聚合数据）。 */
 function WorkspaceContextSyncBridge() {
@@ -128,9 +129,10 @@ export default function MainLayout() {
       }
       if (matched) void refetch();
     },
-    // Review 创建/终态：刷新侧边栏 Review 分区（T-RSEC 实时性）
+    // Review 创建/终态：刷新侧边栏 Review 收纳行（可见性经聚合 + 展开面板经刷新信号）
     onSessionReview: () => {
       void refetch();
+      emitSessionReviewRefresh();
     },
   });
 
