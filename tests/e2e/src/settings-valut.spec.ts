@@ -62,7 +62,7 @@ function uniqueSuffix(): string {
 }
 
 test.describe('Settings Valut E2E', () => {
-  test('E2E-VAL1: 新增 / 编辑 / 删除全链路，值全程不可见（编辑不回显旧值）', async ({ page }) => {
+  test('E2E-VAL1: 新增 / 编辑 / 删除全链路，值全程不可见（编辑不回显旧值）', { tag: '@smoke' }, async ({ page }) => {
     const { token } = await openSettings(page);
     const section = page.locator('#valut-section');
 

@@ -26,40 +26,44 @@ export const CHANGE_ADMIN_PASSWORD = gql`
   }
 `
 
-const PROVIDER_FIELDS = `
-  id
-  name
-  type
-  endpoint
-  credentialType
-  credentialValue
-  isEnabled
-  scope
-  models {
+const PROVIDER_FIELDS = gql`
+  fragment AdminProviderFields on Provider {
     id
-    providerId
     name
-    isCustom
+    type
+    endpoint
+    credentialType
+    credentialValue
     isEnabled
-    sortOrder
     scope
+    models {
+      id
+      providerId
+      name
+      isCustom
+      isEnabled
+      sortOrder
+      scope
+    }
+    createdAt
+    updatedAt
   }
-  createdAt
-  updatedAt
 `
 
 export const CREATE_GLOBAL_PROVIDER = gql`
+  ${PROVIDER_FIELDS}
   mutation CreateGlobalProvider($input: ProviderInput!) {
     createGlobalProvider(input: $input) {
-      ${PROVIDER_FIELDS}
+      ...AdminProviderFields
     }
   }
 `
 
 export const UPDATE_GLOBAL_PROVIDER = gql`
+  ${PROVIDER_FIELDS}
   mutation UpdateGlobalProvider($id: ID!, $input: ProviderInput!) {
     updateGlobalProvider(id: $id, input: $input) {
-      ${PROVIDER_FIELDS}
+      ...AdminProviderFields
     }
   }
 `
@@ -204,31 +208,34 @@ export const DELETE_BASE_IMAGE = gql`
   }
 `
 
-const CLOUD_CONTAINER_FIELDS = `
-  id
-  name
-  status
-  purpose
-  refId
-  createdAt
-  connectedAt
-  exitedAt
-  exitReason
-  workloads {
+const CLOUD_CONTAINER_FIELDS = gql`
+  fragment AdminCloudContainerFields on CloudContainer {
     id
     name
+    status
+    purpose
+    refId
+    createdAt
+    connectedAt
+    exitedAt
+    exitReason
+    workloads {
+      id
+      name
+    }
+    currentWorkloadName
   }
-  currentWorkloadName
 `
 
 export const ADMIN_START_CLOUD_CONTAINER = gql`
+  ${CLOUD_CONTAINER_FIELDS}
   mutation AdminStartCloudContainer(
     $purpose: CloudContainerPurpose!
     $workloadIds: [ID!]
     $workloads: [CloudWorkloadSelectionInput!]
   ) {
     adminStartCloudContainer(purpose: $purpose, workloadIds: $workloadIds, workloads: $workloads) {
-      ${CLOUD_CONTAINER_FIELDS}
+      ...AdminCloudContainerFields
     }
   }
 `
@@ -239,36 +246,40 @@ export const ADMIN_DESTROY_CLOUD_CONTAINER = gql`
   }
 `
 
-const CLOUD_WORKLOAD_FIELDS = `
-  id
-  name
-  initScript
-  postScript
-  paramSchema {
-    key
-    label
-    type
-    options
-    defaultValue
+const CLOUD_WORKLOAD_FIELDS = gql`
+  fragment AdminCloudWorkloadFields on CloudWorkload {
+    id
+    name
+    initScript
+    postScript
+    paramSchema {
+      key
+      label
+      type
+      options
+      defaultValue
+    }
+    dependsOnWorkloadIds
+    isPreset
+    createdAt
+    updatedAt
   }
-  dependsOnWorkloadIds
-  isPreset
-  createdAt
-  updatedAt
 `
 
 export const CREATE_CLOUD_WORKLOAD = gql`
+  ${CLOUD_WORKLOAD_FIELDS}
   mutation AdminCreateCloudWorkload($input: CreateCloudWorkloadInput!) {
     adminCreateCloudWorkload(input: $input) {
-      ${CLOUD_WORKLOAD_FIELDS}
+      ...AdminCloudWorkloadFields
     }
   }
 `
 
 export const UPDATE_CLOUD_WORKLOAD = gql`
+  ${CLOUD_WORKLOAD_FIELDS}
   mutation AdminUpdateCloudWorkload($id: ID!, $input: UpdateCloudWorkloadInput!) {
     adminUpdateCloudWorkload(id: $id, input: $input) {
-      ${CLOUD_WORKLOAD_FIELDS}
+      ...AdminCloudWorkloadFields
     }
   }
 `
@@ -423,33 +434,37 @@ export const ADMIN_REMOVE_TENANT_MEMBER = gql`
 
 // ---------- 容器规格（contracts/admin-cloud-spec.graphql） ----------
 
-const CLOUD_SPEC_FIELDS = `
-  id
-  name
-  cpu
-  memoryGi
-  ephemeralStorageGi
-  unlimited
-  whitelistEnabled
-  allowedTenantIds
-  isPreset
-  presetKey
-  createdAt
-  updatedAt
+const CLOUD_SPEC_FIELDS = gql`
+  fragment AdminCloudSpecFields on AdminCloudSpec {
+    id
+    name
+    cpu
+    memoryGi
+    ephemeralStorageGi
+    unlimited
+    whitelistEnabled
+    allowedTenantIds
+    isPreset
+    presetKey
+    createdAt
+    updatedAt
+  }
 `
 
 export const CREATE_CLOUD_SPEC = gql`
+  ${CLOUD_SPEC_FIELDS}
   mutation AdminCreateCloudSpec($input: AdminCloudSpecInput!) {
     adminCreateCloudSpec(input: $input) {
-      ${CLOUD_SPEC_FIELDS}
+      ...AdminCloudSpecFields
     }
   }
 `
 
 export const UPDATE_CLOUD_SPEC = gql`
+  ${CLOUD_SPEC_FIELDS}
   mutation AdminUpdateCloudSpec($id: ID!, $input: AdminCloudSpecInput!) {
     adminUpdateCloudSpec(id: $id, input: $input) {
-      ${CLOUD_SPEC_FIELDS}
+      ...AdminCloudSpecFields
     }
   }
 `

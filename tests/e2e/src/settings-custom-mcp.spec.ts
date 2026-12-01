@@ -108,7 +108,7 @@ async function createViaUi(
 }
 
 test.describe('Settings Custom MCP E2E', () => {
-  test('E2E-CMCP1: 区块结构与新增（无验证）→ 列表展示名称 / endpoint / 验证方式', async ({ page }) => {
+  test('E2E-CMCP1: 区块结构与新增（无验证）→ 列表展示名称 / endpoint / 验证方式', { tag: '@smoke' }, async ({ page }) => {
     const { token } = await openSettings(page);
     const section = page.locator('#custom-mcp-section');
 

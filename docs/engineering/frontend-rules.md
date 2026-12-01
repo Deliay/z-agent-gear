@@ -8,8 +8,8 @@
 - **State Management**: React Context / Zustand
 - **GraphQL Client**: Apollo Client
 - **Routing**: React Router v7
-- **Testing**: Vitest + React Testing Library
-- **Package Manager**: npm
+- **Testing**: Vitest (`unit`: jsdom + `browser`: Vitest Browser Mode / Chromium) + React Testing Library
+- **Package Manager**: pnpm
 - **Formatter**: Prettier
 
 ## 领域模型同步
@@ -51,7 +51,8 @@ apps/agent-web/
 ## GraphQL Client
 
 - Use Apollo Client for GraphQL queries/mutations.
-- Generate TypeScript types from GraphQL schema using GraphQL Code Generator.
+- Generate TypeScript types from `contracts/*.graphql` using GraphQL Code Generator (`graphql:codegen`), and enforce schema/operation consistency via `graphql:check` + `tsc -b` (L1 静态契约防线，详见 [[frontend-testing-architecture.md]]).
+- Do not hand-edit files under `src/graphql/generated/`.
 
 ## Styling Conventions
 
@@ -60,11 +61,22 @@ apps/agent-web/
 
 ## 布局与溢出
 
-- **flex 行内容器默认不收缩，窄容器必溢出**。`<pre>` 默认不换行、flex 子项默认 `min-width: auto`，把完整视图嵌入窄面板（Dialog/Sheet）前必须系统性检查 `whitespace-pre-wrap break-all` / `min-w-0 truncate` / `shrink-0` 三件套；E2E 用 `scrollWidth - clientWidth ≤ 1` 直接断言「无横向溢出」。
-- **CSS Grid 隐式列是横向溢出的隐形炸弹**。`grid` 不显式声明 `grid-cols-1` 时，移动端单列是 `auto` 轨按 max-content 伸展，任何子内容超宽都会撑破整页；显式 `grid-cols-1`（`minmax(0,1fr)`）+ 子级 `min-w-0` + 文本 `wrap-anywhere` 三件套缺一不可，且要用「超长无空格内容 + 全展开 + 窄视口」极端场景做 E2E 溢出断言。
+- **flex 行内容器默认不收缩，窄容器必溢出**。`<pre>` 默认不换行、flex 子项默认 `min-width: auto`，把完整视图嵌入窄面板（Dialog/Sheet）前必须系统性检查 `whitespace-pre-wrap break-all` / `min-w-0 truncate` / `shrink-0` 三件套；在 **L2 Vitest Browser Mode**（真实 Chromium）中用 `scrollWidth - clientWidth <= 1`（`expectNoHorizontalOverflow`）直接断言「无横向溢出」，取代纯 UI 全栈 E2E。
+- **CSS Grid 隐式列是横向溢出的隐形炸弹**。`grid` 不显式声明 `grid-cols-1` 时，移动端单列是 `auto` 轨按 max-content 伸展，任何子内容超宽都会撑破整页；显式 `grid-cols-1`（`minmax(0,1fr)`）+ 子级 `min-w-0` + 文本 `wrap-anywhere` 三件套缺一不可，且要在 **L2 Vitest Browser Mode** 中用「超长无空格内容 + 全展开 + 窄视口」极端场景做溢出断言。
 - **Tailwind `prose` 类不是免费午餐**。未装 `@tailwindcss/typography` 时 `prose` 完全不生效，markdown 渲染的表格/链接/行内 code 必须在 components 覆写里自行约束断行与滚动；`break-words` 不缩 min-content，根治不可断长词要用 `break-all`。
 
 ## 数据刷新与表单输入
 
 - **轮询刷新 + 条件渲染 = 输入必丢**。活数据页面的表单输入要么受控于不受条件渲染影响的层级，要么持久化草稿（localStorage 按键隔离即可，成本极低）。
 - **Apollo Client v4 轮询陷阱**。`notifyOnNetworkStatusChange` 默认 `true`，`if (loading) return <Spinner/>` 写法会在每次轮询卸载整页；加载分支必须写成 `loading && !data`。「保留草稿」与「不打断输入」是两个问题：前者靠持久化，后者靠不卸载（焦点/IME 断言才能抓到）。
+
+## Testing
+
+前端测试遵循**四层质量防线**，完整的分层职责、测试落点决策矩阵、编写规范与准入红线详见 [[frontend-testing-architecture.md]]：
+
+1. **L1 静态契约防线（GraphQL Codegen）**：通过 `pnpm run graphql:codegen` 从 `contracts/*.graphql` 生成 `src/graphql/generated/{schema,operations}.ts`，PR 与提交前必须通过 `pnpm run graphql:check` 与 `pnpm run build`（`tsc -b`），彻底消除靠全栈 E2E 兜底字段/类型漂移的做法。
+2. **L2 前端单元与真实浏览器层（Vitest `projects`，配置于 `vite.config.ts`）**：
+   - `unit`（`*.test.{ts,tsx}`，`jsdom`）：运行 `pnpm run test:unit`，覆盖纯函数、Store、Custom Hook 与轻量组件逻辑。
+   - `browser`（`*.browser.test.{ts,tsx}`，**Vitest Browser Mode / 真实 Chromium + Tailwind v4**）：运行 `pnpm run test:browser`（`pnpm run test` 会全量执行 `unit` + `browser`），复用 `src/test/browser/`（`renderWithProviders`、`VIEWPORTS`、`setViewport`、`expectNoHorizontalOverflow`、`expectElementWithinViewport`），承接真实 CSS 布局与横向溢出断言、窄视口适配、复杂 UI 交互（表单校验、弹窗、草稿/焦点留存）与 loading/empty/error 异常态，**取代纯 UI 全栈 E2E**。Mock 数据须对齐 L1 生成的 GraphQL 类型。
+3. **L3 后端 API 集成测试（`tests/api`）**：后端业务分支、权限隔离、数据库约束与协议流在 `tests/api` 覆盖，不通过前端 UI 穷举。
+4. **L4 精简全栈 E2E（`tests/e2e`）**：仅覆盖跨服务真实核心闭环（原则上单需求新增 ≤ 1~2 条黄金路径），并明确归属 `isolated`（默认并行）或 `serial`（共享状态串行）以及是否纳入 `@smoke`。

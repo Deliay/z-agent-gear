@@ -5,8 +5,11 @@
   "packageManager": "pnpm@12.16.1",
   "type": "module",
   "scripts": {
-    "test": "playwright test",
-    "test:headed": "playwright test --headed",
+    "test": "pnpm run test:isolated && pnpm run test:serial",
+    "test:isolated": "playwright test --project=isolated",
+    "test:serial": "playwright test --project=serial --workers=1",
+    "test:smoke": "playwright test --grep @smoke --workers=1",
+    "test:headed": "playwright test --headed --workers=1",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
