@@ -137,7 +137,7 @@ sessionReviews(status: SessionReviewStatus, statuses: [SessionReviewStatus!], se
 | `contracts/home.graphql` | `HomeOverview.sessionReviews`（PENDING 在前、上限 20、单分支降级 `[]`）不变——它是收纳行**可见性判定**与首页关注列表、ActivityRail 徽标的既有数据源 |
 | MCP `review` 工具 | 入参 `files`（≤50、越界剔除、去重）、`summary`；回执 `{file_reviews, comment, status: 'Approve'\|'Reject'\|'Comment'}` 与取消回执 `{cancelled: true, reason}` 不变；长等待 `MCP_REVIEW_TIMEOUT_MS`（默认 1 800 000 ms）不变 |
 | `submitSessionReview` / `sessionFileContent` | 行为与错误文案不变 |
-| 数据模型 / 索引 / 迁移 | 无字段变更、无新增索引、无迁移（复用迁移 023 的 `{userId,status,createdAt}`、`{sessionId,status}`） |
+| 数据模型 / 索引 / 迁移 | **无字段/索引变更**；复用迁移 023 的 `{userId,status,createdAt}`、`{sessionId,status}`；新增 1 个幂等数据回填迁移 `033-session-review-tenant-backfill`（仅对齐存量 `tenantId`，不改字段/索引/可见性） |
 
 ### 3.5 鉴权与多租户边界（冻结）
 
@@ -145,20 +145,20 @@ sessionReviews(status: SessionReviewStatus, statuses: [SessionReviewStatus!], se
 flowchart LR
     U[登录用户 token] --> A[GraphQL runWithRequestAuth]
     A --> W{x-workspace-id 上下文?}
-    W -->|有| P[workspace-scope 插件<br/>按 workspaceId + 角色可见性]
-    W -->|无| F["actorFilter(userId) 回退<br/>仅本人数据"]
-    P --> DB[(sessionreviews<br/>tenant-scope 插件按 tenantId 隔离)]
+    W -->|有| O["userOwnedFilter(userId)<br/>{ userId, tenantId: 当前租户 }"]
+    W -->|无| F["{ userId }<br/>tenant-scope 注入 tenantId=userId"]
+    O --> DB[(sessionreviews<br/>userId 为主键、tenantId 辅助隔离)]
     F --> DB
     DB --> SSE["SSE pushToUser(userId)<br/>仅本人事件流"]
 ```
 
-- 所有 SessionReview 读写经 `actorFilter(userId)`（有工作区上下文时交 workspace-scope 插件，无上下文回退 `userId`）+ 模型级 `applyTenantScope`（`tenantId` 隔离），本次**不新增也不放宽**任何可见性规则。
+- 所有 SessionReview 读写按 **`userId` 为主键** + 当前 `tenantId` 为辅（`userOwnedFilter`）过滤：有工作区上下文时 `{ userId, tenantId }`，无上下文 `{ userId }`（模型级 `applyTenantScope` 注入 `tenantId=userId`）。**禁止仅按 `tenantId` 过滤**（会放大为同租户成员互见）；本次**不新增也不放宽**任何可见性规则。
 - SSE `/api/user/stream` 按用户签发与推送，`session_review_*` 事件不会跨用户泄露。
-- MCP `review` 工具创建链路沿用「会话归属校验 → userId 取会话归属用户」，Review 可见范围与现状一致（PRD §4.2）。
+- MCP `review` 工具创建链路沿用「会话归属校验 → userId 取会话归属用户」，并显式继承会话 `tenantId` 落库；读写归属仍以 `userId` 为准，Review 可见范围与现状一致（PRD §4.2）。
 
 ## 4. 数据模型
 
-无变更。`sessionreviews` 集合字段、索引（迁移 023）与状态机（PENDING → APPROVED / REJECTED / COMMENTED / CANCELLED）全部冻结，详见 `docs/knowledges/domain/50-会话与交互/01-聚合与实体.md`。`sessionTitle` 为**查询派生字段**（不落库）。
+无字段/索引变更。`sessionreviews` 集合字段、索引（迁移 023）与状态机（PENDING → APPROVED / REJECTED / COMMENTED / CANCELLED）全部冻结，详见 `docs/knowledges/domain/50-会话与交互/01-聚合与实体.md`。`sessionTitle` 为**查询派生字段**（不落库）。新增迁移 033 为幂等数据回填（对齐存量 `sessionreviews.tenantId` 与 `sessions.tenantId`），不改字段/索引。
 
 ## 5. 技术实现方案（契约侧）
 

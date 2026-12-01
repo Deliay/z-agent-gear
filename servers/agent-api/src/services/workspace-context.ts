@@ -86,15 +86,18 @@ export function actorFilter(userId: string): Record<string, unknown> {
 }
 
 /**
- * 仅按「租户维度」归属的集合（无 `workspaceId`、不挂 workspace-scope 插件，如 sessionreviews）：
- * 有请求工作区上下文时按当前租户隔离（团队工作区成员互见），无上下文回退 `userId`。
+ * 「成员自有」集合（无 `workspaceId`、不挂 workspace-scope 插件，如 sessionreviews）的归属过滤：
+ * **`userId` 为主键 + 当前租户为辅**，绝不放宽为「同租户成员互见」。
  *
- * 不能用 `actorFilter`：其空过滤依赖 workspace-scope 插件注入可见集，未挂插件的集合会退化为
- * 「无过滤」（跨租户可读，安全红线）。
+ * - 有请求工作区上下文：`{ userId, tenantId: 当前租户 }`（跨租户同 userId 不可见）；
+ * - 无上下文（引擎/内部/迁移）：`{ userId }`，由 `applyTenantScope` 注入 `tenantId=userId`。
+ *
+ * 禁止仅按 `tenantId` 过滤：Review 等按用户隔离的集合会被放大成同租户/同工作区成员互见（越权）。
+ * 也不能用 `actorFilter`：其空过滤依赖 workspace-scope 插件，未挂插件的集合会退化为「无过滤」。
  */
-export function tenantActorFilter(userId: string): Record<string, unknown> {
+export function userOwnedFilter(userId: string): Record<string, unknown> {
   const context = getWorkspaceContext();
-  return context?.tenantId ? { tenantId: context.tenantId } : { userId };
+  return context?.tenantId ? { userId, tenantId: context.tenantId } : { userId };
 }
 
 /** 工作流模板等「创建者自有 ∪ 内置」查询：有上下文时交给插件 builtinVisible，无上下文回退 userId。 */

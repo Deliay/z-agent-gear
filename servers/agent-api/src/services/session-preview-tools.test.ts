@@ -183,6 +183,26 @@ describe('session-preview-tools', () => {
     );
   });
 
+  it('T-SPT7 MCP 创建继承会话 tenantId：团队工作区不被 tenant-scope 回退成 userId', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ ...sessionDoc(), tenantId: 'team-tenant-1' }),
+    } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'resolved',
+      review: { id: 'rev-1', status: 'APPROVED', fileReviews: {}, comment: null },
+    });
+
+    await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+
+    expect(sessionReviewService.createForMcp).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', tenantId: 'team-tenant-1' }),
+    );
+  });
+
   it('未知工具 / 未知方法报 METHOD_NOT_FOUND', async () => {
     const unknownTool = await handleSessionPreviewToolRequest(caller, {
       method: 'tools/call',

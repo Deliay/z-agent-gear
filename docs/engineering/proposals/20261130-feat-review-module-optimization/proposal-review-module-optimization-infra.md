@@ -1,5 +1,5 @@
 ---
-description: Review 模块优化运维方案——上线单（发布步骤、回滚方案、迁移执行顺序、监控告警、环境变量清单），agent-api 先行、agent-web 跟随，零数据库迁移、零新增环境变量
+description: Review 模块优化运维方案——上线单（发布步骤、回滚方案、迁移执行顺序、监控告警、环境变量清单），agent-api 先行、agent-web 跟随，1 个幂等回填迁移、零新增环境变量
 type: Permanent
 ---
 
@@ -18,12 +18,12 @@ type: Permanent
 
 ### 1.1 背景
 
-本次交付物为 `servers/agent-api`（`sessionReviews` 读口径增量）与 `apps/agent-web`（侧边栏 Review 收纳行）两个发布单元。无数据库迁移、无新增环境变量、无基础设施变更。风险集中在**发布顺序**：新前端依赖 GraphQL 新参数 `statuses`，旧后端会拒绝该参数。
+本次交付物为 `servers/agent-api`（`sessionReviews` 读口径增量）与 `apps/agent-web`（侧边栏 Review 收纳行）两个发布单元。含 1 个幂等回填迁移（迁移 033）、无新增环境变量、无基础设施变更。风险集中在**发布顺序**：新前端依赖 GraphQL 新参数 `statuses`，旧后端会拒绝该参数。
 
 ### 1.2 目标
 
 1. 上线单可直接执行：发布顺序、验证、回滚路径逐条明确；
-2. 发布/回滚全程数据零迁移、零破坏性操作；
+2. 迁移幂等可重跑、回滚仅回滚代码（数据对齐后仍正确）、零破坏性操作；
 3. 监控面覆盖新增查询与既有 Review 链路，异常可感知。
 
 ### 1.3 范围
@@ -42,7 +42,7 @@ flowchart LR
     end
     W -->|"GraphQL statuses 参数（硬依赖）"| A
     W -->|SSE session_review_*（既有）| A
-    A --> DB[(MongoDB sessionreviews<br/>零迁移)]
+    A --> DB[(MongoDB sessionreviews<br/>迁移 033 幂等回填)]
     A --> R[(Redis<br/>沿用既有通道，无新增键)]
 ```
 
@@ -98,17 +98,18 @@ flowchart TD
 |---|---|---|
 | UI 交互/样式问题 | 仅回滚 `agent-web` | 新后端对旧前端**完全向后兼容**（`statuses` 可选、`sessionTitle` 为增强字段），可长期停留 |
 | 后端查询异常 | **先回滚 `agent-web`，再回滚 `agent-api`** | 顺序不可反：旧后端不识别 `statuses` 参数会让新前端展开列表报错 |
-| 数据层异常 | 不适用 | 零迁移、无写路径变更，无需数据回滚 |
+| 数据层异常 | 不适用 | 迁移 033 仅做幂等对齐（`tenantId` 收敛到会话租户），无破坏性操作；回滚代码后数据仍正确 |
 
 回滚验证判据：API 冒烟基线（§3.1 第 3/4 条）与 UI 冒烟旧版行为恢复；无残留告警。
 
 ## 5. 迁移执行顺序
 
-**本次无数据库迁移（0 个）**：
+**本次 1 个幂等数据回填迁移（`033-session-review-tenant-backfill`）**：
 
-- `sessionreviews` 字段、索引（迁移 023 既有 `{userId,status,createdAt}`、`{sessionId,status}`）全部复用；
-- `statuses` 过滤走 `$in` 命中既有索引，无需新索引；
-- `sessionTitle` 为查询派生，不落库。
+- 执行时机：agent-api 启动时由 `runMigrations` 自动执行（在 032 之后，早于对外服务就绪）；
+- 作用：把 `sessionreviews.tenantId` 与所属 `sessions.tenantId` 对齐（历史 MCP 创建链路无 ALS，曾落成 `userId`）；只改 `tenantId`，不动 `userId`；
+- 幂等/回滚：按 `_id` 游标分批 + 旧值 CAS，重复执行为 0 更新；无反向迁移（回滚代码后数据仍正确）；
+- 索引：`sessionreviews` 字段与索引（迁移 023 既有 `{userId,status,createdAt}`、`{sessionId,status}`）全部复用；`statuses` 过滤走 `$in` 命中既有索引，`sessionTitle` 为查询派生不落库。
 
 后续如需扩展（如分页），按 `common-rules.md` migrations 结构化口径（`logger.child({ component: 'migration/<编号>-<名称>' })`、禁 console）新增编号迁移，并在本文件补执行顺序。
 
@@ -162,7 +163,7 @@ aspire/AgentGear.AppHost/     # 编排不变（无新增服务/端口/环境变�
 
 - [ ] 上线单按序执行完成，冒烟清单全过
 - [ ] 回滚路径演练确认（至少完成「回滚 agent-web」桌面推演）
-- [ ] 零迁移执行、零新增环境变量
+- [ ] 迁移 033 自动执行且日志确认（`session review tenant backfill completed`），零新增环境变量
 - [ ] 监控面板与告警规则就位，观察期无新增告警
 
 ## 11. 相关文档

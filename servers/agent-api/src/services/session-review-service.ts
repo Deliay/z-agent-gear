@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { SessionReview } from '../models/session-review.js';
 import { sessionSSEService } from './session-sse.js';
-import { tenantActorFilter } from './workspace-context.js';
+import { userOwnedFilter } from './workspace-context.js';
 import { logger } from '../observability/logger.js';
 
 const log = logger.child({ component: 'session-review-service' });
@@ -103,6 +103,14 @@ export class SessionReviewService {
    * 读口径（契约 §3.2）：`status` 单值或 `statuses` 集合（空数组等价无过滤，`$in` 命中
    * `{userId,status,createdAt}` 索引）；按非空 `statuses` 过滤时上限 50，其余维持 20。
    * `status`/`statuses` 互斥校验在 resolver 层（service 保持纯查询口径）。
+   *
+   * 归属（契约 §3.5 / PRD §4.2）：`userId` 为主键 + 当前租户为辅（`userOwnedFilter`），
+   * 不放宽为同租户/同工作区成员互见（跨用户读/写均为越权）。
+   *
+   * 已知限制（终态 Top N）：候选窗口按 `createdAt` 倒序取 `limit*2` 后再内存按 `resolvedAt`
+   * 排序；当用户终态 Review 超过窗口（100 条）时，较早创建但较晚 resolve 的条目可能落在
+   * 窗口外，无法严格保证 `resolvedAt` Top50。当前单用户终态量级远小于窗口，暂不引入
+   * `{userId,status,resolvedAt}` 索引/分段查询；若未来量级增长需改为 DB 按 `resolvedAt` 分段。
    */
   async listByUser(
     userId: string,
@@ -113,7 +121,7 @@ export class SessionReviewService {
       limit?: number;
     } = {},
   ): Promise<Array<Record<string, unknown>>> {
-    const filter: Record<string, unknown> = { ...tenantActorFilter(userId) };
+    const filter: Record<string, unknown> = { ...userOwnedFilter(userId) };
     const statuses = Array.isArray(options.statuses) ? options.statuses : [];
     const hasStatusesFilter = statuses.length > 0;
     if (options.status) {
@@ -145,7 +153,7 @@ export class SessionReviewService {
     if (!mongoose.isValidObjectId(id)) return null;
     const doc = await SessionReview.findOne({
       _id: id,
-      ...tenantActorFilter(userId),
+      ...userOwnedFilter(userId),
     }).lean();
     return doc ? this.mapReview(doc as unknown as Record<string, unknown>) : null;
   }
@@ -162,7 +170,7 @@ export class SessionReviewService {
       {
         _id: id,
         status: 'PENDING',
-        ...tenantActorFilter(userId),
+        ...userOwnedFilter(userId),
       },
       {
         $set: {

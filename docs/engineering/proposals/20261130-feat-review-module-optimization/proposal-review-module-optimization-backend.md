@@ -1,5 +1,5 @@
 ---
-description: Review 模块优化后端实现方案——agent-api sessionReviews 的 statuses 过滤与 sessionTitle 查询补齐（服务层唯一扩展点），其余四个服务零变更，无数据模型与迁移，TDD 红绿循环与可运行 API Suite 落点
+description: Review 模块优化后端实现方案——agent-api sessionReviews 的 statuses 过滤与 sessionTitle 查询补齐（服务层唯一扩展点），其余四个服务零变更，无模型/索引变更 + 1 个幂等租户回填迁移，TDD 红绿循环与可运行 API Suite 落点
 type: Permanent
 ---
 
@@ -101,7 +101,29 @@ sessionReviews(status: SessionReviewStatus, statuses: [SessionReviewStatus!], se
 
 ### 4.2 迁移
 
-**0 个迁移**。`statuses` 过滤走 `$in` 直接命中既有 `{userId,status,createdAt}` 复合索引，`sessionTitle` 为查询派生不落库。
+**1 个迁移（`033-session-review-tenant-backfill`，幂等数据回填，无字段/索引变更）**。
+
+- `statuses` 过滤走 `$in` 直接命中既有 `{userId,status,createdAt}` 复合索引，`sessionTitle` 为查询派生不落库。
+- 回填背景：团队工作区下 MCP `review` 创建链路没有请求 ALS，`applyTenantScope` 曾把 `sessionreviews.tenantId`
+  落成 `userId`（个人租户），与 `sessions.tenantId`（团队租户）不一致。读写归属收紧为
+  「`userId` 为主 + 当前 `tenantId` 为辅」后，这些存量 Review 会在团队上下文不可见。
+- 回填口径：`sessions.tenantId` 存在且与 Review 不一致时，把 `sessionreviews.tenantId` 对齐为会话租户；
+  只改 `tenantId`、不动 `userId`（归属仍是创建者本人，不放宽可见性）。会话已删除/缺租户无法推导的行
+  保持原样（日志计数，不猜测）。重复执行为 0 更新，天然幂等；无反向迁移（回滚代码即可，数据对齐后仍正确）。
+- 存量核验（发布前后可执行，仅统计不修改）：
+
+```javascript
+db.sessionreviews.aggregate([
+  { $lookup: { from: 'sessions', localField: 'sessionId', foreignField: '_id', as: 's' } },
+  { $unwind: '$s' },
+  { $match: { $expr: { $ne: ['$tenantId', '$s.tenantId'] } } },
+  { $count: 'mismatched' },
+]);
+```
+
+发布前记录差异数；迁移执行后应为 0（会话已删除/缺租户的无法推导行除外），同时观察迁移日志
+`scanned / updated / unchanged / skipped` 四个计数。
+
 
 ## 5. 技术实现方案
 
@@ -118,10 +140,10 @@ sequenceDiagram
     U->>FE: 点击「Review」收纳行展开
     FE->>GQL: GetSidebarSessionReviews（单文档别名双查询）
     GQL->>SVC: listByUser(userId,{statuses:[PENDING],limit口径50})
-    SVC->>DB: find({…actorFilter, status:{$in:[PENDING]}})
+    SVC->>DB: find({userId, tenantId, status:{$in:[PENDING]}})
     DB-->>SVC: PENDING 文档（createdAt 倒序）
     GQL->>SVC: listByUser(userId,{statuses:[4 终态]})
-    SVC->>DB: find({…actorFilter, status:{$in:终态}})
+    SVC->>DB: find({userId, tenantId, status:{$in:终态}})
     DB-->>SVC: 终态文档（resolvedAt 倒序）
     GQL->>GQL: enrichSessionTitles 批量回填
     GQL-->>FE: pending[] + history[]
@@ -134,8 +156,10 @@ sequenceDiagram
 
 - 签名：`listByUser(userId, { status?, statuses?, sessionId?, limit? })`；`filter.status = status ?? { $in: statuses }`（`statuses` 空数组/缺省等价无过滤）。
 - 上限：`statuses` 存在时 `Math.min(Math.max(limit ?? 50, 1), 50)`，否则维持 `…20`（既有 `Math.min(Math.max(limit ?? 20, 1), 20)` 口径逐字节不变）。
-- 排序归并逻辑（PENDING 在前、终态 `resolvedAt` 倒序）不动；`sessionId` 过滤与 `actorFilter` 不动。
-- 风险点：无（只读查询扩展）。
+- 排序归并逻辑（PENDING 在前、终态 `resolvedAt` 倒序）不动；`sessionId` 过滤不动。
+- 归属过滤（契约 §3.5 / PRD §4.2）：`userOwnedFilter(userId)` = `{ userId, tenantId: 当前租户 }`（无上下文仅 `{ userId }`，由 `applyTenantScope` 注入 `tenantId=userId`）。**禁止仅按 `tenantId` 过滤**（会放大成同租户成员互见）；也**禁用 `actorFilter`**（本集合无 workspace-scope 插件，空过滤会退化为无过滤）。
+- 已知限制：终态候选窗口按 `createdAt` 倒序取 `limit*2` 后再内存按 `resolvedAt` 排序；用户终态 Review 超过 100 条时，较早创建但较晚 resolve 的条目可能落在窗口外，无法严格保证 `resolvedAt` Top50。当前量级远小于窗口，暂不新增 `{userId,status,resolvedAt}` 索引/分段查询，已在代码注释与本文记录。
+- 风险点：无（只读查询扩展）；归属过滤修复只收不放，跨用户读写均被拒。
 
 #### 实现点 2：`enrichSessionTitles` 共享补数
 
@@ -149,6 +173,12 @@ sequenceDiagram
 #### 实现点 4：schema 双写与守卫
 
 - `contracts/agent-session.graphql` 与 `servers/agent-api/src/graphql/schemas/session.ts` 同改；`servers/agent-api/src/graphql/schemas/session.test.ts` 族扩展 `statuses` 参数与 `sessionTitle` 注释口径断言（防漂移）。
+
+#### 实现点 5：归属过滤与存量回填（越权修复）
+
+- 新增 `services/workspace-context.ts#userOwnedFilter(userId)`：有请求工作区上下文返回 `{ userId, tenantId }`，无上下文返回 `{ userId }`；`listByUser` / `findById` / `submit` 统一使用，替换会放大可见范围的 `tenantActorFilter`。
+- MCP `review` 创建链路保留「显式继承 `session.tenantId`」（`services/session-preview-tools.ts`），避免团队工作区写入被 tenant-scope 回退成个人租户；但读写归属始终以 `userId` 为主。
+- 迁移 `033-session-review-tenant-backfill` 对齐存量 `sessionreviews.tenantId` 与会话租户（见 §4.2）。
 
 ## 6. 技术决策
 
@@ -181,9 +211,11 @@ servers/agent-api/
 │   │   └── resolvers/session.ts        # 互斥校验 + 标题补齐接线
 │   │   └── resolvers/home.ts           # 改用共享 helper
 │   ├── services/
-│   │   ├── session-review-service.ts   # listByUser statuses/上限口径
+│   │   ├── session-review-service.ts   # listByUser statuses/上限口径 + userOwnedFilter 归属
 │   │   └── session-title.ts            # enrichSessionTitles（新增或并入 service）
-│   └── models/session-review.ts        # 不动
+│   ├── migrations/
+│   │   └── 033-session-review-tenant-backfill.ts  # 存量 tenantId 对齐会话租户（幂等）
+│   └── models/session-review.ts        # 字段/索引不动（仅归属注释更正）
 └── tests（单测随文件 __tests__/同级 *.test.ts）
 tests/api/src/agent-api/session-review.test.ts   # T-API-SR 系列扩展
 ```
@@ -194,10 +226,13 @@ tests/api/src/agent-api/session-review.test.ts   # T-API-SR 系列扩展
 
 | 层 | 用例（编号） | 覆盖 |
 |---|---|---|
-| service 单测 | T-SR7（statuses 过滤命中/排除）、T-SR8（互斥/空数组语义）、T-SR9（上限 50/20 口径）、T-SR10（enrichSessionTitles 批量回填与缺失 null） | 新行为 |
+| service 单测 | T-SR7（statuses 过滤命中/排除）、T-SR8（空数组等价无过滤）、T-SR9（上限 50/20 口径） | 新行为 |
+| service 单测 | T-SR12/T-SR13（`runWithWorkspace` 下 list/detail/submit 过滤含 `userId`，同租户他人不可读/不可提交） | 归属与越权红线 |
+| service 单测 | T-SR10（`enrichSessionTitles` 批量回填与缺失 null）、T-SPT7（MCP 创建继承 `session.tenantId`） | 新行为 |
 | service 单测 | T-SR1~T-SR6（既有） | 零回归基线：创建/提交 CAS/双提交/超时/会话关闭取消/排序上限 |
+| migration 单测 | T-MIG33（对齐/跳过/幂等/跨批次） | 存量回填 |
 | schema 守卫 | T-SR11（契约-schemas `statuses` 双写一致） | 防漂移 |
-| API 集成 | T-API-SR7~SR15（见 `spec-review-module-optimization-api.md`） | 端到端读口径 + SSE + 隔离 |
+| API 集成 | T-API-SR7~SR16（见 `spec-review-module-optimization-api.md`） | 端到端读口径 + SSE + 跨租户/同租户双成员隔离 |
 
 可运行 API Suite（详见 API spec §环境）：
 
@@ -218,7 +253,8 @@ pnpm test -- session-review
 - [ ] `sessionReviews(statuses: …)` 过滤、互斥报错逐字、上限口径与契约一致（T-SR7~9 / T-API-SR7~SR11）
 - [ ] `sessionTitle` 三类查询统一补齐、缺失为 `null`（T-SR10 / T-API-SR10）
 - [ ] 不带 `statuses` 的既有查询零回归（T-API-SR1~SR6 全绿）
-- [ ] 归属与多租户隔离不变（T-API-SR12）
+- [ ] 归属与多租户隔离不变（T-API-SR12 跨租户 / T-API-SR16 同租户双成员：均不可读、不可提交）
+- [ ] 存量 `sessionreviews.tenantId` 已由迁移 033 幂等对齐（T-MIG33）
 - [ ] 会话关闭自动取消后不计入待审查（T-API-SR13）
 - [ ] 契约与 schema 双写守卫通过；领域模型口径已同步
 

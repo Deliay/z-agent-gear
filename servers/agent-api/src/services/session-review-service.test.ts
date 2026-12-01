@@ -16,14 +16,10 @@ vi.mock('./session-sse.js', () => ({
   },
 }));
 
-vi.mock('./workspace-context.js', () => ({
-  // 无工作区上下文时与 actorFilter 同口径（按 userId 归属）
-  tenantActorFilter: vi.fn(() => ({ userId: 'user-1' })),
-}));
-
 import { SessionReviewService, getMcpReviewTimeoutMs } from './session-review-service.js';
 import { SessionReview } from '../models/session-review.js';
 import { sessionSSEService } from './session-sse.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 function reviewDoc(overrides: Record<string, unknown> = {}) {
   return {
@@ -273,6 +269,76 @@ describe('SessionReviewService', () => {
     expect(plainLimit).toHaveBeenCalledWith(40);
     expect(plain).toHaveLength(20);
     expect(plain[0].status).toBe('PENDING');
+  });
+
+  it('T-SR12 同租户跨用户隔离（读）：工作区上下文下 listByUser 过滤 = userId + 当前 tenantId', async () => {
+    const context = {
+      id: 'W1',
+      tenantId: 'T',
+      type: 'normal' as const,
+      role: 'developer' as const,
+      readOnly: false,
+      globalWorkspaceId: 'GW',
+    };
+    const findMock = vi.fn().mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        limit: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+      }),
+    });
+    vi.mocked(SessionReview.find).mockImplementation(findMock as never);
+
+    await runWithWorkspace(context, () => service.listByUser('user-1', { statuses: ['PENDING'] }));
+
+    // 关键：必须带 userId（为主键）+ 当前租户；仅按 tenantId 会让同租户其他成员越权读到
+    expect(SessionReview.find).toHaveBeenCalledWith({
+      userId: 'user-1',
+      tenantId: 'T',
+      status: { $in: ['PENDING'] },
+    });
+
+    await runWithWorkspace(context, () => service.listByUser('user-2', { statuses: ['PENDING'] }));
+    expect(SessionReview.find).toHaveBeenLastCalledWith({
+      userId: 'user-2',
+      tenantId: 'T',
+      status: { $in: ['PENDING'] },
+    });
+  });
+
+  it('T-SR13 同租户跨用户隔离（读详情 / 写）：findById 与 submit 均以 userId 为主键', async () => {
+    const context = {
+      id: 'W1',
+      tenantId: 'T',
+      type: 'normal' as const,
+      role: 'developer' as const,
+      readOnly: false,
+      globalWorkspaceId: 'GW',
+    };
+    const reviewId = '64b000000000000000000001';
+
+    vi.mocked(SessionReview.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+    const detail = await runWithWorkspace(context, () => service.findById('user-2', reviewId));
+    expect(detail).toBeNull();
+    expect(SessionReview.findOne).toHaveBeenCalledWith({
+      _id: reviewId,
+      userId: 'user-2',
+      tenantId: 'T',
+    });
+
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+    await expect(
+      runWithWorkspace(context, () =>
+        service.submit('user-2', reviewId, { fileReviews: {}, status: 'approve' }),
+      ),
+    ).rejects.toThrow('Review not found or already resolved');
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: reviewId, status: 'PENDING', userId: 'user-2', tenantId: 'T' },
+      expect.objectContaining({ $set: expect.objectContaining({ status: 'APPROVED' }) }),
+      { new: true },
+    );
   });
 
   it('getMcpReviewTimeoutMs 默认 1_800_000，env 可调', () => {

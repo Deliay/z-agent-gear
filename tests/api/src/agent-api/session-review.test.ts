@@ -16,9 +16,15 @@ const AGENT_API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const AGENT_API_BASE = AGENT_API_URL.replace(/\/graphql\/?$/, '');
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
 
-function gqlRequest(query: string, variables?: Record<string, unknown>, token?: string) {
+function gqlRequest(
+  query: string,
+  variables?: Record<string, unknown>,
+  token?: string,
+  workspaceId?: string,
+) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (workspaceId) headers['x-workspace-id'] = workspaceId;
   const body: Record<string, unknown> = { query };
   if (variables) body.variables = variables;
   return fetch(AGENT_API_URL, { method: 'POST', headers, body: JSON.stringify(body) });
@@ -388,9 +394,36 @@ async function gqlJson(
   query: string,
   variables: Record<string, unknown> | undefined,
   token: string,
+  workspaceId?: string,
 ): Promise<any> {
-  const res = await gqlRequest(query, variables, token);
+  const res = await gqlRequest(query, variables, token, workspaceId);
   return res.json();
+}
+
+/** agent-api 内部管理端点（团队租户/成员），Bearer INTERNAL_API_TOKEN。 */
+async function internalApi(
+  path: string,
+  method: 'POST' | 'DELETE',
+  body?: unknown,
+): Promise<{ status: number; body: any }> {
+  const internalToken = process.env.INTERNAL_API_TOKEN;
+  if (!internalToken) throw new Error('INTERNAL_API_TOKEN is required for T-API-SR16');
+  const res = await fetch(`${AGENT_API_BASE}${path}`, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${internalToken}`,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await res.text();
+  let parsed: any = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // 保留原始文本便于排查
+  }
+  return { status: res.status, body: parsed };
 }
 
 async function createSession(
@@ -425,8 +458,9 @@ function triggerReview(
 async function listReviews(
   token: string,
   variables: { status?: string; statuses?: string[]; sessionId?: string },
+  workspaceId?: string,
 ): Promise<Array<Record<string, any>>> {
-  const json = await gqlJson(REVIEWS_EXT, variables, token);
+  const json = await gqlJson(REVIEWS_EXT, variables, token, workspaceId);
   if (json.errors) throw new Error(`sessionReviews failed: ${JSON.stringify(json.errors)}`);
   return json.data.sessionReviews as Array<Record<string, any>>;
 }
@@ -468,9 +502,11 @@ async function withDb<T>(fn: (db: mongoose.mongo.Db) => Promise<T>): Promise<T> 
   return fn(mongoose.connection.db!);
 }
 
-describe('Session Review 查询口径增量 (T-API-SR7~15)', () => {
+describe('Session Review 查询口径增量 (T-API-SR7~16)', () => {
   let token = '';
   let otherToken = '';
+  let username = '';
+  let otherUsername = '';
   let userId = '';
   let tenantId = '';
   let controllerId = '';
@@ -483,9 +519,12 @@ describe('Session Review 查询口径增量 (T-API-SR7~15)', () => {
     // 用户名规则 2~20：前缀保持短，避免时间戳超长
     const user = await createFrontUser(`rvext-${Date.now()}`);
     token = user.token;
+    username = user.username;
     userId = user.userId;
     tenantId = user.tenantId;
-    otherToken = await newUserToken('rvexto');
+    const other = await createFrontUser(`rvexto-${Date.now()}`);
+    otherToken = other.token;
+    otherUsername = other.username;
 
     const keyJson = await gqlJson(CREATE_KEY, {
       input: { name: `review-ext-key-${Date.now()}`, type: 'local' },
@@ -724,6 +763,75 @@ describe('Session Review 查询口径增量 (T-API-SR7~15)', () => {
       otherStream.close();
     }
   }, 60_000);
+
+  it(
+    'T-API-SR16 同租户跨用户隔离：同团队工作区下 B 看不到也提交不了 A 的 Review',
+    async () => {
+      // 团队租户 + A/B 双成员（显式带 x-workspace-id 才会进入工作区租户上下文）
+      const team = await internalApi('/internal/tenants', 'POST', {
+        name: `sr16-team-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+      });
+      expect(team.status, JSON.stringify(team.body)).toBe(201);
+      const teamId = team.body.tenant.id as string;
+      const teamGlobalId = team.body.globalWorkspace.id as string;
+      for (const member of [username, otherUsername]) {
+        const added = await internalApi(`/internal/tenants/${teamId}/members`, 'POST', {
+          username: member,
+          role: 'admin',
+        });
+        expect([200, 201], JSON.stringify(added.body)).toContain(added.status);
+      }
+
+      // A 的团队租户 Review（存量 MCP 链路形态：userId=A、tenantId=团队租户）
+      const reviewId = new mongoose.Types.ObjectId();
+      await withDb(async (db) => {
+        await db.collection('sessionreviews').insertOne({
+          _id: reviewId,
+          userId: new mongoose.Types.ObjectId(userId),
+          tenantId: new mongoose.Types.ObjectId(teamId),
+          sessionId: new mongoose.Types.ObjectId(sessionId),
+          controllerId: new mongoose.Types.ObjectId(controllerId),
+          files: [{ path: 'sr16-team.ts', absPath: '/tmp/sr16-team.ts' }],
+          status: 'PENDING',
+          createdAt: new Date(),
+        });
+      });
+
+      // 正控制：A 在同一团队上下文可见（证明租户上下文生效，非环境问题）
+      const aList = await listReviews(token, {}, teamGlobalId);
+      expect(aList.some((review) => review.id === String(reviewId))).toBe(true);
+
+      // 同租户成员 B：列表不可见、详情 null、提交被拒（userId 为主键）
+      const bList = await listReviews(otherToken, {}, teamGlobalId);
+      expect(bList.some((review) => review.id === String(reviewId))).toBe(false);
+
+      const bDetail = await gqlJson(
+        SESSION_REVIEW_DETAIL,
+        { id: String(reviewId) },
+        otherToken,
+        teamGlobalId,
+      );
+      expect(bDetail.data.sessionReview).toBeNull();
+
+      const bSubmit = await gqlJson(
+        SUBMIT_REVIEW,
+        { id: String(reviewId), input: { fileReviews: {}, status: 'approve', comment: 'hijack' } },
+        otherToken,
+        teamGlobalId,
+      );
+      expect(bSubmit.errors?.[0]?.message).toBe('Review not found or already resolved');
+
+      // 归属用户 A 仍可正常提交（未误伤）
+      const aSubmit = await gqlJson(
+        SUBMIT_REVIEW,
+        { id: String(reviewId), input: { fileReviews: {}, status: 'approve', comment: 'ok' } },
+        token,
+        teamGlobalId,
+      );
+      expect(aSubmit.data.submitSessionReview.status).toBe('APPROVED');
+    },
+    60_000,
+  );
 
   it('T-API-SR13 会话关闭：待审查列表不含取消条目、终态可见 CANCELLED、SSE updated 一次', async () => {
     const targetSession = await createSession(socket, controllerId, workspaceId, token);

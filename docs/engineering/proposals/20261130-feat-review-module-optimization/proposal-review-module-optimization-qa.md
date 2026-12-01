@@ -37,7 +37,7 @@ type: Permanent
 ```mermaid
 flowchart TD
     E2E["E2E（tests/e2e·Playwright）<br/>E2E-RV1'/2/3：收纳行全链路 + 深链 + 清零消失"]
-    API["API 集成（tests/api·Vitest + fake controller）<br/>T-API-SR1~15：statuses/sessionTitle/隔离/SSE/自动取消"]
+    API["API 集成（tests/api·Vitest + fake controller）<br/>T-API-SR1~16：statuses/sessionTitle/隔离/SSE/自动取消"]
     UNIT["单测（Vitest + RTL / 服务层）<br/>T-RSEC1'~6' 组件 + T-SR7~11 服务 + ui-ux 守卫"]
     E2E --> API --> UNIT
 ```
@@ -121,7 +121,7 @@ flowchart TD
 | Review 请求 | fake controller `mcp:request` 中继调用平台 MCP `agent-session-preview-tools` 的 `tools/call review {files:[...], summary}`（与线上发起链路同源，T-API-SR1 同法） |
 | 待审查多条/同一会话多条 | 重复调用 `review` 工具（≤50 文件上限、去重口径不变） |
 | 终态四态 | `submitSessionReview`（approve/reject/comment）+ 会话关闭自动取消（`session_closed`）+ 超时取消（`timeout`，短超时轮次） |
-| 归属隔离 | 用户 A/B 各建 Review，交叉查询断言空列表/`null` |
+| 归属隔离 | 用户 A/B 各建 Review，交叉查询断言空列表/`null`；同租户双成员（团队工作区 + `x-workspace-id`）A 的 Review 对 B 不可见、不可提交（T-API-SR16） |
 | 会话标题补齐 | 创建会话设定 `title` 后发起 Review；删除会话复测 `sessionTitle: null` |
 
 ## 5. 技术实现方案（QA 执行流）

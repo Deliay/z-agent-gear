@@ -53,7 +53,7 @@ aspire describe admin-api        # 取 http://localhost:10003
 | `ADMIN_API_URL` | `http://localhost:10003/graphql` | ✅ |
 | `CONTROLLER_API_URL` | `http://localhost:35273`（**不带** `/graphql`） | ✅ |
 | `INTERNAL_API_TOKEN` | Aspire 注入值（`createFrontUser` 开户唯一引导） | ✅ |
-| `MONGODB_URI` | `aspire describe mongodb`（DB 断言：索引命中/上限口径） | ✅（SR11） |
+| `MONGODB_URI` | `aspire describe mongodb`（DB 断言：索引命中/上限口径/同租户造数） | ✅（SR11/SR16） |
 | `MCP_REVIEW_TIMEOUT_MS` | `5000`（仅 T-API-SR14 独立轮次） | ⬜（单列轮次） |
 
 ### 2.3 运行命令
@@ -74,7 +74,7 @@ pnpm test -- session-review
 
 | 步骤 | 方式 | 说明 |
 |---|---|---|
-| 1. 造用户 | `tests/api/src/support/front-users.ts` `createFrontUser()`（`POST /internal/users` + `login`） | 至少用户 A、用户 B（归属隔离）；缺 `INTERNAL_API_TOKEN` 时用例**显式报错**不静默跳过 |
+| 1. 造用户 | `tests/api/src/support/front-users.ts` `createFrontUser()`（`POST /internal/users` + `login`） | 用户 A/B（跨租户隔离）；SR16 另经 `/internal/tenants` 建团队租户并把 A/B 加成成员（同租户双成员，显式带 `x-workspace-id`）；缺 `INTERNAL_API_TOKEN` 时用例**显式报错**不静默跳过 |
 | 2. 造会话 | 既有会话创建辅助（fake controller 接入） | 会话带 `title`（验证 `sessionTitle` 补齐）；另备 1 个将删除的会话（验证缺失回 `null`） |
 | 3. 造 Review | fake controller `mcp:request` 中继调用 `agent-session-preview-tools` `tools/call review`（`{files:['src/app.ts'], summary}`） | 与线上发起链路同源（沿用 T-API-SR1 同法）；同会话可造多条（互不合并） |
 | 4. 造终态四态 | `submitSessionReview`（`approve` / `reject` / `comment`）+ 关闭会话自动取消（`session_closed`）+ 短超时轮次（`timeout`） | 覆盖 APPROVED / REJECTED / COMMENTED / CANCELLED |
@@ -104,7 +104,8 @@ pnpm test -- session-review
 | T-API-SR9 | `status` 与 `statuses` 同时给出 | 报错文案逐字 `Provide either status or statuses, not both`，`extensions.code=BAD_USER_INPUT`；`statuses: []` 等价无过滤（返回与无参调用一致） |
 | T-API-SR10 | `sessionTitle` 补齐 | ① `sessionReviews` / `sessionReview(id)` 的 `sessionTitle` == 会话 `title`；② 删除会话后为 `null`；③ `homeOverview.sessionReviews` 口径不变（仍补齐） |
 | T-API-SR11 | 上限口径 | ① 造 55 条终态 → `statuses` 过滤返回 50 条；② 造 25 条混合（含 PENDING）→ 无过滤调用返回 20 条且 PENDING 在前；③ 以 `MONGODB_URI` 复核查询走 `{userId,status,createdAt}` 索引（explain 命中，可选断言） |
-| T-API-SR12 | 归属与多租户隔离 | ① 用户 A 查询看不到用户 B 的 Review（列表 `[]`、详情 `null`）；② SSE 仅推送给归属用户（B 的 stream 无 A 的事件） |
+| T-API-SR12 | 归属与多租户隔离（跨租户） | ① 用户 A 查询看不到用户 B 的 Review（列表 `[]`、详情 `null`）；② SSE 仅推送给归属用户（B 的 stream 无 A 的事件） |
+| T-API-SR16 | 同租户跨用户隔离（团队工作区双成员） | ① 团队租户 T 的成员 A/B 均带 `x-workspace-id`（T 的全局工作区）请求；② A 在 T 下的 Review：A 列表可见，B 列表不含、详情 `null`、`submitSessionReview` 报逐字 `Review not found or already resolved`；③ A 仍可正常提交（归属校验未误伤） |
 | T-API-SR13 | 会话关闭不计入待审查 | 关闭会话后 `sessionReviews(statuses: [PENDING])` 不含被取消条目；`statuses` 终态查询可见 CANCELLED（`cancelReason=session_closed`）；SSE `session_review_updated` 每条一次 |
 | T-API-SR14 | 等待超时自动取消（独立轮次，`MCP_REVIEW_TIMEOUT_MS=5000`） | MCP `review` 等待约 5s 后回执 `{cancelled: true, reason: 'timeout'}`；条目 CANCELLED（`cancelReason=timeout`）；`statuses: [PENDING]` 不含该条 |
 | T-API-SR15 | SSE 事件序列 | ① 创建 → `session_review_requested`（载荷 `review.id/status/files` 形态与 openapi 一致）；② 提交/取消 → `session_review_updated` 终态载荷；③ 事件仅归属用户可见、无跨用户泄露 |
@@ -131,7 +132,7 @@ pnpm test -- session-review
 |---|---|
 | T-API-SR7/8/9/11 | contract §3.2（增量冻结）、backend §5.2 实现点 1/3 |
 | T-API-SR10 | contract §3.2 增量 2、backend §5.2 实现点 2 |
-| T-API-SR12/13/15 | contract §3.5 鉴权与多租户边界、§3.4 零变更声明 |
+| T-API-SR12/13/15/16 | contract §3.5 鉴权与多租户边界、§3.4 零变更声明；SR16 覆盖同租户双成员（userId 主键），SR12 覆盖跨租户 |
 | T-API-SR14 | contract §3.4 MCP `review` 长等待冻结、domain 50 评审状态机 |
 | 全部 | qa §3 验收映射（F3/F5 链路）、infra §3.1 API 冒烟（同判据） |
 
