@@ -60,6 +60,11 @@ type McpServer {
   # （agent-cloud-host-tools / agent-session-preview-tools / agent-valut-tools / agent-custom-tools /
   #  agent-knowledge-base-tools / agent-gateway-tools / agent-workgroup-tools /
   #  agent-workgroup-member-tools / agent-workgroup-orchestrator-tools）。
+  # `agent-workgroup-orchestrator-tools`（仅 @orchestrator 会话）工具清单：
+  #  role_create / role_destroy / harness_list / harness_options；
+  #  `role_create` 支持成员级 harness 快照三参（acp_server_type / mode_id / model_id，三项全有或全无），
+  #  `harness_list` / `harness_options` 返回本工作组所在控制器的可用 harness 与模式/模型清单
+  #  （探测失败 HARNESS_OPTIONS_UNAVAILABLE 可重试，不返回空列表）。
   # 前端据此只读展示「系统自动注入」，禁止把该字段为 true 的服务放进可勾选列表；
   # `agent-workflow-admin-tools` 恒 false（用户可按需勾选装配）。
   systemAutoInjected: Boolean!

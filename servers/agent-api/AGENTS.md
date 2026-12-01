@@ -205,8 +205,12 @@ pnpm run start   # Start production server
 ## SessionReview 与会话预览工具（#461）
 
 - **领域**：`models/session-review.ts`（`sessionreviews`，`tenantId` 声明 + `applyTenantScope`，无唯一索引）+
-  迁移 `023-session-reviews`（幂等建 `{userId,status,createdAt:-1}`、`{sessionId,status}`）；
-  查询一律 `actorFilter(userId)`（多租户二期口径）。集合矩阵在 `models/tenant-isolation.test.ts`
+  迁移 `023-session-reviews`（幂等建 `{userId,status,createdAt:-1}`、`{sessionId,status}`）+ 迁移
+  `034-session-review-tenant-backfill`（幂等回填存量 `tenantId` 对齐所属会话租户）；
+  归属查询一律 `userOwnedFilter(userId)` = `{ userId, tenantId: 当前租户 }`（无工作区上下文仅 `{ userId }`，
+  由插件注入 `tenantId=userId`）——**`userId` 为主键**，禁止仅按 `tenantId` 过滤（会放大为同租户成员互见），
+  也**不可用 `actorFilter`**（本集合未挂 workspace-scope 插件，空过滤会退化为无过滤）。
+  集合矩阵在 `models/tenant-isolation.test.ts`
   与 `TENANT_ID_COLLECTIONS`（迁移 013 的集合注册表，回填对新集合为 no-op）双注册（20 集合）。
 - **状态机**：PENDING →（submit PENDING CAS）APPROVED/REJECTED/COMMENTED；→（超时/会话结束 CAS）
   CANCELLED（`cancelReason: timeout | session_closed`）。CAS 未命中抛 `Review not found or already resolved`。
@@ -815,6 +819,43 @@ pnpm run start   # Start production server
 - **测试**：`service.test.ts` 的 T-WGO1~12、`human-unread.test.ts` T-WGO10、
   `human-message-defaults.test.ts` T-WGO4a、`handler.test.ts` T-WGMCP10~11、
   `graphql/schemas/workgroup.test.ts` T-WGSCHEMA1 扩展、`graphql/resolvers/workgroup.test.ts`。
+
+### 工作组优化（#648：成员配置快照 / 编排检索 / Worktree 管理）
+
+> 契约 `contracts/workgroup.graphql`（`workgroup(archived)`、`WorkgroupMember.agentConfig`、`WorkgroupWorktree*`、
+> `destroyWorkgroupWorktree(s)`、archive/delete 的 `destroyWorktrees`）；提案/后端方案
+> `docs/engineering/proposals/20261130-feat-workgroup-optimization/`；领域模型 `C0-工作群组`。
+
+- **新模块**：`harness-capability.ts`（编排检索适配 + `validateMemberAgentConfig` 纯函数）与
+  `worktree-cleanup.ts`（登记回写 / 列表装配 / 单个与批量强制销毁 / 归档联动）。
+  `errors.ts` 为叶子错误模块（`service.ts` re-export `WorkgroupError`，避免循环依赖）。
+- **成员快照**：`role_create` 新增 `acp_server_type/mode_id/model_id`（三项全有或全无）。`createMember` 在**落库前**
+  调 `resolveMemberAgentConfig`（`getAvailableServerTypes` + `getAcpServerOptions`）：只传部分先报
+  `INVALID_PARAMS`；harness 不在清单 `HARNESS_NOT_AVAILABLE`（带 `availableHarnesses`）；mode/model 未命中清单
+  `MODE/MODEL_NOT_AVAILABLE`（带可用清单）；清单为空（`probedAt` 空/探测失败）跳过 mode/model 命中校验；
+  `''` = 不覆盖。`startMemberSession` 快照优先、缺省回退组配置，创建成功后回写 `worktreePath/worktreeBranch`。
+- **编排检索**：`harness_list`（`getAvailableServerTypes`）与 `harness_options`（`getAcpServerOptions`，
+  `probedAt` 判定成败）仅 @orchestrator；探测失败统一 `HARNESS_OPTIONS_UNAVAILABLE`（可重试，**不返回空列表**）。
+  控制器范围锁定工作组 `controllerId`。`role_create` 的 MCP 出参回显 `agent_config`（wire 恒 snake_case；
+  `null` = 继承），不得返回内部 camelCase 键。
+- **Worktree 清理**：状态机 `NONE/FAILED → PENDING → REMOVED|FAILED` 全部 CAS；路径守卫先于 CAS
+  （`worktreeScopePrefix` 构造后必须再 `normalizeForCompare(..., controller.platform)`——与
+  `session.ts`/workflow 生成端同口径，**否则 win32 控制器大小写不匹配必然误拒**；兼容 `~/` 未展开路径；
+  越界抛 `WORKTREE_PATH_INVALID` / 逐字 `worktree path is not managed by this workspace` 且**不改状态**）；
+  先 `close(suppressFallback)` 后 `git:worktree:remove{force:true}` → `fs:remove-dir` 回退；控制器离线快速 FAILED；
+  批量逐项独立、并发 2，越界项计入 `rejected`（`WorkgroupWorktreeDestroyResult.rejected`）而**不计 `failed`**。
+  入口 `assertWorkspaceWritable`（`destroy*` + `archive`/`delete`）：全局工作区 developer 一律
+  `global workspace is read-only` 且零副作用。日志按 infra §5.1：销毁开始/成功 info、失败 warn（`err`）、
+  越界拒绝 warn（`code=WORKTREE_PATH_INVALID`）——`memberId`/`workgroupId`/`worktreePath` 结构化字段。
+  归档/删除先走既有归档语义，再 best-effort 清理（失败不回滚归档）；`deleteWorkgroup` 缺省清理 true。
+- **迁移 033**：`workgroupmembers.worktreeCleanupState` 缺失/null → `NONE`；`worktreePath` 为空且 `sessionId`
+  非空按 `sessions` 一次 `$in` 回写（不覆盖既有值），幂等；不写存量 `agentConfig`（缺省 = 继承）。
+- **GraphQL**：`WorkgroupMember.agentConfig` 为**已登记**的字段级 resolver（空对象 → null）；
+  `workgroupWorktrees` 对不可见/不存在/已删除返回 `[]`。
+- **提示词**：`workgroup-prompts.ts` 增补 Git Worktree 交付纪律（及时提交/推送、归档强制销毁警示）。
+- **测试**：`harness-capability.test.ts`、`worktree-cleanup.test.ts`、`member-agent-config.test.ts`、
+  `orchestrator-tools.test.ts`、`migrations/033-*.test.ts`、`graphql/schemas|resolvers/workgroup.test.ts`；
+  API 套件 `tests/api/src/agent-api/workgroup-optimization.test.ts`。
 
 ## Related Rules
 

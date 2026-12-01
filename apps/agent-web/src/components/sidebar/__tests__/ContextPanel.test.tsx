@@ -220,6 +220,49 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
     expect(screen.getByText('历史归档会话')).toBeInTheDocument();
   });
 
+  it('T-RSEC-INT: 待审查存在时 Review 收纳行渲染在「已归档」上方，清零即整体消失', () => {
+    mockUseHomeOverview.mockReturnValue({
+      data: makeHomeData({
+        sessionReviews: [
+          {
+            id: 'rev-1',
+            sessionId: 'sess-1',
+            sessionTitle: '重构侧边栏',
+            files: ['src/app.ts'],
+            status: 'PENDING',
+            fileReviews: null,
+            comment: null,
+            cancelReason: null,
+            createdAt: '2026-11-30T00:00:00Z',
+            resolvedAt: null,
+          },
+        ],
+      }),
+      loading: false,
+      error: undefined,
+      refetch: vi.fn(),
+    });
+    const { rerender } = render(<Sidebar name="tester" activeDomain="sessions" />);
+
+    const row = screen.getByTestId('review-collapse-row');
+    const archivedBtn = screen.getByRole('button', { name: '已归档' });
+    expect(row.textContent).toBe('Review');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    // DOM 顺序：Review 收纳行位于「已归档」行上方
+    expect(row.compareDocumentPosition(archivedBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 会话列表顶部不再渲染 Review 区块
+    expect(screen.queryByTestId('review-section')).toBeNull();
+
+    mockUseHomeOverview.mockReturnValue({
+      data: makeHomeData(),
+      loading: false,
+      error: undefined,
+      refetch: vi.fn(),
+    });
+    rerender(<Sidebar name="tester" activeDomain="sessions" />);
+    expect(screen.queryByTestId('review-collapse-row')).toBeNull();
+  });
+
   it('T-SIDEBAR-6: 桌面端与移动端底栏仅保留已归档折叠入口，移除重复的用户/费用/设置链接；移动端会话页保留会话/工作组切换', () => {
     const { rerender } = render(<Sidebar name="tester" activeDomain="sessions" />);
     const footer = screen.getByTestId('context-panel-footer');

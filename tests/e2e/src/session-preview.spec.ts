@@ -234,8 +234,8 @@ test.describe('批注回传与片段（E2E-ANN/E2E-IB）', () => {
   });
 });
 
-test.describe('Review 闭环（E2E-RV1~2）', () => {
-  test('E2E-RV1 注入 PENDING → UI 提交 → tab 变绿 + 侧边栏 + API 断言终态', async ({ page }) => {
+test.describe('Review 闭环（E2E-RV1~3）', () => {
+  test('E2E-RV1 注入 PENDING → 底栏收纳行展开 → UI 提交 → tab 变绿 + API 断言终态；E2E-RV3 清零后收纳行消失', async ({ page }) => {
     const ctx = await setupSession(page, `/tmp/e2e-rv1-${Date.now()}`);
     await page.goto(`/sessions/${ctx.sessionId}`);
     await page.getByTestId('split-mode-horizontal').click();
@@ -249,11 +249,20 @@ test.describe('Review 闭环（E2E-RV1~2）', () => {
       body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'review', arguments: { files: ['src/app.ts'] } } },
     });
 
-    // 侧边栏待 Review 出现（session_review_requested SSE → HOME_OVERVIEW refetch）
-    await expect(page.getByTestId('review-section-item').first()).toBeVisible({ timeout: 20000 });
+    // 底栏 Review 收纳行出现（session_review_requested SSE → HOME_OVERVIEW refetch），默认收起
+    const collapseRow = page.getByTestId('review-collapse-row');
+    await expect(collapseRow).toBeVisible({ timeout: 20000 });
+    await expect(collapseRow).toHaveAttribute('aria-expanded', 'false');
+    // 会话列表顶部不再渲染常驻 Review 区块
+    await expect(page.getByTestId('review-section')).toHaveCount(0);
+
+    // 展开收纳行 → 待审查条目出现
+    await collapseRow.click();
+    const reviewItem = page.locator('[data-testid^="review-collapse-item-"]').first();
+    await expect(reviewItem).toBeVisible({ timeout: 15000 });
 
     // 深链打开 Review tab
-    await page.getByTestId('review-section-item').first().click();
+    await reviewItem.click();
     await expect(page.getByTestId('review-panel')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'PENDING');
 
@@ -261,6 +270,9 @@ test.describe('Review 闭环（E2E-RV1~2）', () => {
     await page.getByTestId('review-approve').click();
     await expect(page.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED', { timeout: 15000 });
     await expect(page.getByTestId('review-resolved')).toBeVisible();
+
+    // E2E-RV3：待审查清零后底栏收纳行整体消失
+    await expect(page.getByTestId('review-collapse-row')).toHaveCount(0, { timeout: 20000 });
 
     // API 侧断言终态
     const res = await page.request.post(process.env.API_URL || 'http://localhost:10001/graphql', {

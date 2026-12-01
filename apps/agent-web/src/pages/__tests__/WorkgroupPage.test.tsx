@@ -1,13 +1,21 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import type { WorkgroupData } from '@/graphql/workgroup';
+import type {
+  WorkgroupData,
+  WorkgroupWorktreeData,
+} from '@/graphql/workgroup';
 
-const { mockUseQuery, mockUseMutation, mockUseIsMobile } = vi.hoisted(() => ({
-  mockUseQuery: vi.fn(),
-  mockUseMutation: vi.fn(),
-  mockUseIsMobile: vi.fn(() => false),
-}));
+const { mockUseQuery, mockUseMutation, mockUseIsMobile, archiveMock, deleteMock, refetchMock, toastSuccess } =
+  vi.hoisted(() => ({
+    mockUseQuery: vi.fn(),
+    mockUseMutation: vi.fn(),
+    mockUseIsMobile: vi.fn(() => false),
+    archiveMock: vi.fn(async () => ({ data: {} })),
+    deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
+    refetchMock: vi.fn(async () => ({})),
+    toastSuccess: vi.fn(),
+  }));
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -20,9 +28,21 @@ vi.mock('@/hooks/useIsMobile', () => ({
   useIsMobile: () => mockUseIsMobile(),
 }));
 
+vi.mock('sonner', () => ({
+  toast: { success: toastSuccess, error: vi.fn() },
+}));
+
 vi.mock('@/components/session/SessionView', () => ({
   default: ({ sessionId }: { sessionId: string }) => (
     <div data-testid="session-view-mock">{sessionId}</div>
+  ),
+}));
+
+vi.mock('@/components/workgroup/WorkgroupWorktreesTab', () => ({
+  default: ({ workgroupId, archived }: { workgroupId: string; archived?: boolean }) => (
+    <div data-testid="workgroup-worktrees-mock" data-archived={String(Boolean(archived))}>
+      {workgroupId}
+    </div>
   ),
 }));
 
@@ -38,7 +58,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
 
 import WorkgroupPage from '../WorkgroupPage';
 
-function makeWorkgroup(): WorkgroupData {
+function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
   return {
     id: 'wg-1',
     name: '发布协作组',
@@ -57,6 +77,7 @@ function makeWorkgroup(): WorkgroupData {
         statusDescription: '正在协调',
         state: 'ACTIVE',
         sessionId: 'sess-1',
+        agentConfig: null,
         createdAt: '2026-11-30T00:00:00.000Z',
         destroyedAt: null,
       },
@@ -69,12 +90,69 @@ function makeWorkgroup(): WorkgroupData {
         statusDescription: null,
         state: 'ACTIVE',
         sessionId: null,
+        agentConfig: null,
         createdAt: '2026-11-30T00:00:00.000Z',
         destroyedAt: null,
       },
     ],
     messages: [],
+    ...overrides,
   };
+}
+
+function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): WorkgroupWorktreeData {
+  return {
+    id: 'm-1',
+    memberSlug: 'orchestrator',
+    subject: '编排者',
+    kind: 'ORCHESTRATOR',
+    memberState: 'ACTIVE',
+    sessionId: 'sess-1',
+    sessionStatus: 'idling',
+    acpServerType: 'opencode',
+    worktreeBranch: 'wg/orchestrator',
+    worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
+    cleanupState: 'NONE',
+    cleanupError: null,
+    cleanupAttemptedAt: null,
+    removedAt: null,
+    ...overrides,
+  };
+}
+
+interface PageState {
+  pageData?: WorkgroupData;
+  pageLoading?: boolean;
+  worktrees?: WorkgroupWorktreeData[];
+  worktreesLoading?: boolean;
+  worktreesError?: boolean;
+}
+
+function installQueries(state: PageState = {}) {
+  mockUseQuery.mockImplementation(
+    (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
+      const name = doc?.definitions?.[0]?.name?.value ?? '';
+      if (name === 'GetWorkgroupWorktrees') {
+        return {
+          data: state.worktreesLoading || state.worktreesError
+            ? undefined
+            : { workgroupWorktrees: state.worktrees ?? [makeWorktree()] },
+          loading: state.worktreesLoading ?? false,
+          error: state.worktreesError ? new Error('worktrees unavailable') : undefined,
+          refetch: refetchMock,
+        };
+      }
+      return {
+        data: state.pageData
+          ? { workgroup: state.pageData }
+          : state.pageLoading
+            ? undefined
+            : { workgroup: makeWorkgroup() },
+        loading: state.pageLoading ?? false,
+        refetch: refetchMock,
+      };
+    },
+  );
 }
 
 function renderPage() {
@@ -91,65 +169,55 @@ describe('WorkgroupPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockUseIsMobile.mockReturnValue(false);
-    mockUseMutation.mockReturnValue([vi.fn(async () => ({ data: {} })), { loading: false }]);
+    installQueries();
+    mockUseMutation.mockImplementation(
+      (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
+        const name = doc?.definitions?.[0]?.name?.value ?? '';
+        return name === 'ArchiveWorkgroup'
+          ? [archiveMock, { loading: false }]
+          : [deleteMock, { loading: false }];
+      },
+    );
   });
 
-  it('渲染简体中文页签（成员概览 / 群消息 / 协作拓扑）并在桌面端全部可见', () => {
-    mockUseQuery.mockReturnValue({
-      data: { workgroup: makeWorkgroup() },
-      loading: false,
-      refetch: vi.fn(),
-    });
-
+  it('渲染简体中文页签（成员概览 / 群消息 / 协作拓扑 / Worktrees）并在桌面端全部可见', () => {
     renderPage();
 
-    expect(screen.getByTestId('workgroup-tab-dashboard')).toHaveTextContent('成员概览');
-    expect(screen.getByTestId('workgroup-tab-messages')).toHaveTextContent('群消息');
-    expect(screen.getByTestId('workgroup-tab-graph')).toHaveTextContent('协作拓扑');
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      '成员概览',
+      '群消息',
+      '协作拓扑',
+      'Worktrees',
+    ]);
 
     fireEvent.click(screen.getByTestId('workgroup-tab-graph'));
     expect(screen.getByTestId('workgroup-graph')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-worktrees'));
+    expect(screen.getByTestId('workgroup-worktrees-mock')).toHaveTextContent('wg-1');
   });
 
-  it('移动端（<768px）隐藏协作拓扑页签，保留成员概览与群消息', () => {
+  it('移动端（<768px）隐藏协作拓扑页签，保留成员概览 / 群消息 / Worktrees', () => {
     mockUseIsMobile.mockReturnValue(true);
-    mockUseQuery.mockReturnValue({
-      data: { workgroup: makeWorkgroup() },
-      loading: false,
-      refetch: vi.fn(),
-    });
-
     renderPage();
 
     expect(screen.getByTestId('workgroup-tab-dashboard')).toHaveTextContent('成员概览');
     expect(screen.getByTestId('workgroup-tab-messages')).toHaveTextContent('群消息');
     expect(screen.queryByTestId('workgroup-tab-graph')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-tab-worktrees')).toHaveTextContent('Worktrees');
 
     fireEvent.click(screen.getByTestId('workgroup-tab-messages'));
     expect(screen.getByTestId('workgroup-message-composer')).toBeInTheDocument();
   });
 
   it('Apollo 轮询保活：loading && !workgroup 时展示加载态；已有数据时不卸载页面', () => {
-    mockUseQuery.mockReturnValue({
-      data: undefined,
-      loading: true,
-      refetch: vi.fn(),
-    });
+    installQueries({ pageLoading: true });
 
-    const { rerender } = render(
-      <MemoryRouter initialEntries={['/workgroups/wg-1']}>
-        <Routes>
-          <Route path="/workgroups/:id" element={<WorkgroupPage />} />
-        </Routes>
-      </MemoryRouter>,
-    );
+    const { rerender } = renderPage();
     expect(screen.getByRole('status', { name: '加载中' })).toBeInTheDocument();
 
-    mockUseQuery.mockReturnValue({
-      data: { workgroup: makeWorkgroup() },
-      loading: true,
-      refetch: vi.fn(),
-    });
+    installQueries({ pageData: makeWorkgroup(), pageLoading: true });
     rerender(
       <MemoryRouter initialEntries={['/workgroups/wg-1']}>
         <Routes>
@@ -158,5 +226,123 @@ describe('WorkgroupPage', () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId('workgroup-page')).toBeInTheDocument();
+  });
+
+  it('已归档工作组：消息发送表单整块禁用且 Worktrees 页签保留可清理', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        status: 'ARCHIVED',
+        members: makeWorkgroup().members.map((member) => ({
+          ...member,
+          state: member.kind === 'HUMAN' ? 'ACTIVE' : 'DESTROYED',
+        })),
+      }),
+    });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-messages'));
+    expect(screen.getByTestId('workgroup-messages-archived-notice')).toBeInTheDocument();
+    expect(screen.getByLabelText('消息正文')).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-worktrees'));
+    expect(screen.getByTestId('workgroup-worktrees-mock')).toHaveAttribute(
+      'data-archived',
+      'true',
+    );
+  });
+
+  it('归档弹窗展示 worktree 数量并默认勾选强制销毁，提交显式 destroyWorktrees', async () => {
+    installQueries({ worktrees: [makeWorktree(), makeWorktree({ id: 'm-2', memberSlug: 'backend' })] });
+
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+
+    const checkbox = await screen.findByTestId('workgroup-destroy-worktrees');
+    expect(checkbox).toBeChecked();
+    expect(screen.getByText(/同时强制销毁 2 个 worktree（未提交改动将丢失）/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+
+    await waitFor(() =>
+      expect(archiveMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: true },
+      }),
+    );
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+    expect(refetchMock).toHaveBeenCalled();
+  });
+
+  it('取消勾选时归档不销毁 worktree；数量为 0 时不展示勾选项', async () => {
+    installQueries({ worktrees: [makeWorktree()] });
+
+    const { unmount } = renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    fireEvent.click(await screen.findByTestId('workgroup-destroy-worktrees'));
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    await waitFor(() =>
+      expect(archiveMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: false },
+      }),
+    );
+    unmount();
+
+    archiveMock.mockClear();
+    installQueries({ worktrees: [] });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    expect(await screen.findByText(/当前没有可销毁的 worktree/)).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    await waitFor(() =>
+      expect(archiveMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: false },
+      }),
+    );
+  });
+
+  it('worktree 统计失败时降级为 N=0 但保留警示，确认仍可用', async () => {
+    installQueries({ worktreesError: true });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+
+    expect(
+      await screen.findByText(/无法统计 worktree 数量，归档后可在 Worktrees 页签清理/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/当前没有可销毁的 worktree/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+
+    const confirm = screen.getByRole('button', { name: '确认归档' });
+    expect(confirm).not.toBeDisabled();
+
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(archiveMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: false },
+      }),
+    );
+  });
+
+  it('删除弹窗同样联动 worktree 清理并导航回首页', async () => {
+    installQueries({ worktrees: [makeWorktree()] });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+
+    const checkbox = await screen.findByTestId('workgroup-destroy-worktrees');
+    expect(checkbox).toBeChecked();
+    const dialogConfirm = screen.getByRole('button', { name: '确认删除' });
+
+    fireEvent.click(dialogConfirm);
+
+    await waitFor(() =>
+      expect(deleteMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: true },
+        refetchQueries: [expect.anything()],
+      }),
+    );
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
   });
 });

@@ -304,9 +304,16 @@ pnpm run preview  # Preview production build
 - **Review**：`ReviewPanel`（左目录树+批注计数徽标 / 右扩展名分流组件只读+批注、`sessionFileContent`
   懒加载三态——加载中骨架 / **失败态 `review-file-error` + 重试 `review-file-retry`**（`useSessionFileContent`
   统一收敛，空响应也按失败处理，禁止无限骨架）/ 通过/驳回/仅评论提交、成功只读化结论徽标、失败 toast 可重试）；标签四态色
-  （PENDING 黄/APPROVED 绿/REJECTED 红/COMMENTED·CANCELLED 灰）；侧边栏 `components/sidebar/ReviewSection.tsx`
-  （待 Review 默认展开 / 已 Review 默认折叠、空分区不渲染、点击深链 `?review=`）；
-  用户级 SSE `session_review_*` 经 `useUserEventStream.onSessionReview` 触发 HOME_OVERVIEW refetch。
+  （PENDING 黄/APPROVED 绿/REJECTED 红/COMMENTED·CANCELLED 灰，`components/session/preview/review-status.ts` 单一来源）；
+  **侧边栏 Review 收纳行（#649）**：`components/sidebar/ReviewCollapseGroup.tsx` 挂载在 `ContextPanelFooter`
+  「已归档」行上方——`ClipboardCheck` +「Review」+ 展开箭头、默认收起、**无数量徽标**；`ContextPanelFooter`
+  按 PENDING 存在性**条件渲染**（可见性复用 `homeOverview.sessionReviews`，零新增请求；清零即卸载、来单即挂载，
+  展开态/内层「已审查」与查询订阅随卸载复位，再次出现仍默认收起）；展开才按需查询
+  `GET_SIDEBAR_SESSION_REVIEWS`（别名双查询 `statuses:[PENDING]` / 四种终态，`skip: !open || !hasPending` 与已归档同口径），
+  待审查组 + 内层折叠「已审查」（状态色 + 中文状态词 + 取消原因），条目点击深链 `?review=`；
+  `SessionsPanel` 顶部常驻 `ReviewSection` 已删除；用户级 SSE `session_review_*` 经
+  `useUserEventStream.onSessionReview` 触发 HOME_OVERVIEW refetch 并广播 `components/sidebar/review-refresh.ts`
+  让展开中的面板就地刷新（不新增轮询）。
 - **InputBox 片段化**：`onSend(parts: PromptPart[])`（裁决 6）；片段区（文本首行摘要 ≤80 字 +
   来源徽标 / 图片缩略 / 逐行删除）；粘贴与文件选择加图片（单图 5MB、合计 10MB，超限 toast）；
   发送组装 `[...parts, ...(trim(input) ? [textPart] : [])]`；草稿 `session_input_parts_{id}`
@@ -651,3 +658,41 @@ pnpm run preview  # Preview production build
 - **测试**：`components/workgroup/__tests__/CreateWorkgroupDialog.test.tsx`（T-WGOW1）、
   `components/sidebar/__tests__/WorkgroupsPanel.test.tsx`（T-WGOW2）、
   `components/workgroup/__tests__/WorkgroupTabs.test.tsx`（T-WGOW3~5）。
+
+### 工作组优化二期（#648）
+
+> 契约 `contracts/workgroup.graphql`；提案 `docs/engineering/proposals/20261130-feat-workgroup-optimization/proposal-workgroup-optimization-frontend.md`；PRD `docs/product/draft/20261130-workgroup-optimization.md`。
+
+- **侧边栏两段式归档**：`WorkgroupsPanel` 活跃列表固定 `GET_WORKGROUPS({ archived: false })`（15s 轮询不变）；
+  底部 `ArchivedWorkgroupGroup` 常驻折叠行「已归档」——默认收起、**无计数**、首屏不发请求，
+  首次展开才 `GET_WORKGROUPS({ archived: true })`（`skip: !archivedLoaded`，`cache-and-network`），就地展示
+  「加载中… / 加载失败 + 重试 / 暂无归档」；**首次展开后查询保持订阅**（折叠只控制渲染），
+  因此「展开 → 收起 → 再展开」不重复请求，且归档 mutation 的 `refetchQueries` 仍能命中并刷新已归档段；
+  归档条目 `opacity-60` 置灰、**不显示未读徽标**，展开/收起不丢路由选中；
+  归档成功经 mutation `refetchQueries: [GET_WORKGROUPS]` 同批刷新活跃与已归档。
+- **详情页四 tab**：`WorkgroupPage` 页签为 `成员概览 / 群消息 / 协作拓扑 / Worktrees`
+  （`workgroup-tab-worktrees`）；移动端仍隐藏协作拓扑，Worktrees 保留（单列卡片化行，无横向溢出）。
+- **Worktrees 页签**：`components/workgroup/WorkgroupWorktreesTab.tsx` 读 `GET_WORKGROUP_WORKTREES(id)`，
+  行内展示成员 / Harness（`harnessLabel`）/ 成员状态 / 会话状态 / 分支 / 路径 / 清理状态 / 操作；
+  「全部强制销毁」与行内「销毁 / 重试」均经 `ConfirmDialog` 二次确认（数量 + 「未提交的改动将丢失且不可恢复」），
+  批量数量口径 = `cleanupState` 为 `NONE` / `FAILED` 的行数（`REMOVED` 已终态、`PENDING` 在飞），
+  无可销毁行时不展示批量入口；销毁在飞时 `ConfirmDialog` 传 `loading`（确认 / 取消禁用、防并发提交）；
+  `FAILED` 展示「待清理」徽标 + `cleanupError`（`break-all`）并可重试；仅存在 `PENDING` 行时 `startPolling(5000)`
+  收敛终态、否则 `stopPolling()`；空态「暂无 worktree」；归档后顶部 info 提示条保留清理能力。
+  清理状态词表唯一来源 `lib/status-matrix.ts` 的 `WORKGROUP_WORKTREE_CLEANUP_MATRIX`
+  （未清理 / 清理中 / 待清理 / 已清理），结果 toast 文案由 `lib/workgroup-worktree.ts#worktreeDestroySummary` 生成。
+- **归档 / 删除联动弹窗**：`WorkgroupArchiveDialog` 打开时统计 `workgroupWorktrees` 行数；数量就绪前禁用确认。
+  **统计失败**按 N=0 降级但展示警示「无法统计 worktree 数量，归档后可在 Worktrees 页签清理」（区别于
+  「当前没有可销毁的 worktree」，且确认键保持可用）；N>0 展示默认勾选「同时强制销毁 N 个 worktree（未提交改动将丢失）」，
+  N=0 不显示勾选项；提交**显式**传 `archiveWorkgroup/deleteWorkgroup(destroyWorktrees)`（不依赖服务端缺省）。
+  `ConfirmDialog` 增加可选 `children` 槽位与 `confirmDisabled`（统计未就绪时禁用确认）。
+- **成员配置只读**：`WorkgroupDashboardTab` 的 `MemberConfigCapsule` 按 `member.agentConfig` 渲染
+  「继承」（null，展示「继承组默认配置」）或「覆盖」（`harness 展示名 · 模式 · 模型`，空值显示「默认模式 / 默认模型」）；
+  HUMAN 行不渲染，且无任何编辑入口。
+- **已归档只读**：`WorkgroupMessagesTab` 新增 `archived` prop——发送表单整块禁用（textarea/接收者/提交与可选字段）
+  并展示「工作组已归档，无法发送消息」；历史消息仍可展开只读。
+- **测试**：`graphql/__tests__/workgroup.test.ts`（选择集与变量守卫）、`sidebar/__tests__/WorkgroupsPanel.test.tsx`
+  （T-WGAR-WEB1~3）、`sidebar/__tests__/WorkgroupsPanel.archivedRequests.test.tsx`（T-WGAR-WEB4：真实 Apollo
+  MockLink 断言「展开 → 收起 → 再展开」归档请求次数不变）、`components/workgroup/__tests__/WorkgroupWorktreesTab.test.tsx`
+  （T-WGWT-WEB1~7）、`components/workgroup/__tests__/WorkgroupTabs.test.tsx`（T-WGC-WEB1~2）、
+  `pages/__tests__/WorkgroupPage.test.tsx`（四 tab / 归档弹窗联动 / 统计失败降级 / 已归档只读）、`lib/__tests__/status-matrix.test.ts`（T-SMX3）。

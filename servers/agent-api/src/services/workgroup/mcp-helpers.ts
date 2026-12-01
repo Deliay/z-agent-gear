@@ -1,4 +1,4 @@
-import { WorkgroupError } from './service.js';
+import { WorkgroupError } from './errors.js';
 import type { WorkgroupToolDefinition } from './platform-servers.js';
 
 /** 平台 MCP 三组共用的 JSON-RPC 处理骨架（工具级错误 → isError 结果） */
@@ -17,7 +17,7 @@ function errorContent(err: WorkgroupError) {
     content: [
       {
         type: 'text',
-        text: JSON.stringify({ code: err.code, message: err.message }),
+        text: JSON.stringify({ code: err.code, message: err.message, ...(err.details ?? {}) }),
       },
     ],
     isError: true,

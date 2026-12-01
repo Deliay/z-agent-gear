@@ -244,5 +244,6 @@ sequenceDiagram
 
 - [GitHub Issue #614 — workgroup 优化](https://github.com/Deliay/z-agent-gear/issues/614)
 - [[20261128-workgroup.md]] — Workgroup（工作组）一期 PRD
+- [[20261130-workgroup-optimization.md]] — Workgroup 优化二期（Issue #648）PRD：编排检索 harness/模式/模型 · 成员级配置 · 归档折叠 · Worktree 集中管理（本 PRD 的增量迭代，独立成文）
 - [[../engineering/proposals/20261129-feat-workgroup-optimization.md]] — Workgroup 优化技术提案
 - [[../knowledges/domain/C0-工作群组/00-上下文概览.md]] — 工作群组领域模型

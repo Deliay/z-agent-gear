@@ -4,7 +4,6 @@ import SessionsPanel from '../SessionsPanel';
 import type {
   HomeOverviewControllerData,
   SessionData,
-  SessionReviewSummaryData,
   TodoItemData,
 } from '@/graphql/types';
 
@@ -23,10 +22,6 @@ vi.mock('react-router-dom', () => ({
       {children}
     </a>
   ),
-}));
-
-vi.mock('../ReviewSection', () => ({
-  default: () => <div data-testid="review-section" />,
 }));
 
 function makeController(overrides: Partial<HomeOverviewControllerData> = {}): HomeOverviewControllerData {
@@ -98,7 +93,6 @@ function renderPanel(overrides: {
     <SessionsPanel
       sessions={sessions}
       controllers={[makeController()]}
-      sessionReviews={[] as SessionReviewSummaryData[]}
       filterQuery=""
       onClearFilter={vi.fn()}
       resolveWorkspaceName={() => 'z-agent-gear'}

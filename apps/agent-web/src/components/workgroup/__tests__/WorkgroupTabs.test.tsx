@@ -55,6 +55,7 @@ const members: WorkgroupMemberData[] = [
     statusDescription: '正在安排角色',
     state: 'ACTIVE',
     sessionId: 's-1',
+    agentConfig: null,
     createdAt: '2026-11-28T00:00:00.000Z',
     destroyedAt: null,
   },
@@ -67,6 +68,7 @@ const members: WorkgroupMemberData[] = [
     statusDescription: null,
     state: 'DESTROYED',
     sessionId: 's-2',
+    agentConfig: { acpServerType: 'opencode', modeId: '', modelId: 'gpt-5' },
     createdAt: '2026-11-28T00:01:00.000Z',
     destroyedAt: '2026-11-28T01:00:00.000Z',
   },
@@ -79,6 +81,7 @@ const members: WorkgroupMemberData[] = [
     statusDescription: null,
     state: 'FAILED',
     sessionId: null,
+    agentConfig: null,
     createdAt: '2026-11-28T00:01:30.000Z',
     destroyedAt: null,
   },
@@ -133,6 +136,7 @@ describe('WorkgroupDashboardTab', () => {
             statusDescription: null,
             state: 'ACTIVE',
             sessionId: null,
+            agentConfig: null,
             createdAt: '2026-11-28T00:05:00.000Z',
             destroyedAt: null,
           },
@@ -182,6 +186,49 @@ describe('WorkgroupDashboardTab', () => {
       <WorkgroupDashboardTab members={members} onSelectMember={vi.fn()} archived />,
     );
     expect(screen.getByTestId('workgroup-dashboard-archived')).toBeInTheDocument();
+  });
+
+  it('T-WGC-WEB1: 成员配置只读展示「继承 / 覆盖」与快照值（模式留空显示默认）', () => {
+    render(<WorkgroupDashboardTab members={members} onSelectMember={vi.fn()} />);
+
+    const inherited = screen.getByTestId('workgroup-member-config-orchestrator');
+    expect(inherited).toHaveTextContent('继承');
+    expect(inherited).toHaveTextContent('继承组默认配置');
+    expect(inherited.querySelector('button')).toBeNull();
+
+    const overridden = screen.getByTestId('workgroup-member-config-backend');
+    expect(overridden).toHaveTextContent('覆盖');
+    expect(overridden).toHaveTextContent('OpenCode');
+    expect(overridden).toHaveTextContent('默认模式');
+    expect(overridden).toHaveTextContent('gpt-5');
+
+    expect(screen.getByTestId('workgroup-member-config-frontend')).toHaveTextContent('继承');
+  });
+
+  it('T-WGC-WEB2: @人类 行不展示成员配置', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          ...members,
+          {
+            id: 'm-human',
+            slug: 'human',
+            kind: 'HUMAN',
+            subject: '@人类',
+            statusSubject: null,
+            statusDescription: null,
+            state: 'ACTIVE',
+            sessionId: null,
+            agentConfig: null,
+            createdAt: '2026-11-28T00:05:00.000Z',
+            destroyedAt: null,
+          },
+        ]}
+        onSelectMember={vi.fn()}
+        onSelectHuman={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('workgroup-member-config-human')).not.toBeInTheDocument();
   });
 });
 
@@ -248,6 +295,21 @@ describe('WorkgroupMessagesTab', () => {
   it('无消息时展示空态', () => {
     render(<WorkgroupMessagesTab messages={[]} />);
     expect(screen.getByText('暂无消息')).toBeInTheDocument();
+  });
+
+  it('T-WGC-WEB2: 已归档工作组禁用发送表单并提示只读', () => {
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={members} archived />,
+    );
+
+    expect(screen.getByTestId('workgroup-messages-archived-notice')).toHaveTextContent(
+      '工作组已归档，无法发送消息',
+    );
+    expect(screen.getByLabelText('消息正文')).toBeDisabled();
+    expect(screen.getByLabelText('接收者')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
+    // 历史消息仍可只读展开
+    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
   });
 });
 

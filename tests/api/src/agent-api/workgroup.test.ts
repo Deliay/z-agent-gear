@@ -413,8 +413,7 @@ describeIfDb('agent-api Workgroup API（API-WG1~5）', () => {
     }>(
       await gql(
         SEND_WORKGROUP_MESSAGE,
-        { id: seeded.groupId, input: { body: '人类提问
-第二行' } },
+        { id: seeded.groupId, input: { body: '人类提问\n第二行' } },
         user.token,
       ),
     );

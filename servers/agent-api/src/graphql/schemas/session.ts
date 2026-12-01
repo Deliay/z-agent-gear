@@ -172,7 +172,8 @@ export const sessionTypeDefs = `#graphql
     sessionId: ID!
     # 待评审文件（相对会话工作区的展示路径）
     files: [String!]!
-    # 所属会话标题（HomeOverview 聚合时补齐，侧边栏辨识用；其余查询为 null）
+    # 所属会话标题（查询派生，不落库）：homeOverview.sessionReviews / sessionReview(id) / sessionReviews 查询统一补齐，
+    # 会话已删除或不可见时为 null；MCP 回执与 SSE 载荷不含该字段
     sessionTitle: String
     status: SessionReviewStatus!
     # 按文件聚合的批注：{ [file: string]: ReviewComment[] }；PENDING/CANCELLED 为 null
@@ -457,9 +458,11 @@ export const sessionTypeDefs = `#graphql
     acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
     # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
     listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, cursor: String): HistorySessionPage!
-    # Review 查询：status 过滤；sessionId 过滤；缺省返回当前用户全部（PENDING 在前）
+    # Review 查询：status 单值或 statuses 集合过滤（二者互斥，同给报
+    # Provide either status or statuses, not both / BAD_USER_INPUT）；sessionId 过滤；缺省返回当前用户全部（PENDING 在前）。
+    # statuses 为空数组等价无过滤；按非空 statuses 过滤上限 50，其余维持 20。
     sessionReview(id: ID!): SessionReview
-    sessionReviews(status: SessionReviewStatus, sessionId: ID): [SessionReview!]!
+    sessionReviews(status: SessionReviewStatus, statuses: [SessionReviewStatus!], sessionId: ID): [SessionReview!]!
     # 读取会话工作区内文件内容（fs:read-file relay；只读会话同样允许）
     sessionFileContent(sessionId: ID!, path: String!): SessionFileContent!
     # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序

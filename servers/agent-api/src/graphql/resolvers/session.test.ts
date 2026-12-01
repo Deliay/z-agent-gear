@@ -69,6 +69,14 @@ vi.mock('../../models/cloud-host.js', () => ({
   CloudHost: { findOne: vi.fn() },
 }));
 
+vi.mock('../../models/session.js', () => ({
+  Session: { find: vi.fn(), findOne: vi.fn() },
+}));
+
+vi.mock('../../services/session-review-service.js', () => ({
+  sessionReviewService: { findById: vi.fn(), listByUser: vi.fn() },
+}));
+
 import { sessionResolvers } from './session.js';
 import { sessionService } from '../../services/session.js';
 import { sessionImportService } from '../../services/session-import.js';
@@ -77,6 +85,8 @@ import { controllerWorkspaceService } from '../../services/controller-workspace.
 import { modelService } from '../../services/model.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
+import { Session } from '../../models/session.js';
+import { sessionReviewService } from '../../services/session-review-service.js';
 import { runWithWorkspace } from '../../services/workspace-context.js';
 import type { AuthContext } from './auth.js';
 
@@ -600,5 +610,87 @@ describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
       'user-1', 'ctrl-1', 'ws-1', 'opencode', 'page-1',
     );
     expect(result).toEqual({ sessions: [], nextCursor: 'page-2' });
+  });
+});
+
+describe('Query.sessionReviews / sessionReview（契约 §3.2 增量）', () => {
+  const SESSION_A = '64b000000000000000000001';
+  const SESSION_B = '64b000000000000000000002';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mockSessionTitles(rows: Array<{ _id: string; title?: string | null }>) {
+    vi.mocked(Session.find).mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue(rows),
+      }),
+    } as never);
+  }
+
+  it('T-SR8 status 与 statuses 同时给出：逐字 BAD_USER_INPUT，且不调用服务层', async () => {
+    await expect(
+      sessionResolvers.Query.sessionReviews(
+        {},
+        { status: 'PENDING', statuses: ['APPROVED'], sessionId: SESSION_A },
+        context,
+      ),
+    ).rejects.toMatchObject({
+      message: 'Provide either status or statuses, not both',
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+    expect(sessionReviewService.listByUser).not.toHaveBeenCalled();
+  });
+
+  it('T-SR7/T-SR10 sessionReviews 透传 statuses 并批量补齐 sessionTitle', async () => {
+    vi.mocked(sessionReviewService.listByUser).mockResolvedValue([
+      { id: 'r1', sessionId: SESSION_A },
+      { id: 'r2', sessionId: SESSION_B },
+    ] as never);
+    mockSessionTitles([{ _id: SESSION_A, title: '重构会话' }]);
+
+    const result = await sessionResolvers.Query.sessionReviews(
+      {},
+      { statuses: ['PENDING'] },
+      context,
+    );
+
+    expect(sessionReviewService.listByUser).toHaveBeenCalledWith('user-1', {
+      status: undefined,
+      statuses: ['PENDING'],
+      sessionId: undefined,
+    });
+    expect(result).toEqual([
+      { id: 'r1', sessionId: SESSION_A, sessionTitle: '重构会话' },
+      { id: 'r2', sessionId: SESSION_B, sessionTitle: null },
+    ]);
+  });
+
+  it('T-SR10 sessionReview(id) 补齐 sessionTitle；不存在返回 null（不查标题）', async () => {
+    vi.mocked(sessionReviewService.findById).mockResolvedValue({ id: 'r1', sessionId: SESSION_A } as never);
+    mockSessionTitles([{ _id: SESSION_A, title: '接口优化' }]);
+
+    await expect(
+      sessionResolvers.Query.sessionReview({}, { id: 'r1' }, context),
+    ).resolves.toEqual({ id: 'r1', sessionId: SESSION_A, sessionTitle: '接口优化' });
+
+    vi.mocked(sessionReviewService.findById).mockResolvedValue(null as never);
+    vi.mocked(Session.find).mockClear();
+
+    await expect(
+      sessionResolvers.Query.sessionReview({}, { id: 'missing' }, context),
+    ).resolves.toBeNull();
+    expect(Session.find).not.toHaveBeenCalled();
+  });
+
+  it('未认证拒绝 sessionReview / sessionReviews', async () => {
+    const emptyCtx = { currentUser: null } as never;
+    await expect(
+      sessionResolvers.Query.sessionReviews({}, {}, emptyCtx),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      sessionResolvers.Query.sessionReview({}, { id: 'r1' }, emptyCtx),
+    ).rejects.toThrow('Not authenticated');
   });
 });

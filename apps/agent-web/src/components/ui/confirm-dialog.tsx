@@ -7,6 +7,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import type { ReactNode } from 'react'
 
 interface ConfirmDialogProps {
   open: boolean
@@ -15,6 +16,10 @@ interface ConfirmDialogProps {
   description: string
   confirmLabel?: string
   loading?: boolean
+  /** 额外槽位（如归档 / 删除联动的 worktree 勾选项） */
+  children?: ReactNode
+  /** 附加禁用条件（加载 / 前置统计未就绪时为 true） */
+  confirmDisabled?: boolean
   onConfirm: () => void | Promise<void>
 }
 
@@ -26,6 +31,8 @@ export function ConfirmDialog({
   description,
   confirmLabel = '确认',
   loading = false,
+  children,
+  confirmDisabled = false,
   onConfirm,
 }: ConfirmDialogProps) {
   return (
@@ -35,13 +42,14 @@ export function ConfirmDialog({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {children}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>
             取消
           </Button>
           <Button
             variant="destructive"
-            disabled={loading}
+            disabled={loading || confirmDisabled}
             onClick={() => {
               Promise.resolve(onConfirm()).catch(() => {})
             }}
