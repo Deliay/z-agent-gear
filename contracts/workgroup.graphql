@@ -1,14 +1,24 @@
 # Workgroup（工作组）契约
-# 关联 PRD: docs/product/draft/20261129-workgroup-optimization.md
-# 关联提案: docs/engineering/proposals/20261129-feat-workgroup-optimization.md
-# 关联实现计划: docs/engineering/plan/20261129-feat-workgroup-optimization.md
+# 关联 PRD: docs/product/draft/20261130-workgroup-optimization.md（Issue #648）
+# 关联提案: docs/engineering/proposals/20261130-feat-workgroup-optimization/proposal-workgroup-optimization-contract.md
 #
 # 写入口 = 角色级写收敛在平台 MCP（agent-workgroup-tools / agent-workgroup-member-tools /
 # agent-workgroup-orchestrator-tools）+ 用户侧 createWorkgroup / sendWorkgroupMessage 两个
-# GraphQL 入口；其余 GraphQL 以只读查询为主，仅保留归档/删除两个生命周期变更。
+# GraphQL 入口；其余 GraphQL 以只读查询为主，仅保留生命周期变更
+# （archiveWorkgroup / deleteWorkgroup / destroyWorkgroupWorktree(s)）。
 #
-# 错误口径：resolver wrap() 逐字透传 WorkgroupError 文案与
-# `global workspace is read-only`；未命中一律收敛 `internal error`。
+# 本期（#648）增量：
+# - 成员级 harness/模式/模型快照：WorkgroupMember.agentConfig（null = 完整继承组默认）；
+#   agent-workgroup-orchestrator-tools 的 `role_create` 新增
+#   acp_server_type / mode_id / model_id 三个可选参数（三项全有或全无）。
+# - 编排检索：agent-workgroup-orchestrator-tools 新增 `harness_list` / `harness_options`
+#   （仅 @orchestrator；探测失败返回 HARNESS_OPTIONS_UNAVAILABLE，不返回空列表）。
+# - 已归档过滤：`workgroups(archived)` 省略 = 全部（兼容现状）。
+# - Worktree 集中管理：WorkgroupWorktree 读模型 + workgroupWorktrees 查询 +
+#   destroyWorkgroupWorktree(s) 变更 + archiveWorkgroup/deleteWorkgroup 可选 destroyWorktrees。
+#
+# 错误口径：resolver wrap() 逐字透传 WorkgroupError 文案、`global workspace is read-only`
+# 与 `worktree path is not managed by this workspace`；未命中一律收敛 `internal error`。
 
 enum WorkgroupStatus {
   ACTIVE
@@ -60,8 +70,88 @@ type WorkgroupMember {
   state: WorkgroupMemberState!
   # 当前会话（销毁后保留供只读回看；HUMAN 恒 null）
   sessionId: ID
+  # 成员级 harness/模式/模型快照；null = 完整继承工作组组默认（前端标注「继承」）
+  agentConfig: WorkgroupMemberAgentConfig
   createdAt: String!
   destroyedAt: String
+}
+
+# 成员级 harness/模式/模型快照（创建时冻结，三项全有或全无；
+# 整体缺失 = 完整继承 Workgroup 组默认）
+type WorkgroupMemberAgentConfig {
+  # Harness / ACP 类型（快照）
+  acpServerType: String!
+  # 模式快照；'' = 沿用该 harness 默认模式（不覆盖）
+  modeId: String
+  # 模型快照；'' = 沿用该 harness 默认模型（不覆盖）
+  modelId: String
+}
+
+# 成员 worktree 清理状态机（Issue #648）：
+# NONE（无 worktree 或未发起清理）→ PENDING（发起销毁）→ REMOVED（成功，目录不存在亦视为成功）
+#                                     ↘ FAILED（失败，记录 cleanupError，可重试）
+# NONE / FAILED 可再次发起；REMOVED 为终态（幂等跳过）；HUMAN 恒 NONE
+enum WorkgroupWorktreeCleanupState {
+  NONE
+  PENDING
+  FAILED
+  REMOVED
+}
+
+# 工作组成员 Worktree 读模型（一行 = 一个登记了 worktree 的非 HUMAN 成员，含已销毁成员）
+type WorkgroupWorktree {
+  # 成员 id
+  id: ID!
+  memberSlug: String!
+  # 角色主题
+  subject: String!
+  kind: WorkgroupMemberKind!
+  # 成员状态（WorkgroupMemberState）
+  memberState: WorkgroupMemberState!
+  # 成员会话（销毁后保留只读回看；无会话/已结束为 null）
+  sessionId: ID
+  # 会话状态（running/idling/ended/…；无会话或会话缺失为 null）
+  sessionStatus: String
+  # 生效 harness（成员快照 ?? 组默认）
+  acpServerType: String!
+  # worktree 分支快照
+  worktreeBranch: String
+  # worktree 目录快照
+  worktreePath: String
+  cleanupState: WorkgroupWorktreeCleanupState!
+  # 清理失败原因（FAILED 时非空）
+  cleanupError: String
+  # 最近一次清理尝试时间
+  cleanupAttemptedAt: String
+  # 目录移除成功时间（REMOVED 时非空）
+  removedAt: String
+}
+
+# 单项销毁结果
+type WorkgroupWorktreeItemResult {
+  id: ID!
+  memberSlug: String!
+  # 本次是否完成目录移除（REMOVED）
+  success: Boolean!
+  # 幂等跳过（REMOVED 终态 / PENDING 在飞 / 无 worktree），不计 success 也不计失败
+  skipped: Boolean!
+  # 越界拒绝（WORKTREE_PATH_INVALID）：success=false、skipped=false、状态不变、不可重试
+  rejected: Boolean!
+  # 失败原因（success=false 且 skipped=false 时非空；rejected 时为越界文案）
+  error: String
+}
+
+# 批量销毁统计（逐项独立，单项失败不影响其他项与归档结果）
+type WorkgroupWorktreeDestroyResult {
+  # 成功移除数量
+  destroyed: Int!
+  # 失败数量（标记「待清理」FAILED，可重试；不含越界拒绝）
+  failed: Int!
+  # 幂等跳过数量
+  skipped: Int!
+  # 越界拒绝数量（拒绝而非清理失败：状态不变、不可重试，需人工核对登记路径）
+  rejected: Int!
+  results: [WorkgroupWorktreeItemResult!]!
 }
 
 type WorkgroupMessage {
@@ -113,13 +203,20 @@ input WorkgroupMessageInput {
 }
 
 extend type Query {
-  # 当前用户可见的工作组（不含已删除；包含已归档，由 status 区分）
-  workgroups: [Workgroup!]!
+  # 当前用户可见的工作组（不含已删除）。
+  # archived 省略 = 返回全部（兼容现状，不带过滤条件的既有查询行为不变）；
+  # archived: true = 仅已归档；archived: false = 仅活跃。
+  workgroups(archived: Boolean): [Workgroup!]!
   workgroup(id: ID!): Workgroup
   # 消息正文按需单独取（列表查询不含 body）。
   # 该查询不改变其他成员的未读，但会记 @人类 自身已读（(messageId, 'human')），
   # 用于人类展开正文时收敛未读高亮与侧边栏徽标。人类只读预览的既有权限口径不变。
   workgroupMessageBody(id: ID!): WorkgroupMessageBody
+  # 工作组成员 Worktree 列表（含已销毁成员）。
+  # 行集合 = 非 HUMAN 成员且（worktreePath 非空 或 cleanupState ≠ NONE）；
+  # 存量成员 worktreePath 为空时按 sessionId 从 Session 回填登记（自动补全，幂等）。
+  # 不可见 / 不存在 / 已删除统一返回 []（不泄露存在性）。
+  workgroupWorktrees(id: ID!): [WorkgroupWorktree!]!
 }
 
 extend type Mutation {
@@ -128,8 +225,19 @@ extend type Mutation {
   # 人类发消息：sender 恒为 @人类；缺省 slug/subject/description 自动补齐，
   # 缺省 receivers 默认 @orchestrator，并触发落库后「先停后发」调度
   sendWorkgroupMessage(id: ID!, input: WorkgroupMessageInput!): WorkgroupMessage!
-  # 归档：结束全部成员会话（跳过 @人类），成员收敛 DESTROYED，工作组置 ARCHIVED（幂等）
-  archiveWorkgroup(id: ID!): Workgroup!
-  # 软删：先幂等走归档语义，再标记 deletedAt（查询默认过滤）
-  deleteWorkgroup(id: ID!): Boolean!
+  # 归档：结束全部成员会话（跳过 @人类），成员收敛 DESTROYED，工作组置 ARCHIVED（幂等）。
+  # 扩参：按 destroyWorktrees 决定是否 best-effort 强制销毁成员 Worktree——
+  # 清理失败仅标记「待清理」（FAILED + cleanupError），不阻塞、不回滚归档。缺省 false。
+  archiveWorkgroup(id: ID!, destroyWorktrees: Boolean = false): Workgroup!
+  # 软删：先幂等走归档语义，再按 destroyWorktrees 清理后标记 deletedAt（查询默认过滤）。
+  # destroyWorktrees 缺省 true（软删前清理，避免磁盘孤儿）。
+  deleteWorkgroup(id: ID!, destroyWorktrees: Boolean = true): Boolean!
+  # 单个成员 Worktree 强制销毁：活跃成员先结束其会话（会话记录保留只读回看）再强制移除目录；
+  # 未提交改动直接丢弃（不自动 commit/push）；REMOVED 终态幂等跳过（skipped=true，不报错）。
+  # 允许在工作组 ACTIVE 与 ARCHIVED 状态下执行（归档后仍可清理）；已删除组拒绝。
+  destroyWorkgroupWorktree(id: ID!, memberId: ID!): WorkgroupWorktreeDestroyResult!
+  # 批量强制销毁（「全部强制销毁」/ 归档·删除联动的底层能力）：
+  # 只处理 NONE / FAILED 项，逐项独立、并发 ≤2，返回 destroyed/failed/skipped/rejected 统计
+  # （越界项计入 rejected、不计 failed；状态不变且不可重试）。
+  destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
 }

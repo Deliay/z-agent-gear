@@ -35,6 +35,13 @@ const STATUS_RULES = [
   '- 不要长时间不更新状态，用户依赖 Dashboard 上的状态判断协作进展。',
 ].join('\n');
 
+const WORKTREE_RULES = [
+  'Git Worktree 与交付纪律：',
+  '- 每个角色在自己的 Git Worktree 中工作；请及时 `git add` + `git commit`，在完成阶段性成果后及时 `git push`，避免未提交改动只留在本地；',
+  '- 工作组归档或删除时若勾选「强制销毁 Worktree」，未提交/未推送的改动会被直接丢弃（平台不做自动 commit/push）；',
+  '- 目标完成前请确认所有需要保留的改动已提交并推送。',
+].join('\n');
+
 /** 编排者（@orchestrator）首条提示词 */
 export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string {
   return [
@@ -48,11 +55,14 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '2. 统筹协作：通过消息与角色沟通、跟踪 `messages_unread`、观察各角色状态，必要时补充指令或销毁角色。',
     '3. 收到 `@人类` 发来的消息后，负责理解用户意图，按需以规范的 `slug / subject / description / body` 整理并通过 `message_send` 拆解/转发给相关成员。',
     '4. 完成角色使命后调用 `role_destroy(slug)` 让该角色停止工作（其会话保留只读回看）。',
+    '5. 差异化建员：先 `harness_list` 查看本组控制器的可用 harness，再 `harness_options(harness)` 查看模式/模型与默认值；需要时为 `role_create` 指定 `acp_server_type / mode_id / model_id`（三项需一并指定或全部不指定，`mode_id/model_id` 传空串 = 用该 harness 默认）。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
-    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy`。',
+    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `harness_list` / `harness_options`。',
     '',
     STATUS_RULES,
+    '',
+    WORKTREE_RULES,
     '',
     COLLABORATION_RULES,
   ].join('\n');
@@ -74,6 +84,8 @@ export function buildMemberPrompt(input: MemberPromptInput): string {
     '- `messages_unread`：获取未读消息（返回即标记已读）。',
     '',
     STATUS_RULES,
+    '',
+    WORKTREE_RULES,
     '',
     COLLABORATION_RULES,
     '',

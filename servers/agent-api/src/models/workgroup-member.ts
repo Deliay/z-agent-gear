@@ -15,6 +15,25 @@ export const ORCHESTRATOR_SLUG = 'orchestrator';
 /** 人类参与者保留 slug（建组自动生成、不可销毁、不可占用、无会话） */
 export const HUMAN_SLUG = 'human';
 
+/** 成员 worktree 清理状态机（Issue #648 / 契约 WorkgroupWorktreeCleanupState） */
+export const WORKGROUP_WORKTREE_CLEANUP_STATES = ['NONE', 'PENDING', 'FAILED', 'REMOVED'] as const;
+export type WorkgroupWorktreeCleanupState = (typeof WORKGROUP_WORKTREE_CLEANUP_STATES)[number];
+
+/**
+ * 成员级 harness/模式/模型快照（Issue #648）：创建时冻结，三项全有或全无。
+ *
+ * 整体缺失 = 完整继承 Workgroup.agentConfig（`null` 在 GraphQL 表示「继承」）；
+ * `modeId/modelId` 为 `''` = 沿用该 harness 默认（不覆盖）。
+ */
+export const workgroupMemberAgentConfigSchema = new mongoose.Schema(
+  {
+    acpServerType: { type: String, required: true },
+    modeId: { type: String },
+    modelId: { type: String },
+  },
+  { _id: false },
+);
+
 const workgroupMemberSchema = new mongoose.Schema(
   {
     // 内部集合的归属人统一为工作组创建人（D6：userId + tenantId 租户作用域口径）
@@ -40,6 +59,19 @@ const workgroupMemberSchema = new mongoose.Schema(
     statusUpdatedAt: { type: Date, default: null },
     destroyedAt: { type: Date, default: null },
     failReason: { type: String, default: null },
+    // 成员级 harness 快照（Issue #648）：未赋值即继承组配置，读取侧归一为 null。
+    agentConfig: { type: workgroupMemberAgentConfigSchema, default: undefined },
+    // worktree 登记与清理状态机（Issue #648；会话创建成功后回写，存量由迁移 033 补登记）
+    worktreePath: { type: String, default: null },
+    worktreeBranch: { type: String, default: null },
+    worktreeCleanupState: {
+      type: String,
+      enum: WORKGROUP_WORKTREE_CLEANUP_STATES,
+      default: 'NONE',
+    },
+    worktreeCleanupError: { type: String, default: null },
+    worktreeCleanupAttemptedAt: { type: Date, default: null },
+    worktreeRemovedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

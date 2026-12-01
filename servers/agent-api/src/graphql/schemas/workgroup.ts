@@ -40,8 +40,56 @@ export const workgroupTypeDefs = `#graphql
     statusDescription: String
     state: WorkgroupMemberState!
     sessionId: ID
+    agentConfig: WorkgroupMemberAgentConfig
     createdAt: String!
     destroyedAt: String
+  }
+
+  type WorkgroupMemberAgentConfig {
+    acpServerType: String!
+    modeId: String
+    modelId: String
+  }
+
+  enum WorkgroupWorktreeCleanupState {
+    NONE
+    PENDING
+    FAILED
+    REMOVED
+  }
+
+  type WorkgroupWorktree {
+    id: ID!
+    memberSlug: String!
+    subject: String!
+    kind: WorkgroupMemberKind!
+    memberState: WorkgroupMemberState!
+    sessionId: ID
+    sessionStatus: String
+    acpServerType: String!
+    worktreeBranch: String
+    worktreePath: String
+    cleanupState: WorkgroupWorktreeCleanupState!
+    cleanupError: String
+    cleanupAttemptedAt: String
+    removedAt: String
+  }
+
+  type WorkgroupWorktreeItemResult {
+    id: ID!
+    memberSlug: String!
+    success: Boolean!
+    skipped: Boolean!
+    rejected: Boolean!
+    error: String
+  }
+
+  type WorkgroupWorktreeDestroyResult {
+    destroyed: Int!
+    failed: Int!
+    skipped: Int!
+    rejected: Int!
+    results: [WorkgroupWorktreeItemResult!]!
   }
 
   type WorkgroupMessage {
@@ -79,15 +127,18 @@ export const workgroupTypeDefs = `#graphql
   }
 
   extend type Query {
-    workgroups: [Workgroup!]!
+    workgroups(archived: Boolean): [Workgroup!]!
     workgroup(id: ID!): Workgroup
     workgroupMessageBody(id: ID!): WorkgroupMessageBody
+    workgroupWorktrees(id: ID!): [WorkgroupWorktree!]!
   }
 
   extend type Mutation {
     createWorkgroup(input: CreateWorkgroupInput!): Workgroup!
     sendWorkgroupMessage(id: ID!, input: WorkgroupMessageInput!): WorkgroupMessage!
-    archiveWorkgroup(id: ID!): Workgroup!
-    deleteWorkgroup(id: ID!): Boolean!
+    archiveWorkgroup(id: ID!, destroyWorktrees: Boolean = false): Workgroup!
+    deleteWorkgroup(id: ID!, destroyWorktrees: Boolean = true): Boolean!
+    destroyWorkgroupWorktree(id: ID!, memberId: ID!): WorkgroupWorktreeDestroyResult!
+    destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
   }
 `;
