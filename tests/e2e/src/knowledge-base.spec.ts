@@ -272,7 +272,7 @@ function newIsolatedPage(page: Page): Promise<Page> {
 }
 
 test.describe('知识库', () => {
-  test('E2E-KB1 分区默认折叠；管理员可见「+」并创建；developer 无创建入口', async ({ page }) => {
+  test('E2E-KB1 分区默认折叠；管理员可见「+」并创建；developer 无创建入口', { tag: '@smoke' }, async ({ page }) => {
     // 管理员（个人租户全局工作区默认 admin）
     const admin = await createFrontUser(page, { prefix: 'kba' });
     await loginViaUI(page, admin.username);

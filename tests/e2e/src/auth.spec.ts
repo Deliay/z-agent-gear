@@ -44,7 +44,7 @@ test.describe('Auth E2E', () => {
     expect(redirectedAway || landedOnLogin || notFound || blankRoute || response?.status() === 404).toBe(true);
   });
 
-  test('should login with existing credentials and show main layout', async ({ page }) => {
+  test('should login with existing credentials and show main layout', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await createFrontUser(page);
     await loginViaUI(page, username);
     // 侧边栏导航为图标链接，不再渲染「会话」文本；以「我的费用」入口锚定登录后布局。
@@ -81,7 +81,7 @@ test.describe('Auth E2E', () => {
     expect(me.tenant.memberCount).toBe(1);
   });
 
-  test('should show error for wrong password', async ({ page }) => {
+  test('should show error for wrong password', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await createFrontUser(page);
     await page.goto('/login');
     await page.fill('#username', username);
@@ -121,7 +121,7 @@ test.describe('Auth E2E', () => {
     await expect(page.locator(cardTitle())).toContainText('登录', { timeout: 5000 });
   });
 
-  test('should redirect unauthenticated user to login page', async ({ page }) => {
+  test('should redirect unauthenticated user to login page', { tag: '@smoke' }, async ({ page }) => {
     await page.goto('/');
     await expect(page.locator(cardTitle())).toContainText('登录', { timeout: 5000 });
   });

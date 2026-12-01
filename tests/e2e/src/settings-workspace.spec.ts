@@ -133,7 +133,7 @@ test.describe('Settings Workspace E2E', () => {
     disconnect();
   });
 
-  test('should add workspace via API and show on config page', async ({ page }) => {
+  test('should add workspace via API and show on config page', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);

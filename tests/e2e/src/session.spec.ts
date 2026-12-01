@@ -210,7 +210,7 @@ test.describe('Session E2E', () => {
     disconnect();
   });
 
-  test('should create session and navigate to session detail', async ({ page }) => {
+  test('should create session and navigate to session detail', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);

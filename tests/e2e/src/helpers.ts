@@ -71,10 +71,13 @@ async function adminLoginWithPassword(page: import('@playwright/test').Page, pas
 
 /**
  * 归一化管理员密码到 ADMIN_TEST_PASSWORD 并返回可用 token（mustChangePassword=false）。
- * 有 MONGODB_URI 时直接改写 Mongo 中的口令哈希（不依赖任何种子/默认口令，问题 4/47）；
- * 否则回落到「试已知口令 + 改密」的兼容路径，使 E2E 可重复执行。
+ * 优先直接尝试使用 ADMIN_TEST_PASSWORD 登录（配合 global-setup 一次性归一化，避免高频 bcrypt.hash 写库）；
+ * 仅在凭据失效时（例如 admin-auth 轮换口令后或未走 global-setup）才回落到 Mongo 直写或默认口令改密。
  */
 export async function adminLoginApi(page: import('@playwright/test').Page): Promise<string> {
+  const fastPayload = await adminLoginWithPassword(page, ADMIN_TEST_PASSWORD);
+  if (fastPayload && !fastPayload.admin.mustChangePassword) return fastPayload.token;
+
   if (await forceAdminPassword(ADMIN_TEST_PASSWORD)) {
     const payload = await adminLoginWithPassword(page, ADMIN_TEST_PASSWORD);
     if (payload && !payload.admin.mustChangePassword) return payload.token;

@@ -95,7 +95,7 @@ test.describe('Admin Model Config E2E', () => {
     await expect(page.getByRole('dialog')).not.toBeVisible();
   });
 
-  test('should create a global provider without importing models and cascade delete (T-E21)', async ({ page }) => {
+  test('should create a global provider without importing models and cascade delete (T-E21)', { tag: '@smoke' }, async ({ page }) => {
     const token = await adminLoginApi(page);
     await cleanupProviders(page, token);
 

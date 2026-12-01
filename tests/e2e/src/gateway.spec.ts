@@ -112,7 +112,7 @@ test.describe('Gateway E2E', () => {
     disconnect();
   });
 
-  test('should show gateway address from server-derived endpoint', async ({ page }) => {
+  test('should show gateway address from server-derived endpoint', { tag: '@smoke' }, async ({ page }) => {
     const { token, username, controllerId, disconnect } = await setupGatewayTest(page);
 
     const gwName = `addr-svc-${Date.now().toString(36)}`;

@@ -88,7 +88,7 @@ test.describe('Admin Tenant E2E', () => {
   });
 
   // E2E-MT2：后台开户 → 新账户前台登录 → 侧边栏展示名（展示名 = user.name）。
-  test('E2E-MT2 admin creates account then front user logs in', async ({ page }) => {
+  test('E2E-MT2 admin creates account then front user logs in', { tag: '@smoke' }, async ({ page }) => {
     const username = `mtu${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 4)}`;
 
     await adminLoginViaUI(page);
