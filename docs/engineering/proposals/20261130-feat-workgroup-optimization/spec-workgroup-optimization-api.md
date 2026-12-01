@@ -101,7 +101,7 @@ pnpm test   # 或 vitest run src/agent-api/workgroup-optimization.test.ts
 | API-WGH1 | `harness_list` 可用清单 | fake 应答 `acp:check`（opencode + kimi_code，其中一项 `available:false`）→ orchestrator 会话调 `harness_list` | 成功（isError=false）；`harnesses` 仅含 `available:true` 项；**未新建任何会话**（sessions 计数不变） |
 | API-WGH2 | `harness_options` 清单与默认值 | fake 写入 `acp:options`（modes 2 / models 2 / currentModeId/currentModelId）→ 调 `harness_options(harness:'opencode')` | 返回 modes/models 全量；`defaultModeId`/`defaultModelId` 与 current 值一致 |
 | API-WGH3 | 探测失败可重试（不返回空列表） | ① `harness_list`：fake 不应答 `acp:check`；② `harness_options`：fake 不应答 `acp:probe-options` | 两者均 `isError:true`、`code=HARNESS_OPTIONS_UNAVAILABLE`、message 含可重试语义；**`harness_list` 响应不得为 `{harnesses:[]}` 成功形态** |
-| API-WGH4 | 权限与作用域 | 普通成员会话调两工具；无 workgroup scope 的普通会话调用 | 前者 `FORBIDDEN`；后者 `SCOPE_REQUIRED` |
+| API-WGH4 | 权限与作用域 | 普通成员会话调两工具；无 workgroup scope 的普通会话调用 | 两者 relay 层均未装配编排工具 → `SERVER_NOT_FOUND`（`Server not assembled in this session`）；handler 内 `FORBIDDEN` / `SCOPE_REQUIRED` 由 agent-api 单测覆盖 |
 | API-WGH5 | 未知 harness | `harness_options(harness:'nope')` | `code=HARNESS_NOT_AVAILABLE` 且 JSON 含 `availableHarnesses` 数组（与 API-WGH1 清单一致） |
 
 ### 4.2 成员配置快照（API-WGC*）

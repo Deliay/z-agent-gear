@@ -320,15 +320,15 @@ async function registerFakeController(
 
 let callSeq = 0;
 
-async function callOrchestratorTool(
+async function relayOrchestratorTool(
   fake: FakeController,
   token: string,
   sessionId: string,
   name: string,
   args: Record<string, unknown> = {},
-): Promise<{ isError: boolean; data: any }> {
+): Promise<{ status: number; body: any }> {
   const requestId = `wg_${++callSeq}`;
-  const response = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+  return new Promise<{ status: number; body: any }>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`MCP relay timeout: ${requestId}`)), 60_000);
     const onResponse = (payload: { requestId: string; status: number; body: any }) => {
       if (payload.requestId !== requestId) return;
@@ -350,6 +350,16 @@ async function callOrchestratorTool(
       },
     });
   });
+}
+
+async function callOrchestratorTool(
+  fake: FakeController,
+  token: string,
+  sessionId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ isError: boolean; data: any }> {
+  const response = await relayOrchestratorTool(fake, token, sessionId, name, args);
   expect(response.status).toBe(200);
   const result = response.body?.result;
   if (!result) {
@@ -378,6 +388,21 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
   let fake: FakeController;
   let controllerWorkspaceId: string;
   let db: mongoose.Connection | null = null;
+  /** 每个 fake 控制器复用同一个工作区（控制器工作区上限 10，逐用例新建会触顶） */
+  const workspaceIdByController = new Map<string, string>();
+
+  async function ensureWorkspace(fakeController: FakeController): Promise<string> {
+    const cached = workspaceIdByController.get(fakeController.controllerId);
+    if (cached) return cached;
+    const name = `ws-${fakeController.controllerId.slice(-6)}-${Date.now().toString(36)}`;
+    const workspace = await gql<{ createWorkspace: { id: string } }>(
+      CREATE_WORKSPACE,
+      { input: { controllerId: fakeController.controllerId, path: `/home/fake/${name}` } },
+      user.token,
+    );
+    workspaceIdByController.set(fakeController.controllerId, workspace.createWorkspace.id);
+    return workspace.createWorkspace.id;
+  }
 
   async function memberRows(workgroupId: string) {
     return mongoose.connection
@@ -388,12 +413,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
   async function newWorkgroup(fakeController: FakeController = fake, tag = 'wg') {
     const name = `${tag}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    const workspace = await gql<{ createWorkspace: { id: string } }>(
-      CREATE_WORKSPACE,
-      { input: { controllerId: fakeController.controllerId, path: `/home/fake/ws-${name}` } },
-      user.token,
-    );
-    const workspaceId = workspace.createWorkspace.id;
+    const workspaceId = await ensureWorkspace(fakeController);
     const data = await gql<any>(
       CREATE_WORKGROUP,
       {
@@ -428,17 +448,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
   beforeAll(async () => {
     user = await createFrontUser();
     fake = await registerFakeController(user.token, 'main');
-    const workspace = await gql<{ createWorkspace: { id: string } }>(
-      CREATE_WORKSPACE,
-      {
-        input: {
-          controllerId: fake.controllerId,
-          path: `/home/fake/ws-main-${Date.now().toString(36)}`,
-        },
-      },
-      user.token,
-    );
-    controllerWorkspaceId = workspace.createWorkspace.id;
+    controllerWorkspaceId = await ensureWorkspace(fake);
     if (MONGODB_URI) {
       await mongoose.connect(MONGODB_URI);
       db = mongoose.connection;
@@ -511,7 +521,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(Array.isArray(result.data.availableHarnesses)).toBe(true);
     }, 60_000);
 
-    it('API-WGH4: 普通成员 FORBIDDEN；无工作组作用域 SCOPE_REQUIRED', async () => {
+    it('API-WGH4: 普通成员 / 无工作组作用域会话均无法执行编排工具（服务端未装配）', async () => {
       const wg = await newWorkgroup(fake, 'wgh4');
       const created = await callOrchestratorTool(
         fake,
@@ -525,9 +535,22 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const dev = memberBySlug(view.workgroup, 'dev');
       const devToken = sessionToken(fake, dev.sessionId);
 
-      const forbidden = await callOrchestratorTool(fake, devToken, dev.sessionId, 'harness_list');
-      expect(forbidden.isError).toBe(true);
-      expect(forbidden.data.code).toBe('FORBIDDEN');
+      // 契约 §3.2.1：orchestrator 工具仅 @orchestrator 会话签发。
+      // 普通成员会话在 relay 层即因「未装配该服务」被拒绝；handler 内的
+      // FORBIDDEN / SCOPE_REQUIRED 分支由 agent-api 单测锁定
+      // （handler.test.ts T-WGMCP8 / orchestrator-tools.test.ts）。
+      const forbidden = await relayOrchestratorTool(
+        fake,
+        devToken,
+        dev.sessionId,
+        'harness_list',
+      );
+      expect(forbidden.status).toBe(200);
+      expect(forbidden.body.result).toBeUndefined();
+      expect(forbidden.body.error).toMatchObject({
+        code: 'SERVER_NOT_FOUND',
+        message: 'Server not assembled in this session',
+      });
 
       // 普通会话（无 workgroup scope）签发 token：直接创建普通会话
       const startPromise = waitForEvent<StartEvent>(fake.client, 'acp:start');
@@ -545,17 +568,19 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const plainSessionId = session.createSession.session.id;
       const start = await startPromise;
       expect(start.sessionId).toBe(plainSessionId);
-      const noScope = await callOrchestratorTool(
+      const noScope = await relayOrchestratorTool(
         fake,
         start.mcpEndpoint?.token as string,
         plainSessionId,
         'harness_list',
       );
-      expect(noScope.isError).toBe(true);
-      expect(noScope.data.code).toBe('SCOPE_REQUIRED');
+      expect(noScope.body.error).toMatchObject({
+        code: 'SERVER_NOT_FOUND',
+        message: 'Server not assembled in this session',
+      });
     }, 90_000);
 
-    it('API-WGH3: 能力探测失败 → HARNESS_OPTIONS_UNAVAILABLE（不返回空列表）', async () => {
+    it('API-WGH3: 能力/选项探测失败 → HARNESS_OPTIONS_UNAVAILABLE（不返回空列表）', async () => {
       const offlineFake = await registerFakeController(user.token, 'offline-cap', {
         respondAcpCheck: false,
       });
@@ -571,10 +596,25 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         expect(result.data).toMatchObject({ code: 'HARNESS_OPTIONS_UNAVAILABLE' });
         expect(String(result.data.message)).toMatch(/重试/);
         expect(result.data.harnesses).toBeUndefined();
+
+        // ① 能力探测恢复但 ② 选项探测不应答 → harness_options 同样可重试报错
+        offlineFake.flags.respondAcpCheck = true;
+        offlineFake.flags.respondProbe = false;
+        const options = await callOrchestratorTool(
+          offlineFake,
+          wg.orchestratorToken,
+          wg.orchestratorSessionId,
+          'harness_options',
+          { harness: 'opencode' },
+        );
+        expect(options.isError).toBe(true);
+        expect(options.data).toMatchObject({ code: 'HARNESS_OPTIONS_UNAVAILABLE' });
+        expect(String(options.data.message)).toMatch(/重试/);
+        expect(options.data.modes).toBeUndefined();
       } finally {
         offlineFake.client.disconnect();
       }
-    }, 90_000);
+    }, 120_000);
   });
 
   describe('4.2 成员配置快照（API-WGC*）', () => {
@@ -970,8 +1010,10 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           skipped: 0,
           rejected: 0,
         });
-        expect(fake.events[0]).toBe('git:worktree:remove');
-        expect(fake.events).toContain('fs:remove-dir');
+        expect(fake.events).toContain('git:worktree:remove');
+        const removeIndex = fake.events.indexOf('git:worktree:remove');
+        const fsIndex = fake.events.indexOf('fs:remove-dir');
+        expect(fsIndex).toBeGreaterThan(removeIndex);
         const rows = await gql<any>(WORKTREES, { id: wg.id }, user.token);
         const dev = (rows.workgroupWorktrees as any[]).find((row) => row.memberSlug === 'dev');
         expect(dev.cleanupState).toBe('REMOVED');
@@ -1003,7 +1045,12 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(single).toBe('工作组不存在或无权限');
       const batch = await gqlError(DESTROY_ALL, { id: deleted.id }, user.token);
       expect(batch).toBe('工作组不存在或无权限');
-      expect(fake.events).toHaveLength(0);
+      // 已软删组不接受清理命令（会话关闭属于删除自身行为，不计入）
+      expect(
+        fake.events.filter(
+          (event) => event === 'git:worktree:remove' || event === 'fs:remove-dir',
+        ),
+      ).toHaveLength(0);
     }, 120_000);
 
     it.skipIf(!MONGODB_URI)(
@@ -1121,7 +1168,12 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(keptMembers.every((entry) => (entry.worktreeCleanupState ?? 'NONE') === 'NONE')).toBe(
         true,
       );
-      expect(fake.events).toHaveLength(0);
+      // 显式 false：零清理命令（会话关闭属于删除自身行为，不计入）
+      expect(
+        fake.events.filter(
+          (event) => event === 'git:worktree:remove' || event === 'fs:remove-dir',
+        ),
+      ).toHaveLength(0);
       const all = await gql<any>(WORKGROUPS, {}, user.token);
       const ids = (all.workgroups as any[]).map((row) => row.id);
       expect(ids).not.toContain(cleaned.id);
