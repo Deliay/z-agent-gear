@@ -2,15 +2,24 @@ import { GraphQLError } from 'graphql';
 import {
   WorkgroupError,
   workgroupService,
+  normalizeMemberAgentConfig,
   type WorkgroupMessageView,
   type WorkgroupView,
 } from '../../services/workgroup/service.js';
+import {
+  destroyGroupWorktrees,
+  destroyMemberWorktree,
+  listWorkgroupWorktrees,
+  type WorkgroupWorktreeDestroyResult,
+  type WorkgroupWorktreeView,
+} from '../../services/workgroup/worktree-cleanup.js';
 import type { AuthContext } from './auth.js';
 
 /**
  * 工作组 GraphQL resolvers（契约 `contracts/workgroup.graphql`）。
  *
  * - 写入口 = 角色级写收敛在 MCP + 用户侧 createWorkgroup / sendWorkgroupMessage 两入口；
+ * - 生命周期：archiveWorkgroup / deleteWorkgroup / destroyWorkgroupWorktree(s)；
  * - 未认证统一 `Not authenticated`；其余错误经 `wrap()` 收敛（WorkgroupError 文案透传，
  *   非业务错误一律 `internal error`，不泄露实现细节）。
  */
@@ -34,11 +43,13 @@ export const workgroupResolvers = {
   Query: {
     workgroups: async (
       _parent: unknown,
-      _args: unknown,
+      args: { archived?: boolean | null },
       context: AuthContext,
     ): Promise<WorkgroupView[]> => {
       const userId = requireUser(context);
-      return wrap(() => workgroupService.listViews(userId));
+      return wrap(() =>
+        workgroupService.listViews(userId, args.archived ?? undefined),
+      );
     },
     workgroup: async (
       _parent: unknown,
@@ -55,6 +66,14 @@ export const workgroupResolvers = {
     ): Promise<{ id: string; body: string } | null> => {
       const userId = requireUser(context);
       return wrap(() => workgroupService.getMessageBodyForUser(userId, args.id));
+    },
+    workgroupWorktrees: async (
+      _parent: unknown,
+      args: { id: string },
+      context: AuthContext,
+    ): Promise<WorkgroupWorktreeView[]> => {
+      const userId = requireUser(context);
+      return wrap(() => listWorkgroupWorktrees(userId, args.id));
     },
   },
   Mutation: {
@@ -109,19 +128,48 @@ export const workgroupResolvers = {
     },
     archiveWorkgroup: async (
       _parent: unknown,
-      args: { id: string },
+      args: { id: string; destroyWorktrees?: boolean | null },
       context: AuthContext,
     ): Promise<WorkgroupView> => {
       const userId = requireUser(context);
-      return wrap(() => workgroupService.archive(userId, args.id));
+      return wrap(() =>
+        workgroupService.archive(userId, args.id, {
+          destroyWorktrees: args.destroyWorktrees === true,
+        }),
+      );
     },
     deleteWorkgroup: async (
       _parent: unknown,
-      args: { id: string },
+      args: { id: string; destroyWorktrees?: boolean | null },
       context: AuthContext,
     ): Promise<boolean> => {
       const userId = requireUser(context);
-      return wrap(() => workgroupService.delete(userId, args.id));
+      return wrap(() =>
+        workgroupService.delete(userId, args.id, {
+          destroyWorktrees: args.destroyWorktrees !== false,
+        }),
+      );
     },
+    destroyWorkgroupWorktree: async (
+      _parent: unknown,
+      args: { id: string; memberId: string },
+      context: AuthContext,
+    ): Promise<WorkgroupWorktreeDestroyResult> => {
+      const userId = requireUser(context);
+      return wrap(() => destroyMemberWorktree(userId, args.id, args.memberId));
+    },
+    destroyWorkgroupWorktrees: async (
+      _parent: unknown,
+      args: { id: string },
+      context: AuthContext,
+    ): Promise<WorkgroupWorktreeDestroyResult> => {
+      const userId = requireUser(context);
+      return wrap(() => destroyGroupWorktrees(userId, args.id));
+    },
+  },
+  /** Mongoose 嵌套子文档空对象物化归一（backend-rules）：缺 acpServerType → null（继承） */
+  WorkgroupMember: {
+    agentConfig: (parent: { agentConfig?: unknown }) =>
+      normalizeMemberAgentConfig(parent?.agentConfig),
   },
 };

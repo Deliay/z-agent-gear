@@ -5,13 +5,13 @@ import {
   BATCH_SIZE,
   backfillSessionReviewTenants,
   name as migrationName,
-} from './033-session-review-tenant-backfill.js';
+} from './034-session-review-tenant-backfill.js';
 
 let server: MongoMemoryServer;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri('agent-api-migration-033-test'));
+  await mongoose.connect(server.getUri('agent-api-migration-034-test'));
 }, 60_000);
 
 afterAll(async () => {
@@ -59,9 +59,9 @@ async function seedReview(
   return reviewId;
 }
 
-describe('migration 033-session-review-tenant-backfill', () => {
+describe('migration 034-session-review-tenant-backfill', () => {
   it('exposes the migration name', () => {
-    expect(migrationName).toBe('033-session-review-tenant-backfill');
+    expect(migrationName).toBe('034-session-review-tenant-backfill');
   });
 
   it('回填 sessionreviews.tenantId 为所属会话租户，仅改 tenantId、保留 userId', async () => {

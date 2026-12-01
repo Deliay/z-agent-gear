@@ -18,7 +18,7 @@ type: Permanent
 
 ### 1.1 背景
 
-本次交付物为 `servers/agent-api`（`sessionReviews` 读口径增量）与 `apps/agent-web`（侧边栏 Review 收纳行）两个发布单元。含 1 个幂等回填迁移（迁移 033）、无新增环境变量、无基础设施变更。风险集中在**发布顺序**：新前端依赖 GraphQL 新参数 `statuses`，旧后端会拒绝该参数。
+本次交付物为 `servers/agent-api`（`sessionReviews` 读口径增量）与 `apps/agent-web`（侧边栏 Review 收纳行）两个发布单元。含 1 个幂等回填迁移（迁移 034）、无新增环境变量、无基础设施变更。风险集中在**发布顺序**：新前端依赖 GraphQL 新参数 `statuses`，旧后端会拒绝该参数。
 
 ### 1.2 目标
 
@@ -42,7 +42,7 @@ flowchart LR
     end
     W -->|"GraphQL statuses 参数（硬依赖）"| A
     W -->|SSE session_review_*（既有）| A
-    A --> DB[(MongoDB sessionreviews<br/>迁移 033 幂等回填)]
+    A --> DB[(MongoDB sessionreviews<br/>迁移 034 幂等回填)]
     A --> R[(Redis<br/>沿用既有通道，无新增键)]
 ```
 
@@ -98,13 +98,13 @@ flowchart TD
 |---|---|---|
 | UI 交互/样式问题 | 仅回滚 `agent-web` | 新后端对旧前端**完全向后兼容**（`statuses` 可选、`sessionTitle` 为增强字段），可长期停留 |
 | 后端查询异常 | **先回滚 `agent-web`，再回滚 `agent-api`** | 顺序不可反：旧后端不识别 `statuses` 参数会让新前端展开列表报错 |
-| 数据层异常 | 不适用 | 迁移 033 仅做幂等对齐（`tenantId` 收敛到会话租户），无破坏性操作；回滚代码后数据仍正确 |
+| 数据层异常 | 不适用 | 迁移 034 仅做幂等对齐（`tenantId` 收敛到会话租户），无破坏性操作；回滚代码后数据仍正确 |
 
 回滚验证判据：API 冒烟基线（§3.1 第 3/4 条）与 UI 冒烟旧版行为恢复；无残留告警。
 
 ## 5. 迁移执行顺序
 
-**本次 1 个幂等数据回填迁移（`033-session-review-tenant-backfill`）**：
+**本次 1 个幂等数据回填迁移（`034-session-review-tenant-backfill`）**：
 
 - 执行时机：agent-api 启动时由 `runMigrations` 自动执行（在 032 之后，早于对外服务就绪）；
 - 作用：把 `sessionreviews.tenantId` 与所属 `sessions.tenantId` 对齐（历史 MCP 创建链路无 ALS，曾落成 `userId`）；只改 `tenantId`，不动 `userId`；
@@ -163,7 +163,7 @@ aspire/AgentGear.AppHost/     # 编排不变（无新增服务/端口/环境变�
 
 - [ ] 上线单按序执行完成，冒烟清单全过
 - [ ] 回滚路径演练确认（至少完成「回滚 agent-web」桌面推演）
-- [ ] 迁移 033 自动执行且日志确认（`session review tenant backfill completed`），零新增环境变量
+- [ ] 迁移 034 自动执行且日志确认（`session review tenant backfill completed`），零新增环境变量
 - [ ] 监控面板与告警规则就位，观察期无新增告警
 
 ## 11. 相关文档

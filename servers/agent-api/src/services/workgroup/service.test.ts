@@ -729,6 +729,35 @@ describe('WorkgroupService 归档与删除（T-WG6）', () => {
     expect(await workgroupService.get(USER_ID, workgroupId)).toBeNull();
   });
 
+  it('全局工作区 developer（只读）：archive/delete 一律拒绝且零副作用', async () => {
+    const { workgroupId } = await createGroup();
+    const readOnlyContext = {
+      id: '507f1f77bcf86cd7994390aa',
+      tenantId: '507f1f77bcf86cd7994390bb',
+      type: 'global' as const,
+      role: 'developer' as const,
+      readOnly: true,
+      globalWorkspaceId: '507f1f77bcf86cd7994390aa',
+    };
+    await runWithWorkspace(readOnlyContext, async () => {
+      await expect(
+        workgroupService.archive(USER_ID, workgroupId, { destroyWorktrees: true }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'global workspace is read-only' });
+      await expect(workgroupService.delete(USER_ID, workgroupId)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'global workspace is read-only',
+      });
+    });
+
+    // 零副作用：不归档、不关会话、不置 DESTROYED、不软删
+    expect(sessionService.close).not.toHaveBeenCalled();
+    const row = await Workgroup.findById(workgroupId).lean();
+    expect(row).toMatchObject({ status: 'ACTIVE' });
+    expect(row!.deletedAt ?? null).toBeNull();
+    const members = await WorkgroupMember.find({ workgroupId }).lean();
+    expect(members.every((member) => member.state !== 'DESTROYED')).toBe(true);
+  });
+
   it('归档后拒绝继续发消息/创建角色', async () => {
     const { workgroupId } = await createGroup();
     await workgroupService.archive(USER_ID, workgroupId);

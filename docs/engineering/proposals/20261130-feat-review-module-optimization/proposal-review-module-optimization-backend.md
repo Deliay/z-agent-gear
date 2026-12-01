@@ -101,7 +101,7 @@ sessionReviews(status: SessionReviewStatus, statuses: [SessionReviewStatus!], se
 
 ### 4.2 迁移
 
-**1 个迁移（`033-session-review-tenant-backfill`，幂等数据回填，无字段/索引变更）**。
+**1 个迁移（`034-session-review-tenant-backfill`，幂等数据回填，无字段/索引变更）**。
 
 - `statuses` 过滤走 `$in` 直接命中既有 `{userId,status,createdAt}` 复合索引，`sessionTitle` 为查询派生不落库。
 - 回填背景：团队工作区下 MCP `review` 创建链路没有请求 ALS，`applyTenantScope` 曾把 `sessionreviews.tenantId`
@@ -178,7 +178,7 @@ sequenceDiagram
 
 - 新增 `services/workspace-context.ts#userOwnedFilter(userId)`：有请求工作区上下文返回 `{ userId, tenantId }`，无上下文返回 `{ userId }`；`listByUser` / `findById` / `submit` 统一使用，替换会放大可见范围的 `tenantActorFilter`。
 - MCP `review` 创建链路保留「显式继承 `session.tenantId`」（`services/session-preview-tools.ts`），避免团队工作区写入被 tenant-scope 回退成个人租户；但读写归属始终以 `userId` 为主。
-- 迁移 `033-session-review-tenant-backfill` 对齐存量 `sessionreviews.tenantId` 与会话租户（见 §4.2）。
+- 迁移 `034-session-review-tenant-backfill` 对齐存量 `sessionreviews.tenantId` 与会话租户（见 §4.2）。
 
 ## 6. 技术决策
 
@@ -214,7 +214,7 @@ servers/agent-api/
 │   │   ├── session-review-service.ts   # listByUser statuses/上限口径 + userOwnedFilter 归属
 │   │   └── session-title.ts            # enrichSessionTitles（新增或并入 service）
 │   ├── migrations/
-│   │   └── 033-session-review-tenant-backfill.ts  # 存量 tenantId 对齐会话租户（幂等）
+│   │   └── 034-session-review-tenant-backfill.ts  # 存量 tenantId 对齐会话租户（幂等）
 │   └── models/session-review.ts        # 字段/索引不动（仅归属注释更正）
 └── tests（单测随文件 __tests__/同级 *.test.ts）
 tests/api/src/agent-api/session-review.test.ts   # T-API-SR 系列扩展
@@ -230,7 +230,7 @@ tests/api/src/agent-api/session-review.test.ts   # T-API-SR 系列扩展
 | service 单测 | T-SR12/T-SR13（`runWithWorkspace` 下 list/detail/submit 过滤含 `userId`，同租户他人不可读/不可提交） | 归属与越权红线 |
 | service 单测 | T-SR10（`enrichSessionTitles` 批量回填与缺失 null）、T-SPT7（MCP 创建继承 `session.tenantId`） | 新行为 |
 | service 单测 | T-SR1~T-SR6（既有） | 零回归基线：创建/提交 CAS/双提交/超时/会话关闭取消/排序上限 |
-| migration 单测 | T-MIG33（对齐/跳过/幂等/跨批次） | 存量回填 |
+| migration 单测 | T-MIG34（对齐/跳过/幂等/跨批次） | 存量回填 |
 | schema 守卫 | T-SR11（契约-schemas `statuses` 双写一致） | 防漂移 |
 | API 集成 | T-API-SR7~SR16（见 `spec-review-module-optimization-api.md`） | 端到端读口径 + SSE + 跨租户/同租户双成员隔离 |
 
@@ -254,7 +254,7 @@ pnpm test -- session-review
 - [ ] `sessionTitle` 三类查询统一补齐、缺失为 `null`（T-SR10 / T-API-SR10）
 - [ ] 不带 `statuses` 的既有查询零回归（T-API-SR1~SR6 全绿）
 - [ ] 归属与多租户隔离不变（T-API-SR12 跨租户 / T-API-SR16 同租户双成员：均不可读、不可提交）
-- [ ] 存量 `sessionreviews.tenantId` 已由迁移 033 幂等对齐（T-MIG33）
+- [ ] 存量 `sessionreviews.tenantId` 已由迁移 034 幂等对齐（T-MIG34）
 - [ ] 会话关闭自动取消后不计入待审查（T-API-SR13）
 - [ ] 契约与 schema 双写守卫通过；领域模型口径已同步
 

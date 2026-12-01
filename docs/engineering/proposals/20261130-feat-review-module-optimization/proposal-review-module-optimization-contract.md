@@ -137,7 +137,7 @@ sessionReviews(status: SessionReviewStatus, statuses: [SessionReviewStatus!], se
 | `contracts/home.graphql` | `HomeOverview.sessionReviews`（PENDING 在前、上限 20、单分支降级 `[]`）不变——它是收纳行**可见性判定**与首页关注列表、ActivityRail 徽标的既有数据源 |
 | MCP `review` 工具 | 入参 `files`（≤50、越界剔除、去重）、`summary`；回执 `{file_reviews, comment, status: 'Approve'\|'Reject'\|'Comment'}` 与取消回执 `{cancelled: true, reason}` 不变；长等待 `MCP_REVIEW_TIMEOUT_MS`（默认 1 800 000 ms）不变 |
 | `submitSessionReview` / `sessionFileContent` | 行为与错误文案不变 |
-| 数据模型 / 索引 / 迁移 | **无字段/索引变更**；复用迁移 023 的 `{userId,status,createdAt}`、`{sessionId,status}`；新增 1 个幂等数据回填迁移 `033-session-review-tenant-backfill`（仅对齐存量 `tenantId`，不改字段/索引/可见性） |
+| 数据模型 / 索引 / 迁移 | **无字段/索引变更**；复用迁移 023 的 `{userId,status,createdAt}`、`{sessionId,status}`；新增 1 个幂等数据回填迁移 `034-session-review-tenant-backfill`（仅对齐存量 `tenantId`，不改字段/索引/可见性） |
 
 ### 3.5 鉴权与多租户边界（冻结）
 
@@ -158,7 +158,7 @@ flowchart LR
 
 ## 4. 数据模型
 
-无字段/索引变更。`sessionreviews` 集合字段、索引（迁移 023）与状态机（PENDING → APPROVED / REJECTED / COMMENTED / CANCELLED）全部冻结，详见 `docs/knowledges/domain/50-会话与交互/01-聚合与实体.md`。`sessionTitle` 为**查询派生字段**（不落库）。新增迁移 033 为幂等数据回填（对齐存量 `sessionreviews.tenantId` 与 `sessions.tenantId`），不改字段/索引。
+无字段/索引变更。`sessionreviews` 集合字段、索引（迁移 023）与状态机（PENDING → APPROVED / REJECTED / COMMENTED / CANCELLED）全部冻结，详见 `docs/knowledges/domain/50-会话与交互/01-聚合与实体.md`。`sessionTitle` 为**查询派生字段**（不落库）。新增迁移 034 为幂等数据回填（对齐存量 `sessionreviews.tenantId` 与 `sessions.tenantId`），不改字段/索引。
 
 ## 5. 技术实现方案（契约侧）
 

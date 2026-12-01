@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 import { logger } from '../observability/logger.js';
 
-const log = logger.child({ component: 'migration/033-session-review-tenant-backfill' });
+const log = logger.child({ component: 'migration/034-session-review-tenant-backfill' });
 
-export const name = '033-session-review-tenant-backfill';
+export const name = '034-session-review-tenant-backfill';
 
 /** 单批扫描行数（按 `_id` 升序游标，避免一次性把集合读入内存）。 */
 export const BATCH_SIZE = 500;
@@ -22,7 +22,7 @@ export interface SessionReviewTenantBackfillResult {
 }
 
 /**
- * 迁移 033：把 `sessionreviews.tenantId` 对齐到所属 `sessions.tenantId`（幂等可重跑）。
+ * 迁移 034：把 `sessionreviews.tenantId` 对齐到所属 `sessions.tenantId`（幂等可重跑）。
  *
  * 背景：团队工作区下 MCP `review` 创建链路没有请求 ALS 上下文，`applyTenantScope` 曾把
  * `tenantId` 落成 `userId`（个人租户），与 `sessions.tenantId`（团队租户）不一致。本需求把

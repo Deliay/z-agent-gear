@@ -15,6 +15,7 @@ import {
   validateArgName,
   validateHeaderKey,
   validateQueryKey,
+  stripTypename,
 } from '@/lib/custom-tool'
 import ArgsListEditor, { type ArgsListItem } from '@/components/common/args-list-editor/ArgsListEditor'
 import FragmentEditor from '@/components/common/fragment-editor/FragmentEditor'
@@ -185,13 +186,15 @@ export default function CustomToolDialog({
     }))
 
     if (form.type === 'prompt') {
-      await onSubmit({
-        name: form.name.trim(),
-        description: form.description.trim() || null,
-        type: 'prompt',
-        args,
-        prompt: form.prompt,
-      })
+      await onSubmit(
+        stripTypename({
+          name: form.name.trim(),
+          description: form.description.trim() || null,
+          type: 'prompt',
+          args,
+          prompt: form.prompt,
+        }),
+      )
       return
     }
 
@@ -222,31 +225,33 @@ export default function CustomToolDialog({
       }
     }
 
-    await onSubmit({
-      name: form.name.trim(),
-      description: form.description.trim() || null,
-      type: 'http',
-      args,
-      http: {
-        method: form.method.trim().toUpperCase(),
-        endpoint,
-        insecure: form.insecure,
-        bodyType: effectiveBodyType,
-        body: effectiveBodyType === 'text' || effectiveBodyType === 'json' ? form.body : undefined,
-        form:
-          effectiveBodyType === 'form'
-            ? form.form
-                .filter((field) => field.key.trim())
-                .map((field) => ({ key: field.key.trim(), type: field.type, value: field.value }))
-            : undefined,
-        headers: form.headers
-          .filter((row) => row.key.trim())
-          .map((row) => ({ key: row.key.trim(), value: row.value })),
-        queries: form.queries
-          .filter((row) => row.key.trim())
-          .map((row) => ({ key: row.key.trim(), value: row.value })),
-      },
-    })
+    await onSubmit(
+      stripTypename({
+        name: form.name.trim(),
+        description: form.description.trim() || null,
+        type: 'http',
+        args,
+        http: {
+          method: form.method.trim().toUpperCase(),
+          endpoint,
+          insecure: form.insecure,
+          bodyType: effectiveBodyType,
+          body: effectiveBodyType === 'text' || effectiveBodyType === 'json' ? form.body : undefined,
+          form:
+            effectiveBodyType === 'form'
+              ? form.form
+                  .filter((field) => field.key.trim())
+                  .map((field) => ({ key: field.key.trim(), type: field.type, value: field.value }))
+              : undefined,
+          headers: form.headers
+            .filter((row) => row.key.trim())
+            .map((row) => ({ key: row.key.trim(), value: row.value })),
+          queries: form.queries
+            .filter((row) => row.key.trim())
+            .map((row) => ({ key: row.key.trim(), value: row.value })),
+        },
+      }),
+    )
   }
 
   const keyValueEditor = (

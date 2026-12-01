@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import type { Socket } from 'socket.io-client';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace } from './helpers';
 
-const statusBadge = () => '.px-2.py-1.text-xs.font-medium.rounded-full';
+const statusBadge = () => '[data-testid="session-status-badge"]';
 
 interface ExportCaptureWindow {
   __exportedMarkdown: string | null;
@@ -384,6 +384,38 @@ test.describe('Session Rendering', () => {
       expect(content).toContain(`export-history-${i}`);
     }
     expect(content.match(/export-history-/g)).toHaveLength(30);
+
+    session.disconnect();
+  });
+
+  test('E2E-CREN11 消息区底部间距（#653）', async ({ page }) => {
+    const session = await setupSession(page, '/tmp/e2e-cren11');
+
+    for (let i = 0; i < 20; i++) {
+      inject(session.socket, session.sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: `cren11-message-${i}`,
+        content: { type: 'text', text: `bottom-gap-${i}` },
+      });
+    }
+    await expect(page.getByText('bottom-gap-19', { exact: true })).toBeVisible({ timeout: 10000 });
+
+    const container = page.getByTestId('message-scroll-container');
+    // #653：滚动容器不应再用超大底部内边距为输入框「让位」（输入框本就位于滚动容器之外）
+    const paddingBottom = await container.evaluate((el) => getComputedStyle(el).paddingBottom);
+    expect(paddingBottom).toBe('16px');
+
+    // 视口贴底时，最后一条消息与输入岛之间的间距应保持在常规 p-4 量级
+    await expect
+      .poll(async () => container.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight), { timeout: 5000 })
+      .toBeLessThan(5);
+    const gap = await page.evaluate(() => {
+      const lastMessage = document.querySelector('[data-testid="message-scroll-container"]')?.lastElementChild;
+      const inputIsland = document.querySelector('[data-testid="input-island"]');
+      if (!lastMessage || !inputIsland) return Number.POSITIVE_INFINITY;
+      return inputIsland.getBoundingClientRect().top - lastMessage.getBoundingClientRect().bottom;
+    });
+    expect(gap).toBeLessThanOrEqual(40);
 
     session.disconnect();
   });
