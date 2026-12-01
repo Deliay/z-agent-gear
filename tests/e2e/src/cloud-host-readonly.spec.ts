@@ -110,7 +110,7 @@ async function runReadonlyScenario(page: Page, options: { deletedAt: Date | null
 
     await expect(page.getByTestId('cloud-host-readonly-notice')).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('cloud-host-readonly-notice')).toContainText('云电脑已销毁');
-    await expect(page.getByRole('textbox')).toHaveCount(0);
+    await expect(page.getByRole('main').getByRole('textbox')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /继续/ })).toHaveCount(0);
     await expect(page.getByText(historyText)).toBeVisible({ timeout: 15000 });
   } finally {

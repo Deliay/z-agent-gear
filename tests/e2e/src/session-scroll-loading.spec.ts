@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { gqlRequest, registerUser, createControllerKey, registerController, loginViaUI, createWorkspace, createSession, type FakeController } from './helpers';
 
-const statusBadge = () => '.px-2.py-1.text-xs.font-medium.rounded-full';
+const statusBadge = () => '[data-testid="session-status-badge"]';
 const messageContainer = () => '.overflow-y-auto.bg-background';
 
 test.describe('Session Scroll Loading', () => {

@@ -55,7 +55,7 @@ async function gqlJson(
 async function openSettings(page: Page): Promise<{ token: string; username: string }> {
   const { token, username } = await registerUser(page);
   await loginViaUI(page, username);
-  await page.goto('/settings');
+  await page.goto('/settings?category=mcp');
   await expect(page.locator('#custom-mcp-section')).toBeVisible({ timeout: 20000 });
   return { token, username };
 }
@@ -83,7 +83,7 @@ async function createViaUi(
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: '新增自定义 MCP' })).toBeVisible();
   await dialog.getByLabel('名称', { exact: true }).fill(options.name);
-  await dialog.getByLabel('endpoint', { exact: true }).fill(options.endpoint);
+  await dialog.getByLabel('服务地址', { exact: true }).fill(options.endpoint);
 
   if (options.auth === 'bearer') {
     await dialog.getByRole('radio', { name: 'Bearer Token' }).check();
@@ -99,7 +99,7 @@ async function createViaUi(
         await select.selectOption({ label: options.selectLabel });
       }
     } else {
-      await dialog.getByLabel('Bearer token', { exact: true }).fill(options.token ?? '');
+      await dialog.getByLabel('Bearer 令牌', { exact: true }).fill(options.token ?? '');
     }
   }
 
@@ -108,7 +108,7 @@ async function createViaUi(
 }
 
 test.describe('Settings Custom MCP E2E', () => {
-  test('E2E-CMCP1: 区块结构与新增（无验证）→ 列表展示名称 / endpoint / 验证方式', async ({ page }) => {
+  test('E2E-CMCP1: 区块结构与新增（无验证）→ 列表展示名称 / endpoint / 验证方式', { tag: '@smoke' }, async ({ page }) => {
     const { token } = await openSettings(page);
     const section = page.locator('#custom-mcp-section');
 
@@ -151,7 +151,7 @@ test.describe('Settings Custom MCP E2E', () => {
     const entryId = entry.data.createValutEntry.id as string;
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=mcp');
     const section = page.locator('#custom-mcp-section');
     await expect(section).toBeVisible({ timeout: 20000 });
 
@@ -246,7 +246,7 @@ test.describe('Settings Custom MCP E2E', () => {
     const refId = refMcp.data.createCustomMcpServer.id as string;
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=mcp');
     const section = page.locator('#custom-mcp-section');
     await expect(section).toBeVisible({ timeout: 20000 });
 
@@ -309,7 +309,7 @@ test.describe('Settings Custom MCP E2E', () => {
 
     try {
       await loginViaUI(page, username);
-      await page.goto('/settings');
+      await page.goto('/settings?category=mcp');
       const section = page.locator('#custom-mcp-section');
       await expect(section).toBeVisible({ timeout: 20000 });
 
@@ -344,7 +344,7 @@ test.describe('Settings Custom MCP E2E', () => {
   test('E2E-CMCP5: 「MCP 代理」入口三处已移除，MCP 管理区块零回归', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=mcp');
     await expect(page.locator('#mcp-section')).toBeVisible({ timeout: 20000 });
 
     // 移除断言（F8：标题 / 导航组 / Proxy Key 区块与相关文案）

@@ -128,7 +128,7 @@ test.describe('Settings Controller E2E', () => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
 
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
   });
@@ -136,7 +136,7 @@ test.describe('Settings Controller E2E', () => {
   test('should show controller management navigation', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const nav = page.locator('nav[aria-label="设置导航"]');
@@ -147,7 +147,7 @@ test.describe('Settings Controller E2E', () => {
   test('should show controller section with Key and Controller cards', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -160,7 +160,7 @@ test.describe('Settings Controller E2E', () => {
   test('should show key card with generate button and empty state', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -172,7 +172,7 @@ test.describe('Settings Controller E2E', () => {
   test('should show controller card with empty state', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -180,10 +180,10 @@ test.describe('Settings Controller E2E', () => {
     await expect(section.getByText(/暂无控制器/)).toBeVisible();
   });
 
-  test('should generate key directly and show in key list', async ({ page }) => {
+  test('should generate key directly and show in key list', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -196,7 +196,7 @@ test.describe('Settings Controller E2E', () => {
   test('should show revoke and rename buttons for generated keys', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -209,7 +209,7 @@ test.describe('Settings Controller E2E', () => {
   test('should scroll to controller section from navigation', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
@@ -220,7 +220,7 @@ test.describe('Settings Controller E2E', () => {
   test('should show regenerate key button for bound controllers', async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -237,7 +237,7 @@ test.describe('Settings Controller E2E', () => {
   test('should regenerate key and show unbound controller', async ({ page }) => {
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -258,7 +258,7 @@ test.describe('Settings Controller E2E', () => {
 
     // Verify new key dialog appears
     await expect(page.getByRole('heading', { name: '新Key已生成' })).toBeVisible({ timeout: 5000 });
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByRole('button', { name: '关闭' }).first().click();
 
     // Verify controller shows as unbound (poll interval is 15s)
     await expect(section.getByText('未绑定').first()).toBeVisible({ timeout: 20000 });
@@ -270,7 +270,7 @@ test.describe('Settings Controller E2E', () => {
     test.setTimeout(120000);
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
     const section = page.locator('#controller-section');
@@ -291,7 +291,7 @@ test.describe('Settings Controller E2E', () => {
     const newKeyText = await page.locator('code').textContent();
     expect(newKeyText).toMatch(/^zag_k_/);
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByRole('button', { name: '关闭' }).first().click();
 
     // Step 3: Verify controller shows as unbound (poll interval is 15s)
     await expect(section.getByText('未绑定').first()).toBeVisible({ timeout: 20000 });
@@ -312,7 +312,7 @@ test.describe('Settings Controller E2E', () => {
     expect(secondNewKeyText).toMatch(/^zag_k_/);
     expect(secondNewKeyText).not.toBe(newKeyText);
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByRole('button', { name: '关闭' }).first().click();
 
     // Verify controller shows as unbound again (poll interval is 15s)
     await expect(section.getByText('未绑定').first()).toBeVisible({ timeout: 20000 });
@@ -334,7 +334,7 @@ test.describe('Settings Controller E2E', () => {
       fake = await registerFakeController(rawKey);
 
       await loginViaUI(page, username);
-      await page.click('a[href="/settings"]');
+      await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
       await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
       const section = page.locator('#controller-section');

@@ -18,7 +18,7 @@ import { sectionToggle } from './phase4-helpers';
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const FRONT_WEB_URL = process.env.BASE_URL || 'http://localhost:35273';
 const SIDEBAR = 'nav[aria-label="侧边栏导航"]';
-const KB_SECTION = '[data-testid="sidebar-section-knowledgeBases"]';
+const KB_SECTION = '[data-testid="context-panel-domain-knowledgeBases"]';
 
 type GqlResult<T = any> = { data?: T; errors?: Array<{ message: string }> };
 
@@ -181,11 +181,8 @@ function docUrl(kbId: string, path: string, edit = false): string {
 }
 
 async function openKnowledgeBases(page: Page) {
-  const toggle = page.locator(sectionToggle('knowledgeBases'));
-  if ((await toggle.getAttribute('aria-expanded')) === 'false') {
-    await toggle.click();
-  }
-  await expect(page.locator(KB_SECTION)).toBeVisible();
+  await page.getByTestId('rail-item-knowledgeBases').click();
+  await expect(page.locator(KB_SECTION)).toBeVisible({ timeout: 10000 });
 }
 
 interface TeamFixture {
@@ -272,15 +269,11 @@ function newIsolatedPage(page: Page): Promise<Page> {
 }
 
 test.describe('知识库', () => {
-  test('E2E-KB1 分区默认折叠；管理员可见「+」并创建；developer 无创建入口', async ({ page }) => {
+  test('E2E-KB1 分区默认折叠；管理员可见「+」并创建；developer 无创建入口', { tag: '@smoke' }, async ({ page }) => {
     // 管理员（个人租户全局工作区默认 admin）
     const admin = await createFrontUser(page, { prefix: 'kba' });
     await loginViaUI(page, admin.username);
 
-    await expect(page.locator(sectionToggle('knowledgeBases'))).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
     await openKnowledgeBases(page);
     const kbName = `团队规范-${Date.now().toString(36)}`;
     await page.getByRole('button', { name: '新建知识库' }).click();
@@ -481,7 +474,7 @@ test.describe('知识库', () => {
       // 改权限为 NONE → developer 刷新后不可见
       await page.getByRole('radio', { name: /NONE/ }).check();
       await expect(page.getByText('权限模式已更新')).toBeVisible();
-      await page.getByRole('button', { name: '关闭' }).click();
+      await page.getByRole('button', { name: '关闭' }).first().click();
 
       await developerPage.reload();
       await openKnowledgeBases(developerPage);

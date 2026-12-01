@@ -210,7 +210,7 @@ test.describe('Session E2E', () => {
     disconnect();
   });
 
-  test('should create session and navigate to session detail', async ({ page }) => {
+  test('should create session and navigate to session detail', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
@@ -246,8 +246,7 @@ test.describe('Session E2E', () => {
     await expect(page.getByText('e2e-test-host').first()).toBeVisible();
     await expect(page.locator('textarea')).toBeVisible();
     await expect(page.getByRole('button', { name: /发送/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: '关闭' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '删除' })).toBeVisible();
+    await expect(page.getByTestId('session-header-desktop-more')).toBeVisible();
 
     disconnect();
   });
@@ -269,7 +268,7 @@ test.describe('Session E2E', () => {
 
     const textarea = page.locator('textarea');
     // Session may have already transitioned to 'idling' via SSE, in which case input is enabled
-    const statusBadge = page.locator('.px-2.py-1.text-xs.font-medium.rounded-full');
+    const statusBadge = page.locator('[data-testid="session-status-badge"]');
     const statusText = await statusBadge.textContent();
     if (statusText !== '空闲' && statusText !== '工作中') {
       await expect(textarea).toBeDisabled();
@@ -294,7 +293,7 @@ test.describe('Session E2E', () => {
     await page.getByRole('button', { name: '创建会话' }).click();
     await expect(page).toHaveURL(/\/sessions\/[a-f0-9]+/, { timeout: 10000 });
 
-    const statusBadge = page.locator('.px-2.py-1.text-xs.font-medium.rounded-full');
+    const statusBadge = page.locator('[data-testid="session-status-badge"]');
     await expect(statusBadge).toBeVisible();
     const statusText = await statusBadge.textContent();
     expect(['创建中', '连接中', '工作中', '空闲']).toContain(statusText);
@@ -317,8 +316,9 @@ test.describe('Session E2E', () => {
     await page.getByRole('button', { name: '创建会话' }).click();
     await expect(page).toHaveURL(/\/sessions\/[a-f0-9]+/, { timeout: 10000 });
 
-    await page.getByRole('button', { name: '关闭' }).click();
-    await expect(page.locator('.px-2.py-1.text-xs.font-medium.rounded-full')).toContainText('已结束', { timeout: 5000 });
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
+    await expect(page.locator('[data-testid="session-status-badge"]')).toContainText('已结束', { timeout: 5000 });
     await expect(page.locator('textarea')).toBeDisabled();
     await expect(page.getByRole('button', { name: '关闭' })).not.toBeVisible();
 
@@ -342,7 +342,8 @@ test.describe('Session E2E', () => {
 
     // 会话详情页即可删除；侧边栏由 15s 轮询更新，不再把「立刻出现链接」作为删除前置条件。
     page.on('dialog', (dialog) => dialog.accept());
-    await page.getByRole('button', { name: '删除' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-delete').click();
     await expect(page).toHaveURL('/sessions', { timeout: 5000 });
     // 删除后会话详情页已退出，列表空态可见
     await expect(page.getByText('暂无会话')).toBeVisible();
@@ -406,7 +407,7 @@ test.describe('Session E2E', () => {
     await expect(page).toHaveURL(/\/sessions\/[a-f0-9]+/, { timeout: 15000 });
 
     const start = await waitForStart(controller.starts);
-    expect(start.mcpEndpoint).toBeUndefined();
+    expect(start.mcpEndpoint?.serverNames ?? []).not.toContain('agent-workflow-admin-tools');
     controller.disconnect();
   });
 
@@ -482,7 +483,8 @@ test.describe('Session E2E', () => {
       await page.getByRole('button', { name: '创建会话' }).click();
       await expect(page).toHaveURL(/\/sessions\/[a-f0-9]+/, { timeout: 15000 });
       const start = await waitForStart(controller.starts);
-      expect(start.mcpEndpoint?.serverNames).toEqual(['agent-workflow-admin-tools']);
+      expect(start.mcpEndpoint?.serverNames).toContain('agent-workflow-admin-tools');
+      expect(start.mcpEndpoint?.serverNames).not.toContain('e2e-extra-mcp');
     } finally {
       await db.collection('mcpservers').deleteOne({ _id: extraId });
       controller.disconnect();

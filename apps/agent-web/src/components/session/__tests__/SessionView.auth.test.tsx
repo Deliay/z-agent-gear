@@ -110,11 +110,15 @@ function emitSse(type: string, data: Record<string, unknown>) {
   lastSource()?.onmessage?.({ data: JSON.stringify({ type, data }) } as MessageEvent);
 }
 
+function hoverBadge() {
+  fireEvent.pointerEnter(screen.getByTestId('session-auth-status-badge'), { pointerType: 'mouse' });
+}
+
 const authMethods = [
   { id: 'env', kind: 'env_var', name: '环境变量', description: '填写 API Key' },
 ];
 
-describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
+describe('SessionView ACP 认证交互（T-HAO-WEB1/6/7）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -123,13 +127,26 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     mockLogout.mockResolvedValue({ data: { logoutAcpSession: true } });
   });
 
-  it('T-WEB4: 初态 authRequired=true 展示引导卡片，认证成功收起并 toast', async () => {
+  it('T-HAO-WEB1: 初态 authRequired=true 不自动弹出，仅徽标「未登录」；悬停后弹出', () => {
     mockQueries(makeSession({ authRequired: true, authMethods }));
     render(<SessionView sessionId="session-1" />);
 
+    const badge = screen.getByTestId('session-auth-status-badge');
+    expect(badge).toHaveTextContent('未登录');
+    expect(badge).toHaveAttribute('data-auth-required', 'true');
+    expect(screen.queryByTestId('session-auth-card')).toBeNull();
+    expect(screen.queryByTestId('session-auth-popover')).toBeNull();
+
+    hoverBadge();
+    expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
     expect(screen.getByTestId('session-auth-card')).toBeInTheDocument();
-    expect(screen.getByTestId('session-auth-status-badge')).toHaveAttribute('data-auth-required', 'true');
-    expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('需要认证');
+  });
+
+  it('T-HAO-WEB1b: 悬停浮层内完成认证 → 徽标「已认证」+ 浮层收起 + toast', async () => {
+    mockQueries(makeSession({ authRequired: true, authMethods }));
+    render(<SessionView sessionId="session-1" />);
+
+    hoverBadge();
     const input = screen.getByTestId('session-auth-input-env') as HTMLInputElement;
     fireEvent.change(input, { target: { value: 'sk-secret' } });
     fireEvent.click(screen.getByTestId('session-auth-submit-env'));
@@ -143,33 +160,45 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     );
     await waitFor(() => expect(screen.queryByTestId('session-auth-card')).toBeNull());
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith('已认证');
-    // PRD 功能点 4：认证状态持久可见（卡片收起后徽标变为「已认证」）
-    expect(screen.getByTestId('session-auth-status-badge')).toHaveAttribute('data-auth-required', 'false');
-    expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('已认证');
+    const badge = screen.getByTestId('session-auth-status-badge');
+    expect(badge).toHaveAttribute('data-auth-required', 'false');
+    expect(badge).toHaveTextContent('已认证');
   });
 
-  it('T-WEB4b: 认证失败展示原因并保留卡片（可重试）', async () => {
+  it('T-HAO-WEB1c: 认证失败展示原因并保留浮层（可重试），收起后重开仍可见', async () => {
     mockAuthenticate.mockResolvedValue({
       data: { authenticateAcpSession: { success: false, authRequired: true, error: 'bad credentials' } },
     });
     mockQueries(makeSession({ authRequired: true, authMethods }));
     render(<SessionView sessionId="session-1" />);
 
-    const input = screen.getByTestId('session-auth-input-env') as HTMLInputElement;
-    fireEvent.change(input, { target: { value: 'wrong' } });
+    hoverBadge();
+    fireEvent.change(screen.getByTestId('session-auth-input-env'), { target: { value: 'wrong' } });
     fireEvent.click(screen.getByTestId('session-auth-submit-env'));
 
     await waitFor(() => expect(screen.getByTestId('session-auth-error')).toHaveTextContent('bad credentials'));
     expect(screen.getByTestId('session-auth-card')).toBeInTheDocument();
+
+    // 移出徽标与浮层后收起，重新悬停仍可见失败原因
+    fireEvent.pointerLeave(screen.getByTestId('session-auth-status-badge'), { pointerType: 'mouse' });
+    await waitFor(() => expect(screen.queryByTestId('session-auth-card')).toBeNull());
+    hoverBadge();
+    expect(screen.getByTestId('session-auth-error')).toHaveTextContent('bad credentials');
   });
 
-  it('T-WEB4c: SSE auth:required 实时出现（无需刷新），auth:changed(false) 实时收起', async () => {
+  it('T-HAO-WEB1d: SSE auth:required 只翻徽标不自动弹出，auth:changed(false) 翻「已认证」并收起', async () => {
     mockQueries(makeSession());
     render(<SessionView sessionId="session-1" />);
-    expect(screen.queryByTestId('session-auth-card')).toBeNull();
+    expect(screen.queryByTestId('session-auth-status-badge')).toBeNull();
 
     emitSse('auth:required', { sessionId: 'session-1', authMethods });
-    await waitFor(() => expect(screen.getByTestId('session-auth-card')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('未登录'),
+    );
+    expect(screen.queryByTestId('session-auth-card')).toBeNull();
+
+    hoverBadge();
+    expect(screen.getByTestId('session-auth-card')).toBeInTheDocument();
 
     emitSse('auth:changed', { sessionId: 'session-1', authRequired: false });
     await waitFor(() => expect(screen.queryByTestId('session-auth-card')).toBeNull());
@@ -178,12 +207,14 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     );
   });
 
-  it('T-WEB4d: SSE auth:changed(authRequired:true, error) 展示失败原因', async () => {
+  it('T-HAO-WEB1e: SSE auth:changed(authRequired:true, error) 展示失败原因', async () => {
     mockQueries(makeSession());
     render(<SessionView sessionId="session-1" />);
 
     emitSse('auth:required', { sessionId: 'session-1', authMethods });
-    await waitFor(() => expect(screen.getByTestId('session-auth-card')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('session-auth-status-badge')).toBeInTheDocument());
+    hoverBadge();
+    expect(screen.getByTestId('session-auth-card')).toBeInTheDocument();
 
     emitSse('auth:changed', { sessionId: 'session-1', authRequired: true, error: 'authorization denied' });
     await waitFor(() =>
@@ -191,27 +222,22 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     );
   });
 
-  it('T-WEB5: 无认证能力会话零新增展示（无卡片、无登出入口）', () => {
+  it('T-HAO-WEB8: 无认证能力会话零新增展示（无徽标、无浮层、无登出入口）', () => {
     mockQueries(makeSession());
     render(<SessionView sessionId="session-1" />);
 
     expect(screen.queryByTestId('session-auth-card')).toBeNull();
     expect(screen.queryByTestId('session-auth-status-badge')).toBeNull();
+    expect(screen.queryByTestId('session-auth-popover')).toBeNull();
     expect(screen.queryByTestId('session-header-logout')).toBeNull();
     expect(screen.queryByTestId('overflow-logout')).toBeNull();
   });
 
-  it('T-WEB3: 登出入口仅 authMethods 非空展示；二次确认后调用 logout 并重现引导', async () => {
+  it('T-HAO-WEB7: 登出成功回到「未登录」不自动弹出，悬停可再认证', async () => {
     mockQueries(makeSession({ authMethods }));
     render(<SessionView sessionId="session-1" />);
 
-    fireEvent.click(screen.getByTestId('session-header-desktop-more'));
-    const logoutButton = await screen.findByTestId('session-header-logout');
-    fireEvent.click(logoutButton);
-
-    // 二次确认：取消不调用
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(mockLogout).not.toHaveBeenCalled();
+    expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('已认证');
 
     fireEvent.click(screen.getByTestId('session-header-desktop-more'));
     fireEvent.click(await screen.findByTestId('session-header-logout'));
@@ -220,7 +246,13 @@ describe('SessionView ACP 认证交互（T-WEB4 / T-WEB5）', () => {
     await waitFor(() =>
       expect(mockLogout).toHaveBeenCalledWith(expect.objectContaining({ variables: { sessionId: 'session-1' } })),
     );
-    await waitFor(() => expect(screen.getByTestId('session-auth-card')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByTestId('session-auth-status-badge')).toHaveTextContent('未登录'),
+    );
+    expect(screen.queryByTestId('session-auth-card')).toBeNull();
+
+    hoverBadge();
+    expect(screen.getByTestId('session-auth-card')).toBeInTheDocument();
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith('已登出');
   });
 });

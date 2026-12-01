@@ -190,7 +190,7 @@ test.describe('工作流节点会话行为', () => {
     test.setTimeout(90000);
     const { token, username } = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="workflows"]').click();
     const section = page.locator('#workflow-section');
     await expect(section).toBeVisible({ timeout: 5000 });

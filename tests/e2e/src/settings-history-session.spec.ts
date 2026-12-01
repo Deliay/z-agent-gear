@@ -172,7 +172,7 @@ test.describe('Settings History Session E2E', () => {
     await createWorkspace(page, controllerId, '/home/user/project', token);
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=controllers');
     await goToConfigPage(page);
 
     const wsButton = page.getByRole('button', { name: '历史会话' });
@@ -189,7 +189,7 @@ test.describe('Settings History Session E2E', () => {
     const ws = await createWorkspace(page, controllerId, '/home/user/project', token);
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=controllers');
     await goToConfigPage(page);
 
     await page.getByRole('button', { name: '历史会话' }).click();
@@ -209,7 +209,7 @@ test.describe('Settings History Session E2E', () => {
     const ws = await createWorkspace(page, controllerId, '/home/user/project', token);
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=controllers');
     await goToConfigPage(page);
 
     await page.getByRole('button', { name: '历史会话' }).click();
@@ -236,13 +236,13 @@ test.describe('Settings History Session E2E', () => {
     await createWorkspace(page, controllerId, '/home/user/project', token);
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=controllers');
     await goToConfigPage(page);
 
     await page.getByRole('button', { name: '历史会话' }).click();
     await expect(page.getByRole('heading', { name: /历史会话/ })).toBeVisible({ timeout: 15000 });
 
-    await expect(page.getByText('ACP Server:')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('ACP 服务：')).toBeVisible({ timeout: 10000 });
     const acpSelect = page.locator('select').first();
     await expect(acpSelect).toBeVisible();
     await expect(acpSelect).toHaveValue('opencode');
@@ -276,13 +276,13 @@ test.describe('Settings History Session E2E', () => {
     const ws2 = await createWorkspace(page, controllerId, '/home/user/empty', token);
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=controllers');
     await goToConfigPage(page);
 
     await page.getByRole('button', { name: '历史会话' }).click();
 
     await expect(page.getByText('该工作目录下没有未导入的历史会话')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole('button', { name: '关闭' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '关闭' }).first()).toBeVisible();
 
     client.disconnect();
   });
@@ -317,7 +317,7 @@ test.describe('Settings History Session E2E', () => {
     await createWorkspace(page, controllerId, '/home/user/acpb-page', token);
 
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=controllers');
     await goToConfigPage(page);
 
     await page.getByRole('button', { name: '历史会话' }).click();

@@ -386,9 +386,17 @@ pnpm run preview  # Preview production build
 - **状态收敛（D7）**：认证状态落 `SessionView` 会话级 state（`authRequired` / `authMethods` / `authSubmittingMethodId` / `authError`）。
   初态取 `GET_SESSION` 的 `Session.authRequired/authMethods`，**只在首次加载时同步一次**（`authInitializedRef`）；
   之后仅由 mutation 结果与 SSE 增量更新，终态单调——认证成功收起后不被后到的 `auth:required`/缓存刷新拉起。
-- **SSE 增量事件**：`SessionView` EventSource switch 新增 `auth:required`（实时出现，`authMethods` 随事件下发）与
-  `auth:changed`（`authRequired=false` 收起；`true` 保留卡片并展示 `error`）。
-- **认证引导卡片**：`components/session/SessionAuthCard.tsx` 嵌入会话内容区顶部（标题栏之下、消息列表之上），
+- **SSE 增量事件**：`SessionView` EventSource switch 新增 `auth:required`（只翻徽标为「未登录」，`authMethods` 随事件下发，
+  **不自动弹出**提示框）与 `auth:changed`（`authRequired=false` 翻「已认证」并强制收起浮层；`true` 保留浮层并展示 `error`）。
+- **认证提示浮层（#664）**：`components/session/SessionAuthPopover.tsx` 承载顶栏「未登录」徽标触发器 + 受控 Popover
+  （`components/ui/popover.tsx`）：悬停/触屏点按/键盘聚焦弹出，指针移出徽标与浮层（悬停桥）、外部点按（pointerdown/mousedown）、
+  页面滚动、Esc、失焦收起；浮层内滚动不会误关。键盘聚焦后按 Tab/Enter/ArrowDown 把焦点送入浮层首个可聚焦控件，
+  可完成全部认证操作；Esc 关闭后等浮层卸载完成再回焦徽标。触屏点按再次点按切换收起；鼠标 hover 已打开后点击不误关
+  （`PopoverTrigger` 的 onClick 支持调用方 `preventDefault` 接管，避免 focus + click 双翻转）。
+  浮层 `w-80 max-w-[calc(100vw-2rem)]`、内容区 `max-h-[70vh] overflow-y-auto`；`PopoverContent` 的 `data-side` 反映真实
+  上下翻转结果（底部空间不足自动置顶），不遮挡徽标。认证成功/登出仅由状态驱动收起，任何事件都不会自动重新弹出（终态单调）。
+  内容区旧自动横幅已移除。
+- **认证引导渲染体**：`components/session/SessionAuthCard.tsx` 由浮层承载（标题/aria「未登录」），
   按 `authMethods[].kind` 三形态渲染 + 未知/缺失降级（`components/session/auth-method-form.ts` 的 `authMethodFormOf` 单一来源）：
   - `env_var`：单个敏感值输入（`type="password"`、`autoComplete="off"`），提交 `authenticateAcpSession(methodId, { value })`
     后清空本地受控 state 不回显（D8；Agent 侧字段名 schema 不在平台声明范围内，统一以 `value` 透传）；
@@ -396,17 +404,21 @@ pnpm run preview  # Preview production build
   - `agent`：说明 + `url` 新页打开/复制 → 「已完成授权，发起认证」；
   - `kind` 为 null/未知：`description` + 「发起认证」。
   进行中禁用全部提交按钮防重复提交；失败原因原样展示（`role="alert"`）可重试；成功 toast「已认证」并收起。
-- **认证状态可见（PRD 功能点 4）**：`SessionHeader` 在 `authMethods` 非空时渲染认证状态徽标
-  `data-testid="session-auth-status-badge"`（`data-auth-required` + 文案「需要认证／已认证」）：初态取
-  `GET_SESSION.authRequired`，SSE `auth:required`/`auth:changed` 与 mutation 结果实时更新，卡片收起后仍持久可见。
+- **认证状态可见**：`SessionHeader` 在 `authMethods` 非空时渲染认证状态徽标
+  `data-testid="session-auth-status-badge"`（`data-auth-required` + 文案「未登录／已认证」）：「未登录」是可交互
+  `button`（`aria-haspopup="dialog"` + `aria-expanded`），「已认证」为纯展示 `span`；初态取
+  `GET_SESSION.authRequired`，SSE `auth:required`/`auth:changed` 与 mutation 结果实时更新，浮层收起后仍持久可见。
 - **登出入口（D9）**：`SessionHeader` 在 `session.authMethods` 非空时展示「登出」——桌面工具栏按钮
   （`data-testid="session-header-logout"`）与移动端溢出菜单项（`data-testid="overflow-logout"`），
   点击经 `ConfirmDialog` 二次确认后由 `SessionView.handleLogout` 调 `logoutAcpSession`：成功 toast「已登出」并
-  重现认证引导（`authMethods` 保留），失败 toast 原样展示 GraphQL error；无认证能力会话（`authMethods` 空）
-  零新增展示。
-- **测试入口**：`components/session/__tests__/SessionAuthCard.test.tsx`（T-WEB1/2）、
-  `components/session/__tests__/SessionView.auth.test.tsx`（T-WEB3~5，SSE stub 驱动）、
-  `components/session/SessionHeader.test.tsx`（登出入口渲染/二次确认）。
+  回到「未登录」（`authMethods` 保留、**不自动弹出**，悬停可再认证），失败 toast 原样展示 GraphQL error；
+  无认证能力会话（`authMethods` 空）零新增展示。
+- **测试入口**：`components/session/__tests__/SessionAuthPopover.test.tsx`（T-HAO-WEB1~8：不自动弹出/悬停桥/触屏点按/
+  键盘 Tab 进入首个控件/Esc 回焦/滚动收起/文案/终态单调/失败重试/真实翻转几何）、`components/session/__tests__/SessionAuthCard.test.tsx`（T-WEB1/2）、
+  `components/session/__tests__/SessionView.auth.test.tsx`（T-HAO-WEB1/7，SSE stub 驱动）、
+  `components/session/SessionHeader.test.tsx`（徽标文案/登出入口渲染/二次确认）、
+  `src/__tests__/ui-ux-standards.test.ts`（T-HAO-WEB5 零「需要认证」字面量守卫）；
+  E2E `tests/e2e/src/session-auth.spec.ts`（E2E-ACPAUTH1'~3 + E2E-HAO1 触屏点按/外部收起 + E2E-HAO2 键盘聚焦/Tab/Esc/失败重试）。
 
 ## 会话归档与只读（会话管理优化）
 

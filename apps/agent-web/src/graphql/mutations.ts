@@ -645,16 +645,23 @@ export const FORK_CLOUD_STORAGE = gql`
 // ---------- 控制器默认 MCP / ACP 选项刷新 ----------
 
 export const SET_CONTROLLER_DEFAULT_MCP = gql`
-  mutation SetControllerDefaultMcp($controllerId: ID!, $useAllEnabled: Boolean!, $serverIds: [ID!]) {
+  mutation SetControllerDefaultMcp(
+    $controllerId: ID!
+    $useAllEnabled: Boolean!
+    $serverIds: [ID!]
+    $customMcpServerIds: [ID!]
+  ) {
     setControllerDefaultMcp(
       controllerId: $controllerId
       useAllEnabled: $useAllEnabled
       serverIds: $serverIds
+      customMcpServerIds: $customMcpServerIds
     ) {
       id
       defaultMcp {
         useAllEnabled
         serverIds
+        customMcpServerIds
       }
     }
   }

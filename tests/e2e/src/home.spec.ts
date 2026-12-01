@@ -182,7 +182,7 @@ async function trackArchiveRequests(page: Page): Promise<() => number> {
 }
 
 test.describe('首页展示优化 E2E', () => {
-  test('T-E1 打开首页首屏仅发起一次 HomeOverview 请求', async ({ page }) => {
+  test('T-E1 打开首页首屏仅发起一次 HomeOverview 请求', { tag: '@smoke' }, async ({ page }) => {
     test.setTimeout(60000);
     const { token, username, controllerId, workspaceId, disconnect } = await setupUserWithController(page, 'e1');
     await createInstance(page, token, controllerId, workspaceId, '首屏实例');
@@ -224,14 +224,13 @@ test.describe('首页展示优化 E2E', () => {
     await sidebar.waitFor({ timeout: 15000 });
 
     // 常驻「已归档」且无数量；首屏未发归档查询
-    const sessionsDomain = sidebar.locator('[data-testid="context-panel-domain-sessions"]');
-    const archivedGroup = sessionsDomain.getByRole('button', { name: '已归档', exact: true });
+    const archivedGroup = sidebar.getByRole('button', { name: '已归档', exact: true });
     await expect(archivedGroup).toBeVisible();
     await expect(sidebar.getByText(/已归档（\d+）/)).toHaveCount(0);
     expect(getArchiveCount()).toBe(0);
 
     await archivedGroup.click();
-    await expect(sessionsDomain.getByText('暂无归档')).toBeVisible({ timeout: 15000 });
+    await expect(sidebar.getByText('暂无归档')).toBeVisible({ timeout: 15000 });
     expect(getArchiveCount()).toBeGreaterThanOrEqual(1);
     disconnect();
   });

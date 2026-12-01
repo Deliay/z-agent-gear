@@ -1,0 +1,3693 @@
+export type Maybe<T> = T | null;
+export type InputMaybe<T> = Maybe<T>;
+/** All built-in and custom scalars, mapped to their actual values */
+export type Scalars = {
+  ID: { input: string; output: string; }
+  String: { input: string; output: string; }
+  Boolean: { input: boolean; output: boolean; }
+  Int: { input: number; output: number; }
+  Float: { input: number; output: number; }
+  JSON: { input: unknown; output: unknown; }
+};
+
+export type AccountSummary = {
+  __typename?: 'AccountSummary';
+  name: Scalars['String']['output'];
+  userId: Scalars['ID']['output'];
+  username: Scalars['String']['output'];
+};
+
+export type AcpCapability = {
+  __typename?: 'AcpCapability';
+  available: Scalars['Boolean']['output'];
+  checkedAt?: Maybe<Scalars['String']['output']>;
+  type: AcpServerType;
+  version?: Maybe<Scalars['String']['output']>;
+};
+
+export type AcpMessage = {
+  __typename?: 'AcpMessage';
+  content: Scalars['JSON']['output'];
+  createdAt: Scalars['String']['output'];
+  direction: AcpMessageDirection;
+  id: Scalars['ID']['output'];
+  messageId?: Maybe<Scalars['String']['output']>;
+  metadata?: Maybe<Scalars['String']['output']>;
+  sessionId: Scalars['ID']['output'];
+  type: AcpMessageType;
+};
+
+export type AcpMessageDirection =
+  | 'input'
+  | 'output';
+
+export type AcpMessageType =
+  | 'error'
+  | 'image'
+  | 'permission_request'
+  | 'plan'
+  | 'text'
+  | 'tool_call'
+  | 'tool_result';
+
+export type AcpModeOption = {
+  __typename?: 'AcpModeOption';
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type AcpModelOption = {
+  __typename?: 'AcpModelOption';
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  provider?: Maybe<Scalars['String']['output']>;
+};
+
+export type AcpServerOptions = {
+  __typename?: 'AcpServerOptions';
+  currentModeId?: Maybe<Scalars['String']['output']>;
+  currentModelId?: Maybe<Scalars['String']['output']>;
+  models: Array<AcpModelOption>;
+  modes: Array<AcpModeOption>;
+  probedAt?: Maybe<Scalars['String']['output']>;
+};
+
+export type AcpServerType =
+  | 'claude_code'
+  | 'codex'
+  | 'deepseek_harness'
+  | 'gemini_cli'
+  | 'github_copilot'
+  | 'kimi_code'
+  | 'mimo_code'
+  | 'opencode';
+
+export type AgentCapabilitySnapshot = {
+  __typename?: 'AgentCapabilitySnapshot';
+  agentInfo?: Maybe<AgentInfo>;
+  features: Array<AgentFeatureSupport>;
+  protocolVersion?: Maybe<Scalars['Int']['output']>;
+  raw?: Maybe<Scalars['JSON']['output']>;
+};
+
+export type AgentFeatureStatus =
+  | 'partial'
+  | 'supported'
+  | 'unsupported';
+
+export type AgentFeatureSupport = {
+  __typename?: 'AgentFeatureSupport';
+  detail?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  status: AgentFeatureStatus;
+};
+
+export type AgentGearVersion = {
+  __typename?: 'AgentGearVersion';
+  currentVersion?: Maybe<Scalars['String']['output']>;
+  latestVersion?: Maybe<Scalars['String']['output']>;
+  upgradeAvailable: Scalars['Boolean']['output'];
+};
+
+export type AgentInfo = {
+  __typename?: 'AgentInfo';
+  name: Scalars['String']['output'];
+  version?: Maybe<Scalars['String']['output']>;
+};
+
+export type AgentMode = {
+  __typename?: 'AgentMode';
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type AgentModel = {
+  __typename?: 'AgentModel';
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  provider?: Maybe<Scalars['String']['output']>;
+};
+
+export type AgentModelInfo = {
+  __typename?: 'AgentModelInfo';
+  basis?: Maybe<Scalars['String']['output']>;
+  group?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  provider?: Maybe<Scalars['String']['output']>;
+  source?: Maybe<AgentModelSource>;
+  sourceProvider?: Maybe<Scalars['String']['output']>;
+};
+
+export type AgentModelSource =
+  | 'agent'
+  | 'custom'
+  | 'platform'
+  | 'unknown';
+
+export type AgentNodeConfig = {
+  __typename?: 'AgentNodeConfig';
+  acpServerType: Scalars['String']['output'];
+  initNewWorktree: Scalars['Boolean']['output'];
+  modeId?: Maybe<Scalars['String']['output']>;
+  modelId?: Maybe<Scalars['String']['output']>;
+};
+
+export type AgentNodeConfigInput = {
+  acpServerType: Scalars['String']['input'];
+  initNewWorktree: Scalars['Boolean']['input'];
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type AuthMethodInfo = {
+  __typename?: 'AuthMethodInfo';
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  kind?: Maybe<AuthMethodKind>;
+  name?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type AuthMethodKind =
+  | 'agent'
+  | 'env_var'
+  | 'terminal';
+
+export type AuthPayload = {
+  __typename?: 'AuthPayload';
+  token: Scalars['String']['output'];
+  user: User;
+};
+
+export type AuthProviderInfo = {
+  __typename?: 'AuthProviderInfo';
+  displayName: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  type: AuthProviderType;
+};
+
+export type AuthProviderType =
+  | 'github_oauth'
+  | 'oidc';
+
+export type AuthenticateSessionPayload = {
+  __typename?: 'AuthenticateSessionPayload';
+  authRequired?: Maybe<Scalars['Boolean']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
+export type BillingAccount = {
+  __typename?: 'BillingAccount';
+  availableBalance: Scalars['Float']['output'];
+  cashBalance: Scalars['Float']['output'];
+  createdAt: Scalars['String']['output'];
+  creditLimit: Scalars['Float']['output'];
+  frozenAmount: Scalars['Float']['output'];
+  giftBalance: Scalars['Float']['output'];
+  id: Scalars['ID']['output'];
+  insufficientSince?: Maybe<Scalars['String']['output']>;
+  ledgerCount: Scalars['Int']['output'];
+  ownerId: Scalars['ID']['output'];
+  ownerName: Scalars['String']['output'];
+  ownerType: BillingOwnerType;
+  status: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+};
+
+export type BillingApiCall = {
+  __typename?: 'BillingApiCall';
+  accountId: Scalars['ID']['output'];
+  cachedInputTokens: Scalars['Int']['output'];
+  cost: Scalars['Float']['output'];
+  estimated: Scalars['Boolean']['output'];
+  finishedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  inputTokens: Scalars['Int']['output'];
+  invoiceSeq?: Maybe<Scalars['Int']['output']>;
+  modelId: Scalars['String']['output'];
+  modelName: Scalars['String']['output'];
+  outputTokens: Scalars['Int']['output'];
+  requestId: Scalars['String']['output'];
+  startedAt: Scalars['String']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type BillingApiKey = {
+  __typename?: 'BillingApiKey';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  keyPrefix: Scalars['String']['output'];
+  lastUsedAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type BillingApiKeyPayload = {
+  __typename?: 'BillingApiKeyPayload';
+  apiKey: BillingApiKey;
+  secret: Scalars['String']['output'];
+};
+
+export type BillingCategory =
+  | 'container'
+  | 'manual'
+  | 'model'
+  | 'storage';
+
+export type BillingInvoice = {
+  __typename?: 'BillingInvoice';
+  accountId: Scalars['ID']['output'];
+  amount: Scalars['Float']['output'];
+  balanceAfter: Scalars['Float']['output'];
+  category: BillingCategory;
+  createdAt: Scalars['String']['output'];
+  description: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  items: Array<InvoiceItem>;
+  receiptId?: Maybe<Scalars['ID']['output']>;
+  refId?: Maybe<Scalars['String']['output']>;
+  refType?: Maybe<Scalars['String']['output']>;
+  seq: Scalars['Int']['output'];
+  type: BillingLedgerType;
+};
+
+export type BillingLedgerType =
+  | 'adjust'
+  | 'charge'
+  | 'recharge';
+
+export type BillingOwnerType =
+  | 'admin_user'
+  | 'front_user'
+  | 'tenant';
+
+export type BillingReceipt = {
+  __typename?: 'BillingReceipt';
+  accountId: Scalars['ID']['output'];
+  amount: Scalars['Float']['output'];
+  balanceAfter: Scalars['Float']['output'];
+  id: Scalars['ID']['output'];
+  invoiceId: Scalars['ID']['output'];
+  issuedAt: Scalars['String']['output'];
+  receiptNo: Scalars['String']['output'];
+};
+
+export type BillingRollup = {
+  __typename?: 'BillingRollup';
+  bucketStart: Scalars['String']['output'];
+  chargeCount: Scalars['Int']['output'];
+  chargeTotal: Scalars['Float']['output'];
+  rechargeTotal: Scalars['Float']['output'];
+};
+
+export type BillingRollupGranularity =
+  | 'day'
+  | 'hour'
+  | 'minute';
+
+export type BindRemoteMcpServerInput = {
+  headers?: InputMaybe<Array<HeaderInput>>;
+  name: Scalars['String']['input'];
+  url: Scalars['String']['input'];
+};
+
+export type BindRemoteMcpServerResult = {
+  __typename?: 'BindRemoteMcpServerResult';
+  server: McpServer;
+};
+
+export type BlackboardEntry = {
+  __typename?: 'BlackboardEntry';
+  key: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  value: Scalars['String']['output'];
+};
+
+export type CloudHost = {
+  __typename?: 'CloudHost';
+  activeSessionCount: Scalars['Int']['output'];
+  agentGearVersion: CloudHostAgentGearVersion;
+  containerId?: Maybe<Scalars['String']['output']>;
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  defaultSessionId?: Maybe<Scalars['ID']['output']>;
+  defaultWorkspace: Scalars['String']['output'];
+  deletedAt?: Maybe<Scalars['String']['output']>;
+  failureReason?: Maybe<Scalars['String']['output']>;
+  githubAccountId?: Maybe<Scalars['ID']['output']>;
+  harnessTypes: Array<HarnessType>;
+  hasDefaultWorkspace: Scalars['Boolean']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  readyAt?: Maybe<Scalars['String']['output']>;
+  spec?: Maybe<CloudHostSpec>;
+  status: CloudHostStatus;
+  stoppedAt?: Maybe<Scalars['String']['output']>;
+  storage?: Maybe<CloudStorageSummary>;
+  storageRestoring: Scalars['Boolean']['output'];
+  workloadInstalling?: Maybe<Scalars['String']['output']>;
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type CloudHostAgentGearUpgradeResult = {
+  __typename?: 'CloudHostAgentGearUpgradeResult';
+  accepted: Scalars['Boolean']['output'];
+};
+
+export type CloudHostAgentGearVersion = {
+  __typename?: 'CloudHostAgentGearVersion';
+  autoUpdateIntervalMinutes: Scalars['Int']['output'];
+  currentVersion?: Maybe<Scalars['String']['output']>;
+  latestVersion?: Maybe<Scalars['String']['output']>;
+  upgradeAvailable: Scalars['Boolean']['output'];
+};
+
+export type CloudHostBillingQuote = {
+  __typename?: 'CloudHostBillingQuote';
+  availableBalance?: Maybe<Scalars['Float']['output']>;
+  createCredits: Scalars['Float']['output'];
+  /** @deprecated 新版云电脑按规格小时计费，仅旧版云电脑详情保留展示 */
+  perMinuteCredits: Scalars['Float']['output'];
+};
+
+export type CloudHostCapabilities = {
+  __typename?: 'CloudHostCapabilities';
+  enabled: Scalars['Boolean']['output'];
+  supportedHarnesses: Array<HarnessType>;
+};
+
+export type CloudHostIssuesLabelCleanupResult = {
+  __typename?: 'CloudHostIssuesLabelCleanupResult';
+  deleted: Array<Scalars['String']['output']>;
+  failed: Array<Scalars['String']['output']>;
+};
+
+export type CloudHostIssuesLinkage = {
+  __typename?: 'CloudHostIssuesLinkage';
+  configuredWorkflowId: Scalars['ID']['output'];
+  configuredWorkflowName: Scalars['String']['output'];
+  controllerId: Scalars['ID']['output'];
+  controllerWorkspaceId?: Maybe<Scalars['ID']['output']>;
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  labelName: Scalars['String']['output'];
+  repoFullNames: Array<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type CloudHostIssuesLinkageInput = {
+  configuredWorkflowId: Scalars['ID']['input'];
+  controllerId: Scalars['ID']['input'];
+  controllerWorkspaceId?: InputMaybe<Scalars['ID']['input']>;
+  labelName: Scalars['String']['input'];
+  repoFullNames: Array<Scalars['String']['input']>;
+};
+
+export type CloudHostSessionSummary = {
+  __typename?: 'CloudHostSessionSummary';
+  acpServerType: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  status: Scalars['String']['output'];
+  title: Scalars['String']['output'];
+};
+
+export type CloudHostSetupKind =
+  | 'GITHUB_SETUP'
+  | 'INSTALL_WORKLOAD';
+
+export type CloudHostSetupOperation = {
+  __typename?: 'CloudHostSetupOperation';
+  createdAt: Scalars['String']['output'];
+  error?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  kind: CloudHostSetupKind;
+  sessionId?: Maybe<Scalars['ID']['output']>;
+  status: CloudHostSetupStatus;
+  steps: Array<CloudHostSetupStep>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type CloudHostSetupStatus =
+  | 'FAILED'
+  | 'RUNNING'
+  | 'SUCCEEDED';
+
+export type CloudHostSetupStep = {
+  __typename?: 'CloudHostSetupStep';
+  detail?: Maybe<Scalars['String']['output']>;
+  key: Scalars['String']['output'];
+  status: CloudHostSetupStepStatus;
+};
+
+export type CloudHostSetupStepStatus =
+  | 'FAILED'
+  | 'PENDING'
+  | 'RUNNING'
+  | 'SKIPPED'
+  | 'SUCCEEDED';
+
+export type CloudHostSpec = {
+  __typename?: 'CloudHostSpec';
+  cpu: Scalars['Int']['output'];
+  ephemeralStorageGi: Scalars['Int']['output'];
+  hourlyCredits: Scalars['Float']['output'];
+  id: Scalars['ID']['output'];
+  isPreset: Scalars['Boolean']['output'];
+  memoryGi: Scalars['Int']['output'];
+  name: Scalars['String']['output'];
+  unlimited: Scalars['Boolean']['output'];
+};
+
+export type CloudHostSpecBillingQuote = {
+  __typename?: 'CloudHostSpecBillingQuote';
+  availableBalance?: Maybe<Scalars['Float']['output']>;
+  hourlyCredits: Scalars['Float']['output'];
+  tiers: Array<CloudHostSpecQuoteTier>;
+};
+
+export type CloudHostSpecQuoteTier = {
+  __typename?: 'CloudHostSpecQuoteTier';
+  amountCredits: Scalars['Float']['output'];
+  label: Scalars['String']['output'];
+};
+
+export type CloudHostStatus =
+  | 'FAILED'
+  | 'RUNNING'
+  | 'STARTING'
+  | 'STOPPED'
+  | 'STOPPING';
+
+export type CloudHostStopImpact = {
+  __typename?: 'CloudHostStopImpact';
+  activeSessionCount: Scalars['Int']['output'];
+  sessions: Array<CloudHostSessionSummary>;
+  sessionsWillBeLost: Scalars['Boolean']['output'];
+  storage?: Maybe<CloudStorageSummary>;
+};
+
+export type CloudHostWorkloadItem = {
+  __typename?: 'CloudHostWorkloadItem';
+  dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
+  installed: Scalars['Boolean']['output'];
+  installedAt?: Maybe<Scalars['String']['output']>;
+  isPreset: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  paramSchema: Scalars['JSON']['output'];
+  source?: Maybe<Scalars['String']['output']>;
+  workloadId: Scalars['ID']['output'];
+  workloadKind: CloudWorkloadKind;
+};
+
+export type CloudStorage = {
+  __typename?: 'CloudStorage';
+  archiveSpace: CloudStorageArchiveSpace;
+  attachedAt?: Maybe<Scalars['String']['output']>;
+  attachedCloudHostId?: Maybe<Scalars['ID']['output']>;
+  attachedCloudHostName?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  createdBy: CloudStorageCreator;
+  currentArchive?: Maybe<CloudStorageArchive>;
+  currentRestore?: Maybe<CloudStorageRestore>;
+  destroyedAt?: Maybe<Scalars['String']['output']>;
+  failureReason?: Maybe<Scalars['String']['output']>;
+  forkedFromStorageId?: Maybe<Scalars['ID']['output']>;
+  hourlyCredits: Scalars['Float']['output'];
+  hourlyCreditsArchived: Scalars['Float']['output'];
+  hourlyCreditsFull: Scalars['Float']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  sizeGi: Scalars['Int']['output'];
+  status: CloudStorageStatus;
+  usageBytes?: Maybe<Scalars['Float']['output']>;
+  usageUpdatedAt?: Maybe<Scalars['String']['output']>;
+};
+
+export type CloudStorageArchive = {
+  __typename?: 'CloudStorageArchive';
+  cloudHostId?: Maybe<Scalars['ID']['output']>;
+  cloudHostName?: Maybe<Scalars['String']['output']>;
+  failureReason?: Maybe<Scalars['String']['output']>;
+  fileName: Scalars['String']['output'];
+  finishedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  sourcePvcReleased?: Maybe<Scalars['Boolean']['output']>;
+  startedAt?: Maybe<Scalars['String']['output']>;
+  status: CloudStorageArchiveStatus;
+  usageBytes?: Maybe<Scalars['Float']['output']>;
+};
+
+export type CloudStorageArchiveSpace = {
+  __typename?: 'CloudStorageArchiveSpace';
+  capacityGi: Scalars['Int']['output'];
+  usedGi?: Maybe<Scalars['Float']['output']>;
+};
+
+export type CloudStorageArchiveStatus =
+  | 'FAILED'
+  | 'PENDING'
+  | 'RUNNING'
+  | 'SUCCEEDED';
+
+export type CloudStorageBillingQuote = {
+  __typename?: 'CloudStorageBillingQuote';
+  archived: CloudStorageRateQuote;
+  availableBalance?: Maybe<Scalars['Float']['output']>;
+  full: CloudStorageRateQuote;
+  sizeGi: Scalars['Int']['output'];
+};
+
+export type CloudStorageCapabilities = {
+  __typename?: 'CloudStorageCapabilities';
+  enabled: Scalars['Boolean']['output'];
+};
+
+export type CloudStorageCreator = {
+  __typename?: 'CloudStorageCreator';
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type CloudStoragePriceTier = {
+  __typename?: 'CloudStoragePriceTier';
+  amountCredits: Scalars['Float']['output'];
+  label: Scalars['String']['output'];
+};
+
+export type CloudStorageRateQuote = {
+  __typename?: 'CloudStorageRateQuote';
+  hourlyCredits: Scalars['Float']['output'];
+  tiers: Array<CloudStoragePriceTier>;
+};
+
+export type CloudStorageRestore = {
+  __typename?: 'CloudStorageRestore';
+  failureReason?: Maybe<Scalars['String']['output']>;
+  finishedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  startedAt?: Maybe<Scalars['String']['output']>;
+  status: CloudStorageRestoreStatus;
+};
+
+export type CloudStorageRestoreStatus =
+  | 'FAILED'
+  | 'PENDING'
+  | 'RUNNING'
+  | 'SUCCEEDED';
+
+export type CloudStorageStatus =
+  | 'ARCHIVED'
+  | 'ARCHIVING'
+  | 'ATTACHED'
+  | 'ATTACHING'
+  | 'CREATE_FAILED'
+  | 'CREATING'
+  | 'DESTROYED'
+  | 'DESTROYING'
+  | 'IDLE'
+  | 'RESTORING';
+
+export type CloudStorageSummary = {
+  __typename?: 'CloudStorageSummary';
+  hourlyCredits: Scalars['Float']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  sizeGi: Scalars['Int']['output'];
+  status: CloudStorageStatus;
+  usageBytes?: Maybe<Scalars['Float']['output']>;
+};
+
+export type CloudWorkloadKind =
+  | 'HARNESS'
+  | 'STANDARD';
+
+/** 成员级提交人设置 */
+export type CommitSettings = {
+  __typename?: 'CommitSettings';
+  commitWithBot: Scalars['Boolean']['output'];
+  committerType: CommitterType;
+  customEmail?: Maybe<Scalars['String']['output']>;
+  customName?: Maybe<Scalars['String']['output']>;
+};
+
+export type CommitSettingsInput = {
+  commitWithBot?: InputMaybe<Scalars['Boolean']['input']>;
+  committerType: CommitterType;
+  customEmail?: InputMaybe<Scalars['String']['input']>;
+  customName?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type CommitterType =
+  | 'CUSTOM'
+  | 'UNSET';
+
+export type ConfigScope =
+  | 'global'
+  | 'user';
+
+export type ConfigureRepoWorkflowInput = {
+  fileName: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+  nodes: Array<ConfiguredWorkflowNodeInput>;
+  workspaceId: Scalars['ID']['input'];
+};
+
+export type ConfigureWorkflowInput = {
+  controllerId: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+  nodes: Array<ConfiguredWorkflowNodeInput>;
+};
+
+export type ConfiguredWorkflow = {
+  __typename?: 'ConfiguredWorkflow';
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  createdBy: ResourceCreatedBy;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  nodes: Array<ConfiguredWorkflowNode>;
+  resourceWorkspaceId: Scalars['ID']['output'];
+  sourceKind: ConfiguredWorkflowSourceKind;
+  sourceRepoPath?: Maybe<Scalars['String']['output']>;
+  sourceTemplateId?: Maybe<Scalars['ID']['output']>;
+  sourceTemplateVersion?: Maybe<Scalars['Int']['output']>;
+  sourceWorkspaceId?: Maybe<Scalars['ID']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type ConfiguredWorkflowNode = {
+  __typename?: 'ConfiguredWorkflowNode';
+  agentConfig?: Maybe<AgentNodeConfig>;
+  artifactTitles?: Maybe<Array<Scalars['String']['output']>>;
+  dependsOn: Array<Scalars['String']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  linkUpstreamPullRequest: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  nodeKey: Scalars['String']['output'];
+  prompts?: Maybe<Array<Scalars['String']['output']>>;
+  requiresWorktree: Scalars['Boolean']['output'];
+  resumeCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
+  resumeSessionBehavior?: Maybe<WorkflowNodeSessionBehavior>;
+  reworkCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
+  reworkSessionBehavior?: Maybe<WorkflowNodeSessionBehavior>;
+  sortOrder?: Maybe<Scalars['Int']['output']>;
+  stage: Scalars['String']['output'];
+  type: WorkflowNodeType;
+};
+
+export type ConfiguredWorkflowNodeInput = {
+  agentConfig?: InputMaybe<AgentNodeConfigInput>;
+  artifactTitles?: InputMaybe<Array<Scalars['String']['input']>>;
+  dependsOn: Array<Scalars['String']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  linkUpstreamPullRequest?: InputMaybe<Scalars['Boolean']['input']>;
+  name: Scalars['String']['input'];
+  nodeKey: Scalars['String']['input'];
+  prompts?: InputMaybe<Array<Scalars['String']['input']>>;
+  requiresWorktree: Scalars['Boolean']['input'];
+  resumeCompactOriginalContext?: InputMaybe<Scalars['Boolean']['input']>;
+  resumeSessionBehavior?: InputMaybe<WorkflowNodeSessionBehavior>;
+  reworkCompactOriginalContext?: InputMaybe<Scalars['Boolean']['input']>;
+  reworkSessionBehavior?: InputMaybe<WorkflowNodeSessionBehavior>;
+  sortOrder?: InputMaybe<Scalars['Int']['input']>;
+  stage: Scalars['String']['input'];
+  type: WorkflowNodeType;
+};
+
+export type ConfiguredWorkflowSourceKind =
+  | 'PLATFORM'
+  | 'REPO';
+
+export type ContinueWorkflowInstanceInput = {
+  controllerId: Scalars['ID']['input'];
+  createWorkflowWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  harnessMappings: Array<NodeHarnessMappingInput>;
+  workspaceId: Scalars['ID']['input'];
+};
+
+export type Controller = {
+  __typename?: 'Controller';
+  agentGearVersion?: Maybe<AgentGearVersion>;
+  cloudHost?: Maybe<CloudHost>;
+  createdAt: Scalars['String']['output'];
+  defaultMcp: ControllerDefaultMcp;
+  gateways: GatewayList;
+  hostname: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  keyId: Scalars['ID']['output'];
+  lastHeartbeatAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  status: ControllerStatus;
+  type: ControllerType;
+  updatedAt: Scalars['String']['output'];
+  version: Scalars['String']['output'];
+  worktreeDir?: Maybe<Scalars['String']['output']>;
+};
+
+export type ControllerDefaultMcp = {
+  __typename?: 'ControllerDefaultMcp';
+  customMcpServerIds: Array<Scalars['ID']['output']>;
+  serverIds: Array<Scalars['ID']['output']>;
+  useAllEnabled: Scalars['Boolean']['output'];
+};
+
+export type ControllerKey = {
+  __typename?: 'ControllerKey';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  keyPrefix: Scalars['String']['output'];
+  lastUsedAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  rawKey?: Maybe<Scalars['String']['output']>;
+  status: ControllerKeyStatus;
+  type: ControllerType;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type ControllerKeyStatus =
+  | 'active'
+  | 'expired'
+  | 'revoked';
+
+export type ControllerStatus =
+  | 'offline'
+  | 'online'
+  | 'registering'
+  | 'unbound';
+
+export type ControllerType =
+  | 'cloud'
+  | 'github'
+  | 'local';
+
+export type ControllerWorkspace = {
+  __typename?: 'ControllerWorkspace';
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  defaultBranch?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  isEnabled: Scalars['Boolean']['output'];
+  isGitRepo?: Maybe<Scalars['Boolean']['output']>;
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  userId: Scalars['ID']['output'];
+  worktrees: Array<WorkspaceWorktree>;
+};
+
+export type CreateCloudHostInput = {
+  createDefaultSession?: InputMaybe<Scalars['Boolean']['input']>;
+  githubAccountId?: InputMaybe<Scalars['ID']['input']>;
+  harnessTypes: Array<HarnessType>;
+  name: Scalars['String']['input'];
+  specId: Scalars['ID']['input'];
+  storageId?: InputMaybe<Scalars['ID']['input']>;
+  workloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+};
+
+export type CreateCloudStorageInput = {
+  name: Scalars['String']['input'];
+  sizeGi: Scalars['Int']['input'];
+};
+
+export type CreateCustomMcpServerInput = {
+  auth: CustomMcpAuthInput;
+  customHeaders?: InputMaybe<Array<CustomMcpHeaderInput>>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  endpoint: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+};
+
+export type CreateCustomToolInput = {
+  args: Array<CustomToolArgInput>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  http?: InputMaybe<CustomToolHttpConfigInput>;
+  name: Scalars['String']['input'];
+  prompt?: InputMaybe<Array<FragmentInput>>;
+  type: CustomToolType;
+};
+
+export type CreateKeyInput = {
+  name: Scalars['String']['input'];
+  type?: ControllerType;
+};
+
+export type CreateKeyPayload = {
+  __typename?: 'CreateKeyPayload';
+  key: ControllerKey;
+  rawKey: Scalars['String']['output'];
+};
+
+export type CreateMcpProxyKeyPayload = {
+  __typename?: 'CreateMcpProxyKeyPayload';
+  key: McpProxyKey;
+  rawKey: Scalars['String']['output'];
+};
+
+export type CreateSessionInput = {
+  acpServerType?: AcpServerType;
+  additionalDirectories?: InputMaybe<Array<Scalars['String']['input']>>;
+  controllerId: Scalars['ID']['input'];
+  customMcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  enableWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  existingWorktreePath?: InputMaybe<Scalars['String']['input']>;
+  mcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  modeId?: InputMaybe<Scalars['ID']['input']>;
+  modelId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId: Scalars['ID']['input'];
+  worktreeBranchSuffix?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type CreateSessionPayload = {
+  __typename?: 'CreateSessionPayload';
+  session: Session;
+};
+
+export type CreateValutEntryInput = {
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
+export type CreateWorkgroupInput = {
+  acpServerType: Scalars['String']['input'];
+  controllerId: Scalars['ID']['input'];
+  controllerWorkspaceId: Scalars['ID']['input'];
+  goal: Scalars['String']['input'];
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId?: InputMaybe<Scalars['String']['input']>;
+  name: Scalars['String']['input'];
+};
+
+export type CreateWorkspaceInput = {
+  controllerId: Scalars['ID']['input'];
+  path: Scalars['String']['input'];
+};
+
+export type CredentialType =
+  | 'api_key';
+
+export type CustomMcpAuthInput = {
+  existingEntryId?: InputMaybe<Scalars['ID']['input']>;
+  newToken?: InputMaybe<Scalars['String']['input']>;
+  type: CustomMcpAuthType;
+};
+
+export type CustomMcpAuthType =
+  | 'bearer'
+  | 'none';
+
+export type CustomMcpHeader = {
+  __typename?: 'CustomMcpHeader';
+  key: Scalars['String']['output'];
+  values: Array<Scalars['String']['output']>;
+};
+
+export type CustomMcpHeaderInput = {
+  key: Scalars['String']['input'];
+  values: Array<Scalars['String']['input']>;
+};
+
+export type CustomMcpServer = {
+  __typename?: 'CustomMcpServer';
+  authType: CustomMcpAuthType;
+  bearerEntryId?: Maybe<Scalars['ID']['output']>;
+  bearerEntryManaged?: Maybe<Scalars['Boolean']['output']>;
+  createdAt: Scalars['String']['output'];
+  createdBy: Scalars['String']['output'];
+  customHeaders: Array<CustomMcpHeader>;
+  description?: Maybe<Scalars['String']['output']>;
+  endpoint: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type CustomModelInput = {
+  contextLength?: InputMaybe<Scalars['Int']['input']>;
+  name: Scalars['String']['input'];
+  providerId: Scalars['ID']['input'];
+};
+
+export type CustomTool = {
+  __typename?: 'CustomTool';
+  args: Array<CustomToolArg>;
+  createdAt: Scalars['String']['output'];
+  createdBy: Scalars['String']['output'];
+  description?: Maybe<Scalars['String']['output']>;
+  http?: Maybe<CustomToolHttpConfig>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  prompt?: Maybe<Array<Fragment>>;
+  type: CustomToolType;
+  updatedAt: Scalars['String']['output'];
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type CustomToolArg = {
+  __typename?: 'CustomToolArg';
+  description?: Maybe<Scalars['String']['output']>;
+  key: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type CustomToolArgInput = {
+  description?: InputMaybe<Scalars['String']['input']>;
+  key: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+};
+
+export type CustomToolBodyType =
+  | 'form'
+  | 'json'
+  | 'text';
+
+export type CustomToolFormField = {
+  __typename?: 'CustomToolFormField';
+  key: Scalars['String']['output'];
+  type: CustomToolFormFieldType;
+  value: Array<Fragment>;
+};
+
+export type CustomToolFormFieldInput = {
+  key: Scalars['String']['input'];
+  type: CustomToolFormFieldType;
+  value: Array<FragmentInput>;
+};
+
+export type CustomToolFormFieldType =
+  | 'file'
+  | 'text';
+
+export type CustomToolHttpConfig = {
+  __typename?: 'CustomToolHttpConfig';
+  body?: Maybe<Array<Fragment>>;
+  bodyType?: Maybe<CustomToolBodyType>;
+  endpoint: Array<Fragment>;
+  form?: Maybe<Array<CustomToolFormField>>;
+  headers: Array<CustomToolKeyValue>;
+  insecure: Scalars['Boolean']['output'];
+  method: Scalars['String']['output'];
+  queries: Array<CustomToolKeyValue>;
+};
+
+export type CustomToolHttpConfigInput = {
+  body?: InputMaybe<Array<FragmentInput>>;
+  bodyType?: InputMaybe<CustomToolBodyType>;
+  endpoint: Array<FragmentInput>;
+  form?: InputMaybe<Array<CustomToolFormFieldInput>>;
+  headers?: InputMaybe<Array<CustomToolKeyValueInput>>;
+  insecure?: InputMaybe<Scalars['Boolean']['input']>;
+  method: Scalars['String']['input'];
+  queries?: InputMaybe<Array<CustomToolKeyValueInput>>;
+};
+
+export type CustomToolKeyValue = {
+  __typename?: 'CustomToolKeyValue';
+  key: Scalars['String']['output'];
+  value: Array<Fragment>;
+};
+
+export type CustomToolKeyValueInput = {
+  key: Scalars['String']['input'];
+  value: Array<FragmentInput>;
+};
+
+export type CustomToolType =
+  | 'http'
+  | 'prompt';
+
+export type DeleteHistorySessionPayload = {
+  __typename?: 'DeleteHistorySessionPayload';
+  error?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  syncedToAgent: Scalars['Boolean']['output'];
+};
+
+export type DeleteWorktreeResult = {
+  __typename?: 'DeleteWorktreeResult';
+  closedSessionIds: Array<Scalars['ID']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  failures: Array<WorktreeDeleteFailure>;
+  success: Scalars['Boolean']['output'];
+};
+
+export type ElicitationAction =
+  | 'accept'
+  | 'cancel'
+  | 'decline';
+
+export type ElicitationMode =
+  | 'form'
+  | 'url';
+
+export type ElicitationRequestData = {
+  __typename?: 'ElicitationRequestData';
+  elicitationId?: Maybe<Scalars['String']['output']>;
+  message: Scalars['String']['output'];
+  mode: ElicitationMode;
+  requestId: Scalars['String']['output'];
+  requestedSchema?: Maybe<Scalars['JSON']['output']>;
+  sessionId: Scalars['ID']['output'];
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type ElicitationResolution =
+  | 'accepted'
+  | 'cancelled'
+  | 'declined'
+  | 'expired'
+  | 'failed';
+
+export type ExternalLoginInfo = {
+  __typename?: 'ExternalLoginInfo';
+  createdAt: Scalars['String']['output'];
+  displayName?: Maybe<Scalars['String']['output']>;
+  externalUsername: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  lastLoginAt?: Maybe<Scalars['String']['output']>;
+  providerDisplayName: Scalars['String']['output'];
+  providerEnabled: Scalars['Boolean']['output'];
+  providerId: Scalars['ID']['output'];
+  providerType: AuthProviderType;
+};
+
+export type FolderEntry = {
+  __typename?: 'FolderEntry';
+  isDirectory: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+};
+
+export type ForkCloudStorageInput = {
+  name: Scalars['String']['input'];
+};
+
+export type Fragment = {
+  __typename?: 'Fragment';
+  format: FragmentFormat;
+  type: FragmentType;
+  value: Scalars['String']['output'];
+};
+
+export type FragmentFormat =
+  | 'Generic'
+  | 'Json'
+  | 'Uri';
+
+export type FragmentInput = {
+  format: FragmentFormat;
+  type: FragmentType;
+  value: Scalars['String']['input'];
+};
+
+export type FragmentType =
+  | 'Parameter'
+  | 'Plain'
+  | 'Valut';
+
+export type Gateway = {
+  __typename?: 'Gateway';
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  endpoint: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  port: Scalars['Int']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type GatewayList = {
+  __typename?: 'GatewayList';
+  gateways: Array<Gateway>;
+  limit: Scalars['Int']['output'];
+  total: Scalars['Int']['output'];
+};
+
+export type GitHubAccount = {
+  __typename?: 'GitHubAccount';
+  createdAt: Scalars['String']['output'];
+  githubAvatarUrl?: Maybe<Scalars['String']['output']>;
+  githubLogin: Scalars['String']['output'];
+  githubUserId: Scalars['Int']['output'];
+  id: Scalars['ID']['output'];
+  installations?: Maybe<Array<GitHubInstallation>>;
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type GitHubAppUrl = {
+  __typename?: 'GitHubAppUrl';
+  state: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
+
+export type GitHubInstallation = {
+  __typename?: 'GitHubInstallation';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  installationId: Scalars['Int']['output'];
+  managementUrl: Scalars['String']['output'];
+  repos?: Maybe<Array<GitHubRepo>>;
+};
+
+export type GitHubRepo = {
+  __typename?: 'GitHubRepo';
+  fullName: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  permissions: GitHubRepoPermissions;
+  private: Scalars['Boolean']['output'];
+  repoId: Scalars['Int']['output'];
+  repoName: Scalars['String']['output'];
+};
+
+export type GitHubRepoPermissions = {
+  __typename?: 'GitHubRepoPermissions';
+  read: Scalars['Boolean']['output'];
+  write: Scalars['Boolean']['output'];
+};
+
+export type GitRepoInfo = {
+  __typename?: 'GitRepoInfo';
+  branches?: Maybe<Array<Scalars['String']['output']>>;
+  currentBranch?: Maybe<Scalars['String']['output']>;
+  defaultBranch?: Maybe<Scalars['String']['output']>;
+  isGitRepo: Scalars['Boolean']['output'];
+};
+
+export type GlobalPermissionTimeoutAction =
+  | 'allow_once'
+  | 'cancel'
+  | 'reject';
+
+export type HarnessLoginAction =
+  | 'cancel';
+
+export type HarnessLoginRequestData = {
+  __typename?: 'HarnessLoginRequestData';
+  controllerId: Scalars['ID']['output'];
+  expiresAt: Scalars['String']['output'];
+  requestId: Scalars['String']['output'];
+  serverType: AcpServerType;
+  trigger: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+  userCode: Scalars['String']['output'];
+};
+
+export type HarnessLoginStatus =
+  | 'LOGGED_IN'
+  | 'LOGGED_OUT'
+  | 'UNKNOWN';
+
+export type HarnessType =
+  | 'DEEPSEEK_HARNESS'
+  | 'KIMI_CODE'
+  | 'OPENCODE';
+
+export type HeaderInput = {
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
+export type HistorySessionInfo = {
+  __typename?: 'HistorySessionInfo';
+  cwd: Scalars['String']['output'];
+  sessionId: Scalars['String']['output'];
+  title?: Maybe<Scalars['String']['output']>;
+  updatedAt?: Maybe<Scalars['String']['output']>;
+};
+
+export type HistorySessionPage = {
+  __typename?: 'HistorySessionPage';
+  nextCursor?: Maybe<Scalars['String']['output']>;
+  sessions: Array<HistorySessionInfo>;
+};
+
+export type HomeOverview = {
+  __typename?: 'HomeOverview';
+  configuredWorkflows: Array<ConfiguredWorkflow>;
+  controllers: Array<Controller>;
+  sessionReviews: Array<SessionReview>;
+  sessionTotalCount: Scalars['Int']['output'];
+  sessions: Array<Session>;
+  todos: Array<TodoItem>;
+  unreadTodoCount: Scalars['Int']['output'];
+  workflowInstances: Array<WorkflowInstance>;
+  workflowTemplates: Array<WorkflowTemplate>;
+  workspaceContext: WorkspaceContext;
+  workspaces: Array<ControllerWorkspace>;
+};
+
+export type ImportSessionResult = {
+  __typename?: 'ImportSessionResult';
+  acpSessionId: Scalars['String']['output'];
+  error?: Maybe<Scalars['String']['output']>;
+  messageCount?: Maybe<Scalars['Int']['output']>;
+  sessionId: Scalars['ID']['output'];
+  success: Scalars['Boolean']['output'];
+  title?: Maybe<Scalars['String']['output']>;
+};
+
+export type InstallCloudHostWorkloadInput = {
+  controllerId: Scalars['ID']['input'];
+  params?: InputMaybe<Scalars['JSON']['input']>;
+  workloadId: Scalars['ID']['input'];
+};
+
+export type InstantiateSource =
+  | 'BLANK'
+  | 'CONFIGURED'
+  | 'TEMPLATE';
+
+export type InstantiateWorkflowInput = {
+  configuredWorkflowId?: InputMaybe<Scalars['ID']['input']>;
+  controllerId: Scalars['ID']['input'];
+  createWorkflowWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  name: Scalars['String']['input'];
+  nodes: Array<ConfiguredWorkflowNodeInput>;
+  source: InstantiateSource;
+  templateId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId: Scalars['ID']['input'];
+};
+
+export type InvoiceItem = {
+  __typename?: 'InvoiceItem';
+  amount: Scalars['Float']['output'];
+  meteringRef?: Maybe<Scalars['ID']['output']>;
+  productId: Scalars['String']['output'];
+  quantity: Scalars['Float']['output'];
+  segment?: Maybe<Scalars['String']['output']>;
+  unitPrice: Scalars['Float']['output'];
+};
+
+export type KnowledgeBase = {
+  __typename?: 'KnowledgeBase';
+  createdAt: Scalars['String']['output'];
+  global: Scalars['Boolean']['output'];
+  id: Scalars['ID']['output'];
+  myAccess: KnowledgeBaseAccess;
+  name: Scalars['String']['output'];
+  permissionMode: KnowledgeBasePermissionMode;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type KnowledgeBaseAccess = {
+  __typename?: 'KnowledgeBaseAccess';
+  canCreate: Scalars['Boolean']['output'];
+  canDelete: Scalars['Boolean']['output'];
+  canManage: Scalars['Boolean']['output'];
+  canRead: Scalars['Boolean']['output'];
+  canUpdate: Scalars['Boolean']['output'];
+};
+
+export type KnowledgeBaseDocument = {
+  __typename?: 'KnowledgeBaseDocument';
+  content: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  createdByName: Scalars['String']['output'];
+  description: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+  tags: Array<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+  updatedByName: Scalars['String']['output'];
+};
+
+export type KnowledgeBaseDocumentInput = {
+  content: Scalars['String']['input'];
+  description: Scalars['String']['input'];
+  tags: Array<Scalars['String']['input']>;
+  title: Scalars['String']['input'];
+};
+
+export type KnowledgeBaseDocumentMeta = {
+  __typename?: 'KnowledgeBaseDocumentMeta';
+  description: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+  tags: Array<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  updatedAt: Scalars['String']['output'];
+};
+
+export type KnowledgeBaseEvent = {
+  __typename?: 'KnowledgeBaseEvent';
+  actorName: Scalars['String']['output'];
+  content: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  description: Scalars['String']['output'];
+  fromPath?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  op: KnowledgeBaseEventOp;
+  path: Scalars['String']['output'];
+  tags: Array<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+};
+
+export type KnowledgeBaseEventOp =
+  | 'CREATE'
+  | 'DELETE'
+  | 'MOVE'
+  | 'UPDATE';
+
+export type KnowledgeBasePermissionMode =
+  | 'FULL_ACCESS'
+  | 'NONE'
+  | 'READ_ONLY'
+  | 'UPDATE_ONLY';
+
+export type KnowledgeBaseTreeItem = {
+  __typename?: 'KnowledgeBaseTreeItem';
+  documents: Array<KnowledgeBaseDocumentMeta>;
+  knowledgeBase: KnowledgeBase;
+};
+
+export type LogoutHarnessInput = {
+  controllerId: Scalars['ID']['input'];
+  serverType?: AcpServerType;
+};
+
+export type LogoutHarnessPayload = {
+  __typename?: 'LogoutHarnessPayload';
+  requestId: Scalars['String']['output'];
+  success: Scalars['Boolean']['output'];
+};
+
+export type McpProxyKey = {
+  __typename?: 'McpProxyKey';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  keyPrefix: Scalars['String']['output'];
+  lastUsedAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  status: McpProxyKeyStatus;
+};
+
+export type McpProxyKeyStatus =
+  | 'active'
+  | 'revoked';
+
+export type McpServer = {
+  __typename?: 'McpServer';
+  command?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  enabled: Scalars['Boolean']['output'];
+  hostname?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  lastHeartbeatAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  source: McpServerSource;
+  status: McpServerStatus;
+  systemAutoInjected: Scalars['Boolean']['output'];
+  tools: Array<McpServerTool>;
+  toolsSyncedAt?: Maybe<Scalars['String']['output']>;
+  transport: McpServerTransport;
+  updatedAt: Scalars['String']['output'];
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type McpServerSource =
+  | 'manual'
+  | 'platform'
+  | 'proxy';
+
+export type McpServerStatus =
+  | 'active'
+  | 'disabled'
+  | 'offline';
+
+export type McpServerTool = {
+  __typename?: 'McpServerTool';
+  description?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+};
+
+export type McpServerTransport =
+  | 'http'
+  | 'platform'
+  | 'registered_proxy';
+
+export type MessageAttachmentInput = {
+  data?: InputMaybe<Scalars['String']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  mimeType?: InputMaybe<Scalars['String']['input']>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  size?: InputMaybe<Scalars['Int']['input']>;
+  text?: InputMaybe<Scalars['String']['input']>;
+  title?: InputMaybe<Scalars['String']['input']>;
+  type: Scalars['String']['input'];
+  uri?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type Model = {
+  __typename?: 'Model';
+  contextLength?: Maybe<Scalars['Int']['output']>;
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  isCustom: Scalars['Boolean']['output'];
+  isEnabled: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  pricing?: Maybe<ModelPricing>;
+  provider?: Maybe<ProviderSummary>;
+  providerId?: Maybe<Scalars['ID']['output']>;
+  scope: ConfigScope;
+  sortOrder: Scalars['Int']['output'];
+  updatedAt: Scalars['String']['output'];
+  workspaceId?: Maybe<Scalars['ID']['output']>;
+};
+
+export type ModelPricing = {
+  __typename?: 'ModelPricing';
+  cachedInputPerMillion: Scalars['Float']['output'];
+  inputPerMillion: Scalars['Float']['output'];
+  isBillable: Scalars['Boolean']['output'];
+  outputPerMillion: Scalars['Float']['output'];
+};
+
+export type Mutation = {
+  __typename?: 'Mutation';
+  addTenantMember: WorkspaceMember;
+  addTenantWorkspaceMember: Workspace;
+  archiveCloudStorage: CloudStorage;
+  archiveSession: Scalars['Boolean']['output'];
+  archiveWorkflowInstance: Scalars['Boolean']['output'];
+  archiveWorkgroup: Workgroup;
+  authenticateAcpSession: AuthenticateSessionPayload;
+  batchDeleteProviders: ProviderBatchPayload;
+  batchDisableProviders: ProviderBatchPayload;
+  batchEnableProviders: ProviderBatchPayload;
+  bindExternalLoginWithPassword: AuthPayload;
+  bindRemoteMcpServer: BindRemoteMcpServerResult;
+  cancelGeneration: Scalars['Boolean']['output'];
+  changeTenantMemberRole: WorkspaceMember;
+  cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
+  clearWorkspaces: Scalars['Boolean']['output'];
+  closeSession: Scalars['Boolean']['output'];
+  completeHumanNode: WorkflowNode;
+  configureRepoWorkflow: ConfiguredWorkflow;
+  configureWorkflow: ConfiguredWorkflow;
+  continueWorkflowInstance: WorkflowInstance;
+  createCloudHost: CloudHost;
+  createCloudHostIssuesLinkage: CloudHostIssuesLinkage;
+  createCloudStorage: CloudStorage;
+  createControllerKey: CreateKeyPayload;
+  createCustomMcpServer: CustomMcpServer;
+  createCustomModel: Model;
+  createCustomTool: CustomTool;
+  createFolder: FolderEntry;
+  createFrontBindTicket: Scalars['String']['output'];
+  createGateway: Gateway;
+  createKnowledgeBase: KnowledgeBase;
+  createKnowledgeBaseDocument: KnowledgeBaseDocument;
+  createMcpProxyKey: CreateMcpProxyKeyPayload;
+  createMyBillingApiKey: BillingApiKeyPayload;
+  createProvider: Provider;
+  createSession: CreateSessionPayload;
+  createTenantWorkspace: Workspace;
+  createValutEntry: ValutEntry;
+  createWorkflowTemplate: WorkflowTemplate;
+  createWorkgroup: Workgroup;
+  createWorkspace: ControllerWorkspace;
+  deleteCloudHost: Scalars['Boolean']['output'];
+  deleteCloudHostIssuesLinkage: Scalars['Boolean']['output'];
+  deleteConfiguredWorkflow: Scalars['Boolean']['output'];
+  deleteCustomMcpServer: Scalars['Boolean']['output'];
+  deleteCustomModel: Model;
+  deleteCustomTool: Scalars['Boolean']['output'];
+  deleteGateway: Scalars['Boolean']['output'];
+  deleteHistorySession: DeleteHistorySessionPayload;
+  deleteKnowledgeBase: Scalars['Boolean']['output'];
+  deleteKnowledgeBaseDocument: Scalars['Boolean']['output'];
+  deleteProvider: Scalars['Boolean']['output'];
+  deleteSession: Scalars['Boolean']['output'];
+  deleteTenantWorkspace: Scalars['Boolean']['output'];
+  deleteValutEntry: Scalars['Boolean']['output'];
+  deleteWorkflowInstance: Scalars['Boolean']['output'];
+  deleteWorkflowTemplate: Scalars['Boolean']['output'];
+  deleteWorkgroup: Scalars['Boolean']['output'];
+  deleteWorkspace: Scalars['Boolean']['output'];
+  deleteWorktree: DeleteWorktreeResult;
+  destroyCloudStorage: CloudStorage;
+  destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
+  destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
+  exchangeLoginTicket: AuthPayload;
+  failNode: WorkflowNode;
+  forkCloudStorage: CloudStorage;
+  importHistorySessions: Array<ImportSessionResult>;
+  initGitRepo: Scalars['Boolean']['output'];
+  installCloudHostWorkload: CloudHostSetupOperation;
+  instantiateWorkflow: WorkflowInstance;
+  login: AuthPayload;
+  logoutAcpSession: Scalars['Boolean']['output'];
+  logoutHarness: LogoutHarnessPayload;
+  markAllTodoRead: Scalars['Boolean']['output'];
+  markTodoRead: Scalars['Boolean']['output'];
+  provisionExternalLogin: AuthPayload;
+  refreshAcpCapabilities: Array<AcpCapability>;
+  refreshAcpServerOptions: AcpServerOptions;
+  refreshCloudStorageUsage: CloudStorage;
+  refreshGitHubInstallations: GitHubAccount;
+  regenerateControllerKey: CreateKeyPayload;
+  rejectNode: WorkflowNode;
+  removeTenantMember: Scalars['Boolean']['output'];
+  removeTenantWorkspaceMember: Workspace;
+  removeWorkflowAdditionalPrompt: WorkflowInstance;
+  renameController: Controller;
+  renameControllerKey: ControllerKey;
+  renameKnowledgeBase: KnowledgeBase;
+  renameTenantWorkspace: Workspace;
+  renameWorkflowInstance: WorkflowInstance;
+  respondElicitation: Scalars['Boolean']['output'];
+  respondHarnessLogin: Scalars['Boolean']['output'];
+  respondPermission: Scalars['Boolean']['output'];
+  restartNode: WorkflowNode;
+  restoreCloudStorageToArchive: CloudStorage;
+  resumeSession: ResumeSessionPayload;
+  retryCloudHostSetupOperation: CloudHostSetupOperation;
+  retryCloudStorageArchive: CloudStorage;
+  revokeMcpProxyKey: Scalars['Boolean']['output'];
+  revokeMyBillingApiKey: BillingApiKey;
+  sendSessionMessage: AcpMessage;
+  sendWorkgroupMessage: WorkgroupMessage;
+  setControllerDefaultMcp: Controller;
+  setControllerWorktreeDir: Controller;
+  setMcpServerEnabled: McpServer;
+  setSessionConfigOption: Scalars['Boolean']['output'];
+  setSessionMode: Scalars['Boolean']['output'];
+  setSessionModel: Scalars['Boolean']['output'];
+  setWorkflowAdditionalPrompt: WorkflowInstance;
+  setWorkspaceDefaultBranch: ControllerWorkspace;
+  setupCloudHostGithubProject: CloudHostSetupOperation;
+  startHarnessLogin: StartHarnessLoginPayload;
+  stopCloudHost: CloudHost;
+  submitSessionReview: SessionReview;
+  toggleModel: Model;
+  toggleProvider: Provider;
+  toggleWorkspace: ControllerWorkspace;
+  unbindController: Scalars['Boolean']['output'];
+  unbindExternalLogin: Scalars['Boolean']['output'];
+  unbindGitHubAccount: Scalars['Boolean']['output'];
+  unbindMcpServer: Scalars['Boolean']['output'];
+  updateCloudHostIssuesLinkage: CloudHostIssuesLinkage;
+  /** 保存当前成员的提交人设置；非法输入返回白名单错误文案 */
+  updateCommitSettings: CommitSettings;
+  updateConfiguredWorkflow: ConfiguredWorkflow;
+  updateCustomMcpServer: CustomMcpServer;
+  updateCustomTool: CustomTool;
+  updateGlobalPermissionTimeout: Scalars['Boolean']['output'];
+  updateKnowledgeBaseDocument: KnowledgeBaseDocument;
+  updateKnowledgeBasePermission: KnowledgeBase;
+  updateModelContextLength: Model;
+  updateModelSortOrder: Array<Model>;
+  updatePermissionTimeout: Scalars['Boolean']['output'];
+  updateProvider: Provider;
+  updateValutEntry: ValutEntry;
+  updateWorkflowNode: WorkflowNode;
+  updateWorkflowTemplate: WorkflowTemplate;
+  upgradeCloudHostAgentGear: CloudHostAgentGearUpgradeResult;
+  workspaceArchiveImpact: WorkspaceArchiveImpact;
+};
+
+
+export type MutationAddTenantMemberArgs = {
+  role?: InputMaybe<TenantRole>;
+  tenantId: Scalars['ID']['input'];
+  username: Scalars['String']['input'];
+};
+
+
+export type MutationAddTenantWorkspaceMemberArgs = {
+  userId: Scalars['ID']['input'];
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type MutationArchiveCloudStorageArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationArchiveSessionArgs = {
+  archived: Scalars['Boolean']['input'];
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationArchiveWorkflowInstanceArgs = {
+  archived: Scalars['Boolean']['input'];
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationArchiveWorkgroupArgs = {
+  destroyWorktrees?: InputMaybe<Scalars['Boolean']['input']>;
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationAuthenticateAcpSessionArgs = {
+  input?: InputMaybe<Scalars['JSON']['input']>;
+  methodId: Scalars['String']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationBatchDeleteProvidersArgs = {
+  ids: Array<Scalars['ID']['input']>;
+};
+
+
+export type MutationBatchDisableProvidersArgs = {
+  ids: Array<Scalars['ID']['input']>;
+};
+
+
+export type MutationBatchEnableProvidersArgs = {
+  ids: Array<Scalars['ID']['input']>;
+};
+
+
+export type MutationBindExternalLoginWithPasswordArgs = {
+  password: Scalars['String']['input'];
+  pendingToken: Scalars['String']['input'];
+  username: Scalars['String']['input'];
+};
+
+
+export type MutationBindRemoteMcpServerArgs = {
+  input: BindRemoteMcpServerInput;
+};
+
+
+export type MutationCancelGenerationArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationChangeTenantMemberRoleArgs = {
+  role: TenantRole;
+  tenantId: Scalars['ID']['input'];
+  userId: Scalars['ID']['input'];
+};
+
+
+export type MutationCleanupCloudHostIssuesLabelsArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationClearWorkspacesArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationCloseSessionArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationCompleteHumanNodeArgs = {
+  input?: InputMaybe<Scalars['String']['input']>;
+  instanceId: Scalars['ID']['input'];
+  nodeId: Scalars['ID']['input'];
+};
+
+
+export type MutationConfigureRepoWorkflowArgs = {
+  input: ConfigureRepoWorkflowInput;
+};
+
+
+export type MutationConfigureWorkflowArgs = {
+  input: ConfigureWorkflowInput;
+  templateId: Scalars['ID']['input'];
+};
+
+
+export type MutationContinueWorkflowInstanceArgs = {
+  id: Scalars['ID']['input'];
+  input: ContinueWorkflowInstanceInput;
+};
+
+
+export type MutationCreateCloudHostArgs = {
+  input: CreateCloudHostInput;
+};
+
+
+export type MutationCreateCloudHostIssuesLinkageArgs = {
+  input: CloudHostIssuesLinkageInput;
+};
+
+
+export type MutationCreateCloudStorageArgs = {
+  input: CreateCloudStorageInput;
+};
+
+
+export type MutationCreateControllerKeyArgs = {
+  input: CreateKeyInput;
+};
+
+
+export type MutationCreateCustomMcpServerArgs = {
+  input: CreateCustomMcpServerInput;
+};
+
+
+export type MutationCreateCustomModelArgs = {
+  input: CustomModelInput;
+};
+
+
+export type MutationCreateCustomToolArgs = {
+  input: CreateCustomToolInput;
+};
+
+
+export type MutationCreateFolderArgs = {
+  controllerId: Scalars['ID']['input'];
+  folderName: Scalars['String']['input'];
+  parentPath: Scalars['String']['input'];
+};
+
+
+export type MutationCreateFrontBindTicketArgs = {
+  providerId: Scalars['ID']['input'];
+};
+
+
+export type MutationCreateGatewayArgs = {
+  controllerId: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+  port: Scalars['Int']['input'];
+};
+
+
+export type MutationCreateKnowledgeBaseArgs = {
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationCreateKnowledgeBaseDocumentArgs = {
+  input: KnowledgeBaseDocumentInput;
+  knowledgeBaseId: Scalars['ID']['input'];
+  path: Scalars['String']['input'];
+};
+
+
+export type MutationCreateMcpProxyKeyArgs = {
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationCreateMyBillingApiKeyArgs = {
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationCreateProviderArgs = {
+  input: ProviderInput;
+};
+
+
+export type MutationCreateSessionArgs = {
+  input: CreateSessionInput;
+};
+
+
+export type MutationCreateTenantWorkspaceArgs = {
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationCreateValutEntryArgs = {
+  input: CreateValutEntryInput;
+};
+
+
+export type MutationCreateWorkflowTemplateArgs = {
+  input: WorkflowTemplateInput;
+};
+
+
+export type MutationCreateWorkgroupArgs = {
+  input: CreateWorkgroupInput;
+};
+
+
+export type MutationCreateWorkspaceArgs = {
+  input: CreateWorkspaceInput;
+};
+
+
+export type MutationDeleteCloudHostArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteCloudHostIssuesLinkageArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteConfiguredWorkflowArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteCustomMcpServerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteCustomModelArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteCustomToolArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteGatewayArgs = {
+  controllerId: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationDeleteHistorySessionArgs = {
+  sessionId: Scalars['ID']['input'];
+  syncAgent?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
+export type MutationDeleteKnowledgeBaseArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteKnowledgeBaseDocumentArgs = {
+  knowledgeBaseId: Scalars['ID']['input'];
+  path: Scalars['String']['input'];
+};
+
+
+export type MutationDeleteProviderArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteSessionArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteTenantWorkspaceArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteValutEntryArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteWorkflowInstanceArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteWorkflowTemplateArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteWorkgroupArgs = {
+  destroyWorktrees?: InputMaybe<Scalars['Boolean']['input']>;
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteWorkspaceArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteWorktreeArgs = {
+  controllerId: Scalars['ID']['input'];
+  workspaceId: Scalars['ID']['input'];
+  worktreePath: Scalars['String']['input'];
+};
+
+
+export type MutationDestroyCloudStorageArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDestroyWorkgroupWorktreeArgs = {
+  id: Scalars['ID']['input'];
+  memberId: Scalars['ID']['input'];
+};
+
+
+export type MutationDestroyWorkgroupWorktreesArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationExchangeLoginTicketArgs = {
+  ticket: Scalars['String']['input'];
+};
+
+
+export type MutationFailNodeArgs = {
+  instanceId: Scalars['ID']['input'];
+  nodeId: Scalars['ID']['input'];
+  reason?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type MutationForkCloudStorageArgs = {
+  id: Scalars['ID']['input'];
+  input: ForkCloudStorageInput;
+};
+
+
+export type MutationImportHistorySessionsArgs = {
+  acpServerType?: InputMaybe<AcpServerType>;
+  controllerId: Scalars['ID']['input'];
+  sessionIds: Array<Scalars['String']['input']>;
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type MutationInitGitRepoArgs = {
+  controllerId: Scalars['ID']['input'];
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type MutationInstallCloudHostWorkloadArgs = {
+  input: InstallCloudHostWorkloadInput;
+};
+
+
+export type MutationInstantiateWorkflowArgs = {
+  input: InstantiateWorkflowInput;
+};
+
+
+export type MutationLoginArgs = {
+  password: Scalars['String']['input'];
+  username: Scalars['String']['input'];
+};
+
+
+export type MutationLogoutAcpSessionArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationLogoutHarnessArgs = {
+  input: LogoutHarnessInput;
+};
+
+
+export type MutationMarkTodoReadArgs = {
+  todoId: Scalars['ID']['input'];
+};
+
+
+export type MutationProvisionExternalLoginArgs = {
+  pendingToken: Scalars['String']['input'];
+};
+
+
+export type MutationRefreshAcpCapabilitiesArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationRefreshAcpServerOptionsArgs = {
+  acpServerType: AcpServerType;
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationRefreshCloudStorageUsageArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationRefreshGitHubInstallationsArgs = {
+  accountId: Scalars['ID']['input'];
+};
+
+
+export type MutationRegenerateControllerKeyArgs = {
+  input: RegenerateControllerKeyInput;
+};
+
+
+export type MutationRejectNodeArgs = {
+  instanceId: Scalars['ID']['input'];
+  nodeId: Scalars['ID']['input'];
+  reason: Scalars['String']['input'];
+};
+
+
+export type MutationRemoveTenantMemberArgs = {
+  tenantId: Scalars['ID']['input'];
+  userId: Scalars['ID']['input'];
+};
+
+
+export type MutationRemoveTenantWorkspaceMemberArgs = {
+  userId: Scalars['ID']['input'];
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type MutationRemoveWorkflowAdditionalPromptArgs = {
+  instanceId: Scalars['ID']['input'];
+  key: Scalars['String']['input'];
+};
+
+
+export type MutationRenameControllerArgs = {
+  input: RenameInput;
+};
+
+
+export type MutationRenameControllerKeyArgs = {
+  input: RenameInput;
+};
+
+
+export type MutationRenameKnowledgeBaseArgs = {
+  id: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationRenameTenantWorkspaceArgs = {
+  id: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationRenameWorkflowInstanceArgs = {
+  id: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+};
+
+
+export type MutationRespondElicitationArgs = {
+  action: ElicitationAction;
+  requestId: Scalars['String']['input'];
+  values?: InputMaybe<Scalars['JSON']['input']>;
+};
+
+
+export type MutationRespondHarnessLoginArgs = {
+  action: HarnessLoginAction;
+  requestId: Scalars['String']['input'];
+};
+
+
+export type MutationRespondPermissionArgs = {
+  optionId?: InputMaybe<Scalars['String']['input']>;
+  outcome: Scalars['String']['input'];
+  requestId: Scalars['String']['input'];
+};
+
+
+export type MutationRestartNodeArgs = {
+  agentConfig?: InputMaybe<AgentNodeConfigInput>;
+  instanceId: Scalars['ID']['input'];
+  nodeId: Scalars['ID']['input'];
+};
+
+
+export type MutationRestoreCloudStorageToArchiveArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationResumeSessionArgs = {
+  additionalDirectories?: InputMaybe<Array<Scalars['String']['input']>>;
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationRetryCloudHostSetupOperationArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationRetryCloudStorageArchiveArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationRevokeMcpProxyKeyArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationRevokeMyBillingApiKeyArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationSendSessionMessageArgs = {
+  attachments?: InputMaybe<Array<MessageAttachmentInput>>;
+  content: Scalars['String']['input'];
+  parts?: InputMaybe<Array<PromptPartInput>>;
+  sessionId: Scalars['ID']['input'];
+  type?: InputMaybe<AcpMessageType>;
+};
+
+
+export type MutationSendWorkgroupMessageArgs = {
+  id: Scalars['ID']['input'];
+  input: WorkgroupMessageInput;
+};
+
+
+export type MutationSetControllerDefaultMcpArgs = {
+  controllerId: Scalars['ID']['input'];
+  customMcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  serverIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  useAllEnabled: Scalars['Boolean']['input'];
+};
+
+
+export type MutationSetControllerWorktreeDirArgs = {
+  controllerId: Scalars['ID']['input'];
+  worktreeDir: Scalars['String']['input'];
+};
+
+
+export type MutationSetMcpServerEnabledArgs = {
+  enabled: Scalars['Boolean']['input'];
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationSetSessionConfigOptionArgs = {
+  configId: Scalars['String']['input'];
+  sessionId: Scalars['ID']['input'];
+  value: Scalars['String']['input'];
+};
+
+
+export type MutationSetSessionModeArgs = {
+  modeId: Scalars['String']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationSetSessionModelArgs = {
+  modelId: Scalars['String']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationSetWorkflowAdditionalPromptArgs = {
+  instanceId: Scalars['ID']['input'];
+  key: Scalars['String']['input'];
+  value: Scalars['String']['input'];
+};
+
+
+export type MutationSetWorkspaceDefaultBranchArgs = {
+  defaultBranch: Scalars['String']['input'];
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationSetupCloudHostGithubProjectArgs = {
+  input: SetupCloudHostGithubProjectInput;
+};
+
+
+export type MutationStartHarnessLoginArgs = {
+  input: StartHarnessLoginInput;
+};
+
+
+export type MutationStopCloudHostArgs = {
+  archiveStorage?: InputMaybe<Scalars['Boolean']['input']>;
+  force?: InputMaybe<Scalars['Boolean']['input']>;
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationSubmitSessionReviewArgs = {
+  id: Scalars['ID']['input'];
+  input: SubmitSessionReviewInput;
+};
+
+
+export type MutationToggleModelArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationToggleProviderArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationToggleWorkspaceArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationUnbindControllerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationUnbindExternalLoginArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationUnbindGitHubAccountArgs = {
+  accountId: Scalars['ID']['input'];
+};
+
+
+export type MutationUnbindMcpServerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationUpdateCloudHostIssuesLinkageArgs = {
+  id: Scalars['ID']['input'];
+  input: CloudHostIssuesLinkageInput;
+};
+
+
+export type MutationUpdateCommitSettingsArgs = {
+  input: CommitSettingsInput;
+};
+
+
+export type MutationUpdateConfiguredWorkflowArgs = {
+  id: Scalars['ID']['input'];
+  input: ConfigureWorkflowInput;
+};
+
+
+export type MutationUpdateCustomMcpServerArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateCustomMcpServerInput;
+};
+
+
+export type MutationUpdateCustomToolArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateCustomToolInput;
+};
+
+
+export type MutationUpdateGlobalPermissionTimeoutArgs = {
+  timeoutAction: GlobalPermissionTimeoutAction;
+};
+
+
+export type MutationUpdateKnowledgeBaseDocumentArgs = {
+  input: KnowledgeBaseDocumentInput;
+  knowledgeBaseId: Scalars['ID']['input'];
+  newPath?: InputMaybe<Scalars['String']['input']>;
+  path: Scalars['String']['input'];
+};
+
+
+export type MutationUpdateKnowledgeBasePermissionArgs = {
+  id: Scalars['ID']['input'];
+  permissionMode: KnowledgeBasePermissionMode;
+};
+
+
+export type MutationUpdateModelContextLengthArgs = {
+  contextLength?: InputMaybe<Scalars['Int']['input']>;
+  modelId: Scalars['ID']['input'];
+};
+
+
+export type MutationUpdateModelSortOrderArgs = {
+  ids: Array<Scalars['ID']['input']>;
+};
+
+
+export type MutationUpdatePermissionTimeoutArgs = {
+  sessionId?: InputMaybe<Scalars['ID']['input']>;
+  timeoutAction: PermissionTimeoutAction;
+};
+
+
+export type MutationUpdateProviderArgs = {
+  id: Scalars['ID']['input'];
+  input: ProviderInput;
+};
+
+
+export type MutationUpdateValutEntryArgs = {
+  id: Scalars['ID']['input'];
+  value: Scalars['String']['input'];
+};
+
+
+export type MutationUpdateWorkflowNodeArgs = {
+  input: WorkflowNodeUpdateInput;
+  instanceId: Scalars['ID']['input'];
+  nodeId: Scalars['ID']['input'];
+};
+
+
+export type MutationUpdateWorkflowTemplateArgs = {
+  id: Scalars['ID']['input'];
+  input: WorkflowTemplateInput;
+};
+
+
+export type MutationUpgradeCloudHostAgentGearArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type MutationWorkspaceArchiveImpactArgs = {
+  id: Scalars['ID']['input'];
+};
+
+export type NodeHarnessMappingInput = {
+  acpServerType: Scalars['String']['input'];
+  nodeId: Scalars['ID']['input'];
+};
+
+export type PendingExternalLoginInfo = {
+  __typename?: 'PendingExternalLoginInfo';
+  externalUsername: Scalars['String']['output'];
+  providerDisplayName: Scalars['String']['output'];
+};
+
+export type PermissionOption = {
+  __typename?: 'PermissionOption';
+  kind: PermissionOptionKind;
+  name: Scalars['String']['output'];
+  optionId: Scalars['String']['output'];
+};
+
+export type PermissionOptionKind =
+  | 'allow_always'
+  | 'allow_once'
+  | 'reject_always'
+  | 'reject_once';
+
+export type PermissionRequestData = {
+  __typename?: 'PermissionRequestData';
+  options: Array<PermissionOption>;
+  requestId: Scalars['String']['output'];
+  sessionId: Scalars['ID']['output'];
+  toolCall?: Maybe<PermissionToolCall>;
+  toolCallId: Scalars['String']['output'];
+};
+
+export type PermissionTimeoutAction =
+  | 'allow_once'
+  | 'cancel'
+  | 'reject'
+  | 'use_global';
+
+export type PermissionToolCall = {
+  __typename?: 'PermissionToolCall';
+  kind?: Maybe<Scalars['String']['output']>;
+  locations?: Maybe<Scalars['JSON']['output']>;
+  rawInput?: Maybe<Scalars['JSON']['output']>;
+  title?: Maybe<Scalars['String']['output']>;
+  toolCallId: Scalars['String']['output'];
+};
+
+export type PromptCapabilities = {
+  __typename?: 'PromptCapabilities';
+  audio: Scalars['Boolean']['output'];
+  embeddedContext: Scalars['Boolean']['output'];
+  image: Scalars['Boolean']['output'];
+};
+
+export type PromptPartInput = {
+  data?: InputMaybe<Scalars['String']['input']>;
+  mimeType?: InputMaybe<Scalars['String']['input']>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  text?: InputMaybe<Scalars['String']['input']>;
+  type: PromptPartType;
+};
+
+export type PromptPartType =
+  | 'image'
+  | 'text';
+
+export type Provider = {
+  __typename?: 'Provider';
+  createdAt: Scalars['String']['output'];
+  credentialType: CredentialType;
+  credentialValue: Scalars['String']['output'];
+  endpoint: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  isEnabled: Scalars['Boolean']['output'];
+  models: Array<Model>;
+  name: Scalars['String']['output'];
+  scope: ConfigScope;
+  type: ProviderType;
+  updatedAt: Scalars['String']['output'];
+  workspaceId?: Maybe<Scalars['ID']['output']>;
+};
+
+export type ProviderBatchPayload = {
+  __typename?: 'ProviderBatchPayload';
+  successCount: Scalars['Int']['output'];
+};
+
+export type ProviderInput = {
+  credentialType?: CredentialType;
+  credentialValue: Scalars['String']['input'];
+  endpoint: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+  type: ProviderType;
+};
+
+export type ProviderModelOption = {
+  __typename?: 'ProviderModelOption';
+  contextLength?: Maybe<Scalars['Int']['output']>;
+  name: Scalars['String']['output'];
+};
+
+export type ProviderSummary = {
+  __typename?: 'ProviderSummary';
+  id: Scalars['ID']['output'];
+  isEnabled: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  scope: ConfigScope;
+  type: ProviderType;
+};
+
+export type ProviderType =
+  | 'Anthropic'
+  | 'OpenAI';
+
+export type Query = {
+  __typename?: 'Query';
+  acpCapabilities: Array<AcpCapability>;
+  acpServerOptions: AcpServerOptions;
+  authProviders: Array<AuthProviderInfo>;
+  browseFolder: Array<FolderEntry>;
+  cloudHost?: Maybe<CloudHost>;
+  cloudHostBillingQuote: CloudHostBillingQuote;
+  cloudHostCapabilities: CloudHostCapabilities;
+  cloudHostIssuesLinkages: Array<CloudHostIssuesLinkage>;
+  cloudHostSetupOperation?: Maybe<CloudHostSetupOperation>;
+  cloudHostSpecBillingQuote: CloudHostSpecBillingQuote;
+  cloudHostSpecs: Array<CloudHostSpec>;
+  cloudHostStopImpact: CloudHostStopImpact;
+  cloudHostWorkloadCatalog: Array<CloudHostWorkloadItem>;
+  cloudHostWorkloads: Array<CloudHostWorkloadItem>;
+  cloudStorage?: Maybe<CloudStorage>;
+  cloudStorageBillingQuote: CloudStorageBillingQuote;
+  cloudStorageCapabilities: CloudStorageCapabilities;
+  cloudStorages: Array<CloudStorage>;
+  /** 当前成员的提交人设置（对云电脑与本地 Worktree 生效（本地非 Worktree 提交仍由本机 git 配置决定））；从未保存返回 UNSET 默认值 */
+  commitSettings: CommitSettings;
+  configuredWorkflow?: Maybe<ConfiguredWorkflow>;
+  configuredWorkflows: Array<ConfiguredWorkflow>;
+  controller?: Maybe<Controller>;
+  controllerKeys: Array<ControllerKey>;
+  controllerWorkspaces: Array<ControllerWorkspace>;
+  controllers: Array<Controller>;
+  customMcpServer?: Maybe<CustomMcpServer>;
+  customMcpServers: Array<CustomMcpServer>;
+  customTool?: Maybe<CustomTool>;
+  customTools: Array<CustomTool>;
+  detectGitRepo: GitRepoInfo;
+  gateways: GatewayList;
+  getHomeDirectory?: Maybe<Scalars['String']['output']>;
+  getTodoList: Array<TodoItem>;
+  getUnreadTodoCount: Scalars['Int']['output'];
+  githubAccounts: Array<GitHubAccount>;
+  githubAppUrl: GitHubAppUrl;
+  harnessLoginStatus: HarnessLoginStatus;
+  homeOverview: HomeOverview;
+  knowledgeBaseDocument?: Maybe<KnowledgeBaseDocument>;
+  knowledgeBaseDocuments: Array<KnowledgeBaseDocumentMeta>;
+  knowledgeBaseEvents: Array<KnowledgeBaseEvent>;
+  knowledgeBaseTree: Array<KnowledgeBaseTreeItem>;
+  knowledgeBases: Array<KnowledgeBase>;
+  listHistorySessions: HistorySessionPage;
+  mcpProxyKeys: Array<McpProxyKey>;
+  mcpServer?: Maybe<McpServer>;
+  mcpServers: Array<McpServer>;
+  me?: Maybe<User>;
+  models: Array<Model>;
+  modelsByProvider: Array<Model>;
+  myBillingAccount: BillingAccount;
+  myBillingApiCalls: Array<BillingApiCall>;
+  myBillingApiKeys: Array<BillingApiKey>;
+  myBillingInvoices: Array<BillingInvoice>;
+  myBillingReceipt?: Maybe<BillingReceipt>;
+  myBillingReceipts: Array<BillingReceipt>;
+  myBillingRollups: Array<BillingRollup>;
+  myCloudHosts: Array<CloudHost>;
+  myExternalLogins: Array<ExternalLoginInfo>;
+  myTenants: Array<TenantMembership>;
+  myWorkspaces: Array<Workspace>;
+  pendingExternalLoginInfo?: Maybe<PendingExternalLoginInfo>;
+  /** 当前账户对应的个人租户绑定的全部 GitHub 帐号（「导入Github帐号信息」弹窗数据源） */
+  personalGithubAccounts: Array<GitHubAccount>;
+  providerModelOptions: Array<ProviderModelOption>;
+  providers: Array<Provider>;
+  repoKnowledgeBaseDocument?: Maybe<RepoKnowledgeBaseDocument>;
+  repoKnowledgeBaseDocumentChildren: Array<RepoKnowledgeBaseNode>;
+  repoKnowledgeBaseHosts: Array<RepoKnowledgeBaseHost>;
+  repoKnowledgeBases: Array<RepoKnowledgeBase>;
+  repoWorkflowTemplates: Array<RepoWorkflowTemplate>;
+  searchAccounts: Array<AccountSummary>;
+  session?: Maybe<Session>;
+  sessionFileContent: SessionFileContent;
+  sessionInteractions: Array<SessionInteraction>;
+  sessionMessages: Array<AcpMessage>;
+  sessionReview?: Maybe<SessionReview>;
+  sessionReviews: Array<SessionReview>;
+  sessions: Array<Session>;
+  settingsOverview: SettingsOverview;
+  tenantMembers: Array<WorkspaceMember>;
+  valutEntries: Array<ValutNamespaceGroup>;
+  valutManualOptions: Array<ValutEntry>;
+  workflowInstance?: Maybe<WorkflowInstance>;
+  workflowInstances: Array<WorkflowInstance>;
+  workflowTemplate?: Maybe<WorkflowTemplate>;
+  workflowTemplates: Array<WorkflowTemplate>;
+  workgroup?: Maybe<Workgroup>;
+  workgroupMessageBody?: Maybe<WorkgroupMessageBody>;
+  workgroupWorktrees: Array<WorkgroupWorktree>;
+  workgroups: Array<Workgroup>;
+  workspaceMembers: Array<WorkspaceMember>;
+  workspaceWorktrees: Array<WorkspaceWorktree>;
+  workspaces: Array<ControllerWorkspace>;
+};
+
+
+export type QueryAcpCapabilitiesArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryAcpServerOptionsArgs = {
+  acpServerType: AcpServerType;
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryBrowseFolderArgs = {
+  controllerId: Scalars['ID']['input'];
+  path?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryCloudHostArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudHostIssuesLinkagesArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudHostSetupOperationArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudHostSpecBillingQuoteArgs = {
+  specId: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudHostStopImpactArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudHostWorkloadsArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudStorageArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryCloudStorageBillingQuoteArgs = {
+  sizeGi?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryCloudStoragesArgs = {
+  includeDestroyed?: InputMaybe<Scalars['Boolean']['input']>;
+  onlyAttachable?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
+export type QueryConfiguredWorkflowArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryConfiguredWorkflowsArgs = {
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryControllerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryControllerWorkspacesArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryCustomMcpServerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryCustomToolArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryDetectGitRepoArgs = {
+  controllerId: Scalars['ID']['input'];
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type QueryGatewaysArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryGetHomeDirectoryArgs = {
+  controllerId: Scalars['ID']['input'];
+};
+
+
+export type QueryHarnessLoginStatusArgs = {
+  controllerId: Scalars['ID']['input'];
+  serverType?: AcpServerType;
+};
+
+
+export type QueryKnowledgeBaseDocumentArgs = {
+  knowledgeBaseId: Scalars['ID']['input'];
+  path: Scalars['String']['input'];
+};
+
+
+export type QueryKnowledgeBaseDocumentsArgs = {
+  knowledgeBaseId: Scalars['ID']['input'];
+  prefix?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryKnowledgeBaseEventsArgs = {
+  before?: InputMaybe<Scalars['String']['input']>;
+  knowledgeBaseId: Scalars['ID']['input'];
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  path?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryListHistorySessionsArgs = {
+  acpServerType?: InputMaybe<AcpServerType>;
+  controllerId: Scalars['ID']['input'];
+  cursor?: InputMaybe<Scalars['String']['input']>;
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type QueryMcpServerArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryModelsByProviderArgs = {
+  providerId: Scalars['ID']['input'];
+};
+
+
+export type QueryMyBillingApiCallsArgs = {
+  page?: InputMaybe<Scalars['Int']['input']>;
+  pageSize?: InputMaybe<Scalars['Int']['input']>;
+  status?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryMyBillingInvoicesArgs = {
+  category?: InputMaybe<BillingCategory>;
+  from?: InputMaybe<Scalars['String']['input']>;
+  page?: InputMaybe<Scalars['Int']['input']>;
+  pageSize?: InputMaybe<Scalars['Int']['input']>;
+  to?: InputMaybe<Scalars['String']['input']>;
+  type?: InputMaybe<BillingLedgerType>;
+};
+
+
+export type QueryMyBillingReceiptArgs = {
+  invoiceId: Scalars['ID']['input'];
+};
+
+
+export type QueryMyBillingReceiptsArgs = {
+  page?: InputMaybe<Scalars['Int']['input']>;
+  pageSize?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryMyBillingRollupsArgs = {
+  from: Scalars['String']['input'];
+  granularity: BillingRollupGranularity;
+  to: Scalars['String']['input'];
+};
+
+
+export type QueryPendingExternalLoginInfoArgs = {
+  pendingToken: Scalars['String']['input'];
+};
+
+
+export type QueryProviderModelOptionsArgs = {
+  providerId: Scalars['ID']['input'];
+};
+
+
+export type QueryRepoKnowledgeBaseDocumentArgs = {
+  id: Scalars['ID']['input'];
+  path: Scalars['String']['input'];
+};
+
+
+export type QueryRepoKnowledgeBaseDocumentChildrenArgs = {
+  id: Scalars['ID']['input'];
+  path?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryRepoKnowledgeBasesArgs = {
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type QueryRepoWorkflowTemplatesArgs = {
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type QuerySearchAccountsArgs = {
+  keyword: Scalars['String']['input'];
+};
+
+
+export type QuerySessionArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionFileContentArgs = {
+  path: Scalars['String']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionInteractionsArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionMessagesArgs = {
+  before?: InputMaybe<Scalars['ID']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionReviewArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionReviewsArgs = {
+  sessionId?: InputMaybe<Scalars['ID']['input']>;
+  status?: InputMaybe<SessionReviewStatus>;
+  statuses?: InputMaybe<Array<SessionReviewStatus>>;
+};
+
+
+export type QuerySessionsArgs = {
+  archived?: InputMaybe<Scalars['Boolean']['input']>;
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  includeWorkflowSessions?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
+export type QueryTenantMembersArgs = {
+  tenantId: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkflowInstanceArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkflowInstancesArgs = {
+  archived?: InputMaybe<Scalars['Boolean']['input']>;
+  controllerId?: InputMaybe<Scalars['ID']['input']>;
+  workspaceId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryWorkflowTemplateArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkgroupArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkgroupMessageBodyArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkgroupWorktreesArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkgroupsArgs = {
+  archived?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
+export type QueryWorkspaceMembersArgs = {
+  workspaceId: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkspaceWorktreesArgs = {
+  controllerId: Scalars['ID']['input'];
+  workspaceId: Scalars['ID']['input'];
+};
+
+export type RegenerateControllerKeyInput = {
+  controllerId: Scalars['ID']['input'];
+};
+
+export type RenameInput = {
+  id: Scalars['ID']['input'];
+  name: Scalars['String']['input'];
+};
+
+export type RepoKnowledgeBase = {
+  __typename?: 'RepoKnowledgeBase';
+  /** @deprecated use controllerId */
+  cloudHostId: Scalars['ID']['output'];
+  /** @deprecated use controllerName */
+  cloudHostName: Scalars['String']['output'];
+  controllerId: Scalars['ID']['output'];
+  controllerName: Scalars['String']['output'];
+  description: Scalars['String']['output'];
+  documentCount: Scalars['Int']['output'];
+  errors: Array<Scalars['String']['output']>;
+  folder: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  source: RepoKnowledgeBaseSource;
+  truncated: Scalars['Boolean']['output'];
+  valid: Scalars['Boolean']['output'];
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type RepoKnowledgeBaseDocument = {
+  __typename?: 'RepoKnowledgeBaseDocument';
+  content: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+  title: Scalars['String']['output'];
+};
+
+export type RepoKnowledgeBaseHost = {
+  __typename?: 'RepoKnowledgeBaseHost';
+  /** @deprecated use controllerId */
+  cloudHostId: Scalars['ID']['output'];
+  /** @deprecated use controllerName */
+  cloudHostName: Scalars['String']['output'];
+  controllerId: Scalars['ID']['output'];
+  controllerName: Scalars['String']['output'];
+  controllerType: ControllerType;
+  scanSupported: Scalars['Boolean']['output'];
+  workspaceId: Scalars['ID']['output'];
+  workspaceName: Scalars['String']['output'];
+};
+
+export type RepoKnowledgeBaseNode = {
+  __typename?: 'RepoKnowledgeBaseNode';
+  error?: Maybe<Scalars['String']['output']>;
+  kind: RepoKnowledgeBaseNodeKind;
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+};
+
+export type RepoKnowledgeBaseNodeKind =
+  | 'DOCUMENT'
+  | 'FOLDER';
+
+export type RepoKnowledgeBaseSource =
+  | 'DOCS'
+  | 'DOCS_ROOT'
+  | 'ZAG';
+
+export type RepoWorkflowTemplate = {
+  __typename?: 'RepoWorkflowTemplate';
+  description?: Maybe<Scalars['String']['output']>;
+  errors: Array<Scalars['String']['output']>;
+  fileName: Scalars['String']['output'];
+  name?: Maybe<Scalars['String']['output']>;
+  nodeCount?: Maybe<Scalars['Int']['output']>;
+  nodes: Array<WorkflowTemplateNode>;
+  valid: Scalars['Boolean']['output'];
+};
+
+export type ResourceCreatedBy =
+  | 'AI'
+  | 'HUMAN';
+
+export type ResumeSessionPayload = {
+  __typename?: 'ResumeSessionPayload';
+  error?: Maybe<Scalars['String']['output']>;
+  status: SessionStatus;
+  success: Scalars['Boolean']['output'];
+};
+
+export type Session = {
+  __typename?: 'Session';
+  acpServerType: AcpServerType;
+  agentCapabilities?: Maybe<AgentCapabilitySnapshot>;
+  agentInfo?: Maybe<AgentInfo>;
+  archived: Scalars['Boolean']['output'];
+  authMethods?: Maybe<Array<AuthMethodInfo>>;
+  authRequired: Scalars['Boolean']['output'];
+  availableModels?: Maybe<Array<AgentModelInfo>>;
+  cloudHost?: Maybe<CloudHost>;
+  configOptions?: Maybe<Array<SessionConfigOption>>;
+  controllerId: Scalars['ID']['output'];
+  controllerName: Scalars['String']['output'];
+  controllerType?: Maybe<ControllerType>;
+  createdAt: Scalars['String']['output'];
+  currentModeId?: Maybe<Scalars['String']['output']>;
+  currentModel?: Maybe<AgentModelInfo>;
+  currentModelId?: Maybe<Scalars['String']['output']>;
+  cwd?: Maybe<Scalars['String']['output']>;
+  endedAt?: Maybe<Scalars['String']['output']>;
+  externalSessionId?: Maybe<Scalars['String']['output']>;
+  features: Array<AgentFeatureSupport>;
+  id: Scalars['ID']['output'];
+  modes?: Maybe<Array<AgentMode>>;
+  permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
+  promptCapabilities?: Maybe<PromptCapabilities>;
+  readOnlyReason?: Maybe<SessionReadOnlyReason>;
+  status: SessionStatus;
+  supportsAdditionalDirectories: Scalars['Boolean']['output'];
+  title?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+  userId: Scalars['ID']['output'];
+  workflowInstanceId?: Maybe<Scalars['ID']['output']>;
+  workflowNodeId?: Maybe<Scalars['ID']['output']>;
+  workgroupInstanceId?: Maybe<Scalars['ID']['output']>;
+  workgroupMemberId?: Maybe<Scalars['ID']['output']>;
+  worktreeBranch?: Maybe<Scalars['String']['output']>;
+  worktreePath?: Maybe<Scalars['String']['output']>;
+};
+
+export type SessionConfigOption = {
+  __typename?: 'SessionConfigOption';
+  category?: Maybe<Scalars['String']['output']>;
+  currentValue?: Maybe<Scalars['String']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  options?: Maybe<Array<SessionConfigOptionValue>>;
+  type: Scalars['String']['output'];
+};
+
+export type SessionConfigOptionValue = {
+  __typename?: 'SessionConfigOptionValue';
+  name?: Maybe<Scalars['String']['output']>;
+  value: Scalars['String']['output'];
+};
+
+export type SessionFileContent = {
+  __typename?: 'SessionFileContent';
+  content: Scalars['String']['output'];
+  path: Scalars['String']['output'];
+  sizeBytes: Scalars['Int']['output'];
+  truncated: Scalars['Boolean']['output'];
+};
+
+export type SessionInteraction = {
+  __typename?: 'SessionInteraction';
+  createdAt: Scalars['String']['output'];
+  elicitationId?: Maybe<Scalars['String']['output']>;
+  expiresAt?: Maybe<Scalars['String']['output']>;
+  history: Array<SessionInteractionEvent>;
+  id: Scalars['ID']['output'];
+  interactionId: Scalars['String']['output'];
+  kind: SessionInteractionKind;
+  message?: Maybe<Scalars['String']['output']>;
+  mode?: Maybe<Scalars['String']['output']>;
+  options?: Maybe<Scalars['JSON']['output']>;
+  requestedSchema?: Maybe<Scalars['JSON']['output']>;
+  resolvedAt?: Maybe<Scalars['String']['output']>;
+  respondedAt?: Maybe<Scalars['String']['output']>;
+  response?: Maybe<SessionInteractionResponse>;
+  sessionId: Scalars['ID']['output'];
+  status: SessionInteractionStatus;
+  toolCall?: Maybe<Scalars['JSON']['output']>;
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type SessionInteractionEvent = {
+  __typename?: 'SessionInteractionEvent';
+  actor: Scalars['String']['output'];
+  at: Scalars['String']['output'];
+  detail?: Maybe<Scalars['String']['output']>;
+  state: SessionInteractionStatus;
+};
+
+export type SessionInteractionKind =
+  | 'ELICITATION'
+  | 'PERMISSION';
+
+export type SessionInteractionResponse = {
+  __typename?: 'SessionInteractionResponse';
+  action?: Maybe<Scalars['String']['output']>;
+  optionId?: Maybe<Scalars['String']['output']>;
+  outcome?: Maybe<Scalars['String']['output']>;
+  values?: Maybe<Scalars['JSON']['output']>;
+};
+
+export type SessionInteractionStatus =
+  | 'ACCEPTED'
+  | 'CANCELLED'
+  | 'DECLINED'
+  | 'EXPIRED'
+  | 'FAILED'
+  | 'PENDING';
+
+export type SessionReadOnlyReason =
+  | 'CLOUD_HOST_DESTROYED'
+  | 'CONTROLLER_MISSING'
+  | 'WORKGROUP_ARCHIVED'
+  | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKSPACE_MISSING';
+
+export type SessionReview = {
+  __typename?: 'SessionReview';
+  cancelReason?: Maybe<Scalars['String']['output']>;
+  comment?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  fileReviews?: Maybe<Scalars['JSON']['output']>;
+  files: Array<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  resolvedAt?: Maybe<Scalars['String']['output']>;
+  sessionId: Scalars['ID']['output'];
+  sessionTitle?: Maybe<Scalars['String']['output']>;
+  status: SessionReviewStatus;
+};
+
+export type SessionReviewAction =
+  | 'approve'
+  | 'comment'
+  | 'reject';
+
+export type SessionReviewStatus =
+  | 'APPROVED'
+  | 'CANCELLED'
+  | 'COMMENTED'
+  | 'PENDING'
+  | 'REJECTED';
+
+export type SessionStatus =
+  | 'connecting'
+  | 'creating'
+  | 'disconnected'
+  | 'ended'
+  | 'idling'
+  | 'running';
+
+export type SettingsOverview = {
+  __typename?: 'SettingsOverview';
+  authProviders: Array<AuthProviderInfo>;
+  cloudStorageCapabilities: CloudStorageCapabilities;
+  cloudStorages: Array<CloudStorage>;
+  commitSettings: CommitSettings;
+  controllerKeys: Array<ControllerKey>;
+  customMcpServers: Array<CustomMcpServer>;
+  customTools: Array<CustomTool>;
+  githubAccounts: Array<GitHubAccount>;
+  githubAppUrl: GitHubAppUrl;
+  harnessLoginStatus: HarnessLoginStatus;
+  mcpServers: Array<McpServer>;
+  models: Array<Model>;
+  myExternalLogins: Array<ExternalLoginInfo>;
+  providers: Array<Provider>;
+  valutEntries: Array<ValutNamespaceGroup>;
+};
+
+export type SetupCloudHostGithubProjectInput = {
+  accountId: Scalars['ID']['input'];
+  controllerId: Scalars['ID']['input'];
+  createSession?: InputMaybe<Scalars['Boolean']['input']>;
+  repoFullName: Scalars['String']['input'];
+  targetPath: Scalars['String']['input'];
+  workloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+};
+
+export type StartHarnessLoginInput = {
+  controllerId: Scalars['ID']['input'];
+  serverType?: AcpServerType;
+};
+
+export type StartHarnessLoginPayload = {
+  __typename?: 'StartHarnessLoginPayload';
+  dispatched: Scalars['Boolean']['output'];
+  requestId: Scalars['String']['output'];
+};
+
+export type SubmitSessionReviewInput = {
+  comment?: InputMaybe<Scalars['String']['input']>;
+  fileReviews: Scalars['JSON']['input'];
+  status: SessionReviewAction;
+};
+
+export type Tenant = {
+  __typename?: 'Tenant';
+  id: Scalars['ID']['output'];
+  memberCount: Scalars['Int']['output'];
+  name: Scalars['String']['output'];
+  type: TenantType;
+};
+
+export type TenantMembership = {
+  __typename?: 'TenantMembership';
+  role: TenantRole;
+  tenant: Tenant;
+};
+
+export type TenantRole =
+  | 'admin'
+  | 'developer';
+
+export type TenantType =
+  | 'personal'
+  | 'team';
+
+export type TodoItem = {
+  __typename?: 'TodoItem';
+  createdAt: Scalars['String']['output'];
+  data?: Maybe<PermissionRequestData>;
+  description?: Maybe<Scalars['String']['output']>;
+  elicitationData?: Maybe<ElicitationRequestData>;
+  expiresAt?: Maybe<Scalars['String']['output']>;
+  harnessLoginData?: Maybe<HarnessLoginRequestData>;
+  id: Scalars['ID']['output'];
+  isRead: Scalars['Boolean']['output'];
+  priority: TodoPriority;
+  resolution?: Maybe<ElicitationResolution>;
+  resolvedAt?: Maybe<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  type: TodoType;
+};
+
+export type TodoPriority =
+  | 'immediate'
+  | 'low'
+  | 'medium'
+  | 'urgent';
+
+export type TodoType =
+  | 'elicitation_request'
+  | 'harness_login_request'
+  | 'permission_request';
+
+export type UpdateCustomMcpServerInput = {
+  auth?: InputMaybe<CustomMcpAuthInput>;
+  customHeaders?: InputMaybe<Array<CustomMcpHeaderInput>>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  endpoint?: InputMaybe<Scalars['String']['input']>;
+  name?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type UpdateCustomToolInput = {
+  args?: InputMaybe<Array<CustomToolArgInput>>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  http?: InputMaybe<CustomToolHttpConfigInput>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  prompt?: InputMaybe<Array<FragmentInput>>;
+  type?: InputMaybe<CustomToolType>;
+};
+
+export type User = {
+  __typename?: 'User';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  tenant: Tenant;
+};
+
+export type ValutEntry = {
+  __typename?: 'ValutEntry';
+  createdAt: Scalars['String']['output'];
+  createdBy: Scalars['String']['output'];
+  deletable: Scalars['Boolean']['output'];
+  editable: Scalars['Boolean']['output'];
+  id: Scalars['ID']['output'];
+  key: Scalars['String']['output'];
+  namespace: Scalars['String']['output'];
+  namespaceDisplayName: Scalars['String']['output'];
+  refs: Array<ValutRef>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type ValutNamespace = {
+  __typename?: 'ValutNamespace';
+  displayName: Scalars['String']['output'];
+  managed: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type ValutNamespaceGroup = {
+  __typename?: 'ValutNamespaceGroup';
+  entries: Array<ValutEntry>;
+  namespace: ValutNamespace;
+};
+
+export type ValutRef = {
+  __typename?: 'ValutRef';
+  createdAt: Scalars['String']['output'];
+  feature: Scalars['String']['output'];
+  refId: Scalars['ID']['output'];
+  refLabel?: Maybe<Scalars['String']['output']>;
+};
+
+export type WorkflowAdditionalPrompt = {
+  __typename?: 'WorkflowAdditionalPrompt';
+  key: Scalars['String']['output'];
+  value: Scalars['String']['output'];
+};
+
+export type WorkflowContinuation = {
+  __typename?: 'WorkflowContinuation';
+  at: Scalars['String']['output'];
+  fromControllerId: Scalars['ID']['output'];
+  fromWorkspaceId: Scalars['ID']['output'];
+  toControllerId: Scalars['ID']['output'];
+  toWorkspaceId: Scalars['ID']['output'];
+};
+
+export type WorkflowInstance = {
+  __typename?: 'WorkflowInstance';
+  additionalPrompts: Array<WorkflowAdditionalPrompt>;
+  archived: Scalars['Boolean']['output'];
+  blackboard: Array<BlackboardEntry>;
+  blackboardTrash: Array<BlackboardEntry>;
+  configuredWorkflowId?: Maybe<Scalars['ID']['output']>;
+  continuationHistory: Array<WorkflowContinuation>;
+  controller?: Maybe<Controller>;
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  currentNodeNames: Array<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  lastNodeName?: Maybe<Scalars['String']['output']>;
+  lastNodeStatus?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  nodes: Array<WorkflowNode>;
+  pendingInteractionSessionIds: Array<Scalars['ID']['output']>;
+  pullRequestLinks: Array<WorkflowPullRequestLink>;
+  resourceWorkspaceId: Scalars['ID']['output'];
+  unavailableReason?: Maybe<WorkflowInstanceUnavailableReason>;
+  updatedAt: Scalars['String']['output'];
+  workflowWorktreeBranch?: Maybe<Scalars['String']['output']>;
+  workflowWorktreePath?: Maybe<Scalars['String']['output']>;
+  workspace?: Maybe<ControllerWorkspace>;
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type WorkflowInstanceUnavailableReason =
+  | 'CONTROLLER_DELETED'
+  | 'CONTROLLER_OFFLINE';
+
+export type WorkflowNode = {
+  __typename?: 'WorkflowNode';
+  agentConfig?: Maybe<AgentNodeConfig>;
+  artifactTitles?: Maybe<Array<Scalars['String']['output']>>;
+  createdAt: Scalars['String']['output'];
+  dependsOn?: Maybe<Array<Scalars['String']['output']>>;
+  description?: Maybe<Scalars['String']['output']>;
+  failInfo?: Maybe<WorkflowNodeFailInfo>;
+  id: Scalars['ID']['output'];
+  linkUpstreamPullRequest: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  nextRetryAt?: Maybe<Scalars['String']['output']>;
+  nodeKey: Scalars['String']['output'];
+  prompts?: Maybe<Array<Scalars['String']['output']>>;
+  rejectInfo?: Maybe<WorkflowNodeRejectInfo>;
+  requiresWorktree?: Maybe<Scalars['Boolean']['output']>;
+  resumeCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
+  resumeSessionBehavior?: Maybe<WorkflowNodeSessionBehavior>;
+  retryCount: Scalars['Int']['output'];
+  reworkCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
+  reworkCount: Scalars['Int']['output'];
+  reworkSessionBehavior?: Maybe<WorkflowNodeSessionBehavior>;
+  reworkedAt?: Maybe<Scalars['String']['output']>;
+  sessionId?: Maybe<Scalars['ID']['output']>;
+  sortOrder?: Maybe<Scalars['Int']['output']>;
+  stage: Scalars['String']['output'];
+  startedAt?: Maybe<Scalars['String']['output']>;
+  status: WorkflowNodeStatus;
+  type: WorkflowNodeType;
+};
+
+export type WorkflowNodeFailInfo = {
+  __typename?: 'WorkflowNodeFailInfo';
+  at: Scalars['String']['output'];
+  reason: Scalars['String']['output'];
+  source: Scalars['String']['output'];
+};
+
+export type WorkflowNodeRejectInfo = {
+  __typename?: 'WorkflowNodeRejectInfo';
+  at: Scalars['String']['output'];
+  fromNodeId?: Maybe<Scalars['String']['output']>;
+  reason: Scalars['String']['output'];
+};
+
+export type WorkflowNodeSessionBehavior =
+  | 'NEW_SESSION'
+  | 'ORIGINAL_SESSION';
+
+export type WorkflowNodeStatus =
+  | 'DONE'
+  | 'FAILED'
+  | 'INITIALIZING'
+  | 'READY'
+  | 'REJECT'
+  | 'RETRY_FAILED'
+  | 'REWORK'
+  | 'RUNNING';
+
+export type WorkflowNodeType =
+  | 'AI'
+  | 'FLAG'
+  | 'HUMAN';
+
+export type WorkflowNodeUpdateInput = {
+  agentConfig?: InputMaybe<AgentNodeConfigInput>;
+  artifactTitles?: InputMaybe<Array<Scalars['String']['input']>>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  linkUpstreamPullRequest?: InputMaybe<Scalars['Boolean']['input']>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  prompts?: InputMaybe<Array<Scalars['String']['input']>>;
+  requiresWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  resumeCompactOriginalContext?: InputMaybe<Scalars['Boolean']['input']>;
+  resumeSessionBehavior?: InputMaybe<WorkflowNodeSessionBehavior>;
+  reworkCompactOriginalContext?: InputMaybe<Scalars['Boolean']['input']>;
+  reworkSessionBehavior?: InputMaybe<WorkflowNodeSessionBehavior>;
+  sortOrder?: InputMaybe<Scalars['Int']['input']>;
+  stage?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type WorkflowPullRequestLink = {
+  __typename?: 'WorkflowPullRequestLink';
+  checkRunUrl?: Maybe<Scalars['String']['output']>;
+  lastSyncAt?: Maybe<Scalars['String']['output']>;
+  lastSyncError?: Maybe<Scalars['String']['output']>;
+  lastSyncedCommitSha?: Maybe<Scalars['String']['output']>;
+  nodeId: Scalars['String']['output'];
+  nodeName?: Maybe<Scalars['String']['output']>;
+  prUrl?: Maybe<Scalars['String']['output']>;
+  pullRequestId: Scalars['String']['output'];
+  registeredAt: Scalars['String']['output'];
+};
+
+export type WorkflowTemplate = {
+  __typename?: 'WorkflowTemplate';
+  createdAt: Scalars['String']['output'];
+  createdBy: ResourceCreatedBy;
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  isBuiltin: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  nodes: Array<WorkflowTemplateNode>;
+  resourceWorkspaceId?: Maybe<Scalars['ID']['output']>;
+  updatedAt: Scalars['String']['output'];
+  version: Scalars['Int']['output'];
+};
+
+export type WorkflowTemplateInput = {
+  description?: InputMaybe<Scalars['String']['input']>;
+  name: Scalars['String']['input'];
+  nodes: Array<WorkflowTemplateNodeInput>;
+};
+
+export type WorkflowTemplateNode = {
+  __typename?: 'WorkflowTemplateNode';
+  artifactTitles?: Maybe<Array<Scalars['String']['output']>>;
+  dependsOn: Array<Scalars['String']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  linkUpstreamPullRequest: Scalars['Boolean']['output'];
+  name: Scalars['String']['output'];
+  nodeKey: Scalars['String']['output'];
+  prompts?: Maybe<Array<Scalars['String']['output']>>;
+  requiresWorktree: Scalars['Boolean']['output'];
+  resumeCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
+  resumeSessionBehavior?: Maybe<WorkflowNodeSessionBehavior>;
+  reworkCompactOriginalContext?: Maybe<Scalars['Boolean']['output']>;
+  reworkSessionBehavior?: Maybe<WorkflowNodeSessionBehavior>;
+  sortOrder?: Maybe<Scalars['Int']['output']>;
+  stage: Scalars['String']['output'];
+  type: WorkflowNodeType;
+};
+
+export type WorkflowTemplateNodeInput = {
+  artifactTitles?: InputMaybe<Array<Scalars['String']['input']>>;
+  dependsOn: Array<Scalars['String']['input']>;
+  description?: InputMaybe<Scalars['String']['input']>;
+  linkUpstreamPullRequest?: InputMaybe<Scalars['Boolean']['input']>;
+  name: Scalars['String']['input'];
+  nodeKey: Scalars['String']['input'];
+  prompts?: InputMaybe<Array<Scalars['String']['input']>>;
+  requiresWorktree: Scalars['Boolean']['input'];
+  resumeCompactOriginalContext?: InputMaybe<Scalars['Boolean']['input']>;
+  resumeSessionBehavior?: InputMaybe<WorkflowNodeSessionBehavior>;
+  reworkCompactOriginalContext?: InputMaybe<Scalars['Boolean']['input']>;
+  reworkSessionBehavior?: InputMaybe<WorkflowNodeSessionBehavior>;
+  sortOrder?: InputMaybe<Scalars['Int']['input']>;
+  stage: Scalars['String']['input'];
+  type: WorkflowNodeType;
+};
+
+export type Workgroup = {
+  __typename?: 'Workgroup';
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  members: Array<WorkgroupMember>;
+  messages: Array<WorkgroupMessage>;
+  name: Scalars['String']['output'];
+  status: WorkgroupStatus;
+  unreadForHuman: Scalars['Int']['output'];
+  workspaceId: Scalars['ID']['output'];
+};
+
+export type WorkgroupMember = {
+  __typename?: 'WorkgroupMember';
+  agentConfig?: Maybe<WorkgroupMemberAgentConfig>;
+  createdAt: Scalars['String']['output'];
+  destroyedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  kind: WorkgroupMemberKind;
+  sessionId?: Maybe<Scalars['ID']['output']>;
+  slug: Scalars['String']['output'];
+  state: WorkgroupMemberState;
+  statusDescription?: Maybe<Scalars['String']['output']>;
+  statusSubject?: Maybe<Scalars['String']['output']>;
+  subject: Scalars['String']['output'];
+};
+
+export type WorkgroupMemberAgentConfig = {
+  __typename?: 'WorkgroupMemberAgentConfig';
+  acpServerType: Scalars['String']['output'];
+  modeId?: Maybe<Scalars['String']['output']>;
+  modelId?: Maybe<Scalars['String']['output']>;
+};
+
+export type WorkgroupMemberKind =
+  | 'HUMAN'
+  | 'MEMBER'
+  | 'ORCHESTRATOR';
+
+export type WorkgroupMemberState =
+  | 'ACTIVE'
+  | 'CREATING'
+  | 'DESTROYED'
+  | 'FAILED';
+
+export type WorkgroupMessage = {
+  __typename?: 'WorkgroupMessage';
+  createdAt: Scalars['String']['output'];
+  description: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  receivers: Array<Scalars['String']['output']>;
+  sender: Scalars['String']['output'];
+  slug: Scalars['String']['output'];
+  subject: Scalars['String']['output'];
+  unreadForHuman: Scalars['Boolean']['output'];
+};
+
+export type WorkgroupMessageBody = {
+  __typename?: 'WorkgroupMessageBody';
+  body: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+};
+
+export type WorkgroupMessageInput = {
+  body: Scalars['String']['input'];
+  description?: InputMaybe<Scalars['String']['input']>;
+  receivers?: InputMaybe<Array<Scalars['String']['input']>>;
+  slug?: InputMaybe<Scalars['String']['input']>;
+  subject?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type WorkgroupStatus =
+  | 'ACTIVE'
+  | 'ARCHIVED';
+
+export type WorkgroupWorktree = {
+  __typename?: 'WorkgroupWorktree';
+  acpServerType: Scalars['String']['output'];
+  cleanupAttemptedAt?: Maybe<Scalars['String']['output']>;
+  cleanupError?: Maybe<Scalars['String']['output']>;
+  cleanupState: WorkgroupWorktreeCleanupState;
+  id: Scalars['ID']['output'];
+  kind: WorkgroupMemberKind;
+  memberSlug: Scalars['String']['output'];
+  memberState: WorkgroupMemberState;
+  removedAt?: Maybe<Scalars['String']['output']>;
+  sessionId?: Maybe<Scalars['ID']['output']>;
+  sessionStatus?: Maybe<Scalars['String']['output']>;
+  subject: Scalars['String']['output'];
+  worktreeBranch?: Maybe<Scalars['String']['output']>;
+  worktreePath?: Maybe<Scalars['String']['output']>;
+};
+
+export type WorkgroupWorktreeCleanupState =
+  | 'FAILED'
+  | 'NONE'
+  | 'PENDING'
+  | 'REMOVED';
+
+export type WorkgroupWorktreeDestroyResult = {
+  __typename?: 'WorkgroupWorktreeDestroyResult';
+  destroyed: Scalars['Int']['output'];
+  failed: Scalars['Int']['output'];
+  rejected: Scalars['Int']['output'];
+  results: Array<WorkgroupWorktreeItemResult>;
+  skipped: Scalars['Int']['output'];
+};
+
+export type WorkgroupWorktreeItemResult = {
+  __typename?: 'WorkgroupWorktreeItemResult';
+  error?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  memberSlug: Scalars['String']['output'];
+  rejected: Scalars['Boolean']['output'];
+  skipped: Scalars['Boolean']['output'];
+  success: Scalars['Boolean']['output'];
+};
+
+export type Workspace = {
+  __typename?: 'Workspace';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  memberCount: Scalars['Int']['output'];
+  myRole: TenantRole;
+  name: Scalars['String']['output'];
+  readOnly: Scalars['Boolean']['output'];
+  tenant: Tenant;
+  type: WorkspaceType;
+};
+
+export type WorkspaceArchiveImpact = {
+  __typename?: 'WorkspaceArchiveImpact';
+  sessionCount: Scalars['Int']['output'];
+};
+
+export type WorkspaceContext = {
+  __typename?: 'WorkspaceContext';
+  myTenants: Array<TenantMembership>;
+  myWorkspaces: Array<Workspace>;
+};
+
+export type WorkspaceMember = {
+  __typename?: 'WorkspaceMember';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  role?: Maybe<TenantRole>;
+  username: Scalars['String']['output'];
+};
+
+export type WorkspaceType =
+  | 'global'
+  | 'normal';
+
+export type WorkspaceWorktree = {
+  __typename?: 'WorkspaceWorktree';
+  branch?: Maybe<Scalars['String']['output']>;
+  path: Scalars['String']['output'];
+  sessionCount: Scalars['Int']['output'];
+  sessions: Array<Session>;
+};
+
+export type WorktreeDeleteFailure = {
+  __typename?: 'WorktreeDeleteFailure';
+  error: Scalars['String']['output'];
+  sessionId: Scalars['ID']['output'];
+};

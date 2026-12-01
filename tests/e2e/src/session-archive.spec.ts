@@ -72,7 +72,7 @@ const sidebarSessionList = () => '[data-testid="sidebar-session-list"]';
 const sidebarArchivedList = () => '[data-testid="sidebar-archived-session-list"]';
 
 test.describe('会话归档与工作区连带归档 E2E', () => {
-  test('E2E-SARCH1 归档 → 活跃列表消失、「已归档」无数量、展开加载可打开、取消归档恢复', async ({ page }) => {
+  test('E2E-SARCH1 归档 → 活跃列表消失、「已归档」无数量、展开加载可打开、取消归档恢复', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect } = await registerController(rawKey);
@@ -96,7 +96,7 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
       // 侧边栏：活跃列表消失；常驻「已归档」分组（无数量）展开后按需拉取
       await expect(sessionList.locator(`a[href="/sessions/${sessionId}"]`)).toHaveCount(0, { timeout: 20000 });
       const archivedGroup = page
-        .locator(sidebarSessionList())
+        .locator('nav[aria-label="侧边栏导航"]')
         .getByRole('button', { name: '已归档', exact: true });
       await expect(archivedGroup).toBeVisible({ timeout: 20000 });
       await expect(page.getByRole('button', { name: /已归档（\d+）/ })).toHaveCount(0);
@@ -134,7 +134,7 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
       await loginViaUI(page, username);
 
       // 设置 → 控制器配置页
-      await page.click('a[href="/settings"]');
+      await page.click('[data-testid="rail-item-settings"]');
       await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
       await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
       await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
@@ -152,7 +152,7 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
       // 侧边栏常驻「已归档」分组（无数量），展开后按需拉取（放宽等待）
       await page.goto('/sessions');
       const archivedGroup = page
-        .locator(sidebarSessionList())
+        .locator('nav[aria-label="侧边栏导航"]')
         .getByRole('button', { name: '已归档', exact: true });
       await expect(archivedGroup).toBeVisible({ timeout: 25000 });
       await archivedGroup.click();
@@ -213,7 +213,7 @@ test.describe('会话归档与工作区连带归档 E2E', () => {
       // 收窄到主舞台：v2 ContextPanel 常驻侧边栏筛选框（context-panel-filter），不属于会话输入区
       await expect(page.getByRole('main').getByRole('textbox')).toHaveCount(0);
       await expect(page.getByRole('main').getByRole('button', { name: /继续/ })).toHaveCount(0);
-      await expect(page.getByText(historyText)).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('main').getByText(historyText).first()).toBeVisible({ timeout: 15000 });
     } finally {
       disconnect();
     }

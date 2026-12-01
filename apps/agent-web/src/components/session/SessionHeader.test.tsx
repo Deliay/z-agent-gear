@@ -595,12 +595,12 @@ describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
     expect(screen.queryByTestId('session-header-logout')).toBeNull();
   });
 
-  it('认证状态徽标：需要认证 / 已认证 持久展示，且仅 authMethods 非空渲染', () => {
+  it('认证状态徽标：未登录 / 已认证 持久展示，且仅 authMethods 非空渲染', () => {
     const { rerender } = render(
       <SessionHeader session={authSession} status="idling" authRequired onClose={vi.fn()} onDelete={vi.fn()} onLogout={vi.fn()} />,
     );
     const pendingBadge = screen.getByTestId('session-auth-status-badge');
-    expect(pendingBadge).toHaveTextContent('需要认证');
+    expect(pendingBadge).toHaveTextContent('未登录');
     expect(pendingBadge).toHaveAttribute('data-auth-required', 'true');
 
     rerender(

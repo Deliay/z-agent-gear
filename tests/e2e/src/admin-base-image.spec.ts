@@ -27,7 +27,7 @@ test.describe('Admin Base Image E2E', () => {
     await expect(page.getByText(/暂无基础镜像/)).toBeVisible();
   });
 
-  test('should create a base image via the UI and delete it with confirmation (T-W4/T-E5)', async ({ page }) => {
+  test('should create a base image via the UI and delete it with confirmation (T-W4/T-E5)', { tag: '@smoke' }, async ({ page }) => {
     const token = await adminLoginApi(page);
     await cleanupImages(page, token);
 

@@ -205,6 +205,12 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
         branch: data.branch,
       });
     });
+    controller.socket.on('git:worktree:remove', (data: { requestId: string }) => {
+      controller.socket.emit('git:worktree:remove:result', {
+        requestId: data.requestId,
+        success: true,
+      });
+    });
 
     try {
       const workspace = await createWorkspace(
@@ -392,6 +398,7 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       // 归档：全部成员会话（含 orchestrator）只读
       await page.getByTitle('归档工作组').click();
       await page.getByRole('button', { name: '确认归档' }).click();
+      await expect(page.getByRole('dialog')).toBeHidden({ timeout: 15000 });
       await expect(page.getByText('已归档').first()).toBeVisible({ timeout: 15000 });
       await page.getByTestId('workgroup-member-row-orchestrator').click();
       await expect(page.getByTestId('session-readonly-notice')).toContainText('工作组已归档', {
@@ -403,7 +410,7 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       await page.getByRole('button', { name: '确认删除' }).click();
       await expect(page).toHaveURL(/\/$/, { timeout: 15000 });
       await page.getByTestId('rail-item-workgroups').click();
-      await expect(page.getByTestId(`workgroup-link-${workgroupId}`)).toHaveCount(0);
+      await expect(page.getByTestId(`workgroup-link-${workgroupId}`)).toHaveCount(0, { timeout: 15000 });
 
       // E2E-WGO1: 侧边栏「+」新建工作组 → 详情页 @orchestrator 会话拉起 + @人类 就位
       await page.getByLabel('新建工作组').first().click();

@@ -12,7 +12,7 @@ import {
  * 多租户一期：BillingOwnerType 增 `tenant`（前台租户计费），`admin_user` 链路保持原样。
  */
 test.describe('Admin Billing E2E', () => {
-  test('费用中心可进入，充值后账单与收据可见', async ({ page }) => {
+  test('费用中心可进入，充值后账单与收据可见', { tag: '@smoke' }, async ({ page }) => {
     const token = await adminLoginApi(page);
     // 建 Key 确保当前管理员账户存在
     await adminGqlRequest(

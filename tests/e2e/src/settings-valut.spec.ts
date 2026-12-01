@@ -52,7 +52,7 @@ async function gqlJson(
 async function openSettings(page: Page): Promise<{ token: string; username: string }> {
   const { token, username } = await registerUser(page);
   await loginViaUI(page, username);
-  await page.goto('/settings');
+  await page.goto('/settings?category=mcp');
   await expect(page.locator('#valut-section')).toBeVisible({ timeout: 20000 });
   return { token, username };
 }
@@ -62,7 +62,7 @@ function uniqueSuffix(): string {
 }
 
 test.describe('Settings Valut E2E', () => {
-  test('E2E-VAL1: 新增 / 编辑 / 删除全链路，值全程不可见（编辑不回显旧值）', async ({ page }) => {
+  test('E2E-VAL1: 新增 / 编辑 / 删除全链路，值全程不可见（编辑不回显旧值）', { tag: '@smoke' }, async ({ page }) => {
     const { token } = await openSettings(page);
     const section = page.locator('#valut-section');
 
@@ -162,7 +162,7 @@ test.describe('Settings Valut E2E', () => {
 
     try {
       await loginViaUI(page, username);
-      await page.goto('/settings');
+      await page.goto('/settings?category=mcp');
       const section = page.locator('#valut-section');
       await expect(section).toBeVisible({ timeout: 20000 });
 
@@ -199,7 +199,7 @@ test.describe('Settings Valut E2E', () => {
 
     try {
       await loginViaUI(page, username);
-      await page.goto('/settings');
+      await page.goto('/settings?category=mcp');
       const section = page.locator('#valut-section');
       await expect(section).toBeVisible({ timeout: 20000 });
 

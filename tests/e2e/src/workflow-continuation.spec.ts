@@ -26,7 +26,21 @@ interface FakeController {
   disconnect: () => void
 }
 
-function registerFakeController(rawKey: string, hostname: string): Promise<FakeController> {
+async function registerFakeController(rawKey: string, hostname: string): Promise<FakeController> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      return await registerFakeControllerOnce(rawKey, hostname);
+    } catch (err) {
+      lastErr = err;
+      if (!(err instanceof Error) || !err.message.includes('Key not found') || attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function registerFakeControllerOnce(rawKey: string, hostname: string): Promise<FakeController> {
   return new Promise((resolve, reject) => {
     const socket = SocketIOClient(CONTROLLER_API_URL, {
       transports: ['websocket'],
@@ -114,6 +128,10 @@ async function setControllerStatus(controllerId: string, status: 'online' | 'off
 async function patchInstance(instanceId: string, nodeId: string) {
   const database = await db()
   await database.collection('workflowinstances').updateOne(
+    { _id: new mongoose.Types.ObjectId(instanceId), 'nodes.nodeKey': 'input' },
+    { $set: { 'nodes.$.status': 'DONE', 'nodes.$.completedAt': new Date() } },
+  )
+  await database.collection('workflowinstances').updateOne(
     { _id: new mongoose.Types.ObjectId(instanceId), 'nodes.nodeId': nodeId },
     {
       $set: {
@@ -167,13 +185,23 @@ async function createRunningInstance(
         name: `wct-inst-${Date.now().toString(36)}`,
         nodes: [
           {
+            nodeKey: 'input',
+            type: 'HUMAN',
+            name: '需求输入',
+            stage: '需求',
+            prompts: [],
+            artifactTitles: [],
+            dependsOn: [],
+            requiresWorktree: false,
+          },
+          {
             nodeKey: 'exec',
             type: 'AI',
             name: 'AI执行',
             stage: '实现',
             prompts: ['按方案实现'],
             artifactTitles: ['实现产物'],
-            dependsOn: [],
+            dependsOn: ['input'],
             requiresWorktree: false,
             agentConfig: { acpServerType: 'opencode', initNewWorktree: false },
           },
@@ -191,8 +219,8 @@ async function createRunningInstance(
 async function setupEnv(page: Page, tag: string) {
   const user = await createFrontUser(page)
   const keyA = await createControllerKey(page, user.token)
-  const keyB = await createControllerKey(page, user.token)
   const controllerA = await registerFakeController(keyA.rawKey, `wct-a-${tag}-${Date.now().toString(36)}`)
+  const keyB = await createControllerKey(page, user.token)
   const controllerB = await registerFakeController(keyB.rawKey, `wct-b-${tag}-${Date.now().toString(36)}`)
   const workspaceA = await createWorkspace(
     page,
@@ -252,8 +280,14 @@ test.describe('已实例化工作流接续', () => {
     await expect(page.getByTestId('workflow-unavailable-notice')).toHaveCount(0, { timeout: 20000 })
     expect(env.controllerB.worktrees.length).toBeGreaterThan(0)
 
-    // 收敛后的节点可重启：B 收到 acp:start
-    await page.getByRole('button', { name: '重启', exact: true }).click()
+    // 收敛后的节点可重启：切到列表视图点击「重启」，B 收到 acp:start
+    const listRadio = page.getByRole('radio', { name: '列表' })
+    await expect(listRadio).toBeVisible({ timeout: 15000 })
+    if ((await listRadio.getAttribute('aria-checked')) !== 'true') {
+      await listRadio.evaluate((el: HTMLElement) => el.click())
+      await expect(listRadio).toHaveAttribute('aria-checked', 'true', { timeout: 5000 })
+    }
+    await page.locator('[data-testid^="workflow-list-node-"]').filter({ hasText: 'AI执行' }).getByRole('button', { name: '重启', exact: true }).click()
     await page.getByRole('button', { name: '确认重启' }).click()
     await expect
       .poll(() => env.controllerB.starts.length, { timeout: 20000 })

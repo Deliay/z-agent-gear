@@ -88,7 +88,7 @@ test.describe('Admin Tenant E2E', () => {
   });
 
   // E2E-MT2：后台开户 → 新账户前台登录 → 侧边栏展示名（展示名 = user.name）。
-  test('E2E-MT2 admin creates account then front user logs in', async ({ page }) => {
+  test('E2E-MT2 admin creates account then front user logs in', { tag: '@smoke' }, async ({ page }) => {
     const username = `mtu${Date.now().toString(36).slice(-6)}${Math.random().toString(36).slice(2, 4)}`;
 
     await adminLoginViaUI(page);
@@ -113,7 +113,7 @@ test.describe('Admin Tenant E2E', () => {
     await page.fill('#password', FRONT_USER_PASSWORD);
     await page.click('button[type="submit"]');
     await expect(page.locator(sidebar())).toBeVisible({ timeout: 15000 });
-    await expect(page.locator(sidebar()).getByText(username)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('rail-user-avatar')).toHaveAttribute('aria-label', username, { timeout: 10000 });
   });
 
   // E2E-MT3：后台按租户充值 → 前台「我的费用」余额可见（租户口径）。

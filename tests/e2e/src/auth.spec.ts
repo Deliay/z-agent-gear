@@ -44,18 +44,17 @@ test.describe('Auth E2E', () => {
     expect(redirectedAway || landedOnLogin || notFound || blankRoute || response?.status() === 404).toBe(true);
   });
 
-  test('should login with existing credentials and show main layout', async ({ page }) => {
+  test('should login with existing credentials and show main layout', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await createFrontUser(page);
     await loginViaUI(page, username);
-    // 侧边栏导航为图标链接，不再渲染「会话」文本；以「我的费用」入口锚定登录后布局。
-    await expect(page.locator(sidebar()).getByRole('link', { name: '我的费用' })).toBeVisible();
+    await expect(page.getByTestId('rail-item-billing')).toBeVisible();
   });
 
   test('should show display name in sidebar after login', async ({ page }) => {
     const { username } = await createFrontUser(page);
     await loginViaUI(page, username);
-    // 展示名走 `user.name`（迁移后=原用户名），侧边栏底部可见。
-    await expect(page.locator(sidebar()).getByText(username)).toBeVisible({ timeout: 10000 });
+    // 展示名走 `user.name`（迁移后=原用户名），一级导航轨底部头像 aria-label 携带完整展示名。
+    await expect(page.getByTestId('rail-user-avatar')).toHaveAttribute('aria-label', username, { timeout: 10000 });
   });
 
   test('should expose name and personal tenant via login payload', async ({ page }) => {
@@ -81,21 +80,21 @@ test.describe('Auth E2E', () => {
     expect(me.tenant.memberCount).toBe(1);
   });
 
-  test('should show error for wrong password', async ({ page }) => {
+  test('should show error for wrong password', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await createFrontUser(page);
     await page.goto('/login');
     await page.fill('#username', username);
     await page.fill('#password', 'wrongpass');
     await page.click('button[type="submit"]');
 
-    await expect(page.getByText(/Invalid username|密码|认证/)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText(/Invalid username|用户名或密码|登录失败/i)).toBeVisible({ timeout: 5000 });
   });
 
   test('should navigate to settings page via settings button', async ({ page }) => {
     const { username } = await createFrontUser(page);
     await loginViaUI(page, username);
 
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
   });
 
@@ -103,16 +102,16 @@ test.describe('Auth E2E', () => {
     const { username } = await createFrontUser(page);
     await loginViaUI(page, username);
 
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
-    await expect(page.getByText('个人资料')).toBeVisible();
+    await expect(page.getByText('个人资料').first()).toBeVisible();
   });
 
   test('should logout and redirect to login page', async ({ page }) => {
     const { username } = await createFrontUser(page);
     await loginViaUI(page, username);
 
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await expect(page.getByText('退出登录')).toBeVisible({ timeout: 5000 });
 
     await page.getByRole('button', { name: '退出登录' }).click();
@@ -121,7 +120,7 @@ test.describe('Auth E2E', () => {
     await expect(page.locator(cardTitle())).toContainText('登录', { timeout: 5000 });
   });
 
-  test('should redirect unauthenticated user to login page', async ({ page }) => {
+  test('should redirect unauthenticated user to login page', { tag: '@smoke' }, async ({ page }) => {
     await page.goto('/');
     await expect(page.locator(cardTitle())).toContainText('登录', { timeout: 5000 });
   });

@@ -161,7 +161,7 @@ async function createTeamFixture(
 }
 
 test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
-  test('E2E-TT1 后台创建 team 租户 + 加成员，成员登录见团队空间', async ({ page }) => {
+  test('E2E-TT1 后台创建 team 租户 + 加成员，成员登录见团队空间', { tag: '@smoke' }, async ({ page }) => {
     const member = await createFrontUser(page, { prefix: 'ttm' });
     const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 4)}`;
     const teamName = `e2e-team-${suffix}`.slice(0, 60);
@@ -353,7 +353,12 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
 
     // 切回个人工作区：余额仍为 0，未被团队扣费污染
     await page.getByLabel('切换工作区').click();
-    await page.locator('[role="group"]').filter({ hasText: '个人' }).getByRole('option', { name: /（全局）/ }).click();
+    await page
+      .locator('[role="group"]')
+      .filter({ hasNotText: fixture.teamName })
+      .getByRole('option', { name: /（全局）/ })
+      .first()
+      .click();
     await expect
       .poll(() =>
         page.evaluate(

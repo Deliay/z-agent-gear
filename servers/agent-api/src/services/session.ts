@@ -40,6 +40,8 @@ export interface ControllerDefaultMcpSnapshot {
   useAllEnabled?: boolean | null;
   /** Mongo lean 后可能是 ObjectId（schema 为 ObjectId[]），必须允许 toString */
   serverIds?: Array<string | { toString(): string } | null | undefined> | null;
+  /** 自定义 MCP（CustomMcpServer）显式默认集合；与 useAllEnabled 独立 */
+  customMcpServerIds?: Array<string | { toString(): string } | null | undefined> | null;
 }
 
 /** 会话状态通用事件（`session:status` 通道原样透传；`onSessionStatus` 消费） */
@@ -140,6 +142,28 @@ export function resolveInitialMcpServerIds(
     .filter((id): id is string | { toString(): string } => id !== null && id !== undefined)
     .map((id) => String(id))
     .filter((id) => id.length > 0 && enabledSet.has(id));
+  return Array.from(new Set(subset));
+}
+
+/**
+ * 解析新建会话的初始自定义 MCP 集合（纯函数，便于单测）：
+ * - explicitIds !== undefined（含 []）：以调用方为准，原样返回；
+ * - 未传：取控制器 defaultMcp.customMcpServerIds 中仍可见（未被删除/跨工作区）的子集。
+ * 自定义 MCP 无启用开关，因此不受 useAllEnabled 影响（后者仅作用于个人级注册表 MCP）。
+ */
+export function resolveInitialCustomMcpServerIds(
+  defaultMcp: ControllerDefaultMcpSnapshot | null | undefined,
+  explicitIds: string[] | undefined,
+  visibleServerIds: string[],
+): string[] {
+  if (explicitIds !== undefined) {
+    return [...explicitIds];
+  }
+  const visibleSet = new Set(visibleServerIds.map(String));
+  const subset = (defaultMcp?.customMcpServerIds ?? [])
+    .filter((id): id is string | { toString(): string } => id !== null && id !== undefined)
+    .map((id) => String(id))
+    .filter((id) => id.length > 0 && visibleSet.has(id));
   return Array.from(new Set(subset));
 }
 
@@ -419,7 +443,7 @@ export class SessionService {
     mcpServerIds?: string[];
     /**
      * 自定义 MCP（工作区级，Phase 3 / D2）：与 `mcpServerIds` 正交可叠加；
-     * 缺省 / 显式 `[]` 均不注入。签发期校验条目存在且当前工作区可见。
+     * 缺省 = 按控制器 defaultMcp 解析；显式 `[]` = 不注入。签发期校验条目存在且当前工作区可见。
      */
     customMcpServerIds?: string[];
     /** 附加工作目录（透传 acp:start；Agent supportsAdditionalDirectories=true 时生效） */
@@ -513,6 +537,29 @@ export class SessionService {
         (controller as unknown as { defaultMcp?: ControllerDefaultMcpSnapshot }).defaultMcp,
         undefined,
         enabledServers.map((server) => String(server._id)),
+      );
+    }
+
+    // 自定义 MCP（#669）：未显式指定时按控制器 defaultMcp.customMcpServerIds 解析（与 useAllEnabled 独立）；
+    // 显式空数组表示不注入。默认项仍需按当前工作区可见集过滤（已删除/跨工作区静默剔除）。
+    const defaultMcpSnapshot = (controller as unknown as { defaultMcp?: ControllerDefaultMcpSnapshot })
+      .defaultMcp;
+    let customMcpServerIds = input.customMcpServerIds;
+    if (customMcpServerIds === undefined) {
+      const configuredCustomIds = (defaultMcpSnapshot?.customMcpServerIds ?? [])
+        .filter((id): id is string | { toString(): string } => id !== null && id !== undefined)
+        .map((id) => String(id))
+        .filter((id) => id.length > 0);
+      const visibleCustom =
+        configuredCustomIds.length === 0
+          ? []
+          : await CustomMcpServer.find({ _id: { $in: configuredCustomIds } })
+              .select('_id')
+              .lean();
+      customMcpServerIds = resolveInitialCustomMcpServerIds(
+        defaultMcpSnapshot,
+        undefined,
+        visibleCustom.map((server) => String(server._id)),
       );
     }
 
@@ -684,7 +731,7 @@ export class SessionService {
     // 自定义 MCP 签发校验（Phase 3 / T-CF1）：条目存在且当前工作区可见——可见集由
     // workspace-scope 独占型插件注入（无 ALS 上下文的内部链路不注入，与既有口径一致）。
     // 不可见 / 不存在 / 非法 id 统一 `custom mcp server not found`，且必须在建会话前拒绝。
-    const requestedCustomIds = Array.from(new Set((input.customMcpServerIds ?? []).map(String)));
+    const requestedCustomIds = Array.from(new Set((customMcpServerIds ?? []).map(String)));
     let customMcpServers: CustomMcpSnapshotEntry[] = [];
     if (requestedCustomIds.length > 0) {
       if (!requestedCustomIds.every((id) => mongoose.isValidObjectId(id))) {

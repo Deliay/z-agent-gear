@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace } from './helpers';
 
 test.describe('Session Chat', () => {
-  test('should send message and receive response', async ({ page }) => {
+  test('should send message and receive response', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);
@@ -34,7 +34,7 @@ test.describe('Session Chat', () => {
     const ws = await createWorkspace(page, controllerId, '/tmp/e2e-chat', token);
     const sessionId = await createSession(page, controllerId, token, ws.id);
     await page.goto(`/sessions/${sessionId}`);
-    await expect(page.locator('.px-2.py-1.text-xs.font-medium.rounded-full')).toHaveText('空闲', { timeout: 10000 });
+    await expect(page.locator('[data-testid="session-status-badge"]')).toHaveText('空闲', { timeout: 10000 });
     await page.waitForTimeout(500);
 
     const textarea = page.locator('textarea');
@@ -66,7 +66,7 @@ test.describe('Session Chat', () => {
     const ws = await createWorkspace(page, controllerId, '/tmp/e2e-chat-newline', token);
     const sessionId = await createSession(page, controllerId, token, ws.id);
     await page.goto(`/sessions/${sessionId}`);
-    await expect(page.locator('.px-2.py-1.text-xs.font-medium.rounded-full')).toHaveText('空闲', { timeout: 10000 });
+    await expect(page.locator('[data-testid="session-status-badge"]')).toHaveText('空闲', { timeout: 10000 });
     await page.waitForTimeout(500);
 
     const textarea = page.locator('textarea');
@@ -110,7 +110,7 @@ test.describe('Session Chat', () => {
     const ws = await createWorkspace(page, controllerId, '/tmp/e2e-chat', token);
     const sessionId = await createSession(page, controllerId, token, ws.id);
     await page.goto(`/sessions/${sessionId}`);
-    await expect(page.locator('.px-2.py-1.text-xs.font-medium.rounded-full')).toHaveText('空闲', { timeout: 10000 });
+    await expect(page.locator('[data-testid="session-status-badge"]')).toHaveText('空闲', { timeout: 10000 });
     await page.waitForTimeout(500);
 
     const textarea = page.locator('textarea');
