@@ -15,23 +15,19 @@ z-agent-gear/
 │   ├── cloud-controller/    # Node.js + Express + Socket.IO + K8s 云端工作容器控制器
 │   └── controller-api/      # Node.js + Express + Socket.IO 后端
 ├── packages/
-│   └── agent-controller/    # Node.js CLI 客户端
+│   ├── agent-controller/    # Node.js CLI 客户端（agent-gear）
+│   └── observability/       # 共享观测模块单一写方（sync-observability.mjs 同步至各运行时）
 ├── deploy/                  # 部署产物
-│   ├── images/worker/         # 默认工作容器镜像（Dockerfile / entrypoint / BUILD.md）
-│   └── k8s/                   # cloud-controller K8s 部署 manifest
+│   ├── images/archiver/     # 云存储归档器镜像
+│   ├── images/worker/       # 默认工作容器镜像（Dockerfile / entrypoint / BUILD.md）
+│   └── k8s/                 # cloud-controller K8s 部署 manifest
 ├── aspire/
-│   ├── manifest/              # Docker Compose 部署产物（aspire publish 生成）
+│   ├── manifest/            # Docker Compose 部署产物（aspire publish 生成）
 │   └── AgentGear.AppHost/   # .NET Aspire 服务编排
 ├── docs/
-│   ├── product/              # 产品文档
-│   │   ├── draft/
-│   │   ├── reviewed/
-│   │   ├── shipping/
-│   │   └── released/
-│   ├── engineering/          # 开发规范
-│   │   ├── acceptance/       # 验收报告
-│   │   └── proposals/
-│   └── knowledges/domain/    # 领域模型知识库（仓库内建知识库，编写方案时同步更新）
+│   ├── product/             # 产品文档（draft / reviewed / shipping / released）
+│   ├── engineering/         # 工程规范、design / prototypes / proposals / plan / acceptance
+│   └── knowledges/domain/   # 领域模型知识库（仓库内建知识库，编写方案时同步更新）
 ├── contracts/                # API 契约文件
 └── tests/                    # 集成/E2E 测试
 ```
@@ -56,6 +52,7 @@ docker compose -f aspire/manifest/docker-compose.yaml down
 3. **采用TDD模式开发**：使用红-绿-重构循环，先写测试再写实现代码。
 4. Reference rules in `docs/engineering/` before writing code.
 5. **方案同步领域模型**：编写或修改产品方案（PRD）与技术方案（proposal / plan）时，必须同步更新 `docs/knowledges/domain` 领域模型（规范见 `docs/engineering/common-rules.md` 的 Domain Model Sync）。
+6. **保持 `AGENTS.md` 精简**：各子目录 `AGENTS.md` 仅保留技术栈、架构导航、常用命令与核心约束，禁止按 PR 追加功能细目或手工维护文档/测试清单；领域事实写入 `docs/knowledges/domain/`，接口契约写入 `contracts/`。
 
 ## Skill References
 
