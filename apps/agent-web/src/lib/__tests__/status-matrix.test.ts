@@ -5,10 +5,12 @@ import {
   STATUS_FALLBACK,
   WORKFLOW_NODE_COLOR_VAR,
   WORKFLOW_NODE_STATUS_MATRIX,
+  WORKGROUP_WORKTREE_CLEANUP_MATRIX,
   cloudHostStatusVisual,
   sessionStatusVisual,
   workflowNodeStatusLabel,
   workflowNodeStatusVisual,
+  workgroupWorktreeCleanupVisual,
 } from '../status-matrix'
 
 const PALETTE_REGEX =
@@ -118,5 +120,41 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
       badge: 'bg-muted text-muted-foreground',
     })
     expect(STATUS_FALLBACK.dot).toBe('bg-muted-foreground')
+  })
+
+  it('T-SMX3: Worktree 清理状态四态词表与语义色（规范 §5.2 / frontend 方案 §5.2）', () => {
+    expect(WORKGROUP_WORKTREE_CLEANUP_MATRIX).toEqual({
+      NONE: {
+        dot: 'bg-muted-foreground',
+        badge: 'bg-muted text-muted-foreground',
+        label: '未清理',
+      },
+      PENDING: {
+        dot: 'bg-primary animate-pulse',
+        badge: 'bg-primary/15 text-primary',
+        label: '清理中',
+      },
+      FAILED: {
+        dot: 'bg-warning',
+        badge: 'bg-warning/15 text-warning-text',
+        label: '待清理',
+      },
+      REMOVED: {
+        dot: 'bg-success',
+        badge: 'bg-success/15 text-success-text',
+        label: '已清理',
+      },
+    })
+
+    for (const visual of Object.values(WORKGROUP_WORKTREE_CLEANUP_MATRIX)) {
+      expect(visual.dot).not.toMatch(PALETTE_REGEX)
+      expect(visual.badge).not.toMatch(PALETTE_REGEX)
+    }
+
+    expect(workgroupWorktreeCleanupVisual('FAILED').label).toBe('待清理')
+    expect(workgroupWorktreeCleanupVisual('UNKNOWN')).toEqual({
+      ...STATUS_FALLBACK,
+      label: 'UNKNOWN',
+    })
   })
 })
