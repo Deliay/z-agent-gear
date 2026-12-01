@@ -51,17 +51,38 @@ function PopoverTrigger({
 }) {
   const { open, setOpen, triggerRef } = React.useContext(PopoverContext)
 
-  const handleClick = () => setOpen(!open)
-
   if (asChild && React.isValidElement(children)) {
+    // React 19：ref 已作为普通 prop 暴露，禁止再读取 element.ref（会触发弃用告警）
+    const childProps = children.props as {
+      ref?: React.Ref<HTMLElement>
+      onClick?: (event: React.MouseEvent<HTMLElement>) => void
+    }
+    const childRef = childProps.ref
+    const mergeRef = (node: HTMLElement | null) => {
+      triggerRef.current = node
+      if (!childRef) return
+      if (typeof childRef === 'function') childRef(node)
+      else if (childRef && typeof childRef === 'object') {
+        ;(childRef as React.MutableRefObject<HTMLElement | null>).current = node
+      }
+    }
+
+    // 先执行调用方 onClick；调用方 preventDefault 后不再执行默认切换，
+    // 让「悬停/聚焦已打开」的触发器自行决定点击语义（避免双击翻转误关）。
+    const handleClick = (event: React.MouseEvent<HTMLElement>) => {
+      childProps.onClick?.(event)
+      if (event.defaultPrevented) return
+      setOpen(!open)
+    }
+
     return React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
-      ref: triggerRef,
+      ref: mergeRef,
       onClick: handleClick,
     })
   }
 
   return (
-    <button ref={triggerRef as React.RefObject<HTMLButtonElement>} onClick={handleClick}>
+    <button ref={triggerRef as React.RefObject<HTMLButtonElement>} onClick={() => setOpen(!open)}>
       {children}
     </button>
   )
@@ -77,7 +98,12 @@ function PopoverContent({
 }) {
   const { open, setOpen, triggerRef } = React.useContext(PopoverContext)
   const contentRef = React.useRef<HTMLDivElement>(null)
-  const [position, setPosition] = React.useState<{ top: number; right?: number; left?: number }>({ top: 0 })
+  const [position, setPosition] = React.useState<{
+    top: number
+    right?: number
+    left?: number
+    side: "bottom" | "top"
+  }>({ top: 0, side: "bottom" })
 
   // 定位必须在浏览器绘制前完成：PopoverContent 通过 portal 渲染到 body，
   // 若用 useEffect 会先以 (0,0) 闪现一帧。
@@ -94,10 +120,12 @@ function PopoverContent({
         let top = rect.bottom + 4
         let left = rect.left
         let right: number | undefined
+        let side: "bottom" | "top" = "bottom"
 
-        // 如果底部空间不足，显示在上方
+        // 如果底部空间不足，显示在上方（data-side 反映实际翻转结果）
         if (top + contentRect.height > viewportHeight) {
           top = rect.top - contentRect.height - 4
+          side = "top"
         }
 
         // 确保不超出顶部
@@ -124,6 +152,7 @@ function PopoverContent({
 
         setPosition({
           top,
+          side,
           ...(align === "end" ? { right } : { left }),
         })
       }
@@ -142,7 +171,7 @@ function PopoverContent({
   React.useEffect(() => {
     if (!open) return
 
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: Event) => {
       const target = e.target as Node
       // 点击触发器由 PopoverTrigger 自行切换，不能先被「点击外部」关掉再被 click 重新打开
       if (triggerRef.current?.contains(target)) return
@@ -155,9 +184,12 @@ function PopoverContent({
       if (e.key === "Escape") setOpen(false)
     }
 
+    // pointerdown 覆盖鼠标与触屏（触屏点按外部也能收起）；mousedown 保留兼容既有交互与测试
+    document.addEventListener("pointerdown", handleClickOutside)
     document.addEventListener("mousedown", handleClickOutside)
     document.addEventListener("keydown", handleEscape)
     return () => {
+      document.removeEventListener("pointerdown", handleClickOutside)
       document.removeEventListener("mousedown", handleClickOutside)
       document.removeEventListener("keydown", handleEscape)
     }
@@ -172,8 +204,13 @@ function PopoverContent({
         "fixed z-50 max-w-[calc(100vw-0.5rem)] rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-lg",
         className
       )}
-      style={position}
+      style={{
+        top: position.top,
+        ...(position.right !== undefined ? { right: position.right } : {}),
+        ...(position.left !== undefined ? { left: position.left } : {}),
+      }}
       {...props}
+      data-side={position.side}
     >
       {children}
     </div>,

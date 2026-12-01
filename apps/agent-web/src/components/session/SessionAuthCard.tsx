@@ -68,14 +68,14 @@ export default function SessionAuthCard({
   return (
     <section
       data-testid="session-auth-card"
-      aria-label="需要认证"
-      className="border-b border-warning/30 bg-warning/10 px-4 py-3"
+      aria-label="未登录"
+      className="flex w-full flex-col gap-3"
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+      <div className="flex w-full min-w-0 flex-col gap-3">
         <div className="flex items-start gap-2">
           <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning-text" aria-hidden />
           <div className="min-w-0">
-            <h2 className="text-sm font-medium text-foreground">需要认证</h2>
+            <h2 className="text-sm font-medium text-foreground">未登录</h2>
             <p className="text-xs text-muted-foreground">
               该 Agent 工具需要完成认证后才能继续使用，请按可用方式完成认证。
             </p>
