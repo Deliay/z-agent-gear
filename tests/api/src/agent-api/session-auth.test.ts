@@ -60,6 +60,7 @@ const SESSION_AUTH = `
   query SessionAuth($id: ID!) {
     session(id: $id) {
       id
+      status
       authRequired
       authMethods { id kind name description url }
     }
@@ -90,9 +91,17 @@ interface AuthMethodFixture {
   url: string | null;
 }
 
+// spec §3「数据准备」要求覆盖三形态：env_var（信息填写）/ terminal（终端指引）/ agent（授权链接）
 const AUTH_METHODS: AuthMethodFixture[] = [
   { id: 'env', kind: 'env_var', name: 'Environment', description: 'Set API key', url: null },
   { id: 'oauth', kind: 'agent', name: 'OAuth', description: null, url: 'https://example.com/auth' },
+  {
+    id: 'terminal',
+    kind: 'terminal',
+    name: '终端登录',
+    description: '在终端执行 login 命令并按提示完成授权',
+    url: null,
+  },
 ];
 
 /** 库内 authMethods 可能带 Mongoose 子文档 `_id`，按 GraphQL 契约字段归一后逐字段比对。 */
@@ -376,6 +385,16 @@ async function waitForAuthRequired(token: string, sessionId: string, attempts = 
   throw new Error('authRequired did not become true');
 }
 
+/** 等待 `acp:start:result` 落库（status=idling），用于「无认证能力会话」前提建立。 */
+async function waitForSessionIdling(token: string, sessionId: string, attempts = 40): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    const res = await gql(SESSION_AUTH, { id: sessionId }, token);
+    if (res.data?.session?.status === 'idling') return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('session did not become idling');
+}
+
 /**
  * 可选落库复核（spec §4.2 T-API-HAO1 分支③）：仅在提供 `MONGODB_URI` 时执行，
  * 缺省返回 null 由用例跳过该分支（其余断言必须执行）。
@@ -389,7 +408,7 @@ async function readSessionDoc(sessionId: string): Promise<Record<string, any> | 
   return db.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
 }
 
-afterAll(() => {
+afterAll(async () => {
   for (const controller of fixtures) {
     try {
       controller.disconnect();
@@ -397,12 +416,20 @@ afterAll(() => {
       /* 已断开 */
     }
   }
+  // 清理 mongoose 连接，避免可选 DB 分支留下 open handle
+  await mongoose.disconnect().catch(() => undefined);
 });
 
-describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
+describe('ACP Auth API（API-ACPAUTH）', () => {
   let secondUserToken = '';
 
   beforeAll(async () => {
+    // spec §3/§5：环境缺失必须显式报错终止，不得静默 skip 成「零用例通过」
+    if (!HAS_INTERNAL_TOKEN) {
+      throw new Error(
+        'INTERNAL_API_TOKEN is required for ACP Auth API suite（agent-api 内部开户端点 Bearer token）',
+      );
+    }
     secondUserToken = (await createFrontUser()).token;
   });
 
@@ -423,10 +450,7 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
 
     const authState = await gql(SESSION_AUTH, { id: sessionId }, token);
     expect(authState.data?.session?.authRequired).toBe(true);
-    expect(authState.data?.session?.authMethods).toEqual([
-      { id: 'env', kind: 'env_var', name: 'Environment', description: 'Set API key', url: null },
-      { id: 'oauth', kind: 'agent', name: 'OAuth', description: null, url: 'https://example.com/auth' },
-    ]);
+    expect(authState.data?.session?.authMethods).toEqual(AUTH_METHODS);
 
     const stream = await openSessionStream(token, sessionId);
     try {
@@ -454,7 +478,7 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
       const after = await gql(SESSION_AUTH, { id: sessionId }, token);
       expect(after.data?.session?.authRequired).toBe(false);
       // 认证成功后 authMethods 保留（D7）
-      expect(after.data?.session?.authMethods).toHaveLength(2);
+      expect(after.data?.session?.authMethods).toHaveLength(AUTH_METHODS.length);
     } finally {
       stream.close();
     }
@@ -503,11 +527,11 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
       const required = await stream.next(
         (event) => event.type === 'auth:required' && (event.data?.sessionId as string) === sessionId,
       );
-      expect(required.data?.authMethods).toHaveLength(2);
+      expect(required.data?.authMethods).toHaveLength(AUTH_METHODS.length);
 
       const after = await gql(SESSION_AUTH, { id: sessionId }, token);
       expect(after.data?.session?.authRequired).toBe(true);
-      expect(after.data?.session?.authMethods).toHaveLength(2);
+      expect(after.data?.session?.authMethods).toHaveLength(AUTH_METHODS.length);
 
       // 失败路径：error 逐字透传为 GraphQL error
       controller.setLogoutOutcome({ success: false, error: 'logout failed' });
@@ -522,7 +546,7 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
   // Harness 认证优化（#664）数据前提：徽标「未登录 / 已认证」与悬停提示框渲染
   // -------------------------------------------------------------------------
   describe('Harness 认证优化数据前提（T-API-HAO）', () => {
-    it('T-API-HAO1: 认证成功后 authRequired=false 且 authMethods 保留（「已认证」徽标与登出入口数据前提）', async () => {
+    it('T-API-HAO1: 认证成功后 authRequired=false 且 authMethods 保留（「已认证」徽标与登出入口数据前提；DB 复核分支需 MONGODB_URI）', async () => {
       const { token, sessionId } = await createFixture('hao1');
 
       const before = await gql(SESSION_AUTH, { id: sessionId }, token);
@@ -553,8 +577,29 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
       }
     });
 
-    it('T-API-HAO2: 登出成功后 authRequired=true 且 authMethods 保留（「未登录」徽标 + 悬停提示框内容数据齐备）', async () => {
+    it('T-API-HAO2: 认证成功→登出成功 authRequired false→true 翻转且 authMethods 全程保留（「未登录」徽标 + 悬停提示框内容数据齐备）', async () => {
       const { token, sessionId } = await createFixture('hao2');
+
+      // 先认证成功建立 false 态（避免会话初始 true 直接登出时 no-op/写错 false 也能绿）
+      const authenticated = await gql(AUTHENTICATE, {
+        sessionId,
+        methodId: 'env',
+        input: { value: 'sk-hao2' },
+      }, token);
+      expect(authenticated.data?.authenticateAcpSession).toEqual({
+        success: true,
+        authRequired: false,
+        error: null,
+      });
+      const afterAuth = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(afterAuth.data?.session?.authRequired).toBe(false);
+      expect(afterAuth.data?.session?.authMethods).toEqual(AUTH_METHODS);
+
+      const docAfterAuth = await readSessionDoc(sessionId);
+      if (docAfterAuth) {
+        expect(docAfterAuth.authRequired).toBe(false);
+        expect(normalizeAuthMethods(docAfterAuth.authMethods)).toEqual(AUTH_METHODS);
+      }
 
       const stream = await openSessionStream(token, sessionId);
       try {
@@ -572,6 +617,12 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
         const after = await gql(SESSION_AUTH, { id: sessionId }, token);
         expect(after.data?.session?.authRequired).toBe(true);
         expect(after.data?.session?.authMethods).toEqual(AUTH_METHODS);
+
+        const docAfterLogout = await readSessionDoc(sessionId);
+        if (docAfterLogout) {
+          expect(docAfterLogout.authRequired).toBe(true);
+          expect(normalizeAuthMethods(docAfterLogout.authMethods)).toEqual(AUTH_METHODS);
+        }
       } finally {
         stream.close();
       }
@@ -583,16 +634,19 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
         awaitAuthRequired: false,
       });
 
+      // createSession 只 publish acp:start 即返回；等 start result 落库（status=idling）再断言前提成立
+      await waitForSessionIdling(token, sessionId);
+
       const before = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(before.data?.session?.status).toBe('idling');
       expect(before.data?.session?.authRequired).toBe(false);
       // 前端「无徽标无浮层」的数据前提：authMethods 为空（PRD §3.5）
       expect(before.data?.session?.authMethods ?? []).toEqual([]);
 
       const result = await gql(AUTHENTICATE, { sessionId, methodId: 'env' }, token);
-      expect(result.data?.authenticateAcpSession).toMatchObject({
-        success: true,
-        authRequired: false,
-      });
+      expect(result.errors).toBeUndefined();
+      // 契约未定义「无 authMethods 会话用任意 methodId 认证」的成功语义，只锁定不翻转 authRequired
+      expect(result.data?.authenticateAcpSession).toMatchObject({ authRequired: false });
 
       const after = await gql(SESSION_AUTH, { id: sessionId }, token);
       expect(after.data?.session?.authRequired).toBe(false);
