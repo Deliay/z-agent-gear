@@ -18,27 +18,30 @@ import MobileBackButton from '@/components/MobileBackButton';
 import WorkgroupDashboardTab from '@/components/workgroup/WorkgroupDashboardTab';
 import WorkgroupMessagesTab from '@/components/workgroup/WorkgroupMessagesTab';
 import WorkgroupGraphTab from '@/components/workgroup/WorkgroupGraphTab';
+import WorkgroupWorktreesTab from '@/components/workgroup/WorkgroupWorktreesTab';
+import WorkgroupArchiveDialog from '@/components/workgroup/WorkgroupArchiveDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { formatDateTime } from '@/lib/format';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
-type WorkgroupTab = 'dashboard' | 'messages' | 'graph';
+type WorkgroupTab = 'dashboard' | 'messages' | 'graph' | 'worktrees';
 
 const TABS: Array<{ key: WorkgroupTab; label: string; testId: string }> = [
   { key: 'dashboard', label: '成员概览', testId: 'workgroup-tab-dashboard' },
   { key: 'messages', label: '群消息', testId: 'workgroup-tab-messages' },
   { key: 'graph', label: '协作拓扑', testId: 'workgroup-tab-graph' },
+  { key: 'worktrees', label: 'Worktrees', testId: 'workgroup-tab-worktrees' },
 ];
 
 /**
  * 工作组详情页 `/workgroups/:id`：
  * - 左栏复用 `SessionView`（默认展示编排者 `orchestrator` 的会话，点击成员切换）；
- * - 右栏头部（名称/状态/成员数/创建时间） + 三 tab（成员概览 / 群消息 / 协作拓扑；移动端隐藏拓扑）；
+ * - 右栏头部（名称/状态/成员数/创建时间） + 四 tab（成员概览 / 群消息 / 协作拓扑 / Worktrees；
+ *   移动端隐藏拓扑、保留 Worktrees）；
  * - 归档 / 删除两个生命周期操作（写入口其余收敛在平台 MCP）；
  * - 5s 轮询，`notifyOnNetworkStatusChange:false` 避免轮询卸载整页。
  */
@@ -88,11 +91,11 @@ export default function WorkgroupPage() {
     setSelectedSlug(member.slug);
   };
 
-  const handleArchive = async () => {
+  const handleArchive = async (destroyWorktrees: boolean) => {
     if (!workgroup) return;
     setArchiving(true);
     try {
-      await archiveWorkgroup({ variables: { id: workgroup.id } });
+      await archiveWorkgroup({ variables: { id: workgroup.id, destroyWorktrees } });
       toast.success('工作组已归档，成员会话仅供只读回看');
       setArchiveOpen(false);
       await refetch();
@@ -103,12 +106,12 @@ export default function WorkgroupPage() {
     }
   };
 
-  const handleDelete = async () => {
+  const handleDelete = async (destroyWorktrees: boolean) => {
     if (!workgroup) return;
     setDeleting(true);
     try {
       await deleteWorkgroup({
-        variables: { id: workgroup.id },
+        variables: { id: workgroup.id, destroyWorktrees },
         refetchQueries: [{ query: GET_WORKGROUPS }],
       });
       toast.success('工作组已删除');
@@ -263,32 +266,36 @@ export default function WorkgroupPage() {
                 messages={workgroup.messages}
                 workgroupId={workgroup.id}
                 members={members}
+                archived={archived}
                 onSent={() => void refetch()}
               />
             )}
             {activeTab === 'graph' && (
               <WorkgroupGraphTab members={members} messages={workgroup.messages} />
             )}
+            {activeTab === 'worktrees' && (
+              <WorkgroupWorktreesTab workgroupId={workgroup.id} archived={archived} />
+            )}
           </div>
         </aside>
       </div>
 
-      <ConfirmDialog
+      <WorkgroupArchiveDialog
         open={archiveOpen}
         onOpenChange={setArchiveOpen}
-        title={`归档工作组「${workgroup.name}」？`}
-        description="归档将结束全部成员会话（历史会话可只读回看），并把工作组置为已归档。此操作可重复执行。"
-        confirmLabel="确认归档"
+        mode="archive"
+        workgroupId={workgroup.id}
+        workgroupName={workgroup.name}
         loading={archiving}
         onConfirm={handleArchive}
       />
 
-      <ConfirmDialog
+      <WorkgroupArchiveDialog
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
-        title={`删除工作组「${workgroup.name}」？`}
-        description="删除将先归档（结束全部成员会话）再软删除工作组；删除后不再出现在列表中，且不可恢复。"
-        confirmLabel={deleting ? '删除中…' : '确认删除'}
+        mode="delete"
+        workgroupId={workgroup.id}
+        workgroupName={workgroup.name}
         loading={deleting}
         onConfirm={handleDelete}
       />

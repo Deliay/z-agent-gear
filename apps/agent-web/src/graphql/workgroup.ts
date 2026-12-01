@@ -3,7 +3,7 @@ import { gql } from '@apollo/client';
 /**
  * 工作组 GraphQL 域文件（契约 `contracts/workgroup.graphql`，提案 §3.1 / 计划 Phase 5）。
  *
- * - 写入口收敛在平台 MCP，GraphQL 仅保留「归档 / 删除」两个生命周期变更；
+ * - 写入口收敛在平台 MCP，GraphQL 仅保留「归档 / 删除 / Worktree 销毁」生命周期变更；
  * - `Workgroup.messages` 只含元数据，正文经 `workgroupMessageBody` 按需懒加载；
  * - 查询轮询由调用方传 `pollInterval`（`/workgroups/:id` 5s；侧边栏独立列表 15s）；
  * - 本文件只承载 query/mutation 与手写类型（与 knowledge-base / workflow 域文件同形态）。
@@ -12,6 +12,21 @@ import { gql } from '@apollo/client';
 export type WorkgroupStatus = 'ACTIVE' | 'ARCHIVED';
 export type WorkgroupMemberKind = 'ORCHESTRATOR' | 'MEMBER' | 'HUMAN';
 export type WorkgroupMemberState = 'CREATING' | 'ACTIVE' | 'DESTROYED' | 'FAILED';
+/** 成员 worktree 清理状态机（#648）：NONE → PENDING → REMOVED | FAILED（可重试） */
+export type WorkgroupWorktreeCleanupState = 'NONE' | 'PENDING' | 'FAILED' | 'REMOVED';
+
+/**
+ * 成员级 harness / 模式 / 模型快照；
+ * `agentConfig == null` = 完整继承工作组组默认配置（前端标注「继承」）。
+ */
+export interface WorkgroupMemberAgentConfigData {
+  /** Harness / ACP 类型（快照） */
+  acpServerType: string;
+  /** 模式快照；null 或 '' = 沿用该 harness 默认模式 */
+  modeId: string | null;
+  /** 模型快照；null 或 '' = 沿用该 harness 默认模型 */
+  modelId: string | null;
+}
 
 export interface WorkgroupMemberData {
   id: string;
@@ -27,6 +42,8 @@ export interface WorkgroupMemberData {
   state: WorkgroupMemberState;
   /** 当前会话（销毁后保留供只读回看） */
   sessionId: string | null;
+  /** 成员级配置快照；null = 完整继承组默认 */
+  agentConfig: WorkgroupMemberAgentConfigData | null;
   createdAt: string;
   destroyedAt: string | null;
 }
@@ -64,6 +81,46 @@ export interface WorkgroupMessageBodyData {
   body: string;
 }
 
+/** 成员 Worktree 读模型（一行 = 一个登记了 worktree 的非 HUMAN 成员，含已销毁成员） */
+export interface WorkgroupWorktreeData {
+  /** 成员 id */
+  id: string;
+  memberSlug: string;
+  subject: string;
+  kind: WorkgroupMemberKind;
+  memberState: WorkgroupMemberState;
+  sessionId: string | null;
+  /** running / idling / ended / …；无会话或会话缺失为 null */
+  sessionStatus: string | null;
+  /** 生效 harness（成员快照 ?? 组默认） */
+  acpServerType: string;
+  worktreeBranch: string | null;
+  worktreePath: string | null;
+  cleanupState: WorkgroupWorktreeCleanupState;
+  cleanupError: string | null;
+  cleanupAttemptedAt: string | null;
+  removedAt: string | null;
+}
+
+export interface WorkgroupWorktreeItemResultData {
+  id: string;
+  memberSlug: string;
+  success: boolean;
+  /** 幂等跳过（REMOVED 终态 / PENDING 在飞 / 无 worktree） */
+  skipped: boolean;
+  /** 越界拒绝（WORKTREE_PATH_INVALID）：状态不变、不可重试 */
+  rejected: boolean;
+  error: string | null;
+}
+
+export interface WorkgroupWorktreeDestroyResultData {
+  destroyed: number;
+  failed: number;
+  skipped: number;
+  rejected: number;
+  results: WorkgroupWorktreeItemResultData[];
+}
+
 const WORKGROUP_MEMBER_FIELDS = gql`
   fragment WorkgroupMemberFields on WorkgroupMember {
     id
@@ -74,6 +131,11 @@ const WORKGROUP_MEMBER_FIELDS = gql`
     statusDescription
     state
     sessionId
+    agentConfig {
+      acpServerType
+      modeId
+      modelId
+    }
     createdAt
     destroyedAt
   }
@@ -112,9 +174,49 @@ const WORKGROUP_FIELDS = gql`
   ${WORKGROUP_MESSAGE_FIELDS}
 `;
 
+const WORKTREE_FIELDS = gql`
+  fragment WorkgroupWorktreeFields on WorkgroupWorktree {
+    id
+    memberSlug
+    subject
+    kind
+    memberState
+    sessionId
+    sessionStatus
+    acpServerType
+    worktreeBranch
+    worktreePath
+    cleanupState
+    cleanupError
+    cleanupAttemptedAt
+    removedAt
+  }
+`;
+
+const WORKTREE_DESTROY_RESULT_FIELDS = gql`
+  fragment WorkgroupWorktreeDestroyResultFields on WorkgroupWorktreeDestroyResult {
+    destroyed
+    failed
+    skipped
+    rejected
+    results {
+      id
+      memberSlug
+      success
+      skipped
+      rejected
+      error
+    }
+  }
+`;
+
+/**
+ * 当前用户可见工作组。
+ * `archived` 省略 = 全部（兼容现状）；false = 仅活跃；true = 仅已归档。
+ */
 export const GET_WORKGROUPS = gql`
-  query GetWorkgroups {
-    workgroups {
+  query GetWorkgroups($archived: Boolean) {
+    workgroups(archived: $archived) {
       ...WorkgroupFields
     }
   }
@@ -139,9 +241,18 @@ export const GET_WORKGROUP_MESSAGE_BODY = gql`
   }
 `;
 
+export const GET_WORKGROUP_WORKTREES = gql`
+  query GetWorkgroupWorktrees($id: ID!) {
+    workgroupWorktrees(id: $id) {
+      ...WorkgroupWorktreeFields
+    }
+  }
+  ${WORKTREE_FIELDS}
+`;
+
 export const ARCHIVE_WORKGROUP = gql`
-  mutation ArchiveWorkgroup($id: ID!) {
-    archiveWorkgroup(id: $id) {
+  mutation ArchiveWorkgroup($id: ID!, $destroyWorktrees: Boolean) {
+    archiveWorkgroup(id: $id, destroyWorktrees: $destroyWorktrees) {
       ...WorkgroupFields
     }
   }
@@ -149,13 +260,35 @@ export const ARCHIVE_WORKGROUP = gql`
 `;
 
 export const DELETE_WORKGROUP = gql`
-  mutation DeleteWorkgroup($id: ID!) {
-    deleteWorkgroup(id: $id)
+  mutation DeleteWorkgroup($id: ID!, $destroyWorktrees: Boolean) {
+    deleteWorkgroup(id: $id, destroyWorktrees: $destroyWorktrees)
   }
+`;
+
+export const DESTROY_WORKGROUP_WORKTREE = gql`
+  mutation DestroyWorkgroupWorktree($id: ID!, $memberId: ID!) {
+    destroyWorkgroupWorktree(id: $id, memberId: $memberId) {
+      ...WorkgroupWorktreeDestroyResultFields
+    }
+  }
+  ${WORKTREE_DESTROY_RESULT_FIELDS}
+`;
+
+export const DESTROY_WORKGROUP_WORKTREES = gql`
+  mutation DestroyWorkgroupWorktrees($id: ID!) {
+    destroyWorkgroupWorktrees(id: $id) {
+      ...WorkgroupWorktreeDestroyResultFields
+    }
+  }
+  ${WORKTREE_DESTROY_RESULT_FIELDS}
 `;
 
 export interface GetWorkgroupsQuery {
   workgroups: WorkgroupData[];
+}
+
+export interface GetWorkgroupsVariables {
+  archived?: boolean;
 }
 
 export interface GetWorkgroupQuery {
@@ -166,12 +299,43 @@ export interface GetWorkgroupMessageBodyQuery {
   workgroupMessageBody: WorkgroupMessageBodyData | null;
 }
 
+export interface GetWorkgroupWorktreesQuery {
+  workgroupWorktrees: WorkgroupWorktreeData[];
+}
+
 export interface ArchiveWorkgroupMutation {
   archiveWorkgroup: WorkgroupData;
 }
 
+export interface ArchiveWorkgroupVariables {
+  id: string;
+  destroyWorktrees?: boolean;
+}
+
 export interface DeleteWorkgroupMutation {
   deleteWorkgroup: boolean;
+}
+
+export interface DeleteWorkgroupVariables {
+  id: string;
+  destroyWorktrees?: boolean;
+}
+
+export interface DestroyWorkgroupWorktreeMutation {
+  destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResultData;
+}
+
+export interface DestroyWorkgroupWorktreeVariables {
+  id: string;
+  memberId: string;
+}
+
+export interface DestroyWorkgroupWorktreesMutation {
+  destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResultData;
+}
+
+export interface DestroyWorkgroupWorktreesVariables {
+  id: string;
 }
 
 export interface CreateWorkgroupInputData {

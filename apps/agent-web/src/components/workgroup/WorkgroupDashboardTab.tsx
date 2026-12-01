@@ -1,6 +1,7 @@
 import type { WorkgroupMemberData } from '@/graphql/workgroup';
 import { cn } from '@/lib/utils';
 import { workgroupMemberStateVisual } from '@/lib/status-matrix';
+import { harnessLabel } from '@/lib/harness-labels';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Users } from 'lucide-react';
 
@@ -27,6 +28,48 @@ const KIND_CLASSES: Record<WorkgroupMemberData['kind'], string> = {
   MEMBER: 'border-transparent bg-secondary text-secondary-foreground',
   HUMAN: 'border-transparent bg-accent text-accent-foreground',
 };
+
+/**
+ * 成员级 harness / 模式 / 模型只读展示（#648 功能点 2）：
+ * - `agentConfig == null` → 「继承」徽标 + 继承组默认配置文案（契约未暴露组默认快照，故不复述值）；
+ * - 有快照 → 「覆盖」徽标 + harness 展示名 · 模式 / 模型（空值显示「默认模式 / 默认模型」）。
+ * 无任何编辑入口（创建后只读）。
+ */
+function MemberConfigCapsule({ member }: { member: WorkgroupMemberData }) {
+  if (member.kind === 'HUMAN') return null;
+
+  if (!member.agentConfig) {
+    return (
+      <p
+        data-testid={`workgroup-member-config-${member.slug}`}
+        className="mt-1 flex min-w-0 items-center gap-1.5"
+      >
+        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+          继承
+        </span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">继承组默认配置</span>
+      </p>
+    );
+  }
+
+  const config = member.agentConfig;
+  const mode = config.modeId?.trim() ? config.modeId : '默认模式';
+  const model = config.modelId?.trim() ? config.modelId : '默认模型';
+  const summary = `${harnessLabel(config.acpServerType)} · ${mode} · ${model}`;
+
+  return (
+    <p
+      data-testid={`workgroup-member-config-${member.slug}`}
+      className="mt-1 flex min-w-0 items-center gap-1.5"
+      title={summary}
+    >
+      <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
+        覆盖
+      </span>
+      <span className="min-w-0 truncate text-xs text-muted-foreground">{summary}</span>
+    </p>
+  );
+}
 
 /**
  * Dashboard 页签：成员（角色）列表与当前状态。
@@ -110,6 +153,7 @@ export default function WorkgroupDashboardTab({
                 <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">
                   {member.subject || member.slug}
                 </p>
+                <MemberConfigCapsule member={member} />
                 {isHuman ? (
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     人类参与者 · 点击查看消息

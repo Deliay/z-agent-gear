@@ -23,6 +23,8 @@ export interface WorkgroupMessagesTabProps {
   members?: WorkgroupMemberData[];
   /** 发送成功后回调（供页面刷新缓存） */
   onSent?: () => void;
+  /** 工作组已归档：发送表单整块禁用，历史消息只读回看（#648 功能点 3） */
+  archived?: boolean;
   /**
    * 正文加载器（可注入，测试用）。缺省经 Apollo `useLazyQuery` 懒加载
    * `workgroupMessageBody(id)`（契约：列表不含正文）。
@@ -41,6 +43,7 @@ export default function WorkgroupMessagesTab({
   workgroupId,
   members = [],
   onSent,
+  archived = false,
   onLoadBody,
 }: WorkgroupMessagesTabProps) {
   const client = useApolloClient();
@@ -128,7 +131,7 @@ export default function WorkgroupMessagesTab({
 
   const handleSend = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!workgroupId || body.trim() === '' || sending) return;
+    if (archived || !workgroupId || body.trim() === '' || sending) return;
     setSendError(null);
     try {
       await sendMessage({
@@ -155,81 +158,102 @@ export default function WorkgroupMessagesTab({
   };
 
   const composer = workgroupId ? (
-    <form
-      onSubmit={(event) => void handleSend(event)}
-      data-testid="workgroup-message-composer"
-      className="mb-3 space-y-2 rounded-lg border border-border bg-card p-3"
-    >
-      <textarea
-        aria-label="消息正文"
-        value={body}
-        rows={3}
-        onChange={(event) => setBody(event.target.value)}
-        placeholder="输入消息正文（默认发给 @orchestrator）"
-        className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
-        required
-      />
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-        <label className="inline-flex items-center gap-1 text-muted-foreground">
-          接收者
-          <select
-            aria-label="接收者"
-            value={receivers[0] ?? 'orchestrator'}
-            onChange={(event) =>
-              setReceivers(
-                event.target.value === '@all' ? ['@all'] : [event.target.value],
-              )
-            }
-            className="rounded-md border border-input bg-background px-2 py-1 text-xs"
-          >
-            <option value="orchestrator">@orchestrator（默认）</option>
-            {agentMembers
-              .filter((member) => member.slug !== 'orchestrator')
-              .map((member) => (
-                <option key={member.id} value={member.slug}>
-                  @{member.slug}
-                </option>
-              ))}
-            <option value="@all">@all（全员广播）</option>
-          </select>
-        </label>
-        <Button type="submit" size="sm" disabled={body.trim() === '' || sending}>
-          <Send className="size-3.5" />
-          {sending ? '发送中…' : '发送消息'}
-        </Button>
-      </div>
-      <details className="text-xs">
-        <summary className="cursor-pointer text-muted-foreground">可选：主题 / 摘要 / slug</summary>
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <input
-            aria-label="主题"
-            value={subject}
-            onChange={(event) => setSubject(event.target.value)}
-            placeholder="主题（缺省由正文截取）"
-            className="rounded-md border border-input bg-background px-2 py-1 text-xs"
-          />
-          <input
-            aria-label="摘要"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder="摘要（缺省由正文截取）"
-            className="rounded-md border border-input bg-background px-2 py-1 text-xs"
-          />
-          <input
-            aria-label="消息标识符"
-            value={slug}
-            onChange={(event) => setSlug(event.target.value)}
-            placeholder="消息标识符（缺省自动生成）"
-            className="rounded-md border border-input bg-background px-2 py-1 text-xs"
-          />
-        </div>
-      </details>
-      {sendError && (
-        <p role="alert" className="text-xs text-destructive-text">
-          {sendError}
+    <div className="mb-3 space-y-2">
+      {archived && (
+        <p
+          data-testid="workgroup-messages-archived-notice"
+          className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          工作组已归档，无法发送消息；历史消息仅支持只读回看。
         </p>
       )}
-    </form>
+      <form
+        onSubmit={(event) => void handleSend(event)}
+        data-testid="workgroup-message-composer"
+        className="space-y-2 rounded-lg border border-border bg-card p-3"
+      >
+        <textarea
+          aria-label="消息正文"
+          value={body}
+          rows={3}
+          disabled={archived}
+          onChange={(event) => setBody(event.target.value)}
+          placeholder={
+            archived ? '工作组已归档，无法发送消息' : '输入消息正文（默认发给 @orchestrator）'
+          }
+          className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+          required
+        />
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+          <label className="inline-flex items-center gap-1 text-muted-foreground">
+            接收者
+            <select
+              aria-label="接收者"
+              value={receivers[0] ?? 'orchestrator'}
+              disabled={archived}
+              onChange={(event) =>
+                setReceivers(
+                  event.target.value === '@all' ? ['@all'] : [event.target.value],
+                )
+              }
+              className="rounded-md border border-input bg-background px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <option value="orchestrator">@orchestrator（默认）</option>
+              {agentMembers
+                .filter((member) => member.slug !== 'orchestrator')
+                .map((member) => (
+                  <option key={member.id} value={member.slug}>
+                    @{member.slug}
+                  </option>
+                ))}
+              <option value="@all">@all（全员广播）</option>
+            </select>
+          </label>
+          <Button
+            type="submit"
+            size="sm"
+            disabled={archived || body.trim() === '' || sending}
+          >
+            <Send className="size-3.5" />
+            {sending ? '发送中…' : '发送消息'}
+          </Button>
+        </div>
+        <details className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground">可选：主题 / 摘要 / slug</summary>
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input
+              aria-label="主题"
+              value={subject}
+              disabled={archived}
+              onChange={(event) => setSubject(event.target.value)}
+              placeholder="主题（缺省由正文截取）"
+              className="rounded-md border border-input bg-background px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+            />
+            <input
+              aria-label="摘要"
+              value={description}
+              disabled={archived}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="摘要（缺省由正文截取）"
+              className="rounded-md border border-input bg-background px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+            />
+            <input
+              aria-label="消息标识符"
+              value={slug}
+              disabled={archived}
+              onChange={(event) => setSlug(event.target.value)}
+              placeholder="消息标识符（缺省自动生成）"
+              className="rounded-md border border-input bg-background px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+            />
+          </div>
+        </details>
+        {sendError && (
+          <p role="alert" className="text-xs text-destructive-text">
+            {sendError}
+          </p>
+        )}
+      </form>
+    </div>
   ) : null;
 
   if (messages.length === 0) {
