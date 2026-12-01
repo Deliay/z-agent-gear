@@ -17,7 +17,8 @@ vi.mock('./session-sse.js', () => ({
 }));
 
 vi.mock('./workspace-context.js', () => ({
-  actorFilter: vi.fn(() => ({ userId: 'user-1' })),
+  // 无工作区上下文时与 actorFilter 同口径（按 userId 归属）
+  tenantActorFilter: vi.fn(() => ({ userId: 'user-1' })),
 }));
 
 import { SessionReviewService, getMcpReviewTimeoutMs } from './session-review-service.js';
@@ -192,6 +193,86 @@ describe('SessionReviewService', () => {
     expect(SessionReview.find).toHaveBeenCalledWith({ userId: 'user-1' });
     const limit = (vi.mocked(SessionReview.find).mock.results[0].value.sort as ReturnType<typeof vi.fn>).mock.results[0].value.limit as ReturnType<typeof vi.fn>;
     expect(limit).toHaveBeenCalledWith(40);
+  });
+
+  it('T-SR7 listByUser statuses：$in 集合过滤、仅返回命中状态且同会话多条逐条返回', async () => {
+    // 终态行由 DB `$in` 过滤排除（此处只回传命中集合）
+    const rows = [
+      reviewDoc({ _id: 'a', status: 'PENDING', createdAt: new Date('2026-11-03') }),
+      reviewDoc({ _id: 'b', status: 'PENDING', createdAt: new Date('2026-11-04') }),
+    ];
+    const limitMock = vi.fn().mockReturnValue({
+      lean: vi.fn().mockResolvedValue(rows),
+    });
+    vi.mocked(SessionReview.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ limit: limitMock }),
+    } as never);
+
+    const list = await service.listByUser('user-1', { statuses: ['PENDING'] });
+
+    expect(SessionReview.find).toHaveBeenCalledWith({
+      userId: 'user-1',
+      status: { $in: ['PENDING'] },
+    });
+    expect(list.map((item) => item.id)).toEqual(['b', 'a']);
+    expect(limitMock).toHaveBeenCalledWith(100);
+  });
+
+  it('T-SR8 statuses 空数组等价无过滤（不带 status、维持 20 上限）', async () => {
+    const limitMock = vi.fn().mockReturnValue({
+      lean: vi.fn().mockResolvedValue([]),
+    });
+    vi.mocked(SessionReview.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ limit: limitMock }),
+    } as never);
+
+    await service.listByUser('user-1', { statuses: [] });
+
+    expect(SessionReview.find).toHaveBeenCalledWith({ userId: 'user-1' });
+    expect(limitMock).toHaveBeenCalledWith(40);
+  });
+
+  it('T-SR9 上限口径：statuses 过滤 50、无 statuses 维持 20，显式 limit 同口径收敛', async () => {
+    const terminalRows = Array.from({ length: 55 }, (_, index) =>
+      reviewDoc({
+        _id: `t-${index}`,
+        status: 'APPROVED',
+        resolvedAt: new Date(2026, 10, 1, 0, 0, index),
+      }),
+    );
+    const statusesLimit = vi.fn().mockReturnValue({
+      lean: vi.fn().mockResolvedValue(terminalRows),
+    });
+    vi.mocked(SessionReview.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ limit: statusesLimit }),
+    } as never);
+
+    const filtered = await service.listByUser('user-1', {
+      statuses: ['APPROVED', 'REJECTED', 'COMMENTED', 'CANCELLED'],
+      limit: 999,
+    });
+    expect(statusesLimit).toHaveBeenCalledWith(100);
+    expect(filtered).toHaveLength(50);
+
+    const mixedRows = Array.from({ length: 25 }, (_, index) =>
+      reviewDoc({
+        _id: `m-${index}`,
+        status: index % 2 === 0 ? 'PENDING' : 'APPROVED',
+        createdAt: new Date(2026, 10, 1, 0, 0, index),
+        resolvedAt: index % 2 === 0 ? null : new Date(2026, 10, 1, 0, 0, index),
+      }),
+    );
+    const plainLimit = vi.fn().mockReturnValue({
+      lean: vi.fn().mockResolvedValue(mixedRows),
+    });
+    vi.mocked(SessionReview.find).mockReturnValue({
+      sort: vi.fn().mockReturnValue({ limit: plainLimit }),
+    } as never);
+
+    const plain = await service.listByUser('user-1', { limit: 999 });
+    expect(plainLimit).toHaveBeenCalledWith(40);
+    expect(plain).toHaveLength(20);
+    expect(plain[0].status).toBe('PENDING');
   });
 
   it('getMcpReviewTimeoutMs 默认 1_800_000，env 可调', () => {

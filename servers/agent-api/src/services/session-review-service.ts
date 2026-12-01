@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { SessionReview } from '../models/session-review.js';
 import { sessionSSEService } from './session-sse.js';
-import { actorFilter } from './workspace-context.js';
+import { tenantActorFilter } from './workspace-context.js';
 import { logger } from '../observability/logger.js';
 
 const log = logger.child({ component: 'session-review-service' });
@@ -97,17 +97,35 @@ export class SessionReviewService {
     return mapped;
   }
 
-  /** Review 列表：PENDING 在前、终态按 resolvedAt 倒序、上限 20（HomeOverview 分支复用） */
+  /**
+   * Review 列表：PENDING 在前、终态按 resolvedAt 倒序。
+   *
+   * 读口径（契约 §3.2）：`status` 单值或 `statuses` 集合（空数组等价无过滤，`$in` 命中
+   * `{userId,status,createdAt}` 索引）；按非空 `statuses` 过滤时上限 50，其余维持 20。
+   * `status`/`statuses` 互斥校验在 resolver 层（service 保持纯查询口径）。
+   */
   async listByUser(
     userId: string,
-    options: { status?: string | null; sessionId?: string | null; limit?: number } = {},
+    options: {
+      status?: string | null;
+      statuses?: string[] | null;
+      sessionId?: string | null;
+      limit?: number;
+    } = {},
   ): Promise<Array<Record<string, unknown>>> {
-    const filter: Record<string, unknown> = { ...actorFilter(userId) };
-    if (options.status) filter.status = options.status;
+    const filter: Record<string, unknown> = { ...tenantActorFilter(userId) };
+    const statuses = Array.isArray(options.statuses) ? options.statuses : [];
+    const hasStatusesFilter = statuses.length > 0;
+    if (options.status) {
+      filter.status = options.status;
+    } else if (hasStatusesFilter) {
+      filter.status = { $in: statuses };
+    }
     if (options.sessionId && mongoose.isValidObjectId(options.sessionId)) {
       filter.sessionId = new mongoose.Types.ObjectId(options.sessionId);
     }
-    const limit = Math.min(Math.max(options.limit ?? 20, 1), 20);
+    const cap = hasStatusesFilter ? 50 : 20;
+    const limit = Math.min(Math.max(options.limit ?? cap, 1), cap);
     const docs = await SessionReview.find(filter)
       .sort({ createdAt: -1 })
       .limit(limit * 2)
@@ -127,7 +145,7 @@ export class SessionReviewService {
     if (!mongoose.isValidObjectId(id)) return null;
     const doc = await SessionReview.findOne({
       _id: id,
-      ...actorFilter(userId),
+      ...tenantActorFilter(userId),
     }).lean();
     return doc ? this.mapReview(doc as unknown as Record<string, unknown>) : null;
   }
@@ -144,7 +162,7 @@ export class SessionReviewService {
       {
         _id: id,
         status: 'PENDING',
-        ...actorFilter(userId),
+        ...tenantActorFilter(userId),
       },
       {
         $set: {
