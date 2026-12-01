@@ -20,14 +20,47 @@ const { mockNewSession, mockResumeSession, mockInitialize, mockClientSideConnect
   return { mockNewSession, mockResumeSession, mockInitialize, mockClientSideConnection, mockSetSessionConfigOption };
 });
 
-vi.mock('@agentclientprotocol/sdk', () => ({
-  ndJsonStream: vi.fn(() => ({})),
-  ClientSideConnection: mockClientSideConnection,
-  CreateElicitationRequest: {
-    isForm: vi.fn((params: { mode?: string }) => params?.mode === 'form'),
-    isUrl: vi.fn((params: { mode?: string }) => params?.mode === 'url'),
-  },
-}));
+vi.mock('@agentclientprotocol/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentclientprotocol/sdk')>();
+  return {
+    ...actual,
+    ndJsonStream: vi.fn(() => ({})),
+    client: vi.fn(() => ({
+      onNotification() { return this; },
+      onRequest() { return this; },
+      connect: vi.fn(() => {
+        const conn = mockClientSideConnection();
+        return {
+          agent: {
+            request: (method: string, params: unknown) => {
+              switch (method) {
+                case actual.methods.agent.initialize: return conn.initialize(params);
+                case actual.methods.agent.session.new: return conn.newSession(params);
+                case actual.methods.agent.session.resume: return conn.resumeSession(params);
+                case actual.methods.agent.session.prompt: return conn.prompt(params);
+                case actual.methods.agent.session.close: return conn.closeSession(params);
+                case actual.methods.agent.session.setMode: return conn.setSessionMode(params);
+                case actual.methods.agent.session.setConfigOption: return conn.setSessionConfigOption(params);
+                default: return Promise.resolve({});
+              }
+            },
+            notify: (method: string, params: unknown) => {
+              if (method === actual.methods.agent.session.cancel) return conn.cancel(params);
+              return Promise.resolve();
+            },
+          },
+          close: vi.fn(),
+          closed: Promise.resolve(),
+          signal: new AbortController().signal,
+        };
+      }),
+    })),
+    CreateElicitationRequest: {
+      isForm: vi.fn((params: { mode?: string }) => params?.mode === 'form'),
+      isUrl: vi.fn((params: { mode?: string }) => params?.mode === 'url'),
+    },
+  };
+});
 
 import { AcpSessionBridge } from './bridge.js';
 import { CLIENT_CAPABILITIES, FEATURE_IDS } from './capabilities.js';
@@ -449,7 +482,7 @@ describe('AcpSessionBridge - initial mode/model', () => {
     await bridge.start();
 
     expect(mockNewSession).toHaveBeenCalled();
-    const conn = mockClientSideConnection.mock.results[0].value;
+    const conn = mockClientSideConnection.mock.results.at(-1)!.value;
     expect(conn.setSessionMode).toHaveBeenCalledWith({
       sessionId: 'acp-sess-abc',
       modeId: 'code',
@@ -712,7 +745,7 @@ describe('AcpSessionBridge - initial mode/model', () => {
     await bridge.resume('ext-123');
 
     // 初始 mode 必须在 acp:initialized 之前应用（initialized → resume:result → prompt 补发）
-    const conn = mockClientSideConnection.mock.results[0].value;
+    const conn = mockClientSideConnection.mock.results.at(-1)!.value;
     expect(conn.setSessionMode).toHaveBeenCalledWith({
       sessionId: 'ext-123',
       modeId: 'code',
@@ -729,7 +762,7 @@ describe('AcpSessionBridge - initial mode/model', () => {
 
     await bridge.resume('ext-123');
 
-    const conn = mockClientSideConnection.mock.results[0].value;
+    const conn = mockClientSideConnection.mock.results.at(-1)!.value;
     // fallback newSession 产生新 acpSessionId，初始 mode/model 仍须先应用
     expect(mockNewSession).toHaveBeenCalled();
     expect(conn.setSessionMode).toHaveBeenCalledWith({
@@ -1020,10 +1053,10 @@ describe('AcpSessionBridge - elicitation observability', () => {
     const localStopped = vi.fn();
     bridge.on('acp:stopped', localStopped);
     await bridge.start();
-    const connection = (bridge as unknown as {
-      connection: { cancel: ReturnType<typeof vi.fn> };
-    }).connection;
-    connection.cancel.mockReturnValue(new Promise(() => {}));
+    const adapter = (bridge as unknown as {
+      adapter: { cancelSession: ReturnType<typeof vi.fn> };
+    }).adapter;
+    adapter.cancelSession = vi.fn(() => new Promise(() => {}));
     mockSocket.emit.mockClear();
 
     const first = bridge.stop();
@@ -1040,10 +1073,10 @@ describe('AcpSessionBridge - elicitation observability', () => {
     const localStopped = vi.fn();
     bridge.on('acp:stopped', localStopped);
     await bridge.start();
-    const connection = (bridge as unknown as {
-      connection: { cancel: ReturnType<typeof vi.fn> };
-    }).connection;
-    connection.cancel.mockReturnValue(new Promise(() => {}));
+    const adapter = (bridge as unknown as {
+      adapter: { cancelSession: ReturnType<typeof vi.fn> };
+    }).adapter;
+    adapter.cancelSession = vi.fn(() => new Promise(() => {}));
     mockSocket.emit.mockClear();
 
     const first = bridge.stop();
@@ -1086,10 +1119,10 @@ describe('AcpSessionBridge - elicitation observability', () => {
     } as never);
 
     // 模拟 cancel 永久挂起：若 settle 在 5s race 之后，下面的 await 会超时
-    const connection = (bridge as unknown as {
-      connection: { cancel: ReturnType<typeof vi.fn> };
-    }).connection;
-    connection.cancel.mockReturnValue(new Promise(() => {}));
+    const adapter = (bridge as unknown as {
+      adapter: { cancelSession: ReturnType<typeof vi.fn> };
+    }).adapter;
+    adapter.cancelSession = vi.fn(() => new Promise(() => {}));
 
     const stopPromise = bridge.stop();
     expect(await promise).toEqual({ action: 'cancel' });
@@ -1450,5 +1483,88 @@ describe('AcpSessionBridge - setConfigOption 布尔归一（T-CFG1~4）', () => 
       sessionId: 'sess-cfg',
       configOptions: [expect.objectContaining({ id: 'flag', type: 'boolean', currentValue: 'true' })],
     });
+  });
+});
+
+describe('AcpSessionBridge - handleStateUpdate flush order', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    testLog = createTestLogger('acp-bridge-flush');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('flushes buffered text chunks before emitting acp:session:state(idle) and acp:prompt:complete', async () => {
+    const mockSocket = createMockSocket();
+    const mockSpawner = new MockAcpSpawner();
+    const bridge = new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-flush', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+
+    const internal = bridge as unknown as {
+      handleStateUpdate: (u: { state: 'idle' | 'running' | 'requires_action'; stopReason?: string | null }) => void;
+    };
+
+    internal.handleStateUpdate({ state: 'running' });
+
+    // Un-ID'd text chunk enters the 50ms debounce buffer
+    await bridge.sessionUpdate({
+      sessionId: 'acp-sess-1',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'buffered-final' },
+      },
+    } as never);
+
+    expect(mockSocket.emit).not.toHaveBeenCalledWith('acp:message', expect.anything());
+
+    internal.handleStateUpdate({ state: 'idle', stopReason: 'end_turn' });
+
+    const events = mockSocket.emit.mock.calls.map((c: unknown[]) => c[0]);
+    const msgIdx = events.indexOf('acp:message');
+    const idleIdx = mockSocket.emit.mock.calls.findIndex(
+      (c: unknown[]) => c[0] === 'acp:session:state' && (c[1] as { state: string }).state === 'idle',
+    );
+    const completeIdx = events.indexOf('acp:prompt:complete');
+
+    expect(msgIdx).toBeGreaterThanOrEqual(0);
+    expect(idleIdx).toBeGreaterThan(msgIdx);
+    expect(completeIdx).toBeGreaterThan(idleIdx);
+  });
+
+  it('ignores v2 user_message and user_message_chunk in live sessionUpdate', async () => {
+    const mockSocket = createMockSocket();
+    const mockSpawner = new MockAcpSpawner();
+    const bridge = new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-user-msg', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+
+    await bridge.sessionUpdate({
+      sessionId: 'acp-sess-1',
+      update: {
+        sessionUpdate: 'user_message',
+        messageId: 'u1',
+        content: [{ type: 'text', text: 'hello' }],
+      },
+    } as never);
+
+    await bridge.sessionUpdate({
+      sessionId: 'acp-sess-1',
+      update: {
+        sessionUpdate: 'user_message_chunk',
+        messageId: 'u1',
+        content: { type: 'text', text: 'hello' },
+      },
+    } as never);
+
+    expect(mockSocket.emit).not.toHaveBeenCalledWith('acp:message', expect.anything());
   });
 });

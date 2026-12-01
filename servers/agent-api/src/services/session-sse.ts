@@ -168,6 +168,7 @@ export class SessionSSEService {
             if (parsed.initialConfigError) extra.initialConfigError = parsed.initialConfigError;
             if (typeof parsed.title === 'string' && parsed.title) extra.title = parsed.title;
             if (parsed.configOptionError) extra.configOptionError = parsed.configOptionError;
+            if (typeof parsed.requiresAction === 'boolean') extra.requiresAction = parsed.requiresAction;
             this.dispatchStatus(sessionId, status, error, extra);
           }
           this.broadcastModeChanged(sessionId, parsed);
@@ -226,6 +227,7 @@ export class SessionSSEService {
       if (extra.initialConfigError) payload.initialConfigError = extra.initialConfigError;
       if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
+      if (typeof extra.requiresAction === 'boolean') payload.requiresAction = extra.requiresAction;
     }
     const data = JSON.stringify({ type: 'status', data: payload });
     for (const [key, connection] of connections) {

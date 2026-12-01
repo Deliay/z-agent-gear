@@ -162,7 +162,7 @@ function asRecord(value: unknown): CapabilityField {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-function declaredMap(input: NormalizeCapabilitiesInput): Record<string, DeclaredFeature> {
+function declaredMapV1(input: NormalizeCapabilitiesInput): Record<string, DeclaredFeature> {
   const caps = asRecord(input.agentCapabilities);
   const sessionCaps = asRecord(caps?.sessionCapabilities);
   const promptCaps = asRecord(caps?.promptCapabilities);
@@ -182,6 +182,47 @@ function declaredMap(input: NormalizeCapabilitiesInput): Record<string, Declared
     'session.resume': { declared: isTruthyCapability(sessionCaps?.resume) },
     'session.close': { declared: isTruthyCapability(sessionCaps?.close) },
     'session.list': { declared: isTruthyCapability(sessionCaps?.list) },
+    'session.delete': { declared: isTruthyCapability(sessionCaps?.delete) },
+    'session.fork': { declared: isTruthyCapability(sessionCaps?.fork) },
+    'session.additionalDirectories': { declared: isTruthyCapability(sessionCaps?.additionalDirectories) },
+    'prompt.image': { declared: promptCaps?.image === true },
+    'prompt.audio': { declared: promptCaps?.audio === true },
+    'prompt.embeddedContext': { declared: promptCaps?.embeddedContext === true },
+    'auth.login': { declared: authMethods.length > 0 },
+    'auth.logout': { declared: isTruthyCapability(authCaps?.logout) },
+    'mcp.http': { declared: mcpCaps?.http === true },
+    'mcp.sse': { declared: mcpCaps?.sse === true },
+    'config.boolean': { declared: isTruthyCapability(clientConfigOptions?.boolean) },
+    'config.model': { declared: hasSelectConfig('model') },
+    'config.mode': { declared: hasSelectConfig('mode') || input.modes.length > 0 },
+    commands: { declared: true },
+    'elicitation.form': { declared: isTruthyCapability(clientElicitation?.form) },
+    'elicitation.url': { declared: isTruthyCapability(clientElicitation?.url) },
+  };
+}
+
+function declaredMapV2(input: NormalizeCapabilitiesInput): Record<string, DeclaredFeature> {
+  const caps = asRecord(input.agentCapabilities);
+  const sessionCaps = asRecord(caps?.session);
+  const hasBaselineSession = sessionCaps !== null;
+  const promptCaps = asRecord(sessionCaps?.prompt);
+  const mcpCaps = asRecord(sessionCaps?.mcp);
+  const authCaps = asRecord(caps?.auth);
+  const clientCaps = asRecord(input.clientCapabilities);
+  const clientSession = asRecord(clientCaps?.session);
+  const clientConfigOptions = asRecord(clientSession?.configOptions);
+  const clientElicitation = asRecord(clientCaps?.elicitation);
+
+  const authMethods = Array.isArray(input.authMethods) ? input.authMethods : [];
+  const hasSelectConfig = (category: string): boolean =>
+    input.configOptions.some((opt) => opt.category === category && opt.type === 'select');
+
+  return {
+    // ACP v2 replaces session/load with session/resume({ replayFrom })
+    'session.load': { declared: false },
+    'session.resume': { declared: hasBaselineSession },
+    'session.close': { declared: hasBaselineSession },
+    'session.list': { declared: hasBaselineSession },
     'session.delete': { declared: isTruthyCapability(sessionCaps?.delete) },
     'session.fork': { declared: isTruthyCapability(sessionCaps?.fork) },
     'session.additionalDirectories': { declared: isTruthyCapability(sessionCaps?.additionalDirectories) },
@@ -247,12 +288,10 @@ function capRaw(value: unknown): unknown {
   }
 }
 
-/**
- * 归一化能力快照。输出固定 20 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
- */
-export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
-  const declared = declaredMap(input);
-
+function buildSnapshot(
+  input: NormalizeCapabilitiesInput,
+  declared: Record<string, DeclaredFeature>,
+): AgentCapabilitySnapshot {
   const features = FEATURE_IDS.map((id) => {
     const entry = declared[id] ?? { declared: false };
     const note = entry.note ?? AGENT_NOTE[id];
@@ -269,4 +308,30 @@ export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentC
       clientCapabilities: capRaw(input.clientCapabilities),
     },
   };
+}
+
+/**
+ * 纯函数映射器：ACP v1 能力声明 → 20 项 AgentCapabilitySnapshot。
+ */
+export function extractV1Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
+  return buildSnapshot(input, declaredMapV1(input));
+}
+
+/**
+ * 纯函数映射器：ACP v2 能力声明 → 20 项 AgentCapabilitySnapshot。
+ */
+export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
+  return buildSnapshot(
+    { ...input, protocolVersion: input.protocolVersion ?? 2 },
+    declaredMapV2(input),
+  );
+}
+
+/**
+ * 归一化能力快照。输出固定 20 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
+ */
+export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
+  return input.protocolVersion === 2
+    ? extractV2Capabilities(input)
+    : extractV1Capabilities(input);
 }

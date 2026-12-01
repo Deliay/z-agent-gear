@@ -24,13 +24,13 @@ describe('T-VER1 clientInfo 版本单源', () => {
   });
 });
 
-describe('T-SDK1 @agentclientprotocol/sdk 三包精确锁定 1.9.0', () => {
+describe('T-SDK1 @agentclientprotocol/sdk 三包精确锁定 2.12.0', () => {
   it.each([
     ['agent-controller', SELF],
     ['controller-api', CONTROLLER_API],
     ['agent-web', AGENT_WEB],
-  ])('%s 声明精确 1.9.0（禁 ^ 浮动）', (_name, path) => {
+  ])('%s 声明精确 2.12.0（禁 ^ 浮动）', (_name, path) => {
     const pkg = readPackage(path);
-    expect(pkg.dependencies?.['@agentclientprotocol/sdk']).toBe('1.9.0');
+    expect(pkg.dependencies?.['@agentclientprotocol/sdk']).toBe('2.12.0');
   });
 });

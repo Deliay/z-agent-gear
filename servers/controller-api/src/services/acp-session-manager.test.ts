@@ -15,6 +15,7 @@ vi.mock('../models/session.js', () => ({
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     create: vi.fn(),
+    findOneAndUpdate: vi.fn(),
     deleteMany: vi.fn(),
   },
 }));
@@ -689,6 +690,57 @@ describe('ACPSessionManager', () => {
       await p2;
       expect(mockRedis.publish).toHaveBeenCalledWith('session:message', expect.stringContaining('"direction":"output"'));
     });
+
+    it('upserts non-chunk v2 snapshot messages (agent_message/agent_thought/user_message) by messageId without duplicating', async () => {
+      vi.mocked(AcpMessage.findOneAndUpdate).mockResolvedValue(mockAcpMessageDoc() as never);
+
+      for (const sessionUpdate of ['agent_message', 'agent_thought', 'user_message'] as const) {
+        const snapshot = {
+          sessionUpdate,
+          messageId: 'msg-v2-1',
+          content: { type: 'text', text: 'Full snapshot' },
+        };
+        await manager.handleControllerMessage('sess-1', snapshot as never);
+
+        expect(AcpMessage.findOneAndUpdate).toHaveBeenCalledWith(
+          {
+            sessionId: 'sess-1',
+            messageId: 'msg-v2-1',
+            direction: 'output',
+            'content.sessionUpdate': sessionUpdate,
+          },
+          {
+            $set: {
+              type: 'text',
+              content: snapshot,
+              messageId: 'msg-v2-1',
+            },
+          },
+          { upsert: true, new: true },
+        );
+      }
+
+      expect(AcpMessage.create).not.toHaveBeenCalled();
+      expect(mockRedis.publish).toHaveBeenCalledWith('session:message', expect.stringContaining('"messageId":"msg-v2-1"'));
+    });
+
+    it('keeps v1 incremental chunks and tool_call_update append-only via AcpMessage.create', async () => {
+      vi.mocked(AcpMessage.create).mockResolvedValue(mockAcpMessageDoc() as never);
+
+      await manager.handleControllerMessage('sess-1', {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'msg-chunk-1',
+        content: { type: 'text', text: 'part 1' },
+      } as never);
+      await manager.handleControllerMessage('sess-1', {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-1',
+        status: 'completed',
+      } as never);
+
+      expect(AcpMessage.create).toHaveBeenCalledTimes(2);
+      expect(AcpMessage.findOneAndUpdate).not.toHaveBeenCalled();
+    });
   });
 
   describe('stopSession', () => {
@@ -1019,7 +1071,7 @@ describe('ACPSessionManager', () => {
 
       expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: 'sess-1', status: 'running' },
-        { status: 'idling' },
+        { status: 'idling', requiresAction: false },
       );
       expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"idling"'));
     });
@@ -1043,8 +1095,138 @@ describe('ACPSessionManager', () => {
 
       expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: 'sess-1', status: 'running' },
-        { status: 'idling' },
+        { status: 'idling', requiresAction: false },
       );
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('handleSessionState', () => {
+    it('transitions idling -> running with requiresAction: false on state=running', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+
+      await manager.handleSessionState('sess-1', {
+        sessionId: 'sess-1',
+        state: 'running',
+        protocolVersion: 2,
+      });
+
+      expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          _id: 'sess-1',
+          $or: [
+            { status: 'idling' },
+            { status: 'running', requiresAction: true },
+          ],
+        },
+        { status: 'running', requiresAction: false },
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"status":"running"'),
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"requiresAction":false'),
+      );
+    });
+
+    it('keeps SessionStatus backward-compatible (running) with requiresAction: true on state=requires_action', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+
+      await manager.handleSessionState('sess-1', {
+        sessionId: 'sess-1',
+        state: 'requires_action',
+        protocolVersion: 2,
+      });
+
+      expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          _id: 'sess-1',
+          $or: [
+            { status: 'idling' },
+            { status: 'running', requiresAction: { $ne: true } },
+          ],
+        },
+        { status: 'running', requiresAction: true },
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"status":"running"'),
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"requiresAction":true'),
+      );
+    });
+
+    it('transitions running -> idling with promptCompleted: true and requiresAction: false on state=idle', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+
+      await manager.handleSessionState('sess-1', {
+        sessionId: 'sess-1',
+        state: 'idle',
+        stopReason: 'end_turn',
+        protocolVersion: 2,
+      });
+
+      expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: 'sess-1', status: 'running' },
+        { status: 'idling', requiresAction: false },
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"status":"idling"'),
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"promptCompleted":true'),
+      );
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"requiresAction":false'),
+      );
+    });
+
+    it('is idempotent on repeated idle state without firing duplicate promptCompleted', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(null);
+
+      await manager.handleSessionState('sess-1', {
+        sessionId: 'sess-1',
+        state: 'idle',
+        protocolVersion: 2,
+      });
+
+      expect(mockRedis.publish).not.toHaveBeenCalled();
+    });
+
+    it('clears requiresAction: false when idle arrives after handlePromptComplete without duplicate promptCompleted', async () => {
+      vi.mocked(Session.findOneAndUpdate)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ _id: 'sess-1' } as never);
+
+      await manager.handleSessionState('sess-1', {
+        sessionId: 'sess-1',
+        state: 'idle',
+        protocolVersion: 2,
+      });
+
+      expect(mockRedis.publish).toHaveBeenCalledTimes(1);
+      const published = JSON.parse(mockRedis.publish.mock.calls[0]![1] as string) as Record<string, unknown>;
+      expect(published.status).toBe('idling');
+      expect(published.requiresAction).toBe(false);
+      expect(published.promptCompleted).toBeUndefined();
+    });
+
+    it('is idempotent on repeated running state', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(null);
+
+      await manager.handleSessionState('sess-1', {
+        sessionId: 'sess-1',
+        state: 'running',
+        protocolVersion: 2,
+      });
+
       expect(mockRedis.publish).not.toHaveBeenCalled();
     });
   });

@@ -1,5 +1,7 @@
 scalar JSON
 
+# GraphQL SessionStatus 保持向后兼容（不新增破坏性枚举值）；
+# ACP v2 state_update 的 requires_action 运行时语义仍映射为 running，并通过 SSE status.requiresAction 附加字段透传。
 enum SessionStatus {
   creating
   connecting
@@ -94,6 +96,7 @@ type AgentFeatureSupport {
 }
 
 type AgentCapabilitySnapshot {
+  # 协商的 ACP 协议版本（双栈支持 1 | 2）
   protocolVersion: Int
   agentInfo: AgentInfo
   features: [AgentFeatureSupport!]!

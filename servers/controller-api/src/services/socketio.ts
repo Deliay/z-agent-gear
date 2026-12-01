@@ -651,6 +651,20 @@ export function createSocketIOServer(
       }
     });
 
+    onEvent(socket, 'acp:session:state', async (payload: {
+      sessionId: string;
+      state: 'idle' | 'running' | 'requires_action';
+      stopReason?: string | null;
+      protocolVersion: 1 | 2;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpSessionManager.handleSessionState(payload.sessionId, payload);
+      } catch (err) {
+        logger.error({ event: 'acp:session:state', err, sessionId: payload.sessionId }, 'ACP session state error');
+      }
+    });
+
     onEvent(socket, 'acp:list-sessions:result', async (payload: {
       requestId: string;
       success: boolean;

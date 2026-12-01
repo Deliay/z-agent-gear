@@ -69,4 +69,21 @@ describe('AgentCapabilityPanel', () => {
     expect(screen.getByTestId('agent-capability-empty').textContent).toContain('创建于能力快照上线前');
     expect(screen.queryByTestId('agent-capability-list')).toBeNull();
   });
+
+  it('renders 20 features cleanly when protocolVersion is 2', () => {
+    const features = featureIds.map((id) => ({
+      id,
+      status: 'supported' as const,
+      detail: null,
+    }));
+    const v2Session = makeSession(features);
+    v2Session.agentCapabilities!.protocolVersion = 2;
+
+    render(
+      <AgentCapabilityPanel open onOpenChange={vi.fn()} session={v2Session} />,
+    );
+
+    expect(screen.getAllByTestId(/agent-capability-row-/)).toHaveLength(20);
+    expect(screen.getByText('Agent：OpenCode 2.0.31')).toBeDefined();
+  });
 });
