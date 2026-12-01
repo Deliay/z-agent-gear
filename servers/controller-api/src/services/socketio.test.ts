@@ -861,6 +861,51 @@ describe('SocketIO Service', () => {
       });
     });
   });
+
+  describe('acp:session:state', () => {
+    it('forwards acp:session:state to acpSessionManager.handleSessionState', async () => {
+      const { acpSessionManager } = await import('./acp-session-manager.js');
+      const spy = vi.spyOn(acpSessionManager, 'handleSessionState').mockResolvedValue(undefined);
+
+      const mockSocket = createMockSocket();
+      const mockIO = createMockIO();
+      vi.mocked(lookupKey).mockResolvedValue({
+        keyId: 'key123',
+        keyHash: 'hashed-key',
+        userId: 'user1',
+        status: 'active',
+        type: 'local',
+      });
+      vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
+      vi.mocked(sessionService.takeoverSession).mockResolvedValue(null);
+      vi.mocked(Controller.findOneAndUpdate).mockResolvedValue({
+        _id: { toString: () => 'ctrl123' },
+      } as never);
+      vi.mocked(ControllerKey.updateOne).mockResolvedValue({} as never);
+
+      createSocketIOServer(mockIO as never);
+      const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+      connectionHandler(mockSocket);
+      mockSocket._trigger('register', { key: 'zag_k_1_abc123', hostname: 'dev-machine', version: '2.0.0' });
+
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('registered', expect.anything());
+      });
+
+      const payload = {
+        sessionId: 'sess-1',
+        state: 'requires_action' as const,
+        stopReason: null,
+        protocolVersion: 2 as const,
+      };
+      mockSocket._trigger('acp:session:state', payload);
+
+      await vi.waitFor(() => {
+        expect(spy).toHaveBeenCalledWith('sess-1', payload);
+      });
+      spy.mockRestore();
+    });
+  });
 });
 
 describe('SocketIO Service - elicitation resolved', () => {

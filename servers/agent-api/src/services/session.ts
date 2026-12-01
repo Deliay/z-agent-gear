@@ -49,6 +49,7 @@ export interface SessionStatusEvent {
   sessionId: string;
   status: string;
   promptCompleted?: boolean;
+  requiresAction?: boolean;
   /** 会话意外结束的错误码（CONTROLLER_OFFLINE / ACP_RESUME_FAILED 等） */
   error?: string;
 }

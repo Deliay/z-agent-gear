@@ -102,6 +102,32 @@ describe('groupMessages', () => {
     const groups = groupMessages([malformed, nullLiteral]);
     expect(groups.map((g) => g.type)).toEqual(['tool_call', 'tool_call']);
   });
+
+  it('groups v2 non-chunk snapshot updates (user_message, agent_message, agent_thought)', () => {
+    const mkSnapshot = (id: string, sessionUpdate: string, text: string, messageId?: string) => ({
+      id,
+      sessionId: 'sess-1',
+      direction: 'output',
+      type: 'text',
+      content: JSON.stringify({
+        sessionUpdate,
+        content: { type: 'text', text },
+        ...(messageId ? { messageId } : {}),
+      }),
+      metadata: null,
+      createdAt: '2026-05-19T10:00:01.000Z',
+    });
+
+    const groups = groupMessages([
+      mkSnapshot('1', 'user_message', 'Hi', 'u-1'),
+      mkSnapshot('2', 'agent_thought', 'Thinking...', 't-1'),
+      mkSnapshot('3', 'agent_message', 'Hello!', 'a-1'),
+    ]);
+
+    expect(groups.map((g) => g.type)).toEqual(['user_message', 'thought', 'agent_message']);
+    expect(groups[1].messageId).toBe('t-1');
+    expect(groups[2].messageId).toBe('a-1');
+  });
 });
 
 describe('MessageList', () => {

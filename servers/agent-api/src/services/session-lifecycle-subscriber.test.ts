@@ -159,4 +159,38 @@ describe('SessionLifecycleSubscriber 通用状态通道', () => {
     expect(sessionService.notifySessionIdled).not.toHaveBeenCalled();
     expect(sessionService.notifySessionRemoved).not.toHaveBeenCalled();
   });
+
+  it('forwards optional requiresAction metadata without breaking promptCompleted stall detection', async () => {
+    const { mockRedis } = startSubscriber();
+
+    mockRedis._emitMessage('session:status', JSON.stringify({
+      sessionId: 'sess-1',
+      status: 'running',
+      requiresAction: true,
+    }));
+    mockRedis._emitMessage('session:status', JSON.stringify({
+      sessionId: 'sess-1',
+      status: 'idling',
+      promptCompleted: true,
+      requiresAction: false,
+    }));
+    await new Promise((r) => setImmediate(r));
+
+    expect(sessionService.notifySessionStatus).toHaveBeenNthCalledWith(1, {
+      sessionId: 'sess-1',
+      status: 'running',
+      promptCompleted: undefined,
+      error: undefined,
+      requiresAction: true,
+    });
+    expect(sessionService.notifySessionStatus).toHaveBeenNthCalledWith(2, {
+      sessionId: 'sess-1',
+      status: 'idling',
+      promptCompleted: true,
+      error: undefined,
+      requiresAction: false,
+    });
+    expect(sessionService.notifySessionIdled).toHaveBeenCalledTimes(1);
+    expect(sessionService.notifySessionIdled).toHaveBeenCalledWith('sess-1');
+  });
 });

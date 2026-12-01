@@ -51,7 +51,9 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
 
   const displayType = (() => {
     if (!acpUpdate) return message.type;
-    switch (acpUpdate.sessionUpdate) {
+    switch (acpUpdate.sessionUpdate as string) {
+      case 'agent_message':
+      case 'user_message':
       case 'agent_message_chunk':
       case 'user_message_chunk':
         return 'text';
@@ -66,14 +68,22 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
 
   const displayContent: string = (() => {
     if (!acpUpdate) return typeof message.content === 'string' ? message.content : '';
-    switch (acpUpdate.sessionUpdate) {
+    switch (acpUpdate.sessionUpdate as string) {
+      case 'agent_message':
+      case 'user_message':
       case 'agent_message_chunk':
-      case 'user_message_chunk':
-        return acpUpdate.content.type === 'text' ? acpUpdate.content.text : '';
-      case 'tool_call':
-        return typeof acpUpdate.title === 'string' ? acpUpdate.title : '';
-      case 'tool_call_update':
-        return acpUpdate.title || '';
+      case 'user_message_chunk': {
+        const content = (acpUpdate as { content?: { type?: string; text?: string } }).content;
+        return content?.type === 'text' ? (content.text ?? '') : '';
+      }
+      case 'tool_call': {
+        const title = (acpUpdate as { title?: unknown }).title;
+        return typeof title === 'string' ? title : '';
+      }
+      case 'tool_call_update': {
+        const title = (acpUpdate as { title?: string }).title;
+        return title || '';
+      }
       default:
         return typeof message.content === 'string' ? message.content : '';
     }
