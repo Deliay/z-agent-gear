@@ -1,4 +1,5 @@
 import * as React from "react"
+import { createPortal } from "react-dom"
 import { cn } from "@/lib/utils"
 
 interface PopoverContextValue {
@@ -78,7 +79,9 @@ function PopoverContent({
   const contentRef = React.useRef<HTMLDivElement>(null)
   const [position, setPosition] = React.useState<{ top: number; right?: number; left?: number }>({ top: 0 })
 
-  React.useEffect(() => {
+  // 定位必须在浏览器绘制前完成：PopoverContent 通过 portal 渲染到 body，
+  // 若用 useEffect 会先以 (0,0) 闪现一帧。
+  React.useLayoutEffect(() => {
     if (!open) return
 
     const updatePosition = () => {
@@ -87,21 +90,21 @@ function PopoverContent({
         const contentRect = contentRef.current.getBoundingClientRect()
         const viewportWidth = window.innerWidth
         const viewportHeight = window.innerHeight
-        
+
         let top = rect.bottom + 4
         let left = rect.left
         let right: number | undefined
-        
+
         // 如果底部空间不足，显示在上方
         if (top + contentRect.height > viewportHeight) {
           top = rect.top - contentRect.height - 4
         }
-        
+
         // 确保不超出顶部
         if (top < 0) {
           top = 4
         }
-        
+
         if (align === "end") {
           right = viewportWidth - rect.right
           // 确保不超出左侧
@@ -118,7 +121,7 @@ function PopoverContent({
             left = 4
           }
         }
-        
+
         setPosition({
           top,
           ...(align === "end" ? { right } : { left }),
@@ -140,7 +143,10 @@ function PopoverContent({
     if (!open) return
 
     const handleClickOutside = (e: MouseEvent) => {
-      if (contentRef.current && !contentRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      // 点击触发器由 PopoverTrigger 自行切换，不能先被「点击外部」关掉再被 click 重新打开
+      if (triggerRef.current?.contains(target)) return
+      if (contentRef.current && !contentRef.current.contains(target)) {
         setOpen(false)
       }
     }
@@ -155,22 +161,23 @@ function PopoverContent({
       document.removeEventListener("mousedown", handleClickOutside)
       document.removeEventListener("keydown", handleEscape)
     }
-  }, [open, setOpen])
+  }, [open, setOpen, triggerRef])
 
-  if (!open) return null
+  if (!open || typeof document === "undefined") return null
 
-  return (
+  return createPortal(
     <div
       ref={contentRef}
       className={cn(
-        "fixed z-50 rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-lg",
+        "fixed z-50 max-w-[calc(100vw-0.5rem)] rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-lg",
         className
       )}
       style={position}
       {...props}
     >
       {children}
-    </div>
+    </div>,
+    document.body
   )
 }
 
