@@ -80,6 +80,7 @@ export const workgroupTypeDefs = `#graphql
     memberSlug: String!
     success: Boolean!
     skipped: Boolean!
+    rejected: Boolean!
     error: String
   }
 
@@ -87,6 +88,7 @@ export const workgroupTypeDefs = `#graphql
     destroyed: Int!
     failed: Int!
     skipped: Int!
+    rejected: Int!
     results: [WorkgroupWorktreeItemResult!]!
   }
 

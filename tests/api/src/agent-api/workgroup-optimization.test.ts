@@ -106,6 +106,8 @@ interface FakeController {
   flags: {
     respondAcpCheck: boolean;
     respondProbe: boolean;
+    /** 探测成功但清单为空（兼容探测不到清单的 harness，API-WGC6） */
+    emptyProbeOptions: boolean;
     gitRemoveSuccess: boolean;
     fsRemoveSuccess: boolean;
   };
@@ -160,8 +162,8 @@ const WORKTREES = `
 `;
 
 const DESTROY_RESULT = `
-  destroyed failed skipped
-  results { id memberSlug success skipped error }
+  destroyed failed skipped rejected
+  results { id memberSlug success skipped rejected error }
 `;
 
 const DESTROY_ONE = `
@@ -214,6 +216,7 @@ async function registerFakeController(
     flags: {
       respondAcpCheck: true,
       respondProbe: true,
+      emptyProbeOptions: false,
       gitRemoveSuccess: true,
       fsRemoveSuccess: true,
       ...overrides,
@@ -239,16 +242,20 @@ async function registerFakeController(
       requestId: data.requestId,
       serverType: data.serverType,
       success: true,
-      modes: [
-        { id: 'build', name: 'Build' },
-        { id: 'plan', name: 'Plan', description: '规划' },
-      ],
-      availableModels: [
-        { id: 'mimo', name: 'MiMo' },
-        { id: 'gpt', name: 'GPT', provider: 'openai' },
-      ],
-      currentModeId: 'build',
-      currentModelId: 'mimo',
+      modes: fake.flags.emptyProbeOptions
+        ? []
+        : [
+            { id: 'build', name: 'Build' },
+            { id: 'plan', name: 'Plan', description: '规划' },
+          ],
+      availableModels: fake.flags.emptyProbeOptions
+        ? []
+        : [
+            { id: 'mimo', name: 'MiMo' },
+            { id: 'gpt', name: 'GPT', provider: 'openai' },
+          ],
+      currentModeId: fake.flags.emptyProbeOptions ? null : 'build',
+      currentModelId: fake.flags.emptyProbeOptions ? null : 'mimo',
     });
   });
   client.on('git:check', (data: { requestId: string }) => {
@@ -616,6 +623,11 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         },
       );
       expect(full.isError).toBe(false);
+      // 契约 §3.2.3：role_create 回显 agent_config（MCP wire snake_case）
+      expect(full.data).toEqual({
+        slug: 'full',
+        agent_config: { acpServerType: 'kimi_code', modeId: 'build', modelId: 'mimo' },
+      });
       const rows = await memberRows(wg.id);
       const fullRow = rows.find((row) => row.slug === 'full');
       expect(fullRow?.agentConfig).toMatchObject({
@@ -653,6 +665,10 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         },
       );
       expect(createStart.isError).toBe(false);
+      expect(createStart.data).toEqual({
+        slug: 'kimi',
+        agent_config: { acpServerType: 'kimi_code', modeId: '', modelId: '' },
+      });
       const view = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
       const kimi = memberBySlug(view.workgroup, 'kimi');
       expect(kimi.agentConfig).toEqual({
@@ -725,6 +741,55 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const view = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
       expect(memberBySlug(view.workgroup, 'legacy').agentConfig).toBeNull();
     }, 60_000);
+
+    it('API-WGC6: 清单为空时跳过 mode/model 命中校验（acp_server_type 仍须可用）', async () => {
+      const emptyFake = await registerFakeController(user.token, 'wgc6', {
+        emptyProbeOptions: true,
+      });
+      try {
+        const wg = await newWorkgroup(emptyFake, 'wgc6');
+        // harness_options 对空清单仍成功（probedAt 非空），但 modes/models 为空数组
+        const options = await callOrchestratorTool(
+          emptyFake,
+          wg.orchestratorToken,
+          wg.orchestratorSessionId,
+          'harness_options',
+          { harness: 'opencode' },
+        );
+        expect(options.isError).toBe(false);
+        expect(options.data.modes).toEqual([]);
+        expect(options.data.models).toEqual([]);
+
+        const created = await callOrchestratorTool(
+          emptyFake,
+          wg.orchestratorToken,
+          wg.orchestratorSessionId,
+          'role_create',
+          {
+            slug: 'empty-options',
+            subject: '空清单',
+            initial_prompt: '实现',
+            acp_server_type: 'opencode',
+            mode_id: 'not-in-empty-list',
+            model_id: 'not-in-empty-list',
+          },
+        );
+        expect(created.isError).toBe(false);
+        expect(created.data.agent_config).toEqual({
+          acpServerType: 'opencode',
+          modeId: 'not-in-empty-list',
+          modelId: 'not-in-empty-list',
+        });
+        const row = (await memberRows(wg.id)).find((entry) => entry.slug === 'empty-options');
+        expect(row?.agentConfig).toMatchObject({
+          acpServerType: 'opencode',
+          modeId: 'not-in-empty-list',
+          modelId: 'not-in-empty-list',
+        });
+      } finally {
+        emptyFake.client.disconnect();
+      }
+    }, 90_000);
   });
 
   describe('4.3 Worktree 清理（API-WGWT*）', () => {
@@ -831,6 +896,37 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const row = (await memberRows(wg.id)).find((entry) => entry.slug === 'dev');
       expect(row?.worktreeCleanupState ?? 'NONE').toBe('NONE');
       expect(fake.events).toHaveLength(0);
+
+      // 批量越界：rejected 计数（不冒充可重试的 failed），状态不变、零命令
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateMany(
+          { workgroupId: new mongoose.Types.ObjectId(wg.id), slug: { $ne: 'human' } },
+          { $set: { worktreePath: '/tmp/evil-batch' } },
+        );
+      const batch = await gql<any>(DESTROY_ALL, { id: wg.id }, user.token);
+      expect(batch.destroyWorkgroupWorktrees).toMatchObject({
+        destroyed: 0,
+        failed: 0,
+        skipped: 0,
+        rejected: 2,
+      });
+      expect(
+        batch.destroyWorkgroupWorktrees.results.every(
+          (entry: any) =>
+            entry.rejected === true &&
+            entry.success === false &&
+            entry.skipped === false &&
+            entry.error === 'worktree path is not managed by this workspace',
+        ),
+      ).toBe(true);
+      expect(fake.events).toHaveLength(0);
+      const rowsAfter = await memberRows(wg.id);
+      expect(
+        rowsAfter
+          .filter((entry) => entry.slug !== 'human')
+          .every((entry) => (entry.worktreeCleanupState ?? 'NONE') === 'NONE'),
+      ).toBe(true);
     }, 90_000);
 
     it('API-WGWT3: 批量逐项独立（一成功一失败）+ 重试恢复 REMOVED', async () => {
@@ -855,6 +951,59 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(
         (rows.workgroupWorktrees as any[]).every((row) => row.cleanupState !== 'FAILED'),
       ).toBe(true);
+    }, 120_000);
+
+    it('API-WGWT7: git 删除失败但 fs 回退成功 → 目录不存在亦视为已清理（REMOVED）', async () => {
+      const wg = await workgroupWithRole('wgwt7');
+      fake.flags.gitRemoveSuccess = false;
+      fake.flags.fsRemoveSuccess = true;
+      fake.events.length = 0;
+      try {
+        const result = await gql<any>(
+          DESTROY_ONE,
+          { id: wg.id, memberId: wg.dev.id },
+          user.token,
+        );
+        expect(result.destroyWorkgroupWorktree).toMatchObject({
+          destroyed: 1,
+          failed: 0,
+          skipped: 0,
+          rejected: 0,
+        });
+        expect(fake.events[0]).toBe('git:worktree:remove');
+        expect(fake.events).toContain('fs:remove-dir');
+        const rows = await gql<any>(WORKTREES, { id: wg.id }, user.token);
+        const dev = (rows.workgroupWorktrees as any[]).find((row) => row.memberSlug === 'dev');
+        expect(dev.cleanupState).toBe('REMOVED');
+        expect(dev.cleanupError).toBeNull();
+      } finally {
+        fake.flags.gitRemoveSuccess = true;
+        fake.flags.fsRemoveSuccess = true;
+      }
+    }, 90_000);
+
+    it('API-WGWT8: 归档组允许继续清理；已软删组拒绝销毁', async () => {
+      const archived = await workgroupWithRole('wgwt8a');
+      await gql<any>(ARCHIVE_WORKGROUP, { id: archived.id, destroyWorktrees: false }, user.token);
+      const cleaned = await gql<any>(DESTROY_ALL, { id: archived.id }, user.token);
+      expect(cleaned.destroyWorkgroupWorktrees.destroyed).toBeGreaterThanOrEqual(1);
+      const rows = await gql<any>(WORKTREES, { id: archived.id }, user.token);
+      expect(
+        (rows.workgroupWorktrees as any[]).every((row) => row.cleanupState === 'REMOVED'),
+      ).toBe(true);
+
+      const deleted = await workgroupWithRole('wgwt8b');
+      await gql<any>(DELETE_WORKGROUP, { id: deleted.id, destroyWorktrees: false }, user.token);
+      fake.events.length = 0;
+      const single = await gqlError(
+        DESTROY_ONE,
+        { id: deleted.id, memberId: deleted.dev.id },
+        user.token,
+      );
+      expect(single).toBe('工作组不存在或无权限');
+      const batch = await gqlError(DESTROY_ALL, { id: deleted.id }, user.token);
+      expect(batch).toBe('工作组不存在或无权限');
+      expect(fake.events).toHaveLength(0);
     }, 120_000);
 
     it.skipIf(!MONGODB_URI)(
@@ -895,6 +1044,24 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect((onlyArchived.workgroups as any[]).map((row) => row.id)).not.toContain(active.id);
     }, 90_000);
 
+    it('API-WGAR2: 已归档组只读——发消息拒绝、查询与消息仍可只读回看', async () => {
+      const wg = await newWorkgroup(fake, 'wgar2');
+      await gql<any>(ARCHIVE_WORKGROUP, { id: wg.id, destroyWorktrees: false }, user.token);
+      const message = await gqlError(
+        `mutation Send($id: ID!, $input: WorkgroupMessageInput!) {
+          sendWorkgroupMessage(id: $id, input: $input) { id }
+        }`,
+        { id: wg.id, input: { body: '归档后不应发出' } },
+        user.token,
+      );
+      expect(message).toBe('工作组已归档，不能继续操作');
+
+      const view = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
+      expect(view.workgroup).toMatchObject({ id: wg.id, status: 'ARCHIVED' });
+      expect(Array.isArray(view.workgroup.members)).toBe(true);
+      expect(Array.isArray(view.workgroup.messages)).toBe(true);
+    }, 60_000);
+
     it('API-WGAR3: destroyWorktrees=true 清理两行；false 保持 NONE 可后续补清理', async () => {
       const wg = await newWorkgroup(fake, 'wgar3');
       await callOrchestratorTool(
@@ -928,12 +1095,21 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
     it('API-WGAR5: deleteWorkgroup 缺省清理、显式 false 保留', async () => {
       const cleaned = await newWorkgroup(fake, 'wgar5a');
+      fake.events.length = 0;
       await gql<any>(DELETE_WORKGROUP, { id: cleaned.id }, user.token);
       const cleanedRows = await gql<any>(WORKTREES, { id: cleaned.id }, user.token);
       // 已删除组对 read 返回空（不泄露存在性）
       expect(cleanedRows.workgroupWorktrees).toEqual([]);
+      // 缺省 true：实际清理结果以 DB 为准（非仅「读不到」）
+      const cleanedMembers = (await memberRows(cleaned.id)).filter(
+        (entry) => entry.kind !== 'HUMAN',
+      );
+      expect(cleanedMembers.length).toBeGreaterThanOrEqual(1);
+      expect(cleanedMembers.every((entry) => entry.worktreeCleanupState === 'REMOVED')).toBe(true);
+      expect(fake.events).toContain('git:worktree:remove');
 
       const kept = await newWorkgroup(fake, 'wgar5b');
+      fake.events.length = 0;
       await gql<any>(
         DELETE_WORKGROUP,
         { id: kept.id, destroyWorktrees: false },
@@ -941,10 +1117,11 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       );
       const keptRows = await gql<any>(WORKTREES, { id: kept.id }, user.token);
       expect(keptRows.workgroupWorktrees).toEqual([]);
-      if (MONGODB_URI) {
-        const row = (await memberRows(kept.id)).find((entry) => entry.slug === 'orchestrator');
-        expect(row?.worktreeCleanupState).toBe('NONE');
-      }
+      const keptMembers = (await memberRows(kept.id)).filter((entry) => entry.kind !== 'HUMAN');
+      expect(keptMembers.every((entry) => (entry.worktreeCleanupState ?? 'NONE') === 'NONE')).toBe(
+        true,
+      );
+      expect(fake.events).toHaveLength(0);
       const all = await gql<any>(WORKGROUPS, {}, user.token);
       const ids = (all.workgroups as any[]).map((row) => row.id);
       expect(ids).not.toContain(cleaned.id);
@@ -1001,5 +1178,52 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       },
       120_000,
     );
+  });
+
+  describe('4.5 跨用户隔离（workgroupWorktrees / 破坏性入口）', () => {
+    it('他人不可见、不可销毁、不可归档或删除（统一不泄露存在性）', async () => {
+      const wg = await newWorkgroup(fake, 'wgiso');
+      await callOrchestratorTool(
+        fake,
+        wg.orchestratorToken,
+        wg.orchestratorSessionId,
+        'role_create',
+        { slug: 'dev', subject: '开发', initial_prompt: '实现' },
+      );
+      const ownerView = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
+      const dev = memberBySlug(ownerView.workgroup, 'dev');
+
+      const outsider = await createFrontUser();
+      const outsiderView = await gql<any>(WORKGROUP, { id: wg.id }, outsider.token);
+      expect(outsiderView.workgroup).toBeNull();
+      const outsiderWorktrees = await gql<any>(WORKTREES, { id: wg.id }, outsider.token);
+      expect(outsiderWorktrees.workgroupWorktrees).toEqual([]);
+
+      fake.events.length = 0;
+      const single = await gqlError(
+        DESTROY_ONE,
+        { id: wg.id, memberId: dev.id },
+        outsider.token,
+      );
+      expect(single).toBe('工作组不存在或无权限');
+      const batch = await gqlError(DESTROY_ALL, { id: wg.id }, outsider.token);
+      expect(batch).toBe('工作组不存在或无权限');
+      const archive = await gqlError(
+        ARCHIVE_WORKGROUP,
+        { id: wg.id, destroyWorktrees: true },
+        outsider.token,
+      );
+      expect(archive).toBe('工作组不存在或无权限');
+      const deletion = await gqlError(DELETE_WORKGROUP, { id: wg.id }, outsider.token);
+      expect(deletion).toBe('工作组不存在或无权限');
+      expect(fake.events).toHaveLength(0);
+
+      // 原归属者状态未受影响
+      const rows = await gql<any>(WORKTREES, { id: wg.id }, user.token);
+      expect((rows.workgroupWorktrees as any[]).length).toBeGreaterThanOrEqual(2);
+      expect(
+        (rows.workgroupWorktrees as any[]).every((row) => row.cleanupState === 'NONE'),
+      ).toBe(true);
+    }, 120_000);
   });
 });

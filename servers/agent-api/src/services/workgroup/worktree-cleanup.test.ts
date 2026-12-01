@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 
 const hoisted = vi.hoisted(() => ({
   commands: [] as Array<{ type?: string; [key: string]: unknown }>,
+  logs: [] as Array<{ level: string; fields: Record<string, unknown>; msg: string }>,
   results: new Map<string, string>(),
   /** type → 返回结果（null = 不应答，模拟超时） */
   handlers: new Map<string, (() => { success: boolean; error?: string }) | null>(),
@@ -35,6 +36,25 @@ vi.mock('../../middleware/publish.js', () => ({
     hoisted.results.set(`${keyPrefix}:${payload.requestId}`, JSON.stringify(result));
   }),
 }));
+
+// 日志内存 sink（infra §5.1：销毁开始/成功/失败、越界拒绝安全信号）
+vi.mock('../../observability/logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../observability/logger.js')>();
+  const sink = {
+    debug: (fields: Record<string, unknown>, msg: string) =>
+      hoisted.logs.push({ level: 'debug', fields, msg }),
+    info: (fields: Record<string, unknown>, msg: string) =>
+      hoisted.logs.push({ level: 'info', fields, msg }),
+    warn: (fields: Record<string, unknown>, msg: string) =>
+      hoisted.logs.push({ level: 'warn', fields, msg }),
+    error: (fields: Record<string, unknown>, msg: string) =>
+      hoisted.logs.push({ level: 'error', fields, msg }),
+    fatal: (fields: Record<string, unknown>, msg: string) =>
+      hoisted.logs.push({ level: 'fatal', fields, msg }),
+    child: () => sink,
+  };
+  return { ...actual, logger: sink };
+});
 
 vi.mock('../../middleware/redis.js', () => ({
   getRedisClient: () => ({
@@ -68,6 +88,7 @@ const { WorkgroupMessageRead } = await import('../../models/workgroup-message-re
 const { Session } = await import('../../models/session.js');
 const { Controller } = await import('../../models/controller.js');
 const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
+const { runWithWorkspace } = await import('../workspace-context.js');
 
 let server: MongoMemoryServer;
 const USER_ID = new mongoose.Types.ObjectId();
@@ -78,7 +99,16 @@ const CONTROLLER_WORKSPACE_ID = new mongoose.Types.ObjectId();
 const HOME_DIR = '/home/fake';
 const WORKTREE_PATH = `${HOME_DIR}/.zag/worktrees/ws-one/dev-abc123`;
 
-async function seedGroup(): Promise<{ groupId: string; controller: unknown }> {
+interface GroupSeed {
+  platform?: string;
+  homeDir?: string;
+  workspacePath?: string;
+  worktreeDir?: string;
+}
+
+async function seedGroup(
+  overrides: GroupSeed = {},
+): Promise<{ groupId: string; controller: unknown }> {
   const controller = await Controller.create({
     _id: CONTROLLER_ID,
     userId: USER_ID,
@@ -89,9 +119,9 @@ async function seedGroup(): Promise<{ groupId: string; controller: unknown }> {
     status: 'online',
     keyId: new mongoose.Types.ObjectId(),
     version: '2.0.0',
-    homeDir: HOME_DIR,
-    platform: 'linux',
-    worktreeDir: '~/.zag/worktrees',
+    homeDir: overrides.homeDir ?? HOME_DIR,
+    platform: overrides.platform ?? 'linux',
+    worktreeDir: overrides.worktreeDir ?? '~/.zag/worktrees',
   });
   await ControllerWorkspace.create({
     _id: CONTROLLER_WORKSPACE_ID,
@@ -99,7 +129,7 @@ async function seedGroup(): Promise<{ groupId: string; controller: unknown }> {
     tenantId: TENANT_ID,
     controllerId: CONTROLLER_ID,
     name: 'ws-one',
-    path: '/home/fake/ws-one',
+    path: overrides.workspacePath ?? '/home/fake/ws-one',
     isEnabled: true,
   });
   const group = await Workgroup.create({
@@ -181,6 +211,7 @@ afterAll(async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   hoisted.commands.length = 0;
+  hoisted.logs.length = 0;
   hoisted.results.clear();
   hoisted.handlers.clear();
   hoisted.resolver = null;
@@ -219,6 +250,25 @@ describe('isWorktreePathInScope（路径守卫）', () => {
       isWorktreePathInScope(tildeContext, '~/.zag/worktrees/ws-one/dev-abc123'),
     ).toBe(true);
     expect(isWorktreePathInScope(tildeContext, '~/.zag/worktrees/ws-two/dev')).toBe(false);
+  });
+
+  it('win32：scopePrefix 与路径按同一平台口径小写归一后比较', () => {
+    const winContext = {
+      scopePrefix: 'c:/users/foo/.zag/worktrees/ws-one/',
+      controller: { platform: 'win32', homeDir: 'C:\\Users\\Foo' },
+    } as never;
+    expect(
+      isWorktreePathInScope(winContext, 'C:\\Users\\Foo\\.zag\\worktrees\\ws-one\\dev-abc123'),
+    ).toBe(true);
+    expect(isWorktreePathInScope(winContext, 'D:\\other\\dev')).toBe(false);
+    // 未平台归一的 scopePrefix（大小写保留）会误拒——锁定 loadContext 必须归一
+    const unnormalized = {
+      scopePrefix: 'C:/Users/Foo/.zag/worktrees/ws-one/',
+      controller: { platform: 'win32', homeDir: 'C:\\Users\\Foo' },
+    } as never;
+    expect(
+      isWorktreePathInScope(unnormalized, 'C:\\Users\\Foo\\.zag\\worktrees\\ws-one\\dev-abc123'),
+    ).toBe(false);
   });
 });
 
@@ -309,6 +359,47 @@ describe('destroyMemberWorktree（API-WGWT2/4/5/6/7）', () => {
     expect(row!.worktreeCleanupError).toBeNull();
     // 会话文档保留（只读回看）
     expect(await Session.findById(session._id)).not.toBeNull();
+
+    // infra §5.1 审计日志：开始/成功均带 memberId、workgroupId、path
+    const startLog = hoisted.logs.find(
+      (entry) => entry.level === 'info' && entry.msg === 'worktree destroy started',
+    );
+    expect(startLog?.fields).toMatchObject({
+      memberId: String(member._id),
+      workgroupId: groupId,
+      worktreePath: WORKTREE_PATH,
+    });
+    const successLog = hoisted.logs.find(
+      (entry) => entry.level === 'info' && entry.msg === 'worktree destroy succeeded',
+    );
+    expect(successLog?.fields).toMatchObject({
+      memberId: String(member._id),
+      workgroupId: groupId,
+      worktreePath: WORKTREE_PATH,
+    });
+  });
+
+  it('win32 控制器：scopePrefix 平台归一后正常销毁（回归：不再必然老界拒）', async () => {
+    const WIN_HOME = 'C:\\Users\\Foo';
+    const WIN_PATH = 'C:\\Users\\Foo\\.zag\\worktrees\\ws-one\\dev-abc123';
+    const { groupId } = await seedGroup({
+      platform: 'win32',
+      homeDir: WIN_HOME,
+      workspacePath: 'C:\\Users\\Foo\\ws-one',
+    });
+    const member = await seedMember(groupId, {
+      slug: 'dev',
+      worktreePath: WIN_PATH,
+      worktreeBranch: 'ws-one/dev',
+    });
+
+    const result = await destroyMemberWorktree(String(USER_ID), groupId, String(member._id));
+    expect(result).toMatchObject({ destroyed: 1, failed: 0, skipped: 0, rejected: 0 });
+    expect(hoisted.commands.map((command) => command.type)).toEqual(['git:worktree:remove']);
+    expect(hoisted.commands[0]).toMatchObject({ force: true, worktreePath: WIN_PATH });
+    expect((await WorkgroupMember.findById(member._id).lean())!.worktreeCleanupState).toBe(
+      'REMOVED',
+    );
   });
 
   it('REMOVED 终态幂等跳过，重复销毁零命令', async () => {
@@ -358,6 +449,16 @@ describe('destroyMemberWorktree（API-WGWT2/4/5/6/7）', () => {
     expect(row!.worktreeCleanupState).toBe('NONE');
     expect(row!.worktreeCleanupAttemptedAt ?? null).toBeNull();
     expect(hoisted.commands).toHaveLength(0);
+    // 安全信号：越界拒绝必须 warn + code（infra §5.2 越界拒绝激增 critical）
+    const rejectedLog = hoisted.logs.find(
+      (entry) => entry.level === 'warn' && entry.fields.code === 'WORKTREE_PATH_INVALID',
+    );
+    expect(rejectedLog?.fields).toMatchObject({
+      memberId: String(member._id),
+      workgroupId: groupId,
+      worktreePath: '/tmp/evil-worktree',
+      code: 'WORKTREE_PATH_INVALID',
+    });
   });
 
   it('git 删除失败 → fs 回退成功置 REMOVED（目录不存在亦视为成功）', async () => {
@@ -400,6 +501,15 @@ describe('destroyMemberWorktree（API-WGWT2/4/5/6/7）', () => {
       worktreeCleanupState: 'FAILED',
       worktreeCleanupError: expect.stringContaining('permission denied'),
     });
+    const failedLog = hoisted.logs.find(
+      (entry) => entry.level === 'warn' && entry.msg === 'worktree destroy failed',
+    );
+    expect(failedLog?.fields).toMatchObject({
+      memberId: String(member._id),
+      workgroupId: groupId,
+      worktreePath: WORKTREE_PATH,
+    });
+    expect(failedLog?.fields.err).toBeInstanceOf(Error);
 
     hoisted.commands.length = 0;
     hoisted.handlers.set('git:worktree:remove', () => ({ success: true }));
@@ -474,6 +584,32 @@ describe('destroyGroupWorktrees（API-WGWT3/5）', () => {
     expect(hoisted.commands).toHaveLength(0);
   });
 
+  it('批量越界 → rejected 计数（不计 failed），状态不变且零命令', async () => {
+    const { groupId } = await seedGroup();
+    const evil = await seedMember(groupId, {
+      slug: 'evil',
+      worktreePath: '/tmp/evil-worktree',
+    });
+    const ok = await seedMember(groupId, { slug: 'dev', worktreePath: WORKTREE_PATH });
+
+    const result = await destroyGroupWorktrees(String(USER_ID), groupId);
+    expect(result).toMatchObject({ destroyed: 1, failed: 0, skipped: 0, rejected: 1 });
+    const rejected = result.results.find((item) => item.memberSlug === 'evil');
+    expect(rejected).toMatchObject({
+      success: false,
+      skipped: false,
+      rejected: true,
+      error: 'worktree path is not managed by this workspace',
+    });
+    const evilRow = await WorkgroupMember.findById(evil._id).lean();
+    expect(evilRow!.worktreeCleanupState).toBe('NONE');
+    expect(evilRow!.worktreeCleanupAttemptedAt ?? null).toBeNull();
+    expect((await WorkgroupMember.findById(ok._id).lean())!.worktreeCleanupState).toBe('REMOVED');
+    // 越界项零命令；成功项仅一条强删
+    expect(hoisted.commands.map((command) => command.type)).toEqual(['git:worktree:remove']);
+    expect(hoisted.commands[0]).toMatchObject({ worktreePath: WORKTREE_PATH });
+  });
+
   it('无登记 worktree → 零结果', async () => {
     const { groupId } = await seedGroup();
     await seedMember(groupId, { slug: 'dev' });
@@ -481,7 +617,56 @@ describe('destroyGroupWorktrees（API-WGWT3/5）', () => {
       destroyed: 0,
       failed: 0,
       skipped: 0,
+      rejected: 0,
       results: [],
     });
+  });
+});
+
+describe('只读工作区（全局工作区 developer）', () => {
+  const READ_ONLY_CONTEXT = {
+    id: '507f1f77bcf86cd7994390aa',
+    tenantId: '507f1f77bcf86cd7994390bb',
+    type: 'global' as const,
+    role: 'developer' as const,
+    readOnly: true,
+    globalWorkspaceId: '507f1f77bcf86cd7994390aa',
+  };
+
+  it('单个/批量销毁一律拒绝且零副作用（命令/状态不变）', async () => {
+    const { groupId } = await seedGroup();
+    const member = await seedMember(groupId, {
+      slug: 'dev',
+      worktreePath: WORKTREE_PATH,
+    });
+
+    await runWithWorkspace(READ_ONLY_CONTEXT, async () => {
+      await expect(
+        destroyMemberWorktree(String(USER_ID), groupId, String(member._id)),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'global workspace is read-only' });
+      await expect(
+        destroyGroupWorktrees(String(USER_ID), groupId),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'global workspace is read-only' });
+    });
+
+    expect(hoisted.commands).toHaveLength(0);
+    const row = await WorkgroupMember.findById(member._id).lean();
+    expect(row!.worktreeCleanupState).toBe('NONE');
+    expect(row!.worktreeCleanupAttemptedAt ?? null).toBeNull();
+  });
+
+  it('只读列表查询不受影响（读入口不拦截）', async () => {
+    const { groupId } = await seedGroup();
+    await seedMember(groupId, { slug: 'dev', worktreePath: WORKTREE_PATH });
+    const readContext = {
+      ...READ_ONLY_CONTEXT,
+      id: String(WORKSPACE_ID),
+      tenantId: String(TENANT_ID),
+      globalWorkspaceId: String(WORKSPACE_ID),
+    };
+    const rows = await runWithWorkspace(readContext, () =>
+      listWorkgroupWorktrees(String(USER_ID), groupId),
+    );
+    expect(rows.map((row) => row.memberSlug)).toContain('dev');
   });
 });

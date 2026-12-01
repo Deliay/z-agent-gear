@@ -126,6 +126,33 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
     });
   });
 
+  it('role_create 回显 agent_config（MCP wire snake_case，契约 §3.2.3）', async () => {
+    const inherit = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'role_create', {
+      slug: 'dev',
+      subject: '开发',
+      initial_prompt: '实现',
+    });
+    expect(inherit).toEqual({ slug: 'dev', agent_config: null });
+    expect(inherit).not.toHaveProperty('agentConfig');
+
+    vi.mocked(workgroupService.createMember).mockResolvedValueOnce({
+      slug: 'kimi',
+      agentConfig: { acpServerType: 'kimi_code', modeId: '', modelId: 'mimo' },
+    } as never);
+    const overridden = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'role_create', {
+      slug: 'kimi',
+      subject: 'Kimi',
+      initial_prompt: '实现',
+      acp_server_type: 'kimi_code',
+      mode_id: '',
+      model_id: 'mimo',
+    });
+    expect(overridden).toEqual({
+      slug: 'kimi',
+      agent_config: { acpServerType: 'kimi_code', modeId: '', modelId: 'mimo' },
+    });
+  });
+
   it('harness_options 缺 harness → INVALID_PARAMS（isError）', async () => {
     const outcome = await handleWorkgroupOrchestratorToolsMcpRequest(ORCHESTRATOR_CALLER, {
       method: 'tools/call',

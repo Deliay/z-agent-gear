@@ -1132,6 +1132,8 @@ export class WorkgroupService {
     workgroupId: string,
     opts?: { destroyWorktrees?: boolean },
   ): Promise<WorkgroupView> {
+    // 只读工作区（全局工作区 developer）拒绝且零副作用（归档会关闭会话、清理 worktree）
+    this.assertWritable();
     const group = await this.loadGroup(userId, workgroupId);
     await this.archiveGroup(userId, group as Record<string, unknown>);
     if (opts?.destroyWorktrees === true) {
@@ -1147,6 +1149,8 @@ export class WorkgroupService {
     workgroupId: string,
     opts?: { destroyWorktrees?: boolean },
   ): Promise<boolean> {
+    // 只读工作区拒绝且零副作用（软删会归档 + 可能清理 worktree）
+    this.assertWritable();
     const group = await this.loadGroup(userId, workgroupId, true);
     await this.archiveGroup(userId, group as Record<string, unknown>);
     if (opts?.destroyWorktrees !== false) {

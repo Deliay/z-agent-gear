@@ -121,12 +121,13 @@ pnpm test   # 或 vitest run src/agent-api/workgroup-optimization.test.ts
 |---|---|---|---|
 | API-WGWT1 | 列表与存量补登记 | F1+F2+F3（含一个 DESTROYED 成员）+ F4 → `workgroupWorktrees(id)` | 行含已销毁成员；行含 `memberSlug/kind/memberState/sessionStatus/acpServerType/分支/路径/cleanupState`；F4 行 `worktreePath` 已从 Session **自动补登记**（DB 成员行同步回写）；HUMAN 不出行；无 worktree 成员不出行（空态可由全新组验证「暂无 worktree」） |
 | API-WGWT2 | 单个销毁·先停后删 | 活跃成员（会话 running）→ `destroyWorkgroupWorktree(id, memberId)` | 事件序列 `acp:stop` **先于** `git:worktree:remove`（载荷含 `force:true`）；结果 `destroyed=1`；行 `cleanupState=REMOVED` + `removedAt` 非空；**Session 文档保留**（`session(id)` 可只读回查、`status=ended`） |
-| API-WGWT3 | 批量销毁·统计与独立性 | F8 + 正常成员各 1 → `destroyWorkgroupWorktrees(id)`（fake：一成功一失败且 `fs:remove-dir` 亦失败） | 返回 `{destroyed:1, failed:1, skipped:0}` 且 `results` 两项独立（成功项不被失败项拖累）；失败项 `cleanupState=FAILED` + `cleanupError` 非空（「待清理」）；随后重试该项（fake 转成功）→ `REMOVED` |
-| API-WGWT4 | 越界拒绝 | F5（`worktreePath` 越界）→ 单个/批量销毁 | 错误文案逐字 `worktree path is not managed by this workspace`（MCP 形态 `code=WORKTREE_PATH_INVALID`）；**`cleanupState` 保持原值不变**（不标 FAILED）；fake 未收到 `git:worktree:remove` |
+| API-WGWT3 | 批量销毁·统计与独立性 | F8 + 正常成员各 1 → `destroyWorkgroupWorktrees(id)`（fake：一成功一失败且 `fs:remove-dir` 亦失败） | 返回 `{destroyed:1, failed:1, skipped:0, rejected:0}` 且 `results` 两项独立（成功项不被失败项拖累）；失败项 `cleanupState=FAILED` + `cleanupError` 非空（「待清理」）；随后重试该项（fake 转成功）→ `REMOVED` |
+| API-WGWT4 | 越界拒绝 | F5（`worktreePath` 越界）→ 单个/批量销毁 | 单个：错误文案逐字 `worktree path is not managed by this workspace`（MCP 形态 `code=WORKTREE_PATH_INVALID`）；**`cleanupState` 保持原值不变**（不标 FAILED）；fake 未收到 `git:worktree:remove`。批量：越界项计入 `rejected`（**不冒充可重试的 `failed`**）、`results[].rejected=true` 且 `error` 为越界文案；状态不变、零命令 |
 | API-WGWT5 | 幂等与跳过 | ① 对 `REMOVED` 行再销毁；② 批量中混入 `REMOVED`/`PENDING` 行 | ① `skipped=true` 不报错、状态不变；② 批量 `skipped` 计数正确，跳过项无命令下发 |
 | API-WGWT6 | 无 worktree 成员 | `destroyWorkgroupWorktree` 指向无 `worktreePath` 的成员（或 HUMAN 的 memberId） | 幂等跳过（HUMAN → `INVALID_PARAMS` 或不出行口径二选一，按契约 §3.1.4 注释落地并断言）；不发命令 |
 | API-WGWT7 | 目录不存在视为成功 | fake `git:worktree:remove` 回「目录不存在」类失败但 `fs:remove-dir` 成功（或 remove 直接成功） | 终态 `REMOVED`（幂等语义：不存在 = 已清理） |
 | API-WGWT8 | 归档后可清理 | F6（已归档组）→ `destroyWorkgroupWorktrees` | **允许执行**并成功清理（归档不锁清理）；已删除（软删）组 → 拒绝（错误文案按契约白名单） |
+| API-WGWT9 | 跨用户隔离 | 用户 B（非工作区成员）→ `workgroupWorktrees` / `destroyWorkgroupWorktree(s)` / `archiveWorkgroup` / `deleteWorkgroup` | 列表 `[]`、`workgroup(id)=null`；四个写入口统一 `工作组不存在或无权限`（不泄露存在性）、fake 零命令、归属者状态不变 |
 
 ### 4.4 归档过滤与联动（API-WGAR*）
 
@@ -136,7 +137,7 @@ pnpm test   # 或 vitest run src/agent-api/workgroup-optimization.test.ts
 | API-WGAR2 | 已归档只读 | F6 → `sendWorkgroupMessage` | 拒绝（`INVALID_STATE` 逐字，与现状口径一致）；`workgroup` 查询正常只读回看（messages 可读） |
 | API-WGAR3 | 归档联动 `destroyWorktrees` | 含 2 个 worktree 的组：① `archiveWorkgroup(id, true)`；② 另一组 `archiveWorkgroup(id, false)` | ① 组 `ARCHIVED` + 两行 `REMOVED` + fake 收到 2 次 `git:worktree:remove{force:true}`；② 组 `ARCHIVED` + 两行保持 `NONE`（保留可后续清理）→ 随后 `destroyWorkgroupWorktrees` 可补清理 |
 | API-WGAR4 | 失败不阻塞归档（离线） | F7（控制器离线）+ 2 worktree → `archiveWorkgroup(id, true)` | **归档成功**（`status=ARCHIVED`）；两行 `FAILED` + `cleanupError`（「待清理」）；控制器恢复后 `destroyWorkgroupWorktrees` 重试 → `REMOVED` |
-| API-WGAR5 | `deleteWorkgroup` 缺省清理 | ① `deleteWorkgroup(id)`（不传参）；② `deleteWorkgroup(id, false)` | ① 软删且 worktree 已清理（缺省 true）；② 软删且行保持 `NONE`；两组 `workgroups` 三档查询均不再出现（软删过滤） |
+| API-WGAR5 | `deleteWorkgroup` 缺省清理 | ① `deleteWorkgroup(id)`（不传参）；② `deleteWorkgroup(id, false)` | ① 软删且 **DB 成员行 `cleanupState=REMOVED`** + fake 收到 `git:worktree:remove`（缺省 true，读不到不等于已清理）；② 软删且行保持 `NONE` 且零命令；两组 `workgroups` 三档查询均不再出现（软删过滤） |
 | API-WGAR6 | 归档幂等 | 对已归档组再次 `archiveWorkgroup(id, true)` | 幂等成功；`REMOVED` 行跳过不重复命令（`skipped`） |
 
 ### 4.5 迁移 033（T-MIG33*，真库）

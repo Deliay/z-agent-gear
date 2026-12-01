@@ -832,11 +832,17 @@ pnpm run start   # Start production server
   `''` = 不覆盖。`startMemberSession` 快照优先、缺省回退组配置，创建成功后回写 `worktreePath/worktreeBranch`。
 - **编排检索**：`harness_list`（`getAvailableServerTypes`）与 `harness_options`（`getAcpServerOptions`，
   `probedAt` 判定成败）仅 @orchestrator；探测失败统一 `HARNESS_OPTIONS_UNAVAILABLE`（可重试，**不返回空列表**）。
-  控制器范围锁定工作组 `controllerId`。
+  控制器范围锁定工作组 `controllerId`。`role_create` 的 MCP 出参回显 `agent_config`（wire 恒 snake_case；
+  `null` = 继承），不得返回内部 camelCase 键。
 - **Worktree 清理**：状态机 `NONE/FAILED → PENDING → REMOVED|FAILED` 全部 CAS；路径守卫先于 CAS
-  （`worktreeScopePrefix`，兼容 `~/` 未展开路径；越界抛 `WORKTREE_PATH_INVALID` / 逐字
-  `worktree path is not managed by this workspace` 且**不改状态**）；先 `close(suppressFallback)` 后
-  `git:worktree:remove{force:true}` → `fs:remove-dir` 回退；控制器离线快速 FAILED；批量逐项独立、并发 2。
+  （`worktreeScopePrefix` 构造后必须再 `normalizeForCompare(..., controller.platform)`——与
+  `session.ts`/workflow 生成端同口径，**否则 win32 控制器大小写不匹配必然误拒**；兼容 `~/` 未展开路径；
+  越界抛 `WORKTREE_PATH_INVALID` / 逐字 `worktree path is not managed by this workspace` 且**不改状态**）；
+  先 `close(suppressFallback)` 后 `git:worktree:remove{force:true}` → `fs:remove-dir` 回退；控制器离线快速 FAILED；
+  批量逐项独立、并发 2，越界项计入 `rejected`（`WorkgroupWorktreeDestroyResult.rejected`）而**不计 `failed`**。
+  入口 `assertWorkspaceWritable`（`destroy*` + `archive`/`delete`）：全局工作区 developer 一律
+  `global workspace is read-only` 且零副作用。日志按 infra §5.1：销毁开始/成功 info、失败 warn（`err`）、
+  越界拒绝 warn（`code=WORKTREE_PATH_INVALID`）——`memberId`/`workgroupId`/`worktreePath` 结构化字段。
   归档/删除先走既有归档语义，再 best-effort 清理（失败不回滚归档）；`deleteWorkgroup` 缺省清理 true。
 - **迁移 033**：`workgroupmembers.worktreeCleanupState` 缺失/null → `NONE`；`worktreePath` 为空且 `sessionId`
   非空按 `sessions` 一次 `$in` 回写（不覆盖既有值），幂等；不写存量 `agentConfig`（缺省 = 继承）。

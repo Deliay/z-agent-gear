@@ -238,10 +238,10 @@ flowchart TD
     B -- 否 --> X[NOT_FOUND / INVALID_PARAMS]
     B -- 是 --> C{cleanupState ∈ NONE/FAILED?}
     C -- REMOVED/PENDING --> S[幂等跳过 skipped=true]
-    C -- 是 --> D[CAS → PENDING + attemptedAt]
-    D --> E{worktreePath 已登记且在<br/>worktreeScopePrefix 作用域内?}
-    E -- 否 --> F[FAILED? 否——拒绝执行<br/>WORKTREE_PATH_INVALID]
-    E -- 是 --> G{成员会话仍活跃?}
+    C -- 是 --> E{路径守卫：已登记且在<br/>worktreeScopePrefix 作用域内?}
+    E -- 否 --> F[FAILED? 否——拒绝执行<br/>WORKTREE_PATH_INVALID（先于 CAS，不改状态）]
+    E -- 是 --> D[CAS → PENDING + attemptedAt]
+    D --> G{成员会话仍活跃?}
     G -- 是 --> H["close(suppressFallback, reason=workgroup_worktree_destroy)<br/>会话记录保留只读回看"]
     G -- 否 --> I[git:worktree:remove force:true]
     H --> I
@@ -254,13 +254,18 @@ flowchart TD
 ```
 
 - **批量**：候选 = 组内 `cleanupState ∈ {NONE, FAILED}` 且 `worktreePath` 非空（含已销毁成员）；
-  并发 ≤2（`concurrency` 常量，可测试注入）；逐项独立 try/catch；返回 `{destroyed, failed, skipped, results[]}`。
+  并发 ≤2（`concurrency` 常量，可测试注入）；逐项独立 try/catch；返回
+  `{destroyed, failed, skipped, rejected, results[]}`——越界拒绝项计入 `rejected`（状态不变、不可重试），**不计 `failed`**。
 - **归档/删除联动**：`archiveGroup(destroyWorktrees)` 先走既有归档语义 → `destroyWorktrees===true` 时
   `cleanupGroupWorktreesBestEffort`（失败仅 `logger.warn` + 项标记 FAILED，**不回滚归档**）；
   `delete(destroyWorktrees ?? true)` 软删前同口径清理。
 - **路径守卫**：`worktreePath` 为空 → 跳过（不发命令）；非空时归一比对 `worktreeScopePrefix(resolveEffectiveWorktreeDir(controller, workspace), workspace.name, controller.homeDir)` 前缀
-  （复用 `normalizeForCompare` 平台归一）；越界 → 拒绝执行（`WORKTREE_PATH_INVALID` / GraphQL `worktree path is not managed by this workspace`），
+  （`worktreeScopePrefix` 生成后**必须再按 `controller.platform` 调 `normalizeForCompare`**，与生成端/`session.ts` 同口径；
+  win32 大小写不敏感）；越界 → 拒绝执行（`WORKTREE_PATH_INVALID` / GraphQL `worktree path is not managed by this workspace`），
   **不修改 cleanupState**（越界不是清理失败，是拒绝）。
+- **只读与审计**：`destroyWorkgroupWorktree(s)` 与 `archive`/`delete` 入口统一 `assertWorkspaceWritable`（全局工作区 developer →
+  `global workspace is read-only`，零副作用）；销毁开始/成功 info、失败 warn（`err`）、越界拒绝 warn（`code=WORKTREE_PATH_INVALID`），
+  字段 `memberId`/`workgroupId`/`worktreePath`（infra §5.1，不记录凭据）。
 
 #### 5.1.3 编排检索（`harness_list` / `harness_options`）
 

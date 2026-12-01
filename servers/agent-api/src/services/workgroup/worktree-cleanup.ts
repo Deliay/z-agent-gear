@@ -9,7 +9,12 @@ import {
   type WorkgroupMemberState,
   type WorkgroupWorktreeCleanupState,
 } from '../../models/workgroup-member.js';
-import { actorFilter } from '../workspace-context.js';
+import {
+  assertWorkspaceWritable,
+  actorFilter,
+  getWorkspaceContext,
+  WORKSPACE_READ_ONLY_MESSAGE,
+} from '../workspace-context.js';
 import { sessionService } from '../session.js';
 import { publish } from '../../middleware/publish.js';
 import { getRedisClient } from '../../middleware/redis.js';
@@ -27,9 +32,11 @@ import { WorkgroupError, WORKTREE_PATH_INVALID_MESSAGE } from './errors.js';
  *
  * - 状态机 CAS：NONE/FAILED → PENDING → REMOVED | FAILED（REMOVED 终态幂等跳过）；
  * - 先停后删：活跃成员会话先 `close(suppressFallback)`，再强制移除目录；
- * - 路径守卫：仅销毁登记路径且位于 `worktreeScopePrefix` 作用域内（越界拒绝且不改状态）；
+ * - 路径守卫：仅销毁登记路径且位于 `worktreeScopePrefix` 作用域内（前缀按 controller.platform 归一；
+ *   越界拒绝且不改状态，批量计入 `rejected` 而非可重试的 `failed`）；
  * - 复用既有控制器命令：`git:worktree:remove {force:true}` → 失败回退 `fs:remove-dir`；
- * - 批量逐项独立、并发 ≤2，单项失败不影响其他项与归档结果。
+ * - 批量逐项独立、并发 ≤2，单项失败不影响其他项与归档结果；
+ * - 写入口 `assertWorkspaceWritable`（全局工作区 developer 拒绝）；销毁开始/成功/失败与越界拒绝均结构化日志。
  */
 
 const logger = rootLogger.child({ component: 'workgroup-worktree-cleanup' });
@@ -61,6 +68,8 @@ export interface WorkgroupWorktreeItemResult {
   memberSlug: string;
   success: boolean;
   skipped: boolean;
+  /** 越界拒绝（WORKTREE_PATH_INVALID）：状态不变、不可重试，不计入 failed */
+  rejected: boolean;
   error: string | null;
 }
 
@@ -68,6 +77,8 @@ export interface WorkgroupWorktreeDestroyResult {
   destroyed: number;
   failed: number;
   skipped: number;
+  /** 越界拒绝数量（安全信号，需人工核对登记路径） */
+  rejected: number;
   results: WorkgroupWorktreeItemResult[];
 }
 
@@ -88,7 +99,16 @@ function iso(value: unknown): string | null {
 }
 
 function emptyResult(): WorkgroupWorktreeDestroyResult {
-  return { destroyed: 0, failed: 0, skipped: 0, results: [] };
+  return { destroyed: 0, failed: 0, skipped: 0, rejected: 0, results: [] };
+}
+
+/** 写路径统一拦截（D4）：全局工作区 developer 的破坏性入口一律拒绝，零副作用 */
+function assertCleanupWritable(): void {
+  try {
+    assertWorkspaceWritable(getWorkspaceContext());
+  } catch {
+    throw new WorkgroupError('FORBIDDEN', WORKSPACE_READ_ONLY_MESSAGE);
+  }
 }
 
 /** 读取可见工作组与清理上下文（不可见/不存在/已删除 → NOT_FOUND） */
@@ -116,12 +136,16 @@ async function loadContext(userId: string, workgroupId: string): Promise<Cleanup
     controllerId,
   }).lean()) as LeanRecord | null;
 
+  const platform = (controller?.platform as string | null | undefined) ?? null;
   const scopePrefix =
     controller && workspace && workspace.name
-      ? worktreeScopePrefix(
-          resolveEffectiveWorktreeDir(controller as { worktreeDir?: string | null }),
-          String(workspace.name),
-          (controller.homeDir as string | null | undefined) ?? null,
+      ? normalizeForCompare(
+          worktreeScopePrefix(
+            resolveEffectiveWorktreeDir(controller as { worktreeDir?: string | null }),
+            String(workspace.name),
+            (controller.homeDir as string | null | undefined) ?? null,
+          ),
+          platform,
         )
       : null;
 
@@ -341,14 +365,24 @@ async function destroyOne(
   const memberSlug = String(member.slug);
   const worktreePath = member.worktreePath ? String(member.worktreePath) : null;
   if (!worktreePath) {
-    return { id, memberSlug, success: false, skipped: true, error: null };
+    return { id, memberSlug, success: false, skipped: true, rejected: false, error: null };
   }
   const currentState = memberCleanupState(member);
   if (currentState !== 'NONE' && currentState !== 'FAILED') {
-    return { id, memberSlug, success: false, skipped: true, error: null };
+    return { id, memberSlug, success: false, skipped: true, rejected: false, error: null };
   }
+  const logContext = {
+    memberId: id,
+    workgroupId: context.workgroupId,
+    worktreePath,
+  };
   // 越界是防护拒绝不是清理失败：抛错且不修改 cleanupState（D-B4）
   if (!isWorktreePathInScope(context, worktreePath)) {
+    // 安全信号（infra §5.1 / §5.2）：越界拒绝激增需 critical 告警
+    logger.warn(
+      { ...logContext, code: 'WORKTREE_PATH_INVALID' },
+      'worktree destroy rejected: path is not managed by this workspace',
+    );
     throw new WorkgroupError('WORKTREE_PATH_INVALID', WORKTREE_PATH_INVALID_MESSAGE);
   }
 
@@ -371,14 +405,17 @@ async function destroyOne(
     { returnDocument: 'after' },
   );
   if (!claimed) {
-    return { id, memberSlug, success: false, skipped: true, error: null };
+    return { id, memberSlug, success: false, skipped: true, rejected: false, error: null };
   }
+
+  logger.info(logContext, 'worktree destroy started');
 
   // 控制器不在线：快速失败为「待清理」，避免归档被长时间阻塞
   if (!context.controller || context.controller.status !== 'online') {
     const error = 'controller offline';
     await markCleanupState(member._id, 'FAILED', { worktreeCleanupError: error });
-    return { id, memberSlug, success: false, skipped: false, error };
+    logger.warn({ ...logContext, err: new Error(error) }, 'worktree destroy failed');
+    return { id, memberSlug, success: false, skipped: false, rejected: false, error };
   }
 
   // 先停后删：活跃会话先结束（记录保留只读回看），失败不阻断删除
@@ -409,23 +446,27 @@ async function destroyOne(
         worktreeCleanupError: null,
         worktreeRemovedAt: new Date(),
       });
-      return { id, memberSlug, success: true, skipped: false, error: null };
+      logger.info(logContext, 'worktree destroy succeeded');
+      return { id, memberSlug, success: true, skipped: false, rejected: false, error: null };
     }
     const error = truncateError(result.error ?? 'worktree remove failed');
     await markCleanupState(member._id, 'FAILED', { worktreeCleanupError: error });
-    return { id, memberSlug, success: false, skipped: false, error };
+    logger.warn({ ...logContext, err: new Error(error) }, 'worktree destroy failed');
+    return { id, memberSlug, success: false, skipped: false, rejected: false, error };
   } catch (err) {
     const error = truncateError(err instanceof Error ? err.message : String(err));
     await markCleanupState(member._id, 'FAILED', { worktreeCleanupError: error });
-    return { id, memberSlug, success: false, skipped: false, error };
+    logger.warn({ ...logContext, err }, 'worktree destroy failed');
+    return { id, memberSlug, success: false, skipped: false, rejected: false, error };
   }
 }
 
 function summarize(results: WorkgroupWorktreeItemResult[]): WorkgroupWorktreeDestroyResult {
   return {
     destroyed: results.filter((item) => item.success).length,
-    failed: results.filter((item) => !item.success && !item.skipped).length,
+    failed: results.filter((item) => !item.success && !item.skipped && !item.rejected).length,
     skipped: results.filter((item) => item.skipped).length,
+    rejected: results.filter((item) => item.rejected).length,
     results,
   };
 }
@@ -436,6 +477,7 @@ export async function destroyMemberWorktree(
   workgroupId: string,
   memberId: string,
 ): Promise<WorkgroupWorktreeDestroyResult> {
+  assertCleanupWritable();
   const context = await loadContext(userId, workgroupId);
   if (!mongoose.isValidObjectId(memberId)) {
     throw new WorkgroupError('NOT_FOUND', '成员不存在或无权限');
@@ -477,6 +519,7 @@ export async function destroyGroupWorktrees(
   workgroupId: string,
   opts?: { concurrency?: number },
 ): Promise<WorkgroupWorktreeDestroyResult> {
+  assertCleanupWritable();
   const context = await loadContext(userId, workgroupId);
   const members = (await WorkgroupMember.find({
     workgroupId: context.workgroupId,
@@ -495,12 +538,23 @@ export async function destroyGroupWorktrees(
       try {
         return await destroyOne(context, member);
       } catch (err) {
-        // 越界等拒绝：不改状态，作为本项失败返回（不影响其他项）
+        // 越界是防护拒绝（状态不变、不可重试）：单独计入 rejected，不冒充可重试的 failed
+        if (err instanceof WorkgroupError && err.code === 'WORKTREE_PATH_INVALID') {
+          return {
+            id: String(member._id),
+            memberSlug: String(member.slug),
+            success: false,
+            skipped: false,
+            rejected: true,
+            error: err.message,
+          } satisfies WorkgroupWorktreeItemResult;
+        }
         return {
           id: String(member._id),
           memberSlug: String(member.slug),
           success: false,
           skipped: false,
+          rejected: false,
           error: err instanceof Error ? err.message : String(err),
         } satisfies WorkgroupWorktreeItemResult;
       }

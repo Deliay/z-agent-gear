@@ -45,7 +45,7 @@ export async function callWorkgroupOrchestratorTool(
       if (typeof args.initial_prompt !== 'string') {
         throw new WorkgroupError('INVALID_PARAMS', 'initial_prompt 必须为字符串');
       }
-      return workgroupService.createMember(caller.userId, workgroupId, {
+      const created = await workgroupService.createMember(caller.userId, workgroupId, {
         slug,
         subject,
         initialPrompt: args.initial_prompt,
@@ -53,6 +53,11 @@ export async function callWorkgroupOrchestratorTool(
         modeId: args.mode_id,
         modelId: args.model_id,
       });
+      // 契约 §3.2.3：成员视图新增回显 agent_config（三项快照或 null），MCP wire 为 snake_case
+      return {
+        slug: created.slug,
+        agent_config: created.agentConfig ?? null,
+      };
     }
     case 'role_destroy': {
       const slug = requireStringParam(args, 'slug', '角色 slug 可从 Dashboard 或消息中获得。');

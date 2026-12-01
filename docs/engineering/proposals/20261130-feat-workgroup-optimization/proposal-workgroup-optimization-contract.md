@@ -174,7 +174,9 @@ type WorkgroupWorktreeItemResult {
   success: Boolean!
   # 幂等跳过（REMOVED 终态 / PENDING 在飞 / 无 worktree），不计 success 也不计失败
   skipped: Boolean!
-  # 失败原因（success=false 且 skipped=false 时非空）
+  # 越界拒绝（WORKTREE_PATH_INVALID）：success=false、skipped=false、状态不变、不可重试
+  rejected: Boolean!
+  # 失败原因（success=false 且 skipped=false 时非空；rejected 时为越界文案）
   error: String
 }
 
@@ -182,10 +184,12 @@ type WorkgroupWorktreeItemResult {
 type WorkgroupWorktreeDestroyResult {
   # 成功移除数量
   destroyed: Int!
-  # 失败数量（标记「待清理」FAILED，可重试）
+  # 失败数量（标记「待清理」FAILED，可重试；不含越界拒绝）
   failed: Int!
   # 幂等跳过数量
   skipped: Int!
+  # 越界拒绝数量（拒绝而非清理失败：状态不变、不可重试，需人工核对登记路径）
+  rejected: Int!
   results: [WorkgroupWorktreeItemResult!]!
 }
 ```
@@ -241,7 +245,8 @@ extend type Mutation {
   destroyWorkgroupWorktree(id: ID!, memberId: ID!): WorkgroupWorktreeDestroyResult!
 
   # 批量强制销毁（「全部强制销毁」/ 归档·删除联动的底层能力）：
-  # 只处理 NONE / FAILED 项，逐项独立、并发 ≤2，返回 destroyed/failed/skipped 统计。
+  # 只处理 NONE / FAILED 项，逐项独立、并发 ≤2，返回 destroyed/failed/skipped/rejected 统计
+  # （越界项计入 rejected、不计 failed；状态不变且不可重试）。
   destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
 }
 ```
@@ -259,8 +264,11 @@ extend type Mutation {
 3. **强制丢弃**：`git:worktree:remove {force: true}`，失败回退 `fs:remove-dir`；目录不存在视为成功。
    **不做**自动 commit / push。
 4. **失败不阻塞**：单项失败标记 `cleanupState=FAILED + cleanupError`（「待清理」，可重试）；
-   批量逐项独立；归档 / 删除结果不被清理失败回滚。
+   批量逐项独立；归档 / 删除结果不被清理失败回滚。越界拒绝**不是清理失败**：批量结果计入 `rejected`
+   （`failed` 不含），状态不变、不可重试。
 5. **状态机**：`NONE/FAILED → PENDING → REMOVED | FAILED`（CAS），`REMOVED` 终态；`HUMAN` 无 worktree 恒 `NONE`。
+6. **只读工作区**：全局工作区 developer（`readOnly`）调用 `destroyWorkgroupWorktree(s)` /
+   `archiveWorkgroup` / `deleteWorkgroup` 一律 `global workspace is read-only`，且**零副作用**（不删目录、不归档、不软删）。
 
 ### 3.2 平台 MCP 工具契约（`agent-workgroup-orchestrator-tools`，仅 @orchestrator 会话）
 

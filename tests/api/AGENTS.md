@@ -1158,5 +1158,6 @@ pnpm test
 | API-WGH3 | 能力探测失败 → `HARNESS_OPTIONS_UNAVAILABLE`（可重试，非空列表成功形态） |
 | API-WGH4 | 普通成员 `FORBIDDEN`；无 workgroup scope 普通会话 `SCOPE_REQUIRED` |
 | API-WGC1~6 | 三项全有/全无（部分参数无成员行）、覆盖 harness 驱动 `acp:start` serverType、mode/model 留空不覆盖、不可用项硬拒绝、存量 `agentConfig=null`、清单为空跳过命中校验 |
-| API-WGWT1~8 | 列表含已销毁成员与 sessionStatus、存量 worktree 自动补登记；单个销毁先 `acp:stop` 后 `git:worktree:remove{force}`、会话保留 ended；批量逐项独立与统计；越界逐字拒绝且状态不变；幂等 skipped；HUMAN 拒绝；fs 回退；归档后可清理 |
-| API-WGAR1~6 | `workgroups(archived)` 三档；归档联动 destroyWorktrees true/false；删除缺省清理与显式 false；归档幂等零命令；控制器离线归档照常成功 + FAILED 可重试 |
+| API-WGWT1~8 | 列表含已销毁成员与 sessionStatus、存量 worktree 自动补登记；单个销毁先 `acp:stop` 后 `git:worktree:remove{force}`、会话保留 ended；批量逐项独立与统计；越界逐字拒绝且状态不变（批量越界计入 `rejected`、不计 `failed`）；幂等 skipped；HUMAN 拒绝；fs 回退（目录不存在视为成功）；归档后可清理/已软删拒绝 |
+| API-WGWT9 | 跨用户隔离：非成员 `workgroupWorktrees=[]`、`workgroup(id)=null`，单个/批量销毁与 archive/delete 统一 `工作组不存在或无权限`，零命令 |
+| API-WGAR1~6 | `workgroups(archived)` 三档；已归档只读（发消息 `工作组已归档，不能继续操作`、查询/消息仍可回看）；归档联动 destroyWorktrees true/false；删除缺省清理（DB `REMOVED`）与显式 false；归档幂等零命令；控制器离线归档照常成功 + FAILED 可重试 |

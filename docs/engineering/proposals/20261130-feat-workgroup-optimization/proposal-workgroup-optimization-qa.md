@@ -130,7 +130,7 @@ graph TD
 |---|---|---|
 | 页签列出全部成员 Worktree（含已销毁成员），分支/路径/清理状态正确 | API-WGWT1 / E2E-WGWT1 | 含 DESTROYED 成员行；存量成员自动补登记（迁移 033） |
 | 单个销毁活跃成员先结束会话（记录保留），目录强制删除 | API-WGWT2 / E2E-WGWT2 | `acp:stop` 先于 `git:worktree:remove`；Session 仍可只读查询 |
-| 批量销毁返回成功/失败统计；失败「待清理」可重试，归档不被阻塞 | API-WGWT3 / API-WGAR3 | 统计 `{destroyed,failed,skipped}`；FAILED 行 `cleanupError`；归档结果不受影响 |
+| 批量销毁返回成功/失败统计；失败「待清理」可重试，归档不被阻塞 | API-WGWT3 / API-WGAR3 | 统计 `{destroyed,failed,skipped,rejected}`（越界计入 `rejected` 不计 `failed`）；FAILED 行 `cleanupError`；归档结果不受影响 |
 | 归档弹窗数量 + 默认勾选；确认后目录删除；取消则保留可后续清理 | E2E-WGWT3 / API-WGAR3 | `destroyWorktrees:true/false` 两分支；false → 状态保持 `NONE` |
 | 控制器离线时归档成功、Worktree 标待清理；恢复后重试成功 | API-WGAR4 / API-WGWT5 | 离线 → 归档成功 + FAILED；恢复后 `destroy…` 重试 → REMOVED |
 | 越界路径销毁被拒绝 | API-WGWT4 / T-WGWT3 | 拒绝且 `cleanupState` 不变（不标 FAILED） |
