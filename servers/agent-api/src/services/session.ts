@@ -443,7 +443,7 @@ export class SessionService {
     mcpServerIds?: string[];
     /**
      * 自定义 MCP（工作区级，Phase 3 / D2）：与 `mcpServerIds` 正交可叠加；
-     * 缺省 / 显式 `[]` 均不注入。签发期校验条目存在且当前工作区可见。
+     * 缺省 = 按控制器 defaultMcp 解析；显式 `[]` = 不注入。签发期校验条目存在且当前工作区可见。
      */
     customMcpServerIds?: string[];
     /** 附加工作目录（透传 acp:start；Agent supportsAdditionalDirectories=true 时生效） */

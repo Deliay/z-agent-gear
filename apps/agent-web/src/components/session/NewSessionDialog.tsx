@@ -113,8 +113,10 @@ export default function NewSessionDialog({
   const [isGitRepo, setIsGitRepo] = useState(false);
   const [enableWorktree, setEnableWorktree] = useState(false);
   const [branchSuffix, setBranchSuffix] = useState('');
-  // 默认 MCP 预选只在「打开 / 切换控制器」时计算一次，用户手动调整后不被后台刷新覆盖
+  // 默认 MCP 预选只在「打开 / 切换控制器」时计算一次，用户手动调整后不被后台刷新覆盖。
+  // 个人级与自定义 MCP 使用独立初始化标记：任一数据源延迟/失败不得阻塞另一组预选。
   const mcpInitializedForRef = useRef<string | null>(null);
+  const customMcpInitializedForRef = useRef<string | null>(null);
   const [detectGitRepo] = useLazyQuery<{ detectGitRepo: GitRepoInfoData }>(DETECT_GIT_REPO, {
     fetchPolicy: 'network-only',
   });
@@ -264,10 +266,10 @@ export default function NewSessionDialog({
     }
   };
 
-  // 按控制器默认 MCP 预选：个人级 useAllEnabled → 全部已启用；否则取 serverIds 交集。
-  // 自定义 MCP 独立按 defaultMcp.customMcpServerIds 预选（#669），并过滤已删除项。
+  // 按控制器默认 MCP 预选（个人级）：useAllEnabled → 全部已启用；否则取 serverIds 交集。
+  // 只依赖 mcpData：自定义 MCP 查询失败/延迟不得阻塞个人级默认预选。
   useEffect(() => {
-    if (!selectedController || mcpData === undefined || customMcpData === undefined) return;
+    if (!selectedController || mcpData === undefined) return;
     if (mcpInitializedForRef.current === selectedController) return;
     mcpInitializedForRef.current = selectedController;
     const configured = controllers.find((c) => c.id === selectedController)?.defaultMcp;
@@ -276,17 +278,18 @@ export default function NewSessionDialog({
     } else {
       setSelectedMcpServerIds(configured.serverIds.filter((id) => enabledMcpIds.includes(id)));
     }
+  }, [selectedController, mcpData, controllers, enabledMcpIds]);
+
+  // 自定义 MCP 独立按 defaultMcp.customMcpServerIds 预选（#669），并过滤已删除项。
+  useEffect(() => {
+    if (!selectedController || customMcpData === undefined) return;
+    if (customMcpInitializedForRef.current === selectedController) return;
+    customMcpInitializedForRef.current = selectedController;
+    const configured = controllers.find((c) => c.id === selectedController)?.defaultMcp;
     setSelectedCustomMcpIds(
       (configured?.customMcpServerIds ?? []).filter((id) => availableCustomMcpIds.includes(id)),
     );
-  }, [
-    selectedController,
-    mcpData,
-    customMcpData,
-    controllers,
-    enabledMcpIds,
-    availableCustomMcpIds,
-  ]);
+  }, [selectedController, customMcpData, controllers, availableCustomMcpIds]);
 
   const selectedControllerUsesAllEnabledMcp =
     controllers.find((c) => c.id === selectedController)?.defaultMcp?.useAllEnabled !== false;

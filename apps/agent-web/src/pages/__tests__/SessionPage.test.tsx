@@ -100,4 +100,31 @@ describe('SessionPage 新建会话参数映射', () => {
     // 未传第 10 参：保持旧报文形状（不含该键）
     expect(input).not.toHaveProperty('customMcpServerIds');
   });
+
+  // #669 返工：显式 []（用户取消默认自定义 MCP）必须原样进入 CreateSessionInput，
+  // 否则后端会把它当成 undefined 并回落控制器默认，导致“取消不了”。
+  it('#669: 显式空数组 customMcpServerIds 原样提交为 []', async () => {
+    render(<SessionPage />);
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    const props = mocks.dialogProps as {
+      onCreate: (...args: unknown[]) => Promise<void>;
+    };
+
+    await props.onCreate(
+      'ctrl-1',
+      'opencode',
+      'ws-1',
+      false,
+      undefined,
+      ['mcp-1'],
+      undefined,
+      undefined,
+      undefined,
+      [],
+    );
+
+    await waitFor(() => expect(mocks.createSession).toHaveBeenCalledTimes(1));
+    const input = mocks.createSession.mock.calls[0][0].variables.input as Record<string, unknown>;
+    expect(input.customMcpServerIds).toEqual([]);
+  });
 });
