@@ -158,7 +158,7 @@ test.describe('Admin Model Config E2E', () => {
       await dialog.getByRole('checkbox', { name: '选择 gpt-4o-mini', exact: true }).click();
       await dialog.getByRole('button', { name: /导入/ }).click();
       await expect(dialog.getByText(/成功导入 2 个模型/)).toBeVisible({ timeout: 15000 });
-      await dialog.getByRole('button', { name: '关闭' }).click();
+      await dialog.getByRole('button', { name: '关闭' }).first().click();
 
       // 分组默认折叠；展开后可见导入的模型
       const groupHeader = modelSection.getByRole('button', { name: new RegExp(name) });
@@ -175,7 +175,7 @@ test.describe('Admin Model Config E2E', () => {
       const importedRow = importedDialog.locator('label').filter({ hasText: /^gpt-4o(?!-)/ });
       await expect(importedRow.getByText('已导入')).toBeVisible();
       await expect(importedRow.getByRole('checkbox')).toHaveAttribute('aria-disabled', 'true');
-      await importedDialog.getByRole('button', { name: '关闭' }).click();
+      await importedDialog.getByRole('button', { name: '关闭' }).first().click();
 
       // 删除导入模型（含影响说明）→ 列表/组计数即时刷新（T-E25）
       const modelRow = modelSection
@@ -199,7 +199,7 @@ test.describe('Admin Model Config E2E', () => {
       await miniRow.getByRole('checkbox').click();
       await reimportDialog.getByRole('button', { name: /导入/ }).click();
       await expect(reimportDialog.getByText(/成功导入 1 个模型/)).toBeVisible({ timeout: 15000 });
-      await reimportDialog.getByRole('button', { name: '关闭' }).click();
+      await reimportDialog.getByRole('button', { name: '关闭' }).first().click();
 
       await expect(modelSection.getByText('gpt-4o-mini', { exact: true }).first()).toBeVisible();
       await expect(groupHeader).toContainText('2');
@@ -405,7 +405,7 @@ test.describe('Admin Model Config E2E', () => {
       await expect(row.getByRole('checkbox', { name: '选择 gpt-4o', exact: true }))
         .toHaveAttribute('aria-disabled', 'true');
 
-      await dialog.getByRole('button', { name: '关闭' }).click();
+      await dialog.getByRole('button', { name: '关闭' }).first().click();
     } finally {
       await cleanupProviders(page, token);
     }

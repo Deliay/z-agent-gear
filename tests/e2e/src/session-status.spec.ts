@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace } from './helpers';
 
-const statusBadge = () => '.px-2.py-1.text-xs.font-medium.rounded-full';
+const statusBadge = () => '[data-testid="session-status-badge"]';
 
 test.describe('Session Status Transitions', () => {
   test('should transition from creating to idling via SSE', async ({ page }) => {
@@ -63,7 +63,8 @@ test.describe('Session Status Transitions', () => {
 
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
     await expect(page.locator('textarea')).toBeDisabled();
     await expect(page.getByRole('button', { name: '关闭' })).not.toBeVisible();
@@ -93,11 +94,12 @@ test.describe('Session Resume (Continue)', () => {
 
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
 
     await expect(page.getByRole('button', { name: '继续' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '删除' })).toBeVisible();
+    await expect(page.getByTestId('session-header-desktop-more')).toBeVisible();
     await expect(page.getByRole('button', { name: '关闭' })).not.toBeVisible();
 
     disconnect();
@@ -126,7 +128,8 @@ test.describe('Session Resume (Continue)', () => {
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
     // Close session
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
 
     // Listen for acp:resume
@@ -160,7 +163,7 @@ test.describe('Session Resume (Continue)', () => {
 
     // Continue button should disappear, Close should reappear
     await expect(page.getByRole('button', { name: '继续' })).not.toBeVisible();
-    await expect(page.getByRole('button', { name: '关闭' })).toBeVisible();
+    await expect(page.getByTestId('session-header-desktop-more')).toBeVisible();
 
     disconnect();
   });
@@ -187,7 +190,8 @@ test.describe('Session Resume (Continue)', () => {
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
     // Close session
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
 
     // Listen for acp:resume and respond with failure

@@ -345,7 +345,7 @@ export default function NewSessionDialog({
       aria-label="新建会话"
       className="fixed inset-0 z-50 flex items-center justify-center bg-overlay/50"
     >
-      <div className="w-full max-w-md rounded-lg bg-card p-6 shadow-xl">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg bg-card p-6 shadow-xl">
         <h2 className="mb-4 text-lg font-semibold text-foreground">新建会话</h2>
         <form onSubmit={handleSubmit}>
           <div className="mb-4">

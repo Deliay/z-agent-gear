@@ -321,7 +321,7 @@ export async function createControllerKey(page: import('@playwright/test').Page,
     mutation CreateKey($input: CreateKeyInput!) {
       createControllerKey(input: $input) { rawKey key { id } }
     }
-  `, { input: { name: `e2e-key-${Date.now()}`, type: 'local' } }, token);
+  `, { input: { name: `e2e-key-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, type: 'local' } }, token);
   const body = await res.json();
   return { rawKey: body.data.createControllerKey.rawKey };
 }
@@ -438,7 +438,7 @@ export async function loginViaUI(page: import('@playwright/test').Page, username
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
   await page.click('button[type="submit"]');
-  await page.locator('nav[aria-label="侧边栏导航"]').waitFor({ timeout: 10000 });
+  await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 10000 });
 }
 
 export async function createWorkspace(page: import('@playwright/test').Page, controllerId: string, path: string, token: string): Promise<{ id: string }> {

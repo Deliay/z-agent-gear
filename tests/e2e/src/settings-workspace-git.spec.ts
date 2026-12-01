@@ -90,7 +90,7 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
 }
 
 async function goToConfigPage(page: import('@playwright/test').Page) {
-  await page.click('a[href="/settings"]');
+  await page.click('[data-testid="rail-item-settings"]');
   await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
   await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
   await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();

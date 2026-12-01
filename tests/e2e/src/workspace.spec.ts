@@ -146,11 +146,12 @@ async function createTeamFixture(page: Page): Promise<TeamFixture> {
 
 async function optionTexts(page: Page, tenantName: string): Promise<string[]> {
   await page.getByLabel('切换工作区').click();
-  const texts = await page
+  const options = page
     .locator('[role="group"]')
     .filter({ hasText: tenantName })
-    .getByRole('option')
-    .allTextContents();
+    .getByRole('option');
+  await expect(options.first()).toBeVisible({ timeout: 10000 });
+  const texts = await options.allTextContents();
   await page.keyboard.press('Escape');
   return texts;
 }
@@ -340,8 +341,7 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
   test('E2E-WS2b 工作区改名 / 非空删除拦截 / 成员添加移除', async ({ page }) => {
     const fixture = await createTeamFixture(page);
     await loginViaUI(page, fixture.owner.username);
-    await page.locator('#workspace-switcher-select').selectOption(fixture.globalWorkspaceId);
-    await expect(page.locator('#workspace-switcher-select')).toHaveValue(fixture.globalWorkspaceId);
+    await selectWorkspaceOption(page, fixture.teamName, /（全局）/, fixture.globalWorkspaceId, fixture.owner.userId);
     await page.goto('/workspaces');
     await expect(page).toHaveURL(/\/workspaces$/);
 
@@ -374,7 +374,7 @@ test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
     await expect(
       memberList.locator('li').filter({ hasText: `@${fixture.developer.username}` }),
     ).toHaveCount(0, { timeout: 15000 });
-    await membersDialog.getByRole('button', { name: '关闭' }).click();
+    await membersDialog.getByRole('button', { name: '关闭' }).first().click();
 
     // 3) 非空删除拦截：在本工作区写入供应商（工作区资源）后删除被拒
     //    Commit 设置已收敛为成员级、不再计入工作区资源，故改用供应商构造「非空」。

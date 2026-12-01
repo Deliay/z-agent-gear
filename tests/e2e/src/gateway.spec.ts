@@ -78,19 +78,18 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
 }
 
 /**
- * UI 四期起网关聚合为顶栏「网关」分区（按在线主机聚合），不再挂在控制器节点下。
- * 分区默认折叠，先展开。
+ * Atelier Console 三层工作区架构起，网关收敛在一级导航轨「主机与网关」专属面板中。
  */
 async function openGateways(page: import('@playwright/test').Page) {
-  const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
-  const header = sidebar.getByRole('button', { name: /^网关/ });
-  if ((await header.getAttribute('aria-expanded')) !== 'true') await header.click();
-  return sidebar;
+  await page.getByTestId('rail-item-hosts').click();
+  const panel = page.getByTestId('hosts-gateway-subsection');
+  await expect(panel).toBeVisible({ timeout: 10000 });
+  return page.locator('nav[aria-label="侧边栏导航"]');
 }
 
-/** 「新增网关」先弹出在线主机选择菜单（ControllerPicker），选定后打开对话框。 */
+/** 「新增网关」位于主机与网关面板底部，多主机时先弹出在线主机选择菜单，选定后打开对话框。 */
 async function openNewGatewayDialog(page: import('@playwright/test').Page) {
-  const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
+  const sidebar = await openGateways(page);
   await sidebar.getByRole('button', { name: '新增网关' }).click();
   const menu = sidebar.getByRole('menu');
   if (await menu.isVisible().catch(() => false)) {
@@ -105,9 +104,7 @@ test.describe('Gateway E2E', () => {
     const { username, disconnect } = await setupGatewayTest(page);
 
     await loginViaUI(page, username);
-    const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
-    // 在线主机存在时聚合分区可见，且提供「新增网关」入口
-    await expect(sidebar.getByRole('button', { name: /^网关/ })).toBeVisible({ timeout: 10000 });
+    const sidebar = await openGateways(page);
     await expect(sidebar.getByRole('button', { name: '新增网关' })).toBeVisible();
     disconnect();
   });
@@ -204,7 +201,7 @@ test.describe('Gateway E2E', () => {
     await page.locator('input[type="number"]').fill('3002');
     await page.getByRole('button', { name: '创建', exact: true }).click();
 
-    await expect(page.locator('.text-destructive')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('.text-destructive, .text-destructive-text, [role="alert"]').first()).toBeVisible({ timeout: 10000 });
 
     await page.getByText('取消').click();
     disconnect();

@@ -113,7 +113,7 @@ test.describe('Admin Tenant E2E', () => {
     await page.fill('#password', FRONT_USER_PASSWORD);
     await page.click('button[type="submit"]');
     await expect(page.locator(sidebar())).toBeVisible({ timeout: 15000 });
-    await expect(page.locator(sidebar()).getByText(username)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('rail-user-avatar')).toHaveAttribute('aria-label', username, { timeout: 10000 });
   });
 
   // E2E-MT3：后台按租户充值 → 前台「我的费用」余额可见（租户口径）。
