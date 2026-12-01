@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   CLIENT_CAPABILITIES,
   FEATURE_IDS,
+  extractV1Capabilities,
+  extractV2Capabilities,
   normalizeCapabilities,
   RAW_SNAPSHOT_MAX_BYTES,
   type AgentCapabilitySnapshot,
@@ -196,5 +198,55 @@ describe('normalizeCapabilities', () => {
         expect(feature.detail, feature.id).toContain('平台');
       }
     }
+  });
+
+  it('T-C9: extractV2Capabilities 映射 v2 capabilities（含 baseline session={} 语义）并保留 protocolVersion=2', () => {
+    const snapshot = extractV2Capabilities({
+      protocolVersion: 2,
+      agentInfo: { name: 'v2-agent', version: '2.1.0' },
+      agentCapabilities: {
+        session: {
+          prompt: { image: true, embeddedContext: true },
+          mcp: { http: true },
+          delete: {},
+          additionalDirectories: {},
+        },
+        auth: { logout: {} },
+      },
+      authMethods: [{ id: 'oauth', type: 'agent' }],
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+
+    expect(snapshot.protocolVersion).toBe(2);
+    expect(snapshot.agentInfo).toEqual({ name: 'v2-agent', version: '2.1.0' });
+    expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
+
+    expect(statusOf(snapshot, 'session.load')?.status).toBe('unsupported');
+    expect(statusOf(snapshot, 'session.resume')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'session.close')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'session.list')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'session.delete')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'session.additionalDirectories')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'prompt.image')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'prompt.embeddedContext')?.status).toBe('partial');
+    expect(statusOf(snapshot, 'prompt.audio')?.status).toBe('unsupported');
+    expect(statusOf(snapshot, 'mcp.http')?.status).toBe('supported');
+    expect(statusOf(snapshot, 'auth.login')?.status).toBe('partial');
+    expect(statusOf(snapshot, 'auth.logout')?.status).toBe('partial');
+  });
+
+  it('T-C10: extractV1Capabilities 与 normalizeCapabilities(v1) 结果一致', () => {
+    const input = {
+      protocolVersion: 1,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: fixture.agentCapabilities,
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    };
+    expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
   });
 });

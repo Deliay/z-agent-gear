@@ -1,0 +1,454 @@
+import * as acp from '@agentclientprotocol/sdk';
+import * as acpV2 from '@agentclientprotocol/sdk/experimental/v2';
+import { logger as rootLogger } from '../../observability/logger.js';
+import { CLIENT_CAPABILITIES } from '../capabilities.js';
+import { CONTROLLER_VERSION } from '../../version.js';
+import { extractConfigOptions } from './config-helpers.js';
+import type {
+  AcpAdapterCallbacks,
+  AcpInitializeResult,
+  AcpLoadSessionResult,
+  AcpNewSessionParams,
+  AcpNormalizedPermissionRequest,
+  AcpPromptParams,
+  AcpPromptResult,
+  AcpProtocolAdapter,
+  AcpResumeSessionParams,
+  AcpSessionInitResult,
+  AcpSetConfigOptionParams,
+  SessionConfigOptionData,
+} from './types.js';
+
+const log = rootLogger.child({ component: 'acp-v2-adapter' });
+
+const IGNORED_PHASE2_UPDATES = new Set<string>([
+  'subagent_update',
+  'session_message',
+  'session_message_chunk',
+  'terminal_update',
+  'terminal_output_chunk',
+  'plan_update',
+  'plan_removed',
+  'compaction_update',
+  'compaction_summary_chunk',
+  'notice',
+  'prompt_suggestions_update',
+  'cursor_update',
+]);
+
+function normalizePermissionSubject(
+  params: acpV2.RequestPermissionRequest,
+): AcpNormalizedPermissionRequest {
+  const subject = params.subject;
+  let toolCall: Record<string, unknown> = {
+    toolCallId: 'permission',
+    title: params.title,
+  };
+
+  if (subject && typeof subject === 'object') {
+    const subj = subject as Record<string, unknown>;
+    if (subj.type === 'tool_call') {
+      const tc = (subj.toolCall && typeof subj.toolCall === 'object' ? subj.toolCall : subj) as Record<string, unknown>;
+      toolCall = {
+        toolCallId: typeof tc.toolCallId === 'string' ? tc.toolCallId : 'permission',
+        title: typeof tc.title === 'string' ? tc.title : params.title,
+        ...(tc.kind !== undefined ? { kind: tc.kind } : {}),
+        ...(tc.status !== undefined ? { status: tc.status } : {}),
+        ...(tc.locations !== undefined ? { locations: tc.locations } : {}),
+        ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
+      };
+    } else if (subj.type === 'command') {
+      toolCall = {
+        toolCallId:
+          typeof subj.toolCallId === 'string'
+            ? subj.toolCallId
+            : typeof subj.terminalId === 'string'
+              ? subj.terminalId
+              : 'command',
+        title: params.title,
+        kind: 'execute',
+        ...(subj.command !== undefined ? { rawInput: { command: subj.command } } : {}),
+      };
+    }
+  }
+
+  return {
+    toolCall,
+    title: params.title,
+    description: params.description ?? null,
+    subject: params.subject ?? null,
+    options: params.options,
+  };
+}
+
+export class AcpV2Adapter implements AcpProtocolAdapter {
+  readonly protocolVersion = 2 as const;
+  readonly initializeResult: AcpInitializeResult;
+  private connection: acpV2.ClientConnection | null = null;
+  private callbacks: AcpAdapterCallbacks | null = null;
+  private initReady: Promise<void> = Promise.resolve();
+
+  constructor(initializeResult: AcpInitializeResult) {
+    this.initializeResult = initializeResult;
+  }
+
+  connect(stream: acp.Stream, callbacks: AcpAdapterCallbacks): void {
+    this.callbacks = callbacks;
+
+    // SDK v2's ClientConnection enforces an internal InitializationState gate.
+    // Because negotiateProtocol() already completed the wire `initialize` RPC,
+    // we satisfy v2's internal gate with a synthetic local loopback response
+    // (zero extra wire traffic to the child process).
+    let syntheticConsumed = false;
+    let syntheticResponse: acp.AnyMessage | null = null;
+    let notifySynthetic: (() => void) | null = null;
+    let upstreamReader: ReadableStreamDefaultReader<acp.AnyMessage> | null = null;
+    const upstreamWriter = stream.writable.getWriter();
+
+    const wrappedStream: acpV2.Stream = {
+      readable: new ReadableStream<acpV2.AnyMessage>({
+        async pull(controller) {
+          if (syntheticResponse) {
+            const msg = syntheticResponse;
+            syntheticResponse = null;
+            controller.enqueue(msg as unknown as acpV2.AnyMessage);
+            return;
+          }
+          if (!syntheticConsumed) {
+            await new Promise<void>((resolve) => {
+              notifySynthetic = resolve;
+            });
+            if (syntheticResponse) {
+              const msg = syntheticResponse;
+              syntheticResponse = null;
+              controller.enqueue(msg as unknown as acpV2.AnyMessage);
+              return;
+            }
+          }
+          if (!upstreamReader) {
+            upstreamReader = stream.readable.getReader();
+          }
+          const next = await upstreamReader.read();
+          if (next.done) {
+            controller.close();
+          } else {
+            controller.enqueue(next.value as unknown as acpV2.AnyMessage);
+          }
+        },
+        async cancel(reason) {
+          if (upstreamReader) await upstreamReader.cancel(reason);
+          else await stream.readable.cancel(reason);
+        },
+      }),
+      writable: new WritableStream<acpV2.AnyMessage>({
+        write: async (chunk) => {
+          const msg = chunk as unknown as Record<string, unknown>;
+          if (!syntheticConsumed && msg.method === 'initialize' && 'id' in msg) {
+            syntheticConsumed = true;
+            syntheticResponse = {
+              jsonrpc: '2.0',
+              id: msg.id as acp.RequestId,
+              result: this.initializeResult.rawResult,
+            };
+            notifySynthetic?.();
+            notifySynthetic = null;
+            return;
+          }
+          await upstreamWriter.write(chunk as unknown as acp.AnyMessage);
+        },
+        close: () => upstreamWriter.close(),
+        abort: (reason) => upstreamWriter.abort(reason),
+      }),
+    };
+
+    const app = acpV2
+      .client()
+      .onNotification(acpV2.methods.client.session.update, async ({ params }) => {
+        await this.handleSessionUpdate(params.update);
+      })
+      .onRequest(acpV2.methods.client.session.requestPermission, async ({ params }) => {
+        const normalized = normalizePermissionSubject(params);
+        const res = await callbacks.onRequestPermission(normalized);
+        return res as unknown as acpV2.RequestPermissionResponse;
+      })
+      .onRequest(acpV2.methods.client.elicitation.create, async ({ params }) => {
+        const res = await callbacks.onCreateElicitation(params);
+        return res as unknown as acpV2.CreateElicitationResponse;
+      })
+      .onNotification(acpV2.methods.client.elicitation.complete, async ({ params }) => {
+        await callbacks.onCompleteElicitation({ elicitationId: params.elicitationId });
+      });
+
+    this.connection = app.connect(wrappedStream);
+    this.initReady = this.connection.agent
+      .request(acpV2.methods.agent.initialize, {
+        protocolVersion: 2,
+        info: { name: 'agent-gear', version: CONTROLLER_VERSION },
+        capabilities: CLIENT_CAPABILITIES as unknown as acpV2.ClientCapabilities,
+      })
+      .then(() => {});
+  }
+
+  close(): void {
+    try {
+      this.connection?.close();
+    } catch {
+      // ignore close errors during teardown
+    }
+    this.connection = null;
+  }
+
+  private async requireConnection(): Promise<acpV2.ClientConnection> {
+    await this.initReady;
+    if (!this.connection) {
+      throw new Error('ACP v2 connection is not established');
+    }
+    return this.connection;
+  }
+
+  private async handleSessionUpdate(update: acpV2.SessionUpdate): Promise<void> {
+    if (!this.callbacks || !update || typeof update !== 'object') return;
+    const kind = update.sessionUpdate;
+
+    if (kind === 'state_update') {
+      const state = (update as { state?: unknown }).state;
+      if (state === 'idle' || state === 'running' || state === 'requires_action') {
+        const stopReason = 'stopReason' in update ? (update.stopReason as string | null | undefined) : undefined;
+        this.callbacks.onStateUpdate({ state, stopReason });
+      } else {
+        log.debug({ event: 'acp_v2_ignored_state', state }, 'ignoring non-standard v2 state_update');
+      }
+      return;
+    }
+
+    if (kind === 'replay_complete') {
+      this.callbacks.onReplayComplete?.();
+      return;
+    }
+
+    if (kind === 'config_option_update') {
+      const rawOptions = (update as { configOptions?: unknown }).configOptions;
+      const configOptions = extractConfigOptions(
+        rawOptions as Parameters<typeof extractConfigOptions>[0],
+      );
+      await this.callbacks.onConfigOptionsUpdate?.(configOptions);
+      await this.callbacks.onUpdate({
+        sessionUpdate: 'config_option_update',
+        configOptions: rawOptions,
+      } as unknown as acp.SessionUpdate);
+      return;
+    }
+
+    if (
+      kind === 'agent_message_chunk' ||
+      kind === 'agent_thought_chunk' ||
+      kind === 'user_message_chunk'
+    ) {
+      const chunk = update as { messageId?: string; content: unknown; _meta?: unknown };
+      await this.callbacks.onUpdate({
+        sessionUpdate: kind,
+        content: chunk.content,
+        ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
+        ...(chunk._meta !== undefined ? { _meta: chunk._meta } : {}),
+      } as unknown as acp.SessionUpdate);
+      return;
+    }
+
+    if (kind === 'agent_message' || kind === 'agent_thought' || kind === 'user_message') {
+      const msg = update as { messageId?: string; content?: unknown[] | null; _meta?: unknown };
+      const chunkKind =
+        kind === 'agent_message'
+          ? 'agent_message_chunk'
+          : kind === 'agent_thought'
+            ? 'agent_thought_chunk'
+            : 'user_message_chunk';
+      if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          await this.callbacks.onUpdate({
+            sessionUpdate: chunkKind,
+            content: block,
+            ...(msg.messageId ? { messageId: msg.messageId } : {}),
+            ...(msg._meta !== undefined ? { _meta: msg._meta } : {}),
+          } as unknown as acp.SessionUpdate);
+        }
+      }
+      return;
+    }
+
+    if (kind === 'tool_call_update') {
+      const tc = update as acpV2.ToolCallUpdate & { sessionUpdate: string };
+      await this.callbacks.onUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: tc.toolCallId,
+        ...(tc.title !== undefined ? { title: tc.title } : {}),
+        ...(tc.kind !== undefined ? { kind: tc.kind } : {}),
+        ...(tc.status !== undefined ? { status: tc.status } : {}),
+        ...(tc.content !== undefined ? { content: tc.content } : {}),
+        ...(tc.locations !== undefined ? { locations: tc.locations } : {}),
+        ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
+        ...(tc.rawOutput !== undefined ? { rawOutput: tc.rawOutput } : {}),
+      } as unknown as acp.SessionUpdate);
+      return;
+    }
+
+    if (kind === 'tool_call_content_chunk') {
+      const chunk = update as acpV2.ToolCallContentChunk & { sessionUpdate: string };
+      await this.callbacks.onUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: chunk.toolCallId,
+        content: [chunk.content],
+      } as unknown as acp.SessionUpdate);
+      return;
+    }
+
+    if (
+      kind === 'available_commands_update' ||
+      kind === 'session_info_update' ||
+      kind === 'usage_update'
+    ) {
+      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate);
+      return;
+    }
+
+    if (
+      typeof kind === 'string' &&
+      (IGNORED_PHASE2_UPDATES.has(kind) || kind.startsWith('_') || kind === 'unknown')
+    ) {
+      log.debug({ event: 'acp_v2_ignored_update', sessionUpdate: kind }, 'silently ignoring v2 update');
+      return;
+    }
+
+    // Forward-compat: any unrecognized future variant is debug-logged and silently ignored
+    log.debug({ event: 'acp_v2_unknown_update', sessionUpdate: String(kind) }, 'ignoring unknown v2 sessionUpdate');
+  }
+
+  async newSession(params: AcpNewSessionParams): Promise<AcpSessionInitResult> {
+    const conn = await this.requireConnection();
+    const result = await conn.agent.request(acpV2.methods.agent.session.new, {
+      cwd: params.cwd,
+      mcpServers: params.mcpServers as unknown as acpV2.McpServer[],
+      ...(params.additionalDirectories && params.additionalDirectories.length > 0
+        ? { additionalDirectories: params.additionalDirectories }
+        : {}),
+    });
+    return {
+      acpSessionId: result.sessionId,
+      configOptions: extractConfigOptions(
+        result.configOptions as Parameters<typeof extractConfigOptions>[0],
+      ),
+      modes: [],
+      currentModeId: null,
+      availableCommands: result.availableCommands ?? undefined,
+      raw: result,
+    };
+  }
+
+  async resumeSession(params: AcpResumeSessionParams): Promise<AcpSessionInitResult> {
+    const conn = await this.requireConnection();
+    const result = await conn.agent.request(acpV2.methods.agent.session.resume, {
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: params.mcpServers as unknown as acpV2.McpServer[],
+      ...(params.additionalDirectories && params.additionalDirectories.length > 0
+        ? { additionalDirectories: params.additionalDirectories }
+        : {}),
+      ...(params.replayFrom !== undefined ? { replayFrom: params.replayFrom } : {}),
+    });
+    return {
+      acpSessionId: params.sessionId,
+      configOptions: extractConfigOptions(
+        result.configOptions as Parameters<typeof extractConfigOptions>[0],
+      ),
+      modes: [],
+      currentModeId: null,
+      availableCommands: result.availableCommands ?? undefined,
+      raw: result,
+    };
+  }
+
+  async loadSession(sessionId: string, cwd: string): Promise<AcpLoadSessionResult> {
+    const res = await this.resumeSession({
+      sessionId,
+      cwd,
+      mcpServers: [],
+      replayFrom: { type: 'start' },
+    });
+    return { config: (res.raw ?? {}) as acp.LoadSessionResponse };
+  }
+
+  async prompt(params: AcpPromptParams): Promise<AcpPromptResult> {
+    const conn = await this.requireConnection();
+    const result = await conn.agent.request(acpV2.methods.agent.session.prompt, {
+      sessionId: params.sessionId,
+      prompt: params.prompt as unknown as acpV2.ContentBlock[],
+      ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+    });
+    return { messageId: result.messageId };
+  }
+
+  async cancelSession(sessionId: string): Promise<void> {
+    const conn = await this.requireConnection();
+    await conn.agent.notify(acpV2.methods.agent.session.cancel, { sessionId });
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const conn = await this.requireConnection();
+    await conn.agent.request(acpV2.methods.agent.session.close, { sessionId });
+  }
+
+  async setConfigOption(params: AcpSetConfigOptionParams): Promise<{
+    configOptions: SessionConfigOptionData[];
+    raw: acp.SetSessionConfigOptionResponse;
+  }> {
+    const conn = await this.requireConnection();
+    let wireValue: string | boolean = params.value;
+    if (typeof params.value === 'string' && params.definitionType === 'boolean') {
+      const normalized = params.value.trim().toLowerCase();
+      if (normalized === 'true' || normalized === 'false') {
+        wireValue = normalized === 'true';
+      }
+    }
+    const payload: acpV2.SetSessionConfigOptionRequest =
+      typeof wireValue === 'boolean'
+        ? { sessionId: params.sessionId, configId: params.configId, type: 'boolean', value: wireValue }
+        : { sessionId: params.sessionId, configId: params.configId, type: 'id', value: wireValue };
+    const response = await conn.agent.request(acpV2.methods.agent.session.setConfigOption, payload);
+    return {
+      configOptions: extractConfigOptions(
+        response.configOptions as unknown as Parameters<typeof extractConfigOptions>[0],
+      ),
+      raw: response as unknown as acp.SetSessionConfigOptionResponse,
+    };
+  }
+
+  async setMode(_sessionId: string, _modeId: string): Promise<void> {
+    throw new Error('Mode switching is not supported in ACP v2 without a mode config option');
+  }
+
+  async listSessions(cwd: string, cursor?: string | null): Promise<acp.ListSessionsResponse> {
+    const conn = await this.requireConnection();
+    const res = await conn.agent.request(acpV2.methods.agent.session.list, {
+      cwd,
+      ...(cursor ? { cursor } : {}),
+    });
+    return res as unknown as acp.ListSessionsResponse;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const conn = await this.requireConnection();
+    await conn.agent.request(acpV2.methods.agent.session.delete, { sessionId });
+  }
+
+  async authenticate(methodId: string, input?: Record<string, unknown>): Promise<void> {
+    const conn = await this.requireConnection();
+    await conn.agent.request(
+      acpV2.methods.agent.auth.login,
+      { methodId, input } as unknown as never,
+    );
+  }
+
+  async logout(): Promise<void> {
+    const conn = await this.requireConnection();
+    await conn.agent.request(acpV2.methods.agent.auth.logout, {});
+  }
+}

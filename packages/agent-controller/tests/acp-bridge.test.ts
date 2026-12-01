@@ -115,7 +115,14 @@ describe('AcpSessionBridge', () => {
 
       expect(mockSpawner.start).toHaveBeenCalledOnce();
       expect(mc().initialize).toHaveBeenCalledWith({
-        protocolVersion: 1,
+        protocolVersion: 2,
+        capabilities: {
+          session: {
+            configOptions: { boolean: {} },
+          },
+          elicitation: { form: {}, url: {} },
+        },
+        info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
           session: {
             configOptions: { boolean: {} },

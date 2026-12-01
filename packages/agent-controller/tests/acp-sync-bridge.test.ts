@@ -94,8 +94,13 @@ describe('AcpSyncBridge', () => {
 
       expect(mockSpawner.start).toHaveBeenCalledOnce();
       expect(mc().initialize).toHaveBeenCalledWith({
-        protocolVersion: 1,
+        protocolVersion: 2,
         // 显式值断言（非 CLIENT_CAPABILITIES 自引用）
+        capabilities: {
+          session: { configOptions: { boolean: {} } },
+          elicitation: { form: {}, url: {} },
+        },
+        info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
           session: { configOptions: { boolean: {} } },
           elicitation: { form: {}, url: {} },

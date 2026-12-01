@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+import * as readline from 'node:readline';
+
+const modeArg = process.argv.find((a) => a.startsWith('--mode='));
+const mode = modeArg ? modeArg.slice('--mode='.length) : 'v2';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+let nextReqId = 1;
+const pendingClientRequests = new Map();
+let activeSlowTimer = null;
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + '\n');
+}
+
+function notifyUpdate(sessionId, update) {
+  send({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { sessionId, update },
+  });
+}
+
+function requestClient(method, params) {
+  const id = nextReqId++;
+  return new Promise((resolve, reject) => {
+    pendingClientRequests.set(id, { resolve, reject });
+    send({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+rl.on('line', async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  // Handle response to agent->client requests (e.g. requestPermission)
+  if (!('method' in msg) && 'id' in msg) {
+    const pending = pendingClientRequests.get(msg.id);
+    if (pending) {
+      pendingClientRequests.delete(msg.id);
+      if (msg.error) pending.reject(new Error(msg.error.message ?? 'client error'));
+      else pending.resolve(msg.result);
+    }
+    return;
+  }
+
+  const { id, method, params } = msg;
+
+  if (method === 'initialize') {
+    if (mode === 'v1') {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: 1,
+          agentInfo: { name: 'fake-v1-agent', version: '1.0.0' },
+          agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, delete: {} } },
+          authMethods: [],
+        },
+      });
+      return;
+    }
+    if (mode === 'mismatch') {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: 99,
+          agentInfo: { name: 'future-agent', version: '9.0.0' },
+          agentCapabilities: {},
+          authMethods: [],
+        },
+      });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: 2,
+        info: { name: 'fake-v2-agent', version: '2.0.0' },
+        capabilities: {
+          session: {
+            prompt: { image: true },
+            delete: {},
+            additionalDirectories: {},
+          },
+        },
+        authMethods: [],
+      },
+    });
+    return;
+  }
+
+  if (method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        sessionId: 'v2-sess-1',
+        configOptions: [
+          {
+            configId: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'gpt-5',
+            options: [{ value: 'gpt-5', name: 'GPT-5' }],
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  if (method === 'session/resume') {
+    if (mode === 'hang-resume') return;
+    if (mode === 'exit-resume') {
+      process.exit(1);
+    }
+    const sid = params?.sessionId ?? 'v2-sess-1';
+    if (params?.replayFrom) {
+      notifyUpdate(sid, {
+        sessionUpdate: 'agent_message',
+        messageId: 'hist-1',
+        content: [{ type: 'text', text: 'replayed-history' }],
+      });
+      notifyUpdate(sid, { sessionUpdate: 'replay_complete' });
+    }
+    notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+    send({ jsonrpc: '2.0', id, result: { configOptions: [] } });
+    return;
+  }
+
+  if (method === 'session/list') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        sessions: [
+          {
+            sessionId: 'v2-sess-1',
+            title: 'V2 Session',
+            cwd: params?.cwd ?? '/tmp',
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+        ],
+        nextCursor: null,
+      },
+    });
+    return;
+  }
+
+  if (method === 'session/delete' || method === 'session/close') {
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+
+  if (method === 'session/cancel') {
+    if (activeSlowTimer) {
+      clearTimeout(activeSlowTimer);
+      activeSlowTimer = null;
+      notifyUpdate(params?.sessionId ?? 'v2-sess-1', {
+        sessionUpdate: 'state_update',
+        state: 'idle',
+        stopReason: 'cancelled',
+      });
+    }
+    return;
+  }
+
+  if (method === 'session/prompt') {
+    const sid = params?.sessionId ?? 'v2-sess-1';
+    const text = params?.prompt?.[0]?.text ?? '';
+
+    if (mode === 'v1') {
+      notifyUpdate(sid, {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'v1-m1',
+        content: { type: 'text', text: `v1:${text}` },
+      });
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
+    // Async v2 response
+    send({ jsonrpc: '2.0', id, result: { messageId: `user-${Date.now()}` } });
+
+    if (text.includes('duplicate-idle')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, {
+        sessionUpdate: 'agent_message',
+        messageId: 'm-dup',
+        content: [{ type: 'text', text: 'ok' }],
+      });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    if (text.includes('permission')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'requires_action' });
+      await requestClient('session/request_permission', {
+        sessionId: sid,
+        title: 'Edit file',
+        subject: { type: 'tool_call', toolCall: { toolCallId: 'tc-perm', kind: 'edit' } },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, {
+        sessionUpdate: 'agent_message',
+        messageId: 'm-perm',
+        content: [{ type: 'text', text: 'after-perm' }],
+      });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    if (text.includes('slow')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      activeSlowTimer = setTimeout(() => {
+        activeSlowTimer = null;
+        notifyUpdate(sid, {
+          sessionUpdate: 'agent_message',
+          messageId: 'm-slow',
+          content: [{ type: 'text', text: 'slow-done' }],
+        });
+        notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      }, 250);
+      return;
+    }
+
+    if (text.includes('unknown-updates')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, { sessionUpdate: 'terminal_update', terminalId: 't1', status: 'running' });
+      notifyUpdate(sid, { sessionUpdate: 'plan_removed', planId: 'p1' });
+      notifyUpdate(sid, { sessionUpdate: '_vendor_ext', custom: true });
+      notifyUpdate(sid, {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm-vis',
+        content: { type: 'text', text: 'visible' },
+      });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+    notifyUpdate(sid, {
+      sessionUpdate: 'agent_message',
+      messageId: `m-${Date.now()}`,
+      content: [{ type: 'text', text: `echo:${text}` }],
+    });
+    notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+    return;
+  }
+
+  if (id !== undefined) {
+    send({ jsonrpc: '2.0', id, result: {} });
+  }
+});
