@@ -46,10 +46,32 @@ ADMIN_API_URL=http://localhost:10003/graphql \
 ADMIN_WEB_URL=http://localhost:<admin-web-port> \
 API_URL=http://localhost:10001/graphql \
 CONTROLLER_API_URL=http://localhost:35273 \
-pnpm exec playwright test
+pnpm --dir tests/e2e test
 ```
 
 > admin 套件（`admin-*.spec.ts`）需要 admin-web 与 admin-api：`aspire start && aspire wait admin-web admin-api agent-api`。
+
+### 3.1 执行命令与 Project 分组（`isolated` / `serial` / `@smoke`）
+
+为解决全量串行耗时过长问题，`playwright.config.ts` 将全部 spec 拆分为两个互斥 Project，并引入 `src/global-setup.ts` 在整套执行前一次性归一化管理员凭据（减少 `helpers.ts` 反复 `bcrypt.hash` 写库）：
+
+| 命令 | 含义 | 并发策略 |
+|------|------|---------|
+| `pnpm --dir tests/e2e run test:smoke` | 仅跑 `@smoke` 标记的 25 条 P0 核心黄金路径（覆盖登录鉴权、首页、Session 对话/归档/审批、Controller/工作区/网关/云主机、关键设置/知识库/工作流与核心后台链路） | `--workers=1` |
+| `pnpm --dir tests/e2e run test:isolated` | 仅跑 `isolated` project（53 个按随机用户/租户隔离的 spec） | 默认 4 workers 文件级并行（可通过 `E2E_WORKERS=N` 或 `--workers=N` 覆盖） |
+| `pnpm --dir tests/e2e run test:serial` | 仅跑 `serial` project（20 个改写全局共享状态或绑定固定端口的 spec） | 强制 `--workers=1` |
+| `pnpm --dir tests/e2e test` | 先并行跑 `isolated`，再串行跑 `serial`（全量 73 个 spec 100% 覆盖） | `isolated` 多 worker → `serial` 单 worker |
+| `pnpm --dir tests/e2e run typecheck` | TypeScript 类型检查（`tsc --noEmit`） | - |
+
+#### Project 归属规则
+
+- **`serial`（20 个 spec，登记在 `playwright.config.ts` 的 `SERIAL_SPECS`）**：凡满足以下任一条件的 spec 必须登记入 `SERIAL_SPECS`：
+  1. 全部后台套件 `admin-*.spec.ts`（12 个）：共用 `admin` 账号、轮换管理员密码（如 `admin-auth.spec.ts` T-E1 首次强制改密）或改写全局后台资源；
+  2. 绑定固定 mock 端口或改写全局 OAuth 配置：`auth-oauth.spec.ts`、`auth-oidc-binding.spec.ts`；
+  3. 改写全局模型/供应商/规格/Redis 键/共享集合：`cloud-host.spec.ts`（`adminCreateCloudSpec`）、`model-config-sync.spec.ts`、`settings-llm.spec.ts`（`createGlobalProvider`）、`session-capabilities.spec.ts`（写入 `models` 集合 `scope: 'global'`）、`settings-cloud-host-upgrade.spec.ts`（改写 Redis `agent-gear:latest-version`）、`observability.spec.ts`（改写管理员密码与检查共享日志）。
+- **`isolated`（其余全部 spec，当前 53 个）**：每个用例通过 `createFrontUser` / `registerUser` 创建独立随机用户与租户，不修改全局配置、不绑定固定端口，默认自动归入 `isolated` 并以文件级并行（`fullyParallel: false`）执行。
+- **安全兜底**：直接运行 `playwright test`（未限定 `--project=isolated`）时，`playwright.config.ts` 自动回落到 `workers: 1`，避免误并发执行 `serial` 套件。
+- **`@smoke` 分级**：仅用于 20~30 条 P0 跨服务核心黄金路径（通过 Playwright 原生 `{ tag: '@smoke' }` 声明），用于快速冒烟与 PR 回归门禁。
 
 ### 4. 重新运行测试
 
@@ -72,13 +94,14 @@ pnpm exec playwright test
 | `GITHUB_API_BASE` | Check Runs 同步展示用例（E2E-CR*）不依赖出站调用；出站行为由 `tests/api` mock GitHub 覆盖 | - |
 | `GITHUB_WEBHOOK_SECRET` | 事件回调 HMAC 验签密钥（可选，API 套件 HMAC 用例使用） | - |
 | `CLOUD_CONTROLLER_URL` | cloud-controller 地址（admin-cloud-container 套件相关断言） | `http://localhost:10004` |
+| `E2E_WORKERS` | `isolated` project 并行 worker 数覆盖（可选） | `isolated` 默认 `4`，其余场景默认 `1` |
 | `OTEL_*` | 可观测性导出（**可选**）：`OTEL_EXPORTER_OTLP_ENDPOINT` 未配置 = SDK 完全不启动、**零外发**，T-OBS20 日志 JSON 冒烟不依赖采集端即通过；trace 贯通用例在 SDK 未启用（日志全量无 `trace_id`）时**明确 skip 并输出指引**；完整 env 契约见 `contracts/observability.md` §3 | -（可选） |
 
-> 所有套件共享同一套服务与 Mongo：admin 套件会轮换共享管理员（admin）口令、清理全局供应商，因此**必须在 `playwright.config.ts` 中强制 `workers: 1`、`fullyParallel: false` 串行执行**（已写死，勿覆盖为并发），否则用例互相污染：
+> 共享全局状态或轮换管理员口令的套件（含全部 `admin-*.spec.ts`）已归入 `serial` project，必须使用 `--workers=1` 串行执行：
 
 ```bash
 ADMIN_WEB_URL=<admin-web> ADMIN_API_URL=<admin-api>/graphql MONGODB_URI=<mongo-uri> \
-  pnpm exec playwright test admin-*.spec.ts --workers=1
+  pnpm --dir tests/e2e run test:serial
 ```
 
 > 注意: 所有端口由 Aspire 动态分配，请在 `aspire describe` 输出中查看实际端口。

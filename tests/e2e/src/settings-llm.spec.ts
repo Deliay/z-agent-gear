@@ -41,7 +41,7 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
 
 test.describe('Settings LLM Provider & Model E2E', () => {
 
-  test('should show model settings navigation and sections', async ({ page }) => {
+  test('should show model settings navigation and sections', { tag: '@smoke' }, async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');

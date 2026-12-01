@@ -727,7 +727,7 @@ test.describe('Workflow E2E', () => {
   // -------------------------------------------------------------------------
   // E2E-1 配置默认模板 → 实例化 → 人类节点输入需求 → AI 节点拉起
   // -------------------------------------------------------------------------
-  test('E2E-1: instantiate via sidebar, complete human node via UI, AI node session started and hidden from sidebar', async ({ page }) => {
+  test('E2E-1: instantiate via sidebar, complete human node via UI, AI node session started and hidden from sidebar', { tag: '@smoke' }, async ({ page }) => {
     test.setTimeout(60000);
     const env = await setupWorkflowEnv(page, 'e1');
     const instanceName = `wf-e1-实例-${Date.now().toString(36)}`;
@@ -2131,7 +2131,6 @@ test.describe('Workflow E2E', () => {
 
     // 点击下一步
     await dialog.getByRole('button', { name: '下一步' }).click();
-    await page.waitForTimeout(500);
 
     // 验证「为工作流创建 Worktree」选项可见且默认勾选（Git 工作区）
     const worktreeCheckbox = dialog.getByLabel('为工作流创建独立 Worktree');
@@ -2141,9 +2140,8 @@ test.describe('Workflow E2E', () => {
 
     // 关闭对话框（step 2 footer 按钮为「上一步」）
     await dialog.getByRole('button', { name: '上一步' }).click();
-    await page.waitForTimeout(300);
     await dialog.getByRole('button', { name: '取消' }).click();
-    await page.waitForTimeout(300);
+    await expect(dialog).toBeHidden({ timeout: 5000 });
 
     // 测试 2: 非 Git 工作区（禁用）
     // 修改 git:check 处理器返回 false（模拟非 Git 工作区）
@@ -2154,7 +2152,6 @@ test.describe('Workflow E2E', () => {
 
     // 通过 UI 刷新页面（导航到新上下文，避免 Apollo cache-first）
     await page.goto('/sessions');
-    await page.waitForTimeout(500);
 
     // 重新通过侧边栏打开对话框（控制器默认展开，对话框自动选择首个工作区）
     await openInstantiateDialog(page);
@@ -2168,7 +2165,6 @@ test.describe('Workflow E2E', () => {
 
     // 点击下一步
     await dialog.getByRole('button', { name: '下一步' }).click();
-    await page.waitForTimeout(1000); // 等待 git:check 请求完成
 
     // 验证提示文案「当前工作区不是 Git 仓库，无法创建 Worktree」
     await expect(dialog.getByText('当前工作区不是 Git 仓库，无法创建 Worktree')).toBeVisible({ timeout: 5000 });
@@ -2200,32 +2196,26 @@ test.describe('Workflow E2E', () => {
 
     // 点击下一步
     await dialog.getByRole('button', { name: '下一步' }).click();
-    await page.waitForTimeout(500);
 
     // 添加两个节点（第一个节点已默认存在）
     await dialog.getByRole('button', { name: '添加节点' }).click();
-    await page.waitForTimeout(300);
 
     // 验证节点数量（Badge 组件渲染为 div）
     const nodeCards = dialog.locator('[data-testid="flow-preview"]').locator('div.flex-wrap > div');
-    const initialCount = await nodeCards.count();
-    expect(initialCount).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => nodeCards.count(), { timeout: 5000 }).toBeGreaterThanOrEqual(2);
 
     // 注意：dnd-kit 拖拽在 headless Playwright 中无法可靠触发 sensor，
     // 但「排序保持」可通过确认实例化后在实例页验证节点顺序一致来覆盖。
 
     // 节点 1：展开并填写 nodeKey + 名称 + 阶段
     await dialog.getByRole('button', { name: '展开节点 1' }).click();
-    await page.waitForTimeout(200);
     await dialog.getByLabel('节点 1 标识').fill('input');
     await dialog.getByLabel('节点 1 名称').fill('需求输入');
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     await dialog.getByRole('button', { name: '折叠节点 1' }).click();
-    await page.waitForTimeout(200);
 
     // 节点 2：展开并填写 nodeKey + 名称 + 阶段 + 提示词（AI 节点必填）+ 上游依赖
     await dialog.getByRole('button', { name: '展开节点 2' }).click();
-    await page.waitForTimeout(200);
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -2236,19 +2226,16 @@ test.describe('Workflow E2E', () => {
       await depCheckbox.check();
     }
     await dialog.getByRole('button', { name: '折叠节点 2' }).click();
-    await page.waitForTimeout(200);
 
     // 选择 AI 节点的 Harness 工具（AI 节点必须选择才能确认）
     const harnessCombobox = dialog.getByRole('combobox', { name: /Harness 工具/ });
     await harnessCombobox.click();
-    await page.waitForTimeout(300);
     const opencodeOption = page.getByRole('option', { name: /opencode/i });
     await expect(opencodeOption).toBeVisible({ timeout: 3000 });
     await opencodeOption.click();
-    await page.waitForTimeout(300);
 
     // 记录节点顺序（填写完节点名后，流程预览区 badge 应已更新）
-    await page.waitForTimeout(500);
+    await expect.poll(() => nodeCards.count(), { timeout: 5000 }).toBeGreaterThanOrEqual(2);
     const initialOrder = await nodeCards.allTextContents();
     expect(initialOrder.length).toBeGreaterThanOrEqual(2);
 
@@ -2307,7 +2294,6 @@ test.describe('Workflow E2E', () => {
 
     // 切换到图表视图
     await graphButton.click();
-    await page.waitForTimeout(500);
 
     // 验证图表视图显示（ReactFlow 容器）
     const graphContainer = page.locator('.react-flow');
@@ -2315,7 +2301,6 @@ test.describe('Workflow E2E', () => {
 
     // 切换回列表视图
     await listButton.click();
-    await page.waitForTimeout(500);
 
     // 验证列表视图显示
     await expect(page.getByText('AI执行', { exact: true })).toBeVisible({ timeout: 5000 });
@@ -2408,7 +2393,7 @@ test.describe('Workflow E2E', () => {
 
     // 点击取消关闭面板
     await editDialog.getByRole('button', { name: '取消' }).click();
-    await page.waitForTimeout(500);
+    await expect(editDialog).toBeHidden({ timeout: 5000 });
 
     // 验证面板关闭，节点仍为执行中
     await expect(execCard.getByText('执行中', { exact: true })).toBeVisible({ timeout: 5000 });
@@ -2417,29 +2402,22 @@ test.describe('Workflow E2E', () => {
     await restartButton.click();
     await expect(editDialog.getByText('重启节点「AI执行」')).toBeVisible({ timeout: 5000 });
 
-    // 等待 Harness 选择器加载
-    await page.waitForTimeout(1000);
-
     // 操作 Harness 选择器，切换到另一个可用配置
     const harnessSelect = editDialog.getByLabel('AI执行 Harness 工具');
-    await expect(harnessSelect).toBeVisible();
+    await expect(harnessSelect).toBeVisible({ timeout: 5000 });
 
     // 点击选择器打开下拉菜单
     await harnessSelect.click();
-    await page.waitForTimeout(300);
 
     // 选择与当前值不同的选项（确保实际切换）— Select popup 在 Portal 中渲染，需从 page 查找
     const targetServer = currentHarness === 'opencode' ? 'claude_code' : 'opencode';
     const otherOption = page.getByRole('option', { name: new RegExp(targetServer, 'i') });
     await expect(otherOption).toBeVisible({ timeout: 3000 });
     await otherOption.click();
-    await page.waitForTimeout(300);
-
-    // 记录新选择的 Harness 配置（Select trigger 文本）
-    const newHarness = (await harnessSelect.textContent())?.trim() ?? '';
 
     // 断言选择器确实切换了值
-    expect(newHarness).not.toBe(currentHarness);
+    await expect.poll(async () => ((await harnessSelect.textContent())?.trim() ?? ''), { timeout: 5000 }).not.toBe(currentHarness);
+    const newHarness = (await harnessSelect.textContent())?.trim() ?? '';
 
     // 点击确认重启（使用新配置）
     const confirmRestartPromise = waitFor(

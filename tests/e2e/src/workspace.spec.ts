@@ -180,7 +180,7 @@ async function selectWorkspaceOption(
 }
 
 test.describe('多租户二期工作区 E2E（E2E-WS）', () => {
-  test('E2E-WS1 切换器按角色过滤：admin 见全部工作区，developer 仅全局', async ({ page }) => {
+  test('E2E-WS1 切换器按角色过滤：admin 见全部工作区，developer 仅全局', { tag: '@smoke' }, async ({ page }) => {
     const fixture = await createTeamFixture(page);
 
     await loginViaUI(page, fixture.owner.username);

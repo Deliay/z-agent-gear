@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace } from './helpers';
 
 test.describe('Session Chat', () => {
-  test('should send message and receive response', async ({ page }) => {
+  test('should send message and receive response', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, disconnect, socket } = await registerController(rawKey);

@@ -20,23 +20,14 @@ test.describe('UI Theme and Component Tests', () => {
 
     // 点击切换按钮（从system切换到light）
     await themeToggle.click();
-    await page.waitForTimeout(500);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('theme'))).toBe('light');
 
     // 再次点击切换按钮（从light切换到dark）
     await themeToggle.click();
-    await page.waitForTimeout(500);
-
-    // 检查是否切换到黑暗模式（检查localStorage）
-    const theme = await page.evaluate(() => localStorage.getItem('theme'));
-    console.log('localStorage theme:', theme);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('theme'))).toBe('dark');
 
     // 检查html元素是否有dark类
-    const hasDarkClass = await page.evaluate(() => document.documentElement.classList.contains('dark'));
-    console.log('html has dark class:', hasDarkClass);
-
-    // 验证主题已切换到dark
-    expect(theme).toBe('dark');
-    expect(hasDarkClass).toBe(true);
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   });
 
   test('should show command suggestions above input', async ({ page }) => {

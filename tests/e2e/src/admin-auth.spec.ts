@@ -22,7 +22,7 @@ test.describe('Admin Auth E2E', () => {
     await expect(page.getByText('注册')).toHaveCount(0);
   });
 
-  test('T-E1: default-password login forces password change, then enters the console', async ({ page }) => {
+  test('T-E1: default-password login forces password change, then enters the console', { tag: '@smoke' }, async ({ page }) => {
     const supported = await resetAdminToDefaultPassword();
     test.skip(!supported, 'requires MONGODB_URI to reset the seeded admin');
 
@@ -45,7 +45,7 @@ test.describe('Admin Auth E2E', () => {
     await expect(page.getByRole('link', { name: /模型配置/ })).toBeVisible();
   });
 
-  test('should login and land on model config', async ({ page }) => {
+  test('should login and land on model config', { tag: '@smoke' }, async ({ page }) => {
     await adminLoginViaUI(page);
     await expect(page).toHaveURL(/\/models/);
     await expect(page.getByRole('link', { name: /模型配置/ })).toBeVisible();

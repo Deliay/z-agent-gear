@@ -141,7 +141,7 @@ test.describe('ACP Permission Reminder E2E', () => {
     await expect(page.getByText('暂无待办事项')).toBeVisible({ timeout: 5000 });
   });
 
-  test('should create todo when permission request received', async ({ page }) => {
+  test('should create todo when permission request received', { tag: '@smoke' }, async ({ page }) => {
     const { token, username } = await registerUser(page);
     const { rawKey } = await createControllerKey(page, token);
     const { controllerId, socket, disconnect } = await registerController(rawKey);
@@ -172,9 +172,6 @@ test.describe('ACP Permission Reminder E2E', () => {
         { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
       ],
     });
-
-    // Wait for todo to be created and auto-popup dialog (immediate priority)
-    await page.waitForTimeout(5000);
 
     // Global notification should auto-popup PermissionDialog for immediate priority
     // （待办并入 homeOverview 后轮询周期为 15s，等待窗口相应放宽）
@@ -214,8 +211,6 @@ test.describe('ACP Permission Reminder E2E', () => {
       rawInput: { command: 'pnpm exec playwright test' },
       locations: [{ path: 'tests/e2e/src/permission.spec.ts', line: 205 }],
     });
-
-    await page.waitForTimeout(3000);
 
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 25000 });
@@ -276,7 +271,6 @@ test.describe('ACP Permission Reminder E2E', () => {
       ],
     });
 
-    await page.waitForTimeout(3000);
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 25000 });
     await dialog.getByRole('button', { name: '前往会话处理' }).click();
@@ -323,8 +317,6 @@ test.describe('ACP Permission Reminder E2E', () => {
       options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }],
     });
 
-    await page.waitForTimeout(3000);
-
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 25000 });
     await expect(dialog.getByText(/Agent请求权限/)).toBeVisible();
@@ -363,7 +355,6 @@ test.describe('ACP Permission Reminder E2E', () => {
       locations: [{ path: 'src/index.ts', line: 42 }],
     });
 
-    await page.waitForTimeout(3000);
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 25000 });
     await dialog.getByRole('button', { name: '前往会话处理' }).click();
@@ -406,8 +397,6 @@ test.describe('ACP Permission Reminder E2E', () => {
       toolCall: { toolCallId: 'call_read_001' },
       options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }],
     });
-
-    await page.waitForTimeout(3000);
 
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible({ timeout: 25000 });

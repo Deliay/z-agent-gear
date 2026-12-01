@@ -182,7 +182,7 @@ async function trackArchiveRequests(page: Page): Promise<() => number> {
 }
 
 test.describe('首页展示优化 E2E', () => {
-  test('T-E1 打开首页首屏仅发起一次 HomeOverview 请求', async ({ page }) => {
+  test('T-E1 打开首页首屏仅发起一次 HomeOverview 请求', { tag: '@smoke' }, async ({ page }) => {
     test.setTimeout(60000);
     const { token, username, controllerId, workspaceId, disconnect } = await setupUserWithController(page, 'e1');
     await createInstance(page, token, controllerId, workspaceId, '首屏实例');

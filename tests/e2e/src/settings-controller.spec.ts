@@ -180,7 +180,7 @@ test.describe('Settings Controller E2E', () => {
     await expect(section.getByText(/暂无控制器/)).toBeVisible();
   });
 
-  test('should generate key directly and show in key list', async ({ page }) => {
+  test('should generate key directly and show in key list', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await registerUser(page);
     await loginViaUI(page, username);
     await page.click('a[href="/settings"]');

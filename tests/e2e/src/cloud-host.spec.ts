@@ -61,7 +61,7 @@ async function hostWithFlags(
 test.describe('Cloud Host E2E', () => {
   test.skip(!HARNESS_ENABLED, 'HARNESS_ENABLED=false：云电脑入口关闭');
 
-  test('E2E-39/41: 收费详情展示且余额不足不前置禁用创建', async ({ page }) => {
+  test('E2E-39/41: 收费详情展示且余额不足不前置禁用创建', { tag: '@smoke' }, async ({ page }) => {
     const { username } = await registerFundedUser(page);
     await loginViaUI(page, username);
     await expect(page.locator(sidebar())).toBeVisible();
