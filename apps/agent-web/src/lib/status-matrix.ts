@@ -1,6 +1,6 @@
 import type { CloudHostStatus } from '@/graphql/types'
 import type { WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
-import type { WorkgroupMemberState, WorkgroupStatus } from '@/graphql/workgroup'
+import type { WorkgroupMemberState, WorkgroupStatus, WorkgroupWorktreeCleanupState } from '@/graphql/workgroup'
 
 /**
  * 跨领域状态语义矩阵：会话 / 云电脑 / 工作流节点的状态 → 视觉与文案唯一映射。
@@ -154,6 +154,36 @@ export const WORKGROUP_MEMBER_STATE_MATRIX: Record<WorkgroupMemberState, StatusV
 }
 
 /**
+ * Worktree 清理状态 4 态（#648，frontend 方案 §5.2）：
+ * NONE 未清理 → PENDING 清理中 → REMOVED 已清理 / FAILED 待清理（可重试）。
+ */
+export const WORKGROUP_WORKTREE_CLEANUP_MATRIX: Record<
+  WorkgroupWorktreeCleanupState,
+  StatusVisual
+> = {
+  NONE: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '未清理',
+  },
+  PENDING: {
+    dot: 'bg-primary animate-pulse',
+    badge: 'bg-primary/15 text-primary',
+    label: '清理中',
+  },
+  FAILED: {
+    dot: 'bg-warning',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '待清理',
+  },
+  REMOVED: {
+    dot: 'bg-success',
+    badge: 'bg-success/15 text-success-text',
+    label: '已清理',
+  },
+}
+
+/**
  * 工作流节点 8 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
  * - `REJECT` 并入 warning（静态琥珀，与 REWORK 的脉冲区分）
  * - `RETRY_FAILED` 并入 destructive
@@ -258,6 +288,18 @@ export function workgroupMemberStateVisual(
   if (!state) return STATUS_FALLBACK
   return (
     WORKGROUP_MEMBER_STATE_MATRIX[state as WorkgroupMemberState] ?? { ...STATUS_FALLBACK, label: state }
+  )
+}
+
+export function workgroupWorktreeCleanupVisual(
+  state?: WorkgroupWorktreeCleanupState | string | null,
+): StatusVisual {
+  if (!state) return STATUS_FALLBACK
+  return (
+    WORKGROUP_WORKTREE_CLEANUP_MATRIX[state as WorkgroupWorktreeCleanupState] ?? {
+      ...STATUS_FALLBACK,
+      label: state,
+    }
   )
 }
 
