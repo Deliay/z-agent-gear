@@ -32,9 +32,18 @@ jobs:
           cache-dependency-path: apps/admin-web/pnpm-lock.yaml
 
       # 测试门禁：构建前跑 lint + 单测，避免带红测试推成 latest
-      - name: Install, lint and test
+      - name: Install dependencies
         working-directory: apps/admin-web
-        run: pnpm install --frozen-lockfile && pnpm run lint && pnpm test
+        run: pnpm install --frozen-lockfile
+
+      # browser project（src/**/*.browser.test.tsx）需要真实 Chromium，CI 未预装
+      - name: Install Playwright chromium
+        working-directory: apps/admin-web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Lint and test
+        working-directory: apps/admin-web
+        run: pnpm run lint && pnpm test
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
