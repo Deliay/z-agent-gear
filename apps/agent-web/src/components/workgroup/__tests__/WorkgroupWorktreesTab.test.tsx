@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react';
 import type { WorkgroupWorktreeData } from '@/graphql/workgroup';
 
 const mocks = vi.hoisted(() => ({
@@ -88,7 +88,7 @@ beforeEach(() => {
   installQuery([worktree()]);
 });
 
-describe('WorkgroupWorktreesTab（T-WGWT-WEB1~5）', () => {
+describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7）', () => {
   it('T-WGWT-WEB1: 表格列齐全并渲染成员 / harness / 成员状态 / 会话状态 / 分支 / 路径 / 清理状态', () => {
     installQuery([
       worktree(),
@@ -213,6 +213,67 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~5）', () => {
     expect(screen.getByText('暂无 worktree')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '全部强制销毁' })).not.toBeInTheDocument();
     unmount();
+  });
+
+  it('T-WGWT-WEB6: 「全部强制销毁」只统计未清理 / 待清理行，仅剩已清理行时不展示入口', () => {
+    installQuery([
+      worktree(),
+      worktree({ id: 'm-2', memberSlug: 'backend', cleanupState: 'FAILED' }),
+      worktree({ id: 'm-3', memberSlug: 'docs', cleanupState: 'REMOVED' }),
+      worktree({ id: 'm-4', memberSlug: 'qa', cleanupState: 'PENDING' }),
+    ]);
+
+    const { unmount } = render(<WorkgroupWorktreesTab workgroupId="wg-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: '全部强制销毁' }));
+    expect(
+      screen.getByText(/将强制销毁 2 个 worktree，未提交的改动将丢失且不可恢复/),
+    ).toBeInTheDocument();
+    unmount();
+
+    installQuery([worktree({ id: 'm-3', memberSlug: 'docs', cleanupState: 'REMOVED' })]);
+    render(<WorkgroupWorktreesTab workgroupId="wg-1" />);
+    expect(screen.queryByRole('button', { name: '全部强制销毁' })).not.toBeInTheDocument();
+  });
+
+  it('T-WGWT-WEB7: 销毁进行中禁用确认 / 取消，不会并发提交', async () => {
+    let resolveAll: (value: unknown) => void = () => {};
+    mocks.destroyAll.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveAll = resolve;
+        }),
+    );
+    installQuery([worktree(), worktree({ id: 'm-2', memberSlug: 'backend' })]);
+
+    render(<WorkgroupWorktreesTab workgroupId="wg-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: '全部强制销毁' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认销毁' }));
+
+    await waitFor(() => expect(mocks.destroyAll).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: '确认销毁' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认销毁' }));
+    expect(mocks.destroyAll).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveAll({
+        data: {
+          destroyWorkgroupWorktrees: {
+            destroyed: 2,
+            failed: 0,
+            skipped: 0,
+            rejected: 0,
+            results: [],
+          },
+        },
+      });
+    });
+
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: '确认销毁' })).not.toBeInTheDocument();
   });
 
   it('仅在存在「清理中」行时按 5s 轮询，其余情况不常驻轮询', () => {

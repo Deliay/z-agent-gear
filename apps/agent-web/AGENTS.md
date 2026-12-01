@@ -658,28 +658,34 @@ pnpm run preview  # Preview production build
 
 - **侧边栏两段式归档**：`WorkgroupsPanel` 活跃列表固定 `GET_WORKGROUPS({ archived: false })`（15s 轮询不变）；
   底部 `ArchivedWorkgroupGroup` 常驻折叠行「已归档」——默认收起、**无计数**、首屏不发请求，
-  首次展开才 `GET_WORKGROUPS({ archived: true })`（`skip: !open`，`cache-and-network`），就地展示
-  「加载中… / 加载失败 + 重试 / 暂无归档」；归档条目 `opacity-60` 置灰、**不显示未读徽标**，
-  展开/收起不丢路由选中。归档成功经 mutation `refetchQueries: [GET_WORKGROUPS]` 同批刷新活跃与已归档（若展开）。
+  首次展开才 `GET_WORKGROUPS({ archived: true })`（`skip: !archivedLoaded`，`cache-and-network`），就地展示
+  「加载中… / 加载失败 + 重试 / 暂无归档」；**首次展开后查询保持订阅**（折叠只控制渲染），
+  因此「展开 → 收起 → 再展开」不重复请求，且归档 mutation 的 `refetchQueries` 仍能命中并刷新已归档段；
+  归档条目 `opacity-60` 置灰、**不显示未读徽标**，展开/收起不丢路由选中；
+  归档成功经 mutation `refetchQueries: [GET_WORKGROUPS]` 同批刷新活跃与已归档。
 - **详情页四 tab**：`WorkgroupPage` 页签为 `成员概览 / 群消息 / 协作拓扑 / Worktrees`
   （`workgroup-tab-worktrees`）；移动端仍隐藏协作拓扑，Worktrees 保留（单列卡片化行，无横向溢出）。
 - **Worktrees 页签**：`components/workgroup/WorkgroupWorktreesTab.tsx` 读 `GET_WORKGROUP_WORKTREES(id)`，
   行内展示成员 / Harness（`harnessLabel`）/ 成员状态 / 会话状态 / 分支 / 路径 / 清理状态 / 操作；
   「全部强制销毁」与行内「销毁 / 重试」均经 `ConfirmDialog` 二次确认（数量 + 「未提交的改动将丢失且不可恢复」），
+  批量数量口径 = `cleanupState` 为 `NONE` / `FAILED` 的行数（`REMOVED` 已终态、`PENDING` 在飞），
+  无可销毁行时不展示批量入口；销毁在飞时 `ConfirmDialog` 传 `loading`（确认 / 取消禁用、防并发提交）；
   `FAILED` 展示「待清理」徽标 + `cleanupError`（`break-all`）并可重试；仅存在 `PENDING` 行时 `startPolling(5000)`
   收敛终态、否则 `stopPolling()`；空态「暂无 worktree」；归档后顶部 info 提示条保留清理能力。
   清理状态词表唯一来源 `lib/status-matrix.ts` 的 `WORKGROUP_WORKTREE_CLEANUP_MATRIX`
   （未清理 / 清理中 / 待清理 / 已清理），结果 toast 文案由 `lib/workgroup-worktree.ts#worktreeDestroySummary` 生成。
-- **归档 / 删除联动弹窗**：`WorkgroupArchiveDialog` 打开时统计 `workgroupWorktrees` 行数（失败按 0 降级），
-  N>0 展示默认勾选「同时强制销毁 N 个 worktree（未提交改动将丢失）」，N=0 不显示勾选项；
-  提交**显式**传 `archiveWorkgroup/deleteWorkgroup(destroyWorktrees)`（不依赖服务端缺省）。`ConfirmDialog`
-  增加可选 `children` 槽位与 `confirmDisabled`（统计未就绪时禁用确认）。
+- **归档 / 删除联动弹窗**：`WorkgroupArchiveDialog` 打开时统计 `workgroupWorktrees` 行数；数量就绪前禁用确认。
+  **统计失败**按 N=0 降级但展示警示「无法统计 worktree 数量，归档后可在 Worktrees 页签清理」（区别于
+  「当前没有可销毁的 worktree」，且确认键保持可用）；N>0 展示默认勾选「同时强制销毁 N 个 worktree（未提交改动将丢失）」，
+  N=0 不显示勾选项；提交**显式**传 `archiveWorkgroup/deleteWorkgroup(destroyWorktrees)`（不依赖服务端缺省）。
+  `ConfirmDialog` 增加可选 `children` 槽位与 `confirmDisabled`（统计未就绪时禁用确认）。
 - **成员配置只读**：`WorkgroupDashboardTab` 的 `MemberConfigCapsule` 按 `member.agentConfig` 渲染
   「继承」（null，展示「继承组默认配置」）或「覆盖」（`harness 展示名 · 模式 · 模型`，空值显示「默认模式 / 默认模型」）；
   HUMAN 行不渲染，且无任何编辑入口。
 - **已归档只读**：`WorkgroupMessagesTab` 新增 `archived` prop——发送表单整块禁用（textarea/接收者/提交与可选字段）
   并展示「工作组已归档，无法发送消息」；历史消息仍可展开只读。
 - **测试**：`graphql/__tests__/workgroup.test.ts`（选择集与变量守卫）、`sidebar/__tests__/WorkgroupsPanel.test.tsx`
-  （T-WGAR-WEB1~3）、`components/workgroup/__tests__/WorkgroupWorktreesTab.test.tsx`（T-WGWT-WEB1~6）、
-  `components/workgroup/__tests__/WorkgroupTabs.test.tsx`（T-WGC-WEB1~2）、
-  `pages/__tests__/WorkgroupPage.test.tsx`（四 tab / 归档弹窗联动 / 已归档只读）、`lib/__tests__/status-matrix.test.ts`（T-SMX3）。
+  （T-WGAR-WEB1~3）、`sidebar/__tests__/WorkgroupsPanel.archivedRequests.test.tsx`（T-WGAR-WEB4：真实 Apollo
+  MockLink 断言「展开 → 收起 → 再展开」归档请求次数不变）、`components/workgroup/__tests__/WorkgroupWorktreesTab.test.tsx`
+  （T-WGWT-WEB1~7）、`components/workgroup/__tests__/WorkgroupTabs.test.tsx`（T-WGC-WEB1~2）、
+  `pages/__tests__/WorkgroupPage.test.tsx`（四 tab / 归档弹窗联动 / 统计失败降级 / 已归档只读）、`lib/__tests__/status-matrix.test.ts`（T-SMX3）。

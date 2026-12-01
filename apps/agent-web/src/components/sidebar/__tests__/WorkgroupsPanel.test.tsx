@@ -149,6 +149,12 @@ describe('WorkgroupsPanel 已归档折叠区（T-WGAR-WEB1~3）', () => {
     fireEvent.click(archivedToggle());
     expect(screen.getByText('Alpha')).toBeInTheDocument();
     expect(screen.getByTestId('workgroup-link-wg-1')).toHaveAttribute('aria-current', 'page');
+
+    // 收起后归档查询保持订阅（skip 不回退为 true），因此不会重复请求
+    const lastArchivedCall = calls
+      .filter(([, options]) => options.variables?.archived === true)
+      .at(-1);
+    expect(lastArchivedCall?.[1].skip).toBe(false);
   });
 
   it('T-WGAR-WEB3: 归档区就地展示加载中 / 失败重试 / 暂无归档三态', () => {

@@ -125,6 +125,7 @@ interface PageState {
   pageLoading?: boolean;
   worktrees?: WorkgroupWorktreeData[];
   worktreesLoading?: boolean;
+  worktreesError?: boolean;
 }
 
 function installQueries(state: PageState = {}) {
@@ -133,11 +134,11 @@ function installQueries(state: PageState = {}) {
       const name = doc?.definitions?.[0]?.name?.value ?? '';
       if (name === 'GetWorkgroupWorktrees') {
         return {
-          data: state.worktreesLoading
+          data: state.worktreesLoading || state.worktreesError
             ? undefined
             : { workgroupWorktrees: state.worktrees ?? [makeWorktree()] },
           loading: state.worktreesLoading ?? false,
-          error: undefined,
+          error: state.worktreesError ? new Error('worktrees unavailable') : undefined,
           refetch: refetchMock,
         };
       }
@@ -294,6 +295,29 @@ describe('WorkgroupPage', () => {
     expect(await screen.findByText(/当前没有可销毁的 worktree/)).toBeInTheDocument();
     expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    await waitFor(() =>
+      expect(archiveMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: false },
+      }),
+    );
+  });
+
+  it('worktree 统计失败时降级为 N=0 但保留警示，确认仍可用', async () => {
+    installQueries({ worktreesError: true });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+
+    expect(
+      await screen.findByText(/无法统计 worktree 数量，归档后可在 Worktrees 页签清理/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/当前没有可销毁的 worktree/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+
+    const confirm = screen.getByRole('button', { name: '确认归档' });
+    expect(confirm).not.toBeDisabled();
+
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(archiveMock).toHaveBeenCalledWith({
         variables: { id: 'wg-1', destroyWorktrees: false },

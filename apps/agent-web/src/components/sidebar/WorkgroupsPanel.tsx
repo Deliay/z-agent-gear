@@ -83,18 +83,29 @@ function WorkgroupEntry({ workgroup, dimmed = false }: WorkgroupEntryProps) {
 /**
  * 已归档工作组：常驻折叠行（默认收起、无计数、无未读徽标），
  * 首次展开才按需查询 `workgroups(archived: true)`，三态就地呈现（对齐工作流归档体验）。
+ *
+ * `skip` 只在首次展开前为 true：一旦加载过即保持查询订阅（折叠只控制渲染），
+ * 因此「展开 → 收起 → 再展开」不会重复请求（Apollo 缓存），且归档 mutation 的
+ * `refetchQueries: [GET_WORKGROUPS]` 仍能命中该查询并刷新已归档段。
  */
 function ArchivedWorkgroupGroup() {
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const [archivedLoaded, setArchivedLoaded] = useState(false);
   const { data, loading, error, refetch } = useQuery<
     GetWorkgroupsQuery,
     GetWorkgroupsVariables
   >(GET_WORKGROUPS, {
     variables: { archived: true },
-    skip: !archivedOpen,
+    skip: !archivedLoaded,
     fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
   });
+
+  const handleToggle = () => {
+    const next = !archivedOpen;
+    setArchivedOpen(next);
+    if (next) setArchivedLoaded(true);
+  };
 
   const workgroups = useMemo(() => sortWorkgroups(data?.workgroups ?? []), [data]);
 
@@ -103,7 +114,7 @@ function ArchivedWorkgroupGroup() {
       <button
         type="button"
         className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={() => setArchivedOpen((prev) => !prev)}
+        onClick={handleToggle}
         aria-expanded={archivedOpen}
       >
         {archivedOpen ? (

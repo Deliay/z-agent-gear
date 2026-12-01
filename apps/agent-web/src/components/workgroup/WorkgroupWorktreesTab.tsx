@@ -81,6 +81,7 @@ export default function WorkgroupWorktreesTab({
   archived = false,
 }: WorkgroupWorktreesTabProps) {
   const [action, setAction] = useState<PendingAction>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const { data, loading, error, refetch, startPolling, stopPolling } =
     useQuery<GetWorkgroupWorktreesQuery>(GET_WORKGROUP_WORKTREES, {
@@ -99,7 +100,10 @@ export default function WorkgroupWorktreesTab({
 
   const rows = data?.workgroupWorktrees ?? [];
   const hasPending = rows.some((row) => row.cleanupState === 'PENDING');
-  const destroyableCount = rows.length;
+  // 可销毁口径 = 未清理 / 待清理（REMOVED 已终态、PENDING 在飞由后端幂等跳过）
+  const destroyableCount = rows.filter(
+    (row) => row.cleanupState === 'NONE' || row.cleanupState === 'FAILED',
+  ).length;
 
   // 仅「清理中」行存在时轮询，终态即停（D-F4）
   useEffect(() => {
@@ -111,7 +115,8 @@ export default function WorkgroupWorktreesTab({
   }, [hasPending, startPolling, stopPolling]);
 
   const handleConfirm = async () => {
-    if (!action) return;
+    if (!action || submitting) return;
+    setSubmitting(true);
     try {
       if (action.kind === 'all') {
         const result = await destroyAll({ variables: { id: workgroupId } });
@@ -128,6 +133,8 @@ export default function WorkgroupWorktreesTab({
       await refetch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '销毁失败，请重试');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -306,6 +313,7 @@ export default function WorkgroupWorktreesTab({
       <ConfirmDialog
         open={action !== null}
         onOpenChange={(open) => {
+          if (!open && submitting) return;
           if (!open) setAction(null);
         }}
         title={
@@ -321,6 +329,7 @@ export default function WorkgroupWorktreesTab({
             : '该 worktree 的未提交改动将丢失且不可恢复，是否继续？'
         }
         confirmLabel="确认销毁"
+        loading={submitting}
         onConfirm={handleConfirm}
       />
     </div>

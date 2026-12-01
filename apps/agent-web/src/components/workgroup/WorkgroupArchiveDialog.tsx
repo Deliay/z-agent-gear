@@ -48,26 +48,30 @@ export default function WorkgroupArchiveDialog({
   );
 
   const rows = data?.workgroupWorktrees ?? [];
-  const worktreeCount = error ? 0 : rows.length;
+  const countFailed = Boolean(error);
+  const worktreeCount = countFailed ? 0 : rows.length;
 
-  // 每次打开按「有 worktree 则默认勾选」重置；查询失败 / 无 worktree 一律不勾选
+  // 每次打开按「有 worktree 则默认勾选」重置；统计失败 / 无 worktree 一律不勾选
   useEffect(() => {
     if (open) setDestroyChecked(worktreeCount > 0);
   }, [open, worktreeCount]);
 
   const archive = mode === 'archive';
-  const countReady = !countLoading || Boolean(data) || Boolean(error);
+  const countReady = !countLoading || Boolean(data) || countFailed;
 
   const baseDescription = archive
     ? '归档将结束全部成员会话（历史会话可只读回看），并把工作组置为已归档。此操作可重复执行。'
     : '删除将先归档（结束全部成员会话）再软删除工作组；删除后不再出现在列表中，且不可恢复。';
 
+  // 统计失败按 N=0 降级，但保留明确警示（区别于「确实没有 worktree」）
+  const countHint = countFailed
+    ? '无法统计 worktree 数量，归档后可在 Worktrees 页签清理。'
+    : worktreeCount > 0
+      ? '强制销毁的 worktree 未提交改动将丢失且不可恢复。'
+      : '当前没有可销毁的 worktree。';
+
   const description = countReady
-    ? `${baseDescription}${
-        worktreeCount > 0
-          ? '强制销毁的 worktree 未提交改动将丢失且不可恢复。'
-          : '当前没有可销毁的 worktree。'
-      }`
+    ? `${baseDescription}${countHint}`
     : `${baseDescription}正在统计 worktree…`;
 
   return (
