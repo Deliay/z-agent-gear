@@ -130,7 +130,7 @@ flowchart TD
 flowchart LR
     A[契约冻结合入] --> B[单测先红<br/>T-SR7 / T-RSEC1']
     B --> C[实现转绿 + 重构]
-    C --> D[tests/api 按 spec 执行<br/>T-API-SR1~15]
+    C --> D[tests/api 按 spec 执行<br/>T-API-SR1~16]
     D --> E[tests/e2e Review 闭环<br/>E2E-RV1'/2/3]
     E --> F[零回归清单全量回归<br/>ui-ux 守卫 / Sidebar / HomePage]
     F --> G[出口准则评审 → 上线单]
@@ -152,7 +152,7 @@ apps/agent-web/src/components/sidebar/__tests__/ReviewCollapseGroup.test.tsx   #
 apps/agent-web/src/__tests__/ui-ux-standards.test.tsx                          # 规范守卫（扩展/零回归）
 servers/agent-api/src/services/session-review-service.test.ts                  # T-SR1~11
 servers/agent-api/src/graphql/schemas/session.test.ts                          # 双写守卫
-tests/api/src/agent-api/session-review.test.ts                                 # T-API-SR1~15（spec）
+tests/api/src/agent-api/session-review.test.ts                                 # T-API-SR1~16（spec）
 tests/e2e/src/session-preview.spec.ts                                          # E2E-RV1'/2/3
 ```
 
@@ -164,7 +164,7 @@ tests/e2e/src/session-preview.spec.ts                                          #
 
 ## 9. 验收标准（出口准则）
 
-- [ ] `spec-review-module-optimization-api.md` 用例 T-API-SR1~15 全绿（含零回归基线）
+- [ ] `spec-review-module-optimization-api.md` 用例 T-API-SR1~16 全绿（含零回归基线）
 - [ ] T-RSEC1'~6'、T-SR7~11 全绿；`ui-ux-standards.test.ts` 无微字号/硬编码色命中
 - [ ] E2E-RV1'/2/3 通过；零回归清单全量回归通过
 - [ ] lint / typecheck / build 全绿，覆盖率达标

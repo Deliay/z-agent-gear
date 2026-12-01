@@ -644,6 +644,20 @@ describe('Session Review 查询口径增量 (T-API-SR7~16)', () => {
       status: 'CANCELLED',
       cancelReason: 'session_closed',
     });
+
+    // 四态齐备可区分：不限会话时 APPROVED / REJECTED / COMMENTED / CANCELLED 同时返回，
+    // 且统一按 resolvedAt 倒序（CANCELLED 同口径）。
+    const allTerminals = await listReviews(token, {
+      statuses: TERMINAL_STATUSES as unknown as string[],
+    });
+    expect(new Set(allTerminals.map((review) => review.status))).toEqual(
+      new Set(TERMINAL_STATUSES),
+    );
+    expect(allTerminals.map((review) => review.resolvedAt)).toEqual(
+      [...allTerminals]
+        .sort((a, b) => String(b.resolvedAt ?? '').localeCompare(String(a.resolvedAt ?? '')))
+        .map((review) => review.resolvedAt),
+    );
   }, 60_000);
 
   it('T-API-SR9 status+statuses 互斥逐字报错；statuses:[] 等价无过滤', async () => {
@@ -906,6 +920,7 @@ describe('Session Review 查询口径增量 (T-API-SR7~16)', () => {
       );
       const requestedReview = requested.data?.review as Record<string, any>;
       expect(requestedReview).toMatchObject({ sessionId: streamSession, status: 'PENDING' });
+      expect(typeof requestedReview.id).toBe('string');
       expect(Array.isArray(requestedReview.files)).toBe(true);
 
       await submitReview(token, requestedReview.id, 'approve', 'sse ok');

@@ -1,5 +1,5 @@
 ---
-description: Review 模块优化 API 集成测试 spec——sessionReviews statuses 过滤与 sessionTitle 补齐的用例清单与断言、零回归基线（T-API-SR1~15）、环境与数据准备、失败判定
+description: Review 模块优化 API 集成测试 spec——sessionReviews statuses 过滤与 sessionTitle 补齐的用例清单与断言、零回归基线（T-API-SR1~16）、环境与数据准备、失败判定
 type: Permanent
 ---
 

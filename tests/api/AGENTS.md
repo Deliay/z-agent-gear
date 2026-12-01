@@ -407,6 +407,43 @@ pnpm test
 | T-RO-API2 | `deleteWorkspace` 连带归档后取消归档 → 会话仍只读：`resume`/`sendSessionMessage` 同口径拒绝，`session.readOnlyReason=WORKSPACE_MISSING` |
 | T-RO-API3 | `session.readOnlyReason` 三态透出：`CONTROLLER_MISSING`（控制器行删除）/ `WORKSPACE_MISSING`（工作区行删除）/ `CLOUD_HOST_DESTROYED`（STOPPED 云电脑），运行环境完好会话为 `null` |
 
+### 会话内建 Review API (`agent-api/session-review.test.ts` T-API-SR1~16)
+
+> 需求 #461 / #649；契约 `contracts/agent-session.graphql`（`sessionReviews.statuses`/`sessionTitle`）、
+> `contracts/home.graphql`、`contracts/agent-session.openapi.yaml`（SSE）；spec 见
+> `docs/engineering/proposals/20261130-feat-review-module-optimization/spec-review-module-optimization-api.md`。
+> MCP `review` 经 fake controller `mcp:request` 中继创建（与线上同源）；需要 agent-api + controller-api +
+> admin-api 就绪、`INTERNAL_API_TOKEN`（开户）与 `MONGODB_URI`（上限口径/归属隔离造数）。
+
+| 测试 | 描述 |
+|------|------|
+| T-API-SR1~5 | 零回归基线：MCP 创建 PENDING、提交回写、重复提交逐字 `Review not found or already resolved`、回执 `{file_reviews,comment,status}`、`homeOverview.sessionReviews` 聚合 |
+| T-API-SR6 | 会话关闭 → PENDING 批量 CANCELLED（`cancelReason=session_closed`） |
+| T-API-SR7/8 | `statuses` 过滤：仅返回指定状态；PENDING 按 `createdAt` 倒序，终态四态按 `resolvedAt` 倒序且四态齐备 |
+| T-API-SR9 | `status` 与 `statuses` 互斥逐字 `Provide either status or statuses, not both` + `BAD_USER_INPUT`；`statuses: []` 等价无过滤 |
+| T-API-SR10 | `sessionTitle` 在列表 / 详情 / `homeOverview` 统一补齐；会话删除后为 `null` |
+| T-API-SR11 | 上限口径：`statuses` 终态 50 条、无过滤 20 条且 PENDING 在前（需 `MONGODB_URI`） |
+| T-API-SR12/16 | 归属隔离：跨租户 B 列表 `[]`、详情 `null`、SSE 不跨用户；同租户双成员 B 不可见/不可代提交，A 正常提交 |
+| T-API-SR13 | 关闭会话后待审查列表不含取消条目、终态可见 CANCELLED、SSE `session_review_updated` 一次 |
+| T-API-SR14 | 等待超时自动取消：独立轮次以 agent-api `MCP_REVIEW_TIMEOUT_MS=5000` 启动（主轮跳过） |
+| T-API-SR15 | SSE 事件序列：创建 `session_review_requested` → 提交 `session_review_updated`，载荷含 `review.id/status/files` 且仅归属用户可见 |
+
+运行命令（主轮）：
+
+```bash
+cd tests/api
+API_URL=http://localhost:10001/graphql \
+ADMIN_API_URL=http://localhost:10003/graphql \
+CONTROLLER_API_URL=http://localhost:35273 \
+INTERNAL_API_TOKEN=<token> \
+MONGODB_URI='<mongodb-uri>' \
+pnpm exec vitest run src/agent-api/session-review.test.ts
+```
+
+T-API-SR14 需独立轮次：以 `MCP_REVIEW_TIMEOUT_MS=5000` 启动 agent-api（同一 Redis/Mongo/controller-api），
+并在测试进程注入同名环境变量，执行 `-t "T-API-SR14"`；**同一 Redis 下只保留一个 agent-api MCP relay 消费者**，
+否则创建请求被重复消费会产生重复条目。
+
 ### Session SSE API (`agent-api/session.test.ts`)
 
 | 测试 | 描述 |
