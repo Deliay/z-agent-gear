@@ -1,6 +1,6 @@
 {
   "name": "zag-dev-workflow",
-  "description": "ZAG 项目开发工作流：需求明确（产品方案/领域变更 → 技术方案与实现方案）→ 后端开发（实现 → Review → API 集成 QA 并交付）→ 前端开发（实现 → Review → 交付）→ 交付（整体 Review → 合并 → 完成）。主分支统一承载需求，前后端从主分支切出独立分支并以 PR 合并回主分支。",
+  "description": "ZAG 项目开发工作流：需求明确（产品方案 + 技术方案 + 领域变更 → 实现方案）→ 后端开发（实现 → Review → API 集成 QA 并交付）→ 前端开发（实现 → Review → 交付）→ 交付（整体 Review → 合并 → 完成）。主分支统一承载需求，前后端从主分支切出独立分支并以 PR 合并回主分支。",
   "nodes": [
     {
       "nodeKey": "requirement",
@@ -14,17 +14,19 @@
     {
       "nodeKey": "product-design",
       "type": "AI",
-      "name": "产品方案与领域变更",
-      "description": "根据需求产出产品方案（PRD）与领域模型变更，并从目标分支切出主分支、创建主 PR。",
+      "name": "产品方案与技术方案",
+      "description": "根据需求产出产品方案（PRD）、技术方案与领域模型变更，并从目标分支切出主分支、创建主 PR；技术方案只写技术设计，不写实现步骤。",
       "stage": "需求明确",
       "prompts": [
         "阅读上游「需求描述」产物（使用 getParentNodeIds 与 getNodeArtifactKeys / getBlackboardValue 获取），结合项目所有 AGENTS.md 与 docs/engineering/common-rules.md，产出一份可评审的产品方案（PRD），写入 docs/product/draft/{YYYYMMDD}-{slug}.md（{YYYYMMDD} 为当天日期，{slug} 为需求的短英文 kebab-case 标识）。产品方案必须包含背景与目标、用户分析、功能列表与验收标准、用户操作流程（Mermaid）、页面/界面描述、异常与边界情况，且不得包含技术实现细节。",
+        "在同一节点产出单份技术方案（只写技术方案，不写实现步骤），写入 docs/engineering/proposals/{YYYYMMDD}-feat-{slug}.md：必须包含背景与目标、范围（含不在范围）、技术架构（系统架构图、技术栈、模块划分）、API 契约设计（GraphQL schema / OpenAPI / 事件与错误码 / 鉴权与多租户边界）、数据模型（数据库 / 缓存）、技术决策与依赖约束、非功能需求（性能 / 安全 / 可观测性）。任务拆解、测试矩阵、上线单、代码级实现细节与文件级改动由下游「实现方案」节点负责，本节点不得展开。技术方案必须遵守 docs/engineering/AGENTS.md 的提案结构，以及 docs/engineering/common-rules.md、backend-rules.md、frontend-rules.md、ui-ux-standards.md。",
         "同步领域模型：若需求涉及领域概念、术语、上下文边界、聚合、状态机或权限变化，按 docs/engineering/common-rules.md 的 Domain Model Sync 规范更新 docs/knowledges/domain/** 下的相关文档；无影响时在产品方案中说明理由。",
-        "确定目标分支（人类在「需求描述」中指定则优先，否则默认 main）与短标识 {slug}，从目标分支切出主分支 feature/{YYYYMMDD}-{slug}，将产品方案与领域模型变更提交到主分支；如 gh 命令可用且存在该仓库，创建 base 为目标分支的主 PR。",
-        "使用工作流工具将产物写入黑板，产物 title 必须与 artifactTitles 完全一致：「产品方案」（PRD 路径 + 摘要）、「领域模型变更」（变更文件列表，或“无影响”及理由）、「主分支」（分支名）、「主PR」（PR 地址，未创建则说明原因）。然后调用 completeCurrentNode 完成本节点。"
+        "确定目标分支（人类在「需求描述」中指定则优先，否则默认 main）与短标识 {slug}，从目标分支切出主分支 feature/{YYYYMMDD}-{slug}，将产品方案、技术方案与领域模型变更提交到主分支；如 gh 命令可用且存在该仓库，创建 base 为目标分支的主 PR。",
+        "使用工作流工具将产物写入黑板，产物 title 必须与 artifactTitles 完全一致：「产品方案」（PRD 路径 + 摘要）、「技术方案」（提案路径 + 摘要）、「领域模型变更」（变更文件列表，或“无影响”及理由）、「主分支」（分支名）、「主PR」（PR 地址，未创建则说明原因）。然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
         "产品方案",
+        "技术方案",
         "领域模型变更",
         "主分支",
         "主PR"
@@ -37,8 +39,8 @@
     {
       "nodeKey": "review-product",
       "type": "HUMAN",
-      "name": "方案审核（产品）",
-      "description": "人工审核产品方案与领域模型变更；打回时需填写打回理由。",
+      "name": "方案审核（产品与技术）",
+      "description": "人工审核产品方案、技术方案与领域模型变更；打回时需填写打回理由。",
       "stage": "需求明确",
       "dependsOn": [
         "product-design"
@@ -49,23 +51,18 @@
     {
       "nodeKey": "tech-design",
       "type": "AI",
-      "name": "技术方案与实现方案",
-      "description": "按 contract / backend / frontend / infra / qa 五个角色分别产出技术方案与实现方案，并产出独立的 API 集成测试 spec，提交到主分支。",
+      "name": "实现方案",
+      "description": "基于已评审的产品方案与技术方案，拆解出可执行的实现方案（按 contract / backend / frontend / infra / qa 组织任务），并产出独立的 API 集成测试 spec，提交到主分支。",
       "stage": "需求明确",
       "prompts": [
-        "阅读上游产物（产品方案、领域模型变更、主分支）以及项目所有 AGENTS.md、docs/engineering/common-rules.md、backend-rules.md、frontend-rules.md、ui-ux-standards.md，在主分支 feature/{YYYYMMDD}-{slug} 上产出完整的「技术方案和实现方案」，统一放在 docs/engineering/proposals/{YYYYMMDD}-feat-{slug}/ 目录，文件名严格使用 proposal-{slug}-{role}.md（role 为 contract、backend、frontend、infra、qa）。",
-        "先产出契约方案 proposal-{slug}-contract.md：冻结本次需求的 API 契约（GraphQL schema / OpenAPI / 事件与错误码 / 鉴权与多租户边界），作为后端与前端实现的共同输入。",
-        "再分别产出：proposal-{slug}-backend.md（后端实现方案，覆盖 agent-api、admin-api、controller-api、cloud-controller、agent-controller，包含数据模型与迁移、模块划分、TDD 与 DDD 落点、可运行的 API Suite，并引用独立的 spec-{slug}-api.md）；proposal-{slug}-frontend.md（前端实现方案，覆盖 admin-web、agent-web，必须包含 UI 设计与交互说明，严格遵守 docs/engineering/ui-ux-standards.md）；proposal-{slug}-infra.md（运维方案，必须包含上线单：发布步骤、回滚方案、迁移执行顺序、监控告警，以及可能需要配置的环境变量清单）；proposal-{slug}-qa.md（测试策略总览、验收标准与用例映射、测试数据与环境要求）。",
-        "产出独立测试 spec：spec-{slug}-api.md（后端 API 集成测试 spec：范围、环境、数据准备、用例清单与断言、失败判定），与对应方案文档放在同一目录。",
-        "所有文档必须遵守仓库现成规范（docs/engineering 与各 AGENTS.md），front matter、命名与领域模型影响说明齐全；完成后提交到主分支（主 PR 自动更新）。若发现产品方案或领域模型存在问题，调用 rejectCurrentNode 打回并说明原因（可用 targetNodeId 指定 product-design）。",
-        "使用工作流工具将产物写入黑板，产物 title 必须与 artifactTitles 完全一致：「技术方案（contract）」「技术方案（backend）」「技术方案（frontend）」「技术方案（infra）」「技术方案（qa）」「API集成测试Spec」，每个产物写入路径与摘要。然后调用 completeCurrentNode 完成本节点。"
+        "阅读上游产物（产品方案、技术方案、领域模型变更、主分支）以及项目所有 AGENTS.md、docs/engineering/AGENTS.md、docs/engineering/plan/AGENTS.md、docs/engineering/common-rules.md、backend-rules.md、frontend-rules.md、ui-ux-standards.md，在主分支 feature/{YYYYMMDD}-{slug} 上产出「实现方案」，写入 docs/engineering/plan/{YYYYMMDD}-feat-{slug}.md。实现方案只做从技术方案到可执行任务的拆解，不重复撰写技术方案本身（架构、契约、数据模型以技术方案为准并引用其路径）。",
+        "实现方案必须包含：目标与范围（含不在范围）、按 contract / backend / frontend / infra / qa 拆分的子项目任务与精确文件改动（后端覆盖 agent-api、admin-api、controller-api、cloud-controller、agent-controller；前端覆盖 admin-web、agent-web）、实现顺序与依赖、TDD 与 DDD 落点、测试矩阵、数据模型与迁移执行顺序、上线单（发布步骤、回滚方案、监控告警、环境变量清单）、代码事实核对与计划期裁决、验收 checklist。",
+        "产出独立测试 spec：docs/engineering/plan/{YYYYMMDD}-feat-{slug}-api-spec.md（后端 API 集成测试 spec：范围、环境、数据准备、用例清单与断言、失败判定）。",
+        "所有文档必须遵守仓库现成规范（docs/engineering 与各 AGENTS.md），front matter、命名与领域模型影响说明齐全；完成后提交到主分支（主 PR 自动更新）。若发现产品方案或技术方案存在问题，调用 rejectCurrentNode 打回并说明原因（可用 targetNodeId 指定 product-design）。",
+        "使用工作流工具将产物写入黑板，产物 title 必须与 artifactTitles 完全一致：「实现方案」「API集成测试Spec」，每个产物写入路径与摘要。然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
-        "技术方案（contract）",
-        "技术方案（backend）",
-        "技术方案（frontend）",
-        "技术方案（infra）",
-        "技术方案（qa）",
+        "实现方案",
         "API集成测试Spec"
       ],
       "dependsOn": [
@@ -76,8 +73,8 @@
     {
       "nodeKey": "review-tech",
       "type": "HUMAN",
-      "name": "方案审核（技术）",
-      "description": "人工审核五份技术方案与 API 集成测试 spec；打回时需填写打回理由。",
+      "name": "方案审核（实现）",
+      "description": "人工审核实现方案与 API 集成测试 spec；打回时需填写打回理由。",
       "stage": "需求明确",
       "dependsOn": [
         "tech-design"
@@ -92,9 +89,9 @@
       "description": "基于主分支切出后端分支，按 TDD 与 DDD 完成后端实现、契约、迁移与可运行测试套件。",
       "stage": "后端开发",
       "prompts": [
-        "阅读上游技术方案（contract / backend / infra / qa 与 API 集成测试 spec）、产品方案与主分支，从主分支 feature/{YYYYMMDD}-{slug} 切出后端分支 feature/{YYYYMMDD}-{slug}-backend。",
+        "阅读上游产物（产品方案、技术方案、实现方案与 API 集成测试 spec）与主分支，从主分支 feature/{YYYYMMDD}-{slug} 切出后端分支 feature/{YYYYMMDD}-{slug}-backend。",
         "按 TDD（红-绿-重构）与 DDD 实现后端，服务范围：agent-api、admin-api、controller-api、cloud-controller、agent-controller。必须遵守 docs/engineering/backend-rules.md、common-rules.md 与项目所有 AGENTS.md；交付契约实现（GraphQL schema / OpenAPI）、数据库迁移、单元测试与架构测试，并保证存在可运行的 API 测试套件（tests/api）。",
-        "完成开发并自测通过后提交到后端分支；本节点不创建 PR（交付动作在 QA 节点完成）。若实现中发现契约或方案不可行，调用 rejectCurrentNode 打回并说明原因（可用 targetNodeId 指定 tech-design）。",
+        "完成开发并自测通过后提交到后端分支；本节点不创建 PR（交付动作在 QA 节点完成）。若实现中发现契约或技术方案不可行，调用 rejectCurrentNode 打回 product-design；若实现方案不可行，打回 tech-design，并说明原因。",
         "使用工作流工具将产物「后端分支」（分支名 + 变更摘要）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
@@ -116,8 +113,8 @@
       "description": "AI 审查后端实现、测试、API 契约、安全与多租户隔离；发现问题打回后端实现。",
       "stage": "后端开发",
       "prompts": [
-        "检出后端分支，阅读全部变更，结合 contract、backend 方案、API 集成测试 spec 与产品验收标准，审查：实现正确性与完整性、测试覆盖（单元 / 架构 / API）、API 契约一致性、数据库迁移安全性、安全与鉴权、多租户隔离、代码规范。",
-        "发现任何问题时调用 rejectCurrentNode 打回并给出可执行的 review 意见；若问题根因在技术方案或契约，用 targetNodeId 打回 tech-design；若根因在产品方案，打回 product-design。若本节点被下游打回，先消化打回内容再复审。",
+        "检出后端分支，阅读全部变更，结合技术方案、实现方案、API 集成测试 spec 与产品验收标准，审查：实现正确性与完整性、测试覆盖（单元 / 架构 / API）、API 契约一致性、数据库迁移安全性、安全与鉴权、多租户隔离、代码规范。",
+        "发现任何问题时调用 rejectCurrentNode 打回并给出可执行的 review 意见；若问题根因在实现方案，用 targetNodeId 打回 tech-design；若根因在技术方案、契约或产品方案，打回 product-design。若本节点被下游打回，先消化打回内容再复审。",
         "审核通过后将产物「后端Review结论」（审查范围、结论与遗留风险）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
@@ -139,8 +136,8 @@
       "description": "按 QA 文档与 API spec 编写并运行后端 API 集成测试；全部通过后提 PR、合并回主分支、删除分支并切回主分支。",
       "stage": "后端开发",
       "prompts": [
-        "基于后端分支与上游产物（spec-{slug}-api.md、qa 方案、contract、backend 方案），在 tests/api 编写或补齐后端 API 集成测试，覆盖验收标准、鉴权与多租户隔离、错误码与边界情况。",
-        "拉起 Aspire 整体技术栈（aspire start，或项目约定的等价方式），等待依赖就绪后运行后端 API 集成测试与必要的单元 / 架构测试；记录执行命令、环境与结果。测试不通过时调用 rejectCurrentNode 打回 backend-impl（若根因在方案则打回 tech-design）并附失败摘要。",
+        "基于后端分支与上游产物（产品方案、技术方案、实现方案与 API 集成测试 spec），在 tests/api 编写或补齐后端 API 集成测试，覆盖验收标准、鉴权与多租户隔离、错误码与边界情况。",
+        "拉起 Aspire 整体技术栈（aspire start，或项目约定的等价方式），等待依赖就绪后运行后端 API 集成测试与必要的单元 / 架构测试；记录执行命令、环境与结果。测试不通过时调用 rejectCurrentNode 打回 backend-impl（若根因在实现方案则打回 tech-design，技术方案/契约则打回 product-design）并附失败摘要。",
         "全部测试通过后执行交付：将后端分支提交完整，创建 base 为主分支 feature/{YYYYMMDD}-{slug} 的 PR；以 merge commit 合并该 PR 到主分支；删除后端分支（本地与远端）；切回主分支并拉取最新代码。如 gh 不可用或仓库无远端导致无法交付，调用 failCurrentNode 说明原因并等待人类指示。",
         "使用工作流工具将产物写入黑板：「后端PR」（PR 地址）、「后端QA结论」（测试命令、覆盖范围与通过情况）、「后端交付结果」（合并方式、删除的分支、当前主分支 HEAD）。然后调用 completeCurrentNode 完成本节点。"
       ],
@@ -165,9 +162,9 @@
       "description": "在 API 契约冻结且后端集成测试通过后，基于主分支切出前端分支完成前端实现与组件级单元测试。",
       "stage": "前端开发",
       "prompts": [
-        "阅读上游产物（contract、frontend 方案、UI 设计说明、产品方案）以及已合并的后端代码，从主分支 feature/{YYYYMMDD}-{slug} 切出前端分支 feature/{YYYYMMDD}-{slug}-frontend。",
-        "使用冻结的 API 契约与生成 / 既有客户端实现前端，服务范围：admin-web、agent-web；遵守 docs/engineering/frontend-rules.md、ui-ux-standards.md、common-rules.md 与项目所有 AGENTS.md，完成组件级单元测试。",
-        "完成开发并自测通过后提交到前端分支；本节点不创建 PR（交付动作在「前端交付」节点完成）。若发现契约或 UI 方案问题，调用 rejectCurrentNode 打回并说明原因（可用 targetNodeId 指定 tech-design）。",
+        "阅读上游产物（产品方案、技术方案、实现方案、UI 设计说明）以及已合并的后端代码，从主分支 feature/{YYYYMMDD}-{slug} 切出前端分支 feature/{YYYYMMDD}-{slug}-frontend。",
+        "使用技术方案中冻结的 API 契约与生成 / 既有客户端实现前端，服务范围：admin-web、agent-web；遵守 docs/engineering/frontend-rules.md、ui-ux-standards.md、common-rules.md 与项目所有 AGENTS.md，完成组件级单元测试。",
+        "完成开发并自测通过后提交到前端分支；本节点不创建 PR（交付动作在「前端交付」节点完成）。若发现契约或 UI 方案问题，调用 rejectCurrentNode 打回 product-design；若实现方案不可行，打回 tech-design，并说明原因。",
         "使用工作流工具将产物「前端分支」（分支名 + 变更摘要）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
@@ -189,8 +186,8 @@
       "description": "AI 审查前端实现、契约使用、可测试性、可访问性与权限处理；发现问题打回前端实现。",
       "stage": "前端开发",
       "prompts": [
-        "检出前端分支，阅读全部变更，结合 contract、frontend 方案、UI 设计与产品验收标准，审查：实现正确性与完整性、契约使用、组件单测、可访问性、权限处理与多租户边界、UI/UX 规范一致性。",
-        "发现任何问题时调用 rejectCurrentNode 打回并给出可执行的 review 意见；若问题根因在契约或技术方案，用 targetNodeId 打回 tech-design；若根因在产品方案，打回 product-design。若本节点被下游打回，先消化打回内容再复审。",
+        "检出前端分支，阅读全部变更，结合技术方案、实现方案、UI 设计与产品验收标准，审查：实现正确性与完整性、契约使用、组件单测、可访问性、权限处理与多租户边界、UI/UX 规范一致性。",
+        "发现任何问题时调用 rejectCurrentNode 打回并给出可执行的 review 意见；若问题根因在实现方案，用 targetNodeId 打回 tech-design；若根因在技术方案、契约或产品方案，打回 product-design。若本节点被下游打回，先消化打回内容再复审。",
         "审核通过后将产物「前端Review结论」（审查范围、结论与遗留风险）写入黑板，然后调用 completeCurrentNode 完成本节点。"
       ],
       "artifactTitles": [
@@ -212,7 +209,7 @@
       "description": "确认前端实现、组件级单元测试与类型检查通过后，提 PR、合并回主分支、删除分支并切回主分支。",
       "stage": "前端开发",
       "prompts": [
-        "基于前端分支与上游产物（frontend 方案、UI 设计、产品验收标准），确认实现完整且组件级单元测试、类型检查与构建均已通过；发现问题时调用 rejectCurrentNode 打回 frontend-impl（若根因在契约或方案则打回 tech-design）并附问题摘要。",
+        "基于前端分支与上游产物（产品方案、技术方案、实现方案、UI 设计、产品验收标准），确认实现完整且组件级单元测试、类型检查与构建均已通过；发现问题时调用 rejectCurrentNode 打回 frontend-impl（若根因在实现方案则打回 tech-design，技术方案/契约则打回 product-design）并附问题摘要。",
         "执行交付：将前端分支提交完整，创建 base 为主分支 feature/{YYYYMMDD}-{slug} 的 PR；以 merge commit 合并该 PR 到主分支；删除前端分支（本地与远端）；切回主分支并拉取最新代码。如 gh 不可用或仓库无远端导致无法交付，调用 failCurrentNode 说明原因并等待人类指示。",
         "使用工作流工具将产物写入黑板：「前端PR」（PR 地址）、「前端交付结果」（合并方式、删除的分支、当前主分支 HEAD）。然后调用 completeCurrentNode 完成本节点。"
       ],
