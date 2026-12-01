@@ -5,6 +5,7 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { McpServer } from '../models/mcp-server.js';
+import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { evictKeyById } from './key-cache.js';
 import { commandService } from './command.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
@@ -12,6 +13,8 @@ import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.
 export interface ControllerDefaultMcpInput {
   useAllEnabled: boolean;
   serverIds?: string[] | null;
+  /** 未传（undefined）时保留控制器既有自定义 MCP 配置（旧客户端兼容） */
+  customMcpServerIds?: string[] | null;
 }
 
 /** 云控制器（type=cloud）拒绝文案（契约错误表逐字；resolver 白名单透传的单一来源）。 */
@@ -169,6 +172,8 @@ export class ControllerService {
    * 保存控制器默认 MCP。
    * - useAllEnabled=true：忽略入参 serverIds 并归一为 []（保持动态跟随新增 MCP）
    * - useAllEnabled=false：serverIds 去重后逐个校验归属与启用状态，非法/停用/不存在统一 MCP_SERVER_NOT_FOUND
+   * - customMcpServerIds：与 useAllEnabled 独立（自定义 MCP 无启用开关）；去重后校验当前工作区可见，
+   *   非法/不可见统一 CUSTOM_MCP_SERVER_NOT_FOUND；未传时保留既有配置。
    */
   async setDefaultMcp(
     userId: string,
@@ -207,7 +212,32 @@ export class ControllerService {
       }
     }
 
-    controller.set('defaultMcp', { useAllEnabled, serverIds });
+    const existingDefaultMcp = (controller.defaultMcp ?? {}) as {
+      customMcpServerIds?: unknown[] | null;
+    };
+    let customMcpServerIds: string[] = (existingDefaultMcp.customMcpServerIds ?? []).map(String);
+    if (input.customMcpServerIds !== undefined) {
+      customMcpServerIds = Array.from(
+        new Set(
+          (input.customMcpServerIds ?? []).filter(
+            (id): id is string => typeof id === 'string' && id.length > 0,
+          ),
+        ),
+      );
+      if (customMcpServerIds.some((id) => !mongoose.isValidObjectId(id))) {
+        throw new Error('CUSTOM_MCP_SERVER_NOT_FOUND');
+      }
+      if (customMcpServerIds.length > 0) {
+        const visible = await CustomMcpServer.find({ _id: { $in: customMcpServerIds } })
+          .select('_id')
+          .lean();
+        if (visible.length !== customMcpServerIds.length) {
+          throw new Error('CUSTOM_MCP_SERVER_NOT_FOUND');
+        }
+      }
+    }
+
+    controller.set('defaultMcp', { useAllEnabled, serverIds, customMcpServerIds });
     await controller.save();
     return this.mapController(controller.toObject());
   }
@@ -216,6 +246,7 @@ export class ControllerService {
     const rawDefaultMcp = (controller.defaultMcp ?? {}) as {
       useAllEnabled?: boolean | null;
       serverIds?: unknown[] | null;
+      customMcpServerIds?: unknown[] | null;
     };
     return {
       id: (controller._id as mongoose.Types.ObjectId).toString(),
@@ -232,6 +263,7 @@ export class ControllerService {
       defaultMcp: {
         useAllEnabled: rawDefaultMcp.useAllEnabled !== false,
         serverIds: (rawDefaultMcp.serverIds ?? []).map((id) => String(id)),
+        customMcpServerIds: (rawDefaultMcp.customMcpServerIds ?? []).map((id) => String(id)),
       },
     };
   }

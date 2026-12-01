@@ -155,7 +155,8 @@ const testLog = createTestLogger();
 const childSpy = vi
   .spyOn(rootLogger, 'child')
   .mockImplementation((bindings) => testLog.logger.child(bindings));
-const { sessionService, resolveInitialMcpServerIds } = await import('./session.js');
+const { sessionService, resolveInitialMcpServerIds, resolveInitialCustomMcpServerIds } =
+  await import('./session.js');
 childSpy.mockRestore();
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
@@ -2847,6 +2848,40 @@ describe('resolveInitialMcpServerIds', () => {
   });
 });
 
+describe('resolveInitialCustomMcpServerIds', () => {
+  const visible = ['cmcp-a', 'cmcp-b'];
+
+  it('returns explicit ids as-is (including an explicit empty array)', () => {
+    expect(
+      resolveInitialCustomMcpServerIds(
+        { customMcpServerIds: ['cmcp-a'] },
+        ['cmcp-x'],
+        visible,
+      ),
+    ).toEqual(['cmcp-x']);
+    expect(
+      resolveInitialCustomMcpServerIds({ customMcpServerIds: ['cmcp-a'] }, [], visible),
+    ).toEqual([]);
+  });
+
+  it('injects configured defaults filtered by still-visible custom servers', () => {
+    expect(
+      resolveInitialCustomMcpServerIds(
+        { customMcpServerIds: ['cmcp-a', 'cmcp-deleted', 'cmcp-b'] },
+        undefined,
+        visible,
+      ),
+    ).toEqual(['cmcp-a', 'cmcp-b']);
+  });
+
+  it('returns an empty list when no defaults are configured', () => {
+    expect(resolveInitialCustomMcpServerIds(undefined, undefined, visible)).toEqual([]);
+    expect(resolveInitialCustomMcpServerIds({ customMcpServerIds: [] }, undefined, visible)).toEqual(
+      [],
+    );
+  });
+});
+
 describe('SessionService.create default MCP injection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -3005,6 +3040,67 @@ describe('SessionService.create default MCP injection', () => {
       userId: 'user-1',
       enabled: true,
     });
+  });
+
+  // #669 回归：控制器默认 MCP 需包含自定义 MCP，新建会话（未显式指定）自动注入。
+  it('#669: injects controller default custom MCP when customMcpServerIds is omitted', async () => {
+    setupCreateMocks();
+    const customId = '64b0000000000000000000c1';
+    vi.mocked(Controller.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        ...controller,
+        defaultMcp: { useAllEnabled: true, serverIds: [], customMcpServerIds: [customId] },
+      }),
+    } as never);
+    vi.mocked(McpServer.find).mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([]),
+    } as never);
+    vi.mocked(CustomMcpServer.find).mockReturnValue({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([{ _id: customId, name: 'custom-a' }]),
+    } as never);
+    vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({
+      token: 'tok',
+      serverNames: ['custom-a'],
+    } as never);
+
+    await sessionService.create('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'opencode',
+      workspaceId: 'ws-1',
+      mcpServerIds: [],
+    });
+
+    expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
+      'sess-1',
+      'user-1',
+      expect.any(Array),
+      undefined,
+      [{ id: customId, name: 'custom-a' }],
+      undefined,
+    );
+  });
+
+  it('#669: explicit empty customMcpServerIds opts out of controller defaults', async () => {
+    setupCreateMocks();
+    const customId = '64b0000000000000000000c1';
+    vi.mocked(Controller.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        ...controller,
+        defaultMcp: { useAllEnabled: true, serverIds: [], customMcpServerIds: [customId] },
+      }),
+    } as never);
+
+    await sessionService.create('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'opencode',
+      workspaceId: 'ws-1',
+      mcpServerIds: [],
+      customMcpServerIds: [],
+    });
+
+    expect(CustomMcpServer.find).not.toHaveBeenCalled();
   });
 });
 

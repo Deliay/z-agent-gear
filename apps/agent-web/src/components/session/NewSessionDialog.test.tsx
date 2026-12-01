@@ -268,7 +268,11 @@ async function renderSessionDialog(
     id: string
     name: string
     status: string
-    defaultMcp?: { useAllEnabled: boolean; serverIds: string[] } | null
+    defaultMcp?: {
+      useAllEnabled: boolean
+      serverIds: string[]
+      customMcpServerIds?: string[]
+    } | null
   }> = [{ id: 'ctrl-1', name: 'Controller 1', status: 'online' }],
 ) {
   render(
@@ -579,7 +583,7 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
     expect(args[5]).toEqual(['m1']);
   });
 
-  it('未勾选自定义 MCP 时第 10 参为 undefined（保持旧报文形状）', async () => {
+  it('未勾选自定义 MCP 时第 10 参为显式空数组（用户显式选择不注入）', async () => {
     mockDialogQueries({
       mcpServers: [{ id: 'm1', name: 'MCP A', enabled: true }],
       customMcpServers: [makeCustomMcp('cmcp-1', '内部文档 MCP', 'https://doc.example.com/mcp')],
@@ -589,7 +593,34 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
 
     const args = onCreate.mock.calls[0];
-    expect(args[9]).toBeUndefined();
+    expect(args[9]).toEqual([]);
+  });
+
+  // #669 回归：控制器默认自定义 MCP 需在新建会话时预选，并允许用户取消（显式 [] 覆盖默认）。
+  it('#669: 按控制器 defaultMcp.customMcpServerIds 预选，取消后显式传空数组', async () => {
+    mockDialogQueries({
+      mcpServers: [{ id: 'm1', name: 'MCP A', enabled: true }],
+      customMcpServers: [
+        makeCustomMcp('cmcp-1', '内部文档 MCP', 'https://doc.example.com/mcp'),
+        makeCustomMcp('cmcp-2', '内部聊天 MCP', 'https://chat.example.com/mcp'),
+      ],
+    });
+    const onCreate = await renderSessionDialog(vi.fn(), [
+      {
+        id: 'ctrl-1',
+        name: 'Controller 1',
+        status: 'online',
+        defaultMcp: { useAllEnabled: true, serverIds: [], customMcpServerIds: ['cmcp-2'] },
+      },
+    ]);
+
+    expect(screen.getByLabelText(/内部聊天 MCP/)).toBeChecked();
+    expect(screen.getByLabelText(/内部文档 MCP/)).not.toBeChecked();
+
+    fireEvent.click(screen.getByLabelText(/内部聊天 MCP/));
+    fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
+
+    expect(onCreate.mock.calls[0][9]).toEqual([]);
   });
 
   it('自定义 MCP 为空时展示「暂无自定义 MCP」', () => {

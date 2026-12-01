@@ -51,6 +51,7 @@ export const HOME_OVERVIEW = gql`
         defaultMcp {
           useAllEnabled
           serverIds
+          customMcpServerIds
         }
         gateways {
           gateways {

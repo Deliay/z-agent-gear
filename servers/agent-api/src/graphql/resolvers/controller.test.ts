@@ -34,6 +34,15 @@ vi.mock('../../models/mcp-server.js', () => ({
   },
 }));
 
+vi.mock('../../models/custom-mcp-server.js', () => ({
+  CustomMcpServer: {
+    find: vi.fn(() => ({
+      select: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue([]),
+    })),
+  },
+}));
+
 vi.mock('../../services/agent-gear-version.js', () => ({
   getLatestAgentGearVersion: vi.fn(),
 }));
@@ -41,6 +50,7 @@ vi.mock('../../services/agent-gear-version.js', () => ({
 import { controllerKeyService } from '../../services/controller-key.js';
 import { controllerService } from '../../services/controller.js';
 import { McpServer } from '../../models/mcp-server.js';
+import { CustomMcpServer } from '../../models/custom-mcp-server.js';
 import { getLatestAgentGearVersion } from '../../services/agent-gear-version.js';
 
 const mockContext = {
@@ -315,7 +325,7 @@ describe('Controller Resolvers', () => {
   describe('Controller.defaultMcp', () => {
     it('normalizes legacy rows without defaultMcp to useAllEnabled=true', async () => {
       const result = await controllerResolvers.Controller.defaultMcp({}, {}, mockContext);
-      expect(result).toEqual({ useAllEnabled: true, serverIds: [] });
+      expect(result).toEqual({ useAllEnabled: true, serverIds: [], customMcpServerIds: [] });
     });
 
     it('keeps useAllEnabled=false and filters deleted servers for display', async () => {
@@ -335,18 +345,67 @@ describe('Controller Resolvers', () => {
         mockContext,
       );
 
-      expect(result).toEqual({ useAllEnabled: false, serverIds: ['srv-1'] });
+      expect(result).toEqual({
+        useAllEnabled: false,
+        serverIds: ['srv-1'],
+        customMcpServerIds: [],
+      });
+    });
+
+    // #669 回归：自定义 MCP 默认项需输出，并剔除已删除项。
+    it('#669: outputs customMcpServerIds and filters deleted custom servers', async () => {
+      vi.mocked(McpServer.find).mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([{ _id: 'srv-1' }]),
+      } as never);
+      vi.mocked(CustomMcpServer.find).mockReturnValue({
+        select: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([{ _id: 'cmcp-1' }]),
+      } as never);
+
+      const result = await controllerResolvers.Controller.defaultMcp(
+        {
+          defaultMcp: {
+            useAllEnabled: false,
+            serverIds: ['srv-1'],
+            customMcpServerIds: ['cmcp-1', 'cmcp-deleted'],
+          },
+        },
+        {},
+        mockContext,
+      );
+
+      expect(CustomMcpServer.find).toHaveBeenCalledWith({
+        _id: { $in: ['cmcp-1', 'cmcp-deleted'] },
+      });
+      expect(result).toEqual({
+        useAllEnabled: false,
+        serverIds: ['srv-1'],
+        customMcpServerIds: ['cmcp-1'],
+      });
     });
   });
 
   describe('Mutation.setControllerDefaultMcp', () => {
     it('returns the updated controller and passes args through', async () => {
-      const controller = { id: 'ctrl1', defaultMcp: { useAllEnabled: false, serverIds: ['srv-1'] } };
+      const controller = {
+        id: 'ctrl1',
+        defaultMcp: {
+          useAllEnabled: false,
+          serverIds: ['srv-1'],
+          customMcpServerIds: ['cmcp-1'],
+        },
+      };
       vi.mocked(controllerService.setDefaultMcp).mockResolvedValue(controller);
 
       const result = await controllerResolvers.Mutation.setControllerDefaultMcp(
         {},
-        { controllerId: 'ctrl1', useAllEnabled: false, serverIds: ['srv-1'] },
+        {
+          controllerId: 'ctrl1',
+          useAllEnabled: false,
+          serverIds: ['srv-1'],
+          customMcpServerIds: ['cmcp-1'],
+        },
         mockContext,
       );
 
@@ -354,6 +413,7 @@ describe('Controller Resolvers', () => {
       expect(controllerService.setDefaultMcp).toHaveBeenCalledWith('user1', 'ctrl1', {
         useAllEnabled: false,
         serverIds: ['srv-1'],
+        customMcpServerIds: ['cmcp-1'],
       });
     });
 
