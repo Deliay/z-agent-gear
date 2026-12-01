@@ -205,8 +205,12 @@ pnpm run start   # Start production server
 ## SessionReview 与会话预览工具（#461）
 
 - **领域**：`models/session-review.ts`（`sessionreviews`，`tenantId` 声明 + `applyTenantScope`，无唯一索引）+
-  迁移 `023-session-reviews`（幂等建 `{userId,status,createdAt:-1}`、`{sessionId,status}`）；
-  查询一律 `actorFilter(userId)`（多租户二期口径）。集合矩阵在 `models/tenant-isolation.test.ts`
+  迁移 `023-session-reviews`（幂等建 `{userId,status,createdAt:-1}`、`{sessionId,status}`）+ 迁移
+  `034-session-review-tenant-backfill`（幂等回填存量 `tenantId` 对齐所属会话租户）；
+  归属查询一律 `userOwnedFilter(userId)` = `{ userId, tenantId: 当前租户 }`（无工作区上下文仅 `{ userId }`，
+  由插件注入 `tenantId=userId`）——**`userId` 为主键**，禁止仅按 `tenantId` 过滤（会放大为同租户成员互见），
+  也**不可用 `actorFilter`**（本集合未挂 workspace-scope 插件，空过滤会退化为无过滤）。
+  集合矩阵在 `models/tenant-isolation.test.ts`
   与 `TENANT_ID_COLLECTIONS`（迁移 013 的集合注册表，回填对新集合为 no-op）双注册（20 集合）。
 - **状态机**：PENDING →（submit PENDING CAS）APPROVED/REJECTED/COMMENTED；→（超时/会话结束 CAS）
   CANCELLED（`cancelReason: timeout | session_closed`）。CAS 未命中抛 `Review not found or already resolved`。

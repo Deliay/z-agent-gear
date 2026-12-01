@@ -1,6 +1,4 @@
 import { GraphQLError } from 'graphql';
-import mongoose from 'mongoose';
-import { Session } from '../../models/session.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { controllerService } from '../../services/controller.js';
 import { controllerWorkspaceService } from '../../services/controller-workspace.js';
@@ -10,6 +8,7 @@ import { configuredWorkflowService } from '../../services/workflow/configured.js
 import { workflowTemplateService } from '../../services/workflow/template.js';
 import { todoService } from '../../services/todo-service.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
+import { enrichSessionTitles } from '../../services/session-title.js';
 import { gatewayService } from '../../services/gateway.js';
 import { worktreeService } from '../../services/worktree.js';
 import { mapConfigured, mapInstance, mapTemplate } from './workflow.js';
@@ -107,17 +106,8 @@ export const homeResolvers = {
         degrade<Doc[]>(
           async () => {
             const reviews = (await sessionReviewService.listByUser(userId)) as unknown as Doc[];
-            const sessionIds = [
-              ...new Set(reviews.map((review) => String(review.sessionId)).filter((value) => mongoose.isValidObjectId(value))),
-            ];
-            const sessions = await Session.find({ _id: { $in: sessionIds } })
-              .select('title')
-              .lean();
-            const titleById = new Map(sessions.map((session) => [String(session._id), (session as Doc).title ?? null]));
-            return reviews.map((review) => ({
-              ...review,
-              sessionTitle: titleById.get(String(review.sessionId)) ?? null,
-            }));
+            // 与 sessionReview/sessionReviews 共用同一批量补数 helper（缺失会话为 null）
+            return enrichSessionTitles(reviews);
           },
           [],
           'sessionReviews',
