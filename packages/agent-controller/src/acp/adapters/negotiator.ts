@@ -75,7 +75,7 @@ function buildInitializeResult(
   let negotiatedVersion: AcpProtocolVersion = 1;
   let mismatch: AcpInitializeResult['mismatch'] = null;
 
-  if (rawVersion === 2) {
+  if (rawVersion === 2 && maxVersion >= 2) {
     negotiatedVersion = 2;
   } else if (rawVersion === 1 || rawVersion === null) {
     negotiatedVersion = 1;

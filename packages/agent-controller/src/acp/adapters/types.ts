@@ -72,7 +72,7 @@ export type AcpCreateElicitationInput =
 export interface AcpAdapterCallbacks {
   onUpdate: (update: acp.SessionUpdate) => void | Promise<void>;
   onStateUpdate: (update: { state: AcpSessionRunState; stopReason?: string | null }) => void;
-  onReplayComplete?: () => void;
+  onReplayComplete?: (params: { sessionId: string }) => void;
   onConfigOptionsUpdate?: (configOptions: SessionConfigOptionData[]) => void | Promise<void>;
   onRequestPermission: (params: AcpNormalizedPermissionRequest) => Promise<acp.RequestPermissionResponse>;
   onCreateElicitation: (params: AcpCreateElicitationInput) => Promise<acp.CreateElicitationResponse>;

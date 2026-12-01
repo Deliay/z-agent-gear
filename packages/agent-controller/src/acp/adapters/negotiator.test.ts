@@ -142,6 +142,30 @@ describe('negotiateProtocol', () => {
     });
   });
 
+  it('enforces ACP_MAX_PROTOCOL_VERSION=1 even if non-compliant agent replies protocolVersion=2', async () => {
+    process.env.ACP_MAX_PROTOCOL_VERSION = '1';
+    const { stream } = createMockStream((msg, push) => {
+      if ('method' in msg && 'id' in msg && msg.method === 'initialize') {
+        push({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: 2,
+            agentInfo: { name: 'stubborn-v2-agent', version: '2.0.0' },
+            agentCapabilities: {},
+          },
+        });
+      }
+    });
+
+    const result = await negotiateProtocol({ stream });
+    expect(result.adapter.protocolVersion).toBe(1);
+    expect(result.adapter.initializeResult.mismatch).toEqual({
+      expectedVersion: 1,
+      agentVersion: 2,
+    });
+  });
+
   it('preserves messages received before initialize response on adapted stream', async () => {
     const { stream } = createMockStream((msg, push) => {
       if ('method' in msg && 'id' in msg && msg.method === 'initialize') {

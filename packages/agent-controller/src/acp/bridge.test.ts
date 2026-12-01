@@ -1485,3 +1485,86 @@ describe('AcpSessionBridge - setConfigOption 布尔归一（T-CFG1~4）', () => 
     });
   });
 });
+
+describe('AcpSessionBridge - handleStateUpdate flush order', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    testLog = createTestLogger('acp-bridge-flush');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('flushes buffered text chunks before emitting acp:session:state(idle) and acp:prompt:complete', async () => {
+    const mockSocket = createMockSocket();
+    const mockSpawner = new MockAcpSpawner();
+    const bridge = new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-flush', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+
+    const internal = bridge as unknown as {
+      handleStateUpdate: (u: { state: 'idle' | 'running' | 'requires_action'; stopReason?: string | null }) => void;
+    };
+
+    internal.handleStateUpdate({ state: 'running' });
+
+    // Un-ID'd text chunk enters the 50ms debounce buffer
+    await bridge.sessionUpdate({
+      sessionId: 'acp-sess-1',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'buffered-final' },
+      },
+    } as never);
+
+    expect(mockSocket.emit).not.toHaveBeenCalledWith('acp:message', expect.anything());
+
+    internal.handleStateUpdate({ state: 'idle', stopReason: 'end_turn' });
+
+    const events = mockSocket.emit.mock.calls.map((c: unknown[]) => c[0]);
+    const msgIdx = events.indexOf('acp:message');
+    const idleIdx = mockSocket.emit.mock.calls.findIndex(
+      (c: unknown[]) => c[0] === 'acp:session:state' && (c[1] as { state: string }).state === 'idle',
+    );
+    const completeIdx = events.indexOf('acp:prompt:complete');
+
+    expect(msgIdx).toBeGreaterThanOrEqual(0);
+    expect(idleIdx).toBeGreaterThan(msgIdx);
+    expect(completeIdx).toBeGreaterThan(idleIdx);
+  });
+
+  it('ignores v2 user_message and user_message_chunk in live sessionUpdate', async () => {
+    const mockSocket = createMockSocket();
+    const mockSpawner = new MockAcpSpawner();
+    const bridge = new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-user-msg', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+
+    await bridge.sessionUpdate({
+      sessionId: 'acp-sess-1',
+      update: {
+        sessionUpdate: 'user_message',
+        messageId: 'u1',
+        content: [{ type: 'text', text: 'hello' }],
+      },
+    } as never);
+
+    await bridge.sessionUpdate({
+      sessionId: 'acp-sess-1',
+      update: {
+        sessionUpdate: 'user_message_chunk',
+        messageId: 'u1',
+        content: { type: 'text', text: 'hello' },
+      },
+    } as never);
+
+    expect(mockSocket.emit).not.toHaveBeenCalledWith('acp:message', expect.anything());
+  });
+});

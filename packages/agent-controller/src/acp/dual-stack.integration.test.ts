@@ -161,7 +161,13 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     await waitForEvent(
       emitted,
       'acp:message',
-      (d) => ((d.message as { content?: { text?: string } })?.content?.text ?? '').includes('echo:queued-after-perm'),
+      (d) => {
+        const msg = d.message as { content?: { text?: string } | Array<{ text?: string }> };
+        const text = Array.isArray(msg?.content)
+          ? msg.content.map((c) => c.text ?? '').join('')
+          : (msg?.content?.text ?? '');
+        return text.includes('echo:queued-after-perm');
+      },
     );
     await waitForEvent(emitted, 'acp:prompt:complete', () => {
       return emitted.filter((e) => e.event === 'acp:prompt:complete').length === 2;
@@ -229,9 +235,9 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     const loaded = await syncBridge.loadSession('v2-sess-1', tmpdir());
     expect(loaded.updates.length).toBeGreaterThanOrEqual(1);
     expect(loaded.updates[0].update).toMatchObject({
-      sessionUpdate: 'agent_message_chunk',
+      sessionUpdate: 'agent_message',
       messageId: 'hist-1',
-      content: { type: 'text', text: 'replayed-history' },
+      content: [{ type: 'text', text: 'replayed-history' }],
     });
 
     await syncBridge.deleteSession('v2-sess-1');

@@ -164,7 +164,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     const app = acpV2
       .client()
       .onNotification(acpV2.methods.client.session.update, async ({ params }) => {
-        await this.handleSessionUpdate(params.update);
+        await this.handleSessionUpdate(params.update, params.sessionId);
       })
       .onRequest(acpV2.methods.client.session.requestPermission, async ({ params }) => {
         const normalized = normalizePermissionSubject(params);
@@ -207,7 +207,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     return this.connection;
   }
 
-  private async handleSessionUpdate(update: acpV2.SessionUpdate): Promise<void> {
+  private async handleSessionUpdate(update: acpV2.SessionUpdate, sessionId?: string): Promise<void> {
     if (!this.callbacks || !update || typeof update !== 'object') return;
     const kind = update.sessionUpdate;
 
@@ -223,7 +223,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     }
 
     if (kind === 'replay_complete') {
-      this.callbacks.onReplayComplete?.();
+      this.callbacks.onReplayComplete?.({ sessionId: sessionId ?? '' });
       return;
     }
 
@@ -256,23 +256,13 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     }
 
     if (kind === 'agent_message' || kind === 'agent_thought' || kind === 'user_message') {
-      const msg = update as { messageId?: string; content?: unknown[] | null; _meta?: unknown };
-      const chunkKind =
-        kind === 'agent_message'
-          ? 'agent_message_chunk'
-          : kind === 'agent_thought'
-            ? 'agent_thought_chunk'
-            : 'user_message_chunk';
-      if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          await this.callbacks.onUpdate({
-            sessionUpdate: chunkKind,
-            content: block,
-            ...(msg.messageId ? { messageId: msg.messageId } : {}),
-            ...(msg._meta !== undefined ? { _meta: msg._meta } : {}),
-          } as unknown as acp.SessionUpdate);
-        }
-      }
+      const msg = update as { messageId?: string; content?: unknown; _meta?: unknown };
+      await this.callbacks.onUpdate({
+        sessionUpdate: kind,
+        ...(msg.messageId ? { messageId: msg.messageId } : {}),
+        ...(msg.content !== undefined ? { content: msg.content } : {}),
+        ...(msg._meta !== undefined ? { _meta: msg._meta } : {}),
+      } as unknown as acp.SessionUpdate);
       return;
     }
 

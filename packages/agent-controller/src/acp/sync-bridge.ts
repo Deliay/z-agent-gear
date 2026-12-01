@@ -34,6 +34,7 @@ export class AcpSyncBridge {
   private adapter: AcpProtocolAdapter | null = null;
   private updates: acp.SessionNotification[] = [];
   private resolveReplayComplete: (() => void) | null = null;
+  private activeReplaySessionId: string | null = null;
 
   constructor(options: AcpSyncBridgeOptions, spawner?: AcpSpawner) {
     this.spawner = spawner ?? new AcpSpawner({
@@ -60,9 +61,13 @@ export class AcpSyncBridge {
     adapter.connect(adaptedStream, {
       onUpdate: (update) => this.sessionUpdate({ sessionId: '', update }),
       onStateUpdate: () => {},
-      onReplayComplete: () => {
+      onReplayComplete: ({ sessionId }) => {
+        if (this.activeReplaySessionId && sessionId !== this.activeReplaySessionId) {
+          return;
+        }
         this.resolveReplayComplete?.();
         this.resolveReplayComplete = null;
+        this.activeReplaySessionId = null;
       },
       onRequestPermission: () => this.requestPermission(),
       onCreateElicitation: () => this.createElicitation(),
@@ -109,6 +114,7 @@ export class AcpSyncBridge {
     exitPromise.catch(() => {});
 
     if (this.adapter.protocolVersion === 2) {
+      this.activeReplaySessionId = sessionId;
       const replayCompletePromise = new Promise<void>((resolve) => {
         this.resolveReplayComplete = resolve;
       });
@@ -130,6 +136,7 @@ export class AcpSyncBridge {
         return { config: (res.raw ?? {}) as acp.LoadSessionResponse, updates: [...this.updates] };
       } finally {
         this.resolveReplayComplete = null;
+        this.activeReplaySessionId = null;
       }
     }
 

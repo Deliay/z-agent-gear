@@ -735,6 +735,10 @@ export class AcpSessionBridge extends EventEmitter {
     this.lastRunState = next;
     this.promptDispatching = false;
 
+    if ((prev === 'running' || prev === 'requires_action') && next === 'idle') {
+      this.flushTextBuffer();
+    }
+
     this.socket.emit('acp:session:state', {
       sessionId: this.sessionId,
       state: next,
@@ -745,7 +749,6 @@ export class AcpSessionBridge extends EventEmitter {
     if (prev === 'idle' && next === 'running') {
       this.socket.emit('acp:prompt:start', { sessionId: this.sessionId });
     } else if ((prev === 'running' || prev === 'requires_action') && next === 'idle') {
-      this.flushTextBuffer();
       this.socket.emit('acp:prompt:complete', {
         sessionId: this.sessionId,
         stopReason: update.stopReason ?? 'end_turn',
@@ -954,6 +957,9 @@ export class AcpSessionBridge extends EventEmitter {
 
   async sessionUpdate(params: acp.SessionNotification): Promise<void> {
     const update = params.update;
+    if ((update.sessionUpdate as string) === 'user_message') {
+      return;
+    }
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
         if (update.content.type === 'text') {

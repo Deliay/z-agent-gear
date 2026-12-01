@@ -327,13 +327,13 @@ Controller 转发 ACP 输出。
 | `type` | `string` | 是 | 消息类型（`text`/`tool_call`/`tool_result`/`plan`/`error`） |
 | `content` | `string` | 是 | 消息内容 |
 | `metadata` | `object` | 否 | 额外数据（如 tool name、status、v2 `toolCallId` upsert 元信息） |
-| `messageId` | `string` | 否 | ACP 消息 ID（Agent 提供时用于精确分组；v2 `user_message` / `agent_message` / `agent_thought` / `session_message` 稳定 `messageId` upsert 键） |
+| `messageId` | `string` | 否 | ACP 消息 ID（Agent 提供时用于精确分组；v2 `user_message` / `agent_message` / `agent_thought` 稳定 `messageId` upsert 键） |
 
 **v1/v2 `SessionUpdate` 归一化与前向兼容口径：**
 
-- **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought` / `session_message`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容。
+- **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容。
 - **工具调用块**：v2 `tool_call_update` / `tool_call_content_chunk` 携带稳定 `toolCallId` 执行 upsert 更新，并兼容 v1 `tool_call` / `tool_call_update`。
-- **前向兼容静默容忍**：对尚未在本期前端渲染的 Phase 2 变体（`subagent_update`、`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
+- **前向兼容静默容忍**：对尚未在本期前端渲染的 Phase 2 变体（`subagent_update`、`session_message`、`session_message_chunk`、`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
 
 **服务端行为：**
 
