@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { io as SocketIOClient, type Socket } from 'socket.io-client';
+import mongoose from 'mongoose';
 import { createFrontUser } from '../support/front-users.js';
 
 /**
@@ -10,8 +11,13 @@ import { createFrontUser } from '../support/front-users.js';
  * 非归属人拒绝。fake controller 应答 `acp:start` / `acp:authenticate` / `acp:logout`
  * （协议形态与 agent-gear 2.25.0 一致：请求与回执均带 `requestId`）。
  *
+ * Harness 认证优化（#664）：追加 T-API-HAO1~4，锁定前端徽标/悬停提示框所依赖的
+ * `authRequired` / `authMethods` 数据前提（认证成功后保留、登出后保留、无认证能力零渲染、
+ * 失败原因保留并重试）。
+ *
  * 需要 agent-api + controller-api + Redis 就绪，`INTERNAL_API_TOKEN`（开户）必填；
- * 未配置时整套 skip（与 tests/api 其它套件同口径）。
+ * 未配置时整套 skip（与 tests/api 其它套件同口径）。T-API-HAO1 的落库复核分支仅在
+ * 提供 `MONGODB_URI` 时执行（可选，缺省跳过）。
  */
 const GRAPHQL_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const API_BASE = GRAPHQL_URL.replace(/\/graphql\/?$/, '');
@@ -54,6 +60,7 @@ const SESSION_AUTH = `
   query SessionAuth($id: ID!) {
     session(id: $id) {
       id
+      status
       authRequired
       authMethods { id kind name description url }
     }
@@ -76,10 +83,41 @@ const LOGOUT = `
   }
 `;
 
-const AUTH_METHODS = [
+interface AuthMethodFixture {
+  id: string;
+  kind: string | null;
+  name: string | null;
+  description: string | null;
+  url: string | null;
+}
+
+// spec §3「数据准备」要求覆盖三形态：env_var（信息填写）/ terminal（终端指引）/ agent（授权链接）
+const AUTH_METHODS: AuthMethodFixture[] = [
   { id: 'env', kind: 'env_var', name: 'Environment', description: 'Set API key', url: null },
   { id: 'oauth', kind: 'agent', name: 'OAuth', description: null, url: 'https://example.com/auth' },
+  {
+    id: 'terminal',
+    kind: 'terminal',
+    name: '终端登录',
+    description: '在终端执行 login 命令并按提示完成授权',
+    url: null,
+  },
 ];
+
+/** 库内 authMethods 可能带 Mongoose 子文档 `_id`，按 GraphQL 契约字段归一后逐字段比对。 */
+function normalizeAuthMethods(methods: unknown): AuthMethodFixture[] {
+  if (!Array.isArray(methods)) return [];
+  return methods.map((method) => {
+    const record = method as Record<string, unknown>;
+    return {
+      id: String(record.id ?? ''),
+      kind: (record.kind as string | null | undefined) ?? null,
+      name: (record.name as string | null | undefined) ?? null,
+      description: (record.description as string | null | undefined) ?? null,
+      url: (record.url as string | null | undefined) ?? null,
+    };
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Fake controller：acp:start / acp:authenticate / acp:logout（协议与 agent-gear 2.25.0 一致）
@@ -95,7 +133,17 @@ interface FakeController {
   setLogoutOutcome: (outcome: { success: boolean; error?: string }) => void;
 }
 
-function registerFakeController(rawKey: string, hostname: string): Promise<FakeController> {
+interface FakeControllerOptions {
+  /** 声明认证方式；`null` = 不声明认证能力（T-API-HAO3：无徽标/无浮层的数据前提）。 */
+  authMethods?: AuthMethodFixture[] | null;
+}
+
+function registerFakeController(
+  rawKey: string,
+  hostname: string,
+  options: FakeControllerOptions = {},
+): Promise<FakeController> {
+  const declaredAuthMethods = options.authMethods === undefined ? AUTH_METHODS : options.authMethods;
   return new Promise((resolve, reject) => {
     const client = SocketIOClient(CONTROLLER_API_URL, {
       transports: ['websocket'],
@@ -130,10 +178,12 @@ function registerFakeController(rawKey: string, hostname: string): Promise<FakeC
         sessionId: data.sessionId,
         success: true,
         externalSessionId: `ext_${data.sessionId}`,
-        authMethods: AUTH_METHODS,
+        ...(declaredAuthMethods ? { authMethods: declaredAuthMethods } : {}),
       });
-      // 真实 agent-gear 在 initialize 后单独上行 acp:auth:required（落库 + session:auth → SSE）
-      client.emit('acp:auth:required', { sessionId: data.sessionId, authMethods: AUTH_METHODS });
+      if (declaredAuthMethods) {
+        // 真实 agent-gear 在 initialize 后单独上行 acp:auth:required（落库 + session:auth → SSE）
+        client.emit('acp:auth:required', { sessionId: data.sessionId, authMethods: declaredAuthMethods });
+      }
     });
 
     client.on('acp:authenticate', (data: { requestId: string; sessionId: string; methodId: string; input?: unknown }) => {
@@ -292,11 +342,20 @@ interface Fixture {
 
 const fixtures: FakeController[] = [];
 
-async function createFixture(tag: string): Promise<Fixture> {
+interface FixtureOptions extends FakeControllerOptions {
+  /** `false` 时不等 `authRequired=true`（无认证能力会话，T-API-HAO3）。 */
+  awaitAuthRequired?: boolean;
+}
+
+async function createFixture(tag: string, options: FixtureOptions = {}): Promise<Fixture> {
   const user = await createFrontUser();
   const keyRes = await gql(CREATE_KEY, { input: { name: `acpauth-${tag}`, type: 'local' } }, user.token);
   if (keyRes.errors) throw new Error(JSON.stringify(keyRes.errors));
-  const controller = await registerFakeController(keyRes.data.createControllerKey.rawKey, `acpauth-${tag}-host`);
+  const controller = await registerFakeController(
+    keyRes.data.createControllerKey.rawKey,
+    `acpauth-${tag}-host`,
+    options,
+  );
   fixtures.push(controller);
 
   const wsRes = await gql(CREATE_WORKSPACE, {
@@ -311,7 +370,9 @@ async function createFixture(tag: string): Promise<Fixture> {
   if (sessionRes.errors) throw new Error(JSON.stringify(sessionRes.errors));
   const sessionId = sessionRes.data.createSession.session.id as string;
 
-  await waitForAuthRequired(user.token, sessionId);
+  if (options.awaitAuthRequired !== false) {
+    await waitForAuthRequired(user.token, sessionId);
+  }
   return { token: user.token, userId: user.userId, controllerId: controller.controllerId, sessionId, controller };
 }
 
@@ -324,7 +385,30 @@ async function waitForAuthRequired(token: string, sessionId: string, attempts = 
   throw new Error('authRequired did not become true');
 }
 
-afterAll(() => {
+/** 等待 `acp:start:result` 落库（status=idling），用于「无认证能力会话」前提建立。 */
+async function waitForSessionIdling(token: string, sessionId: string, attempts = 40): Promise<void> {
+  for (let i = 0; i < attempts; i += 1) {
+    const res = await gql(SESSION_AUTH, { id: sessionId }, token);
+    if (res.data?.session?.status === 'idling') return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('session did not become idling');
+}
+
+/**
+ * 可选落库复核（spec §4.2 T-API-HAO1 分支③）：仅在提供 `MONGODB_URI` 时执行，
+ * 缺省返回 null 由用例跳过该分支（其余断言必须执行）。
+ */
+async function readSessionDoc(sessionId: string): Promise<Record<string, any> | null> {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) return null;
+  if (mongoose.connection.readyState === 0) await mongoose.connect(uri);
+  const db = mongoose.connection.db;
+  if (!db) throw new Error('MongoDB connection not ready');
+  return db.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+}
+
+afterAll(async () => {
   for (const controller of fixtures) {
     try {
       controller.disconnect();
@@ -332,12 +416,20 @@ afterAll(() => {
       /* 已断开 */
     }
   }
+  // 清理 mongoose 连接，避免可选 DB 分支留下 open handle
+  await mongoose.disconnect().catch(() => undefined);
 });
 
-describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
+describe('ACP Auth API（API-ACPAUTH）', () => {
   let secondUserToken = '';
 
   beforeAll(async () => {
+    // spec §3/§5：环境缺失必须显式报错终止，不得静默 skip 成「零用例通过」
+    if (!HAS_INTERNAL_TOKEN) {
+      throw new Error(
+        'INTERNAL_API_TOKEN is required for ACP Auth API suite（agent-api 内部开户端点 Bearer token）',
+      );
+    }
     secondUserToken = (await createFrontUser()).token;
   });
 
@@ -358,10 +450,7 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
 
     const authState = await gql(SESSION_AUTH, { id: sessionId }, token);
     expect(authState.data?.session?.authRequired).toBe(true);
-    expect(authState.data?.session?.authMethods).toEqual([
-      { id: 'env', kind: 'env_var', name: 'Environment', description: 'Set API key', url: null },
-      { id: 'oauth', kind: 'agent', name: 'OAuth', description: null, url: 'https://example.com/auth' },
-    ]);
+    expect(authState.data?.session?.authMethods).toEqual(AUTH_METHODS);
 
     const stream = await openSessionStream(token, sessionId);
     try {
@@ -389,7 +478,7 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
       const after = await gql(SESSION_AUTH, { id: sessionId }, token);
       expect(after.data?.session?.authRequired).toBe(false);
       // 认证成功后 authMethods 保留（D7）
-      expect(after.data?.session?.authMethods).toHaveLength(2);
+      expect(after.data?.session?.authMethods).toHaveLength(AUTH_METHODS.length);
     } finally {
       stream.close();
     }
@@ -438,11 +527,11 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
       const required = await stream.next(
         (event) => event.type === 'auth:required' && (event.data?.sessionId as string) === sessionId,
       );
-      expect(required.data?.authMethods).toHaveLength(2);
+      expect(required.data?.authMethods).toHaveLength(AUTH_METHODS.length);
 
       const after = await gql(SESSION_AUTH, { id: sessionId }, token);
       expect(after.data?.session?.authRequired).toBe(true);
-      expect(after.data?.session?.authMethods).toHaveLength(2);
+      expect(after.data?.session?.authMethods).toHaveLength(AUTH_METHODS.length);
 
       // 失败路径：error 逐字透传为 GraphQL error
       controller.setLogoutOutcome({ success: false, error: 'logout failed' });
@@ -451,5 +540,159 @@ describe.skipIf(!HAS_INTERNAL_TOKEN)('ACP Auth API（API-ACPAUTH）', () => {
     } finally {
       stream.close();
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // Harness 认证优化（#664）数据前提：徽标「未登录 / 已认证」与悬停提示框渲染
+  // -------------------------------------------------------------------------
+  describe('Harness 认证优化数据前提（T-API-HAO）', () => {
+    it('T-API-HAO1: 认证成功后 authRequired=false 且 authMethods 保留（「已认证」徽标与登出入口数据前提；DB 复核分支需 MONGODB_URI）', async () => {
+      const { token, sessionId } = await createFixture('hao1');
+
+      const before = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(before.data?.session?.authRequired).toBe(true);
+      expect(before.data?.session?.authMethods).toEqual(AUTH_METHODS);
+
+      const result = await gql(AUTHENTICATE, {
+        sessionId,
+        methodId: 'env',
+        input: { value: 'sk-hao1' },
+      }, token);
+      expect(result.data?.authenticateAcpSession).toEqual({
+        success: true,
+        authRequired: false,
+        error: null,
+      });
+
+      const after = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(after.data?.session?.authRequired).toBe(false);
+      // 契约 §3.1：认证成功后不清除 authMethods（「已认证」徽标与登出入口依赖其非空）
+      expect(after.data?.session?.authMethods).toEqual(AUTH_METHODS);
+
+      // 可选落库复核（提供 MONGODB_URI 时执行，缺省跳过该分支）
+      const doc = await readSessionDoc(sessionId);
+      if (doc) {
+        expect(doc.authRequired).toBe(false);
+        expect(normalizeAuthMethods(doc.authMethods)).toEqual(AUTH_METHODS);
+      }
+    });
+
+    it('T-API-HAO2: 认证成功→登出成功 authRequired false→true 翻转且 authMethods 全程保留（「未登录」徽标 + 悬停提示框内容数据齐备）', async () => {
+      const { token, sessionId } = await createFixture('hao2');
+
+      // 先认证成功建立 false 态（避免会话初始 true 直接登出时 no-op/写错 false 也能绿）
+      const authenticated = await gql(AUTHENTICATE, {
+        sessionId,
+        methodId: 'env',
+        input: { value: 'sk-hao2' },
+      }, token);
+      expect(authenticated.data?.authenticateAcpSession).toEqual({
+        success: true,
+        authRequired: false,
+        error: null,
+      });
+      const afterAuth = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(afterAuth.data?.session?.authRequired).toBe(false);
+      expect(afterAuth.data?.session?.authMethods).toEqual(AUTH_METHODS);
+
+      const docAfterAuth = await readSessionDoc(sessionId);
+      if (docAfterAuth) {
+        expect(docAfterAuth.authRequired).toBe(false);
+        expect(normalizeAuthMethods(docAfterAuth.authMethods)).toEqual(AUTH_METHODS);
+      }
+
+      const stream = await openSessionStream(token, sessionId);
+      try {
+        const ok = await gql(LOGOUT, { sessionId }, token);
+        expect(ok.errors).toBeUndefined();
+        expect(ok.data?.logoutAcpSession).toBe(true);
+
+        const required = await stream.next(
+          (event) => event.type === 'auth:required' && (event.data?.sessionId as string) === sessionId,
+        );
+        // SSE auth:required 载荷按契约字段逐字段与上行认证方式一致（悬停提示框内容数据前提）；
+        // controller-api 直出会话子文档会带 Mongoose `_id`，归一后比对契约字段。
+        expect(normalizeAuthMethods(required.data?.authMethods)).toEqual(AUTH_METHODS);
+
+        const after = await gql(SESSION_AUTH, { id: sessionId }, token);
+        expect(after.data?.session?.authRequired).toBe(true);
+        expect(after.data?.session?.authMethods).toEqual(AUTH_METHODS);
+
+        const docAfterLogout = await readSessionDoc(sessionId);
+        if (docAfterLogout) {
+          expect(docAfterLogout.authRequired).toBe(true);
+          expect(normalizeAuthMethods(docAfterLogout.authMethods)).toEqual(AUTH_METHODS);
+        }
+      } finally {
+        stream.close();
+      }
+    });
+
+    it('T-API-HAO3: 无认证能力会话（authMethods 空）authRequired 恒 false，认证调用不产生状态翻转', async () => {
+      const { token, sessionId } = await createFixture('hao3', {
+        authMethods: null,
+        awaitAuthRequired: false,
+      });
+
+      // createSession 只 publish acp:start 即返回；等 start result 落库（status=idling）再断言前提成立
+      await waitForSessionIdling(token, sessionId);
+
+      const before = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(before.data?.session?.status).toBe('idling');
+      expect(before.data?.session?.authRequired).toBe(false);
+      // 前端「无徽标无浮层」的数据前提：authMethods 为空（PRD §3.5）
+      expect(before.data?.session?.authMethods ?? []).toEqual([]);
+
+      const result = await gql(AUTHENTICATE, { sessionId, methodId: 'env' }, token);
+      expect(result.errors).toBeUndefined();
+      // 契约未定义「无 authMethods 会话用任意 methodId 认证」的成功语义，只锁定不翻转 authRequired
+      expect(result.data?.authenticateAcpSession).toMatchObject({ authRequired: false });
+
+      const after = await gql(SESSION_AUTH, { id: sessionId }, token);
+      expect(after.data?.session?.authRequired).toBe(false);
+      expect(after.data?.session?.authMethods ?? []).toEqual([]);
+    });
+
+    it('T-API-HAO4: 认证失败 SSE 保留 error 且 authRequired 保持 true，同会话重试成功翻 false', async () => {
+      const { token, sessionId, controller } = await createFixture('hao4');
+
+      const stream = await openSessionStream(token, sessionId);
+      try {
+        controller.setAuthOutcome({ success: false, error: 'invalid credentials' });
+        const failed = await gql(AUTHENTICATE, { sessionId, methodId: 'env' }, token);
+        expect(failed.data?.authenticateAcpSession).toEqual({
+          success: false,
+          authRequired: true,
+          error: 'invalid credentials',
+        });
+
+        // SSE auth:changed 携带逐字 error（提示框「失败原因保留可重试」前提）
+        const changed = await stream.next(
+          (event) => event.type === 'auth:changed' && (event.data?.sessionId as string) === sessionId,
+        );
+        expect(changed.data).toMatchObject({
+          sessionId,
+          authRequired: true,
+          error: 'invalid credentials',
+        });
+
+        const afterFailure = await gql(SESSION_AUTH, { id: sessionId }, token);
+        expect(afterFailure.data?.session?.authRequired).toBe(true);
+
+        // 重试路径零退化：同会话再次认证成功 → authRequired 翻 false
+        controller.setAuthOutcome({ success: true });
+        const retried = await gql(AUTHENTICATE, { sessionId, methodId: 'env' }, token);
+        expect(retried.data?.authenticateAcpSession).toEqual({
+          success: true,
+          authRequired: false,
+          error: null,
+        });
+
+        const afterRetry = await gql(SESSION_AUTH, { id: sessionId }, token);
+        expect(afterRetry.data?.session?.authRequired).toBe(false);
+      } finally {
+        stream.close();
+      }
+    });
   });
 });
