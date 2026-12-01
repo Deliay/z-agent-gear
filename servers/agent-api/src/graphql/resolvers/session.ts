@@ -8,6 +8,7 @@ import { featuresFromSnapshot } from '../../services/agent-capabilities.js';
 import { inferModelSource } from '../../services/model-source.js';
 import { cloudHostService } from '../../services/cloud-host-service.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
+import { enrichSessionTitles } from '../../services/session-title.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionAuthService } from '../../services/session-auth-service.js';
 import { harnessLoginService } from '../../services/harness-login-service.js';
@@ -274,20 +275,32 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionReviewService.findById(context.currentUser.id, args.id);
+      const review = await sessionReviewService.findById(context.currentUser.id, args.id);
+      if (!review) return null;
+      // 契约 §3.2 增量 2：详情查询同样补齐 sessionTitle（会话缺失为 null）
+      const [enriched] = await enrichSessionTitles([review]);
+      return enriched ?? review;
     },
     sessionReviews: async (
       _parent: unknown,
-      args: { status?: string; sessionId?: string },
+      args: { status?: string; statuses?: string[]; sessionId?: string },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionReviewService.listByUser(context.currentUser.id, {
+      // 契约 §3.2：status 与 statuses 互斥（传输层语义错误，不入 service）
+      if (args.status != null && args.statuses != null) {
+        throw new GraphQLError('Provide either status or statuses, not both', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      const reviews = await sessionReviewService.listByUser(context.currentUser.id, {
         status: args.status,
+        statuses: args.statuses,
         sessionId: args.sessionId,
       });
+      return enrichSessionTitles(reviews);
     },
     sessionFileContent: async (
       _parent: unknown,

@@ -182,6 +182,9 @@ export async function handleSessionPreviewToolRequest(
         const summary = typeof args.summary === 'string' ? args.summary : undefined;
         const review = await sessionReviewService.createForMcp({
           userId: caller.userId,
+          // MCP relay 链路无请求 ALS（无工作区上下文）：显式继承会话租户，
+          // 保证团队工作区下 Review 归属团队租户而非被 tenant-scope 回退成 userId。
+          ...(session.tenantId ? { tenantId: String(session.tenantId) } : {}),
           sessionId: caller.sessionId,
           controllerId: String(session.controllerId),
           files: resolved.value.files,

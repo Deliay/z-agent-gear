@@ -146,6 +146,53 @@ describe('CreateSessionInput.customMcpServerIds 契约对齐（Phase 3 / T-CF1�
   });
 });
 
+describe('Review 查询口径契约对齐（T-SR11 双写守卫）', () => {
+  function queryField(document: ReturnType<typeof parse>, fieldName: string) {
+    const definitions = document.definitions.filter(
+      (definition) =>
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Query',
+    );
+    for (const definition of definitions) {
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      const field = fields.find((entry) => entry.name.value === fieldName);
+      if (field) return field;
+    }
+    return undefined;
+  }
+
+  it('契约与 agent-api schema 均声明 sessionReviews(statuses: [SessionReviewStatus!])', () => {
+    const contract = parse(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+    const contractField = queryField(contract, 'sessionReviews');
+    expect(contractField).toBeDefined();
+
+    const document = parse(sessionTypeDefs);
+    const schemaField = queryField(document, 'sessionReviews');
+    expect(schemaField).toBeDefined();
+
+    for (const field of [contractField!, schemaField!]) {
+      const arg = field.arguments?.find((entry) => entry.name.value === 'statuses');
+      expect(arg).toBeDefined();
+      expect(print(arg!.type as never)).toBe('[SessionReviewStatus!]');
+    }
+  });
+
+  it('契约与 schema 的 sessionTitle 注释口径一致：三类查询统一补齐', () => {
+    const contract = readFileSync(
+      resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+      'utf-8',
+    );
+    const wording = 'homeOverview.sessionReviews / sessionReview(id) / sessionReviews 查询统一补齐';
+    expect(contract).toContain(wording);
+    expect(sessionTypeDefs).toContain(wording);
+  });
+});
+
 describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 双写守卫）', () => {
   it('契约与 agent-api GraphQL schema 均声明 additionalDirectories: [String!]', () => {
     const contract = readFileSync(
