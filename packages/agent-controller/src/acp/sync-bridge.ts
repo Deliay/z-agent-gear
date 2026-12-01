@@ -30,9 +30,9 @@ export interface AcpSyncBridgeOptions {
   cwd: string;
 }
 
-export class AcpSyncBridge implements acp.Client {
+export class AcpSyncBridge {
   private spawner: AcpSpawner;
-  private connection: acp.ClientSideConnection | null = null;
+  private connection: acp.ClientConnection | null = null;
   private updates: acp.SessionNotification[] = [];
   private capabilities: acp.AgentCapabilities | null = null;
 
@@ -46,16 +46,22 @@ export class AcpSyncBridge implements acp.Client {
   async connect(timeoutMs: number = CONNECT_TIMEOUT_MS): Promise<void> {
     this.spawner.start();
     const stream = acp.ndJsonStream(this.spawner.stdin, this.spawner.stdout);
-    this.connection = new acp.ClientSideConnection(() => this, stream);
+    const app = acp
+      .client()
+      .onNotification(acp.methods.client.session.update, async ({ params }) => this.sessionUpdate(params))
+      .onRequest(acp.methods.client.session.requestPermission, async () => this.requestPermission())
+      .onRequest(acp.methods.client.elicitation.create, async () => this.createElicitation())
+      .onNotification(acp.methods.client.elicitation.complete, async () => this.completeElicitation());
+    this.connection = app.connect(stream);
 
     const exitPromise = this.spawner.closed.then(() => {
       throw new Error('ACP process exited unexpectedly');
     });
     exitPromise.catch(() => {});
 
-    const initPromise = this.connection.initialize({
+    const initPromise = this.connection.agent.request(acp.methods.agent.initialize, {
       protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: CLIENT_CAPABILITIES,
+      clientCapabilities: CLIENT_CAPABILITIES as acp.ClientCapabilities,
       clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
     });
 
@@ -75,14 +81,17 @@ export class AcpSyncBridge implements acp.Client {
     if (!this.connection) {
       throw new Error('ACP connection not established');
     }
-    return this.connection.listSessions({ cwd, ...(cursor ? { cursor } : {}) });
+    return this.connection.agent.request(acp.methods.agent.session.list, {
+      cwd,
+      ...(cursor ? { cursor } : {}),
+    });
   }
 
   async deleteSession(sessionId: string): Promise<void> {
     if (!this.connection) {
       throw new Error('ACP connection not established');
     }
-    await this.connection.deleteSession({ sessionId });
+    await this.connection.agent.request(acp.methods.agent.session.delete, { sessionId });
   }
 
   async loadSession(
@@ -102,7 +111,7 @@ export class AcpSyncBridge implements acp.Client {
 
     const config = await withTimeout(
       Promise.race([
-        this.connection!.loadSession({
+        this.connection!.agent.request(acp.methods.agent.session.load, {
           cwd,
           sessionId,
           mcpServers: [],
@@ -112,12 +121,12 @@ export class AcpSyncBridge implements acp.Client {
       timeoutMs,
       `ACP load-session timed out after ${timeoutMs}ms`,
     );
-    return { config, updates: [...this.updates] };
+    return { config: (config ?? {}) as acp.LoadSessionResponse, updates: [...this.updates] };
   }
 
   async disconnect(sessionId?: string): Promise<void> {
     if (sessionId) {
-      await this.connection?.closeSession({ sessionId }).catch(() => {});
+      await this.connection?.agent.request(acp.methods.agent.session.close, { sessionId }).catch(() => {});
     }
     this.spawner.stop();
   }

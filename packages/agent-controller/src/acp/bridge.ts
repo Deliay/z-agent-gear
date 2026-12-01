@@ -269,7 +269,7 @@ function toAuthMethods(authMethods: acp.AuthMethod[] | undefined): AcpAuthMethod
   });
 }
 
-export class AcpSessionBridge extends EventEmitter implements acp.Client {
+export class AcpSessionBridge extends EventEmitter {
   private spawner: AcpSpawner;
   private socket: Socket;
   private sessionId: string;
@@ -281,7 +281,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   private mcpPort: number | undefined;
   private initialModeId: string | undefined;
   private initialModelId: string | undefined;
-  private connection: acp.ClientSideConnection | null = null;
+  private connection: acp.ClientConnection | null = null;
   private acpSessionId: string | null = null;
   private activePrompt: Promise<acp.PromptResponse> | null = null;
   private inputQueue: QueuedInput[] = [];
@@ -387,7 +387,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       await this.initConnection();
       const mcpServers = this.resolveMcpServers();
       this.logMcpServersForSession('session/new', mcpServers);
-      const result = await this.connection!.newSession({
+      const result = await this.connection!.agent.request(acp.methods.agent.session.new, {
         cwd: this.cwd,
         mcpServers,
         additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
@@ -420,7 +420,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       await this.initConnection();
       const mcpServers = this.resolveMcpServers();
       this.logMcpServersForSession('session/resume', mcpServers);
-      const result = await this.connection!.resumeSession({
+      const result = await this.connection!.agent.request(acp.methods.agent.session.resume, {
         sessionId: externalSessionId,
         cwd: this.cwd,
         mcpServers,
@@ -437,7 +437,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       // resumeSession may fail if agent doesn't support session.resume
       // fallback to newSession
       try {
-        const result = await this.connection!.newSession({
+        const result = await this.connection!.agent.request(acp.methods.agent.session.new, {
           cwd: this.cwd,
           mcpServers: this.resolveMcpServers(),
           additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
@@ -469,8 +469,8 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
         // 5s timeout for cancel/closeSession to prevent hanging（结束后清理 timer，避免拖住事件循环）
         await Promise.race([
           (async () => {
-            await this.connection!.cancel({ sessionId: this.acpSessionId! });
-            await this.connection!.closeSession({ sessionId: this.acpSessionId! });
+            await this.connection!.agent.notify(acp.methods.agent.session.cancel, { sessionId: this.acpSessionId! });
+            await this.connection!.agent.request(acp.methods.agent.session.close, { sessionId: this.acpSessionId! });
           })(),
           new Promise<void>((resolve) => { stopTimer = setTimeout(resolve, 5000); }),
         ]);
@@ -531,7 +531,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
 
   cancel(): void {
     if (this.acpSessionId && this.connection) {
-      this.connection.cancel({ sessionId: this.acpSessionId });
+      this.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: this.acpSessionId });
     }
   }
 
@@ -544,7 +544,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       await this.setConfigOption(modeConfig.id, modeId);
       return;
     }
-    await this.connection.setSessionMode({
+    await this.connection.agent.request(acp.methods.agent.session.setMode, {
       sessionId: this.acpSessionId,
       modeId,
     });
@@ -729,7 +729,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
         wireValue = normalized === 'true';
       }
     }
-    const response = await this.connection.setSessionConfigOption({
+    const response = await this.connection.agent.request(acp.methods.agent.session.setConfigOption, {
       sessionId: this.acpSessionId,
       configId,
       ...(typeof wireValue === 'boolean' ? { value: wireValue, type: 'boolean' as const } : { value: wireValue }),
@@ -752,21 +752,24 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     // 契约 §2.26：`input` 承载认证所需用户输入（如环境变量值），凭据仅内存透传，
     // 不落库、不进日志。SDK 1.9.0 的 AuthenticateRequest 类型尚未声明 `input`，
     // 按原始 wire 透传（Agent 侧按 schema 自行消费，未知字段忽略）。
-    await this.connection.authenticate({ methodId, input } as unknown as acp.AuthenticateRequest);
+    await this.connection.agent.request(
+      acp.methods.agent.authenticate,
+      { methodId, input } as unknown as acp.AuthenticateRequest,
+    );
   }
 
   async logout(): Promise<void> {
     if (!this.connection) {
       throw new Error('ACP bridge is not initialized');
     }
-    await this.connection.logout({});
+    await this.connection.agent.request(acp.methods.agent.logout, {});
   }
 
   async deleteSession(): Promise<void> {
     if (!this.connection || !this.acpSessionId) {
       throw new Error('ACP bridge is not initialized');
     }
-    await this.connection.deleteSession({ sessionId: this.acpSessionId });
+    await this.connection.agent.request(acp.methods.agent.session.delete, { sessionId: this.acpSessionId });
   }
 
   getConfigOptions(): SessionConfigOptionData[] {
@@ -803,7 +806,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
 
     // session.prompt：一条 prompt 一个 span（流式 chunk 不逐条开 span）
     await withSpan('session.prompt', { sessionId: this.sessionId }, async (span) => {
-      this.activePrompt = this.connection!.prompt({
+      this.activePrompt = this.connection!.agent.request(acp.methods.agent.session.prompt, {
         sessionId: this.acpSessionId!,
         prompt,
       });
@@ -836,10 +839,16 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     const input = this.spawner.stdin;
     const output = this.spawner.stdout;
     const stream = acp.ndJsonStream(input, output);
-    this.connection = new acp.ClientSideConnection(() => this, stream);
-    const result = await this.connection.initialize({
+    const app = acp
+      .client()
+      .onNotification(acp.methods.client.session.update, async ({ params }) => this.sessionUpdate(params))
+      .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => this.requestPermission(params))
+      .onRequest(acp.methods.client.elicitation.create, async ({ params }) => this.createElicitation(params))
+      .onNotification(acp.methods.client.elicitation.complete, async ({ params }) => this.completeElicitation(params));
+    this.connection = app.connect(stream);
+    const result = await this.connection.agent.request(acp.methods.agent.initialize, {
       protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: CLIENT_CAPABILITIES,
+      clientCapabilities: CLIENT_CAPABILITIES as acp.ClientCapabilities,
       clientInfo: {
         name: 'agent-gear',
         version: CONTROLLER_VERSION,

@@ -18,14 +18,46 @@ function buildMockConn() {
 
 let mockConnInstance = buildMockConn();
 
-vi.mock('@agentclientprotocol/sdk', () => ({
-  ndJsonStream: vi.fn(() => ({})),
-  ClientSideConnection: vi.fn(function () { return mockConnInstance; }),
-  CreateElicitationRequest: {
-    isForm: (v: { mode?: string }) => v.mode === 'form',
-    isUrl: (v: { mode?: string }) => v.mode === 'url',
-  },
-}));
+vi.mock('@agentclientprotocol/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentclientprotocol/sdk')>();
+  return {
+    ...actual,
+    ndJsonStream: vi.fn(() => ({})),
+    client: vi.fn(() => ({
+      onNotification() { return this; },
+      onRequest() { return this; },
+      connect: vi.fn(() => ({
+        agent: {
+          request: (method: string, params: unknown) => {
+            switch (method) {
+              case actual.methods.agent.initialize: return mockConnInstance.initialize(params);
+              case actual.methods.agent.session.new: return mockConnInstance.newSession(params);
+              case actual.methods.agent.session.resume: return mockConnInstance.resumeSession(params);
+              case actual.methods.agent.session.prompt: return mockConnInstance.prompt(params);
+              case actual.methods.agent.session.close: return mockConnInstance.closeSession(params);
+              case actual.methods.agent.session.setMode: return mockConnInstance.setSessionMode(params);
+              case actual.methods.agent.session.setConfigOption: return mockConnInstance.setSessionConfigOption(params);
+              case actual.methods.agent.authenticate: return mockConnInstance.authenticate(params);
+              case actual.methods.agent.logout: return mockConnInstance.logout(params);
+              default: return Promise.resolve({});
+            }
+          },
+          notify: (method: string, params: unknown) => {
+            if (method === actual.methods.agent.session.cancel) return mockConnInstance.cancel(params);
+            return Promise.resolve();
+          },
+        },
+        close: vi.fn(),
+        closed: Promise.resolve(),
+        signal: new AbortController().signal,
+      })),
+    })),
+    CreateElicitationRequest: {
+      isForm: (v: { mode?: string }) => v.mode === 'form',
+      isUrl: (v: { mode?: string }) => v.mode === 'url',
+    },
+  };
+});
 
 import { AcpSessionBridge, extractConfigOptions } from '../../src/acp/bridge.js';
 import { createTestLogger, type TestLogger } from '../../src/observability/testing.js';

@@ -20,14 +20,47 @@ const { mockNewSession, mockResumeSession, mockInitialize, mockClientSideConnect
   return { mockNewSession, mockResumeSession, mockInitialize, mockClientSideConnection, mockSetSessionConfigOption };
 });
 
-vi.mock('@agentclientprotocol/sdk', () => ({
-  ndJsonStream: vi.fn(() => ({})),
-  ClientSideConnection: mockClientSideConnection,
-  CreateElicitationRequest: {
-    isForm: vi.fn((params: { mode?: string }) => params?.mode === 'form'),
-    isUrl: vi.fn((params: { mode?: string }) => params?.mode === 'url'),
-  },
-}));
+vi.mock('@agentclientprotocol/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentclientprotocol/sdk')>();
+  return {
+    ...actual,
+    ndJsonStream: vi.fn(() => ({})),
+    client: vi.fn(() => ({
+      onNotification() { return this; },
+      onRequest() { return this; },
+      connect: vi.fn(() => {
+        const conn = mockClientSideConnection();
+        return {
+          agent: {
+            request: (method: string, params: unknown) => {
+              switch (method) {
+                case actual.methods.agent.initialize: return conn.initialize(params);
+                case actual.methods.agent.session.new: return conn.newSession(params);
+                case actual.methods.agent.session.resume: return conn.resumeSession(params);
+                case actual.methods.agent.session.prompt: return conn.prompt(params);
+                case actual.methods.agent.session.close: return conn.closeSession(params);
+                case actual.methods.agent.session.setMode: return conn.setSessionMode(params);
+                case actual.methods.agent.session.setConfigOption: return conn.setSessionConfigOption(params);
+                default: return Promise.resolve({});
+              }
+            },
+            notify: (method: string, params: unknown) => {
+              if (method === actual.methods.agent.session.cancel) return conn.cancel(params);
+              return Promise.resolve();
+            },
+          },
+          close: vi.fn(),
+          closed: Promise.resolve(),
+          signal: new AbortController().signal,
+        };
+      }),
+    })),
+    CreateElicitationRequest: {
+      isForm: vi.fn((params: { mode?: string }) => params?.mode === 'form'),
+      isUrl: vi.fn((params: { mode?: string }) => params?.mode === 'url'),
+    },
+  };
+});
 
 import { AcpSessionBridge } from './bridge.js';
 import { CLIENT_CAPABILITIES, FEATURE_IDS } from './capabilities.js';
@@ -1021,9 +1054,9 @@ describe('AcpSessionBridge - elicitation observability', () => {
     bridge.on('acp:stopped', localStopped);
     await bridge.start();
     const connection = (bridge as unknown as {
-      connection: { cancel: ReturnType<typeof vi.fn> };
+      connection: { agent: { notify: ReturnType<typeof vi.fn> } };
     }).connection;
-    connection.cancel.mockReturnValue(new Promise(() => {}));
+    connection.agent.notify = vi.fn(() => new Promise(() => {}));
     mockSocket.emit.mockClear();
 
     const first = bridge.stop();
@@ -1041,9 +1074,9 @@ describe('AcpSessionBridge - elicitation observability', () => {
     bridge.on('acp:stopped', localStopped);
     await bridge.start();
     const connection = (bridge as unknown as {
-      connection: { cancel: ReturnType<typeof vi.fn> };
+      connection: { agent: { notify: ReturnType<typeof vi.fn> } };
     }).connection;
-    connection.cancel.mockReturnValue(new Promise(() => {}));
+    connection.agent.notify = vi.fn(() => new Promise(() => {}));
     mockSocket.emit.mockClear();
 
     const first = bridge.stop();
@@ -1087,9 +1120,9 @@ describe('AcpSessionBridge - elicitation observability', () => {
 
     // 模拟 cancel 永久挂起：若 settle 在 5s race 之后，下面的 await 会超时
     const connection = (bridge as unknown as {
-      connection: { cancel: ReturnType<typeof vi.fn> };
+      connection: { agent: { notify: ReturnType<typeof vi.fn> } };
     }).connection;
-    connection.cancel.mockReturnValue(new Promise(() => {}));
+    connection.agent.notify = vi.fn(() => new Promise(() => {}));
 
     const stopPromise = bridge.stop();
     expect(await promise).toEqual({ action: 'cancel' });
