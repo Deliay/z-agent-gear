@@ -10,7 +10,7 @@ type: Permanent
 **创建日期**: 2026-12-01
 **作者**: ZeroAsh Agent
 
-> 本文档为 [Issue #686](https://github.com/Deliay/z-agent-gear/issues/686) 的产品方案，是 [[20261128-workgroup.md]]（一期）、[[20261129-workgroup-optimization.md]]（#614）、[[20261130-workgroup-optimization.md]]（#648）的增量迭代；按「一需求一产品文档」惯例独立成文，领域模型随本文档同步更新。
+> 本文档为 [Issue #686](https://github.com/Deliay/z-agent-gear/issues/686) 的产品方案，是 [[../released/20261128-workgroup.md]]（一期）、[[../released/20261129-workgroup-optimization.md]]（#614）、[[../released/20261130-workgroup-optimization.md]]（#648）的增量迭代；按「一需求一产品文档」惯例独立成文，领域模型随本文档同步更新。
 
 ## 一、背景与目标
 
@@ -210,7 +210,7 @@ flowchart TD
 ## 六、相关文档
 
 - [GitHub Issue #686 — 工作组优化](https://github.com/Deliay/z-agent-gear/issues/686)
-- [[20261128-workgroup.md]] — Workgroup（工作组）一期 PRD
-- [[20261129-workgroup-optimization.md]] — Workgroup 优化（用户建组 · 消息即时触达 · `@人类` 角色）PRD
-- [[20261130-workgroup-optimization.md]] — Workgroup 优化二期（编排检索 · 成员配置 · 归档折叠 · Worktree 管理）PRD
+- [[../released/20261128-workgroup.md]] — Workgroup（工作组）一期 PRD
+- [[../released/20261129-workgroup-optimization.md]] — Workgroup 优化（用户建组 · 消息即时触达 · `@人类` 角色）PRD
+- [[../released/20261130-workgroup-optimization.md]] — Workgroup 优化二期（编排检索 · 成员配置 · 归档折叠 · Worktree 管理）PRD
 - [[../knowledges/domain/C0-工作群组/00-上下文概览.md]] — 工作群组领域模型（随本文档同步更新）
