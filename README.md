@@ -15,21 +15,19 @@ z-agent-gear/
 │   ├── cloud-controller/    # Node.js + Express + Socket.IO + K8s 云端工作容器控制器
 │   └── controller-api/      # Node.js + Express + Socket.IO 后端
 ├── packages/
-│   └── agent-controller/    # Node.js CLI 客户端
+│   ├── agent-controller/    # Node.js CLI 客户端（agent-gear）
+│   └── observability/       # 共享日志与可观测性模块
 ├── deploy/                  # 部署产物
+│   ├── images/archiver/     # 云存储归档器镜像
 │   ├── images/worker/       # 默认工作容器镜像（Dockerfile / entrypoint / BUILD.md）
 │   └── k8s/                 # cloud-controller K8s 部署 manifest
 ├── aspire/
 │   ├── manifest/            # Docker Compose 部署产物
 │   └── AgentGear.AppHost/   # .NET Aspire 服务编排
 ├── docs/
-│   ├── product/             # 产品文档
-│   │   ├── draft/
-│   │   ├── reviewed/
-│   │   ├── shipping/
-│   │   └── released/
-│   └── engineering/          # 开发规范
-│       └── proposals/
+│   ├── product/             # 产品文档（draft / reviewed / shipping / released）
+│   ├── engineering/         # 工程规范、design / prototypes / proposals / plan / acceptance
+│   └── knowledges/domain/   # 领域模型知识库（仓库内建知识库）
 ├── contracts/               # API 契约文件
 └── tests/                   # 集成/E2E 测试
 ```
