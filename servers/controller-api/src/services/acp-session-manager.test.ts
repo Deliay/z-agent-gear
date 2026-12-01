@@ -1071,7 +1071,7 @@ describe('ACPSessionManager', () => {
 
       expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: 'sess-1', status: 'running' },
-        { status: 'idling' },
+        { status: 'idling', requiresAction: false },
       );
       expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"idling"'));
     });
@@ -1095,7 +1095,7 @@ describe('ACPSessionManager', () => {
 
       expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: 'sess-1', status: 'running' },
-        { status: 'idling' },
+        { status: 'idling', requiresAction: false },
       );
       expect(mockRedis.publish).not.toHaveBeenCalled();
     });

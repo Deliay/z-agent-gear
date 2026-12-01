@@ -589,12 +589,15 @@ export class ACPSessionManager {
   async handlePromptComplete(sessionId: string, stopReason: string): Promise<void> {
     const result = await Session.findOneAndUpdate(
       { _id: sessionId, status: 'running' },
-      { status: 'idling' },
+      { status: 'idling', requiresAction: false },
     );
     if (result) {
       // promptCompleted 标记：区分「turn 结束落 idling」与「start 落 idling」，
       // agent-api 据此检测工作流节点会话的空闲停滞（节点未推进但 turn 已结束）
-      await this.publishStatus(sessionId, 'idling', undefined, { promptCompleted: true });
+      await this.publishStatus(sessionId, 'idling', undefined, {
+        promptCompleted: true,
+        requiresAction: false,
+      });
     }
   }
 

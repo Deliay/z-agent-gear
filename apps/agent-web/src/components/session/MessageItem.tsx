@@ -73,8 +73,17 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
       case 'user_message':
       case 'agent_message_chunk':
       case 'user_message_chunk': {
-        const content = (acpUpdate as { content?: { type?: string; text?: string } }).content;
-        return content?.type === 'text' ? (content.text ?? '') : '';
+        const rawContent = (acpUpdate as { content?: unknown }).content;
+        const blocks = Array.isArray(rawContent) ? rawContent : [rawContent];
+        return blocks
+          .map((block) => {
+            if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+              const text = (block as { text?: unknown }).text;
+              return typeof text === 'string' ? text : '';
+            }
+            return '';
+          })
+          .join('');
       }
       case 'tool_call': {
         const title = (acpUpdate as { title?: unknown }).title;

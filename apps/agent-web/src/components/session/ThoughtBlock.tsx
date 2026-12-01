@@ -11,7 +11,18 @@ interface ThoughtBlockProps {
 
 export default function ThoughtBlock({ chunks, createdAt, expanded, onExpandedChange }: ThoughtBlockProps) {
   const text = chunks
-    .map((chunk) => (chunk.content.type === 'text' ? chunk.content.text : ''))
+    .flatMap((chunk) => {
+      const content = (chunk as { content?: unknown }).content;
+      if (!content) return [];
+      const blocks = Array.isArray(content) ? content : [content];
+      return blocks.map((block) => {
+        if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+          const t = (block as { text?: unknown }).text;
+          return typeof t === 'string' ? t : '';
+        }
+        return '';
+      });
+    })
     .join('');
 
   if (!text) return null;
