@@ -6,20 +6,26 @@ const { mockNewSession, mockInitialize } = vi.hoisted(() => {
   return { mockNewSession, mockInitialize };
 });
 
-vi.mock('@agentclientprotocol/sdk', () => ({
-  ndJsonStream: vi.fn(() => ({})),
-  ClientSideConnection: vi.fn(function () {
-    return {
-      initialize: mockInitialize,
-      newSession: mockNewSession,
-      prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
-      cancel: vi.fn().mockResolvedValue(undefined),
-      closeSession: vi.fn().mockResolvedValue({}),
-      setSessionMode: vi.fn().mockResolvedValue({}),
-      setSessionConfigOption: vi.fn().mockResolvedValue({}),
-    };
-  }),
-}));
+vi.mock('@agentclientprotocol/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentclientprotocol/sdk')>();
+  const mockAgent = {
+    request: vi.fn((method: string, params: unknown) => {
+      if (method === actual.methods.agent.initialize) return mockInitialize(params);
+      if (method === actual.methods.agent.session.new) return mockNewSession(params);
+      return Promise.resolve({});
+    }),
+    notify: vi.fn().mockResolvedValue(undefined),
+  };
+  return {
+    ...actual,
+    ndJsonStream: vi.fn(() => ({})),
+    client: vi.fn(() => ({
+      onNotification() { return this; },
+      onRequest() { return this; },
+      connect: vi.fn(() => ({ agent: mockAgent, close: vi.fn(), closed: Promise.resolve(), signal: new AbortController().signal })),
+    })),
+  };
+});
 
 const mockSpawnerStop = vi.fn();
 vi.mock('./spawner.js', () => ({

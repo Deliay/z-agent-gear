@@ -1,12 +1,11 @@
 import * as acp from '@agentclientprotocol/sdk';
 import { AcpSpawner } from './spawner.js';
-import { CLIENT_CAPABILITIES } from './capabilities.js';
+import { negotiateProtocol } from './adapters/negotiator.js';
+import type { AcpProtocolAdapter } from './adapters/types.js';
 import { logger } from '../observability/logger.js';
-import { CONTROLLER_VERSION } from '../version.js';
 
 const log = logger.child({ component: 'acp-sync-bridge' });
 
-const ACP_PROTOCOL_VERSION = 1;
 const CONNECT_TIMEOUT_MS = 30_000;
 const LOAD_SESSION_TIMEOUT_MS = 120_000;
 
@@ -30,11 +29,12 @@ export interface AcpSyncBridgeOptions {
   cwd: string;
 }
 
-export class AcpSyncBridge implements acp.Client {
+export class AcpSyncBridge {
   private spawner: AcpSpawner;
-  private connection: acp.ClientSideConnection | null = null;
+  private adapter: AcpProtocolAdapter | null = null;
   private updates: acp.SessionNotification[] = [];
-  private capabilities: acp.AgentCapabilities | null = null;
+  private resolveReplayComplete: (() => void) | null = null;
+  private activeReplaySessionId: string | null = null;
 
   constructor(options: AcpSyncBridgeOptions, spawner?: AcpSpawner) {
     this.spawner = spawner ?? new AcpSpawner({
@@ -46,43 +46,53 @@ export class AcpSyncBridge implements acp.Client {
   async connect(timeoutMs: number = CONNECT_TIMEOUT_MS): Promise<void> {
     this.spawner.start();
     const stream = acp.ndJsonStream(this.spawner.stdin, this.spawner.stdout);
-    this.connection = new acp.ClientSideConnection(() => this, stream);
 
     const exitPromise = this.spawner.closed.then(() => {
       throw new Error('ACP process exited unexpectedly');
     });
     exitPromise.catch(() => {});
 
-    const initPromise = this.connection.initialize({
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: CLIENT_CAPABILITIES,
-      clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
+    const { adapter, stream: adaptedStream } = await negotiateProtocol({
+      stream,
+      timeoutMs,
+      exitPromise,
     });
 
-    const result = await withTimeout(
-      Promise.race([initPromise, exitPromise]),
-      timeoutMs,
-      `ACP connect timed out after ${timeoutMs}ms`,
-    );
-    this.capabilities = result.agentCapabilities ?? null;
+    adapter.connect(adaptedStream, {
+      onUpdate: (update) => this.sessionUpdate({ sessionId: '', update }),
+      onStateUpdate: () => {},
+      onReplayComplete: ({ sessionId }) => {
+        if (this.activeReplaySessionId && sessionId !== this.activeReplaySessionId) {
+          return;
+        }
+        this.resolveReplayComplete?.();
+        this.resolveReplayComplete = null;
+        this.activeReplaySessionId = null;
+      },
+      onRequestPermission: () => this.requestPermission(),
+      onCreateElicitation: () => this.createElicitation(),
+      onCompleteElicitation: () => this.completeElicitation(),
+    });
+
+    this.adapter = adapter;
   }
 
   supportsDelete(): boolean {
-    return Boolean(this.capabilities?.sessionCapabilities?.delete);
+    return this.adapter?.initializeResult.supportsDelete ?? false;
   }
 
   async listSessions(cwd: string, cursor?: string | null): Promise<acp.ListSessionsResponse> {
-    if (!this.connection) {
+    if (!this.adapter) {
       throw new Error('ACP connection not established');
     }
-    return this.connection.listSessions({ cwd, ...(cursor ? { cursor } : {}) });
+    return this.adapter.listSessions(cwd, cursor);
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    if (!this.connection) {
+    if (!this.adapter) {
       throw new Error('ACP connection not established');
     }
-    await this.connection.deleteSession({ sessionId });
+    await this.adapter.deleteSession(sessionId);
   }
 
   async loadSession(
@@ -93,6 +103,9 @@ export class AcpSyncBridge implements acp.Client {
     config: acp.LoadSessionResponse;
     updates: acp.SessionNotification[];
   }> {
+    if (!this.adapter) {
+      throw new Error('ACP connection not established');
+    }
     this.updates = [];
 
     const exitPromise = this.spawner.closed.then(() => {
@@ -100,25 +113,50 @@ export class AcpSyncBridge implements acp.Client {
     });
     exitPromise.catch(() => {});
 
-    const config = await withTimeout(
+    if (this.adapter.protocolVersion === 2) {
+      this.activeReplaySessionId = sessionId;
+      const replayCompletePromise = new Promise<void>((resolve) => {
+        this.resolveReplayComplete = resolve;
+      });
+      const resumePromise = this.adapter.resumeSession({
+        sessionId,
+        cwd,
+        mcpServers: [],
+        replayFrom: { type: 'start' },
+      });
+      try {
+        const [res] = await withTimeout(
+          Promise.race([
+            Promise.all([resumePromise, replayCompletePromise]),
+            exitPromise,
+          ]),
+          timeoutMs,
+          `ACP load-session timed out after ${timeoutMs}ms`,
+        );
+        return { config: (res.raw ?? {}) as acp.LoadSessionResponse, updates: [...this.updates] };
+      } finally {
+        this.resolveReplayComplete = null;
+        this.activeReplaySessionId = null;
+      }
+    }
+
+    const { config } = await withTimeout(
       Promise.race([
-        this.connection!.loadSession({
-          cwd,
-          sessionId,
-          mcpServers: [],
-        }),
+        this.adapter.loadSession(sessionId, cwd),
         exitPromise,
       ]),
       timeoutMs,
       `ACP load-session timed out after ${timeoutMs}ms`,
     );
-    return { config, updates: [...this.updates] };
+    return { config: (config ?? {}) as acp.LoadSessionResponse, updates: [...this.updates] };
   }
 
   async disconnect(sessionId?: string): Promise<void> {
-    if (sessionId) {
-      await this.connection?.closeSession({ sessionId }).catch(() => {});
+    if (sessionId && this.adapter) {
+      await this.adapter.closeSession(sessionId).catch(() => {});
     }
+    this.adapter?.close();
+    this.adapter = null;
     this.spawner.stop();
   }
 

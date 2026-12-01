@@ -419,7 +419,15 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         setSseLoading(false);
       } else if (data.type === 'message') {
         setSseLoading(false);
-        setMessages((prev) => [...prev, data.data]);
+        setMessages((prev) => {
+          const idx = prev.findIndex((m) => m.id === data.data.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = data.data;
+            return next;
+          }
+          return [...prev, data.data];
+        });
         if (data.data.direction === 'output') {
           setSending(false);
         }

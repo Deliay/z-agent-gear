@@ -35,20 +35,26 @@ function mergeMessageSegments(messages: AcpMessage[]): MessageSegment[] {
   };
   for (const msg of messages) {
     const parsed = parseSessionUpdate(msg.content);
+    const updateType = parsed && 'sessionUpdate' in parsed ? (parsed.sessionUpdate as string) : undefined;
     if (
       parsed &&
-      'sessionUpdate' in parsed &&
-      (parsed.sessionUpdate === 'agent_message_chunk' || parsed.sessionUpdate === 'user_message_chunk') &&
+      (updateType === 'agent_message_chunk' ||
+        updateType === 'user_message_chunk' ||
+        updateType === 'agent_message' ||
+        updateType === 'user_message') &&
       'content' in parsed
     ) {
       const content = (parsed as { content?: unknown }).content;
-      if (content && typeof content === 'object' && 'type' in content) {
-        const block = content as ContentBlock;
-        if (block.type === 'text') {
-          buffer += block.text || '';
-        } else {
-          flush();
-          segments.push({ type: 'content', block });
+      const blocks = Array.isArray(content) ? content : [content];
+      for (const item of blocks) {
+        if (item && typeof item === 'object' && 'type' in item) {
+          const block = item as ContentBlock;
+          if (block.type === 'text') {
+            buffer += block.text || '';
+          } else {
+            flush();
+            segments.push({ type: 'content', block });
+          }
         }
       }
     }
@@ -356,7 +362,14 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                 return (
                   <ThoughtBlock
                     key={groupKey}
-                    chunks={group.messages.map((m) => parseSessionUpdate(m.content)).filter((p): p is ContentChunk & { sessionUpdate: 'agent_thought_chunk' } => p !== null && p.sessionUpdate === 'agent_thought_chunk')}
+                    chunks={group.messages
+                      .map((m) => parseSessionUpdate(m.content))
+                      .filter(
+                        (p): p is ContentChunk & { sessionUpdate: 'agent_thought_chunk' } =>
+                          p !== null &&
+                          ((p.sessionUpdate as string) === 'agent_thought_chunk' ||
+                            (p.sessionUpdate as string) === 'agent_thought'),
+                      )}
                     createdAt={group.messages[0]?.createdAt}
                     expanded={expanded}
                     onExpandedChange={handleExpandedChange}

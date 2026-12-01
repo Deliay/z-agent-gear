@@ -445,17 +445,20 @@ export class ACPSessionManager {
     const rawContent = message;
     const messageId = (message as Record<string, unknown>).messageId as string | undefined;
 
+    const sessionUpdate = message.sessionUpdate as string;
     let type: string;
-    switch (message.sessionUpdate) {
+    switch (sessionUpdate) {
+      case 'agent_message':
+      case 'user_message':
+      case 'agent_thought':
       case 'agent_message_chunk':
       case 'user_message_chunk':
       case 'agent_thought_chunk':
         type = 'text';
         break;
       case 'tool_call':
-        type = 'tool_call';
-        break;
       case 'tool_call_update':
+      case 'tool_call_content_chunk':
         type = 'tool_call';
         break;
       case 'plan':
@@ -470,13 +473,37 @@ export class ACPSessionManager {
         break;
     }
 
-    const acpMessage = await AcpMessage.create({
-      sessionId,
-      direction: 'output' as const,
-      type: type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error',
-      content: rawContent,
-      ...(messageId ? { messageId } : {}),
-    });
+    const isSnapshotUpsert =
+      typeof messageId === 'string' &&
+      messageId.length > 0 &&
+      (sessionUpdate === 'agent_message' ||
+        sessionUpdate === 'agent_thought' ||
+        sessionUpdate === 'user_message');
+
+    const acpMessage = isSnapshotUpsert
+      ? await AcpMessage.findOneAndUpdate(
+          {
+            sessionId,
+            messageId,
+            direction: 'output',
+            'content.sessionUpdate': sessionUpdate,
+          },
+          {
+            $set: {
+              type: type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error',
+              content: rawContent,
+              messageId,
+            },
+          },
+          { upsert: true, new: true },
+        )
+      : await AcpMessage.create({
+          sessionId,
+          direction: 'output' as const,
+          type: type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error',
+          content: rawContent,
+          ...(messageId ? { messageId } : {}),
+        });
 
     const doc = acpMessage.toObject() as Record<string, unknown>;
     await this.publishMessage(sessionId, {
@@ -562,13 +589,87 @@ export class ACPSessionManager {
   async handlePromptComplete(sessionId: string, stopReason: string): Promise<void> {
     const result = await Session.findOneAndUpdate(
       { _id: sessionId, status: 'running' },
-      { status: 'idling' },
+      { status: 'idling', requiresAction: false },
     );
     if (result) {
       // promptCompleted 标记：区分「turn 结束落 idling」与「start 落 idling」，
       // agent-api 据此检测工作流节点会话的空闲停滞（节点未推进但 turn 已结束）
-      await this.publishStatus(sessionId, 'idling', undefined, { promptCompleted: true });
+      await this.publishStatus(sessionId, 'idling', undefined, {
+        promptCompleted: true,
+        requiresAction: false,
+      });
     }
+  }
+
+  async handleSessionState(
+    sessionId: string,
+    payload: {
+      sessionId: string;
+      state: 'idle' | 'running' | 'requires_action';
+      stopReason?: string | null;
+      protocolVersion: 1 | 2;
+    },
+  ): Promise<void> {
+    if (payload.state === 'running') {
+      const result = await Session.findOneAndUpdate(
+        {
+          _id: sessionId,
+          $or: [
+            { status: 'idling' },
+            { status: 'running', requiresAction: true },
+          ],
+        },
+        { status: 'running', requiresAction: false },
+      );
+      if (result) {
+        await this.publishStatus(sessionId, 'running', undefined, { requiresAction: false });
+      }
+      return;
+    }
+
+    if (payload.state === 'requires_action') {
+      const result = await Session.findOneAndUpdate(
+        {
+          _id: sessionId,
+          $or: [
+            { status: 'idling' },
+            { status: 'running', requiresAction: { $ne: true } },
+          ],
+        },
+        { status: 'running', requiresAction: true },
+      );
+      if (result) {
+        await this.publishStatus(sessionId, 'running', undefined, { requiresAction: true });
+      }
+      return;
+    }
+
+    if (payload.state === 'idle') {
+      const result = await Session.findOneAndUpdate(
+        { _id: sessionId, status: 'running' },
+        { status: 'idling', requiresAction: false },
+      );
+      if (result) {
+        await this.publishStatus(sessionId, 'idling', undefined, {
+          promptCompleted: true,
+          requiresAction: false,
+        });
+        return;
+      }
+
+      // 若 acp:prompt:complete 先于 acp:session:state 将 status 置为 idling，
+      // 仅补清 requiresAction 标记，不得重复发送 promptCompleted: true。
+      const cleared = await Session.findOneAndUpdate(
+        { _id: sessionId, status: 'idling', requiresAction: true },
+        { requiresAction: false },
+      );
+      if (cleared) {
+        await this.publishStatus(sessionId, 'idling', undefined, { requiresAction: false });
+      }
+      return;
+    }
+
+    this.logger.debug({ sessionId, state: payload.state }, 'ignoring unknown acp:session:state');
   }
 
   private async handleControllerDisconnect(sessionId: string): Promise<void> {
@@ -1103,6 +1204,7 @@ export class ACPSessionManager {
       if (extra.currentModelId) payload.currentModelId = extra.currentModelId;
       if (Array.isArray(extra.configOptions) && extra.configOptions.length) payload.configOptions = extra.configOptions;
       if (extra.promptCompleted === true) payload.promptCompleted = true;
+      if (typeof extra.requiresAction === 'boolean') payload.requiresAction = extra.requiresAction;
       if (extra.initialConfigError) payload.initialConfigError = extra.initialConfigError;
       if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;

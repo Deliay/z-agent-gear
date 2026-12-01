@@ -56,20 +56,24 @@ export function groupMessages(messages: AcpMessage[]): MessageGroup[] {
 
   for (const message of messages) {
     const parsed = parseSessionUpdate(message.content);
-    const sessionUpdateType = parsed?.sessionUpdate;
+    const sessionUpdateType = parsed?.sessionUpdate as string | undefined;
     const raw = parsed as Record<string, unknown> | null;
     const chunkMessageId = raw?.messageId as string | undefined;
     const toolCallId = raw?.toolCallId as string | undefined;
 
     let groupType: MessageGroup['type'];
 
-    if (sessionUpdateType === 'user_message_chunk') {
+    if (sessionUpdateType === 'user_message_chunk' || sessionUpdateType === 'user_message') {
       groupType = 'user_message';
-    } else if (sessionUpdateType === 'agent_message_chunk') {
+    } else if (sessionUpdateType === 'agent_message_chunk' || sessionUpdateType === 'agent_message') {
       groupType = 'agent_message';
-    } else if (sessionUpdateType === 'agent_thought_chunk') {
+    } else if (sessionUpdateType === 'agent_thought_chunk' || sessionUpdateType === 'agent_thought') {
       groupType = 'thought';
-    } else if (sessionUpdateType === 'tool_call' || sessionUpdateType === 'tool_call_update') {
+    } else if (
+      sessionUpdateType === 'tool_call' ||
+      sessionUpdateType === 'tool_call_update' ||
+      sessionUpdateType === 'tool_call_content_chunk'
+    ) {
       const p = parsed as Record<string, unknown>;
       const kind = p.kind as string | undefined;
       const rawInput = p.rawInput;

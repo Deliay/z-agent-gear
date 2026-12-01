@@ -7,11 +7,23 @@ import {
   normalizeCapabilities,
   type AgentCapabilitySnapshot,
 } from './capabilities.js';
+import { negotiateProtocol } from './adapters/negotiator.js';
+import { extractConfigOptions } from './adapters/config-helpers.js';
+import type {
+  AcpAuthMethodData,
+  AcpNormalizedPermissionRequest,
+  AcpProtocolAdapter,
+  AcpProtocolVersion,
+  AcpSessionInitResult,
+  AcpSessionRunState,
+  SessionConfigOptionData,
+} from './adapters/types.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
 import { CONTROLLER_VERSION } from '../version.js';
 
-const ACP_PROTOCOL_VERSION = 1;
+export type { SessionConfigOptionData, AcpAuthMethodData, AcpSessionRunState };
+export { extractConfigOptions };
 
 /** 问询/授权兜底超时 = controller-api 权威超时 + 5s race 余量（提问 30 分钟 / 权限审批 15 分钟） */
 const ELICITATION_FALLBACK_TIMEOUT_MS = 1_805_000;
@@ -36,6 +48,8 @@ export interface AcpBridgeOptions {
   /** 会话初始化时应用的工作模式/模型（工作流节点配置；不提供则使用 harness 默认） */
   initialModeId?: string;
   initialModelId?: string;
+  /** 可选协议版本上限覆盖（默认读 ACP_MAX_PROTOCOL_VERSION，缺省 2） */
+  maxProtocolVersion?: AcpProtocolVersion;
   /** 注入 logger（测试用）；缺省进程级单例，`component: 'acp-bridge'` + `sessionId` 字段化。 */
   logger?: ObservationLogger;
 }
@@ -59,23 +73,6 @@ export interface AcpPromptPart {
   title?: string;
   description?: string;
   size?: number;
-}
-
-export interface SessionConfigOptionData {
-  id: string;
-  name: string;
-  description?: string | null;
-  category?: string | null;
-  type: 'select' | 'boolean';
-  currentValue: string | null;
-  options: Array<{ value: string; name?: string }>;
-}
-
-export interface AcpAuthMethodData {
-  id: string;
-  kind: 'env_var' | 'terminal' | 'agent' | null;
-  description?: string | null;
-  url?: string | null;
 }
 
 export interface AcpInitializedPayload {
@@ -149,41 +146,6 @@ function toMcpEndpointServers(
   }));
 }
 
-export function extractConfigOptions(
-  configOptions: acp.SessionConfigOption[] | null | undefined,
-): SessionConfigOptionData[] {
-  if (!configOptions) return [];
-  return configOptions.map((opt) => {
-    const base = {
-      id: opt.id,
-      name: opt.name,
-      description: opt.description ?? null,
-      category: opt.category ?? null,
-    };
-    if (opt.type === 'boolean') {
-      return {
-        ...base,
-        type: 'boolean' as const,
-        currentValue: String(opt.currentValue),
-        options: [],
-      };
-    }
-    const options = Array.isArray(opt.options)
-      ? (opt.options as Array<acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup>).flatMap((o) =>
-          'group' in o
-            ? o.options.map((inner) => ({ value: inner.value, name: `${o.name}/${inner.name}` }))
-            : [{ value: o.value, name: o.name }],
-        )
-      : [];
-    return {
-      ...base,
-      type: 'select' as const,
-      currentValue: opt.currentValue,
-      options,
-    };
-  });
-}
-
 /**
  * 把 AcpPromptPart 映射为 ACP ContentBlock（契约 §2.6）。
  * 非文本类型与 text/image 同口径保序；未知类型降级为文本块（防御旧上游）。
@@ -249,27 +211,7 @@ function extractConfigModels(
   return { availableModels, currentModelId, currentModel: current };
 }
 
-function toAuthMethods(authMethods: acp.AuthMethod[] | undefined): AcpAuthMethodData[] {
-  if (!authMethods || authMethods.length === 0) return [];
-  return authMethods.map((m) => {
-    if ('type' in m) {
-      // SDK 1.9.0 起 AuthMethod 仅声明 terminal/agent 变体（env_var 变体已移除），
-      // 但线上 Agent 仍可能下发 env_var：按原始 wire 值判定，行为与旧版一致。
-      const wireType = (m as { type?: string }).type;
-      const kind = wireType === 'env_var' ? 'env_var' : wireType === 'terminal' ? 'terminal' : 'agent';
-      return {
-        id: m.id,
-        kind,
-        description: (m as { description?: string | null }).description ?? null,
-        url: (m as { url?: string | null }).url ?? null,
-      };
-    }
-    // AuthMethodAgent 无 type 字段（SDK 1.3.0），是默认认证方式
-    return { id: m.id, kind: 'agent', description: null, url: null };
-  });
-}
-
-export class AcpSessionBridge extends EventEmitter implements acp.Client {
+export class AcpSessionBridge extends EventEmitter {
   private spawner: AcpSpawner;
   private socket: Socket;
   private sessionId: string;
@@ -281,9 +223,11 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   private mcpPort: number | undefined;
   private initialModeId: string | undefined;
   private initialModelId: string | undefined;
-  private connection: acp.ClientSideConnection | null = null;
+  private maxProtocolVersion: AcpProtocolVersion | undefined;
+  private adapter: AcpProtocolAdapter | null = null;
   private acpSessionId: string | null = null;
-  private activePrompt: Promise<acp.PromptResponse> | null = null;
+  private lastRunState: AcpSessionRunState = 'idle';
+  private promptDispatching = false;
   private inputQueue: QueuedInput[] = [];
   private textChunkBuffer = '';
   private textChunkMessageId: string | null | undefined;
@@ -342,6 +286,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     this.mcpPort = options.mcpPort;
     this.initialModeId = options.initialModeId;
     this.initialModelId = options.initialModelId;
+    this.maxProtocolVersion = options.maxProtocolVersion;
     this.spawner = spawner ?? new AcpSpawner({ sessionId: options.sessionId, cwd: options.cwd });
   }
 
@@ -387,12 +332,12 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       await this.initConnection();
       const mcpServers = this.resolveMcpServers();
       this.logMcpServersForSession('session/new', mcpServers);
-      const result = await this.connection!.newSession({
+      const result = await this.adapter!.newSession({
         cwd: this.cwd,
         mcpServers,
         additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
       });
-      this.acpSessionId = result.sessionId;
+      this.acpSessionId = result.acpSessionId;
       this.initializing = false;
 
       this.absorbSessionConfigOptions(result);
@@ -420,11 +365,14 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       await this.initConnection();
       const mcpServers = this.resolveMcpServers();
       this.logMcpServersForSession('session/resume', mcpServers);
-      const result = await this.connection!.resumeSession({
+      const result = await this.adapter!.resumeSession({
         sessionId: externalSessionId,
         cwd: this.cwd,
         mcpServers,
         additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
+        // v2: omit replayFrom (null) so persisted history is not replayed & duplicated,
+        // while still honoring current state_update snapshot.
+        replayFrom: null,
       });
       this.acpSessionId = externalSessionId;
       this.initializing = false;
@@ -437,12 +385,12 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       // resumeSession may fail if agent doesn't support session.resume
       // fallback to newSession
       try {
-        const result = await this.connection!.newSession({
+        const result = await this.adapter!.newSession({
           cwd: this.cwd,
           mcpServers: this.resolveMcpServers(),
           additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
         });
-        this.acpSessionId = result.sessionId;
+        this.acpSessionId = result.acpSessionId;
         this.initializing = false;
 
         this.absorbSessionConfigOptions(result);
@@ -457,7 +405,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
 
   async stop(options: { silent?: boolean } = {}): Promise<void> {
     if (options.silent) this.silentStop = true;
-    this.activePrompt = null;
+    this.promptDispatching = false;
     this.inputQueue = [];
     // 会话关闭：所有在途问询/授权必须先同步收敛（在 cancel/closeSession 的 5s race 之前），
     // 否则 race 窗口内 1805s/905s timer 仍可能迟到发 timeout。
@@ -465,12 +413,12 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     this.clearPendingInitialConfig();
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (this.acpSessionId && this.connection) {
+      if (this.acpSessionId && this.adapter) {
         // 5s timeout for cancel/closeSession to prevent hanging（结束后清理 timer，避免拖住事件循环）
         await Promise.race([
           (async () => {
-            await this.connection!.cancel({ sessionId: this.acpSessionId! });
-            await this.connection!.closeSession({ sessionId: this.acpSessionId! });
+            await this.adapter!.cancelSession(this.acpSessionId!);
+            await this.adapter!.closeSession(this.acpSessionId!);
           })(),
           new Promise<void>((resolve) => { stopTimer = setTimeout(resolve, 5000); }),
         ]);
@@ -478,6 +426,8 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     } catch { /* ignore */ } finally {
       if (stopTimer) clearTimeout(stopTimer);
     }
+    this.adapter?.close();
+    this.adapter = null;
     this.spawner.stop();
     this.emitStopped('user_close', undefined, options.silent);
   }
@@ -530,13 +480,13 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   }
 
   cancel(): void {
-    if (this.acpSessionId && this.connection) {
-      this.connection.cancel({ sessionId: this.acpSessionId });
+    if (this.acpSessionId && this.adapter) {
+      void this.adapter.cancelSession(this.acpSessionId);
     }
   }
 
   async setMode(modeId: string): Promise<void> {
-    if (!this.connection || !this.acpSessionId) return;
+    if (!this.adapter || !this.acpSessionId) return;
     const modeConfig = findConfigByCategory(this.configOptions, 'mode');
     if (modeConfig) {
       // 配置项通道：Agent 提供 configOptions 时以配置项为准；复用 setConfigOption
@@ -544,14 +494,11 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       await this.setConfigOption(modeConfig.id, modeId);
       return;
     }
-    await this.connection.setSessionMode({
-      sessionId: this.acpSessionId,
-      modeId,
-    });
+    await this.adapter.setMode(this.acpSessionId, modeId);
   }
 
   async setModel(modelId: string): Promise<void> {
-    if (!this.connection || !this.acpSessionId) return;
+    if (!this.adapter || !this.acpSessionId) return;
     const modelConfig = findConfigByCategory(this.configOptions, 'model');
     if (modelConfig) {
       await this.setConfigOption(modelConfig.id, modelId);
@@ -716,57 +663,48 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   }
 
   async setConfigOption(configId: string, value: string | boolean): Promise<acp.SetSessionConfigOptionResponse> {
-    if (!this.connection || !this.acpSessionId) {
+    if (!this.adapter || !this.acpSessionId) {
       throw new Error('ACP bridge is not initialized');
     }
     // 布尔配置项按本地快照二次归一：兼容旧上游（agent-api 未转换时）传 'true'/'false' 字符串；
     // 无定义信息时维持字符串原样（零回归）。
     const definition = this.configOptions.find((opt) => opt.id === configId);
-    let wireValue: string | boolean = value;
-    if (typeof value === 'string' && definition?.type === 'boolean') {
-      const normalized = value.trim().toLowerCase();
-      if (normalized === 'true' || normalized === 'false') {
-        wireValue = normalized === 'true';
-      }
-    }
-    const response = await this.connection.setSessionConfigOption({
+    const { configOptions, raw } = await this.adapter.setConfigOption({
       sessionId: this.acpSessionId,
       configId,
-      ...(typeof wireValue === 'boolean' ? { value: wireValue, type: 'boolean' as const } : { value: wireValue }),
+      value,
+      definitionType: definition?.type,
     });
-    if (response.configOptions) {
-      // SDK 1.3.0：set_config_option 响应携带全量快照，与 config_option_update 通知同源
-      this.configOptions = extractConfigOptions(response.configOptions);
+    if (raw.configOptions || configOptions.length > 0) {
+      // SDK 1.3.0 / v2：set_config_option 响应携带全量快照，与 config_option_update 通知同源
+      this.configOptions = configOptions;
       this.socket.emit('acp:config-options', {
         sessionId: this.sessionId,
         configOptions: this.configOptions,
       });
     }
-    return response;
+    return raw;
   }
 
   async authenticate(methodId: string, input?: Record<string, unknown>): Promise<void> {
-    if (!this.connection) {
+    if (!this.adapter) {
       throw new Error('ACP bridge is not initialized');
     }
-    // 契约 §2.26：`input` 承载认证所需用户输入（如环境变量值），凭据仅内存透传，
-    // 不落库、不进日志。SDK 1.9.0 的 AuthenticateRequest 类型尚未声明 `input`，
-    // 按原始 wire 透传（Agent 侧按 schema 自行消费，未知字段忽略）。
-    await this.connection.authenticate({ methodId, input } as unknown as acp.AuthenticateRequest);
+    await this.adapter.authenticate(methodId, input);
   }
 
   async logout(): Promise<void> {
-    if (!this.connection) {
+    if (!this.adapter) {
       throw new Error('ACP bridge is not initialized');
     }
-    await this.connection.logout({});
+    await this.adapter.logout();
   }
 
   async deleteSession(): Promise<void> {
-    if (!this.connection || !this.acpSessionId) {
+    if (!this.adapter || !this.acpSessionId) {
       throw new Error('ACP bridge is not initialized');
     }
-    await this.connection.deleteSession({ sessionId: this.acpSessionId });
+    await this.adapter.deleteSession(this.acpSessionId);
   }
 
   getConfigOptions(): SessionConfigOptionData[] {
@@ -778,15 +716,51 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   }
 
   sendInput(message: { type: string; content: string; attachments?: Array<Record<string, unknown>>; parts?: AcpPromptPart[] }): void {
-    if (this.activePrompt) {
+    if (this.lastRunState !== 'idle' || this.promptDispatching) {
       this.inputQueue.push(message);
       return;
     }
-    this.processPrompt(message);
+    void this.processPrompt(message);
+  }
+
+  private handleStateUpdate(update: { state: AcpSessionRunState; stopReason?: string | null }): void {
+    if (this.stopped) return;
+    const next = update.state;
+    if (next === this.lastRunState) {
+      // Idempotently ignore duplicate state snapshots (e.g. idle -> idle, running -> running)
+      return;
+    }
+
+    const prev = this.lastRunState;
+    this.lastRunState = next;
+    this.promptDispatching = false;
+
+    if ((prev === 'running' || prev === 'requires_action') && next === 'idle') {
+      this.flushTextBuffer();
+    }
+
+    this.socket.emit('acp:session:state', {
+      sessionId: this.sessionId,
+      state: next,
+      ...(next === 'idle' ? { stopReason: update.stopReason ?? 'end_turn' } : {}),
+      protocolVersion: this.adapter?.protocolVersion ?? 1,
+    });
+
+    if (prev === 'idle' && next === 'running') {
+      this.socket.emit('acp:prompt:start', { sessionId: this.sessionId });
+    } else if ((prev === 'running' || prev === 'requires_action') && next === 'idle') {
+      this.socket.emit('acp:prompt:complete', {
+        sessionId: this.sessionId,
+        stopReason: update.stopReason ?? 'end_turn',
+      });
+      if (this.inputQueue.length > 0) {
+        void this.processPrompt(this.inputQueue.shift()!);
+      }
+    }
   }
 
   private async processPrompt(message: QueuedInput): Promise<void> {
-    if (!this.connection || !this.acpSessionId || this.stopped) return;
+    if (!this.adapter || !this.acpSessionId || this.stopped) return;
 
     const prompt: acp.ContentBlock[] = [];
     if (message.parts && message.parts.length > 0) {
@@ -803,30 +777,43 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
 
     // session.prompt：一条 prompt 一个 span（流式 chunk 不逐条开 span）
     await withSpan('session.prompt', { sessionId: this.sessionId }, async (span) => {
-      this.activePrompt = this.connection!.prompt({
-        sessionId: this.acpSessionId!,
-        prompt,
-      });
-
-      this.socket.emit('acp:prompt:start', { sessionId: this.sessionId });
-
+      this.promptDispatching = true;
       let stopReason = 'end_turn';
       try {
-        const result = await this.activePrompt;
-        stopReason = result?.stopReason ?? 'end_turn';
+        const result = await this.adapter!.prompt({
+          sessionId: this.acpSessionId!,
+          prompt,
+        });
+        if (result.stopReason) {
+          stopReason = result.stopReason;
+        }
+        if (this.adapter?.protocolVersion === 2) {
+          // v2 session/prompt resolves asynchronously with { messageId }; completion
+          // will arrive via state_update(idle).
+          span.setAttribute('acp.message_id', result.messageId ?? '');
+        } else {
+          span.setAttribute('acp.stop_reason', stopReason);
+        }
       } catch {
         stopReason = 'error';
-      } finally {
         span.setAttribute('acp.stop_reason', stopReason);
-        this.activePrompt = null;
-        if (!this.stopped) {
-          this.socket.emit('acp:prompt:complete', {
-            sessionId: this.sessionId,
-            stopReason,
-          });
+        // If v2 prompt RPC failed before state_update(running) ever arrived,
+        // release dispatch lock and emit prompt:complete(error) if we had transitioned.
+        if (this.adapter?.protocolVersion === 2) {
+          this.promptDispatching = false;
+          if (this.lastRunState !== 'idle') {
+            this.handleStateUpdate({ state: 'idle', stopReason: 'error' });
+          } else if (!this.stopped) {
+            this.socket.emit('acp:prompt:start', { sessionId: this.sessionId });
+            this.socket.emit('acp:prompt:complete', { sessionId: this.sessionId, stopReason: 'error' });
+            if (this.inputQueue.length > 0) {
+              void this.processPrompt(this.inputQueue.shift()!);
+            }
+          }
         }
-        if (this.inputQueue.length > 0) {
-          this.processPrompt(this.inputQueue.shift()!);
+      } finally {
+        if (this.adapter?.protocolVersion !== 2) {
+          this.promptDispatching = false;
         }
       }
     });
@@ -836,55 +823,61 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     const input = this.spawner.stdin;
     const output = this.spawner.stdout;
     const stream = acp.ndJsonStream(input, output);
-    this.connection = new acp.ClientSideConnection(() => this, stream);
-    const result = await this.connection.initialize({
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      clientCapabilities: CLIENT_CAPABILITIES,
+    const exitPromise = this.spawner.closed.then(() => {
+      throw new Error('ACP process exited unexpectedly');
+    });
+    exitPromise.catch(() => {});
+
+    const { adapter, stream: adaptedStream } = await negotiateProtocol({
+      stream,
+      maxProtocolVersion: this.maxProtocolVersion,
+      exitPromise,
       clientInfo: {
         name: 'agent-gear',
         version: CONTROLLER_VERSION,
       },
     });
 
-    this.agentProtocolVersion = result.protocolVersion ?? null;
-    this.agentCapabilitiesRaw = result.agentCapabilities ?? null;
-    this.clientCapabilitiesRaw = CLIENT_CAPABILITIES;
-    if (result.protocolVersion != null && result.protocolVersion !== ACP_PROTOCOL_VERSION) {
+    adapter.connect(adaptedStream, {
+      onUpdate: (update) => this.sessionUpdate({ sessionId: this.acpSessionId ?? this.sessionId, update }),
+      onStateUpdate: (stateUpdate) => this.handleStateUpdate(stateUpdate),
+      onRequestPermission: (params) => this.requestPermission(params),
+      onCreateElicitation: (params) => this.createElicitation(params as acp.CreateElicitationRequest),
+      onCompleteElicitation: (params) => this.completeElicitation(params),
+    });
+
+    this.adapter = adapter;
+    const init = adapter.initializeResult;
+
+    this.agentProtocolVersion = init.protocolVersion;
+    this.agentCapabilitiesRaw = init.agentCapabilitiesRaw;
+    this.clientCapabilitiesRaw = init.clientCapabilitiesRaw;
+    if (init.mismatch) {
       // 版本不兼容：不断连，由上层提示用户
       this.socket.emit('acp:protocol-version-mismatch', {
         sessionId: this.sessionId,
-        expectedVersion: ACP_PROTOCOL_VERSION,
-        agentVersion: result.protocolVersion,
+        expectedVersion: init.mismatch.expectedVersion,
+        agentVersion: init.mismatch.agentVersion,
       });
     }
 
-    this.promptCapabilities = result.agentCapabilities?.promptCapabilities
-      ? {
-          image: result.agentCapabilities.promptCapabilities.image ?? false,
-          audio: result.agentCapabilities.promptCapabilities.audio ?? false,
-          embeddedContext: result.agentCapabilities.promptCapabilities.embeddedContext ?? false,
-        }
-      : null;
-    this.agentInfo = result.agentInfo
-      ? { name: result.agentInfo.name, version: result.agentInfo.version ?? null }
-      : null;
+    this.promptCapabilities = init.promptCapabilities;
+    this.agentInfo = init.agentInfo;
     // 原文留存与归一化分离：authMethods 用于下发/展示，authMethodsRaw 只进能力快照 raw
-    this.authMethodsRaw = result.authMethods ?? null;
-    this.authMethods = toAuthMethods(result.authMethods);
-    this.agentMcpCapabilities = result.agentCapabilities?.mcpCapabilities ?? null;
+    this.authMethodsRaw = init.authMethodsRaw;
+    this.authMethods = init.authMethods;
+    this.agentMcpCapabilities = (init.mcpCapabilities as { http?: boolean | null; sse?: boolean | null } | null) ?? null;
     this.log.info(
       {
         event: 'agent_capabilities',
-        protocolVersion: result.protocolVersion ?? null,
+        protocolVersion: init.protocolVersion,
         mcp: this.agentMcpCapabilities,
         agentName: this.agentInfo?.name ?? null,
         agentVersion: this.agentInfo?.version ?? null,
       },
       'agent capabilities',
     );
-    this.supportsAdditionalDirectories =
-      result.agentCapabilities?.sessionCapabilities?.additionalDirectories !== undefined &&
-      result.agentCapabilities?.sessionCapabilities?.additionalDirectories !== null;
+    this.supportsAdditionalDirectories = init.supportsAdditionalDirectories;
 
     if (this.authMethods.length > 0) {
       this.socket.emit('acp:auth:required', {
@@ -895,16 +888,11 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   }
 
   /** session/new 与 session/resume 响应携带的 configOptions 是全量快照：非空时以其刷新本地状态 */
-  private absorbSessionConfigOptions(
-    result: acp.NewSessionResponse | acp.ResumeSessionResponse,
-  ): void {
-    const configOptions = extractConfigOptions(result.configOptions);
-    if (configOptions.length > 0) this.configOptions = configOptions;
+  private absorbSessionConfigOptions(result: AcpSessionInitResult): void {
+    if (result.configOptions.length > 0) this.configOptions = result.configOptions;
   }
 
-  private buildInitializedPayload(
-    result: acp.NewSessionResponse | acp.ResumeSessionResponse,
-  ): AcpInitializedPayload {
+  private buildInitializedPayload(result: AcpSessionInitResult): AcpInitializedPayload {
     // this.configOptions 已由 absorbSessionConfigOptions（start/resume 在 apply 前）装载，
     // apply 阶段的 set_config_option 响应快照也已刷新，此处不得再用 session/new 旧快照覆盖
 
@@ -917,13 +905,9 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
     if (configModes) {
       modes = configModes.modes;
       currentModeId = configModes.currentModeId;
-    } else if (result.modes?.availableModes) {
-      modes = result.modes.availableModes.map((m) => ({
-        id: m.id,
-        name: m.name,
-        description: m.description ?? undefined,
-      }));
-      currentModeId = result.modes.currentModeId ?? null;
+    } else if (result.modes.length > 0) {
+      modes = result.modes;
+      currentModeId = result.currentModeId;
     }
 
     let currentModel: AcpInitializedPayload['currentModel'] = null;
@@ -964,8 +948,8 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   }
 
   private flushInputQueue(): void {
-    while (this.inputQueue.length > 0) {
-      this.processPrompt(this.inputQueue.shift()!);
+    if (this.lastRunState === 'idle' && !this.promptDispatching && this.inputQueue.length > 0) {
+      void this.processPrompt(this.inputQueue.shift()!);
     }
   }
 
@@ -973,6 +957,9 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
 
   async sessionUpdate(params: acp.SessionNotification): Promise<void> {
     const update = params.update;
+    if ((update.sessionUpdate as string) === 'user_message') {
+      return;
+    }
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
         if (update.content.type === 'text') {
@@ -1021,7 +1008,7 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
   }
 
   async requestPermission(
-    params: acp.RequestPermissionRequest,
+    params: acp.RequestPermissionRequest | AcpNormalizedPermissionRequest,
   ): Promise<acp.RequestPermissionResponse> {
     const requestId = `perm_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
@@ -1039,6 +1026,9 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
         sessionId: this.sessionId,
         toolCall: params.toolCall,
         options: params.options,
+        ...('title' in params && params.title !== undefined ? { title: params.title } : {}),
+        ...('description' in params && params.description !== undefined ? { description: params.description } : {}),
+        ...('subject' in params && params.subject !== undefined ? { subject: params.subject } : {}),
       });
 
       this.emit('permission:sent', requestId);
@@ -1272,6 +1262,8 @@ export class AcpSessionBridge extends EventEmitter implements acp.Client {
       reason: 'error',
       error: msg,
     });
+    this.adapter?.close();
+    this.adapter = null;
     this.spawner.stop();
   }
 }

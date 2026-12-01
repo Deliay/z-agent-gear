@@ -220,6 +220,28 @@ describe('mergeToolCallMessages', () => {
     ]);
     expect(toolCallHeaderTitle(withTitle)).toBe('工具调用：npm test');
   });
+
+  it('appends content from v2 tool_call_content_chunk into merged.content', () => {
+    const merged = mergeToolCallMessages([
+      message({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-v2', title: 'run', status: 'in_progress' }),
+      message({
+        sessionUpdate: 'tool_call_content_chunk',
+        toolCallId: 'tc-v2',
+        content: { type: 'content', content: { type: 'text', text: 'chunk 1' } },
+      }),
+      message({
+        sessionUpdate: 'tool_call_content_chunk',
+        toolCallId: 'tc-v2',
+        content: { type: 'content', content: { type: 'text', text: 'chunk 2' } },
+      }),
+    ]);
+
+    expect(merged.toolCallId).toBe('tc-v2');
+    expect(merged.content).toEqual([
+      { type: 'content', content: { type: 'text', text: 'chunk 1' } },
+      { type: 'content', content: { type: 'text', text: 'chunk 2' } },
+    ]);
+  });
 });
 
 describe('kindLabel / toolCallStatusLabel / toolCallColor', () => {

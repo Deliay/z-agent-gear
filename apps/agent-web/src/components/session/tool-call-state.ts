@@ -73,10 +73,25 @@ export function mergeToolCallMessages(messages: ToolCallMessageLike[]): MergedTo
     const parsed = parseSessionUpdate(message.content) as unknown as Record<string, unknown> | null;
     if (!parsed) continue;
     const updateType = parsed.sessionUpdate;
-    if (updateType !== 'tool_call' && updateType !== 'tool_call_update') continue;
+    if (
+      updateType !== 'tool_call' &&
+      updateType !== 'tool_call_update' &&
+      updateType !== 'tool_call_content_chunk'
+    ) {
+      continue;
+    }
 
     if (!merged.toolCallId && typeof parsed.toolCallId === 'string') {
       merged.toolCallId = parsed.toolCallId;
+    }
+
+    if (updateType === 'tool_call_content_chunk') {
+      if (parsed.content !== undefined && parsed.content !== null) {
+        const existing = Array.isArray(merged.content) ? merged.content : [];
+        const incoming = Array.isArray(parsed.content) ? parsed.content : [parsed.content];
+        merged.content = [...existing, ...incoming];
+      }
+      continue;
     }
 
     for (const field of MERGED_FIELDS) {

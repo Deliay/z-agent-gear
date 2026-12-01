@@ -51,7 +51,9 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
 
   const displayType = (() => {
     if (!acpUpdate) return message.type;
-    switch (acpUpdate.sessionUpdate) {
+    switch (acpUpdate.sessionUpdate as string) {
+      case 'agent_message':
+      case 'user_message':
       case 'agent_message_chunk':
       case 'user_message_chunk':
         return 'text';
@@ -66,14 +68,31 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
 
   const displayContent: string = (() => {
     if (!acpUpdate) return typeof message.content === 'string' ? message.content : '';
-    switch (acpUpdate.sessionUpdate) {
+    switch (acpUpdate.sessionUpdate as string) {
+      case 'agent_message':
+      case 'user_message':
       case 'agent_message_chunk':
-      case 'user_message_chunk':
-        return acpUpdate.content.type === 'text' ? acpUpdate.content.text : '';
-      case 'tool_call':
-        return typeof acpUpdate.title === 'string' ? acpUpdate.title : '';
-      case 'tool_call_update':
-        return acpUpdate.title || '';
+      case 'user_message_chunk': {
+        const rawContent = (acpUpdate as { content?: unknown }).content;
+        const blocks = Array.isArray(rawContent) ? rawContent : [rawContent];
+        return blocks
+          .map((block) => {
+            if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+              const text = (block as { text?: unknown }).text;
+              return typeof text === 'string' ? text : '';
+            }
+            return '';
+          })
+          .join('');
+      }
+      case 'tool_call': {
+        const title = (acpUpdate as { title?: unknown }).title;
+        return typeof title === 'string' ? title : '';
+      }
+      case 'tool_call_update': {
+        const title = (acpUpdate as { title?: string }).title;
+        return title || '';
+      }
       default:
         return typeof message.content === 'string' ? message.content : '';
     }
