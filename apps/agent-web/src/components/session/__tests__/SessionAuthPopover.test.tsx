@@ -38,6 +38,13 @@ function hoverBadge() {
   fireEvent.pointerEnter(screen.getByTestId('session-auth-status-badge'), { pointerType: 'mouse' });
 }
 
+/** 模拟触屏点按：pointerdown(touch) → focus → click（真实移动浏览器顺序） */
+function tap(element: HTMLElement) {
+  fireEvent.pointerDown(element, { pointerType: 'touch' });
+  fireEvent.focus(element);
+  fireEvent.click(element);
+}
+
 describe('SessionAuthPopover（T-HAO-WEB1~8）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -74,28 +81,65 @@ describe('SessionAuthPopover（T-HAO-WEB1~8）', () => {
     await waitFor(() => expect(screen.queryByTestId('session-auth-popover')).toBeNull());
   });
 
-  it('T-HAO-WEB3: 点按切换弹出/收起，点按外部收起', async () => {
+  it('T-HAO-WEB3: 触屏点按切换弹出/收起，点按外部收起', async () => {
     renderPopover();
     const badge = screen.getByTestId('session-auth-status-badge');
 
-    fireEvent.click(badge);
+    tap(badge);
     expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
 
-    fireEvent.click(badge);
+    tap(badge);
     expect(screen.queryByTestId('session-auth-popover')).toBeNull();
 
-    fireEvent.click(badge);
+    tap(badge);
     expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
     fireEvent.mouseDown(document.body);
     await waitFor(() => expect(screen.queryByTestId('session-auth-popover')).toBeNull());
   });
 
-  it('T-HAO-WEB4: 键盘聚焦弹出、Esc 收起并回焦；浮层内点击不误关；失焦收起', async () => {
+  it('T-HAO-WEB3b: focus + click 不再双翻转；悬停已打开后点击不关闭；Enter 激活不关闭', async () => {
+    renderPopover();
+    const badge = screen.getByTestId('session-auth-status-badge');
+
+    // 真实浏览器路径：指针按下 → focus → click（鼠标/触屏）
+    fireEvent.pointerDown(badge, { pointerType: 'mouse' });
+    fireEvent.focus(badge);
+    fireEvent.click(badge);
+    expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
+
+    // 悬停打开后点击徽标保持打开
+    fireEvent.pointerDown(badge, { pointerType: 'mouse' });
+    fireEvent.click(badge);
+    expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
+
+    // 键盘 Enter 激活：打开并进入首个可聚焦控件
+    fireEvent.keyDown(badge, { key: 'Enter' });
+    expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('session-auth-input-env')).toHaveFocus());
+  });
+
+  it('T-HAO-WEB3c: 页面滚动收起，浮层内部滚动不收起', async () => {
+    renderPopover();
+    hoverBadge();
+    expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
+
+    fireEvent.scroll(screen.getByTestId('session-auth-popover-body'));
+    expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
+
+    fireEvent.scroll(window);
+    await waitFor(() => expect(screen.queryByTestId('session-auth-popover')).toBeNull());
+  });
+
+  it('T-HAO-WEB4: 键盘聚焦弹出、Tab 进入首个控件、Esc 收起并回焦；浮层内点击不误关；失焦收起', async () => {
     renderPopover();
     const badge = screen.getByTestId('session-auth-status-badge');
 
     fireEvent.focus(badge);
     expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
+
+    // Tab 从徽标进入浮层首个可聚焦控件（键盘用户可完成全部认证操作）
+    fireEvent.keyDown(badge, { key: 'Tab' });
+    await waitFor(() => expect(screen.getByTestId('session-auth-input-env')).toHaveFocus());
 
     // 浮层内按下鼠标不关闭（点击内部控件不误关）
     fireEvent.mouseDown(screen.getByTestId('session-auth-popover-body'));
@@ -103,12 +147,12 @@ describe('SessionAuthPopover（T-HAO-WEB1~8）', () => {
 
     fireEvent.keyDown(screen.getByTestId('session-auth-popover-body'), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('session-auth-popover')).toBeNull());
-    expect(document.activeElement).toBe(badge);
+    await waitFor(() => expect(document.activeElement).toBe(badge));
 
-    // 重新聚焦 → 失焦到外部收起
+    // 重新聚焦 → 焦点移到浮层外（如工具栏）收起
     fireEvent.focus(badge);
     expect(screen.getByTestId('session-auth-popover')).toBeInTheDocument();
-    fireEvent.blur(badge, { relatedTarget: document.body });
+    fireEvent.blur(screen.getByTestId('session-auth-popover-body'), { relatedTarget: document.body });
     await waitFor(() => expect(screen.queryByTestId('session-auth-popover')).toBeNull());
   });
 
@@ -185,5 +229,30 @@ describe('SessionAuthPopover（T-HAO-WEB1~8）', () => {
     expect(popover.className).toContain('w-80');
     expect(screen.getByTestId('session-auth-popover-body').className).toContain('max-h-[70vh]');
     expect(screen.getByTestId('session-auth-popover-body').className).toContain('overflow-y-auto');
+  });
+
+  it('T-HAO-WEB8b: 底部空间不足时真实翻转至上方（data-side 反映几何结果）', () => {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function getRect() {
+      const testId = this.getAttribute('data-testid');
+      if (testId === 'session-auth-status-badge') {
+        return { top: 680, bottom: 700, left: 100, right: 200, width: 100, height: 20, x: 100, y: 680, toJSON: () => ({}) } as DOMRect;
+      }
+      if (testId === 'session-auth-popover') {
+        return { top: 0, bottom: 200, left: 0, right: 320, width: 320, height: 200, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    };
+
+    try {
+      renderPopover();
+      tap(screen.getByTestId('session-auth-status-badge'));
+      const popover = screen.getByTestId('session-auth-popover');
+      expect(popover).toHaveAttribute('data-side', 'top');
+      // 680（触发点顶部） - 200（浮层高） - 4（间距）
+      expect(popover.style.top).toBe('476px');
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original;
+    }
   });
 });

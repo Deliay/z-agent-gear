@@ -389,9 +389,13 @@ pnpm run preview  # Preview production build
 - **SSE 增量事件**：`SessionView` EventSource switch 新增 `auth:required`（只翻徽标为「未登录」，`authMethods` 随事件下发，
   **不自动弹出**提示框）与 `auth:changed`（`authRequired=false` 翻「已认证」并强制收起浮层；`true` 保留浮层并展示 `error`）。
 - **认证提示浮层（#664）**：`components/session/SessionAuthPopover.tsx` 承载顶栏「未登录」徽标触发器 + 受控 Popover
-  （`components/ui/popover.tsx`）：悬停/触屏点按/键盘聚焦弹出，指针移出徽标与浮层（悬停桥）、外部点按、Esc、失焦收起；
-  Esc 后焦点回徽标；浮层 `w-80 max-w-[calc(100vw-2rem)]`、内容区 `max-h-[70vh] overflow-y-auto`，不遮挡徽标。
-  认证成功/登出仅由状态驱动收起，任何事件都不会自动重新弹出（终态单调）。内容区旧自动横幅已移除。
+  （`components/ui/popover.tsx`）：悬停/触屏点按/键盘聚焦弹出，指针移出徽标与浮层（悬停桥）、外部点按（pointerdown/mousedown）、
+  页面滚动、Esc、失焦收起；浮层内滚动不会误关。键盘聚焦后按 Tab/Enter/ArrowDown 把焦点送入浮层首个可聚焦控件，
+  可完成全部认证操作；Esc 关闭后等浮层卸载完成再回焦徽标。触屏点按再次点按切换收起；鼠标 hover 已打开后点击不误关
+  （`PopoverTrigger` 的 onClick 支持调用方 `preventDefault` 接管，避免 focus + click 双翻转）。
+  浮层 `w-80 max-w-[calc(100vw-2rem)]`、内容区 `max-h-[70vh] overflow-y-auto`；`PopoverContent` 的 `data-side` 反映真实
+  上下翻转结果（底部空间不足自动置顶），不遮挡徽标。认证成功/登出仅由状态驱动收起，任何事件都不会自动重新弹出（终态单调）。
+  内容区旧自动横幅已移除。
 - **认证引导渲染体**：`components/session/SessionAuthCard.tsx` 由浮层承载（标题/aria「未登录」），
   按 `authMethods[].kind` 三形态渲染 + 未知/缺失降级（`components/session/auth-method-form.ts` 的 `authMethodFormOf` 单一来源）：
   - `env_var`：单个敏感值输入（`type="password"`、`autoComplete="off"`），提交 `authenticateAcpSession(methodId, { value })`
@@ -409,11 +413,12 @@ pnpm run preview  # Preview production build
   点击经 `ConfirmDialog` 二次确认后由 `SessionView.handleLogout` 调 `logoutAcpSession`：成功 toast「已登出」并
   回到「未登录」（`authMethods` 保留、**不自动弹出**，悬停可再认证），失败 toast 原样展示 GraphQL error；
   无认证能力会话（`authMethods` 空）零新增展示。
-- **测试入口**：`components/session/__tests__/SessionAuthPopover.test.tsx`（T-HAO-WEB1~8：不自动弹出/悬停桥/点按/
-  键盘/Esc/文案/终态单调/失败重试/零展示与溢出约束）、`components/session/__tests__/SessionAuthCard.test.tsx`（T-WEB1/2）、
+- **测试入口**：`components/session/__tests__/SessionAuthPopover.test.tsx`（T-HAO-WEB1~8：不自动弹出/悬停桥/触屏点按/
+  键盘 Tab 进入首个控件/Esc 回焦/滚动收起/文案/终态单调/失败重试/真实翻转几何）、`components/session/__tests__/SessionAuthCard.test.tsx`（T-WEB1/2）、
   `components/session/__tests__/SessionView.auth.test.tsx`（T-HAO-WEB1/7，SSE stub 驱动）、
   `components/session/SessionHeader.test.tsx`（徽标文案/登出入口渲染/二次确认）、
-  `src/__tests__/ui-ux-standards.test.ts`（T-HAO-WEB5 零「需要认证」字面量守卫）。
+  `src/__tests__/ui-ux-standards.test.ts`（T-HAO-WEB5 零「需要认证」字面量守卫）；
+  E2E `tests/e2e/src/session-auth.spec.ts`（E2E-ACPAUTH1'~3 + E2E-HAO1 触屏点按/外部收起 + E2E-HAO2 键盘聚焦/Tab/Esc/失败重试）。
 
 ## 会话归档与只读（会话管理优化）
 

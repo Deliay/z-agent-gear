@@ -41,11 +41,18 @@ interface AuthRequest {
   input?: unknown;
 }
 
+interface AuthOutcome {
+  success: boolean;
+  error?: string;
+}
+
 interface FakeController {
   controllerId: string;
   socket: Socket;
   disconnect: () => void;
   authRequests: AuthRequest[];
+  authOutcome: AuthOutcome;
+  logoutOutcome: AuthOutcome;
 }
 
 function registerController(rawKey: string, options: { authOnStart?: boolean } = {}): Promise<FakeController> {
@@ -61,8 +68,8 @@ function registerController(rawKey: string, options: { authOnStart?: boolean } =
     }, 10000);
 
     const authRequests: AuthRequest[] = [];
-    const authOutcome: { success: boolean; error?: string } = { success: true };
-    const logoutOutcome: { success: boolean; error?: string } = { success: true };
+    const authOutcome: AuthOutcome = { success: true };
+    const logoutOutcome: AuthOutcome = { success: true };
 
     client.on('acp:check', (data: { requestId: string }) => {
       client.emit('acp:check:result', {
@@ -131,6 +138,8 @@ function registerController(rawKey: string, options: { authOnStart?: boolean } =
         socket: client,
         disconnect: () => client.disconnect(),
         authRequests,
+        authOutcome,
+        logoutOutcome,
       });
     });
     client.once('error', (data: { message: string }) => {
@@ -188,6 +197,7 @@ test.describe('ACP Auth E2E', () => {
     const { sessionId, controller } = await setupSession(page);
     try {
       await page.goto(`/sessions/${sessionId}`);
+      await expect(page.getByTestId('session-header')).toBeVisible({ timeout: 15000 });
       const badge = page.getByTestId('session-auth-status-badge');
       const card = page.getByTestId('session-auth-card');
       await expect(card).toHaveCount(0);
@@ -243,7 +253,8 @@ test.describe('ACP Auth E2E', () => {
       await expect(badge).toHaveText('已认证', { timeout: 15000 });
       await expect(card).toHaveCount(0, { timeout: 15000 });
 
-      // 登出入口仅在 authMethods 非空时展示
+      // 登出入口仅在 authMethods 非空时展示（桌面端收纳在「更多操作」菜单）
+      await page.getByTestId('session-header-desktop-more').click();
       await page.getByTestId('session-header-logout').click();
       await expect(page.getByRole('dialog')).toContainText('登出当前认证？');
       await page.getByRole('button', { name: '确认登出' }).click();
@@ -269,6 +280,80 @@ test.describe('ACP Auth E2E', () => {
       await expect(page.getByTestId('session-auth-status-badge')).toHaveCount(0);
       await expect(page.getByTestId('session-auth-card')).toHaveCount(0);
       await expect(page.getByTestId('session-header-logout')).toHaveCount(0);
+    } finally {
+      controller.disconnect();
+    }
+  });
+});
+
+test.describe('ACP Auth 触屏交互（E2E-HAO1）', () => {
+  test.use({ hasTouch: true });
+  test.setTimeout(60000);
+
+  test('E2E-HAO1: 不自动弹出；点按弹出→再次点按收起→点按外部收起', async ({ page }) => {
+    const { sessionId, controller } = await setupSession(page, { authOnStart: true });
+    try {
+      await page.goto(`/sessions/${sessionId}`);
+      const badge = page.getByTestId('session-auth-status-badge');
+      const card = page.getByTestId('session-auth-card');
+      await expect(badge).toHaveText('未登录', { timeout: 15000 });
+      await expect(card).toHaveCount(0);
+
+      await badge.tap();
+      await expect(card).toBeVisible({ timeout: 15000 });
+
+      await badge.tap();
+      await expect(card).toHaveCount(0, { timeout: 15000 });
+
+      await badge.tap();
+      await expect(card).toBeVisible({ timeout: 15000 });
+
+      await page.getByTestId('session-title').tap();
+      await expect(card).toHaveCount(0, { timeout: 15000 });
+    } finally {
+      controller.disconnect();
+    }
+  });
+});
+
+test.describe('ACP Auth 键盘交互（E2E-HAO2）', () => {
+  test.setTimeout(60000);
+
+  test('E2E-HAO2: 键盘聚焦弹出→Tab 进入首个控件→失败可见→Esc 回焦→重试成功', async ({ page }) => {
+    const { sessionId, controller } = await setupSession(page, { authOnStart: true });
+    try {
+      await page.goto(`/sessions/${sessionId}`);
+      const badge = page.getByTestId('session-auth-status-badge');
+      const card = page.getByTestId('session-auth-card');
+      await expect(badge).toHaveText('未登录', { timeout: 15000 });
+      await expect(card).toHaveCount(0);
+
+      // 键盘聚焦等同悬停；Tab 进入浮层首个控件
+      await badge.focus();
+      await expect(card).toBeVisible({ timeout: 15000 });
+      await page.keyboard.press('Tab');
+      await expect(page.getByTestId('session-auth-input-env')).toBeFocused();
+
+      controller.authOutcome.success = false;
+      controller.authOutcome.error = 'bad credentials';
+      await page.getByTestId('session-auth-input-env').fill('wrong-secret');
+      await page.getByTestId('session-auth-submit-env').click();
+      await expect(page.getByTestId('session-auth-error')).toHaveText('bad credentials', { timeout: 15000 });
+
+      await page.keyboard.press('Escape');
+      await expect(card).toHaveCount(0, { timeout: 15000 });
+      await expect(badge).toBeFocused();
+
+      // 重开仍可见失败原因；重试成功后徽标翻「已认证」并收起
+      controller.authOutcome.success = true;
+      controller.authOutcome.error = undefined;
+      await badge.hover();
+      await expect(card).toBeVisible({ timeout: 15000 });
+      await expect(page.getByTestId('session-auth-error')).toHaveText('bad credentials');
+      await page.getByTestId('session-auth-input-env').fill('sk-e2e-secret');
+      await page.getByTestId('session-auth-submit-env').click();
+      await expect(badge).toHaveText('已认证', { timeout: 15000 });
+      await expect(card).toHaveCount(0, { timeout: 15000 });
     } finally {
       controller.disconnect();
     }
