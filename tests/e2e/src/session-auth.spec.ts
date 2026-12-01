@@ -184,15 +184,21 @@ async function setupSession(
 test.describe('ACP Auth E2E', () => {
   test.setTimeout(60000);
 
-  test('E2E-ACPAUTH1: 认证引导实时出现（无刷新）→ 按 kind 完成认证 → 卡片收起', async ({ page }) => {
+  test('E2E-ACPAUTH1: 未登录徽标实时出现（无刷新、不自动弹出）→ 悬停弹出 → 按 kind 完成认证 → 浮层收起', async ({ page }) => {
     const { sessionId, controller } = await setupSession(page);
     try {
       await page.goto(`/sessions/${sessionId}`);
-      await expect(page.getByTestId('session-auth-card')).toHaveCount(0);
-
-      // SSE 实时出现：不刷新页面
-      controller.socket.emit('acp:auth:required', { sessionId, authMethods: ENV_METHODS });
+      const badge = page.getByTestId('session-auth-status-badge');
       const card = page.getByTestId('session-auth-card');
+      await expect(card).toHaveCount(0);
+
+      // SSE 实时出现：不刷新页面，只翻徽标，不自动弹出提示框
+      controller.socket.emit('acp:auth:required', { sessionId, authMethods: ENV_METHODS });
+      await expect(badge).toHaveText('未登录', { timeout: 15000 });
+      await expect(card).toHaveCount(0);
+
+      // 悬停「未登录」徽标弹出浮层
+      await badge.hover();
       await expect(card).toBeVisible({ timeout: 15000 });
 
       // 三形态渲染
@@ -209,7 +215,7 @@ test.describe('ACP Auth E2E', () => {
       await page.getByTestId('session-auth-input-env').fill('sk-e2e-secret');
       await page.getByTestId('session-auth-submit-env').click();
 
-      await expect(page.getByText('已认证')).toBeVisible({ timeout: 15000 });
+      await expect(badge).toHaveText('已认证', { timeout: 15000 });
       await expect(card).toHaveCount(0, { timeout: 15000 });
 
       // 下发口径：requestId / methodId / input（凭据仅内存透传）
@@ -221,15 +227,20 @@ test.describe('ACP Auth E2E', () => {
     }
   });
 
-  test('E2E-ACPAUTH2: 登出闭环（入口 → 二次确认 → 成功）→ 重新展示认证引导', async ({ page }) => {
+  test('E2E-ACPAUTH2: 登出闭环（入口 → 二次确认 → 成功）→ 回「未登录」不自动弹出 → 悬停重现', async ({ page }) => {
     const { sessionId, controller } = await setupSession(page, { authOnStart: true });
     try {
       await page.goto(`/sessions/${sessionId}`);
+      const badge = page.getByTestId('session-auth-status-badge');
       const card = page.getByTestId('session-auth-card');
-      await expect(card).toBeVisible({ timeout: 15000 });
+      await expect(badge).toHaveText('未登录', { timeout: 15000 });
+      await expect(card).toHaveCount(0);
 
+      await badge.hover();
+      await expect(card).toBeVisible({ timeout: 15000 });
       await page.getByTestId('session-auth-input-env').fill('sk-e2e-secret');
       await page.getByTestId('session-auth-submit-env').click();
+      await expect(badge).toHaveText('已认证', { timeout: 15000 });
       await expect(card).toHaveCount(0, { timeout: 15000 });
 
       // 登出入口仅在 authMethods 非空时展示
@@ -238,6 +249,10 @@ test.describe('ACP Auth E2E', () => {
       await page.getByRole('button', { name: '确认登出' }).click();
 
       await expect(page.getByText('已登出')).toBeVisible({ timeout: 15000 });
+      await expect(badge).toHaveText('未登录', { timeout: 15000 });
+      await expect(card).toHaveCount(0, { timeout: 15000 });
+
+      await badge.hover();
       await expect(card).toBeVisible({ timeout: 15000 });
       await expect.poll(() => controller.authRequests.length).toBeGreaterThan(0);
     } finally {
@@ -245,12 +260,13 @@ test.describe('ACP Auth E2E', () => {
     }
   });
 
-  test('E2E-ACPAUTH3: 无需认证会话零新增展示（无卡片、无登出入口）', async ({ page }) => {
+  test('E2E-ACPAUTH3: 无需认证会话零新增展示（无徽标、无提示框、无登出入口）', async ({ page }) => {
     const { sessionId, controller } = await setupSession(page);
     try {
       await page.goto(`/sessions/${sessionId}`);
       await expect(page.getByTestId('session-header')).toBeVisible({ timeout: 15000 });
 
+      await expect(page.getByTestId('session-auth-status-badge')).toHaveCount(0);
       await expect(page.getByTestId('session-auth-card')).toHaveCount(0);
       await expect(page.getByTestId('session-header-logout')).toHaveCount(0);
     } finally {

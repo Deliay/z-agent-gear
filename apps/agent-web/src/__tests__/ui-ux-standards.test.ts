@@ -204,6 +204,13 @@ describe('UI/UX Design Standards Guard (docs/engineering/ui-ux-standards.md)', (
     expect(violations).toEqual([]);
   });
 
+  it('T-HAO-WEB5: 认证状态文案统一为「未登录」，源码零「需要认证」字面量', () => {
+    const violations = Object.entries(agentWebSources)
+      .filter(([, content]) => content.includes('需要认证'))
+      .map(([filePath]) => filePath);
+    expect(violations).toEqual([]);
+  });
+
   it('T-UIUX-A11Y-ZH: 禁止在 sr-only 或 aria-label 中残留英文 Close / Loading… 文案', () => {
     const englishA11yRegex =
       /(?:className="sr-only">\s*(?:Close|Loading…|Loading\.\.\.)\s*<|aria-label="(?:Loading…|Loading\.\.\.)")/g;

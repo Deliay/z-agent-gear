@@ -118,7 +118,7 @@ flowchart TD
 `/sessions` 空状态展示统一 `EmptyState` 与「新建会话」主按钮（打开 `NewSessionDialog`）。`/sessions/:id` 为全站最高频核心舞台：
 
 - **统一单行顶栏（`SessionHeader`，`h-12 border-b bg-card/70 backdrop-blur-xs px-4`）**：
-  - **左侧**：标题（实时响应 `title:changed` SSE，支持截断悬停查看）+ `StatusBadge`（`connecting`/`creating`/`idling`/`running`/`disconnected`/`ended`）+ 已归档徽标 + ACP 认证状态徽标（`需要认证` 琥珀 / `已认证` 绿）+ Git Worktree 分支胶囊 + **`EnvCapsulePopover`**（收敛控制器名、Harness 类型、完整 `cwd`、`worktreePath` 与创建时间，终结杂乱平铺）。
+  - **左侧**：标题（实时响应 `title:changed` SSE，支持截断悬停查看）+ `StatusBadge`（`connecting`/`creating`/`idling`/`running`/`disconnected`/`ended`）+ 已归档徽标 + ACP 认证状态徽标（`未登录` 琥珀，悬停/点按/聚焦弹出认证提示浮层；`已认证` 绿为纯展示）+ Git Worktree 分支胶囊 + **`EnvCapsulePopover`**（收敛控制器名、Harness 类型、完整 `cwd`、`worktreePath` 与创建时间，终结杂乱平铺）。
   - **右侧**：分屏分段切换器（`纯对话` / `左右分屏 ≥1024px` / `上下分屏`）+ 实时文件跟踪开关（`useLiveFileTracking`）+ Agent 能力面板按钮（`AgentCapabilityPanel`）+ 更多操作 `DropdownMenu`（导出 Markdown、归档/取消归档（工作流节点会话隐藏）、ACP 登出、关闭/继续会话（断连恢复走 `ResumeConfirmDialog` + 工作流自动继续提示）、删除会话）。
 - **会话状态与提醒横幅区**（按优先级紧凑堆叠）：
   - 协议版本不匹配告警条（`protocolMismatch`）

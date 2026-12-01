@@ -54,8 +54,19 @@ function PopoverTrigger({
   const handleClick = () => setOpen(!open)
 
   if (asChild && React.isValidElement(children)) {
+    // 合并子节点自带 ref 与内部 triggerRef：调用方仍可获得触发器节点（如 Esc 后回焦）
+    const childRef = (children as unknown as { ref?: React.Ref<HTMLElement> }).ref
+    const mergeRef = (node: HTMLElement | null) => {
+      triggerRef.current = node
+      if (!childRef) return
+      if (typeof childRef === 'function') childRef(node)
+      else if (childRef && typeof childRef === 'object') {
+        ;(childRef as React.MutableRefObject<HTMLElement | null>).current = node
+      }
+    }
+
     return React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
-      ref: triggerRef,
+      ref: mergeRef,
       onClick: handleClick,
     })
   }

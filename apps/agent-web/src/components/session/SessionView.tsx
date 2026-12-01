@@ -45,7 +45,6 @@ import type {
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import SessionHeader from './SessionHeader';
-import SessionAuthCard from './SessionAuthCard';
 import MessageList from './MessageList';
 import InputBox from './InputBox';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
@@ -505,12 +504,12 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
       } else if (data.type === 'model:changed') {
         if (data.data.modelId) setCurrentModelId(data.data.modelId);
       } else if (data.type === 'auth:required') {
-        // Agent 声明需要认证（initialize 后 / 登出成功后），实时出现且无需刷新
+        // Agent 声明未登录（initialize 后 / 登出成功后）：只更新徽标状态，不自动弹出提示框
         setAuthMethods((data.data.authMethods ?? []) as AuthMethodInfoData[]);
         setAuthRequired(true);
         setAuthError(null);
       } else if (data.type === 'auth:changed') {
-        // 认证结果状态变更：成功收起（幂等），失败保留卡片并展示原因
+        // 认证结果状态变更：成功翻「已认证」并收起浮层（幂等），失败保留浮层展示原因
         if (data.data.authRequired) {
           setAuthRequired(true);
           setAuthError(data.data.error ?? null);
@@ -919,6 +918,9 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         loggingOut={loggingOut}
         authRequired={authRequired}
         authMethods={authMethods}
+        authSubmittingMethodId={authSubmittingMethodId}
+        authError={authError}
+        onAuthenticate={handleAuthenticate}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
         archiving={archiving}
         splitMode={splitMode}
@@ -927,14 +929,6 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
       />
-      {authRequired && (
-        <SessionAuthCard
-          authMethods={authMethods}
-          submittingMethodId={authSubmittingMethodId}
-          error={authError}
-          onSubmit={handleAuthenticate}
-        />
-      )}
       <PendingElicitationBanner sessionId={id} />
       <HarnessLoginNudge
         controllerId={sessionData?.session?.controllerId}
