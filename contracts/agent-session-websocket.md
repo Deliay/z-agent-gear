@@ -52,7 +52,10 @@
 | Controller → Server | `acp:auth:required` | Agent 要求认证（initialize 返回 authMethods） |
 | Server → Controller | `acp:logout` | 请求登出 |
 | Controller → Server | `acp:logout:result` | 登出结果 |
-| Controller → Server | `acp:protocol-version-mismatch` | Agent 协议版本不兼容告警 |
+| Controller → Server | `acp:protocol-version-mismatch` | Agent 协议版本不兼容告警（仅在返回非 `1`/`2` 等不支持版本时上报） |
+| Controller → Server | `acp:session:state` | v1/v2 统一会话运行时状态通知（`idle` / `running` / `requires_action`） |
+| Controller → Server | `acp:prompt:start` | 会话进入 `running` 态（边沿触发 `idle → running`） |
+| Controller → Server | `acp:prompt:complete` | 当前轮次结束（边沿触发 `running \| requires_action → idle`，携带 `stopReason`） |
 | Controller → Server | `acp:permission` | Agent请求用户权限审批 |
 | Server → Controller | `acp:permission:response` | 返回用户权限审批结果 |
 | Controller → Server | `acp:elicitation` | Agent请求用户结构化输入（Elicitation） |
@@ -138,11 +141,12 @@
 **客户端行为：**
 
 1. 拉起 `opencode acp` 进程
-2. 建立 stdio JSON-RPC 通信
-3. 调用 `session/new` 建立会话
-4. 若 payload 携带 `modeId`/`modelId`：在首条 prompt 前应用初始模式/模型，并完成「初始模式/模型应用确认」（见下）
-5. 回复 `acp:start:result`
-6. 开始转发 ACP 消息
+2. 建立单流双栈 stdio JSON-RPC 通信（基于 `@agentclientprotocol/sdk` `2.12.0`，同时支持 v1 默认与 `/experimental/v2`）
+3. 协议协商 `initialize`：默认发起 `protocolVersion: 2`（可通过环境变量 `ACP_MAX_PROTOCOL_VERSION=1` 降级为 `1`）；`1` 与 `2` 均视为兼容，仅返回不支持版本时上报 `acp:protocol-version-mismatch`
+4. 调用 `session/new` 建立会话
+5. 若 payload 携带 `modeId`/`modelId`：在首条 prompt 前应用初始模式/模型，并完成「初始模式/模型应用确认」（见下）
+6. 回复 `acp:start:result`
+7. 开始转发 ACP 消息与状态事件（`acp:session:state`）
 
 **初始模式/模型应用确认（`acp:start`/`acp:resume` 携带 `modeId`/`modelId` 时适用）：**
 
@@ -322,8 +326,14 @@ Controller 转发 ACP 输出。
 |------|------|------|------|
 | `type` | `string` | 是 | 消息类型（`text`/`tool_call`/`tool_result`/`plan`/`error`） |
 | `content` | `string` | 是 | 消息内容 |
-| `metadata` | `object` | 否 | 额外数据（如 tool name、status） |
-| `messageId` | `string` | 否 | ACP 消息 ID（Agent 提供时用于精确分组） |
+| `metadata` | `object` | 否 | 额外数据（如 tool name、status、v2 `toolCallId` upsert 元信息） |
+| `messageId` | `string` | 否 | ACP 消息 ID（Agent 提供时用于精确分组；v2 `user_message` / `agent_message` / `agent_thought` / `session_message` 稳定 `messageId` upsert 键） |
+
+**v1/v2 `SessionUpdate` 归一化与前向兼容口径：**
+
+- **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought` / `session_message`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容。
+- **工具调用块**：v2 `tool_call_update` / `tool_call_content_chunk` 携带稳定 `toolCallId` 执行 upsert 更新，并兼容 v1 `tool_call` / `tool_call_update`。
+- **前向兼容静默容忍**：对尚未在本期前端渲染的 Phase 2 变体（`subagent_update`、`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
 
 **服务端行为：**
 
@@ -429,12 +439,12 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 **客户端行为：**
 
 1. 拉起 `opencode acp` 进程（如尚未运行）
-2. 建立 stdio JSON-RPC 通信
-3. 调用 SDK `connection.initialize()` — 不声明 `fs`/`terminal` 能力
-4. 调用 SDK `connection.resumeSession({ sessionId: externalSessionId })`
-5. 如果 agent 不支持 `session.resume`，fallback 到 `newSession`
-6. 若 payload 携带 `modeId`/`modelId`，在回复结果前应用初始工作模式/模型并完成回读确认（语义同 `acp:start` §2.4「初始模式/模型应用确认」：必须在 `acp:initialized`/`acp:resume:result` 之前完成应用，保证首条 prompt 以配置值执行；确认收敛后发送 `acp:initial-config:result`，见 §2.39）
-7. 回复 `acp:resume:result`
+2. 建立单流双栈 stdio JSON-RPC 通信并完成 `initialize` 协议协商（默认 `protocolVersion: 2`，支持 `ACP_MAX_PROTOCOL_VERSION=1` 降级）— 不声明 `fs`/`terminal` 能力
+3. 按协商版本恢复会话：
+   - **v1**：调用 `connection.resumeSession({ sessionId: externalSessionId })`，不支持 `session.resume` 时 fallback 到 `newSession`
+   - **v2**：调用 `session/resume` 并通过 `replayFrom` 控制增量/跳过全量历史回放（`AcpSessionBridge.resume()` 避免重复回放全量历史消息），等待 `replay_complete` 边界及当前 `state_update` 后完成恢复
+4. 若 payload 携带 `modeId`/`modelId`，在回复结果前应用初始工作模式/模型并完成回读确认（语义同 `acp:start` §2.4「初始模式/模型应用确认」：必须在 `acp:initialized`/`acp:resume:result` 之前完成应用，保证首条 prompt 以配置值执行；确认收敛后发送 `acp:initial-config:result`，见 §2.39）
+5. 回复 `acp:resume:result`
 
 ### 2.12 `acp:resume:result`（Controller → Server）
 
@@ -593,15 +603,14 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 | `sessionId` | `string` | 是 | ACP 侧 session ID |
 | `cwd` | `string` | 是 | 工作目录 |
 
-**客户端行为：**
+**客户端行为（`AcpSyncBridge` 双栈历史回放）：**
 
 1. 实例化临时 `AcpSyncBridge`，以 `cwd` 为参数
-2. 连接 ACP Server
-3. 调用 `connection.initialize()`
-4. 调用 `connection.loadSession({ cwd, sessionId, mcpServers: [] })`
-5. `loadSession` 会通过 `session/update` 通知流式返回全量历史消息
-6. 收集所有历史消息通知
-7. 回复 `acp:load-session:result`（含所有消息）
+2. 连接 ACP Server（spawn `opencode acp`）并完成 `initialize` 协议协商（v1/v2 双栈）
+3. 按协商版本拉取历史消息：
+   - **v1**：调用 `connection.loadSession({ cwd, sessionId, mcpServers: [] })`，通过 `session/update` 流式收集全量历史消息，RPC 返回即结束收集
+   - **v2**：调用 `session/resume`（携带 `replayFrom` 从头回放），以 `session/update` 中的 `replay_complete` 通知作为历史回放结束边界（附超时与子进程退出守卫，防止 `replay_complete` 缺失导致挂起）
+4. 关闭 ACP 连接并回复 `acp:load-session:result`（含收集到的历史消息）
 
 ### 2.16 `acp:load-session:result`（Controller → Server）
 
@@ -880,14 +889,14 @@ Agent 在 `initialize` 响应中返回非空 `authMethods` 时上报，表示该
 
 ### 2.30 `acp:protocol-version-mismatch`（Controller → Server）
 
-Agent 在 `initialize` 响应中返回的协议版本与客户端不兼容时上报。**不断连**，由上层提示用户。
+Agent 在 `initialize` 响应中返回的协议版本不被双栈适配器支持时上报（**v1 与 v2 均为兼容版本，不触发本事件**；仅当返回非 `1`/`2` 等不支持版本时触发）。**不断连**，由上层提示用户。
 
 **Payload:**
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `sessionId` | `string` | 是 | Session ID |
-| `expectedVersion` | `number` | 是 | 客户端期望的协议版本（1） |
+| `expectedVersion` | `number` | 是 | 客户端协商上限版本（默认 `2`；配置 `ACP_MAX_PROTOCOL_VERSION=1` 时为 `1`） |
 | `agentVersion` | `number` | 是 | Agent 返回的协议版本 |
 
 ### 2.31 `acp:elicitation`（Controller → Server）
@@ -1240,6 +1249,37 @@ agent-api 侧以 Redis `harness:login:owner:{requestId}`（`{userId,controllerId
 2. 任一 status 为 `failed`：写 Session 文档 `initialConfigError = { modeId?, modelId?, error, at }`，
    并随 `session:status` extra 下发 `initialConfigError`（沿用既有 statusExtra 机制透传至 SSE）。
 3. 全部 `applied`：清除 Session 文档 `initialConfigError` 字段（`$unset`）。
+
+### 2.40 `acp:session:state`（Controller → Server）
+
+v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/update` (`state_update`) 驱动；v1 由 `processPrompt` / 权限或问询挂起状态合成。
+
+**Payload:**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `state` | `"idle" \| "running" \| "requires_action"` | 是 | 当前运行时状态；`requires_action` 表示存在未决权限审批或问询等用户阻塞动作 |
+| `stopReason` | `string` | 否 | `state === "idle"` 时可选携带（如 `end_turn`、`max_tokens`、`max_turn_requests`、`refusal`、`cancelled`、`error` 或 `_${string}`） |
+| `protocolVersion` | `1 \| 2` | 是 | 当前连接协商的 ACP 协议版本 |
+
+**边沿触发与幂等语义：**
+
+1. **边沿触发**：
+   - `idle → running`：触发 `acp:prompt:start`，并驱动 `controller-api` 将 `Session.status` 更新为 `running`、发布 `session:status`（`requiresAction: false`）。
+   - `running | requires_action → idle`：触发 `acp:prompt:complete`（携带 `stopReason`），并驱动 `controller-api` 将 `Session.status` 更新为 `idling`、发布 `session:status`（`promptCompleted: true`、`requiresAction: false`）。
+   - `running → requires_action`：保持 `Session.status = running`（GraphQL `SessionStatus` 向后兼容不新增枚举值），发布 `session:status`（`requiresAction: true`、`protocolVersion`）。
+2. **幂等忽略**：重复到达的同态快照（`idle → idle`、`running → running`、`requires_action → requires_action`）幂等忽略，不重复触发 `acp:prompt:start` / `acp:prompt:complete` 或写库推送。
+3. **队列调度（`inputQueue`）**：仅当状态收敛回 `idle` 且非 `requires_action` 时，Controller 才从 `inputQueue` 弹出下一条待发送提示词。
+
+### 2.41 `acp:prompt:start` 与 `acp:prompt:complete`（Controller → Server）
+
+由 `acp:session:state` 边沿触发或 v1 同步 `session/prompt` 生命周期发出的轮次边界事件：
+
+- **`acp:prompt:start`**：`{ sessionId }`（`idle → running` 边沿触发）。
+- **`acp:prompt:complete`**：`{ sessionId, stopReason? }`（`running | requires_action → idle` 边沿触发；v1 同步 RPC 返回时亦触发）。
+
+> `controller-api` 消费 `acp:prompt:complete`（或 `acp:session:state` 的 `→ idle` 边沿）后，在 `session:status` 中附带 `promptCompleted: true` 通知下游（工作流节点/前端）。
 
 ---
 
@@ -2154,6 +2194,9 @@ Session 状态变更时推送。恢复操作失败时携带 `error` 字段。Ses
 | `availableModels` | `AgentModel[]` | 否 | 可用 LLM 模型列表，Session 创建/恢复成功后携带 |
 | `currentModelId` | `string` | 否 | 当前 LLM 模型 ID |
 | `initialConfigError` | `object` | 否 | 初始模式/模型确认失败信息（`{ modeId?, modelId?, error, at }`；确认全部生效时缺省，见 §2.39） |
+| `requiresAction` | `boolean` | 否 | 运行时是否处于等待用户交互阻塞态（对应 ACP v2 `state_update` 的 `requires_action`；`Session.status` 仍保持 `running` 以向后兼容） |
+| `protocolVersion` | `1 \| 2` | 否 | 当前会话协商的 ACP 协议版本 |
+| `promptCompleted` | `boolean` | 否 | 仅在 `running \| requires_action → idle` 边沿触发完成当前轮次时为 `true` |
 
 #### `mode:changed` 事件
 
@@ -2225,7 +2268,9 @@ LLM 模型切换成功后推送。
 
 ---
 
-## 5. ACP JSON-RPC 协议（Controller ↔ OpenCode）
+## 5. ACP JSON-RPC 协议（Controller ↔ OpenCode / Agent）
+
+基于 `@agentclientprotocol/sdk` `2.12.0`（默认出口为 v1，`@agentclientprotocol/sdk/experimental/v2` 为 v2）。Controller 采用**单流双栈协商**：启动进程后首先以 `protocolVersion: 2` 发起 `initialize`（可通过环境变量 `ACP_MAX_PROTOCOL_VERSION=1` 强制降级为 `1`），根据对端返回的 `protocolVersion` 选择 `AcpV2Adapter` 或 `AcpV1Adapter`（两者均兼容；仅当返回非 `1`/`2` 等不支持版本时上报 `acp:protocol-version-mismatch`）。
 
 ### 5.1 传输层
 
@@ -2236,32 +2281,35 @@ LLM 模型切换成功后推送。
 
 ### 5.2 核心方法
 
-| 方法 | 方向 | 说明 |
-|------|------|------|
-| `initialize` | Client → Agent | 建立连接，协商版本和能力 |
-| `session/new` | Client → Agent | 创建新会话 |
-| `session/resume` | Client → Agent | 恢复已有会话（需 agent 支持 `session.resume`） |
-| `session/prompt` | Client → Agent | 发送用户消息 |
-| `session/update` | Agent → Client | 通知进度更新（流式输出） |
-| `session/cancel` | Client → Agent | 取消操作 |
-| `session/close` | Client → Agent | 关闭会话 |
-| `session/set_mode` | Client → Agent | 切换工作模式（仅在 idling 时有效，旧 Agent 回退通道） |
-| `session/set_config_option` | Client → Agent | 设置会话配置项（含模式/模型 category，配置项通道） |
-| `session/delete` | Client → Agent | 删除历史会话（需 agent 支持 `session.delete`） |
-| `authenticate` | Client → Agent | 执行 Agent 认证（需 agent 返回 `authMethods`） |
-| `logout` | Client → Agent | 登出 Agent 认证 |
-| `session/list` | Client → Agent | 列出历史会话（cursor 分页） |
-| `session/request_permission` | Agent → Client | 请求用户权限审批 |
-| `elicitation/create` | Agent → Client | 请求用户结构化输入（UNSTABLE，form/url 模式） |
-| `elicitation/complete` | Agent → Client | URL 模式 Elicitation 完成通知（UNSTABLE） |
+| 方法 | 方向 | 协议版本 | 说明 |
+|------|------|----------|------|
+| `initialize` | Client → Agent | v1 / v2 | 建立连接，协商版本和能力；v1 使用 `clientInfo`/`clientCapabilities`，v2 使用 `info`/`capabilities` |
+| `session/new` | Client → Agent | v1 / v2 | 创建新会话（v2 默认进入 `idle`，除非后续收到 `state_update`） |
+| `session/resume` | Client → Agent | v1 / v2 | 恢复已有会话；v2 原生支持 `replayFrom`（`AcpSessionBridge.resume()` 跳过全量回放避免重复；`AcpSyncBridge` 从头回放并以 `replay_complete` 为结束边界） |
+| `session/load` | Client → Agent | v1 | 加载历史会话全量消息（v2 统一由 `session/resume(replayFrom)` 替代） |
+| `session/prompt` | Client → Agent | v1 / v2 | 发送用户消息；v1 阻塞至 turn 结束返回 `stopReason`，v2 异步返回 `{ messageId }` 并由 `state_update` (`idle`) 通知 turn 结束 |
+| `session/update` | Agent → Client | v1 / v2 | 通知进度更新（流式输出、v2 `state_update`、`replay_complete`、及 Phase 2 扩展变体） |
+| `session/cancel` | Client → Agent | v1 / v2 | 取消当前前台操作（v2 下 Agent 同步发送 `$/cancel_request` 取消悬停审批/问询后发射 `state_update(idle, cancelled)`） |
+| `session/close` | Client → Agent | v1 / v2 | 关闭会话 |
+| `session/set_mode` | Client → Agent | v1 | 切换工作模式（仅在 idling 时有效，旧 Agent 回退通道） |
+| `session/set_config_option` | Client → Agent | v1 / v2 | 设置会话配置项（v2 参数为 `{ sessionId, configId, type: "id" \| "boolean" \| _ext, value }`） |
+| `session/delete` | Client → Agent | v1 / v2 | 删除历史会话（需 agent 支持 `session.delete`） |
+| `authenticate` | Client → Agent | v1 | 执行 Agent 认证（需 agent 返回 `authMethods`） |
+| `logout` | Client → Agent | v1 | 登出 Agent 认证 |
+| `auth/login` / `auth/logout` | Client → Agent | v2 | v2 认证登录与登出方法 |
+| `session/list` | Client → Agent | v1 / v2 | 列出历史会话（cursor 分页） |
+| `session/request_permission` | Agent → Client | v1 / v2 | 请求用户权限审批（v2 以 `subject: { type: "tool_call" \| "command" \| _ext }` 替代 v1 `toolCall`） |
+| `tool_call/cancel` / `terminal/cancel` | Client → Agent | v2 | v2 取消单个工具调用或终端操作 |
+| `elicitation/create` | Agent → Client | v1 / v2 | 请求用户结构化输入（form/url 模式） |
+| `elicitation/complete` | Agent → Client | v1 / v2 | URL 模式 Elicitation 完成通知 |
 
 ### 5.3 消息示例
 
-**initialize:**
+**initialize（v2 默认请求 / v1 降级参考）：**
 
-Controller 代理不声明 `fs`/`terminal` 能力，文件系统和终端由 OpenCode 自身处理；声明 `session.configOptions.boolean` 以支持布尔配置项（注意：`session.configOptions.boolean` 是扩展字段，非 ACP 官方 schema 属性）；声明 `elicitation.form`/`elicitation.url` 以支持 Elicitation 两种模式（ACP UNSTABLE 能力，仅显式声明的模式可被 Agent 使用）。
+Controller 代理不声明 `fs`/`terminal` 能力，文件系统和终端由 Agent 自身处理；v1 声明 `session.configOptions.boolean`（扩展字段）与 `elicitation.form`/`elicitation.url`；v2 使用 `info` 与 `capabilities` 字段，传入 `protocolVersion: 2`。
 
-> 历史同步链路 `sync-bridge` 使用同一份 `CLIENT_CAPABILITIES` 声明（`session.configOptions.boolean` + `elicitation.form`/`url`）；因同步进程无用户交互通道，其 `elicitation/create` 一律返回 `cancel` 并记录告警（声明 + 立即取消是合法降级）。
+> 历史同步链路 `sync-bridge` 使用同一套能力声明；因同步进程无用户交互通道，其 `requestPermission` 与 `elicitation/create` 一律返回 `cancel` 并记录告警（声明 + 立即取消是合法降级）。
 
 ```json
 {
@@ -2269,8 +2317,12 @@ Controller 代理不声明 `fs`/`terminal` 能力，文件系统和终端由 Ope
   "id": 1,
   "method": "initialize",
   "params": {
-    "protocolVersion": 1,
-    "clientCapabilities": {
+    "protocolVersion": 2,
+    "info": {
+      "name": "z-agent-gear",
+      "version": "1.0.0"
+    },
+    "capabilities": {
       "elicitation": {
         "form": {},
         "url": {}
@@ -2280,10 +2332,6 @@ Controller 代理不声明 `fs`/`terminal` 能力，文件系统和终端由 Ope
           "boolean": {}
         }
       }
-    },
-    "clientInfo": {
-      "name": "z-agent-gear",
-      "version": "1.0.0"
     }
   }
 }
