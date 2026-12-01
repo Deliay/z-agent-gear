@@ -44,11 +44,15 @@ type Controller {
   updatedAt: String!
 }
 
-# 新建会话默认注入的 MCP（未配置过的存量控制器归一为 { useAllEnabled: true, serverIds: [] }）
+# 新建会话默认注入的 MCP（未配置过的存量控制器归一为
+# { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }）
 type ControllerDefaultMcp {
   # true = 动态注入全部已启用 MCP；false = 仅注入 serverIds（允许空数组）
   useAllEnabled: Boolean!
   serverIds: [ID!]!
+  # 工作区级自定义 MCP（custommcpservers）默认注入集合；与 useAllEnabled 独立
+  # （自定义 MCP 无启用开关，始终按显式列表注入；允许空数组）。
+  customMcpServerIds: [ID!]!
 }
 
 extend type Controller {
@@ -128,7 +132,10 @@ type Mutation {
   setControllerWorktreeDir(controllerId: ID!, worktreeDir: String!): Controller!
   # useAllEnabled=true 时忽略并归一 serverIds=[]；false 时 serverIds 需全部属于当前用户且已启用。
   # 平台云工具服务（cloud-host-tools）不可选：查询侧不返回，保存时显式提交返回 MCP_SERVER_NOT_SELECTABLE。
-  setControllerDefaultMcp(controllerId: ID!, useAllEnabled: Boolean!, serverIds: [ID!] = []): Controller!
+  # customMcpServerIds 省略 = 保留既有配置（旧客户端兼容）；显式 [] = 不注入自定义 MCP。
+  # 校验失败文案：MCP_SERVER_NOT_FOUND / MCP_SERVER_NOT_SELECTABLE（serverIds），
+  # CUSTOM_MCP_SERVER_NOT_FOUND（customMcpServerIds 不存在/不可见）。
+  setControllerDefaultMcp(controllerId: ID!, useAllEnabled: Boolean!, serverIds: [ID!] = [], customMcpServerIds: [ID!]): Controller!
   # 云控制器（type=cloud）拒绝：cloud controller key cannot be regenerated（旧凭据仍有效、连接状态不变）。
   regenerateControllerKey(input: RegenerateControllerKeyInput!): CreateKeyPayload!
 }

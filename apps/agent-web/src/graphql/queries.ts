@@ -355,6 +355,7 @@ export const GET_CONTROLLERS = gql`
       defaultMcp {
         useAllEnabled
         serverIds
+        customMcpServerIds
       }
       agentGearVersion {
         currentVersion

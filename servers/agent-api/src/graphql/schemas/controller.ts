@@ -55,10 +55,13 @@ export const controllerTypeDefs = `#graphql
     upgradeAvailable: Boolean!
   }
 
-  # 新建会话默认注入的 MCP（存量控制器缺失时归一为 { useAllEnabled: true, serverIds: [] }）
+  # 新建会话默认注入的 MCP（存量控制器缺失时归一为
+  # { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }）
   type ControllerDefaultMcp {
     useAllEnabled: Boolean!
     serverIds: [ID!]!
+    # 工作区级自定义 MCP 默认注入集合；独立于 useAllEnabled（无启用开关，仅显式列表）
+    customMcpServerIds: [ID!]!
   }
 
   input CreateKeyInput {
@@ -92,7 +95,7 @@ export const controllerTypeDefs = `#graphql
     renameController(input: RenameInput!): Controller!
     unbindController(id: ID!): Boolean!
     setControllerWorktreeDir(controllerId: ID!, worktreeDir: String!): Controller!
-    setControllerDefaultMcp(controllerId: ID!, useAllEnabled: Boolean!, serverIds: [ID!] = []): Controller!
+    setControllerDefaultMcp(controllerId: ID!, useAllEnabled: Boolean!, serverIds: [ID!] = [], customMcpServerIds: [ID!]): Controller!
     regenerateControllerKey(input: RegenerateControllerKeyInput!): CreateKeyPayload!
   }
 `;

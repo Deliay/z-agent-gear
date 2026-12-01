@@ -207,6 +207,8 @@ function makeWorkspace(overrides: Partial<ControllerWorkspaceData> = {}): Contro
 interface MockDialogOptions {
   mcpServers?: Array<{ id: string; name: string; enabled: boolean; systemAutoInjected?: boolean }>;
   customMcpServers?: CustomMcpServerData[];
+  /** 模拟自定义 MCP 查询尚未返回（data=undefined） */
+  customMcpQueryPending?: boolean;
   workspaces?: ControllerWorkspaceData[];
   options?: {
     modes: Array<{ id: string; name: string }>;
@@ -218,6 +220,7 @@ interface MockDialogOptions {
 function mockDialogQueries({
   mcpServers = [],
   customMcpServers = [],
+  customMcpQueryPending = false,
   workspaces = [makeWorkspace()],
   options,
   refetchWorkspaces = vi.fn().mockResolvedValue(undefined),
@@ -247,7 +250,9 @@ function mockDialogQueries({
       };
     }
     if (query === GET_CUSTOM_MCP_SERVERS) {
-      return { data: { customMcpServers }, loading: false };
+      return customMcpQueryPending
+        ? { data: undefined, loading: true }
+        : { data: { customMcpServers }, loading: false };
     }
     if (query === GET_ACP_SERVER_OPTIONS) {
       return {
@@ -268,7 +273,11 @@ async function renderSessionDialog(
     id: string
     name: string
     status: string
-    defaultMcp?: { useAllEnabled: boolean; serverIds: string[] } | null
+    defaultMcp?: {
+      useAllEnabled: boolean
+      serverIds: string[]
+      customMcpServerIds?: string[]
+    } | null
   }> = [{ id: 'ctrl-1', name: 'Controller 1', status: 'online' }],
 ) {
   render(
@@ -329,6 +338,35 @@ describe('NewSessionDialog 默认 MCP 与模型/模式', () => {
     fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
 
     expect(screen.getByLabelText('MCP A')).not.toBeChecked();
+    expect(screen.getByLabelText('MCP B')).toBeChecked();
+  });
+
+  // #669 返工：自定义 MCP 查询失败/未返回时，个人级 MCP 默认预选不得被阻塞。
+  it('#669: 自定义 MCP 查询未就绪时个人级默认预选仍生效', () => {
+    mockDialogQueries({
+      mcpServers: [
+        { id: 'm1', name: 'MCP A', enabled: true },
+        { id: 'm2', name: 'MCP B', enabled: true },
+      ],
+      customMcpQueryPending: true,
+    });
+    render(
+      <NewSessionDialog
+        controllers={[
+          {
+            id: 'ctrl-1',
+            name: 'Controller 1',
+            status: 'online',
+            defaultMcp: { useAllEnabled: true, serverIds: [] },
+          },
+        ]}
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
+
+    expect(screen.getByLabelText('MCP A')).toBeChecked();
     expect(screen.getByLabelText('MCP B')).toBeChecked();
   });
 
@@ -579,7 +617,7 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
     expect(args[5]).toEqual(['m1']);
   });
 
-  it('未勾选自定义 MCP 时第 10 参为 undefined（保持旧报文形状）', async () => {
+  it('未勾选自定义 MCP 时第 10 参为显式空数组（用户显式选择不注入）', async () => {
     mockDialogQueries({
       mcpServers: [{ id: 'm1', name: 'MCP A', enabled: true }],
       customMcpServers: [makeCustomMcp('cmcp-1', '内部文档 MCP', 'https://doc.example.com/mcp')],
@@ -589,7 +627,34 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
 
     const args = onCreate.mock.calls[0];
-    expect(args[9]).toBeUndefined();
+    expect(args[9]).toEqual([]);
+  });
+
+  // #669 回归：控制器默认自定义 MCP 需在新建会话时预选，并允许用户取消（显式 [] 覆盖默认）。
+  it('#669: 按控制器 defaultMcp.customMcpServerIds 预选，取消后显式传空数组', async () => {
+    mockDialogQueries({
+      mcpServers: [{ id: 'm1', name: 'MCP A', enabled: true }],
+      customMcpServers: [
+        makeCustomMcp('cmcp-1', '内部文档 MCP', 'https://doc.example.com/mcp'),
+        makeCustomMcp('cmcp-2', '内部聊天 MCP', 'https://chat.example.com/mcp'),
+      ],
+    });
+    const onCreate = await renderSessionDialog(vi.fn(), [
+      {
+        id: 'ctrl-1',
+        name: 'Controller 1',
+        status: 'online',
+        defaultMcp: { useAllEnabled: true, serverIds: [], customMcpServerIds: ['cmcp-2'] },
+      },
+    ]);
+
+    expect(screen.getByLabelText(/内部聊天 MCP/)).toBeChecked();
+    expect(screen.getByLabelText(/内部文档 MCP/)).not.toBeChecked();
+
+    fireEvent.click(screen.getByLabelText(/内部聊天 MCP/));
+    fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
+
+    expect(onCreate.mock.calls[0][9]).toEqual([]);
   });
 
   it('自定义 MCP 为空时展示「暂无自定义 MCP」', () => {

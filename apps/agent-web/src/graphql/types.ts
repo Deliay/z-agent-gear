@@ -487,6 +487,8 @@ export interface DeleteCloudHostMutation {
 export interface ControllerDefaultMcpData {
   useAllEnabled: boolean
   serverIds: string[]
+  /** 工作区级自定义 MCP 默认注入集合；与 useAllEnabled 独立（旧缓存可为 undefined） */
+  customMcpServerIds?: string[]
 }
 
 export interface ControllerData {

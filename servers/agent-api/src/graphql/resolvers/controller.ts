@@ -9,6 +9,7 @@ import {
   CLOUD_CONTROLLER_UNBIND_REJECTED,
 } from '../../services/controller.js';
 import { McpServer } from '../../models/mcp-server.js';
+import { CustomMcpServer } from '../../models/custom-mcp-server.js';
 import { getLatestAgentGearVersion } from '../../services/agent-gear-version.js';
 import type { AuthContext } from './auth.js';
 
@@ -32,24 +33,41 @@ function rethrowCloudReject(err: unknown): never {
 export const controllerResolvers = {
   Controller: {
     /**
-     * 默认 MCP 归一：历史行缺失 → { useAllEnabled: true, serverIds: [] }；
-     * serverIds 输出为字符串数组，并过滤已被删除的服务（展示口径，保存时校验严格）。
+     * 默认 MCP 归一：历史行缺失 → { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }；
+     * serverIds / customMcpServerIds 输出为字符串数组，并过滤已被删除的服务
+     * （展示口径，保存时校验严格）。customMcpServerIds 与 useAllEnabled 独立。
      */
     defaultMcp: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const raw = (parent.defaultMcp ?? {}) as {
         useAllEnabled?: boolean | null;
         serverIds?: unknown[] | null;
+        customMcpServerIds?: unknown[] | null;
       };
       const useAllEnabled = raw.useAllEnabled !== false;
       const serverIds = (raw.serverIds ?? []).map((id) => String(id));
-      if (serverIds.length === 0) return { useAllEnabled, serverIds: [] };
+      const customMcpServerIds = (raw.customMcpServerIds ?? []).map((id) => String(id));
       const userId = context.currentUser?.id;
-      if (!userId) return { useAllEnabled, serverIds };
-      const existing = await McpServer.find({ _id: { $in: serverIds }, userId })
-        .select('_id')
-        .lean();
-      const existingIds = new Set(existing.map((server) => String(server._id)));
-      return { useAllEnabled, serverIds: serverIds.filter((id) => existingIds.has(id)) };
+      if (!userId) return { useAllEnabled, serverIds, customMcpServerIds };
+
+      const [existingServers, existingCustom] = await Promise.all([
+        serverIds.length === 0
+          ? Promise.resolve([])
+          : McpServer.find({ _id: { $in: serverIds }, userId })
+              .select('_id')
+              .lean(),
+        customMcpServerIds.length === 0
+          ? Promise.resolve([])
+          : CustomMcpServer.find({ _id: { $in: customMcpServerIds } })
+              .select('_id')
+              .lean(),
+      ]);
+      const existingIds = new Set(existingServers.map((server) => String(server._id)));
+      const existingCustomIds = new Set(existingCustom.map((server) => String(server._id)));
+      return {
+        useAllEnabled,
+        serverIds: serverIds.filter((id) => existingIds.has(id)),
+        customMcpServerIds: customMcpServerIds.filter((id) => existingCustomIds.has(id)),
+      };
     },
     /**
      * 本地控制器 agent-gear 版本信息（只读派生，D12）：
@@ -182,7 +200,12 @@ export const controllerResolvers = {
     },
     setControllerDefaultMcp: async (
       _parent: unknown,
-      args: { controllerId: string; useAllEnabled: boolean; serverIds?: string[] | null },
+      args: {
+        controllerId: string;
+        useAllEnabled: boolean;
+        serverIds?: string[] | null;
+        customMcpServerIds?: string[] | null;
+      },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -192,7 +215,11 @@ export const controllerResolvers = {
         const result = await controllerService.setDefaultMcp(
           context.currentUser.id,
           args.controllerId,
-          { useAllEnabled: args.useAllEnabled, serverIds: args.serverIds },
+          {
+            useAllEnabled: args.useAllEnabled,
+            serverIds: args.serverIds,
+            customMcpServerIds: args.customMcpServerIds,
+          },
         );
         if (!result) {
           throw new GraphQLError('Controller not found');
@@ -202,7 +229,8 @@ export const controllerResolvers = {
         if (err instanceof GraphQLError) throw err;
         if (
           (err as Error).message === 'MCP_SERVER_NOT_FOUND' ||
-          (err as Error).message === 'MCP_SERVER_NOT_SELECTABLE'
+          (err as Error).message === 'MCP_SERVER_NOT_SELECTABLE' ||
+          (err as Error).message === 'CUSTOM_MCP_SERVER_NOT_FOUND'
         ) {
           throw new GraphQLError((err as Error).message);
         }
