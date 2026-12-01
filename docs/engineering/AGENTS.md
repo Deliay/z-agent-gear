@@ -283,6 +283,12 @@ flowchart LR
 - [[proposals/20261130-feat-workgroup-optimization/proposal-workgroup-optimization-infra.md]] — Workgroup 优化（#648）运维方案（上线单：API 先行发布顺序、迁移 033 幂等执行与备份、代码回滚为主零数据回滚、破坏性操作监控告警与越界审计、零新增环境变量）
 - [[proposals/20261130-feat-workgroup-optimization/proposal-workgroup-optimization-qa.md]] — Workgroup 优化（#648）测试方案（分层测试策略、PRD 验收标准与用例映射、fake controller 应答清单与测试数据、失败判定口径与核心用例禁 skip）
 - [[proposals/20261130-feat-workgroup-optimization/spec-workgroup-optimization-api.md]] — Workgroup 优化（#648）API 集成测试 spec（API-WGH/WGC/WGWT/WGAR 用例清单与逐字断言、数据准备、失败判定，可独立执行）
+- [[proposals/20261201-feat-harness-auth-optimization/proposal-harness-auth-optimization-contract.md]] — Harness 认证优化（#664）契约方案（冻结 ACP 认证族契约现状：`Session.authRequired/authMethods`、`authenticateAcpSession`/`logoutAcpSession`、SSE `auth:required`/`auth:changed`、错误码逐字与鉴权边界；本次纯前端呈现层变更、契约零增量，「未登录/已认证」文案与悬停弹出不进契约）
+- [[proposals/20261201-feat-harness-auth-optimization/proposal-harness-auth-optimization-backend.md]] — Harness 认证优化（#664）后端实现方案（五服务零后端变更：认证链路模块冻结清单（session-auth-service / acp-auth-service / session-auth-subscriber / acp:authenticate 内存透传）、无数据模型与迁移、DDD 落点（认证状态属 Session 聚合、弹出时机属展示层）、T-DD 红绿与可运行 API Suite 引用 spec）
+- [[proposals/20261201-feat-harness-auth-optimization/proposal-harness-auth-optimization-frontend.md]] — Harness 认证优化（#664）前端实现方案（认证提示框由内容区默认自动弹出改为悬停「未登录」徽标弹出浮层：悬停桥/点按切换/聚焦同效/Esc 与外部收起、内容区自动横幅移除、`SessionAuthCard` 渲染体复用零退化、「需要认证」→「未登录」文案单一来源、终态单调不变量，严格遵守 ui-ux-standards）
+- [[proposals/20261201-feat-harness-auth-optimization/proposal-harness-auth-optimization-infra.md]] — Harness 认证优化（#664）运维方案（上线单：agent-web 单一发布单元无顺序耦合、UI/API 冒烟清单、回滚=回滚静态资源、零迁移、零新增环境变量、监控告警）
+- [[proposals/20261201-feat-harness-auth-optimization/proposal-harness-auth-optimization-qa.md]] — Harness 认证优化（#664）测试方案（三层测试策略、PRD 功能点 1~3 与 §3.5 九条边界用例映射、测试数据与环境要求、零回归清单与出口准则）
+- [[proposals/20261201-feat-harness-auth-optimization/spec-harness-auth-optimization-api.md]] — Harness 认证优化（#664）API 集成测试 spec（T-API-HAO1~4 认证状态数据前提断言 + API-ACPAUTH1a~3 零回归基线冻结重跑、数据准备、失败判定，可独立执行）
 
 ### 实现计划（`plan/`）
 
