@@ -44,6 +44,7 @@ test.describe.serial('后台第三方登录', () => {
     await page.locator('#oidc-scopes').fill('openid profile email');
     await page.getByRole('button', { name: '保存', exact: true }).click();
 
+    await expect(page.locator('#oidc-secret')).toBeHidden();
     await expect(page.getByText(name)).toBeVisible();
     await expect(page.getByText('Secret: 已设置').first()).toBeVisible();
     expect(await page.content()).not.toContain(secret);
@@ -82,12 +83,11 @@ test.describe.serial('后台第三方登录', () => {
     await page.goto(`${ADMIN_WEB_URL}/settings/security`);
 
     await page
-      .locator('div')
-      .filter({ hasText: fixture.providerName })
+      .getByText(fixture.providerName, { exact: true })
+      .locator('..')
       .getByRole('button', { name: '绑定' })
       .click();
-    await page.waitForURL(/\/settings\/security\?bind=success/, { timeout: 30000 });
-    await expect(page.getByText('外部身份绑定成功')).toBeVisible();
+    await expect(page.getByText('外部身份绑定成功')).toBeVisible({ timeout: 30000 });
     await expect(page.getByText(/·/)).toBeVisible();
 
     await clearAdminAuth(page);

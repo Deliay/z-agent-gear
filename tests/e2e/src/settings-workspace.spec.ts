@@ -83,7 +83,7 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
 }
 
 async function goToSettings(page: import('@playwright/test').Page) {
-  await page.click('a[href="/settings"]');
+  await page.click('[data-testid="rail-item-settings"]');
   await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
   await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 }
@@ -288,8 +288,8 @@ test.describe('Settings Workspace E2E', () => {
     await loginViaUI(page, username);
 
     const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
-    // UI 四期「主机」分区默认折叠，先展开；控制器节点本身仍默认展开（勿再点击会折叠）
-    await sidebar.getByRole('button', { name: /^主机/ }).click();
+    await page.getByTestId('rail-item-hosts').click();
+    await expect(page.getByTestId('context-panel-domain-hosts')).toBeVisible({ timeout: 10000 });
     await expect(sidebar.getByRole('button', { name: /e2e-ws-host/ }).first()).toBeVisible({
       timeout: 5000,
     });

@@ -52,7 +52,7 @@ async function gqlJson(
 async function openSettings(page: Page): Promise<{ token: string; username: string }> {
   const { token, username } = await registerUser(page);
   await loginViaUI(page, username);
-  await page.goto('/settings');
+  await page.goto('/settings?category=mcp');
   await expect(page.locator('#valut-section')).toBeVisible({ timeout: 20000 });
   return { token, username };
 }
@@ -162,7 +162,7 @@ test.describe('Settings Valut E2E', () => {
 
     try {
       await loginViaUI(page, username);
-      await page.goto('/settings');
+      await page.goto('/settings?category=mcp');
       const section = page.locator('#valut-section');
       await expect(section).toBeVisible({ timeout: 20000 });
 
@@ -199,7 +199,7 @@ test.describe('Settings Valut E2E', () => {
 
     try {
       await loginViaUI(page, username);
-      await page.goto('/settings');
+      await page.goto('/settings?category=mcp');
       const section = page.locator('#valut-section');
       await expect(section).toBeVisible({ timeout: 20000 });
 

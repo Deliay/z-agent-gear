@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { registerUser, createControllerKey, registerController, loginViaUI, createSession, createWorkspace } from './helpers';
 
-const statusBadge = () => '.px-2.py-1.text-xs.font-medium.rounded-full';
+const statusBadge = () => '[data-testid="session-status-badge"]';
 
 test.describe('Session Mode Switch', () => {
 
@@ -52,7 +52,7 @@ test.describe('Session Mode Switch', () => {
     await page.goto(`/sessions/${sessionId}`);
 
     // Mode switcher should be visible but disabled (no modes yet while connecting)
-    const modeBtn = page.locator('button[title="No modes available"]');
+    const modeBtn = page.locator('button[title="暂无可用模式"]');
     await expect(modeBtn).toBeVisible({ timeout: 5000 });
     await expect(modeBtn).toBeDisabled();
 
@@ -84,7 +84,8 @@ test.describe('Session Mode Switch', () => {
 
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
 
     const resumePromise = new Promise<void>((resolve) => {
@@ -107,7 +108,7 @@ test.describe('Session Mode Switch', () => {
     await resumePromise;
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    const modeBtn = page.locator('button:has-text("Code")');
+    const modeBtn = page.locator('button[title="切换模式"]');
     await expect(modeBtn).toBeVisible();
     await expect(modeBtn).toBeEnabled();
 
@@ -142,7 +143,8 @@ test.describe('Session Mode Switch', () => {
 
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
 
     const resumePromise = new Promise<void>((resolve) => {
@@ -168,7 +170,7 @@ test.describe('Session Mode Switch', () => {
     await resumePromise;
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    const modeBtn = page.locator('button:has-text("Code")').first();
+    const modeBtn = page.locator('button[title="切换模式"]');
     await modeBtn.click();
 
     await expect(page.getByRole('heading', { name: '切换模式' })).toBeVisible();
@@ -213,7 +215,8 @@ test.describe('Session Mode Switch', () => {
 
     await expect(page.locator(statusBadge())).toHaveText('空闲', { timeout: 10000 });
 
-    await page.getByRole('button', { name: '关闭' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-close').click();
     await expect(page.locator(statusBadge())).toHaveText('已结束', { timeout: 5000 });
 
     const resumePromise = new Promise<void>((resolve) => {
@@ -253,7 +256,7 @@ test.describe('Session Mode Switch', () => {
       });
     });
 
-    const modeBtn = page.locator('button:has-text("Code")').first();
+    const modeBtn = page.locator('button[title="切换模式"]');
     await modeBtn.click();
 
     await expect(page.getByRole('heading', { name: '切换模式' })).toBeVisible();

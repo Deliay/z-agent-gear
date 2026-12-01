@@ -491,7 +491,7 @@ test.describe('Session ACP Server Type', () => {
     await switchBtn.click();
     const setConfigData = await setConfigPromise;
     expect(setConfigData.configId).toBe('autosave');
-    expect(setConfigData.value).toBe('true');
+    expect(setConfigData.value).toBe(true);
 
     // Switch model via ModelSwitcher → controller receives acp:set-model
     // (category=model 双轨路由；bridge 内部再转到 setSessionConfigOption，由 acp-bridge 单测覆盖)
@@ -536,7 +536,8 @@ test.describe('Session ACP Server Type', () => {
     await expect(page).toHaveURL(/\/sessions\/[a-f0-9]+/, { timeout: 15000 });
 
     // Delete the imported history session → syncs to agent
-    await page.getByRole('button', { name: '删除' }).click();
+    await page.getByTestId('session-header-desktop-more').click();
+    await page.getByTestId('session-header-delete').click();
 
     await waitForDelete();
     await expect(page).toHaveURL(/\/sessions$/, { timeout: 10000 });

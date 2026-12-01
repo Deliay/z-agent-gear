@@ -353,7 +353,12 @@ test.describe('Admin Team Tenant E2E（E2E-TT）', () => {
 
     // 切回个人工作区：余额仍为 0，未被团队扣费污染
     await page.getByLabel('切换工作区').click();
-    await page.locator('[role="group"]').filter({ hasText: '个人' }).getByRole('option', { name: /（全局）/ }).click();
+    await page
+      .locator('[role="group"]')
+      .filter({ hasNotText: fixture.teamName })
+      .getByRole('option', { name: /（全局）/ })
+      .first()
+      .click();
     await expect
       .poll(() =>
         page.evaluate(

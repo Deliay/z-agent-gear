@@ -44,7 +44,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should show model settings navigation and sections', { tag: '@smoke' }, async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -61,7 +61,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should scroll to provider section when clicking nav item', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -72,7 +72,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should scroll to model section when clicking nav item', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -83,7 +83,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should show provider section with add button and empty state', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -96,7 +96,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should open add provider dialog on button click', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -114,7 +114,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should show model section with custom model button and empty state', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -127,7 +127,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should open custom model dialog on button click', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -141,7 +141,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should show validation on empty provider form', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -154,7 +154,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should close add provider dialog on cancel', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -168,7 +168,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
   test('should close custom model dialog on cancel', async ({ page }) => {
     const username = await registerUser(page);
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
     await expect(page.locator('#provider-section')).toBeVisible({ timeout: 5000 });
 
@@ -236,7 +236,7 @@ test.describe('Settings LLM Provider & Model E2E', () => {
       expect((await custom.json()).errors).toBeUndefined();
 
       await loginViaUI(page, username);
-      await page.click('a[href="/settings"]');
+      await page.click('[data-testid="rail-item-settings"]');
       await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
       const section = page.locator('#model-section');
 

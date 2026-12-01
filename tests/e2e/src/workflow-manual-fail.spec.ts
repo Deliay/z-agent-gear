@@ -268,10 +268,10 @@ test.describe('工作流节点立即失败', () => {
     const drawer = await openExecDrawer(page, env.instanceId)
 
     await drawer.getByRole('button', { name: '立即失败' }).click()
-    const dialog = page.getByRole('dialog')
+    const dialog = page.getByRole('dialog', { name: /立即失败/ })
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: '取消' }).click()
-    await expect(dialog).toHaveCount(0)
+    await expect(dialog).toBeHidden()
 
     // 节点仍 RUNNING，无任何关闭会话动作
     await expect(drawer.getByTestId('drawer-node-status')).toHaveText('执行中')

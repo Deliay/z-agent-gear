@@ -58,7 +58,7 @@ test.describe.serial('前台第三方登录', () => {
       { timeout: 30000 },
     );
     if (new URL(page.url()).pathname === '/login/identity-choice') {
-      await expect(page.getByRole('heading', { name: '选择登录方式' })).toBeVisible();
+      await expect(page.getByText('选择登录方式')).toBeVisible();
       await page.getByRole('button', { name: '创建新帐号' }).click();
     }
 

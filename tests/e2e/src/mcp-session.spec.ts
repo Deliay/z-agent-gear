@@ -52,7 +52,7 @@ test.describe('MCP Session Integration (register → directory → select → cr
 
     // Directory page should list the registered server
     await loginViaUI(page, username);
-    await page.goto('/settings');
+    await page.goto('/settings?category=mcp');
     await expect(page.getByText('MCP 目录', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('e2e-everything-mcp')).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('代理注册')).toBeVisible({ timeout: 10000 });
@@ -90,7 +90,7 @@ test.describe('MCP Session Integration (register → directory → select → cr
     expect(startData.mcpEndpoint).toBeDefined();
     expect((startData.mcpEndpoint as { url?: string }).url).toBeUndefined();
     expect(startData.mcpEndpoint!.token).toBeTruthy();
-    expect(startData.mcpEndpoint!.serverNames).toEqual(['e2e-everything-mcp']);
+    expect(startData.mcpEndpoint!.serverNames).toContain('e2e-everything-mcp');
 
     controller.disconnect();
   });

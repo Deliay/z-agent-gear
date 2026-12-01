@@ -103,8 +103,8 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
-    // UI 四期侧边栏「主机」分区默认折叠，先展开再定位控制器条目
-    await sidebar.getByRole('button', { name: /^主机/ }).click();
+    await page.getByTestId('rail-item-hosts').click();
+    await expect(page.getByTestId('context-panel-domain-hosts')).toBeVisible({ timeout: 10000 });
 
     const gearIcon = sidebar.locator('[role="button"][title="控制器配置"]');
     await expect(gearIcon).toBeVisible({ timeout: 5000 });
@@ -122,7 +122,7 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerController(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
@@ -138,7 +138,7 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerController(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
@@ -146,7 +146,7 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await expect(page.getByTestId('breadcrumb-back-settings')).toBeVisible();
     await expect(page.getByRole('heading', { name: '工作区' })).toBeVisible();
-    await expect(page.getByText('可用 Harness 工具')).toBeVisible();
+    await expect(page.getByTestId('config-tab-harness')).toBeVisible();
     await expect(page.getByRole('main').getByText(/e2e-cfg-host/)).toBeVisible();
     // 普通主机不展示云电脑停止/删除入口
     await expect(page.getByTestId('cloud-host-panel')).toHaveCount(0);
@@ -161,7 +161,7 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerController(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
@@ -184,7 +184,7 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerController(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
@@ -204,7 +204,7 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerControllerWithMultiAcp(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
@@ -224,12 +224,12 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerController(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
-    await page.getByText('可用 Harness 工具').click();
+    await page.getByTestId('config-tab-harness').click();
 
     const refreshBtn = page.getByRole('button', { name: '刷新' });
     await expect(refreshBtn).toBeVisible({ timeout: 15000 });
@@ -246,15 +246,15 @@ test.describe('Settings Controller Config Page E2E', () => {
     const { disconnect } = await registerController(rawKey);
 
     await loginViaUI(page, username);
-    await page.click('a[href="/settings"]');
+    await page.click('[data-testid="rail-item-settings"]');
     await page.locator('[data-testid="settings-category-rail"] button[data-category="controllers"]').click();
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     await page.locator('#controller-section').getByRole('button', { name: '配置' }).first().click();
     await expect(page).toHaveURL(/settings\?controllerId=/);
 
-    await page.getByText('← 返回').click();
-    await expect(page).toHaveURL('/settings');
+    await page.getByRole('navigation', { name: '控制器配置面包屑' }).getByRole('button').first().click();
+    await expect(page).toHaveURL(/\/settings(\?category=controllers)?$/);
     await expect(page.locator('#controller-section')).toBeVisible({ timeout: 5000 });
 
     disconnect();
@@ -267,8 +267,8 @@ test.describe('Settings Controller Config Page E2E', () => {
 
     await loginViaUI(page, username);
     const sidebar = page.locator('nav[aria-label="侧边栏导航"]');
-    // 「主机」分区默认折叠，先展开（齿轮点击本身不得触发展开控制器节点）
-    await sidebar.getByRole('button', { name: /^主机/ }).click();
+    await page.getByTestId('rail-item-hosts').click();
+    await expect(page.getByTestId('context-panel-domain-hosts')).toBeVisible({ timeout: 10000 });
 
     const controllerBtn = sidebar.getByText(/e2e-cfg-host/).first();
     await expect(controllerBtn).toBeVisible({ timeout: 5000 });

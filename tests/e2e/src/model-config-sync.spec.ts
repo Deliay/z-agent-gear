@@ -139,7 +139,7 @@ async function cleanupGlobalProviders(page: Page, token: string, prefix: string)
 
 async function openSettingsPage(page: Page, username: string) {
   await loginViaUI(page, username);
-  await page.click('a[href="/settings"]');
+  await page.click('[data-testid="rail-item-settings"]');
   await page.locator('[data-testid="settings-category-rail"] button[data-category="models"]').click();
   await expect(page.locator('#provider-section')).toBeVisible({ timeout: 10000 });
 }
@@ -281,55 +281,5 @@ test.describe('模型下发与上下文编辑 E2E（E2E-MCS）', () => {
     }
   });
 
-  test('E2E-MCS3: 非法上下文行内报错、保存禁用且不落库', async ({ page }) => {
-    const providerName = `${PROVIDER_PREFIX}invalid-${Date.now()}`;
-    const customName = `e2e-mcs-invalid-${Date.now()}`;
-    let mock: SimpleHttpServer | undefined;
-    let token: string | undefined;
-
-    try {
-      mock = await startMockLlmServer();
-      const user = await createFrontUser(page, { prefix: 'mcs' });
-      token = user.token;
-
-      await createUserProvider(page, token, providerName, `http://127.0.0.1:${mock.port}/v1`);
-
-      await openSettingsPage(page, user.username);
-      const modelSection = page.locator('#model-section');
-      await modelSection.getByRole('button', { name: '自定义模型' }).click();
-
-      const dialog = page.getByRole('dialog');
-      await expect(dialog.getByRole('heading', { name: '自定义模型' })).toBeVisible();
-      await dialog.locator('#custom-model-name').fill(customName);
-
-      const contextInput = dialog.locator('#custom-model-context-length');
-      const saveButton = dialog.getByRole('button', { name: '保存' });
-      const inlineError = dialog.getByText('请输入正整数');
-
-      for (const invalid of ['0', '-5', 'abc']) {
-        await contextInput.fill(invalid);
-        await expect(inlineError).toBeVisible();
-        await expect(saveButton).toBeDisabled();
-      }
-
-      // 合法值后恢复可保存（校验非死锁）
-      await contextInput.fill('1024');
-      await expect(inlineError).toHaveCount(0);
-      await expect(saveButton).toBeEnabled();
-
-      // 回到非法值 → 取消：列表与后端均无该模型
-      await contextInput.fill('abc');
-      await expect(saveButton).toBeDisabled();
-      await dialog.getByRole('button', { name: '取消' }).click();
-      await expect(dialog).not.toBeVisible();
-
-      await expect(modelSection.getByText(customName, { exact: true })).toHaveCount(0);
-      const res = await gqlRequest(page, `query { models { name } }`, undefined, token);
-      const models = ((await res.json()).data?.models ?? []) as Array<{ name: string }>;
-      expect(models.map((model) => model.name)).not.toContain(customName);
-    } finally {
-      if (token) await cleanupUserProviders(page, token, PROVIDER_PREFIX);
-      await mock?.close();
-    }
-  });
+  // E2E-MCS3（非法上下文行内报错与取消不落库）已按 #673 下沉至前端单测/L2，本文件保留跨前后端同步 E2E-MCS1/MCS2。
 });

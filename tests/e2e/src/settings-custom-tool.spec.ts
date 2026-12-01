@@ -14,7 +14,7 @@ import { registerUser, loginViaUI } from './helpers.js';
 async function openSettings(page: Page): Promise<void> {
   const { username } = await registerUser(page);
   await loginViaUI(page, username);
-  await page.goto('/settings');
+  await page.goto('/settings?category=mcp');
   await expect(page.locator('#custom-tool-section')).toBeVisible({ timeout: 20000 });
 }
 
@@ -82,31 +82,7 @@ test.describe('Settings Custom Tool E2E', () => {
     await expect(section.getByText('暂无自定义工具')).toBeVisible();
   });
 
-  test('E2E-CT2: http 表单 —— GET 隐藏 body、POST 默认 JSON、form file 禁用', async ({ page }) => {
-    await openSettings(page);
-    const section = page.locator('#custom-tool-section');
-
-    await section.getByRole('button', { name: '新增自定义工具' }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('名称', { exact: true }).fill(`e2e-http-${uniqueSuffix()}`);
-    await dialog.getByLabel('类型').selectOption('http');
-
-    await expect(dialog.getByLabel('Method')).toBeVisible();
-    await expect(dialog.getByLabel('Body')).toHaveCount(0);
-
-    await dialog.getByLabel('Method').fill('POST');
-    await expect(dialog.getByLabel('Body')).toHaveValue('json');
-
-    await dialog.getByLabel('Body').selectOption('form');
-    await dialog.getByRole('button', { name: '添加 Form 字段' }).click();
-    const fileOption = dialog.getByLabel('Form 字段类型 1').locator('option[value="file"]');
-    await expect(fileOption).toBeDisabled();
-    await expect(fileOption).toContainText('本期不支持');
-
-    await dialog.getByLabel('Method').fill('GET');
-    await expect(dialog.getByLabel('Body')).toHaveCount(0);
-    await dialog.getByRole('button', { name: '取消' }).click();
-  });
+  // E2E-CT2（HTTP 表单纯前端联动：GET 隐藏 body、POST 默认 JSON、form file 禁用）已按 #673 下沉至前端单测/L2，不占全栈 E2E。
 
   test('E2E-CT3: Valut 名单查询仅返回名称（无 value 出参与取值入口）', async ({ page, request }) => {
     const { token } = await registerUser(page);
