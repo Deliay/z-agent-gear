@@ -42,7 +42,7 @@ export function reviewStatusLabel(status: SessionReviewStatus): string {
   return REVIEW_STATUS_LABELS[status];
 }
 
-export function reviewCancelReasonLabel(reason: string | null): string | null {
+export function reviewCancelReasonLabel(reason?: string | null): string | null {
   if (!reason) return null;
   return REVIEW_CANCEL_REASON_LABELS[reason] ?? reason;
 }

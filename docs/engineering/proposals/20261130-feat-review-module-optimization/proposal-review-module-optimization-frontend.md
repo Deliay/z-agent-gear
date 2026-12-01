@@ -8,7 +8,7 @@ type: Permanent
 **功能名称**: Review 模块优化（会话侧边栏 Review 待办收纳）
 **关联 PRD**: `docs/product/draft/20261130-review-module-optimization.md`
 **关联契约**: `proposal-review-module-optimization-contract.md`（唯一裁决面）
-**技术提案版本**: v1.0
+**技术提案版本**: v1.1（Review 返工修订：收纳行改为父级条件挂载，清零即卸载以复位展开态/查询/订阅）
 **创建日期**: 2026-11-30
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261130-review-module-optimization`
@@ -76,9 +76,9 @@ query GetSidebarSessionReviews {
 }
 ```
 
-- **可见性判定**：`useHomeOverview().sessionReviews.some(r => r.status === 'PENDING')`（既有聚合，零新增请求；PENDING 在前排序保证 20 条上限内存在性可靠）。
-- **展开懒加载**：`useQuery(GET_SIDEBAR_SESSION_REVIEWS, { skip: !open, fetchPolicy: 'cache-and-network' })`——与 `GET_ARCHIVED_SESSIONS` 同口径（`skip: !archivedOpen`）。
-- **实时同步**：既有 `useUserEventStream` 的 `session_review_requested` / `session_review_updated` → MainLayout `refetch()`（HOME_OVERVIEW，驱动收纳行出现/消失）+ 展开时 `refetch()` 懒查询；不新增轮询（PRD §4.1）。
+- **可见性判定**：`useHomeOverview().sessionReviews.some(r => r.status === 'PENDING')`（既有聚合，零新增请求；PENDING 在前排序保证 20 条上限内存在性可靠）。判定结果用于 **`ContextPanelFooter` 条件渲染**：`{hasPending && <ReviewCollapseGroup … />}`，清零即卸载（展开态、内层「已审查」、查询与 SSE 订阅随之复位；再次出现必然默认收起）。
+- **展开懒加载**：`useQuery(GET_SIDEBAR_SESSION_REVIEWS, { skip: !open || !hasPending, fetchPolicy: 'cache-and-network' })`——与 `GET_ARCHIVED_SESSIONS` 同口径（`skip: !archivedOpen`），并叠加 `!hasPending` 双保险（禁止隐藏期间仍有在飞查询）。
+- **实时同步**：既有 `useUserEventStream` 的 `session_review_requested` / `session_review_updated` → MainLayout `refetch()`（HOME_OVERVIEW，驱动收纳行出现/消失）+ 「可见且展开」时 `refetch()` 懒查询（订阅 effect 同时判 `open` 与 `hasPending`）；不新增轮询（PRD §4.1）。
 
 ## 4. UI 设计与交互说明（严格遵守 `docs/engineering/ui-ux-standards.md`）
 
@@ -117,8 +117,8 @@ query GetSidebarSessionReviews {
 |---|---|
 | 存在 PENDING | 渲染收纳行（默认收起） |
 | 待审查 = 0（含仅有已审查历史） | **整体不渲染**（PRD 功能点 2；历史从对应会话评审界面回看） |
-| 展开期间待审查全部处理/自动取消 | 列表实时清空 → 收纳行随之消失（PRD 3.5） |
-| 新 Review 请求到达 | SSE → HOME_OVERVIEW refetch → 收纳行自动出现，无需手动刷新 |
+| 展开期间待审查全部处理/自动取消 | 列表实时清空 → 收纳行随之**卸载**（PRD 3.5）；展开态/内层折叠复位，隐藏期间查询 `skip:true`、SSE 不触发面板刷新 |
+| 新 Review 请求到达 | SSE → HOME_OVERVIEW refetch → 收纳行**重新挂载**并以收起态出现，无需手动刷新 |
 
 ### 4.3 展开列表与条目
 
@@ -171,9 +171,9 @@ sequenceDiagram
 
 ### 5.2 关键实现点
 
-1. **挂载点迁移**：`SessionsPanel` 删除顶部 `<ReviewSection sessionReviews={…} />`；`ContextPanelFooter` 在「已归档」按钮前插入 `{hasPending && <ReviewCollapseGroup sessionReviews={sessionReviews} />}`（`hasPending` 由 props/`useHomeOverview` 派生）。
-2. **懒加载**：`useQuery(GET_SIDEBAR_SESSION_REVIEWS, { skip: !open, fetchPolicy: 'cache-and-network', notifyOnNetworkStatusChange: false })`；加载分支写 `loading && !data`（Apollo v4 轮询陷阱，`frontend-rules.md`）。
-3. **SSE 到达面板保鲜**：`useUserEventStream` 的 `onSessionReview` 既有回调链上追加展开面板 `refetch()`（仅 `open` 时），保持「状态实时同步」验收且不新增轮询。
+1. **挂载点迁移与条件挂载**：`SessionsPanel` 删除顶部 `<ReviewSection sessionReviews={…} />`；`ContextPanelFooter` 在「已归档」按钮前插入 `{hasPending && <ReviewCollapseGroup sessionReviews={sessionReviews} />}`（`hasPending` 由 props/`useHomeOverview` 派生）。**条件挂载是复位手段**：清零即卸载，展开态与内层折叠不会带到下一次出现；组件内 `hasPending` 判定与复位 effect 仅作防御。
+2. **懒加载**：`useQuery(GET_SIDEBAR_SESSION_REVIEWS, { skip: !open || !hasPending, fetchPolicy: 'cache-and-network', notifyOnNetworkStatusChange: false })`；加载分支写 `loading && !data`（Apollo v4 轮询陷阱，`frontend-rules.md`）。
+3. **SSE 到达面板保鲜**：`useUserEventStream` 的 `onSessionReview` 既有回调链上追加面板 `refetch()`（仅「可见且 `open`」时，订阅 effect 依赖 `[open, hasPending, refetch]`），保持「状态实时同步」验收且不新增轮询；隐藏期间不订阅、不刷新。
 4. **状态色单一来源**：`REVIEW_STATUS_CLASSES` 从 `components/session/preview/PreviewTabBar.tsx` 抽到 `components/session/preview/review-status.ts`，PreviewTabBar 与侧边栏共用（`frontend-rules.md`：配色映射语义化、禁第二套映射）。
 5. **深链回归**：`?review=` 打开评审 Tab（`SessionView` 既有逻辑）零改动；收纳行不渲染时深链照常可用（PRD 3.5）。
 
@@ -217,6 +217,7 @@ apps/agent-web/src/
 | 组件单测 | T-RSEC4' 点击条目深链 `?review=`（待审查/已审查两态） | 功能点 4 |
 | 组件单测 | T-RSEC5' 加载失败 + 「重试」内联错误态；`loading && !data` 不卸载 | 异常边界 |
 | 组件单测 | T-RSEC6' SSE `session_review_*` → 聚合与面板刷新（mock 回调） | 功能点 5 |
+| 组件单测 | T-RSEC7' 待审查清零复位：行消失、隐藏期间 `skip:true` 且 SSE 不刷新、再现时 `aria-expanded=false`（展开后 `skip` 才转 false）、内层「已审查」仍默认折叠 | 功能点 1/2、PRD 4.1 |
 | 守卫单测 | `ui-ux-standards.test.ts` 零回归（无微字号/硬编码色） | 规范红线 |
 | E2E | E2E-RV1'（改造：展开收纳行后断言条目→评审→通过）、E2E-RV3（待审查清零收纳行消失）、E2E-RV2（深链零回归，不动） | 全链路 |
 

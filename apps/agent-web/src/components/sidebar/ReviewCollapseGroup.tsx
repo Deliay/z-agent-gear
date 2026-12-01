@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronDown, ChevronRight, ClipboardCheck } from 'lucide-react';
@@ -25,29 +25,43 @@ export interface ReviewCollapseGroupProps {
  * 会话侧边栏 Review 收纳行（Issue #649 / 契约冻结后的前端实现）：
  * - 与「已归档」同款形态：`ClipboardCheck` +「Review」+ 展开箭头，默认收起、无数量徽标；
  * - 仅有待审查时渲染，清零即隐藏、来单即出现（SSE → HOME_OVERVIEW refetch 驱动）；
- * - 展开后才按需查询 `GET_SIDEBAR_SESSION_REVIEWS`（`skip: !open`），
+ *   挂载由父级 `ContextPanelFooter` 条件渲染负责，清零即卸载 → 展开态与查询/订阅自然复位；
+ * - 展开后才按需查询 `GET_SIDEBAR_SESSION_REVIEWS`（`skip: !open || !hasPending`），
  *   分区「待审查」与内层折叠「已审查」（状态色 + 中文状态词双通道）；
  * - 条目点击深链 `/sessions/:id?review=:reviewId` 直达评审界面。
  */
 export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewCollapseGroupProps) {
   const navigate = useNavigate();
+  const panelId = useId();
+  const historyToggleId = useId();
+  const historyListId = useId();
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const hasPending = sessionReviews.some((review) => review.status === 'PENDING');
+
+  // 防御性复位：即使调用方无条件渲染（不卸载），待审查清零也会收起收纳行与内层「已审查」
+  useEffect(() => {
+    if (!hasPending) {
+      setOpen(false);
+      setHistoryOpen(false);
+    }
+  }, [hasPending]);
+
   const { data, loading, error, refetch } = useQuery<SidebarSessionReviewsData>(GET_SIDEBAR_SESSION_REVIEWS, {
-    skip: !open,
+    // 清零后不再发起查询（与父级卸载互为双保险），再次出现时默认收起 → skip 保持 true
+    skip: !open || !hasPending,
     fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
   });
 
-  // SSE `session_review_*` 到达：展开中的面板就地刷新（收起态由 HOME_OVERVIEW 聚合驱动）
+  // SSE `session_review_*` 到达：仅「可见且展开」的面板就地刷新（收起/隐藏态由 HOME_OVERVIEW 聚合驱动）
   useEffect(() => {
-    if (!open) return;
+    if (!open || !hasPending) return;
     return subscribeSessionReviewRefresh(() => {
       void refetch();
     });
-  }, [open, refetch]);
+  }, [open, hasPending, refetch]);
 
-  const hasPending = sessionReviews.some((review) => review.status === 'PENDING');
   if (!hasPending) return null;
 
   const pending = data?.pending ?? [];
@@ -60,6 +74,7 @@ export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewColla
       <button
         type="button"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         data-testid="review-collapse-row"
         className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => setOpen((prev) => !prev)}
@@ -76,7 +91,13 @@ export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewColla
       </button>
 
       {open && (
-        <div className="mt-1 max-h-64 overflow-y-auto" data-testid="review-collapse-panel">
+        <div
+          id={panelId}
+          role="group"
+          aria-label="Review 列表"
+          className="mt-1 max-h-64 overflow-y-auto"
+          data-testid="review-collapse-panel"
+        >
           {showLoading ? (
             <p className="px-2.5 py-1.5 text-xs text-muted-foreground" data-testid="review-collapse-loading">
               加载中…
@@ -116,7 +137,9 @@ export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewColla
                 <div className="mt-1 border-t border-border/60 pt-1">
                   <button
                     type="button"
+                    id={historyToggleId}
                     aria-expanded={historyOpen}
+                    aria-controls={historyOpen ? historyListId : undefined}
                     data-testid="review-history-toggle"
                     className="flex w-full items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => setHistoryOpen((prev) => !prev)}
@@ -129,7 +152,13 @@ export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewColla
                     <span>已审查</span>
                   </button>
                   {historyOpen && (
-                    <ul className="mt-0.5 space-y-0.5" data-testid="review-history-list">
+                    <ul
+                      id={historyListId}
+                      role="group"
+                      aria-labelledby={historyToggleId}
+                      className="mt-0.5 space-y-0.5"
+                      data-testid="review-history-list"
+                    >
                       {history.map((review) => (
                         <ReviewItem
                           key={review.id}
@@ -160,7 +189,9 @@ function ReviewItem({
   showStatus?: boolean;
   onOpen: () => void;
 }) {
-  const cancelReason = review.status === 'CANCELLED' ? reviewCancelReasonLabel(review.cancelReason) : null;
+  // 待审查条目未选择 cancelReason（仅 history 组查询），显式判空后再映射
+  const cancelReason =
+    review.status === 'CANCELLED' ? reviewCancelReasonLabel(review.cancelReason ?? null) : null;
   return (
     <li>
       <button

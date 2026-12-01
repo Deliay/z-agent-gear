@@ -20,7 +20,7 @@ export interface ContextPanelFooterProps {
 
 /**
  * 上下文列表栏精简底栏：
- * - Review 收纳行（仅有待审查时渲染）常驻「已归档」行上方，同款形态与交互
+ * - Review 收纳行常驻「已归档」行上方（同款形态与交互）：待审查存在才挂载，清零即卸载复位
  * - 1px 顶部分割线 + 「已归档」折叠入口（Archive 图标 + 文案 + 右侧箭头，无计数徽标）
  * - 用户头像 / 待办铃铛 / 主题切换已统一迁入左侧 ActivityRail 底部工具栈
  */
@@ -46,7 +46,9 @@ export default function ContextPanelFooter({
 
   return (
     <div data-testid="context-panel-footer" className="shrink-0 border-t border-sidebar-border px-2 py-1.5">
-      <ReviewCollapseGroup sessionReviews={sessionReviews} />
+      {sessionReviews.some((review) => review.status === 'PENDING') && (
+        <ReviewCollapseGroup sessionReviews={sessionReviews} />
+      )}
       <button
         type="button"
         className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

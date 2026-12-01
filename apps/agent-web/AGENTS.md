@@ -306,9 +306,10 @@ pnpm run preview  # Preview production build
   统一收敛，空响应也按失败处理，禁止无限骨架）/ 通过/驳回/仅评论提交、成功只读化结论徽标、失败 toast 可重试）；标签四态色
   （PENDING 黄/APPROVED 绿/REJECTED 红/COMMENTED·CANCELLED 灰，`components/session/preview/review-status.ts` 单一来源）；
   **侧边栏 Review 收纳行（#649）**：`components/sidebar/ReviewCollapseGroup.tsx` 挂载在 `ContextPanelFooter`
-  「已归档」行上方——`ClipboardCheck` +「Review」+ 展开箭头、默认收起、**无数量徽标**；仅有 PENDING 时渲染
-  （可见性复用 `homeOverview.sessionReviews`，零新增请求；清零即隐藏、来单即出现）；展开才按需查询
-  `GET_SIDEBAR_SESSION_REVIEWS`（别名双查询 `statuses:[PENDING]` / 四种终态，`skip: !open` 与已归档同口径），
+  「已归档」行上方——`ClipboardCheck` +「Review」+ 展开箭头、默认收起、**无数量徽标**；`ContextPanelFooter`
+  按 PENDING 存在性**条件渲染**（可见性复用 `homeOverview.sessionReviews`，零新增请求；清零即卸载、来单即挂载，
+  展开态/内层「已审查」与查询订阅随卸载复位，再次出现仍默认收起）；展开才按需查询
+  `GET_SIDEBAR_SESSION_REVIEWS`（别名双查询 `statuses:[PENDING]` / 四种终态，`skip: !open || !hasPending` 与已归档同口径），
   待审查组 + 内层折叠「已审查」（状态色 + 中文状态词 + 取消原因），条目点击深链 `?review=`；
   `SessionsPanel` 顶部常驻 `ReviewSection` 已删除；用户级 SSE `session_review_*` 经
   `useUserEventStream.onSessionReview` 触发 HOME_OVERVIEW refetch 并广播 `components/sidebar/review-refresh.ts`

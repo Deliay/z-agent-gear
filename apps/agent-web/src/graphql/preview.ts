@@ -83,7 +83,12 @@ export const GET_SESSION_REVIEWS = gql`
   }
 `;
 
-/** 侧边栏 Review 收纳行展开时的条目（GET_SIDEBAR_SESSION_REVIEWS 子集） */
+/**
+ * 侧边栏 Review 收纳行展开时的条目（GET_SIDEBAR_SESSION_REVIEWS 子集）。
+ *
+ * 待审查组（`statuses: [PENDING]`）未选择 `cancelReason` / `resolvedAt`，故两者为可选；
+ * 消费方必须显式判空（禁止假定字段恒存在）。
+ */
 export interface SidebarSessionReviewItem {
   id: string;
   sessionId: string;
@@ -92,9 +97,9 @@ export interface SidebarSessionReviewItem {
   status: SessionReviewStatus;
   createdAt: string;
   /** 仅 history 组查询 */
-  cancelReason: string | null;
+  cancelReason?: string | null;
   /** 仅 history 组查询 */
-  resolvedAt: string | null;
+  resolvedAt?: string | null;
 }
 
 export interface SidebarSessionReviewsData {

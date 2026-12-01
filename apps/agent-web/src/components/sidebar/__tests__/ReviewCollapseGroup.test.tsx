@@ -191,4 +191,57 @@ describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
     emitSessionReviewRefresh();
     expect(refetch).toHaveBeenCalledTimes(1);
   });
+
+  it("T-RSEC7' 待审查清零复位：行消失、隐藏期间 skip 为 true 且 SSE 不刷新、再现时默认收起且内层仍折叠", () => {
+    const refetch = vi.fn().mockResolvedValue({});
+    queryResult = { ...queryResult, refetch };
+    const { rerender } = render(<ReviewCollapseGroup sessionReviews={[makeReview()]} />);
+
+    // 展开外层 +「已审查」内层
+    fireEvent.click(screen.getByTestId('review-collapse-row'));
+    fireEvent.click(screen.getByTestId('review-history-toggle'));
+    expect(screen.getByTestId('review-history-list')).toBeTruthy();
+    expect(screen.getByTestId('review-collapse-row').getAttribute('aria-controls')).toBe(
+      screen.getByTestId('review-collapse-panel').id,
+    );
+
+    // 处理完最后一条待审查：仅剩终态 → 收纳行整体消失
+    rerender(
+      <ReviewCollapseGroup
+        sessionReviews={[makeReview({ id: 'rev-h', status: 'APPROVED', resolvedAt: '2026-11-30T01:00:00Z' })]}
+      />,
+    );
+    expect(screen.queryByTestId('review-collapse-row')).toBeNull();
+    expect(screen.queryByTestId('review-collapse-panel')).toBeNull();
+
+    // 隐藏期间查询保持 skip:true，SSE 信号不触发面板刷新
+    expect(mockUseQuery).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ skip: true }),
+    );
+    refetch.mockClear();
+    emitSessionReviewRefresh();
+    expect(refetch).not.toHaveBeenCalled();
+
+    // 新 Review 到达：默认收起（上一次展开态已复位）
+    rerender(<ReviewCollapseGroup sessionReviews={[makeReview({ id: 'rev-new' })]} />);
+    const row = screen.getByTestId('review-collapse-row');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('review-collapse-panel')).toBeNull();
+    expect(mockUseQuery).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ skip: true }),
+    );
+
+    // 再次展开：skip 才解除；内层「已审查」恢复默认折叠
+    fireEvent.click(row);
+    expect(mockUseQuery).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ skip: false }),
+    );
+    const historyToggle = screen.getByTestId('review-history-toggle');
+    expect(historyToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(historyToggle.getAttribute('aria-controls')).toBeNull();
+    expect(screen.queryByTestId('review-history-list')).toBeNull();
+  });
 });
