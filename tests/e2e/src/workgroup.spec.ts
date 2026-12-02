@@ -349,16 +349,25 @@ test.describe('Workgroup E2E（真实平台 MCP）', () => {
       await page.getByLabel('消息正文').fill('人类请求协助');
       await page.getByRole('button', { name: '发送消息' }).click();
       await expect(page.getByText('人类请求协助')).toBeVisible({ timeout: 15000 });
-      const orchestrationUnread = await mcpCall(publisher, subscriber, {
-        sessionId: orchestrator.sessionId!,
-        token: orchestratorToken,
-        serverName: MEMBER_TOOLS,
-        name: 'messages_unread',
-      });
-      expect(orchestrationUnread.ok).toBe(true);
-      expect(orchestrationUnread.value as Array<{ sender: string }>).toEqual(
-        expect.arrayContaining([expect.objectContaining({ sender: 'human' })]),
-      );
+      // 人类发送与 MCP 未读读取可能在毫秒级交错（全量曾偶发一次空数组）；
+      // 用有界轮询等待未读可读，仍严格断言 sender=human，不降低语义。
+      await expect
+        .poll(
+          async () => {
+            const outcome = await mcpCall(publisher, subscriber, {
+              sessionId: orchestrator.sessionId!,
+              token: orchestratorToken,
+              serverName: MEMBER_TOOLS,
+              name: 'messages_unread',
+            });
+            expect(outcome.ok, JSON.stringify(outcome)).toBe(true);
+            return (outcome.value as Array<{ sender: string }>).some(
+              (message) => message.sender === 'human',
+            );
+          },
+          { timeout: 15000, intervals: [500, 1000] },
+        )
+        .toBe(true);
 
       // E2E-WG5: Graph 出边（dev → 全体广播 = dev→orchestrator 一条）
       await page.getByTestId('workgroup-tab-graph').click();

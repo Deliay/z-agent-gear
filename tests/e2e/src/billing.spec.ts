@@ -40,6 +40,7 @@ test.describe('Frontend Billing E2E', () => {
     await page.getByRole('button', { name: '吊销' }).first().click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await page.getByRole('dialog').getByRole('button', { name: '吊销' }).click();
-    await expect(page.getByText('已吊销')).toBeVisible();
+    // toast「API Key 已吊销」与状态徽标「已吊销」并存：限定计费页 + 精确文案，避免 strict mode
+    await expect(page.getByTestId('billing-page').getByText('已吊销', { exact: true })).toBeVisible();
   });
 });

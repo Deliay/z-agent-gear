@@ -269,7 +269,11 @@ test.describe('Settings Custom MCP E2E', () => {
     await expect(dialog.getByText(`删除后不可恢复，确定删除「${refName}」吗？`)).toBeVisible();
     await expect(dialog.getByText('同时删除关联的 Valut')).toHaveCount(0);
     await dialog.getByRole('button', { name: '删除' }).click();
-    await expect(page.getByText('自定义 MCP 已删除')).toBeVisible({ timeout: 15000 });
+    // 不能用 toast 判定第二次删除完成：上一条「自定义 MCP 已删除」toast 可能仍在展示，
+    // 会提前放行导致 ref 解绑 API 查询竞态。以列表行消失（mutation 完成后 refetch）为准。
+    await expect(
+      section.locator('li').filter({ hasText: refName }),
+    ).toHaveCount(0, { timeout: 15_000 });
 
     // API 断言：自建条目级联删除、manual 条目保留（ref 已解绑）
     const valut = await gqlJson(page, VALUT_ENTRIES, undefined, token);
