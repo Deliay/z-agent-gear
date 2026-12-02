@@ -596,7 +596,12 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.cancelGeneration(args.sessionId, context.currentUser.id);
+      // 只读拒绝文案逐字透传（与 sendSessionMessage 同口径；避免 Yoga 将普通 Error 掩码为 Unexpected error）
+      try {
+        return await sessionService.cancelGeneration(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw new GraphQLError((err as Error).message);
+      }
     },
     resumeSession: async (
       _parent: unknown,

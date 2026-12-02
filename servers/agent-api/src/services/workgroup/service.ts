@@ -25,6 +25,7 @@ import {
   buildMemberPrompt,
   buildMessageNotification,
   buildOrchestratorPrompt,
+  buildRecoveryPrompt,
 } from './workgroup-prompts.js';
 import { deriveHumanMessageDefaults } from './human-message-defaults.js';
 import { buildHumanUnreadFlags } from './human-unread.js';
@@ -54,6 +55,8 @@ export interface WorkgroupView {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
+  /** 建组时冻结的 Worktree 选项（agentConfig.initNewWorktree !== false） */
+  initNewWorktree: boolean;
   createdAt: string;
   unreadForHuman: number;
   members: WorkgroupMemberView[];
@@ -69,6 +72,8 @@ export interface WorkgroupMemberView {
   statusDescription: string | null;
   state: WorkgroupMemberState;
   sessionId: string | null;
+  /** 拉起失败 / 意外失效原因（FAILED 时非空；恢复成功后清空） */
+  failReason: string | null;
   agentConfig: ResolvedMemberAgentConfig | null;
   createdAt: string;
   destroyedAt: string | null;
@@ -156,6 +161,7 @@ function mapMember(member: Record<string, unknown>): WorkgroupMemberView {
     statusDescription: (member.statusDescription as string | null) ?? null,
     state: member.state as WorkgroupMemberState,
     sessionId: member.sessionId ? String(member.sessionId) : null,
+    failReason: (member.failReason as string | null) ?? null,
     agentConfig: normalizeMemberAgentConfig(member.agentConfig),
     createdAt: iso(member.createdAt) ?? '',
     destroyedAt: iso(member.destroyedAt),
@@ -365,7 +371,11 @@ export class WorkgroupService {
         userId,
         group.toObject() as never,
         { _id: orchestrator._id, slug: ORCHESTRATOR_SLUG },
-        buildOrchestratorPrompt({ workgroupName: name, goal }),
+        buildOrchestratorPrompt({
+          workgroupName: name,
+          goal,
+          initNewWorktree: params.agentConfig.initNewWorktree,
+        }),
       );
       await Workgroup.updateOne(
         { _id: group._id },
@@ -421,12 +431,15 @@ export class WorkgroupService {
       controllerWorkspaceId: unknown;
       modeId?: unknown;
       modelId?: unknown;
+      /** 是否每个成员独立 Worktree（缺省 true；仅创建时生效） */
+      initNewWorktree?: unknown;
     },
   ): Promise<WorkgroupView> {
     this.assertWritable();
     const name = requireText(input.name, 'name', WORKGROUP_NAME_MAX_LENGTH);
     const goal = requireText(input.goal, 'goal', STATUS_DESCRIPTION_MAX_LENGTH);
     const acpServerType = requireText(input.acpServerType, 'acpServerType', 64);
+    const initNewWorktree = input.initNewWorktree !== false;
     const controllerId = requireText(input.controllerId, 'controllerId', 64);
     const controllerWorkspaceId = requireText(
       input.controllerWorkspaceId,
@@ -459,7 +472,7 @@ export class WorkgroupService {
         acpServerType,
         ...(typeof input.modeId === 'string' ? { modeId: input.modeId } : {}),
         ...(typeof input.modelId === 'string' ? { modelId: input.modelId } : {}),
-        initNewWorktree: true,
+        initNewWorktree,
       },
     });
 
@@ -646,6 +659,7 @@ export class WorkgroupService {
           slug,
           subject,
           initialPrompt,
+          initNewWorktree: group.agentConfig.initNewWorktree !== false,
         }),
       );
     } catch (err) {
@@ -1187,6 +1201,7 @@ export class WorkgroupService {
       status: group.status as WorkgroupStatus,
       controllerId: String(group.controllerId),
       workspaceId: String(group.workspaceId),
+      initNewWorktree: group.agentConfig?.initNewWorktree !== false,
       createdAt: iso(group.createdAt) ?? '',
       unreadForHuman: flags.count,
       members: members.map((member) => mapMember(member as Record<string, unknown>)),
@@ -1245,3 +1260,74 @@ export class WorkgroupService {
 }
 
 export const workgroupService = new WorkgroupService();
+
+/**
+ * 失效成员恢复钩子（注册 `sessionService.onSessionResumed`，提案 D5）。
+ *
+ * - 触发点：`acp:resume` 下发受理成功（不等 idling）；
+ * - 唯一生效点：`findOneAndUpdate({_id, state:'FAILED'}, {state:'ACTIVE', failReason:null})` CAS 幂等；
+ * - `sessionId` 不换；成功后经 `addMessage` 注入恢复提示（fire-and-forget，失败仅告警）；
+ * - 非工作组成员会话（无 workgroupInstanceId/workgroupMemberId）直接忽略。
+ */
+export function startWorkgroupSessionResumeHook(): () => void {
+  return sessionService.onSessionResumed(async (sessionId) => {
+    try {
+      await handleMemberSessionResumed(sessionId);
+    } catch (err) {
+      logger.warn(
+        { event: 'workgroup-member-resume-hook-failed', sessionId, err },
+        'workgroup member resume hook failed',
+      );
+    }
+  });
+}
+
+async function handleMemberSessionResumed(sessionId: string): Promise<void> {
+  const session = await Session.findById(sessionId)
+    .select('workgroupInstanceId workgroupMemberId')
+    .lean();
+  const workgroupInstanceId = (session as { workgroupInstanceId?: unknown } | null)
+    ?.workgroupInstanceId;
+  const memberId = (session as { workgroupMemberId?: unknown } | null)?.workgroupMemberId;
+  if (!workgroupInstanceId || !memberId) return;
+
+  const resumed = await WorkgroupMember.findOneAndUpdate(
+    { _id: memberId, state: 'FAILED' },
+    { $set: { state: 'ACTIVE', failReason: null } },
+    { returnDocument: 'after' },
+  );
+  if (!resumed) {
+    logger.debug(
+      { event: 'workgroup-member-resume-cas-miss', sessionId, workgroupInstanceId },
+      'workgroup member resume skipped',
+    );
+    return;
+  }
+  logger.info(
+    {
+      event: 'workgroup-member-resumed',
+      sessionId,
+      workgroupId: String(workgroupInstanceId),
+      memberId: String(memberId),
+    },
+    'workgroup member session resumed',
+  );
+
+  try {
+    await sessionService.addMessage(sessionId, {
+      direction: 'input',
+      type: 'text',
+      content: buildRecoveryPrompt(),
+    });
+  } catch (err) {
+    logger.warn(
+      {
+        event: 'workgroup-recovery-prompt-injection-failed',
+        sessionId,
+        workgroupId: String(workgroupInstanceId),
+        err,
+      },
+      'workgroup recovery prompt injection failed',
+    );
+  }
+}

@@ -19,6 +19,7 @@ const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:3
 const MONGODB_URI = process.env.MONGODB_URI;
 
 const ORCHESTRATOR_TOOLS = 'agent-workgroup-orchestrator-tools';
+const WORKGROUP_TOOLS = 'agent-workgroup-tools';
 
 function gqlRequest(
   query: string,
@@ -110,6 +111,10 @@ interface FakeController {
     emptyProbeOptions: boolean;
     gitRemoveSuccess: boolean;
     fsRemoveSuccess: boolean;
+    /** acp:resume 受理应答（false = 不应答，覆盖恢复失败变体） */
+    respondResume: boolean;
+    /** acp:resume 受理结果（false = 控制器受理失败变体） */
+    resumeSuccess: boolean;
   };
   toolRequests: Array<{
     serverName: string;
@@ -132,9 +137,9 @@ const CREATE_WORKSPACE = `
 `;
 
 const WORKGROUP_FIELDS = `
-  id name status controllerId workspaceId createdAt unreadForHuman
+  id name status controllerId workspaceId initNewWorktree createdAt unreadForHuman
   members {
-    id slug kind subject state sessionId createdAt destroyedAt
+    id slug kind subject state sessionId failReason createdAt destroyedAt
     agentConfig { acpServerType modeId modelId }
   }
   messages { id slug subject description sender receivers unreadForHuman createdAt }
@@ -193,7 +198,25 @@ const DELETE_WORKGROUP = `
 `;
 
 const SESSION = `
-  query Session($id: ID!) { session(id: $id) { id status worktreePath worktreeBranch } }
+  query Session($id: ID!) {
+    session(id: $id) { id status worktreePath worktreeBranch readOnlyReason }
+  }
+`;
+
+const RESUME_SESSION = `
+  mutation ResumeSession($id: ID!) {
+    resumeSession(id: $id) { success status error }
+  }
+`;
+
+const SEND_SESSION_MESSAGE = `
+  mutation SendSessionMessage($sessionId: ID!, $content: String!) {
+    sendSessionMessage(sessionId: $sessionId, content: $content) { id }
+  }
+`;
+
+const CANCEL_GENERATION = `
+  mutation CancelGeneration($sessionId: ID!) { cancelGeneration(sessionId: $sessionId) }
 `;
 
 async function registerFakeController(
@@ -219,6 +242,8 @@ async function registerFakeController(
       emptyProbeOptions: false,
       gitRemoveSuccess: true,
       fsRemoveSuccess: true,
+      respondResume: true,
+      resumeSuccess: true,
       ...overrides,
     },
     toolRequests: [],
@@ -262,6 +287,7 @@ async function registerFakeController(
     client.emit('git:check:result', { requestId: data.requestId, isGitRepo: true });
   });
   client.on('git:worktree:add', (data: { requestId: string; worktreePath: string }) => {
+    fake.events.push('git:worktree:add');
     client.emit('git:worktree:add:result', {
       requestId: data.requestId,
       success: true,
@@ -297,6 +323,18 @@ async function registerFakeController(
     fake.events.push('acp:stop');
     client.emit('acp:stopped', { sessionId: data.sessionId, reason: 'user_close' });
   });
+  client.on('acp:resume', (data: { requestId: string; sessionId: string }) => {
+    fake.events.push('acp:resume');
+    if (!fake.flags.respondResume) return;
+    client.emit('acp:resume:result', {
+      requestId: data.requestId,
+      sessionId: data.sessionId,
+      success: fake.flags.resumeSuccess,
+      ...(fake.flags.resumeSuccess
+        ? { externalSessionId: `ext_${tag}_${data.sessionId}` }
+        : { error: 'ACP_RESUME_FAILED' }),
+    });
+  });
   client.on('mcp:request', (data: FakeController['toolRequests'][number]) => {
     fake.toolRequests.push(data);
   });
@@ -320,10 +358,11 @@ async function registerFakeController(
 
 let callSeq = 0;
 
-async function relayOrchestratorTool(
+async function relayMcpTool(
   fake: FakeController,
   token: string,
   sessionId: string,
+  serverName: string,
   name: string,
   args: Record<string, unknown> = {},
 ): Promise<{ status: number; body: any }> {
@@ -340,7 +379,7 @@ async function relayOrchestratorTool(
     fake.client.emit('mcp:request', {
       requestId,
       sessionId,
-      serverName: ORCHESTRATOR_TOOLS,
+      serverName,
       token,
       body: {
         jsonrpc: '2.0',
@@ -350,6 +389,33 @@ async function relayOrchestratorTool(
       },
     });
   });
+}
+
+async function relayOrchestratorTool(
+  fake: FakeController,
+  token: string,
+  sessionId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ status: number; body: any }> {
+  return relayMcpTool(fake, token, sessionId, ORCHESTRATOR_TOOLS, name, args);
+}
+
+async function callWorkgroupTool(
+  fake: FakeController,
+  token: string,
+  sessionId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ isError: boolean; data: any }> {
+  const response = await relayMcpTool(fake, token, sessionId, WORKGROUP_TOOLS, name, args);
+  expect(response.status).toBe(200);
+  const result = response.body?.result;
+  if (!result) {
+    throw new Error(`MCP tool ${name} failed: ${JSON.stringify(response.body)}`);
+  }
+  const text = result.content?.[0]?.text;
+  return { isError: result.isError === true, data: text ? JSON.parse(text) : null };
 }
 
 async function callOrchestratorTool(
@@ -411,7 +477,11 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       .toArray();
   }
 
-  async function newWorkgroup(fakeController: FakeController = fake, tag = 'wg') {
+  async function newWorkgroup(
+    fakeController: FakeController = fake,
+    tag = 'wg',
+    initNewWorktree?: boolean,
+  ) {
     const name = `${tag}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const workspaceId = await ensureWorkspace(fakeController);
     const data = await gql<any>(
@@ -423,6 +493,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           controllerId: fakeController.controllerId,
           acpServerType: 'opencode',
           controllerWorkspaceId: workspaceId,
+          ...(initNewWorktree === undefined ? {} : { initNewWorktree }),
         },
       },
       user.token,
@@ -1230,6 +1301,397 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       },
       120_000,
     );
+  });
+
+  describe('4.6 建组 Worktree 可选（API-WGT*）', () => {
+    async function createPlainSession(): Promise<{ sessionId: string; token: string }> {
+      const startPromise = waitForEvent<StartEvent>(fake.client, 'acp:start');
+      const session = await gql<any>(
+        'mutation CreateSession($input: CreateSessionInput!) { createSession(input: $input) { session { id } } }',
+        {
+          input: {
+            controllerId: fake.controllerId,
+            acpServerType: 'opencode',
+            workspaceId: controllerWorkspaceId,
+          },
+        },
+        user.token,
+      );
+      const sessionId = session.createSession.session.id as string;
+      const start = await startPromise;
+      expect(start.sessionId).toBe(sessionId);
+      return { sessionId, token: start.mcpEndpoint?.token as string };
+    }
+
+    it('API-WGT1: 缺省 = 独立 Worktree（零回归）', async () => {
+      fake.events.length = 0;
+      const wg = await newWorkgroup(fake, 'wgt1');
+      expect(wg.view.initNewWorktree).toBe(true);
+      expect(fake.events).toContain('git:worktree:add');
+
+      const row = (await memberRows(wg.id)).find((entry) => entry.slug === 'orchestrator');
+      expect(row?.worktreePath).toBeTruthy();
+      expect(row?.worktreeBranch).toBeTruthy();
+
+      const session = await gql<any>(SESSION, { id: wg.orchestratorSessionId }, user.token);
+      expect(session.session.worktreePath).toBeTruthy();
+      const rows = await gql<any>(WORKTREES, { id: wg.id }, user.token);
+      expect((rows.workgroupWorktrees as any[]).length).toBeGreaterThanOrEqual(1);
+    }, 90_000);
+
+    it('API-WGT2: 显式 false = 共享目录（零 git:worktree:add、worktreePath 恒 null）', async () => {
+      fake.events.length = 0;
+      const wg = await newWorkgroup(fake, 'wgt2', false);
+      expect(wg.view.initNewWorktree).toBe(false);
+      expect(fake.events).not.toContain('git:worktree:add');
+
+      const row = (await memberRows(wg.id)).find((entry) => entry.slug === 'orchestrator');
+      expect(row?.worktreePath ?? null).toBeNull();
+      expect(row?.worktreeBranch ?? null).toBeNull();
+      const session = await gql<any>(SESSION, { id: wg.orchestratorSessionId }, user.token);
+      expect(session.session.worktreePath).toBeNull();
+      expect(session.session.worktreeBranch).toBeNull();
+
+      const trees = await gql<any>(WORKTREES, { id: wg.id }, user.token);
+      expect(trees.workgroupWorktrees).toEqual([]);
+    }, 90_000);
+
+    it('API-WGT3: Worktrees 空态区分（false 组空集 vs true 组有行）', async () => {
+      const shared = await newWorkgroup(fake, 'wgt3a', false);
+      const sharedTrees = await gql<any>(WORKTREES, { id: shared.id }, user.token);
+      expect(sharedTrees.workgroupWorktrees).toEqual([]);
+
+      const isolated = await newWorkgroup(fake, 'wgt3b', true);
+      const isolatedTrees = await gql<any>(WORKTREES, { id: isolated.id }, user.token);
+      expect((isolatedTrees.workgroupWorktrees as any[]).length).toBeGreaterThanOrEqual(1);
+    }, 120_000);
+
+    it('API-WGT4: initNewWorktree 创建后冻结不可改（契约无修改入口，读回不变）', async () => {
+      const wg = await newWorkgroup(fake, 'wgt4', false);
+      await gql<any>(
+        `mutation Archive($id: ID!) { archiveWorkgroup(id: $id, destroyWorktrees: false) { id status } }`,
+        { id: wg.id },
+        user.token,
+      );
+      const view = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
+      expect(view.workgroup.initNewWorktree).toBe(false);
+    }, 90_000);
+
+    it('API-WGT5: MCP workgroup_create 代建链路恒 initNewWorktree=true', async () => {
+      const caller = await createPlainSession();
+      const created = await callWorkgroupTool(
+        fake,
+        caller.token,
+        caller.sessionId,
+        'workgroup_create',
+        { name: `mcp-${Date.now().toString(36)}`, goal: 'MCP 代建' },
+      );
+      expect(created.isError).toBe(false);
+      const workgroupId = created.data.workgroupId as string;
+      const view = await gql<any>(WORKGROUP, { id: workgroupId }, user.token);
+      expect(view.workgroup.initNewWorktree).toBe(true);
+      const group = await mongoose.connection
+        .collection('workgroups')
+        .findOne({ _id: new mongoose.Types.ObjectId(workgroupId) });
+      expect(group?.agentConfig?.initNewWorktree).toBe(true);
+    }, 120_000);
+  });
+
+  describe('4.7 失效保留与手动继续（API-WGR*）', () => {
+    async function waitForMemberState(
+      workgroupId: string,
+      slug: string,
+      state: string,
+      timeoutMs = 20_000,
+    ): Promise<any> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const row = (await memberRows(workgroupId)).find((entry) => entry.slug === slug);
+        if (row?.state === state) return row;
+        await sleep(200);
+      }
+      throw new Error(`Timeout waiting for member ${slug} state=${state}`);
+    }
+
+    async function waitForRecoveryMessages(
+      sessionId: string,
+      predicate: (messages: string[]) => boolean,
+      timeoutMs = 15_000,
+    ): Promise<string[]> {
+      const deadline = Date.now() + timeoutMs;
+      let latest: string[] = [];
+      while (Date.now() < deadline) {
+        latest = await recoveryMessages(sessionId);
+        if (predicate(latest)) return latest;
+        await sleep(200);
+      }
+      return latest;
+    }
+
+    async function failOrchestrator(workgroupId: string, sessionId: string) {
+      fake.client.emit('acp:stopped', { sessionId, reason: 'crash' });
+      return waitForMemberState(workgroupId, 'orchestrator', 'FAILED');
+    }
+
+    async function recoveryMessages(sessionId: string): Promise<string[]> {
+      const rows = await mongoose.connection
+        .collection('acpmessages')
+        .find({ sessionId: new mongoose.Types.ObjectId(sessionId) })
+        .toArray();
+      return rows
+        .map((row) => JSON.stringify(row.content ?? ''))
+        .filter((content) => content.includes('会话恢复'));
+    }
+
+    it('API-WGR1: 失效保留现场 + failReason（只读拆分 WORKGROUP_MEMBER_FAILED）', async () => {
+      const wg = await newWorkgroup(fake, 'wgr1');
+      const failed = await failOrchestrator(wg.id, wg.orchestratorSessionId);
+      expect(failed.state).toBe('FAILED');
+      expect(failed.failReason).toBeTruthy();
+      expect(String(failed.sessionId)).toBe(wg.orchestratorSessionId);
+      expect(failed.worktreePath).toBeTruthy();
+
+      const session = await gql<any>(SESSION, { id: wg.orchestratorSessionId }, user.token);
+      expect(session.session.status).toBe('ended');
+      expect(session.session.readOnlyReason).toBe('WORKGROUP_MEMBER_FAILED');
+
+      const view = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
+      expect(memberBySlug(view.workgroup, 'orchestrator').failReason).toBeTruthy();
+    }, 90_000);
+
+    it('API-WGR2: 恢复闭环（CAS + failReason 清空 + 恢复提示 + readOnlyReason 转 null）', async () => {
+      const wg = await newWorkgroup(fake, 'wgr2');
+      await failOrchestrator(wg.id, wg.orchestratorSessionId);
+
+      fake.events.length = 0;
+      const resumed = await gql<any>(
+        RESUME_SESSION,
+        { id: wg.orchestratorSessionId },
+        user.token,
+      );
+      expect(resumed.resumeSession).toEqual({ success: true, status: 'connecting', error: null });
+      expect(fake.events).toContain('acp:resume');
+
+      const row = await waitForMemberState(wg.id, 'orchestrator', 'ACTIVE');
+      expect(row.failReason ?? null).toBeNull();
+      expect(String(row.sessionId)).toBe(wg.orchestratorSessionId);
+
+      const session = await gql<any>(SESSION, { id: wg.orchestratorSessionId }, user.token);
+      expect(session.session.readOnlyReason).toBeNull();
+
+      const messages = await waitForRecoveryMessages(
+        wg.orchestratorSessionId,
+        (found) => found.length > 0,
+      );
+      expect(messages.length).toBeGreaterThan(0);
+      expect(messages[0]).toContain('会话曾中断');
+      expect(messages[0]).toContain('messages_unread');
+      expect(messages[0]).toContain('继续原任务');
+    }, 120_000);
+
+    it('API-WGR3: 恢复后再次失效 → 回写 FAILED + 新 failReason，可再次恢复（无自动重试）', async () => {
+      const wg = await newWorkgroup(fake, 'wgr3');
+      await failOrchestrator(wg.id, wg.orchestratorSessionId);
+      await gql<any>(RESUME_SESSION, { id: wg.orchestratorSessionId }, user.token);
+      await waitForMemberState(wg.id, 'orchestrator', 'ACTIVE');
+      const resumeCount = fake.events.filter((event) => event === 'acp:resume').length;
+
+      const refailed = await failOrchestrator(wg.id, wg.orchestratorSessionId);
+      expect(refailed.failReason).toBeTruthy();
+      // 无自动重试：未人工 resume 前 acp:resume 次数不变
+      expect(fake.events.filter((event) => event === 'acp:resume').length).toBe(resumeCount);
+
+      const resumedAgain = await gql<any>(
+        RESUME_SESSION,
+        { id: wg.orchestratorSessionId },
+        user.token,
+      );
+      expect(resumedAgain.resumeSession.success).toBe(true);
+      await waitForMemberState(wg.id, 'orchestrator', 'ACTIVE');
+    }, 150_000);
+
+    it('API-WGR4: FAILED 放行 resume，sendSessionMessage / cancelGeneration 仍拒', async () => {
+      const wg = await newWorkgroup(fake, 'wgr4');
+      await failOrchestrator(wg.id, wg.orchestratorSessionId);
+
+      const sendError = await gqlError(
+        SEND_SESSION_MESSAGE,
+        { sessionId: wg.orchestratorSessionId, content: '越权写入' },
+        user.token,
+      );
+      expect(sendError).toBe('session is ended');
+      const cancelError = await gqlError(
+        CANCEL_GENERATION,
+        { sessionId: wg.orchestratorSessionId },
+        user.token,
+      );
+      expect(cancelError).toBe('session is ended');
+
+      const resumed = await gql<any>(
+        RESUME_SESSION,
+        { id: wg.orchestratorSessionId },
+        user.token,
+      );
+      expect(resumed.resumeSession.success).toBe(true);
+      await waitForMemberState(wg.id, 'orchestrator', 'ACTIVE');
+    }, 120_000);
+
+    it('API-WGR5: DESTROYED / ARCHIVED / 无 sessionId 一律拒绝恢复', async () => {
+      // 已销毁成员
+      const destroyed = await newWorkgroup(fake, 'wgr5a');
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { workgroupId: new mongoose.Types.ObjectId(destroyed.id), slug: 'orchestrator' },
+          { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
+        );
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne(
+          { _id: new mongoose.Types.ObjectId(destroyed.orchestratorSessionId) },
+          { $set: { status: 'ended', endedAt: new Date() } },
+        );
+      const destroyedSession = await gql<any>(
+        SESSION,
+        { id: destroyed.orchestratorSessionId },
+        user.token,
+      );
+      expect(destroyedSession.session.readOnlyReason).toBe('WORKGROUP_MEMBER_DESTROYED');
+      const destroyedResume = await gql<any>(
+        RESUME_SESSION,
+        { id: destroyed.orchestratorSessionId },
+        user.token,
+      );
+      expect(destroyedResume.resumeSession).toMatchObject({
+        success: false,
+        error: 'session is ended',
+      });
+
+      // 已归档工作组
+      const archived = await newWorkgroup(fake, 'wgr5b');
+      await gql<any>(
+        `mutation Archive($id: ID!) { archiveWorkgroup(id: $id, destroyWorktrees: false) { id status } }`,
+        { id: archived.id },
+        user.token,
+      );
+      const archivedSession = await gql<any>(
+        SESSION,
+        { id: archived.orchestratorSessionId },
+        user.token,
+      );
+      expect(archivedSession.session.readOnlyReason).toBe('WORKGROUP_ARCHIVED');
+      const archivedResume = await gql<any>(
+        RESUME_SESSION,
+        { id: archived.orchestratorSessionId },
+        user.token,
+      );
+      expect(archivedResume.resumeSession).toMatchObject({
+        success: false,
+        error: 'session is ended',
+      });
+
+      // FAILED 但无 sessionId（拉起即失败）→ 不提供恢复语义
+      const noSession = await newWorkgroup(fake, 'wgr5c');
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { workgroupId: new mongoose.Types.ObjectId(noSession.id), slug: 'orchestrator' },
+          { $set: { state: 'FAILED', failReason: '拉起失败', sessionId: null } },
+        );
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne(
+          { _id: new mongoose.Types.ObjectId(noSession.orchestratorSessionId) },
+          { $set: { status: 'ended', endedAt: new Date() } },
+        );
+      const noSessionRead = await gql<any>(
+        SESSION,
+        { id: noSession.orchestratorSessionId },
+        user.token,
+      );
+      expect(noSessionRead.session.readOnlyReason).toBe('WORKGROUP_MEMBER_DESTROYED');
+      const noSessionResume = await gql<any>(
+        RESUME_SESSION,
+        { id: noSession.orchestratorSessionId },
+        user.token,
+      );
+      expect(noSessionResume.resumeSession).toMatchObject({
+        success: false,
+        error: 'session is ended',
+      });
+    }, 180_000);
+
+    it('API-WGR6: 并发重复 resume 幂等（CAS 仅一次生效、一条恢复提示）', async () => {
+      const wg = await newWorkgroup(fake, 'wgr6');
+      await failOrchestrator(wg.id, wg.orchestratorSessionId);
+
+      const [first, second] = await Promise.all([
+        gql<any>(RESUME_SESSION, { id: wg.orchestratorSessionId }, user.token),
+        gql<any>(RESUME_SESSION, { id: wg.orchestratorSessionId }, user.token),
+      ]);
+      expect([first, second].some((entry) => entry.resumeSession.success === true)).toBe(true);
+
+      const row = await waitForMemberState(wg.id, 'orchestrator', 'ACTIVE');
+      expect(row.failReason ?? null).toBeNull();
+      await waitForRecoveryMessages(
+        wg.orchestratorSessionId,
+        (found) => found.length === 1,
+      );
+      await sleep(1_000);
+      expect((await recoveryMessages(wg.orchestratorSessionId)).length).toBe(1);
+    }, 120_000);
+
+    it('API-WGR7: 控制器受理失败 → 成员保持/回写 FAILED 可重试（成功口径=受理）', async () => {
+      const wg = await newWorkgroup(fake, 'wgr7');
+      await failOrchestrator(wg.id, wg.orchestratorSessionId);
+
+      // 代码事实（D5）：resumeSession 以「命令发布成功」返回，控制器失败经 session:status
+      // 回写 FAILED。这里断言失败变体后成员维持 FAILED（failReason 保留）并可重试成功。
+      fake.flags.resumeSuccess = false;
+      try {
+        const resume = await gql<any>(
+          RESUME_SESSION,
+          { id: wg.orchestratorSessionId },
+          user.token,
+        );
+        expect(resume.resumeSession.success).toBe(true);
+        const failed = await waitForMemberState(wg.id, 'orchestrator', 'FAILED');
+        expect(failed.failReason).toBeTruthy();
+      } finally {
+        fake.flags.resumeSuccess = true;
+      }
+
+      const retried = await gql<any>(
+        RESUME_SESSION,
+        { id: wg.orchestratorSessionId },
+        user.token,
+      );
+      expect(retried.resumeSession.success).toBe(true);
+      await waitForMemberState(wg.id, 'orchestrator', 'ACTIVE');
+    }, 150_000);
+
+    it('API-WGR8: 跨用户不可恢复、不可见（不泄露存在性且归属者状态不变）', async () => {
+      const wg = await newWorkgroup(fake, 'wgr8');
+      const failed = await failOrchestrator(wg.id, wg.orchestratorSessionId);
+      const outsider = await createFrontUser();
+
+      const resumeResult = await gql<any>(
+        RESUME_SESSION,
+        { id: wg.orchestratorSessionId },
+        outsider.token,
+      );
+      expect(resumeResult.resumeSession).toMatchObject({
+        success: false,
+        error: 'Session not found',
+      });
+      const outsiderView = await gql<any>(WORKGROUP, { id: wg.id }, outsider.token);
+      expect(outsiderView.workgroup).toBeNull();
+
+      const ownerRow = (await memberRows(wg.id)).find((entry) => entry.slug === 'orchestrator');
+      expect(ownerRow?.state).toBe('FAILED');
+      expect(ownerRow?.failReason).toBe(failed.failReason);
+      expect(String(ownerRow?.sessionId)).toBe(wg.orchestratorSessionId);
+    }, 120_000);
   });
 
   describe('4.5 跨用户隔离（workgroupWorktrees / 破坏性入口）', () => {

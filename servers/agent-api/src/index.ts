@@ -86,6 +86,7 @@ import { registerPrCheckRunSyncHooks } from './services/workflow/pr-check-run-sy
 import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscriber.js';
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
 import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
+import { startWorkgroupSessionResumeHook } from './services/workgroup/service.js';
 
 const app = express();
 
@@ -334,6 +335,10 @@ async function start() {
     // 工作组成员会话意外 ended/removed → 成员置 FAILED（Dashboard 显示异常，PRD 3.5）
     startWorkgroupMemberStatusSync();
     logger.info({ component: 'workgroup-member-status-sync' }, 'workgroup member status sync started');
+
+    // 失效成员手动「继续」恢复：acp:resume 受理成功 → CAS FAILED→ACTIVE + 恢复提示（#686）
+    startWorkgroupSessionResumeHook();
+    logger.info({ component: 'workgroup-session-resume-hook' }, 'workgroup session resume hook started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();

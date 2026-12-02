@@ -3516,6 +3516,125 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     ).toBe('WORKGROUP_ARCHIVED');
   });
 
+  it('T-WGR-RO: 只读判定拆分——FAILED(有 sessionId)=WORKGROUP_MEMBER_FAILED，DESTROYED/缺失仍为 DESTROYED', async () => {
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+    const memberSession = mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(memberSession));
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+
+    const readOnly = () =>
+      sessionService.resolveSessionReadOnlyReason(
+        {
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      );
+
+    // FAILED 且成员行保留 sessionId → 可自救的只读原因
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(
+      groupQuery({ state: 'FAILED', sessionId: oid('sess-1') }),
+    );
+    await expect(readOnly()).resolves.toBe('WORKGROUP_MEMBER_FAILED');
+
+    // FAILED 但无 sessionId（拉起即失败）→ 仍按 DESTROYED 拒绝（不提供「继续」语义）
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(
+      groupQuery({ state: 'FAILED', sessionId: null }),
+    );
+    await expect(readOnly()).resolves.toBe('WORKGROUP_MEMBER_DESTROYED');
+
+    // DESTROYED / 成员行缺失 → DESTROYED
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(
+      groupQuery({ state: 'DESTROYED', sessionId: oid('sess-1') }),
+    );
+    await expect(readOnly()).resolves.toBe('WORKGROUP_MEMBER_DESTROYED');
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(groupQuery(null));
+    await expect(readOnly()).resolves.toBe('WORKGROUP_MEMBER_DESTROYED');
+
+    // 组归档优先于成员态
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ARCHIVED', deletedAt: null }),
+    );
+    await expect(readOnly()).resolves.toBe('WORKGROUP_ARCHIVED');
+  });
+
+  it('T-WGR1: resume 仅对 WORKGROUP_MEMBER_FAILED 例外放行；send/cancel 仍拒', async () => {
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+    const memberSession = mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
+    });
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(memberSession));
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(
+      groupQuery({ state: 'FAILED', sessionId: oid('sess-1') }),
+    );
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(mcpEndpointService.reissueEndpoint).mockResolvedValue(undefined as never);
+
+    // 失效期间：send/cancel 仍被只读权威拒绝
+    await expect(sessionService.cancelGeneration('sess-1', 'user-1')).rejects.toThrow(
+      'session is ended',
+    );
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    // resume 例外放行并下发 acp:resume
+    await expect(sessionService.resume('sess-1', 'user-1')).resolves.toEqual({
+      success: true,
+      status: 'connecting',
+    });
+    expect(mockRedis.publish).toHaveBeenCalledWith(
+      'session:command',
+      expect.stringContaining('"type":"acp:resume"'),
+    );
+  });
+
+  it('T-WGR4: onSessionResumed 多监听者通知；单个监听失败不影响其他监听者', async () => {
+    const seenA: string[] = [];
+    const seenB: string[] = [];
+    const offA = sessionService.onSessionResumed(async (sessionId) => {
+      seenA.push(sessionId);
+    });
+    const offB = sessionService.onSessionResumed(async (sessionId) => {
+      seenB.push(sessionId);
+      throw new Error('listener failed');
+    });
+
+    await expect(sessionService.notifySessionResumed('sess-1')).resolves.toBeUndefined();
+    expect(seenA).toEqual(['sess-1']);
+    expect(seenB).toEqual(['sess-1']);
+
+    offA();
+    offB();
+    await sessionService.notifySessionResumed('sess-2');
+    expect(seenA).toEqual(['sess-1']);
+    expect(seenB).toEqual(['sess-1']);
+  });
+
   it('T-RO7: resume 收敛统一判定——门禁文案不变，控制器缺失/工作区缺失返回 session is ended', async () => {
     // 门禁：非 ended/disconnected 依旧拒绝
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(mockSessionDoc({ status: 'running' })));

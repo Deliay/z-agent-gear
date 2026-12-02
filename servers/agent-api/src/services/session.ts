@@ -174,6 +174,7 @@ export type SessionReadOnlyReason =
   | 'CONTROLLER_MISSING'
   | 'CLOUD_HOST_DESTROYED'
   | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_MEMBER_FAILED'
   | 'WORKGROUP_ARCHIVED';
 
 /** 统一只读判定所需的会话上下文（原始 lean 文档与 `mapSession` 输出均满足） */
@@ -208,6 +209,11 @@ export class SessionService {
    * 多监听者集合：中断自动重试的空闲等待器按会话订阅，注册即返回注销函数。
    */
   private sessionStatusListeners = new Set<(event: SessionStatusEvent) => void | Promise<void>>();
+  /**
+   * 会话恢复受理通道（`acp:resume` 下发成功后触发，不等 idling）。
+   * 多监听者集合：工作组恢复钩子注册后 CAS `FAILED→ACTIVE` 并注入恢复提示。
+   */
+  private sessionResumedListeners = new Set<(sessionId: string) => void | Promise<void>>();
 
   onSessionEnded(callback: (sessionId: string) => void | Promise<void>): void {
     this.sessionEndedCallback = callback;
@@ -236,6 +242,28 @@ export class SessionService {
         await listener(event);
       } catch (err) {
         logger.warn({ event: 'session-status-listener-failed', sessionId: event.sessionId, status: event.status, err }, 'session status listener failed');
+      }
+    }
+  }
+
+  /** 订阅会话恢复受理通道（`acp:resume` 下发成功）；返回注销函数 */
+  onSessionResumed(callback: (sessionId: string) => void | Promise<void>): () => void {
+    this.sessionResumedListeners.add(callback);
+    return () => {
+      this.sessionResumedListeners.delete(callback);
+    };
+  }
+
+  /** 透传会话恢复受理事件（错误只告警，不影响 resume 返回） */
+  async notifySessionResumed(sessionId: string): Promise<void> {
+    for (const listener of [...this.sessionResumedListeners]) {
+      try {
+        await listener(sessionId);
+      } catch (err) {
+        logger.warn(
+          { event: 'session-resumed-listener-failed', sessionId, err },
+          'session resumed listener failed',
+        );
       }
     }
   }
@@ -367,9 +395,16 @@ export class SessionService {
           _id: session.workgroupMemberId as mongoose.Types.ObjectId,
           ...actorFilter(userId),
         })
-          .select('state')
+          .select('state sessionId')
           .lean();
-        // 成员行缺失（数据清理）或状态非 ACTIVE（DESTROYED/FAILED）→ 会话不可继续
+        // 失效（FAILED）但保留 sessionId：成员现场可恢复，仅 resume 例外放行（D4）。
+        // 已销毁 / 成员行缺失 / FAILED 但无 sessionId（拉起即失败）→ 只读回看。
+        if (
+          member?.state === 'FAILED' &&
+          (member as { sessionId?: unknown }).sessionId
+        ) {
+          return 'WORKGROUP_MEMBER_FAILED';
+        }
         if (!member || member.state !== 'ACTIVE') return 'WORKGROUP_MEMBER_DESTROYED';
       }
     }
@@ -1049,8 +1084,9 @@ export class SessionService {
 
     // 统一只读判定（F6：删除 resume 内重复的云电脑判定，收敛为与写路径同一判定函数）：
     // 控制器缺失 / 工作区缺失 / 云电脑终态三场景一律只读，拒绝文案统一 `session is ended`。
+    // 成员失效（WORKGROUP_MEMBER_FAILED）是唯一例外：仅 resume 放行，send/cancel 仍拒（D4）。
     const readOnlyReason = await this.resolveReadOnlyReason(session, userId);
-    if (readOnlyReason) {
+    if (readOnlyReason && readOnlyReason !== 'WORKGROUP_MEMBER_FAILED') {
       return { success: false, status: 'ended', error: 'session is ended' };
     }
 
@@ -1081,6 +1117,8 @@ export class SessionService {
         ? { additionalDirectories }
         : {}),
     });
+    // 受理成功口径（不等 idling）：通知进程内监听者（工作组恢复钩子 CAS FAILED→ACTIVE + 恢复提示）
+    await this.notifySessionResumed(id);
     return { success: true, status: 'connecting' };
   }
 
