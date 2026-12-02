@@ -1,14 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import SessionView from '../SessionView';
 import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
+import { RESUME_SESSION } from '../../../graphql/mutations';
 import type { ControllerData, SessionData, SessionReadOnlyReason } from '../../../graphql/types';
 
 const mockUseQuery = vi.fn();
+const mockRefetchSession = vi.fn();
+const resumeMutationMock = vi.fn();
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
-  useMutation: () => [vi.fn().mockResolvedValue({ data: {} })],
+  // 仅拦截 resumeSession（「继续」链路），其余 mutation 保持空成功
+  useMutation: (mutation: unknown) => [
+    mutation === RESUME_SESSION ? resumeMutationMock : vi.fn().mockResolvedValue({ data: {} }),
+  ],
   useApolloClient: () => ({ query: vi.fn() }),
 }));
 
@@ -25,16 +31,27 @@ vi.mock('../ResumeConfirmDialog', () => ({
 }));
 
 class MockEventSource {
+  static instances: MockEventSource[] = [];
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
   url: string;
   constructor(url: string) {
     this.url = url;
+    MockEventSource.instances.push(this);
   }
 }
 
 vi.stubGlobal('EventSource', MockEventSource);
+
+/** 模拟服务端经 SSE 推送的会话状态 */
+function emitStatus(status: string) {
+  const source = MockEventSource.instances[MockEventSource.instances.length - 1];
+  expect(source).toBeDefined();
+  act(() => {
+    source.onmessage?.({ data: JSON.stringify({ type: 'status', data: { status } }) } as MessageEvent);
+  });
+}
 
 function makeSession(overrides: Partial<SessionData> = {}): SessionData {
   return {
@@ -80,7 +97,7 @@ function makeController(overrides: Partial<ControllerData> = {}): ControllerData
 function mockQueries(session: SessionData, controllers: ControllerData[]) {
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === GET_SESSION) {
-      return { data: { session }, loading: false };
+      return { data: { session }, loading: false, refetch: mockRefetchSession };
     }
     if (query === GET_CONTROLLERS) {
       return { data: { controllers }, loading: false };
@@ -105,6 +122,9 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    MockEventSource.instances = [];
+    mockRefetchSession.mockReset().mockResolvedValue({ data: null });
+    resumeMutationMock.mockReset().mockResolvedValue({ data: { resumeSession: { success: true } } });
   });
 
   it.each(READ_ONLY_CASES)(
@@ -129,6 +149,107 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
       }
     },
   );
+
+  it('T-WGRW2: WORKGROUP_MEMBER_FAILED 仍只读但放行「继续」，点击后进入继续中', () => {
+    mockQueries(
+      makeSession({ readOnlyReason: 'WORKGROUP_MEMBER_FAILED', status: 'ended' }),
+      [makeController()],
+    );
+
+    render(<SessionView sessionId="session-1" />);
+
+    expect(screen.getByTestId('session-readonly-notice')).toHaveTextContent(
+      '会话已中断，可点击「继续」恢复。',
+    );
+    expect(screen.queryByTestId('input-box')).not.toBeInTheDocument();
+    const continueButton = screen.getByRole('button', { name: '继续' });
+    fireEvent.click(continueButton);
+    expect(screen.getByRole('button', { name: '继续中...' })).toBeDisabled();
+  });
+
+  it('T-WGRW3: 恢复成功后只读收敛——SSE 进入活跃态后提示消失、输入框出现、「继续」入口消失', async () => {
+    mockQueries(
+      makeSession({ readOnlyReason: 'WORKGROUP_MEMBER_FAILED', status: 'ended' }),
+      [makeController()],
+    );
+
+    render(<SessionView sessionId="session-1" />);
+
+    fireEvent.click(screen.getByRole('button', { name: '继续' }));
+
+    // 受理成功即重拉会话（network-only 收敛服务端 readOnlyReason）
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(1));
+    // 本地立即放行只读，输入框恢复（会话活跃后可用）
+    await waitFor(() => expect(screen.queryByTestId('session-readonly-notice')).not.toBeInTheDocument());
+    expect(screen.getByTestId('input-box')).toBeInTheDocument();
+
+    // SSE status 推进到 idling：恢复完成，「继续」入口消失
+    emitStatus('idling');
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole('button', { name: '继续中...' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('session-readonly-notice')).not.toBeInTheDocument();
+    expect(screen.getByTestId('input-box')).toBeInTheDocument();
+  });
+
+  it('T-WGRW3b: 仅 SSE 状态推进（resume 受理未回执）也会放行只读并重拉会话', async () => {
+    // 恢复受理挂起：模拟服务端已把会话推进到 running，但 mutation 回执尚未返回
+    resumeMutationMock.mockImplementation(() => new Promise(() => undefined));
+    mockQueries(
+      makeSession({ readOnlyReason: 'WORKGROUP_MEMBER_FAILED', status: 'ended' }),
+      [makeController()],
+    );
+
+    render(<SessionView sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '继续' }));
+
+    emitStatus('running');
+
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalled());
+    expect(screen.queryByTestId('session-readonly-notice')).not.toBeInTheDocument();
+    expect(screen.getByTestId('input-box')).toBeInTheDocument();
+  });
+
+  it('T-WGRW3c: 恢复失败（success=false）展示原因、保持只读且「继续」可重试', async () => {
+    resumeMutationMock.mockResolvedValueOnce({
+      data: { resumeSession: { success: false, status: null, error: 'CONTROLLER_OFFLINE' } },
+    });
+    mockQueries(
+      makeSession({ readOnlyReason: 'WORKGROUP_MEMBER_FAILED', status: 'ended' }),
+      [makeController()],
+    );
+
+    render(<SessionView sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '继续' }));
+
+    await waitFor(() => expect(resumeMutationMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByTestId('session-readonly-notice')).toHaveTextContent(
+      '会话已中断，可点击「继续」恢复。',
+    );
+    expect(screen.queryByTestId('input-box')).not.toBeInTheDocument();
+    const retryButton = screen.getByRole('button', { name: '继续' });
+    expect(retryButton).toBeEnabled();
+    // 失败不触发会话重拉（服务端只读原因未被推翻）
+    expect(mockRefetchSession).not.toHaveBeenCalled();
+  });
+
+  it('T-WGRW3d: 恢复请求抛错时保持只读且入口可重试', async () => {
+    resumeMutationMock.mockRejectedValueOnce(new Error('network down'));
+    mockQueries(
+      makeSession({ readOnlyReason: 'WORKGROUP_MEMBER_FAILED', status: 'ended' }),
+      [makeController()],
+    );
+
+    render(<SessionView sessionId="session-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '继续' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '继续' })).toBeEnabled());
+    expect(screen.getByTestId('session-readonly-notice')).toBeInTheDocument();
+    expect(screen.queryByTestId('input-box')).not.toBeInTheDocument();
+  });
 
   it('T-WEB3 运行环境完好的会话不展示只读提示条，输入框与「继续」可用', () => {
     mockQueries(makeSession({ readOnlyReason: null }), [makeController()]);

@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import type { WorkgroupMemberData } from '@/graphql/workgroup';
 import { cn } from '@/lib/utils';
 import { workgroupMemberStateVisual } from '@/lib/status-matrix';
@@ -15,6 +16,11 @@ export interface WorkgroupDashboardTabProps {
   onSelectHuman?: (member: WorkgroupMemberData) => void;
   /** 工作组已归档：成员会话仅只读回看 */
   archived?: boolean;
+  /**
+   * 手动继续失效成员（复用 resumeSession 链路，PRD 功能点 3）；
+   * 仅 FAILED 且 sessionId 非空的成员渲染入口。
+   */
+  onResumeMember?: (member: WorkgroupMemberData) => void | Promise<void>;
 }
 
 const KIND_LABELS: Record<WorkgroupMemberData['kind'], string> = {
@@ -83,7 +89,24 @@ export default function WorkgroupDashboardTab({
   onSelectMember,
   onSelectHuman,
   archived = false,
+  onResumeMember,
 }: WorkgroupDashboardTabProps) {
+  const [resumingSlug, setResumingSlug] = useState<string | null>(null);
+  const resumingRef = useRef(false);
+
+  const handleResume = async (member: WorkgroupMemberData) => {
+    // 互斥：恢复期间其余成员入口一律禁用（PRD「重复点击 / 并发触发仅一次生效」）
+    if (resumingRef.current || !onResumeMember) return;
+    resumingRef.current = true;
+    setResumingSlug(member.slug);
+    try {
+      await onResumeMember(member);
+    } finally {
+      resumingRef.current = false;
+      setResumingSlug(null);
+    }
+  };
+
   if (members.length === 0) {
     return (
       <EmptyState
@@ -110,70 +133,102 @@ export default function WorkgroupDashboardTab({
           const visual = isHuman ? null : workgroupMemberStateVisual(member.state);
           const selected = !isHuman && member.slug === selectedSlug;
           const ended = member.state === 'DESTROYED';
+          const canContinue =
+            !archived &&
+            !isHuman &&
+            member.state === 'FAILED' &&
+            Boolean(member.sessionId) &&
+            Boolean(onResumeMember);
+          const resuming = resumingSlug === member.slug;
+          // 恢复期间禁用全部「继续」入口（含其他成员），避免并发恢复被静默丢弃
+          const resumeInFlight = resumingSlug !== null;
+          const resumeBlockedByOther = resumeInFlight && !resuming;
+          const failureHint =
+            !isHuman && member.state === 'FAILED'
+              ? `${member.failReason ? `失败原因：${member.failReason}` : '会话异常结束或拉起失败。'}${
+                  canContinue ? '可点击「继续」恢复。' : '需编排者重建角色。'
+                }`
+              : null;
 
           return (
             <li key={member.id}>
-              <button
-                type="button"
-                data-testid={`workgroup-member-row-${member.slug}`}
-                data-state={member.state}
-                data-kind={member.kind}
-                aria-pressed={selected}
-                onClick={() => (isHuman ? onSelectHuman?.(member) : onSelectMember(member))}
-                className={cn(
-                  'w-full min-w-0 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  selected
-                    ? 'border-primary/40 bg-primary/5'
-                    : 'border-border bg-card hover:bg-accent/40',
-                )}
-              >
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                    @{member.slug}
-                  </span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-medium',
-                      KIND_CLASSES[member.kind],
-                    )}
-                  >
-                    {KIND_LABELS[member.kind]}
-                  </span>
-                  {visual && (
+              <div className="flex min-w-0 items-stretch gap-1.5">
+                <button
+                  type="button"
+                  data-testid={`workgroup-member-row-${member.slug}`}
+                  data-state={member.state}
+                  data-kind={member.kind}
+                  aria-pressed={selected}
+                  onClick={() => (isHuman ? onSelectHuman?.(member) : onSelectMember(member))}
+                  className={cn(
+                    'min-w-0 flex-1 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    selected
+                      ? 'border-primary/40 bg-primary/5'
+                      : 'border-border bg-card hover:bg-accent/40',
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                      @{member.slug}
+                    </span>
                     <span
                       className={cn(
-                        'ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
-                        visual.badge,
+                        'shrink-0 rounded-full border px-1.5 py-0.5 text-xs font-medium',
+                        KIND_CLASSES[member.kind],
                       )}
                     >
-                      {visual.label}
+                      {KIND_LABELS[member.kind]}
                     </span>
+                    {visual && (
+                      <span
+                        className={cn(
+                          'ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
+                          visual.badge,
+                        )}
+                      >
+                        {visual.label}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">
+                    {member.subject || member.slug}
+                  </p>
+                  <MemberConfigCapsule member={member} />
+                  {isHuman ? (
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      人类参与者 · 点击查看消息
+                    </p>
+                  ) : member.statusSubject || member.statusDescription ? (
+                    <p className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground">
+                      <span className="text-foreground">{member.statusSubject || '状态更新'}</span>
+                      {member.statusDescription ? ` · ${member.statusDescription}` : ''}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-xs text-muted-foreground">暂无状态更新</p>
                   )}
-                </div>
-                <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">
-                  {member.subject || member.slug}
-                </p>
-                <MemberConfigCapsule member={member} />
-                {isHuman ? (
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    人类参与者 · 点击查看消息
-                  </p>
-                ) : member.statusSubject || member.statusDescription ? (
-                  <p className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground">
-                    <span className="text-foreground">{member.statusSubject || '状态更新'}</span>
-                    {member.statusDescription ? ` · ${member.statusDescription}` : ''}
-                  </p>
-                ) : (
-                  <p className="mt-0.5 text-xs text-muted-foreground">暂无状态更新</p>
+                  {isHuman ? null : ended ? (
+                    <p className="mt-1 text-xs text-muted-foreground">会话已结束，可只读回看。</p>
+                  ) : failureHint ? (
+                    <p className="mt-1 break-all text-xs text-destructive-text">{failureHint}</p>
+                  ) : !member.sessionId ? (
+                    <p className="mt-1 text-xs text-muted-foreground">会话创建中…</p>
+                  ) : null}
+                </button>
+                {canContinue && (
+                  <button
+                    type="button"
+                    data-testid={`workgroup-member-continue-${member.slug}`}
+                    aria-label={`继续 ${member.slug} 的会话`}
+                    aria-busy={resuming}
+                    disabled={resumeInFlight}
+                    title={resumeBlockedByOther ? '正在恢复其他成员，请稍候' : undefined}
+                    onClick={() => void handleResume(member)}
+                    className="shrink-0 self-stretch rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {resuming ? '继续中...' : '继续'}
+                  </button>
                 )}
-                {isHuman ? null : ended ? (
-                  <p className="mt-1 text-xs text-muted-foreground">会话已结束，可只读回看。</p>
-                ) : member.state === 'FAILED' ? (
-                  <p className="mt-1 text-xs text-destructive-text">会话异常结束或拉起失败，需编排者重建角色。</p>
-                ) : !member.sessionId ? (
-                  <p className="mt-1 text-xs text-muted-foreground">会话创建中…</p>
-                ) : null}
-              </button>
+              </div>
             </li>
           );
         })}

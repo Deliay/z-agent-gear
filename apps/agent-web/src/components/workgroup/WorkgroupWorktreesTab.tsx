@@ -26,6 +26,8 @@ export interface WorkgroupWorktreesTabProps {
   workgroupId: string;
   /** 工作组已归档：页签保留可继续清理（#648 功能点 3/4） */
   archived?: boolean;
+  /** 建组冻结的 Worktree 选项：false 时空态区分「未启用独立 Worktree」 */
+  initNewWorktree?: boolean;
 }
 
 type PendingAction =
@@ -79,6 +81,7 @@ const HEADERS = ['成员', 'Harness', '成员状态', '会话状态', '分支', 
 export default function WorkgroupWorktreesTab({
   workgroupId,
   archived = false,
+  initNewWorktree = true,
 }: WorkgroupWorktreesTabProps) {
   const [action, setAction] = useState<PendingAction>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -187,7 +190,9 @@ export default function WorkgroupWorktreesTab({
       </div>
 
       {rows.length === 0 ? (
-        <p className="px-3 py-8 text-center text-sm text-muted-foreground">暂无 worktree</p>
+        <p className="px-3 py-8 text-center text-sm text-muted-foreground">
+          {initNewWorktree === false ? '该工作组未启用独立 Worktree' : '暂无 worktree'}
+        </p>
       ) : (
         <div
           data-testid="workgroup-worktrees-table"

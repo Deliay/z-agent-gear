@@ -107,6 +107,30 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
     expect((screen.getByLabelText('项目工作区') as HTMLSelectElement).value).toBe('ws-1');
   });
 
+  it('T-WGTW1: 「每个成员独立 Worktree」默认勾选，取消勾选提交 initNewWorktree=false', async () => {
+    renderDialog();
+    const checkbox = screen.getByRole('checkbox', { name: '每个成员独立 Worktree' });
+    expect(checkbox).toBeChecked();
+    expect(screen.getByText(/成员并行改动可能相互干扰/)).toBeInTheDocument();
+    expect(screen.getByText(/仅创建时生效，创建后不可修改/)).toBeInTheDocument();
+
+    fireEvent.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.change(screen.getByLabelText('工作组名称'), { target: { value: '共享组' } });
+    fireEvent.change(screen.getByLabelText('工作组目标'), { target: { value: '串行接力' } });
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'c-local' } });
+    fireEvent.click(screen.getByText('创建工作组'));
+
+    await waitFor(() =>
+      expect(createWorkgroupMock).toHaveBeenCalledWith({
+        variables: {
+          input: expect.objectContaining({ initNewWorktree: false }),
+        },
+      }),
+    );
+  });
+
   it('提交透传显式参数，成功 navigate 到详情页', async () => {
     renderDialog();
     fireEvent.change(screen.getByLabelText('工作组名称'), { target: { value: '  前端组  ' } });
@@ -126,6 +150,7 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
             controllerWorkspaceId: 'ws-1',
             modeId: 'mode-1',
             modelId: null,
+            initNewWorktree: true,
           },
         },
       }),

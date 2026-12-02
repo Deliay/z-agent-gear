@@ -107,6 +107,7 @@ const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   CONTROLLER_MISSING: '控制器已不存在，会话记录仅供只读回看。',
   CLOUD_HOST_DESTROYED: '云电脑已销毁，会话记录仅供只读回看。',
   WORKGROUP_MEMBER_DESTROYED: '角色已销毁，会话记录仅供只读回看。',
+  WORKGROUP_MEMBER_FAILED: '会话已中断，可点击「继续」恢复。',
   WORKGROUP_ARCHIVED: '工作组已归档，会话记录仅供只读回看。',
 };
 
@@ -124,6 +125,19 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
   // 断连「继续」确认后：会话 ready（SSE idling）时自动发送工作流继续提示词
   const autoPromptAfterResumeRef = useRef(false);
+  // 「继续」受理成功后本地放行 WORKGROUP_MEMBER_FAILED 只读（PRD 功能点 3）：
+  // 服务端 readOnlyReason 由成员状态异步收敛，若只等缓存/轮询回填，恢复后输入框与入口会长期停留在只读态。
+  // 其余只读原因（工作区/控制器/云电脑/成员销毁/工作组归档）始终以服务端为准，不受此覆盖影响。
+  const [resumeClearedReadOnly, setResumeClearedReadOnly] = useState(false);
+  const resumeClearedReadOnlyRef = useRef(false);
+  const updateResumeClearedReadOnly = useCallback((value: boolean) => {
+    resumeClearedReadOnlyRef.current = value;
+    setResumeClearedReadOnly(value);
+  }, []);
+  // 已发起恢复但尚未确认活跃（用于 SSE 状态推进时兜底收敛，仅在本次恢复链路内生效）
+  const resumeRequestedRef = useRef(false);
+  // 最近一次 SSE 状态（用于识别「活跃 → 终态」的回落，避免初始快照误撤销放行）
+  const lastSseStatusRef = useRef<string | null>(null);
   const authInitializedRef = useRef(false);
   const [closing, setClosing] = useState(false);
   // ACP 认证引导（#628，D7）：会话维度状态，初态取 GraphQL Session.authRequired/authMethods，SSE 增量更新
@@ -313,12 +327,31 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
 
   const isWorking = status === 'running';
 
-  const { data: sessionData, loading: sessionLoading, error: sessionError } = useQuery<GetSessionQuery>(GET_SESSION, {
+  const {
+    data: sessionData,
+    loading: sessionLoading,
+    error: sessionError,
+    refetch: refetchSession,
+  } = useQuery<GetSessionQuery>(GET_SESSION, {
     variables: { id },
     // 只读原因由服务端实时判定（含工作组成员销毁/归档）：工作组页面在成员状态变化时重挂载，
     // 必须 network 校验，避免 Apollo 缓存旧 readOnlyReason=null 掩盖只读态。
     fetchPolicy: 'cache-and-network',
   });
+
+  // SSE 回调内需重拉会话但不想触发 EventSource 重连：经 ref 取最新 refetch。
+  // （cache-and-network 查询的 refetch 恒为 network-only，保证拿到最新 readOnlyReason。）
+  const refetchSessionRef = useRef<() => Promise<unknown>>(() => Promise.resolve());
+  useEffect(() => {
+    refetchSessionRef.current = () => refetchSession();
+  }, [refetchSession]);
+
+  // 同会话不重挂载的路由切换（/sessions/:id → 另一个 id）重置本地恢复放行标记
+  useEffect(() => {
+    resumeRequestedRef.current = false;
+    lastSseStatusRef.current = null;
+    updateResumeClearedReadOnly(false);
+  }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
     // 断连场景：controller 重连后「继续」按钮依赖 controllerOnline 解锁，轮询保持新鲜
@@ -459,7 +492,32 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
           }
         } catch { /* ignore parse errors */ }
       } else if (data.type === 'status') {
-        setStatus(data.data.status);
+        const nextStatus: string = data.data.status;
+        const previousStatus = lastSseStatusRef.current;
+        lastSseStatusRef.current = nextStatus;
+        setStatus(nextStatus);
+        // 本次恢复链路的状态推进 = 会话已重新可用：立即放行只读并重拉服务端权威值，
+        // 避免恢复成功后仍隐藏输入框、只读提示与「继续」入口不消失（PRD 功能点 3）。
+        if (
+          resumeRequestedRef.current &&
+          (nextStatus === 'connecting' || nextStatus === 'idling' || nextStatus === 'running')
+        ) {
+          resumeRequestedRef.current = false;
+          updateResumeClearedReadOnly(true);
+          void refetchSessionRef.current().catch(() => undefined);
+        }
+        // 放行后由活跃态回落终态（恢复后再次异常结束/断连）：撤销本地放行，重新以服务端
+        // readOnlyReason 为准，让只读提示与「继续」入口可重试。
+        const fellBackFromActive =
+          previousStatus === 'connecting' || previousStatus === 'idling' || previousStatus === 'running';
+        if (
+          fellBackFromActive &&
+          resumeClearedReadOnlyRef.current &&
+          (nextStatus === 'ended' || nextStatus === 'error' || nextStatus === 'disconnected')
+        ) {
+          resumeRequestedRef.current = false;
+          updateResumeClearedReadOnly(false);
+        }
         if (data.data.status === 'ended' && data.data.error) {
           setResuming(false);
           toast.error(getErrorMessage(data.data.error));
@@ -542,7 +600,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -680,16 +738,25 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
 
   const handleResumeSession = async () => {
     if (!id) return;
+    resumeRequestedRef.current = true;
     setResuming(true);
     setStatus('connecting');
     try {
       const { data } = await resumeSession({ variables: { id } });
       if (data?.resumeSession?.success === false) {
+        resumeRequestedRef.current = false;
         setStatus('ended');
         setResuming(false);
         toast.error(getErrorMessage(data.resumeSession.error || undefined));
+        return;
       }
+      // 受理成功即放行只读（服务端成员态可能异步收敛），并 network-only 重拉会话：
+      // 恢复后输入框立即可用、只读提示与「继续」入口随状态推进消失。
+      resumeRequestedRef.current = false;
+      updateResumeClearedReadOnly(true);
+      void refetchSessionRef.current().catch(() => undefined);
     } catch {
+      resumeRequestedRef.current = false;
       setStatus('ended');
       setResuming(false);
       toast.error('网络错误，请检查连接。');
@@ -770,7 +837,13 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const controllerOnline = sessionController?.status === 'online';
   // 只读判定收敛为服务端 readOnlyReason（D5：规则集中后端，前端零规则重复）：
   // 控制器缺失 / 项目工作区缺失 / 云电脑终态三场景统一由字段 resolver 实时计算。
-  const readOnlyReason = sessionData?.session?.readOnlyReason ?? null;
+  const serverReadOnlyReason = sessionData?.session?.readOnlyReason ?? null;
+  // 手动「继续」受理成功后，成员状态可能尚未回流：仅对 WORKGROUP_MEMBER_FAILED 本地放行，
+  // 服务端一旦给出其他只读原因（归档/销毁等）仍立即生效。
+  const readOnlyReason: SessionReadOnlyReason | null =
+    resumeClearedReadOnly && serverReadOnlyReason === 'WORKGROUP_MEMBER_FAILED'
+      ? null
+      : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
 
   if (sessionLoading) {
@@ -921,6 +994,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         capabilities={capabilities}
         capabilitySession={sessionData?.session ?? null}
         readOnly={readOnly}
+        readOnlyReason={readOnlyReason}
         onExport={handleExportThread}
         onLogout={handleLogout}
         loggingOut={loggingOut}

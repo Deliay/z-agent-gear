@@ -65,6 +65,7 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
     controllerId: 'ctrl-1',
     workspaceId: 'ws-1',
     status: 'ACTIVE',
+    initNewWorktree: true,
     unreadForHuman: 0,
     createdAt: '2026-11-30T00:00:00.000Z',
     members: [

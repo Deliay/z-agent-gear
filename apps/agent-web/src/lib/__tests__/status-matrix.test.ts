@@ -6,10 +6,12 @@ import {
   WORKFLOW_NODE_COLOR_VAR,
   WORKFLOW_NODE_STATUS_MATRIX,
   WORKGROUP_WORKTREE_CLEANUP_MATRIX,
+  WORKGROUP_MEMBER_STATE_MATRIX,
   cloudHostStatusVisual,
   sessionStatusVisual,
   workflowNodeStatusLabel,
   workflowNodeStatusVisual,
+  workgroupMemberStateVisual,
   workgroupWorktreeCleanupVisual,
 } from '../status-matrix'
 
@@ -156,5 +158,12 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
       ...STATUS_FALLBACK,
       label: 'UNKNOWN',
     })
+  })
+
+  it('T-WGTW3: 工作组成员状态词表对齐 PRD（工作中 / 异常 / 已销毁）', () => {
+    expect(workgroupMemberStateVisual('ACTIVE').label).toBe('工作中')
+    expect(workgroupMemberStateVisual('FAILED').label).toBe('异常')
+    expect(workgroupMemberStateVisual('DESTROYED').label).toBe('已销毁')
+    expect(Object.keys(WORKGROUP_MEMBER_STATE_MATRIX)).toHaveLength(4)
   })
 })
