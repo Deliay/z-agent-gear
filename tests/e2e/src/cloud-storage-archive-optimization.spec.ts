@@ -17,10 +17,13 @@ const AGENT_BASE = (process.env.API_URL || 'http://localhost:10001/graphql').rep
 
 const sidebar = () => 'nav[aria-label="侧边栏导航"]';
 
+/**
+ * 新三层 IA：主机入口收敛到一级导航轨「主机与网关」；
+ * 点击后侧边栏渲染 HostsPanel，其 header 提供「新建云电脑」入口。
+ */
 async function expandHosts(page: import('@playwright/test').Page): Promise<void> {
-  const header = page.locator(sidebar()).getByRole('button', { name: /^主机/ });
-  const expanded = await header.getAttribute('aria-expanded');
-  if (expanded === 'false') await header.click();
+  await page.getByRole('button', { name: '聚焦主机与网关分区' }).click();
+  await expect(page.getByTestId('context-panel-domain-hosts')).toBeVisible({ timeout: 10_000 });
 }
 
 const CREATE_STORAGE = `
@@ -174,6 +177,8 @@ test.describe('Cloud Storage Archive Optimization E2E', () => {
       expect(detail.data.cloudStorage.currentArchive ?? null).toBeNull();
 
       await page.reload();
+      // 控制器配置页展示云存储摘要；进入云存储设置分区校验待挂载状态
+      await page.getByRole('button', { name: '查看云存储设置' }).click();
       const section = page.getByTestId('cloud-storage-section');
       await expect(section.getByText(storageName)).toBeVisible({ timeout: 15_000 });
       await expect(section.getByText('待挂载')).toBeVisible();
@@ -234,11 +239,14 @@ test.describe('Cloud Storage Archive Optimization E2E', () => {
         },
       );
 
-      await page.getByRole('link', { name: 'Settings' }).click();
+      await page.getByRole('button', { name: '设置中心' }).click();
       await page.getByRole('button', { name: '云存储', exact: true }).click();
       const section = page.getByTestId('cloud-storage-section');
       await expect(section.getByText(storageName)).toBeVisible({ timeout: 15_000 });
-      await expect(section.getByRole('button', { name: `归档 ${storageName}` })).toBeVisible();
+      // 精确匹配：否则「归档 X」会同时命中「复原到归档 X」
+      await expect(
+        section.getByRole('button', { name: `归档 ${storageName}`, exact: true }),
+      ).toBeVisible();
       await expect(
         section.getByRole('button', { name: `复原到归档 ${storageName}` }),
       ).toBeVisible();
@@ -267,10 +275,14 @@ test.describe('Cloud Storage Archive Optimization E2E', () => {
       // 2) 归档：确认 → 模拟 archives SUCCEEDED → ARCHIVED（半价）
       await page.reload();
       const sectionAfterRestore = page.getByTestId('cloud-storage-section');
-      await expect(sectionAfterRestore.getByRole('button', { name: `归档 ${storageName}` })).toBeVisible({
+      await expect(
+        sectionAfterRestore.getByRole('button', { name: `归档 ${storageName}`, exact: true }),
+      ).toBeVisible({
         timeout: 15_000,
       });
-      await sectionAfterRestore.getByRole('button', { name: `归档 ${storageName}` }).click();
+      await sectionAfterRestore
+        .getByRole('button', { name: `归档 ${storageName}`, exact: true })
+        .click();
       const archiveConfirm = page.getByRole('dialog');
       await expect(archiveConfirm.getByText(/归档后将释放数据卷并转为半价计费/)).toBeVisible();
       await archiveConfirm.getByRole('button', { name: '确认归档' }).click();
