@@ -5,7 +5,7 @@ type: Permanent
 
 # 修复测试项目 验收报告
 
-> **状态**: 阶段 1（单元测试基线）已完成，7 个项目全绿（7743 passed / 1 skipped / 0 failed）；阶段 2（API 集成测试）基线 981 passed / 31 failed / 31 skipped，经 PR #699 修复后复验为 1006 passed / 12 failed / 25 skipped，**代码层失败归零**，剩余 12 项均为环境约束（RabbitMQ 2、Redis 断连 9、KIMI_CODE 1），条件性达到进入 E2E 门槛；阶段 3（E2E）未开始。
+> **状态**: 阶段 1（单元测试基线）已完成，7 个项目全绿（7743 passed / 1 skipped / 0 failed）；阶段 2（API 集成测试）基线 981 passed / 31 failed / 31 skipped，经 PR #699 修复并在新 Aspire 实例上最终全量复跑为 **1025 passed / 4 failed / 14 skipped**，原 31 个失败全部消除；剩余 4 项为 RabbitMQ 2、KIMI_CODE 1、admin-api Redis 重连策略待复核 1，**已具备 E2E 启动条件**；阶段 3（E2E）未开始。
 
 ## 关联信息
 
@@ -13,7 +13,7 @@ type: Permanent
 |------|------|
 | 关联 PR | 阶段 1：[#697](https://github.com/Deliay/z-agent-gear/pull/697)（已合并）；阶段 2 报告：[#698](https://github.com/Deliay/z-agent-gear/pull/698)；阶段 2 测试修复：[#699](https://github.com/Deliay/z-agent-gear/pull/699) |
 | 报告分支 | 阶段 1：`docs/20261202-test-fix-acceptance-report`；阶段 2：`test/api-stage2-baseline`；复验对象：`fix/api-stage2-tests` |
-| 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `fix/api-stage2-tests` @ `07544602`（复验） |
+| 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `fix/api-stage2-tests` @ `07544602`（复验）/ `main` @ `742d8bc3`（最终全量） |
 | 验收日期 | 2026-12-02 |
 | 工作目录 | `/home/worker/workspace/Deliay/z-agent-gear` |
 | 验证范围 | 阶段 1：各项目单元测试；阶段 2：`tests/api` 集成测试（阶段 3 E2E 未执行） |
@@ -207,20 +207,42 @@ type: Permanent
 | `agent-api/workflow-interrupt-retry.test.ts: T-WFIR3` | 同上 | 环境约束（Redis 连接中断） |
 | `agent-api/workflow-interrupt-retry.test.ts: T-WFIR4` | 同上 | 环境约束（Redis 连接中断） |
 
+> **更正（2026-12-02 最终复跑）**：上表 9 项 Redis 失败并非「长套件连接关闭」，而是本轮复验使用的 `REDIS_URL` 密码大小写笔误（错误变体第 12–14 位 `mXv`，正确为 `MvX`）。developer 已用正确密码在**新 Aspire 实例**实测：`websocket` / `workflow-interrupt-retry` / `cloud-host` 共 18 passed，全部转绿。最终全量结果见下一节。
+
 复验结论：
 
-- 原 31 个失败中，**19 个测试代码缺陷、5 个测试夹具与隔离、3 个待复核项已全部消除**（含 T-WSF1、custom-tool、WFC2/WFC3、home 等按语义订正后通过）；developer 确认 C 类 5 例均非产品缺陷。
-- **代码层失败归零**；当前 12 个失败全部为环境约束：RabbitMQ 不可用（2）、Redis `Connection is closed`（9）、无真实 KIMI_CODE harness（1）。
-- 新增出现的 `websocket.test.ts`、`workflow-interrupt-retry.test.ts` 失败与上述 Redis 断连同源（测试侧 ioredis 在长套件后段连接被关闭），不是修复引入的逻辑回归；建议在 Redis 稳定环境（或重启 Aspire）后复跑确认。
-- 进入 E2E 的门槛判断：**除已确认环境约束外 0 失败，条件性达标**；建议先做一次 Redis 稳定的复跑（期望仅剩 RabbitMQ 2 + KIMI 1），再由编排者决定进入阶段 3。
+- 原 31 个失败中，**19 个测试代码缺陷、5 个测试夹具与隔离、3 个待复核项已全部消除**（其中 developer 所称 C 类 5 例 = 2 个夹具 + 3 个待复核：T-WSF1、custom-tool、WFC2/WFC3、home），均按语义订正后通过，**非产品缺陷**。
+- **代码层与测试层失败归零**；本轮 12 个失败均可归为环境/配置（其后 9 项已由正确密码消除）。
+- 该轮遗留的 12 项中：RabbitMQ 不可用（2）、Redis 密码笔误（9）、无真实 KIMI_CODE harness（1）。
+
+### 阶段 2 最终验收（新 Aspire 实例）
+
+- 重新执行 `aspire stop --all` 后，以正确参数重启（`Parameters__*` 四个 token/password 参数 + `GITHUB_API_BASE=http://127.0.0.1:19418`），四个服务均 Healthy。
+- 新实例端口：`agent-api` 10001、`admin-api` 10003、`controller-api` **45963**、`cloud-controller` 10004；`agent-web` **43073**、`admin-web` **42537**；`mongodb` **40179**、`redis` **42983**。
+- 测试 env：在上述端口基础上使用正确 `REDIS_URL=rediss://:***@localhost:42983`、`MONGODB_URI=...40179...&tlsAllowInvalidCertificates=true`，并启用 `GITHUB_API_BASE=http://127.0.0.1:19418`（GitHub mock 套件本轮参与）。
+- 命令：`pnpm --dir tests/api test`（串行，日志 `/tmp/opencode/api-final.log`）。
+- 结果（EXIT=1）：**1025 passed / 4 failed / 14 skipped**（共 1043）；文件 82 通过 / 3 失败（共 85）；Duration 933.79s。
+
+| 仍失败用例 | 错误摘要 | 分类 |
+|------------|----------|------|
+| `admin-api/billing.test.ts: API-AB1` | 40s 未等到 invoice，outbox 未消费 | 环境约束（RabbitMQ `FailedToStart`） |
+| `admin-api/billing.test.ts: API-AB2` | 同上 | 环境约束（RabbitMQ `FailedToStart`） |
+| `agent-api/harness-login.test.ts: T-HGG-CLOUD` | `UNKNOWN` ≠ `LOGGED_IN`（无真实 KIMI_CODE harness） | 环境约束 |
+| `agent-api/auth-oauth.test.ts: T-OA-API9` | admin-api `createAdminBindTicket` 报 `Connection is closed.` | 待复核（admin-api Redis 重连策略） |
+
+最终结论：
+
+- **代码/测试修复目标达成**：原 31 个失败全部消除，GitHub mock 套件参与后仍无代码层失败。
+- 剩余 4 项中 3 项为明确环境约束（RabbitMQ 2 + KIMI 1）；`T-OA-API9` 需 developer 复核 admin-api `middleware/redis.ts` 的 `retryStrategy`（`times > 3 → null` 会永久放弃重连，Redis 瞬断后该进程内 Redis 即不可用），属**产品健壮性待评估**，非测试缺陷。
+- **E2E 已具备启动条件**：`BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537`。
 
 ## 下一步建议
 
 1. **测试代码修复（已完成，PR #699）**：版本基线 2.17.1、`PLATFORM_MCP_SERVER_NAMES`、boolean 配置值断言、GraphQL `retryPhase`、registry miss 行为等 19 项已修复并通过复验。
 2. **产品复核（已完成初判）**：原 3 个待复核项经 developer 语义订正后均通过，初判**非产品缺陷**；建议 reviewer 复核 T-WFC3 校验顺序与提案一致性（提案第 193–199 行）后关闭。
-3. **环境修复（待编排者）**：恢复 RabbitMQ 后复跑 `admin-api/billing.test.ts`；在 Redis 稳定环境（或重启 Aspire）复跑 `auth-oauth`、`cloud-host`、`controller-api/websocket`、`workflow-interrupt-retry`，确认仅剩虚拟环境类失败；KIMI_CODE 探测需真实 harness。
-4. **GitHub mock 补跑**：编排者以 `GITHUB_API_BASE=http://127.0.0.1:19418` 重启 agent-api 后，单独补跑 GitHub mock 相关套件。
-5. **阶段 3**：待 Redis 稳定复跑确认后执行 `tests/e2e`（先 `test:smoke`，再 `isolated` → `serial` 全量）。
+3. **环境修复（待编排者）**：恢复 RabbitMQ（镜像 `docker.io/library/rabbitmq:4.3` 拉取/启动失败）后复跑 `admin-api/billing.test.ts`；KIMI_CODE 探测需真实 harness 环境。
+4. **产品健壮性复核（developer）**：`T-OA-API9` 暴露 admin-api `middleware/redis.ts` 的 `retryStrategy` 在 3 次失败后返回 `null`、永久放弃重连；建议评估改为持续重连或重建客户端，避免 Redis 瞬断后票据能力长期不可用。
+5. **阶段 3（E2E）**：已具备启动条件，可使用 `BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537` 执行 `test:smoke` → `isolated` → `serial`。
 6. 后续如有人合并新代码，需基于新 commit 重跑本报告清单并更新基线表。
 
 ## 经验总结
@@ -234,5 +256,5 @@ type: Permanent
 - **测试进程 env 与被测服务 env 必须区分**：测试侧设置 `GITHUB_API_BASE` 只影响测试自起 mock，被测服务出站仍看自身启动 env；两者不一致会制造假失败。基线应先跑与被测服务一致的环境。
 - **长跑套件应用后台执行并落盘**：`tests/api` 全量约 15 分钟，前台执行易被会话中断杀死；后台运行 + 日志文件可在中断后保留已完成结果。
 - **环境约束类失败要单列**：RabbitMQ 不可用导致的计费 outbox 未消费、Redis 瞬时断连、缺少真实 harness 等，不应与产品/测试缺陷混在同一结论里。
-- **长套件后段的 `Connection is closed` 优先按环境问题排查**：`tests/api` 全量约 15 分钟，测试侧 ioredis 客户端在后段可能被关闭；先复跑/重启 Redis 验证，不要误判为修复引入的回归。
+- **连接串密码必须逐字符核对**：本次 `REDIS_URL` 密码大小写/顺序笔误（`mXv` vs `MvX`）只表现为 `Connection is closed`/`WRONGPASS`，肉眼难辨；应先 `PING` 实测并对照被测进程 env，不要仅凭消息转述下结论，否则会把配置错误误判为「长套件连接断开」。
 - **Vitest 位置参数过滤并非总是生效**：本次「定向复跑」实际仍调度了全部 85 个文件；若需严格定向，建议显式 `-t` 或拆分 project，并在日志中核对文件数。
