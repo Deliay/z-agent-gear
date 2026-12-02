@@ -326,8 +326,11 @@ test.describe('首页展示优化 E2E', () => {
     await expect
       .poll(
         async () => {
+          const trigger = page.getByLabel('切换工作区');
+          // 轮询刷新前切换器尚未渲染：返回 0 等待下一轮，而不是让 click 的超时中断 expect.poll
+          if ((await trigger.count()) === 0) return 0;
           if ((await page.getByRole('listbox').count()) === 0) {
-            await page.getByLabel('切换工作区').click();
+            await trigger.click();
           }
           return page.locator('[role="group"]').filter({ hasText: teamName }).count();
         },

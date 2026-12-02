@@ -57,9 +57,8 @@ test.describe('Cloud Storage E2E', () => {
     let hostId = '';
 
     try {
-      // 设置页入口可见并进入云存储区块
-      // 桌面端侧边栏设置入口为 link（aria-label=Settings）
-      await page.getByRole('link', { name: 'Settings' }).click();
+      // 设置页入口：新 IA 为一级导航轨按钮「设置中心」
+      await page.getByRole('button', { name: '设置中心' }).click();
       await page.getByRole('button', { name: '云存储', exact: true }).click();
       const section = page.getByTestId('cloud-storage-section');
       await expect(section).toBeVisible();

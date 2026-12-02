@@ -20,12 +20,16 @@ function gqlRequest(page: import('@playwright/test').Page, query: string, variab
 
 const sidebar = () => 'nav[aria-label="侧边栏导航"]';
 
-/** UI 四期「主机」分区默认折叠，展开后才能看到云电脑/控制器条目。 */
+/**
+ * 新三层 IA：主机入口收敛到一级导航轨「主机与网关」。
+ * 点击 `rail-item-hosts` 后，二级侧边栏渲染主机与网关专视图（HostsPanel），
+ * 其 header 提供「新建云电脑」入口。用 ARIA/role 定位，避免旧可折叠「主机」按钮与脆弱 CSS。
+ */
 async function expandHosts(page: import('@playwright/test').Page): Promise<void> {
-  const header = page.locator(sidebar()).getByRole('button', { name: /^主机/ });
-  if ((await header.getAttribute('aria-expanded')) !== 'true') {
-    await header.click();
-  }
+  await page.getByRole('button', { name: '聚焦主机与网关分区' }).click();
+  await expect(
+    page.getByTestId('context-panel-domain-hosts'),
+  ).toBeVisible({ timeout: 10_000 });
 }
 
 // 创建期不再预置默认工作区：需要读取 hasDefaultWorkspace/defaultSessionId 判定就绪后的行为
@@ -35,6 +39,11 @@ const HOST_FLAGS = `
   }
 `;
 const WORKSPACE_LIST = `query { workspaces { id controllerId path } }`;
+const CONTROLLER_WORKSPACE_LIST = `
+  query ControllerWorkspaces($controllerId: ID!) {
+    controllerWorkspaces(controllerId: $controllerId) { id controllerId path }
+  }
+`;
 
 async function hostWithFlags(
   page: import('@playwright/test').Page,
@@ -71,13 +80,13 @@ test.describe('Cloud Host E2E', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('收费详情')).toBeVisible();
     await expect(dialog.getByText(/创建花费：/)).toBeVisible();
-    await expect(dialog.getByText(/运行费用：/)).toBeVisible();
+    await expect(dialog.getByText(/^运行费用：/)).toBeVisible();
     await expect(dialog.getByText('余额不足持续 10 分钟云电脑将被强制销毁')).toBeVisible();
     // 规格选择（服务端按算力降序；默认选中第一款 8C 16G 20G，820 credits/小时）
     const specs = dialog.getByRole('radiogroup', { name: '规格' });
     await expect(specs.getByRole('radio', { name: '8C 16G 20G' })).toBeChecked();
     await expect(specs.getByText('820 credits/小时')).toBeVisible();
-    await expect(dialog.getByText(/运行费用：820 credits\/小时/)).toBeVisible();
+    await expect(dialog.getByText(/^运行费用：820 credits\/小时/)).toBeVisible();
 
     await dialog.locator('#cloud-host-name').fill(`e2e-quote-${Date.now().toString(36)}`);
     await dialog.getByRole('checkbox', { name: 'OpenCode' }).check();
@@ -118,8 +127,12 @@ test.describe('Cloud Host E2E', () => {
       await expect(specs.getByRole('radio', { name: specName })).toBeVisible({ timeout: 15000 });
       await specs.getByRole('radio', { name: specName }).check();
       await expect(specs.getByText('不限制容器，随时可能会被系统销毁')).toBeVisible();
-      await expect(specs.getByText('0 credits/小时')).toBeVisible();
-      await expect(dialog.getByText(/运行费用：0 credits\/小时/)).toBeVisible();
+      await expect(specs.getByText('0 credits/小时', { exact: true })).toBeVisible();
+      await expect(dialog.getByText(/^运行费用：0 credits\/小时/)).toBeVisible();
+      // 新 UI 另有「合计运行费用」行：单独按 testid 断言，避免与明细行 strict mode 冲突
+      await expect(dialog.getByTestId('cloud-host-hourly-total')).toHaveText(
+        '合计运行费用：0 credits/小时',
+      );
     } finally {
       await adminGqlRequest(
         page,
@@ -252,6 +265,8 @@ test.describe('Cloud Host E2E', () => {
   test('T-AW3/T-AW5: surfaces server validation errors', async ({ page }) => {
     const { username } = await registerFundedUser(page);
     await loginViaUI(page, username);
+    await expect(page.locator(sidebar())).toBeVisible();
+    await expandHosts(page);
 
     await page.getByRole('button', { name: '新建云电脑' }).click();
     const dialog = page.getByRole('dialog');
@@ -347,9 +362,16 @@ test.describe('Cloud Host E2E', () => {
       // 说明：真实 GitHub 绑定与完整开工链路（在线 worker/controller）需外部账号与真实集群，
       // 本地 K8S_ENABLED=false 仅覆盖到「工作区添加 + 新建会话入口可用」，其余由真实集群手工验收。
       await createWorkspace(page, host!.controllerId, '/home/worker/workspace', token);
-      const afterWorkspace = await gqlRequest(page, WORKSPACE_LIST, undefined, token);
+      // 云电脑控制器在 K8S=false 下不会注册为 online，`workspaces` 会按在线过滤；
+      // 用 controllerWorkspaces(controllerId) 直接验证工作区创建结果。
+      const afterWorkspace = await gqlRequest(
+        page,
+        CONTROLLER_WORKSPACE_LIST,
+        { controllerId: host!.controllerId },
+        token,
+      );
       expect(
-        ((await afterWorkspace.json()).data?.workspaces ?? []).some(
+        ((await afterWorkspace.json()).data?.controllerWorkspaces ?? []).some(
           (workspace: { controllerId: string; path: string }) =>
             workspace.controllerId === host!.controllerId && workspace.path === '/home/worker/workspace',
         ),

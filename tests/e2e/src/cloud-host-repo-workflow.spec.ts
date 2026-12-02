@@ -194,8 +194,12 @@ test.describe('云电脑项目工作流模板', () => {
       await dialog.getByRole('button', { name: '保存' }).click();
       await expect(dialog).toBeHidden({ timeout: 15000 });
 
-      await expect(page.getByText('项目开发流程')).toBeVisible();
-      await expect(page.getByText('.zag/workflow/templates/dev.json')).toBeVisible();
+      await expect(
+        page.getByTestId(/^repo-configured-/).getByText('项目开发流程'),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId(/^repo-configured-/).getByText('.zag/workflow/templates/dev.json'),
+      ).toBeVisible();
     } finally {
       fixture.fake.disconnect();
     }

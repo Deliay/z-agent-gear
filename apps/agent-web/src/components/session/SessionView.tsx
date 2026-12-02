@@ -493,6 +493,13 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         } catch { /* ignore parse errors */ }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
+        // 订阅建立晚于 session_info_update 时，服务端 status 快照携带最新 title，补一次缓存更新
+        if (typeof data.data.title === 'string' && data.data.title) {
+          client.cache.updateQuery<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => (previous?.session ? { ...previous, session: { ...previous.session, title: data.data.title } } : previous),
+          );
+        }
         const previousStatus = lastSseStatusRef.current;
         lastSseStatusRef.current = nextStatus;
         setStatus(nextStatus);
