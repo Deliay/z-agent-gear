@@ -20,12 +20,16 @@ function gqlRequest(page: import('@playwright/test').Page, query: string, variab
 
 const sidebar = () => 'nav[aria-label="侧边栏导航"]';
 
-/** UI 四期「主机」分区默认折叠，展开后才能看到云电脑/控制器条目。 */
+/**
+ * 新三层 IA：主机入口收敛到一级导航轨「主机与网关」。
+ * 点击 `rail-item-hosts` 后，二级侧边栏渲染主机与网关专视图（HostsPanel），
+ * 其 header 提供「新建云电脑」入口。用 ARIA/role 定位，避免旧可折叠「主机」按钮与脆弱 CSS。
+ */
 async function expandHosts(page: import('@playwright/test').Page): Promise<void> {
-  const header = page.locator(sidebar()).getByRole('button', { name: /^主机/ });
-  if ((await header.getAttribute('aria-expanded')) !== 'true') {
-    await header.click();
-  }
+  await page.getByRole('button', { name: '聚焦主机与网关分区' }).click();
+  await expect(
+    page.getByTestId('context-panel-domain-hosts'),
+  ).toBeVisible({ timeout: 10_000 });
 }
 
 // 创建期不再预置默认工作区：需要读取 hasDefaultWorkspace/defaultSessionId 判定就绪后的行为
@@ -71,13 +75,13 @@ test.describe('Cloud Host E2E', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('收费详情')).toBeVisible();
     await expect(dialog.getByText(/创建花费：/)).toBeVisible();
-    await expect(dialog.getByText(/运行费用：/)).toBeVisible();
+    await expect(dialog.getByText(/^运行费用：/)).toBeVisible();
     await expect(dialog.getByText('余额不足持续 10 分钟云电脑将被强制销毁')).toBeVisible();
     // 规格选择（服务端按算力降序；默认选中第一款 8C 16G 20G，820 credits/小时）
     const specs = dialog.getByRole('radiogroup', { name: '规格' });
     await expect(specs.getByRole('radio', { name: '8C 16G 20G' })).toBeChecked();
     await expect(specs.getByText('820 credits/小时')).toBeVisible();
-    await expect(dialog.getByText(/运行费用：820 credits\/小时/)).toBeVisible();
+    await expect(dialog.getByText(/^运行费用：820 credits\/小时/)).toBeVisible();
 
     await dialog.locator('#cloud-host-name').fill(`e2e-quote-${Date.now().toString(36)}`);
     await dialog.getByRole('checkbox', { name: 'OpenCode' }).check();
