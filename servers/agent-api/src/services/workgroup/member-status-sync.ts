@@ -2,6 +2,7 @@ import { Session } from '../../models/session.js';
 import { WorkgroupMember } from '../../models/workgroup-member.js';
 import { sessionService, type SessionStatusEvent } from '../session.js';
 import { logger as rootLogger } from '../../observability/logger.js';
+import { workgroupMemberStateMutex } from './member-state-lock.js';
 
 const logger = rootLogger.child({ component: 'workgroup-member-status-sync' });
 
@@ -39,10 +40,13 @@ async function handleStatusEvent(event: SessionStatusEvent): Promise<void> {
     event.status === 'removed'
       ? `成员会话已被移除${event.error ? `（${event.error}）` : ''}`
       : `成员会话意外结束${event.error ? `（${event.error}）` : ''}`;
-  await WorkgroupMember.updateOne(
-    { _id: memberId, state: 'ACTIVE' },
-    { $set: { state: 'FAILED', failReason: reason } },
-  );
+  // 与恢复钩子共用成员级锁：ended 先到则恢复钩子随后读到终态跳过；恢复钩子先到则此处回写 FAILED
+  await workgroupMemberStateMutex.runExclusive(String(memberId), async () => {
+    await WorkgroupMember.updateOne(
+      { _id: memberId, state: 'ACTIVE' },
+      { $set: { state: 'FAILED', failReason: reason } },
+    );
+  });
 }
 
 /** 注册到会话状态通用通道；返回注销函数（服务启动时调用一次） */

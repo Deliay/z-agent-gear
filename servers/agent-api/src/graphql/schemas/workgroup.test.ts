@@ -61,6 +61,25 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
     expect(definitionPrint(workgroupTypeDefs, name)).toBe(definitionPrint(contract, name));
   });
 
+  it('T-WGSCHEMA1: 建组 Worktree 可选三字段契约↔手写 schema 双向同现', () => {
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    const createInput = definitionPrint(contract, 'CreateWorkgroupInput');
+    const workgroup = definitionPrint(contract, 'Workgroup');
+    const member = definitionPrint(contract, 'WorkgroupMember');
+
+    // 契约侧（先红基线）
+    expect(createInput).toContain('initNewWorktree: Boolean = true');
+    expect(workgroup).toContain('initNewWorktree: Boolean!');
+    expect(member).toContain('failReason: String');
+
+    // 手写 schema 与契约逐字同形
+    expect(definitionPrint(workgroupTypeDefs, 'CreateWorkgroupInput')).toContain(
+      'initNewWorktree: Boolean = true',
+    );
+    expect(definitionPrint(workgroupTypeDefs, 'Workgroup')).toContain('initNewWorktree: Boolean!');
+    expect(definitionPrint(workgroupTypeDefs, 'WorkgroupMember')).toContain('failReason: String');
+  });
+
   it('Session 输出含 workgroupInstanceId / workgroupMemberId 且契约双向同现', () => {
     const contract = readFileSync(SESSION_CONTRACT, 'utf-8');
     for (const field of ['workgroupInstanceId', 'workgroupMemberId']) {

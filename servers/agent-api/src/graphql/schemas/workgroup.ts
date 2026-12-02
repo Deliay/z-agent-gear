@@ -25,6 +25,7 @@ export const workgroupTypeDefs = `#graphql
     status: WorkgroupStatus!
     controllerId: ID!
     workspaceId: ID!
+    initNewWorktree: Boolean!
     createdAt: String!
     unreadForHuman: Int!
     members: [WorkgroupMember!]!
@@ -40,6 +41,7 @@ export const workgroupTypeDefs = `#graphql
     statusDescription: String
     state: WorkgroupMemberState!
     sessionId: ID
+    failReason: String
     agentConfig: WorkgroupMemberAgentConfig
     createdAt: String!
     destroyedAt: String
@@ -116,6 +118,7 @@ export const workgroupTypeDefs = `#graphql
     controllerWorkspaceId: ID!
     modeId: String
     modelId: String
+    initNewWorktree: Boolean = true
   }
 
   input WorkgroupMessageInput {

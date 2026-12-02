@@ -257,8 +257,11 @@ export const sessionTypeDefs = `#graphql
     CONTROLLER_MISSING
     # 云电脑已停止/销毁/删除
     CLOUD_HOST_DESTROYED
-    # 工作组角色已销毁（role_destroy / 归档后的成员会话）
+    # 工作组角色已销毁（成员 DESTROYED 或成员行缺失；role_destroy / 归档后的成员会话）
     WORKGROUP_MEMBER_DESTROYED
+    # 工作组成员会话失效（FAILED，保留现场）——仅放行 resume，
+    # sendSessionMessage / cancelGeneration 仍拒绝
+    WORKGROUP_MEMBER_FAILED
     # 工作组已归档或已删除（全部成员会话只读）
     WORKGROUP_ARCHIVED
   }

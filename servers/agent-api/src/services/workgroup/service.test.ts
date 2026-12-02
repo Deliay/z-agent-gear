@@ -8,6 +8,7 @@ vi.mock('../session.js', () => ({
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
     cancelGeneration: vi.fn(async () => true),
+    onSessionStatus: vi.fn(() => () => {}),
   },
 }));
 
@@ -21,7 +22,9 @@ vi.mock('./platform-servers.js', async (importOriginal) => {
 });
 
 const { sessionService } = await import('../session.js');
-const { workgroupService, WorkgroupError } = await import('./service.js');
+const { workgroupService, WorkgroupError, startWorkgroupSessionResumeHook } = await import(
+  './service.js'
+);
 const { Workgroup } = await import('../../models/workgroup.js');
 const { WorkgroupMember, ORCHESTRATOR_SLUG } = await import('../../models/workgroup-member.js');
 const { WorkgroupMessage } = await import('../../models/workgroup-message.js');
@@ -30,6 +33,7 @@ const { Session } = await import('../../models/session.js');
 const { Controller } = await import('../../models/controller.js');
 const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
 const { runWithWorkspace } = await import('../workspace-context.js');
+const { workgroupMemberStatusSync } = await import('./member-status-sync.js');
 
 let server: MongoMemoryServer;
 const USER_ID = '507f1f77bcf86cd799439011';
@@ -1141,5 +1145,339 @@ describe('Workgroup 优化（T-WGO*）', () => {
     await workgroupService.getMessageBodyForUser(USER_ID, broadcast.messageId);
     expect(await WorkgroupMessageRead.countDocuments({ memberSlug: 'human' })).toBe(1);
     expect(after!.messages.find((message) => message.slug === 'to-dev')!.unreadForHuman).toBe(false);
+  });
+});
+
+describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR*）', () => {
+  const CONTROLLER_OBJECT_ID = new mongoose.Types.ObjectId(CONTROLLER_ID);
+  const CONTROLLER_WORKSPACE_OBJECT_ID = new mongoose.Types.ObjectId(CONTROLLER_WORKSPACE_ID);
+
+  const workspaceContext = {
+    id: WORKSPACE_ID,
+    tenantId: USER_ID,
+    type: 'normal' as const,
+    role: 'admin' as const,
+    readOnly: false,
+    globalWorkspaceId: WORKSPACE_ID,
+  };
+
+  async function seedController() {
+    const existing = await Controller.findById(CONTROLLER_ID).lean();
+    if (existing) return;
+    await Controller.create({
+      _id: CONTROLLER_ID,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      name: 'ctrl',
+      hostname: 'host',
+      type: 'local',
+      status: 'online',
+      keyId: new mongoose.Types.ObjectId(),
+      version: '1.0.0',
+    });
+    await ControllerWorkspace.create({
+      _id: CONTROLLER_WORKSPACE_ID,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      name: 'ws',
+      path: '/workspace',
+    });
+  }
+
+  async function createUserGroup(initNewWorktree?: boolean) {
+    await seedController();
+    return runWithWorkspace(workspaceContext, () =>
+      workgroupService.createByUser(USER_ID, {
+        name: '用户组',
+        goal: '完成目标',
+        controllerId: CONTROLLER_ID,
+        acpServerType: 'opencode',
+        controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        ...(initNewWorktree === undefined ? {} : { initNewWorktree }),
+      }),
+    );
+  }
+
+  it('T-WGT1: createByUser 贯通 initNewWorktree（缺省 true / 显式 false）', async () => {
+    const defaultView = await createUserGroup();
+    expect(defaultView.initNewWorktree).toBe(true);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({ enableWorktree: true }),
+    );
+    const defaultGroup = await Workgroup.findById(defaultView.id).lean();
+    expect(defaultGroup!.agentConfig.initNewWorktree).toBe(true);
+
+    await Promise.all([
+      Workgroup.deleteMany({}),
+      WorkgroupMember.deleteMany({}),
+    ]);
+    vi.mocked(sessionService.create).mockClear();
+
+    const sharedView = await createUserGroup(false);
+    expect(sharedView.initNewWorktree).toBe(false);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({ enableWorktree: false }),
+    );
+    const sharedGroup = await Workgroup.findById(sharedView.id).lean();
+    expect(sharedGroup!.agentConfig.initNewWorktree).toBe(false);
+  });
+
+  it('T-WGT2: MCP create() 恒 initNewWorktree=true（不受用户入参影响）', async () => {
+    const callerSessionId = await seedCallerSession();
+    const created = await workgroupService.create(USER_ID, callerSessionId, {
+      name: 'MCP 组',
+      goal: 'ship it',
+    });
+    const group = await Workgroup.findById(created.workgroupId).lean();
+    expect(group!.agentConfig.initNewWorktree).toBe(true);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({ enableWorktree: true }),
+    );
+  });
+
+  it('T-WGT3: WorkgroupView.initNewWorktree / WorkgroupMemberView.failReason 装配', async () => {
+    const view = await createUserGroup(false);
+    expect(view.initNewWorktree).toBe(false);
+
+    const member = await WorkgroupMember.findOne({
+      workgroupId: view.id,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
+    await WorkgroupMember.updateOne(
+      { _id: member!._id },
+      { $set: { state: 'FAILED', failReason: '成员会话意外结束（boom）' } },
+    );
+
+    const updated = await workgroupService.get(USER_ID, view.id);
+    expect(updated!.initNewWorktree).toBe(false);
+    expect(
+      updated!.members.find((entry) => entry.slug === ORCHESTRATOR_SLUG)!.failReason,
+    ).toBe('成员会话意外结束（boom）');
+
+    const listed = await workgroupService.listViews(USER_ID);
+    expect(listed.find((entry) => entry.id === view.id)!.initNewWorktree).toBe(false);
+  });
+
+  async function seedFailedMember(groupId: string) {
+    const member = await WorkgroupMember.findOne({
+      workgroupId: groupId,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
+    const sessionId = String(member!.sessionId);
+    await Session.deleteOne({ _id: sessionId });
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      workgroupInstanceId: groupId,
+      workgroupMemberId: String(member!._id),
+      status: 'connecting',
+    });
+    await WorkgroupMember.updateOne(
+      { _id: member!._id },
+      { $set: { state: 'FAILED', failReason: '成员会话意外结束（boom）' } },
+    );
+    return { memberId: String(member!._id), sessionId };
+  }
+
+  function captureResumeListener(): (event: {
+    sessionId: string;
+    status: string;
+  }) => Promise<void> | void {
+    vi.mocked(sessionService.onSessionStatus).mockClear();
+    startWorkgroupSessionResumeHook();
+    expect(sessionService.onSessionStatus).toHaveBeenCalledTimes(1);
+    return vi.mocked(sessionService.onSessionStatus).mock.calls[0][0] as never;
+  }
+
+  it('T-WGR2/T-WGR3: 恢复钩子 CAS FAILED→ACTIVE 幂等、清 failReason、注入恢复提示', async () => {
+    const view = await createUserGroup();
+    const { sessionId } = await seedFailedMember(view.id);
+    vi.mocked(sessionService.addMessage).mockClear();
+    const listener = captureResumeListener();
+
+    await listener({ sessionId, status: 'connecting' });
+    const resumed = await WorkgroupMember.findOne({
+      workgroupId: view.id,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
+    expect(resumed).toMatchObject({ state: 'ACTIVE', failReason: null });
+    expect(String(resumed!.sessionId)).toBe(sessionId);
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+    const injected = vi.mocked(sessionService.addMessage).mock.calls[0][1] as {
+      content: string;
+    };
+    expect(injected.content).toContain('会话曾中断');
+    expect(injected.content).toContain('messages_unread');
+    expect(injected.content).toContain('继续原任务');
+
+    // 重复触发：CAS 未命中（已 ACTIVE）→ 零二次副作用（不再注入提示）
+    vi.mocked(sessionService.addMessage).mockClear();
+    await listener({ sessionId, status: 'connecting' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: view.id, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'ACTIVE', failReason: null });
+  });
+
+  it('T-WGR2b: 非 connecting 状态（控制器离线早退的 ended）不恢复成员', async () => {
+    const view = await createUserGroup();
+    const { sessionId } = await seedFailedMember(view.id);
+    const listener = captureResumeListener();
+    await Session.updateOne({ _id: sessionId }, { $set: { status: 'ended' } });
+    vi.mocked(sessionService.addMessage).mockClear();
+
+    for (const status of ['ended', 'removed', 'idling']) {
+      if (status === 'idling') {
+        // idling 是恢复成功的正常推进态，允许补投恢复提示（幂等：已 ACTIVE 不再注入）
+        await listener({ sessionId, status });
+        continue;
+      }
+      await listener({ sessionId, status });
+    }
+
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: view.id, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'FAILED' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGR2c: 会话已终态（ended 早于 connecting CAS）→ 跳过恢复', async () => {
+    const view = await createUserGroup();
+    const { sessionId } = await seedFailedMember(view.id);
+    // controller-api 先写 Session 状态再 publish：这里模拟 ended 已落库、connecting 事件迟到
+    await Session.updateOne({ _id: sessionId }, { $set: { status: 'ended' } });
+    const listener = captureResumeListener();
+    vi.mocked(sessionService.addMessage).mockClear();
+
+    await listener({ sessionId, status: 'connecting' });
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: view.id, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'FAILED' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGR2d: 工作组归档/软删 → 跳过恢复', async () => {
+    const view = await createUserGroup();
+    const { sessionId } = await seedFailedMember(view.id);
+    const listener = captureResumeListener();
+    vi.mocked(sessionService.addMessage).mockClear();
+
+    await Workgroup.updateOne({ _id: view.id }, { $set: { status: 'ARCHIVED' } });
+    await listener({ sessionId, status: 'connecting' });
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: view.id, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'FAILED' });
+
+    await Workgroup.updateOne(
+      { _id: view.id },
+      { $set: { status: 'ACTIVE', deletedAt: new Date() } },
+    );
+    await listener({ sessionId, status: 'connecting' });
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: view.id, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'FAILED' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGR2e: 成员归属不符 / sessionId 不匹配（旧会话）→ 跳过恢复', async () => {
+    const view = await createUserGroup();
+    const { memberId, sessionId } = await seedFailedMember(view.id);
+    const listener = captureResumeListener();
+    vi.mocked(sessionService.addMessage).mockClear();
+
+    // 归属不符：成员行挂到另一工作组（会话仍带原工作组标记）
+    const otherGroup = new mongoose.Types.ObjectId();
+    await WorkgroupMember.updateOne({ _id: memberId }, { $set: { workgroupId: otherGroup } });
+    await listener({ sessionId, status: 'connecting' });
+    expect(
+      await WorkgroupMember.findById(memberId).lean(),
+    ).toMatchObject({ state: 'FAILED' });
+
+    // sessionId 不匹配：成员行指向另一条会话（role_create 同 slug 重试后的旧会话）
+    const otherSessionId = new mongoose.Types.ObjectId();
+    await WorkgroupMember.updateOne(
+      { _id: memberId },
+      { $set: { workgroupId: view.id, sessionId: otherSessionId } },
+    );
+    await listener({ sessionId, status: 'connecting' });
+    expect(
+      await WorkgroupMember.findById(memberId).lean(),
+    ).toMatchObject({ state: 'FAILED' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGR2f: 恢复钩子与 ended 同步串行——两种顺序最终都收敛 FAILED', async () => {
+    // 顺序 1：connecting（钩子 ACTIVE）→ ended（status-sync 回写 FAILED）
+    const first = await createUserGroup();
+    const firstSeed = await seedFailedMember(first.id);
+    const listener = captureResumeListener();
+    await listener({ sessionId: firstSeed.sessionId, status: 'connecting' });
+    expect(
+      await WorkgroupMember.findById(firstSeed.memberId).lean(),
+    ).toMatchObject({ state: 'ACTIVE' });
+    await workgroupMemberStatusSync({
+      sessionId: firstSeed.sessionId,
+      status: 'ended',
+      error: 'ACP_RESUME_FAILED',
+    });
+    const failedAfterEnded = await WorkgroupMember.findById(firstSeed.memberId).lean();
+    expect(failedAfterEnded).toMatchObject({ state: 'FAILED' });
+    expect(failedAfterEnded!.failReason).toContain('ACP_RESUME_FAILED');
+
+    // 顺序 2：ended 先落库并由 status-sync 处理 → connecting 迟到必须跳过
+    const second = await createUserGroup();
+    const secondSeed = await seedFailedMember(second.id);
+    vi.mocked(sessionService.addMessage).mockClear();
+    await Session.updateOne({ _id: secondSeed.sessionId }, { $set: { status: 'ended' } });
+    await workgroupMemberStatusSync({
+      sessionId: secondSeed.sessionId,
+      status: 'ended',
+      error: 'CONTROLLER_OFFLINE',
+    });
+    await listener({ sessionId: secondSeed.sessionId, status: 'connecting' });
+    const failedAfterLateConnecting = await WorkgroupMember.findById(secondSeed.memberId).lean();
+    expect(failedAfterLateConnecting).toMatchObject({ state: 'FAILED' });
+    expect(failedAfterLateConnecting!.failReason).toBeTruthy();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGR4: 恢复提示注入失败不影响回调（fire-and-forget 仅告警）', async () => {
+    const view = await createUserGroup();
+    const { sessionId } = await seedFailedMember(view.id);
+    vi.mocked(sessionService.addMessage).mockClear();
+    const listener = captureResumeListener();
+    vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('inject failed'));
+
+    await expect(listener({ sessionId, status: 'connecting' })).resolves.toBeUndefined();
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: view.id, slug: ORCHESTRATOR_SLUG }).lean(),
+    ).toMatchObject({ state: 'ACTIVE', failReason: null });
+  });
+
+  it('T-WGR2: 非工作组成员会话忽略恢复事件（零副作用）', async () => {
+    const listener = captureResumeListener();
+    const plainSessionId = new mongoose.Types.ObjectId();
+    await Session.create({
+      _id: plainSessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: 'connecting',
+    });
+    await listener({ sessionId: String(plainSessionId), status: 'connecting' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
   });
 });

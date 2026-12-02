@@ -28,7 +28,7 @@ type: Permanent
 | GraphQL Query | `workgroup(id)` / `workgroups`（`Workgroup.initNewWorktree`、`WorkgroupMember.failReason/state/sessionId`） | 功能点 1/2 只读透出 |
 | GraphQL Query | `workgroupWorktrees(id)`（空态区分） | 功能点 1 |
 | 会话只读权威 | `Session.readOnlyReason`（`WORKGROUP_MEMBER_FAILED` / `WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED`） | 功能点 3 只读拆分 |
-| 事件闭环 | fake controller `session:status`（ended/removed）→ member-status-sync 置 FAILED；`acp:resume` 受理 → onSessionResumed 恢复钩子 | 功能点 2/3 |
+| 事件闭环 | fake controller `session:status`（ended/removed）→ member-status-sync 置 FAILED；controller 受理 `acp:resume` 后 `session:status connecting` → 恢复钩子 | 功能点 2/3 |
 | 进程内恢复钩子 | CAS `FAILED→ACTIVE` + 清 `failReason` + 恢复提示 `addMessage` | 功能点 3 |
 | 既有回归面 | 既有 workgroup / worktree / session 用例全量 | PRD §4.3 零回归 |
 
@@ -76,7 +76,7 @@ pnpm test   # 或 vitest run src/agent-api/workgroup-optimization.test.ts
 | `acp:resume` | 受理 ack（connecting）/ **失败变体**（不应答或 error） | 恢复钩子 CAS 触发点；失败保持 `FAILED` 可重试 |
 | （不应答变体） | — | 控制器离线、resume 失败场景 |
 
-> 通用约定：fake controller 经主 WebSocket 与 agent-api 交互；`session:status` 事件经 Redis 通道注入或由 fake 触发；`acp:resume` 下发受理成功即触发 agent-api `onSessionResumed`（不要求 `idling`）。fake 应引入 `startDelayMs` 变体覆盖慢启动（Test Pitfalls）。
+> 通用约定：fake controller 经主 WebSocket 与 agent-api 交互；`session:status` 事件经 Redis 通道注入或由 fake 触发；`acp:resume` 后由 controller-api 回写 `session:status connecting` 才算受理（离线/不应答早退只发 `ended`，不触发恢复钩子）。fake 应引入 `startDelayMs` 变体覆盖慢启动（Test Pitfalls）。
 
 ## 3. 数据准备（fixtures）
 
@@ -115,8 +115,10 @@ pnpm test   # 或 vitest run src/agent-api/workgroup-optimization.test.ts
 | API-WGR3 | 再失效自愈闭环 | API-WGR2 恢复后 → fake 再发 `session:status ended` | 再置 `FAILED` + 新 `failReason`；可再 `resumeSession` 恢复；**无自动重试**（无人工 resume 前状态不变） |
 | API-WGR4 | 只读拆分——FAILED 放行 resume、拒 send/cancel | F3 → 分别 `resumeSession` / `sendSessionMessage` / `cancelGeneration` | resume 放行；`sendSessionMessage`/`cancelGeneration` 对 `WORKGROUP_MEMBER_FAILED` 仍拒（文案逐字） |
 | API-WGR5 | DESTROYED/ARCHIVED/无 sessionId 拒绝恢复 | F4（DESTROYED）/ F5（ARCHIVED）/ F6（无 sessionId）→ `resumeSession` | 分别维持 `WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED` 拒绝；F6 无「继续」语义（服务端拒绝）；`WORKGROUP_MEMBER_DESTROYED`/`WORKGROUP_ARCHIVED` 语义零回归 |
-| API-WGR6 | 重复 resume 幂等 | 对 F3 连发两次 `resumeSession`（并发） | 仅一次 CAS 生效、一条恢复提示；第二次零二次副作用（服务端 resume 状态门槛兜底） |
-| API-WGR7 | resume 失败保持 FAILED 可重试 | F7（离线）/ fake `acp:resume` 失败变体 → `resumeSession` | `success:false` + `error`（如控制器离线/运行环境缺失）；成员**保持 `FAILED`**、`failReason` 不清；恢复在线后重试可成功 |
+| API-WGR6 | 重复 resume 幂等 | 对 F3 连发两次 `resumeSession`（并发） | `acp:resume` **仅下发一次**（服务端 `KeyedMutex` + 在途门槛，第二次幂等返回受理结果）；仅一次 CAS 生效、一条恢复提示 |
+| API-WGR7 | resume 失败保持 FAILED 可重试（控制器受理失败） | fake `acp:resume:result{success:false}` 变体 → `resumeSession` | 受理口径返回 `success:true`（代码事实：发布即受理）；controller 回 `connecting`→`ended` 后成员**最终为 `FAILED`** 且 `failReason` 非空、`readOnlyReason=WORKGROUP_MEMBER_FAILED`；可重试成功 |
+| API-WGR7b | F7 控制器离线/不应答变体 | 控制器断开（socket 移除）→ `resumeSession` | 受理返回 `success:true`（命令已发布）；controller-api 早退 `ended{CONTROLLER_OFFLINE}`、**无 `connecting`** → 成员**保持 `FAILED`**（`failReason` 不清、不被误置 ACTIVE）；控制器重连后重试可成功 |
+| API-WGR9 | 旧会话不可恢复（成员 sessionId 已换） | F3 失效后直写成员 `sessionId` 指向新会话 → 查询/恢复旧会话 | 旧会话 `readOnlyReason=WORKGROUP_MEMBER_DESTROYED`；resume 拒绝（`session is ended`）、零 `acp:resume`；成员保持 `FAILED` 且 `sessionId` 不被改写 |
 | API-WGR8 | 跨用户隔离 | 用户 B（非工作区成员）→ `resumeSession(F3.sessionId)` / `workgroup(F3 组)` | 拒绝（不泄露存在性）；`workgroup(id)=null`；归属者 `state`/`failReason` 不变 |
 
 ### 4.3 回归（既有套件全量）
