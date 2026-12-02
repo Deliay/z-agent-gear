@@ -87,8 +87,11 @@ test.describe.serial('后台第三方登录', () => {
       .locator('..')
       .getByRole('button', { name: '绑定' })
       .click();
-    await expect(page.getByText('外部身份绑定成功')).toBeVisible({ timeout: 30000 });
-    await expect(page.getByText(/·/)).toBeVisible();
+    await expect(page.getByText('外部身份绑定成功').first()).toBeVisible({ timeout: 30000 });
+    // 不依赖 toast 唯一性（React StrictMode dev 下 effect 双跑可能产生 2 个同文案 toast）；
+    // 以页面权威结果断言：回跳 bind=success + 「已绑定身份」出现 provider·username 行。
+    await expect(page).toHaveURL(/[?&]bind=success/);
+    await expect(page.getByText(`${fixture.providerName} · `)).toBeVisible();
 
     await clearAdminAuth(page);
     await page.goto(`${ADMIN_WEB_URL}/login`);
