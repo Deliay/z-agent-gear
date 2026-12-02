@@ -500,7 +500,7 @@ describe.skipIf(!HARNESS_ENABLED)('Harness Login API: capabilities', () => {
 });
 
 describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness Login API: version gate', () => {
-  it('T-HL-API9: KIMI_CODE host persists agentGearMinVersion=2.12.0', async () => {
+  it('T-HL-API9: KIMI_CODE host persists agentGearMinVersion=2.17.1', async () => {
     const db = (await mongoDb())!;
     const token = await fundedUserToken();
     const name = `hl-kimi-${Date.now().toString(36)}`;
@@ -527,7 +527,7 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness Login API: version gate
       }
       expect(doc, 'cloud-controller should persist the container').toBeTruthy();
       expect(doc.harnessTypes).toEqual(['kimi_code']);
-      expect(doc.agentGearMinVersion).toBe('2.12.0');
+      expect(doc.agentGearMinVersion).toBe('2.17.1');
     } finally {
       await gqlRequest(STOP_CLOUD_HOST, { id: host.id, force: true }, token);
       await gqlRequest(DELETE_CLOUD_HOST, { id: host.id }, token);
@@ -633,8 +633,14 @@ describe('Harness Login API: 设置项主动发起', () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
       const after = await fetchTodos(authToken);
       expect(after.length).toBe(before.length);
-      // settings 源不产生 harness 待办
-      expect(after.filter((todo) => todo.type === 'harness_login_request')).toHaveLength(0);
+      // settings 源不产生 harness 待办（按本轮控制器过滤；历史用例遗留的其它控制器待办不计入）
+      expect(
+        after.filter(
+          (todo) =>
+            todo.type === 'harness_login_request' &&
+            todo.harnessLoginData?.controllerId === controllerId,
+        ),
+      ).toHaveLength(0);
     } finally {
       client.disconnect();
     }

@@ -610,9 +610,9 @@ describe.skipIf(!HARNESS_ENABLED)('Cloud Host API', () => {
   });
 });
 
-// Kimi Code（Harness）：创建校验 + 逐容器 2.12.0 版本门禁（基线 2.12.0；T-CH-API-K1）
+// Kimi Code（Harness）：创建校验 + 逐容器版本门禁（当前基线 2.17.1；T-CH-API-K1）
 describe.skipIf(!HARNESS_ENABLED)('Cloud Host API: KIMI_CODE harness', () => {
-  it('T-CH-API-K1: accepts KIMI_CODE (multi-select) and stores agentGearMinVersion=2.12.0', async () => {
+  it('T-CH-API-K1: accepts KIMI_CODE (multi-select) and stores agentGearMinVersion=2.17.1', async () => {
     const token = await fundedUserToken();
     const created = await gql(
       CREATE,
@@ -639,7 +639,7 @@ describe.skipIf(!HARNESS_ENABLED)('Cloud Host API: KIMI_CODE harness', () => {
       }
       expect(doc, 'cloud-controller should persist the container').toBeTruthy();
       expect(doc.harnessTypes).toEqual(['opencode', 'kimi_code']);
-      expect(doc.agentGearMinVersion).toBe('2.12.0');
+      expect(doc.agentGearMinVersion).toBe('2.17.1');
     } finally {
       await gql(STOP, { id: host.id, force: true }, token);
       await gql(DELETE, { id: host.id }, token);
@@ -647,9 +647,9 @@ describe.skipIf(!HARNESS_ENABLED)('Cloud Host API: KIMI_CODE harness', () => {
   });
 });
 
-// DeepSeek Harness（Harness）：创建校验 + 逐容器 2.12.0 版本门禁（T-DS-API2/3）
+// DeepSeek Harness（Harness）：创建校验 + 逐容器版本门禁（当前基线 2.17.1；T-DS-API2/3）
 describe.skipIf(!HARNESS_ENABLED)('Cloud Host API: DEEPSEEK_HARNESS harness', () => {
-  it('T-DS-API2/T-DS-API3: accepts DEEPSEEK_HARNESS (single & multi) and stores agentGearMinVersion=2.12.0', async () => {
+  it('T-DS-API2/T-DS-API3: accepts DEEPSEEK_HARNESS (single & multi) and stores agentGearMinVersion=2.17.1', async () => {
     const token = await fundedUserToken();
     const created = await gql(
       CREATE,
@@ -676,7 +676,7 @@ describe.skipIf(!HARNESS_ENABLED)('Cloud Host API: DEEPSEEK_HARNESS harness', ()
       }
       expect(doc, 'cloud-controller should persist the container').toBeTruthy();
       expect(doc.harnessTypes).toEqual(['opencode', 'deepseek_harness']);
-      expect(doc.agentGearMinVersion).toBe('2.12.0');
+      expect(doc.agentGearMinVersion).toBe('2.17.1');
     } finally {
       await gql(STOP, { id: host.id, force: true }, token);
       await gql(DELETE, { id: host.id }, token);
@@ -1113,16 +1113,24 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO || !process.env.REDIS_URL)(
       });
     });
 
-    it('T-UPG-API3: Redis 键缺失/非法 → latestVersion=null、upgradeAvailable=false，查询不报错', async () => {
+    it('T-UPG-API3: Redis 键缺失/非法 → 回退 registry 抓取，查询不报错（抓取失败才为 null）', async () => {
       const { token, hostId } = await createHostWithContainer();
       for (const value of [null, { version: '' }]) {
         await setLatestVersion(value);
         const version = await gql(AGENT_GEAR_VERSION, { id: hostId }, token);
         expect(version.errors).toBeUndefined();
-        expect(version.data.cloudHost.agentGearVersion).toMatchObject({
-          latestVersion: null,
-          upgradeAvailable: false,
-        });
+        const payload = version.data.cloudHost.agentGearVersion as {
+          currentVersion: string | null;
+          latestVersion: string | null;
+          upgradeAvailable: boolean;
+        };
+        // 契约：缓存缺失/非法时查询路径 single-flight 抓取 registry；抓取成功透出版本号，
+        // 抓取失败降级 null —— 两种结果都不允许把非法缓存值透出，且查询不得报错。
+        expect(payload.currentVersion).toBeNull();
+        expect(payload.upgradeAvailable).toBe(false);
+        if (payload.latestVersion !== null) {
+          expect(payload.latestVersion).toMatch(/^\d+\.\d+\.\d+/);
+        }
       }
       await setLatestVersion(null);
     });

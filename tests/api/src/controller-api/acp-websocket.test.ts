@@ -30,6 +30,16 @@ const CREATE_KEY = `
   }
 `;
 
+/** 会话公共路径恒装配的平台 MCP 服务（D13）；本地控制器会话不含云主机工具集。 */
+const PLATFORM_MCP_SERVER_NAMES = [
+  'agent-custom-tools',
+  'agent-gateway-tools',
+  'agent-knowledge-base-tools',
+  'agent-session-preview-tools',
+  'agent-valut-tools',
+  'agent-workgroup-tools',
+];
+
 const CREATE_SESSION = `
   mutation CreateSession($input: CreateSessionInput!) {
     createSession(input: $input) {
@@ -265,7 +275,11 @@ describe('Controller API ACP WebSocket', () => {
       // MCP 传递重构一期：mcpEndpoint 不再携带 url（回环地址由 controller 本机生成）
       expect(startData.mcpEndpoint!.url).toBeUndefined();
       expect(startData.mcpEndpoint!.token).toBeTruthy();
-      expect(startData.mcpEndpoint!.serverNames).toEqual([serverName]);
+      // 用户所选 MCP 与平台恒装配服务（六个）共同下发，按名去重
+      expect(startData.mcpEndpoint!.serverNames).toContain(serverName);
+      expect([...startData.mcpEndpoint!.serverNames].sort()).toEqual(
+        [...PLATFORM_MCP_SERVER_NAMES, serverName].sort(),
+      );
 
       client.emit('acp:start:result', {
         requestId: startData.requestId,
@@ -665,7 +679,7 @@ describe('Controller API ACP WebSocket', () => {
       const setOptionEvent = waitForEvent<{
         sessionId: string;
         configId: string;
-        value: string;
+        value: boolean;
       }>(client, 'acp:set-config-option', 10000);
 
       const setRes = await gqlRequest(
@@ -680,7 +694,8 @@ describe('Controller API ACP WebSocket', () => {
       const setData = await setOptionEvent;
       expect(setData.sessionId).toBe(sessionId);
       expect(setData.configId).toBe('autosave');
-      expect(setData.value).toBe('true');
+      // D1 类型权威：boolean 配置项由服务端归一为布尔值下发（'true' → true）
+      expect(setData.value).toBe(true);
 
       client.disconnect();
     });
