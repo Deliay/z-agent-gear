@@ -220,6 +220,8 @@ describe('SessionService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    // 清理上一用例遗留的 resume 在途门槛（生产由 session:status 事件自动释放）
+    void sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'connecting' });
     vi.mocked(Session.updateOne).mockResolvedValue({ acknowledged: true } as never);
     vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue(null);
     // 默认成功（T-SPT6 后 create 恒装配 preview tools、必达 createEndpoint）；
@@ -3279,6 +3281,8 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    // 清理上一用例遗留的 resume 在途门槛（生产由 session:status 事件自动释放）
+    void sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'connecting' });
     vi.mocked(Session.findOne).mockReturnValue(leanQuery(mockSessionDoc({ status: 'ended' })));
     vi.mocked(ControllerWorkspace.find).mockReturnValue(leanQuery([]));
   });
@@ -3455,6 +3459,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     expect(
       await sessionService.resolveSessionReadOnlyReason(
         {
+          _id: oid('sess-1'),
           controllerId: oid('ctrl-1'),
           controllerWorkspaceId: oid('ws-1'),
           workgroupInstanceId: oid('wg-1'),
@@ -3485,6 +3490,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     expect(
       await sessionService.resolveSessionReadOnlyReason(
         {
+          _id: oid('sess-1'),
           controllerId: oid('ctrl-1'),
           controllerWorkspaceId: oid('ws-1'),
           workgroupInstanceId: oid('wg-1'),
@@ -3506,6 +3512,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     expect(
       await sessionService.resolveSessionReadOnlyReason(
         {
+          _id: oid('sess-1'),
           controllerId: oid('ctrl-1'),
           controllerWorkspaceId: oid('ws-1'),
           workgroupInstanceId: oid('wg-1'),
@@ -3538,6 +3545,7 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     const readOnly = () =>
       sessionService.resolveSessionReadOnlyReason(
         {
+          _id: oid('sess-1'),
           controllerId: oid('ctrl-1'),
           controllerWorkspaceId: oid('ws-1'),
           workgroupInstanceId: oid('wg-1'),
@@ -3613,26 +3621,95 @@ describe('SessionService 统一只读判定（T-RO1~7）', () => {
     );
   });
 
-  it('T-WGR4: onSessionResumed 多监听者通知；单个监听失败不影响其他监听者', async () => {
-    const seenA: string[] = [];
-    const seenB: string[] = [];
-    const offA = sessionService.onSessionResumed(async (sessionId) => {
-      seenA.push(sessionId);
+  it('T-WGR2a: 并发/重复 resume 在途幂等——acp:resume 仅下发一次', async () => {
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+    const memberSession = mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
     });
-    const offB = sessionService.onSessionResumed(async (sessionId) => {
-      seenB.push(sessionId);
-      throw new Error('listener failed');
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(memberSession));
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(
+      groupQuery({ state: 'FAILED', sessionId: oid('sess-1') }),
+    );
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(mcpEndpointService.reissueEndpoint).mockResolvedValue(undefined as never);
+    mockRedis.publish.mockClear();
+
+    const [first, second] = await Promise.all([
+      sessionService.resume('sess-1', 'user-1'),
+      sessionService.resume('sess-1', 'user-1'),
+    ]);
+    expect(first).toEqual({ success: true, status: 'connecting' });
+    expect(second).toEqual({ success: true, status: 'connecting' });
+    expect(
+      mockRedis.publish.mock.calls.filter((call) => String(call[1]).includes('"type":"acp:resume"')),
+    ).toHaveLength(1);
+    expect(mcpEndpointService.reissueEndpoint).toHaveBeenCalledTimes(1);
+
+    // 状态事件到达即释放门槛，下一次失败后重试仍会重新下发
+    await sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'ended' });
+    mockRedis.publish.mockClear();
+    await sessionService.resume('sess-1', 'user-1');
+    expect(
+      mockRedis.publish.mock.calls.filter((call) => String(call[1]).includes('"type":"acp:resume"')),
+    ).toHaveLength(1);
+  });
+
+  it('T-WGR-RO2: FAILED 但成员 sessionId 指向同成员旧会话 → 不得按 FAILED 放行', async () => {
+    const groupQuery = (doc: Record<string, unknown> | null) =>
+      ({
+        select: vi.fn(() => ({ lean: vi.fn().mockResolvedValue(doc) })),
+        lean: vi.fn().mockResolvedValue(doc),
+      }) as never;
+    const oldSession = mockSessionDoc({
+      _id: oid('sess-old'),
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+      workgroupInstanceId: oid('wg-1'),
+      workgroupMemberId: oid('member-1'),
     });
+    vi.mocked(Workgroup.findOne).mockReturnValue(
+      groupQuery({ status: 'ACTIVE', deletedAt: null }),
+    );
+    // 成员行 sessionId 已指向新会话（role_create 同 slug 重试后）
+    vi.mocked(WorkgroupMember.findOne).mockReturnValue(
+      groupQuery({ state: 'FAILED', sessionId: oid('sess-new') }),
+    );
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(oldSession));
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
 
-    await expect(sessionService.notifySessionResumed('sess-1')).resolves.toBeUndefined();
-    expect(seenA).toEqual(['sess-1']);
-    expect(seenB).toEqual(['sess-1']);
+    await expect(
+      sessionService.resolveSessionReadOnlyReason(
+        {
+          _id: oid('sess-old'),
+          controllerId: oid('ctrl-1'),
+          controllerWorkspaceId: oid('ws-1'),
+          workgroupInstanceId: oid('wg-1'),
+          workgroupMemberId: oid('member-1'),
+        },
+        'user-1',
+      ),
+    ).resolves.toBe('WORKGROUP_MEMBER_DESTROYED');
 
-    offA();
-    offB();
-    await sessionService.notifySessionResumed('sess-2');
-    expect(seenA).toEqual(['sess-1']);
-    expect(seenB).toEqual(['sess-1']);
+    // 旧会话 resume 必须拒绝，且不得下发 acp:resume
+    mockRedis.publish.mockClear();
+    await expect(sessionService.resume('sess-old', 'user-1')).resolves.toEqual({
+      success: false,
+      status: 'ended',
+      error: 'session is ended',
+    });
+    expect(mockRedis.publish).not.toHaveBeenCalled();
   });
 
   it('T-RO7: resume 收敛统一判定——门禁文案不变，控制器缺失/工作区缺失返回 session is ended', async () => {

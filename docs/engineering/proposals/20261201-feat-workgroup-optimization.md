@@ -72,7 +72,7 @@ flowchart TB
     subgraph agent-api
         GQL[GraphQL: workgroup.graphql<br/>agent-session.graphql]
         WS[WorkgroupService<br/>createGroupCore / startMemberSession<br/>恢复钩子 CAS + 恢复提示]
-        SS[SessionService<br/>resume / resolveReadOnlyReason<br/>onSessionResumed 回调]
+        SS[SessionService<br/>resume / resolveReadOnlyReason<br/>resume 串行 + 在途门槛]
         MS[workgroup-member-status-sync<br/>ACTIVE→FAILED]
         WP[workgroup-prompts<br/>协作约定条件化 + 恢复提示模板]
     end
@@ -82,7 +82,7 @@ flowchart TB
     end
     D1 & D2 & D3 & D4 --> GQL
     GQL --> WS & SS
-    SS -->|onSessionResumed| WS
+    SS -->|session:status connecting| WS
     WS --> WP
     SS --> CMD
     CMD --> EVT
@@ -95,7 +95,7 @@ flowchart TB
 - **契约**：GraphQL（`contracts/*.graphql` 单一事实来源，schema 与契约逐字段比对测试防漂移）。
 - **后端**：Node.js + Express + GraphQL + Mongoose（MongoDB）+ Redis（`session:command` / `session:status` 事件通道）。
 - **前端**：React + TypeScript + Vite（agent-web），Apollo Client。
-- **进程内事件**：`SessionService.onSessionStatus` / `onSessionResumed` 回调注册（避免 session ↔ workgroup 服务循环依赖）。
+- **进程内事件**：`SessionService.onSessionStatus` 多监听者通道；恢复钩子订阅 `session:status` 的 `connecting`（避免 session ↔ workgroup 服务循环依赖）。
 - **观测**：pino 结构化日志（口径见 `contracts/observability.md`）。
 
 ### 2.3 模块划分
@@ -159,7 +159,7 @@ enum SessionReadOnlyReason {
 | `WorkgroupMember` | 不透出 `failReason` | 只读透出（FAILED 时非空，恢复后清空） |
 | `workgroupWorktrees` | 行集合 = 登记 worktree 的非 HUMAN 成员 | 不变（`initNewWorktree=false` 组天然为空集） |
 
-错误语义沿用契约头约定：resolver `wrap()` 逐字透传 `WorkgroupError` 文案与既有白名单文案，未命中 `internal error`；**零新增错误码**。resume 失败经 `ResumeSessionPayload { success: false, error }` 透出（如控制器离线、运行环境缺失、会话已移除），成员保持 `FAILED` 可重试。
+错误语义沿用契约头约定：resolver `wrap()` 逐字透传 `WorkgroupError` 文案与既有白名单文案，未命中 `internal error`；**零新增错误码**。`resumeSession` 以「命令发布成功」为受理口径返回 `success: true`（代码事实）；controller 侧失败经 `session:status ended` 回写成员 `FAILED`（`failReason` 非空、可重试），不依赖 `success: false`。
 
 ### 3.2 内部接口（事件与进程内回调）
 
@@ -167,9 +167,9 @@ enum SessionReadOnlyReason {
 |---|---|---|
 | `session:command {type:'acp:resume'}` | agent-api → controller-api | 复用既有恢复命令（`contracts/agent-session-websocket.md` §2.11），零协议变更 |
 | `session:status`（ended / removed） | controller-api → agent-api | 复用既有失效感知（`workgroup-member-status-sync`），零变更 |
-| `SessionService.onSessionResumed(cb)` | 进程内回调（新增） | resume 受理成功后回调；workgroup 模块注册恢复钩子（CAS + 恢复提示），避免 session ↔ workgroup 循环依赖 |
+| `session:status`（connecting） | controller-api → agent-api | controller 实际受理 resume 后先写 `Session.status=connecting` 再 publish；workgroup 恢复钩子据此 CAS `FAILED→ACTIVE` + 恢复提示（离线/不应答早退只发 `ended`，天然不触发），避免 session ↔ workgroup 循环依赖 |
 
-**鉴权与多租户边界**：`resumeSession` 沿用既有会话归属校验（actorFilter / 会话 userId）与工作区可见性（workgroups `applyWorkspaceScope`）；恢复钩子仅在会话带 `workgroupInstanceId/workgroupMemberId` 时生效，且校验成员 `state === 'FAILED'` 且 `sessionId` 非空、工作组 `ACTIVE` 未软删——已销毁 / 已归档 / 已删除一律维持 `WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED` 拒绝，**恢复不绕过任何既有只读权威**（FAILED 仅对 resume 一个入口例外放行）。
+**鉴权与多租户边界**：`resumeSession` 沿用既有会话归属校验（actorFilter / 会话 userId）与工作区可见性（workgroups `applyWorkspaceScope`）；恢复钩子仅在会话带 `workgroupInstanceId/workgroupMemberId` 时生效，且校验会话存活（`connecting/idling/running`）、成员 `state === 'FAILED'`、`member.workgroupId === session.workgroupInstanceId`、`member.sessionId === 当前 sessionId`、工作组 `ACTIVE` 未软删——已销毁 / 已归档 / 已删除 / 旧会话一律维持 `WORKGROUP_MEMBER_DESTROYED` / `WORKGROUP_ARCHIVED` 拒绝，**恢复不绕过任何既有只读权威**（FAILED 仅对 resume 一个入口例外放行）。
 
 ## 4. 数据模型
 
@@ -242,7 +242,7 @@ sequenceDiagram
     A->>A: 只读判定 = WORKGROUP_MEMBER_FAILED → resume 例外放行
     A->>C: session:command acp:resume（复用既有恢复命令）
     C-->>A: 受理成功（connecting）
-    A->>G: onSessionResumed 回调
+    A->>G: session:status connecting（受理）＋存活校验
     G->>G: CAS FAILED→ACTIVE + 清 failReason（sessionId 不换）
     G->>A: addMessage 恢复提示（会话曾中断 + messages_unread 查收指引 + 继续原任务）
     A-->>W: ResumeSessionPayload{success:true}
@@ -252,12 +252,12 @@ sequenceDiagram
 
 ### 5.2 关键设计点
 
-1. **只读判定拆分**：`resolveReadOnlyReason` 对带 `workgroupInstanceId` 的会话按成员态细分——`DESTROYED` / 成员行缺失 / 组 ARCHIVED / 软删维持既有拒绝原因；`FAILED`（有 `sessionId`）返回 `WORKGROUP_MEMBER_FAILED`。**resume 是唯一例外放行的写入口**，`sendSessionMessage` / `cancelGeneration` 对全部非空只读原因照旧拒绝（含 FAILED），保证「失效期间不打断、不投递」。
-2. **恢复以 resume 受理成功为成功口径**：CAS 触发点在 `acp:resume` 下发受理成功（`onSessionResumed` 回调），不要求等 `idling`——若恢复后再次异常结束，`member-status-sync` 会回写 `FAILED` + 新 `failReason`，形成「手动恢复 ⇄ 失效记录」闭环；**不引入自动重试**（PRD 约束）。
-3. **循环依赖规避**：workgroup 服务已依赖 session 服务；反向的恢复钩子经 `SessionService.onSessionResumed` 回调注册（与既有 `onSessionStatus` 同构），session 层对 workgroup 保持无感。
+1. **只读判定拆分**：`resolveReadOnlyReason` 对带 `workgroupInstanceId` 的会话按成员态细分——`DESTROYED` / 成员行缺失 / 组 ARCHIVED / 软删维持既有拒绝原因；`FAILED`（有 `sessionId` 且 `String(member.sessionId) === String(当前 session._id)`）返回 `WORKGROUP_MEMBER_FAILED`，`sessionId` 指向同成员旧会话时仍按 `WORKGROUP_MEMBER_DESTROYED` 拒绝（防旧会话恢复成员）。**resume 是唯一例外放行的写入口**，`sendSessionMessage` / `cancelGeneration` 对全部非空只读原因照旧拒绝（含 FAILED），保证「失效期间不打断、不投递」。
+2. **恢复以 controller 实际受理为成功口径**：CAS 触发点是 controller-api 收到并开始 resume 后回写的 `session:status connecting`（先写 `Session.status` 再 publish），不要求等 `idling`——若恢复后再次异常结束，`member-status-sync` 会回写 `FAILED` + 新 `failReason`，形成「手动恢复 ⇄ 失效记录」闭环；控制器离线/不应答的早退路径只发 `ended`，不会把成员误置 `ACTIVE`。**不引入自动重试**（PRD 约束）。
+3. **循环依赖规避**：workgroup 服务已依赖 session 服务；反向的恢复钩子经既有 `SessionService.onSessionStatus` 注册，session 层对 workgroup 保持无感。
 4. **恢复提示单一来源**：`workgroup-prompts.ts` 新增恢复提示模板（「会话曾中断、经 messages_unread 查收失效期间群消息、继续原任务」），经 `sessionService.addMessage` fire-and-forget 注入；不重放失效期间的合成通知（调度链路对非 ACTIVE 成员跳过即天然满足，消息零丢失、未读零改动）。
 5. **协作约定条件化**：`initNewWorktree=true` 沿用 `WORKTREE_RULES`（独立 Worktree / 产物提交推送 / 归档强制销毁约定）；`false` 替换为共享目录约定（直接在项目工作区工作、并行改动相互可见、不适用独立副本提交 / 销毁纪律）。`buildOrchestratorPrompt` / `buildMemberPrompt` 以建组选项为入参，单一来源不复制文案。
-6. **并发与幂等**：恢复钩子以 `findOneAndUpdate({_id, state:'FAILED'}, {state:'ACTIVE', failReason:null})` CAS 为唯一生效点（重复触发仅一次生效）；resume 路径按 sessionId 串行（进程内 KeyedMutex，与消息调度同构），重复点击由前端 `resuming` 态拦截并服务端 resume 状态门槛（仅 ended / disconnected 可恢复）兜底。
+6. **并发与幂等**：恢复钩子以 `findOneAndUpdate({_id, workgroupId, sessionId, state:'FAILED'}, {state:'ACTIVE', failReason:null})` CAS 为唯一生效点（重复触发仅一次生效），CAS 前校验会话存活、工作组 ACTIVE 未软删、成员归属与 `sessionId` 指向当前会话；恢复钩子与 `member-status-sync` 共用 memberId 级 `KeyedMutex`（锁内重读 Session 状态）消除 connecting/ended 竞态；resume 路径按 sessionId 串行（进程内 `KeyedMutex`）+ 在途门槛（`acp:resume` 下发后至 `session:status` 到达前重复调用幂等返回、`acp:resume` 仅一次，事件到达/TTL 释放），前端 `resuming` 态拦截为第一道。
 7. **worktree 零变化**：分支 / 目录命名、`worktreePath/Branch` 回写、清理状态机与路径守卫（#648）零改动；`initNewWorktree=false` 组不进入 worktree 链路，`workgroupWorktrees` 行集合天然为空。
 
 ## 6. 技术决策
@@ -268,9 +268,9 @@ sequenceDiagram
 |---|---|---|---|
 | D1 | Worktree 选项落 `Workgroup.agentConfig.initNewWorktree`（既有字段） | 新增组级字段 | 字段已在模型中（default true），两条链路与 `enableWorktree` 消费点已就位，仅需解除硬编码；零迁移零回填 |
 | D2 | `Workgroup.initNewWorktree` 契约只读透出 | 前端推断（数 worktree） | Worktrees 空态需区分「未启用」与「暂无」，读模型显式字段最稳 |
-| D3 | 失效恢复**复用 `resumeSession`** 单入口 + `onSessionResumed` 回调 | 新增 `resumeWorkgroupMember` 专用 mutation | 复用普通会话既有「继续」体验（PRD 5.1 依赖）；会话页 / Dashboard 两入口同一链路，前端零新增 mutation；CAS 与恢复提示收口在钩子内。专用 mutation 会与 `resumeSession` 双入口并发，需额外互斥 |
+| D3 | 失效恢复**复用 `resumeSession`** 单入口 + `session:status connecting` 恢复钩子 | 新增 `resumeWorkgroupMember` 专用 mutation | 复用普通会话既有「继续」体验（PRD 5.1 依赖）；会话页 / Dashboard 两入口同一链路，前端零新增 mutation；CAS 与恢复提示收口在钩子内。专用 mutation 会与 `resumeSession` 双入口并发，需额外互斥 |
 | D4 | 只读原因拆分 `WORKGROUP_MEMBER_FAILED`（仅 resume 例外放行） | 维持 `WORKGROUP_MEMBER_DESTROYED` 内部特判 | 枚举显式化使前端可区分「可自救」与「只读回看」，服务端例外面可审计（仅 resume 一个入口） |
-| D5 | CAS 成功口径 = resume 受理成功 | 等 `idling` 再 CAS | 受理即恢复交互（消息收发恢复），后续异常由 status-sync 回写 FAILED 自愈闭环；等 idling 需新增中间态与超时语义，复杂度不换收益 |
+| D5 | CAS 成功口径 = controller 实际受理（`session:status connecting`） | 发布即 CAS（原方案）/等 `idling` 再 CAS | 发布即 CAS 在控制器离线早退（仅发 ended）时会与 ended 事件竞态、把成员永久留在 ACTIVE；connecting 由 controller 受理后先写 DB 再 publish，ended 先到可判别、后到由 status-sync 收敛；等 idling 需新增中间态与超时语义 |
 | D6 | 恢复提示经 `workgroup-prompts` 模板 + `addMessage` | 重放失效期间合成通知 | PRD 明确不重放；未读机制已保证消息可查收，提示统一指引即可 |
 | D7 | MCP `workgroup_create` 链路恒 `initNewWorktree=true` | 同步开放选项 | PRD 范围明确「Agent 代建保持默认」，避免工具参数面扩张 |
 | D8 | 存量零迁移 | 迁移回填 | 存量组硬编码 true 与缺省 true 等价，读取口径 `!== false` 兼容缺省 |
@@ -306,7 +306,7 @@ sequenceDiagram
 contracts/                          # workgroup.graphql、agent-session.graphql 契约增量
 servers/agent-api/src/
 ├── graphql/{schemas,resolvers}/    # 契约字段透出与 mutation 入参
-├── services/session.ts             # 只读判定拆分、resume 例外、onSessionResumed
+├── services/session.ts             # 只读判定拆分、resume 例外 / 串行门槛
 └── services/workgroup/
     ├── service.ts                  # 建组参数贯通、恢复钩子（CAS + 恢复提示）
     ├── member-status-sync.ts       # 失效感知（语义不变）

@@ -25,6 +25,7 @@ import { ensureGatewayToolsServer } from './gateway-tools.js';
 import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
+import { KeyedMutex } from './keyed-mutex.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
 import {
@@ -35,6 +36,12 @@ import {
 const logger = rootLogger.child({ component: 'session' });
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
+
+/**
+ * resume 在途门槛 TTL：controller-api 等待 `acp:resume:result` 的上限为 30s，
+ * 门槛保留 45s 兜底（控制器/控制器服务异常时也允许用户稍后重试）。
+ */
+const RESUME_GATE_TTL_MS = 45_000;
 
 export interface ControllerDefaultMcpSnapshot {
   useAllEnabled?: boolean | null;
@@ -179,6 +186,8 @@ export type SessionReadOnlyReason =
 
 /** 统一只读判定所需的会话上下文（原始 lean 文档与 `mapSession` 输出均满足） */
 interface WritableSessionContext {
+  /** 当前会话 id（用于校验成员行 `sessionId` 是否指向「当前会话」，而非同成员的旧会话） */
+  sessionId?: unknown;
   controllerId: unknown;
   controllerWorkspaceId?: unknown;
   cwd?: unknown;
@@ -209,11 +218,17 @@ export class SessionService {
    * 多监听者集合：中断自动重试的空闲等待器按会话订阅，注册即返回注销函数。
    */
   private sessionStatusListeners = new Set<(event: SessionStatusEvent) => void | Promise<void>>();
+  /** resume 按 sessionId 串行（进程内 KeyedMutex；单实例部署约束同 `keyed-mutex.ts`） */
+  private readonly resumeMutex = new KeyedMutex();
   /**
-   * 会话恢复受理通道（`acp:resume` 下发成功后触发，不等 idling）。
-   * 多监听者集合：工作组恢复钩子注册后 CAS `FAILED→ACTIVE` 并注入恢复提示。
+   * resume 在途门槛（sessionId → 失效时间戳）。
+   *
+   * `acp:resume` 下发后、controller 回写 `session:status` 前，DB 仍是 `ended`：
+   * 并发/重复调用会重复下发 `acp:resume`。门槛在锁内同步占位，任何
+   * `session:status` 事件（connecting/idling/ended/removed）到达即释放；
+   * 事件始终不到达时按 TTL 兜底，避免永久拒绝重试。
    */
-  private sessionResumedListeners = new Set<(sessionId: string) => void | Promise<void>>();
+  private readonly resumingSessions = new Map<string, number>();
 
   onSessionEnded(callback: (sessionId: string) => void | Promise<void>): void {
     this.sessionEndedCallback = callback;
@@ -237,33 +252,13 @@ export class SessionService {
 
   /** 透传 `session:status`（错误只告警，不影响调用方） */
   async notifySessionStatus(event: SessionStatusEvent): Promise<void> {
+    // 收到该会话的任意状态事件即解除 resume 在途门槛（DB 状态已由 controller-api 回写）
+    this.resumingSessions.delete(event.sessionId);
     for (const listener of [...this.sessionStatusListeners]) {
       try {
         await listener(event);
       } catch (err) {
         logger.warn({ event: 'session-status-listener-failed', sessionId: event.sessionId, status: event.status, err }, 'session status listener failed');
-      }
-    }
-  }
-
-  /** 订阅会话恢复受理通道（`acp:resume` 下发成功）；返回注销函数 */
-  onSessionResumed(callback: (sessionId: string) => void | Promise<void>): () => void {
-    this.sessionResumedListeners.add(callback);
-    return () => {
-      this.sessionResumedListeners.delete(callback);
-    };
-  }
-
-  /** 透传会话恢复受理事件（错误只告警，不影响 resume 返回） */
-  async notifySessionResumed(sessionId: string): Promise<void> {
-    for (const listener of [...this.sessionResumedListeners]) {
-      try {
-        await listener(sessionId);
-      } catch (err) {
-        logger.warn(
-          { event: 'session-resumed-listener-failed', sessionId, err },
-          'session resumed listener failed',
-        );
       }
     }
   }
@@ -347,14 +342,17 @@ export class SessionService {
 
   /** 写路径统一判定入口（保留函数名兼容调用点）：任一场景缺失即统一拒绝文案 `session is ended` */
   private async assertControllerWritable(session: WritableSessionContext, userId: string): Promise<void> {
-    const reason = await this.resolveReadOnlyReason(session, userId);
+    const reason = await this.resolveReadOnlyReason(
+      { ...session, sessionId: (session as { _id?: unknown })._id },
+      userId,
+    );
     if (reason) throw new Error('session is ended');
   }
 
   /**
    * `Session.readOnlyReason` 字段 resolver 入口（D5：与写路径同一判定函数的只读版，实时计算不落库）。
-   * 返回五态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED /
-   * WORKGROUP_MEMBER_DESTROYED / WORKGROUP_ARCHIVED。
+   * 返回六态：null（可写）/ WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED /
+   * WORKGROUP_MEMBER_DESTROYED / WORKGROUP_MEMBER_FAILED / WORKGROUP_ARCHIVED。
    */
   async resolveSessionReadOnlyReason(
     session: Record<string, unknown>,
@@ -362,6 +360,7 @@ export class SessionService {
   ): Promise<SessionReadOnlyReason | null> {
     return this.resolveReadOnlyReason(
       {
+        sessionId: session._id ?? session.id,
         controllerId: session.controllerId,
         controllerWorkspaceId: session.controllerWorkspaceId,
         cwd: session.cwd,
@@ -397,11 +396,14 @@ export class SessionService {
         })
           .select('state sessionId')
           .lean();
-        // 失效（FAILED）但保留 sessionId：成员现场可恢复，仅 resume 例外放行（D4）。
-        // 已销毁 / 成员行缺失 / FAILED 但无 sessionId（拉起即失败）→ 只读回看。
+        // 失效（FAILED）但保留 sessionId 且**指向当前会话**：成员现场可恢复，仅 resume 例外放行（D4）。
+        // 已销毁 / 成员行缺失 / FAILED 但无 sessionId（拉起即失败）/ sessionId 指向同成员旧会话
+        // （role_create 同 slug 重试后）→ 只读回看，不得借旧会话恢复成员。
+        const memberSessionId = (member as { sessionId?: unknown } | null)?.sessionId;
         if (
           member?.state === 'FAILED' &&
-          (member as { sessionId?: unknown }).sessionId
+          memberSessionId &&
+          String(memberSessionId) === String(session.sessionId)
         ) {
           return 'WORKGROUP_MEMBER_FAILED';
         }
@@ -1073,21 +1075,53 @@ export class SessionService {
   }
 
   async resume(id: string, userId: string, initial?: { modeId?: string; modelId?: string }, additionalDirectories?: string[]): Promise<{ success: boolean; status: string; error?: string }> {
+    return this.resumeMutex.runExclusive(id, () =>
+      this.resumeLocked(id, userId, initial, additionalDirectories),
+    );
+  }
+
+  /**
+   * resume 主体（在 `resumeMutex` 内执行，按 sessionId 串行）。
+   *
+   * 幂等门槛：`acp:resume` 下发后、controller 回写 `session:status` 前，DB 状态仍是
+   * `ended`；此窗口内的重复/并发 resume 不再二次下发（返回同一受理结果）。
+   * 门槛由任意 `session:status` 事件解除（见 `notifySessionStatus`），并有 TTL 兜底。
+   */
+  private async resumeLocked(
+    id: string,
+    userId: string,
+    initial?: { modeId?: string; modelId?: string },
+    additionalDirectories?: string[],
+  ): Promise<{ success: boolean; status: string; error?: string }> {
+    const gateExpiry = this.resumingSessions.get(id);
+    // 已在途：幂等受理，不重复下发 acp:resume / 不重复 reissue endpoint
+    const resumeInFlight = gateExpiry !== undefined && gateExpiry > Date.now();
+    if (gateExpiry !== undefined && !resumeInFlight) this.resumingSessions.delete(id);
+
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) {
       return { success: false, status: 'ended', error: 'Session not found' };
     }
     // ended/disconnected 均可恢复（disconnected 为 Controller 临时断连，重连后可 resume）
     if (session.status !== 'ended' && session.status !== 'disconnected') {
+      if (resumeInFlight) this.resumingSessions.delete(id);
       return { success: false, status: session.status, error: 'Session is not ended' };
     }
 
     // 统一只读判定（F6：删除 resume 内重复的云电脑判定，收敛为与写路径同一判定函数）：
     // 控制器缺失 / 工作区缺失 / 云电脑终态三场景一律只读，拒绝文案统一 `session is ended`。
     // 成员失效（WORKGROUP_MEMBER_FAILED）是唯一例外：仅 resume 放行，send/cancel 仍拒（D4）。
-    const readOnlyReason = await this.resolveReadOnlyReason(session, userId);
+    const readOnlyReason = await this.resolveReadOnlyReason(
+      { ...session, sessionId: session._id },
+      userId,
+    );
     if (readOnlyReason && readOnlyReason !== 'WORKGROUP_MEMBER_FAILED') {
       return { success: false, status: 'ended', error: 'session is ended' };
+    }
+
+    // 只读校验通过后才进入幂等门槛（并发重复调用不重复下发）
+    if (resumeInFlight) {
+      return { success: true, status: 'connecting' };
     }
 
     // Re-issue a fresh MCP endpoint (do not reuse the revoked token)
@@ -1099,26 +1133,35 @@ export class SessionService {
       logger.error({ event: 'reissue-endpoint-failed', err }, 'failed to reissue MCP endpoint on resume');
     }
 
-    const redis = getRedisClient();
-    await publish('session:command', {
-      type: 'acp:resume',
-      sessionId: id,
-      controllerId: session.controllerId.toString(),
-      externalSessionId: session.externalSessionId || '',
-      cwd: session.cwd || '',
-      mcpEndpoint,
-      // 初始 mode/model 带内下发（bridge 在首条 prompt 前应用）；
-      // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
-      ...(initial?.modeId ? { modeId: initial.modeId } : {}),
-      ...(initial?.modelId ? { modelId: initial.modelId } : {}),
-      // 附加工作目录：Agent 明确不支持时不下发（优雅降级）；未知（旧快照）时透传由 bridge 裁决
-      ...(additionalDirectories && additionalDirectories.length > 0
-        && (session as { supportsAdditionalDirectories?: boolean }).supportsAdditionalDirectories !== false
-        ? { additionalDirectories }
-        : {}),
-    });
-    // 受理成功口径（不等 idling）：通知进程内监听者（工作组恢复钩子 CAS FAILED→ACTIVE + 恢复提示）
-    await this.notifySessionResumed(id);
+    // 占位先于 publish：并发调用在锁内看到门槛后直接幂等返回
+    this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
+    try {
+      await publish('session:command', {
+        type: 'acp:resume',
+        sessionId: id,
+        controllerId: session.controllerId.toString(),
+        externalSessionId: session.externalSessionId || '',
+        cwd: session.cwd || '',
+        mcpEndpoint,
+        // 初始 mode/model 带内下发（bridge 在首条 prompt 前应用）；
+        // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
+        ...(initial?.modeId ? { modeId: initial.modeId } : {}),
+        ...(initial?.modelId ? { modelId: initial.modelId } : {}),
+        // 附加工作目录：Agent 明确不支持时不下发（优雅降级）；未知（旧快照）时透传由 bridge 裁决
+        ...(additionalDirectories && additionalDirectories.length > 0
+          && (session as { supportsAdditionalDirectories?: boolean }).supportsAdditionalDirectories !== false
+          ? { additionalDirectories }
+          : {}),
+      });
+    } catch (err) {
+      // 下发失败：释放门槛，允许立即重试
+      this.resumingSessions.delete(id);
+      throw err;
+    }
+    logger.info(
+      { event: 'session-resume-accepted', sessionId: id },
+      'session resume command accepted',
+    );
     return { success: true, status: 'connecting' };
   }
 

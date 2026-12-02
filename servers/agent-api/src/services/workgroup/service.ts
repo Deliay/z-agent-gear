@@ -31,6 +31,7 @@ import { deriveHumanMessageDefaults } from './human-message-defaults.js';
 import { buildHumanUnreadFlags } from './human-unread.js';
 import { resolveMemberAgentConfig, type ResolvedMemberAgentConfig } from './harness-capability.js';
 import { cleanupGroupWorktreesBestEffort } from './worktree-cleanup.js';
+import { workgroupMemberStateMutex } from './member-state-lock.js';
 import { WorkgroupError } from './errors.js';
 
 export { WorkgroupError };
@@ -1262,20 +1263,23 @@ export class WorkgroupService {
 export const workgroupService = new WorkgroupService();
 
 /**
- * 失效成员恢复钩子（注册 `sessionService.onSessionResumed`，提案 D5）。
+ * 失效成员恢复钩子（注册 `sessionService.onSessionStatus`，提案 D5 / 评审返工）。
  *
- * - 触发点：`acp:resume` 下发受理成功（不等 idling）；
- * - 唯一生效点：`findOneAndUpdate({_id, state:'FAILED'}, {state:'ACTIVE', failReason:null})` CAS 幂等；
- * - `sessionId` 不换；成功后经 `addMessage` 注入恢复提示（fire-and-forget，失败仅告警）；
- * - 非工作组成员会话（无 workgroupInstanceId/workgroupMemberId）直接忽略。
+ * - 触发点：controller **实际受理** resume 后回写的 `session:status connecting`
+ *   （控制器离线/不应答的早退路径只发 `ended`，不会误触发）；
+ * - 校验（任一不满足直接跳过并 debug 日志）：会话仍为工作组会话、工作组 ACTIVE 未软删、
+ *   成员归属同一工作组且 `member.sessionId === 当前 sessionId`（防旧会话借尸还魂）；
+ * - 唯一生效点：`findOneAndUpdate({_id, state:'FAILED'}, {state:'ACTIVE', failReason:null})`
+ *   CAS 幂等；`sessionId` 不换；成功后经 `addMessage` 注入恢复提示（fire-and-forget，失败仅告警）。
  */
 export function startWorkgroupSessionResumeHook(): () => void {
-  return sessionService.onSessionResumed(async (sessionId) => {
+  return sessionService.onSessionStatus(async (event) => {
+    if (event.status !== 'connecting') return;
     try {
-      await handleMemberSessionResumed(sessionId);
+      await handleMemberSessionResumed(event.sessionId);
     } catch (err) {
       logger.warn(
-        { event: 'workgroup-member-resume-hook-failed', sessionId, err },
+        { event: 'workgroup-member-resume-hook-failed', sessionId: event.sessionId, err },
         'workgroup member resume hook failed',
       );
     }
@@ -1284,25 +1288,97 @@ export function startWorkgroupSessionResumeHook(): () => void {
 
 async function handleMemberSessionResumed(sessionId: string): Promise<void> {
   const session = await Session.findById(sessionId)
-    .select('workgroupInstanceId workgroupMemberId')
+    .select('_id status workgroupInstanceId workgroupMemberId')
     .lean();
-  const workgroupInstanceId = (session as { workgroupInstanceId?: unknown } | null)
-    ?.workgroupInstanceId;
-  const memberId = (session as { workgroupMemberId?: unknown } | null)?.workgroupMemberId;
-  if (!workgroupInstanceId || !memberId) return;
+  const typedSession = session as {
+    _id?: unknown;
+    status?: string;
+    workgroupInstanceId?: unknown;
+    workgroupMemberId?: unknown;
+  } | null;
+  const workgroupInstanceId = typedSession?.workgroupInstanceId;
+  const memberId = typedSession?.workgroupMemberId;
+  const sessionObjectId = typedSession?._id as mongoose.Types.ObjectId | undefined;
+  if (!workgroupInstanceId || !memberId || !sessionObjectId) return;
 
-  const resumed = await WorkgroupMember.findOneAndUpdate(
-    { _id: memberId, state: 'FAILED' },
-    { $set: { state: 'ACTIVE', failReason: null } },
-    { returnDocument: 'after' },
-  );
-  if (!resumed) {
-    logger.debug(
-      { event: 'workgroup-member-resume-cas-miss', sessionId, workgroupInstanceId },
-      'workgroup member resume skipped',
+  // 与 member-status-sync 共用成员级锁：锁内重读 Session 状态，保证
+  // 「ended 先到 → 读到终态跳过」/「连接先到 → ACTIVE 后由 ended 回写 FAILED」二选一，
+  // 不会出现成员 ACTIVE + 会话 ended。
+  const resumed = await workgroupMemberStateMutex.runExclusive(String(memberId), async () => {
+    // controller-api 先写 Session 状态再 publish，锁内重读可判别连接事件是否已过期
+    const fresh = await Session.findById(sessionId).select('status').lean();
+    const currentStatus = (fresh as { status?: string } | null)?.status;
+    if (
+      currentStatus !== 'connecting' &&
+      currentStatus !== 'idling' &&
+      currentStatus !== 'running'
+    ) {
+      logger.debug(
+        { event: 'workgroup-member-resume-session-not-live', sessionId, status: currentStatus },
+        'workgroup member resume skipped: session not live',
+      );
+      return false;
+    }
+
+    // 组必须仍为 ACTIVE 且未软删（归档/删除后不得恢复成员态）
+    const group = await Workgroup.findOne({
+      _id: workgroupInstanceId as mongoose.Types.ObjectId,
+      status: 'ACTIVE',
+      deletedAt: null,
+    })
+      .select('_id')
+      .lean();
+    if (!group) {
+      logger.debug(
+        { event: 'workgroup-member-resume-group-inactive', sessionId, workgroupId: String(workgroupInstanceId) },
+        'workgroup member resume skipped: group inactive',
+      );
+      return false;
+    }
+
+    // 成员必须归属该工作组且 sessionId 指向当前会话（role_create 同 slug 重试后旧会话不得恢复成员）
+    const member = await WorkgroupMember.findOne({
+      _id: memberId as mongoose.Types.ObjectId,
+      workgroupId: workgroupInstanceId as mongoose.Types.ObjectId,
+      sessionId: sessionObjectId,
+      state: 'FAILED',
+    })
+      .select('_id')
+      .lean();
+    if (!member) {
+      logger.debug(
+        {
+          event: 'workgroup-member-resume-mismatch',
+          sessionId,
+          workgroupId: String(workgroupInstanceId),
+          memberId: String(memberId),
+        },
+        'workgroup member resume skipped: member mismatch',
+      );
+      return false;
+    }
+
+    const updated = await WorkgroupMember.findOneAndUpdate(
+      {
+        _id: memberId as mongoose.Types.ObjectId,
+        workgroupId: workgroupInstanceId as mongoose.Types.ObjectId,
+        sessionId: sessionObjectId,
+        state: 'FAILED',
+      },
+      { $set: { state: 'ACTIVE', failReason: null } },
+      { returnDocument: 'after' },
     );
-    return;
-  }
+    if (!updated) {
+      logger.debug(
+        { event: 'workgroup-member-resume-cas-miss', sessionId, workgroupInstanceId },
+        'workgroup member resume skipped',
+      );
+      return false;
+    }
+    return true;
+  });
+  if (!resumed) return;
+
   logger.info(
     {
       event: 'workgroup-member-resumed',
