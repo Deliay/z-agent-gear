@@ -11,12 +11,12 @@ type: Permanent
 
 | 项目 | 内容 |
 |------|------|
-| 关联 PR | 阶段 1：[#697](https://github.com/Deliay/z-agent-gear/pull/697)（已合并）；阶段 2 报告：[#698](https://github.com/Deliay/z-agent-gear/pull/698)；阶段 2 测试修复：[#699](https://github.com/Deliay/z-agent-gear/pull/699) |
-| 报告分支 | 阶段 1：`docs/20261202-test-fix-acceptance-report`；阶段 2：`test/api-stage2-baseline`；复验对象：`fix/api-stage2-tests` |
+| 关联 PR | 阶段 1：[#697](https://github.com/Deliay/z-agent-gear/pull/697)（已合并）；阶段 2 报告：[#698](https://github.com/Deliay/z-agent-gear/pull/698)；阶段 2 测试修复：[#699](https://github.com/Deliay/z-agent-gear/pull/699)；阶段 3 报告：[#701](https://github.com/Deliay/z-agent-gear/pull/701) |
+| 报告分支 | 阶段 1：`docs/20261202-test-fix-acceptance-report`；阶段 2：`test/api-stage2-baseline`；复验对象：`fix/api-stage2-tests`；阶段 3：`test/e2e-baseline` |
 | 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `fix/api-stage2-tests` @ `07544602`（复验）/ `main` @ `742d8bc3`（阶段 2 最终）/ `main` @ `bbcc8eda`（阶段 3 E2E 起始） |
 | 验收日期 | 2026-12-02 |
 | 工作目录 | `/home/worker/workspace/Deliay/z-agent-gear` |
-| 验证范围 | 阶段 1：各项目单元测试；阶段 2：`tests/api` 集成测试（阶段 3 E2E 未执行） |
+| 验证范围 | 阶段 1：各项目单元测试；阶段 2：`tests/api` 集成测试；阶段 3：E2E smoke（24 passed / 1 failed，全量未执行） |
 
 ## 关联文档
 
