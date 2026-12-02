@@ -28,12 +28,14 @@ const HAS_MONGO = Boolean(process.env.MONGODB_URI);
 
 type GqlResult = { data?: any; errors?: Array<{ message: string }> };
 
-/** 恒装配平台服务（D13）：显式 `mcpServerIds: []` 时签名仍包含以下四个系统服务。 */
+/** 恒装配平台服务（D13）：显式 `mcpServerIds: []` 时签名仍包含以下六个系统服务。 */
 const PLATFORM_MCP_SERVER_NAMES = [
   'agent-custom-tools',
+  'agent-gateway-tools',
   'agent-knowledge-base-tools',
   'agent-session-preview-tools',
   'agent-valut-tools',
+  'agent-workgroup-tools',
 ];
 
 function expectAssembledServerNames(start: { mcpEndpoint?: { serverNames: string[] } }, extras: string[]): void {

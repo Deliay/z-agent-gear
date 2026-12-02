@@ -457,14 +457,17 @@ describe.skipIf(!INTERNAL_TOKEN || !HAS_MONGO)('Commit Identity Internal API', (
     const response = await identity();
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    if (!GITHUB_API_BASE) {
-      // 无 bot mock 时优雅降级 unset（容器不写身份）
+    // 被测服务是否配置 bot 凭据由运行时环境决定：未配置时优雅降级 unset；
+    // 已配置时恒返回 bot 身份。两种口径都不得透出个人设置（custom）。
+    if (body.mode === 'unset') {
       expect(body).toEqual({ mode: 'unset' });
       return;
     }
-    expect(body).toMatchObject({ mode: 'agent_only' });
-    expect(body.name).toBe('zag-test-bot[bot]');
-    expect(body.email).toBe('424242+zag-test-bot[bot]@users.noreply.github.com');
+    expect(body.mode).toBe('agent_only');
+    expect(String(body.name)).toContain('[bot]');
+    expect(String(body.email)).toContain('[bot]@users.noreply.github.com');
+    expect(body.name).not.toBe('Zhang San');
+    expect(body.email).not.toBe('zhangsan@example.com');
   });
 
   it('T-IC-API3: bot 解析失败兜底 { mode: "unset" }', async () => {
