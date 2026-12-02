@@ -240,6 +240,9 @@ var adminApi = builder.AddNodeApp("admin-api", "../../servers/admin-api", "src/i
     // 销毁容器超时（工作负载清理脚本批次需 > post 预算 90s + 宽限 10s + 删 Job 重试）
     .WithEnvironment("CLOUD_CONTROLLER_DESTROY_TIMEOUT_MS", "180000")
     .WithReference(mongodb)
+    // 第三方登录一次性票据（oauth:ticket / oauth:bind-ticket）写 Redis：缺失时回退
+    // localhost:6379 导致 createAdminBindTicket 永久 Connection is closed（AD-OA2/T-OA-API9）
+    .WithReference(redis)
     .WithExternalHttpEndpoints()
     .PublishAsDockerComposeService((resource, service) =>
     {
@@ -291,6 +294,11 @@ if (!builder.ExecutionContext.IsPublishMode)
         .WithPnpm()
         .WithEnvironment("VITE_ADMIN_API_URL", adminApi.GetEndpoint("http"))
         .WithEnvironment("VITE_AGENT_API_URL", agentApi.GetEndpoint("http"));
+
+    // dev 下 admin-web 端口由 Aspire 动态分配：OAuth/绑定回跳必须指向实际 endpoint，
+    // 否则固定 5174 会导致 AD-OA2 回调落点不可达（导航不完成）。
+    adminApi.WithEnvironment("ADMIN_FRONTEND_URL", adminWeb.GetEndpoint("http"));
+    agentApi.WithEnvironment("ADMIN_FRONTEND_URL", adminWeb.GetEndpoint("http"));
 }
 else
 {
