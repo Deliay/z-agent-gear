@@ -233,7 +233,7 @@ type: Permanent
 最终结论：
 
 - **代码/测试修复目标达成**：原 31 个失败全部消除，GitHub mock 套件参与后仍无代码层失败。
-- 剩余 4 项中 3 项为明确环境约束（RabbitMQ 2 + KIMI 1）；`T-OA-API9` 需 developer 复核 admin-api `middleware/redis.ts` 的 `retryStrategy`（`times > 3 → null` 会永久放弃重连，Redis 瞬断后该进程内 Redis 即不可用），属**产品健壮性待评估**，非测试缺陷。
+- 剩余 4 项中 3 项为明确环境约束（RabbitMQ 2 + KIMI 1）；`T-OA-API9` 定位为 **admin-api / agent-api / controller-api 三处同款 Redis 重连缺陷**（`middleware/redis.ts`: `retryStrategy` 在 `times > 3` 时 `return null`，Redis 启动未就绪或瞬断超过约 1.2s 后该进程 Redis 能力长期不可用，直到重启），属**产品健壮性待评估**，非测试缺陷；影响面分别为 OAuth 一次性票据、会话命令/版本缓存、会话与控制器命令转发。
 - **E2E 已具备启动条件**：`BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537`。
 
 ## 下一步建议
@@ -241,7 +241,7 @@ type: Permanent
 1. **测试代码修复（已完成，PR #699）**：版本基线 2.17.1、`PLATFORM_MCP_SERVER_NAMES`、boolean 配置值断言、GraphQL `retryPhase`、registry miss 行为等 19 项已修复并通过复验。
 2. **产品复核（已完成初判）**：原 3 个待复核项经 developer 语义订正后均通过，初判**非产品缺陷**；建议 reviewer 复核 T-WFC3 校验顺序与提案一致性（提案第 193–199 行）后关闭。
 3. **环境修复（待编排者）**：恢复 RabbitMQ（镜像 `docker.io/library/rabbitmq:4.3` 拉取/启动失败）后复跑 `admin-api/billing.test.ts`；KIMI_CODE 探测需真实 harness 环境。
-4. **产品健壮性复核（developer）**：`T-OA-API9` 暴露 admin-api `middleware/redis.ts` 的 `retryStrategy` 在 3 次失败后返回 `null`、永久放弃重连；建议评估改为持续重连或重建客户端，避免 Redis 瞬断后票据能力长期不可用。
+4. **产品健壮性修复（developer，待编排者裁决）**：`T-OA-API9` 暴露 `admin-api` / `agent-api` / `controller-api` 三处同款 `middleware/redis.ts` 重连缺陷（`times > 3 → return null` 永久放弃重连）。建议统一改为封顶退避（如 `min(times*200, 5000)`）+ `connectTimeout` + `error` 日志，保留显式 `closeRedis` 停止重连，并补单测；产品改动建议单开 fix 分支/PR，不并入测试修复 PR #699，并同步 `docs/knowledges/domain` 运维约束。KIMI_CODE 探测需真实 harness 环境。
 5. **阶段 3（E2E）**：已具备启动条件，可使用 `BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537` 执行 `test:smoke` → `isolated` → `serial`。
 6. 后续如有人合并新代码，需基于新 commit 重跑本报告清单并更新基线表。
 
