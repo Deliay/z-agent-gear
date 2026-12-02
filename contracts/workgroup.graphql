@@ -2,12 +2,20 @@
 # 关联 PRD: docs/product/draft/20261130-workgroup-optimization.md（Issue #648）
 # 关联提案: docs/engineering/proposals/20261130-feat-workgroup-optimization/proposal-workgroup-optimization-contract.md
 #
+# 关联 PRD: docs/product/draft/20261201-workgroup-optimization.md（Issue #686）
+# 关联提案: docs/engineering/proposals/20261201-feat-workgroup-optimization.md
+#
+# 本期（#686）增量：
+# - CreateWorkgroupInput.initNewWorktree（缺省 true，仅创建时生效）；
+# - Workgroup.initNewWorktree 只读透出（agentConfig.initNewWorktree !== false 冻结值）；
+# - WorkgroupMember.failReason 只读透出（FAILED 时非空，恢复成功后清空）。
+#
 # 写入口 = 角色级写收敛在平台 MCP（agent-workgroup-tools / agent-workgroup-member-tools /
 # agent-workgroup-orchestrator-tools）+ 用户侧 createWorkgroup / sendWorkgroupMessage 两个
 # GraphQL 入口；其余 GraphQL 以只读查询为主，仅保留生命周期变更
 # （archiveWorkgroup / deleteWorkgroup / destroyWorkgroupWorktree(s)）。
 #
-# 本期（#648）增量：
+# 前期（#648）增量：
 # - 成员级 harness/模式/模型快照：WorkgroupMember.agentConfig（null = 完整继承组默认）；
 #   agent-workgroup-orchestrator-tools 的 `role_create` 新增
 #   acp_server_type / mode_id / model_id 三个可选参数（三项全有或全无）。
@@ -47,6 +55,9 @@ type Workgroup {
   status: WorkgroupStatus!
   controllerId: ID!
   workspaceId: ID!
+  # 建组时冻结的 Worktree 选项（agentConfig.initNewWorktree !== false）：
+  # true = 每个成员独立 Worktree；false = 全部成员共享项目工作区目录。仅创建时生效，创建后不可改。
+  initNewWorktree: Boolean!
   createdAt: String!
   # 发给 @人类（含广播）且未读的消息数（计算字段，非持久化）
   unreadForHuman: Int!
@@ -70,6 +81,8 @@ type WorkgroupMember {
   state: WorkgroupMemberState!
   # 当前会话（销毁后保留供只读回看；HUMAN 恒 null）
   sessionId: ID
+  # 会话拉起失败 / 意外失效原因（FAILED 时非空；恢复成功后清空）
+  failReason: String
   # 成员级 harness/模式/模型快照；null = 完整继承工作组组默认（前端标注「继承」）
   agentConfig: WorkgroupMemberAgentConfig
   createdAt: String!
@@ -187,6 +200,9 @@ input CreateWorkgroupInput {
   controllerWorkspaceId: ID!
   modeId: String
   modelId: String
+  # 是否每个成员独立 Worktree（缺省 true = 独立副本，与现状一致；
+  # false = 全部成员共享项目工作区目录，不建 worktree）。仅创建时生效，创建后不可改。
+  initNewWorktree: Boolean = true
 }
 
 # 人类发消息入参：仅 body 必填，其余由服务端兜底

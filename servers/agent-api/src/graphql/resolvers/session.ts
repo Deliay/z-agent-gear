@@ -18,9 +18,15 @@ import { Session } from '../../models/session.js';
 import { actorFilter } from '../../services/workspace-context.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
+import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
 
 type Doc = Record<string, unknown>;
+
+const logger = rootLogger.child({ component: 'session-resolver' });
+
+/** `cancelGeneration` 可透传的写路径业务错误（其余一律 internal error） */
+const SESSION_WRITE_ERROR_WHITELIST = new Set(['session is ended']);
 
 /** sessionFileContent 轮询口径（裁决 4）：500ms × 30 ≈ 15s */
 const FILE_CONTENT_POLL_INTERVAL_MS = 500;
@@ -596,7 +602,20 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      return sessionService.cancelGeneration(args.sessionId, context.currentUser.id);
+      // 仅白名单透传只读拒绝文案（逐字，避免 Yoga 掩码为 Unexpected error）；
+      // Redis/Mongo 等基础设施异常收敛为 internal error，不向客户端泄露连接串/集合名。
+      try {
+        return await sessionService.cancelGeneration(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+          throw new GraphQLError(err.message);
+        }
+        logger.error(
+          { event: 'cancel-generation-failed', sessionId: args.sessionId, err },
+          'cancel generation failed',
+        );
+        throw new GraphQLError('internal error');
+      }
     },
     resumeSession: async (
       _parent: unknown,

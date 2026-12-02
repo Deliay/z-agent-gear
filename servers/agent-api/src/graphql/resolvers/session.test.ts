@@ -594,6 +594,32 @@ describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
     expect(sessionService.resume).toHaveBeenCalledWith('sess-1', 'user-1', undefined, ['/tmp/extra']);
   });
 
+  it('T-CG1 cancelGeneration 仅白名单透传只读拒绝文案', async () => {
+    vi.mocked(sessionService.cancelGeneration).mockRejectedValueOnce(
+      new Error('session is ended'),
+    );
+    await expect(
+      sessionResolvers.Mutation.cancelGeneration(
+        {},
+        { sessionId: 'sess-1' },
+        context,
+      ),
+    ).rejects.toThrow('session is ended');
+  });
+
+  it('T-CG2 cancelGeneration 未知基础设施异常收敛 internal error（不泄露原文）', async () => {
+    vi.mocked(sessionService.cancelGeneration).mockRejectedValueOnce(
+      new Error('connect ECONNREFUSED 127.0.0.1:6379 (collection: sessions)'),
+    );
+    await expect(
+      sessionResolvers.Mutation.cancelGeneration(
+        {},
+        { sessionId: 'sess-1' },
+        context,
+      ),
+    ).rejects.toMatchObject({ message: 'internal error' });
+  });
+
   it('T-CUR1 listHistorySessions 透传 cursor 并返回分页结构', async () => {
     vi.mocked(sessionImportService.listHistorySessions).mockResolvedValue({
       sessions: [],

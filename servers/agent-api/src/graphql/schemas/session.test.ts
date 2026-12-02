@@ -51,6 +51,31 @@ describe('AcpServerType 枚举契约对齐', () => {
   });
 });
 
+describe('工作组成员会话只读原因双写守卫（T-WGR-RO）', () => {
+  function readonlyReasons(source: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === 'SessionReadOnlyReason',
+    );
+    expect(definition).toBeDefined();
+    const values =
+      (definition as { values?: Array<{ name: { value: string } }> }).values ?? [];
+    return values.map((value) => value.name.value);
+  }
+
+  it('contracts/agent-session.graphql 与手写 schema 均含 WORKGROUP_MEMBER_FAILED', () => {
+    const contract = readonlyReasons(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+    const schema = readonlyReasons(sessionTypeDefs);
+    expect(contract).toContain('WORKGROUP_MEMBER_FAILED');
+    expect(schema).toContain('WORKGROUP_MEMBER_FAILED');
+    expect(schema).toEqual(contract);
+  });
+});
+
 describe('ACP 认证双写守卫（T-AGG1，契约 ↔ 手写 schema）', () => {
   const contractSdl = () =>
     parse(

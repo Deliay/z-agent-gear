@@ -25,11 +25,13 @@ import {
   buildMemberPrompt,
   buildMessageNotification,
   buildOrchestratorPrompt,
+  buildRecoveryPrompt,
 } from './workgroup-prompts.js';
 import { deriveHumanMessageDefaults } from './human-message-defaults.js';
 import { buildHumanUnreadFlags } from './human-unread.js';
 import { resolveMemberAgentConfig, type ResolvedMemberAgentConfig } from './harness-capability.js';
 import { cleanupGroupWorktreesBestEffort } from './worktree-cleanup.js';
+import { workgroupMemberStateMutex } from './member-state-lock.js';
 import { WorkgroupError } from './errors.js';
 
 export { WorkgroupError };
@@ -54,6 +56,8 @@ export interface WorkgroupView {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
+  /** 建组时冻结的 Worktree 选项（agentConfig.initNewWorktree !== false） */
+  initNewWorktree: boolean;
   createdAt: string;
   unreadForHuman: number;
   members: WorkgroupMemberView[];
@@ -69,6 +73,8 @@ export interface WorkgroupMemberView {
   statusDescription: string | null;
   state: WorkgroupMemberState;
   sessionId: string | null;
+  /** 拉起失败 / 意外失效原因（FAILED 时非空；恢复成功后清空） */
+  failReason: string | null;
   agentConfig: ResolvedMemberAgentConfig | null;
   createdAt: string;
   destroyedAt: string | null;
@@ -156,6 +162,7 @@ function mapMember(member: Record<string, unknown>): WorkgroupMemberView {
     statusDescription: (member.statusDescription as string | null) ?? null,
     state: member.state as WorkgroupMemberState,
     sessionId: member.sessionId ? String(member.sessionId) : null,
+    failReason: (member.failReason as string | null) ?? null,
     agentConfig: normalizeMemberAgentConfig(member.agentConfig),
     createdAt: iso(member.createdAt) ?? '',
     destroyedAt: iso(member.destroyedAt),
@@ -365,7 +372,11 @@ export class WorkgroupService {
         userId,
         group.toObject() as never,
         { _id: orchestrator._id, slug: ORCHESTRATOR_SLUG },
-        buildOrchestratorPrompt({ workgroupName: name, goal }),
+        buildOrchestratorPrompt({
+          workgroupName: name,
+          goal,
+          initNewWorktree: params.agentConfig.initNewWorktree,
+        }),
       );
       await Workgroup.updateOne(
         { _id: group._id },
@@ -421,12 +432,15 @@ export class WorkgroupService {
       controllerWorkspaceId: unknown;
       modeId?: unknown;
       modelId?: unknown;
+      /** 是否每个成员独立 Worktree（缺省 true；仅创建时生效） */
+      initNewWorktree?: unknown;
     },
   ): Promise<WorkgroupView> {
     this.assertWritable();
     const name = requireText(input.name, 'name', WORKGROUP_NAME_MAX_LENGTH);
     const goal = requireText(input.goal, 'goal', STATUS_DESCRIPTION_MAX_LENGTH);
     const acpServerType = requireText(input.acpServerType, 'acpServerType', 64);
+    const initNewWorktree = input.initNewWorktree !== false;
     const controllerId = requireText(input.controllerId, 'controllerId', 64);
     const controllerWorkspaceId = requireText(
       input.controllerWorkspaceId,
@@ -459,7 +473,7 @@ export class WorkgroupService {
         acpServerType,
         ...(typeof input.modeId === 'string' ? { modeId: input.modeId } : {}),
         ...(typeof input.modelId === 'string' ? { modelId: input.modelId } : {}),
-        initNewWorktree: true,
+        initNewWorktree,
       },
     });
 
@@ -646,6 +660,7 @@ export class WorkgroupService {
           slug,
           subject,
           initialPrompt,
+          initNewWorktree: group.agentConfig.initNewWorktree !== false,
         }),
       );
     } catch (err) {
@@ -1187,6 +1202,7 @@ export class WorkgroupService {
       status: group.status as WorkgroupStatus,
       controllerId: String(group.controllerId),
       workspaceId: String(group.workspaceId),
+      initNewWorktree: group.agentConfig?.initNewWorktree !== false,
       createdAt: iso(group.createdAt) ?? '',
       unreadForHuman: flags.count,
       members: members.map((member) => mapMember(member as Record<string, unknown>)),
@@ -1245,3 +1261,149 @@ export class WorkgroupService {
 }
 
 export const workgroupService = new WorkgroupService();
+
+/**
+ * 失效成员恢复钩子（注册 `sessionService.onSessionStatus`，提案 D5 / 评审返工）。
+ *
+ * - 触发点：controller **实际受理** resume 后回写的 `session:status connecting`
+ *   （控制器离线/不应答的早退路径只发 `ended`，不会误触发）；
+ * - 校验（任一不满足直接跳过并 debug 日志）：会话仍为工作组会话、工作组 ACTIVE 未软删、
+ *   成员归属同一工作组且 `member.sessionId === 当前 sessionId`（防旧会话借尸还魂）；
+ * - 唯一生效点：`findOneAndUpdate({_id, state:'FAILED'}, {state:'ACTIVE', failReason:null})`
+ *   CAS 幂等；`sessionId` 不换；成功后经 `addMessage` 注入恢复提示（fire-and-forget，失败仅告警）。
+ */
+export function startWorkgroupSessionResumeHook(): () => void {
+  return sessionService.onSessionStatus(async (event) => {
+    if (event.status !== 'connecting') return;
+    try {
+      await handleMemberSessionResumed(event.sessionId);
+    } catch (err) {
+      logger.warn(
+        { event: 'workgroup-member-resume-hook-failed', sessionId: event.sessionId, err },
+        'workgroup member resume hook failed',
+      );
+    }
+  });
+}
+
+async function handleMemberSessionResumed(sessionId: string): Promise<void> {
+  const session = await Session.findById(sessionId)
+    .select('_id status workgroupInstanceId workgroupMemberId')
+    .lean();
+  const typedSession = session as {
+    _id?: unknown;
+    status?: string;
+    workgroupInstanceId?: unknown;
+    workgroupMemberId?: unknown;
+  } | null;
+  const workgroupInstanceId = typedSession?.workgroupInstanceId;
+  const memberId = typedSession?.workgroupMemberId;
+  const sessionObjectId = typedSession?._id as mongoose.Types.ObjectId | undefined;
+  if (!workgroupInstanceId || !memberId || !sessionObjectId) return;
+
+  // 与 member-status-sync 共用成员级锁：锁内重读 Session 状态，保证
+  // 「ended 先到 → 读到终态跳过」/「连接先到 → ACTIVE 后由 ended 回写 FAILED」二选一，
+  // 不会出现成员 ACTIVE + 会话 ended。
+  const resumed = await workgroupMemberStateMutex.runExclusive(String(memberId), async () => {
+    // controller-api 先写 Session 状态再 publish，锁内重读可判别连接事件是否已过期
+    const fresh = await Session.findById(sessionId).select('status').lean();
+    const currentStatus = (fresh as { status?: string } | null)?.status;
+    if (
+      currentStatus !== 'connecting' &&
+      currentStatus !== 'idling' &&
+      currentStatus !== 'running'
+    ) {
+      logger.debug(
+        { event: 'workgroup-member-resume-session-not-live', sessionId, status: currentStatus },
+        'workgroup member resume skipped: session not live',
+      );
+      return false;
+    }
+
+    // 组必须仍为 ACTIVE 且未软删（归档/删除后不得恢复成员态）
+    const group = await Workgroup.findOne({
+      _id: workgroupInstanceId as mongoose.Types.ObjectId,
+      status: 'ACTIVE',
+      deletedAt: null,
+    })
+      .select('_id')
+      .lean();
+    if (!group) {
+      logger.debug(
+        { event: 'workgroup-member-resume-group-inactive', sessionId, workgroupId: String(workgroupInstanceId) },
+        'workgroup member resume skipped: group inactive',
+      );
+      return false;
+    }
+
+    // 成员必须归属该工作组且 sessionId 指向当前会话（role_create 同 slug 重试后旧会话不得恢复成员）
+    const member = await WorkgroupMember.findOne({
+      _id: memberId as mongoose.Types.ObjectId,
+      workgroupId: workgroupInstanceId as mongoose.Types.ObjectId,
+      sessionId: sessionObjectId,
+      state: 'FAILED',
+    })
+      .select('_id')
+      .lean();
+    if (!member) {
+      logger.debug(
+        {
+          event: 'workgroup-member-resume-mismatch',
+          sessionId,
+          workgroupId: String(workgroupInstanceId),
+          memberId: String(memberId),
+        },
+        'workgroup member resume skipped: member mismatch',
+      );
+      return false;
+    }
+
+    const updated = await WorkgroupMember.findOneAndUpdate(
+      {
+        _id: memberId as mongoose.Types.ObjectId,
+        workgroupId: workgroupInstanceId as mongoose.Types.ObjectId,
+        sessionId: sessionObjectId,
+        state: 'FAILED',
+      },
+      { $set: { state: 'ACTIVE', failReason: null } },
+      { returnDocument: 'after' },
+    );
+    if (!updated) {
+      logger.debug(
+        { event: 'workgroup-member-resume-cas-miss', sessionId, workgroupInstanceId },
+        'workgroup member resume skipped',
+      );
+      return false;
+    }
+    return true;
+  });
+  if (!resumed) return;
+
+  logger.info(
+    {
+      event: 'workgroup-member-resumed',
+      sessionId,
+      workgroupId: String(workgroupInstanceId),
+      memberId: String(memberId),
+    },
+    'workgroup member session resumed',
+  );
+
+  try {
+    await sessionService.addMessage(sessionId, {
+      direction: 'input',
+      type: 'text',
+      content: buildRecoveryPrompt(),
+    });
+  } catch (err) {
+    logger.warn(
+      {
+        event: 'workgroup-recovery-prompt-injection-failed',
+        sessionId,
+        workgroupId: String(workgroupInstanceId),
+        err,
+      },
+      'workgroup recovery prompt injection failed',
+    );
+  }
+}

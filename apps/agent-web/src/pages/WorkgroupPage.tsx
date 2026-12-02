@@ -13,6 +13,8 @@ import {
   type GetWorkgroupQuery,
   type WorkgroupMemberData,
 } from '@/graphql/workgroup';
+import { RESUME_SESSION } from '@/graphql/mutations';
+import type { ResumeSessionMutation } from '@/graphql/types';
 import SessionView from '@/components/session/SessionView';
 import MobileBackButton from '@/components/MobileBackButton';
 import WorkgroupDashboardTab from '@/components/workgroup/WorkgroupDashboardTab';
@@ -69,6 +71,7 @@ export default function WorkgroupPage() {
     refetchQueries: [{ query: GET_WORKGROUPS }],
   });
   const [deleteWorkgroup] = useMutation<DeleteWorkgroupMutation>(DELETE_WORKGROUP);
+  const [resumeSession] = useMutation<ResumeSessionMutation>(RESUME_SESSION);
 
   const workgroup = data?.workgroup;
   const members = workgroup?.members ?? [];
@@ -120,6 +123,25 @@ export default function WorkgroupPage() {
       toast.error(err instanceof Error ? err.message : '删除失败，请重试');
       setDeleting(false);
       setDeleteOpen(false);
+    }
+  };
+
+  /**
+   * 失效成员手动继续（PRD 功能点 3，D3 复用 resumeSession 单入口）：
+   * 以命令受理为成功口径；成员状态经 `session:status connecting` 回调 CAS 后由 5s 轮询刷新。
+   */
+  const handleResumeMember = async (member: WorkgroupMemberData) => {
+    if (!member.sessionId) return;
+    try {
+      const { data } = await resumeSession({ variables: { id: member.sessionId } });
+      if (data?.resumeSession?.success === false) {
+        toast.error(data.resumeSession.error || '恢复会话失败，请稍后重试');
+        return;
+      }
+      toast.success('已发送继续指令，正在恢复成员会话');
+      await refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '恢复会话失败，请稍后重试');
     }
   };
 
@@ -259,6 +281,7 @@ export default function WorkgroupPage() {
                 onSelectMember={handleSelectMember}
                 onSelectHuman={handleSelectMember}
                 archived={archived}
+                onResumeMember={handleResumeMember}
               />
             )}
             {activeTab === 'messages' && (
@@ -274,7 +297,11 @@ export default function WorkgroupPage() {
               <WorkgroupGraphTab members={members} messages={workgroup.messages} />
             )}
             {activeTab === 'worktrees' && (
-              <WorkgroupWorktreesTab workgroupId={workgroup.id} archived={archived} />
+              <WorkgroupWorktreesTab
+                workgroupId={workgroup.id}
+                archived={archived}
+                initNewWorktree={workgroup.initNewWorktree}
+              />
             )}
           </div>
         </aside>

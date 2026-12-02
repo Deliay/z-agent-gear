@@ -88,6 +88,7 @@ export const workgroupResolvers = {
           controllerWorkspaceId: string;
           modeId?: string | null;
           modelId?: string | null;
+          initNewWorktree?: boolean | null;
         };
       },
       context: AuthContext,
@@ -98,6 +99,7 @@ export const workgroupResolvers = {
           ...args.input,
           modeId: args.input.modeId ?? undefined,
           modelId: args.input.modelId ?? undefined,
+          initNewWorktree: args.input.initNewWorktree ?? undefined,
         }),
       );
     },
