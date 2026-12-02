@@ -240,6 +240,9 @@ var adminApi = builder.AddNodeApp("admin-api", "../../servers/admin-api", "src/i
     // 销毁容器超时（工作负载清理脚本批次需 > post 预算 90s + 宽限 10s + 删 Job 重试）
     .WithEnvironment("CLOUD_CONTROLLER_DESTROY_TIMEOUT_MS", "180000")
     .WithReference(mongodb)
+    // 第三方登录一次性票据（oauth:ticket / oauth:bind-ticket）写 Redis：缺失时回退
+    // localhost:6379 导致 createAdminBindTicket 永久 Connection is closed（AD-OA2/T-OA-API9）
+    .WithReference(redis)
     .WithExternalHttpEndpoints()
     .PublishAsDockerComposeService((resource, service) =>
     {
