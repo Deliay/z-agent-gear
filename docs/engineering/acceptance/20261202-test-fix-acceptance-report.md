@@ -1,22 +1,22 @@
 ---
-description: 修复测试项目验收报告（2026-12-02）：阶段 1 单元测试基线 + 阶段 2 API 集成测试结果与问题清单
+description: 修复测试项目验收报告（2026-12-02）：阶段 1 单元测试基线、阶段 2 API 集成测试、阶段 3 E2E 最终结果与修复清单
 type: Permanent
 ---
 
 # 修复测试项目 验收报告
 
-> **状态**: 阶段 1（单元测试基线）已完成，7 个项目全绿（7743 passed / 1 skipped / 0 failed）；阶段 2（API 集成测试）基线 981 passed / 31 failed / 31 skipped，经 PR #699 修复并在新 Aspire 实例上最终全量复跑为 **1025 passed / 4 failed / 14 skipped**，原 31 个失败全部消除；剩余 4 项为 RabbitMQ 2、KIMI_CODE 1、admin-api Redis 重连策略待复核 1。阶段 3（E2E）已执行：typecheck 通过，**smoke 24 passed / 1 failed**，失败为 `cloud-host` smoke 的导航选择器过时（测试代码缺陷），按门禁停止全量，待修复后重跑 smoke。
+> **状态**: **全部阶段完成**。阶段 1：7 个项目单测 **7743 passed / 1 skipped / 0 failed**。阶段 2：API 基线 981/31/31，经 PR #699 修复后最终 **1024 passed / 5 failed / 14 skipped**——5 项 = 3 环境约束（RabbitMQ 2、KIMI 1）+ 2 长套件负载时序 flake（T-WFIR6/7，定向 repeat 6/6 全绿）。阶段 3：E2E 严格门禁（1 worker）**isolated 261/0/1、serial 110/0/7 全绿**；4 worker 观察 **260/1/1**（仅 ACPAUTH1 残余 readiness flake）。修复覆盖 #697/#699/#700/#702/#703/#704，含 AD-OA2 双根因（admin-api 未接 Redis、ADMIN_FRONTEND_URL 固定 5174）与 SSE 写序回归。
 
 ## 关联信息
 
 | 项目 | 内容 |
 |------|------|
-| 关联 PR | 阶段 1：[#697](https://github.com/Deliay/z-agent-gear/pull/697)（已合并）；阶段 2 报告：[#698](https://github.com/Deliay/z-agent-gear/pull/698)；阶段 2 测试修复：[#699](https://github.com/Deliay/z-agent-gear/pull/699)；阶段 3 报告：[#701](https://github.com/Deliay/z-agent-gear/pull/701) |
-| 报告分支 | 阶段 1：`docs/20261202-test-fix-acceptance-report`；阶段 2：`test/api-stage2-baseline`；复验对象：`fix/api-stage2-tests`；阶段 3：`test/e2e-baseline` |
-| 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `fix/api-stage2-tests` @ `07544602`（复验）/ `main` @ `742d8bc3`（阶段 2 最终）/ `main` @ `bbcc8eda`（阶段 3 E2E 起始） |
+| 关联 PR | 阶段 1 报告：[#697](https://github.com/Deliay/z-agent-gear/pull/697)；阶段 2 报告：[#698](https://github.com/Deliay/z-agent-gear/pull/698) / [#700](https://github.com/Deliay/z-agent-gear/pull/700)；API 测试修复：[#699](https://github.com/Deliay/z-agent-gear/pull/699)；阶段 3 E2E 报告：[#701](https://github.com/Deliay/z-agent-gear/pull/701)；E2E 修复：[#702](https://github.com/Deliay/z-agent-gear/pull/702)；Redis 接线/动态 URL/readiness：[#703](https://github.com/Deliay/z-agent-gear/pull/703)；SSE 写序回归：[#704](https://github.com/Deliay/z-agent-gear/pull/704) |
+| 报告分支 | 阶段 1：`docs/20261202-test-fix-acceptance-report`；阶段 2：`test/api-stage2-baseline`；阶段 3 基线：`test/e2e-baseline`；本轮终报：`test/final-report` |
+| 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `main` @ `bbcc8eda`（阶段 3 起始）/ `main` @ `29a85b13`（#703 合并）/ `main` @ `022ab867`（#704 合并，终报基线） |
 | 验收日期 | 2026-12-02 |
 | 工作目录 | `/home/worker/workspace/Deliay/z-agent-gear` |
-| 验证范围 | 阶段 1：各项目单元测试；阶段 2：`tests/api` 集成测试；阶段 3：E2E smoke（24 passed / 1 failed，全量未执行） |
+| 验证范围 | 阶段 1：各项目单元测试；阶段 2：`tests/api` 集成测试；阶段 3：E2E smoke + isolated / serial（1 worker 严格门禁 + 4 worker 观察） |
 
 ## 关联文档
 
@@ -215,28 +215,36 @@ type: Permanent
 - **代码层与测试层失败归零**；本轮 12 个失败均可归为环境/配置（其后 9 项已由正确密码消除）。
 - 该轮遗留的 12 项中：RabbitMQ 不可用（2）、Redis 密码笔误（9）、无真实 KIMI_CODE harness（1）。
 
-### 阶段 2 最终验收（新 Aspire 实例）
+### 阶段 2 最终验收（修复后，`main` @ `022ab867`）
 
-- 重新执行 `aspire stop --all` 后，以正确参数重启（`Parameters__*` 四个 token/password 参数 + `GITHUB_API_BASE=http://127.0.0.1:19418`），四个服务均 Healthy。
-- 新实例端口：`agent-api` 10001、`admin-api` 10003、`controller-api` **45963**、`cloud-controller` 10004；`agent-web` **43073**、`admin-web` **42537**；`mongodb` **40179**、`redis` **42983**。
-- 测试 env：在上述端口基础上使用正确 `REDIS_URL=rediss://:***@localhost:42983`、`MONGODB_URI=...40179...&tlsAllowInvalidCertificates=true`，并启用 `GITHUB_API_BASE=http://127.0.0.1:19418`（GitHub mock 套件本轮参与）。
-- 命令：`pnpm --dir tests/api test`（串行，日志 `/tmp/opencode/api-final.log`）。
-- 结果（EXIT=1）：**1025 passed / 4 failed / 14 skipped**（共 1043）；文件 82 通过 / 3 失败（共 85）；Duration 933.79s。
+- 在 PR #703 / #704 合并后的实例上执行（`aspire stop --all` + 重启用原 Parameters + `GITHUB_API_BASE=http://127.0.0.1:19418`）；端口：`agent-api` 10001、`admin-api` 10003、`controller-api` **37727**、`cloud-controller` 10004、`agent-web` **37509**、`admin-web` **44955**、`mongodb` **33469**、`redis` **40127**。
+- 关键 env 校验：admin-api / agent-api 均含 `REDIS_URI=rediss://:***@localhost:40127`，`ADMIN_FRONTEND_URL=http://localhost:44955`（等于 admin-web 实际端口）。
+- 命令：`pnpm --dir tests/api test`（串行，`GITHUB_API_BASE` 启用 GitHub mock 套件）。
+- 最终结果（`/tmp/opencode/api-final4.log`，EXIT=1）：**1024 passed / 5 failed / 14 skipped**（1043）；文件 82 通过 / 3 失败（共 85）；Duration 982.28s。
 
 | 仍失败用例 | 错误摘要 | 分类 |
 |------------|----------|------|
 | `admin-api/billing.test.ts: API-AB1` | 40s 未等到 invoice，outbox 未消费 | 环境约束（RabbitMQ `FailedToStart`） |
 | `admin-api/billing.test.ts: API-AB2` | 同上 | 环境约束（RabbitMQ `FailedToStart`） |
 | `agent-api/harness-login.test.ts: T-HGG-CLOUD` | `UNKNOWN` ≠ `LOGGED_IN`（无真实 KIMI_CODE harness） | 环境约束 |
-| `agent-api/auth-oauth.test.ts: T-OA-API9` | admin-api `createAdminBindTicket` 报 `Connection is closed.` | 待复核（admin-api Redis 重连策略） |
+| `agent-api/workflow-interrupt-retry.test.ts: T-WFIR6` | `Timeout waiting for scan A retry resume`（约 45s） | 长套件负载时序 flake |
+| `agent-api/workflow-interrupt-retry.test.ts: T-WFIR7` | `Timeout waiting for scan B reschedule` | 长套件负载时序 flake |
 
-最终结论：
+对 T-WFIR6/7 的补充验证：
 
-- **代码/测试修复目标达成**：原 31 个失败全部消除，GitHub mock 套件参与后仍无代码层失败。
-- 剩余 4 项中 3 项为明确环境约束（RabbitMQ 2 + KIMI 1）；`T-OA-API9` 定位为 **admin-api / agent-api / controller-api 三处同款 Redis 重连缺陷**（`middleware/redis.ts`: `retryStrategy` 在 `times > 3` 时 `return null`，Redis 启动未就绪或瞬断超过约 1.2s 后该进程 Redis 能力长期不可用，直到重启），属**产品健壮性待评估**，非测试缺陷；影响面分别为 OAuth 一次性票据、会话命令/版本缓存、会话与控制器命令转发。
-- **E2E 已具备启动条件**：`BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537`。
+- 同一实例上干净重启 agent-api 后，定向 `-t "T-WFIR6|T-WFIR7"` **repeat ×3 = 6/6 全绿**（`/tmp/opencode/api-wfir-repeat3-afterrestart.log`）。
+- agent-api 日志确认 `interrupt-retry-scheduler scheduler-started, pollIntervalMs: 30000`，无 Redis/Mongo 错误。
+- 因此判定为**长套件负载下调度扫描时序抖动**（定向稳定、全量偶发），不是确定性产品缺陷；按已知 flake 记录，不阻塞阶段 3。
+
+其他复验结果：
+
+- **`T-OA-API9` 已转绿**（PR #703 admin-api Redis 接线修复）：定向 `1 passed | 19 skipped`。
+- PR #704 修复的 SSE 初始 status 回归：`session.test.ts` **66 passed**、`session-sse.test.ts` **40 passed**。
+- 原 31 个失败中，**代码/测试层 28 项已消除**；剩余 3 项为环境约束（RabbitMQ 2、KIMI 1），不计入代码缺陷。
 
 ## 阶段 3：E2E 测试结果
+
+> 本节记录**首次 smoke 基线（历史）**；修复后的最终门禁结果见下方「阶段 3 终验（PR #702 / #703 修复后）」。
 
 ### 执行环境
 
@@ -268,19 +276,53 @@ type: Permanent
 - **定性**：产品功能入口存在（导航轨可聚焦主机与网关），失败为 **E2E 测试代码未跟随导航改版更新选择器**，不是产品缺陷、也不是环境问题。
 - **其余 24 个 smoke 用例全部通过**，覆盖登录、首页、知识库、权限提醒、会话归档、会话聊天、设置（控制器 / 自定义 MCP / Valut / 工作区 / LLM）、工作流、多租户工作区、后台登录 / 镜像 / 计费 / 模型配置 / 团队租户 / 租户开户等黄金路径。
 
-### 阶段 3 结论
+### 阶段 3 终验（PR #702 / #703 / #704 修复后）
 
-- 类型检查通过；smoke 功能路径 24/25 通过，唯一失败为测试选择器过时。
-- 按「失败即停」门禁未执行全量 E2E，也未修改任何代码/测试/配置。
-- **E2E 暂未达标**：需 developer 更新 `cloud-host.spec.ts` 的导航入口（改为点击导航轨「聚焦主机与网关分区」后再操作），重跑 smoke 全绿后，再执行 `isolated + serial` 全量。
+- **严格门禁（1 worker）全部通过**：
+  - `test:smoke`：**25 passed / 0 failed**
+  - `playwright test --project=isolated --workers=1`：**261 passed / 0 failed / 1 skipped**（21.0m）
+  - `playwright test --project=serial --workers=1`：**110 passed / 0 failed / 7 skipped**（4.1m）
+  - `acp-baseline-fix.spec.ts`：**3/3 passed**（ACPB1~3，确认 SSE 修复未破坏回归）
+- **4 worker 观察**：**260 passed / 1 failed / 1 skipped**（7.7m）；唯一残余 `session-auth.spec.ts E2E-ACPAUTH1`，根因为该 spec 未使用 realtime readiness 探针（未等会话级 SSE 即 emit），属已知 readiness 类残余，不影响 1w 严格门禁结论。
+- 日志：`/tmp/opencode/e2e-smoke-pr704.log`、`e2e-pr703b-isolated-w1.log`、`e2e-serial-w1-final.log`、`e2e-isolated-w4-final.log`、`e2e-acpb-pr704.log`。
+
+阶段 3 关键修复与根因：
+
+| 问题 | 根因 | 修复 |
+|------|------|------|
+| `cloud-host` smoke 旧侧边栏「主机」选择器 | agent-web 改为「一级导航轨 + 侧边栏分区」 | PR #702：改点导航轨「聚焦主机与网关分区」，并适配费用弹窗 `^运行费用：` 锚定 |
+| 批量新 IA 失败（云存储 Settings link、RW2 strict mode、home 切换器、移动端 nav 等） | E2E 选择器未跟随改版 | PR #702：按新 IA 更新选择器；不弱化断言 |
+| AD-OA2 绑定失败（30s 无成功提示） | ① AppHost 未给 admin-api 注入 Redis（缺 `.WithReference(redis)`）→ 票据写入失败；② `ADMIN_FRONTEND_URL` 固定 `5174` → 回调跳不可达端口 | PR #703：AppHost 补 Redis 引用；dev 分支用 `adminWeb.GetEndpoint("http")` 动态覆盖；E2E 侧修 strict mode 与 OA3/OA4 夹具（#702 / #703 / 后续 commit） |
+| API `T-OA-API9` | 同上 admin-api 缺 Redis | PR #703 修复后 **1 passed** |
+| 4w 下 1–2 个不同 SSE/事件用例偶发（ACPB2/3、permission、HL、CSO2 等） | 测试在登录/打开会话后立即 emit，用户级/会话级 SSE 尚未 OPEN；并发放大窗口 | PR #703：`installRealtimeProbe` / `waitForUserStream` / `waitForSessionStream` + 瞬时 socket 错误有界重试；1w 全绿 |
+| PR #703 引入的 SSE 初始 status 事件回归 | history 与 status write 之间新增 `await findById`，首块只剩 history | PR #704：先读 history+latest，再连续 write history + status；session-sse 单测 40、session.test 66 全绿 |
+
+
+
+## 修复清单与 PR
+
+| PR | 内容 | 状态 |
+|----|------|------|
+| [#697](https://github.com/Deliay/z-agent-gear/pull/697) | 阶段 1 单测基线报告 | 已合并 |
+| [#699](https://github.com/Deliay/z-agent-gear/pull/699) | 阶段 2 API 失败 A/B/C 批：断言、常量、夹具订正 | 已合并 |
+| [#700](https://github.com/Deliay/z-agent-gear/pull/700) | 阶段 2 最终 API 报告（历史口径 1025/4/14） | 已合并 |
+| [#701](https://github.com/Deliay/z-agent-gear/pull/701) | 阶段 3 E2E smoke 基线报告 | 已合并 |
+| [#702](https://github.com/Deliay/z-agent-gear/pull/702) | E2E 新 IA 选择器、云存储/harness/worktree 夹具、cloud-host 导航、ACPB 系列 | 已合并 |
+| [#703](https://github.com/Deliay/z-agent-gear/pull/703) | **admin-api 注入 Redis**、`ADMIN_FRONTEND_URL` 动态 endpoint、E2E realtime readiness + 瞬时网络重试 | 已合并 |
+| [#704](https://github.com/Deliay/z-agent-gear/pull/704) | **SSE history/status 连续写出**，修复初始 status 首块缺失回归 | 已合并 |
+
+关键 commit：`039a303e` / `4cb7f0c9`（#699）；`2edf531b` / `03da135a` / `7e2095c9` / `3e1d9e8a`（#702）；`469a9a95` / `56e85007` / `e16dffa7` / `ff32183a` / `7aa526bd`（#703）；`062ce61f`（#704）。
 
 ## 下一步建议
 
-1. **测试代码修复（已完成，PR #699）**：版本基线 2.17.1、`PLATFORM_MCP_SERVER_NAMES`、boolean 配置值断言、GraphQL `retryPhase`、registry miss 行为等 19 项已修复并通过复验。
-2. **产品复核（已完成初判）**：原 3 个待复核项经 developer 语义订正后均通过，初判**非产品缺陷**；建议 reviewer 复核 T-WFC3 校验顺序与提案一致性（提案第 193–199 行）后关闭。
-3. **环境修复（待编排者）**：恢复 RabbitMQ（镜像 `docker.io/library/rabbitmq:4.3` 拉取/启动失败）后复跑 `admin-api/billing.test.ts`；KIMI_CODE 探测需真实 harness 环境。
-4. **产品健壮性修复（developer，待编排者裁决）**：`T-OA-API9` 暴露 `admin-api` / `agent-api` / `controller-api` 三处同款 `middleware/redis.ts` 重连缺陷（`times > 3 → return null` 永久放弃重连）。建议统一改为封顶退避（如 `min(times*200, 5000)`）+ `connectTimeout` + `error` 日志，保留显式 `closeRedis` 停止重连，并补单测；产品改动建议单开 fix 分支/PR，不并入测试修复 PR #699，并同步 `docs/knowledges/domain` 运维约束。KIMI_CODE 探测需真实 harness 环境。
-5. **阶段 3（E2E）修复与重跑**：developer 更新 `tests/e2e/src/cloud-host.spec.ts` 的主机入口（改为导航轨「聚焦主机与网关分区」）后，先重跑 `test:smoke` 全绿，再执行 `pnpm --dir tests/e2e test`（`isolated` → `serial`）全量；环境沿用 `BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537`。
+1. **测试修复（已完成）**：PR #699（API 断言/常量/夹具）+ PR #702/#703（E2E 新 IA、readiness、AD-OA2 夹具）；PR #704（SSE 写序回归）已合并。
+2. **基础设施修复（已完成）**：PR #703 为 admin-api 注入 Redis（修复 T-OA-API9 / AD-OA2 票据链路），并将 `ADMIN_FRONTEND_URL` 改为 admin-web 动态 endpoint。
+3. **剩余环境约束（非代码阻塞）**：
+   - RabbitMQ 镜像 `docker.io/library/rabbitmq:4.3` 拉取/启动失败 → `billing API-AB1/2` 仍失败，恢复 broker 后复跑即可。
+   - 无真实 KIMI_CODE harness → `T-HGG-CLOUD` 仍失败。
+   - Redis `retryStrategy`（三服务 `times > 3 → null` 永久放弃重连）仍建议单开健壮性修复。
+4. **已知残余 flake**：4 worker 下 `session-auth.spec.ts E2E-ACPAUTH1`（未用 readiness helper）；建议后续用新分支补 `openSessionPage`/`waitForSessionStream`，不改断言、不加 sleep。
+5. **门禁口径**：E2E 严格门禁采用 1 worker（isolated 261/0/1、serial 110/0/7）；4 worker 仅作稳定性观察。
 6. 后续如有人合并新代码，需基于新 commit 重跑本报告清单并更新基线表。
 
 ## 经验总结
@@ -298,3 +340,8 @@ type: Permanent
 - **Vitest 位置参数过滤并非总是生效**：本次「定向复跑」实际仍调度了全部 85 个文件；若需严格定向，建议显式 `-t` 或拆分 project，并在日志中核对文件数。
 - **E2E 选择器必须跟随信息架构改版**：导航从「侧边栏折叠分区」改为「一级导航轨 + 分区」后，`cloud-host` smoke 仍查找旧「主机」按钮而超时；改版 PR 应同步全局检索 E2E 选择器。
 - **Playwright 失败取证建议启用 `screenshot: 'only-on-failure'` 与 `trace: 'retain-on-failure'`**：本次仅有 `error-context.md`，无截图/trace，定位成本偏高。
+- **并发阶梯是区分「系统性 flake」与「确定性缺陷」的高效手段**：isolated 4w=2 fail、2w=2 fail、1w=0 fail，直接证明并发放大；随后用 readiness helper 收敛，而不是逐例加超时。
+- **区分「负载 flake」与「代码回归」要用重复实验**：T-WFIR6/7 在同代码的**首轮全量**中偶发失败；干净重启后**定向 repeat 6/6 全绿**（`/tmp/opencode/api-wfir-repeat3-afterrestart.log`），且 agent-api 日志显示 `scheduler-started`、`pollIntervalMs: 30000` 正常 → 判为长套件负载时序 flake，而非 #704 回归。
+- **Aspire `WithReference` 缺失会静默回退默认地址**：admin-api 未引用 redis 时回退 `redis://localhost:6379`，表现为 `Connection is closed`；排查时应先比对进程 env 是否真的包含 `REDIS_URI`/`ConnectionStrings__redis`，再怀疑重试策略。
+- **动态端口环境禁止写死前端回调地址**：`ADMIN_FRONTEND_URL` 固定 `5174` 导致 OIDC 回调跳不可达；dev 编排应使用 `adminWeb.GetEndpoint("http")` 动态注入。
+- **E2E realtime 断言前必须有 readiness 握手**：登录后等 `/api/user/stream`、打开会话后等 `/api/session/:id/stream`，否则事件在订阅前发出会被永久丢弃，单跑稳定、并发必 flake。
