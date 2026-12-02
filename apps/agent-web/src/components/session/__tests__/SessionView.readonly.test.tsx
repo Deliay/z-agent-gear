@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import SessionView from '../SessionView';
 import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
 import type { ControllerData, SessionData, SessionReadOnlyReason } from '../../../graphql/types';
@@ -129,6 +129,23 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
       }
     },
   );
+
+  it('T-WGRW2: WORKGROUP_MEMBER_FAILED 仍只读但放行「继续」，点击后进入继续中', () => {
+    mockQueries(
+      makeSession({ readOnlyReason: 'WORKGROUP_MEMBER_FAILED', status: 'ended' }),
+      [makeController()],
+    );
+
+    render(<SessionView sessionId="session-1" />);
+
+    expect(screen.getByTestId('session-readonly-notice')).toHaveTextContent(
+      '会话已中断，可点击「继续」恢复。',
+    );
+    expect(screen.queryByTestId('input-box')).not.toBeInTheDocument();
+    const continueButton = screen.getByRole('button', { name: '继续' });
+    fireEvent.click(continueButton);
+    expect(screen.getByRole('button', { name: '继续中...' })).toBeDisabled();
+  });
 
   it('T-WEB3 运行环境完好的会话不展示只读提示条，输入框与「继续」可用', () => {
     mockQueries(makeSession({ readOnlyReason: null }), [makeController()]);

@@ -42,6 +42,8 @@ export interface WorkgroupMemberData {
   state: WorkgroupMemberState;
   /** 当前会话（销毁后保留供只读回看） */
   sessionId: string | null;
+  /** 会话拉起失败 / 意外失效原因（FAILED 时非空，恢复成功后清空） */
+  failReason?: string | null;
   /** 成员级配置快照；null = 完整继承组默认 */
   agentConfig: WorkgroupMemberAgentConfigData | null;
   createdAt: string;
@@ -69,6 +71,8 @@ export interface WorkgroupData {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
+  /** 建组时冻结的 Worktree 选项（false = 全部成员共享项目工作区目录） */
+  initNewWorktree: boolean;
   createdAt: string;
   /** 发给 @人类（含广播）且未读的消息数 */
   unreadForHuman: number;
@@ -131,6 +135,7 @@ const WORKGROUP_MEMBER_FIELDS = gql`
     statusDescription
     state
     sessionId
+    failReason
     agentConfig {
       acpServerType
       modeId
@@ -161,6 +166,7 @@ const WORKGROUP_FIELDS = gql`
     status
     controllerId
     workspaceId
+    initNewWorktree
     createdAt
     unreadForHuman
     members {
@@ -346,6 +352,8 @@ export interface CreateWorkgroupInputData {
   controllerWorkspaceId: string;
   modeId?: string | null;
   modelId?: string | null;
+  /** 每个成员独立 Worktree（缺省 true；false = 全部成员共享项目工作区目录，仅创建时生效） */
+  initNewWorktree?: boolean | null;
 }
 
 export interface WorkgroupMessageInputData {

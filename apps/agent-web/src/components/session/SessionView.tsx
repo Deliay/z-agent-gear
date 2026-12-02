@@ -107,6 +107,7 @@ const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   CONTROLLER_MISSING: '控制器已不存在，会话记录仅供只读回看。',
   CLOUD_HOST_DESTROYED: '云电脑已销毁，会话记录仅供只读回看。',
   WORKGROUP_MEMBER_DESTROYED: '角色已销毁，会话记录仅供只读回看。',
+  WORKGROUP_MEMBER_FAILED: '会话已中断，可点击「继续」恢复。',
   WORKGROUP_ARCHIVED: '工作组已归档，会话记录仅供只读回看。',
 };
 
@@ -921,6 +922,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         capabilities={capabilities}
         capabilitySession={sessionData?.session ?? null}
         readOnly={readOnly}
+        readOnlyReason={readOnlyReason}
         onExport={handleExportThread}
         onLogout={handleLogout}
         loggingOut={loggingOut}

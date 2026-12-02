@@ -17,7 +17,7 @@ import { AgentCapabilityPanel } from './AgentCapabilityPanel';
 import SessionAuthPopover from './SessionAuthPopover';
 import { AGENT_FEATURE_ORDER } from '../../constants/agentFeatures';
 import type { AgentCapabilitiesController } from '../../hooks/useAgentCapabilities';
-import type { SessionData, AuthMethodInfoData } from '../../graphql/types';
+import type { SessionData, AuthMethodInfoData, SessionReadOnlyReason } from '../../graphql/types';
 import { harnessLabel } from '../../lib/harness-labels';
 import { cn } from '../../lib/utils';
 import type { SplitMode } from '../../lib/split-prefs';
@@ -65,8 +65,10 @@ interface SessionHeaderProps {
   capabilities?: AgentCapabilitiesController;
   /** 能力面板数据源（完整 Session，含快照与 features） */
   capabilitySession?: SessionData | null;
-  /** 统一只读（readOnlyReason 非空）：隐藏「继续」/恢复入口 */
+  /** 统一只读（readOnlyReason 非空）：隐藏「继续」/恢复入口（WORKGROUP_MEMBER_FAILED 例外放行） */
   readOnly?: boolean;
+  /** 只读原因（服务端权威判定）：WORKGROUP_MEMBER_FAILED 时仍允许「继续」 */
+  readOnlyReason?: SessionReadOnlyReason | null;
   /** 导出对话为 Markdown */
   onExport?: () => void;
   /** 归档/取消归档；不传则不渲染入口（工作流节点会话由上层不传） */
@@ -99,7 +101,7 @@ interface SessionHeaderProps {
   workspaceName?: string | null;
 }
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -115,7 +117,10 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
 
   const showSplitOptions = Boolean(onSplitModeChange && splitMode);
   const showClose = status !== 'ended' && status !== 'creating' && status !== 'disconnected' && !resuming;
-  const showContinue = (status === 'ended' || status === 'disconnected' || resuming) && !readOnly;
+  const allowContinueWhileReadOnly = readOnlyReason === 'WORKGROUP_MEMBER_FAILED';
+  const showContinue =
+    (status === 'ended' || status === 'disconnected' || resuming || allowContinueWhileReadOnly) &&
+    (!readOnly || allowContinueWhileReadOnly);
   const statusLabel = STATUS_LABELS[status] ?? status;
   const branchLabel = session?.worktreeBranch ?? null;
   const isPositiveStatus = status === 'running' || status === 'idling';

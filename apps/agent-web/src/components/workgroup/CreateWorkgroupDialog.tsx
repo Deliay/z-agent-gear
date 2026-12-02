@@ -49,6 +49,7 @@ export default function CreateWorkgroupDialog({
   const [controllerWorkspaceId, setControllerWorkspaceId] = useState('');
   const [modeId, setModeId] = useState('');
   const [modelId, setModelId] = useState('');
+  const [initNewWorktree, setInitNewWorktree] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -138,6 +139,7 @@ export default function CreateWorkgroupDialog({
             controllerWorkspaceId,
             modeId: modeId || null,
             modelId: modelId || null,
+            initNewWorktree,
           },
         },
       });
@@ -323,6 +325,24 @@ export default function CreateWorkgroupDialog({
               </select>
             </div>
           </div>
+
+          <label className="flex min-w-0 items-start gap-2 rounded-md border border-border p-3 text-sm text-card-foreground">
+            <input
+              type="checkbox"
+              aria-label="每个成员独立 Worktree"
+              data-testid="create-workgroup-init-new-worktree"
+              className="mt-0.5 size-4 shrink-0 rounded border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              checked={initNewWorktree}
+              onChange={(event) => setInitNewWorktree(event.target.checked)}
+            />
+            <span className="min-w-0">
+              <span className="block font-medium">每个成员独立 Worktree</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                默认每个成员在自己的独立工作副本中工作。取消勾选后全部成员直接使用所选项目工作区目录，
+                成员并行改动可能相互干扰；该选项仅创建时生效，创建后不可修改。
+              </span>
+            </span>
+          </label>
 
           {error && (
             <p role="alert" data-testid="create-workgroup-error" className="text-sm text-destructive-text">

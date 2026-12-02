@@ -688,6 +688,7 @@ export type SessionReadOnlyReason =
   | 'CONTROLLER_MISSING'
   | 'CLOUD_HOST_DESTROYED'
   | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_MEMBER_FAILED'
   | 'WORKGROUP_ARCHIVED'
 
 export interface SessionData {

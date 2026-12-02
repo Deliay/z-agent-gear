@@ -877,6 +877,7 @@ export type CreateWorkgroupInput = {
   controllerId: Scalars['ID']['input'];
   controllerWorkspaceId: Scalars['ID']['input'];
   goal: Scalars['String']['input'];
+  initNewWorktree?: InputMaybe<Scalars['Boolean']['input']>;
   modeId?: InputMaybe<Scalars['String']['input']>;
   modelId?: InputMaybe<Scalars['String']['input']>;
   name: Scalars['String']['input'];
@@ -3135,6 +3136,7 @@ export type SessionReadOnlyReason =
   | 'CONTROLLER_MISSING'
   | 'WORKGROUP_ARCHIVED'
   | 'WORKGROUP_MEMBER_DESTROYED'
+  | 'WORKGROUP_MEMBER_FAILED'
   | 'WORKSPACE_MISSING';
 
 export type SessionReview = {
@@ -3528,6 +3530,7 @@ export type Workgroup = {
   controllerId: Scalars['ID']['output'];
   createdAt: Scalars['String']['output'];
   id: Scalars['ID']['output'];
+  initNewWorktree: Scalars['Boolean']['output'];
   members: Array<WorkgroupMember>;
   messages: Array<WorkgroupMessage>;
   name: Scalars['String']['output'];
@@ -3541,6 +3544,7 @@ export type WorkgroupMember = {
   agentConfig?: Maybe<WorkgroupMemberAgentConfig>;
   createdAt: Scalars['String']['output'];
   destroyedAt?: Maybe<Scalars['String']['output']>;
+  failReason?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   kind: WorkgroupMemberKind;
   sessionId?: Maybe<Scalars['ID']['output']>;
