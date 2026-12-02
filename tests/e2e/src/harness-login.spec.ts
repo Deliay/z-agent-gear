@@ -34,7 +34,11 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
   await page.click('button[type="submit"]');
-  await page.locator('nav[aria-label="侧边栏导航"]').waitFor({ timeout: 10000 });
+  // 桌面端为侧边栏导航；移动端（< md）为底部主导航，登录后二者必居其一
+  await page
+    .locator('nav[aria-label="侧边栏导航"]')
+    .or(page.locator('nav[aria-label="移动端主导航"]'))
+    .waitFor({ timeout: 10000 });
 }
 
 async function createControllerKey(
@@ -330,8 +334,10 @@ test.describe('Harness 登录作为设置项（Issue #633）', () => {
       });
 
       // 1) 立即登录 → 弹窗呈现设备码
-      const firstRequired = new Promise<{ requestId: string }>((resolve) => {
-        controller.socket.once('harness:login:required', resolve);
+      // 监听控制器侧收到的 start（服务端 → 控制器）；控制器自己 emit 的 required
+      // 会发给服务端再转发给前端，控制器 socket 自身收不到，不能作为 requestId 来源。
+      const firstStart = new Promise<{ requestId: string }>((resolve) => {
+        controller.socket.once('harness:login:start', resolve);
       });
       await section.getByRole('button', { name: '立即登录' }).click();
       const dialog = page.getByRole('dialog');
@@ -340,7 +346,7 @@ test.describe('Harness 登录作为设置项（Issue #633）', () => {
       });
       await expect(dialog.getByTestId('harness-login-url')).toHaveText(LOGIN_URL);
       await expect(dialog.getByTestId('harness-login-code')).toHaveText(LOGIN_CODE);
-      const firstRequest = await firstRequired;
+      const firstRequest = await firstStart;
 
       // 2) 关闭弹窗 = 取消：控制器收到 harness:login:cancel
       const cancelEvent = new Promise<{ requestId: string }>((resolve) => {
@@ -355,14 +361,14 @@ test.describe('Harness 登录作为设置项（Issue #633）', () => {
       });
 
       // 3) 取消后立即可重试（不被 login already in progress 拒绝）
-      const secondRequired = new Promise<{ requestId: string }>((resolve) => {
-        controller.socket.once('harness:login:required', resolve);
+      const secondStart = new Promise<{ requestId: string }>((resolve) => {
+        controller.socket.once('harness:login:start', resolve);
       });
       await section.getByRole('button', { name: '立即登录' }).click();
       await expect(dialog.getByRole('heading', { name: 'Kimi Code 需要登录' })).toBeVisible({
         timeout: 15000,
       });
-      const secondRequest = await secondRequired;
+      const secondRequest = await secondStart;
 
       // 4) 登录成功 → 弹窗关闭 + 设置页状态自动刷新为已登录（无需手点刷新）
       kimiStatus = 'logged_in';
