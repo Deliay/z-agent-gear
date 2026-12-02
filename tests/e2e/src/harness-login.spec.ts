@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { io as SocketIOClient, type Socket } from 'socket.io-client';
-import { registerUser } from './helpers';
+import { registerUser, installRealtimeProbe, waitForUserStream } from './helpers';
 
 // Kimi Code（Harness）登录引导 E2E（T-E-HL1~7）。
 // fake controller 注入 `harness:login:required/succeeded/failed` 驱动全局弹窗；
@@ -30,6 +30,7 @@ interface FakeController {
 }
 
 async function loginViaUI(page: import('@playwright/test').Page, username: string) {
+  await installRealtimeProbe(page);
   await page.goto('/login');
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
@@ -39,6 +40,7 @@ async function loginViaUI(page: import('@playwright/test').Page, username: strin
     .locator('nav[aria-label="侧边栏导航"]')
     .or(page.locator('nav[aria-label="移动端主导航"]'))
     .waitFor({ timeout: 10000 });
+  await waitForUserStream(page);
 }
 
 async function createControllerKey(
@@ -121,14 +123,8 @@ async function setup(page: import('@playwright/test').Page): Promise<{
   const { token, username } = await registerUser(page);
   const rawKey = await createControllerKey(page, token);
   const controller = await registerController(rawKey);
-  // 用户级 SSE 是登录引导的唯一即时通道：等流建立（响应头到达）后再 emit，
-  // 避免「事件已广播、连接尚未登记」导致弹窗偶发不出现。条件等待，不用 sleep。
-  const userStreamReady = page.waitForResponse(
-    (response) => response.url().includes('/api/user/stream') && response.status() === 200,
-    { timeout: 15000 },
-  );
+  // 用户级 SSE 是登录引导的唯一即时通道：loginViaUI 已等待流就绪后再返回
   await loginViaUI(page, username);
-  await userStreamReady;
   return { token, controller, requestId: `hl_e2e_${Date.now()}` };
 }
 

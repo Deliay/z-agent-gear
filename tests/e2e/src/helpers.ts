@@ -433,12 +433,89 @@ export function registerController(
   });
 }
 
+/**
+ * 在页面文档加载前注入 EventSource 观测器（必须早于应用创建连接，通常由 loginViaUI 调用）。
+ * 仅用于 E2E readiness 判定，不改变应用行为。
+ */
+export async function installRealtimeProbe(page: import('@playwright/test').Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __zagStreams?: Array<{ url: string; source: EventSource }>;
+      EventSource: typeof EventSource;
+    };
+    if (w.__zagStreams) return;
+    w.__zagStreams = [];
+    const Original = w.EventSource;
+    class ProbedEventSource extends Original {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        w.__zagStreams!.push({ url: String(url), source: this });
+      }
+    }
+    w.EventSource = ProbedEventSource;
+  });
+}
+
+/** 等待用户级 SSE（/api/user/stream）进入 OPEN；事件类用例 emit 前的就绪条件。 */
+export async function waitForUserStream(
+  page: import('@playwright/test').Page,
+  timeoutMs = 15000,
+): Promise<void> {
+  await page.waitForFunction(
+    () => {
+      const streams = (window as unknown as {
+        __zagStreams?: Array<{ url: string; source: EventSource }>;
+      }).__zagStreams;
+      return Boolean(
+        streams?.some(
+          (entry) => entry.url.includes('/api/user/stream') && entry.source.readyState === 1,
+        ),
+      );
+    },
+    undefined,
+    { timeout: timeoutMs },
+  );
+}
+
+/** 等待会话级 SSE（/api/session/:id/stream）进入 OPEN。 */
+export async function waitForSessionStream(
+  page: import('@playwright/test').Page,
+  sessionId: string,
+  timeoutMs = 15000,
+): Promise<void> {
+  await page.waitForFunction(
+    (id) => {
+      const streams = (window as unknown as {
+        __zagStreams?: Array<{ url: string; source: EventSource }>;
+      }).__zagStreams;
+      return Boolean(
+        streams?.some(
+          (entry) =>
+            entry.url.includes(`/api/session/${id}/stream`) && entry.source.readyState === 1,
+        ),
+      );
+    },
+    sessionId,
+    { timeout: timeoutMs },
+  );
+}
+
+/** 可重试的瞬时网络错误（轮询 helper 用；最终仍按 deadline 失败，不吞真实错误）。 */
+export function isTransientNetworkError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|net::ERR_/i.test(message);
+}
+
 export async function loginViaUI(page: import('@playwright/test').Page, username: string) {
+  // 实时通道观测器必须在首次导航前注入
+  await installRealtimeProbe(page);
   await page.goto('/login');
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
   await page.click('button[type="submit"]');
   await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 10000 });
+  // 用户级 SSE 是权限/登录引导等即时事件唯一通道：就绪后再返回，避免用例 emit 早于订阅
+  await waitForUserStream(page);
 }
 
 export async function createWorkspace(page: import('@playwright/test').Page, controllerId: string, path: string, token: string): Promise<{ id: string }> {
