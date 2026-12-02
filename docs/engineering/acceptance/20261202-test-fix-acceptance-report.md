@@ -240,7 +240,7 @@ type: Permanent
 
 - **`T-OA-API9` 已转绿**（PR #703 admin-api Redis 接线修复）：定向 `1 passed | 19 skipped`。
 - PR #704 修复的 SSE 初始 status 回归：`session.test.ts` **66 passed**、`session-sse.test.ts` **40 passed**。
-- 原阶段 2 的 31 个失败已全部消除。
+- 原 31 个失败中，**代码/测试层 28 项已消除**；剩余 3 项为环境约束（RabbitMQ 2、KIMI 1），不计入代码缺陷。
 
 ## 阶段 3：E2E 测试结果
 
@@ -305,7 +305,7 @@ type: Permanent
 |----|------|------|
 | [#697](https://github.com/Deliay/z-agent-gear/pull/697) | 阶段 1 单测基线报告 | 已合并 |
 | [#699](https://github.com/Deliay/z-agent-gear/pull/699) | 阶段 2 API 失败 A/B/C 批：断言、常量、夹具订正 | 已合并 |
-| [#700](https://github.com/Deliay/z-agent-gear/pull/700) | 阶段 2 最终 API 报告（1025/4/14） | 已合并 |
+| [#700](https://github.com/Deliay/z-agent-gear/pull/700) | 阶段 2 最终 API 报告（历史口径 1025/4/14） | 已合并 |
 | [#701](https://github.com/Deliay/z-agent-gear/pull/701) | 阶段 3 E2E smoke 基线报告 | 已合并 |
 | [#702](https://github.com/Deliay/z-agent-gear/pull/702) | E2E 新 IA 选择器、云存储/harness/worktree 夹具、cloud-host 导航、ACPB 系列 | 已合并 |
 | [#703](https://github.com/Deliay/z-agent-gear/pull/703) | **admin-api 注入 Redis**、`ADMIN_FRONTEND_URL` 动态 endpoint、E2E realtime readiness + 瞬时网络重试 | 已合并 |
@@ -341,7 +341,7 @@ type: Permanent
 - **E2E 选择器必须跟随信息架构改版**：导航从「侧边栏折叠分区」改为「一级导航轨 + 分区」后，`cloud-host` smoke 仍查找旧「主机」按钮而超时；改版 PR 应同步全局检索 E2E 选择器。
 - **Playwright 失败取证建议启用 `screenshot: 'only-on-failure'` 与 `trace: 'retain-on-failure'`**：本次仅有 `error-context.md`，无截图/trace，定位成本偏高。
 - **并发阶梯是区分「系统性 flake」与「确定性缺陷」的高效手段**：isolated 4w=2 fail、2w=2 fail、1w=0 fail，直接证明并发放大；随后用 readiness helper 收敛，而不是逐例加超时。
-- **区分「启动态」与「代码回归」要用干净重启 + 重复实验**：T-WFIR6/7 在同代码重启首轮 5/6 失败，干净重启后 repeat 6/6 全绿，且 agent-api 日志显示 `scheduler-started` 正常 → 判为启动态时序，而非 #704 回归。
+- **区分「负载 flake」与「代码回归」要用重复实验**：T-WFIR6/7 在同代码的**首轮全量**中偶发失败；干净重启后**定向 repeat 6/6 全绿**（`/tmp/opencode/api-wfir-repeat3-afterrestart.log`），且 agent-api 日志显示 `scheduler-started`、`pollIntervalMs: 30000` 正常 → 判为长套件负载时序 flake，而非 #704 回归。
 - **Aspire `WithReference` 缺失会静默回退默认地址**：admin-api 未引用 redis 时回退 `redis://localhost:6379`，表现为 `Connection is closed`；排查时应先比对进程 env 是否真的包含 `REDIS_URI`/`ConnectionStrings__redis`，再怀疑重试策略。
 - **动态端口环境禁止写死前端回调地址**：`ADMIN_FRONTEND_URL` 固定 `5174` 导致 OIDC 回调跳不可达；dev 编排应使用 `adminWeb.GetEndpoint("http")` 动态注入。
 - **E2E realtime 断言前必须有 readiness 握手**：登录后等 `/api/user/stream`、打开会话后等 `/api/session/:id/stream`，否则事件在订阅前发出会被永久丢弃，单跑稳定、并发必 flake。
