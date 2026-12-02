@@ -44,64 +44,96 @@ export class SessionSSEService {
       res.write(`data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`);
     }, 30000);
 
+    let subscriber: ReturnType<ReturnType<typeof getRedisClient>['duplicate']> | null = null;
+    let cleanedUp = false;
+    const cleanup = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearInterval(heartbeat);
+      // 身份校验：同 key 可能已被新连接接管，只有仍指向本 res 时才删除
+      if (connections.get(connectionId)?.res === res) {
+        connections.delete(connectionId);
+      }
+      if (subscriber) {
+        try {
+          void Promise.resolve(subscriber.unsubscribe()).catch(() => undefined);
+        } catch {
+          // 订阅可能已断开：忽略
+        }
+        subscriber.quit();
+        subscriber = null;
+      }
+    };
+
+    // 同 key 重连：先回收旧连接的 heartbeat/映射（旧响应仍打开但不再接收广播）
+    const previous = connections.get(connectionId);
+    if (previous && previous.res !== res) {
+      clearInterval(previous.heartbeat);
+      connections.delete(connectionId);
+      try {
+        previous.res.end();
+      } catch {
+        // 旧连接可能已关闭：忽略
+      }
+    }
+
     connections.set(connectionId, {
       res,
       sessionId,
       userId,
       heartbeat,
     });
+    // 注册即挂 cleanup：后续任一 await 抛错也不会遗留 heartbeat / connections 条目
+    res.on('close', cleanup);
 
-    // Send history messages
-    const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
-    res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
+    try {
+      // Send history messages
+      const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
+      res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
 
-    // Send current status：注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
-    const latest = (await sessionService.findById(sessionId, userId)) ?? session;
-    const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
-    if (typeof latest.title === 'string' && latest.title) statusPayload.title = latest.title;
-    if (Array.isArray(latest.modes) && latest.modes.length) statusPayload.modes = latest.modes;
-    if (latest.currentModeId) statusPayload.currentModeId = latest.currentModeId;
-    if (latest.currentModel) statusPayload.currentModel = latest.currentModel;
-    if (Array.isArray(latest.availableModels) && latest.availableModels.length) statusPayload.availableModels = latest.availableModels;
-    if (latest.currentModelId) statusPayload.currentModelId = latest.currentModelId;
-    res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
+      // Send current status：注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
+      const latest = (await sessionService.findById(sessionId, userId)) ?? session;
+      const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
+      if (typeof latest.title === 'string' && latest.title) statusPayload.title = latest.title;
+      if (Array.isArray(latest.modes) && latest.modes.length) statusPayload.modes = latest.modes;
+      if (latest.currentModeId) statusPayload.currentModeId = latest.currentModeId;
+      if (latest.currentModel) statusPayload.currentModel = latest.currentModel;
+      if (Array.isArray(latest.availableModels) && latest.availableModels.length) statusPayload.availableModels = latest.availableModels;
+      if (latest.currentModelId) statusPayload.currentModelId = latest.currentModelId;
+      res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
 
-    // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
-    // 保证晚订阅客户端最终拿到最新标题（不依赖前端比较时间）。
-    const afterStatus = await sessionService.findById(sessionId, userId);
-    const afterTitle = (afterStatus as { title?: unknown } | null)?.title;
-    if (typeof afterTitle === 'string' && afterTitle && afterTitle !== statusPayload.title) {
-      this.broadcastTitleChanged(sessionId, afterTitle);
-    }
-
-    // Subscribe to global message channel and filter by sessionId
-    const redis = getRedisClient();
-    const subscriber = redis.duplicate();
-    await subscriber.subscribe('session:message');
-
-    subscriber.on('message', (channel, message) => {
-      if (channel === 'session:message') {
-        try {
-          const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
-          if (data.sessionId === sessionId) {
-            res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
-          }
-        } catch {
-          // ignore parse errors
-        }
+      // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
+      // 保证晚订阅客户端最终拿到最新标题（不依赖前端比较时间）。
+      const afterStatus = await sessionService.findById(sessionId, userId);
+      const afterTitle = (afterStatus as { title?: unknown } | null)?.title;
+      if (typeof afterTitle === 'string' && afterTitle && afterTitle !== statusPayload.title) {
+        this.broadcastTitleChanged(sessionId, afterTitle);
       }
-    });
 
-    // Ensure global status subscriber is running
-    this.ensureGlobalStatusSubscriber();
+      // Subscribe to global message channel and filter by sessionId
+      const redis = getRedisClient();
+      subscriber = redis.duplicate();
+      await subscriber.subscribe('session:message');
 
-    // Clean up on connection close
-    res.on('close', () => {
-      clearInterval(heartbeat);
-      subscriber.unsubscribe();
-      subscriber.quit();
-      connections.delete(connectionId);
-    });
+      subscriber.on('message', (channel, message) => {
+        if (channel === 'session:message') {
+          try {
+            const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
+            if (data.sessionId === sessionId) {
+              res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
+            }
+          } catch {
+            // ignore parse errors
+          }
+        }
+      });
+
+      // Ensure global status subscriber is running
+      this.ensureGlobalStatusSubscriber();
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
   }
 
   /**
