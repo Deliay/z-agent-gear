@@ -5,7 +5,7 @@ type: Permanent
 
 # 修复测试项目 验收报告
 
-> **状态**: 阶段 1（单元测试基线）已完成，7 个项目全绿（7743 passed / 1 skipped / 0 failed）；阶段 2（API 集成测试）基线 981 passed / 31 failed / 31 skipped，经 PR #699 修复并在新 Aspire 实例上最终全量复跑为 **1025 passed / 4 failed / 14 skipped**，原 31 个失败全部消除；剩余 4 项为 RabbitMQ 2、KIMI_CODE 1、admin-api Redis 重连策略待复核 1，**已具备 E2E 启动条件**；阶段 3（E2E）未开始。
+> **状态**: 阶段 1（单元测试基线）已完成，7 个项目全绿（7743 passed / 1 skipped / 0 failed）；阶段 2（API 集成测试）基线 981 passed / 31 failed / 31 skipped，经 PR #699 修复并在新 Aspire 实例上最终全量复跑为 **1025 passed / 4 failed / 14 skipped**，原 31 个失败全部消除；剩余 4 项为 RabbitMQ 2、KIMI_CODE 1、admin-api Redis 重连策略待复核 1。阶段 3（E2E）已执行：typecheck 通过，**smoke 24 passed / 1 failed**，失败为 `cloud-host` smoke 的导航选择器过时（测试代码缺陷），按门禁停止全量，待修复后重跑 smoke。
 
 ## 关联信息
 
@@ -13,7 +13,7 @@ type: Permanent
 |------|------|
 | 关联 PR | 阶段 1：[#697](https://github.com/Deliay/z-agent-gear/pull/697)（已合并）；阶段 2 报告：[#698](https://github.com/Deliay/z-agent-gear/pull/698)；阶段 2 测试修复：[#699](https://github.com/Deliay/z-agent-gear/pull/699) |
 | 报告分支 | 阶段 1：`docs/20261202-test-fix-acceptance-report`；阶段 2：`test/api-stage2-baseline`；复验对象：`fix/api-stage2-tests` |
-| 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `fix/api-stage2-tests` @ `07544602`（复验）/ `main` @ `742d8bc3`（最终全量） |
+| 基线分支 / commit | `main` @ `def72cac`（阶段 1）/ `main` @ `b2ac3c08`（阶段 2 起始）/ `fix/api-stage2-tests` @ `07544602`（复验）/ `main` @ `742d8bc3`（阶段 2 最终）/ `main` @ `bbcc8eda`（阶段 3 E2E 起始） |
 | 验收日期 | 2026-12-02 |
 | 工作目录 | `/home/worker/workspace/Deliay/z-agent-gear` |
 | 验证范围 | 阶段 1：各项目单元测试；阶段 2：`tests/api` 集成测试（阶段 3 E2E 未执行） |
@@ -236,13 +236,51 @@ type: Permanent
 - 剩余 4 项中 3 项为明确环境约束（RabbitMQ 2 + KIMI 1）；`T-OA-API9` 定位为 **admin-api / agent-api / controller-api 三处同款 Redis 重连缺陷**（`middleware/redis.ts`: `retryStrategy` 在 `times > 3` 时 `return null`，Redis 启动未就绪或瞬断超过约 1.2s 后该进程 Redis 能力长期不可用，直到重启），属**产品健壮性待评估**，非测试缺陷；影响面分别为 OAuth 一次性票据、会话命令/版本缓存、会话与控制器命令转发。
 - **E2E 已具备启动条件**：`BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537`。
 
+## 阶段 3：E2E 测试结果
+
+### 执行环境
+
+- 复用阶段 2 最终实例（未重启 Aspire）：`BASE_URL=http://localhost:43073`（agent-web）、`ADMIN_WEB_URL=http://localhost:42537`（admin-web）、`API_URL=http://localhost:10001/graphql`、`ADMIN_API_URL=http://localhost:10003/graphql`、`CONTROLLER_API_URL=http://localhost:45963`、`CLOUD_CONTROLLER_URL=http://localhost:10004`。
+- 其余 env 键：`INTERNAL_API_TOKEN`、`ADMIN_INITIAL_PASSWORD`、`MONGODB_URI`（40179，含 `tlsAllowInvalidCertificates=true`）、`REDIS_URL`（42983，正确密码）、`NODE_TLS_REJECT_UNAUTHORIZED`、`HARNESS_ENABLED=true`、`EVENT_CALLBACK_TOKEN`、`GITHUB_WEBHOOK_SECRET`。
+- 执行顺序严格按门禁：typecheck → smoke → 全量；**smoke 失败即停**，未运行 `isolated + serial` 全量。
+
+### 结果汇总
+
+| 步骤 | 命令 | 结果 | 耗时 |
+|------|------|------|------|
+| 类型检查 | `pnpm --dir tests/e2e run typecheck` | ✅ `tsc --noEmit` 退出码 0 | — |
+| Smoke 门禁 | `pnpm --dir tests/e2e run test:smoke` | ❌ 24 passed / 1 failed（25） | 约 1.8 分钟 |
+| 全量 E2E | `pnpm --dir tests/e2e test` | ⏸ 未执行（门禁失败即停） | — |
+
+日志：`/tmp/opencode/e2e-smoke.log`。
+
+### 失败用例
+
+| # | 文件:用例 | 错误摘要 | 分类 | 修复归属 |
+|---|-----------|----------|------|----------|
+| 1 | `tests/e2e/src/cloud-host.spec.ts: E2E-39/41 收费详情展示且余额不足不前置禁用创建`（`[serial]` @smoke） | `TimeoutError: locator.getAttribute: Timeout 10000ms exceeded`，等待 `nav[aria-label="侧边栏导航"]` 内 `button` 名称 `/^主机/` | 测试代码缺陷（E2E 导航选择器过时） | developer-测试 |
+
+### 失败分析与初步结论
+
+- **根因**：`cloud-host.spec.ts` 的 `expandHosts()` 仍按旧信息架构在侧边栏内查找可折叠的「主机」分区；当前 agent-web 已改为「一级导航轨 + 侧边栏分区」结构——主机入口在导航轨的「聚焦主机与网关分区」按钮，侧边栏此时仅显示「会话 / 已归档」。
+- **证据**：Playwright `error-context.md` 页面快照显示导航轨含 `button "聚焦主机与网关分区"`，而 `navigation "侧边栏导航"` 中无「主机」按钮：`tests/e2e/test-results/cloud-host-Cloud-Host-E2E-E2E-39-41-收费详情展示且余额不足不前置禁用创建-serial/error-context.md`。
+- **截图**：`tests/e2e/playwright.config.ts` 未配置 `screenshot` / `trace`，本次仅生成 `error-context.md`，无 PNG 截图。
+- **定性**：产品功能入口存在（导航轨可聚焦主机与网关），失败为 **E2E 测试代码未跟随导航改版更新选择器**，不是产品缺陷、也不是环境问题。
+- **其余 24 个 smoke 用例全部通过**，覆盖登录、首页、知识库、权限提醒、会话归档、会话聊天、设置（控制器 / 自定义 MCP / Valut / 工作区 / LLM）、工作流、多租户工作区、后台登录 / 镜像 / 计费 / 模型配置 / 团队租户 / 租户开户等黄金路径。
+
+### 阶段 3 结论
+
+- 类型检查通过；smoke 功能路径 24/25 通过，唯一失败为测试选择器过时。
+- 按「失败即停」门禁未执行全量 E2E，也未修改任何代码/测试/配置。
+- **E2E 暂未达标**：需 developer 更新 `cloud-host.spec.ts` 的导航入口（改为点击导航轨「聚焦主机与网关分区」后再操作），重跑 smoke 全绿后，再执行 `isolated + serial` 全量。
+
 ## 下一步建议
 
 1. **测试代码修复（已完成，PR #699）**：版本基线 2.17.1、`PLATFORM_MCP_SERVER_NAMES`、boolean 配置值断言、GraphQL `retryPhase`、registry miss 行为等 19 项已修复并通过复验。
 2. **产品复核（已完成初判）**：原 3 个待复核项经 developer 语义订正后均通过，初判**非产品缺陷**；建议 reviewer 复核 T-WFC3 校验顺序与提案一致性（提案第 193–199 行）后关闭。
 3. **环境修复（待编排者）**：恢复 RabbitMQ（镜像 `docker.io/library/rabbitmq:4.3` 拉取/启动失败）后复跑 `admin-api/billing.test.ts`；KIMI_CODE 探测需真实 harness 环境。
 4. **产品健壮性修复（developer，待编排者裁决）**：`T-OA-API9` 暴露 `admin-api` / `agent-api` / `controller-api` 三处同款 `middleware/redis.ts` 重连缺陷（`times > 3 → return null` 永久放弃重连）。建议统一改为封顶退避（如 `min(times*200, 5000)`）+ `connectTimeout` + `error` 日志，保留显式 `closeRedis` 停止重连，并补单测；产品改动建议单开 fix 分支/PR，不并入测试修复 PR #699，并同步 `docs/knowledges/domain` 运维约束。KIMI_CODE 探测需真实 harness 环境。
-5. **阶段 3（E2E）**：已具备启动条件，可使用 `BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537` 执行 `test:smoke` → `isolated` → `serial`。
+5. **阶段 3（E2E）修复与重跑**：developer 更新 `tests/e2e/src/cloud-host.spec.ts` 的主机入口（改为导航轨「聚焦主机与网关分区」）后，先重跑 `test:smoke` 全绿，再执行 `pnpm --dir tests/e2e test`（`isolated` → `serial`）全量；环境沿用 `BASE_URL=http://localhost:43073`、`ADMIN_WEB_URL=http://localhost:42537`。
 6. 后续如有人合并新代码，需基于新 commit 重跑本报告清单并更新基线表。
 
 ## 经验总结
@@ -258,3 +296,5 @@ type: Permanent
 - **环境约束类失败要单列**：RabbitMQ 不可用导致的计费 outbox 未消费、Redis 瞬时断连、缺少真实 harness 等，不应与产品/测试缺陷混在同一结论里。
 - **连接串密码必须逐字符核对**：本次 `REDIS_URL` 密码大小写/顺序笔误（`mXv` vs `MvX`）只表现为 `Connection is closed`/`WRONGPASS`，肉眼难辨；应先 `PING` 实测并对照被测进程 env，不要仅凭消息转述下结论，否则会把配置错误误判为「长套件连接断开」。
 - **Vitest 位置参数过滤并非总是生效**：本次「定向复跑」实际仍调度了全部 85 个文件；若需严格定向，建议显式 `-t` 或拆分 project，并在日志中核对文件数。
+- **E2E 选择器必须跟随信息架构改版**：导航从「侧边栏折叠分区」改为「一级导航轨 + 分区」后，`cloud-host` smoke 仍查找旧「主机」按钮而超时；改版 PR 应同步全局检索 E2E 选择器。
+- **Playwright 失败取证建议启用 `screenshot: 'only-on-failure'` 与 `trace: 'retain-on-failure'`**：本次仅有 `error-context.md`，无截图/trace，定位成本偏高。
