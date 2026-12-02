@@ -196,8 +196,8 @@ describe('Session content preview API (T-API-PARTS1~3, T-API-FC1~3)', () => {
     expect(json.errors?.[0]?.message).toContain('Session not found');
   });
 
-  it('T-API-FC3 控制器离线超时文案', async () => {
-    // 无在线 controller：轮询超时后返回统一文案
+  it('T-API-FC3 控制器离线/文件读取超时统一文案', async () => {
+    // fake 控制器在线但不响应 fs 读请求：轮询超时后返回与离线相同的统一文案
     const res = await gqlRequest(FILE_CONTENT, { sessionId, path: 'src/a.ts' }, token);
     const json = await res.json();
     expect(json.errors?.[0]?.message).toBe('Controller offline or file read timeout');
