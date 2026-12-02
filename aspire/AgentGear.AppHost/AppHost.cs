@@ -294,6 +294,11 @@ if (!builder.ExecutionContext.IsPublishMode)
         .WithPnpm()
         .WithEnvironment("VITE_ADMIN_API_URL", adminApi.GetEndpoint("http"))
         .WithEnvironment("VITE_AGENT_API_URL", agentApi.GetEndpoint("http"));
+
+    // dev 下 admin-web 端口由 Aspire 动态分配：OAuth/绑定回跳必须指向实际 endpoint，
+    // 否则固定 5174 会导致 AD-OA2 回调落点不可达（导航不完成）。
+    adminApi.WithEnvironment("ADMIN_FRONTEND_URL", adminWeb.GetEndpoint("http"));
+    agentApi.WithEnvironment("ADMIN_FRONTEND_URL", adminWeb.GetEndpoint("http"));
 }
 else
 {
