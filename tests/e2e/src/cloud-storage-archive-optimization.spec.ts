@@ -286,6 +286,13 @@ test.describe('Cloud Storage Archive Optimization E2E', () => {
       const archiveConfirm = page.getByRole('dialog');
       await expect(archiveConfirm.getByText(/归档后将释放数据卷并转为半价计费/)).toBeVisible();
       await archiveConfirm.getByRole('button', { name: '确认归档' }).click();
+      // mutation 异步落库：有界等待 operationId 出现，避免点击后立即查 DB 的竞态
+      await expect
+        .poll(
+          async () => (await storageById(storageId))?.currentArchive?.operationId ?? null,
+          { timeout: 10_000, intervals: [200, 500] },
+        )
+        .toMatch(/^[a-f0-9]{24}$/);
       doc = await storageById(storageId);
       const archiveOpId = doc?.currentArchive?.operationId;
       expect(archiveOpId).toMatch(/^[a-f0-9]{24}$/);

@@ -121,7 +121,14 @@ async function setup(page: import('@playwright/test').Page): Promise<{
   const { token, username } = await registerUser(page);
   const rawKey = await createControllerKey(page, token);
   const controller = await registerController(rawKey);
+  // 用户级 SSE 是登录引导的唯一即时通道：等流建立（响应头到达）后再 emit，
+  // 避免「事件已广播、连接尚未登记」导致弹窗偶发不出现。条件等待，不用 sleep。
+  const userStreamReady = page.waitForResponse(
+    (response) => response.url().includes('/api/user/stream') && response.status() === 200,
+    { timeout: 15000 },
+  );
   await loginViaUI(page, username);
+  await userStreamReady;
   return { token, controller, requestId: `hl_e2e_${Date.now()}` };
 }
 
