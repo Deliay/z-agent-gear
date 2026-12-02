@@ -8,6 +8,8 @@
 export interface OrchestratorPromptInput {
   workgroupName: string;
   goal: string;
+  /** 建组时冻结的 Worktree 选项（缺省 true = 独立 Worktree；false = 共享项目工作区目录） */
+  initNewWorktree?: boolean;
 }
 
 export interface MemberPromptInput {
@@ -15,6 +17,8 @@ export interface MemberPromptInput {
   slug: string;
   subject: string;
   initialPrompt: string;
+  /** 建组时冻结的 Worktree 选项（缺省 true = 独立 Worktree；false = 共享项目工作区目录） */
+  initNewWorktree?: boolean;
 }
 
 const COLLABORATION_RULES = [
@@ -42,6 +46,22 @@ const WORKTREE_RULES = [
   '- 目标完成前请确认所有需要保留的改动已提交并推送。',
 ].join('\n');
 
+/**
+ * 共享项目工作区目录约定（initNewWorktree=false）：成员不建独立 Worktree，
+ * 直接在项目工作区目录内工作。与 `WORKTREE_RULES` 互斥，均由 `buildCollaborationRules` 单点选择。
+ */
+const SHARED_DIR_RULES = [
+  '共享项目工作区目录约定：',
+  '- 本工作组未启用「每个成员独立 Worktree」，所有角色直接在项目工作区目录内工作，并行改动相互可见；',
+  '- 提交前请确认改动范围，避免覆盖或回退其他角色的未提交内容；',
+  '- 请及时 `git add` + `git commit` + `git push`，避免未提交改动只留在本地。',
+].join('\n');
+
+/** 协作约定按建组 Worktree 选项条件化（单一来源，禁止在调用点复制文案） */
+function buildCollaborationRules(initNewWorktree?: boolean): string {
+  return initNewWorktree === false ? SHARED_DIR_RULES : WORKTREE_RULES;
+}
+
 /** 编排者（@orchestrator）首条提示词 */
 export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string {
   return [
@@ -62,7 +82,7 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '',
     STATUS_RULES,
     '',
-    WORKTREE_RULES,
+    buildCollaborationRules(input.initNewWorktree),
     '',
     COLLABORATION_RULES,
   ].join('\n');
@@ -85,11 +105,23 @@ export function buildMemberPrompt(input: MemberPromptInput): string {
     '',
     STATUS_RULES,
     '',
-    WORKTREE_RULES,
+    buildCollaborationRules(input.initNewWorktree),
     '',
     COLLABORATION_RULES,
     '',
     '请专注完成编排者分配的任务，并用消息向组内同步结论。',
+  ].join('\n');
+}
+
+/**
+ * 恢复提示模板（手动「继续」成功后的唯一来源，提案 D6）：不重放失效期间的合成通知，
+ * 仅指引用 `messages_unread` 查收群消息并继续原任务。
+ */
+export function buildRecoveryPrompt(): string {
+  return [
+    '[会话恢复] 你所在的工作组会话曾中断，现已恢复。',
+    '请先调用 `messages_unread` 查收会话失效期间的群消息（返回即标记已读），确认是否有需要处理的指令或进展。',
+    '随后继续原任务，并用 `status_update(subject, description)` 同步当前状态。',
   ].join('\n');
 }
 

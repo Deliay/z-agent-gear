@@ -126,7 +126,7 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7）', () => {
 
     const orchestratorRow = screen.getByTestId('workgroup-worktree-row-orchestrator');
     expect(within(orchestratorRow).getByText('OpenCode')).toBeInTheDocument();
-    expect(within(orchestratorRow).getByText('活跃')).toBeInTheDocument();
+    expect(within(orchestratorRow).getByText('工作中')).toBeInTheDocument();
     expect(within(orchestratorRow).getByText('空闲')).toBeInTheDocument();
     expect(within(orchestratorRow).getByText('wg/orchestrator')).toBeInTheDocument();
     expect(within(orchestratorRow).getByText('未清理')).toBeInTheDocument();
@@ -213,6 +213,21 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7）', () => {
     expect(screen.getByText('暂无 worktree')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '全部强制销毁' })).not.toBeInTheDocument();
     unmount();
+  });
+
+  it('T-WGTW2: initNewWorktree=false 空态区分「未启用独立 Worktree」', () => {
+    installQuery([]);
+    const { unmount } = render(
+      <WorkgroupWorktreesTab workgroupId="wg-1" initNewWorktree={false} />,
+    );
+    expect(screen.getByText('该工作组未启用独立 Worktree')).toBeInTheDocument();
+    expect(screen.queryByText('暂无 worktree')).not.toBeInTheDocument();
+    unmount();
+
+    installQuery([]);
+    render(<WorkgroupWorktreesTab workgroupId="wg-1" initNewWorktree />);
+    expect(screen.getByText('暂无 worktree')).toBeInTheDocument();
+    expect(screen.queryByText('该工作组未启用独立 Worktree')).not.toBeInTheDocument();
   });
 
   it('T-WGWT-WEB6: 「全部强制销毁」只统计未清理 / 待清理行，仅剩已清理行时不展示入口', () => {

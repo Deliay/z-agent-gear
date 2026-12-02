@@ -168,14 +168,14 @@ describe('WorkgroupDashboardTab', () => {
     const orchestratorRow = screen.getByTestId('workgroup-member-row-orchestrator');
     // 编排者徽标 + 角色主题（同文案）
     expect(within(orchestratorRow).getAllByText('编排者')).toHaveLength(2);
-    expect(within(orchestratorRow).getByText('活跃')).toBeInTheDocument();
+    expect(within(orchestratorRow).getByText('工作中')).toBeInTheDocument();
     expect(within(orchestratorRow).getByText('拆解任务')).toBeInTheDocument();
 
     const backendRow = screen.getByTestId('workgroup-member-row-backend');
     expect(within(backendRow).getByText('后端开发')).toBeInTheDocument();
     expect(within(backendRow).getByText('已销毁')).toBeInTheDocument();
     expect(within(backendRow).getByText('会话已结束，可只读回看。')).toBeInTheDocument();
-    expect(within(screen.getByTestId('workgroup-member-row-frontend')).getByText('失败')).toBeInTheDocument();
+    expect(within(screen.getByTestId('workgroup-member-row-frontend')).getByText('异常')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('workgroup-member-row-backend'));
     expect(onSelectMember).toHaveBeenCalledWith(expect.objectContaining({ slug: 'backend' }));
@@ -229,6 +229,147 @@ describe('WorkgroupDashboardTab', () => {
       />,
     );
     expect(screen.queryByTestId('workgroup-member-config-human')).not.toBeInTheDocument();
+  });
+
+  it('T-WGRW1: FAILED 且有 sessionId 展示失败原因与「继续」，重复点击仅触发一次', async () => {
+    let resolveResume: () => void = () => undefined;
+    const onResumeMember = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        }),
+    );
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          ...members,
+          {
+            id: 'm-4',
+            slug: 'tester',
+            kind: 'MEMBER',
+            subject: '测试',
+            statusSubject: null,
+            statusDescription: null,
+            state: 'FAILED',
+            sessionId: 's-4',
+            failReason: '控制器离线',
+            agentConfig: null,
+            createdAt: '2026-11-28T00:06:00.000Z',
+            destroyedAt: null,
+          },
+        ]}
+        onSelectMember={vi.fn()}
+        onResumeMember={onResumeMember}
+      />,
+    );
+
+    const row = screen.getByTestId('workgroup-member-row-tester');
+    expect(row).toHaveTextContent('失败原因：控制器离线');
+    expect(row).toHaveTextContent('可点击「继续」恢复');
+
+    const continueButton = screen.getByTestId('workgroup-member-continue-tester');
+    fireEvent.click(continueButton);
+    fireEvent.click(continueButton);
+    expect(onResumeMember).toHaveBeenCalledTimes(1);
+    expect(continueButton).toHaveTextContent('继续中...');
+    expect(continueButton).toBeDisabled();
+
+    resolveResume();
+    await waitFor(() => expect(continueButton).toHaveTextContent('继续'));
+  });
+
+  it('T-WGRW1b: FAILED 但无 sessionId 不展示「继续」，提示由编排者重建角色', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={members}
+        onSelectMember={vi.fn()}
+        onResumeMember={vi.fn()}
+      />,
+    );
+
+    const row = screen.getByTestId('workgroup-member-row-frontend');
+    expect(within(row).getByText('异常')).toBeInTheDocument();
+    expect(row).toHaveTextContent('需编排者重建角色');
+    expect(screen.queryByTestId('workgroup-member-continue-frontend')).not.toBeInTheDocument();
+  });
+
+  it('T-WGRW1d: 恢复进行中互斥——其余成员的「继续」同步禁用且不会被重复触发', async () => {
+    let resolveResume: () => void = () => undefined;
+    const onResumeMember = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        }),
+    );
+    const failedMember = (slug: string, id: string): WorkgroupMemberData => ({
+      id,
+      slug,
+      kind: 'MEMBER',
+      subject: slug,
+      statusSubject: null,
+      statusDescription: null,
+      state: 'FAILED',
+      sessionId: `s-${slug}`,
+      failReason: '控制器离线',
+      agentConfig: null,
+      createdAt: '2026-11-28T00:08:00.000Z',
+      destroyedAt: null,
+    });
+
+    render(
+      <WorkgroupDashboardTab
+        members={[failedMember('alpha', 'm-6'), failedMember('beta', 'm-7')]}
+        onSelectMember={vi.fn()}
+        onResumeMember={onResumeMember}
+      />,
+    );
+
+    const alphaButton = screen.getByTestId('workgroup-member-continue-alpha');
+    const betaButton = screen.getByTestId('workgroup-member-continue-beta');
+    expect(betaButton).toBeEnabled();
+
+    fireEvent.click(alphaButton);
+
+    // 恢复 A 期间：A 展示进行中，B 同样禁用并给出「请稍候」提示，点击被忽略
+    expect(alphaButton).toHaveTextContent('继续中...');
+    expect(alphaButton).toBeDisabled();
+    expect(betaButton).toBeDisabled();
+    expect(betaButton).toHaveAttribute('title', '正在恢复其他成员，请稍候');
+    fireEvent.click(betaButton);
+    expect(onResumeMember).toHaveBeenCalledTimes(1);
+    expect(onResumeMember).toHaveBeenCalledWith(expect.objectContaining({ slug: 'alpha' }));
+
+    resolveResume();
+    await waitFor(() => expect(betaButton).toBeEnabled());
+    expect(alphaButton).toHaveTextContent('继续');
+  });
+
+  it('T-WGRW1c: 已归档工作组不展示「继续」', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          {
+            id: 'm-5',
+            slug: 'reviewer',
+            kind: 'MEMBER',
+            subject: '评审',
+            statusSubject: null,
+            statusDescription: null,
+            state: 'FAILED',
+            sessionId: 's-5',
+            failReason: '控制器离线',
+            agentConfig: null,
+            createdAt: '2026-11-28T00:07:00.000Z',
+            destroyedAt: null,
+          },
+        ]}
+        onSelectMember={vi.fn()}
+        onResumeMember={vi.fn()}
+        archived
+      />,
+    );
+
+    expect(screen.queryByTestId('workgroup-member-continue-reviewer')).not.toBeInTheDocument();
   });
 });
 

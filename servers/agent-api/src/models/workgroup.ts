@@ -10,8 +10,9 @@ export type WorkgroupStatus = (typeof WORKGROUP_STATUSES)[number];
  * 成员会话统一 Agent 配置快照（同 AgentNodeConfig 口径）。
  *
  * `workgroup_create` 从调用会话快照推导：`acpServerType` + `currentModeId/currentModelId`
- * 映射 `modeId/modelId`（计划 D7/F10）；`initNewWorktree` 一期恒 true——并行角色共用
- * worktree 会互踩工作区，独立 worktree 是编排正确性前提。
+ * 映射 `modeId/modelId`（计划 D7/F10）；`initNewWorktree` 缺省 true，`createWorkgroup`
+ * （用户入口）可显式传 false 复用现有 worktree，MCP `workgroup_create` 恒 true——
+ * 并行角色共用 worktree 会互踩工作区，独立 worktree 是编排正确性前提。
  */
 export const workgroupAgentConfigSchema = new mongoose.Schema(
   {

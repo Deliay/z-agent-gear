@@ -139,12 +139,12 @@ export const WORKGROUP_MEMBER_STATE_MATRIX: Record<WorkgroupMemberState, StatusV
   ACTIVE: {
     dot: 'bg-success',
     badge: 'bg-success/15 text-success-text',
-    label: '活跃',
+    label: '工作中',
   },
   FAILED: {
     dot: 'bg-destructive',
     badge: 'bg-destructive/15 text-destructive-text',
-    label: '失败',
+    label: '异常',
   },
   DESTROYED: {
     dot: 'bg-muted-foreground',
