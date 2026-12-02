@@ -21,7 +21,7 @@ type: Permanent
 ## 关联文档
 
 - 本轮为测试基线验收，**无**对应 PRD / 技术方案 / 实现方案文档。
-- 规范依据：[`docs/engineering/acceptance/AGENTS.md`](AGENTS.md)、[`docs/engineering/common-rules.md`](../../common-rules.md)、[`docs/engineering/frontend-testing-architecture.md`](../../frontend-testing-architecture.md)。
+- 规范依据：[`docs/engineering/acceptance/AGENTS.md`](AGENTS.md)、[`docs/engineering/common-rules.md`](../common-rules.md)、[`docs/engineering/frontend-testing-architecture.md`](../frontend-testing-architecture.md)。
 - 阶段 2 / 3 测试说明：[`tests/api/AGENTS.md`](../../../tests/api/AGENTS.md)、[`tests/e2e/AGENTS.md`](../../../tests/e2e/AGENTS.md)。
 
 ## 环境信息
