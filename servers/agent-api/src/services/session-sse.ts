@@ -87,11 +87,10 @@ export class SessionSSEService {
     res.on('close', cleanup);
 
     try {
-      // Send history messages
+      // 读取快照（history + 最新 session）后再连续写出：两次 write 之间不得有 await，
+      // 否则被拆成多个 TCP chunk，客户端首次 read 可能只拿到 history（API 契约/用例依赖）。
       const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
-      res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
-
-      // Send current status：注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
+      // 注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
       const latest = (await sessionService.findById(sessionId, userId)) ?? session;
       const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
       if (typeof latest.title === 'string' && latest.title) statusPayload.title = latest.title;
@@ -100,6 +99,8 @@ export class SessionSSEService {
       if (latest.currentModel) statusPayload.currentModel = latest.currentModel;
       if (Array.isArray(latest.availableModels) && latest.availableModels.length) statusPayload.availableModels = latest.availableModels;
       if (latest.currentModelId) statusPayload.currentModelId = latest.currentModelId;
+
+      res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
       res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
 
       // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
