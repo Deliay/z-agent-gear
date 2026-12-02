@@ -333,7 +333,10 @@ describe('首页聚合与按控制器索引 API', () => {
     // #584：新三分支随 homeOverview 下发
     expect(Array.isArray(home.configuredWorkflows)).toBe(true);
     expect(Array.isArray(home.workflowTemplates)).toBe(true);
-    expect(home.workspaceContext.myWorkspaces.some((w) => w.id === workspaceId)).toBe(true);
+    // workspaceContext.myWorkspaces 是「租户工作区」（Workspace），与项目工作区
+    // （ControllerWorkspace，home.workspaces 的 id）不是同一集合；此处断言口径为
+    // 当前用户至少可见其个人租户全局工作区。
+    expect(home.workspaceContext.myWorkspaces.some((w) => w.type === 'global')).toBe(true);
     expect(Array.isArray(home.workspaceContext.myTenants)).toBe(true);
   });
 

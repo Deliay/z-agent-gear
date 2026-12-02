@@ -15,6 +15,7 @@ const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:3
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 const MONGODB_URI = process.env.MONGODB_URI ?? '';
 const HAS_MONGO = Boolean(MONGODB_URI);
+const FAKE_HOME_DIR = '/home/fake';
 
 const redis = new Redis(REDIS_URL, { enableOfflineQueue: false, retryStrategy: () => null });
 
@@ -166,10 +167,15 @@ async function registerFakeController(
   });
   client.on('git:worktree:add', (data: { requestId: string; repoPath: string; worktreePath: string; branch: string }) => {
     worktrees.push({ repoPath: data.repoPath, worktreePath: data.worktreePath, branch: data.branch });
+    // 真实 agent-controller 会把 `~/` 展开为 homeDir 再落盘并回传；fake 必须同口径，
+    // 否则 agent-api 后续以展开后的 worktree scope 校验 existingWorktreePath 会误判越界。
+    const resolvedWorktreePath = data.worktreePath.startsWith('~/')
+      ? `${FAKE_HOME_DIR}/${data.worktreePath.slice(2)}`
+      : data.worktreePath;
     client.emit('git:worktree:add:result', {
       requestId: data.requestId,
       success: true,
-      worktreePath: data.worktreePath,
+      worktreePath: resolvedWorktreePath,
     });
   });
   client.on('git:worktree:remove', (data: { requestId: string }) => {
@@ -201,7 +207,7 @@ async function registerFakeController(
     key: rawKey,
     hostname: `wfc-${tag}-host`,
     version: '2.20.0',
-    homeDir: '/home/fake',
+    homeDir: FAKE_HOME_DIR,
     platform: 'linux',
   });
   const regData = await registered;
@@ -482,6 +488,8 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
   }, 120_000);
 
   it('T-WFC3 校验失败矩阵经 GraphQL 逐字透出', async () => {
+    // 夹具隔离：T-WFC2 已将 controllerA 置为 offline；「当前可用」用例需先恢复在线态。
+    await setControllerStatus(controllerA.controllerId, 'online');
     const available = await createInstance(token, controllerA.controllerId, workspaceA);
     const availableRes = await gqlRequest(
       CONTINUE_WORKFLOW_INSTANCE,
