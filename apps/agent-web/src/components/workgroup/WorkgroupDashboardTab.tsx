@@ -95,6 +95,7 @@ export default function WorkgroupDashboardTab({
   const resumingRef = useRef(false);
 
   const handleResume = async (member: WorkgroupMemberData) => {
+    // 互斥：恢复期间其余成员入口一律禁用（PRD「重复点击 / 并发触发仅一次生效」）
     if (resumingRef.current || !onResumeMember) return;
     resumingRef.current = true;
     setResumingSlug(member.slug);
@@ -139,6 +140,9 @@ export default function WorkgroupDashboardTab({
             Boolean(member.sessionId) &&
             Boolean(onResumeMember);
           const resuming = resumingSlug === member.slug;
+          // 恢复期间禁用全部「继续」入口（含其他成员），避免并发恢复被静默丢弃
+          const resumeInFlight = resumingSlug !== null;
+          const resumeBlockedByOther = resumeInFlight && !resuming;
           const failureHint =
             !isHuman && member.state === 'FAILED'
               ? `${member.failReason ? `失败原因：${member.failReason}` : '会话异常结束或拉起失败。'}${
@@ -215,7 +219,9 @@ export default function WorkgroupDashboardTab({
                     type="button"
                     data-testid={`workgroup-member-continue-${member.slug}`}
                     aria-label={`继续 ${member.slug} 的会话`}
-                    disabled={resuming}
+                    aria-busy={resuming}
+                    disabled={resumeInFlight}
+                    title={resumeBlockedByOther ? '正在恢复其他成员，请稍候' : undefined}
                     onClick={() => void handleResume(member)}
                     className="shrink-0 self-stretch rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
                   >

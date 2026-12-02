@@ -293,6 +293,57 @@ describe('WorkgroupDashboardTab', () => {
     expect(screen.queryByTestId('workgroup-member-continue-frontend')).not.toBeInTheDocument();
   });
 
+  it('T-WGRW1d: 恢复进行中互斥——其余成员的「继续」同步禁用且不会被重复触发', async () => {
+    let resolveResume: () => void = () => undefined;
+    const onResumeMember = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = resolve;
+        }),
+    );
+    const failedMember = (slug: string, id: string): WorkgroupMemberData => ({
+      id,
+      slug,
+      kind: 'MEMBER',
+      subject: slug,
+      statusSubject: null,
+      statusDescription: null,
+      state: 'FAILED',
+      sessionId: `s-${slug}`,
+      failReason: '控制器离线',
+      agentConfig: null,
+      createdAt: '2026-11-28T00:08:00.000Z',
+      destroyedAt: null,
+    });
+
+    render(
+      <WorkgroupDashboardTab
+        members={[failedMember('alpha', 'm-6'), failedMember('beta', 'm-7')]}
+        onSelectMember={vi.fn()}
+        onResumeMember={onResumeMember}
+      />,
+    );
+
+    const alphaButton = screen.getByTestId('workgroup-member-continue-alpha');
+    const betaButton = screen.getByTestId('workgroup-member-continue-beta');
+    expect(betaButton).toBeEnabled();
+
+    fireEvent.click(alphaButton);
+
+    // 恢复 A 期间：A 展示进行中，B 同样禁用并给出「请稍候」提示，点击被忽略
+    expect(alphaButton).toHaveTextContent('继续中...');
+    expect(alphaButton).toBeDisabled();
+    expect(betaButton).toBeDisabled();
+    expect(betaButton).toHaveAttribute('title', '正在恢复其他成员，请稍候');
+    fireEvent.click(betaButton);
+    expect(onResumeMember).toHaveBeenCalledTimes(1);
+    expect(onResumeMember).toHaveBeenCalledWith(expect.objectContaining({ slug: 'alpha' }));
+
+    resolveResume();
+    await waitFor(() => expect(betaButton).toBeEnabled());
+    expect(alphaButton).toHaveTextContent('继续');
+  });
+
   it('T-WGRW1c: 已归档工作组不展示「继续」', () => {
     render(
       <WorkgroupDashboardTab

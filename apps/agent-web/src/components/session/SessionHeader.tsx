@@ -118,12 +118,17 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const showSplitOptions = Boolean(onSplitModeChange && splitMode);
   const showClose = status !== 'ended' && status !== 'creating' && status !== 'disconnected' && !resuming;
   const allowContinueWhileReadOnly = readOnlyReason === 'WORKGROUP_MEMBER_FAILED';
+  const isPositiveStatus = status === 'running' || status === 'idling';
+  // 「继续」仅对真正不可用态（已结束/断连）或恢复进行中展示；
+  // WORKGROUP_MEMBER_FAILED 只读放行也只限恢复前，会话恢复为活跃后入口必须消失。
+  const continueAvailable =
+    status === 'ended' ||
+    status === 'disconnected' ||
+    (allowContinueWhileReadOnly && !isPositiveStatus);
   const showContinue =
-    (status === 'ended' || status === 'disconnected' || resuming || allowContinueWhileReadOnly) &&
-    (!readOnly || allowContinueWhileReadOnly);
+    (continueAvailable || Boolean(resuming)) && (!readOnly || allowContinueWhileReadOnly);
   const statusLabel = STATUS_LABELS[status] ?? status;
   const branchLabel = session?.worktreeBranch ?? null;
-  const isPositiveStatus = status === 'running' || status === 'idling';
   const capabilityCount = capabilities?.hasSnapshot
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
