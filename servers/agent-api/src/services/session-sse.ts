@@ -38,20 +38,7 @@ export class SessionSSEService {
       'X-Accel-Buffering': 'no',
     });
 
-    // Send history messages
-    const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
-    res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
-
-    // Send current status
-    const statusPayload: Record<string, unknown> = { sessionId, status: session.status };
-    if (Array.isArray(session.modes) && session.modes.length) statusPayload.modes = session.modes;
-    if (session.currentModeId) statusPayload.currentModeId = session.currentModeId;
-    if (session.currentModel) statusPayload.currentModel = session.currentModel;
-    if (Array.isArray(session.availableModels) && session.availableModels.length) statusPayload.availableModels = session.availableModels;
-    if (session.currentModelId) statusPayload.currentModelId = session.currentModelId;
-    res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
-
-    // Create connection
+    // Create connection before history/status snapshot：避免「广播已发出但尚未注册」的窗口丢事件
     const connectionId = `${sessionId}:${userId}`;
     const heartbeat = setInterval(() => {
       res.write(`data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`);
@@ -63,6 +50,29 @@ export class SessionSSEService {
       userId,
       heartbeat,
     });
+
+    // Send history messages
+    const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
+    res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
+
+    // Send current status：注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
+    const latest = (await sessionService.findById(sessionId, userId)) ?? session;
+    const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
+    if (typeof latest.title === 'string' && latest.title) statusPayload.title = latest.title;
+    if (Array.isArray(latest.modes) && latest.modes.length) statusPayload.modes = latest.modes;
+    if (latest.currentModeId) statusPayload.currentModeId = latest.currentModeId;
+    if (latest.currentModel) statusPayload.currentModel = latest.currentModel;
+    if (Array.isArray(latest.availableModels) && latest.availableModels.length) statusPayload.availableModels = latest.availableModels;
+    if (latest.currentModelId) statusPayload.currentModelId = latest.currentModelId;
+    res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
+
+    // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
+    // 保证晚订阅客户端最终拿到最新标题（不依赖前端比较时间）。
+    const afterStatus = await sessionService.findById(sessionId, userId);
+    const afterTitle = (afterStatus as { title?: unknown } | null)?.title;
+    if (typeof afterTitle === 'string' && afterTitle && afterTitle !== statusPayload.title) {
+      this.broadcastTitleChanged(sessionId, afterTitle);
+    }
 
     // Subscribe to global message channel and filter by sessionId
     const redis = getRedisClient();

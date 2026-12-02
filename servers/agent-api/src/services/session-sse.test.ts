@@ -86,6 +86,23 @@ describe('SessionSSEService', () => {
       expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:message');
     });
 
+    it('status 快照包含注册后重读的最新 title（覆盖信号早于订阅）', async () => {
+      vi.mocked(sessionService.findById)
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: 'New Session' })
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: '实时标题-E2E' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+      const statusLine = res._written.find((line) => line.includes('"type":"status"'));
+      expect(statusLine).toBeTruthy();
+      const payload = JSON.parse(statusLine!.slice('data: '.length));
+      expect(payload.data.title).toBe('实时标题-E2E');
+    });
+
     it('should forward Redis messages to response', async () => {
       vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
       vi.mocked(sessionService.getMessages).mockResolvedValue([]);
