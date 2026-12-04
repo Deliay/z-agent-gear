@@ -51,6 +51,12 @@ export const sessionTypeDefs = `#graphql
     basis: String
   }
 
+  enum ModelAccessMode {
+    PROTOCOL
+    FILE_SYNC
+    FALLBACK
+  }
+
   enum AgentFeatureStatus {
     supported
     partial
@@ -224,6 +230,8 @@ export const sessionTypeDefs = `#graphql
     currentModelId: String
     configOptions: [SessionConfigOption!]
     # 能力快照（会话初始化时协商结果；旧会话为 null）
+    # 模型接入方式（controller-api 写入；旧会话为 null）
+    modelAccessMode: ModelAccessMode
     agentCapabilities: AgentCapabilitySnapshot
     # 能力清单（由快照归一化；无快照返回空数组）
     features: [AgentFeatureSupport!]!

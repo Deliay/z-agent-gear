@@ -54,6 +54,8 @@ interface SessionCommandPayload {
   message?: string;
   force?: boolean;
   mcpEndpoint?: { token: string; serverNames: string[] };
+  /** 平台模型网关 Provider 注入载荷（acp:start/acp:resume/acp:providers:sync） */
+  providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
   /** Worktree 级提交人（可选；缺省不下发，worker 沿用容器级 bot）。仅此白名单字段，不开放任意 git 命令。 */
   committer?: {
     name: string;
@@ -160,9 +162,17 @@ export class SessionCommandService {
 
   private async dispatchCommand(command: SessionCommandPayload): Promise<void> {
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[] }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
     } else if (command.type === 'acp:resume' && command.sessionId && command.controllerId && command.externalSessionId) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[] }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
+    } else if (command.type === 'acp:providers:sync' && command.requestId && command.sessionId && command.controllerId) {
+      await this.handleAcpProvidersSync({
+        requestId: command.requestId,
+        sessionId: command.sessionId,
+        controllerId: command.controllerId,
+        mode: 'replace',
+        spec: command.providersSync?.spec,
+      });
     } else if (command.type === 'acp:cancel' && command.sessionId) {
       await this.handleAcpCancel(command.sessionId);
     } else if (command.type === 'acp:check' && command.requestId && command.controllerId) {
@@ -253,6 +263,7 @@ export class SessionCommandService {
     modeId?: string;
     modelId?: string;
     additionalDirectories?: string[];
+    providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
   }): Promise<void> {
     if (!this.io) return;
 
@@ -291,6 +302,7 @@ export class SessionCommandService {
       command.mcpEndpoint,
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
+      command.providersSync,
     );
 
     if (!result.success) {
@@ -367,6 +379,7 @@ export class SessionCommandService {
     modeId?: string;
     modelId?: string;
     additionalDirectories?: string[];
+    providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
   }): Promise<void> {
     if (!this.io) return;
 
@@ -403,10 +416,52 @@ export class SessionCommandService {
       command.mcpEndpoint,
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
+      command.providersSync,
     );
 
     if (!result.success) {
       this.logger.error({ sessionId: command.sessionId, error: result.error, op: 'acp:resume' }, 'ACP resume failed');
+    }
+  }
+
+  /** acp:providers:sync 定向下发（契约 §2.42）：失败发布 session:status error，不阻断会话。 */
+  private async handleAcpProvidersSync(command: {
+    requestId: string;
+    sessionId: string;
+    controllerId: string;
+    mode: 'replace';
+    spec?: Record<string, unknown>;
+  }): Promise<void> {
+    if (!this.io) return;
+    const controller = await Controller.findById(command.controllerId).lean();
+    if (!controller) {
+      this.logger.error({ controllerId: command.controllerId, sessionId: command.sessionId, op: 'acp:providers:sync' }, 'controller not found');
+      await this.publishStatus(command.sessionId, 'idling', 'AGENT_UNAVAILABLE');
+      return;
+    }
+    const socketId = await sessionService.getSocketId(controller.keyId.toString());
+    const socket = socketId ? this.io.sockets.sockets.get(socketId) : undefined;
+    if (!socket) {
+      this.logger.error({ controllerId: command.controllerId, sessionId: command.sessionId, op: 'acp:providers:sync' }, 'controller not online');
+      await this.publishStatus(command.sessionId, 'idling', 'AGENT_UNAVAILABLE');
+      return;
+    }
+    if (!command.spec || typeof command.spec !== 'object') {
+      this.logger.warn({ sessionId: command.sessionId, op: 'acp:providers:sync' }, 'providers sync payload missing spec');
+      await this.publishStatus(command.sessionId, 'idling', 'INJECT_REJECTED');
+      return;
+    }
+    const result = await acpSessionManager.syncProviders(socket, {
+      sessionId: command.sessionId,
+      requestId: command.requestId,
+      mode: command.mode,
+      spec: command.spec,
+    });
+    if (!result.success) {
+      this.logger.warn(
+        { sessionId: command.sessionId, error: result.error?.code, op: 'acp:providers:sync' },
+        'ACP providers sync failed',
+      );
     }
   }
 

@@ -99,6 +99,9 @@ export class SessionSSEService {
       if (latest.currentModel) statusPayload.currentModel = latest.currentModel;
       if (Array.isArray(latest.availableModels) && latest.availableModels.length) statusPayload.availableModels = latest.availableModels;
       if (latest.currentModelId) statusPayload.currentModelId = latest.currentModelId;
+      if (typeof latest.modelAccessMode === 'string' && latest.modelAccessMode) {
+        statusPayload.providerAccessMode = latest.modelAccessMode;
+      }
 
       res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
       res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
@@ -212,6 +215,7 @@ export class SessionSSEService {
             if (typeof parsed.title === 'string' && parsed.title) extra.title = parsed.title;
             if (parsed.configOptionError) extra.configOptionError = parsed.configOptionError;
             if (typeof parsed.requiresAction === 'boolean') extra.requiresAction = parsed.requiresAction;
+            if (typeof parsed.providerAccessMode === 'string' && parsed.providerAccessMode) extra.providerAccessMode = parsed.providerAccessMode;
             this.dispatchStatus(sessionId, status, error, extra);
           }
           this.broadcastModeChanged(sessionId, parsed);
@@ -271,6 +275,7 @@ export class SessionSSEService {
       if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
       if (typeof extra.requiresAction === 'boolean') payload.requiresAction = extra.requiresAction;
+      if (typeof extra.providerAccessMode === 'string' && extra.providerAccessMode) payload.providerAccessMode = extra.providerAccessMode;
     }
     const data = JSON.stringify({ type: 'status', data: payload });
     for (const [key, connection] of connections) {

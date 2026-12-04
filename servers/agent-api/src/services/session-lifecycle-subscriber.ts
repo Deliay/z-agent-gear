@@ -3,6 +3,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { sessionService } from './session.js';
+import { billingClient } from './billing-client.js';
 
 const SESSION_STATUS_CHANNEL = 'session:status';
 
@@ -48,6 +49,13 @@ export class SessionLifecycleSubscriber {
         });
       } catch (err) {
         logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to dispatch session status event');
+      }
+
+      // 会话终态 backstop：吊销会话级网关代理 Token（与 close/delete/endByController 双保险、幂等）
+      if (parsed.status === 'ended' || parsed.status === 'removed') {
+        billingClient.revokeApiKeysBySession(parsed.sessionId).catch((err: unknown) => {
+          logger.warn({ event: 'providers-token-revoke-failed', sessionId: parsed.sessionId, err }, 'revoke session api keys failed');
+        });
       }
 
       const handled = parsed.status === 'removed' || (parsed.status === 'idling' && parsed.promptCompleted === true);

@@ -60,6 +60,7 @@ const PLATFORM_SUPPORT: Record<string, PlatformSupport> = {
   commands: 'partial',
   'elicitation.form': 'full',
   'elicitation.url': 'full',
+  'providers.manage': 'full',
 };
 
 /** 固定展示顺序（与实现计划裁决 R1 表格逐项一致） */
@@ -84,6 +85,7 @@ export const FEATURE_IDS = [
   'commands',
   'elicitation.form',
   'elicitation.url',
+  'providers.manage',
 ] as const;
 
 /** Agent 未声明时展示的字段路径 */
@@ -108,6 +110,7 @@ const SOURCE_FIELD: Record<string, string> = {
   commands: 'available_commands_update',
   'elicitation.form': 'clientCapabilities.elicitation.form',
   'elicitation.url': 'clientCapabilities.elicitation.url',
+  'providers.manage': 'agentCapabilities.providers',
 };
 
 const PLATFORM_LIMITATION: Partial<Record<string, string>> = {
@@ -198,6 +201,8 @@ function declaredMapV1(input: NormalizeCapabilitiesInput): Record<string, Declar
     commands: { declared: true },
     'elicitation.form': { declared: isTruthyCapability(clientElicitation?.form) },
     'elicitation.url': { declared: isTruthyCapability(clientElicitation?.url) },
+    // ACP v1 不支持 providers/*：v1 恒未声明
+    'providers.manage': { declared: false },
   };
 }
 
@@ -239,6 +244,8 @@ function declaredMapV2(input: NormalizeCapabilitiesInput): Record<string, Declar
     commands: { declared: true },
     'elicitation.form': { declared: isTruthyCapability(clientElicitation?.form) },
     'elicitation.url': { declared: isTruthyCapability(clientElicitation?.url) },
+    // Agent 声明 `agentCapabilities.providers`（非空对象，含 `{}`）即支持 providers/*
+    'providers.manage': { declared: isTruthyCapability(caps?.providers) },
   };
 }
 
@@ -311,14 +318,14 @@ function buildSnapshot(
 }
 
 /**
- * 纯函数映射器：ACP v1 能力声明 → 20 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v1 能力声明 → 21 项 AgentCapabilitySnapshot。
  */
 export function extractV1Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(input, declaredMapV1(input));
 }
 
 /**
- * 纯函数映射器：ACP v2 能力声明 → 20 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v2 能力声明 → 21 项 AgentCapabilitySnapshot。
  */
 export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(
@@ -328,7 +335,7 @@ export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentC
 }
 
 /**
- * 归一化能力快照。输出固定 20 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
+ * 归一化能力快照。输出固定 21 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
  */
 export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return input.protocolVersion === 2

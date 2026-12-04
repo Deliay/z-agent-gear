@@ -123,6 +123,10 @@ export async function pushModelProvisionForAllRunning(): Promise<void> {
 async function runGlobalRefreshOnce(): Promise<void> {
   await pushModelProvisionForAllRunning();
   await invalidateAllAcpOptions();
+  // providers/* 动态同步（global 变更）：与文件通道同轮次触发；best-effort，不阻塞 refresh 收敛
+  void import('./providers-sync-push.js')
+    .then(({ syncProvidersForAllRunning }) => syncProvidersForAllRunning())
+    .catch((err) => logger.warn({ err }, 'global providers sync failed'));
 }
 
 /** 进程内 single-flight：进行中合并；结束后若期间有新触发则补跑一轮（D3）。 */

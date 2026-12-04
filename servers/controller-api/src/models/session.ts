@@ -37,6 +37,8 @@ const sessionSchema = new mongoose.Schema({
   supportsAdditionalDirectories: { type: Boolean, default: false },
   // 能力快照（controller 上报原文；旧 controller 不上报时为 null）
   agentCapabilities: { type: mongoose.Schema.Types.Mixed },
+  // 模型接入方式（controller-api 唯一写方；旧会话 null）
+  modelAccessMode: { type: String, enum: ['protocol', 'file-sync', 'fallback'], default: null },
   // 初始 mode/model 应用确认失败记录（acp:initial-config:result，全部 applied 时 $unset）
   initialConfigError: { type: { modeId: String, modelId: String, error: String, at: Date } },
   // 工作流打标（与 agent-api 同步的副本字段，两服务共享 Mongo）

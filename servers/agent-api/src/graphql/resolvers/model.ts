@@ -5,6 +5,7 @@ import { providerService } from '../../services/provider.js';
 import { llmApiService, type ProviderType } from '../../services/llm-api.js';
 import { invalidateAcpOptionsForUser } from '../../services/acp-options-cache.js';
 import { pushModelProvisionForTenant } from '../../services/cloud-host-model-push.js';
+import { syncProvidersForActiveSessions } from '../../services/providers-sync-push.js';
 import { rethrowAsGraphQLError } from './errors.js';
 import type { AuthContext } from './auth.js';
 
@@ -26,6 +27,10 @@ export function scheduleModelPush(context: AuthContext): void {
   if (!tenantId) return;
   void pushModelProvisionForTenant(tenantId).catch((err) => {
     rootLogger.warn({ component: 'model', tenantId, err }, 'push model provision failed');
+  });
+  // providers/* 动态同步：与文件通道同触发点，fire-and-forget + 单会话失败隔离
+  void syncProvidersForActiveSessions(tenantId).catch((err) => {
+    rootLogger.warn({ component: 'acp-providers-sync', tenantId, err }, 'sync providers for active sessions failed');
   });
 }
 

@@ -398,6 +398,7 @@ export class ReconciliationService {
         cost: 1,
         status: 1,
         modelId: 1,
+        sessionId: 1,
         inputTokens: 1,
         cachedInputTokens: 1,
         outputTokens: 1,
@@ -412,6 +413,7 @@ export class ReconciliationService {
           cost: number;
           status: string;
           modelId: string;
+          sessionId?: unknown;
           inputTokens?: number;
           cachedInputTokens?: number;
           outputTokens?: number;
@@ -433,6 +435,7 @@ export class ReconciliationService {
         resourceId: call.requestId,
         payload: {
           modelId: call.modelId,
+          sessionId: call.sessionId ? String(call.sessionId) : null,
           inputTokens: call.inputTokens ?? 0,
           cachedInputTokens: call.cachedInputTokens ?? 0,
           outputTokens: call.outputTokens ?? 0,

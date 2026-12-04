@@ -189,6 +189,7 @@ describe('SessionCommandService', () => {
           mcpEndpoint,
           undefined,
           undefined,
+          undefined,
         );
       });
     });
@@ -227,6 +228,7 @@ describe('SessionCommandService', () => {
           undefined,
           { modeId: 'code', modelId: 'gpt-5' },
           undefined,
+          undefined,
         );
       });
     });
@@ -260,6 +262,7 @@ describe('SessionCommandService', () => {
           'user-1',
           'opencode',
           '/home/user',
+          undefined,
           undefined,
           undefined,
           undefined,
@@ -373,6 +376,7 @@ describe('SessionCommandService', () => {
           '/home/user',
           undefined,
           { modeId: 'code', modelId: 'gpt-5' },
+          undefined,
           undefined,
         );
       });
@@ -1187,7 +1191,7 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
 
       await vi.waitFor(() => {
         expect(acpSessionManager.startSession).toHaveBeenCalledWith(
-          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'],
+          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'], undefined,
         );
       });
     });
@@ -1213,7 +1217,7 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
 
       await vi.waitFor(() => {
         expect(acpSessionManager.resumeSession).toHaveBeenCalledWith(
-          socket, 'sess-1', 'ext-1', 'ctrl-1', 'user-1', '/home/user', undefined, undefined, ['/tmp/extra'],
+          socket, 'sess-1', 'ext-1', 'ctrl-1', 'user-1', '/home/user', undefined, undefined, ['/tmp/extra'], undefined,
         );
       });
     });

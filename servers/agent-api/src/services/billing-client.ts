@@ -89,8 +89,9 @@ export interface BillingApiKeyWire {
   name: string;
   keyPrefix: string;
   status: string;
-  scope?: 'account' | 'cloud_host';
+  scope?: 'account' | 'cloud_host' | 'session';
   cloudHostId?: string | null;
+  sessionId?: string | null;
   expiresAt?: string | null;
   lastUsedAt: string | null;
   createdAt: string;
@@ -397,6 +398,35 @@ export class BillingClient {
         cloudHostId: input.cloudHostId,
         accountId: input.accountId,
       }),
+    });
+  }
+
+  /** 会话级网关代理 Token：scope=session，绑定 sessionId；TTL 24h，随会话终态吊销。 */
+  async createSessionApiKey(input: {
+    accountId: string;
+    ownerType: BillingOwnerType;
+    ownerId: string;
+    name: string;
+    sessionId: string;
+  }): Promise<BillingApiKeyPayloadWire> {
+    return this.request<BillingApiKeyPayloadWire>('/internal/billing/api-keys', {
+      method: 'POST',
+      body: JSON.stringify({
+        ownerType: input.ownerType,
+        ownerId: input.ownerId,
+        name: input.name,
+        scope: 'session',
+        sessionId: input.sessionId,
+        accountId: input.accountId,
+      }),
+    });
+  }
+
+  /** 按会话撤销全部 active session Key（会话结束/删除/终态兜底，幂等）。 */
+  async revokeApiKeysBySession(sessionId: string): Promise<void> {
+    await this.request<{ success: boolean }>('/internal/billing/api-keys/revoke-by-session', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
     });
   }
 

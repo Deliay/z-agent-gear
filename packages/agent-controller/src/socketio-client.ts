@@ -88,6 +88,8 @@ export function buildAcpInitResult(payload: Record<string, unknown>): Record<str
     result.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
   }
   if (payload.capabilities) result.capabilities = payload.capabilities;
+  if (payload.providersInjected !== undefined) result.providersInjected = payload.providersInjected;
+  if (payload.providerAccessMode) result.providerAccessMode = payload.providerAccessMode;
   return result;
 }
 
@@ -200,6 +202,10 @@ interface AcpStartPayload {
   additionalDirectories?: string[];
   modeId?: string;
   modelId?: string;
+  providersSync?: {
+    enabled: boolean;
+    spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
+  };
 }
 
 interface AcpMessagePayload {
@@ -276,6 +282,10 @@ interface AcpResumePayload {
   additionalDirectories?: string[];
   modeId?: string;
   modelId?: string;
+  providersSync?: {
+    enabled: boolean;
+    spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
+  };
 }
 
 interface AcpListSessionsPayload {
@@ -873,6 +883,7 @@ export function connectToServer(
         additionalDirectories: data.additionalDirectories,
         initialModeId: data.modeId,
         initialModelId: data.modelId,
+        providersSync: data.providersSync,
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1054,6 +1065,7 @@ export function connectToServer(
         // 初始 mode/model：resume 完成后、acp:initialized 之前应用（时序同 acp:start）
         initialModeId: data.modeId,
         initialModelId: data.modelId,
+        providersSync: data.providersSync,
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1715,6 +1727,73 @@ export function connectToServer(
     );
     const result = await scanKnowledgeBases(data.path);
     socket.emit('knowledge-bases:scan:result', { requestId: data.requestId, ...result });
+  });
+
+  // 运行期 Provider 全量同步（契约 §2.42）：定向下发，无需重开会话。
+  socket.on('acp:providers:sync', async (data: {
+    requestId?: unknown;
+    sessionId?: unknown;
+    mode?: unknown;
+    spec?: unknown;
+  }) => {
+    const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    const spec = data?.spec as import('./acp/adapters/types.js').GatewayProviderSpec | undefined;
+    const bridge = sessionId ? acpBridges.get(sessionId) : undefined;
+    const fail = (
+      code: string,
+      message: string,
+      providerAccessMode: 'file-sync' | 'fallback' = 'fallback',
+    ): void => {
+      const secrets = collectSecretValues(process.env);
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: false,
+        injected: false,
+        providerAccessMode,
+        error: { code, message: redactSecrets(message, secrets) },
+      });
+    };
+    if (!bridge) {
+      fail('AGENT_UNAVAILABLE', 'ACP session is not available');
+      return;
+    }
+    if (!spec || !Array.isArray(spec.entries)) {
+      fail('INJECT_REJECTED', 'invalid providers spec');
+      return;
+    }
+    const gate = (process.env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
+    if (!(gate === 'on' || gate === 'true' || gate === '1')) {
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: true,
+        injected: false,
+        providerAccessMode: 'file-sync',
+        appliedProviderIds: [],
+      });
+      return;
+    }
+    try {
+      const appliedProviderIds = await bridge.syncProviders(spec);
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: true,
+        injected: true,
+        providerAccessMode: 'protocol',
+        appliedProviderIds,
+      });
+      log.info(
+        { event: 'providers_sync_applied', requestId, sessionId, count: appliedProviderIds.length },
+        'providers sync applied',
+      );
+    } catch (error) {
+      const err = error as Error & { code?: string };
+      const code = err.code ?? 'INJECT_REJECTED';
+      fail(code, err.message);
+    }
   });
 
   // 运行期模型下发（契约 §2.13/§2.14）：全量替换 opencode/dsh 的模型配置。

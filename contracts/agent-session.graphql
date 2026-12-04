@@ -11,6 +11,13 @@ enum SessionStatus {
   ended
 }
 
+# 会话模型接入方式（controller-api 写入；旧会话为 null）
+enum ModelAccessMode {
+  PROTOCOL
+  FILE_SYNC
+  FALLBACK
+}
+
 enum AcpServerType {
   opencode
   github_copilot
@@ -450,9 +457,11 @@ type Session {
   availableModels: [AgentModelInfo!]
   currentModelId: String
   configOptions: [SessionConfigOption!]
+  # 模型接入方式（controller-api 收敛写入；旧会话为 null）
+  modelAccessMode: ModelAccessMode
   # 能力快照（会话初始化时协商结果；旧会话为 null）
   agentCapabilities: AgentCapabilitySnapshot
-  # 能力清单（由快照归一化；无快照返回空数组）
+  # 能力清单（由快照归一化，21 项；无快照返回空数组）
   features: [AgentFeatureSupport!]!
   agentInfo: AgentInfo
   authRequired: Boolean!
