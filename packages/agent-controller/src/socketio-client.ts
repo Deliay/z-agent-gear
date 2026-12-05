@@ -1812,10 +1812,14 @@ export function connectToServer(
 
   // 运行期模型下发（契约 §2.13/§2.14）：全量替换 opencode/dsh 的模型配置。
   // 仅 `/worker` 连接处理（handleWorkload=true）；标准连接零响应。
-  socket.on('harness:models', async (data: { requestId?: unknown; provision?: unknown }) => {
+  socket.on(
+    'harness:models',
+    async (data: { requestId?: unknown; provision?: unknown; minimal?: unknown }) => {
     if (!handleWorkload) return;
     const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
-    log.info({ event: 'harness_models', requestId }, 'harness:models received');
+    // 精简模式由服务端判定并随载荷下发（平台开关 + 会话接入方式）；旧服务端不带该字段 → 全量。
+    const minimal = data?.minimal === true;
+    log.info({ event: 'harness_models', requestId, minimal }, 'harness:models received');
 
     const secrets = collectSecretValues(process.env);
     const fail = (message: string, appliedTypes: string[] = []): void => {
@@ -1856,8 +1860,8 @@ export function connectToServer(
       provision,
       env,
       types: resolvePrepareTypes(process.env),
-      // 主机灰度开启时进入精简模式（仅维护 zag 回退基线，D10）；关闭时保持全量现状
-      minimal: providersSyncHostGateEnabled(),
+      // 精简模式以服务端下发为准（平台开关 + 会话接入方式，D10）；旧服务端缺省全量。
+      minimal,
       configDir: options?.harnessModelPaths?.configDir,
       dshHome: options?.harnessModelPaths?.dshHome,
       statePath: options?.harnessModelPaths?.statePath,

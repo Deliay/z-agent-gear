@@ -150,7 +150,21 @@ describe('CloudControllerClient', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://cc/internal/containers/c%201/harness-models');
     expect((init as RequestInit).method).toBe('POST');
-    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ provision });
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({
+      provision,
+      minimal: false,
+    });
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ delivered: true, appliedTypes: ['opencode'] }),
+    });
+    await client.pushHarnessModels('c1', provision, true);
+    const [, minimalInit] = fetchMock.mock.calls[1];
+    expect(JSON.parse(String((minimalInit as RequestInit).body))).toEqual({
+      provision,
+      minimal: true,
+    });
   });
 
   it('returns delivered:false with reason instead of throwing', async () => {

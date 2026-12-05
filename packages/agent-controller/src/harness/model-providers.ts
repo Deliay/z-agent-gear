@@ -289,7 +289,11 @@ export async function applyModelProvision(
   const provision = options.minimal
     ? { providers: normalized.providers.filter((item) => item.vendorId === ZAG_VENDOR_ID) }
     : normalized;
-  const types = [...new Set(options.types)];
+  // 精简模式仅维护 opencode 的 zag 回退基线；dsh 的 providers 是整体替换语义，
+  // 过滤后写入会删除用户 Provider，安全做法是**跳过**（D10 / T-PRVM1）。
+  const types = [...new Set(options.types)].filter(
+    (type) => !options.minimal || type === 'opencode',
+  );
   const appliedTypes: PrepareHarnessType[] = [];
   const errors: ApplyModelProvisionError[] = [];
 

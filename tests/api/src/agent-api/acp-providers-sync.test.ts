@@ -1,24 +1,35 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+// FeatureId 唯一事实源：直接引用 agent-controller 的能力清单，禁止测试手抄复制
+import { FEATURE_IDS } from '../../../../packages/agent-controller/src/acp/capabilities.js';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
+import { personalGlobalWorkspaceId } from '../support/workspace-fixtures.js';
 
 const AGENT_API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
 const AGENT_API_BASE = AGENT_API_URL.replace(/\/graphql\/?$/, '');
 const MONGODB_URI = process.env.MONGODB_URI;
+const CLOUD_HOST_MODEL_BASE_URL = process.env.CLOUD_HOST_MODEL_BASE_URL ?? '';
+const PLATFORM_SYNC_ENABLED = /^(1|true|on)$/i.test(
+  process.env.ACP_PROVIDERS_SYNC_ENABLED ?? '',
+);
 
-/**
- * 能力清单固定 21 项（与 packages/agent-controller capabilities.ts FEATURE_IDS 同序）。
- * fake controller 上报完整快照，服务端原样落库/透出。
- */
-const FEATURE_IDS = [
-  'session.load', 'session.resume', 'session.close', 'session.list', 'session.delete',
-  'session.fork', 'session.additionalDirectories', 'prompt.image', 'prompt.audio',
-  'prompt.embeddedContext', 'auth.login', 'auth.logout', 'mcp.http', 'mcp.sse',
-  'config.boolean', 'config.model', 'config.mode', 'commands', 'elicitation.form',
-  'elicitation.url', 'providers.manage',
-];
+const FEATURE_STATUSES = FEATURE_IDS.map((id) => ({ id, status: 'supported' as const }));
+const CREDENTIAL_ENCRYPTION_KEY = process.env.CREDENTIAL_ENCRYPTION_KEY ?? '';
+
+/** 与 admin-api/agent-api 同口径的 AES-256-GCM 凭据密文（ProviderService 读取时会解密）。 */
+function encryptCredential(plaintext: string): { iv: string; ciphertext: string; tag: string } {
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv(
+    'aes-256-gcm',
+    Buffer.from(CREDENTIAL_ENCRYPTION_KEY, 'hex'),
+    iv,
+  );
+  const ciphertext = cipher.update(plaintext, 'utf8', 'hex') + cipher.final('hex');
+  return { iv: iv.toString('hex'), ciphertext, tag: cipher.getAuthTag().toString('hex') };
+}
 
 function gqlRequest(query: string, variables?: Record<string, unknown>, token?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -88,6 +99,20 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
   const syncFailSessions = new Set<string>();
   const syncSilentSessions = new Set<string>();
 
+  /** F2 夹具（global ×2 + user ×1：同名对、未设 contextLength、禁用项）。 */
+  const f2 = {
+    stamp: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    globalProviderId: new mongoose.Types.ObjectId(),
+    userProviderId: new mongoose.Types.ObjectId(),
+    globalProviderName: '',
+    userProviderName: '',
+    globalDupName: '',
+    globalOnlyName: '',
+    globalDisabledName: '',
+    userOnlyName: '',
+    userDisabledName: '',
+  };
+
   async function createSession(): Promise<string> {
     const res = await gqlRequest(
       CREATE_SESSION,
@@ -153,6 +178,12 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
   beforeAll(async () => {
     // 核心用例（API-PRV1/6）禁止静默跳过：DB 断言依赖 MONGODB_URI
     if (!MONGODB_URI) throw new Error('API-PRV requires MONGODB_URI');
+    if (!CLOUD_HOST_MODEL_BASE_URL) {
+      throw new Error('API-PRV1 requires CLOUD_HOST_MODEL_BASE_URL (agent-api 网关地址)');
+    }
+    if (!/^[0-9a-f]{64}$/i.test(CREDENTIAL_ENCRYPTION_KEY)) {
+      throw new Error('API-PRV1 requires CREDENTIAL_ENCRYPTION_KEY (32-byte hex)');
+    }
     await mongoose.connect(MONGODB_URI, {
       tlsAllowInvalidCertificates: true,
       serverSelectionTimeoutMS: 10_000,
@@ -188,30 +219,9 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
 
     socket.on('acp:start', (payload: StartedPayload) => {
       protocols.push({ sessionId: payload.sessionId, payload });
-      if (startMode === 'file-sync') {
-        socket.emit('acp:start:result', {
-          requestId: payload.requestId,
-          sessionId: payload.sessionId,
-          success: true,
-          externalSessionId: 'fake-external',
-          modes: [],
-          availableModels: [],
-          configOptions: [],
-          providerAccessMode: 'file-sync',
-          providersInjected: false,
-          capabilities: {
-            protocolVersion: 2,
-            agentInfo: { name: 'fake-v2-agent', version: '2.0.0' },
-            features: FEATURE_IDS.map((id) => ({
-              id,
-              status: id === 'providers.manage' ? 'supported' : 'supported',
-              detail: null,
-            })),
-            raw: { agentCapabilities: { providers: {} } },
-          },
-        });
-        return;
-      }
+      // 与真实 Agent 一致：没有 `providersSync.enabled=true` 的 spec 时不得声称协议注入
+      // （平台灰度关闭 / Token 铸造失败回退都走 file-sync，API-PRV4/5）。
+      const injected = startMode !== 'file-sync' && payload.providersSync?.enabled === true;
       socket.emit('acp:start:result', {
         requestId: payload.requestId,
         sessionId: payload.sessionId,
@@ -220,16 +230,12 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
         modes: [],
         availableModels: [],
         configOptions: [],
-        providerAccessMode: 'protocol',
-        providersInjected: true,
+        providerAccessMode: injected ? 'protocol' : 'file-sync',
+        providersInjected: injected,
         capabilities: {
           protocolVersion: 2,
           agentInfo: { name: 'fake-v2-agent', version: '2.0.0' },
-          features: FEATURE_IDS.map((id) => ({
-            id,
-            status: 'supported',
-            detail: null,
-          })),
+          features: FEATURE_STATUSES.map((feature) => ({ ...feature, detail: null })),
           raw: { agentCapabilities: { providers: {} } },
         },
       });
@@ -273,10 +279,137 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     };
     workspaceId = workspaceBody.data?.createWorkspace?.id ?? '';
     expect(workspaceId, JSON.stringify(workspaceBody.errors)).toBeTruthy();
+
+    // F2：global ×2（含与 user 同名项、未设 contextLength）+ user ×1；另有禁用项。
+    f2.globalProviderName = `f2-global-${f2.stamp}`;
+    f2.userProviderName = `F2 User Provider ${f2.stamp}`;
+    f2.globalDupName = `f2-dup-${f2.stamp}`;
+    f2.globalOnlyName = `f2-global-only-${f2.stamp}`;
+    f2.globalDisabledName = `f2-global-disabled-${f2.stamp}`;
+    f2.userOnlyName = `f2-user-only-${f2.stamp}`;
+    f2.userDisabledName = `f2-user-disabled-${f2.stamp}`;
+    const now = new Date();
+    const db = mongoose.connection.db!;
+    // 会话的租户工作区归属由控制器/请求上下文补齐（默认个人租户全局工作区），
+    // 而不是 `createWorkspace` 返回的控制器项目工作区；夹具必须写入同一可见集。
+    const userWorkspaceId = await personalGlobalWorkspaceId(db, user.userId);
+    await db.collection('providers').insertMany([
+      {
+        _id: f2.globalProviderId,
+        name: f2.globalProviderName,
+        type: 'OpenAI',
+        endpoint: 'http://127.0.0.1:1',
+        credentialType: 'api_key',
+        encryptedCredential: encryptCredential('sk-test'),
+        isEnabled: true,
+        scope: 'global',
+        tenantId: null,
+        workspaceId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        _id: f2.userProviderId,
+        name: f2.userProviderName,
+        type: 'OpenAI',
+        endpoint: 'http://127.0.0.1:1',
+        credentialType: 'api_key',
+        encryptedCredential: encryptCredential('sk-test'),
+        isEnabled: true,
+        scope: 'user',
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        workspaceId: userWorkspaceId,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    await db.collection('models').insertMany([
+      {
+        providerId: f2.globalProviderId,
+        name: f2.globalDupName,
+        isCustom: false,
+        isEnabled: true,
+        sortOrder: 0,
+        scope: 'global',
+        contextLength: 4096,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        providerId: f2.globalProviderId,
+        name: f2.globalOnlyName,
+        isCustom: false,
+        isEnabled: true,
+        sortOrder: 1,
+        scope: 'global',
+        contextLength: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        providerId: f2.globalProviderId,
+        name: f2.globalDisabledName,
+        isCustom: false,
+        isEnabled: false,
+        sortOrder: 2,
+        scope: 'global',
+        contextLength: 2048,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        providerId: f2.userProviderId,
+        name: f2.globalDupName,
+        isCustom: true,
+        isEnabled: true,
+        sortOrder: 0,
+        scope: 'user',
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        workspaceId: userWorkspaceId,
+        contextLength: 8192,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        providerId: f2.userProviderId,
+        name: f2.userOnlyName,
+        isCustom: true,
+        isEnabled: true,
+        sortOrder: 1,
+        scope: 'user',
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        workspaceId: userWorkspaceId,
+        contextLength: 12000,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        providerId: f2.userProviderId,
+        name: f2.userDisabledName,
+        isCustom: true,
+        isEnabled: false,
+        sortOrder: 2,
+        scope: 'user',
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        workspaceId: userWorkspaceId,
+        contextLength: 5000,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
   });
 
   afterAll(async () => {
     if (socket) socket.close();
+    if (MONGODB_URI && mongoose.connection.readyState === 1) {
+      const db = mongoose.connection.db!;
+      await db
+        .collection('models')
+        .deleteMany({ providerId: { $in: [f2.globalProviderId, f2.userProviderId] } });
+      await db
+        .collection('providers')
+        .deleteMany({ _id: { $in: [f2.globalProviderId, f2.userProviderId] } });
+    }
     if (MONGODB_URI) await mongoose.disconnect().catch(() => undefined);
   });
 
@@ -304,12 +437,37 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     expect(spec.version).toBe(1);
     expect(Date.parse(spec.expiresAt) - Date.parse(spec.issuedAt)).toBe(24 * 60 * 60 * 1000);
     expect(spec.gateway.dialect).toBe('openai-completions');
-    expect(spec.gateway.baseUrl).toBeTruthy();
+    // spec §4.1：网关地址必须来自 agent-api 运行配置（CLOUD_HOST_MODEL_BASE_URL）
+    expect(spec.gateway.baseUrl).toBe(CLOUD_HOST_MODEL_BASE_URL);
     expect(spec.token.type).toBe('api_key');
     expect(spec.token.value).toMatch(/^zag_sk_/);
-    expect(spec.entries.length).toBeGreaterThan(0);
+    expect(spec.entries.length).toBeGreaterThanOrEqual(2);
     expect(spec.entries[0].id).toBe('zag');
     expect(spec.entries[0].name).toBe('Agent Gear');
+
+    const allModelIds = spec.entries.flatMap((entry) => entry.models.map((model) => model.id));
+    // 仅启用模型：禁用项无论 global/user 都不得出现
+    expect(allModelIds).not.toContain(f2.globalDisabledName);
+    expect(allModelIds).not.toContain(f2.userDisabledName);
+    // global 同名优先：同一个模型名只出现一次，且 contextLength 保留 global 的人工值
+    expect(allModelIds.filter((id) => id === f2.globalDupName)).toHaveLength(1);
+    const zag = spec.entries[0];
+    expect(zag.models).toEqual(
+      expect.arrayContaining([
+        { id: f2.globalDupName, contextLength: 4096 },
+        { id: f2.globalOnlyName },
+      ]),
+    );
+    // user 组：id=providerId、name=provider.name；同名 global 模型不再出现在 user 组
+    const userGroup = spec.entries.find((entry) => entry.id === f2.userProviderId.toString());
+    expect(userGroup).toBeDefined();
+    expect(userGroup!.name).toBe(f2.userProviderName);
+    expect(userGroup!.models).toContainEqual({
+      id: f2.userOnlyName,
+      contextLength: 12000,
+    });
+    expect(userGroup!.models.map((model) => model.id)).not.toContain(f2.globalDupName);
+
     for (const entry of spec.entries) {
       expect(entry.api).toBe('openai-completions');
       expect(entry.url).toBe(spec.gateway.baseUrl);
@@ -359,6 +517,65 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
       startMode = 'protocol';
     }
   });
+
+  it.skipIf(!PLATFORM_SYNC_ENABLED)(
+    'API-PRV4a: 平台灰度开启态——建会话注入 spec 并收敛 protocol',
+    async () => {
+      const sessionId = await createSession();
+      const started = await waitForStart(sessionId);
+      expect(started.payload.providersSync?.enabled).toBe(true);
+      expect(started.payload.providersSync?.spec).toBeTruthy();
+      const body = await readSession(sessionId);
+      expect(body.data!.session!.modelAccessMode).toBe('PROTOCOL');
+    },
+  );
+
+  it.skipIf(PLATFORM_SYNC_ENABLED)(
+    'API-PRV4b: 平台灰度关闭态（需 ACP_PROVIDERS_SYNC_ENABLED=false 实例）——不注入且 file-sync 可用',
+    async () => {
+      const sessionId = await createSession();
+      const started = await waitForStart(sessionId);
+      // D6 落地形态：关闭时不携带 providersSync，或显式 enabled=false；均不得有 spec
+      const providersSync = started.payload.providersSync;
+      expect(providersSync?.enabled ?? false).toBe(false);
+      expect(providersSync?.spec).toBeUndefined();
+      const body = await readSession(sessionId);
+      expect(body.data!.session!.modelAccessMode).toBe('FILE_SYNC');
+      expect(body.data!.session!.status).not.toBe('ended');
+    },
+  );
+
+  it('API-PRV5: Token 铸造失败回退 file-sync，且会话创建仍成功', async () => {
+    const db = mongoose.connection.db!;
+    const exists = await db.listCollections({ name: 'billingapikeys' }).toArray();
+    if (exists.length === 0) await db.createCollection('billingapikeys');
+    // 直写集合校验器使 admin-api 铸造 Key 必然 500（模拟 internal-billing 故障）
+    await db.command({
+      collMod: 'billingapikeys',
+      validator: { $expr: { $eq: [1, 0] } },
+      validationLevel: 'strict',
+      validationAction: 'error',
+    });
+    try {
+      const sessionId = await createSession();
+      const started = await waitForStart(sessionId);
+      const providersSync = started.payload.providersSync;
+      expect(providersSync?.enabled ?? false).toBe(false);
+      expect(providersSync?.spec).toBeUndefined();
+      const body = await readSession(sessionId);
+      expect(body.errors).toBeUndefined();
+      expect(body.data!.session!.modelAccessMode).toBe('FILE_SYNC');
+      expect(body.data!.session!.status).not.toBe('ended');
+      // D5：注入失败不影响会话可用性（消息通道仍可进入）
+      expect(body.data!.session!.id).toBeTruthy();
+    } finally {
+      await db.command({
+        collMod: 'billingapikeys',
+        validator: {},
+        validationLevel: 'off',
+      });
+    }
+  }, 30_000);
 
   it('API-PRV6/9: refresh 触发定向 acp:providers:sync（mode=replace）并收敛 protocol', async () => {
     const sessionId = await createSession();
@@ -447,7 +664,25 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     }
   }, 35_000);
 
-  it('API-PRV10: 零 Token 红线——GraphQL/SSE 回读均不含 zag_sk_', async () => {
+  it('API-PRV10: 决策树回退分支——INJECT_REJECTED 后落库 FALLBACK 且保持可用', async () => {
+    const sessionId = await createSession();
+    await waitForCapabilities(sessionId);
+    syncFailSessions.add(sessionId);
+    try {
+      await triggerRefresh();
+      await vi.waitFor(
+        async () => {
+          expect((await readSession(sessionId)).data!.session!.modelAccessMode).toBe('FALLBACK');
+        },
+        { timeout: 15_000, interval: 300 },
+      );
+      expect(syncPayloads.some((item) => item.sessionId === sessionId)).toBe(true);
+    } finally {
+      syncFailSessions.delete(sessionId);
+    }
+  }, 30_000);
+
+  it('API-PRV-SEC1: 零 Token 红线——GraphQL/SSE 回读均不含 zag_sk_', async () => {
     const sessionId = await createSession();
     const body = await readSession(sessionId);
     expect(JSON.stringify(body)).not.toContain('zag_sk_');

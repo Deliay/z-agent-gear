@@ -7,15 +7,19 @@ const state = {
   specCalls: 0,
   published: [] as Array<Record<string, unknown>>,
   buildDelayMs: 0,
+  onFind: undefined as undefined | (() => void),
 };
 
 vi.mock('../models/session.js', () => ({
   Session: {
-    find: () => ({
-      select: () => ({
-        lean: async () => state.sessions,
-      }),
-    }),
+    find: () => {
+      state.onFind?.();
+      return {
+        select: () => ({
+          lean: async () => state.sessions,
+        }),
+      };
+    },
   },
 }));
 
@@ -50,6 +54,7 @@ import {
   syncProvidersForActiveSessions,
   syncProvidersForAllRunning,
 } from './providers-sync-push.js';
+import { getWorkspaceContext, runWithWorkspace } from './workspace-context.js';
 
 function supportedSession(id: string) {
   return {
@@ -81,6 +86,7 @@ describe('providers/* 动态同步扇出（T-PRVPUSH）', () => {
     state.specCalls = 0;
     state.published = [];
     state.buildDelayMs = 0;
+    state.onFind = undefined;
     config.providersSyncEnabled = false;
   });
 
@@ -120,6 +126,30 @@ describe('providers/* 动态同步扇出（T-PRVPUSH）', () => {
     expect(state.specCalls).toBeGreaterThanOrEqual(2);
     expect(state.maxConcurrent).toBe(1);
     expect(state.published.length).toBe(state.specCalls);
+  });
+
+  it('T-PRVPUSH5: 带 ALS 工作区上下文调用时仍按租户全量查询（不被 applyWorkspaceScope 收窄，P1-A）', async () => {
+    config.providersSyncEnabled = true;
+    state.sessions = [supportedSession('s1')];
+    const contexts: Array<ReturnType<typeof getWorkspaceContext>> = [];
+    state.onFind = () => contexts.push(getWorkspaceContext());
+    const context = {
+      id: 'ws-current',
+      tenantId: 't1',
+      type: 'normal' as const,
+      role: 'admin' as const,
+      readOnly: false,
+      globalWorkspaceId: 'ws-global',
+    };
+
+    await runWithWorkspace(context, async () => {
+      expect(getWorkspaceContext()).toEqual(context);
+      await syncProvidersForActiveSessions('t1');
+    });
+
+    // 查询执行时必须显式清空上下文；否则 Mongoose 插件会追加 workspaceId 过滤
+    expect(contexts).toEqual([undefined]);
+    expect(state.published).toHaveLength(1);
   });
 
   it('T-PRVPUSH4: 全局同步 single-flight（并发触发合并为一轮 + 一次补跑）', async () => {

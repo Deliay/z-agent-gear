@@ -920,26 +920,41 @@ describe('harness:models 运行期模型下发（T-AG-MP4）', () => {
     expect(config.providers[PROVIDER_ID].name).toBe('我的 OpenAI');
   });
 
-  it('T-PRVM1: 主机灰度开启时 harness:models 进入精简模式（仅 zag 基线）', async () => {
+  it('T-PRVM1: 服务端下发 minimal=true 时 harness:models 进入精简模式（仅 zag 基线）', async () => {
+    const paths = await makePaths();
+    setupWorker(paths);
+    const handler = fake.handlers.get('harness:models') as (payload: unknown) => Promise<void>;
+
+    await handler({ requestId: 'r-min', provision: PROVISION, minimal: true });
+
+    expect(fake.socket.emit).toHaveBeenCalledWith('harness:models:result', {
+      requestId: 'r-min',
+      success: true,
+      appliedTypes: ['opencode'],
+    });
+    const { readFile } = await import('fs/promises');
+    const { parse } = await import('jsonc-parser');
+    const { join } = await import('path');
+    const config = parse(await readFile(join(paths.configDir, 'opencode.jsonc'), 'utf-8'));
+    expect(config.providers.zag.name).toBe('Agent Gear');
+    expect(config.providers[PROVIDER_ID]).toBeUndefined();
+  });
+
+  it('T-PRVM1: 主机门开启但服务端未下发 minimal（平台关闭/回退）时仍保持全量', async () => {
     process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
     try {
       const paths = await makePaths();
       setupWorker(paths);
       const handler = fake.handlers.get('harness:models') as (payload: unknown) => Promise<void>;
 
-      await handler({ requestId: 'r-min', provision: PROVISION });
+      // 旧服务端/平台关闭场景：主机环境变量不能自行决定精简
+      await handler({ requestId: 'r-full', provision: PROVISION });
 
-      expect(fake.socket.emit).toHaveBeenCalledWith('harness:models:result', {
-        requestId: 'r-min',
-        success: true,
-        appliedTypes: ['opencode'],
-      });
       const { readFile } = await import('fs/promises');
       const { parse } = await import('jsonc-parser');
       const { join } = await import('path');
       const config = parse(await readFile(join(paths.configDir, 'opencode.jsonc'), 'utf-8'));
-      expect(config.providers.zag.name).toBe('Agent Gear');
-      expect(config.providers[PROVIDER_ID]).toBeUndefined();
+      expect(config.providers[PROVIDER_ID].name).toBe('我的 OpenAI');
     } finally {
       delete process.env.ZAG_ACP_PROVIDERS_SYNC;
     }

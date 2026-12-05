@@ -66,6 +66,7 @@ pnpm test   # 或 vitest run src/agent-api/acp-providers-sync.test.ts src/admin-
 | `MONGODB_URI` | **核心用例必需** | `billingapikeys`/`billingapicalls`/`sessions` 直写与断言（Aspire 自签 TLS 须带 `tlsAllowInvalidCertificates=true`）；缺省时仅 API-PRV1 可运行，其余显式 skip 并在标题标注 |
 | `REDIS_URL` | 可选 | `session:command`/`session:status` 通道断言（动态同步下发与收敛） |
 | `ACP_PROVIDERS_SYNC_ENABLED` | 运行时 | Aspire 编排的 agent-api 需设 `true`（注入类用例）；灰度用例由测试内控制变体（见 §2.3）或独立冒烟验证 |
+| `CLOUD_HOST_MODEL_BASE_URL` | API-PRV1 必需 | 与 agent-api 运行配置同值；断言 `spec.gateway.baseUrl` 逐字一致 |
 | — | — | 无 GitHub/K8s/HARNESS_ENABLED 依赖 |
 
 ### 2.3 fake controller 应答清单（新增/扩展）

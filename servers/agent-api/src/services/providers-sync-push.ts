@@ -8,6 +8,7 @@ import {
   TokenMintFailedError,
 } from './gateway-provider-assembly.js';
 import { MODEL_PUSH_CONCURRENCY } from './cloud-host-model-push.js';
+import { runWithWorkspace } from './workspace-context.js';
 
 const logger = rootLogger.child({ component: 'acp-providers-sync' });
 
@@ -44,9 +45,14 @@ async function listActiveSessions(tenantId?: string): Promise<PushTargetSession[
     externalSessionId: { $nin: [null, ''] },
     ...(tenantId ? { tenantId } : {}),
   };
-  return (await Session.find(filter)
-    .select('_id userId tenantId workspaceId controllerId agentCapabilities')
-    .lean()) as unknown as PushTargetSession[];
+  // `Session` 挂 `applyWorkspaceScope`：GraphQL 触发点运行在工作区 ALS 上下文内，
+  // 直接查询会被收窄到当前工作区，与「按租户/全量扇出全部活跃会话」冲突（D9）。
+  // 与 cloud-host-model-push.listRunningHosts 同口径，显式清空上下文。
+  return runWithWorkspace(undefined, async () => {
+    return (await Session.find(filter)
+      .select('_id userId tenantId workspaceId controllerId agentCapabilities')
+      .lean()) as unknown as PushTargetSession[];
+  });
 }
 
 async function runWithLimit<T>(
@@ -126,7 +132,7 @@ async function pushToSessionOnce(session: PushTargetSession): Promise<void> {
     // 单会话失败隔离：不影响同批其他会话
     logger.warn(
       { sessionId, tenantId, err, code: err instanceof TokenMintFailedError ? err.code : undefined },
-      'providers.sync.push failed',
+      'providers.sync.fallback',
     );
   }
 }

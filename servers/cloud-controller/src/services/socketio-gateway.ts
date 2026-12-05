@@ -108,6 +108,7 @@ export interface WorkerGatewayHandle {
     containerId: string,
     provision: ModelProvision,
     timeoutMs?: number,
+    minimal?: boolean,
   ) => Promise<HarnessModelsPushResult>;
 
   /**
@@ -322,6 +323,7 @@ export function registerWorkerGateway(
     containerId: string,
     provision: ModelProvision,
     timeoutMs: number = DEFAULT_HARNESS_MODELS_TIMEOUT_MS,
+    minimal = false,
   ): Promise<HarnessModelsPushResult> => {
     // 有界：同容器并发新请求先收敛旧请求（全量替换语义，旧请求结果已无意义）。
     const superseded = settleHarnessModelsForContainer(containerId, {
@@ -350,7 +352,13 @@ export function registerWorkerGateway(
       }, timeoutMs);
       timer.unref?.();
       pendingHarnessModels.set(requestId, { containerId, resolve, timer });
-      emitToContainer(containerId, 'harness:models', { requestId, provision });
+      // `minimal` 由服务端按平台开关 + 会话接入方式判定（D10），worker 不得再用
+      // 主机级 `ZAG_ACP_PROVIDERS_SYNC` 自行推断。仅在精简时携带，保持旧载荷兼容。
+      emitToContainer(containerId, 'harness:models', {
+        requestId,
+        provision,
+        ...(minimal ? { minimal: true } : {}),
+      });
     });
   };
 

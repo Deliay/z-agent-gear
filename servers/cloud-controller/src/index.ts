@@ -345,6 +345,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
       containerId: string,
       provision: ModelProvision,
       timeoutMs?: number,
+      minimal?: boolean,
     ) => Promise<HarnessModelsPushResult>;
     requestAgentGearUpgrade: (
       containerId: string,
@@ -407,8 +408,8 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
       workloadLogRepository,
       workloadDispatcher: dispatcher,
       getWorkerVersion: (containerId) => gatewayBridge.getWorkerVersion(containerId),
-      requestHarnessModels: (containerId, provision, timeoutMs) =>
-        gatewayBridge.requestHarnessModels(containerId, provision, timeoutMs),
+      requestHarnessModels: (containerId, provision, timeoutMs, minimal) =>
+        gatewayBridge.requestHarnessModels(containerId, provision, timeoutMs, minimal),
       requestAgentGearUpgrade: (containerId, payload) =>
         gatewayBridge.requestAgentGearUpgrade(containerId, payload),
       storageService,

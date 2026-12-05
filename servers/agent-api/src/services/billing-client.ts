@@ -424,11 +424,17 @@ export class BillingClient {
 
   /** 按会话撤销全部 active session Key（会话结束/删除/终态兜底，幂等）。 */
   async revokeApiKeysBySession(sessionId: string): Promise<void> {
-    await this.request<{ success: boolean }>('/internal/billing/api-keys/revoke-by-session', {
-      method: 'POST',
-      body: JSON.stringify({ sessionId }),
-    });
-    rootLogger.info({ sessionId }, 'providers.token.revoked');
+    const result = await this.request<{ success: boolean; revoked?: number }>(
+      '/internal/billing/api-keys/revoke-by-session',
+      {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      },
+    );
+    // 审计口径：仅实际撤销 >0 条才输出配对事件（重复 close / 无 Key 不产生伪事件）。
+    if (typeof result.revoked === 'number' && result.revoked > 0) {
+      rootLogger.info({ sessionId, revoked: result.revoked }, 'providers.token.revoked');
+    }
   }
 
   /** 按 Key ID 内部撤销（不要求 owner，幂等）。 */
