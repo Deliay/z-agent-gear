@@ -34,6 +34,7 @@ import type {
   DeleteHistorySessionMutation,
   AgentModeData,
   AgentModelInfoData,
+  ModelAccessMode,
   SessionConfigOptionData,
   SessionReadOnlyReason,
   GetSessionInteractionsQuery,
@@ -101,6 +102,14 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
+/** controller-api `session:status.providerAccessMode` 小写值 → GraphQL `ModelAccessMode` 枚举 */
+function normalizeModelAccessMode(value: unknown): ModelAccessMode | null {
+  if (value === 'protocol') return 'PROTOCOL';
+  if (value === 'file-sync') return 'FILE_SYNC';
+  if (value === 'fallback') return 'FALLBACK';
+  return null;
+}
+
 /** 只读提示文案：各场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
 const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   WORKSPACE_MISSING: '工作区已不存在，会话记录仅供只读回看。',
@@ -154,6 +163,9 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [protocolMismatch, setProtocolMismatch] = useState<{ expectedVersion: number; agentVersion: number } | null>(null);
   const [initialConfigError, setInitialConfigError] = useState<{ modeId?: string; modelId?: string; error: string; at?: string } | null>(null);
   const lastInitialConfigToastRef = useRef<string | null>(null);
+  // 模型接入方式（PRD 功能点 5）：初态取 GraphQL，SSE `providerAccessMode` 增量刷新
+  const [modelAccessMode, setModelAccessMode] = useState<ModelAccessMode | null>(null);
+  const lastModelAccessModeToastRef = useRef(false);
   const [currentModeId, setCurrentModeId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -425,6 +437,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
       if (sessionData.session.availableModels) setAvailableModels(sessionData.session.availableModels as AgentModelInfoData[]);
       if (sessionData.session.currentModelId) setCurrentModelId(sessionData.session.currentModelId);
       if (sessionData.session.configOptions) setConfigOptions(sessionData.session.configOptions as SessionConfigOptionData[]);
+      setModelAccessMode(sessionData.session.modelAccessMode ?? null);
     }
     // 认证初态只在首次加载时同步：mutation/SSE 已收敛的终态不被后续缓存刷新拉起（D7 幂等）
     if (sessionData?.session && !authInitializedRef.current) {
@@ -503,6 +516,17 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         const previousStatus = lastSseStatusRef.current;
         lastSseStatusRef.current = nextStatus;
         setStatus(nextStatus);
+        // 模型接入方式增量刷新（回退/恢复时同步更新）：写回 GET_SESSION 缓存，能力清单标识与提示共用同一来源
+        const providerAccessMode = normalizeModelAccessMode(data.data.providerAccessMode);
+        if (providerAccessMode) {
+          setModelAccessMode(providerAccessMode);
+          client.cache?.updateQuery?.<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => (previous?.session
+              ? { ...previous, session: { ...previous.session, modelAccessMode: providerAccessMode } }
+              : previous),
+          );
+        }
         // 本次恢复链路的状态推进 = 会话已重新可用：立即放行只读并重拉服务端权威值，
         // 避免恢复成功后仍隐藏输入框、只读提示与「继续」入口不消失（PRD 功能点 3）。
         if (
@@ -629,6 +653,20 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
       description: actualParts.length ? actualParts.join('，') : undefined,
     });
   }, [initialConfigError, modes, currentModeId, availableModels, currentModelId]);
+
+  // 模型接入方式回退提示（PRD 3.4/3.5）：FALLBACK 触发一次性非阻断提示，引导查看能力清单；
+  // 恢复为其它接入方式后再次回退可重新提示（同一回退态不重复弹）。
+  useEffect(() => {
+    if (modelAccessMode !== 'FALLBACK') {
+      lastModelAccessModeToastRef.current = false;
+      return;
+    }
+    if (lastModelAccessModeToastRef.current) return;
+    lastModelAccessModeToastRef.current = true;
+    toast.warning('模型接入已回退到传统配置同步', {
+      description: '标准协议注入未生效，会话仍可正常使用；可在能力清单查看接入方式。',
+    });
+  }, [modelAccessMode]);
 
   // Resume timeout protection
   useEffect(() => {

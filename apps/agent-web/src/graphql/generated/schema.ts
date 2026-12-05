@@ -1460,6 +1460,11 @@ export type Model = {
   workspaceId?: Maybe<Scalars['ID']['output']>;
 };
 
+export type ModelAccessMode =
+  | 'FALLBACK'
+  | 'FILE_SYNC'
+  | 'PROTOCOL';
+
 export type ModelPricing = {
   __typename?: 'ModelPricing';
   cachedInputPerMillion: Scalars['Float']['output'];
@@ -3038,6 +3043,7 @@ export type Session = {
   externalSessionId?: Maybe<Scalars['String']['output']>;
   features: Array<AgentFeatureSupport>;
   id: Scalars['ID']['output'];
+  modelAccessMode?: Maybe<ModelAccessMode>;
   modes?: Maybe<Array<AgentMode>>;
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
   promptCapabilities?: Maybe<PromptCapabilities>;

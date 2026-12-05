@@ -1,6 +1,9 @@
 import type { ConfiguredWorkflowData, WorkflowInstanceSummaryData, WorkflowTemplateData } from './workflow'
 import type { CustomToolData } from './custom-tool'
 
+/** 会话模型接入方式（contracts/agent-session.graphql ModelAccessMode；旧会话为 null） */
+export type ModelAccessMode = 'PROTOCOL' | 'FILE_SYNC' | 'FALLBACK'
+
 // ---------- 多租户二期：租户工作区与租户成员（contracts/workspace.graphql） ----------
 
 export type WorkspaceType = 'global' | 'normal'
@@ -711,6 +714,8 @@ export interface SessionData {
   archived: boolean
   /** 只读原因：null=可写；三场景（工作区/控制器缺失、云电脑终态）由服务端统一计算 */
   readOnlyReason?: SessionReadOnlyReason | null
+  /** 模型接入方式（controller-api 收敛写入；旧会话为 null） */
+  modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
   currentModeId?: string | null
   availableModels?: AgentModelInfoData[] | null
