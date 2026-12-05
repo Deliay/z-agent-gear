@@ -557,7 +557,7 @@ export function createSocketIOServer(
     }) => {
       if (!authenticated) return;
       try {
-        await acpSessionManager.handleProvidersSyncResult(payload);
+        await acpSessionManager.handleProvidersSyncResult(payload, socket.data?.controllerId);
       } catch (err) {
         logger.error({ event: 'acp:providers:sync:result', err, sessionId: payload?.sessionId }, 'ACP providers sync result error');
       }

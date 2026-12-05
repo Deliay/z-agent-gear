@@ -29,7 +29,7 @@ const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
 const CONFIG_OPTION_ID_MAX_LENGTH = 200;
 // session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
 const SESSION_INFO_TITLE_MAX_LENGTH = 200;
-// 能力快照落库体积上限（features 固定 20 项，raw 由 Agent 控制）
+// 能力快照落库体积上限（features 固定 21 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
 
 export interface ProvidersSyncPayload {
@@ -131,6 +131,7 @@ export class ACPSessionManager {
   // acp:providers:sync 在途等待：requestId -> { sessionId, timer, resolve }
   private pendingProvidersSync = new Map<string, {
     sessionId: string;
+    controllerId?: string;
     timer: ReturnType<typeof setTimeout>;
     resolve: (payload: ProvidersSyncResultPayload) => void;
   }>();
@@ -161,7 +162,7 @@ export class ACPSessionManager {
 
   /**
    * 能力快照落库前的体积防护：Agent 可控的 raw（_meta 任意 KV）不得无限放大 Mongo 文档。
-   * 超限时保留 20 项 features（固定体积），仅把 raw 替换为可诊断摘要。
+   * 超限时保留 21 项 features（固定体积），仅把 raw 替换为可诊断摘要。
    */
   private capCapabilitiesSnapshot(snapshot: unknown): unknown {
     try {
@@ -1047,20 +1048,51 @@ export class ACPSessionManager {
         resolve(timeoutResult);
       }, this.providersSyncAckTimeoutMs);
       if (typeof timer.unref === 'function') timer.unref();
-      this.pendingProvidersSync.set(requestId, { sessionId, timer, resolve });
+      this.pendingProvidersSync.set(requestId, {
+        sessionId,
+        controllerId: (controllerSocket.data as { controllerId?: string } | undefined)?.controllerId,
+        timer,
+        resolve,
+      });
     });
   }
 
   /** acp:providers:sync:result 消费：白名单校验 + 清 pending + 收敛写。 */
-  async handleProvidersSyncResult(data: unknown): Promise<void> {
+  async handleProvidersSyncResult(data: unknown, controllerId?: string): Promise<void> {
     const payload = (data ?? {}) as Partial<ProvidersSyncResultPayload>;
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
-    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
-    if (!requestId || !sessionId || typeof payload.success !== 'boolean') {
+    const reportedSessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+    if (!requestId || !reportedSessionId || typeof payload.success !== 'boolean') {
       this.logger.warn({ event: 'acp:providers:sync:result' }, 'invalid providers sync result payload ignored');
       return;
     }
     const pending = this.pendingProvidersSync.get(requestId);
+    // 归属校验（P2-1）：pending 命中时以服务端记录的 sessionId 为准，且必须属于当前 socket controller；
+    // 未命中（迟到/未知 requestId）时按 DB 中 session.controllerId 与来源 controller 校验，避免伪造跨租户写入。
+    if (pending && controllerId && pending.controllerId && pending.controllerId !== controllerId) {
+      this.logger.warn({ requestId, sessionId: reportedSessionId, controllerId }, 'providers sync result controller mismatch ignored');
+      return;
+    }
+    if (pending && pending.sessionId !== reportedSessionId) {
+      this.logger.warn(
+        { requestId, expectedSessionId: pending.sessionId, reportedSessionId },
+        'providers sync result session mismatch ignored',
+      );
+      return;
+    }
+    let sessionId = pending?.sessionId ?? reportedSessionId;
+    if (!pending) {
+      if (!controllerId) {
+        this.logger.warn({ requestId, sessionId }, 'providers sync late result without controller context ignored');
+        return;
+      }
+      const sessionDoc = await Session.findById(sessionId).select({ controllerId: 1 }).lean();
+      if (!sessionDoc || String((sessionDoc as { controllerId?: unknown }).controllerId ?? '') !== controllerId) {
+        this.logger.warn({ requestId, sessionId, controllerId }, 'providers sync late result ownership mismatch ignored');
+        return;
+      }
+    }
+    sessionId = pending?.sessionId ?? sessionId;
     const normalized: ProvidersSyncResultPayload = {
       requestId,
       sessionId,
@@ -1113,8 +1145,23 @@ export class ACPSessionManager {
       await this.publishStatus(sessionId, currentStatus, payload.error?.code, {
         providerAccessMode: mode,
       });
+      this.logger.info(
+        { sessionId, providerAccessMode: mode, code: payload.error?.code ?? null },
+        mode === 'protocol' ? 'providers.sync.acked' : 'providers.sync.fallback',
+      );
     } catch (err) {
       this.logger.warn({ sessionId, err }, 'failed to converge providers sync result');
+    }
+  }
+
+  /** 下发前置失败（controller 离线/载荷缺失）时收敛 fallback，避免会话停在旧状态。 */
+  async markProvidersFallback(sessionId: string, errorCode: string): Promise<void> {
+    try {
+      await Session.findByIdAndUpdate(sessionId, { modelAccessMode: 'fallback' });
+      const currentStatus = await this.getCurrentSessionStatus(sessionId);
+      await this.publishStatus(sessionId, currentStatus, errorCode, { providerAccessMode: 'fallback' });
+    } catch (err) {
+      this.logger.warn({ sessionId, err }, 'failed to mark providers fallback');
     }
   }
 
@@ -1525,6 +1572,7 @@ export class ACPSessionManager {
     // Clean up session mapping immediately
     this.unregisterRelayOwner(sessionId);
     this.clearConfigOptionPendingForSession(sessionId);
+    this.clearProvidersSyncPendingForSession(sessionId);
     this.sessions.delete(sessionId);
     this.pendingInputs.delete(sessionId);
     const socketSessions = this.socketToSessions.get(controllerSocket.id);

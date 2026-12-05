@@ -436,19 +436,19 @@ export class SessionCommandService {
     const controller = await Controller.findById(command.controllerId).lean();
     if (!controller) {
       this.logger.error({ controllerId: command.controllerId, sessionId: command.sessionId, op: 'acp:providers:sync' }, 'controller not found');
-      await this.publishStatus(command.sessionId, 'idling', 'AGENT_UNAVAILABLE');
+      await acpSessionManager.markProvidersFallback(command.sessionId, 'AGENT_UNAVAILABLE');
       return;
     }
     const socketId = await sessionService.getSocketId(controller.keyId.toString());
     const socket = socketId ? this.io.sockets.sockets.get(socketId) : undefined;
     if (!socket) {
       this.logger.error({ controllerId: command.controllerId, sessionId: command.sessionId, op: 'acp:providers:sync' }, 'controller not online');
-      await this.publishStatus(command.sessionId, 'idling', 'AGENT_UNAVAILABLE');
+      await acpSessionManager.markProvidersFallback(command.sessionId, 'AGENT_UNAVAILABLE');
       return;
     }
     if (!command.spec || typeof command.spec !== 'object') {
       this.logger.warn({ sessionId: command.sessionId, op: 'acp:providers:sync' }, 'providers sync payload missing spec');
-      await this.publishStatus(command.sessionId, 'idling', 'INJECT_REJECTED');
+      await acpSessionManager.markProvidersFallback(command.sessionId, 'INJECT_REJECTED');
       return;
     }
     const result = await acpSessionManager.syncProviders(socket, {

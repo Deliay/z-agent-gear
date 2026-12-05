@@ -25,8 +25,19 @@ import type {
 
 const log = rootLogger.child({ component: 'acp-v2-adapter' });
 
+/** canonical entry → SDK `providers/set` wire（模型清单/显示名经 `_meta` 透传）。 */
+export function toSetProviderRequest(entry: GatewayProviderEntry): acpV2Unstable.SetProviderRequest {
+  return {
+    providerId: entry.id,
+    apiType: toWireApi(entry.api),
+    baseUrl: entry.url,
+    headers: { Authorization: `Bearer ${entry.auth.value}` },
+    _meta: { name: entry.name, models: entry.models },
+  };
+}
+
 /** canonical 协议族 → SDK `LlmProtocol` wire 值（SDK 演进只改这里）。 */
-function toWireApi(api: GatewayProviderApi): acpV2Unstable.LlmProtocol {
+export function toWireApi(api: GatewayProviderApi): acpV2Unstable.LlmProtocol {
   switch (api) {
     case 'anthropic-messages':
       return 'anthropic';
@@ -445,18 +456,10 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     const conn = await this.requireConnection();
     for (const entry of entries) {
       if (entry.enabled === false) continue;
-      const payload: acpV2Unstable.SetProviderRequest = {
-        providerId: entry.id,
-        apiType: toWireApi(entry.api),
-        baseUrl: entry.url,
-        headers: { Authorization: `Bearer ${entry.auth.value}` },
-        // SDK wire 暂无模型清单字段：经 `_meta` 透传显示名/模型，供支持扩展的 Agent 使用。
-        _meta: {
-          name: entry.name,
-          models: entry.models,
-        },
-      };
-      await conn.agent.request(acpV2Unstable.methods.agent.providers.set, payload);
+      await conn.agent.request(
+        acpV2Unstable.methods.agent.providers.set,
+        toSetProviderRequest(entry),
+      );
     }
   }
 

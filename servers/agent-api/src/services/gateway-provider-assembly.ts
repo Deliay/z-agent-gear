@@ -127,6 +127,7 @@ export class GatewayProviderAssemblyService {
         sessionId: input.sessionId,
       });
       secret = created.secret;
+      logger.info({ sessionId: input.sessionId, tenantId: input.tenantId }, 'providers.token.minted');
     } catch (err) {
       throw new TokenMintFailedError(err);
     }

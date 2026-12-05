@@ -428,6 +428,7 @@ export class BillingClient {
       method: 'POST',
       body: JSON.stringify({ sessionId }),
     });
+    rootLogger.info({ sessionId }, 'providers.token.revoked');
   }
 
   /** 按 Key ID 内部撤销（不要求 owner，幂等）。 */

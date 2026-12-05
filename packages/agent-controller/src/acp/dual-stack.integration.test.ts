@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { resolve } from 'path';
+import { mkdtempSync } from 'node:fs';
+import { join, resolve } from 'path';
 import { tmpdir } from 'os';
 import type { Socket } from 'socket.io-client';
 import { AcpSpawner } from './spawner.js';
@@ -46,6 +47,8 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
   const bridges: AcpSessionBridge[] = [];
   const syncBridges: AcpSyncBridge[] = [];
   const originalMaxEnv = process.env.ACP_MAX_PROTOCOL_VERSION;
+  const originalProvidersEnv = process.env.ZAG_ACP_PROVIDERS_SYNC;
+  const originalProvidersMode = process.env.FAKE_PROVIDERS_MODE;
 
   afterEach(async () => {
     if (originalMaxEnv === undefined) {
@@ -59,6 +62,10 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     while (syncBridges.length > 0) {
       await syncBridges.pop()!.disconnect().catch(() => {});
     }
+    if (originalProvidersEnv === undefined) delete process.env.ZAG_ACP_PROVIDERS_SYNC;
+    else process.env.ZAG_ACP_PROVIDERS_SYNC = originalProvidersEnv;
+    if (originalProvidersMode === undefined) delete process.env.FAKE_PROVIDERS_MODE;
+    else process.env.FAKE_PROVIDERS_MODE = originalProvidersMode;
   });
 
   function spawnBridge(mode: string, options: { maxProtocolVersion?: 1 | 2 } = {}) {
@@ -70,7 +77,22 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
       command: process.execPath,
       args: [FIXTURE_PATH, `--mode=${mode}`],
     });
-    const bridge = new AcpSessionBridge(socket, { sessionId, cwd: tmpdir(), ...options }, spawner);
+    // 回退文件重写必须落在临时目录：绝不可写真实 `~/.config/opencode` 或 `~/.zag`
+    const harnessRoot = mkdtempSync(join(tmpdir(), 'acp-providers-dual-'));
+    const bridge = new AcpSessionBridge(
+      socket,
+      {
+        sessionId,
+        cwd: tmpdir(),
+        ...options,
+        harnessModelPaths: {
+          configDir: join(harnessRoot, 'opencode'),
+          dshHome: join(harnessRoot, 'dsh'),
+          statePath: join(harnessRoot, 'state.json'),
+        },
+      },
+      spawner,
+    );
     bridges.push(bridge);
     return { bridge, emitted, sessionId };
   }
@@ -270,5 +292,71 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     await expect(exitBridge.loadSession('v2-sess-1', tmpdir(), 5000)).rejects.toThrow(
       /ACP process exited unexpectedly|ACP connection closed/,
     );
+  });
+
+  describe('providers/* 注入决策树（T-PRVI1~4）', () => {
+    const providersSpec = {
+      version: 1,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      gateway: { baseUrl: 'http://gw/v1', dialect: 'openai-completions' },
+      token: { type: 'api_key', value: 'zag_sk_integration' },
+      entries: [
+        {
+          id: 'zag',
+          name: 'Agent Gear',
+          api: 'openai-completions',
+          url: 'http://gw/v1',
+          auth: { type: 'api_key', value: 'zag_sk_integration' },
+          models: [{ id: 'kimi-k2', contextLength: 262144 }],
+          enabled: true,
+        },
+      ],
+    } as never;
+
+    it('T-PRVI1: 能力命中 + 主机灰度开启 → providers/set 注入成功（protocol）', async () => {
+      process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+      const { bridge } = spawnBridge('v2', {
+        providersSync: { enabled: true, spec: providersSpec },
+      } as never);
+      const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));
+      void bridge.start();
+      const init = await initPromise;
+      expect(init.providersInjected).toBe(true);
+      expect(init.providerAccessMode).toBe('protocol');
+    });
+
+    it('T-PRVI2: 主机灰度关闭 → 不注入（file-sync）', async () => {
+      delete process.env.ZAG_ACP_PROVIDERS_SYNC;
+      const { bridge } = spawnBridge('v2', { providersSync: { enabled: true, spec: providersSpec } } as never);
+      const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));
+      void bridge.start();
+      const init = await initPromise;
+      expect(init.providersInjected).toBe(false);
+      expect(init.providerAccessMode).toBe('file-sync');
+    });
+
+    it('T-PRVI3: Agent 拒绝注入 → fallback（会话仍可用）', async () => {
+      process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+      process.env.FAKE_PROVIDERS_MODE = 'reject';
+      const { bridge } = spawnBridge('v2', { providersSync: { enabled: true, spec: providersSpec } } as never);
+      const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));
+      void bridge.start();
+      const init = await initPromise;
+      expect(init.providersInjected).toBe(false);
+      expect(init.providerAccessMode).toBe('fallback');
+    });
+
+    it('T-PRVI4: Agent 挂起 → 500ms 注入预算超时 fallback，不阻断初始化', async () => {
+      process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+      process.env.FAKE_PROVIDERS_MODE = 'timeout';
+      const { bridge } = spawnBridge('v2', { providersSync: { enabled: true, spec: providersSpec } } as never);
+      const started = Date.now();
+      const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));
+      void bridge.start();
+      const init = await initPromise;
+      expect(init.providerAccessMode).toBe('fallback');
+      expect(Date.now() - started).toBeLessThan(5000);
+    });
   });
 });

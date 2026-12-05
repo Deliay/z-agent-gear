@@ -35,7 +35,8 @@ paths:
         - `account` Key：仅返回 `isEnabled && pricing.isBillable` 且定价完整的全局模型。
         - `cloud_host` / `session` Key：返回系统启用模型（`scope=global,isEnabled=true`）∪ 用户启用模型
           （`scope=user,isEnabled=true`，含未配置定价的自定义模型）；两者口径一致（global 同名优先）。
-          `session` Key 的可见范围为会话装配时的最小权限快照，网关逐请求实时校验会话非终态。
+          `session` Key 的模型可见口径与 `cloud_host` 一致（global 启用 ∪ 用户启用，global 同名优先）；
+          会话级最小权限由装配侧 spec 筛选承载，网关另逐请求实时校验会话非终态。
         - 每个模型对象可选携带 `context_length`（最长上下文，单位 token）；未设置时**不返回**该字段。
       security:
         - bearerAuth: []

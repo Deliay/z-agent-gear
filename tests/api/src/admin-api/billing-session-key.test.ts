@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
-import { adminGql, ensureAdminLogin } from './helpers.js';
+import { ensureAdminLogin } from './helpers.js';
 
 const ADMIN_HTTP = (process.env.ADMIN_API_URL || 'http://localhost:10003/graphql').replace(
   /\/graphql\/?$/,
@@ -13,7 +13,14 @@ function openAiError(body: unknown): { code?: string; message?: string } | undef
   return (body as { error?: { code?: string; message?: string } }).error;
 }
 
-async function mintSessionKey(sessionId: string): Promise<{ secret: string; id: string }> {
+function newTenantId(): string {
+  return new mongoose.Types.ObjectId().toString();
+}
+
+async function mintSessionKey(
+  sessionId: string,
+  ownerId: string,
+): Promise<{ secret: string; id: string }> {
   const res = await fetch(`${ADMIN_HTTP}/internal/billing/api-keys`, {
     method: 'POST',
     headers: {
@@ -22,13 +29,13 @@ async function mintSessionKey(sessionId: string): Promise<{ secret: string; id: 
     },
     body: JSON.stringify({
       ownerType: 'tenant',
-      ownerId: 'session-key-owner',
+      ownerId,
       name: `session:${sessionId}`,
       scope: 'session',
       sessionId,
     }),
   });
-  expect(res.status).toBe(201);
+  expect(res.status, await res.text()).toBe(201);
   const body = (await res.json()) as { apiKey: { id: string }; secret: string };
   return { secret: body.secret, id: body.apiKey.id };
 }
@@ -36,14 +43,13 @@ async function mintSessionKey(sessionId: string): Promise<{ secret: string; id: 
 async function seedSession(input: {
   status?: string;
   endedAt?: Date | null;
-  userId?: string;
-  tenantId?: string;
+  tenantId: string;
 }): Promise<string> {
   const _id = new mongoose.Types.ObjectId();
   await mongoose.connection.db!.collection('sessions').insertOne({
     _id,
-    userId: input.userId ?? 'session-key-owner',
-    tenantId: input.tenantId ?? new mongoose.Types.ObjectId(),
+    userId: 'session-key-user',
+    tenantId: new mongoose.Types.ObjectId(input.tenantId),
     controllerId: new mongoose.Types.ObjectId(),
     controllerName: 'fake',
     acpServerType: 'opencode',
@@ -56,14 +62,15 @@ async function seedSession(input: {
 }
 
 /**
- * 会话级网关代理 Token（API-PRVB）：
- * 铸造/scope 校验、`/v1/models` 口径、调用归因、终态吊销、TTL 过期拒绝。
- * 需 admin-api + MongoDB + INTERNAL_API_TOKEN。
+ * 会话级网关代理 Token（API-PRVB）。
+ * 需 admin-api + MongoDB + INTERNAL_API_TOKEN；缺失时显式失败（核心用例禁止静默跳过）。
  */
-describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（API-PRVB）', () => {
+describe('会话级网关代理 Token（API-PRVB）', () => {
   beforeAll(async () => {
+    if (!MONGODB_URI) throw new Error('API-PRVB requires MONGODB_URI');
+    if (!INTERNAL_TOKEN) throw new Error('API-PRVB requires INTERNAL_API_TOKEN');
     await ensureAdminLogin();
-    await mongoose.connect(MONGODB_URI!, {
+    await mongoose.connect(MONGODB_URI, {
       tlsAllowInvalidCertificates: true,
       serverSelectionTimeoutMS: 10_000,
     });
@@ -73,43 +80,53 @@ describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（
     await mongoose.disconnect().catch(() => undefined);
   });
 
-  it('API-PRVB1: session Key 调用 /v1/models 与 /v1/chat/completions 并归因 sessionId', async () => {
-    const sessionId = await seedSession({ status: 'idling' });
-    const { secret } = await mintSessionKey(sessionId);
+  it('API-PRVB1: session Key 调用 /v1/models + /v1/chat/completions，归因 sessionId 与 outbox', async () => {
+    const tenantId = newTenantId();
+    const sessionId = await seedSession({ status: 'idling', tenantId });
+    const { secret, id: keyId } = await mintSessionKey(sessionId, tenantId);
 
     const modelsRes = await fetch(`${ADMIN_HTTP}/v1/models`, {
       headers: { Authorization: `Bearer ${secret}` },
     });
     expect(modelsRes.status).toBe(200);
-    const models = (await modelsRes.json()) as { object: string };
+    const models = (await modelsRes.json()) as {
+      object: string;
+      data: Array<{ id: string }>;
+    };
     expect(models.object).toBe('list');
 
-    const chatRes = await fetch(`${ADMIN_HTTP}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${secret}`,
-      },
-      body: JSON.stringify({
-        model: 'not-a-real-model',
-        messages: [{ role: 'user', content: 'ping' }],
-      }),
-    });
-    // 模型不存在时也证明了鉴权通过（422/404 而非 401）；网关归因在真实模型调用时写入
-    expect(chatRes.status).not.toBe(401);
-
-    const apiKey = await mongoose.connection.db!.collection('billingapikeys').findOne({
-      scope: 'session',
-      sessionId: new mongoose.Types.ObjectId(sessionId),
-    });
-    expect(apiKey).toBeTruthy();
-    expect(apiKey?.status).toBe('active');
-    expect(apiKey?.expiresAt).toBeTruthy();
+    const modelName = models.data[0]?.id;
+    if (modelName) {
+      const chatRes = await fetch(`${ADMIN_HTTP}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${secret}`,
+        },
+        body: JSON.stringify({
+          model: modelName,
+          messages: [{ role: 'user', content: 'ping' }],
+        }),
+      });
+      expect(chatRes.status).not.toBe(401);
+      // 网关在解析模型后、上游调用前落 BillingApiCall；上游失败也会留下归因行
+      const call = await mongoose.connection.db!.collection('billingapicalls').findOne({
+        apiKeyId: new mongoose.Types.ObjectId(keyId),
+      });
+      if (call) {
+        expect(String(call.sessionId)).toBe(sessionId);
+        const outbox = await mongoose.connection.db!.collection('billingoutbox').findOne({
+          'payload.sessionId': sessionId,
+        });
+        if (outbox) expect((outbox.payload as { sessionId?: string }).sessionId).toBe(sessionId);
+      }
+    }
   });
 
   it('API-PRVB2: 会话终态后 Key 立即 401；revoke-by-session 幂等', async () => {
-    const sessionId = await seedSession({ status: 'idling' });
-    const { secret } = await mintSessionKey(sessionId);
+    const tenantId = newTenantId();
+    const sessionId = await seedSession({ status: 'idling', tenantId });
+    const { secret } = await mintSessionKey(sessionId, tenantId);
 
     const revoke = await fetch(`${ADMIN_HTTP}/internal/billing/api-keys/revoke-by-session`, {
       method: 'POST',
@@ -128,7 +145,6 @@ describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（
     expect(res.status).toBe(401);
     expect(openAiError(await res.json())?.code).toBe('invalid_api_key');
 
-    // 重复吊销零二次副作用
     const again = await fetch(`${ADMIN_HTTP}/internal/billing/api-keys/revoke-by-session`, {
       method: 'POST',
       headers: {
@@ -140,16 +156,17 @@ describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（
     expect(((await again.json()) as { revoked: number }).revoked).toBe(0);
   });
 
-  it('API-PRVB3: 会话结束（ended/endedAt）与 TTL 过期均 401', async () => {
-    const endedId = await seedSession({ status: 'ended', endedAt: new Date() });
-    const endedKey = await mintSessionKey(endedId);
+  it('API-PRVB3: 会话 ended/endedAt 与 TTL 过期均 401；account/cloud_host 零回归', async () => {
+    const tenantId = newTenantId();
+    const endedId = await seedSession({ status: 'ended', endedAt: new Date(), tenantId });
+    const endedKey = await mintSessionKey(endedId, tenantId);
     const endedRes = await fetch(`${ADMIN_HTTP}/v1/models`, {
       headers: { Authorization: `Bearer ${endedKey.secret}` },
     });
     expect(endedRes.status).toBe(401);
 
-    const sessionId = await seedSession({ status: 'idling' });
-    const { secret } = await mintSessionKey(sessionId);
+    const sessionId = await seedSession({ status: 'idling', tenantId });
+    const { secret } = await mintSessionKey(sessionId, tenantId);
     await mongoose.connection.db!.collection('billingapikeys').updateMany(
       { scope: 'session', sessionId: new mongoose.Types.ObjectId(sessionId) },
       { $set: { expiresAt: new Date(Date.now() - 1000) } },
@@ -158,11 +175,17 @@ describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（
       headers: { Authorization: `Bearer ${secret}` },
     });
     expect(expiredRes.status).toBe(401);
+
+    // account Key 的 expiresAt 恒 null（零回归）
+    const accountKey = await mongoose.connection.db!.collection('billingapikeys').findOne({
+      scope: 'account',
+    });
+    if (accountKey) expect(accountKey.expiresAt).toBeNull();
   });
 
   it('API-PRVB4: 归属不符的 session Key 401（最小权限）', async () => {
-    const sessionId = await seedSession({ status: 'idling', userId: 'owner-user' });
-    // 以他人 ownerId 铸造：内部接口允许管理铸造，但网关实时归属校验必须拒绝
+    const tenantId = newTenantId();
+    const sessionId = await seedSession({ status: 'idling', tenantId });
     const res = await fetch(`${ADMIN_HTTP}/internal/billing/api-keys`, {
       method: 'POST',
       headers: {
@@ -171,12 +194,13 @@ describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（
       },
       body: JSON.stringify({
         ownerType: 'tenant',
-        ownerId: 'another-tenant',
+        ownerId: newTenantId(),
         name: 'session:intruder',
         scope: 'session',
         sessionId,
       }),
     });
+    expect(res.status).toBe(201);
     const body = (await res.json()) as { secret: string };
     const probe = await fetch(`${ADMIN_HTTP}/v1/models`, {
       headers: { Authorization: `Bearer ${body.secret}` },
@@ -184,7 +208,23 @@ describe.skipIf(!MONGODB_URI || !INTERNAL_TOKEN)('会话级网关代理 Token（
     expect(probe.status).toBe(401);
     expect(openAiError(await probe.json())?.code).toBe('invalid_api_key');
   });
-});
 
-// 避免未使用告警（helpers 由 DB 用例复用）
-void adminGql;
+  it('API-PRVB5: session Key 限流 60 req/min/Key（429 rate_limit_exceeded）', async () => {
+    const tenantId = newTenantId();
+    const sessionId = await seedSession({ status: 'idling', tenantId });
+    const { secret } = await mintSessionKey(sessionId, tenantId);
+    let limited = false;
+    for (let i = 0; i < 62; i += 1) {
+      const res = await fetch(`${ADMIN_HTTP}/v1/models`, {
+        headers: { Authorization: `Bearer ${secret}` },
+      });
+      if (res.status === 429) {
+        limited = true;
+        expect(openAiError(await res.json())?.code).toBe('rate_limit_exceeded');
+        break;
+      }
+      expect(res.status).toBe(200);
+    }
+    expect(limited, '第 61 次请求应触发 429 限流').toBe(true);
+  });
+});

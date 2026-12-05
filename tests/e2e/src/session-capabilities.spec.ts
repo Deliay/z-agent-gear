@@ -162,7 +162,7 @@ async function openSessionPage(page: import('@playwright/test').Page, sessionId:
 test.describe('ACP 能力透明化 E2E', () => {
   test.setTimeout(90000);
 
-  test('T-E31: 能力面板展示 20 项状态、detail 与 Agent 版本', async ({ page }) => {
+  test('T-E31: 能力面板展示 21 项状态、detail 与 Agent 版本', async ({ page }) => {
     const { sessionId, disconnect } = await setupSession(page, {
       capabilities: makeCapabilities({ 'prompt.image': 'partial' }),
     });
@@ -172,9 +172,9 @@ test.describe('ACP 能力透明化 E2E', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText('Agent：OpenCode 2.0.31')).toBeVisible();
-    // 20 项固定清单：数量与顺序都必须被实证（面板只渲染 5 行/漏项会红）
+    // 21 项固定清单：数量与顺序都必须被实证（面板只渲染 5 行/漏项会红）
     const rows = dialog.locator('[data-testid^="agent-capability-row-"]');
-    await expect(rows).toHaveCount(20);
+    await expect(rows).toHaveCount(21);
     await expect(page.getByTestId('agent-capability-row-session.load')).toBeVisible();
     await expect(page.getByTestId('agent-capability-status-elicitation.form')).toHaveText('支持');
     await expect(page.getByTestId('agent-capability-status-prompt.image')).toHaveText('部分支持');

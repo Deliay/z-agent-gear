@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { config } from '../config/index.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { publish } from '../middleware/publish.js';
 import { Session } from '../models/session.js';
@@ -17,6 +18,11 @@ interface PushTargetSession {
   workspaceId?: unknown;
   controllerId?: unknown;
   agentCapabilities?: unknown;
+}
+
+/** 平台级灰度/一键止损开关：关闭时动态同步完全不下发（含运行中会话）。 */
+export function providersSyncPlatformEnabled(): boolean {
+  return config.providersSyncEnabled === true;
 }
 
 /** 仅对已上报 `providers.manage = supported` 的活跃会话下发（旧快照/无能力跳过）。 */
@@ -60,7 +66,34 @@ async function runWithLimit<T>(
   await Promise.all(runners);
 }
 
-async function pushToSession(session: PushTargetSession): Promise<void> {
+/**
+ * 会话级串行化 + 合并：同一会话的并发同步按到达顺序串行，且在途期间重复触发合并为
+ * 「结束后再跑一轮」，避免两轮 spec/Token 交错导致 Agent 持有已撤销 Token（P2-2）。
+ */
+const sessionChains = new Map<string, Promise<void>>();
+const sessionPending = new Map<string, boolean>();
+
+async function runSessionSerialized(sessionId: string, task: () => Promise<void>): Promise<void> {
+  if (sessionChains.has(sessionId)) {
+    sessionPending.set(sessionId, true);
+    return sessionChains.get(sessionId)!;
+  }
+  let tail: Promise<void>;
+  const runLoop = async (): Promise<void> => {
+    do {
+      sessionPending.set(sessionId, false);
+      await task();
+    } while (sessionPending.get(sessionId) === true);
+    sessionPending.delete(sessionId);
+  };
+  tail = runLoop().finally(() => {
+    if (sessionChains.get(sessionId) === tail) sessionChains.delete(sessionId);
+  });
+  sessionChains.set(sessionId, tail);
+  return tail;
+}
+
+async function pushToSessionOnce(session: PushTargetSession): Promise<void> {
   const sessionId = session._id ? String(session._id) : '';
   const controllerId = session.controllerId ? String(session.controllerId) : '';
   const tenantId = session.tenantId ? String(session.tenantId) : '';
@@ -98,15 +131,46 @@ async function pushToSession(session: PushTargetSession): Promise<void> {
   }
 }
 
+async function pushToSession(session: PushTargetSession): Promise<void> {
+  const sessionId = session._id ? String(session._id) : '';
+  if (!sessionId) return;
+  await runSessionSerialized(sessionId, () => pushToSessionOnce(session));
+}
+
 /** 用户侧 Provider/Model 变更：按租户扇出全部活跃会话（并发 ≤5）。 */
 export async function syncProvidersForActiveSessions(tenantId: string): Promise<void> {
   if (!tenantId) return;
+  if (!providersSyncPlatformEnabled()) return;
   const sessions = await listActiveSessions(tenantId);
   await runWithLimit(sessions, MODEL_PUSH_CONCURRENCY, pushToSession);
 }
 
-/** 全局（后台）Provider/Model 变更：全量扇出全部活跃会话。 */
-export async function syncProvidersForAllRunning(): Promise<void> {
+let globalSyncRunning = false;
+let globalSyncPending = false;
+
+async function runGlobalSyncOnce(): Promise<void> {
   const sessions = await listActiveSessions();
   await runWithLimit(sessions, MODEL_PUSH_CONCURRENCY, pushToSession);
+}
+
+/**
+ * 全局（后台）Provider/Model 变更：全量扇出全部活跃会话（single-flight，P2-2）。
+ * 关闭平台开关时直接 return（一键止损，P0-1）。
+ */
+export async function syncProvidersForAllRunning(): Promise<void> {
+  if (!providersSyncPlatformEnabled()) return;
+  if (globalSyncRunning) {
+    globalSyncPending = true;
+    return;
+  }
+  globalSyncRunning = true;
+  try {
+    do {
+      globalSyncPending = false;
+      await runGlobalSyncOnce();
+    } while (globalSyncPending);
+  } finally {
+    globalSyncRunning = false;
+    if (globalSyncPending) void syncProvidersForAllRunning();
+  }
 }

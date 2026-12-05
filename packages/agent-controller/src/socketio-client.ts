@@ -73,6 +73,12 @@ function createSpawner(serverType: string, sessionId: string, cwd: string): AcpS
  * start/resume 共用，避免两处逐字段拼装漂移（漏字段会导致前端永远拿不到能力快照）。
  * 旧 payload 不带 `capabilities` 时不输出该键（零退化）。
  */
+/** 主机级 providers/* 灰度与门（ZAG_ACP_PROVIDERS_SYNC，缺省 off）。 */
+export function providersSyncHostGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
+  return raw === 'on' || raw === 'true' || raw === '1';
+}
+
 export function buildAcpInitResult(payload: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   result.modes = payload.modes ?? [];
@@ -1745,7 +1751,12 @@ export function connectToServer(
       message: string,
       providerAccessMode: 'file-sync' | 'fallback' = 'fallback',
     ): void => {
-      const secrets = collectSecretValues(process.env);
+      // spec 内的会话级代理 Token 不在进程 env 中：一并纳入脱敏集合，防止 Agent 拒绝报文回显泄露
+      const specSecrets = [
+        spec?.token?.value,
+        ...(spec?.entries ?? []).map((entry) => entry?.auth?.value),
+      ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+      const secrets = [...collectSecretValues(process.env), ...specSecrets];
       socket.emit('acp:providers:sync:result', {
         requestId,
         sessionId,
@@ -1763,8 +1774,7 @@ export function connectToServer(
       fail('INJECT_REJECTED', 'invalid providers spec');
       return;
     }
-    const gate = (process.env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
-    if (!(gate === 'on' || gate === 'true' || gate === '1')) {
+    if (!providersSyncHostGateEnabled()) {
       socket.emit('acp:providers:sync:result', {
         requestId,
         sessionId,
@@ -1792,6 +1802,10 @@ export function connectToServer(
     } catch (error) {
       const err = error as Error & { code?: string };
       const code = err.code ?? 'INJECT_REJECTED';
+      // 动态失败按 D11 回退：反投影 spec 全量重写本地文件，保持会话可用
+      void bridge.fallbackToFiles(spec).catch((fallbackErr) => {
+        log.warn({ event: 'providers_sync_fallback_failed', sessionId, err: fallbackErr }, 'providers sync fallback rewrite failed');
+      });
       fail(code, err.message);
     }
   });
@@ -1842,6 +1856,8 @@ export function connectToServer(
       provision,
       env,
       types: resolvePrepareTypes(process.env),
+      // 主机灰度开启时进入精简模式（仅维护 zag 回退基线，D10）；关闭时保持全量现状
+      minimal: providersSyncHostGateEnabled(),
       configDir: options?.harnessModelPaths?.configDir,
       dshHome: options?.harnessModelPaths?.dshHome,
       statePath: options?.harnessModelPaths?.statePath,

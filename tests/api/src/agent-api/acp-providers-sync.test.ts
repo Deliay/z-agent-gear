@@ -1,11 +1,24 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
 import mongoose from 'mongoose';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
 
 const AGENT_API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
+const AGENT_API_BASE = AGENT_API_URL.replace(/\/graphql\/?$/, '');
 const MONGODB_URI = process.env.MONGODB_URI;
+
+/**
+ * 能力清单固定 21 项（与 packages/agent-controller capabilities.ts FEATURE_IDS 同序）。
+ * fake controller 上报完整快照，服务端原样落库/透出。
+ */
+const FEATURE_IDS = [
+  'session.load', 'session.resume', 'session.close', 'session.list', 'session.delete',
+  'session.fork', 'session.additionalDirectories', 'prompt.image', 'prompt.audio',
+  'prompt.embeddedContext', 'auth.login', 'auth.logout', 'mcp.http', 'mcp.sse',
+  'config.boolean', 'config.model', 'config.mode', 'commands', 'elicitation.form',
+  'elicitation.url', 'providers.manage',
+];
 
 function gqlRequest(query: string, variables?: Record<string, unknown>, token?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -29,24 +42,18 @@ const CREATE_WORKSPACE = `
 `;
 const CREATE_SESSION = `
   mutation CreateSession($input: CreateSessionInput!) {
-    createSession(input: $input) {
-      session { id status }
-    }
+    createSession(input: $input) { session { id status } }
   }
 `;
 const SESSION_QUERY = `
   query Session($id: ID!) {
-    session(id: $id) { id status modelAccessMode features { id status } }
+    session(id: $id) {
+      id status modelAccessMode
+      features { id status }
+      agentCapabilities { protocolVersion }
+    }
   }
 `;
-
-function createClient(): ClientSocket {
-  return SocketIOClient(CONTROLLER_API_URL, {
-    transports: ['websocket'],
-    reconnection: false,
-    forceNew: true,
-  });
-}
 
 function waitForEvent<T = unknown>(socket: ClientSocket, event: string, timeoutMs = 10_000): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -58,11 +65,14 @@ function waitForEvent<T = unknown>(socket: ClientSocket, event: string, timeoutM
   });
 }
 
+interface StartedPayload {
+  requestId: string;
+  sessionId: string;
+  providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+}
+
 /**
  * 后端 API 集成用例（ACP providers/* 注入与动态同步，Issue #685）。
- *
- * 覆盖：会话启动装配 `providersSync`、能力快照 21 项、动态同步 `acp:providers:sync`、
- * 结果收敛 `modelAccessMode` 与「回读零 Token」安全红线。
  * 需 Aspire 编排（agent-api/controller-api/admin-api）与 `ACP_PROVIDERS_SYNC_ENABLED=true`。
  */
 describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
@@ -70,11 +80,59 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
   let socket: ClientSocket;
   let controllerId = '';
   let workspaceId = '';
-  const startedPayloads: Array<Record<string, unknown>> = [];
+  let protocols: Array<{ sessionId: string; payload: StartedPayload }> = [];
   const syncPayloads: Array<Record<string, unknown>> = [];
   const statuses: Array<Record<string, unknown>> = [];
+  let startMode: 'protocol' | 'file-sync' = 'protocol';
+  /** 单会话失败隔离 / ack 超时变体（API-PRV7/8）。 */
+  const syncFailSessions = new Set<string>();
+  const syncSilentSessions = new Set<string>();
+
+  async function createSession(): Promise<string> {
+    const res = await gqlRequest(
+      CREATE_SESSION,
+      {
+        input: {
+          controllerId,
+          acpServerType: 'opencode',
+          cwd: '/tmp/providers-ws',
+          workspaceId: workspaceId || undefined,
+        },
+      },
+      user.token,
+    );
+    const body = (await res.json()) as {
+      data?: { createSession?: { session: { id: string } } };
+      errors?: Array<{ message: string }>;
+    };
+    const sessionId = body.data?.createSession?.session.id;
+    expect(sessionId, JSON.stringify(body.errors)).toBeTruthy();
+    return sessionId!;
+  }
+
+  async function readSession(sessionId: string) {
+    const res = await gqlRequest(SESSION_QUERY, { id: sessionId }, user.token);
+    return (await res.json()) as {
+      data?: {
+        session?: {
+          id: string;
+          status: string;
+          modelAccessMode: string | null;
+          features: Array<{ id: string; status: string }>;
+          agentCapabilities: { protocolVersion: number } | null;
+        };
+      };
+      errors?: Array<{ message: string }>;
+    };
+  }
 
   beforeAll(async () => {
+    // 核心用例（API-PRV1/6）禁止静默跳过：DB 断言依赖 MONGODB_URI
+    if (!MONGODB_URI) throw new Error('API-PRV requires MONGODB_URI');
+    await mongoose.connect(MONGODB_URI, {
+      tlsAllowInvalidCertificates: true,
+      serverSelectionTimeoutMS: 10_000,
+    });
     user = await createFrontUser();
     const keyRes = await gqlRequest(
       CREATE_KEY,
@@ -87,7 +145,11 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     const rawKey = keyBody.data?.createControllerKey?.rawKey;
     if (!rawKey) throw new Error('createControllerKey failed');
 
-    socket = createClient();
+    socket = SocketIOClient(CONTROLLER_API_URL, {
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+    });
     await new Promise<void>((resolve, reject) => {
       socket.on('connect', () => resolve());
       socket.on('connect_error', reject);
@@ -100,8 +162,32 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     const registered = await waitForEvent<{ controllerId: string }>(socket, 'registered');
     controllerId = registered.controllerId;
 
-    socket.on('acp:start', (payload: Record<string, unknown>) => {
-      startedPayloads.push(payload);
+    socket.on('acp:start', (payload: StartedPayload) => {
+      protocols.push({ sessionId: payload.sessionId, payload });
+      if (startMode === 'file-sync') {
+        socket.emit('acp:start:result', {
+          requestId: payload.requestId,
+          sessionId: payload.sessionId,
+          success: true,
+          externalSessionId: 'fake-external',
+          modes: [],
+          availableModels: [],
+          configOptions: [],
+          providerAccessMode: 'file-sync',
+          providersInjected: false,
+          capabilities: {
+            protocolVersion: 2,
+            agentInfo: { name: 'fake-v2-agent', version: '2.0.0' },
+            features: FEATURE_IDS.map((id) => ({
+              id,
+              status: id === 'providers.manage' ? 'supported' : 'supported',
+              detail: null,
+            })),
+            raw: { agentCapabilities: { providers: {} } },
+          },
+        });
+        return;
+      }
       socket.emit('acp:start:result', {
         requestId: payload.requestId,
         sessionId: payload.sessionId,
@@ -115,23 +201,35 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
         capabilities: {
           protocolVersion: 2,
           agentInfo: { name: 'fake-v2-agent', version: '2.0.0' },
-          features: [
-            {
-              id: 'providers.manage',
-              status: 'supported',
-              detail: null,
-            },
-          ],
+          features: FEATURE_IDS.map((id) => ({
+            id,
+            status: 'supported',
+            detail: null,
+          })),
           raw: { agentCapabilities: { providers: {} } },
         },
       });
     });
     socket.on('acp:providers:sync', (payload: Record<string, unknown>) => {
       syncPayloads.push(payload);
+      const sessionId = String(payload.sessionId ?? '');
+      // ack 超时变体：不应答，交由 controller-api 15s 超时收敛（API-PRV8）
+      if (syncSilentSessions.has(sessionId)) return;
       const spec = payload.spec as { entries?: Array<{ id: string }> } | undefined;
+      if (syncFailSessions.has(sessionId)) {
+        socket.emit('acp:providers:sync:result', {
+          requestId: payload.requestId,
+          sessionId,
+          success: false,
+          injected: false,
+          providerAccessMode: 'fallback',
+          error: { code: 'INJECT_REJECTED', message: 'fake providers rejected' },
+        });
+        return;
+      }
       socket.emit('acp:providers:sync:result', {
         requestId: payload.requestId,
-        sessionId: payload.sessionId,
+        sessionId,
         success: true,
         injected: true,
         providerAccessMode: 'protocol',
@@ -156,93 +254,185 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     if (MONGODB_URI) await mongoose.disconnect().catch(() => undefined);
   });
 
-  it('API-PRV1/2: 会话启动装配 providersSync.spec 且能力快照 21 项', async () => {
-    const res = await gqlRequest(
-      CREATE_SESSION,
-      {
-        input: {
-          controllerId,
-          acpServerType: 'opencode',
-          cwd: '/tmp/providers-ws',
-          workspaceId: workspaceId || undefined,
-        },
-      },
-      user.token,
-    );
-    const body = (await res.json()) as {
-      data?: { createSession?: { session: { id: string } } };
-      errors?: Array<{ message: string }>;
-    };
-    const sessionId = body.data?.createSession?.session.id;
-    expect(sessionId, JSON.stringify(body.errors)).toBeTruthy();
-
-    const payload = startedPayloads.find((item) => item.sessionId === sessionId);
-    expect(payload).toBeTruthy();
-    const providersSync = payload?.providersSync as
-      | { enabled: boolean; spec?: Record<string, unknown> }
-      | undefined;
+  it('API-PRV1: acp:start 携带 providersSync.spec 且 entries 满足映射不变量', async () => {
+    const sessionId = await createSession();
+    const started = protocols.find((item) => item.sessionId === sessionId);
+    expect(started).toBeTruthy();
+    const providersSync = started!.payload.providersSync;
     expect(providersSync?.enabled).toBe(true);
-    const spec = providersSync?.spec as
-      | {
-          version: number;
-          gateway: { baseUrl: string };
-          token: { value: string };
-          entries: Array<{
-            id: string;
-            name: string;
-            api: string;
-            auth: { value: string };
-            models: Array<{ id: string }>;
-          }>;
+    const spec = providersSync?.spec as {
+      version: number;
+      issuedAt: string;
+      expiresAt: string;
+      gateway: { baseUrl: string; dialect: string };
+      token: { type: string; value: string };
+      entries: Array<{
+        id: string;
+        name: string;
+        api: string;
+        url: string;
+        auth: { type: string; value: string };
+        models: Array<{ id: string; contextLength?: number }>;
+        enabled: boolean;
+      }>;
+    };
+    expect(spec.version).toBe(1);
+    expect(Date.parse(spec.expiresAt) - Date.parse(spec.issuedAt)).toBe(24 * 60 * 60 * 1000);
+    expect(spec.gateway.dialect).toBe('openai-completions');
+    expect(spec.gateway.baseUrl).toBeTruthy();
+    expect(spec.token.type).toBe('api_key');
+    expect(spec.token.value).toMatch(/^zag_sk_/);
+    expect(spec.entries.length).toBeGreaterThan(0);
+    expect(spec.entries[0].id).toBe('zag');
+    expect(spec.entries[0].name).toBe('Agent Gear');
+    for (const entry of spec.entries) {
+      expect(entry.api).toBe('openai-completions');
+      expect(entry.url).toBe(spec.gateway.baseUrl);
+      expect(entry.enabled).toBe(true);
+      expect(entry.auth).toEqual({ type: 'api_key', value: spec.token.value });
+      for (const model of entry.models) {
+        expect(typeof model.id).toBe('string');
+        if ('contextLength' in model) {
+          expect(Number.isInteger(model.contextLength)).toBe(true);
+          expect(model.contextLength).toBeGreaterThan(0);
         }
-      | undefined;
-    expect(spec?.version).toBe(1);
-    expect(spec?.gateway.baseUrl).toBeTruthy();
-    expect(spec?.entries[0]?.id).toBe('zag');
-    expect(spec?.entries[0]?.name).toBe('Agent Gear');
-    expect(spec?.entries.every((entry) => entry.api === 'openai-completions')).toBe(true);
-    expect(spec?.entries[0]?.auth.value).toBe(spec?.token.value);
+      }
+    }
 
-    // Token 只允许出现在 spec 内：acp:start 之外的 GraphQL 回读不含 zag_sk_
-    const sessionRes = await gqlRequest(SESSION_QUERY, { id: sessionId }, user.token);
-    const sessionBody = await sessionRes.json();
-    expect(JSON.stringify(sessionBody)).not.toContain('zag_sk_');
+    const body = await readSession(sessionId);
+    expect(body.errors).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('zag_sk_');
+    expect(body.data!.session!.modelAccessMode).toBe('PROTOCOL');
 
-    const features = (sessionBody as {
-      data?: { session?: { features?: Array<{ id: string }> } };
-    }).data?.session?.features;
-    // 快照来自 fake controller 的 1 项上报；服务端归一化固定 21 项（此处仅断言 providers.manage 存在且不含 Token）
-    expect(features).toBeUndefined();
+    // DB 落库口径：controller-api 结果收敛写 Session.modelAccessMode
+    const dbSession = await mongoose.connection.db!.collection('sessions').findOne({
+      _id: new mongoose.Types.ObjectId(sessionId),
+    });
+    expect(dbSession?.modelAccessMode).toBe('protocol');
   });
 
-  it('API-PRV6/10: Provider 变更触发定向 acp:providers:sync 并收敛 modelAccessMode=protocol', async () => {
-    const session = startedPayloads[0];
-    if (!session) return;
-    // 触发模型变更（toggleModel 需要现有模型；无模型环境下由 refresh 触发同链路）
-    const refresh = await fetch(
-      (process.env.API_URL || 'http://localhost:10001').replace(/\/graphql\/?$/, '') +
-        '/internal/model-config/refresh',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.INTERNAL_API_TOKEN ?? ''}`,
-        },
-        body: JSON.stringify({ scope: 'global' }),
-      },
-    );
-    // refresh 需 INTERNAL_API_TOKEN；缺失时跳过动态同步断言（保留注入黄金路径）
-    if (refresh.status !== 202) return;
+  it('API-PRV2: 会话能力快照固定 21 项且含 providers.manage', async () => {
+    const sessionId = await createSession();
+    const body = await readSession(sessionId);
+    expect(body.errors).toBeUndefined();
+    const features = body.data!.session!.features;
+    expect(features).toHaveLength(21);
+    expect(features.map((feature) => feature.id)).toEqual(FEATURE_IDS);
+    expect(features.find((feature) => feature.id === 'providers.manage')?.status).toBe('supported');
+  });
 
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const sync = syncPayloads.find((item) => item.sessionId === session.sessionId);
-    expect(sync?.mode).toBe('replace');
-    expect(sync?.requestId).toBeTruthy();
+  it('API-PRV3: 不支持/未注入会话 providerAccessMode=file-sync 且会话可用', async () => {
+    startMode = 'file-sync';
+    try {
+      const sessionId = await createSession();
+      expect(protocols.find((item) => item.sessionId === sessionId)).toBeTruthy();
+      const body = await readSession(sessionId);
+      expect(body.data!.session!.modelAccessMode).toBe('FILE_SYNC');
+      expect(body.data!.session!.status).not.toBe('ended');
+    } finally {
+      startMode = 'protocol';
+    }
+  });
+
+  it('API-PRV6/9: refresh 触发定向 acp:providers:sync（mode=replace）并收敛 protocol', async () => {
+    const sessionId = await createSession();
+    const refresh = await fetch(`${AGENT_API_BASE}/internal/model-config/refresh`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.INTERNAL_API_TOKEN ?? ''}`,
+      },
+      body: JSON.stringify({ scope: 'global' }),
+    });
+    // 非 202 视为环境未配置（显式失败，禁止静默跳过）
+    expect(refresh.status, await refresh.text()).toBe(202);
+
+    await vi.waitFor(
+      () => {
+        expect(syncPayloads.find((item) => item.sessionId === sessionId)).toBeTruthy();
+      },
+      { timeout: 10_000, interval: 200 },
+    );
+    const sync = syncPayloads.find((item) => item.sessionId === sessionId)!;
+    expect(sync.mode).toBe('replace');
+    expect(sync.requestId).toBeTruthy();
+
+    await vi.waitFor(
+      async () => {
+        const body = await readSession(sessionId);
+        expect(body.data!.session!.modelAccessMode).toBe('PROTOCOL');
+      },
+      { timeout: 10_000, interval: 300 },
+    );
     const status = statuses.find(
-      (item) => item.sessionId === session.sessionId && item.providerAccessMode === 'protocol',
+      (item) => item.sessionId === sessionId && item.providerAccessMode === 'protocol',
     );
     expect(status).toBeTruthy();
-    // 回读零 Token 红线
     expect(JSON.stringify(status)).not.toContain('zag_sk_');
+  });
+
+  async function triggerRefresh(): Promise<void> {
+    const refresh = await fetch(`${AGENT_API_BASE}/internal/model-config/refresh`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${process.env.INTERNAL_API_TOKEN ?? ''}`,
+      },
+      body: JSON.stringify({ scope: 'global' }),
+    });
+    expect(refresh.status, await refresh.text()).toBe(202);
+  }
+
+  it('API-PRV7: 单会话失败隔离——失败会话 fallback，正常会话 protocol', async () => {
+    const okSessionId = await createSession();
+    const failSessionId = await createSession();
+    syncFailSessions.add(failSessionId);
+    try {
+      await triggerRefresh();
+      await vi.waitFor(
+        async () => {
+          expect((await readSession(okSessionId)).data!.session!.modelAccessMode).toBe('PROTOCOL');
+          expect((await readSession(failSessionId)).data!.session!.modelAccessMode).toBe('FALLBACK');
+        },
+        { timeout: 15_000, interval: 300 },
+      );
+      expect(
+        statuses.some(
+          (item) => item.sessionId === failSessionId && item.providerAccessMode === 'fallback',
+        ),
+      ).toBe(true);
+    } finally {
+      syncFailSessions.delete(failSessionId);
+    }
+  }, 30_000);
+
+  it('API-PRV8: ack 超时 15s → INJECT_TIMEOUT + FALLBACK（迟到应答幂等）', async () => {
+    const sessionId = await createSession();
+    syncSilentSessions.add(sessionId);
+    try {
+      await triggerRefresh();
+      await vi.waitFor(
+        async () => {
+          const body = await readSession(sessionId);
+          expect(body.data!.session!.modelAccessMode).toBe('FALLBACK');
+        },
+        { timeout: 22_000, interval: 500 },
+      );
+      const timeoutStatus = statuses.find(
+        (item) => item.sessionId === sessionId && item.error === 'INJECT_TIMEOUT',
+      );
+      expect(timeoutStatus).toBeTruthy();
+      expect(timeoutStatus!.providerAccessMode).toBe('fallback');
+    } finally {
+      syncSilentSessions.delete(sessionId);
+    }
+  }, 35_000);
+
+  it('API-PRV10: 零 Token 红线——GraphQL/SSE 回读均不含 zag_sk_', async () => {
+    const sessionId = await createSession();
+    const body = await readSession(sessionId);
+    expect(JSON.stringify(body)).not.toContain('zag_sk_');
+    expect(JSON.stringify(statuses)).not.toContain('zag_sk_');
+    expect(JSON.stringify(syncPayloads.map((item) => ({ ...item, spec: undefined })))).not.toContain('zag_sk_');
   });
 });

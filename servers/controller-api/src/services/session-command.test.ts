@@ -26,6 +26,8 @@ vi.mock('./acp-session-manager.js', () => ({
     stopSession: vi.fn(),
     setConfigOption: vi.fn(),
     forwardToController: vi.fn(),
+    syncProviders: vi.fn().mockResolvedValue({ success: true, providerAccessMode: 'protocol' }),
+    markProvidersFallback: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -1323,5 +1325,74 @@ describe('acp:authenticate / acp:logout 白名单分发（T-CAD1）', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(acpAuthService.handleAuthenticate).not.toHaveBeenCalled();
     expect(acpAuthService.handleLogout).not.toHaveBeenCalled();
+  });
+});
+
+describe('acp:providers:sync 分发（T-PRVCMD）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(acpSessionManager.syncProviders).mockResolvedValue({ success: true, providerAccessMode: 'protocol' } as never);
+  });
+
+  function seed() {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: 'ctrl-1',
+        keyId: { toString: () => 'key-1' },
+        userId: { toString: () => 'user-1' },
+      }),
+    } as never);
+    return mockRedis;
+  }
+
+  it('T-PRVCMD1: 白名单分发 acp:providers:sync → syncProviders(spec)', async () => {
+    const mockRedis = seed();
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+    const io = createMockIO();
+    const socket = { id: 'socket-1', emit: vi.fn() };
+    io.sockets.sockets.set('socket-1', socket as never);
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:providers:sync',
+      requestId: 'req-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      providersSync: { enabled: true, spec: { version: 1, entries: [{ id: 'zag' }] } },
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.syncProviders).toHaveBeenCalledWith(socket, {
+        sessionId: 'sess-1',
+        requestId: 'req-1',
+        mode: 'replace',
+        spec: { version: 1, entries: [{ id: 'zag' }] },
+      });
+    });
+  });
+
+  it('T-PRVCMD2: controller 离线或 spec 缺失时收敛 fallback（不静默）', async () => {
+    const mockRedis = seed();
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue(null);
+    const io = createMockIO();
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:providers:sync',
+      requestId: 'req-2',
+      sessionId: 'sess-2',
+      controllerId: 'ctrl-1',
+      providersSync: { enabled: true, spec: { entries: [] } },
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.markProvidersFallback).toHaveBeenCalledWith('sess-2', 'AGENT_UNAVAILABLE');
+    });
   });
 });
