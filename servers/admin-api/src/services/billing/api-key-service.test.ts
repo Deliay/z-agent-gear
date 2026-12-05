@@ -328,4 +328,78 @@ describe('ApiKeyService', () => {
       }),
     ).rejects.toThrow();
   });
+  it('T-PRVBK1: session scope 铸造绑定 sessionId + TTL 24h，revokeBySession 幂等', async () => {
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    const accountId = new mongoose.Types.ObjectId().toString();
+    const { apiKey, secret } = await apiKeyService.createSessionScopedKey({
+      accountId,
+      ownerType: 'front_user',
+      ownerId: 'u-session',
+      name: 'session-key',
+      sessionId,
+    });
+    expect(apiKey.scope).toBe('session');
+    expect(apiKey.sessionId).toBe(sessionId);
+    expect(apiKey.expiresAt).not.toBeNull();
+    const ttl = (apiKey.expiresAt as Date).getTime() - Date.now();
+    expect(ttl).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(ttl).toBeLessThanOrEqual(24 * 60 * 60 * 1000 + 5000);
+
+    const verified = await apiKeyService.verify(secret);
+    expect(verified?.scope).toBe('session');
+    expect(verified?.sessionId).toBe(sessionId);
+
+    // 同会话重复铸造（恢复）撤销旧 Key，保证同一时刻仅一枚 active
+    const reissued = await apiKeyService.createSessionScopedKey({
+      accountId,
+      ownerType: 'front_user',
+      ownerId: 'u-session',
+      name: 'session-key',
+      sessionId,
+    });
+    expect(await apiKeyService.verify(secret)).toBeNull();
+    expect((await apiKeyService.verify(reissued.secret))?.sessionId).toBe(sessionId);
+
+    expect(await apiKeyService.revokeBySession(sessionId)).toBe(1);
+    expect(await apiKeyService.verify(reissued.secret)).toBeNull();
+    expect(await apiKeyService.revokeBySession(sessionId)).toBe(0);
+    // 非 ObjectId 不抛错，按 0 处理
+    expect(await apiKeyService.revokeBySession('not-an-id')).toBe(0);
+  });
+
+  it('T-PRVBK2: verify() 拒绝已过期 session Key（时点校验）', async () => {
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    const { secret } = await apiKeyService.createSessionScopedKey({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'front_user',
+      ownerId: 'u-session',
+      name: 'session-key',
+      sessionId,
+    });
+    await BillingApiKey.updateMany(
+      { scope: 'session', sessionId },
+      { $set: { expiresAt: new Date(Date.now() - 1000) } },
+    );
+    expect(await apiKeyService.verify(secret)).toBeNull();
+  });
+
+  it('T-PRVBK3: session 必填合法 sessionId；account/cloud_host 零回归（expiresAt 恒 null）', async () => {
+    await expect(
+      apiKeyService.createSessionScopedKey({
+        accountId: new mongoose.Types.ObjectId().toString(),
+        ownerType: 'front_user',
+        ownerId: 'u',
+        name: 'k',
+        sessionId: 'not-an-object-id',
+      }),
+    ).rejects.toThrow();
+    const accountKey = await apiKeyService.create({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'front_user',
+      ownerId: 'u',
+      name: 'account',
+    });
+    expect(accountKey.apiKey.expiresAt).toBeNull();
+    expect(accountKey.apiKey.sessionId).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   cloudHostFind: vi.fn(),
+  sessionFind: vi.fn(),
   pushHarnessModels: vi.fn(),
   systemWorkspaceContext: vi.fn(),
   findAllModels: vi.fn(),
@@ -11,6 +12,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../models/cloud-host.js', () => ({
   CloudHost: { find: mocks.cloudHostFind },
+}));
+
+vi.mock('../models/session.js', () => ({
+  Session: { find: mocks.sessionFind },
 }));
 
 vi.mock('./cloud-controller-client.js', () => ({
@@ -40,12 +45,21 @@ import {
   pushModelProvisionForAllRunning,
   pushModelProvisionForTenant,
 } from './cloud-host-model-push.js';
+import { config } from '../config/index.js';
 import { getWorkspaceContext } from './workspace-context.js';
 
 function hostsChain(hosts: unknown[]) {
   return {
     select: vi.fn().mockReturnValue({
       lean: vi.fn().mockResolvedValue(hosts),
+    }),
+  };
+}
+
+function sessionsChain(sessions: Array<{ modelAccessMode?: string }>) {
+  return {
+    select: vi.fn().mockReturnValue({
+      lean: vi.fn().mockResolvedValue(sessions),
     }),
   };
 }
@@ -61,13 +75,20 @@ function contextFor(id: string, tenantId = 'tenant-1') {
   };
 }
 
-function host(id: string, workspaceId: string | null, containerId: string | null = `container-${id}`) {
-  return { _id: id, resourceWorkspaceId: workspaceId, containerId };
+function host(
+  id: string,
+  workspaceId: string | null,
+  containerId: string | null = `container-${id}`,
+  controllerId: string | null = null,
+) {
+  return { _id: id, resourceWorkspaceId: workspaceId, containerId, controllerId };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  config.providersSyncEnabled = false;
   mocks.cloudHostFind.mockReturnValue(hostsChain([]));
+  mocks.sessionFind.mockReturnValue(sessionsChain([]));
   mocks.findAllModels.mockResolvedValue([]);
   mocks.findAllProviders.mockResolvedValue([]);
   mocks.pushHarnessModels.mockResolvedValue({ delivered: true });
@@ -138,7 +159,11 @@ describe('pushModelProvisionForTenant（T-CP1）', () => {
     await pushModelProvisionForTenant('tenant-1');
 
     expect(mocks.pushHarnessModels).toHaveBeenCalledTimes(1);
-    expect(mocks.pushHarnessModels).toHaveBeenCalledWith('container-h1', expect.any(Object));
+    expect(mocks.pushHarnessModels).toHaveBeenCalledWith(
+      'container-h1',
+      expect.any(Object),
+      false,
+    );
     // 上下文解析失败的 h3 与缺 workspace 的 h2 都不触发 find*
     expect(mocks.findAllModels).toHaveBeenCalledTimes(1);
   });
@@ -155,6 +180,52 @@ describe('pushModelProvisionForTenant（T-CP1）', () => {
   it('returns immediately for an empty tenantId', async () => {
     await pushModelProvisionForTenant('');
     expect(mocks.cloudHostFind).not.toHaveBeenCalled();
+  });
+
+  it('P1-B: minimal 由服务端按平台开关 + 主机全部活跃会话 protocol 决定', async () => {
+    mocks.cloudHostFind.mockReturnValue(hostsChain([host('h1', 'ws-1', 'container-h1', 'c1')]));
+    mocks.systemWorkspaceContext.mockResolvedValue(contextFor('ws-1'));
+
+    // 平台关闭（一键止损）→ 即使主机会话全 protocol 也必须全量
+    mocks.sessionFind.mockReturnValue(sessionsChain([{ modelAccessMode: 'protocol' }]));
+    await pushModelProvisionForTenant('tenant-1');
+    expect(mocks.pushHarnessModels).toHaveBeenLastCalledWith(
+      'container-h1',
+      expect.any(Object),
+      false,
+    );
+
+    // 平台开启 + 主机全部活跃会话 protocol → 精简
+    config.providersSyncEnabled = true;
+    mocks.pushHarnessModels.mockClear();
+    await pushModelProvisionForTenant('tenant-1');
+    expect(mocks.pushHarnessModels).toHaveBeenLastCalledWith(
+      'container-h1',
+      expect.any(Object),
+      true,
+    );
+
+    // 任一会话 file-sync/fallback → 全量（D10：服务端重推全量）
+    mocks.pushHarnessModels.mockClear();
+    mocks.sessionFind.mockReturnValue(
+      sessionsChain([{ modelAccessMode: 'protocol' }, { modelAccessMode: 'file-sync' }]),
+    );
+    await pushModelProvisionForTenant('tenant-1');
+    expect(mocks.pushHarnessModels).toHaveBeenLastCalledWith(
+      'container-h1',
+      expect.any(Object),
+      false,
+    );
+
+    // 无活跃会话 → 全量（安全优先）
+    mocks.pushHarnessModels.mockClear();
+    mocks.sessionFind.mockReturnValue(sessionsChain([]));
+    await pushModelProvisionForTenant('tenant-1');
+    expect(mocks.pushHarnessModels).toHaveBeenLastCalledWith(
+      'container-h1',
+      expect.any(Object),
+      false,
+    );
   });
 });
 

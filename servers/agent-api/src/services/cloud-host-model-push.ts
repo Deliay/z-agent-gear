@@ -1,5 +1,7 @@
 import { logger as rootLogger } from '../observability/logger.js';
 import { CloudHost } from '../models/cloud-host.js';
+import { Session } from '../models/session.js';
+import { config } from '../config/index.js';
 import { cloudControllerClient } from './cloud-controller-client.js';
 import { invalidateAllAcpOptions } from './acp-options-cache.js';
 import { modelService } from './model.js';
@@ -17,6 +19,7 @@ interface PushTargetHost {
   _id?: unknown;
   containerId?: unknown;
   resourceWorkspaceId?: unknown;
+  controllerId?: unknown;
 }
 
 /**
@@ -31,7 +34,7 @@ async function listRunningHosts(extraFilter: Record<string, unknown>): Promise<P
   };
   return runWithWorkspace(undefined, async () => {
     const hosts = await CloudHost.find(filter)
-      .select('_id containerId resourceWorkspaceId')
+      .select('_id containerId resourceWorkspaceId controllerId')
       .lean();
     return hosts as unknown as PushTargetHost[];
   });
@@ -66,6 +69,33 @@ async function resolveProvisionForHost(host: PushTargetHost): Promise<ModelProvi
   });
 }
 
+/**
+ * 是否可对目标主机启用 `harness:models` 精简模式（D10）。
+ *
+ * 判定必须由服务端（平台开关 + 会话接入方式）给出，不能由容器只看主机环境变量：
+ * - 平台灰度关闭（一键止损）→ 全量，保证文件通道回退仍维护全部 vendor；
+ * - 该主机存在活跃会话，且**全部**会话都已走 `providers/*` 协议注入 → 精简（仅维护 zag）；
+ * - 任一会话回退/不支持（file-sync/fallback）或尚无活跃会话 → 全量（安全优先）。
+ *
+ * `Session` 同样挂 `applyWorkspaceScope`，必须在无工作区上下文下按 controller 查询。
+ */
+async function resolveMinimalForHost(host: PushTargetHost): Promise<boolean> {
+  if (config.providersSyncEnabled !== true) return false;
+  const controllerId = host.controllerId ? String(host.controllerId) : '';
+  if (!controllerId) return false;
+  const sessions = await runWithWorkspace(undefined, async () => {
+    return (await Session.find({
+      controllerId,
+      status: { $ne: 'ended' },
+      externalSessionId: { $nin: [null, ''] },
+    } as unknown as Parameters<typeof Session.find>[0])
+      .select('modelAccessMode')
+      .lean()) as unknown as Array<{ modelAccessMode?: string }>;
+  });
+  if (sessions.length === 0) return false;
+  return sessions.every((session) => session.modelAccessMode === 'protocol');
+}
+
 async function pushToHost(host: PushTargetHost): Promise<void> {
   const cloudHostId = host._id ? String(host._id) : '';
   const containerId = host.containerId ? String(host.containerId) : '';
@@ -76,7 +106,8 @@ async function pushToHost(host: PushTargetHost): Promise<void> {
   try {
     const provision = await resolveProvisionForHost(host);
     if (!provision) return;
-    const result = await cloudControllerClient.pushHarnessModels(containerId, provision);
+    const minimal = await resolveMinimalForHost(host);
+    const result = await cloudControllerClient.pushHarnessModels(containerId, provision, minimal);
     if (!result.delivered) {
       logger.warn(
         { cloudHostId, containerId, delivered: result.delivered, reason: result.reason },
@@ -123,6 +154,10 @@ export async function pushModelProvisionForAllRunning(): Promise<void> {
 async function runGlobalRefreshOnce(): Promise<void> {
   await pushModelProvisionForAllRunning();
   await invalidateAllAcpOptions();
+  // providers/* 动态同步（global 变更）：与文件通道同轮次触发；best-effort，不阻塞 refresh 收敛
+  void import('./providers-sync-push.js')
+    .then(({ syncProvidersForAllRunning }) => syncProvidersForAllRunning())
+    .catch((err) => logger.warn({ err }, 'global providers sync failed'));
 }
 
 /** 进程内 single-flight：进行中合并；结束后若期间有新触发则补跑一轮（D3）。 */

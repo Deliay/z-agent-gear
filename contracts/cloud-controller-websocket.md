@@ -314,6 +314,7 @@ opencode / dsh 的模型配置文件。仅对 `/worker` 连接（`purpose=harnes
 |------|------|------|------|
 | `requestId` | `string` | 是 | 服务端生成的请求 ID（1~128 字符），回报时必须原样带回 |
 | `provision` | `ModelProvision` | 是 | 模型清单（见下），**全量替换**语义：本次未出现的 vendor/模型即视为删除 |
+| `minimal` | `boolean` | 否 | 精简模式（缺省 `false`）。由 agent-api 按平台灰度开关 + 该主机活跃会话接入方式判定后经 cloud-controller 透传；`true` 时 worker 仅维护 opencode 的 `zag` 回退基线，保留其余 vendor 配置与状态文件，并跳过 dsh 重写。旧服务端/缺省视为全量，worker 不得再用主机环境变量自行推断 |
 
 `ModelProvision` 结构：
 
@@ -350,6 +351,7 @@ opencode / dsh 的模型配置文件。仅对 `/worker` 连接（`purpose=harnes
 
 - 解析 `provision` → 重写 opencode（`providers.<vendorId>`，`name = displayName`，`models.<id>.limit.context`）与
   dsh（`providers.<vendorId>.displayName`）配置；`zag` 组恒写；按状态文件差集清理「上次有本次无」的 vendor；
+- `minimal=true` 时仅重写 opencode 的 `zag` 组：不删除其他 vendor、不覆盖 vendor 状态文件、跳过 dsh（避免整体替换误删用户 Provider）；
 - 只重写文件，**不**重新执行 harness CLI 硬校验；
 - 非法 payload 也回报 `success:false`，避免服务端空等；错误文本脱敏（不含凭据原值）；
 - **旧 worker（< 2.20.0）静默忽略**未知事件 → 服务端按 ack 超时收敛，配置保持创建快照（不视为失败）。
@@ -894,7 +896,7 @@ POST /internal/containers/:containerId/harness-models
 Authorization: Bearer <INTERNAL_API_TOKEN>
 Content-Type: application/json
 
-{ "provision": { "providers": [ { "vendorId": "zag", "displayName": "Agent Gear", "models": [ { "id": "model-a", "contextLength": 128000 } ] } ] } }
+{ "provision": { "providers": [ { "vendorId": "zag", "displayName": "Agent Gear", "models": [ { "id": "model-a", "contextLength": 128000 } ] } ] }, "minimal": false }
 ```
 
 **响应 200：**
@@ -906,7 +908,7 @@ Content-Type: application/json
 ```
 
 - 语义：**先**更新 `SecretStore` 与 `cloudcontainersecrets`（`modelProviders` 原样 + `modelIds` / `modelContextLengths` 投影），**再**经 `/worker` emit `harness:models` 并等待 ack（≤10s，见 §2.13）；
-- 容器不存在 / ID 非法 → `404 NOT_FOUND`；`provision` 结构非法 → `400 INVALID_MODEL_PROVISION`；
+- 容器不存在 / ID 非法 → `404 NOT_FOUND`；`provision` 结构非法或 `minimal` 非布尔 → `400 INVALID_MODEL_PROVISION`；
   容器处于终态（`exited` / `failed` / `destroying`）或 secret 缺失 → `409 CONTAINER_NOT_ONLINE`；
   网关未注入 `requestHarnessModels` → `503 UNAVAILABLE`；
 - 容器处于创建中间态（`creating` / `connecting` / `initializing`）→ `200 { "delivered": false, "reason": "offline" }`

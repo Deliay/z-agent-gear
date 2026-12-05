@@ -11,8 +11,10 @@ import type {
   AcpResumeSessionParams,
   AcpSessionInitResult,
   AcpSetConfigOptionParams,
+  GatewayProviderEntry,
   SessionConfigOptionData,
 } from './types.js';
+import { ProvidersUnsupportedError } from './types.js';
 
 export class AcpV1Adapter implements AcpProtocolAdapter {
   readonly protocolVersion = 1 as const;
@@ -218,6 +220,18 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
       sessionId,
       modeId,
     });
+  }
+
+  async listProviders(): Promise<Array<{ id: string; required?: boolean }>> {
+    throw new ProvidersUnsupportedError();
+  }
+
+  async setProviders(_entries: GatewayProviderEntry[]): Promise<void> {
+    throw new ProvidersUnsupportedError();
+  }
+
+  async disableProviders(_ids: string[]): Promise<void> {
+    throw new ProvidersUnsupportedError();
   }
 
   async listSessions(cwd: string, cursor?: string | null): Promise<acp.ListSessionsResponse> {

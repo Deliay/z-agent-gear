@@ -66,6 +66,8 @@ export const config = {
   // 容器内标准连接地址与模型网关地址（随创建请求下发，不落库）
   controllerApiPublicEndpoint: process.env.CONTROLLER_API_PUBLIC_WS_ENDPOINT || '',
   cloudHostModelBaseUrl: process.env.CLOUD_HOST_MODEL_BASE_URL || '',
+  // 平台级 providers/* 灰度与一键止损开关（缺省关闭：全部会话走文件同步）
+  providersSyncEnabled: toBool(process.env.ACP_PROVIDERS_SYNC_ENABLED, false),
   cloudHostDefaultWorkspace: process.env.CLOUD_HOST_DEFAULT_WORKSPACE || '/home/worker/workspace',
   // agent-gear 最新版本（云电脑设置页版本展示 / 立即升级）：
   // - registry 元数据来源（包级 URL，读取 dist-tags.latest；内网部署可指向 Nexus 代理）

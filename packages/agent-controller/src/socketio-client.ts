@@ -73,6 +73,12 @@ function createSpawner(serverType: string, sessionId: string, cwd: string): AcpS
  * start/resume 共用，避免两处逐字段拼装漂移（漏字段会导致前端永远拿不到能力快照）。
  * 旧 payload 不带 `capabilities` 时不输出该键（零退化）。
  */
+/** 主机级 providers/* 灰度与门（ZAG_ACP_PROVIDERS_SYNC，缺省 off）。 */
+export function providersSyncHostGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
+  return raw === 'on' || raw === 'true' || raw === '1';
+}
+
 export function buildAcpInitResult(payload: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   result.modes = payload.modes ?? [];
@@ -88,6 +94,8 @@ export function buildAcpInitResult(payload: Record<string, unknown>): Record<str
     result.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
   }
   if (payload.capabilities) result.capabilities = payload.capabilities;
+  if (payload.providersInjected !== undefined) result.providersInjected = payload.providersInjected;
+  if (payload.providerAccessMode) result.providerAccessMode = payload.providerAccessMode;
   return result;
 }
 
@@ -200,6 +208,10 @@ interface AcpStartPayload {
   additionalDirectories?: string[];
   modeId?: string;
   modelId?: string;
+  providersSync?: {
+    enabled: boolean;
+    spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
+  };
 }
 
 interface AcpMessagePayload {
@@ -276,6 +288,10 @@ interface AcpResumePayload {
   additionalDirectories?: string[];
   modeId?: string;
   modelId?: string;
+  providersSync?: {
+    enabled: boolean;
+    spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
+  };
 }
 
 interface AcpListSessionsPayload {
@@ -873,6 +889,7 @@ export function connectToServer(
         additionalDirectories: data.additionalDirectories,
         initialModeId: data.modeId,
         initialModelId: data.modelId,
+        providersSync: data.providersSync,
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1054,6 +1071,7 @@ export function connectToServer(
         // 初始 mode/model：resume 完成后、acp:initialized 之前应用（时序同 acp:start）
         initialModeId: data.modeId,
         initialModelId: data.modelId,
+        providersSync: data.providersSync,
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1717,12 +1735,91 @@ export function connectToServer(
     socket.emit('knowledge-bases:scan:result', { requestId: data.requestId, ...result });
   });
 
+  // 运行期 Provider 全量同步（契约 §2.42）：定向下发，无需重开会话。
+  socket.on('acp:providers:sync', async (data: {
+    requestId?: unknown;
+    sessionId?: unknown;
+    mode?: unknown;
+    spec?: unknown;
+  }) => {
+    const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    const spec = data?.spec as import('./acp/adapters/types.js').GatewayProviderSpec | undefined;
+    const bridge = sessionId ? acpBridges.get(sessionId) : undefined;
+    const fail = (
+      code: string,
+      message: string,
+      providerAccessMode: 'file-sync' | 'fallback' = 'fallback',
+    ): void => {
+      // spec 内的会话级代理 Token 不在进程 env 中：一并纳入脱敏集合，防止 Agent 拒绝报文回显泄露
+      const specSecrets = [
+        spec?.token?.value,
+        ...(spec?.entries ?? []).map((entry) => entry?.auth?.value),
+      ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+      const secrets = [...collectSecretValues(process.env), ...specSecrets];
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: false,
+        injected: false,
+        providerAccessMode,
+        error: { code, message: redactSecrets(message, secrets) },
+      });
+    };
+    if (!bridge) {
+      fail('AGENT_UNAVAILABLE', 'ACP session is not available');
+      return;
+    }
+    if (!spec || !Array.isArray(spec.entries)) {
+      fail('INJECT_REJECTED', 'invalid providers spec');
+      return;
+    }
+    if (!providersSyncHostGateEnabled()) {
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: true,
+        injected: false,
+        providerAccessMode: 'file-sync',
+        appliedProviderIds: [],
+      });
+      return;
+    }
+    try {
+      const appliedProviderIds = await bridge.syncProviders(spec);
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: true,
+        injected: true,
+        providerAccessMode: 'protocol',
+        appliedProviderIds,
+      });
+      log.info(
+        { event: 'providers_sync_applied', requestId, sessionId, count: appliedProviderIds.length },
+        'providers sync applied',
+      );
+    } catch (error) {
+      const err = error as Error & { code?: string };
+      const code = err.code ?? 'INJECT_REJECTED';
+      // 动态失败按 D11 回退：反投影 spec 全量重写本地文件，保持会话可用
+      void bridge.fallbackToFiles(spec).catch((fallbackErr) => {
+        log.warn({ event: 'providers_sync_fallback_failed', sessionId, err: fallbackErr }, 'providers sync fallback rewrite failed');
+      });
+      fail(code, err.message);
+    }
+  });
+
   // 运行期模型下发（契约 §2.13/§2.14）：全量替换 opencode/dsh 的模型配置。
   // 仅 `/worker` 连接处理（handleWorkload=true）；标准连接零响应。
-  socket.on('harness:models', async (data: { requestId?: unknown; provision?: unknown }) => {
+  socket.on(
+    'harness:models',
+    async (data: { requestId?: unknown; provision?: unknown; minimal?: unknown }) => {
     if (!handleWorkload) return;
     const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
-    log.info({ event: 'harness_models', requestId }, 'harness:models received');
+    // 精简模式由服务端判定并随载荷下发（平台开关 + 会话接入方式）；旧服务端不带该字段 → 全量。
+    const minimal = data?.minimal === true;
+    log.info({ event: 'harness_models', requestId, minimal }, 'harness:models received');
 
     const secrets = collectSecretValues(process.env);
     const fail = (message: string, appliedTypes: string[] = []): void => {
@@ -1763,6 +1860,8 @@ export function connectToServer(
       provision,
       env,
       types: resolvePrepareTypes(process.env),
+      // 精简模式以服务端下发为准（平台开关 + 会话接入方式，D10）；旧服务端缺省全量。
+      minimal,
       configDir: options?.harnessModelPaths?.configDir,
       dshHome: options?.harnessModelPaths?.dshHome,
       statePath: options?.harnessModelPaths?.statePath,

@@ -40,6 +40,8 @@ const sessionSchema = new mongoose.Schema({
   supportsAdditionalDirectories: { type: Boolean, default: false },
   // 能力快照（controller 上报原文；旧 controller 不上报时为 null）
   agentCapabilities: { type: mongoose.Schema.Types.Mixed },
+  // 模型接入方式（controller-api 唯一写方；旧会话 null）
+  modelAccessMode: { type: String, enum: ['protocol', 'file-sync', 'fallback'], default: null },
   permissionTimeoutAction: { type: String, enum: ['use_global', 'allow_once', 'reject', 'cancel'], default: 'use_global' },
   // 工作流打标（引擎内部创建节点会话时写入；GraphQL CreateSessionInput 不暴露）
   workflowInstanceId: { type: mongoose.Schema.Types.ObjectId, ref: 'WorkflowInstance' },

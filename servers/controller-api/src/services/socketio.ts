@@ -546,6 +546,23 @@ export function createSocketIOServer(
       }
     });
 
+    onEvent(socket, 'acp:providers:sync:result', async (payload: {
+      requestId?: unknown;
+      sessionId?: unknown;
+      success?: unknown;
+      injected?: unknown;
+      providerAccessMode?: unknown;
+      appliedProviderIds?: unknown;
+      error?: unknown;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpSessionManager.handleProvidersSyncResult(payload, socket.data?.controllerId);
+      } catch (err) {
+        logger.error({ event: 'acp:providers:sync:result', err, sessionId: payload?.sessionId }, 'ACP providers sync result error');
+      }
+    });
+
     onEvent(socket, 'acp:initial-config:result', async (payload: {
       sessionId: string;
       modeId?: string;

@@ -127,6 +127,13 @@ export const sessionResolvers = {
       return cloudHostService.mapCloudHost(host as Doc, 0);
     },
     agentCapabilities: (session: Record<string, unknown>) => session.agentCapabilities ?? null,
+    modelAccessMode: (session: Record<string, unknown>) => {
+      const mode = session.modelAccessMode;
+      if (mode === 'protocol') return 'PROTOCOL';
+      if (mode === 'file-sync') return 'FILE_SYNC';
+      if (mode === 'fallback') return 'FALLBACK';
+      return null;
+    },
     /**
      * 统一只读原因（D5：与写路径同一判定函数的只读版，实时计算不落库）。
      * 三场景：控制器缺失 / 项目工作区缺失 / 云电脑终态；null=可写。

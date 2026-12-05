@@ -42,6 +42,8 @@
 | Server → Controller | `acp:set-mode` | 请求切换 Agent 工作模式 |
 | Server → Controller | `acp:set-model` | 请求切换 LLM 模型 |
 | Server → Controller | `acp:set-config-option` | 请求设置会话配置项（含模式/模型 category） |
+| Server → Controller | `acp:providers:sync` | 向支持 `providers/*` 的 ACP v2 Agent 全量注入/更新平台模型网关 Provider |
+| Controller → Server | `acp:providers:sync:result` | Provider 注入结果回执 |
 | Controller → Server | `acp:set-config-option:result` | 设置配置项结果（成功/失败回执） |
 | Controller → Server | `acp:config-options` | 上报会话配置项全量快照（初始化与变更后） |
 | Controller → Server | `acp:initial-config:result` | 初始模式/模型应用确认结果（请求了 modeId/modelId 时收敛后恰好一次） |
@@ -120,6 +122,14 @@
 | `additionalDirectories` | `string[]` | 否 | 附加工作目录（绝对路径，Agent 支持 `session.additionalDirectories` 时使用） |
 | `modeId` | `string` | 否 | 初始工作模式 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `modelId` | `string` | 否 | 初始 LLM 模型 ID（工作流节点配置；不提供则使用 harness 默认） |
+| `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
+
+**ProvidersSyncPayload 结构：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 是 | 是否启用 `providers/*` 注入（平台开关 ∧ 装配成功） |
+| `spec` | `GatewayProviderSpec` | 否 | 注入载荷（`enabled=true` 时可携带；Token 只经此通道下发，不进其他事件，见 §2.42） |
 
 **McpEndpoint 结构：**
 
@@ -186,6 +196,8 @@
 | `authMethods` | `AuthMethodInfo[]` | 否 | Agent 支持的认证方式（非空表示要求认证） |
 | `supportsAdditionalDirectories` | `boolean` | 否 | Agent 是否支持附加工作目录 |
 | `capabilities` | `AgentCapabilitySnapshot` | 否 | 能力快照（缺省 = 该 controller 版本未上报，服务端按旧行为处理） |
+| `providersInjected` | `boolean` | 否 | 是否经 `providers/*` 注入成功（缺省 = 未注入） |
+| `providerAccessMode` | `"protocol" \| "file-sync" \| "fallback"` | 否 | 会话模型接入方式终值 |
 
 **AgentCapabilitySnapshot 结构：**
 
@@ -193,8 +205,8 @@
 |------|------|------|
 | `protocolVersion` | `number \| null` | Agent 协商的协议版本 |
 | `agentInfo` | `AgentInfo \| null` | Agent 名称与版本 |
-| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（20 项） |
-| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 20 项 `features`，把 `raw` 替换为同形态截断摘要 |
+| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（21 项，新增 `providers.manage`） |
+| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 21 项 `features`，把 `raw` 替换为同形态截断摘要 |
 
 **AgentFeatureSupport 结构：**
 
@@ -435,6 +447,7 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 | `additionalDirectories` | `string[]` | 否 | 附加工作目录（绝对路径） |
 | `modeId` | `string` | 否 | 初始工作模式 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `modelId` | `string` | 否 | 初始模型 ID（工作流节点配置；不提供则使用 harness 默认） |
+| `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（结构同 §2.4） |
 
 **客户端行为：**
 
@@ -464,6 +477,8 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 | `availableModels` | `AgentModel[]` | 否 | Agent 支持的可用 LLM 模型列表 |
 | `currentModelId` | `string` | 否 | 当前使用的 LLM 模型 ID |
 | `capabilities` | `AgentCapabilitySnapshot` | 否 | 能力快照（结构同 §2.5；缺省 = 旧 controller，不覆盖已落库快照） |
+| `providersInjected` | `boolean` | 否 | 是否经 `providers/*` 注入成功（缺省 = 未注入） |
+| `providerAccessMode` | `"protocol" \| "file-sync" \| "fallback"` | 否 | 会话模型接入方式终值 |
 
 **服务端行为：**
 
@@ -1282,6 +1297,59 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 > `controller-api` 消费 `acp:prompt:complete`（或 `acp:session:state` 的 `→ idle` 边沿）后，在 `session:status` 中附带 `promptCompleted: true` 通知下游（工作流节点/前端）。
 
 ---
+
+### 2.42 `acp:providers:sync` / `acp:providers:sync:result`（Server → Controller / Controller → Server）
+
+向支持 ACP v2 `providers/*` 的 Agent 全量注入平台模型网关 Provider（会话启动/恢复注入 + 运行期配置变更推送）。
+仅 `controller-api` 定向下发；载荷经 `session:command`（agent-api → controller-api）与 Socket.IO 定向传递给同一会话的 controller。
+
+**`acp:providers:sync` Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 应答关联（per-socket requestId dispatcher，15s 超时） |
+| `sessionId` | `string` | 是 | 目标会话 |
+| `mode` | `"replace"` | 是 | 本期唯一取值：全量替换（缺失 Provider 走 `providers/disable`） |
+| `spec` | `GatewayProviderSpec` | 是 | 注入载荷；**Token 只经此通道下发**，不进其他事件 |
+
+**`GatewayProviderSpec`（平台 canonical 载荷，WS 下发与 stdio 注入共用）：**
+
+```jsonc
+{
+  "version": 1,
+  "issuedAt": "2026-12-04T06:00:00Z",
+  "expiresAt": "2026-12-05T06:00:00Z",
+  "gateway": { "baseUrl": "https://llm.example.com/v1", "dialect": "openai-completions" },
+  "token": { "type": "api_key", "value": "zag_sk_<session-token>" },
+  "entries": [
+    {
+      "id": "zag",
+      "name": "Agent Gear",
+      "api": "openai-completions",
+      "url": "https://llm.example.com/v1",
+      "auth": { "type": "api_key", "value": "zag_sk_<session-token>" },
+      "models": [{ "id": "kimi-k2", "contextLength": 262144 }, { "id": "gpt-5.1" }],
+      "enabled": true
+    }
+  ]
+}
+```
+
+映射规则：`entries` 与平台 `ModelProvision` 同口径（`zag` 组恒首位、用户组 `id=providerId`/`name=provider.name`、仅启用模型、global 同名优先、`contextLength` 仅正整数携带）；本期各 entry 的 `api` 恒 `openai-completions`、`url` 同 `gateway.baseUrl`（模型网关 OpenAI 兼容入口），上游协议族由网关归一化。
+
+**`acp:providers:sync:result` Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 关联同步请求 |
+| `sessionId` | `string` | 是 | 目标会话 |
+| `success` | `boolean` | 是 | 本次同步整体结果 |
+| `injected` | `boolean` | 是 | 是否经 `providers/*` 注入成功 |
+| `providerAccessMode` | `"protocol" \| "file-sync" \| "fallback"` | 是 | 会话模型接入方式终值 |
+| `appliedProviderIds` | `string[]` | 否 | 实际生效的 entry id |
+| `error` | `{ code: string; message: string }` | 否 | 失败时携带（message 脱敏） |
+
+错误码：`PROVIDERS_UNSUPPORTED`（Agent 未声明/未实现）、`INJECT_TIMEOUT`（15s 无应答）、`INJECT_REJECTED`（Agent 拒绝/参数错误）、`TOKEN_MINT_FAILED`（会话级 Token 签发失败）、`AGENT_UNAVAILABLE`（ACP 进程不可用）。失败按会话级回退，不阻断会话可用性。
 
 ## 3. 文件系统与 Git 事件协议
 
@@ -2178,7 +2246,8 @@ Session 状态变更时推送。恢复操作失败时携带 `error` 字段。Ses
         "provider": "string | null"
       }
     ] | null,
-    "currentModelId": "string | null"
+    "currentModelId": "string | null",
+    "providerAccessMode": "protocol | file-sync | fallback | null"
   }
 }
 ```
@@ -2291,6 +2360,9 @@ LLM 模型切换成功后推送。
 | `session/update` | Agent → Client | v1 / v2 | 通知进度更新（流式输出、v2 `state_update`、`replay_complete`、及 Phase 2 扩展变体） |
 | `session/cancel` | Client → Agent | v1 / v2 | 取消当前前台操作（v2 下 Agent 同步发送 `$/cancel_request` 取消悬停审批/问询后发射 `state_update(idle, cancelled)`） |
 | `session/close` | Client → Agent | v1 / v2 | 关闭会话 |
+| `providers/list` | Client → Agent | v2 | 查询 Agent 当前 Provider 清单（`experimental/v2` 不稳定面，适配器隔离） |
+| `providers/set` | Client → Agent | v2 | 按 entry upsert Provider 路由配置（apiType/baseUrl/headers；模型清单与显示名经 `_meta` 透传） |
+| `providers/disable` | Client → Agent | v2 | 禁用本次全量替换中缺失的 Provider |
 | `session/set_mode` | Client → Agent | v1 | 切换工作模式（仅在 idling 时有效，旧 Agent 回退通道） |
 | `session/set_config_option` | Client → Agent | v1 / v2 | 设置会话配置项（v2 参数为 `{ sessionId, configId, type: "id" \| "boolean" \| _ext, value }`） |
 | `session/delete` | Client → Agent | v1 / v2 | 删除历史会话（需 agent 支持 `session.delete`） |

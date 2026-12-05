@@ -1,5 +1,7 @@
 import * as acp from '@agentclientprotocol/sdk';
 import * as acpV2 from '@agentclientprotocol/sdk/experimental/v2';
+// providers/* 属 v2 不稳定面：稳定入口不含该命名空间，必须从 unstable 子入口引入。
+import * as acpV2Unstable from '@agentclientprotocol/sdk/experimental/v2/unstable';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { CLIENT_CAPABILITIES } from '../capabilities.js';
 import { CONTROLLER_VERSION } from '../../version.js';
@@ -16,10 +18,35 @@ import type {
   AcpResumeSessionParams,
   AcpSessionInitResult,
   AcpSetConfigOptionParams,
+  GatewayProviderEntry,
+  GatewayProviderApi,
   SessionConfigOptionData,
 } from './types.js';
 
 const log = rootLogger.child({ component: 'acp-v2-adapter' });
+
+/** canonical entry → SDK `providers/set` wire（模型清单/显示名经 `_meta` 透传）。 */
+export function toSetProviderRequest(entry: GatewayProviderEntry): acpV2Unstable.SetProviderRequest {
+  return {
+    providerId: entry.id,
+    apiType: toWireApi(entry.api),
+    baseUrl: entry.url,
+    headers: { Authorization: `Bearer ${entry.auth.value}` },
+    _meta: { name: entry.name, models: entry.models },
+  };
+}
+
+/** canonical 协议族 → SDK `LlmProtocol` wire 值（SDK 演进只改这里）。 */
+export function toWireApi(api: GatewayProviderApi): acpV2Unstable.LlmProtocol {
+  switch (api) {
+    case 'anthropic-messages':
+      return 'anthropic';
+    case 'gemini':
+      return 'google';
+    default:
+      return 'openai';
+  }
+}
 
 const IGNORED_PHASE2_UPDATES = new Set<string>([
   'subagent_update',
@@ -414,6 +441,33 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
 
   async setMode(_sessionId: string, _modeId: string): Promise<void> {
     throw new Error('Mode switching is not supported in ACP v2 without a mode config option');
+  }
+
+  async listProviders(): Promise<Array<{ id: string; required?: boolean }>> {
+    const conn = await this.requireConnection();
+    const res = await conn.agent.request(acpV2Unstable.methods.agent.providers.list, {});
+    return ((res as acpV2Unstable.ListProvidersResponse).providers ?? []).map((provider: acpV2Unstable.ProviderInfo) => ({
+      id: provider.providerId,
+      required: provider.required === true,
+    }));
+  }
+
+  async setProviders(entries: GatewayProviderEntry[]): Promise<void> {
+    const conn = await this.requireConnection();
+    for (const entry of entries) {
+      if (entry.enabled === false) continue;
+      await conn.agent.request(
+        acpV2Unstable.methods.agent.providers.set,
+        toSetProviderRequest(entry),
+      );
+    }
+  }
+
+  async disableProviders(ids: string[]): Promise<void> {
+    const conn = await this.requireConnection();
+    for (const id of ids) {
+      await conn.agent.request(acpV2Unstable.methods.agent.providers.disable, { providerId: id });
+    }
   }
 
   async listSessions(cwd: string, cursor?: string | null): Promise<acp.ListSessionsResponse> {

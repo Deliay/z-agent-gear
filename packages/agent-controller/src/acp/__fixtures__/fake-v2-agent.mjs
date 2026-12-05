@@ -6,6 +6,9 @@ const mode = modeArg ? modeArg.slice('--mode='.length) : 'v2';
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
+const providersMode = process.env.FAKE_PROVIDERS_MODE ?? 'ok';
+const configuredProviders = new Map();
+
 let nextReqId = 1;
 const pendingClientRequests = new Map();
 let activeSlowTimer = null;
@@ -92,10 +95,49 @@ rl.on('line', async (line) => {
             delete: {},
             additionalDirectories: {},
           },
+          providers: {},
         },
         authMethods: [],
       },
     });
+    return;
+  }
+
+  if (method === 'providers/list') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        providers: [...configuredProviders.entries()].map(([providerId, entry]) => ({
+          providerId,
+          supported: [entry.apiType ?? 'openai'],
+          required: false,
+          current: { apiType: entry.apiType ?? 'openai', baseUrl: entry.baseUrl ?? '' },
+        })),
+      },
+    });
+    return;
+  }
+
+  if (method === 'providers/set') {
+    if (providersMode === 'timeout') return; // 不应答：用于 15s ack 超时用例
+    if (providersMode === 'reject') {
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'providers rejected' } });
+      return;
+    }
+    configuredProviders.set(params.providerId, {
+      apiType: params.apiType,
+      baseUrl: params.baseUrl,
+      headers: params.headers ?? {},
+      meta: params._meta ?? null,
+    });
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+
+  if (method === 'providers/disable') {
+    configuredProviders.delete(params.providerId);
+    send({ jsonrpc: '2.0', id, result: {} });
     return;
   }
 

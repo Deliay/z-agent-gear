@@ -229,4 +229,95 @@ describe('billingKeyAuth（CLOUD_HOST Key 实时失效）', () => {
     expect((await probe()).status).toBe(401);
     expect((await probe('zag_sk_ffffffffffffffffffffffffffffffff')).status).toBe(401);
   });
+  it('T-PRVAUTH1: session Key 活跃会话可用；终态会话立即 401', async () => {
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    await mongoose.connection.db!.collection('sessions').insertOne({
+      _id: new mongoose.Types.ObjectId(sessionId),
+      userId: 'probe-user',
+      tenantId: new mongoose.Types.ObjectId(),
+      status: 'idling',
+      endedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const { secret } = await apiKeyService.createSessionScopedKey({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'front_user',
+      ownerId: 'probe-user',
+      name: 'session-key',
+      sessionId,
+    });
+    expect((await probe(secret)).status).toBe(200);
+    const body = (await probe(secret).then((r) => r.json())) as {
+      billing: { scope: string; sessionId: string | null };
+    };
+    expect(body.billing.scope).toBe('session');
+    expect(body.billing.sessionId).toBe(sessionId);
+
+    await mongoose.connection.db!.collection('sessions').updateOne(
+      { _id: new mongoose.Types.ObjectId(sessionId) },
+      { $set: { status: 'ended', endedAt: new Date() } },
+    );
+    expect((await probe(secret)).status).toBe(401);
+  });
+
+  it('T-PRVAUTH2: session 不存在或归属不符 401；admin_user 豁免', async () => {
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    await mongoose.connection.db!.collection('sessions').insertOne({
+      _id: new mongoose.Types.ObjectId(sessionId),
+      userId: 'owner-user',
+      tenantId: new mongoose.Types.ObjectId(),
+      status: 'idling',
+      endedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const other = await apiKeyService.createSessionScopedKey({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'front_user',
+      ownerId: 'intruder',
+      name: 'other-session-key',
+      sessionId,
+    });
+    expect((await probe(other.secret)).status).toBe(401);
+
+    const admin = await apiKeyService.createSessionScopedKey({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'admin_user',
+      ownerId: 'admin-1',
+      name: 'admin-session-key',
+      sessionId,
+    });
+    expect((await probe(admin.secret)).status).toBe(200);
+
+    await mongoose.connection.db!.collection('sessions').deleteOne({
+      _id: new mongoose.Types.ObjectId(sessionId),
+    });
+    expect((await probe(admin.secret)).status).toBe(401);
+  });
+
+  it('T-PRVAUTH3: session Key 过期 401（时点校验）', async () => {
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    await mongoose.connection.db!.collection('sessions').insertOne({
+      _id: new mongoose.Types.ObjectId(sessionId),
+      userId: 'probe-user',
+      tenantId: new mongoose.Types.ObjectId(),
+      status: 'idling',
+      endedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const { secret } = await apiKeyService.createSessionScopedKey({
+      accountId: new mongoose.Types.ObjectId().toString(),
+      ownerType: 'front_user',
+      ownerId: 'probe-user',
+      name: 'session-key',
+      sessionId,
+    });
+    await mongoose.connection.db!.collection('billingapikeys').updateMany(
+      { scope: 'session', sessionId: new mongoose.Types.ObjectId(sessionId) },
+      { $set: { expiresAt: new Date(Date.now() - 1000) } },
+    );
+    expect((await probe(secret)).status).toBe(401);
+  });
 });

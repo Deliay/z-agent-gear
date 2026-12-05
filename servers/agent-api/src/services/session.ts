@@ -16,6 +16,9 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { McpServer } from '../models/mcp-server.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { mcpEndpointService, type CustomMcpSnapshotEntry } from './mcp-endpoint.js';
+import { config } from '../config/index.js';
+import { billingClient } from './billing-client.js';
+import { gatewayProviderAssemblyService } from './gateway-provider-assembly.js';
 import { ensureCloudHostToolsServer } from './cloud-host-tools.js';
 import { ensureSessionPreviewToolsServer } from './session-preview-tools.js';
 import { ensureValutToolsServer } from './valut-tools.js';
@@ -876,6 +879,28 @@ export class SessionService {
       }
     }
 
+    // providers/* 注入载荷（平台开关 ∧ 装配成功才 enabled；失败回退 file-sync，不阻断建会话）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: session._id.toString(),
+          userId,
+          tenantId: String((session as unknown as { tenantId?: unknown }).tenantId ?? ''),
+          workspaceId: (session as unknown as { workspaceId?: unknown }).workspaceId
+            ? String((session as unknown as { workspaceId?: unknown }).workspaceId)
+            : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn(
+          { event: 'providers-sync-assembly-failed', sessionId: session._id.toString(), err },
+          'providers spec assembly failed, falling back to file sync',
+        );
+        providersSync = { enabled: false };
+      }
+    }
+
     // Notify controller-api to start ACP session via Redis Pub/Sub
     await publish('session:command', {
       type: 'acp:start',
@@ -884,6 +909,7 @@ export class SessionService {
       serverType: input.acpServerType,
       cwd,
       mcpEndpoint,
+      ...(providersSync ? { providersSync } : {}),
       ...(input.modeId ? { modeId: input.modeId } : {}),
       ...(input.modelId ? { modelId: input.modelId } : {}),
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
@@ -960,10 +986,20 @@ export class SessionService {
 
   /** 云电脑停止/终态：该主机下所有非 ENDED 会话批量结束（只读，消息保留）。 */
   async endByController(controllerId: string, userId: string): Promise<number> {
+    const ending = await Session.find({ controllerId, ...actorFilter(userId), status: { $ne: 'ended' } })
+      .select({ _id: 1 })
+      .lean();
     const result = await Session.updateMany(
       { controllerId, ...actorFilter(userId), status: { $ne: 'ended' } },
       { $set: { status: 'ended', endedAt: new Date() } },
     );
+    for (const item of ending) {
+      const endedId = String((item as { _id?: unknown })._id ?? '');
+      if (!endedId) continue;
+      billingClient.revokeApiKeysBySession(endedId).catch((err: unknown) => {
+        logger.warn({ event: 'providers-token-revoke-failed', sessionId: endedId, err }, 'revoke session api keys failed');
+      });
+    }
     return result.modifiedCount ?? 0;
   }
 
@@ -1133,6 +1169,25 @@ export class SessionService {
       logger.error({ event: 'reissue-endpoint-failed', err }, 'failed to reissue MCP endpoint on resume');
     }
 
+    // providers/* 注入载荷（恢复会话重签 Token 并重新注入）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: id,
+          userId,
+          tenantId: String((session as unknown as { tenantId?: unknown }).tenantId ?? ''),
+          workspaceId: (session as unknown as { workspaceId?: unknown }).workspaceId
+            ? String((session as unknown as { workspaceId?: unknown }).workspaceId)
+            : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn({ event: 'providers-sync-assembly-failed', sessionId: id, err }, 'providers spec assembly failed on resume');
+        providersSync = { enabled: false };
+      }
+    }
+
     // 占位先于 publish：并发调用在锁内看到门槛后直接幂等返回
     this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
     try {
@@ -1143,6 +1198,7 @@ export class SessionService {
         externalSessionId: session.externalSessionId || '',
         cwd: session.cwd || '',
         mcpEndpoint,
+        ...(providersSync ? { providersSync } : {}),
         // 初始 mode/model 带内下发（bridge 在首条 prompt 前应用）；
         // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
         ...(initial?.modeId ? { modeId: initial.modeId } : {}),
@@ -1190,6 +1246,10 @@ export class SessionService {
       if (!session?.workflowInstanceId) {
         await mcpEndpointService.revokeEndpoint(id);
       }
+      // 会话终态：立即吊销会话级网关代理 Token（fire-and-forget + err 日志）
+      billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+        logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+      });
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
@@ -1308,6 +1368,10 @@ export class SessionService {
     const redis = getRedisClient();
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) return false;
+
+    billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+      logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+    });
 
     // Stop ACP session first, then do worktree cleanup.
     // creating/connecting sessions also get acp:stop: the controller may be
@@ -1714,6 +1778,7 @@ export class SessionService {
       authMethods: this.mapAuthMethods((session as any).authMethods),
       supportsAdditionalDirectories: (session as any).supportsAdditionalDirectories || false,
       agentCapabilities: (session as any).agentCapabilities ?? null,
+      modelAccessMode: (session as any).modelAccessMode ?? null,
       permissionTimeoutAction: (session as any).permissionTimeoutAction || null,
       workflowInstanceId: (session as any).workflowInstanceId
         ? (session as any).workflowInstanceId.toString()

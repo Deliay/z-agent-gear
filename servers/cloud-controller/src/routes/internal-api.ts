@@ -243,6 +243,7 @@ export interface InternalRouterDeps {
     containerId: string,
     provision: ModelProvision,
     timeoutMs?: number,
+    minimal?: boolean,
   ) => Promise<HarnessModelsPushResult>;
 
   /**
@@ -1142,13 +1143,14 @@ export function createInternalRouter(
         // payload 校验先于离线/版本短路：非法载荷不得被 `200 delivered:false` 掩盖（返回 400）。
         const body = (req.body ?? {}) as Record<string, unknown>;
         const provision = parseModelProvisionPayload(body.provision);
-        if (!provision) {
+        if (!provision || (body.minimal !== undefined && typeof body.minimal !== 'boolean')) {
           res.status(400).json({
             error: 'INVALID_MODEL_PROVISION',
             message: 'provision 结构非法',
           });
           return;
         }
+        const minimal = body.minimal === true;
 
         // 先持久化（内存 + 落库）再判断可下发性/emit（D11）：
         // secret 是「下次任意变更自然收敛」的兜底事实源，离线/版本不支持的当次载荷也不能丢
@@ -1184,7 +1186,7 @@ export function createInternalRouter(
           return;
         }
 
-        const result = await requestHarnessModels(containerId, provision);
+        const result = await requestHarnessModels(containerId, provision, undefined, minimal);
         res.status(200).json(result);
       } catch (err) {
         res.status(500).json({

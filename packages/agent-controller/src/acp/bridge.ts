@@ -16,8 +16,14 @@ import type {
   AcpProtocolVersion,
   AcpSessionInitResult,
   AcpSessionRunState,
+  GatewayProviderSpec,
+  ProviderAccessMode,
   SessionConfigOptionData,
 } from './adapters/types.js';
+import { ProvidersUnsupportedError } from './adapters/types.js';
+import { resolvePrepareTypes } from '../harness/env.js';
+import { resolveConfiguredCredentials } from '../harness/model-credentials.js';
+import { applyModelProvision, projectSpecToProvision } from '../harness/model-providers.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
 import { CONTROLLER_VERSION } from '../version.js';
@@ -31,6 +37,8 @@ const PERMISSION_FALLBACK_TIMEOUT_MS = 905_000;
 
 /** 初始 mode/model 应用后回读确认失败时的重试间隔 */
 const INITIAL_CONFIG_RETRY_DELAY_MS = 300;
+/** 启动/恢复注入预算（D5：不阻断会话可用性；超时按 fallback 收敛并异步补写）。 */
+const PROVIDERS_START_INJECT_BUDGET_MS = 500;
 
 function initialConfigPendingTimeoutMs(): number {
   const raw = Number(process.env.INITIAL_CONFIG_PENDING_TIMEOUT_MS);
@@ -50,6 +58,14 @@ export interface AcpBridgeOptions {
   initialModelId?: string;
   /** 可选协议版本上限覆盖（默认读 ACP_MAX_PROTOCOL_VERSION，缺省 2） */
   maxProtocolVersion?: AcpProtocolVersion;
+  /** 平台模型网关 Provider 注入载荷（`acp:start`/`acp:resume` 随会话下发）。 */
+  providersSync?: { enabled: boolean; spec?: GatewayProviderSpec };
+  /** 回退文件重写落点（测试注入临时目录；缺省走 harness 默认路径）。 */
+  harnessModelPaths?: {
+    configDir?: string;
+    dshHome?: string;
+    statePath?: string;
+  };
   /** 注入 logger（测试用）；缺省进程级单例，`component: 'acp-bridge'` + `sessionId` 字段化。 */
   logger?: ObservationLogger;
 }
@@ -91,6 +107,10 @@ export interface AcpInitializedPayload {
   protocolVersion?: number | null;
   /** 能力快照（Agent 声明 × 平台支持归一化结果） */
   capabilities: AgentCapabilitySnapshot;
+  /** 是否经 `providers/*` 注入成功 */
+  providersInjected?: boolean;
+  /** 会话模型接入方式终值 */
+  providerAccessMode?: ProviderAccessMode;
 }
 
 function toMcpServers(servers: AcpBridgeOptions['mcpServers']): acp.McpServer[] {
@@ -222,6 +242,10 @@ export class AcpSessionBridge extends EventEmitter {
   private mcpEndpoint: AcpBridgeOptions['mcpEndpoint'];
   private mcpPort: number | undefined;
   private initialModeId: string | undefined;
+  private providersSync: { enabled: boolean; spec?: GatewayProviderSpec } | undefined;
+  private harnessModelPaths: AcpBridgeOptions['harnessModelPaths'];
+  private providerAccessMode: ProviderAccessMode | undefined;
+  private providersInjected = false;
   private initialModelId: string | undefined;
   private maxProtocolVersion: AcpProtocolVersion | undefined;
   private adapter: AcpProtocolAdapter | null = null;
@@ -287,6 +311,8 @@ export class AcpSessionBridge extends EventEmitter {
     this.initialModeId = options.initialModeId;
     this.initialModelId = options.initialModelId;
     this.maxProtocolVersion = options.maxProtocolVersion;
+    this.providersSync = options.providersSync;
+    this.harnessModelPaths = options.harnessModelPaths;
     this.spawner = spawner ?? new AcpSpawner({ sessionId: options.sessionId, cwd: options.cwd });
   }
 
@@ -341,6 +367,8 @@ export class AcpSessionBridge extends EventEmitter {
       this.initializing = false;
 
       this.absorbSessionConfigOptions(result);
+      // providers/* 注入：session/new 成功后、首条 prompt 前（失败按会话级回退，不阻断会话）
+      await this.applyProvidersSync();
       // 工作流节点配置的初始 mode/model：在首条 prompt 前应用，而非使用 harness 默认设置；
       // initialized payload 须在应用之后构造，携带确认后的生效值而非默认值
       await this.applyInitialModeModel();
@@ -378,6 +406,7 @@ export class AcpSessionBridge extends EventEmitter {
       this.initializing = false;
 
       this.absorbSessionConfigOptions(result);
+      await this.applyProvidersSync();
       // 初始 mode/model 在 acp:initialized 之前应用（时序同 start：initialized → resume:result → prompt 补发）
       await this.applyInitialModeModel();
       this.emit('acp:initialized', this.buildInitializedPayload(result));
@@ -394,6 +423,7 @@ export class AcpSessionBridge extends EventEmitter {
         this.initializing = false;
 
         this.absorbSessionConfigOptions(result);
+        await this.applyProvidersSync();
         await this.applyInitialModeModel();
         this.emit('acp:initialized', this.buildInitializedPayload(result));
       } catch (fallbackError) {
@@ -887,6 +917,149 @@ export class AcpSessionBridge extends EventEmitter {
     }
   }
 
+  /** Agent 是否声明 ACP v2 `providers/*`（`agentCapabilities.providers` 非空）。 */
+  private supportsProviders(): boolean {
+    const caps = this.agentCapabilitiesRaw as { providers?: unknown } | null | undefined;
+    return typeof caps?.providers === 'object' && caps.providers !== null;
+  }
+
+  /** 主机级灰度与门（`ZAG_ACP_PROVIDERS_SYNC`，缺省 off）。 */
+  private providersSyncGateEnabled(): boolean {
+    const raw = (process.env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
+    return raw === 'on' || raw === 'true' || raw === '1';
+  }
+
+  /**
+   * 注入决策树（D5/D6）：能力命中 × 灰度与门 × 载荷 enabled。
+   * 失败仅置 `fallback` 并按需全量重写文件，不抛出（会话可用性优先）。
+   */
+  private async applyProvidersSync(): Promise<void> {
+    const payload = this.providersSync;
+    if (!payload || payload.enabled !== true || !payload.spec) {
+      this.providerAccessMode = 'file-sync';
+      return;
+    }
+    if (!this.supportsProviders() || !this.providersSyncGateEnabled()) {
+      this.providerAccessMode = 'file-sync';
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const primary = this.syncProviders(payload.spec);
+    // 超时后底层注入可能仍在进行：只跟踪同一 Promise 的最终结果用于日志，
+    // 不重复发起注入（避免同会话双写 Provider/Token，P2-2）。
+    primary
+      .then(() => this.log.info({ event: 'providers_sync_late_ack', sessionId: this.sessionId }, 'late providers injection completed'))
+      .catch((lateErr) => this.log.warn({ event: 'providers_sync_late_failed', sessionId: this.sessionId, err: lateErr }, 'late providers injection failed'));
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error('providers start injection budget exceeded');
+          (err as Error & { code?: string }).code = 'INJECT_TIMEOUT';
+          reject(err);
+        }, PROVIDERS_START_INJECT_BUDGET_MS);
+      });
+      try {
+        await Promise.race([primary, timeout]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      this.providersInjected = true;
+      this.providerAccessMode = 'protocol';
+      this.log.info({ event: 'providers_sync_injected', sessionId: this.sessionId }, 'providers injected');
+    } catch (error) {
+      this.providersInjected = false;
+      this.providerAccessMode = 'fallback';
+      this.log.warn({ event: 'providers_sync_fallback', sessionId: this.sessionId, err: error }, 'providers injection failed, falling back to file sync');
+      await this.rewriteFilesFromSpec(payload.spec);
+    }
+  }
+
+  /**
+   * ACP `providers/*` 全量注入：先 `providers/set` upsert 本次 entry，
+   * 再 `providers/disable` 本次缺失且非 required 的 Provider（全量替换语义）。
+   * 15s 超时映射 `INJECT_TIMEOUT`。
+   */
+  async syncProviders(spec: GatewayProviderSpec): Promise<string[]> {
+    if (!this.adapter || !this.supportsProviders()) throw new ProvidersUnsupportedError();
+    if (!this.providersSyncGateEnabled()) {
+      const err = new Error('providers sync disabled by host gate');
+      (err as Error & { code?: string }).code = 'PROVIDERS_UNSUPPORTED';
+      throw err;
+    }
+    const entries = (spec.entries ?? []).filter((entry) => entry.enabled !== false && entry.id);
+    const run = async (): Promise<string[]> => {
+      const existing = await this.adapter!.listProviders();
+      await this.adapter!.setProviders(entries);
+      const keep = new Set(entries.map((entry) => entry.id));
+      const disable = existing
+        .filter((provider) => !provider.required && !keep.has(provider.id))
+        .map((provider) => provider.id);
+      if (disable.length > 0) await this.adapter!.disableProviders(disable);
+      return entries.map((entry) => entry.id);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        run(),
+        new Promise<string[]>((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error('providers sync timed out');
+            (err as Error & { code?: string }).code = 'INJECT_TIMEOUT';
+            reject(err);
+          }, 15_000);
+        }),
+      ]);
+    } catch (error) {
+      throw this.mapProvidersError(error);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private mapProvidersError(error: unknown): Error {
+    if (error instanceof ProvidersUnsupportedError) return error;
+    const err = error as Error & { code?: string };
+    if (err?.code === 'INJECT_TIMEOUT' || err?.code === 'PROVIDERS_UNSUPPORTED') return err;
+    const mapped = new Error(err?.message ?? 'providers set failed');
+    (mapped as Error & { code?: string }).code = 'INJECT_REJECTED';
+    return mapped;
+  }
+
+  /** 动态同步失败回退：反投影 `ModelProvision` 后全量重写文件（D11，外部可调用）。 */
+  async fallbackToFiles(spec: GatewayProviderSpec): Promise<void> {
+    this.providerAccessMode = 'fallback';
+    await this.rewriteFilesFromSpec(spec);
+  }
+
+  /** 回退分支：`GatewayProviderSpec` 反投影 `ModelProvision` 后全量重写文件（D11）。 */
+  private async rewriteFilesFromSpec(spec: GatewayProviderSpec): Promise<void> {
+    try {
+      // 测试安全阀：未显式注入临时目录时禁止写真实 `~/.config/opencode` / `~/.zag`
+      if (process.env.VITEST && !this.harnessModelPaths?.configDir) {
+        this.log.warn({ event: 'providers_fallback_skipped_in_test', sessionId: this.sessionId }, 'skip fallback rewrite without temp harness paths in test');
+        return;
+      }
+      const env = await resolveConfiguredCredentials();
+      if (!env.modelBaseUrl || !env.modelApiKey) {
+        this.log.warn({ event: 'providers_fallback_missing_credentials', sessionId: this.sessionId }, 'model credentials unavailable for fallback rewrite');
+        return;
+      }
+      const result = await applyModelProvision({
+        provision: projectSpecToProvision(spec),
+        env,
+        types: resolvePrepareTypes(process.env),
+        configDir: this.harnessModelPaths?.configDir,
+        dshHome: this.harnessModelPaths?.dshHome,
+        statePath: this.harnessModelPaths?.statePath,
+      });
+      if (result.errors.length > 0) {
+        this.log.warn({ event: 'providers_fallback_write_failed', sessionId: this.sessionId, errors: result.errors.map((item) => item.type) }, 'fallback file rewrite failed');
+      }
+    } catch (error) {
+      this.log.warn({ event: 'providers_fallback_rewrite_error', sessionId: this.sessionId, err: error }, 'fallback file rewrite error');
+    }
+  }
+
   /** session/new 与 session/resume 响应携带的 configOptions 是全量快照：非空时以其刷新本地状态 */
   private absorbSessionConfigOptions(result: AcpSessionInitResult): void {
     if (result.configOptions.length > 0) this.configOptions = result.configOptions;
@@ -933,6 +1106,9 @@ export class AcpSessionBridge extends EventEmitter {
       authMethods: this.authMethods,
       supportsAdditionalDirectories: this.supportsAdditionalDirectories,
       protocolVersion: this.agentProtocolVersion,
+      ...(this.providerAccessMode
+        ? { providersInjected: this.providersInjected, providerAccessMode: this.providerAccessMode }
+        : {}),
       capabilities: normalizeCapabilities({
         protocolVersion: this.agentProtocolVersion,
         agentInfo: this.agentInfo

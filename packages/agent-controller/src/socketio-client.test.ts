@@ -37,6 +37,8 @@ vi.mock('./acp/bridge.js', async () => {
     resume = vi.fn().mockResolvedValue(undefined);
     stop = vi.fn().mockResolvedValue(undefined);
     settlePendingOnDisconnect = vi.fn();
+    syncProviders = vi.fn().mockResolvedValue(['zag']);
+    fallbackToFiles = vi.fn().mockResolvedValue(undefined);
     constructor() {
       super();
       fakeBridges.instances.push(this as unknown as Record<string, unknown>);
@@ -703,6 +705,132 @@ describe('knowledge-bases:scan 事件注册（契约 §3.29/§3.30）', () => {
   });
 });
 
+describe('acp:providers:sync 动态同步（T-PRVS1）', () => {
+  const SPEC = {
+    version: 1,
+    issuedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    gateway: { baseUrl: 'http://gw/v1', dialect: 'openai-completions' },
+    token: { type: 'api_key', value: 'zag_sk_dynamic' },
+    entries: [{ id: 'zag', name: 'Agent Gear', api: 'openai-completions', url: 'http://gw/v1' }],
+  };
+
+  beforeEach(() => {
+    fake.handlers.clear();
+    fakeBridges.instances.length = 0;
+    fake.socket.emit.mockClear();
+    delete process.env.ZAG_ACP_PROVIDERS_SYNC;
+  });
+
+  afterEach(() => {
+    delete process.env.ZAG_ACP_PROVIDERS_SYNC;
+    vi.restoreAllMocks();
+  });
+
+  async function bridgeFor(sessionId: string) {
+    setup(true);
+    fake.handlers.get('acp:start')?.({
+      requestId: `req-${sessionId}`,
+      sessionId,
+      serverType: 'opencode',
+      cwd: '/tmp',
+    });
+    await vi.waitFor(() => {
+      expect(fakeBridges.instances.length).toBe(1);
+    });
+    return fakeBridges.instances[0] as unknown as {
+      syncProviders: ReturnType<typeof vi.fn>;
+      fallbackToFiles: ReturnType<typeof vi.fn>;
+    };
+  }
+
+  function lastResult(): Record<string, unknown> {
+    const call = fake.socket.emit.mock.calls.find(
+      ([event]) => event === 'acp:providers:sync:result',
+    ) as [string, Record<string, unknown>] | undefined;
+    return call?.[1] ?? {};
+  }
+
+  function syncHandler(): (payload: unknown) => Promise<void> {
+    return fake.handlers.get('acp:providers:sync') as (payload: unknown) => Promise<void>;
+  }
+
+  it('主机灰度关闭：回 file-sync 空应答，不调用注入', async () => {
+    const bridge = await bridgeFor('sess-ps-off');
+    await syncHandler()({ requestId: 'r-off', sessionId: 'sess-ps-off', spec: SPEC });
+
+    expect(lastResult()).toMatchObject({
+      requestId: 'r-off',
+      sessionId: 'sess-ps-off',
+      success: true,
+      injected: false,
+      providerAccessMode: 'file-sync',
+      appliedProviderIds: [],
+    });
+    expect(bridge.syncProviders).not.toHaveBeenCalled();
+  });
+
+  it('主机灰度开启 + 注入成功：protocol 且回传 appliedProviderIds', async () => {
+    process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+    const bridge = await bridgeFor('sess-ps-ok');
+    await syncHandler()({ requestId: 'r-ok', sessionId: 'sess-ps-ok', spec: SPEC });
+
+    expect(bridge.syncProviders).toHaveBeenCalledWith(SPEC);
+    expect(lastResult()).toMatchObject({
+      requestId: 'r-ok',
+      success: true,
+      injected: true,
+      providerAccessMode: 'protocol',
+      appliedProviderIds: ['zag'],
+    });
+  });
+
+  it('注入失败：回退反投影重写文件并回错误码（含脱敏）', async () => {
+    process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+    const bridge = await bridgeFor('sess-ps-fail');
+    const err = Object.assign(new Error('providers rejected zag_sk_dynamic'), { code: 'INJECT_REJECTED' });
+    bridge.syncProviders.mockRejectedValueOnce(err);
+
+    await syncHandler()({ requestId: 'r-fail', sessionId: 'sess-ps-fail', spec: SPEC });
+
+    expect(bridge.fallbackToFiles).toHaveBeenCalledWith(SPEC);
+    const result = lastResult();
+    expect(result).toMatchObject({
+      requestId: 'r-fail',
+      success: false,
+      injected: false,
+      providerAccessMode: 'fallback',
+      error: { code: 'INJECT_REJECTED' },
+    });
+    expect(JSON.stringify(result)).not.toContain('zag_sk_dynamic');
+  });
+
+  it('非法 spec：INJECT_REJECTED 且不触发注入/回退', async () => {
+    process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+    const bridge = await bridgeFor('sess-ps-bad');
+    await syncHandler()({ requestId: 'r-bad', sessionId: 'sess-ps-bad', spec: { version: 1 } });
+
+    expect(bridge.syncProviders).not.toHaveBeenCalled();
+    expect(bridge.fallbackToFiles).not.toHaveBeenCalled();
+    expect(lastResult()).toMatchObject({
+      success: false,
+      providerAccessMode: 'fallback',
+      error: { code: 'INJECT_REJECTED' },
+    });
+  });
+
+  it('未知会话：AGENT_UNAVAILABLE', async () => {
+    setup(true);
+    await syncHandler()({ requestId: 'r-miss', sessionId: 'sess-missing', spec: SPEC });
+
+    expect(lastResult()).toMatchObject({
+      requestId: 'r-miss',
+      success: false,
+      error: { code: 'AGENT_UNAVAILABLE' },
+    });
+  });
+});
+
 describe('harness:models 运行期模型下发（T-AG-MP4）', () => {
   const PROVIDER_ID = '65f0a1b2c3d4e5f60718293a';
   const PROVISION = {
@@ -790,6 +918,46 @@ describe('harness:models 运行期模型下发（T-AG-MP4）', () => {
     const config = parse(await readFile(join(paths.configDir, 'opencode.jsonc'), 'utf-8'));
     expect(config.providers.zag.name).toBe('Agent Gear');
     expect(config.providers[PROVIDER_ID].name).toBe('我的 OpenAI');
+  });
+
+  it('T-PRVM1: 服务端下发 minimal=true 时 harness:models 进入精简模式（仅 zag 基线）', async () => {
+    const paths = await makePaths();
+    setupWorker(paths);
+    const handler = fake.handlers.get('harness:models') as (payload: unknown) => Promise<void>;
+
+    await handler({ requestId: 'r-min', provision: PROVISION, minimal: true });
+
+    expect(fake.socket.emit).toHaveBeenCalledWith('harness:models:result', {
+      requestId: 'r-min',
+      success: true,
+      appliedTypes: ['opencode'],
+    });
+    const { readFile } = await import('fs/promises');
+    const { parse } = await import('jsonc-parser');
+    const { join } = await import('path');
+    const config = parse(await readFile(join(paths.configDir, 'opencode.jsonc'), 'utf-8'));
+    expect(config.providers.zag.name).toBe('Agent Gear');
+    expect(config.providers[PROVIDER_ID]).toBeUndefined();
+  });
+
+  it('T-PRVM1: 主机门开启但服务端未下发 minimal（平台关闭/回退）时仍保持全量', async () => {
+    process.env.ZAG_ACP_PROVIDERS_SYNC = 'on';
+    try {
+      const paths = await makePaths();
+      setupWorker(paths);
+      const handler = fake.handlers.get('harness:models') as (payload: unknown) => Promise<void>;
+
+      // 旧服务端/平台关闭场景：主机环境变量不能自行决定精简
+      await handler({ requestId: 'r-full', provision: PROVISION });
+
+      const { readFile } = await import('fs/promises');
+      const { parse } = await import('jsonc-parser');
+      const { join } = await import('path');
+      const config = parse(await readFile(join(paths.configDir, 'opencode.jsonc'), 'utf-8'));
+      expect(config.providers[PROVIDER_ID].name).toBe('我的 OpenAI');
+    } finally {
+      delete process.env.ZAG_ACP_PROVIDERS_SYNC;
+    }
   });
 
   it('T-AG-MP4: an invalid payload still replies success:false (no empty wait)', async () => {

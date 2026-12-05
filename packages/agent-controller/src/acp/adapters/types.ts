@@ -5,6 +5,48 @@ export type AcpProtocolVersion = 1 | 2;
 
 export type AcpSessionRunState = 'idle' | 'running' | 'requires_action';
 
+/** 会话模型接入方式（与平台 `modelAccessMode` / `providerAccessMode` 同口径）。 */
+export type ProviderAccessMode = 'protocol' | 'file-sync' | 'fallback';
+
+/** ACP `providers/*` 协议族标识（canonical 载荷）。 */
+export type GatewayProviderApi = 'openai-completions' | 'anthropic-messages' | 'gemini';
+
+export interface GatewayProviderModel {
+  id: string;
+  /** 仅正整数携带；未设置时该键不出现。 */
+  contextLength?: number;
+}
+
+/** 单个 Provider entry（平台 canonical `GatewayProviderSpec.entries`）。 */
+export interface GatewayProviderEntry {
+  id: string;
+  name: string;
+  api: GatewayProviderApi;
+  url: string;
+  auth: { type: 'api_key'; value: string };
+  models: GatewayProviderModel[];
+  enabled?: boolean;
+}
+
+/** 平台 canonical 注入载荷（`acp:providers:sync` / `providersSync.spec`）。 */
+export interface GatewayProviderSpec {
+  version: number;
+  issuedAt?: string;
+  expiresAt?: string;
+  gateway: { baseUrl: string; dialect: GatewayProviderApi };
+  token: { type: 'api_key'; value: string };
+  entries: GatewayProviderEntry[];
+}
+
+/** Agent 未声明/未实现 `providers/*` 时的稳定错误（映射 `PROVIDERS_UNSUPPORTED`）。 */
+export class ProvidersUnsupportedError extends Error {
+  readonly code = 'PROVIDERS_UNSUPPORTED';
+  constructor() {
+    super('Agent does not support providers/*');
+    this.name = 'ProvidersUnsupportedError';
+  }
+}
+
 export interface SessionConfigOptionData {
   id: string;
   name: string;
@@ -131,6 +173,12 @@ export interface AcpProtocolAdapter {
     raw: acp.SetSessionConfigOptionResponse;
   }>;
   setMode(sessionId: string, modeId: string): Promise<void>;
+  /** ACP v2 `providers/list`（v1 适配器不支持，调用抛 `ProvidersUnsupportedError`）。 */
+  listProviders(): Promise<Array<{ id: string; required?: boolean }>>;
+  /** ACP v2 `providers/set`（全量 upsert 单个 entry）。 */
+  setProviders(entries: GatewayProviderEntry[]): Promise<void>;
+  /** ACP v2 `providers/disable`（全量替换中缺失的 Provider）。 */
+  disableProviders(ids: string[]): Promise<void>;
   listSessions(cwd: string, cursor?: string | null): Promise<acp.ListSessionsResponse>;
   deleteSession(sessionId: string): Promise<void>;
   authenticate(methodId: string, input?: Record<string, unknown>): Promise<void>;

@@ -51,6 +51,36 @@ describe('AcpServerType 枚举契约对齐', () => {
   });
 });
 
+describe('ModelAccessMode 双写守卫（T-PRVSCHEMA1）', () => {
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) => entry.kind === Kind.ENUM_TYPE_DEFINITION && (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  it('契约与手写 schema 的 ModelAccessMode 枚举逐项一致', () => {
+    const contract = enumValues(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+      'ModelAccessMode',
+    );
+    expect(contract).toEqual(['PROTOCOL', 'FILE_SYNC', 'FALLBACK']);
+    expect(enumValues(sessionTypeDefs, 'ModelAccessMode')).toEqual(contract);
+  });
+
+  it('Session.modelAccessMode 在契约与手写 schema 双向同现', () => {
+    const contract = readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8');
+    expect(contract).toMatch(/modelAccessMode:\s*ModelAccessMode/);
+    expect(sessionTypeDefs).toMatch(/modelAccessMode:\s*ModelAccessMode/);
+    const path = Session.schema.path('modelAccessMode') as unknown as { enumValues: string[] };
+    expect([...path.enumValues].sort()).toEqual(['fallback', 'file-sync', 'protocol']);
+  });
+});
+
 describe('工作组成员会话只读原因双写守卫（T-WGR-RO）', () => {
   function readonlyReasons(source: string): string[] {
     const document = parse(source);

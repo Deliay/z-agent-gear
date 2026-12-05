@@ -393,7 +393,7 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
       toApiError(res, 429, 'rate_limit_exceeded', 'rate_limit_exceeded', '请求过于频繁，请稍后重试');
       return;
     }
-    if (billing.scope === 'cloud_host') {
+    if (billing.scope === 'cloud_host' || billing.scope === 'session') {
       // A4 口径：cloud_host Key = 系统启用模型 ∪ 用户启用模型（含自定义、无定价）。
       // B-7：列表必须与 `/chat/completions` 解析口径一致——供应商不存在/禁用不列出；
       // global 模型还需按调用口径过滤未定价/定价不完整（否则列出后调用 400）；user 自定义模型可无定价。
@@ -483,7 +483,7 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
     const systemModel = await Model.findOne({ scope: 'global', name: modelName, isEnabled: true });
     const model =
       systemModel ??
-      (billing.scope === 'cloud_host'
+      (billing.scope === 'cloud_host' || billing.scope === 'session'
         ? await Model.findOne({
             name: modelName,
             isEnabled: true,
@@ -592,6 +592,7 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
       accountId: billing.accountId,
       apiKeyId: billing.id,
       cloudHostId: billing.cloudHostId ?? null,
+      sessionId: billing.sessionId ?? null,
       billable,
       modelId: String(model._id),
       modelName: model.name,
@@ -631,6 +632,7 @@ export function createBillingOpenAiRouter(deps: BillingOpenAiRouterDeps): Router
             resourceId: requestId,
             payload: {
               modelId: String(model._id),
+              sessionId: billing.sessionId ?? null,
               inputTokens: usage.inputTokens,
               cachedInputTokens: usage.cachedInputTokens,
               outputTokens: usage.outputTokens,

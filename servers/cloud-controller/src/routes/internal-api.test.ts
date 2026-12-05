@@ -1447,6 +1447,17 @@ describe('internal management API', () => {
       requestHarnessModelsStub.mock.invocationCallOrder[0]!,
     );
 
+    // minimal 布尔透传到 gateway；非布尔按非法 payload 拒绝
+    requestHarnessModelsStub.mockClear();
+    const minimalRes = await push(online, { provision, minimal: true });
+    expect(minimalRes.status).toBe(200);
+    expect(requestHarnessModelsStub.mock.calls[0]![3]).toBe(true);
+    const invalidMinimal = await push(online, { provision, minimal: 'yes' });
+    expect(invalidMinimal.status).toBe(400);
+    expect(((await invalidMinimal.json()) as { error: string }).error).toBe(
+      'INVALID_MODEL_PROVISION',
+    );
+
     // 网关回传失败也按 200 + delivered:false（不视为保存失败）
     requestHarnessModelsStub.mockResolvedValueOnce({
       delivered: false,

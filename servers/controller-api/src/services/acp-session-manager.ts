@@ -22,13 +22,30 @@ const STOP_MAX_RETRIES = 1;
 const STOP_ACK_TTL_SECONDS = 60;
 // acp:set-config-option 回执等待窗口：超时按失败处理（旧版 agent-gear 不回传 result 时防悬挂）
 const CONFIG_OPTION_ACK_TIMEOUT_MS = 15_000;
+// acp:providers:sync 回执等待窗口（契约 §2.42：15s）
+const PROVIDERS_SYNC_ACK_TIMEOUT_MS = 15_000;
 // 回执错误文案上限（controller payload 不可信）
 const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
 const CONFIG_OPTION_ID_MAX_LENGTH = 200;
 // session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
 const SESSION_INFO_TITLE_MAX_LENGTH = 200;
-// 能力快照落库体积上限（features 固定 20 项，raw 由 Agent 控制）
+// 能力快照落库体积上限（features 固定 21 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
+
+export interface ProvidersSyncPayload {
+  enabled?: boolean;
+  spec?: Record<string, unknown>;
+}
+
+export interface ProvidersSyncResultPayload {
+  requestId: string;
+  sessionId: string;
+  success: boolean;
+  injected?: boolean;
+  providerAccessMode?: 'protocol' | 'file-sync' | 'fallback';
+  appliedProviderIds?: string[];
+  error?: { code: string; message: string };
+}
 
 interface ACPSession {
   controllerSocket: Socket;
@@ -83,7 +100,7 @@ export async function applySessionAuthState(
 
 interface PendingRequest {
   requestId: string;
-  resolve: (value: { success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown> }) => void;
+  resolve: (value: { success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown>; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }) => void;
   timeout: ReturnType<typeof setTimeout>;
   sessionId: string;
   statusAtStart: string;
@@ -95,19 +112,29 @@ export class ACPSessionManager {
   private registry: HarnessLoginRegistry;
   private readonly logger: ObservationLogger;
   private readonly configOptionAckTimeoutMs: number;
+  private readonly providersSyncAckTimeoutMs: number;
 
   constructor(
     registry: HarnessLoginRegistry = harnessLoginRegistry,
     logger: ObservationLogger = rootLogger.child({ component: 'acp-session-manager' }),
     configOptionAckTimeoutMs: number = CONFIG_OPTION_ACK_TIMEOUT_MS,
+    providersSyncAckTimeoutMs: number = PROVIDERS_SYNC_ACK_TIMEOUT_MS,
   ) {
     this.registry = registry;
     this.logger = logger;
     this.configOptionAckTimeoutMs = configOptionAckTimeoutMs;
+    this.providersSyncAckTimeoutMs = providersSyncAckTimeoutMs;
   }
   // acp:set-config-option 在途等待：sessionId → configId → timer。
   // 成功/失败回执清除；超时按失败推送（D4 防悬挂）。
   private pendingConfigOptions = new Map<string, Map<string, ReturnType<typeof setTimeout>>>();
+  // acp:providers:sync 在途等待：requestId -> { sessionId, timer, resolve }
+  private pendingProvidersSync = new Map<string, {
+    sessionId: string;
+    controllerId?: string;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (payload: ProvidersSyncResultPayload) => void;
+  }>();
   private sessions = new Map<string, ACPSession>();
   private socketToSessions = new Map<string, Set<string>>();
   // MCP 转发归属记录：在 acp:start/acp:resume 发出时即登记（早于 start:result），
@@ -135,7 +162,7 @@ export class ACPSessionManager {
 
   /**
    * 能力快照落库前的体积防护：Agent 可控的 raw（_meta 任意 KV）不得无限放大 Mongo 文档。
-   * 超限时保留 20 项 features（固定体积），仅把 raw 替换为可诊断摘要。
+   * 超限时保留 21 项 features（固定体积），仅把 raw 替换为可诊断摘要。
    */
   private capCapabilitiesSnapshot(snapshot: unknown): unknown {
     try {
@@ -179,6 +206,7 @@ export class ACPSessionManager {
     mcpEndpoint?: { token: string; serverNames: string[] },
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
+    providersSync?: ProvidersSyncPayload,
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
     let statusAtStart = 'creating';
     const settleStarting = this.trackStarting(sessionId);
@@ -212,6 +240,9 @@ export class ACPSessionManager {
       }
       if (additionalDirectories && additionalDirectories.length > 0) {
         startPayload.additionalDirectories = additionalDirectories;
+      }
+      if (providersSync) {
+        startPayload.providersSync = providersSync;
       }
       controllerSocket.emit('acp:start', withTraceMeta(startPayload));
       // 发出即登记 MCP 归属：真实 agent 会在 session/new 期间发起 MCP initialize，
@@ -257,6 +288,7 @@ export class ACPSessionManager {
           // 旧 controller 不上报时不覆盖历史快照（避免 undefined 抹掉）
           updateData.agentCapabilities = this.capCapabilitiesSnapshot(payload.capabilities);
         }
+        if (payload.providerAccessMode) updateData.modelAccessMode = payload.providerAccessMode;
         await Session.findByIdAndUpdate(sessionId, updateData);
         // 认证状态写口径与其他入口同源（D4）
         await applySessionAuthState(sessionId, {
@@ -277,6 +309,7 @@ export class ACPSessionManager {
         if (payload.availableModels?.length) statusExtra.availableModels = payload.availableModels;
         if (payload.currentModelId) statusExtra.currentModelId = payload.currentModelId;
         if (payload.configOptions?.length) statusExtra.configOptions = payload.configOptions;
+        if (payload.providerAccessMode) statusExtra.providerAccessMode = payload.providerAccessMode;
         await this.publishStatus(sessionId, 'idling', undefined, statusExtra);
 
         // 补发排队输入必须在状态落库 idling 之后：补发 prompt 会立即触发
@@ -780,6 +813,7 @@ export class ACPSessionManager {
     mcpEndpoint?: { token: string; serverNames: string[] },
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
+    providersSync?: ProvidersSyncPayload,
   ): Promise<{ success: boolean; error?: string }> {
     const settleStarting = this.trackStarting(sessionId);
     try {
@@ -809,6 +843,9 @@ export class ACPSessionManager {
       }
       if (additionalDirectories && additionalDirectories.length > 0) {
         resumePayload.additionalDirectories = additionalDirectories;
+      }
+      if (providersSync) {
+        resumePayload.providersSync = providersSync;
       }
       controllerSocket.emit('acp:resume', withTraceMeta(resumePayload));
       // 同 acp:start：发出即登记 MCP 归属，覆盖 resume 启动窗口内的 MCP 握手
@@ -845,6 +882,7 @@ export class ACPSessionManager {
           // 旧 controller 不上报时不覆盖历史快照（避免 undefined 抹掉）
           updateData.agentCapabilities = this.capCapabilitiesSnapshot(payload.capabilities);
         }
+        if (payload.providerAccessMode) updateData.modelAccessMode = payload.providerAccessMode;
         await Session.findByIdAndUpdate(sessionId, updateData);
         // 认证状态写口径与其他入口同源（D4）
         await applySessionAuthState(sessionId, {
@@ -860,6 +898,7 @@ export class ACPSessionManager {
         if (payload.availableModels?.length) statusExtra.availableModels = payload.availableModels;
         if (payload.currentModelId) statusExtra.currentModelId = payload.currentModelId;
         if (payload.configOptions?.length) statusExtra.configOptions = payload.configOptions;
+        if (payload.providerAccessMode) statusExtra.providerAccessMode = payload.providerAccessMode;
         await this.publishStatus(sessionId, 'idling', undefined, statusExtra);
 
         // 补发排队输入必须在状态落库 idling 之后（同 startSession 的竞态防护）
@@ -973,6 +1012,166 @@ export class ACPSessionManager {
     await this.publishStatus(sessionId, 'idling', undefined, { currentModelId: modelId });
 
     return true;
+  }
+
+  /**
+   * acp:providers:sync 定向下发（契约 §2.42）：
+   * - 15s per-request ack（requestId 回显）；超时 -> INJECT_TIMEOUT + modelAccessMode=fallback；
+   * - 结果收敛写 Session.modelAccessMode 并发布 session:status.providerAccessMode。
+   */
+  async syncProviders(
+    controllerSocket: Socket,
+    input: {
+      sessionId: string;
+      requestId: string;
+      mode: 'replace';
+      spec: Record<string, unknown>;
+    },
+  ): Promise<ProvidersSyncResultPayload> {
+    const { sessionId, requestId } = input;
+    controllerSocket.emit(
+      'acp:providers:sync',
+      withTraceMeta({ requestId, sessionId, mode: input.mode, spec: input.spec }),
+    );
+    return new Promise<ProvidersSyncResultPayload>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingProvidersSync.delete(requestId);
+        const timeoutResult: ProvidersSyncResultPayload = {
+          requestId,
+          sessionId,
+          success: false,
+          injected: false,
+          providerAccessMode: 'fallback',
+          error: { code: 'INJECT_TIMEOUT', message: 'ACP providers sync timeout' },
+        };
+        void this.convergeProvidersSync(sessionId, timeoutResult);
+        resolve(timeoutResult);
+      }, this.providersSyncAckTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      this.pendingProvidersSync.set(requestId, {
+        sessionId,
+        controllerId: (controllerSocket.data as { controllerId?: string } | undefined)?.controllerId,
+        timer,
+        resolve,
+      });
+    });
+  }
+
+  /** acp:providers:sync:result 消费：白名单校验 + 清 pending + 收敛写。 */
+  async handleProvidersSyncResult(data: unknown, controllerId?: string): Promise<void> {
+    const payload = (data ?? {}) as Partial<ProvidersSyncResultPayload>;
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId : '';
+    const reportedSessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+    if (!requestId || !reportedSessionId || typeof payload.success !== 'boolean') {
+      this.logger.warn({ event: 'acp:providers:sync:result' }, 'invalid providers sync result payload ignored');
+      return;
+    }
+    const pending = this.pendingProvidersSync.get(requestId);
+    // 归属校验（P2-1）：pending 命中时以服务端记录的 sessionId 为准，且必须属于当前 socket controller；
+    // 未命中（迟到/未知 requestId）时按 DB 中 session.controllerId 与来源 controller 校验，避免伪造跨租户写入。
+    if (pending && controllerId && pending.controllerId && pending.controllerId !== controllerId) {
+      this.logger.warn({ requestId, sessionId: reportedSessionId, controllerId }, 'providers sync result controller mismatch ignored');
+      return;
+    }
+    if (pending && pending.sessionId !== reportedSessionId) {
+      this.logger.warn(
+        { requestId, expectedSessionId: pending.sessionId, reportedSessionId },
+        'providers sync result session mismatch ignored',
+      );
+      return;
+    }
+    let sessionId = pending?.sessionId ?? reportedSessionId;
+    if (!pending) {
+      if (!controllerId) {
+        this.logger.warn({ requestId, sessionId }, 'providers sync late result without controller context ignored');
+        return;
+      }
+      const sessionDoc = await Session.findById(sessionId).select({ controllerId: 1 }).lean();
+      if (!sessionDoc || String((sessionDoc as { controllerId?: unknown }).controllerId ?? '') !== controllerId) {
+        this.logger.warn({ requestId, sessionId, controllerId }, 'providers sync late result ownership mismatch ignored');
+        return;
+      }
+    }
+    sessionId = pending?.sessionId ?? sessionId;
+    const normalized: ProvidersSyncResultPayload = {
+      requestId,
+      sessionId,
+      success: payload.success,
+      injected: payload.injected === true,
+      providerAccessMode:
+        payload.providerAccessMode === 'protocol' || payload.providerAccessMode === 'file-sync' || payload.providerAccessMode === 'fallback'
+          ? payload.providerAccessMode
+          : payload.success
+            ? 'protocol'
+            : 'fallback',
+      appliedProviderIds: Array.isArray(payload.appliedProviderIds)
+        ? payload.appliedProviderIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      ...(payload.error && typeof payload.error === 'object'
+        ? {
+            error: {
+              code: typeof payload.error.code === 'string' ? payload.error.code : 'INJECT_REJECTED',
+              message: typeof payload.error.message === 'string' ? payload.error.message.slice(0, 500) : '',
+            },
+          }
+        : {}),
+    };
+    if (!pending) {
+      // 迟到应答：幂等收敛（不覆盖已生效的 protocol 状态）
+      await this.convergeProvidersSync(sessionId, normalized, { late: true });
+      return;
+    }
+    clearTimeout(pending.timer);
+    this.pendingProvidersSync.delete(requestId);
+    pending.resolve(normalized);
+    await this.convergeProvidersSync(sessionId, normalized);
+  }
+
+  private async convergeProvidersSync(
+    sessionId: string,
+    payload: ProvidersSyncResultPayload,
+    options: { late?: boolean } = {},
+  ): Promise<void> {
+    try {
+      const mode = payload.providerAccessMode ?? (payload.success ? 'protocol' : 'fallback');
+      if (options.late) {
+        const current = await Session.findById(sessionId).select({ modelAccessMode: 1 }).lean();
+        if ((current as { modelAccessMode?: string | null } | null)?.modelAccessMode === 'protocol' && mode !== 'protocol') {
+          return;
+        }
+      }
+      await Session.findByIdAndUpdate(sessionId, { modelAccessMode: mode });
+      const currentStatus = await this.getCurrentSessionStatus(sessionId);
+      await this.publishStatus(sessionId, currentStatus, payload.error?.code, {
+        providerAccessMode: mode,
+      });
+      this.logger.info(
+        { sessionId, providerAccessMode: mode, code: payload.error?.code ?? null },
+        mode === 'protocol' ? 'providers.sync.acked' : 'providers.sync.fallback',
+      );
+    } catch (err) {
+      this.logger.warn({ sessionId, err }, 'failed to converge providers sync result');
+    }
+  }
+
+  /** 下发前置失败（controller 离线/载荷缺失）时收敛 fallback，避免会话停在旧状态。 */
+  async markProvidersFallback(sessionId: string, errorCode: string): Promise<void> {
+    try {
+      await Session.findByIdAndUpdate(sessionId, { modelAccessMode: 'fallback' });
+      const currentStatus = await this.getCurrentSessionStatus(sessionId);
+      await this.publishStatus(sessionId, currentStatus, errorCode, { providerAccessMode: 'fallback' });
+    } catch (err) {
+      this.logger.warn({ sessionId, err }, 'failed to mark providers fallback');
+    }
+  }
+
+  /** 会话结束/断线：清理在途 providers sync 等待（只清计时器，迟到应答幂等收敛）。 */
+  private clearProvidersSyncPendingForSession(sessionId: string): void {
+    for (const [requestId, pending] of this.pendingProvidersSync) {
+      if (pending.sessionId !== sessionId) continue;
+      clearTimeout(pending.timer);
+      this.pendingProvidersSync.delete(requestId);
+    }
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<boolean> {
@@ -1208,6 +1407,7 @@ export class ACPSessionManager {
       if (extra.initialConfigError) payload.initialConfigError = extra.initialConfigError;
       if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
+      if (typeof extra.providerAccessMode === 'string') payload.providerAccessMode = extra.providerAccessMode;
     }
     await publish('session:status', payload);
   }
@@ -1224,7 +1424,7 @@ export class ACPSessionManager {
     const dispatcher = new Map<string, PendingRequest>();
     this.socketDispatchers.set(socket.id, dispatcher);
 
-    socket.on('acp:start:result', (payload: { requestId: string; sessionId: string; success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean }) => {
+    socket.on('acp:start:result', (payload: { requestId: string; sessionId: string; success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }) => {
       const pending = dispatcher.get(payload.requestId);
       if (pending) {
         clearTimeout(pending.timeout);
@@ -1237,7 +1437,7 @@ export class ACPSessionManager {
       }
     });
 
-    socket.on('acp:resume:result', (payload: { requestId: string; sessionId: string; success: boolean; error?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean }) => {
+    socket.on('acp:resume:result', (payload: { requestId: string; sessionId: string; success: boolean; error?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }) => {
       const pending = dispatcher.get(payload.requestId);
       if (pending) {
         clearTimeout(pending.timeout);
@@ -1286,7 +1486,7 @@ export class ACPSessionManager {
     statusAtStart: string,
     timeoutMs: number,
     timeoutMessage?: string,
-  ): Promise<{ success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown> }> {
+  ): Promise<{ success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown>; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }> {
     this.ensureSocketDispatcher(socket);
     const dispatcher = this.socketDispatchers.get(socket.id)!;
     return new Promise((resolve) => {
@@ -1372,6 +1572,7 @@ export class ACPSessionManager {
     // Clean up session mapping immediately
     this.unregisterRelayOwner(sessionId);
     this.clearConfigOptionPendingForSession(sessionId);
+    this.clearProvidersSyncPendingForSession(sessionId);
     this.sessions.delete(sessionId);
     this.pendingInputs.delete(sessionId);
     const socketSessions = this.socketToSessions.get(controllerSocket.id);
