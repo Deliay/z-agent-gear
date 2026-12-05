@@ -20,6 +20,7 @@ API_URL=http://localhost:10001/graphql \
 ADMIN_API_URL=http://localhost:10003/graphql \
 CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<token> \
+CREDENTIAL_ENCRYPTION_KEY=<admin-api 32-byte hex key> \
 pnpm test
 ```
 
@@ -42,6 +43,8 @@ pnpm test
 | `CLOUD_CONTROLLER_INTERNAL_TOKEN` | `cloud-controller` 内部 REST Bearer token（与 Aspire `internal-api-token` 一致） | - |
 | `ADMIN_INITIAL_PASSWORD` | `admin-api` 种子管理员初始密码（Aspire 随机生成或 `Parameters__admin-initial-password` 注入） | - |
 | `MONGODB_URI` | DB 断言用连接串（Aspire 自签 TLS 需追加 `tlsAllowInvalidCertificates=true`） | - |
+| `CREDENTIAL_ENCRYPTION_KEY` | `admin-api` 供应商凭据加解密密钥（与 Aspire 同源）；`API-PRVB*` 夹具必须用其加密上游 Key | - |
+| `ACP_PROVIDERS_SYNC_ENABLED` | 置 `true` 运行 `API-PRV*`（providers/* 动态同步平台灰度） | `false` |
 | `REDIS_URL` | Redis 断言用连接串（Aspire `rediss://` 需 `NODE_EXTRA_CA_CERTS` 或 `NODE_TLS_REJECT_UNAUTHORIZED=0`） | `redis://localhost:6379` |
 | `HARNESS_ENABLED` | 置 `true` 运行云电脑 harness 套件 | `false` |
 | `EVENT_CALLBACK_TOKEN` / `GITHUB_WEBHOOK_SECRET` / `GITHUB_API_BASE` | 工作流 PR 联动、Webhook 验签与 Check Runs（mock 端口默认 19418） | - |

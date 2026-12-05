@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { ensureAdminLogin } from './helpers.js';
 
@@ -8,6 +9,18 @@ const ADMIN_HTTP = (process.env.ADMIN_API_URL || 'http://localhost:10003/graphql
 );
 const MONGODB_URI = process.env.MONGODB_URI;
 const INTERNAL_TOKEN = process.env.INTERNAL_API_TOKEN ?? '';
+const CREDENTIAL_ENCRYPTION_KEY = process.env.CREDENTIAL_ENCRYPTION_KEY ?? '';
+
+function encryptCredential(plaintext: string): { iv: string; ciphertext: string; tag: string } {
+  const iv = crypto.randomBytes(16);
+  const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(CREDENTIAL_ENCRYPTION_KEY, 'hex'), iv);
+  const ciphertext = cipher.update(plaintext, 'utf8', 'hex') + cipher.final('hex');
+  return {
+    iv: iv.toString('hex'),
+    ciphertext,
+    tag: cipher.getAuthTag().toString('hex'),
+  };
+}
 
 function openAiError(body: unknown): { code?: string; message?: string } | undefined {
   return (body as { error?: { code?: string; message?: string } }).error;
@@ -35,9 +48,17 @@ async function mintSessionKey(
       sessionId,
     }),
   });
-  expect(res.status, await res.text()).toBe(201);
+  if (res.status !== 201) throw new Error(`mint session key failed: ${res.status} ${await res.text()}`);
   const body = (await res.json()) as { apiKey: { id: string }; secret: string };
   return { secret: body.secret, id: body.apiKey.id };
+}
+
+async function fundTenant(tenantId: string): Promise<void> {
+  await mongoose.connection.db!.collection('billingaccounts').updateOne(
+    { ownerType: 'tenant', ownerId: tenantId },
+    { $set: { cashBalance: 1_000_000, status: 'active' } },
+    { upsert: true },
+  );
 }
 
 async function seedSession(input: {
@@ -66,17 +87,57 @@ async function seedSession(input: {
  * 需 admin-api + MongoDB + INTERNAL_API_TOKEN；缺失时显式失败（核心用例禁止静默跳过）。
  */
 describe('会话级网关代理 Token（API-PRVB）', () => {
+  const seededProviderId = new mongoose.Types.ObjectId();
+  const seededModelName = `session-key-model-${Date.now()}`;
+
   beforeAll(async () => {
     if (!MONGODB_URI) throw new Error('API-PRVB requires MONGODB_URI');
     if (!INTERNAL_TOKEN) throw new Error('API-PRVB requires INTERNAL_API_TOKEN');
+    if (!CREDENTIAL_ENCRYPTION_KEY) {
+      throw new Error('API-PRVB requires CREDENTIAL_ENCRYPTION_KEY');
+    }
     await ensureAdminLogin();
     await mongoose.connect(MONGODB_URI, {
       tlsAllowInvalidCertificates: true,
       serverSelectionTimeoutMS: 10_000,
     });
+    // F2 夹具：seed 一个 global 启用模型，保证 /v1/models 与计费归因链路可执行
+    const now = new Date();
+    await mongoose.connection.db!.collection('providers').insertOne({
+      _id: seededProviderId,
+      name: `session-key-provider-${Date.now()}`,
+      type: 'OpenAI',
+      endpoint: 'http://127.0.0.1:1',
+      credentialType: 'api_key',
+      encryptedCredential: encryptCredential('sk-test-upstream-key'),
+      isEnabled: true,
+      scope: 'global',
+      createdAt: now,
+      updatedAt: now,
+    });
+    await mongoose.connection.db!.collection('models').insertOne({
+      providerId: seededProviderId,
+      name: seededModelName,
+      isCustom: false,
+      isEnabled: true,
+      sortOrder: 0,
+      scope: 'global',
+      pricing: {
+        inputPerMillion: 1,
+        cachedInputPerMillion: 0,
+        outputPerMillion: 1,
+        isBillable: true,
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
   }, 30_000);
 
   afterAll(async () => {
+    if (MONGODB_URI && mongoose.connection.readyState === 1) {
+      await mongoose.connection.db!.collection('models').deleteOne({ name: seededModelName });
+      await mongoose.connection.db!.collection('providers').deleteOne({ _id: seededProviderId });
+    }
     await mongoose.disconnect().catch(() => undefined);
   });
 
@@ -84,6 +145,7 @@ describe('会话级网关代理 Token（API-PRVB）', () => {
     const tenantId = newTenantId();
     const sessionId = await seedSession({ status: 'idling', tenantId });
     const { secret, id: keyId } = await mintSessionKey(sessionId, tenantId);
+    await fundTenant(tenantId);
 
     const modelsRes = await fetch(`${ADMIN_HTTP}/v1/models`, {
       headers: { Authorization: `Bearer ${secret}` },
@@ -96,32 +158,45 @@ describe('会话级网关代理 Token（API-PRVB）', () => {
     expect(models.object).toBe('list');
 
     const modelName = models.data[0]?.id;
-    if (modelName) {
-      const chatRes = await fetch(`${ADMIN_HTTP}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${secret}`,
-        },
-        body: JSON.stringify({
-          model: modelName,
-          messages: [{ role: 'user', content: 'ping' }],
-        }),
-      });
-      expect(chatRes.status).not.toBe(401);
-      // 网关在解析模型后、上游调用前落 BillingApiCall；上游失败也会留下归因行
-      const call = await mongoose.connection.db!.collection('billingapicalls').findOne({
-        apiKeyId: new mongoose.Types.ObjectId(keyId),
-      });
-      if (call) {
-        expect(String(call.sessionId)).toBe(sessionId);
-        const outbox = await mongoose.connection.db!.collection('billingoutbox').findOne({
-          'payload.sessionId': sessionId,
+    expect(modelName, '/v1/models 必须至少返回一个系统启用模型').toBeTruthy();
+    const chatRes = await fetch(`${ADMIN_HTTP}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({
+        model: modelName,
+        messages: [{ role: 'user', content: 'ping' }],
+      }),
+      signal: AbortSignal.timeout(8_000),
+    }).catch((error: unknown) => {
+      // 上游不可达不应阻断归因断言：网关在调用上游前已落 BillingApiCall
+      if ((error as Error)?.name === 'TimeoutError') return new Response(null, { status: 504 });
+      throw error;
+    });
+    expect(chatRes.status).not.toBe(401);
+
+    // 网关在解析模型后、上游调用前落 BillingApiCall；上游失败也会留下归因行
+    await vi.waitFor(
+      async () => {
+        const call = await mongoose.connection.db!.collection('billingapicalls').findOne({
+          apiKeyId: new mongoose.Types.ObjectId(keyId),
         });
-        if (outbox) expect((outbox.payload as { sessionId?: string }).sessionId).toBe(sessionId);
-      }
-    }
-  });
+        expect(call, 'session Key 调用必须落 BillingApiCall 归因行').toBeTruthy();
+        expect(String(call!.sessionId)).toBe(sessionId);
+
+        const outbox = await mongoose.connection.db!.collection('billingoutbox').findOne({
+          'payload.payload.sessionId': sessionId,
+        });
+        expect(outbox, '计费 outbox 必须携带 sessionId').toBeTruthy();
+        expect(
+          (outbox!.payload as { payload?: { sessionId?: string } }).payload?.sessionId,
+        ).toBe(sessionId);
+      },
+      { timeout: 15_000, interval: 500 },
+    );
+  }, 30_000);
 
   it('API-PRVB2: 会话终态后 Key 立即 401；revoke-by-session 幂等', async () => {
     const tenantId = newTenantId();
@@ -176,11 +251,28 @@ describe('会话级网关代理 Token（API-PRVB）', () => {
     });
     expect(expiredRes.status).toBe(401);
 
-    // account Key 的 expiresAt 恒 null（零回归）
-    const accountKey = await mongoose.connection.db!.collection('billingapikeys').findOne({
-      scope: 'account',
+    // account Key 的 expiresAt 恒 null（零回归）：显式铸造一个 account Key 校验
+    const accountKeyRes = await fetch(`${ADMIN_HTTP}/internal/billing/api-keys`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${INTERNAL_TOKEN}`,
+      },
+      body: JSON.stringify({
+        ownerType: 'tenant',
+        ownerId: tenantId,
+        name: `account:${sessionId}`,
+      }),
     });
-    if (accountKey) expect(accountKey.expiresAt).toBeNull();
+    if (accountKeyRes.status !== 201) {
+      throw new Error(`mint account key failed: ${accountKeyRes.status} ${await accountKeyRes.text()}`);
+    }
+    const accountKeyBody = (await accountKeyRes.json()) as { apiKey: { id: string } };
+    const accountKey = await mongoose.connection.db!.collection('billingapikeys').findOne({
+      _id: new mongoose.Types.ObjectId(accountKeyBody.apiKey.id),
+    });
+    expect(accountKey).toBeTruthy();
+    expect(accountKey!.expiresAt).toBeNull();
   });
 
   it('API-PRVB4: 归属不符的 session Key 401（最小权限）', async () => {
