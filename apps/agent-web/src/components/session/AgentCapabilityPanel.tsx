@@ -54,7 +54,7 @@ const MODEL_ACCESS_MODE_META: Record<
   },
   FILE_SYNC: {
     label: '传统配置同步',
-    description: 'Agent 暂不支持标准供应商协议，继续通过本地配置文件同步平台模型。',
+    description: '当前通过本地配置文件同步平台模型（未使用标准协议注入）。',
     className: 'bg-info/10 text-info-text',
   },
   FALLBACK: {

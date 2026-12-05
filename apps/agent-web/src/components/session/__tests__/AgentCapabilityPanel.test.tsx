@@ -106,7 +106,7 @@ describe('AgentCapabilityPanel', () => {
     expect(support.textContent).toContain('支持');
   });
 
-  it('T-PRVW2b: 传统配置同步（FILE_SYNC）词面逐字', () => {
+  it('T-PRVW2b: 传统配置同步（FILE_SYNC）为中性文案，不归因 Agent 能力', () => {
     render(
       <AgentCapabilityPanel
         open
@@ -117,6 +117,25 @@ describe('AgentCapabilityPanel', () => {
 
     const block = screen.getByTestId('session-model-access-mode');
     expect(block.textContent).toContain('传统配置同步');
+    // 灰度关闭 / 凭证铸造失败也会落到 FILE_SYNC，此时 Agent 实际支持 providers.manage：
+    // 说明文案不得写死「暂不支持」，避免与协议支持状态自相矛盾。
+    expect(block.textContent).toContain('当前通过本地配置文件同步平台模型（未使用标准协议注入）');
+    expect(block.textContent).not.toContain('暂不支持');
+  });
+
+  it('T-PRVW2d: FILE_SYNC + providers.manage 支持时，说明与协议支持状态不矛盾', () => {
+    render(
+      <AgentCapabilityPanel
+        open
+        onOpenChange={vi.fn()}
+        session={makeSession(supportedFeatures(), null, { modelAccessMode: 'FILE_SYNC' })}
+      />,
+    );
+
+    const support = screen.getByTestId('session-model-access-mode-provider-support');
+    expect(support.textContent).toContain('模型供应商管理');
+    expect(support.textContent).toContain('支持');
+    expect(screen.getByTestId('session-model-access-mode').textContent).not.toContain('暂不支持');
   });
 
   it('T-PRVW2c: 已回退（FALLBACK）词面逐字并提示会话仍可用', () => {

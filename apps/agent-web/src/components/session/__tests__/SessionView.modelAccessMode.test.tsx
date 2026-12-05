@@ -144,18 +144,45 @@ describe('SessionView 模型接入方式（T-PRVW-TOAST）', () => {
     expect(next.session.modelAccessMode).toBe('FALLBACK');
   });
 
-  it('重复下发 fallback 不重复提示', () => {
+  it('同一回退态跨无关 re-render 不重复提示', () => {
+    mockQueries(makeSession({ modelAccessMode: 'FALLBACK' }));
+    render(<SessionView sessionId="session-1" />);
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+
+    // 无关状态刷新（title/status 变化，不改变接入方式）触发 re-render
+    emitSSE({
+      type: 'status',
+      data: { sessionId: 'session-1', status: 'running', title: '新标题' },
+    });
+    emitSSE({
+      type: 'status',
+      data: { sessionId: 'session-1', status: 'idling' },
+    });
+
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
+  it('回退 → 恢复 → 再次回退时重新提示（去重只在同一回退态内生效）', () => {
     mockQueries(makeSession({ modelAccessMode: 'PROTOCOL' }));
     render(<SessionView sessionId="session-1" />);
 
-    const payload = {
+    emitSSE({
       type: 'status',
       data: { sessionId: 'session-1', status: 'idling', providerAccessMode: 'fallback' },
-    };
-    emitSSE(payload);
-    emitSSE(payload);
-
+    });
     expect(toast.warning).toHaveBeenCalledTimes(1);
+
+    emitSSE({
+      type: 'status',
+      data: { sessionId: 'session-1', status: 'idling', providerAccessMode: 'protocol' },
+    });
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+
+    emitSSE({
+      type: 'status',
+      data: { sessionId: 'session-1', status: 'idling', providerAccessMode: 'fallback' },
+    });
+    expect(toast.warning).toHaveBeenCalledTimes(2);
   });
 
   it('protocol / file-sync 不触发回退提示', () => {
@@ -172,6 +199,21 @@ describe('SessionView 模型接入方式（T-PRVW-TOAST）', () => {
     });
 
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('重复下发同一回退事件不重复提示（状态未变化不重跑 effect）', () => {
+    mockQueries(makeSession({ modelAccessMode: 'PROTOCOL' }));
+    render(<SessionView sessionId="session-1" />);
+
+    const payload = {
+      type: 'status',
+      data: { sessionId: 'session-1', status: 'idling', providerAccessMode: 'fallback' },
+    };
+    emitSSE(payload);
+    emitSSE(payload);
+    emitSSE(payload);
+
+    expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 
   it('首屏即已回退（GET_SESSION.modelAccessMode=FALLBACK）时提示一次', () => {

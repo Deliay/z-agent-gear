@@ -165,7 +165,6 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const lastInitialConfigToastRef = useRef<string | null>(null);
   // 模型接入方式（PRD 功能点 5）：初态取 GraphQL，SSE `providerAccessMode` 增量刷新
   const [modelAccessMode, setModelAccessMode] = useState<ModelAccessMode | null>(null);
-  const lastModelAccessModeToastRef = useRef(false);
   const [currentModeId, setCurrentModeId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -437,7 +436,6 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
       if (sessionData.session.availableModels) setAvailableModels(sessionData.session.availableModels as AgentModelInfoData[]);
       if (sessionData.session.currentModelId) setCurrentModelId(sessionData.session.currentModelId);
       if (sessionData.session.configOptions) setConfigOptions(sessionData.session.configOptions as SessionConfigOptionData[]);
-      setModelAccessMode(sessionData.session.modelAccessMode ?? null);
     }
     // 认证初态只在首次加载时同步：mutation/SSE 已收敛的终态不被后续缓存刷新拉起（D7 幂等）
     if (sessionData?.session && !authInitializedRef.current) {
@@ -654,15 +652,18 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     });
   }, [initialConfigError, modes, currentModeId, availableModels, currentModelId]);
 
-  // 模型接入方式回退提示（PRD 3.4/3.5）：FALLBACK 触发一次性非阻断提示，引导查看能力清单；
-  // 恢复为其它接入方式后再次回退可重新提示（同一回退态不重复弹）。
+  // 模型接入方式：GraphQL 快照/refetch 的非空值同步到本地；不用 `?? null` 覆盖，
+  // 避免旧会话快照/加载中把已由 SSE 增量收敛的值抹掉。
   useEffect(() => {
-    if (modelAccessMode !== 'FALLBACK') {
-      lastModelAccessModeToastRef.current = false;
-      return;
-    }
-    if (lastModelAccessModeToastRef.current) return;
-    lastModelAccessModeToastRef.current = true;
+    const mode = sessionData?.session?.modelAccessMode;
+    if (mode) setModelAccessMode(mode);
+  }, [sessionData?.session?.modelAccessMode]);
+
+  // 模型接入方式回退提示（PRD 3.4/3.5）：仅在接入方式「进入」FALLBACK 时提示一次。
+  // 去重依赖状态转移语义：重复 SSE 同值不触发 re-render / effect 重跑；
+  // 恢复为其它接入方式后再次回退属于新的回退事件，会重新提示。
+  useEffect(() => {
+    if (modelAccessMode !== 'FALLBACK') return;
     toast.warning('模型接入已回退到传统配置同步', {
       description: '标准协议注入未生效，会话仍可正常使用；可在能力清单查看接入方式。',
     });
