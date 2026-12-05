@@ -164,6 +164,7 @@ export const GET_SESSION = gql`
         basis
       }
       currentModelId
+      modelAccessMode
       configOptions {
         id
         name

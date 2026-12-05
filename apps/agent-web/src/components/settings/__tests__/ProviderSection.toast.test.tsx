@@ -145,6 +145,8 @@ describe('ProviderSection 下发提醒（T-MCWEB3）', () => {
     expect(String(mocks.toastSuccess.mock.calls[0][0])).toContain(
       '部分 Harness 运行时不会重载模型配置',
     )
+    // PRD 3.4：保存后提示补充「运行中受支持会话即时生效」口径
+    expect(String(mocks.toastSuccess.mock.calls[0][0])).toContain('运行中受支持会话即时生效')
   })
 
   it('编辑供应商成功后同样提示', async () => {

@@ -118,6 +118,8 @@ function assertAppliedNotice() {
   expect(mocks.toastSuccess).toHaveBeenCalled()
   const messages = mocks.toastSuccess.mock.calls.map((call) => call[0])
   expect(messages).toContain(MODEL_CONFIG_APPLIED_NOTICE)
+  // PRD 3.4：保存后提示补充「运行中受支持会话即时生效」口径
+  expect(String(MODEL_CONFIG_APPLIED_NOTICE)).toContain('运行中受支持会话即时生效')
 }
 
 describe('ModelSection 下发提醒（T-MCWEB4）', () => {
