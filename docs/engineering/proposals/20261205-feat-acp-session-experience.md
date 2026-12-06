@@ -1,5 +1,5 @@
 ---
-description: ACP 能力演进 Phase 2 提案——会话体验增强：多计划（plan_update/plan_removed）统一归一模型与收敛、compaction/notice 事件链路与呈现口径、session/fork 会话编排、session/set_title 双向同步、systemPrompt 透传与 speed 配置分类的技术设计（不含实施步骤）
+description: ACP 能力演进 Phase 2 提案——会话体验增强：多计划独立 SessionPlan 存储（plan_update/plan_removed 归一与收敛、刷新直读零历史依赖）、compaction/notice 事件链路与呈现口径、session/fork 会话编排、session/set_title 双向同步、systemPrompt 透传与 speed 配置分类的技术设计（不含实施步骤）
 type: Permanent
 ---
 
@@ -12,7 +12,7 @@ type: Permanent
 **创建日期**: 2026-12-05
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261205-acp-session-experience`
-**领域模型影响**: `docs/knowledges/domain/50-会话与交互/00-上下文概览.md`（多 Plan/Compaction/Notice 落地口径、标题双向同步、分叉与 systemPrompt、领域事件）、`50-会话与交互/01-聚合与实体.md`（Session +`forkedFromSessionId`/`systemPrompt`、AcpMessage type 与 upsert 键扩展、错误文案）、`30-控制器/00-上下文概览.md`（能力矩阵 21→23、`session.fork` 平台支持翻转）、`01-通用语言-术语表.md`（新术语）、`02-上下文地图.md`（systemPrompt 跨上下文复用口径）；`00-领域模型库-索引.md` 无文档增删不改。
+**领域模型影响**: `docs/knowledges/domain/50-会话与交互/00-上下文概览.md`（**新增 SessionPlan 聚合**、多 Plan/Compaction/Notice 落地口径、标题双向同步、分叉与 systemPrompt、领域事件）、`50-会话与交互/01-聚合与实体.md`（**新增 SessionPlan**、Session +`forkedFromSessionId`/`systemPrompt`、AcpMessage type 与 upsert 键扩展、错误文案）、`30-控制器/00-上下文概览.md`（能力矩阵 21→23、`session.fork` 平台支持翻转）、`01-通用语言-术语表.md`（新术语）、`02-上下文地图.md`（systemPrompt 跨上下文复用口径）；`00-领域模型库-索引.md` 无文档增删不改。
 
 > **本节点边界**：本提案只写技术设计（架构 / 契约 / 数据模型 / 机制 / 决策 / 非功能）。任务拆解、测试矩阵、上线单、代码级实现细节与文件级改动由下游「实现方案」节点负责；§3 契约设计为下游更新 `contracts/` 文件的唯一输入口径。
 
@@ -26,7 +26,7 @@ Issue [#683](https://github.com/Deliay/z-agent-gear/issues/683)（Phase 2，总�
 
 ### 1.2 目标
 
-1. **统一计划归一模型**：v1 单计划与 v2 多计划折算为同一「按 `planId` 维护的计划集合」模型，支持新增、原位更新与移除收敛；实时流与刷新后一致。
+1. **计划状态独立存储**：v1 单计划与 v2 多计划折算为同一「按 `planId` 维护的计划集合」，以**独立 `SessionPlan` 聚合**持久化（`{sessionId, planId}` 唯一）；会话页刷新即直接显示当前计划，**不依赖历史会话数据加载**；历史 `plan` 消息数据**零迁移零处理**。
 2. **系统事件链路落地**：`compaction_*` 与 `notice` 从静默丢弃升级为「解析 → 持久化 → 广播 → 专属呈现」，不落入原始 JSON、不污染助手消息。
 3. **Fork 与标题双向同步全链路**：`session/fork` 复用会话启动编排生成独立可续聊的新会话（记录 `forkedFromSessionId`）；平台改名经 `session/set_title` best-effort 回写，失败不阻断。
 4. **systemPrompt 与 speed 分类**：创建会话全链路支持可选 `systemPrompt`（能力门控透传，服务层可供工作流节点/工作组角色复用）；`speed` 分类配置项语义化呈现。
@@ -37,8 +37,8 @@ Issue [#683](https://github.com/Deliay/z-agent-gear/issues/683)（Phase 2，总�
 **在范围内**：
 - ACP 载荷映射契约：`plan_update` / `plan_removed` / `compaction_update` / `compaction_summary_chunk` / `notice` / `session/fork` / `session/set_title` / `systemPrompt` / `configOptions.category=speed` 的 canonical 形态与能力声明口径（含 v1 客户端能力宣告）。
 - `packages/agent-controller`：变体解析归一上行、`session/fork` / `session/set_title` RPC 封装、`systemPrompt` 透传、能力矩阵 21→23（`session.fork` 平台支持翻转）。
-- `servers/controller-api`：计划/压缩/通知的归一持久化（稳定键 upsert / 移除删除）、`acp:fork` / `acp:set-title` 命令编排与结果收敛。
-- `servers/agent-api`：`forkSession` / `updateSessionTitle` 能力、`CreateSessionInput.systemPrompt`、新会话记录（`forkedFromSessionId`）。
+- `servers/controller-api`：计划状态独立存储（`SessionPlan` 按 `{sessionId, planId}` upsert / 移除删除，不入消息流）、压缩/通知归一持久化、`acp:fork` / `acp:set-title` 命令编排与结果收敛。
+- `servers/agent-api`：`forkSession` / `updateSessionTitle` 能力、`CreateSessionInput.systemPrompt`、新会话记录（`forkedFromSessionId`）、`Session.plans` 读模型。
 - `apps/agent-web`：多计划卡片与吸顶摘要（多计划切换、移除收敛）、压缩提示卡片、通知卡片、分叉入口、顶栏就地改名、新建会话「系统提示词」、`speed` 分组与图标文案。
 - 领域模型同步与契约设计（`contracts/` 文件实际更新由下游实施）。
 
@@ -58,8 +58,8 @@ Issue [#683](https://github.com/Deliay/z-agent-gear/issues/683)（Phase 2，总�
 flowchart TB
     subgraph 平台服务
         AAPI[agent-api<br/>forkSession / updateSessionTitle<br/>CreateSessionInput.systemPrompt]
-        CAPI[controller-api<br/>acp-session-manager<br/>计划/压缩/通知归一持久化<br/>acp:fork / acp:set-title 编排]
-        MGDB[(MongoDB<br/>sessions / acpmessages)]
+        CAPI[controller-api<br/>acp-session-manager<br/>SessionPlan 存储 + 压缩/通知归一持久化<br/>acp:fork / acp:set-title 编排]
+        MGDB[(MongoDB<br/>sessions / sessionplans / acpmessages)]
         RDS[(Redis<br/>session:command / session:message / session:status)]
     end
     subgraph 执行侧
@@ -80,7 +80,7 @@ flowchart TB
     AG -->|acp:message / acp:fork:result / acp:set-title:result| CAPI
     CAPI -->|upsert / delete| MGDB
     CAPI -->|session:message / session:status| RDS
-    RDS -->|SSE message / message:removed / title:changed| AAPI
+    RDS -->|SSE plan:changed / plan:removed / message / title:changed| AAPI
 ```
 
 ### 2.2 技术栈
@@ -92,15 +92,15 @@ flowchart TB
 | 平台服务 | `servers/controller-api` / `servers/agent-api`（Express + GraphQL + Mongoose） | 消息归一持久化与命令编排 / 会话服务与 GraphQL |
 | 数据库 | MongoDB（`sessions` 扩展字段、`acpmessages` type 扩展） | 无新增集合 |
 | 缓存/通道 | Redis Pub/Sub（`session:command` / `session:message` / `session:status`） | 复用既有通道，无新增常驻缓存 |
-| 前端 | `apps/agent-web`（React 19 + TS + Vite + Tailwind v4） | 消息流分组渲染、能力门控 `useAgentCapabilities` |
+| 前端 | `apps/agent-web`（React 19 + TS + Vite + Tailwind v4） | 会话计划区（`Session.plans` 直读）、消息流分组渲染、能力门控 `useAgentCapabilities` |
 
 ### 2.3 模块划分
 
 ```mermaid
 flowchart LR
-    ADP[协议适配模块<br/>v1/v2 变体解析归一] -->|acp:message 原始变体| NORM[归一持久化模块<br/>controller-api<br/>plan/compaction/notice]
-    NORM -->|upsert / delete| DB[(acpmessages)]
-    NORM -->|session:message| SSE[SSE 扇出模块<br/>agent-api]
+    ADP[协议适配模块<br/>v1/v2 变体解析归一] -->|acp:message 原始变体| NORM[归一持久化模块<br/>controller-api<br/>SessionPlan / compaction / notice]
+    NORM -->|upsert / delete| DB[(sessionplans / acpmessages)]
+    NORM -->|session:message / session:plan| SSE[SSE 扇出模块<br/>agent-api]
     FORK[Fork 编排模块<br/>agent-api + controller-api] -->|acp:fork| ADP
     FORK -->|建档 forkedFromSessionId| DB
     TITLE[标题同步模块<br/>agent-api + controller-api] -->|acp:set-title| ADP
@@ -115,7 +115,7 @@ flowchart LR
 | 模块 | 职责 | 关键技术点 |
 |------|------|-----------|
 | 协议适配模块（agent-controller） | v1/v2 `sessionUpdate` 变体解析归一、`session/fork` / `session/set_title` RPC、`systemPrompt` 透传 | v1 `plan` 保真透传 + 归一元信息；`IGNORED_PHASE2_UPDATES` 收缩；UNSTABLE 面适配器隔离 |
-| 归一持久化模块（controller-api） | 计划/压缩按稳定键 upsert、计划移除删除、notice 追加落库 | `messageId` 稳定键（`plan:{planId}` / `compaction:{compactionId}`）、patch 语义合并、payload 白名单截断 |
+| 归一持久化模块（controller-api） | 计划状态独立存储（`SessionPlan` upsert / 移除删除）、压缩快照 upsert、notice 追加落库 | `{sessionId, planId}` 唯一键、`compaction:{compactionId}` 稳定键、patch 语义合并、payload 白名单截断 |
 | Fork 编排模块（agent-api + controller-api） | 分叉校验 → 新会话建档 → `acp:fork` 命令 → 启动收敛 | 复用 `acp:start` 编排与启动失败口径（删档 + `removed`） |
 | 标题同步模块（agent-api + controller-api） | 平台改名 + best-effort 回写 + 归一化值收敛 | `session/set_title` 能力门控、失败 warn 不阻断、`title:changed` 防环幂等 |
 | systemPrompt 透传模块 | 创建入参校验、能力门控、`session/new`（含 fork 入口）透传 | 仅 `append` 模式、纯文本单块、32K 字符上限 |
@@ -133,26 +133,27 @@ flowchart LR
 | 协议变体 | 载荷要点 | 归一行为 |
 |---|---|---|
 | `plan`（v1 单计划） | `{ entries: PlanEntry[] }` | 映射为默认计划 `planId="default"` 的全量更新 |
-| `plan_update` | `{ plan: PlanUpdateContent }`，`PlanUpdateContent = PlanItems{type:'items', planId, entries} \| PlanMarkdown{type:'markdown', planId, content, path?} \| 未知 type` | 按 `planId` 全量替换该计划内容（含类型切换） |
+| `plan_update` | `{ plan: PlanUpdateContent }`，`PlanUpdateContent = PlanItems{type:'items', planId, entries} \| PlanMarkdown{type:'markdown', planId, content, path?} \| 未知 type` | 按 `planId` 全量替换该计划状态 |
 | `plan_removed` | `{ planId }` | 移除该计划；未知 `planId` 静默忽略 |
 
-`AcpMessage`（type=`plan`）canonical `content`：
+**计划归一状态（`SessionPlan` 文档，独立存储，不入消息流）**：
 
 ```json
 {
-  "sessionUpdate": "plan" | "plan_update",
+  "sessionId": "会话 id",
   "planId": "default" | "<planId>",
   "planType": "items" | "markdown" | "unknown",
   "entries": [{ "content": "string", "priority": "high|medium|low", "status": "pending|in_progress|completed" }],
   "content": "markdown 全文",
   "path": "计划文件绝对路径（可空）",
-  "raw": { "原始 SessionUpdate 保底（未知 type 必留）" }
+  "raw": { "最近一次原始 SessionUpdate 保底（未知 type 必留）" }
 }
 ```
 
-- 稳定键：`messageId = "plan:" + planId`；`metadata.planId`、`metadata.planType`。`entries` 仅 `planType=items` 时存在，`content`/`path` 仅 `markdown` 时存在；`unknown` 型只留 `raw`。
-- `plan_removed`：删除对应 `AcpMessage` 文档并广播 `message:removed`（§3.4）。
-- 兼容口径：`sessionUpdate` 保留原始变体名（v1 仍为 `'plan'`），既有消费方（工作流 check-run 计划解析读 `sessionUpdate==='plan'` + `entries`）对 v1 会话行为不变；v2 多计划为净新增消费面，由前端新解析统一读取 `planId/planType/entries/content`。
+- 唯一键：`{sessionId, planId}`（upsert）；`entries` 仅 `planType=items` 时存在，`content`/`path` 仅 `markdown` 时存在；`unknown` 型只留 `raw`。
+- `plan_removed`：删除对应 `SessionPlan` 文档并广播 `plan:removed`（§3.4）；未知 `planId` 忽略。
+- **历史数据零处理**：既有 `acpmessages` 中 `type='plan'` 的历史文档保持原样，**不迁移、不回填、不参与计划展示**；计划展示唯一来源为 `SessionPlan`。
+- 既有消费方兼容：工作流 PR check-run 计划同步原经 `session:message` 中的 `plan` 消息取 `entries`，计划改走 `session:plan` 通道后由下游将消费源迁移到 `session:plan` / `SessionPlan` 读模型（v1/v2 语义不变），迁移完成前旧会话（无 `SessionPlan`）无计划输入属预期。
 
 #### 3.1.2 上下文压缩（`compaction_update` / `compaction_summary_chunk`）
 
@@ -231,24 +232,43 @@ v1 Agent 受协议约束「Client 未宣告则不发送」：v1 适配器 `initi
 
 | 通道 | 方向 | 增量口径 |
 |---|---|---|
-| `acp:message`（Controller→Server） | 上行 | **wire 形状不变**（`message` 为原始 SessionUpdate）；前向兼容清单收缩：`plan_update` / `plan_removed` / `compaction_update` / `compaction_summary_chunk` / `notice` 由「静默容忍」改为「解析持久化」，`subagent_update` / `terminal_*` / `session_message*` / `usage_update` 等维持静默容忍 |
+| `acp:message`（Controller→Server） | 上行 | **wire 形状不变**（`message` 为原始 SessionUpdate）；前向兼容清单收缩：`plan_update` / `plan_removed` 归一为 `SessionPlan` 状态（**不入消息流**）、`compaction_update` / `compaction_summary_chunk` / `notice` 解析持久化；`subagent_update` / `terminal_*` / `session_message*` / `usage_update` 等维持静默容忍 |
 | `acp:fork`（Server→Controller） | 下行 | 新事件：`AcpStartPayload` 同构 + `forkFromSessionId`（源会话平台 id）；agent-gear 解析源 `externalSessionId` 后执行 `session/fork`（替代 `session/new`） |
 | `acp:fork:result`（Controller→Server） | 上行 | 新事件：与 `acp:start:result` 同形状（`externalSessionId` / modes / configOptions / capabilities 等），`success=false` 附 `error` |
 | `acp:set-title`（Server→Controller） | 下行 | 新事件：`{ sessionId, title }`，能力不支持时 controller-api 直接短路不下发 |
 | `acp:set-title:result`（Controller→Server） | 上行 | 新事件：`{ sessionId, success, title?, error? }`；`title` 为 Agent 存储值（可与请求不同） |
 | `session:command`（Redis） | agent-api→controller-api | 新增 `type:'acp:fork'`（新 `sessionId` + `sourceSessionId` + `acp:start` 同构装配载荷）、`type:'acp:set-title'`（`{sessionId, controllerId, title}`） |
 | `session:status`（Redis） | controller-api→agent-api | 口径不变；set-title 结果归一化差异经附带 `title` 收敛（复用 `title:changed` 链路） |
-| `session:message`（Redis） | 双向 | 载荷 = `AcpMessage`（新增 type `compaction` / `notice`）；计划移除不走该通道（见 `message:removed`） |
+| `session:message`（Redis） | 双向 | 载荷 = `AcpMessage`（新增 type `compaction` / `notice`）；**计划不再入消息流**（历史 `type='plan'` 文档不动不处理） |
+| `session:plan`（Redis） | controller-api→agent-api | **新增通道**：`plan:upsert {sessionId, plan}` / `plan:remove {sessionId, planId}`（`SessionPlan` 状态变更，供 SSE 扇出与工作流 PR check-run 消费） |
 
 ### 3.3 GraphQL 契约（`contracts/agent-session.graphql` 增量）
 
 ```graphql
 enum AcpMessageType {
-  TEXT IMAGE TOOL_CALL TOOL_RESULT PLAN ERROR COMPACTION NOTICE   # +COMPACTION / +NOTICE
+  TEXT IMAGE TOOL_CALL TOOL_RESULT PLAN ERROR COMPACTION NOTICE   # +COMPACTION / +NOTICE（PLAN 仅历史文档兼容保留）
+}
+
+enum SessionPlanType { ITEMS MARKDOWN UNKNOWN }
+
+type SessionPlanEntry {
+  content: String!
+  priority: String!    # high | medium | low
+  status: String!      # pending | in_progress | completed
+}
+
+type SessionPlan {
+  planId: ID!
+  planType: SessionPlanType!
+  entries: [SessionPlanEntry!]!   # planType=ITEMS 时非空
+  content: String                 # planType=MARKDOWN 时为全文
+  path: String
+  updatedAt: DateTime!
 }
 
 type Session {
   # …既有字段…
+  plans: [SessionPlan!]!         # 当前计划集合（刷新直读，不依赖历史消息）
   forkedFromSessionId: ID        # 分叉来源会话（可空）
   systemPrompt: String           # 创建时系统提示词快照（可空）
 }
@@ -281,10 +301,13 @@ extend type Mutation {
 
 | 事件 | 载荷 | 说明 |
 |---|---|---|
-| `message` | `AcpMessage`（type 含 `plan` / `compaction` / `notice`） | 现状事件，载荷扩展 |
-| `message:removed` | `{ sessionId, messageId }` | **新增**：计划移除时通知前端删除对应卡片（幂等，未知 `messageId` 忽略） |
+| `plan:changed` | `{ sessionId, plan: SessionPlan }` | **新增**：计划新增/更新（`SessionPlan` 全量状态，前端原位替换） |
+| `plan:removed` | `{ sessionId, planId }` | **新增**：计划移除（幂等，未知 `planId` 忽略） |
+| `message` | `AcpMessage`（type 含 `compaction` / `notice`） | 现状事件，载荷扩展；**计划不走消息流** |
 | `title:changed` | `{ sessionId, title }` | 现状不变（Agent 侧更新与 set-title 归一化收敛共用） |
-| `history` | 最近 25 条 `AcpMessage` | 现状不变（含新 type，前端按 `content.sessionUpdate` 分派） |
+| `history` | 最近 25 条 `AcpMessage` | 现状不变（含新 type，前端按 `content.sessionUpdate` 分派）；历史 `type='plan'` 文档不解析不渲染 |
+
+- 会话页刷新时计划经 `Session.plans`（GraphQL，随 `GET_SESSION`）直读展示，**不依赖 `history` / `sessionMessages` 历史加载**。
 
 ### 3.5 错误码
 
@@ -309,6 +332,22 @@ extend type Mutation {
 
 ### 4.1 数据库（MongoDB / Mongoose）
 
+#### sessionplans（SessionPlan）— 新增聚合
+
+| 字段 | 类型 | 必填/默认 | 说明 |
+|---|---|---|---|
+| `sessionId` | ObjectId → Session | 必填 | 所属会话 |
+| `planId` | String | 必填 | 计划标识（v1 单计划恒 `default`） |
+| `planType` | String | 默认 items | items / markdown / unknown |
+| `entries` | 子文档[] | 默认 [] | `{content, priority, status}`（planType=items） |
+| `content` / `path` | String | 可空 | markdown 型计划全文 / 计划文件路径 |
+| `raw` | Mixed | 可空 | 最近一次原始 SessionUpdate 保底（未知 type 必留） |
+
+- 唯一索引：`{sessionId, planId}`；时间戳 `updatedAt` 供前端排序。
+- **写方唯一 controller-api**（`plan_update` upsert / `plan_removed` 删除）；agent-api 只读（`Session.plans`）。
+- **历史数据零处理**：既有 `acpmessages` 的 `type='plan'` 文档保持原样，不迁移不回填不展示（历史数据不用处理）。
+- 无 TTL，随会话生命周期（会话删除时级联清理对齐既有会话删除口径）。
+
 #### sessions（Session）— 扩展
 
 | 字段 | 类型 | 必填/默认 | 说明 |
@@ -323,46 +362,50 @@ extend type Mutation {
 
 | 变更 | 说明 |
 |---|---|
-| `type` 枚举 + `compaction` / `notice` | 现值 `text / image / tool_call / tool_result / plan / error` 不变；契约枚举口径一并补 `permission_request` 缺口以对齐（口径陷阱消除） |
-| `messageId` 稳定键语义扩展 | `plan:{planId}`（v1 → `plan:default`）、`compaction:{compactionId}` 复用既有 `{sessionId, messageId}` upsert 索引；notice 追加式不设稳定键 |
-| `metadata` | `planId` / `planType` / `compactionId` / `status` / `severity` 便于查询与前端分派 |
+| `type` 枚举 + `compaction` / `notice` | 现值 `text / image / tool_call / tool_result / plan / error` 不变（`plan` 仅历史文档兼容保留，**不再新增写入**）；契约枚举口径一并补 `permission_request` 缺口以对齐（口径陷阱消除） |
+| `messageId` 稳定键语义扩展 | `compaction:{compactionId}` 复用既有 `{sessionId, messageId}` upsert 索引；notice 追加式不设稳定键；计划**不走** AcpMessage（见 SessionPlan） |
+| `metadata` | `compactionId` / `status` / `severity` 便于查询与前端分派 |
 
-- 索引不变（`{sessionId, createdAt}`、`{sessionId, messageId}`）；无迁移硬依赖（枚举放宽向后兼容）。
+- 索引不变（`{sessionId, createdAt}`、`{sessionId, messageId}`）；无迁移硬依赖（枚举放宽向后兼容，历史数据零处理）。
 
 ### 4.2 缓存（Redis）
 
 | 键 / 通道 | 用途 | TTL |
 |---|---|---|
 | `session:command` | 新增 `acp:fork` / `acp:set-title` 命令类型 | —（Pub/Sub） |
+| `session:plan` | 新增计划状态变更通道（`plan:upsert` / `plan:remove`），SSE 扇出与工作流 PR check-run 消费 | —（Pub/Sub） |
 | `session:{id}:acpSessionId` | fork 时解析源 `externalSessionId`（未命中回落 Mongo） | 86400（现状不变） |
-| `session:message` / `session:status` | 新增 type 与 `message:removed` 的分发载体 | —（Pub/Sub） |
+| `session:message` / `session:status` | 新增 type（compaction/notice）的分发载体 | —（Pub/Sub） |
 
 无新增常驻缓存；set-title 结果经 `session:status` 收敛，不新增结果键。
 
 ## 5. 核心机制设计（技术实现方案 · 仅设计，不含实施步骤）
 
-### 5.1 计划归一与收敛
+### 5.1 计划独立存储与收敛
 
 ```mermaid
 flowchart TD
     IN[acp:message 原始 SessionUpdate] --> C{变体}
     C -- plan v1 --> N1[planId=default 全量更新]
     C -- plan_update --> N2{plan.type}
-    N2 -- items --> U[upsert plan:{planId}<br/>entries 全量替换]
-    N2 -- markdown --> U2[upsert plan:{planId}<br/>content/path 替换]
+    N2 -- items --> U[upsert SessionPlan<br/>sessionId+planId 唯一<br/>entries 全量替换]
+    N2 -- markdown --> U2[upsert SessionPlan<br/>content/path 替换]
     N2 -- 未知 type --> U3[upsert 仅留 raw<br/>planType=unknown]
     C -- plan_removed --> D{planId 已存在?}
-    D -- 是 --> DEL[删除 plan:{planId} 文档<br/>广播 message:removed]
+    D -- 是 --> DEL[删除 SessionPlan 文档<br/>广播 plan:removed]
     D -- 否 --> IGN[静默忽略]
-    U --> SSE2[session:message 广播]
+    U --> SSE2[session:plan 广播 plan:upsert]
     U2 --> SSE2
     U3 --> SSE2
     N1 --> SSE2
+    SSE2 --> WEB[会话页计划区原位更新]
+    DEL --> WEB2[计划卡片平滑收敛]
 ```
 
-- **归一层**：wire 保持原始变体（`acp:message` 前向兼容口径不变），归一发生在 controller-api 持久化处理（现状 `plan`→type 映射处扩展）。
-- **收敛语义**：每个 `planId` 恰一条 `AcpMessage`，`_id` 保持首次出现的时间位置（原位更新）；`plan_removed` 删文档 + `message:removed`，实时与刷新一致（前端两处解析（卡片/吸顶）统一读 canonical 字段，消除双份解析）。
-- **消费方兼容**：v1 会话 `content.sessionUpdate==='plan'` + 顶层 `entries` 形态保留，工作流 check-run 计划解析行为不变；v2 多计划为新增消费面。
+- **独立存储**：计划状态唯一存储为 `SessionPlan` 聚合（`{sessionId, planId}` 唯一），**不写入消息流**（`acpmessages` 不再新增 `plan` 文档）；会话页刷新经 `Session.plans` 直读展示当前计划集合，**不依赖 `history` / 历史消息分页加载**。
+- **历史数据零处理**：既有 `type='plan'` 历史消息保持原样——不迁移、不回填、不解析、不渲染（历史数据不用处理）；计划展示唯一来源为 `SessionPlan`。
+- **收敛语义**：每个 `planId` 恰一条 `SessionPlan`（upsert 原位替换，`updatedAt` 排序）；`plan_removed` 删文档 + `plan:removed` 广播，实时与刷新一致；前端计划卡片与吸顶摘要统一读 `SessionPlan`，消除双份解析。
+- **消费方迁移**：工作流 PR check-run 计划同步的消费源由 `session:message` 中的 `plan` 消息迁移至 `session:plan` 通道 / `SessionPlan` 读模型（语义不变，迁移由下游实现承接）。
 
 ### 5.2 上下文压缩合并语义
 
@@ -467,9 +510,9 @@ sequenceDiagram
 | 决策 | 选项 A | 选项 B | 最终选择 | 原因 |
 |------|--------|--------|---------|------|
 | Fork 编排 | 新会话专属 bridge 上执行 `session/fork`（同构 `acp:resume`） | 源会话连接同步 RPC + requestId 回执后建档 | **A** | 复用 start/resume 编排与启动失败口径；B 引入同步往返等待与 fork 产物进程归属问题 |
-| 计划持久化 | `planId` 稳定键 upsert（一计划一文档） | 追加式 + 前端 last-wins 扫描 | **A** | 增删改一致、消息量有界、刷新一致；与 v2 `messageId` upsert 先例同构 |
-| 计划归一层 | controller-api 持久化层归一 | agent-controller 适配层重写变体 | **A** | wire 保持原始 SessionUpdate（前向兼容口径不变），既有消费方平滑迁移 |
-| 计划移除 | 删文档 + `message:removed` | 墓碑消息留痕 | **A** | 平滑收敛、刷新一致；历史留痕由日志/审计承担 |
+| 计划持久化 | **独立 `SessionPlan` 聚合**（`{sessionId, planId}` 唯一，不入消息流） | `AcpMessage` 稳定键 upsert / 追加式 + 前端 last-wins | **A** | 刷新直读计划不依赖历史消息加载、历史数据零迁移零处理、增删改一致且消息量有界 |
+| 计划归一层 | controller-api 持久化层归一 | agent-controller 适配层重写变体 | **A** | wire 保持原始 SessionUpdate（前向兼容口径不变），消费方迁移面收敛在服务端 |
+| 计划移除 | 删 `SessionPlan` + `plan:removed` 广播 | 墓碑消息留痕 | **A** | 平滑收敛、刷新一致；历史留痕由日志/审计承担 |
 | notice 处置 | 持久化 AcpMessage | 仅实时广播不落库 | **A** | Issue 要求持久化/广播且刷新可回看；协议允许 Client 自行处置 |
 | compaction 存储 | 快照 upsert + patch 合并 | 逐事件落库、前端合并 | **A** | 刷新一致、摘要直接可读、时间位置稳定 |
 | systemPrompt 模式 | 仅 `append` | `append` + `override` | **A** | override 需 Agent 额外宣告与安全评估，本期不开放（PRD 约束一致） |
@@ -491,8 +534,8 @@ sequenceDiagram
 
 ### 7.1 性能
 
-- 多计划/压缩按稳定键 upsert，长会话消息量有界（每计划/每压缩恰一条）；notice 为低频事件，追加式无膨胀风险。
-- 实时链路复用既有 50ms chunk debounce 与 `messageId` upsert，不新增轮询；SSE 增量事件仅 `message:removed` 一类新事件。
+- 计划独立存储按 `{sessionId, planId}` upsert、压缩按稳定键 upsert，长会话消息量有界（每计划/每压缩恰一条）；notice 为低频事件，追加式无膨胀风险。
+- 会话页刷新计划经 `Session.plans` 单次直读，免去历史消息加载与扫描；实时链路复用既有 50ms chunk debounce 与 `messageId` upsert，不新增轮询；SSE 新增事件仅 `plan:changed` / `plan:removed`。
 - 上限防御一览：`plan entries` 100 条 / content 500 字符（现状口径）、`summary` 20 blocks / 16 KiB、notice `title`/`description` 200/2,000、`systemPrompt` 32,000、标题 200。
 
 ### 7.2 安全
@@ -516,10 +559,10 @@ packages/agent-controller/src/
 │   └── capabilities.ts      # 能力矩阵 21 → 23（session.setTitle / session.systemPrompt；session.fork 平台支持翻转）
 └── socketio-client.ts       # acp:fork / acp:set-title 事件接线
 servers/controller-api/src/
-└── services/                # acp-session-manager：计划/压缩/notice 归一持久化、acp:fork / acp:set-title 编排
+└── services/                # acp-session-manager：SessionPlan 状态存储（upsert/删除）、压缩/notice 归一持久化、acp:fork / acp:set-title 编排
 servers/agent-api/src/
-├── services/                # session：forkSession / updateSessionTitle / systemPrompt 入参
-└── models/                  # session：forkedFromSessionId / systemPrompt
+├── services/                # session：forkSession / updateSessionTitle / systemPrompt 入参、Session.plans 读模型
+└── models/                  # session：forkedFromSessionId / systemPrompt；sessionplan 只读
 apps/agent-web/src/
 ├── components/session/      # 多计划卡片与吸顶摘要、压缩卡片、通知卡片、Fork 入口、顶栏改名、systemPrompt 输入、speed 分组
 └── graphql/                 # forkSession / updateSessionTitle / CREATE_SESSION.systemPrompt
@@ -536,24 +579,24 @@ docs/knowledges/domain/      # 领域模型同步（本节点已改）
 | 维度 | 覆盖要点 |
 |---|---|
 | 能力门控 | `session.fork/setTitle/systemPrompt` v1/v2 声明判定等价；23 项快照归一；缺快照放行；`session.fork` 平台支持翻转 |
-| 多计划 | v1 `plan`→`default` 映射、`plan_update` 原位替换（items/markdown/未知 type）、`plan_removed` 删除与未知 `planId` 忽略、高频更新一致性、`message:removed` 幂等 |
+| 多计划 | `SessionPlan` upsert/删除（v1 `plan`→`default` 映射、`plan_update` items/markdown/未知 type、`plan_removed` 与未知 `planId` 忽略）、高频更新一致性、`plan:changed`/`plan:removed` 幂等、刷新直读 `Session.plans`、历史 `plan` 消息零迁移零处理 |
 | 压缩/通知 | patch 三态（缺省/null/值）、chunk 有序合并、首见隐式创建、终态定格；notice 三级别 + 未知级别降级、截断防御 |
 | Fork | 编排全链路（门控→建档→`session/fork`→收敛）、失败删档无残留、越权源会话拒绝、分叉后两会话隔离、v1/不支持隐藏入口 |
 | 标题同步 | 改名→回写→归一化收敛、失败不阻断（warn 唯一告警）、`session_info_update`/`set_title` 双向防环幂等 |
 | systemPrompt | 门控透传、Agent 拒绝→启动失败、超长/空串校验、不支持静默忽略 |
 | speed 分类 | 分组/图标/文案渲染、切换反馈与失败回读、未知类别归「其他」 |
-| 零回归 | ACP v1 与不支持 Agent 行为逐字一致；工作流 check-run 计划解析兼容；SSE `history` 回放含新 type |
+| 零回归 | ACP v1 与不支持 Agent 行为逐字一致；工作流 check-run 计划同步消费源迁移后语义不变；SSE `history` 回放含新 type |
 
 方法组合沿用「真实握手 + fake agent 协议字节流 + 全链路 stub」三层覆盖（Test Pitfalls）：fake v2 agent 扩展 `plan_update`/`plan_removed`/`compaction_*`/`notice` 字节流与 `session/fork`/`session/set_title` 应答变体（含失败/归一化/超时）。
 
 ## 10. 验收标准
 
-- [ ] 多计划增删改在实时流与刷新后一致，`plan_removed` 平滑收敛；v1 单计划会话展示与现状一致。
+- [ ] 多计划增删改在实时流与刷新后一致（计划经 `Session.plans` 刷新直读，不依赖历史消息加载；历史 `plan` 消息零迁移零处理），`plan_removed` 平滑收敛；v1 单计划会话展示口径统一。
 - [ ] `compaction_*` 与 `notice` 在对话流准确呈现（状态/摘要/严重级别），不落入原始 JSON、不污染助手消息。
 - [ ] `session/fork` 生成独立可续聊的新会话（记录 `forkedFromSessionId`），失败无残留；不支持的 Agent 入口隐藏。
 - [ ] `updateSessionTitle` 全链路生效：平台即时改名、支持的 Agent 同步收敛、失败仅告警不阻断。
 - [ ] `systemPrompt` 全链路生效（能力门控透传、拒绝明确报错）；`speed` 分类语义化呈现与切换生效。
-- [ ] 能力门控严格按 `initialize` 能力快照；ACP v1 与不支持的 Agent 零报错、零回归（含工作流 check-run 计划解析）。
+- [ ] 能力门控严格按 `initialize` 能力快照；ACP v1 与不支持的 Agent 零报错、零回归（含工作流 check-run 计划同步消费源迁移语义不变）。
 - [ ] 新增事件解析、GraphQL Mutation/鉴权、前端组件（多计划/压缩/通知/Fork/Speed）具备 TDD 单元与集成测试（矩阵由下游细化）。
 - [ ] `contracts/` 与 `docs/knowledges/domain/` 同步更新（契约文件由下游按 §3 冻结口径落地，领域模型已在本节点同步）。
 - [ ] 技术方案评审通过。
