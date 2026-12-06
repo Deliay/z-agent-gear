@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { Kind, parse, print } from 'graphql';
 import { sessionTypeDefs } from './session.js';
 import { Session } from '../../models/session.js';
+import { AcpMessage } from '../../models/acp-message.js';
 
 /**
  * 契约 ↔ 实现枚举对齐（无 mock）：
@@ -276,5 +277,123 @@ describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 
     const field = fields.find((entry) => entry.name.value === 'additionalDirectories');
     expect(field).toBeDefined();
     expect(print(field!.type as never)).toBe('[String!]');
+  });
+});
+
+describe('ACP 会话体验增强契约双写守卫（T-SXPSCH1，先红）', () => {
+  const contractSource = () =>
+    readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8');
+
+  const contractSdl = () => parse(contractSource());
+
+  function mutationFieldsOf(document: ReturnType<typeof parse>) {
+    const merged = new Map<string, { name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }>();
+    for (const definition of document.definitions) {
+      const isMutation =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Mutation';
+      if (!isMutation) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) merged.set(field.name.value, field);
+    }
+    return merged;
+  }
+
+  function describeFieldOf(field: { type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }) {
+    const args = (field.arguments ?? [])
+      .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+      .join(', ');
+    return `${print(field.type as never)}(${args})`;
+  }
+
+  function enumNames(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition, `enum ${name}`).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  function objectFieldNames(source: string, typeName: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        (entry.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          entry.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION) &&
+        (entry as { name?: { value: string } }).name?.value === typeName,
+    );
+    expect(definition, `type ${typeName}`).toBeDefined();
+    return (
+      ((definition as { fields?: Array<{ name: { value: string } }> }).fields ?? []) as Array<{
+        name: { value: string };
+      }>
+    ).map((field) => field.name.value);
+  }
+
+  it('AcpMessageType：契约含 compaction/notice，手写 schema 与契约逐项一致', () => {
+    const contract = enumNames(contractSource(), 'AcpMessageType');
+    expect(contract).toContain('compaction');
+    expect(contract).toContain('notice');
+    expect(contract).toContain('plan');
+    expect(enumNames(sessionTypeDefs, 'AcpMessageType')).toEqual(contract);
+  });
+
+  it('AcpMessage Mongoose type 枚举与契约 AcpMessageType 一致（含 compaction/notice/permission_request）', () => {
+    const path = AcpMessage.schema.path('type') as unknown as { enumValues: string[] };
+    expect(path.enumValues).toContain('compaction');
+    expect(path.enumValues).toContain('notice');
+    expect(path.enumValues).toContain('permission_request');
+    expect([...path.enumValues].sort()).toEqual([...enumNames(contractSource(), 'AcpMessageType')].sort());
+  });
+
+  it('SessionPlanType 与 SessionPlan 字段契约 ↔ 手写 schema 一致', () => {
+    expect(enumNames(sessionTypeDefs, 'SessionPlanType')).toEqual(
+      enumNames(contractSource(), 'SessionPlanType'),
+    );
+    expect([...objectFieldNames(sessionTypeDefs, 'SessionPlan')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'SessionPlan')].sort(),
+    );
+    expect([...objectFieldNames(sessionTypeDefs, 'SessionPlanEntry')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'SessionPlanEntry')].sort(),
+    );
+  });
+
+  it('Session.plans/forkedFromSessionId/systemPrompt 双向同现', () => {
+    const contract = contractSource();
+    for (const field of ['plans', 'forkedFromSessionId', 'systemPrompt']) {
+      expect(contract).toMatch(new RegExp(`\\b${field}:`));
+      expect(sessionTypeDefs).toMatch(new RegExp(`\\b${field}:`));
+      expect(objectFieldNames(sessionTypeDefs, 'Session')).toContain(field);
+    }
+    expect(objectFieldNames(sessionTypeDefs, 'Session')).toContain('plans');
+  });
+
+  it('CreateSessionInput.systemPrompt 双向同现', () => {
+    expect(objectFieldNames(contractSource(), 'CreateSessionInput')).toContain('systemPrompt');
+    expect(objectFieldNames(sessionTypeDefs, 'CreateSessionInput')).toContain('systemPrompt');
+  });
+
+  it('forkSession / updateSessionTitle Mutation 与 Payload 契约 ↔ 手写 schema 一致', () => {
+    const contractMutations = mutationFieldsOf(contractSdl());
+    const schemaMutations = mutationFieldsOf(parse(sessionTypeDefs));
+    for (const name of ['forkSession', 'updateSessionTitle']) {
+      expect(contractMutations.has(name), name).toBe(true);
+      expect(schemaMutations.has(name), name).toBe(true);
+      expect(describeFieldOf(schemaMutations.get(name)!)).toBe(describeFieldOf(contractMutations.get(name)!));
+    }
+    expect([...objectFieldNames(sessionTypeDefs, 'ForkSessionPayload')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'ForkSessionPayload')].sort(),
+    );
+    expect([...objectFieldNames(sessionTypeDefs, 'UpdateSessionTitlePayload')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'UpdateSessionTitlePayload')].sort(),
+    );
   });
 });

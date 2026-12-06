@@ -30,8 +30,36 @@ export const sessionTypeDefs = `#graphql
     image
     tool_call
     tool_result
+    # plan 仅历史文档兼容保留：新计划状态不再写入 acpmessages，统一存储于 sessionplans（Session.plans 直读）
     plan
     error
+    # 上下文压缩快照（compaction_update / compaction_summary_chunk 归一）
+    compaction
+    # 系统通知（notice 归一）
+    notice
+    permission_request
+  }
+
+  # 会话计划状态（多计划独立存储；刷新经 Session.plans 直读，不依赖历史消息）
+  enum SessionPlanType {
+    ITEMS
+    MARKDOWN
+    UNKNOWN
+  }
+
+  type SessionPlanEntry {
+    content: String!
+    priority: String!
+    status: String!
+  }
+
+  type SessionPlan {
+    planId: ID!
+    planType: SessionPlanType!
+    entries: [SessionPlanEntry!]!
+    content: String
+    path: String
+    updatedAt: String!
   }
 
   type AgentMode {
@@ -235,6 +263,12 @@ export const sessionTypeDefs = `#graphql
     agentCapabilities: AgentCapabilitySnapshot
     # 能力清单（由快照归一化；无快照返回空数组）
     features: [AgentFeatureSupport!]!
+    # 当前计划集合（多计划独立存储；刷新直读，不依赖 history 历史加载）
+    plans: [SessionPlan!]!
+    # 分叉来源会话（分叉会话才有，普通会话为 null）
+    forkedFromSessionId: ID
+    # 创建时系统提示词快照（未填写为 null）
+    systemPrompt: String
     promptCapabilities: PromptCapabilities
     agentInfo: AgentInfo
     authRequired: Boolean!
@@ -457,6 +491,29 @@ export const sessionTypeDefs = `#graphql
     # 拉起前选择的模式/模型；缺省使用工具默认值
     modeId: ID
     modelId: ID
+    # 可选系统提示词（纯文本，trim 后 ≤ 32,000 字符，空串视为未填）：
+    # 仅当 Agent 声明 session.systemPrompt 时随 session/new 透传（append 模式）
+    systemPrompt: String
+  }
+
+  input ForkSessionInput {
+    sessionId: ID!
+  }
+
+  type ForkSessionPayload {
+    session: Session!
+  }
+
+  input UpdateSessionTitleInput {
+    sessionId: ID!
+    # trim 后 1..200 字符；空/超长抛 title must be 1-200 characters
+    title: String!
+  }
+
+  type UpdateSessionTitlePayload {
+    session: Session!
+    # 是否已下发 session/set_title（Agent 不支持/未下发为 false）
+    syncedToAgent: Boolean!
   }
 
   extend type Query {
@@ -484,6 +541,11 @@ export const sessionTypeDefs = `#graphql
 
   extend type Mutation {
     createSession(input: CreateSessionInput!): CreateSessionPayload!
+    # 从指定会话分叉出新会话（整会话；能力门控 session.fork）：失败不建档（无残留）
+    forkSession(input: ForkSessionInput!): ForkSessionPayload!
+    # 平台侧改名（即时生效）；Agent 声明 session.set_title 时 best-effort 回写，
+    # 失败不阻断（syncedToAgent 记录是否下发）
+    updateSessionTitle(input: UpdateSessionTitleInput!): UpdateSessionTitlePayload!
     closeSession(id: ID!): Boolean!
     deleteSession(id: ID!): Boolean!
     # 归档/取消归档会话（仅分组展示差异，不终止进程、不触发 acp 命令）；

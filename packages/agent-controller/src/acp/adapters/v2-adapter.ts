@@ -8,6 +8,7 @@ import { CONTROLLER_VERSION } from '../../version.js';
 import { extractConfigOptions } from './config-helpers.js';
 import type {
   AcpAdapterCallbacks,
+  AcpForkSessionParams,
   AcpInitializeResult,
   AcpLoadSessionResult,
   AcpNewSessionParams,
@@ -22,6 +23,7 @@ import type {
   GatewayProviderApi,
   SessionConfigOptionData,
 } from './types.js';
+import { normalizeAgentTitle } from './types.js';
 
 const log = rootLogger.child({ component: 'acp-v2-adapter' });
 
@@ -54,13 +56,21 @@ const IGNORED_PHASE2_UPDATES = new Set<string>([
   'session_message_chunk',
   'terminal_update',
   'terminal_output_chunk',
+  'prompt_suggestions_update',
+  'cursor_update',
+]);
+
+/**
+ * 会话体验增强变体（计划/压缩/通知）：wire 形状**保真透传**（归一在 controller-api 持久化层）。
+ * v1 与 v2 同形，平台侧不重写载荷。
+ */
+const SESSION_EXPERIENCE_UPDATES = new Set<string>([
+  'plan',
   'plan_update',
   'plan_removed',
   'compaction_update',
   'compaction_summary_chunk',
   'notice',
-  'prompt_suggestions_update',
-  'cursor_update',
 ]);
 
 function normalizePermissionSubject(
@@ -330,6 +340,16 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
 
     if (
       typeof kind === 'string' &&
+      (SESSION_EXPERIENCE_UPDATES.has(kind))
+    ) {
+      // 计划/压缩/通知：保真透传原始变体（含未知 plan type / 新 severity），
+      // 归一（SessionPlan 独立存储、compaction 稳定键、notice 追加）在 controller-api。
+      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate);
+      return;
+    }
+
+    if (
+      typeof kind === 'string' &&
       (IGNORED_PHASE2_UPDATES.has(kind) || kind.startsWith('_') || kind === 'unknown')
     ) {
       log.debug({ event: 'acp_v2_ignored_update', sessionUpdate: kind }, 'silently ignoring v2 update');
@@ -348,6 +368,9 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       ...(params.additionalDirectories && params.additionalDirectories.length > 0
         ? { additionalDirectories: params.additionalDirectories }
         : {}),
+      ...(params.systemPrompt
+        ? { systemPrompt: params.systemPrompt as unknown as acpV2.SystemPrompt }
+        : {}),
     });
     return {
       acpSessionId: result.sessionId,
@@ -361,6 +384,44 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     };
   }
 
+  async forkSession(params: AcpForkSessionParams): Promise<AcpSessionInitResult> {
+    const conn = await this.requireConnection();
+    const agent = conn.agent as unknown as {
+      request(method: string, params: unknown): Promise<{
+        sessionId: string;
+        configOptions?: unknown;
+        availableCommands?: unknown[];
+      }>;
+    };
+    const result = await agent.request('session/fork', {
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: params.mcpServers as unknown as acpV2.McpServer[],
+      ...(params.additionalDirectories && params.additionalDirectories.length > 0
+        ? { additionalDirectories: params.additionalDirectories }
+        : {}),
+    });
+    return {
+      acpSessionId: result.sessionId,
+      configOptions: extractConfigOptions(
+        result.configOptions as Parameters<typeof extractConfigOptions>[0],
+      ),
+      modes: [],
+      currentModeId: null,
+      availableCommands: result.availableCommands ?? undefined,
+      raw: result,
+    };
+  }
+
+  async setSessionTitle(sessionId: string, title: string): Promise<string | null> {
+    const conn = await this.requireConnection();
+    const agent = conn.agent as unknown as {
+      request(method: string, params: unknown): Promise<{ title?: unknown }>;
+    };
+    const result = await agent.request('session/set_title', { sessionId, title });
+    return normalizeAgentTitle(result.title);
+  }
+
   async resumeSession(params: AcpResumeSessionParams): Promise<AcpSessionInitResult> {
     const conn = await this.requireConnection();
     const result = await conn.agent.request(acpV2.methods.agent.session.resume, {
@@ -371,6 +432,9 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         ? { additionalDirectories: params.additionalDirectories }
         : {}),
       ...(params.replayFrom !== undefined ? { replayFrom: params.replayFrom } : {}),
+      ...(params.systemPrompt
+        ? { systemPrompt: params.systemPrompt as unknown as acpV2.SystemPrompt }
+        : {}),
     });
     return {
       acpSessionId: params.sessionId,

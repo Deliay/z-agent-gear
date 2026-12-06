@@ -812,9 +812,34 @@ describe('AcpSessionBridge - capability snapshot', () => {
     expect(payload.capabilities?.features).toHaveLength(FEATURE_IDS.length);
     // 不引用被测常量自身（否则常量改成 {} 仍恒绿）：显式断言 elicitation 能力实际随 initialize 上送
     expect(payload.capabilities?.raw?.clientCapabilities).toEqual({
-      session: { configOptions: { boolean: {} } },
+      plan: {},
+      session: { configOptions: { boolean: {} }, notices: {}, compaction: {} },
       elicitation: { form: {}, url: {} },
     });
+  });
+
+  it('T-SXPADP7b: systemPrompt 双栈门控（未声明不携带；v1/v2 声明即透传）', () => {
+    const bridge = createBridge() as unknown as {
+      systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
+      agentCapabilitiesRaw: unknown;
+      adapter: { protocolVersion: number } | null;
+      resolveSystemPrompt: () => { mode: 'append'; content: Array<{ type: 'text'; text: string }> } | undefined;
+    };
+    const prompt = { mode: 'append' as const, content: [{ type: 'text' as const, text: '角色设定' }] };
+    bridge.systemPrompt = prompt;
+
+    bridge.adapter = { protocolVersion: 1 };
+    bridge.agentCapabilitiesRaw = { sessionCapabilities: {} };
+    expect(bridge.resolveSystemPrompt()).toBeUndefined();
+
+    bridge.agentCapabilitiesRaw = { sessionCapabilities: { systemPrompt: {} } };
+    expect(bridge.resolveSystemPrompt()).toEqual(prompt);
+
+    bridge.adapter = { protocolVersion: 2 };
+    bridge.agentCapabilitiesRaw = { session: {} };
+    expect(bridge.resolveSystemPrompt()).toBeUndefined();
+    bridge.agentCapabilitiesRaw = { session: { systemPrompt: {} } };
+    expect(bridge.resolveSystemPrompt()).toEqual(prompt);
   });
 
   it('T-B2: resume() 后同样携带 capabilities', async () => {

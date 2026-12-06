@@ -117,15 +117,21 @@ describe('AcpSessionBridge', () => {
       expect(mc().initialize).toHaveBeenCalledWith({
         protocolVersion: 2,
         capabilities: {
+          plan: {},
           session: {
             configOptions: { boolean: {} },
+            notices: {},
+            compaction: {},
           },
           elicitation: { form: {}, url: {} },
         },
         info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
+          plan: {},
           session: {
             configOptions: { boolean: {} },
+            notices: {},
+            compaction: {},
           },
           elicitation: { form: {}, url: {} },
         },

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import path from 'path';
 import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
+import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
@@ -14,6 +15,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { McpServer } from '../models/mcp-server.js';
+import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { mcpEndpointService, type CustomMcpSnapshotEntry } from './mcp-endpoint.js';
 import { config } from '../config/index.js';
@@ -35,10 +37,38 @@ import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
 } from './commit-settings-service.js';
+import { featuresFromSnapshot } from './agent-capabilities.js';
 
 const logger = rootLogger.child({ component: 'session' });
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
+
+/** 系统提示词上限（trim 后字符数；空串视为未填） */
+export const SYSTEM_PROMPT_MAX_LENGTH = 32_000;
+/** 会话标题上限（trim 后 1..200） */
+export const SESSION_TITLE_MAX_LENGTH = 200;
+export const INVALID_TITLE_MESSAGE = 'title must be 1-200 characters';
+
+/**
+ * 归一化系统提示词入参：trim 后空串视为未填（返回 null），超长抛 BAD_USER_INPUT。
+ * 内容仅落会话快照与 `acp:start` 载荷（门控在 agent-controller），禁止进日志明文。
+ */
+export function normalizeSystemPrompt(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new GraphQLError('systemPrompt must be a string', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > SYSTEM_PROMPT_MAX_LENGTH) {
+    throw new GraphQLError(`systemPrompt must be at most ${SYSTEM_PROMPT_MAX_LENGTH} characters`, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  return trimmed;
+}
 
 /**
  * resume 在途门槛 TTL：controller-api 等待 `acp:resume:result` 的上限为 30s，
@@ -502,6 +532,8 @@ export class SessionService {
     /** 初始工作模式/模型（工作流节点配置，harness 会话启动时应用） */
     modeId?: string;
     modelId?: string;
+    /** 可选系统提示词（纯文本，trim 后 ≤32,000，空串视为未填；能力门控在 controller） */
+    systemPrompt?: string;
     /**
      * Worktree 提交人：`undefined` = 按会话创建者实时解析；显式 `null` = 不下发（bot）；
      * 工作流节点场景由调用方显式传入实例快照（复用同一身份）。
@@ -510,6 +542,7 @@ export class SessionService {
     /** 内部编排：允许在云电脑 STARTING 窗口创建默认会话（ready 回调原子写 RUNNING+defaultSessionId） */
     allowStartingCloudHost?: boolean;
   }): Promise<Record<string, unknown>> {
+    const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     const controller = await Controller.findOne({ _id: input.controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -827,6 +860,7 @@ export class SessionService {
       ...(input.workflowNodeId ? { workflowNodeId: input.workflowNodeId } : {}),
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
+      ...(systemPrompt ? { systemPrompt } : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -915,9 +949,225 @@ export class SessionService {
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
+      ...(systemPrompt
+        ? {
+            systemPrompt: {
+              mode: 'append' as const,
+              content: [{ type: 'text' as const, text: systemPrompt }],
+            },
+          }
+        : {}),
     });
 
     return this.mapSession(session.toObject());
+  }
+
+  /**
+   * 会话分叉（整会话）：归属/可写校验 → 能力门控（`session.fork`）→ 源 `externalSessionId` 可用 →
+   * 新会话建档（`forkedFromSessionId`、继承 cwd/worktree/工作区/模式/模型、标题「分叉自 <源标题>」）→
+   * 经 `session:command acp:fork` 由 controller-api 编排；失败由 controller-api 删档（无残留）。
+   */
+  async fork(sourceSessionId: string, userId: string): Promise<Record<string, unknown>> {
+    const source = (await Session.findOne({
+      _id: sourceSessionId,
+      ...actorFilter(userId),
+    }).lean()) as Record<string, unknown> | null;
+    if (!source) {
+      throw new GraphQLError('Session not found');
+    }
+
+    const readOnlyReason = await this.resolveSessionReadOnlyReason(source, userId);
+    if (readOnlyReason) {
+      throw new GraphQLError('session is ended');
+    }
+
+    const forkFeature = featuresFromSnapshot(source.agentCapabilities).find(
+      (feature) => feature.id === 'session.fork',
+    );
+    if (forkFeature?.status === 'unsupported') {
+      throw new GraphQLError('FORK_UNSUPPORTED', {
+        extensions: { code: 'FORK_UNSUPPORTED' },
+      });
+    }
+
+    const externalSessionId = source.externalSessionId as string | null | undefined;
+    if (!externalSessionId) {
+      throw new GraphQLError('FORK_SOURCE_UNAVAILABLE', {
+        extensions: { code: 'FORK_SOURCE_UNAVAILABLE' },
+      });
+    }
+
+    const src = source as unknown as {
+      _id: mongoose.Types.ObjectId;
+      controllerId: mongoose.Types.ObjectId;
+      controllerName: string;
+      acpServerType: 'opencode';
+      title?: string;
+      cwd?: string;
+      worktreePath?: string;
+      worktreeBranch?: string;
+      controllerWorkspaceId?: mongoose.Types.ObjectId | null;
+      workspaceId?: mongoose.Types.ObjectId | null;
+      tenantId: mongoose.Types.ObjectId;
+      currentModeId?: string;
+      currentModelId?: string;
+      workflowInstanceId?: mongoose.Types.ObjectId;
+      workflowNodeId?: string;
+    };
+
+    const sourceTitle = src.title || 'New Session';
+    const title = `分叉自 ${sourceTitle}`.slice(0, SESSION_TITLE_MAX_LENGTH);
+
+    const created = await Session.create({
+      userId,
+      controllerId: src.controllerId,
+      controllerName: src.controllerName,
+      acpServerType: src.acpServerType,
+      status: 'creating',
+      title,
+      cwd: src.cwd,
+      worktreePath: src.worktreePath,
+      worktreeBranch: src.worktreeBranch,
+      controllerWorkspaceId: src.controllerWorkspaceId ?? null,
+      ...(src.workspaceId ? { workspaceId: src.workspaceId } : {}),
+      tenantId: src.tenantId,
+      ...(src.workflowInstanceId ? { workflowInstanceId: src.workflowInstanceId } : {}),
+      ...(src.workflowNodeId ? { workflowNodeId: src.workflowNodeId } : {}),
+      forkedFromSessionId: src._id,
+      // 分叉默认不透传 systemPrompt（D8：分叉继承 Agent 侧上下文，避免双重注入）
+    });
+
+    // 继承源会话的 MCP 装配（API-SXPF1 / 实现方案 §3.2）：
+    // 读取源会话 endpoint 的 mcpServerIds / customMcpServers 快照，为**新 sessionId** 重新签发
+    // （token 与 sessionId 绑定，不能复用源 token）。失败删档，保持分叉零残留。
+    const sourceEndpoint = (await McpSessionEndpoint.findOne({
+      sessionId: String(src._id),
+    })
+      .sort({ updatedAt: -1 })
+      .lean()) as {
+      mcpServerIds?: string[];
+      customMcpServers?: Array<{ id: string; name: string }>;
+    } | null;
+    let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
+    const inheritedMcpServerIds = (sourceEndpoint?.mcpServerIds ?? []).filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    );
+    const inheritedCustomMcp = (sourceEndpoint?.customMcpServers ?? []).map((entry) => ({
+      id: String(entry.id),
+      name: String(entry.name),
+    }));
+    if (inheritedMcpServerIds.length > 0 || inheritedCustomMcp.length > 0) {
+      try {
+        mcpEndpoint = await mcpEndpointService.createEndpoint(
+          created._id.toString(),
+          userId,
+          inheritedMcpServerIds,
+          src.workflowInstanceId && src.workflowNodeId
+            ? { instanceId: String(src.workflowInstanceId), nodeId: String(src.workflowNodeId) }
+            : undefined,
+          inheritedCustomMcp,
+        );
+      } catch (err) {
+        await Session.deleteOne({ _id: created._id });
+        throw new Error(
+          `MCP endpoint 创建失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // providers/* 注入载荷：与 create 同口径（平台开关 ∧ 装配成功才 enabled；失败回退不阻断）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: created._id.toString(),
+          userId,
+          tenantId: String(src.tenantId ?? ''),
+          workspaceId: src.workspaceId ? String(src.workspaceId) : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn(
+          { event: 'providers-sync-assembly-failed', sessionId: created._id.toString(), err },
+          'fork providers spec assembly failed, falling back to file sync',
+        );
+        providersSync = { enabled: false };
+      }
+    }
+
+    try {
+      await publish('session:command', {
+        type: 'acp:fork',
+        sessionId: created._id.toString(),
+        sourceSessionId: String(src._id),
+        controllerId: String(src.controllerId),
+        serverType: src.acpServerType,
+        cwd: src.cwd,
+        ...(mcpEndpoint ? { mcpEndpoint } : {}),
+        ...(providersSync ? { providersSync } : {}),
+        ...(src.currentModeId ? { modeId: src.currentModeId } : {}),
+        ...(src.currentModelId ? { modelId: src.currentModelId } : {}),
+      });
+    } catch (err) {
+      await mcpEndpointService.revokeEndpoint(created._id.toString()).catch(() => {});
+      await Session.deleteOne({ _id: created._id });
+      throw err;
+    }
+
+    logger.info(
+      { event: 'fork.created', sessionId: created._id.toString(), sourceSessionId: String(src._id) },
+      'session fork requested',
+    );
+
+    return this.mapSession(created.toObject());
+  }
+
+  /**
+   * 平台改名（即时生效）+ best-effort 回写（能力门控 `session.setTitle`）。
+   * `syncedToAgent` 表示是否已下发 `acp:set-title`；下发失败不阻断平台改名。
+   */
+  async updateSessionTitle(
+    sessionId: string,
+    userId: string,
+    rawTitle: string,
+  ): Promise<{ session: Record<string, unknown>; syncedToAgent: boolean }> {
+    const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+    if (title.length < 1 || title.length > SESSION_TITLE_MAX_LENGTH) {
+      throw new GraphQLError(INVALID_TITLE_MESSAGE, {
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+    }
+
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) });
+    if (!session) {
+      throw new GraphQLError('Session not found');
+    }
+
+    session.title = title;
+    await session.save();
+
+    let syncedToAgent = false;
+    const feature = featuresFromSnapshot(session.agentCapabilities).find(
+      (entry) => entry.id === 'session.setTitle',
+    );
+    if (feature && (feature.status === 'supported' || feature.status === 'partial')) {
+      try {
+        await publish('session:command', {
+          type: 'acp:set-title',
+          sessionId,
+          controllerId: String(session.controllerId),
+          title,
+        });
+        syncedToAgent = true;
+      } catch (err) {
+        logger.warn(
+          { event: 'set-title.publish-failed', sessionId, titleLength: title.length, err },
+          'failed to publish acp:set-title (platform title kept)',
+        );
+      }
+    }
+
+    return { session: this.mapSession(session.toObject()), syncedToAgent };
   }
 
   /** Worktree 提交人实时解析（独立会话）：失败降级 null（沿用容器级 bot），不阻断建会话。 */
@@ -1480,6 +1730,7 @@ export class SessionService {
     const result = await Session.findOneAndDelete({ _id: id, ...actorFilter(userId) });
     if (result) {
       await AcpMessage.deleteMany({ sessionId: id });
+      await SessionPlan.deleteMany({ sessionId: id });
       await SessionInteraction.deleteMany({ sessionId: id });
       await redis.del(`session:${id}:status`);
       return true;
@@ -1792,6 +2043,11 @@ export class SessionService {
         : null,
       // 归档状态（契约 `Session.archived`；不透出 archivedAt 原文）
       archived: Boolean(session.archivedAt),
+      // 分叉来源（可空）与系统提示词快照（可空）；plans 由字段 resolver 读取 sessionplans
+      forkedFromSessionId: session.forkedFromSessionId
+        ? String(session.forkedFromSessionId)
+        : null,
+      systemPrompt: (session as { systemPrompt?: unknown }).systemPrompt ?? null,
       // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）
       controllerWorkspaceId: session.controllerWorkspaceId
         ? String(session.controllerWorkspaceId)
@@ -1821,7 +2077,12 @@ export class SessionService {
       direction: message.direction,
       type: message.type,
       content: message.content,
-      metadata: message.metadata || null,
+      metadata:
+        message.metadata == null
+          ? null
+          : typeof message.metadata === 'string'
+            ? message.metadata
+            : JSON.stringify(message.metadata),
       messageId: (message as any).messageId || null,
       createdAt: (message.createdAt as Date).toISOString(),
     };

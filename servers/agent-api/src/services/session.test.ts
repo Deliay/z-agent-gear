@@ -22,6 +22,22 @@ vi.mock('../models/session-interaction.js', () => ({
   },
 }));
 
+vi.mock('../models/mcp-session-endpoint.js', () => ({
+  McpSessionEndpoint: {
+    findOne: vi.fn().mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(null) }),
+    }),
+    deleteOne: vi.fn(),
+  },
+}));
+
+vi.mock('../models/session-plan.js', () => ({
+  SessionPlan: {
+    find: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     find: vi.fn(),
@@ -160,6 +176,8 @@ const { sessionService, resolveInitialMcpServerIds, resolveInitialCustomMcpServe
 childSpy.mockRestore();
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionPlan } from '../models/session-plan.js';
+import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
@@ -4109,5 +4127,241 @@ describe('SessionService.addMessage parts', () => {
     expect(JSON.parse(doc.metadata as string)).toEqual({
       parts: [{ type: 'audio', data: 'AUDIO', mimeType: 'audio/mpeg' }],
     });
+  });
+});
+
+describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(commitSettingsService.resolveWorktreeCommitter).mockResolvedValue(null);
+    vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({
+      token: 'tok',
+      serverNames: ['agent-session-preview-tools'],
+    } as never);
+    vi.mocked(Controller.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ name: 'dev-machine', defaultMcp: null }),
+    } as never);
+    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ _id: 'ws-1', path: '/home/user/project' }),
+    } as never);
+  });
+
+  it('T-SXPSESS1: systemPrompt trim 后落快照并随 acp:start 下发 canonical（append/纯文本单块）', async () => {
+    vi.mocked(Session.create).mockResolvedValue(mockSessionDoc({ systemPrompt: '角色设定' }) as never);
+
+    const result = await sessionService.create('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'opencode',
+      workspaceId: 'ws-1',
+      systemPrompt: '  角色设定  ',
+    });
+
+    expect(Session.create).toHaveBeenCalledWith(expect.objectContaining({ systemPrompt: '角色设定' }));
+    const startCall = mockRedis.publish.mock.calls
+      .map((call) => String(call[1]))
+      .find((payload) => payload.includes('"acp:start"'));
+    expect(startCall).toBeDefined();
+    expect(JSON.parse(startCall!)).toMatchObject({
+      systemPrompt: { mode: 'append', content: [{ type: 'text', text: '角色设定' }] },
+    });
+    expect(result.systemPrompt).toBe('角色设定');
+  });
+
+  it('T-SXPSESS2: 空串视为未填；超长抛 BAD_USER_INPUT（≤32,000）', async () => {
+    vi.mocked(Session.create).mockResolvedValue(mockSessionDoc() as never);
+    await sessionService.create('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'opencode',
+      workspaceId: 'ws-1',
+      systemPrompt: '   ',
+    });
+    expect(Session.create).toHaveBeenCalledWith(
+      expect.not.objectContaining({ systemPrompt: expect.anything() }),
+    );
+    const startCall = mockRedis.publish.mock.calls
+      .map((call) => String(call[1]))
+      .find((payload) => payload.includes('"acp:start"'));
+    expect(startCall).not.toContain('systemPrompt');
+
+    await expect(
+      sessionService.create('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'opencode',
+        workspaceId: 'ws-1',
+        systemPrompt: 'x'.repeat(32001),
+      }),
+    ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+  });
+
+  it('T-SXPSESS4: fork 建档（标题/来源/继承 cwd 与工作区）并下发 acp:fork', async () => {
+    vi.spyOn(sessionService, 'resolveSessionReadOnlyReason').mockResolvedValue(null);
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        userId: oid('user-1'),
+        controllerId: oid('ctrl-1'),
+        controllerName: 'dev-machine',
+        acpServerType: 'opencode',
+        status: 'idling',
+        title: '源会话',
+        externalSessionId: 'ext-source',
+        cwd: '/home/user/project',
+        controllerWorkspaceId: oid('cws-1'),
+        workspaceId: oid('ws-1'),
+        tenantId: oid('tenant-1'),
+        currentModeId: 'code',
+        currentModelId: 'gpt-5',
+        agentCapabilities: {
+          features: [{ id: 'session.fork', status: 'supported', detail: null }],
+        },
+      }),
+    } as never);
+    vi.mocked(McpSessionEndpoint.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          mcpServerIds: ['mcp-personal'],
+          customMcpServers: [{ id: 'cm-1', name: 'custom-mcp' }],
+        }),
+      }),
+    } as never);
+    vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({
+      token: 'fork-token',
+      serverNames: ['personal-mcp', 'custom-mcp'],
+    } as never);
+    vi.mocked(Session.create).mockResolvedValue(
+      mockSessionDoc({
+        _id: oid('sess-fork'),
+        title: '分叉自 源会话',
+        forkedFromSessionId: oid('sess-source'),
+      }) as never,
+    );
+
+    const result = await sessionService.fork('sess-source', 'user-1');
+
+    expect(Session.create).toHaveBeenCalledWith(expect.objectContaining({
+      title: '分叉自 源会话',
+      forkedFromSessionId: expect.anything(),
+      cwd: '/home/user/project',
+      controllerWorkspaceId: expect.anything(),
+      status: 'creating',
+    }));
+    const forkCall = mockRedis.publish.mock.calls
+      .map((call) => String(call[1]))
+      .find((payload) => payload.includes('"acp:fork"'));
+    expect(forkCall).toBeDefined();
+    expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
+      'sess-fork',
+      'user-1',
+      ['mcp-personal'],
+      undefined,
+      [{ id: 'cm-1', name: 'custom-mcp' }],
+    );
+    expect(JSON.parse(forkCall!)).toMatchObject({
+      sessionId: 'sess-fork',
+      sourceSessionId: 'sess-source',
+      controllerId: 'ctrl-1',
+      modeId: 'code',
+      modelId: 'gpt-5',
+      mcpEndpoint: { token: 'fork-token', serverNames: ['personal-mcp', 'custom-mcp'] },
+    });
+    expect(result.forkedFromSessionId).toBe('sess-source');
+  });
+
+  it('T-SXPSESS5: fork 能力不支持 / 源会话不可用 / 他人会话错误码逐字', async () => {
+    vi.spyOn(sessionService, 'resolveSessionReadOnlyReason').mockResolvedValue(null);
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        controllerId: oid('ctrl-1'),
+        controllerName: 'dev',
+        acpServerType: 'opencode',
+        title: '源',
+        externalSessionId: 'ext-source',
+        cwd: '/tmp',
+        agentCapabilities: {
+          features: [{ id: 'session.fork', status: 'unsupported', detail: '未声明' }],
+        },
+      }),
+    } as never);
+    await expect(sessionService.fork('sess-source', 'user-1')).rejects.toMatchObject({
+      message: 'FORK_UNSUPPORTED',
+      extensions: { code: 'FORK_UNSUPPORTED' },
+    });
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: oid('sess-source'),
+        controllerId: oid('ctrl-1'),
+        controllerName: 'dev',
+        acpServerType: 'opencode',
+        title: '源',
+        externalSessionId: null,
+        cwd: '/tmp',
+        agentCapabilities: { features: [] },
+      }),
+    } as never);
+    await expect(sessionService.fork('sess-source', 'user-1')).rejects.toMatchObject({
+      message: 'FORK_SOURCE_UNAVAILABLE',
+    });
+
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+    await expect(sessionService.fork('other-session', 'user-1')).rejects.toMatchObject({
+      message: 'Session not found',
+    });
+  });
+
+  it('T-SXPSESS7: updateSessionTitle 校验文案逐字 + syncedToAgent 两态（能力门控）', async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(Session.findOne).mockResolvedValue({
+      ...mockSessionDoc({
+        title: '旧标题',
+        status: 'idling',
+        agentCapabilities: { features: [{ id: 'session.setTitle', status: 'supported' }] },
+        save,
+      }),
+    } as never);
+
+    const synced = await sessionService.updateSessionTitle('sess-1', 'user-1', '  新标题  ');
+    expect(save).toHaveBeenCalled();
+    expect(synced.syncedToAgent).toBe(true);
+    expect(String(mockRedis.publish.mock.calls.at(-1)?.[1])).toContain('"acp:set-title"');
+
+    // 能力不支持：仅平台改名，syncedToAgent=false 且不下发 RPC
+    const saveUnsupported = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(Session.findOne).mockResolvedValue({
+      ...mockSessionDoc({
+        _id: oid('sess-2'),
+        title: '旧',
+        status: 'idling',
+        agentCapabilities: { features: [] },
+        save: saveUnsupported,
+      }),
+    } as never);
+    mockRedis.publish.mockClear();
+    const unsupported = await sessionService.updateSessionTitle('sess-2', 'user-1', '新');
+    expect(unsupported.syncedToAgent).toBe(false);
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    await expect(
+      sessionService.updateSessionTitle('sess-1', 'user-1', '   '),
+    ).rejects.toMatchObject({ message: 'title must be 1-200 characters' });
+    await expect(
+      sessionService.updateSessionTitle('sess-1', 'user-1', 'x'.repeat(201)),
+    ).rejects.toMatchObject({ message: 'title must be 1-200 characters' });
+  });
+
+  it('T-SXPSESS9: delete 级联清理 SessionPlan', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ ...mockSessionDoc(), status: 'ended' }),
+    } as never);
+    vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
+    vi.mocked(AcpMessage.deleteMany).mockResolvedValue({} as never);
+    vi.mocked(SessionPlan.deleteMany).mockResolvedValue({} as never);
+    vi.spyOn(mcpEndpointService, 'revokeEndpoint').mockResolvedValue(undefined as never);
+
+    await sessionService.delete('sess-1', 'user-1');
+
+    expect(SessionPlan.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
   });
 });

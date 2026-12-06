@@ -22,6 +22,8 @@ vi.mock('./acp-session-manager.js', () => ({
     setModel: vi.fn(),
     startSession: vi.fn().mockResolvedValue({ success: true }),
     resumeSession: vi.fn().mockResolvedValue({ success: true }),
+    forkSession: vi.fn().mockResolvedValue({ success: true }),
+    setSessionTitle: vi.fn().mockResolvedValue(true),
     cancelGeneration: vi.fn(),
     stopSession: vi.fn(),
     setConfigOption: vi.fn(),
@@ -192,6 +194,7 @@ describe('SessionCommandService', () => {
           undefined,
           undefined,
           undefined,
+          undefined,
         );
       });
     });
@@ -231,6 +234,7 @@ describe('SessionCommandService', () => {
           { modeId: 'code', modelId: 'gpt-5' },
           undefined,
           undefined,
+          undefined,
         );
       });
     });
@@ -264,6 +268,7 @@ describe('SessionCommandService', () => {
           'user-1',
           'opencode',
           '/home/user',
+          undefined,
           undefined,
           undefined,
           undefined,
@@ -1193,7 +1198,7 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
 
       await vi.waitFor(() => {
         expect(acpSessionManager.startSession).toHaveBeenCalledWith(
-          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'], undefined,
+          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'], undefined, undefined,
         );
       });
     });
@@ -1394,5 +1399,103 @@ describe('acp:providers:sync 分发（T-PRVCMD）', () => {
     await vi.waitFor(() => {
       expect(acpSessionManager.markProvidersFallback).toHaveBeenCalledWith('sess-2', 'AGENT_UNAVAILABLE');
     });
+  });
+});
+
+describe('acp:fork / acp:set-title 白名单分发（T-SXPCMD1~2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const mockController = {
+      _id: 'ctrl-1',
+      keyId: { toString: () => 'key-1' },
+      userId: { toString: () => 'user-1' },
+    };
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(mockController),
+    } as never);
+  });
+
+  it('acp:fork 透传 sourceSessionId 与装配载荷到 forkSession', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+    const io = createMockIO();
+    const socket = { id: 'socket-1', emit: vi.fn() };
+    io.sockets.sockets.set('socket-1', socket as never);
+
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:fork',
+      sessionId: 'sess-fork',
+      sourceSessionId: 'sess-source',
+      controllerId: 'ctrl-1',
+      serverType: 'opencode',
+      cwd: '/tmp/repo',
+      additionalDirectories: ['/tmp/extra'],
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.forkSession).toHaveBeenCalledWith(
+        socket,
+        'sess-fork',
+        'sess-source',
+        'ctrl-1',
+        'user-1',
+        'opencode',
+        '/tmp/repo',
+        undefined,
+        undefined,
+        ['/tmp/extra'],
+        undefined,
+      );
+    });
+  });
+
+  it('acp:set-title 只记 title 长度、不透传明文日志', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const testLog = createTestLogger();
+    const service = new SessionCommandService(testLog.logger);
+    service.start(createMockIO() as never);
+
+    const title = '机密标题内容';
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:set-title',
+      sessionId: 'sess-1',
+      title,
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.setSessionTitle).toHaveBeenCalledWith('sess-1', title);
+    });
+    expect(JSON.stringify(testLog.records)).not.toContain(title);
+    expect(testLog.records.find((r) => r.msg === 'setting session title')).toMatchObject({
+      sessionId: 'sess-1',
+      titleLength: title.length,
+    });
+  });
+
+  it('acp:fork 控制器离线：不调用 forkSession', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue(null);
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:fork',
+      sessionId: 'sess-fork',
+      sourceSessionId: 'sess-source',
+      controllerId: 'ctrl-1',
+      serverType: 'opencode',
+      cwd: '/tmp',
+    }));
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(acpSessionManager.forkSession).not.toHaveBeenCalled();
   });
 });

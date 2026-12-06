@@ -2,12 +2,19 @@ import mongoose from 'mongoose';
 import type { Socket } from 'socket.io';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { Session } from '../models/session.js';
+import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { harnessLoginRegistry, type HarnessLoginRegistry } from './harness-login-registry.js';
+import {
+  mergeCompactionUpdate,
+  normalizeNotice,
+  normalizePlanUpdate,
+  toCanonicalPlan,
+} from './session-plan-normalizer.js';
 
 // acp:initial-config:result 入参上限（controller payload 不可信）
 const INITIAL_CONFIG_ERROR_MAX_LENGTH = 200;
@@ -29,7 +36,7 @@ const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
 const CONFIG_OPTION_ID_MAX_LENGTH = 200;
 // session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
 const SESSION_INFO_TITLE_MAX_LENGTH = 200;
-// 能力快照落库体积上限（features 固定 21 项，raw 由 Agent 控制）
+// 能力快照落库体积上限（features 固定 23 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
 
 export interface ProvidersSyncPayload {
@@ -162,7 +169,7 @@ export class ACPSessionManager {
 
   /**
    * 能力快照落库前的体积防护：Agent 可控的 raw（_meta 任意 KV）不得无限放大 Mongo 文档。
-   * 超限时保留 21 项 features（固定体积），仅把 raw 替换为可诊断摘要。
+   * 超限时保留 23 项 features（固定体积），仅把 raw 替换为可诊断摘要。
    */
   private capCapabilitiesSnapshot(snapshot: unknown): unknown {
     try {
@@ -207,6 +214,7 @@ export class ACPSessionManager {
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
     providersSync?: ProvidersSyncPayload,
+    systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> },
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
     let statusAtStart = 'creating';
     const settleStarting = this.trackStarting(sessionId);
@@ -244,6 +252,9 @@ export class ACPSessionManager {
       if (providersSync) {
         startPayload.providersSync = providersSync;
       }
+      if (systemPrompt) {
+        startPayload.systemPrompt = systemPrompt;
+      }
       controllerSocket.emit('acp:start', withTraceMeta(startPayload));
       // 发出即登记 MCP 归属：真实 agent 会在 session/new 期间发起 MCP initialize，
       // 早于 start:result，归属校验需在此时即通过（失败/停止路径负责清理）。
@@ -255,6 +266,61 @@ export class ACPSessionManager {
       this.logger.info({ sessionId, requestId, success: payload.success, error: payload.error }, 'received acp:start:result');
       
       if (payload.success) {
+        await this.completeSessionStart({
+          controllerSocket,
+          sessionId,
+          controllerId,
+          userId,
+          payload,
+        });
+        this.logger.info({ sessionId }, 'session is now idling');
+        return { success: true, externalSessionId: payload.externalSessionId };
+      } else {
+        // Controller explicitly reported failure — keep session with 'ended' status
+        this.unregisterRelayOwner(sessionId);
+        await Session.findByIdAndUpdate(sessionId, { status: 'ended', endedAt: new Date() });
+        await this.publishStatus(sessionId, 'ended');
+        this.logger.info({ sessionId, error: payload.error }, 'session ended by controller');
+        return { success: false, error: payload.error };
+      }
+    } catch (error) {
+      this.logger.error({ sessionId, err: error }, 'error starting session');
+      await this.cleanupFailedSession(sessionId, statusAtStart);
+      return { success: false, error: (error as Error).message };
+    } finally {
+      settleStarting();
+    }
+  }
+
+
+  /**
+   * start / fork 成功后的统一收敛：会话映射、Session 落库、缓存、idling 推送与排队补发。
+   * 两个入口共用，避免字段集漂移（fork 的 acp:fork:result 与 acp:start:result 同形状）。
+   */
+  private async completeSessionStart(params: {
+    controllerSocket: Socket;
+    sessionId: string;
+    controllerId: string;
+    userId: string;
+    payload: {
+      success: boolean;
+      error?: string;
+      externalSessionId?: string;
+      modes?: Array<{ id: string; name: string; description?: string }>;
+      currentModeId?: string;
+      currentModel?: { id: string; name: string; provider?: string };
+      availableModels?: Array<{ id: string; name: string; provider?: string }>;
+      currentModelId?: string;
+      configOptions?: Array<Record<string, unknown>>;
+      promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean };
+      agentInfo?: { name: string; version?: string };
+      authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>;
+      supportsAdditionalDirectories?: boolean;
+      capabilities?: Record<string, unknown>;
+      providerAccessMode?: 'protocol' | 'file-sync' | 'fallback';
+    };
+  }): Promise<void> {
+    const { controllerSocket, sessionId, controllerId, userId, payload } = params;
         // Store session mapping
         this.sessions.set(sessionId, {
           controllerSocket,
@@ -328,23 +394,7 @@ export class ACPSessionManager {
           );
         }
 
-        this.logger.info({ sessionId }, 'session is now idling');
-        return { success: true, externalSessionId: payload.externalSessionId };
-      } else {
-        // Controller explicitly reported failure — keep session with 'ended' status
-        this.unregisterRelayOwner(sessionId);
-        await Session.findByIdAndUpdate(sessionId, { status: 'ended', endedAt: new Date() });
-        await this.publishStatus(sessionId, 'ended');
-        this.logger.info({ sessionId, error: payload.error }, 'session ended by controller');
-        return { success: false, error: payload.error };
-      }
-    } catch (error) {
-      this.logger.error({ sessionId, err: error }, 'error starting session');
-      await this.cleanupFailedSession(sessionId, statusAtStart);
-      return { success: false, error: (error as Error).message };
-    } finally {
-      settleStarting();
-    }
+
   }
 
   private async cleanupFailedSession(sessionId: string, previousStatus: string): Promise<void> {
@@ -354,6 +404,7 @@ export class ACPSessionManager {
     if (previousStatus === 'creating' || previousStatus === 'connecting') {
       this.logger.info({ sessionId, previousStatus }, 'removing failed session');
       await AcpMessage.deleteMany({ sessionId });
+      await SessionPlan.deleteMany({ sessionId });
       await Session.findByIdAndDelete(sessionId);
       await this.publishStatus(sessionId, 'removed');
     } else {
@@ -475,6 +526,33 @@ export class ACPSessionManager {
       return;
     }
 
+    // 计划状态独立存储（D12）：v1 `plan` / v2 `plan_update`/`plan_removed` 归一为 SessionPlan，
+    // **不写 AcpMessage**（计划不走消息流），经 `session:plan` 通道广播。
+    const sessionUpdateKind = message.sessionUpdate as string;
+    if (
+      sessionUpdateKind === 'plan' ||
+      sessionUpdateKind === 'plan_update' ||
+      sessionUpdateKind === 'plan_removed'
+    ) {
+      await this.handlePlanChange(sessionId, message);
+      return;
+    }
+
+    // 上下文压缩（D13）：稳定键 `compaction:{compactionId}` upsert（patch 三态 + chunk 合并）。
+    if (
+      sessionUpdateKind === 'compaction_update' ||
+      sessionUpdateKind === 'compaction_summary_chunk'
+    ) {
+      await this.handleCompactionUpdate(sessionId, message);
+      return;
+    }
+
+    // 系统通知（D14）：追加式落库 + 广播（不污染助手消息）。
+    if (sessionUpdateKind === 'notice') {
+      await this.handleNotice(sessionId, message);
+      return;
+    }
+
     const rawContent = message;
     const messageId = (message as Record<string, unknown>).messageId as string | undefined;
 
@@ -548,6 +626,129 @@ export class ACPSessionManager {
       ...(messageId ? { messageId } : {}),
       createdAt: (doc.createdAt as Date).toISOString(),
     });
+  }
+
+  /**
+   * 计划状态归一（SessionPlan 写方唯一）：upsert 原位替换 / remove 删除，
+   * 变更经 Redis `session:plan`（`plan:upsert` / `plan:remove`）广播。
+   */
+  private async handlePlanChange(sessionId: string, message: SessionUpdate): Promise<void> {
+    const mutation = normalizePlanUpdate(message);
+    if (!mutation) return;
+
+    if (mutation.type === 'remove') {
+      const deleted = await SessionPlan.findOneAndDelete({ sessionId, planId: mutation.planId });
+      if (!deleted) return;
+      await publish('session:plan', {
+        type: 'plan:remove',
+        sessionId,
+        planId: mutation.planId,
+      });
+      this.logger.debug(
+        { event: 'plan.removed', sessionId, planId: mutation.planId },
+        'session plan removed',
+      );
+      return;
+    }
+
+    const doc = await SessionPlan.findOneAndUpdate(
+      { sessionId, planId: mutation.planId },
+      {
+        $set: {
+          planType: mutation.planType,
+          entries: mutation.entries,
+          content: mutation.content,
+          path: mutation.path,
+          raw: mutation.raw,
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+    const record = (doc ?? {}) as unknown as Record<string, unknown>;
+    const plan = toCanonicalPlan(record, mutation, record.updatedAt);
+    await publish('session:plan', { type: 'plan:upsert', sessionId, plan });
+    this.logger.debug(
+      { event: 'plan.upserted', sessionId, planId: plan.planId, planType: plan.planType },
+      'session plan upserted',
+    );
+  }
+
+  /**
+   * 压缩快照 upsert（稳定键 `compaction:{compactionId}`）：patch 三态 + chunk 有序合并，
+   * 每次变更广播 `session:message`（type=compaction）。
+   */
+  private async handleCompactionUpdate(sessionId: string, message: SessionUpdate): Promise<void> {
+    const record = message as Record<string, unknown>;
+    const compactionId = typeof record.compactionId === 'string' ? record.compactionId : '';
+    if (!compactionId) return;
+    const messageId = `compaction:${compactionId}`;
+
+    const existing = (await AcpMessage.findOne({
+      sessionId,
+      messageId,
+      direction: 'output',
+    }).lean()) as { content?: unknown } | null;
+    const content = mergeCompactionUpdate(existing?.content, message);
+    if (!content) return;
+
+    const doc = await AcpMessage.findOneAndUpdate(
+      {
+        sessionId,
+        messageId,
+        direction: 'output',
+        'content.sessionUpdate': 'compaction_update',
+      },
+      {
+        $set: {
+          type: 'compaction',
+          content,
+          messageId,
+          metadata: { compactionId, status: content.status },
+        },
+      },
+      { upsert: true, new: true },
+    );
+    const saved = doc.toObject() as Record<string, unknown>;
+    await this.publishMessage(sessionId, {
+      id: (saved._id as mongoose.Types.ObjectId).toString(),
+      direction: 'output',
+      type: 'compaction',
+      content: JSON.stringify(content),
+      metadata: { compactionId, status: content.status },
+      messageId,
+      createdAt: (saved.createdAt as Date).toISOString(),
+    });
+    this.logger.debug(
+      { event: 'compaction.upserted', sessionId, compactionId, status: content.status },
+      'compaction snapshot upserted',
+    );
+  }
+
+  /** 系统通知追加式落库（不设稳定键）+ 广播 `session:message`（type=notice）。 */
+  private async handleNotice(sessionId: string, message: SessionUpdate): Promise<void> {
+    const content = normalizeNotice(message);
+    if (!content) return;
+
+    const doc = await AcpMessage.create({
+      sessionId,
+      direction: 'output',
+      type: 'notice',
+      content,
+      metadata: { severity: content.severity },
+    });
+    const saved = doc.toObject() as Record<string, unknown>;
+    await this.publishMessage(sessionId, {
+      id: (saved._id as mongoose.Types.ObjectId).toString(),
+      direction: 'output',
+      type: 'notice',
+      content: JSON.stringify(content),
+      metadata: { severity: content.severity },
+      createdAt: (saved.createdAt as Date).toISOString(),
+    });
+    this.logger.debug(
+      { event: 'notice.recorded', sessionId, severity: content.severity },
+      'notice recorded',
+    );
   }
 
   async stopSession(sessionId: string, reason: string): Promise<void> {
@@ -921,6 +1122,142 @@ export class ACPSessionManager {
       settleStarting();
     }
   }
+
+  /**
+   * 会话分叉编排（D4/D5）：复用 acp:start 编排，源 `externalSessionId` 经 Redis → Mongo 回落解析，
+   * 以 `acp:fork`（acp:start 同构 + sourceSessionId + forkFromExternalSessionId）下发；
+   * 失败统一 `cleanupFailedSession`（删 Session/AcpMessage/SessionPlan + removed），零残留。
+   */
+  async forkSession(
+    controllerSocket: Socket,
+    sessionId: string,
+    sourceSessionId: string,
+    controllerId: string,
+    userId: string,
+    serverType: string,
+    cwd: string,
+    mcpEndpoint?: { token: string; serverNames: string[] },
+    initial?: { modeId?: string; modelId?: string },
+    additionalDirectories?: string[],
+    providersSync?: ProvidersSyncPayload,
+  ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
+    let statusAtStart = 'creating';
+    const settleStarting = this.trackStarting(sessionId);
+    try {
+      const session = await Session.findById(sessionId).lean();
+      statusAtStart = session?.status ?? 'creating';
+
+      const forkFromExternalSessionId = await this.getExternalSessionId(sourceSessionId);
+      if (!forkFromExternalSessionId) {
+        this.logger.warn(
+          { event: 'fork.source_unavailable', sessionId, sourceSessionId },
+          'fork source external session id unavailable',
+        );
+        await this.cleanupFailedSession(sessionId, statusAtStart);
+        return { success: false, error: 'FORK_SOURCE_UNAVAILABLE' };
+      }
+
+      await Session.findByIdAndUpdate(sessionId, { status: 'connecting' });
+      await this.publishStatus(sessionId, 'connecting');
+
+      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      const forkPayload: Record<string, unknown> = {
+        requestId,
+        sessionId,
+        sourceSessionId,
+        forkFromExternalSessionId,
+        serverType,
+        cwd,
+      };
+      if (mcpEndpoint) forkPayload.mcpEndpoint = mcpEndpoint;
+      if (initial?.modeId) forkPayload.modeId = initial.modeId;
+      if (initial?.modelId) forkPayload.modelId = initial.modelId;
+      if (additionalDirectories && additionalDirectories.length > 0) {
+        forkPayload.additionalDirectories = additionalDirectories;
+      }
+      if (providersSync) forkPayload.providersSync = providersSync;
+
+      this.logger.info(
+        { event: 'fork.started', sessionId, sourceSessionId, controllerId },
+        'starting ACP fork session',
+      );
+      controllerSocket.emit('acp:fork', withTraceMeta(forkPayload));
+      this.registerRelayOwner(sessionId, controllerId);
+
+      const payload = await this.registerPendingRequest(
+        controllerSocket,
+        requestId,
+        sessionId,
+        statusAtStart,
+        30000,
+        'ACP fork timeout',
+      );
+
+      if (payload.success) {
+        await this.completeSessionStart({ controllerSocket, sessionId, controllerId, userId, payload });
+        this.logger.info({ event: 'fork.created', sessionId, sourceSessionId }, 'fork session created');
+        return { success: true, externalSessionId: payload.externalSessionId };
+      }
+
+      this.logger.error(
+        { event: 'fork.failed', sessionId, sourceSessionId, err: payload.error },
+        'fork session failed',
+      );
+      await this.cleanupFailedSession(sessionId, statusAtStart);
+      return { success: false, error: payload.error };
+    } catch (error) {
+      this.logger.error({ event: 'fork.failed', sessionId, sourceSessionId, err: error }, 'error forking session');
+      await this.cleanupFailedSession(sessionId, statusAtStart);
+      return { success: false, error: (error as Error).message };
+    } finally {
+      settleStarting();
+    }
+  }
+
+  /**
+   * 标题回写（best-effort）：能力门控由 agent-api 决策后经 `acp:set-title` 下发；
+   * 回执归一化值 ≠ 当前值才写库 + 推送（同值幂等防环），失败仅 warn 不回滚。
+   */
+  async setSessionTitle(sessionId: string, title: string): Promise<boolean> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    session.controllerSocket.emit('acp:set-title', withTraceMeta({ sessionId, title }));
+    return true;
+  }
+
+  /** `acp:set-title:result` 消费：归一化收敛（防环幂等），失败仅告警。 */
+  async handleSetTitleResult(data: {
+    sessionId?: unknown;
+    success?: unknown;
+    title?: unknown;
+    error?: unknown;
+  }): Promise<void> {
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    if (!sessionId || typeof data.success !== 'boolean') {
+      this.logger.warn({ sessionId }, 'invalid set-title result ignored');
+      return;
+    }
+    if (!data.success) {
+      this.logger.warn(
+        { event: 'set-title.failed', sessionId, err: data.error },
+        'acp set-title failed (platform title kept)',
+      );
+      return;
+    }
+    const normalized =
+      typeof data.title === 'string' ? data.title.trim().slice(0, SESSION_INFO_TITLE_MAX_LENGTH) : '';
+    if (!normalized) return;
+
+    const current = await Session.findById(sessionId).lean();
+    if (!current) return;
+    if ((current as { title?: unknown }).title === normalized) return;
+
+    await Session.findByIdAndUpdate(sessionId, { title: normalized });
+    const currentStatus = await this.getCurrentSessionStatus(sessionId);
+    await this.publishStatus(sessionId, currentStatus, undefined, { title: normalized });
+    this.logger.info({ event: 'set-title.synced', sessionId, titleLength: normalized.length }, 'agent title applied');
+  }
+
 
   async getExternalSessionId(sessionId: string): Promise<string | null> {
     // Check Redis cache first
@@ -1446,6 +1783,19 @@ export class ACPSessionManager {
         pending.resolve(payload);
       } else {
         this.logger.warn({ requestId: payload.requestId }, 'dispatcher: unknown requestId (ignoring)');
+        this.reapLateResultOrphan(socket, payload);
+      }
+    });
+
+    socket.on('acp:fork:result', (payload: { requestId: string; sessionId: string; success: boolean }) => {
+      const pending = dispatcher.get(payload.requestId);
+      if (pending) {
+        clearTimeout(pending.timeout);
+        dispatcher.delete(payload.requestId);
+        this.logger.info({ requestId: payload.requestId, sessionId: pending.sessionId, success: payload.success }, 'dispatcher resolved fork result');
+        pending.resolve(payload as never);
+      } else {
+        this.logger.warn({ requestId: payload.requestId }, 'dispatcher: unknown fork requestId (ignoring)');
         this.reapLateResultOrphan(socket, payload);
       }
     });

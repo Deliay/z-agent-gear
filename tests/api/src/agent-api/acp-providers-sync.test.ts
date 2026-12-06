@@ -150,7 +150,7 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
       async () => {
         const body = await readSession(sessionId);
         const features = body.data?.session?.features ?? [];
-        expect(features.length).toBe(21);
+        expect(features.length).toBe(23);
         expect(features.find((feature) => feature.id === 'providers.manage')?.status).toBe(
           'supported',
         );
@@ -494,7 +494,7 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
     expect(dbSession?.modelAccessMode).toBe('protocol');
   });
 
-  it('API-PRV2: 会话能力快照固定 21 项且含 providers.manage', async () => {
+  it('API-PRV2: 会话能力快照固定 23 项且含 providers.manage', async () => {
     const sessionId = await createSession();
     await waitForCapabilities(sessionId);
     const body = await readSession(sessionId);

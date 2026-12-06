@@ -7,6 +7,8 @@ const mode = modeArg ? modeArg.slice('--mode='.length) : 'v2';
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 const providersMode = process.env.FAKE_PROVIDERS_MODE ?? 'ok';
+const forkMode = process.env.FAKE_FORK_MODE ?? 'ok';
+const setTitleMode = process.env.FAKE_SET_TITLE_MODE ?? 'ok';
 const configuredProviders = new Map();
 
 let nextReqId = 1;
@@ -64,7 +66,10 @@ rl.on('line', async (line) => {
         result: {
           protocolVersion: 1,
           agentInfo: { name: 'fake-v1-agent', version: '1.0.0' },
-          agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, delete: {} } },
+          agentCapabilities: {
+            loadSession: true,
+            sessionCapabilities: { resume: {}, delete: {}, fork: {}, title: {}, systemPrompt: {} },
+          },
           authMethods: [],
         },
       });
@@ -94,6 +99,9 @@ rl.on('line', async (line) => {
             prompt: { image: true },
             delete: {},
             additionalDirectories: {},
+            fork: {},
+            title: {},
+            systemPrompt: {},
           },
           providers: {},
         },
@@ -159,6 +167,33 @@ rl.on('line', async (line) => {
         ],
       },
     });
+    return;
+  }
+
+  if (method === 'session/fork') {
+    if (forkMode === 'timeout') return;
+    if (forkMode === 'reject') {
+      send({ jsonrpc: '2.0', id, error: { code: -32002, message: 'source session not found' } });
+      return;
+    }
+    // 断言 mcpServers 非空：分叉必须继承 MCP 装配（空数组即拒绝，防回归）
+    if (!Array.isArray(params?.mcpServers) || params.mcpServers.length === 0) {
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'mcpServers must be inherited for fork' } });
+      return;
+    }
+    send({ jsonrpc: '2.0', id, result: { sessionId: 'v2-forked-1', configOptions: [] } });
+    return;
+  }
+
+  if (method === 'session/set_title') {
+    if (setTitleMode === 'timeout') return;
+    if (setTitleMode === 'reject') {
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'invalid title' } });
+      return;
+    }
+    const requested = typeof params?.title === 'string' ? params.title : '';
+    const stored = setTitleMode === 'normalize' ? requested.trim().toUpperCase() : requested.trim();
+    send({ jsonrpc: '2.0', id, result: { title: stored } });
     return;
   }
 
@@ -277,6 +312,52 @@ rl.on('line', async (line) => {
         });
         notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
       }, 250);
+      return;
+    }
+
+    if (text.includes('plan-multi')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, {
+        sessionUpdate: 'plan_update',
+        plan: {
+          type: 'items',
+          planId: 'plan-a',
+          entries: [{ content: '实现后端', priority: 'high', status: 'in_progress' }],
+        },
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'plan_update',
+        plan: { type: 'markdown', planId: 'plan-b', content: '# Plan B', path: '/tmp/plan-b.md' },
+      });
+      notifyUpdate(sid, { sessionUpdate: 'plan_removed', planId: 'plan-a' });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    if (text.includes('compaction')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, { sessionUpdate: 'compaction_update', compactionId: 'cmp-1', status: 'in_progress' });
+      notifyUpdate(sid, {
+        sessionUpdate: 'compaction_summary_chunk',
+        compactionId: 'cmp-1',
+        content: { type: 'text', text: 'summary-part-1' },
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'compaction_summary_chunk',
+        compactionId: 'cmp-1',
+        content: { type: 'text', text: '-part-2' },
+      });
+      notifyUpdate(sid, { sessionUpdate: 'compaction_update', compactionId: 'cmp-1', status: 'completed' });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    if (text.includes('notice')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, { sessionUpdate: 'notice', severity: 'info', title: 'Info', description: 'hello' });
+      notifyUpdate(sid, { sessionUpdate: 'notice', severity: 'warning', title: 'Warning' });
+      notifyUpdate(sid, { sessionUpdate: 'notice', severity: 'weird', title: 'Unknown' });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
       return;
     }
 

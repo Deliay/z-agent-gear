@@ -143,6 +143,7 @@ auth  *.auth  entries[*].auth  *.entries[*].auth  *.entries[*].auth.value
                              # GatewayProviderSpec.entries[].auth.value（会话级 Token 嵌套形态）
 *.token  *.password  *.secret  *.apiKey  *.authorization
 *.newToken  *.input.value  *.input.newToken   # D4：Valut/自定义 MCP 契约入参嵌套形态（禁止裸 *.value）
+systemPrompt  *.systemPrompt                   # 系统提示词内容禁入日志明文（仅记 systemPromptLength）
 secrets  secrets.*
 err.config.headers.authorization
 ```
