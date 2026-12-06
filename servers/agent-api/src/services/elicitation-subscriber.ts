@@ -23,6 +23,8 @@ interface ElicitationRequestData {
   requestedSchema?: { title?: string } & Record<string, unknown>;
   elicitationId?: string;
   url?: string;
+  /** 请求级子会话作用域（D10） */
+  scopeSessionId?: string;
   _meta?: unknown;
 }
 

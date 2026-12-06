@@ -212,8 +212,8 @@ describe('ACP Real OpenCode Capability Snapshot', () => {
     const session = await waitForSession(sessionId, authToken);
     expect(session.agentCapabilities).not.toBeNull();
     expect(session.agentCapabilities.raw.agentCapabilities.sessionCapabilities).toBeDefined();
-    // 契约固定 21 项（含 providers.manage）：!=21 即红
-    expect(session.features).toHaveLength(21);
+    // 契约固定 25 项（含 session.setTitle/systemPrompt/providers.manage/subagents.native/terminal.stream）：!=25 即红
+    expect(session.features).toHaveLength(25);
 
     const byId = new Map<string, any>(session.features.map((f: any) => [f.id, f]));
     expect(byId.get('session.load')?.status).toBe('supported');

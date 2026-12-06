@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
-import { Clock, Copy, ShieldAlert } from 'lucide-react';
+import { ArrowUpRight, Clock, Copy, ShieldAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -27,6 +27,10 @@ interface InteractionCardProps {
   interaction: SessionInteractionData;
   /** 提交成功（服务端 CAS 命中）后通知容器 refetch，覆盖为权威状态 */
   onResponded?: () => void;
+  /** 归属子会话展示名（PRD 功能点 6 标注）；null/缺省表示主会话 */
+  subagentName?: string | null;
+  /** 跳转对应子会话钻取 */
+  onOpenSubagent?: (subagentId: string) => void;
 }
 
 const SUMMARY_MAX_LENGTH = 200;
@@ -145,7 +149,7 @@ function useRemainingMs(expiresAt: string | null, active: boolean): number | nul
  *
  * 容器携带 `data-interaction-id` 供通知弹窗/Banner 滚动定位。
  */
-export default function InteractionCard({ interaction, onResponded }: InteractionCardProps) {
+export default function InteractionCard({ interaction, onResponded, subagentName, onOpenSubagent }: InteractionCardProps) {
   const [responding, setResponding] = useState(false);
   const [respondElicitation] = useMutation<RespondElicitationMutation>(RESPOND_ELICITATION);
   const [respondPermission] = useMutation<RespondPermissionMutation>(RESPOND_PERMISSION);
@@ -264,6 +268,18 @@ export default function InteractionCard({ interaction, onResponded }: Interactio
             ? '需要执行权限确认'
             : interaction.message || 'Agent 请求输入'}
         </span>
+        {interaction.subagentId && (
+          <button
+            type="button"
+            data-testid="interaction-subagent-source"
+            onClick={() => onOpenSubagent?.(interaction.subagentId as string)}
+            title="跳转到该子会话"
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-xs text-info-text transition-colors hover:bg-info/15"
+          >
+            <span className="min-w-0 truncate">来自子会话：{subagentName || '子会话'}</span>
+            <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
+          </button>
+        )}
         <span
           data-testid="interaction-status"
           className={`shrink-0 rounded-full border px-2 py-0.5 text-xs font-medium ${statusBadgeClass(effectiveStatus, rejectedSelection)}`}

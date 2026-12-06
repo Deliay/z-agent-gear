@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitBranch, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench } from 'lucide-react';
+import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
@@ -99,12 +99,31 @@ interface SessionHeaderProps {
   wideEnoughForHorizontal?: boolean;
   /** 所属工作区名称（契约未下发时以工作目录末段兜底） */
   workspaceName?: string | null;
+  /** 顶栏就地改名（返回 Agent 归一化后的标题；不传则不渲染编辑入口） */
+  onRenameTitle?: (title: string) => Promise<{ title: string; syncedToAgent: boolean } | null>;
+  /** 分叉会话（能力门控由本组件按 session.fork 判定；不传则不渲染入口） */
+  onFork?: () => void | Promise<void>;
+  /** 分叉进行中（按钮禁用） */
+  forking?: boolean;
+  /** 分叉来源会话 id（分叉会话才有；用于展示「分叉自 …」） */
+  forkedFromSessionId?: string | null;
+  /** 分叉来源会话标题（源会话不可读时为 null，降级为「分叉自 会话」） */
+  forkedFromTitle?: string | null;
 }
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal }: SessionHeaderProps) {
+const TITLE_MAX_LENGTH = 200;
+
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [savingTitle, setSavingTitle] = useState(false);
+  const titleText = session?.title || session?.controllerName || '会话';
+  // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
+  const showFork = Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
   // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
   // （D9：已认证但 authMethods 非空仍可登出；「未登录 / 已认证」持久可见）
   const effectiveAuthMethods = authMethods ?? session?.authMethods ?? [];
@@ -133,13 +152,96 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
 
+  const startTitleEdit = () => {
+    if (!onRenameTitle) return;
+    setTitleDraft(titleText);
+    setTitleError(null);
+    setEditingTitle(true);
+  };
+
+  const cancelTitleEdit = () => {
+    setEditingTitle(false);
+    setTitleError(null);
+  };
+
+  const submitTitleEdit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onRenameTitle) return;
+    const next = titleDraft.trim();
+    if (!next) {
+      setTitleError('标题不能为空');
+      return;
+    }
+    if (next.length > TITLE_MAX_LENGTH) {
+      setTitleError(`标题不能超过 ${TITLE_MAX_LENGTH} 个字符`);
+      return;
+    }
+    setSavingTitle(true);
+    setTitleError(null);
+    try {
+      const result = await onRenameTitle(next);
+      if (!result) {
+        setTitleError('改名失败，请重试');
+        return;
+      }
+      // 以 Agent 归一化后的标题为准（平台改名已即时生效，同步失败不阻断）
+      setEditingTitle(false);
+    } catch (error) {
+      setTitleError((error as Error).message || '改名失败，请重试');
+    } finally {
+      setSavingTitle(false);
+    }
+  };
+
   return (
     <div className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border bg-card/70 px-4 backdrop-blur-xs md:h-12" data-testid="session-header">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         {isMobile && <MobileBackButton to="/sessions" />}
-        <h1 className="min-w-0 shrink truncate text-base font-semibold md:min-w-[10rem]" data-testid="session-title">
-          {session?.title || session?.controllerName || '会话'}
-        </h1>
+        {editingTitle ? (
+          <form onSubmit={submitTitleEdit} className="flex min-w-0 flex-1 items-center gap-1.5">
+            <input
+              autoFocus
+              value={titleDraft}
+              onChange={(event) => setTitleDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  cancelTitleEdit();
+                }
+              }}
+              aria-label="会话标题"
+              data-testid="session-title-input"
+              maxLength={TITLE_MAX_LENGTH}
+              className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            <Button type="submit" size="sm" disabled={savingTitle} className="h-7 shrink-0 px-2 text-xs">
+              {savingTitle ? '保存中…' : '保存'}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={cancelTitleEdit} className="h-7 shrink-0 px-2 text-xs">
+              取消
+            </Button>
+            {titleError && (
+              <span role="alert" data-testid="session-title-error" className="shrink-0 text-xs text-destructive-text">
+                {titleError}
+              </span>
+            )}
+          </form>
+        ) : (
+          <h1 className="min-w-0 shrink truncate text-base font-semibold md:min-w-[10rem]" data-testid="session-title">
+            {onRenameTitle ? (
+              <button
+                type="button"
+                onClick={startTitleEdit}
+                title="点击修改会话标题"
+                className="max-w-full truncate text-left hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {titleText}
+              </button>
+            ) : (
+              titleText
+            )}
+          </h1>
+        )}
         <span
           data-testid="session-status-badge"
           role="status"
@@ -164,6 +266,16 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
         {session?.archived && (
           <span data-testid="session-archived-badge" className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
             已归档
+          </span>
+        )}
+        {forkedFromSessionId && (
+          <span
+            data-testid="session-forked-from"
+            title={forkedFromTitle ?? undefined}
+            className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-xs text-muted-foreground"
+          >
+            <GitFork className="size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
           </span>
         )}
         {hasAuthMethods && (
@@ -276,6 +388,16 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Info className="size-4" />
               能力清单
             </DropdownMenuItem>
+            {showFork && (
+              <DropdownMenuItem
+                data-testid="overflow-fork"
+                onClick={() => void onFork?.()}
+                disabled={forking}
+              >
+                {forking ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />}
+                {forking ? '分叉中...' : '分叉会话'}
+              </DropdownMenuItem>
+            )}
             {showSplitOptions && (
               <>
                 <DropdownMenuSeparator />
@@ -489,6 +611,24 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             className="size-7 text-muted-foreground hover:text-foreground"
           >
             <Download className="size-3.5" />
+          </Button>
+        )}
+        {showFork && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="分叉会话"
+            title="分叉会话"
+            onClick={() => void onFork?.()}
+            disabled={forking}
+            data-testid="session-fork"
+            className="size-7 text-muted-foreground hover:text-foreground"
+          >
+            {forking ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <GitFork className="size-3.5" />
+            )}
           </Button>
         )}
         {onArchiveToggle && (

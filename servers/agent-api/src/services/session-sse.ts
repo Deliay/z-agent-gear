@@ -117,6 +117,7 @@ export class SessionSSEService {
       // 读取快照（history + 最新 session）后再连续写出：两次 write 之间不得有 await，
       // 否则被拆成多个 TCP chunk，客户端首次 read 可能只拿到 history（API 契约/用例依赖）。
       const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
+      const subagents = await sessionService.getSubagents(sessionId, userId);
       // 注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
       const latest = (await sessionService.findById(sessionId, userId)) ?? session;
       const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
@@ -132,6 +133,8 @@ export class SessionSSEService {
 
       res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
       res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
+      // 子会话树初态快照：恒发（空数组 = 无原生子会话，前端据此降级启发式卡片）
+      res.write(`data: ${JSON.stringify({ type: 'subagents', data: subagents })}\n\n`);
 
       // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
       // 保证晚订阅客户端最终拿到最新标题（不依赖前端比较时间）。
@@ -144,23 +147,40 @@ export class SessionSSEService {
       // Subscribe to global message channel and filter by sessionId
       const redis = getRedisClient();
       subscriber = redis.duplicate();
-      await subscriber.subscribe('session:message');
+      await subscriber.subscribe('session:message', 'session:subagent');
+      await subscriber.subscribe('session:plan');
       await subscriber.subscribe('session:terminal');
 
       subscriber.on('message', (channel, message) => {
-        if (channel === 'session:message') {
-          try {
+        try {
+          if (channel === 'session:message') {
             const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
             if (data.sessionId === sessionId) {
               res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
             }
-          } catch {
-            // ignore parse errors
-          }
-          return;
-        }
-        if (channel === 'session:terminal') {
-          try {
+          } else if (channel === 'session:subagent') {
+            const data = JSON.parse(message) as { sessionId: string; subagent: Record<string, unknown> };
+            if (data.sessionId === sessionId) {
+              res.write(`data: ${JSON.stringify({ type: 'subagent', data: data.subagent })}\n\n`);
+            }
+          } else if (channel === 'session:plan') {
+            const data = JSON.parse(message) as {
+              type?: string;
+              sessionId?: string;
+              plan?: Record<string, unknown>;
+              planId?: string;
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.type === 'plan:upsert' && data.plan) {
+              res.write(
+                `data: ${JSON.stringify({ type: 'plan:changed', data: { sessionId, plan: data.plan } })}\n\n`,
+              );
+            } else if (data.type === 'plan:remove' && typeof data.planId === 'string') {
+              res.write(
+                `data: ${JSON.stringify({ type: 'plan:removed', data: { sessionId, planId: data.planId } })}\n\n`,
+              );
+            }
+          } else if (channel === 'session:terminal') {
             const data = JSON.parse(message) as {
               sessionId?: string;
               type?: string;
@@ -196,9 +216,9 @@ export class SessionSSEService {
               }
             }
             // cancel-result 与 update 同语义：controller-api 已同步发布 update，无需重复下发。
-          } catch {
-            // ignore parse errors
           }
+        } catch {
+          // ignore parse errors
         }
       });
 
@@ -331,6 +351,7 @@ export class SessionSSEService {
     }
   }
 
+  /** 子会话节点快照增量 upsert（SSE `subagent`） */
   broadcastStatus(sessionId: string, status: string, error?: string, extra?: Record<string, unknown>): void {
     const payload: Record<string, unknown> = { sessionId, status };
     if (error) payload.error = error;

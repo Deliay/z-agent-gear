@@ -8,6 +8,7 @@ import { CONTROLLER_VERSION } from '../../version.js';
 import { extractConfigOptions } from './config-helpers.js';
 import type {
   AcpAdapterCallbacks,
+  AcpForkSessionParams,
   AcpInitializeResult,
   AcpLoadSessionResult,
   AcpNewSessionParams,
@@ -24,6 +25,7 @@ import type {
   SessionConfigOptionData,
   SessionTerminalPatch,
 } from './types.js';
+import { normalizeAgentTitle } from './types.js';
 
 const log = rootLogger.child({ component: 'acp-v2-adapter' });
 
@@ -51,16 +53,21 @@ export function toWireApi(api: GatewayProviderApi): acpV2Unstable.LlmProtocol {
 }
 
 const IGNORED_PHASE2_UPDATES = new Set<string>([
-  'subagent_update',
-  'session_message',
-  'session_message_chunk',
+  'prompt_suggestions_update',
+  'cursor_update',
+]);
+
+/**
+ * 会话体验增强变体（计划/压缩/通知）：wire 形状**保真透传**（归一在 controller-api 持久化层）。
+ * v1 与 v2 同形，平台侧不重写载荷。
+ */
+const SESSION_EXPERIENCE_UPDATES = new Set<string>([
+  'plan',
   'plan_update',
   'plan_removed',
   'compaction_update',
   'compaction_summary_chunk',
   'notice',
-  'prompt_suggestions_update',
-  'cursor_update',
 ]);
 
 function normalizeTerminalPatch(update: acpV2.TerminalUpdate): SessionTerminalPatch {
@@ -144,6 +151,8 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
   private connection: acpV2.ClientConnection | null = null;
   private callbacks: AcpAdapterCallbacks | null = null;
   private initReady: Promise<void> = Promise.resolve();
+  /** 主 ACP 会话 id：通知级 sessionId 与之相等时表示「主会话流」而非子会话 scope。 */
+  private acpSessionId: string | null = null;
 
   constructor(initializeResult: AcpInitializeResult) {
     this.initializeResult = initializeResult;
@@ -225,11 +234,16 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       })
       .onRequest(acpV2.methods.client.session.requestPermission, async ({ params }) => {
         const normalized = normalizePermissionSubject(params);
-        const res = await callbacks.onRequestPermission(normalized);
+        const scope = this.scopeFor(params.sessionId);
+        const res = await callbacks.onRequestPermission(normalized, scope);
         return res as unknown as acpV2.RequestPermissionResponse;
       })
       .onRequest(acpV2.methods.client.elicitation.create, async ({ params }) => {
-        const res = await callbacks.onCreateElicitation(params);
+        const scopeSessionId =
+          'sessionId' in params && typeof params.sessionId === 'string'
+            ? params.sessionId
+            : undefined;
+        const res = await callbacks.onCreateElicitation(params, this.scopeFor(scopeSessionId));
         return res as unknown as acpV2.CreateElicitationResponse;
       })
       .onNotification(acpV2.methods.client.elicitation.complete, async ({ params }) => {
@@ -264,9 +278,19 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     return this.connection;
   }
 
+  /** 通知级/请求级 sessionId 归一化：主 ACP 会话 id 不携带 scope（= 主会话流）。 */
+  private scopeFor(sessionId?: string): { scopeSessionId: string } | undefined {
+    return sessionId && sessionId !== this.acpSessionId
+      ? { scopeSessionId: sessionId }
+      : undefined;
+  }
+
   private async handleSessionUpdate(update: acpV2.SessionUpdate, sessionId?: string): Promise<void> {
     if (!this.callbacks || !update || typeof update !== 'object') return;
     const kind = update.sessionUpdate;
+    // 通知级 sessionId = 该更新归属的 ACP 会话；等于主 ACP 会话 id 时表示主会话流，
+    // 不是子会话 scope（契约 §2.7：scopeSessionId 缺省 = 主会话流）。
+    const scope = this.scopeFor(sessionId);
 
     if (kind === 'state_update') {
       const state = (update as { state?: unknown }).state;
@@ -307,7 +331,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       await this.callbacks.onUpdate({
         sessionUpdate: 'config_option_update',
         configOptions: rawOptions,
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -322,7 +346,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         content: chunk.content,
         ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
         ...(chunk._meta !== undefined ? { _meta: chunk._meta } : {}),
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -333,7 +357,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         ...(msg.messageId ? { messageId: msg.messageId } : {}),
         ...(msg.content !== undefined ? { content: msg.content } : {}),
         ...(msg._meta !== undefined ? { _meta: msg._meta } : {}),
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -349,7 +373,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         ...(tc.locations !== undefined ? { locations: tc.locations } : {}),
         ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
         ...(tc.rawOutput !== undefined ? { rawOutput: tc.rawOutput } : {}),
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -359,7 +383,18 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         sessionUpdate: 'tool_call_content_chunk',
         toolCallId: chunk.toolCallId,
         content: chunk.content,
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
+      return;
+    }
+
+    // Phase 2 原生子会话：subagent_update / session_message / session_message_chunk
+    // 归一化透传给 bridge（元事件语义由 controller-api 承担），并保留通知级 scope。
+    if (
+      kind === 'subagent_update' ||
+      kind === 'session_message' ||
+      kind === 'session_message_chunk'
+    ) {
+      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -368,6 +403,16 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       kind === 'session_info_update' ||
       kind === 'usage_update'
     ) {
+      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate, scope);
+      return;
+    }
+
+    if (
+      typeof kind === 'string' &&
+      (SESSION_EXPERIENCE_UPDATES.has(kind))
+    ) {
+      // 计划/压缩/通知：保真透传原始变体（含未知 plan type / 新 severity），
+      // 归一（SessionPlan 独立存储、compaction 稳定键、notice 追加）在 controller-api。
       await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate);
       return;
     }
@@ -392,6 +437,39 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       ...(params.additionalDirectories && params.additionalDirectories.length > 0
         ? { additionalDirectories: params.additionalDirectories }
         : {}),
+      ...(params.systemPrompt
+        ? { systemPrompt: params.systemPrompt as unknown as acpV2.SystemPrompt }
+        : {}),
+    });
+    this.acpSessionId = result.sessionId;
+    return {
+      acpSessionId: result.sessionId,
+      configOptions: extractConfigOptions(
+        result.configOptions as Parameters<typeof extractConfigOptions>[0],
+      ),
+      modes: [],
+      currentModeId: null,
+      availableCommands: result.availableCommands ?? undefined,
+      raw: result,
+    };
+  }
+
+  async forkSession(params: AcpForkSessionParams): Promise<AcpSessionInitResult> {
+    const conn = await this.requireConnection();
+    const agent = conn.agent as unknown as {
+      request(method: string, params: unknown): Promise<{
+        sessionId: string;
+        configOptions?: unknown;
+        availableCommands?: unknown[];
+      }>;
+    };
+    const result = await agent.request('session/fork', {
+      sessionId: params.sessionId,
+      cwd: params.cwd,
+      mcpServers: params.mcpServers as unknown as acpV2.McpServer[],
+      ...(params.additionalDirectories && params.additionalDirectories.length > 0
+        ? { additionalDirectories: params.additionalDirectories }
+        : {}),
     });
     return {
       acpSessionId: result.sessionId,
@@ -405,8 +483,20 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
     };
   }
 
+  async setSessionTitle(sessionId: string, title: string): Promise<string | null> {
+    const conn = await this.requireConnection();
+    const agent = conn.agent as unknown as {
+      request(method: string, params: unknown): Promise<{ title?: unknown }>;
+    };
+    const result = await agent.request('session/set_title', { sessionId, title });
+    return normalizeAgentTitle(result.title);
+  }
+
   async resumeSession(params: AcpResumeSessionParams): Promise<AcpSessionInitResult> {
     const conn = await this.requireConnection();
+    // 先登记主会话 id：resume/load 的 replay 通知可能在响应返回前到达，
+    // 必须在这之前完成主 scope 归一化。
+    this.acpSessionId = params.sessionId;
     const result = await conn.agent.request(acpV2.methods.agent.session.resume, {
       sessionId: params.sessionId,
       cwd: params.cwd,
@@ -415,6 +505,9 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         ? { additionalDirectories: params.additionalDirectories }
         : {}),
       ...(params.replayFrom !== undefined ? { replayFrom: params.replayFrom } : {}),
+      ...(params.systemPrompt
+        ? { systemPrompt: params.systemPrompt as unknown as acpV2.SystemPrompt }
+        : {}),
     });
     return {
       acpSessionId: params.sessionId,

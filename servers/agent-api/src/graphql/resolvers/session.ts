@@ -15,6 +15,7 @@ import { harnessLoginService } from '../../services/harness-login-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
+import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
@@ -96,6 +97,43 @@ async function fetchSessionFileContent(
   throw new GraphQLError(FILE_CONTENT_TIMEOUT_MESSAGE, { extensions: { code: 'BAD_USER_INPUT' } });
 }
 
+/** `Session.plans` 单请求内按会话去重缓存（避免列表 N+1 放大） */
+const sessionPlansCache = new WeakMap<object, Map<string, Promise<Record<string, unknown>[]>>>();
+
+/** 会话计划只读投影（sessionplans → GraphQL SessionPlan） */
+async function loadSessionPlans(
+  context: object,
+  sessionId: string,
+): Promise<Record<string, unknown>[]> {
+  let cache = sessionPlansCache.get(context);
+  if (!cache) {
+    cache = new Map();
+    sessionPlansCache.set(context, cache);
+  }
+  let pending = cache.get(sessionId);
+  if (!pending) {
+    pending = SessionPlan.find({ sessionId })
+      .sort({ updatedAt: -1, planId: 1 })
+      .lean() as unknown as Promise<Record<string, unknown>[]>;
+    cache.set(sessionId, pending);
+  }
+  return (await pending).map((doc) => ({
+    planId: String(doc.planId ?? ''),
+    planType: String(doc.planType ?? 'items').toUpperCase(),
+    entries: (Array.isArray(doc.entries) ? doc.entries : []).map((entry) => {
+      const record = (entry ?? {}) as Record<string, unknown>;
+      return {
+        content: typeof record.content === 'string' ? record.content : '',
+        priority: typeof record.priority === 'string' ? record.priority : '',
+        status: typeof record.status === 'string' ? record.status : 'pending',
+      };
+    }),
+    content: typeof doc.content === 'string' ? doc.content : null,
+    path: typeof doc.path === 'string' ? doc.path : null,
+    updatedAt: (doc.updatedAt instanceof Date ? doc.updatedAt : new Date()).toISOString(),
+  }));
+}
+
 export const sessionResolvers = {
   Session: {
     /** D-1：只读判定不依赖 controllers 列表命中（软删除后列表会过滤该 Controller）。 */
@@ -149,6 +187,23 @@ export const sessionResolvers = {
       return sessionService.resolveSessionReadOnlyReason(parent, userId);
     },
     features: (session: Record<string, unknown>) => featuresFromSnapshot(session.agentCapabilities),
+    /**
+     * 当前计划集合（多计划独立存储）：从 sessionplans 直读，刷新不依赖历史消息。
+     * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
+     */
+    plans: (
+      session: Record<string, unknown>,
+      _args: unknown,
+      context: AuthContext,
+    ) => {
+      const sessionId = String(session.id ?? session._id ?? '');
+      if (!sessionId) return [];
+      return loadSessionPlans(context, sessionId);
+    },
+    forkedFromSessionId: (session: Record<string, unknown>) =>
+      session.forkedFromSessionId ? String(session.forkedFromSessionId) : null,
+    systemPrompt: (session: Record<string, unknown>) =>
+      typeof session.systemPrompt === 'string' ? session.systemPrompt : null,
     availableModels: async (
       session: Record<string, unknown>,
       _args: unknown,
@@ -193,7 +248,7 @@ export const sessionResolvers = {
     },
     sessionMessages: async (
       _parent: unknown,
-      args: { sessionId: string; before?: string; limit?: number },
+      args: { sessionId: string; before?: string; limit?: number; subagentId?: string | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -202,8 +257,18 @@ export const sessionResolvers = {
       return sessionService.getMessages(
         args.sessionId,
         context.currentUser.id,
-        { before: args.before, limit: args.limit },
+        { before: args.before, limit: args.limit, subagentId: args.subagentId },
       );
+    },
+    sessionSubagents: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return sessionService.getSubagents(args.sessionId, context.currentUser.id);
     },
     sessionInteractions: async (
       _parent: unknown,
@@ -352,7 +417,7 @@ export const sessionResolvers = {
   Mutation: {
     createSession: async (
       _parent: unknown,
-      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; additionalDirectories?: string[] | null; modeId?: string | null; modelId?: string | null } },
+      args: { input: { controllerId: string; acpServerType: string; workspaceId: string; enableWorktree?: boolean; worktreeBranchSuffix?: string; existingWorktreePath?: string; mcpServerIds?: string[] | null; customMcpServerIds?: string[] | null; additionalDirectories?: string[] | null; modeId?: string | null; modelId?: string | null; systemPrompt?: string | null } },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -379,6 +444,7 @@ export const sessionResolvers = {
           additionalDirectories: args.input.additionalDirectories ?? undefined,
           modeId: args.input.modeId ?? undefined,
           modelId: args.input.modelId ?? undefined,
+          systemPrompt: args.input.systemPrompt ?? undefined,
         });
         return { session };
       } catch (err) {
@@ -393,6 +459,31 @@ export const sessionResolvers = {
         }
         throw new GraphQLError((err as Error).message);
       }
+    },
+    forkSession: async (
+      _parent: unknown,
+      args: { input: { sessionId: string } },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      const session = await sessionService.fork(args.input.sessionId, context.currentUser.id);
+      return { session };
+    },
+    updateSessionTitle: async (
+      _parent: unknown,
+      args: { input: { sessionId: string; title: string } },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return sessionService.updateSessionTitle(
+        args.input.sessionId,
+        context.currentUser.id,
+        args.input.title,
+      );
     },
     closeSession: async (
       _parent: unknown,

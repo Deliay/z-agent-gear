@@ -731,9 +731,33 @@ export interface SessionData {
   /** 工作流节点会话才有，普通会话为 null */
   workflowInstanceId?: string | null
   workflowNodeId?: string | null
+  /** 当前计划集合（多计划独立存储；刷新直读，不依赖历史消息） */
+  plans?: SessionPlanData[] | null
+  /** 分叉来源会话 id（分叉会话才有） */
+  forkedFromSessionId?: string | null
+  /** 创建时系统提示词快照（未填写为 null） */
+  systemPrompt?: string | null
   createdAt: string
   updatedAt: string
   endedAt: string | null
+}
+
+export type SessionPlanTypeValue = 'ITEMS' | 'MARKDOWN' | 'UNKNOWN'
+
+export interface SessionPlanEntryData {
+  content: string
+  priority: string
+  status: string
+}
+
+/** 多计划独立存储读模型（contracts/agent-session.graphql SessionPlan） */
+export interface SessionPlanData {
+  planId: string
+  planType: SessionPlanTypeValue
+  entries: SessionPlanEntryData[]
+  content?: string | null
+  path?: string | null
+  updatedAt: string
 }
 
 export interface AcpMessageData {
@@ -743,7 +767,36 @@ export interface AcpMessageData {
   type: string
   content: string
   metadata: string | null
+  /** 归属子会话 id；null = 主会话流 */
+  subagentId?: string | null
+  /** 归属节点层级路径（根→自身）；主会话流为 [] */
+  subagentPath?: string[]
   createdAt: string
+}
+
+/** 原生 Subagent 子会话状态快照（三态；失败/取消由 stopReason 派生） */
+export type SubagentState = 'running' | 'requires_action' | 'idle'
+
+export interface SubagentNodeData {
+  id: string
+  sessionId: string
+  /** ACP 子会话 id */
+  subagentId: string
+  /** null = 主会话直接子节点 */
+  parentSubagentId: string | null
+  /** 根→自身 subagentId 链（含自身） */
+  path: string[]
+  title: string | null
+  description: string | null
+  /** 快照，可空（占位节点） */
+  state: SubagentState | null
+  stopReason: string | null
+  cancelSupported: boolean
+  /** 父会话流锚点，可空 */
+  toolCallId: string | null
+  startedAt: string
+  endedAt: string | null
+  updatedAt: string
 }
 
 export interface AcpCapabilityData {
@@ -796,6 +849,18 @@ export interface GetSessionsQuery {
   sessions: SessionData[]
 }
 
+/** 新建会话表单能力门控探测（仅能力快照最小字段） */
+export interface GetSessionCapabilitySnapshotsQuery {
+  sessions: Array<{
+    id: string
+    controllerId: string
+    acpServerType: string
+    updatedAt: string
+    features?: SessionData['features']
+    agentCapabilities?: SessionData['agentCapabilities']
+  }>
+}
+
 /** 归档会话（展开侧边栏「已归档」时按需拉取；不进入首页轮询） */
 export interface GetArchivedSessionsQuery {
   sessions: SessionData[]
@@ -807,6 +872,10 @@ export interface GetSessionQuery {
 
 export interface GetSessionMessagesQuery {
   sessionMessages: AcpMessageData[]
+}
+
+export interface GetSessionSubagentsQuery {
+  sessionSubagents: SubagentNodeData[]
 }
 
 export interface GetAcpCapabilitiesQuery {
@@ -874,6 +943,19 @@ export interface ToggleWorkspaceMutation {
 export interface CreateSessionMutation {
   createSession: {
     session: SessionData
+  }
+}
+
+export interface ForkSessionMutation {
+  forkSession: {
+    session: SessionData
+  }
+}
+
+export interface UpdateSessionTitleMutation {
+  updateSessionTitle: {
+    session: SessionData
+    syncedToAgent: boolean
   }
 }
 
@@ -1109,6 +1191,8 @@ export interface SessionInteractionData {
   url: string | null
   elicitationId: string | null
   toolCallId: string | null
+  /** 归属子会话 id；null = 主会话/不可归属 */
+  subagentId?: string | null
   toolCall: PermissionToolCallData | null
   options: PermissionOptionData[] | null
   response: SessionInteractionResponseData | null

@@ -51,8 +51,8 @@ function supportedFeatures() {
 
 describe('AgentCapabilityPanel', () => {
   it('T-W4: 渲染固定顺序的能力行、状态徽标、detail 与 Agent 版本', () => {
-    // 唯一事实源固定 21 项（集合断言）
-    expect(new Set(AGENT_FEATURE_ORDER).size).toBe(21);
+    // 唯一事实源固定 24 项（集合断言）
+    expect(new Set(AGENT_FEATURE_ORDER).size).toBe(24);
     const features = featureIds.map((id) => ({
       id,
       status: id === 'prompt.audio' ? 'unsupported' as const : 'supported' as const,
@@ -64,11 +64,13 @@ describe('AgentCapabilityPanel', () => {
     );
 
     const rows = screen.getAllByTestId(/agent-capability-row-/);
-    expect(rows).toHaveLength(21);
+    expect(rows).toHaveLength(24);
     // 顺序断言（名实相符）：DOM 顺序必须与唯一事实源 FEATURE_IDS 一致
     expect(rows.map((row) => row.getAttribute('data-testid')?.replace('agent-capability-row-', '')))
       .toEqual(featureIds);
     expect(screen.getByTestId('agent-capability-row-session.load')).toBeDefined();
+    expect(screen.getByTestId('agent-capability-row-session.setTitle').textContent).toContain('会话标题同步');
+    expect(screen.getByTestId('agent-capability-row-session.systemPrompt').textContent).toContain('系统提示词注入');
     expect(screen.getByText('Agent：OpenCode 2.0.31')).toBeDefined();
     expect(screen.getByTestId('agent-capability-row-prompt.audio').textContent).toContain('不支持');
     expect(screen.getByTestId('agent-capability-row-prompt.audio').textContent).toContain('未声明');
@@ -177,7 +179,7 @@ describe('AgentCapabilityPanel', () => {
     expect(screen.queryByTestId('agent-capability-list')).toBeNull();
   });
 
-  it('renders 21 features cleanly when protocolVersion is 2', () => {
+  it('renders 24 features cleanly when protocolVersion is 2', () => {
     const features = featureIds.map((id) => ({
       id,
       status: 'supported' as const,
@@ -190,7 +192,7 @@ describe('AgentCapabilityPanel', () => {
       <AgentCapabilityPanel open onOpenChange={vi.fn()} session={v2Session} />,
     );
 
-    expect(screen.getAllByTestId(/agent-capability-row-/)).toHaveLength(21);
+    expect(screen.getAllByTestId(/agent-capability-row-/)).toHaveLength(24);
     expect(screen.getByText('Agent：OpenCode 2.0.31')).toBeDefined();
   });
 });

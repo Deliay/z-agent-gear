@@ -34,6 +34,8 @@ export type AcpMessage = {
   messageId?: Maybe<Scalars['String']['output']>;
   metadata?: Maybe<Scalars['String']['output']>;
   sessionId: Scalars['ID']['output'];
+  subagentId?: Maybe<Scalars['String']['output']>;
+  subagentPath: Array<Scalars['String']['output']>;
   type: AcpMessageType;
 };
 
@@ -42,8 +44,10 @@ export type AcpMessageDirection =
   | 'output';
 
 export type AcpMessageType =
+  | 'compaction'
   | 'error'
   | 'image'
+  | 'notice'
   | 'permission_request'
   | 'plan'
   | 'text'
@@ -858,6 +862,7 @@ export type CreateSessionInput = {
   mcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   modeId?: InputMaybe<Scalars['ID']['input']>;
   modelId?: InputMaybe<Scalars['ID']['input']>;
+  systemPrompt?: InputMaybe<Scalars['String']['input']>;
   workspaceId: Scalars['ID']['input'];
   worktreeBranchSuffix?: InputMaybe<Scalars['String']['input']>;
 };
@@ -1087,6 +1092,15 @@ export type FolderEntry = {
 
 export type ForkCloudStorageInput = {
   name: Scalars['String']['input'];
+};
+
+export type ForkSessionInput = {
+  sessionId: Scalars['ID']['input'];
+};
+
+export type ForkSessionPayload = {
+  __typename?: 'ForkSessionPayload';
+  session: Session;
 };
 
 export type Fragment = {
@@ -1542,6 +1556,7 @@ export type Mutation = {
   exchangeLoginTicket: AuthPayload;
   failNode: WorkflowNode;
   forkCloudStorage: CloudStorage;
+  forkSession: ForkSessionPayload;
   importHistorySessions: Array<ImportSessionResult>;
   initGitRepo: Scalars['Boolean']['output'];
   installCloudHostWorkload: CloudHostSetupOperation;
@@ -1610,6 +1625,7 @@ export type Mutation = {
   updateModelSortOrder: Array<Model>;
   updatePermissionTimeout: Scalars['Boolean']['output'];
   updateProvider: Provider;
+  updateSessionTitle: UpdateSessionTitlePayload;
   updateValutEntry: ValutEntry;
   updateWorkflowNode: WorkflowNode;
   updateWorkflowTemplate: WorkflowTemplate;
@@ -1982,6 +1998,11 @@ export type MutationFailNodeArgs = {
 export type MutationForkCloudStorageArgs = {
   id: Scalars['ID']['input'];
   input: ForkCloudStorageInput;
+};
+
+
+export type MutationForkSessionArgs = {
+  input: ForkSessionInput;
 };
 
 
@@ -2368,6 +2389,11 @@ export type MutationUpdateProviderArgs = {
 };
 
 
+export type MutationUpdateSessionTitleArgs = {
+  input: UpdateSessionTitleInput;
+};
+
+
 export type MutationUpdateValutEntryArgs = {
   id: Scalars['ID']['input'];
   value: Scalars['String']['input'];
@@ -2592,6 +2618,7 @@ export type Query = {
   sessionMessages: Array<AcpMessage>;
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
+  sessionSubagents: Array<SubagentNode>;
   sessions: Array<Session>;
   settingsOverview: SettingsOverview;
   tenantMembers: Array<WorkspaceMember>;
@@ -2857,6 +2884,7 @@ export type QuerySessionMessagesArgs = {
   before?: InputMaybe<Scalars['ID']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
   sessionId: Scalars['ID']['input'];
+  subagentId?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -2869,6 +2897,11 @@ export type QuerySessionReviewsArgs = {
   sessionId?: InputMaybe<Scalars['ID']['input']>;
   status?: InputMaybe<SessionReviewStatus>;
   statuses?: InputMaybe<Array<SessionReviewStatus>>;
+};
+
+
+export type QuerySessionSubagentsArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3042,14 +3075,17 @@ export type Session = {
   endedAt?: Maybe<Scalars['String']['output']>;
   externalSessionId?: Maybe<Scalars['String']['output']>;
   features: Array<AgentFeatureSupport>;
+  forkedFromSessionId?: Maybe<Scalars['ID']['output']>;
   id: Scalars['ID']['output'];
   modelAccessMode?: Maybe<ModelAccessMode>;
   modes?: Maybe<Array<AgentMode>>;
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
+  plans: Array<SessionPlan>;
   promptCapabilities?: Maybe<PromptCapabilities>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
   status: SessionStatus;
   supportsAdditionalDirectories: Scalars['Boolean']['output'];
+  systemPrompt?: Maybe<Scalars['String']['output']>;
   title?: Maybe<Scalars['String']['output']>;
   updatedAt: Scalars['String']['output'];
   userId: Scalars['ID']['output'];
@@ -3104,6 +3140,7 @@ export type SessionInteraction = {
   response?: Maybe<SessionInteractionResponse>;
   sessionId: Scalars['ID']['output'];
   status: SessionInteractionStatus;
+  subagentId?: Maybe<Scalars['String']['output']>;
   toolCall?: Maybe<Scalars['JSON']['output']>;
   toolCallId?: Maybe<Scalars['String']['output']>;
   url?: Maybe<Scalars['String']['output']>;
@@ -3136,6 +3173,28 @@ export type SessionInteractionStatus =
   | 'EXPIRED'
   | 'FAILED'
   | 'PENDING';
+
+export type SessionPlan = {
+  __typename?: 'SessionPlan';
+  content?: Maybe<Scalars['String']['output']>;
+  entries: Array<SessionPlanEntry>;
+  path?: Maybe<Scalars['String']['output']>;
+  planId: Scalars['ID']['output'];
+  planType: SessionPlanType;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SessionPlanEntry = {
+  __typename?: 'SessionPlanEntry';
+  content: Scalars['String']['output'];
+  priority: Scalars['String']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type SessionPlanType =
+  | 'ITEMS'
+  | 'MARKDOWN'
+  | 'UNKNOWN';
 
 export type SessionReadOnlyReason =
   | 'CLOUD_HOST_DESTROYED'
@@ -3218,6 +3277,29 @@ export type StartHarnessLoginPayload = {
   requestId: Scalars['String']['output'];
 };
 
+export type SubagentNode = {
+  __typename?: 'SubagentNode';
+  cancelSupported: Scalars['Boolean']['output'];
+  description?: Maybe<Scalars['String']['output']>;
+  endedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  parentSubagentId?: Maybe<Scalars['String']['output']>;
+  path: Array<Scalars['String']['output']>;
+  sessionId: Scalars['ID']['output'];
+  startedAt: Scalars['String']['output'];
+  state?: Maybe<SubagentState>;
+  stopReason?: Maybe<Scalars['String']['output']>;
+  subagentId: Scalars['String']['output'];
+  title?: Maybe<Scalars['String']['output']>;
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SubagentState =
+  | 'idle'
+  | 'requires_action'
+  | 'running';
+
 export type SubmitSessionReviewInput = {
   comment?: InputMaybe<Scalars['String']['input']>;
   fileReviews: Scalars['JSON']['input'];
@@ -3289,6 +3371,17 @@ export type UpdateCustomToolInput = {
   name?: InputMaybe<Scalars['String']['input']>;
   prompt?: InputMaybe<Array<FragmentInput>>;
   type?: InputMaybe<CustomToolType>;
+};
+
+export type UpdateSessionTitleInput = {
+  sessionId: Scalars['ID']['input'];
+  title: Scalars['String']['input'];
+};
+
+export type UpdateSessionTitlePayload = {
+  __typename?: 'UpdateSessionTitlePayload';
+  session: Session;
+  syncedToAgent: Scalars['Boolean']['output'];
 };
 
 export type User = {

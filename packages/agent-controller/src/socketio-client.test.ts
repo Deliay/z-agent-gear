@@ -35,6 +35,8 @@ vi.mock('./acp/bridge.js', async () => {
   class FakeAcpSessionBridge extends EventEmitter {
     start = vi.fn().mockResolvedValue(undefined);
     resume = vi.fn().mockResolvedValue(undefined);
+    forkSession = vi.fn().mockResolvedValue(undefined);
+    setSessionTitle = vi.fn().mockResolvedValue(null);
     stop = vi.fn().mockResolvedValue(undefined);
     settlePendingOnDisconnect = vi.fn();
     syncProviders = vi.fn().mockResolvedValue(['zag']);
@@ -1057,5 +1059,104 @@ describe('harness:models 运行期模型下发（T-AG-MP4）', () => {
     await handler({ requestId: 'r-std', provision: PROVISION });
 
     expect(fake.socket.emit).not.toHaveBeenCalled();
+  });
+});
+
+describe('会话体验增强接线（T-SXPSIO1~2）', () => {
+  beforeEach(() => {
+    fake.handlers.clear();
+    fakeBridges.instances.length = 0;
+    fake.socket.emit.mockClear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function forkBridge(sessionId: string) {
+    setup(true);
+    fakeBridges.instances.length = 0;
+    fake.handlers.get('acp:fork')?.({
+      requestId: `fork-${sessionId}`,
+      sessionId,
+      sourceSessionId: 'source-platform-id',
+      forkFromExternalSessionId: 'ext-source',
+      serverType: 'opencode',
+      cwd: '/tmp',
+    });
+    await vi.waitFor(() => {
+      expect(fakeBridges.instances.length).toBe(1);
+    });
+    return fakeBridges.instances[0] as unknown as {
+      forkSession: ReturnType<typeof vi.fn>;
+      emit: (event: string, payload: unknown) => void;
+    };
+  }
+
+  it('T-SXPSIO1: acp:fork 调用 forkSession 并以 acp:fork:result 组包（成功/失败）', async () => {
+    const bridge = await forkBridge('sess-fork');
+    expect(bridge.forkSession).toHaveBeenCalledWith('ext-source');
+
+    bridge.emit('acp:initialized', {
+      sessionId: 'sess-fork',
+      acpSessionId: 'ext-forked',
+      modes: [],
+      availableModels: [],
+      configOptions: [],
+      capabilities: { features: [] },
+      providerAccessMode: 'protocol',
+    });
+    expect(fake.socket.emit).toHaveBeenCalledWith(
+      'acp:fork:result',
+      expect.objectContaining({
+        requestId: 'fork-sess-fork',
+        sessionId: 'sess-fork',
+        success: true,
+        externalSessionId: 'ext-forked',
+      }),
+    );
+
+    // 失败路径：acp:stopped 在初始化前到达 → success:false
+    fake.socket.emit.mockClear();
+    const second = await forkBridge('sess-fork-2');
+    second.emit('acp:stopped', { sessionId: 'sess-fork-2', reason: 'agent_exit', error: 'fork failed' });
+    expect(fake.socket.emit).toHaveBeenCalledWith(
+      'acp:fork:result',
+      expect.objectContaining({ sessionId: 'sess-fork-2', success: false, error: 'fork failed' }),
+    );
+  });
+
+  it('T-SXPSIO2: acp:set-title 回执归一化标题；bridge 缺失返回失败', async () => {
+    setup(true);
+    fake.handlers.get('acp:start')?.({
+      requestId: 'req-title',
+      sessionId: 'sess-title',
+      serverType: 'opencode',
+      cwd: '/tmp',
+    });
+    await vi.waitFor(() => expect(fakeBridges.instances.length).toBe(1));
+    const bridge = fakeBridges.instances[0] as unknown as {
+      setSessionTitle: ReturnType<typeof vi.fn>;
+      emit: (event: string, payload: unknown) => void;
+    };
+    bridge.setSessionTitle.mockResolvedValueOnce('Agent 标题');
+
+    fake.handlers.get('acp:set-title')?.({ sessionId: 'sess-title', title: '新标题' });
+    await vi.waitFor(() => {
+      expect(fake.socket.emit).toHaveBeenCalledWith('acp:set-title:result', {
+        sessionId: 'sess-title',
+        success: true,
+        title: 'Agent 标题',
+      });
+    });
+    expect(bridge.setSessionTitle).toHaveBeenCalledWith('新标题');
+
+    fake.socket.emit.mockClear();
+    fake.handlers.get('acp:set-title')?.({ sessionId: 'sess-missing', title: 'x' });
+    expect(fake.socket.emit).toHaveBeenCalledWith('acp:set-title:result', {
+      sessionId: 'sess-missing',
+      success: false,
+      error: 'ACP bridge not found for session',
+    });
   });
 });

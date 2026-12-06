@@ -142,6 +142,57 @@ describe('AcpSessionBridge - requestPermission', () => {
     expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'opt-1' } });
   });
 
+  it('T-SAGB1: requestPermission / acp:message 透传 scopeSessionId；文本 chunk 按 scope 分流', async () => {
+    const bridge = createBridge();
+    const permissionPromise = bridge.requestPermission(
+      { toolCall: { toolCallId: 'tc-sub' }, options: [] } as never,
+      { scopeSessionId: 'sub-1' },
+    );
+    expect(mockSocket.emit).toHaveBeenCalledWith('acp:permission', expect.objectContaining({
+      sessionId: 'sess-1',
+      scopeSessionId: 'sub-1',
+    }));
+    const permissionCall = mockSocket.emit.mock.calls.find((c: unknown[]) => c[0] === 'acp:permission');
+    bridge.handlePermissionResponse(
+      (permissionCall![1] as { requestId: string }).requestId,
+      { outcome: { outcome: 'cancelled' } } as never,
+    );
+    await permissionPromise;
+
+    await bridge.sessionUpdate({
+      sessionId: 'external',
+      update: { sessionUpdate: 'agent_message', messageId: 'm-sub', content: [{ type: 'text', text: 'hi' }] },
+    } as never, { scopeSessionId: 'sub-1' });
+    expect(mockSocket.emit).toHaveBeenCalledWith('acp:message', expect.objectContaining({
+      sessionId: 'sess-1',
+      scopeSessionId: 'sub-1',
+      message: expect.objectContaining({ messageId: 'm-sub' }),
+    }));
+
+    // 无 messageId 的 v1 文本 chunk：主/子 scope 切换时不得合并到同一条消息
+    await bridge.sessionUpdate({
+      sessionId: 'external',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'main' } },
+    } as never);
+    await bridge.sessionUpdate({
+      sessionId: 'external',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'sub' } },
+    } as never, { scopeSessionId: 'sub-1' });
+    await bridge.sessionUpdate({
+      sessionId: 'external',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'main2' } },
+    } as never);
+    await vi.advanceTimersByTimeAsync(60);
+
+    const messageCalls = mockSocket.emit.mock.calls.filter((c: unknown[]) => c[0] === 'acp:message');
+    expect(messageCalls).toEqual(expect.arrayContaining([
+      expect.arrayContaining([expect.objectContaining({ scopeSessionId: 'sub-1' })]),
+      expect.arrayContaining([expect.objectContaining({ message: expect.objectContaining({
+        content: { type: 'text', text: 'main' },
+      }) })]),
+    ]));
+  });
+
   it('should resolve with cancelled after 905s timeout', async () => {
     const bridge = createBridge();
 
@@ -812,9 +863,35 @@ describe('AcpSessionBridge - capability snapshot', () => {
     expect(payload.capabilities?.features).toHaveLength(FEATURE_IDS.length);
     // 不引用被测常量自身（否则常量改成 {} 仍恒绿）：显式断言 elicitation 能力实际随 initialize 上送
     expect(payload.capabilities?.raw?.clientCapabilities).toEqual({
-      session: { configOptions: { boolean: {} } },
+      plan: {},
+      session: { configOptions: { boolean: {} }, notices: {}, compaction: {} },
       elicitation: { form: {}, url: {} },
+      subagents: {},
     });
+  });
+
+  it('T-SXPADP7b: systemPrompt 双栈门控（未声明不携带；v1/v2 声明即透传）', () => {
+    const bridge = createBridge() as unknown as {
+      systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
+      agentCapabilitiesRaw: unknown;
+      adapter: { protocolVersion: number } | null;
+      resolveSystemPrompt: () => { mode: 'append'; content: Array<{ type: 'text'; text: string }> } | undefined;
+    };
+    const prompt = { mode: 'append' as const, content: [{ type: 'text' as const, text: '角色设定' }] };
+    bridge.systemPrompt = prompt;
+
+    bridge.adapter = { protocolVersion: 1 };
+    bridge.agentCapabilitiesRaw = { sessionCapabilities: {} };
+    expect(bridge.resolveSystemPrompt()).toBeUndefined();
+
+    bridge.agentCapabilitiesRaw = { sessionCapabilities: { systemPrompt: {} } };
+    expect(bridge.resolveSystemPrompt()).toEqual(prompt);
+
+    bridge.adapter = { protocolVersion: 2 };
+    bridge.agentCapabilitiesRaw = { session: {} };
+    expect(bridge.resolveSystemPrompt()).toBeUndefined();
+    bridge.agentCapabilitiesRaw = { session: { systemPrompt: {} } };
+    expect(bridge.resolveSystemPrompt()).toEqual(prompt);
   });
 
   it('T-B2: resume() 后同样携带 capabilities', async () => {
@@ -965,6 +1042,26 @@ describe('AcpSessionBridge - elicitation observability', () => {
     // 推进 1805s：已响应的请求不得再发 timeout resolved
     await vi.advanceTimersByTimeAsync(1_805_000);
     expect(mockSocket.emit).not.toHaveBeenCalledWith('acp:elicitation:resolved', expect.anything());
+  });
+
+  it('T-SAGB2: elicitation 请求透传请求级 scopeSessionId', async () => {
+    const bridge = createBridge();
+    const promise = bridge.unstable_createElicitation(
+      {
+        mode: 'form',
+        message: 'Need input',
+        requestedSchema: { type: 'object', properties: {} },
+      } as never,
+      { scopeSessionId: 'sub-1' },
+    );
+
+    const emitCall = mockSocket.emit.mock.calls.find((c: unknown[]) => c[0] === 'acp:elicitation');
+    expect(emitCall?.[1]).toEqual(expect.objectContaining({ scopeSessionId: 'sub-1' }));
+    bridge.handleElicitationResponse(
+      (emitCall![1] as { requestId: string }).requestId,
+      'cancel',
+    );
+    expect((await promise).action).toBe('cancel');
   });
 
   it('T-B5b: url 模式 payload 携带 elicitationId/url 且不带 requestedSchema', async () => {

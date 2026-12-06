@@ -39,8 +39,13 @@ enum AcpMessageType {
   image
   tool_call
   tool_result
+  # plan 仅历史文档兼容保留：新计划状态不再写入 acpmessages，统一存储于 sessionplans（Session.plans 直读）
   plan
   error
+  # 上下文压缩快照（compaction_update / compaction_summary_chunk 归一）
+  compaction
+  # 系统通知（notice 归一）
+  notice
   permission_request
 }
 
@@ -355,6 +360,8 @@ type SessionInteraction {
   url: String
   elicitationId: String
   toolCallId: String
+  # 归属子会话 id；null = 主会话/不可归属（D10）
+  subagentId: String
   # permission 工具调用详情 {toolCallId,title,kind,rawInput,locations}
   toolCall: JSON
   # permission 审批选项 [{optionId,name,kind}]
@@ -488,6 +495,33 @@ type TodoItem {
   createdAt: String!
 }
 
+# 会话计划状态（多计划独立存储；唯一来源 sessionplans，刷新经 Session.plans 直读，不依赖历史消息）
+enum SessionPlanType {
+  ITEMS
+  MARKDOWN
+  UNKNOWN
+}
+
+type SessionPlanEntry {
+  content: String!
+  # high | medium | low（Agent 原样透传）
+  priority: String!
+  # pending | in_progress | completed（Agent 原样透传）
+  status: String!
+}
+
+type SessionPlan {
+  planId: ID!
+  planType: SessionPlanType!
+  # planType=ITEMS 时为非空条目；其余类型为空数组
+  entries: [SessionPlanEntry!]!
+  # planType=MARKDOWN 时为 Markdown 全文
+  content: String
+  # 计划文件路径（可空）
+  path: String
+  updatedAt: String!
+}
+
 type Session {
   id: ID!
   userId: ID!
@@ -514,8 +548,14 @@ type Session {
   modelAccessMode: ModelAccessMode
   # 能力快照（会话初始化时协商结果；旧会话为 null）
   agentCapabilities: AgentCapabilitySnapshot
-  # 能力清单（由快照归一化，22 项；无快照返回空数组）
+  # 能力清单（由快照归一化，25 项；无快照返回空数组）
   features: [AgentFeatureSupport!]!
+  # 当前计划集合（多计划独立存储；刷新直读，不依赖 history 历史加载）
+  plans: [SessionPlan!]!
+  # 分叉来源会话（分叉会话才有，普通会话为 null）
+  forkedFromSessionId: ID
+  # 创建时系统提示词快照（未填写为 null）
+  systemPrompt: String
   agentInfo: AgentInfo
   authRequired: Boolean!
   authMethods: [AuthMethodInfo!]
@@ -571,7 +611,41 @@ type AcpMessage {
   content: JSON!
   metadata: String
   messageId: String
+  # 归属子会话 id；null = 主会话流
+  subagentId: String
+  # 归属节点层级路径（根→自身，与 SubagentNode.path 同口径）
+  subagentPath: [String!]!
   createdAt: String!
+}
+
+# 原生 Subagent 子会话状态快照（三态；失败/取消由 stopReason 派生）
+enum SubagentState {
+  running
+  requires_action
+  idle
+}
+
+type SubagentNode {
+  id: ID!
+  sessionId: ID!
+  # ACP 子会话 id
+  subagentId: String!
+  # null = 主会话直接子节点
+  parentSubagentId: String
+  # 根→自身 subagentId 链（含自身）
+  path: [String!]!
+  # patch 语义，可空
+  title: String
+  description: String
+  # 快照，可空（占位节点）
+  state: SubagentState
+  stopReason: String
+  cancelSupported: Boolean!
+  # 父会话流锚点，可空
+  toolCallId: String
+  startedAt: String!
+  endedAt: String
+  updatedAt: String!
 }
 
 type AcpCapability {
@@ -667,6 +741,29 @@ input CreateSessionInput {
   # 新增：拉起前选择的模式/模型；缺省使用工具默认值
   modeId: ID
   modelId: ID
+  # 可选系统提示词（纯文本，trim 后 ≤ 32,000 字符，空串视为未填）：
+  # 仅当 Agent 声明 session.systemPrompt 时随 session/new 透传（append 模式）
+  systemPrompt: String
+}
+
+input ForkSessionInput {
+  sessionId: ID!
+}
+
+type ForkSessionPayload {
+  session: Session!
+}
+
+input UpdateSessionTitleInput {
+  sessionId: ID!
+  # trim 后 1..200 字符；空/超长抛 `title must be 1-200 characters`
+  title: String!
+}
+
+type UpdateSessionTitlePayload {
+  session: Session!
+  # 是否已下发 session/set_title（Agent 不支持/未下发为 false）
+  syncedToAgent: Boolean!
 }
 
 type ResumeSessionPayload {
@@ -685,7 +782,10 @@ type Query {
   # before: 可选游标，仅返回该消息之前（更早）的消息
   # limit: 可选，默认25，上限100
   # hasMore: 返回条数 == limit 则可能还有更多
-  sessionMessages(sessionId: ID!, before: ID, limit: Int): [AcpMessage!]!
+  # subagentId: 缺省 = 主会话流（subagentId: null）；指定 = 该子会话流；未知 id → 空列表
+  sessionMessages(sessionId: ID!, before: ID, limit: Int, subagentId: String): [AcpMessage!]!
+  # 会话子会话树快照（按 path/createdAt 升序，含占位节点）；无子会话 → 空列表
+  sessionSubagents(sessionId: ID!): [SubagentNode!]!
   acpCapabilities(controllerId: ID!): [AcpCapability!]!
   # 拉起空实例探测指定工具的 Mode/模型选项（结果按 controllerId+type 缓存 5 分钟）
   acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
@@ -714,6 +814,12 @@ type Query {
 
 type Mutation {
   createSession(input: CreateSessionInput!): CreateSessionPayload!
+  # 从指定会话分叉出新会话（整会话；能力门控 session.fork）：
+  # 失败不建档（无残留）；成功后新会话可独立续聊并记录 forkedFromSessionId
+  forkSession(input: ForkSessionInput!): ForkSessionPayload!
+  # 平台侧改名（即时生效）；Agent 声明 session.set_title 时 best-effort 回写，
+  # 失败不阻断（syncedToAgent 记录是否下发）
+  updateSessionTitle(input: UpdateSessionTitleInput!): UpdateSessionTitlePayload!
   closeSession(id: ID!): Boolean!
   deleteSession(id: ID!): Boolean!
   # 归档/取消归档会话（仅分组展示差异，不终止进程、不触发 acp 命令）；

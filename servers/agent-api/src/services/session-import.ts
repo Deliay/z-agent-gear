@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
@@ -137,6 +138,7 @@ export class SessionImportService {
     } else {
       await Session.deleteOne({ _id: sessionId, ...actorFilter(userId) });
       await AcpMessage.deleteMany({ sessionId });
+      await SubagentNode.deleteMany({ sessionId });
       await SessionInteraction.deleteMany({ sessionId });
       await SessionTerminal.deleteMany({ sessionId });
     }

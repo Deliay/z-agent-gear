@@ -14,6 +14,8 @@ interface ElicitationRequestData {
   requestedSchema?: unknown;
   elicitationId?: string;
   url?: string;
+  /** 请求级子会话作用域（D10）；缺省 = 主会话流 */
+  scopeSessionId?: string;
 }
 
 interface ElicitationResponseData {
@@ -115,12 +117,16 @@ export class ElicitationManager {
       : url == null || (typeof url === 'string' && url.length <= URL_MAX_LENGTH);
     const validSchema = requestedSchema == null
       || (typeof requestedSchema === 'object' && !Array.isArray(requestedSchema) && schemaBytes <= SCHEMA_MAX_BYTES);
+    const scopeSessionId = validNullableId(data.scopeSessionId) && typeof data.scopeSessionId === 'string'
+      ? data.scopeSessionId
+      : undefined;
     if (
       typeof requestId !== 'string' || requestId.length === 0 || requestId.length > SESSION_ID_MAX_LENGTH
       || typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > SESSION_ID_MAX_LENGTH
       || (mode !== 'form' && mode !== 'url')
       || typeof message !== 'string' || message.length > MESSAGE_MAX_LENGTH
       || !validSchema || !validUrl || !validNullableId(toolCallId) || !validNullableId(elicitationId)
+      || (data.scopeSessionId != null && !validNullableId(data.scopeSessionId))
     ) {
       this.logger.warn(
         { requestId, sessionId, mode, schemaBytes },
@@ -156,6 +162,7 @@ export class ElicitationManager {
       requestedSchema,
       elicitationId,
       url,
+      ...(scopeSessionId ? { scopeSessionId } : {}),
     });
   }
 

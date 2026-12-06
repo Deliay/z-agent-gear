@@ -53,6 +53,10 @@ const sessionSchema = new mongoose.Schema({
   archivedAt: { type: Date, default: null },
   // 项目工作区归属（create/import 落库；旧数据为 null 走 cwd/worktree scope 回退匹配）
   controllerWorkspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace', default: null },
+  // 分叉来源会话（分叉会话才有；部分索引仅覆盖非空值，避免显式 null 入索引）
+  forkedFromSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', default: null },
+  // 创建时系统提示词快照（≤32,000 字符；内容禁入日志明文，仅记长度）
+  systemPrompt: { type: String, default: null },
 }, { timestamps: true });
 
 sessionSchema.index({ userId: 1, createdAt: -1 });
@@ -62,6 +66,11 @@ sessionSchema.index({ tenantId: 1, workspaceId: 1 });
 sessionSchema.index({ userId: 1, archivedAt: 1, createdAt: -1 });
 // 删除工作区连带归档的精确匹配
 sessionSchema.index({ controllerId: 1, controllerWorkspaceId: 1 });
+// 分叉来源查询（仅索引非空 ObjectId；显式 null 不入索引，避免 sparse+unique 类陷阱）
+sessionSchema.index(
+  { forkedFromSessionId: 1 },
+  { partialFilterExpression: { forkedFromSessionId: { $type: 'objectId' } } },
+);
 
 applyTenantScope(sessionSchema);
 applyWorkspaceScope(sessionSchema);

@@ -40,6 +40,8 @@ interface WorktreeSidebarGroupProps {
     modelId?: string,
     /** 第 10 参：自定义 MCP（工作区）；缺省=按控制器默认，[] = 显式不注入 */
     customMcpServerIds?: string[],
+    /** 第 11 参：系统提示词（trim 后为空视为未填） */
+    systemPrompt?: string,
   ) => void
 }
 
@@ -183,7 +185,7 @@ export default function WorktreeSidebarGroup({
               setShowNewSession(false)
               setNewSessionWorktreePath(undefined)
             }}
-            onCreate={(controllerId, acpServerType, workspaceId, enableWorktree, worktreeBranchSuffix, mcpServerIds, existingWorktreePath, modeId, modelId, customMcpServerIds) => {
+            onCreate={(controllerId, acpServerType, workspaceId, enableWorktree, worktreeBranchSuffix, mcpServerIds, existingWorktreePath, modeId, modelId, customMcpServerIds, systemPrompt) => {
               onCreate(
                 controllerId,
                 acpServerType,
@@ -195,6 +197,7 @@ export default function WorktreeSidebarGroup({
                 modeId,
                 modelId,
                 customMcpServerIds,
+                systemPrompt,
               )
               setShowNewSession(false)
               setNewSessionWorktreePath(undefined)

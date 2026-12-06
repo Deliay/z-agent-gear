@@ -12,7 +12,7 @@ export interface AcpMessage {
 }
 
 export interface MessageGroup {
-  type: 'user_message' | 'agent_message' | 'thought' | 'plan' | 'tool_call' | 'available_commands' | 'usage' | 'config_option_update' | 'current_mode_update' | 'sub_agent' | 'read' | 'fetch' | 'unknown';
+  type: 'user_message' | 'agent_message' | 'thought' | 'tool_call' | 'available_commands' | 'usage' | 'config_option_update' | 'current_mode_update' | 'sub_agent' | 'read' | 'fetch' | 'compaction' | 'notice' | 'unknown';
   messages: AcpMessage[];
   parsed: SessionUpdate | null;
   messageId: string | null;
@@ -53,13 +53,18 @@ export function groupMessages(messages: AcpMessage[]): MessageGroup[] {
   const toolCallGroupMap = new Map<string, number>(); // toolCallId -> group index
   const thoughtGroupMap = new Map<string, number>();  // messageId -> group index
   const agentMessageGroupMap = new Map<string, number>(); // messageId -> group index
+  const compactionGroupMap = new Map<string, number>(); // messageId -> group index
 
   for (const message of messages) {
     const parsed = parseSessionUpdate(message.content);
     const sessionUpdateType = parsed?.sessionUpdate as string | undefined;
     const raw = parsed as Record<string, unknown> | null;
     const chunkMessageId = raw?.messageId as string | undefined;
+    const compactionKey = (raw?.compactionId as string | undefined) ?? chunkMessageId;
     const toolCallId = raw?.toolCallId as string | undefined;
+
+    // 历史 type='plan' 消息保持零迁移零处理：计划展示唯一来源为 Session.plans，既不解析也不渲染
+    if (sessionUpdateType === 'plan') continue;
 
     let groupType: MessageGroup['type'];
 
@@ -91,8 +96,10 @@ export function groupMessages(messages: AcpMessage[]): MessageGroup[] {
       } else {
         groupType = 'tool_call';
       }
-    } else if (sessionUpdateType === 'plan') {
-      groupType = 'plan';
+    } else if (sessionUpdateType === 'compaction_update' || sessionUpdateType === 'compaction_summary_chunk') {
+      groupType = 'compaction';
+    } else if (sessionUpdateType === 'notice') {
+      groupType = 'notice';
     } else if (sessionUpdateType === 'available_commands_update') {
       groupType = 'available_commands';
     } else if (sessionUpdateType === 'usage_update') {
@@ -155,6 +162,19 @@ export function groupMessages(messages: AcpMessage[]): MessageGroup[] {
         agentMessageGroupMap.set(chunkMessageId, groupIndex);
         groups.push({ type: groupType, messages: [], parsed, messageId: chunkMessageId });
       }
+    } else if (groupType === 'compaction' && compactionKey) {
+      // 压缩快照按稳定键（compactionId / `compaction:<id>`）归并；同一压缩只渲染一张卡片
+      if (compactionGroupMap.has(compactionKey)) {
+        groupIndex = compactionGroupMap.get(compactionKey)!;
+      } else {
+        groupIndex = groups.length;
+        compactionGroupMap.set(compactionKey, groupIndex);
+        groups.push({ type: groupType, messages: [], parsed, messageId: compactionKey });
+      }
+    } else if (groupType === 'notice') {
+      // 通知为追加式一条一卡，不与相邻通知合并
+      groupIndex = groups.length;
+      groups.push({ type: groupType, messages: [], parsed, messageId: chunkMessageId ?? null });
     } else if (groupType === 'user_message') {
       // Bug fix: each user message should be its own group, never merge consecutive
       groupIndex = groups.length;

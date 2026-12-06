@@ -41,6 +41,12 @@ interface SessionCommandPayload {
   terminalId?: string;
   /** 历史导入：agent-api 预生成的平台会话 ID（acp:load-session 终端回放落库用） */
   platformSessionId?: string;
+  /** acp:fork 源会话平台 id */
+  sourceSessionId?: string;
+  /** acp:start 系统提示词（canonical；能力门控在 agent-gear） */
+  systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
+  /** acp:set-title 新标题 */
+  title?: string;
   modeId?: string;
   modelId?: string;
   configId?: string;
@@ -167,7 +173,11 @@ export class SessionCommandService {
 
   private async dispatchCommand(command: SessionCommandPayload): Promise<void> {
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> } }));
+    } else if (command.type === 'acp:fork' && command.sessionId && command.controllerId && command.serverType && command.sourceSessionId) {
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpFork(command as { sessionId: string; sourceSessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
+    } else if (command.type === 'acp:set-title' && command.sessionId && command.title) {
+      await this.handleAcpSetTitle(command.sessionId as string, command.title as string);
     } else if (command.type === 'acp:resume' && command.sessionId && command.controllerId && command.externalSessionId) {
       await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
     } else if (command.type === 'acp:providers:sync' && command.requestId && command.sessionId && command.controllerId) {
@@ -275,6 +285,7 @@ export class SessionCommandService {
     modelId?: string;
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+    systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
   }): Promise<void> {
     if (!this.io) return;
 
@@ -314,10 +325,71 @@ export class SessionCommandService {
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
       command.providersSync,
+      command.systemPrompt,
     );
 
     if (!result.success) {
       this.logger.error({ sessionId: command.sessionId, error: result.error, op: 'acp:start' }, 'ACP start failed');
+    }
+  }
+
+  private async handleAcpFork(command: {
+    sessionId: string;
+    sourceSessionId: string;
+    controllerId: string;
+    serverType: string;
+    cwd?: string;
+    mcpEndpoint?: { token: string; serverNames: string[] };
+    modeId?: string;
+    modelId?: string;
+    additionalDirectories?: string[];
+    providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+  }): Promise<void> {
+    if (!this.io) return;
+
+    const controller = await Controller.findById(command.controllerId).lean();
+    if (!controller) {
+      this.logger.error({ controllerId: command.controllerId, op: 'acp:fork' }, 'controller not found');
+      return;
+    }
+    const socketId = await sessionService.getSocketId(controller.keyId.toString());
+    if (!socketId) {
+      this.logger.error({ controllerId: command.controllerId, op: 'acp:fork' }, 'controller not online');
+      return;
+    }
+    const socket = this.io.sockets.sockets.get(socketId);
+    if (!socket) {
+      this.logger.error({ socketId, op: 'acp:fork' }, 'socket not found');
+      return;
+    }
+
+    const result = await acpSessionManager.forkSession(
+      socket,
+      command.sessionId,
+      command.sourceSessionId,
+      command.controllerId,
+      controller.userId.toString(),
+      command.serverType,
+      command.cwd || process.cwd(),
+      command.mcpEndpoint,
+      command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
+      command.additionalDirectories,
+      command.providersSync,
+    );
+    if (!result.success) {
+      this.logger.error(
+        { sessionId: command.sessionId, sourceSessionId: command.sourceSessionId, error: result.error, op: 'acp:fork' },
+        'ACP fork failed',
+      );
+    }
+  }
+
+  private async handleAcpSetTitle(sessionId: string, title: string): Promise<void> {
+    // 标题内容不入日志（仅长度）：标题为用户输入，避免污染日志
+    this.logger.info({ sessionId, titleLength: title.length }, 'setting session title');
+    const result = await acpSessionManager.setSessionTitle(sessionId, title);
+    if (!result) {
+      this.logger.warn({ sessionId, op: 'acp:set-title' }, 'ACP set-title skipped (session not active)');
     }
   }
 

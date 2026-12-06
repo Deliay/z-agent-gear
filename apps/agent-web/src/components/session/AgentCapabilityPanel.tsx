@@ -15,6 +15,8 @@ const FEATURE_LABELS: Record<string, string> = {
   'session.list': '历史会话列表',
   'session.delete': '历史会话删除',
   'session.fork': '会话分叉（Fork）',
+  'session.setTitle': '会话标题同步',
+  'session.systemPrompt': '系统提示词注入',
   'session.additionalDirectories': '附加工作目录',
   'prompt.image': '图片输入',
   'prompt.audio': '音频输入',
@@ -30,6 +32,7 @@ const FEATURE_LABELS: Record<string, string> = {
   'elicitation.form': '问询：表单模式',
   'elicitation.url': '问询：链接模式',
   'providers.manage': '模型供应商管理',
+  'subagents.native': '原生 Subagent 子会话树',
 };
 
 
