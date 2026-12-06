@@ -1,4 +1,5 @@
 import { logger as rootLogger } from '../observability/logger.js';
+import { Session } from '../models/session.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { todoService } from './todo-service.js';
@@ -215,8 +216,9 @@ export class SessionInteractionService {
   }
 
   /**
-   * 交互归属（D10）：请求级 scope 命中优先；无 scope 时按 toolCallId 命中
-   * `SubagentNode.toolCallId` 锚点回填；均无 → null（不标注）。
+   * 交互归属（D10）：请求级 scope 命中优先（主 ACP 会话 id 视为无归属，且必须存在
+   * 对应 `SubagentNode` 才写入）；否则按 toolCallId 命中 `SubagentNode.toolCallId`
+   * 锚点回填；均无 → null（不标注）。
    */
   private async resolveSubagentId(
     sessionId: string,
@@ -225,7 +227,31 @@ export class SessionInteractionService {
   ): Promise<string | null> {
     if (typeof scopeSessionId === 'string') {
       const trimmed = scopeSessionId.trim();
-      if (trimmed && trimmed.length <= 200) return trimmed;
+      if (trimmed && trimmed.length <= 200) {
+        try {
+          const session = await Session.findById(sessionId)
+            .select('externalSessionId')
+            .lean();
+          const mainAcpSessionId = (session as { externalSessionId?: unknown } | null)
+            ?.externalSessionId;
+          const isMainScope =
+            typeof mainAcpSessionId === 'string' &&
+            mainAcpSessionId.length > 0 &&
+            trimmed === mainAcpSessionId;
+          if (!isMainScope) {
+            const node = await SubagentNode.findOne({ sessionId, subagentId: trimmed })
+              .select('subagentId')
+              .lean();
+            const nodeSubagentId = (node as { subagentId?: unknown } | null)?.subagentId;
+            if (nodeSubagentId === trimmed) return trimmed;
+          }
+        } catch (error) {
+          logger.warn(
+            { err: error, sessionId, scopeSessionId: trimmed },
+            'failed to resolve interaction scope subagentId',
+          );
+        }
+      }
     }
     if (!toolCallId) return null;
     try {

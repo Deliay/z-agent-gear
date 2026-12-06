@@ -331,7 +331,7 @@ Controller 转发 ACP 输出。
 |------|------|------|------|
 | `sessionId` | `string` | 是 | 平台 Session ID（路由键，不变） |
 | `message` | `AcpMessage`（归一化 SessionUpdate） | 是 | 消息内容；可为 `subagent_update` / `session_message` / `session_message_chunk` 等变体 |
-| `scopeSessionId` | `string` | 否 | 该更新归属的 ACP 子会话 id（= `SubagentNode.subagentId`）；缺省 = 主会话流 |
+| `scopeSessionId` | `string` | 否 | 该更新归属的 ACP 子会话 id（= `SubagentNode.subagentId`）；缺省 = 主会话流。**主 ACP 会话的通知必须缺省**；若携带且等于 `Session.externalSessionId`，服务端按主会话流归一化（不得创建子会话节点或标注交互归属） |
 
 **AcpMessage 结构：**
 

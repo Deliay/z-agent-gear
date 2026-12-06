@@ -96,6 +96,41 @@ describe('AcpV1Adapter', () => {
     ]);
     adapter.close();
   });
+
+  it('T-SAGA3: v1 主 ACP 会话通知不携带 scope，子会话仍携带', async () => {
+    const updates: Array<{ update: unknown; scope: unknown }> = [];
+    const { stream, pushToClient } = createDuplexStream(() => {});
+    const adapter = new AcpV1Adapter(baseInitResult(1));
+    adapter.connect(stream, {
+      onUpdate: (u, scope) => { updates.push({ update: u, scope }); },
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    // 模拟 newSession 已完成：直接登记主 ACP 会话 id（v1 SDK 在 active session 下
+    // 会把 session/update 路由进队列，无法用裸通知验证 onNotification 路径）。
+    (adapter as unknown as { acpSessionId: string | null }).acpSessionId = 'main-1';
+
+    const sendUpdate = (messageId: string, sessionId: string) =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: 'x' } },
+        },
+      } as AnyMessage);
+    sendUpdate('m-main', 'main-1');
+    await new Promise((r) => setTimeout(r, 10));
+    sendUpdate('m-sub', 'sub-1');
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(updates).toHaveLength(2);
+    expect(updates[0].scope).toBeUndefined();
+    expect(updates[1].scope).toEqual({ scopeSessionId: 'sub-1' });
+    adapter.close();
+  });
 });
 
 describe('AcpV2Adapter', () => {
@@ -310,6 +345,48 @@ describe('AcpV2Adapter', () => {
     const req2 = (written[1] as { params: Record<string, unknown> }).params;
     expect(req1).toEqual({ sessionId: 's1', configId: 'model', type: 'id', value: 'gpt-5' });
     expect(req2).toEqual({ sessionId: 's1', configId: 'auto', type: 'boolean', value: true });
+    adapter.close();
+  });
+
+  it('T-SAGA4: v2 newSession 后主 ACP 会话通知不携带 scope，子会话仍携带', async () => {
+    const updates: Array<{ update: unknown; scope: unknown }> = [];
+    const { stream, pushToClient } = createDuplexStream((msg, push) => {
+      if ((msg as { method?: string }).method === 'session/new') {
+        push({
+          jsonrpc: '2.0',
+          id: (msg as { id: number }).id,
+          result: { sessionId: 'main-1' },
+        } as AnyMessage);
+      }
+    });
+    const adapter = new AcpV2Adapter(baseInitResult(2));
+    adapter.connect(stream, {
+      onUpdate: (u, scope) => { updates.push({ update: u, scope }); },
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    const result = await adapter.newSession({ cwd: '/tmp', mcpServers: [] });
+    expect(result.acpSessionId).toBe('main-1');
+
+    const sendUpdate = (messageId: string, sessionId: string) =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: 'x' } },
+        },
+      } as AnyMessage);
+    sendUpdate('m-main', 'main-1');
+    await new Promise((r) => setTimeout(r, 10));
+    sendUpdate('m-sub', 'sub-1');
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(updates).toHaveLength(2);
+    expect(updates[0].scope).toBeUndefined();
+    expect(updates[1].scope).toEqual({ scopeSessionId: 'sub-1' });
     adapter.close();
   });
 });

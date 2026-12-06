@@ -103,6 +103,17 @@ vi.mock('./todo-service.js', () => ({
   },
 }));
 
+vi.mock('../models/session.js', () => ({
+  Session: {
+    findById: vi.fn(() => ({
+      select: () => ({
+        lean: async () => ({ externalSessionId: 'main-acp' }),
+      }),
+      lean: async () => ({ externalSessionId: 'main-acp' }),
+    })),
+  },
+}));
+
 vi.mock('../models/subagent-node.js', () => ({
   SubagentNode: {
     findOne: vi.fn(() => ({
@@ -115,6 +126,7 @@ vi.mock('../models/subagent-node.js', () => ({
 }));
 
 import { SessionInteraction } from '../models/session-interaction.js';
+import { Session } from '../models/session.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import {
   sessionInteractionService,
@@ -344,11 +356,50 @@ describe('SessionInteractionService (T-SI)', () => {
     expect(String(interaction.message).length).toBe(4_000);
   });
 
-  it('T-SAGIN1: scope 命中写入 SessionInteraction.subagentId', async () => {
+  it('T-SAGIN1: scope 命中且节点存在时写入 SessionInteraction.subagentId', async () => {
+    vi.mocked(SubagentNode.findOne).mockReturnValueOnce({
+      select: () => ({
+        lean: async () => ({ subagentId: 'sub-1' }),
+      }),
+    } as never);
     const { interaction } = await sessionInteractionService.createFromPermissionRequest(
       permissionInput({ scopeSessionId: 'sub-1' }),
     );
     expect(interaction.subagentId).toBe('sub-1');
+    expect(SubagentNode.findOne).toHaveBeenCalledWith({
+      sessionId: SESSION,
+      subagentId: 'sub-1',
+    });
+  });
+
+  it('T-SAGIN1b: 主 ACP 会话 scope 视为无归属（不写 subagentId）', async () => {
+    vi.mocked(Session.findById).mockReturnValueOnce({
+      select: () => ({
+        lean: async () => ({ externalSessionId: 'main-acp' }),
+      }),
+    } as never);
+    const { interaction } = await sessionInteractionService.createFromPermissionRequest(
+      permissionInput({ scopeSessionId: 'main-acp', toolCall: { title: 'Bash' } }),
+    );
+    expect(interaction.subagentId).toBeNull();
+    expect(SubagentNode.findOne).not.toHaveBeenCalled();
+  });
+
+  it('T-SAGIN1c: 非主 scope 但节点不存在 → 回落到 toolCallId 锚点', async () => {
+    vi.mocked(SubagentNode.findOne)
+      .mockReturnValueOnce({
+        select: () => ({ lean: async () => null }),
+      } as never)
+      .mockReturnValueOnce({
+        select: () => ({ lean: async () => ({ subagentId: 'sub-anchor' }) }),
+      } as never);
+    const { interaction } = await sessionInteractionService.createFromPermissionRequest(
+      permissionInput({
+        scopeSessionId: 'sub-missing',
+        toolCall: { toolCallId: 'tc-anchor', title: 'Edit' },
+      }),
+    );
+    expect(interaction.subagentId).toBe('sub-anchor');
   });
 
   it('T-SAGIN2: 无 scope 按 toolCallId 命中 SubagentNode.toolCallId 锚点回填', async () => {

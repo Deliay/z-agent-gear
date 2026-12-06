@@ -396,6 +396,8 @@ export class AcpSessionBridge extends EventEmitter {
       await this.initConnection();
       const mcpServers = this.resolveMcpServers();
       this.logMcpServersForSession('session/resume', mcpServers);
+      // replay/state 通知可能先于响应到达：先登记主会话 id 供 scope 归一化。
+      this.acpSessionId = externalSessionId;
       const result = await this.adapter!.resumeSession({
         sessionId: externalSessionId,
         cwd: this.cwd,
@@ -405,7 +407,6 @@ export class AcpSessionBridge extends EventEmitter {
         // while still honoring current state_update snapshot.
         replayFrom: null,
       });
-      this.acpSessionId = externalSessionId;
       this.initializing = false;
 
       this.absorbSessionConfigOptions(result);
@@ -1142,7 +1143,8 @@ export class AcpSessionBridge extends EventEmitter {
 
   async sessionUpdate(params: acp.SessionNotification, scope?: AcpUpdateScope): Promise<void> {
     const update = params.update;
-    const scopeSessionId = scope?.scopeSessionId;
+    const effectiveScope = this.effectiveScope(scope);
+    const scopeSessionId = effectiveScope?.scopeSessionId;
     if ((update.sessionUpdate as string) === 'user_message') {
       return;
     }
@@ -1169,7 +1171,7 @@ export class AcpSessionBridge extends EventEmitter {
         } else {
           // 非 text chunk（image/audio/resource）原样透传
           this.flushTextBuffer();
-          this.sendUpdate(update, scope);
+          this.sendUpdate(update, effectiveScope);
         }
         break;
       case 'tool_call':
@@ -1177,7 +1179,7 @@ export class AcpSessionBridge extends EventEmitter {
       case 'plan':
       case 'agent_thought_chunk':
         this.flushTextBuffer();
-        this.sendUpdate(update, scope);
+        this.sendUpdate(update, effectiveScope);
         break;
       case 'config_option_update':
         this.flushTextBuffer();
@@ -1193,7 +1195,7 @@ export class AcpSessionBridge extends EventEmitter {
         break;
       default:
         this.flushTextBuffer();
-        this.sendUpdate(update, scope);
+        this.sendUpdate(update, effectiveScope);
         break;
     }
   }
@@ -1203,6 +1205,7 @@ export class AcpSessionBridge extends EventEmitter {
     scope?: AcpUpdateScope,
   ): Promise<acp.RequestPermissionResponse> {
     const requestId = `perm_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const scopeSessionId = this.effectiveScope(scope)?.scopeSessionId;
 
     return new Promise((resolve) => {
       const timeout = setTimeout(() => {
@@ -1221,7 +1224,7 @@ export class AcpSessionBridge extends EventEmitter {
         ...('title' in params && params.title !== undefined ? { title: params.title } : {}),
         ...('description' in params && params.description !== undefined ? { description: params.description } : {}),
         ...('subject' in params && params.subject !== undefined ? { subject: params.subject } : {}),
-        ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
+        ...(scopeSessionId ? { scopeSessionId } : {}),
       });
 
       this.emit('permission:sent', requestId);
@@ -1248,6 +1251,7 @@ export class AcpSessionBridge extends EventEmitter {
     // 先分配 requestId：unsupported_mode 事件同样需要可定位的请求 id，
     // 否则接收端只能按 sessionId 兜底或静默丢弃。
     const requestId = `elic_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const scopeSessionId = this.effectiveScope(scope)?.scopeSessionId;
 
     // custom/未知模式不支持：立即取消，避免挂起 Agent。必须留下日志与 resolved 事件，
     // 否则「Agent 发起问询但用户从未看到弹窗」无法从日志/待办侧定位。
@@ -1307,7 +1311,7 @@ export class AcpSessionBridge extends EventEmitter {
           message: params.message,
           ...(toolCallId != null ? { toolCallId } : {}),
           requestedSchema: params.requestedSchema,
-          ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
+          ...(scopeSessionId ? { scopeSessionId } : {}),
         });
       } else {
         this.socket.emit('acp:elicitation', {
@@ -1318,7 +1322,7 @@ export class AcpSessionBridge extends EventEmitter {
           ...(toolCallId != null ? { toolCallId } : {}),
           elicitationId: params.elicitationId,
           url: params.url,
-          ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
+          ...(scopeSessionId ? { scopeSessionId } : {}),
         });
       }
 
@@ -1419,11 +1423,23 @@ export class AcpSessionBridge extends EventEmitter {
   // ── socket forwarding ──
 
   private sendUpdate(update: acp.SessionUpdate, scope?: AcpUpdateScope): void {
+    const scopeSessionId = this.effectiveScope(scope)?.scopeSessionId;
     this.socket.emit('acp:message', {
       sessionId: this.sessionId,
       message: update,
-      ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
+      ...(scopeSessionId ? { scopeSessionId } : {}),
     });
+  }
+
+  /**
+   * scope 归一化：通知级/请求级 sessionId 等于主 ACP 会话 id 时表示主会话流，
+   * 不得作为子会话 scope 上游透传（契约 §2.7 / D10）。
+   */
+  private effectiveScope(scope?: AcpUpdateScope): AcpUpdateScope | undefined {
+    const scopeSessionId = scope?.scopeSessionId;
+    if (!scopeSessionId) return undefined;
+    if (this.acpSessionId && scopeSessionId === this.acpSessionId) return undefined;
+    return scope;
   }
 
   private emitStopped(reason: string, exitCode?: number, silent = false): void {

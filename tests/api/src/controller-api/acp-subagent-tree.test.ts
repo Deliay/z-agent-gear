@@ -279,6 +279,26 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     client.disconnect();
   });
 
+  it('API-SAG2b: 主会话通知 scope（=主 ACP id）归主消息流，不产生幻影子会话', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(client, controllerId);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'agent_message',
+      messageId: 'm-main-scope',
+      content: [{ type: 'text', text: 'main with scope' }],
+    }, 'acp-main');
+
+    const main = await waitFor(async () => {
+      const rows = await getMessages(sessionId);
+      return rows.find((message) => message.messageId === 'm-main-scope');
+    });
+    expect(main).toMatchObject({ subagentId: null, subagentPath: [] });
+    expect(await getSubagents(sessionId)).toEqual([]);
+
+    client.disconnect();
+  });
+
   it('API-SAG3: 乱序占位（scope 消息先于 announce）', async () => {
     const { controllerId, client } = await createController();
     const sessionId = await createSession(client, controllerId);
@@ -429,17 +449,25 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
       toolCall: { toolCallId: 'tc-none', title: 'No owner' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
     });
+    client.emit('acp:permission', {
+      requestId: 'perm-main-scope-1',
+      sessionId,
+      scopeSessionId: 'acp-main',
+      toolCall: { toolCallId: 'tc-main-scope', title: 'Main session' },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+    });
 
     const interactions = await waitFor(async () => {
       const rows = (await (
         await gqlRequest(GET_INTERACTIONS, { id: sessionId }, authToken)
       ).json()).data.sessionInteractions as Array<Record<string, unknown>>;
-      return rows.length >= 3 ? rows : null;
+      return rows.length >= 4 ? rows : null;
     });
     const byId = new Map(interactions.map((row) => [row.interactionId, row]));
     expect(byId.get('perm-scope-1')?.subagentId).toBe('sub-1');
     expect(byId.get('perm-anchor-1')?.subagentId).toBe('sub-1');
     expect(byId.get('perm-none-1')?.subagentId).toBeNull();
+    expect(byId.get('perm-main-scope-1')?.subagentId).toBeNull();
 
     client.disconnect();
   });
@@ -461,12 +489,70 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     const node = await waitFor(async () => (await getSubagents(sessionId))[0]);
     expect((node.title as string).length).toBe(200);
     expect((node.description as string).length).toBe(2000);
-    // cwd 不在 GraphQL SubagentNode 选择集（仅 Agent/DB 侧使用）；截断由
-    // servers/controller-api/src/services/subagent-tree.test.ts 单测覆盖。
     expect(node).not.toHaveProperty('_meta');
+
+    // cwd 不在 GraphQL SubagentNode 选择集；MONGODB_URI 存在时直连校验 1024 截断。
+    if (process.env.MONGODB_URI) {
+      const mongoose = (await import('mongoose')).default;
+      const connection = mongoose.createConnection(process.env.MONGODB_URI, {
+        tlsAllowInvalidCertificates: true,
+      });
+      try {
+        await connection.asPromise();
+        const doc = await connection.db!
+          .collection('subagentnodes')
+          .findOne({ subagentId: 'sub-long' });
+        expect(String(doc?.cwd ?? '').length).toBe(1024);
+      } finally {
+        await connection.close();
+      }
+    }
 
     client.disconnect();
   });
+
+  it('API-SAG9b: 单会话 500 节点上限（第 501 个拒建，既有节点仍可 patch）', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(client, controllerId);
+
+    for (let i = 0; i < 500; i += 1) {
+      emitUpdate(client, sessionId, {
+        sessionUpdate: 'subagent_update',
+        sessionId: `sub-${i}`,
+        state: { state: i % 2 === 0 ? 'running' : 'idle' },
+      }, 'acp-main');
+    }
+
+    const nodes = await waitFor(async () => {
+      const rows = await getSubagents(sessionId);
+      return rows.length >= 500 ? rows : null;
+    }, 60000);
+    expect(nodes).toHaveLength(500);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-overflow',
+      title: 'overflow',
+      state: { state: 'running' },
+    }, 'acp-main');
+    await sleep(1000);
+    const afterOverflow = await getSubagents(sessionId);
+    expect(afterOverflow).toHaveLength(500);
+    expect(afterOverflow.some((node) => node.subagentId === 'sub-overflow')).toBe(false);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-0',
+      title: 'patched-existing',
+    }, 'acp-main');
+    const patched = await waitFor(async () => {
+      const row = (await getSubagents(sessionId)).find((node) => node.subagentId === 'sub-0');
+      return row?.title === 'patched-existing' ? row : null;
+    });
+    expect(patched.title).toBe('patched-existing');
+
+    client.disconnect();
+  }, 120000);
 
   it('API-SAG11: 能力 22 项含 subagents.native', async () => {
     const { controllerId, client } = await createController();

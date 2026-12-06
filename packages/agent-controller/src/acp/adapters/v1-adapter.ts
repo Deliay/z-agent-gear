@@ -23,6 +23,8 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
   private callbacks: AcpAdapterCallbacks | null = null;
   private activePromptCount = 0;
   private pendingActionCount = 0;
+  /** 主 ACP 会话 id：通知级/请求级 sessionId 与之相等时表示主会话流而非子会话 scope。 */
+  private acpSessionId: string | null = null;
 
   constructor(initializeResult: AcpInitializeResult) {
     this.initializeResult = initializeResult;
@@ -40,11 +42,8 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
           );
           await callbacks.onConfigOptionsUpdate?.(configOptions);
         }
-        // v1：params.sessionId 即通知级作用域（子会话更新 = 子会话 id；主会话 = 主会话 id）
-        await callbacks.onUpdate(
-          update,
-          params.sessionId ? { scopeSessionId: params.sessionId } : undefined,
-        );
+        // v1：params.sessionId 即通知级作用域；等于主 ACP 会话 id 时表示主会话流。
+        await callbacks.onUpdate(update, this.scopeFor(params.sessionId));
       })
       .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
         this.pendingActionCount += 1;
@@ -55,7 +54,7 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
           return await callbacks.onRequestPermission({
             toolCall: params.toolCall,
             options: params.options,
-          }, params.sessionId ? { scopeSessionId: params.sessionId } : undefined);
+          }, this.scopeFor(params.sessionId));
         } finally {
           this.pendingActionCount = Math.max(0, this.pendingActionCount - 1);
           if (this.activePromptCount > 0 && this.pendingActionCount === 0) {
@@ -75,7 +74,7 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
               : undefined;
           return await callbacks.onCreateElicitation(
             params,
-            scopeSessionId ? { scopeSessionId } : undefined,
+            this.scopeFor(scopeSessionId),
           );
         } finally {
           this.pendingActionCount = Math.max(0, this.pendingActionCount - 1);
@@ -107,6 +106,13 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
     return this.connection;
   }
 
+  /** 通知级/请求级 sessionId 归一化：主 ACP 会话 id 不携带 scope（= 主会话流）。 */
+  private scopeFor(sessionId?: string): { scopeSessionId: string } | undefined {
+    return sessionId && sessionId !== this.acpSessionId
+      ? { scopeSessionId: sessionId }
+      : undefined;
+  }
+
   async newSession(params: AcpNewSessionParams): Promise<AcpSessionInitResult> {
     const conn = this.requireConnection();
     const result = await conn.agent.request(acp.methods.agent.session.new, {
@@ -117,6 +123,7 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
           ? params.additionalDirectories
           : undefined,
     });
+    this.acpSessionId = result.sessionId;
     return {
       acpSessionId: result.sessionId,
       configOptions: extractConfigOptions(
@@ -134,6 +141,8 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
 
   async resumeSession(params: AcpResumeSessionParams): Promise<AcpSessionInitResult> {
     const conn = this.requireConnection();
+    // 先登记主会话 id：replay 通知可能先于响应到达。
+    this.acpSessionId = params.sessionId;
     const result = await conn.agent.request(acp.methods.agent.session.resume, {
       sessionId: params.sessionId,
       cwd: params.cwd,
@@ -160,6 +169,8 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
 
   async loadSession(sessionId: string, cwd: string): Promise<AcpLoadSessionResult> {
     const conn = this.requireConnection();
+    // 先登记主会话 id：load 的 replay 通知可能先于响应到达。
+    this.acpSessionId = sessionId;
     const config = await conn.agent.request(acp.methods.agent.session.load, {
       cwd,
       sessionId,

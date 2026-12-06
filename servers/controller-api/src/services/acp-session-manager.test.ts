@@ -15,6 +15,7 @@ vi.mock('../models/session.js', () => ({
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     create: vi.fn(),
+    findOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
     updateMany: vi.fn(),
     deleteMany: vi.fn(),
@@ -104,6 +105,10 @@ describe('ACPSessionManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     testLog = createTestLogger();
     manager = new ACPSessionManager(undefined, testLog.logger);
   });
@@ -1580,6 +1585,10 @@ describe('ACPSessionManager - capability snapshot 落库', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     testLog = createTestLogger();
     manager = new ACPSessionManager(undefined, testLog.logger);
   });
@@ -1796,6 +1805,10 @@ describe('ACPSessionManager.handleInitialConfigResult (acp:initial-config:result
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     testLog = createTestLogger();
     manager = new ACPSessionManager(undefined, testLog.logger);
   });

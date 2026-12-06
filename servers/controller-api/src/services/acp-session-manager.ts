@@ -132,6 +132,8 @@ interface ACPSession {
   sessionId: string;
   controllerId: string;
   userId: string;
+  /** 主 ACP 会话 id（用于把主会话通知/请求的 scope 归一化为「主会话流」）。 */
+  externalSessionId?: string;
 }
 
 /** Session 认证状态写口径（D4：controller-api 单一写方，start / resume / acp:auth:required / 认证登出结果同源） */
@@ -235,6 +237,9 @@ export class ACPSessionManager {
   // Socket.IO 不等待 async 监听器完成，高频消息并发落库会导致 Redis publish 顺序 ≠ 到达顺序，
   // 进而造成 SSE 推送乱序（DB 按 _id 排序仍正确）。
   private messageQueues = new Map<string, Promise<void>>();
+  // 子会话 path 热路径缓存：scope 消息（含高频 chunk）逐条 findOne 会翻倍 DB 读；
+  // 同 session 消息与 subagent_update 都经 messageQueues 串行，缓存与写路径同序更新。
+  private subagentPaths = new Map<string, Map<string, string[]>>();
   // 会话尚未就绪（acp:start/acp:resume 进行中）时到达的输入消息队列。
   // agent-api 的 create/resume 与紧随的 addMessage 经不同 Redis channel 并发处理，
   // 消息可能在 acp:start:result/acp:resume:result 之前到达，必须先排队、会话注册后按序补发，
@@ -349,6 +354,7 @@ export class ACPSessionManager {
           sessionId,
           controllerId,
           userId,
+          ...(payload.externalSessionId ? { externalSessionId: payload.externalSessionId } : {}),
         });
 
         // Track socket to sessions mapping
@@ -437,6 +443,7 @@ export class ACPSessionManager {
 
   private async cleanupFailedSession(sessionId: string, previousStatus: string): Promise<void> {
     this.pendingInputs.delete(sessionId);
+    this.subagentPaths.delete(sessionId);
     this.unregisterRelayOwner(sessionId);
     // Only delete sessions that never successfully connected
     if (previousStatus === 'creating' || previousStatus === 'connecting') {
@@ -518,7 +525,10 @@ export class ACPSessionManager {
     // 高频 chunk（agent_message_chunk 等）只 debug 记录，禁止逐条开 span（F11）。
     this.logger.debug({ sessionId, sessionUpdate: message.sessionUpdate }, 'processing controller message');
 
-    const normalizedScope = normalizeSubagentId(scopeSessionId);
+    const normalizedScope = await this.normalizeScopeSessionId(
+      sessionId,
+      normalizeSubagentId(scopeSessionId),
+    );
 
     // 原生子会话元事件（对齐 session_info_update 口径）：不落 AcpMessage、不进消息流，
     // 仅 upsert SubagentNode 快照并发布 session:subagent。
@@ -629,14 +639,42 @@ export class ACPSessionManager {
         sessionUpdate === 'user_message' ||
         sessionUpdate === 'session_message');
 
+    // 归属一经写入不迁移：同一 messageId/变体已有记录时沿用既有归属与方向，
+    // 避免回放时因 recipient/sender 节点就绪或 scope 变化产生第二条消息。
+    let effectiveAttribution = attribution;
+    if (isSnapshotUpsert) {
+      const existing = await AcpMessage.findOne({
+        sessionId,
+        messageId,
+        'content.sessionUpdate': sessionUpdate,
+      })
+        .select('subagentId subagentPath direction')
+        .lean();
+      if (existing) {
+        const existingDoc = existing as {
+          subagentId?: unknown;
+          subagentPath?: unknown;
+          direction?: unknown;
+        };
+        effectiveAttribution = {
+          subagentId:
+            typeof existingDoc.subagentId === 'string' ? existingDoc.subagentId : null,
+          subagentPath: Array.isArray(existingDoc.subagentPath)
+            ? (existingDoc.subagentPath as string[])
+            : [],
+          direction: existingDoc.direction === 'input' ? 'input' : 'output',
+        };
+      }
+    }
+
     const typeValue = type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error';
     const acpMessage = isSnapshotUpsert
       ? await AcpMessage.findOneAndUpdate(
           {
             sessionId,
-            subagentId: attribution.subagentId,
+            subagentId: effectiveAttribution.subagentId,
             messageId,
-            direction: attribution.direction,
+            direction: effectiveAttribution.direction,
             'content.sessionUpdate': sessionUpdate,
           },
           {
@@ -644,31 +682,31 @@ export class ACPSessionManager {
               type: typeValue,
               content: rawContent,
               messageId,
-              subagentId: attribution.subagentId,
-              subagentPath: attribution.subagentPath,
+              subagentId: effectiveAttribution.subagentId,
+              subagentPath: effectiveAttribution.subagentPath,
             },
           },
           { upsert: true, new: true },
         )
       : await AcpMessage.create({
           sessionId,
-          direction: attribution.direction,
+          direction: effectiveAttribution.direction,
           type: typeValue,
           content: rawContent,
-          subagentId: attribution.subagentId,
-          subagentPath: attribution.subagentPath,
+          subagentId: effectiveAttribution.subagentId,
+          subagentPath: effectiveAttribution.subagentPath,
           ...(messageId ? { messageId } : {}),
         });
 
     const doc = acpMessage.toObject() as Record<string, unknown>;
     await this.publishMessage(sessionId, {
       id: (doc._id as mongoose.Types.ObjectId).toString(),
-      direction: attribution.direction,
+      direction: effectiveAttribution.direction,
       type,
       content: typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent),
       metadata: null,
-      subagentId: attribution.subagentId,
-      subagentPath: attribution.subagentPath,
+      subagentId: effectiveAttribution.subagentId,
+      subagentPath: effectiveAttribution.subagentPath,
       ...(messageId ? { messageId } : {}),
       createdAt: (doc.createdAt as Date).toISOString(),
     });
@@ -719,13 +757,32 @@ export class ACPSessionManager {
     return { path: Array.isArray(node.path) ? (node.path as string[]) : [] };
   }
 
+  private cachedSubagentPath(sessionId: string, subagentId: string): string[] | undefined {
+    return this.subagentPaths.get(sessionId)?.get(subagentId);
+  }
+
+  private rememberSubagentPath(sessionId: string, subagentId: string, path: string[]): void {
+    let bySession = this.subagentPaths.get(sessionId);
+    if (!bySession) {
+      bySession = new Map();
+      this.subagentPaths.set(sessionId, bySession);
+    }
+    bySession.set(subagentId, path);
+  }
+
   /** 乱序兜底：scope 消息先于 announce 时创建占位节点（state/title 空，startedAt=首见时刻）。 */
   private async ensureSubagentPlaceholder(
     sessionId: string,
     subagentId: string,
   ): Promise<{ path: string[] }> {
+    const cached = this.cachedSubagentPath(sessionId, subagentId);
+    if (cached) return { path: cached };
+
     const existing = await this.findSubagentNode(sessionId, subagentId);
-    if (existing) return existing;
+    if (existing) {
+      this.rememberSubagentPath(sessionId, subagentId, existing.path);
+      return existing;
+    }
 
     const count = await SubagentNode.countDocuments({ sessionId });
     if (count >= SUBAGENT_MAX_NODES) {
@@ -758,6 +815,7 @@ export class ACPSessionManager {
       // 并发 announce/消息：唯一键冲突时以既有节点为准
       const raced = await this.findSubagentNode(sessionId, subagentId);
       if (!raced) throw error;
+      this.rememberSubagentPath(sessionId, subagentId, raced.path);
       return raced;
     }
 
@@ -765,6 +823,7 @@ export class ACPSessionManager {
       { event: 'subagent.placeholder', sessionId, subagentId },
       'subagent message arrived before announce, placeholder created',
     );
+    this.rememberSubagentPath(sessionId, subagentId, [subagentId]);
     await this.publishSubagent(sessionId, subagentId);
     return { path: [subagentId] };
   }
@@ -847,6 +906,7 @@ export class ACPSessionManager {
         },
         'subagent announced',
       );
+      this.rememberSubagentPath(sessionId, subagentId, path);
       await this.publishSubagent(sessionId, subagentId);
       return;
     }
@@ -931,6 +991,7 @@ export class ACPSessionManager {
     context: { parentSubagentId: string | null; path: string[]; now: Date },
   ): Promise<void> {
     const { parentSubagentId, path, now } = context;
+    this.rememberSubagentPath(sessionId, subagentId, path);
     const set: Record<string, unknown> = {};
     const unset: Record<string, unknown> = {};
 
@@ -1088,6 +1149,22 @@ export class ACPSessionManager {
         ? rawStopReason.slice(0, SUBAGENT_STOP_REASON_MAX_LENGTH)
         : null;
     return { state, stopReason };
+  }
+
+  /**
+   * scope 归一化：通知级/请求级 sessionId 等于主 ACP 会话 id 时表示主会话流，
+   * 必须按主会话流归属（绝不创建 SubagentNode 占位，契约 §2.7 / D10）。
+   */
+  private async normalizeScopeSessionId(
+    sessionId: string,
+    scopeSessionId: string | undefined,
+  ): Promise<string | undefined> {
+    if (!scopeSessionId) return undefined;
+    const active = this.sessions.get(sessionId);
+    const mainAcpSessionId =
+      active?.externalSessionId ?? (await this.getMainAcpSessionId(sessionId));
+    if (mainAcpSessionId && scopeSessionId === mainAcpSessionId) return undefined;
+    return scopeSessionId;
   }
 
   private async getMainAcpSessionId(sessionId: string): Promise<string | null> {
@@ -1265,6 +1342,7 @@ export class ACPSessionManager {
     const session = this.sessions.get(sessionId);
     if (session) {
       this.sessions.delete(sessionId);
+      this.subagentPaths.delete(sessionId);
       this.pendingInputs.delete(sessionId);
       const socketSessions = this.socketToSessions.get(session.controllerSocket.id);
       if (socketSessions) {
@@ -1297,6 +1375,7 @@ export class ACPSessionManager {
     const session = this.sessions.get(sessionId);
     if (session) {
       this.sessions.delete(sessionId);
+      this.subagentPaths.delete(sessionId);
       this.pendingInputs.delete(sessionId);
       const socketSessions = this.socketToSessions.get(session.controllerSocket.id);
       if (socketSessions) {
@@ -1415,6 +1494,7 @@ export class ACPSessionManager {
           sessionId,
           controllerId,
           userId,
+          externalSessionId: payload.externalSessionId ?? externalSessionId,
         });
 
         const socketSessions = this.socketToSessions.get(controllerSocket.id) || new Set();
@@ -2129,6 +2209,7 @@ export class ACPSessionManager {
     this.clearConfigOptionPendingForSession(sessionId);
     this.clearProvidersSyncPendingForSession(sessionId);
     this.sessions.delete(sessionId);
+    this.subagentPaths.delete(sessionId);
     this.pendingInputs.delete(sessionId);
     const socketSessions = this.socketToSessions.get(controllerSocket.id);
     if (socketSessions) {

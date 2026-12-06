@@ -11,6 +11,7 @@ vi.mock('../models/session.js', () => ({
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     create: vi.fn(),
+    findOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
     updateMany: vi.fn(),
     deleteMany: vi.fn(),
@@ -143,6 +144,10 @@ describe('ACPSessionManager - SubagentNode tree', () => {
       return { acknowledged: true };
     }) as never);
     vi.mocked(SubagentNode.deleteMany).mockResolvedValue({ acknowledged: true } as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     vi.mocked(AcpMessage.updateMany).mockResolvedValue({ acknowledged: true } as never);
     vi.mocked(AcpMessage.create).mockImplementation((async (input: Record<string, unknown>) => {
       const doc = { _id: 'msg-1', createdAt: new Date(), ...input };
@@ -170,6 +175,7 @@ describe('ACPSessionManager - SubagentNode tree', () => {
     } as never, 'main-acp');
 
     expect(nodes).toHaveLength(1);
+    expect(nodes.some((entry) => entry.subagentId === 'main-acp')).toBe(false);
     const node = nodes[0];
     expect(node).toMatchObject({
       subagentId: 'sub-1',
@@ -251,6 +257,32 @@ describe('ACPSessionManager - SubagentNode tree', () => {
     } as never, 'main-acp');
     expect(nodes[0]).toMatchObject({ state: 'running', stopReason: null, endedAt: null });
     expect(nodes[0].endedAt).not.toBe(endedAt);
+  });
+
+  it('T-SAGSM5b: 主会话通知 scope 归一到主消息流，不创建幻影子会话节点', async () => {
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'agent_message',
+      messageId: 'm-main-scope',
+      content: [{ type: 'text', text: 'main' }],
+    } as never, 'main-acp');
+
+    expect(SubagentNode.create).not.toHaveBeenCalled();
+    expect(nodes).toHaveLength(0);
+    expect(AcpMessage.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'sess-1',
+        subagentId: null,
+        messageId: 'm-main-scope',
+        direction: 'output',
+      }),
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          subagentId: null,
+          subagentPath: [],
+        }),
+      }),
+      expect.anything(),
+    );
   });
 
   it('T-SAGSM5: 乱序消息（scope 先于 announce）创建占位节点且不丢消息归属', async () => {
@@ -392,6 +424,42 @@ describe('ACPSessionManager - SubagentNode tree', () => {
     for (const key of keys) {
       expect(key).toMatchObject({ subagentId: 'sub-1', messageId: 'm-1' });
     }
+  });
+
+  it('T-SAGSM8b: 既有 messageId 归属不迁移（后到 scope/recipient 沿用首见归属）', async () => {
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({
+        lean: async () => ({
+          subagentId: 'sub-1',
+          subagentPath: ['sub-1'],
+          direction: 'input',
+        }),
+      }),
+      lean: async () => null,
+    } as never);
+
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'session_message',
+      messageId: 'm-owned',
+      recipientSessionId: 'sub-2',
+      senderSessionId: 'sub-2',
+      content: [],
+    } as never);
+
+    expect(AcpMessage.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subagentId: 'sub-1',
+        messageId: 'm-owned',
+        direction: 'input',
+      }),
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          subagentId: 'sub-1',
+          subagentPath: ['sub-1'],
+        }),
+      }),
+      expect.anything(),
+    );
   });
 
   it('T-SAGSM9: 会话失败清理级联删除 SubagentNode', async () => {

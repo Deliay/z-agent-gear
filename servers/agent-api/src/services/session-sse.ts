@@ -270,15 +270,6 @@ export class SessionSSEService {
   }
 
   /** 子会话节点快照增量 upsert（SSE `subagent`） */
-  broadcastSubagent(sessionId: string, subagent: Record<string, unknown>): void {
-    const data = JSON.stringify({ type: 'subagent', data: subagent });
-    for (const [key, connection] of connections) {
-      if (connection.sessionId === sessionId) {
-        connection.res.write(`data: ${data}\n\n`);
-      }
-    }
-  }
-
   broadcastStatus(sessionId: string, status: string, error?: string, extra?: Record<string, unknown>): void {
     const payload: Record<string, unknown> = { sessionId, status };
     if (error) payload.error = error;

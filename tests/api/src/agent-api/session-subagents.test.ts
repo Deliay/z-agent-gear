@@ -160,6 +160,11 @@ describe('agent-api 子会话树查询与 SSE（API-SAG）', () => {
     const body = await res.json();
     expect(body.errors?.[0]?.message).toBe('Session not found');
 
+    // 只读（ended）会话仍允许读取子会话树
+    client.emit('acp:stopped', { sessionId, reason: 'test-ended' });
+    await sleep(500);
+    expect(await getSubagents(sessionId)).toEqual([]);
+
     client.disconnect();
   });
 
@@ -236,6 +241,24 @@ describe('agent-api 子会话树查询与 SSE（API-SAG）', () => {
     expect(statusIndex).toBeGreaterThan(historyIndex);
     expect(subagentsIndex).toBeGreaterThan(statusIndex);
     expect(initial).toContain('"subagentId":"sub-1"');
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'agent_message',
+      messageId: 'm-main-sse',
+      content: [{ type: 'text', text: 'main' }],
+    }, 'acp-main');
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'agent_message',
+      messageId: 'm-child-sse',
+      content: [{ type: 'text', text: 'child' }],
+    }, 'sub-1');
+    const messages = await readUntil(
+      reader,
+      (text) => text.includes('m-main-sse') && text.includes('m-child-sse'),
+    );
+    expect(messages).toContain('"subagentId":null');
+    expect(messages).toContain('"subagentId":"sub-1"');
+    expect(messages).toContain('"subagentPath":["sub-1"]');
 
     emitUpdate(client, sessionId, {
       sessionUpdate: 'subagent_update',

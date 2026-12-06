@@ -244,19 +244,17 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
 
     const subagentUpdates = acpMessages.filter((m) => m.update === 'subagent_update');
     expect(subagentUpdates.length).toBeGreaterThanOrEqual(5);
-    // 根 announce：通知级 scope = 主会话（ACP 主会话 id）；子会话 id 在 update.sessionId
+    // 根 announce：通知级 sessionId = 主 ACP 会话 id，必须归一化为「无 scope = 主会话流」
     expect(subagentUpdates[0]).toMatchObject({ subagentId: 'sub-1' });
-    expect(subagentUpdates[0].scopeSessionId).toBeTruthy();
-    expect(subagentUpdates[0].scopeSessionId).not.toBe('sub-1');
+    expect(subagentUpdates[0].scopeSessionId).toBeUndefined();
     // 嵌套 announce：通知级 scope = 父会话 sub-1 / sub-2
     expect(subagentUpdates.find((m) => m.subagentId === 'sub-2')?.scopeSessionId).toBe('sub-1');
     expect(subagentUpdates.find((m) => m.subagentId === 'sub-3')?.scopeSessionId).toBe('sub-2');
-    // patch 走同一通知 scope（根节点所有更新都发往主会话作用域）
-    const rootScope = subagentUpdates[0].scopeSessionId;
+    // 根节点所有 patch 都在主会话流（无 scope）
     expect(
       subagentUpdates
         .filter((m) => m.subagentId === 'sub-1')
-        .every((m) => m.scopeSessionId === rootScope),
+        .every((m) => m.scopeSessionId === undefined),
     ).toBe(true);
 
     expect(acpMessages).toEqual(expect.arrayContaining([
