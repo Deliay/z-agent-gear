@@ -22,6 +22,12 @@ vi.mock('../models/session-interaction.js', () => ({
   },
 }));
 
+vi.mock('../models/subagent-node.js', () => ({
+  SubagentNode: {
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/controller.js', () => ({
   Controller: {
     findOne: vi.fn(),

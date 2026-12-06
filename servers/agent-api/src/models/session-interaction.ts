@@ -60,6 +60,8 @@ const sessionInteractionSchema = new Schema(
     url: { type: String, maxlength: 2048 },
     elicitationId: { type: String },
     toolCallId: { type: String },
+    /** 归属子会话 id；null = 主会话/不可归属（D10） */
+    subagentId: { type: String, default: null, index: true },
     toolCall: { type: Schema.Types.Mixed },
     options: { type: [Schema.Types.Mixed] },
     response: { type: sessionInteractionResponseSchema, default: undefined },

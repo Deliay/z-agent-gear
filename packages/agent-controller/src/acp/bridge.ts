@@ -16,6 +16,7 @@ import type {
   AcpProtocolVersion,
   AcpSessionInitResult,
   AcpSessionRunState,
+  AcpUpdateScope,
   GatewayProviderSpec,
   ProviderAccessMode,
   SessionConfigOptionData,
@@ -255,6 +256,8 @@ export class AcpSessionBridge extends EventEmitter {
   private inputQueue: QueuedInput[] = [];
   private textChunkBuffer = '';
   private textChunkMessageId: string | null | undefined;
+  /** 文本缓冲所属通知级 scope（子会话流）；避免跨主/子会话合并成同一条消息。 */
+  private textChunkScopeSessionId: string | undefined;
   private textChunkTimer: ReturnType<typeof setTimeout> | null = null;
   private initializing = false;
   private stopped = false;
@@ -869,10 +872,16 @@ export class AcpSessionBridge extends EventEmitter {
     });
 
     adapter.connect(adaptedStream, {
-      onUpdate: (update) => this.sessionUpdate({ sessionId: this.acpSessionId ?? this.sessionId, update }),
+      onUpdate: (update, scope) => this.sessionUpdate(
+        { sessionId: this.acpSessionId ?? this.sessionId, update },
+        scope,
+      ),
       onStateUpdate: (stateUpdate) => this.handleStateUpdate(stateUpdate),
-      onRequestPermission: (params) => this.requestPermission(params),
-      onCreateElicitation: (params) => this.createElicitation(params as acp.CreateElicitationRequest),
+      onRequestPermission: (params, scope) => this.requestPermission(params, scope),
+      onCreateElicitation: (params, scope) => this.createElicitation(
+        params as acp.CreateElicitationRequest,
+        scope,
+      ),
       onCompleteElicitation: (params) => this.completeElicitation(params),
     });
 
@@ -1131,20 +1140,26 @@ export class AcpSessionBridge extends EventEmitter {
 
   // ── acp.Client implementation ──
 
-  async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+  async sessionUpdate(params: acp.SessionNotification, scope?: AcpUpdateScope): Promise<void> {
     const update = params.update;
+    const scopeSessionId = scope?.scopeSessionId;
     if ((update.sessionUpdate as string) === 'user_message') {
       return;
     }
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
         if (update.content.type === 'text') {
-          if (this.textChunkBuffer && this.textChunkMessageId !== update.messageId) {
-            // messageId 边界：不同消息立即 flush
+          if (
+            this.textChunkBuffer &&
+            (this.textChunkMessageId !== update.messageId ||
+              this.textChunkScopeSessionId !== scopeSessionId)
+          ) {
+            // messageId / 子会话 scope 边界：不同消息或不同流立即 flush
             this.flushTextBuffer();
           }
           this.textChunkBuffer += update.content.text;
           this.textChunkMessageId = update.messageId;
+          this.textChunkScopeSessionId = scopeSessionId;
           if (update.messageId) {
             // 有 messageId 时跳过 50ms debounce 猜测，按 ID 边界 flush
             this.flushTextBuffer();
@@ -1154,7 +1169,7 @@ export class AcpSessionBridge extends EventEmitter {
         } else {
           // 非 text chunk（image/audio/resource）原样透传
           this.flushTextBuffer();
-          this.sendUpdate(update);
+          this.sendUpdate(update, scope);
         }
         break;
       case 'tool_call':
@@ -1162,7 +1177,7 @@ export class AcpSessionBridge extends EventEmitter {
       case 'plan':
       case 'agent_thought_chunk':
         this.flushTextBuffer();
-        this.sendUpdate(update);
+        this.sendUpdate(update, scope);
         break;
       case 'config_option_update':
         this.flushTextBuffer();
@@ -1178,13 +1193,14 @@ export class AcpSessionBridge extends EventEmitter {
         break;
       default:
         this.flushTextBuffer();
-        this.sendUpdate(update);
+        this.sendUpdate(update, scope);
         break;
     }
   }
 
   async requestPermission(
     params: acp.RequestPermissionRequest | AcpNormalizedPermissionRequest,
+    scope?: AcpUpdateScope,
   ): Promise<acp.RequestPermissionResponse> {
     const requestId = `perm_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
@@ -1205,6 +1221,7 @@ export class AcpSessionBridge extends EventEmitter {
         ...('title' in params && params.title !== undefined ? { title: params.title } : {}),
         ...('description' in params && params.description !== undefined ? { description: params.description } : {}),
         ...('subject' in params && params.subject !== undefined ? { subject: params.subject } : {}),
+        ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
       });
 
       this.emit('permission:sent', requestId);
@@ -1226,6 +1243,7 @@ export class AcpSessionBridge extends EventEmitter {
 
   async unstable_createElicitation(
     params: acp.CreateElicitationRequest,
+    scope?: AcpUpdateScope,
   ): Promise<acp.CreateElicitationResponse> {
     // 先分配 requestId：unsupported_mode 事件同样需要可定位的请求 id，
     // 否则接收端只能按 sessionId 兜底或静默丢弃。
@@ -1289,6 +1307,7 @@ export class AcpSessionBridge extends EventEmitter {
           message: params.message,
           ...(toolCallId != null ? { toolCallId } : {}),
           requestedSchema: params.requestedSchema,
+          ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
         });
       } else {
         this.socket.emit('acp:elicitation', {
@@ -1299,6 +1318,7 @@ export class AcpSessionBridge extends EventEmitter {
           ...(toolCallId != null ? { toolCallId } : {}),
           elicitationId: params.elicitationId,
           url: params.url,
+          ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
         });
       }
 
@@ -1309,8 +1329,11 @@ export class AcpSessionBridge extends EventEmitter {
   // SDK ≥1.4.0 把客户端 elicitation 处理器改名为 createElicitation/completeElicitation
   // （1.9.0 起不再注册 unstable_*），而 lockfile 1.3.0 只认旧名；两个名字同时暴露，
   // 保证仓库与发布包（实际安装 1.9.0）都能命中处理器，避免 elicitation/create 无处理器被秒取消。
-  async createElicitation(params: acp.CreateElicitationRequest): Promise<acp.CreateElicitationResponse> {
-    return this.unstable_createElicitation(params);
+  async createElicitation(
+    params: acp.CreateElicitationRequest,
+    scope?: AcpUpdateScope,
+  ): Promise<acp.CreateElicitationResponse> {
+    return this.unstable_createElicitation(params, scope);
   }
 
   handleElicitationResponse(
@@ -1377,22 +1400,29 @@ export class AcpSessionBridge extends EventEmitter {
       this.textChunkTimer = null;
     }
     if (this.textChunkBuffer) {
-      this.sendUpdate({
-        sessionUpdate: 'agent_message_chunk' as const,
-        content: { type: 'text' as const, text: this.textChunkBuffer },
-        ...(this.textChunkMessageId ? { messageId: this.textChunkMessageId } : {}),
-      } as acp.SessionUpdate);
+      this.sendUpdate(
+        {
+          sessionUpdate: 'agent_message_chunk' as const,
+          content: { type: 'text' as const, text: this.textChunkBuffer },
+          ...(this.textChunkMessageId ? { messageId: this.textChunkMessageId } : {}),
+        } as acp.SessionUpdate,
+        this.textChunkScopeSessionId
+          ? { scopeSessionId: this.textChunkScopeSessionId }
+          : undefined,
+      );
       this.textChunkBuffer = '';
       this.textChunkMessageId = undefined;
+      this.textChunkScopeSessionId = undefined;
     }
   }
 
   // ── socket forwarding ──
 
-  private sendUpdate(update: acp.SessionUpdate): void {
+  private sendUpdate(update: acp.SessionUpdate, scope?: AcpUpdateScope): void {
     this.socket.emit('acp:message', {
       sessionId: this.sessionId,
       message: update,
+      ...(scope?.scopeSessionId ? { scopeSessionId: scope.scopeSessionId } : {}),
     });
   }
 

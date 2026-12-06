@@ -24,6 +24,8 @@ interface PermissionRequestData {
     locations?: Array<{ path: string; line?: number }>;
   };
   options: Array<{ optionId: string; name: string; kind: string }>;
+  /** 请求级子会话作用域（D10） */
+  scopeSessionId?: string;
   _meta?: unknown;
 }
 

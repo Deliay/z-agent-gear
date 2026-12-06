@@ -1,5 +1,6 @@
 import { logger as rootLogger } from '../observability/logger.js';
 import { SessionInteraction } from '../models/session-interaction.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { todoService } from './todo-service.js';
 
 const logger = rootLogger.child({ component: 'session-interaction-service' });
@@ -32,6 +33,8 @@ export interface ElicitationInteractionInput {
   requestedSchema?: Record<string, unknown>;
   elicitationId?: string;
   url?: string;
+  /** 请求级子会话作用域（D10）；缺省按 toolCallId 锚点回填 */
+  scopeSessionId?: string;
 }
 
 export interface PermissionInteractionInput {
@@ -47,6 +50,8 @@ export interface PermissionInteractionInput {
     locations?: Array<{ path: string; line?: number }>;
   };
   options: Array<{ optionId: string; name: string; kind: string }>;
+  /** 请求级子会话作用域（D10）；缺省按 toolCall.toolCallId 锚点回填 */
+  scopeSessionId?: string;
 }
 
 export interface CreateInteractionResult {
@@ -105,6 +110,7 @@ export function mapInteraction(doc: Doc): Record<string, unknown> {
     url: doc.url ?? null,
     elicitationId: doc.elicitationId ?? null,
     toolCallId: doc.toolCallId ?? null,
+    subagentId: doc.subagentId ?? null,
     toolCall: doc.toolCall ?? null,
     options: doc.options ?? null,
     response: doc.response ?? null,
@@ -158,6 +164,11 @@ export class SessionInteractionService {
   async createFromElicitationRequest(data: ElicitationInteractionInput): Promise<CreateInteractionResult> {
     const now = new Date();
     const tenant = await this.tenantFields(data.sessionId);
+    const subagentId = await this.resolveSubagentId(
+      data.sessionId,
+      data.scopeSessionId,
+      data.toolCallId,
+    );
     return this.createInteraction({
       userId: data.userId,
       ...tenant,
@@ -171,6 +182,7 @@ export class SessionInteractionService {
       url: truncate(data.url, URL_MAX_LENGTH),
       elicitationId: data.elicitationId,
       toolCallId: data.toolCallId,
+      subagentId,
       expiresAt: new Date(now.getTime() + ELICITATION_TIMEOUT_MS),
       history: [{ state: 'PENDING', at: now, actor: 'agent' }],
     });
@@ -180,6 +192,11 @@ export class SessionInteractionService {
     const now = new Date();
     const tenant = await this.tenantFields(data.sessionId);
     const message = data.toolCall.title || data.toolCall.toolCallId;
+    const subagentId = await this.resolveSubagentId(
+      data.sessionId,
+      data.scopeSessionId,
+      data.toolCall.toolCallId,
+    );
     return this.createInteraction({
       userId: data.userId,
       ...tenant,
@@ -189,11 +206,38 @@ export class SessionInteractionService {
       status: 'PENDING',
       message: truncate(message, MESSAGE_MAX_LENGTH),
       toolCallId: data.toolCall.toolCallId,
+      subagentId,
       toolCall: data.toolCall,
       options: data.options,
       expiresAt: new Date(now.getTime() + PERMISSION_TIMEOUT_MS),
       history: [{ state: 'PENDING', at: now, actor: 'agent' }],
     });
+  }
+
+  /**
+   * 交互归属（D10）：请求级 scope 命中优先；无 scope 时按 toolCallId 命中
+   * `SubagentNode.toolCallId` 锚点回填；均无 → null（不标注）。
+   */
+  private async resolveSubagentId(
+    sessionId: string,
+    scopeSessionId: string | undefined,
+    toolCallId: string | undefined,
+  ): Promise<string | null> {
+    if (typeof scopeSessionId === 'string') {
+      const trimmed = scopeSessionId.trim();
+      if (trimmed && trimmed.length <= 200) return trimmed;
+    }
+    if (!toolCallId) return null;
+    try {
+      const node = await SubagentNode.findOne({ sessionId, toolCallId })
+        .select('subagentId')
+        .lean();
+      const subagentId = (node as { subagentId?: unknown } | null)?.subagentId;
+      return typeof subagentId === 'string' && subagentId ? subagentId : null;
+    } catch (error) {
+      logger.warn({ err: error, sessionId, toolCallId }, 'failed to resolve interaction subagentId anchor');
+      return null;
+    }
   }
 
   /**

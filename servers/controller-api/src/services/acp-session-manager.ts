@@ -3,6 +3,7 @@ import type { Socket } from 'socket.io';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
@@ -29,8 +30,21 @@ const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
 const CONFIG_OPTION_ID_MAX_LENGTH = 200;
 // session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
 const SESSION_INFO_TITLE_MAX_LENGTH = 200;
-// 能力快照落库体积上限（features 固定 21 项，raw 由 Agent 控制）
+// 能力快照落库体积上限（features 固定 22 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
+
+// ── 原生 Subagent 子会话树（#681 Phase 2） ──
+const SUBAGENT_ID_MAX_LENGTH = 200;
+const SUBAGENT_TITLE_MAX_LENGTH = 200;
+const SUBAGENT_DESCRIPTION_MAX_LENGTH = 2000;
+const SUBAGENT_CWD_MAX_LENGTH = 1024;
+const SUBAGENT_TOOL_CALL_ID_MAX_LENGTH = 200;
+const SUBAGENT_STOP_REASON_MAX_LENGTH = 200;
+/** 单会话子会话节点上限（防御 Agent 异常刷节点） */
+const SUBAGENT_MAX_NODES = 500;
+/** 节点状态变更记录滚动上限 */
+const SUBAGENT_HISTORY_LIMIT = 50;
+const SUBAGENT_STATES = new Set(['running', 'requires_action', 'idle']);
 
 export interface ProvidersSyncPayload {
   enabled?: boolean;
@@ -45,6 +59,72 @@ export interface ProvidersSyncResultPayload {
   providerAccessMode?: 'protocol' | 'file-sync' | 'fallback';
   appliedProviderIds?: string[];
   error?: { code: string; message: string };
+}
+
+function normalizeSubagentId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > SUBAGENT_ID_MAX_LENGTH) return undefined;
+  return trimmed;
+}
+
+function sameStringArray(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
+function toDateMillis(value: unknown): number {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function toIso(value: unknown): string | null {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  }
+  return null;
+}
+
+export interface SubagentNodeDTO {
+  id: string;
+  sessionId: string;
+  subagentId: string;
+  parentSubagentId: string | null;
+  path: string[];
+  title: string | null;
+  description: string | null;
+  state: string | null;
+  stopReason: string | null;
+  cancelSupported: boolean;
+  toolCallId: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  updatedAt: string;
+}
+
+function mapSubagentNode(doc: Record<string, unknown>): SubagentNodeDTO {
+  return {
+    id: String(doc._id ?? ''),
+    sessionId: String(doc.sessionId ?? ''),
+    subagentId: String(doc.subagentId ?? ''),
+    parentSubagentId: (doc.parentSubagentId as string | null | undefined) ?? null,
+    path: Array.isArray(doc.path) ? (doc.path as string[]) : [],
+    title: (doc.title as string | null | undefined) ?? null,
+    description: (doc.description as string | null | undefined) ?? null,
+    state: (doc.state as string | null | undefined) ?? null,
+    stopReason: (doc.stopReason as string | null | undefined) ?? null,
+    cancelSupported: doc.cancelSupported === true,
+    toolCallId: (doc.toolCallId as string | null | undefined) ?? null,
+    startedAt: toIso(doc.startedAt) ?? new Date(0).toISOString(),
+    endedAt: toIso(doc.endedAt),
+    updatedAt: toIso(doc.updatedAt) ?? new Date(0).toISOString(),
+  };
 }
 
 interface ACPSession {
@@ -111,6 +191,7 @@ interface PendingRequest {
 export class ACPSessionManager {
   private registry: HarnessLoginRegistry;
   private readonly logger: ObservationLogger;
+  private readonly subagentLog: ObservationLogger;
   private readonly configOptionAckTimeoutMs: number;
   private readonly providersSyncAckTimeoutMs: number;
 
@@ -122,6 +203,13 @@ export class ACPSessionManager {
   ) {
     this.registry = registry;
     this.logger = logger;
+    // 组件日志：真实 pino logger 派生 child；测试注入的极简 fake logger 无 child 时回退自身。
+    const withChild = logger as ObservationLogger & {
+      child?: (bindings: Record<string, unknown>) => ObservationLogger;
+    };
+    this.subagentLog = typeof withChild.child === 'function'
+      ? withChild.child({ component: 'acp-subagent' })
+      : logger;
     this.configOptionAckTimeoutMs = configOptionAckTimeoutMs;
     this.providersSyncAckTimeoutMs = providersSyncAckTimeoutMs;
   }
@@ -162,7 +250,7 @@ export class ACPSessionManager {
 
   /**
    * 能力快照落库前的体积防护：Agent 可控的 raw（_meta 任意 KV）不得无限放大 Mongo 文档。
-   * 超限时保留 21 项 features（固定体积），仅把 raw 替换为可诊断摘要。
+   * 超限时保留 22 项 features（固定体积），仅把 raw 替换为可诊断摘要。
    */
   private capCapabilitiesSnapshot(snapshot: unknown): unknown {
     try {
@@ -354,6 +442,7 @@ export class ACPSessionManager {
     if (previousStatus === 'creating' || previousStatus === 'connecting') {
       this.logger.info({ sessionId, previousStatus }, 'removing failed session');
       await AcpMessage.deleteMany({ sessionId });
+      await SubagentNode.deleteMany({ sessionId });
       await Session.findByIdAndDelete(sessionId);
       await this.publishStatus(sessionId, 'removed');
     } else {
@@ -401,10 +490,14 @@ export class ACPSessionManager {
     return true;
   }
 
-  async handleControllerMessage(sessionId: string, message: SessionUpdate): Promise<void> {
+  async handleControllerMessage(
+    sessionId: string,
+    message: SessionUpdate,
+    scopeSessionId?: string,
+  ): Promise<void> {
     // 串行化同一 session 的消息处理，不同 session 之间互不阻塞
     const tail = (this.messageQueues.get(sessionId) ?? Promise.resolve()).then(() =>
-      this.processControllerMessage(sessionId, message),
+      this.processControllerMessage(sessionId, message, scopeSessionId),
     );
     // 队列尾部始终吞掉错误，保证前一条失败不阻塞后续消息；错误仍通过返回值抛给调用方
     const safeTail = tail.catch(() => {});
@@ -417,9 +510,26 @@ export class ACPSessionManager {
     return tail;
   }
 
-  private async processControllerMessage(sessionId: string, message: SessionUpdate): Promise<void> {
+  private async processControllerMessage(
+    sessionId: string,
+    message: SessionUpdate,
+    scopeSessionId?: string,
+  ): Promise<void> {
     // 高频 chunk（agent_message_chunk 等）只 debug 记录，禁止逐条开 span（F11）。
     this.logger.debug({ sessionId, sessionUpdate: message.sessionUpdate }, 'processing controller message');
+
+    const normalizedScope = normalizeSubagentId(scopeSessionId);
+
+    // 原生子会话元事件（对齐 session_info_update 口径）：不落 AcpMessage、不进消息流，
+    // 仅 upsert SubagentNode 快照并发布 session:subagent。
+    if (message.sessionUpdate === 'subagent_update') {
+      await this.handleSubagentUpdate(
+        sessionId,
+        message as unknown as Record<string, unknown>,
+        normalizedScope,
+      );
+      return;
+    }
     // Handle config_option_update - full configOptions is the single source of truth
     if (message.sessionUpdate === 'config_option_update') {
       const update = message as Record<string, unknown>;
@@ -475,6 +585,11 @@ export class ACPSessionManager {
       return;
     }
 
+    const attribution = await this.resolveMessageAttribution(
+      sessionId,
+      message,
+      normalizedScope,
+    );
     const rawContent = message;
     const messageId = (message as Record<string, unknown>).messageId as string | undefined;
 
@@ -511,42 +626,482 @@ export class ACPSessionManager {
       messageId.length > 0 &&
       (sessionUpdate === 'agent_message' ||
         sessionUpdate === 'agent_thought' ||
-        sessionUpdate === 'user_message');
+        sessionUpdate === 'user_message' ||
+        sessionUpdate === 'session_message');
 
+    const typeValue = type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error';
     const acpMessage = isSnapshotUpsert
       ? await AcpMessage.findOneAndUpdate(
           {
             sessionId,
+            subagentId: attribution.subagentId,
             messageId,
-            direction: 'output',
+            direction: attribution.direction,
             'content.sessionUpdate': sessionUpdate,
           },
           {
             $set: {
-              type: type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error',
+              type: typeValue,
               content: rawContent,
               messageId,
+              subagentId: attribution.subagentId,
+              subagentPath: attribution.subagentPath,
             },
           },
           { upsert: true, new: true },
         )
       : await AcpMessage.create({
           sessionId,
-          direction: 'output' as const,
-          type: type as 'text' | 'image' | 'tool_call' | 'tool_result' | 'plan' | 'error',
+          direction: attribution.direction,
+          type: typeValue,
           content: rawContent,
+          subagentId: attribution.subagentId,
+          subagentPath: attribution.subagentPath,
           ...(messageId ? { messageId } : {}),
         });
 
     const doc = acpMessage.toObject() as Record<string, unknown>;
     await this.publishMessage(sessionId, {
       id: (doc._id as mongoose.Types.ObjectId).toString(),
-      direction: 'output',
+      direction: attribution.direction,
       type,
       content: typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent),
       metadata: null,
+      subagentId: attribution.subagentId,
+      subagentPath: attribution.subagentPath,
       ...(messageId ? { messageId } : {}),
       createdAt: (doc.createdAt as Date).toISOString(),
+    });
+  }
+
+  /**
+   * 消息归属（单归属，一经写入不迁移）：
+   * scope 子会话 > `session_message.recipientSessionId` 子会话（input）>
+   * `senderSessionId` 子会话（output）> 主会话流。
+   */
+  private async resolveMessageAttribution(
+    sessionId: string,
+    message: SessionUpdate,
+    scopeSessionId: string | undefined,
+  ): Promise<{ subagentId: string | null; subagentPath: string[]; direction: 'input' | 'output' }> {
+    if (scopeSessionId) {
+      const node = await this.ensureSubagentPlaceholder(sessionId, scopeSessionId);
+      return { subagentId: scopeSessionId, subagentPath: node.path, direction: 'output' };
+    }
+
+    const update = message as unknown as Record<string, unknown>;
+    if (message.sessionUpdate === 'session_message') {
+      const recipient = normalizeSubagentId(update.recipientSessionId);
+      if (recipient) {
+        const node = await this.findSubagentNode(sessionId, recipient);
+        if (node) {
+          return { subagentId: recipient, subagentPath: node.path, direction: 'input' };
+        }
+      }
+      const sender = normalizeSubagentId(update.senderSessionId);
+      if (sender) {
+        const node = await this.findSubagentNode(sessionId, sender);
+        if (node) {
+          return { subagentId: sender, subagentPath: node.path, direction: 'output' };
+        }
+      }
+    }
+
+    return { subagentId: null, subagentPath: [], direction: 'output' };
+  }
+
+  private async findSubagentNode(
+    sessionId: string,
+    subagentId: string,
+  ): Promise<{ path: string[] } | null> {
+    const node = await SubagentNode.findOne({ sessionId, subagentId }).lean();
+    if (!node) return null;
+    return { path: Array.isArray(node.path) ? (node.path as string[]) : [] };
+  }
+
+  /** 乱序兜底：scope 消息先于 announce 时创建占位节点（state/title 空，startedAt=首见时刻）。 */
+  private async ensureSubagentPlaceholder(
+    sessionId: string,
+    subagentId: string,
+  ): Promise<{ path: string[] }> {
+    const existing = await this.findSubagentNode(sessionId, subagentId);
+    if (existing) return existing;
+
+    const count = await SubagentNode.countDocuments({ sessionId });
+    if (count >= SUBAGENT_MAX_NODES) {
+      this.subagentLog.warn(
+        { event: 'subagent.limit_exceeded', sessionId, subagentId, count },
+        'subagent node limit exceeded, placeholder rejected',
+      );
+      return { path: [] };
+    }
+
+    try {
+      await SubagentNode.create({
+        sessionId,
+        subagentId,
+        parentSubagentId: null,
+        path: [subagentId],
+        title: null,
+        description: null,
+        state: null,
+        stopReason: null,
+        cancelSupported: false,
+        toolCallId: null,
+        cwd: null,
+        startedAt: new Date(),
+        endedAt: null,
+        stateChangedAt: null,
+        history: [],
+      });
+    } catch (error) {
+      // 并发 announce/消息：唯一键冲突时以既有节点为准
+      const raced = await this.findSubagentNode(sessionId, subagentId);
+      if (!raced) throw error;
+      return raced;
+    }
+
+    this.subagentLog.warn(
+      { event: 'subagent.placeholder', sessionId, subagentId },
+      'subagent message arrived before announce, placeholder created',
+    );
+    await this.publishSubagent(sessionId, subagentId);
+    return { path: [subagentId] };
+  }
+
+  /** `subagent_update` 元事件处理：announce / patch / 终态收敛 / 上限 / 截断。 */
+  private async handleSubagentUpdate(
+    sessionId: string,
+    update: Record<string, unknown>,
+    scopeSessionId: string | undefined,
+  ): Promise<void> {
+    const subagentId = normalizeSubagentId(update.sessionId);
+    if (!subagentId) {
+      this.subagentLog.warn({ sessionId }, 'dropped subagent_update without valid sessionId');
+      return;
+    }
+
+    const now = new Date();
+    const existing = await SubagentNode.findOne({ sessionId, subagentId }).lean();
+    const parent = scopeSessionId
+      ? await SubagentNode.findOne({ sessionId, subagentId: scopeSessionId }).lean()
+      : null;
+    const parentSubagentId = parent
+      ? (parent.subagentId as string)
+      : null;
+    const path = parent
+      ? [...(Array.isArray(parent.path) ? (parent.path as string[]) : []), subagentId]
+      : existing && Array.isArray(existing.path)
+        ? (existing.path as string[])
+        : [subagentId];
+
+    if (scopeSessionId && !parent) {
+      const mainId = await this.getMainAcpSessionId(sessionId);
+      if (scopeSessionId !== mainId) {
+        this.subagentLog.warn(
+          { event: 'subagent.unknown_parent', sessionId, subagentId, scopeSessionId },
+          'subagent parent scope not found, attaching to root',
+        );
+      }
+    }
+
+    if (!existing) {
+      const count = await SubagentNode.countDocuments({ sessionId });
+      if (count >= SUBAGENT_MAX_NODES) {
+        this.subagentLog.warn(
+          { event: 'subagent.limit_exceeded', sessionId, subagentId, count },
+          'subagent node limit exceeded, node rejected',
+        );
+        return;
+      }
+
+      const doc = this.buildSubagentAnnounceDoc(
+        sessionId,
+        subagentId,
+        update,
+        parentSubagentId,
+        path,
+        now,
+      );
+      try {
+        await SubagentNode.create(doc);
+      } catch (error) {
+        // 并发占位/重复 announce：落回 patch 路径
+        const raced = await SubagentNode.findOne({ sessionId, subagentId }).lean();
+        if (!raced) throw error;
+        await this.applySubagentPatch(sessionId, subagentId, raced as Record<string, unknown>, update, {
+          parentSubagentId,
+          path,
+          now,
+        });
+        return;
+      }
+
+      this.subagentLog.info(
+        {
+          event: 'subagent.announce',
+          sessionId,
+          subagentId,
+          state: doc.state ?? null,
+          durationMs: 0,
+        },
+        'subagent announced',
+      );
+      await this.publishSubagent(sessionId, subagentId);
+      return;
+    }
+
+    await this.applySubagentPatch(sessionId, subagentId, existing as Record<string, unknown>, update, {
+      parentSubagentId,
+      path,
+      now,
+    });
+  }
+
+  private buildSubagentAnnounceDoc(
+    sessionId: string,
+    subagentId: string,
+    update: Record<string, unknown>,
+    parentSubagentId: string | null,
+    path: string[],
+    now: Date,
+  ): Record<string, unknown> {
+    const doc: Record<string, unknown> = {
+      sessionId,
+      subagentId,
+      parentSubagentId,
+      path,
+      title: null,
+      description: null,
+      state: null,
+      stopReason: null,
+      cancelSupported: false,
+      toolCallId: null,
+      cwd: null,
+      startedAt: now,
+      endedAt: null,
+      stateChangedAt: null,
+      history: [],
+    };
+
+    this.applySubagentField(doc, update, 'title', SUBAGENT_TITLE_MAX_LENGTH, subagentId);
+    this.applySubagentField(doc, update, 'description', SUBAGENT_DESCRIPTION_MAX_LENGTH, subagentId);
+    this.applySubagentField(doc, update, 'cwd', SUBAGENT_CWD_MAX_LENGTH, subagentId);
+
+    const capabilities = update.capabilities;
+    if (capabilities && typeof capabilities === 'object') {
+      doc.cancelSupported = (capabilities as Record<string, unknown>).cancel === true;
+    }
+
+    const meta = update._meta;
+    if (meta && typeof meta === 'object') {
+      const toolCallId = normalizeSubagentId(
+        (meta as Record<string, unknown>).toolCallId ?? null,
+      );
+      if (toolCallId) doc.toolCallId = toolCallId.slice(0, SUBAGENT_TOOL_CALL_ID_MAX_LENGTH);
+    }
+
+    const state = this.parseSubagentState(update.state, subagentId);
+    if (state) {
+      doc.state = state.state;
+      doc.stopReason = state.stopReason;
+      doc.stateChangedAt = now;
+      if (state.state === 'idle') doc.endedAt = now;
+      doc.history = [{ state: state.state, at: now, ...(state.stopReason ? { detail: state.stopReason } : {}) }];
+    }
+
+    return doc;
+  }
+
+  private applySubagentPatch(
+    sessionId: string,
+    subagentId: string,
+    existing: Record<string, unknown>,
+    update: Record<string, unknown>,
+    context: { parentSubagentId: string | null; path: string[]; now: Date },
+  ): Promise<void> {
+    return this.applySubagentPatchInternal(sessionId, subagentId, existing, update, context);
+  }
+
+  private async applySubagentPatchInternal(
+    sessionId: string,
+    subagentId: string,
+    existing: Record<string, unknown>,
+    update: Record<string, unknown>,
+    context: { parentSubagentId: string | null; path: string[]; now: Date },
+  ): Promise<void> {
+    const { parentSubagentId, path, now } = context;
+    const set: Record<string, unknown> = {};
+    const unset: Record<string, unknown> = {};
+
+    for (const [field, max] of [
+      ['title', SUBAGENT_TITLE_MAX_LENGTH],
+      ['description', SUBAGENT_DESCRIPTION_MAX_LENGTH],
+      ['cwd', SUBAGENT_CWD_MAX_LENGTH],
+    ] as const) {
+      if (!(field in update)) continue;
+      const value = update[field];
+      if (value === null) {
+        unset[field] = 1;
+      } else if (typeof value === 'string') {
+        const truncated = value.slice(0, max);
+        if (truncated.length < value.length) {
+          this.subagentLog.debug(
+            { sessionId, subagentId, field, originalLength: value.length, maxLength: max },
+            'subagent field truncated',
+          );
+        }
+        set[field] = truncated;
+      }
+    }
+
+    if ('capabilities' in update) {
+      const capabilities = update.capabilities;
+      if (capabilities === null) {
+        set.cancelSupported = false;
+      } else if (typeof capabilities === 'object') {
+        set.cancelSupported = (capabilities as Record<string, unknown>).cancel === true;
+      }
+    }
+
+    if ('_meta' in update) {
+      const meta = update._meta;
+      if (meta === null) {
+        unset.toolCallId = 1;
+      } else if (meta && typeof meta === 'object') {
+        const rawToolCallId = (meta as Record<string, unknown>).toolCallId;
+        if (rawToolCallId === null) {
+          unset.toolCallId = 1;
+        } else if (typeof rawToolCallId === 'string' && rawToolCallId.trim()) {
+          set.toolCallId = rawToolCallId.slice(0, SUBAGENT_TOOL_CALL_ID_MAX_LENGTH);
+        }
+      }
+    }
+
+    const oldParent = (existing.parentSubagentId as string | null | undefined) ?? null;
+    const oldPath = Array.isArray(existing.path) ? (existing.path as string[]) : [];
+    const pathChanged = !sameStringArray(oldPath, path) || oldParent !== parentSubagentId;
+    if (pathChanged) {
+      set.parentSubagentId = parentSubagentId;
+      set.path = path;
+    }
+
+    const state = this.parseSubagentState(update.state, subagentId);
+    let historyEntry: Record<string, unknown> | null = null;
+    if (update.state !== undefined) {
+      if (update.state === null) {
+        if (existing.state !== null || existing.stopReason !== null || existing.endedAt !== null) {
+          set.state = null;
+          set.stopReason = null;
+          set.endedAt = null;
+          set.stateChangedAt = now;
+        }
+      } else if (state) {
+        const currentState = (existing.state as string | null | undefined) ?? null;
+        const currentStop = (existing.stopReason as string | null | undefined) ?? null;
+        const stateChanged =
+          currentState !== state.state ||
+          (state.state === 'idle' && currentStop !== state.stopReason);
+        if (stateChanged) {
+          set.state = state.state;
+          set.stopReason = state.stopReason;
+          set.stateChangedAt = now;
+          set.endedAt = state.state === 'idle' ? now : null;
+          historyEntry = {
+            state: state.state,
+            at: now,
+            ...(state.stopReason ? { detail: state.stopReason } : {}),
+          };
+        }
+      }
+    }
+
+    if (Object.keys(set).length === 0 && Object.keys(unset).length === 0 && !historyEntry) {
+      this.subagentLog.debug(
+        { event: 'subagent.patch', sessionId, subagentId },
+        'subagent patch is a no-op',
+      );
+      return;
+    }
+
+    const op: Record<string, unknown> = {};
+    if (Object.keys(set).length) op.$set = set;
+    if (Object.keys(unset).length) op.$unset = unset;
+    if (historyEntry) {
+      op.$push = { history: { $each: [historyEntry], $slice: -SUBAGENT_HISTORY_LIMIT } };
+    }
+    await SubagentNode.updateOne({ sessionId, subagentId }, op);
+
+    if (pathChanged && oldPath.length > 0) {
+      await AcpMessage.updateMany(
+        { sessionId, subagentId },
+        { $set: { subagentPath: path } },
+      );
+    }
+
+    this.subagentLog.info(
+      {
+        event: state?.state === 'idle' ? 'subagent.terminal' : 'subagent.patch',
+        sessionId,
+        subagentId,
+        state: state?.state ?? existing.state ?? null,
+        durationMs: Math.max(0, now.getTime() - toDateMillis(existing.startedAt)),
+      },
+      state?.state === 'idle' ? 'subagent reached terminal state' : 'subagent patched',
+    );
+    await this.publishSubagent(sessionId, subagentId);
+  }
+
+  private applySubagentField(
+    doc: Record<string, unknown>,
+    update: Record<string, unknown>,
+    field: 'title' | 'description' | 'cwd',
+    max: number,
+    subagentId: string,
+  ): void {
+    if (!(field in update)) return;
+    const value = update[field];
+    if (value === null) return;
+    if (typeof value !== 'string') return;
+    if (value.length > max) {
+      this.subagentLog.debug(
+        { subagentId, field, originalLength: value.length, maxLength: max },
+        'subagent field truncated',
+      );
+    }
+    doc[field] = value.slice(0, max);
+  }
+
+  private parseSubagentState(
+    raw: unknown,
+    subagentId: string,
+  ): { state: string; stopReason: string | null } | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const state = (raw as Record<string, unknown>).state;
+    if (typeof state !== 'string' || !SUBAGENT_STATES.has(state)) {
+      this.subagentLog.debug({ subagentId, state }, 'ignored non-standard subagent state');
+      return null;
+    }
+    const rawStopReason = (raw as Record<string, unknown>).stopReason;
+    const stopReason =
+      typeof rawStopReason === 'string'
+        ? rawStopReason.slice(0, SUBAGENT_STOP_REASON_MAX_LENGTH)
+        : null;
+    return { state, stopReason };
+  }
+
+  private async getMainAcpSessionId(sessionId: string): Promise<string | null> {
+    const session = await Session.findById(sessionId).select('externalSessionId').lean();
+    const value = (session as { externalSessionId?: unknown } | null)?.externalSessionId;
+    return typeof value === 'string' && value ? value : null;
+  }
+
+  private async publishSubagent(sessionId: string, subagentId: string): Promise<void> {
+    const node = await SubagentNode.findOne({ sessionId, subagentId }).lean();
+    if (!node) return;
+    await publish('session:subagent', {
+      sessionId,
+      subagent: mapSubagentNode(node as Record<string, unknown>),
     });
   }
 

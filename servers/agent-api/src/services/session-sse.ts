@@ -90,6 +90,7 @@ export class SessionSSEService {
       // 读取快照（history + 最新 session）后再连续写出：两次 write 之间不得有 await，
       // 否则被拆成多个 TCP chunk，客户端首次 read 可能只拿到 history（API 契约/用例依赖）。
       const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
+      const subagents = await sessionService.getSubagents(sessionId, userId);
       // 注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
       const latest = (await sessionService.findById(sessionId, userId)) ?? session;
       const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
@@ -105,6 +106,8 @@ export class SessionSSEService {
 
       res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
       res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
+      // 子会话树初态快照：恒发（空数组 = 无原生子会话，前端据此降级启发式卡片）
+      res.write(`data: ${JSON.stringify({ type: 'subagents', data: subagents })}\n\n`);
 
       // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
       // 保证晚订阅客户端最终拿到最新标题（不依赖前端比较时间）。
@@ -117,18 +120,23 @@ export class SessionSSEService {
       // Subscribe to global message channel and filter by sessionId
       const redis = getRedisClient();
       subscriber = redis.duplicate();
-      await subscriber.subscribe('session:message');
+      await subscriber.subscribe('session:message', 'session:subagent');
 
       subscriber.on('message', (channel, message) => {
-        if (channel === 'session:message') {
-          try {
+        try {
+          if (channel === 'session:message') {
             const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
             if (data.sessionId === sessionId) {
               res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
             }
-          } catch {
-            // ignore parse errors
+          } else if (channel === 'session:subagent') {
+            const data = JSON.parse(message) as { sessionId: string; subagent: Record<string, unknown> };
+            if (data.sessionId === sessionId) {
+              res.write(`data: ${JSON.stringify({ type: 'subagent', data: data.subagent })}\n\n`);
+            }
           }
+        } catch {
+          // ignore parse errors
         }
       });
 
@@ -254,6 +262,16 @@ export class SessionSSEService {
 
   broadcastMessage(sessionId: string, message: Record<string, unknown>): void {
     const data = JSON.stringify({ type: 'message', data: message });
+    for (const [key, connection] of connections) {
+      if (connection.sessionId === sessionId) {
+        connection.res.write(`data: ${data}\n\n`);
+      }
+    }
+  }
+
+  /** 子会话节点快照增量 upsert（SSE `subagent`） */
+  broadcastSubagent(sessionId: string, subagent: Record<string, unknown>): void {
+    const data = JSON.stringify({ type: 'subagent', data: subagent });
     for (const [key, connection] of connections) {
       if (connection.sessionId === sessionId) {
         connection.res.write(`data: ${data}\n\n`);

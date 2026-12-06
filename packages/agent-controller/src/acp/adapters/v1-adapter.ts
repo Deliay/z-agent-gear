@@ -40,7 +40,11 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
           );
           await callbacks.onConfigOptionsUpdate?.(configOptions);
         }
-        await callbacks.onUpdate(update);
+        // v1：params.sessionId 即通知级作用域（子会话更新 = 子会话 id；主会话 = 主会话 id）
+        await callbacks.onUpdate(
+          update,
+          params.sessionId ? { scopeSessionId: params.sessionId } : undefined,
+        );
       })
       .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
         this.pendingActionCount += 1;
@@ -51,7 +55,7 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
           return await callbacks.onRequestPermission({
             toolCall: params.toolCall,
             options: params.options,
-          });
+          }, params.sessionId ? { scopeSessionId: params.sessionId } : undefined);
         } finally {
           this.pendingActionCount = Math.max(0, this.pendingActionCount - 1);
           if (this.activePromptCount > 0 && this.pendingActionCount === 0) {
@@ -65,7 +69,14 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
           callbacks.onStateUpdate({ state: 'requires_action' });
         }
         try {
-          return await callbacks.onCreateElicitation(params);
+          const scopeSessionId =
+            'sessionId' in params && typeof params.sessionId === 'string'
+              ? params.sessionId
+              : undefined;
+          return await callbacks.onCreateElicitation(
+            params,
+            scopeSessionId ? { scopeSessionId } : undefined,
+          );
         } finally {
           this.pendingActionCount = Math.max(0, this.pendingActionCount - 1);
           if (this.activePromptCount > 0 && this.pendingActionCount === 0) {

@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { Kind, parse, print } from 'graphql';
 import { sessionTypeDefs } from './session.js';
 import { Session } from '../../models/session.js';
+import { SubagentNode } from '../../models/subagent-node.js';
+import { SessionInteraction } from '../../models/session-interaction.js';
 
 /**
  * 契约 ↔ 实现枚举对齐（无 mock）：
@@ -276,5 +278,92 @@ describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 
     const field = fields.find((entry) => entry.name.value === 'additionalDirectories');
     expect(field).toBeDefined();
     expect(print(field!.type as never)).toBe('[String!]');
+  });
+});
+
+describe('原生 Subagent 子会话树契约双写守卫（T-SAGSCHEMA1）', () => {
+  const contractSdl = () =>
+    parse(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+
+  function typeFields(document: ReturnType<typeof parse>, typeName: string) {
+    const definition = document.definitions.find(
+      (item) =>
+        (item.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          item.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        item.name.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    return new Map(
+      (
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? []
+      ).map((field) => [field.name.value, field]),
+    );
+  }
+
+  function queryField(document: ReturnType<typeof parse>, name: string) {
+    const definitions = document.definitions.filter(
+      (item) =>
+        (item.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          item.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        item.name.value === 'Query',
+    );
+    for (const definition of definitions) {
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      const field = fields.find((entry) => entry.name.value === name);
+      if (field) return field;
+    }
+    return undefined;
+  }
+
+  function enumValues(document: ReturnType<typeof parse>, name: string) {
+    const definition = document.definitions.find(
+      (item) => item.kind === Kind.ENUM_TYPE_DEFINITION && item.name.value === name,
+    );
+    expect(definition).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  it('SubagentState 枚举与 SubagentNode 字段契约/手写双向一致', () => {
+    expect(enumValues(contractSdl(), 'SubagentState')).toEqual(
+      enumValues(parse(sessionTypeDefs), 'SubagentState'),
+    );
+    const contract = typeFields(contractSdl(), 'SubagentNode');
+    const schema = typeFields(parse(sessionTypeDefs), 'SubagentNode');
+    expect([...schema.keys()].sort()).toEqual([...contract.keys()].sort());
+    for (const [name, field] of contract) {
+      expect(print(schema.get(name)!.type as never)).toBe(print(field.type as never));
+    }
+  });
+
+  it('sessionSubagents 与 sessionMessages(subagentId) 契约/手写双向一致', () => {
+    for (const document of [contractSdl(), parse(sessionTypeDefs)]) {
+      const subagents = queryField(document, 'sessionSubagents');
+      expect(subagents).toBeDefined();
+      expect(print(subagents!.type as never)).toBe('[SubagentNode!]!');
+      const messages = queryField(document, 'sessionMessages');
+      const arg = messages?.arguments?.find((entry) => entry.name.value === 'subagentId');
+      expect(arg).toBeDefined();
+      expect(print(arg!.type as never)).toBe('String');
+    }
+  });
+
+  it('AcpMessage / SessionInteraction 增量字段契约、手写 schema 与 Mongoose 模型三方同现', () => {
+    for (const document of [contractSdl(), parse(sessionTypeDefs)]) {
+      const message = typeFields(document, 'AcpMessage');
+      expect(print(message.get('subagentId')!.type as never)).toBe('String');
+      expect(print(message.get('subagentPath')!.type as never)).toBe('[String!]!');
+      const interaction = typeFields(document, 'SessionInteraction');
+      expect(print(interaction.get('subagentId')!.type as never)).toBe('String');
+    }
+    expect(SubagentNode.schema.path('subagentId')).toBeDefined();
+    expect(SubagentNode.schema.path('path')).toBeDefined();
+    expect(SessionInteraction.schema.path('subagentId')).toBeDefined();
   });
 });

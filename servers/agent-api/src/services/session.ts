@@ -3,6 +3,7 @@ import path from 'path';
 import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
@@ -1480,6 +1481,7 @@ export class SessionService {
     const result = await Session.findOneAndDelete({ _id: id, ...actorFilter(userId) });
     if (result) {
       await AcpMessage.deleteMany({ sessionId: id });
+      await SubagentNode.deleteMany({ sessionId: id });
       await SessionInteraction.deleteMany({ sessionId: id });
       await redis.del(`session:${id}:status`);
       return true;
@@ -1500,16 +1502,32 @@ export class SessionService {
     return false;
   }
 
-  async getMessages(sessionId: string, userId: string, options: { before?: string; limit?: number } = {}): Promise<Record<string, unknown>[]> {
+  async getMessages(
+    sessionId: string,
+    userId: string,
+    options: { before?: string; limit?: number; subagentId?: string | null } = {},
+  ): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
     if (!session) {
-      throw new Error('Session not found');
+      // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
+      throw new GraphQLError('Session not found');
     }
 
-    const { before, limit: rawLimit = 25 } = options;
+    const { before, limit: rawLimit = 25, subagentId } = options;
     const limit = Math.min(Math.max(rawLimit, 1), 100);
 
     const filter: Record<string, unknown> = { sessionId };
+    if (subagentId !== undefined && subagentId !== null) {
+      if (typeof subagentId !== 'string' || subagentId.trim().length === 0 || subagentId.length > 200) {
+        throw new GraphQLError('invalid subagentId', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      filter.subagentId = subagentId;
+    } else {
+      // 缺省 / null = 主会话流（历史数据无该字段也按 null 命中）
+      filter.subagentId = null;
+    }
     if (before && mongoose.Types.ObjectId.isValid(before)) {
       filter._id = { $lt: new mongoose.Types.ObjectId(before) };
     }
@@ -1520,6 +1538,32 @@ export class SessionService {
       .lean();
 
     return messages.reverse().map(this.mapMessage.bind(this));
+  }
+
+  /**
+   * 子会话树快照：会话归属校验同 getMessages（只读会话允许），按 path/createdAt 升序。
+   */
+  async getSubagents(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session) {
+      // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
+      throw new GraphQLError('Session not found');
+    }
+
+    const rows = await SubagentNode.find({ sessionId }).lean();
+    const docs = (rows as Record<string, unknown>[]).slice().sort((a, b) => {
+      const pathA = Array.isArray(a.path) ? (a.path as string[]) : [];
+      const pathB = Array.isArray(b.path) ? (b.path as string[]) : [];
+      const length = Math.min(pathA.length, pathB.length);
+      for (let i = 0; i < length; i += 1) {
+        if (pathA[i] !== pathB[i]) return pathA[i] < pathB[i] ? -1 : 1;
+      }
+      if (pathA.length !== pathB.length) return pathA.length - pathB.length;
+      const createdA = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+      const createdB = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+      return createdA - createdB;
+    });
+    return docs.map((doc) => this.mapSubagentNode(doc));
   }
 
   async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[] }): Promise<Record<string, unknown>> {
@@ -1814,6 +1858,33 @@ export class SessionService {
     });
   }
 
+  private mapSubagentNode(node: Record<string, unknown>): Record<string, unknown> {
+    const toIso = (value: unknown): string | null => {
+      if (value instanceof Date) return value.toISOString();
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+      }
+      return null;
+    };
+    return {
+      id: String(node._id ?? ''),
+      sessionId: String(node.sessionId ?? ''),
+      subagentId: String(node.subagentId ?? ''),
+      parentSubagentId: (node.parentSubagentId as string | null | undefined) ?? null,
+      path: Array.isArray(node.path) ? (node.path as string[]) : [],
+      title: (node.title as string | null | undefined) ?? null,
+      description: (node.description as string | null | undefined) ?? null,
+      state: (node.state as string | null | undefined) ?? null,
+      stopReason: (node.stopReason as string | null | undefined) ?? null,
+      cancelSupported: node.cancelSupported === true,
+      toolCallId: (node.toolCallId as string | null | undefined) ?? null,
+      startedAt: toIso(node.startedAt) ?? new Date(0).toISOString(),
+      endedAt: toIso(node.endedAt),
+      updatedAt: toIso(node.updatedAt) ?? new Date(0).toISOString(),
+    };
+  }
+
   private mapMessage(message: Record<string, unknown>): Record<string, unknown> {
     return {
       id: (message._id as mongoose.Types.ObjectId).toString(),
@@ -1823,6 +1894,10 @@ export class SessionService {
       content: message.content,
       metadata: message.metadata || null,
       messageId: (message as any).messageId || null,
+      subagentId: (message as Record<string, unknown>).subagentId ?? null,
+      subagentPath: Array.isArray((message as Record<string, unknown>).subagentPath)
+        ? ((message as Record<string, unknown>).subagentPath as string[])
+        : [],
       createdAt: (message.createdAt as Date).toISOString(),
     };
   }

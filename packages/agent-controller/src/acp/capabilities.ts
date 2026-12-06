@@ -34,6 +34,9 @@ export interface AgentCapabilitySnapshot {
 export const CLIENT_CAPABILITIES = {
   session: { configOptions: { boolean: {} } },
   elicitation: { form: {}, url: {} },
+  // v1 opt-in：声明客户端理解子会话关联/工作状态快照/会话间定向消息/限制会话语义。
+  // 不支持的 Agent 忽略该声明，行为不变。
+  subagents: {},
 } as const;
 
 type PlatformSupport = 'full' | 'partial' | 'none';
@@ -61,6 +64,7 @@ const PLATFORM_SUPPORT: Record<string, PlatformSupport> = {
   'elicitation.form': 'full',
   'elicitation.url': 'full',
   'providers.manage': 'full',
+  'subagents.native': 'full',
 };
 
 /** 固定展示顺序（与实现计划裁决 R1 表格逐项一致） */
@@ -86,6 +90,7 @@ export const FEATURE_IDS = [
   'elicitation.form',
   'elicitation.url',
   'providers.manage',
+  'subagents.native',
 ] as const;
 
 /** Agent 未声明时展示的字段路径 */
@@ -111,6 +116,7 @@ const SOURCE_FIELD: Record<string, string> = {
   'elicitation.form': 'clientCapabilities.elicitation.form',
   'elicitation.url': 'clientCapabilities.elicitation.url',
   'providers.manage': 'agentCapabilities.providers',
+  'subagents.native': 'agentCapabilities.subagents',
 };
 
 const PLATFORM_LIMITATION: Partial<Record<string, string>> = {
@@ -203,6 +209,8 @@ function declaredMapV1(input: NormalizeCapabilitiesInput): Record<string, Declar
     'elicitation.url': { declared: isTruthyCapability(clientElicitation?.url) },
     // ACP v1 不支持 providers/*：v1 恒未声明
     'providers.manage': { declared: false },
+    // v1：Agent 声明 `agentCapabilities.subagents`（非空对象，含 `{}`）即支持原生子会话
+    'subagents.native': { declared: isTruthyCapability(caps?.subagents) },
   };
 }
 
@@ -246,6 +254,8 @@ function declaredMapV2(input: NormalizeCapabilitiesInput): Record<string, Declar
     'elicitation.url': { declared: isTruthyCapability(clientElicitation?.url) },
     // Agent 声明 `agentCapabilities.providers`（非空对象，含 `{}`）即支持 providers/*
     'providers.manage': { declared: isTruthyCapability(caps?.providers) },
+    // ACP v2 baseline 要求支持原生子会话（实际使用以 `subagent_update` 事件为准）
+    'subagents.native': { declared: true },
   };
 }
 
@@ -318,14 +328,14 @@ function buildSnapshot(
 }
 
 /**
- * 纯函数映射器：ACP v1 能力声明 → 21 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v1 能力声明 → 22 项 AgentCapabilitySnapshot。
  */
 export function extractV1Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(input, declaredMapV1(input));
 }
 
 /**
- * 纯函数映射器：ACP v2 能力声明 → 21 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v2 能力声明 → 22 项 AgentCapabilitySnapshot。
  */
 export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(
@@ -335,7 +345,7 @@ export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentC
 }
 
 /**
- * 归一化能力快照。输出固定 21 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
+ * 归一化能力快照。输出固定 22 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
  */
 export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return input.protocolVersion === 2

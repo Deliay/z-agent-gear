@@ -16,6 +16,17 @@ vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     create: vi.fn(),
     findOneAndUpdate: vi.fn(),
+    updateMany: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+
+vi.mock('../models/subagent-node.js', () => ({
+  SubagentNode: {
+    findOne: vi.fn(),
+    countDocuments: vi.fn(),
+    create: vi.fn(),
+    updateOne: vi.fn(),
     deleteMany: vi.fn(),
   },
 }));
@@ -705,6 +716,7 @@ describe('ACPSessionManager', () => {
         expect(AcpMessage.findOneAndUpdate).toHaveBeenCalledWith(
           {
             sessionId: 'sess-1',
+            subagentId: null,
             messageId: 'msg-v2-1',
             direction: 'output',
             'content.sessionUpdate': sessionUpdate,
@@ -714,6 +726,8 @@ describe('ACPSessionManager', () => {
               type: 'text',
               content: snapshot,
               messageId: 'msg-v2-1',
+              subagentId: null,
+              subagentPath: [],
             },
           },
           { upsert: true, new: true },

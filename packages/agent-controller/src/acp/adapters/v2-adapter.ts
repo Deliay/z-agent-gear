@@ -49,9 +49,6 @@ export function toWireApi(api: GatewayProviderApi): acpV2Unstable.LlmProtocol {
 }
 
 const IGNORED_PHASE2_UPDATES = new Set<string>([
-  'subagent_update',
-  'session_message',
-  'session_message_chunk',
   'terminal_update',
   'terminal_output_chunk',
   'plan_update',
@@ -195,11 +192,19 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       })
       .onRequest(acpV2.methods.client.session.requestPermission, async ({ params }) => {
         const normalized = normalizePermissionSubject(params);
-        const res = await callbacks.onRequestPermission(normalized);
+        const scope = params.sessionId ? { scopeSessionId: params.sessionId } : undefined;
+        const res = await callbacks.onRequestPermission(normalized, scope);
         return res as unknown as acpV2.RequestPermissionResponse;
       })
       .onRequest(acpV2.methods.client.elicitation.create, async ({ params }) => {
-        const res = await callbacks.onCreateElicitation(params);
+        const scopeSessionId =
+          'sessionId' in params && typeof params.sessionId === 'string'
+            ? params.sessionId
+            : undefined;
+        const res = await callbacks.onCreateElicitation(
+          params,
+          scopeSessionId ? { scopeSessionId } : undefined,
+        );
         return res as unknown as acpV2.CreateElicitationResponse;
       })
       .onNotification(acpV2.methods.client.elicitation.complete, async ({ params }) => {
@@ -237,6 +242,8 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
   private async handleSessionUpdate(update: acpV2.SessionUpdate, sessionId?: string): Promise<void> {
     if (!this.callbacks || !update || typeof update !== 'object') return;
     const kind = update.sessionUpdate;
+    // 通知级 sessionId = 该更新归属的 ACP 会话（子会话更新 = 子会话 id；缺省 = 主会话流）。
+    const scope = sessionId ? { scopeSessionId: sessionId } : undefined;
 
     if (kind === 'state_update') {
       const state = (update as { state?: unknown }).state;
@@ -263,7 +270,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       await this.callbacks.onUpdate({
         sessionUpdate: 'config_option_update',
         configOptions: rawOptions,
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -278,7 +285,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         content: chunk.content,
         ...(chunk.messageId ? { messageId: chunk.messageId } : {}),
         ...(chunk._meta !== undefined ? { _meta: chunk._meta } : {}),
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -289,7 +296,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         ...(msg.messageId ? { messageId: msg.messageId } : {}),
         ...(msg.content !== undefined ? { content: msg.content } : {}),
         ...(msg._meta !== undefined ? { _meta: msg._meta } : {}),
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -305,7 +312,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         ...(tc.locations !== undefined ? { locations: tc.locations } : {}),
         ...(tc.rawInput !== undefined ? { rawInput: tc.rawInput } : {}),
         ...(tc.rawOutput !== undefined ? { rawOutput: tc.rawOutput } : {}),
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -315,7 +322,18 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
         sessionUpdate: 'tool_call_content_chunk',
         toolCallId: chunk.toolCallId,
         content: chunk.content,
-      } as unknown as acp.SessionUpdate);
+      } as unknown as acp.SessionUpdate, scope);
+      return;
+    }
+
+    // Phase 2 原生子会话：subagent_update / session_message / session_message_chunk
+    // 归一化透传给 bridge（元事件语义由 controller-api 承担），并保留通知级 scope。
+    if (
+      kind === 'subagent_update' ||
+      kind === 'session_message' ||
+      kind === 'session_message_chunk'
+    ) {
+      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate, scope);
       return;
     }
 
@@ -324,7 +342,7 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       kind === 'session_info_update' ||
       kind === 'usage_update'
     ) {
-      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate);
+      await this.callbacks.onUpdate(update as unknown as acp.SessionUpdate, scope);
       return;
     }
 

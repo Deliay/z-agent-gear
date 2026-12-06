@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as readline from 'node:readline';
+import { tmpdir } from 'node:os';
 
 const modeArg = process.argv.find((a) => a.startsWith('--mode='));
 const mode = modeArg ? modeArg.slice('--mode='.length) : 'v2';
@@ -289,6 +290,86 @@ rl.on('line', async (line) => {
         sessionUpdate: 'agent_message_chunk',
         messageId: 'm-vis',
         content: { type: 'text', text: 'visible' },
+      });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    // 原生子会话树：嵌套 announce（sub-1→sub-2→sub-3）、乱序消息（先于 announce）、
+    // patch 三态（缺省/null/替换）与终态收敛。通知级 sessionId = 父会话作用域。
+    if (text.includes('subagent-tree')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      // 乱序：sub-1 的消息先于 sub-1 announce（controller-api 建占位）
+      notifyUpdate('sub-1', {
+        sessionUpdate: 'agent_message',
+        messageId: 'm-sub1-early',
+        content: [{ type: 'text', text: 'early-sub-1' }],
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-1',
+        title: '子会话 1',
+        description: 'desc 1',
+        capabilities: { cancel: true },
+        state: { state: 'running' },
+        cwd: tmpdir(),
+        _meta: { toolCallId: 'tc-sub-1' },
+      });
+      notifyUpdate('sub-1', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-2',
+        title: '子会话 2',
+        state: { state: 'requires_action' },
+      });
+      notifyUpdate('sub-2', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-3',
+        title: '子会话 3',
+        state: { state: 'running' },
+      });
+      // patch：缺省（不变）/ null（清除）/ 替换
+      notifyUpdate(sid, {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-1',
+        title: null,
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-1',
+        description: 'desc 1 patched',
+      });
+      notifyUpdate('sub-1', {
+        sessionUpdate: 'agent_message',
+        messageId: 'm-sub1',
+        content: [{ type: 'text', text: 'from-sub-1' }],
+      });
+      notifyUpdate('sub-1', {
+        sessionUpdate: 'session_message',
+        messageId: 'sm-1',
+        senderSessionId: 'sub-2',
+        recipientSessionId: 'sub-1',
+        content: [{ type: 'text', text: 'report-to-parent' }],
+      });
+      notifyUpdate('sub-2', {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sm-2',
+        content: { type: 'text', text: 'chunk' },
+      });
+      // 终态收敛 + 同态幂等
+      notifyUpdate('sub-1', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-2',
+        state: { state: 'idle', stopReason: 'end_turn' },
+      });
+      notifyUpdate('sub-1', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-2',
+        state: { state: 'idle', stopReason: 'end_turn' },
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'sub-1',
+        state: { state: 'idle', stopReason: 'end_turn' },
       });
       notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
       return;

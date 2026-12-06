@@ -25,6 +25,7 @@ const MODEL_CONFIG = [
 ];
 
 function normalizeWith(overrides: {
+  protocolVersion?: number;
   agentCapabilities?: unknown;
   authMethods?: unknown;
   clientCapabilities?: unknown;
@@ -32,7 +33,7 @@ function normalizeWith(overrides: {
   modes?: Array<{ id: string; name: string }>;
 } = {}): AgentCapabilitySnapshot {
   return normalizeCapabilities({
-    protocolVersion: fixture.protocolVersion,
+    protocolVersion: overrides.protocolVersion ?? fixture.protocolVersion,
     agentInfo: fixture.agentInfo,
     agentCapabilities: overrides.agentCapabilities === undefined
       ? fixture.agentCapabilities
@@ -161,6 +162,7 @@ describe('normalizeCapabilities', () => {
     expect(snapshot.raw.clientCapabilities).toEqual({
       session: { configOptions: { boolean: {} } },
       elicitation: { form: {}, url: {} },
+      subagents: {},
     });
     expect(snapshot.protocolVersion).toBe(1);
     expect(snapshot.agentInfo).toEqual({ name: 'OpenCode', version: '2.0.31' });
@@ -248,5 +250,34 @@ describe('normalizeCapabilities', () => {
       modes: [],
     };
     expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
+  });
+
+  it('T-SAGC1: 能力矩阵 22 项且 FEATURE_IDS 末位为 subagents.native', () => {
+    expect(FEATURE_IDS).toHaveLength(22);
+    expect(FEATURE_IDS[21]).toBe('subagents.native');
+    const snapshot = normalizeWith();
+    expect(snapshot.features).toHaveLength(22);
+    expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
+  });
+
+  it('T-SAGC2: v1 声明 agentCapabilities.subagents 非空→supported；空/未声明→unsupported', () => {
+    const declared = normalizeWith({
+      protocolVersion: 1,
+      agentCapabilities: { subagents: {} },
+    });
+    expect(statusOf(declared, 'subagents.native')?.status).toBe('supported');
+
+    const undeclared = normalizeWith({ protocolVersion: 1, agentCapabilities: {} });
+    expect(statusOf(undeclared, 'subagents.native')?.status).toBe('unsupported');
+
+    const nullDeclared = normalizeWith({ protocolVersion: 1, agentCapabilities: { subagents: null } });
+    expect(statusOf(nullDeclared, 'subagents.native')?.status).toBe('unsupported');
+  });
+
+  it('T-SAGC3: v2 baseline 恒 supported；CLIENT_CAPABILITIES 声明 subagents 且出现在 initialize raw', () => {
+    const snapshot = normalizeWith({ protocolVersion: 2, agentCapabilities: {} });
+    expect(statusOf(snapshot, 'subagents.native')?.status).toBe('supported');
+    expect(CLIENT_CAPABILITIES).toHaveProperty('subagents');
+    expect((snapshot.raw.clientCapabilities as Record<string, unknown>).subagents).toEqual({});
   });
 });
