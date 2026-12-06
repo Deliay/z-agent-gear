@@ -94,7 +94,13 @@ const GET_INTERACTIONS = `
   }
 `;
 const GET_SESSION = `
-  query GetSession($id: ID!) { session(id: $id) { id features { id status } } }
+  query GetSession($id: ID!) {
+    session(id: $id) {
+      id
+      features { id status detail }
+      agentCapabilities { raw }
+    }
+  }
 `;
 
 let authToken = '';
@@ -147,11 +153,17 @@ async function createSession(
   return sessionId;
 }
 
-function makeCapabilities(): Record<string, unknown> {
+function makeCapabilities(
+  overrides: Record<string, 'supported' | 'partial' | 'unsupported'> = {},
+): Record<string, unknown> {
   return {
     protocolVersion: 1,
     agentInfo: { name: 'OpenCode', version: '2.0.31' },
-    features: FEATURE_IDS.map((id) => ({ id, status: 'supported', detail: null })),
+    features: FEATURE_IDS.map((id) => ({
+      id,
+      status: overrides[id] ?? 'supported',
+      detail: overrides[id] === 'unsupported' ? `未声明 ${id}` : null,
+    })),
     raw: {
       agentCapabilities: { subagents: {} },
       authMethods: [],
@@ -274,6 +286,84 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     expect(nested).toMatchObject({
       parentSubagentId: 'sub-1',
       path: ['sub-1', 'sub-2'],
+    });
+
+    client.disconnect();
+  });
+
+  it('API-SAG1b: 同态重复幂等（updatedAt 不变）与终态复活（endedAt 清除）', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(client, controllerId);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-idem',
+      title: '幂等节点',
+      state: { state: 'running' },
+    }, 'acp-main');
+
+    const announced = await waitFor(async () => (await getSubagents(sessionId))[0]);
+    const updatedAt = announced.updatedAt;
+
+    // 同态重复：不产生二次副作用（updatedAt/endedAt/state 均不变）
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-idem',
+      state: { state: 'running' },
+    }, 'acp-main');
+    await sleep(600);
+    const repeated = (await getSubagents(sessionId))[0];
+    expect(repeated.updatedAt).toBe(updatedAt);
+    expect(repeated.title).toBe('幂等节点');
+    expect(repeated.state).toBe('running');
+    expect(repeated.endedAt).toBeNull();
+
+    // 终态：写 endedAt + stopReason
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-idem',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    }, 'acp-main');
+    const terminal = await waitFor(async () => {
+      const node = (await getSubagents(sessionId))[0];
+      return node.state === 'idle' ? node : null;
+    });
+    expect(terminal.endedAt).toBeTruthy();
+    expect(terminal.stopReason).toBe('end_turn');
+
+    // 复活：state 回到 running 时清除 endedAt
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-idem',
+      state: { state: 'running' },
+    }, 'acp-main');
+    const revived = await waitFor(async () => {
+      const node = (await getSubagents(sessionId))[0];
+      return node.state === 'running' ? node : null;
+    });
+    expect(revived.endedAt).toBeNull();
+    expect(revived.stopReason).toBeNull();
+
+    client.disconnect();
+  });
+
+  it('API-SAG2c: 未知父 scope 挂根（parentSubagentId=null，path=自身）', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(client, controllerId);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-orphan',
+      title: '孤立节点',
+      state: { state: 'running' },
+    }, 'ghost-parent');
+
+    const orphan = await waitFor(async () => (await getSubagents(sessionId))[0]);
+    expect(orphan).toMatchObject({
+      subagentId: 'sub-orphan',
+      parentSubagentId: null,
+      path: ['sub-orphan'],
+      state: 'running',
     });
 
     client.disconnect();
@@ -418,9 +508,50 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     client.disconnect();
   });
 
+  it('API-SAG5b: 子会话作用域 chunk 行粒度落库并带归属', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(client, controllerId);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-chunk',
+      state: { state: 'running' },
+    }, 'acp-main');
+    await waitFor(async () => ((await getSubagents(sessionId)).length === 1 ? true : null));
+
+    for (const text of ['he', 'llo']) {
+      emitUpdate(client, sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'chunk-1',
+        content: { type: 'text', text },
+      }, 'sub-chunk');
+    }
+
+    const chunks = await waitFor(async () => {
+      const rows = await getMessages(sessionId, 'sub-chunk');
+      return rows.length >= 2 ? rows : null;
+    });
+    expect(chunks).toHaveLength(2);
+    expect(chunks.every((row) => row.messageId === 'chunk-1')).toBe(true);
+    expect(chunks.every((row) => row.subagentId === 'sub-chunk')).toBe(true);
+    expect(chunks.every((row) => Array.isArray(row.subagentPath))).toBe(true);
+    expect(chunks[0].subagentPath).toEqual(['sub-chunk']);
+    // 主会话流不混入子会话 chunk
+    const main = await getMessages(sessionId);
+    expect(main.some((row) => row.messageId === 'chunk-1')).toBe(false);
+
+    client.disconnect();
+  });
+
   it('API-SAG10: 交互归属（scope / toolCallId 锚点 / 无归属）', async () => {
     const { controllerId, client } = await createController();
     const sessionId = await createSession(client, controllerId);
+    // interactionId 全局唯一：加运行期后缀，保证套件可重复执行（旧记录不污染新会话）
+    const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const scopeId = `perm-scope-1-${tag}`;
+    const anchorId = `perm-anchor-1-${tag}`;
+    const noneId = `perm-none-1-${tag}`;
+    const mainScopeId = `perm-main-scope-1-${tag}`;
 
     emitUpdate(client, sessionId, {
       sessionUpdate: 'subagent_update',
@@ -431,26 +562,26 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     await waitFor(async () => ((await getSubagents(sessionId)).length ? true : null));
 
     client.emit('acp:permission', {
-      requestId: 'perm-scope-1',
+      requestId: scopeId,
       sessionId,
       scopeSessionId: 'sub-1',
       toolCall: { toolCallId: 'tc-perm-1', title: 'Edit file' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
     });
     client.emit('acp:permission', {
-      requestId: 'perm-anchor-1',
+      requestId: anchorId,
       sessionId,
       toolCall: { toolCallId: 'tc-anchor', title: 'Anchored' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
     });
     client.emit('acp:permission', {
-      requestId: 'perm-none-1',
+      requestId: noneId,
       sessionId,
       toolCall: { toolCallId: 'tc-none', title: 'No owner' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
     });
     client.emit('acp:permission', {
-      requestId: 'perm-main-scope-1',
+      requestId: mainScopeId,
       sessionId,
       scopeSessionId: 'acp-main',
       toolCall: { toolCallId: 'tc-main-scope', title: 'Main session' },
@@ -464,10 +595,67 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
       return rows.length >= 4 ? rows : null;
     });
     const byId = new Map(interactions.map((row) => [row.interactionId, row]));
-    expect(byId.get('perm-scope-1')?.subagentId).toBe('sub-1');
-    expect(byId.get('perm-anchor-1')?.subagentId).toBe('sub-1');
-    expect(byId.get('perm-none-1')?.subagentId).toBeNull();
-    expect(byId.get('perm-main-scope-1')?.subagentId).toBeNull();
+    expect(byId.get(scopeId)?.subagentId).toBe('sub-1');
+    expect(byId.get(anchorId)?.subagentId).toBe('sub-1');
+    expect(byId.get(noneId)?.subagentId).toBeNull();
+    expect(byId.get(mainScopeId)?.subagentId).toBeNull();
+
+    client.disconnect();
+  });
+
+  it('API-SAG10b: elicitation 交互归属（scope / toolCallId 锚点 / 无归属）', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(client, controllerId);
+
+    emitUpdate(client, sessionId, {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-e1',
+      state: { state: 'running' },
+      _meta: { toolCallId: 'tc-e1' },
+    }, 'acp-main');
+    await waitFor(async () => ((await getSubagents(sessionId)).length ? true : null));
+
+    const schema = { type: 'object', properties: { strategy: { type: 'string' } } };
+    // interactionId 全局唯一：运行期后缀保证可重复执行
+    const tag = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const scopeId = `elic-scope-1-${tag}`;
+    const anchorId = `elic-anchor-1-${tag}`;
+    const noneId = `elic-none-1-${tag}`;
+    client.emit('acp:elicitation', {
+      requestId: scopeId,
+      sessionId,
+      scopeSessionId: 'sub-e1',
+      mode: 'form',
+      message: 'scoped',
+      requestedSchema: schema,
+    });
+    client.emit('acp:elicitation', {
+      requestId: anchorId,
+      sessionId,
+      toolCallId: 'tc-e1',
+      mode: 'form',
+      message: 'anchored',
+      requestedSchema: schema,
+    });
+    client.emit('acp:elicitation', {
+      requestId: noneId,
+      sessionId,
+      mode: 'form',
+      message: 'no owner',
+      requestedSchema: schema,
+    });
+
+    const interactions = await waitFor(async () => {
+      const rows = (await (
+        await gqlRequest(GET_INTERACTIONS, { id: sessionId }, authToken)
+      ).json()).data.sessionInteractions as Array<Record<string, unknown>>;
+      return rows.length >= 3 ? rows : null;
+    });
+    const byId = new Map(interactions.map((row) => [row.interactionId, row]));
+    expect(byId.get(scopeId)?.subagentId).toBe('sub-e1');
+    expect(byId.get(anchorId)?.subagentId).toBe('sub-e1');
+    expect(byId.get(noneId)?.subagentId).toBeNull();
+    expect(byId.get(scopeId)?.kind).toBe('ELICITATION');
 
     client.disconnect();
   });
@@ -503,6 +691,9 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
           .collection('subagentnodes')
           .findOne({ subagentId: 'sub-long' });
         expect(String(doc?.cwd ?? '').length).toBe(1024);
+        // 安全红线：`_meta` 仅约定键可读，绝不整体落库
+        expect(doc).not.toBeNull();
+        expect(Object.keys(doc ?? {})).not.toContain('_meta');
       } finally {
         await connection.close();
       }
@@ -563,7 +754,31 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     expect(session.features).toHaveLength(FEATURE_IDS.length);
     expect(FEATURE_IDS).toHaveLength(22);
     expect(session.features.map((feature: { id: string }) => feature.id)).toEqual(FEATURE_IDS);
-    expect(session.features.find((feature: { id: string }) => feature.id === 'subagents.native')).toBeTruthy();
+    expect(
+      session.features.find((feature: { id: string }) => feature.id === 'subagents.native')?.status,
+    ).toBe('supported');
+    // raw 原文透出：clientCapabilities 的 subagents 客户端能力声明
+    expect(session.agentCapabilities.raw.clientCapabilities).toMatchObject({ subagents: {} });
+
+    client.disconnect();
+  });
+
+  it('API-SAG11b: controller 上报 subagents.native unsupported 时 GraphQL 原样透出（v1 未声明归一化）', async () => {
+    const { controllerId, client } = await createController();
+    const sessionId = await createSession(
+      client,
+      controllerId,
+      makeCapabilities({ 'subagents.native': 'unsupported' }),
+    );
+
+    const session = (await (await gqlRequest(GET_SESSION, { id: sessionId }, authToken)).json())
+      .data.session;
+    const feature = session.features.find(
+      (item: { id: string }) => item.id === 'subagents.native',
+    );
+    // v1 未声明在 agent-controller 侧归一为 unsupported（T-SAGC1 单测覆盖），API 层不得改写状态
+    expect(feature).toMatchObject({ status: 'unsupported', detail: '未声明 subagents.native' });
+    expect(session.features).toHaveLength(22);
 
     client.disconnect();
   });
