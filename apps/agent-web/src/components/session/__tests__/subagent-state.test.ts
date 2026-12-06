@@ -78,6 +78,37 @@ describe('subagent-state（T-SAGW1~4）', () => {
     expect(ordinals.get('z')).toBe(4);
   });
 
+  it('同层兄弟按 startedAt 派发顺序排序（不按 subagentId 字典序错位），并同步兜底编号', () => {
+    const nodes = [
+      // 字典序 a 在前，但实际后派发；应以后派发的 startedAt 决定顺序
+      node({ subagentId: 'a-second', path: ['a-second'], startedAt: '2026-12-06T10:00:05.000Z' }),
+      node({ subagentId: 'z-first', path: ['z-first'], startedAt: '2026-12-06T10:00:01.000Z' }),
+      node({
+        subagentId: 'child-b',
+        parentSubagentId: 'z-first',
+        path: ['z-first', 'child-b'],
+        startedAt: '2026-12-06T10:00:03.000Z',
+      }),
+      node({
+        subagentId: 'child-a',
+        parentSubagentId: 'z-first',
+        path: ['z-first', 'child-a'],
+        startedAt: '2026-12-06T10:00:02.000Z',
+      }),
+    ];
+    expect(sortSubagentNodes(nodes).map((item) => item.subagentId)).toEqual([
+      'z-first',
+      'child-a',
+      'child-b',
+      'a-second',
+    ]);
+    const ordinals = getSubagentOrdinalMap(nodes);
+    expect(ordinals.get('z-first')).toBe(1);
+    expect(ordinals.get('child-a')).toBe(2);
+    expect(ordinals.get('child-b')).toBe(3);
+    expect(ordinals.get('a-second')).toBe(4);
+  });
+
   it('祖先链「执行中」脉络：任一后代非终态则祖先命中，终态后代不联动', () => {
     const runningTree = [
       node({ subagentId: 'a', state: 'idle', stopReason: 'end_turn', path: ['a'] }),

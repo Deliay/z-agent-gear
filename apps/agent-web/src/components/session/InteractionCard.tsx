@@ -274,10 +274,10 @@ export default function InteractionCard({ interaction, onResponded, subagentName
             data-testid="interaction-subagent-source"
             onClick={() => onOpenSubagent?.(interaction.subagentId as string)}
             title="跳转到该子会话"
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-xs text-info-text transition-colors hover:bg-info/15"
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-xs text-info-text transition-colors hover:bg-info/15"
           >
-            来自子会话：{subagentName || '子会话'}
-            <ArrowUpRight className="size-3" aria-hidden="true" />
+            <span className="min-w-0 truncate">来自子会话：{subagentName || '子会话'}</span>
+            <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
           </button>
         )}
         <span

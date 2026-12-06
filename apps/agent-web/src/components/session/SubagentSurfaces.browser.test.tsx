@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { SubagentNodeData } from '../../graphql/types';
+import type { SessionInteractionData, SubagentNodeData } from '../../graphql/types';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
+import InteractionCard from './InteractionCard';
 import SubagentAnchorCard from './SubagentAnchorCard';
 import SubagentTreeNav from './SubagentTreeNav';
 
@@ -26,6 +27,32 @@ function node(overrides: Partial<SubagentNodeData> = {}): SubagentNodeData {
   };
 }
 
+function interaction(overrides: Partial<SessionInteractionData> = {}): SessionInteractionData {
+  return {
+    id: 'i-1',
+    sessionId: 'sess-1',
+    interactionId: 'el-1',
+    kind: 'ELICITATION',
+    status: 'ACCEPTED',
+    mode: 'form',
+    message: '已完成选择',
+    requestedSchema: null,
+    url: null,
+    elicitationId: 'el-1',
+    toolCallId: null,
+    subagentId: 'sub-1',
+    toolCall: null,
+    options: null,
+    response: null,
+    expiresAt: null,
+    createdAt: '2026-12-06T10:00:00.000Z',
+    respondedAt: '2026-12-06T10:00:01.000Z',
+    resolvedAt: '2026-12-06T10:00:01.000Z',
+    history: [],
+    ...overrides,
+  };
+}
+
 describe('原生子会话界面布局溢出守卫（real Chromium）', () => {
   it('320px 窄视口下锚点卡片超长名称/描述不撑破容器', async () => {
     await setViewport('MOBILE_NARROW');
@@ -42,6 +69,27 @@ describe('原生子会话界面布局溢出守卫（real Chromium）', () => {
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(
       screen.getByTestId('anchor-wrap').element() as HTMLElement,
+    );
+  });
+
+  it('320px 窄视口下交互卡「来自子会话」超长名称不撑破卡片', async () => {
+    await setViewport('MOBILE_NARROW');
+    const screen = await renderWithProviders(
+      <div className="min-h-dvh w-full bg-background p-3">
+        <div data-testid="interaction-wrap" className="w-full min-w-0">
+          <InteractionCard
+            interaction={interaction()}
+            subagentName={`子会话-${LONG_UNBREAKABLE}`}
+          />
+        </div>
+      </div>,
+      { withToaster: false },
+    );
+
+    await expect.element(screen.getByTestId('interaction-subagent-source')).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(
+      screen.getByTestId('interaction-wrap').element() as HTMLElement,
     );
   });
 

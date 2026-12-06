@@ -13,15 +13,27 @@ vi.mock('../MessageList', () => ({
   default: ({
     messages,
     currentSubagentId,
+    hasMore,
+    loadingMore,
+    onLoadMore,
   }: {
     messages: Array<{ id: string }>;
     currentSubagentId?: string | null;
+    hasMore?: boolean;
+    loadingMore?: boolean;
+    onLoadMore?: () => void;
   }) => (
     <div
       data-testid="message-list"
       data-current={currentSubagentId ?? 'main'}
       data-count={messages.length}
-    />
+      data-has-more={String(Boolean(hasMore))}
+      data-loading-more={String(Boolean(loadingMore))}
+    >
+      <button type="button" data-testid="load-more" onClick={onLoadMore}>
+        加载更早
+      </button>
+    </div>
   ),
 }));
 
@@ -56,6 +68,24 @@ const nodes = [
     stopReason: 'cancelled',
   }),
 ];
+
+function subagentMessage(index: number) {
+  const serial = String(index).padStart(2, '0');
+  return {
+    id: `msg-${serial}`,
+    sessionId: 'sess-1',
+    direction: 'output',
+    type: 'text',
+    content: JSON.stringify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: `message-${serial}` },
+    }),
+    metadata: null,
+    subagentId: 'sub-1',
+    subagentPath: ['sub-1'],
+    createdAt: new Date(Date.UTC(2026, 11, 6, 10, 0, index)).toISOString(),
+  };
+}
 
 describe('SubagentDrilldownPanel（T-SAGW8~10）', () => {
   beforeEach(() => {
@@ -139,6 +169,51 @@ describe('SubagentDrilldownPanel（T-SAGW8~10）', () => {
     expect(screen.getByTestId('subagent-breadcrumb-sub-1')).toBeInTheDocument();
     expect(screen.getByTestId('subagent-breadcrumb-sub-2')).toBeInTheDocument();
     expect(screen.getByTestId('subagent-current-summary').textContent).toContain('已取消');
+  });
+
+  it('T-SAGW10: 滚动加载按 subagentId + before 游标分页，合并历史并去重', async () => {
+    queryMock.mockReset();
+    const firstPage = Array.from({ length: 25 }, (_, index) => subagentMessage(index + 1));
+    queryMock
+      .mockResolvedValueOnce({ data: { sessionMessages: firstPage } })
+      .mockResolvedValueOnce({ data: { sessionMessages: [subagentMessage(0)] } });
+
+    render(
+      <SubagentDrilldownPanel
+        sessionId="sess-1"
+        nodes={nodes}
+        open
+        onOpenChange={vi.fn()}
+        activeSubagentId="sub-1"
+        onActiveChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('message-list').getAttribute('data-count')).toBe('25');
+      expect(screen.getByTestId('message-list').getAttribute('data-has-more')).toBe('true');
+    });
+
+    fireEvent.click(screen.getByTestId('load-more'));
+
+    await waitFor(() => {
+      expect(queryMock).toHaveBeenCalledTimes(2);
+    });
+    expect(queryMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        variables: {
+          sessionId: 'sess-1',
+          subagentId: 'sub-1',
+          before: 'msg-01',
+          limit: 25,
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('message-list').getAttribute('data-count')).toBe('26');
+      expect(screen.getByTestId('message-list').getAttribute('data-has-more')).toBe('false');
+    });
   });
 
   it('实时 SSE 子会话消息与历史消息按 id 去重合并', async () => {

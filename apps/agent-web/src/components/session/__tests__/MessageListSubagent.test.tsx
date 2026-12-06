@@ -45,6 +45,44 @@ function subAgentToolMessage() {
   };
 }
 
+/** kind=other 但无 subagent_type：group-messages 判定为 tool_call，仍可能带 _meta.toolCallId 显式锚点 */
+function derivedToolMessage() {
+  return {
+    id: 'msg-derived-tc',
+    sessionId: 'sess-1',
+    direction: 'output',
+    type: 'tool_call',
+    content: JSON.stringify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-derived',
+      kind: 'other',
+      title: '派生工具调用',
+      rawInput: { args: 'no-subagent-type' },
+    }),
+    metadata: null,
+    createdAt: '2026-12-06T10:00:00.000Z',
+  };
+}
+
+/** kind=read 分组同样可能承载显式锚点 */
+function derivedReadMessage() {
+  return {
+    id: 'msg-derived-read',
+    sessionId: 'sess-1',
+    direction: 'output',
+    type: 'tool_call',
+    content: JSON.stringify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-read',
+      kind: 'read',
+      title: '读取文件',
+      rawInput: { path: '/tmp/a.ts' },
+    }),
+    metadata: null,
+    createdAt: '2026-12-06T10:00:02.000Z',
+  };
+}
+
 function textMessage() {
   return {
     id: 'msg-text',
@@ -78,6 +116,25 @@ describe('MessageList 原生子会话路由（T-SAGW5~7）', () => {
     expect(screen.queryByText(/子 Agent：/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /查看子会话/ }));
     expect(onDrilldown).toHaveBeenCalledWith('sub-1');
+  });
+
+  it('显式锚点命中 tool_call / read 分组时仍渲染锚点卡片，不因分组类型丢失子会话', () => {
+    const onOpenTree = vi.fn();
+    render(
+      <MessageList
+        messages={[derivedToolMessage(), derivedReadMessage()]}
+        subagentNodes={[
+          node({ subagentId: 'sub-derived', toolCallId: 'tc-derived', title: '派生工具子会话' }),
+          node({ subagentId: 'sub-read', toolCallId: 'tc-read', title: '读取子会话' }),
+        ]}
+        onOpenSubagentTree={onOpenTree}
+      />,
+    );
+    // 两种非 sub_agent 分组都必须被锚点卡片替换
+    expect(screen.getByTestId('subagent-anchor-sub-derived')).toBeInTheDocument();
+    expect(screen.getByTestId('subagent-anchor-sub-read')).toBeInTheDocument();
+    // 两个节点都真正渲染了锚点 → 不应再出现树入口兜底
+    expect(screen.queryByTestId('subagent-tree-entry')).toBeNull();
   });
 
   it('有原生节点但无锚点：不混用启发式卡片，展示树面板入口', () => {

@@ -164,17 +164,21 @@ function message(id: string, subagentId: string | null = null) {
   };
 }
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  localStorage.clear();
-  MockEventSource.instances = [];
+function installQueryMocks(sessionSubagents: SubagentNodeData[] = []) {
   mockUseQuery.mockImplementation((query: unknown) => {
     if (query === GET_SESSION) return { data: { session: makeSession() }, loading: false, refetch: vi.fn() };
     if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
     if (query === GET_SESSION_INTERACTIONS) return { data: { sessionInteractions: [] }, loading: false, refetch: vi.fn() };
-    if (query === GET_SESSION_SUBAGENTS) return { data: { sessionSubagents: [] }, loading: false };
+    if (query === GET_SESSION_SUBAGENTS) return { data: { sessionSubagents }, loading: false };
     return { data: null, loading: false };
   });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  MockEventSource.instances = [];
+  installQueryMocks();
 });
 
 describe('SessionView 原生子会话 SSE 与数据隔离（T-SAGW-S1）', () => {
@@ -207,6 +211,44 @@ describe('SessionView 原生子会话 SSE 与数据隔离（T-SAGW-S1）', () =>
       const panel = screen.getByTestId('subagent-drilldown');
       expect(panel.getAttribute('data-live-keys')).toBe('sub-1');
       expect(panel.getAttribute('data-live-count')).toBe('2');
+    });
+  });
+
+  it('T-SAGW11: 刷新/重连经 GraphQL 兜底还原树+状态，SSE 快照/增量与消息幂等去重', async () => {
+    installQueryMocks([
+      subagentNode({ state: 'idle', stopReason: 'end_turn' }),
+    ]);
+    render(<SessionView sessionId="session-1" />);
+
+    // GraphQL 初态兜底：未收到 SSE 前即已还原树与终态
+    await waitFor(() => {
+      expect(screen.getByTestId('native-node-jsons').textContent).toContain('idle');
+      expect(screen.getByTestId('subagent-drilldown').getAttribute('data-node-count')).toBe('1');
+    });
+
+    // SSE history 还原主消息（整组替换）
+    emit({ type: 'history', data: [message('main-1')] });
+    await waitFor(() => expect(screen.getByTestId('main-message-ids').textContent).toBe('main-1'));
+
+    // SSE 全量快照与增量均按 subagentId upsert，不产生重复树节点
+    emit({ type: 'subagents', data: [subagentNode({ state: 'idle', stopReason: 'end_turn' })] });
+    await waitFor(() =>
+      expect(screen.getByTestId('subagent-drilldown').getAttribute('data-node-count')).toBe('1'),
+    );
+    emit({ type: 'subagent', data: subagentNode({ state: 'running', stopReason: null }) });
+    await waitFor(() => expect(screen.getByTestId('native-node-jsons').textContent).toContain('running'));
+    expect(screen.getByTestId('subagent-drilldown').getAttribute('data-node-count')).toBe('1');
+
+    // 主消息 / 子会话消息重复投递按消息 id 去重
+    emit({ type: 'message', data: message('main-1') });
+    emit({ type: 'message', data: message('main-2') });
+    emit({ type: 'message', data: message('sub-msg-1', 'sub-1') });
+    emit({ type: 'message', data: message('sub-msg-1', 'sub-1') });
+    await waitFor(() => {
+      expect(screen.getByTestId('main-message-ids').textContent).toBe('main-1,main-2');
+      const panel = screen.getByTestId('subagent-drilldown');
+      expect(panel.getAttribute('data-live-keys')).toBe('sub-1');
+      expect(panel.getAttribute('data-live-count')).toBe('1');
     });
   });
 

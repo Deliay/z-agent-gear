@@ -80,31 +80,52 @@ export function isSubagentActive(node: Pick<SubagentNodeData, 'state'>): boolean
   return node.state === null || node.state === 'running' || node.state === 'requires_action';
 }
 
-function comparePath(a: readonly string[], b: readonly string[]): number {
-  const length = Math.max(a.length, b.length);
-  for (let i = 0; i < length; i += 1) {
-    const left = a[i];
-    const right = b[i];
-    if (left === right) continue;
-    if (left === undefined) return -1;
-    if (right === undefined) return 1;
-    return left < right ? -1 : 1;
-  }
-  return 0;
+function compareSiblings(a: SubagentNodeData, b: SubagentNodeData): number {
+  const byStart = Date.parse(a.startedAt) - Date.parse(b.startedAt);
+  if (Number.isFinite(byStart) && byStart !== 0) return byStart;
+  return a.subagentId < b.subagentId ? -1 : a.subagentId > b.subagentId ? 1 : 0;
 }
 
-/** 按 path 升序（根→叶、父→子）排列；同层按 startedAt 稳定排序 */
+/**
+ * 树序排列（根→叶、父→子）：先确定父子关系，再对同层兄弟按 startedAt（实际派发顺序）
+ * 排序，最后深度优先展开。不能直接按 path 字典序比较——那会让后派发的根节点插到
+ * 前一个根节点的子树之间，导致「子会话 #n」编号与实际派发顺序错位。
+ *
+ * 父子关系优先取 `parentSubagentId`；缺失时回退 `path` 的倒数第二项。
+ * 找不到父节点的孤儿节点按根节点处理；循环引用由 visited 兜底，剩余节点追加在末尾。
+ */
 export function sortSubagentNodes(nodes: readonly SubagentNodeData[]): SubagentNodeData[] {
-  return [...nodes].sort((a, b) => {
-    const byPath = comparePath(a.path, b.path);
-    if (byPath !== 0) return byPath;
-    const byStart = Date.parse(a.startedAt) - Date.parse(b.startedAt);
-    if (Number.isFinite(byStart) && byStart !== 0) return byStart;
-    return a.subagentId < b.subagentId ? -1 : a.subagentId > b.subagentId ? 1 : 0;
-  });
+  const byId = new Map(nodes.map((node) => [node.subagentId, node]));
+  const childrenByParent = new Map<string | null, SubagentNodeData[]>();
+  for (const node of nodes) {
+    const pathParent = node.path.length > 1 ? node.path[node.path.length - 2] : null;
+    const declaredParent = node.parentSubagentId ?? pathParent;
+    const parentId = declaredParent && byId.has(declaredParent) ? declaredParent : null;
+    const siblings = childrenByParent.get(parentId) ?? [];
+    siblings.push(node);
+    childrenByParent.set(parentId, siblings);
+  }
+
+  const ordered: SubagentNodeData[] = [];
+  const visited = new Set<string>();
+  const walk = (parentId: string | null) => {
+    const siblings = [...(childrenByParent.get(parentId) ?? [])].sort(compareSiblings);
+    for (const node of siblings) {
+      if (visited.has(node.subagentId)) continue;
+      visited.add(node.subagentId);
+      ordered.push(node);
+      walk(node.subagentId);
+    }
+  };
+  walk(null);
+
+  // 循环引用/异常数据：保证不丢节点，按 startedAt 稳定追加
+  const remaining = nodes.filter((node) => !visited.has(node.subagentId)).sort(compareSiblings);
+  ordered.push(...remaining);
+  return ordered;
 }
 
-/** 兜底编号：按 path 排序后的 1-based 序号（主对话流与树导航共用同一口径） */
+/** 兜底编号：按树序（根→叶、同层 startedAt）排列后的 1-based 序号（主对话流与树导航共用同一口径） */
 export function getSubagentOrdinalMap(nodes: readonly SubagentNodeData[]): Map<string, number> {
   const map = new Map<string, number>();
   sortSubagentNodes(nodes).forEach((node, index) => map.set(node.subagentId, index + 1));

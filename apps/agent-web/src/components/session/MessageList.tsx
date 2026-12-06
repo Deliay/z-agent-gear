@@ -342,9 +342,30 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
     [childSubagentNodes, groups],
   );
   const anchorGroupMap = useMemo(() => indexAnchorsByGroupKey(subagentAnchors), [subagentAnchors]);
+  /** 实际可渲染锚点的工具类分组（锚点只有落在这些分组上才会被替换成锚点卡片） */
+  const anchorableGroupKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const group of groups) {
+      if (
+        group.type === 'tool_call' ||
+        group.type === 'sub_agent' ||
+        group.type === 'read' ||
+        group.type === 'fetch'
+      ) {
+        const key = group.messages[0]?.id;
+        if (key) keys.add(key);
+      }
+    }
+    return keys;
+  }, [groups]);
+  // 仅当锚点确实命中可渲染分组时才算「已锚定」，否则保留树面板入口兜底（不得丢失子会话）
   const unanchoredChildCount = useMemo(
-    () => childSubagentNodes.filter((node) => !subagentAnchors.get(node.subagentId)).length,
-    [childSubagentNodes, subagentAnchors],
+    () =>
+      childSubagentNodes.filter((node) => {
+        const candidate = subagentAnchors.get(node.subagentId);
+        return !candidate || !anchorableGroupKeys.has(candidate.groupKey);
+      }).length,
+    [anchorableGroupKeys, childSubagentNodes, subagentAnchors],
   );
 
   // Extract the last plan group for floating display
@@ -385,6 +406,26 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
       return expandedOverrides[groupKey];
     }
     return groupKey === lastExpandableKey;
+  };
+
+  /**
+   * 原生锚点卡片：显式 `_meta.toolCallId` 可能落在任意工具类分组上
+   * （tool_call / read / fetch / sub_agent），不能只在 `sub_agent` 分支消费。
+   */
+  const renderSubagentAnchor = (groupKey: string) => {
+    const subagentId = anchorGroupMap.get(groupKey);
+    if (!subagentId) return null;
+    const node = childSubagentNodes.find((candidate) => candidate.subagentId === subagentId);
+    if (!node) return null;
+    return (
+      <SubagentAnchorCard
+        key={groupKey}
+        node={node}
+        ordinal={subagentOrdinals.get(node.subagentId) ?? 1}
+        lineageActive={subagentLineage.has(node.subagentId)}
+        onDrilldown={onSubagentDrilldown}
+      />
+    );
   };
 
   const renderGroup = (group: ReturnType<typeof groupMessages>[number]) => {
@@ -447,6 +488,10 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                   />
                 );
               case 'tool_call':
+                if (hasNativeSubagents) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (anchorCard) return anchorCard;
+                }
                 return (
                   <ToolCallCard
                     key={groupKey}
@@ -479,13 +524,10 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                   );
                 }
                 {
-                  const subagentId = anchorGroupMap.get(groupKey);
-                  const node = subagentId
-                    ? childSubagentNodes.find((candidate) => candidate.subagentId === subagentId)
-                    : undefined;
                   // 会话级互斥（D7）：原生数据可用但没有锚点命中的启发式工具调用，
                   // 不再渲染 SubAgentCard，避免两套识别结果混用。
-                  if (!node) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (!anchorCard) {
                     return (
                       <ToolCallCard
                         key={groupKey}
@@ -495,17 +537,13 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                       />
                     );
                   }
-                  return (
-                    <SubagentAnchorCard
-                      key={groupKey}
-                      node={node}
-                      ordinal={subagentOrdinals.get(node.subagentId) ?? 1}
-                      lineageActive={subagentLineage.has(node.subagentId)}
-                      onDrilldown={onSubagentDrilldown}
-                    />
-                  );
+                  return anchorCard;
                 }
               case 'read':
+                if (hasNativeSubagents) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (anchorCard) return anchorCard;
+                }
                 return (
                   <ReadCard
                     key={groupKey}
@@ -515,6 +553,10 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                   />
                 );
               case 'fetch':
+                if (hasNativeSubagents) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (anchorCard) return anchorCard;
+                }
                 return (
                   <FetchCard
                     key={groupKey}
