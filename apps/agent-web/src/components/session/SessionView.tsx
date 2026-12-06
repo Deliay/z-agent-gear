@@ -76,6 +76,8 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
+import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
+import { TerminalStreamContext } from './terminal-stream-context';
 
 interface AcpMessage {
   id: string;
@@ -208,6 +210,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [configOptionError, setConfigOptionError] = useState<{ configId: string; error: string } | null>(null);
   const { commands: availableCommands, updateCommands } = useCommandState();
   const client = useApolloClient();
+  // 只读终端流：GraphQL 快照基线 + SSE 增量（上下文透传给消息时间线/工具卡片）
+  const terminalStream = useSessionTerminals(id);
+  const { applyTerminalUpdate: applySessionTerminalUpdate, applyTerminalOutput: applySessionTerminalOutput } = terminalStream;
 
   // 会话交互卡片（elicitation / permission）：SSE refetch 即时 + 刷新后回看
   const { data: interactionsData, refetch: refetchInteractions } = useQuery<GetSessionInteractionsQuery>(
@@ -607,6 +612,18 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             }
           } catch { /* ignore parse errors */ }
         }
+      } else if (data.type === 'terminal:update') {
+        // 只读终端状态全量快照：状态徽标/退出信息/可取消性/取消态实时归并
+        const terminal = data.data?.terminal;
+        if (terminal?.terminalId) {
+          void applySessionTerminalUpdate(terminal);
+        }
+      } else if (data.type === 'terminal:output') {
+        // 增量输出批次（base64 块 + seq）：按水位去重追加，缺口以快照重建
+        const payload = data.data as SessionTerminalOutputPayload | undefined;
+        if (payload?.terminalId) {
+          void applySessionTerminalOutput(payload);
+        }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
         // 订阅建立晚于 session_info_update 时，服务端 status 快照携带最新 title，补一次缓存更新
@@ -754,7 +771,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -1276,22 +1293,33 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         data-testid="session-split-body"
       >
         <div className="flex min-h-0 min-w-0 flex-col">
-          <MessageList
-            messages={messages}
-            plans={plans}
-            interactions={interactions}
-            onInteractionResponded={() => void refetchInteractions()}
-            subagentNodes={subagents}
-            currentSubagentId={null}
-            onSubagentDrilldown={openSubagent}
-            onOpenSubagentTree={openSubagentTree}
-            onInteractionOpenSubagent={openSubagent}
-            sseLoading={sseLoading}
-            sseError={sseError}
-            hasMore={hasMore}
-            onLoadMore={handleLoadMore}
-            loadingMore={loadingMore}
-          />
+          <TerminalStreamContext.Provider
+            value={{
+              terminals: terminalStream.terminals,
+              version: terminalStream.version,
+              getBuffer: terminalStream.getBuffer,
+              onCancel: readOnly ? undefined : terminalStream.cancelTerminal,
+              canceling: terminalStream.canceling,
+              cancelErrors: terminalStream.cancelErrors,
+            }}
+          >
+            <MessageList
+              messages={messages}
+              plans={plans}
+              interactions={interactions}
+              onInteractionResponded={() => void refetchInteractions()}
+              subagentNodes={subagents}
+              currentSubagentId={null}
+              onSubagentDrilldown={openSubagent}
+              onOpenSubagentTree={openSubagentTree}
+              onInteractionOpenSubagent={openSubagent}
+              sseLoading={sseLoading}
+              sseError={sseError}
+              hasMore={hasMore}
+              onLoadMore={handleLoadMore}
+              loadingMore={loadingMore}
+            />
+          </TerminalStreamContext.Provider>
           {!readOnly && (
             <InputBox
               sessionId={id}

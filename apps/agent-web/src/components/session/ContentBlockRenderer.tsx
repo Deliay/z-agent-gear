@@ -3,6 +3,8 @@ import type { ContentBlock, ToolCallContent } from '@agentclientprotocol/sdk';
 import MarkdownContent from './MarkdownContent';
 import DiffView from './DiffView';
 import TerminalOutput from './TerminalOutput';
+import { SessionTerminalCard } from './TerminalCard';
+import { useTerminalStream } from './terminal-stream-context';
 
 /** resource_link 只放行显式白名单协议，阻断 javascript:/data: 伪协议（R-18） */
 const SAFE_RESOURCE_PROTOCOLS = new Set(['http:', 'https:', 'file:']);
@@ -118,6 +120,25 @@ function isBareContentBlock(item: ToolCallContent): item is ToolCallContent & Co
   return BARE_CONTENT_BLOCK_TYPES.has((item as { type?: string }).type ?? '');
 }
 
+function TerminalContentItem({ item }: { item: Extract<ToolCallContent, { type: 'terminal' }> }) {
+  const stream = useTerminalStream();
+  const terminal = item.terminalId ? stream?.terminals[item.terminalId] : undefined;
+  // 实时终端流可用时升级为内嵌终端卡片（状态/停止/增量输出）；
+  // 无数据（ACP v1/旧会话/历史快照）保持既有占位或静态输出渲染，零回归。
+  if (terminal) {
+    return <SessionTerminalCard terminalId={item.terminalId} />;
+  }
+  const output = (item as { output?: unknown }).output;
+  if (typeof output === 'string' && output) {
+    return <TerminalOutput output={output} />;
+  }
+  return (
+    <div className="text-sm italic text-muted-foreground" data-testid="terminal-placeholder">
+      Terminal: {item.terminalId}
+    </div>
+  );
+}
+
 function ToolCallContentItem({ item }: { item: ToolCallContent }) {
   if (isBareContentBlock(item)) {
     return <ContentBlockView block={item} />;
@@ -129,15 +150,7 @@ function ToolCallContentItem({ item }: { item: ToolCallContent }) {
     return <DiffView oldText={item.oldText} newText={item.newText} filePath={item.path} />;
   }
   if (item.type === 'terminal') {
-    const output = (item as { output?: unknown }).output;
-    if (typeof output === 'string' && output) {
-      return <TerminalOutput output={output} />;
-    }
-    return (
-      <div className="text-sm italic text-muted-foreground" data-testid="terminal-placeholder">
-        Terminal: {item.terminalId}
-      </div>
-    );
+    return <TerminalContentItem item={item} />;
   }
   return (
     <div className="rounded border border-border bg-muted px-3 py-2 text-xs text-muted-foreground">

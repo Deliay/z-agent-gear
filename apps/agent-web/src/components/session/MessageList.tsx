@@ -26,6 +26,8 @@ import PlanFloatingCard from './PlanFloatingCard';
 import ScrollToBottomButton from './ScrollToBottomButton';
 import { mergeToolCallMessages, type MergedToolCall } from './tool-call-state';
 import InteractionCard from './InteractionCard';
+import TerminalCard from './TerminalCard';
+import { useTerminalStream } from './terminal-stream-context';
 import type { SessionInteractionData, SessionPlanData, SubagentNodeData } from '../../graphql/types';
 
 
@@ -137,6 +139,16 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
   const suppressLoadMoreRef = useRef(true);
   /** 平滑滚动动画期间抑制跟随状态误判（R-12） */
   const suppressFollowStateRef = useRef(false);
+
+  // 会话只读终端流（无 Provider 时为 null：零回归，不渲染独立终端卡片）
+  const terminalStream = useTerminalStream();
+  /** 未关联工具调用的终端以独立卡片按 createdAt 归并进消息时间线（PRD 功能点 5） */
+  const standaloneTerminals = useMemo(() => {
+    if (!terminalStream || currentSubagentId) return [];
+    return Object.values(terminalStream.terminals)
+      .filter((terminal) => !terminal.toolCallId)
+      .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+  }, [terminalStream, currentSubagentId]);
 
   // 跟随判定：同步几何（滚动事件）为主、IntersectionObserver 为辅
   const [isAtBottom, setIsAtBottom] = useState(true);
@@ -302,7 +314,8 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
   const timelineItems = useMemo(() => {
     type TimelineItem =
       | { type: 'group'; group: ReturnType<typeof groupMessages>[number]; createdAt: string }
-      | { type: 'interaction'; interaction: SessionInteractionData; createdAt: string };
+      | { type: 'interaction'; interaction: SessionInteractionData; createdAt: string }
+      | { type: 'terminal'; terminalId: string; createdAt: string };
     const items: TimelineItem[] = groups.map((group) => ({
       type: 'group' as const,
       group,
@@ -311,15 +324,19 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
     for (const interaction of interactions) {
       items.push({ type: 'interaction', interaction, createdAt: interaction.createdAt });
     }
+    for (const terminal of standaloneTerminals) {
+      items.push({ type: 'terminal', terminalId: terminal.terminalId, createdAt: terminal.createdAt });
+    }
+    const rank: Record<TimelineItem['type'], number> = { group: 0, terminal: 1, interaction: 2 };
     items.sort((a, b) => {
       const left = Date.parse(a.createdAt);
       const right = Date.parse(b.createdAt);
       if (Number.isFinite(left) && Number.isFinite(right) && left !== right) return left - right;
       if (a.type === b.type) return 0;
-      return a.type === 'group' ? -1 : 1;
+      return rank[a.type] - rank[b.type];
     });
     return items;
-  }, [groups, interactions]);
+  }, [groups, interactions, standaloneTerminals]);
 
   // 工具调用视图模型合并：同一 toolCallId 的全部消息合并后统一传给四个卡片
   const mergedToolCalls = useMemo(() => {
@@ -599,7 +616,7 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
             ))}
           </div>
         )}
-        {messages.length === 0 && interactions.length === 0 ? (
+        {messages.length === 0 && interactions.length === 0 && standaloneTerminals.length === 0 ? (
           sseLoading ? (
             <div className="flex h-full items-center justify-center">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -673,6 +690,16 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                       : null
                   }
                   onOpenSubagent={onInteractionOpenSubagent}
+                />
+              ) : item.type === 'terminal' ? (
+                <TerminalCard
+                  key={`terminal-${item.terminalId}`}
+                  terminal={terminalStream!.terminals[item.terminalId]}
+                  buffer={terminalStream!.getBuffer(item.terminalId)}
+                  version={terminalStream!.version}
+                  onCancel={terminalStream!.onCancel}
+                  canceling={Boolean(terminalStream!.canceling[item.terminalId])}
+                  cancelError={terminalStream!.cancelErrors[item.terminalId] ?? null}
                 />
               ) : (
                 renderGroup(item.group)

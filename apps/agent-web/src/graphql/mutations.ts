@@ -300,6 +300,38 @@ export const CANCEL_GENERATION = gql`
   }
 `
 
+/** 中止指定终端进程（只中止该终端，不影响会话其他工作） */
+export const CANCEL_SESSION_TERMINAL = gql`
+  mutation CancelSessionTerminal($sessionId: ID!, $terminalId: String!) {
+    cancelSessionTerminal(sessionId: $sessionId, terminalId: $terminalId) {
+      success
+      errorCode
+      message
+      terminal {
+        id
+        sessionId
+        terminalId
+        toolCallId
+        command
+        cwd
+        cols
+        rows
+        status
+        exitCode
+        signal
+        cancelState
+        cancelable
+        output
+        outputTruncated
+        outputBytes
+        seq
+        createdAt
+        updatedAt
+      }
+    }
+  }
+`
+
 export const RESUME_SESSION = gql`
   mutation ResumeSession($id: ID!) {
     resumeSession(id: $id) {

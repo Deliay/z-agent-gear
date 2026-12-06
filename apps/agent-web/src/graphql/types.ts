@@ -742,6 +742,58 @@ export interface SessionData {
   endedAt: string | null
 }
 
+/** 只读终端流（contracts/agent-session.graphql SessionTerminal；输出为 base64 字节） */
+export type SessionTerminalStatusValue = 'RUNNING' | 'EXITED'
+
+export type SessionTerminalCancelStateValue = 'NONE' | 'PENDING' | 'ACCEPTED' | 'FAILED'
+
+export type SessionTerminalCancelErrorCodeValue =
+  | 'TERMINAL_NOT_FOUND'
+  | 'TERMINAL_ALREADY_EXITED'
+  | 'TERMINAL_NOT_CANCELLABLE'
+  | 'TERMINAL_CANCEL_REJECTED'
+  | 'CANCEL_TIMEOUT'
+  | 'CONTROLLER_UNAVAILABLE'
+
+export interface SessionTerminalData {
+  id: string
+  sessionId: string
+  terminalId: string
+  toolCallId: string | null
+  command: string | null
+  cwd: string | null
+  cols: number | null
+  rows: number | null
+  status: SessionTerminalStatusValue
+  exitCode: number | null
+  signal: string | null
+  cancelState: SessionTerminalCancelStateValue
+  cancelable: boolean
+  /** 尾部截断后的 base64 输出快照（≤256KiB 原始字节） */
+  output: string
+  outputTruncated: boolean
+  outputBytes: number
+  /** 已持久化输出序号水位（SSE 续流衔接） */
+  seq: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CancelSessionTerminalPayloadData {
+  success: boolean
+  errorCode: SessionTerminalCancelErrorCodeValue | null
+  message: string | null
+  terminal: SessionTerminalData | null
+}
+
+export interface GetSessionTerminalsQuery {
+  sessionTerminals: SessionTerminalData[]
+}
+
+export interface CancelSessionTerminalMutation {
+  cancelSessionTerminal: CancelSessionTerminalPayloadData
+}
+
 export type SessionPlanTypeValue = 'ITEMS' | 'MARKDOWN' | 'UNKNOWN'
 
 export interface SessionPlanEntryData {

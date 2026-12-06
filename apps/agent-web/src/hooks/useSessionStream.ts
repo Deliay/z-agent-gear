@@ -12,6 +12,10 @@ interface UseSessionStreamOptions {
   onMessage?: (message: unknown) => void;
   onHistory?: (messages: unknown[]) => void;
   onStatus?: (status: string) => void;
+  /** 只读终端状态快照（terminal:update） */
+  onTerminalUpdate?: (payload: unknown) => void;
+  /** 只读终端输出批次（terminal:output） */
+  onTerminalOutput?: (payload: unknown) => void;
   onError?: (error: Event) => void;
 }
 
@@ -22,6 +26,8 @@ export function useSessionStream({
   onMessage,
   onHistory,
   onStatus,
+  onTerminalUpdate,
+  onTerminalOutput,
   onError,
 }: UseSessionStreamOptions) {
   const [isConnected, setIsConnected] = useState(false);
@@ -59,6 +65,12 @@ export function useSessionStream({
           case 'status':
             onStatus?.((data.data as { status: string }).status);
             break;
+          case 'terminal:update':
+            onTerminalUpdate?.(data.data);
+            break;
+          case 'terminal:output':
+            onTerminalOutput?.(data.data);
+            break;
           case 'heartbeat':
             // Keep-alive, no action needed
             break;
@@ -89,7 +101,7 @@ export function useSessionStream({
       eventSourceRef.current = null;
       setIsConnected(false);
     };
-  }, [sessionId, onMessage, onHistory, onStatus, onError]);
+  }, [sessionId, onMessage, onHistory, onStatus, onTerminalUpdate, onTerminalOutput, onError]);
 
   const disconnect = () => {
     eventSourceRef.current?.close();
