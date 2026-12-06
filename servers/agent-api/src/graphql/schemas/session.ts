@@ -337,7 +337,8 @@ export const sessionTypeDefs = `#graphql
     id: ID!
     sessionId: ID!
     direction: AcpMessageDirection!
-    type: AcpMessageType!    content: JSON!
+    type: AcpMessageType!
+    content: JSON!
     metadata: String
     messageId: String
     createdAt: String!

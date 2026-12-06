@@ -39,7 +39,9 @@ const TERMINAL_COMMAND_MAX_LENGTH = 2000;
 const TERMINAL_CWD_MAX_LENGTH = 2048;
 const TERMINAL_SIGNAL_MAX_LENGTH = 64;
 const TERMINAL_ID_MAX_LENGTH = 200;
-const TERMINAL_MAX_CHUNK_BASE64_LENGTH = 256 * 1024;
+const TERMINAL_MAX_CHUNK_BYTES = 256 * 1024;
+/** 输入 base64 字符硬上限：256KiB 原始字节编码后约 350KiB，留出余量防超长字符串。 */
+const TERMINAL_MAX_INPUT_BASE64_LENGTH = 512 * 1024;
 const TERMINAL_MAX_BATCH_BYTES = 64 * 1024;
 const TERMINAL_CANCEL_RESULT_TTL_SECONDS = 30;
 
@@ -186,6 +188,18 @@ export class ACPSessionManager {
   private messageQueues = new Map<string, Promise<void>>();
   /** 终端事件串行队列：同一会话「落库 → 推送」按到达顺序执行。 */
   private terminalQueues = new Map<string, Promise<void>>();
+  /**
+   * 在途终端取消请求：requestId → 来源归属。仅本服务发出的 requestId 且回执 controller
+   * 与请求归属一致时才允许写 cancelState / 结果键（防跨租户伪造回执）。
+   */
+  private pendingTerminalCancels = new Map<string, {
+    sessionId: string;
+    terminalId: string;
+    controllerId: string;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+  /** 被拒的终端取消回执计数（告警/可观测）。 */
+  private rejectedTerminalCancelResults = 0;
   // 会话尚未就绪（acp:start/acp:resume 进行中）时到达的输入消息队列。
   // agent-api 的 create/resume 与紧随的 addMessage 经不同 Redis channel 并发处理，
   // 消息可能在 acp:start:result/acp:resume:result 之前到达，必须先排队、会话注册后按序补发，
@@ -899,12 +913,16 @@ export class ACPSessionManager {
     let droppedChunks = 0;
     for (const chunk of Array.isArray(payload.chunks) ? payload.chunks : []) {
       if (typeof chunk !== 'string' || chunk.length === 0) continue;
-      if (chunk.length > TERMINAL_MAX_CHUNK_BASE64_LENGTH) {
+      if (chunk.length > TERMINAL_MAX_INPUT_BASE64_LENGTH) {
         droppedChunks += 1;
         continue;
       }
       const bytes = Buffer.from(chunk, 'base64');
       if (bytes.length === 0) continue;
+      if (bytes.length > TERMINAL_MAX_CHUNK_BYTES) {
+        droppedChunks += 1;
+        continue;
+      }
       // 单批 ≤64KiB 原始字节：超限拆批（保持顺序）。
       for (let offset = 0; offset < bytes.length; offset += TERMINAL_MAX_BATCH_BYTES) {
         chunks.push(bytes.subarray(offset, offset + TERMINAL_MAX_BATCH_BYTES).toString('base64'));
@@ -961,18 +979,63 @@ export class ACPSessionManager {
       }
     }
     this.logger.info({ sessionId, terminalId, requestId }, 'terminal cancel requested');
+    this.trackTerminalCancel(requestId, sessionId, terminalId, session.controllerId);
     session.controllerSocket.emit(
       'acp:terminal:cancel',
       withTraceMeta({ sessionId, terminalId, requestId }),
     );
   }
 
+  /** 登记在途取消请求；30s 后清理（与结果键 TTL 对齐），迟到回执不再被接受。 */
+  private trackTerminalCancel(
+    requestId: string,
+    sessionId: string,
+    terminalId: string,
+    controllerId: string,
+  ): void {
+    const previous = this.pendingTerminalCancels.get(requestId);
+    if (previous) clearTimeout(previous.timer);
+    const timer = setTimeout(() => {
+      this.pendingTerminalCancels.delete(requestId);
+    }, TERMINAL_CANCEL_RESULT_TTL_SECONDS * 1000);
+    timer.unref?.();
+    this.pendingTerminalCancels.set(requestId, { sessionId, terminalId, controllerId, timer });
+  }
+
   /** `acp:terminal:cancel:result`：cancelState CAS 收敛 + 结果键 + 事件发布。 */
-  async handleTerminalCancelResult(payload: TerminalCancelResultPayload): Promise<void> {
+  async handleTerminalCancelResult(
+    payload: TerminalCancelResultPayload,
+    controllerId: string,
+  ): Promise<boolean> {
     if (!payload || typeof payload.requestId !== 'string' || typeof payload.sessionId !== 'string'
-      || typeof payload.terminalId !== 'string') {
-      return;
+      || typeof payload.terminalId !== 'string' || typeof controllerId !== 'string') {
+      return false;
     }
+    const pending = this.pendingTerminalCancels.get(payload.requestId);
+    const isOwner = Boolean(
+      pending
+      && pending.sessionId === payload.sessionId
+      && pending.terminalId === payload.terminalId
+      && pending.controllerId === controllerId
+      && this.sessionBelongsToController(payload.sessionId, controllerId),
+    );
+    if (!pending || !isOwner) {
+      this.rejectedTerminalCancelResults += 1;
+      this.logger.warn(
+        {
+          requestId: payload.requestId,
+          sessionId: payload.sessionId,
+          terminalId: payload.terminalId,
+          controllerId,
+          rejectedTotal: this.rejectedTerminalCancelResults,
+        },
+        'rejected terminal cancel result (unknown request or non-owner controller)',
+      );
+      return false;
+    }
+    clearTimeout(pending.timer);
+    this.pendingTerminalCancels.delete(payload.requestId);
+
     const success = payload.success === true;
     const errorCode = success
       ? undefined
@@ -1000,6 +1063,7 @@ export class ACPSessionManager {
       );
     });
     this.logger.info({ sessionId: payload.sessionId, terminalId: payload.terminalId, success }, 'terminal cancel result');
+    return true;
   }
 
   private async writeTerminalCancelResult(
@@ -1058,8 +1122,14 @@ export class ACPSessionManager {
     if (patch.output !== undefined) {
       if (patch.output === null) out.output = null;
       else if (typeof patch.output === 'object' && typeof patch.output.data === 'string') {
-        if (patch.output.data.length <= TERMINAL_MAX_CHUNK_BASE64_LENGTH) {
-          out.output = { data: patch.output.data };
+        if (patch.output.data.length <= TERMINAL_MAX_INPUT_BASE64_LENGTH) {
+          const bytes = Buffer.from(patch.output.data, 'base64');
+          // output 为全量替换快照：超 256KiB 保留尾部窗口，不整段丢（提案 §5.2）。
+          out.output = {
+            data: bytes.length > TERMINAL_MAX_CHUNK_BYTES
+              ? bytes.subarray(bytes.length - TERMINAL_MAX_CHUNK_BYTES).toString('base64')
+              : patch.output.data,
+          };
         } else {
           this.logger.warn({ terminalId: patch.terminalId }, 'dropped oversize terminal output snapshot');
         }

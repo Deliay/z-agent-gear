@@ -44,6 +44,11 @@ const CREATE_SESSION = `
     createSession(input: $input) { session { id status } }
   }
 `;
+const SESSION_STATUS = `
+  query SessionStatus($id: ID!) {
+    session(id: $id) { id status }
+  }
+`;
 const SESSION_TERMINALS = `
   query SessionTerminals($sessionId: ID!) {
     sessionTerminals(sessionId: $sessionId) {
@@ -64,6 +69,11 @@ const CANCEL_TERMINAL = `
 const GET_MESSAGES = `
   query GetMessages($sessionId: ID!) {
     sessionMessages(sessionId: $sessionId, limit: 100) { id type content }
+  }
+`;
+const DELETE_WORKSPACE = `
+  mutation DeleteWorkspace($id: ID!) {
+    deleteWorkspace(id: $id)
   }
 `;
 
@@ -184,6 +194,14 @@ async function createFixture(token?: string): Promise<Fixture> {
   if (body.errors) throw new Error(JSON.stringify(body.errors));
   sessionId = body.data.createSession.session.id as string;
   resolveSessionId(sessionId);
+  // 等待 controller-api 处理 acp:start:result（sessions Map 写入、状态进入 idling）后再发终端事件。
+  for (let i = 0; i < 50; i++) {
+    const statusRes = await gqlRequest(SESSION_STATUS, { id: sessionId }, authToken);
+    const statusBody = await statusRes.json();
+    const status = statusBody.data?.session?.status as string | undefined;
+    if (status && status !== 'creating' && status !== 'connecting') break;
+    await sleep(100);
+  }
 
   return {
     token: authToken,
@@ -248,23 +266,44 @@ async function openSse(fixture: Fixture): Promise<{
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  const pendingEvents: any[] = [];
   // 等待服务端完成订阅（历史/status 写出后才会 subscribe），避免首事件竞态。
   await new Promise((resolve) => setTimeout(resolve, 150));
   const readUntil = async (predicate: (event: any) => boolean, timeoutMs = 10000): Promise<any> => {
     const deadline = Date.now() + timeoutMs;
+    const takePending = (): any | null => {
+      const index = pendingEvents.findIndex(predicate);
+      if (index < 0) return null;
+      return pendingEvents.splice(index, 1)[0];
+    };
+    const existing = takePending();
+    if (existing) return existing;
     while (Date.now() < deadline) {
-      const { value, done } = await reader.read();
+      const remaining = deadline - Date.now();
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const read = await Promise.race([
+        reader.read(),
+        new Promise<{ timeout: true }>((resolve) => {
+          timer = setTimeout(() => resolve({ timeout: true }), remaining);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if ('timeout' in read) {
+        return takePending();
+      }
+      const { value, done } = read as ReadableStreamReadResult<Uint8Array>;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
       for (const line of lines) {
         if (!line.startsWith('data: ')) continue;
-        const event = JSON.parse(line.slice(6));
-        if (predicate(event)) return event;
+        pendingEvents.push(JSON.parse(line.slice(6)));
       }
+      const event = takePending();
+      if (event) return event;
     }
-    return null;
+    return takePending();
   };
   return { controller, readUntil };
 }
@@ -510,6 +549,39 @@ describe('只读终端流 API（API-TS1~18）', () => {
     expect(retry.data?.cancelSessionTerminal).toMatchObject({ success: true });
   });
 
+  it.skipIf(!HAS_MONGO)('API-TS9 取消超时（10s）后迟到 result 幂等收敛', async () => {
+    const fx = await createFixture();
+    emitTerminalUpdate(fx, { terminalId: 'term-1', capabilities: { cancel: {} } });
+    await waitForTerminal(fx.sessionId, 'term-1', (doc) => doc?.cancelable === true);
+
+    let captured: Record<string, unknown> | null = null;
+    fx.client.once('acp:terminal:cancel', (data: Record<string, unknown>) => {
+      captured = data;
+    });
+
+    const body = await cancelTerminal(fx, 'term-1');
+    expect(body.data?.cancelSessionTerminal).toMatchObject({
+      success: false,
+      errorCode: 'CANCEL_TIMEOUT',
+    });
+    expect(captured).toBeTruthy();
+    expect(await findTerminal(fx.sessionId, 'term-1')).toMatchObject({ cancelState: 'pending' });
+
+    // 迟到回执：仍按 pending → accepted 收敛（Mutation 已超时不改写），结果幂等可回看。
+    fx.client.emit('acp:terminal:cancel:result', {
+      requestId: captured!.requestId,
+      sessionId: captured!.sessionId,
+      terminalId: captured!.terminalId,
+      success: true,
+    });
+    const accepted = await waitForTerminal(
+      fx.sessionId,
+      'term-1',
+      (doc) => doc?.cancelState === 'accepted',
+    );
+    expect(accepted.cancelState).toBe('accepted');
+  }, 30000);
+
   it('API-TS10 重复取消与迟到 exitStatus 幂等（CAS 不回退）', async () => {
     const fx = await createFixture();
     emitTerminalUpdate(fx, { terminalId: 'term-1', capabilities: { cancel: {} } });
@@ -555,6 +627,40 @@ describe('只读终端流 API（API-TS1~18）', () => {
     const q = await gqlRequest(SESSION_TERMINALS, { sessionId: fx.sessionId }, other.token);
     const qBody = await q.json();
     expect(qBody.errors?.[0]?.message).toBe('Session not found');
+  });
+
+  it.skipIf(!HAS_MONGO)('API-TS11b 只读（工作区缺失）会话：查询允许、取消拒绝', async () => {
+    const fx = await createFixture();
+    emitTerminalUpdate(fx, { terminalId: 'term-1', capabilities: { cancel: {} } });
+    await waitForTerminal(fx.sessionId, 'term-1', (doc) => Boolean(doc));
+
+    const del = await gqlRequest(DELETE_WORKSPACE, { id: fx.workspaceId }, fx.token);
+    const delBody = await del.json();
+    expect(delBody.errors).toBeUndefined();
+    expect(delBody.data.deleteWorkspace).toBe(true);
+
+    const terminals = await queryTerminals(fx);
+    expect(terminals.find((terminal) => terminal.terminalId === 'term-1')).toBeTruthy();
+
+    const cancelRes = await cancelTerminal(fx, 'term-1');
+    expect(cancelRes.errors?.[0]?.message).toBe('session is ended');
+    expect(cancelRes.data?.cancelSessionTerminal).toBeFalsy();
+    expect(fx.events.filter((event) => event.event === 'acp:terminal:cancel')).toHaveLength(0);
+  });
+
+  it.skipIf(!HAS_MONGO)('API-TS11c 控制器离线：取消返回 CONTROLLER_UNAVAILABLE', async () => {
+    const fx = await createFixture();
+    emitTerminalUpdate(fx, { terminalId: 'term-1', capabilities: { cancel: {} } });
+    await waitForTerminal(fx.sessionId, 'term-1', (doc) => Boolean(doc));
+
+    fx.client.disconnect();
+    await sleep(600);
+
+    const body = await cancelTerminal(fx, 'term-1');
+    expect(body.data?.cancelSessionTerminal).toMatchObject({
+      success: false,
+      errorCode: 'CONTROLLER_UNAVAILABLE',
+    });
   });
 
   it.skipIf(!HAS_MONGO)('API-TS12 sessionTerminals 快照查询字段与 size null 归一化', async () => {

@@ -571,7 +571,7 @@ export function createSocketIOServer(
     }) => {
       if (!authenticated) return;
       try {
-        await acpSessionManager.handleTerminalCancelResult(payload);
+        await acpSessionManager.handleTerminalCancelResult(payload, socket.data.controllerId);
       } catch (err) {
         logger.error({ event: 'acp:terminal:cancel:result', err, sessionId: payload?.sessionId }, 'ACP terminal cancel result error');
       }
@@ -823,9 +823,36 @@ export function createSocketIOServer(
       });
     });
 
+    // 历史回放终端事件（Issue #682 / D11）：不落 acpmessages，按平台 sessionId 落 SessionTerminal。
+    onEvent(socket, 'acp:load-session:terminal-update', async (payload: {
+      requestId: string;
+      platformSessionId?: string;
+      terminal?: Record<string, unknown>;
+    }) => {
+      if (!authenticated) return;
+      if (!payload?.requestId || !payload.terminal) return;
+      acpSessionSyncService.handleLoadResultTerminalUpdate(payload.requestId, payload.terminal);
+    });
+
+    socket.on('acp:load-session:terminal-output', async (payload: {
+      requestId: string;
+      platformSessionId?: string;
+      terminalId: string;
+      data: string;
+    }) => {
+      if (!authenticated) return;
+      if (!payload?.requestId || typeof payload.terminalId !== 'string'
+        || typeof payload.data !== 'string') return;
+      acpSessionSyncService.handleLoadResultTerminalOutput(
+        payload.requestId,
+        payload.terminalId,
+        payload.data,
+      );
+    });
+
     onEvent(socket, 'acp:load-session:complete', async (payload: { requestId: string }) => {
       if (!authenticated) return;
-      acpSessionSyncService.finalizeAndCacheLoadResult(payload.requestId);
+      await acpSessionSyncService.finalizeAndCacheLoadResult(payload.requestId);
     });
 
     // File system events

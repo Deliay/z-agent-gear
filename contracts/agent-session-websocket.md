@@ -39,6 +39,8 @@
 | Controller → Server | `acp:list-sessions:result` | 返回历史会话列表 |
 | Server → Controller | `acp:load-session` | 请求加载单个历史会话全量消息 |
 | Controller → Server | `acp:load-session:result` | 返回历史会话全量消息 |
+| Controller → Server | `acp:load-session:terminal-update` | 历史回放终端状态 patch（不落 acpmessages） |
+| Controller → Server | `acp:load-session:terminal-output` | 历史回放终端输出 chunk（服务端合并进快照） |
 | Server → Controller | `acp:set-mode` | 请求切换 Agent 工作模式 |
 | Server → Controller | `acp:set-model` | 请求切换 LLM 模型 |
 | Server → Controller | `acp:set-config-option` | 请求设置会话配置项（含模式/模型 category） |
@@ -622,6 +624,7 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 | `requestId` | `string` | 是 | 请求 ID |
 | `sessionId` | `string` | 是 | ACP 侧 session ID |
 | `cwd` | `string` | 是 | 工作目录 |
+| `platformSessionId` | `string` | 否 | 平台侧会话 ID（历史导入时预生成）；提供时回放终端事件落该会话的 `sessionterminals` |
 
 **客户端行为（`AcpSyncBridge` 双栈历史回放）：**
 
@@ -631,6 +634,7 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
    - **v1**：调用 `connection.loadSession({ cwd, sessionId, mcpServers: [] })`，通过 `session/update` 流式收集全量历史消息，RPC 返回即结束收集
    - **v2**：调用 `session/resume`（携带 `replayFrom` 从头回放），以 `session/update` 中的 `replay_complete` 通知作为历史回放结束边界（附超时与子进程退出守卫，防止 `replay_complete` 缺失导致挂起）
 4. 关闭 ACP 连接并回复 `acp:load-session:result`（含收集到的历史消息）
+5. 回放中的终端事件先通过 `acp:load-session:terminal-update`（全量 patch）与 `acp:load-session:terminal-output`（base64 chunk）上报；提供 `platformSessionId` 时 controller-api 在 `acp:load-session:complete` 后落 `SessionTerminal`，`terminal_output_chunk` 合并进 output 快照（不逐块落库、不写 `acpmessages`）。
 
 ### 2.16 `acp:load-session:result`（Controller → Server）
 
@@ -1398,7 +1402,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `success` | `boolean` | 是 | Agent 是否接受取消（不等于进程已停） |
 | `error` | `{code,message}` | 否 | 失败错误码与脱敏摘要（≤200） |
 
-服务端将 `cancelState` 以 CAS 从 `pending` 收敛为 `accepted` / `failed`，写结果键 `session:terminal:cancel:result:{requestId}`（EX 30）并发布 `session:terminal`。
+服务端将 `cancelState` 以 CAS 从 `pending` 收敛为 `accepted` / `failed`，写结果键 `session:terminal:cancel:result:{requestId}`（EX 30）并发布 `session:terminal`。回执必须匹配本服务发出的在途 `requestId` 且 controller 归属与会话一致（requestId 一次性，30s 超时清理）；不匹配一律丢弃并计数告警，禁止跨租户写入终端取消状态。
 
 ## 3. 文件系统与 Git 事件协议
 
@@ -1840,17 +1844,19 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
   "requestId": "string",
   "controllerId": "string",
   "sessionId": "string",
-  "cwd": "string"
+  "cwd": "string",
+  "platformSessionId": "string"
 }
 ```
 
 **服务端行为：**
 
 1. 查找 controller socket
-2. 发送 `acp:load-session` Socket.IO 事件（含 `requestId`, `sessionId`, `cwd`）
+2. 发送 `acp:load-session` Socket.IO 事件（含 `requestId`, `sessionId`, `cwd`, 可选 `platformSessionId`）
 3. 等待 `acp:load-session:result`（300s 超时）
-4. 成功时：缓存结果到 Redis `acp:load-session:{requestId}`（TTL 300s）
-5. 失败时：缓存空结果
+4. 回放终端事件经 `acp:load-session:terminal-update/output` 上报；`acp:load-session:complete` 后按 `platformSessionId` 持久化到 `sessionterminals`
+5. 成功时：缓存结果到 Redis `acp:load-session:{requestId}`（TTL 300s）
+6. 失败时：缓存空结果
 
 #### `git:check`
 

@@ -2,6 +2,7 @@ import * as acp from '@agentclientprotocol/sdk';
 import { AcpSpawner } from './spawner.js';
 import { negotiateProtocol } from './adapters/negotiator.js';
 import type { AcpProtocolAdapter } from './adapters/types.js';
+import type { SessionTerminalPatch } from './adapters/types.js';
 import { logger } from '../observability/logger.js';
 
 const log = logger.child({ component: 'acp-sync-bridge' });
@@ -33,6 +34,8 @@ export class AcpSyncBridge {
   private spawner: AcpSpawner;
   private adapter: AcpProtocolAdapter | null = null;
   private updates: acp.SessionNotification[] = [];
+  private terminalUpdates: SessionTerminalPatch[] = [];
+  private terminalOutputChunks: Array<{ terminalId: string; data: string }> = [];
   private resolveReplayComplete: (() => void) | null = null;
   private activeReplaySessionId: string | null = null;
 
@@ -72,6 +75,12 @@ export class AcpSyncBridge {
       onRequestPermission: () => this.requestPermission(),
       onCreateElicitation: () => this.createElicitation(),
       onCompleteElicitation: () => this.completeElicitation(),
+      onTerminalUpdate: (patch) => {
+        this.terminalUpdates.push(patch);
+      },
+      onTerminalOutputChunk: (chunk) => {
+        this.terminalOutputChunks.push(chunk);
+      },
     });
 
     this.adapter = adapter;
@@ -102,11 +111,15 @@ export class AcpSyncBridge {
   ): Promise<{
     config: acp.LoadSessionResponse;
     updates: acp.SessionNotification[];
+    terminalUpdates: SessionTerminalPatch[];
+    terminalOutputChunks: Array<{ terminalId: string; data: string }>;
   }> {
     if (!this.adapter) {
       throw new Error('ACP connection not established');
     }
     this.updates = [];
+    this.terminalUpdates = [];
+    this.terminalOutputChunks = [];
 
     const exitPromise = this.spawner.closed.then(() => {
       throw new Error('ACP process exited unexpectedly');
@@ -133,7 +146,7 @@ export class AcpSyncBridge {
           timeoutMs,
           `ACP load-session timed out after ${timeoutMs}ms`,
         );
-        return { config: (res.raw ?? {}) as acp.LoadSessionResponse, updates: [...this.updates] };
+        return { config: (res.raw ?? {}) as acp.LoadSessionResponse, updates: [...this.updates], terminalUpdates: [...this.terminalUpdates], terminalOutputChunks: [...this.terminalOutputChunks] };
       } finally {
         this.resolveReplayComplete = null;
         this.activeReplaySessionId = null;
@@ -148,7 +161,7 @@ export class AcpSyncBridge {
       timeoutMs,
       `ACP load-session timed out after ${timeoutMs}ms`,
     );
-    return { config: (config ?? {}) as acp.LoadSessionResponse, updates: [...this.updates] };
+    return { config: (config ?? {}) as acp.LoadSessionResponse, updates: [...this.updates], terminalUpdates: [...this.terminalUpdates], terminalOutputChunks: [...this.terminalOutputChunks] };
   }
 
   async disconnect(sessionId?: string): Promise<void> {

@@ -38,6 +38,8 @@ interface SessionCommandPayload {
   acpSessionId?: string;
   /** 终端取消：会话内终端 ID（acp:terminal:cancel 白名单字段） */
   terminalId?: string;
+  /** 历史导入：agent-api 预生成的平台会话 ID（acp:load-session 终端回放落库用） */
+  platformSessionId?: string;
   modeId?: string;
   modelId?: string;
   configId?: string;
@@ -210,7 +212,7 @@ export class SessionCommandService {
     } else if (command.type === 'acp:list-sessions' && command.requestId && command.controllerId && command.cwd) {
       await this.handleAcpListSessions(command.requestId, command.controllerId, command.cwd, command.serverType ?? 'opencode', command.cursor ?? undefined);
     } else if (command.type === 'acp:load-session' && command.requestId && command.controllerId && command.sessionId && command.cwd) {
-      await this.handleAcpLoadSession(command.requestId, command.controllerId, command.sessionId, command.cwd, command.serverType ?? 'opencode');
+      await this.handleAcpLoadSession(command.requestId, command.controllerId, command.sessionId, command.cwd, command.serverType ?? 'opencode', command.platformSessionId);
     } else if (command.type === 'acp:delete-history-session' && command.requestId && command.controllerId && command.sessionId && command.externalSessionId && command.cwd) {
       await this.handleAcpDeleteHistorySession(command.requestId, command.controllerId, command.sessionId as string, command.externalSessionId as string, command.cwd as string, command.serverType ?? 'opencode');
     } else if (command.type === 'fs:mkdir' && command.requestId && command.controllerId && command.parentPath && command.folderName) {
@@ -597,7 +599,7 @@ export class SessionCommandService {
     await acpSessionSyncService.cacheListResult(requestId, result);
   }
 
-  private async handleAcpLoadSession(requestId: string, controllerId: string, sessionId: string, cwd: string, serverType: string = 'opencode'): Promise<void> {
+  private async handleAcpLoadSession(requestId: string, controllerId: string, sessionId: string, cwd: string, serverType: string = 'opencode', platformSessionId?: string): Promise<void> {
     if (!this.io) return;
 
     const controller = await Controller.findById(controllerId).lean();
@@ -619,7 +621,7 @@ export class SessionCommandService {
       return;
     }
 
-    const result = await acpSessionSyncService.loadSession(socket, serverType, sessionId, cwd);
+    const result = await acpSessionSyncService.loadSession(socket, serverType, sessionId, cwd, platformSessionId);
     await acpSessionSyncService.cacheLoadResult(requestId, result);
   }
 

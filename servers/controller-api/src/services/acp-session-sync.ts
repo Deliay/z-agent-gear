@@ -2,6 +2,7 @@ import type { Socket } from 'socket.io';
 import { getRedisClient } from '../middleware/redis.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
+import { acpPersistenceService } from './acp-persistence.js';
 
 interface SessionInfo {
   sessionId: string;
@@ -40,9 +41,15 @@ interface LoadResult {
 interface LoadAccumulator {
   result: LoadResult;
   messages: HistoryMessage[];
+  platformSessionId?: string;
+  terminalEvents: TerminalReplayEvent[];
   timeout: NodeJS.Timeout;
   controllerSocket: Socket;
 }
+
+type TerminalReplayEvent =
+  | { kind: 'update'; patch: Record<string, unknown> }
+  | { kind: 'chunk'; terminalId: string; data: string };
 
 export class AcpSessionSyncService {
   private readonly logger: ObservationLogger;
@@ -99,10 +106,10 @@ export class AcpSessionSyncService {
     });
   }
 
-  async loadSession(controllerSocket: Socket, serverType: string, acpSessionId: string, cwd: string): Promise<LoadResult> {
+  async loadSession(controllerSocket: Socket, serverType: string, acpSessionId: string, cwd: string, platformSessionId?: string): Promise<LoadResult> {
     const requestId = `sync_load_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
-    this.initLoadAccumulator(requestId, controllerSocket);
+    this.initLoadAccumulator(requestId, controllerSocket, platformSessionId);
 
     return new Promise((resolve) => {
       const timeout = setTimeout(() => {
@@ -121,7 +128,13 @@ export class AcpSessionSyncService {
         controllerSocket,
       });
 
-      controllerSocket.emit('acp:load-session', withTraceMeta({ requestId, serverType, sessionId: acpSessionId, cwd }));
+      controllerSocket.emit('acp:load-session', withTraceMeta({
+        requestId,
+        serverType,
+        sessionId: acpSessionId,
+        cwd,
+        ...(platformSessionId ? { platformSessionId } : {}),
+      }));
     });
   }
 
@@ -203,12 +216,34 @@ export class AcpSessionSyncService {
     return 0;
   }
 
-  finalizeAndCacheLoadResult(requestId: string): void {
+  /** 回放中的 terminal_update（D11）：暂存，加载成功完成后统一落 SessionTerminal。 */
+  handleLoadResultTerminalUpdate(requestId: string, terminal: Record<string, unknown>): boolean {
+    const acc = this.loadAccumulators.get(requestId);
+    if (!acc) return false;
+    acc.terminalEvents.push({ kind: 'update', patch: terminal });
+    return true;
+  }
+
+  /** 回放中的 terminal_output_chunk（D11）：暂存，完成后合并进 output 快照。 */
+  handleLoadResultTerminalOutput(
+    requestId: string,
+    terminalId: string,
+    data: string,
+  ): boolean {
+    const acc = this.loadAccumulators.get(requestId);
+    if (!acc) return false;
+    acc.terminalEvents.push({ kind: 'chunk', terminalId, data });
+    return true;
+  }
+
+  async finalizeAndCacheLoadResult(requestId: string): Promise<void> {
     const acc = this.loadAccumulators.get(requestId);
     if (!acc) return;
 
     acc.result.messages = acc.messages;
     this.loadAccumulators.delete(requestId);
+
+    await this.persistReplayTerminals(acc);
 
     const pending = this.pendingLoads.get(requestId);
     if (pending) {
@@ -222,7 +257,55 @@ export class AcpSessionSyncService {
     });
   }
 
-  initLoadAccumulator(requestId: string, controllerSocket: Socket): void {
+  /**
+   * 回放终端落库（D11）：按事件到达序重放；terminal_update.output 为全量快照，
+   * 出现时丢弃其之前暂存的 chunk（快照语义优先），其余 chunk 在结束时一次合并。
+   */
+  private async persistReplayTerminals(acc: LoadAccumulator): Promise<void> {
+    const sessionId = acc.platformSessionId;
+    if (!sessionId || acc.terminalEvents.length === 0) return;
+    const buffers = new Map<string, Buffer[]>();
+    const flushBuffers = async (terminalId: string): Promise<void> => {
+      const chunks = buffers.get(terminalId);
+      buffers.delete(terminalId);
+      if (!chunks || chunks.length === 0) return;
+      await acpPersistenceService.appendTerminalOutput(sessionId, {
+        terminalId,
+        seq: 0,
+        chunks: [Buffer.concat(chunks).toString('base64')],
+      });
+      await acpPersistenceService.flushTerminalOutput(sessionId, terminalId);
+    };
+
+    try {
+      for (const event of acc.terminalEvents) {
+        if (event.kind === 'chunk') {
+          const existing = buffers.get(event.terminalId) ?? [];
+          existing.push(Buffer.from(event.data, 'base64'));
+          buffers.set(event.terminalId, existing);
+          continue;
+        }
+        const patch = event.patch as { terminalId?: unknown; output?: unknown };
+        if (typeof patch.terminalId !== 'string') continue;
+        if (patch.output !== undefined) {
+          buffers.delete(patch.terminalId);
+        } else {
+          await flushBuffers(patch.terminalId);
+        }
+        await acpPersistenceService.upsertTerminalPatch(
+          sessionId,
+          patch as never,
+        );
+      }
+      for (const terminalId of [...buffers.keys()]) {
+        await flushBuffers(terminalId);
+      }
+    } catch (err) {
+      this.logger.error({ err, sessionId }, 'persist replay terminals failed');
+    }
+  }
+
+  initLoadAccumulator(requestId: string, controllerSocket: Socket, platformSessionId?: string): void {
     const timeout = setTimeout(() => {
       this.loadAccumulators.delete(requestId);
       const pending = this.pendingLoads.get(requestId);
@@ -235,6 +318,8 @@ export class AcpSessionSyncService {
     this.loadAccumulators.set(requestId, {
       result: { success: true },
       messages: [],
+      platformSessionId,
+      terminalEvents: [],
       timeout,
       controllerSocket,
     });

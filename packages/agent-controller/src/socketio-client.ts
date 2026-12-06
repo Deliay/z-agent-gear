@@ -306,6 +306,8 @@ interface AcpLoadSessionPayload {
   sessionId: string;
   serverType: string;
   cwd: string;
+  /** 平台侧会话 ID（agent-api 预生成）：仅用于回放终端事件落库，不参与 ACP 调用。 */
+  platformSessionId?: string;
 }
 
 interface FsBrowsePayload {
@@ -1274,7 +1276,7 @@ export function connectToServer(
     const bridge = new AcpSyncBridge({ cwd: data.cwd }, spawner);
     try {
       await bridge.connect();
-      const { config, updates } = await bridge.loadSession(data.sessionId, data.cwd);
+      const { config, updates, terminalUpdates, terminalOutputChunks } = await bridge.loadSession(data.sessionId, data.cwd);
       await bridge.disconnect(data.sessionId);
 
       let title: string | null = null;
@@ -1308,11 +1310,6 @@ export function connectToServer(
             type = 'text';
             title = update.title ?? title;
             break;
-          // 只读终端流不落 acpmessages（Issue #682 / D2）：历史回放中的终端事件
-          // 不作为对话消息导入，避免消息流污染；实时终端状态由 acp:terminal:* 独立通道承载。
-          case 'terminal_update':
-          case 'terminal_output_chunk':
-            continue;
           case 'usage_update':
           case 'config_option_update':
           case 'current_mode_update':
@@ -1327,6 +1324,24 @@ export function connectToServer(
           direction,
           type,
           content: JSON.stringify(update),
+        });
+      }
+
+      // 历史回放终端事件（Issue #682 / D11）：不落 acpmessages，交由 controller-api
+      // 按平台 sessionId 落入 SessionTerminal；chunk 在服务端合并进 output 快照。
+      for (const terminal of terminalUpdates) {
+        socket.emit('acp:load-session:terminal-update', {
+          requestId: data.requestId,
+          platformSessionId: data.platformSessionId,
+          terminal,
+        });
+      }
+      for (const chunk of terminalOutputChunks) {
+        socket.emit('acp:load-session:terminal-output', {
+          requestId: data.requestId,
+          platformSessionId: data.platformSessionId,
+          terminalId: chunk.terminalId,
+          data: chunk.data,
         });
       }
 

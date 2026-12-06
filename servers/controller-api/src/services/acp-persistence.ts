@@ -81,6 +81,8 @@ export function toTerminalEventSnapshot(doc: Record<string, unknown>): Record<st
 
 export class AcpPersistenceService {
   private terminalPending = new Map<string, TerminalPendingOutput>();
+  /** per-(session, terminal) 写链：patch、增量刷写与定时刷写共用，保证读改写原子序。 */
+  private terminalWriteChains = new Map<string, Promise<void>>();
 
   async saveMessage(sessionId: string, message: {
     direction: string;
@@ -181,58 +183,78 @@ export class AcpPersistenceService {
     });
   }
 
+  /**
+   * per-(session, terminal) 写串行链：定时刷写与 patch/追加共用同一条链，
+   * 避免 findOne→计算→updateOne 在 await 点被并发 upsert 覆盖（提案 §5.1）。
+   */
+  private withTerminalLock<T>(sessionId: string, terminalId: string, task: () => Promise<T>): Promise<T> {
+    const key = terminalKey(sessionId, terminalId);
+    const prev = this.terminalWriteChains.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(task);
+    const tail = run.then(() => undefined, () => undefined);
+    this.terminalWriteChains.set(key, tail);
+    void tail.finally(() => {
+      if (this.terminalWriteChains.get(key) === tail) {
+        this.terminalWriteChains.delete(key);
+      }
+    });
+    return run;
+  }
+
   /** `terminal_update` patch 三态 upsert（省略不变 / null 清除 / 值替换）。 */
   async upsertTerminalPatch(sessionId: string, patch: TerminalPatch): Promise<Record<string, unknown> | null> {
-    if (patch.output !== undefined || patch.exitStatus !== undefined) {
-      await this.flushTerminalOutput(sessionId, patch.terminalId);
-    }
-    await this.ensureTerminal(sessionId, patch.terminalId);
-
-    const set: Record<string, unknown> = {};
-    if (patch.command !== undefined) set.command = patch.command;
-    if (patch.cwd !== undefined) set.cwd = patch.cwd;
-    if (patch.size !== undefined) set.size = patch.size;
-    if (patch.toolCallId !== undefined) set.toolCallId = patch.toolCallId;
-    if (patch.capabilities !== undefined) {
-      set.cancelable = Boolean(patch.capabilities?.cancel);
-    }
-    if (patch.exitStatus !== undefined) {
-      if (patch.exitStatus) {
-        set.status = 'exited';
-        set.exitCode = patch.exitStatus.exitCode ?? null;
-        set.signal = patch.exitStatus.signal ?? null;
-        set.cancelable = false;
-      } else {
-        set.status = 'running';
-        set.exitCode = null;
-        set.signal = null;
+    return this.withTerminalLock(sessionId, patch.terminalId, async () => {
+      if (patch.output !== undefined || patch.exitStatus !== undefined) {
+        await this.flushTerminalOutputLocked(sessionId, patch.terminalId);
       }
-    }
-    if (patch.output !== undefined) {
-      if (patch.output) {
-        const bytes = Buffer.from(patch.output.data, 'base64');
-        const { snapshot, truncated } = truncateTerminalOutput(bytes);
-        set.outputSnapshot = snapshot;
-        set.outputTruncated = truncated;
-        set.outputBytes = bytes.length;
-      } else {
-        set.outputSnapshot = '';
-        set.outputTruncated = false;
-        set.outputBytes = 0;
-      }
-    }
+      await this.ensureTerminal(sessionId, patch.terminalId);
 
-    const doc = Object.keys(set).length
-      ? await SessionTerminal.findOneAndUpdate(
-          { sessionId, terminalId: patch.terminalId },
-          { $set: set },
-          { new: true },
-        ).lean()
-      : await SessionTerminal.findOne({ sessionId, terminalId: patch.terminalId }).lean();
-    if (doc) {
-      await this.publishTerminalUpdate(sessionId, patch.terminalId);
-    }
-    return (doc as unknown as Record<string, unknown>) ?? null;
+      const set: Record<string, unknown> = {};
+      if (patch.command !== undefined) set.command = patch.command;
+      if (patch.cwd !== undefined) set.cwd = patch.cwd;
+      if (patch.size !== undefined) set.size = patch.size;
+      if (patch.toolCallId !== undefined) set.toolCallId = patch.toolCallId;
+      if (patch.capabilities !== undefined) {
+        set.cancelable = Boolean(patch.capabilities?.cancel);
+      }
+      if (patch.exitStatus !== undefined) {
+        if (patch.exitStatus) {
+          set.status = 'exited';
+          set.exitCode = patch.exitStatus.exitCode ?? null;
+          set.signal = patch.exitStatus.signal ?? null;
+          set.cancelable = false;
+        } else {
+          set.status = 'running';
+          set.exitCode = null;
+          set.signal = null;
+        }
+      }
+      if (patch.output !== undefined) {
+        if (patch.output) {
+          const bytes = Buffer.from(patch.output.data, 'base64');
+          const { snapshot, truncated } = truncateTerminalOutput(bytes);
+          set.outputSnapshot = snapshot;
+          set.outputTruncated = truncated;
+          set.outputBytes = bytes.length;
+        } else {
+          set.outputSnapshot = '';
+          set.outputTruncated = false;
+          set.outputBytes = 0;
+        }
+      }
+
+      const doc = Object.keys(set).length
+        ? await SessionTerminal.findOneAndUpdate(
+            { sessionId, terminalId: patch.terminalId },
+            { $set: set },
+            { new: true },
+          ).lean()
+        : await SessionTerminal.findOne({ sessionId, terminalId: patch.terminalId }).lean();
+      if (doc) {
+        await this.publishTerminalUpdate(sessionId, patch.terminalId);
+      }
+      return (doc as unknown as Record<string, unknown>) ?? null;
+    });
   }
 
   /** 增量输出批次：追加持久化缓冲（≥64KiB / 2s 刷写），并立即发布 SSE 事件。 */
@@ -240,50 +262,59 @@ export class AcpPersistenceService {
     sessionId: string,
     payload: { terminalId: string; seq: number; chunks: string[]; droppedBytes?: number },
   ): Promise<void> {
-    await this.ensureTerminal(sessionId, payload.terminalId);
-    const chunks = decodeChunks(payload.chunks);
-    const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    const pending = this.pendingFor(sessionId, payload.terminalId);
-    pending.chunks.push(...chunks);
-    pending.bytes += bytes;
+    return this.withTerminalLock(sessionId, payload.terminalId, async () => {
+      await this.ensureTerminal(sessionId, payload.terminalId);
+      const chunks = decodeChunks(payload.chunks);
+      const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+      const pending = this.pendingFor(sessionId, payload.terminalId);
+      pending.chunks.push(...chunks);
+      pending.bytes += bytes;
 
-    if (bytes > 0 || payload.droppedBytes) {
-      const update: Record<string, unknown> = {
-        ...(payload.seq > 0 ? { $max: { seq: payload.seq } } : {}),
-        ...(bytes > 0 ? { $inc: { outputBytes: bytes } } : {}),
-      };
-      if (Object.keys(update).length > 0) {
-        await SessionTerminal.updateOne(
-          { sessionId, terminalId: payload.terminalId },
-          update,
-        );
+      if (bytes > 0 || payload.droppedBytes) {
+        const update: Record<string, unknown> = {
+          ...(payload.seq > 0 ? { $max: { seq: payload.seq } } : {}),
+          ...(bytes > 0 ? { $inc: { outputBytes: bytes } } : {}),
+        };
+        if (Object.keys(update).length > 0) {
+          await SessionTerminal.updateOne(
+            { sessionId, terminalId: payload.terminalId },
+            update,
+          );
+        }
       }
-    }
 
-    await this.publishTerminal(sessionId, {
-      type: 'output',
-      terminalId: payload.terminalId,
-      seq: payload.seq,
-      chunks: payload.chunks,
-      ...(payload.droppedBytes && payload.droppedBytes > 0 ? { droppedBytes: payload.droppedBytes } : {}),
+      await this.publishTerminal(sessionId, {
+        type: 'output',
+        terminalId: payload.terminalId,
+        seq: payload.seq,
+        chunks: payload.chunks,
+        ...(payload.droppedBytes && payload.droppedBytes > 0 ? { droppedBytes: payload.droppedBytes } : {}),
+      });
+
+      const elapsed = Date.now() - pending.lastFlushAt;
+      if (pending.bytes >= TERMINAL_FLUSH_BYTES || elapsed >= TERMINAL_FLUSH_INTERVAL_MS) {
+        await this.flushTerminalOutputLocked(sessionId, payload.terminalId);
+        return;
+      }
+      if (!pending.timer) {
+        pending.timer = setTimeout(() => {
+          pending.timer = null;
+          // 定时器重新进入同一 per-key 串行链，不能直接读改写。
+          void this.flushTerminalOutput(sessionId, payload.terminalId).catch(() => undefined);
+        }, TERMINAL_FLUSH_INTERVAL_MS - elapsed);
+        pending.timer.unref?.();
+      }
     });
-
-    const elapsed = Date.now() - pending.lastFlushAt;
-    if (pending.bytes >= TERMINAL_FLUSH_BYTES || elapsed >= TERMINAL_FLUSH_INTERVAL_MS) {
-      await this.flushTerminalOutput(sessionId, payload.terminalId);
-      return;
-    }
-    if (!pending.timer) {
-      pending.timer = setTimeout(() => {
-        pending.timer = null;
-        void this.flushTerminalOutput(sessionId, payload.terminalId).catch(() => undefined);
-      }, TERMINAL_FLUSH_INTERVAL_MS - elapsed);
-      pending.timer.unref?.();
-    }
   }
 
   /** 把缓冲增量并入快照（尾部窗口截断）。状态事件/退出时立即调用。 */
   async flushTerminalOutput(sessionId: string, terminalId: string): Promise<void> {
+    return this.withTerminalLock(sessionId, terminalId, () =>
+      this.flushTerminalOutputLocked(sessionId, terminalId),
+    );
+  }
+
+  private async flushTerminalOutputLocked(sessionId: string, terminalId: string): Promise<void> {
     const key = terminalKey(sessionId, terminalId);
     const pending = this.terminalPending.get(key);
     if (!pending) return;
@@ -313,15 +344,17 @@ export class AcpPersistenceService {
   }
 
   async markTerminalCancelPending(sessionId: string, terminalId: string): Promise<boolean> {
-    await this.ensureTerminal(sessionId, terminalId);
-    const doc = await SessionTerminal.findOneAndUpdate(
-      { sessionId, terminalId, cancelState: { $ne: 'accepted' } },
-      { $set: { cancelState: 'pending' } },
-      { new: true },
-    ).lean();
-    if (!doc) return false;
-    await this.publishTerminalUpdate(sessionId, terminalId);
-    return true;
+    return this.withTerminalLock(sessionId, terminalId, async () => {
+      await this.ensureTerminal(sessionId, terminalId);
+      const doc = await SessionTerminal.findOneAndUpdate(
+        { sessionId, terminalId, cancelState: { $ne: 'accepted' } },
+        { $set: { cancelState: 'pending' } },
+        { new: true },
+      ).lean();
+      if (!doc) return false;
+      await this.publishTerminalUpdate(sessionId, terminalId);
+      return true;
+    });
   }
 
   async finishTerminalCancel(
@@ -331,30 +364,34 @@ export class AcpPersistenceService {
     errorCode?: string,
     message?: string,
   ): Promise<Record<string, unknown> | null> {
-    // CAS：仅 pending → accepted/failed，防止迟到回执回退终态。
-    const doc = await SessionTerminal.findOneAndUpdate(
-      { sessionId, terminalId, cancelState: 'pending' },
-      { $set: { cancelState: success ? 'accepted' : 'failed' } },
-      { new: true },
-    ).lean();
-    const current = doc ?? await SessionTerminal.findOne({ sessionId, terminalId }).lean();
-    if (!current) return null;
-    await this.publishTerminalUpdate(sessionId, terminalId);
-    await this.publishTerminal(sessionId, {
-      type: 'cancel-result',
-      terminalId,
-      success,
-      ...(errorCode ? { errorCode } : {}),
-      ...(message ? { message: message.slice(0, 200) } : {}),
+    return this.withTerminalLock(sessionId, terminalId, async () => {
+      // CAS：仅 pending → accepted/failed，防止迟到回执回退终态。
+      const doc = await SessionTerminal.findOneAndUpdate(
+        { sessionId, terminalId, cancelState: 'pending' },
+        { $set: { cancelState: success ? 'accepted' : 'failed' } },
+        { new: true },
+      ).lean();
+      const current = doc ?? await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+      if (!current) return null;
+      await this.publishTerminalUpdate(sessionId, terminalId);
+      await this.publishTerminal(sessionId, {
+        type: 'cancel-result',
+        terminalId,
+        success,
+        ...(errorCode ? { errorCode } : {}),
+        ...(message ? { message: message.slice(0, 200) } : {}),
+      });
+      return current as unknown as Record<string, unknown>;
     });
-    return current as unknown as Record<string, unknown>;
   }
 
   async linkTerminalToolCall(sessionId: string, terminalId: string, toolCallId: string): Promise<void> {
-    await SessionTerminal.updateOne(
-      { sessionId, terminalId, $or: [{ toolCallId: null }, { toolCallId: { $exists: false } }] },
-      { $set: { toolCallId } },
-    );
+    return this.withTerminalLock(sessionId, terminalId, async () => {
+      await SessionTerminal.updateOne(
+        { sessionId, terminalId, $or: [{ toolCallId: null }, { toolCallId: { $exists: false } }] },
+        { $set: { toolCallId } },
+      );
+    });
   }
 
   async findToolCallIdForTerminal(sessionId: string, terminalId: string): Promise<string | null> {
