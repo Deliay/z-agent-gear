@@ -34,6 +34,8 @@ export type AcpMessage = {
   messageId?: Maybe<Scalars['String']['output']>;
   metadata?: Maybe<Scalars['String']['output']>;
   sessionId: Scalars['ID']['output'];
+  subagentId?: Maybe<Scalars['String']['output']>;
+  subagentPath: Array<Scalars['String']['output']>;
   type: AcpMessageType;
 };
 
@@ -2616,6 +2618,7 @@ export type Query = {
   sessionMessages: Array<AcpMessage>;
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
+  sessionSubagents: Array<SubagentNode>;
   sessions: Array<Session>;
   settingsOverview: SettingsOverview;
   tenantMembers: Array<WorkspaceMember>;
@@ -2881,6 +2884,7 @@ export type QuerySessionMessagesArgs = {
   before?: InputMaybe<Scalars['ID']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
   sessionId: Scalars['ID']['input'];
+  subagentId?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -2893,6 +2897,11 @@ export type QuerySessionReviewsArgs = {
   sessionId?: InputMaybe<Scalars['ID']['input']>;
   status?: InputMaybe<SessionReviewStatus>;
   statuses?: InputMaybe<Array<SessionReviewStatus>>;
+};
+
+
+export type QuerySessionSubagentsArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3131,6 +3140,7 @@ export type SessionInteraction = {
   response?: Maybe<SessionInteractionResponse>;
   sessionId: Scalars['ID']['output'];
   status: SessionInteractionStatus;
+  subagentId?: Maybe<Scalars['String']['output']>;
   toolCall?: Maybe<Scalars['JSON']['output']>;
   toolCallId?: Maybe<Scalars['String']['output']>;
   url?: Maybe<Scalars['String']['output']>;
@@ -3266,6 +3276,29 @@ export type StartHarnessLoginPayload = {
   dispatched: Scalars['Boolean']['output'];
   requestId: Scalars['String']['output'];
 };
+
+export type SubagentNode = {
+  __typename?: 'SubagentNode';
+  cancelSupported: Scalars['Boolean']['output'];
+  description?: Maybe<Scalars['String']['output']>;
+  endedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  parentSubagentId?: Maybe<Scalars['String']['output']>;
+  path: Array<Scalars['String']['output']>;
+  sessionId: Scalars['ID']['output'];
+  startedAt: Scalars['String']['output'];
+  state?: Maybe<SubagentState>;
+  stopReason?: Maybe<Scalars['String']['output']>;
+  subagentId: Scalars['String']['output'];
+  title?: Maybe<Scalars['String']['output']>;
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SubagentState =
+  | 'idle'
+  | 'requires_action'
+  | 'running';
 
 export type SubmitSessionReviewInput = {
   comment?: InputMaybe<Scalars['String']['input']>;

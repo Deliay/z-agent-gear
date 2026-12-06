@@ -47,6 +47,13 @@ vi.mock('../models/acp-message.js', () => ({
   },
 }));
 
+vi.mock('../models/subagent-node.js', () => ({
+  SubagentNode: {
+    find: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/controller.js', () => ({
   Controller: {
     findOne: vi.fn(),
@@ -176,6 +183,7 @@ const { sessionService, resolveInitialMcpServerIds, resolveInitialCustomMcpServe
 childSpy.mockRestore();
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { Controller } from '../models/controller.js';
@@ -1730,7 +1738,7 @@ describe('SessionService', () => {
 
       const result = await sessionService.getMessages('sess-1', 'user-1');
 
-      expect(AcpMessage.find).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+      expect(AcpMessage.find).toHaveBeenCalledWith({ sessionId: 'sess-1', subagentId: null });
       expect(result).toHaveLength(25);
     });
 
@@ -1777,6 +1785,7 @@ describe('SessionService', () => {
 
       expect(AcpMessage.find).toHaveBeenCalledWith({
         sessionId: 'sess-1',
+        subagentId: null,
         _id: { $lt: expect.any(Object) },
       });
       expect(result).toHaveLength(25);
@@ -1821,7 +1830,7 @@ describe('SessionService', () => {
 
       const result = await sessionService.getMessages('sess-1', 'user-1', { before: 'invalid-id' });
 
-      expect(AcpMessage.find).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+      expect(AcpMessage.find).toHaveBeenCalledWith({ sessionId: 'sess-1', subagentId: null });
       expect(result).toHaveLength(25);
     });
 
@@ -1865,6 +1874,80 @@ describe('SessionService', () => {
       expect(result[0].id).toBe('msg-1');
       expect(result[1].id).toBe('msg-2');
       expect(result[2].id).toBe('msg-3');
+    });
+  });
+
+  describe('getMessages(subagentId) / getSubagents（T-SAGQ）', () => {
+    it('T-SAGQ1: 指定 subagentId 时按该子会话流过滤并透出归属字段', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc()),
+      } as never);
+      const message = mockMessageDoc({ subagentId: 'sub-1', subagentPath: ['sub-1'] });
+      const queryFind = {
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([message]) }),
+        }),
+      };
+      vi.mocked(AcpMessage.find).mockReturnValue(queryFind as never);
+
+      const result = await sessionService.getMessages('sess-1', 'user-1', { subagentId: 'sub-1' });
+      expect(AcpMessage.find).toHaveBeenCalledWith({ sessionId: 'sess-1', subagentId: 'sub-1' });
+      expect(result[0]).toMatchObject({ subagentId: 'sub-1', subagentPath: ['sub-1'] });
+    });
+
+    it('T-SAGQ2: 未知 subagentId 返回空列表；非法格式抛 BAD_USER_INPUT', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc()),
+      } as never);
+      const queryFind = {
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+        }),
+      };
+      vi.mocked(AcpMessage.find).mockReturnValue(queryFind as never);
+      await expect(
+        sessionService.getMessages('sess-1', 'user-1', { subagentId: 'unknown' }),
+      ).resolves.toEqual([]);
+      // 显式 null 等价缺省 = 主会话流
+      await expect(
+        sessionService.getMessages('sess-1', 'user-1', { subagentId: null }),
+      ).resolves.toEqual([]);
+      expect(AcpMessage.find).toHaveBeenLastCalledWith({ sessionId: 'sess-1', subagentId: null });
+      await expect(
+        sessionService.getMessages('sess-1', 'user-1', { subagentId: '   ' }),
+      ).rejects.toMatchObject({ extensions: { code: 'BAD_USER_INPUT' } });
+    });
+
+    it('T-SAGQ3: getSubagents 按 path 深度优先升序，含占位节点；他人会话报 Session not found', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc()),
+      } as never);
+      vi.mocked(SubagentNode.find).mockReturnValue({
+        lean: vi.fn().mockResolvedValue([
+          { _id: 'n3', sessionId: 'sess-1', subagentId: 'sub-3', path: ['sub-1', 'sub-2', 'sub-3'], state: 'idle', createdAt: new Date('2026-01-03') },
+          { _id: 'n1', sessionId: 'sess-1', subagentId: 'sub-1', path: ['sub-1'], state: null, createdAt: new Date('2026-01-01') },
+          { _id: 'n2', sessionId: 'sess-1', subagentId: 'sub-2', path: ['sub-1', 'sub-2'], state: 'running', createdAt: new Date('2026-01-02') },
+        ]),
+      } as never);
+
+      const result = await sessionService.getSubagents('sess-1', 'user-1');
+      expect(result.map((node) => node.subagentId)).toEqual(['sub-1', 'sub-2', 'sub-3']);
+      expect(result[0]).toMatchObject({ state: null, path: ['sub-1'] });
+
+      vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+      await expect(sessionService.getSubagents('sess-1', 'user-2')).rejects.toThrow('Session not found');
+    });
+
+    it('T-SAGQ4: delete 级联删除 SubagentNode', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({ status: 'ended' })),
+      } as never);
+      vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
+      vi.mocked(AcpMessage.deleteMany).mockResolvedValue(undefined as never);
+      vi.mocked(SubagentNode.deleteMany).mockResolvedValue(undefined as never);
+
+      await sessionService.delete('sess-1', 'user-1');
+      expect(SubagentNode.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
     });
   });
 

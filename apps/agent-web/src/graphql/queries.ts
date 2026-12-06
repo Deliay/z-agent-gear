@@ -267,15 +267,39 @@ export const GET_SESSION = gql`
 `
 
 export const GET_SESSION_MESSAGES = gql`
-  query GetSessionMessages($sessionId: ID!, $before: ID, $limit: Int) {
-    sessionMessages(sessionId: $sessionId, before: $before, limit: $limit) {
+  query GetSessionMessages($sessionId: ID!, $before: ID, $limit: Int, $subagentId: String) {
+    sessionMessages(sessionId: $sessionId, before: $before, limit: $limit, subagentId: $subagentId) {
       id
       sessionId
       direction
       type
       content
       metadata
+      subagentId
+      subagentPath
       createdAt
+    }
+  }
+`
+
+/** 会话原生 Subagent 子会话树（按 path / createdAt 升序，含占位节点） */
+export const GET_SESSION_SUBAGENTS = gql`
+  query GetSessionSubagents($sessionId: ID!) {
+    sessionSubagents(sessionId: $sessionId) {
+      id
+      sessionId
+      subagentId
+      parentSubagentId
+      path
+      title
+      description
+      state
+      stopReason
+      cancelSupported
+      toolCallId
+      startedAt
+      endedAt
+      updatedAt
     }
   }
 `
@@ -294,6 +318,8 @@ export const GET_SESSION_INTERACTIONS = gql`
       url
       elicitationId
       toolCallId
+      # 归属子会话 id；null = 主会话/不可归属
+      subagentId
       toolCall
       options
       response {

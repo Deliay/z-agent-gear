@@ -604,6 +604,11 @@ export type StartHarnessLoginInput = {
   serverType?: AcpServerType;
 };
 
+export type SubagentState =
+  | 'idle'
+  | 'requires_action'
+  | 'running';
+
 export type SubmitSessionReviewInput = {
   comment?: string | null | undefined;
   fileReviews: unknown;
@@ -1753,17 +1758,25 @@ export type GetSessionMessagesQueryVariables = Exact<{
   sessionId: string | number;
   before?: string | number | null | undefined;
   limit?: number | null | undefined;
+  subagentId?: string | null | undefined;
 }>;
 
 
-export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, createdAt: string }> };
+export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, createdAt: string }> };
+
+export type GetSessionSubagentsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type GetSessionSubagentsQuery = { sessionSubagents: Array<{ id: string, sessionId: string, subagentId: string, parentSubagentId: string | null, path: Array<string>, title: string | null, description: string | null, state: SubagentState | null, stopReason: string | null, cancelSupported: boolean, toolCallId: string | null, startedAt: string, endedAt: string | null, updatedAt: string }> };
 
 export type GetSessionInteractionsQueryVariables = Exact<{
   sessionId: string | number;
 }>;
 
 
-export type GetSessionInteractionsQuery = { sessionInteractions: Array<{ id: string, sessionId: string, interactionId: string, kind: SessionInteractionKind, status: SessionInteractionStatus, mode: string | null, message: string | null, requestedSchema: unknown, url: string | null, elicitationId: string | null, toolCallId: string | null, toolCall: unknown, options: unknown, expiresAt: string | null, createdAt: string, respondedAt: string | null, resolvedAt: string | null, response: { action: string | null, outcome: string | null, optionId: string | null, values: unknown } | null, history: Array<{ state: SessionInteractionStatus, at: string, actor: string, detail: string | null }> }> };
+export type GetSessionInteractionsQuery = { sessionInteractions: Array<{ id: string, sessionId: string, interactionId: string, kind: SessionInteractionKind, status: SessionInteractionStatus, mode: string | null, message: string | null, requestedSchema: unknown, url: string | null, elicitationId: string | null, toolCallId: string | null, subagentId: string | null, toolCall: unknown, options: unknown, expiresAt: string | null, createdAt: string, respondedAt: string | null, resolvedAt: string | null, response: { action: string | null, outcome: string | null, optionId: string | null, values: unknown } | null, history: Array<{ state: SessionInteractionStatus, at: string, actor: string, detail: string | null }> }> };
 
 export type GetAcpCapabilitiesQueryVariables = Exact<{
   controllerId: string | number;

@@ -7,10 +7,15 @@ const acpMessageSchema = new mongoose.Schema({
   content: { type: mongoose.Schema.Types.Mixed, required: true },
   metadata: { type: mongoose.Schema.Types.Mixed },
   messageId: { type: String, index: true },
+  /** 归属子会话 id；null = 主会话流（与 controller-api 逐字段同构） */
+  subagentId: { type: String, default: null, index: true },
+  /** 归属节点层级路径（根→自身） */
+  subagentPath: { type: [String], default: [] },
 }, { timestamps: true });
 
 acpMessageSchema.index({ sessionId: 1, createdAt: 1 });
 acpMessageSchema.index({ sessionId: 1, messageId: 1 });
+acpMessageSchema.index({ sessionId: 1, subagentId: 1, createdAt: 1 });
 
 export const AcpMessage = mongoose.model('AcpMessage', acpMessageSchema);
 export type IAcpMessage = mongoose.InferSchemaType<typeof acpMessageSchema>;

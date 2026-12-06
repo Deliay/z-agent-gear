@@ -353,6 +353,7 @@ export function createSocketIOServer(
         locations?: Array<{ path: string; line?: number }>;
       };
       options: Array<{ optionId: string; name: string; kind: string }>;
+      scopeSessionId?: string;
     }) => {
       if (!authenticated) return;
       try {
@@ -375,6 +376,7 @@ export function createSocketIOServer(
       requestedSchema?: unknown;
       elicitationId?: string;
       url?: string;
+      scopeSessionId?: string;
     }) => {
       if (!authenticated) return;
       try {
@@ -533,10 +535,18 @@ export function createSocketIOServer(
     });
 
     // F11 豁免：按消息高频 chunk 路径不开逐条 span（维持现状）
-    socket.on('acp:message', async (payload: { sessionId: string; message: Record<string, unknown> }) => {
+    socket.on('acp:message', async (payload: {
+      sessionId: string;
+      message: Record<string, unknown>;
+      scopeSessionId?: string;
+    }) => {
       if (!authenticated) return;
       try {
-        await acpSessionManager.handleControllerMessage(payload.sessionId, payload.message as SessionUpdate);
+        await acpSessionManager.handleControllerMessage(
+          payload.sessionId,
+          payload.message as SessionUpdate,
+          payload.scopeSessionId,
+        );
       } catch (err) {
         logger.error({ event: 'acp:message', err, sessionId: payload.sessionId }, 'ACP message error');
       }

@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { toast } from 'sonner';
 import {
@@ -9,6 +9,7 @@ import {
   GET_CONTROLLERS,
   GET_SESSION_MESSAGES,
   GET_SESSION_INTERACTIONS,
+  GET_SESSION_SUBAGENTS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -42,7 +43,9 @@ import type {
   SessionReadOnlyReason,
   SessionPlanData,
   GetSessionInteractionsQuery,
+  GetSessionSubagentsQuery,
   SessionInteractionEventPayload,
+  SubagentNodeData,
   AuthMethodInfoData,
   AuthenticateAcpSessionMutation,
   LogoutAcpSessionMutation,
@@ -53,6 +56,7 @@ import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
+import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
@@ -80,6 +84,8 @@ interface AcpMessage {
   type: string;
   content: string | Record<string, unknown>;
   metadata: string | null;
+  subagentId?: string | null;
+  subagentPath?: string[];
   createdAt: string;
 }
 
@@ -209,6 +215,35 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     { variables: { sessionId: id }, fetchPolicy: 'cache-and-network' },
   );
   const interactions = interactionsData?.sessionInteractions ?? [];
+
+  // 原生 Subagent 子会话树（PRD 功能点 1~4）：初态 GraphQL 兜底 + SSE subagents/subagent 增量
+  const [liveSubagents, setLiveSubagents] = useState<SubagentNodeData[] | null>(null);
+  const [subagentMessageMap, setSubagentMessageMap] = useState<Record<string, AcpMessage[]>>({});
+  const [subagentDrawerOpen, setSubagentDrawerOpen] = useState(false);
+  const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
+  const { data: subagentsData } = useQuery<GetSessionSubagentsQuery>(GET_SESSION_SUBAGENTS, {
+    variables: { sessionId: id },
+    fetchPolicy: 'cache-and-network',
+  });
+  // SSE 快照/增量优先；尚未收到 SSE 时以 GraphQL 兜底（刷新/重连完整还原）
+  const subagents = useMemo(
+    () => liveSubagents ?? subagentsData?.sessionSubagents ?? [],
+    [liveSubagents, subagentsData],
+  );
+  useEffect(() => {
+    setLiveSubagents(null);
+    setSubagentMessageMap({});
+    setSubagentDrawerOpen(false);
+    setActiveSubagentId(null);
+  }, [id]);
+  const openSubagent = useCallback((subagentId: string) => {
+    setActiveSubagentId(subagentId);
+    setSubagentDrawerOpen(true);
+  }, []);
+  const openSubagentTree = useCallback(() => {
+    setActiveSubagentId((prev) => prev ?? subagents[0]?.subagentId ?? null);
+    setSubagentDrawerOpen(true);
+  }, [subagents]);
 
   // 通知跳转定位（裁决 8）：读取 #interaction-<id>，数据到达后滚动到对应卡片
   const handledHashRef = useRef<string | null>(null);
@@ -499,47 +534,79 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         setMessages(data.data);
         setHasMore(data.data.length >= 25);
         setSseLoading(false);
+      } else if (data.type === 'subagents') {
+        // 初态全量树快照（恒发；空数组 = 无原生子会话 → 启发式降级）
+        setLiveSubagents(Array.isArray(data.data) ? (data.data as SubagentNodeData[]) : []);
+      } else if (data.type === 'subagent') {
+        const node = data.data as SubagentNodeData;
+        if (node?.subagentId) {
+          setLiveSubagents((prev) => {
+            const base = prev ?? [];
+            const idx = base.findIndex((item) => item.subagentId === node.subagentId);
+            if (idx >= 0) {
+              const next = [...base];
+              next[idx] = { ...next[idx], ...node };
+              return next;
+            }
+            return [...base, node];
+          });
+        }
       } else if (data.type === 'message') {
         setSseLoading(false);
-        setMessages((prev) => {
-          const idx = prev.findIndex((m) => m.id === data.data.id);
-          if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = data.data;
-            return next;
+        const incoming = data.data as AcpMessage;
+        if (incoming.subagentId) {
+          // 子会话消息按 subagentId 归档，绝不混入主对话流（PRD 功能点 2）
+          setSubagentMessageMap((prev) => {
+            const list = prev[incoming.subagentId as string] ?? [];
+            const idx = list.findIndex((m) => m.id === incoming.id);
+            if (idx >= 0) {
+              const next = [...list];
+              next[idx] = incoming;
+              return { ...prev, [incoming.subagentId as string]: next };
+            }
+            return { ...prev, [incoming.subagentId as string]: [...list, incoming] };
+          });
+        } else {
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === incoming.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = incoming;
+              return next;
+            }
+            return [...prev, incoming];
+          });
+          if (incoming.direction === 'output') {
+            setSending(false);
           }
-          return [...prev, data.data];
-        });
-        if (data.data.direction === 'output') {
-          setSending(false);
-        }
-        try {
-          const content = JSON.parse(data.data.content);
-          if (content.sessionUpdate === 'config_option_update' || content.sessionUpdate === 'current_mode_update') {
-            lastMessageIsSettingUpdateRef.current = true;
-            if (content.configOptions != null) {
-              const configOptions = content.configOptions;
-              setConfigOptions(configOptions);
-              for (const opt of configOptions) {
-                const value = opt.value ?? opt.currentValue;
-                if (opt.id === 'mode' && value) {
-                  setCurrentModeId(value);
-                } else if (opt.id === 'model' && value) {
-                  setCurrentModelId(value);
+          try {
+            const content = JSON.parse(incoming.content as string);
+            if (content.sessionUpdate === 'config_option_update' || content.sessionUpdate === 'current_mode_update') {
+              lastMessageIsSettingUpdateRef.current = true;
+              if (content.configOptions != null) {
+                const configOptions = content.configOptions;
+                setConfigOptions(configOptions);
+                for (const opt of configOptions) {
+                  const value = opt.value ?? opt.currentValue;
+                  if (opt.id === 'mode' && value) {
+                    setCurrentModeId(value);
+                  } else if (opt.id === 'model' && value) {
+                    setCurrentModelId(value);
+                  }
                 }
               }
+            } else if (content.sessionUpdate === 'available_commands_update') {
+              lastMessageIsSettingUpdateRef.current = true;
+              const commands = content.availableCommands ?? [];
+              updateCommands(commands.map((cmd: { name: string; description?: string }) => ({
+                name: cmd.name,
+                description: cmd.description,
+              })));
+            } else {
+              lastMessageIsSettingUpdateRef.current = false;
             }
-          } else if (content.sessionUpdate === 'available_commands_update') {
-            lastMessageIsSettingUpdateRef.current = true;
-            const commands = content.availableCommands ?? [];
-            updateCommands(commands.map((cmd: { name: string; description?: string }) => ({
-              name: cmd.name,
-              description: cmd.description,
-            })));
-          } else {
-            lastMessageIsSettingUpdateRef.current = false;
-          }
-        } catch { /* ignore parse errors */ }
+          } catch { /* ignore parse errors */ }
+        }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
         // 订阅建立晚于 session_info_update 时，服务端 status 快照携带最新 title，补一次缓存更新
@@ -1214,6 +1281,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             plans={plans}
             interactions={interactions}
             onInteractionResponded={() => void refetchInteractions()}
+            subagentNodes={subagents}
+            currentSubagentId={null}
+            onSubagentDrilldown={openSubagent}
+            onOpenSubagentTree={openSubagentTree}
+            onInteractionOpenSubagent={openSubagent}
             sseLoading={sseLoading}
             sseError={sseError}
             hasMore={hasMore}
@@ -1254,6 +1326,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           </div>
         )}
       </div>
+      <SubagentDrilldownPanel
+        sessionId={id}
+        nodes={subagents}
+        open={subagentDrawerOpen}
+        onOpenChange={setSubagentDrawerOpen}
+        activeSubagentId={activeSubagentId}
+        onActiveChange={setActiveSubagentId}
+        liveMessages={subagentMessageMap}
+      />
       <ResumeConfirmDialog
         open={resumeConfirmOpen}
         onOpenChange={setResumeConfirmOpen}

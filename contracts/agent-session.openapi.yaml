@@ -18,9 +18,11 @@ paths:
 
         连接建立后：
         1. 立即返回最近最多 25 条历史消息（`history` 事件）
-        2. 后续有新消息时实时推送（`message` 事件）
-        3. 每 30s 发送心跳保活（`heartbeat` 事件）
-        4. Session 状态变更时推送（`status` 事件）
+        2. 依次推送 `status` 与子会话树快照 `subagents`（恒发，空数组表示无原生子会话）
+        3. 后续有新消息时实时推送（`message` 事件，携带 `subagentId` / `subagentPath`）
+        4. 子会话节点状态变更时推送（`subagent` 事件）
+        5. Session 状态变更时推送（`status` 事件）
+        6. 每 30s 发送心跳保活（`heartbeat` 事件）
 
         `history` 口径：最近 25 条 `AcpMessage`（`type` 含 `compaction` / `notice`，前端按
         `content.sessionUpdate` 分派）。历史 `type='plan'` 文档原样回放但**不解析不渲染**；
@@ -50,7 +52,22 @@ paths:
                 message:
                   summary: 新消息（实时推送）
                   value: |
-                    data: {"type":"message","data":{"id":"msg_2","sessionId":"sess_1","direction":"output","type":"text","content":"How can I help?","createdAt":"2026-05-18T10:00:01Z"}}
+                    data: {"type":"message","data":{"id":"msg_2","sessionId":"sess_1","direction":"output","type":"text","content":"How can I help?","subagentId":null,"subagentPath":[],"createdAt":"2026-05-18T10:00:01Z"}}
+
+                message_subagent:
+                  summary: 子会话消息（携带归属）
+                  value: |
+                    data: {"type":"message","data":{"id":"msg_3","sessionId":"sess_1","direction":"output","type":"text","content":"child output","subagentId":"sub-1","subagentPath":["sub-1"],"createdAt":"2026-05-18T10:00:02Z"}}
+
+                subagents:
+                  summary: 子会话树初态快照（恒发）
+                  value: |
+                    data: {"type":"subagents","data":[{"id":"node_1","sessionId":"sess_1","subagentId":"sub-1","parentSubagentId":null,"path":["sub-1"],"title":"子会话","description":null,"state":"running","stopReason":null,"cancelSupported":true,"toolCallId":"tc-1","startedAt":"2026-05-18T10:00:00Z","endedAt":null,"updatedAt":"2026-05-18T10:00:00Z"}]}
+
+                subagent:
+                  summary: 子会话节点增量快照
+                  value: |
+                    data: {"type":"subagent","data":{"id":"node_1","sessionId":"sess_1","subagentId":"sub-1","parentSubagentId":null,"path":["sub-1"],"title":"子会话","description":null,"state":"idle","stopReason":"end_turn","cancelSupported":true,"toolCallId":"tc-1","startedAt":"2026-05-18T10:00:00Z","endedAt":"2026-05-18T10:01:00Z","updatedAt":"2026-05-18T10:01:00Z"}}
 
                 status:
                   summary: 状态变更

@@ -19,12 +19,12 @@ function input(overrides: Record<string, unknown> = {}) {
 }
 
 describe('providers.manage 能力归一化（T-PRVC1/T-PRVC2）', () => {
-  it('v2 声明 agentCapabilities.providers={} → supported；快照固定 23 项', () => {
+  it('v2 声明 agentCapabilities.providers={} → supported；快照固定 24 项', () => {
     const snapshot = extractV2Capabilities(
       input({ agentCapabilities: { providers: {} } }) as never,
     );
-    expect(snapshot.features).toHaveLength(23);
-    expect(FEATURE_IDS).toHaveLength(23);
+    expect(snapshot.features).toHaveLength(24);
+    expect(FEATURE_IDS).toHaveLength(24);
     expect(snapshot.features.map((feature) => feature.id)).toEqual([...FEATURE_IDS]);
     const feature = snapshot.features.find((item) => item.id === 'providers.manage');
     expect(feature?.status).toBe('supported');
@@ -45,7 +45,7 @@ describe('providers.manage 能力归一化（T-PRVC1/T-PRVC2）', () => {
     const snapshot = extractV1Capabilities(
       input({ protocolVersion: 1, agentCapabilities: { providers: {} } }) as never,
     );
-    expect(snapshot.features).toHaveLength(23);
+    expect(snapshot.features).toHaveLength(24);
     expect(
       snapshot.features.find((item) => item.id === 'providers.manage')?.status,
     ).toBe('unsupported');

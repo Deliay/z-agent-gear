@@ -32,6 +32,7 @@ const FEATURE_LABELS: Record<string, string> = {
   'elicitation.form': '问询：表单模式',
   'elicitation.url': '问询：链接模式',
   'providers.manage': '模型供应商管理',
+  'subagents.native': '原生 Subagent 子会话树',
 };
 
 

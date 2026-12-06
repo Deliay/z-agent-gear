@@ -244,6 +244,45 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     expect(emitted.some((e) => e.event === 'acp:stopped')).toBe(false);
   });
 
+  it('T-SAGI1: 原生子会话树字节流透传 scopeSessionId（嵌套/乱序/patch/终态）', async () => {
+    const { bridge, emitted } = spawnBridge('v2');
+    await bridge.start();
+
+    bridge.sendInput({ type: 'text', content: 'subagent-tree' });
+    await waitForEvent(emitted, 'acp:prompt:complete');
+
+    const acpMessages = emitted
+      .filter((e) => e.event === 'acp:message')
+      .map((e) => ({
+        update: (e.data.message as { sessionUpdate: string }).sessionUpdate,
+        scopeSessionId: e.data.scopeSessionId,
+        messageId: (e.data.message as { messageId?: string }).messageId,
+        subagentId: (e.data.message as { sessionId?: string }).sessionId,
+      }));
+
+    const subagentUpdates = acpMessages.filter((m) => m.update === 'subagent_update');
+    expect(subagentUpdates.length).toBeGreaterThanOrEqual(5);
+    // 根 announce：通知级 sessionId = 主 ACP 会话 id，必须归一化为「无 scope = 主会话流」
+    expect(subagentUpdates[0]).toMatchObject({ subagentId: 'sub-1' });
+    expect(subagentUpdates[0].scopeSessionId).toBeUndefined();
+    // 嵌套 announce：通知级 scope = 父会话 sub-1 / sub-2
+    expect(subagentUpdates.find((m) => m.subagentId === 'sub-2')?.scopeSessionId).toBe('sub-1');
+    expect(subagentUpdates.find((m) => m.subagentId === 'sub-3')?.scopeSessionId).toBe('sub-2');
+    // 根节点所有 patch 都在主会话流（无 scope）
+    expect(
+      subagentUpdates
+        .filter((m) => m.subagentId === 'sub-1')
+        .every((m) => m.scopeSessionId === undefined),
+    ).toBe(true);
+
+    expect(acpMessages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ update: 'agent_message', scopeSessionId: 'sub-1', messageId: 'm-sub1-early' }),
+      expect.objectContaining({ update: 'agent_message', scopeSessionId: 'sub-1', messageId: 'm-sub1' }),
+      expect.objectContaining({ update: 'session_message', scopeSessionId: 'sub-1', messageId: 'sm-1' }),
+      expect.objectContaining({ update: 'session_message_chunk', scopeSessionId: 'sub-2', messageId: 'sm-2' }),
+    ]));
+  });
+
   it('AcpSessionBridge.resume() in v2 does NOT replay full history', async () => {
     const { bridge, emitted } = spawnBridge('v2');
     const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));

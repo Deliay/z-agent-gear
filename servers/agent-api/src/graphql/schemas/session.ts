@@ -322,7 +322,41 @@ export const sessionTypeDefs = `#graphql
     content: JSON!
     metadata: String
     messageId: String
+    # 归属子会话 id；null = 主会话流
+    subagentId: String
+    # 归属节点层级路径（根→自身，与 SubagentNode.path 同口径）
+    subagentPath: [String!]!
     createdAt: String!
+  }
+
+  # 原生 Subagent 子会话状态快照（三态；失败/取消由 stopReason 派生）
+  enum SubagentState {
+    running
+    requires_action
+    idle
+  }
+
+  type SubagentNode {
+    id: ID!
+    sessionId: ID!
+    # ACP 子会话 id
+    subagentId: String!
+    # null = 主会话直接子节点
+    parentSubagentId: String
+    # 根→自身 subagentId 链（含自身）
+    path: [String!]!
+    # patch 语义，可空
+    title: String
+    description: String
+    # 快照，可空（占位节点）
+    state: SubagentState
+    stopReason: String
+    cancelSupported: Boolean!
+    # 父会话流锚点，可空
+    toolCallId: String
+    startedAt: String!
+    endedAt: String
+    updatedAt: String!
   }
 
   type AcpCapability {
@@ -463,6 +497,8 @@ export const sessionTypeDefs = `#graphql
     url: String
     elicitationId: String
     toolCallId: String
+    # 归属子会话 id；null = 主会话/不可归属
+    subagentId: String
     toolCall: JSON
     options: JSON
     response: SessionInteractionResponse
@@ -521,7 +557,10 @@ export const sessionTypeDefs = `#graphql
     # archived 可选：缺省/false 返回活跃（未归档）会话，true 返回已归档会话；与 includeWorkflowSessions 正交
     sessions(controllerId: ID, includeWorkflowSessions: Boolean, archived: Boolean): [Session!]!
     session(id: ID!): Session
-    sessionMessages(sessionId: ID!, before: ID, limit: Int): [AcpMessage!]!
+    # subagentId 缺省 = 主会话流（subagentId: null）；指定 = 该子会话流；未知 id → 空列表
+    sessionMessages(sessionId: ID!, before: ID, limit: Int, subagentId: String): [AcpMessage!]!
+    # 会话子会话树快照（按 path/createdAt 升序，含占位节点）；无子会话 → 空列表
+    sessionSubagents(sessionId: ID!): [SubagentNode!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
     acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
     # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页

@@ -9,6 +9,14 @@ import UsageCard from './UsageCard';
 import ConfigOptionCard from './ConfigOptionCard';
 import CurrentModeCard from './CurrentModeCard';
 import SubAgentCard from './SubAgentCard';
+import SubagentAnchorCard from './SubagentAnchorCard';
+import { collectSubagentAnchorCandidates, indexAnchorsByGroupKey, resolveSubagentAnchors } from './subagent-anchor';
+import {
+  deriveSubagentLineage,
+  getSubagentChildren,
+  getSubagentDisplayName,
+  getSubagentOrdinalMap,
+} from './subagent-state';
 import ReadCard from './ReadCard';
 import FetchCard from './FetchCard';
 import CompactionCard from './CompactionCard';
@@ -18,7 +26,7 @@ import PlanFloatingCard from './PlanFloatingCard';
 import ScrollToBottomButton from './ScrollToBottomButton';
 import { mergeToolCallMessages, type MergedToolCall } from './tool-call-state';
 import InteractionCard from './InteractionCard';
-import type { SessionInteractionData, SessionPlanData } from '../../graphql/types';
+import type { SessionInteractionData, SessionPlanData, SubagentNodeData } from '../../graphql/types';
 
 
 /**
@@ -101,6 +109,16 @@ interface MessageListProps {
   /** 会话交互记录（elicitation / permission），按 createdAt 合入时间线 */
   interactions?: SessionInteractionData[];
   onInteractionResponded?: () => void;
+  /** 会话级原生子会话节点（有节点时启发式 SubAgentCard 会话级互斥降级） */
+  subagentNodes?: readonly SubagentNodeData[];
+  /** 当前消息流所属子会话 id；null/缺省 = 主会话流 */
+  currentSubagentId?: string | null;
+  /** 打开指定子会话钻取 */
+  onSubagentDrilldown?: (subagentId: string) => void;
+  /** 打开子会话树面板（无锚点节点入口） */
+  onOpenSubagentTree?: () => void;
+  /** 交互卡「来自子会话」跳转 */
+  onInteractionOpenSubagent?: (subagentId: string) => void;
 }
 
 const BOTTOM_THRESHOLD = 24;
@@ -109,7 +127,7 @@ function distanceToBottom(element: HTMLElement): number {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
 }
 
-export default function MessageList({ messages, plans = [], hasMore, onLoadMore, loadingMore, sseLoading, sseError, interactions = [], onInteractionResponded }: MessageListProps) {
+export default function MessageList({ messages, plans = [], hasMore, onLoadMore, loadingMore, sseLoading, sseError, interactions = [], onInteractionResponded, subagentNodes = [], currentSubagentId = null, onSubagentDrilldown, onOpenSubagentTree, onInteractionOpenSubagent }: MessageListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollStateRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -315,6 +333,46 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
     return map;
   }, [groups]);
 
+  // ---- 原生 Subagent 子会话树（会话级互斥：有原生节点时不渲染启发式 SubAgentCard）----
+  const hasNativeSubagents = subagentNodes.length > 0;
+  const childSubagentNodes = useMemo(
+    () => getSubagentChildren(subagentNodes, currentSubagentId),
+    [subagentNodes, currentSubagentId],
+  );
+  const subagentOrdinals = useMemo(() => getSubagentOrdinalMap(subagentNodes), [subagentNodes]);
+  const subagentLineage = useMemo(() => deriveSubagentLineage(subagentNodes), [subagentNodes]);
+  const subagentAnchors = useMemo(
+    () => resolveSubagentAnchors(childSubagentNodes, collectSubagentAnchorCandidates(groups)),
+    [childSubagentNodes, groups],
+  );
+  const anchorGroupMap = useMemo(() => indexAnchorsByGroupKey(subagentAnchors), [subagentAnchors]);
+  /** 实际可渲染锚点的工具类分组（锚点只有落在这些分组上才会被替换成锚点卡片） */
+  const anchorableGroupKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const group of groups) {
+      if (
+        group.type === 'tool_call' ||
+        group.type === 'sub_agent' ||
+        group.type === 'read' ||
+        group.type === 'fetch'
+      ) {
+        const key = group.messages[0]?.id;
+        if (key) keys.add(key);
+      }
+    }
+    return keys;
+  }, [groups]);
+  // 仅当锚点确实命中可渲染分组时才算「已锚定」，否则保留树面板入口兜底（不得丢失子会话）
+  const unanchoredChildCount = useMemo(
+    () =>
+      childSubagentNodes.filter((node) => {
+        const candidate = subagentAnchors.get(node.subagentId);
+        return !candidate || !anchorableGroupKeys.has(candidate.groupKey);
+      }).length,
+    [anchorableGroupKeys, childSubagentNodes, subagentAnchors],
+  );
+
+  // Extract the last plan group for floating display
   // Auto-expand logic: expand the last expandable group, allow user override
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const prevLastExpandableRef = useRef<string | null>(null);
@@ -343,6 +401,26 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
       return expandedOverrides[groupKey];
     }
     return groupKey === lastExpandableKey;
+  };
+
+  /**
+   * 原生锚点卡片：显式 `_meta.toolCallId` 可能落在任意工具类分组上
+   * （tool_call / read / fetch / sub_agent），不能只在 `sub_agent` 分支消费。
+   */
+  const renderSubagentAnchor = (groupKey: string) => {
+    const subagentId = anchorGroupMap.get(groupKey);
+    if (!subagentId) return null;
+    const node = childSubagentNodes.find((candidate) => candidate.subagentId === subagentId);
+    if (!node) return null;
+    return (
+      <SubagentAnchorCard
+        key={groupKey}
+        node={node}
+        ordinal={subagentOrdinals.get(node.subagentId) ?? 1}
+        lineageActive={subagentLineage.has(node.subagentId)}
+        onDrilldown={onSubagentDrilldown}
+      />
+    );
   };
 
   const renderGroup = (group: ReturnType<typeof groupMessages>[number]) => {
@@ -412,6 +490,10 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                   />
                 );
               case 'tool_call':
+                if (hasNativeSubagents) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (anchorCard) return anchorCard;
+                }
                 return (
                   <ToolCallCard
                     key={groupKey}
@@ -433,15 +515,37 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                   />
                 );
               case 'sub_agent':
-                return (
-                  <SubAgentCard
-                    key={groupKey}
-                    toolCall={mergedToolCalls.get(groupKey)!}
-                    expanded={expanded}
-                    onExpandedChange={handleExpandedChange}
-                  />
-                );
+                if (!hasNativeSubagents) {
+                  return (
+                    <SubAgentCard
+                      key={groupKey}
+                      toolCall={mergedToolCalls.get(groupKey)!}
+                      expanded={expanded}
+                      onExpandedChange={handleExpandedChange}
+                    />
+                  );
+                }
+                {
+                  // 会话级互斥（D7）：原生数据可用但没有锚点命中的启发式工具调用，
+                  // 不再渲染 SubAgentCard，避免两套识别结果混用。
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (!anchorCard) {
+                    return (
+                      <ToolCallCard
+                        key={groupKey}
+                        toolCall={mergedToolCalls.get(groupKey)!}
+                        expanded={expanded}
+                        onExpandedChange={handleExpandedChange}
+                      />
+                    );
+                  }
+                  return anchorCard;
+                }
               case 'read':
+                if (hasNativeSubagents) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (anchorCard) return anchorCard;
+                }
                 return (
                   <ReadCard
                     key={groupKey}
@@ -451,6 +555,10 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                   />
                 );
               case 'fetch':
+                if (hasNativeSubagents) {
+                  const anchorCard = renderSubagentAnchor(groupKey);
+                  if (anchorCard) return anchorCard;
+                }
                 return (
                   <FetchCard
                     key={groupKey}
@@ -532,12 +640,39 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                 已加载全部历史
               </div>
             ) : null}
+            {unanchoredChildCount > 0 && onOpenSubagentTree && (
+              <div className="flex justify-end" data-testid="subagent-tree-entry">
+                <button
+                  type="button"
+                  onClick={onOpenSubagentTree}
+                  className="rounded-md border border-input px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent"
+                >
+                  查看子会话（{childSubagentNodes.length}）
+                </button>
+              </div>
+            )}
             {timelineItems.map((item) =>
               item.type === 'interaction' ? (
                 <InteractionCard
                   key={`interaction-${item.interaction.interactionId}`}
                   interaction={item.interaction}
                   onResponded={onInteractionResponded}
+                  subagentName={
+                    item.interaction.subagentId
+                      ? (() => {
+                          const sourceNode = subagentNodes.find(
+                            (node) => node.subagentId === item.interaction.subagentId,
+                          );
+                          return sourceNode
+                            ? getSubagentDisplayName(
+                                sourceNode,
+                                subagentOrdinals.get(sourceNode.subagentId) ?? 1,
+                              )
+                            : null;
+                        })()
+                      : null
+                  }
+                  onOpenSubagent={onInteractionOpenSubagent}
                 />
               ) : (
                 renderGroup(item.group)

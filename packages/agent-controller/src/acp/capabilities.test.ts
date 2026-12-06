@@ -25,6 +25,7 @@ const MODEL_CONFIG = [
 ];
 
 function normalizeWith(overrides: {
+  protocolVersion?: number;
   agentCapabilities?: unknown;
   authMethods?: unknown;
   clientCapabilities?: unknown;
@@ -32,7 +33,7 @@ function normalizeWith(overrides: {
   modes?: Array<{ id: string; name: string }>;
 } = {}): AgentCapabilitySnapshot {
   return normalizeCapabilities({
-    protocolVersion: fixture.protocolVersion,
+    protocolVersion: overrides.protocolVersion ?? fixture.protocolVersion,
     agentInfo: fixture.agentInfo,
     agentCapabilities: overrides.agentCapabilities === undefined
       ? fixture.agentCapabilities
@@ -166,6 +167,7 @@ describe('normalizeCapabilities', () => {
       },
       plan: {},
       elicitation: { form: {}, url: {} },
+      subagents: {},
     });
     expect(snapshot.protocolVersion).toBe(1);
     expect(snapshot.agentInfo).toEqual({ name: 'OpenCode', version: '2.0.31' });
@@ -254,6 +256,35 @@ describe('normalizeCapabilities', () => {
     };
     expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
   });
+
+  it('T-SAGC1: 能力矩阵 24 项且 FEATURE_IDS 末位为 subagents.native', () => {
+    expect(FEATURE_IDS).toHaveLength(24);
+    expect(FEATURE_IDS[23]).toBe('subagents.native');
+    const snapshot = normalizeWith();
+    expect(snapshot.features).toHaveLength(24);
+    expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
+  });
+
+  it('T-SAGC2: v1 声明 agentCapabilities.subagents 非空→supported；空/未声明→unsupported', () => {
+    const declared = normalizeWith({
+      protocolVersion: 1,
+      agentCapabilities: { subagents: {} },
+    });
+    expect(statusOf(declared, 'subagents.native')?.status).toBe('supported');
+
+    const undeclared = normalizeWith({ protocolVersion: 1, agentCapabilities: {} });
+    expect(statusOf(undeclared, 'subagents.native')?.status).toBe('unsupported');
+
+    const nullDeclared = normalizeWith({ protocolVersion: 1, agentCapabilities: { subagents: null } });
+    expect(statusOf(nullDeclared, 'subagents.native')?.status).toBe('unsupported');
+  });
+
+  it('T-SAGC3: v2 baseline 恒 supported；CLIENT_CAPABILITIES 声明 subagents 且出现在 initialize raw', () => {
+    const snapshot = normalizeWith({ protocolVersion: 2, agentCapabilities: {} });
+    expect(statusOf(snapshot, 'subagents.native')?.status).toBe('supported');
+    expect(CLIENT_CAPABILITIES).toHaveProperty('subagents');
+    expect((snapshot.raw.clientCapabilities as Record<string, unknown>).subagents).toEqual({});
+  });
 });
 
 describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
@@ -265,8 +296,8 @@ describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
     },
   };
 
-  it('T-SXPCAP1: FEATURE_IDS 23 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
-    expect(FEATURE_IDS).toHaveLength(23);
+  it('T-SXPCAP1: FEATURE_IDS 24 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
+    expect(FEATURE_IDS).toHaveLength(24);
     expect(FEATURE_IDS).toContain('session.setTitle');
     expect(FEATURE_IDS).toContain('session.systemPrompt');
     expect(FEATURE_IDS.indexOf('session.setTitle')).toBeLessThan(
@@ -341,6 +372,6 @@ describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
       configOptions: [],
       modes: [],
     });
-    expect(v2.features).toHaveLength(23);
+    expect(v2.features).toHaveLength(24);
   });
 });

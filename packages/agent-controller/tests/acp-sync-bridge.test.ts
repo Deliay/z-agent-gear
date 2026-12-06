@@ -100,12 +100,14 @@ describe('AcpSyncBridge', () => {
           plan: {},
           session: { configOptions: { boolean: {} }, notices: {}, compaction: {} },
           elicitation: { form: {}, url: {} },
+          subagents: {},
         },
         info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
           plan: {},
           session: { configOptions: { boolean: {} }, notices: {}, compaction: {} },
           elicitation: { form: {}, url: {} },
+          subagents: {},
         },
         clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
       });
