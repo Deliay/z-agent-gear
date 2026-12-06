@@ -68,6 +68,26 @@ describe('terminal-stream-buffer (T-TSW)', () => {
     buffer.dispose();
   });
 
+  it('T-TSW1c base64 批次在多字节码点内部切分仍完整还原（D-3/R5）', async () => {
+    const buffer = new TerminalStreamBuffer();
+    const text = 'pre中文post\r\n';
+    const bytes = encode(text);
+    const prefixBytes = encode('pre').length;
+    // 在「中」的 3 字节 UTF-8 码点内部切开（prefix + 1 字节）
+    const cut = prefixBytes + 1;
+    expect(bytes[prefixBytes]).toBe(0xe4);
+
+    const first = await buffer.appendBatch({ seq: 1, chunks: [base64(bytes.subarray(0, cut))] });
+    const second = await buffer.appendBatch({ seq: 2, chunks: [base64(bytes.subarray(cut))] });
+    expect(first).toMatchObject({ applied: true, gap: false });
+    expect(second).toMatchObject({ applied: true, gap: false });
+
+    const rendered = textOf(buffer.readLines());
+    expect(rendered).toContain('pre中文post');
+    expect(rendered).not.toContain('\uFFFD');
+    buffer.dispose();
+  });
+
   it('T-TSW2 replaceSnapshot 全量替换（reset + write）并同步 seq 水位', async () => {
     const buffer = new TerminalStreamBuffer();
     await buffer.appendBytes(encode('old output\n'));
@@ -78,6 +98,19 @@ describe('terminal-stream-buffer (T-TSW)', () => {
     expect(text).toContain('new snapshot');
     expect(text).not.toContain('old output');
     expect(buffer.lastSeq).toBe(7);
+    buffer.dispose();
+  });
+
+  it('T-TSW2b skipIfAhead 排队期间水位已推进时放弃旧快照（不丢实时输出）', async () => {
+    const buffer = new TerminalStreamBuffer();
+    await buffer.appendBatch(batch(3, base64(encode('live-output'))));
+
+    await buffer.replaceSnapshot(base64(encode('stale-snapshot')), 2, { skipIfAhead: true });
+
+    const text = textOf(buffer.readLines());
+    expect(text).toContain('live-output');
+    expect(text).not.toContain('stale-snapshot');
+    expect(buffer.lastSeq).toBe(3);
     buffer.dispose();
   });
 

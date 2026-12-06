@@ -212,7 +212,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const client = useApolloClient();
   // 只读终端流：GraphQL 快照基线 + SSE 增量（上下文透传给消息时间线/工具卡片）
   const terminalStream = useSessionTerminals(id);
-  const { applyTerminalUpdate: applySessionTerminalUpdate, applyTerminalOutput: applySessionTerminalOutput } = terminalStream;
+  const {
+    applyTerminalUpdate: applySessionTerminalUpdate,
+    applyTerminalOutput: applySessionTerminalOutput,
+    refreshTerminals: refreshSessionTerminals,
+  } = terminalStream;
 
   // 会话交互卡片（elicitation / permission）：SSE refetch 即时 + 刷新后回看
   const { data: interactionsData, refetch: refetchInteractions } = useQuery<GetSessionInteractionsQuery>(
@@ -530,8 +534,21 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     const token = localStorage.getItem('auth_token') || '';
     setSseLoading(true);
     setSseError(false);
+    /** 该连接实例是否已首次建立（浏览器自动重连会再次触发 onopen） */
+    let opened = false;
 
     const eventSource = new EventSource(`${apiBase}/api/session/${id}/stream?token=${encodeURIComponent(token)}`);
+
+    eventSource.onopen = () => {
+      setSseError(false);
+      // 断线重连：SSE 不重推终端历史，必须以服务端快照重新对齐
+      // （断线期间结束/取消的终端不能停留在「运行中」）
+      if (opened) {
+        void refreshSessionTerminals();
+      } else {
+        opened = true;
+      }
+    };
 
     eventSource.onmessage = (event) => {
       const data = JSON.parse(event.data);
@@ -771,7 +788,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -1296,7 +1313,6 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           <TerminalStreamContext.Provider
             value={{
               terminals: terminalStream.terminals,
-              version: terminalStream.version,
               getBuffer: terminalStream.getBuffer,
               onCancel: readOnly ? undefined : terminalStream.cancelTerminal,
               canceling: terminalStream.canceling,

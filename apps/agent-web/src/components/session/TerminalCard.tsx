@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react';
 import { SquareTerminal } from 'lucide-react';
 import type { SessionTerminalData } from '../../graphql/types';
 import { terminalStatusVisual } from '../../lib/status-matrix';
@@ -12,14 +20,23 @@ interface TerminalCardProps {
   terminal: SessionTerminalData;
   /** 会话级增量缓冲（缺省时按 terminal.output 快照本地构建，用于独立渲染/测试） */
   buffer?: TerminalStreamBuffer;
-  /** 增量渲染版本号（缓冲写入完成后自增） */
-  version?: number;
   /** 会话可写时提供取消动作；缺省 = 不展示「停止」 */
   onCancel?: (terminalId: string) => void;
   canceling?: boolean;
   /** 取消失败原因（可理解文案，提供重试入口） */
   cancelError?: string | null;
 }
+
+/** 中止请求超时提示阈值（10s 未收到退出上报即为可能未生效） */
+const CANCEL_TIMEOUT_MS = 10_000;
+/** 刷新后无本地失败原因时的兜底文案（cancelState=FAILED 仍给出重试入口） */
+const CANCEL_FAILED_FALLBACK = '中止未成功，可重试停止。';
+/** 行高超控默认值（text-sm 14px × leading-relaxed 1.625），挂载后按实际样式覆盖 */
+const DEFAULT_ROW_HEIGHT = 22.75;
+/** 视口外预渲染行数（滚动时不出现白边） */
+const VIRTUAL_OVERSCAN = 8;
+/** 未测量到视口高度时的兜底（max-h-96 = 384px） */
+const FALLBACK_VIEWPORT_HEIGHT = 384;
 
 function spanStyle(style: TerminalCellStyle): CSSProperties {
   const decorations: string[] = [];
@@ -37,11 +54,16 @@ function spanStyle(style: TerminalCellStyle): CSSProperties {
   };
 }
 
-/** 终端卡片：状态徽标 / 退出信息 / 增量输出 / 滚动跟随 / 停止按钮 */
+/**
+ * 终端卡片：状态徽标 / 退出信息 / 增量输出 / 滚动跟随 / 停止按钮。
+ *
+ * 重绘模型：订阅 `TerminalStreamBuffer` 的 per-terminal 版本号
+ * （`useSyncExternalStore`），一次输出批次只重读本终端画面，
+ * 不会连带重渲染其它终端或消息列表（NFR 4.1）。
+ */
 export default function TerminalCard({
   terminal,
   buffer,
-  version = 0,
   onCancel,
   canceling = false,
   cancelError = null,
@@ -51,33 +73,45 @@ export default function TerminalCard({
   const [following, setFollowing] = useState(true);
   const [pendingTimedOut, setPendingTimedOut] = useState(false);
   const [lines, setLines] = useState<TerminalLine[]>([]);
-  const [localBuffer] = useState(() => new TerminalStreamBuffer());
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  const [rowHeight, setRowHeight] = useState(DEFAULT_ROW_HEIGHT);
+  const [localBuffer] = useState(
+    () =>
+      new TerminalStreamBuffer({
+        cols: terminal.cols ?? undefined,
+        rows: terminal.rows ?? undefined,
+      }),
+  );
   const hasExternalBuffer = Boolean(buffer);
   const activeBuffer = buffer ?? localBuffer;
 
-  // 外部缓冲由会话级 hook 维护（快照/增量已写入）；本地缓冲渲染时按快照自举。
+  const version = useSyncExternalStore(
+    useCallback(
+      (onStoreChange: () => void) => activeBuffer.subscribeRepaint(onStoreChange),
+      [activeBuffer],
+    ),
+    () => activeBuffer.version,
+  );
+
+  // 本地缓冲（独立渲染/测试）：按快照自举；外部缓冲由会话级 hook 维护。
   useEffect(() => {
+    if (hasExternalBuffer) return;
     let cancelled = false;
-    const load = async (): Promise<void> => {
-      if (!hasExternalBuffer) {
-        await localBuffer.replaceSnapshot(terminal.output ?? '', terminal.seq);
-      }
+    void (async () => {
+      await localBuffer.replaceSnapshot(terminal.output ?? '', terminal.seq);
       if (cancelled) return;
       setLines(activeBuffer.readLines());
-    };
-    void load();
+    })();
     return () => {
       cancelled = true;
     };
-  }, [
-    activeBuffer,
-    hasExternalBuffer,
-    localBuffer,
-    terminal.output,
-    terminal.seq,
-    terminal.terminalId,
-    version,
-  ]);
+  }, [activeBuffer, hasExternalBuffer, localBuffer, terminal.output, terminal.seq]);
+
+  // 外部缓冲：仅在缓冲版本推进（60ms 去抖后的重绘信号）时重读尾部窗口
+  useEffect(() => {
+    if (!hasExternalBuffer) return;
+    setLines(activeBuffer.readLines());
+  }, [activeBuffer, hasExternalBuffer, version]);
 
   // 卸载时释放本地仿真器（外部缓冲生命周期归会话级 hook）
   useEffect(() => {
@@ -91,7 +125,7 @@ export default function TerminalCard({
     if (!followRef.current) return;
     const element = scrollRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [lines, version, terminal.terminalId]);
+  }, [lines]);
 
   const handleScroll = (): void => {
     const element = scrollRef.current;
@@ -99,7 +133,43 @@ export default function TerminalCard({
     const near = isTerminalNearBottom(element);
     followRef.current = near;
     setFollowing(near);
+    setViewport((prev) =>
+      prev.top === element.scrollTop ? prev : { ...prev, top: element.scrollTop },
+    );
   };
+
+  // 视口测量：行高固定（whitespace-pre 不折行），只需按可视窗口渲染行，
+  // 避免每帧重建 2000 行 DOM（NFR 4.1 流畅性红线）。
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const measure = (): void => {
+      const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+      if (Number.isFinite(lineHeight) && lineHeight > 0) setRowHeight(lineHeight);
+      setViewport((prev) =>
+        prev.height === element.clientHeight ? prev : { ...prev, height: element.clientHeight },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const viewportHeight = viewport.height || FALLBACK_VIEWPORT_HEIGHT;
+  const effectiveTop = following
+    ? Math.max(0, lines.length * rowHeight - viewportHeight)
+    : viewport.top;
+  const firstVisible = Math.max(
+    0,
+    Math.floor(effectiveTop / rowHeight) - VIRTUAL_OVERSCAN,
+  );
+  const lastVisible = Math.min(
+    lines.length,
+    Math.ceil((effectiveTop + viewportHeight) / rowHeight) + VIRTUAL_OVERSCAN,
+  );
+  const visibleLines = lines.slice(firstVisible, lastVisible);
 
   const scrollToBottom = (): void => {
     const element = scrollRef.current;
@@ -117,17 +187,25 @@ export default function TerminalCard({
   const canStop = Boolean(onCancel) && terminal.status === 'RUNNING' && terminal.cancelable;
   const rawPending =
     canceling || terminal.cancelState === 'PENDING' || terminal.cancelState === 'ACCEPTED';
-  const stopPending = rawPending && !pendingTimedOut;
+  // 请求在途期间始终禁用，避免 10s 后重新出现可点按钮形成重复提交窗口
+  const stopPending = canceling || (rawPending && !pendingTimedOut);
 
-  // 中止请求长时间未收到退出上报：解除「取消中」禁用并允许重试（PRD 异常边界）
+  // 中止请求长时间未收到退出上报：解除「取消中」禁用并允许重试（PRD 异常边界）。
+  // 新的状态快照（updatedAt 变化）会重置超时标记与计时器；请求在途期间不启动计时。
   useEffect(() => {
-    if (!rawPending) {
+    if (!rawPending || canceling) {
       setPendingTimedOut(false);
       return;
     }
-    const timer = setTimeout(() => setPendingTimedOut(true), 10_000);
+    setPendingTimedOut(false);
+    const timer = setTimeout(() => setPendingTimedOut(true), CANCEL_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [rawPending, terminal.terminalId, terminal.updatedAt]);
+  }, [rawPending, canceling, terminal.terminalId, terminal.updatedAt]);
+
+  // 刷新后本地无失败回执时，以 cancelState=FAILED 兜底展示原因与重试入口
+  const resolvedCancelError =
+    cancelError ?? (terminal.cancelState === 'FAILED' ? CANCEL_FAILED_FALLBACK : null);
+  const retryable = Boolean(resolvedCancelError) || pendingTimedOut;
 
   const notices: string[] = [];
   if (terminal.outputTruncated) notices.push('历史输出已截断，仅保留最近部分。');
@@ -187,7 +265,7 @@ export default function TerminalCard({
               onClick={() => onCancel?.(terminal.terminalId)}
               className="rounded-md border border-destructive/40 px-2.5 py-1 text-xs text-destructive-text transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {stopPending ? '取消中…' : cancelError || pendingTimedOut ? '重试停止' : '停止'}
+              {stopPending ? '取消中…' : retryable ? '重试停止' : '停止'}
             </button>
           )}
         </div>
@@ -200,15 +278,15 @@ export default function TerminalCard({
           </span>
         </div>
       )}
-      {cancelError && (
+      {resolvedCancelError && (
         <div
           data-testid="terminal-cancel-error"
           className="border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive-text"
         >
-          {cancelError}
+          {resolvedCancelError}
         </div>
       )}
-      {pendingTimedOut && terminal.status === 'RUNNING' && (
+      {pendingTimedOut && !canceling && terminal.status === 'RUNNING' && (
         <div
           data-testid="terminal-cancel-timeout"
           className="border-b border-border bg-warning/10 px-3 py-1.5 text-xs text-warning-text"
@@ -232,8 +310,11 @@ export default function TerminalCard({
           onScroll={handleScroll}
           data-testid="terminal-stream-output"
           data-terminal-theme="dark"
+          role="log"
+          aria-live="off"
           aria-label="终端输出"
-          className="max-h-96 min-h-6 min-w-0 overflow-auto p-3 font-mono text-sm leading-relaxed"
+          tabIndex={0}
+          className="max-h-96 min-h-6 min-w-0 overflow-auto p-3 font-mono text-sm leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           style={{
             backgroundColor: TERMINAL_THEME.background,
             color: TERMINAL_THEME.foreground,
@@ -243,17 +324,28 @@ export default function TerminalCard({
             {lines.length === 0 ? (
               <span className="text-muted-foreground">等待输出…</span>
             ) : (
-              lines.map((line, lineIndex) => (
-                <div key={lineIndex} data-testid="terminal-stream-line" className="whitespace-pre">
-                  {line.spans.length === 0
-                    ? ' '
-                    : line.spans.map((span, spanIndex) => (
-                        <span key={spanIndex} style={spanStyle(span.style)}>
-                          {span.text}
-                        </span>
-                      ))}
-                </div>
-              ))
+              <>
+                {firstVisible > 0 && (
+                  <div aria-hidden style={{ height: firstVisible * rowHeight }} />
+                )}
+                {visibleLines.map((line, visibleIndex) => {
+                  const lineIndex = firstVisible + visibleIndex;
+                  return (
+                    <div key={lineIndex} data-testid="terminal-stream-line" className="whitespace-pre">
+                      {line.spans.length === 0
+                        ? ' '
+                        : line.spans.map((span, spanIndex) => (
+                            <span key={spanIndex} style={spanStyle(span.style)}>
+                              {span.text}
+                            </span>
+                          ))}
+                    </div>
+                  );
+                })}
+                {lastVisible < lines.length && (
+                  <div aria-hidden style={{ height: (lines.length - lastVisible) * rowHeight }} />
+                )}
+              </>
             )}
           </div>
         </div>
@@ -289,8 +381,7 @@ export function SessionTerminalCard({ terminalId }: { terminalId: string }) {
   return (
     <TerminalCard
       terminal={terminal}
-      buffer={stream.getBuffer(terminalId)}
-      version={stream.version}
+      buffer={stream.getBuffer(terminalId, terminal)}
       onCancel={stream.onCancel}
       canceling={Boolean(stream.canceling[terminalId])}
       cancelError={stream.cancelErrors[terminalId] ?? null}

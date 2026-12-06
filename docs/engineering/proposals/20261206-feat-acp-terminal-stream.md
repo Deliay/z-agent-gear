@@ -479,14 +479,16 @@ sequenceDiagram
 ### 5.4 历史加载 / 刷新 / 回放口径
 
 - **首连/刷新**：前端以 `sessionTerminals` 查询快照为基线（状态 + 截断输出），SSE 续流按 `seq` 水位衔接；不重推历史 chunk。
-- **断线重连**：同上；`droppedBytes > 0` 或 `seq` 缺口时以快照重建并提示输出可能缺失（不重传、不猜测补齐）。
+- **断线重连**：同上；`droppedBytes > 0` 或 `seq` 缺口时以快照重建并提示输出可能缺失（不重传、不猜测补齐）。SSE 重连（`onopen` 非首连）显式重拉一次 `sessionTerminals` 基线，避免断线期间结束/取消的终端停留在「运行中」。
+- **快照去重/纠错**：前端以「`seq` 水位 + `outputBytes`」识别权威快照——同 `seq` 且 `outputBytes` 变化时按全量替换自愈（Agent 同 `seq` 重发纠错）；同 `seq` 且标识不变则跳过，避免重复解析 256KiB。基线合并按终端单调归并（`seq` 更小或同 `seq` 且 `updatedAt` 更旧一律丢弃），防止慢返回的旧基线覆盖期间到达的实时状态。
 - **历史导入（`acp:load-session` 回放）**：回放流中的 `terminal_update` 按同口径落 `SessionTerminal`；回放中的 `terminal_output_chunk` 不逐块落库，直接合并进快照（回放以 `output` 快照语义优先）。
 - **会话删除/结束**：`sessionterminals` 随会话留存回看（不额外清理）；会话删除时连带删除（同 `acpmessages` 口径）。
 
 ### 5.5 前端增量渲染模型
 
 - **写入模型**：每终端持有 `@xterm/headless` 实例，`appendBytes(Uint8Array)`（逐块 base64 解码按序写入，保留 parser 状态，正确处理切断的 UTF-8/ANSI）；`replaceSnapshot(bytes)` 全量替换（reset + write）。既有 `renderTerminalOutput(raw)`（v1 工具调用静态输出）**保持不动**（零回归红线）。
-- **渲染节流**：60ms 解析/渲染去抖沿用；增量写入期间不全量重解析。
+- **渲染节流**：60ms 解析/渲染去抖沿用；增量写入期间不全量重解析。输出批次只推进缓冲内部 `seq` 水位（不进入 React state），去抖后按 per-terminal 版本号触发该终端重绘，避免一条输出导致消息列表全树重渲染。
+- **读取与视口**：读画面只遍历尾部窗口（渲染上限 2000 行，不随 scrollback 线性增长）；DOM 仅渲染可视窗口 ± 预渲染行（虚拟滚动），保证持续大输出下每帧提交成本可控。
 - **滚动跟随**：默认贴底跟随；用户上滚即暂停跟随并展示「回到底部」，点击恢复（PRD 功能点 1）。
 - **降级**：任何异常（初始化失败/非法序列）降级 `stripTerminalSequences` 纯文本追加渲染，不 reject、不崩溃。
 - **状态归并**：SSE `terminal:update` 全量替换卡片状态（状态徽标/退出码/信号/`cancelable`/`cancelState`）；`terminal:output` 仅追加；查询快照与 SSE 以 `seq` 水位去重。

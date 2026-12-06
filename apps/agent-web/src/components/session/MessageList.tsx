@@ -26,7 +26,7 @@ import PlanFloatingCard from './PlanFloatingCard';
 import ScrollToBottomButton from './ScrollToBottomButton';
 import { mergeToolCallMessages, type MergedToolCall } from './tool-call-state';
 import InteractionCard from './InteractionCard';
-import TerminalCard from './TerminalCard';
+import { SessionTerminalCard } from './TerminalCard';
 import { useTerminalStream } from './terminal-stream-context';
 import type { SessionInteractionData, SessionPlanData, SubagentNodeData } from '../../graphql/types';
 
@@ -692,15 +692,7 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                   onOpenSubagent={onInteractionOpenSubagent}
                 />
               ) : item.type === 'terminal' ? (
-                <TerminalCard
-                  key={`terminal-${item.terminalId}`}
-                  terminal={terminalStream!.terminals[item.terminalId]}
-                  buffer={terminalStream!.getBuffer(item.terminalId)}
-                  version={terminalStream!.version}
-                  onCancel={terminalStream!.onCancel}
-                  canceling={Boolean(terminalStream!.canceling[item.terminalId])}
-                  cancelError={terminalStream!.cancelErrors[item.terminalId] ?? null}
-                />
+                <SessionTerminalCard key={`terminal-${item.terminalId}`} terminalId={item.terminalId} />
               ) : (
                 renderGroup(item.group)
               ),

@@ -40,7 +40,6 @@ function renderWithTerminals(
   const terminals = Object.fromEntries(terminalList.map((item) => [item.terminalId, item]));
   const value: TerminalStreamContextValue = {
     terminals,
-    version: 0,
     getBuffer: () => undefined,
     canceling: {},
     cancelErrors: {},

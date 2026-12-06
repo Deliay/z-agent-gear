@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { SessionTerminalData } from '../../graphql/types';
 import TerminalCard from './TerminalCard';
 
@@ -115,5 +115,51 @@ describe('TerminalCard (T-TSW)', () => {
   it('输出被服务端截断时展示截断提示', () => {
     render(<TerminalCard terminal={terminal({ outputTruncated: true })} />);
     expect(screen.getByTestId('terminal-notices').textContent).toContain('历史输出已截断');
+  });
+
+  it('T-TSW5 默认贴底跟随 / 上滚暂停 / 点击回到底部恢复', async () => {
+    render(<TerminalCard terminal={terminal({ output: base64('line-1\nline-2\nline-3\n') })} />);
+    const output = screen.getByTestId('terminal-stream-output') as HTMLDivElement;
+
+    let scrollTop = 400;
+    Object.defineProperty(output, 'scrollHeight', { configurable: true, value: 1000 });
+    Object.defineProperty(output, 'clientHeight', { configurable: true, value: 200 });
+    Object.defineProperty(output, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    // 默认跟随：画面渲染后滚动位置贴在底部
+    expect(await screen.findByText('line-3')).toBeDefined();
+    await waitFor(() => expect(scrollTop).toBe(output.scrollHeight));
+    expect(screen.queryByTestId('terminal-scroll-to-bottom')).toBeNull();
+
+    // 用户上滚超过阈值：暂停跟随并展示「回到底部」
+    scrollTop = 100;
+    fireEvent.scroll(output);
+    const backToBottom = await screen.findByTestId('terminal-scroll-to-bottom');
+
+    fireEvent.click(backToBottom);
+    expect(scrollTop).toBe(output.scrollHeight);
+    await waitFor(() => expect(screen.queryByTestId('terminal-scroll-to-bottom')).toBeNull());
+  });
+
+  it('T-TSW5b 输出区可键盘聚焦（role=log）', async () => {
+    render(<TerminalCard terminal={terminal()} />);
+    const output = (await screen.findByTestId('terminal-stream-output')) as HTMLDivElement;
+    expect(output.getAttribute('tabindex')).toBe('0');
+    expect(output.getAttribute('role')).toBe('log');
+    expect(output.getAttribute('aria-live')).toBe('off');
+    output.focus();
+    expect(document.activeElement).toBe(output);
+  });
+
+  it('cancelState=FAILED 且无本地失败回执时给出兜底原因与重试入口（刷新后场景）', () => {
+    render(<TerminalCard terminal={terminal({ cancelState: 'FAILED' })} onCancel={() => undefined} />);
+    expect(screen.getByTestId('terminal-cancel-error').textContent).toContain('中止未成功');
+    expect(screen.getByTestId('terminal-stop-button').textContent).toBe('重试停止');
   });
 });

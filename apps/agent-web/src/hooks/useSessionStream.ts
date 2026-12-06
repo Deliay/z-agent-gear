@@ -12,10 +12,6 @@ interface UseSessionStreamOptions {
   onMessage?: (message: unknown) => void;
   onHistory?: (messages: unknown[]) => void;
   onStatus?: (status: string) => void;
-  /** 只读终端状态快照（terminal:update） */
-  onTerminalUpdate?: (payload: unknown) => void;
-  /** 只读终端输出批次（terminal:output） */
-  onTerminalOutput?: (payload: unknown) => void;
   onError?: (error: Event) => void;
 }
 
@@ -26,8 +22,6 @@ export function useSessionStream({
   onMessage,
   onHistory,
   onStatus,
-  onTerminalUpdate,
-  onTerminalOutput,
   onError,
 }: UseSessionStreamOptions) {
   const [isConnected, setIsConnected] = useState(false);
@@ -66,10 +60,9 @@ export function useSessionStream({
             onStatus?.((data.data as { status: string }).status);
             break;
           case 'terminal:update':
-            onTerminalUpdate?.(data.data);
-            break;
           case 'terminal:output':
-            onTerminalOutput?.(data.data);
+            // 终端流由会话视图（SessionView 自建 EventSource + useSessionTerminals）消费；
+            // 节点活动摘要不渲染终端画面，避免形成「已支持」的假象。
             break;
           case 'heartbeat':
             // Keep-alive, no action needed
@@ -101,7 +94,7 @@ export function useSessionStream({
       eventSourceRef.current = null;
       setIsConnected(false);
     };
-  }, [sessionId, onMessage, onHistory, onStatus, onTerminalUpdate, onTerminalOutput, onError]);
+  }, [sessionId, onMessage, onHistory, onStatus, onError]);
 
   const disconnect = () => {
     eventSourceRef.current?.close();
