@@ -7,12 +7,14 @@
  */
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
 import mongoose from 'mongoose';
+import Redis from 'ioredis';
 import { createFrontUser } from '../support/front-users.js';
 
 export const AGENT_API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 export const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
 export const AGENT_API_BASE = AGENT_API_URL.replace(/\/graphql\/?$/, '');
 export const MONGODB_URI = process.env.MONGODB_URI;
+export const REDIS_URL = process.env.REDIS_URL;
 
 export const FEATURE_IDS_23 = [
   'session.load',
@@ -140,7 +142,7 @@ export async function createFreshController(token: string): Promise<FakeControll
   });
   const reg = await registered;
   const received: FakeController['received'] = [];
-  for (const event of ['acp:start', 'acp:fork', 'acp:set-title']) {
+  for (const event of ['acp:start', 'acp:fork', 'acp:set-title', 'acp:message']) {
     client.on(event, (data: Record<string, unknown>) => received.push({ event, data }));
   }
   return { controllerId: reg.controllerId, client, received };
@@ -164,13 +166,15 @@ export interface StartSessionOptions {
   externalSessionId?: string;
   unsupportedCapabilities?: string[];
   systemPrompt?: string;
+  /** 追加/覆盖 `acp:start:result` 字段（modes/currentModeId/currentModel/... 继承断言用）。 */
+  startResult?: Record<string, unknown>;
 }
 
 /**
- * 创建会话并完成 fake controller 启动应答。
- * 返回会话 id 与 fake 收到的 `acp:start` 载荷（用于 systemPrompt 断言）。
+ * 创建会话并等待 fake controller 收到 `acp:start`，但不回执启动结果。
+ * 供需要自行构造 `acp:start:result`（成功/失败/不应答）的用例使用。
  */
-export async function createStartedSession(
+export async function createPendingSession(
   token: string,
   controller: FakeController,
   options: StartSessionOptions = {},
@@ -195,6 +199,19 @@ export async function createStartedSession(
   if (startPayload.sessionId !== sessionId) {
     throw new Error(`acp:start sessionId mismatch: ${String(startPayload.sessionId)} != ${sessionId}`);
   }
+  return { sessionId, startPayload };
+}
+
+/**
+ * 创建会话并完成 fake controller 启动应答。
+ * 返回会话 id 与 fake 收到的 `acp:start` 载荷（用于 systemPrompt 断言）。
+ */
+export async function createStartedSession(
+  token: string,
+  controller: FakeController,
+  options: StartSessionOptions = {},
+): Promise<{ sessionId: string; startPayload: Record<string, unknown> }> {
+  const { sessionId, startPayload } = await createPendingSession(token, controller, options);
 
   controller.client.emit('acp:start:result', {
     requestId: startPayload.requestId,
@@ -204,6 +221,7 @@ export async function createStartedSession(
     modes: [],
     configOptions: [],
     capabilities: capabilitySnapshot(options.unsupportedCapabilities),
+    ...(options.startResult ?? {}),
   });
   await waitForSessionStatus(token, sessionId, 'idling');
   return { sessionId, startPayload };
@@ -234,9 +252,10 @@ export async function getSession(
   sessionId: string,
 ): Promise<Record<string, any> | null> {
   const res = await gqlRequest(
-    `query Session($id: ID!) {
+      `query Session($id: ID!) {
       session(id: $id) {
-        id status title externalSessionId forkedFromSessionId systemPrompt cwd
+        id userId status title externalSessionId forkedFromSessionId systemPrompt cwd
+        worktreePath currentModeId currentModelId archived
         plans { planId planType entries { content priority status } content path updatedAt }
       }
     }`,
@@ -309,38 +328,199 @@ export async function collectSseEvents(
   predicate: (event: Record<string, any>) => boolean,
   timeoutMs = 10000,
 ): Promise<Record<string, any>> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.body) throw new Error('SSE response has no body');
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error('SSE stream ended before matching event');
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() ?? '';
-      for (const chunk of chunks) {
-        for (const line of chunk.split('\n')) {
-          if (!line.startsWith('data: ')) continue;
-          try {
-            const event = JSON.parse(line.slice('data: '.length)) as Record<string, any>;
-            if (predicate(event)) return event;
-          } catch {
-            // ignore partial json
+  const events = await collectSseEventsUntil(url, (items) => items.some(predicate), timeoutMs);
+  return events.find(predicate)!;
+}
+
+/**
+ * 收集 SSE 事件直到 `isDone(events)` 成立；返回全部已收到事件（含初始 history/status）。
+ * 用于需要断言「事件序列/数量」或初始快照的场景。
+ */
+export function collectSseEventsUntil(
+  url: string,
+  isDone: (events: Array<Record<string, any>>) => boolean,
+  timeoutMs = 10000,
+): Promise<Array<Record<string, any>>> {
+  const abort = new AbortController();
+  const events: Array<Record<string, any>> = [];
+  let settled = false;
+  return new Promise((resolve, reject) => {
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      abort.abort();
+      fn();
+    };
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error(`SSE timeout waiting for condition; events=${JSON.stringify(events)}`)));
+    }, timeoutMs);
+    void (async () => {
+      try {
+        const res = await fetch(url, { signal: abort.signal });
+        if (!res.body) throw new Error('SSE response has no body');
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (isDone(events)) finish(() => resolve(events));
+            else finish(() => reject(new Error(`SSE stream ended before condition; events=${JSON.stringify(events)}`)));
+            return;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const chunks = buffer.split('\n\n');
+          buffer = chunks.pop() ?? '';
+          for (const chunk of chunks) {
+            for (const line of chunk.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              try {
+                events.push(JSON.parse(line.slice('data: '.length)) as Record<string, any>);
+              } catch {
+                // ignore partial json
+              }
+            }
+          }
+          if (isDone(events)) {
+            finish(() => resolve(events));
+            return;
           }
         }
+      } catch (err) {
+        if (isDone(events)) finish(() => resolve(events));
+        else finish(() => reject(err));
       }
-    }
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
+    })();
+  });
 }
 
 export function sessionStreamUrl(sessionId: string, token: string): string {
   return `${AGENT_API_BASE}/api/session/${sessionId}/stream?token=${encodeURIComponent(token)}`;
+}
+
+export interface RedisWatcher {
+  events: Array<Record<string, any>>;
+  waitFor: (predicate: (event: Record<string, any>) => boolean, timeoutMs?: number) => Promise<Record<string, any>>;
+  close: () => Promise<void>;
+}
+
+/**
+ * 订阅 Redis 通道并收集事件（用于 `session:plan` / `session:message` / `session:status` 断言）。
+ * Aspire 自签 TLS：显式关闭证书校验。
+ */
+export async function watchRedis(channel: string): Promise<RedisWatcher> {
+  if (!REDIS_URL) throw new Error('REDIS_URL is required for Redis channel assertions');
+  const subscriber = new Redis(REDIS_URL, { tls: { rejectUnauthorized: false } });
+  const events: Array<Record<string, any>> = [];
+  subscriber.on('message', (_channel, message) => {
+    try {
+      events.push(JSON.parse(message) as Record<string, any>);
+    } catch {
+      // ignore malformed payload
+    }
+  });
+  await subscriber.subscribe(channel);
+  return {
+    events,
+    async waitFor(predicate, timeoutMs = 10000) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const hit = events.find(predicate);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error(
+        `Redis "${channel}" timeout; events=${JSON.stringify(events)}`,
+      );
+    },
+    async close() {
+      try {
+        await subscriber.quit();
+      } catch {
+        // ignore close errors
+      }
+    },
+  };
+}
+
+export interface SessionDoc {
+  _id: unknown;
+  status?: string;
+  title?: string;
+  externalSessionId?: string | null;
+  forkedFromSessionId?: unknown;
+  workspaceId?: unknown;
+  controllerWorkspaceId?: unknown;
+  systemPrompt?: string | null;
+  currentModeId?: string;
+  currentModelId?: string;
+  [key: string]: unknown;
+}
+
+export async function findSessionDoc(sessionId: string): Promise<SessionDoc | null> {
+  const db = await connectDb();
+  return db.connection.db!
+    .collection('sessions')
+    .findOne({ _id: new mongoose.Types.ObjectId(sessionId) }) as Promise<SessionDoc | null>;
+}
+
+/** 查询用户会话列表（用于标题/无残留一致性断言）。 */
+export async function listSessions(
+  token: string,
+  controllerId?: string,
+): Promise<Array<Record<string, any>>> {
+  return (
+    await gql<{ sessions: Array<Record<string, any>> }>(
+      `query Sessions($controllerId: ID) { sessions(controllerId: $controllerId) { id title status forkedFromSessionId } }`,
+      controllerId ? { controllerId } : {},
+      token,
+    )
+  ).sessions;
+}
+
+/** 发送用户消息（分叉后独立续聊断言）。 */
+export async function sendSessionMessage(
+  token: string,
+  sessionId: string,
+  content: string,
+): Promise<Record<string, any>> {
+  return (
+    await gql<{ sendSessionMessage: Record<string, any> }>(
+      `mutation Send($sessionId: ID!, $content: String!) {
+        sendSessionMessage(sessionId: $sessionId, content: $content) { id type content }
+      }`,
+      { sessionId, content },
+      token,
+    )
+  ).sendSessionMessage;
+}
+
+/** 轮询直到函数返回真值；超时抛出带最后状态的错误。 */
+export async function waitUntil<T>(
+  fn: () => Promise<T | null | undefined | false>,
+  label: string,
+  timeoutMs = 10000,
+  intervalMs = 150,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last) return last;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`${label} timeout; last=${JSON.stringify(last)}`);
+}
+
+/** 解析 Redis/SSE 中 JSON 字符串承载的 message.content。 */
+export function parseContent(value: unknown): Record<string, any> {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as Record<string, any>;
+    } catch {
+      return {};
+    }
+  }
+  return (value ?? {}) as Record<string, any>;
 }
