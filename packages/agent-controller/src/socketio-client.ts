@@ -1308,6 +1308,11 @@ export function connectToServer(
             type = 'text';
             title = update.title ?? title;
             break;
+          // 只读终端流不落 acpmessages（Issue #682 / D2）：历史回放中的终端事件
+          // 不作为对话消息导入，避免消息流污染；实时终端状态由 acp:terminal:* 独立通道承载。
+          case 'terminal_update':
+          case 'terminal_output_chunk':
+            continue;
           case 'usage_update':
           case 'config_option_update':
           case 'current_mode_update':
