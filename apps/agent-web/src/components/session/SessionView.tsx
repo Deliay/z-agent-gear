@@ -23,12 +23,15 @@ import {
   ARCHIVE_SESSION,
   AUTHENTICATE_ACP_SESSION,
   LOGOUT_ACP_SESSION,
+  FORK_SESSION,
+  UPDATE_SESSION_TITLE,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
   GetSessionQuery,
   GetSessionMessagesQuery,
   GetControllersQuery,
+  GetSessionsQuery,
   ResumeSessionMutation,
   SetSessionConfigOptionMutation,
   DeleteHistorySessionMutation,
@@ -37,11 +40,14 @@ import type {
   ModelAccessMode,
   SessionConfigOptionData,
   SessionReadOnlyReason,
+  SessionPlanData,
   GetSessionInteractionsQuery,
   SessionInteractionEventPayload,
   AuthMethodInfoData,
   AuthenticateAcpSessionMutation,
   LogoutAcpSessionMutation,
+  ForkSessionMutation,
+  UpdateSessionTitleMutation,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
@@ -78,6 +84,19 @@ interface AcpMessage {
 }
 
 const RESUME_TIMEOUT_MS = 30000;
+
+/** 分叉失败的用户可读文案；Agent/服务端原始错误码不直接透出 */
+const FORK_ERROR_MESSAGES: Record<string, string> = {
+  FORK_UNSUPPORTED: '当前 Agent 不支持会话分叉',
+  FORK_SOURCE_UNAVAILABLE: '分叉源会话不可用，请重试',
+  'Session not found': '分叉源会话不存在或无权访问',
+  'session is ended': '会话已结束，无法分叉',
+};
+
+function getForkErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return FORK_ERROR_MESSAGES[message] ?? '分叉会话失败，请重试';
+}
 
 /**
  * 断连恢复后自动发送的工作流继续提示词（对齐 orchestrator FALLBACK_PROMPT 语义）：
@@ -124,10 +143,15 @@ interface SessionViewProps {
   sessionId: string;
   /** 会话删除/归档后的返回列表回调（路由页用于跳转回 /sessions） */
   onDeleted?: () => void;
+  /** 分叉成功后跳转新会话（缺省整页跳转 /sessions/<id>） */
+  onForked?: (sessionId: string) => void;
 }
 
-export default function SessionView({ sessionId: id, onDeleted }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked }: SessionViewProps) {
   const [messages, setMessages] = useState<AcpMessage[]>([]);
+  // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
+  const [plans, setPlans] = useState<SessionPlanData[]>([]);
+  const [forking, setForking] = useState(false);
   const [status, setStatus] = useState<string>('connecting');
   const [sending, setSending] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -372,6 +396,17 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
 
+  // 分叉来源标题（仅分叉会话）；源会话不可读时降级为「分叉自 会话」徽标
+  const forkedFromSessionId = sessionData?.session?.forkedFromSessionId ?? null;
+  const { data: forkedFromData } = useQuery<GetSessionQuery>(GET_SESSION, {
+    variables: { id: forkedFromSessionId },
+    skip: !forkedFromSessionId,
+    fetchPolicy: 'cache-first',
+  });
+  const forkedFromTitle = forkedFromSessionId
+    ? (forkedFromData?.session?.title ?? null)
+    : null;
+
   /** SSE 状态事件里的 availableModels 是 controller 原文（无来源字段）；合并时保留 GraphQL 推断结果 */
   const mergeModelSources = useCallback(
     (incoming: AgentModelInfoData[]): void => {
@@ -405,6 +440,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [archiveSession] = useMutation(ARCHIVE_SESSION);
   const [authenticateAcpSession] = useMutation<AuthenticateAcpSessionMutation>(AUTHENTICATE_ACP_SESSION);
   const [logoutAcpSession] = useMutation<LogoutAcpSessionMutation>(LOGOUT_ACP_SESSION);
+  const [forkSessionMutation] = useMutation<ForkSessionMutation>(FORK_SESSION);
+  const [updateSessionTitleMutation] = useMutation<UpdateSessionTitleMutation>(UPDATE_SESSION_TITLE);
 
   const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
     if (!id || parts.length === 0) return;
@@ -431,6 +468,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     if (sessionData?.session && !initializedRef.current) {
       initializedRef.current = true;
       setStatus(sessionData.session.status);
+      setPlans(sessionData.session.plans ?? []);
       if (sessionData.session.modes) setModes(sessionData.session.modes as AgentModeData[]);
       if (sessionData.session.currentModeId) setCurrentModeId(sessionData.session.currentModeId);
       if (sessionData.session.availableModels) setAvailableModels(sessionData.session.availableModels as AgentModelInfoData[]);
@@ -593,6 +631,26 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
             { query: GET_SESSION, variables: { id } },
             (previous) => (previous?.session ? { ...previous, session: { ...previous.session, title } } : previous),
           );
+        }
+      } else if (data.type === 'plan:changed') {
+        // 计划新增/更新：SessionPlan 全量状态原位替换（不闪烁、实时与刷新一致）
+        const plan = data.data?.plan as SessionPlanData | undefined;
+        if (plan?.planId) {
+          setPlans((prev) => {
+            const index = prev.findIndex((item) => item.planId === plan.planId);
+            if (index >= 0) {
+              const next = [...prev];
+              next[index] = plan;
+              return next;
+            }
+            return [...prev, plan];
+          });
+        }
+      } else if (data.type === 'plan:removed') {
+        // 计划移除：幂等收敛（未知 planId 无副作用）
+        const planId = typeof data.data?.planId === 'string' ? data.data.planId : '';
+        if (planId) {
+          setPlans((prev) => prev.filter((item) => item.planId !== planId));
         }
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
@@ -997,6 +1055,65 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     }
   };
 
+  const handleForkSession = async () => {
+    if (!id || forking) return;
+    setForking(true);
+    try {
+      const { data } = await forkSessionMutation({
+        variables: { input: { sessionId: id } },
+        // 新分叉会话需即时出现在侧边栏（首页聚合为列表唯一数据源）
+        refetchQueries: [{ query: HOME_OVERVIEW }],
+      });
+      const newSessionId = data?.forkSession?.session?.id;
+      if (!newSessionId) return;
+      toast.success('已创建分叉会话');
+      if (onForked) {
+        onForked(newSessionId);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(`/sessions/${newSessionId}`);
+      }
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to fork session');
+      toast.error(getForkErrorMessage(error));
+    } finally {
+      setForking(false);
+    }
+  };
+
+  /**
+   * 顶栏就地改名：平台即时生效，返回 Agent 归一化后的标题（可能被 trim/截断）。
+   * 同步失败不阻断平台改名（后端仅告警），因此 syncedToAgent=false 不视为错误。
+   */
+  const handleRenameTitle = async (title: string): Promise<{ title: string; syncedToAgent: boolean } | null> => {
+    if (!id) return null;
+    const { data } = await updateSessionTitleMutation({
+      variables: { input: { sessionId: id, title } },
+      // 侧边栏会话列表唯一数据源为首页聚合（15s 轮询），改名后主动刷新保证即时一致
+      refetchQueries: [{ query: HOME_OVERVIEW }, { query: GET_SESSIONS }],
+    });
+    const payload = data?.updateSessionTitle;
+    if (!payload?.session) return null;
+    client.cache.updateQuery<GetSessionQuery>(
+      { query: GET_SESSION, variables: { id } },
+      (previous) => (previous?.session
+        ? { ...previous, session: { ...previous.session, title: payload.session.title } }
+        : previous),
+    );
+    // 会话列表即时反映改名（顶栏由 GET_SESSION 收敛，列表由 GET_SESSIONS 收敛）
+    client.cache.updateQuery<GetSessionsQuery>(
+      { query: GET_SESSIONS },
+      (previous) => (previous?.sessions
+        ? {
+            ...previous,
+            sessions: previous.sessions.map((item) => (
+              item.id === id ? { ...item, title: payload.session.title } : item
+            )),
+          }
+        : previous),
+    );
+    return { title: payload.session.title ?? title, syncedToAgent: payload.syncedToAgent };
+  };
+
   return (
     <div
       className="flex h-full min-h-0 min-w-0 flex-col"
@@ -1051,6 +1168,11 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         onAuthenticate={handleAuthenticate}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
         archiving={archiving}
+        onRenameTitle={readOnly ? undefined : handleRenameTitle}
+        onFork={readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
+        forking={forking}
+        forkedFromSessionId={forkedFromSessionId}
+        forkedFromTitle={forkedFromTitle}
         splitMode={splitMode}
         onSplitModeChange={handleSplitModeChange}
         live={live}
@@ -1089,6 +1211,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         <div className="flex min-h-0 min-w-0 flex-col">
           <MessageList
             messages={messages}
+            plans={plans}
             interactions={interactions}
             onInteractionResponded={() => void refetchInteractions()}
             sseLoading={sseLoading}

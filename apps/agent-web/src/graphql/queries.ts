@@ -74,6 +74,34 @@ export const GET_MODELS_BY_PROVIDER = gql`
   }
 `
 
+/**
+ * 新建会话表单的能力门控探测：按控制器 + ACP 服务取最近会话的能力快照。
+ * 仅拉取能力相关最小字段，不改变既有会话列表查询载荷。
+ */
+export const GET_SESSION_CAPABILITY_SNAPSHOTS = gql`
+  query GetSessionCapabilitySnapshots($controllerId: ID) {
+    sessions(controllerId: $controllerId) {
+      id
+      controllerId
+      acpServerType
+      updatedAt
+      features {
+        id
+        status
+        detail
+      }
+      agentCapabilities {
+        protocolVersion
+        features {
+          id
+          status
+          detail
+        }
+      }
+    }
+  }
+`
+
 export const GET_SESSIONS = gql`
   query GetSessions {
     sessions {
@@ -194,6 +222,21 @@ export const GET_SESSION = gql`
         status
         detail
       }
+      # 多计划独立存储（sessionplans）：刷新直读，不依赖历史消息加载
+      plans {
+        planId
+        planType
+        entries {
+          content
+          priority
+          status
+        }
+        content
+        path
+        updatedAt
+      }
+      forkedFromSessionId
+      systemPrompt
       promptCapabilities {
         image
         audio

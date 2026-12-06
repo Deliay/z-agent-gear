@@ -31,6 +31,8 @@ export interface HostsPanelProps {
     modeId?: string,
     modelId?: string,
     customMcpServerIds?: string[],
+    /** 第 11 参：系统提示词（trim 后为空视为未填） */
+    systemPrompt?: string,
   ) => Promise<void>;
   onOpenNewSession: (controllerId: string) => void;
   onOpenGithubSetup: (controllerId: string) => void;
