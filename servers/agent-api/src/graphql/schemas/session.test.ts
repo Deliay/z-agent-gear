@@ -28,6 +28,45 @@ function contractAcpServerTypes(): string[] {
     .filter((line) => line && !line.startsWith('#'));
 }
 
+describe('SessionTerminal 契约对齐（Issue #682）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  it('契约包含 SessionTerminal 类型、三枚举与查询/取消字段', () => {
+    for (const token of [
+      'type SessionTerminal',
+      'type CancelSessionTerminalPayload',
+      'enum SessionTerminalStatus',
+      'enum SessionTerminalCancelState',
+      'enum SessionTerminalCancelErrorCode',
+      'sessionTerminals(sessionId: ID!): [SessionTerminal!]!',
+      'cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!',
+    ]) {
+      expect(contract).toContain(token);
+    }
+  });
+
+  it('agent-api 手写 schema 与契约同现', () => {
+    const document = parse(sessionTypeDefs);
+    const names = document.definitions
+      .filter((definition) => 'name' in definition && definition.name)
+      .map((definition) => (definition as { name: { value: string } }).name.value);
+    for (const name of [
+      'SessionTerminal',
+      'CancelSessionTerminalPayload',
+      'SessionTerminalStatus',
+      'SessionTerminalCancelState',
+      'SessionTerminalCancelErrorCode',
+    ]) {
+      expect(names).toContain(name);
+    }
+    expect(sessionTypeDefs).toContain('sessionTerminals(sessionId: ID!): [SessionTerminal!]!');
+    expect(sessionTypeDefs).toContain('cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!');
+  });
+});
+
 describe('AcpServerType 枚举契约对齐', () => {
   it('contracts/agent-session.graphql 含 deepseek_harness', () => {
     expect(contractAcpServerTypes()).toContain('deepseek_harness');

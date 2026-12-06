@@ -135,4 +135,14 @@
 
 - 发布方经共享模块 `publishJson`（`packages/observability`）统一注入；**消费者必须容忍 `_meta` 缺失**（历史报文兼容）。
 - `_meta` 为平台保留位，不得与业务字段冲突；消费方不得把 `_meta` 转发进 ACP payload。
-- 受影响频道清单：`session:command`、`session:message`、`session:status`、`permission:*`、`elicitation:*`、`harness:login:*`、`mcp:*`、`pr:check-run`。
+- 受影响频道清单：`session:command`、`session:message`、`session:status`、`session:terminal`、`permission:*`、`elicitation:*`、`harness:login:*`、`mcp:*`、`pr:check-run`。
+
+## 8. 关联平台频道（只读终端流，Issue #682）
+
+本文件仅定义 MCP 转发频道；下列平台频道与 MCP 转发共用 Redis Pub/Sub 骨架，不改变本协议：
+
+| 名称 | 方向 | 载荷 |
+|------|------|------|
+| `session:terminal` | controller-api → agent-api | `{sessionId, type:'update'\\|'output'\\|'cancel-result', ...}`：`update` 携带归一化全量快照；`output` 携带 `{terminalId, seq, chunks, droppedBytes?}`；`cancel-result` 携带 `{terminalId, requestId, success, errorCode?, message?}` |
+| `session:command`（新增 type） | agent-api → controller-api | `{type:'acp:terminal:cancel', sessionId, terminalId, requestId}`（白名单字段） |
+| `session:terminal:cancel:result:{requestId}`（结果键） | controller-api → agent-api | 结果 JSON（EX 30），供 `cancelSessionTerminal` Mutation 等待器读取 |

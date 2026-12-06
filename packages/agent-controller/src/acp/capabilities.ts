@@ -74,6 +74,7 @@ const PLATFORM_SUPPORT: Record<string, PlatformSupport> = {
   'elicitation.url': 'full',
   'providers.manage': 'full',
   'subagents.native': 'full',
+  'terminal.stream': 'full',
 };
 
 /** 固定展示顺序（与实现计划裁决 R1 表格逐项一致） */
@@ -102,6 +103,7 @@ export const FEATURE_IDS = [
   'elicitation.url',
   'providers.manage',
   'subagents.native',
+  'terminal.stream',
 ] as const;
 
 /** Agent 未声明时展示的字段路径 */
@@ -130,6 +132,7 @@ const SOURCE_FIELD: Record<string, string> = {
   'elicitation.url': 'clientCapabilities.elicitation.url',
   'providers.manage': 'agentCapabilities.providers',
   'subagents.native': 'agentCapabilities.subagents',
+  'terminal.stream': 'protocolVersion=2（v2 baseline）',
 };
 
 const PLATFORM_LIMITATION: Partial<Record<string, string>> = {
@@ -225,6 +228,8 @@ function declaredMapV1(input: NormalizeCapabilitiesInput): Record<string, Declar
     'providers.manage': { declared: false },
     // v1：Agent 声明 `agentCapabilities.subagents`（非空对象，含 `{}`）即支持原生子会话
     'subagents.native': { declared: isTruthyCapability(caps?.subagents) },
+    // ACP v1 无终端流：恒未声明
+    'terminal.stream': { declared: false },
   };
 }
 
@@ -272,6 +277,8 @@ function declaredMapV2(input: NormalizeCapabilitiesInput): Record<string, Declar
     'providers.manage': { declared: isTruthyCapability(caps?.providers) },
     // ACP v2 baseline 要求支持原生子会话（实际使用以 `subagent_update` 事件为准）
     'subagents.native': { declared: true },
+    // 终端流属 v2 baseline：声明 ⇔ protocolVersion === 2
+    'terminal.stream': { declared: true },
   };
 }
 
@@ -344,14 +351,14 @@ function buildSnapshot(
 }
 
 /**
- * 纯函数映射器：ACP v1 能力声明 → 24 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v1 能力声明 → 25 项 AgentCapabilitySnapshot。
  */
 export function extractV1Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(input, declaredMapV1(input));
 }
 
 /**
- * 纯函数映射器：ACP v2 能力声明 → 24 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v2 能力声明 → 25 项 AgentCapabilitySnapshot。
  */
 export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(
@@ -361,7 +368,7 @@ export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentC
 }
 
 /**
- * 归一化能力快照。输出固定 24 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
+ * 归一化能力快照。输出固定 25 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
  */
 export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return input.protocolVersion === 2

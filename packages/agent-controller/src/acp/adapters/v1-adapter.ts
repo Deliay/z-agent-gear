@@ -12,6 +12,7 @@ import type {
   AcpResumeSessionParams,
   AcpSessionInitResult,
   AcpSetConfigOptionParams,
+  AcpTerminalCancelResult,
   GatewayProviderEntry,
   SessionConfigOptionData,
 } from './types.js';
@@ -258,6 +259,11 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
   async cancelSession(sessionId: string): Promise<void> {
     const conn = this.requireConnection();
     await conn.agent.notify(acp.methods.agent.session.cancel, { sessionId });
+  }
+
+  async cancelTerminal(_sessionId: string, _terminalId: string): Promise<AcpTerminalCancelResult> {
+    // ACP v1 无终端流能力；恒返回不支持语义（不触发终端回调）。
+    return { accepted: false, errorCode: 'TERMINAL_NOT_CANCELLABLE' };
   }
 
   async closeSession(sessionId: string): Promise<void> {

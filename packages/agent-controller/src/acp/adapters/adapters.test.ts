@@ -206,7 +206,7 @@ describe('AcpV2Adapter', () => {
     sendUpdate({ sessionUpdate: 'compaction_update', compactionId: 'c1', status: 'in_progress' });
     sendUpdate({ sessionUpdate: 'notice', severity: 'info', title: 'info' });
     // 其余 extension / unknown variants — must be silently swallowed
-    sendUpdate({ sessionUpdate: 'terminal_update', terminalId: 'term1' });
+    sendUpdate({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term1', data: 'YQ==' });
     sendUpdate({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term1', data: 'YQ==' });
     sendUpdate({ sessionUpdate: '_vendor_custom', foo: 'bar' });
     sendUpdate({ sessionUpdate: 'future_unseen_variant', data: 123 });
@@ -277,6 +277,50 @@ describe('AcpV2Adapter', () => {
     expect(updates[0].scope).toEqual({ scopeSessionId: 's1' });
     expect(updates[1].scope).toEqual({ scopeSessionId: 'sub-1' });
     expect(updates[2].scope).toEqual({ scopeSessionId: 'sub-1' });
+    adapter.close();
+  });
+
+  it('T-TSA-TERM: v2 terminal 变体归一化为 canonical patch / 独立字节块上报，不进消息流', async () => {
+    const updates: unknown[] = [];
+    const terminalUpdates: unknown[] = [];
+    const terminalChunks: unknown[] = [];
+    const { stream, pushToClient } = createDuplexStream(() => {});
+    const adapter = new AcpV2Adapter(baseInitResult(2));
+    adapter.connect(stream, {
+      onUpdate: (u) => { updates.push(u); },
+      onStateUpdate: vi.fn(),
+      onTerminalUpdate: (patch) => { terminalUpdates.push(patch); },
+      onTerminalOutputChunk: (chunk) => { terminalChunks.push(chunk); },
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+
+    const sendUpdate = (update: Record<string, unknown>) =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 's1', update },
+      });
+
+    sendUpdate({
+      sessionUpdate: 'terminal_update',
+      terminalId: 'term1',
+      command: 'echo',
+      cwd: null,
+      capabilities: { cancel: {} },
+    });
+    sendUpdate({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term1', data: 'YQ==' });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(updates).toEqual([]);
+    expect(terminalUpdates).toEqual([{
+      terminalId: 'term1',
+      command: 'echo',
+      cwd: null,
+      capabilities: { cancel: {} },
+    }]);
+    expect(terminalChunks).toEqual([{ terminalId: 'term1', data: 'YQ==' }]);
     adapter.close();
   });
 

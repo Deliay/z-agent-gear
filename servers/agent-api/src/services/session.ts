@@ -4,6 +4,7 @@ import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionTerminal } from '../models/session-terminal.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
@@ -43,6 +44,16 @@ import { featuresFromSnapshot } from './agent-capabilities.js';
 const logger = rootLogger.child({ component: 'session' });
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
+/** 终端取消回执等待：200ms × 50 = 10s（D5/D3）。 */
+const TERMINAL_CANCEL_POLL_INTERVAL_MS = 200;
+const TERMINAL_CANCEL_POLL_ATTEMPTS = 50;
+const TERMINAL_CANCEL_ERROR_CODES = new Set([
+  'TERMINAL_NOT_FOUND',
+  'TERMINAL_ALREADY_EXITED',
+  'TERMINAL_NOT_CANCELLABLE',
+  'TERMINAL_CANCEL_REJECTED',
+  'CONTROLLER_UNAVAILABLE',
+]);
 
 /** 系统提示词上限（trim 后字符数；空串视为未填） */
 export const SYSTEM_PROMPT_MAX_LENGTH = 32_000;
@@ -1734,6 +1745,7 @@ export class SessionService {
       await SubagentNode.deleteMany({ sessionId: id });
       await SessionPlan.deleteMany({ sessionId: id });
       await SessionInteraction.deleteMany({ sessionId: id });
+      await SessionTerminal.deleteMany({ sessionId: id });
       await redis.del(`session:${id}:status`);
       return true;
     }
@@ -1751,6 +1763,137 @@ export class SessionService {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     return false;
+  }
+
+  async getSessionTerminals(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session) {
+      throw new Error('Session not found');
+    }
+    const terminals = await SessionTerminal.find({ sessionId })
+      .sort({ createdAt: 1 })
+      .lean();
+    return terminals.map((terminal) => this.mapTerminal(terminal as unknown as Record<string, unknown>));
+  }
+
+  /**
+   * 中止指定终端进程（terminal/cancel）：归属 + 写权限 + 预检 → session:command
+   * → 轮询 Redis 结果键（10s）→ CancelSessionTerminalPayload。业务失败不抛错。
+   */
+  async cancelSessionTerminal(
+    sessionId: string,
+    terminalId: string,
+    userId: string,
+  ): Promise<{
+    success: boolean;
+    errorCode: string | null;
+    message: string | null;
+    terminal: Record<string, unknown> | null;
+  }> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session) {
+      throw new Error('Session not found');
+    }
+    await this.assertControllerWritable(session, userId);
+
+    const terminal = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+    if (!terminal) return this.cancelTerminalFailure('TERMINAL_NOT_FOUND', 'terminal not found', null);
+    if (terminal.status === 'exited') {
+      return this.cancelTerminalFailure('TERMINAL_ALREADY_EXITED', 'terminal already exited', terminal as unknown as Record<string, unknown>);
+    }
+    if (!terminal.cancelable) {
+      return this.cancelTerminalFailure('TERMINAL_NOT_CANCELLABLE', 'terminal is not cancellable', terminal as unknown as Record<string, unknown>);
+    }
+
+    const requestId = `terminalcancel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await publish('session:command', {
+      type: 'acp:terminal:cancel',
+      sessionId,
+      terminalId,
+      requestId,
+    });
+
+    const redis = getRedisClient();
+    const resultKey = `session:terminal:cancel:result:${requestId}`;
+    for (let i = 0; i < TERMINAL_CANCEL_POLL_ATTEMPTS; i++) {
+      await new Promise((resolve) => setTimeout(resolve, TERMINAL_CANCEL_POLL_INTERVAL_MS));
+      const raw = await redis.get(resultKey);
+      if (!raw) continue;
+      let parsed: { success?: boolean; errorCode?: string; message?: string };
+      try {
+        parsed = JSON.parse(raw) as { success?: boolean; errorCode?: string; message?: string };
+      } catch {
+        break;
+      }
+      const current = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+      const mapped = current ? this.mapTerminal(current as unknown as Record<string, unknown>) : null;
+      if (parsed.success === true) {
+        return { success: true, errorCode: null, message: null, terminal: mapped };
+      }
+      const errorCode = typeof parsed.errorCode === 'string' && TERMINAL_CANCEL_ERROR_CODES.has(parsed.errorCode)
+        ? parsed.errorCode
+        : 'TERMINAL_CANCEL_REJECTED';
+      return {
+        success: false,
+        errorCode,
+        message: typeof parsed.message === 'string' ? parsed.message.slice(0, 200) : null,
+        terminal: mapped,
+      };
+    }
+
+    const current = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+    return {
+      success: false,
+      errorCode: 'CANCEL_TIMEOUT',
+      message: 'terminal cancel timed out',
+      terminal: current ? this.mapTerminal(current as unknown as Record<string, unknown>) : null,
+    };
+  }
+
+  private cancelTerminalFailure(
+    errorCode: string,
+    message: string,
+    terminal: Record<string, unknown> | null,
+  ): {
+    success: boolean;
+    errorCode: string;
+    message: string;
+    terminal: Record<string, unknown> | null;
+  } {
+    return {
+      success: false,
+      errorCode,
+      message,
+      terminal: terminal ? this.mapTerminal(terminal) : null,
+    };
+  }
+
+  private mapTerminal(doc: Record<string, unknown>): Record<string, unknown> {
+    const size = doc.size as { cols?: number | null; rows?: number | null } | null | undefined;
+    const hasSize = Boolean(size && (size.cols != null || size.rows != null));
+    const createdAt = doc.createdAt;
+    const updatedAt = doc.updatedAt;
+    return {
+      id: String(doc._id ?? doc.id ?? ''),
+      sessionId: String(doc.sessionId ?? ''),
+      terminalId: String(doc.terminalId ?? ''),
+      toolCallId: (doc.toolCallId as string | null | undefined) ?? null,
+      command: (doc.command as string | null | undefined) ?? null,
+      cwd: (doc.cwd as string | null | undefined) ?? null,
+      cols: hasSize ? (size?.cols ?? null) : null,
+      rows: hasSize ? (size?.rows ?? null) : null,
+      status: doc.status === 'exited' ? 'EXITED' : 'RUNNING',
+      exitCode: (doc.exitCode as number | null | undefined) ?? null,
+      signal: (doc.signal as string | null | undefined) ?? null,
+      cancelState: String(doc.cancelState ?? 'none').toUpperCase(),
+      cancelable: Boolean(doc.cancelable),
+      output: (doc.outputSnapshot as string | undefined) ?? '',
+      outputTruncated: Boolean(doc.outputTruncated),
+      outputBytes: Number(doc.outputBytes ?? 0),
+      seq: Number(doc.seq ?? 0),
+      createdAt: createdAt instanceof Date ? createdAt.toISOString() : String(createdAt ?? ''),
+      updatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : String(updatedAt ?? ''),
+    };
   }
 
   async getMessages(

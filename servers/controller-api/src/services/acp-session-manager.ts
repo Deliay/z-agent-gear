@@ -4,10 +4,19 @@ import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { Session } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionTerminal } from '../models/session-terminal.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
+import { acpPersistenceService } from './acp-persistence.js';
+import {
+  isValidTerminalId,
+  sanitizeTerminalChunk,
+  sanitizeTerminalPatch,
+  splitTerminalChunk,
+  type ControllerTerminalPatch,
+} from './terminal-payload.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { harnessLoginRegistry, type HarnessLoginRegistry } from './harness-login-registry.js';
 import {
@@ -37,8 +46,28 @@ const CONFIG_OPTION_ERROR_MAX_LENGTH = 200;
 const CONFIG_OPTION_ID_MAX_LENGTH = 200;
 // session_info_update title 上限（Agent 可控字符串，避免放大 Mongo 文档/SSE 载荷）
 const SESSION_INFO_TITLE_MAX_LENGTH = 200;
-// 能力快照落库体积上限（features 固定 24 项，raw 由 Agent 控制）
+// 能力快照落库体积上限（features 固定 25 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
+
+// 取消结果键 TTL。
+const TERMINAL_CANCEL_RESULT_TTL_SECONDS = 30;
+
+export type { ControllerTerminalPatch } from './terminal-payload.js';
+
+export interface ControllerTerminalOutput {
+  terminalId: string;
+  seq: number;
+  chunks: string[];
+  droppedBytes?: number;
+}
+
+export interface TerminalCancelResultPayload {
+  requestId: string;
+  sessionId: string;
+  terminalId: string;
+  success: boolean;
+  error?: { code?: string; message?: string };
+}
 
 // ── 原生 Subagent 子会话树（#681 Phase 2） ──
 const SUBAGENT_ID_MAX_LENGTH = 200;
@@ -244,6 +273,20 @@ export class ACPSessionManager {
   // Socket.IO 不等待 async 监听器完成，高频消息并发落库会导致 Redis publish 顺序 ≠ 到达顺序，
   // 进而造成 SSE 推送乱序（DB 按 _id 排序仍正确）。
   private messageQueues = new Map<string, Promise<void>>();
+  /** 终端事件串行队列：同一会话「落库 → 推送」按到达顺序执行。 */
+  private terminalQueues = new Map<string, Promise<void>>();
+  /**
+   * 在途终端取消请求：requestId → 来源归属。仅本服务发出的 requestId 且回执 controller
+   * 与请求归属一致时才允许写 cancelState / 结果键（防跨租户伪造回执）。
+   */
+  private pendingTerminalCancels = new Map<string, {
+    sessionId: string;
+    terminalId: string;
+    controllerId: string;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
+  /** 被拒的终端取消回执计数（告警/可观测）。 */
+  private rejectedTerminalCancelResults = 0;
   // 子会话 path 热路径缓存：scope 消息（含高频 chunk）逐条 findOne 会翻倍 DB 读；
   // 同 session 消息与 subagent_update 都经 messageQueues 串行，缓存与写路径同序更新。
   private subagentPaths = new Map<string, Map<string, string[]>>();
@@ -262,7 +305,7 @@ export class ACPSessionManager {
 
   /**
    * 能力快照落库前的体积防护：Agent 可控的 raw（_meta 任意 KV）不得无限放大 Mongo 文档。
-   * 超限时保留 24 项 features（固定体积），仅把 raw 替换为可诊断摘要。
+   * 超限时保留 25 项 features（固定体积），仅把 raw 替换为可诊断摘要。
    */
   private capCapabilitiesSnapshot(snapshot: unknown): unknown {
     try {
@@ -788,6 +831,15 @@ export class ACPSessionManager {
       ...(messageId ? { messageId } : {}),
       createdAt: (doc.createdAt as Date).toISOString(),
     });
+
+    // 终端与工具调用关联：工具调用内容含 {type:'terminal', terminalId} 时后到先补 SessionTerminal.toolCallId。
+    if ((sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update')
+      && typeof (rawContent as Record<string, unknown>).toolCallId === 'string') {
+      const toolCallId = (rawContent as Record<string, unknown>).toolCallId as string;
+      for (const terminalId of collectTerminalReferences(rawContent)) {
+        await acpPersistenceService.linkTerminalToolCall(sessionId, terminalId, toolCallId);
+      }
+    }
   }
 
   /**
@@ -1629,6 +1681,228 @@ export class ACPSessionManager {
   /** 会话终止/失败/断线时清除 MCP 归属记录 */
   private unregisterRelayOwner(sessionId: string): void {
     this.relayOwners.delete(sessionId);
+  }
+
+  private enqueueTerminal<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.terminalQueues.get(sessionId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(task);
+    const safeTail = run.then(() => undefined, () => undefined);
+    this.terminalQueues.set(sessionId, safeTail);
+    void safeTail.finally(() => {
+      if (this.terminalQueues.get(sessionId) === safeTail) {
+        this.terminalQueues.delete(sessionId);
+      }
+    });
+    return run;
+  }
+
+  /** `acp:terminal:update`：归属校验 + ingress 钳制 + patch upsert。 */
+  async handleControllerTerminalUpdate(
+    sessionId: string,
+    controllerId: string,
+    patch: ControllerTerminalPatch,
+  ): Promise<boolean> {
+    if (!this.sessionBelongsToController(sessionId, controllerId)) {
+      this.logger.warn({ sessionId, controllerId }, 'rejected terminal update from non-owner controller');
+      return false;
+    }
+    const sanitized = sanitizeTerminalPatch(patch);
+    if (!sanitized) return false;
+    if (sanitized.output?.truncated) {
+      this.logger.debug(
+        { sessionId, terminalId: sanitized.terminalId, bytes: sanitized.output.bytes },
+        'terminal output snapshot truncated to tail window',
+      );
+    }
+    await this.enqueueTerminal(sessionId, async () => {
+      if (sanitized.toolCallId === undefined) {
+        const linked = await acpPersistenceService.findToolCallIdForTerminal(sessionId, sanitized.terminalId);
+        if (linked) sanitized.toolCallId = linked;
+      }
+      await acpPersistenceService.upsertTerminalPatch(sessionId, sanitized);
+    });
+    return true;
+  }
+
+  /** `acp:terminal:output`：归属校验 + ingress 钳制 + 批次追加（发布与持久化解耦）。 */
+  async handleControllerTerminalOutput(
+    sessionId: string,
+    controllerId: string,
+    payload: ControllerTerminalOutput,
+  ): Promise<boolean> {
+    if (!this.sessionBelongsToController(sessionId, controllerId)) {
+      this.logger.warn({ sessionId, controllerId }, 'rejected terminal output from non-owner controller');
+      return false;
+    }
+    if (!payload || !isValidTerminalId(payload.terminalId)) {
+      return false;
+    }
+    const seq = Number(payload.seq);
+    if (!Number.isFinite(seq) || seq < 0) return false;
+
+    const chunks: string[] = [];
+    let droppedChunks = 0;
+    for (const chunk of Array.isArray(payload.chunks) ? payload.chunks : []) {
+      if (typeof chunk !== 'string' || chunk.length === 0) continue;
+      const bytes = sanitizeTerminalChunk(chunk);
+      if (!bytes) {
+        droppedChunks += 1;
+        continue;
+      }
+      chunks.push(...splitTerminalChunk(bytes));
+    }
+    if (droppedChunks > 0) {
+      this.logger.debug({ sessionId, terminalId: payload.terminalId, droppedChunks }, 'dropped oversize terminal chunks');
+    }
+    const droppedBytes = Number(payload.droppedBytes);
+    await this.enqueueTerminal(sessionId, () =>
+      acpPersistenceService.appendTerminalOutput(sessionId, {
+        terminalId: payload.terminalId,
+        seq,
+        chunks,
+        droppedBytes: Number.isFinite(droppedBytes) && droppedBytes > 0 ? droppedBytes : undefined,
+      }),
+    );
+    return true;
+  }
+
+  /** `session:command acp:terminal:cancel`：置 pending 并定向下发 controller。 */
+  async cancelSessionTerminal(params: { requestId: string; sessionId: string; terminalId: string }): Promise<void> {
+    const { requestId, sessionId, terminalId } = params;
+    if (typeof requestId !== 'string' || typeof sessionId !== 'string'
+      || sessionId.length === 0 || !isValidTerminalId(terminalId)) {
+      return;
+    }
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      await this.writeTerminalCancelResult(requestId, sessionId, terminalId, false, 'CONTROLLER_UNAVAILABLE', 'controller unavailable');
+      return;
+    }
+    const exists = await SessionTerminal.exists({ sessionId, terminalId });
+    if (!exists) {
+      await this.writeTerminalCancelResult(requestId, sessionId, terminalId, false, 'TERMINAL_NOT_FOUND', 'terminal not found');
+      return;
+    }
+    const marked = await acpPersistenceService.markTerminalCancelPending(sessionId, terminalId);
+    if (!marked) {
+      // 已 accepted 的重复取消：不回退终态，但仍按幂等重新下发（result 由后续 CAS 收敛）。
+      const existing = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+      if (!existing) {
+        await this.writeTerminalCancelResult(requestId, sessionId, terminalId, false, 'TERMINAL_NOT_FOUND', 'terminal not found');
+        return;
+      }
+      if (existing.status === 'exited') {
+        await this.writeTerminalCancelResult(requestId, sessionId, terminalId, false, 'TERMINAL_ALREADY_EXITED', 'terminal already exited');
+        return;
+      }
+      if (!existing.cancelable) {
+        await this.writeTerminalCancelResult(requestId, sessionId, terminalId, false, 'TERMINAL_NOT_CANCELLABLE', 'terminal is not cancellable');
+        return;
+      }
+    }
+    this.logger.info({ sessionId, terminalId, requestId }, 'terminal cancel requested');
+    this.trackTerminalCancel(requestId, sessionId, terminalId, session.controllerId);
+    session.controllerSocket.emit(
+      'acp:terminal:cancel',
+      withTraceMeta({ sessionId, terminalId, requestId }),
+    );
+  }
+
+  /** 登记在途取消请求；30s 后清理（与结果键 TTL 对齐），迟到回执不再被接受。 */
+  private trackTerminalCancel(
+    requestId: string,
+    sessionId: string,
+    terminalId: string,
+    controllerId: string,
+  ): void {
+    const previous = this.pendingTerminalCancels.get(requestId);
+    if (previous) clearTimeout(previous.timer);
+    const timer = setTimeout(() => {
+      this.pendingTerminalCancels.delete(requestId);
+    }, TERMINAL_CANCEL_RESULT_TTL_SECONDS * 1000);
+    timer.unref?.();
+    this.pendingTerminalCancels.set(requestId, { sessionId, terminalId, controllerId, timer });
+  }
+
+  /** `acp:terminal:cancel:result`：cancelState CAS 收敛 + 结果键 + 事件发布。 */
+  async handleTerminalCancelResult(
+    payload: TerminalCancelResultPayload,
+    controllerId: string,
+  ): Promise<boolean> {
+    if (!payload || typeof payload.requestId !== 'string' || typeof payload.sessionId !== 'string'
+      || typeof payload.terminalId !== 'string' || typeof controllerId !== 'string') {
+      return false;
+    }
+    const pending = this.pendingTerminalCancels.get(payload.requestId);
+    const isOwner = Boolean(
+      pending
+      && pending.sessionId === payload.sessionId
+      && pending.terminalId === payload.terminalId
+      && pending.controllerId === controllerId
+      && this.sessionBelongsToController(payload.sessionId, controllerId),
+    );
+    if (!pending || !isOwner) {
+      this.rejectedTerminalCancelResults += 1;
+      this.logger.warn(
+        {
+          requestId: payload.requestId,
+          sessionId: payload.sessionId,
+          terminalId: payload.terminalId,
+          controllerId,
+          rejectedTotal: this.rejectedTerminalCancelResults,
+        },
+        'rejected terminal cancel result (unknown request or non-owner controller)',
+      );
+      return false;
+    }
+    clearTimeout(pending.timer);
+    this.pendingTerminalCancels.delete(payload.requestId);
+
+    const success = payload.success === true;
+    const errorCode = success
+      ? undefined
+      : (typeof payload.error?.code === 'string' && payload.error.code.length > 0
+          ? payload.error.code.slice(0, 64)
+          : 'TERMINAL_CANCEL_REJECTED');
+    const message = typeof payload.error?.message === 'string'
+      ? payload.error.message.slice(0, 200)
+      : undefined;
+    await this.enqueueTerminal(payload.sessionId, async () => {
+      await acpPersistenceService.finishTerminalCancel(
+        payload.sessionId,
+        payload.terminalId,
+        success,
+        errorCode,
+        message,
+      );
+      await this.writeTerminalCancelResult(
+        payload.requestId,
+        payload.sessionId,
+        payload.terminalId,
+        success,
+        errorCode,
+        message,
+      );
+    });
+    this.logger.info({ sessionId: payload.sessionId, terminalId: payload.terminalId, success }, 'terminal cancel result');
+    return true;
+  }
+
+  private async writeTerminalCancelResult(
+    requestId: string,
+    sessionId: string,
+    terminalId: string,
+    success: boolean,
+    errorCode?: string,
+    message?: string,
+  ): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(
+      `session:terminal:cancel:result:${requestId}`,
+      JSON.stringify({ success, sessionId, terminalId, ...(errorCode ? { errorCode } : {}), ...(message ? { message } : {}) }),
+      'EX',
+      TERMINAL_CANCEL_RESULT_TTL_SECONDS,
+    );
   }
 
   async cancelGeneration(sessionId: string): Promise<boolean> {
@@ -2658,6 +2932,20 @@ export class ACPSessionManager {
       this.logger.error({ controllerId, err: error }, 'failed to reconcile controller');
     }
   }
+}
+
+function collectTerminalReferences(value: unknown, out: Set<string> = new Set()): Set<string> {
+  if (Array.isArray(value)) {
+    for (const item of value) collectTerminalReferences(item, out);
+    return out;
+  }
+  if (!value || typeof value !== 'object') return out;
+  const record = value as Record<string, unknown>;
+  if (record.type === 'terminal' && typeof record.terminalId === 'string' && record.terminalId.length > 0) {
+    out.add(record.terminalId);
+  }
+  for (const item of Object.values(record)) collectTerminalReferences(item, out);
+  return out;
 }
 
 export const acpSessionManager = new ACPSessionManager();

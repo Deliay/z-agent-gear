@@ -22,6 +22,12 @@ vi.mock('../models/session-interaction.js', () => ({
   },
 }));
 
+vi.mock('../models/session-terminal.js', () => ({
+  SessionTerminal: {
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/subagent-node.js', () => ({
   SubagentNode: {
     deleteMany: vi.fn(),
@@ -54,6 +60,7 @@ import { sessionImportService } from './session-import.js';
 import { sessionService } from './session.js';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -331,6 +338,7 @@ describe('SessionImportService', () => {
 
       expect(Session.deleteOne).toHaveBeenCalledWith({ _id: 'sess-1', userId: 'user-1' });
       expect(AcpMessage.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+      expect(SessionTerminal.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"type":"acp:delete-history-session"'));
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"externalSessionId":"hist-1"'));
       expect(mockRedis.publish).toHaveBeenCalledWith('session:command', expect.stringContaining('"cwd":"/home/user/project"'));

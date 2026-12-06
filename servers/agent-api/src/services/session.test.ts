@@ -47,6 +47,14 @@ vi.mock('../models/acp-message.js', () => ({
   },
 }));
 
+vi.mock('../models/session-terminal.js', () => ({
+  SessionTerminal: {
+    find: vi.fn(() => ({ sort: vi.fn(() => ({ lean: vi.fn(async () => []) })) })),
+    findOne: vi.fn(() => ({ lean: vi.fn(async () => null) })),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/subagent-node.js', () => ({
   SubagentNode: {
     find: vi.fn(),
@@ -183,6 +191,7 @@ const { sessionService, resolveInitialMcpServerIds, resolveInitialCustomMcpServe
 childSpy.mockRestore();
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionTerminal } from '../models/session-terminal.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
@@ -4213,6 +4222,134 @@ describe('SessionService.addMessage parts', () => {
   });
 });
 
+
+describe('SessionService 只读终端流（T-TSG1~3）', () => {
+  const terminalDoc = (overrides: Record<string, unknown> = {}) => ({
+    _id: oid('term-1'),
+    sessionId: oid('sess-1'),
+    terminalId: 'term-1',
+    toolCallId: null,
+    command: 'cargo test',
+    cwd: '/home/user/project',
+    size: {},
+    status: 'running',
+    exitCode: null,
+    signal: null,
+    cancelState: 'none',
+    cancelable: true,
+    outputSnapshot: Buffer.from('hello').toString('base64'),
+    outputTruncated: false,
+    outputBytes: 5,
+    seq: 2,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-01-01T00:00:00Z'),
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(mockSessionDoc({
+      status: 'ended',
+      controllerWorkspaceId: oid('ws-1'),
+    })));
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery({ _id: 'ctrl-1', type: 'local' }));
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: 'ws-1' } as never);
+    vi.mocked(SessionTerminal.find).mockReturnValue({
+      sort: vi.fn(() => ({ lean: vi.fn(async () => [terminalDoc()]) })),
+    } as never);
+  });
+
+  it('T-TSG1 归属校验：非本人会话查询/取消拒绝', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(null));
+
+    await expect(sessionService.getSessionTerminals('sess-1', 'other-user')).rejects.toThrow(
+      'Session not found',
+    );
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'other-user'),
+    ).rejects.toThrow('Session not found');
+    expect(SessionTerminal.findOne).not.toHaveBeenCalled();
+  });
+
+  it('T-TSG2 取消预检：不存在 / 已退出 / 不可取消均不发布命令', async () => {
+    vi.mocked(SessionTerminal.findOne).mockReturnValue(leanQuery(null));
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).resolves.toMatchObject({ success: false, errorCode: 'TERMINAL_NOT_FOUND' });
+
+    vi.mocked(SessionTerminal.findOne).mockReturnValue(leanQuery(terminalDoc({
+      status: 'exited',
+      cancelable: false,
+    })));
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).resolves.toMatchObject({ success: false, errorCode: 'TERMINAL_ALREADY_EXITED' });
+
+    vi.mocked(SessionTerminal.findOne).mockReturnValue(leanQuery(terminalDoc({
+      cancelable: false,
+    })));
+    await expect(
+      sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1'),
+    ).resolves.toMatchObject({ success: false, errorCode: 'TERMINAL_NOT_CANCELLABLE' });
+
+    expect(mockRedis.publish).not.toHaveBeenCalledWith(
+      'session:command',
+      expect.stringContaining('acp:terminal:cancel'),
+    );
+  });
+
+  it('T-TSG3 取消回执超时返回 CANCEL_TIMEOUT（10s）', async () => {
+    vi.useFakeTimers();
+    vi.mocked(SessionTerminal.findOne).mockReturnValue(leanQuery(terminalDoc()));
+    vi.mocked(mockRedis.get).mockResolvedValue(null);
+
+    const promise = sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1');
+    await vi.advanceTimersByTimeAsync(11000);
+    const result = await promise;
+
+    expect(result).toMatchObject({ success: false, errorCode: 'CANCEL_TIMEOUT' });
+    expect(mockRedis.publish).toHaveBeenCalledWith(
+      'session:command',
+      expect.stringContaining('acp:terminal:cancel'),
+    );
+    expect(mockRedis.get).toHaveBeenCalledWith(
+      expect.stringMatching(/^session:terminal:cancel:result:terminalcancel_/),
+    );
+    vi.useRealTimers();
+  });
+
+  it('T-TSG4 快照查询透出大写枚举且 size 空对象归一化为 null', async () => {
+    const terminals = await sessionService.getSessionTerminals('sess-1', 'user-1');
+    expect(terminals[0]).toMatchObject({
+      terminalId: 'term-1',
+      status: 'RUNNING',
+      cancelState: 'NONE',
+      cols: null,
+      rows: null,
+      output: Buffer.from('hello').toString('base64'),
+      outputBytes: 5,
+      seq: 2,
+    });
+  });
+
+  it('T-TSG5 取消成功读取结果键并返回 ACCEPTED 终态', async () => {
+    const accepted = terminalDoc({ cancelState: 'accepted' });
+    vi.mocked(SessionTerminal.findOne)
+      .mockReturnValueOnce(leanQuery(terminalDoc()))
+      .mockReturnValueOnce(leanQuery(accepted));
+    vi.mocked(mockRedis.get).mockResolvedValue(JSON.stringify({
+      success: true,
+      sessionId: 'sess-1',
+      terminalId: 'term-1',
+    }));
+
+    const result = await sessionService.cancelSessionTerminal('sess-1', 'term-1', 'user-1');
+    expect(result).toMatchObject({ success: true, errorCode: null, message: null });
+    expect(result.terminal).toMatchObject({ cancelState: 'ACCEPTED' });
+  });
+});
+
 describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -4446,5 +4583,6 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
     await sessionService.delete('sess-1', 'user-1');
 
     expect(SessionPlan.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+
   });
 });

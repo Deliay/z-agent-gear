@@ -49,6 +49,59 @@ enum AcpMessageType {
   permission_request
 }
 
+# ---------- 只读终端流（SessionTerminal，Agent 自托管；不走 acpmessages） ----------
+
+enum SessionTerminalStatus {
+  RUNNING
+  EXITED
+}
+
+enum SessionTerminalCancelState {
+  NONE
+  PENDING
+  ACCEPTED
+  FAILED
+}
+
+enum SessionTerminalCancelErrorCode {
+  TERMINAL_NOT_FOUND
+  TERMINAL_ALREADY_EXITED
+  TERMINAL_NOT_CANCELLABLE
+  TERMINAL_CANCEL_REJECTED
+  CANCEL_TIMEOUT
+  CONTROLLER_UNAVAILABLE
+}
+
+# 只读终端（Agent 自托管；输出快照为 base64 字节，保真承载可能被切断的 UTF-8/ANSI）
+type SessionTerminal {
+  id: ID!
+  sessionId: ID!
+  terminalId: String!
+  toolCallId: String
+  command: String
+  cwd: String
+  cols: Int
+  rows: Int
+  status: SessionTerminalStatus!
+  exitCode: Int
+  signal: String
+  cancelState: SessionTerminalCancelState!
+  cancelable: Boolean!
+  output: String!
+  outputTruncated: Boolean!
+  outputBytes: Int!
+  seq: Int!
+  createdAt: String!
+  updatedAt: String!
+}
+
+type CancelSessionTerminalPayload {
+  success: Boolean!
+  errorCode: SessionTerminalCancelErrorCode
+  message: String
+  terminal: SessionTerminal
+}
+
 enum PermissionOptionKind {
   allow_once
   allow_always
@@ -495,7 +548,7 @@ type Session {
   modelAccessMode: ModelAccessMode
   # 能力快照（会话初始化时协商结果；旧会话为 null）
   agentCapabilities: AgentCapabilitySnapshot
-  # 能力清单（由快照归一化，24 项；无快照返回空数组）
+  # 能力清单（由快照归一化，25 项；无快照返回空数组）
   features: [AgentFeatureSupport!]!
   # 当前计划集合（多计划独立存储；刷新直读，不依赖 history 历史加载）
   plans: [SessionPlan!]!
@@ -751,6 +804,8 @@ type Query {
   sessionFileContent(sessionId: ID!, path: String!): SessionFileContent!
   # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序
   sessionInteractions(sessionId: ID!): [SessionInteraction!]!
+  # 会话只读终端快照（按 createdAt 升序）；归属校验同 sessionMessages（只读留档会话允许）
+  sessionTerminals(sessionId: ID!): [SessionTerminal!]!
   # Harness 登录态探测（设置页/会话温和提示）：委托控制器 stat 凭据目录，
   # 无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一返回 UNKNOWN（不抛错；
   # 非 kimi_code 入参亦按 UNKNOWN 返回）。
@@ -781,6 +836,8 @@ type Mutation {
   # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
   submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
   cancelGeneration(sessionId: ID!): Boolean!
+  # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
+  cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!
   # additionalDirectories 透传至 ACP session/new / session/resume：
   # 仅在 Agent 声明 supportsAdditionalDirectories=true 时生效（否则上下发忽略、零报错）。
   resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!

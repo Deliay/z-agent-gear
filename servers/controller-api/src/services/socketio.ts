@@ -552,6 +552,65 @@ export function createSocketIOServer(
       }
     });
 
+    // 只读终端流（Issue #682）：update 低频 / output 高频，均不走 acp:message。
+    // 终端事件为独立通道，避免高频 chunk 队头阻塞对话消息；入口只记录失败，不逐条开 span。
+    socket.on('acp:terminal:update', async (payload: {
+      sessionId?: string;
+      terminal?: Record<string, unknown>;
+    }) => {
+      if (!authenticated) return;
+      if (!payload || typeof payload.sessionId !== 'string' || !payload.terminal) return;
+      try {
+        await acpSessionManager.handleControllerTerminalUpdate(
+          payload.sessionId,
+          socket.data.controllerId,
+          payload.terminal as never,
+        );
+      } catch (err) {
+        logger.error({ event: 'acp:terminal:update', err, sessionId: payload.sessionId }, 'ACP terminal update error');
+      }
+    });
+
+    socket.on('acp:terminal:output', async (payload: {
+      sessionId?: string;
+      terminalId?: string;
+      seq?: number;
+      chunks?: string[];
+      droppedBytes?: number;
+    }) => {
+      if (!authenticated) return;
+      if (!payload || typeof payload.sessionId !== 'string') return;
+      try {
+        await acpSessionManager.handleControllerTerminalOutput(
+          payload.sessionId,
+          socket.data.controllerId,
+          {
+            terminalId: String(payload.terminalId ?? ''),
+            seq: Number(payload.seq ?? 0),
+            chunks: Array.isArray(payload.chunks) ? payload.chunks : [],
+            droppedBytes: payload.droppedBytes,
+          },
+        );
+      } catch (err) {
+        logger.error({ event: 'acp:terminal:output', err, sessionId: payload.sessionId }, 'ACP terminal output error');
+      }
+    });
+
+    onEvent(socket, 'acp:terminal:cancel:result', async (payload: {
+      requestId: string;
+      sessionId: string;
+      terminalId: string;
+      success: boolean;
+      error?: { code?: string; message?: string };
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpSessionManager.handleTerminalCancelResult(payload, socket.data.controllerId);
+      } catch (err) {
+        logger.error({ event: 'acp:terminal:cancel:result', err, sessionId: payload?.sessionId }, 'ACP terminal cancel result error');
+      }
+    });
+
     onEvent(socket, 'acp:config-options', async (payload: {
       sessionId: string;
       configOptions: Array<Record<string, unknown>>;
@@ -798,9 +857,44 @@ export function createSocketIOServer(
       });
     });
 
+    // 历史回放终端事件（Issue #682 / D11）：不落 acpmessages，按平台 sessionId 落 SessionTerminal。
+    onEvent(socket, 'acp:load-session:terminal-update', async (payload: {
+      requestId: string;
+      platformSessionId?: string;
+      terminal?: Record<string, unknown>;
+    }) => {
+      if (!authenticated) return;
+      if (typeof payload?.requestId !== 'string' || !payload.terminal
+        || typeof payload.terminal !== 'object') return;
+      acpSessionSyncService.handleLoadResultTerminalUpdate(
+        payload.requestId,
+        payload.terminal,
+        socket.data.controllerId,
+        typeof payload.platformSessionId === 'string' ? payload.platformSessionId : undefined,
+      );
+    });
+
+    socket.on('acp:load-session:terminal-output', async (payload: {
+      requestId: string;
+      platformSessionId?: string;
+      terminalId: string;
+      data: string;
+    }) => {
+      if (!authenticated) return;
+      if (typeof payload?.requestId !== 'string' || typeof payload.terminalId !== 'string'
+        || typeof payload.data !== 'string') return;
+      acpSessionSyncService.handleLoadResultTerminalOutput(
+        payload.requestId,
+        payload.terminalId,
+        payload.data,
+        socket.data.controllerId,
+        typeof payload.platformSessionId === 'string' ? payload.platformSessionId : undefined,
+      );
+    });
+
     onEvent(socket, 'acp:load-session:complete', async (payload: { requestId: string }) => {
       if (!authenticated) return;
-      acpSessionSyncService.finalizeAndCacheLoadResult(payload.requestId);
+      await acpSessionSyncService.finalizeAndCacheLoadResult(payload.requestId);
     });
 
     // File system events

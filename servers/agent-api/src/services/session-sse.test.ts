@@ -235,6 +235,42 @@ describe('SessionSSEService', () => {
       expect(res.write).toHaveBeenCalledWith(`data: ${JSON.stringify({ type: 'message', data: { id: 'msg-1', direction: 'output', type: 'text', content: 'hello' } })}\n\n`);
     });
 
+    it('forwards terminal:update immediately and terminal:output after 100ms merge window', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+      expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:terminal');
+
+      mockRedis._emitMessage('session:terminal', JSON.stringify({
+        sessionId: 'sess-1',
+        type: 'update',
+        terminal: { id: 't1', terminalId: 'term-1', status: 'RUNNING' },
+      }));
+      expect(res._written.some((line) => line.includes('"type":"terminal:update"'))).toBe(true);
+
+      mockRedis._emitMessage('session:terminal', JSON.stringify({
+        sessionId: 'sess-1',
+        type: 'output',
+        terminalId: 'term-1',
+        seq: 1,
+        chunks: ['YQ=='],
+      }));
+      expect(res._written.some((line) => line.includes('"type":"terminal:output"'))).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const output = res._written.find((line) => line.includes('"type":"terminal:output"'));
+      expect(output).toBeTruthy();
+      expect(JSON.parse(output!.slice('data: '.length)).data).toMatchObject({
+        sessionId: 'sess-1',
+        terminalId: 'term-1',
+        seq: 1,
+        chunks: ['YQ=='],
+      });
+    });
+
     it('should ignore messages from other sessions', async () => {
       vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
       vi.mocked(sessionService.getMessages).mockResolvedValue([]);

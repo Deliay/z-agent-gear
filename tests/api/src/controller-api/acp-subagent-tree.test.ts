@@ -745,14 +745,14 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     client.disconnect();
   }, 120000);
 
-  it('API-SAG11: 能力 22 项含 subagents.native', async () => {
+  it('API-SAG11: 能力 25 项含 subagents.native', async () => {
     const { controllerId, client } = await createController();
     const sessionId = await createSession(client, controllerId, makeCapabilities());
 
     const session = (await (await gqlRequest(GET_SESSION, { id: sessionId }, authToken)).json())
       .data.session;
     expect(session.features).toHaveLength(FEATURE_IDS.length);
-    expect(FEATURE_IDS).toHaveLength(22);
+    expect(FEATURE_IDS).toHaveLength(25);
     expect(session.features.map((feature: { id: string }) => feature.id)).toEqual(FEATURE_IDS);
     expect(
       session.features.find((feature: { id: string }) => feature.id === 'subagents.native')?.status,
@@ -778,7 +778,7 @@ describe('controller-api 原生 Subagent 子会话树 API（API-SAG）', () => {
     );
     // v1 未声明在 agent-controller 侧归一为 unsupported（T-SAGC1 单测覆盖），API 层不得改写状态
     expect(feature).toMatchObject({ status: 'unsupported', detail: '未声明 subagents.native' });
-    expect(session.features).toHaveLength(22);
+    expect(session.features).toHaveLength(25);
 
     client.disconnect();
   });

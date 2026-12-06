@@ -41,6 +41,7 @@ vi.mock('./acp/bridge.js', async () => {
     settlePendingOnDisconnect = vi.fn();
     syncProviders = vi.fn().mockResolvedValue(['zag']);
     fallbackToFiles = vi.fn().mockResolvedValue(undefined);
+    cancelTerminal = vi.fn().mockResolvedValue(undefined);
     constructor() {
       super();
       fakeBridges.instances.push(this as unknown as Record<string, unknown>);
@@ -373,8 +374,43 @@ describe('ACP bridge lifecycle wiring (reconcile / disconnect)', () => {
     return fakeBridges.instances[0] as unknown as {
       stop: ReturnType<typeof vi.fn>;
       settlePendingOnDisconnect: ReturnType<typeof vi.fn>;
+      cancelTerminal: ReturnType<typeof vi.fn>;
     };
   }
+
+  it('T-TSS1 acp:terminal:cancel 路由到对应 bridge', async () => {
+    const bridge = await startBridge('sess-terminal-cancel');
+    await vi.waitFor(() => {
+      fake.handlers.get('acp:terminal:cancel')?.({
+        sessionId: 'sess-terminal-cancel',
+        terminalId: 'term-1',
+        requestId: 'terminalcancel_1',
+      });
+      expect(bridge.cancelTerminal).toHaveBeenCalledWith({
+        sessionId: 'sess-terminal-cancel',
+        terminalId: 'term-1',
+        requestId: 'terminalcancel_1',
+      });
+    });
+  });
+
+  it('T-TSS2 bridge 缺失时直接回 TERMINAL_NOT_FOUND', async () => {
+    setup(true);
+    fake.socket.emit.mockClear();
+    fake.handlers.get('acp:terminal:cancel')?.({
+      sessionId: 'sess-missing',
+      terminalId: 'term-1',
+      requestId: 'terminalcancel_missing',
+    });
+
+    expect(fake.socket.emit).toHaveBeenCalledWith('acp:terminal:cancel:result', expect.objectContaining({
+      requestId: 'terminalcancel_missing',
+      sessionId: 'sess-missing',
+      terminalId: 'term-1',
+      success: false,
+      error: { code: 'TERMINAL_NOT_FOUND', message: expect.any(String) },
+    }));
+  });
 
   /** 由 acp:resume 创建旧 bridge：其内联/onStopped 监听器属于 resume 路径（R8a） */
   async function startBridgeViaResume(sessionId: string) {

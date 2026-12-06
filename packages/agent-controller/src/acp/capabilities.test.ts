@@ -257,11 +257,12 @@ describe('normalizeCapabilities', () => {
     expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
   });
 
-  it('T-SAGC1: 能力矩阵 24 项且 FEATURE_IDS 末位为 subagents.native', () => {
-    expect(FEATURE_IDS).toHaveLength(24);
+  it('T-SAGC1: 能力矩阵 25 项且 FEATURE_IDS 末位为 terminal.stream', () => {
+    expect(FEATURE_IDS).toHaveLength(25);
     expect(FEATURE_IDS[23]).toBe('subagents.native');
+    expect(FEATURE_IDS[24]).toBe('terminal.stream');
     const snapshot = normalizeWith();
-    expect(snapshot.features).toHaveLength(24);
+    expect(snapshot.features).toHaveLength(25);
     expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
   });
 
@@ -296,8 +297,8 @@ describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
     },
   };
 
-  it('T-SXPCAP1: FEATURE_IDS 24 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
-    expect(FEATURE_IDS).toHaveLength(24);
+  it('T-SXPCAP1: FEATURE_IDS 25 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
+    expect(FEATURE_IDS).toHaveLength(25);
     expect(FEATURE_IDS).toContain('session.setTitle');
     expect(FEATURE_IDS).toContain('session.systemPrompt');
     expect(FEATURE_IDS.indexOf('session.setTitle')).toBeLessThan(
@@ -372,6 +373,35 @@ describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
       configOptions: [],
       modes: [],
     });
-    expect(v2.features).toHaveLength(24);
+    expect(v2.features).toHaveLength(25);
+  });
+});
+
+describe('terminal.stream 能力归一化（T-TSC1/T-TSC2）', () => {
+  it('v2 baseline → supported，且快照含 25 项', () => {
+    const snapshot = normalizeCapabilities({
+      protocolVersion: 2,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: { session: { prompt: { image: true } } },
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+    expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('supported');
+    expect(snapshot.features).toHaveLength(25);
+  });
+
+  it('v1 → unsupported', () => {
+    const snapshot = normalizeCapabilities({
+      protocolVersion: 1,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: fixture.agentCapabilities,
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+    expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('unsupported');
   });
 });

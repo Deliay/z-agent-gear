@@ -43,6 +43,8 @@
 | Controller → Server | `acp:list-sessions:result` | 返回历史会话列表 |
 | Server → Controller | `acp:load-session` | 请求加载单个历史会话全量消息 |
 | Controller → Server | `acp:load-session:result` | 返回历史会话全量消息 |
+| Controller → Server | `acp:load-session:terminal-update` | 历史回放终端状态 patch（不落 acpmessages） |
+| Controller → Server | `acp:load-session:terminal-output` | 历史回放终端输出 chunk（服务端合并进快照） |
 | Server → Controller | `acp:set-mode` | 请求切换 Agent 工作模式 |
 | Server → Controller | `acp:set-model` | 请求切换 LLM 模型 |
 | Server → Controller | `acp:set-config-option` | 请求设置会话配置项（含模式/模型 category） |
@@ -55,6 +57,10 @@
 | Controller → Server | `acp:delete-history-session:result` | 删除结果 |
 | Server → Controller | `acp:authenticate` | 请求执行 Agent 认证 |
 | Controller → Server | `acp:authenticate:result` | 认证结果 |
+| Controller → Server | `acp:terminal:update` | 终端状态 patch upsert（低频） |
+| Controller → Server | `acp:terminal:output` | 终端增量输出批次（base64 块 + per-terminal seq） |
+| Server → Controller | `acp:terminal:cancel` | 中止指定终端进程（带 requestId 回执关联） |
+| Controller → Server | `acp:terminal:cancel:result` | 终端取消接受/拒绝回执 |
 | Controller → Server | `acp:auth:required` | Agent 要求认证（initialize 返回 authMethods） |
 | Server → Controller | `acp:logout` | 请求登出 |
 | Controller → Server | `acp:logout:result` | 登出结果 |
@@ -217,8 +223,8 @@
 |------|------|------|
 | `protocolVersion` | `number \| null` | Agent 协商的协议版本 |
 | `agentInfo` | `AgentInfo \| null` | Agent 名称与版本 |
-| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（24 项：原 21 项 + `session.setTitle` + `session.systemPrompt` + `providers.manage` + `subagents.native`；`session.fork` 平台支持由 `none` 翻转为 `full`） |
-| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 24 项 `features`，把 `raw` 替换为同形态截断摘要 |
+| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（25 项：原 21 项 + `session.setTitle` + `session.systemPrompt` + `providers.manage` + `subagents.native` + `terminal.stream`；`session.fork` 平台支持由 `none` 翻转为 `full`） |
+| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 25 项 `features`，把 `raw` 替换为同形态截断摘要 |
 
 **AgentFeatureSupport 结构：**
 | 字段 | 类型 | 说明 |
@@ -363,7 +369,8 @@ Controller 转发 ACP 输出。
 - **计划状态（不入消息流）**：`plan`（v1 单计划）归一为 `SessionPlan{planId:'default'}`；`plan_update` 按 `planId` 全量替换；`plan_removed` 删除并广播。计划状态唯一存储为 `sessionplans`（`{sessionId, planId}` 唯一），经 Redis `session:plan`（`plan:upsert`/`plan:remove`）下发 SSE `plan:changed`/`plan:removed`；**不写入 `acpmessages`**。历史 `type='plan'` 文档零迁移零处理（不解析不渲染）。
 - **压缩快照**：`compaction_update` / `compaction_summary_chunk` 解析为稳定键 `messageId='compaction:'+compactionId` 的 `AcpMessage`（type=`compaction`）upsert：patch 三态（缺省保留 / `null` 清空且 `status` 归位 `in_progress` / 值替换），chunk 按接收序追加进 `summary`。
 - **系统通知**：`notice` 归一为 `AcpMessage`（type=`notice`）追加式落库（`metadata.severity`），不设稳定键。
-- **前向兼容静默容忍**：对其余尚未在本期渲染的 Phase 2 变体（`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`prompt_suggestions_update`、`cursor_update`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
+- **终端流解析上报**：`terminal_update` / `terminal_output_chunk` **不再静默丢弃**，由 v2 适配层归一化为 `SessionTerminalPatch` / 输出块，经独立 `acp:terminal:update` / `acp:terminal:output` 事件上报（不走 `acp:message`、不落 `acpmessages`，见 §2.46）。
+- **前向兼容静默容忍**：对其余尚未在本期渲染的 Phase 2 变体（`prompt_suggestions_update`、`cursor_update`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
 
 **服务端行为：**
 
@@ -659,6 +666,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 | `requestId` | `string` | 是 | 请求 ID |
 | `sessionId` | `string` | 是 | ACP 侧 session ID |
 | `cwd` | `string` | 是 | 工作目录 |
+| `platformSessionId` | `string` | 否 | 平台侧会话 ID（历史导入时预生成）；提供时回放终端事件落该会话的 `sessionterminals` |
 
 **客户端行为（`AcpSyncBridge` 双栈历史回放）：**
 
@@ -668,6 +676,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
    - **v1**：调用 `connection.loadSession({ cwd, sessionId, mcpServers: [] })`，通过 `session/update` 流式收集全量历史消息，RPC 返回即结束收集
    - **v2**：调用 `session/resume`（携带 `replayFrom` 从头回放），以 `session/update` 中的 `replay_complete` 通知作为历史回放结束边界（附超时与子进程退出守卫，防止 `replay_complete` 缺失导致挂起）
 4. 关闭 ACP 连接并回复 `acp:load-session:result`（含收集到的历史消息）
+5. 回放中的终端事件先通过 `acp:load-session:terminal-update`（全量 patch）与 `acp:load-session:terminal-output`（base64 chunk）上报；提供 `platformSessionId` 时 controller-api 在 `acp:load-session:complete` 后落 `SessionTerminal`，`terminal_output_chunk` 合并进 output 快照（不逐块落库、不写 `acpmessages`）。
 
 ### 2.16 `acp:load-session:result`（Controller → Server）
 
@@ -1450,6 +1459,52 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 
 消费口径：agent-api 扇出 SSE `plan:changed`（`{sessionId, plan}`）/ `plan:removed`（`{sessionId, planId}`）；工作流 PR check-run 计划同步改由本通道消费（`plan:upsert` → `SessionPlan.entries` 投影，白名单/截断语义不变；`plan:remove` → 面板收敛）。未知 `planId` 的 `plan:remove` 由写方静默忽略。
 
+### 2.46 `acp:terminal:*`（只读终端流，Issue #682）
+
+> 终端由 Agent 自托管，平台只读消费；终端事件**不走 `acp:message`**、不落 `acpmessages`。canonical patch 语义：省略字段不变 / `null` 清除 / 具体值替换。
+
+#### `acp:terminal:update`（Controller → Server）
+
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `terminal` | `SessionTerminalPatch` | 是 | 终端状态 upsert |
+
+`SessionTerminalPatch`：`terminalId`（必填）+ `command` / `cwd` / `size{cols,rows}` / `exitStatus{exitCode?,signal?}` / `capabilities{cancel?}`→`cancelable` / `output{data}`（base64 全量替换快照） / `toolCallId`（平台侧关联补充）。
+
+#### `acp:terminal:output`（Controller → Server）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `terminalId` | `string` | 是 | 终端 ID |
+| `seq` | `number` | 是 | per-terminal 单调递增批次序号（缺口检测用） |
+| `chunks` | `string[]` | 是 | 独立 base64 字节块（按序追加；单批 ≤64KiB 原始字节） |
+| `droppedBytes` | `number` | 否 | 缓冲有界丢弃的原始字节数（>0 时消费方提示输出可能缺失） |
+
+#### `acp:terminal:cancel`（Server → Controller）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `terminalId` | `string` | 是 | 目标终端 |
+| `requestId` | `string` | 是 | 回执关联 ID（`terminalcancel_*` 前缀） |
+
+客户端校验本地终端存在且 `cancelable` 后调用 ACP `terminal/cancel`；`-32602`（未知/已退出/不可取消）映射为失败回执。
+
+#### `acp:terminal:cancel:result`（Controller → Server）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 对应请求 |
+| `sessionId` / `terminalId` | `string` | 是 | 定位 |
+| `success` | `boolean` | 是 | Agent 是否接受取消（不等于进程已停） |
+| `error` | `{code,message}` | 否 | 失败错误码与脱敏摘要（≤200） |
+
+服务端将 `cancelState` 以 CAS 从 `pending` 收敛为 `accepted` / `failed`，写结果键 `session:terminal:cancel:result:{requestId}`（EX 30）并发布 `session:terminal`。回执必须匹配本服务发出的在途 `requestId` 且 controller 归属与会话一致（requestId 一次性，30s 超时清理）；不匹配一律丢弃并计数告警，禁止跨租户写入终端取消状态。
+
+
 ## 3. 文件系统与 Git 事件协议
 
 ### 3.1 事件总览
@@ -1890,17 +1945,19 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
   "requestId": "string",
   "controllerId": "string",
   "sessionId": "string",
-  "cwd": "string"
+  "cwd": "string",
+  "platformSessionId": "string"
 }
 ```
 
 **服务端行为：**
 
 1. 查找 controller socket
-2. 发送 `acp:load-session` Socket.IO 事件（含 `requestId`, `sessionId`, `cwd`）
+2. 发送 `acp:load-session` Socket.IO 事件（含 `requestId`, `sessionId`, `cwd`, 可选 `platformSessionId`）
 3. 等待 `acp:load-session:result`（300s 超时）
-4. 成功时：缓存结果到 Redis `acp:load-session:{requestId}`（TTL 300s）
-5. 失败时：缓存空结果
+4. 回放终端事件经 `acp:load-session:terminal-update/output` 上报；`acp:load-session:complete` 后按 `platformSessionId` 持久化到 `sessionterminals`
+5. 成功时：缓存结果到 Redis `acp:load-session:{requestId}`（TTL 300s）
+6. 失败时：缓存空结果
 
 #### `git:check`
 
@@ -2472,6 +2529,20 @@ LLM 模型切换成功后推送。
 | `kind` | `string` | 是 | `ELICITATION` / `PERMISSION` |
 | `status` | `string` | 是 | 变更后的状态；事件为提示，权威状态以 `sessionInteractions` 查询为准 |
 
+#### `terminal:update` 事件
+
+终端状态 patch upsert 后的归一化全量快照。首连不推（历史走 `sessionTerminals` 查询），仅订阅建立后的新事件。
+
+**Payload:** `{ "type": "terminal:update", "data": { "sessionId": "string", "terminal": { "id": "string", "sessionId": "string", "terminalId": "string", "toolCallId": "string | null", "command": "string | null", "cwd": "string | null", "cols": 120, "rows": 40, "status": "RUNNING | EXITED", "exitCode": 0, "signal": "string | null", "cancelState": "NONE | PENDING | ACCEPTED | FAILED", "cancelable": true, "output": "<base64>", "outputTruncated": false, "outputBytes": 1234, "seq": 3, "createdAt": "ISO", "updatedAt": "ISO" } } }`
+
+#### `terminal:output` 事件
+
+终端增量输出批次（agent-api 侧 100ms 合并窗口后下发；`chunks` 为独立 base64 字节块，按到达序逐块解码拼接，禁止拼接后整体解码）。
+
+**Payload:** `{ "type": "terminal:output", "data": { "sessionId": "string", "terminalId": "string", "seq": 3, "chunks": ["<base64>"], "droppedBytes": 0 } }`
+
+断线重连/刷新：以 `sessionTerminals` 快照为基线，SSE 续流按 `seq` 水位衔接；缺口（`seq` 跳变或 `droppedBytes > 0`）时以最近一次快照重建并提示输出可能缺失。
+
 ---
 
 ## 5. ACP JSON-RPC 协议（Controller ↔ OpenCode / Agent）
@@ -2496,6 +2567,7 @@ LLM 模型切换成功后推送。
 | `session/prompt` | Client → Agent | v1 / v2 | 发送用户消息；v1 阻塞至 turn 结束返回 `stopReason`，v2 异步返回 `{ messageId }` 并由 `state_update` (`idle`) 通知 turn 结束 |
 | `session/update` | Agent → Client | v1 / v2 | 通知进度更新（流式输出、v2 `state_update`、`replay_complete`、及 Phase 2 扩展变体） |
 | `session/cancel` | Client → Agent | v1 / v2 | 取消当前前台操作（v2 下 Agent 同步发送 `$/cancel_request` 取消悬停审批/问询后发射 `state_update(idle, cancelled)`） |
+| `terminal/cancel` | Client → Agent | v2 | 中止指定终端进程；仅当终端宣告 `capabilities.cancel` 时可发送；Agent 接受 ≠ 进程已停，终态由后续 `terminal_update.exitStatus` 确认；`-32602` 表示未知/已退出/不可取消 |
 | `session/close` | Client → Agent | v1 / v2 | 关闭会话 |
 | `providers/list` | Client → Agent | v2 | 查询 Agent 当前 Provider 清单（`experimental/v2` 不稳定面，适配器隔离） |
 | `providers/set` | Client → Agent | v2 | 按 entry upsert Provider 路由配置（apiType/baseUrl/headers；模型清单与显示名经 `_meta` 透传） |

@@ -1665,3 +1665,110 @@ describe('AcpSessionBridge - handleStateUpdate flush order', () => {
     expect(mockSocket.emit).not.toHaveBeenCalledWith('acp:message', expect.anything());
   });
 });
+
+describe('AcpSessionBridge - terminal stream', () => {
+  let mockSocket: ReturnType<typeof createMockSocket>;
+  let mockSpawner: MockAcpSpawner;
+
+  function createBridge() {
+    return new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-term', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockSocket = createMockSocket();
+    mockSpawner = new MockAcpSpawner();
+    testLog = createTestLogger('acp-bridge');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('T-TSB1: 50ms 时间窗合并 base64 块并保持字节保真', async () => {
+    const bridge = createBridge();
+    const world = Buffer.from('世界', 'utf8');
+    bridge.handleTerminalOutputChunk({
+      terminalId: 'term-1',
+      data: Buffer.concat([Buffer.from('hello '), world.subarray(0, 2)]).toString('base64'),
+    });
+    bridge.handleTerminalOutputChunk({
+      terminalId: 'term-1',
+      data: Buffer.concat([world.subarray(2), Buffer.from('\u001b[31mred\u001b[0m')]).toString('base64'),
+    });
+
+    vi.advanceTimersByTime(50);
+
+    const call = mockSocket.emit.mock.calls.find((c: unknown[]) => c[0] === 'acp:terminal:output');
+    expect(call).toBeTruthy();
+    const payload = call![1] as { seq: number; chunks: string[] };
+    expect(payload.seq).toBe(1);
+    expect(Buffer.concat(payload.chunks.map((chunk) => Buffer.from(chunk, 'base64'))).toString('utf8'))
+      .toBe('hello 世界\u001b[31mred\u001b[0m');
+  });
+
+  it('T-TSB2: 单批 ≤64KiB 超限拆批且 seq 单调', () => {
+    const bridge = createBridge();
+    const bytes = Buffer.alloc(130 * 1024, 0x61);
+    bridge.handleTerminalOutputChunk({ terminalId: 'term-1', data: bytes.toString('base64') });
+
+    const outputs = mockSocket.emit.mock.calls
+      .filter((c: unknown[]) => c[0] === 'acp:terminal:output')
+      .map((c: unknown[]) => c[1] as { seq: number; chunks: string[] });
+    expect(outputs.length).toBe(3);
+    expect(outputs.map((o) => o.seq)).toEqual([1, 2, 3]);
+    for (const output of outputs) {
+      expect(Buffer.from(output.chunks[0], 'base64').length).toBeLessThanOrEqual(64 * 1024);
+    }
+  });
+
+  it('T-TSB3: 512KiB 有界缓冲丢最早字节并累计 droppedBytes', () => {
+    const bridge = createBridge();
+    const big = Buffer.alloc(600 * 1024, 0x62);
+    bridge.handleTerminalOutputChunk({ terminalId: 'term-1', data: big.toString('base64') });
+
+    const outputs = mockSocket.emit.mock.calls
+      .filter((c: unknown[]) => c[0] === 'acp:terminal:output')
+      .map((c: unknown[]) => c[1] as { droppedBytes?: number; chunks: string[] });
+    const dropped = outputs.reduce((sum, o) => sum + (o.droppedBytes ?? 0), 0);
+    const bytes = outputs.reduce(
+      (sum, o) => sum + Buffer.from(o.chunks[0], 'base64').length,
+      0,
+    );
+    expect(dropped).toBe(600 * 1024 - 512 * 1024);
+    expect(bytes).toBe(512 * 1024);
+  });
+
+  it('T-TSB4: 状态快照/退出即刻 flush 并发出 update', async () => {
+    const bridge = createBridge();
+    bridge.handleTerminalOutputChunk({ terminalId: 'term-1', data: Buffer.from('a').toString('base64') });
+    await bridge.handleTerminalUpdate({
+      terminalId: 'term-1',
+      capabilities: { cancel: {} },
+      exitStatus: { exitCode: 0, signal: null },
+    });
+
+    const events = mockSocket.emit.mock.calls.map((c: unknown[]) => c[0]);
+    expect(events.indexOf('acp:terminal:output')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('acp:terminal:output')).toBeLessThan(events.indexOf('acp:terminal:update'));
+  });
+
+  it('T-TSB5: cancelable=false 本地拒绝且回执错误码', async () => {
+    const bridge = createBridge();
+    await bridge.handleTerminalUpdate({ terminalId: 'term-1', capabilities: { cancel: {} } });
+    await bridge.handleTerminalUpdate({ terminalId: 'term-1', capabilities: null });
+    await bridge.cancelTerminal({ sessionId: 'sess-term', terminalId: 'term-1', requestId: 'terminalcancel_1' });
+
+    expect(mockSocket.emit).toHaveBeenCalledWith('acp:terminal:cancel:result', expect.objectContaining({
+      requestId: 'terminalcancel_1',
+      success: false,
+      error: { code: 'TERMINAL_NOT_CANCELLABLE', message: expect.any(String) },
+    }));
+  });
+});

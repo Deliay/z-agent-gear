@@ -111,6 +111,36 @@ export type AcpCreateElicitationInput =
   | acp.CreateElicitationRequest
   | acpV2.CreateElicitationRequest;
 
+/** 终端尺寸（canonical）。 */
+export interface SessionTerminalSize {
+  cols: number;
+  rows: number;
+}
+
+/** 终端退出信息（canonical；对象存在即 exited）。 */
+export interface SessionTerminalExitStatus {
+  exitCode?: number | null;
+  signal?: string | null;
+}
+
+/** ACP terminal_update 的平台 canonical patch（省略 = 不变 / null = 清除 / 值 = 替换）。 */
+export interface SessionTerminalPatch {
+  terminalId: string;
+  command?: string | null;
+  cwd?: string | null;
+  size?: SessionTerminalSize | null;
+  exitStatus?: SessionTerminalExitStatus | null;
+  capabilities?: { cancel?: Record<string, unknown> | null } | null;
+  output?: { data: string } | null;
+  toolCallId?: string | null;
+}
+
+/** 终端取消请求的规范回执（-32602 / 其他异常统一映射为失败错误码）。 */
+export interface AcpTerminalCancelResult {
+  accepted: boolean;
+  errorCode?: string;
+}
+
 /** ACP 通知级作用域：`scopeSessionId` = 通知 `sessionId`（子会话 id；缺省 = 主会话流）。 */
 export interface AcpUpdateScope {
   scopeSessionId?: string;
@@ -130,6 +160,10 @@ export interface AcpAdapterCallbacks {
     scope?: AcpUpdateScope,
   ) => Promise<acp.CreateElicitationResponse>;
   onCompleteElicitation: (params: { elicitationId: string }) => void | Promise<void>;
+  /** ACP v2 `terminal_update` 归一化 patch（v1 / 不支持终端流的 Agent 缺省不触发）。 */
+  onTerminalUpdate?: (patch: SessionTerminalPatch) => void | Promise<void>;
+  /** ACP v2 `terminal_output_chunk` 独立 base64 字节块（逐块按序上报，禁止拼接后整体解码）。 */
+  onTerminalOutputChunk?: (chunk: { terminalId: string; data: string }) => void | Promise<void>;
 }
 
 /** Agent 标题回执归一化上限（契约：title trim 后 1..200；Agent 返回值不信任） */
@@ -227,4 +261,6 @@ export interface AcpProtocolAdapter {
   deleteSession(sessionId: string): Promise<void>;
   authenticate(methodId: string, input?: Record<string, unknown>): Promise<void>;
   logout(): Promise<void>;
+  /** ACP v2 `terminal/cancel`；v1 适配器恒返回不支持语义。 */
+  cancelTerminal(sessionId: string, terminalId: string): Promise<AcpTerminalCancelResult>;
 }

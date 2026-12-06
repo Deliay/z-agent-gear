@@ -321,6 +321,8 @@ interface AcpLoadSessionPayload {
   sessionId: string;
   serverType: string;
   cwd: string;
+  /** 平台侧会话 ID（agent-api 预生成）：仅用于回放终端事件落库，不参与 ACP 调用。 */
+  platformSessionId?: string;
 }
 
 interface FsBrowsePayload {
@@ -1327,7 +1329,7 @@ export function connectToServer(
     const bridge = new AcpSyncBridge({ cwd: data.cwd }, spawner);
     try {
       await bridge.connect();
-      const { config, updates } = await bridge.loadSession(data.sessionId, data.cwd);
+      const { config, updates, terminalUpdates, terminalOutputChunks } = await bridge.loadSession(data.sessionId, data.cwd);
       await bridge.disconnect(data.sessionId);
 
       let title: string | null = null;
@@ -1378,6 +1380,27 @@ export function connectToServer(
         });
       }
 
+      // 历史回放终端事件（Issue #682 / D11）：不落 acpmessages，交由 controller-api
+      // 按平台 sessionId 落入 SessionTerminal；chunk 在服务端合并进 output 快照。
+      // 没有 platformSessionId 时上游无法定位导入会话，不上报（服务端也会拒绝暂存）。
+      if (data.platformSessionId) {
+        for (const terminal of terminalUpdates) {
+          socket.emit('acp:load-session:terminal-update', {
+            requestId: data.requestId,
+            platformSessionId: data.platformSessionId,
+            terminal,
+          });
+        }
+        for (const chunk of terminalOutputChunks) {
+          socket.emit('acp:load-session:terminal-output', {
+            requestId: data.requestId,
+            platformSessionId: data.platformSessionId,
+            terminalId: chunk.terminalId,
+            data: chunk.data,
+          });
+        }
+      }
+
       socket.emit('acp:load-session:result', {
         requestId: data.requestId,
         success: true,
@@ -1424,6 +1447,32 @@ export function connectToServer(
     if (bridge) {
       bridge.cancel();
     }
+  });
+
+  // 终端取消下行（Server → Controller，Issue #682）：按 sessionId 路由到 bridge；
+  // bridge 缺失（会话已停止/未注册）时直接回失败回执，避免 Mutation 等待到 10s 超时。
+  socket.on('acp:terminal:cancel', (data: { sessionId?: string; terminalId?: string; requestId?: string }) => {
+    if (!data || typeof data.sessionId !== 'string' || typeof data.terminalId !== 'string'
+      || typeof data.requestId !== 'string') {
+      log.warn({ event: 'acp_terminal_cancel_invalid', payload: safeStringify(data) }, 'acp:terminal:cancel ignored: invalid payload');
+      return;
+    }
+    const bridge = acpBridges.get(data.sessionId);
+    if (bridge) {
+      void bridge.cancelTerminal({
+        sessionId: data.sessionId,
+        terminalId: data.terminalId,
+        requestId: data.requestId,
+      });
+      return;
+    }
+    socket.emit('acp:terminal:cancel:result', {
+      requestId: data.requestId,
+      sessionId: data.sessionId,
+      terminalId: data.terminalId,
+      success: false,
+      error: { code: 'TERMINAL_NOT_FOUND', message: 'terminal not found' },
+    });
   });
 
   socket.on('acp:stop', async (data: AcpStopPayload) => {

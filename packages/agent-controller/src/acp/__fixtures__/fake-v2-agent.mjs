@@ -150,6 +150,16 @@ rl.on('line', async (line) => {
     return;
   }
 
+  if (method === 'terminal/cancel') {
+    // 终端取消：terminalId 含 reject 时按 -32602 拒绝；否则接受（接受 ≠ 进程已停）。
+    if (typeof params?.terminalId === 'string' && params.terminalId.includes('reject')) {
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'terminal not cancellable' } });
+      return;
+    }
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+
   if (method === 'session/new') {
     send({
       jsonrpc: '2.0',
@@ -364,13 +374,51 @@ rl.on('line', async (line) => {
 
     if (text.includes('unknown-updates')) {
       notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
-      notifyUpdate(sid, { sessionUpdate: 'terminal_update', terminalId: 't1', status: 'running' });
+      notifyUpdate(sid, {
+        sessionUpdate: 'terminal_update',
+        terminalId: 't1',
+        command: 'echo t1',
+        cwd: '/tmp',
+        capabilities: { cancel: {} },
+      });
       notifyUpdate(sid, { sessionUpdate: 'plan_removed', planId: 'p1' });
       notifyUpdate(sid, { sessionUpdate: '_vendor_ext', custom: true });
       notifyUpdate(sid, {
         sessionUpdate: 'agent_message_chunk',
         messageId: 'm-vis',
         content: { type: 'text', text: 'visible' },
+      });
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+      return;
+    }
+
+    if (text.includes('terminal-stream')) {
+      notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'running' });
+      notifyUpdate(sid, {
+        sessionUpdate: 'terminal_update',
+        terminalId: 'term-1',
+        command: 'cargo test',
+        cwd: '/workspace/project',
+        size: { cols: 120, rows: 40 },
+        capabilities: { cancel: {} },
+      });
+      // 切断 UTF-8 码点（'世界' 的字节被拆成两块）与 ANSI 转义序列，验证逐块保真。
+      const world = Buffer.from('世界', 'utf8');
+      notifyUpdate(sid, {
+        sessionUpdate: 'terminal_output_chunk',
+        terminalId: 'term-1',
+        data: Buffer.concat([Buffer.from('hello '), world.subarray(0, 2)]).toString('base64'),
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'terminal_output_chunk',
+        terminalId: 'term-1',
+        data: Buffer.concat([world.subarray(2), Buffer.from('\u001b[31mred\u001b[0m\n')]).toString('base64'),
+      });
+      notifyUpdate(sid, {
+        sessionUpdate: 'terminal_update',
+        terminalId: 'term-1',
+        exitStatus: { exitCode: 0, signal: null },
+        capabilities: null,
       });
       notifyUpdate(sid, { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
       return;
