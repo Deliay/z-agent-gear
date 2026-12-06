@@ -96,18 +96,53 @@ describe('AcpV1Adapter', () => {
     ]);
     adapter.close();
   });
+
+  it('T-SAGA3: v1 主 ACP 会话通知不携带 scope，子会话仍携带', async () => {
+    const updates: Array<{ update: unknown; scope: unknown }> = [];
+    const { stream, pushToClient } = createDuplexStream(() => {});
+    const adapter = new AcpV1Adapter(baseInitResult(1));
+    adapter.connect(stream, {
+      onUpdate: (u, scope) => { updates.push({ update: u, scope }); },
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    // 模拟 newSession 已完成：直接登记主 ACP 会话 id（v1 SDK 在 active session 下
+    // 会把 session/update 路由进队列，无法用裸通知验证 onNotification 路径）。
+    (adapter as unknown as { acpSessionId: string | null }).acpSessionId = 'main-1';
+
+    const sendUpdate = (messageId: string, sessionId: string) =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: 'x' } },
+        },
+      } as AnyMessage);
+    sendUpdate('m-main', 'main-1');
+    await new Promise((r) => setTimeout(r, 10));
+    sendUpdate('m-sub', 'sub-1');
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(updates).toHaveLength(2);
+    expect(updates[0].scope).toBeUndefined();
+    expect(updates[1].scope).toEqual({ scopeSessionId: 'sub-1' });
+    adapter.close();
+  });
 });
 
 describe('AcpV2Adapter', () => {
-  it('normalizes v2 SessionUpdate variants and silently ignores Phase-2 / _-prefixed / unknown variants', async () => {
-    const updates: unknown[] = [];
+  it('T-SAGA1: 三类子会话变体解析透传并保留通知级 scope；其余 Phase-2 / _-prefixed / unknown 维持静默', async () => {
+    const updates: Array<{ update: unknown; scope: unknown }> = [];
     const states: Array<{ state: string; stopReason?: string | null }> = [];
     const replayComplete = vi.fn();
 
     const { stream, pushToClient } = createDuplexStream(() => {});
     const adapter = new AcpV2Adapter(baseInitResult(2));
     adapter.connect(stream, {
-      onUpdate: (u) => { updates.push(u); },
+      onUpdate: (u, scope) => { updates.push({ update: u, scope }); },
       onStateUpdate: (s) => states.push(s),
       onReplayComplete: replayComplete,
       onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
@@ -115,11 +150,11 @@ describe('AcpV2Adapter', () => {
       onCompleteElicitation: vi.fn(),
     });
 
-    const sendUpdate = (update: Record<string, unknown>) =>
+    const sendUpdate = (update: Record<string, unknown>, sessionId = 's1') =>
       pushToClient({
         jsonrpc: '2.0',
         method: 'session/update',
-        params: { sessionId: 's1', update },
+        params: { sessionId, update },
       });
 
     sendUpdate({ sessionUpdate: 'state_update', state: 'running' });
@@ -128,7 +163,7 @@ describe('AcpV2Adapter', () => {
       messageId: 'm1',
       content: [{ type: 'text', text: 'hello' }],
       _meta: { seq: 1 },
-    });
+    }, 'sub-1');
     sendUpdate({
       sessionUpdate: 'agent_thought',
       messageId: 't1',
@@ -145,8 +180,27 @@ describe('AcpV2Adapter', () => {
       toolCallId: 'tc1',
       content: { type: 'content', content: { type: 'text', text: 'chunk' } },
     });
-    // Phase-2 / extension / unknown variants — must be silently swallowed
-    sendUpdate({ sessionUpdate: 'subagent_update', subagentId: 'sub1', status: 'running' });
+    // 原生子会话三条变体：转为一等处理并透传通知级 scope
+    sendUpdate({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'sub-1',
+      title: '子会话 1',
+      state: { state: 'running' },
+      capabilities: { cancel: true },
+    }, 's1');
+    sendUpdate({
+      sessionUpdate: 'session_message',
+      messageId: 'sm1',
+      senderSessionId: 'sub-1',
+      recipientSessionId: 's1',
+      content: [{ type: 'text', text: 'done' }],
+    }, 'sub-1');
+    sendUpdate({
+      sessionUpdate: 'session_message_chunk',
+      messageId: 'sm1',
+      content: { type: 'text', text: 'do' },
+    }, 'sub-1');
+    // 其余 Phase-2 / extension / unknown variants — must be silently swallowed
     sendUpdate({ sessionUpdate: 'terminal_update', terminalId: 'term1' });
     sendUpdate({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term1', data: 'YQ==' });
     sendUpdate({ sessionUpdate: 'plan_update', planId: 'p1', type: 'items', items: [] });
@@ -167,12 +221,57 @@ describe('AcpV2Adapter', () => {
     ]);
     expect(replayComplete).toHaveBeenCalledTimes(1);
     expect(replayComplete).toHaveBeenCalledWith({ sessionId: 's1' });
-    expect(updates).toEqual([
-      { sessionUpdate: 'agent_message', messageId: 'm1', content: [{ type: 'text', text: 'hello' }], _meta: { seq: 1 } },
-      { sessionUpdate: 'agent_thought', messageId: 't1', content: [{ type: 'text', text: 'thinking' }] },
-      { sessionUpdate: 'user_message', messageId: 'u1', content: [{ type: 'text', text: 'hi there' }], _meta: { source: 'replay' } },
-      { sessionUpdate: 'tool_call_content_chunk', toolCallId: 'tc1', content: { type: 'content', content: { type: 'text', text: 'chunk' } } },
+    expect(updates.map((entry) => (entry.update as { sessionUpdate: string }).sessionUpdate)).toEqual([
+      'agent_message',
+      'agent_thought',
+      'user_message',
+      'tool_call_content_chunk',
+      'subagent_update',
+      'session_message',
+      'session_message_chunk',
     ]);
+    expect(updates[0].scope).toEqual({ scopeSessionId: 'sub-1' });
+    expect(updates[1].scope).toEqual({ scopeSessionId: 's1' });
+    expect(updates[4].scope).toEqual({ scopeSessionId: 's1' });
+    expect(updates[5].scope).toEqual({ scopeSessionId: 'sub-1' });
+    expect(updates[6].scope).toEqual({ scopeSessionId: 'sub-1' });
+    adapter.close();
+  });
+
+  it('T-SAGA2: v1 通知级 sessionId 作为 scope 透传（三类变体同口径）', async () => {
+    const updates: Array<{ update: unknown; scope: unknown }> = [];
+    const { stream, pushToClient } = createDuplexStream(() => {});
+    const adapter = new AcpV1Adapter(baseInitResult(1));
+    adapter.connect(stream, {
+      onUpdate: (u, scope) => { updates.push({ update: u, scope }); },
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+
+    const sendUpdate = (update: Record<string, unknown>, sessionId = 's1') =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId, update },
+      });
+
+    sendUpdate({ sessionUpdate: 'subagent_update', sessionId: 'sub-1', title: '子会话 1' }, 's1');
+    await new Promise((r) => setTimeout(r, 10));
+    sendUpdate({ sessionUpdate: 'session_message_chunk', messageId: 'sm1', content: { type: 'text', text: 'do' } }, 'sub-1');
+    await new Promise((r) => setTimeout(r, 10));
+    sendUpdate({ sessionUpdate: 'session_message', messageId: 'sm1' }, 'sub-1');
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(updates.map((entry) => (entry.update as { sessionUpdate: string }).sessionUpdate)).toEqual([
+      'subagent_update',
+      'session_message_chunk',
+      'session_message',
+    ]);
+    expect(updates[0].scope).toEqual({ scopeSessionId: 's1' });
+    expect(updates[1].scope).toEqual({ scopeSessionId: 'sub-1' });
+    expect(updates[2].scope).toEqual({ scopeSessionId: 'sub-1' });
     adapter.close();
   });
 
@@ -246,6 +345,48 @@ describe('AcpV2Adapter', () => {
     const req2 = (written[1] as { params: Record<string, unknown> }).params;
     expect(req1).toEqual({ sessionId: 's1', configId: 'model', type: 'id', value: 'gpt-5' });
     expect(req2).toEqual({ sessionId: 's1', configId: 'auto', type: 'boolean', value: true });
+    adapter.close();
+  });
+
+  it('T-SAGA4: v2 newSession 后主 ACP 会话通知不携带 scope，子会话仍携带', async () => {
+    const updates: Array<{ update: unknown; scope: unknown }> = [];
+    const { stream, pushToClient } = createDuplexStream((msg, push) => {
+      if ((msg as { method?: string }).method === 'session/new') {
+        push({
+          jsonrpc: '2.0',
+          id: (msg as { id: number }).id,
+          result: { sessionId: 'main-1' },
+        } as AnyMessage);
+      }
+    });
+    const adapter = new AcpV2Adapter(baseInitResult(2));
+    adapter.connect(stream, {
+      onUpdate: (u, scope) => { updates.push({ update: u, scope }); },
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    const result = await adapter.newSession({ cwd: '/tmp', mcpServers: [] });
+    expect(result.acpSessionId).toBe('main-1');
+
+    const sendUpdate = (messageId: string, sessionId: string) =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: 'x' } },
+        },
+      } as AnyMessage);
+    sendUpdate('m-main', 'main-1');
+    await new Promise((r) => setTimeout(r, 10));
+    sendUpdate('m-sub', 'sub-1');
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(updates).toHaveLength(2);
+    expect(updates[0].scope).toBeUndefined();
+    expect(updates[1].scope).toEqual({ scopeSessionId: 'sub-1' });
     adapter.close();
   });
 });

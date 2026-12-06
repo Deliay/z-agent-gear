@@ -15,6 +15,8 @@ export interface LogContext {
   tenantId?: string;
   workspaceId?: string;
   sessionId?: string;
+  /** 原生 Subagent 子会话作用域（与 sessionId 同组，随日志上下文传播）。 */
+  subagentId?: string;
   controllerId?: string;
   cloudHostId?: string;
   containerId?: string;

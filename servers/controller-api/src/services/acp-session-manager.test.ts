@@ -15,7 +15,19 @@ vi.mock('../models/session.js', () => ({
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     create: vi.fn(),
+    findOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
+    updateMany: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+
+vi.mock('../models/subagent-node.js', () => ({
+  SubagentNode: {
+    findOne: vi.fn(),
+    countDocuments: vi.fn(),
+    create: vi.fn(),
+    updateOne: vi.fn(),
     deleteMany: vi.fn(),
   },
 }));
@@ -93,6 +105,10 @@ describe('ACPSessionManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     testLog = createTestLogger();
     manager = new ACPSessionManager(undefined, testLog.logger);
   });
@@ -705,6 +721,7 @@ describe('ACPSessionManager', () => {
         expect(AcpMessage.findOneAndUpdate).toHaveBeenCalledWith(
           {
             sessionId: 'sess-1',
+            subagentId: null,
             messageId: 'msg-v2-1',
             direction: 'output',
             'content.sessionUpdate': sessionUpdate,
@@ -714,6 +731,8 @@ describe('ACPSessionManager', () => {
               type: 'text',
               content: snapshot,
               messageId: 'msg-v2-1',
+              subagentId: null,
+              subagentPath: [],
             },
           },
           { upsert: true, new: true },
@@ -1566,6 +1585,10 @@ describe('ACPSessionManager - capability snapshot 落库', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     testLog = createTestLogger();
     manager = new ACPSessionManager(undefined, testLog.logger);
   });
@@ -1782,6 +1805,10 @@ describe('ACPSessionManager.handleInitialConfigResult (acp:initial-config:result
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue({
+      select: () => ({ lean: async () => null }),
+      lean: async () => null,
+    } as never);
     testLog = createTestLogger();
     manager = new ACPSessionManager(undefined, testLog.logger);
   });

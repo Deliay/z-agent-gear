@@ -121,6 +121,7 @@ describe('AcpSessionBridge', () => {
             configOptions: { boolean: {} },
           },
           elicitation: { form: {}, url: {} },
+          subagents: {},
         },
         info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
@@ -128,6 +129,7 @@ describe('AcpSessionBridge', () => {
             configOptions: { boolean: {} },
           },
           elicitation: { form: {}, url: {} },
+          subagents: {},
         },
         clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
       });

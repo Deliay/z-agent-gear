@@ -111,13 +111,24 @@ export type AcpCreateElicitationInput =
   | acp.CreateElicitationRequest
   | acpV2.CreateElicitationRequest;
 
+/** ACP 通知级作用域：`scopeSessionId` = 通知 `sessionId`（子会话 id；缺省 = 主会话流）。 */
+export interface AcpUpdateScope {
+  scopeSessionId?: string;
+}
+
 export interface AcpAdapterCallbacks {
-  onUpdate: (update: acp.SessionUpdate) => void | Promise<void>;
+  onUpdate: (update: acp.SessionUpdate, scope?: AcpUpdateScope) => void | Promise<void>;
   onStateUpdate: (update: { state: AcpSessionRunState; stopReason?: string | null }) => void;
   onReplayComplete?: (params: { sessionId: string }) => void;
   onConfigOptionsUpdate?: (configOptions: SessionConfigOptionData[]) => void | Promise<void>;
-  onRequestPermission: (params: AcpNormalizedPermissionRequest) => Promise<acp.RequestPermissionResponse>;
-  onCreateElicitation: (params: AcpCreateElicitationInput) => Promise<acp.CreateElicitationResponse>;
+  onRequestPermission: (
+    params: AcpNormalizedPermissionRequest,
+    scope?: AcpUpdateScope,
+  ) => Promise<acp.RequestPermissionResponse>;
+  onCreateElicitation: (
+    params: AcpCreateElicitationInput,
+    scope?: AcpUpdateScope,
+  ) => Promise<acp.CreateElicitationResponse>;
   onCompleteElicitation: (params: { elicitationId: string }) => void | Promise<void>;
 }
 

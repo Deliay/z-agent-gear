@@ -193,7 +193,7 @@ export const sessionResolvers = {
     },
     sessionMessages: async (
       _parent: unknown,
-      args: { sessionId: string; before?: string; limit?: number },
+      args: { sessionId: string; before?: string; limit?: number; subagentId?: string | null },
       context: AuthContext,
     ) => {
       if (!context.currentUser) {
@@ -202,8 +202,18 @@ export const sessionResolvers = {
       return sessionService.getMessages(
         args.sessionId,
         context.currentUser.id,
-        { before: args.before, limit: args.limit },
+        { before: args.before, limit: args.limit, subagentId: args.subagentId },
       );
+    },
+    sessionSubagents: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return sessionService.getSubagents(args.sessionId, context.currentUser.id);
     },
     sessionInteractions: async (
       _parent: unknown,

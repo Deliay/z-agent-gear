@@ -33,7 +33,7 @@
 | `component` | string | ⬜ | `logger.child({ component })`（如 `socketio`、`session-command`、`migration/015`） |
 | `trace_id` / `span_id` | string | ⬜ | `mixin()` 从活跃 span 自动注入；无活跃 span 时缺省 |
 | `requestId` | string | ⬜ | `httpContext` → `runWithLogContext`（见 §5.2） |
-| `userId` / `tenantId` / `workspaceId` / `sessionId` / `controllerId` / `cloudHostId` / `containerId` / `workflowInstanceId` / `nodeId` | string | ⬜ | `runWithLogContext` 上下文字段（见 §5.3） |
+| `userId` / `tenantId` / `workspaceId` / `sessionId` / `controllerId` / `cloudHostId` / `containerId` / `workflowInstanceId` / `nodeId` / `subagentId` | string | ⬜ | `runWithLogContext` 上下文字段（见 §5.3）；`subagentId` 与 `sessionId` 同组，标识子会话作用域 |
 | `err` | object | ⬜ | 错误对象（`pino.stdSerializers.err`：`{ type, message, stack, code? }`）；错误一律进 `err` 字段 |
 | `durationMs` | number | ⬜ | 访问日志与耗时事件 |
 

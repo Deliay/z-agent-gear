@@ -205,8 +205,8 @@
 |------|------|------|
 | `protocolVersion` | `number \| null` | Agent 协商的协议版本 |
 | `agentInfo` | `AgentInfo \| null` | Agent 名称与版本 |
-| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（21 项，新增 `providers.manage`） |
-| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 21 项 `features`，把 `raw` 替换为同形态截断摘要 |
+| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（22 项，新增 `subagents.native`） |
+| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 22 项 `features`，把 `raw` 替换为同形态截断摘要 |
 
 **AgentFeatureSupport 结构：**
 
@@ -329,8 +329,9 @@ Controller 转发 ACP 输出。
 
 | 字段 | 类段 | 必填 | 说明 |
 |------|------|------|------|
-| `sessionId` | `string` | 是 | Session ID |
-| `message` | `AcpMessage` | 是 | 消息内容 |
+| `sessionId` | `string` | 是 | 平台 Session ID（路由键，不变） |
+| `message` | `AcpMessage`（归一化 SessionUpdate） | 是 | 消息内容；可为 `subagent_update` / `session_message` / `session_message_chunk` 等变体 |
+| `scopeSessionId` | `string` | 否 | 该更新归属的 ACP 子会话 id（= `SubagentNode.subagentId`）；缺省 = 主会话流。**主 ACP 会话的通知必须缺省**；若携带且等于 `Session.externalSessionId`，服务端按主会话流归一化（不得创建子会话节点或标注交互归属） |
 
 **AcpMessage 结构：**
 
@@ -343,9 +344,10 @@ Controller 转发 ACP 输出。
 
 **v1/v2 `SessionUpdate` 归一化与前向兼容口径：**
 
-- **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容。
+- **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容（主/子会话 scope 切换时先 flush，禁止跨流合并）。
 - **工具调用块**：v2 `tool_call_update` / `tool_call_content_chunk` 携带稳定 `toolCallId` 执行 upsert 更新，并兼容 v1 `tool_call` / `tool_call_update`。
-- **前向兼容静默容忍**：对尚未在本期前端渲染的 Phase 2 变体（`subagent_update`、`session_message`、`session_message_chunk`、`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
+- **原生子会话（一等处理）**：`subagent_update` / `session_message` / `session_message_chunk` 移出静默容忍清单，按 §2.7.2 与子会话归属规则落库；`scopeSessionId` 标识归属子会话。
+- **前向兼容静默容忍**：对其余尚未在本期前端渲染的 Phase 2 变体（`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`prompt_suggestions_update`、`cursor_update`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
 
 **服务端行为：**
 
@@ -366,6 +368,24 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 3. agent-api `session-sse` 消费为 SSE `title:changed`（`{ sessionId, title }`），前端据此实时刷新顶栏/会话列表标题
 4. `title` 缺失或为空仅忽略（不误改标题）；同值高频重复幂等（不重复写库/推送）
 5. 历史导入 `loadSession` 的 title 提取路径保持不变
+
+#### 2.7.2 `subagent_update` 元事件（Controller → Server，经 `acp:message` 透传）
+
+ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §2.7.1 `session_info_update` 口径）：
+
+**Payload 示例：** `{ "sessionUpdate": "subagent_update", "sessionId": "sub-1", "title": "子会话", "state": { "state": "running" }, "capabilities": { "cancel": true }, "_meta": { "toolCallId": "tc-1" } }`
+
+其中 `update.sessionId` 为子会话 id；`acp:message.scopeSessionId` 为父会话作用域（主会话 / 父级子会话）。
+
+**服务端行为（controller-api）：**
+
+1. 不落 `AcpMessage`、不进 SSE `message` 流，upsert `subagentnodes` 快照并发布 `session:subagent`。
+2. patch 语义：缺省 = 不变、`null` = 清除、具体值 = 替换；`title` ≤ 200、`description` ≤ 2000、`cwd` ≤ 1024（超长截断 + debug 日志）。
+3. `state` 变更追加 `history`（滚动保留最近 50 条）并刷新 `stateChangedAt`；`state=idle` 写 `endedAt` + `stopReason`；同态重复快照幂等忽略；后续 `state=running` 复活（清 `endedAt`/`stopReason`）。
+4. `_meta` 仅约定键 `toolCallId` 可读，不整体落库/透出。
+5. 父节点 = `scopeSessionId` 对应节点；scope 为主会话或未知 → 挂根（未知父 + warn）。
+6. 单会话节点上限 500：超限拒绝创建新节点（warn），既有节点更新不受限。
+7. 乱序兜底：子会话 scope 消息先于 announce 到达时创建占位节点（`state`/`title` 空，`startedAt` = 首见时刻），announce 补全字段且不回写 `startedAt`。
 
 ### 2.8 `acp:stop`（Server → Controller）
 
@@ -702,6 +722,7 @@ ACP `session_info_update` 为**元信息事件**，不是对话消息：
 | `toolCall.rawInput` | `object` | 否 | 工具原始输入参数（如命令行、文件路径等） |
 | `toolCall.locations` | `object[]` | 否 | 涉及的文件位置（`[{ path, line? }]`） |
 | `options` | `PermissionOption[]` | 是 | 可选审批选项 |
+| `scopeSessionId` | `string` | 否 | 请求级子会话作用域（= ACP 请求 `sessionId`；子会话审批时携带，用于交互归属） |
 
 **PermissionOption 结构：**
 
@@ -933,6 +954,7 @@ Agent 在 `initialize` 响应中返回的协议版本不被双栈适配器支持
 | `requestedSchema` | `object` | form 必填 | 表单 Schema：`{ type: 'object', properties: {...}, required?: string[], title?, description? }` |
 | `elicitationId` | `string` | url 必填 | Agent 侧 Elicitation ID（URL 模式，用于匹配完成通知） |
 | `url` | `string` | url 必填 | 引导用户打开的 URL |
+| `scopeSessionId` | `string` | 否 | 请求级子会话作用域（= 请求 `sessionId`；子会话问询时携带，用于交互归属） |
 
 > 多选字段（`type: 'array'` + `items.anyOf`）的响应值形态见 §2.32（客户端以逗号拼接字符串回传）。
 
@@ -2266,6 +2288,44 @@ Session 状态变更时推送。恢复操作失败时携带 `error` 字段。Ses
 | `requiresAction` | `boolean` | 否 | 运行时是否处于等待用户交互阻塞态（对应 ACP v2 `state_update` 的 `requires_action`；`Session.status` 仍保持 `running` 以向后兼容） |
 | `protocolVersion` | `1 \| 2` | 否 | 当前会话协商的 ACP 协议版本 |
 | `promptCompleted` | `boolean` | 否 | 仅在 `running \| requires_action → idle` 边沿触发完成当前轮次时为 `true` |
+
+#### `message` 事件
+
+实时消息推送；子会话消息与主会话消息共用本事件，通过 `subagentId` / `subagentPath` 区分归属。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `id` | `string` | 是 | 消息 ID |
+| `sessionId` | `string` | 是 | Session ID |
+| `direction` | `string` | 是 | `input` / `output` |
+| `type` | `string` | 是 | 消息类型 |
+| `content` | `JSON` | 是 | 消息内容 |
+| `messageId` | `string` | 否 | ACP 消息 ID |
+| `subagentId` | `string` | 否 | 归属子会话 id；缺省/null = 主会话流 |
+| `subagentPath` | `string[]` | 否 | 归属节点层级路径（根→自身） |
+| `createdAt` | `string` | 是 | 创建时间（ISO 8601） |
+
+#### `subagents` 事件
+
+连接初态全量子会话树快照（顺序：`history` → `status` → `subagents`）。**恒发**；`data: []` 表示无原生子会话，前端据此降级启发式 `SubAgentCard`。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `id` | `string` | 是 | 节点 ID |
+| `sessionId` | `string` | 是 | Session ID |
+| `subagentId` | `string` | 是 | ACP 子会话 id |
+| `parentSubagentId` | `string` | 否 | 父节点（null = 主会话直接子节点） |
+| `path` | `string[]` | 是 | 根→自身 subagentId 链（含自身） |
+| `title` / `description` | `string` | 否 | patch 语义，可空 |
+| `state` | `string` | 否 | `running` / `requires_action` / `idle`；可空（占位节点） |
+| `stopReason` | `string` | 否 | 终态原因 |
+| `cancelSupported` | `boolean` | 是 | 是否允许 `session/cancel` |
+| `toolCallId` | `string` | 否 | 父会话流锚点 |
+| `startedAt` / `endedAt` / `updatedAt` | `string` | 是/否/是 | ISO 8601 |
+
+#### `subagent` 事件
+
+运行期子会话节点快照增量 upsert（按 `subagentId` 去重）；`data` 结构同 `subagents` 单节点。
 
 #### `mode:changed` 事件
 

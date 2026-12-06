@@ -24,6 +24,8 @@ interface PermissionRequestData {
   sessionId: string;
   toolCall: PermissionToolCall;
   options: PermissionOption[];
+  /** 请求级子会话作用域（D10）；缺省 = 主会话流 */
+  scopeSessionId?: string;
 }
 
 interface PendingRequest {
@@ -32,6 +34,16 @@ interface PendingRequest {
   userId: string;
   controllerId: string;
   timeout: NodeJS.Timeout;
+  scopeSessionId?: string;
+}
+
+const SCOPE_SESSION_ID_MAX_LENGTH = 200;
+
+function normalizeScope(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > SCOPE_SESSION_ID_MAX_LENGTH) return undefined;
+  return trimmed;
 }
 
 const PERMISSION_REQUEST_CHANNEL = 'permission:request';
@@ -89,6 +101,7 @@ export class PermissionManager {
 
   async handlePermissionRequest(socket: Socket, data: PermissionRequestData): Promise<void> {
     const { requestId, sessionId, toolCall, options } = data;
+    const scopeSessionId = normalizeScope(data.scopeSessionId);
 
     const timeout = setTimeout(() => {
       this.handleTimeout(requestId);
@@ -100,6 +113,7 @@ export class PermissionManager {
       userId: socket.data.userId,
       controllerId: socket.data.controllerId,
       timeout,
+      ...(scopeSessionId ? { scopeSessionId } : {}),
     });
 
     await publish(PERMISSION_REQUEST_CHANNEL, {
@@ -109,6 +123,7 @@ export class PermissionManager {
       userId: socket.data.userId,
       toolCall,
       options,
+      ...(scopeSessionId ? { scopeSessionId } : {}),
     });
   }
 

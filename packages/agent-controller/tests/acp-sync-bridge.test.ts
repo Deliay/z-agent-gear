@@ -99,11 +99,13 @@ describe('AcpSyncBridge', () => {
         capabilities: {
           session: { configOptions: { boolean: {} } },
           elicitation: { form: {}, url: {} },
+          subagents: {},
         },
         info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
           session: { configOptions: { boolean: {} } },
           elicitation: { form: {}, url: {} },
+          subagents: {},
         },
         clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },
       });
