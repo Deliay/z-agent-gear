@@ -103,13 +103,60 @@ describe('PrCheckRunSubscriber.handlePlanEvent', () => {
     expect(syncTodoPanel).not.toHaveBeenCalled();
   });
 
-  it('plan:remove 收敛为空清单', async () => {
+  it('plan:remove 收敛为空清单（仅作用于当前活动计划）', async () => {
     const subscriber = new PrCheckRunSubscriber();
+    await subscriber.handlePlanEvent(planPayload(entries));
+    vi.mocked(syncTodoPanel).mockClear();
     await subscriber.handlePlanEvent(
       JSON.stringify({ type: 'plan:remove', sessionId: SESSION_ID, planId: 'default' }),
     );
 
     expect(syncTodoPanel).toHaveBeenCalledWith(snapshot, []);
+  });
+
+  it('多计划：default 优先，非活动计划 upsert/remove 不干扰面板', async () => {
+    const subscriber = new PrCheckRunSubscriber();
+    await subscriber.handlePlanEvent(planPayload(entries));
+    expect(vi.mocked(syncTodoPanel).mock.calls.length).toBe(1);
+
+    // 非 default 计划：default 已活动时忽略，不覆盖面板
+    await subscriber.handlePlanEvent(
+      JSON.stringify({
+        type: 'plan:upsert',
+        sessionId: SESSION_ID,
+        plan: {
+          planId: 'plan-b',
+          planType: 'items',
+          updatedAt: '2026-12-06T00:00:00.000Z',
+          entries: [{ content: 'other', status: 'pending' }],
+        },
+      }),
+    );
+    expect(vi.mocked(syncTodoPanel).mock.calls.length).toBe(1);
+
+    // 移除非活动计划：面板不变
+    await subscriber.handlePlanEvent(
+      JSON.stringify({ type: 'plan:remove', sessionId: SESSION_ID, planId: 'plan-b' }),
+    );
+    expect(vi.mocked(syncTodoPanel).mock.calls.length).toBe(1);
+  });
+
+  it('多计划：无 default 时选择最近更新的非默认 items 计划', async () => {
+    const subscriber = new PrCheckRunSubscriber();
+    const upsert = (planId: string, updatedAt: string, content: string) =>
+      JSON.stringify({
+        type: 'plan:upsert',
+        sessionId: SESSION_ID,
+        plan: { planId, planType: 'items', updatedAt, entries: [{ content, status: 'pending' }] },
+      });
+
+    await subscriber.handlePlanEvent(upsert('plan-a', '2026-12-06T00:00:00.000Z', 'a'));
+    await subscriber.handlePlanEvent(upsert('plan-b', '2026-12-06T01:00:00.000Z', 'b'));
+    expect(vi.mocked(syncTodoPanel).mock.calls.at(-1)?.[1]).toEqual([{ content: 'b', status: 'pending' }]);
+
+    // 旧的 plan-a 更新不得覆盖较新的 plan-b
+    await subscriber.handlePlanEvent(upsert('plan-a', '2026-12-05T23:00:00.000Z', 'a-old'));
+    expect(vi.mocked(syncTodoPanel).mock.calls.at(-1)?.[1]).toEqual([{ content: 'b', status: 'pending' }]);
   });
 
   it('条目白名单/截断与旧 parseTodoEntries 口径一致（100 条 / 500 字符）', async () => {

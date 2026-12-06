@@ -194,6 +194,7 @@ describe('SessionCommandService', () => {
           undefined,
           undefined,
           undefined,
+          undefined,
         );
       });
     });
@@ -233,6 +234,7 @@ describe('SessionCommandService', () => {
           { modeId: 'code', modelId: 'gpt-5' },
           undefined,
           undefined,
+          undefined,
         );
       });
     });
@@ -266,6 +268,7 @@ describe('SessionCommandService', () => {
           'user-1',
           'opencode',
           '/home/user',
+          undefined,
           undefined,
           undefined,
           undefined,
@@ -1195,7 +1198,7 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
 
       await vi.waitFor(() => {
         expect(acpSessionManager.startSession).toHaveBeenCalledWith(
-          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'], undefined,
+          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'], undefined, undefined,
         );
       });
     });

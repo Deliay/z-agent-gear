@@ -15,6 +15,7 @@ import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { McpServer } from '../models/mcp-server.js';
+import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { mcpEndpointService, type CustomMcpSnapshotEntry } from './mcp-endpoint.js';
 import { config } from '../config/index.js';
@@ -1036,6 +1037,64 @@ export class SessionService {
       // 分叉默认不透传 systemPrompt（D8：分叉继承 Agent 侧上下文，避免双重注入）
     });
 
+    // 继承源会话的 MCP 装配（API-SXPF1 / 实现方案 §3.2）：
+    // 读取源会话 endpoint 的 mcpServerIds / customMcpServers 快照，为**新 sessionId** 重新签发
+    // （token 与 sessionId 绑定，不能复用源 token）。失败删档，保持分叉零残留。
+    const sourceEndpoint = (await McpSessionEndpoint.findOne({
+      sessionId: String(src._id),
+    })
+      .sort({ updatedAt: -1 })
+      .lean()) as {
+      mcpServerIds?: string[];
+      customMcpServers?: Array<{ id: string; name: string }>;
+    } | null;
+    let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
+    const inheritedMcpServerIds = (sourceEndpoint?.mcpServerIds ?? []).filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    );
+    const inheritedCustomMcp = (sourceEndpoint?.customMcpServers ?? []).map((entry) => ({
+      id: String(entry.id),
+      name: String(entry.name),
+    }));
+    if (inheritedMcpServerIds.length > 0 || inheritedCustomMcp.length > 0) {
+      try {
+        mcpEndpoint = await mcpEndpointService.createEndpoint(
+          created._id.toString(),
+          userId,
+          inheritedMcpServerIds,
+          src.workflowInstanceId && src.workflowNodeId
+            ? { instanceId: String(src.workflowInstanceId), nodeId: String(src.workflowNodeId) }
+            : undefined,
+          inheritedCustomMcp,
+        );
+      } catch (err) {
+        await Session.deleteOne({ _id: created._id });
+        throw new Error(
+          `MCP endpoint 创建失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // providers/* 注入载荷：与 create 同口径（平台开关 ∧ 装配成功才 enabled；失败回退不阻断）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: created._id.toString(),
+          userId,
+          tenantId: String(src.tenantId ?? ''),
+          workspaceId: src.workspaceId ? String(src.workspaceId) : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn(
+          { event: 'providers-sync-assembly-failed', sessionId: created._id.toString(), err },
+          'fork providers spec assembly failed, falling back to file sync',
+        );
+        providersSync = { enabled: false };
+      }
+    }
+
     try {
       await publish('session:command', {
         type: 'acp:fork',
@@ -1044,10 +1103,13 @@ export class SessionService {
         controllerId: String(src.controllerId),
         serverType: src.acpServerType,
         cwd: src.cwd,
+        ...(mcpEndpoint ? { mcpEndpoint } : {}),
+        ...(providersSync ? { providersSync } : {}),
         ...(src.currentModeId ? { modeId: src.currentModeId } : {}),
         ...(src.currentModelId ? { modelId: src.currentModelId } : {}),
       });
     } catch (err) {
+      await mcpEndpointService.revokeEndpoint(created._id.toString()).catch(() => {});
       await Session.deleteOne({ _id: created._id });
       throw err;
     }

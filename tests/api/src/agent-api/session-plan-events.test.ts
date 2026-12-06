@@ -9,6 +9,7 @@ import type { Socket as ClientSocket } from 'socket.io-client';
 import {
   MONGODB_URI,
   collectSseEvents,
+  connectDb,
   createFreshController,
   createFrontUser,
   createStartedSession,
@@ -162,8 +163,27 @@ describe('API-SXPP 多计划（sessionplans 独立存储）', () => {
     });
   });
 
-  itDb('API-SXPP5: 历史 type=plan 文档零处理 + 每 planId 恰一条 SessionPlan', async () => {
+  itDb('API-SXPP5: 历史 type=plan 文档逐字不变 + 每 planId 恰一条 SessionPlan', async () => {
     const { sessionId } = await createStartedSession(token, controller);
+
+    // F8：直写历史 plan 文档（模拟存量）
+    const mongoose = await connectDb();
+    const historicalContent = {
+      sessionUpdate: 'plan',
+      entries: [{ content: '历史计划', priority: 'high', status: 'completed' }],
+    };
+    const inserted = await mongoose.connection.db!.collection('acpmessages').insertOne({
+      sessionId: new mongoose.Types.ObjectId(sessionId),
+      direction: 'output',
+      type: 'plan',
+      content: historicalContent,
+      createdAt: new Date('2025-01-01T00:00:00Z'),
+      updatedAt: new Date('2025-01-01T00:00:00Z'),
+    });
+    const before = await mongoose.connection.db!
+      .collection('acpmessages')
+      .findOne({ _id: inserted.insertedId });
+
     sendUpdate(sessionId, {
       sessionUpdate: 'plan_update',
       plan: { type: 'items', planId: 'plan-a', entries: [{ content: 'a', status: 'pending' }] },
@@ -177,7 +197,17 @@ describe('API-SXPP 多计划（sessionplans 独立存储）', () => {
     const plans = await findPlans(sessionId);
     expect(plans).toHaveLength(1);
     expect(plans[0].planId).toBe('plan-a');
-    const messages = await findMessages(sessionId);
-    expect(messages.filter((message) => message.type === 'plan')).toHaveLength(0);
+
+    // 历史文档零迁移零处理：数量与内容逐字不变
+    const after = await mongoose.connection.db!
+      .collection('acpmessages')
+      .findOne({ _id: inserted.insertedId });
+    expect(after).toEqual(before);
+    const historicalCount = await mongoose.connection.db!
+      .collection('acpmessages')
+      .countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId), type: 'plan' });
+    expect(historicalCount).toBe(1);
+    // 新写入不走消息流（仅历史 1 条 plan）
+    expect((await findMessages(sessionId)).filter((message) => message.type === 'plan')).toHaveLength(1);
   });
 });

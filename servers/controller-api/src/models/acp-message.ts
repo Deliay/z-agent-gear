@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 const acpMessageSchema = new mongoose.Schema({
   sessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', required: true, index: true },
   direction: { type: String, enum: ['input', 'output'], required: true },
-  type: { type: String, enum: ['text', 'image', 'tool_call', 'tool_result', 'plan', 'error', 'compaction', 'notice'], required: true },
+  type: { type: String, enum: ['text', 'image', 'tool_call', 'tool_result', 'plan', 'error', 'compaction', 'notice', 'permission_request'], required: true },
   content: { type: mongoose.Schema.Types.Mixed, required: true },
   metadata: { type: mongoose.Schema.Types.Mixed },
   messageId: { type: String, index: true },

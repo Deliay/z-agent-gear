@@ -2129,7 +2129,10 @@ describe('ACPSessionManager - 会话体验增强归一持久化（T-SXPSM1~9）'
     set = (vi.mocked(SessionPlan.findOneAndUpdate).mock.calls[2][1] as { $set: Record<string, unknown> }).$set;
     expect(set.planType).toBe('unknown');
     expect(set.content).toBeNull();
-    expect(set.raw).toEqual({ type: 'future-type', planId: 'plan-c', payload: { x: 1 } });
+    expect(set.raw).toEqual({
+      sessionUpdate: 'plan_update',
+      plan: { type: 'future-type', planId: 'plan-c', payload: { x: 1 } },
+    });
 
     // markdown 超长截断 64 KiB
     await manager.handleControllerMessage('sess-1', {

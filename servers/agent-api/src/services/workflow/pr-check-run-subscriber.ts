@@ -32,6 +32,12 @@ const logger = rootLogger.child({ component: 'pr-check-run-subscriber' });
  */
 export class PrCheckRunSubscriber {
   private subscriber: Redis | null = null;
+  /**
+   * 每个会话当前投影到 todo 面板的 planId（多计划场景防错乱）：
+   * `default` 优先；否则选择最近更新的非默认 items 计划。
+   */
+  private activePlanIds = new Map<string, string>();
+  private activePlanUpdatedAt = new Map<string, number>();
 
   start(): void {
     if (this.subscriber) return;
@@ -67,13 +73,31 @@ export class PrCheckRunSubscriber {
     const { type, sessionId, plan } = payload;
 
     if (type === 'plan:remove') {
-      // 计划移除 → 面板收敛（空清单）
+      const active = this.activePlanIds.get(sessionId);
+      if (!active || active !== payload.planId) return;
+      this.activePlanIds.delete(sessionId);
+      this.activePlanUpdatedAt.delete(sessionId);
       await this.syncForSession(sessionId, []);
       return;
     }
     if (type !== 'plan:upsert' || !plan) return;
     if (String(plan.planType ?? '').toUpperCase() !== 'ITEMS') return;
 
+    const planId = typeof plan.planId === 'string' && plan.planId ? plan.planId : 'default';
+    const updatedAt = Date.parse(String(plan.updatedAt ?? '')) || 0;
+    const active = this.activePlanIds.get(sessionId);
+
+    if (planId !== 'default') {
+      // default 计划存在时优先展示 default（避免多计划互相覆盖）
+      if (active === 'default') return;
+      if (active && active !== planId) {
+        const activeUpdatedAt = this.activePlanUpdatedAt.get(sessionId) ?? 0;
+        if (updatedAt <= activeUpdatedAt) return;
+      }
+    }
+
+    this.activePlanIds.set(sessionId, planId);
+    this.activePlanUpdatedAt.set(sessionId, updatedAt || Date.now());
     const entries = projectTodoEntries(plan.entries);
     await this.syncForSession(sessionId, entries);
   }
@@ -132,7 +156,8 @@ export function projectTodoEntries(rawEntries: unknown): TodoEntry[] {
 interface SessionPlanPayload {
   type: string;
   sessionId: string;
-  plan?: { planType?: unknown; entries?: unknown };
+  planId?: string;
+  plan?: { planId?: unknown; planType?: unknown; entries?: unknown; updatedAt?: unknown };
 }
 
 function parsePayload(raw: string): SessionPlanPayload | null {
@@ -148,6 +173,9 @@ function parsePayload(raw: string): SessionPlanPayload | null {
     return {
       type: parsed.type,
       sessionId: parsed.sessionId,
+      ...(typeof (parsed as { planId?: unknown }).planId === 'string'
+        ? { planId: (parsed as { planId: string }).planId }
+        : {}),
       ...(parsed.plan && typeof parsed.plan === 'object'
         ? { plan: parsed.plan as SessionPlanPayload['plan'] }
         : {}),

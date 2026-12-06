@@ -22,6 +22,15 @@ vi.mock('../models/session-interaction.js', () => ({
   },
 }));
 
+vi.mock('../models/mcp-session-endpoint.js', () => ({
+  McpSessionEndpoint: {
+    findOne: vi.fn().mockReturnValue({
+      sort: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(null) }),
+    }),
+    deleteOne: vi.fn(),
+  },
+}));
+
 vi.mock('../models/session-plan.js', () => ({
   SessionPlan: {
     find: vi.fn(),
@@ -168,6 +177,7 @@ childSpy.mockRestore();
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionPlan } from '../models/session-plan.js';
+import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
 import { CloudContainer } from '../models/cloud-container.js';
@@ -4207,6 +4217,18 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
         },
       }),
     } as never);
+    vi.mocked(McpSessionEndpoint.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          mcpServerIds: ['mcp-personal'],
+          customMcpServers: [{ id: 'cm-1', name: 'custom-mcp' }],
+        }),
+      }),
+    } as never);
+    vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({
+      token: 'fork-token',
+      serverNames: ['personal-mcp', 'custom-mcp'],
+    } as never);
     vi.mocked(Session.create).mockResolvedValue(
       mockSessionDoc({
         _id: oid('sess-fork'),
@@ -4228,12 +4250,20 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
       .map((call) => String(call[1]))
       .find((payload) => payload.includes('"acp:fork"'));
     expect(forkCall).toBeDefined();
+    expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
+      'sess-fork',
+      'user-1',
+      ['mcp-personal'],
+      undefined,
+      [{ id: 'cm-1', name: 'custom-mcp' }],
+    );
     expect(JSON.parse(forkCall!)).toMatchObject({
       sessionId: 'sess-fork',
       sourceSessionId: 'sess-source',
       controllerId: 'ctrl-1',
       modeId: 'code',
       modelId: 'gpt-5',
+      mcpEndpoint: { token: 'fork-token', serverNames: ['personal-mcp', 'custom-mcp'] },
     });
     expect(result.forkedFromSessionId).toBe('sess-source');
   });

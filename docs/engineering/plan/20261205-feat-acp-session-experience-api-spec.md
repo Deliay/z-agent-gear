@@ -146,7 +146,7 @@ pnpm test   # 或 vitest run src/agent-api/session-plan-events.test.ts src/agent
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-SXPS1 | 透传黄金路径 | F1 + `createSession(input:{..., systemPrompt:'角色设定'})` | fake 收 `acp:start` 载荷 `systemPrompt == {mode:'append', content:[{type:'text', text:'角色设定'}]}`（仅 append、纯文本单块）；`sessions.systemPrompt` 快照落库；GraphQL `session.systemPrompt` 回读一致；空串输入 → 视为未填（载荷无 `systemPrompt`、快照为 null） |
-| API-SXPS2 | 校验与门控 | 32,001 字符输入；F9（systemPrompt unsupported） | 超长 → GraphQL 校验错误（≤32,000 口径）；能力未声明 → 会话创建**成功**且 `acp:start` 载荷**不携带** `systemPrompt`（debug 记录），行为与现状一致 |
+| API-SXPS2 | 校验与门控 | 32,001 字符输入；F9（systemPrompt unsupported） | 超长 → GraphQL 校验错误（≤32,000 口径）；能力未声明 → 会话创建**成功**且最终 `session/new` 载荷**不携带** `systemPrompt`（debug 记录），行为与现状一致。**门控层级说明（返工对齐）**：能力门控在 agent-controller bridge（依据 `initialize` 协商快照，在 `session/new`/`session/resume` 前判定）；agent-api/controller-api 仅做入参校验与透传。因此 API 层断言 fake controller 收到的 `acp:start` 载荷与超长校验，门控不携带由 `packages/agent-controller` 单测 T-SXPADP7b 覆盖（v1/v2 声明等价） |
 | API-SXPS3 | 拒绝与脱敏（红线） | fake 回 `acp:start:result success:false`（systemPrompt 拒绝原因）；全用例日志/回读扫描 | 创建失败、原因透出、**无半初始化会话**（`sessions` 无残留/状态收敛）；任何日志、`session:status`、SSE、GraphQL 列表回读**不含** systemPrompt 明文（仅 `systemPromptLength` 类字段）——命中即红并输出泄露路径 |
 
 ### 4.6 零回归（API-SXP-R*）

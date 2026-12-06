@@ -346,10 +346,12 @@ describe('ACP 会话体验增强契约双写守卫（T-SXPSCH1，先红）', () 
     expect(enumNames(sessionTypeDefs, 'AcpMessageType')).toEqual(contract);
   });
 
-  it('AcpMessage Mongoose type 枚举含 compaction/notice', () => {
+  it('AcpMessage Mongoose type 枚举与契约 AcpMessageType 一致（含 compaction/notice/permission_request）', () => {
     const path = AcpMessage.schema.path('type') as unknown as { enumValues: string[] };
     expect(path.enumValues).toContain('compaction');
     expect(path.enumValues).toContain('notice');
+    expect(path.enumValues).toContain('permission_request');
+    expect([...path.enumValues].sort()).toEqual([...enumNames(contractSource(), 'AcpMessageType')].sort());
   });
 
   it('SessionPlanType 与 SessionPlan 字段契约 ↔ 手写 schema 一致', () => {

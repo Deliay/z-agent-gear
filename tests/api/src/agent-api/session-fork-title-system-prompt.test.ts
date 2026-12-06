@@ -75,6 +75,9 @@ describe('API-SXPF 会话分叉', () => {
       sourceSessionId: sourceId,
       forkFromExternalSessionId: `ext-${sourceId}`,
     });
+    // 继承源会话 MCP 装配：为新会话重新签发 endpoint（非空 serverNames）
+    expect(forkPayload.mcpEndpoint).toBeDefined();
+    expect((forkPayload.mcpEndpoint as { serverNames: string[] }).serverNames.length).toBeGreaterThan(0);
     expect(forkPayload).not.toHaveProperty('systemPrompt');
 
     controller.client.emit('acp:fork:result', {
@@ -264,6 +267,8 @@ describe('API-SXPS systemPrompt', () => {
   });
 
   it('API-SXPS2: 超长 32,001 字符 → GraphQL 校验错误（不建档）', async () => {
+    // 门控层级：systemPrompt 是否随 session/new 下发的门控在 agent-controller bridge；
+    // 本层只断言 agent-api 入参校验与 controller-api 透传（bridge 门控见 T-SXPADP7b）。
     const workspaceRes = await gql<{ createWorkspace: { id: string } }>(
       `mutation CreateWorkspace($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id } }`,
       { input: { controllerId: controller.controllerId, path: `/tmp/sxp-long-${Date.now()}` } },

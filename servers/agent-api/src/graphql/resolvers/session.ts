@@ -112,9 +112,9 @@ async function loadSessionPlans(
   }
   let pending = cache.get(sessionId);
   if (!pending) {
-    pending = SessionPlan.find({ sessionId }).sort({ planId: 1 }).lean() as unknown as Promise<
-      Record<string, unknown>[]
-    >;
+    pending = SessionPlan.find({ sessionId })
+      .sort({ updatedAt: -1, planId: 1 })
+      .lean() as unknown as Promise<Record<string, unknown>[]>;
     cache.set(sessionId, pending);
   }
   return (await pending).map((doc) => ({

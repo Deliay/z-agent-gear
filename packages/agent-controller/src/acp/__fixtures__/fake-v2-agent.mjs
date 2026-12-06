@@ -176,6 +176,11 @@ rl.on('line', async (line) => {
       send({ jsonrpc: '2.0', id, error: { code: -32002, message: 'source session not found' } });
       return;
     }
+    // 断言 mcpServers 非空：分叉必须继承 MCP 装配（空数组即拒绝，防回归）
+    if (!Array.isArray(params?.mcpServers) || params.mcpServers.length === 0) {
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'mcpServers must be inherited for fork' } });
+      return;
+    }
     send({ jsonrpc: '2.0', id, result: { sessionId: 'v2-forked-1', configOptions: [] } });
     return;
   }

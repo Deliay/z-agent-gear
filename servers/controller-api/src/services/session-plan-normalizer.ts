@@ -99,7 +99,7 @@ export function normalizePlanUpdate(update: unknown): PlanMutation | null {
           entries: normalizeEntries(plan.entries) ?? [],
           content: null,
           path: null,
-          raw: plan,
+          raw: update,
         };
       }
       if (plan.type === 'markdown') {
@@ -116,7 +116,7 @@ export function normalizePlanUpdate(update: unknown): PlanMutation | null {
             typeof plan.path === 'string'
               ? plan.path.slice(0, PLAN_PATH_MAX_LENGTH)
               : null,
-          raw: plan,
+          raw: update,
         };
       }
       return {
@@ -126,7 +126,7 @@ export function normalizePlanUpdate(update: unknown): PlanMutation | null {
         entries: [],
         content: null,
         path: null,
-        raw: plan,
+        raw: update,
       };
     }
     case 'plan_removed': {
