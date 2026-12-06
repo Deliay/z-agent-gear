@@ -18,9 +18,11 @@ import type {
   AcpResumeSessionParams,
   AcpSessionInitResult,
   AcpSetConfigOptionParams,
+  AcpTerminalCancelResult,
   GatewayProviderEntry,
   GatewayProviderApi,
   SessionConfigOptionData,
+  SessionTerminalPatch,
 } from './types.js';
 
 const log = rootLogger.child({ component: 'acp-v2-adapter' });
@@ -52,8 +54,6 @@ const IGNORED_PHASE2_UPDATES = new Set<string>([
   'subagent_update',
   'session_message',
   'session_message_chunk',
-  'terminal_update',
-  'terminal_output_chunk',
   'plan_update',
   'plan_removed',
   'compaction_update',
@@ -62,6 +62,36 @@ const IGNORED_PHASE2_UPDATES = new Set<string>([
   'prompt_suggestions_update',
   'cursor_update',
 ]);
+
+function normalizeTerminalPatch(update: acpV2.TerminalUpdate): SessionTerminalPatch {
+  const patch: SessionTerminalPatch = { terminalId: update.terminalId };
+  if (update.command !== undefined) patch.command = update.command;
+  if (update.cwd !== undefined) patch.cwd = update.cwd;
+  if (update.size !== undefined) {
+    patch.size = update.size == null
+      ? null
+      : { cols: update.size.cols, rows: update.size.rows };
+  }
+  if (update.exitStatus !== undefined) {
+    patch.exitStatus = update.exitStatus == null
+      ? null
+      : {
+          ...(update.exitStatus.exitCode !== undefined ? { exitCode: update.exitStatus.exitCode } : {}),
+          ...(update.exitStatus.signal !== undefined ? { signal: update.exitStatus.signal } : {}),
+        };
+  }
+  if (update.capabilities !== undefined) {
+    patch.capabilities = update.capabilities == null
+      ? null
+      : { ...(update.capabilities.cancel !== undefined ? { cancel: update.capabilities.cancel } : {}) };
+  }
+  if (update.output !== undefined) {
+    patch.output = update.output == null
+      ? null
+      : { data: update.output.data };
+  }
+  return patch;
+}
 
 function normalizePermissionSubject(
   params: acpV2.RequestPermissionRequest,
@@ -254,6 +284,20 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
       return;
     }
 
+    if (kind === 'terminal_update') {
+      const patch = normalizeTerminalPatch(update as acpV2.TerminalUpdate);
+      await this.callbacks.onTerminalUpdate?.(patch);
+      return;
+    }
+
+    if (kind === 'terminal_output_chunk') {
+      const chunk = update as acpV2.TerminalOutputChunk;
+      if (typeof chunk.terminalId === 'string' && typeof chunk.data === 'string') {
+        await this.callbacks.onTerminalOutputChunk?.({ terminalId: chunk.terminalId, data: chunk.data });
+      }
+      return;
+    }
+
     if (kind === 'config_option_update') {
       const rawOptions = (update as { configOptions?: unknown }).configOptions;
       const configOptions = extractConfigOptions(
@@ -407,6 +451,21 @@ export class AcpV2Adapter implements AcpProtocolAdapter {
   async cancelSession(sessionId: string): Promise<void> {
     const conn = await this.requireConnection();
     await conn.agent.notify(acpV2.methods.agent.session.cancel, { sessionId });
+  }
+
+  async cancelTerminal(sessionId: string, terminalId: string): Promise<AcpTerminalCancelResult> {
+    const conn = await this.requireConnection();
+    try {
+      await conn.agent.request(acpV2.methods.agent.terminal.cancel, { sessionId, terminalId });
+      return { accepted: true };
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === -32602 || code === '-32602' || (error instanceof Error && error.message.includes('-32602'))) {
+        return { accepted: false, errorCode: 'TERMINAL_CANCEL_REJECTED' };
+      }
+      // 其他异常（连接丢失/超时）同样按失败回执收敛，Mutation 侧可重试。
+      return { accepted: false, errorCode: 'TERMINAL_CANCEL_REJECTED' };
+    }
   }
 
   async closeSession(sessionId: string): Promise<void> {

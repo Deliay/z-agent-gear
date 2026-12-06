@@ -250,3 +250,32 @@ describe('normalizeCapabilities', () => {
     expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
   });
 });
+
+describe('terminal.stream 能力归一化（T-TSC1/T-TSC2）', () => {
+  it('v2 baseline → supported，且快照含 22 项', () => {
+    const snapshot = normalizeCapabilities({
+      protocolVersion: 2,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: { session: { prompt: { image: true } } },
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+    expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('supported');
+    expect(snapshot.features).toHaveLength(22);
+  });
+
+  it('v1 → unsupported', () => {
+    const snapshot = normalizeCapabilities({
+      protocolVersion: 1,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: fixture.agentCapabilities,
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+    expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('unsupported');
+  });
+});

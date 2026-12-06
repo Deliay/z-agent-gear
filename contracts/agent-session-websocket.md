@@ -51,6 +51,10 @@
 | Controller → Server | `acp:delete-history-session:result` | 删除结果 |
 | Server → Controller | `acp:authenticate` | 请求执行 Agent 认证 |
 | Controller → Server | `acp:authenticate:result` | 认证结果 |
+| Controller → Server | `acp:terminal:update` | 终端状态 patch upsert（低频） |
+| Controller → Server | `acp:terminal:output` | 终端增量输出批次（base64 块 + per-terminal seq） |
+| Server → Controller | `acp:terminal:cancel` | 中止指定终端进程（带 requestId 回执关联） |
+| Controller → Server | `acp:terminal:cancel:result` | 终端取消接受/拒绝回执 |
 | Controller → Server | `acp:auth:required` | Agent 要求认证（initialize 返回 authMethods） |
 | Server → Controller | `acp:logout` | 请求登出 |
 | Controller → Server | `acp:logout:result` | 登出结果 |
@@ -205,8 +209,8 @@
 |------|------|------|
 | `protocolVersion` | `number \| null` | Agent 协商的协议版本 |
 | `agentInfo` | `AgentInfo \| null` | Agent 名称与版本 |
-| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（21 项，新增 `providers.manage`） |
-| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 21 项 `features`，把 `raw` 替换为同形态截断摘要 |
+| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（22 项，新增 `providers.manage` 与 `terminal.stream`） |
+| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 22 项 `features`，把 `raw` 替换为同形态截断摘要 |
 
 **AgentFeatureSupport 结构：**
 
@@ -345,7 +349,8 @@ Controller 转发 ACP 输出。
 
 - **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容。
 - **工具调用块**：v2 `tool_call_update` / `tool_call_content_chunk` 携带稳定 `toolCallId` 执行 upsert 更新，并兼容 v1 `tool_call` / `tool_call_update`。
-- **前向兼容静默容忍**：对尚未在本期前端渲染的 Phase 2 变体（`subagent_update`、`session_message`、`session_message_chunk`、`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
+- **前向兼容静默容忍**：对尚未在本期前端渲染的 Phase 2 变体（`subagent_update`、`session_message`、`session_message_chunk`、`plan_update`、`plan_removed`、`compaction_update`、`compaction_summary_chunk`、`notice`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
+- **终端流解析上报**：`terminal_update` / `terminal_output_chunk` **不再静默丢弃**，由 v2 适配层归一化为 `SessionTerminalPatch` / 输出块，经独立 `acp:terminal:update` / `acp:terminal:output` 事件上报（不走 `acp:message`、不落 `acpmessages`，见 §2.43）。
 
 **服务端行为：**
 
@@ -1351,6 +1356,50 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 
 错误码：`PROVIDERS_UNSUPPORTED`（Agent 未声明/未实现）、`INJECT_TIMEOUT`（15s 无应答）、`INJECT_REJECTED`（Agent 拒绝/参数错误）、`TOKEN_MINT_FAILED`（会话级 Token 签发失败）、`AGENT_UNAVAILABLE`（ACP 进程不可用）。失败按会话级回退，不阻断会话可用性。
 
+### 2.43 `acp:terminal:*`（只读终端流，Issue #682）
+
+> 终端由 Agent 自托管，平台只读消费；终端事件**不走 `acp:message`**、不落 `acpmessages`。canonical patch 语义：省略字段不变 / `null` 清除 / 具体值替换。
+
+#### `acp:terminal:update`（Controller → Server）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `terminal` | `SessionTerminalPatch` | 是 | 终端状态 upsert |
+
+`SessionTerminalPatch`：`terminalId`（必填）+ `command` / `cwd` / `size{cols,rows}` / `exitStatus{exitCode?,signal?}` / `capabilities{cancel?}`→`cancelable` / `output{data}`（base64 全量替换快照） / `toolCallId`（平台侧关联补充）。
+
+#### `acp:terminal:output`（Controller → Server）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `terminalId` | `string` | 是 | 终端 ID |
+| `seq` | `number` | 是 | per-terminal 单调递增批次序号（缺口检测用） |
+| `chunks` | `string[]` | 是 | 独立 base64 字节块（按序追加；单批 ≤64KiB 原始字节） |
+| `droppedBytes` | `number` | 否 | 缓冲有界丢弃的原始字节数（>0 时消费方提示输出可能缺失） |
+
+#### `acp:terminal:cancel`（Server → Controller）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `terminalId` | `string` | 是 | 目标终端 |
+| `requestId` | `string` | 是 | 回执关联 ID（`terminalcancel_*` 前缀） |
+
+客户端校验本地终端存在且 `cancelable` 后调用 ACP `terminal/cancel`；`-32602`（未知/已退出/不可取消）映射为失败回执。
+
+#### `acp:terminal:cancel:result`（Controller → Server）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 对应请求 |
+| `sessionId` / `terminalId` | `string` | 是 | 定位 |
+| `success` | `boolean` | 是 | Agent 是否接受取消（不等于进程已停） |
+| `error` | `{code,message}` | 否 | 失败错误码与脱敏摘要（≤200） |
+
+服务端将 `cancelState` 以 CAS 从 `pending` 收敛为 `accepted` / `failed`，写结果键 `session:terminal:cancel:result:{requestId}`（EX 30）并发布 `session:terminal`。
+
 ## 3. 文件系统与 Git 事件协议
 
 ### 3.1 事件总览
@@ -2335,6 +2384,20 @@ LLM 模型切换成功后推送。
 | `kind` | `string` | 是 | `ELICITATION` / `PERMISSION` |
 | `status` | `string` | 是 | 变更后的状态；事件为提示，权威状态以 `sessionInteractions` 查询为准 |
 
+#### `terminal:update` 事件
+
+终端状态 patch upsert 后的归一化全量快照。首连不推（历史走 `sessionTerminals` 查询），仅订阅建立后的新事件。
+
+**Payload:** `{ "type": "terminal:update", "data": { "sessionId": "string", "terminal": { "id": "string", "sessionId": "string", "terminalId": "string", "toolCallId": "string | null", "command": "string | null", "cwd": "string | null", "cols": 120, "rows": 40, "status": "RUNNING | EXITED", "exitCode": 0, "signal": "string | null", "cancelState": "NONE | PENDING | ACCEPTED | FAILED", "cancelable": true, "output": "<base64>", "outputTruncated": false, "outputBytes": 1234, "seq": 3, "createdAt": "ISO", "updatedAt": "ISO" } } }`
+
+#### `terminal:output` 事件
+
+终端增量输出批次（agent-api 侧 100ms 合并窗口后下发；`chunks` 为独立 base64 字节块，按到达序逐块解码拼接，禁止拼接后整体解码）。
+
+**Payload:** `{ "type": "terminal:output", "data": { "sessionId": "string", "terminalId": "string", "seq": 3, "chunks": ["<base64>"], "droppedBytes": 0 } }`
+
+断线重连/刷新：以 `sessionTerminals` 快照为基线，SSE 续流按 `seq` 水位衔接；缺口（`seq` 跳变或 `droppedBytes > 0`）时以最近一次快照重建并提示输出可能缺失。
+
 ---
 
 ## 5. ACP JSON-RPC 协议（Controller ↔ OpenCode / Agent）
@@ -2359,6 +2422,7 @@ LLM 模型切换成功后推送。
 | `session/prompt` | Client → Agent | v1 / v2 | 发送用户消息；v1 阻塞至 turn 结束返回 `stopReason`，v2 异步返回 `{ messageId }` 并由 `state_update` (`idle`) 通知 turn 结束 |
 | `session/update` | Agent → Client | v1 / v2 | 通知进度更新（流式输出、v2 `state_update`、`replay_complete`、及 Phase 2 扩展变体） |
 | `session/cancel` | Client → Agent | v1 / v2 | 取消当前前台操作（v2 下 Agent 同步发送 `$/cancel_request` 取消悬停审批/问询后发射 `state_update(idle, cancelled)`） |
+| `terminal/cancel` | Client → Agent | v2 | 中止指定终端进程；仅当终端宣告 `capabilities.cancel` 时可发送；Agent 接受 ≠ 进程已停，终态由后续 `terminal_update.exitStatus` 确认；`-32602` 表示未知/已退出/不可取消 |
 | `session/close` | Client → Agent | v1 / v2 | 关闭会话 |
 | `providers/list` | Client → Agent | v2 | 查询 Agent 当前 Provider 清单（`experimental/v2` 不稳定面，适配器隔离） |
 | `providers/set` | Client → Agent | v2 | 按 entry upsert Provider 路由配置（apiType/baseUrl/headers；模型清单与显示名经 `_meta` 透传） |

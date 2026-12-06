@@ -111,6 +111,36 @@ export type AcpCreateElicitationInput =
   | acp.CreateElicitationRequest
   | acpV2.CreateElicitationRequest;
 
+/** 终端尺寸（canonical）。 */
+export interface SessionTerminalSize {
+  cols: number;
+  rows: number;
+}
+
+/** 终端退出信息（canonical；对象存在即 exited）。 */
+export interface SessionTerminalExitStatus {
+  exitCode?: number | null;
+  signal?: string | null;
+}
+
+/** ACP terminal_update 的平台 canonical patch（省略 = 不变 / null = 清除 / 值 = 替换）。 */
+export interface SessionTerminalPatch {
+  terminalId: string;
+  command?: string | null;
+  cwd?: string | null;
+  size?: SessionTerminalSize | null;
+  exitStatus?: SessionTerminalExitStatus | null;
+  capabilities?: { cancel?: Record<string, unknown> | null } | null;
+  output?: { data: string } | null;
+  toolCallId?: string | null;
+}
+
+/** 终端取消请求的规范回执（-32602 / 其他异常统一映射为失败错误码）。 */
+export interface AcpTerminalCancelResult {
+  accepted: boolean;
+  errorCode?: string;
+}
+
 export interface AcpAdapterCallbacks {
   onUpdate: (update: acp.SessionUpdate) => void | Promise<void>;
   onStateUpdate: (update: { state: AcpSessionRunState; stopReason?: string | null }) => void;
@@ -119,6 +149,10 @@ export interface AcpAdapterCallbacks {
   onRequestPermission: (params: AcpNormalizedPermissionRequest) => Promise<acp.RequestPermissionResponse>;
   onCreateElicitation: (params: AcpCreateElicitationInput) => Promise<acp.CreateElicitationResponse>;
   onCompleteElicitation: (params: { elicitationId: string }) => void | Promise<void>;
+  /** ACP v2 `terminal_update` 归一化 patch（v1 / 不支持终端流的 Agent 缺省不触发）。 */
+  onTerminalUpdate?: (patch: SessionTerminalPatch) => void | Promise<void>;
+  /** ACP v2 `terminal_output_chunk` 独立 base64 字节块（逐块按序上报，禁止拼接后整体解码）。 */
+  onTerminalOutputChunk?: (chunk: { terminalId: string; data: string }) => void | Promise<void>;
 }
 
 export interface AcpNewSessionParams {
@@ -183,4 +217,6 @@ export interface AcpProtocolAdapter {
   deleteSession(sessionId: string): Promise<void>;
   authenticate(methodId: string, input?: Record<string, unknown>): Promise<void>;
   logout(): Promise<void>;
+  /** ACP v2 `terminal/cancel`；v1 适配器恒返回不支持语义。 */
+  cancelTerminal(sessionId: string, terminalId: string): Promise<AcpTerminalCancelResult>;
 }

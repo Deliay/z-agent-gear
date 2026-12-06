@@ -31,6 +31,14 @@ vi.mock('../models/acp-message.js', () => ({
   },
 }));
 
+vi.mock('../models/session-terminal.js', () => ({
+  SessionTerminal: {
+    find: vi.fn(() => ({ sort: vi.fn(() => ({ lean: vi.fn(async () => []) })) })),
+    findOne: vi.fn(() => ({ lean: vi.fn(async () => null) })),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/controller.js', () => ({
   Controller: {
     findOne: vi.fn(),

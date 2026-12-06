@@ -220,6 +220,23 @@ export const sessionResolvers = {
       }
       return sessionInteractionService.listBySession(args.sessionId);
     },
+    sessionTerminals: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionService.getSessionTerminals(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'Session not found') {
+          throw new GraphQLError('Session not found');
+        }
+        throw err;
+      }
+    },
     acpCapabilities: async (
       _parent: unknown,
       args: { controllerId: string },
@@ -620,6 +637,34 @@ export const sessionResolvers = {
         logger.error(
           { event: 'cancel-generation-failed', sessionId: args.sessionId, err },
           'cancel generation failed',
+        );
+        throw new GraphQLError('internal error');
+      }
+    },
+    cancelSessionTerminal: async (
+      _parent: unknown,
+      args: { sessionId: string; terminalId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionService.cancelSessionTerminal(
+          args.sessionId,
+          args.terminalId,
+          context.currentUser.id,
+        );
+      } catch (err) {
+        if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+          throw new GraphQLError(err.message);
+        }
+        if (err instanceof Error && err.message === 'Session not found') {
+          throw new GraphQLError('Session not found');
+        }
+        logger.error(
+          { event: 'cancel-session-terminal-failed', sessionId: args.sessionId, terminalId: args.terminalId, err },
+          'cancel session terminal failed',
         );
         throw new GraphQLError('internal error');
       }

@@ -280,12 +280,64 @@ export const sessionTypeDefs = `#graphql
     sessionCount: Int!
   }
 
+  # ---------- 只读终端流（SessionTerminal，Agent 自托管；不走 acpmessages） ----------
+
+  enum SessionTerminalStatus {
+    RUNNING
+    EXITED
+  }
+
+  enum SessionTerminalCancelState {
+    NONE
+    PENDING
+    ACCEPTED
+    FAILED
+  }
+
+  enum SessionTerminalCancelErrorCode {
+    TERMINAL_NOT_FOUND
+    TERMINAL_ALREADY_EXITED
+    TERMINAL_NOT_CANCELLABLE
+    TERMINAL_CANCEL_REJECTED
+    CANCEL_TIMEOUT
+    CONTROLLER_UNAVAILABLE
+  }
+
+  # 只读终端（Agent 自托管；输出快照为 base64 字节，保真承载可能被切断的 UTF-8/ANSI）
+  type SessionTerminal {
+    id: ID!
+    sessionId: ID!
+    terminalId: String!
+    toolCallId: String
+    command: String
+    cwd: String
+    cols: Int
+    rows: Int
+    status: SessionTerminalStatus!
+    exitCode: Int
+    signal: String
+    cancelState: SessionTerminalCancelState!
+    cancelable: Boolean!
+    output: String!
+    outputTruncated: Boolean!
+    outputBytes: Int!
+    seq: Int!
+    createdAt: String!
+    updatedAt: String!
+  }
+
+  type CancelSessionTerminalPayload {
+    success: Boolean!
+    errorCode: SessionTerminalCancelErrorCode
+    message: String
+    terminal: SessionTerminal
+  }
+
   type AcpMessage {
     id: ID!
     sessionId: ID!
     direction: AcpMessageDirection!
-    type: AcpMessageType!
-    content: JSON!
+    type: AcpMessageType!    content: JSON!
     metadata: String
     messageId: String
     createdAt: String!
@@ -465,6 +517,8 @@ export const sessionTypeDefs = `#graphql
     sessions(controllerId: ID, includeWorkflowSessions: Boolean, archived: Boolean): [Session!]!
     session(id: ID!): Session
     sessionMessages(sessionId: ID!, before: ID, limit: Int): [AcpMessage!]!
+    # 会话只读终端快照（按 createdAt 升序）；归属校验同 sessionMessages（只读留档会话允许）
+    sessionTerminals(sessionId: ID!): [SessionTerminal!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
     acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
     # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
@@ -499,6 +553,8 @@ export const sessionTypeDefs = `#graphql
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
     cancelGeneration(sessionId: ID!): Boolean!
+    # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
+    cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!
     # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
     resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
     importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!

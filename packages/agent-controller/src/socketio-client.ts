@@ -1373,6 +1373,32 @@ export function connectToServer(
     }
   });
 
+  // 终端取消下行（Server → Controller，Issue #682）：按 sessionId 路由到 bridge；
+  // bridge 缺失（会话已停止/未注册）时直接回失败回执，避免 Mutation 等待到 10s 超时。
+  socket.on('acp:terminal:cancel', (data: { sessionId?: string; terminalId?: string; requestId?: string }) => {
+    if (!data || typeof data.sessionId !== 'string' || typeof data.terminalId !== 'string'
+      || typeof data.requestId !== 'string') {
+      log.warn({ event: 'acp_terminal_cancel_invalid', payload: safeStringify(data) }, 'acp:terminal:cancel ignored: invalid payload');
+      return;
+    }
+    const bridge = acpBridges.get(data.sessionId);
+    if (bridge) {
+      void bridge.cancelTerminal({
+        sessionId: data.sessionId,
+        terminalId: data.terminalId,
+        requestId: data.requestId,
+      });
+      return;
+    }
+    socket.emit('acp:terminal:cancel:result', {
+      requestId: data.requestId,
+      sessionId: data.sessionId,
+      terminalId: data.terminalId,
+      success: false,
+      error: { code: 'TERMINAL_NOT_FOUND', message: 'terminal not found' },
+    });
+  });
+
   socket.on('acp:stop', async (data: AcpStopPayload) => {
     if (!data || typeof data.sessionId !== 'string') {
       log.warn({ event: 'acp_stop_invalid_payload', payload: safeStringify(data) }, 'acp:stop ignored: invalid payload');

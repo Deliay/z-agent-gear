@@ -101,6 +101,8 @@ describe('AcpV1Adapter', () => {
 describe('AcpV2Adapter', () => {
   it('normalizes v2 SessionUpdate variants and silently ignores Phase-2 / _-prefixed / unknown variants', async () => {
     const updates: unknown[] = [];
+    const terminalUpdates: unknown[] = [];
+    const terminalChunks: unknown[] = [];
     const states: Array<{ state: string; stopReason?: string | null }> = [];
     const replayComplete = vi.fn();
 
@@ -109,6 +111,8 @@ describe('AcpV2Adapter', () => {
     adapter.connect(stream, {
       onUpdate: (u) => { updates.push(u); },
       onStateUpdate: (s) => states.push(s),
+      onTerminalUpdate: (patch) => { terminalUpdates.push(patch); },
+      onTerminalOutputChunk: (chunk) => { terminalChunks.push(chunk); },
       onReplayComplete: replayComplete,
       onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
       onCreateElicitation: async () => ({ action: 'cancel' }),
@@ -147,7 +151,13 @@ describe('AcpV2Adapter', () => {
     });
     // Phase-2 / extension / unknown variants — must be silently swallowed
     sendUpdate({ sessionUpdate: 'subagent_update', subagentId: 'sub1', status: 'running' });
-    sendUpdate({ sessionUpdate: 'terminal_update', terminalId: 'term1' });
+    sendUpdate({
+      sessionUpdate: 'terminal_update',
+      terminalId: 'term1',
+      command: 'echo',
+      cwd: null,
+      capabilities: { cancel: {} },
+    });
     sendUpdate({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term1', data: 'YQ==' });
     sendUpdate({ sessionUpdate: 'plan_update', planId: 'p1', type: 'items', items: [] });
     sendUpdate({ sessionUpdate: 'plan_removed', planId: 'p1' });
@@ -173,6 +183,13 @@ describe('AcpV2Adapter', () => {
       { sessionUpdate: 'user_message', messageId: 'u1', content: [{ type: 'text', text: 'hi there' }], _meta: { source: 'replay' } },
       { sessionUpdate: 'tool_call_content_chunk', toolCallId: 'tc1', content: { type: 'content', content: { type: 'text', text: 'chunk' } } },
     ]);
+    expect(terminalUpdates).toEqual([{
+      terminalId: 'term1',
+      command: 'echo',
+      cwd: null,
+      capabilities: { cancel: {} },
+    }]);
+    expect(terminalChunks).toEqual([{ terminalId: 'term1', data: 'YQ==' }]);
     adapter.close();
   });
 

@@ -19,6 +19,7 @@ import type {
   GatewayProviderSpec,
   ProviderAccessMode,
   SessionConfigOptionData,
+  SessionTerminalPatch,
 } from './adapters/types.js';
 import { ProvidersUnsupportedError } from './adapters/types.js';
 import { resolvePrepareTypes } from '../harness/env.js';
@@ -37,6 +38,11 @@ const PERMISSION_FALLBACK_TIMEOUT_MS = 905_000;
 
 /** 初始 mode/model 应用后回读确认失败时的重试间隔 */
 const INITIAL_CONFIG_RETRY_DELAY_MS = 300;
+/** 终端输出合并：50ms 时间窗 / 16KiB 字节窗先到先发；单批 ≤64KiB；缓冲硬上限 512KiB。 */
+const TERMINAL_MERGE_WINDOW_MS = 50;
+const TERMINAL_MERGE_BYTES = 16 * 1024;
+const TERMINAL_MAX_BATCH_BYTES = 64 * 1024;
+const TERMINAL_MAX_BUFFER_BYTES = 512 * 1024;
 /** 启动/恢复注入预算（D5：不阻断会话可用性；超时按 fallback 收敛并异步补写）。 */
 const PROVIDERS_START_INJECT_BUDGET_MS = 500;
 
@@ -111,6 +117,15 @@ export interface AcpInitializedPayload {
   providersInjected?: boolean;
   /** 会话模型接入方式终值 */
   providerAccessMode?: ProviderAccessMode;
+}
+
+interface TerminalOutputState {
+  buffer: Buffer;
+  droppedBytes: number;
+  seq: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  cancelable: boolean;
+  status: 'running' | 'exited';
 }
 
 function toMcpServers(servers: AcpBridgeOptions['mcpServers']): acp.McpServer[] {
@@ -271,6 +286,8 @@ export class AcpSessionBridge extends EventEmitter {
     /** url 模式的 elicitationId：用于 Agent 自发 complete 时精确定位 pending 请求 */
     elicitationId?: string;
   }>();
+  /** 只读终端流运行期状态（per-terminal 输出合并缓冲 + 取消能力）。 */
+  private terminals = new Map<string, TerminalOutputState>();
   /** 初始 mode/model 应用确认结果（契约 §2.39；仅请求过 modeId/modelId 时非空） */
   private initialConfigResult: {
     modeId?: string;
@@ -456,6 +473,8 @@ export class AcpSessionBridge extends EventEmitter {
     } catch { /* ignore */ } finally {
       if (stopTimer) clearTimeout(stopTimer);
     }
+    this.flushAllTerminalOutputs();
+    this.terminals.clear();
     this.adapter?.close();
     this.adapter = null;
     this.spawner.stop();
@@ -507,6 +526,9 @@ export class AcpSessionBridge extends EventEmitter {
   settlePendingOnDisconnect(): void {
     if (this.stopped) return;
     this.settlePendingRequests('connection lost');
+    // 断连时把已合并的终端批次发出（socket.io 会缓存重连后补发）并释放定时器；
+    // 运行期 terminal 状态保留，重连后可继续接收 chunk/取消请求。
+    this.flushAllTerminalOutputs();
   }
 
   cancel(): void {
@@ -874,6 +896,8 @@ export class AcpSessionBridge extends EventEmitter {
       onRequestPermission: (params) => this.requestPermission(params),
       onCreateElicitation: (params) => this.createElicitation(params as acp.CreateElicitationRequest),
       onCompleteElicitation: (params) => this.completeElicitation(params),
+      onTerminalUpdate: (patch) => this.handleTerminalUpdate(patch),
+      onTerminalOutputChunk: (chunk) => this.handleTerminalOutputChunk(chunk),
     });
 
     this.adapter = adapter;
@@ -1387,6 +1411,147 @@ export class AcpSessionBridge extends EventEmitter {
     }
   }
 
+  // ── terminal stream ──
+
+  private terminalState(terminalId: string): TerminalOutputState {
+    let state = this.terminals.get(terminalId);
+    if (!state) {
+      state = {
+        buffer: Buffer.alloc(0),
+        droppedBytes: 0,
+        seq: 0,
+        timer: null,
+        cancelable: false,
+        status: 'running',
+      };
+      this.terminals.set(terminalId, state);
+    }
+    return state;
+  }
+
+  async handleTerminalUpdate(patch: SessionTerminalPatch): Promise<void> {
+    if (this.stopped || !patch || typeof patch.terminalId !== 'string' || patch.terminalId.length === 0) return;
+    const state = this.terminalState(patch.terminalId);
+    // 快照/退出为顺序边界：先 flush 已合并的增量，再发 update，保证消费方按到达序应用。
+    if (patch.output !== undefined || patch.exitStatus !== undefined) {
+      this.flushTerminalOutput(patch.terminalId);
+    }
+    if (patch.capabilities !== undefined) {
+      state.cancelable = Boolean(patch.capabilities?.cancel);
+    }
+    if (patch.exitStatus !== undefined) {
+      state.status = patch.exitStatus ? 'exited' : 'running';
+      if (patch.exitStatus) state.cancelable = false;
+    }
+    this.socket.emit('acp:terminal:update', {
+      sessionId: this.sessionId,
+      terminal: patch,
+    });
+  }
+
+  handleTerminalOutputChunk(chunk: { terminalId: string; data: string }): void {
+    if (this.stopped || !chunk || typeof chunk.terminalId !== 'string' || chunk.terminalId.length === 0) return;
+    if (typeof chunk.data !== 'string' || chunk.data.length === 0) return;
+    const state = this.terminalState(chunk.terminalId);
+    const bytes = Buffer.from(chunk.data, 'base64');
+    if (bytes.length === 0) return;
+    state.buffer = state.buffer.length === 0 ? bytes : Buffer.concat([state.buffer, bytes]);
+    if (state.buffer.length > TERMINAL_MAX_BUFFER_BYTES) {
+      const drop = state.buffer.length - TERMINAL_MAX_BUFFER_BYTES;
+      state.buffer = state.buffer.subarray(drop);
+      state.droppedBytes += drop;
+    }
+    if (state.buffer.length >= TERMINAL_MERGE_BYTES) {
+      this.flushTerminalOutput(chunk.terminalId);
+      return;
+    }
+    if (!state.timer) {
+      state.timer = setTimeout(() => this.flushTerminalOutput(chunk.terminalId), TERMINAL_MERGE_WINDOW_MS);
+    }
+  }
+
+  private flushTerminalOutput(terminalId: string): void {
+    const state = this.terminals.get(terminalId);
+    if (!state) return;
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    const dropped = state.droppedBytes;
+    state.droppedBytes = 0;
+    let buffer = state.buffer;
+    state.buffer = Buffer.alloc(0);
+
+    if (buffer.length === 0) {
+      if (dropped > 0) {
+        state.seq += 1;
+        this.socket.emit('acp:terminal:output', {
+          sessionId: this.sessionId,
+          terminalId,
+          seq: state.seq,
+          chunks: [],
+          droppedBytes: dropped,
+        });
+      }
+      return;
+    }
+
+    let first = true;
+    while (buffer.length > 0) {
+      const slice = buffer.subarray(0, TERMINAL_MAX_BATCH_BYTES);
+      buffer = buffer.subarray(slice.length);
+      state.seq += 1;
+      this.socket.emit('acp:terminal:output', {
+        sessionId: this.sessionId,
+        terminalId,
+        seq: state.seq,
+        chunks: [slice.toString('base64')],
+        ...(first && dropped > 0 ? { droppedBytes: dropped } : {}),
+      });
+      first = false;
+    }
+  }
+
+  flushAllTerminalOutputs(): void {
+    for (const terminalId of this.terminals.keys()) {
+      this.flushTerminalOutput(terminalId);
+    }
+  }
+
+  /** 处理 `acp:terminal:cancel`（Server → Controller），回执 `acp:terminal:cancel:result`。 */
+  async cancelTerminal(payload: { sessionId: string; terminalId: string; requestId: string }): Promise<void> {
+    const { terminalId, requestId } = payload;
+    const state = this.terminals.get(terminalId);
+    let errorCode: string | undefined;
+    if (!state) errorCode = 'TERMINAL_NOT_FOUND';
+    else if (state.status === 'exited') errorCode = 'TERMINAL_ALREADY_EXITED';
+    else if (!state.cancelable) errorCode = 'TERMINAL_NOT_CANCELLABLE';
+
+    if (!errorCode) {
+      if (!this.adapter || !this.acpSessionId) {
+        errorCode = 'TERMINAL_NOT_FOUND';
+      } else {
+        this.flushTerminalOutput(terminalId);
+        try {
+          const result = await this.adapter.cancelTerminal(this.acpSessionId, terminalId);
+          if (!result.accepted) errorCode = result.errorCode ?? 'TERMINAL_CANCEL_REJECTED';
+        } catch {
+          errorCode = 'TERMINAL_CANCEL_REJECTED';
+        }
+      }
+    }
+
+    this.socket.emit('acp:terminal:cancel:result', {
+      requestId,
+      sessionId: this.sessionId,
+      terminalId,
+      success: !errorCode,
+      ...(errorCode
+        ? { error: { code: errorCode, message: 'terminal cancel rejected' } }
+        : {}),
+    });
+  }
+
   // ── socket forwarding ──
 
   private sendUpdate(update: acp.SessionUpdate): void {
@@ -1422,6 +1587,8 @@ export class AcpSessionBridge extends EventEmitter {
     );
     const wasStopped = this.stopped || this.silentStop;
     this.stopped = true;
+    this.flushAllTerminalOutputs();
+    this.terminals.clear();
     // 进程崩溃同样必须收敛 pending：否则 1805s timer 泄漏且迟发 timeout 事件
     this.settlePendingRequests('session failed');
     this.clearPendingInitialConfig();

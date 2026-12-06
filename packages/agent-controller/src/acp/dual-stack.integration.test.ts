@@ -226,6 +226,28 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     expect(messages).toEqual(['agent_message_chunk']);
   });
 
+  it('streams v2 terminal_update / terminal_output_chunk and maps terminal/cancel accept', async () => {
+    const { bridge, emitted } = spawnBridge('v2');
+    await bridge.start();
+
+    bridge.sendInput({ type: 'text', content: 'terminal-stream' });
+    await waitForEvent(emitted, 'acp:prompt:complete');
+
+    const updates = emitted.filter((e) => e.event === 'acp:terminal:update').map((e) => e.data.terminal as Record<string, unknown>);
+    expect(updates[0]).toMatchObject({ terminalId: 'term-1', command: 'cargo test' });
+    expect(updates.at(-1)).toMatchObject({ exitStatus: { exitCode: 0, signal: null } });
+
+    const outputs = emitted.filter((e) => e.event === 'acp:terminal:output').map((e) => e.data as { seq: number; chunks: string[] });
+    expect(outputs.length).toBeGreaterThan(0);
+    expect(Buffer.concat(outputs.flatMap((o) => o.chunks.map((chunk) => Buffer.from(chunk, 'base64')))).toString('utf8'))
+      .toBe('hello 世界\u001b[31mred\u001b[0m\n');
+
+    await bridge.handleTerminalUpdate({ terminalId: 'term-2', capabilities: { cancel: {} } });
+    await bridge.cancelTerminal({ sessionId: emitted[0].data.sessionId as string, terminalId: 'term-2', requestId: 'terminalcancel_test' });
+    expect(emitted.some((e) => e.event === 'acp:terminal:cancel:result'
+      && (e.data as { success?: boolean }).success === true)).toBe(true);
+  });
+
   it('AcpSessionBridge.resume() in v2 does NOT replay full history', async () => {
     const { bridge, emitted } = spawnBridge('v2');
     const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));

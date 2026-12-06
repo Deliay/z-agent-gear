@@ -46,10 +46,37 @@ export class SessionSSEService {
 
     let subscriber: ReturnType<ReturnType<typeof getRedisClient>['duplicate']> | null = null;
     let cleanedUp = false;
+    // SSE terminal:output 100ms 合并窗口（per-connection per-terminalId，保 seq/chunks 原样）。
+    const terminalOutputBuffers = new Map<string, {
+      batches: Array<{ seq: number; chunks: string[]; droppedBytes?: number }>;
+      timer: NodeJS.Timeout | null;
+    }>();
+    const flushTerminalOutput = (terminalId: string): void => {
+      const pending = terminalOutputBuffers.get(terminalId);
+      if (!pending) return;
+      terminalOutputBuffers.delete(terminalId);
+      if (pending.timer) clearTimeout(pending.timer);
+      for (const batch of pending.batches) {
+        res.write(`data: ${JSON.stringify({
+          type: 'terminal:output',
+          data: {
+            sessionId,
+            terminalId,
+            seq: batch.seq,
+            chunks: batch.chunks,
+            ...(batch.droppedBytes ? { droppedBytes: batch.droppedBytes } : {}),
+          },
+        })}\n\n`);
+      }
+    };
     const cleanup = (): void => {
       if (cleanedUp) return;
       cleanedUp = true;
       clearInterval(heartbeat);
+      for (const pending of terminalOutputBuffers.values()) {
+        if (pending.timer) clearTimeout(pending.timer);
+      }
+      terminalOutputBuffers.clear();
       // 身份校验：同 key 可能已被新连接接管，只有仍指向本 res 时才删除
       if (connections.get(connectionId)?.res === res) {
         connections.delete(connectionId);
@@ -118,6 +145,7 @@ export class SessionSSEService {
       const redis = getRedisClient();
       subscriber = redis.duplicate();
       await subscriber.subscribe('session:message');
+      await subscriber.subscribe('session:terminal');
 
       subscriber.on('message', (channel, message) => {
         if (channel === 'session:message') {
@@ -126,6 +154,48 @@ export class SessionSSEService {
             if (data.sessionId === sessionId) {
               res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
             }
+          } catch {
+            // ignore parse errors
+          }
+          return;
+        }
+        if (channel === 'session:terminal') {
+          try {
+            const data = JSON.parse(message) as {
+              sessionId?: string;
+              type?: string;
+              terminalId?: string;
+              terminal?: Record<string, unknown>;
+              seq?: number;
+              chunks?: string[];
+              droppedBytes?: number;
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.type === 'update' && data.terminal) {
+              // 首连不推历史 update；仅订阅建立后的新事件（历史走 sessionTerminals 查询）。
+              res.write(`data: ${JSON.stringify({ type: 'terminal:update', data: { sessionId, terminal: data.terminal } })}\n\n`);
+              return;
+            }
+            if (data.type === 'output' && typeof data.terminalId === 'string') {
+              const terminalId = data.terminalId;
+              let pending = terminalOutputBuffers.get(terminalId);
+              if (!pending) {
+                pending = { batches: [], timer: null };
+                terminalOutputBuffers.set(terminalId, pending);
+              }
+              pending.batches.push({
+                seq: Number(data.seq ?? 0),
+                chunks: Array.isArray(data.chunks) ? data.chunks : [],
+                ...(typeof data.droppedBytes === 'number' && data.droppedBytes > 0
+                  ? { droppedBytes: data.droppedBytes }
+                  : {}),
+              });
+              if (!pending.timer) {
+                pending.timer = setTimeout(() => flushTerminalOutput(terminalId), 100);
+                pending.timer.unref?.();
+              }
+            }
+            // cancel-result 与 update 同语义：controller-api 已同步发布 update，无需重复下发。
           } catch {
             // ignore parse errors
           }

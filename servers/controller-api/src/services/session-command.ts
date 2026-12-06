@@ -36,6 +36,8 @@ interface SessionCommandPayload {
   input?: Record<string, unknown>;
   externalSessionId?: string;
   acpSessionId?: string;
+  /** 终端取消：会话内终端 ID（acp:terminal:cancel 白名单字段） */
+  terminalId?: string;
   modeId?: string;
   modelId?: string;
   configId?: string;
@@ -175,6 +177,12 @@ export class SessionCommandService {
       });
     } else if (command.type === 'acp:cancel' && command.sessionId) {
       await this.handleAcpCancel(command.sessionId);
+    } else if (command.type === 'acp:terminal:cancel' && command.requestId && command.sessionId && command.terminalId) {
+      await acpSessionManager.cancelSessionTerminal({
+        requestId: command.requestId,
+        sessionId: command.sessionId,
+        terminalId: command.terminalId,
+      });
     } else if (command.type === 'acp:check' && command.requestId && command.controllerId) {
       await this.handleAcpCheck(command.requestId, command.controllerId);
     } else if (command.type === 'acp:probe-options' && command.requestId && command.controllerId && command.serverType) {
