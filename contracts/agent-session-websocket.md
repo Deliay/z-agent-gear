@@ -30,6 +30,10 @@
 | Controller → Server | `acp:start:result` | 启动结果 |
 | Server → Controller | `acp:resume` | 恢复已有 ACP Session |
 | Controller → Server | `acp:resume:result` | 恢复结果 |
+| Server → Controller | `acp:fork` | 从源 ACP Session 分叉出新会话（能力门控 `session.fork`） |
+| Controller → Server | `acp:fork:result` | 分叉结果（与 `acp:start:result` 同形状） |
+| Server → Controller | `acp:set-title` | 请求 Agent 落库会话标题（能力门控 `session.set_title`） |
+| Controller → Server | `acp:set-title:result` | 标题回执（`title` 为 Agent 存储值） |
 | Server → Controller | `acp:message` | 转发前端输入 |
 | Controller → Server | `acp:message` | 转发 ACP 输出 |
 | Server → Controller | `acp:cancel` | 取消当前生成（不结束 session） |
@@ -122,6 +126,7 @@
 | `additionalDirectories` | `string[]` | 否 | 附加工作目录（绝对路径，Agent 支持 `session.additionalDirectories` 时使用） |
 | `modeId` | `string` | 否 | 初始工作模式 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `modelId` | `string` | 否 | 初始 LLM 模型 ID（工作流节点配置；不提供则使用 harness 默认） |
+| `systemPrompt` | `SystemPrompt` | 否 | 系统提示词（canonical `{ mode: 'append', content: [{ type: 'text', text }] }`；仅 Agent 声明 `session.systemPrompt` 时携带） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
 
 **ProvidersSyncPayload 结构：**
@@ -137,6 +142,13 @@
 |------|------|------|------|
 | `token` | `string` | 是 | Bearer Token（会话级 JWT，会话关闭即吊销） |
 | `serverNames` | `string[]` | 是 | MCP Server 名称列表（签发时快照） |
+
+**SystemPrompt 结构（canonical，本期仅 `append`）：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `mode` | `"append"` | 是 | 本期唯一取值；`override` 不在范围内 |
+| `content` | `{ type: "text"; text: string }[]` | 是 | 纯文本单块（非空） |
 
 > **注**：MCP 转发不再携带 `url` 字段。回环地址由 agent-controller 本机生成，为每个装配的 server 生成独立端点 `http://127.0.0.1:{port}/mcp/{sessionId}/{serverName}`（`{port}` 为 agent-controller 守护进程共享的回环端口，仅监听 `127.0.0.1`）。
 
@@ -205,16 +217,17 @@
 |------|------|------|
 | `protocolVersion` | `number \| null` | Agent 协商的协议版本 |
 | `agentInfo` | `AgentInfo \| null` | Agent 名称与版本 |
-| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（22 项，新增 `subagents.native`） |
-| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 22 项 `features`，把 `raw` 替换为同形态截断摘要 |
+| `features` | `AgentFeatureSupport[]` | 归一化后的能力清单（24 项：原 21 项 + `session.setTitle` + `session.systemPrompt` + `providers.manage` + `subagents.native`；`session.fork` 平台支持由 `none` 翻转为 `full`） |
+| `raw` | `object` | 对端声明原文：`agentCapabilities` / `authMethods`（`initialize` 返回值原样，不做 `type→kind` 等转换）/ `clientCapabilities`。单份原文上限 **16 KiB（UTF-8 字节口径，`TextEncoder` 计数）**，超限替换为 `{ truncated: true, originalBytes, preview }`（`preview` 最长 512 字符），避免 Agent 可控 `_meta` 放大 WS/Mongo 写入。controller-api 落库前另有 64 KiB 总快照上限：超限保留 24 项 `features`，把 `raw` 替换为同形态截断摘要 |
 
 **AgentFeatureSupport 结构：**
-
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `id` | `string` | 能力 ID（如 `config.model`、`elicitation.form`） |
 | `status` | `"supported" \| "partial" \| "unsupported"` | Agent 声明 × 平台支持三档合并结果 |
 | `detail` | `string \| null` | 可读说明（未声明字段 / 平台侧限制） |
+
+> **客户端能力宣告（v1）**：`initialize` 的 `clientCapabilities` 扩展 `plan: {}`、`session.notices: {}`、`session.compaction: {}`（v1 Agent 未获宣告不会发送 `plan_update`/`notice`/`compaction_*`）；v2 无需声明。`session.setTitle` / `session.systemPrompt` / `session.fork` 的声明判定：v1 取 `agentCapabilities.sessionCapabilities.{title,systemPrompt,fork}`，v2 取 `agentCapabilities.session.{title,systemPrompt,fork}`，`{}` 即已声明。
 
 **SessionConfigOption 结构：**
 
@@ -223,7 +236,7 @@
 | `id` | `string` | 配置项 ID |
 | `name` | `string` | 显示名称 |
 | `description` | `string \| null` | 描述 |
-| `category` | `string \| null` | 语义分类（`mode`/`model`/`model_config`/`thought_level`/其他） |
+| `category` | `string \| null` | 语义分类（`mode`/`model`/`model_config`/`speed`/`thought_level`/其他；`speed` 为速度档位 UNSTABLE 面，未知类别归「其他」容错不变） |
 | `type` | `"select" \| "boolean"` | 配置项类型 |
 | `currentValue` | `string` | 当前值（boolean 序列化为 `"true"`/`"false"`） |
 | `options` | `SessionConfigOptionValue[]` | select 类型的可选值 |
@@ -337,22 +350,25 @@ Controller 转发 ACP 输出。
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `type` | `string` | 是 | 消息类型（`text`/`tool_call`/`tool_result`/`plan`/`error`） |
+| `type` | `string` | 是 | 消息类型（`text`/`tool_call`/`tool_result`/`plan`/`error`/`compaction`/`notice`；`plan` 仅历史文档兼容保留，**不再新增写入**） |
 | `content` | `string` | 是 | 消息内容 |
-| `metadata` | `object` | 否 | 额外数据（如 tool name、status、v2 `toolCallId` upsert 元信息） |
-| `messageId` | `string` | 否 | ACP 消息 ID（Agent 提供时用于精确分组；v2 `user_message` / `agent_message` / `agent_thought` 稳定 `messageId` upsert 键） |
+| `metadata` | `object` | 否 | 额外数据（如 tool name、status、v2 `toolCallId` upsert 元信息、`compactionId`/`severity`） |
+| `messageId` | `string` | 否 | ACP 消息 ID（Agent 提供时用于精确分组；v2 `user_message` / `agent_message` / `agent_thought` 稳定 `messageId` upsert 键；compaction 稳定键 `compaction:{compactionId}`） |
 
 **v1/v2 `SessionUpdate` 归一化与前向兼容口径：**
 
 - **消息与思考块**：v2 完整对象更新（`user_message` / `agent_message` / `agent_thought`）与流式分片（`*_chunk`）均携带稳定 `messageId`，按 `messageId` 做幂等 upsert 合并；v1 无 `messageId` 的 `agent_message_chunk` 维持 50ms debounce 缓冲合并兼容（主/子会话 scope 切换时先 flush，禁止跨流合并）。
 - **工具调用块**：v2 `tool_call_update` / `tool_call_content_chunk` 携带稳定 `toolCallId` 执行 upsert 更新，并兼容 v1 `tool_call` / `tool_call_update`。
 - **原生子会话（一等处理）**：`subagent_update` / `session_message` / `session_message_chunk` 移出静默容忍清单，按 §2.7.2 与子会话归属规则落库；`scopeSessionId` 标识归属子会话。
-- **前向兼容静默容忍**：对其余尚未在本期前端渲染的 Phase 2 变体（`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`prompt_suggestions_update`、`cursor_update`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
+- **计划状态（不入消息流）**：`plan`（v1 单计划）归一为 `SessionPlan{planId:'default'}`；`plan_update` 按 `planId` 全量替换；`plan_removed` 删除并广播。计划状态唯一存储为 `sessionplans`（`{sessionId, planId}` 唯一），经 Redis `session:plan`（`plan:upsert`/`plan:remove`）下发 SSE `plan:changed`/`plan:removed`；**不写入 `acpmessages`**。历史 `type='plan'` 文档零迁移零处理（不解析不渲染）。
+- **压缩快照**：`compaction_update` / `compaction_summary_chunk` 解析为稳定键 `messageId='compaction:'+compactionId` 的 `AcpMessage`（type=`compaction`）upsert：patch 三态（缺省保留 / `null` 清空且 `status` 归位 `in_progress` / 值替换），chunk 按接收序追加进 `summary`。
+- **系统通知**：`notice` 归一为 `AcpMessage`（type=`notice`）追加式落库（`metadata.severity`），不设稳定键。
+- **前向兼容静默容忍**：对其余尚未在本期渲染的 Phase 2 变体（`plan_update`、`plan_removed`、`terminal_update`、`terminal_output_chunk`、`compaction_update`、`compaction_summary_chunk`、`notice`、`prompt_suggestions_update`、`cursor_update`、`usage_update`）及 `_${string}` 扩展变体 / `UnknownVariant` 做**静默容忍**（不报错、不污染对话流、不阻塞状态机）。
 
 **服务端行为：**
 
-1. 持久化消息到 MongoDB（含 `messageId`，可选）
-2. 通过 Redis Pub/Sub 通知 agent-api
+1. 持久化消息到 MongoDB（含 `messageId`，可选）；计划状态写 `sessionplans`、压缩/通知写 `acpmessages`
+2. 通过 Redis Pub/Sub 通知 agent-api（`session:message` / `session:plan`）
 3. agent-api 推送到 SSE 连接
 
 #### 2.7.1 `session_info_update`（Controller → Server，经 `acp:message` 透传）
@@ -386,6 +402,12 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 5. 父节点 = `scopeSessionId` 对应节点；scope 为主会话或未知 → 挂根（未知父 + warn）。
 6. 单会话节点上限 500：超限拒绝创建新节点（warn），既有节点更新不受限。
 7. 乱序兜底：子会话 scope 消息先于 announce 到达时创建占位节点（`state`/`title` 空，`startedAt` = 首见时刻），announce 补全字段且不回写 `startedAt`。
+
+**与 `session/set_title` 的双向同步与防环：**
+
+- 平台 `updateSessionTitle` 写库即时生效 → 能力声明 `session.set_title` 时 best-effort 下发 `acp:set-title` → Agent 回执 `{ title }` 为**存储值**（可 trim/截断）。
+- controller-api 仅在「回执归一化值 ≠ 当前 `Session.title`」时写库并经 `session:status.title` 收敛（SSE `title:changed`）；同值回执幂等零副作用，因此与 `session_info_update` 链路不会互触循环。
+- 失败/超时不回滚平台改名，只 `warn` + `err` 记录（唯一告警面）。
 
 ### 2.8 `acp:stop`（Server → Controller）
 
@@ -1372,6 +1394,61 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `error` | `{ code: string; message: string }` | 否 | 失败时携带（message 脱敏） |
 
 错误码：`PROVIDERS_UNSUPPORTED`（Agent 未声明/未实现）、`INJECT_TIMEOUT`（15s 无应答）、`INJECT_REJECTED`（Agent 拒绝/参数错误）、`TOKEN_MINT_FAILED`（会话级 Token 签发失败）、`AGENT_UNAVAILABLE`（ACP 进程不可用）。失败按会话级回退，不阻断会话可用性。
+
+### 2.43 `acp:fork` / `acp:fork:result`（Server → Controller / Controller → Server）
+
+从源 ACP 会话分叉出新会话（整会话分叉；`cursorId` 本期不发送）。仅当能力快照 `session.fork` 非 `unsupported` 时由 controller-api 下发。
+
+**`acp:fork` Payload（与 `acp:start` 同构）：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 应答关联（per-socket requestId dispatcher，30s 超时） |
+| `sessionId` | `string` | 是 | **新** Session ID（服务端分配） |
+| `sourceSessionId` | `string` | 是 | 源会话平台 ID |
+| `forkFromExternalSessionId` | `string` | 是 | 源 ACP Session ID（controller-api 经 Redis `session:{id}:acpSessionId` → Mongo 回落解析） |
+| `serverType` | `string` | 是 | ACP Server 类型 |
+| `cwd` | `string` | 是 | 工作目录 |
+| `mcpEndpoint` | `McpEndpoint` | 否 | MCP 转发端点 |
+| `additionalDirectories` | `string[]` | 否 | 附加工作目录 |
+| `modeId` / `modelId` | `string` | 否 | 初始模式/模型 |
+
+**客户端行为：** 为新会话拉起专属 ACP 进程 → `initialize` → `session/fork { sessionId: forkFromExternalSessionId, cwd, mcpServers }`（替代 `session/new`）→ 以 fork 返回的 `sessionId` 作为新会话 `externalSessionId` → 回复 `acp:fork:result`（与 `acp:start:result` 同形状）。本期 fork **默认不透传** `systemPrompt`。
+
+**`acp:fork:result` Payload：** 与 `acp:start:result` 同形状（`requestId`/`sessionId`/`success`/`externalSessionId`/`modes`/`configOptions`/`capabilities` 等）；`success=false` 时附 `error`。失败按启动失败口径：controller-api 删除新会话文档（含 `sessionplans`）并发布 `session:status removed`，无残留。
+
+### 2.44 `acp:set-title` / `acp:set-title:result`（Server → Controller / Controller → Server）
+
+平台改名 best-effort 回写（能力门控 `session.set_title`；不支持时 controller-api 直接短路不下发）。
+
+**`acp:set-title` Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `title` | `string` | 是 | 平台侧新标题（trim 后 1..200） |
+
+**`acp:set-title:result` Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `success` | `boolean` | 是 | 是否成功 |
+| `title` | `string` | 否 | Agent 存储值（Agent 可归一化，可与请求值不同） |
+| `error` | `string` | 否 | 失败原因 |
+
+**客户端行为：** 从会话专属 bridge 调用 ACP `session/set_title { sessionId, title }`；回执不信任 Agent 返回值，按长度/形状归一（≤200 字符 trim）后上报。
+
+### 2.45 Redis `session:plan` 通道（controller-api → agent-api）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `type` | `"plan:upsert" \| "plan:remove"` | 是 | 计划状态变更类型 |
+| `sessionId` | `string` | 是 | Session ID |
+| `plan` | `SessionPlan` | `plan:upsert` 必填 | 全量计划状态（`{planId, planType, entries, content, path, updatedAt}`） |
+| `planId` | `string` | `plan:remove` 必填 | 被移除的计划 ID |
+
+消费口径：agent-api 扇出 SSE `plan:changed`（`{sessionId, plan}`）/ `plan:removed`（`{sessionId, planId}`）；工作流 PR check-run 计划同步改由本通道消费（`plan:upsert` → `SessionPlan.entries` 投影，白名单/截断语义不变；`plan:remove` → 面板收敛）。未知 `planId` 的 `plan:remove` 由写方静默忽略。
 
 ## 3. 文件系统与 Git 事件协议
 

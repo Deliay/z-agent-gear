@@ -28,6 +28,14 @@ vi.mock('../models/subagent-node.js', () => ({
   },
 }));
 
+vi.mock('../models/session-plan.js', () => ({
+  SessionPlan: {
+    findOneAndDelete: vi.fn(),
+    findOneAndUpdate: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));

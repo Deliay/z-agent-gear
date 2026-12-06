@@ -731,9 +731,33 @@ export interface SessionData {
   /** 工作流节点会话才有，普通会话为 null */
   workflowInstanceId?: string | null
   workflowNodeId?: string | null
+  /** 当前计划集合（多计划独立存储；刷新直读，不依赖历史消息） */
+  plans?: SessionPlanData[] | null
+  /** 分叉来源会话 id（分叉会话才有） */
+  forkedFromSessionId?: string | null
+  /** 创建时系统提示词快照（未填写为 null） */
+  systemPrompt?: string | null
   createdAt: string
   updatedAt: string
   endedAt: string | null
+}
+
+export type SessionPlanTypeValue = 'ITEMS' | 'MARKDOWN' | 'UNKNOWN'
+
+export interface SessionPlanEntryData {
+  content: string
+  priority: string
+  status: string
+}
+
+/** 多计划独立存储读模型（contracts/agent-session.graphql SessionPlan） */
+export interface SessionPlanData {
+  planId: string
+  planType: SessionPlanTypeValue
+  entries: SessionPlanEntryData[]
+  content?: string | null
+  path?: string | null
+  updatedAt: string
 }
 
 export interface AcpMessageData {
@@ -825,6 +849,18 @@ export interface GetSessionsQuery {
   sessions: SessionData[]
 }
 
+/** 新建会话表单能力门控探测（仅能力快照最小字段） */
+export interface GetSessionCapabilitySnapshotsQuery {
+  sessions: Array<{
+    id: string
+    controllerId: string
+    acpServerType: string
+    updatedAt: string
+    features?: SessionData['features']
+    agentCapabilities?: SessionData['agentCapabilities']
+  }>
+}
+
 /** 归档会话（展开侧边栏「已归档」时按需拉取；不进入首页轮询） */
 export interface GetArchivedSessionsQuery {
   sessions: SessionData[]
@@ -907,6 +943,19 @@ export interface ToggleWorkspaceMutation {
 export interface CreateSessionMutation {
   createSession: {
     session: SessionData
+  }
+}
+
+export interface ForkSessionMutation {
+  forkSession: {
+    session: SessionData
+  }
+}
+
+export interface UpdateSessionTitleMutation {
+  updateSessionTitle: {
+    session: SessionData
+    syncedToAgent: boolean
   }
 }
 

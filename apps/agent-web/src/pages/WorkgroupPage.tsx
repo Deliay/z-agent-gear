@@ -181,6 +181,7 @@ export default function WorkgroupPage() {
               key={`${selectedMember.sessionId}:${selectedMember.state}:${workgroup.status}`}
               sessionId={selectedSessionId}
               onDeleted={() => navigate('/')}
+              onForked={(forkedSessionId) => navigate(`/sessions/${forkedSessionId}`)}
             />
           ) : (
             <div className="flex h-full items-center justify-center">

@@ -158,6 +158,33 @@ export const CREATE_SESSION = gql`
   }
 `
 
+export const FORK_SESSION = gql`
+  mutation ForkSession($input: ForkSessionInput!) {
+    forkSession(input: $input) {
+      session {
+        id
+        title
+        status
+        controllerId
+        acpServerType
+        forkedFromSessionId
+      }
+    }
+  }
+`
+
+export const UPDATE_SESSION_TITLE = gql`
+  mutation UpdateSessionTitle($input: UpdateSessionTitleInput!) {
+    updateSessionTitle(input: $input) {
+      session {
+        id
+        title
+      }
+      syncedToAgent
+    }
+  }
+`
+
 export const CREATE_WORKSPACE = gql`
   mutation CreateWorkspace($input: CreateWorkspaceInput!) {
     createWorkspace(input: $input) {

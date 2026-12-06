@@ -15,6 +15,8 @@ const FEATURE_LABELS: Record<string, string> = {
   'session.list': '历史会话列表',
   'session.delete': '历史会话删除',
   'session.fork': '会话分叉（Fork）',
+  'session.setTitle': '会话标题同步',
+  'session.systemPrompt': '系统提示词注入',
   'session.additionalDirectories': '附加工作目录',
   'prompt.image': '图片输入',
   'prompt.audio': '音频输入',

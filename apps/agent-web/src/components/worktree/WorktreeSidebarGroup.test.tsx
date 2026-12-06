@@ -131,6 +131,7 @@ describe('WorktreeSidebarGroup', () => {
       'mode-1',
       'model-1',
       ['cmcp-1'],
+      undefined,
     );
   });
 
@@ -163,6 +164,7 @@ describe('WorktreeSidebarGroup', () => {
       undefined,
       undefined,
       expect.anything(),
+      undefined,
       undefined,
       undefined,
       undefined,

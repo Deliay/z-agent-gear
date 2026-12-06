@@ -132,10 +132,28 @@ export interface AcpAdapterCallbacks {
   onCompleteElicitation: (params: { elicitationId: string }) => void | Promise<void>;
 }
 
+/** Agent 标题回执归一化上限（契约：title trim 后 1..200；Agent 返回值不信任） */
+export const SESSION_TITLE_MAX_LENGTH = 200;
+
+/** 归一化 Agent 返回的标题（trim + 截断 200）；空/非字符串返回 null。 */
+export function normalizeAgentTitle(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const title = value.trim().slice(0, SESSION_TITLE_MAX_LENGTH);
+  return title.length > 0 ? title : null;
+}
+
 export interface AcpNewSessionParams {
   cwd: string;
   mcpServers: acp.McpServer[];
   additionalDirectories?: string[];
+  /** 系统提示词（canonical，本期仅 append + 纯文本单块；能力门控在 bridge 层） */
+  systemPrompt?: AcpSystemPrompt;
+}
+
+/** 系统提示词 canonical 形态（与契约 `SystemPrompt` 一致，本期仅 append） */
+export interface AcpSystemPrompt {
+  mode: 'append';
+  content: Array<{ type: 'text'; text: string }>;
 }
 
 export interface AcpResumeSessionParams {
@@ -144,6 +162,17 @@ export interface AcpResumeSessionParams {
   mcpServers: acp.McpServer[];
   additionalDirectories?: string[];
   replayFrom?: acpV2.ReplayFrom | null;
+  /** 系统提示词（canonical；能力门控在 bridge 层） */
+  systemPrompt?: AcpSystemPrompt;
+}
+
+/** `session/fork` 入参：在**新会话专属** bridge 上执行（替代 `session/new`）。 */
+export interface AcpForkSessionParams {
+  /** 源 ACP 会话 ID */
+  sessionId: string;
+  cwd: string;
+  mcpServers: acp.McpServer[];
+  additionalDirectories?: string[];
 }
 
 export interface AcpLoadSessionResult {
@@ -174,7 +203,11 @@ export interface AcpProtocolAdapter {
   connect(stream: acp.Stream, callbacks: AcpAdapterCallbacks): void;
   close(): void;
   newSession(params: AcpNewSessionParams): Promise<AcpSessionInitResult>;
+  /** `session/fork`（整会话；仅 Agent 声明 session.fork 时调用） */
+  forkSession(params: AcpForkSessionParams): Promise<AcpSessionInitResult>;
   resumeSession(params: AcpResumeSessionParams): Promise<AcpSessionInitResult>;
+  /** `session/set_title`；返回 Agent 归一化后的存储标题（不信任 Agent 返回值，调用方/适配器截断） */
+  setSessionTitle(sessionId: string, title: string): Promise<string | null>;
   loadSession(sessionId: string, cwd: string): Promise<AcpLoadSessionResult>;
   prompt(params: AcpPromptParams): Promise<AcpPromptResult>;
   cancelSession(sessionId: string): Promise<void>;

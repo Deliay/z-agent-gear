@@ -4,7 +4,6 @@ import { groupMessages, parseSessionUpdate, type AcpMessage } from './group-mess
 import MessageItem, { type MessageSegment } from './MessageItem';
 import ThoughtBlock from './ThoughtBlock';
 import ToolCallCard from './ToolCallCard';
-import PlanCard from './PlanCard';
 import AvailableCommandsCard from './AvailableCommandsCard';
 import UsageCard from './UsageCard';
 import ConfigOptionCard from './ConfigOptionCard';
@@ -20,11 +19,14 @@ import {
 } from './subagent-state';
 import ReadCard from './ReadCard';
 import FetchCard from './FetchCard';
+import CompactionCard from './CompactionCard';
+import NoticeCard from './NoticeCard';
+import PlanCard from './PlanCard';
 import PlanFloatingCard from './PlanFloatingCard';
 import ScrollToBottomButton from './ScrollToBottomButton';
 import { mergeToolCallMessages, type MergedToolCall } from './tool-call-state';
 import InteractionCard from './InteractionCard';
-import type { SessionInteractionData, SubagentNodeData } from '../../graphql/types';
+import type { SessionInteractionData, SessionPlanData, SubagentNodeData } from '../../graphql/types';
 
 
 /**
@@ -97,6 +99,8 @@ function mergeMessageChunks(messages: AcpMessage[]): string {
 
 interface MessageListProps {
   messages: AcpMessage[];
+  /** 当前计划集合（Session.plans 直读；不依赖历史消息加载） */
+  plans?: SessionPlanData[];
   hasMore?: boolean;
   onLoadMore?: () => void;
   loadingMore?: boolean;
@@ -123,7 +127,7 @@ function distanceToBottom(element: HTMLElement): number {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
 }
 
-export default function MessageList({ messages, hasMore, onLoadMore, loadingMore, sseLoading, sseError, interactions = [], onInteractionResponded, subagentNodes = [], currentSubagentId = null, onSubagentDrilldown, onOpenSubagentTree, onInteractionOpenSubagent }: MessageListProps) {
+export default function MessageList({ messages, plans = [], hasMore, onLoadMore, loadingMore, sseLoading, sseError, interactions = [], onInteractionResponded, subagentNodes = [], currentSubagentId = null, onSubagentDrilldown, onOpenSubagentTree, onInteractionOpenSubagent }: MessageListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollStateRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -369,15 +373,6 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
   );
 
   // Extract the last plan group for floating display
-  const lastPlanMessages = useMemo(() => {
-    for (let i = groups.length - 1; i >= 0; i--) {
-      if (groups[i].type === 'plan') {
-        return groups[i].messages;
-      }
-    }
-    return null;
-  }, [groups]);
-
   // Auto-expand logic: expand the last expandable group, allow user override
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const prevLastExpandableRef = useRef<string | null>(null);
@@ -480,11 +475,18 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
                     messages={group.messages}
                   />
                 );
-              case 'plan':
+              case 'compaction':
                 return (
-                  <PlanCard
-                    key={groupKey}
-                    messages={group.messages.map((m) => ({ content: m.content, createdAt: m.createdAt }))}
+                  <CompactionCard
+                    key={group.messageId ?? groupKey}
+                    messages={group.messages}
+                  />
+                );
+              case 'notice':
+                return (
+                  <NoticeCard
+                    key={group.messages[0]?.id ?? groupKey}
+                    messages={group.messages}
                   />
                 );
               case 'tool_call':
@@ -584,91 +586,102 @@ export default function MessageList({ messages, hasMore, onLoadMore, loadingMore
         data-testid="message-scroll-container"
         className="flex-1 overflow-y-auto bg-background p-4"
       >
-      {messages.length === 0 && interactions.length === 0 ? (
-        sseLoading ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <div className="h-4 w-4 animate-spin rounded-full border-2 border-input border-t-info" />
-              正在加载消息…
+      <div className="mx-auto w-full max-w-3xl space-y-4" data-testid="message-reading-column">
+        {plans.length > 0 && <PlanFloatingCard plans={plans} />}
+        {plans.length > 0 && (
+          <div className="space-y-2" data-testid="session-plan-area">
+            {plans.map((plan) => (
+              <PlanCard
+                key={plan.planId}
+                plan={plan}
+                defaultCollapsed={plan.planType === 'MARKDOWN'}
+              />
+            ))}
+          </div>
+        )}
+        {messages.length === 0 && interactions.length === 0 ? (
+          sseLoading ? (
+            <div className="flex h-full items-center justify-center">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <div className="h-4 w-4 animate-spin rounded-full border-2 border-input border-t-info" />
+                正在加载消息…
+              </div>
             </div>
-          </div>
-        ) : sseError ? (
-          <div className="flex h-full items-center justify-center text-sm text-destructive-text">
-            消息加载失败，请检查网络连接
-          </div>
+          ) : sseError ? (
+            <div className="flex h-full items-center justify-center text-sm text-destructive-text">
+              消息加载失败，请检查网络连接
+            </div>
+          ) : (
+            <div className="flex h-full items-center justify-center text-muted-foreground">
+              暂无消息，开始一段对话吧
+            </div>
+          )
         ) : (
-          <div className="flex h-full items-center justify-center text-muted-foreground">
-            暂无消息，开始一段对话吧
-          </div>
-        )
-      ) : (
-        <div className="mx-auto w-full max-w-3xl space-y-4" data-testid="message-reading-column">
-          {lastPlanMessages && (
-            <PlanFloatingCard messages={lastPlanMessages.map(m => ({ content: m.content, createdAt: m.createdAt }))} />
-          )}
-          {hasMore ? (
-            <div className="py-2 text-center">
-              {loadingMore ? (
-                <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-primary" />
-                  正在加载更早的消息…
-                </div>
-              ) : (
+          <>
+            {hasMore ? (
+              <div className="py-2 text-center">
+                {loadingMore ? (
+                  <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                    <div className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-primary" />
+                    正在加载更早的消息…
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={loadEarlier}
+                    className="text-sm text-primary hover:text-primary/80"
+                  >
+                    加载更早的消息
+                  </button>
+                )}
+              </div>
+            ) : messages.length > 0 ? (
+              <div className="py-2 text-center text-sm text-muted-foreground">
+                已加载全部历史
+              </div>
+            ) : null}
+            {unanchoredChildCount > 0 && onOpenSubagentTree && (
+              <div className="flex justify-end" data-testid="subagent-tree-entry">
                 <button
                   type="button"
-                  onClick={loadEarlier}
-                  className="text-sm text-primary hover:text-primary/80"
+                  onClick={onOpenSubagentTree}
+                  className="rounded-md border border-input px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent"
                 >
-                  加载更早的消息
+                  查看子会话（{childSubagentNodes.length}）
                 </button>
-              )}
-            </div>
-          ) : messages.length > 0 ? (
-            <div className="py-2 text-center text-sm text-muted-foreground">
-              已加载全部历史
-            </div>
-          ) : null}
-          {unanchoredChildCount > 0 && onOpenSubagentTree && (
-            <div className="flex justify-end" data-testid="subagent-tree-entry">
-              <button
-                type="button"
-                onClick={onOpenSubagentTree}
-                className="rounded-md border border-input px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-accent"
-              >
-                查看子会话（{childSubagentNodes.length}）
-              </button>
-            </div>
-          )}
-          {timelineItems.map((item) =>
-            item.type === 'interaction' ? (
-              <InteractionCard
-                key={`interaction-${item.interaction.interactionId}`}
-                interaction={item.interaction}
-                onResponded={onInteractionResponded}
-                subagentName={
-                  item.interaction.subagentId
-                    ? (() => {
-                        const sourceNode = subagentNodes.find(
-                          (node) => node.subagentId === item.interaction.subagentId,
-                        );
-                        return sourceNode
-                          ? getSubagentDisplayName(
-                              sourceNode,
-                              subagentOrdinals.get(sourceNode.subagentId) ?? 1,
-                            )
-                          : null;
-                      })()
-                    : null
-                }
-                onOpenSubagent={onInteractionOpenSubagent}
-              />
-            ) : (
-              renderGroup(item.group)
-            ),
-          )}
-          <div ref={messagesEndRef} />
-        </div>
-      )}
+              </div>
+            )}
+            {timelineItems.map((item) =>
+              item.type === 'interaction' ? (
+                <InteractionCard
+                  key={`interaction-${item.interaction.interactionId}`}
+                  interaction={item.interaction}
+                  onResponded={onInteractionResponded}
+                  subagentName={
+                    item.interaction.subagentId
+                      ? (() => {
+                          const sourceNode = subagentNodes.find(
+                            (node) => node.subagentId === item.interaction.subagentId,
+                          );
+                          return sourceNode
+                            ? getSubagentDisplayName(
+                                sourceNode,
+                                subagentOrdinals.get(sourceNode.subagentId) ?? 1,
+                              )
+                            : null;
+                        })()
+                      : null
+                  }
+                  onOpenSubagent={onInteractionOpenSubagent}
+                />
+              ) : (
+                renderGroup(item.group)
+              ),
+            )}
+          </>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
       </div>
       <ScrollToBottomButton
         visible={!isAtBottom}

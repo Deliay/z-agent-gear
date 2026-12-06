@@ -212,6 +212,21 @@ interface AcpStartPayload {
     enabled: boolean;
     spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
   };
+  /** 系统提示词（canonical；能力门控在 bridge：未声明 session.systemPrompt 则忽略） */
+  systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
+}
+
+/** `acp:fork`（Server → Controller）：与 acp:start 同构 + 源会话 ACP id */
+interface AcpForkPayload extends AcpStartPayload {
+  /** 源会话平台 id（日志/追踪用） */
+  sourceSessionId?: string;
+  /** 源 ACP 会话 id（session/fork 的 sessionId） */
+  forkFromExternalSessionId: string;
+}
+
+interface AcpSetTitlePayload {
+  sessionId: string;
+  title: string;
 }
 
 interface AcpMessagePayload {
@@ -838,28 +853,36 @@ export function connectToServer(
     }
   });
 
-  socket.on('acp:start', async (data: AcpStartPayload) => {
+  const runAcpBridgeStart = async (
+    data: AcpStartPayload,
+    options: {
+      resultEvent: 'acp:start:result' | 'acp:fork:result';
+      logOp: 'acp:start' | 'acp:fork';
+      forkFromExternalSessionId?: string;
+      includeSystemPrompt: boolean;
+    },
+  ): Promise<void> => {
     log.info(
       {
-        event: 'acp_start',
+        event: options.logOp === 'acp:fork' ? 'acp_fork' : 'acp_start',
         requestId: data.requestId,
         sessionId: data.sessionId,
         serverType: data.serverType,
         cwd: data.cwd,
         mcp: describeMcpConfig(data),
       },
-      'acp:start received',
+      options.logOp === 'acp:fork' ? 'acp:fork received' : 'acp:start received',
     );
 
     try {
       await nudgeHarnessLogin(data.serverType, 'acp:start');
-      // 同 sessionId 重复 start（如 start 超时后的兜底 resume/重试与迟到初始化交叠）：
+      // 同 sessionId 重复 start/fork（如超时后的兜底重试与迟到初始化交叠）：
       // 先停掉旧 bridge，避免同会话双进程、旧 bridge 泄漏
       const existingBridge = acpBridges.get(data.sessionId);
       if (existingBridge) {
         log.warn(
           { event: 'acp_start_replaced', sessionId: data.sessionId },
-          'acp:start for session already has a bridge, stopping the previous one',
+          'acp start/fork for session already has a bridge, stopping the previous one',
         );
         acpBridges.delete(data.sessionId);
         // silent：同 sessionId 重建时旧 bridge 不得向服务端发 stopped（会删除新会话映射）
@@ -890,6 +913,8 @@ export function connectToServer(
         initialModeId: data.modeId,
         initialModelId: data.modelId,
         providersSync: data.providersSync,
+        // fork 默认不透传 systemPrompt（D8）；start 由 bridge 按能力快照门控
+        ...(options.includeSystemPrompt && data.systemPrompt ? { systemPrompt: data.systemPrompt } : {}),
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -954,20 +979,20 @@ export function connectToServer(
         bridge.off('acp:stopped', onStopped);
         log.info(
           {
-            event: 'acp_start_result',
+            event: options.logOp === 'acp:fork' ? 'acp_fork_result' : 'acp_start_result',
             requestId: data.requestId,
             sessionId: data.sessionId,
             success: true,
             externalSessionId: payload.acpSessionId,
           },
-          'emitting acp:start:result',
+          `emitting ${options.resultEvent}`,
         );
         const result = buildAcpInitResult(payload);
         result.requestId = data.requestId;
         result.sessionId = data.sessionId;
         result.success = true;
         result.externalSessionId = payload.acpSessionId;
-        socket.emit('acp:start:result', result);
+        socket.emit(options.resultEvent, result);
       };
 
       const onStopped = (payload: { sessionId: string; reason: string; error?: string }) => {
@@ -985,16 +1010,16 @@ export function connectToServer(
         mcpRelay.unregisterSession(data.sessionId);
         log.info(
           {
-            event: 'acp_start_result',
+            event: options.logOp === 'acp:fork' ? 'acp_fork_result' : 'acp_start_result',
             requestId: data.requestId,
             sessionId: data.sessionId,
             success: false,
             reason: payload.reason,
             error: payload.error ?? null,
           },
-          'emitting acp:start:result',
+          `emitting ${options.resultEvent}`,
         );
-        socket.emit('acp:start:result', {
+        socket.emit(options.resultEvent, {
           requestId: data.requestId,
           sessionId: data.sessionId,
           success: false,
@@ -1005,12 +1030,23 @@ export function connectToServer(
       bridge.on('acp:initialized', onInitialized);
       bridge.on('acp:stopped', onStopped);
 
-      log.info({ event: 'acp_bridge_start', sessionId: data.sessionId }, 'calling bridge.start()');
-      await bridge.start();
+      if (options.forkFromExternalSessionId) {
+        log.info(
+          { event: 'acp_bridge_fork', sessionId: data.sessionId, sourceSessionId: (data as AcpForkPayload).sourceSessionId },
+          'calling bridge.forkSession()',
+        );
+        await bridge.forkSession(options.forkFromExternalSessionId);
+      } else {
+        log.info({ event: 'acp_bridge_start', sessionId: data.sessionId }, 'calling bridge.start()');
+        await bridge.start();
+      }
     } catch (error) {
-      log.error({ event: 'acp_bridge_start_failed', sessionId: data.sessionId, err: error }, 'bridge.start() failed');
+      log.error(
+        { event: options.logOp === 'acp:fork' ? 'acp_bridge_fork_failed' : 'acp_bridge_start_failed', sessionId: data.sessionId, err: error },
+        'bridge initialization failed',
+      );
       mcpRelay.unregisterSession(data.sessionId);
-      socket.emit('acp:start:result', {
+      socket.emit(options.resultEvent, {
         requestId: data.requestId,
         sessionId: data.sessionId,
         success: false,
@@ -1018,7 +1054,24 @@ export function connectToServer(
         ...authFailureFields(error),
       });
     }
-  });
+  };
+
+  socket.on('acp:start', (data: AcpStartPayload) =>
+    runAcpBridgeStart(data, {
+      resultEvent: 'acp:start:result',
+      logOp: 'acp:start',
+      includeSystemPrompt: true,
+    }));
+
+  // 会话分叉（Server → Controller，契约 §2.43）：新会话专属 bridge 上执行 session/fork
+  socket.on('acp:fork', (data: AcpForkPayload) =>
+    runAcpBridgeStart(data, {
+      resultEvent: 'acp:fork:result',
+      logOp: 'acp:fork',
+      forkFromExternalSessionId: data.forkFromExternalSessionId,
+      includeSystemPrompt: false,
+    }));
+
 
   socket.on('acp:resume', async (data: AcpResumePayload) => {
     log.info(
@@ -1484,6 +1537,43 @@ export function connectToServer(
           sessionId: data.sessionId,
           success: false,
           configId: data.configId,
+          error: (err as Error).message,
+        });
+      },
+    );
+  });
+
+  // 标题回写（Server → Controller，契约 §2.44）：best-effort，回执 title 为 Agent 存储值
+  socket.on('acp:set-title', (data: AcpSetTitlePayload) => {
+    log.info(
+      { event: 'acp_set_title', sessionId: data.sessionId, titleLength: data.title?.length ?? 0 },
+      'acp:set-title received',
+    );
+    const bridge = acpBridges.get(data.sessionId);
+    if (!bridge) {
+      socket.emit('acp:set-title:result', {
+        sessionId: data.sessionId,
+        success: false,
+        error: 'ACP bridge not found for session',
+      });
+      return;
+    }
+    bridge.setSessionTitle(data.title).then(
+      (title) => {
+        socket.emit('acp:set-title:result', {
+          sessionId: data.sessionId,
+          success: true,
+          ...(title ? { title } : {}),
+        });
+      },
+      (err) => {
+        log.warn(
+          { event: 'acp_set_title_failed', sessionId: data.sessionId, err },
+          'setSessionTitle failed',
+        );
+        socket.emit('acp:set-title:result', {
+          sessionId: data.sessionId,
+          success: false,
           error: (err as Error).message,
         });
       },

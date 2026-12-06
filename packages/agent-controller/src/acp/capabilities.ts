@@ -32,7 +32,14 @@ export interface AgentCapabilitySnapshot {
 
 /** 本端 initialize 声明的 Client 能力（bridge 与 sync-bridge 共用，禁止重复字面量） */
 export const CLIENT_CAPABILITIES = {
-  session: { configOptions: { boolean: {} } },
+  // v1：声明 plan / notices / compaction，Agent 才会发送 plan_update、notice、compaction_* 变体；
+  // v2 无需声明（多出的键由 v2 schema 容错忽略）。
+  plan: {},
+  session: {
+    configOptions: { boolean: {} },
+    notices: {},
+    compaction: {},
+  },
   elicitation: { form: {}, url: {} },
   // v1 opt-in：声明客户端理解子会话关联/工作状态快照/会话间定向消息/限制会话语义。
   // 不支持的 Agent 忽略该声明，行为不变。
@@ -48,8 +55,10 @@ const PLATFORM_SUPPORT: Record<string, PlatformSupport> = {
   'session.close': 'full',
   'session.list': 'full',
   'session.delete': 'full',
-  'session.fork': 'none',
+  'session.fork': 'full',
   'session.additionalDirectories': 'full',
+  'session.setTitle': 'full',
+  'session.systemPrompt': 'full',
   'prompt.image': 'full',
   'prompt.audio': 'none',
   'prompt.embeddedContext': 'none',
@@ -76,6 +85,8 @@ export const FEATURE_IDS = [
   'session.delete',
   'session.fork',
   'session.additionalDirectories',
+  'session.setTitle',
+  'session.systemPrompt',
   'prompt.image',
   'prompt.audio',
   'prompt.embeddedContext',
@@ -102,6 +113,8 @@ const SOURCE_FIELD: Record<string, string> = {
   'session.delete': 'agentCapabilities.sessionCapabilities.delete',
   'session.fork': 'agentCapabilities.sessionCapabilities.fork',
   'session.additionalDirectories': 'agentCapabilities.sessionCapabilities.additionalDirectories',
+  'session.setTitle': 'agentCapabilities.sessionCapabilities.title',
+  'session.systemPrompt': 'agentCapabilities.sessionCapabilities.systemPrompt',
   'prompt.image': 'agentCapabilities.promptCapabilities.image',
   'prompt.audio': 'agentCapabilities.promptCapabilities.audio',
   'prompt.embeddedContext': 'agentCapabilities.promptCapabilities.embeddedContext',
@@ -120,7 +133,6 @@ const SOURCE_FIELD: Record<string, string> = {
 };
 
 const PLATFORM_LIMITATION: Partial<Record<string, string>> = {
-  'session.fork': '平台暂未提供入口',
   'prompt.audio': '平台暂未提供附件入口',
   'prompt.embeddedContext': '平台暂未提供附件入口',
   'auth.login': '平台暂未提供认证入口',
@@ -194,6 +206,8 @@ function declaredMapV1(input: NormalizeCapabilitiesInput): Record<string, Declar
     'session.delete': { declared: isTruthyCapability(sessionCaps?.delete) },
     'session.fork': { declared: isTruthyCapability(sessionCaps?.fork) },
     'session.additionalDirectories': { declared: isTruthyCapability(sessionCaps?.additionalDirectories) },
+    'session.setTitle': { declared: isTruthyCapability(sessionCaps?.title) },
+    'session.systemPrompt': { declared: isTruthyCapability(sessionCaps?.systemPrompt) },
     'prompt.image': { declared: promptCaps?.image === true },
     'prompt.audio': { declared: promptCaps?.audio === true },
     'prompt.embeddedContext': { declared: promptCaps?.embeddedContext === true },
@@ -239,6 +253,8 @@ function declaredMapV2(input: NormalizeCapabilitiesInput): Record<string, Declar
     'session.delete': { declared: isTruthyCapability(sessionCaps?.delete) },
     'session.fork': { declared: isTruthyCapability(sessionCaps?.fork) },
     'session.additionalDirectories': { declared: isTruthyCapability(sessionCaps?.additionalDirectories) },
+    'session.setTitle': { declared: isTruthyCapability(sessionCaps?.title) },
+    'session.systemPrompt': { declared: isTruthyCapability(sessionCaps?.systemPrompt) },
     'prompt.image': { declared: promptCaps?.image === true },
     'prompt.audio': { declared: promptCaps?.audio === true },
     'prompt.embeddedContext': { declared: promptCaps?.embeddedContext === true },
@@ -328,14 +344,14 @@ function buildSnapshot(
 }
 
 /**
- * 纯函数映射器：ACP v1 能力声明 → 22 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v1 能力声明 → 24 项 AgentCapabilitySnapshot。
  */
 export function extractV1Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(input, declaredMapV1(input));
 }
 
 /**
- * 纯函数映射器：ACP v2 能力声明 → 22 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v2 能力声明 → 24 项 AgentCapabilitySnapshot。
  */
 export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(
@@ -345,7 +361,7 @@ export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentC
 }
 
 /**
- * 归一化能力快照。输出固定 22 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
+ * 归一化能力快照。输出固定 24 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
  */
 export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return input.protocolVersion === 2

@@ -68,7 +68,13 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     else process.env.FAKE_PROVIDERS_MODE = originalProvidersMode;
   });
 
-  function spawnBridge(mode: string, options: { maxProtocolVersion?: 1 | 2 } = {}) {
+  function spawnBridge(
+    mode: string,
+    options: {
+      maxProtocolVersion?: 1 | 2;
+      mcpServers?: Array<{ name: string; command: string; args?: string[] }>;
+    } = {},
+  ) {
     const { socket, emitted } = createRecordingSocket();
     const sessionId = `dual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const spawner = new AcpSpawner({
@@ -213,7 +219,7 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     expect(complete.stopReason).toBe('cancelled');
   });
 
-  it('silently ignores Phase-2 and _-prefixed v2 updates while forwarding normalized chunks', async () => {
+  it('forwards session-experience variants and silently ignores other Phase-2 / _-prefixed v2 updates', async () => {
     const { bridge, emitted } = spawnBridge('v2');
     await bridge.start();
 
@@ -223,7 +229,19 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     const messages = emitted
       .filter((e) => e.event === 'acp:message')
       .map((e) => (e.data.message as { sessionUpdate: string }).sessionUpdate);
-    expect(messages).toEqual(['agent_message_chunk']);
+    // plan_removed 属会话体验增强变体（保真透传）；terminal_update/_vendor_ext 仍静默
+    expect(messages).toEqual(['plan_removed', 'agent_message_chunk']);
+  });
+
+  it('forks v2 session with inherited MCP servers (session/fork mcpServers non-empty)', async () => {
+    const { bridge, emitted } = spawnBridge('v2', {
+      mcpServers: [{ name: 'personal-mcp', command: process.execPath, args: [] }],
+    });
+    const initPromise = new Promise<AcpInitializedPayload>((r) => bridge.once('acp:initialized', r));
+    await bridge.forkSession('v2-sess-1');
+    const init = await initPromise;
+    expect(init.acpSessionId).toBe('v2-forked-1');
+    expect(emitted.some((e) => e.event === 'acp:stopped')).toBe(false);
   });
 
   it('T-SAGI1: 原生子会话树字节流透传 scopeSessionId（嵌套/乱序/patch/终态）', async () => {

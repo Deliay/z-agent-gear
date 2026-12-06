@@ -17,6 +17,7 @@ import type {
   AcpSessionInitResult,
   AcpSessionRunState,
   AcpUpdateScope,
+  AcpSystemPrompt,
   GatewayProviderSpec,
   ProviderAccessMode,
   SessionConfigOptionData,
@@ -59,6 +60,8 @@ export interface AcpBridgeOptions {
   initialModelId?: string;
   /** 可选协议版本上限覆盖（默认读 ACP_MAX_PROTOCOL_VERSION，缺省 2） */
   maxProtocolVersion?: AcpProtocolVersion;
+  /** 系统提示词（canonical；仅 Agent 声明 session.systemPrompt 时随 session/new/resume 携带） */
+  systemPrompt?: AcpSystemPrompt;
   /** 平台模型网关 Provider 注入载荷（`acp:start`/`acp:resume` 随会话下发）。 */
   providersSync?: { enabled: boolean; spec?: GatewayProviderSpec };
   /** 回退文件重写落点（测试注入临时目录；缺省走 harness 默认路径）。 */
@@ -244,6 +247,7 @@ export class AcpSessionBridge extends EventEmitter {
   private mcpPort: number | undefined;
   private initialModeId: string | undefined;
   private providersSync: { enabled: boolean; spec?: GatewayProviderSpec } | undefined;
+  private systemPrompt: AcpSystemPrompt | undefined;
   private harnessModelPaths: AcpBridgeOptions['harnessModelPaths'];
   private providerAccessMode: ProviderAccessMode | undefined;
   private providersInjected = false;
@@ -315,6 +319,7 @@ export class AcpSessionBridge extends EventEmitter {
     this.initialModelId = options.initialModelId;
     this.maxProtocolVersion = options.maxProtocolVersion;
     this.providersSync = options.providersSync;
+    this.systemPrompt = options.systemPrompt;
     this.harnessModelPaths = options.harnessModelPaths;
     this.spawner = spawner ?? new AcpSpawner({ sessionId: options.sessionId, cwd: options.cwd });
   }
@@ -365,6 +370,7 @@ export class AcpSessionBridge extends EventEmitter {
         cwd: this.cwd,
         mcpServers,
         additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
+        systemPrompt: this.resolveSystemPrompt(),
       });
       this.acpSessionId = result.acpSessionId;
       this.initializing = false;
@@ -406,6 +412,7 @@ export class AcpSessionBridge extends EventEmitter {
         // v2: omit replayFrom (null) so persisted history is not replayed & duplicated,
         // while still honoring current state_update snapshot.
         replayFrom: null,
+        systemPrompt: this.resolveSystemPrompt(),
       });
       this.initializing = false;
 
@@ -422,6 +429,7 @@ export class AcpSessionBridge extends EventEmitter {
           cwd: this.cwd,
           mcpServers: this.resolveMcpServers(),
           additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
+          systemPrompt: this.resolveSystemPrompt(),
         });
         this.acpSessionId = result.acpSessionId;
         this.initializing = false;
@@ -437,8 +445,52 @@ export class AcpSessionBridge extends EventEmitter {
     }
   }
 
-  async stop(options: { silent?: boolean } = {}): Promise<void> {
-    if (options.silent) this.silentStop = true;
+  /**
+   * `session/fork`（整会话分叉，D4）：在**新会话专属** bridge 上执行，
+   * 以源 ACP 会话 ID 替代 `session/new`；成功后新会话常驻可续聊。
+   * 本期默认不透传 systemPrompt（D8：分叉继承 Agent 侧上下文）。
+   */
+  async forkSession(sourceExternalSessionId: string): Promise<void> {
+    if (this.initializing) return;
+    this.initializing = true;
+
+    withSpan('acp.child.spawn', { sessionId: this.sessionId, cwd: this.cwd }, () => {
+      this.spawner.start();
+    });
+    this.subscribeToProcessExit();
+    try {
+      await this.initConnection();
+      const mcpServers = this.resolveMcpServers();
+      this.logMcpServersForSession('session/new', mcpServers);
+      const result = await this.adapter!.forkSession({
+        sessionId: sourceExternalSessionId,
+        cwd: this.cwd,
+        mcpServers,
+        additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
+      });
+      this.acpSessionId = result.acpSessionId;
+      this.initializing = false;
+
+      this.absorbSessionConfigOptions(result);
+      await this.applyProvidersSync();
+      await this.applyInitialModeModel();
+      this.emit('acp:initialized', this.buildInitializedPayload(result));
+      this.flushInputQueue();
+    } catch (error) {
+      this.initializing = false;
+      this.handleError(error);
+    }
+  }
+
+  /** `session/set_title`：回执为 Agent 存储值（归一化由适配器完成），失败向上抛由调用方 warn。 */
+  async setSessionTitle(title: string): Promise<string | null> {
+    if (!this.adapter || !this.acpSessionId) {
+      throw new Error('ACP session is not initialized');
+    }
+    return this.adapter.setSessionTitle(this.acpSessionId, title);
+  }
+
+  async stop(options: { silent?: boolean } = {}): Promise<void> {    if (options.silent) this.silentStop = true;
     this.promptDispatching = false;
     this.inputQueue = [];
     // 会话关闭：所有在途问询/授权必须先同步收敛（在 cancel/closeSession 的 5s race 之前），
@@ -931,6 +983,35 @@ export class AcpSessionBridge extends EventEmitter {
   private supportsProviders(): boolean {
     const caps = this.agentCapabilitiesRaw as { providers?: unknown } | null | undefined;
     return typeof caps?.providers === 'object' && caps.providers !== null;
+  }
+
+  /**
+   * Agent 是否声明系统提示词能力（双栈归一：v1 `sessionCapabilities.systemPrompt`，
+   * v2 `session.systemPrompt`；`{}` 即支持 append）。
+   */
+  private supportsSystemPrompt(): boolean {
+    const caps = this.agentCapabilitiesRaw as {
+      sessionCapabilities?: { systemPrompt?: unknown };
+      session?: { systemPrompt?: unknown };
+    } | null | undefined;
+    const declared =
+      this.adapter?.protocolVersion === 2
+        ? caps?.session?.systemPrompt
+        : caps?.sessionCapabilities?.systemPrompt;
+    return typeof declared === 'object' && declared !== null;
+  }
+
+  /** 门控后的 systemPrompt：未声明时不下发并 debug 记录（契约 D7 双保险）。 */
+  private resolveSystemPrompt(): AcpSystemPrompt | undefined {
+    if (!this.systemPrompt) return undefined;
+    if (!this.supportsSystemPrompt()) {
+      this.log.debug(
+        { event: 'system_prompt_capability_missing', length: this.systemPrompt.content[0]?.text?.length ?? 0 },
+        'agent did not advertise session.systemPrompt, omitting systemPrompt',
+      );
+      return undefined;
+    }
+    return this.systemPrompt;
   }
 
   /** 主机级灰度与门（`ZAG_ACP_PROVIDERS_SYNC`，缺省 off）。 */

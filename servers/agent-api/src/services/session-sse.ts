@@ -121,6 +121,7 @@ export class SessionSSEService {
       const redis = getRedisClient();
       subscriber = redis.duplicate();
       await subscriber.subscribe('session:message', 'session:subagent');
+      await subscriber.subscribe('session:plan');
 
       subscriber.on('message', (channel, message) => {
         try {
@@ -133,6 +134,24 @@ export class SessionSSEService {
             const data = JSON.parse(message) as { sessionId: string; subagent: Record<string, unknown> };
             if (data.sessionId === sessionId) {
               res.write(`data: ${JSON.stringify({ type: 'subagent', data: data.subagent })}\n\n`);
+            }
+          }
+          else if (channel === 'session:plan') {
+            const data = JSON.parse(message) as {
+              type?: string;
+              sessionId?: string;
+              plan?: Record<string, unknown>;
+              planId?: string;
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.type === 'plan:upsert' && data.plan) {
+              res.write(
+                `data: ${JSON.stringify({ type: 'plan:changed', data: { sessionId, plan: data.plan } })}\n\n`,
+              );
+            } else if (data.type === 'plan:remove' && typeof data.planId === 'string') {
+              res.write(
+                `data: ${JSON.stringify({ type: 'plan:removed', data: { sessionId, planId: data.planId } })}\n\n`,
+              );
             }
           }
         } catch {

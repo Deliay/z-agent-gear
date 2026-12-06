@@ -12,10 +12,18 @@ vi.mock('../models/session.js', () => ({
   },
 }));
 
+vi.mock('../models/session-plan.js', () => ({
+  SessionPlan: {
+    findOneAndUpdate: vi.fn(),
+    findOneAndDelete: vi.fn(),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/acp-message.js', () => ({
   AcpMessage: {
     create: vi.fn(),
-    findOne: vi.fn(),
+    findOne: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(null) }),
     findOneAndUpdate: vi.fn(),
     updateMany: vi.fn(),
     deleteMany: vi.fn(),
@@ -40,6 +48,7 @@ import { ACPSessionManager } from './acp-session-manager.js';
 import { HarnessLoginRegistry } from './harness-login-registry.js';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionPlan } from '../models/session-plan.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { createTestLogger, type TestLogger } from '../observability/testing.js';
 
@@ -2063,5 +2072,331 @@ describe('ACPSessionManager.handleInitialConfigResult (acp:initial-config:result
 
       expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-1', { title: 't'.repeat(200) });
     });
+  });
+});
+
+describe('ACPSessionManager - 会话体验增强归一持久化（T-SXPSM1~9）', () => {
+  let manager: ACPSessionManager;
+  let testLog: TestLogger;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    testLog = createTestLogger();
+    manager = new ACPSessionManager(undefined, testLog.logger);
+    vi.mocked(SessionPlan.findOneAndUpdate).mockImplementation((async (
+      _filter: { sessionId: string; planId: string },
+      update: { $set?: Record<string, unknown> },
+    ) => {
+      const set = update.$set ?? {};
+      return {
+        ...set,
+        createdAt: new Date('2026-01-01'),
+        updatedAt: new Date('2026-01-02'),
+        toObject() { return { ...this }; },
+      };
+    }) as never);
+  });
+
+  const publishPlan = () =>
+    mockRedis.publish.mock.calls.filter((call) => call[0] === 'session:plan').map((call) => JSON.parse(call[1] as string));
+
+  it('T-SXPSM1: v1 plan → planId=default 全量 upsert，不入 AcpMessage，广播 plan:upsert', async () => {
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'plan',
+      entries: [
+        { content: 'A', priority: 'high', status: 'pending' },
+        { content: 'B', status: 'completed' },
+      ],
+    } as never);
+
+    expect(AcpMessage.create).not.toHaveBeenCalled();
+    expect(SessionPlan.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    const [filter, update, options] = vi.mocked(SessionPlan.findOneAndUpdate).mock.calls[0];
+    expect(filter).toMatchObject({ sessionId: 'sess-1', planId: 'default' });
+    expect(options).toMatchObject({ upsert: true, new: true });
+    const set = (update as { $set: Record<string, unknown> }).$set;
+    expect(set.planType).toBe('items');
+    expect(set.entries).toEqual([
+      { content: 'A', priority: 'high', status: 'pending' },
+      { content: 'B', priority: undefined, status: 'completed' },
+    ]);
+    expect(publishPlan()).toEqual([
+      expect.objectContaining({ type: 'plan:upsert', sessionId: 'sess-1', plan: expect.objectContaining({ planId: 'default', planType: 'ITEMS' }) }),
+    ]);
+  });
+
+  it('T-SXPSM2: plan_update items/markdown/unknown 归一 + 截断防御', async () => {
+    const longEntry = 'x'.repeat(600);
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'plan_update',
+      plan: {
+        type: 'items',
+        planId: 'plan-a',
+        entries: Array.from({ length: 120 }, (_, i) => ({ content: i === 0 ? longEntry : `item-${i}`, status: 'pending' })),
+      },
+    } as never);
+    let set = (vi.mocked(SessionPlan.findOneAndUpdate).mock.calls[0][1] as { $set: Record<string, unknown> }).$set;
+    expect((set.entries as unknown[]).length).toBe(100);
+    expect((set.entries as Array<{ content: string }>)[0].content).toHaveLength(500);
+
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'plan_update',
+      plan: { type: 'markdown', planId: 'plan-b', content: '# Plan', path: '/tmp/plan.md' },
+    } as never);
+    set = (vi.mocked(SessionPlan.findOneAndUpdate).mock.calls[1][1] as { $set: Record<string, unknown> }).$set;
+    expect(set).toMatchObject({ planType: 'markdown', content: '# Plan', path: '/tmp/plan.md' });
+    expect(set.entries).toEqual([]);
+
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'plan_update',
+      plan: { type: 'future-type', planId: 'plan-c', payload: { x: 1 } },
+    } as never);
+    set = (vi.mocked(SessionPlan.findOneAndUpdate).mock.calls[2][1] as { $set: Record<string, unknown> }).$set;
+    expect(set.planType).toBe('unknown');
+    expect(set.content).toBeNull();
+    expect(set.raw).toEqual({
+      sessionUpdate: 'plan_update',
+      plan: { type: 'future-type', planId: 'plan-c', payload: { x: 1 } },
+    });
+
+    // markdown 超长截断 64 KiB
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'plan_update',
+      plan: { type: 'markdown', planId: 'plan-d', content: 'y'.repeat(70 * 1024) },
+    } as never);
+    set = (vi.mocked(SessionPlan.findOneAndUpdate).mock.calls[3][1] as { $set: Record<string, unknown> }).$set;
+    expect((set.content as string).length).toBe(64 * 1024);
+  });
+
+  it('T-SXPSM3: plan_removed 删除并广播；未知 planId 静默忽略', async () => {
+    vi.mocked(SessionPlan.findOneAndDelete).mockResolvedValueOnce({ planId: 'plan-a' } as never);
+    await manager.handleControllerMessage('sess-1', { sessionUpdate: 'plan_removed', planId: 'plan-a' } as never);
+    expect(publishPlan()).toEqual([expect.objectContaining({ type: 'plan:remove', sessionId: 'sess-1', planId: 'plan-a' })]);
+
+    mockRedis.publish.mockClear();
+    vi.mocked(SessionPlan.findOneAndDelete).mockResolvedValueOnce(null as never);
+    await manager.handleControllerMessage('sess-1', { sessionUpdate: 'plan_removed', planId: 'ghost' } as never);
+    expect(publishPlan()).toEqual([]);
+  });
+
+  it('T-SXPSM4: compaction 稳定键 upsert + patch 三态 + chunk 有序合并', async () => {
+    const db: Record<string, Record<string, unknown>> = {};
+    vi.mocked(AcpMessage.findOne).mockImplementation(((filter: { messageId: string }) => ({
+      lean: async () => (db[filter.messageId] ? { content: db[filter.messageId].content } : null),
+    })) as never);
+    vi.mocked(AcpMessage.findOneAndUpdate).mockImplementation((async (filter: { messageId: string }, update: { $set?: Record<string, unknown> }, options: { setDefaultsOnInsert?: boolean }) => {
+      const key = String((filter as { messageId: string }).messageId);
+      const set = (update as { $set?: Record<string, unknown> }).$set;
+      if (set) db[key] = { ...(db[key] ?? {}), ...set };
+      else db[key] = (options as { setDefaultsOnInsert?: boolean }) ? {} : db[key];
+      return { _id: { toString: () => `doc-${key}` }, ...db[key], createdAt: new Date(), toObject() { return this; } } as never;
+    }) as never);
+
+    // 首见（status 缺省）→ in_progress
+    await manager.handleControllerMessage('sess-1', { sessionUpdate: 'compaction_update', compactionId: 'c1' } as never);
+    expect(db['compaction:c1']).toMatchObject({ type: 'compaction', content: { status: 'in_progress', summary: [], error: null } });
+
+    // chunk 追加
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'compaction_summary_chunk',
+      compactionId: 'c1',
+      content: { type: 'text', text: 'part-1' },
+    } as never);
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'compaction_summary_chunk',
+      compactionId: 'c1',
+      content: { type: 'text', text: 'part-2' },
+    } as never);
+    expect((db['compaction:c1'].content as { summary: unknown[] }).summary).toEqual([
+      { type: 'text', text: 'part-1' },
+      { type: 'text', text: 'part-2' },
+    ]);
+
+    // patch：summary 值替换 / error null 清空 / status 替换
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'compaction_update',
+      compactionId: 'c1',
+      status: 'completed',
+      summary: [{ type: 'text', text: 'final' }],
+      error: null,
+    } as never);
+    expect(db['compaction:c1'].content).toMatchObject({
+      status: 'completed',
+      summary: [{ type: 'text', text: 'final' }],
+      error: null,
+    });
+
+    // 缺省字段保留原值；终态后仍允许 upsert
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'compaction_update',
+      compactionId: 'c1',
+      error: 'boom',
+    } as never);
+    expect(db['compaction:c1'].content).toMatchObject({ status: 'completed', error: 'boom' });
+
+    // 广播 type=compaction + metadata
+    const published = mockRedis.publish.mock.calls
+      .filter((call) => call[0] === 'session:message')
+      .map((call) => JSON.parse(call[1] as string).message)
+      .filter((message) => message.type === 'compaction');
+    expect(published.length).toBeGreaterThanOrEqual(4);
+    expect(published.at(-1)).toMatchObject({
+      type: 'compaction',
+      messageId: 'compaction:c1',
+      metadata: { compactionId: 'c1', status: 'completed' },
+    });
+  });
+
+  it('T-SXPSM4b: compaction summary 超限截断保尾部、error 截断 2000', async () => {
+    const db: Record<string, Record<string, unknown>> = {};
+    vi.mocked(AcpMessage.findOne).mockImplementation(((filter: { messageId: string }) => ({
+      lean: async () => (db[filter.messageId] ? { content: db[filter.messageId].content } : null),
+    })) as never);
+    vi.mocked(AcpMessage.findOneAndUpdate).mockImplementation((async (filter: { messageId: string }, update: { $set?: Record<string, unknown> }) => {
+      const key = String((filter as { messageId: string }).messageId);
+      const set = (update as { $set?: Record<string, unknown> }).$set;
+      if (set) db[key] = { ...(db[key] ?? {}), ...set };
+      return { _id: { toString: () => key }, ...db[key], createdAt: new Date(), toObject() { return this; } } as never;
+    }) as never);
+    const blocks = Array.from({ length: 25 }, (_, i) => ({ type: 'text', text: `block-${i}` }));
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'compaction_update',
+      compactionId: 'c2',
+      summary: blocks,
+      error: 'e'.repeat(2500),
+    } as never);
+    const content = db['compaction:c2'].content as { summary: Array<{ text: string }>; error: string };
+    expect(content.summary.length).toBe(20);
+    expect(content.summary.at(-1)?.text).toBe('block-24');
+    expect(content.error).toHaveLength(2000);
+  });
+
+  it('T-SXPSM5: notice 追加式落库（未知 severity 原样）+ 标题/说明截断 200/2000', async () => {
+    vi.mocked(AcpMessage.create).mockImplementation(async (doc: Record<string, unknown>) => ({
+      _id: { toString: () => 'msg-notice' },
+      ...doc,
+      createdAt: new Date(),
+      toObject() { return this; },
+    }) as never);
+
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'notice',
+      severity: 'weird',
+      title: 't'.repeat(300),
+      description: 'd'.repeat(3000),
+    } as never);
+    await manager.handleControllerMessage('sess-1', {
+      sessionUpdate: 'notice',
+      severity: 'error',
+      title: 'second',
+    } as never);
+
+    expect(AcpMessage.create).toHaveBeenCalledTimes(2);
+    const first = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(first.type).toBe('notice');
+    expect(first.metadata).toEqual({ severity: 'weird' });
+    expect(first.content).toMatchObject({
+      sessionUpdate: 'notice',
+      severity: 'weird',
+      title: 't'.repeat(200),
+      description: 'd'.repeat(2000),
+    });
+    expect((first.content as Record<string, unknown>).raw).toMatchObject({ severity: 'weird' });
+  });
+
+  it('T-SXPSM6: fork 编排成功收敛（写库 + 缓存 + idling）', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(mockRedis.get).mockResolvedValue('ext-source');
+
+    const promise = manager.forkSession(
+      socket as never,
+      'sess-fork',
+      'sess-source',
+      'ctrl-1',
+      'user-1',
+      'opencode',
+      '/tmp',
+    );
+
+    await vi.waitFor(() => {
+      expect(socket.emit).toHaveBeenCalledWith('acp:fork', expect.objectContaining({
+        sessionId: 'sess-fork',
+        sourceSessionId: 'sess-source',
+        forkFromExternalSessionId: 'ext-source',
+        cwd: '/tmp',
+      }));
+    });
+    const emitted = socket.emit.mock.calls.find((call) => call[0] === 'acp:fork')![1] as { requestId: string };
+    socket._trigger('acp:fork:result', {
+      requestId: emitted.requestId,
+      sessionId: 'sess-fork',
+      success: true,
+      externalSessionId: 'ext-forked',
+      capabilities: { features: [] },
+    });
+    await expect(promise).resolves.toMatchObject({ success: true, externalSessionId: 'ext-forked' });
+    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-fork', expect.objectContaining({ status: 'idling', externalSessionId: 'ext-forked' }));
+    expect(mockRedis.set).toHaveBeenCalledWith('session:sess-fork:acpSessionId', 'ext-forked', 'EX', 86400);
+    expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"idling"'));
+  });
+
+  it('T-SXPSM7: fork 失败零残留（删 Session/AcpMessage/SessionPlan + removed）', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    vi.mocked(Session.findByIdAndDelete).mockResolvedValue({} as never);
+    vi.mocked(mockRedis.get).mockResolvedValue('ext-source');
+
+    const promise = manager.forkSession(
+      socket as never, 'sess-fork-fail', 'sess-source', 'ctrl-1', 'user-1', 'opencode', '/tmp',
+    );
+    await vi.waitFor(() => {
+      expect(socket.emit).toHaveBeenCalledWith('acp:fork', expect.anything());
+    });
+    const emitted = socket.emit.mock.calls.find((call) => call[0] === 'acp:fork')![1] as { requestId: string };
+    socket._trigger('acp:fork:result', {
+      requestId: emitted.requestId,
+      sessionId: 'sess-fork-fail',
+      success: false,
+      error: 'session/fork rejected',
+    });
+    await expect(promise).resolves.toMatchObject({ success: false });
+    expect(Session.findByIdAndDelete).toHaveBeenCalledWith('sess-fork-fail');
+    expect(AcpMessage.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-fork-fail' });
+    expect(SessionPlan.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-fork-fail' });
+    expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"removed"'));
+  });
+
+  it('T-SXPSM9: set-title 归一化值 ≠ 当前值才写库/推送（同值幂等防环）', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling', title: '旧标题' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    // 注册会话
+    manager['sessions'].set('sess-title', { controllerSocket: socket as never, sessionId: 'sess-title', controllerId: 'ctrl-1', userId: 'user-1' });
+
+    await manager.setSessionTitle('sess-title', '新标题');
+    expect(socket.emit).toHaveBeenCalledWith('acp:set-title', expect.objectContaining({ sessionId: 'sess-title', title: '新标题' }));
+
+    mockRedis.publish.mockClear();
+    vi.mocked(Session.findByIdAndUpdate).mockClear();
+    await manager.handleSetTitleResult({ sessionId: 'sess-title', success: true, title: '  Agent 归一  ' });
+    expect(Session.findByIdAndUpdate).toHaveBeenCalledWith('sess-title', { title: 'Agent 归一' });
+    expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"title":"Agent 归一"'));
+
+    // 同值回执：零二次写库/推送
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling', title: 'Agent 归一' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockClear();
+    mockRedis.publish.mockClear();
+    await manager.handleSetTitleResult({ sessionId: 'sess-title', success: true, title: 'Agent 归一' });
+    expect(Session.findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    // 失败：仅告警，不写库
+    vi.mocked(Session.findByIdAndUpdate).mockClear();
+    await manager.handleSetTitleResult({ sessionId: 'sess-title', success: false, error: 'rejected' });
+    expect(Session.findByIdAndUpdate).not.toHaveBeenCalled();
   });
 });
