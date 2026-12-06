@@ -120,9 +120,36 @@ describe('ACPSessionManager 终端入口（T-TSM1~3）', () => {
       }),
     );
     const patch = vi.mocked(acpPersistenceService.upsertTerminalPatch).mock.calls[0][1] as {
-      output: { data: string };
+      output: { data: string; bytes?: number; truncated?: boolean };
     };
     expect(Buffer.from(patch.output.data, 'base64')).toHaveLength(200 * 1024);
+    expect(patch.output.bytes).toBe(200 * 1024);
+    expect(patch.output.truncated).toBe(false);
+  });
+
+  it('T-TSM2c 300KiB/500KiB 快照保留 256KiB 尾部窗口，并携带原始字节与截断标记', async () => {
+    const manager = createManager();
+    attachSession(manager, SESSION_ID);
+
+    for (const size of [300 * 1024, 500 * 1024]) {
+      vi.mocked(acpPersistenceService.upsertTerminalPatch).mockClear();
+      const snapshot = Buffer.alloc(size, 0x61);
+      snapshot[size - 1] = 0x7a;
+
+      await manager.handleControllerTerminalUpdate(SESSION_ID, 'ctrl-owner', {
+        terminalId: 'term-1',
+        output: { data: snapshot.toString('base64') },
+      });
+
+      const patch = vi.mocked(acpPersistenceService.upsertTerminalPatch).mock.calls[0][1] as {
+        output: { data: string; bytes?: number; truncated?: boolean };
+      };
+      const tail = Buffer.from(patch.output.data, 'base64');
+      expect(tail).toHaveLength(256 * 1024);
+      expect(tail[tail.length - 1]).toBe(0x7a);
+      expect(patch.output.bytes).toBe(size);
+      expect(patch.output.truncated).toBe(true);
+    }
   });
 
   it('T-TSM2b 输出 chunk 按解码后字节判断，>256KiB 丢弃并记录', async () => {

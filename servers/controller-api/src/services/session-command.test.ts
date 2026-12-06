@@ -28,6 +28,7 @@ vi.mock('./acp-session-manager.js', () => ({
     forwardToController: vi.fn(),
     syncProviders: vi.fn().mockResolvedValue({ success: true, providerAccessMode: 'protocol' }),
     markProvidersFallback: vi.fn().mockResolvedValue(undefined),
+    cancelSessionTerminal: vi.fn(),
   },
 }));
 
@@ -1249,6 +1250,65 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
         expect(acpSessionSyncService.listSessions).toHaveBeenCalledWith(socket, 'opencode', '/home/user', 'page-2');
       });
     });
+  });
+});
+
+describe('acp:terminal:cancel 白名单分发（T-TSCMD1~2）', () => {
+  it('T-TSCMD1 requestId/sessionId/terminalId 齐备且 requestId 合法 → cancelSessionTerminal', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:terminal:cancel',
+      requestId: 'terminalcancel_1720000000000_abc123',
+      sessionId: 'sess-1',
+      terminalId: 'term-1',
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.cancelSessionTerminal).toHaveBeenCalledWith({
+        requestId: 'terminalcancel_1720000000000_abc123',
+        sessionId: 'sess-1',
+        terminalId: 'term-1',
+      });
+    });
+  });
+
+  it('T-TSCMD2 缺字段 / 超长 terminalId / 非法 requestId → 不分发', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    const invalidPayloads = [
+      { type: 'acp:terminal:cancel', requestId: 'terminalcancel_1', sessionId: 'sess-1' },
+      {
+        type: 'acp:terminal:cancel',
+        requestId: 'terminalcancel_1',
+        sessionId: 'sess-1',
+        terminalId: 'x'.repeat(201),
+      },
+      {
+        type: 'acp:terminal:cancel',
+        requestId: 'forged-request',
+        sessionId: 'sess-1',
+        terminalId: 'term-1',
+      },
+      {
+        type: 'acp:terminal:cancel',
+        requestId: 'terminalcancel_1',
+        sessionId: '',
+        terminalId: 'term-1',
+      },
+    ];
+    for (const payload of invalidPayloads) {
+      mockRedis._emitMessage('session:command', JSON.stringify(payload));
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(acpSessionManager.cancelSessionTerminal).not.toHaveBeenCalled();
   });
 });
 

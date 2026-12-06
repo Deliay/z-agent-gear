@@ -118,6 +118,20 @@ describe('历史回放终端落库（D11）', () => {
         terminalId: 'term-hist',
         data: Buffer.from('world').toString('base64'),
       });
+      // 不可信回放载荷：超长 terminalId / command / chunk 必须被 ingress 钳制或丢弃。
+      client.emit('acp:load-session:terminal-update', {
+        ...base,
+        terminal: { terminalId: 'x'.repeat(201), command: 'rm -rf /' },
+      });
+      client.emit('acp:load-session:terminal-update', {
+        ...base,
+        terminal: { terminalId: 'term-long', command: 'c'.repeat(2500) },
+      });
+      client.emit('acp:load-session:terminal-output', {
+        ...base,
+        terminalId: 'term-hist',
+        data: Buffer.alloc(300 * 1024, 0x61).toString('base64'),
+      });
       client.emit('acp:load-session:terminal-update', {
         ...base,
         terminal: {
@@ -161,5 +175,15 @@ describe('历史回放终端落库（D11）', () => {
       outputTruncated: false,
     });
     expect(Buffer.from(terminal.output, 'base64').toString()).toBe('hello world');
+
+    // ingress 钳制：超长 command 截断到 2000；超长 terminalId / 300KiB chunk 不落库。
+    const longTerminal = queryBody.data.sessionTerminals.find(
+      (item: Record<string, unknown>) => item.terminalId === 'term-long',
+    );
+    expect(longTerminal).toBeTruthy();
+    expect((longTerminal.command as string).length).toBe(2000);
+    expect(queryBody.data.sessionTerminals.some(
+      (item: Record<string, unknown>) => (item.terminalId as string).length > 200,
+    )).toBe(false);
   }, 60000);
 });

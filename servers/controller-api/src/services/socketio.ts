@@ -830,8 +830,14 @@ export function createSocketIOServer(
       terminal?: Record<string, unknown>;
     }) => {
       if (!authenticated) return;
-      if (!payload?.requestId || !payload.terminal) return;
-      acpSessionSyncService.handleLoadResultTerminalUpdate(payload.requestId, payload.terminal);
+      if (typeof payload?.requestId !== 'string' || !payload.terminal
+        || typeof payload.terminal !== 'object') return;
+      acpSessionSyncService.handleLoadResultTerminalUpdate(
+        payload.requestId,
+        payload.terminal,
+        socket.data.controllerId,
+        typeof payload.platformSessionId === 'string' ? payload.platformSessionId : undefined,
+      );
     });
 
     socket.on('acp:load-session:terminal-output', async (payload: {
@@ -841,12 +847,14 @@ export function createSocketIOServer(
       data: string;
     }) => {
       if (!authenticated) return;
-      if (!payload?.requestId || typeof payload.terminalId !== 'string'
+      if (typeof payload?.requestId !== 'string' || typeof payload.terminalId !== 'string'
         || typeof payload.data !== 'string') return;
       acpSessionSyncService.handleLoadResultTerminalOutput(
         payload.requestId,
         payload.terminalId,
         payload.data,
+        socket.data.controllerId,
+        typeof payload.platformSessionId === 'string' ? payload.platformSessionId : undefined,
       );
     });
 

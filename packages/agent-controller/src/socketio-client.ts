@@ -1329,20 +1329,23 @@ export function connectToServer(
 
       // 历史回放终端事件（Issue #682 / D11）：不落 acpmessages，交由 controller-api
       // 按平台 sessionId 落入 SessionTerminal；chunk 在服务端合并进 output 快照。
-      for (const terminal of terminalUpdates) {
-        socket.emit('acp:load-session:terminal-update', {
-          requestId: data.requestId,
-          platformSessionId: data.platformSessionId,
-          terminal,
-        });
-      }
-      for (const chunk of terminalOutputChunks) {
-        socket.emit('acp:load-session:terminal-output', {
-          requestId: data.requestId,
-          platformSessionId: data.platformSessionId,
-          terminalId: chunk.terminalId,
-          data: chunk.data,
-        });
+      // 没有 platformSessionId 时上游无法定位导入会话，不上报（服务端也会拒绝暂存）。
+      if (data.platformSessionId) {
+        for (const terminal of terminalUpdates) {
+          socket.emit('acp:load-session:terminal-update', {
+            requestId: data.requestId,
+            platformSessionId: data.platformSessionId,
+            terminal,
+          });
+        }
+        for (const chunk of terminalOutputChunks) {
+          socket.emit('acp:load-session:terminal-output', {
+            requestId: data.requestId,
+            platformSessionId: data.platformSessionId,
+            terminalId: chunk.terminalId,
+            data: chunk.data,
+          });
+        }
       }
 
       socket.emit('acp:load-session:result', {

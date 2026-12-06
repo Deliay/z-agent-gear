@@ -160,6 +160,18 @@ describe('AcpPersistenceService 终端持久化（T-TSP1~4）', () => {
     expect(snapshot[0]).toBe(0x61);
   });
 
+  it('T-TSP2b ingress 已截尾时仍按原始字节写 outputBytes/outputTruncated', async () => {
+    const tail = Buffer.alloc(256 * 1024, 0x61);
+    await service.upsertTerminalPatch('sess-1', {
+      terminalId: 'term-1',
+      output: { data: tail.toString('base64'), bytes: 300 * 1024, truncated: true },
+    });
+
+    expect(store.outputBytes).toBe(300 * 1024);
+    expect(store.outputTruncated).toBe(true);
+    expect(Buffer.from(store.outputSnapshot ?? '', 'base64')).toHaveLength(256 * 1024);
+  });
+
   it('T-TSP3 增量缓冲 ≥64KiB 立即刷写且快照追加', async () => {
     await service.appendTerminalOutput('sess-1', {
       terminalId: 'term-1',

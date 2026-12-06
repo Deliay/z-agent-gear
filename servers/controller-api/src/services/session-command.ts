@@ -18,6 +18,7 @@ import { fsReadFileService } from './fs-read-file-service.js';
 import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
+import { isValidTerminalCancelCommand } from './terminal-payload.js';
 
 const SESSION_COMMAND_CHANNEL = 'session:command';
 const SESSION_MESSAGE_CHANNEL = 'session:message';
@@ -179,11 +180,11 @@ export class SessionCommandService {
       });
     } else if (command.type === 'acp:cancel' && command.sessionId) {
       await this.handleAcpCancel(command.sessionId);
-    } else if (command.type === 'acp:terminal:cancel' && command.requestId && command.sessionId && command.terminalId) {
+    } else if (command.type === 'acp:terminal:cancel' && isValidTerminalCancelCommand(command)) {
       await acpSessionManager.cancelSessionTerminal({
-        requestId: command.requestId,
-        sessionId: command.sessionId,
-        terminalId: command.terminalId,
+        requestId: command.requestId as string,
+        sessionId: command.sessionId as string,
+        terminalId: command.terminalId as string,
       });
     } else if (command.type === 'acp:check' && command.requestId && command.controllerId) {
       await this.handleAcpCheck(command.requestId, command.controllerId);
@@ -621,7 +622,14 @@ export class SessionCommandService {
       return;
     }
 
-    const result = await acpSessionSyncService.loadSession(socket, serverType, sessionId, cwd, platformSessionId);
+    const result = await acpSessionSyncService.loadSession(
+      socket,
+      serverType,
+      sessionId,
+      cwd,
+      platformSessionId,
+      controllerId,
+    );
     await acpSessionSyncService.cacheLoadResult(requestId, result);
   }
 

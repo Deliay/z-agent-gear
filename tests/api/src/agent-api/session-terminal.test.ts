@@ -422,6 +422,35 @@ describe('只读终端流 API（API-TS1~18）', () => {
     expect(doc.outputBytes).toBe(5 * 64 * 1024);
   });
 
+  it.skipIf(!HAS_MONGO)('API-TS4b 300KiB/500KiB 全量快照保留尾窗，outputBytes 为原始累计', async () => {
+    const fx = await createFixture();
+    const cases = [
+      { terminalId: 'term-300', size: 300 * 1024 },
+      { terminalId: 'term-500', size: 500 * 1024 },
+    ];
+    for (const item of cases) {
+      const snapshot = Buffer.alloc(item.size, 0x61);
+      snapshot[item.size - 1] = 0x7a;
+      emitTerminalUpdate(fx, {
+        terminalId: item.terminalId,
+        output: { data: base64(snapshot) },
+      });
+    }
+
+    for (const item of cases) {
+      const doc = await waitForTerminal(
+        fx.sessionId,
+        item.terminalId,
+        (d) => d?.outputTruncated === true && d?.outputBytes === item.size,
+      );
+      const snapshot = Buffer.from(doc.outputSnapshot as string, 'base64');
+      expect(snapshot.length).toBe(256 * 1024);
+      expect(snapshot[snapshot.length - 1]).toBe(0x7a);
+      expect(doc.outputBytes).toBe(item.size);
+      expect(doc.outputTruncated).toBe(true);
+    }
+  });
+
   it.skipIf(!HAS_MONGO)('API-TS5 toolCallId 后到先补（终端先到 / 工具调用先到）', async () => {
     const fx = await createFixture();
     emitTerminalUpdate(fx, { terminalId: 'term-early', capabilities: { cancel: {} } });

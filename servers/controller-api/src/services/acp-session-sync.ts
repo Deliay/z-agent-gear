@@ -3,6 +3,14 @@ import { getRedisClient } from '../middleware/redis.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { acpPersistenceService } from './acp-persistence.js';
+import {
+  TERMINAL_MAX_BATCH_BYTES,
+  isValidTerminalId,
+  sanitizeTerminalChunk,
+  sanitizeTerminalPatch,
+  splitTerminalChunk,
+  type ControllerTerminalPatch,
+} from './terminal-payload.js';
 
 interface SessionInfo {
   sessionId: string;
@@ -42,14 +50,16 @@ interface LoadAccumulator {
   result: LoadResult;
   messages: HistoryMessage[];
   platformSessionId?: string;
+  /** 发起 load-session 的 controller：回放终端事件必须来自同一 controller。 */
+  controllerId?: string;
   terminalEvents: TerminalReplayEvent[];
   timeout: NodeJS.Timeout;
   controllerSocket: Socket;
 }
 
 type TerminalReplayEvent =
-  | { kind: 'update'; patch: Record<string, unknown> }
-  | { kind: 'chunk'; terminalId: string; data: string };
+  | { kind: 'update'; patch: ControllerTerminalPatch }
+  | { kind: 'chunk'; terminalId: string; chunks: string[] };
 
 export class AcpSessionSyncService {
   private readonly logger: ObservationLogger;
@@ -77,6 +87,10 @@ export class AcpSessionSyncService {
   }>();
 
   private loadAccumulators = new Map<string, LoadAccumulator>();
+  /** 回放终端载荷被拒计数（归属不符/非法 patch/超限 chunk），用于告警与测试断言。 */
+  private rejectedTerminalReplayEvents = 0;
+  private rejectedTerminalReplayUpdates = 0;
+  private rejectedTerminalReplayChunks = 0;
 
   async listSessions(controllerSocket: Socket, serverType: string, cwd: string, cursor?: string): Promise<ListResult> {
     const requestId = `sync_list_${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -106,10 +120,10 @@ export class AcpSessionSyncService {
     });
   }
 
-  async loadSession(controllerSocket: Socket, serverType: string, acpSessionId: string, cwd: string, platformSessionId?: string): Promise<LoadResult> {
+  async loadSession(controllerSocket: Socket, serverType: string, acpSessionId: string, cwd: string, platformSessionId?: string, controllerId?: string): Promise<LoadResult> {
     const requestId = `sync_load_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
-    this.initLoadAccumulator(requestId, controllerSocket, platformSessionId);
+    this.initLoadAccumulator(requestId, controllerSocket, platformSessionId, controllerId);
 
     return new Promise((resolve) => {
       const timeout = setTimeout(() => {
@@ -216,23 +230,87 @@ export class AcpSessionSyncService {
     return 0;
   }
 
-  /** 回放中的 terminal_update（D11）：暂存，加载成功完成后统一落 SessionTerminal。 */
-  handleLoadResultTerminalUpdate(requestId: string, terminal: Record<string, unknown>): boolean {
+  /** 回放中的 terminal_update（D11）：先按 ingress 口径钳制，加载成功后统一落 SessionTerminal。 */
+  handleLoadResultTerminalUpdate(
+    requestId: string,
+    terminal: Record<string, unknown>,
+    controllerId?: string,
+    platformSessionId?: string,
+  ): boolean {
     const acc = this.loadAccumulators.get(requestId);
-    if (!acc) return false;
-    acc.terminalEvents.push({ kind: 'update', patch: terminal });
+    if (!acc || !this.isTrustedReplaySource(acc, controllerId, platformSessionId)) return false;
+    const sanitized = sanitizeTerminalPatch(terminal);
+    if (!sanitized) {
+      this.rejectedTerminalReplayUpdates += 1;
+      this.logger.warn(
+        { requestId, rejectedTotal: this.rejectedTerminalReplayUpdates },
+        'rejected terminal replay update (invalid payload)',
+      );
+      return false;
+    }
+    acc.terminalEvents.push({ kind: 'update', patch: sanitized });
     return true;
   }
 
-  /** 回放中的 terminal_output_chunk（D11）：暂存，完成后合并进 output 快照。 */
+  /** 回放中的 terminal_output_chunk（D11）：逐块解码后 ≤256KiB、批 ≤64KiB，完成后合并进 output 快照。 */
   handleLoadResultTerminalOutput(
     requestId: string,
     terminalId: string,
     data: string,
+    controllerId?: string,
+    platformSessionId?: string,
   ): boolean {
     const acc = this.loadAccumulators.get(requestId);
-    if (!acc) return false;
-    acc.terminalEvents.push({ kind: 'chunk', terminalId, data });
+    if (!acc || !this.isTrustedReplaySource(acc, controllerId, platformSessionId)) return false;
+    if (!isValidTerminalId(terminalId)) {
+      this.rejectedTerminalReplayChunks += 1;
+      return false;
+    }
+    const bytes = sanitizeTerminalChunk(data);
+    if (!bytes) {
+      this.rejectedTerminalReplayChunks += 1;
+      this.logger.warn(
+        {
+          requestId,
+          terminalId,
+          rejectedTotal: this.rejectedTerminalReplayChunks,
+        },
+        'dropped oversize terminal replay chunk',
+      );
+      return false;
+    }
+    acc.terminalEvents.push({
+      kind: 'chunk',
+      terminalId,
+      chunks: splitTerminalChunk(bytes),
+    });
+    return true;
+  }
+
+  /** 回放终端事件必须来自发起 load-session 的 controller，且会话有平台 ID 才能落库。 */
+  private isTrustedReplaySource(
+    acc: LoadAccumulator,
+    controllerId?: string,
+    platformSessionId?: string,
+  ): boolean {
+    if (!acc.platformSessionId) return false;
+    // fail-closed：回放事件必须来自 load 请求登记的 controller。
+    if (controllerId !== acc.controllerId) {
+      this.rejectedTerminalReplayEvents += 1;
+      this.logger.warn(
+        { controllerId, expectedControllerId: acc.controllerId },
+        'rejected terminal replay event from non-owner controller',
+      );
+      return false;
+    }
+    if (platformSessionId && platformSessionId !== acc.platformSessionId) {
+      this.rejectedTerminalReplayEvents += 1;
+      this.logger.warn(
+        { platformSessionId, expectedPlatformSessionId: acc.platformSessionId },
+        'rejected terminal replay event with mismatched platform session',
+      );
+      return false;
+    }
     return true;
   }
 
@@ -264,15 +342,18 @@ export class AcpSessionSyncService {
   private async persistReplayTerminals(acc: LoadAccumulator): Promise<void> {
     const sessionId = acc.platformSessionId;
     if (!sessionId || acc.terminalEvents.length === 0) return;
-    const buffers = new Map<string, Buffer[]>();
-    const flushBuffers = async (terminalId: string): Promise<void> => {
-      const chunks = buffers.get(terminalId);
+    const buffers = new Map<string, { chunks: Buffer[]; bytes: number }>();
+    const flushBuffers = async (terminalId: string, force = false): Promise<void> => {
+      const pending = buffers.get(terminalId);
+      if (!pending || pending.chunks.length === 0) return;
+      // 未达刷写粒度且非强制时保留在内存，避免逐块落库；达到后立即刷出以限制内存峰值。
+      if (!force && pending.bytes < TERMINAL_MAX_BATCH_BYTES) return;
       buffers.delete(terminalId);
-      if (!chunks || chunks.length === 0) return;
+      const joined = Buffer.concat(pending.chunks);
       await acpPersistenceService.appendTerminalOutput(sessionId, {
         terminalId,
         seq: 0,
-        chunks: [Buffer.concat(chunks).toString('base64')],
+        chunks: splitTerminalChunk(joined),
       });
       await acpPersistenceService.flushTerminalOutput(sessionId, terminalId);
     };
@@ -280,32 +361,38 @@ export class AcpSessionSyncService {
     try {
       for (const event of acc.terminalEvents) {
         if (event.kind === 'chunk') {
-          const existing = buffers.get(event.terminalId) ?? [];
-          existing.push(Buffer.from(event.data, 'base64'));
-          buffers.set(event.terminalId, existing);
+          const pending = buffers.get(event.terminalId) ?? { chunks: [], bytes: 0 };
+          for (const chunk of event.chunks) {
+            const bytes = Buffer.from(chunk, 'base64');
+            pending.chunks.push(bytes);
+            pending.bytes += bytes.length;
+          }
+          buffers.set(event.terminalId, pending);
+          await flushBuffers(event.terminalId);
           continue;
         }
-        const patch = event.patch as { terminalId?: unknown; output?: unknown };
-        if (typeof patch.terminalId !== 'string') continue;
+        const patch = event.patch;
         if (patch.output !== undefined) {
           buffers.delete(patch.terminalId);
         } else {
-          await flushBuffers(patch.terminalId);
+          await flushBuffers(patch.terminalId, true);
         }
-        await acpPersistenceService.upsertTerminalPatch(
-          sessionId,
-          patch as never,
-        );
+        await acpPersistenceService.upsertTerminalPatch(sessionId, patch);
       }
       for (const terminalId of [...buffers.keys()]) {
-        await flushBuffers(terminalId);
+        await flushBuffers(terminalId, true);
       }
     } catch (err) {
       this.logger.error({ err, sessionId }, 'persist replay terminals failed');
     }
   }
 
-  initLoadAccumulator(requestId: string, controllerSocket: Socket, platformSessionId?: string): void {
+  initLoadAccumulator(
+    requestId: string,
+    controllerSocket: Socket,
+    platformSessionId?: string,
+    controllerId?: string,
+  ): void {
     const timeout = setTimeout(() => {
       this.loadAccumulators.delete(requestId);
       const pending = this.pendingLoads.get(requestId);
@@ -319,6 +406,7 @@ export class AcpSessionSyncService {
       result: { success: true },
       messages: [],
       platformSessionId,
+      controllerId,
       terminalEvents: [],
       timeout,
       controllerSocket,

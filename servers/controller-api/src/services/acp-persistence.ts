@@ -3,6 +3,7 @@ import { AcpMessage } from '../models/acp-message.js';
 import { Session } from '../models/session.js';
 import { SessionTerminal } from '../models/session-terminal.js';
 import { publish } from '../middleware/publish.js';
+import type { TerminalOutputSnapshot } from './terminal-payload.js';
 
 /** 输出快照尾部窗口：保留 ≤256KiB 原始字节（base64 存储）。 */
 const TERMINAL_OUTPUT_MAX_BYTES = 256 * 1024;
@@ -17,7 +18,7 @@ interface TerminalPatch {
   size?: { cols: number; rows: number } | null;
   exitStatus?: { exitCode?: number | null; signal?: string | null } | null;
   capabilities?: { cancel?: Record<string, unknown> | null } | null;
-  output?: { data: string } | null;
+  output?: TerminalOutputSnapshot | null;
   toolCallId?: string | null;
 }
 
@@ -32,14 +33,18 @@ function terminalKey(sessionId: string, terminalId: string): string {
   return `${sessionId}:${terminalId}`;
 }
 
-function truncateTerminalOutput(bytes: Buffer): { snapshot: string; truncated: boolean } {
-  if (bytes.length <= TERMINAL_OUTPUT_MAX_BYTES) {
+function truncateTerminalOutput(
+  bytes: Buffer,
+  totalBytes: number = bytes.length,
+): { snapshot: string; truncated: boolean } {
+  const truncated = totalBytes > TERMINAL_OUTPUT_MAX_BYTES || bytes.length > TERMINAL_OUTPUT_MAX_BYTES;
+  if (!truncated) {
     return { snapshot: bytes.toString('base64'), truncated: false };
   }
-  return {
-    snapshot: bytes.subarray(bytes.length - TERMINAL_OUTPUT_MAX_BYTES).toString('base64'),
-    truncated: true,
-  };
+  const tail = bytes.length > TERMINAL_OUTPUT_MAX_BYTES
+    ? bytes.subarray(bytes.length - TERMINAL_OUTPUT_MAX_BYTES)
+    : bytes;
+  return { snapshot: tail.toString('base64'), truncated: true };
 }
 
 function decodeChunks(chunks: unknown[]): Buffer[] {
@@ -232,10 +237,16 @@ export class AcpPersistenceService {
       if (patch.output !== undefined) {
         if (patch.output) {
           const bytes = Buffer.from(patch.output.data, 'base64');
-          const { snapshot, truncated } = truncateTerminalOutput(bytes);
+          // ingress 可能已截成尾部窗口：outputBytes/truncated 必须按原始累计字节写，
+          // 不能按截断后的 data 长度判断（否则 300KiB 快照会落成 outputTruncated=false）。
+          const reportedBytes = Number(patch.output.bytes);
+          const totalBytes = Number.isFinite(reportedBytes) && reportedBytes >= bytes.length
+            ? reportedBytes
+            : bytes.length;
+          const { snapshot, truncated } = truncateTerminalOutput(bytes, totalBytes);
           set.outputSnapshot = snapshot;
-          set.outputTruncated = truncated;
-          set.outputBytes = bytes.length;
+          set.outputTruncated = truncated || patch.output.truncated === true;
+          set.outputBytes = totalBytes;
         } else {
           set.outputSnapshot = '';
           set.outputTruncated = false;

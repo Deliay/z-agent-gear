@@ -8,6 +8,13 @@ import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
 import { acpPersistenceService } from './acp-persistence.js';
+import {
+  isValidTerminalId,
+  sanitizeTerminalChunk,
+  sanitizeTerminalPatch,
+  splitTerminalChunk,
+  type ControllerTerminalPatch,
+} from './terminal-payload.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { harnessLoginRegistry, type HarnessLoginRegistry } from './harness-login-registry.js';
 
@@ -34,27 +41,10 @@ const SESSION_INFO_TITLE_MAX_LENGTH = 200;
 // 能力快照落库体积上限（features 固定 22 项，raw 由 Agent 控制）
 const AGENT_CAPABILITIES_MAX_BYTES = 64 * 1024;
 
-// 终端 ingress 钳制（controller payload 不可信）与取消结果键 TTL。
-const TERMINAL_COMMAND_MAX_LENGTH = 2000;
-const TERMINAL_CWD_MAX_LENGTH = 2048;
-const TERMINAL_SIGNAL_MAX_LENGTH = 64;
-const TERMINAL_ID_MAX_LENGTH = 200;
-const TERMINAL_MAX_CHUNK_BYTES = 256 * 1024;
-/** 输入 base64 字符硬上限：256KiB 原始字节编码后约 350KiB，留出余量防超长字符串。 */
-const TERMINAL_MAX_INPUT_BASE64_LENGTH = 512 * 1024;
-const TERMINAL_MAX_BATCH_BYTES = 64 * 1024;
+// 取消结果键 TTL。
 const TERMINAL_CANCEL_RESULT_TTL_SECONDS = 30;
 
-export interface ControllerTerminalPatch {
-  terminalId: string;
-  command?: string | null;
-  cwd?: string | null;
-  size?: { cols: number; rows: number } | null;
-  exitStatus?: { exitCode?: number | null; signal?: string | null } | null;
-  capabilities?: { cancel?: Record<string, unknown> | null } | null;
-  output?: { data: string } | null;
-  toolCallId?: string | null;
-}
+export type { ControllerTerminalPatch } from './terminal-payload.js';
 
 export interface ControllerTerminalOutput {
   terminalId: string;
@@ -880,8 +870,14 @@ export class ACPSessionManager {
       this.logger.warn({ sessionId, controllerId }, 'rejected terminal update from non-owner controller');
       return false;
     }
-    const sanitized = this.sanitizeTerminalPatch(patch);
+    const sanitized = sanitizeTerminalPatch(patch);
     if (!sanitized) return false;
+    if (sanitized.output?.truncated) {
+      this.logger.debug(
+        { sessionId, terminalId: sanitized.terminalId, bytes: sanitized.output.bytes },
+        'terminal output snapshot truncated to tail window',
+      );
+    }
     await this.enqueueTerminal(sessionId, async () => {
       if (sanitized.toolCallId === undefined) {
         const linked = await acpPersistenceService.findToolCallIdForTerminal(sessionId, sanitized.terminalId);
@@ -902,8 +898,7 @@ export class ACPSessionManager {
       this.logger.warn({ sessionId, controllerId }, 'rejected terminal output from non-owner controller');
       return false;
     }
-    if (!payload || typeof payload.terminalId !== 'string' || payload.terminalId.length === 0
-      || payload.terminalId.length > TERMINAL_ID_MAX_LENGTH) {
+    if (!payload || !isValidTerminalId(payload.terminalId)) {
       return false;
     }
     const seq = Number(payload.seq);
@@ -913,20 +908,12 @@ export class ACPSessionManager {
     let droppedChunks = 0;
     for (const chunk of Array.isArray(payload.chunks) ? payload.chunks : []) {
       if (typeof chunk !== 'string' || chunk.length === 0) continue;
-      if (chunk.length > TERMINAL_MAX_INPUT_BASE64_LENGTH) {
+      const bytes = sanitizeTerminalChunk(chunk);
+      if (!bytes) {
         droppedChunks += 1;
         continue;
       }
-      const bytes = Buffer.from(chunk, 'base64');
-      if (bytes.length === 0) continue;
-      if (bytes.length > TERMINAL_MAX_CHUNK_BYTES) {
-        droppedChunks += 1;
-        continue;
-      }
-      // 单批 ≤64KiB 原始字节：超限拆批（保持顺序）。
-      for (let offset = 0; offset < bytes.length; offset += TERMINAL_MAX_BATCH_BYTES) {
-        chunks.push(bytes.subarray(offset, offset + TERMINAL_MAX_BATCH_BYTES).toString('base64'));
-      }
+      chunks.push(...splitTerminalChunk(bytes));
     }
     if (droppedChunks > 0) {
       this.logger.debug({ sessionId, terminalId: payload.terminalId, droppedChunks }, 'dropped oversize terminal chunks');
@@ -947,8 +934,7 @@ export class ACPSessionManager {
   async cancelSessionTerminal(params: { requestId: string; sessionId: string; terminalId: string }): Promise<void> {
     const { requestId, sessionId, terminalId } = params;
     if (typeof requestId !== 'string' || typeof sessionId !== 'string'
-      || typeof terminalId !== 'string' || terminalId.length === 0
-      || terminalId.length > TERMINAL_ID_MAX_LENGTH) {
+      || sessionId.length === 0 || !isValidTerminalId(terminalId)) {
       return;
     }
     const session = this.sessions.get(sessionId);
@@ -1081,64 +1067,6 @@ export class ACPSessionManager {
       'EX',
       TERMINAL_CANCEL_RESULT_TTL_SECONDS,
     );
-  }
-
-  private sanitizeTerminalPatch(patch: ControllerTerminalPatch): ControllerTerminalPatch | null {
-    if (!patch || typeof patch.terminalId !== 'string' || patch.terminalId.length === 0
-      || patch.terminalId.length > TERMINAL_ID_MAX_LENGTH) {
-      return null;
-    }
-    const out: ControllerTerminalPatch = { terminalId: patch.terminalId };
-    if (patch.command !== undefined) {
-      out.command = typeof patch.command === 'string' ? patch.command.slice(0, TERMINAL_COMMAND_MAX_LENGTH) : null;
-    }
-    if (patch.cwd !== undefined) {
-      out.cwd = typeof patch.cwd === 'string' ? patch.cwd.slice(0, TERMINAL_CWD_MAX_LENGTH) : null;
-    }
-    if (patch.size !== undefined) {
-      if (patch.size === null) out.size = null;
-      else if (typeof patch.size === 'object'
-        && Number.isFinite(patch.size.cols) && Number.isFinite(patch.size.rows)) {
-        out.size = { cols: Number(patch.size.cols), rows: Number(patch.size.rows) };
-      }
-    }
-    if (patch.exitStatus !== undefined) {
-      if (patch.exitStatus === null) out.exitStatus = null;
-      else if (typeof patch.exitStatus === 'object') {
-        out.exitStatus = {
-          ...(Number.isFinite(patch.exitStatus.exitCode) ? { exitCode: Number(patch.exitStatus.exitCode) } : {}),
-          ...(typeof patch.exitStatus.signal === 'string'
-            ? { signal: patch.exitStatus.signal.slice(0, TERMINAL_SIGNAL_MAX_LENGTH) }
-            : patch.exitStatus.signal === null ? { signal: null } : {}),
-        };
-      }
-    }
-    if (patch.capabilities !== undefined) {
-      if (patch.capabilities === null) out.capabilities = null;
-      else if (typeof patch.capabilities === 'object') {
-        out.capabilities = { ...(patch.capabilities.cancel !== undefined ? { cancel: patch.capabilities.cancel } : {}) };
-      }
-    }
-    if (patch.output !== undefined) {
-      if (patch.output === null) out.output = null;
-      else if (typeof patch.output === 'object' && typeof patch.output.data === 'string') {
-        if (patch.output.data.length <= TERMINAL_MAX_INPUT_BASE64_LENGTH) {
-          const bytes = Buffer.from(patch.output.data, 'base64');
-          // output 为全量替换快照：超 256KiB 保留尾部窗口，不整段丢（提案 §5.2）。
-          out.output = {
-            data: bytes.length > TERMINAL_MAX_CHUNK_BYTES
-              ? bytes.subarray(bytes.length - TERMINAL_MAX_CHUNK_BYTES).toString('base64')
-              : patch.output.data,
-          };
-        } else {
-          this.logger.warn({ terminalId: patch.terminalId }, 'dropped oversize terminal output snapshot');
-        }
-      }
-    }
-    if (patch.toolCallId !== undefined) {
-      out.toolCallId = typeof patch.toolCallId === 'string' ? patch.toolCallId.slice(0, TERMINAL_ID_MAX_LENGTH) : null;
-    }
-    return out;
   }
 
   async cancelGeneration(sessionId: string): Promise<boolean> {
