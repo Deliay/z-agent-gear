@@ -479,9 +479,9 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
         className="flex-1 overflow-y-auto bg-background p-4"
       >
       <div className="mx-auto w-full max-w-3xl space-y-4" data-testid="message-reading-column">
+        {plans.length > 0 && <PlanFloatingCard plans={plans} />}
         {plans.length > 0 && (
           <div className="space-y-2" data-testid="session-plan-area">
-            <PlanFloatingCard plans={plans} />
             {plans.map((plan) => (
               <PlanCard
                 key={plan.planId}

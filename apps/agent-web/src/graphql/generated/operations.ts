@@ -1725,7 +1725,9 @@ export type GetModelsByProviderQueryVariables = Exact<{
 
 export type GetModelsByProviderQuery = { modelsByProvider: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number }> };
 
-export type GetSessionCapabilitySnapshotsQueryVariables = Exact<{ [key: string]: never; }>;
+export type GetSessionCapabilitySnapshotsQueryVariables = Exact<{
+  controllerId?: string | number | null | undefined;
+}>;
 
 
 export type GetSessionCapabilitySnapshotsQuery = { sessions: Array<{ id: string, controllerId: string, acpServerType: AcpServerType, updatedAt: string, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, agentCapabilities: { protocolVersion: number | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null }> };

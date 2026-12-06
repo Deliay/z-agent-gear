@@ -79,8 +79,8 @@ export const GET_MODELS_BY_PROVIDER = gql`
  * 仅拉取能力相关最小字段，不改变既有会话列表查询载荷。
  */
 export const GET_SESSION_CAPABILITY_SNAPSHOTS = gql`
-  query GetSessionCapabilitySnapshots {
-    sessions {
+  query GetSessionCapabilitySnapshots($controllerId: ID) {
+    sessions(controllerId: $controllerId) {
       id
       controllerId
       acpServerType

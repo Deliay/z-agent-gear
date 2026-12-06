@@ -90,6 +90,7 @@ const FORK_ERROR_MESSAGES: Record<string, string> = {
   FORK_UNSUPPORTED: '当前 Agent 不支持会话分叉',
   FORK_SOURCE_UNAVAILABLE: '分叉源会话不可用，请重试',
   'Session not found': '分叉源会话不存在或无权访问',
+  'session is ended': '会话已结束，无法分叉',
 };
 
 function getForkErrorMessage(error: unknown): string {

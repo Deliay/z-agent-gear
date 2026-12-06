@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { fireEvent, waitFor } from '@testing-library/react';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import CompactionCard from '../CompactionCard';
@@ -7,6 +7,7 @@ import PlanCard from '../PlanCard';
 import PlanFloatingCard from '../PlanFloatingCard';
 import SessionHeader from '../SessionHeader';
 import NewSessionDialog from '../NewSessionDialog';
+import MessageList from '../MessageList';
 import {
   GET_ACP_CAPABILITIES,
   GET_ACP_SERVER_OPTIONS,
@@ -179,7 +180,7 @@ describe('计划/改名/系统提示词（T-SXPW-OVF 扩展）', () => {
             result: { data: { acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null } } },
           },
           {
-            request: { query: GET_SESSION_CAPABILITY_SNAPSHOTS },
+            request: { query: GET_SESSION_CAPABILITY_SNAPSHOTS, variables: { controllerId: 'ctrl-1' } },
             result: { data: { sessions: [] } },
           },
         ],
@@ -190,5 +191,72 @@ describe('计划/改名/系统提示词（T-SXPW-OVF 扩展）', () => {
     fireEvent.change(textarea, { target: { value: longText } });
 
     expectNoHorizontalOverflow();
+  });
+});
+
+describe('计划摘要吸顶（T-SXPW-STICKY 真实滚动守卫）', () => {
+  const manyMessages = Array.from({ length: 60 }, (_, index) => ({
+    id: `msg-${index}`,
+    sessionId: 'session-1',
+    direction: 'output',
+    type: 'text',
+    content: {
+      sessionUpdate: 'agent_message_chunk',
+      messageId: `m-${index}`,
+      content: { type: 'text', text: `第 ${index + 1} 条消息内容，用于撑高滚动区域。` },
+    },
+    metadata: null,
+    createdAt: `2026-01-01T00:${String(index % 60).padStart(2, '0')}:00Z`,
+  }));
+
+  const itemsPlan: SessionPlanData = {
+    planId: 'default',
+    planType: 'ITEMS',
+    entries: [{ content: '吸顶计划任务', priority: 'high', status: 'in_progress' }],
+    content: null,
+    path: null,
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const markdownPlan: SessionPlanData = {
+    planId: 'long-plan',
+    planType: 'MARKDOWN',
+    entries: [],
+    content: `# 长计划\n\n${'细节说明'.repeat(500)}`,
+    path: '/repo/plan.md',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  async function scrollToBottomAndCheckSticky(plan: SessionPlanData) {
+    const screen = await renderWithProviders(
+      <div style={{ height: 500, display: 'flex', flexDirection: 'column' }}>
+        <MessageList messages={manyMessages} plans={[plan]} />
+      </div>,
+    );
+    expect(screen.getByTestId('message-scroll-container')).toBeDefined();
+
+    const scroller = document.querySelector('[data-testid="message-scroll-container"]') as HTMLElement;
+    expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+
+    scroller.scrollTop = scroller.scrollHeight;
+    scroller.dispatchEvent(new Event('scroll'));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    const sticky = document.querySelector('[data-testid="plan-floating-card"]') as HTMLElement;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const stickyRect = sticky.getBoundingClientRect();
+    // 滚动到底后吸顶摘要仍需处于滚动容器可视区内（sticky 包含块 = message-reading-column）
+    expect(stickyRect.bottom).toBeGreaterThan(scrollerRect.top);
+    expect(stickyRect.top).toBeLessThan(scrollerRect.bottom);
+  }
+
+  it('ITEMS 计划滚动到底后吸顶摘要仍可见', async () => {
+    await setViewport({ width: 1024, height: 800 });
+    await scrollToBottomAndCheckSticky(itemsPlan);
+  });
+
+  it('markdown 折叠计划滚动到底后吸顶摘要仍可见', async () => {
+    await setViewport({ width: 1024, height: 800 });
+    await scrollToBottomAndCheckSticky(markdownPlan);
   });
 });

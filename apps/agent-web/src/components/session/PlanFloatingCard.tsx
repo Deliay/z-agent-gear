@@ -38,7 +38,10 @@ export default function PlanFloatingCard({ plans }: PlanFloatingCardProps) {
   const entries = planEntries(activePlan);
 
   return (
-    <div className="sticky top-0 z-10 mb-2 rounded-lg border border-border bg-muted/90 shadow-md backdrop-blur-sm">
+    <div
+      data-testid="plan-floating-card"
+      className="sticky top-0 z-10 mb-2 rounded-lg border border-border bg-muted/90 shadow-md backdrop-blur-sm"
+    >
       <div className="flex items-center gap-2 px-3 py-2 text-warning-text">
         <button
           type="button"

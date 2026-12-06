@@ -260,6 +260,7 @@ export default function NewSessionDialog({
   // 「系统提示词」能力门控：以同控制器 + 同 ACP 服务最近会话的能力快照为准；
   // 无快照（旧会话/从未建过）按放行处理，避免误判「不支持」。
   const { data: sessionsData } = useQuery<GetSessionCapabilitySnapshotsQuery>(GET_SESSION_CAPABILITY_SNAPSHOTS, {
+    variables: { controllerId: selectedController || null },
     skip: !selectedController || !selectedAcpServer,
     fetchPolicy: 'cache-first',
   });
