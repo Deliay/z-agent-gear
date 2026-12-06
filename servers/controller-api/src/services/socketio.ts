@@ -508,6 +508,30 @@ export function createSocketIOServer(
       // This is handled by the acpSessionManager through promise resolution
     });
 
+    onEvent(socket, 'acp:fork:result', async (payload: {
+      requestId: string;
+      sessionId: string;
+      success: boolean;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      // 由 acpSessionManager 的 per-socket requestId dispatcher 收敛
+    });
+
+    onEvent(socket, 'acp:set-title:result', async (payload: {
+      sessionId: string;
+      success: boolean;
+      title?: string;
+      error?: string;
+    }) => {
+      if (!authenticated) return;
+      try {
+        await acpSessionManager.handleSetTitleResult(payload);
+      } catch (err) {
+        logger.error({ event: 'acp:set-title:result', err, sessionId: payload?.sessionId }, 'ACP set-title result error');
+      }
+    });
+
     // F11 豁免：按消息高频 chunk 路径不开逐条 span（维持现状）
     socket.on('acp:message', async (payload: { sessionId: string; message: Record<string, unknown> }) => {
       if (!authenticated) return;

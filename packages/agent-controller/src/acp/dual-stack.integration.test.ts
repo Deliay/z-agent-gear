@@ -213,7 +213,7 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     expect(complete.stopReason).toBe('cancelled');
   });
 
-  it('silently ignores Phase-2 and _-prefixed v2 updates while forwarding normalized chunks', async () => {
+  it('forwards session-experience variants and silently ignores other Phase-2 / _-prefixed v2 updates', async () => {
     const { bridge, emitted } = spawnBridge('v2');
     await bridge.start();
 
@@ -223,7 +223,8 @@ describe('ACP v1/v2 Dual-Stack Integration (fake-v2-agent)', () => {
     const messages = emitted
       .filter((e) => e.event === 'acp:message')
       .map((e) => (e.data.message as { sessionUpdate: string }).sessionUpdate);
-    expect(messages).toEqual(['agent_message_chunk']);
+    // plan_removed 属会话体验增强变体（保真透传）；terminal_update/_vendor_ext 仍静默
+    expect(messages).toEqual(['plan_removed', 'agent_message_chunk']);
   });
 
   it('AcpSessionBridge.resume() in v2 does NOT replay full history', async () => {

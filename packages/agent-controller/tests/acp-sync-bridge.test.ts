@@ -97,12 +97,14 @@ describe('AcpSyncBridge', () => {
         protocolVersion: 2,
         // 显式值断言（非 CLIENT_CAPABILITIES 自引用）
         capabilities: {
-          session: { configOptions: { boolean: {} } },
+          plan: {},
+          session: { configOptions: { boolean: {} }, notices: {}, compaction: {} },
           elicitation: { form: {}, url: {} },
         },
         info: { name: 'agent-gear', version: CONTROLLER_VERSION },
         clientCapabilities: {
-          session: { configOptions: { boolean: {} } },
+          plan: {},
+          session: { configOptions: { boolean: {} }, notices: {}, compaction: {} },
           elicitation: { form: {}, url: {} },
         },
         clientInfo: { name: 'agent-gear', version: CONTROLLER_VERSION },

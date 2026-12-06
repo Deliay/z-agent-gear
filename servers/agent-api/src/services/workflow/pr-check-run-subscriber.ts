@@ -5,21 +5,25 @@ import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import {
   captureSnapshot,
-  parseTodoEntries,
+  TODO_MAX_CONTENT_LENGTH,
+  TODO_MAX_ENTRIES,
   syncTodoPanel,
   type TodoEntry,
 } from './pr-check-run-sync.js';
 import type { WorkflowInstanceDoc } from './engine.js';
 
-const SESSION_MESSAGE_CHANNEL = 'session:message';
+const SESSION_PLAN_CHANNEL = 'session:plan';
 
 const logger = rootLogger.child({ component: 'pr-check-run-subscriber' });
 
 /**
- * todo panel（ACP plan）中央订阅：把工作流节点会话的任务清单投影到 check-run 子项。
+ * todo panel（ACP plan）中央订阅：把工作流节点会话的计划状态投影到 check-run 子项。
+ *
+ * 消费源已从 `session:message` 的 `plan` 消息迁移到 `session:plan`
+ * （`plan:upsert` / `plan:remove`）——计划独立存储于 `sessionplans`，不进入消息流。
  *
  * 四条件（PRD 功能点 2）：
- * 1. `message.type === 'plan'`（前置类型过滤，避免非工作流消息查库放大）；
+ * 1. 载荷为计划状态变更（`plan:upsert` items 型 或 `plan:remove`）；
  * 2. 会话属于工作流实例节点且实例未删除；
  * 3. 该节点已绑定 Pull Request（存在登记）；
  * 4. 当前提交曾写入过本节点 check-run（`lastCheckRunId` 非空）。
@@ -34,13 +38,13 @@ export class PrCheckRunSubscriber {
     const subscriber = getRedisClient().duplicate();
     this.subscriber = subscriber;
 
-    subscriber.subscribe(SESSION_MESSAGE_CHANNEL).catch((err: Error) => {
-      logger.error({ err, channel: SESSION_MESSAGE_CHANNEL }, 'failed to subscribe to session message channel');
+    subscriber.subscribe(SESSION_PLAN_CHANNEL).catch((err: Error) => {
+      logger.error({ err, channel: SESSION_PLAN_CHANNEL }, 'failed to subscribe to session plan channel');
     });
 
     subscriber.on('message', (channel: string, message: string) => {
-      if (channel !== SESSION_MESSAGE_CHANNEL) return;
-      void this.handleMessage(message);
+      if (channel !== SESSION_PLAN_CHANNEL) return;
+      void this.handlePlanEvent(message);
     });
   }
 
@@ -49,26 +53,28 @@ export class PrCheckRunSubscriber {
     const subscriber = this.subscriber;
     this.subscriber = null;
     try {
-      await subscriber.unsubscribe(SESSION_MESSAGE_CHANNEL);
+      await subscriber.unsubscribe(SESSION_PLAN_CHANNEL);
     } catch {
       // ignore
     }
     subscriber.disconnect();
   }
 
-  /** 处理一条 `session:message` 载荷（导出让单测覆盖四条件） */
-  async handleMessage(raw: string): Promise<void> {
+  /** 处理一条 `session:plan` 载荷（导出让单测覆盖四条件） */
+  async handlePlanEvent(raw: string): Promise<void> {
     const payload = parsePayload(raw);
     if (!payload) return;
-    const { sessionId, message } = payload;
-    // 条件 1：先做类型过滤（轻量）
-    if (message.type !== 'plan') return;
+    const { type, sessionId, plan } = payload;
 
-    const entries = parseTodoEntries(message.content);
-    if (!entries) {
-      logger.warn({ event: 'invalid-plan', sessionId }, 'ignored invalid plan payload');
+    if (type === 'plan:remove') {
+      // 计划移除 → 面板收敛（空清单）
+      await this.syncForSession(sessionId, []);
       return;
     }
+    if (type !== 'plan:upsert' || !plan) return;
+    if (String(plan.planType ?? '').toUpperCase() !== 'ITEMS') return;
+
+    const entries = projectTodoEntries(plan.entries);
     await this.syncForSession(sessionId, entries);
   }
 
@@ -99,20 +105,53 @@ export class PrCheckRunSubscriber {
   }
 }
 
-interface SessionMessagePayload {
-  sessionId: string;
-  message: { type?: unknown; content?: unknown };
+/**
+ * 计划条目 → todo 条目（白名单/截断口径与既有 `parseTodoEntries` 一致：
+ * 最多 100 条、单条 content ≤ 500）。
+ */
+export function projectTodoEntries(rawEntries: unknown): TodoEntry[] {
+  if (!Array.isArray(rawEntries)) return [];
+  const entries: TodoEntry[] = [];
+  for (const raw of rawEntries.slice(0, TODO_MAX_ENTRIES)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const text = typeof item.content === 'string' ? item.content : null;
+    const status = item.status;
+    if (!text || (status !== 'pending' && status !== 'in_progress' && status !== 'completed')) {
+      continue;
+    }
+    entries.push({
+      content: text.slice(0, TODO_MAX_CONTENT_LENGTH),
+      status,
+      ...(typeof item.priority === 'string' ? { priority: item.priority } : {}),
+    });
+  }
+  return entries;
 }
 
-function parsePayload(raw: string): SessionMessagePayload | null {
+interface SessionPlanPayload {
+  type: string;
+  sessionId: string;
+  plan?: { planType?: unknown; entries?: unknown };
+}
+
+function parsePayload(raw: string): SessionPlanPayload | null {
   try {
     const parsed = JSON.parse(raw) as {
+      type?: unknown;
       sessionId?: unknown;
-      message?: { type?: unknown; content?: unknown };
+      plan?: unknown;
     };
-    if (typeof parsed.sessionId !== 'string' || !parsed.sessionId) return null;
-    if (!parsed.message || typeof parsed.message !== 'object') return null;
-    return { sessionId: parsed.sessionId, message: parsed.message };
+    if (typeof parsed.type !== 'string' || typeof parsed.sessionId !== 'string' || !parsed.sessionId) {
+      return null;
+    }
+    return {
+      type: parsed.type,
+      sessionId: parsed.sessionId,
+      ...(parsed.plan && typeof parsed.plan === 'object'
+        ? { plan: parsed.plan as SessionPlanPayload['plan'] }
+        : {}),
+    };
   } catch {
     return null;
   }

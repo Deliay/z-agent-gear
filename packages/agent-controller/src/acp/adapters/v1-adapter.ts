@@ -2,6 +2,7 @@ import * as acp from '@agentclientprotocol/sdk';
 import { extractConfigOptions } from './config-helpers.js';
 import type {
   AcpAdapterCallbacks,
+  AcpForkSessionParams,
   AcpInitializeResult,
   AcpLoadSessionResult,
   AcpNewSessionParams,
@@ -14,7 +15,16 @@ import type {
   GatewayProviderEntry,
   SessionConfigOptionData,
 } from './types.js';
-import { ProvidersUnsupportedError } from './types.js';
+import { normalizeAgentTitle, ProvidersUnsupportedError } from './types.js';
+
+interface RawSessionInitResult {
+  sessionId: string;
+  configOptions?: unknown;
+  modes?: {
+    availableModes?: Array<{ id: string; name: string; description?: string }>;
+    currentModeId?: string;
+  };
+}
 
 export class AcpV1Adapter implements AcpProtocolAdapter {
   readonly protocolVersion = 1 as const;
@@ -98,7 +108,43 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
 
   async newSession(params: AcpNewSessionParams): Promise<AcpSessionInitResult> {
     const conn = this.requireConnection();
-    const result = await conn.agent.request(acp.methods.agent.session.new, {
+    const result = (await conn.agent.request(acp.methods.agent.session.new, {
+      cwd: params.cwd,
+      mcpServers: params.mcpServers,
+      additionalDirectories:
+        params.additionalDirectories && params.additionalDirectories.length > 0
+          ? params.additionalDirectories
+          : undefined,
+      ...(params.systemPrompt ? { systemPrompt: params.systemPrompt } : {}),
+    })) as RawSessionInitResult;
+    return {
+      acpSessionId: result.sessionId,
+      configOptions: extractConfigOptions(
+        result.configOptions as Parameters<typeof extractConfigOptions>[0],
+      ),
+      modes: result.modes?.availableModes?.map((m) => ({
+        id: m.id,
+        name: m.name,
+        description: m.description ?? undefined,
+      })) ?? [],
+      currentModeId: result.modes?.currentModeId ?? null,
+      raw: result,
+    };
+  }
+
+  async forkSession(params: AcpForkSessionParams): Promise<AcpSessionInitResult> {
+    const conn = this.requireConnection();
+    // `session/fork` 属 UNSTABLE 面：稳定 methods 常量不含该键，直接用 wire 方法名调用
+    // （ClientContext.request 对未登记方法原样返回响应，不做响应体校验）。
+    const agent = conn.agent as unknown as {
+      request(method: string, params: unknown): Promise<{
+        sessionId: string;
+        configOptions?: unknown;
+        modes?: { availableModes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string };
+      }>;
+    };
+    const result = await agent.request('session/fork', {
+      sessionId: params.sessionId,
       cwd: params.cwd,
       mcpServers: params.mcpServers,
       additionalDirectories:
@@ -121,9 +167,18 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
     };
   }
 
+  async setSessionTitle(sessionId: string, title: string): Promise<string | null> {
+    const conn = this.requireConnection();
+    const agent = conn.agent as unknown as {
+      request(method: string, params: unknown): Promise<{ title?: unknown }>;
+    };
+    const result = await agent.request('session/set_title', { sessionId, title });
+    return normalizeAgentTitle(result.title);
+  }
+
   async resumeSession(params: AcpResumeSessionParams): Promise<AcpSessionInitResult> {
     const conn = this.requireConnection();
-    const result = await conn.agent.request(acp.methods.agent.session.resume, {
+    const result = (await conn.agent.request(acp.methods.agent.session.resume, {
       sessionId: params.sessionId,
       cwd: params.cwd,
       mcpServers: params.mcpServers,
@@ -131,7 +186,8 @@ export class AcpV1Adapter implements AcpProtocolAdapter {
         params.additionalDirectories && params.additionalDirectories.length > 0
           ? params.additionalDirectories
           : undefined,
-    });
+      ...(params.systemPrompt ? { systemPrompt: params.systemPrompt } : {}),
+    })) as RawSessionInitResult;
     return {
       acpSessionId: params.sessionId,
       configOptions: extractConfigOptions(

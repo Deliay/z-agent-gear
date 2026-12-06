@@ -145,14 +145,15 @@ describe('AcpV2Adapter', () => {
       toolCallId: 'tc1',
       content: { type: 'content', content: { type: 'text', text: 'chunk' } },
     });
+    // 会话体验增强变体：保真透传（归一在 controller-api）
+    sendUpdate({ sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'p1', entries: [] } });
+    sendUpdate({ sessionUpdate: 'plan_removed', planId: 'p1' });
+    sendUpdate({ sessionUpdate: 'compaction_update', compactionId: 'c1', status: 'in_progress' });
+    sendUpdate({ sessionUpdate: 'notice', severity: 'info', title: 'info' });
     // Phase-2 / extension / unknown variants — must be silently swallowed
     sendUpdate({ sessionUpdate: 'subagent_update', subagentId: 'sub1', status: 'running' });
     sendUpdate({ sessionUpdate: 'terminal_update', terminalId: 'term1' });
     sendUpdate({ sessionUpdate: 'terminal_output_chunk', terminalId: 'term1', data: 'YQ==' });
-    sendUpdate({ sessionUpdate: 'plan_update', planId: 'p1', type: 'items', items: [] });
-    sendUpdate({ sessionUpdate: 'plan_removed', planId: 'p1' });
-    sendUpdate({ sessionUpdate: 'compaction_update', status: 'in_progress' });
-    sendUpdate({ sessionUpdate: 'notice', message: 'info' });
     sendUpdate({ sessionUpdate: '_vendor_custom', foo: 'bar' });
     sendUpdate({ sessionUpdate: 'future_unseen_variant', data: 123 });
     sendUpdate({ sessionUpdate: 'replay_complete' });
@@ -172,6 +173,10 @@ describe('AcpV2Adapter', () => {
       { sessionUpdate: 'agent_thought', messageId: 't1', content: [{ type: 'text', text: 'thinking' }] },
       { sessionUpdate: 'user_message', messageId: 'u1', content: [{ type: 'text', text: 'hi there' }], _meta: { source: 'replay' } },
       { sessionUpdate: 'tool_call_content_chunk', toolCallId: 'tc1', content: { type: 'content', content: { type: 'text', text: 'chunk' } } },
+      { sessionUpdate: 'plan_update', plan: { type: 'items', planId: 'p1', entries: [] } },
+      { sessionUpdate: 'plan_removed', planId: 'p1' },
+      { sessionUpdate: 'compaction_update', compactionId: 'c1', status: 'in_progress' },
+      { sessionUpdate: 'notice', severity: 'info', title: 'info' },
     ]);
     adapter.close();
   });
@@ -247,5 +252,151 @@ describe('AcpV2Adapter', () => {
     expect(req1).toEqual({ sessionId: 's1', configId: 'model', type: 'id', value: 'gpt-5' });
     expect(req2).toEqual({ sessionId: 's1', configId: 'auto', type: 'boolean', value: true });
     adapter.close();
+  });
+});
+
+describe('会话体验增强协议面（T-SXPADP1~7）', () => {
+  const SYSTEM_PROMPT = {
+    mode: 'append' as const,
+    content: [{ type: 'text' as const, text: '角色设定' }],
+  };
+
+  function connectV2(
+    onClientMessage: (msg: AnyMessage, push: (m: AnyMessage) => void) => void,
+    updates: unknown[],
+  ) {
+    const { stream, written, pushToClient } = createDuplexStream(onClientMessage);
+    const adapter = new AcpV2Adapter(baseInitResult(2));
+    adapter.connect(stream, {
+      onUpdate: (u) => { updates.push(u); },
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    return { adapter, written, pushToClient };
+  }
+
+  it('T-SXPADP2/3/4/5: v2 保真透传 plan_update/plan_removed/compaction_*/notice（不再静默丢弃）', async () => {
+    const updates: unknown[] = [];
+    const { adapter, pushToClient } = connectV2(() => {}, updates);
+    const sendUpdate = (update: Record<string, unknown>) =>
+      pushToClient({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 's1', update },
+      });
+
+    const planItems = {
+      sessionUpdate: 'plan_update',
+      plan: { type: 'items', planId: 'plan-a', entries: [{ content: 'A', status: 'pending', priority: 'high' }] },
+    };
+    const planMarkdown = {
+      sessionUpdate: 'plan_update',
+      plan: { type: 'markdown', planId: 'plan-b', content: '# Plan', path: '/tmp/plan.md' },
+    };
+    const planRemoved = { sessionUpdate: 'plan_removed', planId: 'plan-a' };
+    const compactionUpdate = { sessionUpdate: 'compaction_update', compactionId: 'c1', status: 'in_progress' };
+    const compactionChunk = { sessionUpdate: 'compaction_summary_chunk', compactionId: 'c1', content: { type: 'text', text: 'part' } };
+    const notice = { sessionUpdate: 'notice', severity: 'warning', title: 'Quota' };
+
+    for (const update of [planItems, planMarkdown, planRemoved, compactionUpdate, compactionChunk, notice]) {
+      sendUpdate(update);
+    }
+    // 仍静默容忍其余 Phase 2 变体
+    sendUpdate({ sessionUpdate: 'subagent_update', subagentId: 'sub1' });
+    sendUpdate({ sessionUpdate: 'terminal_update', terminalId: 't1' });
+    sendUpdate({ sessionUpdate: 'future_unseen_variant', data: 1 });
+
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(updates).toEqual([planItems, planMarkdown, planRemoved, compactionUpdate, compactionChunk, notice]);
+    adapter.close();
+  });
+
+  it('T-SXPADP7: v1/v2 session/new 透传 canonical systemPrompt（仅 append 纯文本块）', async () => {
+    const v1Wire: AnyMessage[] = [];
+    const v1 = new AcpV1Adapter(baseInitResult(1));
+    const v1Stream = createDuplexStream((msg, push) => {
+      if ('method' in msg && 'id' in msg && msg.method === 'session/new') {
+        push({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1', configOptions: [] } });
+      }
+    });
+    v1.connect(v1Stream.stream, {
+      onUpdate: vi.fn(),
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    await v1.newSession({ cwd: '/tmp', mcpServers: [], systemPrompt: SYSTEM_PROMPT });
+    v1Wire.push(...v1Stream.written);
+    expect((v1Wire[0] as { params: Record<string, unknown> }).params).toMatchObject({
+      systemPrompt: SYSTEM_PROMPT,
+    });
+    v1.close();
+
+    const v2Wire: AnyMessage[] = [];
+    const v2 = connectV2((msg, push) => {
+      if ('method' in msg && 'id' in msg && msg.method === 'session/new') {
+        push({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1', configOptions: [] } });
+      }
+    }, []);
+    await v2.adapter.newSession({ cwd: '/tmp', mcpServers: [], systemPrompt: SYSTEM_PROMPT });
+    v2Wire.push(...v2.written);
+    const newSession = v2Wire.find(
+      (msg) => 'method' in msg && msg.method === 'session/new',
+    ) as { params: Record<string, unknown> };
+    expect(newSession.params).toMatchObject({ systemPrompt: SYSTEM_PROMPT });
+    v2.adapter.close();
+  });
+
+  it('T-SXPADP6: v1/v2 session/fork 与 session/set_title wire 形态', async () => {
+    const v1Wire: AnyMessage[] = [];
+    const v1 = new AcpV1Adapter(baseInitResult(1));
+    const v1Stream = createDuplexStream((msg, push) => {
+      if (!('method' in msg) || !('id' in msg)) return;
+      if (msg.method === 'session/fork') {
+        push({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'forked-1', configOptions: [] } });
+      } else if (msg.method === 'session/set_title') {
+        push({ jsonrpc: '2.0', id: msg.id, result: { title: '  Agent 归一化标题  ' } });
+      }
+    });
+    v1.connect(v1Stream.stream, {
+      onUpdate: vi.fn(),
+      onStateUpdate: vi.fn(),
+      onRequestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      onCreateElicitation: async () => ({ action: 'cancel' }),
+      onCompleteElicitation: vi.fn(),
+    });
+    const forked = await v1.forkSession({ sessionId: 'source-1', cwd: '/tmp', mcpServers: [] });
+    expect(forked.acpSessionId).toBe('forked-1');
+    const title = await v1.setSessionTitle('s1', '新标题');
+    expect(title).toBe('Agent 归一化标题');
+    v1Wire.push(...v1Stream.written);
+    const forkReq = v1Wire.find((m) => 'method' in m && m.method === 'session/fork') as { params: Record<string, unknown> };
+    expect(forkReq.params).toEqual({ sessionId: 'source-1', cwd: '/tmp', mcpServers: [] });
+    expect(forkReq.params).not.toHaveProperty('cursorId');
+    const titleReq = v1Wire.find((m) => 'method' in m && m.method === 'session/set_title') as { params: Record<string, unknown> };
+    expect(titleReq.params).toEqual({ sessionId: 's1', title: '新标题' });
+    v1.close();
+
+    const v2Wire: AnyMessage[] = [];
+    const v2 = connectV2((msg, push) => {
+      if (!('method' in msg) || !('id' in msg)) return;
+      if (msg.method === 'session/fork') {
+        push({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'forked-2', configOptions: [] } });
+      } else if (msg.method === 'session/set_title') {
+        push({ jsonrpc: '2.0', id: msg.id, result: { title: 'x'.repeat(250) } });
+      }
+    }, []);
+    const forkedV2 = await v2.adapter.forkSession({ sessionId: 'source-2', cwd: '/tmp', mcpServers: [] });
+    expect(forkedV2.acpSessionId).toBe('forked-2');
+    const longTitle = await v2.adapter.setSessionTitle('s2', '新标题');
+    expect(longTitle).toHaveLength(200);
+    v2Wire.push(...v2.written);
+    const forkReqV2 = v2Wire.find((m) => 'method' in m && m.method === 'session/fork') as { params: Record<string, unknown> };
+    expect(forkReqV2.params).toEqual({ sessionId: 'source-2', cwd: '/tmp', mcpServers: [] });
+    v2.adapter.close();
   });
 });

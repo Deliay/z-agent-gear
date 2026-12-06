@@ -36,8 +36,8 @@ const logger = rootLogger.child({ component: 'pr-check-run-sync' });
  */
 
 const CHECK_RUN_NAME_PREFIX = 'ZAG 工作流';
-const TODO_MAX_ENTRIES = 100;
-const TODO_MAX_CONTENT_LENGTH = 500;
+export const TODO_MAX_ENTRIES = 100;
+export const TODO_MAX_CONTENT_LENGTH = 500;
 /** todo 子项最小写入间隔（尾沿合并） */
 export const TODO_MIN_INTERVAL_MS = 3_000;
 
