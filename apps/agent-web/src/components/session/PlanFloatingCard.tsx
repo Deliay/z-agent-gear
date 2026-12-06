@@ -58,7 +58,7 @@ export default function PlanFloatingCard({ plans }: PlanFloatingCardProps) {
               {planPreview(activePlan)}
             </span>
           )}
-          <span className="ml-2 shrink-0 text-xs tabular-nums text-warning-text">
+          <span className="ml-2 min-w-0 max-w-[60%] shrink truncate text-xs tabular-nums text-warning-text">
             {plans.length > 1 ? `${planTitle(activePlan)} · ` : ''}
             {planSummary(activePlan)}
           </span>

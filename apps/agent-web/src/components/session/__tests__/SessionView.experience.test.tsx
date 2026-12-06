@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import SessionView from '../SessionView';
-import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
+import { GET_CONTROLLERS, GET_SESSION, GET_SESSIONS } from '../../../graphql/queries';
+import { HOME_OVERVIEW } from '../../../graphql/home';
 import type { ControllerData, SessionData } from '../../../graphql/types';
 import { toast } from 'sonner';
 
@@ -110,8 +111,12 @@ function makeController(overrides: Partial<ControllerData> = {}): ControllerData
 }
 
 function mockQueries(session: SessionData) {
-  mockUseQuery.mockImplementation((query: unknown) => {
+  mockUseQuery.mockImplementation((query: unknown, options?: { variables?: { id?: string | null } }) => {
     if (query === GET_SESSION) {
+      // 分叉来源查询：源会话不可读场景返回 null
+      if (options?.variables?.id === 'source-1') {
+        return { data: { session: null }, loading: false, error: new Error('Session not found') };
+      }
       return { data: { session }, loading: false };
     }
     if (query === GET_CONTROLLERS) {
@@ -216,7 +221,7 @@ describe('SessionView - 分叉与标题收敛（T-SXPW-SSE/TTL）', () => {
     eventSources.length = 0;
   });
 
-  it('T-SXPW-FORK1 分叉成功跳转新会话', async () => {
+  it('T-SXPW-FORK1 分叉成功跳转新会话并刷新首页聚合列表', async () => {
     mockQueries(makeSession());
     mockMutation.mockResolvedValue({ data: { forkSession: { session: { id: 'forked-session' } } } });
     const onForked = vi.fn();
@@ -225,22 +230,32 @@ describe('SessionView - 分叉与标题收敛（T-SXPW-SSE/TTL）', () => {
 
     fireEvent.click(screen.getByTestId('session-fork'));
     await waitFor(() => expect(onForked).toHaveBeenCalledWith('forked-session'));
+    expect(mockMutation).toHaveBeenCalledWith(expect.objectContaining({
+      variables: { input: { sessionId: 'session-1' } },
+      refetchQueries: expect.arrayContaining([{ query: HOME_OVERVIEW }]),
+    }));
     expect(toast.success).toHaveBeenCalled();
   });
 
-  it('T-SXPW-FORK2 分叉失败明确提示且不跳转', async () => {
+  it('T-SXPW-FORK2 分叉失败映射为中文提示且不跳转', async () => {
     mockQueries(makeSession());
-    mockMutation.mockRejectedValue(new Error('FORK_UNSUPPORTED'));
     const onForked = vi.fn();
 
-    render(<SessionView sessionId="session-1" onForked={onForked} />);
-
+    mockMutation.mockRejectedValue(new Error('FORK_UNSUPPORTED'));
+    const { unmount } = render(<SessionView sessionId="session-1" onForked={onForked} />);
     fireEvent.click(screen.getByTestId('session-fork'));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('FORK_UNSUPPORTED'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('当前 Agent 不支持会话分叉'));
+    unmount();
+
+    mockMutation.mockRejectedValue(new Error('FORK_SOURCE_UNAVAILABLE'));
+    render(<SessionView sessionId="session-1" onForked={onForked} />);
+    fireEvent.click(screen.getByTestId('session-fork'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('分叉源会话不可用，请重试'));
+
     expect(onForked).not.toHaveBeenCalled();
   });
 
-  it('T-SXPW-TTL1 改名以 Agent 归一化标题收敛到 Apollo cache', async () => {
+  it('T-SXPW-TTL1 改名以 Agent 归一化标题收敛到 Apollo cache 并刷新首页聚合列表', async () => {
     mockQueries(makeSession());
     mockMutation.mockResolvedValue({
       data: {
@@ -260,9 +275,13 @@ describe('SessionView - 分叉与标题收敛（T-SXPW-SSE/TTL）', () => {
     fireEvent.change(screen.getByTestId('session-title-input'), { target: { value: '  新标题  ' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
 
-    await waitFor(() => expect(mockMutation).toHaveBeenCalledWith({
+    await waitFor(() => expect(mockMutation).toHaveBeenCalledWith(expect.objectContaining({
       variables: { input: { sessionId: 'session-1', title: '新标题' } },
-    }));
+      refetchQueries: expect.arrayContaining([
+        { query: HOME_OVERVIEW },
+        { query: GET_SESSIONS },
+      ]),
+    })));
     await waitFor(() => expect(mockCacheUpdateQuery).toHaveBeenCalled());
     const updated = mockCacheUpdateQuery.mock.results[0].value;
     expect(updated.session.title).toBe('归一化标题');
@@ -271,12 +290,21 @@ describe('SessionView - 分叉与标题收敛（T-SXPW-SSE/TTL）', () => {
   it('T-SXPW-FORK3 分叉来源不可读时展示降级徽标', () => {
     mockQueries(makeSession({
       forkedFromSessionId: 'source-1',
-      // 源会话查询返回同一 mock session（无标题时降级）；此处模拟读不到标题
       title: '分叉会话标题',
     }));
 
     render(<SessionView sessionId="session-1" />);
 
-    expect(screen.getByTestId('session-forked-from').textContent).toContain('分叉自');
+    expect(screen.getByTestId('session-forked-from').textContent).toContain('分叉自 会话');
+  });
+
+  it('T-SXPW-RO1 只读会话隐藏改名与分叉写入口', () => {
+    mockQueries(makeSession({ readOnlyReason: 'WORKSPACE_MISSING' }));
+
+    render(<SessionView sessionId="session-1" />);
+
+    expect(screen.queryByTestId('session-fork')).toBeNull();
+    fireEvent.click(screen.getByText('原始标题'));
+    expect(screen.queryByTestId('session-title-input')).toBeNull();
   });
 });

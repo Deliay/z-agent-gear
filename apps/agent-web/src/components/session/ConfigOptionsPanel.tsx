@@ -45,8 +45,8 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
     }
     group.options.push(opt);
   }
-  // 速度档位独立分组置顶（其余类别保持原有展示顺序）
-  groups.sort((a, b) => (a.category === 'speed' ? -1 : b.category === 'speed' ? 1 : 0));
+  // 速度档位独立分组置顶（其余类别保持原有展示顺序；比较器对非 speed/同 speed 返回 0）
+  groups.sort((a, b) => Number(b.category === 'speed') - Number(a.category === 'speed'));
 
   const disabled = status !== 'idling';
 

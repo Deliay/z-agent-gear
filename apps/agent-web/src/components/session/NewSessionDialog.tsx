@@ -278,6 +278,13 @@ export default function NewSessionDialog({
   }, [sessionsData, selectedController, selectedAcpServer]);
   const showSystemPrompt = systemPromptSupport !== 'unsupported';
 
+  // 能力切换为 unsupported 时清空已填写的提示词，避免隐藏字段仍被提交
+  useEffect(() => {
+    if (showSystemPrompt) return;
+    setSystemPrompt('');
+    setSystemPromptError(null);
+  }, [showSystemPrompt]);
+
   const handleRefreshOptions = async () => {
     if (!selectedController || !selectedAcpServer || refreshingOptions) return;
     setOptionsError(null);
@@ -366,8 +373,8 @@ export default function NewSessionDialog({
         selectedModelId || undefined,
         // 第 10 参：自定义 MCP；始终显式传数组（[] = 显式不注入，避免回落控制器默认）
         selectedCustomMcpIds,
-        // 第 11 参：系统提示词；空串/纯空白视为未填
-        trimmedSystemPrompt || undefined,
+        // 第 11 参：系统提示词；不可见（能力不支持）时门控为未填，空串/纯空白视为未填
+        showSystemPrompt ? (trimmedSystemPrompt || undefined) : undefined,
       );
       onClose();
     }

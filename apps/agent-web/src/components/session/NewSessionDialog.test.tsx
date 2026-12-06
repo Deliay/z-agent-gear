@@ -765,3 +765,68 @@ describe('NewSessionDialog - 系统提示词（T-SXPW-SPT）', () => {
     expect(onCreate.mock.calls[0][10]).toBeUndefined();
   });
 });
+
+describe('NewSessionDialog - 系统提示词能力切换（T-SXPW-SPT5）', () => {
+  it('切换到 unsupported 的 Agent 后清空提示词且不提交', async () => {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) {
+        return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
+      }
+      if (query === GET_CONTROLLER_WORKSPACES_ENABLED) {
+        return { data: { controllerWorkspaces: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
+      }
+      if (query === GET_ACP_SERVER_OPTIONS) {
+        return { data: { acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null } }, loading: false };
+      }
+      if (query === GET_SESSION_CAPABILITY_SNAPSHOTS) {
+        return {
+          data: {
+            sessions: [
+              {
+                id: 's1',
+                controllerId: 'ctrl-1',
+                acpServerType: 'opencode',
+                updatedAt: '2026-12-01T00:00:00Z',
+                agentCapabilities: { protocolVersion: 2, features: [], agentInfo: null },
+                features: [{ id: 'session.systemPrompt', status: 'supported', detail: null }],
+              },
+              {
+                id: 's2',
+                controllerId: 'ctrl-2',
+                acpServerType: 'opencode',
+                updatedAt: '2026-12-02T00:00:00Z',
+                agentCapabilities: { protocolVersion: 2, features: [], agentInfo: null },
+                features: [{ id: 'session.systemPrompt', status: 'unsupported', detail: null }],
+              },
+            ],
+          },
+          loading: false,
+        };
+      }
+      return { data: undefined, loading: false };
+    });
+
+    const onCreate = vi.fn();
+    render(
+      <NewSessionDialog
+        controllers={[
+          { id: 'ctrl-1', name: 'Controller 1', status: 'online' },
+          { id: 'ctrl-2', name: 'Controller 2', status: 'online' },
+        ]}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
+    const input = await screen.findByTestId('system-prompt-input');
+    fireEvent.change(input, { target: { value: '旧提示词' } });
+
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-2' } });
+    await waitFor(() => expect(screen.queryByTestId('system-prompt-field')).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalled());
+    expect(onCreate.mock.calls[0][10]).toBeUndefined();
+  });
+});

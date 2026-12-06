@@ -8,7 +8,7 @@ import type { CreateSessionMutation } from '../graphql/types';
 
 /**
  * 新建会话唯一提交链路（Sidebar 与 ⌘K 快速新建共用，D6）：
- * 参数口径与 `NewSessionDialog.onCreate` 的 10 个位置参数保持一致，
+ * 参数口径与 `NewSessionDialog.onCreate` 的 11 个位置参数保持一致，
  * 不新增提交链路、不改 `onCreate` 签名。
  *
  * 成功返回新会话 id（调用方负责跳转与关闭弹窗），失败返回 null 并提示。

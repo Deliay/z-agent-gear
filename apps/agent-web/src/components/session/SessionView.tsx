@@ -85,6 +85,18 @@ interface AcpMessage {
 
 const RESUME_TIMEOUT_MS = 30000;
 
+/** 分叉失败的用户可读文案；Agent/服务端原始错误码不直接透出 */
+const FORK_ERROR_MESSAGES: Record<string, string> = {
+  FORK_UNSUPPORTED: '当前 Agent 不支持会话分叉',
+  FORK_SOURCE_UNAVAILABLE: '分叉源会话不可用，请重试',
+  'Session not found': '分叉源会话不存在或无权访问',
+};
+
+function getForkErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return FORK_ERROR_MESSAGES[message] ?? '分叉会话失败，请重试';
+}
+
 /**
  * 断连恢复后自动发送的工作流继续提示词（对齐 orchestrator FALLBACK_PROMPT 语义）：
  * 显式要求 AI 调用工作流 MCP 工具恢复/推进节点，而不是只输出文本。
@@ -1046,7 +1058,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     if (!id || forking) return;
     setForking(true);
     try {
-      const { data } = await forkSessionMutation({ variables: { input: { sessionId: id } } });
+      const { data } = await forkSessionMutation({
+        variables: { input: { sessionId: id } },
+        // 新分叉会话需即时出现在侧边栏（首页聚合为列表唯一数据源）
+        refetchQueries: [{ query: HOME_OVERVIEW }],
+      });
       const newSessionId = data?.forkSession?.session?.id;
       if (!newSessionId) return;
       toast.success('已创建分叉会话');
@@ -1057,7 +1073,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       }
     } catch (error) {
       logger.error({ err: error }, 'Failed to fork session');
-      toast.error((error as Error).message || '分叉会话失败，请重试');
+      toast.error(getForkErrorMessage(error));
     } finally {
       setForking(false);
     }
@@ -1071,6 +1087,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     if (!id) return null;
     const { data } = await updateSessionTitleMutation({
       variables: { input: { sessionId: id, title } },
+      // 侧边栏会话列表唯一数据源为首页聚合（15s 轮询），改名后主动刷新保证即时一致
+      refetchQueries: [{ query: HOME_OVERVIEW }, { query: GET_SESSIONS }],
     });
     const payload = data?.updateSessionTitle;
     if (!payload?.session) return null;
@@ -1149,8 +1167,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         onAuthenticate={handleAuthenticate}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
         archiving={archiving}
-        onRenameTitle={handleRenameTitle}
-        onFork={isWorkflowNodeSession ? undefined : handleForkSession}
+        onRenameTitle={readOnly ? undefined : handleRenameTitle}
+        onFork={readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
         forking={forking}
         forkedFromSessionId={forkedFromSessionId}
         forkedFromTitle={forkedFromTitle}
