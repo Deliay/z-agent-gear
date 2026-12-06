@@ -590,6 +590,24 @@ export type SessionStatus =
   | 'idling'
   | 'running';
 
+export type SessionTerminalCancelErrorCode =
+  | 'CANCEL_TIMEOUT'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'TERMINAL_ALREADY_EXITED'
+  | 'TERMINAL_CANCEL_REJECTED'
+  | 'TERMINAL_NOT_CANCELLABLE'
+  | 'TERMINAL_NOT_FOUND';
+
+export type SessionTerminalCancelState =
+  | 'ACCEPTED'
+  | 'FAILED'
+  | 'NONE'
+  | 'PENDING';
+
+export type SessionTerminalStatus =
+  | 'EXITED'
+  | 'RUNNING';
+
 export type SetupCloudHostGithubProjectInput = {
   accountId: string | number;
   controllerId: string | number;
@@ -1158,6 +1176,14 @@ export type CancelGenerationMutationVariables = Exact<{
 
 
 export type CancelGenerationMutation = { cancelGeneration: boolean };
+
+export type CancelSessionTerminalMutationVariables = Exact<{
+  sessionId: string | number;
+  terminalId: string;
+}>;
+
+
+export type CancelSessionTerminalMutation = { cancelSessionTerminal: { success: boolean, errorCode: SessionTerminalCancelErrorCode | null, message: string | null, terminal: { id: string, sessionId: string, terminalId: string, toolCallId: string | null, command: string | null, cwd: string | null, cols: number | null, rows: number | null, status: SessionTerminalStatus, exitCode: number | null, signal: string | null, cancelState: SessionTerminalCancelState, cancelable: boolean, output: string, outputTruncated: boolean, outputBytes: number, seq: number, createdAt: string, updatedAt: string } | null } };
 
 export type ResumeSessionMutationVariables = Exact<{
   id: string | number;
@@ -1770,6 +1796,13 @@ export type GetSessionSubagentsQueryVariables = Exact<{
 
 
 export type GetSessionSubagentsQuery = { sessionSubagents: Array<{ id: string, sessionId: string, subagentId: string, parentSubagentId: string | null, path: Array<string>, title: string | null, description: string | null, state: SubagentState | null, stopReason: string | null, cancelSupported: boolean, toolCallId: string | null, startedAt: string, endedAt: string | null, updatedAt: string }> };
+
+export type GetSessionTerminalsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type GetSessionTerminalsQuery = { sessionTerminals: Array<{ id: string, sessionId: string, terminalId: string, toolCallId: string | null, command: string | null, cwd: string | null, cols: number | null, rows: number | null, status: SessionTerminalStatus, exitCode: number | null, signal: string | null, cancelState: SessionTerminalCancelState, cancelable: boolean, output: string, outputTruncated: boolean, outputBytes: number, seq: number, createdAt: string, updatedAt: string }> };
 
 export type GetSessionInteractionsQueryVariables = Exact<{
   sessionId: string | number;

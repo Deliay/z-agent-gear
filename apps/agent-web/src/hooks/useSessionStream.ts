@@ -59,6 +59,11 @@ export function useSessionStream({
           case 'status':
             onStatus?.((data.data as { status: string }).status);
             break;
+          case 'terminal:update':
+          case 'terminal:output':
+            // 终端流由会话视图（SessionView 自建 EventSource + useSessionTerminals）消费；
+            // 节点活动摘要不渲染终端画面，避免形成「已支持」的假象。
+            break;
           case 'heartbeat':
             // Keep-alive, no action needed
             break;

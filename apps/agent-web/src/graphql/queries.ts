@@ -304,6 +304,33 @@ export const GET_SESSION_SUBAGENTS = gql`
   }
 `
 
+/** 会话只读终端快照（刷新/历史基线；SSE 以 seq 水位续流） */
+export const GET_SESSION_TERMINALS = gql`
+  query GetSessionTerminals($sessionId: ID!) {
+    sessionTerminals(sessionId: $sessionId) {
+      id
+      sessionId
+      terminalId
+      toolCallId
+      command
+      cwd
+      cols
+      rows
+      status
+      exitCode
+      signal
+      cancelState
+      cancelable
+      output
+      outputTruncated
+      outputBytes
+      seq
+      createdAt
+      updatedAt
+    }
+  }
+`
+
 export const GET_SESSION_INTERACTIONS = gql`
   query GetSessionInteractions($sessionId: ID!) {
     sessionInteractions(sessionId: $sessionId) {

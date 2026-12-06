@@ -76,6 +76,8 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
+import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
+import { TerminalStreamContext } from './terminal-stream-context';
 
 interface AcpMessage {
   id: string;
@@ -208,6 +210,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [configOptionError, setConfigOptionError] = useState<{ configId: string; error: string } | null>(null);
   const { commands: availableCommands, updateCommands } = useCommandState();
   const client = useApolloClient();
+  // 只读终端流：GraphQL 快照基线 + SSE 增量（上下文透传给消息时间线/工具卡片）
+  const terminalStream = useSessionTerminals(id);
+  const {
+    applyTerminalUpdate: applySessionTerminalUpdate,
+    applyTerminalOutput: applySessionTerminalOutput,
+    refreshTerminals: refreshSessionTerminals,
+  } = terminalStream;
 
   // 会话交互卡片（elicitation / permission）：SSE refetch 即时 + 刷新后回看
   const { data: interactionsData, refetch: refetchInteractions } = useQuery<GetSessionInteractionsQuery>(
@@ -525,8 +534,21 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     const token = localStorage.getItem('auth_token') || '';
     setSseLoading(true);
     setSseError(false);
+    /** 该连接实例是否已首次建立（浏览器自动重连会再次触发 onopen） */
+    let opened = false;
 
     const eventSource = new EventSource(`${apiBase}/api/session/${id}/stream?token=${encodeURIComponent(token)}`);
+
+    eventSource.onopen = () => {
+      setSseError(false);
+      // 断线重连：SSE 不重推终端历史，必须以服务端快照重新对齐
+      // （断线期间结束/取消的终端不能停留在「运行中」）
+      if (opened) {
+        void refreshSessionTerminals();
+      } else {
+        opened = true;
+      }
+    };
 
     eventSource.onmessage = (event) => {
       const data = JSON.parse(event.data);
@@ -606,6 +628,18 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
               lastMessageIsSettingUpdateRef.current = false;
             }
           } catch { /* ignore parse errors */ }
+        }
+      } else if (data.type === 'terminal:update') {
+        // 只读终端状态全量快照：状态徽标/退出信息/可取消性/取消态实时归并
+        const terminal = data.data?.terminal;
+        if (terminal?.terminalId) {
+          void applySessionTerminalUpdate(terminal);
+        }
+      } else if (data.type === 'terminal:output') {
+        // 增量输出批次（base64 块 + seq）：按水位去重追加，缺口以快照重建
+        const payload = data.data as SessionTerminalOutputPayload | undefined;
+        if (payload?.terminalId) {
+          void applySessionTerminalOutput(payload);
         }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
@@ -754,7 +788,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -1276,22 +1310,32 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         data-testid="session-split-body"
       >
         <div className="flex min-h-0 min-w-0 flex-col">
-          <MessageList
-            messages={messages}
-            plans={plans}
-            interactions={interactions}
-            onInteractionResponded={() => void refetchInteractions()}
-            subagentNodes={subagents}
-            currentSubagentId={null}
-            onSubagentDrilldown={openSubagent}
-            onOpenSubagentTree={openSubagentTree}
-            onInteractionOpenSubagent={openSubagent}
-            sseLoading={sseLoading}
-            sseError={sseError}
-            hasMore={hasMore}
-            onLoadMore={handleLoadMore}
-            loadingMore={loadingMore}
-          />
+          <TerminalStreamContext.Provider
+            value={{
+              terminals: terminalStream.terminals,
+              getBuffer: terminalStream.getBuffer,
+              onCancel: readOnly ? undefined : terminalStream.cancelTerminal,
+              canceling: terminalStream.canceling,
+              cancelErrors: terminalStream.cancelErrors,
+            }}
+          >
+            <MessageList
+              messages={messages}
+              plans={plans}
+              interactions={interactions}
+              onInteractionResponded={() => void refetchInteractions()}
+              subagentNodes={subagents}
+              currentSubagentId={null}
+              onSubagentDrilldown={openSubagent}
+              onOpenSubagentTree={openSubagentTree}
+              onInteractionOpenSubagent={openSubagent}
+              sseLoading={sseLoading}
+              sseError={sseError}
+              hasMore={hasMore}
+              onLoadMore={handleLoadMore}
+              loadingMore={loadingMore}
+            />
+          </TerminalStreamContext.Provider>
           {!readOnly && (
             <InputBox
               sessionId={id}

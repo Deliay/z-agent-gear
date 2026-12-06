@@ -331,6 +331,14 @@ export type BlackboardEntry = {
   value: Scalars['String']['output'];
 };
 
+export type CancelSessionTerminalPayload = {
+  __typename?: 'CancelSessionTerminalPayload';
+  errorCode?: Maybe<SessionTerminalCancelErrorCode>;
+  message?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  terminal?: Maybe<SessionTerminal>;
+};
+
 export type CloudHost = {
   __typename?: 'CloudHost';
   activeSessionCount: Scalars['Int']['output'];
@@ -1502,6 +1510,7 @@ export type Mutation = {
   bindExternalLoginWithPassword: AuthPayload;
   bindRemoteMcpServer: BindRemoteMcpServerResult;
   cancelGeneration: Scalars['Boolean']['output'];
+  cancelSessionTerminal: CancelSessionTerminalPayload;
   changeTenantMemberRole: WorkspaceMember;
   cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
   clearWorkspaces: Scalars['Boolean']['output'];
@@ -1706,6 +1715,12 @@ export type MutationBindRemoteMcpServerArgs = {
 
 export type MutationCancelGenerationArgs = {
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationCancelSessionTerminalArgs = {
+  sessionId: Scalars['ID']['input'];
+  terminalId: Scalars['String']['input'];
 };
 
 
@@ -2619,6 +2634,7 @@ export type Query = {
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
   sessionSubagents: Array<SubagentNode>;
+  sessionTerminals: Array<SessionTerminal>;
   sessions: Array<Session>;
   settingsOverview: SettingsOverview;
   tenantMembers: Array<WorkspaceMember>;
@@ -2901,6 +2917,11 @@ export type QuerySessionReviewsArgs = {
 
 
 export type QuerySessionSubagentsArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionTerminalsArgs = {
   sessionId: Scalars['ID']['input'];
 };
 
@@ -3237,6 +3258,47 @@ export type SessionStatus =
   | 'ended'
   | 'idling'
   | 'running';
+
+export type SessionTerminal = {
+  __typename?: 'SessionTerminal';
+  cancelState: SessionTerminalCancelState;
+  cancelable: Scalars['Boolean']['output'];
+  cols?: Maybe<Scalars['Int']['output']>;
+  command?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  cwd?: Maybe<Scalars['String']['output']>;
+  exitCode?: Maybe<Scalars['Int']['output']>;
+  id: Scalars['ID']['output'];
+  output: Scalars['String']['output'];
+  outputBytes: Scalars['Int']['output'];
+  outputTruncated: Scalars['Boolean']['output'];
+  rows?: Maybe<Scalars['Int']['output']>;
+  seq: Scalars['Int']['output'];
+  sessionId: Scalars['ID']['output'];
+  signal?: Maybe<Scalars['String']['output']>;
+  status: SessionTerminalStatus;
+  terminalId: Scalars['String']['output'];
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SessionTerminalCancelErrorCode =
+  | 'CANCEL_TIMEOUT'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'TERMINAL_ALREADY_EXITED'
+  | 'TERMINAL_CANCEL_REJECTED'
+  | 'TERMINAL_NOT_CANCELLABLE'
+  | 'TERMINAL_NOT_FOUND';
+
+export type SessionTerminalCancelState =
+  | 'ACCEPTED'
+  | 'FAILED'
+  | 'NONE'
+  | 'PENDING';
+
+export type SessionTerminalStatus =
+  | 'EXITED'
+  | 'RUNNING';
 
 export type SettingsOverview = {
   __typename?: 'SettingsOverview';

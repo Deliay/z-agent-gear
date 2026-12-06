@@ -218,13 +218,15 @@ flowchart TD
 | 单测 | T-TSG2 | 预检错误码 | 不存在/已退出/不可取消 → 对应 errorCode（跨会话伪造 = `TERMINAL_NOT_FOUND`） |
 | 单测 | T-TSG3 | 回执等待 | 10s 超时 `CANCEL_TIMEOUT`；迟到 result 幂等收敛不覆盖；重复取消零二次副作用 |
 | 契约双写 | T-TSSEQ1 | schema 双写守卫 | 契约↔`schemas/session.ts` 双向同现（先红） |
-| 前端（unit） | T-TSW1 | 增量写入保真 | `appendBytes` 切断 UTF-8/ANSI 不乱码；parser 状态跨块保留 |
-| 前端 | T-TSW2~3 | 快照替换 / seq 去重 | `replaceSnapshot` reset+write；重复 seq 去重、缺口标记 |
+| 前端（unit） | T-TSW1 | 增量写入保真 | `appendBytes` 切断 UTF-8/ANSI 不乱码；parser 状态跨块保留；多字节码点在 base64 批次内部切分仍完整还原 |
+| 前端 | T-TSW2~3 | 快照替换 / seq 去重 | `replaceSnapshot` reset+write；重复 seq 去重、缺口标记；`skipIfAhead` 防止旧快照覆盖实时流 |
 | 前端 | T-TSW4 | 降级渲染 | 初始化失败/非法序列 → `stripTerminalSequences` 纯文本，不 reject 不崩溃 |
-| 前端 | T-TSW5 | 滚动锁 | 默认贴底跟随；上滚暂停 + 「回到底部」恢复 |
+| 前端 | T-TSW5 | 滚动锁 | 默认贴底跟随；上滚暂停 + 「回到底部」恢复；输出区可键盘聚焦 |
+| 前端（hook） | T-TSW-H1~11 | 基线与取消状态机 | 快照水位/同 seq 纠错；重连基线（静默结束）覆盖；慢返回旧基线不回退；缺口节流 refetch；取消成功/失败/异常映射 |
 | 前端（browser） | T-TSWB1 | 终端卡片交互 | 停止按钮态机（可用/请求中/失败重试/隐藏）；「已取消」派生态展示 |
 | 前端 | T-TSWB2 | 溢出防御 | 长命令/cwd 窄视口 `expectNoHorizontalOverflow`；`grid-cols-1`+`min-w-0` 三件套 |
 | 前端 | T-TSWB3 | 大输出流畅性 | 高频追加渲染不冻结；截断提示可见 |
+| 前端 | T-TSWB4 | 持续大输出/滚动预算 | scrollback≈4500 行下读画面 <30ms（旧全量遍历 ≈130ms）；20 轮追加+重绘平均 <40ms；真实上滚暂停与恢复贴底 |
 | API 集成 | API-TS\* | 见独立 spec | [[20261206-feat-acp-terminal-stream-api-spec.md]] §4 |
 | E2E | E2E-TS1 | 流式渲染黄金路径 | 终端卡片实时追加 + 自动滚动/暂停跟随（`isolated`） |
 | E2E | E2E-TS2 | 取消闭环 | 停止 → 请求中 → 已取消/退出信息展示（`isolated`） |
