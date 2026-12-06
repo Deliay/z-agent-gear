@@ -743,7 +743,36 @@ export interface AcpMessageData {
   type: string
   content: string
   metadata: string | null
+  /** 归属子会话 id；null = 主会话流 */
+  subagentId?: string | null
+  /** 归属节点层级路径（根→自身）；主会话流为 [] */
+  subagentPath?: string[]
   createdAt: string
+}
+
+/** 原生 Subagent 子会话状态快照（三态；失败/取消由 stopReason 派生） */
+export type SubagentState = 'running' | 'requires_action' | 'idle'
+
+export interface SubagentNodeData {
+  id: string
+  sessionId: string
+  /** ACP 子会话 id */
+  subagentId: string
+  /** null = 主会话直接子节点 */
+  parentSubagentId: string | null
+  /** 根→自身 subagentId 链（含自身） */
+  path: string[]
+  title: string | null
+  description: string | null
+  /** 快照，可空（占位节点） */
+  state: SubagentState | null
+  stopReason: string | null
+  cancelSupported: boolean
+  /** 父会话流锚点，可空 */
+  toolCallId: string | null
+  startedAt: string
+  endedAt: string | null
+  updatedAt: string
 }
 
 export interface AcpCapabilityData {
@@ -807,6 +836,10 @@ export interface GetSessionQuery {
 
 export interface GetSessionMessagesQuery {
   sessionMessages: AcpMessageData[]
+}
+
+export interface GetSessionSubagentsQuery {
+  sessionSubagents: SubagentNodeData[]
 }
 
 export interface GetAcpCapabilitiesQuery {
@@ -1109,6 +1142,8 @@ export interface SessionInteractionData {
   url: string | null
   elicitationId: string | null
   toolCallId: string | null
+  /** 归属子会话 id；null = 主会话/不可归属 */
+  subagentId?: string | null
   toolCall: PermissionToolCallData | null
   options: PermissionOptionData[] | null
   response: SessionInteractionResponseData | null

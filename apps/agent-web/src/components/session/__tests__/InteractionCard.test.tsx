@@ -301,3 +301,25 @@ describe('InteractionCard', () => {
     });
   });
 });
+
+describe('InteractionCard 子会话归属标注（T-SAGW12）', () => {
+  it('subagentId 非空时展示「来自子会话：名称」并可跳转', () => {
+    const onOpenSubagent = vi.fn();
+    render(
+      <InteractionCard
+        interaction={formInteraction({ subagentId: 'sub-1' })}
+        subagentName="代码审查"
+        onOpenSubagent={onOpenSubagent}
+      />,
+    );
+    const source = screen.getByTestId('interaction-subagent-source');
+    expect(source.textContent).toContain('来自子会话：代码审查');
+    fireEvent.click(source);
+    expect(onOpenSubagent).toHaveBeenCalledWith('sub-1');
+  });
+
+  it('subagentId 为空（主会话/不可归属）时不标注', () => {
+    render(<InteractionCard interaction={formInteraction({ subagentId: null })} />);
+    expect(screen.queryByTestId('interaction-subagent-source')).toBeNull();
+  });
+});
