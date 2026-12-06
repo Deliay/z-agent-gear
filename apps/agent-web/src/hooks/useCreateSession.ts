@@ -28,6 +28,7 @@ export function useCreateSession() {
     modeId?: string,
     modelId?: string,
     customMcpServerIds?: string[],
+    systemPrompt?: string,
   ): Promise<string | null> {
     try {
       const { data: result } = await createSession({
@@ -46,6 +47,8 @@ export function useCreateSession() {
             // 第 10 参：自定义 MCP；undefined = 省略该键（按控制器默认），[] = 显式不注入。
             // 必须原样保留 []，否则「取消默认勾选」会被后端重新按控制器默认注入（#669）。
             ...(customMcpServerIds !== undefined ? { customMcpServerIds } : {}),
+            // 第 11 参：系统提示词（空串已在表单归一为 undefined；后端按能力门控透传）
+            ...(systemPrompt ? { systemPrompt } : {}),
           },
         },
         refetchQueries: [{ query: HOME_OVERVIEW }],

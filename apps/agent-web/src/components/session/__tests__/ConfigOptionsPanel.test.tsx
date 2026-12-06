@@ -120,3 +120,79 @@ describe('ConfigOptionsPanel - 能力门控', () => {
     expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(false);
   });
 });
+
+describe('ConfigOptionsPanel - speed 分类（T-SXPW-SPD）', () => {
+  const speedOption: SessionConfigOptionData = {
+    id: 'speed',
+    name: '速度',
+    type: 'select',
+    category: 'speed',
+    currentValue: 'standard',
+    options: [
+      { value: 'fast', name: '快速' },
+      { value: 'standard', name: '标准' },
+    ],
+  };
+
+  it('速度分组独立置顶并展示中文文案与图标', () => {
+    const { container } = renderPanel([
+      { ...boolOption, category: 'model_config' },
+      speedOption,
+    ]);
+
+    const groups = container.querySelectorAll('[data-testid^="config-group-"]');
+    expect(groups[0].getAttribute('data-testid')).toBe('config-group-speed');
+    expect(screen.getAllByText('速度').length).toBeGreaterThan(0);
+    expect(groups[0].querySelector('svg')).not.toBeNull();
+  });
+
+  it('仅存在速度配置项时仍展示分组标题', () => {
+    renderPanel([speedOption]);
+
+    expect(screen.getAllByText('速度').length).toBeGreaterThan(0);
+  });
+
+  it('切换速度档位时展示保存中反馈', async () => {
+    let resolveSave: () => void = () => {};
+    const onSetConfigOption = vi.fn().mockImplementation(
+      () => new Promise<void>((resolve) => { resolveSave = resolve; }),
+    );
+    render(
+      <ConfigOptionsPanel
+        configOptions={[speedOption]}
+        status="idling"
+        onSetConfigOption={onSetConfigOption}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'fast' } });
+    await waitFor(() => expect(onSetConfigOption).toHaveBeenCalledWith('speed', 'fast'));
+    expect(screen.getByTestId('config-option-saving')).toBeDefined();
+
+    resolveSave();
+    await waitFor(() => expect(screen.queryByTestId('config-option-saving')).toBeNull());
+  });
+
+  it('未知类别归入「其他」分组', () => {
+    renderPanel([
+      { ...boolOption, category: 'model_config' },
+      { ...selectOption, category: 'experimental_v2' },
+    ]);
+
+    expect(screen.getByText('其他')).toBeDefined();
+    expect(screen.queryByText('experimental_v2')).toBeNull();
+  });
+
+  it('速度切换失败展示内联错误（既有回读链路不受影响）', () => {
+    render(
+      <ConfigOptionsPanel
+        configOptions={[speedOption]}
+        status="idling"
+        onSetConfigOption={vi.fn().mockResolvedValue(undefined)}
+        configOptionError={{ configId: 'speed', error: 'Agent 拒绝该档位' }}
+      />,
+    );
+
+    expect(screen.getByTestId('config-option-error').textContent).toContain('Agent 拒绝该档位');
+  });
+});

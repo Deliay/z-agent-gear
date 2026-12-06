@@ -7,6 +7,7 @@ import {
   GET_CONTROLLER_WORKSPACES_ENABLED,
   GET_MCP_SERVERS,
   GET_CUSTOM_MCP_SERVERS,
+  GET_SESSION_CAPABILITY_SNAPSHOTS,
 } from '../../graphql/queries';
 import type { CloudHostData, ControllerWorkspaceData, CustomMcpServerData } from '../../graphql/types';
 
@@ -669,5 +670,98 @@ describe('NewSessionDialog 自定义 MCP 分组（D9）', () => {
     fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'ctrl-1' } });
 
     expect(screen.getByText('暂无自定义 MCP')).toBeInTheDocument();
+  });
+});
+
+describe('NewSessionDialog - 系统提示词（T-SXPW-SPT）', () => {
+  function mockSystemPromptQueries(options: { unsupported?: boolean } = {}) {
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_ACP_CAPABILITIES) {
+        return { data: { acpCapabilities: [{ type: 'opencode', available: true }] }, loading: false };
+      }
+      if (query === GET_CONTROLLER_WORKSPACES_ENABLED) {
+        return { data: { controllerWorkspaces: [makeWorkspace()] }, loading: false, refetch: vi.fn() };
+      }
+      if (query === GET_ACP_SERVER_OPTIONS) {
+        return { data: { acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null } }, loading: false };
+      }
+      if (query === GET_SESSION_CAPABILITY_SNAPSHOTS) {
+        return {
+          data: {
+            sessions: [{
+              id: 'old-session',
+              controllerId: 'ctrl-1',
+              acpServerType: 'opencode',
+              updatedAt: '2026-12-01T00:00:00Z',
+              agentCapabilities: { protocolVersion: 2, features: [], agentInfo: null },
+              features: [{
+                id: 'session.systemPrompt',
+                status: options.unsupported ? 'unsupported' : 'supported',
+                detail: null,
+              }],
+            }],
+          },
+          loading: false,
+        };
+      }
+      return { data: undefined, loading: false };
+    });
+  }
+
+  function renderDialog(onCreate = vi.fn()) {
+    render(
+      <NewSessionDialog
+        controllers={[{ id: 'ctrl-1', name: 'Controller 1', status: 'online' }]}
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        existingWorktreePath="/repo/.worktrees/feat-a"
+        existingControllerId="ctrl-1"
+        existingWorkspaceId="ws-1"
+      />,
+    );
+    return onCreate;
+  }
+
+  it('能力支持/未知时展示输入项与字符计数', async () => {
+    mockSystemPromptQueries();
+    renderDialog();
+
+    const field = await screen.findByTestId('system-prompt-field');
+    expect(field).toBeDefined();
+    const input = screen.getByTestId('system-prompt-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '以资深后端工程师身份工作' } });
+    expect(screen.getByTestId('system-prompt-counter').textContent).toContain('12 / 32000');
+  });
+
+  it('能力快照明确 unsupported 时隐藏输入项', async () => {
+    mockSystemPromptQueries({ unsupported: true });
+    renderDialog();
+
+    await screen.findByRole('button', { name: '创建会话' });
+    expect(screen.queryByTestId('system-prompt-field')).toBeNull();
+  });
+
+  it('提交时 trim 系统提示词并作为第 11 参透传', async () => {
+    mockSystemPromptQueries();
+    const onCreate = renderDialog();
+
+    const input = await screen.findByTestId('system-prompt-input');
+    fireEvent.change(input, { target: { value: '  以安全审阅者身份工作  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
+
+    await waitFor(() => expect(onCreate).toHaveBeenCalled());
+    expect(onCreate.mock.calls[0][10]).toBe('以安全审阅者身份工作');
+  });
+
+  it('纯空白视为未填（第 11 参为 undefined）', async () => {
+    mockSystemPromptQueries();
+    const onCreate = renderDialog();
+
+    const input = await screen.findByTestId('system-prompt-input');
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建会话' }));
+
+    await waitFor(() => expect(onCreate).toHaveBeenCalled());
+    expect(onCreate.mock.calls[0][10]).toBeUndefined();
   });
 });

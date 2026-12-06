@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import SessionHeader from './SessionHeader';
 
 describe('SessionHeader', () => {
@@ -663,5 +663,179 @@ describe('SessionHeader ACP 登出入口（T-WEB3）', () => {
     await screen.findByTestId('session-header-overflow-menu');
     fireEvent.click(within(screen.getByTestId('session-header-overflow-menu')).getByText('登出'));
     expect(await screen.findByText('登出当前认证？')).toBeInTheDocument();
+  });
+});
+
+describe('SessionHeader 就地改名（T-SXPW-TTL）', () => {
+  const session = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    title: '原始标题',
+    acpServerType: 'opencode',
+    status: 'idling',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+
+  it('点击标题进入编辑，保存后调用改名回调', async () => {
+    const onRenameTitle = vi.fn().mockResolvedValue({ title: '新标题', syncedToAgent: true });
+    render(
+      <SessionHeader session={session} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onRenameTitle={onRenameTitle} />,
+    );
+
+    fireEvent.click(screen.getByText('原始标题'));
+    const input = screen.getByTestId('session-title-input') as HTMLInputElement;
+    expect(input.value).toBe('原始标题');
+
+    fireEvent.change(input, { target: { value: '  新标题  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(onRenameTitle).toHaveBeenCalledWith('新标题'));
+    await waitFor(() => expect(screen.queryByTestId('session-title-input')).toBeNull());
+  });
+
+  it('空标题内联校验且不提交', async () => {
+    const onRenameTitle = vi.fn();
+    render(
+      <SessionHeader session={session} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onRenameTitle={onRenameTitle} />,
+    );
+
+    fireEvent.click(screen.getByText('原始标题'));
+    fireEvent.change(screen.getByTestId('session-title-input'), { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(screen.getByTestId('session-title-error').textContent).toContain('标题不能为空');
+    expect(onRenameTitle).not.toHaveBeenCalled();
+  });
+
+  it('超长标题内联校验且不提交', async () => {
+    const onRenameTitle = vi.fn();
+    render(
+      <SessionHeader session={session} status="idling" onClose={vi.fn()} onDelete={vi.fn()} onRenameTitle={onRenameTitle} />,
+    );
+
+    fireEvent.click(screen.getByText('原始标题'));
+    fireEvent.change(screen.getByTestId('session-title-input'), { target: { value: 'a'.repeat(201) } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(screen.getByTestId('session-title-error').textContent).toContain('200');
+    expect(onRenameTitle).not.toHaveBeenCalled();
+  });
+
+  it('未传改名回调时不渲染编辑入口', () => {
+    render(<SessionHeader session={session} status="idling" onClose={vi.fn()} onDelete={vi.fn()} />);
+
+    fireEvent.click(screen.getByText('原始标题'));
+    expect(screen.queryByTestId('session-title-input')).toBeNull();
+  });
+});
+
+describe('SessionHeader 分叉入口与来源（T-SXPW-TTL/OVF）', () => {
+  const session = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    title: '原始标题',
+    acpServerType: 'opencode',
+    status: 'idling',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+
+  function capabilities(blocked: boolean) {
+    return {
+      features: [],
+      hasSnapshot: true,
+      status: () => 'supported' as const,
+      detail: () => null,
+      isBlocked: (id: string) => blocked && id === 'session.fork',
+    };
+  }
+
+  it('能力支持时展示分叉入口并可点击', () => {
+    const onFork = vi.fn();
+    render(
+      <SessionHeader
+        session={session}
+        status="idling"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        capabilities={capabilities(false)}
+        onFork={onFork}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('session-fork'));
+    expect(onFork).toHaveBeenCalledOnce();
+  });
+
+  it('session.fork 明确 unsupported 时隐藏入口', () => {
+    render(
+      <SessionHeader
+        session={session}
+        status="idling"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        capabilities={capabilities(true)}
+        onFork={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('session-fork')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    expect(within(screen.getByTestId('session-header-overflow-menu')).queryByText('分叉会话')).toBeNull();
+  });
+
+  it('缺少能力快照时放行分叉入口（不误判不支持）', () => {
+    render(
+      <SessionHeader
+        session={session}
+        status="idling"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        onFork={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('session-fork')).toBeDefined();
+  });
+
+  it('分叉会话展示「分叉自 源标题」', () => {
+    render(
+      <SessionHeader
+        session={session}
+        status="idling"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        forkedFromSessionId="source-1"
+        forkedFromTitle="源会话标题"
+      />,
+    );
+
+    expect(screen.getByTestId('session-forked-from').textContent).toContain('分叉自 源会话标题');
+  });
+
+  it('源会话不可读时降级为「分叉自 会话」', () => {
+    render(
+      <SessionHeader
+        session={session}
+        status="idling"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        forkedFromSessionId="source-1"
+        forkedFromTitle={null}
+      />,
+    );
+
+    expect(screen.getByTestId('session-forked-from').textContent).toContain('分叉自 会话');
   });
 });
