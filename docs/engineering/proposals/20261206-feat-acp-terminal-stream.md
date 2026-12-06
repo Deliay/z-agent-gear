@@ -1,5 +1,5 @@
 ---
-description: ACP 能力演进 Phase 2 提案——Agent 自托管只读终端流：terminal_update / terminal_output_chunk 归一化上报与背压合并、SessionTerminal 索引聚合与 acpmessages 输出留档截断保护、terminal/cancel 取消链路与回执、SSE 终端事件与前端 xterm 增量流式渲染的技术设计（不含实施步骤）
+description: ACP 能力演进 Phase 2 提案——Agent 自托管只读终端流：terminal_update / terminal_output_chunk 归一化上报与背压合并、SessionTerminal 聚合与输出快照截断保护、terminal/cancel 取消链路与回执、SSE 终端事件与前端 xterm 增量流式渲染的技术设计（不含实施步骤）
 type: Permanent
 ---
 
@@ -8,15 +8,13 @@ type: Permanent
 **功能名称**: Agent 自托管只读终端流（实时终端视图与交互式中止）
 **关联 PRD**: `docs/product/draft/20261206-acp-terminal-stream.md`
 **关联 Issue**: Deliay/z-agent-gear#682
-**技术提案版本**: v1.1
+**技术提案版本**: v1.0
 **创建日期**: 2026-12-06
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261206-acp-terminal-stream`
-**领域模型影响**: `docs/knowledges/domain/50-会话与交互/00-上下文概览.md`（新增 SessionTerminal 聚合、只读终端流状态口径、领域事件、Phase 2 预对齐表落地与 Subagent 存储口径修正）+ `01-聚合与实体.md`（SessionTerminal 字段级明细、AcpMessage 终端输出留档行增量）、`30-控制器/00-上下文概览.md`（能力快照 21→22 项 `terminal.stream`、v2 适配器终端封装）、`01-通用语言-术语表.md`（只读终端流术语、Subagent 存储口径）、`02-上下文地图.md`（`session:terminal` 集成事件与取消链路）；`00-领域模型库-索引.md` 无文档增删不改。
+**领域模型影响**: `docs/knowledges/domain/50-会话与交互/00-上下文概览.md`（新增 SessionTerminal 聚合、只读终端流状态口径、领域事件、Phase 2 预对齐表落地）+ `01-聚合与实体.md`（SessionTerminal 字段级明细）、`30-控制器/00-上下文概览.md`（能力快照 21→22 项 `terminal.stream`、v2 适配器终端封装）、`01-通用语言-术语表.md`（只读终端流术语）、`02-上下文地图.md`（`session:terminal` 集成事件与取消链路）；`00-领域模型库-索引.md` 无文档增删不改。
 
 > **本节点边界**：本提案只写技术设计（架构 / 契约 / 数据模型 / 机制 / 决策 / 非功能）。任务拆解、测试矩阵、上线单、代码级实现细节与文件级改动由下游「实现方案」节点负责；§3 契约设计为下游更新 `contracts/` 文件的唯一输入口径。
-
-> **返工修订（v1.1，落实 2026-12-06 方案审核意见）**：审核意见确立平台存储不变式「**nodes 类派生实体只做索引/状态，全量会话历史依然保留在 `acpmessages` 中，侧流标识使用特殊前缀**」（该口径同样适用于 Subagent 子会话树：`subagentnodes` 只做主会话→子会话索引，子会话消息全量留 `acpmessages`，子会话 id 特殊前缀）。据此修订本方案存储口径：`sessionterminals`（**SessionTerminal**）收敛为**终端索引 + 状态摘要**，不再自存输出快照；**终端输出的全量历史留档写入 `acpmessages`**（`messageId` 特殊前缀 `terminal:{terminalId}`，尾部截断保护），主消息流按前缀过滤不渲染、终端视图经派生读模型消费——「全量历史在 acpmessages」与「不污染主对话流」同时成立。实时流通道（`acp:terminal:*` / `session:terminal` / SSE `terminal:*`）与前端增量渲染设计不变。
 
 ## 1. 概述
 
@@ -36,7 +34,7 @@ Issue [#682](https://github.com/Deliay/z-agent-gear/issues/682)（Phase 2，总�
 ### 1.2 目标
 
 1. **协议归一化上报**：在 ACP v2 适配层解析 `terminal_update` / `terminal_output_chunk`，按平台 canonical 形态归一化上报 `controller-api`，对高频 chunk 做背压/合并（不阻塞事件循环、不阻塞同会话消息流）。
-2. **终端实体与输出留档**：定义 `SessionTerminal` 聚合（terminalId、关联 toolCallId、命令/工作目录、状态、退出码、取消态）作为**终端索引与状态摘要**；终端输出的**全量历史留档写入 `acpmessages`**（特殊前缀标识、尾部截断保护），符合「全量会话历史保留在 acpmessages、派生实体只做索引」的平台存储不变式，防止大日志撑爆数据库。
+2. **终端实体与输出快照**：定义 `SessionTerminal` 聚合（terminalId、关联 toolCallId、命令/工作目录、状态、退出码、取消态），按合理粒度持久化**截断保护后的输出快照**，防止大日志撑爆数据库。
 3. **取消链路闭环**：`cancelSessionTerminal` GraphQL Mutation（含租户与会话权限校验）→ Redis 命令 → `acp:terminal:cancel` → ACP `terminal/cancel`，执行回执逐级回传给用户，终态由 `terminal_update.exitStatus` 幂等收敛。
 4. **前端实时终端流**：扩展终端缓冲支持 `@xterm/headless` 增量追加写入、自动滚动（手动上滚暂停跟随）、ANSI/退格覆盖实时渲染；终端卡片展示状态与「停止」按钮；刷新/历史回看快照还原；ACP v1 工具调用终端渲染零回归。
 5. **冻结对外契约口径**（WS 事件 / Redis 事件 / GraphQL / SSE / 错误码 / 鉴权边界），作为下游契约更新与实现的唯一输入。
@@ -46,7 +44,7 @@ Issue [#682](https://github.com/Deliay/z-agent-gear/issues/682)（Phase 2，总�
 **在范围内**：
 - ACP v2 `terminal_update` / `terminal_output_chunk` / `terminal/cancel` 与工具调用内容 `{type:'terminal'}` 引用的 canonical 映射契约。
 - `packages/agent-controller`：v2 适配器终端事件解析、chunk 合并/背压/序号分配、`terminal/cancel` 请求与回执、能力快照 +1 项。
-- `servers/controller-api`：终端事件处理、`SessionTerminal` 索引/状态 upsert 与终端输出历史留档（写 `acpmessages`、尾部截断）、`session:terminal` Redis 推送、`acp:terminal:cancel` 路由与回传。
+- `servers/controller-api`：终端事件处理、`SessionTerminal` 持久化（patch upsert + 快照截断）、`session:terminal` Redis 推送、`acp:terminal:cancel` 路由与回传。
 - `servers/agent-api`：`sessionTerminals` 查询、`cancelSessionTerminal` Mutation（权限校验 + 回执等待）、SSE `terminal:update` / `terminal:output` 事件。
 - `apps/agent-web`：终端缓冲增量流式化、终端卡片（状态/退出信息/停止按钮/滚动跟随）、历史与刷新快照渲染、无回归兼容。
 - 领域模型同步与契约设计（`contracts/` 文件实际更新由下游实施）。
@@ -73,7 +71,7 @@ flowchart LR
     end
     subgraph CA["servers/controller-api"]
         SM[ACPSessionManager<br/>终端事件处理 / 取消路由]
-        SP[AcpPersistenceService<br/>SessionTerminal 索引/状态 upsert<br/>输出留档 acpmessages（截断 256KiB）]
+        SP[AcpPersistenceService<br/>SessionTerminal patch upsert<br/>快照尾部截断 256KiB]
         SC[SessionCommandService<br/>session:command acp:terminal:cancel]
         SM --> SP
         SC --> SM
@@ -119,7 +117,7 @@ flowchart LR
 | `packages/agent-controller` · 会话桥（`acp/bridge.ts`） | 终端输出合并缓冲（时间窗/字节窗双阈值）、有界丢弃、per-terminal 单调 `seq` 分配、`acp:terminal:cancel` 处理与回执 |
 | `packages/agent-controller` · WS 客户端（`socketio-client.ts`） | `acp:terminal:update` / `acp:terminal:output` 上行、`acp:terminal:cancel` 下行与 `*:result` 回执 |
 | `servers/controller-api` · `ACPSessionManager` | 终端事件入口（patch upsert 语义裁决）、`acp:terminal:cancel` 路由（sessionId ↔ controllerSocket 归属校验）与回传 |
-| `servers/controller-api` · `AcpPersistenceService` | `SessionTerminal` 索引/状态 upsert + 终端输出历史留档（`acpmessages` upsert 行、尾部截断、刷写粒度控制）、`session:terminal` 发布 |
+| `servers/controller-api` · `AcpPersistenceService` | `SessionTerminal` 持久化（增量追加 + 快照替换 + 尾部截断、刷写粒度控制）、`session:terminal` 发布 |
 | `servers/controller-api` · `SessionCommandService` | `session:command` 新增 `acp:terminal:cancel` 分支（白名单字段 + 回执结果键） |
 | `servers/agent-api` · GraphQL session 模块 | `sessionTerminals` 查询与 `cancelSessionTerminal` Mutation（归属 + 写权限校验、回执等待器） |
 | `servers/agent-api` · `SessionSSEService` | `terminal:update` / `terminal:output` 事件分发（沿用每连接 Redis 订阅 + 过滤） |
@@ -195,8 +193,8 @@ flowchart LR
 |---|---|---|
 | `terminal_update`（patch 三分支） | `SessionTerminalPatch` | 省略/null/值语义原样保留到持久层 |
 | `capabilities.cancel` 有无 | `cancelable: boolean` | 运行期 patch 状态，驱动停止按钮可用性 |
-| `output.data` | 终端输出留档（`acpmessages` upsert 行，base64 全量替换） | 触发留档重建 |
-| `terminal_output_chunk.data` | `SessionTerminalOutputBatch.chunks[]`（base64 块数组） | 合并批次投递（实时流 + 留档追加） |
+| `output.data` | `outputSnapshot.data`（base64 全量替换） | 触发快照重建 |
+| `terminal_output_chunk.data` | `SessionTerminalOutputBatch.chunks[]`（base64 块数组） | 合并批次投递 |
 | `exitStatus` 有无 | `status: running \| exited` + `exitCode` / `signal` | 唯一事实源 |
 | `tool_call_update` 内容 `{type:'terminal'}` | `toolCallId` 关联 | 后到先补，可空 |
 
@@ -213,7 +211,7 @@ flowchart LR
 
 **`SessionTerminalPatch`**：`terminalId`（必填）+ `command` / `cwd` / `size` / `exitStatus` / `capabilities`→`cancelable` / `output`（全量替换快照 `{data, truncated?}`）/ `toolCallId`（平台侧关联补充）——全部遵循省略/null/值三态。
 
-**服务端行为**：patch upsert `SessionTerminal`（索引/状态；`output` 补丁按 §4.2 留档进 `acpmessages`）→ 发布 `session:terminal`（`type:'update'`，携带归一化后状态快照）→ agent-api SSE `terminal:update`。低频事件，允许逐条处理。
+**服务端行为**：patch upsert `SessionTerminal` → 发布 `session:terminal`（`type:'update'`，携带归一化后全量快照）→ agent-api SSE `terminal:update`。低频事件，允许逐条处理。
 
 #### 3.2.2 `acp:terminal:output`（Controller → Server）
 
@@ -225,7 +223,7 @@ flowchart LR
 | `chunks` | string[] | 是 | 独立 base64 字节块数组（按序追加；每批合并上限 64KiB 原始字节） |
 | `droppedBytes` | number | 否 | 缓冲有界丢弃的原始字节数（>0 时消费方提示输出可能缺失） |
 
-**服务端行为**：追加输出留档缓冲（按 §5.2 粒度 upsert 写入 `acpmessages`）→ 发布 `session:terminal`（`type:'output'`）→ agent-api SSE `terminal:output`。高频事件，不逐条开 span。
+**服务端行为**：追加持久化缓冲（按 §5.2 粒度刷写）→ 发布 `session:terminal`（`type:'output'`）→ agent-api SSE `terminal:output`。高频事件，不逐条开 span。
 
 #### 3.2.3 `acp:terminal:cancel`（Server → Controller）
 
@@ -284,8 +282,7 @@ enum SessionTerminalCancelErrorCode {
   CONTROLLER_UNAVAILABLE
 }
 
-# 只读终端（Agent 自托管；output / outputTruncated 为派生字段——自 acpmessages 终端输出
-# 留档行读取的 base64 快照，保真承载可能被切断的 UTF-8/ANSI；sessionterminals 不存输出内容）
+# 只读终端（Agent 自托管；输出快照为 base64 字节，保真承载可能被切断的 UTF-8/ANSI）
 type SessionTerminal {
   id: ID!
   sessionId: ID!
@@ -327,10 +324,9 @@ type Mutation {
 ```
 
 **口径**：
-- `output` / `outputTruncated` 为**派生字段**（自 `acpmessages` 终端输出留档行读取，尾部截断 ≤256KiB 原始字节）；`sessionterminals` 本身**不存输出内容**（索引 + 状态摘要）。`outputBytes` 为累计原始字节；`seq` 为已留档输出序号水位（SSE 续流衔接用）。
-- **主消息流过滤**：终端输出留档行以 `messageId` 特殊前缀 `terminal:{terminalId}` 标识，`sessionMessages` 主流查询**按前缀过滤排除**（不污染对话流渲染）；终端视图经 `SessionTerminal.output` 派生读取，全量历史仍可在 `acpmessages` 检索。
+- `output` 为尾部截断后的 base64 输出快照（上限 256KiB 原始字节，`outputTruncated` 标记）；`outputBytes` 为累计原始字节；`seq` 为已持久化输出序号水位（SSE 续流衔接用）。
 - 「已取消」是 UI 派生态（`cancelState: ACCEPTED` 且 `status: EXITED`），不入库第三状态（决策 D-8）。
-- `AcpMessageType` **不扩展**枚举：终端输出留档行复用既有 `tool_result` 类型（归属键 `metadata.terminalId`，与 Subagent 归属字段同思路）；终端留档行不进主消息流渲染（沿用 `session_info_update` 元信息不落消息流的过滤思路）。
+- `AcpMessageType` / 消息流**不新增**终端类型：终端不是对话消息（沿用 `session_info_update` 元信息事件不落消息流先例）。
 
 ### 3.5 SSE 事件契约（`contracts/agent-session-websocket.md` §4 增量口径）
 
@@ -370,9 +366,7 @@ GraphQL 错误面：权限/归属/只读拒绝沿用既有逐字文案（`sessio
 
 ### 4.1 数据库（MongoDB / Mongoose）
 
-#### sessionterminals（SessionTerminal）— 新增聚合（索引 + 状态摘要）
-
-> 存储不变式（方案审核意见）：**nodes 类派生实体只做索引/状态，全量会话历史保留在 `acpmessages`**。故 `sessionterminals` **不存输出内容**，仅维护终端关系与状态；输出历史见下节 `acpmessages` 终端输出留档行。
+#### sessionterminals（SessionTerminal）— 新增聚合
 
 | 字段 | 类型 | 必填/默认 | 说明 |
 |---|---|---|---|
@@ -387,32 +381,23 @@ GraphQL 错误面：权限/归属/只读拒绝沿用既有逐字文案（`sessio
 | signal | String | 可空，≤64 | 终止信号（平台信号名，如 SIGTERM） |
 | cancelState | String | 默认 none | none / pending / accepted / failed（取消链路正交状态） |
 | cancelable | Boolean | 默认 false | `capabilities.cancel` 运行期 patch 状态 |
-| outputBytes | Number | 默认 0 | 累计原始输出字节（不受留档截断影响） |
-| seq | Number | 默认 0 | 已留档输出批次序号水位 |
+| outputSnapshot | String | 默认 '' | base64 输出快照（原始字节尾部截断 ≤256KiB） |
+| outputTruncated | Boolean | 默认 false | 是否发生截断 |
+| outputBytes | Number | 默认 0 | 累计原始输出字节 |
+| seq | Number | 默认 0 | 已持久化输出批次序号水位 |
 | createdAt / updatedAt | Date | 自动 | 时间戳 |
 
 - **索引**：`{sessionId, createdAt}`；`{sessionId, terminalId}` unique。
 - **插件/归属**：无 userId/tenantId，不挂租户插件，访问控制完全依赖会话归属校验（与 `acpmessages` 同口径）；**唯一写方 controller-api**（`AcpPersistenceService`），agent-api 只读。
-- **写入语义**：patch 三分支 upsert（省略不变 / null 清除 / 值替换），与协议语义逐字对应；输出内容不在此存储（见下节）。
-
-#### acpmessages（AcpMessage）— 终端输出留档行（增量口径，全量历史所在）
-
-| 维度 | 口径 |
-|---|---|
-| 行定位 | **每终端一行 upsert 留档**（沿用 v2 `messageId` upsert 合并先例），承载该终端输出的全量历史（尾部截断保护） |
-| `messageId` | `terminal:{terminalId}`——**特殊前缀**（保留前缀 `terminal:`），与普通消息 upsert 键区分，主消息流按前缀过滤 |
-| `direction` / `type` | `output` / `tool_result`（复用既有枚举，**不扩展** `AcpMessageType`） |
-| `content` | base64 输出留档（原始字节尾部窗口 ≤256KiB；`terminal_update.output` 全量替换 / chunk 批次增量追加收敛） |
-| `metadata` | `{ terminalId, toolCallId?, seq, truncated, bytes, exitCode?, signal? }`（截断与归属信息） |
-| 写入粒度 | ≥64KiB / ≥2s / 状态事件（`exitStatus`、取消结果）即刷写；崩溃窗口最多丢一个刷写粒度 |
-| 消费口径 | `sessionMessages` 主流查询按 `messageId` 前缀**过滤排除**；终端视图经 `SessionTerminal.output` 派生读取；会话删除级联（`AcpMessage.deleteMany`）天然覆盖，无需新增清理路径 |
+- **写入语义**：patch 三分支 upsert（省略不变 / null 清除 / 值替换），与协议语义逐字对应；`outputSnapshot` 支持「全量替换」（`terminal_update.output`）与「追加」（chunk 批次）两种写入，统一收敛为尾部窗口。
+- **不入消息流**：终端事件不写 `acpmessages`（`AcpMessageType` 不扩展）。
 
 ### 4.2 缓存与内存状态（Redis / 进程内）
 
 | 位置 | 结构 | 约束 |
 |---|---|---|
 | agent-controller（bridge） | per-terminal 输出合并缓冲 | 时间窗 50ms / 字节窗 16KiB 先到先发；硬上限 512KiB，超限丢弃**最早**字节并累计 `droppedBytes`；per-terminal 单调 `seq`（进程内） |
-| controller-api | per-terminal 输出留档刷写缓冲 | 累计 ≥64KiB 或距上次刷写 ≥2s 或收到 `terminal_update`/`exitStatus`/取消结果即 upsert `acpmessages` 留档行；崩溃窗口最多丢一个刷写粒度 |
+| controller-api | per-terminal 持久化刷写缓冲 | 累计 ≥64KiB 或距上次刷写 ≥2s 或收到 `terminal_update`/`exitStatus`/取消结果即刷写；崩溃窗口最多丢一个刷写粒度 |
 | controller-api → agent-api | Redis Pub/Sub `session:terminal` | 无持久化语义（事件丢失由查询快照兜底） |
 | agent-api | 取消回执等待器 | Redis 结果键 `session:terminal:cancel:result:{requestId}`（EX 30）+ 进程内 waiter（10s 超时） |
 | agent-web | per-terminal 增量缓冲 + 渲染窗口 | 输入上限沿用 2M 字符、渲染 2000 行、60ms 解析节流；`seq` 水位记录用于续流衔接 |
@@ -430,13 +415,13 @@ sequenceDiagram
     participant W as agent-web
     AG->>G: terminal_update（创建/patch/快照/退出）
     G->>C: acp:terminal:update（低频逐条）
-    C->>C: SessionTerminal upsert + 输出留档 acpmessages
+    C->>C: SessionTerminal patch upsert
     C->>A: session:terminal update
     A->>W: SSE terminal:update
     AG->>G: terminal_output_chunk（高频）
     G->>G: 合并缓冲（50ms / 16KiB / 512KiB 有界）
     G->>C: acp:terminal:output（批次 + seq）
-    C->>C: 留档缓冲（≥64KiB / 2s upsert acpmessages）
+    C->>C: 追加持久化缓冲（≥64KiB / 2s 刷写）
     C->>A: session:terminal output
     A->>W: SSE terminal:output（100ms 合并）
     W->>W: xterm 增量写入 + 节流渲染
@@ -446,11 +431,11 @@ sequenceDiagram
 - **背压**：合并缓冲有界 512KiB（丢最早 + `droppedBytes` 计数），绝不阻塞事件循环与同会话消息流；下游（Socket.IO / Redis / SSE）不做无界排队，SSE 侧 100ms 合并窗口二次降频。
 - **顺序保证**：同终端按到达序追加（`seq` 单调）；`acp:terminal:output` 与 `session:terminal` 均为单通道顺序发布，同一 `sessionId` 的刷写按 per-key 串行（backend-rules「落库后推送」口径）。
 
-### 5.2 输出留档与截断保护（持久化粒度）
+### 5.2 输出快照与截断保护（持久化粒度）
 
-- **双写入语义**：`terminal_update.output` 是权威全量替换（重建留档、清空其后的增量认知）；`terminal_output_chunk` 是增量追加。留档层（`acpmessages` 每终端 upsert 行）收敛为「快照基线 + 其后批次」的尾部窗口。
-- **截断保护**：留档行 `content` 保留**尾部** ≤256KiB 原始字节（base64 存储），超出丢弃头部并在 `metadata.truncated` 标记；`sessionterminals.outputBytes` 全量累计不受截断影响。
-- **刷写粒度**：≥64KiB / ≥2s / 状态事件三者先到先刷（upsert `acpmessages` 留档行）；退出（`exitStatus`）与取消结果**立即刷写**保证终态可见。
+- **双写入语义**：`terminal_update.output` 是权威全量替换（重建快照、清空其后的增量认知）；`terminal_output_chunk` 是增量追加。持久层收敛为「快照基线 + 其后批次」的尾部窗口。
+- **截断保护**：`outputSnapshot` 保留**尾部** ≤256KiB 原始字节（base64 存储），超出丢弃头部并置 `outputTruncated=true`；`outputBytes` 全量累计不受截断影响。
+- **刷写粒度**：≥64KiB / ≥2s / 状态事件三者先到先刷；退出（`exitStatus`）与取消结果**立即刷写**保证终态可见。
 - **崩溃一致性**：最多丢失一个刷写粒度的增量；下次 `terminal_update.output` 快照自动自愈。
 
 ### 5.3 取消链路时序
@@ -493,10 +478,10 @@ sequenceDiagram
 
 ### 5.4 历史加载 / 刷新 / 回放口径
 
-- **首连/刷新**：前端以 `sessionTerminals` 查询为基线（状态 + 派生输出，输出自 `acpmessages` 留档行读取），SSE 续流按 `seq` 水位衔接；不重推历史 chunk。
-- **断线重连**：同上；`droppedBytes > 0` 或 `seq` 缺口时以最近留档重建并提示输出可能缺失（不重传、不猜测补齐）。
-- **历史导入（`acp:load-session` 回放）**：回放流中的 `terminal_update` 按同口径落 `SessionTerminal` 索引/状态；回放中的 `terminal_output_chunk` 不逐块落库，直接合并进 `acpmessages` 留档行（回放以 `output` 快照语义优先）。
-- **会话删除/结束**：`sessionterminals` 随会话留存回看；输出留档随 `acpmessages` 既有 `AcpMessage.deleteMany` 级联删除（无新增清理路径），会话删除时两者一并清理。
+- **首连/刷新**：前端以 `sessionTerminals` 查询快照为基线（状态 + 截断输出），SSE 续流按 `seq` 水位衔接；不重推历史 chunk。
+- **断线重连**：同上；`droppedBytes > 0` 或 `seq` 缺口时以快照重建并提示输出可能缺失（不重传、不猜测补齐）。
+- **历史导入（`acp:load-session` 回放）**：回放流中的 `terminal_update` 按同口径落 `SessionTerminal`；回放中的 `terminal_output_chunk` 不逐块落库，直接合并进快照（回放以 `output` 快照语义优先）。
+- **会话删除/结束**：`sessionterminals` 随会话留存回看（不额外清理）；会话删除时连带删除（同 `acpmessages` 口径）。
 
 ### 5.5 前端增量渲染模型
 
@@ -513,11 +498,11 @@ sequenceDiagram
 | # | 决策 | 理由与替代方案 |
 |---|---|---|
 | D-1 | 终端事件走独立 `acp:terminal:*` 事件，不复用 `acp:message` | `acp:message` 经 per-session 串行消息队列，高频 chunk 会队头阻塞对话消息；终端非对话消息（`session_info_update` 不落消息流先例）。替代方案（复用 `acp:message` + `type:'terminal'`）被否：消息流污染 + 队列阻塞 |
-| D-2 | `sessionterminals` 仅承载终端**索引 + 状态摘要**；终端输出**全量历史留档进 `acpmessages`**（`messageId` 特殊前缀 `terminal:{terminalId}`，`tool_result` + `metadata.terminalId`） | 落实平台存储不变式「nodes 类派生实体只做索引，全量会话历史保留在 `acpmessages`」（与 Subagent `subagentnodes` 口径一致，v1.1 返工修订）：历史检索/级联删除/审计单点事实源；主消息流按前缀过滤不污染对话流。替代方案（输出快照独立存 `sessionterminals`）被否：历史副本外流出 `acpmessages` |
+| D-2 | 新聚合 `SessionTerminal`（`sessionterminals`），不复用 `AcpMessage` | 终端是有状态实体（patch upsert / 状态机 / 快照），与追加式消息模型不符；需要独立查询与取消 Mutation。替代方案（`AcpMessageType` 扩展）被否：无法表达 patch 与终态 |
 | D-3 | 输出链路全程 base64 字节保真，不转码文本 | chunk 可切断 UTF-8/ANSI；转码文本必乱码。前端逐块解码喂入终端模拟器保留 parser 状态 |
 | D-4 | 平台补 per-terminal 单调 `seq`（协议无序号） | spec 明示无偏移/序号；`seq` 仅用于消费方缺口检测与续流水位，纠错一律以 `output` 快照重建，不设计重传 |
 | D-5 | 取消回执同步等待（Redis 结果键 + 10s 超时） | 用户需要「取消失败可重试」的即时反馈（PRD 功能点 3）；沿用 `harness:login:*:{requestId}` 结果键先例。超时返回 `CANCEL_TIMEOUT` 但终态仍由 `terminal_update` 幂等收敛 |
-| D-6 | 截断与合并阈值：留档 256KiB/终端尾部窗口（`acpmessages` 行）、批次 64KiB、合并窗 50ms、刷写 ≥64KiB/2s | 防大日志撑爆数据库与 UI 冻结；与前端既有 2M 字符/2000 行口径分层保护（展示宽、留档窄） |
+| D-6 | 截断与合并阈值：持久化 256KiB/终端尾部窗口、批次 64KiB、合并窗 50ms、刷写 ≥64KiB/2s | 防大日志撑爆数据库与 UI 冻结；与前端既有 2M 字符/2000 行口径分层保护（展示宽、持久化窄） |
 | D-7 | 能力快照 +1 项 `terminal.stream`（21→22）；单终端 `capabilities.cancel` 不进快照 | 快照表达 Agent 级能力（v2 supported / v1 unsupported，声明 ⇔ `protocolVersion === 2`）；取消是**每终端运行期 patch 状态**（`SessionTerminal.cancelable`），进快照会误导 |
 | D-8 | 终端状态极简双维：`status`（running/exited）+ `cancelState`（none/pending/accepted/failed），「已取消」为 UI 派生 | 协议只有 `exitStatus` 事实源；入库第三状态会与迟到的 `exitStatus` 竞争。派生口径：`cancelState=accepted && status=exited` → 展示「已取消」 |
 | D-9 | 只读边界：不声明 v1 `terminal` client capability、不实现任何终端输入/resize 接口 | 与 ACP v2 移除客户端宿主 `terminal/*` 的方向一致；平台不托管终端进程（领域定位不变） |
@@ -578,7 +563,7 @@ sequenceDiagram
 - **协议适配层**：`terminal_update` patch 三分支（省略/null/值）、`terminal_output_chunk` 字节保真（切断 UTF-8/ANSI 不丢字节不乱码）、`terminal/cancel` 与 `-32602` 错误映射、v1 与未知变体零回归。锚点：`fake-v2-agent.mjs` 已发 `terminal_update` 场景、`adapters.test.ts` 现有「静默忽略」断言翻转为「解析上报」。
 - **合并与背压**：合并窗口/字节窗触发、有界缓冲丢弃策略与 `droppedBytes`、`seq` 单调与缺口检测、同会话消息流不被 chunk 队头阻塞。
 - **取消链路**：鉴权（归属/只读拒绝）、预检（不存在/已退出/不可取消）、回执映射与超时、幂等（重复取消、迟到 `exitStatus`）。
-- **持久化**：`SessionTerminal` patch upsert 语义（索引/状态）、`acpmessages` 留档行全量替换 vs 增量追加、尾部截断与 `outputBytes`、刷写粒度、主消息流前缀过滤（`terminal:` 行不进 `sessionMessages` 主流）。
+- **持久化**：patch upsert 语义、快照替换 vs 增量追加、尾部截断与 `outputBytes`、刷写粒度。
 - **前端**：增量追加/快照替换/滚动锁/降级渲染、状态徽标与按钮态、刷新还原与 `seq` 去重、横向溢出防御（长命令/cwd）。
 - **分层落位**：L1 codegen 契约一致（`graphql:check` + `tsc -b`）；L2 unit（缓冲纯逻辑）+ browser（终端卡片交互与布局断言）；L3 `tests/api`（fake controller 高频连发 + 真实 Mongo/Redis + SSE 接收，暴露时序竞态）；L4 黄金路径 E2E ≤2 条（流式渲染 + 取消闭环）。
 
