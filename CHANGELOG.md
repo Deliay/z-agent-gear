@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### 新能力（ACP 能力演进 Phase 2）
+
+- 原生 Subagent 子会话树（#681）：以协议原生子会话能力取代启发式识别，会话内呈现子会话锚点卡片、
+  可钻取的子会话消息流与多层嵌套树导航，刷新/重连可完整还原，旧协议会话零回归降级
+- Agent 自托管只读终端流（#682）：会话内实时呈现 Agent 自托管终端的命令与增量输出
+  （ANSI 实时渲染、自动滚动、大输出保护、刷新还原），并支持对运行中终端的交互式中止
+- 会话体验增强 Phase 2（#683）：多计划管理、上下文压缩可视、系统通知、会话分叉（Fork）、
+  标题双向同步、系统提示词注入与速度档位配置分类，按 Agent 能力声明门控呈现
+- providers/* 对接平台模型网关（#685）：标准协议 Agent 自动接入统一模型网关
+  （模型发现/切换/动态更新/会话级安全凭证/接入方式可观测/灰度降级），
+  agent-web 展示模型接入方式三态并提示回退
+
 ### 变更
 
 - 开源许可证由自定义 ZPRPL 切换为 GNU AGPL-3.0（SPDX：`AGPL-3.0-only`）：允许商业使用、修改与分发，但分发或通过网络向第三方提供服务时须以 AGPL-3.0 公开完整的对应源代码；同步统一各 `package.json` 的 `license` 字段，并移除子包原先的 ISC 声明
@@ -30,6 +42,15 @@
 - 新增 `acp:initial-config:result` 事件（Controller → Server）：确认收敛后恰好上报一次，
   controller-api 校验落库 `initialConfigError` 并经 `session:status` 透传至前端，失败时前端 toast 提示实际生效值
 - 修复 initialized payload 先于应用构造导致落库默认值的问题（payload 现携带确认后的生效值）
+- 修复会话 SSE 初始 `status` 事件首块缺失：`history/status` 连续写出；标题事件晚订阅不再丢失，`status`
+  快照补最新标题；注册后立即挂 cleanup，快照异常不再泄漏连接/heartbeat
+- 修复 admin-api 未注入 Redis 连接导致第三方登录票据异常，并修正 dev 环境 `ADMIN_FRONTEND_URL`
+  指向实际 admin-web endpoint
+
+### 测试与验收
+
+- 补齐 ACP Phase 2（#681/#682/#683/#685）API 集成测试与前端组件测试、contract 契约同步
+- 记录阶段 1/2/3 API 与 E2E 验收基线与失败修复清单，适配新 IA 导航与真实网络重试
 
 ## [1.1.4] - 2026-07-10
 
