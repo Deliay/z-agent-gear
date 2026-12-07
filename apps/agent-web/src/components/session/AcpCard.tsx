@@ -8,7 +8,7 @@ interface AcpCardProps {
   // purple/yellow/gray/blue 为历史配色（仅 purple 高亮）；
   // active/completed/failed 为工具调用恒高亮配色：info 同色系按状态区分强度；
   // pending 为等待态弱化样式（虚线弱化，不脉冲）。
-  color?: 'purple' | 'yellow' | 'gray' | 'blue' | 'active' | 'completed' | 'failed' | 'pending';
+  color?: 'purple' | 'yellow' | 'gray' | 'blue' | 'active' | 'completed' | 'failed' | 'pending' | 'warning' | 'muted';
   children: React.ReactNode;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
@@ -64,6 +64,20 @@ const colorClasses = {
   pending: {
     container: 'bg-muted/50 border border-dashed border-border',
     header: 'text-muted-foreground',
+    summary: 'text-muted-foreground',
+    chevron: 'text-muted-foreground hover:text-foreground',
+  },
+  // 需人机交互：琥珀语义提示，不脉冲
+  warning: {
+    container: 'bg-warning/10 border border-warning/40',
+    header: 'text-warning-text',
+    summary: 'text-warning-text',
+    chevron: 'text-warning-text hover:opacity-70',
+  },
+  // 已取消 / 归档态：中性弱化
+  muted: {
+    container: 'bg-card border border-border shadow-xs',
+    header: 'text-foreground',
     summary: 'text-muted-foreground',
     chevron: 'text-muted-foreground hover:text-foreground',
   },

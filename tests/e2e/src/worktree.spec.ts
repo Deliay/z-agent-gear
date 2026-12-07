@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { registerUser, createControllerKey, registerController, loginViaUI, createWorkspace, createSession, gqlRequest, type FakeController } from './helpers';
+import { registerUser, createControllerKey, registerController, loginViaUI, createWorkspace, createSession, gqlRequest, isTransientNetworkError, type FakeController } from './helpers';
 
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:4001';
 
@@ -9,13 +9,20 @@ let featureWorktreePath = '';
 /** fake controller 收到的 acp:stop 会话 ID 记录（事件到达断言用） */
 const stoppedSessionIds: string[] = [];
 
-/** Wait for a condition to be true, polling every 150ms */
+/** Wait for a condition to be true, polling every 150ms；瞬时网络错误有界重试，deadline 后抛最后错误 */
 async function waitFor(fn: () => boolean | Promise<boolean>, timeoutMs = 15000, label = 'waitFor'): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
   while (Date.now() < deadline) {
-    if (await fn()) return;
+    try {
+      if (await fn()) return;
+    } catch (err) {
+      if (!isTransientNetworkError(err)) throw err;
+      lastError = err;
+    }
     await new Promise((r) => setTimeout(r, 150));
   }
+  if (lastError) throw lastError;
   throw new Error(`${label}: timed out after ${timeoutMs}ms`);
 }
 

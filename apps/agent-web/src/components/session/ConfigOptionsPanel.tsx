@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Gauge } from 'lucide-react';
 import type { SessionConfigOptionData } from '../../graphql/types';
 
 interface ConfigOptionsPanelProps {
@@ -13,6 +14,19 @@ interface ConfigOptionsPanelProps {
 
 const UNCATEGORIZED = '其他';
 
+/** 已知类别（契约白名单 mode/model/model_config/speed/thought_level）；未知类别统一归「其他」 */
+const KNOWN_CATEGORIES = new Set(['speed', 'thought_level', 'model_config']);
+
+/** 分类展示单源：speed 独立分组 + 专属图标与中文文案（PRD 功能点 7） */
+const CATEGORY_META: Record<string, { label: string; icon: typeof Gauge }> = {
+  speed: { label: '速度', icon: Gauge },
+};
+
+function normalizeCategory(category?: string | null): string {
+  if (!category) return UNCATEGORIZED;
+  return KNOWN_CATEGORIES.has(category) ? category : UNCATEGORIZED;
+}
+
 export default function ConfigOptionsPanel({ configOptions, status, onSetConfigOption, booleanBlocked, configOptionError }: ConfigOptionsPanelProps) {
   const [savingId, setSavingId] = useState<string | null>(null);
 
@@ -23,7 +37,7 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
 
   const groups: Array<{ category: string; options: SessionConfigOptionData[] }> = [];
   for (const opt of visibleOptions) {
-    const category = opt.category || UNCATEGORIZED;
+    const category = normalizeCategory(opt.category);
     let group = groups.find((g) => g.category === category);
     if (!group) {
       group = { category, options: [] };
@@ -31,6 +45,8 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
     }
     group.options.push(opt);
   }
+  // 速度档位独立分组置顶（其余类别保持原有展示顺序；比较器对非 speed/同 speed 返回 0）
+  groups.sort((a, b) => Number(b.category === 'speed') - Number(a.category === 'speed'));
 
   const disabled = status !== 'idling';
 
@@ -62,10 +78,16 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
         </div>
       )}
       {groups.map((group) => (
-        <div key={group.category} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          {groups.length > 1 && (
-            <span className="w-full text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {group.category}
+        <div key={group.category} className="flex flex-wrap items-center gap-x-3 gap-y-1.5" data-testid={`config-group-${group.category}`}>
+          {(groups.length > 1 || Boolean(CATEGORY_META[group.category])) && (
+            <span className="flex w-full items-center gap-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              {(() => {
+                const meta = CATEGORY_META[group.category];
+                if (!meta) return null;
+                const Icon = meta.icon;
+                return <Icon className="size-3.5" aria-hidden="true" />;
+              })()}
+              {CATEGORY_META[group.category]?.label ?? group.category}
             </span>
           )}
           {group.options.map((opt) => {
@@ -114,7 +136,7 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
                 className="rounded-md border border-input bg-background px-1.5 py-0.5 text-xs disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <option value="" disabled>
-                  Select...
+                  请选择
                 </option>
                 {opt.options.map((o) => (
                   <option key={o.value} value={o.value}>
@@ -141,6 +163,11 @@ export default function ConfigOptionsPanel({ configOptions, status, onSetConfigO
 
         return null;
           })}
+          {savingId && group.options.some((option) => option.id === savingId) && (
+            <span data-testid="config-option-saving" className="text-xs text-muted-foreground">
+              保存中…
+            </span>
+          )}
         </div>
       ))}
     </div>

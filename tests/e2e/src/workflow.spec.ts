@@ -2494,7 +2494,8 @@ test.describe('Workflow PR 联动 E2E', () => {
     await loginViaUI(page, env.username);
     await page.goto(`/workflows/${env.instanceId}`);
     await switchToListView(page);
-    await expect(page.getByRole('main').getByText(/执行中|待开始/).first()).toBeVisible({ timeout: 15000 });
+    // 人类节点 READY 的语义为「待审批」（status-matrix D-09），非「待开始」
+    await expect(page.getByRole('main').getByText(/执行中|待开始|待审批/).first()).toBeVisible({ timeout: 15000 });
 
     const inputCard = nodeCard(page, '需求输入');
     await inputCard.getByLabel('需求输入 完成输入').fill('实现 PR 联动');

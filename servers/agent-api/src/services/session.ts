@@ -2,7 +2,10 @@ import mongoose from 'mongoose';
 import path from 'path';
 import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
+import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SessionTerminal } from '../models/session-terminal.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
@@ -14,8 +17,12 @@ import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { McpServer } from '../models/mcp-server.js';
+import { McpSessionEndpoint } from '../models/mcp-session-endpoint.js';
 import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { mcpEndpointService, type CustomMcpSnapshotEntry } from './mcp-endpoint.js';
+import { config } from '../config/index.js';
+import { billingClient } from './billing-client.js';
+import { gatewayProviderAssemblyService } from './gateway-provider-assembly.js';
 import { ensureCloudHostToolsServer } from './cloud-host-tools.js';
 import { ensureSessionPreviewToolsServer } from './session-preview-tools.js';
 import { ensureValutToolsServer } from './valut-tools.js';
@@ -32,10 +39,48 @@ import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
 } from './commit-settings-service.js';
+import { featuresFromSnapshot } from './agent-capabilities.js';
 
 const logger = rootLogger.child({ component: 'session' });
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
+/** 终端取消回执等待：200ms × 50 = 10s（D5/D3）。 */
+const TERMINAL_CANCEL_POLL_INTERVAL_MS = 200;
+const TERMINAL_CANCEL_POLL_ATTEMPTS = 50;
+const TERMINAL_CANCEL_ERROR_CODES = new Set([
+  'TERMINAL_NOT_FOUND',
+  'TERMINAL_ALREADY_EXITED',
+  'TERMINAL_NOT_CANCELLABLE',
+  'TERMINAL_CANCEL_REJECTED',
+  'CONTROLLER_UNAVAILABLE',
+]);
+
+/** 系统提示词上限（trim 后字符数；空串视为未填） */
+export const SYSTEM_PROMPT_MAX_LENGTH = 32_000;
+/** 会话标题上限（trim 后 1..200） */
+export const SESSION_TITLE_MAX_LENGTH = 200;
+export const INVALID_TITLE_MESSAGE = 'title must be 1-200 characters';
+
+/**
+ * 归一化系统提示词入参：trim 后空串视为未填（返回 null），超长抛 BAD_USER_INPUT。
+ * 内容仅落会话快照与 `acp:start` 载荷（门控在 agent-controller），禁止进日志明文。
+ */
+export function normalizeSystemPrompt(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new GraphQLError('systemPrompt must be a string', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > SYSTEM_PROMPT_MAX_LENGTH) {
+    throw new GraphQLError(`systemPrompt must be at most ${SYSTEM_PROMPT_MAX_LENGTH} characters`, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+  return trimmed;
+}
 
 /**
  * resume 在途门槛 TTL：controller-api 等待 `acp:resume:result` 的上限为 30s，
@@ -499,6 +544,8 @@ export class SessionService {
     /** 初始工作模式/模型（工作流节点配置，harness 会话启动时应用） */
     modeId?: string;
     modelId?: string;
+    /** 可选系统提示词（纯文本，trim 后 ≤32,000，空串视为未填；能力门控在 controller） */
+    systemPrompt?: string;
     /**
      * Worktree 提交人：`undefined` = 按会话创建者实时解析；显式 `null` = 不下发（bot）；
      * 工作流节点场景由调用方显式传入实例快照（复用同一身份）。
@@ -507,6 +554,7 @@ export class SessionService {
     /** 内部编排：允许在云电脑 STARTING 窗口创建默认会话（ready 回调原子写 RUNNING+defaultSessionId） */
     allowStartingCloudHost?: boolean;
   }): Promise<Record<string, unknown>> {
+    const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     const controller = await Controller.findOne({ _id: input.controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -824,6 +872,7 @@ export class SessionService {
       ...(input.workflowNodeId ? { workflowNodeId: input.workflowNodeId } : {}),
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
+      ...(systemPrompt ? { systemPrompt } : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -876,6 +925,28 @@ export class SessionService {
       }
     }
 
+    // providers/* 注入载荷（平台开关 ∧ 装配成功才 enabled；失败回退 file-sync，不阻断建会话）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: session._id.toString(),
+          userId,
+          tenantId: String((session as unknown as { tenantId?: unknown }).tenantId ?? ''),
+          workspaceId: (session as unknown as { workspaceId?: unknown }).workspaceId
+            ? String((session as unknown as { workspaceId?: unknown }).workspaceId)
+            : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn(
+          { event: 'providers-sync-assembly-failed', sessionId: session._id.toString(), err },
+          'providers spec assembly failed, falling back to file sync',
+        );
+        providersSync = { enabled: false };
+      }
+    }
+
     // Notify controller-api to start ACP session via Redis Pub/Sub
     await publish('session:command', {
       type: 'acp:start',
@@ -884,14 +955,231 @@ export class SessionService {
       serverType: input.acpServerType,
       cwd,
       mcpEndpoint,
+      ...(providersSync ? { providersSync } : {}),
       ...(input.modeId ? { modeId: input.modeId } : {}),
       ...(input.modelId ? { modelId: input.modelId } : {}),
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
+      ...(systemPrompt
+        ? {
+            systemPrompt: {
+              mode: 'append' as const,
+              content: [{ type: 'text' as const, text: systemPrompt }],
+            },
+          }
+        : {}),
     });
 
     return this.mapSession(session.toObject());
+  }
+
+  /**
+   * 会话分叉（整会话）：归属/可写校验 → 能力门控（`session.fork`）→ 源 `externalSessionId` 可用 →
+   * 新会话建档（`forkedFromSessionId`、继承 cwd/worktree/工作区/模式/模型、标题「分叉自 <源标题>」）→
+   * 经 `session:command acp:fork` 由 controller-api 编排；失败由 controller-api 删档（无残留）。
+   */
+  async fork(sourceSessionId: string, userId: string): Promise<Record<string, unknown>> {
+    const source = (await Session.findOne({
+      _id: sourceSessionId,
+      ...actorFilter(userId),
+    }).lean()) as Record<string, unknown> | null;
+    if (!source) {
+      throw new GraphQLError('Session not found');
+    }
+
+    const readOnlyReason = await this.resolveSessionReadOnlyReason(source, userId);
+    if (readOnlyReason) {
+      throw new GraphQLError('session is ended');
+    }
+
+    const forkFeature = featuresFromSnapshot(source.agentCapabilities).find(
+      (feature) => feature.id === 'session.fork',
+    );
+    if (forkFeature?.status === 'unsupported') {
+      throw new GraphQLError('FORK_UNSUPPORTED', {
+        extensions: { code: 'FORK_UNSUPPORTED' },
+      });
+    }
+
+    const externalSessionId = source.externalSessionId as string | null | undefined;
+    if (!externalSessionId) {
+      throw new GraphQLError('FORK_SOURCE_UNAVAILABLE', {
+        extensions: { code: 'FORK_SOURCE_UNAVAILABLE' },
+      });
+    }
+
+    const src = source as unknown as {
+      _id: mongoose.Types.ObjectId;
+      controllerId: mongoose.Types.ObjectId;
+      controllerName: string;
+      acpServerType: 'opencode';
+      title?: string;
+      cwd?: string;
+      worktreePath?: string;
+      worktreeBranch?: string;
+      controllerWorkspaceId?: mongoose.Types.ObjectId | null;
+      workspaceId?: mongoose.Types.ObjectId | null;
+      tenantId: mongoose.Types.ObjectId;
+      currentModeId?: string;
+      currentModelId?: string;
+      workflowInstanceId?: mongoose.Types.ObjectId;
+      workflowNodeId?: string;
+    };
+
+    const sourceTitle = src.title || 'New Session';
+    const title = `分叉自 ${sourceTitle}`.slice(0, SESSION_TITLE_MAX_LENGTH);
+
+    const created = await Session.create({
+      userId,
+      controllerId: src.controllerId,
+      controllerName: src.controllerName,
+      acpServerType: src.acpServerType,
+      status: 'creating',
+      title,
+      cwd: src.cwd,
+      worktreePath: src.worktreePath,
+      worktreeBranch: src.worktreeBranch,
+      controllerWorkspaceId: src.controllerWorkspaceId ?? null,
+      ...(src.workspaceId ? { workspaceId: src.workspaceId } : {}),
+      tenantId: src.tenantId,
+      ...(src.workflowInstanceId ? { workflowInstanceId: src.workflowInstanceId } : {}),
+      ...(src.workflowNodeId ? { workflowNodeId: src.workflowNodeId } : {}),
+      forkedFromSessionId: src._id,
+      // 分叉默认不透传 systemPrompt（D8：分叉继承 Agent 侧上下文，避免双重注入）
+    });
+
+    // 继承源会话的 MCP 装配（API-SXPF1 / 实现方案 §3.2）：
+    // 读取源会话 endpoint 的 mcpServerIds / customMcpServers 快照，为**新 sessionId** 重新签发
+    // （token 与 sessionId 绑定，不能复用源 token）。失败删档，保持分叉零残留。
+    const sourceEndpoint = (await McpSessionEndpoint.findOne({
+      sessionId: String(src._id),
+    })
+      .sort({ updatedAt: -1 })
+      .lean()) as {
+      mcpServerIds?: string[];
+      customMcpServers?: Array<{ id: string; name: string }>;
+    } | null;
+    let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
+    const inheritedMcpServerIds = (sourceEndpoint?.mcpServerIds ?? []).filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    );
+    const inheritedCustomMcp = (sourceEndpoint?.customMcpServers ?? []).map((entry) => ({
+      id: String(entry.id),
+      name: String(entry.name),
+    }));
+    if (inheritedMcpServerIds.length > 0 || inheritedCustomMcp.length > 0) {
+      try {
+        mcpEndpoint = await mcpEndpointService.createEndpoint(
+          created._id.toString(),
+          userId,
+          inheritedMcpServerIds,
+          src.workflowInstanceId && src.workflowNodeId
+            ? { instanceId: String(src.workflowInstanceId), nodeId: String(src.workflowNodeId) }
+            : undefined,
+          inheritedCustomMcp,
+        );
+      } catch (err) {
+        await Session.deleteOne({ _id: created._id });
+        throw new Error(
+          `MCP endpoint 创建失败：${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // providers/* 注入载荷：与 create 同口径（平台开关 ∧ 装配成功才 enabled；失败回退不阻断）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: created._id.toString(),
+          userId,
+          tenantId: String(src.tenantId ?? ''),
+          workspaceId: src.workspaceId ? String(src.workspaceId) : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn(
+          { event: 'providers-sync-assembly-failed', sessionId: created._id.toString(), err },
+          'fork providers spec assembly failed, falling back to file sync',
+        );
+        providersSync = { enabled: false };
+      }
+    }
+
+    try {
+      await publish('session:command', {
+        type: 'acp:fork',
+        sessionId: created._id.toString(),
+        sourceSessionId: String(src._id),
+        controllerId: String(src.controllerId),
+        serverType: src.acpServerType,
+        cwd: src.cwd,
+        ...(mcpEndpoint ? { mcpEndpoint } : {}),
+        ...(providersSync ? { providersSync } : {}),
+        ...(src.currentModeId ? { modeId: src.currentModeId } : {}),
+        ...(src.currentModelId ? { modelId: src.currentModelId } : {}),
+      });
+    } catch (err) {
+      await mcpEndpointService.revokeEndpoint(created._id.toString()).catch(() => {});
+      await Session.deleteOne({ _id: created._id });
+      throw err;
+    }
+
+    logger.info(
+      { event: 'fork.created', sessionId: created._id.toString(), sourceSessionId: String(src._id) },
+      'session fork requested',
+    );
+
+    return this.mapSession(created.toObject());
+  }
+
+  /**
+   * 平台改名（即时生效）+ best-effort 回写（能力门控 `session.setTitle`）。
+   * `syncedToAgent` 表示是否已下发 `acp:set-title`；下发失败不阻断平台改名。
+   */
+  async updateSessionTitle(
+    sessionId: string,
+    userId: string,
+    rawTitle: string,
+  ): Promise<{ session: Record<string, unknown>; syncedToAgent: boolean }> {
+    const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+    if (title.length < 1 || title.length > SESSION_TITLE_MAX_LENGTH) {
+      throw new GraphQLError(INVALID_TITLE_MESSAGE, {
+        extensions: { code: 'BAD_USER_INPUT' },
+      });
+    }
+
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) });
+    if (!session) {
+      throw new GraphQLError('Session not found');
+    }
+
+    session.title = title;
+    await session.save();
+
+    let syncedToAgent = false;
+    const feature = featuresFromSnapshot(session.agentCapabilities).find(
+      (entry) => entry.id === 'session.setTitle',
+    );
+    if (feature && (feature.status === 'supported' || feature.status === 'partial')) {
+      try {
+        await publish('session:command', {
+          type: 'acp:set-title',
+          sessionId,
+          controllerId: String(session.controllerId),
+          title,
+        });
+        syncedToAgent = true;
+      } catch (err) {
+        logger.warn(
+          { event: 'set-title.publish-failed', sessionId, titleLength: title.length, err },
+          'failed to publish acp:set-title (platform title kept)',
+        );
+      }
+    }
+
+    return { session: this.mapSession(session.toObject()), syncedToAgent };
   }
 
   /** Worktree 提交人实时解析（独立会话）：失败降级 null（沿用容器级 bot），不阻断建会话。 */
@@ -960,10 +1248,20 @@ export class SessionService {
 
   /** 云电脑停止/终态：该主机下所有非 ENDED 会话批量结束（只读，消息保留）。 */
   async endByController(controllerId: string, userId: string): Promise<number> {
+    const ending = await Session.find({ controllerId, ...actorFilter(userId), status: { $ne: 'ended' } })
+      .select({ _id: 1 })
+      .lean();
     const result = await Session.updateMany(
       { controllerId, ...actorFilter(userId), status: { $ne: 'ended' } },
       { $set: { status: 'ended', endedAt: new Date() } },
     );
+    for (const item of ending) {
+      const endedId = String((item as { _id?: unknown })._id ?? '');
+      if (!endedId) continue;
+      billingClient.revokeApiKeysBySession(endedId).catch((err: unknown) => {
+        logger.warn({ event: 'providers-token-revoke-failed', sessionId: endedId, err }, 'revoke session api keys failed');
+      });
+    }
     return result.modifiedCount ?? 0;
   }
 
@@ -1133,6 +1431,25 @@ export class SessionService {
       logger.error({ event: 'reissue-endpoint-failed', err }, 'failed to reissue MCP endpoint on resume');
     }
 
+    // providers/* 注入载荷（恢复会话重签 Token 并重新注入）
+    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
+    if (config.providersSyncEnabled) {
+      try {
+        const spec = await gatewayProviderAssemblyService.buildSpec({
+          sessionId: id,
+          userId,
+          tenantId: String((session as unknown as { tenantId?: unknown }).tenantId ?? ''),
+          workspaceId: (session as unknown as { workspaceId?: unknown }).workspaceId
+            ? String((session as unknown as { workspaceId?: unknown }).workspaceId)
+            : null,
+        });
+        providersSync = spec ? { enabled: true, spec } : { enabled: false };
+      } catch (err) {
+        logger.warn({ event: 'providers-sync-assembly-failed', sessionId: id, err }, 'providers spec assembly failed on resume');
+        providersSync = { enabled: false };
+      }
+    }
+
     // 占位先于 publish：并发调用在锁内看到门槛后直接幂等返回
     this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
     try {
@@ -1143,6 +1460,7 @@ export class SessionService {
         externalSessionId: session.externalSessionId || '',
         cwd: session.cwd || '',
         mcpEndpoint,
+        ...(providersSync ? { providersSync } : {}),
         // 初始 mode/model 带内下发（bridge 在首条 prompt 前应用）；
         // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
         ...(initial?.modeId ? { modeId: initial.modeId } : {}),
@@ -1190,6 +1508,10 @@ export class SessionService {
       if (!session?.workflowInstanceId) {
         await mcpEndpointService.revokeEndpoint(id);
       }
+      // 会话终态：立即吊销会话级网关代理 Token（fire-and-forget + err 日志）
+      billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+        logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+      });
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
@@ -1309,6 +1631,10 @@ export class SessionService {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
     if (!session) return false;
 
+    billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+      logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+    });
+
     // Stop ACP session first, then do worktree cleanup.
     // creating/connecting sessions also get acp:stop: the controller may be
     // about to spawn the ACP process, and skipping stop would orphan it.
@@ -1416,7 +1742,10 @@ export class SessionService {
     const result = await Session.findOneAndDelete({ _id: id, ...actorFilter(userId) });
     if (result) {
       await AcpMessage.deleteMany({ sessionId: id });
+      await SubagentNode.deleteMany({ sessionId: id });
+      await SessionPlan.deleteMany({ sessionId: id });
       await SessionInteraction.deleteMany({ sessionId: id });
+      await SessionTerminal.deleteMany({ sessionId: id });
       await redis.del(`session:${id}:status`);
       return true;
     }
@@ -1436,16 +1765,163 @@ export class SessionService {
     return false;
   }
 
-  async getMessages(sessionId: string, userId: string, options: { before?: string; limit?: number } = {}): Promise<Record<string, unknown>[]> {
+  async getSessionTerminals(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
     const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
     if (!session) {
       throw new Error('Session not found');
     }
+    const terminals = await SessionTerminal.find({ sessionId })
+      .sort({ createdAt: 1 })
+      .lean();
+    return terminals.map((terminal) => this.mapTerminal(terminal as unknown as Record<string, unknown>));
+  }
 
-    const { before, limit: rawLimit = 25 } = options;
+  /**
+   * 中止指定终端进程（terminal/cancel）：归属 + 写权限 + 预检 → session:command
+   * → 轮询 Redis 结果键（10s）→ CancelSessionTerminalPayload。业务失败不抛错。
+   */
+  async cancelSessionTerminal(
+    sessionId: string,
+    terminalId: string,
+    userId: string,
+  ): Promise<{
+    success: boolean;
+    errorCode: string | null;
+    message: string | null;
+    terminal: Record<string, unknown> | null;
+  }> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session) {
+      throw new Error('Session not found');
+    }
+    await this.assertControllerWritable(session, userId);
+
+    const terminal = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+    if (!terminal) return this.cancelTerminalFailure('TERMINAL_NOT_FOUND', 'terminal not found', null);
+    if (terminal.status === 'exited') {
+      return this.cancelTerminalFailure('TERMINAL_ALREADY_EXITED', 'terminal already exited', terminal as unknown as Record<string, unknown>);
+    }
+    if (!terminal.cancelable) {
+      return this.cancelTerminalFailure('TERMINAL_NOT_CANCELLABLE', 'terminal is not cancellable', terminal as unknown as Record<string, unknown>);
+    }
+
+    const requestId = `terminalcancel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await publish('session:command', {
+      type: 'acp:terminal:cancel',
+      sessionId,
+      terminalId,
+      requestId,
+    });
+
+    const redis = getRedisClient();
+    const resultKey = `session:terminal:cancel:result:${requestId}`;
+    for (let i = 0; i < TERMINAL_CANCEL_POLL_ATTEMPTS; i++) {
+      await new Promise((resolve) => setTimeout(resolve, TERMINAL_CANCEL_POLL_INTERVAL_MS));
+      const raw = await redis.get(resultKey);
+      if (!raw) continue;
+      let parsed: { success?: boolean; errorCode?: string; message?: string };
+      try {
+        parsed = JSON.parse(raw) as { success?: boolean; errorCode?: string; message?: string };
+      } catch {
+        break;
+      }
+      const current = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+      const mapped = current ? this.mapTerminal(current as unknown as Record<string, unknown>) : null;
+      if (parsed.success === true) {
+        return { success: true, errorCode: null, message: null, terminal: mapped };
+      }
+      const errorCode = typeof parsed.errorCode === 'string' && TERMINAL_CANCEL_ERROR_CODES.has(parsed.errorCode)
+        ? parsed.errorCode
+        : 'TERMINAL_CANCEL_REJECTED';
+      return {
+        success: false,
+        errorCode,
+        message: typeof parsed.message === 'string' ? parsed.message.slice(0, 200) : null,
+        terminal: mapped,
+      };
+    }
+
+    const current = await SessionTerminal.findOne({ sessionId, terminalId }).lean();
+    return {
+      success: false,
+      errorCode: 'CANCEL_TIMEOUT',
+      message: 'terminal cancel timed out',
+      terminal: current ? this.mapTerminal(current as unknown as Record<string, unknown>) : null,
+    };
+  }
+
+  private cancelTerminalFailure(
+    errorCode: string,
+    message: string,
+    terminal: Record<string, unknown> | null,
+  ): {
+    success: boolean;
+    errorCode: string;
+    message: string;
+    terminal: Record<string, unknown> | null;
+  } {
+    return {
+      success: false,
+      errorCode,
+      message,
+      terminal: terminal ? this.mapTerminal(terminal) : null,
+    };
+  }
+
+  private mapTerminal(doc: Record<string, unknown>): Record<string, unknown> {
+    const size = doc.size as { cols?: number | null; rows?: number | null } | null | undefined;
+    const hasSize = Boolean(size && (size.cols != null || size.rows != null));
+    const createdAt = doc.createdAt;
+    const updatedAt = doc.updatedAt;
+    return {
+      id: String(doc._id ?? doc.id ?? ''),
+      sessionId: String(doc.sessionId ?? ''),
+      terminalId: String(doc.terminalId ?? ''),
+      toolCallId: (doc.toolCallId as string | null | undefined) ?? null,
+      command: (doc.command as string | null | undefined) ?? null,
+      cwd: (doc.cwd as string | null | undefined) ?? null,
+      cols: hasSize ? (size?.cols ?? null) : null,
+      rows: hasSize ? (size?.rows ?? null) : null,
+      status: doc.status === 'exited' ? 'EXITED' : 'RUNNING',
+      exitCode: (doc.exitCode as number | null | undefined) ?? null,
+      signal: (doc.signal as string | null | undefined) ?? null,
+      cancelState: String(doc.cancelState ?? 'none').toUpperCase(),
+      cancelable: Boolean(doc.cancelable),
+      output: (doc.outputSnapshot as string | undefined) ?? '',
+      outputTruncated: Boolean(doc.outputTruncated),
+      outputBytes: Number(doc.outputBytes ?? 0),
+      seq: Number(doc.seq ?? 0),
+      createdAt: createdAt instanceof Date ? createdAt.toISOString() : String(createdAt ?? ''),
+      updatedAt: updatedAt instanceof Date ? updatedAt.toISOString() : String(updatedAt ?? ''),
+    };
+  }
+
+  async getMessages(
+    sessionId: string,
+    userId: string,
+    options: { before?: string; limit?: number; subagentId?: string | null } = {},
+  ): Promise<Record<string, unknown>[]> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session) {
+      // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
+      throw new GraphQLError('Session not found');
+    }
+
+    const { before, limit: rawLimit = 25, subagentId } = options;
     const limit = Math.min(Math.max(rawLimit, 1), 100);
 
     const filter: Record<string, unknown> = { sessionId };
+    if (subagentId !== undefined && subagentId !== null) {
+      if (typeof subagentId !== 'string' || subagentId.trim().length === 0 || subagentId.length > 200) {
+        throw new GraphQLError('invalid subagentId', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
+      }
+      filter.subagentId = subagentId;
+    } else {
+      // 缺省 / null = 主会话流（历史数据无该字段也按 null 命中）
+      filter.subagentId = null;
+    }
     if (before && mongoose.Types.ObjectId.isValid(before)) {
       filter._id = { $lt: new mongoose.Types.ObjectId(before) };
     }
@@ -1456,6 +1932,32 @@ export class SessionService {
       .lean();
 
     return messages.reverse().map(this.mapMessage.bind(this));
+  }
+
+  /**
+   * 子会话树快照：会话归属校验同 getMessages（只读会话允许），按 path/createdAt 升序。
+   */
+  async getSubagents(sessionId: string, userId: string): Promise<Record<string, unknown>[]> {
+    const session = await Session.findOne({ _id: sessionId, ...actorFilter(userId) }).lean();
+    if (!session) {
+      // 逐字契约文案（不泄露存在性）；GraphQLError 避免被 Yoga 归一为 "Unexpected error."
+      throw new GraphQLError('Session not found');
+    }
+
+    const rows = await SubagentNode.find({ sessionId }).lean();
+    const docs = (rows as Record<string, unknown>[]).slice().sort((a, b) => {
+      const pathA = Array.isArray(a.path) ? (a.path as string[]) : [];
+      const pathB = Array.isArray(b.path) ? (b.path as string[]) : [];
+      const length = Math.min(pathA.length, pathB.length);
+      for (let i = 0; i < length; i += 1) {
+        if (pathA[i] !== pathB[i]) return pathA[i] < pathB[i] ? -1 : 1;
+      }
+      if (pathA.length !== pathB.length) return pathA.length - pathB.length;
+      const createdA = a.createdAt instanceof Date ? a.createdAt.getTime() : 0;
+      const createdB = b.createdAt instanceof Date ? b.createdAt.getTime() : 0;
+      return createdA - createdB;
+    });
+    return docs.map((doc) => this.mapSubagentNode(doc));
   }
 
   async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[] }): Promise<Record<string, unknown>> {
@@ -1714,6 +2216,7 @@ export class SessionService {
       authMethods: this.mapAuthMethods((session as any).authMethods),
       supportsAdditionalDirectories: (session as any).supportsAdditionalDirectories || false,
       agentCapabilities: (session as any).agentCapabilities ?? null,
+      modelAccessMode: (session as any).modelAccessMode ?? null,
       permissionTimeoutAction: (session as any).permissionTimeoutAction || null,
       workflowInstanceId: (session as any).workflowInstanceId
         ? (session as any).workflowInstanceId.toString()
@@ -1727,6 +2230,11 @@ export class SessionService {
         : null,
       // 归档状态（契约 `Session.archived`；不透出 archivedAt 原文）
       archived: Boolean(session.archivedAt),
+      // 分叉来源（可空）与系统提示词快照（可空）；plans 由字段 resolver 读取 sessionplans
+      forkedFromSessionId: session.forkedFromSessionId
+        ? String(session.forkedFromSessionId)
+        : null,
+      systemPrompt: (session as { systemPrompt?: unknown }).systemPrompt ?? null,
       // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）
       controllerWorkspaceId: session.controllerWorkspaceId
         ? String(session.controllerWorkspaceId)
@@ -1749,6 +2257,33 @@ export class SessionService {
     });
   }
 
+  private mapSubagentNode(node: Record<string, unknown>): Record<string, unknown> {
+    const toIso = (value: unknown): string | null => {
+      if (value instanceof Date) return value.toISOString();
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+      }
+      return null;
+    };
+    return {
+      id: String(node._id ?? ''),
+      sessionId: String(node.sessionId ?? ''),
+      subagentId: String(node.subagentId ?? ''),
+      parentSubagentId: (node.parentSubagentId as string | null | undefined) ?? null,
+      path: Array.isArray(node.path) ? (node.path as string[]) : [],
+      title: (node.title as string | null | undefined) ?? null,
+      description: (node.description as string | null | undefined) ?? null,
+      state: (node.state as string | null | undefined) ?? null,
+      stopReason: (node.stopReason as string | null | undefined) ?? null,
+      cancelSupported: node.cancelSupported === true,
+      toolCallId: (node.toolCallId as string | null | undefined) ?? null,
+      startedAt: toIso(node.startedAt) ?? new Date(0).toISOString(),
+      endedAt: toIso(node.endedAt),
+      updatedAt: toIso(node.updatedAt) ?? new Date(0).toISOString(),
+    };
+  }
+
   private mapMessage(message: Record<string, unknown>): Record<string, unknown> {
     return {
       id: (message._id as mongoose.Types.ObjectId).toString(),
@@ -1756,8 +2291,17 @@ export class SessionService {
       direction: message.direction,
       type: message.type,
       content: message.content,
-      metadata: message.metadata || null,
+      metadata:
+        message.metadata == null
+          ? null
+          : typeof message.metadata === 'string'
+            ? message.metadata
+            : JSON.stringify(message.metadata),
       messageId: (message as any).messageId || null,
+      subagentId: (message as Record<string, unknown>).subagentId ?? null,
+      subagentPath: Array.isArray((message as Record<string, unknown>).subagentPath)
+        ? ((message as Record<string, unknown>).subagentPath as string[])
+        : [],
       createdAt: (message.createdAt as Date).toISOString(),
     };
   }

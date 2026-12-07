@@ -501,7 +501,7 @@ export function createInternalBillingRouter(): Router {
   });
 
   router.post('/api-keys', async (req: Request, res: Response) => {
-    const { ownerType: rawOwnerType, ownerId, name, scope: rawScope, cloudHostId, expiresAt } = req.body ?? {};
+    const { ownerType: rawOwnerType, ownerId, name, scope: rawScope, cloudHostId, sessionId, expiresAt } = req.body ?? {};
     // 发布窗口兼容：旧版 agent-api 仍以 front_user 铸造 Key，写路径与读路径一样归一为 tenant
     // （迁移 014 保证 ownerId 不变；仅归一 ownerType，不产生 front_user 新行）。
     const ownerType = resolveReadOwnerType(rawOwnerType);
@@ -516,11 +516,19 @@ export function createInternalBillingRouter(): Router {
     }
     // 缺省 scope=account（既有 agent-api 调用零改动）；cloud_host 必须绑定云电脑与合法有效期。
     const scope = rawScope === undefined || rawScope === null ? 'account' : rawScope;
-    if (scope !== 'account' && scope !== 'cloud_host') {
+    if (scope !== 'account' && scope !== 'cloud_host' && scope !== 'session') {
       res.status(400).json({ error: 'INVALID_BODY' });
       return;
     }
     let hostId: string | null = null;
+    let scopedSessionId: string | null = null;
+    if (scope === 'session') {
+      if (typeof sessionId !== 'string' || !mongoose.isValidObjectId(sessionId)) {
+        res.status(400).json({ error: 'INVALID_BODY' });
+        return;
+      }
+      scopedSessionId = sessionId;
+    }
     if (scope === 'cloud_host') {
       if (typeof cloudHostId !== 'string' || !mongoose.isValidObjectId(cloudHostId)) {
         res.status(400).json({ error: 'INVALID_BODY' });
@@ -561,7 +569,15 @@ export function createInternalBillingRouter(): Router {
               name,
               cloudHostId: hostId!,
             })
-          : await apiKeyService.create({
+          : scope === 'session'
+            ? await apiKeyService.createSessionScopedKey({
+                accountId: account.id,
+                ownerType,
+                ownerId,
+                name,
+                sessionId: scopedSessionId!,
+              })
+            : await apiKeyService.create({
               accountId: account.id,
               ownerType,
               ownerId,
@@ -574,7 +590,7 @@ export function createInternalBillingRouter(): Router {
     } catch (err) {
       // P3：校验类失败 400，其余（Mongo/驱动等）500——基建故障不误报为请求错误。
       const message = (err as Error).message;
-      if (message === 'API Key 名称不能为空' || message === '云电脑 ID 非法') {
+      if (message === 'API Key 名称不能为空' || message === '云电脑 ID 非法' || message === '会话 ID 非法') {
         res.status(400).json({ error: 'INVALID_BODY' });
         return;
       }
@@ -595,6 +611,22 @@ export function createInternalBillingRouter(): Router {
       res.json({ success: true, revoked });
     } catch (err) {
       logger.error({ err }, '[internal-billing] POST /api-keys/revoke-by-host failed');
+      res.status(500).json({ error: 'INTERNAL_ERROR' });
+    }
+  });
+
+  // 按会话 ID 撤销全部 active session Key（会话结束/删除/终态兜底）：幂等。
+  router.post('/api-keys/revoke-by-session', async (req: Request, res: Response) => {
+    const sessionId = req.body?.sessionId;
+    if (typeof sessionId !== 'string' || !mongoose.isValidObjectId(sessionId)) {
+      res.status(400).json({ error: 'INVALID_BODY' });
+      return;
+    }
+    try {
+      const revoked = await apiKeyService.revokeBySession(sessionId);
+      res.json({ success: true, revoked });
+    } catch (err) {
+      logger.error({ err }, '[internal-billing] POST /api-keys/revoke-by-session failed');
       res.status(500).json({ error: 'INTERNAL_ERROR' });
     }
   });

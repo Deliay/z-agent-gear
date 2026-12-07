@@ -32,9 +32,13 @@ export const REDACT_PATHS: string[] = [
   'token', 'accessToken', 'refreshToken', 'idToken',
   'password', 'passwordHash', 'secret', 'clientSecret', 'privateKey',
   'apiKey', 'modelApiKey',
+  // GatewayProviderSpec.entries[].auth.value（会话级网关代理 Token 嵌套形态）
+  'auth', '*.auth', 'entries[*].auth', '*.entries[*].auth', '*.entries[*].auth.value',
   '*.token', '*.password', '*.secret', '*.apiKey', '*.authorization',
   // D4（MCP+Valut）：契约入参嵌套形态精确路径；禁止裸 `*.value`（误伤计费/计量日志）
   '*.newToken', '*.input.value', '*.input.newToken',
+  // 会话体验增强：系统提示词内容禁入日志明文（仅记 systemPromptLength）
+  'systemPrompt', '*.systemPrompt',
   'secrets', 'secrets.*',
   'err.config.headers.authorization',
 ];

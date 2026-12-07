@@ -30,8 +30,36 @@ export const sessionTypeDefs = `#graphql
     image
     tool_call
     tool_result
+    # plan 仅历史文档兼容保留：新计划状态不再写入 acpmessages，统一存储于 sessionplans（Session.plans 直读）
     plan
     error
+    # 上下文压缩快照（compaction_update / compaction_summary_chunk 归一）
+    compaction
+    # 系统通知（notice 归一）
+    notice
+    permission_request
+  }
+
+  # 会话计划状态（多计划独立存储；刷新经 Session.plans 直读，不依赖历史消息）
+  enum SessionPlanType {
+    ITEMS
+    MARKDOWN
+    UNKNOWN
+  }
+
+  type SessionPlanEntry {
+    content: String!
+    priority: String!
+    status: String!
+  }
+
+  type SessionPlan {
+    planId: ID!
+    planType: SessionPlanType!
+    entries: [SessionPlanEntry!]!
+    content: String
+    path: String
+    updatedAt: String!
   }
 
   type AgentMode {
@@ -49,6 +77,12 @@ export const sessionTypeDefs = `#graphql
     sourceProvider: String
     group: String
     basis: String
+  }
+
+  enum ModelAccessMode {
+    PROTOCOL
+    FILE_SYNC
+    FALLBACK
   }
 
   enum AgentFeatureStatus {
@@ -224,9 +258,17 @@ export const sessionTypeDefs = `#graphql
     currentModelId: String
     configOptions: [SessionConfigOption!]
     # 能力快照（会话初始化时协商结果；旧会话为 null）
+    # 模型接入方式（controller-api 写入；旧会话为 null）
+    modelAccessMode: ModelAccessMode
     agentCapabilities: AgentCapabilitySnapshot
     # 能力清单（由快照归一化；无快照返回空数组）
     features: [AgentFeatureSupport!]!
+    # 当前计划集合（多计划独立存储；刷新直读，不依赖 history 历史加载）
+    plans: [SessionPlan!]!
+    # 分叉来源会话（分叉会话才有，普通会话为 null）
+    forkedFromSessionId: ID
+    # 创建时系统提示词快照（未填写为 null）
+    systemPrompt: String
     promptCapabilities: PromptCapabilities
     agentInfo: AgentInfo
     authRequired: Boolean!
@@ -272,6 +314,59 @@ export const sessionTypeDefs = `#graphql
     sessionCount: Int!
   }
 
+  # ---------- 只读终端流（SessionTerminal，Agent 自托管；不走 acpmessages） ----------
+
+  enum SessionTerminalStatus {
+    RUNNING
+    EXITED
+  }
+
+  enum SessionTerminalCancelState {
+    NONE
+    PENDING
+    ACCEPTED
+    FAILED
+  }
+
+  enum SessionTerminalCancelErrorCode {
+    TERMINAL_NOT_FOUND
+    TERMINAL_ALREADY_EXITED
+    TERMINAL_NOT_CANCELLABLE
+    TERMINAL_CANCEL_REJECTED
+    CANCEL_TIMEOUT
+    CONTROLLER_UNAVAILABLE
+  }
+
+  # 只读终端（Agent 自托管；输出快照为 base64 字节，保真承载可能被切断的 UTF-8/ANSI）
+  type SessionTerminal {
+    id: ID!
+    sessionId: ID!
+    terminalId: String!
+    toolCallId: String
+    command: String
+    cwd: String
+    cols: Int
+    rows: Int
+    status: SessionTerminalStatus!
+    exitCode: Int
+    signal: String
+    cancelState: SessionTerminalCancelState!
+    cancelable: Boolean!
+    output: String!
+    outputTruncated: Boolean!
+    outputBytes: Int!
+    seq: Int!
+    createdAt: String!
+    updatedAt: String!
+  }
+
+  type CancelSessionTerminalPayload {
+    success: Boolean!
+    errorCode: SessionTerminalCancelErrorCode
+    message: String
+    terminal: SessionTerminal
+  }
+
   type AcpMessage {
     id: ID!
     sessionId: ID!
@@ -280,7 +375,41 @@ export const sessionTypeDefs = `#graphql
     content: JSON!
     metadata: String
     messageId: String
+    # 归属子会话 id；null = 主会话流
+    subagentId: String
+    # 归属节点层级路径（根→自身，与 SubagentNode.path 同口径）
+    subagentPath: [String!]!
     createdAt: String!
+  }
+
+  # 原生 Subagent 子会话状态快照（三态；失败/取消由 stopReason 派生）
+  enum SubagentState {
+    running
+    requires_action
+    idle
+  }
+
+  type SubagentNode {
+    id: ID!
+    sessionId: ID!
+    # ACP 子会话 id
+    subagentId: String!
+    # null = 主会话直接子节点
+    parentSubagentId: String
+    # 根→自身 subagentId 链（含自身）
+    path: [String!]!
+    # patch 语义，可空
+    title: String
+    description: String
+    # 快照，可空（占位节点）
+    state: SubagentState
+    stopReason: String
+    cancelSupported: Boolean!
+    # 父会话流锚点，可空
+    toolCallId: String
+    startedAt: String!
+    endedAt: String
+    updatedAt: String!
   }
 
   type AcpCapability {
@@ -421,6 +550,8 @@ export const sessionTypeDefs = `#graphql
     url: String
     elicitationId: String
     toolCallId: String
+    # 归属子会话 id；null = 主会话/不可归属
+    subagentId: String
     toolCall: JSON
     options: JSON
     response: SessionInteractionResponse
@@ -449,6 +580,29 @@ export const sessionTypeDefs = `#graphql
     # 拉起前选择的模式/模型；缺省使用工具默认值
     modeId: ID
     modelId: ID
+    # 可选系统提示词（纯文本，trim 后 ≤ 32,000 字符，空串视为未填）：
+    # 仅当 Agent 声明 session.systemPrompt 时随 session/new 透传（append 模式）
+    systemPrompt: String
+  }
+
+  input ForkSessionInput {
+    sessionId: ID!
+  }
+
+  type ForkSessionPayload {
+    session: Session!
+  }
+
+  input UpdateSessionTitleInput {
+    sessionId: ID!
+    # trim 后 1..200 字符；空/超长抛 title must be 1-200 characters
+    title: String!
+  }
+
+  type UpdateSessionTitlePayload {
+    session: Session!
+    # 是否已下发 session/set_title（Agent 不支持/未下发为 false）
+    syncedToAgent: Boolean!
   }
 
   extend type Query {
@@ -456,7 +610,12 @@ export const sessionTypeDefs = `#graphql
     # archived 可选：缺省/false 返回活跃（未归档）会话，true 返回已归档会话；与 includeWorkflowSessions 正交
     sessions(controllerId: ID, includeWorkflowSessions: Boolean, archived: Boolean): [Session!]!
     session(id: ID!): Session
-    sessionMessages(sessionId: ID!, before: ID, limit: Int): [AcpMessage!]!
+    # subagentId 缺省 = 主会话流（subagentId: null）；指定 = 该子会话流；未知 id → 空列表
+    sessionMessages(sessionId: ID!, before: ID, limit: Int, subagentId: String): [AcpMessage!]!
+    # 会话只读终端快照（按 createdAt 升序）；归属校验同 sessionMessages（只读留档会话允许）
+    sessionTerminals(sessionId: ID!): [SessionTerminal!]!
+    # 会话子会话树快照（按 path/createdAt 升序，含占位节点）；无子会话 → 空列表
+    sessionSubagents(sessionId: ID!): [SubagentNode!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
     acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
     # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
@@ -476,6 +635,11 @@ export const sessionTypeDefs = `#graphql
 
   extend type Mutation {
     createSession(input: CreateSessionInput!): CreateSessionPayload!
+    # 从指定会话分叉出新会话（整会话；能力门控 session.fork）：失败不建档（无残留）
+    forkSession(input: ForkSessionInput!): ForkSessionPayload!
+    # 平台侧改名（即时生效）；Agent 声明 session.set_title 时 best-effort 回写，
+    # 失败不阻断（syncedToAgent 记录是否下发）
+    updateSessionTitle(input: UpdateSessionTitleInput!): UpdateSessionTitlePayload!
     closeSession(id: ID!): Boolean!
     deleteSession(id: ID!): Boolean!
     # 归档/取消归档会话（仅分组展示差异，不终止进程、不触发 acp 命令）；
@@ -491,6 +655,8 @@ export const sessionTypeDefs = `#graphql
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
     cancelGeneration(sessionId: ID!): Boolean!
+    # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
+    cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!
     # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
     resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
     importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!

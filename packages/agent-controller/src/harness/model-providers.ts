@@ -189,6 +189,38 @@ export function projectToLegacy(provision: ModelProvision): {
  * 1. `ZAG_MODEL_PROVIDERS`（运行期事件链路）优先；
  * 2. 缺省由 `ZAG_MODEL_IDS` / `ZAG_MODEL_CONTEXT_LENGTHS` 合成单 `zag` 组（**向后兼容**）。
  */
+/**
+ * `GatewayProviderSpec.entries` → `ModelProvision`（回退文件通道反投影，D11）。
+ *
+ * 与 agent-api 装配投影双射：`id→vendorId`、`name→displayName`、`models` 保留正整数 contextLength。
+ * 仅保留 `enabled !== false` 的 entry；`zag` 组由 normalizeProvision 兜底。
+ */
+export function projectSpecToProvision(spec: {
+  entries?: Array<{
+    id?: unknown;
+    name?: unknown;
+    enabled?: unknown;
+    models?: Array<{ id?: unknown; contextLength?: unknown }>;
+  }>;
+}): ModelProvision {
+  const providers: ModelProvisionProvider[] = [];
+  for (const entry of spec.entries ?? []) {
+    if (entry?.enabled === false) continue;
+    const vendorId = nonEmptyString(entry?.id);
+    if (!vendorId) continue;
+    const displayName = nonEmptyString(entry?.name) ?? vendorId;
+    const models: ModelProvisionModel[] = [];
+    for (const model of entry?.models ?? []) {
+      const id = nonEmptyString(model?.id);
+      if (!id) continue;
+      const contextLength = model?.contextLength;
+      models.push(isPositiveInteger(contextLength) ? { id, contextLength } : { id });
+    }
+    providers.push({ vendorId, displayName, models });
+  }
+  return normalizeProvision({ providers });
+}
+
 export function resolveProvision(
   env: LegacyModelEnv & { modelProviders?: ModelProvision },
 ): ModelProvision {
@@ -224,6 +256,11 @@ export interface ApplyModelProvisionOptions {
   statePath?: string;
   /** 状态文件写失败回调（缺省仅告警，不影响配置写入）。 */
   onStateWriteError?: (error: Error) => void;
+  /**
+   * 精简模式（D10）：灰度开启 `providers/*` 时仅写 `zag` 保留组基线，
+   * 跳过逐 vendor 写与差集删除；全量模式语义不变。
+   */
+  minimal?: boolean;
 }
 
 /** 单个类型应用失败（消息已脱敏，仅含路径/字段名）。 */
@@ -248,8 +285,15 @@ export interface ApplyModelProvisionResult {
 export async function applyModelProvision(
   options: ApplyModelProvisionOptions,
 ): Promise<ApplyModelProvisionResult> {
-  const provision = normalizeProvision(options.provision);
-  const types = [...new Set(options.types)];
+  const normalized = normalizeProvision(options.provision);
+  const provision = options.minimal
+    ? { providers: normalized.providers.filter((item) => item.vendorId === ZAG_VENDOR_ID) }
+    : normalized;
+  // 精简模式仅维护 opencode 的 zag 回退基线；dsh 的 providers 是整体替换语义，
+  // 过滤后写入会删除用户 Provider，安全做法是**跳过**（D10 / T-PRVM1）。
+  const types = [...new Set(options.types)].filter(
+    (type) => !options.minimal || type === 'opencode',
+  );
   const appliedTypes: PrepareHarnessType[] = [];
   const errors: ApplyModelProvisionError[] = [];
 
@@ -269,6 +313,7 @@ export async function applyModelProvision(
         await writeOpencodeConfig({
           env,
           provision,
+          minimal: options.minimal === true,
           configDir: options.configDir,
           statePath: options.statePath,
           onStateWriteError: options.onStateWriteError,

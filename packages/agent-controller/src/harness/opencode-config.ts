@@ -192,6 +192,8 @@ export interface WriteOpencodeConfigOptions {
   statePath?: string;
   /** 状态文件写失败回调（缺省仅告警）。 */
   onStateWriteError?: (error: Error) => void;
+  /** 精简模式：跳过「上次有、本次无」的受管 vendor 差集删除（灰度期仅维护 zag 基线）。 */
+  minimal?: boolean;
 }
 
 export interface WriteOpencodeConfigResult {
@@ -277,7 +279,7 @@ export async function writeOpencodeConfig(
   // 差集清理：仅删除「我们上次写过、本次不再出现」且 package 仍为受管包的 vendor，
   // 避免误删用户手写 provider（状态文件是优化项，配置正确性优先）。
   const statePath = options.statePath ?? defaultModelProvidersStatePath();
-  const previousVendors = await readModelProvidersState(statePath);
+  const previousVendors = options.minimal ? [] : await readModelProvidersState(statePath);
   const current = new Set(vendorIds);
   for (const vendorId of previousVendors) {
     if (current.has(vendorId) || vendorId === ZAG_VENDOR_ID) continue;
@@ -316,17 +318,21 @@ export async function writeOpencodeConfig(
   }
 
   // 状态文件是差集清理的优化项：写失败仅告警，配置写入已经成功（D12）。
-  try {
-    await writeModelProvidersState(statePath, vendorIds);
-  } catch (error) {
-    const notify = options.onStateWriteError;
-    if (notify) {
-      notify(error as Error);
-    } else {
-      logger.warn(
-        { event: 'model_providers_state_write_failed', statePath, err: error as Error },
-        'failed to write model provider state; stale vendors may remain',
-      );
+  // 精简模式只写 zag，**不得覆盖**上次全量 vendor 列表：保留旧状态，后续全量模式才能
+  // 正确差集清理灰度期未维护的 vendor（D10 / T-PRVM1）。
+  if (!options.minimal) {
+    try {
+      await writeModelProvidersState(statePath, vendorIds);
+    } catch (error) {
+      const notify = options.onStateWriteError;
+      if (notify) {
+        notify(error as Error);
+      } else {
+        logger.warn(
+          { event: 'model_providers_state_write_failed', statePath, err: error as Error },
+          'failed to write model provider state; stale vendors may remain',
+        );
+      }
     }
   }
 

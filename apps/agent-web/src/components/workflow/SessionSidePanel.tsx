@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ExternalLink } from 'lucide-react';
 import {
   Sheet,
@@ -24,6 +24,7 @@ export default function SessionSidePanel({
   nodeStatus,
   onClose,
 }: SessionSidePanelProps) {
+  const navigate = useNavigate();
   return (
     <Sheet open={sessionId != null} onOpenChange={(open) => !open && onClose()}>
       <SheetContent
@@ -54,7 +55,13 @@ export default function SessionSidePanel({
           )}
         </SheetHeader>
         <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-          {sessionId && <SessionView key={sessionId} sessionId={sessionId} />}
+          {sessionId && (
+            <SessionView
+              key={sessionId}
+              sessionId={sessionId}
+              onForked={(forkedId) => navigate(`/sessions/${forkedId}`)}
+            />
+          )}
         </div>
       </SheetContent>
     </Sheet>

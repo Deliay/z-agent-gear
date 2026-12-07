@@ -197,6 +197,7 @@ export default function Sidebar({
     modeId?: string,
     modelId?: string,
     customMcpServerIds?: string[],
+    systemPrompt?: string,
   ) => {
     const sessionId = await submitCreateSession(
       controllerId,
@@ -209,6 +210,7 @@ export default function Sidebar({
       modeId,
       modelId,
       customMcpServerIds,
+      systemPrompt,
     );
     if (sessionId) {
       setShowNewDialog(null);

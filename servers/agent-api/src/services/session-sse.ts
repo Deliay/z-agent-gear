@@ -38,24 +38,71 @@ export class SessionSSEService {
       'X-Accel-Buffering': 'no',
     });
 
-    // Send history messages
-    const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
-    res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
-
-    // Send current status
-    const statusPayload: Record<string, unknown> = { sessionId, status: session.status };
-    if (Array.isArray(session.modes) && session.modes.length) statusPayload.modes = session.modes;
-    if (session.currentModeId) statusPayload.currentModeId = session.currentModeId;
-    if (session.currentModel) statusPayload.currentModel = session.currentModel;
-    if (Array.isArray(session.availableModels) && session.availableModels.length) statusPayload.availableModels = session.availableModels;
-    if (session.currentModelId) statusPayload.currentModelId = session.currentModelId;
-    res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
-
-    // Create connection
+    // Create connection before history/status snapshot：避免「广播已发出但尚未注册」的窗口丢事件
     const connectionId = `${sessionId}:${userId}`;
     const heartbeat = setInterval(() => {
       res.write(`data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`);
     }, 30000);
+
+    let subscriber: ReturnType<ReturnType<typeof getRedisClient>['duplicate']> | null = null;
+    let cleanedUp = false;
+    // SSE terminal:output 100ms 合并窗口（per-connection per-terminalId，保 seq/chunks 原样）。
+    const terminalOutputBuffers = new Map<string, {
+      batches: Array<{ seq: number; chunks: string[]; droppedBytes?: number }>;
+      timer: NodeJS.Timeout | null;
+    }>();
+    const flushTerminalOutput = (terminalId: string): void => {
+      const pending = terminalOutputBuffers.get(terminalId);
+      if (!pending) return;
+      terminalOutputBuffers.delete(terminalId);
+      if (pending.timer) clearTimeout(pending.timer);
+      for (const batch of pending.batches) {
+        res.write(`data: ${JSON.stringify({
+          type: 'terminal:output',
+          data: {
+            sessionId,
+            terminalId,
+            seq: batch.seq,
+            chunks: batch.chunks,
+            ...(batch.droppedBytes ? { droppedBytes: batch.droppedBytes } : {}),
+          },
+        })}\n\n`);
+      }
+    };
+    const cleanup = (): void => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearInterval(heartbeat);
+      for (const pending of terminalOutputBuffers.values()) {
+        if (pending.timer) clearTimeout(pending.timer);
+      }
+      terminalOutputBuffers.clear();
+      // 身份校验：同 key 可能已被新连接接管，只有仍指向本 res 时才删除
+      if (connections.get(connectionId)?.res === res) {
+        connections.delete(connectionId);
+      }
+      if (subscriber) {
+        try {
+          void Promise.resolve(subscriber.unsubscribe()).catch(() => undefined);
+        } catch {
+          // 订阅可能已断开：忽略
+        }
+        subscriber.quit();
+        subscriber = null;
+      }
+    };
+
+    // 同 key 重连：先回收旧连接的 heartbeat/映射（旧响应仍打开但不再接收广播）
+    const previous = connections.get(connectionId);
+    if (previous && previous.res !== res) {
+      clearInterval(previous.heartbeat);
+      connections.delete(connectionId);
+      try {
+        previous.res.end();
+      } catch {
+        // 旧连接可能已关闭：忽略
+      }
+    }
 
     connections.set(connectionId, {
       res,
@@ -63,35 +110,124 @@ export class SessionSSEService {
       userId,
       heartbeat,
     });
+    // 注册即挂 cleanup：后续任一 await 抛错也不会遗留 heartbeat / connections 条目
+    res.on('close', cleanup);
 
-    // Subscribe to global message channel and filter by sessionId
-    const redis = getRedisClient();
-    const subscriber = redis.duplicate();
-    await subscriber.subscribe('session:message');
+    try {
+      // 读取快照（history + 最新 session）后再连续写出：两次 write 之间不得有 await，
+      // 否则被拆成多个 TCP chunk，客户端首次 read 可能只拿到 history（API 契约/用例依赖）。
+      const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
+      const subagents = await sessionService.getSubagents(sessionId, userId);
+      // 注册后重新读取一次，快照包含最新 title，覆盖「事件早于订阅」场景
+      const latest = (await sessionService.findById(sessionId, userId)) ?? session;
+      const statusPayload: Record<string, unknown> = { sessionId, status: latest.status };
+      if (typeof latest.title === 'string' && latest.title) statusPayload.title = latest.title;
+      if (Array.isArray(latest.modes) && latest.modes.length) statusPayload.modes = latest.modes;
+      if (latest.currentModeId) statusPayload.currentModeId = latest.currentModeId;
+      if (latest.currentModel) statusPayload.currentModel = latest.currentModel;
+      if (Array.isArray(latest.availableModels) && latest.availableModels.length) statusPayload.availableModels = latest.availableModels;
+      if (latest.currentModelId) statusPayload.currentModelId = latest.currentModelId;
+      if (typeof latest.modelAccessMode === 'string' && latest.modelAccessMode) {
+        statusPayload.providerAccessMode = latest.modelAccessMode;
+      }
 
-    subscriber.on('message', (channel, message) => {
-      if (channel === 'session:message') {
+      res.write(`data: ${JSON.stringify({ type: 'history', data: history })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'status', data: statusPayload })}\n\n`);
+      // 子会话树初态快照：恒发（空数组 = 无原生子会话，前端据此降级启发式卡片）
+      res.write(`data: ${JSON.stringify({ type: 'subagents', data: subagents })}\n\n`);
+
+      // 收口「快照重读与事件广播交错」：若 status 写出后 DB 中 title 已更新，补发一次 title 事件，
+      // 保证晚订阅客户端最终拿到最新标题（不依赖前端比较时间）。
+      const afterStatus = await sessionService.findById(sessionId, userId);
+      const afterTitle = (afterStatus as { title?: unknown } | null)?.title;
+      if (typeof afterTitle === 'string' && afterTitle && afterTitle !== statusPayload.title) {
+        this.broadcastTitleChanged(sessionId, afterTitle);
+      }
+
+      // Subscribe to global message channel and filter by sessionId
+      const redis = getRedisClient();
+      subscriber = redis.duplicate();
+      await subscriber.subscribe('session:message', 'session:subagent');
+      await subscriber.subscribe('session:plan');
+      await subscriber.subscribe('session:terminal');
+
+      subscriber.on('message', (channel, message) => {
         try {
-          const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
-          if (data.sessionId === sessionId) {
-            res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
+          if (channel === 'session:message') {
+            const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
+            if (data.sessionId === sessionId) {
+              res.write(`data: ${JSON.stringify({ type: 'message', data: data.message })}\n\n`);
+            }
+          } else if (channel === 'session:subagent') {
+            const data = JSON.parse(message) as { sessionId: string; subagent: Record<string, unknown> };
+            if (data.sessionId === sessionId) {
+              res.write(`data: ${JSON.stringify({ type: 'subagent', data: data.subagent })}\n\n`);
+            }
+          } else if (channel === 'session:plan') {
+            const data = JSON.parse(message) as {
+              type?: string;
+              sessionId?: string;
+              plan?: Record<string, unknown>;
+              planId?: string;
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.type === 'plan:upsert' && data.plan) {
+              res.write(
+                `data: ${JSON.stringify({ type: 'plan:changed', data: { sessionId, plan: data.plan } })}\n\n`,
+              );
+            } else if (data.type === 'plan:remove' && typeof data.planId === 'string') {
+              res.write(
+                `data: ${JSON.stringify({ type: 'plan:removed', data: { sessionId, planId: data.planId } })}\n\n`,
+              );
+            }
+          } else if (channel === 'session:terminal') {
+            const data = JSON.parse(message) as {
+              sessionId?: string;
+              type?: string;
+              terminalId?: string;
+              terminal?: Record<string, unknown>;
+              seq?: number;
+              chunks?: string[];
+              droppedBytes?: number;
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.type === 'update' && data.terminal) {
+              // 首连不推历史 update；仅订阅建立后的新事件（历史走 sessionTerminals 查询）。
+              res.write(`data: ${JSON.stringify({ type: 'terminal:update', data: { sessionId, terminal: data.terminal } })}\n\n`);
+              return;
+            }
+            if (data.type === 'output' && typeof data.terminalId === 'string') {
+              const terminalId = data.terminalId;
+              let pending = terminalOutputBuffers.get(terminalId);
+              if (!pending) {
+                pending = { batches: [], timer: null };
+                terminalOutputBuffers.set(terminalId, pending);
+              }
+              pending.batches.push({
+                seq: Number(data.seq ?? 0),
+                chunks: Array.isArray(data.chunks) ? data.chunks : [],
+                ...(typeof data.droppedBytes === 'number' && data.droppedBytes > 0
+                  ? { droppedBytes: data.droppedBytes }
+                  : {}),
+              });
+              if (!pending.timer) {
+                pending.timer = setTimeout(() => flushTerminalOutput(terminalId), 100);
+                pending.timer.unref?.();
+              }
+            }
+            // cancel-result 与 update 同语义：controller-api 已同步发布 update，无需重复下发。
           }
         } catch {
           // ignore parse errors
         }
-      }
-    });
+      });
 
-    // Ensure global status subscriber is running
-    this.ensureGlobalStatusSubscriber();
-
-    // Clean up on connection close
-    res.on('close', () => {
-      clearInterval(heartbeat);
-      subscriber.unsubscribe();
-      subscriber.quit();
-      connections.delete(connectionId);
-    });
+      // Ensure global status subscriber is running
+      this.ensureGlobalStatusSubscriber();
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
   }
 
   /**
@@ -169,6 +305,7 @@ export class SessionSSEService {
             if (typeof parsed.title === 'string' && parsed.title) extra.title = parsed.title;
             if (parsed.configOptionError) extra.configOptionError = parsed.configOptionError;
             if (typeof parsed.requiresAction === 'boolean') extra.requiresAction = parsed.requiresAction;
+            if (typeof parsed.providerAccessMode === 'string' && parsed.providerAccessMode) extra.providerAccessMode = parsed.providerAccessMode;
             this.dispatchStatus(sessionId, status, error, extra);
           }
           this.broadcastModeChanged(sessionId, parsed);
@@ -214,6 +351,7 @@ export class SessionSSEService {
     }
   }
 
+  /** 子会话节点快照增量 upsert（SSE `subagent`） */
   broadcastStatus(sessionId: string, status: string, error?: string, extra?: Record<string, unknown>): void {
     const payload: Record<string, unknown> = { sessionId, status };
     if (error) payload.error = error;
@@ -228,6 +366,7 @@ export class SessionSSEService {
       if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
       if (typeof extra.requiresAction === 'boolean') payload.requiresAction = extra.requiresAction;
+      if (typeof extra.providerAccessMode === 'string' && extra.providerAccessMode) payload.providerAccessMode = extra.providerAccessMode;
     }
     const data = JSON.stringify({ type: 'status', data: payload });
     for (const [key, connection] of connections) {

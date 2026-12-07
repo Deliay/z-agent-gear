@@ -33,7 +33,7 @@
 | `component` | string | ⬜ | `logger.child({ component })`（如 `socketio`、`session-command`、`migration/015`） |
 | `trace_id` / `span_id` | string | ⬜ | `mixin()` 从活跃 span 自动注入；无活跃 span 时缺省 |
 | `requestId` | string | ⬜ | `httpContext` → `runWithLogContext`（见 §5.2） |
-| `userId` / `tenantId` / `workspaceId` / `sessionId` / `controllerId` / `cloudHostId` / `containerId` / `workflowInstanceId` / `nodeId` | string | ⬜ | `runWithLogContext` 上下文字段（见 §5.3） |
+| `userId` / `tenantId` / `workspaceId` / `sessionId` / `controllerId` / `cloudHostId` / `containerId` / `workflowInstanceId` / `nodeId` / `subagentId` | string | ⬜ | `runWithLogContext` 上下文字段（见 §5.3）；`subagentId` 与 `sessionId` 同组，标识子会话作用域 |
 | `err` | object | ⬜ | 错误对象（`pino.stdSerializers.err`：`{ type, message, stack, code? }`）；错误一律进 `err` 字段 |
 | `durationMs` | number | ⬜ | 访问日志与耗时事件 |
 
@@ -139,8 +139,11 @@ authorization                    cookie
 token  accessToken  refreshToken  idToken
 password  passwordHash  secret  clientSecret  privateKey
 apiKey  modelApiKey
-*.token  *.password  *.secret  *.apiKey
+auth  *.auth  entries[*].auth  *.entries[*].auth  *.entries[*].auth.value
+                             # GatewayProviderSpec.entries[].auth.value（会话级 Token 嵌套形态）
+*.token  *.password  *.secret  *.apiKey  *.authorization
 *.newToken  *.input.value  *.input.newToken   # D4：Valut/自定义 MCP 契约入参嵌套形态（禁止裸 *.value）
+systemPrompt  *.systemPrompt                   # 系统提示词内容禁入日志明文（仅记 systemPromptLength）
 secrets  secrets.*
 err.config.headers.authorization
 ```

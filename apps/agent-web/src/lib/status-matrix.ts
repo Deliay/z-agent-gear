@@ -86,6 +86,53 @@ export const SESSION_STATUS_MATRIX: Record<SessionStatusValue, StatusVisual> = {
   },
 }
 
+export type TerminalStatusValue = 'running' | 'completed' | 'failed' | 'canceled'
+
+/**
+ * 只读终端 4 态（UI 派生，D-8）：入库只有 `status`（running/exited）与
+ * `cancelState`（none/pending/accepted/failed）两维，「已取消」为派生态
+ * （`cancelState=accepted && status=exited`）。
+ */
+export const TERMINAL_STATUS_MATRIX: Record<TerminalStatusValue, StatusVisual> = {
+  running: {
+    dot: 'bg-primary animate-pulse',
+    badge: 'bg-primary/15 text-primary',
+    label: '运行中',
+  },
+  completed: {
+    dot: 'bg-success',
+    badge: 'bg-success/15 text-success-text',
+    label: '已完成',
+  },
+  failed: {
+    dot: 'bg-destructive',
+    badge: 'bg-destructive/15 text-destructive-text',
+    label: '失败',
+  },
+  canceled: {
+    dot: 'bg-warning',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '已取消',
+  },
+}
+
+/**
+ * 终端状态视觉唯一派生入口（组件禁止第二套映射）：
+ * running → 运行中；exited 且取消被接受 → 已取消；
+ * exited 且退出码非 0 / 被信号终止 → 失败；其余 exited → 已完成。
+ */
+export function terminalStatusVisual(
+  status: string,
+  cancelState?: string | null,
+  exitCode?: number | null,
+  signal?: string | null,
+): StatusVisual {
+  if (status !== 'EXITED') return TERMINAL_STATUS_MATRIX.running;
+  if (cancelState === 'ACCEPTED') return TERMINAL_STATUS_MATRIX.canceled;
+  if (signal || (exitCode != null && exitCode !== 0)) return TERMINAL_STATUS_MATRIX.failed;
+  return TERMINAL_STATUS_MATRIX.completed;
+}
+
 /** 规范 §2.4：云电脑 5 态 */
 export const CLOUD_HOST_STATUS_MATRIX: Record<CloudHostStatus, StatusVisual> = {
   STARTING: {

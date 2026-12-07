@@ -7,6 +7,7 @@ import {
   DETECT_GIT_REPO,
   GET_MCP_SERVERS,
   GET_CUSTOM_MCP_SERVERS,
+  GET_SESSION_CAPABILITY_SNAPSHOTS,
 } from '../../graphql/queries';
 import { REFRESH_ACP_SERVER_OPTIONS } from '../../graphql/mutations';
 import type {
@@ -17,6 +18,7 @@ import type {
   CustomMcpServerData,
   GetAcpServerOptionsQuery,
   GitRepoInfoData,
+  GetSessionCapabilitySnapshotsQuery,
   RefreshAcpServerOptionsMutation,
 } from '../../graphql/types';
 import {
@@ -80,6 +82,8 @@ interface NewSessionDialogProps {
     modelId?: string,
     /** 第 10 参：自定义 MCP（工作区）；缺省=按控制器默认，[] = 显式不注入，与 mcpServerIds 正交 */
     customMcpServerIds?: string[],
+    /** 第 11 参：系统提示词（trim 后为空视为未填；≤32,000 字符） */
+    systemPrompt?: string,
   ) => void;
   existingWorktreePath?: string;
   existingControllerId?: string;
@@ -107,6 +111,8 @@ export default function NewSessionDialog({
   const [mcpSearch, setMcpSearch] = useState('');
   const [selectedModeId, setSelectedModeId] = useState('');
   const [selectedModelId, setSelectedModelId] = useState('');
+  const [systemPrompt, setSystemPrompt] = useState('');
+  const [systemPromptError, setSystemPromptError] = useState<string | null>(null);
   const [optionsOverride, setOptionsOverride] = useState<AcpServerOptionsData | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
   const [workspacesRefreshError, setWorkspacesRefreshError] = useState(false);
@@ -251,6 +257,35 @@ export default function NewSessionDialog({
   const models = options?.models ?? [];
   const optionsProbing = Boolean(selectedAcpServer) && (optionsLoading || refreshingOptions);
 
+  // 「系统提示词」能力门控：以同控制器 + 同 ACP 服务最近会话的能力快照为准；
+  // 无快照（旧会话/从未建过）按放行处理，避免误判「不支持」。
+  const { data: sessionsData } = useQuery<GetSessionCapabilitySnapshotsQuery>(GET_SESSION_CAPABILITY_SNAPSHOTS, {
+    variables: { controllerId: selectedController || null },
+    skip: !selectedController || !selectedAcpServer,
+    fetchPolicy: 'cache-first',
+  });
+  const systemPromptSupport = useMemo(() => {
+    const candidates = (sessionsData?.sessions ?? []).filter(
+      (item) =>
+        item.controllerId === selectedController
+        && item.acpServerType === selectedAcpServer
+        && Boolean(item.agentCapabilities),
+    );
+    if (candidates.length === 0) return 'unknown';
+    const latest = [...candidates].sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    )[0];
+    return latest.features?.find((feature) => feature.id === 'session.systemPrompt')?.status ?? 'unknown';
+  }, [sessionsData, selectedController, selectedAcpServer]);
+  const showSystemPrompt = systemPromptSupport !== 'unsupported';
+
+  // 能力切换为 unsupported 时清空已填写的提示词，避免隐藏字段仍被提交
+  useEffect(() => {
+    if (showSystemPrompt) return;
+    setSystemPrompt('');
+    setSystemPromptError(null);
+  }, [showSystemPrompt]);
+
   const handleRefreshOptions = async () => {
     if (!selectedController || !selectedAcpServer || refreshingOptions) return;
     setOptionsError(null);
@@ -319,6 +354,12 @@ export default function NewSessionDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedSystemPrompt = systemPrompt.trim();
+    if (trimmedSystemPrompt.length > 32000) {
+      setSystemPromptError('系统提示词不能超过 32,000 个字符');
+      return;
+    }
+    setSystemPromptError(null);
     if (selectedController && selectedAcpServer && selectedWorkspace) {
       onCreate(
         selectedController,
@@ -333,6 +374,8 @@ export default function NewSessionDialog({
         selectedModelId || undefined,
         // 第 10 参：自定义 MCP；始终显式传数组（[] = 显式不注入，避免回落控制器默认）
         selectedCustomMcpIds,
+        // 第 11 参：系统提示词；不可见（能力不支持）时门控为未填，空串/纯空白视为未填
+        showSystemPrompt ? (trimmedSystemPrompt || undefined) : undefined,
       );
       onClose();
     }
@@ -500,6 +543,40 @@ export default function NewSessionDialog({
               )}
               {optionsError && (
                 <p className="mt-2 text-xs text-destructive-text">{optionsError}</p>
+              )}
+            </div>
+          )}
+
+          {selectedController && showSystemPrompt && (
+            <div className="mb-4" data-testid="system-prompt-field">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <label htmlFor="system-prompt" className="block text-sm font-medium text-card-foreground">
+                  系统提示词（可选）
+                </label>
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground" data-testid="system-prompt-counter">
+                  {systemPrompt.length} / 32000
+                </span>
+              </div>
+              <textarea
+                id="system-prompt"
+                data-testid="system-prompt-input"
+                value={systemPrompt}
+                onChange={(event) => {
+                  setSystemPrompt(event.target.value);
+                  setSystemPromptError(null);
+                }}
+                rows={4}
+                maxLength={32000}
+                placeholder="例如：以资深后端工程师身份工作，优先给出可执行的验证步骤"
+                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                在 Agent 自身指令之上追加；留空表示不注入，仅对支持系统提示词的 Agent 生效。
+              </p>
+              {systemPromptError && (
+                <p role="alert" data-testid="system-prompt-error" className="mt-1 text-xs text-destructive-text">
+                  {systemPromptError}
+                </p>
               )}
             </div>
           )}

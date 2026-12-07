@@ -213,6 +213,16 @@ describe.skipIf(!STORAGE_ENABLED || !INTERNAL_TOKEN || !MONGO_URI)(
         expect(detail?.hourlyCredits).toBe(detail?.hourlyCreditsFull / 2);
         expect(detail?.currentArchive?.status).toBe('SUCCEEDED');
 
+        // InMemory archiver Job 不自动收口：测试已向 agent-api 投递归档成功回调，
+        // 这里把 cloud-controller 侧同存储 archive operation 标记为 succeeded
+        // （等价真实 Job 完成后的 drain），否则后续 restore 会被 in-flight archive
+        // 操作判为 409 OPERATION_RUNNING → agent-api 报 "storage is restoring"。
+        await mongoConnect();
+        await mongoose.connection.collection('cloudstorageoperations').updateMany(
+          { storageId: source.id, type: 'archive', status: { $in: ['pending', 'running'] } },
+          { $set: { status: 'succeeded', finishedAt: new Date(), updatedAt: new Date() } },
+        );
+
         // fork：源归档复制新存储；同样投递 restores SUCCEEDED 回调完成 CREATING→IDLE。
         const forkName = `fork-${Date.now().toString(36)}`;
         const forked = await gql(FORK, { id: source.id, input: { name: forkName } }, token);
@@ -237,10 +247,11 @@ describe.skipIf(!STORAGE_ENABLED || !INTERNAL_TOKEN || !MONGO_URI)(
         expect(forkDetail?.forkedFromStorageId).toBe(source.id);
 
         // 复原到归档：ARCHIVED 需先回到 IDLE；直写测试夹具（等价于重新挂载后停止不归档/或新建）。
+        // 同时清空 currentRestore，避免残留复原操作使 restore mutation 命中「storage is restoring」。
         await mongoConnect();
         await mongoose.connection.collection('cloudstorages').updateOne(
           { _id: new mongoose.Types.ObjectId(source.id) },
-          { $set: { status: 'IDLE' } },
+          { $set: { status: 'IDLE', currentRestore: null } },
         );
         const restored = await gql(RESTORE, { id: source.id }, token);
         expect(restored.errors).toBeUndefined();

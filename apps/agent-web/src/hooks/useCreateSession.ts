@@ -8,7 +8,7 @@ import type { CreateSessionMutation } from '../graphql/types';
 
 /**
  * 新建会话唯一提交链路（Sidebar 与 ⌘K 快速新建共用，D6）：
- * 参数口径与 `NewSessionDialog.onCreate` 的 10 个位置参数保持一致，
+ * 参数口径与 `NewSessionDialog.onCreate` 的 11 个位置参数保持一致，
  * 不新增提交链路、不改 `onCreate` 签名。
  *
  * 成功返回新会话 id（调用方负责跳转与关闭弹窗），失败返回 null 并提示。
@@ -28,6 +28,7 @@ export function useCreateSession() {
     modeId?: string,
     modelId?: string,
     customMcpServerIds?: string[],
+    systemPrompt?: string,
   ): Promise<string | null> {
     try {
       const { data: result } = await createSession({
@@ -46,6 +47,8 @@ export function useCreateSession() {
             // 第 10 参：自定义 MCP；undefined = 省略该键（按控制器默认），[] = 显式不注入。
             // 必须原样保留 []，否则「取消默认勾选」会被后端重新按控制器默认注入（#669）。
             ...(customMcpServerIds !== undefined ? { customMcpServerIds } : {}),
+            // 第 11 参：系统提示词（空串已在表单归一为 undefined；后端按能力门控透传）
+            ...(systemPrompt ? { systemPrompt } : {}),
           },
         },
         refetchQueries: [{ query: HOME_OVERVIEW }],

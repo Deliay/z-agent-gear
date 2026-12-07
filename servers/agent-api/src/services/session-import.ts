@@ -1,6 +1,9 @@
+import mongoose from 'mongoose';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
+import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
+import { SessionTerminal } from '../models/session-terminal.js';
 import { Controller } from '../models/controller.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
@@ -135,7 +138,9 @@ export class SessionImportService {
     } else {
       await Session.deleteOne({ _id: sessionId, ...actorFilter(userId) });
       await AcpMessage.deleteMany({ sessionId });
+      await SubagentNode.deleteMany({ sessionId });
       await SessionInteraction.deleteMany({ sessionId });
+      await SessionTerminal.deleteMany({ sessionId });
     }
 
     let syncedToAgent = false;
@@ -202,12 +207,14 @@ export class SessionImportService {
     const results: ImportSessionResult[] = [];
 
     for (const acpSessionId of acpSessionIds) {
+      const platformSessionId = new mongoose.Types.ObjectId().toString();
       try {
-        const loadResult = await this.loadSessionFromController(controllerId, acpSessionId, cwd, acpServerType);
+        const loadResult = await this.loadSessionFromController(controllerId, acpSessionId, cwd, acpServerType, platformSessionId);
 
         const title = loadResult.title || `历史会话 - ${acpSessionId.slice(0, 8)}`;
 
         const session = await Session.create({
+          _id: platformSessionId,
           userId,
           controllerId,
           controllerName,
@@ -262,6 +269,7 @@ export class SessionImportService {
     acpSessionId: string,
     cwd: string,
     acpServerType: string = 'opencode',
+    platformSessionId?: string,
   ): Promise<{ title?: string | null; messages: HistoryMessage[] }> {
     const requestId = `load_${Date.now()}_${Math.random().toString(36).slice(2)}`;
     await publish('session:command', {
@@ -271,6 +279,7 @@ export class SessionImportService {
       serverType: acpServerType,
       sessionId: acpSessionId,
       cwd,
+      ...(platformSessionId ? { platformSessionId } : {}),
     });
 
     const result = await this.pollRedisCache<{

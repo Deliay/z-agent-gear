@@ -8,6 +8,7 @@ import {
 } from '../middleware/auth.js';
 import { runWithWorkspace, type WorkspaceContext } from '../services/workspace-context.js';
 import { sessionSSEService } from '../services/session-sse.js';
+import { logger as rootLogger } from '../observability/logger.js';
 
 const router = Router();
 
@@ -77,22 +78,34 @@ async function resolveSessionWorkspace(
 }
 
 router.get('/session/:id/stream', async (req: Request, res: Response) => {
-  const currentUser = await authenticateExpressUser(req);
-  if (!currentUser) {
-    res.status(401).json({ error: 'Not authenticated' });
-    return;
-  }
+  try {
+    const currentUser = await authenticateExpressUser(req);
+    if (!currentUser) {
+      res.status(401).json({ error: 'Not authenticated' });
+      return;
+    }
 
-  const sessionId = req.params.id as string;
-  const workspace = await resolveSessionWorkspace(sessionId, currentUser);
-  if (workspace === null) {
-    res.status(404).json({ error: 'Session not found' });
-    return;
-  }
+    const sessionId = req.params.id as string;
+    const workspace = await resolveSessionWorkspace(sessionId, currentUser);
+    if (workspace === null) {
+      res.status(404).json({ error: 'Session not found' });
+      return;
+    }
 
-  await runWithWorkspace(workspace, () =>
-    sessionSSEService.addConnection(sessionId, currentUser.id, res),
-  );
+    await runWithWorkspace(workspace, () =>
+      sessionSSEService.addConnection(sessionId, currentUser.id, res),
+    );
+  } catch (err) {
+    rootLogger.error(
+      { err, path: '/session/:id/stream' },
+      'session stream setup failed',
+    );
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Failed to open session stream' });
+    } else {
+      res.end();
+    }
+  }
 });
 
 // 用户级事件流（不绑定会话）：登录引导等全局事件即时下发；HOME_OVERVIEW 轮询仍为兜底

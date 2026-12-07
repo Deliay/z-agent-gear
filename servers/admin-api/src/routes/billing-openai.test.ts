@@ -802,6 +802,57 @@ describe('billing-openai gateway（R3/R6：完成/中断计费事实）', () => 
     });
     expect(res.status).toBe(401);
   });
+
+  it('T-PRVGW1: session Key 复用 cloud_host 模型口径并写入 BillingApiCall/outbox sessionId', async () => {
+    const tenantId = new mongoose.Types.ObjectId().toString();
+    const sessionId = new mongoose.Types.ObjectId();
+    await mongoose.connection.db!.collection('sessions').insertOne({
+      _id: sessionId,
+      userId: 'session-user',
+      tenantId: new mongoose.Types.ObjectId(tenantId),
+      status: 'idling',
+      endedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    await seedProviderAndModel();
+    const account = await accountService.getOrCreate('tenant', tenantId);
+    await paymentService.recharge({
+      accountId: account.id,
+      amountCents: 1_000_000,
+      idempotentKey: `seed-session:${account.id}`,
+      bizId: `seed-session:${account.id}`,
+    });
+    const { secret } = await apiKeyService.createSessionScopedKey({
+      accountId: account.id,
+      ownerType: 'tenant',
+      ownerId: tenantId,
+      name: 'session:gw-test',
+      sessionId: sessionId.toString(),
+    });
+
+    expect((await listModels(secret)).status).toBe(200);
+    const res = await callWithKey(secret, {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(res.status).toBe(200);
+    await res.json();
+
+    const call = await waitForCall();
+    expect(String(call.sessionId)).toBe(sessionId.toString());
+    await vi.waitFor(() => {
+      const event = publisher.events.find((e) => e.eventType === 'model_call.completed');
+      expect(event).toBeTruthy();
+      expect((event!.payload as { sessionId?: string }).sessionId).toBe(sessionId.toString());
+    });
+    // 终态后即时失效
+    await mongoose.connection.db!.collection('sessions').updateOne(
+      { _id: sessionId },
+      { $set: { status: 'ended', endedAt: new Date() } },
+    );
+    expect((await listModels(secret)).status).toBe(401);
+  });
 });
 
 /** 建议 15：缺失用量兜底（纯函数锚定）。 */

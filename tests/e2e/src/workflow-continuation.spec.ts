@@ -17,6 +17,7 @@ import {
  */
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:4001'
 const MONGODB_URI = process.env.MONGODB_URI ?? ''
+const FAKE_HOME_DIR = '/home/fake'
 
 interface FakeController {
   controllerId: string
@@ -68,10 +69,16 @@ function registerFakeControllerOnce(rawKey: string, hostname: string): Promise<F
     })
     socket.on('git:worktree:add', (data: { requestId: string; repoPath: string; worktreePath: string; branch: string }) => {
       worktrees.push({ repoPath: data.repoPath, worktreePath: data.worktreePath, branch: data.branch })
+      // 真实 agent-controller 会把 `~/` 展开为 homeDir 后落盘并回传；fake 必须同口径，
+      // 否则 agent-api 以展开后的 worktree scope 校验 existingWorktreePath 会误判越界，
+      // 重启节点时不会下发 acp:start。
+      const resolvedWorktreePath = data.worktreePath.startsWith('~/')
+        ? `${FAKE_HOME_DIR}/${data.worktreePath.slice(2)}`
+        : data.worktreePath
       socket.emit('git:worktree:add:result', {
         requestId: data.requestId,
         success: true,
-        worktreePath: data.worktreePath,
+        worktreePath: resolvedWorktreePath,
       })
     })
     socket.on('git:worktree:remove', (data: { requestId: string }) => {
@@ -108,7 +115,7 @@ function registerFakeControllerOnce(rawKey: string, hostname: string): Promise<F
       socket.disconnect()
       reject(new Error(`Register failed: ${data.message}`))
     })
-    socket.emit('register', { key: rawKey, hostname, version: '2.20.0', homeDir: '/home/fake', platform: 'linux' })
+    socket.emit('register', { key: rawKey, hostname, version: '2.20.0', homeDir: FAKE_HOME_DIR, platform: 'linux' })
   })
 }
 

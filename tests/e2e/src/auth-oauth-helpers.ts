@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { adminGqlRequest, adminLoginApi } from './helpers.js';
+import { ADMIN_WEB_URL, adminGqlRequest, adminLoginApi } from './helpers.js';
 import { startFakeOidcServer, type FakeOidcServer } from '../../api/src/fake-oidc-server.js';
 import { startMockGitHubServer, type MockGitHubServer } from '../../api/src/mock-github-server.js';
 
@@ -131,6 +131,14 @@ export async function setOidcEnabled(
 }
 
 export async function clearAdminAuth(page: Page): Promise<void> {
+  // localStorage 仅在 admin-web 同源可访问：新建 page 初始 about:blank 会抛 SecurityError。
+  // 先落到 admin-web origin，再清理；不改变登出/清凭据语义。
+  const targetOrigin = new URL(ADMIN_WEB_URL).origin;
+  const current = page.url();
+  const sameOrigin = current !== 'about:blank' && new URL(current).origin === targetOrigin;
+  if (!sameOrigin) {
+    await page.goto(`${targetOrigin}/login`, { waitUntil: 'domcontentloaded' });
+  }
   await page.evaluate(() => {
     localStorage.removeItem('admin_token');
     localStorage.removeItem('admin_user');

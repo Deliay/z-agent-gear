@@ -838,7 +838,7 @@ describe('Session GraphQL API', () => {
       const setOptionEvent = waitForEvent<{
         sessionId: string;
         configId: string;
-        value: string;
+        value: boolean;
       }>(client, 'acp:set-config-option', 10000);
 
       const res = await gqlRequest(SET_SESSION_CONFIG_OPTION, {
@@ -853,7 +853,8 @@ describe('Session GraphQL API', () => {
       const setData = await setOptionEvent;
       expect(setData.sessionId).toBe(sessionId);
       expect(setData.configId).toBe('autosave');
-      expect(setData.value).toBe('true');
+      // D1 类型权威：boolean 配置项由服务端归一为布尔值下发（'true' → true）
+      expect(setData.value).toBe(true);
 
       client.disconnect();
     });
@@ -2257,13 +2258,15 @@ async function listMcpServers(token: string): Promise<Array<Record<string, any>>
 
 /**
  * 恒装配平台服务（D13 适配口径）：会话公共路径无条件装配并去重，
- * `serverNames` 的实际集合 = 用户/默认 MCP ∪ 以下四个平台服务。
+ * `serverNames` 的实际集合 = 用户/默认 MCP ∪ 以下六个平台服务。
  */
 const PLATFORM_MCP_SERVER_NAMES = [
   'agent-custom-tools',
+  'agent-gateway-tools',
   'agent-knowledge-base-tools',
   'agent-session-preview-tools',
   'agent-valut-tools',
+  'agent-workgroup-tools',
 ];
 
 function expectAssembledServerNames(

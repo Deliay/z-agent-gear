@@ -1143,6 +1143,7 @@ describe('T-CC-MP4 harness:models 运行期模型下发（pending ack）', () =>
   interface HarnessModelsEvent {
     requestId: string;
     provision: unknown;
+    minimal?: boolean;
     _meta?: unknown;
   }
 
@@ -1180,6 +1181,31 @@ describe('T-CC-MP4 harness:models 运行期模型下发（pending ack）', () =>
       delivered: true,
       appliedTypes: ['opencode', 'deepseek_harness'],
     });
+    socket.close();
+  });
+
+  it('minimal 由服务端透传到 worker；缺省不携带（旧载荷兼容）', async () => {
+    const { container, socket, received } = await connectHarness();
+
+    const full = gatewayHandle.requestHarnessModels(container.id, provision);
+    await waitForCondition(() => received.length === 1);
+    expect(received[0]!.minimal).toBeUndefined();
+    socket.emit('harness:models:result', {
+      requestId: received[0]!.requestId,
+      success: true,
+      appliedTypes: ['opencode'],
+    });
+    await full;
+
+    const minimal = gatewayHandle.requestHarnessModels(container.id, provision, undefined, true);
+    await waitForCondition(() => received.length === 2);
+    expect(received[1]!.minimal).toBe(true);
+    socket.emit('harness:models:result', {
+      requestId: received[1]!.requestId,
+      success: true,
+      appliedTypes: ['opencode'],
+    });
+    await minimal;
     socket.close();
   });
 

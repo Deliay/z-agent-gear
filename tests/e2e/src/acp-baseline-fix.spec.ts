@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { io as SocketIOClient, type Socket } from 'socket.io-client';
-import { registerUser } from './helpers';
+import { registerUser, installRealtimeProbe, waitForSessionStream, waitForUserStream } from './helpers';
 
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:4001';
@@ -58,11 +58,13 @@ function registerController(rawKey: string): Promise<FakeController> {
 }
 
 async function loginViaUI(page: import('@playwright/test').Page, username: string) {
+  await installRealtimeProbe(page);
   await page.goto('/login');
   await page.fill('#username', username);
   await page.fill('#password', 'testpass123');
   await page.click('button[type="submit"]');
   await page.locator('nav[aria-label="侧边栏导航"]').waitFor({ timeout: 10000 });
+  await waitForUserStream(page);
 }
 
 async function createWorkspace(page: import('@playwright/test').Page, controllerId: string, token: string): Promise<string> {
@@ -123,6 +125,8 @@ async function setupSession(
 async function openSessionPage(page: import('@playwright/test').Page, sessionId: string) {
   await page.goto(`/sessions/${sessionId}`);
   await page.locator('[data-testid="session-status-badge"]').waitFor({ timeout: 15000 });
+  // 会话级 SSE 就绪后再由用例注入 acp:message，避免事件早于订阅被丢弃
+  await waitForSessionStream(page, sessionId);
 }
 
 test.describe('ACP v1 基线修复 E2E（E2E-ACPB1~3）', () => {

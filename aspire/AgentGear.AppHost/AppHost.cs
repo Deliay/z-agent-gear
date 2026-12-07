@@ -142,6 +142,11 @@ var controllerApi = builder.AddNodeApp("controller-api", "../../servers/controll
 // 后台前端地址（OAuth 登录/绑定 302 目标）与 agent-api 对外基地址（redirect_uri 唯一事实源）
 var adminFrontendUrl = builder.AddParameter("admin-frontend-url", value: "http://localhost:5174");
 var agentApiPublicUrl = builder.AddParameter("agent-api-public-url", value: "http://localhost:10001");
+// ACP providers/* 平台级灰度/一键止损开关（缺省 false，API 测试环境可经
+// `Parameters:acp-providers-sync-enabled=true` 覆盖为 true）
+var acpProvidersSyncEnabled = builder.AddParameter(
+    "acp-providers-sync-enabled",
+    value: builder.Configuration["Parameters:acp-providers-sync-enabled"] ?? "false");
 
 var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/index.ts")
     .WithPnpm()
@@ -240,6 +245,9 @@ var adminApi = builder.AddNodeApp("admin-api", "../../servers/admin-api", "src/i
     // 销毁容器超时（工作负载清理脚本批次需 > post 预算 90s + 宽限 10s + 删 Job 重试）
     .WithEnvironment("CLOUD_CONTROLLER_DESTROY_TIMEOUT_MS", "180000")
     .WithReference(mongodb)
+    // 第三方登录一次性票据（oauth:ticket / oauth:bind-ticket）写 Redis：缺失时回退
+    // localhost:6379 导致 createAdminBindTicket 永久 Connection is closed（AD-OA2/T-OA-API9）
+    .WithReference(redis)
     .WithExternalHttpEndpoints()
     .PublishAsDockerComposeService((resource, service) =>
     {
@@ -254,6 +262,7 @@ agentApi
     .WithEnvironment("CLOUD_CONTROLLER_URL", cloudController.GetEndpoint("http"))
     .WithEnvironment("CONTROLLER_API_PUBLIC_WS_ENDPOINT", controllerApi.GetEndpoint("http"))
     .WithEnvironment("CLOUD_HOST_MODEL_BASE_URL", $"{adminApi.GetEndpoint("http")}/v1")
+    .WithEnvironment("ACP_PROVIDERS_SYNC_ENABLED", acpProvidersSyncEnabled)
     .WithEnvironment("CLOUD_HOST_DEFAULT_WORKSPACE", "/home/worker/workspace")
     .WithEnvironment("HARNESS_CONTAINER_TTL_SECONDS", "86400");
 
@@ -291,6 +300,11 @@ if (!builder.ExecutionContext.IsPublishMode)
         .WithPnpm()
         .WithEnvironment("VITE_ADMIN_API_URL", adminApi.GetEndpoint("http"))
         .WithEnvironment("VITE_AGENT_API_URL", agentApi.GetEndpoint("http"));
+
+    // dev 下 admin-web 端口由 Aspire 动态分配：OAuth/绑定回跳必须指向实际 endpoint，
+    // 否则固定 5174 会导致 AD-OA2 回调落点不可达（导航不完成）。
+    adminApi.WithEnvironment("ADMIN_FRONTEND_URL", adminWeb.GetEndpoint("http"));
+    agentApi.WithEnvironment("ADMIN_FRONTEND_URL", adminWeb.GetEndpoint("http"));
 }
 else
 {

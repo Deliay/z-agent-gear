@@ -7,8 +7,10 @@ export type AcpMessageDirection =
   | 'output';
 
 export type AcpMessageType =
+  | 'compaction'
   | 'error'
   | 'image'
+  | 'notice'
   | 'permission_request'
   | 'plan'
   | 'text'
@@ -253,6 +255,7 @@ export type CreateSessionInput = {
   mcpServerIds?: Array<string | number> | null | undefined;
   modeId?: string | number | null | undefined;
   modelId?: string | number | null | undefined;
+  systemPrompt?: string | null | undefined;
   workspaceId: string | number;
   worktreeBranchSuffix?: string | null | undefined;
 };
@@ -363,6 +366,10 @@ export type ForkCloudStorageInput = {
   name: string;
 };
 
+export type ForkSessionInput = {
+  sessionId: string | number;
+};
+
 export type FragmentFormat =
   | 'Generic'
   | 'Json'
@@ -470,6 +477,11 @@ export type MessageAttachmentInput = {
   uri?: string | null | undefined;
 };
 
+export type ModelAccessMode =
+  | 'FALLBACK'
+  | 'FILE_SYNC'
+  | 'PROTOCOL';
+
 export type NodeHarnessMappingInput = {
   acpServerType: string;
   nodeId: string | number;
@@ -545,6 +557,11 @@ export type SessionInteractionStatus =
   | 'FAILED'
   | 'PENDING';
 
+export type SessionPlanType =
+  | 'ITEMS'
+  | 'MARKDOWN'
+  | 'UNKNOWN';
+
 export type SessionReadOnlyReason =
   | 'CLOUD_HOST_DESTROYED'
   | 'CONTROLLER_MISSING'
@@ -573,6 +590,24 @@ export type SessionStatus =
   | 'idling'
   | 'running';
 
+export type SessionTerminalCancelErrorCode =
+  | 'CANCEL_TIMEOUT'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'TERMINAL_ALREADY_EXITED'
+  | 'TERMINAL_CANCEL_REJECTED'
+  | 'TERMINAL_NOT_CANCELLABLE'
+  | 'TERMINAL_NOT_FOUND';
+
+export type SessionTerminalCancelState =
+  | 'ACCEPTED'
+  | 'FAILED'
+  | 'NONE'
+  | 'PENDING';
+
+export type SessionTerminalStatus =
+  | 'EXITED'
+  | 'RUNNING';
+
 export type SetupCloudHostGithubProjectInput = {
   accountId: string | number;
   controllerId: string | number;
@@ -586,6 +621,11 @@ export type StartHarnessLoginInput = {
   controllerId: string | number;
   serverType?: AcpServerType;
 };
+
+export type SubagentState =
+  | 'idle'
+  | 'requires_action'
+  | 'running';
 
 export type SubmitSessionReviewInput = {
   comment?: string | null | undefined;
@@ -627,6 +667,11 @@ export type UpdateCustomToolInput = {
   name?: string | null | undefined;
   prompt?: Array<FragmentInput> | null | undefined;
   type?: CustomToolType | null | undefined;
+};
+
+export type UpdateSessionTitleInput = {
+  sessionId: string | number;
+  title: string;
 };
 
 export type WorkflowInstanceUnavailableReason =
@@ -1019,6 +1064,20 @@ export type CreateSessionMutationVariables = Exact<{
 
 export type CreateSessionMutation = { createSession: { session: { id: string, userId: string, controllerId: string, controllerName: string, acpServerType: AcpServerType, status: SessionStatus, externalSessionId: string | null, cwd: string | null, archived: boolean, createdAt: string, updatedAt: string, endedAt: string | null } } };
 
+export type ForkSessionMutationVariables = Exact<{
+  input: ForkSessionInput;
+}>;
+
+
+export type ForkSessionMutation = { forkSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string, acpServerType: AcpServerType, forkedFromSessionId: string | null } } };
+
+export type UpdateSessionTitleMutationVariables = Exact<{
+  input: UpdateSessionTitleInput;
+}>;
+
+
+export type UpdateSessionTitleMutation = { updateSessionTitle: { syncedToAgent: boolean, session: { id: string, title: string | null } } };
+
 export type CreateWorkspaceMutationVariables = Exact<{
   input: CreateWorkspaceInput;
 }>;
@@ -1117,6 +1176,14 @@ export type CancelGenerationMutationVariables = Exact<{
 
 
 export type CancelGenerationMutation = { cancelGeneration: boolean };
+
+export type CancelSessionTerminalMutationVariables = Exact<{
+  sessionId: string | number;
+  terminalId: string;
+}>;
+
+
+export type CancelSessionTerminalMutation = { cancelSessionTerminal: { success: boolean, errorCode: SessionTerminalCancelErrorCode | null, message: string | null, terminal: { id: string, sessionId: string, terminalId: string, toolCallId: string | null, command: string | null, cwd: string | null, cols: number | null, rows: number | null, status: SessionTerminalStatus, exitCode: number | null, signal: string | null, cancelState: SessionTerminalCancelState, cancelable: boolean, output: string, outputTruncated: boolean, outputBytes: number, seq: number, createdAt: string, updatedAt: string } | null } };
 
 export type ResumeSessionMutationVariables = Exact<{
   id: string | number;
@@ -1689,6 +1756,13 @@ export type GetModelsByProviderQueryVariables = Exact<{
 
 export type GetModelsByProviderQuery = { modelsByProvider: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number }> };
 
+export type GetSessionCapabilitySnapshotsQueryVariables = Exact<{
+  controllerId?: string | number | null | undefined;
+}>;
+
+
+export type GetSessionCapabilitySnapshotsQuery = { sessions: Array<{ id: string, controllerId: string, acpServerType: AcpServerType, updatedAt: string, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, agentCapabilities: { protocolVersion: number | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null }> };
+
 export type GetSessionsQueryVariables = Exact<{ [key: string]: never; }>;
 
 
@@ -1704,23 +1778,38 @@ export type GetSessionQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: AcpServerType, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
+export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: AcpServerType, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
 
 export type GetSessionMessagesQueryVariables = Exact<{
   sessionId: string | number;
   before?: string | number | null | undefined;
   limit?: number | null | undefined;
+  subagentId?: string | null | undefined;
 }>;
 
 
-export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, createdAt: string }> };
+export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, createdAt: string }> };
+
+export type GetSessionSubagentsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type GetSessionSubagentsQuery = { sessionSubagents: Array<{ id: string, sessionId: string, subagentId: string, parentSubagentId: string | null, path: Array<string>, title: string | null, description: string | null, state: SubagentState | null, stopReason: string | null, cancelSupported: boolean, toolCallId: string | null, startedAt: string, endedAt: string | null, updatedAt: string }> };
+
+export type GetSessionTerminalsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type GetSessionTerminalsQuery = { sessionTerminals: Array<{ id: string, sessionId: string, terminalId: string, toolCallId: string | null, command: string | null, cwd: string | null, cols: number | null, rows: number | null, status: SessionTerminalStatus, exitCode: number | null, signal: string | null, cancelState: SessionTerminalCancelState, cancelable: boolean, output: string, outputTruncated: boolean, outputBytes: number, seq: number, createdAt: string, updatedAt: string }> };
 
 export type GetSessionInteractionsQueryVariables = Exact<{
   sessionId: string | number;
 }>;
 
 
-export type GetSessionInteractionsQuery = { sessionInteractions: Array<{ id: string, sessionId: string, interactionId: string, kind: SessionInteractionKind, status: SessionInteractionStatus, mode: string | null, message: string | null, requestedSchema: unknown, url: string | null, elicitationId: string | null, toolCallId: string | null, toolCall: unknown, options: unknown, expiresAt: string | null, createdAt: string, respondedAt: string | null, resolvedAt: string | null, response: { action: string | null, outcome: string | null, optionId: string | null, values: unknown } | null, history: Array<{ state: SessionInteractionStatus, at: string, actor: string, detail: string | null }> }> };
+export type GetSessionInteractionsQuery = { sessionInteractions: Array<{ id: string, sessionId: string, interactionId: string, kind: SessionInteractionKind, status: SessionInteractionStatus, mode: string | null, message: string | null, requestedSchema: unknown, url: string | null, elicitationId: string | null, toolCallId: string | null, subagentId: string | null, toolCall: unknown, options: unknown, expiresAt: string | null, createdAt: string, respondedAt: string | null, resolvedAt: string | null, response: { action: string | null, outcome: string | null, optionId: string | null, values: unknown } | null, history: Array<{ state: SessionInteractionStatus, at: string, actor: string, detail: string | null }> }> };
 
 export type GetAcpCapabilitiesQueryVariables = Exact<{
   controllerId: string | number;

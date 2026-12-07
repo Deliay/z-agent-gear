@@ -29,6 +29,7 @@ export default function SessionPage() {
     modeId?: string,
     modelId?: string,
     customMcpServerIds?: string[],
+    systemPrompt?: string,
   ) => {
     try {
       const { data } = await createSession({
@@ -47,6 +48,7 @@ export default function SessionPage() {
             // 第 10 参：自定义 MCP；undefined = 省略该键（按控制器默认），[] = 显式不注入。
             // 必须原样保留 []，否则「取消默认勾选」会被后端重新按控制器默认注入（#669）。
             ...(customMcpServerIds !== undefined ? { customMcpServerIds } : {}),
+            ...(systemPrompt ? { systemPrompt } : {}),
           },
         },
         refetchQueries: [{ query: GET_SESSIONS }],
@@ -85,7 +87,7 @@ export default function SessionPage() {
 
   return (
     <>
-      <SessionView key={id} sessionId={id} onDeleted={() => navigate('/sessions')} />
+      <SessionView key={id} sessionId={id} onDeleted={() => navigate('/sessions')} onForked={(forkedId) => navigate(`/sessions/${forkedId}`)} />
 
       {showNewSessionDialog && (
         <NewSessionDialog

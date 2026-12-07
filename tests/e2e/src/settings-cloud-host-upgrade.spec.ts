@@ -164,7 +164,9 @@ test.describe('云电脑工作组件版本与立即升级 E2E（E2E-UPG）', () 
       const block = page.getByTestId('cloud-host-agent-gear-version');
       await expect(block).toBeVisible({ timeout: 15000 });
       await expect(block).toContainText('当前版本 —');
-      await expect(block).toContainText('最新版本 —');
+      // 契约：缓存 miss/非法时回退 registry 抓取；抓取失败为 —，成功则展示版本号。
+      // 「字段缺失」分支由 currentVersion=null 的「当前版本 —」覆盖，不再假设 registry 一定失败。
+      await expect(block).toContainText(/最新版本 (—|\d+\.\d+\.\d+)/);
       await expect(page.getByRole('button', { name: '立即升级' })).toHaveCount(0);
     } finally {
       await cleanupHost(page, user.token, host.id);

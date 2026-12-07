@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { toast } from 'sonner';
 import {
@@ -9,6 +9,7 @@ import {
   GET_CONTROLLERS,
   GET_SESSION_MESSAGES,
   GET_SESSION_INTERACTIONS,
+  GET_SESSION_SUBAGENTS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -23,29 +24,39 @@ import {
   ARCHIVE_SESSION,
   AUTHENTICATE_ACP_SESSION,
   LOGOUT_ACP_SESSION,
+  FORK_SESSION,
+  UPDATE_SESSION_TITLE,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
   GetSessionQuery,
   GetSessionMessagesQuery,
   GetControllersQuery,
+  GetSessionsQuery,
   ResumeSessionMutation,
   SetSessionConfigOptionMutation,
   DeleteHistorySessionMutation,
   AgentModeData,
   AgentModelInfoData,
+  ModelAccessMode,
   SessionConfigOptionData,
   SessionReadOnlyReason,
+  SessionPlanData,
   GetSessionInteractionsQuery,
+  GetSessionSubagentsQuery,
   SessionInteractionEventPayload,
+  SubagentNodeData,
   AuthMethodInfoData,
   AuthenticateAcpSessionMutation,
   LogoutAcpSessionMutation,
+  ForkSessionMutation,
+  UpdateSessionTitleMutation,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
+import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
@@ -65,6 +76,8 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
+import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
+import { TerminalStreamContext } from './terminal-stream-context';
 
 interface AcpMessage {
   id: string;
@@ -73,10 +86,25 @@ interface AcpMessage {
   type: string;
   content: string | Record<string, unknown>;
   metadata: string | null;
+  subagentId?: string | null;
+  subagentPath?: string[];
   createdAt: string;
 }
 
 const RESUME_TIMEOUT_MS = 30000;
+
+/** 分叉失败的用户可读文案；Agent/服务端原始错误码不直接透出 */
+const FORK_ERROR_MESSAGES: Record<string, string> = {
+  FORK_UNSUPPORTED: '当前 Agent 不支持会话分叉',
+  FORK_SOURCE_UNAVAILABLE: '分叉源会话不可用，请重试',
+  'Session not found': '分叉源会话不存在或无权访问',
+  'session is ended': '会话已结束，无法分叉',
+};
+
+function getForkErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  return FORK_ERROR_MESSAGES[message] ?? '分叉会话失败，请重试';
+}
 
 /**
  * 断连恢复后自动发送的工作流继续提示词（对齐 orchestrator FALLBACK_PROMPT 语义）：
@@ -101,6 +129,14 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
+/** controller-api `session:status.providerAccessMode` 小写值 → GraphQL `ModelAccessMode` 枚举 */
+function normalizeModelAccessMode(value: unknown): ModelAccessMode | null {
+  if (value === 'protocol') return 'PROTOCOL';
+  if (value === 'file-sync') return 'FILE_SYNC';
+  if (value === 'fallback') return 'FALLBACK';
+  return null;
+}
+
 /** 只读提示文案：各场景统一「会话记录仅供只读回看」语义（服务端 readOnlyReason 为唯一判定来源） */
 const READ_ONLY_NOTICES: Record<SessionReadOnlyReason, string> = {
   WORKSPACE_MISSING: '工作区已不存在，会话记录仅供只读回看。',
@@ -115,10 +151,15 @@ interface SessionViewProps {
   sessionId: string;
   /** 会话删除/归档后的返回列表回调（路由页用于跳转回 /sessions） */
   onDeleted?: () => void;
+  /** 分叉成功后跳转新会话（缺省整页跳转 /sessions/<id>） */
+  onForked?: (sessionId: string) => void;
 }
 
-export default function SessionView({ sessionId: id, onDeleted }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked }: SessionViewProps) {
   const [messages, setMessages] = useState<AcpMessage[]>([]);
+  // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
+  const [plans, setPlans] = useState<SessionPlanData[]>([]);
+  const [forking, setForking] = useState(false);
   const [status, setStatus] = useState<string>('connecting');
   const [sending, setSending] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -154,6 +195,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [protocolMismatch, setProtocolMismatch] = useState<{ expectedVersion: number; agentVersion: number } | null>(null);
   const [initialConfigError, setInitialConfigError] = useState<{ modeId?: string; modelId?: string; error: string; at?: string } | null>(null);
   const lastInitialConfigToastRef = useRef<string | null>(null);
+  // 模型接入方式（PRD 功能点 5）：初态取 GraphQL，SSE `providerAccessMode` 增量刷新
+  const [modelAccessMode, setModelAccessMode] = useState<ModelAccessMode | null>(null);
   const [currentModeId, setCurrentModeId] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -167,6 +210,13 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [configOptionError, setConfigOptionError] = useState<{ configId: string; error: string } | null>(null);
   const { commands: availableCommands, updateCommands } = useCommandState();
   const client = useApolloClient();
+  // 只读终端流：GraphQL 快照基线 + SSE 增量（上下文透传给消息时间线/工具卡片）
+  const terminalStream = useSessionTerminals(id);
+  const {
+    applyTerminalUpdate: applySessionTerminalUpdate,
+    applyTerminalOutput: applySessionTerminalOutput,
+    refreshTerminals: refreshSessionTerminals,
+  } = terminalStream;
 
   // 会话交互卡片（elicitation / permission）：SSE refetch 即时 + 刷新后回看
   const { data: interactionsData, refetch: refetchInteractions } = useQuery<GetSessionInteractionsQuery>(
@@ -174,6 +224,35 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     { variables: { sessionId: id }, fetchPolicy: 'cache-and-network' },
   );
   const interactions = interactionsData?.sessionInteractions ?? [];
+
+  // 原生 Subagent 子会话树（PRD 功能点 1~4）：初态 GraphQL 兜底 + SSE subagents/subagent 增量
+  const [liveSubagents, setLiveSubagents] = useState<SubagentNodeData[] | null>(null);
+  const [subagentMessageMap, setSubagentMessageMap] = useState<Record<string, AcpMessage[]>>({});
+  const [subagentDrawerOpen, setSubagentDrawerOpen] = useState(false);
+  const [activeSubagentId, setActiveSubagentId] = useState<string | null>(null);
+  const { data: subagentsData } = useQuery<GetSessionSubagentsQuery>(GET_SESSION_SUBAGENTS, {
+    variables: { sessionId: id },
+    fetchPolicy: 'cache-and-network',
+  });
+  // SSE 快照/增量优先；尚未收到 SSE 时以 GraphQL 兜底（刷新/重连完整还原）
+  const subagents = useMemo(
+    () => liveSubagents ?? subagentsData?.sessionSubagents ?? [],
+    [liveSubagents, subagentsData],
+  );
+  useEffect(() => {
+    setLiveSubagents(null);
+    setSubagentMessageMap({});
+    setSubagentDrawerOpen(false);
+    setActiveSubagentId(null);
+  }, [id]);
+  const openSubagent = useCallback((subagentId: string) => {
+    setActiveSubagentId(subagentId);
+    setSubagentDrawerOpen(true);
+  }, []);
+  const openSubagentTree = useCallback(() => {
+    setActiveSubagentId((prev) => prev ?? subagents[0]?.subagentId ?? null);
+    setSubagentDrawerOpen(true);
+  }, [subagents]);
 
   // 通知跳转定位（裁决 8）：读取 #interaction-<id>，数据到达后滚动到对应卡片
   const handledHashRef = useRef<string | null>(null);
@@ -361,6 +440,17 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   // 会话能力门控：只对「有快照 + 明确 unsupported」的入口生效（旧会话/partial 放行）
   const capabilities = useAgentCapabilities(sessionData?.session ?? null);
 
+  // 分叉来源标题（仅分叉会话）；源会话不可读时降级为「分叉自 会话」徽标
+  const forkedFromSessionId = sessionData?.session?.forkedFromSessionId ?? null;
+  const { data: forkedFromData } = useQuery<GetSessionQuery>(GET_SESSION, {
+    variables: { id: forkedFromSessionId },
+    skip: !forkedFromSessionId,
+    fetchPolicy: 'cache-first',
+  });
+  const forkedFromTitle = forkedFromSessionId
+    ? (forkedFromData?.session?.title ?? null)
+    : null;
+
   /** SSE 状态事件里的 availableModels 是 controller 原文（无来源字段）；合并时保留 GraphQL 推断结果 */
   const mergeModelSources = useCallback(
     (incoming: AgentModelInfoData[]): void => {
@@ -394,6 +484,8 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
   const [archiveSession] = useMutation(ARCHIVE_SESSION);
   const [authenticateAcpSession] = useMutation<AuthenticateAcpSessionMutation>(AUTHENTICATE_ACP_SESSION);
   const [logoutAcpSession] = useMutation<LogoutAcpSessionMutation>(LOGOUT_ACP_SESSION);
+  const [forkSessionMutation] = useMutation<ForkSessionMutation>(FORK_SESSION);
+  const [updateSessionTitleMutation] = useMutation<UpdateSessionTitleMutation>(UPDATE_SESSION_TITLE);
 
   const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
     if (!id || parts.length === 0) return;
@@ -420,6 +512,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     if (sessionData?.session && !initializedRef.current) {
       initializedRef.current = true;
       setStatus(sessionData.session.status);
+      setPlans(sessionData.session.plans ?? []);
       if (sessionData.session.modes) setModes(sessionData.session.modes as AgentModeData[]);
       if (sessionData.session.currentModeId) setCurrentModeId(sessionData.session.currentModeId);
       if (sessionData.session.availableModels) setAvailableModels(sessionData.session.availableModels as AgentModelInfoData[]);
@@ -441,8 +534,21 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     const token = localStorage.getItem('auth_token') || '';
     setSseLoading(true);
     setSseError(false);
+    /** 该连接实例是否已首次建立（浏览器自动重连会再次触发 onopen） */
+    let opened = false;
 
     const eventSource = new EventSource(`${apiBase}/api/session/${id}/stream?token=${encodeURIComponent(token)}`);
+
+    eventSource.onopen = () => {
+      setSseError(false);
+      // 断线重连：SSE 不重推终端历史，必须以服务端快照重新对齐
+      // （断线期间结束/取消的终端不能停留在「运行中」）
+      if (opened) {
+        void refreshSessionTerminals();
+      } else {
+        opened = true;
+      }
+    };
 
     eventSource.onmessage = (event) => {
       const data = JSON.parse(event.data);
@@ -450,52 +556,114 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         setMessages(data.data);
         setHasMore(data.data.length >= 25);
         setSseLoading(false);
+      } else if (data.type === 'subagents') {
+        // 初态全量树快照（恒发；空数组 = 无原生子会话 → 启发式降级）
+        setLiveSubagents(Array.isArray(data.data) ? (data.data as SubagentNodeData[]) : []);
+      } else if (data.type === 'subagent') {
+        const node = data.data as SubagentNodeData;
+        if (node?.subagentId) {
+          setLiveSubagents((prev) => {
+            const base = prev ?? [];
+            const idx = base.findIndex((item) => item.subagentId === node.subagentId);
+            if (idx >= 0) {
+              const next = [...base];
+              next[idx] = { ...next[idx], ...node };
+              return next;
+            }
+            return [...base, node];
+          });
+        }
       } else if (data.type === 'message') {
         setSseLoading(false);
-        setMessages((prev) => {
-          const idx = prev.findIndex((m) => m.id === data.data.id);
-          if (idx >= 0) {
-            const next = [...prev];
-            next[idx] = data.data;
-            return next;
+        const incoming = data.data as AcpMessage;
+        if (incoming.subagentId) {
+          // 子会话消息按 subagentId 归档，绝不混入主对话流（PRD 功能点 2）
+          setSubagentMessageMap((prev) => {
+            const list = prev[incoming.subagentId as string] ?? [];
+            const idx = list.findIndex((m) => m.id === incoming.id);
+            if (idx >= 0) {
+              const next = [...list];
+              next[idx] = incoming;
+              return { ...prev, [incoming.subagentId as string]: next };
+            }
+            return { ...prev, [incoming.subagentId as string]: [...list, incoming] };
+          });
+        } else {
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === incoming.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = incoming;
+              return next;
+            }
+            return [...prev, incoming];
+          });
+          if (incoming.direction === 'output') {
+            setSending(false);
           }
-          return [...prev, data.data];
-        });
-        if (data.data.direction === 'output') {
-          setSending(false);
-        }
-        try {
-          const content = JSON.parse(data.data.content);
-          if (content.sessionUpdate === 'config_option_update' || content.sessionUpdate === 'current_mode_update') {
-            lastMessageIsSettingUpdateRef.current = true;
-            if (content.configOptions != null) {
-              const configOptions = content.configOptions;
-              setConfigOptions(configOptions);
-              for (const opt of configOptions) {
-                const value = opt.value ?? opt.currentValue;
-                if (opt.id === 'mode' && value) {
-                  setCurrentModeId(value);
-                } else if (opt.id === 'model' && value) {
-                  setCurrentModelId(value);
+          try {
+            const content = JSON.parse(incoming.content as string);
+            if (content.sessionUpdate === 'config_option_update' || content.sessionUpdate === 'current_mode_update') {
+              lastMessageIsSettingUpdateRef.current = true;
+              if (content.configOptions != null) {
+                const configOptions = content.configOptions;
+                setConfigOptions(configOptions);
+                for (const opt of configOptions) {
+                  const value = opt.value ?? opt.currentValue;
+                  if (opt.id === 'mode' && value) {
+                    setCurrentModeId(value);
+                  } else if (opt.id === 'model' && value) {
+                    setCurrentModelId(value);
+                  }
                 }
               }
+            } else if (content.sessionUpdate === 'available_commands_update') {
+              lastMessageIsSettingUpdateRef.current = true;
+              const commands = content.availableCommands ?? [];
+              updateCommands(commands.map((cmd: { name: string; description?: string }) => ({
+                name: cmd.name,
+                description: cmd.description,
+              })));
+            } else {
+              lastMessageIsSettingUpdateRef.current = false;
             }
-          } else if (content.sessionUpdate === 'available_commands_update') {
-            lastMessageIsSettingUpdateRef.current = true;
-            const commands = content.availableCommands ?? [];
-            updateCommands(commands.map((cmd: { name: string; description?: string }) => ({
-              name: cmd.name,
-              description: cmd.description,
-            })));
-          } else {
-            lastMessageIsSettingUpdateRef.current = false;
-          }
-        } catch { /* ignore parse errors */ }
+          } catch { /* ignore parse errors */ }
+        }
+      } else if (data.type === 'terminal:update') {
+        // 只读终端状态全量快照：状态徽标/退出信息/可取消性/取消态实时归并
+        const terminal = data.data?.terminal;
+        if (terminal?.terminalId) {
+          void applySessionTerminalUpdate(terminal);
+        }
+      } else if (data.type === 'terminal:output') {
+        // 增量输出批次（base64 块 + seq）：按水位去重追加，缺口以快照重建
+        const payload = data.data as SessionTerminalOutputPayload | undefined;
+        if (payload?.terminalId) {
+          void applySessionTerminalOutput(payload);
+        }
       } else if (data.type === 'status') {
         const nextStatus: string = data.data.status;
+        // 订阅建立晚于 session_info_update 时，服务端 status 快照携带最新 title，补一次缓存更新
+        if (typeof data.data.title === 'string' && data.data.title) {
+          client.cache.updateQuery<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => (previous?.session ? { ...previous, session: { ...previous.session, title: data.data.title } } : previous),
+          );
+        }
         const previousStatus = lastSseStatusRef.current;
         lastSseStatusRef.current = nextStatus;
         setStatus(nextStatus);
+        // 模型接入方式增量刷新（回退/恢复时同步更新）：写回 GET_SESSION 缓存，能力清单标识与提示共用同一来源
+        const providerAccessMode = normalizeModelAccessMode(data.data.providerAccessMode);
+        if (providerAccessMode) {
+          setModelAccessMode(providerAccessMode);
+          client.cache?.updateQuery?.<GetSessionQuery>(
+            { query: GET_SESSION, variables: { id } },
+            (previous) => (previous?.session
+              ? { ...previous, session: { ...previous.session, modelAccessMode: providerAccessMode } }
+              : previous),
+          );
+        }
         // 本次恢复链路的状态推进 = 会话已重新可用：立即放行只读并重拉服务端权威值，
         // 避免恢复成功后仍隐藏输入框、只读提示与「继续」入口不消失（PRD 功能点 3）。
         if (
@@ -565,6 +733,26 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
             (previous) => (previous?.session ? { ...previous, session: { ...previous.session, title } } : previous),
           );
         }
+      } else if (data.type === 'plan:changed') {
+        // 计划新增/更新：SessionPlan 全量状态原位替换（不闪烁、实时与刷新一致）
+        const plan = data.data?.plan as SessionPlanData | undefined;
+        if (plan?.planId) {
+          setPlans((prev) => {
+            const index = prev.findIndex((item) => item.planId === plan.planId);
+            if (index >= 0) {
+              const next = [...prev];
+              next[index] = plan;
+              return next;
+            }
+            return [...prev, plan];
+          });
+        }
+      } else if (data.type === 'plan:removed') {
+        // 计划移除：幂等收敛（未知 planId 无副作用）
+        const planId = typeof data.data?.planId === 'string' ? data.data.planId : '';
+        if (planId) {
+          setPlans((prev) => prev.filter((item) => item.planId !== planId));
+        }
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
       } else if (data.type === 'model:changed') {
@@ -600,7 +788,7 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -622,6 +810,23 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
       description: actualParts.length ? actualParts.join('，') : undefined,
     });
   }, [initialConfigError, modes, currentModeId, availableModels, currentModelId]);
+
+  // 模型接入方式：GraphQL 快照/refetch 的非空值同步到本地；不用 `?? null` 覆盖，
+  // 避免旧会话快照/加载中把已由 SSE 增量收敛的值抹掉。
+  useEffect(() => {
+    const mode = sessionData?.session?.modelAccessMode;
+    if (mode) setModelAccessMode(mode);
+  }, [sessionData?.session?.modelAccessMode]);
+
+  // 模型接入方式回退提示（PRD 3.4/3.5）：仅在接入方式「进入」FALLBACK 时提示一次。
+  // 去重依赖状态转移语义：重复 SSE 同值不触发 re-render / effect 重跑；
+  // 恢复为其它接入方式后再次回退属于新的回退事件，会重新提示。
+  useEffect(() => {
+    if (modelAccessMode !== 'FALLBACK') return;
+    toast.warning('模型接入已回退到传统配置同步', {
+      description: '标准协议注入未生效，会话仍可正常使用；可在能力清单查看接入方式。',
+    });
+  }, [modelAccessMode]);
 
   // Resume timeout protection
   useEffect(() => {
@@ -951,6 +1156,65 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
     }
   };
 
+  const handleForkSession = async () => {
+    if (!id || forking) return;
+    setForking(true);
+    try {
+      const { data } = await forkSessionMutation({
+        variables: { input: { sessionId: id } },
+        // 新分叉会话需即时出现在侧边栏（首页聚合为列表唯一数据源）
+        refetchQueries: [{ query: HOME_OVERVIEW }],
+      });
+      const newSessionId = data?.forkSession?.session?.id;
+      if (!newSessionId) return;
+      toast.success('已创建分叉会话');
+      if (onForked) {
+        onForked(newSessionId);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(`/sessions/${newSessionId}`);
+      }
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to fork session');
+      toast.error(getForkErrorMessage(error));
+    } finally {
+      setForking(false);
+    }
+  };
+
+  /**
+   * 顶栏就地改名：平台即时生效，返回 Agent 归一化后的标题（可能被 trim/截断）。
+   * 同步失败不阻断平台改名（后端仅告警），因此 syncedToAgent=false 不视为错误。
+   */
+  const handleRenameTitle = async (title: string): Promise<{ title: string; syncedToAgent: boolean } | null> => {
+    if (!id) return null;
+    const { data } = await updateSessionTitleMutation({
+      variables: { input: { sessionId: id, title } },
+      // 侧边栏会话列表唯一数据源为首页聚合（15s 轮询），改名后主动刷新保证即时一致
+      refetchQueries: [{ query: HOME_OVERVIEW }, { query: GET_SESSIONS }],
+    });
+    const payload = data?.updateSessionTitle;
+    if (!payload?.session) return null;
+    client.cache.updateQuery<GetSessionQuery>(
+      { query: GET_SESSION, variables: { id } },
+      (previous) => (previous?.session
+        ? { ...previous, session: { ...previous.session, title: payload.session.title } }
+        : previous),
+    );
+    // 会话列表即时反映改名（顶栏由 GET_SESSION 收敛，列表由 GET_SESSIONS 收敛）
+    client.cache.updateQuery<GetSessionsQuery>(
+      { query: GET_SESSIONS },
+      (previous) => (previous?.sessions
+        ? {
+            ...previous,
+            sessions: previous.sessions.map((item) => (
+              item.id === id ? { ...item, title: payload.session.title } : item
+            )),
+          }
+        : previous),
+    );
+    return { title: payload.session.title ?? title, syncedToAgent: payload.syncedToAgent };
+  };
+
   return (
     <div
       className="flex h-full min-h-0 min-w-0 flex-col"
@@ -1005,6 +1269,11 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         onAuthenticate={handleAuthenticate}
         onArchiveToggle={isWorkflowNodeSession ? undefined : handleArchiveToggle}
         archiving={archiving}
+        onRenameTitle={readOnly ? undefined : handleRenameTitle}
+        onFork={readOnly || isWorkflowNodeSession ? undefined : handleForkSession}
+        forking={forking}
+        forkedFromSessionId={forkedFromSessionId}
+        forkedFromTitle={forkedFromTitle}
         splitMode={splitMode}
         onSplitModeChange={handleSplitModeChange}
         live={live}
@@ -1041,16 +1310,32 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
         data-testid="session-split-body"
       >
         <div className="flex min-h-0 min-w-0 flex-col">
-          <MessageList
-            messages={messages}
-            interactions={interactions}
-            onInteractionResponded={() => void refetchInteractions()}
-            sseLoading={sseLoading}
-            sseError={sseError}
-            hasMore={hasMore}
-            onLoadMore={handleLoadMore}
-            loadingMore={loadingMore}
-          />
+          <TerminalStreamContext.Provider
+            value={{
+              terminals: terminalStream.terminals,
+              getBuffer: terminalStream.getBuffer,
+              onCancel: readOnly ? undefined : terminalStream.cancelTerminal,
+              canceling: terminalStream.canceling,
+              cancelErrors: terminalStream.cancelErrors,
+            }}
+          >
+            <MessageList
+              messages={messages}
+              plans={plans}
+              interactions={interactions}
+              onInteractionResponded={() => void refetchInteractions()}
+              subagentNodes={subagents}
+              currentSubagentId={null}
+              onSubagentDrilldown={openSubagent}
+              onOpenSubagentTree={openSubagentTree}
+              onInteractionOpenSubagent={openSubagent}
+              sseLoading={sseLoading}
+              sseError={sseError}
+              hasMore={hasMore}
+              onLoadMore={handleLoadMore}
+              loadingMore={loadingMore}
+            />
+          </TerminalStreamContext.Provider>
           {!readOnly && (
             <InputBox
               sessionId={id}
@@ -1085,6 +1370,15 @@ export default function SessionView({ sessionId: id, onDeleted }: SessionViewPro
           </div>
         )}
       </div>
+      <SubagentDrilldownPanel
+        sessionId={id}
+        nodes={subagents}
+        open={subagentDrawerOpen}
+        onOpenChange={setSubagentDrawerOpen}
+        activeSubagentId={activeSubagentId}
+        onActiveChange={setActiveSubagentId}
+        liveMessages={subagentMessageMap}
+      />
       <ResumeConfirmDialog
         open={resumeConfirmOpen}
         onOpenChange={setResumeConfirmOpen}

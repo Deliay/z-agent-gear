@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { CloudHost } from '../models/cloud-host.js';
+import { Session } from '../models/session.js';
 import { apiKeyService, type VerifiedApiKey } from '../services/billing/api-key-service.js';
 import { isCloudHostOwnedBy } from '../services/billing/cloud-host-ownership.js';
 import { clientIpFromNode } from './client-ip.js';
@@ -82,6 +83,32 @@ async function isCloudHostKeyUsable(verified: VerifiedApiKey): Promise<boolean> 
   return isCloudHostOwnedBy(host, verified.ownerType, verified.ownerId);
 }
 
+/**
+ * `scope=session`（会话级网关代理 Token）实时可用性：
+ * - 有 `sessionId`，且历史遗留/固定 `expiresAt` 未过期；
+ * - 会话存在、未终态（`status !== 'ended'` 且 `endedAt` 为空）；
+ * - 归属一致：tenant Key 比对 `tenantId`，其余比对 `userId`（admin_user 保留管理豁免）。
+ */
+async function isSessionKeyUsable(verified: VerifiedApiKey): Promise<boolean> {
+  if (verified.scope !== 'session') return true;
+  if (!verified.sessionId || !mongoose.isValidObjectId(verified.sessionId)) return false;
+  if (verified.expiresAt && verified.expiresAt.getTime() <= Date.now()) return false;
+  const session = await Session.findById(verified.sessionId)
+    .select({ status: 1, endedAt: 1, userId: 1, tenantId: 1 })
+    .lean<{
+      status?: string;
+      endedAt?: Date | null;
+      userId?: unknown;
+      tenantId?: unknown;
+    } | null>();
+  if (!session || session.endedAt) return false;
+  if (session.status === 'ended' || (session.status as string) === 'removed') return false;
+  if (verified.ownerType === 'admin_user') return true;
+  const scoped =
+    verified.ownerType === 'tenant' ? session.tenantId : session.userId;
+  return String(scoped ?? '') === verified.ownerId;
+}
+
 /** `Authorization: Bearer zag_sk_<hex>` → 校验 API Key 并注入 `billing`。 */
 export async function billingKeyAuth(
   req: Request,
@@ -112,6 +139,11 @@ export async function billingKeyAuth(
   }
   // B9：云电脑 Key 实时失效（过期 / 宿主不存在 / 已删除 / 非 RUNNING）。
   if (!(await isCloudHostKeyUsable(verified))) {
+    rejectInvalidApiKey(res, source, 'API Key 无效或已失效');
+    return;
+  }
+  // 会话级 Key 实时失效（过期 / 会话终态 / 归属不符）。
+  if (!(await isSessionKeyUsable(verified))) {
     rejectInvalidApiKey(res, source, 'API Key 无效或已失效');
     return;
   }

@@ -4,6 +4,9 @@ import { resolve } from 'node:path';
 import { Kind, parse, print } from 'graphql';
 import { sessionTypeDefs } from './session.js';
 import { Session } from '../../models/session.js';
+import { SubagentNode } from '../../models/subagent-node.js';
+import { SessionInteraction } from '../../models/session-interaction.js';
+import { AcpMessage } from '../../models/acp-message.js';
 
 /**
  * 契约 ↔ 实现枚举对齐（无 mock）：
@@ -24,6 +27,45 @@ function contractAcpServerTypes(): string[] {
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
 }
+
+describe('SessionTerminal 契约对齐（Issue #682）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  it('契约包含 SessionTerminal 类型、三枚举与查询/取消字段', () => {
+    for (const token of [
+      'type SessionTerminal',
+      'type CancelSessionTerminalPayload',
+      'enum SessionTerminalStatus',
+      'enum SessionTerminalCancelState',
+      'enum SessionTerminalCancelErrorCode',
+      'sessionTerminals(sessionId: ID!): [SessionTerminal!]!',
+      'cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!',
+    ]) {
+      expect(contract).toContain(token);
+    }
+  });
+
+  it('agent-api 手写 schema 与契约同现', () => {
+    const document = parse(sessionTypeDefs);
+    const names = document.definitions
+      .filter((definition) => 'name' in definition && definition.name)
+      .map((definition) => (definition as { name: { value: string } }).name.value);
+    for (const name of [
+      'SessionTerminal',
+      'CancelSessionTerminalPayload',
+      'SessionTerminalStatus',
+      'SessionTerminalCancelState',
+      'SessionTerminalCancelErrorCode',
+    ]) {
+      expect(names).toContain(name);
+    }
+    expect(sessionTypeDefs).toContain('sessionTerminals(sessionId: ID!): [SessionTerminal!]!');
+    expect(sessionTypeDefs).toContain('cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!');
+  });
+});
 
 describe('AcpServerType 枚举契约对齐', () => {
   it('contracts/agent-session.graphql 含 deepseek_harness', () => {
@@ -48,6 +90,36 @@ describe('AcpServerType 枚举契约对齐', () => {
     const path = Session.schema.path('acpServerType') as unknown as { enumValues: string[] };
     expect(path.enumValues).toContain('deepseek_harness');
     expect([...path.enumValues].sort()).toEqual([...contractAcpServerTypes()].sort());
+  });
+});
+
+describe('ModelAccessMode 双写守卫（T-PRVSCHEMA1）', () => {
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) => entry.kind === Kind.ENUM_TYPE_DEFINITION && (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  it('契约与手写 schema 的 ModelAccessMode 枚举逐项一致', () => {
+    const contract = enumValues(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+      'ModelAccessMode',
+    );
+    expect(contract).toEqual(['PROTOCOL', 'FILE_SYNC', 'FALLBACK']);
+    expect(enumValues(sessionTypeDefs, 'ModelAccessMode')).toEqual(contract);
+  });
+
+  it('Session.modelAccessMode 在契约与手写 schema 双向同现', () => {
+    const contract = readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8');
+    expect(contract).toMatch(/modelAccessMode:\s*ModelAccessMode/);
+    expect(sessionTypeDefs).toMatch(/modelAccessMode:\s*ModelAccessMode/);
+    const path = Session.schema.path('modelAccessMode') as unknown as { enumValues: string[] };
+    expect([...path.enumValues].sort()).toEqual(['fallback', 'file-sync', 'protocol']);
   });
 });
 
@@ -246,5 +318,210 @@ describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 
     const field = fields.find((entry) => entry.name.value === 'additionalDirectories');
     expect(field).toBeDefined();
     expect(print(field!.type as never)).toBe('[String!]');
+  });
+});
+
+describe('原生 Subagent 子会话树契约双写守卫（T-SAGSCHEMA1）', () => {
+  const contractSdl = () =>
+    parse(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+
+  function typeFields(document: ReturnType<typeof parse>, typeName: string) {
+    const definition = document.definitions.find(
+      (item) =>
+        (item.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          item.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        item.name.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    return new Map(
+      (
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? []
+      ).map((field) => [field.name.value, field]),
+    );
+  }
+
+  function queryField(document: ReturnType<typeof parse>, name: string) {
+    const definitions = document.definitions.filter(
+      (item) =>
+        (item.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          item.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        item.name.value === 'Query',
+    );
+    for (const definition of definitions) {
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      const field = fields.find((entry) => entry.name.value === name);
+      if (field) return field;
+    }
+    return undefined;
+  }
+
+  function enumValues(document: ReturnType<typeof parse>, name: string) {
+    const definition = document.definitions.find(
+      (item) => item.kind === Kind.ENUM_TYPE_DEFINITION && item.name.value === name,
+    );
+    expect(definition).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  it('SubagentState 枚举与 SubagentNode 字段契约/手写双向一致', () => {
+    expect(enumValues(contractSdl(), 'SubagentState')).toEqual(
+      enumValues(parse(sessionTypeDefs), 'SubagentState'),
+    );
+    const contract = typeFields(contractSdl(), 'SubagentNode');
+    const schema = typeFields(parse(sessionTypeDefs), 'SubagentNode');
+    expect([...schema.keys()].sort()).toEqual([...contract.keys()].sort());
+    for (const [name, field] of contract) {
+      expect(print(schema.get(name)!.type as never)).toBe(print(field.type as never));
+    }
+  });
+
+  it('sessionSubagents 与 sessionMessages(subagentId) 契约/手写双向一致', () => {
+    for (const document of [contractSdl(), parse(sessionTypeDefs)]) {
+      const subagents = queryField(document, 'sessionSubagents');
+      expect(subagents).toBeDefined();
+      expect(print(subagents!.type as never)).toBe('[SubagentNode!]!');
+      const messages = queryField(document, 'sessionMessages');
+      const arg = messages?.arguments?.find((entry) => entry.name.value === 'subagentId');
+      expect(arg).toBeDefined();
+      expect(print(arg!.type as never)).toBe('String');
+    }
+  });
+
+  it('AcpMessage / SessionInteraction 增量字段契约、手写 schema 与 Mongoose 模型三方同现', () => {
+    for (const document of [contractSdl(), parse(sessionTypeDefs)]) {
+      const message = typeFields(document, 'AcpMessage');
+      expect(print(message.get('subagentId')!.type as never)).toBe('String');
+      expect(print(message.get('subagentPath')!.type as never)).toBe('[String!]!');
+      const interaction = typeFields(document, 'SessionInteraction');
+      expect(print(interaction.get('subagentId')!.type as never)).toBe('String');
+    }
+    expect(SubagentNode.schema.path('subagentId')).toBeDefined();
+    expect(SubagentNode.schema.path('path')).toBeDefined();
+    expect(SessionInteraction.schema.path('subagentId')).toBeDefined();
+  });
+});
+
+describe('ACP 会话体验增强契约双写守卫（T-SXPSCH1，先红）', () => {
+  const contractSource = () =>
+    readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8');
+
+  const contractSdl = () => parse(contractSource());
+
+  function mutationFieldsOf(document: ReturnType<typeof parse>) {
+    const merged = new Map<string, { name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }>();
+    for (const definition of document.definitions) {
+      const isMutation =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Mutation';
+      if (!isMutation) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) merged.set(field.name.value, field);
+    }
+    return merged;
+  }
+
+  function describeFieldOf(field: { type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }) {
+    const args = (field.arguments ?? [])
+      .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+      .join(', ');
+    return `${print(field.type as never)}(${args})`;
+  }
+
+  function enumNames(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition, `enum ${name}`).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  function objectFieldNames(source: string, typeName: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        (entry.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          entry.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION) &&
+        (entry as { name?: { value: string } }).name?.value === typeName,
+    );
+    expect(definition, `type ${typeName}`).toBeDefined();
+    return (
+      ((definition as { fields?: Array<{ name: { value: string } }> }).fields ?? []) as Array<{
+        name: { value: string };
+      }>
+    ).map((field) => field.name.value);
+  }
+
+  it('AcpMessageType：契约含 compaction/notice，手写 schema 与契约逐项一致', () => {
+    const contract = enumNames(contractSource(), 'AcpMessageType');
+    expect(contract).toContain('compaction');
+    expect(contract).toContain('notice');
+    expect(contract).toContain('plan');
+    expect(enumNames(sessionTypeDefs, 'AcpMessageType')).toEqual(contract);
+  });
+
+  it('AcpMessage Mongoose type 枚举与契约 AcpMessageType 一致（含 compaction/notice/permission_request）', () => {
+    const path = AcpMessage.schema.path('type') as unknown as { enumValues: string[] };
+    expect(path.enumValues).toContain('compaction');
+    expect(path.enumValues).toContain('notice');
+    expect(path.enumValues).toContain('permission_request');
+    expect([...path.enumValues].sort()).toEqual([...enumNames(contractSource(), 'AcpMessageType')].sort());
+  });
+
+  it('SessionPlanType 与 SessionPlan 字段契约 ↔ 手写 schema 一致', () => {
+    expect(enumNames(sessionTypeDefs, 'SessionPlanType')).toEqual(
+      enumNames(contractSource(), 'SessionPlanType'),
+    );
+    expect([...objectFieldNames(sessionTypeDefs, 'SessionPlan')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'SessionPlan')].sort(),
+    );
+    expect([...objectFieldNames(sessionTypeDefs, 'SessionPlanEntry')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'SessionPlanEntry')].sort(),
+    );
+  });
+
+  it('Session.plans/forkedFromSessionId/systemPrompt 双向同现', () => {
+    const contract = contractSource();
+    for (const field of ['plans', 'forkedFromSessionId', 'systemPrompt']) {
+      expect(contract).toMatch(new RegExp(`\\b${field}:`));
+      expect(sessionTypeDefs).toMatch(new RegExp(`\\b${field}:`));
+      expect(objectFieldNames(sessionTypeDefs, 'Session')).toContain(field);
+    }
+    expect(objectFieldNames(sessionTypeDefs, 'Session')).toContain('plans');
+  });
+
+  it('CreateSessionInput.systemPrompt 双向同现', () => {
+    expect(objectFieldNames(contractSource(), 'CreateSessionInput')).toContain('systemPrompt');
+    expect(objectFieldNames(sessionTypeDefs, 'CreateSessionInput')).toContain('systemPrompt');
+  });
+
+  it('forkSession / updateSessionTitle Mutation 与 Payload 契约 ↔ 手写 schema 一致', () => {
+    const contractMutations = mutationFieldsOf(contractSdl());
+    const schemaMutations = mutationFieldsOf(parse(sessionTypeDefs));
+    for (const name of ['forkSession', 'updateSessionTitle']) {
+      expect(contractMutations.has(name), name).toBe(true);
+      expect(schemaMutations.has(name), name).toBe(true);
+      expect(describeFieldOf(schemaMutations.get(name)!)).toBe(describeFieldOf(contractMutations.get(name)!));
+    }
+    expect([...objectFieldNames(sessionTypeDefs, 'ForkSessionPayload')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'ForkSessionPayload')].sort(),
+    );
+    expect([...objectFieldNames(sessionTypeDefs, 'UpdateSessionTitlePayload')].sort()).toEqual(
+      [...objectFieldNames(contractSource(), 'UpdateSessionTitlePayload')].sort(),
+    );
   });
 });

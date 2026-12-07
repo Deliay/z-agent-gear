@@ -62,7 +62,7 @@ const COMPLETE_HUMAN_NODE = `
 const FAIL_NODE = `
   mutation FailNode($instanceId: ID!, $nodeId: ID!, $reason: String) {
     failNode(instanceId: $instanceId, nodeId: $nodeId, reason: $reason) {
-      id nodeKey name status retryCount nextRetryAt retryPhase
+      id nodeKey name status retryCount nextRetryAt
       failInfo { reason source at }
     }
   }
@@ -72,7 +72,7 @@ const WORKFLOW_INSTANCE_QUERY = `
   query WorkflowInstance($id: ID!) {
     workflowInstance(id: $id) {
       id name currentNodeNames
-      nodes { id nodeKey name status sessionId retryCount nextRetryAt retryPhase failInfo { reason source at } }
+      nodes { id nodeKey name status sessionId retryCount nextRetryAt failInfo { reason source at } }
     }
   }
 `;
@@ -238,7 +238,6 @@ async function getInstance(token: string, id: string) {
       sessionId: string | null;
       retryCount: number;
       nextRetryAt: string | null;
-      retryPhase: string | null;
       failInfo: { reason: string; source: string } | null;
     }>;
   };
@@ -409,7 +408,6 @@ describe.skipIf(!HAS_MONGO)('Workflow Node Manual Fail API (T-MNF-API1~3)', () =
     expect(exec.status).toBe('FAILED');
     expect(exec.failInfo).toMatchObject({ source: 'MANUAL', reason: '人工标记失败' });
     expect(exec.nextRetryAt).toBeNull();
-    expect(exec.retryPhase).toBeNull();
     const after = inst.nodes.find((n) => n.nodeKey === 'after')!;
     expect(after.status).toBe('INITIALIZING');
     expect(after.id).toBe(afterNodeId);
@@ -419,6 +417,8 @@ describe.skipIf(!HAS_MONGO)('Workflow Node Manual Fail API (T-MNF-API1~3)', () =
     const dbNode = (doc!.nodes as Array<Record<string, any>>).find((n) => n.nodeId === nodeId)!;
     expect(dbNode.status).toBe('FAILED');
     expect(dbNode.failInfo).toMatchObject({ source: 'MANUAL' });
+    // retryPhase 是内部排期字段，不在 GraphQL 契约中；直读 DB 复核已清空
+    expect(dbNode.retryPhase ?? null).toBeNull();
   }, 90_000);
 
   it('T-MNF-API2 拒绝矩阵逐字透出（他人/HUMAN/DONE/控制器离线）', async () => {
@@ -495,6 +495,9 @@ describe.skipIf(!HAS_MONGO)('Workflow Node Manual Fail API (T-MNF-API1~3)', () =
     expect(exec.status).toBe('FAILED');
     expect(exec.retryCount).toBe(3);
     expect(exec.nextRetryAt).toBeNull();
-    expect(exec.retryPhase).toBeNull();
+    // retryPhase 为内部排期字段（不在 GraphQL 契约）：直读 DB 复核 fail 后已清空
+    const doc = await workflowInstances().findOne({ _id: new mongoose.Types.ObjectId(instanceId) });
+    const dbNode = (doc!.nodes as Array<Record<string, any>>).find((n) => n.nodeId === nodeId)!;
+    expect(dbNode.retryPhase ?? null).toBeNull();
   }, 120_000);
 });

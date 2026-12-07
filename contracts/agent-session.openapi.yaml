@@ -18,9 +18,15 @@ paths:
 
         连接建立后：
         1. 立即返回最近最多 25 条历史消息（`history` 事件）
-        2. 后续有新消息时实时推送（`message` 事件）
-        3. 每 30s 发送心跳保活（`heartbeat` 事件）
-        4. Session 状态变更时推送（`status` 事件）
+        2. 依次推送 `status` 与子会话树快照 `subagents`（恒发，空数组表示无原生子会话）
+        3. 后续有新消息时实时推送（`message` 事件，携带 `subagentId` / `subagentPath`）
+        4. 子会话节点状态变更时推送（`subagent` 事件）
+        5. Session 状态变更时推送（`status` 事件）
+        6. 每 30s 发送心跳保活（`heartbeat` 事件）
+
+        `history` 口径：最近 25 条 `AcpMessage`（`type` 含 `compaction` / `notice`，前端按
+        `content.sessionUpdate` 分派）。历史 `type='plan'` 文档原样回放但**不解析不渲染**；
+        计划展示唯一来源为 GraphQL `Session.plans`（会话页刷新直读，不依赖历史加载）。
       tags:
         - Session SSE
       parameters:
@@ -46,7 +52,22 @@ paths:
                 message:
                   summary: 新消息（实时推送）
                   value: |
-                    data: {"type":"message","data":{"id":"msg_2","sessionId":"sess_1","direction":"output","type":"text","content":"How can I help?","createdAt":"2026-05-18T10:00:01Z"}}
+                    data: {"type":"message","data":{"id":"msg_2","sessionId":"sess_1","direction":"output","type":"text","content":"How can I help?","subagentId":null,"subagentPath":[],"createdAt":"2026-05-18T10:00:01Z"}}
+
+                message_subagent:
+                  summary: 子会话消息（携带归属）
+                  value: |
+                    data: {"type":"message","data":{"id":"msg_3","sessionId":"sess_1","direction":"output","type":"text","content":"child output","subagentId":"sub-1","subagentPath":["sub-1"],"createdAt":"2026-05-18T10:00:02Z"}}
+
+                subagents:
+                  summary: 子会话树初态快照（恒发）
+                  value: |
+                    data: {"type":"subagents","data":[{"id":"node_1","sessionId":"sess_1","subagentId":"sub-1","parentSubagentId":null,"path":["sub-1"],"title":"子会话","description":null,"state":"running","stopReason":null,"cancelSupported":true,"toolCallId":"tc-1","startedAt":"2026-05-18T10:00:00Z","endedAt":null,"updatedAt":"2026-05-18T10:00:00Z"}]}
+
+                subagent:
+                  summary: 子会话节点增量快照
+                  value: |
+                    data: {"type":"subagent","data":{"id":"node_1","sessionId":"sess_1","subagentId":"sub-1","parentSubagentId":null,"path":["sub-1"],"title":"子会话","description":null,"state":"idle","stopReason":"end_turn","cancelSupported":true,"toolCallId":"tc-1","startedAt":"2026-05-18T10:00:00Z","endedAt":"2026-05-18T10:01:00Z","updatedAt":"2026-05-18T10:01:00Z"}}
 
                 status:
                   summary: 状态变更
@@ -57,6 +78,21 @@ paths:
                   summary: 恢复失败
                   value: |
                     data: {"type":"status","data":{"sessionId":"sess_1","status":"ended","error":"CONTROLLER_OFFLINE"}}
+
+                plan_changed:
+                  summary: 计划新增/更新（SessionPlan 全量状态，前端原位替换）
+                  description: |
+                    会话计划独立存储（sessionplans，`{sessionId, planId}` 唯一）变更时推送。
+                    载荷为 `SessionPlan` 全量快照，前端按 `planId` 原位替换，不依赖历史消息加载。
+                  value: |
+                    data: {"type":"plan:changed","data":{"sessionId":"sess_1","plan":{"planId":"default","planType":"ITEMS","entries":[{"content":"实现后端","priority":"high","status":"in_progress"}],"content":null,"path":null,"updatedAt":"2026-12-05T12:00:00.000Z"}}}
+
+                plan_removed:
+                  summary: 计划移除（幂等）
+                  description: |
+                    `plan_removed` 归一后推送；前端按 `planId` 平滑收敛。未知 `planId` 不推送。
+                  value: |
+                    data: {"type":"plan:removed","data":{"sessionId":"sess_1","planId":"plan-a"}}
 
                 config_changed:
                   summary: 会话配置项变更
@@ -202,15 +238,27 @@ components:
           enum: [input, output]
         type:
           type: string
-          enum: [text, image, tool_call, tool_result, plan, error]
+          enum: [text, image, tool_call, tool_result, plan, error, compaction, notice]
+          description: |
+            消息类型。计划不再写入消息流（历史 `plan` 文档保留但不解析不渲染，前端经
+            GraphQL `Session.plans` 刷新直读）；`compaction`/`notice` 按 `content.sessionUpdate`
+            分派到专属卡片，不进入助手文本渲染。
         content:
           type: string
+          description: |
+            ACP SessionUpdate 的 JSON 序列化。`compaction` 为稳定键快照
+            （`sessionUpdate:'compaction_update'`、`compactionId`、`status`、`summary`、`error`、`raw`）；
+            `notice` 为 `sessionUpdate:'notice'`、`severity`、`title`、`description`、`raw`。
         metadata:
           type: object
           properties:
             toolName:
               type: string
             status:
+              type: string
+            compactionId:
+              type: string
+            severity:
               type: string
         createdAt:
           type: string

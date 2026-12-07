@@ -79,7 +79,7 @@ describe('agent-api billing resolvers 错误映射（P2/C2）', () => {
     await expectCode(billingResolvers.Query.myBillingInvoices(null, {}, context()), 'INVALID_ARGUMENT');
   });
 
-  it('B-3: myBillingApiKeys 过滤 scope=cloud_host 运行 Key（费用中心只展示 account Key）', async () => {
+  it('B-3/P2-3: myBillingApiKeys 过滤 cloud_host 与 session 运行 Key（费用中心只展示 account Key）', async () => {
     client.listApiKeys.mockResolvedValue([
       {
         id: 'acc-key',
@@ -99,6 +99,18 @@ describe('agent-api billing resolvers 错误映射（P2/C2）', () => {
         status: 'active',
         scope: 'cloud_host',
         cloudHostId: 'host-1',
+        expiresAt: '2026-10-21T00:00:00.000Z',
+        lastUsedAt: null,
+        createdAt: '2026-10-20T00:00:00.000Z',
+      },
+      {
+        // #685：会话级网关代理 Token 生命周期由会话编排管理，不得出现在用户可管理列表
+        id: 'session-key',
+        name: 'session:sess-1',
+        keyPrefix: 'zag_sk_sessaaaaa',
+        status: 'active',
+        scope: 'session',
+        cloudHostId: null,
         expiresAt: '2026-10-21T00:00:00.000Z',
         lastUsedAt: null,
         createdAt: '2026-10-20T00:00:00.000Z',

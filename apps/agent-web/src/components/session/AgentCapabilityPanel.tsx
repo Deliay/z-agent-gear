@@ -1,4 +1,4 @@
-import type { AgentFeatureStatus, SessionData } from '../../graphql/types';
+import type { AgentFeatureStatus, ModelAccessMode, SessionData } from '../../graphql/types';
 import { useAgentCapabilities } from '../../hooks/useAgentCapabilities';
 import { AGENT_FEATURE_ORDER } from '../../constants/agentFeatures';
 import {
@@ -15,6 +15,8 @@ const FEATURE_LABELS: Record<string, string> = {
   'session.list': '历史会话列表',
   'session.delete': '历史会话删除',
   'session.fork': '会话分叉（Fork）',
+  'session.setTitle': '会话标题同步',
+  'session.systemPrompt': '系统提示词注入',
   'session.additionalDirectories': '附加工作目录',
   'prompt.image': '图片输入',
   'prompt.audio': '音频输入',
@@ -29,6 +31,9 @@ const FEATURE_LABELS: Record<string, string> = {
   commands: '命令集（斜杠命令）',
   'elicitation.form': '问询：表单模式',
   'elicitation.url': '问询：链接模式',
+  'providers.manage': '模型供应商管理',
+  'subagents.native': '原生 Subagent 子会话树',
+  'terminal.stream': '只读终端流',
 };
 
 
@@ -36,6 +41,31 @@ const STATUS_META: Record<AgentFeatureStatus, { label: string; className: string
   supported: { label: '支持', className: 'bg-success/10 text-success-text' },
   partial: { label: '部分支持', className: 'bg-warning/10 text-warning-text' },
   unsupported: { label: '不支持', className: 'bg-muted text-muted-foreground' },
+};
+
+/**
+ * 「模型接入方式」三态展示口径（PRD 3.4 词面逐字）：
+ * 标准协议接入 / 传统配置同步 / 已回退。文案与配色收敛在本常量，组件内不维护第二套映射。
+ */
+const MODEL_ACCESS_MODE_META: Record<
+  ModelAccessMode,
+  { label: string; description: string; className: string }
+> = {
+  PROTOCOL: {
+    label: '标准协议接入',
+    description: '平台已通过标准模型供应商协议注入统一网关配置，模型变更对运行中的会话即时生效。',
+    className: 'bg-success/10 text-success-text',
+  },
+  FILE_SYNC: {
+    label: '传统配置同步',
+    description: '当前通过本地配置文件同步平台模型（未使用标准协议注入）。',
+    className: 'bg-info/10 text-info-text',
+  },
+  FALLBACK: {
+    label: '已回退',
+    description: '标准协议注入未生效，已自动回退传统配置同步，会话仍可正常使用。',
+    className: 'bg-warning/10 text-warning-text',
+  },
 };
 
 interface AgentCapabilityPanelProps {
@@ -52,6 +82,8 @@ export function AgentCapabilityPanel({ open, onOpenChange, session }: AgentCapab
   const agentLabel = agentName
     ? `${agentName}${agentVersion ? ` ${agentVersion}` : ''}`
     : null;
+  const providerStatus = status('providers.manage');
+  const accessMode = session?.modelAccessMode ?? null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -66,6 +98,38 @@ export function AgentCapabilityPanel({ open, onOpenChange, session }: AgentCapab
               Agent：{agentLabel}
             </p>
           )}
+
+          <div
+            className="rounded-md border border-border px-3 py-2"
+            data-testid="session-model-access-mode"
+            data-access-mode={accessMode ?? 'unknown'}
+          >
+            <p className="text-sm font-medium text-foreground">模型接入方式</p>
+            {accessMode ? (
+              <div className="mt-1 space-y-1">
+                <span
+                  className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${MODEL_ACCESS_MODE_META[accessMode].className}`}
+                >
+                  {MODEL_ACCESS_MODE_META[accessMode].label}
+                </span>
+                <p className="text-xs text-muted-foreground">
+                  {MODEL_ACCESS_MODE_META[accessMode].description}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-1 text-xs text-muted-foreground">
+                暂无接入方式记录：该会话创建于接入方式标识上线前，继续会话后可获取。
+              </p>
+            )}
+            {hasSnapshot && (
+              <p
+                className="mt-1 text-xs text-muted-foreground"
+                data-testid="session-model-access-mode-provider-support"
+              >
+                Agent 协议支持状态：{FEATURE_LABELS['providers.manage']}（{STATUS_META[providerStatus].label}）
+              </p>
+            )}
+          </div>
 
           {!hasSnapshot ? (
             <p className="text-sm text-muted-foreground" data-testid="agent-capability-empty">

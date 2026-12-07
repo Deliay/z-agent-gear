@@ -4,6 +4,7 @@ vi.mock('../services/session.js', () => ({
   sessionService: {
     findById: vi.fn(),
     getMessages: vi.fn(),
+    getSubagents: vi.fn(),
   },
 }));
 
@@ -55,6 +56,7 @@ function createMockRedis() {
 describe('SessionSSEService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(sessionService.getSubagents).mockResolvedValue([]);
   });
 
   describe('addConnection', () => {
@@ -83,7 +85,139 @@ describe('SessionSSEService', () => {
         'Connection': 'keep-alive',
       }));
       expect(res.write).toHaveBeenCalledWith(expect.stringContaining('"type":"history"'));
-      expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:message');
+      expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:message', 'session:subagent');
+    });
+
+    it('T-SAGSSE1: 初态顺序 history → status → subagents（恒发，空数组语义）', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([{ id: 'msg-1' }]);
+      vi.mocked(sessionService.getSubagents).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+      const types = res._written.map((line) => JSON.parse(line.slice('data: '.length)).type);
+      expect(types.indexOf('history')).toBeLessThan(types.indexOf('status'));
+      expect(types.indexOf('status')).toBeLessThan(types.indexOf('subagents'));
+      const subagentsLine = res._written.find((line) => line.includes('"type":"subagents"'));
+      expect(JSON.parse(subagentsLine!.slice('data: '.length)).data).toEqual([]);
+    });
+
+    it('T-SAGSSE2/3: subagent 增量转发按 sessionId 过滤；message 携带归属字段', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+      mockRedis._emitMessage('session:subagent', JSON.stringify({
+        sessionId: 'sess-1',
+        subagent: { id: 'n1', subagentId: 'sub-1', state: 'running' },
+      }));
+      mockRedis._emitMessage('session:subagent', JSON.stringify({
+        sessionId: 'other',
+        subagent: { id: 'n2', subagentId: 'sub-x', state: 'running' },
+      }));
+      mockRedis._emitMessage('session:message', JSON.stringify({
+        sessionId: 'sess-1',
+        message: { id: 'm1', subagentId: 'sub-1', subagentPath: ['sub-1'] },
+      }));
+
+      const subagentLines = res._written.filter((line) => line.includes('"type":"subagent"'));
+      expect(subagentLines).toHaveLength(1);
+      expect(JSON.parse(subagentLines[0].slice('data: '.length)).data.subagentId).toBe('sub-1');
+      const messageLine = res._written.find((line) => line.includes('"type":"message"'));
+      expect(JSON.parse(messageLine!.slice('data: '.length)).data).toMatchObject({
+        subagentId: 'sub-1',
+        subagentPath: ['sub-1'],
+      });
+    });
+
+    it('status 快照包含注册后重读的最新 title（覆盖信号早于订阅）', async () => {
+      vi.mocked(sessionService.findById)
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: 'New Session' })
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: '实时标题-E2E' })
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: '实时标题-E2E' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+      const statusLine = res._written.find((line) => line.includes('"type":"status"'));
+      expect(statusLine).toBeTruthy();
+      const payload = JSON.parse(statusLine!.slice('data: '.length));
+      expect(payload.data.title).toBe('实时标题-E2E');
+      // afterStatus 与快照一致：不重复补发
+      expect(res._written.some((line) => line.includes('"type":"title:changed"'))).toBe(false);
+    });
+
+    it('注册窗口内（history 未返回）广播不丢', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+      let resolveHistory!: (value: unknown[]) => void;
+      vi.mocked(sessionService.getMessages).mockReturnValue(
+        new Promise((resolve) => { resolveHistory = resolve; }) as never,
+      );
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      const pending = sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+      await vi.waitFor(() => expect(res.writeHead).toHaveBeenCalled());
+
+      // getMessages 仍悬挂时，连接应已注册并可接收广播
+      sessionSSEService.broadcastTitleChanged('sess-1', '注册窗口标题');
+      expect(
+        res._written.some((line) => line.includes('"type":"title:changed"') && line.includes('注册窗口标题')),
+      ).toBe(true);
+
+      resolveHistory([]);
+      await pending;
+    });
+
+    it('afterStatus title 变化时补发一次 title:changed', async () => {
+      vi.mocked(sessionService.findById)
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: '旧标题' })
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: '旧标题' })
+        .mockResolvedValueOnce({ id: 'sess-1', status: 'idling', title: '新标题' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+      const titleLines = res._written.filter((line) => line.includes('"type":"title:changed"'));
+      expect(titleLines).toHaveLength(1);
+      expect(titleLines[0]).toContain('新标题');
+    });
+
+    it('快照阶段抛错时 cleanup：heartbeat 停止、连接移除、不再广播', async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+        vi.mocked(sessionService.getMessages).mockRejectedValue(new Error('mongo down'));
+        const mockRedis = createMockRedis();
+        vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+        const res = createMockResponse();
+
+        await expect(
+          sessionSSEService.addConnection('sess-1', 'user-1', res as never),
+        ).rejects.toThrow('mongo down');
+        const writtenAfterFailure = res._written.length;
+
+        vi.advanceTimersByTime(31_000);
+        expect(res._written.length).toBe(writtenAfterFailure);
+
+        sessionSSEService.broadcastTitleChanged('sess-1', '失败后广播');
+        expect(res._written.some((line) => line.includes('失败后广播'))).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should forward Redis messages to response', async () => {
@@ -99,6 +233,42 @@ describe('SessionSSEService', () => {
       mockRedis._emitMessage('session:message', msg);
 
       expect(res.write).toHaveBeenCalledWith(`data: ${JSON.stringify({ type: 'message', data: { id: 'msg-1', direction: 'output', type: 'text', content: 'hello' } })}\n\n`);
+    });
+
+    it('forwards terminal:update immediately and terminal:output after 100ms merge window', async () => {
+      vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' });
+      vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const res = createMockResponse();
+
+      await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+      expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:terminal');
+
+      mockRedis._emitMessage('session:terminal', JSON.stringify({
+        sessionId: 'sess-1',
+        type: 'update',
+        terminal: { id: 't1', terminalId: 'term-1', status: 'RUNNING' },
+      }));
+      expect(res._written.some((line) => line.includes('"type":"terminal:update"'))).toBe(true);
+
+      mockRedis._emitMessage('session:terminal', JSON.stringify({
+        sessionId: 'sess-1',
+        type: 'output',
+        terminalId: 'term-1',
+        seq: 1,
+        chunks: ['YQ=='],
+      }));
+      expect(res._written.some((line) => line.includes('"type":"terminal:output"'))).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const output = res._written.find((line) => line.includes('"type":"terminal:output"'));
+      expect(output).toBeTruthy();
+      expect(JSON.parse(output!.slice('data: '.length)).data).toMatchObject({
+        sessionId: 'sess-1',
+        terminalId: 'term-1',
+        seq: 1,
+        chunks: ['YQ=='],
+      });
     });
 
     it('should ignore messages from other sessions', async () => {

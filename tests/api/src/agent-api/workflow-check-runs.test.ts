@@ -573,19 +573,19 @@ describe.skipIf(!hasEnv)('工作流节点状态 → Check Runs（T-CR02~T-CR12�
     const before = patchCalls().length;
 
     redis!.publish(
-      'session:message',
+      'session:plan',
       JSON.stringify({
+        type: 'plan:upsert',
         sessionId: exec.sessionId,
-        message: {
-          type: 'plan',
-          content: {
-            sessionUpdate: 'plan',
-            entries: [
-              { content: '已完成任务', status: 'completed', priority: 'high' },
-              { content: '进行中任务', status: 'in_progress', priority: 'medium' },
-              { content: '等待中任务', status: 'pending', priority: 'low' },
-            ],
-          },
+        plan: {
+          planId: 'default',
+          planType: 'ITEMS',
+          entries: [
+            { content: '已完成任务', status: 'completed', priority: 'high' },
+            { content: '进行中任务', status: 'in_progress', priority: 'medium' },
+            { content: '等待中任务', status: 'pending', priority: 'low' },
+          ],
+          updatedAt: new Date().toISOString(),
         },
       }),
     );
@@ -600,12 +600,15 @@ describe.skipIf(!hasEnv)('工作流节点状态 → Check Runs（T-CR02~T-CR12�
     // 非工作流会话：条件不满足，零写入
     const after = patchCalls().length;
     redis!.publish(
-      'session:message',
+      'session:plan',
       JSON.stringify({
+        type: 'plan:upsert',
         sessionId: 'not-a-workflow-session',
-        message: {
-          type: 'plan',
-          content: { sessionUpdate: 'plan', entries: [{ content: 'x', status: 'pending' }] },
+        plan: {
+          planId: 'default',
+          planType: 'ITEMS',
+          entries: [{ content: 'x', status: 'pending' }],
+          updatedAt: new Date().toISOString(),
         },
       }),
     );

@@ -3,6 +3,7 @@ import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-cli
 import mongoose from 'mongoose';
 import { startMockServer, type MockServer } from '../mock-server.js';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
+import { personalGlobalWorkspaceId } from '../support/workspace-fixtures.js';
 
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
@@ -336,6 +337,33 @@ describe('Controller Workspace API', () => {
   });
 
   describe('workspaces query', () => {
+    let liveClient: ClientSocket | null = null;
+    let liveWorkspaceId = '';
+
+    // 夹具隔离：`workspaces` 只返回在线控制器下的工作区；前序用例注册后已断开连接，
+    // 因此这里重新注册同一 key（upsert 同一控制器为 online）并保持连接，直到本 describe 结束。
+    beforeAll(async () => {
+      liveClient = createClient();
+      const registered = waitForEvent<{ controllerId: string }>(liveClient, 'registered');
+      liveClient.emit('register', { key: rawKey, hostname: 'ws-test-host', version: '2.0.0' });
+      const reg = await registered;
+      expect(reg.controllerId).toBe(controllerId);
+
+      const createRes = await gqlRequest(
+        CREATE_WORKSPACE,
+        { input: { controllerId, path: `/tmp/ws-live-${Date.now()}` } },
+        authToken,
+      );
+      const createBody = await createRes.json();
+      expect(createBody.errors, JSON.stringify(createBody.errors)).toBeUndefined();
+      liveWorkspaceId = createBody.data.createWorkspace.id;
+    });
+
+    afterAll(() => {
+      liveClient?.disconnect();
+      liveClient = null;
+    });
+
     it('should return all workspaces across controllers', async () => {
       const res = await gqlRequest(ALL_WORKSPACES_QUERY, undefined, authToken);
       const body = await res.json();
@@ -343,10 +371,12 @@ describe('Controller Workspace API', () => {
       expect(Array.isArray(body.data.workspaces)).toBe(true);
     });
 
-    it('should include workspaces from previous tests', async () => {
+    it('should include workspaces for a live (online) controller', async () => {
       const res = await gqlRequest(ALL_WORKSPACES_QUERY, undefined, authToken);
       const body = await res.json();
+      expect(body.errors).toBeUndefined();
       expect(body.data.workspaces.length).toBeGreaterThanOrEqual(1);
+      expect((body.data.workspaces as Array<{ id: string }>).map((w) => w.id)).toContain(liveWorkspaceId);
     });
 
     it.skipIf(!Boolean(process.env.MONGODB_URI))(
@@ -359,6 +389,7 @@ describe('Controller Workspace API', () => {
         const cloudHosts = db.collection('cloudhosts');
         const base = await controllers.findOne({ _id: new mongoose.Types.ObjectId(controllerId) });
         expect(base).toBeTruthy();
+        const globalWorkspaceId = await personalGlobalWorkspaceId(db, String(base!.userId));
 
         const offlineId = new mongoose.Types.ObjectId();
         const wsId = new mongoose.Types.ObjectId();
@@ -409,7 +440,14 @@ describe('Controller Workspace API', () => {
           hostname: `t-wsf1-cloud-${Date.now()}`,
         });
         await workspaces.insertOne({ ...workspaceRow, _id: cloudWsId, controllerId: cloudId });
-        await cloudHosts.insertOne({ controllerId: cloudId, deletedAt: new Date(), status: 'STOPPED' });
+        // 云电脑软删过滤由 controllerService.findAllByUser 按 cloudhosts.deletedAt 实现；
+        // cloudhosts 受 workspace scope 过滤，裸插必须显式带 resourceWorkspaceId 才可见。
+        await cloudHosts.insertOne({
+          controllerId: cloudId,
+          resourceWorkspaceId: globalWorkspaceId,
+          deletedAt: new Date(),
+          status: 'STOPPED',
+        });
         expect(await listIds()).not.toContain(String(cloudWsId));
         expect((await listIds()).length).toBeGreaterThanOrEqual(1); // 在线既有条目零变化
 

@@ -6,9 +6,11 @@ info:
     平台对外提供的独立模型调用入口，兼容 OpenAI 风格的请求/响应与错误格式。
 
     - 鉴权：`Authorization: Bearer zag_sk_<32 hex>`（API Key 仅生成时完整可见）。
-    - Key 范围：`account`（用户设置页生成）与 `cloud_host`（云电脑运行专用，绑定 `cloudHostId`）。
+    - Key 范围：`account`（用户设置页生成）、`cloud_host`（云电脑运行专用，绑定 `cloudHostId`）
+      与 `session`（ACP 会话级网关代理 Token，绑定 `sessionId`，TTL 24h）。
       `cloud_host` Key **随容器回收**（不设固定有效期）：云电脑不存在/已软删除/状态非 `RUNNING`
       或显式撤销后一律返回 `401 invalid_api_key`；历史遗留的 `expiresAt` 若已过期同样拒绝。
+      `session` Key 随会话终态实时失效（会话结束/删除即吊销），过期或已吊销同样返回 `401 invalid_api_key`。
     - 模型范围：`cloud_host` Key 的 `/v1/models` 返回系统启用模型 ∪ 用户启用模型（含自定义模型）；
       `account` Key 仍只返回定价完整的全局模型。
     - 计费：调用前统一预扣费检查（余额不足且无授信返回 402，不产生账单）；
@@ -31,8 +33,10 @@ paths:
       summary: 列出可用模型
       description: |
         - `account` Key：仅返回 `isEnabled && pricing.isBillable` 且定价完整的全局模型。
-        - `cloud_host` Key：返回系统启用模型（`scope=global,isEnabled=true`）∪ 用户启用模型
-          （`scope=user,isEnabled=true`，含未配置定价的自定义模型）。
+        - `cloud_host` / `session` Key：返回系统启用模型（`scope=global,isEnabled=true`）∪ 用户启用模型
+          （`scope=user,isEnabled=true`，含未配置定价的自定义模型）；两者口径一致（global 同名优先）。
+          `session` Key 的模型可见口径与 `cloud_host` 一致（global 启用 ∪ 用户启用，global 同名优先）；
+          会话级最小权限由装配侧 spec 筛选承载，网关另逐请求实时校验会话非终态。
         - 每个模型对象可选携带 `context_length`（最长上下文，单位 token）；未设置时**不返回**该字段。
       security:
         - bearerAuth: []
@@ -131,7 +135,7 @@ components:
       bearerFormat: zag_sk_<hex>
   responses:
     Unauthorized:
-      description: API Key 无效、已吊销、已过期，或 `cloud_host` Key 对应云电脑非 RUNNING/已删除
+      description: API Key 无效、已吊销、已过期，或 `cloud_host` Key 对应云电脑非 RUNNING/已删除，或 `session` Key 对应会话已终态/已删除
       content:
         application/json:
           schema:

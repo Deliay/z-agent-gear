@@ -158,6 +158,33 @@ export const CREATE_SESSION = gql`
   }
 `
 
+export const FORK_SESSION = gql`
+  mutation ForkSession($input: ForkSessionInput!) {
+    forkSession(input: $input) {
+      session {
+        id
+        title
+        status
+        controllerId
+        acpServerType
+        forkedFromSessionId
+      }
+    }
+  }
+`
+
+export const UPDATE_SESSION_TITLE = gql`
+  mutation UpdateSessionTitle($input: UpdateSessionTitleInput!) {
+    updateSessionTitle(input: $input) {
+      session {
+        id
+        title
+      }
+      syncedToAgent
+    }
+  }
+`
+
 export const CREATE_WORKSPACE = gql`
   mutation CreateWorkspace($input: CreateWorkspaceInput!) {
     createWorkspace(input: $input) {
@@ -270,6 +297,38 @@ export const SEND_SESSION_MESSAGE = gql`
 export const CANCEL_GENERATION = gql`
   mutation CancelGeneration($sessionId: ID!) {
     cancelGeneration(sessionId: $sessionId)
+  }
+`
+
+/** 中止指定终端进程（只中止该终端，不影响会话其他工作） */
+export const CANCEL_SESSION_TERMINAL = gql`
+  mutation CancelSessionTerminal($sessionId: ID!, $terminalId: String!) {
+    cancelSessionTerminal(sessionId: $sessionId, terminalId: $terminalId) {
+      success
+      errorCode
+      message
+      terminal {
+        id
+        sessionId
+        terminalId
+        toolCallId
+        command
+        cwd
+        cols
+        rows
+        status
+        exitCode
+        signal
+        cancelState
+        cancelable
+        output
+        outputTruncated
+        outputBytes
+        seq
+        createdAt
+        updatedAt
+      }
+    }
   }
 `
 

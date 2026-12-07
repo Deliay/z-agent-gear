@@ -8,6 +8,8 @@ const billingApiCallSchema = new mongoose.Schema(
     apiKeyId: { type: mongoose.Schema.Types.ObjectId, required: true },
     // 云电脑 Key 调用归因；账号 Key 为 null
     cloudHostId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
+    // 会话级网关代理 Token 调用归因；非 session Key 为 null
+    sessionId: { type: mongoose.Schema.Types.ObjectId, default: null, index: true },
     // false = 自定义模型代转发（不计费，仅调用审计）
     billable: { type: Boolean, default: true },
     modelId: { type: String, required: true },

@@ -25,6 +25,7 @@ const MODEL_CONFIG = [
 ];
 
 function normalizeWith(overrides: {
+  protocolVersion?: number;
   agentCapabilities?: unknown;
   authMethods?: unknown;
   clientCapabilities?: unknown;
@@ -32,7 +33,7 @@ function normalizeWith(overrides: {
   modes?: Array<{ id: string; name: string }>;
 } = {}): AgentCapabilitySnapshot {
   return normalizeCapabilities({
-    protocolVersion: fixture.protocolVersion,
+    protocolVersion: overrides.protocolVersion ?? fixture.protocolVersion,
     agentInfo: fixture.agentInfo,
     agentCapabilities: overrides.agentCapabilities === undefined
       ? fixture.agentCapabilities
@@ -68,7 +69,7 @@ describe('normalizeCapabilities', () => {
     expect(statusOf(snapshot, 'prompt.image')?.status).toBe('supported');
     expect(statusOf(snapshot, 'prompt.embeddedContext')?.status).toBe('partial');
     expect(statusOf(snapshot, 'prompt.audio')?.status).toBe('unsupported');
-    expect(statusOf(snapshot, 'session.fork')?.status).toBe('partial');
+    expect(statusOf(snapshot, 'session.fork')?.status).toBe('supported');
     expect(statusOf(snapshot, 'session.additionalDirectories')?.status).toBe('supported');
     expect(statusOf(snapshot, 'config.model')?.status).toBe('supported');
     expect(statusOf(snapshot, 'config.mode')?.status).toBe('supported');
@@ -159,8 +160,14 @@ describe('normalizeCapabilities', () => {
     expect(snapshot.raw.authMethods).toEqual(fixture.authMethods);
     // 显式值断言（非自引用常量），防止常量被改空后测试恒绿
     expect(snapshot.raw.clientCapabilities).toEqual({
-      session: { configOptions: { boolean: {} } },
+      session: {
+        configOptions: { boolean: {} },
+        notices: {},
+        compaction: {},
+      },
+      plan: {},
       elicitation: { form: {}, url: {} },
+      subagents: {},
     });
     expect(snapshot.protocolVersion).toBe(1);
     expect(snapshot.agentInfo).toEqual({ name: 'OpenCode', version: '2.0.31' });
@@ -248,5 +255,153 @@ describe('normalizeCapabilities', () => {
       modes: [],
     };
     expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
+  });
+
+  it('T-SAGC1: 能力矩阵 25 项且 FEATURE_IDS 末位为 terminal.stream', () => {
+    expect(FEATURE_IDS).toHaveLength(25);
+    expect(FEATURE_IDS[23]).toBe('subagents.native');
+    expect(FEATURE_IDS[24]).toBe('terminal.stream');
+    const snapshot = normalizeWith();
+    expect(snapshot.features).toHaveLength(25);
+    expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
+  });
+
+  it('T-SAGC2: v1 声明 agentCapabilities.subagents 非空→supported；空/未声明→unsupported', () => {
+    const declared = normalizeWith({
+      protocolVersion: 1,
+      agentCapabilities: { subagents: {} },
+    });
+    expect(statusOf(declared, 'subagents.native')?.status).toBe('supported');
+
+    const undeclared = normalizeWith({ protocolVersion: 1, agentCapabilities: {} });
+    expect(statusOf(undeclared, 'subagents.native')?.status).toBe('unsupported');
+
+    const nullDeclared = normalizeWith({ protocolVersion: 1, agentCapabilities: { subagents: null } });
+    expect(statusOf(nullDeclared, 'subagents.native')?.status).toBe('unsupported');
+  });
+
+  it('T-SAGC3: v2 baseline 恒 supported；CLIENT_CAPABILITIES 声明 subagents 且出现在 initialize raw', () => {
+    const snapshot = normalizeWith({ protocolVersion: 2, agentCapabilities: {} });
+    expect(statusOf(snapshot, 'subagents.native')?.status).toBe('supported');
+    expect(CLIENT_CAPABILITIES).toHaveProperty('subagents');
+    expect((snapshot.raw.clientCapabilities as Record<string, unknown>).subagents).toEqual({});
+  });
+});
+
+describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
+  const enhancedV1Caps = {
+    sessionCapabilities: {
+      fork: {},
+      title: {},
+      systemPrompt: {},
+    },
+  };
+
+  it('T-SXPCAP1: FEATURE_IDS 25 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
+    expect(FEATURE_IDS).toHaveLength(25);
+    expect(FEATURE_IDS).toContain('session.setTitle');
+    expect(FEATURE_IDS).toContain('session.systemPrompt');
+    expect(FEATURE_IDS.indexOf('session.setTitle')).toBeLessThan(
+      FEATURE_IDS.indexOf('session.systemPrompt'),
+    );
+
+    const snapshot = normalizeWith({ agentCapabilities: enhancedV1Caps });
+    expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
+    expect(statusOf(snapshot, 'session.fork')).toEqual({ id: 'session.fork', status: 'supported', detail: null });
+    expect(statusOf(snapshot, 'session.fork')?.detail ?? '').not.toContain('平台暂未提供入口');
+  });
+
+  it('T-SXPCAP2: v1 title/systemPrompt 声明判定（`{}` 即 supported，缺声明 unsupported）', () => {
+    const declared = normalizeWith({ agentCapabilities: enhancedV1Caps });
+    expect(statusOf(declared, 'session.setTitle')?.status).toBe('supported');
+    expect(statusOf(declared, 'session.systemPrompt')?.status).toBe('supported');
+
+    const missing = normalizeWith({ agentCapabilities: { sessionCapabilities: {} } });
+    expect(statusOf(missing, 'session.setTitle')?.status).toBe('unsupported');
+    expect(statusOf(missing, 'session.setTitle')?.detail).toContain(
+      'agentCapabilities.sessionCapabilities.title',
+    );
+    expect(statusOf(missing, 'session.systemPrompt')?.status).toBe('unsupported');
+    expect(statusOf(missing, 'session.systemPrompt')?.detail).toContain(
+      'agentCapabilities.sessionCapabilities.systemPrompt',
+    );
+  });
+
+  it('T-SXPCAP3: v2 title/systemPrompt 与 v1 双栈等价', () => {
+    const v2 = extractV2Capabilities({
+      protocolVersion: 2,
+      agentInfo: null,
+      agentCapabilities: { session: { fork: {}, title: {}, systemPrompt: {} } },
+      authMethods: [],
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: [],
+      modes: [],
+    });
+    expect(statusOf(v2, 'session.fork')?.status).toBe('supported');
+    expect(statusOf(v2, 'session.setTitle')?.status).toBe('supported');
+    expect(statusOf(v2, 'session.systemPrompt')?.status).toBe('supported');
+
+    const v2Missing = extractV2Capabilities({
+      protocolVersion: 2,
+      agentInfo: null,
+      agentCapabilities: { session: {} },
+      authMethods: [],
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: [],
+      modes: [],
+    });
+    expect(statusOf(v2Missing, 'session.setTitle')?.status).toBe('unsupported');
+    expect(statusOf(v2Missing, 'session.systemPrompt')?.status).toBe('unsupported');
+  });
+
+  it('T-SXPCAP4: v1 客户端能力宣告扩展 plan/notices/compaction，v2 不需要额外声明', () => {
+    expect(CLIENT_CAPABILITIES).toMatchObject({
+      plan: {},
+      session: {
+        configOptions: { boolean: {} },
+        notices: {},
+        compaction: {},
+      },
+    });
+    // v2 适配器携带同一常量不应报错（形状容错）
+    const v2 = extractV2Capabilities({
+      protocolVersion: 2,
+      agentInfo: null,
+      agentCapabilities: {},
+      authMethods: [],
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: [],
+      modes: [],
+    });
+    expect(v2.features).toHaveLength(25);
+  });
+});
+
+describe('terminal.stream 能力归一化（T-TSC1/T-TSC2）', () => {
+  it('v2 baseline → supported，且快照含 25 项', () => {
+    const snapshot = normalizeCapabilities({
+      protocolVersion: 2,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: { session: { prompt: { image: true } } },
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+    expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('supported');
+    expect(snapshot.features).toHaveLength(25);
+  });
+
+  it('v1 → unsupported', () => {
+    const snapshot = normalizeCapabilities({
+      protocolVersion: 1,
+      agentInfo: fixture.agentInfo,
+      agentCapabilities: fixture.agentCapabilities,
+      authMethods: fixture.authMethods,
+      clientCapabilities: CLIENT_CAPABILITIES,
+      configOptions: MODEL_CONFIG,
+      modes: [],
+    });
+    expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('unsupported');
   });
 });

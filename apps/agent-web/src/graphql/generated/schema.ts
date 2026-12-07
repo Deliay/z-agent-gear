@@ -34,6 +34,8 @@ export type AcpMessage = {
   messageId?: Maybe<Scalars['String']['output']>;
   metadata?: Maybe<Scalars['String']['output']>;
   sessionId: Scalars['ID']['output'];
+  subagentId?: Maybe<Scalars['String']['output']>;
+  subagentPath: Array<Scalars['String']['output']>;
   type: AcpMessageType;
 };
 
@@ -42,8 +44,10 @@ export type AcpMessageDirection =
   | 'output';
 
 export type AcpMessageType =
+  | 'compaction'
   | 'error'
   | 'image'
+  | 'notice'
   | 'permission_request'
   | 'plan'
   | 'text'
@@ -325,6 +329,14 @@ export type BlackboardEntry = {
   key: Scalars['String']['output'];
   updatedAt: Scalars['String']['output'];
   value: Scalars['String']['output'];
+};
+
+export type CancelSessionTerminalPayload = {
+  __typename?: 'CancelSessionTerminalPayload';
+  errorCode?: Maybe<SessionTerminalCancelErrorCode>;
+  message?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  terminal?: Maybe<SessionTerminal>;
 };
 
 export type CloudHost = {
@@ -858,6 +870,7 @@ export type CreateSessionInput = {
   mcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
   modeId?: InputMaybe<Scalars['ID']['input']>;
   modelId?: InputMaybe<Scalars['ID']['input']>;
+  systemPrompt?: InputMaybe<Scalars['String']['input']>;
   workspaceId: Scalars['ID']['input'];
   worktreeBranchSuffix?: InputMaybe<Scalars['String']['input']>;
 };
@@ -1087,6 +1100,15 @@ export type FolderEntry = {
 
 export type ForkCloudStorageInput = {
   name: Scalars['String']['input'];
+};
+
+export type ForkSessionInput = {
+  sessionId: Scalars['ID']['input'];
+};
+
+export type ForkSessionPayload = {
+  __typename?: 'ForkSessionPayload';
+  session: Session;
 };
 
 export type Fragment = {
@@ -1460,6 +1482,11 @@ export type Model = {
   workspaceId?: Maybe<Scalars['ID']['output']>;
 };
 
+export type ModelAccessMode =
+  | 'FALLBACK'
+  | 'FILE_SYNC'
+  | 'PROTOCOL';
+
 export type ModelPricing = {
   __typename?: 'ModelPricing';
   cachedInputPerMillion: Scalars['Float']['output'];
@@ -1483,6 +1510,7 @@ export type Mutation = {
   bindExternalLoginWithPassword: AuthPayload;
   bindRemoteMcpServer: BindRemoteMcpServerResult;
   cancelGeneration: Scalars['Boolean']['output'];
+  cancelSessionTerminal: CancelSessionTerminalPayload;
   changeTenantMemberRole: WorkspaceMember;
   cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
   clearWorkspaces: Scalars['Boolean']['output'];
@@ -1537,6 +1565,7 @@ export type Mutation = {
   exchangeLoginTicket: AuthPayload;
   failNode: WorkflowNode;
   forkCloudStorage: CloudStorage;
+  forkSession: ForkSessionPayload;
   importHistorySessions: Array<ImportSessionResult>;
   initGitRepo: Scalars['Boolean']['output'];
   installCloudHostWorkload: CloudHostSetupOperation;
@@ -1605,6 +1634,7 @@ export type Mutation = {
   updateModelSortOrder: Array<Model>;
   updatePermissionTimeout: Scalars['Boolean']['output'];
   updateProvider: Provider;
+  updateSessionTitle: UpdateSessionTitlePayload;
   updateValutEntry: ValutEntry;
   updateWorkflowNode: WorkflowNode;
   updateWorkflowTemplate: WorkflowTemplate;
@@ -1685,6 +1715,12 @@ export type MutationBindRemoteMcpServerArgs = {
 
 export type MutationCancelGenerationArgs = {
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationCancelSessionTerminalArgs = {
+  sessionId: Scalars['ID']['input'];
+  terminalId: Scalars['String']['input'];
 };
 
 
@@ -1977,6 +2013,11 @@ export type MutationFailNodeArgs = {
 export type MutationForkCloudStorageArgs = {
   id: Scalars['ID']['input'];
   input: ForkCloudStorageInput;
+};
+
+
+export type MutationForkSessionArgs = {
+  input: ForkSessionInput;
 };
 
 
@@ -2363,6 +2404,11 @@ export type MutationUpdateProviderArgs = {
 };
 
 
+export type MutationUpdateSessionTitleArgs = {
+  input: UpdateSessionTitleInput;
+};
+
+
 export type MutationUpdateValutEntryArgs = {
   id: Scalars['ID']['input'];
   value: Scalars['String']['input'];
@@ -2587,6 +2633,8 @@ export type Query = {
   sessionMessages: Array<AcpMessage>;
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
+  sessionSubagents: Array<SubagentNode>;
+  sessionTerminals: Array<SessionTerminal>;
   sessions: Array<Session>;
   settingsOverview: SettingsOverview;
   tenantMembers: Array<WorkspaceMember>;
@@ -2852,6 +2900,7 @@ export type QuerySessionMessagesArgs = {
   before?: InputMaybe<Scalars['ID']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
   sessionId: Scalars['ID']['input'];
+  subagentId?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -2864,6 +2913,16 @@ export type QuerySessionReviewsArgs = {
   sessionId?: InputMaybe<Scalars['ID']['input']>;
   status?: InputMaybe<SessionReviewStatus>;
   statuses?: InputMaybe<Array<SessionReviewStatus>>;
+};
+
+
+export type QuerySessionSubagentsArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionTerminalsArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3037,13 +3096,17 @@ export type Session = {
   endedAt?: Maybe<Scalars['String']['output']>;
   externalSessionId?: Maybe<Scalars['String']['output']>;
   features: Array<AgentFeatureSupport>;
+  forkedFromSessionId?: Maybe<Scalars['ID']['output']>;
   id: Scalars['ID']['output'];
+  modelAccessMode?: Maybe<ModelAccessMode>;
   modes?: Maybe<Array<AgentMode>>;
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
+  plans: Array<SessionPlan>;
   promptCapabilities?: Maybe<PromptCapabilities>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
   status: SessionStatus;
   supportsAdditionalDirectories: Scalars['Boolean']['output'];
+  systemPrompt?: Maybe<Scalars['String']['output']>;
   title?: Maybe<Scalars['String']['output']>;
   updatedAt: Scalars['String']['output'];
   userId: Scalars['ID']['output'];
@@ -3098,6 +3161,7 @@ export type SessionInteraction = {
   response?: Maybe<SessionInteractionResponse>;
   sessionId: Scalars['ID']['output'];
   status: SessionInteractionStatus;
+  subagentId?: Maybe<Scalars['String']['output']>;
   toolCall?: Maybe<Scalars['JSON']['output']>;
   toolCallId?: Maybe<Scalars['String']['output']>;
   url?: Maybe<Scalars['String']['output']>;
@@ -3130,6 +3194,28 @@ export type SessionInteractionStatus =
   | 'EXPIRED'
   | 'FAILED'
   | 'PENDING';
+
+export type SessionPlan = {
+  __typename?: 'SessionPlan';
+  content?: Maybe<Scalars['String']['output']>;
+  entries: Array<SessionPlanEntry>;
+  path?: Maybe<Scalars['String']['output']>;
+  planId: Scalars['ID']['output'];
+  planType: SessionPlanType;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SessionPlanEntry = {
+  __typename?: 'SessionPlanEntry';
+  content: Scalars['String']['output'];
+  priority: Scalars['String']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type SessionPlanType =
+  | 'ITEMS'
+  | 'MARKDOWN'
+  | 'UNKNOWN';
 
 export type SessionReadOnlyReason =
   | 'CLOUD_HOST_DESTROYED'
@@ -3173,6 +3259,47 @@ export type SessionStatus =
   | 'idling'
   | 'running';
 
+export type SessionTerminal = {
+  __typename?: 'SessionTerminal';
+  cancelState: SessionTerminalCancelState;
+  cancelable: Scalars['Boolean']['output'];
+  cols?: Maybe<Scalars['Int']['output']>;
+  command?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  cwd?: Maybe<Scalars['String']['output']>;
+  exitCode?: Maybe<Scalars['Int']['output']>;
+  id: Scalars['ID']['output'];
+  output: Scalars['String']['output'];
+  outputBytes: Scalars['Int']['output'];
+  outputTruncated: Scalars['Boolean']['output'];
+  rows?: Maybe<Scalars['Int']['output']>;
+  seq: Scalars['Int']['output'];
+  sessionId: Scalars['ID']['output'];
+  signal?: Maybe<Scalars['String']['output']>;
+  status: SessionTerminalStatus;
+  terminalId: Scalars['String']['output'];
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SessionTerminalCancelErrorCode =
+  | 'CANCEL_TIMEOUT'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'TERMINAL_ALREADY_EXITED'
+  | 'TERMINAL_CANCEL_REJECTED'
+  | 'TERMINAL_NOT_CANCELLABLE'
+  | 'TERMINAL_NOT_FOUND';
+
+export type SessionTerminalCancelState =
+  | 'ACCEPTED'
+  | 'FAILED'
+  | 'NONE'
+  | 'PENDING';
+
+export type SessionTerminalStatus =
+  | 'EXITED'
+  | 'RUNNING';
+
 export type SettingsOverview = {
   __typename?: 'SettingsOverview';
   authProviders: Array<AuthProviderInfo>;
@@ -3211,6 +3338,29 @@ export type StartHarnessLoginPayload = {
   dispatched: Scalars['Boolean']['output'];
   requestId: Scalars['String']['output'];
 };
+
+export type SubagentNode = {
+  __typename?: 'SubagentNode';
+  cancelSupported: Scalars['Boolean']['output'];
+  description?: Maybe<Scalars['String']['output']>;
+  endedAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  parentSubagentId?: Maybe<Scalars['String']['output']>;
+  path: Array<Scalars['String']['output']>;
+  sessionId: Scalars['ID']['output'];
+  startedAt: Scalars['String']['output'];
+  state?: Maybe<SubagentState>;
+  stopReason?: Maybe<Scalars['String']['output']>;
+  subagentId: Scalars['String']['output'];
+  title?: Maybe<Scalars['String']['output']>;
+  toolCallId?: Maybe<Scalars['String']['output']>;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type SubagentState =
+  | 'idle'
+  | 'requires_action'
+  | 'running';
 
 export type SubmitSessionReviewInput = {
   comment?: InputMaybe<Scalars['String']['input']>;
@@ -3283,6 +3433,17 @@ export type UpdateCustomToolInput = {
   name?: InputMaybe<Scalars['String']['input']>;
   prompt?: InputMaybe<Array<FragmentInput>>;
   type?: InputMaybe<CustomToolType>;
+};
+
+export type UpdateSessionTitleInput = {
+  sessionId: Scalars['ID']['input'];
+  title: Scalars['String']['input'];
+};
+
+export type UpdateSessionTitlePayload = {
+  __typename?: 'UpdateSessionTitlePayload';
+  session: Session;
+  syncedToAgent: Scalars['Boolean']['output'];
 };
 
 export type User = {

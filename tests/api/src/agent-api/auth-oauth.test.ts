@@ -374,7 +374,8 @@ describe.skipIf(!HAS_MONGO)('OAuth/OIDC 登录 API（T-OA-API）', () => {
     const db = await mongoDb();
     const row = await db!.collection('externallogins').findOne({ subject });
     expect(row).toMatchObject({
-      providerId: oidcProviderId,
+      // providerId 为 Mongo ObjectId（Mongoose 字段类型），按 ObjectId 断言
+      providerId: new mongoose.Types.ObjectId(oidcProviderId),
       issuer: oidc.issuer,
       userId: new mongoose.Types.ObjectId(first.userId),
     });

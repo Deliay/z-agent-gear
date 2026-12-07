@@ -1,6 +1,9 @@
 import type { ConfiguredWorkflowData, WorkflowInstanceSummaryData, WorkflowTemplateData } from './workflow'
 import type { CustomToolData } from './custom-tool'
 
+/** 会话模型接入方式（contracts/agent-session.graphql ModelAccessMode；旧会话为 null） */
+export type ModelAccessMode = 'PROTOCOL' | 'FILE_SYNC' | 'FALLBACK'
+
 // ---------- 多租户二期：租户工作区与租户成员（contracts/workspace.graphql） ----------
 
 export type WorkspaceType = 'global' | 'normal'
@@ -711,6 +714,8 @@ export interface SessionData {
   archived: boolean
   /** 只读原因：null=可写；三场景（工作区/控制器缺失、云电脑终态）由服务端统一计算 */
   readOnlyReason?: SessionReadOnlyReason | null
+  /** 模型接入方式（controller-api 收敛写入；旧会话为 null） */
+  modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
   currentModeId?: string | null
   availableModels?: AgentModelInfoData[] | null
@@ -726,9 +731,85 @@ export interface SessionData {
   /** 工作流节点会话才有，普通会话为 null */
   workflowInstanceId?: string | null
   workflowNodeId?: string | null
+  /** 当前计划集合（多计划独立存储；刷新直读，不依赖历史消息） */
+  plans?: SessionPlanData[] | null
+  /** 分叉来源会话 id（分叉会话才有） */
+  forkedFromSessionId?: string | null
+  /** 创建时系统提示词快照（未填写为 null） */
+  systemPrompt?: string | null
   createdAt: string
   updatedAt: string
   endedAt: string | null
+}
+
+/** 只读终端流（contracts/agent-session.graphql SessionTerminal；输出为 base64 字节） */
+export type SessionTerminalStatusValue = 'RUNNING' | 'EXITED'
+
+export type SessionTerminalCancelStateValue = 'NONE' | 'PENDING' | 'ACCEPTED' | 'FAILED'
+
+export type SessionTerminalCancelErrorCodeValue =
+  | 'TERMINAL_NOT_FOUND'
+  | 'TERMINAL_ALREADY_EXITED'
+  | 'TERMINAL_NOT_CANCELLABLE'
+  | 'TERMINAL_CANCEL_REJECTED'
+  | 'CANCEL_TIMEOUT'
+  | 'CONTROLLER_UNAVAILABLE'
+
+export interface SessionTerminalData {
+  id: string
+  sessionId: string
+  terminalId: string
+  toolCallId: string | null
+  command: string | null
+  cwd: string | null
+  cols: number | null
+  rows: number | null
+  status: SessionTerminalStatusValue
+  exitCode: number | null
+  signal: string | null
+  cancelState: SessionTerminalCancelStateValue
+  cancelable: boolean
+  /** 尾部截断后的 base64 输出快照（≤256KiB 原始字节） */
+  output: string
+  outputTruncated: boolean
+  outputBytes: number
+  /** 已持久化输出序号水位（SSE 续流衔接） */
+  seq: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CancelSessionTerminalPayloadData {
+  success: boolean
+  errorCode: SessionTerminalCancelErrorCodeValue | null
+  message: string | null
+  terminal: SessionTerminalData | null
+}
+
+export interface GetSessionTerminalsQuery {
+  sessionTerminals: SessionTerminalData[]
+}
+
+export interface CancelSessionTerminalMutation {
+  cancelSessionTerminal: CancelSessionTerminalPayloadData
+}
+
+export type SessionPlanTypeValue = 'ITEMS' | 'MARKDOWN' | 'UNKNOWN'
+
+export interface SessionPlanEntryData {
+  content: string
+  priority: string
+  status: string
+}
+
+/** 多计划独立存储读模型（contracts/agent-session.graphql SessionPlan） */
+export interface SessionPlanData {
+  planId: string
+  planType: SessionPlanTypeValue
+  entries: SessionPlanEntryData[]
+  content?: string | null
+  path?: string | null
+  updatedAt: string
 }
 
 export interface AcpMessageData {
@@ -738,7 +819,36 @@ export interface AcpMessageData {
   type: string
   content: string
   metadata: string | null
+  /** 归属子会话 id；null = 主会话流 */
+  subagentId?: string | null
+  /** 归属节点层级路径（根→自身）；主会话流为 [] */
+  subagentPath?: string[]
   createdAt: string
+}
+
+/** 原生 Subagent 子会话状态快照（三态；失败/取消由 stopReason 派生） */
+export type SubagentState = 'running' | 'requires_action' | 'idle'
+
+export interface SubagentNodeData {
+  id: string
+  sessionId: string
+  /** ACP 子会话 id */
+  subagentId: string
+  /** null = 主会话直接子节点 */
+  parentSubagentId: string | null
+  /** 根→自身 subagentId 链（含自身） */
+  path: string[]
+  title: string | null
+  description: string | null
+  /** 快照，可空（占位节点） */
+  state: SubagentState | null
+  stopReason: string | null
+  cancelSupported: boolean
+  /** 父会话流锚点，可空 */
+  toolCallId: string | null
+  startedAt: string
+  endedAt: string | null
+  updatedAt: string
 }
 
 export interface AcpCapabilityData {
@@ -791,6 +901,18 @@ export interface GetSessionsQuery {
   sessions: SessionData[]
 }
 
+/** 新建会话表单能力门控探测（仅能力快照最小字段） */
+export interface GetSessionCapabilitySnapshotsQuery {
+  sessions: Array<{
+    id: string
+    controllerId: string
+    acpServerType: string
+    updatedAt: string
+    features?: SessionData['features']
+    agentCapabilities?: SessionData['agentCapabilities']
+  }>
+}
+
 /** 归档会话（展开侧边栏「已归档」时按需拉取；不进入首页轮询） */
 export interface GetArchivedSessionsQuery {
   sessions: SessionData[]
@@ -802,6 +924,10 @@ export interface GetSessionQuery {
 
 export interface GetSessionMessagesQuery {
   sessionMessages: AcpMessageData[]
+}
+
+export interface GetSessionSubagentsQuery {
+  sessionSubagents: SubagentNodeData[]
 }
 
 export interface GetAcpCapabilitiesQuery {
@@ -869,6 +995,19 @@ export interface ToggleWorkspaceMutation {
 export interface CreateSessionMutation {
   createSession: {
     session: SessionData
+  }
+}
+
+export interface ForkSessionMutation {
+  forkSession: {
+    session: SessionData
+  }
+}
+
+export interface UpdateSessionTitleMutation {
+  updateSessionTitle: {
+    session: SessionData
+    syncedToAgent: boolean
   }
 }
 
@@ -1104,6 +1243,8 @@ export interface SessionInteractionData {
   url: string | null
   elicitationId: string | null
   toolCallId: string | null
+  /** 归属子会话 id；null = 主会话/不可归属 */
+  subagentId?: string | null
   toolCall: PermissionToolCallData | null
   options: PermissionOptionData[] | null
   response: SessionInteractionResponseData | null

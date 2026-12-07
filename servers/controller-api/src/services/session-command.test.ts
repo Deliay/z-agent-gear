@@ -22,10 +22,15 @@ vi.mock('./acp-session-manager.js', () => ({
     setModel: vi.fn(),
     startSession: vi.fn().mockResolvedValue({ success: true }),
     resumeSession: vi.fn().mockResolvedValue({ success: true }),
+    forkSession: vi.fn().mockResolvedValue({ success: true }),
+    setSessionTitle: vi.fn().mockResolvedValue(true),
     cancelGeneration: vi.fn(),
     stopSession: vi.fn(),
     setConfigOption: vi.fn(),
     forwardToController: vi.fn(),
+    syncProviders: vi.fn().mockResolvedValue({ success: true, providerAccessMode: 'protocol' }),
+    markProvidersFallback: vi.fn().mockResolvedValue(undefined),
+    cancelSessionTerminal: vi.fn(),
   },
 }));
 
@@ -189,6 +194,8 @@ describe('SessionCommandService', () => {
           mcpEndpoint,
           undefined,
           undefined,
+          undefined,
+          undefined,
         );
       });
     });
@@ -227,6 +234,8 @@ describe('SessionCommandService', () => {
           undefined,
           { modeId: 'code', modelId: 'gpt-5' },
           undefined,
+          undefined,
+          undefined,
         );
       });
     });
@@ -260,6 +269,8 @@ describe('SessionCommandService', () => {
           'user-1',
           'opencode',
           '/home/user',
+          undefined,
+          undefined,
           undefined,
           undefined,
           undefined,
@@ -373,6 +384,7 @@ describe('SessionCommandService', () => {
           '/home/user',
           undefined,
           { modeId: 'code', modelId: 'gpt-5' },
+          undefined,
           undefined,
         );
       });
@@ -1187,7 +1199,7 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
 
       await vi.waitFor(() => {
         expect(acpSessionManager.startSession).toHaveBeenCalledWith(
-          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'],
+          socket, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/home/user', undefined, undefined, ['/tmp/extra'], undefined, undefined,
         );
       });
     });
@@ -1213,7 +1225,7 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
 
       await vi.waitFor(() => {
         expect(acpSessionManager.resumeSession).toHaveBeenCalledWith(
-          socket, 'sess-1', 'ext-1', 'ctrl-1', 'user-1', '/home/user', undefined, undefined, ['/tmp/extra'],
+          socket, 'sess-1', 'ext-1', 'ctrl-1', 'user-1', '/home/user', undefined, undefined, ['/tmp/extra'], undefined,
         );
       });
     });
@@ -1243,6 +1255,65 @@ describe('fs:read-file 与 parts 透传（#461）', () => {
         expect(acpSessionSyncService.listSessions).toHaveBeenCalledWith(socket, 'opencode', '/home/user', 'page-2');
       });
     });
+  });
+});
+
+describe('acp:terminal:cancel 白名单分发（T-TSCMD1~2）', () => {
+  it('T-TSCMD1 requestId/sessionId/terminalId 齐备且 requestId 合法 → cancelSessionTerminal', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:terminal:cancel',
+      requestId: 'terminalcancel_1720000000000_abc123',
+      sessionId: 'sess-1',
+      terminalId: 'term-1',
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.cancelSessionTerminal).toHaveBeenCalledWith({
+        requestId: 'terminalcancel_1720000000000_abc123',
+        sessionId: 'sess-1',
+        terminalId: 'term-1',
+      });
+    });
+  });
+
+  it('T-TSCMD2 缺字段 / 超长 terminalId / 非法 requestId → 不分发', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    const invalidPayloads = [
+      { type: 'acp:terminal:cancel', requestId: 'terminalcancel_1', sessionId: 'sess-1' },
+      {
+        type: 'acp:terminal:cancel',
+        requestId: 'terminalcancel_1',
+        sessionId: 'sess-1',
+        terminalId: 'x'.repeat(201),
+      },
+      {
+        type: 'acp:terminal:cancel',
+        requestId: 'forged-request',
+        sessionId: 'sess-1',
+        terminalId: 'term-1',
+      },
+      {
+        type: 'acp:terminal:cancel',
+        requestId: 'terminalcancel_1',
+        sessionId: '',
+        terminalId: 'term-1',
+      },
+    ];
+    for (const payload of invalidPayloads) {
+      mockRedis._emitMessage('session:command', JSON.stringify(payload));
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(acpSessionManager.cancelSessionTerminal).not.toHaveBeenCalled();
   });
 });
 
@@ -1319,5 +1390,172 @@ describe('acp:authenticate / acp:logout 白名单分发（T-CAD1）', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(acpAuthService.handleAuthenticate).not.toHaveBeenCalled();
     expect(acpAuthService.handleLogout).not.toHaveBeenCalled();
+  });
+});
+
+describe('acp:providers:sync 分发（T-PRVCMD）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(acpSessionManager.syncProviders).mockResolvedValue({ success: true, providerAccessMode: 'protocol' } as never);
+  });
+
+  function seed() {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: 'ctrl-1',
+        keyId: { toString: () => 'key-1' },
+        userId: { toString: () => 'user-1' },
+      }),
+    } as never);
+    return mockRedis;
+  }
+
+  it('T-PRVCMD1: 白名单分发 acp:providers:sync → syncProviders(spec)', async () => {
+    const mockRedis = seed();
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+    const io = createMockIO();
+    const socket = { id: 'socket-1', emit: vi.fn() };
+    io.sockets.sockets.set('socket-1', socket as never);
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:providers:sync',
+      requestId: 'req-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      providersSync: { enabled: true, spec: { version: 1, entries: [{ id: 'zag' }] } },
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.syncProviders).toHaveBeenCalledWith(socket, {
+        sessionId: 'sess-1',
+        requestId: 'req-1',
+        mode: 'replace',
+        spec: { version: 1, entries: [{ id: 'zag' }] },
+      });
+    });
+  });
+
+  it('T-PRVCMD2: controller 离线或 spec 缺失时收敛 fallback（不静默）', async () => {
+    const mockRedis = seed();
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue(null);
+    const io = createMockIO();
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:providers:sync',
+      requestId: 'req-2',
+      sessionId: 'sess-2',
+      controllerId: 'ctrl-1',
+      providersSync: { enabled: true, spec: { entries: [] } },
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.markProvidersFallback).toHaveBeenCalledWith('sess-2', 'AGENT_UNAVAILABLE');
+    });
+  });
+});
+
+describe('acp:fork / acp:set-title 白名单分发（T-SXPCMD1~2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const mockController = {
+      _id: 'ctrl-1',
+      keyId: { toString: () => 'key-1' },
+      userId: { toString: () => 'user-1' },
+    };
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(mockController),
+    } as never);
+  });
+
+  it('acp:fork 透传 sourceSessionId 与装配载荷到 forkSession', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+    const io = createMockIO();
+    const socket = { id: 'socket-1', emit: vi.fn() };
+    io.sockets.sockets.set('socket-1', socket as never);
+
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:fork',
+      sessionId: 'sess-fork',
+      sourceSessionId: 'sess-source',
+      controllerId: 'ctrl-1',
+      serverType: 'opencode',
+      cwd: '/tmp/repo',
+      additionalDirectories: ['/tmp/extra'],
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.forkSession).toHaveBeenCalledWith(
+        socket,
+        'sess-fork',
+        'sess-source',
+        'ctrl-1',
+        'user-1',
+        'opencode',
+        '/tmp/repo',
+        undefined,
+        undefined,
+        ['/tmp/extra'],
+        undefined,
+      );
+    });
+  });
+
+  it('acp:set-title 只记 title 长度、不透传明文日志', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const testLog = createTestLogger();
+    const service = new SessionCommandService(testLog.logger);
+    service.start(createMockIO() as never);
+
+    const title = '机密标题内容';
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:set-title',
+      sessionId: 'sess-1',
+      title,
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.setSessionTitle).toHaveBeenCalledWith('sess-1', title);
+    });
+    expect(JSON.stringify(testLog.records)).not.toContain(title);
+    expect(testLog.records.find((r) => r.msg === 'setting session title')).toMatchObject({
+      sessionId: 'sess-1',
+      titleLength: title.length,
+    });
+  });
+
+  it('acp:fork 控制器离线：不调用 forkSession', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue(null);
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:fork',
+      sessionId: 'sess-fork',
+      sourceSessionId: 'sess-source',
+      controllerId: 'ctrl-1',
+      serverType: 'opencode',
+      cwd: '/tmp',
+    }));
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(acpSessionManager.forkSession).not.toHaveBeenCalled();
   });
 });

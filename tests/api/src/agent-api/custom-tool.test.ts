@@ -13,8 +13,64 @@ import { createFrontUser, type FrontUser } from '../support/front-users.js';
  */
 
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
+const AGENT_API_BASE = API_URL.replace(/\/graphql\/?$/, '');
 
 type GqlResult = { data?: any; errors?: Array<{ message: string }> };
+
+/** 内部端点请求（建团队租户/加成员）；Token 缺失显式失败。 */
+async function internalRequest(
+  path: string,
+  method: 'POST' | 'DELETE',
+  body?: unknown,
+): Promise<{ status: number; body: any }> {
+  const token = process.env.INTERNAL_API_TOKEN;
+  if (!token) throw new Error('createTeamTenantWorkspace requires INTERNAL_API_TOKEN');
+  const res = await fetch(`${AGENT_API_BASE}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await res.text();
+  let parsed: any = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    /* 保留原文 */
+  }
+  return { status: res.status, body: parsed };
+}
+
+/**
+ * 个人租户禁止创建租户工作区（契约 workspace.graphql 白名单文案），
+ * 跨工作区隔离用例需先建团队租户并把当前用户加为 admin，再在团队全局工作区下建 normal 工作区。
+ */
+async function createTeamTenantWorkspace(
+  username: string,
+  workspaceName: string,
+): Promise<{ workspaceId: string; teamGlobalWorkspaceId: string }> {
+  const teamName = `ct-team-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.slice(0, 60);
+  const team = await internalRequest('/internal/tenants', 'POST', { name: teamName });
+  if (team.status !== 201) throw new Error(`create team tenant failed: ${team.status} ${JSON.stringify(team.body)}`);
+  const teamId = team.body.tenant.id as string;
+  const teamGlobalWorkspaceId = team.body.globalWorkspace.id as string;
+
+  const added = await internalRequest(`/internal/tenants/${teamId}/members`, 'POST', {
+    username,
+    role: 'admin',
+  });
+  if (![200, 201].includes(added.status)) {
+    throw new Error(`add team member failed: ${added.status} ${JSON.stringify(added.body)}`);
+  }
+
+  const ws = await gql(
+    CREATE_WORKSPACE,
+    { name: workspaceName },
+    user.token,
+    teamGlobalWorkspaceId,
+  );
+  if (ws.errors) throw new Error(`create tenant workspace failed: ${JSON.stringify(ws.errors)}`);
+  return { workspaceId: ws.data.createTenantWorkspace.id as string, teamGlobalWorkspaceId };
+}
 
 async function gql(
   query: string,
@@ -168,9 +224,11 @@ describe('Custom Tool API（API-CT）', () => {
     const created = await gql(CREATE_TOOL, { input: promptInput(name) }, user.token);
     const id = created.data.createCustomTool.id;
 
-    const ws = await gql(CREATE_WORKSPACE, { name: `ct-ws-${Date.now().toString(36)}` }, user.token);
-    expect(ws.errors, JSON.stringify(ws.errors)).toBeUndefined();
-    const otherWorkspaceId = ws.data.createTenantWorkspace.id;
+    // personal 租户禁建租户工作区：改用团队租户下的 normal 工作区作为「另一工作区」
+    const { workspaceId: otherWorkspaceId } = await createTeamTenantWorkspace(
+      user.username,
+      `ct-ws-${Date.now().toString(36)}`,
+    );
 
     const cross = await gql(DELETE_TOOL, { id }, user.token, otherWorkspaceId);
     expect(cross.errors?.[0]?.message).toBe('Not found');

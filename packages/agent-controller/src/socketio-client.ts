@@ -73,6 +73,12 @@ function createSpawner(serverType: string, sessionId: string, cwd: string): AcpS
  * start/resume 共用，避免两处逐字段拼装漂移（漏字段会导致前端永远拿不到能力快照）。
  * 旧 payload 不带 `capabilities` 时不输出该键（零退化）。
  */
+/** 主机级 providers/* 灰度与门（ZAG_ACP_PROVIDERS_SYNC，缺省 off）。 */
+export function providersSyncHostGateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
+  return raw === 'on' || raw === 'true' || raw === '1';
+}
+
 export function buildAcpInitResult(payload: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   result.modes = payload.modes ?? [];
@@ -88,6 +94,8 @@ export function buildAcpInitResult(payload: Record<string, unknown>): Record<str
     result.supportsAdditionalDirectories = payload.supportsAdditionalDirectories;
   }
   if (payload.capabilities) result.capabilities = payload.capabilities;
+  if (payload.providersInjected !== undefined) result.providersInjected = payload.providersInjected;
+  if (payload.providerAccessMode) result.providerAccessMode = payload.providerAccessMode;
   return result;
 }
 
@@ -200,6 +208,25 @@ interface AcpStartPayload {
   additionalDirectories?: string[];
   modeId?: string;
   modelId?: string;
+  providersSync?: {
+    enabled: boolean;
+    spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
+  };
+  /** 系统提示词（canonical；能力门控在 bridge：未声明 session.systemPrompt 则忽略） */
+  systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
+}
+
+/** `acp:fork`（Server → Controller）：与 acp:start 同构 + 源会话 ACP id */
+interface AcpForkPayload extends AcpStartPayload {
+  /** 源会话平台 id（日志/追踪用） */
+  sourceSessionId?: string;
+  /** 源 ACP 会话 id（session/fork 的 sessionId） */
+  forkFromExternalSessionId: string;
+}
+
+interface AcpSetTitlePayload {
+  sessionId: string;
+  title: string;
 }
 
 interface AcpMessagePayload {
@@ -276,6 +303,10 @@ interface AcpResumePayload {
   additionalDirectories?: string[];
   modeId?: string;
   modelId?: string;
+  providersSync?: {
+    enabled: boolean;
+    spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
+  };
 }
 
 interface AcpListSessionsPayload {
@@ -290,6 +321,8 @@ interface AcpLoadSessionPayload {
   sessionId: string;
   serverType: string;
   cwd: string;
+  /** 平台侧会话 ID（agent-api 预生成）：仅用于回放终端事件落库，不参与 ACP 调用。 */
+  platformSessionId?: string;
 }
 
 interface FsBrowsePayload {
@@ -822,28 +855,36 @@ export function connectToServer(
     }
   });
 
-  socket.on('acp:start', async (data: AcpStartPayload) => {
+  const runAcpBridgeStart = async (
+    data: AcpStartPayload,
+    options: {
+      resultEvent: 'acp:start:result' | 'acp:fork:result';
+      logOp: 'acp:start' | 'acp:fork';
+      forkFromExternalSessionId?: string;
+      includeSystemPrompt: boolean;
+    },
+  ): Promise<void> => {
     log.info(
       {
-        event: 'acp_start',
+        event: options.logOp === 'acp:fork' ? 'acp_fork' : 'acp_start',
         requestId: data.requestId,
         sessionId: data.sessionId,
         serverType: data.serverType,
         cwd: data.cwd,
         mcp: describeMcpConfig(data),
       },
-      'acp:start received',
+      options.logOp === 'acp:fork' ? 'acp:fork received' : 'acp:start received',
     );
 
     try {
       await nudgeHarnessLogin(data.serverType, 'acp:start');
-      // 同 sessionId 重复 start（如 start 超时后的兜底 resume/重试与迟到初始化交叠）：
+      // 同 sessionId 重复 start/fork（如超时后的兜底重试与迟到初始化交叠）：
       // 先停掉旧 bridge，避免同会话双进程、旧 bridge 泄漏
       const existingBridge = acpBridges.get(data.sessionId);
       if (existingBridge) {
         log.warn(
           { event: 'acp_start_replaced', sessionId: data.sessionId },
-          'acp:start for session already has a bridge, stopping the previous one',
+          'acp start/fork for session already has a bridge, stopping the previous one',
         );
         acpBridges.delete(data.sessionId);
         // silent：同 sessionId 重建时旧 bridge 不得向服务端发 stopped（会删除新会话映射）
@@ -873,6 +914,9 @@ export function connectToServer(
         additionalDirectories: data.additionalDirectories,
         initialModeId: data.modeId,
         initialModelId: data.modelId,
+        providersSync: data.providersSync,
+        // fork 默认不透传 systemPrompt（D8）；start 由 bridge 按能力快照门控
+        ...(options.includeSystemPrompt && data.systemPrompt ? { systemPrompt: data.systemPrompt } : {}),
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -937,20 +981,20 @@ export function connectToServer(
         bridge.off('acp:stopped', onStopped);
         log.info(
           {
-            event: 'acp_start_result',
+            event: options.logOp === 'acp:fork' ? 'acp_fork_result' : 'acp_start_result',
             requestId: data.requestId,
             sessionId: data.sessionId,
             success: true,
             externalSessionId: payload.acpSessionId,
           },
-          'emitting acp:start:result',
+          `emitting ${options.resultEvent}`,
         );
         const result = buildAcpInitResult(payload);
         result.requestId = data.requestId;
         result.sessionId = data.sessionId;
         result.success = true;
         result.externalSessionId = payload.acpSessionId;
-        socket.emit('acp:start:result', result);
+        socket.emit(options.resultEvent, result);
       };
 
       const onStopped = (payload: { sessionId: string; reason: string; error?: string }) => {
@@ -968,16 +1012,16 @@ export function connectToServer(
         mcpRelay.unregisterSession(data.sessionId);
         log.info(
           {
-            event: 'acp_start_result',
+            event: options.logOp === 'acp:fork' ? 'acp_fork_result' : 'acp_start_result',
             requestId: data.requestId,
             sessionId: data.sessionId,
             success: false,
             reason: payload.reason,
             error: payload.error ?? null,
           },
-          'emitting acp:start:result',
+          `emitting ${options.resultEvent}`,
         );
-        socket.emit('acp:start:result', {
+        socket.emit(options.resultEvent, {
           requestId: data.requestId,
           sessionId: data.sessionId,
           success: false,
@@ -988,12 +1032,23 @@ export function connectToServer(
       bridge.on('acp:initialized', onInitialized);
       bridge.on('acp:stopped', onStopped);
 
-      log.info({ event: 'acp_bridge_start', sessionId: data.sessionId }, 'calling bridge.start()');
-      await bridge.start();
+      if (options.forkFromExternalSessionId) {
+        log.info(
+          { event: 'acp_bridge_fork', sessionId: data.sessionId, sourceSessionId: (data as AcpForkPayload).sourceSessionId },
+          'calling bridge.forkSession()',
+        );
+        await bridge.forkSession(options.forkFromExternalSessionId);
+      } else {
+        log.info({ event: 'acp_bridge_start', sessionId: data.sessionId }, 'calling bridge.start()');
+        await bridge.start();
+      }
     } catch (error) {
-      log.error({ event: 'acp_bridge_start_failed', sessionId: data.sessionId, err: error }, 'bridge.start() failed');
+      log.error(
+        { event: options.logOp === 'acp:fork' ? 'acp_bridge_fork_failed' : 'acp_bridge_start_failed', sessionId: data.sessionId, err: error },
+        'bridge initialization failed',
+      );
       mcpRelay.unregisterSession(data.sessionId);
-      socket.emit('acp:start:result', {
+      socket.emit(options.resultEvent, {
         requestId: data.requestId,
         sessionId: data.sessionId,
         success: false,
@@ -1001,7 +1056,24 @@ export function connectToServer(
         ...authFailureFields(error),
       });
     }
-  });
+  };
+
+  socket.on('acp:start', (data: AcpStartPayload) =>
+    runAcpBridgeStart(data, {
+      resultEvent: 'acp:start:result',
+      logOp: 'acp:start',
+      includeSystemPrompt: true,
+    }));
+
+  // 会话分叉（Server → Controller，契约 §2.43）：新会话专属 bridge 上执行 session/fork
+  socket.on('acp:fork', (data: AcpForkPayload) =>
+    runAcpBridgeStart(data, {
+      resultEvent: 'acp:fork:result',
+      logOp: 'acp:fork',
+      forkFromExternalSessionId: data.forkFromExternalSessionId,
+      includeSystemPrompt: false,
+    }));
+
 
   socket.on('acp:resume', async (data: AcpResumePayload) => {
     log.info(
@@ -1054,6 +1126,7 @@ export function connectToServer(
         // 初始 mode/model：resume 完成后、acp:initialized 之前应用（时序同 acp:start）
         initialModeId: data.modeId,
         initialModelId: data.modelId,
+        providersSync: data.providersSync,
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1256,7 +1329,7 @@ export function connectToServer(
     const bridge = new AcpSyncBridge({ cwd: data.cwd }, spawner);
     try {
       await bridge.connect();
-      const { config, updates } = await bridge.loadSession(data.sessionId, data.cwd);
+      const { config, updates, terminalUpdates, terminalOutputChunks } = await bridge.loadSession(data.sessionId, data.cwd);
       await bridge.disconnect(data.sessionId);
 
       let title: string | null = null;
@@ -1307,6 +1380,27 @@ export function connectToServer(
         });
       }
 
+      // 历史回放终端事件（Issue #682 / D11）：不落 acpmessages，交由 controller-api
+      // 按平台 sessionId 落入 SessionTerminal；chunk 在服务端合并进 output 快照。
+      // 没有 platformSessionId 时上游无法定位导入会话，不上报（服务端也会拒绝暂存）。
+      if (data.platformSessionId) {
+        for (const terminal of terminalUpdates) {
+          socket.emit('acp:load-session:terminal-update', {
+            requestId: data.requestId,
+            platformSessionId: data.platformSessionId,
+            terminal,
+          });
+        }
+        for (const chunk of terminalOutputChunks) {
+          socket.emit('acp:load-session:terminal-output', {
+            requestId: data.requestId,
+            platformSessionId: data.platformSessionId,
+            terminalId: chunk.terminalId,
+            data: chunk.data,
+          });
+        }
+      }
+
       socket.emit('acp:load-session:result', {
         requestId: data.requestId,
         success: true,
@@ -1353,6 +1447,32 @@ export function connectToServer(
     if (bridge) {
       bridge.cancel();
     }
+  });
+
+  // 终端取消下行（Server → Controller，Issue #682）：按 sessionId 路由到 bridge；
+  // bridge 缺失（会话已停止/未注册）时直接回失败回执，避免 Mutation 等待到 10s 超时。
+  socket.on('acp:terminal:cancel', (data: { sessionId?: string; terminalId?: string; requestId?: string }) => {
+    if (!data || typeof data.sessionId !== 'string' || typeof data.terminalId !== 'string'
+      || typeof data.requestId !== 'string') {
+      log.warn({ event: 'acp_terminal_cancel_invalid', payload: safeStringify(data) }, 'acp:terminal:cancel ignored: invalid payload');
+      return;
+    }
+    const bridge = acpBridges.get(data.sessionId);
+    if (bridge) {
+      void bridge.cancelTerminal({
+        sessionId: data.sessionId,
+        terminalId: data.terminalId,
+        requestId: data.requestId,
+      });
+      return;
+    }
+    socket.emit('acp:terminal:cancel:result', {
+      requestId: data.requestId,
+      sessionId: data.sessionId,
+      terminalId: data.terminalId,
+      success: false,
+      error: { code: 'TERMINAL_NOT_FOUND', message: 'terminal not found' },
+    });
   });
 
   socket.on('acp:stop', async (data: AcpStopPayload) => {
@@ -1466,6 +1586,43 @@ export function connectToServer(
           sessionId: data.sessionId,
           success: false,
           configId: data.configId,
+          error: (err as Error).message,
+        });
+      },
+    );
+  });
+
+  // 标题回写（Server → Controller，契约 §2.44）：best-effort，回执 title 为 Agent 存储值
+  socket.on('acp:set-title', (data: AcpSetTitlePayload) => {
+    log.info(
+      { event: 'acp_set_title', sessionId: data.sessionId, titleLength: data.title?.length ?? 0 },
+      'acp:set-title received',
+    );
+    const bridge = acpBridges.get(data.sessionId);
+    if (!bridge) {
+      socket.emit('acp:set-title:result', {
+        sessionId: data.sessionId,
+        success: false,
+        error: 'ACP bridge not found for session',
+      });
+      return;
+    }
+    bridge.setSessionTitle(data.title).then(
+      (title) => {
+        socket.emit('acp:set-title:result', {
+          sessionId: data.sessionId,
+          success: true,
+          ...(title ? { title } : {}),
+        });
+      },
+      (err) => {
+        log.warn(
+          { event: 'acp_set_title_failed', sessionId: data.sessionId, err },
+          'setSessionTitle failed',
+        );
+        socket.emit('acp:set-title:result', {
+          sessionId: data.sessionId,
+          success: false,
           error: (err as Error).message,
         });
       },
@@ -1717,12 +1874,91 @@ export function connectToServer(
     socket.emit('knowledge-bases:scan:result', { requestId: data.requestId, ...result });
   });
 
+  // 运行期 Provider 全量同步（契约 §2.42）：定向下发，无需重开会话。
+  socket.on('acp:providers:sync', async (data: {
+    requestId?: unknown;
+    sessionId?: unknown;
+    mode?: unknown;
+    spec?: unknown;
+  }) => {
+    const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    const spec = data?.spec as import('./acp/adapters/types.js').GatewayProviderSpec | undefined;
+    const bridge = sessionId ? acpBridges.get(sessionId) : undefined;
+    const fail = (
+      code: string,
+      message: string,
+      providerAccessMode: 'file-sync' | 'fallback' = 'fallback',
+    ): void => {
+      // spec 内的会话级代理 Token 不在进程 env 中：一并纳入脱敏集合，防止 Agent 拒绝报文回显泄露
+      const specSecrets = [
+        spec?.token?.value,
+        ...(spec?.entries ?? []).map((entry) => entry?.auth?.value),
+      ].filter((value): value is string => typeof value === 'string' && value.length > 0);
+      const secrets = [...collectSecretValues(process.env), ...specSecrets];
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: false,
+        injected: false,
+        providerAccessMode,
+        error: { code, message: redactSecrets(message, secrets) },
+      });
+    };
+    if (!bridge) {
+      fail('AGENT_UNAVAILABLE', 'ACP session is not available');
+      return;
+    }
+    if (!spec || !Array.isArray(spec.entries)) {
+      fail('INJECT_REJECTED', 'invalid providers spec');
+      return;
+    }
+    if (!providersSyncHostGateEnabled()) {
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: true,
+        injected: false,
+        providerAccessMode: 'file-sync',
+        appliedProviderIds: [],
+      });
+      return;
+    }
+    try {
+      const appliedProviderIds = await bridge.syncProviders(spec);
+      socket.emit('acp:providers:sync:result', {
+        requestId,
+        sessionId,
+        success: true,
+        injected: true,
+        providerAccessMode: 'protocol',
+        appliedProviderIds,
+      });
+      log.info(
+        { event: 'providers_sync_applied', requestId, sessionId, count: appliedProviderIds.length },
+        'providers sync applied',
+      );
+    } catch (error) {
+      const err = error as Error & { code?: string };
+      const code = err.code ?? 'INJECT_REJECTED';
+      // 动态失败按 D11 回退：反投影 spec 全量重写本地文件，保持会话可用
+      void bridge.fallbackToFiles(spec).catch((fallbackErr) => {
+        log.warn({ event: 'providers_sync_fallback_failed', sessionId, err: fallbackErr }, 'providers sync fallback rewrite failed');
+      });
+      fail(code, err.message);
+    }
+  });
+
   // 运行期模型下发（契约 §2.13/§2.14）：全量替换 opencode/dsh 的模型配置。
   // 仅 `/worker` 连接处理（handleWorkload=true）；标准连接零响应。
-  socket.on('harness:models', async (data: { requestId?: unknown; provision?: unknown }) => {
+  socket.on(
+    'harness:models',
+    async (data: { requestId?: unknown; provision?: unknown; minimal?: unknown }) => {
     if (!handleWorkload) return;
     const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
-    log.info({ event: 'harness_models', requestId }, 'harness:models received');
+    // 精简模式由服务端判定并随载荷下发（平台开关 + 会话接入方式）；旧服务端不带该字段 → 全量。
+    const minimal = data?.minimal === true;
+    log.info({ event: 'harness_models', requestId, minimal }, 'harness:models received');
 
     const secrets = collectSecretValues(process.env);
     const fail = (message: string, appliedTypes: string[] = []): void => {
@@ -1763,6 +1999,8 @@ export function connectToServer(
       provision,
       env,
       types: resolvePrepareTypes(process.env),
+      // 精简模式以服务端下发为准（平台开关 + 会话接入方式，D10）；旧服务端缺省全量。
+      minimal,
       configDir: options?.harnessModelPaths?.configDir,
       dshHome: options?.harnessModelPaths?.dshHome,
       statePath: options?.harnessModelPaths?.statePath,

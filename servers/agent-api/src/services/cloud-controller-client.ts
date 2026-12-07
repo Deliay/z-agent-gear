@@ -288,6 +288,7 @@ export class CloudControllerClient {
   async pushHarnessModels(
     containerId: string,
     provision: ModelProvision,
+    minimal = false,
   ): Promise<HarnessModelsPushResult> {
     const result = await this.requestWithError<{
       delivered?: unknown;
@@ -295,7 +296,7 @@ export class CloudControllerClient {
       reason?: unknown;
     }>(`/internal/containers/${encodeURIComponent(containerId)}/harness-models`, {
       method: 'POST',
-      body: JSON.stringify({ provision }),
+      body: JSON.stringify({ provision, minimal }),
     });
     if (!result || typeof result !== 'object' || typeof result.delivered !== 'boolean') {
       throw new CloudControllerUnavailableError();

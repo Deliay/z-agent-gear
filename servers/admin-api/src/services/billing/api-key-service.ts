@@ -10,7 +10,10 @@ export const API_KEY_PREFIX = 'zag_sk_';
 export const API_KEY_PREFIX_LENGTH = 16; // zag_sk_ (7) + 9 hex
 const SALT_ROUNDS = 10;
 
-export type BillingApiKeyScope = 'account' | 'cloud_host';
+export type BillingApiKeyScope = 'account' | 'cloud_host' | 'session';
+
+/** `session` scope Key 的固定有效期（24h；网关实时校验 + 时点过期兜底）。 */
+export const SESSION_API_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface BillingApiKeyDTO {
   id: string;
@@ -20,6 +23,7 @@ export interface BillingApiKeyDTO {
   status: string;
   scope: BillingApiKeyScope;
   cloudHostId: string | null;
+  sessionId: string | null;
   expiresAt: Date | null;
   lastUsedAt: Date | null;
   createdAt: Date;
@@ -33,6 +37,7 @@ export interface VerifiedApiKey {
   name: string;
   scope: BillingApiKeyScope;
   cloudHostId: string | null;
+  sessionId: string | null;
   expiresAt: Date | null;
 }
 
@@ -52,6 +57,7 @@ function toDTO(doc: unknown): BillingApiKeyDTO {
     status: string;
     scope?: string | null;
     cloudHostId?: unknown;
+    sessionId?: unknown;
     expiresAt?: Date | null;
     lastUsedAt?: Date | null;
     createdAt?: Date;
@@ -62,8 +68,10 @@ function toDTO(doc: unknown): BillingApiKeyDTO {
     name: d.name,
     keyPrefix: d.keyPrefix,
     status: d.status,
-    scope: d.scope === 'cloud_host' ? 'cloud_host' : 'account',
+    scope:
+      d.scope === 'cloud_host' ? 'cloud_host' : d.scope === 'session' ? 'session' : 'account',
     cloudHostId: d.cloudHostId ? String(d.cloudHostId) : null,
+    sessionId: d.sessionId ? String(d.sessionId) : null,
     expiresAt: d.expiresAt ?? null,
     lastUsedAt: d.lastUsedAt ?? null,
     createdAt: d.createdAt ?? new Date(),
@@ -71,7 +79,9 @@ function toDTO(doc: unknown): BillingApiKeyDTO {
 }
 
 function normalizeScope(scope: unknown): BillingApiKeyScope {
-  return scope === 'cloud_host' ? 'cloud_host' : 'account';
+  if (scope === 'cloud_host') return 'cloud_host';
+  if (scope === 'session') return 'session';
+  return 'account';
 }
 
 /** API Key：生成（明文仅一次）、校验（前缀索引 + bcrypt）、吊销、归属校验。 */
@@ -83,17 +93,26 @@ export class ApiKeyService {
     name: string;
     scope?: BillingApiKeyScope;
     cloudHostId?: string | null;
+    sessionId?: string | null;
+    expiresAt?: Date | null;
   }): Promise<{ apiKey: BillingApiKeyDTO; secret: string }> {
     const name = input.name.trim();
     if (!name) throw new Error('API Key 名称不能为空');
     const scope = normalizeScope(input.scope);
 
     let cloudHostId: string | null = null;
+    let sessionId: string | null = null;
     if (scope === 'cloud_host') {
       if (!input.cloudHostId || !mongoose.isValidObjectId(input.cloudHostId)) {
         throw new Error('云电脑 ID 非法');
       }
       cloudHostId = input.cloudHostId;
+    }
+    if (scope === 'session') {
+      if (!input.sessionId || !mongoose.isValidObjectId(input.sessionId)) {
+        throw new Error('会话 ID 非法');
+      }
+      sessionId = input.sessionId;
     }
 
     const secret = `${API_KEY_PREFIX}${crypto.randomBytes(16).toString('hex')}`;
@@ -109,8 +128,9 @@ export class ApiKeyService {
       status: 'active',
       scope,
       cloudHostId,
-      // 云电脑 Key 随容器生命周期回收（stop/terminal/delete + 对账兜底），不再写固定有效期。
-      expiresAt: null,
+      sessionId,
+      // cloud_host 随容器回收（不写固定有效期）；session 固定 TTL 24h；account 恒 null。
+      expiresAt: scope === 'session' ? (input.expiresAt ?? new Date(Date.now() + SESSION_API_KEY_TTL_MS)) : null,
     });
     return { apiKey: toDTO(doc), secret };
   }
@@ -150,6 +170,33 @@ export class ApiKeyService {
     });
   }
 
+  /**
+   * 会话级网关代理 Token：`scope=session`，绑定 `sessionId`，TTL 24h。
+   * 同一会话重复铸造（会话恢复）时先铸造成功，再撤销该会话旧 active Key。
+   */
+  async createSessionScopedKey(input: {
+    accountId: string;
+    ownerType: BillingOwnerType;
+    ownerId: string;
+    name: string;
+    sessionId: string;
+  }): Promise<{ apiKey: BillingApiKeyDTO; secret: string }> {
+    if (!mongoose.isValidObjectId(input.sessionId)) throw new Error('会话 ID 非法');
+    return cloudHostKeyMutex.runExclusive(`session:${input.sessionId}`, async () => {
+      const created = await this.create({ ...input, scope: 'session', sessionId: input.sessionId });
+      await BillingApiKey.updateMany(
+        {
+          scope: 'session',
+          sessionId: input.sessionId,
+          status: 'active',
+          _id: { $ne: new mongoose.Types.ObjectId(created.apiKey.id) },
+        },
+        { $set: { status: 'revoked' } },
+      );
+      return created;
+    });
+  }
+
   /** 校验完整 Key：前缀索引定位 + bcrypt 比对；成功后更新 lastUsedAt。过期 Key 视为无效。 */
   async verify(secret: string): Promise<VerifiedApiKey | null> {
     if (!secret.startsWith(API_KEY_PREFIX) || secret.length < API_KEY_PREFIX_LENGTH) return null;
@@ -170,6 +217,9 @@ export class ApiKeyService {
         ownerId: candidate.ownerId,
         name: candidate.name,
         scope: normalizeScope((candidate as unknown as { scope?: string }).scope),
+        sessionId: (candidate as unknown as { sessionId?: unknown }).sessionId
+          ? String((candidate as unknown as { sessionId?: unknown }).sessionId)
+          : null,
         cloudHostId: (candidate as unknown as { cloudHostId?: unknown }).cloudHostId
           ? String((candidate as unknown as { cloudHostId?: unknown }).cloudHostId)
           : null,
@@ -209,6 +259,16 @@ export class ApiKeyService {
     );
     if (!doc) throw new ApiKeyNotFoundError();
     return toDTO(doc);
+  }
+
+  /** 按会话撤销全部 active session Key（会话结束/删除/终态兜底）：幂等。 */
+  async revokeBySession(sessionId: string): Promise<number> {
+    if (!mongoose.isValidObjectId(sessionId)) return 0;
+    const result = await BillingApiKey.updateMany(
+      { scope: 'session', sessionId, status: 'active' },
+      { $set: { status: 'revoked' } },
+    );
+    return result.modifiedCount ?? 0;
   }
 
   /** 按云电脑撤销全部 active Key（停止/删除/终态兜底）：幂等，返回本次实际撤销数量。 */

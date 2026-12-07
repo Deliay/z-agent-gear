@@ -246,6 +246,9 @@ components:
               properties:
                 modelId:
                   type: string
+                sessionId:
+                  type: string
+                  description: 会话级网关代理 Token 调用归因（非 session Key 时为 null/缺省）
                 inputTokens:
                   type: integer
                   minimum: 0
