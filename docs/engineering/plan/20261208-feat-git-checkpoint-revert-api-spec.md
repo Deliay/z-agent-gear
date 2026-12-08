@@ -1,5 +1,5 @@
 ---
-description: 轮次级 Git Checkpoint 与一键回滚（#721）后端 API 集成测试 spec——范围、环境、数据准备、用例清单与断言、失败判定（可独立执行）；覆盖快照捕获与落库（API-CK1~5）、回滚影响预览（API-CK6~8）、守卫矩阵（API-CK9~12）、CODE_ONLY 回滚与撤销（API-CK13~16）、CODE_AND_CONVERSATION 与热重建零分裂（API-CK17~21）、查询与 SSE（API-CK22~24）、回归（API-CK25）
+description: 轮次级 Git Checkpoint 与一键回滚（#721）后端 API 集成测试 spec——范围、环境、数据准备、用例清单与断言、失败判定（可独立执行）；覆盖快照捕获与落库含多副本幂等（API-CK1~5、CK26）、回滚影响预览（API-CK6~8）、守卫矩阵（API-CK9~12）、CODE_ONLY 回滚与撤销（API-CK13~16）、CODE_AND_CONVERSATION 与热重建零分裂含 externalSessionId 切换（API-CK17~21）、查询与 SSE（API-CK22~24）、回归（API-CK25）
 type: Permanent
 ---
 
@@ -76,9 +76,9 @@ pnpm --dir tests/api test
 | `acp:message`（`direction=input` 下发） | —（捕获载荷） | 派发断言：载荷含 `checkpointTurnId`（逐字 = 该 input 消息平台 id，API-CK1/3） |
 | `git:checkpoint:created`（测试驱动发射） | —（上报载荷 helper：canned `commitSha/treeSha/baseHeadSha/changedFilesCount/partial/skippedPaths/turnMessageId`） | 捕获落库断言（API-CK1~5） |
 | `git:checkpoint:preview`（定向下行） | `git:checkpoint:preview:result`（canned `files`/三计数/`partial`/`skippedPaths`/`headAdvanced`/`commitsSince`；**应答前断言收到的载荷含 `treeSha`/`commitSha`/`baseHeadSha`**） | 预览断言（API-CK6~8） |
-| `git:checkpoint:revert`（定向下行） | `git:checkpoint:revert:result`（成功：`preRevert: {turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial}` + `revertedFileCount`；**失败变体** `success:false`；载荷捕获断言 `skippedPaths` 透传） | 回滚/撤销/兜底断言（API-CK13~20） |
+| `git:checkpoint:revert`（定向下行） | `git:checkpoint:revert:result`（成功：`preRevert: {turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial}` + `revertedFileCount`；**失败变体** `success:false`；载荷捕获断言 `skippedPaths` 透传与 **`skipPreRevert`**（正常回滚缺省/兜底与 undo 为 `true`）） | 回滚/撤销/兜底断言（API-CK13~20） |
 | `git:checkpoint:prune`（定向下行） | `git:checkpoint:prune:result {prunedCount}`；载荷捕获断言 `keep`/`preserveTurnSeqs` | 级联清理断言（API-CK5） |
-| `acp:rebuild`（定向下行） | `acp:rebuild:result {requestId, success:true, acpSessionId}`；**失败变体** `success:false`；**不应答变体**（超时）；载荷捕获断言 `context.systemPrompt`/`context.prependBlocks` 与 `worktreePath/cwd` | 热重建断言（API-CK17~21） |
+| `acp:rebuild`（定向下行） | `acp:rebuild:result {requestId, success:true, acpSessionId}`；**失败变体** `success:false`；**不应答变体**（超时）；载荷捕获断言 **全量运行时配置**（`serverType`/`cwd`/`mcpEndpoint`/`mcpServers`/`additionalDirectories`/`modeId`/`modelId`/`providersSync`）与 `context`（`systemPrompt` = 原 `systemPrompt` + 回滚上下文**拼接**（原在前）、`prependBlocks`） | 热重建断言（API-CK17~21） |
 | `acp:resume`（兜底下行） | `acp:resume:result` 成功/失败/不应答变体 | 零分裂兜底两分支（API-CK19/20） |
 | `git:check`（G4 判定 RPC） | `git:check:result` 带 `topLevel`（canned per-path map） | 共享仓库判定（API-CK10） |
 | （`startDelayMs` 延迟变体） | 任意应答延迟 N ms | 慢应答时序复跑（Test Pitfalls，防竞态假绿/假红） |
@@ -105,15 +105,16 @@ pnpm --dir tests/api test
 
 > 断言口径：错误码/枚举取值/文案**逐字**比对；不变量（任一命中即失败）：**捕获/预览零污染**（fake 侧无法直接断言 Git 状态，由 `T-CKH1` 单测锁定，本 spec 断言载荷与元数据口径）、**被跳过文件绝不覆盖/删除**（`skippedPaths` 全程透传）、**`acp:rebuild` 全程不产生 `ended`**、**`reverted` 折叠留痕不物理删除消息**、**同一 pre-revert 至多撤销一次**。
 
-### 4.1 快照捕获与落库（API-CK1~5）
+### 4.1 快照捕获与落库（API-CK1~5、API-CK26）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-CK1 | 轮次捕获黄金路径（手动发送） | F1 → `sendTurn(content)` → fake 收 `acp:message` 后发 `reportCreated(cp, turnMessageId)` → Mongo 直查 + `openSse` | fake 收 `acp:message` 载荷 `checkpointTurnId` 逐字 = input 消息平台 id；`sessioncheckpoints` 文档字段逐字（`turnMessageId`/`turnSeq`/`commitSha`/`treeSha`/`baseHeadSha`/`changedFilesCount`/`partial=false`/`isPreRevert=false`/`revertMode=null`/`undoneAt=null`）；`acpmessages` 该 input 消息 `checkpointId` 回写；SSE `checkpoint:changed` `{event:'created', checkpoint.turnMessageId}`（前端 patch 免刷新口径） |
+| API-CK1 | 轮次捕获黄金路径（手动发送） | F1 → `sendTurn(content)` → fake 收 `acp:message` 后发 `reportCreated(cp, turnMessageId)` → Mongo 直查 + `openSse` | fake 收 `acp:message` 载荷 `checkpointTurnId` 逐字 = input 消息平台 id；`sessioncheckpoints` 文档字段逐字（`turnMessageId`/`turnSeq`/`commitSha`/`treeSha`/`baseHeadSha`/`changedFilesCount`/`partial=false`/`isPreRevert=false`/`revertMode=null`/`undoneAt=null`）；`acpmessages` 该 input 消息 `checkpointId` 回写；SSE `checkpoint:changed` `{event:'created', checkpoint.turnMessageId}`（前端 patch 免刷新口径）且 **`checkpoint.id` 非空**（仅落库后信封转发，D18/评审阻塞项 2——**不得出现无 `id` 的原始 ingest 事件**） |
 | API-CK2 | 非 Git / 捕获失败降级 | fake **不**发 `git:checkpoint:created`（两轮）；对照组发一条 `partial:true` 上报 | 无上报轮次：`sessioncheckpoints` 零文档、消息 `checkpointId=null`、SSE 零 `checkpoint:changed`（**无任何用户可见错误**）；`partial` 轮次正常落库（降级不丢轮次） |
 | API-CK3 | 队列派发同链路（#720） | `goRunning()` → `enqueueSessionPrompt` → `goIdle()`（派发）→ fake 收 `acp:message` → `reportCreated` | 队列派发的 input 消息载荷同样携带 `checkpointTurnId`（= 队列派发消息 id）；`checkpointId` 回写正确（与手动发送同口径，dispatcher 零特殊分支） |
 | API-CK4 | pre-revert 转述落库（不走 created 通道） | 构造快照 → `revertSessionToCheckpoint`（fake 回执携带 `preRevert`）→ Mongo 直查 | Mutation 响应 `preRevertCheckpointId` **确定性** = 新落库文档 id；文档 `isPreRevert=true`、`revertMode=本次模式`、`turnMessageId=null`、`turnSeq`= 回执值；**不经** `git:checkpoint:created` 通道（`watchRedis` 无对应 created 信封二次落库） |
 | API-CK5 | 级联清理与 prune | 构造多快照（含撤销窗口内 pre-revert）→ `deleteSession` → Mongo 直查 + fake 捕获 | `sessioncheckpoints` 该会话**零残留**（级联 `deleteMany`）；fake 收 `git:checkpoint:prune`（`keep=0`）；对照：归档/关闭触发的 prune 载荷 `preserveTurnSeqs` 含撤销窗口内 pre-revert 的 `turnSeq`（D8） |
+| API-CK26 | 重复上报幂等（多副本广播，评审阻塞项 2） | 同一 `git:checkpoint:created` 载荷（同 `turnSeq`）经 `session:checkpoint:ingest` **连续投递 2 次**（模拟多副本 `checkpoint-subscriber` 并发消费）→ Mongo 直查 + `openSse` + `watchRedis('session:checkpoint')` | `sessioncheckpoints` **恰一条**文档（unique `{sessionId, turnSeq}` 唯一键冲突忽略，D19）；`AcpMessage.checkpointId` 回写一次（幂等）；SSE `checkpoint:changed(created)` 与 `session:checkpoint` 落库信封**各恰一条**（仅首插者二次发布）；`session:checkpoint:ingest` 与 `session:checkpoint` 频道互不串线（SSE 不消费 ingest 频道） |
 
 ### 4.2 回滚影响预览（API-CK6~8）
 
@@ -138,18 +139,18 @@ pnpm --dir tests/api test
 |---|---|---|---|
 | API-CK13 | CODE_ONLY 黄金路径 | 构造快照 + 目标轮次 input 消息 → `revertSessionToCheckpoint(mode: CODE_ONLY)` → fake 回执成功 | fake 收 `git:checkpoint:revert` 载荷逐字（`treeSha`/`commitSha`/`baseHeadSha`/`skippedPaths` 透传）；响应 `success:true` + `preRevertCheckpointId` + `restoredPromptText` 逐字（= 目标轮次 input 合并文本）；notice 落库（`type:'notice'`、`content` 形态同构 `normalizeNotice`（`sessionUpdate:'notice', severity, title, description`，F20），含目标轮次/模式/撤销入口）；SSE `checkpoint:changed` `{event:'reverted'}`；**消息标记零变更**（`reverted` 全 false，CODE_ONLY 不折叠）；`Session.status` 全程 `idling` 不变 |
 | API-CK14 | 还原失败自动恢复 | fake 回执 `git:checkpoint:revert:result {success:false, error}` | GraphQL **不抛错**：`success:false` + `error` 透传 + `preRevertCheckpointId:null`（payload 口径 D15 提案）；无 notice 标记变更；会话仍 `idling` 可继续对话（对照再次发起回滚成功） |
-| API-CK15 | 撤销回滚（undo） | API-CK13 后 → `undoCheckpointRevert(preRevertCheckpointId)` | fake 收第二次 `git:checkpoint:revert`（`treeSha` = pre-revert 快照 `treeSha`）；返回 `true`；`undoneAt` 置位（Mongo 直查）；notice「已撤销回滚」**追加**（原 notice 保留，计数 +1）；SSE `checkpoint:changed` `{event:'undone'}` |
+| API-CK15 | 撤销回滚（undo） | API-CK13 后 → `undoCheckpointRevert(preRevertCheckpointId)` | fake 收第二次 `git:checkpoint:revert`（`treeSha` = pre-revert 快照 `treeSha`，**`skipPreRevert: true`**——撤销动作不再生 pre-revert ref，D7/建议 1b）；返回 `true`；`undoneAt` 置位（Mongo 直查）；notice「已撤销回滚」**追加**（原 notice 保留，计数 +1）；SSE `checkpoint:changed` `{event:'undone'}` |
 | API-CK16 | undo 校验矩阵 | ① 对 `revertMode=CODE_AND_CONVERSATION` 的 pre-revert 调 undo；② 对已消费（`undoneAt≠null`）pre-revert 二次 undo；③ 对非 pre-revert 快照调 undo | ① `UNDO_NOT_SUPPORTED` / `undo is only available for code-only revert` 逐字；② `checkpoint not found` 逐字；③ `BAD_USER_INPUT` / `checkpoint is not revertible` 逐字 |
 
 ### 4.5 CODE_AND_CONVERSATION 与热重建（API-CK17~21）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-CK17 | 回滚 + 热重建黄金路径 | 构造多轮消息（目标轮次 T + 后续 3 条）→ `revertSessionToCheckpoint(mode: CODE_AND_CONVERSATION)` → fake 收 `git:checkpoint:revert` 成功 → fake 收 `acp:rebuild` → 回执成功 | fake 收 `acp:rebuild` 载荷逐字（`sessionId`、`context.systemPrompt`/`context.prependBlocks`、`worktreePath`/`cwd`）；Mongo：**T 的 input 及其之后全部消息**（`createdAt ≥ T`）`reverted=true`（含目标轮次 input，D11 提案口径）、此前消息 `reverted=false`；notice 留痕；SSE `checkpoint:changed` `{event:'reverted', revertedMessageIds}`（含 T 的 id）；响应 `restoredPromptText` 逐字；**全程不变量**：`watchRedis(session:status)` 与 Mongo `Session.status` 均无 `ended`（`acp:rebuild` 不写终态、MCP 不吊销）、fake **零**收到 `acp:stop`、消息**零物理删除**（`acpmessages` 计数不变） |
+| API-CK17 | 回滚 + 热重建黄金路径 | 构造多轮消息（目标轮次 T + 后续 3 条）→ `revertSessionToCheckpoint(mode: CODE_AND_CONVERSATION)` → fake 收 `git:checkpoint:revert` 成功 → fake 收 `acp:rebuild` → 回执成功（`acpSessionId: 'ext_new'`） | fake 收 `acp:rebuild` 载荷逐字（`sessionId`、**全量运行时配置** `serverType`/`cwd`/`mcpEndpoint`/`mcpServers`/`additionalDirectories`/`modeId`/`modelId`/`providersSync`、`context.systemPrompt`（**原 `systemPrompt` + 回滚上下文拼接，原在前**）/`context.prependBlocks`）；Mongo：**T 的 input 及其之后全部消息**（`createdAt ≥ T`）`reverted=true`（含目标轮次 input，D11 提案口径）、此前消息 `reverted=false`；**`Session.externalSessionId` = `ext_new`（成功写回）+ Redis `session:{id}:acpSessionId` 缓存同步**（D5/评审阻塞项 1）；notice 留痕；SSE `checkpoint:changed` `{event:'reverted', revertedMessageIds}`（含 T 的 id）；响应 `restoredPromptText` 逐字；**全程不变量**：`watchRedis(session:status)` 与 Mongo `Session.status` 均无 `ended`（`acp:rebuild` 不写终态、MCP 不吊销）、fake **零**收到 `acp:stop`、消息**零物理删除**（`acpmessages` 计数不变） |
 | API-CK18 | 上下文装配口径 | 预置消息序列：T 之前 2 轮正常 + 1 条 `reverted:true` + T + T 之后消息；超长变体（T 之前消息合并 >32,000 字符） | `acp:rebuild` 载荷 context **只含 T 之前且 `reverted=false`** 的消息摘要（`reverted:true` 条目与 T 自身及其后消息零混入，按内容标记逐字核对）；超长变体从**最旧**轮次截断（最近轮次保留，截断事实进 notice/元数据） |
-| API-CK19 | 重建失败零分裂兜底（resume 成功） | API-CK17 流程中 fake 回 `acp:rebuild:result {success:false}`（变体：不应答超时同口径）→ fake 收恢复用 `git:checkpoint:revert`（`treeSha` = pre-revert）→ fake 收 `acp:resume` 回执成功 | 响应 `success:false` + `error`（**不抛 GraphQL 错误**）；fake 收第二次 `git:checkpoint:revert`（回退目标 = pre-revert `treeSha`）；Mongo `reverted` 标记**批量撤销**（T 及其后全 false）；SSE `checkpoint:changed` `{event:'rebuild-failed'}`；会话收敛回 `idling`（resume 成功分支）；消息零删除 |
-| API-CK20 | 重建失败 + resume 失败终态 | 同 API-CK19，fake `acp:resume` 回执失败（变体：不应答超时） | 磁盘回退与标记撤销同 API-CK19（代码/消息标记一致）；会话按**既有 resume 失败口径**落 `disconnected`/`ended`；payload `error` 含「代码已回滚还原，会话运行环境未能恢复」口径（提示文案断言按白名单逐字）；可手动 `resumeSession` 恢复 |
-| API-CK21 | 双路径上下文注入 | 两组会话：① 能力快照声明 `session.systemPrompt`；② 未声明 | ① `acp:rebuild` 载荷 `context.systemPrompt` 非空；② `context.prependBlocks` 非空（wire 级注入载体）；两组均断言 `acpmessages` **零新增内部消息**（注入不落消息流，前端零感知） |
+| API-CK19 | 重建失败零分裂兜底（resume 成功） | API-CK17 流程中 fake 回 `acp:rebuild:result {success:false}`（变体：不应答超时同口径）→ fake 收恢复用 `git:checkpoint:revert`（`treeSha` = pre-revert、**`skipPreRevert: true`**）→ fake 收 `acp:resume`（载荷 `externalSessionId` = **旧值**）回执成功 | 响应 `success:false` + `error`（**不抛 GraphQL 错误**）；fake 收第二次 `git:checkpoint:revert`（回退目标 = pre-revert `treeSha`，`skipPreRevert: true`——兜底不再生 pre-revert ref，D7）；Mongo **目标范围 `reverted` 全 false**（标记仅成功后写入、D20 幂等复位——「预置半量标记」变体同断言全复位）；**`Session.externalSessionId` 保持旧值未被覆盖**（D5/评审阻塞项 1）；SSE `checkpoint:changed` `{event:'rebuild-failed'}`；会话收敛回 `idling`（resume 成功分支）；消息零删除 |
+| API-CK20 | 重建失败 + resume 失败终态 | 同 API-CK19，fake `acp:resume` 回执失败（变体：不应答超时） | 磁盘回退与标记复位同 API-CK19（目标范围 `reverted` 全 false、**`externalSessionId` 保持旧值**）；会话按**既有 resume 失败口径**落 `disconnected`/`ended`；payload `error` 含「代码已回滚还原，会话运行环境未能恢复」口径（提示文案断言按白名单逐字）；可手动 `resumeSession` 恢复（**以旧 `externalSessionId` 成功恢复**） |
+| API-CK21 | 双路径上下文注入与 systemPrompt 拼接 | 两组会话：① 能力快照声明 `session.systemPrompt`（会话创建时带原始 `systemPrompt`）；② 未声明 | ① `acp:rebuild` 载荷 `context.systemPrompt` 非空；② `context.prependBlocks` 非空（wire 级注入载体）；**两组均断言顶层 `systemPrompt` = 原始 `systemPrompt` + 回滚上下文拼接（原在前，覆盖即判红，评审阻塞项 1）**；两组均断言 `acpmessages` **零新增内部消息**（注入不落消息流，前端零感知） |
 
 ### 4.6 查询与 SSE（API-CK22~24）
 
@@ -170,8 +171,8 @@ pnpm --dir tests/api test
 ## 5. 失败判定
 
 1. **断言失败即用例失败**：错误码/文案/枚举取值逐字不匹配、`reverted` 标记范围破坏（漏标目标轮次 input 或误标此前消息）、undo 校验口径破坏、`CheckpointRevertPreview` 字段口径破坏均判红。
-2. **不变量红线即失败**：`acp:rebuild` 链路出现 `ended` 状态/事件（MCP 吊销风险）、`skippedPaths` 文件被覆盖/删除（fake 断言 revert 载荷排除清单逐字）、消息被物理删除（`acpmessages` 计数变化）、同一 pre-revert 二次撤销成功 → 立即判红并输出事件序列与 Mongo 文档快照（留证）。
-3. **载荷完整性红线即失败**：`git:checkpoint:preview` 载荷缺 `commitSha`/`baseHeadSha`（PR #732 提醒 1）、`acp:message` 缺 `checkpointTurnId`、`acp:rebuild` 载荷缺 `context`/路径字段 → 判红（契约漂移）。
+2. **不变量红线即失败**：`acp:rebuild` 链路出现 `ended` 状态/事件（MCP 吊销风险）、`skippedPaths` 文件被覆盖/删除（fake 断言 revert 载荷排除清单逐字）、消息被物理删除（`acpmessages` 计数变化）、同一 pre-revert 二次撤销成功、**原始未落库 ingest 事件透传前端（SSE 出现无 `checkpoint.id` 的 `created`）**、**重复上报产生多条 `sessioncheckpoints` 文档或多条 SSE 信封**、**重建成功后 `Session.externalSessionId` 未切换 / 失败后被覆盖** → 立即判红并输出事件序列与 Mongo 文档快照（留证）。
+3. **载荷完整性红线即失败**：`git:checkpoint:preview` 载荷缺 `commitSha`/`baseHeadSha`（PR #732 提醒 1）、`acp:message` 缺 `checkpointTurnId`、`acp:rebuild` 载荷缺全量运行时配置/`context`/顶层 `systemPrompt` 拼接（评审阻塞项 1）、兜底/undo 的 `git:checkpoint:revert` 缺 `skipPreRevert: true`（建议 1b）→ 判红（契约漂移）。
 4. **超时即失败**：fake 应答/事件超过用例上限未到达 → 失败并输出 fake 事件序列与 `sessioncheckpoints`/`acpmessages` 文档快照（留证）；超时类断言（30s 预览/重建等待）留 ±2s 容差。
 5. **禁止静默跳过**：核心用例（API-CK1 / CK6 / CK10 / CK11 / CK12 / CK13 / CK15 / CK17 / CK19）不允许 skip；其余 DB 依赖用例缺 `MONGODB_URI` 时显式 `skipIf` 且标题标注「(需 MONGODB_URI)」，套件汇总输出跳过清单。
 6. **假失败甄别**：fake `startDelayMs` / 不应答 / 迟到变体复跑时序类用例（API-CK11 / CK12 / CK19 / CK23）确认非竞态假绿/假红（Test Pitfalls）；E2E 与 API 串行执行（禁并行）。
@@ -183,11 +184,11 @@ pnpm --dir tests/api test
 
 | 本文档章节 | 上游方案 |
 |---|---|
-| §4.1 | 实现计划 §3.2（agent-controller capture / agent-api recordCreated）/ 提案 §5.1、§3.2 `git:checkpoint:created`、§4.1 数据模型 |
+| §4.1 | 实现计划 §3.2（agent-controller capture / agent-api recordCreated）/ D18/D19（ingest 频道拆分、unique 幂等，API-CK26）/ 提案 §5.1、§3.2 `git:checkpoint:created`、§4.1 数据模型 |
 | §4.2 | 实现计划 §3.1/D16（preview 载荷 `commitSha`+`baseHeadSha`）/ 提案 §3.1.3 预览链路、§3.2 `git:checkpoint:preview`、§3.5 `CHECKPOINT_PREVIEW_UNAVAILABLE` |
 | §4.3 | 实现计划 §3.2（CheckpointService 守卫）/ D4（G4 双通道）/ D13（G7 拦截）/ 提案 §5.4 守卫矩阵 G1~G7、§3.6 鉴权边界 |
-| §4.4 | 实现计划 §3.2（双模式编排 / undo）/ 提案 §5.2 还原五步、§3.1.3 撤销回滚语义、D7/D11（提案） |
-| §4.5 | 实现计划 §3.2（acp:rebuild / 上下文装配）/ D5~D7 / 提案 §5.3、D9~D11/D20/D21（提案）、PRD 功能点 4/5 |
+| §4.4 | 实现计划 §3.2（双模式编排 / undo）/ D7（`skipPreRevert`）/ 提案 §5.2 还原五步、§3.1.3 撤销回滚语义、D7/D11（提案） |
+| §4.5 | 实现计划 §3.2（acp:rebuild / 上下文装配）/ D5（`externalSessionId` 切换）/ D6（全量运行时配置 + `systemPrompt` 拼接）/ D7（`skipPreRevert`）/ D20（标记时机与幂等复位）/ 提案 §5.3、D9~D11/D20/D21（提案）、PRD 功能点 4/5 |
 | §4.6 | 实现计划 §3.2（session-sse / mapMessage）/ 提案 §3.4 SSE 事件契约、D12（提案） |
 | §4.7 | 提案 §9 既有基线 / PRD §4.3 零回归 |
 | §5 | common-rules「Test Pitfalls」/ 实现计划 §10 风险 R1~R5、R7~R10 |

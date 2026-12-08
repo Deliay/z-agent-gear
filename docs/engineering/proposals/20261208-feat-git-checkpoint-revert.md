@@ -45,7 +45,7 @@ Issue [#721](https://github.com/Deliay/z-agent-gear/issues/721)（Phase 1 / P0-2
 
 1. **零污染轮次快照**：`agent-controller` 在每轮用户消息执行前以 Git plumbing（独立临时索引）捕获快照写入私有引用 `refs/zag/checkpoints/<sessionId>/<turnSeq>`，不动工作区/暂存区/`HEAD`/`git log`；非 Git 目录静默跳过；大文件降级 `partial`；单会话保留上限 50 个。
 2. **双模式一键回滚**：`revertSessionToCheckpoint(mode)` 支持 `CODE_ONLY` / `CODE_AND_CONVERSATION`；还原使用「临时索引写出目标树 + 显式删除清单 + 真实索引回 HEAD」机制（`skippedPaths` 全程排除，索引语义可控）；执行前自动创建 `pre-revert` 保护快照（`undoCheckpointRevert` 的还原点）。
-3. **零分裂兜底**：`CODE_AND_CONVERSATION` 经同会话热重建专用命令 `acp:rebuild`（**不写 `ended`、不吊销 MCP endpoint、不触发生命周期终止消费**，同步结果键等待）在同一 Session & Worktree 内重建干净 ACP 运行时（注入回滚点前上下文，装配模块抽象为可复用、供 P1-6 Handoff 复用）；重建失败自动回退磁盘至 `pre-revert`、撤销 `reverted` 标记，并尽力 `acp:resume` 恢复旧运行时（恢复失败的最终态与提示口径明确）。
+3. **零分裂兜底**：`CODE_AND_CONVERSATION` 经同会话热重建专用命令 `acp:rebuild`（**不写 `ended`、不吊销 MCP endpoint、不触发生命周期终止消费**，同步结果键等待，全量运行时配置同构下发）在同一 Session & Worktree 内重建干净 ACP 运行时（注入回滚点前上下文，装配模块抽象为可复用、供 P1-6 Handoff 复用）；重建成功后写回新 `externalSessionId`，失败自动回退磁盘至 `pre-revert`、目标范围 `reverted` 幂等复位（标记仅成功后写入），并尽力 `acp:resume` 恢复旧运行时（不覆盖旧 `externalSessionId`；恢复失败的最终态与提示口径明确）。
 4. **留痕不删史**：回滚不物理删除消息——`AcpMessage.reverted: true` 折叠留痕 + 系统 `notice` 留痕；`CODE_AND_CONVERSATION` 下**目标轮次 input 消息一并标记 `reverted`**（原文经 `restoredPromptText` 回填输入框，时间线不重复、上下文装配只取该轮之前未回滚消息）。
 5. **守卫矩阵**：仅 `idling` 可回滚；`assertSessionWritable` 只读六场景逐字拦截；共享 Git 仓库（非 Worktree 会话按 top-level 根判定，含父子目录）拒绝；回滚在途期间拒绝新消息与队列派发（Redis 锁）；路径边界严禁穿越。
 
@@ -294,19 +294,19 @@ type Mutation {
 |---|---|---|
 | `git:checkpoint:created` | `{ sessionId, path, turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial, skippedPaths?, turnMessageId? }` | `processPrompt` 出队执行前捕获成功后上报；`turnMessageId` 取自 `session:message` input 载荷新增字段 `checkpointTurnId`（agent-api 在下发 input 消息时附带该消息平台 id）；非 Git / 失败不上报 |
 
-服务端行为：controller-api 校验会话存在后经 Redis `session:checkpoint`（`event: created`）转发，agent-api 落库 `SessionCheckpoint` 并按 `turnMessageId` 回写 `AcpMessage.checkpointId`（同 `acpmessages`「controller-api 上报后落库」口径）。`turnSeq` 由 agent-controller 分配（§5.1）。
+服务端行为：controller-api 校验会话存在后经 Redis **`session:checkpoint:ingest`**（上报落库专用频道，评审阻塞项 2）转发，agent-api `checkpoint-subscriber` **幂等落库**（`{sessionId, turnSeq}` 唯一索引 + upsert，多副本重复消费仅首次插入者生效）并按 `turnMessageId` 回写 `AcpMessage.checkpointId`（同 `acpmessages`「controller-api 上报后落库」口径），随后二次发布含 `checkpoint.id` 的已落库信封至 `session:checkpoint` 供 SSE 转发。`turnSeq` 由 agent-controller 分配（§5.1）。
 
 #### 回滚执行（Server → Controller RPC，沿用 `git:*` 结果键模式）
 
 | 事件 | 载荷 | 回执 |
 |---|---|---|
 | `git:checkpoint:preview` | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha }` | `git:checkpoint:preview:result` `{ requestId, success, files: [{path, changeType}], modifiedCount, addedCount, deletedCount, partial, skippedPaths, headAdvanced, commitsSince, error? }` |
-| `git:checkpoint:revert` | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha, skippedPaths? }` | `git:checkpoint:revert:result` `{ requestId, success, preRevert: { turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial }, revertedFileCount?, error? }` |
+| `git:checkpoint:revert` | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha, skippedPaths?, skipPreRevert? }` | `git:checkpoint:revert:result` `{ requestId, success, preRevert: { turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial }?, revertedFileCount?, error? }` |
 | `git:checkpoint:prune` | `{ requestId, sessionId, path, keep: 50 }`（`keep=0` 表示全清） | `git:checkpoint:prune:result` `{ requestId, success, prunedCount, error? }` |
 
 - **预览计算口径（`preview`）**：Git 对象库与工作区均在 agent-controller 侧，预览必须在控制器侧计算——以独立临时索引 `GIT_INDEX_FILE` 执行 `git add -A` 构建「当前磁盘树」（含修改 + untracked，遵循 `.gitignore`），再 `git diff-tree -r` 比对「当前磁盘树 ↔ 目标 `treeSha`」得到 `modified / added / deleted`（覆盖 untracked，弥补裸 `diff-tree` 只能比对既有 tree 的不足）；`skippedPaths` 从目标快照 commit trailer 读取（完整清单，载荷 `commitSha` 用于定位快照提交），`headAdvanced` / `commitsSince` 由 `merge-base`/`rev-list <baseHeadSha>..HEAD` 求得（载荷 `baseHeadSha` 为基线）。全程零污染（临时索引、不写任何 ref）。
 - **预览错误口径**：控制器离线、30s 等待超时、回执 `success=false` 统一抛 `CHECKPOINT_PREVIEW_UNAVAILABLE`（`checkpoint preview unavailable`，见 §3.5），前端在弹窗内提示「预览不可用（控制器离线或超时），无法安全回滚」并禁止确认（不放行无预览的盲回滚）。
-- **还原执行口径（`revert`）**：执行前**先捕获 pre-revert 保护快照**（同 §5.1 零污染口径，`isPreRevert` 语义位由调用方回执标记）→ 临时索引 `read-tree <treeSha>` + `checkout-index` 写出目标文件 + 按显式删除清单删除多余 tracked 文件 + 清理目标树中不存在的 untracked 文件（**全部排除 `skippedPaths`**：被跳过文件保持磁盘现状，绝不删除/覆盖）→ 真实索引 `reset --mixed` 回当前 HEAD（索引语义见 §3.1.3）→ 回执成功/失败；**任何中途失败回执 `success=false` 并恢复磁盘于 pre-revert 状态**（不做部分还原后放弃）；全程**不移动 HEAD、不产生提交**。
+- **还原执行口径（`revert`）**：执行前**先捕获 pre-revert 保护快照**（同 §5.1 零污染口径，`isPreRevert` 语义位由调用方回执标记；**`skipPreRevert: true` 时跳过该步**——失败兜底回退与 undo 撤销复用本命令时传 `true`，避免兜底/撤销动作自身再生多余 pre-revert 私有引用）→ 临时索引 `read-tree <treeSha>` + `checkout-index` 写出目标文件 + 按显式删除清单删除多余 tracked 文件 + 清理目标树中不存在的 untracked 文件（**全部排除 `skippedPaths`**：被跳过文件保持磁盘现状，绝不删除/覆盖）→ 真实索引 `reset --mixed` 回当前 HEAD（索引语义见 §3.1.3）→ 回执成功/失败；**任何中途失败回执 `success=false` 并恢复磁盘于 pre-revert 状态**（不做部分还原后放弃；`skipPreRevert` 场景恢复至调用方给定的还原起点）；全程**不移动 HEAD、不产生提交**。
 
 服务端行为（与 `git:worktree:add` 逐字同款）：等待回执（30s 超时）→ 成功结果缓存 Redis `git:checkpoint:preview:{requestId}` / `git:checkpoint:revert:{requestId}` / `git:checkpoint:prune:{requestId}`（EX 60）供 agent-api 轮询；**`preRevert` 快照由 agent-api 从 revert 回执落库为 `SessionCheckpoint(isPreRevert: true, revertMode: <本次模式>)`**（不走 `git:checkpoint:created` 上报通道，保证 Mutation 响应内 `preRevertCheckpointId` 确定性可得）。
 
@@ -314,16 +314,20 @@ type Mutation {
 
 | 事件 | 载荷 | 回执 |
 |---|---|---|
-| `acp:rebuild` | `{ requestId, sessionId, context: { systemPrompt? \| prependBlocks? }, worktreePath/cwd }` | `acp:rebuild:result` `{ requestId, success, acpSessionId?, error? }` |
+| `acp:rebuild` | `{ requestId, sessionId, serverType, cwd, mcpEndpoint?, mcpServers?, additionalDirectories?, modeId?, modelId?, providersSync?, systemPrompt?, context: { systemPrompt? \| prependBlocks? } }` | `acp:rebuild:result` `{ requestId, success, acpSessionId?, error? }` |
+
+- **运行时配置全量下发（`runAcpBridgeStart` 必需，评审阻塞项 1）**：载荷中的 `serverType`/`cwd`/`mcpEndpoint`/`mcpServers`/`additionalDirectories`/`modeId`/`modelId`/`providersSync` 与 `acp:start`/`acp:resume` **同构全量下发**，由 agent-api 在编排时按 `resumeLocked` 同口径重派生（MCP endpoint 重签发、`providersSync` 重下发、mode/model 取会话当前值），保证重建后 MCP 工具集、模型/模式选择与 Provider 配置不丢失；`systemPrompt` 为**会话原始系统提示词**，与 `context.systemPrompt`（回滚点前上下文）**拼接而非覆盖**（原系统提示词在前、回滚上下文在后，`mode:'append'` 语义；路径 B 前置注入仅承载回滚上下文，原系统提示词照常走能力门控）。
 
 - **专用命令而非 `acp:stop` + `acp:start` 串联**（生命周期闭环，评审阻塞项 4）：现有 `stopSessionWithAck` 会把 `Session.status` 写为 `ended` 并广播 `session:status: ended`，连带触发 `McpEndpointRevokeSubscriber` 吊销 MCP endpoint token 与 `session-lifecycle-subscriber` 终止态消费（影响工作流/工作组编排）；`acp:rebuild` 在**同一 Session & Worktree**内「停旧 `acpSessionId` → 拉新 ACP 运行时」但**全程不写 `ended`、不广播终止态、不吊销 MCP endpoint**，会话状态保持 `idling` 语义位（重建期间置瞬态 `running` 防并发，收敛回 `idling`）。
 - **同步结果等待**：`acp:rebuild:result` 经 Redis 结果键 `acp:rebuild:{requestId}`（EX 60）回流（**区别于 fire-and-forget 的 `acp:start`**），`revertSessionToCheckpoint` Mutation 等待成功/失败（超时按失败处理，走 §5.3 兜底）。
+- **`externalSessionId` 切换语义（评审阻塞项 1）**：重建**成功**后 controller-api 将回执 `acpSessionId` 写回 `Session.externalSessionId` 并刷新 Redis `session:{id}:acpSessionId` 缓存（`completeSessionStart` 同口径）；**失败不覆盖**旧 `externalSessionId`——兜底 `acp:resume` 仍以旧 `externalSessionId` 恢复旧运行时（否则 resume/fork 会拿到已废弃的 id）。
 
 ### 3.3 Redis 事件契约（agent-api 进程间）
 
 | 通道 | 载荷 | 语义 |
 |---|---|---|
-| `session:checkpoint` | `{ sessionId, event: created \| reverted \| undone \| rebuild-failed, checkpoint?/preRevertCheckpointId?/revertedMessageIds?/error? }` | 快照落库与回滚结果信封（agent-api 发布、`session-sse` 订阅回环）；驱动 SSE `checkpoint:changed` |
+| `session:checkpoint:ingest` | `{ sessionId, event: created, checkpoint: { turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial, skippedPaths?, turnMessageId? } }` | 轮次快照**上报落库专用**（controller-api 发布 → agent-api `checkpoint-subscriber` 订阅；**不经 session-sse**，防未落库脏事件透传前端，评审阻塞项 2）；落库幂等（`{sessionId, turnSeq}` 唯一索引 + upsert，多副本重复消费仅首插者二次发布） |
+| `session:checkpoint` | `{ sessionId, event: created \| reverted \| undone \| rebuild-failed, checkpoint?/preRevertCheckpointId?/revertedMessageIds?/error? }` | 快照落库与回滚结果信封（**仅 agent-api 发布、`session-sse` 订阅回环**；`created` 携带含 `checkpoint.id` 的已落库全量信封，session-sse 仅转发含 `checkpoint.id` 者）；驱动 SSE `checkpoint:changed` |
 | `session:message`（既有，增量） | input 载荷新增 `checkpointTurnId`（该 input 消息平台 id） | 供 agent-controller 捕获快照时回带 `turnMessageId`；**手动发送与 #720 待发队列派发同链路**（队列派发消息由 `addMessage` 落库后同走 `session:message` input 转发）——入参白名单随 `addMessage` 统一附加，排队消息执行前捕获的快照同样能正确回写 `AcpMessage.checkpointId` |
 | `acp:rebuild`（`session:command` 增量） | 见 §3.2 | 同会话热重建下行；结果键 `acp:rebuild:{requestId}`（EX 60）供 Mutation 同步等待（区别于 fire-and-forget 的 `acp:start`） |
 | RPC 结果键 | `git:checkpoint:preview:{requestId}` / `git:checkpoint:revert:{requestId}` / `git:checkpoint:prune:{requestId}`（EX 60） | agent-api 轮询（30 次 × 1s，同 `git:worktree:*` 模式） |
@@ -403,7 +407,7 @@ type Mutation {
 | undoneAt | Date | 可空 | 撤销消费时间（被 `undoCheckpointRevert` 消费后置位）；undo 校验要求 `undoneAt=null`（防重复撤销），消费后退出「撤销窗口」特殊保留 |
 | createdAt | Date | timestamps | — |
 
-- **索引**：`{ sessionId: 1, turnSeq: -1 }`（列表与保留上限排序）、`{ sessionId: 1, turnMessageId: 1 }`（回写 `AcpMessage.checkpointId` 关联查询）。
+- **索引**：`{ sessionId: 1, turnSeq: -1 }` **unique**（列表与保留上限排序 + **幂等落库唯一约束**——多副本重复上报/重复消费唯一键冲突忽略，评审阻塞项 2）、`{ sessionId: 1, turnMessageId: 1 }`（回写 `AcpMessage.checkpointId` 关联查询）。
 - **写方唯一**：agent-api（agent-gear 捕获上报 / controller-api 回执转述后落库）；controller-api / agent-gear 不读不写。
 - **无 TTL**：快照元数据随会话留存审计；控制器侧私有引用按保留上限清理（§5.5）；会话删除级联 `deleteMany`。
 - **不含代码内容**：快照内容仅存控制器本地私有引用（Git 对象库），平台只存上表元数据（隐私面最小化）。
@@ -499,7 +503,7 @@ flowchart TD
     B --> C[前序轮次上下文装配<br/>目标轮次之前且 reverted=false 的消息<br/>长度截断预算]
     C --> D[上下文注入双路径<br/>systemPrompt 能力位 or 首条 prompt 前置注入]
     D --> E{重建成功?}
-    E -->|否| F[自动回退磁盘至 pre-revert<br/>撤销 reverted 标记]
+    E -->|否| F[自动回退磁盘至 pre-revert<br/>reverted 幂等复位<br/>（标记仅成功后写入）]
     F --> G[acp:resume 尽力恢复旧 externalSessionId]
     G --> H{恢复成功?}
     H -->|是| I[会话回 idling<br/>success=false 提示可重试]
@@ -514,7 +518,7 @@ flowchart TD
 - **上下文注入双路径（评审阻塞项 4）**：`resolveSystemPrompt()` 仅在 Agent 声明 `session.systemPrompt` 能力时下发、否则静默丢弃——故：
   - **路径 A（能力位命中）**：装配上下文经 `systemPrompt` 注入新运行时（既有能力门控口径不变）；
   - **路径 B（能力位未命中）**：由 bridge 在**重建后首轮 prompt 前置注入**（装配上下文作为内部前置块随首条 prompt 下发），该注入块标记**内部片段不落前端消息流**（沿用 `session_info_update` 元信息事件不落 `acpmessages` 的先例，`metadata.internalContext` 标记 + 上报侧过滤），前端时间线不出现污染。
-- **失败兜底闭环（评审阻塞项 4）**：重建失败（进程异常 / 超时 / 协商失败 / 结果键超时）→ ① 自动以 `pre-revert` 快照回退磁盘 + 批量撤销 `reverted` 标记 + `rebuild-failed` 事件（代码/消息已一致）→ ② **尽力 `acp:resume` 恢复旧 `externalSessionId`**：恢复成功 → 会话回 `idling`（与回滚前同态），payload `success=false` 提示「已恢复到回滚前状态，可重试」；恢复失败 → 会话按**既有 resume 失败口径**落 `disconnected`/`ended`，提示「代码已回滚还原，会话运行环境未能恢复，请手动恢复会话」——**代码、消息标记、运行时三者不一致状态绝不遗留**（运行时缺失有明确用户动作兜底）。
+- **失败兜底闭环（评审阻塞项 4）**：重建失败（进程异常 / 超时 / 协商失败 / 结果键超时）→ ① 自动以 `pre-revert` 快照回退磁盘（复用 `git:checkpoint:revert` + `skipPreRevert: true`）+ **目标范围 `reverted=false` 幂等复位**（`reverted` 标记仅在重建**成功后**写入，正常失败路径下此步为零操作；覆盖「标记已写、响应未成」的崩溃窗口，与 §5.6/API 断言口径一致）+ `rebuild-failed` 事件（代码/消息已一致）→ ② **尽力 `acp:resume` 恢复旧 `externalSessionId`**（失败兜底不覆盖 `Session.externalSessionId`，见 §3.2）：恢复成功 → 会话回 `idling`（与回滚前同态），payload `success=false` 提示「已恢复到回滚前状态，可重试」；恢复失败 → 会话按**既有 resume 失败口径**落 `disconnected`/`ended`，提示「代码已回滚还原，会话运行环境未能恢复，请手动恢复会话」——**代码、消息标记、运行时三者不一致状态绝不遗留**（运行时缺失有明确用户动作兜底）。
 - **消息留痕**：成功后**目标轮次 input 消息及其之后**全部批量 `reverted: true`（`createdAt ≥ 目标轮次`；状态已退回该轮执行前、原文已回填输入框，时间线折叠避免与重发消息重复割裂），不物理删除；notice 记录模式、目标轮次与结果。
 
 ### 5.4 守卫矩阵（回滚前置检查）
