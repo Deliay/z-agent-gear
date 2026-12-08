@@ -165,7 +165,7 @@ describe('InputBox', () => {
     const onEnqueue = vi.fn();
     const { rerender } = render(<InputBox onSend={onSend} disabled={false} />);
     fireEvent.change(screen.getByPlaceholderText(/发送/), { target: { value: '空闲消息' } });
-    fireEvent.click(screen.getByTestId('input-send'));
+    fireEvent.keyDown(screen.getByPlaceholderText(/发送/), { key: 'Enter', ctrlKey: true });
     expect(onSend).toHaveBeenCalledTimes(1);
 
     rerender(<InputBox onSend={onSend} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);

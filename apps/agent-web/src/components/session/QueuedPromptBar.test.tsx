@@ -186,4 +186,23 @@ describe('QueuedPromptBar', () => {
     );
     expect(screen.queryByTestId('queued-prompt-error')).toBeNull();
   });
+
+  it('P2 返工: steer_timeout 真实载荷 queuedPromptId:null 时绑定队首 STEER 项展示', () => {
+    const { rerender } = render(
+      <QueuedPromptBar
+        prompts={[makePrompt({ id: 'steer-1', mode: 'STEER' })]}
+        error={{ queuedPromptId: null, kind: 'steer_timeout', message: '纠偏未中断', at: Date.now() }}
+      />,
+    );
+    expect(screen.getByTestId('queued-prompt-error').textContent).toContain('随本轮结束优先发送');
+
+    // 快照不再存在 STEER 项 → 提示不展示
+    rerender(
+      <QueuedPromptBar
+        prompts={[makePrompt({ id: 'queue-1', mode: 'QUEUE' })]}
+        error={{ queuedPromptId: null, kind: 'steer_timeout', message: '纠偏未中断', at: Date.now() }}
+      />,
+    );
+    expect(screen.queryByTestId('queued-prompt-error')).toBeNull();
+  });
 });

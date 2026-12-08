@@ -100,7 +100,7 @@ function makeSession(): SessionData {
   };
 }
 
-function buildMocks(session: SessionData, reconnectSession?: SessionData) {
+function buildMocks(session: SessionData, reconnectSession?: SessionData, reconnectDelayMs?: number) {
   return [
     {
       request: { query: GET_SESSION, variables: { id: 'session-1' } },
@@ -112,6 +112,7 @@ function buildMocks(session: SessionData, reconnectSession?: SessionData) {
       ? [{
         request: { query: GET_SESSION, variables: { id: 'session-1' } },
         result: { data: { session: reconnectSession } },
+        delay: reconnectDelayMs,
         maxUsageCount: 1,
       }]
       : []),
@@ -220,5 +221,39 @@ describe('SessionView 队列实时更新（browser）', () => {
 
     await waitFor(() => expect(document.body.textContent).toContain('待发 1 条'));
     expect(document.body.textContent).toContain('排队内容 c');
+  });
+
+  it('P3 返工: 重连网络快照返回前收到更新 SSE，最终以 SSE 为准（no-cache 防反向覆盖）', async () => {
+    await setViewport('DESKTOP');
+    const reconnectSession = { ...makeSession(), queuedPrompts: [makePrompt('c')] };
+    await renderWithProviders(<SessionView sessionId="session-1" />, {
+      mocks: buildMocks(makeSession(), reconnectSession, 80),
+    });
+
+    await expect.element(page.getByRole('textbox')).toBeVisible();
+    const acquire = () => MockEventSource.instances[MockEventSource.instances.length - 1]!;
+    acquire().onopen?.();
+    await flushUpdates();
+
+    // 首连后收到更新快照 [a,b]
+    await emitQueueChanged();
+    await expect.element(page.getByTestId('queued-prompt-toggle')).toBeVisible();
+
+    // 重连发起延迟 80ms 的旧网络快照请求，随即 SSE 推送更新快照 [d]
+    acquire().onerror?.();
+    acquire().onopen?.();
+    const source = acquire();
+    source.onmessage?.({
+      data: JSON.stringify({
+        type: 'queue:changed',
+        data: { sessionId: 'session-1', queuedPrompts: [makeSsePrompt('d')] },
+      }),
+    } as MessageEvent);
+
+    await new Promise<void>((resolve) => { setTimeout(resolve, 150); });
+    await waitFor(() => expect(document.body.textContent).toContain('待发 1 条'));
+    // 未被延迟返回的旧网络快照 c 覆盖
+    expect(document.body.textContent).toContain('排队内容 d');
+    expect(document.body.textContent).not.toContain('排队内容 c');
   });
 });

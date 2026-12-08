@@ -343,7 +343,7 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     fireEvent.click(screen.getByTestId('queued-prompt-remove'));
 
     await waitFor(() => expect(clientQueryMock).toHaveBeenCalledWith(
-      expect.objectContaining({ query: GET_SESSION, variables: { id: 'session-1' }, fetchPolicy: 'network-only' }),
+      expect.objectContaining({ query: GET_SESSION, variables: { id: 'session-1' }, fetchPolicy: 'no-cache' }),
     ));
     await waitFor(() => {
       const items = screen.getAllByTestId('queued-prompt-item');
@@ -383,5 +383,42 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     await waitFor(() => expect(updateMock).toHaveBeenCalledWith({
       variables: { sessionId: 'session-1', queuedPromptId: 'a', content: '新内容', parts: [] },
     }));
+  });
+
+  it('P2 返工: steer_timeout 真实载荷（id=null）展示常驻提示，STEER 项离队后自动清除', () => {
+    mockQueries(makeSession({ queuedPrompts: [makeQueuedPrompt('steer-1', { mode: 'STEER' })] }));
+    render(<SessionView sessionId="session-1" />);
+
+    emit({
+      type: 'queue:error',
+      data: { sessionId: 'session-1', queuedPromptId: null, kind: 'steer_timeout', message: '纠偏超时' },
+    });
+    expect(screen.getByTestId('queued-prompt-error').textContent).toContain('随本轮结束优先发送');
+
+    emit({ type: 'queue:changed', data: { sessionId: 'session-1', queuedPrompts: [makeQueuedPrompt('q-1')] } });
+    expect(screen.queryByTestId('queued-prompt-error')).toBeNull();
+  });
+
+  it('P3 返工: 未知/遮蔽错误统一中文兜底，不透出 internal error', async () => {
+    enqueueMock.mockRejectedValueOnce(new Error('internal error'));
+    mockQueries(makeSession({ status: 'running', queuedPrompts: [] }));
+    render(<SessionView sessionId="session-1" />);
+    fireEvent.click(screen.getByTestId('mock-enqueue'));
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('操作失败，请重试'));
+  });
+
+  it('P3 返工: 编辑目标已被派发/删除时刷新快照并关闭弹窗', async () => {
+    updateMock.mockRejectedValueOnce(new Error('queued prompt not found or already dispatched'));
+    mockQueries(makeSession({ queuedPrompts: [makeQueuedPrompt('a')] }));
+    clientQueryMock.mockResolvedValueOnce({ data: { session: makeSession({ queuedPrompts: [] }) } });
+    render(<SessionView sessionId="session-1" />);
+
+    fireEvent.click(screen.getByTestId('queued-prompt-toggle'));
+    fireEvent.click(screen.getByTestId('queued-prompt-edit'));
+    expect(screen.getByTestId('edit-dialog')).toBeDefined();
+    fireEvent.click(screen.getByTestId('save-keep-parts'));
+
+    await waitFor(() => expect(screen.queryByTestId('edit-dialog')).toBeNull());
+    expect(clientQueryMock).toHaveBeenCalled();
   });
 });

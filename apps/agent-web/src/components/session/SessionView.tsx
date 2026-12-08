@@ -575,7 +575,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       const { data } = await client.query<GetSessionQuery>({
         query: GET_SESSION,
         variables: { id },
-        fetchPolicy: 'network-only',
+        // no-cache：刷新结果只经本方法 / SSE 写 store，避免写入 GET_SESSION 缓存后
+        // 触发 sessionQueuedPrompts effect 用旧网络快照反向覆盖更新的 SSE 快照
+        fetchPolicy: 'no-cache',
       });
       if (options?.onlyIfUnchanged && getQueueSnapshot().prompts !== before) return;
       if (data?.session) setQueuedPrompts(data.session.queuedPrompts ?? []);
@@ -680,6 +682,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       return true;
     } catch (err) {
       handleQueueOperationError(err, 'update queued prompt');
+      // 目标已被他端发送/删除：刷新快照后关闭编辑弹窗，避免停留在 stale target 反复失败
+      if (err instanceof Error && err.message === 'queued prompt not found or already dispatched') {
+        setEditingQueuePrompt(null);
+      }
       return false;
     } finally {
       setQueueBusy(false);
@@ -993,11 +999,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         // 注意：不把 SSE 摘要投影写回 Apollo 缓存（缺 data/mimeType 等选择集字段会导致
         // GET_SESSION readQuery 失败并触发额外网络重拉，见 P1 返工）。
         const activeError = getQueueSnapshot().error;
-        if (
-          activeError?.queuedPromptId
-          && !prompts.some((prompt) => prompt.id === activeError.queuedPromptId)
-        ) {
-          clearQueueError();
+        if (activeError?.kind === 'steer_timeout') {
+          // 后端 steer_timeout 的 queuedPromptId 恒为 null（会话级中断超时）：
+          // 有 id 按 id 命中，无 id 时以「仍存在 STEER 项」为存活判据，离队即清除。
+          const stillPresent = activeError.queuedPromptId
+            ? prompts.some((prompt) => prompt.id === activeError.queuedPromptId)
+            : prompts.some((prompt) => prompt.mode === 'STEER');
+          if (!stillPresent) clearQueueError();
         }
       } else if (data.type === 'queue:error') {
         // 队列/纠偏错误：独立于 session_error（configId 专用）链路，按 kind 弹 toast
@@ -1012,8 +1020,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         // dispatch_failed 不得覆盖仍在队列中的 steer_timeout 提示（两者语义不同）。
         const snapshot = getQueueSnapshot();
         const keepSteerTimeout = snapshot.error?.kind === 'steer_timeout'
-          && snapshot.error.queuedPromptId != null
-          && snapshot.prompts.some((prompt) => prompt.id === snapshot.error?.queuedPromptId);
+          && (snapshot.error.queuedPromptId
+            ? snapshot.prompts.some((prompt) => prompt.id === snapshot.error?.queuedPromptId)
+            : snapshot.prompts.some((prompt) => prompt.mode === 'STEER'));
         if (!keepSteerTimeout || kind === 'steer_timeout') {
           setQueueError({
             queuedPromptId: typeof data.data?.queuedPromptId === 'string' ? data.data.queuedPromptId : null,

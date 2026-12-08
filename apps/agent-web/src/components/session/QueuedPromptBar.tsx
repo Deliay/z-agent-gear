@@ -73,12 +73,14 @@ export default function QueuedPromptBar({
   if (prompts.length === 0) return null;
 
   const actionsDisabled = busy || readOnly;
-  // steer_timeout 提示与条目绑定：仅当对应 STEER 项仍在队列时展示
+  // steer_timeout 提示与条目绑定：id 非空按 id 命中；后端实际载荷 id 为 null，
+  // 此时绑定「队列中仍存在 STEER 项」；无 STEER 项则不展示。
   const errorPromptPresent = Boolean(
     error
     && error.kind === 'steer_timeout'
-    && error.queuedPromptId
-    && prompts.some((prompt) => prompt.id === error.queuedPromptId),
+    && (error.queuedPromptId
+      ? prompts.some((prompt) => prompt.id === error.queuedPromptId)
+      : prompts.some((prompt) => prompt.mode === 'STEER')),
   );
 
   return (
