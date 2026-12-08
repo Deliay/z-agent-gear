@@ -272,6 +272,99 @@ describe('CheckpointHandler（T-CKH1~7）', () => {
     expect(readFileSync(big).subarray(0, 12).toString()).toBe('v3-worktree\n');
   });
 
+  it('T-CKH1c staged-new：预览显示 deleted 且还原真实删除，计数一致', async () => {
+    const target = await handler.capture(repo, 'sess-staged');
+    writeFileSync(join(repo, 'staged-new.txt'), 'staged\n');
+    git(repo, ['add', 'staged-new.txt']);
+
+    const preview = await handler.preview(repo, target!.treeSha, target!.commitSha, target!.baseHeadSha);
+    expect(preview.files).toEqual([{ path: 'staged-new.txt', changeType: 'deleted' }]);
+
+    const result = await handler.revert(repo, 'sess-staged', target!.treeSha, target!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(true);
+    expect(result.revertedFileCount).toBe(preview.files.length);
+    expect(existsSync(join(repo, 'staged-new.txt'))).toBe(false);
+  });
+
+  it('T-CKH1d staged rename：还原恢复旧路径且新路径不残留', async () => {
+    writeFileSync(join(repo, 'old-staged.txt'), 'old\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'old staged']);
+    const target = await handler.capture(repo, 'sess-staged-rename');
+    git(repo, ['mv', 'old-staged.txt', 'new-staged.txt']);
+
+    const preview = await handler.preview(repo, target!.treeSha, target!.commitSha, target!.baseHeadSha);
+    expect(preview.files.map((file) => `${file.changeType}:${file.path}`).sort()).toEqual([
+      'added:old-staged.txt',
+      'deleted:new-staged.txt',
+    ]);
+
+    const result = await handler.revert(repo, 'sess-staged-rename', target!.treeSha, target!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(true);
+    expect(readFileSync(join(repo, 'old-staged.txt'), 'utf8')).toBe('old\n');
+    expect(existsSync(join(repo, 'new-staged.txt'))).toBe(false);
+  });
+
+  it('T-CKH3c 快照后新增 >50MB untracked 文件：预览可见并被还原删除', async () => {
+    const target = await handler.capture(repo, 'sess-big-untracked');
+    const big = join(repo, 'post-big.bin');
+    writeFileSync(big, 'post\n');
+    truncateSync(big, 51 * 1024 * 1024);
+
+    const preview = await handler.preview(repo, target!.treeSha, target!.commitSha, target!.baseHeadSha);
+    expect(preview.files).toContainEqual({ path: 'post-big.bin', changeType: 'deleted' });
+
+    const result = await handler.revert(repo, 'sess-big-untracked', target!.treeSha, target!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(true);
+    expect(existsSync(big)).toBe(false);
+  });
+
+  it('T-CKH3d 快照中 skipped 的 tracked 大文件不出现在预览、还原不覆盖', async () => {
+    const big = join(repo, 'skipped-tracked.bin');
+    writeFileSync(big, 'v1\n');
+    truncateSync(big, 51 * 1024 * 1024);
+    git(repo, ['add', 'skipped-tracked.bin']);
+    git(repo, ['commit', '-m', 'big v1']);
+    writeFileSync(big, 'v3-worktree\n');
+    truncateSync(big, 51 * 1024 * 1024);
+    const target = await handler.capture(repo, 'sess-skip-preview');
+    expect(target!.skippedPaths).toContain('skipped-tracked.bin');
+
+    const preview = await handler.preview(repo, target!.treeSha, target!.commitSha, target!.baseHeadSha);
+    expect(preview.files.some((file) => file.path === 'skipped-tracked.bin')).toBe(false);
+
+    const result = await handler.revert(repo, 'sess-skip-preview', target!.treeSha, target!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(true);
+    expect(readFileSync(big).subarray(0, 12).toString()).toBe('v3-worktree\n');
+  });
+
+  it('T-CKH4c 子目录失败回退：skipped tracked 大文件保持工作区内容', async () => {
+    const boundary = join(repo, 'packages/sub-big');
+    mkdirSync(boundary, { recursive: true });
+    const big = join(boundary, 'big.bin');
+    writeFileSync(big, 'v1\n');
+    truncateSync(big, 51 * 1024 * 1024);
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'sub big v1']);
+    writeFileSync(big, 'v3-worktree\n');
+    truncateSync(big, 51 * 1024 * 1024);
+
+    const target = await handler.capture(boundary, 'sess-sub-fail');
+    expect(target!.skippedPaths).toContain('packages/sub-big/big.bin');
+
+    const result = await handler.revert(boundary, 'sess-sub-fail', 'deadbeefdeadbeef', target!.commitSha);
+    expect(result.success).toBe(false);
+    expect(readFileSync(big).subarray(0, 12).toString()).toBe('v3-worktree\n');
+  });
+
   it('T-CKH6 边界安全：会话路径在仓库外时拒绝还原', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'zag-outside-'));
     try {

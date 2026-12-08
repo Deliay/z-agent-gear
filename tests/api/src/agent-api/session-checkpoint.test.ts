@@ -24,6 +24,7 @@ const SESSION_CHECKPOINTS = `query Checkpoints($sessionId: ID!) { sessionCheckpo
 const PREVIEW_REVERT = `query Preview($sessionId: ID!, $checkpointId: ID!) { previewCheckpointRevert(sessionId: $sessionId, checkpointId: $checkpointId) { files { path changeType } modifiedCount addedCount deletedCount partial skippedPaths headAdvanced commitsSince } }`;
 const REVERT = `mutation Revert($sessionId: ID!, $checkpointId: ID!, $mode: CheckpointRevertMode!) { revertSessionToCheckpoint(sessionId: $sessionId, checkpointId: $checkpointId, mode: $mode) { success preRevertCheckpointId restoredPromptText error } }`;
 const UNDO = `mutation Undo($sessionId: ID!, $preRevertCheckpointId: ID!) { undoCheckpointRevert(sessionId: $sessionId, preRevertCheckpointId: $preRevertCheckpointId) }`;
+const ENQUEUE = `mutation Enqueue($sessionId: ID!, $content: String!) { enqueueSessionPrompt(sessionId: $sessionId, content: $content) { id status content } }`;
 const DELETE_SESSION = `mutation Delete($id: ID!) { deleteSession(id: $id) }`;
 const RESUME_SESSION = `mutation Resume($id: ID!) { resumeSession(id: $id) { success status error } }`;
 
@@ -52,20 +53,30 @@ async function openSse(sessionId: string, token: string) {
   const decoder = new TextDecoder();
   let buffer = '';
   const readUntil = async (predicate: (event: any) => boolean, timeoutMs = 10_000): Promise<any> => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const event = JSON.parse(line.slice(6));
-        if (predicate(event)) return event;
+    const loop = (async () => {
+      try {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.startsWith('data: ')) continue;
+            const event = JSON.parse(line.slice(6));
+            if (predicate(event)) return event;
+          }
+        }
+      } catch {
+        // deadline race / abort 关闭读流
       }
-    }
-    return null;
+      return null;
+    })();
+    return Promise.race([
+      loop,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
   };
   return { controller, readUntil };
 }
@@ -85,6 +96,7 @@ interface FakeController {
   resumeFail: boolean;
   revertDelayMs: number;
   revertSeq: number;
+  topLevelByPath: Record<string, string>;
 }
 
 describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
@@ -103,6 +115,24 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
   async function query<T>(gql: string, variables: Record<string, unknown>, token = user.token) {
     const res = await gqlRequest(gql, variables, token);
     return (await res.json()) as { data?: T; errors?: Array<{ message: string; extensions?: { code?: string } }> };
+  }
+
+  async function waitAcpMessage(targetSession: string): Promise<Record<string, unknown>> {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const message = [...controller.acpMessages].reverse().find((entry) => entry.sessionId === targetSession);
+      if (message) return message.message;
+      await sleep(100);
+    }
+    throw new Error('acp:message not received');
+  }
+
+  async function waitSessionStatus(id: string, status: string, token = user.token): Promise<void> {
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const body = await query<{ session: { status: string } }>(SESSION_QUERY, { id }, token);
+      if (body.data?.session.status === status) return;
+      await sleep(200);
+    }
+    throw new Error(`session did not reach ${status}`);
   }
 
   async function waitSessionIdling(id: string, token = user.token): Promise<void> {
@@ -175,6 +205,7 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
       resumeFail: false,
       revertDelayMs: 0,
       revertSeq: 90,
+      topLevelByPath: {},
     };
 
     socket.on('acp:check', (payload: { requestId: string }) => {
@@ -191,7 +222,7 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
         currentBranch: 'main',
         branches: ['main'],
         defaultBranch: 'main',
-        topLevel: workspacePath || '/tmp/ck-ws',
+        topLevel: fake.topLevelByPath[String(payload.path)] ?? (workspacePath || '/tmp/ck-ws'),
       });
     });
     socket.on('acp:start', (payload: Record<string, unknown>) => {
@@ -318,9 +349,13 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     return fake;
   }
 
-  async function reportCreated(turnMessageId?: string, overrides: Record<string, unknown> = {}) {
+  async function reportCreated(
+    turnMessageId?: string,
+    overrides: Record<string, unknown> = {},
+    targetSession = sessionId,
+  ) {
     controller.socket.emit('git:checkpoint:created', {
-      sessionId,
+      sessionId: targetSession,
       path: workspacePath,
       turnSeq: 1,
       commitSha: 'commit-1',
@@ -334,11 +369,10 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     });
   }
 
-  async function waitForCheckpoint(turnSeq = 1): Promise<Record<string, unknown> | null> {
-    if (!MONGODB_URI) return null;
+  async function waitForCheckpoint(turnSeq = 1, targetSession = sessionId): Promise<Record<string, unknown> | null> {
     const collection = mongoose.connection.collection('sessioncheckpoints');
     for (let attempt = 0; attempt < 80; attempt += 1) {
-      const doc = await collection.findOne({ sessionId: new mongoose.Types.ObjectId(sessionId), turnSeq });
+      const doc = await collection.findOne({ sessionId: new mongoose.Types.ObjectId(targetSession), turnSeq });
       if (doc) return doc as unknown as Record<string, unknown>;
       await sleep(100);
     }
@@ -346,6 +380,9 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
   }
 
   beforeAll(async () => {
+    if (!MONGODB_URI) {
+      throw new Error('API-CK requires MONGODB_URI（spec §2.2：核心用例禁止静默跳过）');
+    }
     user = await createFrontUser();
     otherUser = await createFrontUser();
     if (MONGODB_URI) {
@@ -438,8 +475,36 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     sse.controller.abort();
   });
 
+  it('API-CK3 队列派发同链路：排队消息实际执行前捕获并回写 checkpointId', async () => {
+    const before = controller.acpMessages.length;
+    controller.socket.emit('acp:prompt:start', { sessionId });
+    await waitSessionStatus(sessionId, 'running');
+
+    const enqueued = await query(ENQUEUE, { sessionId, content: '队列里的第二轮' });
+    expect(enqueued.errors).toBeUndefined();
+
+    controller.socket.emit('acp:prompt:complete', { sessionId, stopReason: 'end_turn' });
+    await waitSessionStatus(sessionId, 'idling');
+
+    let message: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const next = controller.acpMessages.slice(before).find((entry) => entry.sessionId === sessionId);
+      if (next) {
+        message = next.message;
+        break;
+      }
+      await sleep(100);
+    }
+    expect(message).toBeTruthy();
+    const turnMessageId = String(message!.checkpointTurnId ?? '');
+    expect(turnMessageId).toBeTruthy();
+
+    await reportCreated(turnMessageId, { turnSeq: 50, commitSha: 'queue-commit', treeSha: 'queue-tree' });
+    const doc = await waitForCheckpoint(50);
+    expect(doc).toMatchObject({ turnMessageId: new mongoose.Types.ObjectId(turnMessageId) });
+  });
+
   it('API-CK26 重复上报幂等：同 turnSeq 二次投递仅一条文档与一条 SSE 信封', async () => {
-    if (!MONGODB_URI) return;
     await reportCreated(undefined, { turnSeq: 2, commitSha: 'commit-2', treeSha: 'tree-2' });
     expect(await waitForCheckpoint(2)).toBeTruthy();
     await reportCreated(undefined, { turnSeq: 2, commitSha: 'commit-2', treeSha: 'tree-2' });
@@ -500,6 +565,43 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     expect(revert.errors?.[0].message).toBe('Session not found');
   });
 
+  it('API-CK9b 只读与 running 的 API 级拒绝文案', async () => {
+    // 只读：控制器缺失（CONTROLLER_MISSING）→ session is ended
+    const readonlyWorkspace = await createWorkspace(user.token, `/tmp/ck-ro-${Date.now()}`);
+    const readonlySession = await createSessionFor(readonlyWorkspace, user.token);
+    await mongoose.connection.collection('sessions').updateOne(
+      { _id: new mongoose.Types.ObjectId(readonlySession) },
+      { $set: { controllerId: new mongoose.Types.ObjectId() } },
+    );
+    try {
+      const body = await query(REVERT, {
+        sessionId: readonlySession,
+        checkpointId,
+        mode: 'CODE_ONLY',
+      });
+      expect(body.errors?.[0].message).toBe('session is ended');
+    } finally {
+      await mongoose.connection.collection('sessions').deleteOne({
+        _id: new mongoose.Types.ObjectId(readonlySession),
+      });
+      await mongoose.connection.collection('acpmessages').deleteMany({
+        sessionId: new mongoose.Types.ObjectId(readonlySession),
+      });
+    }
+
+    // running：SESSION_NOT_IDLING
+    controller.socket.emit('acp:prompt:start', { sessionId });
+    await waitSessionStatus(sessionId, 'running');
+    try {
+      const body = await query(REVERT, { sessionId, checkpointId, mode: 'CODE_ONLY' });
+      expect(body.errors?.[0].message).toBe('session is not idling');
+      expect(body.errors?.[0].extensions?.code).toBe('SESSION_NOT_IDLING');
+    } finally {
+      controller.socket.emit('acp:prompt:complete', { sessionId, stopReason: 'end_turn' });
+      await waitSessionStatus(sessionId, 'idling');
+    }
+  });
+
   it('API-CK7 预览不可用统一 CHECKPOINT_PREVIEW_UNAVAILABLE', async () => {
     controller.previewFail = true;
     try {
@@ -511,16 +613,47 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     }
   });
 
-  it('API-CK10 G4 共享仓库：同 controller 同路径其他活跃会话存在时拒绝', async () => {
-    const second = await createSessionFor(workspaceId, user.token);
+  it('API-CK10 G4 共享仓库双通道：同路径 + 兄弟目录同 topLevel 拦截，Worktree 豁免', async () => {
+    const sharedRoot = `/tmp/ck-shared-${Date.now()}`;
+    controller.topLevelByPath[workspacePath] = sharedRoot;
+    const peerWorkspace = await createWorkspace(user.token, `${sharedRoot}/packages/bar`);
+    controller.topLevelByPath[`${sharedRoot}/packages/bar`] = sharedRoot;
+    const peer = await createSessionFor(peerWorkspace, user.token);
     try {
+      // 前缀通道不重叠，但 Git top-level 相同 → 仍需拦截（G4 双通道核心）
       const body = await query(REVERT, { sessionId, checkpointId, mode: 'CODE_ONLY' });
       expect(body.errors?.[0].message).toBe('workspace is shared by other active sessions');
       expect(body.errors?.[0].extensions?.code).toBe('REVERT_BLOCKED_SHARED_PATH');
       expect(controller.revertPayloads).toHaveLength(0);
     } finally {
-      await query(DELETE_SESSION, { id: second });
+      await query(DELETE_SESSION, { id: peer });
       await sleep(500);
+      delete controller.topLevelByPath[`${sharedRoot}/packages/bar`];
+      delete controller.topLevelByPath[workspacePath];
+    }
+
+    // Worktree 会话天然隔离：即便同 controller 其他活跃会话存在也放行
+    const worktreeWorkspace = await createWorkspace(user.token, `/tmp/ck-wt-${Date.now()}`);
+    const worktreeSession = await createSessionFor(worktreeWorkspace, user.token);
+    await mongoose.connection.collection('sessions').updateOne(
+      { _id: new mongoose.Types.ObjectId(worktreeSession) },
+      { $set: { worktreePath: `/tmp/ck-wt-path-${Date.now()}` } },
+    );
+    try {
+      const passive = await createSessionFor(workspaceId, user.token);
+      const allowed = await query(REVERT, {
+        sessionId: worktreeSession,
+        checkpointId,
+        mode: 'CODE_ONLY',
+      });
+      // 回滚目标 checkpoint 属于主会话 → 目标校验失败；此处仅证明未被 G4 拦截
+      expect(allowed.errors?.[0].message).not.toBe('workspace is shared by other active sessions');
+      await query(DELETE_SESSION, { id: passive });
+      await sleep(300);
+    } finally {
+      await mongoose.connection.collection('sessions').deleteOne({
+        _id: new mongoose.Types.ObjectId(worktreeSession),
+      });
     }
   });
 
@@ -606,6 +739,25 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     }
   });
 
+  it('API-CK4 pre-revert 转述落库：isPreRevert/turnMessageId=null/revertMode，且不经 created 通道', async () => {
+    const pre = await mongoose.connection.collection('sessioncheckpoints').findOne({
+      _id: new mongoose.Types.ObjectId(preRevertId),
+    });
+    expect(pre).toMatchObject({
+      isPreRevert: true,
+      revertMode: 'CODE_ONLY',
+      turnMessageId: null,
+    });
+    expect(Number(pre?.turnSeq)).toBeGreaterThan(0);
+    // 经 revert 回执转述落库：created 通道文档均带 turnMessageId，pre-revert 不应出现于 created 形态
+    const createdLike = await mongoose.connection.collection('sessioncheckpoints').countDocuments({
+      sessionId: new mongoose.Types.ObjectId(sessionId),
+      isPreRevert: true,
+      turnMessageId: { $ne: null },
+    });
+    expect(createdLike).toBe(0);
+  });
+
   it('API-CK8 目标校验：pre-revert 快照不可作为回滚目标', async () => {
     const body = await query(PREVIEW_REVERT, { sessionId, checkpointId: preRevertId });
     expect(body.errors?.[0].message).toBe('checkpoint is not revertible');
@@ -683,6 +835,9 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
       content: [{ type: 'text', text: 'ORIGINAL-SYS' }],
     });
     expect(rebuild.context.systemPrompt).toBeTruthy();
+    expect(rebuild.context.prependBlocks).toEqual([
+      { type: 'text', text: expect.any(String) },
+    ]);
     expect(rebuild.additionalDirectories).toEqual(['/tmp/extra']);
     // API-CK18：目标轮次之前的消息进入上下文，目标轮次自身不混入
     const contextText = JSON.stringify(rebuild.context ?? {});
@@ -714,7 +869,6 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
   });
 
   it('API-CK19 重建失败零分裂：回退 pre-revert + 目标范围 reverted=false + 旧 externalSessionId 保留', async () => {
-    if (!MONGODB_URI) return;
     controller.rebuildFail = true;
     const before = await mongoose.connection.collection('sessions').findOne({
       _id: new mongoose.Types.ObjectId(sessionId),
@@ -747,7 +901,6 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
   });
 
   it('API-CK20 重建失败 + resume 失败：明确提示且旧 externalSessionId 保留', async () => {
-    if (!MONGODB_URI) return;
     controller.rebuildFail = true;
     controller.resumeFail = true;
     const before = await mongoose.connection.collection('sessions').findOne({
@@ -778,18 +931,132 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     }
   });
 
-  it('API-CK2 无上报轮次：零快照文档且无用户可见错误', async () => {
-    if (!MONGODB_URI) return;
+  it('API-CK18 上下文装配：只取目标轮次之前未回滚消息，超 32,000 从最旧截断并在 notice 留痕', async () => {
+    const ws = await createWorkspace(user.token, `/tmp/ck-ctx-${Date.now()}`);
+    const ctxSession = await createSessionFor(ws, user.token);
+    try {
+      const collection = mongoose.connection.collection('acpmessages');
+      await collection.insertOne({
+        sessionId: new mongoose.Types.ObjectId(ctxSession),
+        direction: 'input',
+        type: 'text',
+        content: {
+          sessionUpdate: 'user_message_chunk',
+          content: { type: 'text', text: 'x'.repeat(40_000) },
+        },
+        metadata: null,
+        subagentId: null,
+        subagentPath: [],
+        checkpointId: null,
+        reverted: false,
+        createdAt: new Date(Date.now() - 60_000),
+        updatedAt: new Date(Date.now() - 60_000),
+      });
+      const sent = await query<{ sendSessionMessage: { id: string } }>(SEND_MESSAGE, {
+        sessionId: ctxSession,
+        content: 'TARGET18',
+      });
+      expect(sent.errors).toBeUndefined();
+      const message = await waitAcpMessage(ctxSession);
+      const turnMessageId = String(message.checkpointTurnId ?? '');
+      expect(turnMessageId).toBeTruthy();
+      await reportCreated(turnMessageId, { turnSeq: 1, commitSha: 'ctx-commit', treeSha: 'ctx-tree' }, ctxSession);
+      const cp = await waitForCheckpoint(1, ctxSession);
+      expect(cp).toBeTruthy();
+      const seeded = await collection.find({
+        sessionId: new mongoose.Types.ObjectId(ctxSession),
+      }).toArray();
+      expect(seeded.length).toBeGreaterThanOrEqual(2);
+      const targetMsg = await collection.findOne({ _id: new mongoose.Types.ObjectId(turnMessageId) });
+      expect(targetMsg).toBeTruthy();
+      const prior = await collection.find({
+        sessionId: new mongoose.Types.ObjectId(ctxSession),
+        createdAt: { $lt: targetMsg!.createdAt as Date },
+      }).toArray();
+      expect(prior).toHaveLength(1);
+      const list = await query<{ sessionCheckpoints: Array<Record<string, unknown>> }>(
+        SESSION_CHECKPOINTS,
+        { sessionId: ctxSession },
+      );
+      const cpId = String(list.data!.sessionCheckpoints[0].id);
+
+      const revert = await query(REVERT, {
+        sessionId: ctxSession,
+        checkpointId: cpId,
+        mode: 'CODE_AND_CONVERSATION',
+      });
+      expect(revert.errors).toBeUndefined();
+      expect(revert.data!.revertSessionToCheckpoint).toMatchObject({ success: true });
+
+      const rebuild = [...controller.rebuildPayloads].reverse().find(
+        (payload) => payload.sessionId === ctxSession,
+      ) as {
+        context?: { systemPrompt?: { content?: Array<{ text: string }> }; prependBlocks?: Array<{ text: string }> };
+      };
+      expect(rebuild).toBeTruthy();
+      const contextText = rebuild.context?.systemPrompt?.content?.[0]?.text
+        ?? rebuild.context?.prependBlocks?.[0]?.text
+        ?? '';
+      expect(contextText.length).toBeLessThanOrEqual(32_000);
+      expect(JSON.stringify(rebuild.context)).not.toContain('TARGET18');
+      const notice = await mongoose.connection.collection('acpmessages').findOne({
+        sessionId: new mongoose.Types.ObjectId(ctxSession),
+        type: 'notice',
+        'content.description': { $regex: '截断' },
+      });
+      expect(notice).toBeTruthy();
+    } finally {
+      await mongoose.connection.collection('sessions').deleteOne({
+        _id: new mongoose.Types.ObjectId(ctxSession),
+      });
+      await mongoose.connection.collection('acpmessages').deleteMany({
+        sessionId: new mongoose.Types.ObjectId(ctxSession),
+      });
+      await mongoose.connection.collection('sessioncheckpoints').deleteMany({
+        sessionId: new mongoose.Types.ObjectId(ctxSession),
+      });
+    }
+  });
+
+  it('API-CK2 无上报轮次：零快照/零 SSE/checkpointId=null；partial 上报正常落库', async () => {
+    const sse = await openSse(sessionId, user.token);
     const before = await mongoose.connection.collection('sessioncheckpoints').countDocuments({
       sessionId: new mongoose.Types.ObjectId(sessionId),
     });
-    const sent = await query(SEND_MESSAGE, { sessionId, content: '无快照轮次' });
+    const sent = await query<{ sendSessionMessage: { id: string } }>(SEND_MESSAGE, {
+      sessionId,
+      content: '无快照轮次',
+    });
     expect(sent.errors).toBeUndefined();
     await sleep(1200);
     const after = await mongoose.connection.collection('sessioncheckpoints').countDocuments({
       sessionId: new mongoose.Types.ObjectId(sessionId),
     });
     expect(after).toBe(before);
+    const checkpointEvent = await sse.readUntil(
+      (event) => event.type === 'checkpoint:changed',
+      600,
+    );
+    expect(checkpointEvent).toBeNull();
+    const messages = await query<{ sessionMessages: Array<Record<string, unknown>> }>(
+      SESSION_MESSAGES,
+      { sessionId },
+    );
+    const target = messages.data!.sessionMessages.find(
+      (message) => message.id === sent.data!.sendSessionMessage.id,
+    );
+    expect(target?.checkpointId).toBeNull();
+
+    await reportCreated(undefined, {
+      turnSeq: 60,
+      commitSha: 'partial-commit',
+      treeSha: 'partial-tree',
+      partial: true,
+      skippedPaths: ['big.bin'],
+    });
+    const doc = await waitForCheckpoint(60);
+    expect(doc).toMatchObject({ partial: true, skippedPaths: ['big.bin'] });
+    sse.controller.abort();
   });
 
   it('API-CK22 sessionCheckpoints 列表字段（含 pre-revert/undoneAt，turnSeq 升序）', async () => {

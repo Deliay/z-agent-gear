@@ -70,8 +70,14 @@ export function assembleCheckpointContext(
   for (let index = rendered.length - 1; index >= 0; index -= 1) {
     const entry = rendered[index];
     const separator = included.length > 0 ? 1 : 0;
-    if (length + separator + entry.text.length > CHECKPOINT_CONTEXT_MAX_CHARS) {
+    const available = CHECKPOINT_CONTEXT_MAX_CHARS - length - separator;
+    if (entry.text.length > available) {
       truncated = true;
+      // 最近轮次本身超预算：保留尾部（最贴近回滚点的内容），旧轮次整体丢弃
+      if (included.length === 0 && available > 0) {
+        included.unshift({ id: entry.id, text: entry.text.slice(entry.text.length - available) });
+        length += available;
+      }
       break;
     }
     included.unshift(entry);

@@ -330,6 +330,24 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
     });
   });
 
+  it('T-CKS2 G4 topLevel 通道：兄弟子目录同仓库根拦截', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      lean(sessionDoc({ cwd: '/repo/packages/foo', worktreePath: null })) as never,
+    );
+    vi.mocked(Session.find).mockReturnValue(
+      lean([sessionDoc({ _id: oid('sess-2'), cwd: '/repo/packages/bar', worktreePath: null })]) as never,
+    );
+    vi.mocked(SessionCheckpoint.findOne).mockReturnValue(lean(checkpointDoc()) as never);
+    // git:root memo 命中同一 top-level（前缀不重叠）
+    redis.get.mockResolvedValue('/repo');
+
+    await expect(service.revert('sess-1', 'cp-1', 'CODE_ONLY', 'user-1')).rejects.toMatchObject({
+      code: 'REVERT_BLOCKED_SHARED_PATH',
+      message: 'workspace is shared by other active sessions',
+    });
+    expect(publish).not.toHaveBeenCalledWith('session:command', expect.objectContaining({ type: 'git:checkpoint:revert' }));
+  });
+
   it('T-CKS8 CheckpointError 携带 code/message（错误码契约）', () => {
     const err = new CheckpointError('workspace is shared by other active sessions', 'REVERT_BLOCKED_SHARED_PATH');
     expect(err.code).toBe('REVERT_BLOCKED_SHARED_PATH');

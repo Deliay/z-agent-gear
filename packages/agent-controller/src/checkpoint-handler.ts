@@ -192,6 +192,10 @@ export class CheckpointHandler {
       }
       const skipped = new Set(skippedPaths);
       const prefix = this.relativePrefix(topLevel, boundary);
+      // 预览与还原共用同一口径：revertedFileCount 与确认弹窗的影响文件数一致
+      const preflight = await this.preview(path, treeSha, commitSha, null).catch(() => null);
+      // 回滚前真实索引路径（含 staged 新增/rename 目标），reset --mixed 之前采集
+      const preIndexPaths = await this.listIndexPaths(topLevel);
 
       if (!options.skipPreRevert) {
         preRevert = await this.capturePreRevert(topLevel, sessionId);
@@ -224,8 +228,9 @@ export class CheckpointHandler {
         const targetPaths = await this.listTree(topLevel, treeSha);
         const target = new Set(targetPaths);
         const headPaths = await this.listTree(topLevel, 'HEAD').catch(() => [] as string[]);
-        const reverted = new Set<string>();
-        for (const file of headPaths) {
+        // HEAD 树 ∪ 回滚前真实索引：覆盖 staged 新增/rename 目标（既不在 HEAD、也不在 untracked 集合）
+        const candidates = new Set<string>([...headPaths, ...preIndexPaths]);
+        for (const file of candidates) {
           if (target.has(file) || skipped.has(file)) continue;
           const abs = join(topLevel, file);
           if (!isWithin(boundary, abs) || !this.safeRealpathBoundary(boundary, abs)) continue;
@@ -233,7 +238,6 @@ export class CheckpointHandler {
             unlinkSync(abs);
             this.pruneEmptyDirs(topLevel, dirname(abs));
           }
-          reverted.add(file);
         }
 
         // ④ 清理目标树中不存在的 untracked 文件
@@ -245,7 +249,6 @@ export class CheckpointHandler {
           if (existsSync(abs)) {
             unlinkSync(abs);
             this.pruneEmptyDirs(topLevel, dirname(abs));
-            reverted.add(file);
           }
         }
 
@@ -257,12 +260,18 @@ export class CheckpointHandler {
         return {
           success: true,
           ...(preRevert ? { preRevert } : {}),
-          revertedFileCount: reverted.size,
+          revertedFileCount: preflight ? preflight.files.length : 0,
         };
       } catch (err) {
         // 中途失败：恢复至还原起点（pre-revert 或调用方起点）
         if (preRevert) {
-          await this.restoreBestEffort(topLevel, boundary, prefix, preRevert.treeSha, skippedPaths);
+          const restoreSkipped = [
+            ...new Set([
+              ...(await this.readSkippedTrailer(topLevel, preRevert.commitSha).catch(() => [])),
+              ...skippedPaths,
+            ]),
+          ];
+          await this.restoreBestEffort(topLevel, boundary, prefix, preRevert.treeSha, restoreSkipped);
         }
         return { success: false, error: (err as Error).message };
       } finally {
@@ -393,7 +402,7 @@ export class CheckpointHandler {
       (file) => !prefix || file.startsWith(`${prefix}/`),
     );
     const skipped = new Set(skippedPaths);
-    const allowed = changed.filter((file) => !skipped.has(file) && !this.isLargeFile(topLevel, file));
+    const allowed = changed.filter((file) => !skipped.has(file));
     if (allowed.length > 0) {
       await execGit(
         `git -C ${shellQuote(topLevel)} add -A -- ${allowed.map((f) => shellQuote(f)).join(' ')}`,
@@ -429,6 +438,11 @@ export class CheckpointHandler {
     const { stdout } = await execGit(
       `git -C ${shellQuote(topLevel)} ls-tree -r -z --name-only ${shellQuote(treeish)}`,
     );
+    return stdout.split('\0').filter(Boolean);
+  }
+
+  private async listIndexPaths(topLevel: string): Promise<string[]> {
+    const { stdout } = await execGit(`git -C ${shellQuote(topLevel)} ls-files -z --cached`);
     return stdout.split('\0').filter(Boolean);
   }
 
@@ -491,8 +505,11 @@ export class CheckpointHandler {
     try {
       if (prefix) {
         const depth = prefix.split('/').length;
+        const excludes = skippedPaths
+          .filter((file) => file.startsWith(`${prefix}/`))
+          .map((file) => shellQuote(`:(exclude)${file}`));
         await execGit(
-          `git -C ${shellQuote(topLevel)} archive --format=tar ${shellQuote(treeSha)} -- ${shellQuote(prefix)} | tar -x -C ${shellQuote(boundary)} --strip-components=${depth}`,
+          `git -C ${shellQuote(topLevel)} archive --format=tar ${shellQuote(treeSha)} -- ${[shellQuote(prefix), ...excludes].join(' ')} | tar -x -C ${shellQuote(boundary)} --strip-components=${depth}`,
         );
       } else {
         const tmpIndex = this.createTempIndex();
