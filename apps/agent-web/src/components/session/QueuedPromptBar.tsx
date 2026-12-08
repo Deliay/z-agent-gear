@@ -39,9 +39,13 @@ function partLabel(part: QueuedPromptPartData): string {
   return pieces.join(' · ');
 }
 
+const PREVIEW_MAX_CHARS = 200;
+
+/** 预览先按字符截断再交给 line-clamp，避免 20 条 × 大文本造成 DOM/测量压力 */
 function queuedContentPreview(content: string): string {
   const trimmed = content.trim();
-  return trimmed === '' ? '（仅附件）' : trimmed;
+  if (trimmed === '') return '（仅附件）';
+  return trimmed.length > PREVIEW_MAX_CHARS ? `${trimmed.slice(0, PREVIEW_MAX_CHARS)}…` : trimmed;
 }
 
 /**
@@ -69,6 +73,13 @@ export default function QueuedPromptBar({
   if (prompts.length === 0) return null;
 
   const actionsDisabled = busy || readOnly;
+  // steer_timeout 提示与条目绑定：仅当对应 STEER 项仍在队列时展示
+  const errorPromptPresent = Boolean(
+    error
+    && error.kind === 'steer_timeout'
+    && error.queuedPromptId
+    && prompts.some((prompt) => prompt.id === error.queuedPromptId),
+  );
 
   return (
     <div
@@ -105,7 +116,7 @@ export default function QueuedPromptBar({
           </button>
         </div>
       )}
-      {error?.kind === 'steer_timeout' && (
+      {errorPromptPresent && error && (
         <div
           className="mb-1 flex items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-3 py-1.5 text-xs text-warning-text"
           role="status"

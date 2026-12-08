@@ -141,7 +141,11 @@ describe('QueuedPromptBar', () => {
     );
     fireEvent.click(screen.getByTestId('queued-prompt-toggle'));
     expect(screen.getByTestId('queued-prompt-content').className).toContain('wrap-anywhere');
-    expect(screen.getByTestId('queued-prompt-content').className).toContain('line-clamp-2');
+    const preview = screen.getByTestId('queued-prompt-content');
+    expect(preview.className).toContain('line-clamp-2');
+    // 预览先按字符截断（200 + 省略号），避免完整大文本进入 DOM
+    expect(preview.textContent).toHaveLength(201);
+    expect(preview.textContent?.endsWith('…')).toBe(true);
     expect(screen.getByTestId('queued-prompt-part').className).toContain('truncate');
   });
 
@@ -163,5 +167,23 @@ describe('QueuedPromptBar', () => {
     render(<QueuedPromptBar prompts={[makePrompt()]} />);
     const count = screen.getByTestId('queued-prompt-toggle').querySelector('.tabular-nums');
     expect(count?.textContent).toBe('1');
+  });
+
+  it('P2 返工: 错误提示与条目绑定——对应项离队或非 steer_timeout 不展示', () => {
+    const { rerender } = render(
+      <QueuedPromptBar
+        prompts={[makePrompt({ id: 'other' })]}
+        error={{ queuedPromptId: 'qp-1', kind: 'steer_timeout', message: '纠偏未中断', at: Date.now() }}
+      />,
+    );
+    expect(screen.queryByTestId('queued-prompt-error')).toBeNull();
+
+    rerender(
+      <QueuedPromptBar
+        prompts={[makePrompt({ id: 'qp-1' })]}
+        error={{ queuedPromptId: 'qp-1', kind: 'dispatch_failed', message: '派发失败', at: Date.now() }}
+      />,
+    );
+    expect(screen.queryByTestId('queued-prompt-error')).toBeNull();
   });
 });

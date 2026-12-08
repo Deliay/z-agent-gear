@@ -193,6 +193,17 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith('未能安全中断当前生成，纠偏内容已保留在队首');
     expect(screen.getByTestId('queued-prompt-error').textContent).toContain('随本轮结束优先发送');
     expect(screen.queryByText(/设置配置项失败/)).toBeNull();
+
+    // dispatch_failed 不得覆盖仍在队列中的 steer_timeout 提示
+    emit({
+      type: 'queue:error',
+      data: { sessionId: 'session-1', queuedPromptId: 'b', kind: 'dispatch_failed', message: '派发失败，已取消该条' },
+    });
+    expect(screen.getByTestId('queued-prompt-error').textContent).toContain('随本轮结束优先发送');
+
+    // 对应 STEER 项离队后提示自动清除
+    emit({ type: 'queue:changed', data: { sessionId: 'session-1', queuedPrompts: [makeQueuedPrompt('b')] } });
+    expect(screen.queryByTestId('queued-prompt-error')).toBeNull();
   });
 
   it('T-PQW4~6: 队列条删除 / 立即纠偏调用对应 Mutation', async () => {

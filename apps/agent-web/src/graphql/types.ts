@@ -772,6 +772,8 @@ export interface SessionData {
   modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
   currentModeId?: string | null
+  /** 当前模型（契约 Session.currentModel；仅展示用） */
+  currentModel?: { id: string; name: string; provider?: string | null } | null
   availableModels?: AgentModelInfoData[] | null
   currentModelId?: string | null
   configOptions?: SessionConfigOptionData[] | null

@@ -225,4 +225,22 @@ describe('InputBox', () => {
     fireEvent.click(screen.getByRole('button', { name: /发送/ }));
     expect(onSend).not.toHaveBeenCalled();
   });
+
+  it('P3 返工: 入队 in-flight 期间连点只提交一次', async () => {
+    let resolveEnqueue: (value: boolean) => void = () => {};
+    const onEnqueue = vi.fn().mockImplementation(() => new Promise<boolean>((resolve) => {
+      resolveEnqueue = resolve;
+    }));
+    render(<InputBox onSend={vi.fn()} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    fireEvent.change(screen.getByPlaceholderText(/加入队列/), { target: { value: '只入队一次' } });
+
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    fireEvent.keyDown(screen.getByPlaceholderText(/加入队列/), { key: 'Enter', ctrlKey: true });
+    expect(onEnqueue).toHaveBeenCalledTimes(1);
+
+    resolveEnqueue(true);
+    await waitFor(() => expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(true));
+    expect(onEnqueue).toHaveBeenCalledTimes(1);
+  });
 });

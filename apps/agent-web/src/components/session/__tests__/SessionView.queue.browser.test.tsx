@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { InMemoryCache } from '@apollo/client';
 import { act } from 'react';
 import { page } from 'vitest/browser';
 import { renderWithProviders, setViewport } from '@/test/browser';
@@ -49,6 +50,11 @@ function makePrompt(id: string): QueuedPromptData {
   };
 }
 
+function makeSsePrompt(id: string): QueuedPromptData {
+  // 生产 SSE 摘要投影形状：text 片段仅保留实际存在的键（缺 data/mimeType/...）
+  return { ...makePrompt(id), parts: [{ type: 'text', text: `排队内容 ${id}` }] };
+}
+
 function makeSession(): SessionData {
   return {
     id: 'session-1',
@@ -69,6 +75,7 @@ function makeSession(): SessionData {
     queuedPrompts: [makePrompt('a')],
     modes: [],
     currentModeId: null,
+    currentModel: null,
     availableModels: [],
     currentModelId: null,
     modelAccessMode: null,
@@ -96,7 +103,8 @@ function buildMocks(session: SessionData) {
     {
       request: { query: GET_SESSION, variables: { id: 'session-1' } },
       result: { data: { session } },
-      maxUsageCount: 5,
+      // 一次 queue:changed 不得触发额外 GetSession 网络重拉
+      maxUsageCount: 1,
     },
     {
       request: { query: GET_CONTROLLERS },
@@ -128,7 +136,7 @@ function emitQueueChanged() {
     source!.onmessage?.({
       data: JSON.stringify({
         type: 'queue:changed',
-        data: { sessionId: 'session-1', queuedPrompts: [makePrompt('a'), makePrompt('b')] },
+        data: { sessionId: 'session-1', queuedPrompts: [makeSsePrompt('a'), makeSsePrompt('b')] },
       }),
     } as MessageEvent);
   });
@@ -143,10 +151,17 @@ describe('SessionView 队列实时更新（browser）', () => {
 
   it('T-PQWB3: SSE queue:changed 覆盖队列期间输入框不卸载、焦点与草稿保持', async () => {
     await setViewport('DESKTOP');
-    await renderWithProviders(<SessionView sessionId="session-1" />, { mocks: buildMocks(makeSession()) });
+    const cache = new InMemoryCache();
+    await renderWithProviders(<SessionView sessionId="session-1" />, { mocks: buildMocks(makeSession()), cache });
 
     const textarea = page.getByRole('textbox');
     await expect.element(textarea).toBeVisible();
+
+    const readCache = () => cache.readQuery<{ session: SessionData }>({
+      query: GET_SESSION,
+      variables: { id: 'session-1' },
+    });
+    expect(readCache()?.session?.queuedPrompts?.length).toBe(1);
     await textarea.fill('运行中草稿内容');
     (textarea.element() as HTMLTextAreaElement).focus();
     expect(document.activeElement).toBe(textarea.element());
@@ -156,6 +171,10 @@ describe('SessionView 队列实时更新（browser）', () => {
     // 队列条已更新为 2 条，但输入区未卸载、焦点与草稿保留
     await expect.element(page.getByTestId('queued-prompt-toggle')).toBeVisible();
     expect(document.body.textContent).toContain('待发 2 条');
+    // 真实 InMemoryCache 回归：SSE 摘要投影不得写入 GET_SESSION 缓存（否则 readQuery 变 null
+    // 并触发额外网络重拉）；缓存保持可读且队列仍为初始 GraphQL 快照
+    expect(readCache()?.session?.queuedPrompts?.length).toBe(1);
+    expect(document.querySelector('[data-testid="session-load-error"]')).toBeNull();
     expect((textarea.element() as HTMLTextAreaElement).value).toBe('运行中草稿内容');
     expect(document.activeElement).toBe(textarea.element());
   });

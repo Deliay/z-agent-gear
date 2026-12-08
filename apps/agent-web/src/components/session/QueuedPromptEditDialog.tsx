@@ -113,7 +113,8 @@ export default function QueuedPromptEditDialog({
         <div className="space-y-2">
           <label className="block text-xs text-muted-foreground" htmlFor="queued-prompt-edit-content">
             消息内容
-          </label>          <textarea
+          </label>
+          <textarea
             id="queued-prompt-edit-content"
             data-testid="queued-prompt-edit-content"
             className="min-h-24 w-full resize-y rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/20"

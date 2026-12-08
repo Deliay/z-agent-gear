@@ -62,6 +62,8 @@ const PARTS_STORAGE_PREFIX = 'session_input_parts_';
 const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
 export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [input, setInput] = useState(() => {
     if (sessionId) {
       return localStorage.getItem(STORAGE_PREFIX + sessionId) || '';
@@ -180,8 +182,9 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const hasContent = composerParts.length > 0 || input.trim() !== '';
 
   const submit = async (mode: 'send' | 'enqueue' | 'steer') => {
-    // sending 且状态尚未推进到 running：等待首个回包，避免空闲窗口重复直发
-    if (disabled || (sending && !working)) return;
+    // sending 且状态尚未推进到 running：等待首个回包，避免空闲窗口重复直发；
+    // submittingRef 封堵连点 / 连按快捷键导致的重复入队或重复纠偏（P3 返工）
+    if (disabled || (sending && !working) || submittingRef.current) return;
     // 发送组装（裁决 6）：[...parts, ...(trim(input) ? [textPart] : [])]；能力门控降级图片（裁决 14）
     const composed = composerParts.map((part): PromptPart => {
       if (part.type === 'image' && imageBlocked) {
@@ -193,21 +196,28 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     if (sendParts.length === 0) return;
     const handler = mode === 'enqueue' ? onEnqueue : mode === 'steer' ? onSteer : onSend;
     if (!handler) return;
-    const result: unknown = handler(sendParts);
-    // 同步处理器保持同步清空（既有发送行为零回归）；异步处理器等待结果
-    if (result instanceof Promise) {
-      const resolved = await result;
-      if (resolved === false) return;
-    } else if (result === false) {
-      return;
-    }
-    // 入队/纠偏失败（如 QUEUE_FULL）保留输入，便于用户调整后重试
-    setInput('');
-    setShowSuggest(false);
-    composer.clear();
-    if (sessionId) {
-      localStorage.removeItem(STORAGE_PREFIX + sessionId);
-      localStorage.removeItem(PARTS_STORAGE_PREFIX + sessionId);
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const result: unknown = handler(sendParts);
+      // 同步处理器保持同步清空（既有发送行为零回归）；异步处理器等待结果
+      if (result instanceof Promise) {
+        const resolved = await result;
+        if (resolved === false) return;
+      } else if (result === false) {
+        return;
+      }
+      // 入队/纠偏失败（如 QUEUE_FULL）保留输入，便于用户调整后重试
+      setInput('');
+      setShowSuggest(false);
+      composer.clear();
+      if (sessionId) {
+        localStorage.removeItem(STORAGE_PREFIX + sessionId);
+        localStorage.removeItem(PARTS_STORAGE_PREFIX + sessionId);
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -457,7 +467,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                     type="button"
                     onClick={handleSteer}
                     data-testid="input-steer"
-                    disabled={disabled || !hasContent}
+                    disabled={disabled || submitting || !hasContent}
                     title={`立即纠偏（${IS_MAC ? '⌘' : 'Ctrl'}+Shift+Enter）`}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                   >
@@ -469,7 +479,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   <button
                     type="submit"
                     data-testid="input-enqueue"
-                    disabled={disabled || !hasContent}
+                    disabled={disabled || submitting || !hasContent}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
                   >
                     <span>加入队列</span>
@@ -479,7 +489,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                   <button
                     type="submit"
                     data-testid="input-send"
-                    disabled={disabled || !hasContent}
+                    disabled={disabled || submitting || !hasContent}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
                   >
                     <span>发送</span>
@@ -503,7 +513,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
                 <button
                   type="submit"
                   data-testid="input-send"
-                  disabled={disabled || sending || !hasContent}
+                  disabled={disabled || sending || submitting || !hasContent}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
                 >
                   <span>发送</span>

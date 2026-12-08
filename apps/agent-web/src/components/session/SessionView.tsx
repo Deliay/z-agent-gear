@@ -197,6 +197,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     error: queueError,
     setError: setQueueError,
     clearError: clearQueueError,
+    getSnapshot: getQueueSnapshot,
   } = useSessionQueue(id);
   const [editingQueuePrompt, setEditingQueuePrompt] = useState<QueuedPromptData | null>(null);
   const [queueBusy, setQueueBusy] = useState(false);
@@ -983,14 +984,16 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           ? (data.data.queuedPrompts as QueuedPromptData[])
           : [];
         setQueuedPrompts(prompts);
-        // 同步回写 Apollo 缓存：title/status/modelAccessMode 等 updateQuery 只 spread session，
-        // 缓存内 queuedPrompts 保持最新才不会被后续事件用旧快照回写覆盖（P1）
-        client.cache.updateQuery<GetSessionQuery>(
-          { query: GET_SESSION, variables: { id } },
-          (previous) => (previous?.session
-            ? { ...previous, session: { ...previous.session, queuedPrompts: prompts } }
-            : previous),
-        );
+        // 错误提示与条目绑定：该条已离队（派发/删除）时自动清除误留的提示。
+        // 注意：不把 SSE 摘要投影写回 Apollo 缓存（缺 data/mimeType 等选择集字段会导致
+        // GET_SESSION readQuery 失败并触发额外网络重拉，见 P1 返工）。
+        const activeError = getQueueSnapshot().error;
+        if (
+          activeError?.queuedPromptId
+          && !prompts.some((prompt) => prompt.id === activeError.queuedPromptId)
+        ) {
+          clearQueueError();
+        }
       } else if (data.type === 'queue:error') {
         // 队列/纠偏错误：独立于 session_error（configId 专用）链路，按 kind 弹 toast
         const kind = data.data?.kind === 'steer_timeout' ? 'steer_timeout' : 'dispatch_failed';
@@ -1000,12 +1003,19 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         const message = typeof data.data?.message === 'string' && data.data.message
           ? data.data.message
           : fallback;
-        // 留存到队列容器：steer_timeout 在队列条常驻提示「将随本轮结束优先发送」
-        setQueueError({
-          queuedPromptId: typeof data.data?.queuedPromptId === 'string' ? data.data.queuedPromptId : null,
-          kind,
-          message,
-        });
+        // 留存到队列容器：steer_timeout 在队列条常驻提示「将随本轮结束优先发送」。
+        // dispatch_failed 不得覆盖仍在队列中的 steer_timeout 提示（两者语义不同）。
+        const snapshot = getQueueSnapshot();
+        const keepSteerTimeout = snapshot.error?.kind === 'steer_timeout'
+          && snapshot.error.queuedPromptId != null
+          && snapshot.prompts.some((prompt) => prompt.id === snapshot.error?.queuedPromptId);
+        if (!keepSteerTimeout || kind === 'steer_timeout') {
+          setQueueError({
+            queuedPromptId: typeof data.data?.queuedPromptId === 'string' ? data.data.queuedPromptId : null,
+            kind,
+            message,
+          });
+        }
         toast.error(message);
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
@@ -1042,7 +1052,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
