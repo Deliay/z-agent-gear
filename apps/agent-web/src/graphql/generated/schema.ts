@@ -1562,6 +1562,8 @@ export type Mutation = {
   destroyCloudStorage: CloudStorage;
   destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
   destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
+  dispatchQueuedPrompt?: Maybe<QueuedPrompt>;
+  enqueueSessionPrompt: QueuedPrompt;
   exchangeLoginTicket: AuthPayload;
   failNode: WorkflowNode;
   forkCloudStorage: CloudStorage;
@@ -1582,6 +1584,7 @@ export type Mutation = {
   refreshGitHubInstallations: GitHubAccount;
   regenerateControllerKey: CreateKeyPayload;
   rejectNode: WorkflowNode;
+  removeQueuedPrompt: Scalars['Boolean']['output'];
   removeTenantMember: Scalars['Boolean']['output'];
   removeTenantWorkspaceMember: Workspace;
   removeWorkflowAdditionalPrompt: WorkflowInstance;
@@ -1612,6 +1615,7 @@ export type Mutation = {
   setWorkspaceDefaultBranch: ControllerWorkspace;
   setupCloudHostGithubProject: CloudHostSetupOperation;
   startHarnessLogin: StartHarnessLoginPayload;
+  steerSession: QueuedPrompt;
   stopCloudHost: CloudHost;
   submitSessionReview: SessionReview;
   toggleModel: Model;
@@ -1634,6 +1638,7 @@ export type Mutation = {
   updateModelSortOrder: Array<Model>;
   updatePermissionTimeout: Scalars['Boolean']['output'];
   updateProvider: Provider;
+  updateQueuedPrompt: QueuedPrompt;
   updateSessionTitle: UpdateSessionTitlePayload;
   updateValutEntry: ValutEntry;
   updateWorkflowNode: WorkflowNode;
@@ -1998,6 +2003,20 @@ export type MutationDestroyWorkgroupWorktreesArgs = {
 };
 
 
+export type MutationDispatchQueuedPromptArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationEnqueueSessionPromptArgs = {
+  attachments?: InputMaybe<Array<MessageAttachmentInput>>;
+  content: Scalars['String']['input'];
+  mode?: InputMaybe<QueuedPromptMode>;
+  parts?: InputMaybe<Array<PromptPartInput>>;
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type MutationExchangeLoginTicketArgs = {
   ticket: Scalars['String']['input'];
 };
@@ -2101,6 +2120,12 @@ export type MutationRejectNodeArgs = {
   instanceId: Scalars['ID']['input'];
   nodeId: Scalars['ID']['input'];
   reason: Scalars['String']['input'];
+};
+
+
+export type MutationRemoveQueuedPromptArgs = {
+  queuedPromptId: Scalars['ID']['input'];
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -2285,6 +2310,15 @@ export type MutationStartHarnessLoginArgs = {
 };
 
 
+export type MutationSteerSessionArgs = {
+  attachments?: InputMaybe<Array<MessageAttachmentInput>>;
+  content?: InputMaybe<Scalars['String']['input']>;
+  parts?: InputMaybe<Array<PromptPartInput>>;
+  queuedPromptId?: InputMaybe<Scalars['ID']['input']>;
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type MutationStopCloudHostArgs = {
   archiveStorage?: InputMaybe<Scalars['Boolean']['input']>;
   force?: InputMaybe<Scalars['Boolean']['input']>;
@@ -2404,6 +2438,14 @@ export type MutationUpdateProviderArgs = {
 };
 
 
+export type MutationUpdateQueuedPromptArgs = {
+  content: Scalars['String']['input'];
+  parts?: InputMaybe<Array<PromptPartInput>>;
+  queuedPromptId: Scalars['ID']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type MutationUpdateSessionTitleArgs = {
   input: UpdateSessionTitleInput;
 };
@@ -2490,6 +2532,19 @@ export type PromptCapabilities = {
   audio: Scalars['Boolean']['output'];
   embeddedContext: Scalars['Boolean']['output'];
   image: Scalars['Boolean']['output'];
+};
+
+export type PromptPart = {
+  __typename?: 'PromptPart';
+  data?: Maybe<Scalars['String']['output']>;
+  description?: Maybe<Scalars['String']['output']>;
+  mimeType?: Maybe<Scalars['String']['output']>;
+  name?: Maybe<Scalars['String']['output']>;
+  size?: Maybe<Scalars['Int']['output']>;
+  text?: Maybe<Scalars['String']['output']>;
+  title?: Maybe<Scalars['String']['output']>;
+  type: Scalars['String']['output'];
+  uri?: Maybe<Scalars['String']['output']>;
 };
 
 export type PromptPartInput = {
@@ -2621,6 +2676,7 @@ export type Query = {
   personalGithubAccounts: Array<GitHubAccount>;
   providerModelOptions: Array<ProviderModelOption>;
   providers: Array<Provider>;
+  queuedPrompt?: Maybe<QueuedPrompt>;
   repoKnowledgeBaseDocument?: Maybe<RepoKnowledgeBaseDocument>;
   repoKnowledgeBaseDocumentChildren: Array<RepoKnowledgeBaseNode>;
   repoKnowledgeBaseHosts: Array<RepoKnowledgeBaseHost>;
@@ -2852,6 +2908,12 @@ export type QueryProviderModelOptionsArgs = {
 };
 
 
+export type QueryQueuedPromptArgs = {
+  queuedPromptId: Scalars['ID']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type QueryRepoKnowledgeBaseDocumentArgs = {
   id: Scalars['ID']['input'];
   path: Scalars['String']['input'];
@@ -2985,6 +3047,28 @@ export type QueryWorkspaceWorktreesArgs = {
   workspaceId: Scalars['ID']['input'];
 };
 
+export type QueuedPrompt = {
+  __typename?: 'QueuedPrompt';
+  content: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  error?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  mode: QueuedPromptMode;
+  parts: Array<PromptPart>;
+  sessionId: Scalars['ID']['output'];
+  status: QueuedPromptStatus;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type QueuedPromptMode =
+  | 'QUEUE'
+  | 'STEER';
+
+export type QueuedPromptStatus =
+  | 'CANCELLED'
+  | 'DISPATCHING'
+  | 'PENDING';
+
 export type RegenerateControllerKeyInput = {
   controllerId: Scalars['ID']['input'];
 };
@@ -3103,6 +3187,7 @@ export type Session = {
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
   plans: Array<SessionPlan>;
   promptCapabilities?: Maybe<PromptCapabilities>;
+  queuedPrompts: Array<QueuedPrompt>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
   status: SessionStatus;
   supportsAdditionalDirectories: Scalars['Boolean']['output'];
