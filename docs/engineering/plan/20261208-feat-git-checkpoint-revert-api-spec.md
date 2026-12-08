@@ -153,6 +153,8 @@ pnpm --dir tests/api test
 | API-CK20 | 重建失败 + resume 失败终态 | 同 API-CK19，fake `acp:resume` 回执失败（变体：不应答超时） | 磁盘回退与标记复位同 API-CK19（目标范围 `reverted` 全 false、**`externalSessionId` 保持旧值**）；会话按**既有 resume 失败口径**落 `disconnected`/`ended`；payload `error` 含「代码已回滚还原，会话运行环境未能恢复」口径（提示文案断言按白名单逐字）；可手动 `resumeSession` 恢复（**以旧 `externalSessionId` 成功恢复**） |
 | API-CK21 | 双路径上下文注入与 systemPrompt 拼接 | 两组会话：① 能力快照声明 `session.systemPrompt`（会话创建时带原始 `systemPrompt`）；② 未声明 | ① `acp:rebuild` 载荷 `context.systemPrompt` 非空；② `context.prependBlocks` 非空（wire 级注入载体）；**两组均断言顶层 `systemPrompt` = 原始 `systemPrompt` + 回滚上下文拼接（原在前，覆盖即判红，评审阻塞项 1）**；两组均断言 `acpmessages` **零新增内部消息**（注入不落消息流，前端零感知） |
 
+> 实现期追加用例（同一文件内）：`API-CK15b` undo 复用 G4（共享仓库其他活跃会话存在时拒绝且无第二次 revert RPC）；`API-CK19b` 重建失败且兜底回退失败（不宣称已恢复、不 resume、提示手动检查工作区）；`API-CK19c` 目标轮次消息缺失（`checkpoint has no turn message`，不全会话折叠）；`API-CK9b` 只读/running API 级文案；`API-CK10` 覆盖同路径/兄弟目录 topLevel 双通道与 Worktree 豁免。
+>
 > API-CK21 已内联在 `API-CK17` 中执行（同一 `acp:rebuild` 载荷同时断言顶层 `systemPrompt`（原始值）、`context.systemPrompt`、`context.prependBlocks` 与 `additionalDirectories`）；API-CK18 独立成例（32,000 截断 + notice 截断文案）。
 
 ### 4.6 查询与 SSE（API-CK22~24）

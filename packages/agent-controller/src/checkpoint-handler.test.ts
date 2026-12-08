@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync, readFileSync, truncateSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync, readFileSync, truncateSync, existsSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { CheckpointHandler } from './checkpoint-handler.js';
@@ -155,6 +155,44 @@ describe('CheckpointHandler（T-CKH1~7）', () => {
     expect(result.preRevert).toBeUndefined();
     const refs = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/zag/checkpoints/sess-1/']);
     expect(refs.split('\n').filter(Boolean)).toHaveLength(1);
+  });
+
+  it('T-CKH4d skipPreRevert 中途失败：恢复到调用前磁盘内容', async () => {
+    writeFileSync(join(repo, 'tracked.txt'), 'snapshot\n');
+    const target = await handler.capture(repo, 'sess-origin');
+    writeFileSync(join(repo, 'tracked.txt'), 'caller-origin\n');
+    const refsBefore = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/zag/checkpoints/sess-origin/']);
+
+    const result = await handler.revert(repo, 'sess-origin', 'deadbeefdeadbeef', target!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(false);
+    expect(readFileSync(join(repo, 'tracked.txt'), 'utf8')).toBe('caller-origin\n');
+    const refsAfter = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/zag/checkpoints/sess-origin/']);
+    expect(refsAfter).toBe(refsBefore);
+  });
+
+  it('T-CKH6c 符号链接逃逸：清理 untracked 不得删除仓库外目标', async () => {
+    const outsideDir = mkdtempSync(join(tmpdir(), 'zag-symlink-outside-'));
+    const outsideFile = join(outsideDir, 'secret.txt');
+    writeFileSync(outsideFile, 'secret\n');
+    const target = await handler.capture(repo, 'sess-symlink');
+    try {
+      symlinkSync(outsideDir, join(repo, 'evil-link'), 'dir');
+      symlinkSync(outsideFile, join(repo, 'evil-file'), 'file');
+
+      const preview = await handler.preview(repo, target!.treeSha, target!.commitSha, target!.baseHeadSha);
+      expect(preview.files.some((file) => file.path === 'evil-link' || file.path === 'evil-file')).toBe(true);
+
+      const result = await handler.revert(repo, 'sess-symlink', target!.treeSha, target!.commitSha, {
+        skipPreRevert: true,
+      });
+      expect(result.success).toBe(true);
+      expect(existsSync(outsideFile)).toBe(true);
+      expect(readFileSync(outsideFile, 'utf8')).toBe('secret\n');
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it('T-CKH5 skippedPaths 排除：被跳过文件还原后原样保留', async () => {

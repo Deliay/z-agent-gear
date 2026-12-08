@@ -197,6 +197,20 @@ export class CheckpointHandler {
       // 回滚前真实索引路径（含 staged 新增/rename 目标），reset --mixed 之前采集
       const preIndexPaths = await this.listIndexPaths(topLevel);
 
+      let originTree: string | null = null;
+      if (options.skipPreRevert) {
+        // 兜底/undo 不生成 pre-revert ref，但必须保存调用前磁盘树作为失败还原起点
+        const originIndex = this.createTempIndex();
+        try {
+          await this.buildDiskTree(topLevel, originIndex, skippedPaths, prefix);
+          originTree = (await execGit(`git -C ${shellQuote(topLevel)} write-tree`, {
+            GIT_INDEX_FILE: originIndex,
+          })).stdout.trim();
+        } finally {
+          this.removeTempIndex(originIndex);
+        }
+      }
+
       if (!options.skipPreRevert) {
         preRevert = await this.capturePreRevert(topLevel, sessionId);
       }
@@ -263,15 +277,18 @@ export class CheckpointHandler {
           revertedFileCount: preflight ? preflight.files.length : 0,
         };
       } catch (err) {
-        // 中途失败：恢复至还原起点（pre-revert 或调用方起点）
-        if (preRevert) {
+        // 中途失败：恢复至还原起点（pre-revert；skipPreRevert 场景恢复至调用前磁盘树）
+        const restoreTree = preRevert?.treeSha ?? originTree;
+        if (restoreTree) {
           const restoreSkipped = [
             ...new Set([
-              ...(await this.readSkippedTrailer(topLevel, preRevert.commitSha).catch(() => [])),
+              ...(preRevert
+                ? await this.readSkippedTrailer(topLevel, preRevert.commitSha).catch(() => [])
+                : []),
               ...skippedPaths,
             ]),
           ];
-          await this.restoreBestEffort(topLevel, boundary, prefix, preRevert.treeSha, restoreSkipped);
+          await this.restoreBestEffort(topLevel, boundary, prefix, restoreTree, restoreSkipped);
         }
         return { success: false, error: (err as Error).message };
       } finally {

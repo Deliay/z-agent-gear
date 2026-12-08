@@ -274,6 +274,81 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
     expect(SessionCheckpoint.create).not.toHaveBeenCalled();
   });
 
+  it('T-CKS4c 重建失败且兜底回退失败：不宣称已恢复、不 resume', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(lean(sessionDoc()) as never);
+    vi.mocked(SessionCheckpoint.findOne).mockReturnValue(lean(checkpointDoc()) as never);
+    vi.mocked(AcpMessage.findOne).mockReturnValue(
+      lean({ content: { content: { text: 'target' } }, createdAt: new Date('2026-12-08T00:00:00Z') }) as never,
+    );
+    vi.mocked(AcpMessage.find).mockReturnValue({
+      sort: () => ({ lean: async () => [] }),
+    } as never);
+    redis.get
+      .mockResolvedValueOnce(JSON.stringify({
+        success: true,
+        preRevert: { turnSeq: 5, commitSha: 'pre-c', treeSha: 'pre-t', baseHeadSha: 'base' },
+      }))
+      .mockResolvedValueOnce(JSON.stringify({ success: false, error: 'spawn failed' }))
+      .mockResolvedValueOnce(JSON.stringify({ success: false, error: 'restore failed' }));
+    vi.mocked(SessionCheckpoint.create).mockResolvedValue({
+      ...checkpointDoc({ _id: oid('pre-2'), isPreRevert: true, revertMode: 'CODE_AND_CONVERSATION' }),
+      toObject() { return this; },
+    } as never);
+    vi.mocked(AcpMessage.updateMany).mockResolvedValue({ modifiedCount: 1 } as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue({ _id: oid('n1'), createdAt: new Date() } as never);
+
+    const result = await service.revert('sess-1', 'cp-1', 'CODE_AND_CONVERSATION', 'user-1');
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('代码回退失败，请手动检查工作区后再恢复会话');
+    expect(String(result.error)).not.toContain('已回退');
+    expect(sessionService.resume).not.toHaveBeenCalled();
+    expect(AcpMessage.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-1' }),
+      { $set: { reverted: false } },
+    );
+    const failedEvent = vi.mocked(publish).mock.calls.find(
+      (call) => call[0] === 'session:checkpoint' && (call[1] as Record<string, unknown>).event === 'rebuild-failed',
+    );
+    expect(failedEvent![1]).toMatchObject({ error: '代码回退失败，请手动检查工作区后再恢复会话' });
+  });
+
+  it('T-CKS4d CODE_AND_CONVERSATION 目标轮次消息缺失：拒绝且不全会话折叠', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(lean(sessionDoc()) as never);
+    vi.mocked(SessionCheckpoint.findOne).mockReturnValue(
+      lean(checkpointDoc({ turnMessageId: null })) as never,
+    );
+    await expect(
+      service.revert('sess-1', 'cp-1', 'CODE_AND_CONVERSATION', 'user-1'),
+    ).rejects.toMatchObject({ code: 'BAD_USER_INPUT', message: 'checkpoint has no turn message' });
+    expect(AcpMessage.updateMany).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalledWith(
+      'session:command',
+      expect.objectContaining({ type: 'git:checkpoint:revert' }),
+    );
+  });
+
+  it('T-CKS6c undo 复用 G4：共享仓库其他活跃会话存在时拒绝且不下发还原 RPC', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(
+      lean(sessionDoc({ cwd: '/repo/packages/foo', worktreePath: null })) as never,
+    );
+    vi.mocked(Session.find).mockReturnValue(
+      lean([sessionDoc({ _id: oid('sess-2'), cwd: '/repo/packages/bar', worktreePath: null })]) as never,
+    );
+    vi.mocked(SessionCheckpoint.findOne).mockReturnValue(
+      lean(checkpointDoc({ isPreRevert: true, revertMode: 'CODE_ONLY' })) as never,
+    );
+    redis.get.mockResolvedValue('/repo');
+
+    await expect(service.undo('sess-1', 'pre-1', 'user-1')).rejects.toMatchObject({
+      code: 'REVERT_BLOCKED_SHARED_PATH',
+      message: 'workspace is shared by other active sessions',
+    });
+    expect(publish).not.toHaveBeenCalledWith(
+      'session:command',
+      expect.objectContaining({ type: 'git:checkpoint:revert' }),
+    );
+  });
+
   it('T-CKS6 undo 校验：CODE_AND_CONVERSATION → UNDO_NOT_SUPPORTED；已消费 → checkpoint not found；非 pre-revert → not revertible', async () => {
     vi.mocked(Session.findOne).mockReturnValue(lean(sessionDoc()) as never);
 

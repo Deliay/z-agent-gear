@@ -158,6 +158,10 @@ export class CheckpointService {
       ? await AcpMessage.findOne({ _id: target.turnMessageId, sessionId }).lean()
       : null;
     const restoredPromptText = targetMessage ? extractMessageText(targetMessage.content) || null : null;
+    if (mode === 'CODE_AND_CONVERSATION' && !targetMessage) {
+      // 无目标轮次消息时不能正确界定折叠范围/装配上下文：明确拒绝而非全会话折叠
+      throw new CheckpointError('checkpoint has no turn message', 'BAD_USER_INPUT');
+    }
     const token = await this.acquireLock(sessionId);
     if (!token) throw new CheckpointError('revert in progress', 'REVERT_IN_PROGRESS');
 
@@ -191,7 +195,7 @@ export class CheckpointService {
         await this.insertNotice(
           sessionId,
           '已回滚代码',
-          `已回滚到目标轮次（仅代码），可通过「撤销回滚」恢复。`,
+          `已回滚到第 ${target.turnSeq} 轮（仅代码），可通过「撤销回滚」恢复。`,
         );
         await this.publishCheckpointEvent(sessionId, 'reverted', {
           preRevertCheckpointId,
@@ -205,19 +209,41 @@ export class CheckpointService {
       const rebuild = await this.rebuildRuntime(session, context.text);
       if (!rebuild.success) {
         // 零分裂兜底：磁盘回退（pre-revert + skipPreRevert）→ reverted 幂等复位 → acp:resume
-        if (revertResult.preRevert) {
-          await this.callRevertRpc(session, {
-            sessionId,
-            path,
-            treeSha: revertResult.preRevert.treeSha,
-            commitSha: revertResult.preRevert.commitSha,
-            baseHeadSha: revertResult.preRevert.baseHeadSha ?? null,
-            skippedPaths: target.skippedPaths ?? [],
-            skipPreRevert: true,
-          }).catch((err: unknown) => {
-            this.log.error({ sessionId, err }, 'checkpoint fallback restore failed');
+        const fallback = revertResult.preRevert
+          ? await this.callRevertRpc(session, {
+              sessionId,
+              path,
+              treeSha: revertResult.preRevert.treeSha,
+              commitSha: revertResult.preRevert.commitSha,
+              baseHeadSha: revertResult.preRevert.baseHeadSha ?? null,
+              skippedPaths: target.skippedPaths ?? [],
+              skipPreRevert: true,
+            }).catch((err: unknown) => {
+              this.log.error({ sessionId, err }, 'checkpoint fallback restore failed');
+              return null;
+            })
+          : null;
+        const fallbackOk = fallback?.success === true;
+        if (!fallbackOk) {
+          // 磁盘未回退：不得宣称已恢复，也不以「已回退」语义 resume（避免掩盖分裂现场）
+          if (targetMessage) {
+            await AcpMessage.updateMany(
+              { sessionId, createdAt: { $gte: targetMessage.createdAt } },
+              { $set: { reverted: false } },
+            ).catch(() => {});
+          }
+          const error = '代码回退失败，请手动检查工作区后再恢复会话';
+          await this.publishCheckpointEvent(sessionId, 'rebuild-failed', {
+            preRevertCheckpointId,
+            error,
           });
+          this.log.error(
+            { sessionId, checkpointId, rebuildError: rebuild.error, fallbackError: fallback?.error },
+            'checkpoint rebuild and fallback restore both failed',
+          );
+          return { success: false, preRevertCheckpointId, restoredPromptText, error };
         }
+
         if (targetMessage) {
           await AcpMessage.updateMany(
             { sessionId, createdAt: { $gte: targetMessage.createdAt } },
@@ -240,19 +266,17 @@ export class CheckpointService {
         return { success: false, preRevertCheckpointId, restoredPromptText, error };
       }
 
-      // 仅重建成功后批量标记（含目标轮次 input）
-      const filter = targetMessage
-        ? { sessionId, createdAt: { $gte: targetMessage.createdAt } }
-        : { sessionId };
+      // 仅重建成功后批量标记（含目标轮次 input；targetMessage 已在上方强制存在）
+      const filter = { sessionId, createdAt: { $gte: targetMessage!.createdAt } };
       const marked = await AcpMessage.find(filter).select('_id').lean();
       const revertedMessageIds = marked.map((row) => String(row._id));
       await AcpMessage.updateMany(filter, { $set: { reverted: true } });
       await this.insertNotice(
         sessionId,
         '已回滚代码与对话',
-        context.truncated
-          ? '该轮及其之后的消息已折叠，原消息已回填输入框；历史上下文超出预算已按最近轮次截断。'
-          : '该轮及其之后的消息已折叠，原消息已回填输入框，可修改后重新发送。',
+        `${context.truncated
+          ? `已回滚到第 ${target.turnSeq} 轮（代码与对话）：该轮及其之后的消息已折叠，历史上下文超出预算已按最近轮次截断。`
+          : `已回滚到第 ${target.turnSeq} 轮（代码与对话）：该轮及其之后的消息已折叠，原消息已回填输入框，可修改后重新发送。`}`,
       );
       await this.publishCheckpointEvent(sessionId, 'reverted', {
         preRevertCheckpointId,
@@ -271,6 +295,7 @@ export class CheckpointService {
     if (session.status !== 'idling') {
       throw new CheckpointError('session is not idling', 'SESSION_NOT_IDLING');
     }
+    await this.assertSharedRepoFree(session);
     const token = await this.acquireLock(sessionId);
     if (!token) throw new CheckpointError('revert in progress', 'REVERT_IN_PROGRESS');
     try {
