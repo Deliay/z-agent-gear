@@ -116,15 +116,16 @@ export function mapQueuedPrompt(
 
 /**
  * 解析待发内容（入队/纠偏新建口径）：
- * - parts 或 attachments 存在：走共享片段归一化（过滤无效、12MB 上限、合并文本），与
- *   `sendSessionMessage` 逐字同口径；
+ * - parts/attachments **非空**时走共享片段归一化（过滤无效、12MB 上限、合并文本），与
+ *   `sendSessionMessage`「parts 非空才优先」逐字同口径；显式空数组 `parts: []` 等价未提供，
+ *   走纯文本路径（不触发 `empty prompt`）；
  * - 纯文本：`content.trim()` 非空，否则 `BAD_USER_INPUT('empty prompt')`。
  */
 export function resolveQueuedContent(input: QueuedPromptContentInput): {
   content: string;
   parts: PromptPartInput[];
 } {
-  if (input.parts !== undefined || (input.attachments?.length ?? 0) > 0) {
+  if ((input.parts?.length ?? 0) > 0 || (input.attachments?.length ?? 0) > 0) {
     const kept = combinePromptParts(input.parts, input.attachments);
     return { content: mergedPromptContent(kept), parts: kept };
   }
@@ -229,6 +230,7 @@ export class SessionQueueService {
     input: { content?: unknown; parts?: PromptPartInput[] },
   ): Promise<Record<string, unknown>> {
     await this.assertWritable(sessionId, userId);
+    if (!mongoose.isValidObjectId(queuedPromptId)) throw queuedPromptNotFound();
     return this.runExclusive(sessionId, async () => {
       const doc = await SessionQueuedPrompt.findOne({
         _id: queuedPromptId,
@@ -284,6 +286,7 @@ export class SessionQueueService {
   /** 删除（PENDING → CANCELLED 软取消，留存审计）；重复删除报 NOT_FOUND */
   async remove(sessionId: string, userId: string, queuedPromptId: string): Promise<boolean> {
     await this.assertWritable(sessionId, userId);
+    if (!mongoose.isValidObjectId(queuedPromptId)) throw queuedPromptNotFound();
     return this.runExclusive(sessionId, async () => {
       const result = await SessionQueuedPrompt.findOneAndUpdate(
         { _id: queuedPromptId, sessionId, status: 'PENDING' },
@@ -307,6 +310,7 @@ export class SessionQueueService {
     queuedPromptId: string,
   ): Promise<Record<string, unknown>> {
     await this.assertWritable(sessionId, userId);
+    if (!mongoose.isValidObjectId(queuedPromptId)) throw queuedPromptNotFound();
     return this.runExclusive(sessionId, async () => {
       const doc = await SessionQueuedPrompt.findOne({
         _id: queuedPromptId,

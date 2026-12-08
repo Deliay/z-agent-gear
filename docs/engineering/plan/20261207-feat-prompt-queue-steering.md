@@ -185,7 +185,7 @@ flowchart TD
 | 层 | 用例 ID | 覆盖行为 | 断言要点 |
 |---|---|---|---|
 | 契约双写 | T-PQSEQ1 | schema 双写守卫 | 契约↔`schemas/session.ts` 双向同现（两枚举取值、QueuedPrompt/PromptPart 字段集、Query/Mutation 签名、Session.queuedPrompts、Mongoose enumValues 三方比对）；**先红** |
-| 单测（队列服务） | T-PQM1 | 入队内容校验 | 空/全空白 → `empty prompt`；parts 合计 >12MB → `prompt parts too large`；attachments 全类型归一化产生 audio/resource/resource_link 且 `PromptPart.type: String!` 序列化不炸枚举 |
+| 单测（队列服务） | T-PQM1 | 入队内容校验 | 空/全空白 → `empty prompt`；parts 合计 >12MB → `prompt parts too large`；attachments 全类型归一化产生 audio/resource/resource_link 且 `PromptPart.type: String!` 序列化不炸枚举；显式 `parts: []` + 非空 content 等价未提供（走纯文本、落库 `parts=[]`，不误抛） |
 | 单测 | T-PQM2 | 上限与顺序 | 第 21 条 → `QUEUE_FULL`/`queue is full`，已有内容不动；同会话并发入队 `createdAt` 序 = 消费序（per-session 串行段） |
 | 单测 | T-PQM3 | 编辑语义 | 仅 PENDING 可编辑；`parts` 缺省保留非文本片段仅重建文本（原位替换/置首）、显式传值含 `[]` 全量替换；**`parts: []` 特例**（D15）：不走 parts 重算、`content.trim()` 空则 `empty prompt`、落库 `parts=[]` + `content=trim`、派发走纯文本路径（不传 parts）；显式非空 parts 服务端重算 `content` 覆盖入参；非 PENDING → `queued prompt not found or already dispatched` 逐字 |
 | 单测 | T-PQM4 | 删除软取消 | PENDING → CANCELLED（留存审计），返回 true；重复删除幂等报 NOT_FOUND |
@@ -327,7 +327,7 @@ flowchart TD
 | D13 | **后台上下文还原**：无请求 ALS 的派发/复查入口（Redis 订阅回调、timer）在 `session.workspaceId` 非空时按 `resolveSessionWorkspace` 先例（`routes/session-stream.ts:44-77`）反查会话工作区并 `runWithWorkspace(...)` 包裹可写判定与下发；无 `workspaceId`（个人/存量会话）保持 `{userId}` 口径不变 | 修复团队工作区共享 Controller/云电脑/工作组被 `actorFilter` 退化 `{userId}` 误判 `CONTROLLER_MISSING` 静默拒派（F19）；与 SSE 路由既有口径逐字一致，团队租户不再退化 `tenantId = userId` |
 | D14 | **恢复链路与派发解耦**：`tryDispatch` 触发源仅「idle 边沿 / 显式 `dispatchQueuedPrompt` / 空闲态入队后置 / steer 后置」（**不含 resume**）；新增独立入口 `recoverStaleDispatching(sessionId)` 仅做滞留复查（幂等键补删/回退 + `queue:changed`/`queue:error` 通知，绝不认领派发），挂接 `onSessionStatus` 裸 `idling`（resume 真正完成，F20）与 `getSessionQueuedPrompts` 读路径入口（await） | PRD 功能点 5「恢复后仅显式『继续发送 / 清空队列』，不处理则待本轮结束照常消费」；提案 §5.5「恢复动作同时触发一次滞留复查」语义保持；读路径挂接保证恢复后前端立即看到已回退的 `PENDING` 项 |
 | D15 | **`updateQueuedPrompt` 的 `parts: []` 特例**：不走 parts 归一化重算（F21：`addMessage` parts 分支全空抛 `empty prompt`）——按纯文本口径校验 `content.trim()` 非空（空则 `BAD_USER_INPUT('empty prompt')`），落库 `parts = []` 且 `content = content.trim()`，派发时 parts 为空不传 parts 走纯文本路径（与手动纯文本发送同形）；仅显式**非空** parts 才归一化重算 `content`（校验与 12MB 同 `addMessage` parts 分支） | 消除「逐字复用 `addMessage` 校验」与「`[]` 退化纯文本 + 重算 content」的自相矛盾；提案 §3.1.3 语义表已同步冻结，T-PQM3 / API-PQ4 锁定 |
-| D16 | **空闲态后置派发 `await` 语义与返回值口径**：`enqueueSessionPrompt` / `steerSession` / `dispatchQueuedPrompt` 后置派发在 Mutation 内 `await` 完成后返回（非 fire-and-forget）；返回值为本次操作项派发后快照——被认领 → 认领快照（`status='DISPATCHING'`，随后移除）、未被认领（含认领了其它队首/门控中）→ `PENDING`；`dispatchQueuedPrompt` 无可派发仍幂等返回 `null` | 调用方可确定性断言（API-PQ12 时序冻结，评审意见 4）；与提案 §3.1.3「空闲态后置派发与返回值」行一致 |
+| D16 | **空闲态后置派发 `await` 语义与返回值口径**：`enqueueSessionPrompt` / `steerSession` / `dispatchQueuedPrompt` 后置派发在 Mutation 内 `await` 完成后返回（非 fire-and-forget，含 `AcpMessage` 落库与 `session:message` 发布调用）；返回值为本次操作项派发后快照——被认领 → 认领快照（`status='DISPATCHING'`，随后移除）、未被认领（含认领了其它队首/门控中）→ `PENDING`；`dispatchQueuedPrompt` 无可派发仍幂等返回 `null`。**远端 `acp:message` 到达 fake/客户端需经 Redis→controller-api→Socket.IO，测试断言须 `waitFor` 而非同步断言**（spec R8） | 返回值快照可确定性断言；远端事件时序不由 Mutation await 保证（publish 调用完成 ≠ 对端已收），API-PQ12 冻结为 waitFor；与提案 §3.1.3「空闲态后置派发与返回值」行一致 |
 
 ## 9. 命令参考
 

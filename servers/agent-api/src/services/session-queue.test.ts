@@ -50,7 +50,7 @@ interface DocState extends Record<string, unknown> {}
 
 function makeDoc(overrides: DocState = {}) {
   const state: DocState = {
-    _id: oid('qp-1'),
+    _id: oid('507f1f77bcf86cd799439011'),
     sessionId: oid('sess-1'),
     mode: 'QUEUE',
     status: 'PENDING',
@@ -135,6 +135,35 @@ describe('SessionQueueService（T-PQM1~7）', () => {
     expect(result.status).toBe('PENDING');
   });
 
+  it('T-PQM1e: 显式空数组 parts: [] 等价未提供（纯文本，不误抛 empty prompt）', async () => {
+    const result = await service.enqueue('sess-1', 'user-1', {
+      content: '  hello  ',
+      parts: [],
+    });
+    expect(result.content).toBe('hello');
+    expect(result.parts).toEqual([]);
+    expect(SessionQueuedPrompt.create).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'hello', parts: [] }),
+    );
+  });
+
+  it('T-PQM1f: resolveQueuedContent 的 parts:[] + content 与 attachments 非空分支', () => {
+    expect(resolveQueuedContent({ content: 'hello', parts: [] })).toEqual({
+      content: 'hello',
+      parts: [],
+    });
+    expect(
+      resolveQueuedContent({
+        content: 'ignored',
+        parts: [],
+        attachments: [{ type: 'image', data: 'aW1n', mimeType: 'image/png' }],
+      }),
+    ).toEqual({
+      content: '',
+      parts: [{ type: 'image', data: 'aW1n', mimeType: 'image/png' }],
+    });
+  });
+
   it('T-PQM1b: 入队拒绝非法附件类型', async () => {
     await expect(
       service.enqueue('sess-1', 'user-1', {
@@ -190,7 +219,7 @@ describe('SessionQueueService（T-PQM1~7）', () => {
     });
     vi.mocked(SessionQueuedPrompt.findOne).mockResolvedValue(doc as never);
 
-    const result = await service.update('sess-1', 'user-1', 'qp-1', { content: ' new text ' });
+    const result = await service.update('sess-1', 'user-1', '507f1f77bcf86cd799439011', { content: ' new text ' });
     const parts = result.parts as Array<Record<string, unknown>>;
     expect(parts[0]).toEqual({ type: 'text', text: 'new text' });
     expect(parts[1]).toMatchObject({ type: 'image', data: 'aGVsbG8=' });
@@ -205,11 +234,11 @@ describe('SessionQueueService（T-PQM1~7）', () => {
     vi.mocked(SessionQueuedPrompt.findOne).mockResolvedValue(doc as never);
 
     await expect(
-      service.update('sess-1', 'user-1', 'qp-1', { content: '   ', parts: [] }),
+      service.update('sess-1', 'user-1', '507f1f77bcf86cd799439011', { content: '   ', parts: [] }),
     ).rejects.toMatchObject({ message: 'empty prompt', extensions: { code: 'BAD_USER_INPUT' } });
     expect(doc.save).not.toHaveBeenCalled();
 
-    const result = await service.update('sess-1', 'user-1', 'qp-1', { content: ' 纯文本 ', parts: [] });
+    const result = await service.update('sess-1', 'user-1', '507f1f77bcf86cd799439011', { content: ' 纯文本 ', parts: [] });
     expect(result.parts).toEqual([]);
     expect(result.content).toBe('纯文本');
   });
@@ -218,7 +247,7 @@ describe('SessionQueueService（T-PQM1~7）', () => {
     const doc = makeDoc();
     vi.mocked(SessionQueuedPrompt.findOne).mockResolvedValue(doc as never);
 
-    const result = await service.update('sess-1', 'user-1', 'qp-1', {
+    const result = await service.update('sess-1', 'user-1', '507f1f77bcf86cd799439011', {
       content: 'ignored',
       parts: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }],
     });
@@ -226,7 +255,7 @@ describe('SessionQueueService（T-PQM1~7）', () => {
     expect(result.content).toBe('a\n\nb');
 
     await expect(
-      service.update('sess-1', 'user-1', 'qp-1', {
+      service.update('sess-1', 'user-1', '507f1f77bcf86cd799439011', {
         content: 'x',
         parts: [{ type: 'text', text: 'x'.repeat(PROMPT_PARTS_MAX_BYTES + 16) }],
       }),
@@ -236,24 +265,39 @@ describe('SessionQueueService（T-PQM1~7）', () => {
   it('T-PQM3d: 非 PENDING 编辑 → QUEUED_PROMPT_NOT_FOUND 逐字', async () => {
     vi.mocked(SessionQueuedPrompt.findOne).mockResolvedValue(null as never);
     await expect(
-      service.update('sess-1', 'user-1', 'qp-x', { content: 'x' }),
+      service.update('sess-1', 'user-1', '507f1f77bcf86cd799439012', { content: 'x' }),
     ).rejects.toMatchObject({
       message: 'queued prompt not found or already dispatched',
       extensions: { code: 'QUEUED_PROMPT_NOT_FOUND' },
     });
   });
 
+  it('T-PQM3e: 非法 queuedPromptId 前置校验 → QUEUED_PROMPT_NOT_FOUND（不产生 internal error）', async () => {
+    for (const action of [
+      () => service.update('sess-1', 'user-1', 'not-an-id', { content: 'x' }),
+      () => service.remove('sess-1', 'user-1', 'not-an-id'),
+      () => service.promoteToSteer('sess-1', 'user-1', 'not-an-id'),
+    ]) {
+      await expect(action()).rejects.toMatchObject({
+        message: 'queued prompt not found or already dispatched',
+        extensions: { code: 'QUEUED_PROMPT_NOT_FOUND' },
+      });
+    }
+    expect(SessionQueuedPrompt.findOne).not.toHaveBeenCalled();
+    expect(SessionQueuedPrompt.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
   it('T-PQM4: 删除软取消（CANCELLED 留存）；重复删除报 NOT_FOUND', async () => {
     vi.mocked(SessionQueuedPrompt.findOneAndUpdate).mockResolvedValueOnce(makeDoc({ status: 'CANCELLED' }) as never);
-    await expect(service.remove('sess-1', 'user-1', 'qp-1')).resolves.toBe(true);
+    await expect(service.remove('sess-1', 'user-1', '507f1f77bcf86cd799439011')).resolves.toBe(true);
     expect(SessionQueuedPrompt.findOneAndUpdate).toHaveBeenCalledWith(
-      { _id: 'qp-1', sessionId: 'sess-1', status: 'PENDING' },
+      { _id: '507f1f77bcf86cd799439011', sessionId: 'sess-1', status: 'PENDING' },
       { $set: { status: 'CANCELLED' } },
       { new: true },
     );
 
     vi.mocked(SessionQueuedPrompt.findOneAndUpdate).mockResolvedValueOnce(null as never);
-    await expect(service.remove('sess-1', 'user-1', 'qp-1')).rejects.toMatchObject({
+    await expect(service.remove('sess-1', 'user-1', '507f1f77bcf86cd799439011')).rejects.toMatchObject({
       message: 'queued prompt not found or already dispatched',
       extensions: { code: 'QUEUED_PROMPT_NOT_FOUND' },
     });
@@ -268,17 +312,17 @@ describe('SessionQueueService（T-PQM1~7）', () => {
     });
 
     vi.mocked(SessionQueuedPrompt.findOne).mockResolvedValue(makeDoc({ mode: 'STEER' }) as never);
-    const promoted = await service.promoteToSteer('sess-1', 'user-1', 'qp-1');
+    const promoted = await service.promoteToSteer('sess-1', 'user-1', '507f1f77bcf86cd799439011');
     expect(promoted.mode).toBe('STEER');
 
     vi.mocked(SessionQueuedPrompt.findOne).mockResolvedValue(makeDoc({ mode: 'QUEUE' }) as never);
-    const upgraded = await service.promoteToSteer('sess-1', 'user-1', 'qp-1');
+    const upgraded = await service.promoteToSteer('sess-1', 'user-1', '507f1f77bcf86cd799439011');
     expect(upgraded.mode).toBe('STEER');
   });
 
   it('T-PQM6: 投影口径（摘要剥离 data；全量保留；parts 空归一化为 []）', () => {
     const doc = {
-      _id: oid('qp-1'),
+      _id: oid('507f1f77bcf86cd799439011'),
       sessionId: oid('sess-1'),
       content: 'hi',
       parts: [

@@ -438,6 +438,11 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     expect(res.data.enqueueSessionPrompt.parts.map((part: any) => part.type)).toEqual([
       'text', 'image', 'audio', 'resource', 'resource_link',
     ]);
+
+    // 显式空数组 parts: [] 等价未提供 → 纯文本（content 生效、parts=[]），不误抛 empty prompt
+    const emptyParts = await gql(ENQUEUE, { sessionId, content: ' 纯文本入队 ', parts: [] }, token);
+    expect(emptyParts.errors).toBeUndefined();
+    expect(emptyParts.data.enqueueSessionPrompt).toMatchObject({ content: '纯文本入队', parts: [] });
     fake.stop();
   }, 60_000);
 
@@ -709,9 +714,10 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     const res = await gql(STEER, { sessionId, content: '空闲纠偏' }, token);
     expect(res.errors).toBeUndefined();
     expect(fake.cancels).toHaveLength(0);
-    // Mutation 返回即已下发（无需轮询）
-    expect(fake.messages).toHaveLength(1);
-    expect(JSON.stringify(fake.messages[0].message)).toContain('空闲纠偏');
+    // Mutation 返回时派发已 await 完成（AcpMessage 已落库 + session:message 已发布）；
+    // 远端 fake 需经 Redis→controller-api→Socket.IO 才可见，故用短期 waitFor（spec R8 假绿/假红防护）
+    const message = await waitFor(() => (fake.messages[0] ? fake.messages[0] : undefined), 10000, 'idle steer acp:message');
+    expect(JSON.stringify(message.message)).toContain('空闲纠偏');
 
     // 门控未解除期间的再次空闲态入队：后置派发幂等返回 PENDING（不双发）
     const again = await gql(ENQUEUE, { sessionId, content: '空闲入队' }, token);
@@ -785,7 +791,7 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
 
   // ----- 4.4 崩溃恢复与并发 ------------------------------------------------
 
-  it.skipIf(!HAS_MONGO)('API-PQ16: 滞留自愈——已落库补删（不重复下发）（需 MONGODB_URI）', async () => {
+  it('API-PQ16: 滞留自愈——已落库补删（不重复下发，MONGODB_URI 缺失即失败）', async () => {
     const { fake, sessionId } = await freshSession();
     const queuedPromptId = await seedQueuedPrompt(sessionId, {
       status: 'DISPATCHING',
@@ -1040,9 +1046,9 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     fake.stop();
   }, 90_000);
 
-  it.skipIf(!HAS_MONGO)('API-PQ27: 团队工作区共享控制器派发（后台上下文还原不误判只读）（需 MONGODB_URI）', async () => {
+  it('API-PQ27: 团队工作区共享控制器派发（后台上下文还原不误判只读，MONGODB_URI 缺失即失败）', async () => {
     const db = await mongoDb();
-    if (!db) return;
+    if (!db) throw new Error('API-PQ27 requires MONGODB_URI (核心用例不允许 skip)');
     const member = await createFrontUser();
     const admin = await createFrontUser();
 
