@@ -59,6 +59,9 @@ describe('RevertConfirmDialog（回滚影响预览与模式选择）', () => {
     expect(screen.getByText('assets/videos/huge-demo.mp4')).toBeDefined();
     expect(screen.getByTestId('revert-preview-head-advanced').textContent).toContain('2');
     expect(screen.getByTestId('revert-preview-head-advanced').textContent).toContain('不回退提交历史');
+    // PRD 3.5：破坏性操作明确告知暂存区/未提交改动会被覆盖
+    expect(screen.getByTestId('revert-destructive-notice').textContent).toContain('未提交的改动');
+    expect(screen.getByTestId('revert-destructive-notice').textContent).toContain('已暂存内容也会被一并覆盖');
   });
 
   it('T-CKW4 默认仅回滚代码，切换模式后确认文案与回调随之变化', () => {

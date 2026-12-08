@@ -333,28 +333,6 @@ export const GET_SESSION_MESSAGES = gql`
   }
 `
 
-/** 会话轮次级代码快照列表（turnSeq 升序；含 pre-revert 保护快照） */
-export const SESSION_CHECKPOINTS = gql`
-  query SessionCheckpoints($sessionId: ID!) {
-    sessionCheckpoints(sessionId: $sessionId) {
-      id
-      sessionId
-      turnMessageId
-      turnSeq
-      commitSha
-      treeSha
-      baseHeadSha
-      changedFilesCount
-      partial
-      skippedPaths
-      isPreRevert
-      revertMode
-      undoneAt
-      createdAt
-    }
-  }
-`
-
 /** 回滚影响预览（确认弹窗；控制器离线/超时抛 CHECKPOINT_PREVIEW_UNAVAILABLE） */
 export const PREVIEW_CHECKPOINT_REVERT = gql`
   query PreviewCheckpointRevert($sessionId: ID!, $checkpointId: ID!) {

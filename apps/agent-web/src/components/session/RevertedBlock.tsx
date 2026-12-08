@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ChevronDown, ChevronRight, History } from 'lucide-react';
 
 interface RevertedBlockProps {
@@ -23,6 +23,7 @@ export default function RevertedBlock({
   const isControlled = expanded !== undefined;
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = isControlled ? expanded : internalExpanded;
+  const contentId = useId();
 
   const toggle = () => {
     if (isControlled) {
@@ -42,6 +43,7 @@ export default function RevertedBlock({
         type="button"
         onClick={toggle}
         aria-expanded={isExpanded}
+        aria-controls={contentId}
         className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-muted/60"
       >
         {isExpanded ? (
@@ -55,7 +57,7 @@ export default function RevertedBlock({
         </span>
       </button>
       {isExpanded && (
-        <div className="border-t border-border/60 px-3 py-2" data-testid="reverted-block-content">
+        <div id={contentId} className="border-t border-border/60 px-3 py-2" data-testid="reverted-block-content">
           {children}
         </div>
       )}

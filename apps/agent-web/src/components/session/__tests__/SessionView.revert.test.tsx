@@ -5,19 +5,23 @@ import { GET_CONTROLLERS, GET_SESSION } from '../../../graphql/queries';
 import {
   REVERT_SESSION_TO_CHECKPOINT,
   UNDO_CHECKPOINT_REVERT,
+  SEND_SESSION_MESSAGE,
 } from '../../../graphql/mutations';
 import { toast } from 'sonner';
+import { getPromptComposer } from '../../../stores/prompt-composer';
 import type { ControllerData, SessionData } from '../../../graphql/types';
 
 const mockUseQuery = vi.fn();
 const revertMock = vi.fn();
 const undoMock = vi.fn();
+const sendMock = vi.fn();
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: (mutation: unknown) => {
     if (mutation === REVERT_SESSION_TO_CHECKPOINT) return [revertMock];
     if (mutation === UNDO_CHECKPOINT_REVERT) return [undoMock];
+    if (mutation === SEND_SESSION_MESSAGE) return [sendMock];
     return [vi.fn().mockResolvedValue({ data: {} })];
   },
   useApolloClient: () => ({
@@ -42,6 +46,7 @@ vi.mock('../MessageList', () => ({
     onRevertTurn?: (message: MockMessage) => void;
   }) => (
     <div data-testid="message-list">
+      <div data-testid="revert-handler" data-enabled={onRevertTurn ? 'true' : 'false'} />
       {messages.map((message) => (
         <div
           key={message.id}
@@ -61,10 +66,6 @@ vi.mock('../MessageList', () => ({
   ),
 }));
 
-vi.mock('../InputBox', () => ({
-  default: () => <div data-testid="mock-input-box" />,
-}));
-
 vi.mock('../ResumeConfirmDialog', () => ({ default: () => null }));
 
 vi.mock('../RevertConfirmDialog', () => ({
@@ -75,7 +76,14 @@ vi.mock('../RevertConfirmDialog', () => ({
   }) => (open ? (
     <div data-testid="revert-dialog" data-checkpoint-id={checkpointId ?? ''}>
       <button type="button" data-testid="confirm-revert" onClick={() => void onConfirm('CODE_ONLY')}>
-        确认
+        确认仅代码
+      </button>
+      <button
+        type="button"
+        data-testid="confirm-revert-conversation"
+        onClick={() => void onConfirm('CODE_AND_CONVERSATION')}
+      >
+        确认代码与对话
       </button>
     </div>
   ) : null),
@@ -165,11 +173,21 @@ function makeMessage(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+async function openRevertDialog() {
+  emit({ type: 'history', data: [makeMessage('m-1', { checkpointId: 'ck-1' })] });
+  await waitFor(() => {
+    expect(screen.getByTestId('msg-m-1').getAttribute('data-checkpoint-id')).toBe('ck-1');
+  });
+  fireEvent.click(screen.getByTestId('mock-revert-trigger'));
+  expect(screen.getByTestId('revert-dialog').getAttribute('data-checkpoint-id')).toBe('ck-1');
+}
+
 describe('SessionView 轮次快照与回滚接线（#721）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
     MockEventSource.instances = [];
+    sendMock.mockResolvedValue({ data: {} });
     revertMock.mockResolvedValue({
       data: {
         revertSessionToCheckpoint: {
@@ -198,7 +216,6 @@ describe('SessionView 轮次快照与回滚接线（#721）', () => {
       expect(screen.getByTestId('msg-m-1').getAttribute('data-checkpoint-id')).toBe('ck-1');
     });
 
-    // 重复 created 事件幂等：不改变既有补丁
     emit({
       type: 'checkpoint:changed',
       data: { sessionId: 'session-1', event: 'created', checkpoint: { id: 'ck-1', turnMessageId: 'm-1', turnSeq: 1 } },
@@ -227,14 +244,7 @@ describe('SessionView 轮次快照与回滚接线（#721）', () => {
   it('T-CKW6 仅回滚代码成功 Toast 提供「撤销回滚」action，点击调用 undo Mutation', async () => {
     mockQueries(makeSession());
     render(<SessionView sessionId="session-1" />);
-
-    emit({ type: 'history', data: [makeMessage('m-1', { checkpointId: 'ck-1' })] });
-    await waitFor(() => {
-      expect(screen.getByTestId('msg-m-1').getAttribute('data-checkpoint-id')).toBe('ck-1');
-    });
-
-    fireEvent.click(screen.getByTestId('mock-revert-trigger'));
-    expect(screen.getByTestId('revert-dialog').getAttribute('data-checkpoint-id')).toBe('ck-1');
+    await openRevertDialog();
 
     fireEvent.click(screen.getByTestId('confirm-revert'));
     await waitFor(() => {
@@ -248,7 +258,6 @@ describe('SessionView 轮次快照与回滚接线（#721）', () => {
         action: expect.objectContaining({ label: '撤销回滚' }),
       }));
     });
-    // 成功后弹窗关闭
     expect(screen.queryByTestId('revert-dialog')).toBeNull();
 
     const successCall = vi.mocked(toast.success).mock.calls.find((call) => call[0] === '已回滚到该轮次代码');
@@ -263,6 +272,36 @@ describe('SessionView 轮次快照与回滚接线（#721）', () => {
     });
   });
 
+  it('T-CKW6 CODE_AND_CONVERSATION 成功将 restoredPromptText 回填 InputBox；缺失原文给 warning', async () => {
+    mockQueries(makeSession());
+    render(<SessionView sessionId="session-1" />);
+    await openRevertDialog();
+
+    fireEvent.click(screen.getByTestId('confirm-revert-conversation'));
+    await waitFor(() => {
+      expect((screen.getByPlaceholderText(/输入消息/) as HTMLTextAreaElement).value).toBe('第一轮需求');
+    });
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('已回滚代码与对话');
+
+    // 目标轮次原文缺失：不覆盖输入框，明确提示手动输入
+    revertMock.mockResolvedValue({
+      data: {
+        revertSessionToCheckpoint: {
+          success: true,
+          preRevertCheckpointId: 'pre-2',
+          restoredPromptText: null,
+          error: null,
+        },
+      },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: '' } });
+    await openRevertDialog();
+    fireEvent.click(screen.getByTestId('confirm-revert-conversation'));
+    await waitFor(() => {
+      expect(toast.warning).toHaveBeenCalledWith('未找到该轮原消息，可手动输入后重新发送');
+    });
+  });
+
   it('T-CKW6 rebuild-failed 事件提示失败原因且不宣称成功', async () => {
     mockQueries(makeSession());
     render(<SessionView sessionId="session-1" />);
@@ -274,5 +313,98 @@ describe('SessionView 轮次快照与回滚接线（#721）', () => {
 
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith('ACP 运行时重建失败');
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('T-CKW6 undone 事件为显式 no-op（notice 由消息流刷新），不误报错误', () => {
+    mockQueries(makeSession());
+    render(<SessionView sessionId="session-1" />);
+
+    emit({
+      type: 'checkpoint:changed',
+      data: { sessionId: 'session-1', event: 'undone', preRevertCheckpointId: 'pre-1' },
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('T-CKW7 回滚在途发送失败：提示中文、恢复 textarea 与 composer 片段、不清空草稿', async () => {
+    mockQueries(makeSession());
+    sendMock.mockRejectedValue(new Error('revert in progress'));
+    render(<SessionView sessionId="session-1" />);
+
+    const textarea = screen.getByPlaceholderText(/输入消息/) as HTMLTextAreaElement;
+    const composer = getPromptComposer('session-1');
+    fireEvent.change(textarea, { target: { value: '回滚期间发送的消息' } });
+    act(() => {
+      composer.appendPart({ id: 'img-1', type: 'image', data: 'AAAA', mimeType: 'image/png', name: 'one.png' });
+    });
+
+    await waitFor(() => {
+      expect((screen.getByTestId('input-send') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    fireEvent.click(screen.getByTestId('input-send'));
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('当前会话正在回滚，请稍候再试。');
+    });
+    expect(textarea.value).toBe('回滚期间发送的消息');
+    expect(composer.getSnapshot().parts.map((part) => part.id)).toEqual(['img-1']);
+  });
+
+  it('T-CKW7 回滚 Mutation 白名单错误映射中文；未知英文回落中文兜底', async () => {
+    mockQueries(makeSession());
+    revertMock.mockRejectedValue(new Error('checkpoint has no turn message'));
+    render(<SessionView sessionId="session-1" />);
+    await openRevertDialog();
+
+    fireEvent.click(screen.getByTestId('confirm-revert'));
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('该轮次缺少原始消息，无法回填；可手动输入后重新发送。');
+    });
+
+    revertMock.mockRejectedValue(new Error('internal error'));
+    fireEvent.click(screen.getByTestId('confirm-revert'));
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('回滚失败，请稍后重试。');
+    });
+  });
+
+  it('T-CKW7 payload.success=false 与 SSE rebuild-failed 同因只提示一次（去重）', async () => {
+    mockQueries(makeSession());
+    revertMock.mockResolvedValue({
+      data: {
+        revertSessionToCheckpoint: {
+          success: false,
+          preRevertCheckpointId: null,
+          restoredPromptText: null,
+          error: 'acp rebuild failed',
+        },
+      },
+    });
+    render(<SessionView sessionId="session-1" />);
+    await openRevertDialog();
+
+    fireEvent.click(screen.getByTestId('confirm-revert'));
+    const message = '回滚失败，代码已自动恢复到回滚前状态。';
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(message);
+    });
+
+    emit({
+      type: 'checkpoint:changed',
+      data: { sessionId: 'session-1', event: 'rebuild-failed', error: 'acp rebuild failed' },
+    });
+
+    const failureToasts = vi.mocked(toast.error).mock.calls.filter((call) => call[0] === message);
+    expect(failureToasts).toHaveLength(1);
+  });
+
+  it('T-CKW1 只读会话不提供回滚入口（onRevertTurn 不挂载）', () => {
+    mockQueries(makeSession({ readOnlyReason: 'WORKSPACE_MISSING' }));
+    render(<SessionView sessionId="session-1" />);
+
+    expect(screen.getByTestId('revert-handler').getAttribute('data-enabled')).toBe('false');
   });
 });

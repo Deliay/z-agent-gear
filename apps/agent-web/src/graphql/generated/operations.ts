@@ -1877,13 +1877,6 @@ export type GetSessionMessagesQueryVariables = Exact<{
 
 export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, checkpointId: string | null, reverted: boolean, createdAt: string }> };
 
-export type SessionCheckpointsQueryVariables = Exact<{
-  sessionId: string | number;
-}>;
-
-
-export type SessionCheckpointsQuery = { sessionCheckpoints: Array<{ id: string, sessionId: string, turnMessageId: string | null, turnSeq: number, commitSha: string, treeSha: string, baseHeadSha: string | null, changedFilesCount: number, partial: boolean, skippedPaths: Array<string>, isPreRevert: boolean, revertMode: CheckpointRevertMode | null, undoneAt: string | null, createdAt: string }> };
-
 export type PreviewCheckpointRevertQueryVariables = Exact<{
   sessionId: string | number;
   checkpointId: string | number;

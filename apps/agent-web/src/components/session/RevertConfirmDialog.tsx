@@ -19,8 +19,6 @@ interface RevertConfirmDialogProps {
   sessionId: string;
   /** 目标轮次快照 id；null = 未选择，弹窗关闭态 */
   checkpointId: string | null;
-  /** 当前选中的目标轮次序号（仅展示用） */
-  turnSeq?: number | null;
   /** 确认回滚（父级发起 Mutation 并处理结果） */
   onConfirm: (mode: CheckpointRevertMode) => Promise<void> | void;
   /** 父级提交中（禁用按钮，防重复触发） */
@@ -82,7 +80,6 @@ export default function RevertConfirmDialog({
   onOpenChange,
   sessionId,
   checkpointId,
-  turnSeq,
   onConfirm,
   submitting = false,
 }: RevertConfirmDialogProps) {
@@ -112,13 +109,23 @@ export default function RevertConfirmDialog({
         <DialogHeader>
           <DialogTitle>回滚到此轮次</DialogTitle>
           <DialogDescription>
-            {turnSeq != null ? `将代码还原到第 ${turnSeq} 轮消息执行前的状态。` : '将代码还原到该轮消息执行前的状态。'}
-            这是破坏性操作，回滚前将自动记录保护快照。
+            将代码还原到该轮消息执行前的状态。
           </DialogDescription>
         </DialogHeader>
 
+        <div
+          className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive-text"
+          data-testid="revert-destructive-notice"
+        >
+          回滚会覆盖当前工作区中未提交的改动，已暂存内容也会被一并覆盖。回滚前会自动记录保护快照，仅回滚代码模式可撤销。
+        </div>
+
         {loading && !preview ? (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="revert-preview-loading">
+          <div
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+            data-testid="revert-preview-loading"
+            aria-busy="true"
+          >
             <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             正在计算影响范围…
           </div>
@@ -126,6 +133,8 @@ export default function RevertConfirmDialog({
           <div
             className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive-text"
             data-testid="revert-preview-unavailable"
+            role="alert"
+            aria-live="polite"
           >
             <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span className="min-w-0 break-words">{previewErrorMessage(error)}</span>
@@ -194,7 +203,7 @@ export default function RevertConfirmDialog({
                 className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-text"
                 data-testid="revert-preview-partial"
               >
-                <div className="font-medium">快照不完整：以下超大文件不在回滚范围，不会被删除或覆盖。</div>
+                <div className="font-medium">快照不完整：以下被跳过的文件不在回滚范围，不会被删除或覆盖。</div>
                 {preview.skippedPaths.length > 0 && (
                   <ul className="mt-1 space-y-0.5">
                     {preview.skippedPaths.map((path) => (

@@ -69,6 +69,7 @@ import type {
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
+import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
@@ -129,23 +130,6 @@ interface CheckpointChangedPayload {
   error?: string;
 }
 
-/** 回滚错误码 → 用户可读文案（服务端错误码不直接透出） */
-const REVERT_ERROR_MESSAGES: Record<string, string> = {
-  'checkpoint not found': '快照不存在或已被清理，请刷新后重试',
-  'checkpoint is not revertible': '该快照不支持回滚',
-  'session is not idling': '会话正在运行，请稍后再试',
-  'session is ended': '会话已结束，无法回滚',
-  'checkpoint preview unavailable': '预览不可用（控制器离线或超时），无法安全回滚',
-  'workspace is shared by other active sessions': '当前工作区被其他活跃会话共享，请改用 Worktree 会话',
-  'revert in progress': '回滚正在进行中，请稍候',
-  'undo is only available for code-only revert': '该回滚不支持撤销',
-};
-
-function getRevertErrorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : '';
-  return REVERT_ERROR_MESSAGES[message] ?? (message || '回滚失败，请稍后重试');
-}
-
 /** 分叉失败的用户可读文案；Agent/服务端原始错误码不直接透出 */
 const FORK_ERROR_MESSAGES: Record<string, string> = {
   FORK_UNSUPPORTED: '当前 Agent 不支持会话分叉',
@@ -192,6 +176,8 @@ const QUEUE_ERROR_MESSAGES: Record<string, string> = {
   'queued prompt not found or already dispatched': '该消息已被发送或删除，队列已刷新。',
   'Session not found': '会话不存在或无权访问。',
   'session is ended': '会话已只读，无法操作待发队列。',
+  // 回滚在途（G7）：发送/入队/纠偏均可能被拒；必须提示并保留草稿，不得静默吞消息
+  'revert in progress': '当前会话正在回滚，请稍候再试。',
 };
 
 function queueErrorMessage(error: unknown): string {
@@ -256,6 +242,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [revertSubmitting, setRevertSubmitting] = useState(false);
   // `checkpoint:changed(created)` 先于消息到达时的幂等补丁（messageId → checkpointId）
   const checkpointPatchRef = useRef<Map<string, string>>(new Map());
+  // 重建失败双通道（Mutation success=false 与 SSE rebuild-failed）同因去重
+  const lastRevertErrorRef = useRef<{ message: string; at: number } | null>(null);
   // 断连「继续」确认后：会话 ready（SSE idling）时自动发送工作流继续提示词
   const autoPromptAfterResumeRef = useRef(false);
   // 「继续」受理成功后本地放行 WORKGROUP_MEMBER_FAILED 只读（PRD 功能点 3）：
@@ -530,6 +518,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     queueEventReceivedRef.current = false;
     setRevertTarget(null);
     checkpointPatchRef.current.clear();
+    lastRevertErrorRef.current = null;
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -594,8 +583,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
   const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
 
-  const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
-    if (!id || parts.length === 0) return;
+  const handleSendMessage = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
     try {
       lastMessageIsSettingUpdateRef.current = false;
       setSending(true);
@@ -609,9 +598,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           parts: parts.map(({ id: _partId, origin: _origin, ...part }) => part),
         },
       });
+      return true;
     } catch (err) {
       logger.error({ err }, 'Failed to send message');
       setSending(false);
+      // 回滚在途（G7）等发送失败必须提示并保留输入；返回 false 让 InputBox 恢复本次文本与片段
+      toast.error(queueErrorMessage(err));
+      return false;
     }
   }, [id, sendMessage]);
 
@@ -789,8 +782,18 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     setRevertTarget({ checkpointId: message.checkpointId });
   }, []);
 
-  const handleUndoRevert = useCallback(async (preRevertCheckpointId: string) => {
-    if (!id) return;
+  /** 重建失败提示去重：同一失败可能同时经 Mutation payload 与 SSE 到达 */
+  const notifyRevertFailure = useCallback((error?: string | null) => {
+    const message = getRevertPayloadErrorMessage(error);
+    const now = Date.now();
+    if (lastRevertErrorRef.current?.message === message && now - lastRevertErrorRef.current.at < 3000) {
+      return;
+    }
+    lastRevertErrorRef.current = { message, at: now };
+    toast.error(message);
+  }, []);
+
+  const handleUndoRevert = useCallback(async (preRevertCheckpointId: string) => {    if (!id) return;
     try {
       const { data } = await undoCheckpointRevert({
         variables: { sessionId: id, preRevertCheckpointId },
@@ -817,7 +820,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       if (!payload) return;
       if (!payload.success) {
         // ACP 重建失败：后端已自动回退磁盘并复位 reverted 标记，不关闭弹窗以便用户重试
-        toast.error(payload.error || '回滚失败，代码已自动恢复到回滚前状态');
+        notifyRevertFailure(payload.error);
         return;
       }
       setRevertTarget(null);
@@ -842,7 +845,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     } finally {
       setRevertSubmitting(false);
     }
-  }, [id, revertTarget, revertSessionToCheckpointMutation, handleUndoRevert]);
+  }, [id, revertTarget, revertSessionToCheckpointMutation, handleUndoRevert, notifyRevertFailure]);
 
   /** SSE `checkpoint:changed`：created 幂等补丁消息 checkpointId；reverted 局部 patch 折叠标记 */
   const applyCheckpointChanged = useCallback((payload: CheckpointChangedPayload | undefined) => {
@@ -867,11 +870,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       )));
       return;
     }
+    if (payload.event === 'undone') {
+      // 撤销成功由后端追加 notice（session:message 到达）+ 快照 undoneAt 收敛；无需本地 patch
+      return;
+    }
     if (payload.event === 'rebuild-failed') {
       // 失败时后端已幂等复位 reverted；本地未做乐观标记，仅提示重试
-      toast.error(payload.error || '回滚失败，代码已自动恢复到回滚前状态');
+      notifyRevertFailure(payload.error);
     }
-  }, []);
+  }, [notifyRevertFailure]);
 
   useEffect(() => {
     if (sessionData?.session && !initializedRef.current) {
