@@ -150,6 +150,8 @@ export class SessionSSEService {
       await subscriber.subscribe('session:message', 'session:subagent');
       await subscriber.subscribe('session:plan');
       await subscriber.subscribe('session:terminal');
+      // 待发队列事件（agent-api → agent-api 回环；全量快照/独立错误事件）
+      await subscriber.subscribe('session:queue');
 
       subscriber.on('message', (channel, message) => {
         try {
@@ -216,6 +218,31 @@ export class SessionSSEService {
               }
             }
             // cancel-result 与 update 同语义：controller-api 已同步发布 update，无需重复下发。
+          } else if (channel === 'session:queue') {
+            const data = JSON.parse(message) as {
+              sessionId?: string;
+              event?: string;
+              queuedPrompts?: Array<Record<string, unknown>>;
+              error?: { queuedPromptId?: string | null; kind?: string; message?: string };
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.event === 'changed') {
+              // 全量快照语义：前端整体覆盖本地队列（摘要投影，无 base64 data）
+              res.write(`data: ${JSON.stringify({
+                type: 'queue:changed',
+                data: { sessionId, queuedPrompts: Array.isArray(data.queuedPrompts) ? data.queuedPrompts : [] },
+              })}\n\n`);
+            } else if (data.event === 'error' && data.error) {
+              res.write(`data: ${JSON.stringify({
+                type: 'queue:error',
+                data: {
+                  sessionId,
+                  queuedPromptId: data.error.queuedPromptId ?? null,
+                  kind: data.error.kind,
+                  message: data.error.message ?? '',
+                },
+              })}\n\n`);
+            }
           }
         } catch {
           // ignore parse errors

@@ -25,6 +25,8 @@ export interface PromptComposerApi {
   getSnapshot: () => { parts: ComposerPart[] };
   appendPart: (part: ComposerPart) => void;
   removePart: (id: string) => void;
+  /** 批量移除（提交成功后仅清除本次提交的片段，避免误清 pending 期间新增草稿） */
+  removeParts: (ids: string[]) => void;
   clear: () => void;
   destroy: () => void;
 }
@@ -50,6 +52,11 @@ function createComposerStore(): PromptComposerApi {
     },
     removePart(id) {
       emit(snapshot.parts.filter((part) => part.id !== id));
+    },
+    removeParts(ids) {
+      if (ids.length === 0) return;
+      const removed = new Set(ids);
+      emit(snapshot.parts.filter((part) => !removed.has(part.id)));
     },
     clear() {
       emit([]);

@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { NetworkStatus } from '@apollo/client';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { toast } from 'sonner';
 import {
@@ -26,6 +27,11 @@ import {
   LOGOUT_ACP_SESSION,
   FORK_SESSION,
   UPDATE_SESSION_TITLE,
+  ENQUEUE_SESSION_PROMPT,
+  UPDATE_QUEUED_PROMPT,
+  REMOVE_QUEUED_PROMPT,
+  STEER_SESSION,
+  DISPATCH_QUEUED_PROMPT,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -51,6 +57,11 @@ import type {
   LogoutAcpSessionMutation,
   ForkSessionMutation,
   UpdateSessionTitleMutation,
+  QueuedPromptData,
+  EnqueueSessionPromptMutation,
+  UpdateQueuedPromptMutation,
+  SteerSessionMutation,
+  DispatchQueuedPromptMutation,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
@@ -61,6 +72,8 @@ import InputBox from './InputBox';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
 import HarnessLoginNudge from './HarnessLoginNudge';
+import QueuedPromptBar from './QueuedPromptBar';
+import QueuedPromptEditDialog from './QueuedPromptEditDialog';
 import { useCommandState } from '../../hooks/useCommandState';
 import { useAgentCapabilities } from '../../hooks/useAgentCapabilities';
 import { threadToMarkdown, downloadThreadMarkdown } from '../../lib/export-thread';
@@ -68,11 +81,13 @@ import { collectFullHistory } from '../../lib/session-messages';
 import { PreviewPane } from './preview/PreviewPane';
 import { destroyPreviewStore, getPreviewStore } from '../../stores/preview';
 import { getPromptComposer, destroyPromptComposer } from '../../stores/prompt-composer';
+import { useSessionQueue, destroySessionQueue } from '../../stores/session-queue';
 import { getSplitMode, setSplitMode, type SplitMode } from '../../lib/split-prefs';
 import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
 import type { AnnotationBatch } from '../../lib/preview/types';
+import type { PromptPartInput } from '../../graphql/generated/schema';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
@@ -129,6 +144,24 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
+/** 队列操作错误文案（契约 §3.4 错误码逐字映射；未知/遮蔽错误统一中文兜底） */
+const QUEUE_ERROR_MESSAGES: Record<string, string> = {
+  'empty prompt': '请输入消息内容后重试。',
+  'prompt parts too large': '消息内容过大，请精简文本或移除图片。',
+  'use steerSession for steering': '纠偏请使用「立即纠偏」。',
+  'provide either content or queuedPromptId': '请提供纠偏内容或选择队列中的消息。',
+  'queue is full': '待发队列已满（最多 20 条），请先删除部分消息或等待发送。',
+  'queued prompt not found or already dispatched': '该消息已被发送或删除，队列已刷新。',
+  'Session not found': '会话不存在或无权访问。',
+  'session is ended': '会话已只读，无法操作待发队列。',
+};
+
+function queueErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  // 白名单外（含被解析器遮蔽的 `internal error`）统一中文兜底，避免向用户透出英文内部文案
+  return QUEUE_ERROR_MESSAGES[message] ?? '操作失败，请重试';
+}
+
 /** controller-api `session:status.providerAccessMode` 小写值 → GraphQL `ModelAccessMode` 枚举 */
 function normalizeModelAccessMode(value: unknown): ModelAccessMode | null {
   if (value === 'protocol') return 'PROTOCOL';
@@ -159,6 +192,22 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
+  // 待发队列（Session.queuedPrompts 直读 + SSE queue:changed 全量覆盖）
+  const {
+    prompts: queuedPrompts,
+    setPrompts: setQueuedPrompts,
+    error: queueError,
+    setError: setQueueError,
+    clearError: clearQueueError,
+    getSnapshot: getQueueSnapshot,
+  } = useSessionQueue(id);
+  const [editingQueuePrompt, setEditingQueuePrompt] = useState<QueuedPromptData | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
+  // 恢复后队列非空：高亮「继续发送 / 清空队列」（PRD 功能点 5）
+  const [queueResumeHint, setQueueResumeHint] = useState(false);
+  // 队列初始化守卫：GET_SESSION 仅在网络快照就绪时写入一次；此后只允许 SSE / refreshQueueSnapshot 写 store
+  const queueInitializedRef = useRef<string | null>(null);
+  const queueEventReceivedRef = useRef(false);
   const [forking, setForking] = useState(false);
   const [status, setStatus] = useState<string>('connecting');
   const [sending, setSending] = useState(false);
@@ -401,6 +450,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       destroyPreviewStore(id);
       destroyPromptComposer(id);
+      destroySessionQueue(id);
     };
   }, [id]);
 
@@ -411,6 +461,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     loading: sessionLoading,
     error: sessionError,
     refetch: refetchSession,
+    networkStatus,
   } = useQuery<GetSessionQuery>(GET_SESSION, {
     variables: { id },
     // 只读原因由服务端实时判定（含工作组成员销毁/归档）：工作组页面在成员状态变化时重挂载，
@@ -430,6 +481,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     resumeRequestedRef.current = false;
     lastSseStatusRef.current = null;
     updateResumeClearedReadOnly(false);
+    setQueueResumeHint(false);
+    setEditingQueuePrompt(null);
+    queueInitializedRef.current = null;
+    queueEventReceivedRef.current = false;
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -486,6 +541,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [logoutAcpSession] = useMutation<LogoutAcpSessionMutation>(LOGOUT_ACP_SESSION);
   const [forkSessionMutation] = useMutation<ForkSessionMutation>(FORK_SESSION);
   const [updateSessionTitleMutation] = useMutation<UpdateSessionTitleMutation>(UPDATE_SESSION_TITLE);
+  const [enqueueSessionPrompt] = useMutation<EnqueueSessionPromptMutation>(ENQUEUE_SESSION_PROMPT);
+  const [updateQueuedPrompt] = useMutation<UpdateQueuedPromptMutation>(UPDATE_QUEUED_PROMPT);
+  const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
+  const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
+  const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
 
   const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
     if (!id || parts.length === 0) return;
@@ -508,6 +568,174 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   }, [id, sendMessage]);
 
+  /** 队列操作公共 parts 投影：去掉前端本地 id/origin，仅保留契约字段 */
+  const toPromptPartInputs = useCallback((parts: PromptPart[]): PromptPartInput[] => (
+    parts.map(({ id: _partId, origin: _origin, ...part }) => part as PromptPartInput)
+  ), []);
+
+  /** 队列快照刷新（QUEUED_PROMPT_NOT_FOUND / 断线重连时以服务端为准） */
+  const refreshQueueSnapshot = useCallback(async (options?: { onlyIfUnchanged?: boolean }) => {
+    if (!id) return;
+    // 重连对齐：请求前记录本地快照引用；若期间 SSE 已推送新快照则丢弃本次网络结果，避免旧快照覆盖新事件
+    const before = options?.onlyIfUnchanged ? getQueueSnapshot().prompts : null;
+    try {
+      const { data } = await client.query<GetSessionQuery>({
+        query: GET_SESSION,
+        variables: { id },
+        // no-cache：刷新结果只经本方法 / SSE 写 store，避免写入 GET_SESSION 缓存后
+        // 触发 sessionQueuedPrompts effect 用旧网络快照反向覆盖更新的 SSE 快照
+        fetchPolicy: 'no-cache',
+      });
+      if (options?.onlyIfUnchanged && getQueueSnapshot().prompts !== before) return;
+      if (data?.session) setQueuedPrompts(data.session.queuedPrompts ?? []);
+    } catch (err) {
+      logger.error({ err }, 'Failed to refresh session queue');
+    }
+  }, [client, id, setQueuedPrompts, getQueueSnapshot]);
+
+  const handleQueueOperationError = useCallback((err: unknown, action: string) => {
+    logger.error({ err }, `Failed to ${action}`);
+    toast.error(queueErrorMessage(err));
+    const message = err instanceof Error ? err.message : '';
+    // 目标已被他端发送/删除：刷新快照，避免本地停留过期项
+    if (message === 'queued prompt not found or already dispatched') {
+      void refreshQueueSnapshot();
+    }
+  }, [refreshQueueSnapshot]);
+
+  /** 运行中加入待发队列（返回 false = 失败，InputBox 保留输入） */
+  const handleEnqueue = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
+    lastMessageIsSettingUpdateRef.current = false;
+    try {
+      await enqueueSessionPrompt({
+        variables: {
+          sessionId: id,
+          content: mergeText(parts),
+          parts: toPromptPartInputs(parts),
+        },
+      });
+      // 新入队不具备恢复语义；清除上一次队列错误提示
+      setQueueResumeHint(false);
+      clearQueueError();
+      return true;
+    } catch (err) {
+      handleQueueOperationError(err, 'enqueue prompt');
+      return false;
+    }
+  }, [id, enqueueSessionPrompt, toPromptPartInputs, handleQueueOperationError, clearQueueError]);
+
+  /** 运行中立即纠偏（新建 STEER 项） */
+  const handleSteer = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
+    try {
+      await steerSessionMutation({
+        variables: {
+          sessionId: id,
+          content: mergeText(parts),
+          parts: toPromptPartInputs(parts),
+        },
+      });
+      setQueueResumeHint(false);
+      clearQueueError();
+      return true;
+    } catch (err) {
+      handleQueueOperationError(err, 'steer session');
+      return false;
+    }
+  }, [id, steerSessionMutation, toPromptPartInputs, handleQueueOperationError, clearQueueError]);
+
+  /** 队列项一键转为立即纠偏（提升为 STEER，不改内容） */
+  const handleSteerQueuedPrompt = useCallback(async (prompt: QueuedPromptData) => {
+    if (!id) return;
+    setQueueBusy(true);
+    try {
+      await steerSessionMutation({ variables: { sessionId: id, queuedPromptId: prompt.id } });
+      clearQueueError();
+    } catch (err) {
+      handleQueueOperationError(err, 'steer queued prompt');
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, steerSessionMutation, handleQueueOperationError, clearQueueError]);
+
+  const handleRemoveQueuedPrompt = useCallback(async (prompt: QueuedPromptData) => {
+    if (!id) return;
+    setQueueBusy(true);
+    try {
+      await removeQueuedPrompt({ variables: { sessionId: id, queuedPromptId: prompt.id } });
+      clearQueueError();
+    } catch (err) {
+      handleQueueOperationError(err, 'remove queued prompt');
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, removeQueuedPrompt, handleQueueOperationError, clearQueueError]);
+
+  /** 编辑保存：parts 缺省=保留附件仅重建文本；显式 [] = 移除全部附件走纯文本 */
+  const handleSaveQueuedPrompt = useCallback(async (content: string, parts: PromptPartInput[] | undefined): Promise<boolean> => {
+    const target = editingQueuePrompt;
+    if (!id || !target) return false;
+    setQueueBusy(true);
+    try {
+      await updateQueuedPrompt({
+        variables: {
+          sessionId: id,
+          queuedPromptId: target.id,
+          content,
+          ...(parts !== undefined ? { parts } : {}),
+        },
+      });
+      return true;
+    } catch (err) {
+      handleQueueOperationError(err, 'update queued prompt');
+      // 目标已被他端发送/删除：刷新快照后关闭编辑弹窗，避免停留在 stale target 反复失败
+      if (err instanceof Error && err.message === 'queued prompt not found or already dispatched') {
+        setEditingQueuePrompt(null);
+      }
+      return false;
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, editingQueuePrompt, updateQueuedPrompt, handleQueueOperationError]);
+
+  /** 恢复后「继续发送」/ 队首继续：STEER 优先 + FIFO 立即派发一条；null 幂等吸收连点 */
+  const handleContinueQueue = useCallback(async () => {
+    if (!id) return;
+    setQueueBusy(true);
+    try {
+      const { data } = await dispatchQueuedPrompt({ variables: { sessionId: id } });
+      // null = 无可派发（非 idling / 门控中 / 队列空）：幂等吸收，保留恢复提示待条件就绪
+      if (data?.dispatchQueuedPrompt) {
+        setQueueResumeHint(false);
+        clearQueueError();
+      }
+    } catch (err) {
+      handleQueueOperationError(err, 'dispatch queued prompt');
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, dispatchQueuedPrompt, handleQueueOperationError, clearQueueError]);
+
+  /** 清空队列：逐条软取消（PENDING → CANCELLED） */
+  const handleClearQueue = useCallback(async () => {
+    if (!id || queuedPrompts.length === 0) return;
+    setQueueBusy(true);
+    setQueueResumeHint(false);
+    clearQueueError();
+    try {
+      for (const prompt of queuedPrompts) {
+        if (prompt.status !== 'PENDING') continue;
+        await removeQueuedPrompt({ variables: { sessionId: id, queuedPromptId: prompt.id } });
+      }
+    } catch (err) {
+      handleQueueOperationError(err, 'clear session queue');
+      void refreshQueueSnapshot();
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, queuedPrompts, removeQueuedPrompt, handleQueueOperationError, refreshQueueSnapshot, clearQueueError]);
+
   useEffect(() => {
     if (sessionData?.session && !initializedRef.current) {
       initializedRef.current = true;
@@ -527,6 +755,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   }, [sessionData, id]);
 
+  // 队列 GraphQL 初始化（仅一次）：等待 cache-and-network 的网络快照就绪后再写入，
+  // 避免首次缓存快照滞后；session 对象后续 spread（title/status/modelAccessMode/单条查询写实体）
+  // 引起的新数组引用不得再覆盖 SSE 实时快照。此后唯一写入方为 SSE 与 refreshQueueSnapshot。
+  const sessionQueuedPrompts = sessionData?.session?.queuedPrompts;
+  useEffect(() => {
+    if (!id || sessionQueuedPrompts === undefined) return;
+    if (queueInitializedRef.current === id) return;
+    // 已有 SSE 事件先到：以 SSE 为准，不再用 GraphQL 结果回填
+    if (queueEventReceivedRef.current) {
+      queueInitializedRef.current = id;
+      return;
+    }
+    // 真实查询：仅网络结果就绪（networkStatus ready）时初始化；测试 mock 无该字段视为就绪
+    if (networkStatus !== undefined && networkStatus !== NetworkStatus.ready) return;
+    if (sessionData?.session?.id && sessionData.session.id !== id) return;
+    queueInitializedRef.current = id;
+    setQueuedPrompts(sessionQueuedPrompts ?? []);
+  }, [id, sessionQueuedPrompts, networkStatus, sessionData?.session?.id, setQueuedPrompts]);
+
+  // 队列清空后收起恢复提示
+  useEffect(() => {
+    if (queuedPrompts.length === 0) setQueueResumeHint(false);
+  }, [queuedPrompts.length]);
+
   useEffect(() => {
     if (!id) return;
 
@@ -541,10 +793,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
 
     eventSource.onopen = () => {
       setSseError(false);
-      // 断线重连：SSE 不重推终端历史，必须以服务端快照重新对齐
-      // （断线期间结束/取消的终端不能停留在「运行中」）
+      // 断线重连：SSE 不重推终端历史与队列快照，必须以服务端快照重新对齐
+      // （断线期间结束/取消的终端、自动消费/他端编辑的队列不能停留过期状态）
       if (opened) {
         void refreshSessionTerminals();
+        void refreshQueueSnapshot({ onlyIfUnchanged: true });
       } else {
         opened = true;
       }
@@ -753,6 +1006,49 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         if (planId) {
           setPlans((prev) => prev.filter((item) => item.planId !== planId));
         }
+      } else if (data.type === 'queue:changed') {
+        // 待发队列全量快照：整体覆盖本地状态（抗乱序/丢事件；摘要投影不含 base64 data）
+        const prompts = Array.isArray(data.data?.queuedPrompts)
+          ? (data.data.queuedPrompts as QueuedPromptData[])
+          : [];
+        queueEventReceivedRef.current = true;
+        setQueuedPrompts(prompts);
+        // 错误提示与条目绑定：该条已离队（派发/删除）时自动清除误留的提示。
+        // 注意：不把 SSE 摘要投影写回 Apollo 缓存（缺 data/mimeType 等选择集字段会导致
+        // GET_SESSION readQuery 失败并触发额外网络重拉，见 P1 返工）。
+        const activeError = getQueueSnapshot().error;
+        if (activeError?.kind === 'steer_timeout') {
+          // 后端 steer_timeout 的 queuedPromptId 恒为 null（会话级中断超时）：
+          // 有 id 按 id 命中，无 id 时以「仍存在 STEER 项」为存活判据，离队即清除。
+          const stillPresent = activeError.queuedPromptId
+            ? prompts.some((prompt) => prompt.id === activeError.queuedPromptId)
+            : prompts.some((prompt) => prompt.mode === 'STEER');
+          if (!stillPresent) clearQueueError();
+        }
+      } else if (data.type === 'queue:error') {
+        // 队列/纠偏错误：独立于 session_error（configId 专用）链路，按 kind 弹 toast
+        const kind = data.data?.kind === 'steer_timeout' ? 'steer_timeout' : 'dispatch_failed';
+        const fallback = kind === 'steer_timeout'
+          ? '未能安全中断当前生成，纠偏内容已保留在队首，将在本轮结束后优先发送。'
+          : '队列消息自动发送失败，已取消该条。';
+        const message = typeof data.data?.message === 'string' && data.data.message
+          ? data.data.message
+          : fallback;
+        // 留存到队列容器：steer_timeout 在队列条常驻提示「将随本轮结束优先发送」。
+        // dispatch_failed 不得覆盖仍在队列中的 steer_timeout 提示（两者语义不同）。
+        const snapshot = getQueueSnapshot();
+        const keepSteerTimeout = snapshot.error?.kind === 'steer_timeout'
+          && (snapshot.error.queuedPromptId
+            ? snapshot.prompts.some((prompt) => prompt.id === snapshot.error?.queuedPromptId)
+            : snapshot.prompts.some((prompt) => prompt.mode === 'STEER'));
+        if (!keepSteerTimeout || kind === 'steer_timeout') {
+          setQueueError({
+            queuedPromptId: typeof data.data?.queuedPromptId === 'string' ? data.data.queuedPromptId : null,
+            kind,
+            message,
+          });
+        }
+        toast.error(message);
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
       } else if (data.type === 'model:changed') {
@@ -788,7 +1084,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -959,6 +1255,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       // 恢复后输入框立即可用、只读提示与「继续」入口随状态推进消失。
       resumeRequestedRef.current = false;
       updateResumeClearedReadOnly(true);
+      // 恢复后若仍有未发队列内容，队列栏高亮「继续发送 / 清空队列」（PRD 功能点 5）
+      if (queuedPrompts.length > 0) setQueueResumeHint(true);
       void refetchSessionRef.current().catch(() => undefined);
     } catch {
       resumeRequestedRef.current = false;
@@ -1051,7 +1349,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
 
-  if (sessionLoading) {
+  if (sessionLoading && !sessionData) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-muted border-t-primary" />
@@ -1336,10 +1634,25 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
               loadingMore={loadingMore}
             />
           </TerminalStreamContext.Provider>
+          <QueuedPromptBar
+            prompts={queuedPrompts}
+            error={queueError}
+            resumeHint={queueResumeHint}
+            busy={queueBusy}
+            readOnly={readOnly}
+            onEdit={setEditingQueuePrompt}
+            onRemove={handleRemoveQueuedPrompt}
+            onSteer={handleSteerQueuedPrompt}
+            onContinue={handleContinueQueue}
+            onClear={handleClearQueue}
+            onDismissError={clearQueueError}
+          />
           {!readOnly && (
             <InputBox
               sessionId={id}
               onSend={handleSendMessage}
+              onEnqueue={handleEnqueue}
+              onSteer={handleSteer}
               onStop={handleCancelGeneration}
               disabled={status !== 'idling' && status !== 'running'}
               sending={sending}
@@ -1384,6 +1697,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         onOpenChange={setResumeConfirmOpen}
         onConfirm={handleConfirmResume}
         isWorkflowNode={isWorkflowNodeSession}
+      />
+      <QueuedPromptEditDialog
+        open={editingQueuePrompt !== null}
+        sessionId={id}
+        prompt={editingQueuePrompt}
+        onOpenChange={(open) => { if (!open) setEditingQueuePrompt(null); }}
+        onSave={handleSaveQueuedPrompt}
       />
     </div>
   );

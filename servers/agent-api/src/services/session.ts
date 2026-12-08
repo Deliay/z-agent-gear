@@ -5,6 +5,7 @@ import { Session } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionTerminal } from '../models/session-terminal.js';
+import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
@@ -33,6 +34,12 @@ import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
 import { KeyedMutex } from './keyed-mutex.js';
+import {
+  combinePromptParts,
+  mergedPromptContent,
+  type MessageAttachmentInput,
+  type PromptPartInput,
+} from './prompt-content.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
 import {
@@ -106,68 +113,15 @@ export interface SessionStatusEvent {
   error?: string;
 }
 
-/** 提示词片段（契约 PromptPartInput；type=text 时 text 必填、type=image 时 data/mimeType 必填） */
-export interface PromptPartInput {
-  type: string;
-  text?: string;
-  data?: string;
-  mimeType?: string;
-  name?: string;
-  /** resource / resource_link 资源 URI */
-  uri?: string;
-  title?: string;
-  description?: string;
-  size?: number;
-}
-
-/** 附件输入（契约 MessageAttachmentInput）：image/audio/resource/resource_link 归一进 parts 链路 */
-export interface MessageAttachmentInput {
-  type: string;
-  data?: string | null;
-  mimeType?: string | null;
-  uri?: string | null;
-  text?: string | null;
-  name?: string | null;
-  description?: string | null;
-  size?: number | null;
-  title?: string | null;
-}
-
-const SUPPORTED_ATTACHMENT_TYPES = new Set(['image', 'audio', 'resource', 'resource_link']);
-
-/** 判断归一后的 parts 元素是否具备有效载荷（无效片段静默过滤，全空抛 BAD_USER_INPUT） */
-export function isEffectivePromptPart(part: PromptPartInput): boolean {
-  switch (part.type) {
-    case 'image':
-    case 'audio':
-      return typeof part.data === 'string' && part.data.length > 0;
-    case 'resource':
-      return Boolean(
-        (typeof part.uri === 'string' && part.uri.length > 0)
-        || (typeof part.text === 'string' && part.text.trim() !== '')
-        || (typeof part.data === 'string' && part.data.length > 0),
-      );
-    case 'resource_link':
-      return typeof part.uri === 'string' && part.uri.length > 0;
-    default:
-      return typeof part.text === 'string' && part.text.trim() !== '';
-  }
-}
-
-/** 附件归一为有序 parts 元素（与 PromptPartInput 同形） */
-export function attachmentToPromptPart(attachment: MessageAttachmentInput): PromptPartInput {
-  return {
-    type: attachment.type,
-    ...(typeof attachment.data === 'string' ? { data: attachment.data } : {}),
-    ...(typeof attachment.mimeType === 'string' ? { mimeType: attachment.mimeType } : {}),
-    ...(typeof attachment.uri === 'string' ? { uri: attachment.uri } : {}),
-    ...(typeof attachment.text === 'string' ? { text: attachment.text } : {}),
-    ...(typeof attachment.name === 'string' ? { name: attachment.name } : {}),
-    ...(typeof attachment.description === 'string' ? { description: attachment.description } : {}),
-    ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
-    ...(typeof attachment.title === 'string' ? { title: attachment.title } : {}),
-  };
-}
+export type { PromptPartInput, MessageAttachmentInput } from './prompt-content.js';
+export {
+  SUPPORTED_ATTACHMENT_TYPES,
+  PROMPT_PARTS_MAX_BYTES,
+  isEffectivePromptPart,
+  attachmentToPromptPart,
+  combinePromptParts,
+  mergedPromptContent,
+} from './prompt-content.js';
 
 /**
  * 解析新建会话的初始 MCP 集合（纯函数，便于单测）：
@@ -1746,6 +1700,7 @@ export class SessionService {
       await SessionPlan.deleteMany({ sessionId: id });
       await SessionInteraction.deleteMany({ sessionId: id });
       await SessionTerminal.deleteMany({ sessionId: id });
+      await SessionQueuedPrompt.deleteMany({ sessionId: id });
       await redis.del(`session:${id}:status`);
       return true;
     }
@@ -1960,38 +1915,25 @@ export class SessionService {
     return docs.map((doc) => this.mapSubagentNode(doc));
   }
 
-  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[] }): Promise<Record<string, unknown>> {
+  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string }): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
     let keptParts: PromptPartInput[] | undefined;
-    const attachmentParts = (message.attachments ?? []).map((attachment) => {
-      if (!SUPPORTED_ATTACHMENT_TYPES.has(attachment.type)) {
-        throw new GraphQLError(`unsupported attachment type: ${attachment.type}`, {
-          extensions: { code: 'BAD_USER_INPUT' },
-        });
-      }
-      return attachmentToPromptPart(attachment);
-    });
-    const combinedParts = [...(message.parts ?? []), ...attachmentParts];
-    if (message.parts !== undefined || attachmentParts.length > 0) {
+    if (message.parts !== undefined || (message.attachments?.length ?? 0) > 0) {
       // 多片段输入（裁决 6/8）：服务端再过滤无效片段（文本 trim 空 / 图片音频无 data /
       // 资源缺 uri 与内容）；过滤后全空抛 BAD_USER_INPUT('empty prompt')；
       // 合并文本写 content（标题取自合并文本）；metadata = {parts}（全量，含非文本）；
       // parts 在前、attachments 追加（保序）；体积 >12MB 拒绝（Mongo 16MB 文档上限安全余量）。
-      const kept = combinedParts.filter(isEffectivePromptPart);
-      if (kept.length === 0) {
-        throw new GraphQLError('empty prompt', { extensions: { code: 'BAD_USER_INPUT' } });
-      }
+      const kept = combinePromptParts(message.parts, message.attachments);
       keptParts = kept;
-      const sizeBytes = Buffer.byteLength(JSON.stringify(kept), 'utf8');
-      if (sizeBytes > 12 * 1024 * 1024) {
-        throw new GraphQLError('prompt parts too large', { extensions: { code: 'BAD_USER_INPUT' } });
-      }
-      contentValue = kept
-        .filter((part) => part.type === 'text')
-        .map((part) => (part.text ?? '').trim())
-        .join('\n\n');
-      metadata = JSON.stringify({ parts: kept });
+      contentValue = mergedPromptContent(kept);
+      metadata = JSON.stringify({
+        parts: kept,
+        ...(message.queuedPromptId ? { queuedPromptId: message.queuedPromptId } : {}),
+      });
+    } else if (message.queuedPromptId) {
+      // 纯文本队列派发：仅携带幂等键（防「addMessage 成功但 deleteOne 前崩溃」重复派发）
+      metadata = JSON.stringify({ queuedPromptId: message.queuedPromptId });
     }
     const acpMessage = await AcpMessage.create({
       sessionId,

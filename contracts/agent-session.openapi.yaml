@@ -94,6 +94,24 @@ paths:
                   value: |
                     data: {"type":"plan:removed","data":{"sessionId":"sess_1","planId":"plan-a"}}
 
+                queue_changed:
+                  summary: 待发队列快照变更（全量覆盖）
+                  description: |
+                    队列入队/编辑/删除/提升/派发认领/移除/回退/终态取消/纠偏超时推送当前
+                    `PENDING + DISPATCHING` 全量快照（摘要投影：非文本块 data 恒为 null）。
+                    消费方整体覆盖本地状态，天然抗乱序；连接初态不推送（刷新经 `Session.queuedPrompts` 恢复）。
+                  value: |
+                    data: {"type":"queue:changed","data":{"sessionId":"sess_1","queuedPrompts":[{"id":"qp_1","sessionId":"sess_1","content":"补充说明","parts":[{"type":"text","text":"补充说明"},{"type":"image","data":null,"mimeType":"image/png","name":"shot.png","size":482133}],"mode":"QUEUE","status":"PENDING","error":null,"createdAt":"2026-12-07T12:00:00.000Z","updatedAt":"2026-12-07T12:00:00.000Z"}]}}
+
+                queue_error:
+                  summary: 队列内部错误（独立于 session_error）
+                  description: |
+                    `dispatch_failed`（连续失败终态，对应 CANCELLED）或 `steer_timeout`
+                    （Steering 二次超时，STEER 项保留队首）。与 `queue:changed` 成对推送；
+                    不复用 configId 专用的 `session_error`。
+                  value: |
+                    data: {"type":"queue:error","data":{"sessionId":"sess_1","queuedPromptId":"qp_1","kind":"dispatch_failed","message":"队列消息自动发送失败，已取消该条（3 次未成功）"}}
+
                 config_changed:
                   summary: 会话配置项变更
                   value: |

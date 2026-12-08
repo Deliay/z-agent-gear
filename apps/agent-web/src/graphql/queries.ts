@@ -235,6 +235,28 @@ export const GET_SESSION = gql`
         path
         updatedAt
       }
+      # 待发队列（摘要投影：非文本片段 data 恒为 null；编辑态按需 GET_QUEUED_PROMPT 拉全量）
+      queuedPrompts {
+        id
+        sessionId
+        content
+        parts {
+          type
+          text
+          data
+          mimeType
+          name
+          uri
+          description
+          size
+          title
+        }
+        mode
+        status
+        error
+        createdAt
+        updatedAt
+      }
       forkedFromSessionId
       systemPrompt
       promptCapabilities {
@@ -262,6 +284,33 @@ export const GET_SESSION = gql`
       createdAt
       updatedAt
       endedAt
+    }
+  }
+`
+
+/** 单条队列项全量读取（编辑态按需拉取含 base64 data 的完整 parts） */
+export const GET_QUEUED_PROMPT = gql`
+  query GetQueuedPrompt($sessionId: ID!, $queuedPromptId: ID!) {
+    queuedPrompt(sessionId: $sessionId, queuedPromptId: $queuedPromptId) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
     }
   }
 `

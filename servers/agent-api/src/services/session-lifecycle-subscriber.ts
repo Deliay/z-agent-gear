@@ -4,18 +4,22 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { sessionService } from './session.js';
 import { billingClient } from './billing-client.js';
+import { sessionQueueDispatcher } from './session-queue-dispatcher.js';
+import { sessionQueueSteeringService } from './session-queue-steering.js';
 
 const SESSION_STATUS_CHANNEL = 'session:status';
 
 const logger = rootLogger.child({ component: 'session-lifecycle-subscriber' });
 
 /**
- * 会话生命周期事件订阅（工作流编排感知层）。
+ * 会话生命周期事件订阅（工作流编排感知层 + 待发队列边沿派发）。
  *
  * controller-api 直接写 Mongo 并 publish `session:status`，agent-api 需要
  * 在服务启动时持续感知两类事件（不能依赖 SSE 连接是否存在）：
  * - `removed`：start/resume 失败被清理 → 通知编排器升级节点失败（SESSION_START_FAILED）；
- * - `idling` + `promptCompleted`：turn 结束 → 工作流节点会话停滞检测（空闲未推进则兜底/升级）。
+ * - `idling` + `promptCompleted`：turn 结束 → 工作流节点会话停滞检测 + 待发队列 FIFO 派发；
+ * - 裸 `idling`（无 `promptCompleted`，resume 真正完成）：仅 `DISPATCHING` 滞留复查，
+ *   **绝不自动派发 `PENDING`**（PRD 功能点 5 / 实现计划 D14）。
  */
 export class SessionLifecycleSubscriber {
   private subscriber: Redis | null = null;
@@ -51,6 +55,17 @@ export class SessionLifecycleSubscriber {
         logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to dispatch session status event');
       }
 
+      // 队列运行时状态：任一状态事件解除在途派发门控；idle/终态清除 Steering 在途 timer
+      const statusEvent = {
+        sessionId: parsed.sessionId,
+        status: parsed.status,
+        promptCompleted: parsed.promptCompleted,
+        error: parsed.error,
+        ...(typeof parsed.requiresAction === 'boolean' ? { requiresAction: parsed.requiresAction } : {}),
+      };
+      sessionQueueDispatcher.onSessionStatus(statusEvent);
+      sessionQueueSteeringService.noteSessionStatus(statusEvent);
+
       // 会话终态 backstop：吊销会话级网关代理 Token（与 close/delete/endByController 双保险、幂等）
       if (parsed.status === 'ended' || parsed.status === 'removed') {
         billingClient.revokeApiKeysBySession(parsed.sessionId).catch((err: unknown) => {
@@ -58,8 +73,16 @@ export class SessionLifecycleSubscriber {
         });
       }
 
-      const handled = parsed.status === 'removed' || (parsed.status === 'idling' && parsed.promptCompleted === true);
-      if (!handled) return;
+      if (parsed.status === 'removed') {
+        // 会话被移除：清理进程内派发/纠偏状态（门控、timer）
+        sessionQueueDispatcher.reset(parsed.sessionId);
+        sessionQueueSteeringService.reset(parsed.sessionId);
+      }
+
+      const idleEdge = parsed.status === 'idling' && parsed.promptCompleted === true;
+      const bareIdling = parsed.status === 'idling' && parsed.promptCompleted !== true;
+      const handled = parsed.status === 'removed' || idleEdge;
+      if (!handled && !bareIdling) return;
 
       const parent = extractTraceparent(parsed._meta);
       await withSpan(
@@ -69,8 +92,13 @@ export class SessionLifecycleSubscriber {
           try {
             if (parsed.status === 'removed') {
               await sessionService.notifySessionRemoved(parsed.sessionId as string);
-            } else {
+            } else if (idleEdge) {
               await sessionService.notifySessionIdled(parsed.sessionId as string);
+              // 轮次结束边沿：FIFO 认领并下发队首一条（STEER 优先），每次至多一条
+              await sessionQueueDispatcher.onIdleEdge(parsed.sessionId as string);
+            } else {
+              // 裸 idling = resume 真正完成：仅滞留复查（补删/回退），绝不自动派发 PENDING
+              await sessionQueueDispatcher.recoverStaleDispatching(parsed.sessionId as string);
             }
           } catch (err) {
             logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to handle lifecycle event');

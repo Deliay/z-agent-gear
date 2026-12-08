@@ -694,6 +694,60 @@ export type SessionReadOnlyReason =
   | 'WORKGROUP_MEMBER_FAILED'
   | 'WORKGROUP_ARCHIVED'
 
+export type QueuedPromptModeValue = 'QUEUE' | 'STEER'
+
+export type QueuedPromptStatusValue = 'PENDING' | 'DISPATCHING' | 'CANCELLED'
+
+/** 待发提示词片段（输出形态；摘要投影中非文本块 data 为 null） */
+export interface QueuedPromptPartData {
+  type: string
+  text?: string | null
+  data?: string | null
+  mimeType?: string | null
+  name?: string | null
+  uri?: string | null
+  description?: string | null
+  size?: number | null
+  title?: string | null
+}
+
+/** 待发队列项（contracts/agent-session.graphql QueuedPrompt） */
+export interface QueuedPromptData {
+  id: string
+  sessionId: string
+  content: string
+  parts: QueuedPromptPartData[]
+  mode: QueuedPromptModeValue
+  status: QueuedPromptStatusValue
+  error?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface GetQueuedPromptQuery {
+  queuedPrompt: QueuedPromptData | null
+}
+
+export interface EnqueueSessionPromptMutation {
+  enqueueSessionPrompt: QueuedPromptData
+}
+
+export interface UpdateQueuedPromptMutation {
+  updateQueuedPrompt: QueuedPromptData
+}
+
+export interface RemoveQueuedPromptMutation {
+  removeQueuedPrompt: boolean
+}
+
+export interface SteerSessionMutation {
+  steerSession: QueuedPromptData
+}
+
+export interface DispatchQueuedPromptMutation {
+  dispatchQueuedPrompt: QueuedPromptData | null
+}
+
 export interface SessionData {
   id: string
   userId: string
@@ -718,6 +772,8 @@ export interface SessionData {
   modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
   currentModeId?: string | null
+  /** 当前模型（契约 Session.currentModel；仅展示用） */
+  currentModel?: { id: string; name: string; provider?: string | null } | null
   availableModels?: AgentModelInfoData[] | null
   currentModelId?: string | null
   configOptions?: SessionConfigOptionData[] | null
@@ -733,6 +789,8 @@ export interface SessionData {
   workflowNodeId?: string | null
   /** 当前计划集合（多计划独立存储；刷新直读，不依赖历史消息） */
   plans?: SessionPlanData[] | null
+  /** 待发队列（PENDING + DISPATCHING；STEER 优先，摘要投影不含 base64 data） */
+  queuedPrompts?: QueuedPromptData[] | null
   /** 分叉来源会话 id（分叉会话才有） */
   forkedFromSessionId?: string | null
   /** 创建时系统提示词快照（未填写为 null） */

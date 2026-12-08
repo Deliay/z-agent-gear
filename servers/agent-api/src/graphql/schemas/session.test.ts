@@ -525,3 +525,88 @@ describe('ACP 会话体验增强契约双写守卫（T-SXPSCH1，先红）', () 
     );
   });
 });
+
+describe('待发队列契约双写守卫（T-PQSEQ1，Issue #720）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function findQueueDefinition(source: string, name: string): any {
+    const document = parse(source);
+    return document.definitions.find((item: any) => item?.name?.value === name);
+  }
+
+  function queueEnumValues(source: string, name: string): string[] {
+    const definition = findQueueDefinition(source, name);
+    if (!definition?.values) throw new Error(`enum ${name} not found`);
+    return definition.values.map((value: any) => value.name.value);
+  }
+
+  function queueFieldSignature(source: string, parent: string, field: string): string {
+    const definition = findQueueDefinition(source, parent);
+    if (!definition?.fields) throw new Error(`${parent}.${field} not found`);
+    const target = definition.fields.find((item: any) => item.name.value === field);
+    if (!target) throw new Error(`${parent}.${field} not found`);
+    return print(target);
+  }
+
+  it('两枚举取值契约 ↔ 手写 schema 逐字一致', () => {
+    for (const name of ['QueuedPromptMode', 'QueuedPromptStatus']) {
+      expect(queueEnumValues(sessionTypeDefs, name)).toEqual(queueEnumValues(contract, name));
+    }
+    expect(queueEnumValues(contract, 'QueuedPromptMode')).toEqual(['QUEUE', 'STEER']);
+    expect(queueEnumValues(contract, 'QueuedPromptStatus')).toEqual(['PENDING', 'DISPATCHING', 'CANCELLED']);
+  });
+
+  it('QueuedPrompt / PromptPart 字段签名契约 ↔ 手写 schema 一致', () => {
+    for (const [parent, field] of [
+      ['QueuedPrompt', 'content'],
+      ['QueuedPrompt', 'parts'],
+      ['QueuedPrompt', 'mode'],
+      ['QueuedPrompt', 'status'],
+      ['QueuedPrompt', 'error'],
+      ['PromptPart', 'type'],
+      ['PromptPart', 'data'],
+      ['PromptPart', 'uri'],
+      ['PromptPart', 'size'],
+    ] as const) {
+      expect(queueFieldSignature(sessionTypeDefs, parent, field)).toBe(
+        queueFieldSignature(contract, parent, field),
+      );
+    }
+  });
+
+  it('Session.queuedPrompts 与 queuedPrompt Query 双向同现', () => {
+    expect(queueFieldSignature(contract, 'Session', 'queuedPrompts')).toBe(
+      queueFieldSignature(sessionTypeDefs, 'Session', 'queuedPrompts'),
+    );
+    expect(queueFieldSignature(contract, 'Query', 'queuedPrompt')).toBe(
+      queueFieldSignature(sessionTypeDefs, 'Query', 'queuedPrompt'),
+    );
+  });
+
+  it('5 个队列 Mutation 签名逐字一致', () => {
+    for (const name of [
+      'enqueueSessionPrompt',
+      'updateQueuedPrompt',
+      'removeQueuedPrompt',
+      'steerSession',
+      'dispatchQueuedPrompt',
+    ]) {
+      expect(queueFieldSignature(sessionTypeDefs, 'Mutation', name)).toBe(
+        queueFieldSignature(contract, 'Mutation', name),
+      );
+    }
+  });
+
+  it('Mongoose SessionQueuedPrompt enumValues 与契约三方一致', async () => {
+    const { SessionQueuedPrompt } = await import('../../models/session-queued-prompt.js');
+    expect((SessionQueuedPrompt.schema.path('mode') as any).enumValues).toEqual(
+      queueEnumValues(contract, 'QueuedPromptMode'),
+    );
+    expect((SessionQueuedPrompt.schema.path('status') as any).enumValues).toEqual(
+      queueEnumValues(contract, 'QueuedPromptStatus'),
+    );
+  });
+});
