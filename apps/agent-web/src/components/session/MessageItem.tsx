@@ -13,6 +13,10 @@ interface AcpMessage {
   type: string;
   content: string | Record<string, unknown>;
   metadata: string | null;
+  /** 该 input 消息执行前创建的轮次快照 id（其余消息为 null） */
+  checkpointId?: string | null;
+  /** 已被「回滚代码与对话」标记折叠 */
+  reverted?: boolean;
   createdAt: string;
 }
 
@@ -28,9 +32,11 @@ interface MessageItemProps {
   message: AcpMessage;
   /** 非文本内容块的有序片段（由 MessageList 合并 chunk 后传入） */
   segments?: MessageSegment[];
+  /** 「回滚到此轮次」入口（仅带 checkpointId 的用户消息渲染） */
+  onRevertTurn?: (message: AcpMessage) => void;
 }
 
-export default function MessageItem({ message, segments }: MessageItemProps) {
+export default function MessageItem({ message, segments, onRevertTurn }: MessageItemProps) {
   const isUser = message.direction === 'input';
   const [zoomImage, setZoomImage] = useState<string | null>(null);
   // 多片段历史（裁决 16）：metadata.parts 提取图片片段（text 片段已并入 content 渲染）
@@ -220,6 +226,20 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
     </>
   );
 
+  // 带快照的用户消息展示「回滚到此轮次」入口；无快照消息（历史消息/非 Git 会话）零入口
+  const showRevertAction = isUser && Boolean(message.checkpointId) && Boolean(onRevertTurn);
+  const renderRevertAction = () => (
+    showRevertAction ? (
+      <div className="mt-1 flex justify-end" data-testid="user-message-actions">
+        <MessageActions
+          content={displayContent}
+          showCopy={false}
+          onRevertTurn={() => onRevertTurn?.(message)}
+        />
+      </div>
+    ) : null
+  );
+
   return (
     <div className={`group flex ${isUser ? 'justify-end' : 'justify-start'}`} data-testid="message-row">
       {isUserPill ? (
@@ -234,6 +254,7 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
           <div className="mt-1.5 text-right text-xs tabular-nums text-muted-foreground">
             {timeLabel}
           </div>
+          {renderRevertAction()}
         </div>
       ) : (
         <div
@@ -284,6 +305,7 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
               {timeLabel}
             </div>
           )}
+          {renderRevertAction()}
         </div>
       )}
       {zoomImage && (

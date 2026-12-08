@@ -21,6 +21,7 @@ import ReadCard from './ReadCard';
 import FetchCard from './FetchCard';
 import CompactionCard from './CompactionCard';
 import NoticeCard from './NoticeCard';
+import RevertedBlock from './RevertedBlock';
 import PlanCard from './PlanCard';
 import PlanFloatingCard from './PlanFloatingCard';
 import ScrollToBottomButton from './ScrollToBottomButton';
@@ -121,6 +122,8 @@ interface MessageListProps {
   onOpenSubagentTree?: () => void;
   /** 交互卡「来自子会话」跳转 */
   onInteractionOpenSubagent?: (subagentId: string) => void;
+  /** 带轮次快照的用户消息「回滚到此轮次」入口 */
+  onRevertTurn?: (message: AcpMessage) => void;
 }
 
 const BOTTOM_THRESHOLD = 24;
@@ -129,7 +132,7 @@ function distanceToBottom(element: HTMLElement): number {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
 }
 
-export default function MessageList({ messages, plans = [], hasMore, onLoadMore, loadingMore, sseLoading, sseError, interactions = [], onInteractionResponded, subagentNodes = [], currentSubagentId = null, onSubagentDrilldown, onOpenSubagentTree, onInteractionOpenSubagent }: MessageListProps) {
+export default function MessageList({ messages, plans = [], hasMore, onLoadMore, loadingMore, sseLoading, sseError, interactions = [], onInteractionResponded, subagentNodes = [], currentSubagentId = null, onSubagentDrilldown, onOpenSubagentTree, onInteractionOpenSubagent, onRevertTurn }: MessageListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollStateRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -311,11 +314,22 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
 
   // 时间线合并（裁决 3）：消息组按首条消息 createdAt 与交互项稳定归并；
   // 同刻「消息组在前、交互在后」固定 tie-break，避免轮询刷新时跳动。
+  // 连续 reverted 消息段折叠为「已回滚 N 条消息」区块（含目标轮次 input；历史不删除）。
   const timelineItems = useMemo(() => {
+    type TimelineGroup = ReturnType<typeof groupMessages>[number];
     type TimelineItem =
-      | { type: 'group'; group: ReturnType<typeof groupMessages>[number]; createdAt: string }
+      | { type: 'group'; group: TimelineGroup; createdAt: string }
       | { type: 'interaction'; interaction: SessionInteractionData; createdAt: string }
       | { type: 'terminal'; terminalId: string; createdAt: string };
+    type RevertedItem = {
+      type: 'reverted';
+      key: string;
+      groups: TimelineGroup[];
+      interactions: SessionInteractionData[];
+      terminals: string[];
+      count: number;
+      createdAt: string;
+    };
     const items: TimelineItem[] = groups.map((group) => ({
       type: 'group' as const,
       group,
@@ -335,7 +349,47 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
       if (a.type === b.type) return 0;
       return rank[a.type] - rank[b.type];
     });
-    return items;
+
+    const merged: Array<TimelineItem | RevertedItem> = [];
+    let run: RevertedItem | null = null;
+    const flush = () => {
+      if (run) {
+        merged.push(run);
+        run = null;
+      }
+    };
+    for (const item of items) {
+      const reverted = item.type === 'group'
+        && item.group.messages.length > 0
+        && item.group.messages.every((message) => message.reverted === true);
+      if (reverted) {
+        const group = (item as Extract<TimelineItem, { type: 'group' }>).group;
+        if (!run) {
+          run = {
+            type: 'reverted',
+            key: `reverted-${group.messages[0]?.id ?? 'unknown'}`,
+            groups: [],
+            interactions: [],
+            terminals: [],
+            count: 0,
+            createdAt: item.createdAt,
+          };
+        }
+        run.groups.push(group);
+        run.count += group.messages.length;
+        continue;
+      }
+      if (run && item.type !== 'group') {
+        // 回滚区间内的交互/终端条目一并折叠，避免残留孤立条目
+        if (item.type === 'interaction') run.interactions.push(item.interaction);
+        else run.terminals.push(item.terminalId);
+        continue;
+      }
+      flush();
+      merged.push(item);
+    }
+    flush();
+    return merged;
   }, [groups, interactions, standaloneTerminals]);
 
   // 工具调用视图模型合并：同一 toolCallId 的全部消息合并后统一传给四个卡片
@@ -392,6 +446,8 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
   // Extract the last plan group for floating display
   // Auto-expand logic: expand the last expandable group, allow user override
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
+  /** 「已回滚」折叠区块展开态（不随最新分组自动展开） */
+  const [revertedExpanded, setRevertedExpanded] = useState<Record<string, boolean>>({});
   const prevLastExpandableRef = useRef<string | null>(null);
 
   const lastExpandableGroup = useMemo(() => {
@@ -529,6 +585,7 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                       content: mergeMessageChunks(group.messages),
                     }}
                     segments={mergeMessageSegments(group.messages)}
+                    onRevertTurn={onRevertTurn}
                   />
                 );
               case 'sub_agent':
@@ -591,6 +648,35 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                 ));
             }
   };
+
+  /** 交互卡（交互态与回滚折叠区块共用同一渲染） */
+  const renderInteraction = (interaction: SessionInteractionData) => (
+    <InteractionCard
+      key={`interaction-${interaction.interactionId}`}
+      interaction={interaction}
+      onResponded={onInteractionResponded}
+      subagentName={
+        interaction.subagentId
+          ? (() => {
+              const sourceNode = subagentNodes.find(
+                (node) => node.subagentId === interaction.subagentId,
+              );
+              return sourceNode
+                ? getSubagentDisplayName(
+                    sourceNode,
+                    subagentOrdinals.get(sourceNode.subagentId) ?? 1,
+                  )
+                : null;
+            })()
+          : null
+      }
+      onOpenSubagent={onInteractionOpenSubagent}
+    />
+  );
+
+  const renderTerminal = (terminalId: string) => (
+    <SessionTerminalCard key={`terminal-${terminalId}`} terminalId={terminalId} />
+  );
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -668,35 +754,29 @@ export default function MessageList({ messages, plans = [], hasMore, onLoadMore,
                 </button>
               </div>
             )}
-            {timelineItems.map((item) =>
-              item.type === 'interaction' ? (
-                <InteractionCard
-                  key={`interaction-${item.interaction.interactionId}`}
-                  interaction={item.interaction}
-                  onResponded={onInteractionResponded}
-                  subagentName={
-                    item.interaction.subagentId
-                      ? (() => {
-                          const sourceNode = subagentNodes.find(
-                            (node) => node.subagentId === item.interaction.subagentId,
-                          );
-                          return sourceNode
-                            ? getSubagentDisplayName(
-                                sourceNode,
-                                subagentOrdinals.get(sourceNode.subagentId) ?? 1,
-                              )
-                            : null;
-                        })()
-                      : null
-                  }
-                  onOpenSubagent={onInteractionOpenSubagent}
-                />
-              ) : item.type === 'terminal' ? (
-                <SessionTerminalCard key={`terminal-${item.terminalId}`} terminalId={item.terminalId} />
-              ) : (
-                renderGroup(item.group)
-              ),
-            )}
+            {timelineItems.map((item) => {
+              if (item.type === 'reverted') {
+                return (
+                  <RevertedBlock
+                    key={item.key}
+                    count={item.count}
+                    expanded={revertedExpanded[item.key] ?? false}
+                    onExpandedChange={(next) => {
+                      setRevertedExpanded((prev) => ({ ...prev, [item.key]: next }));
+                    }}
+                  >
+                    <div className="space-y-4" data-testid="reverted-block-groups">
+                      {item.groups.map((group) => renderGroup(group))}
+                      {item.interactions.map((interaction) => renderInteraction(interaction))}
+                      {item.terminals.map((terminalId) => renderTerminal(terminalId))}
+                    </div>
+                  </RevertedBlock>
+                );
+              }
+              if (item.type === 'interaction') return renderInteraction(item.interaction);
+              if (item.type === 'terminal') return renderTerminal(item.terminalId);
+              return renderGroup(item.group);
+            })}
           </>
         )}
         <div ref={messagesEndRef} />

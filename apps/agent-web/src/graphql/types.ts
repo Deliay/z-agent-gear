@@ -881,6 +881,10 @@ export interface AcpMessageData {
   subagentId?: string | null
   /** 归属节点层级路径（根→自身）；主会话流为 [] */
   subagentPath?: string[]
+  /** 该 input 消息执行前创建的轮次快照 id（其余消息为 null） */
+  checkpointId?: string | null
+  /** 已被「回滚代码与对话」标记折叠 */
+  reverted?: boolean
   createdAt: string
 }
 
@@ -1071,6 +1075,21 @@ export interface UpdateSessionTitleMutation {
 
 export interface SendSessionMessageMutation {
   sendSessionMessage: AcpMessageData
+}
+
+/** 回滚到指定轮次快照（contracts/agent-session.graphql RevertCheckpointPayload） */
+export interface RevertSessionToCheckpointMutation {
+  revertSessionToCheckpoint: {
+    success: boolean
+    preRevertCheckpointId: string | null
+    restoredPromptText: string | null
+    error: string | null
+  }
+}
+
+/** 撤销回滚（仅 CODE_ONLY 的 pre-revert 保护快照） */
+export interface UndoCheckpointRevertMutation {
+  undoCheckpointRevert: boolean
 }
 
 export interface ResumeSessionMutation {

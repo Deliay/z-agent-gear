@@ -84,6 +84,16 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const composerParts = composer.parts;
   const imageBlocked = capabilities?.isBlocked('prompt.image') ?? false;
 
+  // 外部回填（回滚代码与对话）：一次性消费 refill 载荷，写入输入框并保留既有草稿持久化口径
+  const refill = composer.refill;
+  const clearRefill = composer.clearRefill;
+  useEffect(() => {
+    if (!refill) return;
+    inputRef.current = refill.text;
+    setInput(refill.text);
+    clearRefill();
+  }, [refill, clearRefill]);
+
   // 供异步提交回包时判断「提交后是否已有新草稿」（同步更新，避免 setState 滞后）
   useEffect(() => {
     inputRef.current = input;

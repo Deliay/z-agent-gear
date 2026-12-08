@@ -8,6 +8,10 @@ export interface AcpMessage {
   type: string;
   content: string | Record<string, unknown>;
   metadata: string | null;
+  /** 该 input 消息执行前创建的轮次快照 id（其余消息为 null） */
+  checkpointId?: string | null;
+  /** 已被「回滚代码与对话」标记折叠（含目标轮次 input；不物理删除） */
+  reverted?: boolean;
   createdAt: string;
 }
 

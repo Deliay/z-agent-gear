@@ -177,3 +177,42 @@ describe('MessageItem 纯非文本内容块', () => {
     expect(screen.queryByRole('button', { name: '复制纯文本' })).toBeNull();
   });
 });
+
+describe('MessageItem 轮次快照回滚入口（#721）', () => {
+  const userMessage = {
+    id: 'u-1',
+    sessionId: 'sess-1',
+    direction: 'input',
+    type: 'text',
+    content: '把按钮改成蓝色',
+    metadata: null,
+    createdAt: '2026-12-08T10:00:00.000Z',
+  };
+
+  it('T-CKW1 用户消息带 checkpointId 时展示「回滚到此轮次」入口', () => {
+    const onRevertTurn = vi.fn();
+    render(
+      <MessageItem
+        message={{ ...userMessage, checkpointId: 'ck-1' }}
+        onRevertTurn={onRevertTurn}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('message-revert-turn'));
+    expect(onRevertTurn).toHaveBeenCalledWith(expect.objectContaining({ id: 'u-1', checkpointId: 'ck-1' }));
+  });
+
+  it('T-CKW1 无快照的历史消息与助手消息零入口', () => {
+    const onRevertTurn = vi.fn();
+    const { rerender } = render(<MessageItem message={userMessage} onRevertTurn={onRevertTurn} />);
+    expect(screen.queryByTestId('message-revert-turn')).toBeNull();
+
+    rerender(
+      <MessageItem
+        message={{ ...userMessage, id: 'a-1', direction: 'output', checkpointId: 'ck-1' }}
+        onRevertTurn={onRevertTurn}
+      />,
+    );
+    expect(screen.queryByTestId('message-revert-turn')).toBeNull();
+  });
+});

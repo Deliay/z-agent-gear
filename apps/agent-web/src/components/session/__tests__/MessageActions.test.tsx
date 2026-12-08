@@ -71,4 +71,19 @@ describe('MessageActions', () => {
       expect(toast.error).toHaveBeenCalledWith('没有可复制的内容');
     });
   });
+
+  it('T-MA6 should render the revert-to-turn entry when onRevertTurn is provided', () => {
+    const onRevertTurn = vi.fn();
+    render(<MessageActions content="问题" showCopy={false} onRevertTurn={onRevertTurn} />);
+
+    fireEvent.click(screen.getByTestId('message-revert-turn'));
+
+    expect(onRevertTurn).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: '复制 Markdown' })).toBeNull();
+  });
+
+  it('T-MA7 should not render the revert entry without onRevertTurn', () => {
+    render(<MessageActions content="回复" />);
+    expect(screen.queryByTestId('message-revert-turn')).toBeNull();
+  });
 });

@@ -69,6 +69,9 @@ export function useSessionStream({
             // 待发队列事件由会话视图（SessionView + stores/session-queue）消费；
             // 节点活动摘要不渲染队列条，避免形成「已支持」的假象。
             break;
+          case 'checkpoint:changed':
+            // 轮次快照/回滚事件由会话视图（SessionView）消费；节点活动摘要不渲染回滚区块。
+            break;
           case 'heartbeat':
             // Keep-alive, no action needed
             break;

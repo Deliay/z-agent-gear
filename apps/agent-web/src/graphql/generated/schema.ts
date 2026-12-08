@@ -27,12 +27,14 @@ export type AcpCapability = {
 
 export type AcpMessage = {
   __typename?: 'AcpMessage';
+  checkpointId?: Maybe<Scalars['ID']['output']>;
   content: Scalars['JSON']['output'];
   createdAt: Scalars['String']['output'];
   direction: AcpMessageDirection;
   id: Scalars['ID']['output'];
   messageId?: Maybe<Scalars['String']['output']>;
   metadata?: Maybe<Scalars['String']['output']>;
+  reverted: Scalars['Boolean']['output'];
   sessionId: Scalars['ID']['output'];
   subagentId?: Maybe<Scalars['String']['output']>;
   subagentPath: Array<Scalars['String']['output']>;
@@ -337,6 +339,33 @@ export type CancelSessionTerminalPayload = {
   message?: Maybe<Scalars['String']['output']>;
   success: Scalars['Boolean']['output'];
   terminal?: Maybe<SessionTerminal>;
+};
+
+export type CheckpointFileChangeType =
+  | 'added'
+  | 'deleted'
+  | 'modified';
+
+export type CheckpointRevertFile = {
+  __typename?: 'CheckpointRevertFile';
+  changeType: CheckpointFileChangeType;
+  path: Scalars['String']['output'];
+};
+
+export type CheckpointRevertMode =
+  | 'CODE_AND_CONVERSATION'
+  | 'CODE_ONLY';
+
+export type CheckpointRevertPreview = {
+  __typename?: 'CheckpointRevertPreview';
+  addedCount: Scalars['Int']['output'];
+  commitsSince: Scalars['Int']['output'];
+  deletedCount: Scalars['Int']['output'];
+  files: Array<CheckpointRevertFile>;
+  headAdvanced: Scalars['Boolean']['output'];
+  modifiedCount: Scalars['Int']['output'];
+  partial: Scalars['Boolean']['output'];
+  skippedPaths: Array<Scalars['String']['output']>;
 };
 
 export type CloudHost = {
@@ -1601,6 +1630,7 @@ export type Mutation = {
   resumeSession: ResumeSessionPayload;
   retryCloudHostSetupOperation: CloudHostSetupOperation;
   retryCloudStorageArchive: CloudStorage;
+  revertSessionToCheckpoint: RevertCheckpointPayload;
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
   sendSessionMessage: AcpMessage;
@@ -1625,6 +1655,7 @@ export type Mutation = {
   unbindExternalLogin: Scalars['Boolean']['output'];
   unbindGitHubAccount: Scalars['Boolean']['output'];
   unbindMcpServer: Scalars['Boolean']['output'];
+  undoCheckpointRevert: Scalars['Boolean']['output'];
   updateCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   /** 保存当前成员的提交人设置；非法输入返回白名单错误文案 */
   updateCommitSettings: CommitSettings;
@@ -2223,6 +2254,13 @@ export type MutationRetryCloudStorageArchiveArgs = {
 };
 
 
+export type MutationRevertSessionToCheckpointArgs = {
+  checkpointId: Scalars['ID']['input'];
+  mode: CheckpointRevertMode;
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type MutationRevokeMcpProxyKeyArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2364,6 +2402,12 @@ export type MutationUnbindGitHubAccountArgs = {
 
 export type MutationUnbindMcpServerArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationUndoCheckpointRevertArgs = {
+  preRevertCheckpointId: Scalars['ID']['input'];
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -2674,6 +2718,7 @@ export type Query = {
   pendingExternalLoginInfo?: Maybe<PendingExternalLoginInfo>;
   /** 当前账户对应的个人租户绑定的全部 GitHub 帐号（「导入Github帐号信息」弹窗数据源） */
   personalGithubAccounts: Array<GitHubAccount>;
+  previewCheckpointRevert: CheckpointRevertPreview;
   providerModelOptions: Array<ProviderModelOption>;
   providers: Array<Provider>;
   queuedPrompt?: Maybe<QueuedPrompt>;
@@ -2684,6 +2729,7 @@ export type Query = {
   repoWorkflowTemplates: Array<RepoWorkflowTemplate>;
   searchAccounts: Array<AccountSummary>;
   session?: Maybe<Session>;
+  sessionCheckpoints: Array<SessionCheckpoint>;
   sessionFileContent: SessionFileContent;
   sessionInteractions: Array<SessionInteraction>;
   sessionMessages: Array<AcpMessage>;
@@ -2903,6 +2949,12 @@ export type QueryPendingExternalLoginInfoArgs = {
 };
 
 
+export type QueryPreviewCheckpointRevertArgs = {
+  checkpointId: Scalars['ID']['input'];
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type QueryProviderModelOptionsArgs = {
   providerId: Scalars['ID']['input'];
 };
@@ -2944,6 +2996,11 @@ export type QuerySearchAccountsArgs = {
 
 export type QuerySessionArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type QuerySessionCheckpointsArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3158,6 +3215,14 @@ export type ResumeSessionPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+export type RevertCheckpointPayload = {
+  __typename?: 'RevertCheckpointPayload';
+  error?: Maybe<Scalars['String']['output']>;
+  preRevertCheckpointId?: Maybe<Scalars['ID']['output']>;
+  restoredPromptText?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
 export type Session = {
   __typename?: 'Session';
   acpServerType: AcpServerType;
@@ -3201,6 +3266,24 @@ export type Session = {
   workgroupMemberId?: Maybe<Scalars['ID']['output']>;
   worktreeBranch?: Maybe<Scalars['String']['output']>;
   worktreePath?: Maybe<Scalars['String']['output']>;
+};
+
+export type SessionCheckpoint = {
+  __typename?: 'SessionCheckpoint';
+  baseHeadSha?: Maybe<Scalars['String']['output']>;
+  changedFilesCount: Scalars['Int']['output'];
+  commitSha: Scalars['String']['output'];
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  isPreRevert: Scalars['Boolean']['output'];
+  partial: Scalars['Boolean']['output'];
+  revertMode?: Maybe<CheckpointRevertMode>;
+  sessionId: Scalars['ID']['output'];
+  skippedPaths: Array<Scalars['String']['output']>;
+  treeSha: Scalars['String']['output'];
+  turnMessageId?: Maybe<Scalars['ID']['output']>;
+  turnSeq: Scalars['Int']['output'];
+  undoneAt?: Maybe<Scalars['String']['output']>;
 };
 
 export type SessionConfigOption = {
