@@ -50,6 +50,7 @@ import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { sessionService } from './session.js';
 import { resolveSessionWorkspaceByDoc } from './session-workspace.js';
+import { getWorkspaceContext } from './workspace-context.js';
 import { sessionQueueService } from './session-queue.js';
 import {
   SessionQueueDispatcher,
@@ -246,19 +247,38 @@ describe('SessionQueueDispatcher（T-PQD1~8）', () => {
     vi.mocked(Session.findById).mockReturnValue(
       detachedSession(sessionDoc({ workspaceId: oid('ws-1') })) as never,
     );
-    vi.mocked(resolveSessionWorkspaceByDoc).mockResolvedValue({
+    const workspace = {
       id: 'ws-1',
       tenantId: 'tenant-1',
-      type: 'normal',
-      role: 'developer',
+      type: 'normal' as const,
+      role: 'developer' as const,
       readOnly: false,
       globalWorkspaceId: 'ws-global',
-    } as never);
+    };
+    vi.mocked(resolveSessionWorkspaceByDoc).mockResolvedValue(workspace as never);
+    // 关键回归：可写判定必须看到会话工作区上下文（移除 runWithWorkspace 包裹即失败）
+    vi.mocked(sessionService.assertSessionWritable).mockImplementation(async () => {
+      expect(getWorkspaceContext()).toEqual(workspace);
+    });
     vi.mocked(SessionQueuedPrompt.findOneAndUpdate).mockReturnValueOnce(claimQuery(claimDoc()) as never);
 
     const claimed = await dispatcher.tryDispatch('sess-1', 'idle');
     expect(claimed).toBeTruthy();
     expect(sessionService.assertSessionWritable).toHaveBeenCalledWith('sess-1', 'user-1');
+    // runWithWorkspace 只在判定/下发异步链内生效，退出后不残留
+    expect(getWorkspaceContext()).toBeUndefined();
+    expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-PQG4c: 无 workspaceId 存量会话保持 {userId} 口径（不注入工作区上下文）', async () => {
+    vi.mocked(Session.findById).mockReturnValue(detachedSession(sessionDoc({ workspaceId: null })) as never);
+    vi.mocked(resolveSessionWorkspaceByDoc).mockResolvedValue(undefined as never);
+    vi.mocked(sessionService.assertSessionWritable).mockImplementation(async () => {
+      expect(getWorkspaceContext()).toBeUndefined();
+    });
+    vi.mocked(SessionQueuedPrompt.findOneAndUpdate).mockReturnValueOnce(claimQuery(claimDoc()) as never);
+
+    await dispatcher.tryDispatch('sess-1', 'idle');
     expect(sessionService.addMessage).toHaveBeenCalledTimes(1);
   });
 

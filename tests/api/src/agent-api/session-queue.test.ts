@@ -520,6 +520,12 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     expect(removed.data.removeQueuedPrompt).toBe(true);
     const session = await getSessionQueue(token, sessionId);
     expect(session.queuedPrompts).toHaveLength(0);
+    if (HAS_MONGO) {
+      // 留存审计：软取消不物理删除（CANCELLED 随会话留存）
+      const db = await mongoDb();
+      const doc = await db!.collection('sessionqueuedprompts').findOne({ _id: oid(queuedPromptId) });
+      expect(doc).toMatchObject({ status: 'CANCELLED' });
+    }
 
     const again = await gql(REMOVE_QUEUED, { sessionId, queuedPromptId }, token);
     expect(again.errors?.[0]?.message).toBe('queued prompt not found or already dispatched');
@@ -838,26 +844,45 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     fake.stop();
   }, 60_000);
 
-  it('API-PQ18: 并发竞态守恒（认领 vs 删除恰一方成功；并发双触发只发一条）', async () => {
+  it.skipIf(!HAS_MONGO)('API-PQ18: 并发竞态守恒（同项认领 vs 删除恰一方成功；并发双触发只发一条，需 MONGODB_URI）', async () => {
     const { fake, sessionId } = await freshSession();
-    await fake.goRunning(sessionId);
-    const enqueued = await gql(ENQUEUE, { sessionId, content: '竞态项' }, token);
-    const queuedPromptId = enqueued.data.enqueueSessionPrompt.id as string;
+    // 预置 PENDING 队首（idling 下直接构造，避免空闲态入队后置派发干扰）
+    const targetId = await seedQueuedPrompt(sessionId, { status: 'PENDING', content: '竞态项' });
 
-    const [removeResult, dispatchResult, enqueueResult] = await Promise.all([
-      gql(REMOVE_QUEUED, { sessionId, queuedPromptId }, token),
+    const [dispatchResult, removeResult] = await Promise.all([
       gql(DISPATCH_QUEUED, { sessionId }, token),
-      gql(ENQUEUE, { sessionId, content: '并发入队' }, token),
+      gql(REMOVE_QUEUED, { sessionId, queuedPromptId: targetId }, token),
     ]);
-    expect(enqueueResult.errors).toBeUndefined();
-    // 认领与删除互斥：删除成功则派发 null；派发成功则删除 NOT_FOUND（或反之）
-    const removed = removeResult.data?.removeQueuedPrompt === true;
-    const dispatchFailedCode = removeResult.errors?.[0]?.extensions?.code;
-    expect(removed || dispatchFailedCode === 'QUEUED_PROMPT_NOT_FOUND').toBe(true);
     expect(dispatchResult.errors).toBeUndefined();
-    expect(fake.messages.length).toBeLessThanOrEqual(1);
+    const removed = removeResult.data?.removeQueuedPrompt === true;
+    const removeNotFound = removeResult.errors?.[0]?.extensions?.code === 'QUEUED_PROMPT_NOT_FOUND';
+    const claimed = dispatchResult.data?.dispatchQueuedPrompt?.id === targetId;
+    // 同项恰一方成功：认领成功 ⇔ 删除 NOT_FOUND；删除成功 ⇔ 派发 null
+    expect((claimed && removeNotFound) || (removed && dispatchResult.data?.dispatchQueuedPrompt === null)).toBe(true);
+    expect(fake.messages).toHaveLength(claimed ? 1 : 0);
+
+    // 清空残留（若有）并经历一个「无待发项」的空闲轮次，确保在途门控已解除
+    await fake.goRunning(sessionId);
+    await fake.goIdle(sessionId);
+    await sleep(300);
+    await fake.goRunning(sessionId);
+    await fake.goIdle(sessionId);
+
+    // 并发双触发派发：仅一条被认领并下发，另一条幂等 null / CAS 放弃
+    const doubleId = await seedQueuedPrompt(sessionId, { status: 'PENDING', content: '双触发' });
+    const before = fake.messages.length;
+    const [a, b] = await Promise.all([
+      gql(DISPATCH_QUEUED, { sessionId }, token),
+      gql(DISPATCH_QUEUED, { sessionId }, token),
+    ]);
+    expect(a.errors).toBeUndefined();
+    expect(b.errors).toBeUndefined();
+    const claims = [a, b].filter((res) => res.data?.dispatchQueuedPrompt?.id === doubleId);
+    expect(claims).toHaveLength(1);
+    await waitFor(() => (fake.messages.length > before ? fake.messages[before] : undefined), 15000, 'single concurrent dispatch');
+    expect(JSON.stringify(fake.messages[before].message)).toContain('双触发');
     fake.stop();
-  }, 60_000);
+  }, 90_000);
 
   // ----- 4.5 权限与边界 ----------------------------------------------------
 
@@ -875,28 +900,71 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
 
     const otherDispatch = await gql(DISPATCH_QUEUED, { sessionId }, otherToken);
     expect(otherDispatch.errors?.[0]?.message).toBe('Session not found');
+
+    // 全部写/读入口一律不泄露存在性
+    const anyId = '507f1f77bcf86cd799439011';
+    for (const res of [
+      await gql(UPDATE_QUEUED, { sessionId, queuedPromptId: anyId, content: 'B 想编辑' }, otherToken),
+      await gql(REMOVE_QUEUED, { sessionId, queuedPromptId: anyId }, otherToken),
+      await gql(STEER, { sessionId, content: 'B 想纠偏' }, otherToken),
+      await gql(STEER, { sessionId, queuedPromptId: anyId }, otherToken),
+      await gql(QUEUED_PROMPT_ONE, { sessionId, queuedPromptId: anyId }, otherToken),
+    ]) {
+      expect(res.errors?.[0]?.message).toBe('Session not found');
+    }
     fake.stop();
   }, 60_000);
 
-  it.skipIf(!HAS_MONGO)('API-PQ20: 只读六场景（控制器缺失）队列写照拒 session is ended，读路径放行（需 MONGODB_URI）', async () => {
-    const { fake, sessionId } = await freshSession();
-    await fake.goRunning(sessionId);
-    await gql(ENQUEUE, { sessionId, content: '只读前' }, token);
-
+  it.skipIf(!HAS_MONGO)('API-PQ20: 只读六场景队列写照拒 session is ended，读路径放行（需 MONGODB_URI）', async () => {
+    // 本用例覆盖可直插构造的两类：CONTROLLER_MISSING / WORKSPACE_MISSING。
+    // 其余四类（CLOUD_HOST_DESTROYED / WORKGROUP_MEMBER_DESTROYED / WORKGROUP_MEMBER_FAILED /
+    // WORKGROUP_ARCHIVED）的只读判定由既有 `session-readonly.test.ts` 矩阵用例逐场景覆盖；
+    // 队列写入口与 sendSessionMessage/cancelGeneration 共享同一 `assertControllerWritable`
+    // （claim：session-queue.ts assertWritable → sessionService.assertSessionWritable），故无需重复造云电脑/工作组夹具。
     const db = await mongoDb();
-    await db!.collection('controllers').deleteOne({ _id: oid(fake.controllerId) });
+    const scenarios: Array<{
+      reason: 'CONTROLLER_MISSING' | 'WORKSPACE_MISSING';
+      prepare: (sessionId: string, controllerId: string) => Promise<void>;
+    }> = [
+      {
+        reason: 'CONTROLLER_MISSING',
+        prepare: async (_sessionId, controllerId) => {
+          await db!.collection('controllers').deleteOne({ _id: oid(controllerId) });
+        },
+      },
+      {
+        reason: 'WORKSPACE_MISSING',
+        prepare: async (_sessionId, controllerId) => {
+          await db!.collection('controllerworkspaces').deleteMany({ controllerId: oid(controllerId) });
+        },
+      },
+    ];
 
-    const enqueue = await gql(ENQUEUE, { sessionId, content: '只读后' }, token);
-    expect(enqueue.errors?.[0]?.message).toBe('session is ended');
+    for (const scenario of scenarios) {
+      const { fake, sessionId } = await freshSession();
+      await fake.goRunning(sessionId);
+      await gql(ENQUEUE, { sessionId, content: `只读前-${scenario.reason}` }, token);
 
-    const update = await gql(UPDATE_QUEUED, { sessionId, queuedPromptId: '000000000000000000000000', content: 'x' }, token);
-    expect(update.errors?.[0]?.message).toBe('session is ended');
+      await scenario.prepare(sessionId, fake.controllerId);
+      const anyId = '000000000000000000000000';
+      const rejected = [
+        await gql(ENQUEUE, { sessionId, content: '只读后' }, token),
+        await gql(UPDATE_QUEUED, { sessionId, queuedPromptId: anyId, content: 'x' }, token),
+        await gql(REMOVE_QUEUED, { sessionId, queuedPromptId: anyId }, token),
+        await gql(STEER, { sessionId, content: '只读纠偏' }, token),
+        await gql(STEER, { sessionId, queuedPromptId: anyId }, token),
+        await gql(DISPATCH_QUEUED, { sessionId }, token),
+      ];
+      for (const res of rejected) {
+        expect(res.errors?.[0]?.message).toBe('session is ended');
+      }
 
-    const session = await getSessionQueue(token, sessionId);
-    expect(session.readOnlyReason).toBe('CONTROLLER_MISSING');
-    expect(Array.isArray(session.queuedPrompts)).toBe(true);
-    fake.stop();
-  }, 60_000);
+      const session = await getSessionQueue(token, sessionId);
+      expect(session.readOnlyReason).toBe(scenario.reason);
+      expect(Array.isArray(session.queuedPrompts)).toBe(true);
+      fake.stop();
+    }
+  }, 120_000);
 
   it.skipIf(!HAS_MONGO)('API-PQ21: 删除会话级联清理队列项（需 MONGODB_URI）', async () => {
     const { fake, sessionId } = await freshSession();
@@ -1015,7 +1083,9 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
 
   // ----- 4.7 中断恢复与多租户上下文 ---------------------------------------
 
-  it('API-PQ26: resume 恢复后绝不自动派发 PENDING（仅滞留复查）', async () => {
+  it('API-PQ26: resume 恢复后绝不自动派发 PENDING；DISPATCHING 滞留经读路径复查立即可见（MONGODB_URI 缺失即失败）', async () => {
+    const db = await mongoDb();
+    if (!db) throw new Error('API-PQ26 requires MONGODB_URI (核心用例不允许 skip)');
     const { fake, sessionId } = await freshSession();
     await fake.goRunning(sessionId);
     const enqueued = await gql(ENQUEUE, { sessionId, content: '恢复后手动' }, token);
@@ -1023,10 +1093,32 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     await gql(CLOSE_SESSION, { id: sessionId }, token);
     await waitForStatus(token, sessionId, 'ended');
 
+    // F6 变体 A：DISPATCHING 滞留 + acpmessages 幂等键命中 → 补删（视为已派发）
+    const delivered = await seedQueuedPrompt(sessionId, {
+      status: 'DISPATCHING',
+      content: '已落库滞留',
+      updatedAt: new Date(Date.now() - 120_000),
+    });
+    await db.collection('acpmessages').insertOne({
+      sessionId: oid(sessionId),
+      direction: 'input',
+      type: 'text',
+      content: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '已落库滞留' } },
+      metadata: JSON.stringify({ parts: [{ type: 'text', text: '已落库滞留' }], queuedPromptId: delivered }),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    // F6 变体 B：DISPATCHING 滞留无幂等键 → 回退 PENDING（attempts+1）
+    const rolledBack = await seedQueuedPrompt(sessionId, {
+      status: 'DISPATCHING',
+      attempts: 0,
+      content: '未落库滞留',
+      updatedAt: new Date(Date.now() - 120_000),
+    });
+
     fake.client.once('acp:resume', (payload: { requestId: string }) => {
       fake.client.emit('acp:resume:result', { requestId: payload.requestId, sessionId, success: true });
     });
-    fake.client.on('acp:message', () => { /* 记录即可 */ });
     const before = fake.messages.length;
 
     const resumed = await gql(RESUME_SESSION, { id: sessionId }, token);
@@ -1037,14 +1129,27 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     // 恢复完成至 idle 全程零自动派发（PRD 功能点 5）
     await sleep(1500);
     expect(fake.messages).toHaveLength(before);
-    const session = await getSessionQueue(token, sessionId);
-    expect(session.queuedPrompts).toHaveLength(1);
 
-    // 显式「继续发送」才派发
+    // 读路径立即可见滞留复查结果：A 补删、B 回退 PENDING、原 PENDING 保持
+    const session = await getSessionQueue(token, sessionId);
+    const ids = session.queuedPrompts.map((item: any) => item.id);
+    expect(ids).not.toContain(delivered);
+    expect(ids).toContain(rolledBack);
+    expect(session.queuedPrompts.find((item: any) => item.id === rolledBack)).toMatchObject({
+      status: 'PENDING',
+    });
+    expect(session.queuedPrompts).toHaveLength(2);
+    const deliveredDoc = await db.collection('sessionqueuedprompts').findOne({ _id: oid(delivered) });
+    expect(deliveredDoc).toBeNull();
+    const rolledDoc = await db.collection('sessionqueuedprompts').findOne({ _id: oid(rolledBack) });
+    expect(rolledDoc).toMatchObject({ status: 'PENDING', attempts: 1 });
+
+    // 显式「继续发送」才派发一条
     await gql(DISPATCH_QUEUED, { sessionId }, token);
     await waitFor(() => (fake.messages.length > before ? fake.messages[before] : undefined), 15000, 'manual dispatch after resume');
+    expect(fake.messages).toHaveLength(before + 1);
     fake.stop();
-  }, 90_000);
+  }, 120_000);
 
   it('API-PQ27: 团队工作区共享控制器派发（后台上下文还原不误判只读，MONGODB_URI 缺失即失败）', async () => {
     const db = await mongoDb();
@@ -1134,6 +1239,38 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     await fake.client.emit('acp:prompt:complete', { sessionId, stopReason: 'end_turn' });
     const message = await waitFor(() => (fake.messages[0] ? fake.messages[0] : undefined), 15000, 'team dispatch');
     expect(JSON.stringify(message.message)).toContain('团队工作区派发');
+
+    // 同环境 DISPATCHING 滞留复查：后台 runWithWorkspace 不误判 CONTROLLER_MISSING，正常回退
+    const staleId = await seedQueuedPrompt(sessionId, {
+      status: 'DISPATCHING',
+      attempts: 0,
+      content: '团队滞留',
+      updatedAt: new Date(Date.now() - 120_000),
+    });
+    const readBack = await gql(SESSION_QUEUE, { id: sessionId }, member.token, {
+      'x-workspace-id': normalWorkspaceId.toString(),
+    });
+    expect(readBack.errors).toBeUndefined();
+    const stale = (readBack.data!.session.queuedPrompts as any[]).find((item) => item.id === staleId);
+    expect(stale).toMatchObject({ status: 'PENDING' });
+    expect(stale.status).not.toBe('DISPATCHING');
+
+    // 对照组：无 workspaceId 的存量会话保持 {userId} 口径，派发行为不变
+    const legacy = new FakeController(member.token, `pq-legacy-${Date.now()}`, {});
+    await legacy.start();
+    const legacyWorkspaceId = await legacy.createWorkspace();
+    const legacySessionId = await legacy.createSession(legacyWorkspaceId);
+    await db.collection('sessions').updateOne(
+      { _id: oid(legacySessionId) },
+      { $set: { workspaceId: null } },
+    );
+    await legacy.goRunning(legacySessionId);
+    const legacyEnqueue = await gql(ENQUEUE, { sessionId: legacySessionId, content: '存量会话派发' }, member.token);
+    expect(legacyEnqueue.errors).toBeUndefined();
+    await legacy.goIdle(legacySessionId);
+    await waitFor(() => (legacy.messages[0] ? legacy.messages[0] : undefined), 15000, 'legacy dispatch');
+    expect(JSON.stringify(legacy.messages[0].message)).toContain('存量会话派发');
+    legacy.stop();
     fake.stop();
-  }, 90_000);
+  }, 120_000);
 });

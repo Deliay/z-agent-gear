@@ -144,7 +144,7 @@ pnpm --dir tests/api test
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-PQ19 | 非归属 | F5 他人会话执行入队/编辑/删除/steer/`Session.queuedPrompts`/`queuedPrompt` | 全部 `Session not found` 逐字（不泄露存在性）；他人队列零可见 |
-| API-PQ20 | 只读六场景 | F4 各场景（WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED / WORKGROUP_MEMBER_DESTROYED / WORKGROUP_MEMBER_FAILED / WORKGROUP_ARCHIVED）执行入队/编辑/删除/steer/`dispatchQueuedPrompt` | 全部拒绝且 `session is ended` 逐字（`assertControllerWritable` 口径；**`WORKGROUP_MEMBER_FAILED` 例外仅放行 resume，队列写照拒**）；`readOnlyReason` 透传正确；读路径（`Session.queuedPrompts`）随归属校验放行 |
+| API-PQ20 | 只读六场景 | F4 各场景（WORKSPACE_MISSING / CONTROLLER_MISSING / CLOUD_HOST_DESTROYED / WORKGROUP_MEMBER_DESTROYED / WORKGROUP_MEMBER_FAILED / WORKGROUP_ARCHIVED）执行入队/编辑/删除/steer/`dispatchQueuedPrompt` | 全部拒绝且 `session is ended` 逐字（`assertControllerWritable` 口径；**`WORKGROUP_MEMBER_FAILED` 例外仅放行 resume，队列写照拒**）；`readOnlyReason` 透传正确；读路径（`Session.queuedPrompts`）随归属校验放行。**执行口径**：本用例以直插夹具覆盖 CONTROLLER_MISSING / WORKSPACE_MISSING 两场景并逐一断言五写入口；其余四场景（CLOUD_HOST_DESTROYED / WORKGROUP_*）的只读判定由既有 `session-readonly.test.ts` 矩阵用例覆盖，队列写入口与 `sendSessionMessage`/`cancelGeneration` 共享同一 `assertSessionWritable → assertControllerWritable`，不重复造云电脑/工作组夹具 |
 | API-PQ21 | 上限与级联 | ① 超限入队后核对错误码（复用 API-PQ3）；② 删除会话后直查 Mongo | ① `QUEUE_FULL`；② `sessionqueuedprompts` 该会话文档**零残留**（级联 `deleteMany`） |
 
 ### 4.6 查询与 SSE（API-PQ22~25）

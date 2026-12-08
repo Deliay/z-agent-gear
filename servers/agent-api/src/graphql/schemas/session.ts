@@ -678,7 +678,8 @@ export const sessionTypeDefs = `#graphql
     sessionInteractions(sessionId: ID!): [SessionInteraction!]!
     # Harness 登录态探测：无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一 UNKNOWN（不抛错）
     harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
-    # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）；非归属/不存在返回 null
+    # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）。
+    # 非归属会话 → Session not found（不泄露存在性）；本会话内不存在/非法 id 返回 null
     queuedPrompt(sessionId: ID!, queuedPromptId: ID!): QueuedPrompt
   }
 

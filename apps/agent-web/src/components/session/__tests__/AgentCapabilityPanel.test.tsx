@@ -51,8 +51,8 @@ function supportedFeatures() {
 
 describe('AgentCapabilityPanel', () => {
   it('T-W4: 渲染固定顺序的能力行、状态徽标、detail 与 Agent 版本', () => {
-    // 唯一事实源固定 25 项（集合断言）
-    expect(new Set(AGENT_FEATURE_ORDER).size).toBe(25);
+    // 唯一事实源（agent-controller FEATURE_IDS）集合断言：长度自适应防基线腐化
+    expect(new Set(AGENT_FEATURE_ORDER).size).toBe(AGENT_FEATURE_ORDER.length);
     const features = featureIds.map((id) => ({
       id,
       status: id === 'prompt.audio' ? 'unsupported' as const : 'supported' as const,
@@ -64,7 +64,7 @@ describe('AgentCapabilityPanel', () => {
     );
 
     const rows = screen.getAllByTestId(/agent-capability-row-/);
-    expect(rows).toHaveLength(25);
+    expect(rows).toHaveLength(AGENT_FEATURE_ORDER.length);
     // 顺序断言（名实相符）：DOM 顺序必须与唯一事实源 FEATURE_IDS 一致
     expect(rows.map((row) => row.getAttribute('data-testid')?.replace('agent-capability-row-', '')))
       .toEqual(featureIds);
@@ -192,7 +192,7 @@ describe('AgentCapabilityPanel', () => {
       <AgentCapabilityPanel open onOpenChange={vi.fn()} session={v2Session} />,
     );
 
-    expect(screen.getAllByTestId(/agent-capability-row-/)).toHaveLength(25);
+    expect(screen.getAllByTestId(/agent-capability-row-/)).toHaveLength(AGENT_FEATURE_ORDER.length);
     expect(screen.getByText('Agent：OpenCode 2.0.31')).toBeDefined();
   });
 });
