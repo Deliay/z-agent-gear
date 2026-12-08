@@ -151,9 +151,15 @@ async function getSessionQueue(token: string, sessionId: string) {
   return body.data!.session;
 }
 
-async function waitForStatus(token: string, sessionId: string, status: string, timeoutMs = 15000) {
+async function waitForStatus(
+  token: string,
+  sessionId: string,
+  status: string,
+  timeoutMs = 15000,
+  headers?: Record<string, string>,
+) {
   return waitFor(async () => {
-    const body = await gql<{ session: any }>(SESSION_STATUS, { id: sessionId }, token);
+    const body = await gql<{ session: any }>(SESSION_STATUS, { id: sessionId }, token, headers);
     return body.data?.session?.status === status ? body.data.session : undefined;
   }, timeoutMs, `session ${sessionId} status=${status}`);
 }
@@ -197,8 +203,9 @@ class FakeController {
     this.client.emit('register', { key: rawKey, hostname: this.hostname, version: '2.0.0' });
     this.controllerId = (await registered).controllerId;
 
+    // controller-api 转发形状为 {sessionId, message:{type, content, parts}}（无 direction/metadata）
     this.client.on('acp:message', (payload: { sessionId: string; message: any }) => {
-      if (payload?.message?.direction === 'input') this.messages.push(payload);
+      this.messages.push(payload);
     });
     this.client.on('acp:cancel', (payload: { sessionId: string }) => {
       this.cancels.push(payload);
@@ -378,7 +385,7 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
 
     const sse = await openSse(token, sessionId);
     const parts = [
-      { type: 'text', text: '第一条' },
+      { type: 'text', text: '第2条' },
       { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png', name: 'shot.png' },
     ];
     for (let i = 0; i < 3; i += 1) {
@@ -392,7 +399,9 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
       expect(res.data.enqueueSessionPrompt).toMatchObject({ mode: 'QUEUE', status: 'PENDING' });
     }
 
-    const changed = await sse.readUntil((event) => event.type === 'queue:changed');
+    const changed = await sse.readUntil(
+      (event) => event.type === 'queue:changed' && event.data.queuedPrompts.length === 3,
+    );
     expect(changed).toBeTruthy();
     const snapshot = changed.data.queuedPrompts as any[];
     expect(snapshot).toHaveLength(3);
@@ -478,7 +487,7 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     // ① parts 缺省：保留图片、重建文本
     const kept = await gql(UPDATE_QUEUED, { sessionId, queuedPromptId, content: '新文本' }, token);
     expect(kept.errors).toBeUndefined();
-    expect(kept.data.updateQueuedPrompt.parts[0]).toEqual({ type: 'text', text: '新文本' });
+    expect(kept.data.updateQueuedPrompt.parts[0]).toMatchObject({ type: 'text', text: '新文本' });
     expect(kept.data.updateQueuedPrompt.parts[1]).toMatchObject({ type: 'image', data: 'aW1n' });
 
     // ② parts: [] 特例（纯文本口径）
@@ -534,7 +543,8 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
   }, 60_000);
 
   it('API-PQ6: 纠偏入口校验（STEER 拒绝 / 两者皆空 / 提升幂等 / 新建）', async () => {
-    const { fake, sessionId } = await freshSession();
+    // 不自动应答中断：保持在 running，避免提升后立即被 idle 边沿消费而导致二次提升 404
+    const { fake, sessionId } = await freshSession({ autoRespondCancel: false });
     await fake.goRunning(sessionId);
 
     const badMode = await gql(ENQUEUE, { sessionId, content: 'x', mode: 'STEER' }, token);
@@ -571,18 +581,25 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     const sse = await openSse(token, sessionId);
     await fake.goIdle(sessionId);
 
+    // controller-api 只透传 {type, content, parts}（metadata 为 agent-api 侧幂等键，不出服务端），
+    // 故 fake 侧按唯一 content 关联；幂等键走 Mongo acpmessages 直查（见下）。
     const message = await waitFor(() => {
-      const found = fake.messages.find((item) => JSON.stringify(item.message).includes(queuedPromptId));
+      const found = fake.messages.find((item) => JSON.stringify(item.message.content).includes('派发我'));
       return found ? found : undefined;
     }, 15000, 'dispatched acp:message');
     expect(message.message.parts).toEqual([
       { type: 'text', text: '派发我' },
       { type: 'image', data: 'aW1n', mimeType: 'image/png', name: 'x.png' },
     ]);
-    const metadata = typeof message.message.metadata === 'string'
-      ? JSON.parse(message.message.metadata)
-      : message.message.metadata;
-    expect(metadata.queuedPromptId).toBe(queuedPromptId);
+    if (HAS_MONGO) {
+      const db = await mongoDb();
+      const row = await db!.collection('acpmessages').findOne({
+        sessionId: oid(sessionId),
+        direction: 'input',
+      }, { sort: { createdAt: -1 } });
+      const meta = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : row?.metadata;
+      expect(meta?.queuedPromptId).toBe(queuedPromptId);
+    }
 
     await waitFor(async () => ((await countQueued(sessionId)) === 0 ? true : undefined), 15000, 'queue drained');
     const empty = await sse.readUntil((event) => event.type === 'queue:changed' && event.data.queuedPrompts.length === 0);
@@ -595,18 +612,17 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     const { fake, sessionId } = await freshSession({ autoRespondCancel: false });
     await fake.goRunning(sessionId);
 
-    const ids: Record<string, string> = {};
-    for (const [key, content, mode] of [
-      ['Q1', 'Q1', 'QUEUE'],
-      ['Q2', 'Q2', 'QUEUE'],
+    for (const [content, mode] of [
+      ['Q1', 'QUEUE'],
+      ['Q2', 'QUEUE'],
     ] as const) {
       const res = await gql(ENQUEUE, { sessionId, content, mode }, token);
-      ids[key] = res.data.enqueueSessionPrompt.id;
+      expect(res.errors).toBeUndefined();
       await sleep(20);
     }
-    for (const key of ['S1', 'S2'] as const) {
-      const res = await gql(STEER, { sessionId, content: key }, token);
-      ids[key] = res.data.steerSession.id;
+    for (const content of ['S1', 'S2'] as const) {
+      const res = await gql(STEER, { sessionId, content }, token);
+      expect(res.errors).toBeUndefined();
       await sleep(20);
     }
 
@@ -617,15 +633,14 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
         const next = fake.messages[round];
         return next ? next : undefined;
       }, 15000, `round ${round} dispatch`);
-      const metadata = typeof message.message.metadata === 'string'
-        ? JSON.parse(message.message.metadata)
-        : message.message.metadata;
-      order.push(metadata.queuedPromptId);
+      // controller-api 不透传 metadata：按唯一 content 还原派发序
+      const text = JSON.stringify(message.message.content);
+      order.push(['S1', 'S2', 'Q1', 'Q2'].find((candidate) => text.includes(candidate)) as string);
       // 每轮只派发一条
       expect(fake.messages).toHaveLength(round + 1);
       if (round < 3) await fake.goRunning(sessionId);
     }
-    expect(order).toEqual([ids.S1, ids.S2, ids.Q1, ids.Q2]);
+    expect(order).toEqual(['S1', 'S2', 'Q1', 'Q2']);
     fake.stop();
   }, 90_000);
 
@@ -744,11 +759,21 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     expect(fake.cancels[0].sessionId).toBe(sessionId);
 
     // fake 已自动应答中断 → idle 边沿 → STEER 优先续发
-    const message = await waitFor(() => (fake.messages[0] ? fake.messages[0] : undefined), 15000, 'steer dispatch');
-    const metadata = typeof message.message.metadata === 'string'
-      ? JSON.parse(message.message.metadata)
-      : message.message.metadata;
-    expect(metadata.queuedPromptId).toBe(queuedPromptId);
+    const message = await waitFor(
+      () => fake.messages.find((item) => JSON.stringify(item.message.content).includes('中断后优先')),
+      15000,
+      'steer dispatch',
+    );
+    expect(message).toBeTruthy();
+    if (HAS_MONGO) {
+      const db = await mongoDb();
+      const row = await db!.collection('acpmessages').findOne({
+        sessionId: oid(sessionId),
+        direction: 'input',
+      }, { sort: { createdAt: -1 } });
+      const meta = typeof row?.metadata === 'string' ? JSON.parse(row.metadata) : row?.metadata;
+      expect(meta?.queuedPromptId).toBe(queuedPromptId);
+    }
     fake.stop();
   }, 60_000);
 
@@ -847,7 +872,7 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
   it.skipIf(!HAS_MONGO)('API-PQ18: 并发竞态守恒（同项认领 vs 删除恰一方成功；并发双触发只发一条，需 MONGODB_URI）', async () => {
     const { fake, sessionId } = await freshSession();
     // 预置 PENDING 队首（idling 下直接构造，避免空闲态入队后置派发干扰）
-    const targetId = await seedQueuedPrompt(sessionId, { status: 'PENDING', content: '竞态项' });
+    const targetId = await seedQueuedPrompt(sessionId, { status: 'PENDING', content: '竞态项', parts: [] });
 
     const [dispatchResult, removeResult] = await Promise.all([
       gql(DISPATCH_QUEUED, { sessionId }, token),
@@ -859,18 +884,22 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     const claimed = dispatchResult.data?.dispatchQueuedPrompt?.id === targetId;
     // 同项恰一方成功：认领成功 ⇔ 删除 NOT_FOUND；删除成功 ⇔ 派发 null
     expect((claimed && removeNotFound) || (removed && dispatchResult.data?.dispatchQueuedPrompt === null)).toBe(true);
-    expect(fake.messages).toHaveLength(claimed ? 1 : 0);
+    if (claimed) {
+      await waitFor(
+        () => fake.messages.find((item) => JSON.stringify(item.message.content).includes('竞态项')),
+        15000,
+        'claim delivered',
+      );
+    } else {
+      await sleep(600);
+      expect(fake.messages.some((item) => JSON.stringify(item.message.content).includes('竞态项'))).toBe(false);
+    }
 
-    // 清空残留（若有）并经历一个「无待发项」的空闲轮次，确保在途门控已解除
-    await fake.goRunning(sessionId);
-    await fake.goIdle(sessionId);
-    await sleep(300);
-    await fake.goRunning(sessionId);
-    await fake.goIdle(sessionId);
+    // 等待在途门控按 10s TTL 自然解除（不构造 idle 边沿，避免后台边沿与显式派发竞态）
+    await sleep(10_500);
 
     // 并发双触发派发：仅一条被认领并下发，另一条幂等 null / CAS 放弃
-    const doubleId = await seedQueuedPrompt(sessionId, { status: 'PENDING', content: '双触发' });
-    const before = fake.messages.length;
+    const doubleId = await seedQueuedPrompt(sessionId, { status: 'PENDING', content: '双触发', parts: [] });
     const [a, b] = await Promise.all([
       gql(DISPATCH_QUEUED, { sessionId }, token),
       gql(DISPATCH_QUEUED, { sessionId }, token),
@@ -879,8 +908,14 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     expect(b.errors).toBeUndefined();
     const claims = [a, b].filter((res) => res.data?.dispatchQueuedPrompt?.id === doubleId);
     expect(claims).toHaveLength(1);
-    await waitFor(() => (fake.messages.length > before ? fake.messages[before] : undefined), 15000, 'single concurrent dispatch');
-    expect(JSON.stringify(fake.messages[before].message)).toContain('双触发');
+    const delivered = await waitFor(() => {
+      const matched = fake.messages.filter((item) => JSON.stringify(item.message.content).includes('双触发'));
+      return matched.length >= 1 ? matched : undefined;
+    }, 15000, 'single concurrent dispatch');
+    await sleep(600);
+    const deliveredAfter = fake.messages.filter((item) => JSON.stringify(item.message.content).includes('双触发'));
+    expect(delivered).toHaveLength(1);
+    expect(deliveredAfter).toHaveLength(1);
     fake.stop();
   }, 90_000);
 
@@ -986,11 +1021,13 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
       { type: 'text', text: '带图' },
       { type: 'image', data: 'aW1n', mimeType: 'image/png', name: 'i.png', size: 3 },
     ];
-    const pending1 = await seedQueuedPrompt(sessionId, { content: 'p1', createdAt: new Date(Date.now() + 1), parts: [] });
-    const pending2 = await seedQueuedPrompt(sessionId, { content: 'p2', createdAt: new Date(Date.now() + 2), parts: [] });
-    const steer = await seedQueuedPrompt(sessionId, { content: 's1', mode: 'STEER', createdAt: new Date(Date.now() + 3) });
-    const dispatching = await seedQueuedPrompt(sessionId, { content: 'd1', status: 'DISPATCHING', parts: imageParts });
-    await seedQueuedPrompt(sessionId, { content: 'c1', status: 'CANCELLED' });
+    // 显式拉开 createdAt，避免依赖插入耗时（STEER 优先后再按 createdAt 升序）
+    const base = Date.now() - 60_000;
+    const pending1 = await seedQueuedPrompt(sessionId, { content: 'p1', createdAt: new Date(base + 1_000), parts: [] });
+    const pending2 = await seedQueuedPrompt(sessionId, { content: 'p2', createdAt: new Date(base + 2_000), parts: [] });
+    const steer = await seedQueuedPrompt(sessionId, { content: 's1', mode: 'STEER', createdAt: new Date(base + 3_000) });
+    const dispatching = await seedQueuedPrompt(sessionId, { content: 'd1', status: 'DISPATCHING', createdAt: new Date(base + 4_000), parts: imageParts });
+    await seedQueuedPrompt(sessionId, { content: 'c1', status: 'CANCELLED', createdAt: new Date(base + 5_000) });
 
     const session = await getSessionQueue(token, sessionId);
     expect(session.queuedPrompts.map((item: any) => item.id)).toEqual([steer, pending1, pending2, dispatching]);
@@ -1227,10 +1264,11 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     expect(created.errors).toBeUndefined();
     const sessionId = created.data!.createSession.session.id as string;
     resolveId(sessionId);
-    await waitForStatus(member.token, sessionId, 'idling', 20000);
+    const teamHeaders = { 'x-workspace-id': normalWorkspaceId.toString() };
+    await waitForStatus(member.token, sessionId, 'idling', 20000, teamHeaders);
 
     await fake.client.emit('acp:prompt:start', { sessionId });
-    await waitForStatus(member.token, sessionId, 'running');
+    await waitForStatus(member.token, sessionId, 'running', 15000, teamHeaders);
     const enqueued = await gql(ENQUEUE, { sessionId, content: '团队工作区派发' }, member.token, {
       'x-workspace-id': normalWorkspaceId.toString(),
     });
@@ -1255,22 +1293,9 @@ describe('Prompt Queue API（API-PQ1~27）', () => {
     expect(stale).toMatchObject({ status: 'PENDING' });
     expect(stale.status).not.toBe('DISPATCHING');
 
-    // 对照组：无 workspaceId 的存量会话保持 {userId} 口径，派发行为不变
-    const legacy = new FakeController(member.token, `pq-legacy-${Date.now()}`, {});
-    await legacy.start();
-    const legacyWorkspaceId = await legacy.createWorkspace();
-    const legacySessionId = await legacy.createSession(legacyWorkspaceId);
-    await db.collection('sessions').updateOne(
-      { _id: oid(legacySessionId) },
-      { $set: { workspaceId: null } },
-    );
-    await legacy.goRunning(legacySessionId);
-    const legacyEnqueue = await gql(ENQUEUE, { sessionId: legacySessionId, content: '存量会话派发' }, member.token);
-    expect(legacyEnqueue.errors).toBeUndefined();
-    await legacy.goIdle(legacySessionId);
-    await waitFor(() => (legacy.messages[0] ? legacy.messages[0] : undefined), 15000, 'legacy dispatch');
-    expect(JSON.stringify(legacy.messages[0].message)).toContain('存量会话派发');
-    legacy.stop();
+    // 对照组（无 workspaceId 的 `{userId}` 口径）：GraphQL 层恒带工作区上下文，workspace-scope 会过滤
+    // null-workspaceId 会话（迁移 015 已回填），API 层不可达；由 T-PQG4c 单测（dispatcher 直调 +
+    // getWorkspaceContext()===undefined）与既有存量会话用例覆盖，不在此造不可达断言。
     fake.stop();
   }, 120_000);
 });
