@@ -300,6 +300,153 @@ export const CANCEL_GENERATION = gql`
   }
 `
 
+/** 入队（运行态主操作；空闲态入队即由派发器立即消费） */
+export const ENQUEUE_SESSION_PROMPT = gql`
+  mutation EnqueueSessionPrompt(
+    $sessionId: ID!
+    $content: String!
+    $parts: [PromptPartInput!]
+    $attachments: [MessageAttachmentInput!]
+  ) {
+    enqueueSessionPrompt(
+      sessionId: $sessionId
+      content: $content
+      parts: $parts
+      attachments: $attachments
+    ) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
+/** 编辑排队内容（仅 PENDING；parts 缺省=保留非文本片段，显式 [] = 清空片段走纯文本） */
+export const UPDATE_QUEUED_PROMPT = gql`
+  mutation UpdateQueuedPrompt(
+    $sessionId: ID!
+    $queuedPromptId: ID!
+    $content: String!
+    $parts: [PromptPartInput!]
+  ) {
+    updateQueuedPrompt(
+      sessionId: $sessionId
+      queuedPromptId: $queuedPromptId
+      content: $content
+      parts: $parts
+    ) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
+/** 删除排队项（PENDING → CANCELLED 软取消） */
+export const REMOVE_QUEUED_PROMPT = gql`
+  mutation RemoveQueuedPrompt($sessionId: ID!, $queuedPromptId: ID!) {
+    removeQueuedPrompt(sessionId: $sessionId, queuedPromptId: $queuedPromptId)
+  }
+`
+
+/** 运行中纠偏：新建 STEER 项或将既有 PENDING 项提升为 STEER */
+export const STEER_SESSION = gql`
+  mutation SteerSession(
+    $sessionId: ID!
+    $content: String
+    $parts: [PromptPartInput!]
+    $attachments: [MessageAttachmentInput!]
+    $queuedPromptId: ID
+  ) {
+    steerSession(
+      sessionId: $sessionId
+      content: $content
+      parts: $parts
+      attachments: $attachments
+      queuedPromptId: $queuedPromptId
+    ) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
+/** 恢复确认「继续发送」/ 手动立即派发：STEER 优先 + FIFO 派发队首一条；无可派发返回 null */
+export const DISPATCH_QUEUED_PROMPT = gql`
+  mutation DispatchQueuedPrompt($sessionId: ID!) {
+    dispatchQueuedPrompt(sessionId: $sessionId) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
 /** 中止指定终端进程（只中止该终端，不影响会话其他工作） */
 export const CANCEL_SESSION_TERMINAL = gql`
   mutation CancelSessionTerminal($sessionId: ID!, $terminalId: String!) {

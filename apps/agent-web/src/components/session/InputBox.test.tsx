@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import InputBox from './InputBox';
 
 describe('InputBox', () => {
@@ -109,16 +109,98 @@ describe('InputBox', () => {
     expect((screen.getByRole('button', { name: /发送/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('T-SESS-IN3: 处理中展示中文「停止」按钮', () => {
+  it('T-PQW3: 运行中展示「加入队列 / 立即纠偏 / 停止」三按钮且输入可编辑', () => {
+    render(
+      <InputBox
+        onSend={vi.fn()}
+        onEnqueue={vi.fn()}
+        onSteer={vi.fn()}
+        onStop={vi.fn()}
+        disabled={false}
+        isWorking={true}
+      />,
+    );
+    expect(screen.getByRole('button', { name: /加入队列/ })).toBeDefined();
+    expect(screen.getByRole('button', { name: /立即纠偏/ })).toBeDefined();
+    expect(screen.getByRole('button', { name: '停止' })).toBeDefined();
+    const textarea = screen.getByPlaceholderText(/加入队列/) as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
+  });
+
+  it('T-PQW2: 运行中 Ctrl/Cmd+Enter 加入队列', async () => {
+    const onSend = vi.fn();
+    const onEnqueue = vi.fn();
+    render(<InputBox onSend={onSend} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    const textarea = screen.getByPlaceholderText(/加入队列/);
+    fireEvent.change(textarea, { target: { value: '补充约束' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    expect(onEnqueue).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '补充约束' })]);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('T-PQW2: 运行中 Ctrl+Shift+Enter 立即纠偏', async () => {
+    const onSend = vi.fn();
+    const onEnqueue = vi.fn();
+    const onSteer = vi.fn();
+    render(
+      <InputBox
+        onSend={onSend}
+        onEnqueue={onEnqueue}
+        onSteer={onSteer}
+        disabled={false}
+        isWorking={true}
+      />,
+    );
+    const textarea = screen.getByPlaceholderText(/加入队列/);
+    fireEvent.change(textarea, { target: { value: '方向不对' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    expect(onSteer).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '方向不对' })]);
+    expect(onEnqueue).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('T-PQW2: 空闲态 Cmd/Ctrl+Enter 仍发送（零回归），运行中点击「加入队列」入队', async () => {
+    const onSend = vi.fn();
+    const onEnqueue = vi.fn();
+    const { rerender } = render(<InputBox onSend={onSend} disabled={false} />);
+    fireEvent.change(screen.getByPlaceholderText(/发送/), { target: { value: '空闲消息' } });
+    fireEvent.click(screen.getByTestId('input-send'));
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    rerender(<InputBox onSend={onSend} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    fireEvent.change(screen.getByPlaceholderText(/加入队列/), { target: { value: '排队消息' } });
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    expect(onEnqueue).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '排队消息' })]);
+  });
+
+  it('T-PQW3: 运行中空内容禁用主操作按钮', () => {
+    render(<InputBox onSend={vi.fn()} onEnqueue={vi.fn()} onSteer={vi.fn()} disabled={false} isWorking={true} />);
+    expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('input-steer') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('T-PQW3: 入队失败（返回 false）保留输入，成功才清空', async () => {
+    const onEnqueue = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<InputBox onSend={vi.fn()} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    const textarea = screen.getByPlaceholderText(/加入队列/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '上限内容' } });
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    await waitFor(() => expect(textarea.value).toBe('上限内容'));
+
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    await waitFor(() => expect(textarea.value).toBe(''));
+  });
+
+  it('T-SESS-IN3: 发送中（无状态标记）保留中文「停止」与处理中占位', () => {
     render(<InputBox onSend={vi.fn()} onStop={vi.fn()} disabled={false} sending={true} />);
     expect(screen.getByRole('button', { name: '停止' })).toBeDefined();
     expect(screen.getByPlaceholderText('Agent 正在处理…')).toBeDefined();
   });
 
-  it('should disable input when sending', () => {
+  it('发送中输入框保持可编辑（运行态解除输入限制）', () => {
     render(<InputBox onSend={vi.fn()} disabled={false} sending={true} />);
-    const textarea = screen.getByPlaceholderText('Agent 正在处理…');
-    expect((textarea as HTMLTextAreaElement).disabled).toBe(true);
+    const textarea = screen.getByPlaceholderText('Agent 正在处理…') as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
   });
 
   it('should not call onSend when disabled', async () => {

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { ImagePlus, Send, Slash, Square } from 'lucide-react';
+import { ImagePlus, ListPlus, Send, Slash, Square, Zap } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import type { SessionConfigOptionData } from '../../graphql/types';
 import type { Command } from '../../hooks/useCommandState';
@@ -30,7 +30,11 @@ interface AgentMode {
 
 interface InputBoxProps {
   /** 发送组装（裁决 6）：`[...parts, ...(trim(input) ? [textPart] : [])]` */
-  onSend: (parts: PromptPart[]) => void;
+  onSend: (parts: PromptPart[]) => void | Promise<boolean | void>;
+  /** 运行中加入待发队列（PRD 功能点 1）；返回 false 表示入队失败（保留输入） */
+  onEnqueue?: (parts: PromptPart[]) => void | Promise<boolean | void>;
+  /** 运行中立即纠偏（PRD 功能点 3）；返回 false 表示失败（保留输入） */
+  onSteer?: (parts: PromptPart[]) => void | Promise<boolean | void>;
   onStop?: () => void;
   disabled: boolean;
   sending?: boolean;
@@ -57,7 +61,7 @@ const PARTS_STORAGE_PREFIX = 'session_input_parts_';
 
 const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
-export default function InputBox({ onSend, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
+export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
   const [input, setInput] = useState(() => {
     if (sessionId) {
       return localStorage.getItem(STORAGE_PREFIX + sessionId) || '';
@@ -172,8 +176,12 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
     el.style.height = el.scrollHeight + 'px';
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const working = Boolean(isWorking);
+  const hasContent = composerParts.length > 0 || input.trim() !== '';
+
+  const submit = async (mode: 'send' | 'enqueue' | 'steer') => {
+    // sending 且状态尚未推进到 running：等待首个回包，避免空闲窗口重复直发
+    if (disabled || (sending && !working)) return;
     // 发送组装（裁决 6）：[...parts, ...(trim(input) ? [textPart] : [])]；能力门控降级图片（裁决 14）
     const composed = composerParts.map((part): PromptPart => {
       if (part.type === 'image' && imageBlocked) {
@@ -182,16 +190,35 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
       return part as PromptPart;
     });
     const sendParts = buildSendParts(composed, input);
-    if (sendParts.length > 0 && !disabled && !sending) {
-      onSend(sendParts);
-      setInput('');
-      setShowSuggest(false);
-      composer.clear();
-      if (sessionId) {
-        localStorage.removeItem(STORAGE_PREFIX + sessionId);
-        localStorage.removeItem(PARTS_STORAGE_PREFIX + sessionId);
-      }
+    if (sendParts.length === 0) return;
+    const handler = mode === 'enqueue' ? onEnqueue : mode === 'steer' ? onSteer : onSend;
+    if (!handler) return;
+    const result: unknown = handler(sendParts);
+    // 同步处理器保持同步清空（既有发送行为零回归）；异步处理器等待结果
+    if (result instanceof Promise) {
+      const resolved = await result;
+      if (resolved === false) return;
+    } else if (result === false) {
+      return;
     }
+    // 入队/纠偏失败（如 QUEUE_FULL）保留输入，便于用户调整后重试
+    setInput('');
+    setShowSuggest(false);
+    composer.clear();
+    if (sessionId) {
+      localStorage.removeItem(STORAGE_PREFIX + sessionId);
+      localStorage.removeItem(PARTS_STORAGE_PREFIX + sessionId);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    // Cmd/Ctrl+Enter 主提交语义随会话状态迁移（D7）：空闲=发送、运行中=加入队列
+    void submit(working && onEnqueue ? 'enqueue' : 'send');
+  };
+
+  const handleSteer = () => {
+    void submit('steer');
   };
 
   const handleStop = () => {
@@ -231,6 +258,11 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
 
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
+      // 运行中：Cmd/Ctrl+Shift+Enter = 立即纠偏；Cmd/Ctrl+Enter = 加入队列（D7）
+      if (working && e.shiftKey && onSteer) {
+        void submit('steer');
+        return;
+      }
       handleSubmit(e);
     }
   };
@@ -322,13 +354,15 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
                 addImageFiles(files);
               }
             }}
-            disabled={disabled || sending}
+            disabled={disabled}
             placeholder={
               disabled
                 ? '会话未激活，暂不可发送'
-                : sending
-                  ? 'Agent 正在处理…'
-                  : `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 发送`
+                : isWorking
+                  ? `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 加入队列`
+                  : sending
+                    ? 'Agent 正在处理…'
+                    : `输入消息，${IS_MAC ? '⌘' : 'Ctrl'} + Enter 发送`
             }
             className="w-full resize-none border-0 bg-transparent px-1 py-1 text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:text-muted-foreground"
             style={{ maxHeight: '10rem', overflowY: 'auto' }}
@@ -416,26 +450,77 @@ export default function InputBox({ onSend, onStop, disabled, sending, isWorking,
             <span className="hidden px-1 text-xs text-muted-foreground sm:inline">
               {IS_MAC ? '⌘↵' : 'Ctrl+↵'}
             </span>
-            {(sending || isWorking) ? (
-              <button
-                type="button"
-                onClick={handleStop}
-                data-testid="input-stop"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
-              >
-                <Square className="size-3 fill-current" aria-hidden="true" />
-                <span>停止</span>
-              </button>
+            {(working) ? (
+              <>
+                {onSteer && (
+                  <button
+                    type="button"
+                    onClick={handleSteer}
+                    data-testid="input-steer"
+                    disabled={disabled || !hasContent}
+                    title={`立即纠偏（${IS_MAC ? '⌘' : 'Ctrl'}+Shift+Enter）`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                  >
+                    <Zap className="size-3.5" aria-hidden="true" />
+                    <span>立即纠偏</span>
+                  </button>
+                )}
+                {onEnqueue ? (
+                  <button
+                    type="submit"
+                    data-testid="input-enqueue"
+                    disabled={disabled || !hasContent}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                  >
+                    <span>加入队列</span>
+                    <ListPlus className="size-3.5" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    data-testid="input-send"
+                    disabled={disabled || !hasContent}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                  >
+                    <span>发送</span>
+                    <Send className="size-3.5" aria-hidden="true" />
+                  </button>
+                )}
+                {onStop && (
+                  <button
+                    type="button"
+                    onClick={handleStop}
+                    data-testid="input-stop"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                  >
+                    <Square className="size-3 fill-current" aria-hidden="true" />
+                    <span>停止</span>
+                  </button>
+                )}
+              </>
             ) : (
-              <button
-                type="submit"
-                data-testid="input-send"
-                disabled={disabled || (!input.trim() && composerParts.length === 0)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
-              >
-                <span>发送</span>
-                <Send className="size-3.5" aria-hidden="true" />
-              </button>
+              <>
+                <button
+                  type="submit"
+                  data-testid="input-send"
+                  disabled={disabled || sending || !hasContent}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                >
+                  <span>发送</span>
+                  <Send className="size-3.5" aria-hidden="true" />
+                </button>
+                {sending && onStop && (
+                  <button
+                    type="button"
+                    onClick={handleStop}
+                    data-testid="input-stop"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+                  >
+                    <Square className="size-3 fill-current" aria-hidden="true" />
+                    <span>停止</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
