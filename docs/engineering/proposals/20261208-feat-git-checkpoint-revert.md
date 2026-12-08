@@ -300,11 +300,11 @@ type Mutation {
 
 | 事件 | 载荷 | 回执 |
 |---|---|---|
-| `git:checkpoint:preview` | `{ requestId, sessionId, path, treeSha }` | `git:checkpoint:preview:result` `{ requestId, success, files: [{path, changeType}], modifiedCount, addedCount, deletedCount, partial, skippedPaths, headAdvanced, commitsSince, error? }` |
+| `git:checkpoint:preview` | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha }` | `git:checkpoint:preview:result` `{ requestId, success, files: [{path, changeType}], modifiedCount, addedCount, deletedCount, partial, skippedPaths, headAdvanced, commitsSince, error? }` |
 | `git:checkpoint:revert` | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha, skippedPaths? }` | `git:checkpoint:revert:result` `{ requestId, success, preRevert: { turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial }, revertedFileCount?, error? }` |
 | `git:checkpoint:prune` | `{ requestId, sessionId, path, keep: 50 }`（`keep=0` 表示全清） | `git:checkpoint:prune:result` `{ requestId, success, prunedCount, error? }` |
 
-- **预览计算口径（`preview`）**：Git 对象库与工作区均在 agent-controller 侧，预览必须在控制器侧计算——以独立临时索引 `GIT_INDEX_FILE` 执行 `git add -A` 构建「当前磁盘树」（含修改 + untracked，遵循 `.gitignore`），再 `git diff-tree -r` 比对「当前磁盘树 ↔ 目标 `treeSha`」得到 `modified / added / deleted`（覆盖 untracked，弥补裸 `diff-tree` 只能比对既有 tree 的不足）；`skippedPaths` 从目标快照 commit trailer 读取（完整清单），`headAdvanced` / `commitsSince` 由 `merge-base`/`rev-list <baseHeadSha>..HEAD` 求得。全程零污染（临时索引、不写任何 ref）。
+- **预览计算口径（`preview`）**：Git 对象库与工作区均在 agent-controller 侧，预览必须在控制器侧计算——以独立临时索引 `GIT_INDEX_FILE` 执行 `git add -A` 构建「当前磁盘树」（含修改 + untracked，遵循 `.gitignore`），再 `git diff-tree -r` 比对「当前磁盘树 ↔ 目标 `treeSha`」得到 `modified / added / deleted`（覆盖 untracked，弥补裸 `diff-tree` 只能比对既有 tree 的不足）；`skippedPaths` 从目标快照 commit trailer 读取（完整清单，载荷 `commitSha` 用于定位快照提交），`headAdvanced` / `commitsSince` 由 `merge-base`/`rev-list <baseHeadSha>..HEAD` 求得（载荷 `baseHeadSha` 为基线）。全程零污染（临时索引、不写任何 ref）。
 - **预览错误口径**：控制器离线、30s 等待超时、回执 `success=false` 统一抛 `CHECKPOINT_PREVIEW_UNAVAILABLE`（`checkpoint preview unavailable`，见 §3.5），前端在弹窗内提示「预览不可用（控制器离线或超时），无法安全回滚」并禁止确认（不放行无预览的盲回滚）。
 - **还原执行口径（`revert`）**：执行前**先捕获 pre-revert 保护快照**（同 §5.1 零污染口径，`isPreRevert` 语义位由调用方回执标记）→ 临时索引 `read-tree <treeSha>` + `checkout-index` 写出目标文件 + 按显式删除清单删除多余 tracked 文件 + 清理目标树中不存在的 untracked 文件（**全部排除 `skippedPaths`**：被跳过文件保持磁盘现状，绝不删除/覆盖）→ 真实索引 `reset --mixed` 回当前 HEAD（索引语义见 §3.1.3）→ 回执成功/失败；**任何中途失败回执 `success=false` 并恢复磁盘于 pre-revert 状态**（不做部分还原后放弃）；全程**不移动 HEAD、不产生提交**。
 
@@ -598,7 +598,7 @@ flowchart TD
 |---|---|
 | 快照捕获延迟 | 正常规模仓库 P95 ≤ 500ms；整体超时 5s 降级跳过（绝不阻塞 prompt 派发，D4） |
 | 回滚预览 | `git:checkpoint:preview` RPC 全链 P95 ≤ 1s（临时索引构建 + tree 级差异，元数据级计算不读文件内容）；控制器离线/超时即失败禁确认，不阻塞弹窗打开 |
-| 回滚执行 | 还原三步（pre-revert + read-tree + untracked 清理）P95 ≤ 5s（正常规模改动）；ACP 重建另计（拉起 Harness 固有耗时） |
+| 回滚执行 | 还原五步（pre-revert + 临时索引 read-tree/checkout-index + 显式删除清单 + untracked 清理 + 真实索引回 HEAD）P95 ≤ 5s（正常规模改动）；ACP 重建另计（拉起 Harness 固有耗时） |
 | SSE 载荷 | `checkpoint:changed` 事件 KB 级（`revertedMessageIds` 仅 id 列表）；无 base64 / 无代码内容 |
 | 存储 | 私有引用复用 Git 对象库（增量对象，天然去重）；单会话上限 50 个 + 大文件降级防膨胀 |
 
