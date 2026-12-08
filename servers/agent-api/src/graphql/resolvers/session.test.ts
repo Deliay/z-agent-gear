@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { GraphQLError } from 'graphql';
 
 vi.mock('../../services/session.js', () => ({
   sessionService: {
@@ -77,6 +78,31 @@ vi.mock('../../services/session-review-service.js', () => ({
   sessionReviewService: { findById: vi.fn(), listByUser: vi.fn() },
 }));
 
+vi.mock('../../services/session-queue.js', () => ({
+  sessionQueueService: {
+    enqueue: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+    getQueuedPrompt: vi.fn(),
+    assertOwnedSession: vi.fn(),
+    listForSession: vi.fn(),
+  },
+}));
+
+vi.mock('../../services/session-queue-dispatcher.js', () => ({
+  sessionQueueDispatcher: {
+    settleAfterMutation: vi.fn(),
+    tryDispatch: vi.fn(),
+    recoverStaleDispatching: vi.fn(),
+  },
+}));
+
+vi.mock('../../services/session-queue-steering.js', () => ({
+  sessionQueueSteeringService: {
+    steer: vi.fn(),
+  },
+}));
+
 import { sessionResolvers } from './session.js';
 import { sessionService } from '../../services/session.js';
 import { sessionImportService } from '../../services/session-import.js';
@@ -87,6 +113,9 @@ import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
+import { sessionQueueService } from '../../services/session-queue.js';
+import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
+import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
 import { runWithWorkspace } from '../../services/workspace-context.js';
 import type { AuthContext } from './auth.js';
 
@@ -718,5 +747,135 @@ describe('Query.sessionReviews / sessionReview（契约 §3.2 增量）', () => 
     await expect(
       sessionResolvers.Query.sessionReview({}, { id: 'r1' }, emptyCtx),
     ).rejects.toThrow('Not authenticated');
+  });
+});
+
+describe('sessionResolvers 待发队列（T-PQG1~3，Issue #720）', () => {
+  const ctx = { currentUser: { id: 'user-1' } } as never;
+  const item = {
+    id: 'qp-1',
+    sessionId: 'sess-1',
+    content: 'hi',
+    parts: [],
+    mode: 'QUEUE',
+    status: 'PENDING',
+    error: null,
+    createdAt: '2026-12-07T00:00:00.000Z',
+    updatedAt: '2026-12-07T00:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('T-PQG1: 未认证拒绝全部队列入口', async () => {
+    const empty = { currentUser: null } as never;
+    await expect(
+      sessionResolvers.Mutation.enqueueSessionPrompt({}, { sessionId: 's', content: 'x' }, empty),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      sessionResolvers.Mutation.dispatchQueuedPrompt({}, { sessionId: 's' }, empty),
+    ).rejects.toThrow('Not authenticated');
+    await expect(
+      sessionResolvers.Query.queuedPrompt({}, { sessionId: 's', queuedPromptId: 'q' }, empty),
+    ).rejects.toThrow('Not authenticated');
+  });
+
+  it('T-PQG1b: 非归属会话错误逐字透传 Session not found', async () => {
+    vi.mocked(sessionQueueService.enqueue).mockRejectedValueOnce(
+      new GraphQLError('Session not found'),
+    );
+    await expect(
+      sessionResolvers.Mutation.enqueueSessionPrompt({}, { sessionId: 'sess-x', content: 'x' }, ctx),
+    ).rejects.toThrow('Session not found');
+  });
+
+  it('T-PQG1c: 只读会话 session is ended 逐字透传（白名单）', async () => {
+    vi.mocked(sessionQueueService.remove).mockRejectedValueOnce(new Error('session is ended'));
+    await expect(
+      sessionResolvers.Mutation.removeQueuedPrompt({}, { sessionId: 'sess-1', queuedPromptId: 'qp-1' }, ctx),
+    ).rejects.toThrow('session is ended');
+  });
+
+  it('T-PQG2: QUEUE_FULL / QUEUED_PROMPT_NOT_FOUND extensions.code 透传', async () => {
+    vi.mocked(sessionQueueService.enqueue).mockRejectedValueOnce(
+      new GraphQLError('queue is full', { extensions: { code: 'QUEUE_FULL' } }),
+    );
+    await expect(
+      sessionResolvers.Mutation.enqueueSessionPrompt({}, { sessionId: 'sess-1', content: 'x' }, ctx),
+    ).rejects.toMatchObject({ extensions: { code: 'QUEUE_FULL' } });
+
+    vi.mocked(sessionQueueService.update).mockRejectedValueOnce(
+      new GraphQLError('queued prompt not found or already dispatched', {
+        extensions: { code: 'QUEUED_PROMPT_NOT_FOUND' },
+      }),
+    );
+    await expect(
+      sessionResolvers.Mutation.updateQueuedPrompt(
+        {},
+        { sessionId: 'sess-1', queuedPromptId: 'qp-x', content: 'x' },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ extensions: { code: 'QUEUED_PROMPT_NOT_FOUND' } });
+  });
+
+  it('T-PQG2b: 白名单外基础设施异常遮蔽为 internal error', async () => {
+    vi.mocked(sessionQueueService.enqueue).mockRejectedValueOnce(new Error('Mongo connection refused'));
+    await expect(
+      sessionResolvers.Mutation.enqueueSessionPrompt({}, { sessionId: 'sess-1', content: 'x' }, ctx),
+    ).rejects.toThrow('internal error');
+  });
+
+  it('T-PQG3: enqueue 空闲态后置派发返回本次项快照', async () => {
+    vi.mocked(sessionQueueService.enqueue).mockResolvedValue(item as never);
+    vi.mocked(sessionQueueDispatcher.settleAfterMutation).mockResolvedValue({
+      ...item,
+      status: 'DISPATCHING',
+    } as never);
+
+    const result = await sessionResolvers.Mutation.enqueueSessionPrompt(
+      {},
+      { sessionId: 'sess-1', content: 'hi', parts: undefined, attachments: undefined, mode: 'QUEUE' },
+      ctx,
+    );
+    expect(sessionQueueService.enqueue).toHaveBeenCalledWith('sess-1', 'user-1', expect.objectContaining({
+      content: 'hi',
+      mode: 'QUEUE',
+    }));
+    expect(sessionQueueDispatcher.settleAfterMutation).toHaveBeenCalledWith('sess-1', 'qp-1', item, 'enqueue');
+    expect(result).toMatchObject({ status: 'DISPATCHING' });
+  });
+
+  it('T-PQG3b: dispatchQueuedPrompt 幂等返回 null；steerSession 委托 steering 编排', async () => {
+    vi.mocked(sessionQueueService.assertOwnedSession).mockResolvedValue({} as never);
+    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined as never);
+    vi.mocked(sessionQueueDispatcher.tryDispatch).mockResolvedValue(null as never);
+
+    await expect(
+      sessionResolvers.Mutation.dispatchQueuedPrompt({}, { sessionId: 'sess-1' }, ctx),
+    ).resolves.toBeNull();
+    expect(sessionQueueDispatcher.tryDispatch).toHaveBeenCalledWith('sess-1', 'explicit');
+
+    vi.mocked(sessionQueueSteeringService.steer).mockResolvedValue(item as never);
+    await sessionResolvers.Mutation.steerSession(
+      {},
+      { sessionId: 'sess-1', content: '纠正', queuedPromptId: 'qp-1' },
+      ctx,
+    );
+    expect(sessionQueueSteeringService.steer).toHaveBeenCalledWith(
+      'sess-1',
+      'user-1',
+      expect.objectContaining({ content: '纠正', queuedPromptId: 'qp-1' }),
+    );
+  });
+
+  it('T-PQD8: Session.queuedPrompts 读路径先做滞留复查再取摘要投影', async () => {
+    vi.mocked(sessionQueueService.listForSession).mockResolvedValue([item] as never);
+    const result = await sessionResolvers.Session.queuedPrompts(
+      { id: 'sess-1', _id: 'sess-1' },
+    );
+    expect(sessionQueueDispatcher.recoverStaleDispatching).toHaveBeenCalledWith('sess-1');
+    expect(sessionQueueService.listForSession).toHaveBeenCalledWith('sess-1');
+    expect(result).toEqual([item]);
   });
 });

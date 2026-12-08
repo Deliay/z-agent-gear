@@ -12,6 +12,22 @@ vi.mock('./session.js', () => ({
   },
 }));
 
+vi.mock('./session-queue-dispatcher.js', () => ({
+  sessionQueueDispatcher: {
+    onIdleEdge: vi.fn(async () => undefined),
+    onSessionStatus: vi.fn(),
+    reset: vi.fn(),
+    recoverStaleDispatching: vi.fn(async () => undefined),
+  },
+}));
+
+vi.mock('./session-queue-steering.js', () => ({
+  sessionQueueSteeringService: {
+    noteSessionStatus: vi.fn(),
+    reset: vi.fn(),
+  },
+}));
+
 import { SessionLifecycleSubscriber } from './session-lifecycle-subscriber.js';
 import { sessionService } from './session.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -192,5 +208,59 @@ describe('SessionLifecycleSubscriber 通用状态通道', () => {
     });
     expect(sessionService.notifySessionIdled).toHaveBeenCalledTimes(1);
     expect(sessionService.notifySessionIdled).toHaveBeenCalledWith('sess-1');
+  });
+});
+
+describe('SessionLifecycleSubscriber 待发队列接线（T-PQD8 / D14）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function startSubscriber() {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const subscriber = new SessionLifecycleSubscriber();
+    subscriber.start();
+    return { mockRedis, subscriber };
+  }
+
+  it('idle 边沿（promptCompleted）触发 FIFO 派发', async () => {
+    const { mockRedis } = startSubscriber();
+    const { sessionQueueDispatcher } = await import('./session-queue-dispatcher.js');
+
+    mockRedis._emitMessage('session:status', JSON.stringify({ sessionId: 'sess-1', status: 'idling', promptCompleted: true }));
+    await new Promise((r) => setImmediate(r));
+
+    expect(sessionQueueDispatcher.onIdleEdge).toHaveBeenCalledWith('sess-1');
+    expect(sessionService.notifySessionIdled).toHaveBeenCalledWith('sess-1');
+  });
+
+  it('裸 idling（resume 完成）仅做滞留复查，不派发 PENDING', async () => {
+    const { mockRedis } = startSubscriber();
+    const { sessionQueueDispatcher } = await import('./session-queue-dispatcher.js');
+
+    mockRedis._emitMessage('session:status', JSON.stringify({ sessionId: 'sess-1', status: 'idling' }));
+    await new Promise((r) => setImmediate(r));
+
+    expect(sessionQueueDispatcher.recoverStaleDispatching).toHaveBeenCalledWith('sess-1');
+    expect(sessionQueueDispatcher.onIdleEdge).not.toHaveBeenCalled();
+  });
+
+  it('running / ended / removed 状态事件解除门控并清理 timer；removed 额外清理进程内状态', async () => {
+    const { mockRedis } = startSubscriber();
+    const { sessionQueueDispatcher } = await import('./session-queue-dispatcher.js');
+    const { sessionQueueSteeringService } = await import('./session-queue-steering.js');
+
+    mockRedis._emitMessage('session:status', JSON.stringify({ sessionId: 'sess-1', status: 'running' }));
+    await new Promise((r) => setImmediate(r));
+    expect(sessionQueueDispatcher.onSessionStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-1', status: 'running' }),
+    );
+    expect(sessionQueueSteeringService.noteSessionStatus).toHaveBeenCalled();
+
+    mockRedis._emitMessage('session:status', JSON.stringify({ sessionId: 'sess-1', status: 'removed' }));
+    await new Promise((r) => setImmediate(r));
+    expect(sessionQueueDispatcher.reset).toHaveBeenCalledWith('sess-1');
+    expect(sessionQueueSteeringService.reset).toHaveBeenCalledWith('sess-1');
   });
 });
