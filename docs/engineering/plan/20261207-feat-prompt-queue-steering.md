@@ -1,5 +1,5 @@
 ---
-description: 会话消息队列（Prompt Queue）与运行中纠偏（Steering）实现计划——SessionQueuedPrompt 持久化队列（agent-api 唯一事实源）+ idle 边沿 FIFO 派发器（Mongo CAS + dispatchInFlight 在途门控 + queuedPromptId 幂等键滞留自愈）+ Steering「安全中断 → 优先续发」兜底与 prompt.midRunInject 预留能力位 + queue:changed / queue:error SSE 与 QueuedPromptBar 队列管理；含 F1~F18 代码事实核对、D1~D12 计划期裁决、T-PQ*/API-PQ*/E2E-PQ* 测试矩阵与上线单
+description: 会话消息队列（Prompt Queue）与运行中纠偏（Steering）实现计划——SessionQueuedPrompt 持久化队列（agent-api 唯一事实源）+ idle 边沿 FIFO 派发器（Mongo CAS + dispatchInFlight 在途门控 + queuedPromptId 幂等键滞留自愈 + 后台上下文 runWithWorkspace 还原）+ Steering「安全中断 → 优先续发」兜底与 prompt.midRunInject 预留能力位 + queue:changed / queue:error SSE 与 QueuedPromptBar 队列管理；含 F1~F21 代码事实核对、D1~D16 计划期裁决、T-PQ*/API-PQ*/E2E-PQ* 测试矩阵与上线单
 type: Permanent
 ---
 
@@ -76,11 +76,11 @@ flowchart TD
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
 | `servers/agent-api/src/models/session-queued-prompt.ts` | 新增 | `SessionQueuedPrompt` Mongoose 模型（提案 §4.1 全字段：`sessionId` ref Session 必填 index / `mode` 默认 QUEUE / `status` 默认 PENDING / `content` 必填 / `parts` Mixed 默认 [] / `attempts` 默认 0 / `error` 可空截断 ≤500 + timestamps）；索引 `{sessionId: 1, status: 1, createdAt: 1}`（schema 声明 + 迁移 035 兜底，§6）；**无 userId/tenantId、不挂 tenant-scope / workspace-scope 插件**（对齐 `acp-message.ts` / `session-plan.ts` 会话子文档口径，D8）；文档注释注明「唯一写方 agent-api，controller-api / agent-gear 不读不写」 | 提案 §4.1/§3.5 |
-| `servers/agent-api/src/services/session-queue.ts` | 新增 | 队列服务（唯一写方）：`enqueue` / `update` / `remove` / `steer`（新建与提升）/ `listSummary`（摘要投影）/ `getQueuedPrompt`（单条全量）/ `publishQueueChanged` / `publishQueueError`；内容校验逐字复用 `SUPPORTED_ATTACHMENT_TYPES`（session.ts:136）、`isEffectivePromptPart`（:139-155）、`attachmentToPromptPart`（:158-170）与 12MB 上限（:1987）——错误文案逐字：`empty prompt` / `prompt parts too large` / `use steerSession for steering` / `provide either content or queuedPromptId` / `queue is full`（`QUEUE_FULL`）/ `queued prompt not found or already dispatched`（`QUEUED_PROMPT_NOT_FOUND`）；仅 `PENDING` 可编辑/删除/提升；per-session 串行段（复用 `KeyedMutex`，`resumeMutex` 先例 session.ts:267）内做上限计数（PENDING ≤ 20）与落库；`mapQueuedPrompt` 投影（D3）；「先落库后 publish」per-key 串行（backend-rules 并发口径） | 提案 §3.1.3/§3.4/§5.4 |
-| `servers/agent-api/src/services/session-queue-dispatcher.ts` | 新增 | 派发器统一入口 `tryDispatch(sessionId, trigger)`（trigger ∈ idle 边沿 / 显式 `dispatchQueuedPrompt` / 空闲态入队后置 / steer 后置 / resume 后）：① per-session 串行段内先做 `DISPATCHING` 滞留复查（`updatedAt < now - DISPATCH_STALE_MS(60s)`：幂等键核对——已落库补删、未落库才回退 `PENDING` `attempts+1`、≥3 → `CANCELLED` + `queue:error`，D1）；② 消费条件（`Session.status === 'idling'` 且 `assertSessionWritable` 同口径可写且无 `dispatchInFlight` 门控）；③ `findOneAndUpdate(filter, update, { sort: { mode: -1, createdAt: 1, _id: 1 } })` 原子 CAS 认领（`'QUEUE' < 'STEER'` 字典序降序陷阱，提案 §5.2 第 4 条）；④ 复用 `sessionService.addMessage` 下发（带 `queuedPromptId` 幂等键，D4）→ 成功 `deleteOne` + `queue:changed` 快照 + 置位 `dispatchInFlight`；失败 CAS 回退 `PENDING`（`attempts+1`）或 ≥3 终态 `CANCELLED` + `queue:changed` + `queue:error(kind='dispatch_failed')`；**每次消费机会至多一条**；`dispatchInFlight` 门控（`Map<sessionId, {since}>`，`onSessionStatus` 任一 `running`/`idling(promptCompleted)`/`ended`/`disconnected`/`removed` 事件或 `DISPATCH_IN_FLIGHT_TTL_MS(10s)` 解除，session.ts:291-309 挂接） | 提案 §5.2/D11/D15 |
+| `servers/agent-api/src/services/session-queue.ts` | 新增 | 队列服务（唯一写方）：`enqueue` / `update` / `remove` / `steer`（新建与提升）/ `listSummary`（摘要投影）/ `getQueuedPrompt`（单条全量）/ `publishQueueChanged` / `publishQueueError`；内容校验逐字复用 `SUPPORTED_ATTACHMENT_TYPES`（session.ts:136）、`isEffectivePromptPart`（:139-155）、`attachmentToPromptPart`（:158-170）与 12MB 上限（:1987）——错误文案逐字：`empty prompt` / `prompt parts too large` / `use steerSession for steering` / `provide either content or queuedPromptId` / `queue is full`（`QUEUE_FULL`）/ `queued prompt not found or already dispatched`（`QUEUED_PROMPT_NOT_FOUND`）；仅 `PENDING` 可编辑/删除/提升；`updateQueuedPrompt` 的 `parts: []` **特例**（D15）：不走 parts 归一化重算（`addMessage` parts 分支全空抛 `empty prompt` 不可直用），按纯文本口径校验 `content.trim()` 非空、落库 `parts=[]` 且 `content=trim`，派发时 parts 空不传 parts；per-session 串行段（复用 `KeyedMutex`，`resumeMutex` 先例 session.ts:267）内做上限计数（PENDING ≤ 20）与落库；`mapQueuedPrompt` 投影（D3）；「先落库后 publish」per-key 串行（backend-rules 并发口径）；空闲态入队/steer 的**后置派发 `await` 完成后返回**（D16，返回值口径见提案 §3.1.3「空闲态后置派发与返回值」行） | 提案 §3.1.3/§3.4/§5.4 |
+| `servers/agent-api/src/services/session-queue-dispatcher.ts` | 新增 | 派发器统一入口 `tryDispatch(sessionId, trigger)`（trigger ∈ idle 边沿 / 显式 `dispatchQueuedPrompt` / 空闲态入队后置 / steer 后置；**不含 resume**——恢复后绝不自动派发，见下）：① per-session 串行段内先做 `DISPATCHING` 滞留复查（`updatedAt < now - DISPATCH_STALE_MS(60s)`：幂等键核对——已落库补删、未落库才回退 `PENDING` `attempts+1`、≥3 → `CANCELLED` + `queue:error`，D1）；② 消费条件（`Session.status === 'idling'` 且可写且无 `dispatchInFlight` 门控）；③ `findOneAndUpdate(filter, update, { sort: { mode: -1, createdAt: 1, _id: 1 } })` 原子 CAS 认领（`'QUEUE' < 'STEER'` 字典序降序陷阱，提案 §5.2 第 4 条）；④ 复用 `sessionService.addMessage` 下发（带 `queuedPromptId` 幂等键 D4；队列项 `parts` 为空数组时不传 parts 走纯文本路径 D15）→ 成功 `deleteOne` + `queue:changed` 快照 + 置位 `dispatchInFlight`；失败 CAS 回退 `PENDING`（`attempts+1`）或 ≥3 终态 `CANCELLED` + `queue:changed` + `queue:error(kind='dispatch_failed')`；**每次消费机会至多一条**；`dispatchInFlight` 门控（`Map<sessionId, {since}>`，`onSessionStatus` 任一 `running`/`idling(promptCompleted)`/`ended`/`disconnected`/`removed` 事件或 `DISPATCH_IN_FLIGHT_TTL_MS(10s)` 解除，session.ts:291-309 挂接）。**独立入口 `recoverStaleDispatching(sessionId)`（D14）**：仅做滞留复查（补删/回退 + `queue:changed`/`queue:error` 通知），**绝不认领/派发 `PENDING`**；挂接点为 `onSessionStatus` 裸 `idling`（`promptCompleted !== true`，resume 真正完成）与 `getSessionQueuedPrompts` 读路径入口（await，保证恢复后前端立即看到回退后的 `PENDING` 项）。**后台上下文还原（D13）**：`tryDispatch` / `recoverStaleDispatching` 等无请求 ALS 触发（Redis 订阅回调/timer）在 `session.workspaceId` 非空时经 `resolveSessionWorkspace` 先例（`routes/session-stream.ts:44-77`）反查工作区并 `runWithWorkspace(...)` 包裹可写判定与下发（防团队工作区共享 Controller/云电脑被 `actorFilter` 退化 `{userId}` 误判 `CONTROLLER_MISSING` 静默拒派）；无 `workspaceId`（个人/存量会话）保持 `{userId}` 口径不变 | 提案 §5.2/D11/D15；F19/F20 |
 | `servers/agent-api/src/services/session-queue-steering.ts` | 新增 | Steering 编排：`steer(sessionId, {content?, queuedPromptId?}, userId)` 校验后经队列服务新建/提升 STEER 项；会话 `idling` → 后置 `tryDispatch` 直发；`running \| requires_action` → `publish('session:command', { type: 'acp:cancel', sessionId })`（复用 `cancelGeneration` 链路 session.ts:1368-1371，不新增特权）→ 等待 `idle` 边沿自然优先消费；per-session steering 状态（`idle`/`cancelling`）+ **单例**超时 timer（`STEER_TIMEOUT_MS(30s)` 重发一次 `acp:cancel`、`STEER_GIVEUP_MS(60s)` 二次超时保留 STEER 项于队首 + `queue:error(kind='steer_timeout')`）；后续 `steerSession` 复用在途 `acp:cancel` 与 timer（不重复下发、不覆盖/泄露 timer）；`prompt.midRunInject` 能力位直推分支仅保留判定位（一期恒 `none` 不生效）；进程重启 timer 丢失由 `PENDING+STEER` 自愈（轮次结束仍优先消费） | 提案 §5.3 |
-| `servers/agent-api/src/services/session-lifecycle-subscriber.ts` | 修改 | `idle` 边沿（:61-74，`idling && promptCompleted === true`）在 `notifySessionIdled` 后挂接 `sessionQueueDispatcher.onIdleEdge(sessionId)`；`removed` 边沿清理该会话派发/steering 进程内状态（门控、timer、串行链） | 提案 §5.2/F2 |
-| `servers/agent-api/src/services/session.ts` | 修改 | ① `addMessage`（:1963）增可选 `queuedPromptId`：metadata 并入幂等键 `JSON.stringify({ parts, queuedPromptId })`（提案 §4.1 冻结形态，无 parts 时 `{ queuedPromptId }`，D4）；② 新增 `getSessionQueuedPrompts(sessionId, userId)` 读取入口（归属 `actorFilter(userId)`，`Session not found` 逐字）；③ `delete()` 级联清单（:1744-1748）补第六项 `SessionQueuedPrompt.deleteMany({ sessionId })`；④ `resume` 成功路径（:1375-1423）后置触发 `sessionQueueDispatcher.onResume(sessionId)`（滞留复查，提案 §5.5） | 提案 §3.5/§5.5/F17 |
+| `servers/agent-api/src/services/session-lifecycle-subscriber.ts` | 修改 | `idle` 边沿（:61-74，`idling && promptCompleted === true`）在 `notifySessionIdled` 后挂接 `sessionQueueDispatcher.onIdleEdge(sessionId)`；**裸 `idling`（无 `promptCompleted`，resume 完成）挂接 `recoverStaleDispatching`（仅滞留复查不派发，D14）**；`removed` 边沿清理该会话派发/steering 进程内状态（门控、timer、串行链） | 提案 §5.2/F2 |
+| `servers/agent-api/src/services/session.ts` | 修改 | ① `addMessage`（:1963）增可选 `queuedPromptId`：metadata 并入幂等键 `JSON.stringify({ parts, queuedPromptId })`（提案 §4.1 冻结形态，无 parts 时 `{ queuedPromptId }`，D4）；② 新增 `getSessionQueuedPrompts(sessionId, userId)` 读取入口（归属 `actorFilter(userId)`，`Session not found` 逐字；入口 await `recoverStaleDispatching` 保证恢复后立即可见回退项，D14）；③ `delete()` 级联清单（:1744-1748）补第六项 `SessionQueuedPrompt.deleteMany({ sessionId })`；④ **`resume()` 不挂派发**（:1456 publish `acp:resume` 即返回 `{success:true, status:'connecting'}`，DB 仍 `ended`/`disconnected`，F20）——恢复完成感知走 `onSessionStatus` 裸 `idling`（`promptCompleted !== true`，:291-309）→ `recoverStaleDispatching`（仅滞留复查不派发，PRD 功能点 5） | 提案 §3.5/§5.5/F17/F20 |
 | `servers/agent-api/src/services/session-sse.ts` | 修改 | 每连接 Redis 订阅清单（:150-152）增订 `session:queue`（sessionId 过滤同款）：`event:'changed'` → SSE `queue:changed`（全量快照，消费方整体覆盖）；`event:'error'` → SSE `queue:error`；连接初态快照序列（:116-137）**不变**（不推 queue，刷新恢复走 GraphQL）；`session_error`（:430-440）零触碰（configId 专用零回归） | 提案 §3.2/D6/F8 |
 | `servers/agent-api/src/graphql/schemas/session.ts` | 修改 | 提案 §3.1 全量：两枚举 + `PromptPart` + `QueuedPrompt` 类型；`type Session`（:238-292）增 `queuedPrompts: [QueuedPrompt!]!`；`extend type Query`（:608）增 `queuedPrompt`；`extend type Mutation`（:636）增 5 个 Mutation（注释含错误码与语义约定，逐字对齐提案 §3.1.3/§3.4） | 提案 §3.1 |
 | `servers/agent-api/src/graphql/resolvers/session.ts` | 修改 | ① `Session.queuedPrompts` 字段 resolver（置于 `sessionResolvers.Session`，`resolvers/index.ts:85-87` 已 spread 登记，勿新建类型级 resolver——F9 登记陷阱）→ 服务层摘要投影；② `queuedPrompt` Query resolver（归属校验同 `sessionMessages` :249-262）；③ 5 个 Mutation resolver（错误白名单 `SESSION_WRITE_ERROR_WHITELIST` :29-30 逐字透传 + 白名单外遮蔽 `internal error`，仿 `sendSessionMessage` :647-689 / `cancelGeneration` :712-734；`dispatchQueuedPrompt` 幂等返回 `null` 不抛错） | 提案 §3.4/F5 |
@@ -158,8 +158,8 @@ flowchart TD
 
 - **红（先写测试）落点**：
   - 契约双写守卫（`graphql/schemas/session.test.ts` T-PQSEQ1）→ Phase 0 先红（schema 未改即红）。
-  - 队列服务（T-PQM\*）→ Phase 1 先红：内容校验逐字、上限 20、仅 PENDING 可改、parts 覆盖/保留语义、摘要投影。
-  - 派发器（T-PQD\*）→ Phase 2 先红：STEER 优先 + FIFO 取序、一轮一条、CAS 幂等、`dispatchInFlight` 门控、失败回退与终态、滞留自愈两分支。
+  - 队列服务（T-PQM\*）→ Phase 1 先红：内容校验逐字、上限 20、仅 PENDING 可改、parts 覆盖/保留语义（含 `[]` 特例）、摘要投影。
+  - 派发器（T-PQD\*）→ Phase 2 先红：STEER 优先 + FIFO 取序、一轮一条、CAS 幂等、`dispatchInFlight` 门控、失败回退与终态、滞留自愈两分支、恢复后仅复查不派发。
   - Steering（T-PQS\*）→ Phase 2 先红：空闲直发、中断续发全链、30s/60s 超时兜底、在途复用。
   - GraphQL/SSE/能力位（T-PQG\*/T-PQE\*/T-PQC\*）→ Phase 3 先红：权限矩阵、错误白名单、快照投影、`session_error` 零串线、26 项能力。
   - 前端（T-PQW\*/T-PQWB\*）→ Phase 4 先红：键位迁移、按钮三态、队列条交互、SSE 全量覆盖、溢出防御。
@@ -187,7 +187,7 @@ flowchart TD
 | 契约双写 | T-PQSEQ1 | schema 双写守卫 | 契约↔`schemas/session.ts` 双向同现（两枚举取值、QueuedPrompt/PromptPart 字段集、Query/Mutation 签名、Session.queuedPrompts、Mongoose enumValues 三方比对）；**先红** |
 | 单测（队列服务） | T-PQM1 | 入队内容校验 | 空/全空白 → `empty prompt`；parts 合计 >12MB → `prompt parts too large`；attachments 全类型归一化产生 audio/resource/resource_link 且 `PromptPart.type: String!` 序列化不炸枚举 |
 | 单测 | T-PQM2 | 上限与顺序 | 第 21 条 → `QUEUE_FULL`/`queue is full`，已有内容不动；同会话并发入队 `createdAt` 序 = 消费序（per-session 串行段） |
-| 单测 | T-PQM3 | 编辑语义 | 仅 PENDING 可编辑；`parts` 缺省保留非文本片段仅重建文本（原位替换/置首）、显式传值含 `[]` 全量替换；服务端重算 `content` 覆盖入参；非 PENDING → `queued prompt not found or already dispatched` 逐字 |
+| 单测 | T-PQM3 | 编辑语义 | 仅 PENDING 可编辑；`parts` 缺省保留非文本片段仅重建文本（原位替换/置首）、显式传值含 `[]` 全量替换；**`parts: []` 特例**（D15）：不走 parts 重算、`content.trim()` 空则 `empty prompt`、落库 `parts=[]` + `content=trim`、派发走纯文本路径（不传 parts）；显式非空 parts 服务端重算 `content` 覆盖入参；非 PENDING → `queued prompt not found or already dispatched` 逐字 |
 | 单测 | T-PQM4 | 删除软取消 | PENDING → CANCELLED（留存审计），返回 true；重复删除幂等报 NOT_FOUND |
 | 单测 | T-PQM5 | 提升与纠偏入口校验 | `steerSession` content/queuedPromptId 至少其一（`provide either content or queuedPromptId`）；`queuedPromptId` 提升幂等（已 STEER 不重复提升）；`enqueueSessionPrompt(mode=STEER)` → `use steerSession for steering` |
 | 单测 | T-PQM6 | 投影口径 | 列表/快照摘要投影（非文本块 `data=null` 仅元数据）；单条全量携带 `data`；`parts` 无片段归一化为空数组（非 null/`{}`） |
@@ -199,6 +199,7 @@ flowchart TD
 | 单测 | T-PQD5 | 滞留自愈——已落库 | 预置 DISPATCHING 滞留 + `AcpMessage` metadata 命中 `queuedPromptId` → 补删队列项不重发（addMessage 零调用） |
 | 单测 | T-PQD6 | 滞留自愈——未落库 | 预置 DISPATCHING 滞留无幂等键 → 回退 PENDING（`attempts+1`）；attempts 边界 → CANCELLED |
 | 单测 | T-PQD7 | 消费条件 | 非 `idling`（running/disconnected/ended）/ 只读六场景 → 不派发；`dispatchQueuedPrompt` 幂等返回 `null` 不报错、不改 `mode` |
+| 单测 | T-PQD8 | 恢复后仅复查不派发 | resume 完成（裸 `idling`）触发 `recoverStaleDispatching`：DISPATCHING 滞留项补删/回退、`PENDING` 原样保留、**零认领零下发**（addMessage 零调用）；`getSessionQueuedPrompts` 读路径前置复查后前端立即可见回退项（D14） |
 | 单测（Steering） | T-PQS1 | 空闲直发 | idling 态 steer 不经 `acp:cancel` 直接后置派发 STEER 项 |
 | 单测 | T-PQS2 | 中断续发全链 | running 态 steer → `session:command acp:cancel` 一次 → `idle` 边沿 STEER 优先续发；与 `cancelGeneration` 语义隔离（steer=中断+续发，stop=仅中断） |
 | 单测 | T-PQS3 | 超时兜底 | 30s 无 idle 边沿重发一次 `acp:cancel`；60s 二次超时保留 STEER 项于队首 + `queue:error(steer_timeout)`；后续轮次结束仍优先消费（不卡死不丢内容） |
@@ -206,6 +207,7 @@ flowchart TD
 | 单测（GraphQL） | T-PQG1 | 权限矩阵 | 非归属 `Session not found` 逐字；只读六场景入队/编辑/删除/steer/dispatch 全拒 `session is ended` 逐字（含 `WORKGROUP_MEMBER_FAILED` 照拒） |
 | 单测 | T-PQG2 | 错误口径 | `SESSION_WRITE_ERROR_WHITELIST` 白名单逐字透传、白名单外遮蔽 `internal error`；`QUEUE_FULL`/`QUEUED_PROMPT_NOT_FOUND`/`BAD_USER_INPUT` extensions.code 正确 |
 | 单测 | T-PQG3 | 字段与投影 | `Session.queuedPrompts`（PENDING+DISPATCHING、STEER 优先、投影）与 `queuedPrompt` 单条全量；`resolvers/index.ts` 无新增类型级 resolver（D3） |
+| 单测 | T-PQG4 | 后台上下文可写判定 | 团队工作区共享控制器场景（成员 A 会话跑在管理员 B 创建的 Controller）：无请求 ALS 的 `tryDispatch` / `recoverStaleDispatching` 经 `runWithWorkspace` 还原上下文后**不**误判 `CONTROLLER_MISSING`、正常派发/复查；无 `workspaceId` 存量会话保持 `{userId}` 口径不变（D13） |
 | 单测（SSE） | T-PQE1 | queue:changed 快照 | 全量覆盖语义（整体替换抗乱序）；摘要投影无 base64（KB 级）；触发点全覆盖（入队/编辑/删除/提升/认领/成功移除/回退/终态/超时） |
 | 单测 | T-PQE2 | queue:error 独立 | 与 `session_error`（configId 专用）互不串线；`queue:error` 不写 `configOptionError`；连接初态不推 queue（`history → status → subagents` 序列不变） |
 | 单测（capabilities） | T-PQC1~2 | 26 项能力 | `prompt.midRunInject` v1/v2 恒 `unsupported`（未声明，`PLATFORM_SUPPORT:'none'`）；快照顺序 == `FEATURE_IDS`；「25 项」断言/措辞全量回填 |
@@ -219,7 +221,7 @@ flowchart TD
 | 前端 | T-PQWB2 | 溢出防御 | 长文本/长文件名窄视口 `expectNoHorizontalOverflow`；`grid-cols-1`+`min-w-0`+`wrap-anywhere` 三件套；图片占位卡片不撑破布局 |
 | 前端 | T-PQWB3 | 运行态输入不卸载 | SSE `queue:changed` 轮次覆盖期间输入框焦点/IME 不丢（`loading && !data` 陷阱回归） |
 | 前端 | T-PQWB4 | 空态与恢复态 | 空队列收起不占位；恢复提示态高亮与操作生效 |
-| API 集成 | API-PQ\* | 见独立 spec | [[20261207-feat-prompt-queue-steering-api-spec.md]] §4（API-PQ1~25） |
+| API 集成 | API-PQ\* | 见独立 spec | [[20261207-feat-prompt-queue-steering-api-spec.md]] §4（API-PQ1~27） |
 | E2E | E2E-PQ1 | 排队消费黄金路径 | 运行中入队多条 → 逐轮结束严格 FIFO 自动发送、呈现与手动一致（`isolated`） |
 | E2E | E2E-PQ2 | 纠偏闭环 | 「立即纠偏」→ 安全中断 → 纠偏内容优先续发；超时提示保留队首（`isolated`） |
 | 回归 | 既有全量 | 零回归 | `sendSessionMessage`/`cancelGeneration` 存量测试全绿；`session.test.ts:427-482` 启动前消息排队补发回归保持；`plan:changed`/`terminal:*`/`session_error` 事件链路零影响；空闲态发送/停止行为逐字不变 |
@@ -302,6 +304,9 @@ flowchart TD
 | F16 | 测试编号空间：`API-PQ*` / `T-PQ*` 全仓无冲突（存量 `T-SPQ*` 为 spec 报价、`T-IB-PQ1` 为价目引用，不同义；`API-TS` 已被 terminal stream 占用）；`tests/api` 惯例 `it('API-XXn: …')` + 计划文档镜像编号 |
 | F17 | `acp-message.ts` 会话子文档无租户插件先例；会话删除级联现 5 集合（`session.ts:1744-1748`：AcpMessage/SubagentNode/SessionPlan/SessionInteraction/SessionTerminal）+ `redis.del('session:<id>:status')`；`resume` 经 `resumeMutex` 串行（:1375-1378） |
 | F18 | `mcp-forward-redis.md:138` `_meta` 清单无 `session:plan`（该频道定义于 websocket 契约 §2.45 :1451-1460）；`agent-session.openapi.yaml` SSE examples 含 `plan_changed`/`plan_removed`（:82-95）但无 terminal/queue 条目——本计划为 `queue:*` 补 openapi examples（D12） |
+| F19 | `actorFilter(userId)`（`workspace-context.ts:79-80`）在无请求级 `WorkspaceContext`（AsyncLocalStorage）时退化为 `{ userId }`；`resolveReadOnlyReason`（session.ts:421-485）以 `actorFilter` 查 Workgroup/WorkgroupMember/Controller/CloudHost → 团队工作区共享资源（如管理员 B 创建的 Controller）在 Redis 订阅回调等**后台链路**被误判 `CONTROLLER_MISSING` → `session is ended` 静默拒派；`runWithWorkspace`（workspace-context.ts:66-68）是非 GraphQL 入口的上下文注入手段，「按会话归属反查工作区 + runWithWorkspace」先例在 `routes/session-stream.ts:44-77`（`resolveSessionWorkspace`，注明「历史一期会话无 `workspaceId` → 保持 `{userId}` 归属口径」） |
+| F20 | `resume()`（session.ts:1456 一带）publish `session:command acp:resume` 后即返回 `{ success: true, status: 'connecting' }`，此刻 DB `Session.status` 仍 `ended`/`disconnected`；恢复真正完成是 controller-api 后续发布的**裸** `session:status { status: 'idling' }`（无 `promptCompleted`，`session-idle-waiter.ts:6` 注明）→ 在 resume 返回时刻挂 `tryDispatch` 既会命中错误状态，「恢复后自动派发」也违背 PRD 功能点 5 |
+| F21 | `addMessage` 的 parts 分支（session.ts:1976-1995）：`parts !== undefined` 即过滤，`kept.length === 0` 抛 `BAD_USER_INPUT('empty prompt')`、否则重算 `content`——`updateQueuedPrompt` 传 `parts: []` **不可直用该分支**（与「清空非文本、退化纯文本」语义矛盾）；纯文本发送（不传 parts）无 12MB 校验分支（体积校验仅存在于 parts 分支） |
 
 ### 8.2 计划期裁决（D）
 
@@ -316,9 +321,13 @@ flowchart TD
 | D7 | 前端状态容器采用手写 `useSyncExternalStore` per-sessionId store（`stores/session-queue.ts`），`SessionView` 充当 SSE 接线与操作编排容器；键位沿用提案 D7（Cmd/Ctrl+Enter 语义随状态迁移 + Cmd/Ctrl+Shift+Enter=纠偏，Enter 换行零回归） | F13 代码惯例优先于提案「zustand」措辞；键位裁决为提案冻结口径（改键破坏存量习惯） |
 | D8 | 迁移 **035-session-queued-prompts** 仅 `ensureIndex`；`SessionQueuedPrompt` 不挂租户/工作区插件；会话删除级联补第六项 | F12 autoIndex=false 纪律；提案 §3.5 隔离口径（对齐 `acpmessages`）；级联同 `acpmessages` 口径（F17） |
 | D9 | 能力位 `prompt.midRunInject` 落位：`FEATURE_IDS` 25→26（`prompt.*` 分组尾部）、`PLATFORM_SUPPORT: 'none'`（一期平台直推未实现）、`declaredMapV1/V2` 恒 `{declared:false}`（协议暂无声明字段）、「25 项」注释与断言全局回填 26 | 提案 D7「一期恒 `none`」；`mergeStatus` 语义下未声明即 `unsupported`，预留位不影响快照消费方；F10 添加模式照抄 `terminal.stream` |
-| D10 | 测试命名空间 **PQ**：`T-PQM/PQD/PQS/PQG/PQE/PQC/PQW/PQWB/PQSEQ*`、`API-PQ1~25`、`E2E-PQ1/2` | F16 无编号冲突；按子域分段便于定位 |
+| D10 | 测试命名空间 **PQ**：`T-PQM/PQD/PQS/PQG/PQE/PQC/PQW/PQWB/PQSEQ*`、`API-PQ1~27`、`E2E-PQ1/2` | F16 无编号冲突；按子域分段便于定位 |
 | D11 | `dispatchQueuedPrompt` 幂等语义按提案 §3.1.3：队列空 / 非 `idling` / 门控未解除 → 返回 `null`（幂等不报错、请求项保留 `PENDING`、不改 `mode`）；多端连点静默吸收 | 提案 D12 冻结口径；避免 `steerSession(queuedPromptId)` 复用导致的 mode 污染与多端误报 |
 | D12 | 契约落点为**四文件**：`agent-session.graphql`、`agent-session-websocket.md`（§4.1 事件节 + Redis `session:queue` 节）、`agent-session.openapi.yaml`（SSE examples 补 `queue_*`）、`mcp-forward-redis.md`（`_meta` 清单补 `session:queue`） | 提案 §3 冻结口径 + F18 现状：openapi examples 是 SSE 事件的既有双处落点（`plan_changed` 先例），补齐避免契约面遗漏 |
+| D13 | **后台上下文还原**：无请求 ALS 的派发/复查入口（Redis 订阅回调、timer）在 `session.workspaceId` 非空时按 `resolveSessionWorkspace` 先例（`routes/session-stream.ts:44-77`）反查会话工作区并 `runWithWorkspace(...)` 包裹可写判定与下发；无 `workspaceId`（个人/存量会话）保持 `{userId}` 口径不变 | 修复团队工作区共享 Controller/云电脑/工作组被 `actorFilter` 退化 `{userId}` 误判 `CONTROLLER_MISSING` 静默拒派（F19）；与 SSE 路由既有口径逐字一致，团队租户不再退化 `tenantId = userId` |
+| D14 | **恢复链路与派发解耦**：`tryDispatch` 触发源仅「idle 边沿 / 显式 `dispatchQueuedPrompt` / 空闲态入队后置 / steer 后置」（**不含 resume**）；新增独立入口 `recoverStaleDispatching(sessionId)` 仅做滞留复查（幂等键补删/回退 + `queue:changed`/`queue:error` 通知，绝不认领派发），挂接 `onSessionStatus` 裸 `idling`（resume 真正完成，F20）与 `getSessionQueuedPrompts` 读路径入口（await） | PRD 功能点 5「恢复后仅显式『继续发送 / 清空队列』，不处理则待本轮结束照常消费」；提案 §5.5「恢复动作同时触发一次滞留复查」语义保持；读路径挂接保证恢复后前端立即看到已回退的 `PENDING` 项 |
+| D15 | **`updateQueuedPrompt` 的 `parts: []` 特例**：不走 parts 归一化重算（F21：`addMessage` parts 分支全空抛 `empty prompt`）——按纯文本口径校验 `content.trim()` 非空（空则 `BAD_USER_INPUT('empty prompt')`），落库 `parts = []` 且 `content = content.trim()`，派发时 parts 为空不传 parts 走纯文本路径（与手动纯文本发送同形）；仅显式**非空** parts 才归一化重算 `content`（校验与 12MB 同 `addMessage` parts 分支） | 消除「逐字复用 `addMessage` 校验」与「`[]` 退化纯文本 + 重算 content」的自相矛盾；提案 §3.1.3 语义表已同步冻结，T-PQM3 / API-PQ4 锁定 |
+| D16 | **空闲态后置派发 `await` 语义与返回值口径**：`enqueueSessionPrompt` / `steerSession` / `dispatchQueuedPrompt` 后置派发在 Mutation 内 `await` 完成后返回（非 fire-and-forget）；返回值为本次操作项派发后快照——被认领 → 认领快照（`status='DISPATCHING'`，随后移除）、未被认领（含认领了其它队首/门控中）→ `PENDING`；`dispatchQueuedPrompt` 无可派发仍幂等返回 `null` | 调用方可确定性断言（API-PQ12 时序冻结，评审意见 4）；与提案 §3.1.3「空闲态后置派发与返回值」行一致 |
 
 ## 9. 命令参考
 
@@ -364,6 +373,8 @@ pnpm --dir tests/e2e run test:isolated
 | R8 | fake controller 秒回掩盖竞态（双发窗口、门控解除） | fake 提供 `startDelayMs` / 不应答 / 迟到变体（api-spec §2.3）；时序类用例（API-PQ9/PQ14/PQ16）复跑确认非假绿/假红 |
 | R9 | 「addMessage 成功但 deleteOne 前崩溃」重复派发 | 幂等键 + 滞留复查闭环（提案 D15/D1）；API-PQ16/17 两分支断言；无条件超时回退被明确禁止 |
 | R10 | 级联删除遗漏导致孤儿队列项 | `Session.delete()` 第六项 `deleteMany`（D8）+ T-PQM7/API-PQ21 断言 |
+| R11 | 后台派发在团队工作区被 `actorFilter` 退化误判只读 → 队列静默拒派 | D13 `runWithWorkspace` 上下文还原（session-stream.ts 先例）+ T-PQG4 / API-PQ27 锁定；无 `workspaceId` 存量路径零变化 |
+| R12 | 恢复后误自动派发 PENDING（违背 PRD 功能点 5）/ 恢复时机错位（resume 返回时 DB 未翻转） | D14 `recoverStaleDispatching` 独立入口（只复查不派发）+ 裸 `idling`（resume 完成）挂接 + T-PQD8 / API-PQ26 锁定 |
 
 回滚：版本回退与交叉兼容见 §7.2；零数据回滚负担（§6）。
 
@@ -374,9 +385,9 @@ pnpm --dir tests/e2e run test:isolated
 - [ ] 功能点 2（待发队列可视化管理）验收逐条过：折叠/展开、编辑保存、删除、多端实时同步。
 - [ ] 功能点 3（运行中纠偏）验收逐条过：安全中断 + 优先续发、队列项一键转纠偏、超时提示保留队首不丢内容、「停止」语义可区分。
 - [ ] 功能点 4（轮次结束自动顺序消费）验收逐条过：每轮至多一条、严格 FIFO 不重复不乱序、与手动发送呈现一致；`idling→running` 窗口连点/多端并发不双发（`dispatchInFlight` 门控）；「addMessage 成功但删除前崩溃」不重复派发（幂等键闭环）。
-- [ ] 功能点 5（中断与恢复保留）验收逐条过：断连/结束保留、恢复后「继续发送 / 清空队列」显式可选、不处理直接对话照常消费、`DISPATCHING` 滞留自愈。
+- [ ] 功能点 5（中断与恢复保留）验收逐条过：断连/结束保留、恢复后「继续发送 / 清空队列」显式可选、**恢复后绝不自动派发（仅 DISPATCHING 滞留复查）**、不处理直接对话照常消费、`DISPATCHING` 滞留自愈。
 - [ ] 功能点 6（权限与边界）验收逐条过：非归属/只读六场景/超限 20 条按规范拒绝且文案与发送一致；`sendSessionMessage` / `cancelGeneration` 零回归。
-- [ ] TDD 全链路覆盖（§5 矩阵：队列服务/派发器/Steering/权限/SSE/前端均有红-绿记录）；API 测试通过（API-PQ1~25，细则见 api-spec）；E2E 通过（E2E-PQ1/2）；既有套件全绿为零回归证明。
+- [ ] TDD 全链路覆盖（§5 矩阵：队列服务/派发器/Steering/权限/SSE/前端均有红-绿记录）；API 测试通过（API-PQ1~27，细则见 api-spec）；E2E 通过（E2E-PQ1/2）；既有套件全绿为零回归证明。
 - [ ] 领域模型同步完成（§4.2 按代码事实核对回写 5 文件）；`contracts/` 与 `docs/knowledges/domain/` 同步更新（Issue #720 验收标准 6）。
 - [ ] 上线单就绪（§7 发布顺序/回滚交叉兼容/监控告警/环境变量核对）；日志脱敏红线核对（提示词内容零日志）；全量单测 + build + graphql:check + 前端 lint 全绿。
 

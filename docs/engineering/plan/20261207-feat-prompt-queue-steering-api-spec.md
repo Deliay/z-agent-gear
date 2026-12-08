@@ -1,5 +1,5 @@
 ---
-description: 会话消息队列（Prompt Queue）与运行中纠偏（Steering）（#720）后端 API 集成测试 spec——范围、环境、数据准备、用例清单与断言、失败判定（可独立执行）；覆盖队列入队与管理（API-PQ1~6）、轮次结束 FIFO 派发（API-PQ7~11）、Steering（API-PQ12~15）、崩溃恢复与并发（API-PQ16~18）、权限与边界（API-PQ19~21）、查询与 SSE（API-PQ22~25）
+description: 会话消息队列（Prompt Queue）与运行中纠偏（Steering）（#720）后端 API 集成测试 spec——范围、环境、数据准备、用例清单与断言、失败判定（可独立执行）；覆盖队列入队与管理（API-PQ1~6）、轮次结束 FIFO 派发（API-PQ7~11）、Steering（API-PQ12~15）、崩溃恢复与并发（API-PQ16~18）、权限与边界（API-PQ19~21）、查询与 SSE（API-PQ22~25）、中断恢复与多租户上下文（API-PQ26~27）
 type: Permanent
 ---
 
@@ -27,7 +27,8 @@ type: Permanent
 | 轮次结束 FIFO 派发 | fake controller 发 `acp:prompt:complete` / `acp:session:state(idle)` → `session:status {promptCompleted}` → 派发器 CAS 认领 → `session:message`（input）→ fake 收 `acp:message` | 功能点 4（自动顺序消费） |
 | Steering 链路 | `steerSession` → `session:command acp:cancel`（fake 捕获）→ `idle` 边沿 → STEER 优先续发；超时兜底 `queue:error(steer_timeout)` | 功能点 3（运行中纠偏） |
 | 崩溃恢复与并发 | 预置 `DISPATCHING` 滞留文档（± 幂等键）→ 派发器入口滞留自愈；`dispatchInFlight` 门控连点/并发 | 功能点 4（不重复、不乱序）、异常表「连点继续发送仅发一条」 |
-| 恢复与显式派发 | `dispatchQueuedPrompt`（继续发送）幂等、`removeQueuedPrompt` 清空 | 功能点 5（中断与恢复） |
+| 恢复与显式派发 | `dispatchQueuedPrompt`（继续发送）幂等、`removeQueuedPrompt` 清空；**resume 恢复后仅 `DISPATCHING` 滞留复查、绝不自动派发 `PENDING`** | 功能点 5（中断与恢复） |
+| 多租户后台上下文 | 无请求 ALS 的 `idle` 边沿派发/复查在团队工作区（共享 Controller/云电脑/工作组）下的可写判定（`runWithWorkspace` 还原） | 功能点 6（权限与边界）、多租户隔离 |
 | 查询与鉴权 | GraphQL `Session.queuedPrompts` / `queuedPrompt` + 归属/只读/上限权限矩阵 + 会话删除级联 | 功能点 6（权限与边界） |
 | 既有回归面 | `session.test.ts`（含 :427-482 启动前排队补发）、`session-readonly.test.ts`、`cancelGeneration` 相关既有套件全量 | PRD §4.3 零回归 |
 
@@ -92,6 +93,7 @@ pnpm --dir tests/api test
 | F6 | 崩溃断点模拟 | 预置 `sessionqueuedprompts` 文档：`status:'DISPATCHING'`、`updatedAt` 超 60s；变体 A 预置 `acpmessages` input 消息 `metadata` 含同 `queuedPromptId`（已落库）、变体 B 不预置（未落库） | API-PQ16/17 |
 | F7 | 并发连发 helper | 同会话并发 `Promise.all` 触发入队/编辑/删除/`dispatchQueuedPrompt` | API-PQ9/18 |
 | F8 | Mongo/Redis 直连 | `MONGODB_URI`（mongoose 直写/断言 `sessionqueuedprompts`/`acpmessages`）、`REDIS_URL`（ioredis 直连订阅 `session:queue`，`websocket.test.ts:9-10` 先例） | 全部 DB/通道断言 |
+| F9 | 团队工作区共享资源环境 | 多租户构造：租户成员 A（developer）建会话、会话引用管理员 B 创建的共享 `Controller`（`workspaceId` 同团队工作区、`userId=B`）；对齐 `session-stream`/多租户既有 API 用例的租户/工作区构造口径 | API-PQ27 |
 
 > 通用约定：GraphQL 用例经 `API_URL` 断言错误 `extensions.code`/文案**逐字**比对；队列状态断言以 DB（`sessionqueuedprompts` 文档）为准；SSE 断言用会话级 reader（`acp-baseline-fix.test.ts:160-192` `openSse` 模板）。
 
@@ -106,7 +108,7 @@ pnpm --dir tests/api test
 | API-PQ1 | 运行态入队黄金路径（文本+图片） | F1 → `goRunning()` → `enqueueSessionPrompt`（文本+图片 parts）×3 → `openSse` 收 `queue:changed` → GraphQL `Session.queuedPrompts` 回读 | Mongo 文档字段逐字（`mode='QUEUE'`、`status='PENDING'`、`content` 合并文本、`attempts=0`、`error=null`）；三条 `createdAt` 序 = 提交序；SSE `queue:changed` 为全量快照（覆盖语义）且**摘要投影**（图片 `parts[].data === null`，保留 `mimeType/name/size`）；GraphQL 回读与快照一致（刷新恢复口径） |
 | API-PQ2 | 内容校验逐字 | ① 空/纯空白 content 且无 parts；② `makeOversizeParts()`（>12MB）；③ attachments 全类型（image/audio/resource/resource_link）入队后读回 | ① `BAD_USER_INPUT` / `empty prompt`；② `BAD_USER_INPUT` / `prompt parts too large`；③ 归一化片段 `type` 为字符串全类型（audio/resource/resource_link 不炸 GraphQL 序列化——`PromptPart.type: String!`）且顺序 parts 前 attachments 后 |
 | API-PQ3 | 上限 20 | F2 `make21Items()` 连续入队 21 条 | 前 20 条成功；第 21 条 `QUEUE_FULL` / `queue is full`；已有 20 条内容与顺序不受影响 |
-| API-PQ4 | 编辑语义 | ① 编辑 PENDING（缺省 parts 仅改 content）；② 显式传 `parts: []`；③ 显式传新 parts；④ 编辑他人已认领项（预置 DISPATCHING） | ① 非文本片段保留原序、文本原位重建、服务端重算 `content` 覆盖入参；② 清空非文本退化纯文本；③ 全量替换；④ `QUEUED_PROMPT_NOT_FOUND` / `queued prompt not found or already dispatched` 逐字 |
+| API-PQ4 | 编辑语义 | ① 编辑 PENDING（缺省 parts 仅改 content）；② 显式传 `parts: []`（含空白 content 变体）；③ 显式传新 parts；④ 编辑他人已认领项（预置 DISPATCHING） | ① 非文本片段保留原序、文本原位重建、服务端重算 `content` 覆盖入参；② **`parts: []` 特例**（D15）：不走 parts 重算——`content` 非空时落库 `parts=[]` 且 `content=trim` 后文本，随后派发走纯文本路径（fake 收 `acp:message` 无 parts、`metadata` 不含 parts）；`content` 空白时 `BAD_USER_INPUT` / `empty prompt`（不落库）；③ 全量替换 + 重算 `content`（>12MB 报 `prompt parts too large`）；④ `QUEUED_PROMPT_NOT_FOUND` / `queued prompt not found or already dispatched` 逐字 |
 | API-PQ5 | 删除软取消 | `removeQueuedPrompt`（PENDING）→ 再删一次 | 首次返回 `true` 且 `status='CANCELLED'`（留存审计，快照移除）；二次 `QUEUED_PROMPT_NOT_FOUND` 文案逐字 |
 | API-PQ6 | 纠偏入口校验 | ① `enqueueSessionPrompt(mode: STEER)`；② `steerSession`（content 与 queuedPromptId 皆空）；③ `steerSession(queuedPromptId)` 提升两次；④ `steerSession(content)` 新建 | ① `BAD_USER_INPUT` / `use steerSession for steering`；② `BAD_USER_INPUT` / `provide either content or queuedPromptId`；③ 首次 `mode='STEER'`（队首语义位），二次幂等（不重复提升）；④ 新建 `mode='STEER'` PENDING 项 |
 
@@ -124,7 +126,7 @@ pnpm --dir tests/api test
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-PQ12 | 空闲态直发 | 会话 `idling` → `steerSession(content)` | fake **零**收到 `acp:cancel`；STEER 项直接后置派发（fake 收 `acp:message` 且内容逐字）；队列项删除 |
+| API-PQ12 | 空闲态直发（await 后置派发） | 会话 `idling` → `steerSession(content)`（Mutation 返回即断言，不轮询） | fake **零**收到 `acp:cancel`；**后置派发在 Mutation 内 `await` 完成后返回**（D16）：返回值为认领快照（`status='DISPATCHING'`）；返回时 fake 已收到 `acp:message` 且内容逐字（确定性时序，无需 waitFor）；队列项删除 + `queue:changed`；同法断言空闲态 `enqueueSessionPrompt` 返回口径（本次项被认领 → `DISPATCHING`；后置派发认领了其它队首/门控中 → 本次项保持 `PENDING`） |
 | API-PQ13 | 运行中纠偏全链 | `goRunning()` → `steerSession(content)` → fake 收 `acp:cancel` 后发 `acp:prompt:complete`+`acp:session:state(idle)` | fake 收 `acp:cancel`（sessionId 逐字，**恰一次**）；`idle` 边沿后 STEER 项优先续发（`metadata.queuedPromptId` = 该 STEER 项）；`queue:changed` 全程快照（新建 → DISPATCHING → 移除） |
 | API-PQ14 | 超时兜底 | `goRunning()` → `steerSession(content)` → fake **不应答** `acp:cancel` | 30s（±2s）时 fake 第二次收到 `acp:cancel`（重试恰一次）；60s（±2s）后 `queue:error {kind:'steer_timeout'}` + `queue:changed`——STEER 项**保留** `PENDING` 于队首；随后 `goIdle()` 仍优先派发该 STEER 项（不卡死、不丢内容） |
 | API-PQ15 | 在途复用与多条 STEER | `goRunning()` → `steerSession(contentA)` → 5s 内 `steerSession(contentB)` → fake 应答中断 → `goIdle()` 双轮 | `acp:cancel` 恰一次（第二次 steer 不重复下发）；A、B 均为 STEER PENDING；派发序 A → B（`createdAt` 升序，最新不插队）；无 timer 泄露（无多余 `queue:error`） |
@@ -154,7 +156,14 @@ pnpm --dir tests/api test
 | API-PQ24 | `queue:error` 与 `session_error` 隔离 | ① 构造 `dispatch_failed`；② 构造 `steer_timeout`；③ 构造 `configOptionError`（`acp:set-config-option:result` 失败，既有链路） | ①② 收到 `queue:error`（`kind` 逐字），**不**产生 `session_error`；③ 收到 `session_error`（`configId` 专用），**不**产生 `queue:error`；两类事件互不串线（config 链路零回归） |
 | API-PQ25 | 连接初态与刷新恢复 | 有存量队列的会话新开 SSE 连接 → 随后触发一次队列变更 | 连接初态**不**推送 `queue:changed`（维持 `history → status → subagents` 序列）；刷新恢复数据齐备于 `Session.queuedPrompts`（API-PQ22 口径）；仅订阅建立后的新事件可见 |
 
-### 4.7 回归（既有套件全量）
+### 4.7 中断恢复与多租户上下文（API-PQ26~27）
+
+| ID | 场景 | 步骤 | 断言 |
+|---|---|---|---|
+| API-PQ26 | resume 恢复后不自动派发 | 构造「队列含 PENDING + DISPATCHING 滞留项」的 `ended`/`disconnected` 会话（F6 变体 A/B 各一）→ `resumeSession`（fake 应答 `acp:resume:result`）→ 等待裸 `session:status idling`（无 `promptCompleted`）→ 观察 fake `acp:message` 与队列快照 → 再调 `dispatchQueuedPrompt` | resume 返回（`{success:true, status:'connecting'}`）至恢复完成全程 **fake 零收到队列项的 `acp:message`**（绝不自动派发，PRD 功能点 5）；`DISPATCHING` 滞留项经 `recoverStaleDispatching` 按幂等键补删/回退（仅复查不派发），`Session.queuedPrompts` 读路径立即可见回退后 `PENDING` 项；`dispatchQueuedPrompt` 后才派发队首一条（STEER 优先 + FIFO 不变） |
+| API-PQ27 | 团队工作区共享控制器派发（多租户） | F9 环境：成员 A 会话（`workspaceId` 非空、引用管理员 B 创建的共享 `Controller`）入队 → fake 发 `idle` 边沿 → 再预置 DISPATCHING 滞留项触发复查 | `idle` 边沿派发**正常认领下发**（fake 收 `acp:message`、队列项移除、`queue:changed`）——不误判 `CONTROLLER_MISSING`、不报 `session is ended`（后台 `runWithWorkspace` 上下文还原，D13）；`recoverStaleDispatching` 同环境不误拒；对照组：无 `workspaceId` 存量会话行为逐字不变（`{userId}` 口径） |
+
+### 4.8 回归（既有套件全量）
 
 `tests/api` 既有全量（重点：`session.test.ts` 含 :427-482 启动前消息排队补发、`session-readonly.test.ts` 只读六场景、`cancelGeneration` 相关）+ `servers/{agent-api,controller-api}` 单测 + `packages/agent-controller` 单测/集成 + `apps/agent-web` unit/browser 全绿——全绿为零回归证明（`sendSessionMessage` / `cancelGeneration` 行为逐字不变、空闲态发送/停止零回归、`plan:changed`/`terminal:*`/`session_error` 链路零影响）。
 
@@ -164,9 +173,9 @@ pnpm --dir tests/api test
 2. **顺序与唯一性红线即失败**：派发序 ≠（STEER 优先 + `createdAt` 升序）、同一 `queuedPromptId` 出现两次下发、同轮派发 >1 条（门控失效）→ 立即判红并输出 fake 收到的 `metadata.queuedPromptId` 序列（留证）。
 3. **不变量红线即失败**：`queue:changed` / `Session.queuedPrompts` 快照出现非空 `parts[].data`（摘要投影破坏）、`queue:error` 与 `session_error` 串线、只读场景队列写被放行、跨用户队列可见 → 立即判红并输出泄露路径（留证）。
 4. **超时即失败**：fake 应答/边沿事件超过用例上限未到达 → 失败并输出 fake 事件序列与 `sessionqueuedprompts` 文档快照（留证）。
-5. **禁止静默跳过**：核心用例（API-PQ1 / PQ7 / PQ8 / PQ9 / PQ13 / PQ16）不允许 skip；其余 DB 依赖用例缺 `MONGODB_URI` 时显式 `skipIf` 且标题标注「(需 MONGODB_URI)」，套件汇总输出跳过清单。
+5. **禁止静默跳过**：核心用例（API-PQ1 / PQ7 / PQ8 / PQ9 / PQ13 / PQ16 / PQ26 / PQ27）不允许 skip；其余 DB 依赖用例缺 `MONGODB_URI` 时显式 `skipIf` 且标题标注「(需 MONGODB_URI)」，套件汇总输出跳过清单。
 6. **假失败甄别**：fake `startDelayMs` / 不应答 / 迟到变体复跑时序类用例（API-PQ9 / PQ14 / PQ16）确认非竞态假绿/假红（Test Pitfalls）；E2E 与 API 串行执行（禁并行）；超时断言（30s/60s steer 兜底）留 ±2s 容差。
-7. **幂等类用例**（API-PQ11 `null` 返回、API-PQ15 不重复 cancel、API-PQ16/17 自愈）以「第二次触发零二次副作用 + 状态稳定」为通过条件，不以返回值唯一判定。
+7. **幂等类用例**（API-PQ11 `null` 返回、API-PQ15 不重复 cancel、API-PQ16/17 自愈、API-PQ26 恢复后零自动派发）以「第二次触发零二次副作用 + 状态稳定」为通过条件，不以返回值唯一判定。
 8. **失败留证**：输出 fake 事件序列（含 `metadata.queuedPromptId`）、`sessionqueuedprompts` 文档快照（status/mode/attempts/error/updatedAt）、`acpmessages` 近窗 input 消息 metadata、`session:queue` 信封序列与 SSE 收到的事件序列。
 9. **顺序与并发守恒**：API-PQ8 断言派发序与一轮一条；API-PQ18 断言 CAS 互斥（同项认领/删除恰一方成功）与落库序 = 消费序；跨用例不共享会话（F1 每用例独立）。
 
@@ -180,6 +189,9 @@ pnpm --dir tests/api test
 | §4.4 | 实现计划 D1（幂等键近窗解析）/ 提案 §4.1 滞留自愈、D15、§5.4 并发与幂等 |
 | §4.5 | 实现计划 §3.2（鉴权复用）/ 提案 §3.5 鉴权与多租户边界 |
 | §4.6 | 实现计划 §3.2（session-sse）/ 提案 §3.1.4 投影口径、§3.2 SSE 事件契约、D6/D13/D14 |
+| §4.1（API-PQ4 `parts: []` 特例） | 提案 §3.1.3「updateQueuedPrompt 的 parts 覆盖/保留」（评审冻结特例）/ 实现计划 D15、F21 |
+| §4.3（API-PQ12 await 与返回值口径） | 提案 §3.1.3「空闲态后置派发与返回值」/ 实现计划 D16 |
+| §4.7 | 实现计划 D13（后台 `runWithWorkspace` 上下文还原）/ D14（恢复只复查不派发）、F19/F20 / 提案 §5.5 / PRD 功能点 5/6 |
 | §4.7 | 提案 §9 既有基线 / PRD §4.3 零回归 |
 | §5 | common-rules「Test Pitfalls」/ 实现计划 §10 风险 R2~R4、R8、R9 |
 | §3 | 实现计划 §5 测试矩阵 fixtures 口径 |
