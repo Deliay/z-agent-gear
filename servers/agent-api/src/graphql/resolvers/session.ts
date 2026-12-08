@@ -15,6 +15,7 @@ import { harnessLoginService } from '../../services/harness-login-service.js';
 import { sessionQueueService } from '../../services/session-queue.js';
 import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
+import { checkpointService, CheckpointError } from '../../services/checkpoint-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -31,6 +32,20 @@ const logger = rootLogger.child({ component: 'session-resolver' });
 
 /** `cancelGeneration` 可透传的写路径业务错误（其余一律 internal error） */
 const SESSION_WRITE_ERROR_WHITELIST = new Set(['session is ended']);
+
+/** 轮次快照/回滚业务错误 → GraphQL error（非业务异常遮蔽为 internal error） */
+function mapCheckpointError(err: unknown): GraphQLError {
+  if (err instanceof CheckpointError) {
+    if (err.code === 'NOT_FOUND') return new GraphQLError(err.message);
+    return new GraphQLError(err.message, { extensions: { code: err.code } });
+  }
+  // 只读六场景（assertSessionWritable）等既有写路径业务错误逐字透传，与 sendSessionMessage 同口径
+  if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+    return new GraphQLError(err.message);
+  }
+  logger.error({ err }, 'checkpoint operation failed');
+  return new GraphQLError('internal error');
+}
 
 /** sessionFileContent 轮询口径（裁决 4）：500ms × 30 ≈ 15s */
 const FILE_CONTENT_POLL_INTERVAL_MS = 500;
@@ -113,6 +128,7 @@ async function runQueueMutation<T>(sessionId: string, task: () => Promise<T>): P
     return await task();
   } catch (err) {
     if (err instanceof GraphQLError) throw err;
+    if (err instanceof CheckpointError) throw mapCheckpointError(err);
     if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
       throw new GraphQLError(err.message);
     }
@@ -335,6 +351,34 @@ export const sessionResolvers = {
           throw new GraphQLError('Session not found');
         }
         throw err;
+      }
+    },
+    sessionCheckpoints: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.listCheckpoints(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapCheckpointError(err);
+      }
+    },
+    previewCheckpointRevert: async (
+      _parent: unknown,
+      args: { sessionId: string; checkpointId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.preview(args.sessionId, args.checkpointId, context.currentUser.id);
+      } catch (err) {
+        throw mapCheckpointError(err);
       }
     },
     acpCapabilities: async (
@@ -726,6 +770,10 @@ export const sessionResolvers = {
       } catch (err) {
         throw new GraphQLError((err as Error).message);
       }
+      // G7 在途写拦截：回滚持锁期间拒绝新消息（防回滚中被并发改盘）
+      if (await checkpointService.isRevertInProgress(args.sessionId)) {
+        throw new GraphQLError('revert in progress', { extensions: { code: 'REVERT_IN_PROGRESS' } });
+      }
       return sessionService.addMessage(args.sessionId, {
         direction: 'input',
         type: args.type,
@@ -805,6 +853,43 @@ export const sessionResolvers = {
           'cancel session terminal failed',
         );
         throw new GraphQLError('internal error');
+      }
+    },
+    undoCheckpointRevert: async (
+      _parent: unknown,
+      args: { sessionId: string; preRevertCheckpointId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.undo(
+          args.sessionId,
+          args.preRevertCheckpointId,
+          context.currentUser.id,
+        );
+      } catch (err) {
+        throw mapCheckpointError(err);
+      }
+    },
+    revertSessionToCheckpoint: async (
+      _parent: unknown,
+      args: { sessionId: string; checkpointId: string; mode: 'CODE_ONLY' | 'CODE_AND_CONVERSATION' },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.revert(
+          args.sessionId,
+          args.checkpointId,
+          args.mode,
+          context.currentUser.id,
+        );
+      } catch (err) {
+        throw mapCheckpointError(err);
       }
     },
     resumeSession: async (

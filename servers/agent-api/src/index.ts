@@ -63,6 +63,7 @@ import * as migration032IssueTriggerLinkageIndex from './migrations/032-issue-tr
 import * as migration033WorkgroupWorktreeBackfill from './migrations/033-workgroup-worktree-backfill.js';
 import * as migration034SessionReviewTenantBackfill from './migrations/034-session-review-tenant-backfill.js';
 import * as migration035SessionQueuedPrompts from './migrations/035-session-queued-prompts.js';
+import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
@@ -75,6 +76,7 @@ import { elicitationSubscriberService } from './services/elicitation-subscriber.
 import { harnessLoginSubscriberService } from './services/harness-login-subscriber.js';
 import { sessionAuthSubscriberService } from './services/session-auth-subscriber.js';
 import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.js';
+import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
 import { sessionService } from './services/session.js';
@@ -247,6 +249,7 @@ async function start() {
       migration033WorkgroupWorktreeBackfill,
       migration034SessionReviewTenantBackfill,
       migration035SessionQueuedPrompts,
+      migration036SessionCheckpoints,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -316,6 +319,10 @@ async function start() {
     // Revoke session MCP endpoints when sessions reach a terminal status
     mcpEndpointRevokeSubscriber.start();
     logger.info({ component: 'mcp-endpoint-subscriber' }, 'MCP endpoint revoke subscriber started');
+
+    // 轮次快照上报落库（session:checkpoint:ingest；幂等 + 首插者二次发布）
+    checkpointSubscriber.start();
+    logger.info({ component: 'checkpoint-subscriber' }, 'checkpoint subscriber started');
 
     // Consume MCP requests bridged from controller-api over Redis
     mcpRelayConsumer.start();

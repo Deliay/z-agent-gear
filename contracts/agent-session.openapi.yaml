@@ -112,6 +112,28 @@ paths:
                   value: |
                     data: {"type":"queue:error","data":{"sessionId":"sess_1","queuedPromptId":"qp_1","kind":"dispatch_failed","message":"队列消息自动发送失败，已取消该条（3 次未成功）"}}
 
+                checkpoint_created:
+                  summary: 轮次快照落库（前端按 turnMessageId 局部 patch 入口）
+                  description: |
+                    `git:checkpoint:created` 幂等落库后推送；`checkpoint.id` 恒非空（原始 ingest 事件不透传前端）。
+                  value: |
+                    data: {"type":"checkpoint:changed","data":{"sessionId":"sess_1","event":"created","checkpoint":{"id":"ck_1","sessionId":"sess_1","turnMessageId":"msg_1","turnSeq":3,"commitSha":"abc123","treeSha":"def456","baseHeadSha":"012345","changedFilesCount":2,"partial":false,"skippedPaths":[],"isPreRevert":false,"revertMode":null,"undoneAt":null,"createdAt":"2026-12-08T12:00:00.000Z"}}}
+
+                checkpoint_reverted:
+                  summary: 回滚成功（目标轮次及其之后消息折叠）
+                  value: |
+                    data: {"type":"checkpoint:changed","data":{"sessionId":"sess_1","event":"reverted","preRevertCheckpointId":"ck_pre","revertedMessageIds":["msg_1","msg_2"]}}
+
+                checkpoint_undone:
+                  summary: 撤销回滚
+                  value: |
+                    data: {"type":"checkpoint:changed","data":{"sessionId":"sess_1","event":"undone","preRevertCheckpointId":"ck_pre"}}
+
+                checkpoint_rebuild_failed:
+                  summary: ACP 热重建失败（代码与标记已回退）
+                  value: |
+                    data: {"type":"checkpoint:changed","data":{"sessionId":"sess_1","event":"rebuild-failed","error":"ACP rebuild failed","preRevertCheckpointId":"ck_pre"}}
+
                 config_changed:
                   summary: 会话配置项变更
                   value: |

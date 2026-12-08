@@ -64,6 +64,13 @@ vi.mock('../models/session-queued-prompt.js', () => ({
   },
 }));
 
+vi.mock('../models/session-checkpoint.js', () => ({
+  SessionCheckpoint: {
+    deleteMany: vi.fn(),
+    find: vi.fn(),
+  },
+}));
+
 vi.mock('../models/subagent-node.js', () => ({
   SubagentNode: {
     find: vi.fn(),
@@ -4649,5 +4656,140 @@ describe('SessionService 待发队列接线（T-PQM8）', () => {
     await sessionService.delete('sess-1', 'user-1');
 
     expect(SessionQueuedPrompt.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+  });
+});
+
+describe('SessionService 轮次快照接线（T-CKM3 / T-CKS4）', () => {
+  it('addMessage(input) 的 session:message 载荷携带 checkpointTurnId（= 新消息 id）', async () => {
+    const { sessionService } = await import('./session.js');
+    const { AcpMessage } = await import('../models/acp-message.js');
+    const { getRedisClient } = await import('../middleware/redis.js');
+    const redis = { publish: vi.fn().mockResolvedValue(1), get: vi.fn(), set: vi.fn(), del: vi.fn() };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(2 as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue({
+      _id: { toString: () => 'msg-1' },
+      sessionId: { toString: () => 'sess-1' },
+      direction: 'input',
+      type: 'text',
+      content: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } },
+      metadata: null,
+      createdAt: new Date('2026-12-08T00:00:00Z'),
+      toObject(): Record<string, unknown> { return this as unknown as Record<string, unknown>; },
+    } as never);
+
+    await sessionService.addMessage('sess-1', { direction: 'input', type: 'text', content: 'hello' });
+
+    const messageCall = redis.publish.mock.calls.find((call: unknown[]) => call[0] === 'session:message');
+    expect(messageCall).toBeTruthy();
+    const payload = JSON.parse(messageCall![1] as string) as { message: Record<string, unknown> };
+    expect(payload.message.checkpointTurnId).toBe('msg-1');
+  });
+
+  it('mapMessage（getMessages）输出 checkpointId / reverted 字段', async () => {
+    const { sessionService } = await import('./session.js');
+    const { Session } = await import('../models/session.js');
+    const { AcpMessage } = await import('../models/acp-message.js');
+
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn(async () => ({ _id: 'sess-1' })) } as never);
+    const rows = [
+      {
+        _id: { toString: () => 'msg-1' },
+        sessionId: { toString: () => 'sess-1' },
+        direction: 'input',
+        type: 'text',
+        content: {},
+        metadata: null,
+        checkpointId: { toString: () => 'cp-1' },
+        reverted: true,
+        subagentId: null,
+        subagentPath: [],
+        createdAt: new Date('2026-12-08T00:00:00Z'),
+      },
+    ];
+    vi.mocked(AcpMessage.find).mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => rows }) }),
+    } as never);
+
+    const messages = await sessionService.getMessages('sess-1', 'user-1');
+    expect(messages).toEqual([
+      expect.objectContaining({ checkpointId: 'cp-1', reverted: true }),
+    ]);
+  });
+});
+
+
+describe('SessionService 快照清理（T-CKP1）', () => {
+  it('close 触发 git:checkpoint:prune（keep=50，preserveTurnSeqs 保留撤销窗口 pre-revert）', async () => {
+    const { sessionService } = await import('./session.js');
+    const { Session } = await import('../models/session.js');
+    const { SessionCheckpoint } = await import('../models/session-checkpoint.js');
+    const { getRedisClient } = await import('../middleware/redis.js');
+    const redis = { publish: vi.fn().mockResolvedValue(1), del: vi.fn().mockResolvedValue(1), get: vi.fn() };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn(async () => ({
+        _id: 'sess-1',
+        controllerId: 'ctrl-1',
+        cwd: '/repo',
+        worktreePath: null,
+        status: 'idling',
+      })),
+    } as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+    vi.mocked(SessionCheckpoint.find).mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => [{ turnSeq: 7 }] }) }),
+    } as never);
+
+    await sessionService.close('sess-1', 'user-1');
+
+    const pruneCall = redis.publish.mock.calls.find((call: unknown[]) => {
+      if (call[0] !== 'session:command') return false;
+      const payload = JSON.parse(String(call[1])) as Record<string, unknown>;
+      return payload.type === 'git:checkpoint:prune';
+    });
+    expect(pruneCall).toBeTruthy();
+    const payload = JSON.parse(String(pruneCall![1])) as Record<string, unknown>;
+    expect(payload).toMatchObject({ sessionId: 'sess-1', path: '/repo', keep: 50, preserveTurnSeqs: [7] });
+  });
+
+  it('archive 触发 git:checkpoint:prune；取消归档不触发', async () => {
+    const { sessionService } = await import('./session.js');
+    const { Session } = await import('../models/session.js');
+    const { SessionCheckpoint } = await import('../models/session-checkpoint.js');
+    const { getRedisClient } = await import('../middleware/redis.js');
+    const redis = { publish: vi.fn().mockResolvedValue(1), del: vi.fn(), get: vi.fn() };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn(async () => ({
+        _id: 'sess-1',
+        controllerId: 'ctrl-1',
+        cwd: '/repo',
+        worktreePath: null,
+      })),
+    } as never);
+    vi.mocked(Session.updateOne).mockResolvedValue({ acknowledged: true } as never);
+    vi.mocked(SessionCheckpoint.find).mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => [] }) }),
+    } as never);
+
+    await sessionService.setArchived('user-1', 'sess-1', true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    let pruneCalls = redis.publish.mock.calls.filter((call: unknown[]) => {
+      if (call[0] !== 'session:command') return false;
+      return (JSON.parse(String(call[1])) as Record<string, unknown>).type === 'git:checkpoint:prune';
+    });
+    expect(pruneCalls).toHaveLength(1);
+
+    redis.publish.mockClear();
+    await sessionService.setArchived('user-1', 'sess-1', false);
+    pruneCalls = redis.publish.mock.calls.filter((call: unknown[]) => {
+      if (call[0] !== 'session:command') return false;
+      return (JSON.parse(String(call[1])) as Record<string, unknown>).type === 'git:checkpoint:prune';
+    });
+    expect(pruneCalls).toHaveLength(0);
   });
 });

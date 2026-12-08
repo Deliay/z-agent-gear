@@ -30,6 +30,7 @@ import { applyModelProvision, projectSpecToProvision } from '../harness/model-pr
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
 import { CONTROLLER_VERSION } from '../version.js';
+import type { CheckpointCreatedPayload, CheckpointHandler } from '../checkpoint-handler.js';
 
 export type { SessionConfigOptionData, AcpAuthMethodData, AcpSessionRunState };
 export { extractConfigOptions };
@@ -78,6 +79,16 @@ export interface AcpBridgeOptions {
   };
   /** 注入 logger（测试用）；缺省进程级单例，`component: 'acp-bridge'` + `sessionId` 字段化。 */
   logger?: ObservationLogger;
+  /** 轮次快照执行器（`acp:rebuild` 后仍需继续按轮捕获）。 */
+  checkpointHandler?: CheckpointHandler;
+  /** 快照捕获路径（缺省 = cwd）。 */
+  checkpointPath?: string;
+  /** 快照捕获成功上报回调（交 socketio-client 发 `git:checkpoint:created`）。 */
+  onCheckpointCreated?: (payload: CheckpointCreatedPayload) => void;
+  /** 回滚上下文（systemPrompt 能力位命中时与原始 systemPrompt 拼接；未命中走首轮前置注入）。 */
+  rollbackContextPrompt?: AcpSystemPrompt;
+  /** 回滚上下文首轮前置注入块（wire 级，一次性清空，不产生消息）。 */
+  prependContextBlocks?: Array<{ type: 'text'; text: string }>;
 }
 
 interface QueuedInput {
@@ -86,6 +97,8 @@ interface QueuedInput {
   attachments?: Array<Record<string, unknown>>;
   /** 有序提示词块（2.17.0 多片段输入）；非空时按序组装 ContentBlock，忽略 content 文本块 */
   parts?: AcpPromptPart[];
+  /** 该轮 input 消息平台 id（来自 `acp:message.checkpointTurnId`） */
+  checkpointTurnId?: string;
 }
 
 /** acp:message parts 元素（契约 agent-session-websocket.md §2.6 AcpPromptPart） */
@@ -308,6 +321,11 @@ export class AcpSessionBridge extends EventEmitter {
   private initialConfigPendingTimer: ReturnType<typeof setTimeout> | null = null;
   private initialConfigRetrying = false;
   private initialConfigEmitted = false;
+  private checkpointHandler: CheckpointHandler | undefined;
+  private checkpointPath: string | undefined;
+  private onCheckpointCreated: AcpBridgeOptions['onCheckpointCreated'];
+  private rollbackContextPrompt: AcpSystemPrompt | undefined;
+  private prependContextBlocks: Array<{ type: 'text'; text: string }>;
 
   // Capability snapshot from initialize / session/new / resume
   private configOptions: SessionConfigOptionData[] = [];
@@ -338,6 +356,11 @@ export class AcpSessionBridge extends EventEmitter {
     this.providersSync = options.providersSync;
     this.systemPrompt = options.systemPrompt;
     this.harnessModelPaths = options.harnessModelPaths;
+    this.checkpointHandler = options.checkpointHandler;
+    this.checkpointPath = options.checkpointPath;
+    this.onCheckpointCreated = options.onCheckpointCreated;
+    this.rollbackContextPrompt = options.rollbackContextPrompt;
+    this.prependContextBlocks = [...(options.prependContextBlocks ?? [])];
     this.spawner = spawner ?? new AcpSpawner({ sessionId: options.sessionId, cwd: options.cwd });
   }
 
@@ -823,7 +846,7 @@ export class AcpSessionBridge extends EventEmitter {
     return this.supportsAdditionalDirectories;
   }
 
-  sendInput(message: { type: string; content: string; attachments?: Array<Record<string, unknown>>; parts?: AcpPromptPart[] }): void {
+  sendInput(message: { type: string; content: string; attachments?: Array<Record<string, unknown>>; parts?: AcpPromptPart[]; checkpointTurnId?: string }): void {
     if (this.lastRunState !== 'idle' || this.promptDispatching) {
       this.inputQueue.push(message);
       return;
@@ -870,7 +893,18 @@ export class AcpSessionBridge extends EventEmitter {
   private async processPrompt(message: QueuedInput): Promise<void> {
     if (!this.adapter || !this.acpSessionId || this.stopped) return;
 
+    if (this.checkpointHandler) {
+      await this.captureCheckpoint(message);
+    }
+
     const prompt: acp.ContentBlock[] = [];
+    // 能力位命中时上下文已随 systemPrompt 注入，前置注入仅作为未命中能力的路径 B
+    const usePrepend = this.prependContextBlocks.length > 0 && !this.supportsSystemPrompt();
+    const prepended = usePrepend ? [...this.prependContextBlocks] : [];
+    this.prependContextBlocks = [];
+    for (const block of prepended) {
+      prompt.push({ type: 'text' as const, text: block.text });
+    }
     if (message.parts && message.parts.length > 0) {
       // parts 非空：按序映射（保序），不追加 content 文本块（content 仅为合并文本兼容字段）
       for (const part of message.parts) {
@@ -925,6 +959,26 @@ export class AcpSessionBridge extends EventEmitter {
         }
       }
     });
+  }
+
+  /**
+   * 轮次快照捕获（`processPrompt` 出队执行前；best-effort，失败/超时静默不阻塞 prompt）。
+   */
+  private async captureCheckpoint(message: QueuedInput): Promise<void> {
+    if (!this.checkpointHandler) return;
+    const path = this.checkpointPath ?? this.cwd;
+    try {
+      const captured = await this.checkpointHandler.capture(path, this.sessionId, message.checkpointTurnId);
+      if (!captured) return;
+      this.onCheckpointCreated?.({
+        sessionId: this.sessionId,
+        path,
+        ...(message.checkpointTurnId ? { turnMessageId: message.checkpointTurnId } : {}),
+        ...captured,
+      });
+    } catch (err) {
+      this.log.debug({ err }, 'checkpoint capture skipped');
+    }
   }
 
   private async initConnection(): Promise<void> {
@@ -1027,15 +1081,20 @@ export class AcpSessionBridge extends EventEmitter {
 
   /** 门控后的 systemPrompt：未声明时不下发并 debug 记录（契约 D7 双保险）。 */
   private resolveSystemPrompt(): AcpSystemPrompt | undefined {
-    if (!this.systemPrompt) return undefined;
+    if (!this.systemPrompt && !this.rollbackContextPrompt) return undefined;
     if (!this.supportsSystemPrompt()) {
       this.log.debug(
-        { event: 'system_prompt_capability_missing', length: this.systemPrompt.content[0]?.text?.length ?? 0 },
+        { event: 'system_prompt_capability_missing', length: this.systemPrompt?.content[0]?.text?.length ?? 0 },
         'agent did not advertise session.systemPrompt, omitting systemPrompt',
       );
       return undefined;
     }
-    return this.systemPrompt;
+    const content = [
+      ...(this.systemPrompt?.content ?? []),
+      ...(this.rollbackContextPrompt?.content ?? []),
+    ];
+    if (content.length === 0) return undefined;
+    return { mode: 'append', content };
   }
 
   /** 主机级灰度与门（`ZAG_ACP_PROVIDERS_SYNC`，缺省 off）。 */

@@ -26,6 +26,23 @@ vi.mock('../../services/session.js', () => ({
   },
 }));
 
+vi.mock('../../services/checkpoint-service.js', () => ({
+  checkpointService: {
+    isRevertInProgress: vi.fn(async () => false),
+    listCheckpoints: vi.fn(),
+    preview: vi.fn(),
+    revert: vi.fn(),
+    undo: vi.fn(),
+  },
+  CheckpointError: class CheckpointError extends Error {
+    code: string;
+    constructor(message: string, code: string) {
+      super(message);
+      this.code = code;
+    }
+  },
+}));
+
 vi.mock('../../services/controller-workspace.js', () => ({
   controllerWorkspaceService: {
     findById: vi.fn(),
@@ -104,6 +121,7 @@ vi.mock('../../services/session-queue-steering.js', () => ({
 }));
 
 import { sessionResolvers } from './session.js';
+import { checkpointService } from '../../services/checkpoint-service.js';
 import { sessionService } from '../../services/session.js';
 import { sessionImportService } from '../../services/session-import.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
@@ -609,6 +627,41 @@ describe('sessionResolvers 输入透传（T-ATT/T-ADIR/T-CUR）', () => {
     );
 
     expect(sessionService.addMessage).toHaveBeenCalledWith('sess-1', expect.objectContaining({ attachments }));
+  });
+
+  it('T-CKS3b sendSessionMessage 在回滚在途时拒 REVERT_IN_PROGRESS（G7）', async () => {
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1' } as never);
+    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined as never);
+    vi.mocked(checkpointService.isRevertInProgress).mockResolvedValueOnce(true);
+
+    await expect(
+      sessionResolvers.Mutation.sendSessionMessage(
+        {},
+        { sessionId: 'sess-1', content: 'hi', type: 'text' },
+        context,
+      ),
+    ).rejects.toMatchObject({ message: 'revert in progress' });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-CKS1c revert/undo 只读错误逐字透传 session is ended（非 internal error）', async () => {
+    vi.mocked(checkpointService.revert).mockRejectedValueOnce(new Error('session is ended'));
+    await expect(
+      sessionResolvers.Mutation.revertSessionToCheckpoint(
+        {},
+        { sessionId: 'sess-1', checkpointId: 'cp-1', mode: 'CODE_ONLY' },
+        context,
+      ),
+    ).rejects.toMatchObject({ message: 'session is ended' });
+
+    vi.mocked(checkpointService.undo).mockRejectedValueOnce(new Error('session is ended'));
+    await expect(
+      sessionResolvers.Mutation.undoCheckpointRevert(
+        {},
+        { sessionId: 'sess-1', preRevertCheckpointId: 'pre-1' },
+        context,
+      ),
+    ).rejects.toMatchObject({ message: 'session is ended' });
   });
 
   it('T-ADIR3 resumeSession 透传 additionalDirectories 到 resume', async () => {

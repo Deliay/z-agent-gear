@@ -127,6 +127,25 @@ describe('GitHandler', () => {
     });
   });
 
+  it('T-CKH-TOPO: check 返回 Git top-level 根（加性字段，G4 共享仓库判定）', async () => {
+    let callCount = 0;
+    vi.mocked(exec).mockImplementation(((_cmd: string, _opts: unknown, cb: (err: unknown, result: { stdout: string }) => void) => {
+      callCount++;
+      const outputs: Record<number, string> = {
+        1: '.git\n',
+        2: 'main\n',
+        3: 'main\n',
+        4: '/repo/top\n',
+      };
+      if (typeof cb === 'function') cb(null, { stdout: outputs[callCount] || '' });
+    }) as never);
+
+    const result = await handler.check('/repo/top/packages/foo');
+
+    expect(result.topLevel).toBe('/repo/top');
+    expect(result.isGitRepo).toBe(true);
+  });
+
   describe('init', () => {
     it('should initialize git repo and rename branch to main', async () => {
       vi.mocked(exec).mockImplementation(((_cmd: string, _opts: unknown, cb: (err: unknown, result: { stdout: string }) => void) => {

@@ -14,6 +14,7 @@ import { AcpAuthGate, AuthRequiredError } from './acp/auth-gate.js';
 import { AcpSyncBridge } from './acp/sync-bridge.js';
 import { gitHandler } from './git-handler.js';
 import { worktreeHandler } from './worktree-handler.js';
+import { checkpointHandler, type CheckpointCreatedPayload } from './checkpoint-handler.js';
 import { fsHandler } from './fs-handler.js';
 import { scanWorkflowTemplates } from './workflow-templates.js';
 import { scanKnowledgeBases } from './knowledge-bases.js';
@@ -231,7 +232,13 @@ interface AcpSetTitlePayload {
 
 interface AcpMessagePayload {
   sessionId: string;
-  message: { type: string; content: string; attachments?: Array<Record<string, unknown>> };
+  message: {
+    type: string;
+    content: string;
+    attachments?: Array<Record<string, unknown>>;
+    parts?: import('./acp/bridge.js').AcpPromptPart[];
+    checkpointTurnId?: string;
+  };
 }
 
 // Summarize the MCP configuration of an acp:start/acp:resume payload for logs,
@@ -392,6 +399,42 @@ interface GitCommitPayload {
   requestId: string;
   path: string;
   message: string;
+}
+
+interface GitCheckpointPreviewPayload {
+  requestId: string;
+  sessionId: string;
+  path: string;
+  treeSha: string;
+  commitSha: string;
+  baseHeadSha?: string | null;
+}
+
+interface GitCheckpointRevertPayload {
+  requestId: string;
+  sessionId: string;
+  path: string;
+  treeSha: string;
+  commitSha: string;
+  baseHeadSha?: string | null;
+  skippedPaths?: string[];
+  skipPreRevert?: boolean;
+}
+
+interface GitCheckpointPrunePayload {
+  requestId: string;
+  sessionId: string;
+  path: string;
+  keep: number;
+  preserveTurnSeqs?: number[];
+}
+
+interface AcpRebuildPayload extends AcpStartPayload {
+  /** 回滚点前上下文（双路径注入；原 systemPrompt 与本字段拼接而非覆盖） */
+  context?: {
+    systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
+    prependBlocks?: Array<{ type: 'text'; text: string }>;
+  };
 }
 
 export interface ParsedEndpoint {
@@ -858,22 +901,32 @@ export function connectToServer(
   const runAcpBridgeStart = async (
     data: AcpStartPayload,
     options: {
-      resultEvent: 'acp:start:result' | 'acp:fork:result';
-      logOp: 'acp:start' | 'acp:fork';
+      resultEvent: 'acp:start:result' | 'acp:fork:result' | 'acp:rebuild:result';
+      logOp: 'acp:start' | 'acp:fork' | 'acp:rebuild';
       forkFromExternalSessionId?: string;
       includeSystemPrompt: boolean;
+      context?: AcpRebuildPayload['context'];
     },
   ): Promise<void> => {
+    const isRebuild = options.resultEvent === 'acp:rebuild:result';
     log.info(
       {
-        event: options.logOp === 'acp:fork' ? 'acp_fork' : 'acp_start',
+        event: options.logOp === 'acp:fork'
+          ? 'acp_fork'
+          : options.logOp === 'acp:rebuild'
+            ? 'acp_rebuild'
+            : 'acp_start',
         requestId: data.requestId,
         sessionId: data.sessionId,
         serverType: data.serverType,
         cwd: data.cwd,
         mcp: describeMcpConfig(data),
       },
-      options.logOp === 'acp:fork' ? 'acp:fork received' : 'acp:start received',
+      options.logOp === 'acp:fork'
+        ? 'acp:fork received'
+        : options.logOp === 'acp:rebuild'
+          ? 'acp:rebuild received'
+          : 'acp:start received',
     );
 
     try {
@@ -915,8 +968,18 @@ export function connectToServer(
         initialModeId: data.modeId,
         initialModelId: data.modelId,
         providersSync: data.providersSync,
-        // fork 默认不透传 systemPrompt（D8）；start 由 bridge 按能力快照门控
+        // fork 默认不透传 systemPrompt（D8）；start/rebuild 由 bridge 按能力快照门控。
+        // rebuild 的原始 systemPrompt 与回滚上下文拼接（原在前，不覆盖）。
         ...(options.includeSystemPrompt && data.systemPrompt ? { systemPrompt: data.systemPrompt } : {}),
+        ...(options.context?.systemPrompt ? { rollbackContextPrompt: options.context.systemPrompt } : {}),
+        checkpointHandler,
+        checkpointPath: data.cwd,
+        onCheckpointCreated: (payload: CheckpointCreatedPayload) => {
+          socket.emit('git:checkpoint:created', payload);
+        },
+        ...(options.context?.prependBlocks?.length
+          ? { prependContextBlocks: options.context.prependBlocks }
+          : {}),
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -994,6 +1057,15 @@ export function connectToServer(
         result.sessionId = data.sessionId;
         result.success = true;
         result.externalSessionId = payload.acpSessionId;
+        if (isRebuild) {
+          socket.emit(options.resultEvent, {
+            requestId: data.requestId,
+            sessionId: data.sessionId,
+            success: true,
+            acpSessionId: payload.acpSessionId,
+          });
+          return;
+        }
         socket.emit(options.resultEvent, result);
       };
 
@@ -1074,6 +1146,15 @@ export function connectToServer(
       includeSystemPrompt: false,
     }));
 
+  // 同会话热重建（Server → Controller，契约 §2.47）：静默停旧 bridge → 全量配置拉新运行时
+  socket.on('acp:rebuild', (data: AcpRebuildPayload) =>
+    runAcpBridgeStart(data, {
+      resultEvent: 'acp:rebuild:result',
+      logOp: 'acp:rebuild',
+      includeSystemPrompt: true,
+      context: data.context,
+    }));
+
 
   socket.on('acp:resume', async (data: AcpResumePayload) => {
     log.info(
@@ -1127,6 +1208,11 @@ export function connectToServer(
         initialModeId: data.modeId,
         initialModelId: data.modelId,
         providersSync: data.providersSync,
+        checkpointHandler,
+        checkpointPath: data.cwd,
+        onCheckpointCreated: (payload: CheckpointCreatedPayload) => {
+          socket.emit('git:checkpoint:created', payload);
+        },
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1788,6 +1874,43 @@ export function connectToServer(
   socket.on('git:init', async (data: GitInitPayload) => {
     const result = await gitHandler.init(data.path);
     socket.emit('git:init:result', { requestId: data.requestId, ...result });
+  });
+
+  // 轮次快照与回滚（契约 §3.27）
+  socket.on('git:checkpoint:preview', async (data: GitCheckpointPreviewPayload) => {
+    try {
+      const result = await checkpointHandler.preview(
+        data.path,
+        data.treeSha,
+        data.commitSha,
+        data.baseHeadSha ?? null,
+      );
+      socket.emit('git:checkpoint:preview:result', { requestId: data.requestId, success: true, ...result });
+    } catch (error) {
+      socket.emit('git:checkpoint:preview:result', {
+        requestId: data.requestId,
+        success: false,
+        error: (error as Error).message,
+      });
+    }
+  });
+
+  socket.on('git:checkpoint:revert', async (data: GitCheckpointRevertPayload) => {
+    const result = await checkpointHandler.revert(data.path, data.sessionId, data.treeSha, data.commitSha, {
+      ...(data.skippedPaths ? { skippedPaths: data.skippedPaths } : {}),
+      ...(data.skipPreRevert ? { skipPreRevert: true } : {}),
+    });
+    socket.emit('git:checkpoint:revert:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:checkpoint:prune', async (data: GitCheckpointPrunePayload) => {
+    const result = await checkpointHandler.prune(
+      data.path,
+      data.sessionId,
+      data.keep,
+      data.preserveTurnSeqs ?? [],
+    );
+    socket.emit('git:checkpoint:prune:result', { requestId: data.requestId, ...result });
   });
 
   // Worktree / Git extension events

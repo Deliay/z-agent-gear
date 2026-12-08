@@ -21,6 +21,17 @@ vi.mock('../models/acp-message.js', () => ({
   },
 }));
 
+vi.mock('./checkpoint-service.js', () => ({
+  checkpointService: { isRevertInProgress: vi.fn(async () => false) },
+  CheckpointError: class CheckpointError extends Error {
+    code: string;
+    constructor(message: string, code: string) {
+      super(message);
+      this.code = code;
+    }
+  },
+}));
+
 vi.mock('./session.js', () => ({
   sessionService: {
     assertSessionWritable: vi.fn(),
@@ -52,6 +63,7 @@ import { sessionService } from './session.js';
 import { resolveSessionWorkspaceByDoc } from './session-workspace.js';
 import { getWorkspaceContext } from './workspace-context.js';
 import { sessionQueueService } from './session-queue.js';
+import { checkpointService } from './checkpoint-service.js';
 import {
   SessionQueueDispatcher,
   DISPATCH_IN_FLIGHT_TTL_MS,
@@ -289,5 +301,40 @@ describe('SessionQueueDispatcher（T-PQD1~8）', () => {
     vi.mocked(resolveSessionWorkspaceByDoc).mockResolvedValue(null as never);
     expect(await dispatcher.tryDispatch('sess-1', 'idle')).toBeNull();
     expect(SessionQueuedPrompt.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('SessionQueueDispatcher 回滚在途写拦截（T-CKS3/G7）', () => {
+  let dispatcher: SessionQueueDispatcher;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dispatcher = new SessionQueueDispatcher();
+    vi.mocked(Session.findById).mockReturnValue(detachedSession(sessionDoc()) as never);
+    vi.mocked(SessionQueuedPrompt.find).mockReturnValue(detachedSession([]) as never);
+    vi.mocked(AcpMessage.find).mockReturnValue(messageRows([]) as never);
+    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
+    vi.mocked(resolveSessionWorkspaceByDoc).mockResolvedValue(undefined);
+  });
+
+  it('显式派发在锁存在时抛 REVERT_IN_PROGRESS，idle 边沿静默不派发', async () => {
+    vi.mocked(checkpointService.isRevertInProgress).mockResolvedValue(true);
+
+    await expect(dispatcher.tryDispatch('sess-1', 'explicit')).rejects.toMatchObject({
+      code: 'REVERT_IN_PROGRESS',
+      message: 'revert in progress',
+    });
+    await expect(dispatcher.tryDispatch('sess-1', 'idle')).resolves.toBeNull();
+    expect(SessionQueuedPrompt.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('锁释放后恢复正常派发', async () => {
+    vi.mocked(checkpointService.isRevertInProgress).mockResolvedValue(false);
+    vi.mocked(SessionQueuedPrompt.findOneAndUpdate).mockReturnValueOnce(claimQuery(claimDoc()) as never);
+    vi.mocked(SessionQueuedPrompt.deleteOne).mockResolvedValue({ deletedCount: 1 } as never);
+
+    const claimed = await dispatcher.tryDispatch('sess-1', 'explicit');
+    expect(claimed).not.toBeNull();
+    expect(checkpointService.isRevertInProgress).toHaveBeenCalledWith('sess-1');
   });
 });

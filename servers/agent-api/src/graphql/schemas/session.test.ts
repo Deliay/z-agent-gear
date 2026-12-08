@@ -610,3 +610,117 @@ describe('待发队列契约双写守卫（T-PQSEQ1，Issue #720）', () => {
     );
   });
 });
+
+describe('轮次快照契约双写守卫（T-CKSEQ1，Issue #721）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  function objectFields(source: string, typeName: string): Map<string, string> {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    const fields =
+      (definition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ?? [];
+    return new Map(fields.map((field) => [field.name.value, print(field.type as never)]));
+  }
+
+  function operationFields(source: string, parent: 'Query' | 'Mutation'): Map<string, string> {
+    const document = parse(source);
+    const merged = new Map<string, string>();
+    for (const definition of document.definitions) {
+      const isParent =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === parent;
+      if (!isParent) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) {
+        const args = (field.arguments ?? [])
+          .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+          .join(', ');
+        merged.set(field.name.value, `${print(field.type as never)}(${args})`);
+      }
+    }
+    return merged;
+  }
+
+  it('CheckpointRevertMode / CheckpointFileChangeType 契约与手写 schema 逐项一致', () => {
+    for (const name of ['CheckpointRevertMode', 'CheckpointFileChangeType']) {
+      expect(enumValues(sessionTypeDefs, name)).toEqual(enumValues(contract, name));
+    }
+    expect(enumValues(contract, 'CheckpointRevertMode')).toEqual([
+      'CODE_ONLY',
+      'CODE_AND_CONVERSATION',
+    ]);
+    expect(enumValues(contract, 'CheckpointFileChangeType')).toEqual([
+      'modified',
+      'added',
+      'deleted',
+    ]);
+  });
+
+  it('SessionCheckpoint / CheckpointRevertPreview / CheckpointRevertFile / RevertCheckpointPayload 字段集与类型一致', () => {
+    for (const typeName of [
+      'SessionCheckpoint',
+      'CheckpointRevertPreview',
+      'CheckpointRevertFile',
+      'RevertCheckpointPayload',
+    ]) {
+      expect([...objectFields(sessionTypeDefs, typeName).entries()].sort()).toEqual(
+        [...objectFields(contract, typeName).entries()].sort(),
+      );
+    }
+  });
+
+  it('AcpMessage 增 checkpointId / reverted 且契约与手写 schema 同现', () => {
+    for (const source of [contract, sessionTypeDefs]) {
+      const fields = objectFields(source, 'AcpMessage');
+      expect(fields.get('checkpointId')).toBe('ID');
+      expect(fields.get('reverted')).toBe('Boolean!');
+    }
+  });
+
+  it('Query/Mutation 签名与契约逐字一致', () => {
+    for (const [parent, names] of [
+      ['Query', ['sessionCheckpoints', 'previewCheckpointRevert']],
+      ['Mutation', ['revertSessionToCheckpoint', 'undoCheckpointRevert']],
+    ] as const) {
+      const contractFields = operationFields(contract, parent);
+      const schemaFields = operationFields(sessionTypeDefs, parent);
+      for (const name of names) {
+        expect(schemaFields.get(name)).toBe(contractFields.get(name));
+      }
+    }
+  });
+
+  it('Mongoose SessionCheckpoint 枚举与索引定义三方对齐', async () => {
+    const { SessionCheckpoint } = await import('../../models/session-checkpoint.js');
+    expect((SessionCheckpoint.schema.path('revertMode') as any).enumValues).toEqual(
+      enumValues(contract, 'CheckpointRevertMode'),
+    );
+    const indexes = SessionCheckpoint.schema.indexes();
+    const unique = indexes.find(([keys]) => keys.sessionId === 1 && keys.turnSeq === -1);
+    expect(unique?.[1]?.unique).toBe(true);
+  });
+});

@@ -80,6 +80,21 @@ interface SessionCommandPayload {
     name: string;
     email: string;
   };
+  /** 轮次快照/回滚载荷（git:checkpoint:*，契约 §3.27） */
+  treeSha?: string;
+  commitSha?: string;
+  baseHeadSha?: string | null;
+  skippedPaths?: string[];
+  skipPreRevert?: boolean;
+  keep?: number;
+  preserveTurnSeqs?: number[];
+  /** acp:rebuild 直连 MCP server 配置（与 acp:start 同构全量下发） */
+  mcpServers?: Array<{ name: string; command: string; args?: string[]; env?: Array<{ name: string; value: string }> }>;
+  /** acp:rebuild 回滚点前上下文（双路径注入） */
+  context?: {
+    systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
+    prependBlocks?: Array<{ type: 'text'; text: string }>;
+  };
   _meta?: { traceparent?: string };
 }
 
@@ -180,6 +195,21 @@ export class SessionCommandService {
       await this.handleAcpSetTitle(command.sessionId as string, command.title as string);
     } else if (command.type === 'acp:resume' && command.sessionId && command.controllerId && command.externalSessionId) {
       await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
+    } else if (command.type === 'acp:rebuild' && command.sessionId && command.controllerId) {
+      await this.enqueueSessionLifecycle(command.sessionId, async () => {
+        await acpSessionManager.rebuildSession(command.sessionId as string, {
+          serverType: command.serverType,
+          cwd: command.cwd,
+          mcpEndpoint: command.mcpEndpoint,
+          mcpServers: command.mcpServers,
+          additionalDirectories: command.additionalDirectories,
+          modeId: command.modeId,
+          modelId: command.modelId,
+          providersSync: command.providersSync as never,
+          systemPrompt: command.systemPrompt,
+          context: command.context,
+        }, command.requestId);
+      });
     } else if (command.type === 'acp:providers:sync' && command.requestId && command.sessionId && command.controllerId) {
       await this.handleAcpProvidersSync({
         requestId: command.requestId,
@@ -263,15 +293,41 @@ export class SessionCommandService {
       await worktreeService.handleStatus(command.requestId, command.controllerId, command.path as string);
     } else if (command.type === 'git:commit' && command.requestId && command.controllerId && command.path && command.message) {
       await worktreeService.handleCommit(command.requestId, command.controllerId, command.path as string, command.message as string);
+    } else if (command.type === 'git:checkpoint:preview' && command.requestId && command.controllerId && command.sessionId && command.path && command.treeSha && command.commitSha) {
+      await worktreeService.handleCheckpointPreview(command.requestId, command.controllerId, {
+        sessionId: command.sessionId,
+        path: command.path,
+        treeSha: command.treeSha,
+        commitSha: command.commitSha,
+        baseHeadSha: command.baseHeadSha ?? null,
+      });
+    } else if (command.type === 'git:checkpoint:revert' && command.requestId && command.controllerId && command.sessionId && command.path && command.treeSha && command.commitSha) {
+      await worktreeService.handleCheckpointRevert(command.requestId, command.controllerId, {
+        sessionId: command.sessionId,
+        path: command.path,
+        treeSha: command.treeSha,
+        commitSha: command.commitSha,
+        baseHeadSha: command.baseHeadSha ?? null,
+        ...(command.skippedPaths ? { skippedPaths: command.skippedPaths } : {}),
+        ...(command.skipPreRevert ? { skipPreRevert: true } : {}),
+      });
+    } else if (command.type === 'git:checkpoint:prune' && command.requestId && command.controllerId && command.sessionId && command.path && typeof command.keep === 'number') {
+      await worktreeService.handleCheckpointPrune(command.requestId, command.controllerId, {
+        sessionId: command.sessionId,
+        path: command.path,
+        keep: command.keep,
+        ...(command.preserveTurnSeqs ? { preserveTurnSeqs: command.preserveTurnSeqs } : {}),
+      });
     }
   }
 
-  private async handleInputMessage(sessionId: string, message: { id: string; type: string; content: string; parts?: Array<{ type: string; text?: string; data?: string; mimeType?: string }> }): Promise<void> {
+  private async handleInputMessage(sessionId: string, message: { id: string; type: string; content: string; parts?: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; checkpointTurnId?: string }): Promise<void> {
     // Forward input message to the controller via WebSocket only (DB already saved by agent-api)
     acpSessionManager.forwardToController(sessionId, {
       type: message.type,
       content: message.content,
       ...(message.parts && message.parts.length > 0 ? { parts: message.parts } : {}),
+      ...(message.checkpointTurnId ? { checkpointTurnId: message.checkpointTurnId } : {}),
     });
   }
 

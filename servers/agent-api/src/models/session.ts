@@ -25,6 +25,8 @@ const sessionSchema = new mongoose.Schema({
   externalSessionId: { type: String },
   cwd: { type: String },
   worktreePath: { type: String },
+  /** 附加工作目录（创建时下发；回滚热重建按全量运行时配置重下发） */
+  additionalDirectories: { type: [String], default: [] },
   worktreeBranch: { type: String },
   endedAt: { type: Date },
   modes: { type: [{ id: String, name: String, description: String }], default: [] },
