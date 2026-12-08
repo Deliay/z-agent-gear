@@ -84,7 +84,8 @@ export default function QueuedPromptEditDialog({
   }, [open, fullPrompt, prompt]);
 
   const trimmed = content.trim();
-  const canSave = trimmed !== '' && !saving && !loading;
+  // 仅附件项允许留空文本保存（parts 缺省保留非文本片段）；移除全部附件时必须提供文本
+  const canSave = !saving && !loading && (trimmed !== '' || (attachments.length > 0 && !removeAttachments));
 
   const handleSave = async () => {
     if (!canSave) return;
@@ -112,8 +113,7 @@ export default function QueuedPromptEditDialog({
         <div className="space-y-2">
           <label className="block text-xs text-muted-foreground" htmlFor="queued-prompt-edit-content">
             消息内容
-          </label>
-          <textarea
+          </label>          <textarea
             id="queued-prompt-edit-content"
             data-testid="queued-prompt-edit-content"
             className="min-h-24 w-full resize-y rounded-md border border-border bg-background px-2 py-1.5 text-sm outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/20"
@@ -124,6 +124,9 @@ export default function QueuedPromptEditDialog({
           />
           {loading && <p className="text-xs text-muted-foreground">正在加载完整内容…</p>}
           {error && <p className="text-xs text-destructive-text">加载失败，请重试</p>}
+          {attachments.length > 0 && !removeAttachments && (
+            <p className="text-xs text-muted-foreground">文本可留空，保留附件即可保存。</p>
+          )}
           {attachments.length > 0 && (
             <div className="space-y-1" data-testid="queued-prompt-edit-attachments">
               <p className="text-xs text-muted-foreground">附件</p>

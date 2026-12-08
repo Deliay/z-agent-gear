@@ -306,13 +306,11 @@ export const ENQUEUE_SESSION_PROMPT = gql`
     $sessionId: ID!
     $content: String!
     $parts: [PromptPartInput!]
-    $attachments: [MessageAttachmentInput!]
   ) {
     enqueueSessionPrompt(
       sessionId: $sessionId
       content: $content
       parts: $parts
-      attachments: $attachments
     ) {
       id
       sessionId
@@ -387,14 +385,12 @@ export const STEER_SESSION = gql`
     $sessionId: ID!
     $content: String
     $parts: [PromptPartInput!]
-    $attachments: [MessageAttachmentInput!]
     $queuedPromptId: ID
   ) {
     steerSession(
       sessionId: $sessionId
       content: $content
       parts: $parts
-      attachments: $attachments
       queuedPromptId: $queuedPromptId
     ) {
       id

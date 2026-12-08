@@ -16,6 +16,9 @@ const enqueueMock = vi.fn();
 const removeMock = vi.fn();
 const dispatchMock = vi.fn();
 const steerMock = vi.fn();
+const clientQueryMock = vi.fn();
+const cacheUpdateMock = vi.fn();
+const refetchSessionMock = vi.fn();
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -26,7 +29,10 @@ vi.mock('@apollo/client/react', () => ({
     if (mutation === STEER_SESSION) return [steerMock];
     return [vi.fn().mockResolvedValue({ data: {} })];
   },
-  useApolloClient: () => ({ query: vi.fn() }),
+  useApolloClient: () => ({
+    query: clientQueryMock,
+    cache: { updateQuery: cacheUpdateMock },
+  }),
 }));
 
 vi.mock('sonner', () => ({
@@ -131,10 +137,15 @@ function makeController(): ControllerData {
 
 function mockQueries(session: SessionData) {
   mockUseQuery.mockImplementation((query: unknown) => {
-    if (query === GET_SESSION) return { data: { session }, loading: false };
+    if (query === GET_SESSION) return { data: { session }, loading: false, refetch: refetchSessionMock };
     if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
     return { data: null, loading: false };
   });
+}
+
+function expectQueueCount(count: number) {
+  const bar = screen.getByTestId('queued-prompt-bar');
+  expect(bar.textContent).toContain(`待发 ${count} 条`);
 }
 
 describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
@@ -146,6 +157,9 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     removeMock.mockResolvedValue({ data: { removeQueuedPrompt: true } });
     dispatchMock.mockResolvedValue({ data: { dispatchQueuedPrompt: null } });
     steerMock.mockResolvedValue({ data: {} });
+    clientQueryMock.mockReset().mockResolvedValue({ data: null });
+    cacheUpdateMock.mockReset();
+    refetchSessionMock.mockReset().mockResolvedValue({ data: null });
   });
 
   it('T-PQW1: GraphQL 初始化队列，SSE queue:changed 全量覆盖', () => {
@@ -153,10 +167,10 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     render(<SessionView sessionId="session-1" />);
 
     expect(screen.getByTestId('queued-prompt-bar')).toBeDefined();
-    expect(screen.getByText('待发 1 条')).toBeDefined();
+    expectQueueCount(1);
 
     emit({ type: 'queue:changed', data: { sessionId: 'session-1', queuedPrompts: [makeQueuedPrompt('b'), makeQueuedPrompt('c')] } });
-    expect(screen.getByText('待发 2 条')).toBeDefined();
+    expectQueueCount(2);
 
     emit({ type: 'queue:changed', data: { sessionId: 'session-1', queuedPrompts: [] } });
     expect(screen.queryByTestId('queued-prompt-bar')).toBeNull();
@@ -177,6 +191,7 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     });
 
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith('未能安全中断当前生成，纠偏内容已保留在队首');
+    expect(screen.getByTestId('queued-prompt-error').textContent).toContain('随本轮结束优先发送');
     expect(screen.queryByText(/设置配置项失败/)).toBeNull();
   });
 
@@ -227,5 +242,99 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     await waitFor(() =>
       expect(vi.mocked(toast.error)).toHaveBeenCalledWith('待发队列已满（最多 20 条），请先删除部分消息或等待发送。'),
     );
+  });
+
+  it('P1 回归：SSE 队列快照不被 Apollo 旧缓存（title:changed spread）回写覆盖', () => {
+    const stale = makeQueuedPrompt('a');
+    const staleList = [stale];
+    const session = makeSession({ queuedPrompts: staleList });
+    mockQueries(session);
+    const { rerender } = render(<SessionView sessionId="session-1" />);
+    expectQueueCount(1);
+
+    emit({ type: 'queue:changed', data: { sessionId: 'session-1', queuedPrompts: [makeQueuedPrompt('b'), makeQueuedPrompt('c')] } });
+    expectQueueCount(2);
+
+    // 模拟 title:changed / status 等 updateQuery：只 spread 新 session 对象，queuedPrompts 仍是加载期旧数组
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_SESSION) {
+        return { data: { session: { ...session, title: '新标题', queuedPrompts: staleList } }, loading: false, refetch: refetchSessionMock };
+      }
+      if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
+      return { data: null, loading: false };
+    });
+    rerender(<SessionView sessionId="session-1" />);
+
+    expectQueueCount(2);
+  });
+
+  it('P1 回归：恢复时队列为空 → 之后入队不得出现恢复确认条', async () => {
+    mockQueries(makeSession({ status: 'ended', queuedPrompts: [] }));
+    render(<SessionView sessionId="session-1" />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: '继续' })[0]!);
+    await waitFor(() => expect(screen.getByRole('button', { name: /继续中/ })).toBeTruthy());
+
+    emit({ type: 'queue:changed', data: { sessionId: 'session-1', queuedPrompts: [makeQueuedPrompt('a')] } });
+    expectQueueCount(1);
+    expect(screen.queryByTestId('queued-prompt-resume-hint')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('mock-enqueue'));
+    await waitFor(() => expect(enqueueMock).toHaveBeenCalled());
+    expect(screen.queryByTestId('queued-prompt-resume-hint')).toBeNull();
+  });
+
+  it('P1 回归：恢复时队列非空才高亮确认条；dispatch 返回 null 连点静默保留，成功才收起', async () => {
+    mockQueries(makeSession({ status: 'ended', queuedPrompts: [makeQueuedPrompt('a')] }));
+    render(<SessionView sessionId="session-1" />);
+
+    fireEvent.click(screen.getAllByRole('button', { name: '继续' })[0]!);
+    await waitFor(() => expect(screen.getByTestId('queued-prompt-resume-hint')).toBeDefined());
+
+    fireEvent.click(screen.getByTestId('queued-prompt-continue'));
+    await waitFor(() => expect(dispatchMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('queued-prompt-resume-hint')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('queued-prompt-continue'));
+    await waitFor(() => expect(dispatchMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('queued-prompt-resume-hint')).toBeDefined();
+
+    dispatchMock.mockResolvedValueOnce({ data: { dispatchQueuedPrompt: makeQueuedPrompt('a', { status: 'DISPATCHING' }) } });
+    fireEvent.click(screen.getByTestId('queued-prompt-continue'));
+    await waitFor(() => expect(screen.queryByTestId('queued-prompt-resume-hint')).toBeNull());
+  });
+
+  it('T-PQW7: QUEUED_PROMPT_NOT_FOUND 冲突时刷新队列快照', async () => {
+    removeMock.mockRejectedValueOnce(new Error('queued prompt not found or already dispatched'));
+    mockQueries(makeSession({ queuedPrompts: [makeQueuedPrompt('a')] }));
+    clientQueryMock.mockResolvedValueOnce({
+      data: { session: makeSession({ queuedPrompts: [makeQueuedPrompt('b')] }) },
+    });
+    render(<SessionView sessionId="session-1" />);
+
+    fireEvent.click(screen.getByTestId('queued-prompt-toggle'));
+    fireEvent.click(screen.getByTestId('queued-prompt-remove'));
+
+    await waitFor(() => expect(clientQueryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ query: GET_SESSION, variables: { id: 'session-1' }, fetchPolicy: 'network-only' }),
+    ));
+    await waitFor(() => {
+      const items = screen.getAllByTestId('queued-prompt-item');
+      expect(items).toHaveLength(1);
+      expect(items[0]?.getAttribute('data-prompt-id')).toBe('b');
+    });
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('该消息已被发送或删除，队列已刷新。');
+  });
+
+  it('P2 回归：cache-and-network refetch（loading=true 且有 data）不卸载输入区', () => {
+    const session = makeSession({ queuedPrompts: [makeQueuedPrompt('a')] });
+    mockUseQuery.mockImplementation((query: unknown) => {
+      if (query === GET_SESSION) return { data: { session }, loading: true, refetch: refetchSessionMock };
+      if (query === GET_CONTROLLERS) return { data: { controllers: [makeController()] }, loading: false };
+      return { data: null, loading: false };
+    });
+    render(<SessionView sessionId="session-1" />);
+    expect(screen.getByTestId('mock-enqueue')).toBeInTheDocument();
+    expect(screen.getByTestId('queued-prompt-bar')).toBeInTheDocument();
   });
 });

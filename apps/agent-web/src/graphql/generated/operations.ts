@@ -1190,7 +1190,6 @@ export type EnqueueSessionPromptMutationVariables = Exact<{
   sessionId: string | number;
   content: string;
   parts?: Array<PromptPartInput> | PromptPartInput | null | undefined;
-  attachments?: Array<MessageAttachmentInput> | MessageAttachmentInput | null | undefined;
 }>;
 
 
@@ -1218,7 +1217,6 @@ export type SteerSessionMutationVariables = Exact<{
   sessionId: string | number;
   content?: string | null | undefined;
   parts?: Array<PromptPartInput> | PromptPartInput | null | undefined;
-  attachments?: Array<MessageAttachmentInput> | MessageAttachmentInput | null | undefined;
   queuedPromptId?: string | number | null | undefined;
 }>;
 

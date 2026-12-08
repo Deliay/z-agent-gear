@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ChevronDown, ChevronUp, Pencil, Send, Trash2, X, Zap } from 'lucide-react';
 import type { QueuedPromptData, QueuedPromptPartData } from '../../graphql/types';
+import type { SessionQueueError } from '../../stores/session-queue';
 
 interface QueuedPromptBarProps {
   prompts: QueuedPromptData[];
+  /** 队列错误留存（steer_timeout 在队列条常驻提示，dispatch_failed 仅 toast） */
+  error?: SessionQueueError | null;
   /** 会话恢复后队列非空：高亮「继续发送 / 清空队列」确认条（PRD 功能点 5） */
   resumeHint?: boolean;
   /** 队列操作进行中（防连点） */
@@ -15,6 +18,7 @@ interface QueuedPromptBarProps {
   onSteer?: (prompt: QueuedPromptData) => void;
   onContinue?: () => void;
   onClear?: () => void;
+  onDismissError?: () => void;
 }
 
 const PART_TYPE_LABELS: Record<string, string> = {
@@ -48,6 +52,7 @@ function queuedContentPreview(content: string): string {
  */
 export default function QueuedPromptBar({
   prompts,
+  error = null,
   resumeHint = false,
   busy = false,
   readOnly = false,
@@ -56,8 +61,10 @@ export default function QueuedPromptBar({
   onSteer,
   onContinue,
   onClear,
+  onDismissError,
 }: QueuedPromptBarProps) {
   const [expanded, setExpanded] = useState(false);
+  const listId = useId();
 
   if (prompts.length === 0) return null;
 
@@ -98,26 +105,48 @@ export default function QueuedPromptBar({
           </button>
         </div>
       )}
+      {error?.kind === 'steer_timeout' && (
+        <div
+          className="mb-1 flex items-center gap-2 rounded-lg border border-warning/25 bg-warning/10 px-3 py-1.5 text-xs text-warning-text"
+          role="status"
+          data-testid="queued-prompt-error"
+        >
+          <span className="min-w-0 flex-1">纠偏未能中断当前生成，该消息将随本轮结束优先发送。</span>
+          {onDismissError && (
+            <button
+              type="button"
+              className="shrink-0 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:text-foreground"
+              onClick={onDismissError}
+              data-testid="queued-prompt-error-dismiss"
+            >
+              知道了
+            </button>
+          )}
+        </div>
+      )}
       <div className="rounded-lg border border-border bg-card/80">
         <button
           type="button"
           className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
+          aria-controls={listId}
           data-testid="queued-prompt-toggle"
         >
-          <span className="font-medium text-foreground">待发 {prompts.length} 条</span>
+          <span className="font-medium text-foreground">
+            待发 <span className="tabular-nums">{prompts.length}</span> 条
+          </span>
           <span className="hidden min-w-0 flex-1 truncate sm:inline">
             {queuedContentPreview(prompts[0]?.content ?? '')}
           </span>
           {expanded ? (
-            <ChevronDown className="ml-auto size-3.5 shrink-0" aria-hidden="true" />
-          ) : (
             <ChevronUp className="ml-auto size-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="ml-auto size-3.5 shrink-0" aria-hidden="true" />
           )}
         </button>
         {expanded && (
-          <ul className="max-h-56 space-y-1 overflow-y-auto border-t border-border/60 p-2" data-testid="queued-prompt-list">
+          <ul id={listId} className="max-h-56 space-y-1 overflow-y-auto border-t border-border/60 p-2" data-testid="queued-prompt-list">
             {prompts.map((prompt, index) => {
               const attachments = prompt.parts.filter((part) => part.type !== 'text');
               const isSteer = prompt.mode === 'STEER';
@@ -140,7 +169,7 @@ export default function QueuedPromptBar({
                           纠偏
                         </span>
                       )}
-                      <p className="min-w-0 wrap-anywhere text-xs text-foreground" data-testid="queued-prompt-content">
+                      <p className="line-clamp-2 min-w-0 wrap-anywhere text-xs text-foreground" data-testid="queued-prompt-content">
                         {queuedContentPreview(prompt.content)}
                       </p>
                     </div>

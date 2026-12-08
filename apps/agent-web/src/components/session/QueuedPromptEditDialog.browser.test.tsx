@@ -24,7 +24,7 @@ function makePrompt(overrides: Partial<QueuedPromptData> = {}): QueuedPromptData
     id: 'qp-1',
     sessionId: 'session-1',
     content: '原始内容',
-    parts: [{ type: 'text', text: '原始内容' }],
+    parts: [fullPart({ type: 'text', text: '原始内容' })],
     mode: 'QUEUE',
     status: 'PENDING',
     error: null,
@@ -123,5 +123,34 @@ describe('QueuedPromptEditDialog（browser）', () => {
     );
     await page.getByTestId('queued-prompt-edit-content').fill('   ');
     await expect.element(page.getByTestId('queued-prompt-edit-save')).toBeDisabled();
+  });
+
+  it('T-PQW5: 仅附件项允许文本留空保存（parts 缺省保留附件）', async () => {
+    const prompt = makePrompt({
+      content: '',
+      parts: [fullPart({ type: 'image', data: 'BASE64DATA', mimeType: 'image/png', name: 'shot.png', size: 2048 })],
+    });
+    const onSave = vi.fn().mockResolvedValue(true);
+    await renderWithProviders(
+      <QueuedPromptEditDialog
+        open
+        sessionId="session-1"
+        prompt={makePrompt({ content: '', parts: prompt.parts })}
+        onOpenChange={vi.fn()}
+        onSave={onSave}
+      />,
+      {
+        mocks: [
+          {
+            request: { query: GET_QUEUED_PROMPT, variables: { sessionId: 'session-1', queuedPromptId: 'qp-1' } },
+            result: { data: { queuedPrompt: prompt } },
+          },
+        ],
+      },
+    );
+
+    await expect.element(page.getByTestId('queued-prompt-edit-save')).toBeEnabled();
+    await page.getByTestId('queued-prompt-edit-save').click();
+    expect(onSave).toHaveBeenCalledWith('', undefined);
   });
 });

@@ -34,11 +34,16 @@ describe('QueuedPromptBar', () => {
         ]}
       />,
     );
-    expect(screen.getByText('待发 2 条')).toBeDefined();
+    const toggle = screen.getByTestId('queued-prompt-toggle');
+    expect(toggle.textContent).toContain('待发 2 条');
+    expect(toggle.querySelector('.lucide-chevron-down')).not.toBeNull();
     expect(screen.queryByTestId('queued-prompt-list')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('queued-prompt-toggle'));
-    expect(screen.getByTestId('queued-prompt-list')).toBeDefined();
+    fireEvent.click(toggle);
+    const list = screen.getByTestId('queued-prompt-list');
+    expect(list).toBeDefined();
+    expect(toggle.getAttribute('aria-controls')).toBe(list.id);
+    expect(toggle.querySelector('.lucide-chevron-up')).not.toBeNull();
     const items = screen.getAllByTestId('queued-prompt-item');
     expect(items).toHaveLength(2);
     expect(items[0]?.getAttribute('data-prompt-id')).toBe('a');
@@ -136,6 +141,27 @@ describe('QueuedPromptBar', () => {
     );
     fireEvent.click(screen.getByTestId('queued-prompt-toggle'));
     expect(screen.getByTestId('queued-prompt-content').className).toContain('wrap-anywhere');
+    expect(screen.getByTestId('queued-prompt-content').className).toContain('line-clamp-2');
     expect(screen.getByTestId('queued-prompt-part').className).toContain('truncate');
+  });
+
+  it('T-PQW7: steer_timeout 错误在队列条常驻提示并可关闭', () => {
+    const onDismissError = vi.fn();
+    render(
+      <QueuedPromptBar
+        prompts={[makePrompt()]}
+        error={{ queuedPromptId: 'qp-1', kind: 'steer_timeout', message: '纠偏未中断', at: Date.now() }}
+        onDismissError={onDismissError}
+      />,
+    );
+    expect(screen.getByTestId('queued-prompt-error').textContent).toContain('随本轮结束优先发送');
+    fireEvent.click(screen.getByTestId('queued-prompt-error-dismiss'));
+    expect(onDismissError).toHaveBeenCalledOnce();
+  });
+
+  it('T-PQWB2: 计数使用 tabular-nums（数值对齐口径）', () => {
+    render(<QueuedPromptBar prompts={[makePrompt()]} />);
+    const count = screen.getByTestId('queued-prompt-toggle').querySelector('.tabular-nums');
+    expect(count?.textContent).toBe('1');
   });
 });
