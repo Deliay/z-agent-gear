@@ -55,6 +55,15 @@ vi.mock('../models/session-terminal.js', () => ({
   },
 }));
 
+vi.mock('../models/session-queued-prompt.js', () => ({
+  SessionQueuedPrompt: {
+    find: vi.fn(() => ({ sort: vi.fn(() => ({ lean: vi.fn(async () => []) })) })),
+    findOne: vi.fn(() => ({ lean: vi.fn(async () => null) })),
+    countDocuments: vi.fn(async () => 0),
+    deleteMany: vi.fn(),
+  },
+}));
+
 vi.mock('../models/subagent-node.js', () => ({
   SubagentNode: {
     find: vi.fn(),
@@ -4584,5 +4593,61 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
 
     expect(SessionPlan.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
 
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 待发队列接线（T-PQM8 / T-PQM7）：addMessage 幂等键 + 会话删除级联
+// ---------------------------------------------------------------------------
+
+describe('SessionService 待发队列接线（T-PQM8）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.create).mockImplementation(async (doc: unknown) => ({
+      toObject: () => ({ _id: 'msg-1', createdAt: new Date(), ...(doc as Record<string, unknown>) }),
+    }) as never);
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(0 as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+  });
+
+  it('T-PQM8: parts 派发 metadata 携带 queuedPromptId 幂等键', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: 'ignored',
+      parts: [{ type: 'text', text: 'hi' }],
+      queuedPromptId: 'qp-1',
+    });
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(JSON.parse(doc.metadata as string)).toEqual({
+      parts: [{ type: 'text', text: 'hi' }],
+      queuedPromptId: 'qp-1',
+    });
+  });
+
+  it('T-PQM8b: 纯文本派发 metadata 仅携带幂等键', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: 'plain',
+      queuedPromptId: 'qp-2',
+    });
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(JSON.parse(doc.metadata as string)).toEqual({ queuedPromptId: 'qp-2' });
+  });
+
+  it('T-PQM7: delete 级联清理 SessionQueuedPrompt', async () => {
+    const { SessionQueuedPrompt } = await import('../models/session-queued-prompt.js');
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ ...mockSessionDoc(), status: 'ended' }),
+    } as never);
+    vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
+    vi.mocked(SessionQueuedPrompt.deleteMany).mockResolvedValue({} as never);
+    vi.spyOn(mcpEndpointService, 'revokeEndpoint').mockResolvedValue(undefined as never);
+
+    await sessionService.delete('sess-1', 'user-1');
+
+    expect(SessionQueuedPrompt.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
   });
 });

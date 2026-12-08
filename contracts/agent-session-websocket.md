@@ -1459,6 +1459,17 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 
 消费口径：agent-api 扇出 SSE `plan:changed`（`{sessionId, plan}`）/ `plan:removed`（`{sessionId, planId}`）；工作流 PR check-run 计划同步改由本通道消费（`plan:upsert` → `SessionPlan.entries` 投影，白名单/截断语义不变；`plan:remove` → 面板收敛）。未知 `planId` 的 `plan:remove` 由写方静默忽略。
 
+### 2.45b Redis `session:queue` 通道（agent-api → agent-api SSE 回环）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `event` | `"changed" \| "error"` | 是 | 队列事件类型 |
+| `queuedPrompts` | `QueuedPrompt[]` | `event='changed'` 必填 | 当前 `PENDING + DISPATCHING` 全量快照（**摘要投影**，非文本块 `data` 恒为 `null`，不含 base64） |
+| `error` | `{ queuedPromptId?, kind, message }` | `event='error'` 必填 | `kind: dispatch_failed \| steer_timeout`；`queuedPromptId` 可空 |
+
+消费口径：agent-api `session-sse` 每连接订阅本频道并按 `sessionId` 过滤回环——`event='changed'` → SSE `queue:changed`（全量快照，前端整体覆盖）；`event='error'` → SSE `queue:error`。由队列服务在每次变更/错误时**先落库后发布**（per-session 串行），载荷经 `publishJson` 注入 `_meta.traceparent`；队列快照同样走摘要投影，避免 Redis Pub/Sub 输出缓冲放大。派发下发复用既有 `session:message`（`direction=input`），Steering 安全中断复用既有 `session:command`（`type=acp:cancel`），均不新增频道。
+
 ### 2.46 `acp:terminal:*`（只读终端流，Issue #682）
 
 > 终端由 Agent 自托管，平台只读消费；终端事件**不走 `acp:message`**、不落 `acpmessages`。canonical patch 语义：省略字段不变 / `null` 清除 / 具体值替换。
@@ -2542,6 +2553,50 @@ LLM 模型切换成功后推送。
 **Payload:** `{ "type": "terminal:output", "data": { "sessionId": "string", "terminalId": "string", "seq": 3, "chunks": ["<base64>"], "droppedBytes": 0 } }`
 
 断线重连/刷新：以 `sessionTerminals` 快照为基线，SSE 续流按 `seq` 水位衔接；缺口（`seq` 跳变或 `droppedBytes > 0`）时以最近一次快照重建并提示输出可能缺失。
+
+#### `queue:changed` 事件
+
+会话待发队列变更时推送。**全量快照语义**（非增量）：每次队列变更推送当前 `PENDING + DISPATCHING` 快照（≤20 条、KB 级摘要投影），消费方整体覆盖本地状态，天然抗乱序/丢事件（对齐 `plan:changed` 口径）。
+
+**Payload:**
+
+```json
+{
+  "type": "queue:changed",
+  "data": {
+    "sessionId": "string",
+    "queuedPrompts": [
+      {
+        "id": "string",
+        "sessionId": "string",
+        "content": "string",
+        "parts": [
+          { "type": "text", "text": "补充说明" },
+          { "type": "image", "data": null, "mimeType": "image/png", "name": "shot.png", "size": 482133 }
+        ],
+        "mode": "QUEUE",
+        "status": "PENDING",
+        "error": null,
+        "createdAt": "ISO",
+        "updatedAt": "ISO"
+      }
+    ]
+  }
+}
+```
+
+- **摘要投影**：非文本块（image/audio/resource/resource_link）的 `data` 恒为 `null`，仅保留 `type/mimeType/name/uri/description/size/title` 元数据；文本块 `text` 原样保留。完整 `data` 仅经 `queuedPrompt` 单条 Query 按需拉取。
+- **触发点**：入队 / 编辑 / 删除 / 提升为 STEER / 派发认领（`DISPATCHING`）/ 派发成功移除 / 派发失败回退 / 派发终态取消 / Steering 超时。
+- **连接初态**：不进 SSE 连接快照序列（维持 `history → status → subagents` 不变）；前端刷新恢复经 GraphQL `Session.queuedPrompts` 直读（同为摘要投影）。
+
+#### `queue:error` 事件
+
+队列内部链路错误（独立事件，**不复用** `session_error`——后者载荷固定 `{sessionId, configId, error}` 且前端按配置项设置失败渲染）。
+
+**Payload:** `{ "type": "queue:error", "data": { "sessionId": "string", "queuedPromptId": "string | null", "kind": "dispatch_failed | steer_timeout", "message": "string" } }`
+
+- **触发点**：派发连续失败终态（`dispatch_failed`，对应 `CANCELLED` + `error`）、Steering 二次超时放弃（`steer_timeout`，STEER 项保留在队首）。与 `queue:changed` 成对推送（错误事件 + 快照）。
+- **前端消费口径**：按 `kind` 分流 toast（不写入 `configOptionError`）；`dispatch_failed` 项随快照移除/标记，`steer_timeout` 项保留展示「将随本轮结束优先发送」。
 
 ---
 

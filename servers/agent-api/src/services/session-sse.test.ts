@@ -872,3 +872,80 @@ describe('SessionSSEService', () => {
     });
   });
 });
+
+describe('SSE 待发队列事件（T-PQE1/T-PQE2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sessionService.getSubagents).mockResolvedValue([]);
+    vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+  });
+
+  it('T-PQE1: queue:changed 全量快照整体覆盖（摘要投影原样透传）', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+    expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:queue');
+
+    const queuedPrompts = [
+      {
+        id: 'qp-1',
+        sessionId: 'sess-1',
+        content: 'hi',
+        parts: [{ type: 'image', data: null, mimeType: 'image/png' }],
+        mode: 'QUEUE',
+        status: 'PENDING',
+        error: null,
+        createdAt: '2026-12-07T00:00:00.000Z',
+        updatedAt: '2026-12-07T00:00:00.000Z',
+      },
+    ];
+    mockRedis._emitMessage('session:queue', JSON.stringify({
+      sessionId: 'sess-1',
+      event: 'changed',
+      queuedPrompts,
+    }));
+
+    const line = res._written.find((item) => item.includes('"type":"queue:changed"'));
+    expect(line).toBeTruthy();
+    expect(JSON.parse(line!.slice('data: '.length))).toEqual({
+      type: 'queue:changed',
+      data: { sessionId: 'sess-1', queuedPrompts },
+    });
+  });
+
+  it('T-PQE2: queue:error 独立事件；不产生 session_error；其它会话不串线', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+    mockRedis._emitMessage('session:queue', JSON.stringify({
+      sessionId: 'sess-1',
+      event: 'error',
+      error: { queuedPromptId: 'qp-1', kind: 'dispatch_failed', message: 'failed' },
+    }));
+    mockRedis._emitMessage('session:queue', JSON.stringify({
+      sessionId: 'sess-other',
+      event: 'error',
+      error: { kind: 'steer_timeout', message: 'timeout' },
+    }));
+
+    const errorLines = res._written.filter((item) => item.includes('"type":"queue:error"'));
+    expect(errorLines).toHaveLength(1);
+    expect(JSON.parse(errorLines[0].slice('data: '.length))).toEqual({
+      type: 'queue:error',
+      data: { sessionId: 'sess-1', queuedPromptId: 'qp-1', kind: 'dispatch_failed', message: 'failed' },
+    });
+    expect(res._written.some((item) => item.includes('"type":"session_error"'))).toBe(false);
+
+    // 连接初态序列不变（不推 queue:*）
+    const initialTypes = res._written
+      .slice(0, 3)
+      .map((line) => JSON.parse(line.slice('data: '.length)).type);
+    expect(initialTypes).toEqual(['history', 'status', 'subagents']);
+  });
+});

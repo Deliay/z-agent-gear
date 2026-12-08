@@ -257,12 +257,12 @@ describe('normalizeCapabilities', () => {
     expect(extractV1Capabilities(input)).toEqual(normalizeCapabilities(input));
   });
 
-  it('T-SAGC1: 能力矩阵 25 项且 FEATURE_IDS 末位为 terminal.stream', () => {
-    expect(FEATURE_IDS).toHaveLength(25);
-    expect(FEATURE_IDS[23]).toBe('subagents.native');
-    expect(FEATURE_IDS[24]).toBe('terminal.stream');
+  it('T-SAGC1: 能力矩阵 26 项且 FEATURE_IDS 末位为 terminal.stream', () => {
+    expect(FEATURE_IDS).toHaveLength(26);
+    expect(FEATURE_IDS[24]).toBe('subagents.native');
+    expect(FEATURE_IDS[25]).toBe('terminal.stream');
     const snapshot = normalizeWith();
-    expect(snapshot.features).toHaveLength(25);
+    expect(snapshot.features).toHaveLength(26);
     expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
   });
 
@@ -297,8 +297,8 @@ describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
     },
   };
 
-  it('T-SXPCAP1: FEATURE_IDS 25 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
-    expect(FEATURE_IDS).toHaveLength(25);
+  it('T-SXPCAP1: FEATURE_IDS 26 项、session.fork 平台支持翻转为 supported、无平台限制条目', () => {
+    expect(FEATURE_IDS).toHaveLength(26);
     expect(FEATURE_IDS).toContain('session.setTitle');
     expect(FEATURE_IDS).toContain('session.systemPrompt');
     expect(FEATURE_IDS.indexOf('session.setTitle')).toBeLessThan(
@@ -373,12 +373,12 @@ describe('会话体验增强能力门控（T-SXPCAP1~4）', () => {
       configOptions: [],
       modes: [],
     });
-    expect(v2.features).toHaveLength(25);
+    expect(v2.features).toHaveLength(26);
   });
 });
 
 describe('terminal.stream 能力归一化（T-TSC1/T-TSC2）', () => {
-  it('v2 baseline → supported，且快照含 25 项', () => {
+  it('v2 baseline → supported，且快照含 26 项', () => {
     const snapshot = normalizeCapabilities({
       protocolVersion: 2,
       agentInfo: fixture.agentInfo,
@@ -389,7 +389,7 @@ describe('terminal.stream 能力归一化（T-TSC1/T-TSC2）', () => {
       modes: [],
     });
     expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('supported');
-    expect(snapshot.features).toHaveLength(25);
+    expect(snapshot.features).toHaveLength(26);
   });
 
   it('v1 → unsupported', () => {
@@ -403,5 +403,35 @@ describe('terminal.stream 能力归一化（T-TSC1/T-TSC2）', () => {
       modes: [],
     });
     expect(statusOf(snapshot, 'terminal.stream')?.status).toBe('unsupported');
+  });
+});
+
+describe('prompt.midRunInject 预留能力位（T-PQC1/T-PQC2）', () => {
+  const build = (protocolVersion: 1 | 2) => normalizeCapabilities({
+    protocolVersion,
+    agentInfo: fixture.agentInfo,
+    agentCapabilities: {},
+    authMethods: fixture.authMethods,
+    clientCapabilities: CLIENT_CAPABILITIES,
+    configOptions: MODEL_CONFIG,
+    modes: [],
+  });
+
+  it('T-PQC1: 26 项且 prompt.midRunInject 落位 prompt.* 分组尾部、v1/v2 恒 unsupported', () => {
+    expect(FEATURE_IDS).toHaveLength(26);
+    expect(FEATURE_IDS.indexOf('prompt.midRunInject')).toBe(
+      FEATURE_IDS.indexOf('prompt.embeddedContext') + 1,
+    );
+    for (const version of [1, 2] as const) {
+      const snapshot = build(version);
+      expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
+      expect(statusOf(snapshot, 'prompt.midRunInject')?.status).toBe('unsupported');
+    }
+  });
+
+  it('T-PQC2: 快照顺序恒等于 FEATURE_IDS（长度自适应）', () => {
+    const snapshot = build(2);
+    expect(snapshot.features).toHaveLength(FEATURE_IDS.length);
+    expect(snapshot.features.map((f) => f.id)).toEqual([...FEATURE_IDS]);
   });
 });

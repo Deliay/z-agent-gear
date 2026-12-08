@@ -184,6 +184,51 @@ export const sessionTypeDefs = `#graphql
     name: String
   }
 
+  # 待发提示词消费模式：QUEUE 排队按 FIFO 消费；STEER 立即纠偏（必要时安全中断当前轮次后优先续发）
+  enum QueuedPromptMode {
+    QUEUE
+    STEER
+  }
+
+  # 待发提示词状态：PENDING 待发；DISPATCHING 派发中（瞬时）；CANCELLED 已取消（用户删除或连续派发失败终态）
+  enum QueuedPromptStatus {
+    PENDING
+    DISPATCHING
+    CANCELLED
+  }
+
+  # 提示词片段（输出形态）：type 为归一化字符串（text | image | audio | resource | resource_link），
+  # 不复用输入枚举 PromptPartType（attachments 归一化会产生 audio/resource/resource_link）
+  type PromptPart {
+    type: String!
+    text: String
+    # base64（不含 data: 前缀，仅 image/audio）；列表态与实时快照投影中恒为 null
+    data: String
+    mimeType: String
+    name: String
+    # resource / resource_link 附件归一化字段（与 MessageAttachmentInput 对齐）
+    uri: String
+    description: String
+    size: Int
+    title: String
+  }
+
+  # 会话待发队列项（SessionQueuedPrompt 聚合，agent-api 唯一事实源）
+  type QueuedPrompt {
+    id: ID!
+    sessionId: ID!
+    # 合并文本（多片段文本拼接；无文本片段时为空串）
+    content: String!
+    # 有序全量片段（无片段时为空数组）；列表/快照摘要投影中非文本块 data 恒为 null
+    parts: [PromptPart!]!
+    mode: QueuedPromptMode!
+    status: QueuedPromptStatus!
+    # 派发连续失败终态的原因（可空；用户删除为 null）
+    error: String
+    createdAt: String!
+    updatedAt: String!
+  }
+
   # Review 状态：PENDING 待评审；APPROVED 通过；REJECTED 驳回；COMMENTED 仅评论；CANCELLED 已取消（超时/会话结束）
   enum SessionReviewStatus {
     PENDING
@@ -265,6 +310,8 @@ export const sessionTypeDefs = `#graphql
     features: [AgentFeatureSupport!]!
     # 当前计划集合（多计划独立存储；刷新直读，不依赖 history 历史加载）
     plans: [SessionPlan!]!
+    # 待发队列（PENDING + DISPATCHING；STEER 优先，其余 createdAt 升序；摘要投影不含 base64 data）
+    queuedPrompts: [QueuedPrompt!]!
     # 分叉来源会话（分叉会话才有，普通会话为 null）
     forkedFromSessionId: ID
     # 创建时系统提示词快照（未填写为 null）
@@ -631,6 +678,8 @@ export const sessionTypeDefs = `#graphql
     sessionInteractions(sessionId: ID!): [SessionInteraction!]!
     # Harness 登录态探测：无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一 UNKNOWN（不抛错）
     harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
+    # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）；非归属/不存在返回 null
+    queuedPrompt(sessionId: ID!, queuedPromptId: ID!): QueuedPrompt
   }
 
   extend type Mutation {
@@ -677,5 +726,18 @@ export const sessionTypeDefs = `#graphql
     refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
     # 删除该 controllerId+acpServerType 的探测缓存并立即重新探测（失败返回空选项）
     refreshAcpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
+    # 入队（运行态主操作；空闲态入队即由派发器在 Mutation 内 await 后置消费）。
+    # parts 非空时优先、attachments 归一化追加，口径同 sendSessionMessage；mode 仅接受 QUEUE（默认），
+    # 传 STEER → BAD_USER_INPUT('use steerSession for steering')；单会话 PENDING 上限 20（QUEUE_FULL）。
+    enqueueSessionPrompt(sessionId: ID!, content: String!, parts: [PromptPartInput!], attachments: [MessageAttachmentInput!], mode: QueuedPromptMode = QUEUE): QueuedPrompt!
+    # 编辑排队内容（仅 PENDING）：parts 缺省保留非文本片段仅重建文本；显式非空全量替换重算；
+    # 显式 [] 特例走纯文本口径（content.trim() 非空，落库 parts=[]）。
+    updateQueuedPrompt(sessionId: ID!, queuedPromptId: ID!, content: String!, parts: [PromptPartInput!]): QueuedPrompt!
+    # 删除排队项（PENDING → CANCELLED 软取消）；重复删除报 QUEUED_PROMPT_NOT_FOUND
+    removeQueuedPrompt(sessionId: ID!, queuedPromptId: ID!): Boolean!
+    # 运行中纠偏：content 新建 STEER；queuedPromptId 提升既有 PENDING 为 STEER；两者皆空报错
+    steerSession(sessionId: ID!, content: String, parts: [PromptPartInput!], attachments: [MessageAttachmentInput!], queuedPromptId: ID): QueuedPrompt!
+    # 「继续发送」/ 手动立即派发队首一条（STEER 优先 + FIFO，不改 mode）；无可派发项幂等返回 null
+    dispatchQueuedPrompt(sessionId: ID!): QueuedPrompt
   }
 `;

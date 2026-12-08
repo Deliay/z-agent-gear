@@ -12,6 +12,9 @@ import { enrichSessionTitles } from '../../services/session-title.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionAuthService } from '../../services/session-auth-service.js';
 import { harnessLoginService } from '../../services/harness-login-service.js';
+import { sessionQueueService } from '../../services/session-queue.js';
+import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
+import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -99,6 +102,27 @@ async function fetchSessionFileContent(
 
 /** `Session.plans` 单请求内按会话去重缓存（避免列表 N+1 放大） */
 const sessionPlansCache = new WeakMap<object, Map<string, Promise<Record<string, unknown>[]>>>();
+
+/**
+ * 队列 Mutation 错误口径：业务 GraphQLError（BAD_USER_INPUT / QUEUE_FULL /
+ * QUEUED_PROMPT_NOT_FOUND / Session not found）逐字透传；只读白名单逐字；
+ * 基础设施异常遮蔽为 internal error（不泄露连接串/集合名）。
+ */
+async function runQueueMutation<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+  try {
+    return await task();
+  } catch (err) {
+    if (err instanceof GraphQLError) throw err;
+    if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+      throw new GraphQLError(err.message);
+    }
+    if (err instanceof Error && err.message === 'Session not found') {
+      throw new GraphQLError('Session not found');
+    }
+    logger.error({ event: 'session-queue-mutation-failed', sessionId, err }, 'session queue mutation failed');
+    throw new GraphQLError('internal error');
+  }
+}
 
 /** 会话计划只读投影（sessionplans → GraphQL SessionPlan） */
 async function loadSessionPlans(
@@ -199,6 +223,17 @@ export const sessionResolvers = {
       const sessionId = String(session.id ?? session._id ?? '');
       if (!sessionId) return [];
       return loadSessionPlans(context, sessionId);
+    },
+    /**
+     * 待发队列（PENDING + DISPATCHING；STEER 优先 + createdAt 升序；摘要投影）。
+     * 读路径前置 `DISPATCHING` 滞留复查（D14：仅自愈不派发），保证恢复后前端立即可见回退项。
+     * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
+     */
+    queuedPrompts: async (session: Record<string, unknown>) => {
+      const sessionId = String(session.id ?? session._id ?? '');
+      if (!sessionId) return [];
+      await sessionQueueDispatcher.recoverStaleDispatching(sessionId);
+      return sessionQueueService.listForSession(sessionId);
     },
     forkedFromSessionId: (session: Record<string, unknown>) =>
       session.forkedFromSessionId ? String(session.forkedFromSessionId) : null,
@@ -344,6 +379,18 @@ export const sessionResolvers = {
         args.controllerId,
         args.acpServerType,
         context.currentUser.id,
+      );
+    },
+    queuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string; queuedPromptId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueService.getQueuedPrompt(args.sessionId, context.currentUser!.id, args.queuedPromptId),
       );
     },
     listHistorySessions: async (
@@ -860,6 +907,101 @@ export const sessionResolvers = {
       } catch (err) {
         throw new GraphQLError((err as Error).message);
       }
+    },
+    enqueueSessionPrompt: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        content: string;
+        parts?: Array<Record<string, unknown>>;
+        attachments?: Array<Record<string, unknown>>;
+        mode?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, async () => {
+        const item = await sessionQueueService.enqueue(args.sessionId, context.currentUser!.id, {
+          content: args.content,
+          parts: args.parts as never,
+          attachments: args.attachments as never,
+          mode: args.mode,
+        });
+        // D16：空闲态后置派发在 Mutation 内 await 完成；返回本次项派发后快照
+        return sessionQueueDispatcher.settleAfterMutation(
+          args.sessionId,
+          String(item.id ?? ''),
+          item,
+          'enqueue',
+        );
+      });
+    },
+    updateQueuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string; queuedPromptId: string; content: string; parts?: Array<Record<string, unknown>> },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueService.update(args.sessionId, context.currentUser!.id, args.queuedPromptId, {
+          content: args.content,
+          parts: args.parts as never,
+        }),
+      );
+    },
+    removeQueuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string; queuedPromptId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueService.remove(args.sessionId, context.currentUser!.id, args.queuedPromptId),
+      );
+    },
+    steerSession: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        content?: string | null;
+        parts?: Array<Record<string, unknown>>;
+        attachments?: Array<Record<string, unknown>>;
+        queuedPromptId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueSteeringService.steer(args.sessionId, context.currentUser!.id, {
+          content: args.content,
+          parts: args.parts as never,
+          attachments: args.attachments as never,
+          queuedPromptId: args.queuedPromptId,
+        }),
+      );
+    },
+    dispatchQueuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, async () => {
+        // 显式入口同样先校验归属与可写（与队列写照拒口径一致）
+        await sessionQueueService.assertOwnedSession(args.sessionId, context.currentUser!.id);
+        await sessionService.assertSessionWritable(args.sessionId, context.currentUser!.id);
+        return sessionQueueDispatcher.tryDispatch(args.sessionId, 'explicit');
+      });
     },
   },
 };
