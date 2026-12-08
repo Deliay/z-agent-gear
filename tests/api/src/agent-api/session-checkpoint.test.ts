@@ -1211,8 +1211,21 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     expect(Array.isArray(pre!.skippedPaths)).toBe(true);
   });
 
-  it('API-CK23 SSE checkpoint:changed：reverted/undone 局部 patch 载荷', async () => {
+  it('API-CK23 SSE checkpoint:changed 四形态：created/reverted/undone/rebuild-failed 载荷与零串线', async () => {
     const sse = await openSse(sessionId, user.token);
+    // 等待 SSE 完成 Redis 订阅后再触发事件，避免建连竞态
+    await sleep(300);
+
+    // created：仅落库后信封转发，checkpoint.id 非空
+    await reportCreated(undefined, { turnSeq: 70, commitSha: 'sse-commit', treeSha: 'sse-tree' });
+    const createdEvent = await sse.readUntil(
+      (event) => event.type === 'checkpoint:changed' && event.data?.event === 'created',
+    );
+    expect(createdEvent?.data.checkpoint.id).toBeTruthy();
+    expect(createdEvent?.data.checkpoint.turnSeq).toBe(70);
+    expect(createdEvent?.data.checkpoint.commitSha).toBe('sse-commit');
+
+    // reverted：局部 patch 携带 preRevertCheckpointId 与 revertedMessageIds
     const revert = await query(REVERT, { sessionId, checkpointId, mode: 'CODE_ONLY' });
     expect(revert.errors).toBeUndefined();
     const pre = String(revert.data!.revertSessionToCheckpoint.preRevertCheckpointId);
@@ -1222,12 +1235,37 @@ describe('轮次级 Git Checkpoint 与一键回滚 API（API-CK）', () => {
     expect(revertedEvent?.data.preRevertCheckpointId).toBe(pre);
     expect(revertedEvent?.data.revertedMessageIds).toEqual([]);
 
+    // undone：局部 patch 携带同一个 preRevertCheckpointId
     const undo = await query(UNDO, { sessionId, preRevertCheckpointId: pre });
     expect(undo.errors).toBeUndefined();
     const undoneEvent = await sse.readUntil(
       (event) => event.type === 'checkpoint:changed' && event.data?.event === 'undone',
     );
     expect(undoneEvent?.data.preRevertCheckpointId).toBe(pre);
+
+    // rebuild-failed：热重建失败兜底后透传 preRevertCheckpointId 与 error 文案
+    controller.rebuildFail = true;
+    try {
+      const failed = await query<{ revertSessionToCheckpoint: Record<string, unknown> }>(REVERT, {
+        sessionId,
+        checkpointId,
+        mode: 'CODE_AND_CONVERSATION',
+      });
+      expect(failed.errors).toBeUndefined();
+      expect(failed.data!.revertSessionToCheckpoint.success).toBe(false);
+      const failedEvent = await sse.readUntil(
+        (event) => event.type === 'checkpoint:changed' && event.data?.event === 'rebuild-failed',
+      );
+      expect(failedEvent?.data.preRevertCheckpointId).toBeTruthy();
+      expect(String(failedEvent?.data.error)).toBeTruthy();
+    } finally {
+      controller.rebuildFail = false;
+      await waitSessionIdling(sessionId).catch(() => {});
+    }
+
+    // 零串线：checkpoint 链路不产生 session_error
+    const noise = await sse.readUntil((event) => event.type === 'session_error', 800);
+    expect(noise).toBeNull();
     sse.controller.abort();
   });
 
