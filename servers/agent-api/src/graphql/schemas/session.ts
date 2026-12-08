@@ -414,6 +414,57 @@ export const sessionTypeDefs = `#graphql
     terminal: SessionTerminal
   }
 
+  enum CheckpointRevertMode {
+    CODE_ONLY
+    CODE_AND_CONVERSATION
+  }
+
+  enum CheckpointFileChangeType {
+    modified
+    added
+    deleted
+  }
+
+  type SessionCheckpoint {
+    id: ID!
+    sessionId: ID!
+    turnMessageId: ID
+    turnSeq: Int!
+    commitSha: String!
+    treeSha: String!
+    baseHeadSha: String
+    changedFilesCount: Int!
+    partial: Boolean!
+    skippedPaths: [String!]!
+    isPreRevert: Boolean!
+    revertMode: CheckpointRevertMode
+    undoneAt: String
+    createdAt: String!
+  }
+
+  type CheckpointRevertPreview {
+    files: [CheckpointRevertFile!]!
+    modifiedCount: Int!
+    addedCount: Int!
+    deletedCount: Int!
+    partial: Boolean!
+    skippedPaths: [String!]!
+    headAdvanced: Boolean!
+    commitsSince: Int!
+  }
+
+  type CheckpointRevertFile {
+    path: String!
+    changeType: CheckpointFileChangeType!
+  }
+
+  type RevertCheckpointPayload {
+    success: Boolean!
+    preRevertCheckpointId: ID
+    restoredPromptText: String
+    error: String
+  }
+
   type AcpMessage {
     id: ID!
     sessionId: ID!
@@ -426,6 +477,10 @@ export const sessionTypeDefs = `#graphql
     subagentId: String
     # 归属节点层级路径（根→自身，与 SubagentNode.path 同口径）
     subagentPath: [String!]!
+    # 关联的轮次快照 id（该消息执行前创建；其余消息为 null）
+    checkpointId: ID
+    # true = 已被「回滚代码与对话」标记折叠（不物理删除）
+    reverted: Boolean!
     createdAt: String!
   }
 
@@ -661,6 +716,10 @@ export const sessionTypeDefs = `#graphql
     sessionMessages(sessionId: ID!, before: ID, limit: Int, subagentId: String): [AcpMessage!]!
     # 会话只读终端快照（按 createdAt 升序）；归属校验同 sessionMessages（只读留档会话允许）
     sessionTerminals(sessionId: ID!): [SessionTerminal!]!
+    # 会话快照列表（turnSeq 升序；含 pre-revert 保护快照）
+    sessionCheckpoints(sessionId: ID!): [SessionCheckpoint!]!
+    # 回滚影响预览（确认弹窗）：目标 checkpoint 必须属于该会话
+    previewCheckpointRevert(sessionId: ID!, checkpointId: ID!): CheckpointRevertPreview!
     # 会话子会话树快照（按 path/createdAt 升序，含占位节点）；无子会话 → 空列表
     sessionSubagents(sessionId: ID!): [SubagentNode!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
@@ -707,6 +766,14 @@ export const sessionTypeDefs = `#graphql
     cancelGeneration(sessionId: ID!): Boolean!
     # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
     cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!
+    # 回滚到指定快照（仅 idling；返回 pre-revert 保护快照 id 与目标轮次原文）
+    revertSessionToCheckpoint(
+      sessionId: ID!
+      checkpointId: ID!
+      mode: CheckpointRevertMode!
+    ): RevertCheckpointPayload!
+    # 撤销回滚：仅撤销 CODE_ONLY 回滚（CODE_AND_CONVERSATION 报 UNDO_NOT_SUPPORTED）
+    undoCheckpointRevert(sessionId: ID!, preRevertCheckpointId: ID!): Boolean!
     # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
     resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
     importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!

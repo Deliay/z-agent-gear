@@ -8,6 +8,7 @@ import { runWithLogContext, type LogContext } from '../observability/log-context
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { Controller } from '../models/controller.js';
+import { Session } from '../models/session.js';
 import { sessionService } from './session.js';
 import { lookupKey } from './key-cache.js';
 import { acpSessionManager } from './acp-session-manager.js';
@@ -945,6 +946,58 @@ export function createSocketIOServer(
     onEvent(socket, 'git:worktree:add:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handleAddResult(payload.requestId, payload);
+    });
+
+    // 轮次快照上报（Controller → Server，契约 §3.27）：校验会话存在后经
+    // session:checkpoint:ingest 转发（落库专用频道，不经 session-sse；每轮一次低频）
+    onEvent(socket, 'git:checkpoint:created', async (payload: {
+      sessionId?: string;
+      path?: string;
+      turnSeq?: number;
+      commitSha?: string;
+      treeSha?: string;
+      baseHeadSha?: string | null;
+      changedFilesCount?: number;
+      partial?: boolean;
+      skippedPaths?: string[];
+      turnMessageId?: string;
+    }) => {
+      if (!authenticated) return;
+      if (!payload || typeof payload.sessionId !== 'string' || typeof payload.turnSeq !== 'number'
+        || typeof payload.commitSha !== 'string' || typeof payload.treeSha !== 'string') {
+        return;
+      }
+      const exists = await Session.exists({ _id: payload.sessionId }).catch(() => null);
+      if (!exists) return;
+      await publish('session:checkpoint:ingest', {
+        sessionId: payload.sessionId,
+        event: 'created',
+        checkpoint: {
+          turnSeq: payload.turnSeq,
+          commitSha: payload.commitSha,
+          treeSha: payload.treeSha,
+          baseHeadSha: payload.baseHeadSha ?? null,
+          changedFilesCount: Number(payload.changedFilesCount ?? 0),
+          partial: payload.partial === true,
+          ...(Array.isArray(payload.skippedPaths) ? { skippedPaths: payload.skippedPaths } : {}),
+          ...(payload.turnMessageId ? { turnMessageId: payload.turnMessageId } : {}),
+        },
+      });
+    });
+
+    onEvent(socket, 'git:checkpoint:preview:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleCheckpointPreviewResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:checkpoint:revert:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleCheckpointRevertResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:checkpoint:prune:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleCheckpointPruneResult(payload.requestId, payload);
     });
 
     onEvent(socket, 'git:worktree:coauthor:result', async (payload: { requestId: string } & Record<string, unknown>) => {

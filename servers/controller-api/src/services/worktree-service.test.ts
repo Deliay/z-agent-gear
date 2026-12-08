@@ -263,3 +263,71 @@ describe('WorktreeService', () => {
     });
   });
 });
+describe('WorktreeService 轮次快照 RPC（T-CKC3）', () => {
+  let socket: ReturnType<typeof createMockSocket>;
+  let io: ReturnType<typeof createMockIO>;
+  let redis: { set: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    socket = createMockSocket();
+    io = createMockIO();
+    io.sockets.sockets.set('socket-123', socket);
+    redis = { set: vi.fn().mockResolvedValue('OK') };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', keyId: { toString: () => 'key-1' } }),
+    } as never);
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-123');
+  });
+
+  it('三个 handler 下发至控制器并原样附带 requestId', async () => {
+    const service = new WorktreeService();
+    service.start(io as never);
+
+    await service.handleCheckpointPreview('req-1', 'ctrl-1', {
+      sessionId: 'sess-1',
+      path: '/repo',
+      treeSha: 'tree',
+      commitSha: 'commit',
+      baseHeadSha: 'base',
+    });
+    await service.handleCheckpointRevert('req-2', 'ctrl-1', {
+      sessionId: 'sess-1',
+      path: '/repo',
+      treeSha: 'tree',
+      commitSha: 'commit',
+      skipPreRevert: true,
+    });
+    await service.handleCheckpointPrune('req-3', 'ctrl-1', {
+      sessionId: 'sess-1',
+      path: '/repo',
+      keep: 0,
+      preserveTurnSeqs: [2],
+    });
+
+    expect(socket.emit).toHaveBeenCalledWith(
+      'git:checkpoint:preview',
+      expect.objectContaining({ requestId: 'req-1', treeSha: 'tree', commitSha: 'commit', baseHeadSha: 'base' }),
+    );
+    expect(socket.emit).toHaveBeenCalledWith(
+      'git:checkpoint:revert',
+      expect.objectContaining({ requestId: 'req-2', skipPreRevert: true }),
+    );
+    expect(socket.emit).toHaveBeenCalledWith(
+      'git:checkpoint:prune',
+      expect.objectContaining({ requestId: 'req-3', keep: 0, preserveTurnSeqs: [2] }),
+    );
+  });
+
+  it('三个 result 写 Redis 结果键（EX 60）', async () => {
+    const service = new WorktreeService();
+    await service.handleCheckpointPreviewResult('req-1', { success: true });
+    await service.handleCheckpointRevertResult('req-2', { success: true });
+    await service.handleCheckpointPruneResult('req-3', { success: true, prunedCount: 1 });
+
+    expect(redis.set).toHaveBeenCalledWith('git:checkpoint:preview:req-1', expect.any(String), 'EX', 60);
+    expect(redis.set).toHaveBeenCalledWith('git:checkpoint:revert:req-2', expect.any(String), 'EX', 60);
+    expect(redis.set).toHaveBeenCalledWith('git:checkpoint:prune:req-3', expect.any(String), 'EX', 60);
+  });
+});

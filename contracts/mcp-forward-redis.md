@@ -135,7 +135,7 @@
 
 - 发布方经共享模块 `publishJson`（`packages/observability`）统一注入；**消费者必须容忍 `_meta` 缺失**（历史报文兼容）。
 - `_meta` 为平台保留位，不得与业务字段冲突；消费方不得把 `_meta` 转发进 ACP payload。
-- 受影响频道清单：`session:command`、`session:message`、`session:status`、`session:terminal`、`session:queue`、`permission:*`、`elicitation:*`、`harness:login:*`、`mcp:*`、`pr:check-run`。
+- 受影响频道清单：`session:command`、`session:message`、`session:status`、`session:terminal`、`session:queue`、`session:checkpoint`、`session:checkpoint:ingest`、`permission:*`、`elicitation:*`、`harness:login:*`、`mcp:*`、`pr:check-run`。
 
 ## 8. 关联平台频道（只读终端流，Issue #682）
 
@@ -145,5 +145,7 @@
 |------|------|------|
 | `session:terminal` | controller-api → agent-api | `{sessionId, type:'update'\\|'output'\\|'cancel-result', ...}`：`update` 携带归一化全量快照；`output` 携带 `{terminalId, seq, chunks, droppedBytes?}`；`cancel-result` 携带 `{terminalId, requestId, success, errorCode?, message?}` |
 | `session:queue` | agent-api → agent-api（SSE 订阅回环） | `{sessionId, event:'changed'\\|'error', queuedPrompts?, error?, _meta?}`：`changed` 为 `PENDING + DISPATCHING` 摘要投影全量快照（非文本块 `data=null`）→ SSE `queue:changed`；`error` 为 `{queuedPromptId?, kind, message}` → SSE `queue:error` |
+| `session:checkpoint:ingest` | controller-api → agent-api | `{sessionId, event:'created', checkpoint:{turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial, skippedPaths?, turnMessageId?}}`：轮次快照上报落库专用，**不经 session-sse**；agent-api 幂等 upsert（`{sessionId, turnSeq}` unique） |
+| `session:checkpoint` | agent-api → agent-api（SSE 订阅回环） | `{sessionId, event:'created'\\|'reverted'\\|'undone'\\|'rebuild-failed', checkpoint?, preRevertCheckpointId?, revertedMessageIds?, error?}`：session-sse 仅转发含 `checkpoint.id` 的 `created` 信封 → SSE `checkpoint:changed` |
 | `session:command`（新增 type） | agent-api → controller-api | `{type:'acp:terminal:cancel', sessionId, terminalId, requestId}`（白名单字段） |
 | `session:terminal:cancel:result:{requestId}`（结果键） | controller-api → agent-api | 结果 JSON（EX 30），供 `cancelSessionTerminal` Mutation 等待器读取 |

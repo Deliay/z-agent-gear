@@ -2,6 +2,7 @@ import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { sessionService } from './session.js';
+import { checkpointService, CheckpointError } from './checkpoint-service.js';
 import { sessionQueueService, mapQueuedPrompt, type QueuedPromptRecord } from './session-queue.js';
 import { resolveSessionWorkspaceByDoc } from './session-workspace.js';
 import { runWithWorkspace } from './workspace-context.js';
@@ -68,6 +69,14 @@ export class SessionQueueDispatcher {
 
   /** 显式入口（`dispatchQueuedPrompt` / 空闲态入队/纠偏后置）：返回被认领项快照（未派发为 null） */
   async tryDispatch(sessionId: string, trigger: DispatchTrigger): Promise<Record<string, unknown> | null> {
+    // G7 在途写拦截：回滚持锁期间拒绝队列派发（防回滚中被并发改盘）
+    if (await checkpointService.isRevertInProgress(sessionId)) {
+      if (trigger === 'idle') {
+        logger.info({ event: 'session-queue-dispatch-skipped', sessionId, trigger }, 'queued prompt dispatch skipped: revert in progress');
+        return null;
+      }
+      throw new CheckpointError('revert in progress', 'REVERT_IN_PROGRESS');
+    }
     return sessionQueueService.runExclusive(sessionId, () => this.dispatchWithinLock(sessionId, trigger));
   }
 

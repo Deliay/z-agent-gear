@@ -75,6 +75,7 @@ import { elicitationSubscriberService } from './services/elicitation-subscriber.
 import { harnessLoginSubscriberService } from './services/harness-login-subscriber.js';
 import { sessionAuthSubscriberService } from './services/session-auth-subscriber.js';
 import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.js';
+import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
 import { sessionService } from './services/session.js';
@@ -316,6 +317,10 @@ async function start() {
     // Revoke session MCP endpoints when sessions reach a terminal status
     mcpEndpointRevokeSubscriber.start();
     logger.info({ component: 'mcp-endpoint-subscriber' }, 'MCP endpoint revoke subscriber started');
+
+    // 轮次快照上报落库（session:checkpoint:ingest；幂等 + 首插者二次发布）
+    checkpointSubscriber.start();
+    logger.info({ component: 'checkpoint-subscriber' }, 'checkpoint subscriber started');
 
     // Consume MCP requests bridged from controller-api over Redis
     mcpRelayConsumer.start();

@@ -6,6 +6,7 @@ import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionTerminal } from '../models/session-terminal.js';
 import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
+import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
@@ -1701,6 +1702,19 @@ export class SessionService {
       await SessionInteraction.deleteMany({ sessionId: id });
       await SessionTerminal.deleteMany({ sessionId: id });
       await SessionQueuedPrompt.deleteMany({ sessionId: id });
+      await SessionCheckpoint.deleteMany({ sessionId: id });
+      // 控制器侧私有引用异步清理（keep=0），不阻塞删除响应
+      const checkpointPath = String((session as Record<string, unknown>).worktreePath ?? session.cwd ?? '');
+      if (checkpointPath) {
+        void publish('session:command', {
+          type: 'git:checkpoint:prune',
+          requestId: `ckprune_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          controllerId: session.controllerId.toString(),
+          sessionId: id,
+          path: checkpointPath,
+          keep: 0,
+        });
+      }
       await redis.del(`session:${id}:status`);
       return true;
     }
@@ -1979,6 +1993,8 @@ export class SessionService {
       message: {
         ...mappedMessage,
         ...(keptParts && keptParts.length > 0 ? { parts: keptParts } : {}),
+        // 轮次快照关联 id（仅 input；#720 队列派发经同一 addMessage 自动同链路）
+        ...(message.direction === 'input' ? { checkpointTurnId: String(acpMessage._id) } : {}),
       },
     });
 
@@ -2244,6 +2260,10 @@ export class SessionService {
       subagentPath: Array.isArray((message as Record<string, unknown>).subagentPath)
         ? ((message as Record<string, unknown>).subagentPath as string[])
         : [],
+      checkpointId: (message as Record<string, unknown>).checkpointId
+        ? String((message as Record<string, unknown>).checkpointId)
+        : null,
+      reverted: (message as Record<string, unknown>).reverted === true,
       createdAt: (message.createdAt as Date).toISOString(),
     };
   }

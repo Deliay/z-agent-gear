@@ -26,6 +26,23 @@ vi.mock('../../services/session.js', () => ({
   },
 }));
 
+vi.mock('../../services/checkpoint-service.js', () => ({
+  checkpointService: {
+    isRevertInProgress: vi.fn(async () => false),
+    listCheckpoints: vi.fn(),
+    preview: vi.fn(),
+    revert: vi.fn(),
+    undo: vi.fn(),
+  },
+  CheckpointError: class CheckpointError extends Error {
+    code: string;
+    constructor(message: string, code: string) {
+      super(message);
+      this.code = code;
+    }
+  },
+}));
+
 vi.mock('../../services/controller-workspace.js', () => ({
   controllerWorkspaceService: {
     findById: vi.fn(),

@@ -8,6 +8,8 @@ export interface GitCheckResult {
   currentBranch?: string;
   branches?: string[];
   defaultBranch?: string;
+  /** Git 仓库根绝对路径（加性字段，共享仓库判定用） */
+  topLevel?: string;
   error?: string;
 }
 
@@ -30,6 +32,9 @@ export class GitHandler {
     try {
       const { stdout: currentBranch } = await execAsync('git rev-parse --abbrev-ref HEAD', { cwd: path });
       const { stdout: branchesOutput } = await execAsync('git branch --format="%(refname:short)"', { cwd: path });
+      const topLevel = await execAsync('git rev-parse --show-toplevel', { cwd: path })
+        .then(({ stdout }) => stdout.trim() || undefined)
+        .catch(() => undefined);
 
       const branches = branchesOutput.trim().split('\n').filter(Boolean);
       const current = currentBranch.trim();
@@ -49,6 +54,7 @@ export class GitHandler {
         currentBranch: current,
         branches,
         defaultBranch,
+        ...(topLevel ? { topLevel } : {}),
       };
     } catch (err) {
       return {

@@ -323,6 +323,7 @@
 | `type` | `string` | 是 | 消息类型（`text`） |
 | `content` | `string` | 是 | 消息内容 |
 | `parts` | `AcpPromptPart[]` | 否 | 有序提示词块（新版多片段输入）；非空时 Controller 按序组装 `session/prompt` 的 ContentBlock，`content` 保留合并文本兼容旧消费者 |
+| `checkpointTurnId` | `string` | 否 | 该 input 消息平台 id（agent-api 下发时附带）；控制器捕获轮次快照时回带 `turnMessageId`。手动发送与 #720 队列派发同链路；旧控制器忽略即降级 `turnMessageId=null` |
 
 **`AcpPromptPart` 结构（有序，保序传递）：**
 
@@ -1516,6 +1517,38 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 服务端将 `cancelState` 以 CAS 从 `pending` 收敛为 `accepted` / `failed`，写结果键 `session:terminal:cancel:result:{requestId}`（EX 30）并发布 `session:terminal`。回执必须匹配本服务发出的在途 `requestId` 且 controller 归属与会话一致（requestId 一次性，30s 超时清理）；不匹配一律丢弃并计数告警，禁止跨租户写入终端取消状态。
 
 
+### 2.47 `acp:rebuild` / `acp:rebuild:result`（Server → Controller / Controller → Server）
+
+同会话热重建 ACP 运行时（`CODE_AND_CONVERSATION` 回滚专用）。**不写 `ended`、不广播终止态、不吊销 MCP endpoint**；重建期间会话置瞬态 `running`，成功收敛 `idling`。载荷与 `acp:start` / `acp:resume` 同构全量运行时配置（评审阻塞项 1）。
+
+**`acp:rebuild` Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 应答关联（per-socket requestId dispatcher，30s 超时） |
+| `sessionId` | `string` | 是 | Session ID |
+| `serverType` | `string` | 是 | ACP Server 类型（`runAcpBridgeStart` 必需） |
+| `cwd` | `string` | 是 | 工作目录 |
+| `mcpEndpoint` | `McpEndpoint` | 否 | MCP 转发端点（重签发） |
+| `mcpServers` | `McpServer[]` | 否 | 直连 MCP server 配置 |
+| `additionalDirectories` | `string[]` | 否 | 附加工作目录 |
+| `modeId` / `modelId` | `string` | 否 | 会话当前模式/模型 |
+| `providersSync` | `ProvidersSyncPayload` | 否 | Provider 注入载荷（重下发） |
+| `systemPrompt` | `AcpSystemPrompt` | 否 | 会话**原始**系统提示词（与 `context.systemPrompt` 拼接而非覆盖，原在前） |
+| `context` | `{ systemPrompt?: AcpSystemPrompt; prependBlocks?: AcpPromptPart[] }` | 否 | 回滚点前上下文（双路径：能力位命中走 `systemPrompt`，未命中走首轮 prompt 前置注入） |
+
+**客户端行为：** 静默停旧 bridge（不 emit `acp:stopped`）→ 以全量配置拉新 `AcpSessionBridge` → `systemPrompt` = 原 `systemPrompt` 与 `context.systemPrompt` 拼接（原在前）→ `context.prependBlocks` 交 bridge 首轮 prompt 前置（不落消息流）→ 回执 `acp:rebuild:result`。
+
+**`acp:rebuild:result` Payload：**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 请求 ID |
+| `sessionId` | `string` | 是 | Session ID |
+| `success` | `boolean` | 是 | 是否成功 |
+| `acpSessionId` | `string` | 否 | 新 ACP Session ID（成功时；controller-api 写回 `Session.externalSessionId` 并刷新 Redis 缓存） |
+| `error` | `string` | 否 | 失败原因（失败不覆盖旧 `externalSessionId`） |
+
 ## 3. 文件系统与 Git 事件协议
 
 ### 3.1 事件总览
@@ -1646,6 +1679,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `currentBranch` | `string \| null` | 否 | 当前分支名（合法仓库时） |
 | `branches` | `string[] \| null` | 否 | 所有本地分支列表（合法仓库时） |
 | `defaultBranch` | `string \| null` | 否 | 默认分支名（合法仓库时） |
+| `topLevel` | `string \| null` | 否 | Git 仓库根绝对路径（`git rev-parse --show-toplevel`；加性字段，用于共享仓库判定 G4） |
 | `error` | `string \| null` | 否 | 失败原因 |
 
 ### 3.8 `git:init`（Server → Controller）
@@ -2374,6 +2408,61 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 
 ---
 
+### 3.27 `git:checkpoint:*`（轮次快照与回滚）
+
+#### `git:checkpoint:created`（Controller → Server，自动上报）
+
+每轮 prompt 执行前捕获成功后上报（非 Git / 超时 / 异常静默不上报）。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `path` | `string` | 是 | 捕获工作目录（`worktreePath ?? cwd`） |
+| `turnSeq` | `number` | 是 | 会话内单调递增轮次序号 |
+| `commitSha` | `string` | 是 | 快照提交 sha |
+| `treeSha` | `string` | 是 | 快照树 sha |
+| `baseHeadSha` | `string \| null` | 是 | 捕获时 HEAD |
+| `changedFilesCount` | `number` | 是 | 快照相对 base 的变更文件数 |
+| `partial` | `boolean` | 是 | 是否存在超限跳过文件 |
+| `skippedPaths` | `string[]` | 否 | 被跳过文件路径（平台仅展示；完整清单在 commit trailer） |
+| `turnMessageId` | `string` | 否 | 对应 input 消息平台 id（来自 `checkpointTurnId`） |
+
+服务端行为：controller-api 校验会话存在 → Redis **`session:checkpoint:ingest`** `{ sessionId, event:'created', checkpoint:{...} }`（**不经 session-sse**）→ agent-api `checkpoint-subscriber` 幂等落库（`{sessionId, turnSeq}` unique，仅首插者生效）→ 按 `turnMessageId` 回写 `AcpMessage.checkpointId` → **仅首插者**二次发布含 `checkpoint.id` 的 `created` 信封至 Redis `session:checkpoint` → session-sse 转发 SSE `checkpoint:changed`。
+
+#### `git:checkpoint:preview` / `git:checkpoint:preview:result`
+
+| 方向 | 载荷 |
+|---|---|
+| Server → Controller | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha }` |
+| Controller → Server | `{ requestId, success, files:[{path, changeType}], modifiedCount, addedCount, deletedCount, partial, skippedPaths, headAdvanced, commitsSince, error? }` |
+
+控制器以临时索引构建「当前磁盘树（含 untracked，遵循 `.gitignore`）」并与目标 `treeSha` 做 `diff-tree`；`skippedPaths` 从目标快照 commit trailer `zag-skipped:` 读取；`headAdvanced` / `commitsSince` 由 `baseHeadSha` 与当前 HEAD 求得。结果键 `git:checkpoint:preview:{requestId}`（EX 60）。
+
+#### `git:checkpoint:revert` / `git:checkpoint:revert:result`
+
+| 方向 | 载荷 |
+|---|---|
+| Server → Controller | `{ requestId, sessionId, path, treeSha, commitSha, baseHeadSha, skippedPaths?, skipPreRevert? }` |
+| Controller → Server | `{ requestId, success, preRevert?: { turnSeq, commitSha, treeSha, baseHeadSha, changedFilesCount, partial }, revertedFileCount?, error? }` |
+
+五步还原：① pre-revert 保护快照（`skipPreRevert: true` 跳过——失败兜底/undo 复用不再生多余 ref）→ ② 临时索引 `read-tree <treeSha>` + `checkout-index` 写出目标文件 → ③ 显式删除清单（tracked 且不在目标树）→ ④ 清理目标树不存在的 untracked（②③④ 全程排除 `skippedPaths`，逐路径 `realpath` 边界校验）→ ⑤ 真实索引 `reset --mixed` 回当前 HEAD。全程不移动 HEAD/不产生提交；失败回执 `success=false` 并恢复至还原起点。结果键 `git:checkpoint:revert:{requestId}`（EX 60）。
+
+#### `git:checkpoint:prune` / `git:checkpoint:prune:result`
+
+| 方向 | 载荷 |
+|---|---|
+| Server → Controller | `{ requestId, sessionId, path, keep: number, preserveTurnSeqs?: number[] }` |
+| Controller → Server | `{ requestId, success, prunedCount, error? }` |
+
+`keep=0` 全清；`preserveTurnSeqs` 为撤销窗口内 pre-revert 的 `turnSeq`，控制器跳过。结果键 `git:checkpoint:prune:{requestId}`（EX 60）。
+
+#### Redis 频道（双频道隔离）
+
+| 通道 | 载荷 | 语义 |
+|---|---|---|
+| `session:checkpoint:ingest` | `{ sessionId, event:'created', checkpoint:{...} }` | controller-api → agent-api 上报落库专用；**不经 session-sse** |
+| `session:checkpoint` | `{ sessionId, event:'created'\|'reverted'\|'undone'\|'rebuild-failed', checkpoint?, preRevertCheckpointId?, revertedMessageIds?, error? }` | **仅 agent-api 发布**、session-sse 订阅回环；`created` 仅转发含 `checkpoint.id` 的已落库信封 |
+
 ## 4. SSE 协议（agent-api → 前端）
 
 SSE 端点定义见 `agent-session.openapi.yaml`。
@@ -2449,6 +2538,19 @@ Session 状态变更时推送。恢复操作失败时携带 `error` 字段。Ses
 | `subagentId` | `string` | 否 | 归属子会话 id；缺省/null = 主会话流 |
 | `subagentPath` | `string[]` | 否 | 归属节点层级路径（根→自身） |
 | `createdAt` | `string` | 是 | 创建时间（ISO 8601） |
+
+#### `checkpoint:changed` 事件
+
+轮次快照落库与回滚结果（仅 `session:checkpoint` 回环频道；`created` 仅转发含 `checkpoint.id` 的已落库信封，原始 ingest 事件不透传前端）。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `sessionId` | `string` | 是 | Session ID |
+| `event` | `created \| reverted \| undone \| rebuild-failed` | 是 | 事件形态 |
+| `checkpoint` | `SessionCheckpoint` | `created` 必填 | 已落库全量信封（含 `id`） |
+| `preRevertCheckpointId` | `string` | `reverted` / `rebuild-failed` | 回滚前保护快照 id |
+| `revertedMessageIds` | `string[]` | `reverted` | 受影响消息 id（含目标轮次 input；前端局部 patch） |
+| `error` | `string` | `rebuild-failed` | 重建失败原因 |
 
 #### `subagents` 事件
 

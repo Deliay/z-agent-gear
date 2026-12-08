@@ -122,6 +122,35 @@ export class WorktreeService {
     const redis = getRedisClient();
     await redis.set(`fs:remove-dir:${requestId}`, JSON.stringify(result), 'EX', 60);
   }
+
+  // ---------- 轮次快照与回滚（agent-session-websocket.md §3.27） ----------
+
+  async handleCheckpointPreview(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:checkpoint:preview', { requestId, ...payload });
+  }
+
+  async handleCheckpointRevert(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:checkpoint:revert', { requestId, ...payload });
+  }
+
+  async handleCheckpointPrune(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:checkpoint:prune', { requestId, ...payload });
+  }
+
+  async handleCheckpointPreviewResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:checkpoint:preview:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handleCheckpointRevertResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:checkpoint:revert:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handleCheckpointPruneResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:checkpoint:prune:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
 }
 
 export const worktreeService = new WorktreeService();

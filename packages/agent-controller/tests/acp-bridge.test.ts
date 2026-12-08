@@ -983,3 +983,98 @@ describe('AcpSessionBridge', () => {
     });
   });
 });
+
+describe('AcpSessionBridge 轮次快照与上下文注入（T-CKB1~3）', () => {
+  let mockSocket: ReturnType<typeof createMockSocket>;
+  let mockSpawner: MockAcpSpawner;
+  let testLog: TestLogger;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockConnInstance = buildMockConn();
+    mockSocket = createMockSocket();
+    mockSpawner = new MockAcpSpawner();
+    testLog = createTestLogger('acp-bridge-checkpoint');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function createBridge(options: Record<string, unknown> = {}) {
+    return new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-1', cwd: '/home/user', logger: testLog.logger, ...options },
+      mockSpawner as never,
+    );
+  }
+
+  it('T-CKB1 processPrompt 出队执行前捕获并回带 turnMessageId', async () => {
+    const capture = vi.fn(async () => ({
+      turnSeq: 7,
+      commitSha: 'c',
+      treeSha: 't',
+      baseHeadSha: 'h',
+      changedFilesCount: 2,
+      partial: false,
+      skippedPaths: [],
+    }));
+    const onCheckpointCreated = vi.fn();
+    const bridge = createBridge({ checkpointHandler: { capture }, onCheckpointCreated });
+    bridge.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    bridge.sendInput({ type: 'text', content: 'Hello', checkpointTurnId: 'msg-1' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(capture).toHaveBeenCalledWith('/home/user', 'sess-1', 'msg-1');
+    expect(onCheckpointCreated).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'sess-1', turnMessageId: 'msg-1', turnSeq: 7 }),
+    );
+    expect(mc().prompt).toHaveBeenCalled();
+  });
+
+  it('T-CKB2 捕获失败静默不阻塞 adapter.prompt', async () => {
+    const capture = vi.fn(async () => {
+      throw new Error('git failed');
+    });
+    const bridge = createBridge({ checkpointHandler: { capture } });
+    bridge.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    bridge.sendInput({ type: 'text', content: 'Hello' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mc().prompt).toHaveBeenCalledWith({
+      sessionId: 'acp-sess-abc',
+      prompt: [{ type: 'text', text: 'Hello' }],
+    });
+  });
+
+  it('T-CKB3 prependContextBlocks 首轮前置且一次性清空（不产生消息）', async () => {
+    const bridge = createBridge({
+      prependContextBlocks: [{ type: 'text', text: 'ROLLBACK CONTEXT' }],
+    });
+    bridge.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    bridge.sendInput({ type: 'text', content: 'first' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mc().prompt).toHaveBeenNthCalledWith(1, {
+      sessionId: 'acp-sess-abc',
+      prompt: [
+        { type: 'text', text: 'ROLLBACK CONTEXT' },
+        { type: 'text', text: 'first' },
+      ],
+    });
+
+    bridge.sendInput({ type: 'text', content: 'second' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mc().prompt).toHaveBeenNthCalledWith(2, {
+      sessionId: 'acp-sess-abc',
+      prompt: [{ type: 'text', text: 'second' }],
+    });
+  });
+});
