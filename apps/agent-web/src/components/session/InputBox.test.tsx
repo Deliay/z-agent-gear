@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import InputBox from './InputBox';
 import { getPromptComposer } from '../../stores/prompt-composer';
 
@@ -286,5 +286,22 @@ describe('InputBox', () => {
 
     expect(textarea.value).toBe('第二条草稿');
     expect(composer.getSnapshot().parts.map((part) => part.id)).toEqual(['img-2']);
+  });
+
+  it('T-CKW3 setText 外部回填一次性消费，二次回填覆盖草稿', () => {
+    const sessionId = 'refill-once';
+    localStorage.removeItem(`session_input_${sessionId}`);
+    const composer = getPromptComposer(sessionId);
+    render(<InputBox sessionId={sessionId} onSend={vi.fn()} disabled={false} />);
+    const textarea = screen.getByPlaceholderText(/输入消息/) as HTMLTextAreaElement;
+
+    act(() => composer.setText('把按钮改成蓝色'));
+    expect(textarea.value).toBe('把按钮改成蓝色');
+    // 一次性消费：载荷已清空，重渲染不回放
+    expect(composer.getSnapshot().refill).toBeNull();
+
+    act(() => composer.setText('换个说法重新发送'));
+    expect(textarea.value).toBe('换个说法重新发送');
+    expect(composer.getSnapshot().refill).toBeNull();
   });
 });

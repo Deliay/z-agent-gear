@@ -326,7 +326,28 @@ export const GET_SESSION_MESSAGES = gql`
       metadata
       subagentId
       subagentPath
+      checkpointId
+      reverted
       createdAt
+    }
+  }
+`
+
+/** 回滚影响预览（确认弹窗；控制器离线/超时抛 CHECKPOINT_PREVIEW_UNAVAILABLE） */
+export const PREVIEW_CHECKPOINT_REVERT = gql`
+  query PreviewCheckpointRevert($sessionId: ID!, $checkpointId: ID!) {
+    previewCheckpointRevert(sessionId: $sessionId, checkpointId: $checkpointId) {
+      files {
+        path
+        changeType
+      }
+      modifiedCount
+      addedCount
+      deletedCount
+      partial
+      skippedPaths
+      headAdvanced
+      commitsSince
     }
   }
 `

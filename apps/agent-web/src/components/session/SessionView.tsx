@@ -32,6 +32,8 @@ import {
   REMOVE_QUEUED_PROMPT,
   STEER_SESSION,
   DISPATCH_QUEUED_PROMPT,
+  REVERT_SESSION_TO_CHECKPOINT,
+  UNDO_CHECKPOINT_REVERT,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -62,13 +64,17 @@ import type {
   UpdateQueuedPromptMutation,
   SteerSessionMutation,
   DispatchQueuedPromptMutation,
+  RevertSessionToCheckpointMutation,
+  UndoCheckpointRevertMutation,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
+import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
+import RevertConfirmDialog from './RevertConfirmDialog';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
 import HarnessLoginNudge from './HarnessLoginNudge';
@@ -88,6 +94,7 @@ import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
+import type { CheckpointRevertMode } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
@@ -103,10 +110,25 @@ interface AcpMessage {
   metadata: string | null;
   subagentId?: string | null;
   subagentPath?: string[];
+  checkpointId?: string | null;
+  reverted?: boolean;
   createdAt: string;
 }
 
 const RESUME_TIMEOUT_MS = 30000;
+
+/** SSE `checkpoint:changed` 信封（四形态） */
+interface CheckpointChangedPayload {
+  event: 'created' | 'reverted' | 'undone' | 'rebuild-failed';
+  checkpoint?: {
+    id: string;
+    turnMessageId?: string | null;
+    turnSeq?: number;
+  };
+  preRevertCheckpointId?: string | null;
+  revertedMessageIds?: string[];
+  error?: string;
+}
 
 /** 分叉失败的用户可读文案；Agent/服务端原始错误码不直接透出 */
 const FORK_ERROR_MESSAGES: Record<string, string> = {
@@ -154,6 +176,8 @@ const QUEUE_ERROR_MESSAGES: Record<string, string> = {
   'queued prompt not found or already dispatched': '该消息已被发送或删除，队列已刷新。',
   'Session not found': '会话不存在或无权访问。',
   'session is ended': '会话已只读，无法操作待发队列。',
+  // 回滚在途（G7）：发送/入队/纠偏均可能被拒；必须提示并保留草稿，不得静默吞消息
+  'revert in progress': '当前会话正在回滚，请稍候再试。',
 };
 
 function queueErrorMessage(error: unknown): string {
@@ -213,6 +237,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [sending, setSending] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
+  // 回滚确认弹窗目标（带快照的用户消息）
+  const [revertTarget, setRevertTarget] = useState<{ checkpointId: string } | null>(null);
+  const [revertSubmitting, setRevertSubmitting] = useState(false);
+  // `checkpoint:changed(created)` 先于消息到达时的幂等补丁（messageId → checkpointId）
+  const checkpointPatchRef = useRef<Map<string, string>>(new Map());
+  // 重建失败双通道（Mutation success=false 与 SSE rebuild-failed）同因去重
+  const lastRevertErrorRef = useRef<{ message: string; at: number } | null>(null);
   // 断连「继续」确认后：会话 ready（SSE idling）时自动发送工作流继续提示词
   const autoPromptAfterResumeRef = useRef(false);
   // 「继续」受理成功后本地放行 WORKGROUP_MEMBER_FAILED 只读（PRD 功能点 3）：
@@ -485,6 +516,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     setEditingQueuePrompt(null);
     queueInitializedRef.current = null;
     queueEventReceivedRef.current = false;
+    setRevertTarget(null);
+    checkpointPatchRef.current.clear();
+    lastRevertErrorRef.current = null;
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -546,9 +580,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
   const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
   const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
+  const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
+  const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
 
-  const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
-    if (!id || parts.length === 0) return;
+  const handleSendMessage = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
     try {
       lastMessageIsSettingUpdateRef.current = false;
       setSending(true);
@@ -562,9 +598,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           parts: parts.map(({ id: _partId, origin: _origin, ...part }) => part),
         },
       });
+      return true;
     } catch (err) {
       logger.error({ err }, 'Failed to send message');
       setSending(false);
+      // 回滚在途（G7）等发送失败必须提示并保留输入；返回 false 让 InputBox 恢复本次文本与片段
+      toast.error(queueErrorMessage(err));
+      return false;
     }
   }, [id, sendMessage]);
 
@@ -736,6 +776,110 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   }, [id, queuedPrompts, removeQueuedPrompt, handleQueueOperationError, refreshQueueSnapshot, clearQueueError]);
 
+  // ---- 轮次级快照回滚（#721） ----
+  const handleRevertTurn = useCallback((message: AcpMessage) => {
+    if (!message.checkpointId) return;
+    setRevertTarget({ checkpointId: message.checkpointId });
+  }, []);
+
+  /** 重建失败提示去重：同一失败可能同时经 Mutation payload 与 SSE 到达 */
+  const notifyRevertFailure = useCallback((error?: string | null) => {
+    const message = getRevertPayloadErrorMessage(error);
+    const now = Date.now();
+    if (lastRevertErrorRef.current?.message === message && now - lastRevertErrorRef.current.at < 3000) {
+      return;
+    }
+    lastRevertErrorRef.current = { message, at: now };
+    toast.error(message);
+  }, []);
+
+  const handleUndoRevert = useCallback(async (preRevertCheckpointId: string) => {    if (!id) return;
+    try {
+      const { data } = await undoCheckpointRevert({
+        variables: { sessionId: id, preRevertCheckpointId },
+      });
+      if (data?.undoCheckpointRevert) {
+        toast.success('已撤销回滚');
+      } else {
+        toast.error('撤销回滚失败，请稍后重试');
+      }
+    } catch (err) {
+      logger.error({ err }, 'Failed to undo checkpoint revert');
+      toast.error(getRevertErrorMessage(err));
+    }
+  }, [id, undoCheckpointRevert]);
+
+  const handleConfirmRevert = useCallback(async (mode: CheckpointRevertMode) => {
+    if (!id || !revertTarget) return;
+    setRevertSubmitting(true);
+    try {
+      const { data } = await revertSessionToCheckpointMutation({
+        variables: { sessionId: id, checkpointId: revertTarget.checkpointId, mode },
+      });
+      const payload = data?.revertSessionToCheckpoint;
+      if (!payload) return;
+      if (!payload.success) {
+        // ACP 重建失败：后端已自动回退磁盘并复位 reverted 标记，不关闭弹窗以便用户重试
+        notifyRevertFailure(payload.error);
+        return;
+      }
+      setRevertTarget(null);
+      if (mode === 'CODE_ONLY') {
+        const preRevertCheckpointId = payload.preRevertCheckpointId;
+        toast.success('已回滚到该轮次代码', {
+          action: preRevertCheckpointId
+            ? { label: '撤销回滚', onClick: () => { void handleUndoRevert(preRevertCheckpointId); } }
+            : undefined,
+        });
+        return;
+      }
+      toast.success('已回滚代码与对话');
+      if (payload.restoredPromptText) {
+        getPromptComposer(id).setText(payload.restoredPromptText);
+      } else {
+        toast.warning('未找到该轮原消息，可手动输入后重新发送');
+      }
+    } catch (err) {
+      logger.error({ err }, 'Failed to revert session checkpoint');
+      toast.error(getRevertErrorMessage(err));
+    } finally {
+      setRevertSubmitting(false);
+    }
+  }, [id, revertTarget, revertSessionToCheckpointMutation, handleUndoRevert, notifyRevertFailure]);
+
+  /** SSE `checkpoint:changed`：created 幂等补丁消息 checkpointId；reverted 局部 patch 折叠标记 */
+  const applyCheckpointChanged = useCallback((payload: CheckpointChangedPayload | undefined) => {
+    if (!payload) return;
+    if (payload.event === 'created') {
+      const checkpoint = payload.checkpoint;
+      const messageId = checkpoint?.turnMessageId;
+      if (!checkpoint?.id || !messageId) return;
+      checkpointPatchRef.current.set(messageId, checkpoint.id);
+      setMessages((prev) => prev.map((message) => (
+        message.id === messageId && message.checkpointId !== checkpoint.id
+          ? { ...message, checkpointId: checkpoint.id }
+          : message
+      )));
+      return;
+    }
+    if (payload.event === 'reverted') {
+      const ids = new Set(payload.revertedMessageIds ?? []);
+      if (ids.size === 0) return;
+      setMessages((prev) => prev.map((message) => (
+        ids.has(message.id) ? { ...message, reverted: true } : message
+      )));
+      return;
+    }
+    if (payload.event === 'undone') {
+      // 撤销成功由后端追加 notice（session:message 到达）+ 快照 undoneAt 收敛；无需本地 patch
+      return;
+    }
+    if (payload.event === 'rebuild-failed') {
+      // 失败时后端已幂等复位 reverted；本地未做乐观标记，仅提示重试
+      notifyRevertFailure(payload.error);
+    }
+  }, [notifyRevertFailure]);
+
   useEffect(() => {
     if (sessionData?.session && !initializedRef.current) {
       initializedRef.current = true;
@@ -806,8 +950,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     eventSource.onmessage = (event) => {
       const data = JSON.parse(event.data);
       if (data.type === 'history') {
-        setMessages(data.data);
-        setHasMore(data.data.length >= 25);
+        const history = Array.isArray(data.data) ? (data.data as AcpMessage[]) : [];
+        setMessages(history.map((message) => {
+          const patched = checkpointPatchRef.current.get(message.id);
+          return patched && !message.checkpointId ? { ...message, checkpointId: patched } : message;
+        }));
+        setHasMore(history.length >= 25);
         setSseLoading(false);
       } else if (data.type === 'subagents') {
         // 初态全量树快照（恒发；空数组 = 无原生子会话 → 启发式降级）
@@ -828,7 +976,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         }
       } else if (data.type === 'message') {
         setSseLoading(false);
-        const incoming = data.data as AcpMessage;
+        const rawIncoming = data.data as AcpMessage;
+        // created 事件先于消息到达：套用幂等补丁，确保入口无需刷新即出现
+        const patch = checkpointPatchRef.current.get(rawIncoming.id);
+        const incoming: AcpMessage = patch && !rawIncoming.checkpointId
+          ? { ...rawIncoming, checkpointId: patch }
+          : rawIncoming;
         if (incoming.subagentId) {
           // 子会话消息按 subagentId 归档，绝不混入主对话流（PRD 功能点 2）
           setSubagentMessageMap((prev) => {
@@ -1049,6 +1202,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           });
         }
         toast.error(message);
+      } else if (data.type === 'checkpoint:changed') {
+        // 轮次快照与回滚结果：created 幂等补丁入口、reverted 局部折叠、rebuild-failed 提示
+        applyCheckpointChanged(data.data as CheckpointChangedPayload | undefined);
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
       } else if (data.type === 'model:changed') {
@@ -1084,7 +1240,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot, applyCheckpointChanged]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -1632,6 +1788,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
               hasMore={hasMore}
               onLoadMore={handleLoadMore}
               loadingMore={loadingMore}
+              onRevertTurn={readOnly ? undefined : handleRevertTurn}
             />
           </TerminalStreamContext.Provider>
           <QueuedPromptBar
@@ -1697,6 +1854,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         onOpenChange={setResumeConfirmOpen}
         onConfirm={handleConfirmResume}
         isWorkflowNode={isWorkflowNodeSession}
+      />
+      <RevertConfirmDialog
+        open={revertTarget !== null}
+        onOpenChange={(open) => { if (!open) setRevertTarget(null); }}
+        sessionId={id}
+        checkpointId={revertTarget?.checkpointId ?? null}
+        onConfirm={handleConfirmRevert}
+        submitting={revertSubmitting}
       />
       <QueuedPromptEditDialog
         open={editingQueuePrompt !== null}

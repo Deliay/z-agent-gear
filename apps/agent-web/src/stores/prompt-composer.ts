@@ -22,22 +22,33 @@ export interface ComposerPart {
 
 export interface PromptComposerApi {
   subscribe: (listener: () => void) => () => void;
-  getSnapshot: () => { parts: ComposerPart[] };
+  getSnapshot: () => { parts: ComposerPart[]; refill: ComposerRefill | null };
   appendPart: (part: ComposerPart) => void;
   removePart: (id: string) => void;
   /** 批量移除（提交成功后仅清除本次提交的片段，避免误清 pending 期间新增草稿） */
   removeParts: (ids: string[]) => void;
   clear: () => void;
+  /** 外部回填输入框（回滚代码与对话后原消息回填），一次性消费 */
+  setText: (text: string) => void;
+  /** 消费后清除回填载荷（幂等，避免重挂载回放） */
+  clearRefill: () => void;
   destroy: () => void;
+}
+
+/** 一次性回填载荷：seq 单调递增，便于 InputBox 以 seq 为依赖消费 */
+export interface ComposerRefill {
+  text: string;
+  seq: number;
 }
 
 const composerStores = new Map<string, PromptComposerApi>();
 
 function createComposerStore(): PromptComposerApi {
-  let snapshot: { parts: ComposerPart[] } = { parts: [] };
+  let snapshot: { parts: ComposerPart[]; refill: ComposerRefill | null } = { parts: [], refill: null };
+  let refillSeq = 0;
   const listeners = new Set<() => void>();
-  const emit = (next: ComposerPart[]): void => {
-    snapshot = { parts: next };
+  const emit = (next: { parts: ComposerPart[]; refill: ComposerRefill | null }): void => {
+    snapshot = next;
     for (const listener of listeners) listener();
   };
   return {
@@ -48,18 +59,26 @@ function createComposerStore(): PromptComposerApi {
     // getSnapshot 必须返回缓存引用（useSyncExternalStore 稳定性要求）
     getSnapshot: () => snapshot,
     appendPart(part) {
-      emit([...snapshot.parts, part]);
+      emit({ ...snapshot, parts: [...snapshot.parts, part] });
     },
     removePart(id) {
-      emit(snapshot.parts.filter((part) => part.id !== id));
+      emit({ ...snapshot, parts: snapshot.parts.filter((part) => part.id !== id) });
     },
     removeParts(ids) {
       if (ids.length === 0) return;
       const removed = new Set(ids);
-      emit(snapshot.parts.filter((part) => !removed.has(part.id)));
+      emit({ ...snapshot, parts: snapshot.parts.filter((part) => !removed.has(part.id)) });
     },
     clear() {
-      emit([]);
+      emit({ ...snapshot, parts: [] });
+    },
+    setText(text) {
+      refillSeq += 1;
+      emit({ ...snapshot, refill: { text, seq: refillSeq } });
+    },
+    clearRefill() {
+      if (snapshot.refill === null) return;
+      emit({ ...snapshot, refill: null });
     },
     destroy() {
       listeners.clear();
@@ -84,9 +103,9 @@ export function destroyPromptComposer(sessionId: string): void {
   }
 }
 
-const EMPTY_COMPOSER: { parts: ComposerPart[] } = { parts: [] };
+const EMPTY_COMPOSER: { parts: ComposerPart[]; refill: ComposerRefill | null } = { parts: [], refill: null };
 
-export function usePromptComposer(sessionId: string): PromptComposerApi & { parts: ComposerPart[] } {
+export function usePromptComposer(sessionId: string): PromptComposerApi & { parts: ComposerPart[]; refill: ComposerRefill | null } {
   const store = getPromptComposer(sessionId);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, () => EMPTY_COMPOSER);
   return { ...snapshot, ...store };

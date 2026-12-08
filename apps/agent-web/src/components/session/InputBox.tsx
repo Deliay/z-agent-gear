@@ -84,6 +84,23 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const composerParts = composer.parts;
   const imageBlocked = capabilities?.isBlocked('prompt.image') ?? false;
 
+  // 外部回填（回滚代码与对话）：一次性消费 refill 载荷，写入输入框并保留既有草稿持久化口径
+  const refill = composer.refill;
+  const clearRefill = composer.clearRefill;
+  const textareaElement = textareaRef[0];
+  useEffect(() => {
+    if (!refill) return;
+    inputRef.current = refill.text;
+    setInput(refill.text);
+    // 长提示词回填后自动增高并聚焦（textarea 仍非受控，保持 IME/草稿口径）
+    if (textareaElement) {
+      textareaElement.style.height = 'auto';
+      textareaElement.style.height = `${textareaElement.scrollHeight}px`;
+      textareaElement.focus();
+    }
+    clearRefill();
+  }, [refill, clearRefill, textareaElement]);
+
   // 供异步提交回包时判断「提交后是否已有新草稿」（同步更新，避免 setState 滞后）
   useEffect(() => {
     inputRef.current = input;

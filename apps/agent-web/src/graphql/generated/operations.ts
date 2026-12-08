@@ -75,6 +75,15 @@ export type BillingRollupGranularity =
   | 'hour'
   | 'minute';
 
+export type CheckpointFileChangeType =
+  | 'added'
+  | 'deleted'
+  | 'modified';
+
+export type CheckpointRevertMode =
+  | 'CODE_AND_CONVERSATION'
+  | 'CODE_ONLY';
+
 export type CloudHostIssuesLinkageInput = {
   configuredWorkflowId: string | number;
   controllerId: string | number;
@@ -1750,6 +1759,23 @@ export type LogoutHarnessMutationVariables = Exact<{
 
 export type LogoutHarnessMutation = { logoutHarness: { requestId: string, success: boolean } };
 
+export type RevertSessionToCheckpointMutationVariables = Exact<{
+  sessionId: string | number;
+  checkpointId: string | number;
+  mode: CheckpointRevertMode;
+}>;
+
+
+export type RevertSessionToCheckpointMutation = { revertSessionToCheckpoint: { success: boolean, preRevertCheckpointId: string | null, restoredPromptText: string | null, error: string | null } };
+
+export type UndoCheckpointRevertMutationVariables = Exact<{
+  sessionId: string | number;
+  preRevertCheckpointId: string | number;
+}>;
+
+
+export type UndoCheckpointRevertMutation = { undoCheckpointRevert: boolean };
+
 export type GetSessionFileContentQueryVariables = Exact<{
   sessionId: string | number;
   path: string;
@@ -1849,7 +1875,15 @@ export type GetSessionMessagesQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, createdAt: string }> };
+export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, checkpointId: string | null, reverted: boolean, createdAt: string }> };
+
+export type PreviewCheckpointRevertQueryVariables = Exact<{
+  sessionId: string | number;
+  checkpointId: string | number;
+}>;
+
+
+export type PreviewCheckpointRevertQuery = { previewCheckpointRevert: { modifiedCount: number, addedCount: number, deletedCount: number, partial: boolean, skippedPaths: Array<string>, headAdvanced: boolean, commitsSince: number, files: Array<{ path: string, changeType: CheckpointFileChangeType }> } };
 
 export type GetSessionSubagentsQueryVariables = Exact<{
   sessionId: string | number;

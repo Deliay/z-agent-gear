@@ -1212,3 +1212,33 @@ export const LOGOUT_HARNESS = gql`
     }
   }
 `
+
+/** 回滚到指定轮次快照（仅 idling；返回 pre-revert 撤销点与目标轮次原文） */
+export const REVERT_SESSION_TO_CHECKPOINT = gql`
+  mutation RevertSessionToCheckpoint(
+    $sessionId: ID!
+    $checkpointId: ID!
+    $mode: CheckpointRevertMode!
+  ) {
+    revertSessionToCheckpoint(
+      sessionId: $sessionId
+      checkpointId: $checkpointId
+      mode: $mode
+    ) {
+      success
+      preRevertCheckpointId
+      restoredPromptText
+      error
+    }
+  }
+`
+
+/** 撤销回滚（仅 CODE_ONLY 的 pre-revert 保护快照） */
+export const UNDO_CHECKPOINT_REVERT = gql`
+  mutation UndoCheckpointRevert($sessionId: ID!, $preRevertCheckpointId: ID!) {
+    undoCheckpointRevert(
+      sessionId: $sessionId
+      preRevertCheckpointId: $preRevertCheckpointId
+    )
+  }
+`
