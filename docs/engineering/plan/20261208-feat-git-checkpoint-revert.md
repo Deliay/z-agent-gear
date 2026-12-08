@@ -335,6 +335,7 @@ flowchart TD
 | D17 | PR #732 复审提醒 2（提案 §7.1「还原三步」旧文案）随本计划落地**顺手修正提案原文为「还原五步」口径**（纯文案勘误，不改设计）；提醒 1 的提案 §3.2 载荷行同步补 `commitSha`/`baseHeadSha`（与契约/本计划一致，避免单一事实源漂移） | 复审意见「下游落 contracts/ 与实现方案时顺手对齐即可」；提案为契约唯一输入口径，两处必须一致 |
 | D18 | **上报落库与 SSE 回环分频道**：`session:checkpoint:ingest`（controller-api → agent-api `checkpoint-subscriber` 专用）与 `session:checkpoint`（仅 agent-api 发布、session-sse 订阅回环）分离，且 session-sse **仅转发含 `checkpoint.id` 的已落库信封** | 评审阻塞项 2：共用频道会让前端先收到无 `id` 的残缺 `created` 脏事件、随后又收到完整事件（双事件）；分频道 + 过滤双保险，`reverted`/`undone`/`rebuild-failed` 天然走回环频道 |
 | D19 | **落库幂等**：`{sessionId:1, turnSeq:-1}` 升 **unique** + `recordCreated` 幂等 upsert（`findOneAndUpdate($setOnInsert)`，唯一键冲突即忽略），**仅首次插入成功者**二次发布 SSE 信封与 `checkpointId` 回写 | 评审阻塞项 2：Redis Pub/Sub 广播语义下多副本 `checkpoint-subscriber` 并发消费同一上报，非唯一索引会写多条重复 `SessionCheckpoint` 并多次 SSE 广播；与 G6 分布式锁（D22 提案）的多副本口径一致 |
+| D20a | **`acp:rebuild` 载荷字段来源（实现期补充）**：`mcpServers` 为可选透传（agent-api 会话的 MCP 均经 `mcpEndpoint` 代理注入，不持有直连 `mcpServers`，故重建载荷以 `mcpEndpoint` 为准）；`additionalDirectories` 由 `Session.additionalDirectories` 持久化并在重建时全量重下发；`systemPrompt` 取会话原始值，回滚上下文走 `context.systemPrompt`/`prependBlocks`（bridge 按能力位二选一，不重复注入） | 评审建议 8/7 落实；避免「全量配置」被误解为必须有直连 mcpServers |
 | D20 | **`reverted` 标记时机**：仅 `acp:rebuild` **成功后**批量写入；失败兜底不含「批量撤销」必经步，改为**目标范围 `reverted=false` 幂等复位**（正常失败路径零操作，覆盖「标记已写、响应未成」崩溃窗口）；API-CK19/20 统一断言「目标范围 `reverted` 全 false」 | 建议 1a：与「成功后才标记」的时序自洽（消除「失败时撤销从未写入的标记」语义矛盾）；幂等复位保留崩溃窗口安全性 |
 
 ### 8.3 PR #732 两轮复审意见落实

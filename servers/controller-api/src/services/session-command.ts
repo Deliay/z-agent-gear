@@ -208,7 +208,7 @@ export class SessionCommandService {
           providersSync: command.providersSync as never,
           systemPrompt: command.systemPrompt,
           context: command.context,
-        });
+        }, command.requestId);
       });
     } else if (command.type === 'acp:providers:sync' && command.requestId && command.sessionId && command.controllerId) {
       await this.handleAcpProvidersSync({

@@ -324,6 +324,7 @@ export class SessionService {
       { _id: id, ...actorFilter(userId) },
       { $set: { archivedAt: archived ? new Date() : null } },
     );
+    if (archived) this.pruneSessionCheckpoints(session, 50);
     return true;
   }
 
@@ -828,6 +829,9 @@ export class SessionService {
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
       ...(systemPrompt ? { systemPrompt } : {}),
+      ...(input.additionalDirectories && input.additionalDirectories.length > 0
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -1467,6 +1471,8 @@ export class SessionService {
       billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
         logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
       });
+      // 会话关闭：best-effort 清理控制器侧私有引用（保留撤销窗口内 pre-revert）
+      if (session) this.pruneSessionCheckpoints(session, 50);
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
@@ -1719,6 +1725,36 @@ export class SessionService {
       return true;
     }
     return false;
+  }
+
+  /** 会话关闭/归档 best-effort 清理控制器侧快照 ref（保留最近 keep 个与撤销窗口内 pre-revert）。 */
+  private pruneSessionCheckpoints(session: Record<string, unknown>, keep: number): void {
+    const path = String(session.worktreePath ?? session.cwd ?? '');
+    const controllerId = session.controllerId ? String(session.controllerId) : '';
+    if (!path || !controllerId) return;
+    void (async () => {
+      const preserve = (await SessionCheckpoint.find({
+        sessionId: session._id,
+        isPreRevert: true,
+        undoneAt: null,
+      } as never)
+        .sort({ turnSeq: -1 })
+        .limit(1)
+        .lean()
+        .catch(() => [])) as Array<Record<string, unknown>>;
+      const preserveTurnSeqs = preserve.map((row) => Number(row.turnSeq)).filter(Number.isFinite);
+      await publish('session:command', {
+        type: 'git:checkpoint:prune',
+        requestId: `ckprune_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        controllerId,
+        sessionId: String(session._id),
+        path,
+        keep,
+        ...(preserveTurnSeqs.length > 0 ? { preserveTurnSeqs } : {}),
+      });
+    })().catch((err: unknown) => {
+      logger.warn({ err, sessionId: String(session._id) }, 'checkpoint prune publish failed');
+    });
   }
 
   private async waitForStopAck(redis: ReturnType<typeof getRedisClient>, sessionId: string): Promise<boolean> {

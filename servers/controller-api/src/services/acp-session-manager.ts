@@ -224,6 +224,8 @@ interface PendingRequest {
   statusAtStart: string;
   /** 归属 controller（来自 socket.data），供登录超时守卫查询。 */
   controllerId?: string;
+  /** 请求类型：热重建失败/超时不得走 start/resume 的清理语义（ended） */
+  kind?: 'start' | 'resume' | 'rebuild';
 }
 
 export class ACPSessionManager {
@@ -1935,19 +1937,22 @@ export class ACPSessionManager {
         prependBlocks?: Array<{ type: 'text'; text: string }>;
       };
     },
+    requestIdParam?: string,
   ): Promise<{ success: boolean; error?: string; acpSessionId?: string }> {
+    const requestId = requestIdParam ?? `rebuild_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const active = this.sessions.get(sessionId);
     if (!active) {
+      await this.writeRebuildResult(requestId, sessionId, false, { error: 'Session is not active' });
       return { success: false, error: 'Session is not active' };
     }
     const redis = getRedisClient();
-    const requestId = `rebuild_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const previous = await Session.findOneAndUpdate(
       { _id: sessionId, status: 'idling' },
       { $set: { status: 'running' } },
       { new: true },
     ).lean();
     if (!previous) {
+      await this.writeRebuildResult(requestId, sessionId, false, { error: 'SESSION_NOT_IDLING' });
       return { success: false, error: 'SESSION_NOT_IDLING' };
     }
     await this.publishStatus(sessionId, 'running');
@@ -1975,6 +1980,7 @@ export class ACPSessionManager {
       'running',
       30_000,
       'ACP rebuild timeout',
+      'rebuild',
     );
     controllerSocket.emit('acp:rebuild', withTraceMeta(rebuildPayload));
 
@@ -1990,36 +1996,40 @@ export class ACPSessionManager {
           await redis.set(`session:${sessionId}:acpSessionId`, newAcpSessionId, 'EX', EXTERNAL_SESSION_CACHE_TTL);
         }
         await this.publishStatus(sessionId, 'idling');
-        await redis.set(
-          `acp:rebuild:${requestId}`,
-          JSON.stringify({ requestId, sessionId, success: true, ...(newAcpSessionId ? { acpSessionId: newAcpSessionId } : {}) }),
-          'EX',
-          60,
-        );
+        await this.writeRebuildResult(requestId, sessionId, true, newAcpSessionId ? { acpSessionId: newAcpSessionId } : {});
         return { success: true, ...(newAcpSessionId ? { acpSessionId: newAcpSessionId } : {}) };
       }
 
       // 失败：disconnected（非 ended，不吊销 MCP），旧 externalSessionId 保持
       await Session.findByIdAndUpdate(sessionId, { status: 'disconnected' });
       await this.publishStatus(sessionId, 'disconnected', result.error || 'ACP_REBUILD_FAILED');
-      await redis.set(
-        `acp:rebuild:${requestId}`,
-        JSON.stringify({ requestId, sessionId, success: false, error: result.error || 'ACP rebuild failed' }),
-        'EX',
-        60,
-      );
+      await this.writeRebuildResult(requestId, sessionId, false, { error: result.error || 'ACP rebuild failed' });
       return { success: false, error: result.error || 'ACP rebuild failed' };
     } catch (error) {
       this.logger.error({ sessionId, err: error }, 'error rebuilding session');
       await Session.findByIdAndUpdate(sessionId, { status: 'disconnected' });
       await this.publishStatus(sessionId, 'disconnected', 'ACP_REBUILD_FAILED');
+      await this.writeRebuildResult(requestId, sessionId, false, { error: (error as Error).message });
+      return { success: false, error: (error as Error).message };
+    }
+  }
+
+  private async writeRebuildResult(
+    requestId: string,
+    sessionId: string,
+    success: boolean,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      const redis = getRedisClient();
       await redis.set(
         `acp:rebuild:${requestId}`,
-        JSON.stringify({ requestId, sessionId, success: false, error: (error as Error).message }),
+        JSON.stringify({ requestId, sessionId, success, ...extra }),
         'EX',
         60,
       );
-      return { success: false, error: (error as Error).message };
+    } catch (err) {
+      this.logger.warn({ sessionId, requestId, err }, 'failed to write acp:rebuild result key');
     }
   }
 
@@ -2841,7 +2851,7 @@ export class ACPSessionManager {
         clearTimeout(pending.timeout);
         this.logger.info({ requestId, sessionId: pending.sessionId }, 'socket disconnected, failing pending request');
         // 热重建失败语义：不写 ended（由 agent-api 兜底 acp:resume），仅收敛失败
-        if (!requestId.startsWith('rebuild_')) {
+        if (pending.kind !== 'rebuild') {
           this.cleanupFailedSession(pending.sessionId, pending.statusAtStart);
         }
         pending.resolve({ success: false, error: 'Controller socket disconnected' });
@@ -2874,6 +2884,7 @@ export class ACPSessionManager {
     statusAtStart: string,
     timeoutMs: number,
     timeoutMessage?: string,
+    kind: 'start' | 'resume' | 'rebuild' = 'start',
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown>; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }> {
     this.ensureSocketDispatcher(socket);
     const dispatcher = this.socketDispatchers.get(socket.id)!;
@@ -2885,6 +2896,7 @@ export class ACPSessionManager {
         sessionId,
         statusAtStart,
         controllerId: socket.data?.controllerId,
+        kind,
       };
       pending.timeout = setTimeout(
         () => this.handlePendingTimeout(dispatcher, pending, timeoutMs, timeoutMessage),
@@ -2923,7 +2935,12 @@ export class ACPSessionManager {
     }
 
     dispatcher.delete(pending.requestId);
-    this.cleanupFailedSession(pending.sessionId, pending.statusAtStart);
+    if (pending.kind === 'rebuild') {
+      // 热重建超时：disconnected（不写 ended、不吊销 MCP），由 agent-api 兜底 resume
+      void this.publishStatus(pending.sessionId, 'disconnected', timeoutMessage ?? 'ACP rebuild timeout');
+    } else {
+      this.cleanupFailedSession(pending.sessionId, pending.statusAtStart);
+    }
     pending.resolve({ success: false, error: timeoutMessage ?? 'ACP start timeout' });
   }
 

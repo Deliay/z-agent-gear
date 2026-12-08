@@ -226,6 +226,52 @@ describe('CheckpointHandler（T-CKH1~7）', () => {
     expect(readFileSync(join(repo, 'outside.txt'), 'utf8')).toBe('outside-v2\n');
   });
 
+  it('T-CKH3b staged rename：捕获/预览不失败，快照树不含旧路径', async () => {
+    writeFileSync(join(repo, 'old-name.txt'), 'rename me\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'old file']);
+    git(repo, ['mv', 'old-name.txt', 'new-name.txt']);
+
+    const captured = await handler.capture(repo, 'sess-rename');
+    expect(captured).not.toBeNull();
+    const treePaths = git(repo, ['ls-tree', '-r', '--name-only', captured!.treeSha]).split('\n');
+    expect(treePaths).toContain('new-name.txt');
+    expect(treePaths).not.toContain('old-name.txt');
+
+    writeFileSync(join(repo, 'new-name.txt'), 'changed\n');
+    const preview = await handler.preview(repo, captured!.treeSha, captured!.commitSha, captured!.baseHeadSha);
+    expect(preview.files.some((file) => file.path === 'new-name.txt')).toBe(true);
+
+    const result = await handler.revert(repo, 'sess-rename', captured!.treeSha, captured!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(true);
+    expect(existsSync(join(repo, 'old-name.txt'))).toBe(false);
+    expect(readFileSync(join(repo, 'new-name.txt'), 'utf8')).toBe('rename me\n');
+  });
+
+  it('T-CKH5b tracked skipped 文件还原后原样保留（不被 HEAD 旧版本覆盖）', async () => {
+    const big = join(repo, 'tracked-big.bin');
+    writeFileSync(big, 'v1-padding\n');
+    truncateSync(big, 51 * 1024 * 1024);
+    git(repo, ['add', 'tracked-big.bin']);
+    git(repo, ['commit', '-m', 'tracked big v1']);
+
+    // 工作区改为 v3 大文件（触发单文件 >50MB 跳过；HEAD 仍是 v1）
+    writeFileSync(big, 'v3-worktree\n');
+    truncateSync(big, 51 * 1024 * 1024);
+    const captured = await handler.capture(repo, 'sess-big');
+    expect(captured).not.toBeNull();
+    expect(captured!.partial).toBe(true);
+    expect(captured!.skippedPaths).toContain('tracked-big.bin');
+
+    const result = await handler.revert(repo, 'sess-big', captured!.treeSha, captured!.commitSha, {
+      skipPreRevert: true,
+    });
+    expect(result.success).toBe(true);
+    expect(readFileSync(big).subarray(0, 12).toString()).toBe('v3-worktree\n');
+  });
+
   it('T-CKH6 边界安全：会话路径在仓库外时拒绝还原', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'zag-outside-'));
     try {

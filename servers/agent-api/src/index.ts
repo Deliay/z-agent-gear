@@ -63,6 +63,7 @@ import * as migration032IssueTriggerLinkageIndex from './migrations/032-issue-tr
 import * as migration033WorkgroupWorktreeBackfill from './migrations/033-workgroup-worktree-backfill.js';
 import * as migration034SessionReviewTenantBackfill from './migrations/034-session-review-tenant-backfill.js';
 import * as migration035SessionQueuedPrompts from './migrations/035-session-queued-prompts.js';
+import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
@@ -248,6 +249,7 @@ async function start() {
       migration033WorkgroupWorktreeBackfill,
       migration034SessionReviewTenantBackfill,
       migration035SessionQueuedPrompts,
+      migration036SessionCheckpoints,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

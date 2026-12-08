@@ -967,8 +967,18 @@ export function createSocketIOServer(
         || typeof payload.commitSha !== 'string' || typeof payload.treeSha !== 'string') {
         return;
       }
-      const exists = await Session.exists({ _id: payload.sessionId }).catch(() => null);
-      if (!exists) return;
+      // 归属校验：只接受当前控制器名下会话，防止伪造快照污染时间线/回滚目标
+      const session = await Session.findOne({
+        _id: payload.sessionId,
+        controllerId: socket.data.controllerId,
+      }).select('_id').lean().catch(() => null);
+      if (!session) return;
+      const skippedPaths = Array.isArray(payload.skippedPaths)
+        ? payload.skippedPaths
+            .filter((path): path is string => typeof path === 'string' && path.length > 0)
+            .slice(0, 100)
+            .map((path) => path.slice(0, 1000))
+        : undefined;
       await publish('session:checkpoint:ingest', {
         sessionId: payload.sessionId,
         event: 'created',
@@ -979,7 +989,7 @@ export function createSocketIOServer(
           baseHeadSha: payload.baseHeadSha ?? null,
           changedFilesCount: Number(payload.changedFilesCount ?? 0),
           partial: payload.partial === true,
-          ...(Array.isArray(payload.skippedPaths) ? { skippedPaths: payload.skippedPaths } : {}),
+          ...(skippedPaths ? { skippedPaths } : {}),
           ...(payload.turnMessageId ? { turnMessageId: payload.turnMessageId } : {}),
         },
       });

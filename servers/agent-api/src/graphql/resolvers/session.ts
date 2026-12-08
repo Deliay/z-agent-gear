@@ -39,6 +39,11 @@ function mapCheckpointError(err: unknown): GraphQLError {
     if (err.code === 'NOT_FOUND') return new GraphQLError(err.message);
     return new GraphQLError(err.message, { extensions: { code: err.code } });
   }
+  // 只读六场景（assertSessionWritable）等既有写路径业务错误逐字透传，与 sendSessionMessage 同口径
+  if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+    return new GraphQLError(err.message);
+  }
+  logger.error({ err }, 'checkpoint operation failed');
   return new GraphQLError('internal error');
 }
 

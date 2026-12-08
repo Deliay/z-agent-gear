@@ -2445,7 +2445,7 @@ describe('ACPSessionManager.rebuildSession（T-CKC1~2）', () => {
         systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'ROLLBACK' }] },
         prependBlocks: [{ type: 'text', text: 'ROLLBACK' }],
       },
-    });
+    }, 'ckrebuild_external');
 
     await vi.waitFor(() => {
       expect(socket.emit.mock.calls.some((call) => call[0] === 'acp:rebuild')).toBe(true);
@@ -2454,6 +2454,7 @@ describe('ACPSessionManager.rebuildSession（T-CKC1~2）', () => {
     expect(emitted).toBeTruthy();
     const payload = emitted![1] as Record<string, unknown>;
     expect(payload).toMatchObject({
+      requestId: 'ckrebuild_external',
       sessionId: 'sess-1',
       serverType: 'opencode',
       cwd: '/repo',
@@ -2484,7 +2485,7 @@ describe('ACPSessionManager.rebuildSession（T-CKC1~2）', () => {
     });
     expect(mockRedis.set).toHaveBeenCalledWith('session:sess-1:acpSessionId', 'ext_new', 'EX', expect.any(Number));
     expect(mockRedis.set).toHaveBeenCalledWith(
-      expect.stringContaining('acp:rebuild:'),
+      'acp:rebuild:ckrebuild_external',
       expect.stringContaining('"success":true'),
       'EX',
       60,
@@ -2548,5 +2549,30 @@ describe('ACPSessionManager.rebuildSession（T-CKC1~2）', () => {
     });
     const emitted = socket.emit.mock.calls.find((call) => call[0] === 'acp:message');
     expect((emitted![1] as { message: Record<string, unknown> }).message.checkpointTurnId).toBe('msg-1');
+  });
+
+  it('T-CKC4 非活跃会话/非 idling 快速失败并写请求方 requestId 结果键', async () => {
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+    const inactive = await manager.rebuildSession('sess-missing', { serverType: 'opencode' }, 'ckrebuild_x1');
+    expect(inactive.success).toBe(false);
+    expect(mockRedis.set).toHaveBeenCalledWith(
+      'acp:rebuild:ckrebuild_x1',
+      expect.stringContaining('"success":false'),
+      'EX',
+      60,
+    );
+
+    const socket = createMockSocket();
+    seedActive(socket);
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+    const notIdle = await manager.rebuildSession('sess-1', { serverType: 'opencode' }, 'ckrebuild_x2');
+    expect(notIdle.success).toBe(false);
+    expect(mockRedis.set).toHaveBeenCalledWith(
+      'acp:rebuild:ckrebuild_x2',
+      expect.stringContaining('SESSION_NOT_IDLING'),
+      'EX',
+      60,
+    );
   });
 });

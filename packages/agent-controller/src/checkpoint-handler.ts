@@ -203,13 +203,18 @@ export class CheckpointHandler {
         //    会话边界为子目录时按前缀 archive + strip-components 写出，严格限定边界内）
         if (prefix) {
           const depth = prefix.split('/').length;
+          const excludes = skippedPaths
+            .filter((file) => file.startsWith(`${prefix}/`))
+            .map((file) => shellQuote(`:(exclude)${file}`));
           await execGit(
-            `git -C ${shellQuote(topLevel)} archive --format=tar ${shellQuote(treeSha)} -- ${shellQuote(prefix)} | tar -x -C ${shellQuote(boundary)} --strip-components=${depth}`,
+            `git -C ${shellQuote(topLevel)} archive --format=tar ${shellQuote(treeSha)} -- ${[shellQuote(prefix), ...excludes].join(' ')} | tar -x -C ${shellQuote(boundary)} --strip-components=${depth}`,
           );
         } else {
           await execGit(`git -C ${shellQuote(topLevel)} read-tree ${shellQuote(treeSha)}`, {
             GIT_INDEX_FILE: tmpIndex,
           });
+          // 被 skippedPaths 排除的文件即使 tracked 也保留磁盘现状（HEAD 旧版本不得覆盖工作区）
+          await this.removeSkippedFromIndex(topLevel, tmpIndex, skippedPaths);
           await execGit(`git -C ${shellQuote(topLevel)} checkout-index -a -f`, {
             GIT_INDEX_FILE: tmpIndex,
           });
@@ -399,12 +404,23 @@ export class CheckpointHandler {
 
   private async listChanged(topLevel: string): Promise<string[]> {
     const { stdout } = await execGit(`git -C ${shellQuote(topLevel)} status --porcelain -z`);
+    const tokens = stdout.split('\0');
     const paths: string[] = [];
-    for (const entry of stdout.split('\0')) {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const entry = tokens[index];
       if (!entry) continue;
-      // porcelain v1 -z: XY <path>（rename 会多一个源路径条目，取目标路径即可）
+      const status = entry.slice(0, 2);
       const path = entry.slice(3);
-      if (path) paths.push(path);
+      if (!path) continue;
+      paths.push(path);
+      // rename/copy：-z 形态为 `XY <new> <old> `，源路径无 XY 前缀且需一并纳入
+      if (status[0] === 'R' || status[0] === 'C') {
+        const source = tokens[index + 1];
+        if (source) {
+          paths.push(source);
+          index += 1;
+        }
+      }
     }
     return [...new Set(paths)];
   }
@@ -484,6 +500,7 @@ export class CheckpointHandler {
           await execGit(`git -C ${shellQuote(topLevel)} read-tree ${shellQuote(treeSha)}`, {
             GIT_INDEX_FILE: tmpIndex,
           });
+          await this.removeSkippedFromIndex(topLevel, tmpIndex, skippedPaths);
           await execGit(`git -C ${shellQuote(topLevel)} checkout-index -a -f`, {
             GIT_INDEX_FILE: tmpIndex,
           });
@@ -502,6 +519,18 @@ export class CheckpointHandler {
     } catch (err) {
       this.log.warn({ err }, 'checkpoint rollback restore failed');
     }
+  }
+
+  private async removeSkippedFromIndex(
+    topLevel: string,
+    tmpIndex: string,
+    skippedPaths: string[],
+  ): Promise<void> {
+    if (skippedPaths.length === 0) return;
+    await execGit(
+      `git -C ${shellQuote(topLevel)} rm --cached --ignore-unmatch -- ${skippedPaths.map((file) => shellQuote(file)).join(' ')}`,
+      { GIT_INDEX_FILE: tmpIndex },
+    ).catch(() => {});
   }
 
   private isLargeFile(topLevel: string, file: string): boolean {

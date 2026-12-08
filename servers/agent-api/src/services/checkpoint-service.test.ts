@@ -97,6 +97,7 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
     set: ReturnType<typeof vi.fn>;
     del: ReturnType<typeof vi.fn>;
     eval: ReturnType<typeof vi.fn>;
+    expire: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
@@ -107,12 +108,14 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
       set: vi.fn(async () => 'OK'),
       del: vi.fn(async () => 1),
       eval: vi.fn(async () => 1),
+      expire: vi.fn(async () => 1),
     };
     vi.mocked(getRedisClient).mockReturnValue(redis as never);
     vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
     vi.mocked(Session.find).mockReturnValue(lean([]) as never);
     vi.mocked(AcpMessage.updateOne).mockResolvedValue({ acknowledged: true } as never);
     vi.mocked(AcpMessage.findOne).mockReturnValue(lean(null) as never);
+    vi.mocked(SessionCheckpoint.updateOne).mockResolvedValue({ modifiedCount: 1 } as never);
   });
 
   it('T-CKM1 recordCreated 首插：落库 + 回写 checkpointId + 二次发布含 checkpoint.id 信封', async () => {
@@ -263,6 +266,7 @@ describe('CheckpointService（T-CKM/T-CKS）', () => {
     vi.mocked(Session.findOne).mockReturnValue(lean(sessionDoc()) as never);
     vi.mocked(SessionCheckpoint.findOne).mockReturnValue(lean(checkpointDoc()) as never);
     vi.mocked(AcpMessage.findOne).mockReturnValue(lean(null) as never);
+    vi.mocked(SessionCheckpoint.updateOne).mockResolvedValue({ modifiedCount: 1 } as never);
     redis.get.mockResolvedValueOnce(JSON.stringify({ success: false, error: 'disk error' }));
 
     const result = await service.revert('sess-1', 'cp-1', 'CODE_ONLY', 'user-1');

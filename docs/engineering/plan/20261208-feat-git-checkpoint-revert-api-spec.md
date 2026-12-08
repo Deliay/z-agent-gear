@@ -37,6 +37,7 @@ type: Permanent
 - UI 交互（回滚入口显隐、弹窗模式切换、reverted 折叠、回填输入框、Toast 撤销）——由前端单测 `T-CKW*` / browser `T-CKWB*` 与 E2E `E2E-CK1/2` 覆盖（实现计划 §5）。
 - `CheckpointHandler` 的 Git plumbing 内部行为（临时索引/trailer/五步还原细节）——`packages/agent-controller` 单测 `T-CKH*` 覆盖；本 spec 断言到 Socket.IO 事件载荷与 Mongo/Redis 为止。
 - 上下文装配的文本拼装细节与 token 截断算法——单测 `T-CKS7/8` 覆盖；本 spec 仅断言 `acp:rebuild` 载荷的过滤口径（API-CK18）。
+- `acp:rebuild` 的 `mcpServers` 为可选透传：agent-api 会话 MCP 均经 `mcpEndpoint` 代理注入，不持有直连 `mcpServers`；全量运行时配置断言以 `mcpEndpoint`/`providersSync`/`modeId`/`modelId`/`additionalDirectories`/`systemPrompt` 为准（实现期裁决 D20a）。
 - 真实 Agent（opencode 等）的重建/恢复时延与行为（依赖 Harness 侧）；真实环境验证列上线单冒烟（实现计划 §7.1）。
 - 快照 diff 内容浏览、跨会话快照共享、历史消息补快照（提案 §1.3 范围外）。
 

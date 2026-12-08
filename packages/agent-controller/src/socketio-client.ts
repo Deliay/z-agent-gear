@@ -970,17 +970,8 @@ export function connectToServer(
         providersSync: data.providersSync,
         // fork 默认不透传 systemPrompt（D8）；start/rebuild 由 bridge 按能力快照门控。
         // rebuild 的原始 systemPrompt 与回滚上下文拼接（原在前，不覆盖）。
-        ...(options.includeSystemPrompt && (data.systemPrompt || options.context?.systemPrompt)
-          ? {
-              systemPrompt: {
-                mode: 'append' as const,
-                content: [
-                  ...(data.systemPrompt?.content ?? []),
-                  ...(options.context?.systemPrompt?.content ?? []),
-                ],
-              },
-            }
-          : {}),
+        ...(options.includeSystemPrompt && data.systemPrompt ? { systemPrompt: data.systemPrompt } : {}),
+        ...(options.context?.systemPrompt ? { rollbackContextPrompt: options.context.systemPrompt } : {}),
         checkpointHandler,
         checkpointPath: data.cwd,
         onCheckpointCreated: (payload: CheckpointCreatedPayload) => {

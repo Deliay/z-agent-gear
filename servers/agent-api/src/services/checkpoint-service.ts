@@ -45,6 +45,7 @@ interface SessionDoc {
   systemPrompt?: string | null;
   currentModeId?: string | null;
   currentModelId?: string | null;
+  additionalDirectories?: string[];
   tenantId?: mongoose.Types.ObjectId | string;
   workspaceId?: mongoose.Types.ObjectId | string | null;
 }
@@ -84,6 +85,8 @@ interface PreviewRpcResult {
  */
 export class CheckpointService {
   private readonly log = logger;
+  /** 回滚锁持有者续期定时器（锁 TTL 120s，持锁期间每 60s 续期） */
+  private readonly lockRenewals = new Map<string, NodeJS.Timeout>();
 
   lockKey(sessionId: string): string {
     return `session:revert-lock:${sessionId}`;
@@ -225,7 +228,8 @@ export class CheckpointService {
           this.log.warn({ sessionId, err }, 'checkpoint fallback resume failed');
           return { success: false as const, status: 'ended' as const };
         });
-        const error = resume.success
+        const settled = resume.success ? await this.waitForResumeSettled(sessionId) : 'ended';
+        const error = settled === 'idling'
           ? '会话运行环境重建失败，代码与消息已回退到回滚前状态，可重试回滚'
           : '代码已回滚还原，会话运行环境未能恢复，请手动恢复会话';
         await this.publishCheckpointEvent(sessionId, 'rebuild-failed', {
@@ -246,7 +250,9 @@ export class CheckpointService {
       await this.insertNotice(
         sessionId,
         '已回滚代码与对话',
-        '该轮及其之后的消息已折叠，原消息已回填输入框，可修改后重新发送。',
+        context.truncated
+          ? '该轮及其之后的消息已折叠，原消息已回填输入框；历史上下文超出预算已按最近轮次截断。'
+          : '该轮及其之后的消息已折叠，原消息已回填输入框，可修改后重新发送。',
       );
       await this.publishCheckpointEvent(sessionId, 'reverted', {
         preRevertCheckpointId,
@@ -265,20 +271,21 @@ export class CheckpointService {
     if (session.status !== 'idling') {
       throw new CheckpointError('session is not idling', 'SESSION_NOT_IDLING');
     }
-    const target = await SessionCheckpoint.findOne({
-      _id: preRevertCheckpointId,
-      sessionId,
-      isPreRevert: true,
-    }).lean();
-    if (!target) throw new CheckpointError('checkpoint is not revertible', 'BAD_USER_INPUT');
-    if (target.revertMode !== 'CODE_ONLY') {
-      throw new CheckpointError('undo is only available for code-only revert', 'UNDO_NOT_SUPPORTED');
-    }
-    if (target.undoneAt) throw new CheckpointError('checkpoint not found', 'BAD_USER_INPUT');
-
     const token = await this.acquireLock(sessionId);
     if (!token) throw new CheckpointError('revert in progress', 'REVERT_IN_PROGRESS');
     try {
+      // 锁内二次读取目标：并发 undo 由 `undoneAt: null` CAS 收口，避免双撤销
+      const target = await SessionCheckpoint.findOne({
+        _id: preRevertCheckpointId,
+        sessionId,
+        isPreRevert: true,
+      }).lean();
+      if (!target) throw new CheckpointError('checkpoint is not revertible', 'BAD_USER_INPUT');
+      if (target.revertMode !== 'CODE_ONLY') {
+        throw new CheckpointError('undo is only available for code-only revert', 'UNDO_NOT_SUPPORTED');
+      }
+      if (target.undoneAt) throw new CheckpointError('checkpoint not found', 'BAD_USER_INPUT');
+
       const result = await this.callRevertRpc(session, {
         sessionId,
         path: this.sessionPath(session),
@@ -291,10 +298,14 @@ export class CheckpointService {
       if (!result?.success) {
         return false;
       }
-      await SessionCheckpoint.updateOne(
+      const undone = await SessionCheckpoint.updateOne(
         { _id: target._id, sessionId, undoneAt: null },
         { $set: { undoneAt: new Date() } },
       );
+      if (undone.modifiedCount === 0) {
+        // 并发窗口内已被另一请求消费：不再插入重复 notice / 事件
+        return false;
+      }
       await this.insertNotice(sessionId, '已撤销回滚', '代码已恢复到回滚前状态。');
       await this.publishCheckpointEvent(sessionId, 'undone', {
         preRevertCheckpointId: String(target._id),
@@ -398,6 +409,9 @@ export class CheckpointService {
       ...(providersSync ? { providersSync } : {}),
       ...(session.currentModeId ? { modeId: session.currentModeId } : {}),
       ...(session.currentModelId ? { modelId: session.currentModelId } : {}),
+      ...(session.additionalDirectories && session.additionalDirectories.length > 0
+        ? { additionalDirectories: session.additionalDirectories }
+        : {}),
       ...(originalSystemPrompt ? { systemPrompt: originalSystemPrompt } : {}),
       ...(contextText
         ? {
@@ -408,13 +422,28 @@ export class CheckpointService {
           }
         : {}),
     });
+    // 控制器侧 30s 超时：调用方多留 10s 余量，避免两侧同值丢结果
     const result = await this.waitForResult<{ success?: boolean; error?: string; acpSessionId?: string }>(
       `acp:rebuild:${requestId}`,
+      40,
     );
     if (!result || result.success !== true) {
       return { success: false, error: result?.error ?? 'ACP rebuild unavailable' };
     }
     return { success: true, ...(result.acpSessionId ? { acpSessionId: result.acpSessionId } : {}) };
+  }
+
+  /** 兜底 resume 为异步受理：短轮询会话状态以选择用户提示口径。 */
+  private async waitForResumeSettled(sessionId: string): Promise<string> {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const session = await Session.findById(sessionId).select('status').lean().catch(() => null);
+      const status = (session as { status?: string } | null)?.status;
+      if (status === 'idling' || status === 'ended' || status === 'removed') {
+        return status;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return 'disconnected';
   }
 
   private async assembleContext(
@@ -626,10 +655,23 @@ export class CheckpointService {
     const redis = getRedisClient();
     const token = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     const result = await redis.set(this.lockKey(sessionId), token, 'EX', REVERT_LOCK_TTL_SECONDS, 'NX');
-    return result === 'OK' ? token : null;
+    if (result !== 'OK') return null;
+    const previous = this.lockRenewals.get(sessionId);
+    if (previous) clearInterval(previous);
+    const timer = setInterval(() => {
+      void redis.expire(this.lockKey(sessionId), REVERT_LOCK_TTL_SECONDS).catch(() => {});
+    }, (REVERT_LOCK_TTL_SECONDS / 2) * 1000);
+    timer.unref?.();
+    this.lockRenewals.set(sessionId, timer);
+    return token;
   }
 
   private async releaseLock(sessionId: string, token: string): Promise<void> {
+    const timer = this.lockRenewals.get(sessionId);
+    if (timer) {
+      clearInterval(timer);
+      this.lockRenewals.delete(sessionId);
+    }
     const redis = getRedisClient();
     const script = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
     try {
@@ -639,9 +681,9 @@ export class CheckpointService {
     }
   }
 
-  private async waitForResult<T>(key: string): Promise<T | null> {
+  private async waitForResult<T>(key: string, attempts = RPC_POLL_ATTEMPTS): Promise<T | null> {
     const redis = getRedisClient();
-    for (let attempt = 0; attempt < RPC_POLL_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       const raw = await redis.get(key);
       if (raw) {
         await redis.del(key).catch(() => {});
