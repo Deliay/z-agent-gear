@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { NetworkStatus } from '@apollo/client';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { toast } from 'sonner';
 import {
@@ -143,7 +144,7 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
-/** 队列操作错误文案（契约 §3.4 错误码逐字映射；未知错误回退原始 message） */
+/** 队列操作错误文案（契约 §3.4 错误码逐字映射；未知/遮蔽错误统一中文兜底） */
 const QUEUE_ERROR_MESSAGES: Record<string, string> = {
   'empty prompt': '请输入消息内容后重试。',
   'prompt parts too large': '消息内容过大，请精简文本或移除图片。',
@@ -204,6 +205,9 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [queueBusy, setQueueBusy] = useState(false);
   // 恢复后队列非空：高亮「继续发送 / 清空队列」（PRD 功能点 5）
   const [queueResumeHint, setQueueResumeHint] = useState(false);
+  // 队列初始化守卫：GET_SESSION 仅在网络快照就绪时写入一次；此后只允许 SSE / refreshQueueSnapshot 写 store
+  const queueInitializedRef = useRef<string | null>(null);
+  const queueEventReceivedRef = useRef(false);
   const [forking, setForking] = useState(false);
   const [status, setStatus] = useState<string>('connecting');
   const [sending, setSending] = useState(false);
@@ -457,6 +461,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     loading: sessionLoading,
     error: sessionError,
     refetch: refetchSession,
+    networkStatus,
   } = useQuery<GetSessionQuery>(GET_SESSION, {
     variables: { id },
     // 只读原因由服务端实时判定（含工作组成员销毁/归档）：工作组页面在成员状态变化时重挂载，
@@ -478,6 +483,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     updateResumeClearedReadOnly(false);
     setQueueResumeHint(false);
     setEditingQueuePrompt(null);
+    queueInitializedRef.current = null;
+    queueEventReceivedRef.current = false;
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -748,14 +755,24 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   }, [sessionData, id]);
 
-  // 队列 GraphQL 快照同步：仅响应 queuedPrompts 引用变化（首次初始化 / 网络拉取）。
-  // 不依赖 session 对象引用——title/status/modelAccessMode 等 updateQuery 只 spread 出新 session
-  // 对象但保留旧 queuedPrompts，若以此触发会覆盖 SSE 实时快照（P1 回归点）。
+  // 队列 GraphQL 初始化（仅一次）：等待 cache-and-network 的网络快照就绪后再写入，
+  // 避免首次缓存快照滞后；session 对象后续 spread（title/status/modelAccessMode/单条查询写实体）
+  // 引起的新数组引用不得再覆盖 SSE 实时快照。此后唯一写入方为 SSE 与 refreshQueueSnapshot。
   const sessionQueuedPrompts = sessionData?.session?.queuedPrompts;
   useEffect(() => {
-    if (sessionQueuedPrompts === undefined) return;
+    if (!id || sessionQueuedPrompts === undefined) return;
+    if (queueInitializedRef.current === id) return;
+    // 已有 SSE 事件先到：以 SSE 为准，不再用 GraphQL 结果回填
+    if (queueEventReceivedRef.current) {
+      queueInitializedRef.current = id;
+      return;
+    }
+    // 真实查询：仅网络结果就绪（networkStatus ready）时初始化；测试 mock 无该字段视为就绪
+    if (networkStatus !== undefined && networkStatus !== NetworkStatus.ready) return;
+    if (sessionData?.session?.id && sessionData.session.id !== id) return;
+    queueInitializedRef.current = id;
     setQueuedPrompts(sessionQueuedPrompts ?? []);
-  }, [sessionQueuedPrompts, setQueuedPrompts]);
+  }, [id, sessionQueuedPrompts, networkStatus, sessionData?.session?.id, setQueuedPrompts]);
 
   // 队列清空后收起恢复提示
   useEffect(() => {
@@ -994,6 +1011,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         const prompts = Array.isArray(data.data?.queuedPrompts)
           ? (data.data.queuedPrompts as QueuedPromptData[])
           : [];
+        queueEventReceivedRef.current = true;
         setQueuedPrompts(prompts);
         // 错误提示与条目绑定：该条已离队（派发/删除）时自动清除误留的提示。
         // 注意：不把 SSE 摘要投影写回 Apollo 缓存（缺 data/mimeType 等选择集字段会导致

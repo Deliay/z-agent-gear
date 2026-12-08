@@ -71,10 +71,20 @@ function createQueueStore(): SessionQueueApi {
       emit({ prompts: next, error: snapshot.error });
     },
     setError(error) {
+      const nextId = error.queuedPromptId ?? null;
+      // 同内容重复事件去重（SSE 重放/成对推送不重复触发渲染）
+      if (
+        snapshot.error
+        && snapshot.error.queuedPromptId === nextId
+        && snapshot.error.kind === error.kind
+        && snapshot.error.message === error.message
+      ) {
+        return;
+      }
       emit({
         prompts: snapshot.prompts,
         error: {
-          queuedPromptId: error.queuedPromptId ?? null,
+          queuedPromptId: nextId,
           kind: error.kind,
           message: error.message,
           at: error.at ?? Date.now(),

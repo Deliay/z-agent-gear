@@ -82,4 +82,17 @@ describe('session-queue store', () => {
     expect(listener).not.toHaveBeenCalled();
     destroySessionQueue('sess-b');
   });
+
+  it('P3 返工: 同内容 queue:error 重复推送不重复触发订阅者', () => {
+    const store = getSessionQueue('sess-4');
+    const listener = vi.fn();
+    store.subscribe(listener);
+    const payload = { queuedPromptId: null, kind: 'steer_timeout' as const, message: '纠偏超时' };
+    store.setError(payload);
+    store.setError(payload);
+    expect(listener).toHaveBeenCalledTimes(1);
+    store.setError({ ...payload, message: '另一条纠偏超时' });
+    expect(listener).toHaveBeenCalledTimes(2);
+    destroySessionQueue('sess-4');
+  });
 });

@@ -10,6 +10,7 @@ import {
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
   GET_SESSION_TERMINALS,
+  GET_QUEUED_PROMPT,
 } from '../../../graphql/queries';
 import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import type { QueuedPromptData, SessionData } from '../../../graphql/types';
@@ -100,8 +101,23 @@ function makeSession(): SessionData {
   };
 }
 
-function buildMocks(session: SessionData, reconnectSession?: SessionData, reconnectDelayMs?: number) {
+function buildMocks(
+  session: SessionData,
+  reconnectSession?: SessionData,
+  reconnectDelayMs?: number,
+  queuedPromptDetail?: QueuedPromptData,
+) {
   return [
+    ...(queuedPromptDetail
+      ? [{
+        request: {
+          query: GET_QUEUED_PROMPT,
+          variables: { sessionId: 'session-1', queuedPromptId: queuedPromptDetail.id },
+        },
+        result: { data: { queuedPrompt: queuedPromptDetail } },
+        maxUsageCount: 5,
+      }]
+      : []),
     {
       request: { query: GET_SESSION, variables: { id: 'session-1' } },
       result: { data: { session } },
@@ -255,5 +271,62 @@ describe('SessionView 队列实时更新（browser）', () => {
     // 未被延迟返回的旧网络快照 c 覆盖
     expect(document.body.textContent).toContain('排队内容 d');
     expect(document.body.textContent).not.toContain('排队内容 c');
+  });
+
+  it('P1 返工: 编辑既有图片队列项（GET_QUEUED_PROMPT）不丢 SSE 新增成员，最终以最后 SSE 为准', async () => {
+    await setViewport('DESKTOP');
+    const imagePart = {
+      type: 'image',
+      text: null,
+      data: null,
+      mimeType: 'image/png',
+      name: 'shot.png',
+      uri: null,
+      description: null,
+      size: 2048,
+      title: null,
+    };
+    const promptA = {
+      ...makePrompt('a'),
+      parts: [
+        { type: 'text', text: '带图消息 a', data: null, mimeType: null, name: null, uri: null, description: null, size: null, title: null },
+        imagePart,
+      ],
+    };
+    const detailA = { ...promptA, parts: [{ ...promptA.parts[0] }, { ...imagePart, data: 'BASE64DATA' }] };
+    const initial = { ...makeSession(), queuedPrompts: [promptA] };
+    await renderWithProviders(<SessionView sessionId="session-1" />, {
+      mocks: buildMocks(initial, undefined, undefined, detailA),
+      cache: new InMemoryCache(),
+    });
+
+    await expect.element(page.getByRole('textbox')).toBeVisible();
+    const acquire = () => MockEventSource.instances[MockEventSource.instances.length - 1]!;
+    acquire().onopen?.();
+    await flushUpdates();
+
+    // SSE 新增 b → 2 条
+    await emitQueueChanged();
+    await expect.element(page.getByTestId('queued-prompt-toggle')).toBeVisible();
+    expect(document.body.textContent).toContain('待发 2 条');
+
+    // 打开 a 的编辑弹窗（单条全量查询）后关闭：不得把队列回退为仅 a
+    await page.getByTestId('queued-prompt-toggle').click();
+    await page.getByTestId('queued-prompt-edit').first().click();
+    await expect.element(page.getByTestId('queued-prompt-edit-content')).toBeVisible();
+    await page.getByRole('button', { name: '取消' }).click();
+    await waitFor(() => expect(document.body.textContent).toContain('待发 2 条'));
+    expect(document.body.textContent).toContain('排队内容 b');
+
+    // 最后一条 SSE 快照为唯一事实源
+    const source = acquire();
+    source.onmessage?.({
+      data: JSON.stringify({
+        type: 'queue:changed',
+        data: { sessionId: 'session-1', queuedPrompts: [makeSsePrompt('b')] },
+      }),
+    } as MessageEvent);
+    await waitFor(() => expect(document.body.textContent).toContain('待发 1 条'));
+    expect(document.body.textContent).not.toContain('带图消息 a');
   });
 });

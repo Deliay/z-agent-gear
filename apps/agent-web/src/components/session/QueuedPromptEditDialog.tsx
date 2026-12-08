@@ -67,7 +67,9 @@ export default function QueuedPromptEditDialog({
   const { data, loading, error } = useQuery<GetQueuedPromptQuery>(GET_QUEUED_PROMPT, {
     variables: { sessionId, queuedPromptId: prompt?.id ?? '' },
     skip: !open || !prompt?.id,
-    fetchPolicy: 'network-only',
+    // no-cache：单条队列项全量读取（含 base64）不得写入 Apollo 规范化缓存，
+    // 否则会广播 GET_SESSION 并以旧成员集合覆盖 SSE 实时队列（P1 返工）
+    fetchPolicy: 'no-cache',
   });
 
   const fullPrompt = data?.queuedPrompt ?? null;
