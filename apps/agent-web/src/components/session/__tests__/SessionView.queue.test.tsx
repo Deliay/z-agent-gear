@@ -7,6 +7,7 @@ import {
   REMOVE_QUEUED_PROMPT,
   DISPATCH_QUEUED_PROMPT,
   STEER_SESSION,
+  UPDATE_QUEUED_PROMPT,
 } from '../../../graphql/mutations';
 import { toast } from 'sonner';
 import type { ControllerData, SessionData, QueuedPromptData } from '../../../graphql/types';
@@ -16,6 +17,7 @@ const enqueueMock = vi.fn();
 const removeMock = vi.fn();
 const dispatchMock = vi.fn();
 const steerMock = vi.fn();
+const updateMock = vi.fn();
 const clientQueryMock = vi.fn();
 const cacheUpdateMock = vi.fn();
 const refetchSessionMock = vi.fn();
@@ -27,6 +29,7 @@ vi.mock('@apollo/client/react', () => ({
     if (mutation === REMOVE_QUEUED_PROMPT) return [removeMock];
     if (mutation === DISPATCH_QUEUED_PROMPT) return [dispatchMock];
     if (mutation === STEER_SESSION) return [steerMock];
+    if (mutation === UPDATE_QUEUED_PROMPT) return [updateMock];
     return [vi.fn().mockResolvedValue({ data: {} })];
   },
   useApolloClient: () => ({
@@ -56,6 +59,18 @@ vi.mock('../InputBox', () => ({
 }));
 
 vi.mock('../ResumeConfirmDialog', () => ({ default: () => null }));
+
+vi.mock('../QueuedPromptEditDialog', () => ({
+  default: ({ open, onSave }: {
+    open: boolean;
+    onSave: (content: string, parts: unknown[] | undefined) => Promise<boolean>;
+  }) => (open ? (
+    <div data-testid="edit-dialog">
+      <button type="button" data-testid="save-keep-parts" onClick={() => void onSave('新内容', undefined)}>keep</button>
+      <button type="button" data-testid="save-clear-parts" onClick={() => void onSave('新内容', [])}>clear</button>
+    </div>
+  ) : null),
+}));
 
 class MockEventSource {
   static instances: MockEventSource[] = [];
@@ -157,6 +172,7 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     removeMock.mockResolvedValue({ data: { removeQueuedPrompt: true } });
     dispatchMock.mockResolvedValue({ data: { dispatchQueuedPrompt: null } });
     steerMock.mockResolvedValue({ data: {} });
+    updateMock.mockResolvedValue({ data: {} });
     clientQueryMock.mockReset().mockResolvedValue({ data: null });
     cacheUpdateMock.mockReset();
     refetchSessionMock.mockReset().mockResolvedValue({ data: null });
@@ -347,5 +363,25 @@ describe('SessionView 待发队列接线（T-PQW1/7/8）', () => {
     render(<SessionView sessionId="session-1" />);
     expect(screen.getByTestId('mock-enqueue')).toBeInTheDocument();
     expect(screen.getByTestId('queued-prompt-bar')).toBeInTheDocument();
+  });
+
+  it('P3 返工: 编辑保存接线——parts 缺省不传、显式 [] 原样传（D15）', async () => {
+    mockQueries(makeSession({ queuedPrompts: [makeQueuedPrompt('a')] }));
+    render(<SessionView sessionId="session-1" />);
+
+    fireEvent.click(screen.getByTestId('queued-prompt-toggle'));
+    fireEvent.click(screen.getByTestId('queued-prompt-edit'));
+    expect(screen.getByTestId('edit-dialog')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('save-keep-parts'));
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith({
+      variables: { sessionId: 'session-1', queuedPromptId: 'a', content: '新内容' },
+    }));
+    expect(updateMock.mock.calls[0]?.[0].variables).not.toHaveProperty('parts');
+
+    fireEvent.click(screen.getByTestId('save-clear-parts'));
+    await waitFor(() => expect(updateMock).toHaveBeenCalledWith({
+      variables: { sessionId: 'session-1', queuedPromptId: 'a', content: '新内容', parts: [] },
+    }));
   });
 });

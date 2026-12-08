@@ -64,6 +64,7 @@ const IS_MAC = typeof navigator !== 'undefined' && /mac/i.test(navigator.platfor
 export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled, sending, isWorking, modes = [], currentModeId, onSetMode, status = '', availableModels = [], currentModelId, onSetModel, sessionId, availableCommands = [], configOptions = [], onSetConfigOption, configOptionError, capabilities }: InputBoxProps) {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const inputRef = useRef('');
   const [input, setInput] = useState(() => {
     if (sessionId) {
       return localStorage.getItem(STORAGE_PREFIX + sessionId) || '';
@@ -82,6 +83,11 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const composer = usePromptComposer(sessionId ?? 'standalone');
   const composerParts = composer.parts;
   const imageBlocked = capabilities?.isBlocked('prompt.image') ?? false;
+
+  // 供异步提交回包时判断「提交后是否已有新草稿」（同步更新，避免 setState 滞后）
+  useEffect(() => {
+    inputRef.current = input;
+  }, [input]);
 
   // 片段草稿：>2MB 不持久化（裁决 6）；挂载时恢复
   useEffect(() => {
@@ -196,25 +202,34 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     if (sendParts.length === 0) return;
     const handler = mode === 'enqueue' ? onEnqueue : mode === 'steer' ? onSteer : onSend;
     if (!handler) return;
+    // 提交快照：仅清理/回填本次提交的内容，保留 pending 期间新输入的草稿与附件（P1 返工）
+    const submittedInput = input;
+    const submittedParts = composerParts.map((part) => ({ ...part }));
+    const submittedIds = submittedParts.map((part) => part.id);
+    const restoreSubmitted = () => {
+      // 用户已输入新内容 / 新加片段时不回填，避免覆盖更新草稿
+      if (inputRef.current !== '' || composer.getSnapshot().parts.length > 0) return;
+      setInput(submittedInput);
+      for (const part of submittedParts) composer.appendPart(part);
+    };
     submittingRef.current = true;
     setSubmitting(true);
+    // 提交即清空本次内容（空闲态同步清空零回归）；失败时再按需回填
+    inputRef.current = '';
+    setInput('');
+    setShowSuggest(false);
+    composer.removeParts(submittedIds);
     try {
       const result: unknown = handler(sendParts);
-      // 同步处理器保持同步清空（既有发送行为零回归）；异步处理器等待结果
       if (result instanceof Promise) {
         const resolved = await result;
-        if (resolved === false) return;
+        if (resolved === false) restoreSubmitted();
       } else if (result === false) {
-        return;
+        restoreSubmitted();
       }
-      // 入队/纠偏失败（如 QUEUE_FULL）保留输入，便于用户调整后重试
-      setInput('');
-      setShowSuggest(false);
-      composer.clear();
-      if (sessionId) {
-        localStorage.removeItem(STORAGE_PREFIX + sessionId);
-        localStorage.removeItem(PARTS_STORAGE_PREFIX + sessionId);
-      }
+    } catch (err) {
+      restoreSubmitted();
+      throw err;
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -279,6 +294,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
+    inputRef.current = value;
     setInput(value);
     autoGrow(e.target);
     updateCommandSuggest(value);

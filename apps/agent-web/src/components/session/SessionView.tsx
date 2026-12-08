@@ -157,7 +157,8 @@ const QUEUE_ERROR_MESSAGES: Record<string, string> = {
 
 function queueErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
-  return QUEUE_ERROR_MESSAGES[message] ?? (message || '操作失败，请重试');
+  // 白名单外（含被解析器遮蔽的 `internal error`）统一中文兜底，避免向用户透出英文内部文案
+  return QUEUE_ERROR_MESSAGES[message] ?? '操作失败，请重试';
 }
 
 /** controller-api `session:status.providerAccessMode` 小写值 → GraphQL `ModelAccessMode` 枚举 */
@@ -565,20 +566,23 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     parts.map(({ id: _partId, origin: _origin, ...part }) => part as PromptPartInput)
   ), []);
 
-  /** 队列快照刷新（QUEUED_PROMPT_NOT_FOUND 冲突时以服务端为准） */
-  const refreshQueueSnapshot = useCallback(async () => {
+  /** 队列快照刷新（QUEUED_PROMPT_NOT_FOUND / 断线重连时以服务端为准） */
+  const refreshQueueSnapshot = useCallback(async (options?: { onlyIfUnchanged?: boolean }) => {
     if (!id) return;
+    // 重连对齐：请求前记录本地快照引用；若期间 SSE 已推送新快照则丢弃本次网络结果，避免旧快照覆盖新事件
+    const before = options?.onlyIfUnchanged ? getQueueSnapshot().prompts : null;
     try {
       const { data } = await client.query<GetSessionQuery>({
         query: GET_SESSION,
         variables: { id },
         fetchPolicy: 'network-only',
       });
+      if (options?.onlyIfUnchanged && getQueueSnapshot().prompts !== before) return;
       if (data?.session) setQueuedPrompts(data.session.queuedPrompts ?? []);
     } catch (err) {
       logger.error({ err }, 'Failed to refresh session queue');
     }
-  }, [client, id, setQueuedPrompts]);
+  }, [client, id, setQueuedPrompts, getQueueSnapshot]);
 
   const handleQueueOperationError = useCallback((err: unknown, action: string) => {
     logger.error({ err }, `Failed to ${action}`);
@@ -766,10 +770,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
 
     eventSource.onopen = () => {
       setSseError(false);
-      // 断线重连：SSE 不重推终端历史，必须以服务端快照重新对齐
-      // （断线期间结束/取消的终端不能停留在「运行中」）
+      // 断线重连：SSE 不重推终端历史与队列快照，必须以服务端快照重新对齐
+      // （断线期间结束/取消的终端、自动消费/他端编辑的队列不能停留过期状态）
       if (opened) {
         void refreshSessionTerminals();
+        void refreshQueueSnapshot({ onlyIfUnchanged: true });
       } else {
         opened = true;
       }
@@ -1052,7 +1057,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { InMemoryCache } from '@apollo/client';
-import { act } from 'react';
 import { page } from 'vitest/browser';
+import { waitFor } from '@testing-library/react';
 import { renderWithProviders, setViewport } from '@/test/browser';
 import SessionView from '../SessionView';
 import {
@@ -11,7 +11,9 @@ import {
   GET_SESSION_SUBAGENTS,
   GET_SESSION_TERMINALS,
 } from '../../../graphql/queries';
+import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import type { QueuedPromptData, SessionData } from '../../../graphql/types';
+
 
 class MockEventSource {
   static instances: MockEventSource[] = [];
@@ -98,13 +100,25 @@ function makeSession(): SessionData {
   };
 }
 
-function buildMocks(session: SessionData) {
+function buildMocks(session: SessionData, reconnectSession?: SessionData) {
   return [
     {
       request: { query: GET_SESSION, variables: { id: 'session-1' } },
       result: { data: { session } },
       // 一次 queue:changed 不得触发额外 GetSession 网络重拉
       maxUsageCount: 1,
+    },
+    ...(reconnectSession
+      ? [{
+        request: { query: GET_SESSION, variables: { id: 'session-1' } },
+        result: { data: { session: reconnectSession } },
+        maxUsageCount: 1,
+      }]
+      : []),
+    {
+      request: { query: GET_SESSION_REVIEWS, variables: { sessionId: 'session-1' } },
+      result: { data: { sessionReviews: [] } },
+      maxUsageCount: 5,
     },
     {
       request: { query: GET_CONTROLLERS },
@@ -129,17 +143,20 @@ function buildMocks(session: SessionData) {
   ];
 }
 
-function emitQueueChanged() {
+async function flushUpdates() {
+  await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+}
+
+async function emitQueueChanged() {
   const source = MockEventSource.instances[MockEventSource.instances.length - 1];
   expect(source).toBeDefined();
-  return act(async () => {
-    source!.onmessage?.({
-      data: JSON.stringify({
-        type: 'queue:changed',
-        data: { sessionId: 'session-1', queuedPrompts: [makeSsePrompt('a'), makeSsePrompt('b')] },
-      }),
-    } as MessageEvent);
-  });
+  source!.onmessage?.({
+    data: JSON.stringify({
+      type: 'queue:changed',
+      data: { sessionId: 'session-1', queuedPrompts: [makeSsePrompt('a'), makeSsePrompt('b')] },
+    }),
+  } as MessageEvent);
+  await flushUpdates();
 }
 
 describe('SessionView 队列实时更新（browser）', () => {
@@ -177,5 +194,31 @@ describe('SessionView 队列实时更新（browser）', () => {
     expect(document.querySelector('[data-testid="session-load-error"]')).toBeNull();
     expect((textarea.element() as HTMLTextAreaElement).value).toBe('运行中草稿内容');
     expect(document.activeElement).toBe(textarea.element());
+  });
+
+  it('P2 返工: 重连后以 GraphQL 快照重新对齐队列（断线期间事件不永久丢失）', async () => {
+    await setViewport('DESKTOP');
+    const reconnectSession = { ...makeSession(), queuedPrompts: [makePrompt('c')] };
+    await renderWithProviders(<SessionView sessionId="session-1" />, {
+      mocks: buildMocks(makeSession(), reconnectSession),
+    });
+
+    await expect.element(page.getByRole('textbox')).toBeVisible();
+    const acquire = () => MockEventSource.instances[MockEventSource.instances.length - 1]!;
+    // 首连（标记 opened，不触发快照重拉）
+    acquire().onopen?.();
+    await flushUpdates();
+
+    await emitQueueChanged();
+    await expect.element(page.getByTestId('queued-prompt-toggle')).toBeVisible();
+    expect(document.body.textContent).toContain('待发 2 条');
+
+    // 断线重连：SSE 不重推队列快照，前端必须 network-only 重新对齐
+    acquire().onerror?.();
+    acquire().onopen?.();
+    await flushUpdates();
+
+    await waitFor(() => expect(document.body.textContent).toContain('待发 1 条'));
+    expect(document.body.textContent).toContain('排队内容 c');
   });
 });

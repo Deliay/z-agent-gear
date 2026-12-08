@@ -141,7 +141,7 @@ export default function QueuedPromptBar({
           className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
-          aria-controls={listId}
+          aria-controls={expanded ? listId : undefined}
           data-testid="queued-prompt-toggle"
         >
           <span className="font-medium text-foreground">

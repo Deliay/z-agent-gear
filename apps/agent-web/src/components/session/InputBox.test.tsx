@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import InputBox from './InputBox';
+import { getPromptComposer } from '../../stores/prompt-composer';
 
 describe('InputBox', () => {
   it('T-SESS-IN1: 渲染一体化输入浮岛与中文「发送」主按钮', () => {
@@ -242,5 +243,48 @@ describe('InputBox', () => {
     resolveEnqueue(true);
     await waitFor(() => expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(true));
     expect(onEnqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1 返工: onSend pending 期间输入第二条，回包后不清空新草稿', async () => {
+    let resolveSend: (value: void) => void = () => {};
+    const onSend = vi.fn().mockImplementation(() => new Promise<void>((resolve) => {
+      resolveSend = resolve;
+    }));
+    render(<InputBox onSend={onSend} disabled={false} />);
+    const textarea = screen.getByPlaceholderText(/发送/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '第一条' } });
+    fireEvent.click(screen.getByTestId('input-send'));
+    // 提交即清空本次内容（空闲发送同步清空零回归）
+    expect(textarea.value).toBe('');
+    fireEvent.change(textarea, { target: { value: '第二条草稿' } });
+
+    resolveSend();
+    await waitFor(() => expect((screen.getByTestId('input-send') as HTMLButtonElement).disabled).toBe(false));
+    expect(textarea.value).toBe('第二条草稿');
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1 返工: onEnqueue pending 期间新增文本与图片片段不被回包清空', async () => {
+    let resolveEnqueue: (value: boolean) => void = () => {};
+    const onEnqueue = vi.fn().mockImplementation(() => new Promise<boolean>((resolve) => {
+      resolveEnqueue = resolve;
+    }));
+    const sessionId = 'pending-enqueue-parts';
+    const composer = getPromptComposer(sessionId);
+    composer.appendPart({ id: 'img-1', type: 'image', data: 'AAAA', mimeType: 'image/png', name: 'one.png' });
+    render(<InputBox sessionId={sessionId} onSend={vi.fn()} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    const textarea = screen.getByPlaceholderText(/加入队列/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '第一条' } });
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    expect(textarea.value).toBe('');
+    expect(composer.getSnapshot().parts.map((part) => part.id)).toEqual([]);
+
+    fireEvent.change(textarea, { target: { value: '第二条草稿' } });
+    composer.appendPart({ id: 'img-2', type: 'image', data: 'BBBB', mimeType: 'image/png', name: 'two.png' });
+    resolveEnqueue(true);
+    await waitFor(() => expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(false));
+
+    expect(textarea.value).toBe('第二条草稿');
+    expect(composer.getSnapshot().parts.map((part) => part.id)).toEqual(['img-2']);
   });
 });
