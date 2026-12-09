@@ -12,6 +12,10 @@ export const PTY_RESIZE_MAX_ROWS = 300;
 export const PTY_MAX_CHUNK_BYTES = 64 * 1024;
 export const PTY_INPUT_RATE_WINDOW_MS = 1000;
 export const PTY_INPUT_RATE_MAX_BYTES = 256 * 1024;
+/** 输出写缓冲高水位：超过即丢弃该块并提示 OUTPUT_DROPPED（不重传）。 */
+export const PTY_OUTPUT_HIGH_WATER_BYTES = 256 * 1024;
+/** 输出低水位：回落到此值以下恢复转发并重置丢弃提示。 */
+export const PTY_OUTPUT_LOW_WATER_BYTES = 128 * 1024;
 
 export interface PtyTokenClaims {
   userId: string;
@@ -38,6 +42,8 @@ interface PtyBinding {
   closedAudited: boolean;
   rateWindowStartedAt: number;
   rateBytes: number;
+  /** 输出背压丢弃提示是否已发送（高水位期间只发一次）。 */
+  outputDropped: boolean;
 }
 
 interface PtyEventPayload {
@@ -58,6 +64,21 @@ export interface PtyRelayDeps {
   redis?: Pick<Redis, 'getdel'>;
   logger?: ObservationLogger;
   now?: () => number;
+  /** 输出写缓冲字节数（默认读取 engine.io 传输层 socket 的 writableLength / bufferedAmount）。 */
+  writeBufferBytes?: (socket: Socket) => number;
+}
+
+/** 读取绑定浏览器 socket 的真实写缓冲水位（engine.io → ws/net socket）。 */
+function defaultWriteBufferBytes(socket: Socket): number {
+  const transport = (socket.conn as { transport?: { socket?: unknown } } | undefined)?.transport;
+  const raw = (transport?.socket as { _socket?: unknown } | undefined)?._socket ?? transport?.socket;
+  if (raw && typeof raw === 'object') {
+    const writableLength = (raw as { writableLength?: unknown }).writableLength;
+    if (typeof writableLength === 'number' && Number.isFinite(writableLength)) return writableLength;
+    const bufferedAmount = (raw as { bufferedAmount?: unknown }).bufferedAmount;
+    if (typeof bufferedAmount === 'number' && Number.isFinite(bufferedAmount)) return bufferedAmount;
+  }
+  return 0;
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -87,6 +108,8 @@ function parseClaims(raw: string): PtyTokenClaims | null {
     ) {
       return null;
     }
+    // claims 自洽校验：ptyId 必须由 sessionId 预分配（防篡改 sessionId 后仍复用合法 ptyId）
+    if (!parsed.ptyId.startsWith(`${parsed.sessionId}:`)) return null;
     return parsed as PtyTokenClaims;
   } catch {
     return null;
@@ -105,6 +128,7 @@ export class PtyRelay {
   private readonly redis: Pick<Redis, 'getdel'>;
   private readonly log: ObservationLogger;
   private readonly now: () => number;
+  private readonly writeBufferBytes: (socket: Socket) => number;
   private readonly bindingsBySocket = new Map<string, PtyBinding>();
   private readonly bindingsByPtyId = new Map<string, PtyBinding>();
   private readonly controllerSockets = new Map<string, Socket>();
@@ -117,6 +141,7 @@ export class PtyRelay {
     this.redis = deps.redis ?? getRedisClient();
     this.log = deps.logger ?? rootLogger.child({ component: 'pty' });
     this.now = deps.now ?? (() => Date.now());
+    this.writeBufferBytes = deps.writeBufferBytes ?? defaultWriteBufferBytes;
   }
 
   setupNamespace(): void {
@@ -149,6 +174,7 @@ export class PtyRelay {
         closedAudited: false,
         rateWindowStartedAt: this.now(),
         rateBytes: 0,
+        outputDropped: false,
       };
       this.bindingsBySocket.set(socket.id, binding);
       this.bindingsByPtyId.set(claims.ptyId, binding);
@@ -324,7 +350,22 @@ export class PtyRelay {
       return;
     }
     if (event === 'pty:data') {
-      binding.socket.emit('pty:data', { ptyId, data: payload?.data });
+      const data = asNonEmptyString(payload?.data);
+      if (!data) return;
+      const bytes = Buffer.from(data, 'base64').length;
+      const buffered = this.writeBufferBytes(binding.socket);
+      // 低水位恢复：允许后续输出重新转发（错误提示只在高水位期间发一次）
+      if (binding.outputDropped && buffered <= PTY_OUTPUT_LOW_WATER_BYTES) {
+        binding.outputDropped = false;
+      }
+      if (buffered + bytes > PTY_OUTPUT_HIGH_WATER_BYTES) {
+        if (!binding.outputDropped) {
+          binding.outputDropped = true;
+          this.emitError(binding, 'OUTPUT_DROPPED', 'OUTPUT_DROPPED');
+        }
+        return;
+      }
+      binding.socket.emit('pty:data', { ptyId, data });
       return;
     }
     if (event === 'pty:exit') {
@@ -369,7 +410,13 @@ export class PtyRelay {
         }
       }
     }
-    if (resolvedControllerId) this.controllerSockets.delete(resolvedControllerId);
+    // 仅当映射仍指向本连接时才删除：避免 SESSION_REPLACED 旧连接迟到断开误删新连接映射。
+    if (
+      resolvedControllerId &&
+      this.controllerSockets.get(resolvedControllerId)?.id === socketId
+    ) {
+      this.controllerSockets.delete(resolvedControllerId);
+    }
     for (const binding of this.bindingsForController(resolvedControllerId)) {
       this.terminateBinding(binding, 'controller_disconnected');
     }

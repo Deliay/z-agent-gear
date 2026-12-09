@@ -134,6 +134,8 @@ pnpm --dir tests/api test
 | API-PTY15 | 控制器断连清理 | open 成功 → fake agent-gear `disconnect()` | `/pty` 连接收 `pty:exit`/断开提示（按契约）；绑定全清；Mongo `controllers.status` 变化不影响本断言基线 |
 | API-PTY16 | 审计红线 | API-PTY13/14 后检查日志采集面（测试 logger 注入或审计事件 helper 捕获） | 审计仅 `pty opened`/`pty closed` 两 action、元数据字段集（`userId/tenantId/workspaceId/sessionId/controllerId/cwd/ptyId/durationMs`）；**零击键内容、零输出明文字段、令牌值零出现**（REDACT）；`pty:data` 路径零日志 |
 
+> **API-PTY16 显式豁免（API 层）**：controller-api 审计为进程 stdout 结构化日志，`tests/api` 无 logger 注入/日志采集 seam；审计红线由单测 `T-PTYC5` 覆盖（仅 `pty.opened`/`pty.closed` 两 action、元数据字段集、零击键/零输出明文、令牌值零出现、`pty:data` 零日志）。API 层不重复采集，避免为测试在生产代码加调试端点。
+
 ### 4.4 配额/限速错误透传与 ptyAvailable 上报（API-PTY17~18）
 
 | ID | 场景 | 步骤 | 断言 |

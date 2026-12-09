@@ -42,6 +42,8 @@
 | S→C | `pty:exit` | `{ ptyId, exitCode, signal, reason? }` | 进程退出（`reason: 'idle_timeout' \| 'session_ended' \| 'controller_disconnected'`） |
 | S→C | `pty:error` | `{ ptyId, code, message }` | 错误码见 §4 |
 
+**输出背压**：controller-api 按绑定浏览器 socket 的真实写缓冲水位（engine.io 传输层 `writableLength` / `bufferedAmount`）计量，超过 256 KiB 高水位时丢弃当前块并只发送一次 `pty:error { code: 'OUTPUT_DROPPED' }`（不重传），回落至 128 KiB 低水位以下恢复转发；agent-gear 仅逐块 base64 透传，不做执行侧伪高水位。
+
 ### 2.3 强绑定与幂等
 
 - `pty:open` 的 `ptyId` 与 `token.ptyId` 不一致 → `pty:error { code: 'SESSION_MISMATCH' }` 并断开连接；

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
+import { SECRET_ENV_KEYS } from './workload-executor.js';
 import type { ObservationLogger } from './observability/logger.js';
 import { logger as rootLogger } from './observability/logger.js';
 
@@ -11,8 +12,6 @@ export const PTY_MAX_PER_CONTROLLER = 8;
 export const PTY_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 /** 空闲检查周期。 */
 export const PTY_IDLE_SWEEP_INTERVAL_MS = 30 * 1000;
-/** 输出写缓冲高水位（超出丢弃并上报 OUTPUT_DROPPED，不无界堆积）。 */
-export const PTY_OUTPUT_HIGH_WATER_BYTES = 256 * 1024;
 /** resize 钳制范围（与契约一致）。 */
 export const PTY_MIN_COLS = 5;
 export const PTY_MAX_COLS = 500;
@@ -77,7 +76,6 @@ export interface PtyManagerOptions {
   maxPerController?: number;
   idleTimeoutMs?: number;
   idleSweepIntervalMs?: number;
-  outputHighWaterBytes?: number;
   cwdExists?: (cwd: string) => Promise<boolean>;
   killTree?: (pid: number) => void;
 }
@@ -89,8 +87,6 @@ interface PtyEntry {
   process: PtyProcess;
   sink: PtySink;
   lastInputAt: number;
-  pendingOutputBytes: number;
-  outputDropped: boolean;
   closed: boolean;
   idleTimer: ReturnType<typeof setInterval> | null;
 }
@@ -179,6 +175,15 @@ async function defaultLoadPty(): Promise<PtyModule | null> {
   }
 }
 
+/** 交互式 Shell 的环境变量：剔除控制器凭据，避免终端用户越权读取（SECRET_ENV_KEYS 单一来源）。 */
+export function buildPtyEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...source };
+  for (const key of SECRET_ENV_KEYS) {
+    delete env[key];
+  }
+  return env;
+}
+
 async function defaultCwdExists(cwd: string): Promise<boolean> {
   try {
     const info = await stat(cwd);
@@ -202,7 +207,6 @@ export class PtyManager {
   private readonly maxPerController: number;
   private readonly idleTimeoutMs: number;
   private readonly idleSweepIntervalMs: number;
-  private readonly outputHighWaterBytes: number;
   private readonly cwdExists: (cwd: string) => Promise<boolean>;
   private readonly killTree: (pid: number) => void;
   private readonly entries = new Map<string, PtyEntry>();
@@ -223,7 +227,6 @@ export class PtyManager {
     this.maxPerController = options.maxPerController ?? PTY_MAX_PER_CONTROLLER;
     this.idleTimeoutMs = options.idleTimeoutMs ?? PTY_IDLE_TIMEOUT_MS;
     this.idleSweepIntervalMs = options.idleSweepIntervalMs ?? PTY_IDLE_SWEEP_INTERVAL_MS;
-    this.outputHighWaterBytes = options.outputHighWaterBytes ?? PTY_OUTPUT_HIGH_WATER_BYTES;
     this.cwdExists = options.cwdExists ?? defaultCwdExists;
     this.killTree = options.killTree ?? ((pid) => killProcessTree(pid, { platform: this.platform }));
   }
@@ -290,7 +293,7 @@ export class PtyManager {
         cols,
         rows,
         cwd: input.cwd,
-        env: process.env,
+        env: buildPtyEnv(),
       });
     } catch (err) {
       this.log.error({ event: 'pty_spawn_failed', ptyId: input.ptyId, err }, 'failed to spawn pty');
@@ -305,8 +308,6 @@ export class PtyManager {
       process: ptyProcess,
       sink,
       lastInputAt: Date.now(),
-      pendingOutputBytes: 0,
-      outputDropped: false,
       closed: false,
       idleTimer: null,
     };
@@ -385,28 +386,14 @@ export class PtyManager {
     }
   }
 
+  /**
+   * 输出直接交给 socket 层；输出背压的唯一权威在 controller-api `/pty` 中继
+   * （按浏览器连接真实写缓冲水位 ≤256KiB 丢弃并上报 OUTPUT_DROPPED）。
+   * 执行侧不再做「微任务立即归零」的伪高水位，避免内存无界与误导性行为。
+   */
   private handleOutput(entry: PtyEntry, data: string): void {
     if (entry.closed || !data) return;
-    const bytes = Buffer.byteLength(data, 'utf8');
-    if (entry.pendingOutputBytes + bytes > this.outputHighWaterBytes) {
-      if (!entry.outputDropped) {
-        entry.outputDropped = true;
-        entry.sink.error({
-          ptyId: entry.ptyId,
-          code: 'OUTPUT_DROPPED',
-          message: 'OUTPUT_DROPPED',
-        });
-      }
-      return;
-    }
-    entry.pendingOutputBytes += bytes;
     entry.sink.data({ ptyId: entry.ptyId, data: Buffer.from(data, 'utf8').toString('base64') });
-    queueMicrotask(() => {
-      entry.pendingOutputBytes = Math.max(0, entry.pendingOutputBytes - bytes);
-      if (entry.pendingOutputBytes <= this.outputHighWaterBytes / 2) {
-        entry.outputDropped = false;
-      }
-    });
   }
 
   private ensureIdleTimer(): void {

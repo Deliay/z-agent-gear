@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   PtyManager,
+  buildPtyEnv,
   killProcessTree,
   clampPtySize,
   type PtyModule,
@@ -137,6 +138,11 @@ describe('PtyManager（T-PTYH）', () => {
     });
     expect(process.onData).toHaveBeenCalled();
     expect(process.onExit).toHaveBeenCalled();
+    // 控制器凭据不得进入用户交互 Shell 环境（非阻塞建议 2）
+    const spawnOptions = vi.mocked(module.spawn).mock.calls[0]![2];
+    expect(spawnOptions.env).not.toHaveProperty('ZAG_HOST_KEY');
+    expect(spawnOptions.env).not.toHaveProperty('ZAG_CONTROLLER_KEY');
+    expect(spawnOptions.env).not.toHaveProperty('ZAG_MODEL_API_KEY');
   });
 
   it('T-PTYH2b: cwd 不存在 → SPAWN_FAILED 且不拉起进程', async () => {
@@ -212,8 +218,8 @@ describe('PtyManager（T-PTYH）', () => {
     expect(killTree).toHaveBeenCalledWith(process.pid);
   });
 
-  it('T-PTYH6: resize 钳制 5..500 / 5..300；输出高水位溢出 OUTPUT_DROPPED 不无界堆积', async () => {
-    const { manager, process } = createHarness({ outputHighWaterBytes: 1024 });
+  it('T-PTYH6: resize 钳制 5..500 / 5..300；输出原样交给 socket 层（背压权威在 relay）', async () => {
+    const { manager, process } = createHarness();
     await manager.probeAvailability();
     const sink = createSink();
     await manager.open(OPEN, sink);
@@ -223,19 +229,12 @@ describe('PtyManager（T-PTYH）', () => {
     manager.resize(OPEN.ptyId, 3, 400);
     expect(process.resized).toContainEqual({ cols: 5, rows: 300 });
 
-    // 同一 tick 连续输出 3KB（高水位 1KB）→ 超出后丢弃并仅上报一次 OUTPUT_DROPPED
+    // 执行侧不做伪高水位：跨 tick 输出逐块 base64 交给上层，由 controller-api relay 按写缓冲丢弃
     process.emitData('a'.repeat(1000));
-    process.emitData('b'.repeat(1000));
-    process.emitData('c'.repeat(1000));
-    expect(sink.data).toHaveBeenCalledTimes(1);
-    expect(sink.error).toHaveBeenCalledWith(
-      expect.objectContaining({ ptyId: OPEN.ptyId, code: 'OUTPUT_DROPPED' }),
-    );
-
-    // 微任务后水位回落，后续输出恢复
     await Promise.resolve();
-    process.emitData('d'.repeat(100));
+    process.emitData('b'.repeat(1000));
     expect(sink.data).toHaveBeenCalledTimes(2);
+    expect(sink.error).not.toHaveBeenCalled();
   });
 
   it('T-PTYH7: close/closeAll 统一进程树回收并上报 exit', async () => {
@@ -322,5 +321,17 @@ describe('clampPtySize', () => {
     expect(clampPtySize(3, 400)).toEqual({ cols: 5, rows: 300 });
     expect(clampPtySize(120, 40)).toEqual({ cols: 120, rows: 40 });
     expect(clampPtySize(Number.NaN, Number.NaN)).toEqual({ cols: 80, rows: 24 });
+  });
+});
+
+describe('buildPtyEnv（非阻塞建议 2）', () => {
+  it('剔除全部 SECRET_ENV_KEYS，保留普通环境变量', () => {
+    const env = buildPtyEnv({
+      PATH: '/usr/bin',
+      ZAG_HOST_KEY: 'host-secret',
+      ZAG_CONTROLLER_KEY: 'controller-secret',
+      ZAG_MODEL_API_KEY: 'model-secret',
+    });
+    expect(env).toEqual({ PATH: '/usr/bin' });
   });
 });

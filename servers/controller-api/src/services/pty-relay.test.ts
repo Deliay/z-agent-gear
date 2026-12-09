@@ -18,8 +18,10 @@ const CLAIMS: PtyTokenClaims = {
 
 function createFakeSocket(id = 'browser-1', token?: string) {
   const handlers = new Map<string, (...args: unknown[]) => void>();
+  const conn = { transport: { socket: { _socket: { writableLength: 0 } } } };
   return {
     id,
+    conn,
     handshake: { auth: token ? { token } : {} },
     data: {} as Record<string, unknown>,
     emit: vi.fn(),
@@ -28,6 +30,9 @@ function createFakeSocket(id = 'browser-1', token?: string) {
       handlers.set(event, handler);
     }),
     _trigger: (event: string, payload?: unknown) => handlers.get(event)?.(payload),
+    _setWriteBuffer(bytes: number) {
+      conn.transport.socket._socket.writableLength = bytes;
+    },
   };
 }
 
@@ -106,6 +111,15 @@ describe('pty-relay（T-PTYC）', () => {
     const socket = createFakeSocket('b1', 'bad');
     await expect(h.authenticate(socket)).resolves.toMatchObject({ message: 'TOKEN_INVALID' });
     expect(h.testLog.records.some((record) => record.reason === 'invalid_claims')).toBe(true);
+  });
+
+  it('T-PTYC1c: 篡改 sessionId 与 ptyId 不自洽统一 TOKEN_INVALID', async () => {
+    h.redis.getdel.mockResolvedValueOnce(
+      JSON.stringify({ ...CLAIMS, sessionId: 'other-session' }),
+    );
+    const socket = createFakeSocket('b1', 'tampered');
+    await expect(h.authenticate(socket)).resolves.toMatchObject({ message: 'TOKEN_INVALID' });
+    expect(socket.data.pty).toBeUndefined();
   });
 
   it('T-PTYC2: pty:open 异 ptyId 拒绝 SESSION_MISMATCH 并断开，控制器零收到', async () => {
@@ -213,6 +227,47 @@ describe('pty-relay（T-PTYC）', () => {
       message: 'RATE_LIMITED',
     });
     expect(h.controllerSocket.emit).not.toHaveBeenCalledWith('pty:data', expect.anything());
+  });
+
+  it('T-PTYC4b: 输出写缓冲 >256KiB 丢弃并只提示一次 OUTPUT_DROPPED，低水位恢复且连接不断', async () => {
+    h.redis.getdel.mockResolvedValueOnce(JSON.stringify(CLAIMS));
+    const socket = createFakeSocket('b1', 'token');
+    await h.authenticate(socket);
+    h.connect(socket);
+    socket._trigger('pty:open', { ptyId: CLAIMS.ptyId, cols: 120, rows: 40 });
+    h.relay.handleControllerEvent(CLAIMS.controllerId, 'pty:started', {
+      ptyId: CLAIMS.ptyId,
+      shell: '/bin/bash',
+      cwd: CLAIMS.cwd,
+      cols: 120,
+      rows: 40,
+    });
+    const dataCalls = () =>
+      socket.emit.mock.calls.filter((call: unknown[]) => call[0] === 'pty:data');
+    const errorCalls = (code: string) =>
+      socket.emit.mock.calls.filter(
+        (call: unknown[]) => call[0] === 'pty:error' && (call[1] as { code?: string }).code === code,
+      );
+
+    const chunk = Buffer.alloc(1024, 0x61).toString('base64');
+    socket._setWriteBuffer(260 * 1024);
+    h.relay.handleControllerEvent(CLAIMS.controllerId, 'pty:data', { ptyId: CLAIMS.ptyId, data: chunk });
+    expect(errorCalls('OUTPUT_DROPPED')).toHaveLength(1);
+    expect(dataCalls()).toHaveLength(0);
+
+    // 仍处高水位：只提示一次、持续丢弃
+    h.relay.handleControllerEvent(CLAIMS.controllerId, 'pty:data', { ptyId: CLAIMS.ptyId, data: chunk });
+    expect(errorCalls('OUTPUT_DROPPED')).toHaveLength(1);
+    expect(dataCalls()).toHaveLength(0);
+
+    // 低水位恢复：重新转发；再次升高时重新提示
+    socket._setWriteBuffer(64 * 1024);
+    h.relay.handleControllerEvent(CLAIMS.controllerId, 'pty:data', { ptyId: CLAIMS.ptyId, data: chunk });
+    expect(dataCalls()).toHaveLength(1);
+    socket._setWriteBuffer(260 * 1024);
+    h.relay.handleControllerEvent(CLAIMS.controllerId, 'pty:data', { ptyId: CLAIMS.ptyId, data: chunk });
+    expect(errorCalls('OUTPUT_DROPPED')).toHaveLength(2);
+    expect(socket.disconnect).not.toHaveBeenCalled();
   });
 
   it('T-PTYC5: close/会话 ended/控制器断连清理 + 审计零击键零令牌', async () => {
