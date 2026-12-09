@@ -43,6 +43,15 @@ vi.mock('../../services/checkpoint-service.js', () => ({
   },
 }));
 
+vi.mock('../../services/pty-token.js', () => ({
+  allocatePtyId: vi.fn((sessionId: string) => `${sessionId}:pty-1`),
+  issuePtyToken: vi.fn(),
+}));
+
+vi.mock('../../config/index.js', () => ({
+  config: { controllerApiPublicEndpoint: 'http://localhost:35273' },
+}));
+
 vi.mock('../../services/controller-workspace.js', () => ({
   controllerWorkspaceService: {
     findById: vi.fn(),
@@ -135,6 +144,8 @@ import { sessionQueueService } from '../../services/session-queue.js';
 import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
 import { runWithWorkspace } from '../../services/workspace-context.js';
+import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
+import { config } from '../../config/index.js';
 import type { AuthContext } from './auth.js';
 
 function createContext(): AuthContext {
@@ -930,5 +941,140 @@ describe('sessionResolvers 待发队列（T-PQG1~3，Issue #720）', () => {
     expect(sessionQueueDispatcher.recoverStaleDispatching).toHaveBeenCalledWith('sess-1');
     expect(sessionQueueService.listForSession).toHaveBeenCalledWith('sess-1');
     expect(result).toEqual([item]);
+  });
+});
+
+describe('交互式 PTY 令牌签发（T-PTYG）', () => {
+  const sessionDoc = { id: 'sess-1', controllerId: 'ctrl-1', userId: 'user-1' };
+
+  function controllerChain(value: unknown) {
+    return { select: () => ({ lean: async () => value }) } as never;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (config as { controllerApiPublicEndpoint: string }).controllerApiPublicEndpoint = 'http://localhost:35273';
+    vi.mocked(sessionService.findById).mockResolvedValue(sessionDoc as never);
+    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined as never);
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: async () => ({
+        _id: 'sess-1',
+        controllerId: 'ctrl-1',
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        cwd: '/repo',
+        worktreePath: '/repo/.worktrees/feat',
+      }),
+    } as never);
+    vi.mocked(Controller.findOne).mockReturnValue(controllerChain({ ptyAvailable: true }));
+    vi.mocked(issuePtyToken).mockResolvedValue({
+      token: 'a'.repeat(64),
+      ptyId: 'sess-1:pty-1',
+      expiresAt: '2026-12-09T00:01:00.000Z',
+    } as never);
+  });
+
+  it('T-PTYG1: 非归属会话逐字 Session not found', async () => {
+    vi.mocked(sessionService.findById).mockResolvedValueOnce(null);
+    await expect(
+      sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-x' }, createContext()),
+    ).rejects.toThrow('Session not found');
+  });
+
+  it('T-PTYG1b: 只读六场景逐字 session is ended 且零令牌签发', async () => {
+    vi.mocked(sessionService.assertSessionWritable).mockRejectedValueOnce(new Error('session is ended'));
+    await expect(
+      sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-1' }, createContext()),
+    ).rejects.toThrow('session is ended');
+    expect(issuePtyToken).not.toHaveBeenCalled();
+  });
+
+  it('T-PTYG1c: 全局工作区只读角色逐字 session is ended', async () => {
+    const ctx: AuthContext = {
+      currentUser: { id: 'user-1' },
+      workspaceAccess: { id: 'ws', tenantId: 't', type: 'global', role: 'developer', readOnly: true },
+    };
+    await expect(
+      sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-1' }, ctx),
+    ).rejects.toThrow('session is ended');
+    expect(issuePtyToken).not.toHaveBeenCalled();
+  });
+
+  it('T-PTYG2: ptyAvailable=false 逐字 pty is not available', async () => {
+    vi.mocked(Controller.findOne).mockReturnValue(controllerChain({ ptyAvailable: false }));
+    await expect(
+      sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-1' }, createContext()),
+    ).rejects.toThrow('pty is not available');
+  });
+
+  it('T-PTYG2b: endpoint 缺失逐字 pty endpoint is not configured', async () => {
+    (config as { controllerApiPublicEndpoint: string }).controllerApiPublicEndpoint = '';
+    await expect(
+      sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-1' }, createContext()),
+    ).rejects.toThrow('pty endpoint is not configured');
+  });
+
+  it('T-PTYG2c: cwd 服务端锁定 worktreePath 优先并返回七字段', async () => {
+    const result = await sessionResolvers.Mutation.createSessionPtyToken(
+      {},
+      { sessionId: 'sess-1' },
+      createContext(),
+    );
+    expect(issuePtyToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        cwd: '/repo/.worktrees/feat',
+        ptyId: 'sess-1:pty-1',
+      }),
+    );
+    expect(allocatePtyId).toHaveBeenCalledWith('sess-1');
+    expect(result).toMatchObject({
+      token: 'a'.repeat(64),
+      endpoint: 'http://localhost:35273',
+      ptyId: 'sess-1:pty-1',
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      cwd: '/repo/.worktrees/feat',
+    });
+  });
+
+  it('T-PTYG2d: worktreePath 为空时回落 cwd', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: async () => ({
+        _id: 'sess-1',
+        controllerId: 'ctrl-1',
+        tenantId: 'tenant-1',
+        workspaceId: 'workspace-1',
+        cwd: '/repo',
+        worktreePath: null,
+      }),
+    } as never);
+    await sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-1' }, createContext());
+    expect(issuePtyToken).toHaveBeenCalledWith(expect.objectContaining({ cwd: '/repo' }));
+  });
+
+  it('T-PTYG2e: 白名单外异常遮蔽为 internal error', async () => {
+    vi.mocked(issuePtyToken).mockRejectedValueOnce(new Error('redis down'));
+    await expect(
+      sessionResolvers.Mutation.createSessionPtyToken({}, { sessionId: 'sess-1' }, createContext()),
+    ).rejects.toThrow('internal error');
+  });
+
+  it('T-PTYG2f: Session.ptyAvailable 派生 = controller true 且 endpoint 已配置', async () => {
+    await expect(
+      sessionResolvers.Session.ptyAvailable({ controllerId: 'ctrl-1' }, {}, createContext()),
+    ).resolves.toBe(true);
+    vi.mocked(Controller.findOne).mockReturnValue(controllerChain({ ptyAvailable: false }));
+    await expect(
+      sessionResolvers.Session.ptyAvailable({ controllerId: 'ctrl-1' }, {}, createContext()),
+    ).resolves.toBe(false);
+    (config as { controllerApiPublicEndpoint: string }).controllerApiPublicEndpoint = '';
+    await expect(
+      sessionResolvers.Session.ptyAvailable({ controllerId: 'ctrl-1' }, {}, createContext()),
+    ).resolves.toBe(false);
   });
 });

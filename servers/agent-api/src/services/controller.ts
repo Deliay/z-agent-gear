@@ -257,6 +257,8 @@ export class ControllerService {
       keyId: (controller.keyId as mongoose.Types.ObjectId).toString(),
       version: controller.version,
       worktreeDir: (controller as any).worktreeDir || null,
+      // 交互式 PTY 终端能力（存量文档缺字段归一 false，非空 GraphQL 字段防崩）
+      ptyAvailable: controller.ptyAvailable === true,
       lastHeartbeatAt: controller.lastHeartbeatAt ? (controller.lastHeartbeatAt as Date).toISOString() : null,
       createdAt: (controller.createdAt as Date).toISOString(),
       updatedAt: (controller.updatedAt as Date).toISOString(),

@@ -30,6 +30,19 @@ const { MockAcpSyncBridge, mockBridge } = vi.hoisted(() => {
   return { MockAcpSyncBridge: Cls, mockBridge: bridge };
 });
 
+vi.mock('../src/pty-manager.js', () => ({
+  PtyManager: class {},
+  ptyManager: {
+    probeAvailability: vi.fn(async () => false),
+    isAvailable: vi.fn(() => false),
+    open: vi.fn(async () => false),
+    write: vi.fn(),
+    resize: vi.fn(),
+    close: vi.fn(),
+    closeAll: vi.fn(),
+  },
+}));
+
 vi.mock('../src/acp/sync-bridge.js', () => ({
   AcpSyncBridge: MockAcpSyncBridge,
 }));
@@ -271,7 +284,7 @@ describe('SocketIO Client', () => {
       }
     });
 
-    it('should emit register on connect', () => {
+    it('should emit register on connect', async () => {
       const mockSocket = createMockSocket();
       vi.mocked(io).mockReturnValue(mockSocket as never);
 
@@ -279,17 +292,20 @@ describe('SocketIO Client', () => {
 
       mockSocket._trigger('connect');
 
-      expect(mockSocket.emit).toHaveBeenCalledWith('register', {
-        key: 'zag_k_1_abc123',
-        hostname: 'my-machine',
-        version: PACKAGE_VERSION,
-        resumeToken: undefined,
-        homeDir: '/home/user',
-        platform: 'linux',
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('register', {
+          key: 'zag_k_1_abc123',
+          hostname: 'my-machine',
+          version: PACKAGE_VERSION,
+          resumeToken: undefined,
+          homeDir: '/home/user',
+          platform: 'linux',
+          ptyAvailable: false,
+        });
       });
     });
 
-    it('should use default hostname when serverName not provided', () => {
+    it('should use default hostname when serverName not provided', async () => {
       const mockSocket = createMockSocket();
       vi.mocked(io).mockReturnValue(mockSocket as never);
 
@@ -297,13 +313,16 @@ describe('SocketIO Client', () => {
 
       mockSocket._trigger('connect');
 
-      expect(mockSocket.emit).toHaveBeenCalledWith('register', {
-        key: 'zag_k_1_abc123',
-        hostname: 'test-machine',
-        version: PACKAGE_VERSION,
-        resumeToken: undefined,
-        homeDir: '/home/user',
-        platform: 'linux',
+      await vi.waitFor(() => {
+        expect(mockSocket.emit).toHaveBeenCalledWith('register', {
+          key: 'zag_k_1_abc123',
+          hostname: 'test-machine',
+          version: PACKAGE_VERSION,
+          resumeToken: undefined,
+          homeDir: '/home/user',
+          platform: 'linux',
+          ptyAvailable: false,
+        });
       });
     });
 

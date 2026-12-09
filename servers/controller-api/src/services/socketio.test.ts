@@ -1041,3 +1041,48 @@ describe('SocketIO Service - ACP Auth 上行监听（T-CAU）', () => {
     expect(acpAuthService.handleAuthRequired).not.toHaveBeenCalled();
   });
 });
+
+describe('register.ptyAvailable 归一化（T-PTYC6）', () => {
+  async function registerWith(ptyAvailable: unknown, include = true) {
+    const mockSocket = createMockSocket();
+    const mockIO = createMockIO();
+    vi.mocked(lookupKey).mockResolvedValue({
+      keyId: 'key123',
+      keyHash: 'hashed-key',
+      userId: 'user1',
+      status: 'active',
+      type: 'local',
+    } as never);
+    vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
+    vi.mocked(sessionService.takeoverSession).mockResolvedValue(null);
+    vi.mocked(Controller.findOneAndUpdate).mockResolvedValue({
+      _id: { toString: () => 'ctrl123' },
+    } as never);
+    vi.mocked(ControllerKey.updateOne).mockResolvedValue({} as never);
+
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(mockSocket);
+    mockSocket._trigger('register', {
+      key: 'zag_k_1_abc123',
+      hostname: 'dev-machine',
+      version: '2.0.0',
+      ...(include ? { ptyAvailable } : {}),
+    });
+    await vi.waitFor(() => {
+      expect(Controller.findOneAndUpdate).toHaveBeenCalled();
+    });
+    return vi.mocked(Controller.findOneAndUpdate).mock.calls[0]![1] as Record<string, unknown>;
+  }
+
+  it('ptyAvailable === true 才落 true', async () => {
+    const update = await registerWith(true);
+    expect(update.ptyAvailable).toBe(true);
+  });
+
+  it('字符串 true / 缺省 / 对象统一落 false（不可信载荷）', async () => {
+    expect((await registerWith('true')).ptyAvailable).toBe(false);
+    expect((await registerWith({}, false)).ptyAvailable).toBe(false);
+    expect((await registerWith({ enabled: true })).ptyAvailable).toBe(false);
+  });
+});
