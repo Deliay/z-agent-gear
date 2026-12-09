@@ -1,10 +1,14 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'fs';
-import { join } from 'path';
-import { homedir } from 'os';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { parse, stringify } from 'smol-toml';
+import { resolvePaths } from './service/paths.js';
+import { enforceConfigPermissions } from './service/permissions.js';
 
-const CONFIG_DIR = join(homedir(), '.zag');
-const CONFIG_FILE = join(CONFIG_DIR, 'config.toml');
+/**
+ * `~/.zag/config.toml` 读写。
+ *
+ * 路径按调用时解析（`service/paths.ts`），便于测试注入临时 HOME；
+ * 配置含 Key/resumeToken，写入后统一收紧权限（POSIX 0600）。
+ */
 
 export interface ConfigData {
   key?: { value: string };
@@ -14,24 +18,22 @@ export interface ConfigData {
 }
 
 export function readConfig(): ConfigData {
-  if (!existsSync(CONFIG_FILE)) {
+  const { configFile } = resolvePaths();
+  if (!existsSync(configFile)) {
     return {};
   }
-  const content = readFileSync(CONFIG_FILE, 'utf-8');
+  const content = readFileSync(configFile, 'utf-8');
   return parse(content) as ConfigData;
 }
 
 export function writeConfig(data: ConfigData): void {
-  if (!existsSync(CONFIG_DIR)) {
-    mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  const { zagDir, configFile } = resolvePaths();
+  if (!existsSync(zagDir)) {
+    mkdirSync(zagDir, { recursive: true, mode: 0o700 });
   }
   // 配置含 Key/resumeToken：仅属主可读写（避免 world-readable 凭据落盘）。
-  writeFileSync(CONFIG_FILE, stringify(data), { encoding: 'utf-8', mode: 0o600 });
-  try {
-    chmodSync(CONFIG_FILE, 0o600);
-  } catch {
-    // 某些平台/文件系统不支持 chmod：不阻断配置写入（已在 Windows 等平台降级）
-  }
+  writeFileSync(configFile, stringify(data), { encoding: 'utf-8', mode: 0o600 });
+  enforceConfigPermissions(configFile);
 }
 
 export function clearConfigKey(): void {
@@ -65,6 +67,22 @@ export function saveEndpointToConfig(endpoint: string): void {
   const config = readConfig();
   config.server = { endpoint };
   writeConfig(config);
+}
+
+/**
+ * 落盘 `controller.name`；读取优先级 `--name > 配置 > hostname()`（契约 §2.1）。
+ */
+export function saveControllerNameToConfig(name: string): void {
+  const config = readConfig();
+  config.controller = { name };
+  writeConfig(config);
+}
+
+/**
+ * 解析当前控制器的注册名：`--name` > 配置 > 主机名。
+ */
+export function resolveControllerName(cliName?: string, fallback?: string): string {
+  return cliName || getControllerNameFromConfig() || fallback || '';
 }
 
 export function resolveKey(cliKey?: string): string | undefined {
