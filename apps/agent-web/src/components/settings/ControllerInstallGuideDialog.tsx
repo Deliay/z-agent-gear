@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, TerminalSquare } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -45,6 +46,38 @@ const REGION_OPTIONS: Array<{ value: ServerRegion; label: string }> = [
   { value: 'global', label: '全球' },
 ];
 
+function ControllerOnlineIndicator({
+  keyId,
+  enabled,
+}: {
+  keyId?: string | null;
+  enabled: boolean;
+}) {
+  const { state } = useControllerOnlineStatus({ keyId, enabled });
+
+  return (
+    <div
+      data-testid="controller-online-status"
+      data-state={state}
+      role="status"
+      aria-live="polite"
+      className={cn(
+        'flex items-center gap-2 rounded-lg border px-3 py-2 text-sm',
+        state === 'online'
+          ? 'border-success/25 bg-success/10 text-success-text'
+          : 'border-border bg-muted/30 text-muted-foreground',
+      )}
+    >
+      <StatusDot
+        domain="controller"
+        status={state === 'online' ? 'online' : null}
+        className={state === 'waiting' ? 'animate-pulse' : undefined}
+      />
+      <span>{state === 'online' ? '已上线' : '等待控制器连接'}</span>
+    </div>
+  );
+}
+
 export default function ControllerInstallGuideDialog({
   open,
   onOpenChange,
@@ -57,8 +90,8 @@ export default function ControllerInstallGuideDialog({
   const [sshTarget, setSshTarget] = useState('');
   const [masked, setMasked] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
 
-  const { state } = useControllerOnlineStatus({ keyId, enabled: open });
   const endpoint = controllerEndpoint(region);
   const trimmedTarget = sshTarget.trim();
   const targetValid = isValidSshTarget(trimmedTarget);
@@ -67,12 +100,14 @@ export default function ControllerInstallGuideDialog({
   useEffect(() => {
     setMasked(false);
     setCopied(false);
+    setCopyError(false);
   }, [rawKey]);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
       setMasked(false);
       setCopied(false);
+      setCopyError(false);
     }
   }, [open]);
 
@@ -93,10 +128,12 @@ export default function ControllerInstallGuideDialog({
     try {
       await navigator.clipboard.writeText(command);
       setCopied(true);
+      setCopyError(false);
       setMasked(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // 剪贴板不可用时保持原文展示，用户可手动选择复制
+      setCopyError(true);
+      toast.error('复制失败，请手动选择命令复制');
     }
   };
 
@@ -151,6 +188,9 @@ export default function ControllerInstallGuideDialog({
                   </Button>
                 ))}
               </div>
+              <p className="text-xs text-muted-foreground">
+                同一命令在 Bash / Zsh / PowerShell / CMD 通用；切换仅按终端规则引用目标参数。
+              </p>
             </div>
 
             <div className="space-y-1.5">
@@ -182,9 +222,12 @@ export default function ControllerInstallGuideDialog({
                 autoComplete="off"
                 spellCheck={false}
                 aria-invalid={Boolean(trimmedTarget) && !targetValid}
+                aria-describedby={
+                  trimmedTarget && !targetValid ? 'controller-ssh-target-error' : undefined
+                }
               />
               {trimmedTarget && !targetValid ? (
-                <p className="text-xs text-destructive-text">
+                <p id="controller-ssh-target-error" className="text-xs text-destructive-text">
                   请输入合法的 user@host、SSH 别名或 IPv6 地址
                 </p>
               ) : null}
@@ -214,6 +257,12 @@ export default function ControllerInstallGuideDialog({
             >
               {displayCommand}
             </pre>
+            <span role="status" aria-live="polite" className="sr-only">
+              {copied ? '命令已复制到剪贴板' : copyError ? '复制失败' : ''}
+            </span>
+            {copyError ? (
+              <p className="text-xs text-destructive-text">复制失败，请手动选择命令复制</p>
+            ) : null}
           </div>
 
           <div
@@ -225,23 +274,11 @@ export default function ControllerInstallGuideDialog({
             <div>重复执行安装命令为幂等更新：更新配置并平滑重启，不会产生双实例。</div>
           </div>
 
-          <div
-            data-testid="controller-online-status"
-            data-state={state}
-            className={cn(
-              'flex items-center gap-2 rounded-lg border px-3 py-2 text-sm',
-              state === 'online'
-                ? 'border-success/25 bg-success/10 text-success-text'
-                : 'border-border bg-muted/30 text-muted-foreground',
-            )}
-          >
-            <StatusDot
-              domain="controller"
-              status={state === 'online' ? 'online' : null}
-              className={state === 'waiting' ? 'animate-pulse' : undefined}
-            />
-            <span>{state === 'online' ? '已上线' : '等待控制器连接'}</span>
-          </div>
+          <ControllerOnlineIndicator
+            key={`${keyId ?? 'none'}:${rawKey}:${open ? 'open' : 'closed'}`}
+            keyId={keyId}
+            enabled={open}
+          />
         </div>
       </DialogContent>
     </Dialog>

@@ -90,7 +90,7 @@ export function buildServiceInstallCommand(opts: {
   return parts.join(' ');
 }
 
-/** SSH 远程一键引导命令：目标位于子命令之后、选项之前。 */
+/** SSH 远程一键引导命令：目标位于子命令之后、选项之前（按终端规则引用，IPv6 在 zsh 下也不会被 glob）。 */
 export function buildSshBootstrapCommand(opts: {
   key: string;
   endpoint: string;
@@ -101,7 +101,7 @@ export function buildSshBootstrapCommand(opts: {
   const parts = [
     ...AGENT_GEAR_LATEST,
     'ssh-bootstrap',
-    opts.target,
+    quoteShellArg(opts.target, opts.shell),
     '--server',
     opts.endpoint,
   ];
@@ -122,7 +122,8 @@ export function maskControllerKey(key: string): string {
 }
 
 const SSH_USER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const SSH_HOST_RE = /^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9._:-]*)$/;
+/** 严格镜像 `contracts/agent-gear-cli.md` §3.1：IPv6 仅允许 `[0-9A-Fa-f:]+`。 */
+const SSH_HOST_RE = /^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9._:-]*)$/;
 
 /**
  * SSH 目标白名单（与 `contracts/agent-gear-cli.md` 的 target 语法一致）：

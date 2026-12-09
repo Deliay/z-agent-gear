@@ -1,3 +1,8 @@
+/**
+ * @deprecated 旧版前台运行命令模板。新接入引导统一使用
+ * `ControllerListSection` + `ControllerInstallGuideDialog`（service install / ssh-bootstrap）。
+ * 组件保留以兼容历史引用，后续清理。
+ */
 import { useState } from 'react';
 import { buildControllerCommand, type Pm2Result } from '@/lib/command-template';
 import { Button } from '@/components/ui/button';

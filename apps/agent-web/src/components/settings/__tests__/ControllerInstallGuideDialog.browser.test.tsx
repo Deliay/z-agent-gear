@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
@@ -67,5 +68,39 @@ describe('ControllerInstallGuideDialog（browser）', () => {
     await page.getByRole('button', { name: '复制命令' }).click();
     await expect.element(page.getByTestId('install-command')).toHaveTextContent('zag_k_1_****');
     expectNoHorizontalOverflow(dialogElement());
+  });
+
+  it('T-WEB6 常驻挂载：关闭后焦点归还触发按钮', async () => {
+    await setViewport('DESKTOP');
+
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开接入引导
+          </button>
+          <ControllerInstallGuideDialog
+            open={open}
+            onOpenChange={setOpen}
+            rawKey={RAW_KEY}
+            keyId="key-1"
+          />
+        </div>
+      );
+    }
+
+    await renderWithProviders(<Harness />);
+    const trigger = page.getByRole('button', { name: '打开接入引导' });
+    await trigger.click();
+    await expect.element(page.getByTestId('controller-install-guide')).toBeVisible();
+
+    await page.getByRole('button', { name: '关闭' }).click();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(trigger.element());
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="controller-install-guide"]')).toBeNull();
+    });
   });
 });

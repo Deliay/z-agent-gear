@@ -173,20 +173,44 @@ describe('buildSshBootstrapCommand', () => {
         shell,
         target: 'deploy@192.168.1.10',
       });
+      const quotedTarget = shell === 'cmd' ? '"deploy@192.168.1.10"' : "'deploy@192.168.1.10'";
       expect(command).toBe(
-        `npx -y agent-gear@latest ssh-bootstrap deploy@192.168.1.10 --server ${endpoint} --key ${key}`,
+        `npx -y agent-gear@latest ssh-bootstrap ${quotedTarget} --server ${endpoint} --key ${key}`,
       );
       expect(command).not.toContain('$(');
     },
   );
 
-  it('supports SSH config aliases and IPv6 targets', () => {
+  it('quotes SSH config aliases and IPv6 targets so zsh does not glob-expand them', () => {
     expect(
       buildSshBootstrapCommand({ key, endpoint, shell: 'posix', target: 'my-dev-box' }),
-    ).toContain('ssh-bootstrap my-dev-box ');
+    ).toContain("ssh-bootstrap 'my-dev-box' ");
     expect(
       buildSshBootstrapCommand({ key, endpoint, shell: 'posix', target: 'user@[2001:db8::1]' }),
-    ).toContain('ssh-bootstrap user@[2001:db8::1] ');
+    ).toContain("ssh-bootstrap 'user@[2001:db8::1]' ");
+  });
+
+  it('T-WEB1 passes a quoted IPv6 target through a real POSIX shell unchanged', async () => {
+    const childProcessModule = 'node:child_process';
+    const { execFileSync } = (await import(/* @vite-ignore */ childProcessModule)) as {
+      execFileSync: (
+        file: string,
+        args: string[],
+        options: { encoding: 'utf8' },
+      ) => string;
+    };
+    const command = buildSshBootstrapCommand({
+      key,
+      endpoint,
+      shell: 'posix',
+      target: 'user@[2001:db8::1]',
+    });
+    // 用 printf 替换 npx 前缀并去掉尾部选项，验证 shell 解析后目标仍是字面量（引号不进入 argv）。
+    const probe = command
+      .replace(/^npx -y agent-gear@latest ssh-bootstrap /, 'printf "%s" ')
+      .replace(/ --server .*$/, '');
+    const output = execFileSync('sh', ['-c', probe], { encoding: 'utf8' });
+    expect(output).toBe('user@[2001:db8::1]');
   });
 });
 
@@ -220,6 +244,9 @@ describe('isValidSshTarget', () => {
     '$(whoami)@host',
     'user@host|cat /etc/passwd',
     '`id`@host',
+    // 契约 §3.1 IPv6 仅允许 [0-9A-Fa-f:]+；以下契约外形态前端不得放行
+    'user@[..]',
+    'user@[::ffff:192.168.0.1]',
   ])('rejects %s', (target) => {
     expect(isValidSshTarget(target)).toBe(false);
   });

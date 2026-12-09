@@ -115,6 +115,7 @@ export default function ControllerListSection({
   const [confirmRegenerate, setConfirmRegenerate] = useState<{ id: string; name: string } | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [installGuide, setInstallGuide] = useState<{ rawKey: string; keyId: string } | null>(null)
+  const [guideOpen, setGuideOpen] = useState(false)
 
   const keys = keyData?.controllerKeys ?? []
   const controllers = controllerData?.controllers ?? []
@@ -125,6 +126,11 @@ export default function ControllerListSection({
   const boundControllers = controllers.filter((c) => c.status !== 'unbound')
   const unboundControllers = controllers.filter((c) => c.status === 'unbound')
 
+  const openInstallGuide = (rawKey: string, keyId: string) => {
+    setInstallGuide({ rawKey, keyId })
+    setGuideOpen(true)
+  }
+
   const handleGenerateKey = async () => {
     const { data } = await createKey({
       variables: { input: { name: autoKeyName(), type: 'local' } },
@@ -132,7 +138,7 @@ export default function ControllerListSection({
     refetchKeys()
     const created = data?.createControllerKey
     if (created?.rawKey) {
-      setInstallGuide({ rawKey: created.rawKey, keyId: created.key.id })
+      openInstallGuide(created.rawKey, created.key.id)
     }
   }
 
@@ -164,15 +170,10 @@ export default function ControllerListSection({
         variables: { input: { controllerId: confirmRegenerate.id } },
       })
       if (data?.regenerateControllerKey) {
-        setInstallGuide({
-          rawKey: data.regenerateControllerKey.rawKey,
-          keyId: data.regenerateControllerKey.key.id,
-        })
-        try {
-          await navigator.clipboard.writeText(data.regenerateControllerKey.rawKey)
-        } catch {
-          // Clipboard API may not be available in all contexts
-        }
+        openInstallGuide(
+          data.regenerateControllerKey.rawKey,
+          data.regenerateControllerKey.key.id,
+        )
       }
     } finally {
       refetchKeys()
@@ -392,7 +393,7 @@ export default function ControllerListSection({
                   <Button
                     variant="outline"
                     size="xs"
-                    onClick={() => setInstallGuide({ rawKey: key.rawKey!, keyId: key.id })}
+                    onClick={() => key.rawKey && openInstallGuide(key.rawKey, key.id)}
                   >
                     查看安装命令
                   </Button>
@@ -457,16 +458,12 @@ export default function ControllerListSection({
         </DialogContent>
       </Dialog>
 
-      {installGuide && (
-        <ControllerInstallGuideDialog
-          open
-          onOpenChange={(next) => {
-            if (!next) setInstallGuide(null)
-          }}
-          rawKey={installGuide.rawKey}
-          keyId={installGuide.keyId}
-        />
-      )}
+      <ControllerInstallGuideDialog
+        open={guideOpen}
+        onOpenChange={setGuideOpen}
+        rawKey={installGuide?.rawKey ?? ''}
+        keyId={installGuide?.keyId ?? null}
+      />
 
     </section>
   )
