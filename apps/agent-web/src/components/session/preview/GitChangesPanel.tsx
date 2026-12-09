@@ -69,6 +69,51 @@ interface GitSelection {
   staged: boolean | null;
 }
 
+interface GitPanelDraft {
+  message: string;
+  scope: DiffScope;
+  checkpointId: string | null;
+}
+
+const DRAFT_STORAGE_PREFIX = 'zag:git-changes-draft:';
+const DIFF_SCOPES: DiffScope[] = ['WORKING_TREE', 'VS_BASE', 'CHECKPOINT_RANGE'];
+
+function draftStorageKey(sessionId: string): string {
+  return `${DRAFT_STORAGE_PREFIX}${sessionId}`;
+}
+
+/** 草稿持久化（frontend-rules：条件渲染/页签切换不得丢失输入） */
+function readDraft(sessionId: string): GitPanelDraft {
+  const fallback: GitPanelDraft = { message: '', scope: 'WORKING_TREE', checkpointId: null };
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(draftStorageKey(sessionId));
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<GitPanelDraft>;
+    return {
+      message: typeof parsed.message === 'string' ? parsed.message : '',
+      scope: DIFF_SCOPES.includes(parsed.scope as DiffScope) ? (parsed.scope as DiffScope) : 'WORKING_TREE',
+      checkpointId: typeof parsed.checkpointId === 'string' ? parsed.checkpointId : null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeDraft(sessionId: string, draft: GitPanelDraft): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(draftStorageKey(sessionId), JSON.stringify(draft));
+  } catch {
+    // 忽略存储不可用（隐私模式/配额），不影响主流程
+  }
+}
+
+function selectionGroupKey(selection: GitSelection): FileGroup['key'] {
+  if (selection.staged === true) return 'staged';
+  if (selection.staged === false) return 'unstaged';
+  return 'untracked';
+}
+
 type BusyAction = 'stage' | 'commit' | 'push' | 'generate';
 
 const CHANGE_META: Record<GitFileChangeType, { label: string; className: string }> = {
@@ -118,28 +163,45 @@ export default function GitChangesPanel({
     setStatusOverride(null);
   }, [statusProp]);
   const status = statusOverride ?? statusProp;
-  const [scope, setScope] = useState<DiffScope>('WORKING_TREE');
+  const [scope, setScope] = useState<DiffScope>(() => readDraft(sessionId).scope);
   const [selection, setSelection] = useState<GitSelection | null>(null);
-  const [checkpointId, setCheckpointId] = useState<string | null>(null);
-  const [message, setMessage] = useState('');
+  const [checkpointId, setCheckpointId] = useState<string | null>(() => readDraft(sessionId).checkpointId);
+  const [message, setMessage] = useState(() => readDraft(sessionId).message);
   const [onlyStaged, setOnlyStaged] = useState(false);
   const [busy, setBusy] = useState<BusyAction | null>(null);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [prDialogOpen, setPrDialogOpen] = useState(false);
   const [createdPr, setCreatedPr] = useState<SessionPullRequestData | null>(null);
 
+  useEffect(() => {
+    writeDraft(sessionId, { message, scope, checkpointId });
+  }, [sessionId, message, scope, checkpointId]);
+
   const { data: checkpointsData } = useQuery<SessionCheckpointsQuery>(SESSION_CHECKPOINTS, {
     variables: { sessionId },
     skip: scope !== 'CHECKPOINT_RANGE',
     fetchPolicy: 'cache-and-network',
   });
-  const checkpoints = useMemo(() => checkpointsData?.sessionCheckpoints ?? [], [checkpointsData]);
+  // 「单轮变更」只消费真实轮次快照，保护快照（pre-revert）不参与 from/to 区间
+  const checkpoints = useMemo(
+    () => (checkpointsData?.sessionCheckpoints ?? []).filter((checkpoint) => !checkpoint.isPreRevert),
+    [checkpointsData],
+  );
+  useEffect(() => {
+    if (!checkpointsData) return;
+    if (checkpointId && !checkpoints.some((checkpoint) => checkpoint.id === checkpointId)) {
+      setCheckpointId(null);
+    }
+  }, [checkpointsData, checkpoints, checkpointId]);
 
   const { data: prData } = useQuery<SessionPullRequestQuery>(SESSION_PULL_REQUEST, {
     variables: { sessionId },
     fetchPolicy: 'cache-and-network',
   });
   const pullRequest = createdPr ?? prData?.sessionPullRequest ?? null;
+  // 幂等只认 open PR：closed/merged 不阻断再次创建（契约 :1106-1108 / 提案 §5.4）
+  const openPullRequest = pullRequest?.state === 'open' ? pullRequest : null;
+  const historyPullRequest = pullRequest && pullRequest.state !== 'open' ? pullRequest : null;
 
   // 「单轮变更」：快照 N（执行前）→ 快照 N+1（下一轮执行前）；末轮终点 = 当前工作区
   const selectedCheckpointIndex = checkpointId ? checkpoints.findIndex((item) => item.id === checkpointId) : -1;
@@ -175,7 +237,6 @@ export default function GitChangesPanel({
     variables: diffVariables,
     skip: !diffEnabled,
     fetchPolicy: 'network-only',
-    notifyOnNetworkStatusChange: false,
   });
 
   const [stageFiles] = useMutation<StageSessionGitFilesMutation, StageSessionGitFilesMutationVariables>(
@@ -195,11 +256,22 @@ export default function GitChangesPanel({
   }, [scope]);
 
   useEffect(() => {
-    if (selection && status && scope === 'WORKING_TREE') {
-      const all = [...(status.staged ?? []), ...(status.unstaged ?? []), ...(status.untracked ?? [])];
-      if (!all.some((entry) => entry.path === selection.path)) setSelection(null);
+    if (!selection) return;
+    if (scope === 'WORKING_TREE') {
+      if (!status) return;
+      const source =
+        selection.staged === true
+          ? status.staged
+          : selection.staged === false
+            ? status.unstaged
+            : status.untracked;
+      if (!(source ?? []).some((entry) => entry.path === selection.path)) setSelection(null);
+      return;
     }
-  }, [status, selection, scope]);
+    if (diffData && !diffData.sessionGitDiff.files.some((entry) => entry.path === selection.path)) {
+      setSelection(null);
+    }
+  }, [status, selection, scope, diffData]);
 
   const applyStatus = useCallback(
     (next: GitStatusData | null | undefined) => {
@@ -247,6 +319,16 @@ export default function GitChangesPanel({
           return;
         }
         applyStatus(payload.status);
+        // MM 文件身份 = path + staged 侧：操作成功后把选中项切到新侧（不存在则清空），
+        // 避免「仍高亮但差异为空」与同 path 两侧同时高亮。
+        setSelection((prev) => {
+          if (!prev || prev.path !== entry.path) return prev;
+          const nextSide = nextStaged ? true : false;
+          const nextEntries = nextStaged ? payload.status?.staged : payload.status?.unstaged;
+          return !nextEntries || nextEntries.some((item) => item.path === entry.path)
+            ? { path: entry.path, staged: nextSide }
+            : null;
+        });
         if (diffEnabled) void refetchDiff();
       } catch (error) {
         failWithError(error);
@@ -262,7 +344,8 @@ export default function GitChangesPanel({
     setBusy('generate');
     setInlineError(null);
     try {
-      const result = await generateMessage({ variables: { sessionId, scope } });
+      // 提交说明对应「即将提交的内容」：固定 WORKING_TREE 口径（VS_BASE/单轮变更仅用于浏览）
+      const result = await generateMessage({ variables: { sessionId, scope: 'WORKING_TREE' } });
       const generated = result.data?.generateSessionCommitMessage;
       if (generated?.message) {
         setMessage(generated.message);
@@ -276,7 +359,7 @@ export default function GitChangesPanel({
     } finally {
       setBusy(null);
     }
-  }, [readOnly, busy, generateMessage, sessionId, scope, failWith, failWithError]);
+  }, [readOnly, busy, generateMessage, sessionId, failWith, failWithError]);
 
   const handleCommit = useCallback(async () => {
     if (readOnly || busy) return;
@@ -366,12 +449,9 @@ export default function GitChangesPanel({
   const totalVisible = groups.reduce((sum, group) => sum + (group.entries?.length ?? 0), 0);
   const selectedEntry = useMemo(() => {
     if (!selection) return null;
-    for (const group of groups) {
-      const found = group.entries.find((entry) => entry.path === selection.path);
-      if (found) return found;
-    }
-    return null;
-  }, [groups, selection]);
+    const key = scope === 'WORKING_TREE' ? selectionGroupKey(selection) : 'changes';
+    return groups.find((group) => group.key === key)?.entries.find((entry) => entry.path === selection.path) ?? null;
+  }, [groups, selection, scope]);
 
   const patchData = diffData?.sessionGitDiff;
   const patchMatchesSelection = Boolean(
@@ -382,6 +462,7 @@ export default function GitChangesPanel({
 
   const currentBranch = status?.currentBranch ?? null;
   const baseBranch = status?.baseBranch ?? null;
+  const detachedHead = Boolean(status?.isGitRepo) && !currentBranch;
   const ahead = status?.ahead ?? 0;
   const behind = status?.behind ?? 0;
 
@@ -416,7 +497,11 @@ export default function GitChangesPanel({
               基准 {baseBranch}
             </span>
           )}
-          <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground" data-testid="git-ahead-behind">
+          <span
+            className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground"
+            data-testid="git-ahead-behind"
+            aria-label={`领先 ${ahead} 个提交，落后 ${behind} 个提交`}
+          >
             {ahead > 0 && (
               <span className="inline-flex items-center gap-0.5 text-success-text">
                 <ArrowUp className="size-3" aria-hidden /> {ahead}
@@ -511,9 +596,9 @@ export default function GitChangesPanel({
             <div className="p-3 text-sm text-muted-foreground" data-testid="git-list-loading">
               正在读取变更…
             </div>
-          ) : scope !== 'WORKING_TREE' && diffErrorText ? (
+          ) : scope !== 'WORKING_TREE' && diffErrorText && !diffData ? (
             <div className="space-y-2 p-3 text-sm" data-testid="git-list-error">
-              <div className="text-destructive-text">{diffErrorText}</div>
+              <div className="min-w-0 break-words text-destructive-text">{diffErrorText}</div>
               <Button variant="outline" size="sm" onClick={() => void refetchDiff()}>
                 重试
               </Button>
@@ -523,7 +608,23 @@ export default function GitChangesPanel({
               {scope === 'WORKING_TREE' ? '暂无未提交变更。' : '暂无变更。'}
             </div>
           ) : (
-            <div className="py-1">
+            <div className="min-w-0 py-1">
+              {scope !== 'WORKING_TREE' && diffErrorText && (
+                <div
+                  className="mx-2 mb-1 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive-text"
+                  role="alert"
+                  data-testid="git-list-error"
+                >
+                  <span className="min-w-0 flex-1 break-words">{diffErrorText}</span>
+                  <button
+                    type="button"
+                    className="shrink-0 underline-offset-2 hover:underline"
+                    onClick={() => void refetchDiff()}
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
               {groups.map((group) => (
                 <div key={group.key} data-testid={`git-group-${group.key}`}>
                   <div className="flex items-center justify-between px-3 py-1 text-xs font-medium text-muted-foreground">
@@ -533,7 +634,8 @@ export default function GitChangesPanel({
                   <ul>
                     {group.entries.map((entry) => {
                       const Icon = entryIcon(entry.changeType);
-                      const active = selection?.path === entry.path;
+                      const active =
+                        selection?.path === entry.path && selection?.staged === group.staged;
                       return (
                         <li key={`${group.key}-${entry.path}`} className="min-w-0">
                           <div
@@ -561,6 +663,14 @@ export default function GitChangesPanel({
                               <span className={`shrink-0 text-xs ${CHANGE_META[entry.changeType].className}`}>
                                 {CHANGE_META[entry.changeType].label}
                               </span>
+                              {entry.binary && (
+                                <span
+                                  className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground"
+                                  data-testid="git-binary-badge"
+                                >
+                                  二进制
+                                </span>
+                              )}
                               {(entry.additions != null || entry.deletions != null) && (
                                 <span className="shrink-0 font-mono text-xs tabular-nums">
                                   {entry.additions != null && <span className="text-success-text">+{entry.additions}</span>}
@@ -588,17 +698,17 @@ export default function GitChangesPanel({
             <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground" data-testid="git-diff-placeholder">
               选择左侧文件查看差异。
             </div>
-          ) : diffBusy ? (
-            <div className="flex flex-1 items-center justify-center gap-2 p-6 text-sm text-muted-foreground" data-testid="git-diff-loading" aria-busy="true">
-              <Loader2 className="size-4 animate-spin" aria-hidden />
-              正在加载差异…
-            </div>
           ) : diffErrorText ? (
             <div className="space-y-2 p-4 text-sm" data-testid="git-diff-error">
               <div className="text-destructive-text">{diffErrorText}</div>
               <Button variant="outline" size="sm" onClick={() => void refetchDiff()}>
                 重试
               </Button>
+            </div>
+          ) : diffBusy ? (
+            <div className="flex flex-1 items-center justify-center gap-2 p-6 text-sm text-muted-foreground" data-testid="git-diff-loading" aria-busy="true">
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+              正在加载差异…
             </div>
           ) : (
             <div className="min-h-0 flex-1" data-testid="git-diff-content">
@@ -618,12 +728,15 @@ export default function GitChangesPanel({
 
       <div className="shrink-0 space-y-2 border-t border-border bg-card/40 p-3" data-testid="git-delivery-bar">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0 text-xs font-medium text-foreground">提交说明</span>
+          <label htmlFor="git-commit-message" className="shrink-0 text-xs font-medium text-foreground">
+            提交说明
+          </label>
           <button
             type="button"
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs text-primary transition-colors hover:bg-primary/15 disabled:pointer-events-none disabled:opacity-50"
             onClick={() => void handleGenerate()}
             disabled={readOnly || Boolean(busy) || !status?.isGitRepo}
+            title="按未提交变更生成提交说明"
             data-testid="git-generate-message"
           >
             {busy === 'generate' ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Sparkles className="size-3" aria-hidden />}
@@ -634,12 +747,14 @@ export default function GitChangesPanel({
           </span>
         </div>
         <Textarea
+          id="git-commit-message"
           value={message}
           onChange={(event) => setMessage(event.target.value)}
           placeholder="填写提交说明，或点击「AI 生成」"
           rows={2}
           maxLength={5000}
           disabled={!status?.isGitRepo}
+          aria-label="提交说明"
           data-testid="git-commit-message"
           className="min-h-16 resize-y font-mono text-xs"
         />
@@ -673,28 +788,45 @@ export default function GitChangesPanel({
               {busy === 'push' ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <Upload className="size-3.5" aria-hidden />}
               推送
             </Button>
-            {pullRequest ? (
+            {historyPullRequest && (
               <a
-                href={pullRequest.url}
+                href={historyPullRequest.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted"
+                data-testid="git-history-pr"
+              >
+                {historyPullRequest.state === 'merged' ? '已合并' : '已关闭'} PR #{historyPullRequest.number}
+              </a>
+            )}
+            {openPullRequest ? (
+              <a
+                href={openPullRequest.url}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground hover:bg-muted"
                 data-testid="git-view-pr"
               >
                 <GitPullRequest className="size-3.5" aria-hidden />
-                查看 PR #{pullRequest.number}
+                查看 PR #{openPullRequest.number}
               </a>
             ) : (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => setPrDialogOpen(true)}
-                disabled={readOnly || Boolean(busy) || !status?.isGitRepo}
+                disabled={readOnly || Boolean(busy) || !status?.isGitRepo || detachedHead}
+                title={detachedHead ? '当前处于分离头状态，请先切换到分支后再创建 PR' : undefined}
                 data-testid="git-create-pr"
               >
                 <GitPullRequest className="size-3.5" aria-hidden />
                 创建 PR
               </Button>
+            )}
+            {detachedHead && !readOnly && (
+              <span className="text-xs text-warning-text" data-testid="git-detached-hint">
+                分离头状态，请先切换分支
+              </span>
             )}
           </div>
         </div>

@@ -1,9 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockLink } from '@apollo/client/testing';
 import GitChangesPanel, { type GitStatusData } from '../GitChangesPanel';
-import { SESSION_GIT_DIFF, SESSION_PULL_REQUEST } from '../../../../graphql/queries';
+import { SESSION_CHECKPOINTS, SESSION_GIT_DIFF, SESSION_PULL_REQUEST } from '../../../../graphql/queries';
 import {
   COMMIT_SESSION_CHANGES,
   CREATE_SESSION_PULL_REQUEST,
@@ -129,6 +129,10 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof GitChangesPa
 }
 
 describe('GitChangesPanel（T-GDCW4）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   it('未提交变更维度按已暂存/未暂存/未跟踪分组展示', async () => {
     renderPanel();
     expect(await screen.findByTestId('git-group-staged')).toBeInTheDocument();
@@ -301,5 +305,203 @@ describe('GitChangesPanel（T-GDCW4）', () => {
     renderPanel({ status: { ...status, isGitRepo: false, staged: [], unstaged: [], untracked: [], totalCount: 0 } });
     expect(await screen.findByTestId('git-not-a-repo')).toHaveTextContent('当前会话不在 Git 仓库中');
     expect(screen.getByTestId('git-create-pr')).toBeDisabled();
+  });
+});
+
+function pullRequest(state: 'open' | 'closed' | 'merged', number = 9) {
+  return {
+    __typename: 'SessionPullRequest',
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    title: 'feat: x',
+    state,
+    draft: false,
+    baseBranch: 'main',
+    headBranch: 'feature/x',
+    source: 'github_app',
+  };
+}
+
+function withPullRequest(state: 'open' | 'closed' | 'merged'): MockLink.MockedResponse[] {
+  const [prMock, ...rest] = baseMocks();
+  return [
+    { ...prMock, result: { data: { sessionPullRequest: pullRequest(state) } } },
+    ...rest,
+  ];
+}
+
+describe('GitChangesPanel 返工闭环（PR 三态 / 选中侧 / 快照 / 草稿）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('仅 open PR 展示「查看 PR」；closed PR 保留创建入口并附历史链接', async () => {
+    renderPanel({}, withPullRequest('closed'));
+    expect(await screen.findByTestId('git-history-pr')).toHaveTextContent('已关闭 PR #9');
+    expect(screen.getByTestId('git-create-pr')).not.toBeDisabled();
+    expect(screen.queryByTestId('git-view-pr')).not.toBeInTheDocument();
+  });
+
+  it('merged PR 同样不阻断创建', async () => {
+    renderPanel({}, withPullRequest('merged'));
+    expect(await screen.findByTestId('git-history-pr')).toHaveTextContent('已合并 PR #9');
+    expect(screen.getByTestId('git-create-pr')).not.toBeDisabled();
+  });
+
+  it('open PR 展示「查看 PR #编号」且不再重复创建', async () => {
+    renderPanel({}, withPullRequest('open'));
+    expect(await screen.findByTestId('git-view-pr')).toHaveTextContent('查看 PR #9');
+    expect(screen.queryByTestId('git-create-pr')).not.toBeInTheDocument();
+  });
+
+  it('MM 文件：选中未暂存侧暂存后自动切到已暂存侧并展示已暂存差异', async () => {
+    const mocks = [
+      ...baseMocks(),
+      {
+        request: { query: STAGE_SESSION_GIT_FILES, variables: { sessionId: 's1', paths: ['src/a.ts'], staged: true } },
+        result: { data: { stageSessionGitFiles: { success: true, status: mockStatus(stagedOnlyStatus), code: null, error: null } } },
+      },
+    ];
+    renderPanel({}, mocks);
+
+    fireEvent.click(await screen.findByTestId('git-file-unstaged-src/a.ts'));
+    await waitFor(() => {
+      expect(screen.getByTestId('git-diff-content').textContent).toContain('unstaged-content');
+    });
+    // 未暂存组高亮、已暂存组不高亮
+    expect(screen.getByTestId('git-file-unstaged-src/a.ts').parentElement?.className).toContain('bg-muted/70');
+
+    fireEvent.click(screen.getByLabelText('暂存 src/a.ts'));
+    await waitFor(() => {
+      expect(screen.getByTestId('git-group-unstaged').textContent).not.toContain('src/a.ts');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('git-diff-content').textContent).toContain('staged-content');
+    });
+  });
+
+  it('单轮变更：过滤 pre-revert 保护快照并按相邻快照计算区间', async () => {
+    const checkpoint = (id: string, turnSeq: number, isPreRevert = false) => ({
+      __typename: 'SessionCheckpoint',
+      id,
+      sessionId: 's1',
+      turnSeq,
+      commitSha: `sha-${id}`,
+      changedFilesCount: 1,
+      isPreRevert,
+      createdAt: '2026-12-09T00:00:00.000Z',
+    });
+    const [prMock] = baseMocks();
+    const mocks: MockLink.MockedResponse[] = [
+      prMock,
+      {
+        request: { query: SESSION_CHECKPOINTS, variables: { sessionId: 's1' } },
+        result: {
+          data: {
+            sessionCheckpoints: [
+              checkpoint('ck-1', 1),
+              checkpoint('ck-pre', 2, true),
+              checkpoint('ck-2', 3),
+            ],
+          },
+        },
+      },
+      {
+        request: {
+          query: SESSION_GIT_DIFF,
+          variables: {
+            sessionId: 's1',
+            scope: 'CHECKPOINT_RANGE',
+            filePath: null,
+            staged: null,
+            baseBranch: null,
+            fromCheckpointId: 'ck-1',
+            toCheckpointId: 'ck-2',
+          },
+        },
+        result: {
+          data: {
+            sessionGitDiff: {
+              __typename: 'SessionGitDiff',
+              scope: 'CHECKPOINT_RANGE',
+              baseBranch: null,
+              fromRef: 'sha-ck-1',
+              toRef: 'sha-ck-2',
+              filePath: null,
+              patch: null,
+              truncated: false,
+              sizeBytes: 0,
+              generatedAt: '2026-12-09T00:00:00.000Z',
+              files: [file('src/base.ts', 'added', 2, 0)],
+            },
+          },
+        },
+      },
+    ];
+    renderPanel({}, mocks);
+
+    fireEvent.click(screen.getByRole('radio', { name: '单轮变更' }));
+    const select = await screen.findByTestId('git-checkpoint-select');
+    await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(3));
+    expect(select.querySelector('option[value="ck-pre"]')).toBeNull();
+
+    fireEvent.change(select, { target: { value: 'ck-1' } });
+    expect(await screen.findByText('src/base.ts')).toBeInTheDocument();
+    expect(screen.getByTestId('git-group-changes').textContent).toContain('第 1 轮变更');
+  });
+
+  it('AI 生成固定使用 WORKING_TREE 口径（VS_BASE/单轮不污染提交说明）', async () => {
+    const mocks = [
+      ...baseMocks(),
+      {
+        request: { query: GENERATE_SESSION_COMMIT_MESSAGE, variables: { sessionId: 's1', scope: 'WORKING_TREE' } },
+        result: { data: { generateSessionCommitMessage: { message: 'feat: 未提交变更', model: 'gpt-test', truncatedInput: false } } },
+      },
+    ];
+    renderPanel({}, mocks);
+
+    fireEvent.click(screen.getByRole('radio', { name: '对比基准分支' }));
+    fireEvent.click(await screen.findByTestId('git-generate-message'));
+    await waitFor(() => {
+      expect(screen.getByTestId('git-commit-message')).toHaveValue('feat: 未提交变更');
+    });
+  });
+
+  it('文件清单标注二进制文件', async () => {
+    const binaryStatus: GitStatusData = {
+      ...status,
+      staged: [{ ...file('assets/logo.png'), binary: true, additions: null, deletions: null }],
+      unstaged: [],
+      untracked: [],
+      totalCount: 1,
+    };
+    renderPanel({ status: binaryStatus });
+    expect(await screen.findByTestId('git-binary-badge')).toHaveTextContent('二进制');
+  });
+
+  it('分离头状态禁用创建 PR 并提示先切换分支', async () => {
+    renderPanel({ status: { ...status, currentBranch: null } });
+    expect(await screen.findByTestId('git-detached-hint')).toHaveTextContent('请先切换分支');
+    expect(screen.getByTestId('git-create-pr')).toBeDisabled();
+  });
+
+  it('提交说明草稿与维度选择在面板卸载后保留', async () => {
+    const first = renderPanel();
+    fireEvent.change(await screen.findByTestId('git-commit-message'), { target: { value: 'draft: 持久化' } });
+    fireEvent.click(screen.getByRole('radio', { name: '对比基准分支' }));
+    await waitFor(() => {
+      expect(localStorage.getItem('zag:git-changes-draft:s1')).toContain('draft: 持久化');
+    });
+    first.unmount();
+
+    renderPanel();
+    expect(await screen.findByTestId('git-commit-message')).toHaveValue('draft: 持久化');
+    expect(screen.getByRole('radio', { name: '对比基准分支' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('提交说明与 ahead/behind 具备可访问名称', async () => {
+    renderPanel();
+    expect(await screen.findByLabelText('提交说明')).toBe(screen.getByTestId('git-commit-message'));
+    expect(screen.getByLabelText('领先 1 个提交，落后 0 个提交')).toBe(screen.getByTestId('git-ahead-behind'));
   });
 });

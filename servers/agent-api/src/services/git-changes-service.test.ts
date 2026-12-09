@@ -230,6 +230,24 @@ describe('GitChangesService 守卫与取数（T-GDCS1~3）', () => {
     );
   });
 
+  it('写守卫：已结束会话即使只读判定为可写也逐字拒绝', async () => {
+    useSession(sessionDoc({ status: 'ended' }));
+    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
+    await expect(gitChangesService.stage('sess-1', 'user-1', ['a.ts'], true)).rejects.toThrow(
+      'session is ended',
+    );
+    await expect(gitChangesService.commit('sess-1', 'user-1', 'feat: x', true)).rejects.toThrow(
+      'session is ended',
+    );
+    await expect(gitChangesService.push('sess-1', 'user-1')).rejects.toThrow('session is ended');
+    await expect(gitChangesService.createPullRequest('sess-1', 'user-1', { title: 'x' })).rejects.toThrow(
+      'session is ended',
+    );
+    await expect(gitChangesService.generateCommitMessage('sess-1', 'user-1')).rejects.toThrow(
+      'session is ended',
+    );
+  });
+
   it('共享仓库写目标命中返回 WORKSPACE_SHARED payload 且不下发 RPC', async () => {
     useSession();
     vi.mocked(isGitWriteTargetShared).mockResolvedValue(true);

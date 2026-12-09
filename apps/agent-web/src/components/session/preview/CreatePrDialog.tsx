@@ -20,8 +20,21 @@ import type {
   CreateSessionPullRequestMutation,
   CreateSessionPullRequestMutationVariables,
 } from '../../../graphql/generated/operations';
+import type { GitErrorCode } from '../../../graphql/generated/schema';
 import type { SessionPullRequestData } from './GitChangesPanel';
-import { gitErrorMessage, gitGraphQLErrorMessage } from '../../../lib/git-error-messages';
+import { extractGitErrorCode, gitErrorMessage, gitGraphQLErrorMessage } from '../../../lib/git-error-messages';
+
+const PR_FALLBACK_HINTS: Partial<Record<GitErrorCode, string>> = {
+  GITHUB_NOT_BOUND: '可在 GitHub 网页手动创建 PR，或先在设置中绑定 GitHub。',
+  GH_UNAVAILABLE: '可在 GitHub 网页手动创建 PR，或检查当前环境的 gh 登录状态。',
+};
+
+function withFallbackHint(code: string | null | undefined, message: string): string {
+  if (code && code in PR_FALLBACK_HINTS) {
+    return `${message}；${PR_FALLBACK_HINTS[code as GitErrorCode]}`;
+  }
+  return message;
+}
 
 export interface CreatePrDialogProps {
   open: boolean;
@@ -89,14 +102,14 @@ export default function CreatePrDialog({
       });
       const payload = result.data?.createSessionPullRequest;
       if (!payload?.success || !payload.pullRequest) {
-        setError(gitErrorMessage(payload?.code, payload?.error));
+        setError(withFallbackHint(payload?.code, gitErrorMessage(payload?.code, payload?.error)));
         return;
       }
       onCreated(payload.pullRequest, payload.created);
       toast.success(payload.created ? `PR #${payload.pullRequest.number} 创建成功` : `分支已有 PR #${payload.pullRequest.number}`);
       onOpenChange(false);
     } catch (err) {
-      setError(gitGraphQLErrorMessage(err));
+      setError(withFallbackHint(extractGitErrorCode(err), gitGraphQLErrorMessage(err)));
     }
   };
 

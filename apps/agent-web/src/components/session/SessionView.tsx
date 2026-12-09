@@ -72,6 +72,7 @@ import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
 import { gitGraphQLErrorMessage } from '../../lib/git-error-messages';
+import { isGitWriteDisabled } from '../../lib/git-write-policy';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
@@ -1881,7 +1882,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
               sessionId={id}
               onAnnotation={handleAnnotation}
               reviewStatuses={reviewStatuses}
-              readOnly={readOnly}
+              readOnly={isGitWriteDisabled(readOnly, status)}
               gitStatus={gitStatus}
               gitStatusLoading={gitStatusLoading && !gitStatus}
               gitStatusError={gitStatusError}

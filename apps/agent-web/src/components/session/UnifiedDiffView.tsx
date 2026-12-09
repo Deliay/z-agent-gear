@@ -3,8 +3,8 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { useIsDark } from './useIsDark';
 import { languageFromPath } from '../../lib/language-from-path';
-import { DIFF_HIGHLIGHT_LINE_LIMIT } from '../../lib/diff-styles';
-import { parseUnifiedDiff, UNIFIED_DIFF_TRUNCATED_NOTICE, type UnifiedDiffLine } from '../../lib/unified-diff';
+import { DIFF_HIGHLIGHT_LINE_LIMIT, diffLineClass, diffLinePrefix } from '../../lib/diff-styles';
+import { parseUnifiedDiff, UNIFIED_DIFF_TRUNCATED_NOTICE, type UnifiedDiffLine, type UnifiedDiffLineType } from '../../lib/unified-diff';
 
 export interface UnifiedDiffViewProps {
   /** 单文件 unified diff（`git diff` patch）；空串/缺省视为无差异 */
@@ -47,17 +47,19 @@ function HighlightedLine({
   );
 }
 
+function diffKind(type: UnifiedDiffLineType): 'same' | 'added' | 'removed' {
+  if (type === 'add') return 'added';
+  if (type === 'del') return 'removed';
+  return 'same';
+}
+
 function rowClass(line: UnifiedDiffLine): string {
-  if (line.type === 'add') return 'border-l-2 border-l-success bg-diff-add-bg text-code-foreground';
-  if (line.type === 'del') return 'border-l-2 border-l-destructive bg-diff-del-bg text-code-foreground';
   if (line.type === 'hunk') return 'bg-muted/60 text-code-muted-foreground';
-  return 'text-code-foreground';
+  return diffLineClass(diffKind(line.type));
 }
 
 function rowPrefix(line: UnifiedDiffLine): string {
-  if (line.type === 'add') return '+';
-  if (line.type === 'del') return '−';
-  return ' ';
+  return diffLinePrefix(diffKind(line.type));
 }
 
 function formatBytes(bytes: number | undefined): string | null {
@@ -90,7 +92,7 @@ export default function UnifiedDiffView({
   const truncatedSize = formatBytes(sizeBytes);
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden" data-testid="unified-diff-view">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-code text-code-foreground" data-testid="unified-diff-view">
       {filePath && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-code-border bg-code-header px-3 py-1.5 font-mono text-xs font-medium text-code-muted-foreground">
           <span className="min-w-0 truncate break-all" title={filePath}>

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { MockLink } from '@apollo/client/testing';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
@@ -117,6 +117,10 @@ function mocks(): MockLink.MockedResponse[] {
 }
 
 describe('GitChangesPanel（browser · T-GDCWB1/2）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   it('T-GDCWB1 真实交互闭环：看差异 → 暂存 → 提交 → 推送 → 创建 PR 弹窗', async () => {
     await setViewport('DESKTOP');
     await renderWithProviders(<GitChangesPanel sessionId="s1" status={status} />, { mocks: mocks() });
@@ -184,5 +188,77 @@ describe('GitChangesPanel（browser · T-GDCWB1/2）', () => {
     const panel = document.querySelector('[data-testid="git-changes-panel"]') as HTMLElement;
     expect(panel).not.toBeNull();
     expectNoHorizontalOverflow(panel);
+  });
+});
+
+describe('GitChangesPanel 四态（browser · T-GDCWB3）', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  const pullRequestMock = (sessionId: string): MockLink.MockedResponse => ({
+    request: { query: SESSION_PULL_REQUEST, variables: { sessionId } },
+    result: { data: { sessionPullRequest: null } },
+  });
+
+  it('加载态：不卸载面板，展示状态骨架', async () => {
+    await renderWithProviders(<GitChangesPanel sessionId="s-loading" status={null} statusLoading />, {
+      mocks: [pullRequestMock('s-loading')],
+    });
+    await expect.element(page.getByTestId('git-status-loading')).toBeVisible();
+    await expect.element(page.getByTestId('git-changes-panel')).toBeVisible();
+  });
+
+  it('空态：无变更展示空状态提示', async () => {
+    const empty: GitStatusData = {
+      isGitRepo: true,
+      currentBranch: 'feature/x',
+      baseBranch: 'main',
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+    };
+    await renderWithProviders(<GitChangesPanel sessionId="s-empty" status={empty} />, {
+      mocks: [pullRequestMock('s-empty')],
+    });
+    await expect.element(page.getByTestId('git-empty')).toHaveTextContent('暂无未提交变更');
+  });
+
+  it('错误态：状态读取失败展示隔离错误与重试', async () => {
+    await renderWithProviders(
+      <GitChangesPanel
+        sessionId="s-error"
+        status={null}
+        statusError="执行环境离线或超时，请稍后重试"
+      />,
+      { mocks: [pullRequestMock('s-error')] },
+    );
+    await expect.element(page.getByTestId('git-status-error')).toHaveTextContent('执行环境离线或超时');
+    await expect.element(page.getByTestId('git-status-error')).toBeVisible();
+  });
+
+  it('差异错误态：单文件 diff 失败仅影响差异区，文件清单仍可浏览', async () => {
+    const fileStatus: GitStatusData = {
+      ...status,
+      staged: [file('src/a.ts')],
+      unstaged: [],
+      untracked: [],
+      totalCount: 1,
+    };
+    const mocks: MockLink.MockedResponse[] = [
+      pullRequestMock('s1'),
+      {
+        request: { query: SESSION_GIT_DIFF, variables: diffVariables('src/a.ts', true) },
+        error: new Error('diff failed'),
+      },
+    ];
+    await renderWithProviders(<GitChangesPanel sessionId="s1" status={fileStatus} />, { mocks });
+
+    await page.getByTestId('git-file-staged-src/a.ts').click();
+    await expect.element(page.getByTestId('git-diff-error')).toBeVisible();
+    await expect.element(page.getByTestId('git-file-list')).toBeVisible();
   });
 });

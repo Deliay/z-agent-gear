@@ -18,6 +18,7 @@ describe('UnifiedDiffView（T-GDCW3）', () => {
     const { container } = render(<UnifiedDiffView patch={PATCH} filePath="src/a.ts" additions={2} deletions={1} />);
 
     expect(screen.getByTestId('unified-diff-hunk').textContent).toContain('@@ -1,2 +1,3 @@');
+    expect(screen.getByTestId('unified-diff-view').className).toContain('bg-code');
     expect(container.querySelectorAll('[data-diff-line-type="add"]')).toHaveLength(2);
     expect(container.querySelectorAll('[data-diff-line-type="del"]')).toHaveLength(1);
     expect(container.querySelectorAll('[data-diff-line-type="context"]')).toHaveLength(1);
