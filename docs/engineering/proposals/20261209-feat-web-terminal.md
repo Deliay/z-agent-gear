@@ -212,7 +212,7 @@ extend type Controller {
 
 | code | 触发 | 消费方处理 |
 |------|------|-----------|
-| `TOKEN_INVALID` / `TOKEN_EXPIRED` / `TOKEN_USED` | 握手期令牌缺失/过期/重复消费 | 连接拒绝（`connect_error`），前端提示重新开启 |
+| `TOKEN_INVALID` | 握手期令牌缺失/伪造/过期/重复消费（**统一拒绝码**：纯 `SET EX 60` + `GETDEL` 下三态均返回 `null` 不可区分，统一码不泄露令牌存在性——PR #739 实现方案复审收敛，原三码 `TOKEN_INVALID`/`TOKEN_EXPIRED`/`TOKEN_USED` 合并；服务端结构化日志保留 `reason` 分区供监控） | 连接拒绝（`connect_error`），前端提示重新开启 |
 | `SESSION_MISMATCH` | `ptyId` 不属于令牌绑定会话 | 拒绝并断开（防跨会话操作） |
 | `PTY_LIMIT_SESSION` / `PTY_LIMIT_CONTROLLER` | 单会话 >2 / 单控制器 >8 | 拒绝新建，前端提示上限 |
 | `PTY_UNAVAILABLE` | `node-pty` 缺失 / 探测失败 | 拒绝新建，前端提示能力缺失 |

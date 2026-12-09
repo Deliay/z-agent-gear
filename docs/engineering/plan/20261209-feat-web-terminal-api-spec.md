@@ -15,7 +15,7 @@ type: Permanent
 **领域模型影响**: 无（测试规格；被测链路与字段口径见 `docs/knowledges/domain/50-会话与交互/00-上下文概览.md`、`30-控制器/00-上下文概览.md`、`01-聚合与实体.md`）
 
 > 本 spec 是 [[20261209-feat-web-terminal.md]] §5 引用的**可独立执行交付物**：实现完成后按本文档在 `tests/api/src/agent-api/pty-terminal.test.ts`（fake controller 扩展见实现计划 §3.5）落地全部用例。
-> 契约口径以 [[../proposals/20261209-feat-web-terminal.md]] §3 与 `contracts/agent-session.graphql` / `contracts/pty-websocket.md` 为准（错误码、文案**逐字**断言；`pty:open` **`ptyId === token.ptyId` 强绑定**——PR #739 提醒 1）。
+> 契约口径以 [[../proposals/20261209-feat-web-terminal.md]] §3 与 `contracts/agent-session.graphql` / `contracts/pty-websocket.md` 为准（错误码、文案**逐字**断言；`pty:open` **`ptyId === token.ptyId` 强绑定**——PR #739 提醒 1；握手令牌失败**统一 `TOKEN_INVALID`**，不区分缺失/伪造/过期/重复消费——PR #739 第二轮复审收敛（实现计划 D22））。
 
 ## 1. 范围
 
@@ -83,7 +83,7 @@ pnpm --dir tests/api test
 | `acp:stopped`（测试驱动发射） | 上报（触发 controller-api 会话 ended 收敛） | 清理断言（API-PTY14） |
 | （`startDelayMs` / 不应答变体） | 任意应答延迟 N ms / 无应答 | 慢应答时序复跑（Test Pitfalls，防竞态假绿/假红） |
 
-> 通用约定：fake agent-gear 经主 WebSocket 与 controller-api 交互（`register {key, hostname, version:'2.0.0'}` 先例，`session.test.ts:196-212`）；**`/pty` 浏览器侧为独立 Socket.IO 客户端**（`io(CONTROLLER_API_URL + '/pty', { auth: { token }, transports: ['websocket'], reconnection: false })`，`socket.io-client` 已是 tests/api 依赖）；断言以 fake 捕获的事件载荷 + Mongo/Redis 为准，GraphQL 回读为辅。握手拒绝（`connect_error`）错误 `message` 即错误码（`TOKEN_*`/`RATE_LIMITED`），逐字断言。
+> 通用约定：fake agent-gear 经主 WebSocket 与 controller-api 交互（`register {key, hostname, version:'2.0.0'}` 先例，`session.test.ts:196-212`）；**`/pty` 浏览器侧为独立 Socket.IO 客户端**（`io(CONTROLLER_API_URL + '/pty', { auth: { token }, transports: ['websocket'], reconnection: false })`，`socket.io-client` 已是 tests/api 依赖）；断言以 fake 捕获的事件载荷 + Mongo/Redis 为准，GraphQL 回读为辅。握手拒绝（`connect_error`）错误 `message` 即错误码（`TOKEN_INVALID`/`RATE_LIMITED`），逐字断言；**握手令牌失败统一 `TOKEN_INVALID`**（缺失/伪造/过期/重复消费不可区分、不泄露令牌存在性，D22——`TOKEN_USED`/`TOKEN_EXPIRED` 区分码不得出现）。
 
 ## 3. 数据准备（fixtures）
 
@@ -108,8 +108,8 @@ pnpm --dir tests/api test
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-PTY1 | 签发黄金路径（worktree 会话） | F1（`worktreePath` 非空）→ `createSessionPtyToken` → Redis 直查 | GraphQL `SessionPtyToken` 七字段逐字（`token` 64 hex、`endpoint` = `CONTROLLER_API_PUBLIC_WS_ENDPOINT`、`ptyId` = `{sessionId}:{uuid}` 形态、`sessionId`/`controllerId`、**`cwd` = `worktreePath`**、`expiresAt` ≈ now+60s ±2s）；Redis `pty:token:{token}` 存在、`ttl` ∈ (0,60]、claims JSON 七字段逐字（含 `userId`/`tenantId`/`workspaceId`） |
-| API-PTY2 | 令牌一次性消费（GETDEL） | API-PTY1 后 `connectPty(token)` 成功 → 断开 → **同一 token 二次 `connectPty`** | 首连成功（握手即消费：`getdel` 后 Redis 键**消失**）；二次连接 `connect_error` message `TOKEN_USED` 逐字（`TOKEN_EXPIRED`/`TOKEN_INVALID` 不得出现） |
-| API-PTY3 | 令牌过期 / 伪造 | ① 直写 Redis canned claims 后 `ttl` 归零（或 `makeClaims` 后等待/删除 TTL）再连；② 随机 64 hex 伪造 token 连接；③ 篡改 claims（`sessionId` 换他人会话）直写再连 | ① `TOKEN_EXPIRED`；② `TOKEN_INVALID`；③ 握手成功但后续 `pty:open` 因 `ptyId` 不匹配被拒（API-PTY8 同口径）或 claims 校验拒绝——按实现口径逐字断言（`SESSION_MISMATCH`） |
+| API-PTY2 | 令牌一次性消费（GETDEL） | API-PTY1 后 `connectPty(token)` 成功 → 断开 → **同一 token 二次 `connectPty`** | 首连成功（握手即消费：`getdel` 后 Redis 键**消失**）；二次连接 `connect_error` message **`TOKEN_INVALID` 逐字**（统一拒绝码：不区分过期/复用/伪造，防令牌存在性泄露，D22；`TOKEN_USED`/`TOKEN_EXPIRED` 等区分码**不得出现**） |
+| API-PTY3 | 令牌过期 / 伪造 | ① 直写 Redis canned claims 后 `ttl` 归零（或 `makeClaims` 后等待/删除 TTL）再连；② 随机 64 hex 伪造 token 连接；③ 篡改 claims（`sessionId` 换他人会话）直写再连 | ①②均 **`TOKEN_INVALID` 逐字**（统一码，D22；纯 `GETDEL` 下过期与伪造同为键不存在，服务端日志 `reason` 分区属实现细节不在客户端断言）；③ 握手成功但后续 `pty:open` 因 `ptyId` 不匹配被拒（API-PTY8 同口径）或 claims 校验拒绝——按实现口径逐字断言（`SESSION_MISMATCH`） |
 | API-PTY4 | 只读六场景与归属 | ① F4 他人会话 `createSessionPtyToken`；② F3 直插 CONTROLLER_MISSING / WORKSPACE_MISSING 逐一签发；③ 其余四场景抽 1（WORKGROUP_MEMBER_FAILED **照拒**） | ① `Session not found` 逐字；②③ `session is ended` 逐字（与 `sendSessionMessage` 同口径，`WORKGROUP_MEMBER_FAILED` 非 resume 例外照拒）；**签发失败零 Redis 令牌键残留** |
 | API-PTY5 | 全局工作区只读角色 | F4 全局工作区 developer 身份调 `createSessionPtyToken` | `session is ended` 逐字（提案冻结文案）；无令牌键 |
 | API-PTY6 | 门控与 endpoint 配置 | ① fake register 省略 `ptyAvailable`（旧版）→ 签发；② `ptyAvailable` 透出（`session(id){ptyAvailable}` / `controllers{ptyAvailable}`）；③ 缺 `CONTROLLER_API_PUBLIC_WS_ENDPOINT` 的实例/mock config 签发 | ① `pty is not available` 逐字；② 旧版形态 `ptyAvailable: false`、上报 `true` 形态为 `true`（`Session.ptyAvailable` = controller 值 ∧ endpoint 配置）；③ `pty endpoint is not configured` 逐字 |
@@ -154,7 +154,7 @@ pnpm --dir tests/api test
 
 1. **断言失败即用例失败**：错误码/文案/载荷字段逐字不匹配、cwd 非 `worktreePath ?? cwd`、claims 字段缺失/错位、钳制值越界均判红。
 2. **不变量红线即失败**：令牌二次消费成功（GETDEL 失效）、**同 sessionId 异 `ptyId` 事件被接受**（强绑定破坏，PR #739 提醒 1）、客户端可自报 cwd、审计出现击键/输出明文/令牌值、`sessionterminals`/`acpmessages` 新增写入、会话 ended / 控制器断连后绑定残留 → 立即判红并输出事件序列与 Mongo/Redis 快照（留证）。
-3. **载荷完整性红线即失败**：`pty:open` 下行缺 `sessionId`/`cwd`、`pty:started` 回执缺 `shell`/`cwd`、`pty:exit` 缺 `exitCode`/`signal`、握手 token 出现在 URL/日志 → 判红（契约漂移）。
+3. **载荷完整性红线即失败**：`pty:open` 下行缺 `sessionId`/`cwd`、`pty:started` 回执缺 `shell`/`cwd`、`pty:exit` 缺 `exitCode`/`signal`、握手 token 出现在 URL/日志、**握手返回 `TOKEN_USED`/`TOKEN_EXPIRED` 等区分码**（D22 统一 `TOKEN_INVALID` 收敛被破坏）→ 判红（契约漂移）。
 4. **超时即失败**：fake 应答/事件超过用例上限未到达 → 失败并输出 fake 事件序列与 Redis/Mongo 快照（留证）；超时类断言（握手/事件到达）留 ±2s 容差。
 5. **禁止静默跳过**：核心用例（API-PTY1 / 2 / 4 / 5 / 7 / 8 / 9 / 13 / 14 / 19）不允许 skip；其余 DB 依赖用例缺 `MONGODB_URI`/`REDIS_URL` 时显式 `skipIf` 且标题标注「(需 MONGODB_URI/REDIS_URL)」，套件汇总输出跳过清单。
 6. **假失败甄别**：fake `startDelayMs` / 不应答 / 迟到变体复跑时序类用例（API-PTY2 / 8 / 14 / 15）确认非竞态假绿/假红（Test Pitfalls）；E2E 与 API 串行执行（禁并行）。

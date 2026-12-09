@@ -1,5 +1,5 @@
 ---
-description: 会话内嵌交互式 PTY 终端（Web Terminal）实现计划——PtyManager（node-pty optionalDependencies 探测/配额/进程组清理）、controller-api /pty Socket.IO 透明中继（GETDEL 一次性令牌消费 + 一连接一令牌一 ptyId + 背压限速 + 审计）、agent-api createSessionPtyToken 准入（归属/assertControllerWritable/只读拦截/cwd 服务端锁定）、agent-web 终端 Tab（@xterm/xterm + socket.io-client 多标签/断线提示/降级门控）与 worker 镜像 node-pty 编译放行；含 F1~F22 代码事实核对、D1~D21 计划期裁决（含 PR #739 评审 3 条提示落实）、T-PTY*/API-PTY*/E2E-PTY* 测试矩阵与上线单
+description: 会话内嵌交互式 PTY 终端（Web Terminal）实现计划——PtyManager（node-pty optionalDependencies 探测/配额/进程组清理）、controller-api /pty Socket.IO 透明中继（GETDEL 一次性令牌消费 + 一连接一令牌一 ptyId + 背压限速 + 审计）、agent-api createSessionPtyToken 准入（归属/assertControllerWritable/只读拦截/cwd 服务端锁定）、agent-web 终端 Tab（@xterm/xterm + socket.io-client 多标签/断线提示/降级门控）与 worker 镜像 node-pty 编译放行；含 F1~F22 代码事实核对、D1~D22 计划期裁决（含 PR #739 评审 3 条提示落实与第二轮复审令牌错误码收敛）、T-PTY*/API-PTY*/E2E-PTY* 测试矩阵与上线单
 type: Permanent
 ---
 
@@ -13,7 +13,7 @@ type: Permanent
 **feat-branch**: `feature/20261209-web-terminal`
 **领域模型影响**: `docs/knowledges/domain/30-控制器/00-上下文概览.md`（PtyManager 执行侧、register `ptyAvailable` 上报）+ `30-控制器/01-聚合与实体.md`（`Controller.ptyAvailable` 字段）+ `50-会话与交互/00-上下文概览.md`（`pty:*` 领域事件、`/pty` 通道生命周期）+ `50-会话与交互/01-聚合与实体.md`（PTY 无落库实体）+ `02-上下文地图.md`（Redis 一次性令牌与浏览器直连集成方式）+ `01-通用语言-术语表.md`（提案节点已按「方案预对齐」同步；本计划 §4.2 列实现期以代码为准的回写清单，PR #739 评审提示 1（ptyId 强绑定）需随实现回写 `50-会话与交互/00-上下文概览.md` 与 `contracts/pty-websocket.md` 口径）
 
-> 本计划是 [[../proposals/20261209-feat-web-terminal.md]]（技术方案，PR #739 评审通过）到可执行任务的**拆解**，不重复撰写技术方案本身（架构、契约、数据模型以提案为准并引用其路径）。本计划只做：任务拆解（contract / backend / frontend / infra / qa）、精确文件改动、实现顺序、TDD/DDD 落点、测试矩阵、迁移执行顺序、上线单、代码事实核对与计划期裁决。**提案与代码事实冲突处以 §8 F 表为准，按 §8 D 表裁决落地；PR #739 评审 3 条非阻塞提示（多标签 ptyId 强绑定 / pnpm 构建脚本放行 / Windows 进程树清理）已在 §3 任务与 §8.3 逐项落实。**
+> 本计划是 [[../proposals/20261209-feat-web-terminal.md]]（技术方案，PR #739 评审通过）到可执行任务的**拆解**，不重复撰写技术方案本身（架构、契约、数据模型以提案为准并引用其路径）。本计划只做：任务拆解（contract / backend / frontend / infra / qa）、精确文件改动、实现顺序、TDD/DDD 落点、测试矩阵、迁移执行顺序、上线单、代码事实核对与计划期裁决。**提案与代码事实冲突处以 §8 F 表为准，按 §8 D 表裁决落地；PR #739 评审 3 条非阻塞提示（多标签 ptyId 强绑定 / pnpm 构建脚本放行 / Windows 进程树清理）已在 §3 任务与 §8.3 逐项落实；PR #739 第二轮复审 1 项阻塞（`SET EX 60`+`GETDEL` 无法区分 `TOKEN_USED`/`TOKEN_EXPIRED`/`TOKEN_INVALID` 与测试断言矛盾）已按复审推荐方案收敛为统一 `TOKEN_INVALID`（D22，§8.3），提案 §3.2 错误码表同步勘误。**
 
 ## 1. 目标与范围
 
@@ -65,7 +65,7 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `contracts/pty-websocket.md` | 新增 | 提案 §3.2 全量：协议基线继承 `contracts/agent-controller-websocket.md`（Socket.IO v4+、WebSocket 强制、重连策略、token 不进 URL）；浏览器 ↔ controller-api 独立命名空间 `/pty` 事件表（`pty:open`/`pty:started`/`pty:data`/`pty:resize`/`pty:close`/`pty:exit`/`pty:error`，`pty:data` 为 base64 字节块、块边界可切断）；controller-api ↔ agent-gear 默认命名空间定向中继表；错误码表（`TOKEN_INVALID`/`TOKEN_EXPIRED`/`TOKEN_USED`/`SESSION_MISMATCH`/`PTY_LIMIT_SESSION`/`PTY_LIMIT_CONTROLLER`/`PTY_UNAVAILABLE`/`PTY_NOT_FOUND`/`SPAWN_FAILED`/`RATE_LIMITED`/`OUTPUT_DROPPED`/`IDLE_TIMEOUT`）；**一连接一令牌一 ptyId 强绑定**（PR #739 提醒 1：`pty:open` 的 `ptyId` 必须 `=== token.ptyId`，不匹配 `SESSION_MISMATCH` 拒绝并断开；连接内全部事件仅接受绑定 `ptyId`；多终端 = 每 Tab 各自申请令牌、各自独立连接，令牌不可复用）；生命周期清理语义（`pty:close` / 自然退出 / 会话 ended / Socket 断开 / 空闲 30min；POSIX 进程组 `SIGTERM→SIGKILL`、**Windows `taskkill /PID <pid> /T /F`**（PR #739 提醒 3））；resize 钳制（5..500 列 / 5..300 行）；审计红线（仅开闭元数据、严禁击键与输出明文、令牌 REDACT） | 提案 §3.2/§3.3/§5.2/§7.2；§8.3 |
+| `contracts/pty-websocket.md` | 新增 | 提案 §3.2 全量：协议基线继承 `contracts/agent-controller-websocket.md`（Socket.IO v4+、WebSocket 强制、重连策略、token 不进 URL）；浏览器 ↔ controller-api 独立命名空间 `/pty` 事件表（`pty:open`/`pty:started`/`pty:data`/`pty:resize`/`pty:close`/`pty:exit`/`pty:error`，`pty:data` 为 base64 字节块、块边界可切断）；controller-api ↔ agent-gear 默认命名空间定向中继表；错误码表（**`TOKEN_INVALID`（握手期令牌缺失/伪造/过期/重复消费统一拒绝码——不区分三态防令牌存在性泄露，PR #739 第二轮复审收敛（D22）；`TOKEN_EXPIRED`/`TOKEN_USED` 不设）**/`SESSION_MISMATCH`/`PTY_LIMIT_SESSION`/`PTY_LIMIT_CONTROLLER`/`PTY_UNAVAILABLE`/`PTY_NOT_FOUND`/`SPAWN_FAILED`/`RATE_LIMITED`/`OUTPUT_DROPPED`/`IDLE_TIMEOUT`）；**一连接一令牌一 ptyId 强绑定**（PR #739 提醒 1：`pty:open` 的 `ptyId` 必须 `=== token.ptyId`，不匹配 `SESSION_MISMATCH` 拒绝并断开；连接内全部事件仅接受绑定 `ptyId`；多终端 = 每 Tab 各自申请令牌、各自独立连接，令牌不可复用）；生命周期清理语义（`pty:close` / 自然退出 / 会话 ended / Socket 断开 / 空闲 30min；POSIX 进程组 `SIGTERM→SIGKILL`、**Windows `taskkill /PID <pid> /T /F`**（PR #739 提醒 3））；resize 钳制（5..500 列 / 5..300 行）；审计红线（仅开闭元数据、严禁击键与输出明文、令牌 REDACT） | 提案 §3.2/§3.3/§5.2/§7.2；§8.3 |
 | `contracts/agent-session.graphql` | 修改 | 提案 §3.1 全量增量：`type SessionPtyToken`（`token`/`endpoint`/`ptyId`/`sessionId`/`controllerId`/`cwd`/`expiresAt`，注释逐字对齐提案 §3.1：一次性短时效令牌 GETDEL 消费 TTL 60s、cwd 服务端锁定 `worktreePath ?? cwd`、`ptyId` 平台预分配 `{sessionId}:{uuid}`）；`extend type Session` 增 `ptyAvailable: Boolean!`（派生读模型：`Controller.ptyAvailable` 且部署已配置 endpoint，不落库）；`extend type Mutation` 增 `createSessionPtyToken(sessionId: ID!): SessionPtyToken!`（注释含错误语义逐字：只读六场景/全局工作区只读角色 `session is ended`、`pty is not available`、`pty endpoint is not configured`，`BAD_USER_INPUT` 口径与既有写路径一致；注释风格对齐 `sendSessionMessage`） | 提案 §3.1 |
 | `contracts/agent-controller.graphql` | 修改 | `extend type Controller` 增 `ptyAvailable: Boolean!`（注释：agent-gear register 上报、白名单归一化写入；未上报/旧版本缺省 false） | 提案 §3.1/§4.1 |
 | `contracts/agent-controller-websocket.md` | 修改 | ① §2.2 `register` 载荷表增 `ptyAvailable?: boolean`（可选、严格布尔归一化、缺省 false、旧版 agent-gear 不上报天然降级）；② 增 `pty:*` 定向中继小节（controller-api ↔ agent-gear 默认命名空间：S→C `pty:open {ptyId, sessionId, cwd, cols, rows}`（cwd 为令牌锁定值平台口径下发）/`pty:data`/`pty:resize`/`pty:close`，C→S `pty:started`/`pty:data`/`pty:exit`/`pty:error`，`ptyId` 为关联键；agent-gear 断连全量回收 PTY 进程组的契约语义） | 提案 §3.2/§4.1 |
@@ -89,7 +89,7 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `servers/controller-api/src/services/pty-relay.ts` | 新增 | `/pty` 命名空间中继服务（`io.of('/pty')`，结构先例 `mcp-proxy-registry.ts:74-148`；握手鉴权先例 cloud-controller `socketio-gateway.ts` `/worker`）：① `nsp.use` 握手期令牌消费——`handshake.auth.token`（不进 URL）→ Redis `getdel('pty:token:'+token)`（`oauth-flow.ts` 同款一次性消费，controller-api 首个 `getdel` 用例）→ claims 校验 → `socket.data` 绑定 `{userId, tenantId, workspaceId, sessionId, controllerId, cwd, ptyId}`；缺失/过期/复用分别 `next(new Error('TOKEN_INVALID'/'TOKEN_EXPIRED'/'TOKEN_USED'))` → 前端 `connect_error`；② **`pty:open` 校验 `ptyId === token.ptyId`**（PR #739 提醒 1，比 sessionId 校验更严）不匹配 `SESSION_MISMATCH` 拒绝并断开；连接内全部事件仅接受绑定 `ptyId`（其余 `PTY_NOT_FOUND` 幂等容忍）；③ 透明中继：浏览器 → agent-gear 定向 emit（`emitToController` 解析口径，自建 resolve-socket helper 不动存量三处复制，D21）；agent-gear 上行 `pty:started`/`pty:data`/`pty:exit`/`pty:error` → 绑定 socket 转发；④ `pty:data` 裸 `socket.on` 不逐条开 span（`socketio.ts:67-68` F11 豁免同款）；输入限速（超限丢块 + `RATE_LIMITED`）、输出写缓冲高水位（≤256KiB 溢出 `OUTPUT_DROPPED` 提示不重传）、单块 ≤64KiB（`maxHttpBufferSize` 16MB 内）；`pty:resize` 5..500/5..300 越界钳制；⑤ 审计：`component: 'audit'`（`workspace-service.ts:67-70` 先例）`action: 'pty.opened'/'pty.closed'` + 元数据（`userId/tenantId/workspaceId/sessionId/controllerId/cwd/ptyId/durationMs`），**严禁击键与输出明文、令牌不入日志**（REDACT）；⑥ `closeBindings(reason)`（按 sessionId / controllerId / socket 批量关闭绑定连接并发 `pty:exit`）；`handleControllerDisconnect`/`handleSessionEnded` 收敛入口 | 提案 §3.2/§3.3/§5.2/§7.3；§8.3 |
+| `servers/controller-api/src/services/pty-relay.ts` | 新增 | `/pty` 命名空间中继服务（`io.of('/pty')`，结构先例 `mcp-proxy-registry.ts:74-148`；握手鉴权先例 cloud-controller `socketio-gateway.ts` `/worker`）：① `nsp.use` 握手期令牌消费——`handshake.auth.token`（不进 URL）→ Redis `getdel('pty:token:'+token)`（`oauth-flow.ts` 同款一次性消费，controller-api 首个 `getdel` 用例）→ claims 校验 → `socket.data` 绑定 `{userId, tenantId, workspaceId, sessionId, controllerId, cwd, ptyId}`；无 token 或 `getdel` 返回 `null`（键不存在——伪造/过期/已消费三态在纯 `GETDEL` 下不可区分）**统一 `next(new Error('TOKEN_INVALID'))`** → 前端 `connect_error`（不区分三态防令牌存在性泄露（D22）；服务端结构化日志 `event: 'token_rejected'` + `reason: 'missing' | 'not_found_or_consumed'` 保留监控口径）；② **`pty:open` 校验 `ptyId === token.ptyId`**（PR #739 提醒 1，比 sessionId 校验更严）不匹配 `SESSION_MISMATCH` 拒绝并断开；连接内全部事件仅接受绑定 `ptyId`（其余 `PTY_NOT_FOUND` 幂等容忍）；③ 透明中继：浏览器 → agent-gear 定向 emit（`emitToController` 解析口径，自建 resolve-socket helper 不动存量三处复制，D21）；agent-gear 上行 `pty:started`/`pty:data`/`pty:exit`/`pty:error` → 绑定 socket 转发；④ `pty:data` 裸 `socket.on` 不逐条开 span（`socketio.ts:67-68` F11 豁免同款）；输入限速（超限丢块 + `RATE_LIMITED`）、输出写缓冲高水位（≤256KiB 溢出 `OUTPUT_DROPPED` 提示不重传）、单块 ≤64KiB（`maxHttpBufferSize` 16MB 内）；`pty:resize` 5..500/5..300 越界钳制；⑤ 审计：`component: 'audit'`（`workspace-service.ts:67-70` 先例）`action: 'pty.opened'/'pty.closed'` + 元数据（`userId/tenantId/workspaceId/sessionId/controllerId/cwd/ptyId/durationMs`），**严禁击键与输出明文、令牌不入日志**（REDACT）；⑥ `closeBindings(reason)`（按 sessionId / controllerId / socket 批量关闭绑定连接并发 `pty:exit`）；`handleControllerDisconnect`/`handleSessionEnded` 收敛入口 | 提案 §3.2/§3.3/§5.2/§7.3；§8.3 |
 | `servers/controller-api/src/services/socketio.ts` | 修改 | ① `RegisterPayload`（:35-42）增 `ptyAvailable?: boolean`；register 落库白名单（:236-255 `findOneAndUpdate`）增 `ptyAvailable: payload.ptyAvailable === true`（严格布尔归一化，不可信载荷纪律；未上报写 false）；② 默认命名空间上报受理：`pty:started`/`pty:exit`/`pty:error`（`onEvent`）与 `pty:data`（**裸 `socket.on`**，F11 高频豁免同款）→ 交 `pty-relay` 按 `ptyId` 转发绑定浏览器 socket；③ 控制器断开清理链（:1096-1126）挂 `ptyRelay.handleControllerDisconnect(socket.id)`（关闭该控制器全部绑定 `/pty` 连接 + 审计收口） | 提案 §3.2/§4.1；F6/F8 |
 | `servers/controller-api/src/models/controller.ts` | 修改 | schema（:4-19）增 `ptyAvailable: { type: Boolean, default: false }`（无索引） | 提案 §4.1 |
 | `servers/controller-api/src/services/acp-session-manager.ts` | 修改 | `handleControllerStopped`（:1628-1658 会话 ended 收敛点）与 `handleControllerDisconnect`（:1596-1626）挂钩 `ptyRelay.handleSessionEnded(sessionId)` / `handleControllerDisconnect`（会话 ended → 该会话全部 PTY 发 `pty:exit {reason: 'session_ended'}` + 进程回收 + 审计） | 提案 §5.2；F10 |
@@ -131,7 +131,7 @@ flowchart TD
 | `apps/agent-web/src/stores/preview.ts` | 修改 | `PreviewTab` union（:31）增 `PreviewTerminalTab { id; kind: 'terminal'; ptyId; title }`；`PreviewAction` 增 `openTerminal`；`reduceTabs`（:61-146）增 terminal 分支（多终端独立标签、关 Tab 回收、关闭活跃 Tab 回落邻居口径复用）；`PreviewStoreApi` 增 `openTerminal` | F16；D17 |
 | `apps/agent-web/src/components/session/preview/PreviewPane.tsx` | 修改 | kind dispatch（:82-96）增 `kind === 'terminal'` → `InteractiveTerminalPanel`（**懒加载 seam 仿 `ReviewPanelLazy` :179-194**，xterm 重量级包按需加载）；终端 Tab 不渲染文件状态栏 | F16 |
 | `apps/agent-web/src/components/session/preview/PreviewTabBar.tsx` | 修改 | `tabLabel`（:21-26）增 terminal 分支（「终端 1」/「终端 2」）；`data-tab-kind` 透出 | F16 |
-| `apps/agent-web/src/components/session/InteractiveTerminalPanel.tsx` | 新增 | 交互式终端面板（单 Tab 单终端，**每 Tab 自持一条 `/pty` 连接与令牌**（PR #739 提醒 1））：`@xterm/xterm` Terminal + `addon-fit`（ResizeObserver 自动 fit）+ `addon-web-links`；`socket.io-client` 连接令牌下发 `endpoint` 的 `/pty` 命名空间（`auth: { token }`、**`reconnection: false`**——令牌一次性，自动重连必 `TOKEN_USED`，断线即提示重开，D16）；`pty:open {ptyId, cols, rows}` → `pty:started` 就绪 / `onData` → `pty:data`（base64）/ `pty:resize`（fit 回调）/ 关 Tab `pty:close`；消费 `pty:data`（写入 xterm）、`pty:exit`（展示退出码/信号 + `reason`（`idle_timeout`/`session_ended`）提示）、`pty:error`（错误码文案映射：上限/能力缺失/超速/输出丢弃）；断线提示条（`connect_error`/`disconnect`）+「重新开启」引导（重新申请令牌建新连接）；复制粘贴（选区复制 + 粘贴快捷键）；卸载时 `dispose` 终端 + 断连 + `pty:close` 兜底 | PRD 功能点 1/2/3/4；提案 §5.6 |
+| `apps/agent-web/src/components/session/InteractiveTerminalPanel.tsx` | 新增 | 交互式终端面板（单 Tab 单终端，**每 Tab 自持一条 `/pty` 连接与令牌**（PR #739 提醒 1））：`@xterm/xterm` Terminal + `addon-fit`（ResizeObserver 自动 fit）+ `addon-web-links`；`socket.io-client` 连接令牌下发 `endpoint` 的 `/pty` 命名空间（`auth: { token }`、**`reconnection: false`**——令牌一次性，自动重连必被拒（统一 `TOKEN_INVALID`，D22），断线即提示重开，D16）；`pty:open {ptyId, cols, rows}` → `pty:started` 就绪 / `onData` → `pty:data`（base64）/ `pty:resize`（fit 回调）/ 关 Tab `pty:close`；消费 `pty:data`（写入 xterm）、`pty:exit`（展示退出码/信号 + `reason`（`idle_timeout`/`session_ended`）提示）、`pty:error`（错误码文案映射：上限/能力缺失/超速/输出丢弃）；断线提示条（`connect_error`/`disconnect`）+「重新开启」引导（重新申请令牌建新连接）；复制粘贴（选区复制 + 粘贴快捷键）；卸载时 `dispose` 终端 + 断连 + `pty:close` 兜底 | PRD 功能点 1/2/3/4；提案 §5.6 |
 | `apps/agent-web/src/lib/terminal-theme.ts` | 修改 | 终端主题唯一出处扩**明暗双态**（提案 §6.1 A：随应用主题）：新增交互式终端双态主题（16/256 色阶明暗变体 + xterm `ITheme` named-keys 适配器 `toXtermTheme(isDark)`，复用既有 `paletteColor` 256 色映射）；**既有 `TERMINAL_THEME` 固定深黑（#682 口径）零改动**，两套并存互不干扰；组件零硬编码色值（`ui-ux-standards.test.ts` 门禁） | 提案 §6.1；F18；D15 |
 | `apps/agent-web/src/components/session/SessionHeader.tsx` | 修改 | ① 桌面工具栏（:511-714）增「终端」图标按钮（icon-button 惯例 `variant="ghost" size="icon"` + `aria-label="终端"` + lucide `SquareTerminal` 类图标，仿 :604-615）；② 移动端溢出菜单（:379-510）增 `DropdownMenuItem`；③ `SessionHeaderProps`（:54-112）增 `onOpenTerminal?` 与 `ptyAvailable`；`ptyAvailable === false` 置灰 + Tooltip 原因（「当前控制器不支持交互式终端」/「会话无写权限」，能力门控先例 `showFork` :126） | PRD 功能点 1/5 |
 | `apps/agent-web/src/components/session/SessionView.tsx` | 修改 | `handleOpenTerminal`：调 `CREATE_SESSION_PTY_TOKEN` → `getPreviewStore(id).openTerminal(...)` + 切分屏（`setSplitModeState`，复用 review 深链打开分屏 :438-461 先例）；**多 Tab = 多次申请令牌**（每个 Tab 独立 `ptyId`/连接，PR #739 提醒 1）；达到上限 2 时新建入口置灰提示（PRD 功能点 3）；unmount 清理链（:479-484）随 `destroyPreviewStore` 自然回收（面板卸载即断连关终端） | PRD 功能点 1/3；D17 |
@@ -174,7 +174,7 @@ flowchart TD
   - 契约双写守卫（`schemas/session.test.ts` + `schemas/controller.test.ts` T-PTYSEQ1）→ Phase 0 先红（schema 未改即红）。
   - `PtyManager`（T-PTYH\*）→ Phase 1 先红：配额双上限、空闲回收定时器、进程组清理（POSIX TERM→KILL 与 win32 `taskkill /T /F` 分支）、`node-pty` 缺失降级（动态 import 抛错 → `ptyAvailable: false` 不阻塞）、cwd 存在性校验、resize 钳制、输出背压溢出 `OUTPUT_DROPPED`。
   - socketio-client（T-PTYB\*）→ Phase 1 先红：`pty:*` 分发/回执、register `ptyAvailable`、断连/`shutdown`/`reconcile` 三链全量回收。
-  - pty-relay（T-PTYC\*）→ Phase 2 先红：GETDEL 一次性消费（复用拒绝 `TOKEN_USED`、过期 `TOKEN_EXPIRED`）、**`ptyId === token.ptyId` 强绑定**（跨 ptyId `SESSION_MISMATCH` 断开）、限速/背压/钳制、审计零击键、按 session/controller 批量清理。
+  - pty-relay（T-PTYC\*）→ Phase 2 先红：GETDEL 一次性消费（缺失/伪造/过期/复用统一 `TOKEN_INVALID`、服务端 `reason` 日志分区，D22）、**`ptyId === token.ptyId` 强绑定**（跨 ptyId `SESSION_MISMATCH` 断开）、限速/背压/钳制、审计零击键、按 session/controller 批量清理。
   - agent-api（T-PTYT\*/T-PTYG\*）→ Phase 3 先红：claims/TTL/一次性、准入矩阵逐字（`Session not found` / `session is ended`（只读六场景照拒、`WORKGROUP_MEMBER_FAILED` 非 resume 例外照拒）/ `pty is not available` / `pty endpoint is not configured`）、全局工作区只读角色、cwd 锁定（`worktreePath ?? cwd` 两形态）、派生口径（endpoint 缺失 → false）。
   - 前端（T-PTYW\*/T-PTYWB\*）→ Phase 4 先红：事件编排（open→started→data→exit）、断线提示与重开引导、`ptyAvailable=false` 门控、多 Tab 独立令牌（每 Tab 恰一次 `CREATE_SESSION_PTY_TOKEN`）、上限置灰、明暗双态主题、窄视口溢出。
 - **绿（最小实现）**：仅写通过当前测试的代码，不预测未来测试（如 PtyManager 先落单机生命周期，背压细节后置）。
@@ -205,7 +205,7 @@ flowchart TD
 | 单测 | T-PTYH5 | 进程树清理 | POSIX `detached` 进程组 `SIGTERM`→5s 存活探测→`SIGKILL`（含子进程）；win32 `taskkill /PID /T /F` + `process.kill` 兜底（mock 平台分支，PR #739 提醒 3） |
 | 单测 | T-PTYH6 | resize 与背压 | 5..500/5..300 越界钳制；输出高水位溢出 → `OUTPUT_DROPPED` 上报、低水位恢复、绝不无界堆积 |
 | 单测（socketio-client） | T-PTYB1~2 | 命令族与生命周期 | `pty:open/data/resize/close` 分发 + `pty:started/data/exit/error` 上报（payload 守卫）；register `ptyAvailable`；**disconnect/shutdown/reconcile 三链全量回收**（与 ACP 进程 reconcile 反口径） |
-| 单测（controller-api） | T-PTYC1 | 令牌消费 | GETDEL 一次性（复用 `TOKEN_USED`、过期 `TOKEN_EXPIRED`、缺失 `TOKEN_INVALID`）；claims 绑定 socket.data |
+| 单测（controller-api） | T-PTYC1 | 令牌消费 | GETDEL 一次性：**缺失/伪造/过期/复用四形态统一 `TOKEN_INVALID`**（客户端逐字一致、`TOKEN_USED`/`TOKEN_EXPIRED` 区分码不得出现，D22）；服务端日志 `reason: 'missing' | 'not_found_or_consumed'` 分区；claims 绑定 socket.data |
 | 单测 | T-PTYC2 | ptyId 强绑定 | `pty:open` 的 `ptyId !== token.ptyId` → `SESSION_MISMATCH` + 断开（跨会话/跨 Tab 全拒绝）；连接内异 `ptyId` 事件 `PTY_NOT_FOUND` 幂等（PR #739 提醒 1） |
 | 单测 | T-PTYC3 | 中继与传输 | open→started→data 双向 base64 保真（块边界切断重组）；resize 钳制；高频 `pty:data` 零 span（F11 口径） |
 | 单测 | T-PTYC4 | 限速与背压 | 输入超速丢块 + `RATE_LIMITED`；输出溢出 `OUTPUT_DROPPED`；单块 ≤64KiB |
@@ -254,7 +254,7 @@ flowchart TD
    3. **agent-api**（`createSessionPtyToken` + `Session/Controller.ptyAvailable`；对旧 controller-api 提前发布时 `/pty` 不存在，浏览器连接被拒（前端报错提示），故先于前端即可）；
    4. **agent-web**（入口/Tab/面板 + 新 GraphQL 字段消费；**对旧 agent-api 请求 `ptyAvailable` 会报错，必须最后发**）。
 3. **无灰度开关**：入口由用户显式操作触发，PTY 为临时交互通道；止损即版本回退（§7.2）。
-4. **验证冒烟**：① 云电脑 worker 开终端：输入 `pwd` 落 `worktreePath ?? cwd`、`vim`/彩色 ANSI/`Ctrl+C`/缩放正常、register 上报 `ptyAvailable: true`；② 缺 `node-pty` 本地控制器：启动正常、`ptyAvailable: false`、按钮置灰 Tooltip 正确；③ 多 Tab（≤2）互不串扰、第 3 个置灰；④ 关 Tab/会话结束/断连/空闲后 `ps` 无残留 shell（无僵尸进程）；⑤ 只读六场景/全局工作区 developer 拿不到令牌（`session is ended` 逐字）；⑥ #682 只读终端流零回归；⑦ 令牌复用被拒（`TOKEN_USED`）。
+4. **验证冒烟**：① 云电脑 worker 开终端：输入 `pwd` 落 `worktreePath ?? cwd`、`vim`/彩色 ANSI/`Ctrl+C`/缩放正常、register 上报 `ptyAvailable: true`；② 缺 `node-pty` 本地控制器：启动正常、`ptyAvailable: false`、按钮置灰 Tooltip 正确；③ 多 Tab（≤2）互不串扰、第 3 个置灰；④ 关 Tab/会话结束/断连/空闲后 `ps` 无残留 shell（无僵尸进程）；⑤ 只读六场景/全局工作区 developer 拿不到令牌（`session is ended` 逐字）；⑥ #682 只读终端流零回归；⑦ 令牌复用被拒（`TOKEN_INVALID` 统一码）。
 
 ### 7.2 回滚方案
 
@@ -267,7 +267,7 @@ flowchart TD
 
 - **结构化日志**（pino，口径 `contracts/observability.md`）：`component: 'pty'/'pty-manager'/'audit'`；`pty opened/closed`（元数据）、令牌签发/拒绝（按原因）、`pty:error`（按错误码）`info`/`warn`/`error` 各至多一次；`pty:data` 零日志；错误进 `err`；**击键与输出明文零日志、令牌不入日志（REDACT）**。
 - **指标口径**（提案 §7.3）：`pty opened/closed` 计数与并发数、令牌签发/拒绝计数（按 `session is ended`/`pty is not available`/`pty endpoint is not configured`）、`PTY_UNAVAILABLE`/`SPAWN_FAILED`/`RATE_LIMITED`/`OUTPUT_DROPPED`/`IDLE_TIMEOUT` 计数、`ptyAvailable=false` 占比。
-- **告警口径**：① `TOKEN_USED`/`TOKEN_INVALID` 拒绝突增（重放攻击或前端重连缺陷）；② `SPAWN_FAILED` 突增（镜像 shell/目录异常）；③ `PTY_UNAVAILABLE` 突增（node-pty 装包失败——结合 worker 自更新日志定位 `--allow-build` 放行）；④ `OUTPUT_DROPPED` 突增（背压不足/慢消费者）；⑤ `pty opened` 与 `pty closed` 差值持续非零（回收泄漏——进程数指标交叉验证）。
+- **告警口径**：① `TOKEN_INVALID` 拒绝突增（按服务端日志 `reason` 分区甄别重放攻击/前端重连缺陷/伪造探测，D22）；② `SPAWN_FAILED` 突增（镜像 shell/目录异常）；③ `PTY_UNAVAILABLE` 突增（node-pty 装包失败——结合 worker 自更新日志定位 `--allow-build` 放行）；④ `OUTPUT_DROPPED` 突增（背压不足/慢消费者）；⑤ `pty opened` 与 `pty closed` 差值持续非零（回收泄漏——进程数指标交叉验证）。
 - **不变量看护**：审计零击键/零输出内容；令牌一次性（无二次消费成功）；cwd 恒为 `worktreePath ?? cwd`（无客户端目录）；断连/会话结束必回收（无僵尸进程）；`sessionterminals`/`acpmessages` 零新写入。
 
 ### 7.4 环境变量清单
@@ -321,26 +321,33 @@ flowchart TD
 | D7 | **pnpm 构建脚本放行**（PR #739 提醒 2）：entrypoint.sh 两处 `pnpm add -g` 显式 `--allow-build=node-pty`（目标 pnpm 不支持旗标时降级为安装 cwd 写 `pnpm-workspace.yaml` `allowBuilds: { node-pty: true }`）；`packages/agent-controller/pnpm-workspace.yaml` allowBuilds 增 `node-pty: true`（本地开发）；Dockerfile 补 `python3 make g++`（node-gyp 兜底，预编译 binary 覆盖时冗余但保留）；冒烟验证 `import('node-pty')` + register `ptyAvailable: true` | F14：pnpm ≥10 默认拦截构建脚本且 `pnpm add -g` 无项目上下文；node-pty 无预编译时静默跳过构建 = `ptyAvailable: false` 假阴性，极难察觉 |
 | D8 | **Windows 进程树清理**（PR #739 提醒 3）：PtyManager `killProcessTree` 统一出口——POSIX `process.kill(-pid)` 进程组 SIGTERM→5s 存活探测→SIGKILL；win32 复用既有 `taskkill /PID <pid> /T /F`（`AcpSpawner.stop()` / `index.ts` 同款）+ `process.kill(pid)` 兜底 | F12：node-pty `kill()` 只杀根进程，ConPTY 子进程树必须 `/T` 递归；复用既有三处先例不发明新形态 |
 | D9 | 断连回收反口径显式化：PTY 于 `disconnect`/`shutdown`/`acp:reconcile` 三链**全量回收**（不走 ACP 的 reconcile 恢复） | F13；交互通道无恢复语义（断线即提示重开），domain 口径「Socket 断开一律 SIGTERM→SIGKILL」 |
-| D10 | `/pty` 握手鉴权落 `nsp.use`（cloud-controller `/worker` 先例）：token 取 `handshake.auth.token`（不进 URL）、`getdel` 一次性消费、拒绝 `next(new Error('TOKEN_INVALID'/'TOKEN_EXPIRED'/'TOKEN_USED'))` → 前端 `connect_error`；一连接一令牌（消费后即绑定，断开后令牌已销不可重连） | F7/F9；提案 §3.2 握手纪律；与「断线即重开」前端口径自洽（D16） |
+| D10 | `/pty` 握手鉴权落 `nsp.use`（cloud-controller `/worker` 先例）：token 取 `handshake.auth.token`（不进 URL）、`getdel` 一次性消费；无 token 或 `getdel` 返回 `null` **统一拒绝 `TOKEN_INVALID`**（纯 `SET EX 60`+`GETDEL` 无法区分伪造/过期/已消费，三态对消费方处理一致、统一码不泄露令牌存在性——PR #739 第二轮复审收敛（D22）；服务端结构化日志 `reason` 保留可观测性）→ 前端 `connect_error`；一连接一令牌（消费后即绑定，断开后令牌已销不可重连） | F7/F9；提案 §3.2 握手纪律；与「断线即重开」前端口径自洽（D16） |
 | D11 | `pty:data` 传输 base64 字节块（保真 UTF-8/ANSI 任意字节、块边界可切断消费方按字节处理）；单块 ≤64KiB（16MB `maxHttpBufferSize` 内余量）；高频不逐条开 span（F8 豁免清单同款）；输入限速 + 输出有界缓冲（高水位 256KiB → `OUTPUT_DROPPED`）在 relay 执行 | 提案 §3.2/§7.1；F8 |
 | D12 | 配额权威在 agent-gear（2/会话、8/控制器、30min 空闲，进程内计数）；relay 透传 `PTY_LIMIT_*`/`IDLE_TIMEOUT`；**签发侧不做配额预检**（agent-api 无 PTY 状态可查，预检必然失真，假提示比不提示更误导；与提案「签发侧预检仅作友好提示」的非强制语义一致） | 提案 §3.3/§4.2（配额计数进程归属地最可靠、不引入分布式计数） |
 | D13 | 生命周期清理五触发点全部收敛 PtyManager `killProcessTree` + `pty:exit` + 审计收口：`pty:close`（关 Tab）/ 进程自然退出 / `handleControllerStopped`（会话 ended）/ Socket 断开（agent-gear 全量 + controller-api 关绑定连接）/ 空闲 30min | 提案 §5.2；F10/F13 |
 | D14 | 审计形态复用 `component: 'audit'` 先例（F21）：`action: 'pty.opened'/'pty.closed'` + 元数据（`userId/tenantId/workspaceId/sessionId/controllerId/cwd/ptyId/durationMs`）；**严禁击键与输出明文**（`pty:data` 零日志）；令牌不入日志（REDACT 既有 token 脱敏） | 提案 §3.3/§7.2 审计红线；PRD §4.2 |
 | D15 | 交互式终端主题**明暗双态**（提案 §6.1 A）：`lib/terminal-theme.ts` 单源扩双态变体 + xterm `ITheme` named-keys 适配器（`toXtermTheme(isDark)`，复用 `paletteColor` 256 色映射）；**#682 `TERMINAL_THEME` 固定深黑零改动**（两套并存互不干扰）；组件零硬编码色值（`ui-ux-standards.test.ts` 门禁） | F18；提案 §6.1「颜色集中单一出处、组件零硬编码色值」 |
-| D16 | 前端连接策略：agent-web 首个 `socket.io-client`（`^4.8.3` 与 tests 同版）；`io(endpoint + '/pty', { auth: { token }, reconnection: false, transports: ['websocket'] })`；**禁用自动重连**（令牌一次性，自动重连必 `TOKEN_USED` 且语义是「终端会话已中断」）；断线 → 提示条 +「重新开启」按钮（重新申请令牌建新终端） | F7/F15；提案 §3.2 令牌一次性 + PRD 功能点 4「恢复后引导用户重新开启终端」 |
+| D16 | 前端连接策略：agent-web 首个 `socket.io-client`（`^4.8.3` 与 tests 同版）；`io(endpoint + '/pty', { auth: { token }, reconnection: false, transports: ['websocket'] })`；**禁用自动重连**（令牌一次性，自动重连必被拒（统一 `TOKEN_INVALID`，D22） 且语义是「终端会话已中断」）；断线 → 提示条 +「重新开启」按钮（重新申请令牌建新终端） | F7/F15；提案 §3.2 令牌一次性 + PRD 功能点 4「恢复后引导用户重新开启终端」 |
 | D17 | 多标签落 `stores/preview.ts`：`PreviewTerminalTab { kind: 'terminal'; ptyId; title }` + `openTerminal` action/reducer；上限 2 的门控在新建入口（`SessionHeader`/`SessionView` 置灰提示），store 不做上限裁决（与 file/review tab 现状一致，reducer 只管形态） | F16；PRD 功能点 3 |
 | D18 | 契约落点四处 + 双写守卫：`pty-websocket.md`（新增）、`agent-session.graphql`、`agent-controller.graphql`、`agent-controller-websocket.md`（register + `pty:*` 中继）+ `schemas/session.test.ts`/`schemas/controller.test.ts` 守卫先红 | 提案 §3 冻结口径 + F5；`mcp-forward-redis.md` 零改动（`pty:*` 走 Socket.IO 直连不经 Redis 频道） |
 | D19 | **零 Mongo 迁移**：`controllers.ptyAvailable` 字段级增量（默认 false + resolver `?? false`），无索引无回填；PTY 无落库实体；如实现期确需迁移按最大编号 +1（现 036 → 037）顺延并注册 `runMigrations` | 提案 §4.1；F6；避免为默认值字段引入无谓迁移 |
 | D20 | agent-api `Controller.ptyAvailable` resolver 落 `resolvers/controller.ts` 的 `Controller` map（index.ts:100-104 spread 登记），`Session.ptyAvailable` 落 `sessionResolvers.Session`（:85-87），`resolvers/index.test.ts` 增登记守卫 | F5 登记陷阱（漏登记单元测试无法发现） |
 | D21 | `pty-relay` 自带 resolve-socket helper（Controller→keyId→`session:<keyId>`→socket），**不顺手重构存量三处 `emitToController` 复制**（控制爆炸半径；提取共享 helper 另行处理） | F9；backend-rules 爆炸半径纪律 |
+| D22 | **握手令牌错误码收敛（PR #739 第二轮复审阻塞项）**：保持纯 `SET EX 60` + `getdel` 形态——无 `auth.token` → `TOKEN_INVALID`；`getdel` 返回 `null`（伪造/过期/已消费三态在纯 GETDEL 下不可区分）→ **统一 `TOKEN_INVALID`**；服务端结构化日志 `event: 'token_rejected'` + `reason: 'missing' \| 'not_found_or_consumed'` 保留监控口径；**不采用** Lua 状态机方案（`EX 120` + 消费置 `USED` 标记 + claims 判 `expiresAt`） | 复审推荐方案 1：三态对消费方处理完全一致（前端一律「重新开启」，区分码零 UX 价值）；统一码**不泄露令牌存在性**（区分 `TOKEN_USED`/`TOKEN_INVALID` 会向重放探测者暴露「该 token 曾有效」）；Lua 方案以双倍 TTL 窗口与状态机复杂度换回的信息量不值；提案 §3.2 错误码表已按 D17 先例同步勘误，消除单一事实源漂移 |
 
-### 8.3 PR #739 评审意见落实（3 条非阻塞提示）
+### 8.3 PR #739 评审意见落实（3 条非阻塞提示 + 第二轮 1 项阻塞）
 
 | 提醒 | 落点 |
 |---|---|
 | 1. 多标签与 `ptyId` 强绑定：每 Tab 各自申请令牌建立独立 `/pty` 连接；中继侧校验 `pty:open` 的 `ptyId === token.ptyId`（而不仅是同 `sessionId`） | D3 + §3.1 `contracts/pty-websocket.md`（一连接一令牌一 ptyId 契约语义）+ §3.2 `pty-relay.ts`（强绑定校验 `SESSION_MISMATCH`）+ §3.3 前端多 Tab 各自令牌 + T-PTYC2 / T-PTYW3 / API-PTY8 断言 + §4.2 领域模型回写 |
 | 2. pnpm v10+ 与 `node-pty` 编译脚本：`pnpm add -g` 装包若需 node-gyp 编译，注意 pnpm 默认跳过构建脚本（确认 prebuild 覆盖或配置构建放行） | D7 + §3.4（entrypoint.sh 两处 `--allow-build=node-pty`、`pnpm-workspace.yaml allowBuilds`、Dockerfile 编译工具链、冒烟验证 `ptyAvailable: true`）+ F14 + R2 风险行 |
 | 3. Windows 进程树清理：复用 `index.ts` 既有 `taskkill /PID <pid> /T /F` 兜底 | D8 + §3.2 `pty-manager.ts` `killProcessTree`（win32 taskkill `/T` + `process.kill` 兜底）+ T-PTYH5（win32 分支断言）+ §3.1 `pty-websocket.md` 清理语义 |
+
+**第二轮（实现方案复审，1 项阻塞——inline comment 2 处：plan L94 / api-spec L117）**：
+
+| 意见 | 落点 |
+|---|---|
+| 阻塞：纯 `SET EX 60` + `GETDEL` 下键缺失/过期/已消费均返回 `null`，无法区分 `TOKEN_USED`/`TOKEN_EXPIRED`/`TOKEN_INVALID` 三码，与 API-PTY2/3、T-PTYC1 断言矛盾 | **按复审推荐方案 1 收敛（D22）**：保持纯 `GETDEL`，无 token 与 `getdel === null` 统一 `TOKEN_INVALID`（不泄露令牌存在性），服务端日志 `reason` 保留监控；同步收口 §3.1 契约错误码表（`TOKEN_EXPIRED`/`TOKEN_USED` 不设）、§3.2 `pty-relay.ts`/D10/§4.1 红点/T-PTYC1/§7.1 冒烟⑦/§7.3 告警/R1、api-spec §2.3/§4.2 API-PTY2/3/§5 载荷完整性红线；**提案 §3.2 错误码表同步勘误**（D17 先例，消除单一事实源漂移） |
 
 ## 9. 命令参考
 
@@ -382,7 +389,7 @@ docker build -t agent-gear-worker deploy/images/worker
 
 | 编号 | 风险 | 缓解 |
 |---|---|---|
-| R1 | 令牌泄漏/重放（token 即凭据） | 一次性 `GETDEL` + TTL 60s + 绑定 `ptyId`/会话/用户（D3/D10）；不进 URL、不进日志（REDACT）；API-PTY2/3 复用/过期拒绝断言 |
+| R1 | 令牌泄漏/重放（token 即凭据） | 一次性 `GETDEL` + TTL 60s + 绑定 `ptyId`/会话/用户（D3/D10）；不进 URL、不进日志（REDACT）；统一 `TOKEN_INVALID` 不泄露存在性 + 服务端 `reason` 日志监控重放（D22）；API-PTY2/3 复用/过期拒绝断言 |
 | R2 | **node-pty 构建被 pnpm 静默跳过 → `ptyAvailable: false` 假阴性**（PR #739 提醒 2） | D7 三重防线（`--allow-build` + allowBuilds + 镜像工具链）；冒烟验证 `import('node-pty')` 与 register 上报值；`PTY_UNAVAILABLE` 突增告警定位 |
 | R3 | 僵尸进程 / 进程树残留（子进程未随 shell 回收） | D8 进程组清理（POSIX 进程组 + Windows `taskkill /T /F`）；五触发点收敛（D13）；T-PTYH5 含子进程断言 + 冒烟 `ps` 验证 |
 | R4 | 跨 Tab / 跨会话串扰（同会话多终端互扰） | D3 `ptyId === token.ptyId` 强绑定 + 连接内 ptyId 白名单；T-PTYC2 + API-PTY8 |
@@ -399,7 +406,7 @@ docker build -t agent-gear-worker deploy/images/worker
 
 ## 11. 验收 checklist
 
-- [ ] 契约评审通过（§3.1 四处落地：`pty-websocket.md` 新增（含一连接一令牌一 ptyId、清理双口径）、`agent-session.graphql`（`SessionPtyToken`/`Session.ptyAvailable`/`createSessionPtyToken`）、`agent-controller.graphql`（`Controller.ptyAvailable`）、`agent-controller-websocket.md`（`register.ptyAvailable` + `pty:*` 中继）；双写守卫 T-PTYSEQ1 先红后绿；**PR #739 评审 3 条提示已落实（§8.3）**）。
+- [ ] 契约评审通过（§3.1 四处落地：`pty-websocket.md` 新增（含一连接一令牌一 ptyId、清理双口径）、`agent-session.graphql`（`SessionPtyToken`/`Session.ptyAvailable`/`createSessionPtyToken`）、`agent-controller.graphql`（`Controller.ptyAvailable`）、`agent-controller-websocket.md`（`register.ptyAvailable` + `pty:*` 中继）；双写守卫 T-PTYSEQ1 先红后绿；**PR #739 评审 3 条提示与第二轮复审阻塞项（令牌错误码收敛，D22）已落实（§8.3）**）。
 - [ ] 功能点 1（入口与 Tab）验收逐条过：会话头部「终端」按钮（含移动端菜单）、点击分屏开「终端」Tab、可折叠/关闭（关闭即回收）、`ptyAvailable=false` 置灰 + Tooltip 原因。
 - [ ] 功能点 2（交互式终端）验收逐条过：`vim`/彩色 ANSI/`Ctrl+C`/自适应缩放、复制粘贴、初始目录 100% 落 `worktreePath ?? cwd`（worktree 优先）。
 - [ ] 功能点 3（多终端）验收逐条过：上限 2 独立标签互不串扰（每 Tab 独立令牌/连接/ptyId）、第 3 个新建入口置灰提示。
