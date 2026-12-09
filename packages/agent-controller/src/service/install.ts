@@ -68,6 +68,7 @@ export interface LogsOptions {
   follow?: boolean;
   platform?: string;
   runner?: CommandRunner;
+  adapter?: ServiceAdapter;
   io?: ServiceIO;
   /** 覆盖日志文件路径（测试） */
   logFile?: string;
@@ -166,7 +167,16 @@ export async function runServiceInstall(options: InstallOptions = {}): Promise<n
     }
     await adapter.register(templateInput);
 
-    // 5) 启动 + 健康校验
+    // Windows 隐藏包装与 config.toml 同级保护（移除继承、仅当前用户）。
+    if (platformName === 'win32' && existsSync(paths.windowsWrapperFile)) {
+      const { execFileRunner } = await import('./runner.js');
+      await enforceWindowsAcl(paths.windowsWrapperFile, options.runner ?? execFileRunner);
+    }
+
+    // 启动前清理上一次状态文件：防止残留 connected 被新守护误判为健康（R5）。
+    if (existsSync(paths.statusFile)) rmSync(paths.statusFile, { force: true });
+
+    // 5) 启动 + 健康校验（`--no-start` 仅注册，不启动/不校验）
     if (options.noStart !== true) {
       await adapter.start();
       const health = options.healthCheck
@@ -284,6 +294,13 @@ export async function runServiceLogs(options: LogsOptions = {}): Promise<number>
     const platformName = options.platform ?? osPlatform();
     const paths = resolvePaths();
     const logFile = options.logFile ?? paths.logFile;
+
+    // 契约 §2.4：未安装时 logs 返回 SERVICE_NOT_INSTALLED（退出码 4）。
+    const adapter = options.adapter ?? createServiceAdapter(platformName, { runner: options.runner });
+    if (!(await adapter.isInstalled())) {
+      io.stdout('未安装：未发现已注册的 agent-gear 守护进程。');
+      return 4;
+    }
 
     if (platformName === 'linux') {
       const { execFileRunner } = await import('./runner.js');

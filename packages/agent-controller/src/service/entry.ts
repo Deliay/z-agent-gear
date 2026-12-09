@@ -53,17 +53,41 @@ function buildPathEnv(nodePath: string, globalBin: string | undefined, basePath:
 }
 
 /** 源码/dev 模式的同包 `dist/index.js` 回落路径。 */
-function samePackageDistEntry(execArgv1: string, realpath: (p: string) => string): string {
+function samePackageDistEntry(
+  execArgv1: string,
+  realpath: (p: string) => string,
+  exists: (path: string) => boolean = existsSync,
+): string {
   // `.../packages/agent-controller/src/index.ts` / `src/commands/*.ts` → `.../dist/index.js`
-  let current = resolve(execArgv1);
+  // 从入口文件所在目录向上查找同包 dist（入口本身是文件，不能把 `x.ts/dist` 当候选）。
+  let current = dirname(resolve(execArgv1));
   for (let i = 0; i < 6; i += 1) {
     const candidate = join(current, 'dist', 'index.js');
-    if (existsSync(candidate)) return candidate;
+    if (exists(candidate)) return candidate;
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return join(dirname(dirname(realpath(execArgv1))), 'dist', 'index.js');
+  return join(dirname(dirname(resolve(execArgv1))), 'dist', 'index.js');
+}
+
+function sourceModeEntry(
+  argv1: string,
+  execPath: string,
+  realpath: (p: string) => string,
+  exists: (path: string) => boolean,
+  basePath: string,
+): StableEntry | null {
+  if (!argv1.endsWith('.ts') && !argv1.endsWith('.tsx')) return null;
+  const candidate = samePackageDistEntry(argv1, realpath, exists);
+  if (!exists(candidate)) {
+    throw new ServiceError(
+      'SERVICE_INSTALL_FAILED',
+      `Built entry not found for source-mode invocation: ${candidate}`,
+      'Build the package first: "pnpm --dir packages/agent-controller run build", then retry.',
+    );
+  }
+  return { nodePath: execPath, entryPath: candidate, pathEnv: buildPathEnv(execPath, undefined, basePath) };
 }
 
 /**
@@ -90,6 +114,10 @@ export async function resolveStableEntry(options: ResolveStableEntryOptions = {}
   } catch {
     // 非真实路径（如 npx shim）：保持原样判定
   }
+
+  // 源码/dev 模式：回落同包 dist/index.js，缺失时给出「先构建」提示（绝不 npm 安装源码入口）。
+  const sourceEntry = sourceModeEntry(currentEntry || argv1, execPath, realpath, exists, basePath);
+  if (sourceEntry) return sourceEntry;
 
   if (isEphemeralEntryPath(currentEntry, tempDir)) {
     return installStableEntry({ execPath, runner, exists, paths, basePath });
@@ -119,11 +147,13 @@ async function installStableEntry(context: {
     const globalRoot = root.stdout.trim();
     if (root.code === 0 && globalRoot) {
       const entryPath = join(globalRoot, 'agent-gear', 'dist', 'index.js');
-      return {
-        nodePath: execPath,
-        entryPath,
-        pathEnv: buildPathEnv(execPath, join(globalRoot, '..', 'bin'), basePath),
-      };
+      if (exists(entryPath)) {
+        return {
+          nodePath: execPath,
+          entryPath,
+          pathEnv: buildPathEnv(execPath, join(globalRoot, '..', 'bin'), basePath),
+        };
+      }
     }
   }
 
@@ -134,7 +164,7 @@ async function installStableEntry(context: {
     { timeout: 120_000 },
   );
   const managedEntry = join(paths.zagDir, 'app', 'node_modules', 'agent-gear', 'dist', 'index.js');
-  if (managed.code === 0 && (exists(managedEntry) || managed.code === 0)) {
+  if (managed.code === 0 && exists(managedEntry)) {
     return {
       nodePath: execPath,
       entryPath: managedEntry,
@@ -144,7 +174,7 @@ async function installStableEntry(context: {
 
   throw new ServiceError(
     'SERVICE_INSTALL_FAILED',
-    'Failed to resolve a stable agent-gear entry (npm global/managed install failed).',
+    'Failed to resolve a stable agent-gear entry (npm global/managed install failed or entry missing).',
     'Run "npm i -g agent-gear@latest" manually, then retry "service install".',
   );
 }

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { userInfo } from 'node:os';
 import { execFileRunner } from '../runner.js';
 import { resolvePaths, type RuntimePaths } from '../paths.js';
+import { ServiceError } from '../errors.js';
 import { buildLaunchHiddenVbs } from '../templates/launch-hidden-vbs.js';
 import { buildTaskSchedulerXml, TASK_NAME } from '../templates/task-scheduler-xml.js';
 import type { CommandRunner, ServiceAdapter, TemplateInput } from '../types.js';
@@ -43,13 +44,17 @@ export function createTaskSchedulerAdapter(options: TaskSchedulerAdapterOptions 
         entryPath: input.entryPath,
         logFile: input.logFile ?? paths.logFile,
       }), { encoding: 'utf-8', mode: 0o600 });
-      // 2) 任务 XML（覆盖注册，幂等）
+      // 2) 任务 XML（声明与字节编码同为 UTF-8；覆盖注册幂等）
       writeFileSync(xmlPath, buildTaskSchedulerXml({ wrapperPath, userId: user }), { encoding: 'utf-8', mode: 0o600 });
       const create = await runner('schtasks', ['/Create', '/TN', taskName, '/XML', xmlPath, '/F']);
       if (create.code !== 0) {
-        throw new Error(`schtasks /Create failed: ${create.stderr || create.stdout}`);
+        throw new ServiceError(
+          'SERVICE_INSTALL_FAILED',
+          `schtasks /Create failed (exit ${create.code}): ${(create.stderr || create.stdout).trim()}`,
+          'Check Task Scheduler permissions and the generated XML, then retry.',
+        );
       }
-      await runner('schtasks', ['/Run', '/TN', taskName]);
+      // 不在此 /Run：立即启动由 start() 负责（--no-start 仅注册）。
     },
 
     async unregister(): Promise<void> {
@@ -59,7 +64,14 @@ export function createTaskSchedulerAdapter(options: TaskSchedulerAdapterOptions 
     },
 
     async start(): Promise<void> {
-      await runner('schtasks', ['/Run', '/TN', taskName]);
+      const run = await runner('schtasks', ['/Run', '/TN', taskName]);
+      if (run.code !== 0) {
+        throw new ServiceError(
+          'SERVICE_START_FAILED',
+          `schtasks /Run failed (exit ${run.code}): ${(run.stderr || run.stdout).trim()}`,
+          'Check Task Scheduler state, then retry.',
+        );
+      }
     },
 
     async stop(): Promise<void> {

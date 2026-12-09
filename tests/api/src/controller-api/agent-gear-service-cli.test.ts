@@ -139,7 +139,7 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
 
     const units = readFileSync(join(ctx.bin.dir, 'calls.log'), 'utf-8')
       .split('\n')
-      .filter((line) => line.startsWith('systemctl') && line.includes('enable --now agent-gear.service'));
+      .filter((line) => line.startsWith('systemctl') && line.includes('enable agent-gear.service'));
     // 两次 install 各一次 enable，不产生重复注册文件
     expect(units.length).toBe(2);
     expect(existsSync(join(ctx.home, '.config', 'systemd', 'user', 'agent-gear.service.d'))).toBe(false);
@@ -191,6 +191,23 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     expect(none.code).toBe(3);
     expect(none.stderr).toContain('CONFIG_WRITE_FAILED');
   }, 120_000);
+
+  it('API-CLI3b --no-start：仅注册，不启动、无 PID、exit 0', async () => {
+    const ctx = makeContext();
+    const fixture = await createControllerKeyFixture('cli-no-start');
+    const result = await runWithKeyStdin(
+      ['service', 'install', '--server', CONTROLLER_API_URL, '--key-stdin', '--name', 'no-start', '--no-start'],
+      fixture.rawKey,
+      { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: env(ctx) },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(existsSync(join(ctx.home, '.config', 'systemd', 'user', 'agent-gear.service'))).toBe(true);
+    expect(existsSync(join(ctx.bin.stateDir, 'enabled'))).toBe(true);
+    expect(existsSync(join(ctx.bin.stateDir, 'running'))).toBe(false);
+    expect(readPid(ctx.home)).toBeNull();
+    expect(readDaemonStatus(ctx.home)).toBeNull();
+    expect(readConfigToml(ctx.home)).toContain(fixture.rawKey);
+  }, 60_000);
 
   it('API-CLI4 INVALID_KEY → 7，状态 error + 错误码，不空等超时', async () => {
     const ctx = makeContext();
@@ -282,8 +299,20 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     expect(second.stdout).toContain('未安装');
   }, 120_000);
 
-  it('API-CLI8 logs / logs -f 走 journalctl', async () => {
+  it('API-CLI8 logs / logs -f 走 journalctl（未安装 → 4；安装后输出）', async () => {
     const ctx = makeContext();
+    const notInstalled = await runCli(['service', 'logs'], { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: env(ctx) });
+    expect(notInstalled.code).toBe(4);
+    expect(notInstalled.stdout).toContain('未安装');
+
+    const fixture = await createControllerKeyFixture('cli-logs');
+    const install = await runWithKeyStdin(
+      ['service', 'install', '--server', CONTROLLER_API_URL, '--key-stdin'],
+      fixture.rawKey,
+      { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: env(ctx) },
+    );
+    expect(install.code, install.stderr).toBe(0);
+
     const result = await runCli(['service', 'logs'], { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: env(ctx) });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('fake-journalctl-line');

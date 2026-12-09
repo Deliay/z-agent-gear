@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { platform } from 'node:os';
-import { ensureRuntimeDirs, resolvePaths } from './paths.js';
+import { ensureDir, resolvePaths } from './paths.js';
 
 export const DAEMON_STATUS_SCHEMA_VERSION = 1;
 
@@ -57,8 +57,9 @@ export function readDaemonStatus(filePath: string = resolvePaths().statusFile): 
 
 /** 原子写（同目录临时文件 + rename）；目录按需创建。 */
 export function writeDaemonStatus(status: DaemonStatus, filePath: string = resolvePaths().statusFile): void {
-  ensureRuntimeDirs(resolvePaths());
   const dir = dirname(filePath);
+  // 只创建目标文件所在目录（自定义路径不得误建默认 ~/.zag/run）。
+  ensureDir(dir);
   const tempPath = join(dir, `.daemon-status.${process.pid}.${Date.now()}.tmp`);
   const fd = openSync(tempPath, 'w', 0o600);
   try {

@@ -25,7 +25,9 @@ export interface TaskSchedulerInput {
  * - 动作 `wscript //B //Nologo <wrapper>`（隐藏窗口，VBS 内部追加 `--service-managed`）。
  */
 export function buildTaskSchedulerXml(input: TaskSchedulerInput): string {
-  return `<?xml version="1.0" encoding="UTF-16"?>
+  // 声明与落盘编码必须一致：适配器按 UTF-8 写入（见 task-scheduler.ts），
+  // 声明固定 UTF-8，避免 schtasks 读到「声明 UTF-16 / 字节 UTF-8」的错配 XML。
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Agent Gear Controller daemon</Description>

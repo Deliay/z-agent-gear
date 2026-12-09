@@ -47,6 +47,31 @@ function isWindowsOutput(stdout: string): boolean {
   return /Microsoft Windows|Windows \[Version/i.test(stdout);
 }
 
+/** SSH 连接/认证类失败特征（与「远端 OS/Shell 不支持」区分）。 */
+const SSH_CONNECTION_FAILURE_PATTERN =
+  /permission denied|authentication failed|could not resolve|connection refused|connection timed out|operation timed out|host key verification|no route to host|connection closed|kex_exchange_identification|network is unreachable/i;
+
+/**
+ * 探针全部失败时的分类：
+ * - 任一输出命中连接/认证错误，或所有调用均为 ssh 通用失败码 255 → `SSH_CONNECT_FAILED`（5）；
+ * - 其余（远端 shell 无法判别）→ `REMOTE_OS_UNSUPPORTED`（5）。
+ */
+export function classifyProbeFailure(results: Array<{ code: number; stderr: string; stdout: string }>): ServiceError {
+  const text = results.map((r) => `${r.stderr}\n${r.stdout}`).join('\n');
+  if (SSH_CONNECTION_FAILURE_PATTERN.test(text) || results.every((r) => r.code === 255)) {
+    return new ServiceError(
+      'SSH_CONNECT_FAILED',
+      'SSH connection/authentication failed while probing the remote host.',
+      'Check host reachability, SSH keys/agent, known_hosts and that OpenSSH Server is enabled.',
+    );
+  }
+  return new ServiceError(
+    'REMOTE_OS_UNSUPPORTED',
+    'Unable to detect a supported remote OS/shell (POSIX / CMD / PowerShell probes all failed).',
+    'Ensure the target host is Linux/macOS/Windows with OpenSSH Server enabled and a usable default shell.',
+  );
+}
+
 /**
  * P1 多形态探针（契约 §3.2，D7）。
  *
@@ -107,9 +132,5 @@ export async function probeRemote(options: ProbeRemoteOptions): Promise<ProbeRes
     };
   }
 
-  throw new ServiceError(
-    'REMOTE_OS_UNSUPPORTED',
-    'Unable to detect a supported remote OS/shell (POSIX / CMD / PowerShell probes all failed).',
-    'Ensure the target host is Linux/macOS/Windows with OpenSSH Server enabled and a usable default shell.',
-  );
+  throw classifyProbeFailure([posix, cmd, powershell]);
 }

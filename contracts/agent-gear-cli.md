@@ -107,7 +107,7 @@ agent-gear service status
 | macOS | `~/.zag/logs/agent-gear.log` | 内置文件跟踪 |
 | Windows | `~/.zag/logs/agent-gear.log` | 内置文件跟踪（不依赖外部 `tail`） |
 
-内置跟踪器记录读取偏移，日志轮转/截断后自动重开新文件。
+内置跟踪器记录读取偏移，日志轮转/截断后自动重开新文件。未安装时返回 `SERVICE_NOT_INSTALLED`（退出码 4）。
 
 ---
 
@@ -220,6 +220,8 @@ target := host | user@host
 | 超时（默认 30s，常量） | `HEALTH_CHECK_TIMEOUT`，退出码 6 |
 
 PID 存活仅作启动前置快检，**不作为健康判据**；状态文件损坏按未连接降级处理。
+
+防假成功：启动前清理旧状态文件；读取到 `connected` 时还必须满足 `status.pid` 与 PID 文件指向的存活进程一致（旧状态/僵尸 PID 不得冒充健康）。启动宽限（默认 5s）内 PID 尚未写入视为慢启动继续等待，宽限后才映射 `SERVICE_START_FAILED`。
 
 ---
 

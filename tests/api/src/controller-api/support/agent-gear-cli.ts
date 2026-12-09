@@ -358,13 +358,7 @@ case "$cmd" in
   enable)
     UNIT="$HOME/.config/systemd/user/agent-gear.service"
     [ -f "$UNIT" ] || exit 1
-    EXEC=$(sed -n 's/^ExecStart=//p' "$UNIT")
-    UNIT_PATH=$(sed -n 's/^Environment=PATH=//p' "$UNIT")
-    [ -n "$UNIT_PATH" ] && PATH="$UNIT_PATH:$PATH" && export PATH
-    mkdir -p "$HOME/.zag/logs"
-    setsid sh -c "$EXEC" >> "$HOME/.zag/logs/agent-gear.log" 2>&1 &
-    echo $! > "$STATE/daemon.pid"
-    touch "$STATE/running"
+    touch "$STATE/enabled"
     exit 0 ;;
   disable)
     if [ -f "$HOME/.zag/run/agent-gear.pid" ]; then
@@ -374,12 +368,22 @@ case "$cmd" in
       sleep 0.4
       kill -KILL "$PID" 2>/dev/null
     fi
-    rm -f "$STATE/running"
+    rm -f "$STATE/running" "$STATE/enabled"
     exit 0 ;;
   is-active)
     if [ -f "$STATE/running" ]; then echo active; exit 0; fi
     echo inactive; exit 3 ;;
-  start) touch "$STATE/running"; exit 0 ;;
+  start)
+    UNIT="$HOME/.config/systemd/user/agent-gear.service"
+    [ -f "$UNIT" ] || exit 1
+    EXEC=$(sed -n 's/^ExecStart=//p' "$UNIT")
+    UNIT_PATH=$(sed -n 's/^Environment=PATH=//p' "$UNIT")
+    [ -n "$UNIT_PATH" ] && PATH="$UNIT_PATH:$PATH" && export PATH
+    mkdir -p "$HOME/.zag/logs"
+    setsid sh -c "$EXEC" >> "$HOME/.zag/logs/agent-gear.log" 2>&1 &
+    echo $! > "$STATE/daemon.pid"
+    touch "$STATE/running"
+    exit 0 ;;
   stop) rm -f "$STATE/running"; exit 0 ;;
   *) exit 0 ;;
 esac

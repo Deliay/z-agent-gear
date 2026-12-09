@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { probeRemote, parseNodeInfo, parsePosixProbe } from './probe.js';
+import { probeRemote, parseNodeInfo, parsePosixProbe, classifyProbeFailure } from './probe.js';
 import { parseTarget } from './target.js';
 import type { CommandResult, CommandRunner } from '../types.js';
 
@@ -50,14 +50,26 @@ describe('P1 多形态探针（T-SSH2 / D7）', () => {
     expect(calls).toHaveLength(3);
   });
 
-  it('三种形态均失败 → REMOTE_OS_UNSUPPORTED', async () => {
+  it('三种形态均失败（非连接错误）→ REMOTE_OS_UNSUPPORTED', async () => {
     const { runner } = seqRunner([
-      { code: 255, stdout: '', stderr: '' },
-      { code: 255, stdout: '', stderr: '' },
-      { code: 255, stdout: '', stderr: '' },
+      { code: 1, stdout: 'unknown shell', stderr: 'sh: 1: uname: not found' },
+      { code: 1, stdout: 'not windows', stderr: 'cmd not found' },
+      { code: 1, stdout: 'nope', stderr: 'powershell not found' },
     ]);
     await expect(probeRemote({ target: parseTarget('x'), runner })).rejects.toMatchObject({
       code: 'REMOTE_OS_UNSUPPORTED',
+      exitCode: 5,
+    });
+  });
+
+  it('SSH 连接/认证失败 → SSH_CONNECT_FAILED（不误报远端不支持）', async () => {
+    const { runner } = seqRunner([
+      { code: 255, stdout: '', stderr: 'Permission denied (publickey).' },
+      { code: 255, stdout: '', stderr: 'Permission denied (publickey).' },
+      { code: 255, stdout: '', stderr: 'Permission denied (publickey).' },
+    ]);
+    await expect(probeRemote({ target: parseTarget('x'), runner })).rejects.toMatchObject({
+      code: 'SSH_CONNECT_FAILED',
       exitCode: 5,
     });
   });
@@ -67,5 +79,22 @@ describe('P1 多形态探针（T-SSH2 / D7）', () => {
     const low = parseNodeInfo('Linux\nv18.19.0\n10.2.0\n');
     expect(low.nodeVersionTooLow).toBe(true);
     expect(parsePosixProbe('FreeBSD\nv20.0.0\n')).toBeNull();
+  });
+
+  it('失败分类：连接特征优先于 OS 不支持', () => {
+    expect(
+      classifyProbeFailure([
+        { code: 255, stdout: '', stderr: 'ssh: connect to host x port 22: Connection refused' },
+        { code: 255, stdout: '', stderr: '' },
+        { code: 255, stdout: '', stderr: '' },
+      ]).code,
+    ).toBe('SSH_CONNECT_FAILED');
+    expect(
+      classifyProbeFailure([
+        { code: 1, stdout: '', stderr: 'unknown' },
+        { code: 1, stdout: '', stderr: 'unknown' },
+        { code: 1, stdout: '', stderr: 'unknown' },
+      ]).code,
+    ).toBe('REMOTE_OS_UNSUPPORTED');
   });
 });

@@ -3,8 +3,9 @@ import { dirname, join } from 'node:path';
 import { userInfo } from 'node:os';
 import { execFileRunner } from '../runner.js';
 import { ensureRuntimeDirs, resolvePaths, type RuntimePaths } from '../paths.js';
+import { ServiceError } from '../errors.js';
 import { buildSystemdUnit, SYSTEMD_UNIT_NAME } from '../templates/systemd-unit.js';
-import type { CommandRunner, ServiceAdapter, TemplateInput } from '../types.js';
+import type { CommandResult, CommandRunner, ServiceAdapter, TemplateInput } from '../types.js';
 
 export interface SystemdAdapterOptions {
   runner?: CommandRunner;
@@ -16,6 +17,15 @@ export interface SystemdAdapterOptions {
 export interface SystemdAdapter extends ServiceAdapter {
   /** linger 未开启时返回可行动提示，否则 null。 */
   lingerHint(): Promise<string | null>;
+}
+
+function ensureOk(result: CommandResult, code: 'SERVICE_INSTALL_FAILED' | 'SERVICE_START_FAILED', action: string): void {
+  if (result.code === 0) return;
+  throw new ServiceError(
+    code,
+    `systemctl ${action} failed (exit ${result.code}): ${(result.stderr || result.stdout).trim()}`,
+    'Check systemd user session availability ("systemctl --user status"), then retry.',
+  );
 }
 
 export function createSystemdAdapter(options: SystemdAdapterOptions = {}): SystemdAdapter {
@@ -37,10 +47,16 @@ export function createSystemdAdapter(options: SystemdAdapterOptions = {}): Syste
     },
 
     async register(input: TemplateInput): Promise<void> {
+      ensureRuntimeDirs(paths);
       mkdirSync(dirname(unitPath), { recursive: true });
       writeFileSync(unitPath, buildSystemdUnit(input), { encoding: 'utf-8', mode: 0o600 });
-      await runner('systemctl', ['--user', 'daemon-reload']);
-      await runner('systemctl', ['--user', 'enable', '--now', SYSTEMD_UNIT_NAME]);
+      ensureOk(await runner('systemctl', ['--user', 'daemon-reload']), 'SERVICE_INSTALL_FAILED', 'daemon-reload');
+      // 仅 enable（注册开机自启）；是否立即启动由 start()/--no-start 决定。
+      ensureOk(
+        await runner('systemctl', ['--user', 'enable', SYSTEMD_UNIT_NAME]),
+        'SERVICE_INSTALL_FAILED',
+        'enable',
+      );
     },
 
     async unregister(): Promise<void> {
@@ -50,7 +66,7 @@ export function createSystemdAdapter(options: SystemdAdapterOptions = {}): Syste
     },
 
     async start(): Promise<void> {
-      await runner('systemctl', ['--user', 'start', SYSTEMD_UNIT_NAME]);
+      ensureOk(await runner('systemctl', ['--user', 'start', SYSTEMD_UNIT_NAME]), 'SERVICE_START_FAILED', 'start');
     },
 
     async stop(): Promise<void> {
@@ -69,9 +85,4 @@ export function createSystemdAdapter(options: SystemdAdapterOptions = {}): Syste
       return null;
     },
   };
-}
-
-/** 确保运行时目录（install 编排调用，避免 adapter 内部重复创建）。 */
-export function prepareSystemdDirs(paths: RuntimePaths = resolvePaths()): void {
-  ensureRuntimeDirs(paths);
 }

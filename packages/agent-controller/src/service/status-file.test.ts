@@ -65,4 +65,13 @@ describe('daemon-status.json（T-SVC6 / D8）', () => {
     writeDaemonStatus({ schemaVersion: 1, state: 'connected' }, file);
     expect(existsSync(`${file}.tmp`)).toBe(false);
   });
+
+  it('自定义路径：只创建目标文件目录，不误建默认 ~/.zag/run', () => {
+    const customDir = join(dir, 'custom', 'deep');
+    const customFile = join(customDir, 'status.json');
+    writeDaemonStatus({ schemaVersion: 1, state: 'connecting' }, customFile);
+    expect(existsSync(customFile)).toBe(true);
+    expect(readDaemonStatus(customFile)?.state).toBe('connecting');
+    expect(existsSync(join(dir, 'custom', 'deep', 'status.json'))).toBe(true);
+  });
 });

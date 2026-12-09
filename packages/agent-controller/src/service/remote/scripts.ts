@@ -10,9 +10,14 @@ export function psQuote(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-/** CMD 双引号包裹并转义内部双引号（用于单个参数）。 */
+/**
+ * CMD 双引号包裹并转义内部双引号（用于单个参数）。
+ *
+ * `%` 在 CMD 命令行会触发环境变量展开（即使位于双引号内）：按 batch 语义双写 `%%`
+ * 作为转义，避免 `name`/`server` 含 `%` 时被展开或注入。
+ */
 export function cmdQuote(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`;
+  return `"${value.replaceAll('%', '%%').replaceAll('"', '""')}"`;
 }
 
 export interface InstallScriptInput {
@@ -50,6 +55,13 @@ const POWERSHELL_INSTALL_NODE = `if (-not (Get-Command node -ErrorAction Silentl
 }`;
 
 const CMD_INSTALL_NODE = 'where node >nul 2>nul || winget install --id OpenJS.NodeJS.LTS --silent --accept-source-agreements --accept-package-agreements';
+
+/**
+ * CMD 形态的入口 JSON 输出（经 node `-e` 执行，`JSON.stringify` 负责反斜杠转义）。
+ * 单测会真实执行该 JS（注入 Windows 路径 env）并断言输出可 `JSON.parse`。
+ */
+export const CMD_ENTRY_JSON_JS =
+  "process.stdout.write('ZAG_ENTRY='+JSON.stringify({node:process.env.ZAG_NODE,entry:process.env.ZAG_NPM_ROOT+'\\\\agent-gear\\\\dist\\\\index.js'}))";
 
 /**
  * 生成 P2a 安装脚本（契约 §3.2，D5/D6）。
@@ -90,7 +102,10 @@ export function buildInstallScript(shell: RemoteShellFamily, input: InstallScrip
       parts.push(
         'npm i -g agent-gear@latest',
         'for /f "delims=" %i in (\'where node\') do @set "ZAG_NODE=%i"',
-        'for /f "delims=" %j in (\'npm root -g\') do @echo ZAG_ENTRY={"node":"%ZAG_NODE%","entry":"%j\\agent-gear\\dist\\index.js"}',
+        'for /f "delims=" %j in (\'npm root -g\') do @set "ZAG_NPM_ROOT=%j"',
+        // 由 node 统一产出 JSON：Windows 反斜杠路径经 JSON.stringify 正确转义
+        // （避免 CMD 内直接拼 `\U` 之类非法 JSON 转义）。
+        `"%ZAG_NODE%" -e "${CMD_ENTRY_JSON_JS}"`,
       );
       return { shell, argv: ['cmd', '/c', parts.join(' && ')] };
     }

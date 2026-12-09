@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileRunner } from '../runner.js';
 import { resolvePaths, type RuntimePaths } from '../paths.js';
+import { ServiceError } from '../errors.js';
 import { buildLaunchdPlist, LAUNCHD_LABEL, LAUNCHD_PLIST_NAME } from '../templates/launchd-plist.js';
 import type { CommandRunner, ServiceAdapter, TemplateInput } from '../types.js';
 
@@ -34,9 +35,9 @@ export function createLaunchdAdapter(options: LaunchdAdapterOptions = {}): Servi
     async register(input: TemplateInput): Promise<void> {
       mkdirSync(dirname(plistPath), { recursive: true });
       writeFileSync(plistPath, buildLaunchdPlist(input), { encoding: 'utf-8', mode: 0o600 });
-      // 幂等替换：先 bootout（忽略失败），再 bootstrap。
+      // 幂等替换：先 bootout（未加载时忽略失败）。
+      // 不在此 bootstrap：立即启动由 start() 负责（--no-start 仅注册）。
       await runner('launchctl', ['bootout', domain]);
-      await runner('launchctl', ['bootstrap', `gui/${uid}`, plistPath]);
     },
 
     async unregister(): Promise<void> {
@@ -45,7 +46,23 @@ export function createLaunchdAdapter(options: LaunchdAdapterOptions = {}): Servi
     },
 
     async start(): Promise<void> {
-      await runner('launchctl', ['kickstart', '-k', domain]);
+      const bootstrap = await runner('launchctl', ['bootstrap', `gui/${uid}`, plistPath]);
+      // 已加载时 bootstrap 返回非 0（service already loaded）：继续 kickstart 幂等重启。
+      if (bootstrap.code !== 0 && !/already loaded|service already loaded|37/i.test(bootstrap.stderr + bootstrap.stdout)) {
+        throw new ServiceError(
+          'SERVICE_START_FAILED',
+          `launchctl bootstrap failed (exit ${bootstrap.code}): ${(bootstrap.stderr || bootstrap.stdout).trim()}`,
+          'Check LaunchAgent plist and user session, then retry.',
+        );
+      }
+      const kickstart = await runner('launchctl', ['kickstart', '-k', domain]);
+      if (kickstart.code !== 0) {
+        throw new ServiceError(
+          'SERVICE_START_FAILED',
+          `launchctl kickstart failed (exit ${kickstart.code}): ${(kickstart.stderr || kickstart.stdout).trim()}`,
+          'Check LaunchAgent plist and user session, then retry.',
+        );
+      }
     },
 
     async stop(): Promise<void> {

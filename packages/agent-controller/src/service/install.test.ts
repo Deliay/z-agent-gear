@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, statSync, writeFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { runServiceInstall, runServiceStatus, runServiceUninstall, type ServiceIO } from './install.js';
+import { runServiceInstall, runServiceLogs, runServiceStatus, runServiceUninstall, type ServiceIO } from './install.js';
 import { resolvePaths } from './paths.js';
 import type { HealthResult } from './health.js';
 import type { ServiceAdapter, TemplateInput } from './types.js';
@@ -164,6 +164,89 @@ describe('service install/uninstall/status 编排（T-SVC5/T-SVC8）', () => {
     } finally {
       child.kill('SIGKILL');
     }
+  });
+
+  it('--no-start：仅注册不启动、不做健康校验', async () => {
+    const { adapter, calls } = fakeAdapter();
+    let healthCalled = false;
+    const code = await runServiceInstall({
+      platform: 'linux',
+      server: 'http://x',
+      key: 'k',
+      entry,
+      adapter,
+      noStart: true,
+      healthCheck: async () => {
+        healthCalled = true;
+        return { ok: true, status: { schemaVersion: 1, state: 'connected' } };
+      },
+      io,
+    });
+    expect(code).toBe(0);
+    expect(calls).toEqual(['register']);
+    expect(healthCalled).toBe(false);
+  });
+
+  it('启动前清理上次残留 daemon-status.json（防假成功）', async () => {
+    const { adapter } = fakeAdapter();
+    mkdirSync(resolvePaths().runDir, { recursive: true });
+    writeFileSync(
+      resolvePaths().statusFile,
+      JSON.stringify({ schemaVersion: 1, state: 'connected', pid: 1 }),
+      'utf-8',
+    );
+    let sawStatusAtHealth = true;
+    const code = await runServiceInstall({
+      platform: 'linux',
+      server: 'http://x',
+      key: 'k',
+      entry,
+      adapter,
+      healthCheck: async () => {
+        sawStatusAtHealth = existsSync(resolvePaths().statusFile);
+        return { ok: true, status: { schemaVersion: 1, state: 'connected' } };
+      },
+      io,
+    });
+    expect(code).toBe(0);
+    expect(sawStatusAtHealth).toBe(false);
+  });
+
+  it('Windows：config.toml 与 launch-hidden.vbs 均执行 icacls 收紧', async () => {
+    const { adapter } = fakeAdapter();
+    const icacls: string[][] = [];
+    const paths = resolvePaths();
+    mkdirSync(paths.runDir, { recursive: true });
+    writeFileSync(paths.windowsWrapperFile, "' wrapper", 'utf-8');
+    const code = await runServiceInstall({
+      platform: 'win32',
+      server: 'http://x',
+      key: 'k',
+      entry,
+      adapter,
+      runner: async (file, args) => {
+        if (file === 'icacls') icacls.push(args);
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      healthCheck: async () => ({ ok: true, status: { schemaVersion: 1, state: 'connected' } }),
+      io,
+    });
+    expect(code).toBe(0);
+    expect(icacls).toHaveLength(2);
+    expect(icacls[0]).toContain(paths.configFile);
+    expect(icacls[1]).toContain(paths.windowsWrapperFile);
+    for (const args of icacls) {
+      expect(args).toContain('/inheritance:r');
+      expect(args).toContain('/grant:r');
+    }
+  });
+
+  it('logs：未安装 → 4（SERVICE_NOT_INSTALLED）', async () => {
+    const { adapter, calls } = fakeAdapter({ installed: false, running: false });
+    const code = await runServiceLogs({ platform: 'linux', adapter, io });
+    expect(code).toBe(4);
+    expect(io.out.join('\n')).toContain('未安装');
+    expect(calls).toEqual([]);
   });
 
   it('uninstall：停进程树/注销/清 PID 与状态、保留配置；未安装幂等成功', async () => {
