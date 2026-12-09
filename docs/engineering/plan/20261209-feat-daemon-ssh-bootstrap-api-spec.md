@@ -1,5 +1,5 @@
 ---
-description: 控制器守护进程管理与 SSH 远程一键引导（#727）API 集成测试 spec——本需求平台后端零增量，被测面为 agent-gear CLI 命令面（contracts/agent-gear-cli.md）+ 既有 controller-api register/heartbeat 协议 + 本机守护/文件系统副作用；覆盖本机 service 生命周期（API-CLI1~9）、SSH 三段引导（API-CLI10~17）、Web 上线检测数据源（API-CLI18）、范围/环境/数据准备/断言/失败判定（可独立执行）
+description: 控制器守护进程管理与 SSH 远程一键引导（#727）API 集成测试 spec——本需求平台后端零增量，被测面为 agent-gear CLI 命令面（contracts/agent-gear-cli.md）+ 既有 controller-api register/heartbeat 协议 + 本机守护/文件系统副作用；覆盖本机 service 生命周期（API-CLI1~9）、SSH 三段引导（API-CLI10~17）、Web 上线检测数据源（API-CLI18）、默认前台零副作用回归（API-CLI19）、范围/环境/数据准备/断言/失败判定（可独立执行）
 type: Permanent
 ---
 
@@ -9,8 +9,9 @@ type: Permanent
 **关联 PRD**: [[../../product/draft/20261209-daemon-ssh-bootstrap.md]]
 **关联实现计划**: [[20261209-feat-daemon-ssh-bootstrap.md]]
 **关联提案**: [[../proposals/20261209-feat-daemon-ssh-bootstrap.md]]
-**Spec 版本**: v1.0
+**Spec 版本**: v1.1
 **创建日期**: 2026-12-09
+**修订记录**: v1.1（2026-12-09，PR #736 返工）——`API-CLI19` 明确守护标记门控（默认前台无 `--service-managed` 不写状态文件/不注入回调）；`API-CLI9` 明确旧 PID 不参与判活/发信号；用例覆盖范围统一为 `API-CLI1~19`。
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261209-daemon-ssh-bootstrap`
 **领域模型影响**: 无（测试规格；被测链路与术语见 `docs/knowledges/domain/30-控制器/00-上下文概览.md` §「守护进程管理与 SSH 一键引导」、`docs/knowledges/domain/01-通用语言-术语表.md`）
@@ -35,14 +36,14 @@ type: Permanent
 | 幂等安装/卸载 | 二次 install / 二次 uninstall / 进程树停止 / 单元清理 | PRD 功能点 1、2 |
 | 健康校验 | `~/.zag/run/daemon-status.json` 状态机（connected / INVALID_KEY / 超时） | PRD 功能点 1、3；提案 §5.1 |
 | 状态与日志 | `service status` 退出码/字段；`service logs [-f]` 增量与轮转 | PRD 功能点 2 |
-| PID 迁移与 name | 新 PID 路径、旧 `tmpdir()` 路径回退清理；`controller.name` 注册生效 | PRD 功能点 1；PR #736 高优意见 |
+| PID 迁移与 name | 新 PID 路径、旧 `tmpdir()` 路径仅 `unlink` 清理（不判活/不发信号）；`controller.name` 注册生效 | PRD 功能点 1；D17；PR #736 高优意见 |
 | SSH 三段引导 | `node dist/index.js ssh-bootstrap <target> ...`（fake `ssh`） | PRD 功能点 3 |
 | 目标白名单/防注入 | target 语法（别名/IPv6/元字符）+ `--` 分隔符 | PRD 功能点 3、4.2 |
 | Key 独立通道 | P2b 独立 `ssh -T` stdin 纯 Key；argv/脚本/日志零 Key | PRD 功能点 3、4.2；验收硬指标 |
 | 远端 shell 形态 | P1 判别 POSIX/CMD/PowerShell → P2a/P2b 形态 | PRD 功能点 3；PR #736 阻塞 2 |
 | 远端错误传播 | 缺 Node / 安装失败 / 配置失败 / 启动失败 / 健康超时 / INVALID_KEY | PRD 功能点 3；提案 §3.3 |
 | Web 上线数据源 | GraphQL `controllers` 按 `keyId` 查 `status`（零后端增量） | PRD 功能点 4 |
-| 既有回归 | 默认前台运行、`register`/`heartbeat`、既有 `acp-real-*`/`tests/api` | PRD §4.3 零回归 |
+| 既有回归 | 默认前台运行（无 `--service-managed`，零状态文件/零新回调）、`register`/`heartbeat`、既有 `acp-real-*`/`tests/api` | PRD §4.3 零回归；D21/API-CLI19 |
 
 ### 1.2 不在本 spec 范围
 
@@ -132,7 +133,7 @@ pnpm --dir tests/api exec vitest run --config vitest.cli.config.ts \
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-CLI1 | install 黄金路径（Linux） | F1~F5：`service install --server $CONTROLLER_API_URL --key-stdin --name 'cli-test'`，stdin = rawKey；fake systemctl 启动守护 | exit 0；`config.toml` 含 `key.value`（= rawKey）、`server.endpoint`、`controller.name='cli-test'`；权限 `0600`，`.zag`/`run`/`logs` 为 `0700`；systemd unit 恰一份，`ExecStart=` 以 `process.execPath` 绝对路径 + `entryAbs` 开头（非裸 `agent-gear`/`node`）、含 `Environment=PATH=`；`run/agent-gear.pid` 存在且 PID 存活；`daemon-status.json` `state='connected'` 且 `endpoint` 正确；stdout/stderr/日志/状态文件**零 rawKey**；linger 提示可见 |
+| API-CLI1 | install 黄金路径（Linux） | F1~F5：`service install --server $CONTROLLER_API_URL --key-stdin --name 'cli-test'`，stdin = rawKey；fake systemctl 启动守护 | exit 0；`config.toml` 含 `key.value`（= rawKey）、`server.endpoint`、`controller.name='cli-test'`；权限 `0600`，`.zag`/`run`/`logs` 为 `0700`；systemd unit 恰一份，`ExecStart=` 以 `process.execPath` 绝对路径 + `entryAbs` 开头（非裸 `agent-gear`/`node`）、以 `--service-managed` 结尾、含 `Environment=PATH=`；`run/agent-gear.pid` 存在且 PID 存活；`daemon-status.json` `state='connected'` 且 `endpoint` 正确；stdout/stderr/日志/状态文件**零 rawKey**；linger 提示可见 |
 | API-CLI2 | 重复 install 幂等 | API-CLI1 后换新 Key/name 再执行一次 install | 第二次 exit 0；旧 PID 已停止（或平滑替换）、新 PID 存活；`agent-gear.service` **恰一份**（无 `.d` 重复/多 unit）；config 被更新为新 Key/name；无重复自启项；`daemon-status.json` 重新 connected |
 | API-CLI3 | 参数与 Key 通道校验 | ① 同时 `--key` 与 `--key-stdin`；② 仅 `--key`（本地一次性）；③ 无 Key 且配置无 Key | ① exit **1**（用法错误）+ 互斥提示，**零副作用**（不写 config/不注册单元）；② exit 0 且 config 落盘，stdout/日志零 Key；③ exit **3**（`CONFIG_WRITE_FAILED`）+ 可行动提示（缺 Key 无法写配置） |
 | API-CLI4 | INVALID_KEY 健康映射 | 用不存在的 Key（`zag_k_1_invalid_xxx`）执行 install；fake systemctl 启动守护 | exit **7**；`daemon-status.json` `state='error'`、`errorCode='INVALID_KEY'`；不得输出「安装成功/已上线」；stderr 含错误码 `INVALID_KEY`；**不得等待 30s 超时**（记录耗时 < 超时） |
@@ -140,7 +141,7 @@ pnpm --dir tests/api exec vitest run --config vitest.cli.config.ts \
 | API-CLI6 | status 矩阵 | ① 未安装时 `service status`；② API-CLI1 后 `service status`；③ 停止守护后 `service status` | ① 非 0（`SERVICE_NOT_INSTALLED`/契约映射）+「未安装」；② exit 0，输出安装态（已注册）、运行态（running）、机制（systemd）、PID、最近连接（connected + 时间点）；③ 非 0，运行态 stopped |
 | API-CLI7 | uninstall 进程树与清理 | API-CLI1 + F8（守护派生 sleep 子进程）→ `service uninstall` → 再执行一次 | exit 0；守护与子进程均被终止（`process.kill(pid,0)` 抛 ESRCH）；unit/`launch-hidden.vbs`（若有）/`run/agent-gear.pid`/`daemon-status.json` 删除；`config.toml` **保留**；第二次 uninstall exit 0 +「未安装」；无残留注册项 |
 | API-CLI8 | logs / logs -f / 轮转 | ① fake `journalctl` 存在：`service logs` 与后台 `service logs -f`；② 从 `PATH` 移除 `journalctl`：向 `logs/agent-gear.log` 写已知行，`service logs`/`-f` 追加新行，再使日志超阈值触发轮转 | ① 调用 `journalctl --user -u agent-gear`（`-f` 透传跟踪），输出可见；② 文件兜底输出既有行；`-f` ≤2s 输出增量；轮转后 `agent-gear.log.1` 存在、`-f` 自动切到新文件；不依赖外部 `tail`；退出/关闭无孤儿进程 |
-| API-CLI9 | PID 迁移与 name 落盘 | F7 写入旧 `tmpdir()/agent-gear.pid`（指向一个与本次无关的存活 dummy 进程）→ install `--name 'named-host'` → 回读 `controllers` | 新 `run/agent-gear.pid` 存在；旧 PID 文件被清理；**无关 dummy 进程仍存活**（旧 PID 绝不用于发信号，D17）；`controllers` 中该 key 对应控制器 `hostname='named-host'`（= name，而非系统 hostname）；配置文件 `controller.name='named-host'`；`service status` 显示新 PID |
+| API-CLI9 | PID 迁移与 name 落盘 | F7 写入旧 `tmpdir()/agent-gear.pid`（指向一个与本次无关的存活 dummy 进程）→ install `--name 'named-host'` → 回读 `controllers` | 新 `run/agent-gear.pid` 存在；旧 PID 文件被清理；**安装未被旧 PID 误判为「已运行」而 exit 1**（`readPid()`/`isRunning()` 只读新路径，D17）；**无关 dummy 进程仍存活**（旧 PID 绝不用于判活/发信号）；`controllers` 中该 key 对应控制器 `hostname='named-host'`（= name，而非系统 hostname）；配置文件 `controller.name='named-host'`；`service status` 显示新 PID 且不以旧 PID 判活 |
 
 ### 4.2 SSH 三段引导（API-CLI10~17）
 
@@ -165,7 +166,7 @@ pnpm --dir tests/api exec vitest run --config vitest.cli.config.ts \
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-CLI19 | 既有前台链路零回归 | ① 默认前台启动 + 注册 + 心跳；② 既有 `acp-real-controller.test.ts` 一条基线；③ 既有 `tests/api` 注册相关用例 | ① 注册/心跳行为与响应逐字不变（无 service 相关副作用、无状态文件写入、无新日志字段）；②/③ 全绿；无「新回调未注入导致事件/退出码变化」 |
+| API-CLI19 | 既有前台链路零回归（守护标记门控） | ① 默认前台启动（**不传 `--service-managed`**）+ 注册 + 心跳；② 与 API-CLI1 生成的 unit 及 T-SVC2 三平台模板断言对照；③ 既有 `acp-real-controller.test.ts` 一条基线 + 既有 `tests/api` 注册相关用例 | ① 注册/心跳行为与响应逐字不变；**临时 HOME 下 `run/daemon-status.json` 不被创建/写入**、无启动日志轮转、无新日志字段、无 `onConnectionStatus` 注入副作用；② 守护启动命令（unit/plist/任务/VBS）**恰含** `--service-managed`（守护模式唯一启用点），默认前台命令零标记；③ 全绿；无「新回调未注入导致事件/退出码变化」 |
 
 `tests/api` 既有全量 + `packages/agent-controller` 全量单测 + `servers/controller-api` 注册单测 + `apps/agent-web` unit/browser 全绿——全绿为零回归证明。
 
@@ -173,12 +174,12 @@ pnpm --dir tests/api exec vitest run --config vitest.cli.config.ts \
 
 1. **退出码/错误码逐字不匹配即失败**：install/status/uninstall/ssh-bootstrap 的退出码与 §3.3 错误码映射任一不符；`INVALID_KEY` 未映射 7 或空等超时；健康超时未映射 6；`SERVICE_NOT_INSTALLED` 语义不符。
 2. **Key 泄露红线即失败**：任何 `fake ssh` 记录的 argv、P1/P2a 脚本正文、CLI stdout/stderr、pino 日志、`config.toml` 之外的本地状态文件（`daemon-status.json`/PID/日志）出现 rawKey；P2b 的 stdin 不是纯 Key；Key 在 P1/P2a 通道出现。命中即输出脱敏后的证据（`keyPrefix` + 命中位置）。
-3. **注册/实例不变量红线即失败**：重复 install 出现第二份 unit/plist/任务或第二个存活实例；uninstall 后仍有存活进程树/注册项；旧 PID 未清理；`ExecStart`/`ProgramArguments` 出现裸 `agent-gear`/`node` 或缺少 PATH；`controller.name` 未生效。
-4. **健康校验红线即失败**：PID 存活但未注册被判成功；`daemon-status.json` 损坏导致崩溃而非降级；状态机把 `error` 当 `connected`。
+3. **注册/实例不变量红线即失败**：重复 install 出现第二份 unit/plist/任务或第二个存活实例；uninstall 后仍有存活进程树/注册项；旧 PID 未清理，或被 `readPid()`/`isRunning()`/`status` 用于判活/发信号（导致误判已运行或误杀 dummy）；`ExecStart`/`ProgramArguments`/任务/VBS 启动命令出现裸 `agent-gear`/`node`、缺少 PATH 或缺少 `--service-managed`；`controller.name` 未生效。
+4. **健康/门控红线即失败**：PID 存活但未注册被判成功；`daemon-status.json` 损坏导致崩溃而非降级；状态机把 `error` 当 `connected`；**默认前台（无 `--service-managed`）出现 `daemon-status.json` 写入、回调注入或启动日志轮转**。
 5. **SSH 协议红线即失败**：三段不是独立调用；缺少 `-T` 或 target 前缺少 `--`；非法 target 仍 spawn `ssh`；CMD 形态使用多行/Bash 专属脚本；P2a 脚本含 Key；阶段错误不终止后续阶段。
 6. **载荷/配置完整性红线即失败**：`config.toml` 缺 key/server/name 或权限非 0600（POSIX）；日志无轮转/`-f` 不切文件；`service logs` 依赖外部 `tail`；`service status` 缺 PID/连接状态。
 7. **超时即失败**：fake 应答/阶段/注册/健康超过用例上限未到达 → 失败并输出 fake 调用序列、CLI stdout/stderr 尾窗、临时 HOME 文件清单（Key 脱敏）、状态文件快照。
-8. **禁止静默跳过**：核心用例（API-CLI1 / CLI2 / CLI4 / CLI7 / CLI10 / CLI11 / CLI13 / CLI15 / CLI18）不允许 skip；非 Linux 环境整组 `describe.skip` 必须输出显式原因；缺 `MONGODB_URI` 仅影响可选 DB 辅助断言，不影响核心用例。
+8. **禁止静默跳过**：核心用例（API-CLI1 / CLI2 / CLI4 / CLI7 / CLI10 / CLI11 / CLI13 / CLI15 / CLI18 / CLI19）不允许 skip；非 Linux 环境整组 `describe.skip` 必须输出显式原因；缺 `MONGODB_URI` 仅影响可选 DB 辅助断言，不影响核心用例。
 9. **假失败甄别**：fake ssh 的 `passthrough` 与 `canned:*` 变体、健康超时用例（API-CLI5）需复跑确认非竞态；与 `tests/e2e`/API 主套件串行执行，禁止并行。
 10. **隔离**：每用例独立 user/key/HOME/fake bin；共享旧 PID 夹具（F7）与进程树（F8）用例结束后强制清理，防跨用例污染。
 11. **失败留证**：输出 fake ssh 调用记录（argv、stdin 长度与脱敏摘要）、CLI 退出码与 stdout/stderr、临时 HOME 下 `config.toml`（值脱敏）/PID/状态/日志尾部、`controllers` 回读快照。
@@ -196,6 +197,7 @@ pnpm --dir tests/api exec vitest run --config vitest.cli.config.ts \
 | §4.1 API-CLI1~9 | 实现计划 §5（T-SVC\*）、§3.2 `install.ts`/`health.ts`/`status-file.ts`/`log-file.ts` |
 | §4.2 API-CLI10~17 | 实现计划 §5（T-SSH\*）、§3.2 `remote/*`、PR #736 阻塞 2 修订 |
 | §4.3 API-CLI18 | 实现计划 D12/F13；PRD 功能点 4 |
+| §4.4 API-CLI19 | 实现计划 D21/R11、§4.1 状态语义回填；T-SVC9 门控 |
 | §5 失败判定 | common-rules「Test Pitfalls」、实现计划 §10 风险 R1~R12 |
 
 ## 7. 相关文档

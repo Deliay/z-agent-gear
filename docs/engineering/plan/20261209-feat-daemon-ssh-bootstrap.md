@@ -1,5 +1,5 @@
 ---
-description: 控制器守护进程管理与 SSH 远程一键引导（Issue #727）实现计划——contract（agent-gear CLI 命令面 + 脱敏名单增量）、agent-controller service/ssh-bootstrap 三平台守护注册与三段远端引导、agent-web 接入引导弹窗与上线指示器；平台后端零改动、数据库零迁移；含 F1~F26 代码事实核对、D1~D20 计划期裁决、T-SVC/T-SSH/T-SEC/T-WEB/API-CLI 测试矩阵、上线单与验收 checklist
+description: 控制器守护进程管理与 SSH 远程一键引导（Issue #727）实现计划——contract（agent-gear CLI 命令面 + 脱敏名单增量）、agent-controller service/ssh-bootstrap 三平台守护注册与三段远端引导、agent-web 接入引导弹窗与上线指示器；平台后端零改动、数据库零迁移；含 F1~F26 代码事实核对、D1~D21 计划期裁决、T-SVC/T-SSH/T-SEC/T-WEB/API-CLI1~19 测试矩阵、上线单与验收 checklist
 type: Permanent
 ---
 
@@ -9,8 +9,9 @@ type: Permanent
 **关联提案**: [[../proposals/20261209-feat-daemon-ssh-bootstrap.md]]
 **关联 PRD**: [[../../product/draft/20261209-daemon-ssh-bootstrap.md]]
 **关联 Issue**: Deliay/z-agent-gear#727（父方案 #718 Phase 3 / P2-7，参考调研 #616）
-**计划版本**: v1.0
+**计划版本**: v1.1
 **创建日期**: 2026-12-09
+**修订记录**: v1.1（2026-12-09，PR #736 返工）——① 守护启动改为内部隐藏参数 `--service-managed` 门控（D21），对齐 `API-CLI19` 默认前台零副作用；② 旧 PID 改为仅 `unlink` 清理、`readPid()`/`isRunning()` 不回退旧路径（D17）；③ `errors.ts` 补齐 `NODE_MISSING=2`；④ 测试矩阵与验收 checklist 覆盖 `API-CLI1~19`。
 **feat-branch**: `feature/20261209-daemon-ssh-bootstrap`
 **领域模型影响**: 上游提案节点已同步 `docs/knowledges/domain/30-控制器/00-上下文概览.md`（守护进程管理与 SSH 一键引导小节、CLI 契约行、口径陷阱 10）、`docs/knowledges/domain/01-通用语言-术语表.md`（守护进程安装 / SSH 一键引导）与 `docs/knowledges/domain/02-上下文地图.md`（§3.5 本地控制器升级口径注记）；**不新增聚合、不修改既有字段与状态机**，`30-控制器/01-聚合与实体.md`、`00-领域模型库-索引.md` 无增删。本计划无新增领域事实；实现期发现代码事实与领域模型不一致时按 §4.2 回写清单以代码为准修正。
 
@@ -73,7 +74,7 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `contracts/agent-gear-cli.md` | 新增 | CLI 命令面唯一契约：① 全局约定（Node ≥20、平台矩阵、退出码 0~7 与错误码表、stdout 人读/pino stderr 机器可读分离、**Key 零 argv/零日志纪律**）；② `service install` 参数表（`--server`/`--key`/`--key-stdin`/`--name`/`--no-start`）、稳定入口落定与绝对路径口径、幂等语义、健康校验状态机；③ `service uninstall`（进程树停止、单元/包装清理、配置保留、幂等）；④ `service status`（安装态/运行态/机制/PID/最近连接 + 退出码）；⑤ `service logs [-f]`（三平台取源与内置跟踪、滚动切换）；⑥ `ssh-bootstrap <target> [--port] [--identity] --server ... [--key\|--key-stdin] [--name] [--install-node]`、目标语法白名单（别名/IPv6/首字符约束）、三段协议表（P1/P2a/P2b 通道与输入输出）、失败阶段与退出码；⑦ 本机状态文件路径与一阶字段（`run/agent-gear.pid`、`run/daemon-status.json`、`logs/agent-gear.log`、Windows `run/launch-hidden.vbs`）。行文风格对齐 `contracts/agent-controller-websocket.md`（表格 + Payload/语义说明），不写实现步骤 | 提案 §3.1/§3.2/§3.3/§4.3；PR #736 评审阻塞 1/2/3 的收敛口径 |
+| `contracts/agent-gear-cli.md` | 新增 | CLI 命令面唯一契约：① 全局约定（Node ≥20、平台矩阵、退出码 0~7 与错误码表、stdout 人读/pino stderr 机器可读分离、**Key 零 argv/零日志纪律**）；② `service install` 参数表（`--server`/`--key`/`--key-stdin`/`--name`/`--no-start`）、稳定入口落定与绝对路径口径、幂等语义、健康校验状态机；③ `service uninstall`（进程树停止、单元/包装清理、配置保留、幂等）；④ `service status`（安装态/运行态/机制/PID/最近连接 + 退出码）；⑤ `service logs [-f]`（三平台取源与内置跟踪、滚动切换）；⑥ `ssh-bootstrap <target> [--port] [--identity] --server ... [--key\|--key-stdin] [--name] [--install-node]`、目标语法白名单（别名/IPv6/首字符约束）、三段协议表（P1/P2a/P2b 通道与输入输出）、失败阶段与退出码；⑦ 本机状态文件路径与一阶字段（`run/agent-gear.pid`、`run/daemon-status.json`、`logs/agent-gear.log`、Windows `run/launch-hidden.vbs`）；⑧ **内部隐藏参数 `--service-managed`**（非用户面，仅由三平台守护模板注入；语义为「守护托管启动」：注入连接状态回调 + 启动前日志轮转，默认前台不注入）。行文风格对齐 `contracts/agent-controller-websocket.md`（表格 + Payload/语义说明），不写实现步骤 | 提案 §3.1/§3.2/§3.3/§4.3；PR #736 评审阻塞 1/2/3 的收敛口径 |
 | `contracts/observability.md` | 修改 | §6.1 `REDACT_PATHS` 增 `key`、`controllerKey`、`resumeToken`、`*.key`、`*.controllerKey`、`*.resumeToken`（精确路径，**禁止裸 `*.value`**，避免误伤计费/计量日志）；同步 §6.3 注记「agent-gear Key/resumeToken 由此名单纵深防御，CLI 侧不落字段纪律独立成立」 | 提案 §5.4 / D12；PR #736 高优意见 |
 | `contracts/agent-controller.graphql` | 零改动 | `controllers`（含 `keyId`/`status`/`hostname`）与 `controllerKeys` 既有字段完全满足 Web 上线检测；`createControllerKey`/`regenerateControllerKey` 沿用 | 提案 §3.4（零增量复用） |
 | `contracts/agent-controller-websocket.md` | 零改动 | `register`/`registered`/`error`/`heartbeat` 语义不变；健康校验不新增线上事件，事实源为本地状态文件 | 提案 §3.3/§3.4 |
@@ -89,8 +90,8 @@ flowchart TD
 |---|---|---|---|
 | `src/service/paths.ts` | 新增 | 统一路径解析（按调用时 `homedir()` 计算，便于测试注入临时 HOME）：`zagDir`、`configFile`、`runDir`（`0700`）、`logsDir`（`0700`）、`pidFile`（`run/agent-gear.pid`）、`legacyPidFile`（`tmpdir()/agent-gear.pid`）、`statusFile`（`run/daemon-status.json`）、`windowsWrapperFile`（`run/launch-hidden.vbs`）、`logFile`（`logs/agent-gear.log`）；`ensureRuntimeDirs()` 幂等创建 | 提案 §4.3；F2/F22/F23 |
 | `src/config.ts` | 修改 | 改用 `paths.ts` 的懒解析路径；新增 `saveControllerNameToConfig(name)`；`writeConfig` 写入后调用 `permissions.enforceConfigPermissions()`；保留 CLI > env > file 优先级与既有 getter（零行为变化） | 提案 §3.1.1/§4.3；F3/F4 |
-| `src/daemon.ts` | 修改 | PID 读写迁至 `run/agent-gear.pid`（目录 `0700`）；读取时新路径缺失回退 `legacyPidFile` 并**就地清理旧文件**；`removePid()` 同时清理旧路径；导出 `getPidFilePath()` 供 status/health 使用 | 提案 §4.3；F2 |
-| `src/index.ts` | 修改 | ① 注册 `service` / `ssh-bootstrap` 子命令（`commands/service.ts`、`commands/ssh-bootstrap.ts`）；② 控制器名解析改为 `--name > getControllerNameFromConfig() > hostname()`，`--name` 存在时 `saveControllerNameToConfig`；③ 本地模式（非 cloud-host）启动前注入 daemon 状态写入回调（见 `socketio-client.ts`）；④ 既有默认前台运行、`mcp-proxy`/`mcp`/`harness`/`github-token` 行为逐字不变 | 提案 §3.1.1/§4.3；F1/F3/F7 |
+| `src/daemon.ts` | 修改 | PID 读写迁至 `run/agent-gear.pid`（目录 `0700`）；**`readPid()`/`isRunning()` 只读新路径，绝不回退 `legacyPidFile`**（避免读取旧 `/tmp` PID 中无关存活进程而误判「已运行」）；导出 `cleanupLegacyPidFile()`，仅对 `legacyPidFile` 执行 `unlink`（不解析、不判活、不发信号），在 `writePid()`/`removePid()`/`service install`/`service uninstall` 中调用；导出 `getPidFilePath()` 供 status/health 使用 | 提案 §4.3；F2；D17；PR #736 返工阻塞 2 |
+| `src/index.ts` | 修改 | ① 注册 `service` / `ssh-bootstrap` 子命令（`commands/service.ts`、`commands/ssh-bootstrap.ts`）；② 控制器名解析改为 `--name > getControllerNameFromConfig() > hostname()`，`--name` 存在时 `saveControllerNameToConfig`；③ **仅当显式传入内部隐藏参数 `--service-managed`（由三平台守护模板注入）时**，启动前执行日志轮转并注入 daemon 状态写入回调（见 `socketio-client.ts`）；默认前台运行（含 cloud-host）不注入回调、不写状态文件、不轮转日志；④ 既有默认前台运行、`mcp-proxy`/`mcp`/`harness`/`github-token` 行为逐字不变 | 提案 §3.1.1/§4.3；F1/F3/F7；D2/D21；PR #736 返工阻塞 1 |
 | `src/socketio-client.ts` | 修改 | `ConnectToServerOptions` 增可选 `onConnectionStatus?(status: DaemonConnectionStatus): void`；在 `connect`（connecting）、`registered`（connected）、`error`（error + `code`）、`disconnect`（disconnected）生命周期调用；**必须在既有 `process.exit` 之前调用**（INVALID_KEY / VERSION_MISMATCH 分支），未注入时零行为变化 | 提案 §5.1；F7/F8/F9 |
 | `src/service/status-file.ts` | 新增 | `daemon-status.json` 读写：原子写（临时文件 + rename）、`schemaVersion:1`、`{state: 'connecting'\|'connected'\|'disconnected'\|'error', errorCode?, endpoint?, platform?, pid?, connectedAt?, lastHeartbeatAt?, updatedAt}`；读取容忍缺失/损坏（返回 null，不抛）；**`error` 为终态，后续 `disconnect` 不得覆盖为 `disconnected`（防 install 读取竞态），下一次 `connect` 才重置为 `connecting`** | 提案 §3.3/§4.3；D8 |
 | `src/service/health.ts` | 新增 | 健康校验状态机：先做 PID 前置快检，再按常量间隔轮询状态文件；`connected` → 0；`error + INVALID_KEY` → 7；`error + VERSION_MISMATCH` → 2；超时（默认 30s）→ `HEALTH_CHECK_TIMEOUT`（6）；**不以 PID 存活作为健康判据** | 提案 §5.1；F12 |
@@ -98,7 +99,7 @@ flowchart TD
 | `src/service/entry.ts` | 新增 | 稳定入口解析：`realpath(process.argv[1])`；命中 `_npx/` 或非持久位置 → 优先 `npm i -g agent-gear@latest` 并解析全局入口，失败回落 `npm install --prefix ~/.zag/app agent-gear@latest`；返回 `{nodePath: process.execPath, entryPath, pathEnv}`；源码/dev 模式（`.ts`）回落同包 `dist/index.js`，缺失给出可行动错误；**守护执行体恒为绝对路径，禁裸命令名** | 提案 §5.1 / D13；F10 |
 | `src/service/log-file.ts` | 新增 | 启动时按大小轮转（默认 10MB，保留 3 份 `.1`~`.3`）；跨平台增量跟踪（记住 offset、轮转后自动重开新文件）；不依赖外部 `tail` | 提案 §5.4 / D11；F6 |
 | `src/service/process-tree.ts` | 新增 | 停止进程树：Windows `taskkill /PID <pid> /T /F`，POSIX 进程组 `SIGTERM` → 等待 → `SIGKILL`（复用 `index.ts`/`socketio-client.ts`/`acp/spawner.ts` 既有语义，收敛为单一实现，不改既有调用点） | 提案 §3.1.2；F26 |
-| `src/service/errors.ts` | 新增 | `ServiceError`（`code` + `exitCode`）与错误码常量表：`UNSUPPORTED_PLATFORM`/`NODE_VERSION_TOO_LOW`=2、`CONFIG_WRITE_FAILED`/`SERVICE_INSTALL_FAILED`/`SERVICE_START_FAILED`=3、`SERVICE_NOT_INSTALLED`=4、`SSH_CONNECT_FAILED`/`SSH_TARGET_INVALID`/`REMOTE_OS_UNSUPPORTED`/`REMOTE_INSTALL_FAILED`=5、`HEALTH_CHECK_TIMEOUT`=6、`INVALID_KEY`=7；**与既有运行时 `exit-codes.ts`（0/1/42）物理分离** | 提案 §3.3；F11 |
+| `src/service/errors.ts` | 新增 | `ServiceError`（`code` + `exitCode`）与错误码常量表：`UNSUPPORTED_PLATFORM`/`NODE_MISSING`/`NODE_VERSION_TOO_LOW`=2、`CONFIG_WRITE_FAILED`/`SERVICE_INSTALL_FAILED`/`SERVICE_START_FAILED`=3、`SERVICE_NOT_INSTALLED`=4、`SSH_CONNECT_FAILED`/`SSH_TARGET_INVALID`/`REMOTE_OS_UNSUPPORTED`/`REMOTE_INSTALL_FAILED`=5、`HEALTH_CHECK_TIMEOUT`=6、`INVALID_KEY`=7；**与既有运行时 `exit-codes.ts`（0/1/42）物理分离** | 提案 §3.3；F11 |
 | `src/service/types.ts` | 新增 | 适配器接口 `ServiceAdapter { kind; register; unregister; query; start; stop }`、`TemplateInput`、`ProbeResult`、`RemoteShellFamily` 等共享类型 | 提案 §2.3/§5.2 |
 
 **service 子命令（Phase 2）**
@@ -106,12 +107,12 @@ flowchart TD
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
 | `src/commands/service.ts` | 新增 | commander 命令族：`service install/uninstall/status/logs`；参数互斥校验（`--key` 与 `--key-stdin` 同时出现 → 用法错误退出 1；两者皆缺且配置无 Key → `CONFIG_WRITE_FAILED` 3）；`--key-stdin` 一次性读 stdin、不打印；调用 `service/install.ts`；用户可见结果走 stdout，错误码/细节走 pino stderr | 提案 §3.1.1~§3.1.4；D19 |
-| `src/service/templates/systemd-unit.ts` | 新增 | 纯函数生成 unit：`ExecStart=<nodeAbs> <entryAbs>`、`Environment=PATH=<nodeDir:globalBin:基础路径>`、`Restart=always`、`RestartSec=5`、`WantedBy=default.target`；逐字可断言 | 提案 §3.2 |
-| `src/service/templates/launchd-plist.ts` | 新增 | 纯函数生成 `com.zeroash.agent-gear.plist`：`ProgramArguments=[nodeAbs, entryAbs]`、`EnvironmentVariables.PATH`、`KeepAlive=true`、`RunAtLoad=true`、`StandardOutPath/StandardErrorPath=logs/agent-gear.log` | 提案 §3.2 |
-| `src/service/templates/task-scheduler-xml.ts` | 新增 | 纯函数生成计划任务 XML：`AtLogOn`、`RestartCount/RestartInterval`、动作 `wscript //B //Nologo <wrapper>`；转义所有 XML 特殊字符 | 提案 §3.2/§5.3 |
-| `src/service/templates/launch-hidden-vbs.ts` | 新增 | 纯函数生成 `launch-hidden.vbs`：内嵌 `nodeAbs`、`entryAbs`、`logFileAbs`，以隐藏窗口启动并 `>> log 2>&1`；路径引号/转义正确 | 提案 §3.2/§5.3 |
+| `src/service/templates/systemd-unit.ts` | 新增 | 纯函数生成 unit：`ExecStart=<nodeAbs> <entryAbs> --service-managed`、`Environment=PATH=<nodeDir:globalBin:基础路径>`、`Restart=always`、`RestartSec=5`、`WantedBy=default.target`；逐字可断言 | 提案 §3.2；D21 |
+| `src/service/templates/launchd-plist.ts` | 新增 | 纯函数生成 `com.zeroash.agent-gear.plist`：`ProgramArguments=[nodeAbs, entryAbs, --service-managed]`、`EnvironmentVariables.PATH`、`KeepAlive=true`、`RunAtLoad=true`、`StandardOutPath/StandardErrorPath=logs/agent-gear.log` | 提案 §3.2；D21 |
+| `src/service/templates/task-scheduler-xml.ts` | 新增 | 纯函数生成计划任务 XML：`AtLogOn`、`RestartCount/RestartInterval`、动作 `wscript //B //Nologo <wrapper>`（wrapper 内启动命令追加 `--service-managed`）；转义所有 XML 特殊字符 | 提案 §3.2/§5.3；D21 |
+| `src/service/templates/launch-hidden-vbs.ts` | 新增 | 纯函数生成 `launch-hidden.vbs`：内嵌 `nodeAbs`、`entryAbs`、`logFileAbs`，以隐藏窗口执行 `<nodeAbs> <entryAbs> --service-managed` 并 `>> log 2>&1`；路径引号/转义正确 | 提案 §3.2/§5.3；D21 |
 | `src/service/adapters/{systemd,launchd,task-scheduler}.ts` + `index.ts` | 新增 | 三平台适配器：注册/注销/查询/启动/停止；命令一律 `execFile` 参数数组；可注入 runner（单测假命令）；Linux linger 检测（`loginctl show-user`）与提示 | 提案 §5.2；F28 |
-| `src/service/install.ts` | 新增 | 编排：平台校验 → 入口落定 → 写配置 + 权限 + name → 已注册则先停旧（进程树）→ 覆盖注册 → 启动（`--no-start` 跳过）→ 健康校验 → 平台提示（linger / Windows 注销保活）；uninstall：进程树停止 → 注销/删除单元与包装 → 清 PID/状态 → 保留配置；status：安装态/运行态/机制/PID/最近连接 + 退出码；logs：取源（Linux journalctl 优先，macOS/Windows 文件）与 `-f` 跟踪 | 提案 §3.1/§5.1；D1/D10 |
+| `src/service/install.ts` | 新增 | 编排：平台校验 → 入口落定 → 写配置 + 权限 + name → 已注册则先停旧（进程树）→ 清理旧 `/tmp` PID（`cleanupLegacyPidFile()`，仅 unlink）→ 覆盖注册（三平台模板启动命令统一追加 `--service-managed`）→ 启动（`--no-start` 跳过）→ 健康校验 → 平台提示（linger / Windows 注销保活）；uninstall：进程树停止 → 注销/删除单元与包装 → 清 PID/状态 + `cleanupLegacyPidFile()` → 保留配置；status：安装态/运行态/机制/PID/最近连接 + 退出码；logs：取源（Linux journalctl 优先，macOS/Windows 文件）与 `-f` 跟踪 | 提案 §3.1/§5.1；D1/D10/D21 |
 | `src/service/remote/target.ts` | 新增 | `[user@]host` 解析与白名单：`user` 首字符 `[A-Za-z0-9]`、字符集 `[A-Za-z0-9._-]`；`host` 字符集 `[A-Za-z0-9._:-]` 或 `[...]` IPv6；支持无 `@` 的 SSH Config 别名；**拒绝一切 shell 元字符与首字符 `-`**；返回用于 `ssh` 的原始 target 与展示名 | 提案 §3.1.5 / D5 修订；PR #736 中优意见 |
 | `src/service/remote/probe.ts` | 新增 | P1 多形态探针：最多 3 次独立 `ssh -T` 调用（`uname -s` → `cmd /c ver` → `powershell -NoProfile -NonInteractive` 单表达式）判别 `POSIX/CMD/PowerShell`；随后采集 Node 版本/包管理器/已安装状态；输出结构化 `ProbeResult`；解析失败/超时给 `REMOTE_OS_UNSUPPORTED` | 提案 §3.1.5/§5.5；D7 |
 | `src/service/remote/scripts.ts` | 新增 | P2a 安装脚本装配（POSIX sh / PowerShell / CMD 单行）与严格转义（POSIX 单引号、PowerShell 单引号双写、CMD 引号规则）；`--install-node` 分支；输出稳定入口 JSON 标记（`ZAG_ENTRY={"node":...,"entry":...}`）；脚本**零敏感信息** | 提案 §3.1.5/§5.5；D5/D6 |
@@ -176,11 +177,13 @@ flowchart TD
 | 文件/项 | 改动 | 内容 | 依据 |
 |---|---|---|---|
 | `packages/agent-controller/src/service/**/*.test.ts` | 新增 | T-SVC\*：入口解析（npx/全局/受管/源码回落）、模板逐字、权限参数、适配器幂等、PID 迁移、配置/name、健康状态机、日志滚动/跟踪、进程树、uninstall | 提案 §9；§5 |
+| `packages/agent-controller/src/index.service-managed.test.ts` | 新增 | T-SVC9：`--service-managed` 门控——默认前台不写状态文件/不注入回调；带标记注入回调并执行启动前轮转 | D21；API-CLI19 |
 | `packages/agent-controller/src/service/remote/*.test.ts`、`src/commands/ssh-bootstrap.test.ts` | 新增 | T-SSH\*：target 白名单（别名/IPv6/注入拒绝）、P1 三形态、P2a 脚本转义/`--install-node`、P2b Key 通道、错误映射 | 提案 §9；§5 |
-| `packages/agent-controller/src/config.test.ts`、`src/daemon.test.ts` | 新增 | 配置写入权限/name 优先级；PID 新路径 + 旧路径回退清理 | F2/F3 |
+| `packages/agent-controller/src/config.test.ts`、`src/daemon.test.ts` | 新增 | 配置写入权限/name 优先级；PID 新路径读写、旧路径仅 `unlink` 清理（不回退判活/不发信号） | F2/F3；D17 |
 | `tests/api/src/controller-api/agent-gear-service-cli.test.ts` | 新增 | API-CLI1~9（本机守护生命周期）——范围/环境/数据/断言/失败判定见独立 spec | 独立 spec |
 | `tests/api/src/controller-api/agent-gear-ssh-bootstrap.test.ts` | 新增 | API-CLI10~17（三段远端引导） | 独立 spec |
 | `tests/api/src/controller-api/agent-gear-web-online.test.ts` | 新增 | API-CLI18（`controllers` 上线检测数据源复用） | 独立 spec |
+| `tests/api/src/controller-api/agent-gear-foreground-regression.test.ts` | 新增 | API-CLI19（默认前台零副作用回归：无 `--service-managed` 不写状态文件/不注入回调；含既有注册心跳基线） | 独立 spec |
 | `tests/api/src/controller-api/support/agent-gear-cli.ts` | 新增 | 测试基建：临时 HOME、fake bin（`systemctl`/`loginctl`/`journalctl`/`ssh`）、CLI spawn、事件记录、清理 | api-spec §2.3 |
 | `tests/api/src/controller-api/support/agent-gear-*` fixtures | 新增 | 假远端 shell 输出、入口 JSON、错误注入 | api-spec §3 |
 | `tests/e2e` | **零新增** | OS 守护安装/SSH 真机依赖 systemd/launchd/任务计划，无法在 CI 确定性复现；以 Linux 集成（API-CLI）+ 三平台人工验收矩阵替代，避免昂贵且不稳定的 E2E | frontend-testing-architecture L4 精简口径 |
@@ -194,14 +197,14 @@ flowchart TD
 
 - **红（先写测试）落点**：
   - **Phase 0**：`service/contract.test.ts`——契约文件未落即红（退出码/错误码/状态取值/目标正则逐字缺失）。同时确认 `agent-controller.graphql`/`agent-controller-websocket.md` 零变更（diff 为空的守卫）。
-  - **Phase 1**：`entry.test.ts`（`_npx/` 触发全局安装、失败回落受管、ExecStart 绝对路径）、`permissions.test.ts`（`icacls /inheritance:r` + 仅当前用户；POSIX 0600/0700）、`daemon.test.ts`（新路径读写、旧路径回退与清理）、`config.test.ts`（`saveControllerNameToConfig` 与优先级）、`health.test.ts`（connected→0 / INVALID_KEY→7 / VERSION_MISMATCH→2 / 超时→6，PID 存活不冒充健康）、`log-file.test.ts`（轮转与跟踪切文件）、`status-file.test.ts`（原子写/损坏容忍）。
-  - **Phase 2**：`templates/*.test.ts` 逐字断言（`Restart=always`/`RestartSec=5`/`KeepAlive`/`RunAtLoad`/`AtLogOn`/失败重启/隐藏包装/日志路径/PATH/node+入口绝对路径）、`adapters/*.test.ts`（假命令注入：幂等注册、先停后起、查询态、linger 提示）、`install.test.ts`（重复 install 仅一份单元、uninstall 停整树/清包装/保留配置/幂等）、`logs` 跟踪。
+  - **Phase 1**：`entry.test.ts`（`_npx/` 触发全局安装、失败回落受管、ExecStart 绝对路径）、`permissions.test.ts`（`icacls /inheritance:r` + 仅当前用户；POSIX 0600/0700）、`daemon.test.ts`（新路径读写、旧路径仅 `unlink` 清理、旧路径写入存活无关 PID 时 `isRunning()` 仍为 false 且 dummy 存活）、`config.test.ts`（`saveControllerNameToConfig` 与优先级）、`health.test.ts`（connected→0 / INVALID_KEY→7 / VERSION_MISMATCH→2 / 超时→6，PID 存活不冒充健康）、`log-file.test.ts`（轮转与跟踪切文件）、`status-file.test.ts`（原子写/损坏容忍）。
+  - **Phase 2**：`templates/*.test.ts` 逐字断言（`Restart=always`/`RestartSec=5`/`KeepAlive`/`RunAtLoad`/`AtLogOn`/失败重启/隐藏包装/日志路径/PATH/node+入口绝对路径/**启动命令末尾 `--service-managed`**）、`adapters/*.test.ts`（假命令注入：幂等注册、先停后起、查询态、linger 提示）、`install.test.ts`（重复 install 仅一份单元、uninstall 停整树/清包装/保留配置/幂等、旧 PID 仅清理）、`index.service-managed.test.ts`（无标记默认前台不写 `daemon-status.json`/不注入回调；带标记注入回调并执行启动前轮转）、`logs` 跟踪。
   - **Phase 3**：`target.test.ts`（首字符约束、别名、IPv6、`-oProxyCommand`/`;`/空格/首 `-` 拒绝）、`probe.test.ts`（POSIX/CMD/PowerShell 逐层判别、不支持/超时）、`scripts.test.ts`（三形态装配、PowerShell 单引号双写、POSIX 转义、`--install-node` 分支、脚本零 Key）、`transport.test.ts`（每次独立调用、`-T`、`--` 分隔、P2b stdin 纯 Key、P1/P2a argv/正文零 Key）、`ssh-bootstrap.test.ts`（阶段化错误与退出码）。
   - **Phase 4**：`REDACT_PATHS` 单测（`key`/`controllerKey`/`resumeToken` 精确路径命中、计费 `credits`/`value` 不误伤）+ `T-OBS8` 单源与 5 副本全等（`sync --check`）。
   - **Phase 5**：`command-template.test.ts`（各 shell 文案逐字、无 Bash 专属语法、掩码）、`ControllerInstallGuideDialog.test.tsx`（复制遮罩/状态流转/前置提示）、`useControllerOnlineStatus.test.tsx`（轮询生命周期）、`*.browser.test.tsx`（溢出与真实交互）。
 - **绿（最小实现）**：仅写通过当前测试的代码，不预测未来测试（如先做 POSIX 模板与适配器，再补 Windows/macOS 模板；先做 connected/INVALID_KEY/超时三分支，再补 VERSION_MISMATCH）。
 - **重构**：全绿后收敛单一来源——路径统一 `paths.ts`；外部命令统一 `execFile` 参数数组（禁 `shell:true`）；错误码/退出码统一 `errors.ts`；三平台模板纯函数共享 `TemplateInput`；P2a 转义函数单源；前端命令构建器单源；**RED 状态不重构**。
-- **状态语义回填**：`index.ts` 默认前台模式与 `socketio-client.ts` 既有事件/退出码行为不得变化；新增回调默认不注入，存量单测（`socketio-client.test.ts` 等）逐字回归。
+- **状态语义回填**：`index.ts` 默认前台模式与 `socketio-client.ts` 既有事件/退出码行为不得变化。**门控口径**：仅三平台模板注入内部隐藏参数 `--service-managed` 时，`index.ts` 才注入 `onConnectionStatus` 并执行启动前日志轮转；无该参数（默认前台 / cloud-host / 手动调试）不注入回调、不写 `daemon-status.json`、不轮转日志。存量单测（`socketio-client.test.ts` 等）逐字回归，新增 `index.service-managed.test.ts` 断言两种启动形态的副作用差异。
 
 ### 4.2 DDD 领域模型落点（Domain Model Sync）
 
@@ -224,14 +227,15 @@ flowchart TD
 | 层 | 用例 ID | 覆盖行为 | 断言要点 |
 |---|---|---|---|
 | 契约 | T-SVC0 | 契约双写守卫 | 退出码/错误码/状态取值/目标正则/平台标签与 `contracts/agent-gear-cli.md` 逐字同现；GraphQL/WS 契约零 diff |
-| 单测（入口） | T-SVC1 | 稳定入口解析 | `_npx/` 临时路径 → 触发全局安装并解析绝对入口；全局失败 → `~/.zag/app` 受管；源码模式回落 `dist/index.js`；ExecStart/ProgramArguments 恒为 `nodeAbs + entryAbs`；PATH 显式注入 |
-| 单测（模板） | T-SVC2 | 三平台模板 | systemd：`Restart=always`/`RestartSec=5`/`WantedBy`/PATH；launchd：`KeepAlive`/`RunAtLoad`/`StandardOutPath`；Task XML：`AtLogOn`/失败重启/`wscript //B //Nologo`；VBS 路径转义与日志重定向；逐字断言 |
+| 单测（入口） | T-SVC1 | 稳定入口解析 | `_npx/` 临时路径 → 触发全局安装并解析绝对入口；全局失败 → `~/.zag/app` 受管；源码模式回落 `dist/index.js`；`ExecStart`/`ProgramArguments` 恒为 `nodeAbs + entryAbs + --service-managed`；PATH 显式注入 |
+| 单测（模板） | T-SVC2 | 三平台模板 | systemd：`Restart=always`/`RestartSec=5`/`WantedBy`/PATH/`ExecStart` 末尾 `--service-managed`；launchd：`KeepAlive`/`RunAtLoad`/`StandardOutPath`/`ProgramArguments` 含 `--service-managed`；Task XML：`AtLogOn`/失败重启/`wscript //B //Nologo`/VBS 启动命令含 `--service-managed`；VBS 路径转义与日志重定向；逐字断言 |
 | 单测（权限） | T-SVC3 | 配置与包装权限 | POSIX `config.toml` 0600、`.zag`/`run`/`logs` 0700；Windows `icacls /inheritance:r /grant:r <user>:F` 同时覆盖 config 与 `launch-hidden.vbs`；命令无 `shell:true` |
 | 单测（适配器） | T-SVC4 | 注册幂等 | 注入假 runner：重复 install 仅一份注册、先停旧再覆盖、query 安装态/运行态正确；linger 未开提示不阻断 |
-| 单测（PID/配置） | T-SVC5 | PID 迁移与 name | 新路径 `~/.zag/run/agent-gear.pid` 读写；旧 `tmpdir()` PID 回退读取并清理；install/uninstall 清理旧路径；`--name > 配置 > hostname()`，`--name` 落盘 |
+| 单测（PID/配置） | T-SVC5 | PID 迁移与 name | 新路径 `~/.zag/run/agent-gear.pid` 读写；`readPid()`/`isRunning()` **不回退**旧 `tmpdir()` PID；旧文件仅 `unlink` 清理；旧路径写入无关存活 dummy PID 时 install 仍成功且 dummy 存活；install/uninstall 清理旧路径；`--name > 配置 > hostname()`，`--name` 落盘 |
 | 单测（健康） | T-SVC6 | 健康状态机 | `connected`→0；`INVALID_KEY`→7；`VERSION_MISMATCH`→2；超时→6；PID 存活但未注册不得判健康；错误码先于超时返回；**`error` 终态不被随后 `disconnect` 覆盖** |
 | 单测（日志） | T-SVC7 | 滚动与跟踪 | 启动时超阈值轮转 `.1`~`.3`、保留上限；`logs -f` 增量输出、轮转后自动切新文件；Linux journalctl 缺失回落文件 |
 | 单测（卸载） | T-SVC8 | 进程树与清理 | uninstall 停整棵进程树（含子进程）、删单元/plist/任务/VBS、清 PID/状态、保留 config；未安装执行成功且提示「未安装」；重复 uninstall 幂等 |
+| 单测（守护标记） | T-SVC9 | `--service-managed` 门控 | 无标记默认前台：不注入 `onConnectionStatus`、不写 `daemon-status.json`、不轮转日志；带标记：注入回调并执行启动前轮转；两种形态既有事件/退出码不变 |
 | 单测（目标） | T-SSH1 | target 白名单 | 合法：`user@host`、`my-dev-box`、`user@[2001:db8::1]`；非法：首字符 `-`、分号/竖线/空格/`$()`/反引号、`-oProxyCommand=` → `SSH_TARGET_INVALID` 且不 spawn ssh |
 | 单测（探针） | T-SSH2 | P1 多形态 | POSIX/CMD/PowerShell 逐层判别；均失败 → `REMOTE_OS_UNSUPPORTED`；Node 缺失/过低 → `NODE_MISSING`/`NODE_VERSION_TOO_LOW`；探针输出解析容错 |
 | 单测（脚本） | T-SSH3 | P2a 装配与转义 | 三形态脚本逐字；server/name 含引号/`$()`/反斜杠安全转义，无命令拼接；`--install-node` 分支存在且失败给官方指引；脚本正文零 Key |
@@ -243,7 +247,7 @@ flowchart TD
 | 前端（unit） | T-WEB3~4 | 弹窗交互 | 生成/重置后打开；复制写完整命令后展示层掩码、再次复制仍完整；前置提示可见；`WAITING→ONLINE` 状态流转且终态停轮询 |
 | 前端（unit） | T-WEB5 | 轮询生命周期 | 仅弹窗开启时 3s 轮询；关闭即停；`loading && !data` 不卸载；按 `keyId` 匹配；无 Subscription |
 | 前端（browser） | T-WEB6 | 真实布局 | 窄视口长命令/长目标 `expectNoHorizontalOverflow`；`min-w-0`+`overflow-x-auto`；最小字号 ≥12px |
-| API 集成 | API-CLI1~18 | 见独立 spec | [[20261209-feat-daemon-ssh-bootstrap-api-spec.md]] §4（本机守护 1~9、SSH 10~17、上线数据源 18） |
+| API 集成 | API-CLI1~19 | 见独立 spec | [[20261209-feat-daemon-ssh-bootstrap-api-spec.md]] §4（本机守护 1~9、SSH 10~17、上线数据源 18、前台回归 19） |
 | E2E | — | 不新增 | 见 §3.5 理由；三平台真机人工验收 |
 | 回归 | 既有全量 | 零回归 | 默认前台运行/`mcp-proxy`/`mcp`/`harness`/`github-token` 行为逐字不变；`connectToServer` 未注入回调时事件/退出码不变；既有 `acp-real-*` 与 `tests/api` 全量绿；前端既有命令模板断言绿 |
 
@@ -256,7 +260,7 @@ flowchart TD
 | 路径 | 归属 | 现状 | 本计划口径 | 迁移 |
 |---|---|---|---|---|
 | `~/.zag/config.toml` | agent-controller | 已存在（`key.value`/`server.endpoint`/`controller.name`/`resumeToken.value`） | schema 零新增；新增 `controller.name` 写入；权限收紧（POSIX 0600 / Windows icacls） | 无（兼容旧文件） |
-| `~/.zag/run/agent-gear.pid` | agent-controller | 无（现为 `tmpdir()/agent-gear.pid`） | 新路径；启动写、退出删；旧路径仅清理（不用于判活/发信号，D17） | **本地迁移**：首次 `service install`/`uninstall` 清理旧 PID；无数据回填 |
+| `~/.zag/run/agent-gear.pid` | agent-controller | 无（现为 `tmpdir()/agent-gear.pid`） | 新路径；启动写、退出删；`readPid()`/`isRunning()` **只读新路径**；旧路径仅 `unlink` 清理（不解析、不用于判活/发信号，D17） | **本地迁移**：首次 `service install`/`uninstall` 清理旧 PID；无数据回填 |
 | `~/.zag/run/daemon-status.json` | agent-controller | 不存在 | 原子写；`state`/`errorCode`/`endpoint`/`platform`/`pid`/`connectedAt`/`lastHeartbeatAt`/`updatedAt`/`schemaVersion`；只读消费 | 无（缺失视为未连接） |
 | `~/.zag/logs/agent-gear.log`(+`.1`~`.3`) | agent-controller | 不存在 | 启动器层 stdout/stderr 落盘；启动时按 10MB 轮转保留 3 份 | 无 |
 | `~/.zag/run/launch-hidden.vbs` | agent-controller（Windows） | 不存在 | 模板生成 + icacls 保护；install 覆盖、uninstall 删除 | 无 |
@@ -267,7 +271,7 @@ flowchart TD
 1. `ensureRuntimeDirs()` 创建 `.zag`（0700）、`run`（0700）、`logs`（0700）。
 2. 稳定入口落定（必要时全局/受管安装）→ 校验 `nodeAbs` 与 `entryAbs` 存在。
 3. 写 `config.toml`（含 key/server/name）→ 权限收紧。
-4. 清理旧 `tmpdir()/agent-gear.pid` 残留。
+4. 仅 `unlink` 清理旧 `tmpdir()/agent-gear.pid` 残留（不读取、不判活、不发信号）。
 5. 生成并注册守护单元/任务 + Windows VBS（已注册则先停旧进程树再覆盖）。
 6. 启动守护 → 写入 `daemon-status.json`（由常驻进程连接生命周期）→ 健康校验。
 7. 安装成功输出提示；失败输出阶段/错误码，配置与单元保留可重跑修复（幂等）。
@@ -351,7 +355,7 @@ flowchart TD
 | 编号 | 裁决 | 原因 |
 |---|---|---|
 | D1 | `service` 错误码/退出码独立于 `src/exit-codes.ts`，新建 `src/service/errors.ts`（2~7）；既有 0/1/42 不改 | F11：两套语义混用会让守护退出码与 CLI 安装结果互相污染 |
-| D2 | daemon 状态落盘通过 `connectToServer` 新增可选 `onConnectionStatus` 回调，在内部生命周期（connect/registered/error/disconnect）调用，且先于既有 `process.exit` | F7：外部监听器时序不可靠；可选回调保证存量行为零变化 |
+| D2 | daemon 状态落盘通过 `connectToServer` 新增可选 `onConnectionStatus` 回调，在内部生命周期（connect/registered/error/disconnect）调用，且先于既有 `process.exit`；**仅当 `index.ts` 解析到内部隐藏参数 `--service-managed` 时注入**，默认前台不注入，保证存量行为零变化 | F7；D21：外部监听器时序不可靠，可选回调 + 显式标记双重兜底 |
 | D3 | 稳定入口解析：`realpath` → 命中 `_npx/`/非持久 → `npm i -g` → 失败回落 `npm install --prefix ~/.zag/app`；源码模式（`.ts`）回落同包 `dist/index.js`，缺失则以 `SERVICE_INSTALL_FAILED`（3）给出「先构建」可行动提示 | F10；提案 D13；避免 npx 缓存清理与极简 PATH 双坑 |
 | D4 | 三平台适配器命令执行器可注入（`runner` 参数）；**不新增运行时 env 开关**；单测注入假命令，Linux 集成用 PATH shim 模拟 `systemctl/loginctl/journalctl` | 提案 §9「注册器接口可注入假平台命令」；避免为测试增加生产配置面 |
 | D5 | P2a CMD 形态采用**单行脚本作为 argv**（零敏感信息），POSIX/PowerShell 仍经 stdin；CMD 不做多行 stdin 脚本假设 | 提案 §5.5「CMD 下不做多行脚本假设」；CMD stdin 语义不可靠，且 P2a 无敏感信息 |
@@ -366,10 +370,11 @@ flowchart TD
 | D14 | 本需求平台后端零改动、零迁移；API 集成 spec 的被测面 = CLI 命令面 + 既有 register/heartbeat + 本机副作用 | 提案 §1.3/§4；避免虚构后端任务 |
 | D15 | 阈值取代码常量、零新增运行期 env；测试变量仅存在 `tests/api` | 提案 §7；同 #720 D15 先例 |
 | D16 | 契约双写守卫以 `contracts/agent-gear-cli.md` 文本为基准，读文件断言常量（退出码/错误码/state/目标正则）同现 | 仓库契约双写先例；CLI 命令面无 GraphQL schema 可自动生成 |
-| D17 | PID 路径按调用时 `homedir()` 懒解析；**默认前台运行/守护实例判重只看新路径**；`service install/uninstall/status` 读取旧 `tmpdir()` 路径仅用于**报告与清理残留文件**，**绝不依据旧 PID 向进程发信号**（防 PID 复用误杀无关进程）；install/uninstall 均清理旧文件 | F2/F23；多用户 `/tmp` 冲突与 PID 复用安全；临时 HOME 测试可注入 |
+| D17 | PID 路径按调用时 `homedir()` 懒解析；**`readPid()`/`isRunning()`/默认前台运行/守护实例判重只看 `run/agent-gear.pid` 新路径，绝不回退 `tmpdir()` 旧路径**（旧路径可能残留无关存活进程 PID，回退判活会导致新守护误判「已运行」而 exit 1）；`cleanupLegacyPidFile()` 仅对旧文件执行 `unlink`，不读取内容、不判活、绝不依据旧 PID 向进程发信号（防 PID 复用误杀）；install/uninstall 均调用清理。**提案 §4.3 表格中「读取时新路径缺失则回退旧路径」为旧稿表述，以本裁决为准** | F2/F23；多用户 `/tmp` 冲突与 PID 复用安全；PR #736 返工阻塞 2 |
 | D18 | `--name` 落盘 `controller.name`；解析优先级 `--name > getControllerNameFromConfig() > hostname()`；`saveControllerNameToConfig` 补写 | F3；PR #736 高优意见 |
 | D19 | `--key` 与 `--key-stdin` 严格二选一；**二者同时出现按用法错误退出 1（commander，零副作用）**；缺 Key 无法写配置 → `CONFIG_WRITE_FAILED`（3）；`--key-stdin` 读后即用，不打印；Key 永不进 logger 字段，脱敏名单为纵深防御 | 提案 §3.1.1/§7.2；验收硬指标；契约需明确用法错误口径 |
 | D20 | API 集成测试独立 `vitest.cli.config.ts` + `test:cli`，Linux runner 覆盖本机守护与 SSH 传输；macOS/Windows 以模板单测 + 真机人工验收覆盖 | F21；CI 无三平台守护管理器，避免假绿；三平台由上线冒烟兜底 |
+| D21 | **守护托管启动标记**：新增内部隐藏参数 `--service-managed`（argv，非运行期 env），仅由三平台守护模板（systemd `ExecStart` / launchd `ProgramArguments` / Task Scheduler → VBS 启动命令）追加；`index.ts` 仅在该参数存在时注入 `onConnectionStatus` 并执行启动前日志轮转；默认前台/cloud-host/手动调试零状态文件、零轮转、零新回调。契约中将该参数标注为「内部/非用户面」 | 解决 `API-CLI19`「默认前台无状态文件写入」与守护模式需写状态文件的冲突；零新增运行期 env（D15），模板可逐字断言 |
 
 ## 9. 命令参考
 
@@ -421,7 +426,7 @@ node packages/agent-controller/dist/index.js ssh-bootstrap <user@host> --server 
 | R8 远端 shell 判别错误 | SSH 引导失败/命令注入 | D7 多形态探针；D5 三形态独立装配；目标白名单 + `--` |
 | R9 旧 PID `/tmp` 冲突/复用 | 多用户主机单实例误判或误杀无关进程 | D17 迁移 + 旧路径仅清理不判活/不发信号 |
 | R10 Web 轮询与全局轮询叠加 | 性能/闪烁 | D12 仅弹窗 3s + 关闭即停 + `loading && !data`；无 Subscription |
-| R11 实现改动误伤默认前台运行 | 存量用户无法连接 | 新增回调默认不注入；既有事件/退出码断言；`acp-real-*` 回归 |
+| R11 实现改动误伤默认前台运行 | 存量用户无法连接/多写状态文件 | 新增回调默认不注入（仅三平台模板注入 `--service-managed` 时启用）；既有事件/退出码断言；`acp-real-*` 回归；API-CLI19 门控断言 |
 | R12 发版后旧版本守护单元 | 仍指向旧入口 | 版本回退通过重跑 `service install`；发布说明明确 |
 
 ## 11. 验收 checklist
@@ -434,12 +439,13 @@ node packages/agent-controller/dist/index.js ssh-bootstrap <user@host> --server 
 **Phase 1 基础设施**
 - [ ] `entry.ts` 覆盖 npx/全局/受管/源码回落；执行体恒绝对路径 + PATH
 - [ ] `config.ts` 增 name 写入与权限收紧；`index.ts` 优先级生效
-- [ ] PID 迁 `~/.zag/run/agent-gear.pid`，旧路径回退清理
+- [ ] PID 迁 `~/.zag/run/agent-gear.pid`；`readPid()`/`isRunning()` 不回退旧路径，旧文件仅 `unlink` 清理（旧 PID 为存活 dummy 时 install 仍成功、dummy 存活）
 - [ ] `daemon-status.json` 原子读写、损坏容忍；健康状态机 connected/INVALID_KEY/VERSION_MISMATCH/超时全绿
 - [ ] 日志启动轮转与 `logs -f` 跟踪全绿
 
 **Phase 2 service**
-- [ ] 三平台模板逐字断言（Restart/KeepAlive/AtLogOn/VBS/日志/PATH）
+- [ ] 三平台模板逐字断言（Restart/KeepAlive/AtLogOn/VBS/日志/PATH/`--service-managed`）
+- [ ] `--service-managed` 门控：默认前台不写状态文件/不注入回调，带标记注入回调并轮转日志（T-SVC9）
 - [ ] install 幂等（一份注册、先停后起、平滑重启）；uninstall 停整树/清理/保留配置/幂等
 - [ ] status 退出码与输出字段正确；logs 三平台取源与跟踪
 - [ ] Linux linger / Windows 注销保活提示可见且不自动提权
@@ -462,7 +468,7 @@ node packages/agent-controller/dist/index.js ssh-bootstrap <user@host> --server 
 - [ ] 生成/重置 Key 后自动打开引导；既有控制器列表操作零回归
 
 **Phase 6 QA / 上线**
-- [ ] `API-CLI1~18` 按独立 spec 全绿；核心用例无 skip
+- [ ] `API-CLI1~19` 按独立 spec 全绿；核心用例无 skip
 - [ ] `packages/agent-controller` / `tests/api` 既有 / `apps/agent-web` unit+browser 全量绿
 - [ ] 三平台真机验收（安装/自启/重登/无黑框/卸载/日志）通过或记录已知限制
 - [ ] `agent-gear` 发布冒烟 + `agent-web` 部署冒烟；回滚路径演练
