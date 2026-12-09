@@ -9,6 +9,7 @@ import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
 import { type SessionReviewData } from '../../../graphql/preview';
 import type { AnnotationBatch } from '../../../lib/preview/types';
+import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
 
 /**
  * 预览区容器（提案 §5.2 实现点 6）：标签栏 + 内容区，按 tab kind/扩展名分流渲染。
@@ -23,6 +24,13 @@ export interface PreviewPaneProps {
   reviewStatuses?: Record<string, SessionReviewData['status']>;
   /** Review 面板（注入以避免环依赖；缺省动态加载） */
   renderReview?: (reviewId: string) => React.ReactNode;
+  /** 会话只读：Git 面板保留查看、禁用写操作 */
+  readOnly?: boolean;
+  /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
+  gitStatus?: SessionGitStatusQuery['sessionGitStatus'] | null;
+  gitStatusLoading?: boolean;
+  gitStatusError?: string | null;
+  onRefreshGitStatus?: () => void | Promise<unknown>;
 }
 
 function componentForPath(filePath: string): 'markdown' | 'html' | 'code' {
@@ -45,7 +53,7 @@ function displayLanguageForPath(filePath: string): string {
   return 'Plain Text';
 }
 
-export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview }: PreviewPaneProps) {
+export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview, readOnly, gitStatus, gitStatusLoading, gitStatusError, onRefreshGitStatus }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
@@ -92,6 +100,18 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
         {active && active.kind === 'review' && (
           <div className="h-full min-h-0" data-testid="preview-review-tab">
             {renderReview ? renderReview(active.reviewId) : <ReviewPanelLazy reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />}
+          </div>
+        )}
+        {active && active.kind === 'git' && (
+          <div className="h-full min-h-0" data-testid="preview-git-tab">
+            <GitChangesPanelLazy
+              sessionId={sessionId}
+              status={gitStatus ?? null}
+              statusLoading={gitStatusLoading}
+              statusError={gitStatusError}
+              readOnly={readOnly}
+              onRefreshStatus={onRefreshGitStatus}
+            />
           </div>
         )}
       </div>
@@ -189,6 +209,33 @@ function ReviewPanelLazy(props: { reviewId: string; sessionId: string; onAnnotat
   }, []);
   if (!Component) {
     return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="review-skeleton">加载中…</div>;
+  }
+  return <Component {...props} />;
+}
+
+type GitChangesPanelComponent = React.ComponentType<{
+  sessionId: string;
+  status: SessionGitStatusQuery['sessionGitStatus'] | null;
+  statusLoading?: boolean;
+  statusError?: string | null;
+  readOnly?: boolean;
+  onRefreshStatus?: () => void | Promise<unknown>;
+}>;
+
+/** Git 变更面板动态懒加载（仅打开页签时加载） */
+function GitChangesPanelLazy(props: React.ComponentProps<GitChangesPanelComponent>) {
+  const [Component, setComponent] = useState<GitChangesPanelComponent | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    void import('./GitChangesPanel').then((module: { default: GitChangesPanelComponent }) => {
+      if (!disposed) setComponent(() => module.default);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!Component) {
+    return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="git-panel-skeleton">加载中…</div>;
   }
   return <Component {...props} />;
 }

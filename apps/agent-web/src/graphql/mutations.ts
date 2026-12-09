@@ -1,5 +1,6 @@
 import { gql } from '@apollo/client'
 import { CLOUD_HOST_SETUP_OPERATION_FIELDS, CLOUD_STORAGE_FIELDS } from './queries'
+import { SESSION_GIT_STATUS_FIELDS } from './git-changes'
 
 export const CREATE_PROVIDER = gql`
   mutation CreateProvider($input: ProviderInput!) {
@@ -1240,5 +1241,96 @@ export const UNDO_CHECKPOINT_REVERT = gql`
       sessionId: $sessionId
       preRevertCheckpointId: $preRevertCheckpointId
     )
+  }
+`
+
+/** AI 生成提交说明（仅可写会话；结果仅建议稿，可编辑后提交）。 */
+export const GENERATE_SESSION_COMMIT_MESSAGE = gql`
+  mutation GenerateSessionCommitMessage($sessionId: ID!, $scope: GitDiffScope) {
+    generateSessionCommitMessage(sessionId: $sessionId, scope: $scope) {
+      message
+      model
+      truncatedInput
+    }
+  }
+`
+
+/** 暂存 / 取消暂存（成功后返回最新状态，清单与角标原子刷新）。 */
+export const STAGE_SESSION_GIT_FILES = gql`
+  ${SESSION_GIT_STATUS_FIELDS}
+  mutation StageSessionGitFiles($sessionId: ID!, $paths: [String!]!, $staged: Boolean!) {
+    stageSessionGitFiles(sessionId: $sessionId, paths: $paths, staged: $staged) {
+      success
+      status {
+        ...SessionGitStatusFields
+      }
+      code
+      error
+    }
+  }
+`
+
+/** 提交（stageAll 缺省 true = 暂存内容 + 未暂存一并提交）。 */
+export const COMMIT_SESSION_CHANGES = gql`
+  ${SESSION_GIT_STATUS_FIELDS}
+  mutation CommitSessionChanges($sessionId: ID!, $message: String!, $stageAll: Boolean) {
+    commitSessionChanges(sessionId: $sessionId, message: $message, stageAll: $stageAll) {
+      success
+      commitSha
+      status {
+        ...SessionGitStatusFields
+      }
+      code
+      error
+    }
+  }
+`
+
+/** 推送当前分支（无 force 面；默认分支硬禁强推）。 */
+export const PUSH_SESSION_BRANCH = gql`
+  mutation PushSessionBranch($sessionId: ID!) {
+    pushSessionBranch(sessionId: $sessionId) {
+      success
+      branch
+      remote
+      ahead
+      behind
+      code
+      error
+    }
+  }
+`
+
+/** 创建 PR（幂等：分支已有 open PR 时 created=false 并返回既有事实）。 */
+export const CREATE_SESSION_PULL_REQUEST = gql`
+  mutation CreateSessionPullRequest(
+    $sessionId: ID!
+    $title: String!
+    $body: String
+    $baseBranch: String
+    $draft: Boolean
+  ) {
+    createSessionPullRequest(
+      sessionId: $sessionId
+      title: $title
+      body: $body
+      baseBranch: $baseBranch
+      draft: $draft
+    ) {
+      success
+      created
+      pullRequest {
+        number
+        url
+        title
+        state
+        draft
+        baseBranch
+        headBranch
+        source
+      }
+      code
+      error
+    }
   }
 `

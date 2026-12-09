@@ -150,6 +150,7 @@ interface SessionDoc {
   tenantId?: mongoose.Types.ObjectId | string | null;
   cwd?: string;
   worktreePath?: string;
+  status?: string | null;
   currentModelId?: string | null;
   availableModels?: Array<{ id?: string }>;
 }
@@ -890,7 +891,10 @@ export class GitChangesService {
   }
 
   private async assertWritable(sessionId: string, userId: string): Promise<void> {
-    await this.requireSession(sessionId, userId);
+    const session = await this.requireSession(sessionId, userId);
+    // 已结束会话不允许写（PRD 3.5/4.2）。`resolveReadOnlyReason` 不含 ended（避免阻断 resume 等合法流程），
+    // Git 交付写路径在此单独拦截，与前端 effectiveWritable 双保险。
+    if (session.status === 'ended') throw new Error('session is ended');
     await sessionService.assertSessionWritable(sessionId, userId);
   }
 

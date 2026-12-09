@@ -28,7 +28,13 @@ export interface PreviewReviewTab {
   reviewId: string;
 }
 
-export type PreviewTab = PreviewFileTab | PreviewReviewTab;
+export interface PreviewGitTab {
+  /** Git 变更面板为单例页签，id 固定 */
+  id: 'tab-git';
+  kind: 'git';
+}
+
+export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab;
 
 export interface PreviewState {
   tabs: PreviewTab[];
@@ -46,6 +52,7 @@ export interface OpenFileInput {
 export type PreviewAction =
   | { type: 'openFile'; input: OpenFileInput }
   | { type: 'openReview'; reviewId: string }
+  | { type: 'openGit' }
   | { type: 'closeTab'; id: string }
   | { type: 'setActive'; id: string };
 
@@ -125,6 +132,15 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       const tab: PreviewReviewTab = { id: nextTabId(), kind: 'review', reviewId: action.reviewId };
       return { tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
+    case 'openGit': {
+      // Git 变更面板为单例页签（固定 id），重复打开仅激活
+      const existing = state.tabs.find((tab): tab is PreviewGitTab => tab.kind === 'git');
+      if (existing) {
+        return { ...state, activeTabId: existing.id };
+      }
+      const tab: PreviewGitTab = { id: 'tab-git', kind: 'git' };
+      return { tabs: [...state.tabs, tab], activeTabId: tab.id };
+    }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id);
       if (index < 0) return state;
@@ -154,6 +170,7 @@ export interface PreviewStoreApi {
   getSnapshot: () => PreviewStoreSnapshot;
   openFile: (input: OpenFileInput) => void;
   openReview: (reviewId: string) => void;
+  openGit: () => void;
   closeTab: (id: string) => void;
   setActive: (id: string) => void;
   setLive: (live: boolean) => void;
@@ -184,6 +201,9 @@ function createStore(): PreviewStoreApi {
     },
     openReview(reviewId) {
       emit({ ...state, ...reduceTabs(state, { type: 'openReview', reviewId }) });
+    },
+    openGit() {
+      emit({ ...state, ...reduceTabs(state, { type: 'openGit' }) });
     },
     closeTab(id) {
       emit({ ...state, ...reduceTabs(state, { type: 'closeTab', id }) });
