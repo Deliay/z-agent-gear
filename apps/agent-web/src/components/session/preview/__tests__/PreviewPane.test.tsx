@@ -31,6 +31,9 @@ vi.mock('../HtmlPreview', () => ({
 vi.mock('../MarkdownPreview', () => ({
   MarkdownPreview: (props: { filePath?: string }) => <div data-testid="mock-md-preview">{props.filePath}</div>,
 }));
+vi.mock('../GitChangesPanel', () => ({
+  default: (props: { sessionId: string }) => <div data-testid="mock-git-panel">{props.sessionId}</div>,
+}));
 
 import { PreviewPane } from '../PreviewPane';
 import { getPreviewStore, destroyPreviewStore } from '../../../../stores/preview';
@@ -103,6 +106,15 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     const wrapper = screen.getByTestId('preview-review-tab');
     expect(wrapper.className).toContain('h-full');
     expect(wrapper.className).toContain('min-h-0');
+  });
+
+  it('Git 变更 tab：标签文案「Git 变更」并懒加载面板', async () => {
+    getPreviewStore('pane-sess').openGit();
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+
+    expect(screen.getByTestId('preview-tab')).toHaveTextContent('Git 变更');
+    expect(screen.getByTestId('preview-tab').getAttribute('data-tab-kind')).toBe('git');
+    expect(await screen.findByTestId('mock-git-panel')).toHaveTextContent('pane-sess');
   });
 
   it('T-D04: 真实 read tool call 驱动文件预览 Tab（+ Review 变更审查 Tab），无数据保持空态', () => {

@@ -839,3 +839,66 @@ describe('SessionHeader 分叉入口与来源（T-SXPW-TTL/OVF）', () => {
     expect(screen.getByTestId('session-forked-from').textContent).toContain('分叉自 会话');
   });
 });
+
+describe('SessionHeader · Git 变更入口（T-GDCW5）', () => {
+  const baseSession = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    acpServerType: 'opencode',
+    status: 'running',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+  const noop = vi.fn();
+
+  it('非 Git 会话隐藏入口', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={noop}
+        onDelete={noop}
+        gitChanges={{ isGitRepo: false, totalCount: 0 }}
+        onOpenGitChanges={noop}
+      />,
+    );
+    expect(screen.queryByTestId('session-git-changes')).toBeNull();
+  });
+
+  it('Git 会话展示入口与变更文件数角标，点击打开面板', () => {
+    const onOpen = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={noop}
+        onDelete={noop}
+        gitChanges={{ isGitRepo: true, totalCount: 3 }}
+        onOpenGitChanges={onOpen}
+      />,
+    );
+    expect(screen.getByTestId('session-git-changes-badge').textContent).toBe('3');
+    fireEvent.click(screen.getByTestId('session-git-changes'));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('无变更时隐藏角标', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={noop}
+        onDelete={noop}
+        gitChanges={{ isGitRepo: true, totalCount: 0 }}
+        onOpenGitChanges={noop}
+      />,
+    );
+    expect(screen.getByTestId('session-git-changes')).toBeDefined();
+    expect(screen.queryByTestId('session-git-changes-badge')).toBeNull();
+  });
+});

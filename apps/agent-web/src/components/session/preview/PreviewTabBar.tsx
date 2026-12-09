@@ -1,5 +1,6 @@
 import type { PreviewTab } from '../../../stores/preview';
 import type { SessionReviewStatus } from '../../../graphql/preview';
+import { GitBranch } from 'lucide-react';
 import { REVIEW_STATUS_CLASSES } from './review-status';
 
 /**
@@ -21,6 +22,7 @@ export interface PreviewTabBarProps {
 function tabLabel(tab: PreviewTab): string {
   // Review 标签对齐 Stitch「变更审查」语义；reviewId 仅作内部锚点，不暴露给用户
   if (tab.kind === 'review') return '变更审查';
+  if (tab.kind === 'git') return 'Git 变更';
   const name = tab.filePath.split('/').pop() ?? tab.filePath;
   return name;
 }
@@ -43,6 +45,7 @@ export function PreviewTabBar({ tabs, activeTabId, reviewStatuses, onActivate, o
               {tab.kind === 'file' && isActive && (
                 <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
               )}
+              {tab.kind === 'git' && <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />}
               {tab.kind === 'review' && (
                 <span
                   className={REVIEW_STATUS_CLASSES[reviewStatuses[tab.reviewId] ?? 'PENDING']}
