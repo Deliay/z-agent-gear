@@ -41,6 +41,8 @@ export const REDACT_PATHS: string[] = [
   'systemPrompt', '*.systemPrompt',
   'secrets', 'secrets.*',
   'err.config.headers.authorization',
+  // agent-gear 接入 Key / resumeToken（精确路径；禁止裸 `*.value`，见契约 §6.1）
+  'key', 'controllerKey', 'resumeToken', '*.key', '*.controllerKey', '*.resumeToken',
 ];
 
 /** 解析 `LOG_LEVEL`；非法/缺省回落 `info`（契约 §3）。 */

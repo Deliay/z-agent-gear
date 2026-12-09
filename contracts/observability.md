@@ -146,6 +146,8 @@ auth  *.auth  entries[*].auth  *.entries[*].auth  *.entries[*].auth.value
 systemPrompt  *.systemPrompt                   # 系统提示词内容禁入日志明文（仅记 systemPromptLength）
 secrets  secrets.*
 err.config.headers.authorization
+key  controllerKey  resumeToken  *.key  *.controllerKey  *.resumeToken
+                             # agent-gear 接入 Key / resumeToken（精确路径；禁止裸 *.value，避免误伤计费/计量日志）
 ```
 
 ### 6.2 审计例外（唯一）
@@ -159,6 +161,7 @@ err.config.headers.authorization
 ### 6.3 其他
 
 - 既有 `sanitizeVersionForLog`（cloud-controller）、`sanitizeOperationError`（agent-api）、`SECRET_ENV_KEYS`+`REDACTED`（agent-gear `workload-executor.ts`）保持不变，日志层再兜一层。
+- `key` / `controllerKey` / `resumeToken` 系字段由 §6.1 名单纵深防御；`agent-gear` CLI 侧另有独立纪律：Key/resumeToken 原文永不进入日志字段（只记 `keyPrefix` 级别信息），名单不是唯一防线。
 - 请求体（body）与 `OTEL_EXPORTER_OTLP_HEADERS` 的值**禁止**出现在日志中。
 
 ---

@@ -31,6 +31,7 @@ import { EXIT_SERVER_SHUTDOWN, resolveShutdownExitCode } from './exit-codes.js';
 import { logger as rootLogger, type ObservationLogger } from './observability/logger.js';
 import { injectTraceparent, withSpan } from './observability/trace.js';
 import { CONTROLLER_VERSION } from './version.js';
+import type { DaemonConnectionStatus } from './service/status-file.js';
 
 // 版本号唯一事实源为 package.json（register 上报的完整版本；服务端按 MIN_WORKER_VERSION=2.2.0 门禁）。
 // 2.23.0 起仓库知识库扫描新增第三来源 `docs-root`（docs 一层文件夹，跳过 knowledges 容器）；
@@ -140,6 +141,12 @@ export interface ConnectToServerOptions {
   handshakeToken?: string | false;
   /** `registered` 回调（云电脑 supervisor 据此判断 `initializing`）。 */
   onRegistered?: (payload: RegisteredPayload) => void;
+  /**
+   * 连接生命周期回调（仅在 `--service-managed` 守护托管模式下注入）。
+   * 在内部 `connect` / `registered` / `error` / `disconnect` 处理中调用，
+   * 且**先于**既有 `process.exit`，用于落盘 `daemon-status.json`。
+   */
+  onConnectionStatus?: (status: DaemonConnectionStatus) => void;
   /** `workload:run` 批次结束回调（成功/失败都回调；用于 init 完成后建立标准连接）。 */
   onWorkloadBatchComplete?: (summary: WorkloadBatchSummary) => void;
   /**
@@ -686,7 +693,17 @@ export function connectToServer(
     options?.onShutdown?.(payload);
   };
 
+  // 守护托管模式的连接状态落盘（未注入回调时零行为变化）。回调异常不得影响连接链路。
+  const reportConnectionStatus = (status: DaemonConnectionStatus): void => {
+    try {
+      options?.onConnectionStatus?.(status);
+    } catch (err) {
+      log.warn({ event: 'connection_status_callback_failed', err }, 'connection status callback failed');
+    }
+  };
+
   socket.on('connect', async () => {
+    reportConnectionStatus({ state: 'connecting' });
     // 注意：不在此重置 reconnectAttempt —— KEY_ALREADY_ONLINE 在 connect 之后经 error 送达，
     // 若此处归零会使退避永远停留在 1s（R2-6）。仅在 registered（真正注册成功）后重置。
     // 不直接打印 endpoint：cloud-controller 场景下 endpoint 含一次性 token，避免凭据进入日志
@@ -712,6 +729,7 @@ export function connectToServer(
   });
 
   socket.on('registered', (data: RegisteredPayload) => {
+    reportConnectionStatus({ state: 'connected' });
     log.info({ event: 'registered', controllerId: data.controllerId }, 'controller registered');
     // R2-6：注册成功才重置退避计数（connect 事件早于 register 结果，不能作为成功信号）。
     reconnectAttempt = 0;
@@ -725,6 +743,8 @@ export function connectToServer(
   });
 
   socket.on('error', (data: ErrorPayload) => {
+    // 先落盘终态再走既有分支（`process.exit` 之前）；`error` 为终态，后续 disconnect 不覆盖。
+    reportConnectionStatus({ state: 'error', errorCode: data.code });
     if (data.code === 'SESSION_REPLACED') {
       // 同一 Key 的新登录已接管本连接：不重连（避免互踢），不清本地 Key，
       // 按服务端终止语义退出（入口不保活重启）。
@@ -2390,6 +2410,7 @@ export function connectToServer(
   });
 
   socket.on('disconnect', (reason) => {
+    reportConnectionStatus({ state: 'disconnected' });
     log.info({ event: 'disconnected', reason }, 'disconnected');
     // 交互式 PTY：断连即全量回收（与 ACP 进程 reconcile 恢复语义相反）
     ptyManager.closeAll('socket_disconnected');

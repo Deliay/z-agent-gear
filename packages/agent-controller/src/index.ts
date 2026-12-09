@@ -1,15 +1,27 @@
 #!/usr/bin/env node
 import './observability/register.js';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { createRequire } from 'node:module';
 import { hostname, platform } from 'os';
-import { resolveKey, resolveEndpoint, saveKeyToConfig, saveEndpointToConfig } from './config.js';
+import {
+  resolveControllerName,
+  resolveKey,
+  resolveEndpoint,
+  saveControllerNameToConfig,
+  saveKeyToConfig,
+  saveEndpointToConfig,
+} from './config.js';
 import { connectToServer } from './socketio-client.js';
 import { writePid, removePid, isRunning } from './daemon.js';
 import { startMcpRegistration } from './commands/mcp-proxy.js';
 import { startMcpProxy } from './commands/mcp.js';
 import { registerHarnessCommands } from './commands/harness.js';
 import { registerGithubCommands } from './commands/github.js';
+import { registerServiceCommands } from './commands/service.js';
+import { registerSshBootstrapCommands } from './commands/ssh-bootstrap.js';
+import { ensureRuntimeDirs, resolvePaths } from './service/paths.js';
+import { rotateLogFile } from './service/log-file.js';
+import { createDaemonStatusRecorder } from './service/status-file.js';
 import { isCloudHostMode, startCloudHostSupervisor } from './cloud-host/supervisor.js';
 import { processRegistry, isProcessAlive } from './acp/process-registry.js';
 import { ptyManager } from './pty-manager.js';
@@ -32,6 +44,10 @@ const log = rootLogger.child({ component: 'index' });
 
 const program = new Command();
 
+// 根命令与子命令共享 `--server` / `--key` / `--name` 选项名：
+// 位置选项模式确保子命令后的选项归属子命令（否则会被根命令提前消费）。
+program.enablePositionalOptions();
+
 program
   .name('agent-gear')
   .description('Agent Controller - manages connection to controller-api')
@@ -39,6 +55,9 @@ program
   .option('-k, --key <key>', 'Controller key')
   .option('-s, --server <endpoint>', 'Server endpoint URL')
   .option('-n, --name <name>', 'Controller name')
+  // 内部隐藏参数：仅由三平台守护模板注入（契约 `agent-gear-cli.md` §4.3）。
+  // 带标记才注入状态回调并做启动前日志轮转；默认前台/cloud-host 零副作用。
+  .addOption(new Option('--service-managed').hideHelp())
   .action(async (options) => {
     // 启动链路一个 startup span；ZAG_INIT_TRACEPARENT（云电脑 Job env）以 link 关联创建链路（T-OBS18）。
     await withStartupSpan(
@@ -80,11 +99,22 @@ program
 
         if (options.key) saveKeyToConfig(options.key);
         if (options.server) saveEndpointToConfig(options.server);
+        if (options.name) saveControllerNameToConfig(options.name);
+
+        // 守护托管标记（`--service-managed`，仅模板注入）：启动前轮转日志 + 落盘连接状态。
+        const serviceManaged = options.serviceManaged === true;
+        if (serviceManaged) {
+          const paths = ensureRuntimeDirs(resolvePaths());
+          rotateLogFile(paths.logFile);
+        }
 
         writePid();
 
         const socket = connectToServer(endpoint, key, {
-          serverName: options.name || hostname(),
+          serverName: resolveControllerName(options.name, hostname()),
+          ...(serviceManaged
+            ? { onConnectionStatus: createDaemonStatusRecorder({ endpoint }) }
+            : {}),
         });
 
         const shutdown = async () => {
@@ -161,5 +191,11 @@ registerHarnessCommands(program);
 
 // 云电脑 Github 项目级凭据：`agent-gear github-token`（gh wrapper 调用）。
 registerGithubCommands(program);
+
+// 本机守护进程管理：`agent-gear service install|uninstall|status|logs`。
+registerServiceCommands(program);
+
+// SSH 远程一键引导：`agent-gear ssh-bootstrap <target>`。
+registerSshBootstrapCommands(program);
 
 program.parse();
