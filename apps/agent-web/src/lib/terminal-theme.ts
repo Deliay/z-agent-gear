@@ -5,6 +5,8 @@
  * 也不得使用 `dark:` 变体，全部经本模块取值。
  */
 
+import type { ITheme } from '@xterm/xterm';
+
 export interface TerminalTheme {
   /** 终端区域背景（深黑） */
   background: string;
@@ -41,6 +43,106 @@ export const TERMINAL_THEME: TerminalTheme = {
     '#FFFFFF',
   ],
 };
+
+/**
+ * 交互式终端明暗双态主题（Issue #725）。
+ *
+ * 与 `TERMINAL_THEME`（#682 只读终端固定深黑）并存、互不干扰：
+ * 交互式终端随应用主题切换，颜色仍集中在本模块，组件零硬编码色值。
+ */
+export const INTERACTIVE_TERMINAL_THEMES: Record<'light' | 'dark', TerminalTheme> = {
+  dark: {
+    background: '#0D1117',
+    foreground: '#E6EDF3',
+    palette: [
+      '#484F58',
+      '#FF7B72',
+      '#3FB950',
+      '#D29922',
+      '#58A6FF',
+      '#BC8CFF',
+      '#39C5CF',
+      '#B1BAC4',
+      '#6E7681',
+      '#FFA198',
+      '#56D364',
+      '#E3B341',
+      '#79C0FF',
+      '#D2A8FF',
+      '#56D4DD',
+      '#F0F6FC',
+    ],
+  },
+  light: {
+    background: '#FFFFFF',
+    foreground: '#1F2328',
+    palette: [
+      '#24292F',
+      '#CF222E',
+      '#116329',
+      '#4D2D00',
+      '#0969DA',
+      '#8250DF',
+      '#1B7C83',
+      '#6E7781',
+      '#57606A',
+      '#A40E26',
+      '#1A7F37',
+      '#633C01',
+      '#218BFF',
+      '#A475F9',
+      '#3192AA',
+      '#8C959F',
+    ],
+  },
+};
+
+/** 取交互式终端主题变体（明暗双态唯一取值入口） */
+export function interactiveTerminalTheme(isDark: boolean): TerminalTheme {
+  return isDark ? INTERACTIVE_TERMINAL_THEMES.dark : INTERACTIVE_TERMINAL_THEMES.light;
+}
+
+/**
+ * xterm `ITheme` 适配器（named-keys）：把明暗双态主题映射到 xterm 的固定颜色键。
+ * 组件不得直接写 ANSI 色值，统一经本函数取得。
+ */
+export function toXtermTheme(isDark: boolean): ITheme {
+  const theme = interactiveTerminalTheme(isDark);
+  const [black, red, green, yellow, blue, magenta, cyan, white] = theme.palette;
+  const [
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+  ] = theme.palette.slice(8) as [string, string, string, string, string, string, string, string];
+  return {
+    background: theme.background,
+    foreground: theme.foreground,
+    cursor: theme.foreground,
+    cursorAccent: theme.background,
+    selectionBackground: isDark ? 'rgba(88,166,255,0.35)' : 'rgba(9,105,218,0.22)',
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+  };
+}
 
 /** 单元格颜色来源：默认 / 调色板索引 / 真彩色 */
 export type TerminalColor =

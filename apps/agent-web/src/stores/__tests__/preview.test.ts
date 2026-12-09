@@ -73,14 +73,54 @@ describe('reduceTabs（T-TABS1~6）', () => {
   });
 });
 
+describe('reduceTabs terminal（T-PTYW3 多标签独立）', () => {
+  it('openTerminal 生成独立标签与「终端 N」最小未占用序号', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'sess:pty-1' });
+    state = reduceTabs(state, { type: 'openTerminal', ptyId: 'sess:pty-2' });
+    expect(state.tabs).toHaveLength(2);
+    expect(state.tabs.map((tab) => (tab.kind === 'terminal' ? `${tab.ptyId}:${tab.title}` : ''))).toEqual([
+      'sess:pty-1:终端 1',
+      'sess:pty-2:终端 2',
+    ]);
+    // 每个 Terminal Tab 独立 ptyId，激活最新打开
+    expect(state.activeTabId).toBe(state.tabs[1].id);
+  });
+
+  it('关闭终端后复用空出的序号；关闭激活 Tab 回退邻近', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'p1' });
+    state = reduceTabs(state, { type: 'openTerminal', ptyId: 'p2' });
+    const firstId = state.tabs[0].id;
+    state = reduceTabs(state, { type: 'closeTab', id: firstId });
+    expect(state.tabs).toHaveLength(1);
+    // 关闭的是非激活 Tab：激活态保持
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+
+    state = reduceTabs(state, { type: 'openTerminal', ptyId: 'p3' });
+    expect(state.tabs.map((tab) => (tab.kind === 'terminal' ? tab.title : ''))).toEqual(['终端 2', '终端 1']);
+
+    // 关闭激活（终端 1，右侧无邻居 → 左侧）
+    state = reduceTabs(state, { type: 'closeTab', id: state.tabs[1].id });
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+  });
+
+  it('终端与文件 / Review 标签共存互不影响', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'p1' });
+    state = reduceTabs(state, { type: 'openFile', input: { filePath: 'src/a.ts', pinned: true } });
+    state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-1' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['terminal', 'file', 'review']);
+    // 关闭终端不影响其它标签
+    state = reduceTabs(state, { type: 'closeTab', id: state.tabs[0].id });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['file', 'review']);
+  });
+});
+
 describe('preview store 工厂（裁决 1）', () => {
   beforeEach(() => {
     destroyPreviewStore('sess-1');
     destroyPromptComposer('sess-1');
   });
 
-  it('按 sessionId 隔离 + destroy 清理', () => {
-    const storeA = getPreviewStore('sess-a');
+  it('按 sessionId 隔离 + destroy 清理', () => {    const storeA = getPreviewStore('sess-a');
     const storeB = getPreviewStore('sess-b');
     expect(storeA).not.toBe(storeB);
     storeA.openFile({ filePath: 'a.ts', pinned: true });

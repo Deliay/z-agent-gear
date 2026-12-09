@@ -2,6 +2,112 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import SessionHeader from './SessionHeader';
 
+describe('SessionHeader 终端入口（T-PTYW3）', () => {
+  const baseSession = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    acpServerType: 'opencode',
+    status: 'running',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+  const noop = vi.fn();
+
+  it('能力可用：桌面端渲染「终端」按钮，点击打开终端', () => {
+    const onOpenTerminal = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        onOpenTerminal={onOpenTerminal}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).not.toBeDisabled();
+    fireEvent.click(button);
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('ptyAvailable=false：置灰 + 能力缺失原因', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable={false}
+        onOpenTerminal={noop}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', '当前控制器不支持交互式终端');
+  });
+
+  it('只读会话：置灰 + 无写权限原因（优先于能力原因）', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        readOnly
+        readOnlyReason="CLOUD_HOST_DESTROYED"
+        onOpenTerminal={noop}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', '会话无写权限');
+  });
+
+  it('达到 2 个终端上限：置灰 + 上限原因', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        terminalLimitReached
+        onOpenTerminal={noop}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', '当前会话最多同时开启 2 个终端');
+  });
+
+  it('令牌申请中：按钮禁用 + 加载态', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        terminalOpening
+        onOpenTerminal={noop}
+      />,
+    );
+    expect(screen.getByTestId('session-terminal')).toBeDisabled();
+  });
+
+  it('未注入终端入口且能力未知：不渲染按钮', () => {
+    render(<SessionHeader session={baseSession} status="idling" onClose={noop} onDelete={noop} />);
+    expect(screen.queryByTestId('session-terminal')).toBeNull();
+  });
+});
+
 describe('SessionHeader', () => {
   const baseSession = {
     id: 'sess-1',
@@ -491,6 +597,41 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
     const text = Object.values(sources)[0] ?? '';
     expect(text).not.toContain('TOOLBAR_MIN_INFO_WIDTH');
     expect(text).not.toContain('toolbarNaturalWidthRef');
+  });
+
+  it('下拉承载终端入口并触发打开（T-PTYW3）', async () => {
+    const onOpenTerminal = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        ptyAvailable
+        onOpenTerminal={onOpenTerminal}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    const menu = await screen.findByTestId('session-header-overflow-menu');
+    fireEvent.click(within(menu).getByText('终端'));
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('下拉终端入口在能力缺失时禁用（T-PTYW3）', async () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        ptyAvailable={false}
+        onOpenTerminal={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    const menu = await screen.findByTestId('session-header-overflow-menu');
+    const item = within(menu).getByText('终端').closest('[data-disabled], [aria-disabled="true"], [disabled]');
+    expect(item).not.toBeNull();
   });
 
   it('下拉承载完整操作并触发导出', async () => {

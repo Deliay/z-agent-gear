@@ -34,6 +34,7 @@ import {
   DISPATCH_QUEUED_PROMPT,
   REVERT_SESSION_TO_CHECKPOINT,
   UNDO_CHECKPOINT_REVERT,
+  CREATE_SESSION_PTY_TOKEN,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -66,6 +67,7 @@ import type {
   DispatchQueuedPromptMutation,
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
+  SessionPtyTokenData,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
@@ -92,9 +94,10 @@ import { getSplitMode, setSplitMode, type SplitMode } from '../../lib/split-pref
 import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
+import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
-import type { CheckpointRevertMode } from '../../graphql/generated/operations';
+import type { CheckpointRevertMode, CreateSessionPtyTokenMutation } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
@@ -364,6 +367,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   // destroyPreviewStore 注销旧实例，若 ref 仍指向旧实例，实况跟随写入的 tab 不会出现在
   // PreviewPane 重新取到的 store 上（右侧恒为「暂无预览内容」）。按 id 每次解析（Map 查找）。
   const previewStore = getPreviewStore(id);
+  // 交互式终端：每个 Tab 独立的令牌（一连接一令牌一 ptyId，令牌不落 tab 状态）
+  const [openingTerminal, setOpeningTerminal] = useState(false);
+  const [terminalTabCount, setTerminalTabCount] = useState(0);
+  const terminalTokensRef = useRef<Record<string, SessionPtyTokenData>>({});
 
   // 批注回传 → 提示词片段区（来源徽标 origin）
   const handleAnnotation = useCallback((batch: AnnotationBatch) => {
@@ -418,13 +425,23 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     });
   }, [id]);
 
+  // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落
   useEffect(() => {
-    if (tempSplit && !hasReviewTab) {
+    const store = getPreviewStore(id);
+    const read = (): void => {
+      setTerminalTabCount(store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal').length);
+    };
+    read();
+    return store.subscribe(read);
+  }, [id]);
+
+  useEffect(() => {
+    if (tempSplit && !hasReviewTab && terminalTabCount === 0) {
       setTempSplit(false);
       setSplitModeState('chat');
       setLive(false);
     }
-  }, [tempSplit, hasReviewTab]);
+  }, [tempSplit, hasReviewTab, terminalTabCount]);
 
   // 宽度门控：不足 1024px 隐藏「左右分栏」入口（偏好不改写）
   useEffect(() => {
@@ -579,9 +596,60 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [updateQueuedPrompt] = useMutation<UpdateQueuedPromptMutation>(UPDATE_QUEUED_PROMPT);
   const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
   const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
+  const [createSessionPtyToken] = useMutation<CreateSessionPtyTokenMutation>(CREATE_SESSION_PTY_TOKEN);
   const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
   const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
   const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
+
+  // 申请一次性终端令牌（每个终端 Tab 一次；重开/令牌失效自动补签复用同一入口）
+  const requestPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
+    try {
+      const { data } = await createSessionPtyToken({ variables: { sessionId: id } });
+      const payload = data?.createSessionPtyToken;
+      if (!payload) return null;
+      terminalTokensRef.current[payload.ptyId] = payload;
+      return payload;
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to create session pty token');
+      toast.error(ptyTokenErrorMessage(error));
+      return null;
+    }
+  }, [createSessionPtyToken, id]);
+
+  const handleOpenTerminal = useCallback(async () => {
+    if (openingTerminal) return;
+    if (terminalTabCount >= 2) {
+      toast.error(PTY_ERROR_MESSAGES.PTY_LIMIT_SESSION);
+      return;
+    }
+    setOpeningTerminal(true);
+    try {
+      const payload = await requestPtyToken();
+      if (!payload) return;
+      getPreviewStore(id).openTerminal(payload.ptyId);
+      // chat 态打开终端按宽度临时分屏（不写偏好），与 Review 深链同口径
+      if (getSplitMode(id) === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+    } finally {
+      setOpeningTerminal(false);
+    }
+  }, [id, openingTerminal, requestPtyToken, terminalTabCount, wideEnoughForHorizontal]);
+
+  const getTerminalAccess = useCallback(
+    (ptyId: string) => {
+      const access = terminalTokensRef.current[ptyId];
+      if (!access) return undefined;
+      return {
+        token: access.token,
+        endpoint: access.endpoint,
+        cwd: access.cwd,
+        onRequestToken: requestPtyToken,
+      };
+    },
+    [requestPtyToken],
+  );
 
   const handleSendMessage = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
     if (!id || parts.length === 0) return false;
@@ -1504,6 +1572,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       ? null
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
+  // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
+  const ptyAvailable = sessionData?.session?.ptyAvailable === true;
 
   if (sessionLoading && !sessionData) {
     return (
@@ -1733,6 +1803,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         live={live}
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
+        ptyAvailable={ptyAvailable}
+        onOpenTerminal={handleOpenTerminal}
+        terminalOpening={openingTerminal}
+        terminalLimitReached={terminalTabCount >= 2}
       />
       <PendingElicitationBanner sessionId={id} />
       <HarnessLoginNudge
@@ -1836,7 +1910,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             }`}
             data-testid="session-preview-column"
           >
-            <PreviewPane sessionId={id} onAnnotation={handleAnnotation} reviewStatuses={reviewStatuses} />
+            <PreviewPane sessionId={id} onAnnotation={handleAnnotation} reviewStatuses={reviewStatuses} terminalAccess={getTerminalAccess} />
           </div>
         )}
       </div>
