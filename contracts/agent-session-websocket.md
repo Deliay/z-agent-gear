@@ -2009,7 +2009,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 
 **Payload：** `{requestId, path, action: 'create'|'view', title?, body?, baseBranch?, draft?}`。
 
-**回执 `git:pr:result`：** `{requestId, success, number?, url?, existed, code?, error?}`。
+**回执 `git:pr:result`：** `{requestId, success, number?, url?, title?, state?, draft?, baseBranch?, headBranch?, existed, code?, error?}`。`view` 逐字回传 gh 事实（`state` 小写 open/closed/merged）；`create` 成功时尽可能回传创建事实，缺省由服务层用入参回填。
 
 ### 3.24 `git:worktree:coauthor`（Server → Controller）
 

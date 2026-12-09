@@ -106,6 +106,7 @@ interface FakeController {
   commitResult: Record<string, unknown>;
   pushResult: Record<string, unknown>;
   prResult: Record<string, unknown>;
+  prViewResult: Record<string, unknown>;
   silentDiff: boolean;
 }
 
@@ -149,8 +150,11 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       socket.on('connect', () => resolve());
       socket.on('connect_error', reject);
     });
-    socket.emit('register', { key: rawKey, hostname: `gdc-host-${Date.now()}`, version: '2.0.0' });
+    socket.emit('register', { key: rawKey, hostname: `gdc-host-${Date.now()}`, version: '2.0.0', homeDir: '/home/fake', platform: 'linux' });
     const registered = await waitForEvent<{ controllerId: string }>(socket, 'registered');
+    // controller-api 心跳超时会置 offline；长套件需持续心跳避免后续命令被判控制器离线
+    const heartbeat = setInterval(() => socket.emit('heartbeat'), 15_000);
+    socket.on('disconnect', () => clearInterval(heartbeat));
 
     const fake: FakeController = {
       socket,
@@ -183,6 +187,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       commitResult: { success: true, commitHash: 'abc1234' },
       pushResult: { success: true, branch: 'feat/x', remote: 'origin', ahead: 0, behind: 0 },
       prResult: { success: true, number: 42, url: 'https://github.com/owner/repo/pull/42', existed: false },
+      prViewResult: { success: false, existed: false, code: 'GH_UNAVAILABLE' },
       silentDiff: false,
     };
 
@@ -206,6 +211,24 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
     socket.on('acp:stop', (payload: { sessionId: string }) => {
       socket.emit('acp:stopped', { sessionId: payload.sessionId, reason: 'user_delete' });
+    });
+    socket.on('git:worktree:add', (payload: { requestId: string; worktreePath: string; branch: string }) => {
+      const expanded = payload.worktreePath.replace(/^~\//, '/home/fake/');
+      socket.emit('git:worktree:add:result', {
+        requestId: payload.requestId,
+        success: true,
+        worktreePath: expanded,
+        branch: payload.branch,
+      });
+    });
+    socket.on('git:worktree:remove', (payload: { requestId: string }) => {
+      socket.emit('git:worktree:remove:result', { requestId: payload.requestId, success: true });
+    });
+    socket.on('git:worktree:list', (payload: { requestId: string }) => {
+      socket.emit('git:worktree:list:result', { requestId: payload.requestId, success: true, worktrees: [] });
+    });
+    socket.on('fs:remove-dir', (payload: { requestId: string }) => {
+      socket.emit('fs:remove-dir:result', { requestId: payload.requestId, success: true });
     });
     socket.on('git:check', (payload: { requestId: string }) => {
       socket.emit('git:check:result', {
@@ -237,7 +260,8 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
     socket.on('git:pr', (payload: Record<string, unknown>) => {
       fake.prPayloads.push(payload);
-      socket.emit('git:pr:result', { requestId: payload.requestId, ...fake.prResult });
+      const result = payload.action === 'view' ? fake.prViewResult : fake.prResult;
+      socket.emit('git:pr:result', { requestId: payload.requestId, ...result });
     });
 
     return fake;
@@ -362,6 +386,32 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
   }
 
+  async function createWorktreeSession(
+    targetWorkspaceId: string,
+    token: string,
+    ctrlId = controller.controllerId,
+  ): Promise<{ id: string; worktreePath: string }> {
+    const body = await query<{
+      createSession: { session: { id: string; worktreePath: string | null } };
+    }>(
+      CREATE_SESSION,
+      {
+        input: {
+          controllerId: ctrlId,
+          acpServerType: 'opencode',
+          workspaceId: targetWorkspaceId,
+          enableWorktree: true,
+          worktreeBranchSuffix: `gdc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        },
+      },
+      token,
+    );
+    expect(body.errors, JSON.stringify(body.errors)).toBeUndefined();
+    const created = body.data!.createSession.session;
+    await waitSessionIdling(created.id, token);
+    return { id: created.id, worktreePath: created.worktreePath ?? '' };
+  }
+
   beforeAll(async () => {
     user = await createFrontUser();
     otherUser = await createFrontUser();
@@ -406,6 +456,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     controller.pushPayloads.length = 0;
     controller.prPayloads.length = 0;
     controller.silentDiff = false;
+    controller.prViewResult = { success: false, existed: false, code: 'GH_UNAVAILABLE' };
     controller.statusResult = {
       isGitRepo: true,
       isClean: false,
@@ -421,6 +472,14 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       unstaged: [],
       untracked: [],
     };
+    controller.diffResult = {
+      files: [{ path: 'src/a.ts', changeType: 'modified', binary: false, additions: 2, deletions: 1 }],
+      truncated: false,
+      sizeBytes: 12,
+    };
+    controller.commitResult = { success: true, commitHash: 'abc1234' };
+    controller.pushResult = { success: true, branch: 'feat/x', remote: 'origin', ahead: 0, behind: 0 };
+    controller.prResult = { success: true, number: 42, url: 'https://github.com/owner/repo/pull/42', existed: false };
   });
 
   it('API-GDC1 sessionGitStatus 黄金路径：三清单/MM 去重/分支状态', async () => {
@@ -599,11 +658,10 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
 
   it.skipIf(!MONGODB_URI)('API-GDC9/10 提交身份注入三态 + 空提交 payload 不抛错（需 MONGODB_URI）', async () => {
     const settings = mongoose.connection.collection('user_commit_settings');
-    const userId = new mongoose.Types.ObjectId(user.userId);
-    await settings.deleteMany({ userId });
+    await settings.deleteMany({ userId: user.userId });
     await settings.insertOne({
-      userId,
-      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      userId: user.userId,
+      tenantId: user.tenantId,
       committerType: 'custom',
       customName: 'Alice',
       customEmail: 'alice@example.com',
@@ -625,43 +683,35 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
     expect(controller.commitPayloads[0].committer).not.toHaveProperty('coAuthorName');
 
-    // commitWithBot：bot 身份可解析时追加共同作者（不可解析时按设计降级仅成员）
-    await settings.updateOne({ userId }, { $set: { commitWithBot: true } });
-    let redis: Redis | null = null;
-    if (process.env.REDIS_URL) {
-      redis = new Redis(process.env.REDIS_URL);
-      await redis.set(
-        'github:app-bot-identity',
-        JSON.stringify({
-          slug: 'zag-test-bot',
-          botUserId: 424242,
-          name: 'zag-test-bot[bot]',
-          email: '424242+zag-test-bot[bot]@users.noreply.github.com',
-        }),
-        'EX',
-        120,
-      );
-    }
+    // commitWithBot：注入 bot 身份缓存后逐字断言共同作者
+    await settings.updateOne({ userId: user.userId }, { $set: { commitWithBot: true } });
+    const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379');
+    await redis.set(
+      'github:app-bot-identity',
+      JSON.stringify({
+        slug: 'zag-test-bot',
+        botUserId: 424242,
+        name: 'zag-test-bot[bot]',
+        email: '424242+zag-test-bot[bot]@users.noreply.github.com',
+      }),
+      'EX',
+      120,
+    );
     controller.commitResult = { success: true, commitHash: 'def5678' };
     await query(COMMIT, { sessionId, message: 'feat: bot' });
     const botPayload = controller.commitPayloads.at(-1)!;
     const botCommitter = botPayload.committer as Record<string, unknown>;
-    if (redis) {
-      expect(botCommitter).toEqual({
-        name: 'Alice',
-        email: 'alice@example.com',
-        coAuthorName: 'zag-test-bot[bot]',
-        coAuthorEmail: '424242+zag-test-bot[bot]@users.noreply.github.com',
-      });
-      await redis.del('github:app-bot-identity');
-      await redis.quit();
-    } else {
-      // 无 Redis 无法注入 bot 身份缓存：按设计降级仅成员署名
-      expect(botCommitter).toEqual({ name: 'Alice', email: 'alice@example.com' });
-    }
+    expect(botCommitter).toEqual({
+      name: 'Alice',
+      email: 'alice@example.com',
+      coAuthorName: 'zag-test-bot[bot]',
+      coAuthorEmail: '424242+zag-test-bot[bot]@users.noreply.github.com',
+    });
+    await redis.del('github:app-bot-identity');
+    await redis.quit();
 
     // UNSET：载荷不带 committer 字段
-    await settings.deleteMany({ userId });
+    await settings.deleteMany({ userId: user.userId });
     controller.commitResult = { success: true, commitHash: 'aaa1111' };
     await query(COMMIT, { sessionId, message: 'feat: unset' });
     expect(controller.commitPayloads.at(-1)).not.toHaveProperty('committer');
@@ -907,8 +957,52 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       baseBranch: 'main',
     });
 
-    // view：gh pr view 事实逐字（title/state/draft/base/head）
+    // 幂等：view 命中 open → created:false，且不再 create
+    controller.prViewResult = {
+      success: true,
+      number: 55,
+      url: 'https://github.com/owner/repo/pull/55',
+      title: 'existing open',
+      state: 'OPEN',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      existed: true,
+    };
+    const createCallsBefore = controller.prPayloads.filter((payload) => payload.action === 'create').length;
+    const reused = await query<{
+      createSessionPullRequest: { success: boolean; created: boolean; pullRequest: { number: number } };
+    }>(CREATE_PR, { sessionId, title: 'feat: x' });
+    expect(reused.data!.createSessionPullRequest).toMatchObject({
+      success: true,
+      created: false,
+      pullRequest: { number: 55 },
+    });
+    expect(controller.prPayloads.filter((payload) => payload.action === 'create').length).toBe(createCallsBefore);
+
+    // closed 命中不阻断创建
+    controller.prViewResult = {
+      ...controller.prViewResult,
+      number: 56,
+      state: 'CLOSED',
+    };
     controller.prResult = {
+      success: true,
+      number: 57,
+      url: 'https://github.com/owner/repo/pull/57',
+      existed: false,
+    };
+    const recreated = await query<{
+      createSessionPullRequest: { success: boolean; created: boolean; pullRequest: { number: number } };
+    }>(CREATE_PR, { sessionId, title: 'feat: x' });
+    expect(recreated.data!.createSessionPullRequest).toMatchObject({
+      success: true,
+      created: true,
+      pullRequest: { number: 57 },
+    });
+
+    // view：gh pr view 事实逐字（title/state/draft/base/head）
+    controller.prViewResult = {
       success: true,
       number: 7,
       url: 'https://github.com/owner/repo/pull/7',
@@ -924,7 +1018,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(view.data!.sessionPullRequest).toMatchObject({
       number: 7,
       title: 'merged pr',
-      state: 'MERGED',
+      state: 'merged',
       draft: true,
       baseBranch: 'main',
       headBranch: 'feat/x',
@@ -1002,24 +1096,55 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
   });
 
   it('API-GDC20 守卫矩阵：只读会话写拒绝、读放行；共享仓库写拒绝', async () => {
-    // 只读：删除会话绑定的项目工作区 → WORKSPACE_MISSING 统一 `session is ended`
-    const readOnlyWorkspace = await createWorkspace(user.token, `/tmp/gdc-ro-${Date.now()}`);
-    const readOnlySession = await createSession(readOnlyWorkspace, user.token);
-    if (MONGODB_URI) {
-      await mongoose.connection
-        .collection('controllerworkspaces')
-        .deleteOne({ _id: new mongoose.Types.ObjectId(readOnlyWorkspace) });
-    }
-    const read = await query(SESSION_GIT_STATUS, { sessionId: readOnlySession });
+    // 只读：直接插入会话（当前工作区可见）+ 指向不存在的 controllerWorkspace → WORKSPACE_MISSING
+    const primary = await mongoose.connection
+      .collection('sessions')
+      .findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+    const readOnlySession = new mongoose.Types.ObjectId();
+    await mongoose.connection.collection('sessions').insertOne({
+      _id: readOnlySession,
+      userId: primary?.userId,
+      tenantId: primary?.tenantId,
+      workspaceId: primary?.workspaceId,
+      controllerId: primary?.controllerId,
+      controllerName: 'fake',
+      controllerWorkspaceId: new mongoose.Types.ObjectId(),
+      acpServerType: 'opencode',
+      status: 'idling',
+      title: 'readonly',
+      cwd: primary?.cwd,
+      worktreePath: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const read = await query(SESSION_GIT_STATUS, { sessionId: String(readOnlySession) });
     expect(read.errors).toBeUndefined();
-    const write = await query(STAGE, { sessionId: readOnlySession, paths: ['a.ts'], staged: true });
+    const write = await query(STAGE, { sessionId: String(readOnlySession), paths: ['a.ts'], staged: true });
     expect(write.errors?.[0]?.message).toBe('session is ended');
-    const ai = await query(GENERATE_MESSAGE, { sessionId: readOnlySession });
+    const ai = await query(GENERATE_MESSAGE, { sessionId: String(readOnlySession) });
     expect(ai.errors?.[0]?.message).toBe('session is ended');
-    await query(DELETE_SESSION, { id: readOnlySession }).catch(() => {});
+    await mongoose.connection.collection('sessions').deleteOne({ _id: readOnlySession });
 
-    // 共享仓库：同一工作区再建一个活跃会话 → 写操作拒绝
-    const siblingSession = await createSession(workspaceId, user.token);
+    // 共享仓库：直接插入同工作区活跃会话（避免 ACP 启动等待），写操作拒绝
+    const siblingId = new mongoose.Types.ObjectId();
+    const primarySession = await mongoose.connection
+      .collection('sessions')
+      .findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
+    await mongoose.connection.collection('sessions').insertOne({
+      _id: siblingId,
+      userId: primarySession?.userId,
+      tenantId: primarySession?.tenantId,
+      workspaceId: primarySession?.workspaceId,
+      controllerId: primarySession?.controllerId,
+      controllerName: 'fake',
+      acpServerType: 'opencode',
+      status: 'idling',
+      title: 'sibling',
+      cwd: workspacePath,
+      worktreePath: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
     const shared = await query<{ stageSessionGitFiles: { success: boolean; code: string; error: string } }>(
       STAGE,
       { sessionId, paths: ['a.ts'], staged: true },
@@ -1030,12 +1155,13 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       code: 'WORKSPACE_SHARED',
       error: '当前工作区正被其他活跃会话共享，无法执行写操作',
     });
-    await query(DELETE_SESSION, { id: siblingSession }).catch(() => {});
-  });
+    await mongoose.connection.collection('sessions').deleteOne({ _id: siblingId });
+  }, 60_000);
 
-  it('API-GDC21 会话删除清理链路：git:status 非 clean → git:commit 清理文案零回归', async () => {
+  it('API-GDC21 Worktree 会话删除清理链路：git:status 非 clean → git:commit 清理文案零回归', async () => {
     const cleanupWorkspace = await createWorkspace(user.token, `/tmp/gdc-clean-${Date.now()}`);
-    const cleanupSession = await createSession(cleanupWorkspace, user.token);
+    const cleanup = await createWorktreeSession(cleanupWorkspace, user.token);
+    expect(cleanup.worktreePath).toBeTruthy();
     controller.statusResult = {
       ...controller.statusResult,
       isClean: false,
@@ -1045,15 +1171,26 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     };
     controller.commitResult = { success: true, commitHash: 'clean123' };
 
-    const deleted = await query<{ deleteSession: boolean }>(DELETE_SESSION, { id: cleanupSession });
+    const deleted = await query<{ deleteSession: boolean }>(DELETE_SESSION, { id: cleanup.id });
     expect(deleted.errors).toBeUndefined();
+    expect(
+      controller.statusPayloads.some((payload) => payload.path === cleanup.worktreePath),
+    ).toBe(true);
     const cleanupCommit = controller.commitPayloads.find(
       (payload) => payload.message === 'chore: workspace cleanup code stash',
     );
     expect(cleanupCommit).toBeTruthy();
-    expect(cleanupCommit).toMatchObject({ path: cleanupWorkspace });
+    expect(cleanupCommit).toMatchObject({ path: cleanup.worktreePath });
     expect(cleanupCommit).not.toHaveProperty('stageAll', false);
-  });
+
+    // 对照：clean 工作区不产生清理提交
+    const cleanWorkspace = await createWorkspace(user.token, `/tmp/gdc-clean2-${Date.now()}`);
+    const clean = await createWorktreeSession(cleanWorkspace, user.token);
+    controller.statusResult = { ...controller.statusResult, isClean: true, staged: [], unstaged: [], untracked: [] };
+    const commitCountBefore = controller.commitPayloads.length;
+    await query(DELETE_SESSION, { id: clean.id });
+    expect(controller.commitPayloads.length).toBe(commitCountBefore);
+  }, 90_000);
 
   it('API-GDC22 参数校验走 payload（success:false + code/error），零 fake 调用', async () => {
     const before = {

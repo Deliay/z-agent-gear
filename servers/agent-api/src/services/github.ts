@@ -1028,7 +1028,7 @@ export class GitHubService {
   private mapPullRequestFact(data: Record<string, unknown>): SessionPullRequestFact {
     const head = data.head as { ref?: unknown } | undefined;
     const base = data.base as { ref?: unknown } | undefined;
-    const state = typeof data.state === 'string' ? data.state : 'open';
+    const state = typeof data.state === 'string' ? data.state.toLowerCase() : 'open';
     return {
       number: typeof data.number === 'number' ? data.number : 0,
       url: typeof data.html_url === 'string' ? data.html_url : '',

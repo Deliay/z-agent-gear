@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { GitHandler } from './git-handler.js';
@@ -46,6 +46,39 @@ describe('GitHandler untracked patch（真实 git）', () => {
     expect(result.truncated).toBe(true);
     expect(result.sizeBytes).toBeGreaterThan(512 * 1024);
     expect(result.patch).toBe('');
+  });
+
+  it('新目录展开为逐文件（-uall），二进制标记且 diff/stage 可用', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'zag-dir-'));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo });
+      mkdirSync(join(repo, 'newdir', 'sub'), { recursive: true });
+      writeFileSync(join(repo, 'newdir', 'a.txt'), 'hello\n');
+      writeFileSync(join(repo, 'newdir', 'sub', 'b.bin'), Buffer.from([0, 1, 2]));
+
+      const handler = new GitHandler();
+      const status = await handler.status(repo);
+      const paths = status.untracked?.map((entry) => entry.path) ?? [];
+      expect(paths).toContain('newdir/a.txt');
+      expect(paths).toContain('newdir/sub/b.bin');
+      expect(paths.every((path) => !path.endsWith('/'))).toBe(true);
+      expect(status.untracked?.find((entry) => entry.path === 'newdir/sub/b.bin')?.binary).toBe(true);
+      expect(status.untracked?.find((entry) => entry.path === 'newdir/a.txt')?.binary).toBe(false);
+
+      const patch = await handler.diff(repo, {
+        scope: 'WORKING_TREE',
+        filePath: 'newdir/a.txt',
+      });
+      expect(patch.code).toBeUndefined();
+      expect(patch.patch).toMatch(/@@ -0,0 \+1(,\d+)? @@/);
+
+      const staged = await handler.stage(repo, ['newdir/a.txt'], true);
+      expect(staged.success).toBe(true);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('二进制 untracked 文件不出 patch（binary 标记）', async () => {

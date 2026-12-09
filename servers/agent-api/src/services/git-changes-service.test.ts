@@ -471,7 +471,7 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
       number: 7,
       url: 'https://github.com/owner/repo/pull/7',
       title: 'merged pr',
-      state: 'MERGED',
+      state: 'merged',
       draft: true,
       baseBranch: 'main',
       headBranch: 'feat/x',
@@ -482,7 +482,7 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
     expect(result).toMatchObject({
       number: 7,
       title: 'merged pr',
-      state: 'MERGED',
+      state: 'merged',
       draft: true,
       baseBranch: 'main',
       headBranch: 'feat/x',
@@ -539,6 +539,8 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
     vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue('owner/repo');
     vi.mocked(githubService.findOpenPullRequest).mockResolvedValue(null);
     vi.mocked(githubService.createPullRequest).mockRejectedValue(new Error('422 head invalid'));
+    // gh view 失败 → 回退 create
+    queueResult({ success: false, existed: false, code: 'GH_UNAVAILABLE' });
     queueResult({
       success: true,
       number: 42,
@@ -551,6 +553,71 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
       success: true,
       created: true,
       pullRequest: { number: 42, source: 'gh_cli' },
+    });
+  });
+
+  it('gh 幂等：view 命中 open → created:false 且不再 create', async () => {
+    useSession();
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
+      isGitRepo: true,
+      currentBranch: 'feat/x',
+      baseBranch: 'main',
+      hasUpstream: true,
+      hasRemoteBranch: true,
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+    });
+    vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue(null);
+    queueResult({
+      success: true,
+      number: 55,
+      url: 'https://github.com/owner/repo/pull/55',
+      title: 'existing',
+      state: 'OPEN',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      existed: true,
+    });
+
+    const result = await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 'feat: x' });
+    expect(result).toMatchObject({
+      success: true,
+      created: false,
+      pullRequest: { number: 55, state: 'open', source: 'gh_cli' },
+    });
+    const commands = vi.mocked(publish).mock.calls.map((call) => call[1] as Record<string, unknown>);
+    expect(commands.filter((command) => command.type === 'git:pr' && command.action === 'create').length).toBe(0);
+  });
+
+  it('gh 幂等：view 命中 closed/merged 不阻断 create', async () => {
+    useSession();
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
+      isGitRepo: true,
+      currentBranch: 'feat/x',
+      baseBranch: 'main',
+      hasUpstream: true,
+      hasRemoteBranch: true,
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+    });
+    vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue(null);
+    queueResult({ success: true, number: 56, url: 'https://github.com/owner/repo/pull/56', state: 'MERGED', existed: true });
+    queueResult({ success: true, number: 57, url: 'https://github.com/owner/repo/pull/57', existed: false });
+
+    const result = await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 'feat: x' });
+    expect(result).toMatchObject({
+      success: true,
+      created: true,
+      pullRequest: { number: 57, source: 'gh_cli' },
     });
   });
 

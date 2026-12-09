@@ -91,10 +91,13 @@ export async function isGitWriteTargetShared(session: SharedRepoSession): Promis
   } as never).lean()) as unknown as SharedRepoSession[];
   if (candidates.length === 0) return false;
 
-  const baseRoot = await resolveGitRoot(String(session.controllerId), basePath);
+  let baseRoot: string | null | undefined;
   for (const candidate of candidates) {
     const candidatePath = normalizePath(candidate.cwd ?? '');
     if (candidatePath && pathsOverlap(basePath, candidatePath)) return true;
+    if (baseRoot === undefined) {
+      baseRoot = await resolveGitRoot(String(session.controllerId), basePath);
+    }
     if (!baseRoot) continue;
     const candidateRoot = await resolveGitRoot(String(session.controllerId), candidatePath);
     if (candidateRoot && candidateRoot === baseRoot) return true;

@@ -320,7 +320,7 @@ export class GitHandler {
 
     let porcelain = '';
     try {
-      porcelain = (await runFile('git', ['status', '--porcelain', '-z'], { cwd: ctx.topLevel }))
+      porcelain = (await runFile('git', ['status', '--porcelain', '-z', '-uall'], { cwd: ctx.topLevel }))
         .stdout;
     } catch (err) {
       return {

@@ -692,8 +692,8 @@ export class GitChangesService {
           (await githubService.findOpenPullRequest(userId, repoFullName, status.currentBranch)) ??
           (await githubService.listRecentPullRequest(userId, repoFullName, status.currentBranch));
         return fact ? { ...fact, source: 'github_app' } : null;
-      } catch {
-        return null;
+      } catch (err) {
+        logger.warn({ err, sessionId, repoFullName }, 'github app pull request query failed, fallback to gh');
       }
     }
 
@@ -723,7 +723,7 @@ export class GitChangesService {
       number: result.number,
       url: result.url,
       title: result.title ?? '',
-      state: result.state ?? 'open',
+      state: this.normalizePrState(result.state),
       draft: result.draft === true,
       baseBranch: result.baseBranch ?? status.baseBranch ?? '',
       headBranch: result.headBranch ?? status.currentBranch,
@@ -991,11 +991,67 @@ export class GitChangesService {
     baseBranch: string | null,
     input: { title: string; body: string; draft: boolean },
   ): Promise<CreatePrPayloadView> {
+    // D8：创建前先查既有 open PR；命中即复用（幂等），view 失败/closed/merged 不阻断 create。
+    const viewId = this.requestId('gitprview');
+    const view = await this.rpc<{
+      success?: boolean;
+      number?: number;
+      url?: string;
+      title?: string;
+      state?: string;
+      draft?: boolean;
+      baseBranch?: string;
+      headBranch?: string;
+      code?: string;
+      error?: string;
+    }>(
+      {
+        type: 'git:pr',
+        requestId: viewId,
+        controllerId: String(session.controllerId),
+        path: this.sessionPath(session),
+        action: 'view',
+      },
+      `git:pr:${viewId}`,
+    );
+    if (
+      view?.success &&
+      typeof view.number === 'number' &&
+      view.url &&
+      this.normalizePrState(view.state) === 'open'
+    ) {
+      logger.info(
+        { sessionId: String(session._id), number: view.number, source: 'gh_cli', created: false },
+        'pull request reused',
+      );
+      return {
+        success: true,
+        created: false,
+        pullRequest: {
+          number: view.number,
+          url: view.url,
+          title: view.title ?? input.title,
+          state: 'open',
+          draft: view.draft ?? input.draft,
+          baseBranch: view.baseBranch ?? baseBranch ?? '',
+          headBranch: view.headBranch ?? headBranch,
+          source: 'gh_cli',
+        },
+        code: null,
+        error: null,
+      };
+    }
+
     const requestId = this.requestId('gitpr');
     const result = await this.rpc<{
       success?: boolean;
       number?: number;
       url?: string;
+      title?: string;
+      state?: string;
+      draft?: boolean;
+      baseBranch?: string;
+      headBranch?: string;
       existed?: boolean;
       code?: string;
       error?: string;
@@ -1043,16 +1099,24 @@ export class GitChangesService {
       pullRequest: {
         number: result.number,
         url: result.url,
-        title: input.title,
-        state: 'open',
-        draft: input.draft,
-        baseBranch: baseBranch ?? '',
-        headBranch,
+        title: result.title ?? input.title,
+        state: this.normalizePrState(result.state),
+        draft: result.draft ?? input.draft,
+        baseBranch: result.baseBranch ?? baseBranch ?? '',
+        headBranch: result.headBranch ?? headBranch,
         source: 'gh_cli',
       },
       code: null,
       error: null,
     };
+  }
+
+  /** PR state 双通道统一小写（open | closed | merged；merged 优先）。 */
+  private normalizePrState(state: string | null | undefined): string {
+    const value = (state ?? '').trim().toLowerCase();
+    if (value === 'merged' || value === 'closed') return value;
+    if (!value) return 'open';
+    return value;
   }
 
   private sessionPath(session: SessionDoc): string {
