@@ -80,10 +80,10 @@ flowchart TD
 |---|---|---|---|
 | `packages/agent-controller/package.json` | 修改 | `optionalDependencies: { "node-pty": "<实现期锁定当前稳定版>" }`（optional 口径：安装失败不阻塞 `pnpm add -g agent-gear`，运行时动态 import 探测降级）；`pnpm-lock.yaml` 随之更新 | 提案 §2.2/§6.2 |
 | `packages/agent-controller/pnpm-workspace.yaml` | 修改 | `allowBuilds` 增 `node-pty: true`（本地开发安装放行 node-gyp 构建脚本，对齐 `esbuild`/`fsevents` 既有口径）——PR #739 提醒 2 落点之一 | §8.3；F14 |
-| `packages/agent-controller/src/pty-manager.ts` | 新增 | `PtyManager`（ObservabilityLogger 注入 `component: 'pty-manager'`，仿 `worktree-handler.ts` 类形态 + `gitHandler` 单例导出）：① `probeAvailability()`——动态 `import('node-pty')` 一次探测缓存结果（缺失/异常 → `ptyAvailable: false`，不阻塞启动）；② `open({ ptyId, sessionId, cwd, cols, rows })`——cwd 存在性校验（平台锁定值，不接受客户端目录）→ 登录 Shell（Linux/macOS `process.env.SHELL ?? '/bin/bash'`，Windows PowerShell/ConPTY）`detached: true` 进程组拉起；配额权威执行（单会话 >2 → `PTY_LIMIT_SESSION`、单控制器 >8 → `PTY_LIMIT_CONTROLLER`）；③ `write/resize/close`（resize 5..500/5..300 钳制）；④ 空闲回收定时器（无输入 30min → `pty:exit {reason: 'idle_timeout'}` + 清理）；⑤ **进程树清理统一出口 `killProcessTree(pid)`**：POSIX `process.kill(-pid, 'SIGTERM')` → 5s 存活探测 → `SIGKILL`（`AcpSpawner.stop()` spawner.ts:152-174 同款）；Windows 复用既有 `taskkill /PID <pid> /T /F` 兜底 + `process.kill(pid)` 兜底（PR #739 提醒 3：ConPTY 侧 node-pty `kill()` 只杀根进程，必须 `/T` 递归）；⑥ 有界输出缓冲（高水位 ≤256KiB、低水位恢复、溢出 `OUTPUT_DROPPED` 上报不无界堆积）；⑦ `closeAll(reason)`（断连/会话级批量清理）；配额/空闲计数进程内权威维护（提案 §4.2 不引入分布式计数） | 提案 §5.1/§5.2/§7.1；§8.3 |
+| `packages/agent-controller/src/pty-manager.ts` | 新增 | `PtyManager`（ObservabilityLogger 注入 `component: 'pty-manager'`，仿 `worktree-handler.ts` 类形态 + `gitHandler` 单例导出）：① `probeAvailability()`——动态 `import('node-pty')` 一次探测缓存结果（缺失/异常 → `ptyAvailable: false`，不阻塞启动）；② `open({ ptyId, sessionId, cwd, cols, rows })`——cwd 存在性校验（平台锁定值，不接受客户端目录）→ 登录 Shell（Linux/macOS `process.env.SHELL ?? '/bin/bash'`，Windows PowerShell/ConPTY）`detached: true` 进程组拉起；配额权威执行（单会话 >2 → `PTY_LIMIT_SESSION`、单控制器 >8 → `PTY_LIMIT_CONTROLLER`）；③ `write/resize/close`（resize 5..500/5..300 钳制）；④ 空闲回收定时器（无输入 30min → `pty:exit {reason: 'idle_timeout'}` + 清理）；⑤ **进程树清理统一出口 `killProcessTree(pid)`**：POSIX `process.kill(-pid, 'SIGTERM')` → 5s 存活探测 → `SIGKILL`（`AcpSpawner.stop()` spawner.ts:152-174 同款）；Windows 复用既有 `taskkill /PID <pid> /T /F` 兜底 + `process.kill(pid)` 兜底（PR #739 提醒 3：ConPTY 侧 node-pty `kill()` 只杀根进程，必须 `/T` 递归）；⑥ 输出背压唯一权威在 controller-api relay（按浏览器 socket 真实写缓冲高/低水位丢弃并上报 `OUTPUT_DROPPED`）；agent-gear 仅逐块 base64 透传、不做伪高水位；⑦ 交互 Shell 环境剔除 `SECRET_ENV_KEYS`（控制器凭据不下发终端）；⑧ `closeAll(reason)`（断连/会话级批量清理）；配额/空闲计数进程内权威维护（提案 §4.2 不引入分布式计数） | 提案 §5.1/§5.2/§7.1；§8.3 |
 | `packages/agent-controller/src/socketio-client.ts` | 修改 | ① register 载荷字面量（:649-656）增 `ptyAvailable: ptyManager.isAvailable()`（启动期探测值）；② 命令处理（仿 `git:*` 族 :1869-1962 分发模式）：`pty:open`（→ `ptyManager.open`，cwd 用下行载荷锁定值）/ `pty:data`（base64 解码写入，`safeStringify` 载荷守卫惯例）/ `pty:resize` / `pty:close`，回执/上报 `pty:started` / `pty:data`（输出 base64）/ `pty:exit {exitCode, signal, reason?}` / `pty:error {ptyId, code, message}`；③ `socket.on('disconnect')`（:2251-2263 清理链）挂 `ptyManager.closeAll('socket_disconnected')`——**PTY 与 ACP 进程反口径：断连即全量回收**（不走 reconcile 恢复，domain 口径「Socket 断开一律 SIGTERM→SIGKILL」）；④ `shutdown` 事件（:747-770）与 `acp:reconcile` 链补 PtyManager 全量清理 | 提案 §3.2/§5.2；F11/F13 |
 | `packages/agent-controller/src/index.ts` | 修改 | SIGINT/SIGTERM `shutdown`（:96-113）补 PtyManager 全量清理（复用既有 taskkill / 进程组 kill 分支口径，PR #739 提醒 3） | §8.3 |
-| 测试（先红后绿，§5） | 新增/修改 | `src/pty-manager.test.ts`（新增，T-PTYH\*：配额双上限 / 空闲回收 / 进程组清理含子进程（POSIX 与 win32 分支 mock）/ `node-pty` 缺失降级 / cwd 校验 / resize 钳制 / 输出背压溢出）；`src/socketio-client.test.ts`（修改，T-PTYB\*：`pty:*` 分发与回执、register `ptyAvailable`、断连全量回收） | TDD §4.1 |
+| 测试（先红后绿，§5） | 新增/修改 | `src/pty-manager.test.ts`（新增，T-PTYH\*：配额双上限 / 空闲回收 / 进程组清理含子进程（POSIX 与 win32 分支 mock）/ `node-pty` 缺失降级 / cwd 校验 / resize 钳制 / 输出透传（背压权威在 relay）/ 凭据环境剔除）；`src/socketio-client.test.ts`（修改，T-PTYB\*：`pty:*` 分发与回执、register `ptyAvailable`、断连全量回收） | TDD §4.1 |
 
 #### controller-api（/pty 中继 / 令牌消费 / 归一化 / 生命周期）
 
@@ -172,7 +172,7 @@ flowchart TD
 
 - **红（先写测试）落点**：
   - 契约双写守卫（`schemas/session.test.ts` + `schemas/controller.test.ts` T-PTYSEQ1）→ Phase 0 先红（schema 未改即红）。
-  - `PtyManager`（T-PTYH\*）→ Phase 1 先红：配额双上限、空闲回收定时器、进程组清理（POSIX TERM→KILL 与 win32 `taskkill /T /F` 分支）、`node-pty` 缺失降级（动态 import 抛错 → `ptyAvailable: false` 不阻塞）、cwd 存在性校验、resize 钳制、输出背压溢出 `OUTPUT_DROPPED`。
+  - `PtyManager`（T-PTYH\*）→ Phase 1 先红：配额双上限、空闲回收定时器、进程组清理（POSIX TERM→KILL 与 win32 `taskkill /T /F` 分支）、`node-pty` 缺失降级（动态 import 抛错 → `ptyAvailable: false` 不阻塞）、cwd 存在性校验、resize 钳制、输出逐块透传（背压唯一权威在 relay）、凭据环境剔除。
   - socketio-client（T-PTYB\*）→ Phase 1 先红：`pty:*` 分发/回执、register `ptyAvailable`、断连/`shutdown`/`reconcile` 三链全量回收。
   - pty-relay（T-PTYC\*）→ Phase 2 先红：GETDEL 一次性消费（缺失/伪造/过期/复用统一 `TOKEN_INVALID`、服务端 `reason` 日志分区，D22）、**`ptyId === token.ptyId` 强绑定**（跨 ptyId `SESSION_MISMATCH` 断开）、限速/背压/钳制、审计零击键、按 session/controller 批量清理。
   - agent-api（T-PTYT\*/T-PTYG\*）→ Phase 3 先红：claims/TTL/一次性、准入矩阵逐字（`Session not found` / `session is ended`（只读六场景照拒、`WORKGROUP_MEMBER_FAILED` 非 resume 例外照拒）/ `pty is not available` / `pty endpoint is not configured`）、全局工作区只读角色、cwd 锁定（`worktreePath ?? cwd` 两形态）、派生口径（endpoint 缺失 → false）。
@@ -203,12 +203,12 @@ flowchart TD
 | 单测 | T-PTYH3 | 配额 | 单会话 >2 → `PTY_LIMIT_SESSION`；单控制器 >8 → `PTY_LIMIT_CONTROLLER`；关闭后释放名额 |
 | 单测 | T-PTYH4 | 空闲回收 | 30min 无输入 → `pty:exit {reason:'idle_timeout'}` + 进程回收；有输入重置计时 |
 | 单测 | T-PTYH5 | 进程树清理 | POSIX `detached` 进程组 `SIGTERM`→5s 存活探测→`SIGKILL`（含子进程）；win32 `taskkill /PID /T /F` + `process.kill` 兜底（mock 平台分支，PR #739 提醒 3） |
-| 单测 | T-PTYH6 | resize 与背压 | 5..500/5..300 越界钳制；输出高水位溢出 → `OUTPUT_DROPPED` 上报、低水位恢复、绝不无界堆积 |
+| 单测 | T-PTYH6 | resize 与输出透传 | 5..500/5..300 越界钳制；跨 tick 输出逐块 base64 透传（背压唯一权威在 relay，执行侧不伪高水位）；`SECRET_ENV_KEYS` 剔除 |
 | 单测（socketio-client） | T-PTYB1~2 | 命令族与生命周期 | `pty:open/data/resize/close` 分发 + `pty:started/data/exit/error` 上报（payload 守卫）；register `ptyAvailable`；**disconnect/shutdown/reconcile 三链全量回收**（与 ACP 进程 reconcile 反口径） |
 | 单测（controller-api） | T-PTYC1 | 令牌消费 | GETDEL 一次性：**缺失/伪造/过期/复用四形态统一 `TOKEN_INVALID`**（客户端逐字一致、`TOKEN_USED`/`TOKEN_EXPIRED` 区分码不得出现，D22）；服务端日志 `reason: 'missing' | 'not_found_or_consumed'` 分区；claims 绑定 socket.data |
 | 单测 | T-PTYC2 | ptyId 强绑定 | `pty:open` 的 `ptyId !== token.ptyId` → `SESSION_MISMATCH` + 断开（跨会话/跨 Tab 全拒绝）；连接内异 `ptyId` 事件 `PTY_NOT_FOUND` 幂等（PR #739 提醒 1） |
 | 单测 | T-PTYC3 | 中继与传输 | open→started→data 双向 base64 保真（块边界切断重组）；resize 钳制；高频 `pty:data` 零 span（F11 口径） |
-| 单测 | T-PTYC4 | 限速与背压 | 输入超速丢块 + `RATE_LIMITED`；输出溢出 `OUTPUT_DROPPED`；单块 ≤64KiB |
+| 单测 | T-PTYC4 | 限速与背压 | 输入超速丢块 + `RATE_LIMITED`；**按浏览器 socket 真实写缓冲水位**输出 >256KiB → `OUTPUT_DROPPED`（只提示一次、丢弃、连接不断、低水位恢复）；单块 ≤64KiB |
 | 单测 | T-PTYC5 | 清理与审计 | `pty:close`/自然退出/会话 ended/断连四触发点收敛；审计仅 `pty opened`/`pty closed` 元数据（**断言零击键/零输出内容字段**、令牌 REDACT） |
 | 单测（register） | T-PTYC6 | 归一化 | `ptyAvailable === true` 才落 true；字符串/缺省 → false（不可信载荷白名单纪律，T-S1/T-S2 同款） |
 | 单测（agent-api 令牌） | T-PTYT1~2 | 令牌服务 | claims 七字段完整、TTL 60s、jti 128bit+ 不可猜；**cwd 锁定 `worktreePath ?? cwd` 两形态**；消费一次性幂等 |
@@ -322,7 +322,7 @@ flowchart TD
 | D8 | **Windows 进程树清理**（PR #739 提醒 3）：PtyManager `killProcessTree` 统一出口——POSIX `process.kill(-pid)` 进程组 SIGTERM→5s 存活探测→SIGKILL；win32 复用既有 `taskkill /PID <pid> /T /F`（`AcpSpawner.stop()` / `index.ts` 同款）+ `process.kill(pid)` 兜底 | F12：node-pty `kill()` 只杀根进程，ConPTY 子进程树必须 `/T` 递归；复用既有三处先例不发明新形态 |
 | D9 | 断连回收反口径显式化：PTY 于 `disconnect`/`shutdown`/`acp:reconcile` 三链**全量回收**（不走 ACP 的 reconcile 恢复） | F13；交互通道无恢复语义（断线即提示重开），domain 口径「Socket 断开一律 SIGTERM→SIGKILL」 |
 | D10 | `/pty` 握手鉴权落 `nsp.use`（cloud-controller `/worker` 先例）：token 取 `handshake.auth.token`（不进 URL）、`getdel` 一次性消费；无 token 或 `getdel` 返回 `null` **统一拒绝 `TOKEN_INVALID`**（纯 `SET EX 60`+`GETDEL` 无法区分伪造/过期/已消费，三态对消费方处理一致、统一码不泄露令牌存在性——PR #739 第二轮复审收敛（D22）；服务端结构化日志 `reason` 保留可观测性）→ 前端 `connect_error`；一连接一令牌（消费后即绑定，断开后令牌已销不可重连） | F7/F9；提案 §3.2 握手纪律；与「断线即重开」前端口径自洽（D16） |
-| D11 | `pty:data` 传输 base64 字节块（保真 UTF-8/ANSI 任意字节、块边界可切断消费方按字节处理）；单块 ≤64KiB（16MB `maxHttpBufferSize` 内余量）；高频不逐条开 span（F8 豁免清单同款）；输入限速 + 输出有界缓冲（高水位 256KiB → `OUTPUT_DROPPED`）在 relay 执行 | 提案 §3.2/§7.1；F8 |
+| D11 | `pty:data` 传输 base64 字节块（保真 UTF-8/ANSI 任意字节、块边界可切断消费方按字节处理）；单块 ≤64KiB（16MB `maxHttpBufferSize` 内余量）；高频不逐条开 span（F8 豁免清单同款）；输入限速 + 输出有界缓冲（读取浏览器 socket 真实写缓冲，高水位 256KiB / 低水位 128KiB → `OUTPUT_DROPPED`）在 relay 执行；agent-gear 仅透传，不做伪高水位 | 提案 §3.2/§7.1；F8 |
 | D12 | 配额权威在 agent-gear（2/会话、8/控制器、30min 空闲，进程内计数）；relay 透传 `PTY_LIMIT_*`/`IDLE_TIMEOUT`；**签发侧不做配额预检**（agent-api 无 PTY 状态可查，预检必然失真，假提示比不提示更误导；与提案「签发侧预检仅作友好提示」的非强制语义一致） | 提案 §3.3/§4.2（配额计数进程归属地最可靠、不引入分布式计数） |
 | D13 | 生命周期清理五触发点全部收敛 PtyManager `killProcessTree` + `pty:exit` + 审计收口：`pty:close`（关 Tab）/ 进程自然退出 / `handleControllerStopped`（会话 ended）/ Socket 断开（agent-gear 全量 + controller-api 关绑定连接）/ 空闲 30min | 提案 §5.2；F10/F13 |
 | D14 | 审计形态复用 `component: 'audit'` 先例（F21）：`action: 'pty.opened'/'pty.closed'` + 元数据（`userId/tenantId/workspaceId/sessionId/controllerId/cwd/ptyId/durationMs`）；**严禁击键与输出明文**（`pty:data` 零日志）；令牌不入日志（REDACT 既有 token 脱敏） | 提案 §3.3/§7.2 审计红线；PRD §4.2 |
@@ -394,7 +394,7 @@ docker build -t agent-gear-worker deploy/images/worker
 | R3 | 僵尸进程 / 进程树残留（子进程未随 shell 回收） | D8 进程组清理（POSIX 进程组 + Windows `taskkill /T /F`）；五触发点收敛（D13）；T-PTYH5 含子进程断言 + 冒烟 `ps` 验证 |
 | R4 | 跨 Tab / 跨会话串扰（同会话多终端互扰） | D3 `ptyId === token.ptyId` 强绑定 + 连接内 ptyId 白名单；T-PTYC2 + API-PTY8 |
 | R5 | 断连自动重连语义错误（复用一次性令牌必失败且假活） | D16 `reconnection: false` + 断线提示 + 显式重开（重新申请令牌）；PRD 功能点 4 口径 |
-| R6 | 输出洪峰拖垮浏览器/内存无界 | 有界缓冲 256KiB + `OUTPUT_DROPPED` 提示不重传（D11）；xterm 虚拟化渲染；T-PTYH6/T-PTYWB2 |
+| R6 | 输出洪峰拖垮浏览器/内存无界 | relay 按浏览器 socket 真实写缓冲 256KiB 高水位丢弃 + `OUTPUT_DROPPED` 提示不重传（D11）；xterm 虚拟化渲染；T-PTYC4/T-PTYWB2 |
 | R7 | 越权（只读场景/全局只读角色拿到终端） | 四重准入（归属 + `assertControllerWritable` + `context.readOnly` + `ptyAvailable`，D5）；T-PTYG1 + API-PTY4/5 逐字断言 |
 | R8 | `ptyAvailable` 载荷注入（字符串/对象伪装 true） | 严格 `=== true` 归一化（D4）；T-PTYC6；不可信载荷白名单纪律 |
 | R9 | fake controller 秒回掩盖竞态（令牌消费竞态、清理时序） | fake 延迟/不应答/迟到变体（api-spec §2.3）；时序类用例（API-PTY2/8/13）复跑确认非假绿/假红 |

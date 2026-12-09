@@ -80,6 +80,7 @@ describe('ControllerService', () => {
           status: 'online',
           keyId: { toString: () => 'key1' },
           version: '1.0.0',
+          ptyAvailable: true,
           lastHeartbeatAt: new Date(),
           createdAt: new Date('2024-01-01'),
           updatedAt: new Date('2024-01-01'),
@@ -95,6 +96,29 @@ describe('ControllerService', () => {
 
       expect(result).toHaveLength(1);
       expect(result[0].name).toBe('My Machine');
+      expect(result[0].ptyAvailable).toBe(true);
+    });
+
+    it('存量文档缺 ptyAvailable 时归一为 false（非空 GraphQL 字段防崩）', async () => {
+      vi.mocked(Controller.find).mockReturnValue({
+        sort: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockResolvedValue([
+          {
+            _id: { toString: () => 'ctrl1' },
+            name: 'Legacy',
+            hostname: 'legacy-host',
+            type: 'local',
+            status: 'online',
+            keyId: { toString: () => 'key1' },
+            version: '1.0.0',
+            createdAt: new Date('2024-01-01'),
+            updatedAt: new Date('2024-01-01'),
+          },
+        ]),
+      } as never);
+
+      const result = await controllerService.findAllByUser('user1');
+      expect(result[0].ptyAvailable).toBe(false);
     });
   });
 
