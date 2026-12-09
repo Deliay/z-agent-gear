@@ -17,8 +17,8 @@ const RPC_POLL_ATTEMPTS = 30;
 export interface SharedRepoSession {
   _id: unknown;
   controllerId: unknown;
-  cwd?: string;
-  worktreePath?: string;
+  cwd?: string | null;
+  worktreePath?: string | null;
 }
 
 export function normalizePath(path: string): string {

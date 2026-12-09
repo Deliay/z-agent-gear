@@ -915,7 +915,7 @@ export class GitHubService {
     const cleaned = path.replace(/\.git$/i, '').replace(/\/+$/, '').trim();
     const segments = cleaned.split('/').filter(Boolean);
     if (segments.length !== 2) return null;
-    return `${segments[0]}/${segments[1]}`;
+    return `${segments[0]}/${segments[1]}`.toLowerCase();
   }
 
   /** 当前分支既有 open PR（幂等 view-or-create 的查询面）。 */

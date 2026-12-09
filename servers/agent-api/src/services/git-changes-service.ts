@@ -40,6 +40,7 @@ export type GitErrorCode =
   | 'PR_HEAD_NOT_PUSHED'
   | 'GITHUB_NOT_BOUND'
   | 'GH_UNAVAILABLE'
+  | 'WORKSPACE_SHARED'
   | 'MODEL_UNAVAILABLE'
   | 'INSUFFICIENT_BALANCE'
   | 'CONTROLLER_UNAVAILABLE'
@@ -66,6 +67,8 @@ export interface SessionGitStatusView {
   behind: number;
   /** 是否已配置 upstream（PR 前置边界判定用；不对外暴露） */
   hasUpstream?: boolean;
+  /** 远端是否存在当前分支（PR_HEAD_NOT_PUSHED 精确判定；不对外暴露） */
+  hasRemoteBranch?: boolean;
   /** origin 远端 URL（PR 仓库解析用；不对外暴露） */
   originUrl?: string | null;
   staged: GitFileEntryView[];
@@ -161,6 +164,7 @@ interface ControllerStatusResult {
   gitTopLevel?: string | null;
   originUrl?: string | null;
   hasUpstream?: boolean;
+  hasRemoteBranch?: boolean;
   staged?: GitFileEntryView[];
   unstaged?: GitFileEntryView[];
   untracked?: GitFileEntryView[];
@@ -192,6 +196,7 @@ const ERROR_MESSAGES: Record<GitErrorCode, string> = {
   PR_HEAD_NOT_PUSHED: '当前分支尚未推送到远端，请先推送后再创建 PR',
   GITHUB_NOT_BOUND: '未绑定 GitHub，无法创建 PR',
   GH_UNAVAILABLE: '当前环境不支持创建/查看 PR',
+  WORKSPACE_SHARED: '当前工作区正被其他活跃会话共享，无法执行写操作',
   MODEL_UNAVAILABLE: 'AI 生成失败，请手写提交说明',
   INSUFFICIENT_BALANCE: '模型余额不足，无法生成提交说明',
   CONTROLLER_UNAVAILABLE: '执行环境离线或超时，请稍后重试',
@@ -257,6 +262,9 @@ export class GitChangesService {
     if (input.filePath && !this.isSafeRelativePath(input.filePath)) {
       throw new GitChangesError(ERROR_MESSAGES.PATH_OUT_OF_BOUNDS, 'PATH_OUT_OF_BOUNDS');
     }
+    if (input.baseBranch && !this.isSafeRefName(input.baseBranch)) {
+      throw new GitChangesError('invalid baseBranch', 'VALIDATION_ERROR');
+    }
 
     let baseBranch = input.baseBranch ?? null;
     if (input.scope === 'VS_BASE' && !baseBranch) {
@@ -321,13 +329,30 @@ export class GitChangesService {
     staged: boolean,
   ): Promise<StagePayloadView> {
     await this.assertWritable(sessionId, userId);
-    await this.assertWriteTargetFree(sessionId, userId);
+    if (await this.isWriteTargetShared(sessionId, userId)) {
+      return {
+        success: false,
+        status: null,
+        code: 'WORKSPACE_SHARED',
+        error: ERROR_MESSAGES.WORKSPACE_SHARED,
+      };
+    }
     if (paths.length === 0) {
-      throw new GitChangesError('paths must not be empty', 'VALIDATION_ERROR');
+      return {
+        success: false,
+        status: null,
+        code: 'VALIDATION_ERROR',
+        error: 'paths must not be empty',
+      };
     }
     for (const path of paths) {
       if (!this.isSafeRelativePath(path)) {
-        throw new GitChangesError(ERROR_MESSAGES.PATH_OUT_OF_BOUNDS, 'PATH_OUT_OF_BOUNDS');
+        return {
+          success: false,
+          status: null,
+          code: 'PATH_OUT_OF_BOUNDS',
+          error: ERROR_MESSAGES.PATH_OUT_OF_BOUNDS,
+        };
       }
     }
 
@@ -369,10 +394,24 @@ export class GitChangesService {
     stageAll: boolean | null | undefined,
   ): Promise<CommitPayloadView> {
     await this.assertWritable(sessionId, userId);
-    await this.assertWriteTargetFree(sessionId, userId);
+    if (await this.isWriteTargetShared(sessionId, userId)) {
+      return {
+        success: false,
+        commitSha: null,
+        status: null,
+        code: 'WORKSPACE_SHARED',
+        error: ERROR_MESSAGES.WORKSPACE_SHARED,
+      };
+    }
     const trimmed = typeof message === 'string' ? message.trim() : '';
     if (!trimmed || trimmed.length > MESSAGE_MAX_LENGTH) {
-      throw new GitChangesError(`message must be 1-${MESSAGE_MAX_LENGTH} characters`, 'VALIDATION_ERROR');
+      return {
+        success: false,
+        commitSha: null,
+        status: null,
+        code: 'VALIDATION_ERROR',
+        error: `message must be 1-${MESSAGE_MAX_LENGTH} characters`,
+      };
     }
 
     const session = await this.requireSession(sessionId, userId);
@@ -428,7 +467,17 @@ export class GitChangesService {
 
   async push(sessionId: string, userId: string): Promise<PushPayloadView> {
     await this.assertWritable(sessionId, userId);
-    await this.assertWriteTargetFree(sessionId, userId);
+    if (await this.isWriteTargetShared(sessionId, userId)) {
+      return {
+        success: false,
+        branch: null,
+        remote: null,
+        ahead: null,
+        behind: null,
+        code: 'WORKSPACE_SHARED',
+        error: ERROR_MESSAGES.WORKSPACE_SHARED,
+      };
+    }
     const session = await this.requireSession(sessionId, userId);
     const requestId = this.requestId('gitpush');
     const result = await this.rpc<{
@@ -490,14 +539,43 @@ export class GitChangesService {
     input: { title: string; body?: string | null; baseBranch?: string | null; draft?: boolean | null },
   ): Promise<CreatePrPayloadView> {
     await this.assertWritable(sessionId, userId);
-    await this.assertWriteTargetFree(sessionId, userId);
+    if (await this.isWriteTargetShared(sessionId, userId)) {
+      return {
+        success: false,
+        created: false,
+        pullRequest: null,
+        code: 'WORKSPACE_SHARED',
+        error: ERROR_MESSAGES.WORKSPACE_SHARED,
+      };
+    }
     const title = typeof input.title === 'string' ? input.title.trim() : '';
     if (!title || title.length > TITLE_MAX_LENGTH) {
-      throw new GitChangesError(`title must be 1-${TITLE_MAX_LENGTH} characters`, 'VALIDATION_ERROR');
+      return {
+        success: false,
+        created: false,
+        pullRequest: null,
+        code: 'VALIDATION_ERROR',
+        error: `title must be 1-${TITLE_MAX_LENGTH} characters`,
+      };
     }
     const body = input.body ?? '';
     if (typeof body !== 'string' || body.length > BODY_MAX_LENGTH) {
-      throw new GitChangesError(`body must be at most ${BODY_MAX_LENGTH} characters`, 'VALIDATION_ERROR');
+      return {
+        success: false,
+        created: false,
+        pullRequest: null,
+        code: 'VALIDATION_ERROR',
+        error: `body must be at most ${BODY_MAX_LENGTH} characters`,
+      };
+    }
+    if (input.baseBranch && !this.isSafeRefName(input.baseBranch)) {
+      return {
+        success: false,
+        created: false,
+        pullRequest: null,
+        code: 'VALIDATION_ERROR',
+        error: 'invalid baseBranch',
+      };
     }
 
     const session = await this.requireSession(sessionId, userId);
@@ -531,7 +609,8 @@ export class GitChangesService {
         error: ERROR_MESSAGES.PR_HEAD_EQUALS_BASE,
       };
     }
-    if (status.hasUpstream === false && status.ahead > 0) {
+    // D8：仅「无 upstream 且远端无该分支」才拦截；git push origin <branch>（不带 -u）后仍可建 PR。
+    if (status.hasUpstream === false && status.hasRemoteBranch !== true) {
       return {
         success: false,
         created: false,
@@ -577,14 +656,8 @@ export class GitChangesService {
           error: null,
         };
       } catch (err) {
-        logger.warn({ err, sessionId, repoFullName }, 'github app pull request failed');
-        return {
-          success: false,
-          created: false,
-          pullRequest: null,
-          code: 'GITHUB_NOT_BOUND',
-          error: ERROR_MESSAGES.GITHUB_NOT_BOUND,
-        };
+        // D7：App 通道失败（422 head invalid / 网络 / 未授权）不误报「未绑定」，回退 gh 通道
+        logger.warn({ err, sessionId, repoFullName }, 'github app pull request failed, fallback to gh');
       }
     }
 
@@ -653,6 +726,9 @@ export class GitChangesService {
     scope: GitDiffScope = 'WORKING_TREE',
   ): Promise<GeneratedCommitMessageView> {
     await this.assertWritable(sessionId, userId);
+    if (await this.isWriteTargetShared(sessionId, userId)) {
+      throw new GitChangesError(ERROR_MESSAGES.WORKSPACE_SHARED, 'WORKSPACE_SHARED');
+    }
     const session = await this.requireSession(sessionId, userId);
 
     const model =
@@ -670,13 +746,55 @@ export class GitChangesService {
     } catch {
       diff = null;
     }
+
     const statLines = (diff?.files ?? []).map(
       (file) => `${file.changeType}\t${file.path}\t+${file.additions ?? 0}/-${file.deletions ?? 0}`,
     );
-    const truncatedInput = statLines.join('\n').length > AI_INPUT_PATCH_BUDGET;
-    const input = truncatedInput
-      ? `${statLines.join('\n').slice(0, AI_INPUT_PATCH_BUDGET)}\n…（输入已截断）`
-      : statLines.join('\n');
+    let statText = statLines.join('\n');
+    let truncatedInput = false;
+    const budget = AI_INPUT_PATCH_BUDGET;
+    let used = Buffer.byteLength(statText, 'utf8');
+    if (used > budget) {
+      statText = Buffer.from(statText, 'utf8').subarray(0, budget).toString('utf8');
+      used = budget;
+      truncatedInput = true;
+    }
+
+    // 按输入预算纳入单文件 patch（二进制跳过；超预算截断并标注 truncatedInput）
+    let patchText = '';
+    for (const file of diff?.files ?? []) {
+      if (used >= budget) {
+        truncatedInput = true;
+        break;
+      }
+      if (file.binary) continue;
+      let fileDiff: SessionGitDiffView | null = null;
+      try {
+        fileDiff = await this.diff(sessionId, userId, { scope, filePath: file.path });
+      } catch {
+        fileDiff = null;
+      }
+      const patch = fileDiff?.patch ?? '';
+      if (!patch) {
+        if (fileDiff?.truncated) truncatedInput = true;
+        continue;
+      }
+      const remaining = budget - used;
+      const bytes = Buffer.from(patch, 'utf8');
+      if (bytes.length > remaining) {
+        patchText += bytes.subarray(0, remaining).toString('utf8');
+        used += remaining;
+        truncatedInput = true;
+        break;
+      }
+      patchText += patch;
+      used += bytes.length;
+      if (fileDiff?.truncated) truncatedInput = true;
+    }
+
+    const input = [statText, patchText ? `差异:\n${patchText}` : '']
+      .filter(Boolean)
+      .join('\n\n');
 
     const messages = [
       {
@@ -748,11 +866,9 @@ export class GitChangesService {
     await sessionService.assertSessionWritable(sessionId, userId);
   }
 
-  private async assertWriteTargetFree(sessionId: string, userId: string): Promise<void> {
+  private async isWriteTargetShared(sessionId: string, userId: string): Promise<boolean> {
     const session = await this.requireSession(sessionId, userId);
-    if (await isGitWriteTargetShared(session)) {
-      throw new GitChangesError('workspace is shared by other active sessions', 'UNKNOWN');
-    }
+    return isGitWriteTargetShared(session);
   }
 
   private async requestStatus(
@@ -808,6 +924,7 @@ export class GitChangesService {
       ahead: Number(result.ahead ?? 0),
       behind: Number(result.behind ?? 0),
       hasUpstream: result.hasUpstream,
+      hasRemoteBranch: result.hasRemoteBranch,
       originUrl: result.originUrl ?? null,
       staged,
       unstaged,
@@ -914,6 +1031,15 @@ export class GitChangesService {
     if (!path || path.includes('\0') || isAbsolute(path)) return false;
     const segments = path.split(/[\\/]/);
     return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+  }
+
+  /** 引用名/分支名形态校验（拒绝 - 开头、空白、控制字符与 Git 禁用字符）。 */
+  private isSafeRefName(value: string): boolean {
+    if (!value || value.length > 255) return false;
+    if (value.startsWith('-')) return false;
+    if (/[\s\0\r\n~^:?*\[\\]/.test(value)) return false;
+    if (value.includes('..') || value.endsWith('.') || value.endsWith('.lock')) return false;
+    return true;
   }
 
   private normalizeCommitMessage(raw: string): string {

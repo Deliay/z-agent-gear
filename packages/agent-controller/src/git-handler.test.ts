@@ -122,6 +122,7 @@ describe('GitHandler', () => {
         if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'main\n' };
         if (args[0] === 'rev-list') return { stdout: '1\t2\n' };
         if (args[0] === 'remote') return { stdout: 'git@github.com:Owner/Repo.git\n' };
+        if (args[0] === 'ls-remote') return { stdout: 'abc\trefs/heads/feat/x\n' };
         if (args[0] === 'rev-parse' && args.includes('@{u}')) return { stdout: 'origin/feat/x\n' };
         return {};
       });
@@ -134,6 +135,7 @@ describe('GitHandler', () => {
       expect(result.behind).toBe(1);
       expect(result.originUrl).toBe('git@github.com:Owner/Repo.git');
       expect(result.hasUpstream).toBe(true);
+      expect(result.hasRemoteBranch).toBe(true);
       expect(result.staged?.map((entry) => entry.path)).toEqual(['a.ts', 'c.ts', 'new.ts']);
       expect(result.staged?.find((entry) => entry.path === 'new.ts')?.oldPath).toBe('old.ts');
       expect(result.unstaged?.map((entry) => entry.path)).toEqual(['b.ts', 'c.ts']);
@@ -213,6 +215,31 @@ describe('GitHandler', () => {
       });
       const result = await handler.diff('/repo', { scope: 'VS_BASE', baseBranch: 'main' });
       expect(result.code).toBe('BASE_REF_NOT_FOUND');
+    });
+
+    it('危险 baseBranch 形态（选项注入）直接拒绝，不执行 git 命令', async () => {
+      workingTreeGit();
+      const optionInjection = await handler.diff('/repo', {
+        scope: 'VS_BASE',
+        baseBranch: '--output=/tmp/x',
+      });
+      expect(optionInjection.code).toBe('VALIDATION_ERROR');
+      const whitespace = await handler.diff('/repo', {
+        scope: 'VS_BASE',
+        baseBranch: 'feat x',
+      });
+      expect(whitespace.code).toBe('VALIDATION_ERROR');
+      expect(vi.mocked(execFile)).not.toHaveBeenCalled();
+    });
+
+    it('untracked 单文件走 git diff --no-index 生成合法 patch', async () => {
+      workingTreeGit();
+      const result = await handler.diff('/repo', {
+        scope: 'WORKING_TREE',
+        filePath: 'new.txt',
+      });
+      expect(result.patch).toContain('@@');
+      expect(callsWithArgs('--no-index').length).toBe(1);
     });
 
     it('单文件 patch 超过 512KB 截断并标注 sizeBytes', async () => {

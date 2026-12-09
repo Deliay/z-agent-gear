@@ -86,6 +86,7 @@ const sessionDoc = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const lean = (value: unknown) => ({ lean: vi.fn().mockResolvedValue(value) });
+const AI_BUDGET_FOR_TEST = 32 * 1024;
 
 let redis: {
   get: ReturnType<typeof vi.fn>;
@@ -103,6 +104,7 @@ function queueResult(value: unknown): void {
 }
 
 beforeEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   redis = {
     get: vi.fn(),
@@ -228,37 +230,51 @@ describe('GitChangesService 守卫与取数（T-GDCS1~3）', () => {
     );
   });
 
-  it('共享仓库写目标命中拒绝下发 RPC', async () => {
+  it('共享仓库写目标命中返回 WORKSPACE_SHARED payload 且不下发 RPC', async () => {
     useSession();
     vi.mocked(isGitWriteTargetShared).mockResolvedValue(true);
-    await expect(gitChangesService.stage('sess-1', 'user-1', ['a.ts'], true)).rejects.toThrow(
-      'workspace is shared by other active sessions',
-    );
+    const result = await gitChangesService.stage('sess-1', 'user-1', ['a.ts'], true);
+    expect(result).toMatchObject({ success: false, code: 'WORKSPACE_SHARED' });
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('路径越界（../ 与绝对路径）在服务端先行拒绝且不下发', async () => {
+  it('路径越界（../ 与绝对路径）走 payload 且不下发', async () => {
     useSession();
-    await expect(gitChangesService.stage('sess-1', 'user-1', ['../etc/passwd'], true)).rejects.toMatchObject({
+    expect(await gitChangesService.stage('sess-1', 'user-1', ['../etc/passwd'], true)).toMatchObject({
+      success: false,
       code: 'PATH_OUT_OF_BOUNDS',
     });
-    await expect(gitChangesService.stage('sess-1', 'user-1', ['/abs/path'], true)).rejects.toMatchObject({
+    expect(await gitChangesService.stage('sess-1', 'user-1', ['/abs/path'], true)).toMatchObject({
+      success: false,
       code: 'PATH_OUT_OF_BOUNDS',
     });
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('参数校验：空 paths / 空 message / 非法标题', async () => {
+  it('参数校验：空 paths / 空 message / 非法标题走 payload（不抛 GraphQL 错误）', async () => {
     useSession();
-    await expect(gitChangesService.stage('sess-1', 'user-1', [], true)).rejects.toMatchObject({
+    expect(await gitChangesService.stage('sess-1', 'user-1', [], true)).toMatchObject({
+      success: false,
       code: 'VALIDATION_ERROR',
     });
-    await expect(gitChangesService.commit('sess-1', 'user-1', '   ', true)).rejects.toMatchObject({
+    expect(await gitChangesService.commit('sess-1', 'user-1', '   ', true)).toMatchObject({
+      success: false,
       code: 'VALIDATION_ERROR',
     });
+    expect(
+      await gitChangesService.createPullRequest('sess-1', 'user-1', { title: '' }),
+    ).toMatchObject({ success: false, code: 'VALIDATION_ERROR' });
+  });
+
+  it('非法 baseBranch（--help / 含空格）在服务层拒绝', async () => {
+    useSession();
     await expect(
-      gitChangesService.createPullRequest('sess-1', 'user-1', { title: '' }),
+      gitChangesService.diff('sess-1', 'user-1', { scope: 'VS_BASE', baseBranch: '--help' }),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(
+      gitChangesService.diff('sess-1', 'user-1', { scope: 'VS_BASE', baseBranch: 'feat x' }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(publish).not.toHaveBeenCalled();
   });
 });
 
@@ -333,55 +349,88 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
 
   it('PR 前置边界三码校验先行（零创建调用）', async () => {
     useSession();
-    // 当前分支 == baseBranch
-    queueResult({ isGitRepo: true, currentBranch: 'main', baseBranch: 'main', staged: [], unstaged: [], untracked: [] });
-    expect(
-      await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 't' }),
-    ).toMatchObject({ code: 'PR_HEAD_EQUALS_BASE' });
-
-    vi.clearAllMocks();
-    vi.mocked(getRedisClient).mockReturnValue(redis as never);
-    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
-    vi.mocked(isGitWriteTargetShared).mockResolvedValue(false);
-    useSession();
-    // detached HEAD
-    queueResult({ isGitRepo: true, currentBranch: null, staged: [], unstaged: [], untracked: [] });
-    expect(
-      await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 't' }),
-    ).toMatchObject({ code: 'PR_DETACHED_HEAD' });
-
-    vi.clearAllMocks();
-    vi.mocked(getRedisClient).mockReturnValue(redis as never);
-    vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
-    vi.mocked(isGitWriteTargetShared).mockResolvedValue(false);
-    useSession();
-    queueResult({
+    const statusSpy = vi.spyOn(gitChangesService, 'status');
+    const baseStatus = {
       isGitRepo: true,
-      currentBranch: 'feat/x',
+      currentBranch: 'main',
       baseBranch: 'main',
-      hasUpstream: false,
-      ahead: 2,
+      ahead: 0,
+      behind: 0,
       staged: [],
       unstaged: [],
       untracked: [],
+      totalCount: 0,
+    };
+
+    statusSpy.mockResolvedValueOnce({ ...baseStatus });
+    expect(
+      await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 't' }),
+    ).toMatchObject({ success: false, code: 'PR_HEAD_EQUALS_BASE' });
+
+    statusSpy.mockResolvedValueOnce({ ...baseStatus, currentBranch: null });
+    expect(
+      await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 't' }),
+    ).toMatchObject({ success: false, code: 'PR_DETACHED_HEAD' });
+
+    statusSpy.mockResolvedValueOnce({
+      ...baseStatus,
+      currentBranch: 'feat/x',
+      hasUpstream: false,
+      hasRemoteBranch: false,
+      ahead: 2,
     });
     expect(
       await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 't' }),
-    ).toMatchObject({ code: 'PR_HEAD_NOT_PUSHED' });
+    ).toMatchObject({ success: false, code: 'PR_HEAD_NOT_PUSHED' });
 
     expect(vi.mocked(githubService.createPullRequest)).not.toHaveBeenCalled();
   });
 
+  it('无 upstream 但远端已有分支时放行创建 PR（不误判 PR_HEAD_NOT_PUSHED）', async () => {
+    useSession();
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
+      isGitRepo: true,
+      currentBranch: 'feat/x',
+      baseBranch: 'main',
+      hasUpstream: false,
+      hasRemoteBranch: true,
+      ahead: 2,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+    });
+    vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue('owner/repo');
+    vi.mocked(githubService.findOpenPullRequest).mockResolvedValue(null);
+    vi.mocked(githubService.createPullRequest).mockResolvedValue({
+      number: 9,
+      url: 'https://github.com/owner/repo/pull/9',
+      title: 'feat: x',
+      state: 'open',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+    });
+
+    const result = await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 'feat: x' });
+    expect(result).toMatchObject({ success: true, created: true, pullRequest: { number: 9 } });
+  });
+
   it('App 通道幂等：已有 open PR 返回 created=false', async () => {
     useSession();
-    queueResult({
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
       isGitRepo: true,
       currentBranch: 'feat/x',
       baseBranch: 'main',
       hasUpstream: true,
+      hasRemoteBranch: true,
+      ahead: 0,
+      behind: 0,
       staged: [],
       unstaged: [],
       untracked: [],
+      totalCount: 0,
     });
     vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue('owner/repo');
     vi.mocked(githubService.findOpenPullRequest).mockResolvedValue({
@@ -400,9 +449,79 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
     expect(githubService.createPullRequest).not.toHaveBeenCalled();
   });
 
-  it('AI 生成：成功返回归一化 message 且 finally 吊销 Key', async () => {
+  it('App 通道失败回退 gh（不误报 GITHUB_NOT_BOUND）', async () => {
     useSession();
-    queueResult({ files: [{ path: 'a.ts', changeType: 'modified', binary: false, additions: 1, deletions: 0 }], truncated: false, sizeBytes: 0 });
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
+      isGitRepo: true,
+      currentBranch: 'feat/x',
+      baseBranch: 'main',
+      hasUpstream: true,
+      hasRemoteBranch: true,
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+    });
+    vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue('owner/repo');
+    vi.mocked(githubService.findOpenPullRequest).mockResolvedValue(null);
+    vi.mocked(githubService.createPullRequest).mockRejectedValue(new Error('422 head invalid'));
+    queueResult({
+      success: true,
+      number: 42,
+      url: 'https://github.com/owner/repo/pull/42',
+      existed: false,
+    });
+
+    const result = await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 'feat: x' });
+    expect(result).toMatchObject({
+      success: true,
+      created: true,
+      pullRequest: { number: 42, source: 'gh_cli' },
+    });
+  });
+
+  function mockAiDiff(patches: Record<string, string>, truncated = false): void {
+    vi.spyOn(gitChangesService, 'diff').mockImplementation(async (_sessionId, _userId, input) => {
+      if (input.filePath) {
+        return {
+          scope: input.scope,
+          baseBranch: null,
+          fromRef: null,
+          toRef: null,
+          filePath: input.filePath,
+          patch: patches[input.filePath] ?? '',
+          truncated,
+          sizeBytes: Buffer.byteLength(patches[input.filePath] ?? '', 'utf8'),
+          files: [],
+          generatedAt: new Date().toISOString(),
+        };
+      }
+      return {
+        scope: input.scope,
+        baseBranch: null,
+        fromRef: null,
+        toRef: null,
+        filePath: null,
+        patch: null,
+        truncated: false,
+        sizeBytes: 0,
+        files: Object.keys(patches).map((path) => ({
+          path,
+          changeType: 'modified' as const,
+          binary: false,
+          additions: 2,
+          deletions: 1,
+        })),
+        generatedAt: new Date().toISOString(),
+      };
+    });
+  }
+
+  it('AI 生成：输入包含 Diff 正文，成功返回归一化 message 且 finally 吊销 Key', async () => {
+    useSession();
+    mockAiDiff({ 'a.ts': '@@ -1 +1 @@\n-a\n+b\n' });
     vi.mocked(billingClient.getOrCreateAccount).mockResolvedValue({ id: 'acc-1' } as never);
     vi.mocked(billingClient.createSessionApiKey).mockResolvedValue({
       apiKey: { id: 'key-1' },
@@ -415,12 +534,30 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
 
     const result = await gitChangesService.generateCommitMessage('sess-1', 'user-1');
     expect(result).toMatchObject({ message: 'feat: add x', model: 'model-a', truncatedInput: false });
+    const messages = vi.mocked(llmApiService.chatCompletion).mock.calls[0][0].messages;
+    expect(messages.at(-1)?.content).toContain('差异:');
+    expect(messages.at(-1)?.content).toContain('@@ -1 +1 @@');
     expect(billingClient.revokeApiKeyById).toHaveBeenCalledWith('key-1');
+  });
+
+  it('AI 生成：patch 超出输入预算时 truncatedInput=true', async () => {
+    useSession();
+    mockAiDiff({ 'big.ts': 'x'.repeat(AI_BUDGET_FOR_TEST + 100) });
+    vi.mocked(billingClient.getOrCreateAccount).mockResolvedValue({ id: 'acc-1' } as never);
+    vi.mocked(billingClient.createSessionApiKey).mockResolvedValue({
+      apiKey: { id: 'key-trunc' },
+      secret: 'sk-test',
+    } as never);
+    vi.mocked(llmApiService.chatCompletion).mockResolvedValue({ content: 'feat: big', model: 'm' });
+
+    const result = await gitChangesService.generateCommitMessage('sess-1', 'user-1');
+    expect(result.truncatedInput).toBe(true);
+    expect(billingClient.revokeApiKeyById).toHaveBeenCalledWith('key-trunc');
   });
 
   it('AI 生成：模型网关 402 映射 INSUFFICIENT_BALANCE 且仍吊销 Key', async () => {
     useSession();
-    queueResult({ files: [], truncated: false, sizeBytes: 0 });
+    mockAiDiff({});
     vi.mocked(billingClient.getOrCreateAccount).mockResolvedValue({ id: 'acc-1' } as never);
     vi.mocked(billingClient.createSessionApiKey).mockResolvedValue({
       apiKey: { id: 'key-2' },
@@ -434,6 +571,22 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
       code: 'INSUFFICIENT_BALANCE',
     });
     expect(billingClient.revokeApiKeyById).toHaveBeenCalledWith('key-2');
+  });
+
+  it('AI 生成：超时映射 MODEL_UNAVAILABLE 且仍吊销 Key', async () => {
+    useSession();
+    mockAiDiff({});
+    vi.mocked(billingClient.getOrCreateAccount).mockResolvedValue({ id: 'acc-1' } as never);
+    vi.mocked(billingClient.createSessionApiKey).mockResolvedValue({
+      apiKey: { id: 'key-3' },
+      secret: 'sk-test',
+    } as never);
+    vi.mocked(llmApiService.chatCompletion).mockRejectedValue(new Error('request timed out'));
+
+    await expect(gitChangesService.generateCommitMessage('sess-1', 'user-1')).rejects.toMatchObject({
+      code: 'MODEL_UNAVAILABLE',
+    });
+    expect(billingClient.revokeApiKeyById).toHaveBeenCalledWith('key-3');
   });
 
   it('AI 生成：模型网关缺省映射 MODEL_UNAVAILABLE', async () => {

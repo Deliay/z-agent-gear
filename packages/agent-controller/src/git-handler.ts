@@ -1,5 +1,5 @@
 import { execFile } from 'child_process';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, isAbsolute, join, relative, sep } from 'path';
 import { logger as rootLogger, type ObservationLogger } from './observability/logger.js';
@@ -10,8 +10,6 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 export const GIT_DIFF_MAX_BYTES = 512 * 1024;
 /** unborn HEAD 退化对比的空树（git 空树对象）。 */
 export const GIT_EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-/** untracked 预探测：超过该体积不生成 patch。 */
-const UNTRACKED_PATCH_MAX_BYTES = GIT_DIFF_MAX_BYTES;
 /** 二进制嗅探窗口。 */
 const BINARY_SNIFF_BYTES = 8 * 1024;
 
@@ -53,6 +51,8 @@ export interface GitStatusResult {
   gitTopLevel?: string | null;
   originUrl?: string | null;
   hasUpstream?: boolean;
+  /** 远端是否存在当前分支（PR_HEAD_NOT_PUSHED 精确判定）。 */
+  hasRemoteBranch?: boolean;
   staged?: GitFileEntry[];
   unstaged?: GitFileEntry[];
   untracked?: GitFileEntry[];
@@ -162,13 +162,18 @@ interface StatEntry {
 function runFile(
   file: string,
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {},
 ): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
-      { cwd: options.cwd, env: options.env ?? process.env, maxBuffer: MAX_BUFFER },
+      {
+        cwd: options.cwd,
+        env: options.env ?? process.env,
+        maxBuffer: MAX_BUFFER,
+        ...(options.timeout ? { timeout: options.timeout } : {}),
+      },
       (error, stdout, stderr) => {
         if (error) {
           const err = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
@@ -366,18 +371,30 @@ export class GitHandler {
       .then(({ stdout }) => stdout.trim().length > 0)
       .catch(() => false);
 
+    let hasRemoteBranch = false;
+    if (currentBranch && this.isSafeRefName(currentBranch)) {
+      hasRemoteBranch = await runFile(
+        'git',
+        ['ls-remote', '--heads', 'origin', currentBranch],
+        { cwd: ctx.topLevel, timeout: 5_000 },
+      )
+        .then(({ stdout }) => stdout.trim().length > 0)
+        .catch(() => false);
+    }
+
     const isClean = staged.length === 0 && unstaged.length === 0 && untracked.length === 0;
 
     return {
       isClean,
       isGitRepo: true,
       currentBranch,
-      baseBranch: resolvedBase ? baseBranch ?? null : baseBranch ?? null,
+      baseBranch: baseBranch ?? null,
       ahead,
       behind,
       gitTopLevel: ctx.topLevel,
       originUrl,
       hasUpstream,
+      hasRemoteBranch,
       staged,
       unstaged,
       untracked,
@@ -385,6 +402,13 @@ export class GitHandler {
   }
 
   async diff(path: string, options: GitDiffOptions): Promise<GitDiffResult> {
+    if (
+      (options.baseBranch !== undefined && !this.isSafeRefName(options.baseBranch)) ||
+      (options.fromRef !== undefined && !this.isSafeRefName(options.fromRef)) ||
+      (options.toRef !== undefined && options.toRef !== null && !this.isSafeRefName(options.toRef))
+    ) {
+      return { files: [], truncated: false, sizeBytes: 0, code: 'VALIDATION_ERROR' };
+    }
     const ctx = await this.resolveContext(path);
     if (!ctx) {
       return { files: [], truncated: false, sizeBytes: 0, code: 'GIT_NOT_A_REPO' };
@@ -486,6 +510,12 @@ export class GitHandler {
   }
 
   async push(path: string, options: GitPushOptions = {}): Promise<GitPushResult> {
+    if (
+      (options.remote !== undefined && !this.isSafeRefName(options.remote)) ||
+      (options.branch !== undefined && !this.isSafeRefName(options.branch))
+    ) {
+      return { success: false, code: 'VALIDATION_ERROR' };
+    }
     const ctx = await this.resolveContext(path);
     if (!ctx) return { success: false, code: 'GIT_NOT_A_REPO' };
 
@@ -519,7 +549,21 @@ export class GitHandler {
 
     try {
       await runFile('git', args, { cwd: ctx.topLevel });
-      return { success: true, branch, remote };
+      let ahead = 0;
+      let behind = 0;
+      try {
+        const { stdout } = await runFile(
+          'git',
+          ['rev-list', '--left-right', '--count', '@{u}...HEAD'],
+          { cwd: ctx.topLevel },
+        );
+        const [left, right] = stdout.trim().split(/\s+/);
+        behind = Number(left) || 0;
+        ahead = Number(right) || 0;
+      } catch {
+        // 无 upstream（例如 setUpstream=false 且远端无跟踪）时不阻塞推送成功回执
+      }
+      return { success: true, branch, remote, ahead, behind };
     } catch (err) {
       const output = `${stderrOf(err)}\n${stdoutOf(err)}\n${messageOf(err)}`;
       if (/non-fast-forward|fetch first|\[rejected\]|failed to push/i.test(output)) {
@@ -601,10 +645,11 @@ export class GitHandler {
     for (const rootPath of untrackedRootPaths) {
       const workspacePath = this.toWorkspacePath(rootPath, ctx.prefix);
       if (workspacePath === null) continue;
+      const probe = this.probeFile(join(ctx.topLevel, rootPath));
       files.push({
         path: workspacePath,
         changeType: 'untracked',
-        binary: this.isBinaryFile(join(ctx.topLevel, rootPath)),
+        binary: probe.binary,
       });
     }
 
@@ -619,9 +664,19 @@ export class GitHandler {
       if (!this.isWithinBoundary(ctx, rootPath)) {
         return { files, truncated: false, sizeBytes: 0, code: 'PATH_OUT_OF_BOUNDS' };
       }
-      const binary = this.isBinaryFile(join(ctx.topLevel, rootPath));
+      const abs = join(ctx.topLevel, rootPath);
+      const probe = this.probeFile(abs);
       if (untrackedSet.has(rootPath)) {
-        patch = binary ? '' : this.untrackedPatch(ctx, rootPath);
+        if (probe.binary) {
+          patch = '';
+        } else if (probe.size > GIT_DIFF_MAX_BYTES) {
+          patch = '';
+          truncated = true;
+          sizeBytes = probe.size;
+        } else {
+          const raw = await this.diffOutput(ctx, ['diff', '--no-index', '--', '/dev/null', rootPath]);
+          ({ patch, truncated, sizeBytes } = this.truncatePatch(raw));
+        }
       } else if (options.staged === true) {
         patch = await this.diffOutput(ctx, [
           'diff',
@@ -630,12 +685,15 @@ export class GitHandler {
           '--',
           rootPath,
         ]);
+        ({ patch, truncated, sizeBytes } = this.truncatePatch(patch));
       } else if (options.staged === false) {
         patch = await this.diffOutput(ctx, ['diff', '--', rootPath]);
+        ({ patch, truncated, sizeBytes } = this.truncatePatch(patch));
       } else {
         patch = await this.diffOutput(ctx, ['diff', baseTree, '--', rootPath]);
+        ({ patch, truncated, sizeBytes } = this.truncatePatch(patch));
       }
-      ({ patch, truncated, sizeBytes } = this.truncatePatch(patch ?? ''));
+      if (patch === undefined) patch = '';
     }
 
     return { files, ...(options.filePath ? { filePath: options.filePath } : {}), ...(patch !== undefined ? { patch } : {}), truncated, sizeBytes };
@@ -753,35 +811,16 @@ export class GitHandler {
     }
   }
 
-  private untrackedPatch(ctx: GitContext, rootPath: string): string {
-    try {
-      const abs = join(ctx.topLevel, rootPath);
-      return [
-        `diff --git a/${rootPath} b/${rootPath}`,
-        'new file mode 100644',
-        '--- /dev/null',
-        `+++ b/${rootPath}`,
-        ...readFileSync(abs, 'utf8')
-          .split('\n')
-          .map((line, index, all) => (index === all.length - 1 && line === '' ? '' : `+${line}`))
-          .filter((line, index, all) => !(index === all.length - 1 && line === '')),
-        '',
-      ].join('\n');
-    } catch {
-      return '';
-    }
-  }
-
-  private isBinaryFile(absPath: string): boolean {
+  private probeFile(absPath: string): { binary: boolean; size: number } {
     try {
       const stat = lstatSync(absPath);
-      if (!stat.isFile()) return false;
-      if (stat.size > UNTRACKED_PATCH_MAX_BYTES) return true;
-      const fd = readFileSync(absPath);
-      const window = fd.subarray(0, Math.min(fd.length, BINARY_SNIFF_BYTES));
-      return window.includes(0);
+      if (!stat.isFile()) return { binary: false, size: 0 };
+      if (stat.size > GIT_DIFF_MAX_BYTES) return { binary: false, size: stat.size };
+      const buffer = readFileSync(absPath);
+      const window = buffer.subarray(0, Math.min(buffer.length, BINARY_SNIFF_BYTES));
+      return { binary: window.includes(0), size: stat.size };
     } catch {
-      return false;
+      return { binary: false, size: 0 };
     }
   }
 
@@ -1053,6 +1092,15 @@ export class GitHandler {
     return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
   }
 
+  /** 引用名/分支名形态校验（拒绝选项注入、空白与控制字符）。 */
+  private isSafeRefName(value: string): boolean {
+    if (!value || value.length > 255) return false;
+    if (value.startsWith('-')) return false;
+    if (/[\s\0\r\n~^:?*\[\\]/.test(value)) return false;
+    if (value.includes('..') || value.endsWith('.') || value.endsWith('.lock')) return false;
+    return true;
+  }
+
   private toRootPath(workspacePath: string, prefix: string): string {
     return prefix ? `${prefix}/${workspacePath}` : workspacePath;
   }
@@ -1102,12 +1150,3 @@ export class GitHandler {
 }
 
 export const gitHandler = new GitHandler();
-
-/** 兼容：`statSync` 供同包其它模块复用时无需重复 import（避免未使用告警）。 */
-export function isRegularFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
