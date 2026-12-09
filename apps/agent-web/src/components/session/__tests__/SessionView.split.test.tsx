@@ -119,7 +119,9 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
     fireEvent.click(screen.getByTestId('split-mode-chat'));
     expect(root.getAttribute('data-split-mode')).toBe('chat');
     expect(body.className).toContain('grid-cols-1');
-    expect(screen.queryByTestId('preview-pane')).toBeNull();
+    // 预览列常驻挂载仅隐藏（折叠不得卸载终端/回收 PTY）
+    expect(screen.getByTestId('session-preview-column').className).toContain('hidden');
+    expect(screen.getByTestId('session-preview-column').getAttribute('data-collapsed')).toBe('true');
   });
 
   it('T-LIVE-STRICT：StrictMode 双挂载下实况跟随仍写入 PreviewPane 读取的 store', async () => {

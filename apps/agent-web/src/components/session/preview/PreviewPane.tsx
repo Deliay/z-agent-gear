@@ -30,6 +30,12 @@ export interface PreviewPaneProps {
   terminalAccess?: (ptyId: string) => TerminalAccess | undefined;
   /** 终端面板（注入以避免测试/环依赖；缺省动态加载） */
   renderTerminal?: (ptyId: string, access: TerminalAccess) => React.ReactNode;
+  /** 新建终端（Tab 栏「+」入口，上限 2 时置灰） */
+  onNewTerminal?: () => void;
+  /** 已达单会话 2 个终端上限 */
+  terminalLimitReached?: boolean;
+  /** 令牌自动补签/重开后回写 Tab 的 ptyId（单一事实源） */
+  onTerminalPtyIdChange?: (tabId: string, ptyId: string) => void;
 }
 
 /** 终端访问凭据（令牌只在内存中流转，不落到 tab 状态） */
@@ -60,7 +66,7 @@ function displayLanguageForPath(filePath: string): string {
   return 'Plain Text';
 }
 
-export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview, terminalAccess, renderTerminal }: PreviewPaneProps) {
+export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview, terminalAccess, renderTerminal, onNewTerminal, terminalLimitReached, onTerminalPtyIdChange }: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
@@ -87,6 +93,8 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
         reviewStatuses={reviewStatuses}
         onActivate={store.setActive}
         onClose={store.closeTab}
+        onNewTerminal={onNewTerminal}
+        terminalLimitReached={terminalLimitReached}
       />
       <div className="min-h-0 flex-1 overflow-auto">
         {store.tabs.length === 0 && (
@@ -131,6 +139,7 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
                       endpoint={access.endpoint}
                       cwd={access.cwd}
                       onRequestToken={access.onRequestToken}
+                      onPtyIdChange={(nextPtyId) => onTerminalPtyIdChange?.(tab.id, nextPtyId)}
                     />
                   )
                 ) : (

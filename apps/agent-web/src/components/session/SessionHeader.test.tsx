@@ -32,11 +32,12 @@ describe('SessionHeader 终端入口（T-PTYW3）', () => {
     );
     const button = screen.getByTestId('session-terminal');
     expect(button).not.toBeDisabled();
+    expect(button).not.toHaveAttribute('aria-disabled');
     fireEvent.click(button);
     expect(onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it('ptyAvailable=false：置灰 + 能力缺失原因', () => {
+  it('ptyAvailable=false：aria-disabled + 可聚焦原因说明（键盘/读屏可达）', () => {
     render(
       <SessionHeader
         session={baseSession}
@@ -48,11 +49,16 @@ describe('SessionHeader 终端入口（T-PTYW3）', () => {
       />,
     );
     const button = screen.getByTestId('session-terminal');
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
     expect(button).toHaveAttribute('title', '当前控制器不支持交互式终端');
+    expect(button).toHaveAttribute('aria-describedby', 'session-terminal-reason');
+    expect(document.getElementById('session-terminal-reason')?.textContent).toBe('当前控制器不支持交互式终端');
+    // 禁用态不明显依赖 `disabled`，仍可聚焦并由读屏朗读原因
+    button.focus();
+    expect(document.activeElement).toBe(button);
   });
 
-  it('只读会话：置灰 + 无写权限原因（优先于能力原因）', () => {
+  it('只读会话：aria-disabled + 无写权限原因（优先于能力原因）', () => {
     render(
       <SessionHeader
         session={baseSession}
@@ -66,28 +72,12 @@ describe('SessionHeader 终端入口（T-PTYW3）', () => {
       />,
     );
     const button = screen.getByTestId('session-terminal');
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
     expect(button).toHaveAttribute('title', '会话无写权限');
+    expect(document.getElementById('session-terminal-reason')?.textContent).toBe('会话无写权限');
   });
 
-  it('达到 2 个终端上限：置灰 + 上限原因', () => {
-    render(
-      <SessionHeader
-        session={baseSession}
-        status="idling"
-        onClose={noop}
-        onDelete={noop}
-        ptyAvailable
-        terminalLimitReached
-        onOpenTerminal={noop}
-      />,
-    );
-    const button = screen.getByTestId('session-terminal');
-    expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('title', '当前会话最多同时开启 2 个终端');
-  });
-
-  it('令牌申请中：按钮禁用 + 加载态', () => {
+  it('令牌申请中：aria-disabled + 加载态', () => {
     render(
       <SessionHeader
         session={baseSession}
@@ -99,7 +89,7 @@ describe('SessionHeader 终端入口（T-PTYW3）', () => {
         onOpenTerminal={noop}
       />,
     );
-    expect(screen.getByTestId('session-terminal')).toBeDisabled();
+    expect(screen.getByTestId('session-terminal')).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('未注入终端入口且能力未知：不渲染按钮', () => {
@@ -599,7 +589,7 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
     expect(text).not.toContain('toolbarNaturalWidthRef');
   });
 
-  it('下拉承载终端入口并触发打开（T-PTYW3）', async () => {
+  it('移动端溢出菜单不提供终端入口（终端为桌面端专属，T-PTYW3 返工）', async () => {
     const onOpenTerminal = vi.fn();
     render(
       <SessionHeader
@@ -613,25 +603,9 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
     );
     fireEvent.click(screen.getByTestId('session-header-overflow'));
     const menu = await screen.findByTestId('session-header-overflow-menu');
-    fireEvent.click(within(menu).getByText('终端'));
-    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
-  });
-
-  it('下拉终端入口在能力缺失时禁用（T-PTYW3）', async () => {
-    render(
-      <SessionHeader
-        session={baseSession}
-        status="running"
-        onClose={vi.fn()}
-        onDelete={vi.fn()}
-        ptyAvailable={false}
-        onOpenTerminal={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByTestId('session-header-overflow'));
-    const menu = await screen.findByTestId('session-header-overflow-menu');
-    const item = within(menu).getByText('终端').closest('[data-disabled], [aria-disabled="true"], [disabled]');
-    expect(item).not.toBeNull();
+    expect(within(menu).queryByText('终端')).toBeNull();
+    expect(within(menu).queryByTestId('overflow-terminal')).toBeNull();
+    expect(onOpenTerminal).not.toHaveBeenCalled();
   });
 
   it('下拉承载完整操作并触发导出', async () => {

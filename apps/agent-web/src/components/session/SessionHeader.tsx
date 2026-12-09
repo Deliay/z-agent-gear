@@ -103,8 +103,6 @@ interface SessionHeaderProps {
   onOpenTerminal?: () => void;
   /** 终端令牌申请中 */
   terminalOpening?: boolean;
-  /** 已达单会话 2 个终端上限 */
-  terminalLimitReached?: boolean;
   /** 所属工作区名称（契约未下发时以工作目录末段兜底） */
   workspaceName?: string | null;
   /** 顶栏就地改名（返回 Agent 归一化后的标题；不传则不渲染编辑入口） */
@@ -121,7 +119,7 @@ interface SessionHeaderProps {
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, ptyAvailable, onOpenTerminal, terminalOpening, terminalLimitReached }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -148,9 +146,7 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     ? '会话无写权限'
     : ptyAvailable === false
       ? '当前控制器不支持交互式终端'
-      : terminalLimitReached
-        ? '当前会话最多同时开启 2 个终端'
-        : null;
+      : null;
   const terminalDisabled = Boolean(terminalDisabledReason) || Boolean(terminalOpening);
   const showClose = status !== 'ended' && status !== 'creating' && status !== 'disconnected' && !resuming;
   const allowContinueWhileReadOnly = readOnlyReason === 'WORKGROUP_MEMBER_FAILED';
@@ -405,17 +401,6 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Info className="size-4" />
               能力清单
             </DropdownMenuItem>
-            {showTerminal && (
-              <DropdownMenuItem
-                data-testid="overflow-terminal"
-                onClick={() => onOpenTerminal?.()}
-                disabled={terminalDisabled}
-                title={terminalDisabledReason ?? '终端'}
-              >
-                {terminalOpening ? <Loader2 className="size-4 animate-spin" /> : <SquareTerminal className="size-4" />}
-                终端
-              </DropdownMenuItem>
-            )}
             {showFork && (
               <DropdownMenuItem
                 data-testid="overflow-fork"
@@ -539,22 +524,36 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
       {/* 桌面端完整工具栏（≥md 常驻） */}
       <div className="hidden shrink-0 items-center gap-1.5 md:flex" data-testid="session-header-toolbar">
         {showTerminal && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="终端"
-            title={terminalDisabledReason ?? '终端'}
-            onClick={() => onOpenTerminal?.()}
-            disabled={terminalDisabled}
-            data-testid="session-terminal"
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            {terminalOpening ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <SquareTerminal className="size-3.5" />
+          <>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="终端"
+              aria-describedby={terminalDisabledReason ? 'session-terminal-reason' : undefined}
+              aria-disabled={terminalDisabled || undefined}
+              title={terminalDisabledReason ?? '终端'}
+              onClick={() => {
+                if (terminalDisabled) return;
+                onOpenTerminal?.();
+              }}
+              data-testid="session-terminal"
+              className={cn(
+                'size-7 text-muted-foreground hover:text-foreground',
+                terminalDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
+              )}
+            >
+              {terminalOpening ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <SquareTerminal className="size-3.5" />
+              )}
+            </Button>
+            {terminalDisabledReason && (
+              <span id="session-terminal-reason" className="sr-only">
+                {terminalDisabledReason}
+              </span>
             )}
-          </Button>
+          </>
         )}
         <Button
           variant="ghost"

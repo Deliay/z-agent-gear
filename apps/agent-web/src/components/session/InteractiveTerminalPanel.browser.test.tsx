@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setViewport, expectNoHorizontalOverflow, renderWithProviders } from '@/test/browser';
 
 const socketHarness = vi.hoisted(() => {
@@ -86,6 +86,11 @@ async function waitForXterm(): Promise<void> {
 }
 
 describe('交互式终端真实浏览器布局（T-PTYWB）', () => {
+  beforeEach(() => {
+    socketHarness.io.mockClear();
+    socketHarness.instances.length = 0;
+  });
+
   it('T-PTYWB1 真实 xterm 挂载 + fit/ResizeObserver 自适应，窄视口无横向溢出', async () => {
     await setViewport('MOBILE_NARROW');
     const screen = await renderPanel();
@@ -126,5 +131,55 @@ describe('交互式终端真实浏览器布局（T-PTYWB）', () => {
     document.documentElement.classList.remove('dark');
 
     expectNoHorizontalOverflow(document.documentElement);
+  });
+
+  it('T-PTYWB3 真实键盘输入与 Ctrl+Shift+V 粘贴路径 → pty:data（base64 保真）', async () => {
+    await setViewport('DESKTOP');
+    const screen = await renderPanel();
+    await waitForXterm();
+
+    const socket = socketHarness.instances[0].socket;
+    socket.fire('connect');
+    socket.fire('pty:started', {
+      ptyId: 's1:pty-1',
+      shell: '/bin/bash',
+      cwd: '/workspace/project',
+      cols: 80,
+      rows: 24,
+    });
+    await expect.element(screen.getByTestId('terminal-status-label')).toHaveTextContent('已就绪');
+
+    const textarea = document.querySelector('.xterm-helper-textarea') as HTMLTextAreaElement;
+    expect(textarea).not.toBeNull();
+    textarea.focus();
+
+    // 真实键入 'a' → xterm onData → pty:data
+    textarea.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', keyCode: 65, bubbles: true, cancelable: true }),
+    );
+    let decodedInput = '';
+    await vi.waitFor(() => {
+      const payload = socket.lastEmit('pty:data') as { data?: string } | undefined;
+      expect(payload?.data).toBeTruthy();
+      decodedInput = atob(payload!.data!);
+      expect(decodedInput).toBe('a');
+    });
+
+    // Ctrl+Shift+V 剪贴板粘贴（自定义键盘处理器）→ 同一 pty:data 通道
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined),
+        readText: vi.fn().mockResolvedValue('pasted'),
+      },
+    });
+    textarea.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => {
+      const payload = socket.lastEmit('pty:data') as { data?: string } | undefined;
+      expect(payload?.data).toBeTruthy();
+      expect(atob(payload!.data!)).toBe('pasted');
+    });
   });
 });

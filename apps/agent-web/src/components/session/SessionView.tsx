@@ -425,11 +425,16 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     });
   }, [id]);
 
-  // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落
+  // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
     const store = getPreviewStore(id);
     const read = (): void => {
-      setTerminalTabCount(store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal').length);
+      const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
+      setTerminalTabCount(terminalTabs.length);
+      const livePtyIds = new Set(terminalTabs.map((tab) => tab.ptyId));
+      for (const ptyId of Object.keys(terminalTokensRef.current)) {
+        if (!livePtyIds.has(ptyId)) delete terminalTokensRef.current[ptyId];
+      }
     };
     read();
     return store.subscribe(read);
@@ -616,7 +621,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   }, [createSessionPtyToken, id]);
 
-  const handleOpenTerminal = useCallback(async () => {
+  const handleNewTerminal = useCallback(async () => {
     if (openingTerminal) return;
     if (terminalTabCount >= 2) {
       toast.error(PTY_ERROR_MESSAGES.PTY_LIMIT_SESSION);
@@ -636,6 +641,25 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       setOpeningTerminal(false);
     }
   }, [id, openingTerminal, requestPtyToken, terminalTabCount, wideEnoughForHorizontal]);
+
+  /**
+   * 会话头部「终端」入口：已有终端 Tab 时仅激活复用（不新建、不重复申请令牌）；
+   * 仅当尚无终端时创建第一个。多终端新建由 Tab 栏「+」入口承担（上限 2）。
+   */
+  const handleOpenTerminal = useCallback(async () => {
+    const store = getPreviewStore(id);
+    const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
+    if (terminalTabs.length > 0) {
+      const active = terminalTabs.find((tab) => tab.id === store.getSnapshot().activeTabId) ?? terminalTabs[terminalTabs.length - 1];
+      store.setActive(active.id);
+      if (getSplitMode(id) === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+      return;
+    }
+    await handleNewTerminal();
+  }, [handleNewTerminal, id, wideEnoughForHorizontal]);
 
   const getTerminalAccess = useCallback(
     (ptyId: string) => {
@@ -1806,7 +1830,6 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         ptyAvailable={ptyAvailable}
         onOpenTerminal={handleOpenTerminal}
         terminalOpening={openingTerminal}
-        terminalLimitReached={terminalTabCount >= 2}
       />
       <PendingElicitationBanner sessionId={id} />
       <HarnessLoginNudge
@@ -1903,16 +1926,28 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             />
           )}
         </div>
-        {effectiveSplitMode !== 'chat' && (
-          <div
-            className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
-              effectiveSplitMode === 'horizontal' ? 'border-l' : 'border-t'
-            }`}
-            data-testid="session-preview-column"
-          >
-            <PreviewPane sessionId={id} onAnnotation={handleAnnotation} reviewStatuses={reviewStatuses} terminalAccess={getTerminalAccess} />
-          </div>
-        )}
+        {/* 预览列常驻挂载（chat 态仅隐藏）：折叠分屏不得卸载终端/回收 PTY，展开即恢复 */}
+        <div
+          className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
+            effectiveSplitMode === 'chat'
+              ? 'hidden'
+              : effectiveSplitMode === 'horizontal'
+                ? 'border-l'
+                : 'border-t'
+          }`}
+          data-testid="session-preview-column"
+          data-collapsed={effectiveSplitMode === 'chat'}
+        >
+          <PreviewPane
+            sessionId={id}
+            onAnnotation={handleAnnotation}
+            reviewStatuses={reviewStatuses}
+            terminalAccess={getTerminalAccess}
+            onNewTerminal={handleNewTerminal}
+            terminalLimitReached={terminalTabCount >= 2}
+            onTerminalPtyIdChange={(tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+          />
+        </div>
       </div>
       <SubagentDrilldownPanel
         sessionId={id}

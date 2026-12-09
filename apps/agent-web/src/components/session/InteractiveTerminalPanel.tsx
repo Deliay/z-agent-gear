@@ -36,6 +36,8 @@ export interface InteractiveTerminalPanelProps {
   cwd: string;
   /** 断线/退出/令牌失效后重新申请令牌并建立新连接（令牌不可复用） */
   onRequestToken?: () => Promise<SessionPtyTokenData | null>;
+  /** 令牌自动补签/重开后回写 Tab 的 ptyId（单一事实源） */
+  onPtyIdChange?: (ptyId: string) => void;
 }
 
 type TerminalStatus = 'connecting' | 'ready' | 'disconnected' | 'exited' | 'error';
@@ -73,6 +75,7 @@ export function InteractiveTerminalPanel({
   endpoint,
   cwd,
   onRequestToken,
+  onPtyIdChange,
 }: InteractiveTerminalPanelProps) {
   const isDark = useIsDark();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -82,6 +85,8 @@ export function InteractiveTerminalPanel({
   const isDarkRef = useRef(isDark);
   const socketPtyIdRef = useRef(ptyId);
   const autoRefreshedTokenRef = useRef<string | null>(null);
+  const readyRef = useRef(false);
+  const onPtyIdChangeRef = useRef(onPtyIdChange);
 
   const [status, setStatus] = useState<TerminalStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState<string | null>(null);
@@ -95,6 +100,10 @@ export function InteractiveTerminalPanel({
   useEffect(() => {
     isDarkRef.current = isDark;
   }, [isDark]);
+
+  useEffect(() => {
+    onPtyIdChangeRef.current = onPtyIdChange;
+  }, [onPtyIdChange]);
 
   useEffect(() => {
     setConnection((previous) =>
@@ -139,15 +148,15 @@ export function InteractiveTerminalPanel({
     fitAddonRef.current = fitAddon;
     requestAnimationFrame(fit);
 
-    // 输入 → pty:data（base64 字节块）；resize 由 fit 的 onResize 上报
+    // 输入 → pty:data（base64 字节块）；仅 Shell 就绪后发送，避免退出/断线后产生 PTY_NOT_FOUND 噪声
     const dataDisposable = terminal.onData((data) => {
       const socket = socketRef.current;
-      if (!socket?.connected) return;
+      if (!socket?.connected || !readyRef.current) return;
       socket.emit('pty:data', { ptyId: socketPtyIdRef.current, data: textToBase64(data) });
     });
     const resizeDisposable = terminal.onResize(({ cols, rows }) => {
       const socket = socketRef.current;
-      if (!socket?.connected) return;
+      if (!socket?.connected || !readyRef.current) return;
       socket.emit('pty:resize', { ptyId: socketPtyIdRef.current, cols, rows });
     });
 
@@ -201,6 +210,11 @@ export function InteractiveTerminalPanel({
     }
   }, [isDark]);
 
+  // 仅 Shell 就绪（pty:started 后）才允许输入/resize 上报
+  useEffect(() => {
+    readyRef.current = status === 'ready';
+  }, [status]);
+
   // 连接生命周期（令牌/ptyId 变化时重建；一次性令牌禁用自动重连）
   useEffect(() => {
     const active = connection;
@@ -238,6 +252,8 @@ export function InteractiveTerminalPanel({
 
     socket.on('pty:data', (payload: PtyDataPayload) => {
       if (disposed || payload.ptyId !== active.ptyId) return;
+      // 低水位恢复：收到正常输出即清除背压/限速提示
+      setWarning((previous) => (previous ? null : previous));
       try {
         terminalRef.current?.write(base64ToBytes(payload.data));
       } catch {
@@ -275,6 +291,7 @@ export function InteractiveTerminalPanel({
           .then((next) => {
             if (disposed || !next) return;
             terminalRef.current?.reset();
+            onPtyIdChangeRef.current?.(next.ptyId);
             setConnection({ token: next.token, ptyId: next.ptyId, endpoint: next.endpoint });
           })
           .catch(() => undefined);
@@ -302,6 +319,7 @@ export function InteractiveTerminalPanel({
       const next = await onRequestToken();
       if (!next) return;
       terminalRef.current?.reset();
+      onPtyIdChangeRef.current?.(next.ptyId);
       setConnection({ token: next.token, ptyId: next.ptyId, endpoint: next.endpoint });
     } finally {
       setReopening(false);
@@ -321,13 +339,15 @@ export function InteractiveTerminalPanel({
       data-theme={isDark ? 'dark' : 'light'}
       data-status={status}
       data-session-id={sessionId}
+      role="group"
+      aria-label="交互式终端"
     >
       <div
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
         style={{ backgroundColor: theme.background }}
         data-testid="terminal-container"
       >
-        <div ref={containerRef} className="absolute inset-0" aria-label="交互式终端" />
+        <div ref={containerRef} className="absolute inset-0" />
       </div>
 
       {status === 'disconnected' && (

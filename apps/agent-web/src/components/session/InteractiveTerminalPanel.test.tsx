@@ -74,6 +74,12 @@ const harness = vi.hoisted(() => {
     onResize: ReturnType<typeof vi.fn>;
     loadAddon: ReturnType<typeof vi.fn>;
     attachCustomKeyEventHandler: ReturnType<typeof vi.fn>;
+    dataHandler: ((data: string) => void) | null;
+    resizeHandler: ((size: { cols: number; rows: number }) => void) | null;
+    keyHandler: ((event: Record<string, unknown>) => boolean) | null;
+    fireData: (data: string) => void;
+    fireResize: (cols: number, rows: number) => void;
+    fireKey: (event: Record<string, unknown>) => boolean;
   }> = [];
 
   class Terminal {
@@ -89,14 +95,37 @@ const harness = vi.hoisted(() => {
     write = vi.fn((data: unknown) => {
       this.writes.push(data);
     });
-    onData = vi.fn(() => ({ dispose: vi.fn() }));
-    onResize = vi.fn(() => ({ dispose: vi.fn() }));
+    dataHandler: ((data: string) => void) | null = null;
+    resizeHandler: ((size: { cols: number; rows: number }) => void) | null = null;
+    keyHandler: ((event: Record<string, unknown>) => boolean) | null = null;
+    onData = vi.fn((handler: (data: string) => void) => {
+      this.dataHandler = handler;
+      return { dispose: vi.fn() };
+    });
+    onResize = vi.fn((handler: (size: { cols: number; rows: number }) => void) => {
+      this.resizeHandler = handler;
+      return { dispose: vi.fn() };
+    });
     loadAddon = vi.fn();
-    attachCustomKeyEventHandler = vi.fn();
+    attachCustomKeyEventHandler = vi.fn((handler: (event: Record<string, unknown>) => boolean) => {
+      this.keyHandler = handler;
+    });
 
     constructor(options: Record<string, unknown>) {
       this.options = options;
       terminals.push(this as unknown as (typeof terminals)[number]);
+    }
+
+    fireData(data: string): void {
+      this.dataHandler?.(data);
+    }
+
+    fireResize(cols: number, rows: number): void {
+      this.resizeHandler?.({ cols, rows });
+    }
+
+    fireKey(event: Record<string, unknown>): boolean {
+      return this.keyHandler?.(event) ?? true;
     }
   }
 
@@ -129,7 +158,7 @@ const TOKEN_2 = {
   expiresAt: '2026-12-09T00:01:00Z',
 };
 
-function setup(overrides: Partial<{ onRequestToken: () => Promise<typeof TOKEN_2 | null> }> = {}) {
+function setup(overrides: Partial<{ onRequestToken: () => Promise<typeof TOKEN_2 | null>; onPtyIdChange: (ptyId: string) => void }> = {}) {
   const onRequestToken = overrides.onRequestToken ?? vi.fn().mockResolvedValue(TOKEN_2);
   const view = render(
     <InteractiveTerminalPanel
@@ -139,6 +168,7 @@ function setup(overrides: Partial<{ onRequestToken: () => Promise<typeof TOKEN_2
       endpoint="http://ctrl"
       cwd="/ws/project"
       onRequestToken={onRequestToken}
+      onPtyIdChange={overrides.onPtyIdChange}
     />,
   );
   const socket = harness.ioInstances[0].socket;
@@ -161,6 +191,13 @@ describe('InteractiveTerminalPanel（T-PTYW1/2/4 事件编排与断线恢复）'
       },
     );
     document.documentElement.classList.remove('dark');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined),
+        readText: vi.fn().mockResolvedValue('pasted-text'),
+      },
+    });
   });
 
   afterEach(() => {
@@ -241,12 +278,14 @@ describe('InteractiveTerminalPanel（T-PTYW1/2/4 事件编排与断线恢复）'
     expect(harness.io.mock.calls[1][1]).toMatchObject({ auth: { token: 'tk-2' } });
   });
 
-  it('T-PTYW2c 握手 TOKEN_INVALID 自动补签一次（StrictMode/令牌过期场景）', async () => {
-    const { socket, onRequestToken } = setup();
+  it('T-PTYW2c 握手 TOKEN_INVALID 自动补签一次并回写新 ptyId（StrictMode/令牌过期场景）', async () => {
+    const onPtyIdChange = vi.fn();
+    const { socket, onRequestToken } = setup({ onPtyIdChange });
     act(() => socket.fire('connect_error', new Error('TOKEN_INVALID')));
     expect(screen.getByTestId('terminal-disconnected-notice')).toHaveTextContent('终端连接凭证已失效');
     await waitFor(() => expect(onRequestToken).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(harness.io).toHaveBeenCalledTimes(2));
+    expect(onPtyIdChange).toHaveBeenCalledWith('s1:p2');
   });
 
   it('T-PTYW3 卸载回收：pty:close + 断连 + dispose 终端', () => {
@@ -272,6 +311,79 @@ describe('InteractiveTerminalPanel（T-PTYW1/2/4 事件编排与断线恢复）'
     await waitFor(() =>
       expect((terminal.options.theme as { background?: string }).background).toBe('#0D1117'),
     );
+  });
+
+  it('T-PTYW1d 输入/中断：仅就绪后 onData → pty:data（UTF-8 多字节 base64 + ptyId）', () => {
+    const { socket, terminal } = setup();
+    act(() => socket.fire('connect'));
+
+    // 未收到 pty:started 前不发送输入（避免退出/断线后 PTY_NOT_FOUND 噪声）
+    act(() => terminal.fireData('echo 1\r'));
+    expect(socket.lastEmit('pty:data')).toBeUndefined();
+
+    act(() =>
+      socket.fire('pty:started', { ptyId: 's1:p1', shell: '/bin/bash', cwd: '/ws/project', cols: 80, rows: 24 }),
+    );
+    act(() => terminal.fireData('中文 echo\r'));
+    const payload = socket.lastEmit('pty:data') as { ptyId: string; data: string };
+    expect(payload.ptyId).toBe('s1:p1');
+    expect(Array.from(base64ToBytes(payload.data))).toEqual(Array.from(new TextEncoder().encode('中文 echo\r')));
+
+    // Ctrl+C 等价于终端输入字节 \u0003
+    act(() => terminal.fireData('\u0003'));
+    expect(Array.from(base64ToBytes((socket.lastEmit('pty:data') as { data: string }).data))).toEqual([3]);
+  });
+
+  it('T-PTYW1e resize：就绪后 onResize → pty:resize（ptyId + 尺寸）', () => {
+    const { socket, terminal } = setup();
+    act(() => socket.fire('connect'));
+    act(() =>
+      socket.fire('pty:started', { ptyId: 's1:p1', shell: '/bin/bash', cwd: '/ws/project', cols: 80, rows: 24 }),
+    );
+    act(() => terminal.fireResize(120, 32));
+    expect(socket.lastEmit('pty:resize')).toEqual({ ptyId: 's1:p1', cols: 120, rows: 32 });
+
+    act(() => socket.fire('pty:exit', { ptyId: 's1:p1', exitCode: 0, signal: null }));
+    act(() => terminal.fireResize(100, 30));
+    expect(socket.lastEmit('pty:resize')).toEqual({ ptyId: 's1:p1', cols: 120, rows: 32 });
+  });
+
+  it('T-PTYW1f 复制粘贴：Ctrl/Cmd+Shift+C 复制选区、Ctrl/Cmd+Shift+V 读取剪贴板并粘贴', async () => {
+    const { terminal } = setup();
+    const clipboard = navigator.clipboard as unknown as {
+      writeText: ReturnType<typeof vi.fn>;
+      readText: ReturnType<typeof vi.fn>;
+    };
+
+    const copyHandled = terminal.fireKey({ type: 'keydown', ctrlKey: true, shiftKey: true, key: 'c' });
+    expect(copyHandled).toBe(false);
+    expect(clipboard.writeText).toHaveBeenCalledWith('selection');
+
+    const pasteHandled = terminal.fireKey({ type: 'keydown', ctrlKey: true, shiftKey: true, key: 'v' });
+    expect(pasteHandled).toBe(false);
+    await waitFor(() => expect(terminal.paste).toHaveBeenCalledWith('pasted-text'));
+  });
+
+  it('T-PTYW2d SESSION_MISMATCH 与未知错误码回落通用文案', () => {
+    const { socket } = setup();
+    act(() => socket.fire('pty:error', { ptyId: 's1:p1', code: 'SESSION_MISMATCH' }));
+    expect(screen.getByTestId('terminal-error-notice')).toHaveTextContent('终端会话不匹配');
+    expect(screen.getByTestId('terminal-error-notice')).toHaveAttribute('data-error-code', 'SESSION_MISMATCH');
+
+    // 新连接重置错误态后，未知码回落通用文案
+    act(() => socket.fire('pty:error', { ptyId: 's1:p1', code: 'SOMETHING_NEW' }));
+    expect(screen.getByTestId('terminal-error-notice')).toHaveTextContent('终端连接异常，请重试');
+  });
+
+  it('T-PTYW2e 背压提示在下一次正常输出后清除', () => {
+    const { socket } = setup();
+    act(() =>
+      socket.fire('pty:started', { ptyId: 's1:p1', shell: '/bin/bash', cwd: '/ws/project', cols: 80, rows: 24 }),
+    );
+    act(() => socket.fire('pty:error', { ptyId: 's1:p1', code: 'OUTPUT_DROPPED' }));
+    expect(screen.getByTestId('terminal-warning')).toHaveTextContent('输出可能缺失');
+    act(() => socket.fire('pty:data', { ptyId: 's1:p1', data: btoa('ok') }));
+    expect(screen.queryByTestId('terminal-warning')).toBeNull();
   });
 
   it('base64 字节块解码保真（UTF-8 多字节与块边界）', () => {

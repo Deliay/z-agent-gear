@@ -103,14 +103,22 @@ describe('reduceTabs terminal（T-PTYW3 多标签独立）', () => {
     expect(state.activeTabId).toBe(state.tabs[0].id);
   });
 
-  it('终端与文件 / Review 标签共存互不影响', () => {
-    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'p1' });
+  it('终端与文件 / Review 标签共存互不影响', () => {    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'p1' });
     state = reduceTabs(state, { type: 'openFile', input: { filePath: 'src/a.ts', pinned: true } });
     state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-1' });
     expect(state.tabs.map((tab) => tab.kind)).toEqual(['terminal', 'file', 'review']);
     // 关闭终端不影响其它标签
     state = reduceTabs(state, { type: 'closeTab', id: state.tabs[0].id });
     expect(state.tabs.map((tab) => tab.kind)).toEqual(['file', 'review']);
+  });
+
+  it('updateTerminalPtyId 回写令牌补签后的 ptyId（tab 身份与连接单源）', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'sess:old' });
+    const tabId = state.tabs[0].id;
+    state = reduceTabs(state, { type: 'updateTerminalPtyId', id: tabId, ptyId: 'sess:new' });
+    expect(state.tabs[0]).toMatchObject({ kind: 'terminal', ptyId: 'sess:new', title: '终端 1' });
+    // 不存在的 tab 幂等
+    expect(reduceTabs(state, { type: 'updateTerminalPtyId', id: 'missing', ptyId: 'x' })).toEqual(state);
   });
 });
 

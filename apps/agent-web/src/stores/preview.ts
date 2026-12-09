@@ -55,6 +55,7 @@ export type PreviewAction =
   | { type: 'openFile'; input: OpenFileInput }
   | { type: 'openReview'; reviewId: string }
   | { type: 'openTerminal'; ptyId: string; title?: string }
+  | { type: 'updateTerminalPtyId'; id: string; ptyId: string }
   | { type: 'closeTab'; id: string }
   | { type: 'setActive'; id: string };
 
@@ -157,6 +158,15 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       };
       return { tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
+    case 'updateTerminalPtyId': {
+      // 令牌自动补签/重开后回写 ptyId，保持 tab 身份与实际连接单源
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.kind === 'terminal' && tab.id === action.id ? { ...tab, ptyId: action.ptyId } : tab,
+        ),
+      };
+    }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id);
       if (index < 0) return state;
@@ -187,6 +197,7 @@ export interface PreviewStoreApi {
   openFile: (input: OpenFileInput) => void;
   openReview: (reviewId: string) => void;
   openTerminal: (ptyId: string, title?: string) => void;
+  updateTerminalPtyId: (id: string, ptyId: string) => void;
   closeTab: (id: string) => void;
   setActive: (id: string) => void;
   setLive: (live: boolean) => void;
@@ -220,6 +231,9 @@ function createStore(): PreviewStoreApi {
     },
     openTerminal(ptyId, title) {
       emit({ ...state, ...reduceTabs(state, { type: 'openTerminal', ptyId, title }) });
+    },
+    updateTerminalPtyId(id, ptyId) {
+      emit({ ...state, ...reduceTabs(state, { type: 'updateTerminalPtyId', id, ptyId }) });
     },
     closeTab(id) {
       emit({ ...state, ...reduceTabs(state, { type: 'closeTab', id }) });
