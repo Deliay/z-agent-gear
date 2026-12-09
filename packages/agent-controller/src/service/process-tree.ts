@@ -7,6 +7,10 @@ export interface StopProcessTreeOptions {
   kill?: (pid: number, signal: NodeJS.Signals | 0) => void;
   /** 可注入判活（测试） */
   isAlive?: (pid: number) => boolean;
+  /** 解析进程组（守护可能不是组长；缺省用 `ps -o pgid`） */
+  getPgid?: (pid: number) => Promise<number | null>;
+  /** 解析调用者自身进程组（安全护栏；缺省 `ps -o pgid -p process.pid`） */
+  getOwnPgid?: () => Promise<number | null>;
   /** TERM → KILL 等待窗口 */
   graceMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -23,6 +27,17 @@ function defaultIsAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+async function defaultGetPgid(pid: number): Promise<number | null> {
+  const { execFile } = await import('node:child_process');
+  return new Promise((resolve) => {
+    execFile('ps', ['-o', 'pgid=', '-p', String(pid)], { timeout: 2_000 }, (error, stdout) => {
+      if (error) return resolve(null);
+      const parsed = Number.parseInt(stdout.trim(), 10);
+      resolve(Number.isFinite(parsed) ? parsed : null);
+    });
+  });
 }
 
 /**
@@ -51,18 +66,27 @@ export async function stopProcessTree(
 
   const kill = options.kill ?? defaultKill;
   const isAlive = options.isAlive ?? defaultIsAlive;
+  const getPgid = options.getPgid ?? defaultGetPgid;
   const graceMs = options.graceMs ?? 3_000;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-  // 优先进程组（守护进程自身为组长）；不是组长时回落单进程。
+  // 解析真实进程组（守护可能由 shell/服务管理器拉起而非组长）：kill(-pgid) 才能覆盖子进程树。
+  const pgid = await getPgid(pid).catch(() => null);
+  // 安全护栏：目标进程组若与调用者自身进程组相同（如前台/测试共享 shell），
+  // 绝不 kill(-pgid)，否则会误杀调用者；此时只停目标 PID。
+  const ownPgid = await (options.getOwnPgid ?? (() => defaultGetPgid(process.pid)))().catch(() => null);
+  const canUseGroup = pgid !== null && pgid > 0 && pgid !== ownPgid;
+  const signalTarget = canUseGroup ? -(pgid as number) : pid;
   const signalGroup = (signal: NodeJS.Signals): void => {
     try {
-      kill(-pid, signal);
+      kill(signalTarget, signal);
     } catch {
-      try {
-        kill(pid, signal);
-      } catch {
-        // 已退出
+      if (signalTarget !== pid) {
+        try {
+          kill(pid, signal);
+        } catch {
+          // 已退出
+        }
       }
     }
   };

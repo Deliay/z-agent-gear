@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -56,10 +56,15 @@ export function resolvePaths(options: ResolvePathsOptions = {}): RuntimePaths {
   };
 }
 
-/** 幂等创建单个目录（`0700`）。 */
+/** 幂等创建单个目录（`0700`）；已存在但权限宽松时也收紧（契约 §2.1）。 */
 export function ensureDir(dir: string, mode = 0o700): void {
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true, mode });
+  }
+  try {
+    chmodSync(dir, mode);
+  } catch {
+    // 非 POSIX/文件系统不支持：不阻断（Windows 由 icacls 负责）
   }
 }
 

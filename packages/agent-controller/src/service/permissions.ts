@@ -1,5 +1,6 @@
 import { chmodSync } from 'node:fs';
 import { userInfo } from 'node:os';
+import { ServiceError } from './errors.js';
 import type { CommandRunner } from './types.js';
 
 /** POSIX 配置文件权限：仅属主可读写。 */
@@ -36,7 +37,15 @@ export async function enforceWindowsAcl(
   runner: CommandRunner,
   user: string = userInfo().username,
 ): Promise<void> {
-  await runner('icacls', buildIcaclsArgs(filePath, user));
+  const result = await runner('icacls', buildIcaclsArgs(filePath, user));
+  if (result.code !== 0) {
+    // 契约 §1.3：权限收紧失败 → CONFIG_WRITE_FAILED（退出码 3），不得静默成功。
+    throw new ServiceError(
+      'CONFIG_WRITE_FAILED',
+      `Failed to tighten Windows ACL for ${filePath} (icacls exit ${result.code}): ${(result.stderr || result.stdout).trim()}`,
+      'Run agent-gear with a user allowed to change file ACLs, then retry.',
+    );
+  }
 }
 
 /**

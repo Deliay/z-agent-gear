@@ -138,6 +138,8 @@ export interface FakeBin {
   logFile: string;
   sshLogFile: string;
   npmRoot: string;
+  /** 只含 uname 的 PATH（剥离 node/npm），用于验证真实探针 127 路径。 */
+  noNodeBin: string;
 }
 
 /** 写入 fake bin（systemctl / loginctl / journalctl / npm / ssh）。 */
@@ -147,10 +149,18 @@ export function createFakeBin(): FakeBin {
   const logFile = join(dir, 'calls.log');
   const sshLogFile = join(dir, 'ssh-calls.jsonl');
   const npmRoot = join(dir, 'npm-global', 'lib', 'node_modules');
+  const noNodeBin = join(dir, 'no-node-bin');
   mkdirSync(stateDir, { recursive: true });
   mkdirSync(npmRoot, { recursive: true });
+  mkdirSync(noNodeBin, { recursive: true });
   try {
     symlinkSync(CLI_PKG_DIR, join(npmRoot, 'agent-gear'), 'dir');
+  } catch {
+    // 已存在
+  }
+  try {
+    // 只有 uname：模拟「远端有 POSIX shell 但无 node/npm」的真实 PATH。
+    symlinkSync(existsSync('/bin/uname') ? '/bin/uname' : '/usr/bin/uname', join(noNodeBin, 'uname'));
   } catch {
     // 已存在
   }
@@ -161,7 +171,7 @@ export function createFakeBin(): FakeBin {
   writeExecutable(join(dir, 'npm'), NPM_SHIM);
   writeExecutable(join(dir, 'ssh'), SSH_SHIM);
 
-  return { dir, stateDir, logFile, sshLogFile, npmRoot };
+  return { dir, stateDir, logFile, sshLogFile, npmRoot, noNodeBin };
 }
 
 export function fakeBinEnv(bin: FakeBin, extra: Record<string, string> = {}): Record<string, string> {
@@ -170,6 +180,7 @@ export function fakeBinEnv(bin: FakeBin, extra: Record<string, string> = {}): Re
     AGENT_GEAR_FAKE_LOG: bin.logFile,
     AGENT_GEAR_FAKE_SSH_LOG: bin.sshLogFile,
     AGENT_GEAR_FAKE_NPM_ROOT: bin.npmRoot,
+    AGENT_GEAR_FAKE_NO_NODE_PATH: bin.noNodeBin,
     ...extra,
   };
 }
@@ -377,10 +388,11 @@ case "$cmd" in
     UNIT="$HOME/.config/systemd/user/agent-gear.service"
     [ -f "$UNIT" ] || exit 1
     EXEC=$(sed -n 's/^ExecStart=//p' "$UNIT")
-    UNIT_PATH=$(sed -n 's/^Environment=PATH=//p' "$UNIT")
+    UNIT_PATH=$(sed -n 's/^Environment="PATH=//p' "$UNIT" | sed 's/"$//')
     [ -n "$UNIT_PATH" ] && PATH="$UNIT_PATH:$PATH" && export PATH
     mkdir -p "$HOME/.zag/logs"
-    setsid sh -c "$EXEC" >> "$HOME/.zag/logs/agent-gear.log" 2>&1 &
+    # 模拟真实服务管理器：shell 为进程组组长，node 与其派生的 sleep 子进程同组。
+    setsid sh -c "$EXEC & NODE_PID=\\$!; sleep 300 & echo \\$! > \\"$STATE/tree-child.pid\\"; wait \\$NODE_PID" >> "$HOME/.zag/logs/agent-gear.log" 2>&1 &
     echo $! > "$STATE/daemon.pid"
     touch "$STATE/running"
     exit 0 ;;
@@ -397,6 +409,7 @@ exit 0
 
 const JOURNALCTL_SHIM = `#!/bin/sh
 printf 'journalctl %s\\n' "$*" >> "$AGENT_GEAR_FAKE_LOG"
+if [ -n "$AGENT_GEAR_FAKE_JOURNALCTL_MISSING" ]; then exit 1; fi
 if [ "$1" = "--version" ]; then echo "systemd 255"; exit 0; fi
 echo "fake-journalctl-line"
 if [ "$4" = "-f" ] || [ "$3" = "-f" ]; then
@@ -483,17 +496,25 @@ if (mode.startsWith('canned:')) {
     process.exit(0);
   }
   if (!looksPosix) process.exit(255);
+  // 保真：真实 POSIX 探针在缺 node/npm 时最后一条命令退出码为 127，即使 stdout 已输出 Linux。
   if (flavor === 'posix-low') { write('Linux\\nv18.19.0\\n10.2.4\\n'); process.exit(0); }
   if (flavor === 'posix-nonode') {
-    if (!fs.existsSync(markerFile)) { write('Linux\\nnode: command not found\\n'); process.exit(0); }
+    if (!fs.existsSync(markerFile)) {
+      write('Linux\\nnode: command not found\\nnpm: command not found\\n');
+      process.exit(127);
+    }
     write('Linux\\nv20.11.1\\n10.2.4\\n'); process.exit(0);
   }
   write('Linux\\nv20.11.1\\n10.2.4\\n'); process.exit(0);
 }
 
-const result = spawnSync('sh', ['-c', command], {
+const noNodePath = process.env.AGENT_GEAR_FAKE_NO_NODE_PATH;
+const spawnEnv = mode === 'passthrough-nonode' && noNodePath
+  ? { ...process.env, PATH: noNodePath }
+  : process.env;
+const result = spawnSync('/bin/sh', ['-c', command], {
   input,
-  env: process.env,
+  env: spawnEnv,
   encoding: 'utf8',
   maxBuffer: 16 * 1024 * 1024,
 });

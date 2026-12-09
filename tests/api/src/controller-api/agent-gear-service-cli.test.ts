@@ -9,6 +9,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, statSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { waitFor } from './support/agent-gear-cli.js';
 import {
   CLI_ENTRY,
   CONTROLLER_API_URL,
@@ -87,7 +88,7 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     const execStart = unitContent.split('\n').find((line) => line.startsWith('ExecStart=')) ?? '';
     expect(execStart).toContain(process.execPath);
     expect(execStart).toMatch(/--service-managed\s*$/);
-    expect(unitContent).toContain('Environment=PATH=');
+    expect(unitContent).toContain('Environment="PATH=');
     expect(unitContent).toContain('Restart=always');
 
     const pid = readPid(ctx.home);
@@ -98,6 +99,10 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     expect(status?.state).toBe('connected');
     expect(status?.endpoint).toBe(CONTROLLER_API_URL);
 
+    // stderr 必须是 pino 单行 JSON（用户可见文本在 stdout）
+    for (const line of result.stderr.split('\n').filter((l) => l.trim().length > 0)) {
+      expect(() => JSON.parse(line), `stderr non-JSON: ${line}`).not.toThrow();
+    }
     const log = existsSync(join(ctx.home, '.zag', 'logs', 'agent-gear.log'))
       ? readFileSync(join(ctx.home, '.zag', 'logs', 'agent-gear.log'), 'utf-8')
       : '';
@@ -144,6 +149,8 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     expect(units.length).toBe(2);
     expect(existsSync(join(ctx.home, '.config', 'systemd', 'user', 'agent-gear.service.d'))).toBe(false);
 
+    // 旧实例必须已被停止（平滑重启，不残留双实例）
+    if (firstPid) expect(isProcessAlive(firstPid)).toBe(false);
     const secondPid = readPid(ctx.home);
     expect(secondPid).not.toBeNull();
     expect(isProcessAlive(secondPid as number)).toBe(true);
@@ -219,6 +226,13 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     expect(result.code, `${result.stderr}`).toBe(7);
     expect(result.durationMs).toBeLessThan(30_000);
     expect(result.stderr).toContain('INVALID_KEY');
+    const errorEvents = result.stderr
+      .split('\n')
+      .filter((line) => line.trim().startsWith('{'))
+      .map((line) => JSON.parse(line) as { event?: string; code?: string; err?: { code?: string } });
+    expect(
+      errorEvents.some((event) => event.code === 'INVALID_KEY' || event.err?.code === 'INVALID_KEY'),
+    ).toBe(true);
     expect(result.stdout).not.toContain('已安装并注册');
     expect(readDaemonStatus(ctx.home)?.errorCode).toBe('INVALID_KEY');
     // 配置/unit 保留可重跑
@@ -285,10 +299,15 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     expect(install.code, install.stderr).toBe(0);
     const pid = readPid(ctx.home);
     expect(pid).not.toBeNull();
+    // 等 shim 记录守护派生的子进程（模拟 ACP sleep）
+    await waitFor(() => existsSync(join(ctx.bin.stateDir, 'tree-child.pid')), 10_000);
+    const childPid = Number.parseInt(readFileSync(join(ctx.bin.stateDir, 'tree-child.pid'), 'utf-8'), 10);
+    expect(isProcessAlive(childPid)).toBe(true);
 
     const first = await runCli(['service', 'uninstall'], { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: env(ctx) });
     expect(first.code).toBe(0);
     expect(isProcessAlive(pid as number)).toBe(false);
+    expect(isProcessAlive(childPid)).toBe(false);
     expect(readPid(ctx.home)).toBeNull();
     expect(readDaemonStatus(ctx.home)).toBeNull();
     expect(existsSync(join(ctx.home, '.config', 'systemd', 'user', 'agent-gear.service'))).toBe(false);
@@ -327,7 +346,42 @@ describe.skipIf(!IS_LINUX)(`API-CLI1~9 service 生命周期 ${IS_LINUX ? '' : `�
     const calls = readFileSync(join(ctx.bin.dir, 'calls.log'), 'utf-8');
     expect(calls).toContain('journalctl --user -u agent-gear');
     expect(calls).toContain('journalctl --user -u agent-gear -f');
-  }, 60_000);
+
+    // ② journalctl 缺失 → 文件兜底；-f 不重复整份日志，并在轮转后切新文件
+    const logFile = join(ctx.home, '.zag', 'logs', 'agent-gear.log');
+    mkdirSync(join(ctx.home, '.zag', 'logs'), { recursive: true });
+    writeFileSync(logFile, 'old-line\n', 'utf-8');
+    const fileEnv = env(ctx, { AGENT_GEAR_FAKE_JOURNALCTL_MISSING: '1' });
+    const fileLogs = await runCli(['service', 'logs'], { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: fileEnv });
+    expect(fileLogs.code).toBe(0);
+    expect(fileLogs.stdout.match(/old-line/g)?.length ?? 0).toBe(1);
+
+    const followPromise = runCli(['service', 'logs', '-f'], {
+      home: ctx.home,
+      fakeBin: ctx.bin.dir,
+      extraEnv: fileEnv,
+      timeoutMs: 4_000,
+    });
+    await new Promise((r) => setTimeout(r, 900));
+    writeFileSync(logFile, 'new-line\n', { flag: 'a' });
+    await new Promise((r) => setTimeout(r, 900));
+    writeFileSync(`${logFile}.1`, readFileSync(logFile));
+    writeFileSync(logFile, 'rotated-line\n');
+    const followed = await followPromise;
+    expect(followed.stdout).toContain('new-line');
+    expect(followed.stdout).toContain('rotated-line');
+    expect(followed.stdout.match(/old-line/g)?.length ?? 0).toBe(1);
+
+    // 启动前按阈值轮转（再 install 触发 service-managed 启动）
+    writeFileSync(logFile, 'x'.repeat(11 * 1024 * 1024), 'utf-8');
+    const restart = await runWithKeyStdin(
+      ['service', 'install', '--server', CONTROLLER_API_URL, '--key-stdin'],
+      fixture.rawKey,
+      { home: ctx.home, fakeBin: ctx.bin.dir, extraEnv: env(ctx) },
+    );
+    expect(restart.code, restart.stderr).toBe(0);
+    expect(existsSync(`${logFile}.1`)).toBe(true);
+  }, 180_000);
 
   it('API-CLI9 PID 迁移与 name 落盘：旧 tmpdir PID 不被判活、不误杀', async () => {
     const ctx = makeContext();

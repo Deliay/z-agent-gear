@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { followLogFile, readLogTail, rotateLogFile, LOG_MAX_BYTES } from './log-file.js';
+import { followLogFile, readLogTail, readLogTailWithOffset, rotateLogFile, LOG_MAX_BYTES } from './log-file.js';
 
 describe('日志轮转与跟踪（T-SVC7 / D9）', () => {
   let dir: string;
@@ -63,6 +63,26 @@ describe('日志轮转与跟踪（T-SVC7 / D9）', () => {
     expect(output).toContain('first');
     expect(output).toContain('second');
     expect(output).toContain('rotated');
+  });
+
+  it('tail 后从返回偏移继续跟踪：不重复输出已打印内容', async () => {
+    writeFileSync(file, 'existing-1\nexisting-2\n', 'utf-8');
+    const tail = readLogTailWithOffset(file);
+    expect(tail.text).toBe('existing-1\nexisting-2\n');
+    const chunks: string[] = [];
+    let clock = 0;
+    await followLogFile(file, {
+      intervalMs: 1,
+      startOffset: tail.offset,
+      write: (chunk) => chunks.push(chunk),
+      now: () => clock,
+      maxDurationMs: 4,
+      sleep: async () => {
+        clock += 1;
+        if (clock === 1) writeFileSync(file, 'appended\n', { flag: 'a' });
+      },
+    });
+    expect(chunks.join('')).toBe('appended\n');
   });
 
   it('以下一轮内容不重复输出（偏移记忆）', async () => {

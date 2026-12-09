@@ -90,7 +90,9 @@ export async function probeRemote(options: ProbeRemoteOptions): Promise<ProbeRes
   // 1) POSIX
   const posix: SshExecResult = await sshExec({ ...base, remoteCommand: POSIX_PROBE_COMMAND });
   const posixParsed = parsePosixProbe(posix.stdout);
-  if (posix.code === 0 && posixParsed) {
+  // Shell 判别只看 stdout 的 OS 行：探针尾部 node/npm 缺失会把退出码抬到 127，
+  // 但 stdout 已证明默认 shell 是 POSIX——此时应继续按 parseNodeInfo 报 NODE_MISSING。
+  if (posixParsed) {
     return {
       os: posixParsed.os,
       shell: 'POSIX',
@@ -104,7 +106,8 @@ export async function probeRemote(options: ProbeRemoteOptions): Promise<ProbeRes
 
   // 2) CMD
   const cmd = await sshExec({ ...base, remoteCommand: CMD_PROBE_COMMAND });
-  if (cmd.code === 0 && isWindowsOutput(cmd.stdout)) {
+  // 同理：`ver` 成功但 node/npm 缺失会使退出码非 0；Windows 版本行出现即认定 CMD。
+  if (isWindowsOutput(cmd.stdout)) {
     const node = parseNodeInfo(cmd.stdout);
     return {
       os: 'windows',
@@ -119,7 +122,7 @@ export async function probeRemote(options: ProbeRemoteOptions): Promise<ProbeRes
 
   // 3) PowerShell
   const powershell = await sshExec({ ...base, remoteCommand: POWERSHELL_PROBE_COMMAND });
-  if (powershell.code === 0 && (powershell.stdout.includes('ZAG_PS_OK') || isWindowsOutput(powershell.stdout))) {
+  if (powershell.stdout.includes('ZAG_PS_OK') || isWindowsOutput(powershell.stdout)) {
     const node = parseNodeInfo(powershell.stdout);
     return {
       os: 'windows',

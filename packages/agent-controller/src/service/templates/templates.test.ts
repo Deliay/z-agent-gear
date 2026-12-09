@@ -18,13 +18,24 @@ describe('三平台守护模板（T-SVC2 / D21）', () => {
   it('systemd unit：绝对路径 ExecStart + --service-managed + PATH + Restart', () => {
     const unit = buildSystemdUnit(input);
     expect(unit).toContain(
-      'ExecStart=/opt/node/bin/node /home/u/.npm-global/lib/node_modules/agent-gear/dist/index.js --service-managed',
+      'ExecStart="/opt/node/bin/node" "/home/u/.npm-global/lib/node_modules/agent-gear/dist/index.js" --service-managed',
     );
-    expect(unit).toContain('Environment=PATH=/opt/node/bin:/home/u/.npm-global/bin:/usr/bin:/bin');
+    expect(unit).toContain('Environment="PATH=/opt/node/bin:/home/u/.npm-global/bin:/usr/bin:/bin"');
     expect(unit).toContain('Restart=always');
     expect(unit).toContain('RestartSec=5');
     expect(unit).toContain('WantedBy=default.target');
     expect(unit.trimEnd().split('\n').find((l) => l.startsWith('ExecStart='))?.endsWith('--service-managed')).toBe(true);
+  });
+
+  it('systemd：含空格的 node/入口/工作目录全部加引号（不被拆词）', () => {
+    const unit = buildSystemdUnit({
+      ...input,
+      nodePath: '/opt/my node/bin/node',
+      entryPath: '/home/u/agent gear/dist/index.js',
+      workingDirectory: '/home/u/my work',
+    });
+    expect(unit).toContain('ExecStart="/opt/my node/bin/node" "/home/u/agent gear/dist/index.js" --service-managed');
+    expect(unit).toContain('WorkingDirectory="/home/u/my work"');
   });
 
   it('launchd plist：ProgramArguments 含绝对路径 + --service-managed；KeepAlive/RunAtLoad/日志路径', () => {

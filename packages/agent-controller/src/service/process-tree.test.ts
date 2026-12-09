@@ -20,6 +20,8 @@ describe('进程树停止（T-SVC8）', () => {
     await stopProcessTree(99, {
       platform: 'linux',
       graceMs: 50,
+      getPgid: async () => null,
+      getOwnPgid: async () => null,
       kill: (pid, signal) => {
         signals.push({ pid, signal: signal as NodeJS.Signals });
       },
@@ -28,9 +30,23 @@ describe('进程树停止（T-SVC8）', () => {
         clock += ms;
       },
     });
-    expect(signals[0]).toEqual({ pid: -99, signal: 'SIGTERM' });
-    expect(signals[signals.length - 1]).toEqual({ pid: -99, signal: 'SIGKILL' });
+    // 无真实 pgid 时只停目标 PID（绝不 -pid 误杀同组调用者）
+    expect(signals[0]).toEqual({ pid: 99, signal: 'SIGTERM' });
+    expect(signals[signals.length - 1]).toEqual({ pid: 99, signal: 'SIGKILL' });
     expect(clock).toBeGreaterThanOrEqual(50);
+  });
+
+  it('解析到真实进程组时向 -pgid 发信号（覆盖 shell 拉起的子进程树）', async () => {
+    const signals: Array<{ pid: number; signal: NodeJS.Signals }> = [];
+    await stopProcessTree(99, {
+      platform: 'linux',
+      graceMs: 10,
+      getPgid: async () => 42,
+      getOwnPgid: async () => 1,
+      kill: (pid, signal) => signals.push({ pid, signal: signal as NodeJS.Signals }),
+      isAlive: () => false,
+    });
+    expect(signals[0]).toEqual({ pid: -42, signal: 'SIGTERM' });
   });
 
   it('进程已退出时不发 SIGKILL', async () => {
@@ -39,6 +55,8 @@ describe('进程树停止（T-SVC8）', () => {
     await stopProcessTree(7, {
       platform: 'linux',
       graceMs: 100,
+      getPgid: async () => null,
+      getOwnPgid: async () => null,
       kill: (_pid, signal) => signals.push(signal as string),
       isAlive: () => false,
       sleep: async (ms) => {

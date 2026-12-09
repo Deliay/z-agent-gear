@@ -29,6 +29,24 @@ describe('P1 多形态探针（T-SSH2 / D7）', () => {
     expect(result.os).toBe('macos');
   });
 
+  it('POSIX 已识别但缺 node（退出码 127）→ NODE_MISSING，不误判 OS 不支持', async () => {
+    const { runner, calls } = seqRunner([
+      { code: 127, stdout: 'Linux\nnode: command not found\nnpm: command not found\n', stderr: '' },
+    ]);
+    const result = await probeRemote({ target: parseTarget('user@host'), runner });
+    expect(result).toMatchObject({ os: 'linux', shell: 'POSIX', nodeMissing: true });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('CMD 已识别但缺 node（退出码非 0）→ shell=CMD, nodeMissing=true', async () => {
+    const { runner } = seqRunner([
+      { code: 255, stdout: '', stderr: 'posix fail' },
+      { code: 1, stdout: 'Microsoft Windows [Version 10.0.19045.3803]\r\n\'node\' is not recognized\r\n', stderr: '' },
+    ]);
+    const result = await probeRemote({ target: parseTarget('win'), runner });
+    expect(result).toMatchObject({ os: 'windows', shell: 'CMD', nodeMissing: true });
+  });
+
   it('POSIX 失败 → CMD 判别', async () => {
     const { runner, calls } = seqRunner([
       { code: 255, stdout: '', stderr: 'posix fail' },

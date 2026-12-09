@@ -10,6 +10,7 @@ import {
 import { dirname, join } from 'node:path';
 import { platform } from 'node:os';
 import { ensureDir, resolvePaths } from './paths.js';
+import { daemonStatusLogger } from './logger.js';
 
 export const DAEMON_STATUS_SCHEMA_VERSION = 1;
 
@@ -133,5 +134,9 @@ export function createDaemonStatusRecorder(
     }
 
     writeDaemonStatus(next, filePath);
+    daemonStatusLogger.debug(
+      { event: 'daemon_status', state: next.state, ...(next.errorCode ? { errorCode: next.errorCode } : {}) },
+      'daemon status updated',
+    );
   };
 }

@@ -8,6 +8,7 @@ export const SERVICE_ERROR_CODES = {
   UNSUPPORTED_PLATFORM: 2,
   NODE_MISSING: 2,
   NODE_VERSION_TOO_LOW: 2,
+  VERSION_MISMATCH: 2,
   CONFIG_WRITE_FAILED: 3,
   SERVICE_INSTALL_FAILED: 3,
   SERVICE_START_FAILED: 3,
@@ -51,22 +52,4 @@ export function isServiceError(error: unknown): error is ServiceError {
   return error instanceof ServiceError;
 }
 
-/** 远端 `service install` 退出码 → 本机错误码（ssh-bootstrap 阶段化映射）。 */
-export function serviceErrorCodeFromExitCode(exitCode: number): ServiceErrorCode | null {
-  switch (exitCode) {
-    case 2:
-      return 'NODE_VERSION_TOO_LOW';
-    case 3:
-      return 'SERVICE_INSTALL_FAILED';
-    case 4:
-      return 'SERVICE_NOT_INSTALLED';
-    case 5:
-      return 'REMOTE_INSTALL_FAILED';
-    case 6:
-      return 'HEALTH_CHECK_TIMEOUT';
-    case 7:
-      return 'INVALID_KEY';
-    default:
-      return null;
-  }
-}
+

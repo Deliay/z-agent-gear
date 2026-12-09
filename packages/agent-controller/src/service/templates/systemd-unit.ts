@@ -9,6 +9,11 @@ export const SYSTEMD_UNIT_NAME = 'agent-gear.service';
  * `ExecStart` 恒为 `node 绝对路径 + 入口 JS 绝对路径 + --service-managed`，
  * 并注入显式 `PATH`，规避 nvm/fnm/volta/Homebrew 极简 PATH。
  */
+/** systemd 参数引号：含空格/特殊字符的绝对路径必须包裹，否则 ExecStart 被拆词。 */
+export function systemdQuote(value: string): string {
+  return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
 export function buildSystemdUnit(input: TemplateInput): string {
   const workingDirectory = input.workingDirectory;
   const lines = [
@@ -18,12 +23,12 @@ export function buildSystemdUnit(input: TemplateInput): string {
     '',
     '[Service]',
     'Type=simple',
-    `ExecStart=${input.nodePath} ${input.entryPath} --service-managed`,
-    `Environment=PATH=${input.pathEnv}`,
+    `ExecStart=${systemdQuote(input.nodePath)} ${systemdQuote(input.entryPath)} --service-managed`,
+    `Environment="PATH=${input.pathEnv}"`,
     'Restart=always',
     'RestartSec=5',
   ];
-  if (workingDirectory) lines.push(`WorkingDirectory=${workingDirectory}`);
+  if (workingDirectory) lines.push(`WorkingDirectory=${systemdQuote(workingDirectory)}`);
   lines.push('', '[Install]', 'WantedBy=default.target', '');
   return lines.join('\n');
 }

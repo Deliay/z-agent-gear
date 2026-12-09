@@ -58,7 +58,18 @@ export function createTaskSchedulerAdapter(options: TaskSchedulerAdapterOptions 
     },
 
     async unregister(): Promise<void> {
-      await runner('schtasks', ['/Delete', '/TN', taskName, '/F']);
+      const remove = await runner('schtasks', ['/Delete', '/TN', taskName, '/F']);
+      if (
+        remove.code !== 0 &&
+        existsSync(xmlPath) &&
+        !/cannot find|not found|does not exist|no such/i.test(remove.stderr + remove.stdout)
+      ) {
+        throw new ServiceError(
+          'SERVICE_INSTALL_FAILED',
+          `schtasks /Delete failed (exit ${remove.code}): ${(remove.stderr || remove.stdout).trim()}`,
+          'Delete the AgentGearController task manually (schtasks /Delete /TN AgentGearController /F) and retry.',
+        );
+      }
       if (existsSync(wrapperPath)) unlinkSync(wrapperPath);
       if (existsSync(xmlPath)) unlinkSync(xmlPath);
     },

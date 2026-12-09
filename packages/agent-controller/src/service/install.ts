@@ -4,9 +4,9 @@ import { dirname } from 'node:path';
 import { execFile } from 'node:child_process';
 import {
   getEndpointFromConfig,
-  getKeyFromConfig,
   readConfig,
   resolveEndpoint,
+  resolveKey,
   writeConfig,
 } from '../config.js';
 import { ServiceError, isServiceError } from './errors.js';
@@ -14,7 +14,8 @@ import { createServiceAdapter, normalizePlatform } from './adapters/index.js';
 import { type SystemdAdapter } from './adapters/systemd.js';
 import { resolveStableEntry, type StableEntry } from './entry.js';
 import { waitForHealthy, type HealthResult } from './health.js';
-import { readLogTail, followLogFile } from './log-file.js';
+import { readLogTailWithOffset, followLogFile } from './log-file.js';
+import { serviceLogger } from './logger.js';
 import { cleanupLegacyPidFile, readPid, removePid } from '../daemon.js';
 import { ensureRuntimeDirs, resolvePaths } from './paths.js';
 import { enforceWindowsAcl } from './permissions.js';
@@ -91,13 +92,20 @@ function assertNodeVersion(version: string): void {
 }
 
 function reportError(error: unknown, io: ServiceIO): number {
-  if (isServiceError(error)) {
-    io.stderr(`[${error.code}] ${error.message}`);
-    if (error.hint) io.stderr(error.hint);
-    return error.exitCode;
+  const code = isServiceError(error) ? error.code : 'SERVICE_INSTALL_FAILED';
+  const exitCode = isServiceError(error) ? error.exitCode : 3;
+  const message = isServiceError(error) ? error.message : error instanceof Error ? error.message : String(error);
+  // 契约 §1.3：错误码输出于 stderr 结构化日志的 err.code（Key/凭据由脱敏名单兜底）。
+  serviceLogger.error(
+    { event: 'service_command_failed', code, ...(isServiceError(error) && error.hint ? { hint: error.hint } : {}), err: error },
+    `[${code}] ${message}`,
+  );
+  // 非默认 IO（单测内存 IO）保留人读行；生产默认仅结构化 JSON。
+  if (io !== defaultServiceIO) {
+    io.stderr(`[${code}] ${message}`);
+    if (isServiceError(error) && error.hint) io.stderr(error.hint);
   }
-  io.stderr(`[SERVICE_INSTALL_FAILED] ${error instanceof Error ? error.message : String(error)}`);
-  return 3;
+  return exitCode;
 }
 
 function buildTemplateInput(entry: StableEntry, logFile: string): TemplateInput {
@@ -118,7 +126,8 @@ export async function runServiceInstall(options: InstallOptions = {}): Promise<n
     normalizePlatform(platformName);
     assertNodeVersion(options.nodeVersion ?? process.versions.node);
 
-    const key = options.key ?? getKeyFromConfig();
+    // 与提案「CLI > env > file」一致：显式入参 > ZAG_CONTROLLER_KEY > 配置文件。
+    const key = options.key ?? resolveKey();
     if (!key) {
       throw new ServiceError(
         'CONFIG_WRITE_FAILED',
@@ -202,6 +211,10 @@ export async function runServiceInstall(options: InstallOptions = {}): Promise<n
       io.stdout('提示：注销后保活需管理员配置「不管用户是否登录都运行」或开机自启（本工具不自动提权）。');
     }
 
+    serviceLogger.info(
+      { event: 'service_install', result: 'success', mechanism: adapter.kind, started: options.noStart !== true },
+      'service install succeeded',
+    );
     io.stdout(
       `已安装并注册守护进程（${adapter.kind}），入口：${entry.entryPath}${options.name ? `，名称：${options.name}` : ''}。`,
     );
@@ -242,7 +255,8 @@ export async function runServiceUninstall(options: UninstallOptions = {}): Promi
       await stopProcessTree(pid, { platform: platformName as NodeJS.Platform, ...(options.runner ? { runner: options.runner } : {}) });
     }
     await adapter.stop().catch(() => undefined);
-    await adapter.unregister().catch(() => undefined);
+    // 注销失败不得静默吞错：保留本地标记并返回 SERVICE_INSTALL_FAILED（契约 §2.2）。
+    await adapter.unregister();
     removePid();
     cleanupLegacyPidFile();
     if (existsSync(paths.statusFile)) rmSync(paths.statusFile, { force: true });
@@ -313,9 +327,13 @@ export async function runServiceLogs(options: LogsOptions = {}): Promise<number>
       // journalctl 缺失：文件兜底
     }
 
-    io.stdout(readLogTail(logFile).replace(/\n$/, ''));
+    // 先输出末尾 N 行，再从该偏移继续增量跟踪（避免 -f 重复输出整份日志）。
+    const tail = readLogTailWithOffset(logFile);
+    if (tail.text) io.stdout(tail.text.replace(/\n$/, ''));
     if (options.follow) {
-      const follow = options.followFile ?? ((file, write) => followLogFile(file, { write }));
+      const follow =
+        options.followFile ??
+        ((file, write) => followLogFile(file, { write, startOffset: tail.offset }));
       await follow(logFile, (chunk) => process.stdout.write(chunk));
     }
     return 0;
@@ -329,12 +347,13 @@ async function spawnJournalctlDefault(args: string[]): Promise<number> {
     const child = execFile('journalctl', args, { maxBuffer: 8 * 1024 * 1024 });
     child.stdout?.pipe(process.stdout);
     child.stderr?.pipe(process.stderr);
-    child.on('error', () => resolve(4));
-    child.on('close', (code) => resolve(code ?? 0));
+    child.on('error', () => resolve(0));
+    child.on('close', (code) => {
+      // journalctl 无匹配日志/权限提示时也会非 0；logs 属诊断命令，不把其退出码当失败。
+      if (code && code !== 0) process.stderr.write(`journalctl exited with code ${code}\n`);
+      resolve(0);
+    });
   });
 }
 
-/** 供测试断言守护机制标识（status 输出）。 */
-export function adapterKindFor(platformName: string): string {
-  return createServiceAdapter(platformName).kind;
-}
+

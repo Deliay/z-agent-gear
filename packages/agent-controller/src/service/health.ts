@@ -12,7 +12,7 @@ export const HEALTH_STARTUP_GRACE_MS = 5_000;
 
 export type HealthFailureCode = Extract<
   ServiceErrorCode,
-  'INVALID_KEY' | 'NODE_VERSION_TOO_LOW' | 'HEALTH_CHECK_TIMEOUT' | 'SERVICE_START_FAILED'
+  'INVALID_KEY' | 'VERSION_MISMATCH' | 'HEALTH_CHECK_TIMEOUT' | 'SERVICE_START_FAILED'
 >;
 
 export type HealthResult =
@@ -93,8 +93,8 @@ export async function waitForHealthy(options: HealthCheckOptions = {}): Promise<
       if (status.errorCode === 'VERSION_MISMATCH') {
         return {
           ok: false,
-          code: 'NODE_VERSION_TOO_LOW',
-          exitCode: exitCodeFor('NODE_VERSION_TOO_LOW'),
+          code: 'VERSION_MISMATCH',
+          exitCode: exitCodeFor('VERSION_MISMATCH'),
           status,
         };
       }
@@ -131,6 +131,6 @@ function statusBelongsToPid(
   isPidAlive: (pid: number) => boolean,
 ): boolean {
   if (pid === null || !isPidAlive(pid)) return false;
-  if (status.pid === undefined) return true; // 旧版本状态文件无 pid：以 PID 文件存活为准
+  // 严格归属：旧状态文件无 pid 视为不可信（契约 §5 要求 status.pid 与 PID 文件一致）。
   return status.pid === pid;
 }

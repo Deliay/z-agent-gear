@@ -241,6 +241,23 @@ describe('service install/uninstall/status 编排（T-SVC5/T-SVC8）', () => {
     }
   });
 
+  it('Windows：icacls 失败 → CONFIG_WRITE_FAILED（3），不得输出安装成功', async () => {
+    const { adapter } = fakeAdapter();
+    const code = await runServiceInstall({
+      platform: 'win32',
+      server: 'http://x',
+      key: 'k',
+      entry,
+      adapter,
+      runner: async (file) => (file === 'icacls' ? { code: 5, stdout: '', stderr: 'access denied' } : { code: 0, stdout: '', stderr: '' }),
+      healthCheck: async () => ({ ok: true, status: { schemaVersion: 1, state: 'connected' } }),
+      io,
+    });
+    expect(code).toBe(3);
+    expect(io.err.join('\n')).toContain('CONFIG_WRITE_FAILED');
+    expect(io.out.join('\n')).not.toContain('已安装');
+  });
+
   it('logs：未安装 → 4（SERVICE_NOT_INSTALLED）', async () => {
     const { adapter, calls } = fakeAdapter({ installed: false, running: false });
     const code = await runServiceLogs({ platform: 'linux', adapter, io });

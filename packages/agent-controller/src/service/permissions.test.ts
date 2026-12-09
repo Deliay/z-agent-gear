@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildIcaclsArgs, enforcePosixMode, CONFIG_FILE_MODE, RUNTIME_DIR_MODE } from './permissions.js';
@@ -20,8 +20,13 @@ describe('权限收紧（T-SVC3 / D10）', () => {
     expect(statSync(file).mode & 0o777).toBe(CONFIG_FILE_MODE);
   });
 
-  it('目录 0700', () => {
-    const paths = ensureRuntimeDirs({ ...emptyPaths(dir) });
+  it('目录 0700（已存在但权限宽松时也收紧）', () => {
+    const paths = emptyPaths(dir);
+    for (const d of [paths.zagDir, paths.runDir, paths.logsDir]) {
+      mkdirSync(d, { recursive: true, mode: 0o777 });
+      chmodSync(d, 0o777);
+    }
+    ensureRuntimeDirs(paths);
     expect(statSync(paths.zagDir).mode & 0o777).toBe(RUNTIME_DIR_MODE);
     expect(statSync(paths.runDir).mode & 0o777).toBe(RUNTIME_DIR_MODE);
     expect(statSync(paths.logsDir).mode & 0o777).toBe(RUNTIME_DIR_MODE);

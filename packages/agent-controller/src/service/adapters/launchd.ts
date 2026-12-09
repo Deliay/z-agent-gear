@@ -41,7 +41,18 @@ export function createLaunchdAdapter(options: LaunchdAdapterOptions = {}): Servi
     },
 
     async unregister(): Promise<void> {
-      await runner('launchctl', ['bootout', domain]);
+      const bootout = await runner('launchctl', ['bootout', domain]);
+      if (
+        bootout.code !== 0 &&
+        existsSync(plistPath) &&
+        !/no such|not found|not bootstrapped|already|service not loaded/i.test(bootout.stderr + bootout.stdout)
+      ) {
+        throw new ServiceError(
+          'SERVICE_INSTALL_FAILED',
+          `launchctl bootout failed (exit ${bootout.code}): ${(bootout.stderr || bootout.stdout).trim()}`,
+          'Remove the LaunchAgent manually (launchctl bootout gui/<uid>/com.zeroash.agent-gear) and retry.',
+        );
+      }
       if (existsSync(plistPath)) unlinkSync(plistPath);
     },
 

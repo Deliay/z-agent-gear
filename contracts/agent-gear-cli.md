@@ -41,6 +41,7 @@
 | `UNSUPPORTED_PLATFORM` | 非 `linux` / `darwin` / `win32` 或无法判别 | 2 |
 | `NODE_MISSING` | 远端无 Node 且未指定 `--install-node` | 2 |
 | `NODE_VERSION_TOO_LOW` | Node < 20（本机或远端） | 2 |
+| `VERSION_MISMATCH` | 服务端拒绝客户端版本（守护健康校验映射） | 2 |
 | `CONFIG_WRITE_FAILED` | 配置写入/权限收紧失败，或缺少可写入的 Key | 3 |
 | `SERVICE_INSTALL_FAILED` | 守护单元/计划任务注册失败 | 3 |
 | `SERVICE_START_FAILED` | 守护启动失败或启动前 PID 不存活 | 3 |

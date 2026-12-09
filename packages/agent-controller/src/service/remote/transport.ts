@@ -1,4 +1,3 @@
-import { ServiceError } from '../errors.js';
 import type { ParsedTarget } from '../types.js';
 
 /** 构造 `ssh` argv：每次独立调用恒含 `-T`，目标前显式 `--` 分隔。 */
@@ -49,28 +48,4 @@ export async function sshExec(options: SshExecOptions): Promise<SshExecResult> {
   return { ...result, argv };
 }
 
-export function mapSshFailure(result: SshExecResult): ServiceError {
-  return new ServiceError(
-    'SSH_CONNECT_FAILED',
-    `SSH command failed (exit ${result.code}) for ${result.argv.join(' ')}.`,
-    'Check network connectivity, host address, SSH keys/agent and that OpenSSH Server is enabled on the target.',
-  );
-}
 
-/** SSH 命令执行结果是否可视为「远端命令成功执行」。 */
-export function sshSucceeded(result: SshExecResult): boolean {
-  return result.code === 0;
-}
-
-/** 远端命令（`ssh` argv 尾段）按默认 shell 家族组装。 */
-export function remoteCommandFor(shell: 'POSIX' | 'CMD' | 'PowerShell', parts: string[]): string[] {
-  switch (shell) {
-    case 'CMD':
-      return ['cmd', '/c', parts.join(' ')];
-    case 'PowerShell':
-      return ['powershell', '-NoProfile', '-NonInteractive', '-Command', parts.join(' ')];
-    case 'POSIX':
-    default:
-      return parts;
-  }
-}

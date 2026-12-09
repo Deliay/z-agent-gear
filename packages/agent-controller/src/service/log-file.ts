@@ -1,7 +1,6 @@
 import {
   closeSync,
   existsSync,
-  fstatSync,
   openSync,
   readFileSync,
   readSync,
@@ -56,17 +55,29 @@ export function rotateLogFile(
 
 /** 读取文件末尾若干行（不依赖外部 `tail`）。 */
 export function readLogTail(filePath: string, lines = 200): string {
-  if (!existsSync(filePath)) return '';
+  return readLogTailWithOffset(filePath, lines).text;
+}
+
+/**
+ * 读取末尾 N 行并返回读取后的文件偏移（`logs -f` 从该偏移继续增量跟踪，
+ * 避免「先打印 tail 再从头 full read」重复输出整份日志）。
+ */
+export function readLogTailWithOffset(
+  filePath: string,
+  lines = 200,
+): { text: string; offset: number } {
+  if (!existsSync(filePath)) return { text: '', offset: 0 };
   let content = '';
   try {
     content = readFileSync(filePath, 'utf-8');
   } catch {
-    return '';
+    return { text: '', offset: 0 };
   }
-  if (!content) return '';
+  const offset = Buffer.byteLength(content, 'utf-8');
+  if (!content) return { text: '', offset };
   const all = content.split('\n');
   if (all.length > 0 && all[all.length - 1] === '') all.pop();
-  return `${all.slice(-lines).join('\n')}\n`;
+  return { text: `${all.slice(-lines).join('\n')}\n`, offset };
 }
 
 export interface FollowLogOptions {
@@ -80,6 +91,8 @@ export interface FollowLogOptions {
   sleep?: (ms: number) => Promise<void>;
   /** 跟踪时长上限（测试/脚本用；缺省无限） */
   maxDurationMs?: number;
+  /** 起始偏移（缺省 0；`logs -f` 传 tail 已读偏移以避免重复输出） */
+  startOffset?: number;
   now?: () => number;
 }
 
@@ -98,7 +111,7 @@ export async function followLogFile(
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = options.now ?? (() => Date.now());
   const startedAt = now();
-  let offset = 0;
+  let offset = options.startOffset ?? 0;
 
   // 首轮输出已有内容
   for (;;) {
@@ -125,12 +138,4 @@ export async function followLogFile(
   }
 }
 
-/** 返回文件当前 inode（测试/轮转检测用，读取失败返回 null）。 */
-export function logFileIdentity(filePath: string): { ino: number; size: number } | null {
-  try {
-    const stat = fstatSync(openSync(filePath, 'r'));
-    return { ino: stat.ino, size: stat.size };
-  } catch {
-    return null;
-  }
-}
+

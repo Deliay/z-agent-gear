@@ -6,6 +6,7 @@ import { probeRemote } from './probe.js';
 import { buildInstallScript, buildRemoteServiceInstallCommand, parseEntryFromOutput } from './scripts.js';
 import { sshExec } from './transport.js';
 import { execFileRunner } from '../runner.js';
+import { sshBootstrapLogger } from '../logger.js';
 
 export interface SshBootstrapOptions {
   target: string;
@@ -31,8 +32,15 @@ const STAGE_LABEL: Record<string, string> = {
 };
 
 function fail(io: ServiceIO, stage: keyof typeof STAGE_LABEL, code: ServiceErrorCode, message: string, hint?: string): number {
-  io.stderr(`[${code}] 阶段：${STAGE_LABEL[stage]} - ${message}`);
-  if (hint) io.stderr(hint);
+  // 契约 §1.3：错误码进 stderr 结构化日志 err.code；默认 IO 不再输出非 JSON 行。
+  sshBootstrapLogger.error(
+    { event: 'ssh_bootstrap_failed', stage, code, ...(hint ? { hint } : {}) },
+    `[${code}] 阶段：${STAGE_LABEL[stage]} - ${message}`,
+  );
+  if (io !== defaultServiceIO) {
+    io.stderr(`[${code}] 阶段：${STAGE_LABEL[stage]} - ${message}`);
+    if (hint) io.stderr(hint);
+  }
   return exitCodeFor(code);
 }
 
@@ -99,10 +107,7 @@ export async function runSshBootstrap(options: SshBootstrapOptions): Promise<num
         installResult.stderr.trim() || '检查远端 npm 权限/网络后重试。',
       );
     }
-    // PowerShell / CMD 脚本形态不走 stdin：PowerShell 经 stdin，不支持时回落 -Command。
-    let installStdout = installResult.stdout;
-
-    const entry = parseEntryFromOutput(installStdout);
+    const entry = parseEntryFromOutput(installResult.stdout);
     if (!entry) {
       return fail(
         io,
@@ -148,8 +153,6 @@ export async function runSshBootstrap(options: SshBootstrapOptions): Promise<num
       runner,
       timeoutMs: 180_000,
     });
-    installStdout = install.stdout;
-
     if (install.code !== 0) {
       if (install.code === 7) {
         return fail(io, 'config', 'INVALID_KEY', '服务端拒绝了该接入 Key。', '在 Web 端重新生成 Key 后重试。');
@@ -171,15 +174,27 @@ export async function runSshBootstrap(options: SshBootstrapOptions): Promise<num
       return fail(io, 'install', 'REMOTE_INSTALL_FAILED', `远端 service install 失败（exit ${install.code}）。`, install.stderr.trim());
     }
 
+    sshBootstrapLogger.info(
+      { event: 'ssh_bootstrap', result: 'success', shell: probe.shell, os: probe.os },
+      'ssh bootstrap succeeded',
+    );
     io.stdout(`已上线：远端 ${target.display} 已完成安装、绑定、守护注册并通过健康校验。`);
     return 0;
   } catch (error) {
-    if (isServiceError(error)) {
-      io.stderr(`[${error.code}] ${error.message}`);
-      if (error.hint) io.stderr(error.hint);
-      return error.exitCode;
+    const code = isServiceError(error) ? error.code : 'REMOTE_INSTALL_FAILED';
+    const exitCode = isServiceError(error) ? error.exitCode : exitCodeFor('REMOTE_INSTALL_FAILED');
+    sshBootstrapLogger.error(
+      { event: 'ssh_bootstrap_failed', code, err: error },
+      `[${code}] ${error instanceof Error ? error.message : String(error)}`,
+    );
+    if (io !== defaultServiceIO) {
+      if (isServiceError(error)) {
+        io.stderr(`[${error.code}] ${error.message}`);
+        if (error.hint) io.stderr(error.hint);
+      } else {
+        io.stderr(`[REMOTE_INSTALL_FAILED] ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
-    io.stderr(`[REMOTE_INSTALL_FAILED] ${error instanceof Error ? error.message : String(error)}`);
-    return exitCodeFor('REMOTE_INSTALL_FAILED');
+    return exitCode;
   }
 }

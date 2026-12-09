@@ -43,9 +43,18 @@ export function isEphemeralEntryPath(entryPath: string, tempDir: string = tmpdir
   return entryPath.endsWith('.ts') || entryPath.endsWith('.tsx');
 }
 
-function buildPathEnv(nodePath: string, globalBin: string | undefined, basePath: string): string {
+function buildPathEnv(
+  nodePath: string,
+  globalBin: string | undefined,
+  basePath: string,
+  home?: string,
+): string {
   const parts = [dirname(nodePath)];
   if (globalBin) parts.push(globalBin);
+  // 受控用户级二进制目录（harness/工具链常见安装位置），补齐极简 PATH 下的后台 spawn。
+  if (home) {
+    parts.push(join(home, '.local', 'bin'), join(home, '.opencode', 'bin'), join(home, '.bun', 'bin'));
+  }
   for (const part of basePath.split(delimiter)) {
     if (part) parts.push(part);
   }
@@ -77,6 +86,7 @@ function sourceModeEntry(
   realpath: (p: string) => string,
   exists: (path: string) => boolean,
   basePath: string,
+  home: string,
 ): StableEntry | null {
   if (!argv1.endsWith('.ts') && !argv1.endsWith('.tsx')) return null;
   const candidate = samePackageDistEntry(argv1, realpath, exists);
@@ -87,7 +97,7 @@ function sourceModeEntry(
       'Build the package first: "pnpm --dir packages/agent-controller run build", then retry.',
     );
   }
-  return { nodePath: execPath, entryPath: candidate, pathEnv: buildPathEnv(execPath, undefined, basePath) };
+  return { nodePath: execPath, entryPath: candidate, pathEnv: buildPathEnv(execPath, undefined, basePath, home) };
 }
 
 /**
@@ -116,7 +126,7 @@ export async function resolveStableEntry(options: ResolveStableEntryOptions = {}
   }
 
   // 源码/dev 模式：回落同包 dist/index.js，缺失时给出「先构建」提示（绝不 npm 安装源码入口）。
-  const sourceEntry = sourceModeEntry(currentEntry || argv1, execPath, realpath, exists, basePath);
+  const sourceEntry = sourceModeEntry(currentEntry || argv1, execPath, realpath, exists, basePath, paths.home);
   if (sourceEntry) return sourceEntry;
 
   if (isEphemeralEntryPath(currentEntry, tempDir)) {
@@ -127,7 +137,7 @@ export async function resolveStableEntry(options: ResolveStableEntryOptions = {}
   return {
     nodePath: execPath,
     entryPath,
-    pathEnv: buildPathEnv(execPath, undefined, basePath),
+    pathEnv: buildPathEnv(execPath, undefined, basePath, paths.home),
   };
 }
 
@@ -151,7 +161,7 @@ async function installStableEntry(context: {
         return {
           nodePath: execPath,
           entryPath,
-          pathEnv: buildPathEnv(execPath, join(globalRoot, '..', 'bin'), basePath),
+          pathEnv: buildPathEnv(execPath, join(globalRoot, '..', 'bin'), basePath, paths.home),
         };
       }
     }
@@ -168,7 +178,7 @@ async function installStableEntry(context: {
     return {
       nodePath: execPath,
       entryPath: managedEntry,
-      pathEnv: buildPathEnv(execPath, join(paths.zagDir, 'app', 'node_modules', '.bin'), basePath),
+      pathEnv: buildPathEnv(execPath, join(paths.zagDir, 'app', 'node_modules', '.bin'), basePath, paths.home),
     };
   }
 
@@ -179,7 +189,4 @@ async function installStableEntry(context: {
   );
 }
 
-/** 源码模式（`.ts`）回落同包 `dist/index.js` 的辅助导出（测试用）。 */
-export function resolveSamePackageDistEntry(argv1: string, realpath: (p: string) => string = realpathSync): string {
-  return samePackageDistEntry(argv1, realpath);
-}
+

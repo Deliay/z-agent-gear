@@ -124,6 +124,23 @@ describe('三平台适配器（T-SVC4）', () => {
     await expect(adapter.register(input)).rejects.toMatchObject({ code: 'SERVICE_INSTALL_FAILED' });
   });
 
+  it('uninstall：注销真实失败 → SERVICE_INSTALL_FAILED 且保留本地标记', async () => {
+    const { runner } = makeRunner(() => ({ code: 0 }));
+    const adapter = createSystemdAdapter({ runner, paths: makePaths(home) });
+    await adapter.register(input);
+    const unit = join(home, '.config', 'systemd', 'user', 'agent-gear.service');
+
+    const failing = createSystemdAdapter({
+      runner: async (file, args) => {
+        if (file === 'systemctl' && args.includes('disable')) return { code: 1, stdout: '', stderr: 'operation failed' };
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      paths: makePaths(home),
+    });
+    await expect(failing.unregister()).rejects.toMatchObject({ code: 'SERVICE_INSTALL_FAILED' });
+    expect(existsSync(unit)).toBe(true);
+  });
+
   it('未注册时 isInstalled() = false', async () => {
     const { runner } = makeRunner();
     expect(await createSystemdAdapter({ runner, paths: makePaths(home) }).isInstalled()).toBe(false);

@@ -49,7 +49,8 @@ export function registerSshBootstrapCommands(
         process.exit(USAGE_ERROR_EXIT_CODE);
         return;
       }
-      const port = options.port === undefined ? undefined : Number.parseInt(options.port, 10);
+      // 严格十进制端口（拒绝 `2222abc` / `1e3` 等 parseInt 前缀解析）。
+      const port = options.port === undefined ? undefined : /^\d+$/.test(options.port) ? Number(options.port) : NaN;
       if (options.port !== undefined && (!Number.isInteger(port) || (port as number) <= 0 || (port as number) > 65535)) {
         process.stderr.write(`用法错误：--port 必须是 1~65535 的整数。\n${SSH_TARGET_USAGE}\n`);
         process.exit(USAGE_ERROR_EXIT_CODE);

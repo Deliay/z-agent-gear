@@ -60,7 +60,18 @@ export function createSystemdAdapter(options: SystemdAdapterOptions = {}): Syste
     },
 
     async unregister(): Promise<void> {
-      await runner('systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT_NAME]);
+      const disable = await runner('systemctl', ['--user', 'disable', '--now', SYSTEMD_UNIT_NAME]);
+      if (
+        disable.code !== 0 &&
+        existsSync(unitPath) &&
+        !/not loaded|does not exist|not found|no such/i.test(disable.stderr + disable.stdout)
+      ) {
+        throw new ServiceError(
+          'SERVICE_INSTALL_FAILED',
+          `systemctl disable failed (exit ${disable.code}): ${(disable.stderr || disable.stdout).trim()}`,
+          'Resolve the systemd error (or run "systemctl --user disable --now agent-gear.service" manually), then retry uninstall.',
+        );
+      }
       if (existsSync(unitPath)) unlinkSync(unitPath);
       await runner('systemctl', ['--user', 'daemon-reload']);
     },

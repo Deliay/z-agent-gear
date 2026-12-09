@@ -209,7 +209,22 @@ describe.skipIf(!IS_LINUX)(`API-CLI10~17 SSH 三段引导 ${IS_LINUX ? '' : `（
     const calls = readSshCalls(ctx.bin);
     expect(calls.length).toBe(4);
     expect(calls[1]?.input).toContain('setup_20.x');
-  }, 120_000);
+
+    // 真实探针路径：远端有 POSIX shell、PATH 中剥离 node/npm → 退出码 127 + stdout Linux
+    const realCtx = makeContext();
+    const real = await runWithKeyStdin(
+      ['ssh-bootstrap', 'user@localhost', '--server', CONTROLLER_API_URL, '--key-stdin'],
+      fixture.rawKey,
+      {
+        home: realCtx.home,
+        fakeBin: realCtx.bin.dir,
+        extraEnv: env(realCtx, { AGENT_GEAR_FAKE_SSH_MODE: 'passthrough-nonode' }),
+      },
+    );
+    expect(real.code, real.stderr).toBe(2);
+    expect(real.stderr).toContain('NODE_MISSING');
+    expect(readSshCalls(realCtx.bin)).toHaveLength(1);
+  }, 150_000);
 
   it('API-CLI14 远端安装失败 → 5 REMOTE_INSTALL_FAILED，不进入 P2b', async () => {
     const ctx = makeContext();
@@ -304,6 +319,8 @@ describe.skipIf(!IS_LINUX)(`API-CLI10~17 SSH 三段引导 ${IS_LINUX ? '' : `（
     const p2b = calls[calls.length - 1]?.argv.join(' ') ?? '';
     expect(p2b).toContain('service install');
     expect(p2b).toContain('https://example.com/path?a=1&b=2');
+    // name 以字面值到达远端 argv（双引号按 cmd 规则双写），且无本地命令执行副作用
+    expect(p2b).toContain(`a'b""c$(touch ${pwn})`);
     expect(existsSync(pwn)).toBe(false);
     expect(calls[calls.length - 1]?.input.trim()).toBe(fixture.rawKey);
   }, 90_000);
