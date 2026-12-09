@@ -8,7 +8,7 @@ type: Permanent
 **功能名称**: 平台控制面 MCP 开放（PAT 认证）与会话语音输入
 **关联 PRD**: `docs/product/draft/20261209-control-plane-mcp-dictation.md`
 **关联 Issue**: Deliay/z-agent-gear#728（父方案 #718 Phase 3 / P2-8，参考调研 #616）
-**技术提案版本**: v1.0
+**技术提案版本**: v1.1（v1.0 → v1.1 按 PR #740 评审修订：GraphQL 时间字段统一 `String`/ISO 8601（本仓库无 `DateTime` scalar）；`create_session` 入参对齐 `CreateSessionInput`（`controllerId`/`projectWorkspaceId`/`acpServerType`）并明确租户工作区与项目工作区分界、`initialPrompt` 经 `SessionQueuedPrompt` 队列投递；补 `PersonalAccessToken` 鉴权前置点查的 `tenant-scope` 豁免口径；`list_workspaces` 放开为任意有效 PAT；撤销幂等收敛与错误白名单补 `personal access token limit reached`）
 **创建日期**: 2026-12-09
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261209-control-plane-mcp-dictation`
@@ -146,8 +146,10 @@ graph LR
 
 ```graphql
 # 令牌作用域（细粒度授权单位；产品面收敛为「查看 / 调度」两档预设）
+# 注意：list_workspaces 无 scope 门控（任意有效 PAT 可查自己的 allowlist ∩ 可见工作区，
+# 否则仅授 WORKFLOWS_* / WORKGROUPS_DISPATCH 的 PAT 将无法获得可用 workspaceId）
 enum PatScope {
-  SESSIONS_READ        # list_workspaces / list_controllers / list_sessions / get_session_summary
+  SESSIONS_READ        # list_controllers / list_sessions / get_session_summary
   SESSIONS_WRITE       # create_session / send_session_message
   WORKFLOWS_READ       # list_workflows / get_workflow_run
   WORKFLOWS_TRIGGER    # trigger_workflow
@@ -163,6 +165,7 @@ enum PatStatus {
 
 # 个人访问令牌（外部 MCP 客户端访问平台控制面的授权凭证）
 # 红线：出参与日志永不包含令牌原文，仅 tokenPrefix 前缀预览
+# 时间字段统一 String（ISO 8601；本仓库无 DateTime scalar，对齐 contracts/workflow.graphql 口径）
 type PersonalAccessToken {
   id: ID!
   name: String!
@@ -170,17 +173,17 @@ type PersonalAccessToken {
   workspaceIds: [ID!]!          # 显式 allowlist，非空
   scopes: [PatScope!]!          # 非空
   status: PatStatus!
-  expiresAt: DateTime!
-  revokedAt: DateTime
-  lastUsedAt: DateTime
-  createdAt: DateTime!
+  expiresAt: String!            # ISO 8601
+  revokedAt: String             # ISO 8601；未撤销为 null
+  lastUsedAt: String            # ISO 8601；未使用为 null
+  createdAt: String!            # ISO 8601
 }
 
 input CreatePersonalAccessTokenInput {
   name: String!                 # 1..64
   workspaceIds: [ID!]!          # 至少一个；必须属于当前用户可见工作区
   scopes: [PatScope!]!          # 至少一个
-  expiresAt: DateTime!          # 必须晚于当前时间（产品面映射 7/30/90 天/自定义日期）
+  expiresAt: String!            # ISO 8601，必须晚于当前时间（产品面映射 7/30/90 天/自定义日期）
 }
 
 # 创建成功响应：rawToken 仅此一次返回（响应不缓存）
@@ -201,7 +204,7 @@ extend type Query {
 extend type Mutation {
   # 创建 PAT；rawToken 仅此一次返回
   createPersonalAccessToken(input: CreatePersonalAccessTokenInput!): CreatePersonalAccessTokenPayload!
-  # 撤销（幂等：已撤销再撤销返回当前态）
+  # 撤销（幂等：已撤销的令牌再次撤销直接返回当前态，不报错、不重复写 revokedAt）
   revokePersonalAccessToken(id: ID!): PersonalAccessToken!
 }
 ```
@@ -216,8 +219,10 @@ extend type Mutation {
 - `at least one scope is required`
 - `expiry must be in the future`
 - `personal access token not found`
-- `personal access token already revoked`
+- `personal access token limit reached`（每用户令牌数上限，§5.1）
 - `workspace not found`（沿用既有不泄露存在性口径；越界/不可见统一此文案）
+
+> 撤销操作**幂等**（§3.1.2）：已撤销的令牌再次撤销返回当前态，不产生错误文案；白名单不含 `personal access token already revoked`。
 
 ### 3.2 MCP 端点契约（新增 `contracts/control-plane-mcp.md`）
 
@@ -232,18 +237,22 @@ extend type Mutation {
 
 | 工具 | scope | 输入（要点） | 输出（要点） | 服务层映射 |
 |---|---|---|---|---|
-| `list_workspaces` | SESSIONS_READ | — | 工作区（id/name/type/myRole/readOnly），范围 = PAT allowlist ∩ 用户可见集 | 既有可见集助手 |
+| `list_workspaces` | 无（任意有效 PAT） | — | 工作区（id/name/type/myRole/readOnly），范围 = PAT allowlist ∩ 用户可见集 | 既有可见集助手 |
 | `list_controllers` | SESSIONS_READ | `workspaceId?` | 控制器（id/name/type/online） | 既有控制器查询 |
 | `list_sessions` | SESSIONS_READ | `workspaceId?`、`status?`、`limit`、`cursor?` | 会话元数据列表（id/title/status/workspaceId/时间戳） | `SessionService` |
 | `get_session_summary` | SESSIONS_READ | `sessionId` | 元数据 + 状态 + 最近消息摘录（逐条截断，不含附件正文） | `SessionService` + 消息查询 |
 | `list_workflows` | WORKFLOWS_READ | `workspaceId?`、`limit` | 已配置工作流列表 | 既有工作流查询 |
 | `get_workflow_run` | WORKFLOWS_READ | `workflowInstanceId` | 实例元数据 + 节点状态与最近事件 | `WorkflowInstanceService` |
-| `create_session` | SESSIONS_WRITE | `workspaceId`、`title?`、`cwd?`、`prompt?` | 新会话 id 与初始状态 | `SessionService.create` |
+| `create_session` | SESSIONS_WRITE | `workspaceId`（租户工作区）、`controllerId`、`projectWorkspaceId`（ControllerWorkspace）、`acpServerType?`（缺省 `opencode`）、`enableWorktree?`、`worktreeBranchSuffix?`、`existingWorktreePath?`、`modeId?`、`modelId?`、`systemPrompt?`、`additionalDirectories?`、`mcpServerIds?`/`customMcpServerIds?`、`initialPrompt?` | 新会话 id 与初始状态（`creating`）+ `initialPrompt` 入队受理结果（如有） | `SessionService.create`（`CreateSessionInput` 投影）+ `SessionQueuedPrompt` 入队 |
 | `send_session_message` | SESSIONS_WRITE | `sessionId`、`text` | 受理结果（消息 id） | `SessionService.addMessage` |
 | `trigger_workflow` | WORKFLOWS_TRIGGER | `configuredWorkflowId`、`workspaceId`、`input?` | 实例 id 与初始节点状态 | `WorkflowInstanceService.instantiate` |
 | `dispatch_workgroup_task` | WORKGROUPS_DISPATCH | `workgroupId`、`task` | 消息 id 与受理结果 | `WorkgroupService.sendMessageByHuman` 语义 |
 
-约束：所有工具的 `workspaceId`/资源定位参数必须落在 PAT allowlist ∩ 用户可见工作区内；所有工具结果为结构化 JSON（不回传令牌/凭据类字段）。
+约束：
+
+- **两套「工作区」显式区分**（对齐 `contracts/agent-session.graphql` `CreateSessionInput` 口径）：工具参数 `workspaceId` 一律指**租户工作区（Workspace）**，即 PAT allowlist 裁决对象与请求作用域上下文（镜像 GraphQL 的 `x-workspace-id`）；`projectWorkspaceId` 指**项目工作区（ControllerWorkspace）**，映射 `CreateSessionInput.workspaceId`，随 `controllerId` 定位、由服务层校验归属，**不参与 PAT allowlist 裁决**（allowlist 只含租户工作区）。
+- `create_session` 为 `CreateSessionInput` 的忠实投影（必填 `controllerId` + `projectWorkspaceId`，`acpServerType` 缺省 `opencode`）；**可选 `initialPrompt` 不直接 `addMessage`**——`acp:start` 为异步创建期，首条提示词经 `SessionQueuedPrompt` 入队（#720 队列语义），会话就绪后按既有派发链（trigger `enqueue`）自动执行；返回 `queuedPromptId` 与受理态。
+- 所有工具的资源定位参数必须落在 PAT allowlist ∩ 用户可见工作区内（`projectWorkspaceId`/`sessionId` 等经服务层归属校验）；所有工具结果为结构化 JSON（不回传令牌/凭据类字段）。
 
 #### 3.2.3 错误模型
 
@@ -323,7 +332,8 @@ sequenceDiagram
 | lastUsedAt | Date | 默认 null | — | 最近一次成功鉴权时间（节流写入，60s 内至多一次） |
 | createdAt / updatedAt | Date | timestamps | — | — |
 
-- **索引**：`tokenHash` 唯一；`{userId, createdAt}`（列表）；`{tenantId}`（租户隔离测试注册）。
+- **索引**：`tokenHash` 唯一（全局 unique，鉴权点查主键）；`{userId, createdAt}`（列表）；`{tenantId}`（租户隔离测试注册）。
+- **鉴权前置点查豁免口径**：MCP 请求进入 `/mcp/control-plane` 时 `tenantId` 尚未知，鉴权点查 `PersonalAccessToken.findOne({ tokenHash })` **不带 `userId`**——`tenant-scope` 插件仅在 filter 含 `userId` 时注入 `tenantId`（显式传 `tenantId` 则不覆盖），该点查因此天然免于空上下文拦截，属既有插件豁免面，**不新增 bypass API**；命中后以文档 `userId`/`tenantId` 构造 `runWithRequestAuth` 上下文，此后一切查询/写入照常走 `applyTenantScope`。此豁免须在 `tenant-isolation` 测试矩阵登记为「鉴权前置点查」断言（点查仅凭 192-bit 随机哈希全局 unique 索引命中，不可枚举）。
 - **状态派生**：`REVOKED`（revokedAt 非 null）> `EXPIRED`（expiresAt ≤ now）> `ACTIVE`；无状态字段、无状态机迁移（避免 CAS 面）。
 - **写方**：agent-api（设置页 GraphQL 创建/撤销）；无其它写方、无只读镜像需求（admin-api 不展示）。
 - **作用域插件**：`applyTenantScope`；工作区维度为显式 allowlist 字段（非 `workspace-scope` 资源），删除保护清单不纳入（见 §5.1 惰性失效口径）。
@@ -343,10 +353,10 @@ sequenceDiagram
 
 - **令牌形态**：`zag_pat_1_<48hex>`（`crypto.randomBytes(24)` 随机，192-bit 熵；`1` 为版本段，便于未来轮换算法）。前缀可识别、可检索，随机段不可预测。
 - **签发**：`tokenHash = sha256(raw).hex` 落库（unique），`tokenPrefix` 截取预览；**rawToken 仅创建响应返回一次**（响应 `Cache-Control: no-store`，前端不持久化、不进任何日志/监控字段，`REDACT_PATHS` 扩展 `*.rawToken` 与 `token`）。
-- **校验流水线**（每个 MCP 请求）：形态前缀识别 → `sha256(raw)` 点查 → `revokedAt`/`expiresAt` 判定 → 载荷 `{userId, tenantId, workspaceIds, scopes}` → 节流更新 `lastUsedAt`。任一失败即 401（区分码见 §3.2.3），不区分「不存在」与「哈希不匹配」。
+- **校验流水线**（每个 MCP 请求）：形态前缀识别 → `sha256(raw)` 点查（`findOne({ tokenHash })` 不带 `userId`，按 §4.1 鉴权前置点查豁免口径执行）→ `revokedAt`/`expiresAt` 判定 → 载荷 `{userId, tenantId, workspaceIds, scopes}` → 节流更新 `lastUsedAt`。任一失败即 401（区分码见 §3.2.3），不区分「不存在」与「哈希不匹配」。
 - **撤销/过期语义**：撤销即时生效（无缓存）；过期由时间派生（无 TTL 索引扫除需求，历史行保留供审计追溯）。
 - **工作区惰性失效**：allowlist 中的工作区被删除时不做级联清理，裁决时「allowlist ∩ 当前可见集」自然过滤；PAT 不纳入工作区删除保护清单（不阻塞删除）。
-- **上限**：每用户 PAT 数量软上限（默认 20）防止滥用，超限报 `personal access token limit reached`（进入文案白名单扩展位）。
+- **上限**：每用户 PAT 数量软上限（默认 20）防止滥用，超限报 `personal access token limit reached`（已列入 §3.1.4 权威白名单）。
 
 ### 5.2 工具调用的授权裁决
 
@@ -354,7 +364,7 @@ sequenceDiagram
 
 1. **鉴权**（transport 层）：PAT 有效，得 `{userId, tenantId, workspaceIds, scopes}`。
 2. **限流**（transport 层）：per-PAT 固定窗口。
-3. **scope 裁决**（工具层）：工具所需 scope（§3.2.2 映射表）⊆ PAT scopes，否则 `SCOPE_DENIED`。
+3. **scope 裁决**（工具层）：工具所需 scope（§3.2.2 映射表）⊆ PAT scopes，否则 `SCOPE_DENIED`；`list_workspaces` 无 scope 门控（任意有效 PAT 可查自己的 allowlist ∩ 可见工作区，否则仅授 `WORKFLOWS_*` / `WORKGROUPS_DISPATCH` 的 PAT 拿不到可用 workspaceId）。
 4. **工作区裁决**（工具层）：显式 `workspaceId` 参数或资源反查出的工作区 ∈ allowlist ∩ 用户可见集；资源定位一律经既有归属查询（`actorFilter`/`findById(id,userId)` 语义），越界与不存在统一 not found。
 5. **只读继承**：`WorkspaceContext.readOnly` 沿用既有判定，全局工作区写入由 `workspace-scope` 插件拦截（`READ_ONLY_WORKSPACE`）。
 6. **服务层调用**：以 PAT 用户身份进入既有服务层（`SessionService.create/addMessage`、`WorkflowInstanceService.instantiate`、`WorkgroupService.sendMessageByHuman` 语义、工作区/控制器/会话查询），复用全部多租户过滤与状态机纪律（含「落库后推送」「组合操作幂等」等既有口径）。
@@ -423,6 +433,9 @@ stateDiagram-v2
 | D16 | 入口可见性 | 能力探测决定渲染 + 既有 `sm:` 断点布局 | JS 视口判断 + `useIsMobile` | **A** | 不支持即不渲染是零成本降级；布局优先级属于纯样式问题，沿用 InputBox 既有 CSS 断点纪律，不引入 JS 视口分支 |
 | D17 | 取消语义 | 差量回退（仅丢弃本次录音新增） | 整框清空 / 不支持取消 | **A** | PRD 明确「取消不破坏录音前已有文字」；以录音起点快照做差量回退语义清晰、实现面小 |
 | D18 | 工作区删除联动 | allowlist 惰性失效（裁决时过滤），不纳入删除保护清单 | 级联清理 / 阻塞删除 | **A** | PAT 是用户级凭据而非工作区资源；惰性失效即无悬挂授权（交集裁决天然过滤），也避免把个人凭据塞进工作区删除保护面 |
+| D19 | 鉴权点查的租户隔离口径 | `findOne({ tokenHash })` 不带 `userId`，利用 `tenant-scope`「filter 含 userId 才注入」的既有豁免面 + 测试登记 | 新增插件 bypass API / 显式跨租户查询开关 | **A**（评审修正 3） | 点查时 `tenantId` 未知、无法显式传入；插件注入条件天然不触发（非「绕过」而是「不适用」），无需为鉴权面开 bypass 后门；哈希全局 unique 索引命中不可枚举，豁免面以 `tenant-isolation` 断言显式登记（§4.1） |
+| D20 | 撤销幂等语义 | 幂等：已撤销再撤销返回当前态，白名单不收 `already revoked` | 已撤销再撤销报错 | **A**（评审修正 4） | 撤销是止血操作，重试/重复点击不应失败；错误文案与幂等语义二选一，白名单随之收敛（`personal access token limit reached` 补入 §3.1.4） |
+| D21 | `create_session` 首条提示词投递 | `initialPrompt` 经 `SessionQueuedPrompt` 入队，就绪后按既有派发链执行 | 创建后直接 `addMessage` | **A**（评审修正 2） | `acp:start` 为异步创建期，`creating` 态直接发消息不可靠；复用 #720 队列语义天然覆盖「start 完成前消息排队补发」既有纪律 |
 
 ### 6.2 依赖与约束
 
@@ -490,7 +503,7 @@ stateDiagram-v2
 > 仅测试设计维度（覆盖面策略），逐用例矩阵由下游「实现方案」按 TDD（红-绿-重构）展开。
 
 - **L3 API 集成（`tests/api/src/agent-api/`）**：PAT 创建/列表/撤销/过期语义；原文仅返回一次与出参无原文断言；鉴权矩阵（无效/过期/撤销/缺头）；scope × workspace 越权拒绝（含全局工作区只读拦截）；MCP 端点 JSON-RPC 级 smoke（initialize 握手 / `tools/list` / `tools/call` 真实 HTTP 往返）；per-PAT 限流 429；审计日志脱敏断言（无原文、无正文）；多租户互访不可见。
-- **模型隔离回归**：`personalaccesstokens` 登记 tenant-isolation / workspace-isolation 双测试（20-工作区约定）。
+- **模型隔离回归**：`personalaccesstokens` 登记 tenant-isolation / workspace-isolation 双测试（20-工作区约定），含「鉴权前置点查（`tokenHash` 不带 `userId`）豁免」断言（§4.1）。
 - **L1 静态契约**：`graphql:codegen` + `graphql:check` + `tsc -b` 全绿（PAT 类型与设置页聚合分支）。
 - **L2 前端**：unit（jsdom）覆盖 PAT 表单校验、一次性展示关闭不可恢复、撤销确认流、接入配置复制；语音能力探测（支持/不支持两态）、流式插入锚点、停止/取消差量、权限拒绝 Toast；browser（真实 Chromium）覆盖输入浮岛布局与窄视口无横向溢出、录音态可见性。
 - **L4 E2E（克制）**：跨服务黄金路径 ≤ 1~2 条（外部 MCP 客户端形态经 HTTP 直连 `/mcp/control-plane` 完成「查询 + 创建会话」闭环；语音路径不进 E2E，由 L2 browser 承接）。
