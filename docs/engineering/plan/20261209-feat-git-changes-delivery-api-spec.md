@@ -79,7 +79,7 @@ pnpm --dir tests/api test
 | `git:stage`（定向下行） | `git:stage:result {success, error?, code?}`；载荷捕获断言 `paths[]`/`staged` 透传 | 暂存断言（API-GDC7/8） |
 | `git:commit`（定向下行） | `git:commit:result {success, commitHash}`（canned sha）；失败变体 `success:false, code: NOTHING_TO_COMMIT`；**载荷捕获断言 `message`/`stageAll`（缺省 `true`）/`committer` 形状逐字**（custom/`commitWithBot`/UNSET 三态） | 提交与身份断言（API-GDC9/10） |
 | `git:push`（定向下行） | `git:push:result {success, branch, remote, ahead, behind}`；变体：`NOTHING_TO_PUSH`/`PUSH_REJECTED_NON_FAST_FORWARD`/`PUSH_DEFAULT_BRANCH_BLOCKED`（`success:false` + code）；**载荷断言无 `force` 字段** | 推送断言（API-GDC12~14） |
-| `git:pr`（定向下行，gh 回退） | `git:pr:result {success, number?, url?, existed}`（create/view 两形态）；变体：`GH_UNAVAILABLE`；载荷捕获断言 `action`/`title`/`body`/`baseBranch`/`draft` 透传 | gh 回退断言（API-GDC19） |
+| `git:pr`（定向下行，gh 回退） | `git:pr:result {success, number?, url?, title?, state?, draft?, baseBranch?, headBranch?, existed, code?, error?}`（view 逐字回传；create 尽可能回传）；变体：`GH_UNAVAILABLE`；载荷捕获断言 `action`/`title`/`body`/`baseBranch`/`draft` 透传 | gh 回退断言（API-GDC19） |
 | `git:check`（共享仓库判定 RPC） | `git:check:result` 带 `topLevel`（canned per-path map） | 共享仓库判定（API-GDC20） |
 | mock-github-server（`GITHUB_API_BASE`） | `POST /repos/{o}/{r}/pulls`（canned PR 事实；422 head invalid 变体）、`GET .../pulls?head=<owner>:<branch>&state=open\|all`（canned 列表）、`GET /repos/{o}/{r}`（`default_branch`）、App installation token 端点（**忠实复现上游约束，禁放宽**） | PR 双通道断言（API-GDC15~18） |
 | mock 模型网关（`CLOUD_HOST_MODEL_BASE_URL`） | `POST /v1/chat/completions`（canned 提交说明；402 `INSUFFICIENTBalance` 变体、超时变体） | AI 生成断言（API-GDC11） |
@@ -145,7 +145,7 @@ pnpm --dir tests/api test
 | API-GDC16 | App REST 通道创建 | F6（originUrl 多形态：https/.git 后缀/SSH/大小写）→ `createSessionPullRequest(title, body, baseBranch, draft)` → mock-github 收 `POST /repos/{o}/{r}/pulls` | `normalizeOriginToRepoFullName` 归一正确（多 URL 形态命中同一 repo）；mock 收 body 逐字（`title`/`body`/`base`/`head`=当前分支/`draft`）；响应 `success:true`/`created:true` + `pullRequest.source:'github_app'`；授权快照未命中（未授权仓库）→ 不发 POST，走 gh 回退/`GITHUB_NOT_BOUND` |
 | API-GDC17 | 幂等 view-or-create | F6（分支已有 **open** PR）→ `createSessionPullRequest` | mock-github 先收 `GET .../pulls?head=<owner>:<branch>&state=open` 查询；**恰零次 POST**（不重复创建）；响应 `created:false` + 既有 PR 事实逐字（UI 切「查看 PR #编号」口径）；**closed/merged 历史 PR 不阻断新建**（对照组照常 POST） |
 | API-GDC18 | PR 前置边界三码 | ① 当前分支 == `baseBranch`（fake status canned 同名）；② detached HEAD（`currentBranch:null`/`(HEAD detached...)` 形态）；③ 分支未推送（fake status `ahead>0` 且无 upstream、mock 远端无分支） | ① `code:'PR_HEAD_EQUALS_BASE'` + 文案「当前分支与目标分支相同，无法创建 PR」；② `code:'PR_DETACHED_HEAD'` + 文案「当前处于分离头状态，请先切换到分支」；③ `code:'PR_HEAD_NOT_PUSHED'` + 文案「当前分支尚未推送到远端，请先推送后再创建 PR」——三码**校验先行**（fake/mock 零创建调用）、逐字比对 |
-| API-GDC19 | gh 回退与双通道不可用 | ① 无 GitHub 绑定 + fake `git:pr` create/view 成功（`existed:false`/`true` 两形态）；② fake 回执 `GH_UNAVAILABLE`；③ 无绑定且 fake 无 `gh`（回执 `GH_UNAVAILABLE`）且 origin 归一未命中 | ① `pullRequest.source:'gh_cli'`，fake 收 `git:pr` 载荷逐字（`action`/`title`/`body`/`baseBranch`/`draft`）；幂等形态 `existed:true` → `created:false`；②③ `code:'GH_UNAVAILABLE'` / 文案「当前环境不支持创建/查看 PR」或 `GITHUB_NOT_BOUND` / 文案「未绑定 GitHub，无法创建 PR」+ 替代指引逐字 |
+| API-GDC19 | gh 回退与双通道不可用 | ① 无 GitHub 绑定 + fake `git:pr` view 命中 open PR → `created:false` 复用；view 未命中/closed → `create` 成功（`existed:false`）；view 失败 → 回退 create；② fake 回执 `GH_UNAVAILABLE`；③ 无绑定且 fake 无 `gh`（回执 `GH_UNAVAILABLE`）且 origin 归一未命中 | ① `pullRequest.source:'gh_cli'`，view 事实逐字（title/state/draft/base/head），fake 收 `git:pr` 载荷逐字（`action`/`title`/`body`/`baseBranch`/`draft`）；②③ `code:'GH_UNAVAILABLE'` / 文案「当前环境不支持创建/查看 PR」或 `GITHUB_NOT_BOUND` / 文案「未绑定 GitHub，无法创建 PR」+ 替代指引逐字 |
 
 ### 4.5 守卫矩阵、校验与回归（API-GDC20~22）
 
@@ -153,7 +153,7 @@ pnpm --dir tests/api test
 |---|---|---|---|
 | API-GDC20 | 守卫矩阵 | ① F5 他人会话执行全部 3 Query + 5 Mutation；② F4 只读六场景（CONTROLLER_MISSING / WORKSPACE_MISSING 逐一，其余四场景共用判定链）执行写 Mutation（含 `generateSessionCommitMessage`）；③ F10 共享仓库（A 发起写操作，B 活跃）；④ 对照 Worktree 会话 | ① 全部 `Session not found` 逐字；② 全部 `session is ended` 逐字（`WORKGROUP_MEMBER_FAILED` 照拒；**AI 生成同样拒绝**，mock 网关零调用）；读接口只读会话放行；③ 共享仓库写拒绝（`git:check` `topLevel` 通道命中，文案/码按 `GitErrorCode` 归一逐字）；④ Worktree 会话正常放行（fake 收对应 `git:*` 命令） |
 | API-GDC21 | 零回归聚焦（存量路由语义） | ① 触发会话删除清理链路（fake `git:status` 非 clean → `git:commit` → `git:worktree:remove`）；② `git:check`/`git:worktree:*` 既有调用各一发 | ① fake 收 `git:status`（`path`=worktreePath）与 `git:commit`（`message:'chore: workspace cleanup code stash'` 逐字、**缺省全量暂存语义**），链路行为与响应逐字不变（`isClean` 消费兼容）；② 既有字段与消费方零破坏（additive 字段不回传也兼容） |
-| API-GDC22 | 参数校验 | ① `commitSessionChanges(message:'')`；② `createSessionPullRequest(title: 超长)`；③ `stageSessionGitFiles(paths:[])`；④ `sessionGitDiff` 非法 `filePath` 形态 | 全部 `code:'VALIDATION_ERROR'` + 校验文案逐字（对齐既有校验风格）；fake/mock 零调用（校验先行） |
+| API-GDC22 | 参数校验 | ① `commitSessionChanges(message:'')`；② `createSessionPullRequest(title: 超长)`；③ `stageSessionGitFiles(paths:[])`；④ `sessionGitDiff` 非法 `filePath` 形态（`..`/绝对路径） | ①②③ `code:'VALIDATION_ERROR'` + 校验文案逐字；④ 路径边界按 plan D5 归 `PATH_OUT_OF_BOUNDS` + 文案「文件路径不在当前会话工作区内」；fake/mock 零调用（校验先行） |
 
 > 实现期追加用例（同一文件内）：`API-GDC5b` CHECKPOINT_RANGE `toCheckpointId` 指向更早快照（区间反向）载荷透传断言；`API-GDC9b` `commitWithBot` 但 bot 身份解析失败降级仅成员（committer 无 coAuthor 字段）；`API-GDC11b` AI 生成输入 `truncatedInput:true`（大 Diff 截断输入）；`API-GDC17b` 同分支连续两次创建（第一次创建后幂等命中）。
 

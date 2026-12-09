@@ -393,12 +393,58 @@ interface GitWorktreeRemovePayload {
 interface GitStatusPayload {
   requestId: string;
   path: string;
+  /** 基准分支（可选；缺省由服务层解析工作区默认分支）。 */
+  baseBranch?: string;
 }
 
 interface GitCommitPayload {
   requestId: string;
   path: string;
   message: string;
+  /** 缺省 true = 存量「全量暂存后提交」；false 仅提交已暂存内容。 */
+  stageAll?: boolean;
+  committer?: {
+    name: string;
+    email: string;
+    coAuthorName?: string;
+    coAuthorEmail?: string;
+  };
+}
+
+interface GitDiffPayload {
+  requestId: string;
+  path: string;
+  scope: 'WORKING_TREE' | 'VS_BASE' | 'CHECKPOINT_RANGE';
+  filePath?: string;
+  staged?: boolean;
+  baseBranch?: string;
+  fromRef?: string;
+  toRef?: string | null;
+}
+
+interface GitStagePayload {
+  requestId: string;
+  path: string;
+  paths: string[];
+  staged: boolean;
+}
+
+interface GitPushPayload {
+  requestId: string;
+  path: string;
+  remote?: string;
+  branch?: string;
+  setUpstream?: boolean;
+}
+
+interface GitPrPayload {
+  requestId: string;
+  path: string;
+  action: 'create' | 'view';
+  title?: string;
+  body?: string;
+  baseBranch?: string;
+  draft?: boolean;
 }
 
 interface GitCheckpointPreviewPayload {
@@ -1941,13 +1987,54 @@ export function connectToServer(
   });
 
   socket.on('git:status', async (data: GitStatusPayload) => {
-    const result = await worktreeHandler.status(data.path);
+    const result = await gitHandler.status(data.path, data.baseBranch);
     socket.emit('git:status:result', { requestId: data.requestId, ...result });
   });
 
   socket.on('git:commit', async (data: GitCommitPayload) => {
-    const result = await worktreeHandler.commit(data.path, data.message);
+    const result = await gitHandler.commit(data.path, {
+      message: data.message,
+      ...(data.stageAll !== undefined ? { stageAll: data.stageAll } : {}),
+      ...(data.committer ? { committer: data.committer } : {}),
+    });
     socket.emit('git:commit:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:diff', async (data: GitDiffPayload) => {
+    const result = await gitHandler.diff(data.path, {
+      scope: data.scope,
+      ...(data.filePath !== undefined ? { filePath: data.filePath } : {}),
+      ...(data.staged !== undefined ? { staged: data.staged } : {}),
+      ...(data.baseBranch !== undefined ? { baseBranch: data.baseBranch } : {}),
+      ...(data.fromRef !== undefined ? { fromRef: data.fromRef } : {}),
+      ...(data.toRef !== undefined ? { toRef: data.toRef } : {}),
+    });
+    socket.emit('git:diff:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:stage', async (data: GitStagePayload) => {
+    const result = await gitHandler.stage(data.path, data.paths, data.staged);
+    socket.emit('git:stage:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:push', async (data: GitPushPayload) => {
+    const result = await gitHandler.push(data.path, {
+      ...(data.remote !== undefined ? { remote: data.remote } : {}),
+      ...(data.branch !== undefined ? { branch: data.branch } : {}),
+      ...(data.setUpstream !== undefined ? { setUpstream: data.setUpstream } : {}),
+    });
+    socket.emit('git:push:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:pr', async (data: GitPrPayload) => {
+    const result = await gitHandler.prFallback(data.path, {
+      action: data.action,
+      ...(data.title !== undefined ? { title: data.title } : {}),
+      ...(data.body !== undefined ? { body: data.body } : {}),
+      ...(data.baseBranch !== undefined ? { baseBranch: data.baseBranch } : {}),
+      ...(data.draft !== undefined ? { draft: data.draft } : {}),
+    });
+    socket.emit('git:pr:result', { requestId: data.requestId, ...result });
   });
 
   // Worktree list event
