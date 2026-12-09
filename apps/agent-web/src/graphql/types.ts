@@ -768,6 +768,8 @@ export interface SessionData {
   archived: boolean
   /** 只读原因：null=可写；三场景（工作区/控制器缺失、云电脑终态）由服务端统一计算 */
   readOnlyReason?: SessionReadOnlyReason | null
+  /** 所属控制器是否支持交互式 PTY 终端（服务端派生：Controller.ptyAvailable 且已配置 endpoint） */
+  ptyAvailable?: boolean
   /** 模型接入方式（controller-api 收敛写入；旧会话为 null） */
   modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
@@ -798,6 +800,17 @@ export interface SessionData {
   createdAt: string
   updatedAt: string
   endedAt: string | null
+}
+
+/** 交互式 PTY 一次性接入令牌（contracts/agent-session.graphql SessionPtyToken） */
+export interface SessionPtyTokenData {
+  token: string
+  endpoint: string
+  ptyId: string
+  sessionId: string
+  controllerId: string
+  cwd: string
+  expiresAt: string
 }
 
 /** 只读终端流（contracts/agent-session.graphql SessionTerminal；输出为 base64 字节） */
