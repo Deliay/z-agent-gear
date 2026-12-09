@@ -605,3 +605,13 @@ describe('Controller.agentGearVersion（T-LGV1/T-LGV2）', () => {
     expect(getLatestAgentGearVersion).not.toHaveBeenCalled();
   });
 });
+
+describe('Controller.ptyAvailable 归一化（T-PTYG2）', () => {
+  it('true 透出 true；缺失/false/非布尔归一为 false', () => {
+    const resolve = controllerResolvers.Controller.ptyAvailable as (parent: Record<string, unknown>) => boolean;
+    expect(resolve({ ptyAvailable: true })).toBe(true);
+    expect(resolve({ ptyAvailable: false })).toBe(false);
+    expect(resolve({})).toBe(false);
+    expect(resolve({ ptyAvailable: 'true' })).toBe(false);
+  });
+});

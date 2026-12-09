@@ -254,11 +254,15 @@ var adminApi = builder.AddNodeApp("admin-api", "../../servers/admin-api", "src/i
 if (rabbitmq is not null) adminApi.WithReference(rabbitmq);
 
 // 前台云电脑（harness）：dev 默认开启便于联调，publish 默认关闭（灰度时经参数/环境打开）。
-// CLOUD_HOST_MODEL_BASE_URL 必须是容器内可达的 admin-api 计费网关地址。
+// CLOUD_HOST_MODEL_BASE_URL 必须是容器内可达的 admin-api 计费网关地址；
+// 本地 API 测试可用同名环境变量指向进程内 mock（不改变生产/发布默认）。
+var cloudHostModelBaseUrl = builder.Configuration["CLOUD_HOST_MODEL_BASE_URL"];
 agentApi
     .WithEnvironment("CLOUD_CONTROLLER_URL", cloudController.GetEndpoint("http"))
     .WithEnvironment("CONTROLLER_API_PUBLIC_WS_ENDPOINT", controllerApi.GetEndpoint("http"))
-    .WithEnvironment("CLOUD_HOST_MODEL_BASE_URL", $"{adminApi.GetEndpoint("http")}/v1")
+    .WithEnvironment(
+        "CLOUD_HOST_MODEL_BASE_URL",
+        string.IsNullOrWhiteSpace(cloudHostModelBaseUrl) ? $"{adminApi.GetEndpoint("http")}/v1" : cloudHostModelBaseUrl!)
     .WithEnvironment("ACP_PROVIDERS_SYNC_ENABLED", acpProvidersSyncEnabled)
     .WithEnvironment("CLOUD_HOST_DEFAULT_WORKSPACE", "/home/worker/workspace")
     .WithEnvironment("HARNESS_CONTAINER_TTL_SECONDS", "86400");

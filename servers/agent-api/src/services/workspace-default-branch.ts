@@ -25,7 +25,7 @@ function normalizeRepoFullName(value: string | null | undefined): string | null 
  * 一机多项目：必须遍历该主机的全部绑定逐条匹配（不能取首条）。
  * 任何异常（路径非法等）按「未命中」处理。
  */
-async function findBoundRepoFullName(
+export async function findBoundRepoFullName(
   controllerId: string,
   workspacePath: string,
 ): Promise<string | null> {

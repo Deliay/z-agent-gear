@@ -33,6 +33,10 @@ function rethrowCloudReject(err: unknown): never {
 export const controllerResolvers = {
   Controller: {
     /**
+     * 交互式终端能力（Issue #725）：存量文档缺字段时归一为 false，避免非空字段崩查询。
+     */
+    ptyAvailable: (parent: Doc) => parent.ptyAvailable === true,
+    /**
      * 默认 MCP 归一：历史行缺失 → { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }；
      * serverIds / customMcpServerIds 输出为字符串数组，并过滤已被删除的服务
      * （展示口径，保存时校验严格）。customMcpServerIds 与 useAllEnabled 独立。

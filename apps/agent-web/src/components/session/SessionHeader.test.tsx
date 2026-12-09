@@ -2,6 +2,102 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import SessionHeader from './SessionHeader';
 
+describe('SessionHeader 终端入口（T-PTYW3）', () => {
+  const baseSession = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    acpServerType: 'opencode',
+    status: 'running',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+  const noop = vi.fn();
+
+  it('能力可用：桌面端渲染「终端」按钮，点击打开终端', () => {
+    const onOpenTerminal = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        onOpenTerminal={onOpenTerminal}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).not.toBeDisabled();
+    expect(button).not.toHaveAttribute('aria-disabled');
+    fireEvent.click(button);
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('ptyAvailable=false：aria-disabled + 可聚焦原因说明（键盘/读屏可达）', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable={false}
+        onOpenTerminal={noop}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAttribute('title', '当前控制器不支持交互式终端');
+    expect(button).toHaveAttribute('aria-describedby', 'session-terminal-reason');
+    expect(document.getElementById('session-terminal-reason')?.textContent).toBe('当前控制器不支持交互式终端');
+    // 禁用态不明显依赖 `disabled`，仍可聚焦并由读屏朗读原因
+    button.focus();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('只读会话：aria-disabled + 无写权限原因（优先于能力原因）', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        readOnly
+        readOnlyReason="CLOUD_HOST_DESTROYED"
+        onOpenTerminal={noop}
+      />,
+    );
+    const button = screen.getByTestId('session-terminal');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAttribute('title', '会话无写权限');
+    expect(document.getElementById('session-terminal-reason')?.textContent).toBe('会话无写权限');
+  });
+
+  it('令牌申请中：aria-disabled + 加载态', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        ptyAvailable
+        terminalOpening
+        onOpenTerminal={noop}
+      />,
+    );
+    expect(screen.getByTestId('session-terminal')).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('未注入终端入口且能力未知：不渲染按钮', () => {
+    render(<SessionHeader session={baseSession} status="idling" onClose={noop} onDelete={noop} />);
+    expect(screen.queryByTestId('session-terminal')).toBeNull();
+  });
+});
+
 describe('SessionHeader', () => {
   const baseSession = {
     id: 'sess-1',
@@ -493,6 +589,25 @@ describe('SessionHeader 响应式操作收纳（T-SESS-H2，锚点保留 / 行�
     expect(text).not.toContain('toolbarNaturalWidthRef');
   });
 
+  it('移动端溢出菜单不提供终端入口（终端为桌面端专属，T-PTYW3 返工）', async () => {
+    const onOpenTerminal = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={vi.fn()}
+        onDelete={vi.fn()}
+        ptyAvailable
+        onOpenTerminal={onOpenTerminal}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    const menu = await screen.findByTestId('session-header-overflow-menu');
+    expect(within(menu).queryByText('终端')).toBeNull();
+    expect(within(menu).queryByTestId('overflow-terminal')).toBeNull();
+    expect(onOpenTerminal).not.toHaveBeenCalled();
+  });
+
   it('下拉承载完整操作并触发导出', async () => {
     const onExport = vi.fn();
     render(<SessionHeader session={baseSession} status="running" onClose={vi.fn()} onDelete={vi.fn()} onExport={onExport} onArchiveToggle={vi.fn()} splitMode="vertical" onSplitModeChange={vi.fn()} live onLiveChange={vi.fn()} />);
@@ -837,5 +952,68 @@ describe('SessionHeader 分叉入口与来源（T-SXPW-TTL/OVF）', () => {
     );
 
     expect(screen.getByTestId('session-forked-from').textContent).toContain('分叉自 会话');
+  });
+});
+
+describe('SessionHeader · Git 变更入口（T-GDCW5）', () => {
+  const baseSession = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    acpServerType: 'opencode',
+    status: 'running',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+  const noop = vi.fn();
+
+  it('非 Git 会话隐藏入口', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={noop}
+        onDelete={noop}
+        gitChanges={{ isGitRepo: false, totalCount: 0 }}
+        onOpenGitChanges={noop}
+      />,
+    );
+    expect(screen.queryByTestId('session-git-changes')).toBeNull();
+  });
+
+  it('Git 会话展示入口与变更文件数角标，点击打开面板', () => {
+    const onOpen = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={noop}
+        onDelete={noop}
+        gitChanges={{ isGitRepo: true, totalCount: 3 }}
+        onOpenGitChanges={onOpen}
+      />,
+    );
+    expect(screen.getByTestId('session-git-changes-badge').textContent).toBe('3');
+    fireEvent.click(screen.getByTestId('session-git-changes'));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('无变更时隐藏角标', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="running"
+        onClose={noop}
+        onDelete={noop}
+        gitChanges={{ isGitRepo: true, totalCount: 0 }}
+        onOpenGitChanges={noop}
+      />,
+    );
+    expect(screen.getByTestId('session-git-changes')).toBeDefined();
+    expect(screen.queryByTestId('session-git-changes-badge')).toBeNull();
   });
 });

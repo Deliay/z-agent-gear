@@ -12,6 +12,7 @@ import { registerHarnessCommands } from './commands/harness.js';
 import { registerGithubCommands } from './commands/github.js';
 import { isCloudHostMode, startCloudHostSupervisor } from './cloud-host/supervisor.js';
 import { processRegistry, isProcessAlive } from './acp/process-registry.js';
+import { ptyManager } from './pty-manager.js';
 import { logger as rootLogger } from './observability/logger.js';
 import { withStartupSpan } from './startup-span.js';
 export {
@@ -88,6 +89,8 @@ program
 
         const shutdown = async () => {
           log.info('shutting down');
+          // 交互式 PTY 进程组全量回收（Windows taskkill /T /F / POSIX SIGTERM→SIGKILL）
+          ptyManager.closeAll('shutdown');
           // Kill all registered ACP processes before exiting, using the same
           // TERM → short wait → KILL semantics as the acp:stop handler
           const registered = processRegistry.listEntries();

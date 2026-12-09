@@ -25,6 +25,7 @@ import {
   normalizePlanUpdate,
   toCanonicalPlan,
 } from './session-plan-normalizer.js';
+import { ptyRelayService } from './pty-relay.js';
 
 // acp:initial-config:result 入参上限（controller payload 不可信）
 const INITIAL_CONFIG_ERROR_MAX_LENGTH = 200;
@@ -1626,6 +1627,8 @@ export class ACPSessionManager {
   }
 
   async handleControllerStopped(sessionId: string, reason: string, exitCode?: number): Promise<void> {
+    // 会话 ended：交互式 PTY 临时通道一并回收（发 pty:exit(reason=session_ended) + pty:close）
+    ptyRelayService.handleSessionEnded(sessionId);
     // Clean up session mapping (idempotent: skip if already cleaned by stopSessionWithAck)
     this.unregisterRelayOwner(sessionId);
     const session = this.sessions.get(sessionId);

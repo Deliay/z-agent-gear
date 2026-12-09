@@ -18,6 +18,8 @@ const controllerSchema = new mongoose.Schema({
   worktreeDir: { type: String },
   homeDir: { type: String },
   platform: { type: String },
+  // 交互式 PTY 终端能力（agent-gear register 上报，controller-api 白名单归一化写入；缺省 false）
+  ptyAvailable: { type: Boolean, default: false },
   // 新建会话默认注入的 MCP；历史行缺失该字段时由 resolver 归一为
   // { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }
   defaultMcp: {
