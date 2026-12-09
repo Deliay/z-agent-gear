@@ -104,6 +104,7 @@ interface FakeController {
   statusResult: Record<string, unknown>;
   diffResult: Record<string, unknown>;
   commitResult: Record<string, unknown>;
+  stageResult: Record<string, unknown>;
   pushResult: Record<string, unknown>;
   prResult: Record<string, unknown>;
   prViewResult: Record<string, unknown>;
@@ -185,6 +186,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
         sizeBytes: 12,
       },
       commitResult: { success: true, commitHash: 'abc1234' },
+      stageResult: { success: true },
       pushResult: { success: true, branch: 'feat/x', remote: 'origin', ahead: 0, behind: 0 },
       prResult: { success: true, number: 42, url: 'https://github.com/owner/repo/pull/42', existed: false },
       prViewResult: { success: false, existed: false, code: 'GH_UNAVAILABLE' },
@@ -248,7 +250,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
     socket.on('git:stage', (payload: Record<string, unknown>) => {
       fake.stagePayloads.push(payload);
-      socket.emit('git:stage:result', { requestId: payload.requestId, success: true });
+      socket.emit('git:stage:result', { requestId: payload.requestId, ...fake.stageResult });
     });
     socket.on('git:commit', (payload: Record<string, unknown>) => {
       fake.commitPayloads.push(payload);
@@ -478,6 +480,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       sizeBytes: 12,
     };
     controller.commitResult = { success: true, commitHash: 'abc1234' };
+    controller.stageResult = { success: true };
     controller.pushResult = { success: true, branch: 'feat/x', remote: 'origin', ahead: 0, behind: 0 };
     controller.prResult = { success: true, number: 42, url: 'https://github.com/owner/repo/pull/42', existed: false };
   });
@@ -561,6 +564,28 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       filePath: 'src/a.ts',
       staged: true,
     });
+    expect(working.data!.sessionGitDiff.patch).toBeTruthy();
+    expect(working.data!.sessionGitDiff.generatedAt).toBeTruthy();
+
+    // staged=false / 缺省：载荷三态逐字透传（缺省不带 staged 字段 = HEAD 合并视图）
+    controller.diffPayloads.length = 0;
+    await query(SESSION_GIT_DIFF, { sessionId, scope: 'WORKING_TREE', filePath: 'src/a.ts', staged: false });
+    expect(controller.diffPayloads[0]).toMatchObject({ scope: 'WORKING_TREE', filePath: 'src/a.ts', staged: false });
+    await query(SESSION_GIT_DIFF, { sessionId, scope: 'WORKING_TREE', filePath: 'src/a.ts' });
+    expect(controller.diffPayloads[1]).not.toHaveProperty('staged');
+
+    // 目录汇总：不带 filePath 时 files 恒返回（stat 口径）
+    const summary = await query<{ sessionGitDiff: { files: FakeGitFileEntry[] } }>(SESSION_GIT_DIFF, {
+      sessionId,
+      scope: 'WORKING_TREE',
+    });
+    expect(summary.data!.sessionGitDiff.files).toHaveLength(1);
+    expect(summary.data!.sessionGitDiff.files[0]).toMatchObject({ path: 'src/a.ts', additions: 2, deletions: 1 });
+
+    // VS_BASE 缺省 baseBranch：取工作区默认分支解析值回显
+    controller.diffPayloads.length = 0;
+    await query(SESSION_GIT_DIFF, { sessionId, scope: 'VS_BASE' });
+    expect(controller.diffPayloads[0]).toMatchObject({ scope: 'VS_BASE' });
 
     await query(SESSION_GIT_DIFF, { sessionId, scope: 'VS_BASE', baseBranch: 'main' });
     expect(controller.diffPayloads[1]).toMatchObject({ scope: 'VS_BASE', baseBranch: 'main' });
@@ -614,6 +639,28 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(body.data!.sessionGitDiff).toMatchObject({ fromRef: 'from-sha', toRef: 'to-sha' });
     expect(controller.diffPayloads.at(-1)).toMatchObject({ fromRef: 'from-sha', toRef: 'to-sha' });
 
+    // toCheckpointId 缺省：toRef 为 null（= 当前工作区，不造兜底值）
+    controller.diffPayloads.length = 0;
+    const openEnded = await query<{ sessionGitDiff: { fromRef: string; toRef: string | null } }>(SESSION_GIT_DIFF, {
+      sessionId,
+      scope: 'CHECKPOINT_RANGE',
+      fromCheckpointId: String(fromId),
+    });
+    expect(openEnded.errors).toBeUndefined();
+    expect(openEnded.data!.sessionGitDiff).toMatchObject({ fromRef: 'from-sha', toRef: null });
+    expect(controller.diffPayloads.at(-1)).toMatchObject({ fromRef: 'from-sha' });
+    expect(controller.diffPayloads.at(-1)).not.toHaveProperty('toRef');
+
+    // 区间反向（to 早于 from）：按 commitSha 逐字透传，控制器不感知 checkpoint 语义
+    const reversed = await query<{ sessionGitDiff: { fromRef: string; toRef: string } }>(SESSION_GIT_DIFF, {
+      sessionId,
+      scope: 'CHECKPOINT_RANGE',
+      fromCheckpointId: String(toId),
+      toCheckpointId: String(fromId),
+    });
+    expect(reversed.data!.sessionGitDiff).toMatchObject({ fromRef: 'to-sha', toRef: 'from-sha' });
+    expect(controller.diffPayloads.at(-1)).toMatchObject({ fromRef: 'to-sha', toRef: 'from-sha' });
+
     const missing = await query(SESSION_GIT_DIFF, {
       sessionId,
       scope: 'CHECKPOINT_RANGE',
@@ -623,11 +670,26 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
   });
 
   it('API-GDC7/8 暂存成功原子刷新 + 路径越界服务端先行拒绝', async () => {
+    controller.statusResult = {
+      ...controller.statusResult,
+      staged: [{ path: 'src/a.ts', changeType: 'modified', binary: false, additions: 2, deletions: 1 }],
+      unstaged: [],
+      untracked: [],
+    };
     const body = await query<{
-      stageSessionGitFiles: { success: boolean; status: { totalCount: number } };
+      stageSessionGitFiles: {
+        success: boolean;
+        code: string | null;
+        error: string | null;
+        status: { totalCount: number };
+      };
     }>(STAGE, { sessionId, paths: ['src/a.ts'], staged: true });
     expect(body.errors).toBeUndefined();
     expect(body.data!.stageSessionGitFiles.success).toBe(true);
+    expect(body.data!.stageSessionGitFiles.code).toBeNull();
+    expect(body.data!.stageSessionGitFiles.error).toBeNull();
+    // 原子刷新：status = fake 的「操作后」回执（totalCount 1）
+    expect(body.data!.stageSessionGitFiles.status.totalCount).toBe(1);
     expect(controller.stagePayloads[0]).toMatchObject({ paths: ['src/a.ts'], staged: true });
 
     const before = controller.stagePayloads.length;
@@ -654,10 +716,22 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       code: 'PATH_OUT_OF_BOUNDS',
     });
     expect(controller.stagePayloads.length).toBe(before);
+
+    // ③ 控制器侧回执 PATH_OUT_OF_BOUNDS 透传归一（realpath 边界复核）
+    controller.stageResult = { success: false, code: 'PATH_OUT_OF_BOUNDS' };
+    const ctrlRejected = await query<{
+      stageSessionGitFiles: { success: boolean; code: string; error: string };
+    }>(STAGE, { sessionId, paths: ['src/a.ts'], staged: false });
+    controller.stageResult = { success: true };
+    expect(ctrlRejected.errors).toBeUndefined();
+    expect(ctrlRejected.data!.stageSessionGitFiles).toMatchObject({
+      success: false,
+      code: 'PATH_OUT_OF_BOUNDS',
+      error: '文件路径不在当前会话工作区内',
+    });
   });
 
-  it.skipIf(!MONGODB_URI)('API-GDC9/10 提交身份注入三态 + 空提交 payload 不抛错（需 MONGODB_URI）', async () => {
-    const settings = mongoose.connection.collection('user_commit_settings');
+  it.skipIf(!MONGODB_URI)('API-GDC9/10 提交身份注入三态 + 空提交 payload 不抛错（需 MONGODB_URI）', async () => {    const settings = mongoose.connection.collection('user_commit_settings');
     await settings.deleteMany({ userId: user.userId });
     await settings.insertOne({
       userId: user.userId,
@@ -676,6 +750,8 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(committed.errors).toBeUndefined();
     expect(committed.data!.commitSessionChanges.success).toBe(true);
     expect(committed.data!.commitSessionChanges.commitSha).toBe('abc1234');
+    expect(committed.data!.commitSessionChanges.code).toBeNull();
+    expect(committed.data!.commitSessionChanges.error).toBeNull();
     expect(controller.commitPayloads[0]).toMatchObject({
       message: 'feat: x',
       stageAll: false,
@@ -707,6 +783,8 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       coAuthorName: 'zag-test-bot[bot]',
       coAuthorEmail: '424242+zag-test-bot[bot]@users.noreply.github.com',
     });
+    // 缺省 stageAll = true（存量「全量暂存后提交」语义）
+    expect(botPayload).toMatchObject({ stageAll: true });
     await redis.del('github:app-bot-identity');
     await redis.quit();
 
@@ -717,14 +795,14 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(controller.commitPayloads.at(-1)).not.toHaveProperty('committer');
 
     controller.commitResult = { success: false, code: 'NOTHING_TO_COMMIT' };
-    const empty = await query<{ commitSessionChanges: { success: boolean; code: string; commitSha: string | null } }>(
-      COMMIT,
-      { sessionId, message: 'feat: x' },
-    );
+    const empty = await query<{
+      commitSessionChanges: { success: boolean; code: string; error: string; commitSha: string | null };
+    }>(COMMIT, { sessionId, message: 'feat: x' });
     expect(empty.errors).toBeUndefined();
     expect(empty.data!.commitSessionChanges).toMatchObject({
       success: false,
       code: 'NOTHING_TO_COMMIT',
+      error: '没有可提交的变更',
       commitSha: null,
     });
   });
@@ -771,13 +849,28 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       success: true,
       branch: 'feat/x',
       remote: 'origin',
+      ahead: 0,
+      behind: 0,
     });
+    expect(ok.data!.pushSessionBranch.code).toBeNull();
+    expect(ok.data!.pushSessionBranch.error).toBeNull();
+    expect(controller.pushPayloads[0]).toMatchObject({ path: workspacePath, setUpstream: true });
 
     controller.pushResult = { success: false, code: 'NOTHING_TO_PUSH' };
     const empty = await query<{ pushSessionBranch: { code: string; error: string } }>(PUSH, { sessionId });
     expect(empty.data!.pushSessionBranch).toMatchObject({
       code: 'NOTHING_TO_PUSH',
       error: '没有可推送的新提交',
+    });
+
+    controller.pushResult = { success: false, code: 'PUSH_REJECTED_NON_FAST_FORWARD' };
+    const rejected = await query<{ pushSessionBranch: { success: boolean; code: string; error: string } }>(PUSH, {
+      sessionId,
+    });
+    expect(rejected.data!.pushSessionBranch).toMatchObject({
+      success: false,
+      code: 'PUSH_REJECTED_NON_FAST_FORWARD',
+      error: '远端有新提交，请先拉取整合后重试',
     });
 
     controller.pushResult = { success: false, code: 'PUSH_DEFAULT_BRANCH_BLOCKED' };
@@ -878,6 +971,69 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       pullRequest: { number: 103 },
     });
     expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(false);
+
+    // 17 对照 + 17b：closed/merged 历史 PR 不阻断新建；首次创建后连续第二次命中幂等
+    githubMock.pullRequests.length = 0;
+    githubMock.seedPullRequest({
+      number: 104,
+      headBranch: 'feat/x',
+      baseBranch: 'main',
+      title: 'closed history',
+      state: 'closed',
+    });
+    githubMock.calls.length = 0;
+    const recreated = await query<{
+      createSessionPullRequest: { success: boolean; created: boolean; pullRequest: { state: string } };
+    }>(CREATE_PR, { sessionId, title: 'feat: x' });
+    expect(recreated.data!.createSessionPullRequest).toMatchObject({ success: true, created: true });
+    expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(true);
+
+    githubMock.calls.length = 0;
+    const second = await query<{
+      createSessionPullRequest: { success: boolean; created: boolean };
+    }>(CREATE_PR, { sessionId, title: 'feat: x' });
+    expect(second.data!.createSessionPullRequest).toMatchObject({ success: true, created: false });
+    expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(false);
+
+    // 16 origin 多形态归一：https / SSH / 大小写 + .git 后缀命中同一 repo
+    for (const originUrl of [
+      'https://github.com/owner/repo',
+      'git@github.com:owner/repo.git',
+      'https://github.com/Owner/Repo.git',
+    ]) {
+      controller.statusResult = { ...controller.statusResult, originUrl };
+      githubMock.pullRequests.length = 0;
+      githubMock.calls.length = 0;
+      const body = await query<{ createSessionPullRequest: { created: boolean; pullRequest: { source: string } } }>(
+        CREATE_PR,
+        { sessionId, title: 'feat: x' },
+      );
+      expect(body.errors, originUrl).toBeUndefined();
+      expect(body.data!.createSessionPullRequest).toMatchObject({ created: true, pullRequest: { source: 'github_app' } });
+      const call = githubMock.calls.find((entry) => entry.method === 'POST' && entry.path.endsWith('/pulls'));
+      expect(call, originUrl).toBeTruthy();
+      expect(call!.path, originUrl).toBe('/repos/owner/repo/pulls');
+    }
+
+    // 16 授权快照未命中（未授权仓库）→ 不投递 App POST，回退 gh 通道
+    controller.statusResult = { ...controller.statusResult, originUrl: 'https://github.com/owner/other.git' };
+    controller.prResult = {
+      success: true,
+      number: 43,
+      url: 'https://github.com/owner/other/pull/43',
+      existed: false,
+    };
+    githubMock.calls.length = 0;
+    const unauthorized = await query<{
+      createSessionPullRequest: { success: boolean; created: boolean; pullRequest: { source: string } };
+    }>(CREATE_PR, { sessionId, title: 'feat: x' });
+    expect(unauthorized.data!.createSessionPullRequest).toMatchObject({
+      success: true,
+      created: true,
+      pullRequest: { source: 'gh_cli' },
+    });
+    expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(false);
+    expect(controller.prPayloads.at(-1)).toMatchObject({ action: 'create', title: 'feat: x' });
     },
   );
 
@@ -1162,6 +1318,14 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     const cleanupWorkspace = await createWorkspace(user.token, `/tmp/gdc-clean-${Date.now()}`);
     const cleanup = await createWorktreeSession(cleanupWorkspace, user.token);
     expect(cleanup.worktreePath).toBeTruthy();
+    // 对照 Worktree 会话正常放行写操作（共享仓库判定不误伤）
+    const staged = await query<{ stageSessionGitFiles: { success: boolean } }>(STAGE, {
+      sessionId: cleanup.id,
+      paths: ['a.ts'],
+      staged: true,
+    });
+    expect(staged.errors).toBeUndefined();
+    expect(staged.data!.stageSessionGitFiles.success).toBe(true);
     controller.statusResult = {
       ...controller.statusResult,
       isClean: false,
@@ -1198,16 +1362,22 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       commit: controller.commitPayloads.length,
       pr: controller.prPayloads.length,
     };
-    const emptyMessage = await query<{ commitSessionChanges: { success: boolean; code: string } }>(COMMIT, {
-      sessionId,
-      message: '',
-    });
+    const emptyMessage = await query<{ commitSessionChanges: { success: boolean; code: string; error: string } }>(
+      COMMIT,
+      {
+        sessionId,
+        message: '',
+      },
+    );
     expect(emptyMessage.errors).toBeUndefined();
     expect(emptyMessage.data!.commitSessionChanges).toMatchObject({
       success: false,
       code: 'VALIDATION_ERROR',
+      error: 'message must be 1-5000 characters',
     });
-    const emptyPaths = await query<{ stageSessionGitFiles: { success: boolean; code: string } }>(STAGE, {
+    const emptyPaths = await query<{
+      stageSessionGitFiles: { success: boolean; code: string; error: string };
+    }>(STAGE, {
       sessionId,
       paths: [],
       staged: true,
@@ -1216,8 +1386,11 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(emptyPaths.data!.stageSessionGitFiles).toMatchObject({
       success: false,
       code: 'VALIDATION_ERROR',
+      error: 'paths must not be empty',
     });
-    const longTitle = await query<{ createSessionPullRequest: { success: boolean; code: string } }>(CREATE_PR, {
+    const longTitle = await query<{
+      createSessionPullRequest: { success: boolean; code: string; error: string };
+    }>(CREATE_PR, {
       sessionId,
       title: 'x'.repeat(300),
     });
@@ -1225,6 +1398,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(longTitle.data!.createSessionPullRequest).toMatchObject({
       success: false,
       code: 'VALIDATION_ERROR',
+      error: 'title must be 1-256 characters',
     });
     expect(controller.stagePayloads.length).toBe(before.stage);
     expect(controller.commitPayloads.length).toBe(before.commit);
