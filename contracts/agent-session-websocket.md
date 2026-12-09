@@ -1926,7 +1926,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `gitTopLevel` | `string \| null` | 否 | Git 仓库根绝对路径 |
 | `originUrl` | `string \| null` | 否 | `origin` 远端 URL（无 origin 为 null） |
 | `hasUpstream` | `boolean` | 否 | 当前分支是否已配置 upstream |
-| `hasRemoteBranch` | `boolean` | 否 | 远端是否已有当前分支（`PR_HEAD_NOT_PUSHED` 精确判定） |
+| `hasRemoteBranch` | `boolean \| null` | 否 | 远端是否已有当前分支（仅无 upstream 时探测；探测失败为 null = 未知，放行） |
 | `staged` | `array` | 否 | 已暂存条目 `{path, oldPath?, changeType, binary, additions?, deletions?}` |
 | `unstaged` | `array` | 否 | 未暂存条目（同形状） |
 | `untracked` | `array` | 否 | 未跟踪条目（`changeType:'untracked'`） |

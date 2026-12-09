@@ -135,7 +135,9 @@ describe('GitHandler', () => {
       expect(result.behind).toBe(1);
       expect(result.originUrl).toBe('git@github.com:Owner/Repo.git');
       expect(result.hasUpstream).toBe(true);
-      expect(result.hasRemoteBranch).toBe(true);
+      // 有 upstream 时不探测远端分支（热路径零额外网络）
+      expect(result.hasRemoteBranch).toBeUndefined();
+      expect(callsWithArgs('ls-remote').length).toBe(0);
       expect(result.staged?.map((entry) => entry.path)).toEqual(['a.ts', 'c.ts', 'new.ts']);
       expect(result.staged?.find((entry) => entry.path === 'new.ts')?.oldPath).toBe('old.ts');
       expect(result.unstaged?.map((entry) => entry.path)).toEqual(['b.ts', 'c.ts']);
@@ -153,6 +155,47 @@ describe('GitHandler', () => {
       expect(result.staged).toEqual([]);
       expect(result.unstaged).toEqual([]);
       expect(result.untracked).toEqual([]);
+    });
+
+    it('无 upstream 时才探测远端分支；ls-remote 失败按未知（null）放行', async () => {
+      installGit((args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: '/repo\n' };
+        if (args[0] === 'rev-parse' && args.includes('@{u}')) return { error: new Error('no upstream') };
+        if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return { stdout: 'feat/x\n' };
+        if (args[0] === 'status') return { stdout: '' };
+        if (args[0] === 'ls-remote') return { stdout: 'abc\trefs/heads/feat/x\n' };
+        return {};
+      });
+      const found = await handler.status('/repo');
+      expect(found.hasUpstream).toBe(false);
+      expect(found.hasRemoteBranch).toBe(true);
+      expect(callsWithArgs('ls-remote').length).toBe(1);
+
+      vi.clearAllMocks();
+      installGit((args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: '/repo\n' };
+        if (args[0] === 'rev-parse' && args.includes('@{u}')) return { error: new Error('no upstream') };
+        if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return { stdout: 'feat/x\n' };
+        if (args[0] === 'status') return { stdout: '' };
+        if (args[0] === 'ls-remote') return { error: new Error('network unreachable') };
+        return {};
+      });
+      const unknown = await handler.status('/repo');
+      expect(unknown.hasRemoteBranch).toBeNull();
+    });
+
+    it('status 对 untracked 做二进制探测（binary:true）', async () => {
+      const { readFileSync } = await import('fs');
+      vi.mocked(readFileSync).mockReturnValueOnce(Buffer.from([0, 1, 2]));
+      installGit((args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: '/repo\n' };
+        if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return { stdout: 'feat/x\n' };
+        if (args[0] === 'status') return { stdout: '?? bin.dat\0' };
+        if (args[0] === 'rev-parse' && args.includes('@{u}')) return { error: new Error('no upstream') };
+        return {};
+      });
+      const result = await handler.status('/repo');
+      expect(result.untracked?.[0]).toMatchObject({ path: 'bin.dat', binary: true });
     });
   });
 
@@ -389,6 +432,17 @@ describe('GitHandler', () => {
       expect(result.code).toBe('PUSH_DEFAULT_BRANCH_BLOCKED');
     });
 
+    it('detached HEAD 拒绝推送，不创建远端 HEAD 分支', async () => {
+      installGit((args) => {
+        if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: '/repo\n' };
+        if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return { stdout: 'HEAD\n' };
+        return {};
+      });
+      const result = await handler.push('/repo', {});
+      expect(result).toMatchObject({ success: false, code: 'PR_DETACHED_HEAD' });
+      expect(callsWithArgs('push').length).toBe(0);
+    });
+
     it('普通推送不携带 --force，非快进归一错误码', async () => {
       installGit((args) => {
         if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: '/repo\n' };
@@ -423,6 +477,36 @@ describe('GitHandler', () => {
         '--body',
         '',
       ]);
+    });
+
+    it('gh pr view --json 返回 title/state/draft/base/head 事实', async () => {
+      installGit((args) => {
+        if (args[0] === 'pr' && args[1] === 'view') {
+          return {
+            stdout: JSON.stringify({
+              number: 7,
+              url: 'https://github.com/owner/repo/pull/7',
+              title: 'feat: x',
+              state: 'MERGED',
+              isDraft: false,
+              baseRefName: 'main',
+              headRefName: 'feat/x',
+            }),
+          };
+        }
+        return {};
+      });
+      const result = await handler.prFallback('/repo', { action: 'view' });
+      expect(result).toMatchObject({
+        success: true,
+        existed: true,
+        number: 7,
+        title: 'feat: x',
+        state: 'MERGED',
+        draft: false,
+        baseBranch: 'main',
+        headBranch: 'feat/x',
+      });
     });
 
     it('gh 不可用归一 GH_UNAVAILABLE', async () => {

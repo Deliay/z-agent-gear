@@ -449,6 +449,78 @@ describe('GitChangesService 交付编排（T-GDCS4~6）', () => {
     expect(githubService.createPullRequest).not.toHaveBeenCalled();
   });
 
+  it('getPullRequest gh 回退按回执如实映射 title/state/draft/base/head', async () => {
+    useSession();
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
+      isGitRepo: true,
+      currentBranch: 'feat/x',
+      baseBranch: 'main',
+      hasUpstream: true,
+      hasRemoteBranch: true,
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+      originUrl: null,
+    });
+    vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue(null);
+    queueResult({
+      success: true,
+      number: 7,
+      url: 'https://github.com/owner/repo/pull/7',
+      title: 'merged pr',
+      state: 'MERGED',
+      draft: true,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      existed: true,
+    });
+
+    const result = await gitChangesService.getPullRequest('sess-1', 'user-1');
+    expect(result).toMatchObject({
+      number: 7,
+      title: 'merged pr',
+      state: 'MERGED',
+      draft: true,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      source: 'gh_cli',
+    });
+  });
+
+  it('无 upstream 且远端分支探测未知（null）时放行', async () => {
+    useSession();
+    vi.spyOn(gitChangesService, 'status').mockResolvedValue({
+      isGitRepo: true,
+      currentBranch: 'feat/x',
+      baseBranch: 'main',
+      hasUpstream: false,
+      hasRemoteBranch: null,
+      ahead: 2,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      totalCount: 0,
+    });
+    vi.mocked(githubService.resolveRepoFullNameForSession).mockResolvedValue('owner/repo');
+    vi.mocked(githubService.findOpenPullRequest).mockResolvedValue(null);
+    vi.mocked(githubService.createPullRequest).mockResolvedValue({
+      number: 11,
+      url: 'https://github.com/owner/repo/pull/11',
+      title: 'feat: x',
+      state: 'open',
+      draft: false,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+    });
+
+    const result = await gitChangesService.createPullRequest('sess-1', 'user-1', { title: 'feat: x' });
+    expect(result).toMatchObject({ success: true, created: true, pullRequest: { number: 11 } });
+  });
+
   it('App 通道失败回退 gh（不误报 GITHUB_NOT_BOUND）', async () => {
     useSession();
     vi.spyOn(gitChangesService, 'status').mockResolvedValue({

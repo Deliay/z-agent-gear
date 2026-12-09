@@ -898,20 +898,30 @@ export class GitHubService {
     const raw = typeof originUrl === 'string' ? originUrl.trim() : '';
     if (!raw) return null;
     let path = '';
-    const sshMatch = raw.match(/^git@[^:]+:(.+)$/);
+    let host = '';
+    const sshMatch = raw.match(/^git@([^:]+):(.+)$/);
     const sshUrlMatch = raw.match(/^ssh:\/\/[^/]+\/(.+)$/);
     if (sshMatch) {
-      path = sshMatch[1];
+      host = sshMatch[1];
+      path = sshMatch[2];
     } else if (sshUrlMatch) {
+      try {
+        host = new URL(raw).hostname;
+      } catch {
+        return null;
+      }
       path = sshUrlMatch[1];
     } else {
       try {
         const url = new URL(raw);
+        host = url.hostname;
         path = url.pathname.replace(/^\/+/, '');
       } catch {
         return null;
       }
     }
+    // 仅接受 github.com：GitLab / GitHub Enterprise 等 host 一律 null，交由 gh 回退，避免误投同名仓库。
+    if (host.toLowerCase() !== 'github.com') return null;
     const cleaned = path.replace(/\.git$/i, '').replace(/\/+$/, '').trim();
     const segments = cleaned.split('/').filter(Boolean);
     if (segments.length !== 2) return null;

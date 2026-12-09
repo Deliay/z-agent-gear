@@ -52,7 +52,7 @@ export interface GitStatusResult {
   originUrl?: string | null;
   hasUpstream?: boolean;
   /** 远端是否存在当前分支（PR_HEAD_NOT_PUSHED 精确判定）。 */
-  hasRemoteBranch?: boolean;
+  hasRemoteBranch?: boolean | null;
   staged?: GitFileEntry[];
   unstaged?: GitFileEntry[];
   untracked?: GitFileEntry[];
@@ -117,10 +117,10 @@ export interface GitPushOptions {
 
 export interface GitPushResult {
   success: boolean;
-  branch?: string;
-  remote?: string;
-  ahead?: number;
-  behind?: number;
+  branch?: string | null;
+  remote?: string | null;
+  ahead?: number | null;
+  behind?: number | null;
   code?: string;
   error?: string;
 }
@@ -137,6 +137,11 @@ export interface GitPrResult {
   success: boolean;
   number?: number;
   url?: string;
+  title?: string;
+  state?: string;
+  draft?: boolean;
+  baseBranch?: string;
+  headBranch?: string;
   existed?: boolean;
   code?: string;
   error?: string;
@@ -334,6 +339,10 @@ export class GitHandler {
     }
 
     const { staged, unstaged, untracked } = this.parseStatus(porcelain, ctx.prefix);
+    for (const entry of untracked) {
+      const probe = this.probeFile(join(ctx.topLevel, this.toRootPath(entry.path, ctx.prefix)));
+      entry.binary = probe.binary;
+    }
 
     const stagedStats = await this.numstatMap(ctx, ['diff', '--cached', '--numstat', '-z']);
     const unstagedStats = await this.numstatMap(ctx, ['diff', '--numstat', '-z']);
@@ -371,15 +380,17 @@ export class GitHandler {
       .then(({ stdout }) => stdout.trim().length > 0)
       .catch(() => false);
 
-    let hasRemoteBranch = false;
-    if (currentBranch && this.isSafeRefName(currentBranch)) {
+    let hasRemoteBranch: boolean | null | undefined;
+    if (!hasUpstream && currentBranch && this.isSafeRefName(currentBranch)) {
+      // 仅在无 upstream 时才探测远端分支（status 热路径：30s 轮询/每次写后刷新/清理链路）。
+      // 探测报错（网络/凭证）按「未知」放行，避免把已 push（未 -u）的分支误判为 PR_HEAD_NOT_PUSHED。
       hasRemoteBranch = await runFile(
         'git',
         ['ls-remote', '--heads', 'origin', currentBranch],
         { cwd: ctx.topLevel, timeout: 5_000 },
       )
         .then(({ stdout }) => stdout.trim().length > 0)
-        .catch(() => false);
+        .catch(() => null);
     }
 
     const isClean = staged.length === 0 && unstaged.length === 0 && untracked.length === 0;
@@ -528,6 +539,16 @@ export class GitHandler {
     const branch = options.branch || currentBranch;
     const remote = options.remote || 'origin';
 
+    if (!currentBranch || currentBranch === 'HEAD') {
+      return {
+        success: false,
+        branch: null,
+        remote,
+        code: 'PR_DETACHED_HEAD',
+        error: '当前处于分离头状态，请先切换到分支',
+      };
+    }
+
     // 防御纵深：接口无 force 面，默认分支永不携带 --force（即便未来扩展参数）。
     const isDefault = DEFAULT_BRANCHES.has(branch) || DEFAULT_BRANCHES.has(currentBranch);
     if (isDefault && (options as { force?: boolean }).force === true) {
@@ -589,6 +610,9 @@ export class GitHandler {
           url?: string;
           title?: string;
           state?: string;
+          isDraft?: boolean;
+          baseRefName?: string;
+          headRefName?: string;
         };
         if (typeof parsed.number !== 'number' || !parsed.url) {
           return { success: false, existed: false, code: 'GH_UNAVAILABLE' };
@@ -597,6 +621,11 @@ export class GitHandler {
           success: true,
           number: parsed.number,
           url: parsed.url,
+          ...(typeof parsed.title === 'string' ? { title: parsed.title } : {}),
+          ...(typeof parsed.state === 'string' ? { state: parsed.state } : {}),
+          draft: parsed.isDraft === true,
+          ...(typeof parsed.baseRefName === 'string' ? { baseBranch: parsed.baseRefName } : {}),
+          ...(typeof parsed.headRefName === 'string' ? { headBranch: parsed.headRefName } : {}),
           existed: true,
         };
       }

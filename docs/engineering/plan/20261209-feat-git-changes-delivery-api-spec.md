@@ -153,7 +153,7 @@ pnpm --dir tests/api test
 |---|---|---|---|
 | API-GDC20 | 守卫矩阵 | ① F5 他人会话执行全部 3 Query + 5 Mutation；② F4 只读六场景（CONTROLLER_MISSING / WORKSPACE_MISSING 逐一，其余四场景共用判定链）执行写 Mutation（含 `generateSessionCommitMessage`）；③ F10 共享仓库（A 发起写操作，B 活跃）；④ 对照 Worktree 会话 | ① 全部 `Session not found` 逐字；② 全部 `session is ended` 逐字（`WORKGROUP_MEMBER_FAILED` 照拒；**AI 生成同样拒绝**，mock 网关零调用）；读接口只读会话放行；③ 共享仓库写拒绝（`git:check` `topLevel` 通道命中，文案/码按 `GitErrorCode` 归一逐字）；④ Worktree 会话正常放行（fake 收对应 `git:*` 命令） |
 | API-GDC21 | 零回归聚焦（存量路由语义） | ① 触发会话删除清理链路（fake `git:status` 非 clean → `git:commit` → `git:worktree:remove`）；② `git:check`/`git:worktree:*` 既有调用各一发 | ① fake 收 `git:status`（`path`=worktreePath）与 `git:commit`（`message:'chore: workspace cleanup code stash'` 逐字、**缺省全量暂存语义**），链路行为与响应逐字不变（`isClean` 消费兼容）；② 既有字段与消费方零破坏（additive 字段不回传也兼容） |
-| API-GDC22 | 参数校验 | ① `commitSessionChanges(message:'')`；② `createSessionPullRequest(title: 超长)`；③ `stageSessionGitFiles(paths:[])`；④ `sessionGitDiff` 非法 `filePath` 形态 | 全部 `code:'VALIDATION_ERROR'` + 校验文案逐字（对齐既有校验风格）；fake/mock 零调用（校验先行） |
+| API-GDC22 | 参数校验 | ① `commitSessionChanges(message:'')`；② `createSessionPullRequest(title: 超长)`；③ `stageSessionGitFiles(paths:[])`；④ `sessionGitDiff` 非法 `filePath` 形态（`..`/绝对路径） | ①②③ `code:'VALIDATION_ERROR'` + 校验文案逐字；④ 路径边界按 plan D5 归 `PATH_OUT_OF_BOUNDS` + 文案「文件路径不在当前会话工作区内」；fake/mock 零调用（校验先行） |
 
 > 实现期追加用例（同一文件内）：`API-GDC5b` CHECKPOINT_RANGE `toCheckpointId` 指向更早快照（区间反向）载荷透传断言；`API-GDC9b` `commitWithBot` 但 bot 身份解析失败降级仅成员（committer 无 coAuthor 字段）；`API-GDC11b` AI 生成输入 `truncatedInput:true`（大 Diff 截断输入）；`API-GDC17b` 同分支连续两次创建（第一次创建后幂等命中）。
 

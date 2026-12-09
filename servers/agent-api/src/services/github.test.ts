@@ -940,7 +940,8 @@ describe('PR 三来源与 App REST（T-GDCS5）', () => {
     expect(githubService.normalizeOriginToRepoFullName('ssh://git@github.com/Owner/Repo')).toBe(
       'owner/repo',
     );
-    expect(githubService.normalizeOriginToRepoFullName('https://gitlab.com/o/r.git')).toBe('o/r');
+    expect(githubService.normalizeOriginToRepoFullName('https://gitlab.com/o/r.git')).toBeNull();
+    expect(githubService.normalizeOriginToRepoFullName('https://github.example.com/o/r.git')).toBeNull();
     expect(githubService.normalizeOriginToRepoFullName('not-a-url')).toBeNull();
   });
 

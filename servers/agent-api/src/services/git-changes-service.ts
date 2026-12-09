@@ -68,7 +68,7 @@ export interface SessionGitStatusView {
   /** 是否已配置 upstream（PR 前置边界判定用；不对外暴露） */
   hasUpstream?: boolean;
   /** 远端是否存在当前分支（PR_HEAD_NOT_PUSHED 精确判定；不对外暴露） */
-  hasRemoteBranch?: boolean;
+  hasRemoteBranch?: boolean | null;
   /** origin 远端 URL（PR 仓库解析用；不对外暴露） */
   originUrl?: string | null;
   staged: GitFileEntryView[];
@@ -164,7 +164,7 @@ interface ControllerStatusResult {
   gitTopLevel?: string | null;
   originUrl?: string | null;
   hasUpstream?: boolean;
-  hasRemoteBranch?: boolean;
+  hasRemoteBranch?: boolean | null;
   staged?: GitFileEntryView[];
   unstaged?: GitFileEntryView[];
   untracked?: GitFileEntryView[];
@@ -456,6 +456,7 @@ export class GitChangesService {
     }
 
     const status = await this.status(sessionId, userId);
+    logger.info({ sessionId, commitSha: result.commitHash }, 'commit created');
     return {
       success: true,
       commitSha: result.commitHash ?? null,
@@ -522,6 +523,10 @@ export class GitChangesService {
         error: errorMessage(code, result.error),
       };
     }
+    logger.info(
+      { sessionId, branch: result.branch ?? null, ahead: result.ahead ?? null, behind: result.behind ?? null },
+      'push completed',
+    );
     return {
       success: true,
       branch: result.branch ?? null,
@@ -610,7 +615,7 @@ export class GitChangesService {
       };
     }
     // D8：仅「无 upstream 且远端无该分支」才拦截；git push origin <branch>（不带 -u）后仍可建 PR。
-    if (status.hasUpstream === false && status.hasRemoteBranch !== true) {
+    if (status.hasUpstream === false && status.hasRemoteBranch === false) {
       return {
         success: false,
         created: false,
@@ -629,6 +634,10 @@ export class GitChangesService {
       try {
         const existing = await githubService.findOpenPullRequest(userId, repoFullName, headBranch);
         if (existing) {
+          logger.info(
+            { sessionId, number: existing.number, source: 'github_app', created: false },
+            'pull request reused',
+          );
           return {
             success: true,
             created: false,
@@ -696,6 +705,8 @@ export class GitChangesService {
       title?: string;
       state?: string;
       draft?: boolean;
+      baseBranch?: string;
+      headBranch?: string;
       code?: string;
     }>(
       {
@@ -714,8 +725,8 @@ export class GitChangesService {
       title: result.title ?? '',
       state: result.state ?? 'open',
       draft: result.draft === true,
-      baseBranch: status.baseBranch ?? '',
-      headBranch: status.currentBranch,
+      baseBranch: result.baseBranch ?? status.baseBranch ?? '',
+      headBranch: result.headBranch ?? status.currentBranch,
       source: 'gh_cli',
     };
   }
@@ -725,6 +736,7 @@ export class GitChangesService {
     userId: string,
     scope: GitDiffScope = 'WORKING_TREE',
   ): Promise<GeneratedCommitMessageView> {
+    const startedAt = Date.now();
     await this.assertWritable(sessionId, userId);
     if (await this.isWriteTargetShared(sessionId, userId)) {
       throw new GitChangesError(ERROR_MESSAGES.WORKSPACE_SHARED, 'WORKSPACE_SHARED');
@@ -761,13 +773,18 @@ export class GitChangesService {
     }
 
     // 按输入预算纳入单文件 patch（二进制跳过；超预算截断并标注 truncatedInput）
+    // 文件数上限 + 连续空/截断即停：避免大量无 patch 文件导致 O(n) 次 RPC。
     let patchText = '';
+    let attemptedFiles = 0;
+    let emptyStreak = 0;
+    const MAX_PATCH_FILES = 20;
     for (const file of diff?.files ?? []) {
-      if (used >= budget) {
+      if (used >= budget || attemptedFiles >= MAX_PATCH_FILES || emptyStreak >= 5) {
         truncatedInput = true;
         break;
       }
       if (file.binary) continue;
+      attemptedFiles += 1;
       let fileDiff: SessionGitDiffView | null = null;
       try {
         fileDiff = await this.diff(sessionId, userId, { scope, filePath: file.path });
@@ -777,8 +794,10 @@ export class GitChangesService {
       const patch = fileDiff?.patch ?? '';
       if (!patch) {
         if (fileDiff?.truncated) truncatedInput = true;
+        emptyStreak += 1;
         continue;
       }
+      emptyStreak = 0;
       const remaining = budget - used;
       const bytes = Buffer.from(patch, 'utf8');
       if (bytes.length > remaining) {
@@ -826,6 +845,15 @@ export class GitChangesService {
         messages,
         timeoutMs: AI_TIMEOUT_MS,
       });
+      logger.info(
+        {
+          sessionId,
+          model: completion.model || model,
+          truncatedInput,
+          durationMs: Date.now() - startedAt,
+        },
+        'commit message generated',
+      );
       return {
         message: this.normalizeCommitMessage(completion.content),
         model: completion.model || model,
@@ -1005,6 +1033,10 @@ export class GitChangesService {
         error: errorMessage(code, result.error),
       };
     }
+    logger.info(
+      { sessionId: String(session._id), number: result.number, source: 'gh_cli', created: result.existed !== true },
+      'pull request created',
+    );
     return {
       success: true,
       created: result.existed !== true,

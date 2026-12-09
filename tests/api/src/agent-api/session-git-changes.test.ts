@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
 import mongoose from 'mongoose';
+import { createServer, type Server } from 'node:http';
+import Redis from 'ioredis';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
 import { startMockGitHubServer, type MockGitHubServer } from '../mock-github-server.js';
 
@@ -8,6 +10,7 @@ const AGENT_API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
 const MONGODB_URI = process.env.MONGODB_URI;
 const GITHUB_API_BASE = process.env.GITHUB_API_BASE ?? '';
+const MODEL_BASE = process.env.CLOUD_HOST_MODEL_BASE_URL ?? '';
 
 function gqlRequest(query: string, variables?: Record<string, unknown>, token?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -103,6 +106,7 @@ interface FakeController {
   commitResult: Record<string, unknown>;
   pushResult: Record<string, unknown>;
   prResult: Record<string, unknown>;
+  silentDiff: boolean;
 }
 
 interface QueryResult<T> {
@@ -120,6 +124,8 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
   let otherSessionId = '';
   let githubMock: MockGitHubServer | null = null;
   let githubRepoSeeded = false;
+  let modelMock: Server | null = null;
+  let modelVariant: 'success' | '402' | '500' = 'success';
 
   async function query<T>(gql: string, variables: Record<string, unknown>, token = user.token): Promise<QueryResult<T>> {
     const res = await gqlRequest(gql, variables, token);
@@ -177,6 +183,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       commitResult: { success: true, commitHash: 'abc1234' },
       pushResult: { success: true, branch: 'feat/x', remote: 'origin', ahead: 0, behind: 0 },
       prResult: { success: true, number: 42, url: 'https://github.com/owner/repo/pull/42', existed: false },
+      silentDiff: false,
     };
 
     socket.on('acp:check', (payload: { requestId: string }) => {
@@ -192,7 +199,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
         success: true,
         externalSessionId: 'ext_gdc',
         modes: [],
-        availableModels: [],
+        availableModels: [{ id: 'mock-model', name: 'mock', provider: 'mock' }],
         configOptions: [],
         capabilities: { protocolVersion: 2, agentInfo: { name: 'fake', version: '2.0.0' } },
       });
@@ -213,6 +220,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
     socket.on('git:diff', (payload: Record<string, unknown>) => {
       fake.diffPayloads.push(payload);
+      if (fake.silentDiff) return;
       socket.emit('git:diff:result', { requestId: payload.requestId, ...fake.diffResult });
     });
     socket.on('git:stage', (payload: Record<string, unknown>) => {
@@ -281,6 +289,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       .findOne({ _id: new mongoose.Types.ObjectId(sessionId) });
     const accountId = new mongoose.Types.ObjectId();
     const githubUserId = 9001;
+    await mongoose.connection.collection('githubaccounts').deleteMany({ userId: user.userId });
     await mongoose.connection.collection('githubaccounts').insertOne({
       _id: accountId,
       userId: user.userId,
@@ -313,6 +322,46 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     githubRepoSeeded = true;
   }
 
+  async function startModelMock(): Promise<void> {
+    if (!MODEL_BASE) return;
+    const port = Number(new URL(MODEL_BASE).port || 80);
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        if (modelVariant === '402') {
+          res.writeHead(402, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'payment required' } }));
+          return;
+        }
+        if (modelVariant === '500') {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'gateway down' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'cmpl-mock-1',
+            object: 'chat.completion',
+            created: 0,
+            model: 'mock-commit-model',
+            choices: [
+              { index: 0, message: { role: 'assistant', content: 'feat: mock' }, finish_reason: 'stop' },
+            ],
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.once('error', () => resolve());
+      server.listen(port, () => {
+        modelMock = server;
+        resolve();
+      });
+    });
+  }
+
   beforeAll(async () => {
     user = await createFrontUser();
     otherUser = await createFrontUser();
@@ -326,6 +375,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       const port = Number(new URL(GITHUB_API_BASE).port || 80);
       githubMock = await startMockGitHubServer({ port });
     }
+    await startModelMock();
     controller = await registerFakeController(user.token);
     workspacePath = `/tmp/gdc-ws-${Date.now()}`;
     workspaceId = await createWorkspace(user.token, workspacePath);
@@ -344,6 +394,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     if (otherSessionId) await query(DELETE_SESSION, { id: otherSessionId }, otherUser.token).catch(() => {});
     controller?.socket.disconnect();
     if (githubMock) await githubMock.close();
+    if (modelMock) await new Promise<void>((resolve) => modelMock!.close(() => resolve()));
     if (MONGODB_URI) await mongoose.disconnect();
   });
 
@@ -354,6 +405,7 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     controller.commitPayloads.length = 0;
     controller.pushPayloads.length = 0;
     controller.prPayloads.length = 0;
+    controller.silentDiff = false;
     controller.statusResult = {
       isGitRepo: true,
       isClean: false,
@@ -453,10 +505,14 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
 
     await query(SESSION_GIT_DIFF, { sessionId, scope: 'VS_BASE', baseBranch: 'main' });
     expect(controller.diffPayloads[1]).toMatchObject({ scope: 'VS_BASE', baseBranch: 'main' });
+
+    controller.diffResult = { files: [], truncated: false, sizeBytes: 0, code: 'BASE_REF_NOT_FOUND' };
+    const missing = await query(SESSION_GIT_DIFF, { sessionId, scope: 'VS_BASE', baseBranch: 'nope' });
+    expect(missing.errors?.[0]?.extensions?.code).toBe('BASE_REF_NOT_FOUND');
+    expect(missing.errors?.[0]?.message).toBe('基准分支不存在，无法对比');
   });
 
-  it('API-GDC5 CHECKPOINT_RANGE 将 checkpoint 解析为 commitSha', async () => {
-    if (!MONGODB_URI) return;
+  it.skipIf(!MONGODB_URI)('API-GDC5 CHECKPOINT_RANGE 将 checkpoint 解析为 commitSha（需 MONGODB_URI）', async () => {
     const checkpoints = mongoose.connection.collection('sessioncheckpoints');
     const fromId = new mongoose.Types.ObjectId();
     const toId = new mongoose.Types.ObjectId();
@@ -527,10 +583,21 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       error: '文件路径不在当前会话工作区内',
     });
     expect(controller.stagePayloads.length).toBe(before);
+
+    const absolute = await query<{ stageSessionGitFiles: { success: boolean; code: string } }>(STAGE, {
+      sessionId,
+      paths: ['/abs/path'],
+      staged: true,
+    });
+    expect(absolute.errors).toBeUndefined();
+    expect(absolute.data!.stageSessionGitFiles).toMatchObject({
+      success: false,
+      code: 'PATH_OUT_OF_BOUNDS',
+    });
+    expect(controller.stagePayloads.length).toBe(before);
   });
 
-  it('API-GDC9/10 提交身份注入三态 + 空提交 payload 不抛错', async () => {
-    if (!MONGODB_URI) return;
+  it.skipIf(!MONGODB_URI)('API-GDC9/10 提交身份注入三态 + 空提交 payload 不抛错（需 MONGODB_URI）', async () => {
     const settings = mongoose.connection.collection('user_commit_settings');
     const userId = new mongoose.Types.ObjectId(user.userId);
     await settings.deleteMany({ userId });
@@ -560,15 +627,37 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
 
     // commitWithBot：bot 身份可解析时追加共同作者（不可解析时按设计降级仅成员）
     await settings.updateOne({ userId }, { $set: { commitWithBot: true } });
+    let redis: Redis | null = null;
+    if (process.env.REDIS_URL) {
+      redis = new Redis(process.env.REDIS_URL);
+      await redis.set(
+        'github:app-bot-identity',
+        JSON.stringify({
+          slug: 'zag-test-bot',
+          botUserId: 424242,
+          name: 'zag-test-bot[bot]',
+          email: '424242+zag-test-bot[bot]@users.noreply.github.com',
+        }),
+        'EX',
+        120,
+      );
+    }
     controller.commitResult = { success: true, commitHash: 'def5678' };
     await query(COMMIT, { sessionId, message: 'feat: bot' });
     const botPayload = controller.commitPayloads.at(-1)!;
     const botCommitter = botPayload.committer as Record<string, unknown>;
-    if (botCommitter.coAuthorName) {
-      expect(botCommitter).toMatchObject({ name: 'Alice', email: 'alice@example.com' });
-      expect(typeof botCommitter.coAuthorEmail).toBe('string');
+    if (redis) {
+      expect(botCommitter).toEqual({
+        name: 'Alice',
+        email: 'alice@example.com',
+        coAuthorName: 'zag-test-bot[bot]',
+        coAuthorEmail: '424242+zag-test-bot[bot]@users.noreply.github.com',
+      });
+      await redis.del('github:app-bot-identity');
+      await redis.quit();
     } else {
-      expect(botCommitter).toMatchObject({ name: 'Alice', email: 'alice@example.com' });
+      // 无 Redis 无法注入 bot 身份缓存：按设计降级仅成员署名
+      expect(botCommitter).toEqual({ name: 'Alice', email: 'alice@example.com' });
     }
 
     // UNSET：载荷不带 committer 字段
@@ -590,23 +679,39 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     });
   });
 
-  it('API-GDC11 AI 生成：写守卫 + 失败降级 + BillingApiKey 即用即销（零活跃残留）', async () => {
-    const body = await query<{ generateSessionCommitMessage: { message: string; model: string | null } }>(
-      GENERATE_MESSAGE,
-      { sessionId },
-    );
-    if (body.errors) {
-      expect(['MODEL_UNAVAILABLE', 'INSUFFICIENT_BALANCE']).toContain(body.errors[0].extensions?.code);
-    } else {
-      expect(body.data!.generateSessionCommitMessage.message.length).toBeGreaterThan(0);
-    }
-    if (MONGODB_URI) {
-      const active = await mongoose.connection.collection('billingapikeys').countDocuments({
+  it.skipIf(!MODEL_BASE)('API-GDC11 AI 生成成功/402/网关失败三态 + BillingApiKey 零活跃残留（需 CLOUD_HOST_MODEL_BASE_URL）', async () => {
+    expect(modelMock).toBeTruthy();
+    const activeKeys = async (): Promise<number> => {
+      if (!MONGODB_URI) return 0;
+      return mongoose.connection.collection('billingapikeys').countDocuments({
         sessionId: new mongoose.Types.ObjectId(sessionId),
         status: 'active',
       });
-      expect(active).toBe(0);
-    }
+    };
+
+    modelVariant = 'success';
+    const ok = await query<{
+      generateSessionCommitMessage: { message: string; model: string | null; truncatedInput: boolean };
+    }>(GENERATE_MESSAGE, { sessionId });
+    expect(ok.errors).toBeUndefined();
+    expect(ok.data!.generateSessionCommitMessage).toMatchObject({
+      message: 'feat: mock',
+      model: 'mock-commit-model',
+    });
+    expect(typeof ok.data!.generateSessionCommitMessage.truncatedInput).toBe('boolean');
+    expect(await activeKeys()).toBe(0);
+
+    modelVariant = '402';
+    const insufficient = await query(GENERATE_MESSAGE, { sessionId });
+    expect(insufficient.errors?.[0]?.extensions?.code).toBe('INSUFFICIENT_BALANCE');
+    expect(insufficient.errors?.[0]?.message).toBe('模型余额不足，无法生成提交说明');
+    expect(await activeKeys()).toBe(0);
+
+    modelVariant = '500';
+    const unavailable = await query(GENERATE_MESSAGE, { sessionId });
+    expect(unavailable.errors?.[0]?.extensions?.code).toBe('MODEL_UNAVAILABLE');
+    expect(unavailable.errors?.[0]?.message).toBe('AI 生成失败，请手写提交说明');
+    expect(await activeKeys()).toBe(0);
   });
 
   it('API-GDC12~14 推送黄金路径 / 错误码逐字 / 无 force 字段', async () => {
@@ -637,9 +742,11 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     }
   });
 
-  it('API-GDC15~17 PR 状态口径 / App REST 创建 / 幂等 view-or-create', async () => {
-    if (!GITHUB_API_BASE || !MONGODB_URI || !githubMock) return;
-    await seedGithubRepo();
+  it.skipIf(!GITHUB_API_BASE || !MONGODB_URI)(
+    'API-GDC15~17 PR 状态口径 / App REST 创建 / 幂等 view-or-create（需 GITHUB_API_BASE + MONGODB_URI）',
+    async () => {
+      expect(githubMock).toBeTruthy();
+      await seedGithubRepo();
     controller.statusResult = {
       ...controller.statusResult,
       currentBranch: 'feat/x',
@@ -721,7 +828,8 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       pullRequest: { number: 103 },
     });
     expect(githubMock.calls.some((call) => call.method === 'POST' && call.path.endsWith('/pulls'))).toBe(false);
-  });
+    },
+  );
 
   it('API-GDC18 PR 前置边界三码（校验先行，零 git:pr 调用）', async () => {
     const before = controller.prPayloads.length;
@@ -798,6 +906,43 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
       body: 'body',
       baseBranch: 'main',
     });
+
+    // view：gh pr view 事实逐字（title/state/draft/base/head）
+    controller.prResult = {
+      success: true,
+      number: 7,
+      url: 'https://github.com/owner/repo/pull/7',
+      title: 'merged pr',
+      state: 'MERGED',
+      draft: true,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      existed: true,
+    };
+    const view = await query<{ sessionPullRequest: Record<string, unknown> }>(PULL_REQUEST, { sessionId });
+    expect(view.errors).toBeUndefined();
+    expect(view.data!.sessionPullRequest).toMatchObject({
+      number: 7,
+      title: 'merged pr',
+      state: 'MERGED',
+      draft: true,
+      baseBranch: 'main',
+      headBranch: 'feat/x',
+      source: 'gh_cli',
+    });
+
+    // 双通道均失败 → GH_UNAVAILABLE payload
+    controller.prResult = { success: false, existed: false, code: 'GH_UNAVAILABLE' };
+    const unavailable = await query<{ createSessionPullRequest: { success: boolean; code: string; error: string } }>(
+      CREATE_PR,
+      { sessionId, title: 'feat: x' },
+    );
+    expect(unavailable.errors).toBeUndefined();
+    expect(unavailable.data!.createSessionPullRequest).toMatchObject({
+      success: false,
+      code: 'GH_UNAVAILABLE',
+      error: '当前环境不支持创建/查看 PR',
+    });
   });
 
   it('API-GDC6 截断/二进制/失败统一口径', async () => {
@@ -832,7 +977,13 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     const failed = await query(SESSION_GIT_DIFF, { sessionId, scope: 'WORKING_TREE' });
     expect(failed.errors?.[0]?.extensions?.code).toBe('DIFF_UNAVAILABLE');
     expect(failed.errors?.[0]?.message).toBe('差异获取失败，请稍后重试');
-  });
+
+    // ③ 控制器不应答（30×1s 轮询耗尽）→ 统一 DIFF_UNAVAILABLE
+    controller.silentDiff = true;
+    const timeout = await query(SESSION_GIT_DIFF, { sessionId, scope: 'WORKING_TREE' });
+    controller.silentDiff = false;
+    expect(timeout.errors?.[0]?.extensions?.code).toBe('DIFF_UNAVAILABLE');
+  }, 40_000);
 
   it('API-GDC20 归属守卫：他人会话全部 Query/Mutation 拒绝', async () => {
     const calls = await Promise.all([
@@ -941,5 +1092,13 @@ describe('会话内 Git 变更总览与一键交付闭环 API（API-GDC）', () 
     expect(controller.stagePayloads.length).toBe(before.stage);
     expect(controller.commitPayloads.length).toBe(before.commit);
     expect(controller.prPayloads.length).toBe(before.pr);
+
+    const invalidPath = await query(SESSION_GIT_DIFF, {
+      sessionId,
+      scope: 'WORKING_TREE',
+      filePath: '../etc/passwd',
+    });
+    expect(invalidPath.errors?.[0]?.extensions?.code).toBe('PATH_OUT_OF_BOUNDS');
+    expect(invalidPath.errors?.[0]?.message).toBe('文件路径不在当前会话工作区内');
   });
 });
