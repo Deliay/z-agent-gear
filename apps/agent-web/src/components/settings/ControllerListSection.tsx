@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { KeyRound } from 'lucide-react'
-import CommandTemplate from '@/components/common/CommandTemplate'
+import ControllerInstallGuideDialog from '@/components/settings/ControllerInstallGuideDialog'
 const CREATE_KEY = gql`
   mutation CreateControllerKey($input: CreateKeyInput!) {
     createControllerKey(input: $input) {
@@ -114,7 +114,8 @@ export default function ControllerListSection({
   const [confirmUnbind, setConfirmUnbind] = useState<{ id: string; name: string } | null>(null)
   const [confirmRegenerate, setConfirmRegenerate] = useState<{ id: string; name: string } | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
-  const [regeneratedKey, setRegeneratedKey] = useState<{ controllerId: string; rawKey: string } | null>(null)
+  const [installGuide, setInstallGuide] = useState<{ rawKey: string; keyId: string } | null>(null)
+  const [guideOpen, setGuideOpen] = useState(false)
 
   const keys = keyData?.controllerKeys ?? []
   const controllers = controllerData?.controllers ?? []
@@ -125,11 +126,20 @@ export default function ControllerListSection({
   const boundControllers = controllers.filter((c) => c.status !== 'unbound')
   const unboundControllers = controllers.filter((c) => c.status === 'unbound')
 
+  const openInstallGuide = (rawKey: string, keyId: string) => {
+    setInstallGuide({ rawKey, keyId })
+    setGuideOpen(true)
+  }
+
   const handleGenerateKey = async () => {
-    await createKey({
+    const { data } = await createKey({
       variables: { input: { name: autoKeyName(), type: 'local' } },
     })
     refetchKeys()
+    const created = data?.createControllerKey
+    if (created?.rawKey) {
+      openInstallGuide(created.rawKey, created.key.id)
+    }
   }
 
   const handleCopyKey = async (keyId: string, rawKey: string) => {
@@ -160,26 +170,16 @@ export default function ControllerListSection({
         variables: { input: { controllerId: confirmRegenerate.id } },
       })
       if (data?.regenerateControllerKey) {
-        setRegeneratedKey({
-          controllerId: confirmRegenerate.id,
-          rawKey: data.regenerateControllerKey.rawKey,
-        })
-        try {
-          await navigator.clipboard.writeText(data.regenerateControllerKey.rawKey)
-        } catch {
-          // Clipboard API may not be available in all contexts
-        }
+        openInstallGuide(
+          data.regenerateControllerKey.rawKey,
+          data.regenerateControllerKey.key.id,
+        )
       }
     } finally {
       refetchKeys()
       refetchControllers()
       setConfirmRegenerate(null)
     }
-  }
-
-  const handleCopyRegeneratedKey = async () => {
-    if (!regeneratedKey) return
-    await navigator.clipboard.writeText(regeneratedKey.rawKey)
   }
 
   const loading = (keysLoading && !keyData) || (controllersLoading && !controllerData)
@@ -389,8 +389,14 @@ export default function ControllerListSection({
                 </Button>
               </div>
               {key.rawKey && (
-                <div className="mt-2">
-                  <CommandTemplate keyValue={key.rawKey} />
+                <div className="mt-3 flex justify-end border-t border-border/60 pt-3">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => key.rawKey && openInstallGuide(key.rawKey, key.id)}
+                  >
+                    查看安装命令
+                  </Button>
                 </div>
               )}
             </div>
@@ -452,24 +458,12 @@ export default function ControllerListSection({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!regeneratedKey} onOpenChange={() => setRegeneratedKey(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>新Key已生成</DialogTitle>
-            <DialogDescription>
-              新Key已生成并复制到剪贴板，请妥善保存。
-            </DialogDescription>
-          </DialogHeader>
-          <div className="rounded-lg border bg-muted p-3">
-            <code className="break-all font-mono text-sm">{regeneratedKey?.rawKey}</code>
-          </div>
-          {regeneratedKey?.rawKey && <CommandTemplate keyValue={regeneratedKey.rawKey} />}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setRegeneratedKey(null)}>关闭</Button>
-            <Button onClick={handleCopyRegeneratedKey}>复制Key</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ControllerInstallGuideDialog
+        open={guideOpen}
+        onOpenChange={setGuideOpen}
+        rawKey={installGuide?.rawKey ?? ''}
+        keyId={installGuide?.keyId ?? null}
+      />
 
     </section>
   )
