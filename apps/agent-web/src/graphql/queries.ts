@@ -282,6 +282,7 @@ export const GET_SESSION = gql`
       workflowNodeId
       archived
       readOnlyReason
+      ptyAvailable
       createdAt
       updatedAt
       endedAt

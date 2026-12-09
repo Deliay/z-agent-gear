@@ -22,6 +22,8 @@ import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
+import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
+import { config } from '../../config/index.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
 import { logger as rootLogger } from '../../observability/logger.js';
@@ -31,8 +33,12 @@ type Doc = Record<string, unknown>;
 
 const logger = rootLogger.child({ component: 'session-resolver' });
 
-/** `cancelGeneration` 可透传的写路径业务错误（其余一律 internal error） */
-const SESSION_WRITE_ERROR_WHITELIST = new Set(['session is ended']);
+/** `cancelGeneration` / PTY 签发可透传的写路径业务错误（其余一律 internal error） */
+const SESSION_WRITE_ERROR_WHITELIST = new Set([
+  'session is ended',
+  'pty is not available',
+  'pty endpoint is not configured',
+]);
 
 /** 轮次快照/回滚业务错误 → GraphQL error（非业务异常遮蔽为 internal error） */
 function mapCheckpointError(err: unknown): GraphQLError {
@@ -239,6 +245,23 @@ export const sessionResolvers = {
       const userId = context.currentUser?.id;
       if (!userId) return null;
       return sessionService.resolveSessionReadOnlyReason(parent, userId);
+    },
+    /**
+     * 交互式 PTY 能力（Issue #725，派生读模型不落库）：
+     * 所属控制器 `ptyAvailable === true` 且部署已配置浏览器可达 endpoint。
+     * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
+     */
+    ptyAvailable: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const userId = context.currentUser?.id;
+      if (!userId) return false;
+      if (!config.controllerApiPublicEndpoint) return false;
+      const controller = await Controller.findOne({
+        _id: parent.controllerId,
+        ...actorFilter(userId),
+      })
+        .select('ptyAvailable')
+        .lean();
+      return controller?.ptyAvailable === true;
     },
     features: (session: Record<string, unknown>) => featuresFromSnapshot(session.agentCapabilities),
     /**
@@ -852,6 +875,80 @@ export const sessionResolvers = {
         ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
         ...(args.attachments && args.attachments.length > 0 ? { attachments: args.attachments } : {}),
       });
+    },
+    /**
+     * 签发交互式 PTY 一次性令牌（Issue #725）：准入与 sendSessionMessage 同口径——
+     * 归属 → assertSessionWritable（只读六场景逐字 session is ended）→ 全局工作区只读角色 →
+     * 控制器 ptyAvailable 门控 → endpoint 配置门控 → cwd 服务端锁定 `worktreePath ?? cwd`。
+     */
+    createSessionPtyToken: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      const userId = context.currentUser.id;
+      const session = await sessionService.findById(args.sessionId, userId);
+      if (!session) {
+        throw new GraphQLError('Session not found');
+      }
+      try {
+        await sessionService.assertSessionWritable(args.sessionId, userId);
+      } catch (err) {
+        throw new GraphQLError((err as Error).message);
+      }
+      // 全局工作区只读角色（纯 Redis 签发不触发 workspace-scope 插件，需显式拦截）
+      if (context.workspaceAccess?.readOnly) {
+        throw new GraphQLError('session is ended');
+      }
+      const raw = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
+      if (!raw) {
+        throw new GraphQLError('Session not found');
+      }
+      const controller = await Controller.findOne({
+        _id: raw.controllerId,
+        ...actorFilter(userId),
+      })
+        .select('ptyAvailable')
+        .lean();
+      if (!controller || controller.ptyAvailable !== true) {
+        throw new GraphQLError('pty is not available');
+      }
+      const endpoint = config.controllerApiPublicEndpoint;
+      if (!endpoint) {
+        throw new GraphQLError('pty endpoint is not configured');
+      }
+      const cwd = String((raw as { worktreePath?: unknown }).worktreePath || raw.cwd || '');
+      if (!cwd) {
+        throw new GraphQLError('pty is not available');
+      }
+      try {
+        const issued = await issuePtyToken({
+          userId,
+          tenantId: String(
+            raw.tenantId ?? context.tenantId ?? context.currentUser.tenantId ?? context.currentUser.id,
+          ),
+          workspaceId: String(raw.workspaceId ?? context.workspaceAccess?.id ?? ''),
+          sessionId: String(raw._id),
+          controllerId: String(raw.controllerId),
+          cwd,
+          ptyId: allocatePtyId(String(raw._id)),
+        });
+        return {
+          token: issued.token,
+          endpoint,
+          ptyId: issued.ptyId,
+          sessionId: String(raw._id),
+          controllerId: String(raw.controllerId),
+          cwd,
+          expiresAt: issued.expiresAt,
+        };
+      } catch (err) {
+        logger.error({ event: 'pty_token_issue_failed', sessionId: args.sessionId, err }, 'pty token issue failed');
+        throw new GraphQLError('internal error');
+      }
     },
     submitSessionReview: async (
       _parent: unknown,

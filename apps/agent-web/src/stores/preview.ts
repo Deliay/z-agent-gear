@@ -34,7 +34,15 @@ export interface PreviewGitTab {
   kind: 'git';
 }
 
-export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab;
+/** 交互式 PTY 终端 Tab（每个 Tab 独立令牌/连接，关闭即回收） */
+export interface PreviewTerminalTab {
+  id: string;
+  kind: 'terminal';
+  ptyId: string;
+  title: string;
+}
+
+export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab | PreviewTerminalTab;
 
 export interface PreviewState {
   tabs: PreviewTab[];
@@ -53,6 +61,8 @@ export type PreviewAction =
   | { type: 'openFile'; input: OpenFileInput }
   | { type: 'openReview'; reviewId: string }
   | { type: 'openGit' }
+  | { type: 'openTerminal'; ptyId: string; title?: string }
+  | { type: 'updateTerminalPtyId'; id: string; ptyId: string }
   | { type: 'closeTab'; id: string }
   | { type: 'setActive'; id: string };
 
@@ -62,6 +72,19 @@ let tabSeq = 0;
 function nextTabId(): string {
   tabSeq += 1;
   return `tab-${Date.now()}-${tabSeq}`;
+}
+
+/** 终端标签序号：取最小未占用的正整数（关闭后复用，避免「终端 3」跳号） */
+function nextTerminalTitle(tabs: PreviewTab[]): string {
+  const used = new Set<number>();
+  for (const tab of tabs) {
+    if (tab.kind !== 'terminal') continue;
+    const match = /^终端 (\d+)$/.exec(tab.title);
+    if (match) used.add(Number(match[1]));
+  }
+  let index = 1;
+  while (used.has(index)) index += 1;
+  return `终端 ${index}`;
 }
 
 /** 标签页状态迁移纯函数（T-TABS1~6 语义矩阵） */
@@ -141,6 +164,25 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       const tab: PreviewGitTab = { id: 'tab-git', kind: 'git' };
       return { tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
+    case 'openTerminal': {
+      // 每个终端 Tab 独立 ptyId/连接；标题按最小未占用序号生成（终端 1 / 终端 2）
+      const tab: PreviewTerminalTab = {
+        id: nextTabId(),
+        kind: 'terminal',
+        ptyId: action.ptyId,
+        title: action.title ?? nextTerminalTitle(state.tabs),
+      };
+      return { tabs: [...state.tabs, tab], activeTabId: tab.id };
+    }
+    case 'updateTerminalPtyId': {
+      // 令牌自动补签/重开后回写 ptyId，保持 tab 身份与实际连接单源
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.kind === 'terminal' && tab.id === action.id ? { ...tab, ptyId: action.ptyId } : tab,
+        ),
+      };
+    }
     case 'closeTab': {
       const index = state.tabs.findIndex((tab) => tab.id === action.id);
       if (index < 0) return state;
@@ -171,6 +213,8 @@ export interface PreviewStoreApi {
   openFile: (input: OpenFileInput) => void;
   openReview: (reviewId: string) => void;
   openGit: () => void;
+  openTerminal: (ptyId: string, title?: string) => void;
+  updateTerminalPtyId: (id: string, ptyId: string) => void;
   closeTab: (id: string) => void;
   setActive: (id: string) => void;
   setLive: (live: boolean) => void;
@@ -204,6 +248,12 @@ function createStore(): PreviewStoreApi {
     },
     openGit() {
       emit({ ...state, ...reduceTabs(state, { type: 'openGit' }) });
+    },
+    openTerminal(ptyId, title) {
+      emit({ ...state, ...reduceTabs(state, { type: 'openTerminal', ptyId, title }) });
+    },
+    updateTerminalPtyId(id, ptyId) {
+      emit({ ...state, ...reduceTabs(state, { type: 'updateTerminalPtyId', id, ptyId }) });
     },
     closeTab(id) {
       emit({ ...state, ...reduceTabs(state, { type: 'closeTab', id }) });

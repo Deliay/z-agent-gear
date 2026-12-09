@@ -30,6 +30,7 @@ import { createMcpProxyKeyRouter } from './routes/mcp-proxy-key.js';
 import { createMcpProxyRouter } from './routes/mcp-proxy.js';
 import { McpProxyRegistry } from './services/mcp-proxy-registry.js';
 import { McpForwardConsumer } from './services/mcp-forward-consumer.js';
+import { setupPtyRelay } from './services/pty-relay.js';
 
 const logger = rootLogger.child({ component: 'controller-api' });
 
@@ -52,6 +53,8 @@ const io = new SocketIOServer(httpServer, {
 
 const mcpProxyRegistry = new McpProxyRegistry(io);
 mcpProxyRegistry.setupNamespace();
+// 交互式 PTY 浏览器直连命名空间（一次性令牌握手；Issue #725）
+const ptyRelay = setupPtyRelay(io);
 const mcpForwardConsumer = new McpForwardConsumer(mcpProxyRegistry);
 
 app.use('/api/mcp-proxy-keys', createMcpProxyKeyRouter());
@@ -105,6 +108,7 @@ async function start() {
 
 async function gracefulShutdown() {
   logger.info('shutting down');
+  ptyRelay.shutdown();
   heartbeatService.stop();
   permissionManager.stop();
   elicitationManager.stop();

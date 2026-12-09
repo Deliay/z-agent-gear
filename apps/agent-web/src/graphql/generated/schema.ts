@@ -791,6 +791,7 @@ export type Controller = {
   keyId: Scalars['ID']['output'];
   lastHeartbeatAt?: Maybe<Scalars['String']['output']>;
   name: Scalars['String']['output'];
+  ptyAvailable: Scalars['Boolean']['output'];
   status: ControllerStatus;
   type: ControllerType;
   updatedAt: Scalars['String']['output'];
@@ -1644,6 +1645,7 @@ export type Mutation = {
   createMyBillingApiKey: BillingApiKeyPayload;
   createProvider: Provider;
   createSession: CreateSessionPayload;
+  createSessionPtyToken: SessionPtyToken;
   createSessionPullRequest: CreatePrPayload;
   createTenantWorkspace: Workspace;
   createValutEntry: ValutEntry;
@@ -1980,6 +1982,11 @@ export type MutationCreateProviderArgs = {
 
 export type MutationCreateSessionArgs = {
   input: CreateSessionInput;
+};
+
+
+export type MutationCreateSessionPtyTokenArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3405,6 +3412,7 @@ export type Session = {
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
   plans: Array<SessionPlan>;
   promptCapabilities?: Maybe<PromptCapabilities>;
+  ptyAvailable: Scalars['Boolean']['output'];
   queuedPrompts: Array<QueuedPrompt>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
   status: SessionStatus;
@@ -3564,6 +3572,23 @@ export type SessionPlanType =
   | 'ITEMS'
   | 'MARKDOWN'
   | 'UNKNOWN';
+
+/**
+ * 交互式 PTY 终端一次性接入令牌（Issue #725）。
+ * token 为一次性短时效令牌（Redis GETDEL 消费，TTL 60s）；
+ * cwd 由服务端按 `worktreePath ?? cwd` 锁定，客户端不可自选；
+ * ptyId 为平台预分配的 PTY 标识（{sessionId}:{uuid}）。
+ */
+export type SessionPtyToken = {
+  __typename?: 'SessionPtyToken';
+  controllerId: Scalars['ID']['output'];
+  cwd: Scalars['String']['output'];
+  endpoint: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+  ptyId: Scalars['String']['output'];
+  sessionId: Scalars['ID']['output'];
+  token: Scalars['String']['output'];
+};
 
 export type SessionPullRequest = {
   __typename?: 'SessionPullRequest';

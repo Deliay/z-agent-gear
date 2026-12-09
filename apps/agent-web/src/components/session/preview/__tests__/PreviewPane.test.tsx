@@ -180,4 +180,44 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     expect(screen.getByTestId('preview-skeleton')).toBeTruthy();
     expect(screen.queryByTestId('preview-error')).toBeNull();
   });
+
+  it('终端 Tab 分流：注入 terminalAccess 渲染 InteractiveTerminalPanel，非激活 Tab 仅隐藏（连接不断）', async () => {
+    const store = getPreviewStore('pane-sess');
+    store.openTerminal('sess:pty-1');
+    store.openTerminal('sess:pty-2');
+    const onRequestToken = vi.fn().mockResolvedValue(null);
+
+    render(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        terminalAccess={(ptyId) => ({
+          token: `tk-${ptyId}`,
+          endpoint: 'http://controller.local',
+          cwd: '/ws',
+          onRequestToken,
+        })}
+        renderTerminal={(ptyId, access) => (
+          <div data-testid="mock-interactive-terminal" data-pty-id={ptyId} data-token={access.token} />
+        )}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getAllByTestId('mock-interactive-terminal')).toHaveLength(2));
+    const wrappers = screen.getAllByTestId('preview-terminal-tab');
+    expect(wrappers[0].className).toContain('hidden');
+    expect(wrappers[1].className).not.toContain('hidden');
+    expect(screen.getAllByTestId('mock-interactive-terminal')[0].getAttribute('data-token')).toBe('tk-sess:pty-1');
+    // 终端 Tab 不渲染文件状态栏
+    expect(screen.queryByTestId('preview-status-bar')).toBeNull();
+    expect(screen.getByTestId('preview-tab-bar').textContent).toContain('终端 1');
+    expect(screen.getByTestId('preview-tab-bar').textContent).toContain('终端 2');
+  });
+
+  it('终端 Tab 缺少访问凭据时展示失效提示（不渲染面板）', async () => {
+    getPreviewStore('pane-sess').openTerminal('sess:pty-1');
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+    expect(await screen.findByTestId('preview-terminal-unavailable')).toBeTruthy();
+    expect(screen.queryByTestId('mock-interactive-terminal')).toBeNull();
+  });
 });

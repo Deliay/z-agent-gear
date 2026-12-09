@@ -76,6 +76,7 @@ function makeSession(): SessionData {
     worktreeBranch: null,
     archived: false,
     readOnlyReason: null,
+    ptyAvailable: false,
     queuedPrompts: [makePrompt('a')],
     modes: [],
     currentModeId: null,

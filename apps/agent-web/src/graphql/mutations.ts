@@ -295,6 +295,21 @@ export const SEND_SESSION_MESSAGE = gql`
   }
 `
 
+/** 签发交互式 PTY 一次性接入令牌（每个终端 Tab 独立申请，令牌不可复用） */
+export const CREATE_SESSION_PTY_TOKEN = gql`
+  mutation CreateSessionPtyToken($sessionId: ID!) {
+    createSessionPtyToken(sessionId: $sessionId) {
+      token
+      endpoint
+      ptyId
+      sessionId
+      controllerId
+      cwd
+      expiresAt
+    }
+  }
+`
+
 export const CANCEL_GENERATION = gql`
   mutation CancelGeneration($sessionId: ID!) {
     cancelGeneration(sessionId: $sessionId)
