@@ -66,6 +66,10 @@ vi.mock('./worktree-service.js', () => ({
     handleRemove: vi.fn(),
     handleStatus: vi.fn(),
     handleCommit: vi.fn(),
+    handleDiff: vi.fn(),
+    handleStage: vi.fn(),
+    handlePush: vi.fn(),
+    handlePr: vi.fn(),
   },
 }));
 
@@ -918,7 +922,27 @@ describe('SessionCommandService', () => {
       }));
 
       await vi.waitFor(() => {
-        expect(worktreeService.handleStatus).toHaveBeenCalledWith('req-1', 'ctrl-1', '/wt');
+        expect(worktreeService.handleStatus).toHaveBeenCalledWith('req-1', 'ctrl-1', '/wt', undefined);
+      });
+    });
+
+    it('透传 baseBranch（additive 增强）', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:status',
+        requestId: 'req-2',
+        controllerId: 'ctrl-1',
+        path: '/wt',
+        baseBranch: 'main',
+      }));
+
+      await vi.waitFor(() => {
+        expect(worktreeService.handleStatus).toHaveBeenCalledWith('req-2', 'ctrl-1', '/wt', 'main');
       });
     });
   });
@@ -940,7 +964,162 @@ describe('SessionCommandService', () => {
       }));
 
       await vi.waitFor(() => {
-        expect(worktreeService.handleCommit).toHaveBeenCalledWith('req-1', 'ctrl-1', '/wt', 'chore: stash');
+        expect(worktreeService.handleCommit).toHaveBeenCalledWith(
+          'req-1',
+          'ctrl-1',
+          '/wt',
+          'chore: stash',
+          { stageAll: undefined, committer: undefined },
+        );
+      });
+    });
+
+    it('透传 stageAll 与 committer 白名单形状', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:commit',
+        requestId: 'req-2',
+        controllerId: 'ctrl-1',
+        path: '/wt',
+        message: 'feat: x',
+        stageAll: false,
+        committer: {
+          name: 'Alice',
+          email: 'alice@example.com',
+          coAuthorName: 'bot',
+          coAuthorEmail: 'bot@example.com',
+        },
+      }));
+
+      await vi.waitFor(() => {
+        expect(worktreeService.handleCommit).toHaveBeenCalledWith('req-2', 'ctrl-1', '/wt', 'feat: x', {
+          stageAll: false,
+          committer: {
+            name: 'Alice',
+            email: 'alice@example.com',
+            coAuthorName: 'bot',
+            coAuthorEmail: 'bot@example.com',
+          },
+        });
+      });
+    });
+  });
+
+  describe('git:diff / git:stage / git:push / git:pr commands', () => {
+    it('git:diff 四字段透传', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:diff',
+        requestId: 'req-d',
+        controllerId: 'ctrl-1',
+        path: '/wt',
+        scope: 'CHECKPOINT_RANGE',
+        filePath: 'a.ts',
+        staged: true,
+        fromRef: 'sha1',
+        toRef: 'sha2',
+      }));
+
+      await vi.waitFor(() => {
+        expect(worktreeService.handleDiff).toHaveBeenCalledWith('req-d', 'ctrl-1', {
+          path: '/wt',
+          scope: 'CHECKPOINT_RANGE',
+          filePath: 'a.ts',
+          staged: true,
+          fromRef: 'sha1',
+          toRef: 'sha2',
+        });
+      });
+    });
+
+    it('git:stage 透传 paths 与 staged', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:stage',
+        requestId: 'req-s',
+        controllerId: 'ctrl-1',
+        path: '/wt',
+        paths: ['a.ts', 'b.ts'],
+        staged: false,
+      }));
+
+      await vi.waitFor(() => {
+        expect(worktreeService.handleStage).toHaveBeenCalledWith('req-s', 'ctrl-1', {
+          path: '/wt',
+          paths: ['a.ts', 'b.ts'],
+          staged: false,
+        });
+      });
+    });
+
+    it('git:push 透传 remote/branch/setUpstream（无 force 字段）', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:push',
+        requestId: 'req-p',
+        controllerId: 'ctrl-1',
+        path: '/wt',
+        remote: 'origin',
+        branch: 'feat/x',
+        setUpstream: true,
+      }));
+
+      await vi.waitFor(() => {
+        expect(worktreeService.handlePush).toHaveBeenCalledWith('req-p', 'ctrl-1', {
+          path: '/wt',
+          remote: 'origin',
+          branch: 'feat/x',
+          setUpstream: true,
+        });
+      });
+      const payload = vi.mocked(worktreeService.handlePush).mock.calls.at(-1)![2] as Record<string, unknown>;
+      expect(payload).not.toHaveProperty('force');
+    });
+
+    it('git:pr 透传 action/title/body/baseBranch/draft', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'git:pr',
+        requestId: 'req-r',
+        controllerId: 'ctrl-1',
+        path: '/wt',
+        action: 'create',
+        title: 'feat: x',
+        body: 'body',
+        baseBranch: 'main',
+        draft: true,
+      }));
+
+      await vi.waitFor(() => {
+        expect(worktreeService.handlePr).toHaveBeenCalledWith('req-r', 'ctrl-1', {
+          path: '/wt',
+          action: 'create',
+          title: 'feat: x',
+          body: 'body',
+          baseBranch: 'main',
+          draft: true,
+        });
       });
     });
   });

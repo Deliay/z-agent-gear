@@ -122,17 +122,6 @@ export interface WorktreeListResult {
   error?: string;
 }
 
-export interface GitStatusResult {
-  isClean: boolean;
-  error?: string;
-}
-
-export interface GitCommitResult {
-  success: boolean;
-  commitHash?: string;
-  error?: string;
-}
-
 export class WorktreeHandler {
   private log: ObservationLogger;
 
@@ -365,29 +354,6 @@ export class WorktreeHandler {
         }
       } catch { }
       return { success: true };
-    } catch (err) {
-      return { success: false, error: (err as Error).message };
-    }
-  }
-
-  async status(path: string): Promise<GitStatusResult> {
-    try {
-      const resolvedPath = expandTilde(path);
-      const { stdout } = await execAsync(`git -C "${resolvedPath}" status --porcelain`);
-      return { isClean: stdout.trim().length === 0 };
-    } catch (err) {
-      return { isClean: true, error: (err as Error).message };
-    }
-  }
-
-  async commit(path: string, message: string): Promise<GitCommitResult> {
-    try {
-      const resolvedPath = expandTilde(path);
-      await execAsync(`git -C "${resolvedPath}" add -A`);
-      const { stdout, stderr } = await execAsync(`git -C "${resolvedPath}" commit -m "${message}"`);
-      if (stderr && !stdout) return { success: false, error: stderr.trim() };
-      const hash = stdout.match(/\[[\w\/]+ ([a-f0-9]+)\]/)?.[1];
-      return { success: true, commitHash: hash };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }

@@ -1579,6 +1579,14 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | Controller → Server | `git:status:result` | 返回工作区状态 |
 | Server → Controller | `git:commit` | 请求在指定路径执行 Git 提交 |
 | Controller → Server | `git:commit:result` | 返回提交结果 |
+| Server → Controller | `git:diff` | 请求三维度（WORKING_TREE / VS_BASE / CHECKPOINT_RANGE）Git 差异 |
+| Controller → Server | `git:diff:result` | 返回差异汇总与单文件 patch |
+| Server → Controller | `git:stage` | 请求暂存 / 取消暂存文件 |
+| Controller → Server | `git:stage:result` | 返回暂存结果 |
+| Server → Controller | `git:push` | 请求推送当前分支（无 force 面） |
+| Controller → Server | `git:push:result` | 返回推送结果 |
+| Server → Controller | `git:pr` | 请求经 `gh` 回退创建 / 查看 PR |
+| Controller → Server | `git:pr:result` | 返回 PR 事实 |
 | Server → Controller | `fs:read-file` | 请求读取文件内容（文本，限量截断） |
 | Controller → Server | `fs:read-file:result` | 返回文件内容 |
 | Server → Controller | `workflow-templates:scan` | 请求扫描项目工作流模板目录（`.zag/workflow/templates/`） |
@@ -1882,52 +1890,68 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 
 ### 3.20 `git:status`（Server → Controller）
 
-请求检测指定路径的 Git 工作区状态是否为 clean。
+请求检测指定路径的 Git 工作区状态（**additive 增强**，兼容存量只读 `isClean` 的会话删除清理链路）。
 
 **Payload:**
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `requestId` | `string` | 是 | 请求 ID，用于匹配响应 |
-| `path` | `string` | 是 | 待检测的目录绝对路径 |
+| `path` | `string` | 是 | 待检测的工作区绝对路径（`worktreePath ?? cwd`） |
+| `baseBranch` | `string` | 否 | 基准分支；缺省由服务层解析工作区默认分支 |
 
-**客户端行为：**
+**客户端行为（全部 `execFile` 参数数组，严禁 `shell: true`）：**
 
-1. 执行 `git -C <path> status --porcelain`
-2. 解析结果：输出为空则为 clean，否则为 dirty
-3. 回复 `git:status:result`
+1. `git rev-parse --show-toplevel` 校验仓库并取 `gitTopLevel`；失败回复非 Git 变体（`isGitRepo:false` + 空清单）
+2. `git status --porcelain -z` 解析 `staged` / `unstaged` / `untracked` 三清单（MM 双分组、rename `oldPath`）
+3. `git rev-parse --abbrev-ref HEAD` 取 `currentBranch`（detached HEAD 为 `HEAD` → `null`）
+4. `git rev-list --left-right --count <baseRef>...HEAD` 取 ahead/behind；`git remote get-url origin` 取 `originUrl`（失败 null）
+5. 回复 `git:status:result`
 
 ### 3.21 `git:status:result`（Controller → Server）
 
-返回 Git 工作区状态检测结果。
+返回 Git 工作区状态检测结果（**additive**：在既有 `isClean` 之上新增字段，存量消费方仅读 `isClean`，语义零变化）。
 
 **Payload:**
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `requestId` | `string` | 是 | 对应的请求 ID |
-| `success` | `boolean` | 是 | 是否成功 |
-| `isClean` | `boolean` | 是 | 工作区是否为 clean 状态 |
+| `isClean` | `boolean` | 是 | 工作区是否为 clean（= staged/unstaged/untracked 三清单均为空） |
+| `isGitRepo` | `boolean` | 否 | 是否 Git 仓库（非 Git 变体为 false；缺省按 `gitTopLevel` 判定） |
+| `currentBranch` | `string \| null` | 否 | 当前分支；detached HEAD 为 null |
+| `baseBranch` | `string \| null` | 否 | 基准分支解析值 |
+| `ahead` | `number` | 否 | 相对 baseRef 领先提交数 |
+| `behind` | `number` | 否 | 相对 baseRef 落后提交数 |
+| `gitTopLevel` | `string \| null` | 否 | Git 仓库根绝对路径 |
+| `originUrl` | `string \| null` | 否 | `origin` 远端 URL（无 origin 为 null） |
+| `hasUpstream` | `boolean` | 否 | 当前分支是否已配置 upstream |
+| `staged` | `array` | 否 | 已暂存条目 `{path, oldPath?, changeType, binary, additions?, deletions?}` |
+| `unstaged` | `array` | 否 | 未暂存条目（同形状） |
+| `untracked` | `array` | 否 | 未跟踪条目（`changeType:'untracked'`） |
 | `error` | `string \| null` | 否 | 失败原因 |
 
 ### 3.22 `git:commit`（Server → Controller）
 
-请求在指定路径执行 Git 提交。用于 Session 销毁时自动暂存未提交变更。
+请求在指定路径执行 Git 提交（**additive 扩展**；存量 `git:worktree` 清理链路行为不变）。
 
 **Payload:**
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `requestId` | `string` | 是 | 请求 ID，用于匹配响应 |
-| `path` | `string` | 是 | Git 仓库目录绝对路径 |
-| `message` | `string` | 是 | 提交信息 |
+| `path` | `string` | 是 | 工作区绝对路径 |
+| `message` | `string` | 是 | 提交信息（仅作为单个 argv 传递，永不进 shell） |
+| `stageAll` | `boolean` | 否 | 缺省 `true` = 存量「全量暂存后提交」；`false` 仅提交已暂存内容 |
+| `committer` | `object` | 否 | `{name, email, coAuthorName?, coAuthorEmail?}`（复用 `SessionCommandPayload.committer` 白名单）；缺省 = 不注入身份 |
 
 **客户端行为：**
 
-1. 执行 `git -C <path> add -A`
-2. 执行 `git -C <path> commit -m "<message>"`
-3. 如没有变更可提交，视为成功
-4. 回复 `git:commit:result`
+1. `stageAll` 缺省时执行 `git add -A --`
+2. 子进程 env 注入 `GIT_AUTHOR_*` / `GIT_COMMITTER_*`；`Co-authored-by` trailer 由 `GitHandler` 格式化并按 `grep -qF` 同口径去重追加
+3. 以 `git -c zag.coAuthorName=… -c zag.coAuthorEmail=…` 显式覆盖 worktree hook config（载荷缺省即置空，保证 trailer 单一来源）
+4. `git commit -m <message>`；空提交归一 `NOTHING_TO_COMMIT`
+5. 回复 `git:commit:result`
 
 ### 3.23 `git:commit:result`（Controller → Server）
 
@@ -1939,8 +1963,52 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 |------|------|------|------|
 | `requestId` | `string` | 是 | 对应的请求 ID |
 | `success` | `boolean` | 是 | 是否成功 |
-| `commitHash` | `string \| null` | 否 | 提交的 SHA（有实际提交时） |
+| `commitHash` | `string \| null` | 否 | 提交的 SHA（有实际提交时；GraphQL 映射为 `commitSha`） |
+| `code` | `string \| null` | 否 | 失败码（如 `NOTHING_TO_COMMIT`） |
 | `error` | `string \| null` | 否 | 失败原因 |
+
+### 3.23.1 `git:diff`（Server → Controller）
+
+请求三维度 Git 差异。`files` 为目录 stat 汇总（恒返回）；`filePath` 给定时附单文件 unified diff patch（>512KB 截断）。
+
+**Payload:**
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `requestId` | `string` | 是 | 请求 ID |
+| `path` | `string` | 是 | 工作区绝对路径 |
+| `scope` | `string` | 是 | `WORKING_TREE` / `VS_BASE` / `CHECKPOINT_RANGE` |
+| `filePath` | `string` | 否 | 单文件相对路径（附 patch） |
+| `staged` | `boolean` | 否 | 仅 WORKING_TREE + filePath：`true`=`--cached` / `false`=未暂存 / 缺省=HEAD 合并视图 |
+| `baseBranch` | `string` | 否 | VS_BASE 基准分支 |
+| `fromRef` | `string` | 否 | CHECKPOINT_RANGE 起点快照（checkpoint `commitSha`） |
+| `toRef` | `string \| null` | 否 | CHECKPOINT_RANGE 终点快照；缺省 = 当前磁盘树 |
+
+**回执 `git:diff:result`：** `{requestId, files[], filePath?, patch?, truncated, sizeBytes, code?, error?}`。
+
+### 3.23.2 `git:stage`（Server → Controller）
+
+请求暂存 / 取消暂存文件。
+
+**Payload：** `{requestId, path, paths: string[], staged: boolean}`（paths 相对工作区根，逐路径 `realpath` 边界校验，越界 `PATH_OUT_OF_BOUNDS`）。
+
+**回执 `git:stage:result`：** `{requestId, success, code?, error?}`。
+
+### 3.23.3 `git:push`（Server → Controller）
+
+请求推送当前分支（**接口无 force 面**；默认分支硬禁 `--force`；无 upstream 自动 `--set-upstream`）。
+
+**Payload：** `{requestId, path, remote?, branch?, setUpstream?}`。
+
+**回执 `git:push:result`：** `{requestId, success, branch?, remote?, ahead?, behind?, code?, error?}`（前置失败态字段可空，不造兜底值）。
+
+### 3.23.4 `git:pr`（Server → Controller）
+
+请求经 `gh` 回退创建 / 查看 PR（无 GitHub App 绑定时使用；token 仅进单次子进程 env，不进 argv/日志）。
+
+**Payload：** `{requestId, path, action: 'create'|'view', title?, body?, baseBranch?, draft?}`。
+
+**回执 `git:pr:result`：** `{requestId, success, number?, url?, existed, code?, error?}`。
 
 ### 3.24 `git:worktree:coauthor`（Server → Controller）
 
@@ -2162,7 +2230,7 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
 
 #### `git:status`
 
-检测指定路径的 Git 工作区状态是否为 clean。
+检测指定路径的 Git 工作区状态（additive 增强；存量清理链路只读 `isClean`）。
 
 **Payload:**
 
@@ -2171,21 +2239,22 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
   "type": "git:status",
   "requestId": "string",
   "controllerId": "string",
-  "path": "string"
+  "path": "string",
+  "baseBranch": "string?"
 }
 ```
 
 **服务端行为：**
 
 1. 查找 controller socket
-2. 发送 `git:status` Socket.IO 事件（含 `requestId`, `path`）
+2. 发送 `git:status` Socket.IO 事件（含 `requestId`, `path`, 可选 `baseBranch`）
 3. 等待 `git:status:result`（30s 超时）
 4. 成功时：缓存结果到 Redis `git:status:{requestId}`（TTL 60s）
 5. 失败时：缓存空结果
 
 #### `git:commit`
 
-在指定路径执行 Git 提交。
+在指定路径执行 Git 提交（additive 扩展；`stageAll` 缺省 `true` 保持存量全量暂存语义）。
 
 **Payload:**
 
@@ -2195,17 +2264,71 @@ agent-api 收到前端 GraphQL 请求后，按下述流程将事件转发给 Con
   "requestId": "string",
   "controllerId": "string",
   "path": "string",
-  "message": "string"
+  "message": "string",
+  "stageAll": true,
+  "committer": {
+    "name": "string",
+    "email": "string",
+    "coAuthorName": "string?",
+    "coAuthorEmail": "string?"
+  }
 }
 ```
 
 **服务端行为：**
 
 1. 查找 controller socket
-2. 发送 `git:commit` Socket.IO 事件（含 `requestId`, `path`, `message`）
+2. 发送 `git:commit` Socket.IO 事件（含 `requestId`, `path`, `message`, 可选 `stageAll` / `committer`）
 3. 等待 `git:commit:result`（30s 超时）
 4. 成功时：缓存结果到 Redis `git:commit:{requestId}`（TTL 60s）
 5. 失败时：缓存空结果
+
+#### `git:diff`
+
+三维度差异取数。
+
+**Payload:**
+
+```json
+{
+  "type": "git:diff",
+  "requestId": "string",
+  "controllerId": "string",
+  "path": "string",
+  "scope": "WORKING_TREE | VS_BASE | CHECKPOINT_RANGE",
+  "filePath": "string?",
+  "staged": "boolean?",
+  "baseBranch": "string?",
+  "fromRef": "string?",
+  "toRef": "string|null?"
+}
+```
+
+**服务端行为：** 查找 controller socket → 发送 `git:diff` → 等待 `git:diff:result`（30s 超时）→ 缓存结果到 Redis `git:diff:{requestId}`（TTL 60s）。
+
+#### `git:stage`
+
+暂存 / 取消暂存文件。
+
+**Payload:** `{type:'git:stage', requestId, controllerId, path, paths: string[], staged: boolean}`
+
+**服务端行为：** 发送 `git:stage` → 等待 `git:stage:result`（30s 超时）→ 缓存 `git:stage:{requestId}`（TTL 60s）。
+
+#### `git:push`
+
+推送当前分支（无 force 面）。
+
+**Payload:** `{type:'git:push', requestId, controllerId, path, remote?, branch?, setUpstream?}`
+
+**服务端行为：** 发送 `git:push` → 等待 `git:push:result`（30s 超时）→ 缓存 `git:push:{requestId}`（TTL 60s）。
+
+#### `git:pr`
+
+`gh` 回退创建 / 查看 PR。
+
+**Payload:** `{type:'git:pr', requestId, controllerId, path, action:'create'|'view', title?, body?, baseBranch?, draft?}`
+
+**服务端行为：** 发送 `git:pr` → 等待 `git:pr:result`（30s 超时）→ 缓存 `git:pr:{requestId}`（TTL 60s）。
 
 ### 3.25 `fs:read-file`（Server → Controller）
 

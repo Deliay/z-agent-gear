@@ -1030,6 +1030,26 @@ export function createSocketIOServer(
       await worktreeService.handleCommitResult(payload.requestId, payload);
     });
 
+    onEvent(socket, 'git:diff:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleDiffResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:stage:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleStageResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:push:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handlePushResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:pr:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handlePrResult(payload.requestId, payload);
+    });
+
     onEvent(socket, 'git:worktree:list:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handleListResult(payload.requestId, payload);

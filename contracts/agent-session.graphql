@@ -905,6 +905,144 @@ type ResumeSessionPayload {
   error: String
 }
 
+# 变更查看维度（三维度总览）
+enum GitDiffScope {
+  WORKING_TREE
+  VS_BASE
+  CHECKPOINT_RANGE
+}
+
+# 文件变更类型（口径对齐 CheckpointFileChangeType，扩展 renamed/untracked）
+enum GitFileChangeType {
+  modified
+  added
+  deleted
+  renamed
+  untracked
+}
+
+# Git 交付闭环错误码（payload.code，SCREAMING 口径）
+enum GitErrorCode {
+  GIT_NOT_A_REPO
+  PATH_OUT_OF_BOUNDS
+  CHECKPOINT_NOT_FOUND
+  BASE_REF_NOT_FOUND
+  DIFF_UNAVAILABLE
+  NOTHING_TO_COMMIT
+  NOTHING_TO_PUSH
+  PUSH_REJECTED_NON_FAST_FORWARD
+  PUSH_DEFAULT_BRANCH_BLOCKED
+  PR_HEAD_EQUALS_BASE
+  PR_DETACHED_HEAD
+  PR_HEAD_NOT_PUSHED
+  GITHUB_NOT_BOUND
+  GH_UNAVAILABLE
+  MODEL_UNAVAILABLE
+  INSUFFICIENT_BALANCE
+  CONTROLLER_UNAVAILABLE
+  VALIDATION_ERROR
+  UNKNOWN
+}
+
+# 变更文件条目（清单粒度；additions/deletions 为 stat 口径，二进制为 null）
+type GitFileEntry {
+  path: String!
+  oldPath: String          # renamed 时的原路径，其余为 null
+  changeType: GitFileChangeType!
+  binary: Boolean!
+  additions: Int           # numstat 口径；二进制为 null
+  deletions: Int
+}
+
+# 会话 Worktree 级 Git 状态（派生读模型，实时取自控制器，不落库）
+type SessionGitStatus {
+  isGitRepo: Boolean!
+  currentBranch: String
+  baseBranch: String       # 工作区默认分支解析口径；解析失败为 null
+  ahead: Int!
+  behind: Int!
+  staged: [GitFileEntry!]!
+  unstaged: [GitFileEntry!]!
+  untracked: [GitFileEntry!]!
+  totalCount: Int!         # 变更文件数（去重；入口角标口径）
+}
+
+# 单文件 Diff 汇总条目（目录 stat 汇总）
+type GitDiffFileSummary {
+  path: String!
+  oldPath: String
+  changeType: GitFileChangeType!
+  binary: Boolean!
+  additions: Int
+  deletions: Int
+}
+
+# 三维度 Diff 取数结果：files 为目录汇总（stat），patch 仅 filePath 给定时返回
+type SessionGitDiff {
+  scope: GitDiffScope!
+  baseBranch: String       # VS_BASE 时的基准分支
+  fromRef: String          # CHECKPOINT_RANGE 时的起点快照 commitSha
+  toRef: String            # 终点快照 commitSha；toCheckpointId 缺省时为 null（= 当前工作区）
+  filePath: String
+  patch: String            # 单文件 unified diff；filePath 给定时返回
+  truncated: Boolean!      # patch 超 512KB 截断标注
+  sizeBytes: Int!          # 截断前 patch 原始字节数
+  files: [GitDiffFileSummary!]!
+  generatedAt: String!
+}
+
+# AI 生成的 Commit Message
+type GeneratedCommitMessage {
+  message: String!
+  model: String            # 生成所用模型标识（可观测口径）
+  truncatedInput: Boolean! # 输入 Diff 是否被截断
+}
+
+# PR 事实（双通道归一）
+type SessionPullRequest {
+  number: Int!
+  url: String!
+  title: String!
+  state: String!           # open | closed | merged
+  draft: Boolean!
+  baseBranch: String!
+  headBranch: String!
+  source: String!          # github_app | gh_cli（可观测口径）
+}
+
+type StageGitFilesPayload {
+  success: Boolean!
+  status: SessionGitStatus # 成功时返回操作后最新状态（刷新原子化）
+  code: GitErrorCode
+  error: String
+}
+
+type CommitChangesPayload {
+  success: Boolean!
+  commitSha: String       # 映射自 WS 回执 commitHash（沿用存量字段名）
+  status: SessionGitStatus
+  code: GitErrorCode
+  error: String
+}
+
+type PushBranchPayload {
+  success: Boolean!
+  branch: String          # 前置失败（如 GIT_NOT_A_REPO / PR_DETACHED_HEAD / CONTROLLER_UNAVAILABLE）时为 null，不造兜底值
+  remote: String
+  ahead: Int
+  behind: Int
+  code: GitErrorCode
+  error: String
+}
+
+type CreatePrPayload {
+  success: Boolean!
+  created: Boolean!        # false = 分支已有 PR，复用返回（幂等）
+  pullRequest: SessionPullRequest
+  code: GitErrorCode
+  error: String
+}
+
 type Query {
   # 默认排除工作流节点会话；includeWorkflowSessions=true 时包含（供工作流实例视图使用）
   # controllerId 可选，按控制器过滤
@@ -950,6 +1088,23 @@ type Query {
   # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）。
   # 非归属会话 → `Session not found`（不泄露存在性）；本会话内不存在/非法 id 返回 null
   queuedPrompt(sessionId: ID!, queuedPromptId: ID!): QueuedPrompt
+  # 会话 Worktree 级 Git 状态（入口角标 + 面板清单 + ahead/behind 徽标）
+  sessionGitStatus(sessionId: ID!): SessionGitStatus!
+  # 三维度 Diff：目录汇总恒返回；filePath 给定时附单文件 patch（512KB 截断）
+  # CHECKPOINT_RANGE 由 fromCheckpointId / toCheckpointId 解析为快照 commitSha 区间
+  # staged 仅 WORKING_TREE + filePath 生效：true=仅暂存改动（--cached）/ false=仅未暂存改动 / 缺省=HEAD 合并视图
+  sessionGitDiff(
+    sessionId: ID!
+    scope: GitDiffScope!
+    filePath: String
+    staged: Boolean
+    baseBranch: String
+    fromCheckpointId: ID
+    toCheckpointId: ID
+  ): SessionGitDiff!
+  # 当前分支既有 PR：open 优先，无 open 时取最近一次 closed/merged（state 如实返回）；null = 无 PR
+  # 「查看 PR #xxx」入口与创建前幂等检查共用（幂等判定只认 open PR）
+  sessionPullRequest(sessionId: ID!): SessionPullRequest
 }
 
 type Mutation {
@@ -1043,4 +1198,22 @@ type Mutation {
   # 恢复确认「继续发送」/ 手动立即派发：按 STEER 优先 + FIFO 立即派发队首一条（不改 mode、不依赖前端传 id）。
   # 仅当会话 idling 且无在途派发门控时生效；无可派发项时幂等返回 null（不报错）。
   dispatchQueuedPrompt(sessionId: ID!): QueuedPrompt
+  # AI 生成 Commit Message（服务端经平台模型网关，基于 Diff Stat + 截断 Diff）
+  # 仅可写会话可调用（assertSessionWritable；已结束会话禁用防计费滥用与 Key 泄漏）
+  generateSessionCommitMessage(sessionId: ID!, scope: GitDiffScope = WORKING_TREE): GeneratedCommitMessage!
+  # 暂存 / 取消暂存（paths 相对工作区根；staged=false 为取消暂存）
+  stageSessionGitFiles(sessionId: ID!, paths: [String!]!, staged: Boolean!): StageGitFilesPayload!
+  # 提交：stageAll=true 全量（git add -A 口径），false 仅提交已暂存内容
+  # 提交身份按用户 CommitSettings 注入（含 commitWithBot 的 Co-authored-by）
+  commitSessionChanges(sessionId: ID!, message: String!, stageAll: Boolean = true): CommitChangesPayload!
+  # 推送当前分支（无 force 面；默认分支硬禁强推；无 upstream 自动 --set-upstream）
+  pushSessionBranch(sessionId: ID!): PushBranchPayload!
+  # 创建 PR（幂等：分支已有 PR 时 created=false 并返回既有 PR）
+  createSessionPullRequest(
+    sessionId: ID!
+    title: String!
+    body: String
+    baseBranch: String
+    draft: Boolean = false
+  ): CreatePrPayload!
 }
