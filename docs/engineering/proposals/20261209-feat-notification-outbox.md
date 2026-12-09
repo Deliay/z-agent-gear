@@ -157,11 +157,11 @@ flowchart LR
 | `NotificationOutboxService` + `NotificationOutbox` 模型（agent-api，新增） | 事件单持久化（`eventId` 唯一索引幂等）、`deliveries[]` 渠道投递子记录、认领租约、重试排期与死信收敛、聚合状态派生 | 撞 E11000 回读忽略（同 `SessionInteraction` 幂等先例）；`findOneAndUpdate` 认领租约（对标 `billingoutbox.claimedAt/claimedBy`）多副本安全 |
 | `NotificationWorker`（agent-api，新增） | `XREADGROUP` 消费 `notification:dispatch`（consumer group `notification-workers`）、逐 delivery 调渠道适配器、失败按退避重排、超限死信、`XACK` | Stream 仅唤醒通道：Mongo `{status: PENDING, nextRetryAt ≤ now}` 30s tick 兜底扫描补投（对齐 `interrupt-retry-scheduler` 先例，但以认领租约替代单实例约束）；批次开一个 span（`messaging.batch.message_count`） |
 | `NotificationChannelAdapter`（agent-api，新增接口） | 渠道抽象 `send(event, recipientConfig) → DeliveryOutcome`；实现 `WebPushChannelAdapter` / `WebhookChannelAdapter`；Slack / 飞书（#579）后续同接口接入 | outcome 三分类 `DELIVERED / FAILED(retryable) / SKIPPED(terminal)`；失败分类决定重试或终态（如 Push `404/410` → 清订阅 + SKIPPED） |
-| `NotificationPreferencesService`（agent-api，新增） | 用户级偏好读写；投递前过滤（事件开关）、免打扰时段判定、Web 活跃抑制判定（结合 presence） | 偏好快照在派发时读取（不做事件时刻快照，用户改偏好即时生效口径） |
+| `NotificationPreferencesService`（agent-api，新增） | 用户级偏好读写；投递前过滤（事件开关）、免打扰时段判定、Web 活跃抑制判定（双 Redis 键，跨副本无状态） | 偏好快照在派发时读取（不做事件时刻快照，用户改偏好即时生效口径） |
 | GraphQL 层（agent-api，新增 schema/resolver） | `notificationSettings` 聚合查询 + 推送订阅 / 偏好 / Webhook / presence / 测试类 Mutation | resolver 纯薄层委托 Service；错误统一 `GraphQLError(extensions.code)` |
 | 前端通知设置面板（agent-web，新增 `components/settings/NotificationSection` 等） | 推送开启/关闭、事件偏好、免打扰时段、测试通知、Webhook 管理与测试 | 复用 `SettingsOverviewContext` 分区范式 + `sonner` Toast；`graphql:codegen` 契约防线 |
 | PWA 壳（agent-web，`public/manifest.webmanifest` + `sw.js` + 注册逻辑） | `push` 事件展示通知、`notificationclick` 直达 `/sessions/:id` 并聚焦对应卡片、订阅注册/注销 | 点击路由带 `?focus=<todoId|reviewId>` 锚点语义；SW 更新与注册幂等 |
-| Presence 上报（agent-web + agent-api） | 页面可见 + SSE 连接时按周期上报在线活跃（Redis `notification:presence:{userId}` TTL 60s） | `visibilitychange` 触发 + 30s 周期；Mutation `touchNotificationActivity` |
+| Presence 上报（agent-web + agent-api） | 页面可见 + SSE 连接时按周期上报在线活跃（Redis `notification:presence:{userId}` TTL 60s）；`session-sse.ts` 建连/心跳续约/断连写 `notification:sse:{userId}`（SSE 活跃态跨副本收敛） | `visibilitychange` 触发 + 30s 周期；Mutation `touchNotificationActivity`；抑制判定只读 Redis 双键、不读本进程连接表 |
 
 ## 3. API 契约设计
 
@@ -196,8 +196,9 @@ type NotificationCategorySetting {
 
 type QuietHours {
   enabled: Boolean!
-  startTime: String!   # "HH:mm"（用户时区语义，服务端按用户配置时区判定）
+  startTime: String!   # "HH:mm"
   endTime: String!     # "HH:mm"，支持跨零点
+  timezone: String!    # IANA 时区（如 "Asia/Shanghai"）；前端默认 Intl.DateTimeFormat().resolvedOptions().timeZone，服务端校验合法 IANA 名称
 }
 
 type WebActiveSuppression {
@@ -220,6 +221,7 @@ type PushSubscriptionInfo {
 
 type PushStatus {
   enabled: Boolean!                    # 用户是否已开启（存在有效订阅）
+  vapidPublicKey: String               # 服务端 VAPID 公钥（base64url）；服务端未配置 VAPID 环境变量时为 null，前端据此禁用推送开关并展示「服务端未配置 Web Push」降级提示
   subscriptions: [PushSubscriptionInfo!]!
 }
 
@@ -267,7 +269,7 @@ input RegisterPushSubscriptionInput {
 }
 
 input NotificationCategorySettingInput { category: NotificationCategory!, enabled: Boolean! }
-input QuietHoursInput { enabled: Boolean!, startTime: String!, endTime: String! }
+input QuietHoursInput { enabled: Boolean!, startTime: String!, endTime: String!, timezone: String! }
 input WebActiveSuppressionInput { mode: SuppressionMode!, delaySeconds: Int! }
 
 input NotificationPreferencesInput {
@@ -295,7 +297,7 @@ input UpdateWebhookEndpointInput {
 # ===== 变更 =====
 
 extend type Mutation {
-  "注册/更新浏览器推送订阅（endpoint 唯一，重复注册幂等覆盖）"
+  "注册/更新浏览器推送订阅（endpoint 唯一；重复注册幂等覆盖；endpoint 已归属他人时**归属迁移**——同一浏览器端点仅属于当前登录并显式开启推送的用户）"
   registerPushSubscription(input: RegisterPushSubscriptionInput!): PushSubscriptionInfo!
   "注销推送订阅（按 endpoint 归属校验）"
   unregisterPushSubscription(endpoint: String!): Boolean!
@@ -360,10 +362,12 @@ extend type Mutation {
 | eventType | 事件源挂点（代码事实） | category 映射 | 确定性 eventId（幂等键） |
 |---|---|---|---|
 | `todo.created` | `TodoService` 统一发出（覆盖 `createPermissionTodo` / `createElicitationTodo` / `createHarnessLoginTodo` / `createWorkflowInterventionTodo` 四个创建点） | 按 `TodoItem.type` 映射 4 类待办类别 | `todo:<todoId>` |
-| `session.status` | 会话终态/断连边沿（`session:status` 消费侧收敛点：完成 `idleEdge(promptCompleted)` / 失败 `error` / 断连 `disconnected`） | `SESSION_COMPLETED` / `SESSION_FAILED` / `SESSION_DISCONNECTED` | `session:<sessionId>:<status>:<单调序>`（同态重复快照幂等忽略，对齐状态机边沿触发口径） |
+| `session.status` | 会话终态/断连边沿（`session:status` 消费侧收敛点：完成 `idleEdge(promptCompleted)` / 失败 `error` / 断连 `disconnected`） | `SESSION_COMPLETED` / `SESSION_FAILED` / `SESSION_DISCONNECTED` | `session:<sessionId>:<status>:<statusSeq>`（`statusSeq` 由**发布源头**下发，见下） |
 | `session.review.requested` | `SessionReviewService.createForMcp`（Review 挂起） | `SESSION_REVIEW_REQUESTED` | `review:<reviewId>` |
 
 **事件信封**（Outbox `payload` 持久化形态）：`{ eventId, eventType, category, occurredAt, tenantId, workspaceId?, userId, title, summary, deepLink, data: { sessionId?, todoId?, interactionId?, reviewId? } }`。`summary` 在入站装配时即为脱敏摘要（隐私面最小化，源头不落敏感内容）。
+
+**`session.status` 幂等键来源（多副本安全）**：`session:status` 是 Redis Pub/Sub 广播频道，多副本 `agent-api` 会同时收到同一条消息——**`statusSeq` 严禁由消费侧生成**。`controller-api` 是会话状态的唯一写方兼发布方，其在状态迁移写库时分配**会话内单调递增序号 `statusSeq`** 并随 `session:status` 信封下发（载荷扩展字段，容忍缺失，见 §3.4 消费口径）；所有副本直接按 `session:<sessionId>:<status>:<statusSeq>` 拼装 `eventId`，多副本撞同一唯一索引、仅首插者生效。**兜底**：滚动升级窗口内旧信封缺 `statusSeq` 时**跳过通知入站并记 `logger.warn`**（不生成不稳定键，宁漏勿重；窗口收敛后不存在该路径）。`todo.created`（`todo:<todoId>`）与 `session.review.requested`（`review:<reviewId>`）的幂等键直接来自落库主键（`TodoService` / `SessionReviewService` 先写库后发事件），天然跨副本稳定。
 
 ### 3.4 Redis Stream 契约（进程内唤醒）
 
@@ -379,7 +383,7 @@ extend type Mutation {
 
 | extensions.code | 场景 |
 |---|---|
-| `BAD_USER_INPUT` | 偏好 `HH:mm` 格式非法、`delaySeconds` 超范围、Webhook `secret` 长度不合规、`endpoint` 非法 |
+| `BAD_USER_INPUT` | 偏好 `HH:mm` 格式非法、`timezone` 非合法 IANA 名称、`delaySeconds` 超范围、Webhook `secret` 长度不合规、`endpoint` 非法 |
 | `WEBHOOK_URL_FORBIDDEN` | SSRF 拦截：非 http(s)、环回/私有/链路本地/云元数据地址、URL 内嵌凭据、解析 IP 越界 |
 | `WEBHOOK_ENDPOINT_NOT_FOUND` | Webhook 不存在或非本人/当前工作区可见 |
 | `WEBHOOK_WRITE_FORBIDDEN` | 工作区级 Webhook 在只读工作区（全局工作区 `readOnly`）写入被拒 |
@@ -391,7 +395,7 @@ extend type Mutation {
 | 维度 | 口径 |
 |---|---|
 | 归属过滤 | 全部查询/变更经 `actorFilter(userId)`；`notificationoutbox` / `notificationpreferences` / `pushsubscriptions` 挂 `applyTenantScope`（`userId` + `tenantId`），新集合双注册 `models/tenant-isolation.test.ts` 与 `migrations` 的 `TENANT_ID_COLLECTIONS` |
-| 推送订阅 | `endpoint` 全局唯一、归属注册用户；他人订阅不可见/不可注销；`unregisterPushSubscription` 仅按 `endpoint + userId` 删除 |
+| 推送订阅 | `endpoint` 全局唯一、归属注册用户；他人订阅不可见/不可注销；`unregisterPushSubscription` 仅按 `endpoint + userId` 删除；跨账号切换按 `endpoint` upsert **归属迁移**（端点归当前显式开启推送的用户，不撞 E11000） |
 | 偏好 | 用户级唯一（`userId` 唯一索引），仅本人可读写；不挂 workspace-scope（同 `user-commit-setting` 用户级配置口径，租户隔离由 tenant-scope 承担） |
 | Webhook | `scope=USER` 按 `userId` 归属（tenant-scope）；`scope=WORKSPACE` 按 `workspaceId` 归属，读对工作区成员可见、写需工作区写权限（复用 `applyWorkspaceScope` 的 `readOnly` 拒写规则）；**secret 密文仅服务端读写，GraphQL 永不回读**（`secretSet: Boolean!`） |
 | Outbox 读 | 不提供面向用户的 Outbox 查询（隐私面最小化）；投递结果仅经 Webhook 面板的 `lastDelivery*` 摘要字段暴露 |
@@ -444,7 +448,7 @@ extend type Mutation {
 | userId | ObjectId | 必填，**unique**（`uniq_notification_preferences_user`） | 本人唯一 |
 | tenantId | ObjectId | 必填 | tenant-scope |
 | categories | [{category, enabled}] | 默认 8 类全开 | 事件类型开关（全量覆盖式更新） |
-| quietHours | {enabled: false, startTime: "22:00", endTime: "08:00"} | 嵌套 | 免打扰时段（`HH:mm`，支持跨零点） |
+| quietHours | {enabled: false, startTime: "22:00", endTime: "08:00", timezone: "Asia/Shanghai"} | 嵌套 | 免打扰时段（`HH:mm`，支持跨零点）；`timezone` 为 IANA 时区（服务端校验合法 IANA 名称，非法 `BAD_USER_INPUT`），服务端按此判定时段 |
 | webActiveSuppression | {mode: "DELAY", delaySeconds: 60} | 嵌套 | Web 活跃抑制（`OFF`/`DELAY`/`SUPPRESS`） |
 | createdAt / updatedAt | Date | timestamps | — |
 
@@ -454,7 +458,7 @@ extend type Mutation {
 
 | 字段 | 类型 | 必填/默认 | 说明 |
 |---|---|---|---|
-| endpoint | String | 必填，**unique**（`uniq_push_subscription_endpoint`） | 浏览器推送订阅端点（注册幂等覆盖键） |
+| endpoint | String | 必填，**unique**（`uniq_push_subscription_endpoint`） | 浏览器推送订阅端点；按 endpoint upsert（幂等覆盖 + 跨账号归属迁移，见下） |
 | userId | ObjectId | 必填，index | 归属用户 |
 | tenantId | ObjectId | 必填 | tenant-scope |
 | keys | {p256dh, auth} | 必填 | Web Push 加密密钥对 |
@@ -464,6 +468,7 @@ extend type Mutation {
 | createdAt / updatedAt | Date | timestamps | — |
 
 - 收到 `404/410 Gone` 时**静默删除**该订阅（不计失败、不重试，记 debug 日志）。
+- **归属迁移（跨账号切换）**：按 `endpoint` upsert——同一浏览器切换登录账号后注册（如账号 B）**不撞 E11000**，而是覆盖归属 `userId`/`tenantId`/`keys` 至当前用户并记 `logger.warn`（端点属设备级资源，归当前显式开启推送的用户；原用户不再收到推送，其 `unregisterPushSubscription` 因 `{endpoint, userId}` 不匹配天然 no-op）。
 
 #### webhookendpoints（WebhookEndpoint）— 新增聚合
 
@@ -489,15 +494,18 @@ extend type Mutation {
 | 项 | 口径 |
 |---|---|
 | Redis Stream `notification:dispatch` | 投递唤醒队列（consumer group `notification-workers`）；消息 `{outboxId, eventId}` + `_meta.traceparent`；at-least-once，处理幂等靠 Outbox 唯一索引 + 认领租约；消费后 `XACK` |
-| Redis `notification:presence:{userId}` | 在线活跃标记（String 'v'，TTL 60s）；前端 `touchNotificationActivity(visible: true)` 刷新、`visible=false` 立即 DEL；Web 活跃抑制判定 = presence 键存在 **且** `session-sse.ts` 有该用户活跃连接（双条件，防 SSE 断连后 presence 残留误判） |
+| Redis `notification:presence:{userId}` | 页面可见活跃标记（String 'v'，TTL 60s）；前端**仅在 SSE 已连且页面可见时** `touchNotificationActivity(visible: true)` 周期刷新、`visible=false` / SSE 断开 / `pagehide` 立即 DEL |
+| Redis `notification:sse:{userId}` | **SSE 活跃标记（跨副本收敛）**：`session-sse.ts` 用户级连接建立时 SET（TTL 60s），既有 30s 服务端心跳顺带续约，最后一个连接断开时 DEL；**替代本进程 `userConnections` 内存表**作为抑制判定输入（多副本下 Worker 在任意 Pod 判定结果一致） |
 | 无其它缓存 | 偏好/订阅/Webhook 配置一律读库（量小、强一致、修改即时生效） |
+
+- **Web 活跃抑制判定 = `notification:presence:{userId}` 存在 且 `notification:sse:{userId}` 存在**（双 Redis 键，无状态跨副本一致；任一键缺失/过期即视为离席）。
 
 ## 5. 核心机制设计（仅设计，不含实施步骤）
 
 ### 5.1 事件接入与幂等
 
 - 三个事件源挂点（`TodoService` 创建待办后 / 会话状态边沿终态 / `SessionReviewService.createForMcp`）只调 `NotificationEventPublisher.enqueue(event)`；`enqueue` 为 fire-and-forget 旁路：**任何异常仅记 `logger.error({ err, eventId }, …)` 并吞掉，绝不影响主流程**（审批、会话、评审链路零回归）。
-- `eventId` 确定性生成（§3.3）：同一业务事实重复产生（如 `session:status` 同态重复快照、待办幂等 upsert 回读）撞 `eventId` 唯一索引即忽略，天然满足「重复事件不重复发送」。
+- `eventId` 确定性生成（§3.3）：`todo.created` / `session.review.requested` 取落库主键、`session.status` 取发布源头 `controller-api` 下发的 `statusSeq`，**任何副本/任何重复消费拼出同一 `eventId`**；重复产生（同态重复快照、待办幂等 upsert 回读、多副本广播）撞 `eventId` 唯一索引即忽略，天然满足「重复事件不重复发送」。
 - 事件信封在入站装配即完成脱敏与深链生成（`deepLink` 指向 `/sessions/:id?focus=…`），下游渠道零业务语义、只搬运信封。
 
 ### 5.2 投递调度、重试与死信
@@ -538,7 +546,7 @@ classDiagram
 
 - **事件开关**：`category` 关闭 → 对应 delivery 直接 `SKIPPED`（原因 `preference-off`）；站内待办与 SSE 不受影响。
 - **免打扰时段**：命中时段的**人对渠道**（`WEB_PUSH` 及后续 IM）delivery 排期顺延至时段结束再投；出时段投递前若事件已「消解」（§下）或已过时效窗口（审批 15min / 提问 30min / 状态类 5min）→ `SKIPPED`（原因 `quiet-hours-expired`）。Webhook **不受免打扰影响**（系统集成通道）。
-- **Web 活跃抑制**：派发时判定「presence 键存在 且 `session-sse.ts` 有该用户活跃连接」——`mode=DELAY`（默认）把人对渠道 delivery 顺延 `delaySeconds` 后重投，投递前复查「消解」；`mode=SUPPRESS` 直接 `SKIPPED`（原因 `web-active`）；`mode=OFF` 不抑制。**消解判定**：对应 `TodoItem.resolution != null`（已响应/已读）、`SessionInteraction` 非 PENDING、`SessionReview` 非 PENDING、或事件单对应引用已删除。Webhook 不受抑制（同上）。
+- **Web 活跃抑制**：派发时判定「`notification:presence:{userId}`（页面可见）**且** `notification:sse:{userId}`（SSE 活跃）双 Redis 键存在」——**判定完全无状态、跨副本一致**（SSE 活跃态由 `session-sse.ts` 建连/心跳续约/断连收敛到 Redis，Worker 不读任何本进程内存连接表，多副本 Pod 判定结果一致）；`mode=DELAY`（默认）把人对渠道 delivery 顺延 `delaySeconds` 后重投，投递前复查「消解」；`mode=SUPPRESS` 直接 `SKIPPED`（原因 `web-active`）；`mode=OFF` 不抑制。**消解判定**：对应 `TodoItem.resolution != null`（已响应/已读）、`SessionInteraction` 非 PENDING、`SessionReview` 非 PENDING、或事件单对应引用已删除。Webhook 不受抑制（同上）。
 - 偏好读取时机为**派发时刻**（不做事件时刻快照）：用户改偏好即时生效（PRD 口径）。
 
 ### 5.5 Webhook SSRF 防护
@@ -555,7 +563,7 @@ classDiagram
 
 - `manifest.webmanifest`：`name` / `short_name` / `start_url: "/"` / `display: "standalone"` / 主题色与背景色对齐 UI/UX 设计规范（OKLCH 语义 Token 的导出值）/ 图标集（192、512、maskable）。
 - `sw.js`：`push` 事件解析载荷 → `showNotification`（含深链 data）；`notificationclick` → `clients.openWindow`/`focus` 已有窗口并导航 `/sessions/:id?focus=<ref>`，聚焦对应审批/待办卡片（`focus` 锚点由会话页滚动+高亮处理）；`notificationclose` 不做事。
-- 注册：应用启动时注册（幂等），订阅注册/注销与「通知设置」开关联动（`registerPushSubscription` / `unregisterPushSubscription`）；SW 更新采用标准 skipWaiting/clients.claim 策略，避免旧 SW 卡住推送。
+- 注册：应用启动时注册（幂等），订阅注册/注销与「通知设置」开关联动（`registerPushSubscription` / `unregisterPushSubscription`）；订阅前经 `notificationSettings.push.vapidPublicKey` 获取 `applicationServerKey`，为 `null`（服务端未配置 VAPID）时禁用推送开关并展示「服务端未配置 Web Push」降级提示；SW 更新采用标准 skipWaiting/clients.claim 策略，避免旧 SW 卡住推送。
 - iOS 约束（PRD 异常口径）：推送依赖「添加到主屏幕」；未安装时开启入口展示引导说明。
 
 ### 5.7 前端交互模型（设计口径）
@@ -579,7 +587,8 @@ classDiagram
 | 7 | 事件命名 | 对外点分（`todo.created`） | SSE 下划线 / 频道冒号 | **A** | 对齐 `billing-events` 对外事件先例；三套命名体系各归其位（内部频道冒号、SSE 下划线、对外点分） |
 | 8 | 偏好粒度 | 8 类 `NotificationCategory` | 仅 3 类 `eventType` | **A** | PRD 要求按「权限审批/提问/…」逐项开关；投递事件仍为 3 类 `eventType`，类别作 payload 维度 |
 | 9 | 抑制与免打扰作用面 | 仅人对渠道（Push/后续 IM） | 全渠道含 Webhook | **A** | Webhook 是系统集成通道，抑制会造成集成方丢事件；PRD 已固化该口径 |
-| 10 | 在线判定 | presence 键 + SSE 连接表双条件 | 仅 SSE 连接表 | **A** | SSE 连接不代表页面可见（后台标签页）；双条件对齐 PRD「有活跃实时连接且页面可见」语义 |
+| 10 | 在线判定 | 双 Redis 键（`notification:presence` + `notification:sse`，跨副本无状态一致） | 本进程 SSE 连接表 | **A** | SSE 连接不代表页面可见（后台标签页），且连接表在 Pod A 内存、Worker 可能在 Pod B 认领执行——双 Redis 键对齐 PRD「有活跃实时连接且页面可见」语义且多副本判定一致 |
+| 11 | `session.status` 幂等键来源 | 发布源头 `controller-api` 下发会话内单调 `statusSeq` | 消费侧（agent-api 副本）本地生成单调序 | **A** | `session:status` 为广播频道，多副本各自生成序号会产生不同 `eventId` 击穿唯一索引（评审阻塞项）；`controller-api` 是会话状态唯一写方兼发布方，源头序号跨副本稳定，缺字段跳过入站宁漏勿重 |
 
 ### 6.2 依赖与约束
 
@@ -640,11 +649,11 @@ docs/knowledges/domain/D0-渠道集成/（00-上下文概览 / 01-聚合与实�
 
 按 TDD 红-绿-重构覆盖以下行为维度（Issue 验收点对齐）：
 
-- **Outbox 幂等去重**：同 `eventId` 重复入站仅一单、仅投递一次（含 `session:status` 同态重复快照、待办幂等 upsert 回读场景）。
+- **Outbox 幂等去重**：同 `eventId` 重复入站仅一单、仅投递一次（含 `session:status` 多副本广播同 `statusSeq`、同态重复快照、待办幂等 upsert 回读场景；缺 `statusSeq` 旧信封跳过入站）。
 - **重试与死信**：退避节奏（1s/5s/30s/2min）、第 4 次失败入死信、聚合状态收敛（`DELIVERED`/`DEAD_LETTER`）、认领租约并发安全（多 Worker 不双发）。
 - **SSRF 拦截**：环回/私有/链路本地/元数据地址、`localhost` 域名、URL 内嵌凭据、DNS rebinding（解析绑定）、3xx 跳转不跟随。
-- **Web Push 失效清理**：`404/410` 静默删除订阅、不计失败不重试；订阅注册幂等覆盖。
-- **偏好与抑制**：事件开关跳过、免打扰顺延与过期放弃、Web 活跃抑制 DELAY/SUPPRESS 与消解判定、Webhook 不受抑制/免打扰影响。
+- **Web Push 失效清理**：`404/410` 静默删除订阅、不计失败不重试；订阅注册幂等覆盖与跨账号归属迁移（同 endpoint 切换账号不撞 E11000、归属收敛当前用户）。
+- **偏好与抑制**：事件开关跳过、免打扰顺延与过期放弃（含 `timezone` 判定）、Web 活跃抑制 DELAY/SUPPRESS 与消解判定（双 Redis 键跨副本一致）、Webhook 不受抑制/免打扰影响。
 - **前端**：通知偏好与 Webhook 面板交互（L2 Vitest Browser Mode：表单校验、授权引导态、防输入丢失）、SW 注册与 `notificationclick` 路由聚焦（L2）、`graphql:check` 契约防线（L1）。
 - **集成/E2E**（分层归属 L3/L4，串行口径见 `frontend-testing-architecture.md`）：权限审批离席 → 3 秒推送 → 点击直达会话黄金路径；Webhook 验签端到端（测试事件 → fake 接收方验签断言）。
 
