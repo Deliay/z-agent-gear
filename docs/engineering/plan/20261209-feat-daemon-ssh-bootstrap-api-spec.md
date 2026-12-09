@@ -73,7 +73,7 @@ pnpm --dir tests/api exec vitest run --config vitest.cli.config.ts \
   src/controller-api/agent-gear-service-cli.test.ts
 ```
 
-- Vitest 配置：`tests/api/vitest.cli.config.ts`（`include: ['src/**/agent-gear-*.test.ts']`、`fileParallelism:false`、`testTimeout: 90_000`）。
+- Vitest 配置：`tests/api/vitest.cli.config.ts`（`include: ['src/**/agent-gear-*.test.ts']`、`fileParallelism:false`、`testTimeout: 120_000`）。
 - **仅 Linux runner 执行**本组（服务管理器 shim 基于 POSIX shell）；非 Linux 显式 `describe.skip` 并输出原因（禁止静默）。
 - 与 `tests/e2e`/`tests/api` 主套件**串行**执行，避免共享服务与进程状态互相污染。
 
