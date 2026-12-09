@@ -1,5 +1,5 @@
 ---
-description: 跨 Harness 会话接力（Portable Handoff）提案——交接包装配（任务目标/执行计划/Compaction+增量摘要/最近轮次/Git 摘要，24,000 字符预算裁剪）、handoffSession 契约与 handedOffFromSessionId 血缘、同 Worktree 复用 createSession 拉起与 systemPrompt 能力位注入双路径（降级首条消息 + 待发队列补发）、守卫矩阵（目标 Harness 可用性 / 只读六场景）与失败原子清理、前端交接弹窗与接力徽章的技术设计（不含实施步骤）
+description: 跨 Harness 会话接力（Portable Handoff）提案——交接包装配（任务目标/执行计划/Compaction+增量摘要/最近轮次/#722 git:status 摘要，reverted 过滤、24,000 字符预算裁剪）、handoffSession 契约与 handedOffFromSessionId 血缘、同工作区复用 createSession 拉起（工作区形态保真、同类型才继承 Mode/Model）与 bridge 侧注入裁决双路径（context.handoffPack / contextDelivery 回执、降级首条消息 + 待发队列补发）、模型网关摘要（选型回退链 + BillingApiKey 即用即销 + 402 降级）、守卫矩阵与失败原子清理、前端交接弹窗与接力徽章的技术设计（不含实施步骤）
 type: Permanent
 ---
 
@@ -30,24 +30,24 @@ Issue [#726](https://github.com/Deliay/z-agent-gear/issues/726)（Phase 2 / P1-6
 | `servers/agent-api/src/services/session.ts` | `create`（`CreateSessionInput.existingWorktreePath`、`systemPrompt` 能力门控随 `session/new` 透传、MCP 签发、云会话 A-11 校验、失败删档）与 `fork`（归属/只读校验、MCP 快照重签发、`providersSync` 装配、失败零残留）两条完整编排可作模板 |
 | `contracts/agent-session.graphql` | `Session.forkedFromSessionId`、`CreateSessionInput.systemPrompt` / `existingWorktreePath`、`AcpCapability.available`（`acpCapabilities` 查询）、`acpServerOptions`（目标 Harness 的 Mode/模型探测，5 分钟缓存） |
 | `servers/agent-api/src/services/session-queue.ts`（#720） | `SessionQueuedPrompt` 持久化待发队列，可作降级首条消息的补发兜底 |
-| `servers/controller-api/src/services/worktree-service.ts` + `session-command.ts` | `git:status` RPC（Redis 结果键 `git:status:{requestId}` EX 60；结果现仅 `{isClean, error?}`）；控制器侧 Git 差异原语见 `packages/agent-controller/src/checkpoint-handler.ts`（`listChanged()` `git status --porcelain -z` / `preview()` `diff-tree`） |
+| `servers/controller-api/src/services/worktree-service.ts` + `session-command.ts` | `git:status` RPC（Redis 结果键 `git:status:{requestId}` EX 60）；**#722（已批准 PR #735）已落定 `git:status` 增强回执**（`isClean` + `currentBranch / baseBranch / ahead / behind / gitTopLevel / originUrl / staged[] / unstaged[] / untracked[]`，条目 `GitFileEntry {path, oldPath?, changeType, binary, additions?, deletions?}`）与 `sessionGitStatus` 派生读模型，交接 Git 摘要直接复用、零扩展 |
 | `apps/agent-web/src/components/session/SessionHeader.tsx` | 「分叉会话」菜单项（`overflow-fork`）与「分叉自 …」徽章（`session-forked-from`，源不可读降级文案）为接力入口/徽章的同构模板（分叉入口对工作流节点会话隐藏的挂载口径同款）；`NewSessionDialog.tsx` 为 Harness/Mode/Model 选择与 `session.systemPrompt` 能力门控输入的弹窗模板 |
 
-现状缺口：`Session` 无跨 Harness 血缘字段；无 `handoffSession` 契约与交接包装配服务；`session.ts` 无跨 Harness 拉起编排（`fork` 仅同 Harness `session/fork`）；前端无交接入口/弹窗/徽章；agent-api 无「平台侧代调模型网关」补全客户端（摘要生成需新增，见 §6.2）；**diff stat 无独立 RPC**（#718 P0-3 = Issue #722「会话内 Git 变更总览与一键交付」尚未落地），交接 Git 摘要按 D12 设计兜底。
+现状缺口：`Session` 无跨 Harness 血缘字段；无 `handoffSession` 契约与交接包装配服务；`session.ts` 无跨 Harness 拉起编排（`fork` 仅同 Harness `session/fork`）；前端无交接入口/弹窗/徽章；agent-api 无「平台侧代调模型网关」补全客户端（摘要生成需新增，与 #722 共享抽象，见 §6.2）；**交接包注入形态无法由 agent-api 预判**（`AcpCapability` 不含 `session.systemPrompt` 能力位、`acp:start` 异步且 bridge 对未声明能力静默丢弃 `systemPrompt`），需 bridge 侧裁决 + 回执闭环（§5.2）。
 
 ### 1.2 目标
 
-1. `handoffSession` 一次调用完成「装配交接包 → 同 Worktree 拉起目标 `acpServerType` 会话 → 注入上下文 → 记录血缘」的原子编排，失败无残留。
-2. 交接包结构化汇聚五节内容（任务目标 / 执行计划 / 历史摘要 / 最近关键对话 / Git 摘要），24,000 字符预算内按确定性优先级裁剪，不超长不报错。
-3. 上下文注入对目标 Agent 能力差异自适应：`session.systemPrompt` 能力位命中随 `session/new` 注入，未命中自动降级为首条结构化上下文消息，流程不中断。
+1. `handoffSession` 一次调用完成「装配交接包 → 同工作区拉起目标 `acpServerType` 会话 → 注入上下文 → 记录血缘」的原子编排，失败无残留；工作区形态保真（Worktree / 非 Worktree 不互串）。
+2. 交接包结构化汇聚五节内容（任务目标 / 执行计划 / 历史摘要 / 最近关键对话 / Git 摘要），24,000 字符预算内按确定性优先级裁剪，不超长不报错；已回滚（`reverted`）消息不入包。
+3. 上下文注入对目标 Agent 能力差异自适应：**由 bridge 在 `initialize` 后按实际能力裁决**——`session.systemPrompt` 命中随 `session/new` 注入，未命中降级为首条结构化上下文消息，并以 `contextDelivery` 回执闭环（送达失败 `idling` 边沿待发队列补发），流程不中断、不静默丢包。
 4. `handedOffFromSessionId` 与 `forkedFromSessionId` 并列建模血缘，UI 支持一键回跳源会话；源会话全程只读引用。
 
 ### 1.3 范围
 
 **在范围内**：
 
-- 契约：`Session.handedOffFromSessionId`、`HandoffContextStrategy` 枚举、`HandoffSessionInput`、`handoffSession` Mutation（§3）。
-- 交接包装配服务与拉起编排（§5.1 / §5.2）、守卫矩阵与失败清理（§5.3 / §5.4）。
+- 契约：`Session.handedOffFromSessionId`、`HandoffContextStrategy` 枚举、`HandoffSessionInput`、`handoffSession` Mutation（§3.1）；`acp:start` 载荷 `context.handoffPack` 与 `acp:start:result` 回执 `contextDelivery`（§3.2，additive）。
+- 交接包装配服务与拉起编排（§5.1 / §5.2）、bridge 注入形态裁决与送达闭环、守卫矩阵与失败清理（§5.3 / §5.4）。
 - 前端交接入口、`HandoffSessionDialog`、接力徽章与降级首条消息的折叠渲染（§5.5）。
 - 领域模型同步（标题头部「领域模型影响」清单）。
 
@@ -55,8 +55,9 @@ Issue [#726](https://github.com/Deliay/z-agent-gear/issues/726)（Phase 2 / P1-6
 
 - 任务拆解、测试矩阵、上线单、代码级实现细节与文件级改动清单（下游「实现方案」节点）。
 - 反向接力（目标会话回交源 Harness）与多级接力编排（血缘自然支持逐级记录，无专门编排 UI）。
-- 跨控制器 / 跨云电脑交接（接力约束为同一执行侧同一 Worktree；目标 Harness 须在源会话所在控制器可用）。
-- 交接包持久化、diff 查看器级的变更内容浏览（Git 摘要只到「分支 + 文件级 stat」粒度）。
+- 跨控制器 / 跨云电脑交接（接力约束为同一执行侧同一工作区；目标 Harness 须在源会话所在控制器可用）。
+- 交接包持久化、diff 查看器级的变更内容浏览（Git 摘要复用 #722 `git:status` 清单粒度，只到「分支 + ahead-behind + 文件级增删计数」）。
+- `git:status` / `sessionGitStatus` 能力本身的建设（属 #722，本提案仅消费、零扩展）。
 - 工作流节点会话 / 工作组角色会话的编排级接力语义（产物恒为普通用户会话，见 D8）。
 
 ## 2. 技术架构
@@ -74,15 +75,16 @@ flowchart TD
         P --> S3[最近 N 轮关键对话]
         P --> S4[Git 状态与变更摘要]
         P --> B[24,000 字符预算裁剪]
-        B --> C[createSession 同口径建档<br/>existingWorktreePath / MCP 重签发<br/>handedOffFromSessionId]
+        B --> C[createSession 同口径建档<br/>工作区形态保真 / MCP 重签发<br/>handedOffFromSessionId]
     end
-    A -->|acp:start · session/new| CA[controller-api]
-    CA --> AG[agent-gear<br/>目标 Harness ACP 运行时]
-    S2 -.->|chat completions·超时降级| MG[平台模型网关]
-    S4 -.->|git:status RPC / diff stat| AG
-    C -->|能力位命中: systemPrompt 注入| AG
-    C -.->|能力位未命中: 首条上下文消息<br/>失败入待发队列补发| AG
-    AG --> DB[(MongoDB<br/>sessions / acpmessages<br/>sessionqueuedprompts)]
+    A -->|acp:start · context.handoffPack| CA[controller-api]
+    CA --> AG[agent-gear bridge<br/>initialize 能力裁决 → 目标 Harness ACP 运行时]
+    S2 -.->|chat completions·即用即销 Key·超时/402 降级| MG[平台模型网关]
+    S4 -.->|git:status 增强回执（#722）| AG
+    AG -->|contextDelivery 回执| A
+    AG -->|能力命中: systemPrompt 注入| RT[目标 Harness 运行时]
+    AG -.->|能力未命中: 首条上下文消息<br/>失败经 idling 边沿入待发队列补发| RT
+    RT --> DB[(MongoDB<br/>sessions / acpmessages<br/>sessionqueuedprompts)]
 ```
 
 ### 2.2 技术栈
@@ -92,9 +94,9 @@ flowchart TD
 | 前端 | React 19 + TypeScript + Vite + Tailwind v4 + Apollo Client | 复用 `NewSessionDialog` 选择模式与 `SessionHeader` 菜单/徽章模式 |
 | 后端 | Node.js 24 + Express v5 + GraphQL-Yoga + Mongoose | `handoffSession` Resolver 薄层，编排在 `services/` |
 | 数据库 | MongoDB | `sessions` 增字段（无新增集合） |
-| 缓存/通道 | Redis | 复用 `git:status:{requestId}` 结果键与 `session:command` 通道；无新增缓存 |
-| 执行侧 | agent-gear（ACP 双栈）| 复用 `acp:start`（`session/new`）拉起；Git 摘要走既有 `git:status` 命令族 |
-| 模型 | 平台模型网关（OpenAI 兼容 chat completions） | 仅用于增量对话摘要生成，失败自动降级 |
+| 缓存/通道 | Redis | 复用 `git:status:{requestId}` 结果键（#722 增强回执）与 `session:command` 通道；无新增缓存 |
+| 执行侧 | agent-gear（ACP 双栈）| 复用 `acp:start`（`session/new`）拉起；**bridge 按 `initialize` 实际能力裁决交接包注入形态**（`context.handoffPack` + `contextDelivery` 回执）；Git 摘要复用 #722 `git:status` 增强回执 |
+| 模型 | 平台模型网关（OpenAI 兼容 chat completions） | 仅用于增量对话摘要生成；模型选型回退链 + `BillingApiKey` 即用即销；超时/402 自动降级关键轮次提取 |
 
 ### 2.3 模块划分
 
@@ -103,19 +105,21 @@ graph LR
     R[graphql/resolvers/session<br/>handoffSession 薄层] --> SH[services/session-handoff<br/>守卫 + 装配 + 编排 + 清理]
     SH --> CC[checkpoint-context<br/>消息文本提取 / 轮次渲染 / 截断原语]
     SH --> SE[services/session<br/>createSession 同口径建档与 MCP 签发]
-    SH --> PL[services/session-queue<br/>降级首条消息补发兜底]
-    SH --> LA[平台模型网关客户端<br/>增量摘要生成]
-    SH --> WS[git:status RPC<br/>分支 + diff stat]
+    SH --> PL[services/session-queue<br/>idling 边沿补发兜底]
+    SH --> LA[模型网关客户端（与 #722 共享）<br/>增量摘要 · 即用即销 Key]
+    SH --> WS[#722 sessionGitStatus / git:status<br/>分支 + 三组 GitFileEntry]
+    BR[agent-gear bridge<br/>注入形态裁决] --> RT[目标 Harness]
     F[SessionHeader / HandoffSessionDialog] --> R
 ```
 
 | 模块 | 职责 | 关键技术点 |
 |------|------|-----------|
-| `session-handoff`（新增） | 守卫矩阵、交接包装配、拉起编排、注入双路径、失败原子清理 | 五节结构化 Markdown、24,000 预算确定性裁剪、装配各节失败静默降级 |
+| `session-handoff`（新增） | 守卫矩阵、交接包装配、拉起编排、送达闭环、失败原子清理 | 五节结构化 Markdown、24,000 预算确定性裁剪、装配各节失败静默降级、`reverted ≠ true` 过滤 |
 | `checkpoint-context`（复用/轻度扩展） | 消息文本提取、轮次渲染、长度截断原语 | #721 抽离的共享装配原语，避免两处实现漂移（D10 of #721） |
-| `session`（扩展） | 建档、MCP 快照重签发、`providersSync` 装配、云会话校验 | 与 `fork` 同口径复用；`handedOffFromSessionId` 落库 |
-| `session-queue`（复用） | 降级首条消息发送失败后的持久化补发 | PENDING 入队 → 既有派发器 FIFO 消费 |
-| 前端 `HandoffSessionDialog`（新增） | 目标 Harness/Mode/Model、策略、Git 开关、备注 | `acpCapabilities` 仅列 available；`acpServerOptions` 5 分钟缓存复用 |
+| `session`（扩展） | 建档、MCP 快照重签发、`providersSync` 装配、云会话校验 | 与 `fork` 同口径复用；`handedOffFromSessionId` 落库；工作区形态保真（D15） |
+| agent-gear `bridge`（扩展） | `initialize` 后按 `supportsSystemPrompt()` 裁决注入形态，回执 `contextDelivery` | 与 #721 `acp:rebuild` 双路径同构；未声明能力不再静默丢交接包 |
+| `session-queue`（复用） | `contextDelivery: failed` 后的持久化补发 | `idling` 边沿 PENDING 入队 → 既有派发器 FIFO 消费 |
+| 前端 `HandoffSessionDialog`（新增） | 目标 Harness/Mode/Model、策略、Git 开关、备注 | `acpCapabilities` 仅列 available；`acpServerOptions` 5 分钟缓存复用；Mode/Model 缺省按 D14 |
 | 前端 `SessionHeader`（扩展） | 交接入口（与分叉并列）与「接力自 …」徽章 | 与 `session-forked-from` 同构；只读会话隐藏入口 |
 
 ## 3. API 契约设计
@@ -146,7 +150,9 @@ input HandoffSessionInput {
   sourceSessionId: ID!
   # 目标 Harness（须在源会话所在控制器 available=true；云会话另须在 CloudHost.harnessTypes 内）
   targetAcpServerType: AcpServerType!
-  # 目标模式/模型（缺省继承源会话当前值；目标 Harness 无对应项时忽略）
+  # 目标模式/模型（显式指定则用之）：
+  # 缺省仅当 targetAcpServerType 与源会话 acpServerType 相同时继承源会话当前值；
+  # 跨 Harness 缺省为 null（目标 Harness 默认配置）——异构命名体系不互通，禁止盲目继承
   targetModeId: ID
   targetModelId: ID
   # 上下文策略，默认 HYBRID
@@ -160,8 +166,9 @@ input HandoffSessionInput {
 }
 
 type Mutation {
-  # 跨 Harness 会话接力：装配交接包 → 同 Worktree 以 targetAcpServerType 拉起新会话 →
-  # 注入上下文（systemPrompt 能力位 / 降级首条消息）→ 记录 handedOffFromSessionId。
+  # 跨 Harness 会话接力：装配交接包 → 同工作区以 targetAcpServerType 拉起新会话 →
+  # 交接包随 acp:start 载荷透传、由 bridge 按 initialize 实际能力决定注入形态
+  # （session/new systemPrompt 注入 / 降级首条上下文消息）→ 记录 handedOffFromSessionId。
   # 失败走启动失败口径（删档 + removed 事件），无残留；源会话全程只读引用。
   handoffSession(input: HandoffSessionInput!): CreateSessionPayload!
 }
@@ -175,11 +182,12 @@ type Mutation {
 
 | 命令 | 载荷 | 说明 |
 |---|---|---|
-| `acp:start`（复用，不新增） | 与 `createSession` 同构全量运行时配置 + `systemPrompt?` | 交接拉起走 `session/new`（**不走 `session/fork`**：目标 Harness 无源 ACP 会话上下文）；`serverType` = `targetAcpServerType` |
-| `git:status`（复用，载荷扩展） | 请求 `{ requestId, path }` → 结果增加 `branch`、`diffStat: { files: [{path, added, deleted}], truncated }` | 交接包第 5 节来源；结果现仅 `{isClean, error?}`（`worktree-handler.status()` `git status --porcelain`），diff stat 以控制器侧既有 Git 差异原语（`checkpoint-handler` 的 `listChanged` / `preview`）折算文件级 +/- 统计；**P0-3（#722）的 `sessionGitStatus` / diff stat 落地后直接收敛复用其服务层**，本扩展为其未就绪时的最小兜底（同一命令族，避免双实现） |
+| `acp:start`（复用，载荷增量） | 与 `createSession` 同构全量运行时配置 + `systemPrompt?` + **`context: { handoffPack?: String }`（新增，形状与 #721 `acp:rebuild` 的 `context` 对齐）** | 交接拉起走 `session/new`（**不走 `session/fork`**：目标 Harness 无源 ACP 会话上下文）；`serverType` = `targetAcpServerType`；交接包以 `context.handoffPack` 随命令透传，**agent-api 不预判能力位**（`AcpCapability` 不含 `session.systemPrompt`，实际能力只有 `initialize` 后已知），由 bridge 决定注入形态（§5.2） |
+| `acp:start:result`（复用，回执增量） | 既有字段 + **`contextDelivery: system_prompt \| first_message \| failed`（新增，additive）** | bridge 记录交接包实际送达形态：随 `session/new` 注入成功 / 降级首条消息发送成功 / 送达失败；缺省（非交接启动）不携带。agent-api 据 `failed` 在 `idling` 边沿走待发队列补发（§5.2） |
+| `git:status`（复用，**零扩展**） | 逐字复用 #722（PR #735）落定口径：请求 `{ requestId, path, baseBranch? }` → `git:status:result` 为 `isClean + currentBranch / baseBranch / ahead / behind / gitTopLevel / originUrl / staged[] / unstaged[] / untracked[]`（条目 `GitFileEntry { path, oldPath?, changeType, binary, additions?, deletions? }`） | 交接包第 5 节来源：`currentBranch` + ahead/behind + 三组 `GitFileEntry`（`additions/deletions` 即 diff stat 口径）。**本提案不新增字段、不扩展命令族**，直接复用 #722 的 `sessionGitStatus` 派生读模型 / 增强回执服务层，彻底避免双形态漂移 |
 
-- **摘要生成不走 WS**：agent-api 直接调用平台模型网关（§6.2），与执行侧无关。
-- **降级首条消息不新增命令**：复用既有提示词下发链路（`session:message` input），`AcpMessage.metadata` 增加 `handoffContext: true` 标记；发送失败回退 `SessionQueuedPrompt`（PENDING，#720 既有派发器补发）。
+- **摘要生成不走 WS**：agent-api 直接调用平台模型网关（§5.1 第 3 节 / §6.2），与执行侧无关。
+- **降级首条消息不新增命令**：bridge 侧复用既有提示词下发链路（`session:message` input），`AcpMessage.metadata` 增加 `handoffContext: true` 标记；bridge 重试仍失败经 `contextDelivery: failed` 回流，agent-api 在 `idling` 边沿回退 `SessionQueuedPrompt`（PENDING，#720 既有派发器补发）。
 
 ### 3.3 Redis / SSE 事件契约
 
@@ -243,7 +251,7 @@ flowchart TD
     A --> C[2 当前执行计划<br/>SessionPlan 直读]
     A --> D[3 历史对话摘要<br/>最近 Compaction + 其后增量摘要]
     A --> E[4 最近 N 轮关键对话<br/>过滤超大工具输出]
-    A --> F[5 Git 状态与变更摘要<br/>git:status + diff stat]
+    A --> F[5 Git 状态与变更摘要<br/>#722 git:status 增强回执]
     B & C & D & E & F --> G{合计 ≤ 24,000 字符?}
     G -->|是| H[装配完成]
     G -->|否| I[按确定性优先级裁剪]
@@ -258,13 +266,15 @@ flowchart TD
 | 2 | 当前执行计划 | `SessionPlan` 直读（`Session.plans` 同源；多计划按既有排序取前 2 个） | 恒装配 |
 | 3 | 历史对话摘要 | 最近一次 Compaction 快照（`acpmessages` `type:'compaction'`、稳定键 `compaction:{compactionId}` upsert，无独立集合）+ 其后增量 `AcpMessage` 摘要 | `SUMMARY` / `HYBRID` 装配；`RECENT_TURNS` 跳过 |
 | 4 | 最近 N 轮关键对话 | 最近 `recentTurnsCount` 轮 input/output（复用 `checkpoint-context` 轮次渲染） | `RECENT_TURNS` / `HYBRID` 装配；`SUMMARY` 跳过 |
-| 5 | Git 状态与变更摘要 | `git:status`（分支 / 脏净）+ diff stat（文件级 +N/-N） | `includeGitDiff=true` 且 Git 可用时装配 |
+| 5 | Git 状态与变更摘要 | #722 `git:status` 增强回执（`currentBranch` / `ahead` / `behind` + `staged[]` / `unstaged[]` / `untracked[]`，`GitFileEntry` 含 `additions/deletions`） | `includeGitDiff=true` 且 Git 可用时装配 |
 
-**第 3 节摘要口径**：优先复用最近一次 `Compaction` 摘要（避免全量重算），仅对其后增量消息调用平台模型网关生成精炼摘要；无模型网关可用（未配置模型 / 超时 / 异常）→ 自动降级为**关键轮次提取**（用户消息 + 回复首段拼接，不调模型），交接不中断。
+**消息读取统一过滤（评审高优项）**：第 3 节增量消息与第 4 轮次查询 `acpmessages` 一律附加 **`reverted: { $ne: true }`** 过滤（与 #721 上下文装配同口径），已回滚（废弃）对话绝不带入目标 Harness；子会话消息按主会话流口径归属取数（`subagentId: null`）。
 
-**第 4 节过滤口径**：按轮次保留用户意图（input 全文）与助手结论（output 文本），**过滤超大工具原始输出**（`tool_call` / `tool_result` 只保留「工具名 + 涉及文件路径」摘要行，单条文本截断 2,000 字符）；保留关键决策标记与文件路径。
+**第 3 节摘要口径**：优先复用最近一次 `Compaction` 摘要（避免全量重算），仅对其后增量消息（`reverted ≠ true`）调用平台模型网关生成精炼摘要。**模型选型回退链（与 #722 `generateSessionCommitMessage` 同口径）**：配置/环境变量指定的「摘要生成模型」→ 源会话 `currentModelId` → 会话工作区可用模型首位（`availableModels` 首个）→ 全无则降级；**`BillingApiKey`（scope=session）即用即销**：经 `billingClient.createSessionApiKey` 按次临时铸造（agent-api 不持久化 secret），`finally` 中 `billingClient.revokeApiKeyById(id)` 回收（成功/失败/超时都回收——源会话可能已 `ended`、交接可能中途失败，防 24h Key 残留泄漏）；**402 / `InsufficientBalanceError` 归入静默降级**（与 #722 交付链路的显式 `INSUFFICIENT_BALANCE` 提示不同——摘要是增强性内容，降级不阻断、不打扰）。任一降级路径（未配置模型 / 无可用模型 / 超时 / 异常 / 402）→ **关键轮次提取**（用户消息 + 回复首段拼接，不调模型），交接不中断。
 
-**第 5 节口径**：分支名 + 脏净状态 + diff stat 文件清单（每文件 `path` 与 +/- 行数）；**非 Git 目录、RPC 超时、解析失败一律静默跳过**（不报错不占位）；`truncated=true` 时清单尾部标注「其余 N 个文件未列出」。
+**第 4 节过滤口径**：按轮次保留用户意图（input 全文）与助手结论（output 文本），**过滤超大工具原始输出**（`tool_call` / `tool_result` 只保留「工具名 + 涉及文件路径」摘要行，单条文本截断 2,000 字符）；保留关键决策标记与文件路径；读取叠加 `reverted ≠ true` 过滤。
+
+**第 5 节口径（逐字对齐 #722 契约，零扩展）**：`currentBranch` + `ahead`/`behind` + `staged`/`unstaged`/`untracked` 三组 `GitFileEntry`（以 `additions`/`deletions` 汇总呈现 diff stat：每文件 `path`（renamed 附 `oldPath`）与 +/- 行数、`changeType`）；**非 Git 目录（`isGitRepo=false`）、RPC 超时、解析失败一律静默跳过**（不报错不占位）；条目超限时清单尾部标注「其余 N 个文件未列出」。
 
 **裁剪（总预算 24,000 字符）**：超限按以下确定性顺序从先裁到后裁，每步后重新测量，直至落入预算：
 
@@ -276,41 +286,47 @@ flowchart TD
 
 裁断事实写入交接包尾部「（内容已按长度裁剪）」并记录内部元数据（`truncated: true` + 各节裁剪标志），供日志与 notice 摘要引用。
 
-### 5.2 拉起与上下文注入双路径
+### 5.2 拉起与上下文注入（bridge 侧能力裁决双路径）
+
+> **时序前提（评审阻塞项）**：`AcpCapability`（`acpCapabilities`）只含 `{type, available, version, checkedAt}`，**不含 `session.systemPrompt` 能力位**——实际能力只有 agent-gear 拉起目标进程、`initialize` 握手完成后才已知；且 `acp:start` 为 fire-and-forget 异步下发、bridge 在 Agent 未声明能力时会静默丢弃 `systemPrompt`。因此 agent-api **不得在下发前预判能力位**，注入形态的裁决点放在 bridge（同 #721 `acp:rebuild` 双路径先例），并以回执 `contextDelivery` 回流形成闭环。
 
 ```mermaid
 sequenceDiagram
     participant F as agent-web
     participant A as agent-api
     participant CA as controller-api
-    participant AG as agent-gear(目标 Harness)
+    participant AG as agent-gear bridge
 
     F->>A: handoffSession(input)
     A->>A: 守卫矩阵（§5.3）
-    A->>A: 交接包装配（§5.1）
-    A->>A: 建档（handedOffFromSessionId、标题「接力自 …」<br/>existingWorktreePath = worktreePath ?? cwd、MCP 重签发）
-    alt 目标 Agent 声明 session.systemPrompt
-        A->>CA: session:command acp:start（systemPrompt=交接包）
-        CA->>AG: session/new + systemPrompt(append)
-        AG-->>A: start 成功 → idling
-    else 能力位未命中
-        A->>CA: session:command acp:start（无 systemPrompt）
-        CA->>AG: session/new
-        AG-->>A: start 成功 → idling
-        A->>AG: 首条结构化上下文消息（metadata.handoffContext）
-        Note over A: 发送失败 → 回退 SessionQueuedPrompt 补发
+    A->>A: 交接包装配（§5.1，reverted≠true、Git 摘要复用 #722 git:status）
+    A->>A: 建档（handedOffFromSessionId、标题「接力自 …」<br/>worktreePath 非空才传 existingWorktreePath（并继承 worktreeBranch）<br/>否则仅传 cwd；MCP 重签发）
+    A->>CA: session:command acp:start（context.handoffPack=交接包）
+    CA->>AG: 拉起目标 Harness → initialize 能力协商
+    alt session.systemPrompt 能力命中
+        AG->>AG: 交接包随 session/new 注入（append）
+        AG-->>A: acp:start:result（contextDelivery=system_prompt）
+    else 能力未命中
+        AG->>AG: session/new 后发送首条结构化上下文消息<br/>（metadata.handoffContext，重试 1 次）
+        AG-->>A: acp:start:result（contextDelivery=first_message / failed）
     end
-    A->>A: 插入系统 notice（接力留痕）
+    alt contextDelivery=failed（或回执超时按 failed 处理）
+        A->>A: idling 边沿写入 SessionQueuedPrompt（PENDING）<br/>由 #720 派发器补发（入队也失败 → 启动失败口径清理）
+    end
+    A->>A: 插入系统 notice（接力留痕，含实际注入形态）
     A-->>F: CreateSessionPayload（新会话）
     F->>F: 跳转新会话（顶部「接力自 <源标题>」徽章）
 ```
 
-- **建档复用 `createSession` 同口径**：`existingWorktreePath` = 源 `worktreePath ?? cwd`（`enableWorktree=false`，二者互斥不变量沿用）；继承 `controllerId` / `controllerName` / `controllerWorkspaceId` / `workspaceId` / `tenantId`；MCP 装配按源会话 endpoint 快照（`mcpServerIds` / `customMcpServers`）**为新 sessionId 重新签发**；`providersSync` 装配与失败回退口径与 `create`/`fork` 一致；`acpServerType` = `targetAcpServerType`；`currentModeId` / `currentModelId` 取 `targetModeId` / `targetModelId`，缺省继承源会话当前值（目标 Harness 无对应项时忽略并用工具默认值）。
+- **建档复用 `createSession` 同口径（工作区形态保真，评审阻塞项）**：`existingWorktreePath` **仅当源 `worktreePath` 非空**时传入（并继承 `worktreeBranch`）；源为普通非 Worktree 会话时**仅传 `cwd: source.cwd`**、新会话 `worktreePath` 保持 `null`——严禁把 `cwd` 填进 `existingWorktreePath`（`createSession` 会据此写 `Session.worktreePath`，误标 Worktree 身份会破坏后续删除清理与共享仓库判定）。继承 `controllerId` / `controllerName` / `controllerWorkspaceId` / `workspaceId` / `tenantId`；MCP 装配按源会话 endpoint 快照（`mcpServerIds` / `customMcpServers`）**为新 sessionId 重新签发**；`providersSync` 装配与失败回退口径与 `create`/`fork` 一致；`acpServerType` = `targetAcpServerType`。
 - **血缘与标题**：`handedOffFromSessionId` = 源会话 id；标题 `接力自 <源标题>` 截断至 200（`SESSION_TITLE_MAX_LENGTH` 同口径）。
-- **注入路径 A（能力位命中）**：交接包作为 `systemPrompt`（`mode: 'append'`）随 `session/new` 透传（#683 既有能力门控）；**不透传源会话 `systemPrompt`**（那是源 Harness 的角色设定，避免双重注入与人格串味，同 fork 的 D8 口径）。
-- **注入路径 B（能力位未命中）**：会话拉起成功后经既有提示词下发链路发送首条结构化上下文消息，`metadata.handoffContext: true`；**发送失败回退 `SessionQueuedPrompt`（PENDING）** 由 #720 既有派发器补发（交接包不丢、会话不清理）；入队也失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED` 走启动失败口径清理。
+- **Mode / Model 缺省继承按同类型门控（评审高优项）**：`targetModeId` / `targetModelId` 显式指定则用之；缺省仅当 `targetAcpServerType === source.acpServerType` 时继承源会话 `currentModeId` / `currentModelId`，**跨 Harness 缺省 `null`（目标 Harness 默认配置）**——异构 Harness 的 `modeId`/`modelId` 命名体系不互通，盲目透传异构 ID 可能导致初始化或切换报错。
+- **注入形态由 bridge 裁决（路径 A / 路径 B）**：交接包以 `context.handoffPack` 随 `acp:start` 透传；bridge 在 `initialize` 后按 `supportsSystemPrompt()` 裁决——
+  - **路径 A（能力命中）**：归一 `{mode:'append', content:[text 块]}` 随 `session/new` 注入（#683 既有口径），回执 `contextDelivery: system_prompt`；**不透传源会话 `systemPrompt`**（那是源 Harness 的角色设定，避免双重注入与人格串味，同 fork 的 D8 口径）；
+  - **路径 B（能力未命中）**：`session/new` 成功后经既有提示词下发链路发送首条结构化上下文消息（`metadata.handoffContext: true`），bridge 内重试 1 次，回执 `contextDelivery: first_message`（重试仍失败 → `failed`）。
+- **送达失败闭环**：agent-api 收到 `contextDelivery: failed`（或回执超时缺省按 failed 处理）→ 在 `idling` 边沿把交接包写入 `SessionQueuedPrompt`（PENDING）由 #720 既有派发器补发（交接包不丢、会话不清理）；入队也失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED` 走启动失败口径清理。`acp:start` 本身失败（进程/协商/Agent 拒绝）→ 既有启动失败口径（删档 + `removed` + endpoint 吊销）。
 - **消息呈现**：路径 B 的首条消息前端渲染为折叠「交接上下文」卡片（不按普通用户消息渲染，沿用 `metadata` 标记区分内部片段的既有先例）。
-- **留痕**：新会话插入系统 `notice`（info）：「接力自 <源会话标题>（策略 / 注入路径）」，与 #721 回滚留痕同形态。
+- **留痕**：新会话插入系统 `notice`（info）：「接力自 <源会话标题>（策略 / 实际注入形态 `contextDelivery`）」，与 #721 回滚留痕同形态。
 
 ### 5.3 守卫矩阵（交接前置检查）
 
@@ -318,7 +334,7 @@ sequenceDiagram
 |---|---|---|---|
 | G1 | 归属 | `findById` `actorFilter(userId)` | `Session not found` |
 | G2 | 只读六场景 | `resolveSessionReadOnlyReason`（六场景全量，`WORKGROUP_MEMBER_FAILED` 亦拒绝——交接不属其放行例外） | 逐字 `session is ended` |
-| G3 | 源上下文就绪 | `status ∉ {creating, connecting}`、`worktreePath ?? cwd` 非空、且非工作流节点会话 / 工作组角色会话 | `HANDOFF_SOURCE_UNAVAILABLE` / `HANDOFF_SOURCE_UNSUPPORTED` |
+| G3 | 源上下文就绪 | `status ∉ {creating, connecting}`、存在可接力工作目录（`worktreePath` 或 `cwd` 非空）、且非工作流节点会话 / 工作组角色会话 | `HANDOFF_SOURCE_UNAVAILABLE` / `HANDOFF_SOURCE_UNSUPPORTED` |
 | G4 | 目标 Harness 可用 | 控制器 `acpCapabilities` 中 `targetAcpServerType.available = true`；云会话叠加 CloudHost `status=RUNNING ∧ targetAcpServerType ∈ harnessTypes`（允许集 = `cloudhosts.harnessTypes` ∪ 最新 `cloudcontainers.harnessTypes` 运行期补装，`HarnessType → AcpServerType` 映射，复用 createSession A-11 校验） | `HANDOFF_TARGET_UNAVAILABLE` |
 | G5 | 入参边界 | `recentTurnsCount ∈ 1..20`、`customNote` ≤ 2,000 字符、枚举合法 | `BAD_USER_INPUT` |
 
@@ -330,8 +346,8 @@ sequenceDiagram
 | 失败点 | 清理动作 |
 |---|---|
 | MCP endpoint 签发失败 | 删档 + 报错（与 fork 同口径） |
-| `acp:start` 下发失败 / 超时 / Agent 拒绝 `systemPrompt` | 删档 + `removed` 事件 + 吊销 MCP endpoint（启动失败口径） |
-| 路径 B 首条消息发送失败且入队失败 | 同上（`HANDOFF_CONTEXT_DELIVERY_FAILED`） |
+| `acp:start` 下发失败 / 超时 / 进程或协商失败 / Agent 拒绝注入 | 删档 + `removed` 事件 + 吊销 MCP endpoint（启动失败口径；controller-api `cleanupFailedSession` 既有兜底） |
+| 交接包送达失败闭环穷尽（bridge 重试后 `contextDelivery: failed`，`idling` 边沿入待发队列也失败） | 同上（`HANDOFF_CONTEXT_DELIVERY_FAILED`）；入队成功则不清理（待发队列补发，交接包不丢） |
 
 任何失败路径**不留脏会话文档**（验收硬要求）；源会话零写入（只读引用），交接中止对源会话无影响。
 
@@ -340,7 +356,7 @@ sequenceDiagram
 | 交互 | 口径 |
 |---|---|
 | 交接入口 | `SessionHeader` 溢出菜单中与「分叉会话」（`overflow-fork`）**并列**新增「交接到其他 Agent」（`overflow-handoff`）；只读会话与工作流节点会话不挂载（fork 同款 `readOnly || isWorkflowNodeSession` 口径）；提交中禁用防重 |
-| 交接弹窗 | 新增 `HandoffSessionDialog`（复用 `NewSessionDialog` 的 Harness/Mode/Model 选择模式）：目标 Harness 下拉**仅列 `available: true` 项**、Mode/Model 可选（`acpServerOptions`，缺省继承源会话当前值）、上下文策略单选（摘要 / 最近轮次 / 混合，默认混合）、`includeGitDiff` 开关（默认开）、`customNote` 多行输入（≤2,000 字符计数提示）；「确认交接」「取消」 |
+| 交接弹窗 | 新增 `HandoffSessionDialog`（复用 `NewSessionDialog` 的 Harness/Mode/Model 选择模式）：目标 Harness 下拉**仅列 `available: true` 项**、Mode/Model 可选（`acpServerOptions`；缺省口径见 D14：同 Harness 才沿用当前值、跨 Harness 默认目标默认）、上下文策略单选（摘要 / 最近轮次 / 混合，默认混合）、`includeGitDiff` 开关（默认开）、`customNote` 多行输入（≤2,000 字符计数提示）；「确认交接」「取消」 |
 | 提交后 | 自动跳转新会话（沿用新建会话跳转链路）；失败 Toast 呈现错误码对应文案（目标不可用时刷新可选项） |
 | 接力徽章 | 新会话顶部与「分叉自 …」（`session-forked-from`）同款新增「接力自 <源标题>」（`session-handed-off-from`）；源会话不可读降级「接力自 会话」；点击回跳源会话 |
 | 降级首条消息 | 时间线渲染为折叠「交接上下文」卡片（默认折叠、点击展开），不按普通用户消息渲染 |
@@ -363,7 +379,10 @@ sequenceDiagram
 | D9 | 标题与徽章 | 「接力自 <源标题>」 | 以目标 Harness 命名 | **A** | 与「分叉自 <源标题>」口径一致，血缘可读性优先 |
 | D10 | 交接包持久化 | 不持久化（即用即弃） | 落库存档 | **A** | 内容全部来自既有事实源，落库产生第二事实源与同步负担；审计由血缘字段 + `notice` 留痕承载 |
 | D11 | 同类型目标 | 允许（`targetAcpServerType` 可与源相同） | 强制跨类型 | **A** | 「同 Harness 干净上下文重启」是合理场景；入口文案仍为「交接到其他 Agent」，不制造额外限制 |
-| D12 | Git 摘要来源 | 优先复用 P0-3 服务层，未就绪时 `git:status` 命令族最小扩展 | 自建独立 RPC / 阻塞等待 P0-3 | **A** | #718 明确「P0-3 的 Git 状态/Diff 能力直接支撑 P1-6」；同命令族扩展避免双实现与阻塞 |
+| D12 | Git 摘要来源 | **逐字复用 #722（PR #735）落定的 `git:status` 增强回执 / `sessionGitStatus`** | 自建 `git:status` 载荷扩展 / 独立 RPC | **A**（评审阻塞项修正） | #718 明确「P0-3 的 Git 状态/Diff 能力直接支撑 P1-6」；#722 契约已落定（`currentBranch` / ahead-behind / staged-unstaged-untracked 含 `GitFileEntry.additions/deletions`），同事件双形态字段会造成永久漂移，本提案**零扩展** |
+| D13 | 注入形态裁决点 | **bridge 侧按 `initialize` 实际能力裁决 + `acp:start:result.contextDelivery` 回执闭环**（交接包随 `acp:start` 载荷 `context.handoffPack` 透传；送达失败由 agent-api 在 `idling` 边沿入待发队列补发） | agent-api 下发前预判能力位 / 同步等待 `idling` 后发首条消息 | **A**（评审阻塞项） | `AcpCapability` 不含 `session.systemPrompt` 能力位（实际能力只有 `initialize` 后已知）；`acp:start` fire-and-forget 且 bridge 对未声明能力静默丢弃 `systemPrompt`——预判会静默丢交接包。与 #721 `acp:rebuild` 双路径先例同构，回执字段使送达结果可观测、可兜底 |
+| D14 | Mode/Model 缺省继承 | 仅 `targetAcpServerType === source.acpServerType` 时缺省继承源 `currentModeId`/`currentModelId`；跨 Harness 缺省 `null`（目标默认） | 一律缺省继承源会话当前值 | **A**（评审高优项） | 异构 Harness 的 `modeId`/`modelId` 命名体系不互通，盲目透传异构 ID 可能导致初始化或切换报错（`acp:start` 载荷会直接透传） |
+| D15 | 工作区形态保真 | `existingWorktreePath` 仅源 `worktreePath` 非空时传入（继承 `worktreeBranch`）；非 Worktree 源仅传 `cwd` | `existingWorktreePath = worktreePath ?? cwd` | **A**（评审阻塞项） | `createSession` 收到 `existingWorktreePath` 即写 `Session.worktreePath`，把 `cwd` 当 worktree 传会误标 Worktree 身份，破坏删除清理与共享仓库判定 |
 
 ### 6.2 依赖与约束
 
@@ -372,13 +391,13 @@ sequenceDiagram
 | 依赖 | #683 会话体验增强 | `CreateSessionInput.systemPrompt`（能力门控注入）、`existingWorktreePath`、`Compaction` 快照、`forkSession` 编排模板（MCP 重签发 / 失败零残留） |
 | 依赖 | #720 待发队列 | 降级首条消息的持久化补发兜底（`SessionQueuedPrompt` + 派发器） |
 | 依赖 | #721 轮次快照与回滚 | `checkpoint-context.ts` 上下文装配原语；`acp:rebuild` 的「注入双路径」口径先例 |
-| 依赖 | #718 P0-3 = Issue #722（Git 变更总览与一键交付） | `sessionGitStatus` / diff stat 摘要能力（尚未落地）；未就绪时按 D12 以 `git:status` 命令族最小扩展兜底（控制器侧复用 `checkpoint-handler` Git 差异原语），#722 落地后收敛复用 |
-| 依赖 | 平台模型网关 | 增量摘要生成需新增「平台侧代调模型网关」客户端（agent-api 内首个补全调用方；可复用 `billing-client.createSessionApiKey` 签发的 `zag_sk_` 会话级 Key 与 `gateway-provider-assembly` 的网关 base URL / `openai-completions` 口径，鉴权/计费沿用 70-模型网关口径）；**与 P0-3（#722）`generateSessionCommitMessage` 共用同一客户端抽象**，落地时抽共享模块避免双实现 |
+| 依赖 | #718 P0-3 = Issue #722（Git 变更总览与一键交付，契约已由 PR #735 落定） | `git:status` 增强回执与 `sessionGitStatus` 派生读模型（`currentBranch` / ahead-behind / staged-unstaged-untracked 含 `additions/deletions`）；交接第 5 节**逐字复用、零扩展**（D12） |
+| 依赖 | 平台模型网关 | 增量摘要生成需新增「平台侧代调模型网关」客户端（agent-api 内首个补全调用方；复用 `billing-client.createSessionApiKey` / `revokeApiKeyById` 与 `gateway-provider-assembly` 的网关 base URL / `openai-completions` 口径，鉴权/计费沿用 70-模型网关口径）；**与 #722 `generateSessionCommitMessage` 共用同一客户端抽象**（模型选型回退链 / `BillingApiKey` 即用即销 / 402 口径），落地时抽共享模块避免双实现 |
 | 约束 | 交接包 24,000 字符硬预算 | 超限按 §5.1 确定性裁剪，禁止无界扫描历史消息 |
-| 约束 | 源会话只读引用 | 交接全程零写入源会话（不改状态、不改消息、不关闭） |
-| 约束 | 同执行侧同 Worktree | 不跨控制器/跨云电脑；目标 Harness 须在源会话控制器可用（云会话叠加 `CloudHost.harnessTypes`） |
+| 约束 | 源会话只读引用 | 交接全程零写入源会话（不改状态、不改消息、不关闭）；历史读取排除 `reverted: true` |
+| 约束 | 同执行侧同工作区 | 不跨控制器/跨云电脑；目标 Harness 须在源会话控制器可用（云会话叠加 `CloudHost.harnessTypes`）；工作区形态保真（Worktree / 非 Worktree 不互串，§5.2） |
 | 约束 | 日志红线 | 交接包内容与 `customNote` 不进日志（只记长度/截断标志）；沿用 `contracts/observability.md` 脱敏名单 |
-| 约束 | 能力矩阵零扩展 | 不新增能力位（`session.systemPrompt` 既有门控覆盖注入路径判定） |
+| 约束 | 能力矩阵零扩展 | 不新增能力位（注入形态经 bridge 既有 `session.systemPrompt` 门控裁决 + `acp:start` / `acp:start:result` 载荷 additive 增量承载） |
 
 ## 7. 非功能需求
 
@@ -394,13 +413,14 @@ sequenceDiagram
 - 归属 `actorFilter` + 只读六场景 + 租户/工作区逐字继承（§3.5）；不产生越权可见的新数据面。
 - MCP endpoint 重新签发（token 与新 sessionId 绑定），不复用源会话 token；会话删除级联吊销不变。
 - 摘要调用内容不出平台模型网关边界（沿用网关鉴权/计费与脱敏口径）；`customNote` 与交接包内容不进日志、不进错误消息。
+- **`BillingApiKey` 即用即销**：摘要调用的会话级 Key 按次临时铸造、`finally` `revokeApiKeyById` 回收（成功/失败/超时都回收），源会话已 `ended` 或交接中途失败不残留 24h 活跃 Key（与 #722 同口径）。
 - Git 摘要为只读探测（`git:status` / diff stat），不触碰暂存区 / HEAD / 工作区（与 #721 零污染口径一致）。
 
 ### 7.3 可观测性
 
 - `logger.child({ component: 'session-handoff' })`；沿用字段字典（`sessionId` / `controllerId` / `userId` / `tenantId` / `workspaceId` 经 `runWithLogContext` 注入）。
 - 关键事件（变量进字段、msg 固定短语）：
-  - `info`：`handoff.created`（`sourceSessionId` / `targetAcpServerType` / `strategy` / `injectionPath: systemPrompt | first_message` / `packChars` / `truncated` / `durationMs`），一次交接至多一条；
+  - `info`：`handoff.created`（`sourceSessionId` / `targetAcpServerType` / `strategy` / `contextDelivery: system_prompt | first_message` / `packChars` / `truncated` / `durationMs`），一次交接至多一条；
   - `warn`：单节装配降级（`section` / `reason`）、摘要降级、降级消息回退入队；
   - `error`：编排失败（`err` 字段 + `stage`）。
 - Tracing：一次交接一个根 span（`session.handoff`），装配与摘要调用为子 span；高频消息链路不逐条开 span（沿用既有口径）。
@@ -409,18 +429,19 @@ sequenceDiagram
 
 ```
 contracts/
-└── agent-session.graphql            # §3.1 增量（Session.handedOffFromSessionId / 枚举 / 入参 / Mutation）
+├── agent-session.graphql            # §3.1 增量（Session.handedOffFromSessionId / 枚举 / 入参 / Mutation）
+└── agent-session-websocket.md       # §3.2 增量（acp:start 载荷 context.handoffPack / acp:start:result 回执 contextDelivery）
 servers/agent-api/src/
 ├── services/
-│   ├── session-handoff.ts           # 交接包装配 + 编排 + 守卫 + 清理（新增）
+│   ├── session-handoff.ts           # 交接包装配 + 编排 + 守卫 + 送达闭环 + 清理（新增）
 │   ├── checkpoint-context.ts        # 装配原语复用（#721）
-│   ├── session.ts                   # 建档/拉起编排复用（fork 模板）
-│   ├── session-queue.ts             # 降级补发兜底（#720，复用）
-│   └── model-summary-client.ts      # 平台侧代调模型网关客户端（与 P0-3 共享抽象）
+│   ├── session.ts                   # 建档/拉起编排复用（fork 模板；工作区形态保真）
+│   ├── session-queue.ts             # idling 边沿补发兜底（#720，复用）
+│   └── model-summary-client.ts      # 平台侧代调模型网关客户端（与 #722 共享抽象：选型回退链 / Key 即用即销 / 402）
 ├── graphql/resolvers/session.ts     # handoffSession + Session.handedOffFromSessionId
 └── models/session.ts                # 字段 + 稀疏部分索引
-servers/controller-api/src/          # git:status 载荷扩展（P0-3 未就绪时的最小兜底）
-packages/agent-controller/src/       # git-handler status/diff stat（同上，P0-3 落地后收敛）
+packages/agent-controller/src/acp/   # bridge 注入形态裁决（supportsSystemPrompt 门控双路径）+ contextDelivery 回执
+servers/controller-api/src/          # 零改动（git:status 增强回执直接复用 #722 落定契约与服务层）
 apps/agent-web/src/
 ├── components/session/
 │   ├── SessionHeader.tsx            # 交接入口 + 「接力自 …」徽章
@@ -433,19 +454,20 @@ docs/knowledges/domain/              # §头部「领域模型影响」清单
 
 > 行为维度清单（非测试矩阵）；用例拆分、编号与实现由下游「实现方案」节点按 TDD 展开。
 
-- **装配**：五节汇聚完整性；裁剪优先级顺序（先裁 Git 清单 → 历史摘要 → 最旧轮次 → 计划条目 → 备注）与保底轮次；`strategy` 三档差异（`RECENT_TURNS` 不触发模型调用）；`includeGitDiff=false` 跳过；Compaction 复用与增量摘要；摘要降级为关键轮次提取；非 Git / RPC 超时静默跳过。
-- **拉起与注入**：能力位命中走 `systemPrompt`；未命中降级首条消息（`metadata.handoffContext`）；发送失败回退待发队列补发；失败原子清理（删档 + removed + endpoint 吊销）；血缘字段、标题「接力自 …」、工作区/MCP/Mode/Model 继承；不透传源 `systemPrompt`。
+- **装配**：五节汇聚完整性；**消息读取过滤 `reverted: true`（#721 已回滚消息绝不入包）**；裁剪优先级顺序（先裁 Git 清单 → 历史摘要 → 最旧轮次 → 计划条目 → 备注）与保底轮次；`strategy` 三档差异（`RECENT_TURNS` 不触发模型调用）；`includeGitDiff=false` 跳过；Compaction 复用与增量摘要；摘要降级为关键轮次提取（含**模型选型回退链逐级断言**、**`BillingApiKey` `finally` 即用即销断言**、**402 静默降级不阻断**）；Git 摘要逐字对齐 #722 `git:status` 增强回执（`currentBranch` / ahead-behind / 三组 `GitFileEntry`），非 Git / RPC 超时静默跳过。
+- **拉起与注入**：**注入形态由 bridge 按 `initialize` 实际能力裁决**——能力命中走 `systemPrompt`、未命中降级首条消息（`metadata.handoffContext`），回执 `contextDelivery` 三态断言；`contextDelivery: failed`（含回执超时）在 `idling` 边沿回退待发队列补发、入队也失败才清理；失败原子清理（删档 + removed + endpoint 吊销）；血缘字段、标题「接力自 …」；**工作区形态保真**（源 `worktreePath` 非空才传 `existingWorktreePath` 并继承 `worktreeBranch`，非 Worktree 源仅传 `cwd`、新会话 `worktreePath` 保持 null）；**Mode/Model 缺省按同类型门控**（同 Harness 继承、跨 Harness 缺省 null）；不透传源 `systemPrompt`。
 - **守卫**：目标 Harness 不可用（控制器 `available` / 云 `harnessTypes` 双场景）、只读六场景逐字文案、源 `creating`/无目录/工作流节点会话与工作组角色会话拦截、入参边界。
-- **前端**：交接弹窗（可用项过滤、策略切换、备注计数、提交防重、失败刷新可选项）；接力徽章回跳与源不可读降级；折叠「交接上下文」卡片；L2 browser 层窄视口无横向溢出断言。
-- **层级落点**：API 集成（`tests/api`）承载装配/守卫/清理行为；前端 L2 unit + browser；E2E（`tests/e2e`）≤ 2 条黄金路径（跨 Harness 交接全链路、降级注入路径）。
+- **前端**：交接弹窗（可用项过滤、策略切换、Mode/Model 缺省口径、备注计数、提交防重、失败刷新可选项）；接力徽章回跳与源不可读降级；折叠「交接上下文」卡片；L2 browser 层窄视口无横向溢出断言。
+- **层级落点**：API 集成（`tests/api`，沿用 `session-fork-title-system-prompt.test.ts` 同族风格）承载装配/守卫/清理行为；agent-gear bridge 双路径与 `contextDelivery` 回执（wire 级假 harness 覆盖能力声明/未声明两形态）；前端 L2 unit + browser；E2E（`tests/e2e`）≤ 2 条黄金路径（跨 Harness 交接全链路、降级注入路径）。
 
 ## 10. 验收标准
 
-- [ ] 任意两个可用 `AcpServerType` 可在同一 Worktree 上无缝交接，源会话保持完好只读引用；
-- [ ] 交接包正确汇聚 `SessionPlan`、`Compaction` / 增量摘要、最近轮次与 Git 变更摘要，24,000 字符预算内不超长不报错，裁剪优先级确定可测；
-- [ ] 目标 Harness 不支持 `systemPrompt` 时自动降级为首条上下文提示词（失败回退待发队列补发），流程不中断；
+- [ ] 任意两个可用 `AcpServerType` 可在同一工作区无缝交接（Worktree / 非 Worktree 形态各自保真），源会话保持完好只读引用；
+- [ ] 交接包正确汇聚 `SessionPlan`、`Compaction` / 增量摘要、最近轮次与 Git 变更摘要（逐字对齐 #722 `git:status` 增强回执），24,000 字符预算内不超长不报错，裁剪优先级确定可测；已回滚（`reverted`）消息不入包；
+- [ ] 目标 Harness 不支持 `systemPrompt` 时由 bridge 裁决自动降级为首条上下文提示词并以 `contextDelivery` 回执闭环（送达失败 `idling` 边沿待发队列补发），流程不中断、不静默丢包；
 - [ ] 新会话记录 `handedOffFromSessionId`，UI「接力自 <源会话标题>」徽章一键回跳；任何失败路径无残留会话文档；
 - [ ] 目标 Harness 不可用（含云 `harnessTypes`）与只读六场景被正确拦截并给出清晰提示；
+- [ ] 增量摘要的模型网关调用满足模型选型回退链、`BillingApiKey` 即用即销（`finally` revoke）与 402 静默降级口径；
 - [ ] 技术方案评审通过、Contract 评审通过、领域模型已同步更新（`docs/knowledges/domain`）；
 - [ ] 后续由下游「实现方案」承接：任务拆解、测试矩阵、上线单与代码级实现（本节点不展开）。
 
@@ -453,7 +475,7 @@ docs/knowledges/domain/              # §头部「领域模型影响」清单
 
 - [Issue #726：[P1-6] 跨 Harness 会话接力（Portable Handoff）](https://github.com/Deliay/z-agent-gear/issues/726) / [父方案 #718](https://github.com/Deliay/z-agent-gear/issues/718)
 - PRD：`docs/product/draft/20261209-portable-handoff.md`
-- 关联提案：`docs/engineering/proposals/20261205-feat-acp-session-experience.md`（#683 Fork / systemPrompt / Compaction）、`docs/engineering/proposals/20261207-feat-prompt-queue-steering.md`（#720 待发队列）、`docs/engineering/proposals/20261208-feat-git-checkpoint-revert.md`（#721 上下文装配原语与注入双路径）
+- 关联提案：`docs/engineering/proposals/20261205-feat-acp-session-experience.md`（#683 Fork / systemPrompt / Compaction）、`docs/engineering/proposals/20261207-feat-prompt-queue-steering.md`（#720 待发队列）、`docs/engineering/proposals/20261208-feat-git-checkpoint-revert.md`（#721 上下文装配原语与注入双路径）、`docs/engineering/proposals/20261209-feat-git-changes-delivery.md`（#722 / PR #735：`git:status` 增强回执、`sessionGitStatus`、模型网关客户端「选型回退链 / `BillingApiKey` 即用即销 / 402」口径，本提案逐字复用）
 - 契约：`contracts/agent-session.graphql`、`contracts/agent-session-websocket.md`、`contracts/observability.md`
 - 领域模型：`docs/knowledges/domain/50-会话与交互/{00-上下文概览,01-聚合与实体}.md`、`01-通用语言-术语表.md`、`02-上下文地图.md`
 - 规范：`docs/engineering/{common-rules,backend-rules,frontend-rules,ui-ux-standards}.md`
