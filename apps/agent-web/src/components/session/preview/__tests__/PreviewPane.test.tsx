@@ -31,6 +31,9 @@ vi.mock('../HtmlPreview', () => ({
 vi.mock('../MarkdownPreview', () => ({
   MarkdownPreview: (props: { filePath?: string }) => <div data-testid="mock-md-preview">{props.filePath}</div>,
 }));
+vi.mock('../GitChangesPanel', () => ({
+  default: (props: { sessionId: string }) => <div data-testid="mock-git-panel">{props.sessionId}</div>,
+}));
 
 import { PreviewPane } from '../PreviewPane';
 import { getPreviewStore, destroyPreviewStore } from '../../../../stores/preview';
@@ -105,6 +108,15 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     expect(wrapper.className).toContain('min-h-0');
   });
 
+  it('Git 变更 tab：标签文案「Git 变更」并懒加载面板', async () => {
+    getPreviewStore('pane-sess').openGit();
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+
+    expect(screen.getByTestId('preview-tab')).toHaveTextContent('Git 变更');
+    expect(screen.getByTestId('preview-tab').getAttribute('data-tab-kind')).toBe('git');
+    expect(await screen.findByTestId('mock-git-panel')).toHaveTextContent('pane-sess');
+  });
+
   it('T-D04: 真实 read tool call 驱动文件预览 Tab（+ Review 变更审查 Tab），无数据保持空态', () => {
     const store = getPreviewStore('pane-sess');
     // 真实链路：useLiveFileTracking 的 extractLiveEvents → openFile
@@ -167,5 +179,45 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
 
     expect(screen.getByTestId('preview-skeleton')).toBeTruthy();
     expect(screen.queryByTestId('preview-error')).toBeNull();
+  });
+
+  it('终端 Tab 分流：注入 terminalAccess 渲染 InteractiveTerminalPanel，非激活 Tab 仅隐藏（连接不断）', async () => {
+    const store = getPreviewStore('pane-sess');
+    store.openTerminal('sess:pty-1');
+    store.openTerminal('sess:pty-2');
+    const onRequestToken = vi.fn().mockResolvedValue(null);
+
+    render(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        terminalAccess={(ptyId) => ({
+          token: `tk-${ptyId}`,
+          endpoint: 'http://controller.local',
+          cwd: '/ws',
+          onRequestToken,
+        })}
+        renderTerminal={(ptyId, access) => (
+          <div data-testid="mock-interactive-terminal" data-pty-id={ptyId} data-token={access.token} />
+        )}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getAllByTestId('mock-interactive-terminal')).toHaveLength(2));
+    const wrappers = screen.getAllByTestId('preview-terminal-tab');
+    expect(wrappers[0].className).toContain('hidden');
+    expect(wrappers[1].className).not.toContain('hidden');
+    expect(screen.getAllByTestId('mock-interactive-terminal')[0].getAttribute('data-token')).toBe('tk-sess:pty-1');
+    // 终端 Tab 不渲染文件状态栏
+    expect(screen.queryByTestId('preview-status-bar')).toBeNull();
+    expect(screen.getByTestId('preview-tab-bar').textContent).toContain('终端 1');
+    expect(screen.getByTestId('preview-tab-bar').textContent).toContain('终端 2');
+  });
+
+  it('终端 Tab 缺少访问凭据时展示失效提示（不渲染面板）', async () => {
+    getPreviewStore('pane-sess').openTerminal('sess:pty-1');
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+    expect(await screen.findByTestId('preview-terminal-unavailable')).toBeTruthy();
+    expect(screen.queryByTestId('mock-interactive-terminal')).toBeNull();
   });
 });

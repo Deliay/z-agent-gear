@@ -68,4 +68,63 @@ describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
     expect(screen.queryByTestId('preview-tab-bar')).toBeNull();
     cleanup();
   });
+
+  it('终端 Tab 使用序号标题，关闭按钮 aria-label 带上文（可访问性返工）', () => {
+    const terminalTabs: PreviewTab[] = [
+      { id: 'term-1', kind: 'terminal', ptyId: 's:1', title: '终端 1' },
+    ];
+    render(
+      <PreviewTabBar tabs={terminalTabs} activeTabId="term-1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.getByText('终端 1')).toBeTruthy();
+    expect(screen.getByTestId('preview-tab-close')).toHaveAttribute('aria-label', '关闭终端 1');
+  });
+
+  it('新建终端入口仅在存在终端 Tab 时渲染，达到 2 个上限时 aria-disabled 且不回调', () => {
+    const onNewTerminal = vi.fn();
+    const terminalTabs: PreviewTab[] = [
+      { id: 'term-1', kind: 'terminal', ptyId: 's:1', title: '终端 1' },
+      { id: 'term-2', kind: 'terminal', ptyId: 's:2', title: '终端 2' },
+    ];
+    render(
+      <PreviewTabBar
+        tabs={terminalTabs}
+        activeTabId="term-1"
+        reviewStatuses={{}}
+        onActivate={vi.fn()}
+        onClose={vi.fn()}
+        onNewTerminal={onNewTerminal}
+        terminalLimitReached
+      />,
+    );
+    const button = screen.getByTestId('preview-new-terminal');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAttribute('title', '当前会话最多同时开启 2 个终端');
+    fireEvent.click(button);
+    expect(onNewTerminal).not.toHaveBeenCalled();
+  });
+
+  it('未达上限时点击新建终端触发回调', () => {
+    const onNewTerminal = vi.fn();
+    const terminalTabs: PreviewTab[] = [{ id: 'term-1', kind: 'terminal', ptyId: 's:1', title: '终端 1' }];
+    render(
+      <PreviewTabBar
+        tabs={terminalTabs}
+        activeTabId="term-1"
+        reviewStatuses={{}}
+        onActivate={vi.fn()}
+        onClose={vi.fn()}
+        onNewTerminal={onNewTerminal}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('preview-new-terminal'));
+    expect(onNewTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('无终端 Tab 时不渲染新建终端入口', () => {
+    render(
+      <PreviewTabBar tabs={tabs} activeTabId="t1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} onNewTerminal={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('preview-new-terminal')).toBeNull();
+  });
 });

@@ -11,6 +11,7 @@ import {
   GET_SESSION_MESSAGES,
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
+  SESSION_GIT_STATUS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -34,6 +35,7 @@ import {
   DISPATCH_QUEUED_PROMPT,
   REVERT_SESSION_TO_CHECKPOINT,
   UNDO_CHECKPOINT_REVERT,
+  CREATE_SESSION_PTY_TOKEN,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -66,10 +68,13 @@ import type {
   DispatchQueuedPromptMutation,
   RevertSessionToCheckpointMutation,
   UndoCheckpointRevertMutation,
+  SessionPtyTokenData,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
+import { gitGraphQLErrorMessage } from '../../lib/git-error-messages';
+import { isGitWriteDisabled } from '../../lib/git-write-policy';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
@@ -92,9 +97,10 @@ import { getSplitMode, setSplitMode, type SplitMode } from '../../lib/split-pref
 import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
+import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
-import type { CheckpointRevertMode } from '../../graphql/generated/operations';
+import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
@@ -364,6 +370,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   // destroyPreviewStore 注销旧实例，若 ref 仍指向旧实例，实况跟随写入的 tab 不会出现在
   // PreviewPane 重新取到的 store 上（右侧恒为「暂无预览内容」）。按 id 每次解析（Map 查找）。
   const previewStore = getPreviewStore(id);
+  // 交互式终端：每个 Tab 独立的令牌（一连接一令牌一 ptyId，令牌不落 tab 状态）
+  const [openingTerminal, setOpeningTerminal] = useState(false);
+  const [terminalTabCount, setTerminalTabCount] = useState(0);
+  const terminalTokensRef = useRef<Record<string, SessionPtyTokenData>>({});
 
   // 批注回传 → 提示词片段区（来源徽标 origin）
   const handleAnnotation = useCallback((batch: AnnotationBatch) => {
@@ -393,6 +403,32 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       },
     } as never,
   );
+
+  // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
+  // loading 判断统一用 `loading && !data`，避免轮询卸载面板与输入。
+  const {
+    data: gitStatusData,
+    loading: gitStatusLoading,
+    error: gitStatusQueryError,
+    refetch: refetchGitStatus,
+  } = useQuery<SessionGitStatusQuery>(SESSION_GIT_STATUS, {
+    variables: { sessionId: id },
+    pollInterval: 30000,
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  });
+  const gitStatus = gitStatusData?.sessionGitStatus ?? null;
+  const gitStatusError = gitStatusQueryError ? gitGraphQLErrorMessage(gitStatusQueryError) : null;
+
+  // 窗口聚焦刷新（30s 轮询之外的即时收敛；不在隐藏态请求）
+  useEffect(() => {
+    const onFocus = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (refetchGitStatus) void refetchGitStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refetchGitStatus]);
   useUserEventStream({
     enabled: true,
     onSessionInteraction: (event: SessionInteractionEventPayload) => {
@@ -407,24 +443,41 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     },
   });
 
-  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review 标签后回退 chat
+  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
   const [tempSplit, setTempSplit] = useState(false);
-  const [hasReviewTab, setHasReviewTab] = useState(false);
+  const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
     const store = getPreviewStore(id);
-    setHasReviewTab(store.getSnapshot().tabs.some((tab) => tab.kind === 'review'));
+    const hasTransientTab = (): boolean =>
+      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git');
+    setHasPreviewTab(hasTransientTab());
     return store.subscribe(() => {
-      setHasReviewTab(store.getSnapshot().tabs.some((tab) => tab.kind === 'review'));
+      setHasPreviewTab(hasTransientTab());
     });
   }, [id]);
 
+  // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
-    if (tempSplit && !hasReviewTab) {
+    const store = getPreviewStore(id);
+    const read = (): void => {
+      const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
+      setTerminalTabCount(terminalTabs.length);
+      const livePtyIds = new Set(terminalTabs.map((tab) => tab.ptyId));
+      for (const ptyId of Object.keys(terminalTokensRef.current)) {
+        if (!livePtyIds.has(ptyId)) delete terminalTokensRef.current[ptyId];
+      }
+    };
+    read();
+    return store.subscribe(read);
+  }, [id]);
+
+  useEffect(() => {
+    if (tempSplit && !hasPreviewTab && terminalTabCount === 0) {
       setTempSplit(false);
       setSplitModeState('chat');
       setLive(false);
     }
-  }, [tempSplit, hasReviewTab]);
+  }, [tempSplit, hasPreviewTab, terminalTabCount]);
 
   // 宽度门控：不足 1024px 隐藏「左右分栏」入口（偏好不改写）
   useEffect(() => {
@@ -468,6 +521,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     // 切回 chat 关闭
     setLive(mode !== 'chat');
   }, [id]);
+
+  // 「Git 变更」入口：幂等打开/激活单例页签；chat 时按宽度临时分屏（不写偏好）
+  const handleOpenGitChanges = useCallback(() => {
+    getPreviewStore(id).openGit();
+    if (splitMode === 'chat') {
+      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+      setTempSplit(true);
+    }
+  }, [id, splitMode, wideEnoughForHorizontal]);
 
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
@@ -579,9 +641,79 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [updateQueuedPrompt] = useMutation<UpdateQueuedPromptMutation>(UPDATE_QUEUED_PROMPT);
   const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
   const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
+  const [createSessionPtyToken] = useMutation<CreateSessionPtyTokenMutation>(CREATE_SESSION_PTY_TOKEN);
   const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
   const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
   const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
+
+  // 申请一次性终端令牌（每个终端 Tab 一次；重开/令牌失效自动补签复用同一入口）
+  const requestPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
+    try {
+      const { data } = await createSessionPtyToken({ variables: { sessionId: id } });
+      const payload = data?.createSessionPtyToken;
+      if (!payload) return null;
+      terminalTokensRef.current[payload.ptyId] = payload;
+      return payload;
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to create session pty token');
+      toast.error(ptyTokenErrorMessage(error));
+      return null;
+    }
+  }, [createSessionPtyToken, id]);
+
+  const handleNewTerminal = useCallback(async () => {
+    if (openingTerminal) return;
+    if (terminalTabCount >= 2) {
+      toast.error(PTY_ERROR_MESSAGES.PTY_LIMIT_SESSION);
+      return;
+    }
+    setOpeningTerminal(true);
+    try {
+      const payload = await requestPtyToken();
+      if (!payload) return;
+      getPreviewStore(id).openTerminal(payload.ptyId);
+      // chat 态打开终端按宽度临时分屏（不写偏好），与 Review 深链同口径
+      if (getSplitMode(id) === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+    } finally {
+      setOpeningTerminal(false);
+    }
+  }, [id, openingTerminal, requestPtyToken, terminalTabCount, wideEnoughForHorizontal]);
+
+  /**
+   * 会话头部「终端」入口：已有终端 Tab 时仅激活复用（不新建、不重复申请令牌）；
+   * 仅当尚无终端时创建第一个。多终端新建由 Tab 栏「+」入口承担（上限 2）。
+   */
+  const handleOpenTerminal = useCallback(async () => {
+    const store = getPreviewStore(id);
+    const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
+    if (terminalTabs.length > 0) {
+      const active = terminalTabs.find((tab) => tab.id === store.getSnapshot().activeTabId) ?? terminalTabs[terminalTabs.length - 1];
+      store.setActive(active.id);
+      if (getSplitMode(id) === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+      return;
+    }
+    await handleNewTerminal();
+  }, [handleNewTerminal, id, wideEnoughForHorizontal]);
+
+  const getTerminalAccess = useCallback(
+    (ptyId: string) => {
+      const access = terminalTokensRef.current[ptyId];
+      if (!access) return undefined;
+      return {
+        token: access.token,
+        endpoint: access.endpoint,
+        cwd: access.cwd,
+        onRequestToken: requestPtyToken,
+      };
+    },
+    [requestPtyToken],
+  );
 
   const handleSendMessage = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
     if (!id || parts.length === 0) return false;
@@ -1504,6 +1636,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       ? null
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
+  // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
+  const ptyAvailable = sessionData?.session?.ptyAvailable === true;
 
   if (sessionLoading && !sessionData) {
     return (
@@ -1733,6 +1867,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         live={live}
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
+        gitChanges={gitStatus}
+        onOpenGitChanges={handleOpenGitChanges}
+        ptyAvailable={ptyAvailable}
+        onOpenTerminal={handleOpenTerminal}
+        terminalOpening={openingTerminal}
       />
       <PendingElicitationBanner sessionId={id} />
       <HarnessLoginNudge
@@ -1829,16 +1968,35 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             />
           )}
         </div>
-        {effectiveSplitMode !== 'chat' && (
-          <div
-            className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
-              effectiveSplitMode === 'horizontal' ? 'border-l' : 'border-t'
-            }`}
-            data-testid="session-preview-column"
-          >
-            <PreviewPane sessionId={id} onAnnotation={handleAnnotation} reviewStatuses={reviewStatuses} />
-          </div>
-        )}
+        {/* 预览列常驻挂载（chat 态仅隐藏）：折叠分屏不得卸载终端/回收 PTY，展开即恢复 */}
+        <div
+          className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
+            effectiveSplitMode === 'chat'
+              ? 'hidden'
+              : effectiveSplitMode === 'horizontal'
+                ? 'border-l'
+                : 'border-t'
+          }`}
+          data-testid="session-preview-column"
+          data-collapsed={effectiveSplitMode === 'chat'}
+        >
+          <PreviewPane
+            sessionId={id}
+            onAnnotation={handleAnnotation}
+            reviewStatuses={reviewStatuses}
+            readOnly={isGitWriteDisabled(readOnly, status)}
+            gitStatus={gitStatus}
+            gitStatusLoading={gitStatusLoading && !gitStatus}
+            gitStatusError={gitStatusError}
+            onRefreshGitStatus={() => {
+              if (refetchGitStatus) void refetchGitStatus();
+            }}
+            terminalAccess={getTerminalAccess}
+            onNewTerminal={handleNewTerminal}
+            terminalLimitReached={terminalTabCount >= 2}
+            onTerminalPtyIdChange={(tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+          />
+        </div>
       </div>
       <SubagentDrilldownPanel
         sessionId={id}
