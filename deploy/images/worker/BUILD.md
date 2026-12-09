@@ -690,3 +690,25 @@ docker run --rm \
 
 > 自举失败不会重试/退避：挂载存储时以非零退出交给 K8s Job 失败语义（`backoffLimit` 与创建失败回滚由
 > cloud-controller 裁决），避免容器在残缺主目录上"假上线"。
+
+## node-pty（交互式 PTY 终端）自验（Issue #725）
+
+镜像保留 node-gyp 编译工具链（`python3 make g++`），entrypoint 的两处 `pnpm add -g` 均显式
+`--allow-build=node-pty` 放行依赖构建脚本（pnpm ≥10 默认拦截）。`node-pty` 在 agent-gear 中为
+`optionalDependencies`：编译/加载失败不阻塞控制器启动，仅 register 上报 `ptyAvailable: false`。
+
+```bash
+# 1) worker 用户下能加载 node-pty（缺失时命令应以非零退出，属预期降级）
+docker run --rm --entrypoint bash "$IMG" -lc \
+  'runuser -l worker -c "node -e \"import(&apos;node-pty&apos;).then(() => console.log(&apos;pty ok&apos;)).catch((e) => { console.error(e.message); process.exit(1); })\""'
+
+# 2) 注册上报 ptyAvailable: true（服务端日志/controllers 集合可核对）
+docker logs worker-keepalive 2>&1 | grep '"event":"registered"' | tail -1
+```
+
+验收：
+
+- [ ] 镜像构建成功，容器内 `python3 --version` / `make --version` / `g++ --version` 可用；
+- [ ] 两处 agent-gear 安装命令均包含 `--allow-build=node-pty`；
+- [ ] `import('node-pty')` 成功（或明确降级为 `ptyAvailable: false` 且控制器正常启动）；
+- [ ] controller-api 落库 `controllers.ptyAvailable=true`，`/pty` 可开启交互式终端。

@@ -58,7 +58,7 @@ RUN rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list \
 #    注意：这里**不装** nodejs/npm；Node.js / npm / pnpm / agent-gear 统一由 entrypoint 启动时安装。
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg git gh procps sudo \
+      ca-certificates curl gnupg git gh procps sudo python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
 
 # 2.1) 可选：写入 .NET 10 的 Microsoft feed 代理源（供运行时工作负载使用）。

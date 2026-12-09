@@ -33,6 +33,7 @@
 | Server → Controller | `unregistered` | 注销成功确认 |
 | Server → Controller | `shutdown` | 服务器强制断开连接 |
 | Server → Controller | `acp:reconcile` | 重连后下发权威存活 sessionId 列表 |
+| 双向 | `pty:*` | 交互式 PTY 定向中继（`pty:open` / `pty:data` / `pty:resize` / `pty:close` / `pty:started` / `pty:exit` / `pty:error`；详见 `contracts/pty-websocket.md` §3） |
 
 ### 2.2 `register`（Controller → Server）
 
@@ -47,6 +48,7 @@
 | `version` | `string` | 是 | 控制器 semver 版本号（如 `1.2.3`） |
 | `homeDir` | `string` | 否 | 控制器本机 `os.homedir()`（用于 `~` 展开与路径归属校验；旧版本控制器可不上报） |
 | `platform` | `string` | 否 | 控制器本机 `os.platform()`（`linux`/`darwin`/`win32`，用于路径归一化比较；旧版本控制器可不上报） |
+| `ptyAvailable` | `boolean` | 否 | 交互式 PTY 终端能力（agent-gear 动态 import `node-pty` 探测结果；严格布尔归一化写入 `controllers.ptyAvailable`，未上报/旧版本缺省 false） |
 
 > 注：`homeDir`/`platform` 为可选字段，旧版本控制器不上报时服务端按字段缺失处理，不破坏既有握手。GraphQL 契约（`CreateSessionInput.existingWorktreePath`、错误码 `BAD_USER_INPUT`）不变。
 >
@@ -93,7 +95,19 @@
 
 **服务端行为：** 刷新 session TTL。
 
-### 2.6 `unregister`（Controller → Server）
+### 2.6 `pty:*`（交互式 PTY 定向中继）
+
+controller-api 复用本默认命名空间向 agent-gear 定向下发交互式 PTY 事件，`ptyId` 为关联键；完整事件表、错误码、配额与清理语义见 `contracts/pty-websocket.md`。
+
+| 方向 | 事件名 | 载荷 |
+|------|--------|------|
+| Server → Controller | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows }`（cwd 为令牌锁定值） |
+| Server → Controller | `pty:data` / `pty:resize` / `pty:close` | 同浏览器侧（`pty:data` 为 base64 字节块） |
+| Controller → Server | `pty:started` / `pty:data` / `pty:exit` / `pty:error` | 同浏览器侧（`ptyId` 关联） |
+
+**断连语义：** agent-gear 与 controller-api 连接断开或收到 `acp:reconcile` 时，**全量回收全部 PTY 进程组**（与 ACP 进程重连恢复语义相反）。
+
+### 2.7 `unregister`（Controller → Server）
 
 控制器主动通知服务端即将断开。
 
@@ -111,7 +125,7 @@
 4. 清理 session
 5. 回复 `unregistered`
 
-### 2.7 `unregistered`（Server → Controller）
+### 2.8 `unregistered`（Server → Controller）
 
 注销成功确认。
 
@@ -119,7 +133,7 @@
 
 **客户端行为：** 清除本地配置中的 Key，**以退出码 `42` 退出进程**（服务端终止语义：容器入口不保活重启；详见 §3.7）。
 
-### 2.8 `shutdown`（Server → Controller）
+### 2.9 `shutdown`（Server → Controller）
 
 服务端强制断开。
 

@@ -285,7 +285,8 @@ update_agent_gear() {
   registry=$(run_as_worker "$PNPM_CMD" config get registry 2>/dev/null || echo unknown)
   log "updating agent-gear via pnpm (registry=$registry, version=$latest)"
   local rc=0
-  run_as_worker_exec "$PNPM_CMD" add -g "agent-gear@$latest" &
+  # pnpm ≥10 默认拦截依赖构建脚本；node-pty 为 optionalDependency，需显式放行 node-gyp 构建。
+  run_as_worker_exec "$PNPM_CMD" add -g --allow-build=node-pty "agent-gear@$latest" &
   CHILD_PID=$!
   wait "$CHILD_PID" || rc=$?
   CHILD_PID=""
@@ -386,7 +387,8 @@ auto_update_loop() {
       continue
     fi
     rc=0
-    run_as_worker_exec "$PNPM_CMD" add -g "agent-gear@$latest" &
+    # 同 update_agent_gear：显式放行 node-pty 构建脚本（pnpm ≥10 默认拦截依赖构建）。
+    run_as_worker_exec "$PNPM_CMD" add -g --allow-build=node-pty "agent-gear@$latest" &
     install_pid=$!
     wait "$install_pid" || rc=$?
     if [ "$rc" -ne 0 ]; then

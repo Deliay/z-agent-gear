@@ -61,6 +61,15 @@ describe('graphql resolver registry', () => {
     expect(fields.logoutAcpSession.resolve).toEqual(expect.any(Function));
   });
 
+  it('registers Session.ptyAvailable / Controller.ptyAvailable and createSessionPtyToken（T-PTYG3）', () => {
+    const sessionFields = sessionType.getFields();
+    expect(sessionFields.ptyAvailable.resolve).toEqual(expect.any(Function));
+    const controllerFields = (schema.getType('Controller') as GraphQLObjectType).getFields();
+    expect(controllerFields.ptyAvailable.resolve).toEqual(expect.any(Function));
+    const mutationType = schema.getType('Mutation') as GraphQLObjectType;
+    expect(mutationType.getFields().createSessionPtyToken.resolve).toEqual(expect.any(Function));
+  });
+
   it('registers McpServer.systemAutoInjected（#615 派生字段登记守卫）', () => {
     const fields = (schema.getType('McpServer') as GraphQLObjectType).getFields();
     const resolve = fields.systemAutoInjected.resolve as

@@ -40,6 +40,8 @@ export const controllerTypeDefs = `#graphql
     version: String!
     worktreeDir: String
     lastHeartbeatAt: String
+    # 交互式终端能力（agent-gear register 上报，白名单归一化写入；未上报/旧版本缺省 false）
+    ptyAvailable: Boolean!
     createdAt: String!
     updatedAt: String!
   }
