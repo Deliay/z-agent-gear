@@ -11,6 +11,7 @@ import {
   GET_SESSION_MESSAGES,
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
+  SESSION_GIT_STATUS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -72,6 +73,8 @@ import type {
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
+import { gitGraphQLErrorMessage } from '../../lib/git-error-messages';
+import { isGitWriteDisabled } from '../../lib/git-write-policy';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
@@ -97,7 +100,7 @@ import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
 import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
-import type { CheckpointRevertMode, CreateSessionPtyTokenMutation } from '../../graphql/generated/operations';
+import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
@@ -400,6 +403,32 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       },
     } as never,
   );
+
+  // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
+  // loading 判断统一用 `loading && !data`，避免轮询卸载面板与输入。
+  const {
+    data: gitStatusData,
+    loading: gitStatusLoading,
+    error: gitStatusQueryError,
+    refetch: refetchGitStatus,
+  } = useQuery<SessionGitStatusQuery>(SESSION_GIT_STATUS, {
+    variables: { sessionId: id },
+    pollInterval: 30000,
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  });
+  const gitStatus = gitStatusData?.sessionGitStatus ?? null;
+  const gitStatusError = gitStatusQueryError ? gitGraphQLErrorMessage(gitStatusQueryError) : null;
+
+  // 窗口聚焦刷新（30s 轮询之外的即时收敛；不在隐藏态请求）
+  useEffect(() => {
+    const onFocus = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (refetchGitStatus) void refetchGitStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refetchGitStatus]);
   useUserEventStream({
     enabled: true,
     onSessionInteraction: (event: SessionInteractionEventPayload) => {
@@ -414,14 +443,16 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     },
   });
 
-  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review 标签后回退 chat
+  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
   const [tempSplit, setTempSplit] = useState(false);
-  const [hasReviewTab, setHasReviewTab] = useState(false);
+  const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
     const store = getPreviewStore(id);
-    setHasReviewTab(store.getSnapshot().tabs.some((tab) => tab.kind === 'review'));
+    const hasTransientTab = (): boolean =>
+      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git');
+    setHasPreviewTab(hasTransientTab());
     return store.subscribe(() => {
-      setHasReviewTab(store.getSnapshot().tabs.some((tab) => tab.kind === 'review'));
+      setHasPreviewTab(hasTransientTab());
     });
   }, [id]);
 
@@ -441,12 +472,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   }, [id]);
 
   useEffect(() => {
-    if (tempSplit && !hasReviewTab && terminalTabCount === 0) {
+    if (tempSplit && !hasPreviewTab && terminalTabCount === 0) {
       setTempSplit(false);
       setSplitModeState('chat');
       setLive(false);
     }
-  }, [tempSplit, hasReviewTab, terminalTabCount]);
+  }, [tempSplit, hasPreviewTab, terminalTabCount]);
 
   // 宽度门控：不足 1024px 隐藏「左右分栏」入口（偏好不改写）
   useEffect(() => {
@@ -490,6 +521,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     // 切回 chat 关闭
     setLive(mode !== 'chat');
   }, [id]);
+
+  // 「Git 变更」入口：幂等打开/激活单例页签；chat 时按宽度临时分屏（不写偏好）
+  const handleOpenGitChanges = useCallback(() => {
+    getPreviewStore(id).openGit();
+    if (splitMode === 'chat') {
+      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+      setTempSplit(true);
+    }
+  }, [id, splitMode, wideEnoughForHorizontal]);
 
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
@@ -1827,6 +1867,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         live={live}
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
+        gitChanges={gitStatus}
+        onOpenGitChanges={handleOpenGitChanges}
         ptyAvailable={ptyAvailable}
         onOpenTerminal={handleOpenTerminal}
         terminalOpening={openingTerminal}
@@ -1942,6 +1984,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             sessionId={id}
             onAnnotation={handleAnnotation}
             reviewStatuses={reviewStatuses}
+            readOnly={isGitWriteDisabled(readOnly, status)}
+            gitStatus={gitStatus}
+            gitStatusLoading={gitStatusLoading && !gitStatus}
+            gitStatusError={gitStatusError}
+            onRefreshGitStatus={() => {
+              if (refetchGitStatus) void refetchGitStatus();
+            }}
             terminalAccess={getTerminalAccess}
             onNewTerminal={handleNewTerminal}
             terminalLimitReached={terminalTabCount >= 2}

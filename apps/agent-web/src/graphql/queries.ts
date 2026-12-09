@@ -1,5 +1,6 @@
 import { gql } from '@apollo/client'
 import { CUSTOM_TOOL_FIELDS } from './custom-tool'
+import { SESSION_GIT_STATUS_FIELDS } from './git-changes'
 
 export const GET_PROVIDERS = gql`
   query GetProviders {
@@ -1538,6 +1539,88 @@ export const GET_AUTH_PROVIDERS = gql`
       id
       type
       displayName
+    }
+  }
+`
+
+/** 会话 Worktree 级 Git 状态（入口角标 + 面板清单 + ahead/behind）。 */
+export const SESSION_GIT_STATUS = gql`
+  ${SESSION_GIT_STATUS_FIELDS}
+  query SessionGitStatus($sessionId: ID!) {
+    sessionGitStatus(sessionId: $sessionId) {
+      ...SessionGitStatusFields
+    }
+  }
+`
+
+/** 三维度 Git Diff：filePath 给定时附单文件 unified diff patch（512KB 截断）。 */
+export const SESSION_GIT_DIFF = gql`
+  query SessionGitDiff(
+    $sessionId: ID!
+    $scope: GitDiffScope!
+    $filePath: String
+    $staged: Boolean
+    $baseBranch: String
+    $fromCheckpointId: ID
+    $toCheckpointId: ID
+  ) {
+    sessionGitDiff(
+      sessionId: $sessionId
+      scope: $scope
+      filePath: $filePath
+      staged: $staged
+      baseBranch: $baseBranch
+      fromCheckpointId: $fromCheckpointId
+      toCheckpointId: $toCheckpointId
+    ) {
+      scope
+      baseBranch
+      fromRef
+      toRef
+      filePath
+      patch
+      truncated
+      sizeBytes
+      generatedAt
+      files {
+        path
+        oldPath
+        changeType
+        binary
+        additions
+        deletions
+      }
+    }
+  }
+`
+
+/** 当前分支既有 PR：open 优先，无 open 时取最近 closed/merged；null = 无 PR。 */
+export const SESSION_PULL_REQUEST = gql`
+  query SessionPullRequest($sessionId: ID!) {
+    sessionPullRequest(sessionId: $sessionId) {
+      number
+      url
+      title
+      state
+      draft
+      baseBranch
+      headBranch
+      source
+    }
+  }
+`
+
+/** 会话轮次快照（「单轮变更」维度选择器；按 turnSeq 升序）。 */
+export const SESSION_CHECKPOINTS = gql`
+  query SessionCheckpoints($sessionId: ID!) {
+    sessionCheckpoints(sessionId: $sessionId) {
+      id
+      sessionId
+      turnSeq
+      commitSha
+      changedFilesCount
+      isPreRevert
+      createdAt
     }
   }
 `

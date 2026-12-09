@@ -115,11 +115,15 @@ interface SessionHeaderProps {
   forkedFromSessionId?: string | null;
   /** 分叉来源会话标题（源会话不可读时为 null，降级为「分叉自 会话」） */
   forkedFromTitle?: string | null;
+  /** 会话 Git 状态摘要（非 Git 会话入口隐藏；totalCount 为角标口径） */
+  gitChanges?: { isGitRepo: boolean; totalCount: number } | null;
+  /** 打开/激活「Git 变更」预览页签 */
+  onOpenGitChanges?: () => void;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, gitChanges, onOpenGitChanges, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -164,6 +168,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const capabilityCount = capabilities?.hasSnapshot
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
+  const showGitChanges = Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
+  const gitChangeCount = gitChanges?.totalCount ?? 0;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -401,6 +407,17 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Info className="size-4" />
               能力清单
             </DropdownMenuItem>
+            {showGitChanges && (
+              <DropdownMenuItem data-testid="overflow-git-changes" onClick={onOpenGitChanges}>
+                <GitBranch className="size-4" />
+                Git 变更
+                {gitChangeCount > 0 && (
+                  <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
+                    {gitChangeCount}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )}
             {showFork && (
               <DropdownMenuItem
                 data-testid="overflow-fork"
@@ -569,6 +586,28 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
           </span>
         </Button>
+        {showGitChanges && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Git 变更"
+            title="Git 变更"
+            onClick={onOpenGitChanges}
+            data-testid="session-git-changes"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <GitBranch className="size-3.5" />
+            <span>Git 变更</span>
+            {gitChangeCount > 0 && (
+              <span
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                data-testid="session-git-changes-badge"
+              >
+                {gitChangeCount}
+              </span>
+            )}
+          </Button>
+        )}
         <span className="mx-0.5 h-4 w-px bg-border/60" aria-hidden="true" />
         {onSplitModeChange && splitMode && (
           <div className="flex items-center gap-1" data-testid="split-mode-buttons">

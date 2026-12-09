@@ -151,3 +151,30 @@ describe('preview store 工厂（裁决 1）', () => {
     expect(getPromptComposer('sess-1').getSnapshot().parts).toHaveLength(0);
   });
 });
+
+describe('reduceTabs · Git 变更页签（T-GDCW1）', () => {
+  it('openGit 打开单例页签并激活', () => {
+    const state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]).toEqual({ id: 'tab-git', kind: 'git' });
+    expect(state.activeTabId).toBe('tab-git');
+  });
+
+  it('重复 openGit 仅激活既有页签，不重复创建', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    state = open(state, 'a.ts', false);
+    expect(state.activeTabId).not.toBe('tab-git');
+    state = reduceTabs(state, { type: 'openGit' });
+    expect(state.tabs.filter((tab) => tab.kind === 'git')).toHaveLength(1);
+    expect(state.activeTabId).toBe('tab-git');
+  });
+
+  it('关闭激活的 Git 页签回退邻近页签', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    state = open(state, 'a.ts', true);
+    state = reduceTabs(state, { type: 'setActive', id: 'tab-git' });
+    state = reduceTabs(state, { type: 'closeTab', id: 'tab-git' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['file']);
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+  });
+});

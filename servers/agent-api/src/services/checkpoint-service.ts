@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { resolve as resolvePath, sep } from 'path';
 import { Session } from '../models/session.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionCheckpoint } from '../models/session-checkpoint.js';
@@ -12,6 +11,7 @@ import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { assembleCheckpointContext, extractMessageText } from './checkpoint-context.js';
 import { actorFilter } from './workspace-context.js';
+import { isGitWriteTargetShared } from './git-root.js';
 
 const logger = rootLogger.child({ component: 'git-checkpoint' });
 
@@ -19,7 +19,6 @@ const REVERT_LOCK_TTL_SECONDS = 120;
 const RPC_POLL_INTERVAL_MS = 1_000;
 const RPC_POLL_ATTEMPTS = 30;
 const SKIPPED_DISPLAY_LIMIT = 100;
-const GIT_ROOT_MEMO_TTL_SECONDS = 3_600;
 
 export type CheckpointRevertMode = 'CODE_ONLY' | 'CODE_AND_CONVERSATION';
 
@@ -618,62 +617,9 @@ export class CheckpointService {
   }
 
   private async assertSharedRepoFree(session: SessionDoc): Promise<void> {
-    if (session.worktreePath) return;
-    const basePath = this.normalizePath(session.cwd ?? '');
-    if (!basePath) return;
-    const candidates = (await Session.find({
-      _id: { $ne: session._id },
-      controllerId: session.controllerId,
-      status: { $in: ['running', 'idling'] },
-      $or: [{ worktreePath: null }, { worktreePath: '' }, { worktreePath: { $exists: false } }],
-    }).lean()) as unknown as SessionDoc[];
-    if (candidates.length === 0) return;
-
-    const baseRoot = await this.resolveGitRoot(String(session.controllerId), basePath);
-    for (const candidate of candidates) {
-      const candidatePath = this.normalizePath(candidate.cwd ?? '');
-      if (candidatePath && this.pathsOverlap(basePath, candidatePath)) {
-        throw new CheckpointError('workspace is shared by other active sessions', 'REVERT_BLOCKED_SHARED_PATH');
-      }
-      if (!baseRoot) continue;
-      const candidateRoot = await this.resolveGitRoot(String(session.controllerId), candidatePath);
-      if (candidateRoot && candidateRoot === baseRoot) {
-        throw new CheckpointError('workspace is shared by other active sessions', 'REVERT_BLOCKED_SHARED_PATH');
-      }
+    if (await isGitWriteTargetShared(session)) {
+      throw new CheckpointError('workspace is shared by other active sessions', 'REVERT_BLOCKED_SHARED_PATH');
     }
-  }
-
-  private normalizePath(path: string): string {
-    if (!path) return '';
-    try {
-      return resolvePath(path);
-    } catch {
-      return path;
-    }
-  }
-
-  private pathsOverlap(a: string, b: string): boolean {
-    if (!a || !b) return false;
-    return a === b || a.startsWith(`${b}${sep}`) || b.startsWith(`${a}${sep}`);
-  }
-
-  private async resolveGitRoot(controllerId: string, path: string): Promise<string | null> {
-    if (!path) return null;
-    const redis = getRedisClient();
-    const key = `git:root:${controllerId}:${path}`;
-    const cached = await redis.get(key);
-    if (cached) return cached === '-' ? null : cached;
-    const requestId = this.requestId('gitroot');
-    await publish('session:command', {
-      type: 'git:check',
-      requestId,
-      controllerId,
-      path,
-    });
-    const result = await this.waitForResult<{ isGitRepo?: boolean; topLevel?: string }>(`git:check:${requestId}`);
-    const topLevel = result?.isGitRepo && result.topLevel ? this.normalizePath(result.topLevel) : null;
-    await redis.set(key, topLevel ?? '-', 'EX', GIT_ROOT_MEMO_TTL_SECONDS);
-    return topLevel;
   }
 
   private async acquireLock(sessionId: string): Promise<string | null> {

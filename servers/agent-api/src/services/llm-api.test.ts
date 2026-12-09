@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   openaiModels: vi.fn(),
+  openaiChat: vi.fn(),
   anthropicModels: vi.fn(),
 }));
 
 vi.mock('openai', () => ({
   default: class OpenAI {
     models = { list: h.openaiModels };
+    chat = { completions: { create: h.openaiChat } };
   },
 }));
 
@@ -163,5 +165,39 @@ describe('fetchModels compatibility', () => {
 
     expect(models).toEqual(['a', 'b', 'c']);
     expect(models.every((name) => typeof name === 'string')).toBe(true);
+  });
+});
+
+describe('chatCompletion（T-GDCS6）', () => {
+  it('调用 OpenAI 兼容 chat completions 并返回内容与模型', async () => {
+    h.openaiChat.mockResolvedValue({
+      model: 'model-actual',
+      choices: [{ message: { content: 'feat: add x' } }],
+    });
+
+    const result = await service.chatCompletion({
+      baseUrl: 'http://gateway/v1',
+      apiKey: 'sk-test',
+      model: 'model-a',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+
+    expect(h.openaiChat).toHaveBeenCalledWith({
+      model: 'model-a',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    expect(result).toEqual({ content: 'feat: add x', model: 'model-actual' });
+  });
+
+  it('缺省 baseUrl 直接失败（不发起请求）', async () => {
+    await expect(
+      service.chatCompletion({
+        baseUrl: '',
+        apiKey: 'sk-test',
+        model: 'model-a',
+        messages: [],
+      }),
+    ).rejects.toThrow('model gateway unavailable');
+    expect(h.openaiChat).not.toHaveBeenCalled();
   });
 });

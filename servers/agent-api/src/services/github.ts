@@ -11,6 +11,18 @@ import { TenantMember } from '../models/tenant-member.js';
 import { WorkspaceMember } from '../models/workspace-member.js';
 import { actorFilter, getWorkspaceContext, WORKSPACE_READ_ONLY_MESSAGE } from './workspace-context.js';
 import { getRedisClient } from '../middleware/redis.js';
+import { findBoundRepoFullName } from './workspace-default-branch.js';
+
+/** PR 事实（双通道归一；GraphQL `SessionPullRequest`）。 */
+export interface SessionPullRequestFact {
+  number: number;
+  url: string;
+  title: string;
+  state: string;
+  draft: boolean;
+  baseBranch: string;
+  headBranch: string;
+}
 
 export interface GitHubRepoInfo {
   repoId: number;
@@ -874,6 +886,157 @@ export class GitHubService {
       botUserId,
       name: botLogin,
       email: `${botUserId}+${botLogin}@users.noreply.github.com`,
+    };
+  }
+
+  /**
+   * 将 `origin` 远端 URL 归一为 `owner/repo`：
+   * 支持 `https://github.com/owner/repo(.git)`、`git@github.com:owner/repo(.git)`、
+   * `ssh://git@github.com/owner/repo(.git)`，大小写归一（GitHub 仓库名大小写不敏感）。
+   */
+  normalizeOriginToRepoFullName(originUrl: string | null | undefined): string | null {
+    const raw = typeof originUrl === 'string' ? originUrl.trim() : '';
+    if (!raw) return null;
+    let path = '';
+    let host = '';
+    const sshMatch = raw.match(/^git@([^:]+):(.+)$/);
+    const sshUrlMatch = raw.match(/^ssh:\/\/[^/]+\/(.+)$/);
+    if (sshMatch) {
+      host = sshMatch[1];
+      path = sshMatch[2];
+    } else if (sshUrlMatch) {
+      try {
+        host = new URL(raw).hostname;
+      } catch {
+        return null;
+      }
+      path = sshUrlMatch[1];
+    } else {
+      try {
+        const url = new URL(raw);
+        host = url.hostname;
+        path = url.pathname.replace(/^\/+/, '');
+      } catch {
+        return null;
+      }
+    }
+    // 仅接受 github.com：GitLab / GitHub Enterprise 等 host 一律 null，交由 gh 回退，避免误投同名仓库。
+    if (host.toLowerCase() !== 'github.com') return null;
+    const cleaned = path.replace(/\.git$/i, '').replace(/\/+$/, '').trim();
+    const segments = cleaned.split('/').filter(Boolean);
+    if (segments.length !== 2) return null;
+    return `${segments[0]}/${segments[1]}`.toLowerCase();
+  }
+
+  /** 当前分支既有 open PR（幂等 view-or-create 的查询面）。 */
+  async findOpenPullRequest(
+    userId: string,
+    repoFullName: string,
+    headBranch: string,
+  ): Promise<SessionPullRequestFact | null> {
+    const owner = repoFullName.split('/')[0];
+    const params = new URLSearchParams({
+      head: `${owner}:${headBranch}`,
+      state: 'open',
+    });
+    const rows = await this.listPullRequests(userId, repoFullName, params);
+    return rows[0] ?? null;
+  }
+
+  /** 当前分支最近一次 PR（open 优先，其次最近 closed/merged；`state=all` 按 updated 倒序）。 */
+  async listRecentPullRequest(
+    userId: string,
+    repoFullName: string,
+    headBranch: string,
+  ): Promise<SessionPullRequestFact | null> {
+    const owner = repoFullName.split('/')[0];
+    const params = new URLSearchParams({
+      head: `${owner}:${headBranch}`,
+      state: 'all',
+      sort: 'updated',
+      direction: 'desc',
+      per_page: '10',
+    });
+    const rows = await this.listPullRequests(userId, repoFullName, params);
+    return rows.find((row) => row.state === 'open') ?? rows[0] ?? null;
+  }
+
+  /** GitHub App REST 创建 PR（`pull_requests: write`）。 */
+  async createPullRequest(
+    userId: string,
+    repoFullName: string,
+    input: { title: string; body?: string; base: string; head: string; draft?: boolean },
+  ): Promise<SessionPullRequestFact> {
+    const token = await this.repoToken(userId, repoFullName);
+    const response = await fetch(`${githubApiBase()}/repos/${repoFullName}/pulls`, {
+      method: 'POST',
+      headers: this.githubHeaders(token),
+      body: JSON.stringify({
+        title: input.title,
+        body: input.body ?? '',
+        base: input.base,
+        head: input.head,
+        draft: input.draft === true,
+      }),
+    });
+    if (!response.ok) throw new Error(`create pull request failed: ${repoFullName}`);
+    const data = (await response.json()) as Record<string, unknown>;
+    return this.mapPullRequestFact(data);
+  }
+
+  /**
+   * PR 三来源仓库解析：origin 归一（授权快照命中优先）→ 云电脑绑定仓库；均未命中返回 null（走 gh 回退）。
+   */
+  async resolveRepoFullNameForSession(
+    userId: string,
+    controllerId: string,
+    workspacePath: string,
+    originUrl?: string | null,
+  ): Promise<string | null> {
+    const normalized = this.normalizeOriginToRepoFullName(originUrl);
+    if (normalized) {
+      try {
+        await this.resolveRepoAccount(userId, normalized);
+        return normalized;
+      } catch {
+        // origin 未授权：继续绑定仓库来源
+      }
+    }
+    try {
+      return await findBoundRepoFullName(controllerId, workspacePath);
+    } catch {
+      return null;
+    }
+  }
+
+  private async listPullRequests(
+    userId: string,
+    repoFullName: string,
+    params: URLSearchParams,
+  ): Promise<SessionPullRequestFact[]> {
+    const token = await this.repoToken(userId, repoFullName);
+    const response = await fetch(
+      `${githubApiBase()}/repos/${repoFullName}/pulls?${params.toString()}`,
+      { headers: this.githubHeaders(token) },
+    );
+    if (!response.ok) throw new Error(`list pull requests failed: ${repoFullName}`);
+    const data = (await response.json()) as unknown;
+    if (!Array.isArray(data)) return [];
+    return data.map((row) => this.mapPullRequestFact(row as Record<string, unknown>));
+  }
+
+  private mapPullRequestFact(data: Record<string, unknown>): SessionPullRequestFact {
+    const head = data.head as { ref?: unknown } | undefined;
+    const base = data.base as { ref?: unknown } | undefined;
+    const state = typeof data.state === 'string' ? data.state.toLowerCase() : 'open';
+    return {
+      number: typeof data.number === 'number' ? data.number : 0,
+      url: typeof data.html_url === 'string' ? data.html_url : '',
+      title: typeof data.title === 'string' ? data.title : '',
+      state: data.merged_at ? 'merged' : state,
+      draft: data.draft === true,
+      baseBranch: typeof base?.ref === 'string' ? base.ref : '',
+      headBranch: typeof head?.ref === 'string' ? head.ref : '',
     };
   }
 }

@@ -28,6 +28,12 @@ export interface PreviewReviewTab {
   reviewId: string;
 }
 
+export interface PreviewGitTab {
+  /** Git 变更面板为单例页签，id 固定 */
+  id: 'tab-git';
+  kind: 'git';
+}
+
 /** 交互式 PTY 终端 Tab（每个 Tab 独立令牌/连接，关闭即回收） */
 export interface PreviewTerminalTab {
   id: string;
@@ -36,7 +42,7 @@ export interface PreviewTerminalTab {
   title: string;
 }
 
-export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewTerminalTab;
+export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab | PreviewTerminalTab;
 
 export interface PreviewState {
   tabs: PreviewTab[];
@@ -54,6 +60,7 @@ export interface OpenFileInput {
 export type PreviewAction =
   | { type: 'openFile'; input: OpenFileInput }
   | { type: 'openReview'; reviewId: string }
+  | { type: 'openGit' }
   | { type: 'openTerminal'; ptyId: string; title?: string }
   | { type: 'updateTerminalPtyId'; id: string; ptyId: string }
   | { type: 'closeTab'; id: string }
@@ -148,6 +155,15 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       const tab: PreviewReviewTab = { id: nextTabId(), kind: 'review', reviewId: action.reviewId };
       return { tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
+    case 'openGit': {
+      // Git 变更面板为单例页签（固定 id），重复打开仅激活
+      const existing = state.tabs.find((tab): tab is PreviewGitTab => tab.kind === 'git');
+      if (existing) {
+        return { ...state, activeTabId: existing.id };
+      }
+      const tab: PreviewGitTab = { id: 'tab-git', kind: 'git' };
+      return { tabs: [...state.tabs, tab], activeTabId: tab.id };
+    }
     case 'openTerminal': {
       // 每个终端 Tab 独立 ptyId/连接；标题按最小未占用序号生成（终端 1 / 终端 2）
       const tab: PreviewTerminalTab = {
@@ -196,6 +212,7 @@ export interface PreviewStoreApi {
   getSnapshot: () => PreviewStoreSnapshot;
   openFile: (input: OpenFileInput) => void;
   openReview: (reviewId: string) => void;
+  openGit: () => void;
   openTerminal: (ptyId: string, title?: string) => void;
   updateTerminalPtyId: (id: string, ptyId: string) => void;
   closeTab: (id: string) => void;
@@ -228,6 +245,9 @@ function createStore(): PreviewStoreApi {
     },
     openReview(reviewId) {
       emit({ ...state, ...reduceTabs(state, { type: 'openReview', reviewId }) });
+    },
+    openGit() {
+      emit({ ...state, ...reduceTabs(state, { type: 'openGit' }) });
     },
     openTerminal(ptyId, title) {
       emit({ ...state, ...reduceTabs(state, { type: 'openTerminal', ptyId, title }) });

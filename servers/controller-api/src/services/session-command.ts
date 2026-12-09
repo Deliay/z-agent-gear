@@ -64,6 +64,20 @@ interface SessionCommandPayload {
   branch?: string;
   message?: string;
   force?: boolean;
+  /** Git 变更/交付命令族（Issue #722）：封闭白名单字段，不开放任意 git 命令。 */
+  baseBranch?: string;
+  stageAll?: boolean;
+  scope?: string;
+  filePath?: string;
+  staged?: boolean;
+  paths?: string[];
+  fromRef?: string;
+  toRef?: string | null;
+  remote?: string;
+  setUpstream?: boolean;
+  action?: 'create' | 'view';
+  body?: string;
+  draft?: boolean;
   mcpEndpoint?: { token: string; serverNames: string[] };
   /** 平台模型网关 Provider 注入载荷（acp:start/acp:resume/acp:providers:sync） */
   providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
@@ -290,9 +304,44 @@ export class SessionCommandService {
     } else if (command.type === 'fs:remove-dir' && command.requestId && command.controllerId && command.path) {
       await worktreeService.handleRemoveDir(command.requestId, command.controllerId, command.path as string);
     } else if (command.type === 'git:status' && command.requestId && command.controllerId && command.path) {
-      await worktreeService.handleStatus(command.requestId, command.controllerId, command.path as string);
+      await worktreeService.handleStatus(command.requestId, command.controllerId, command.path as string, command.baseBranch);
     } else if (command.type === 'git:commit' && command.requestId && command.controllerId && command.path && command.message) {
-      await worktreeService.handleCommit(command.requestId, command.controllerId, command.path as string, command.message as string);
+      await worktreeService.handleCommit(command.requestId, command.controllerId, command.path as string, command.message as string, {
+        stageAll: command.stageAll,
+        committer: command.committer,
+      });
+    } else if (command.type === 'git:diff' && command.requestId && command.controllerId && command.path && command.scope) {
+      await worktreeService.handleDiff(command.requestId, command.controllerId, {
+        path: command.path as string,
+        scope: command.scope as string,
+        ...(command.filePath !== undefined ? { filePath: command.filePath } : {}),
+        ...(command.staged !== undefined ? { staged: command.staged } : {}),
+        ...(command.baseBranch !== undefined ? { baseBranch: command.baseBranch } : {}),
+        ...(command.fromRef !== undefined ? { fromRef: command.fromRef } : {}),
+        ...(command.toRef !== undefined ? { toRef: command.toRef } : {}),
+      });
+    } else if (command.type === 'git:stage' && command.requestId && command.controllerId && command.path && Array.isArray(command.paths) && typeof command.staged === 'boolean') {
+      await worktreeService.handleStage(command.requestId, command.controllerId, {
+        path: command.path as string,
+        paths: command.paths,
+        staged: command.staged,
+      });
+    } else if (command.type === 'git:push' && command.requestId && command.controllerId && command.path) {
+      await worktreeService.handlePush(command.requestId, command.controllerId, {
+        path: command.path as string,
+        ...(command.remote !== undefined ? { remote: command.remote } : {}),
+        ...(command.branch !== undefined ? { branch: command.branch } : {}),
+        ...(command.setUpstream !== undefined ? { setUpstream: command.setUpstream } : {}),
+      });
+    } else if (command.type === 'git:pr' && command.requestId && command.controllerId && command.path && (command.action === 'create' || command.action === 'view')) {
+      await worktreeService.handlePr(command.requestId, command.controllerId, {
+        path: command.path as string,
+        action: command.action,
+        ...(command.title !== undefined ? { title: command.title } : {}),
+        ...(command.body !== undefined ? { body: command.body } : {}),
+        ...(command.baseBranch !== undefined ? { baseBranch: command.baseBranch } : {}),
+        ...(command.draft !== undefined ? { draft: command.draft } : {}),
+      });
     } else if (command.type === 'git:checkpoint:preview' && command.requestId && command.controllerId && command.sessionId && command.path && command.treeSha && command.commitSha) {
       await worktreeService.handleCheckpointPreview(command.requestId, command.controllerId, {
         sessionId: command.sessionId,

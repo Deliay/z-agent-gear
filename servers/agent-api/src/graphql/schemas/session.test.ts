@@ -725,6 +725,96 @@ describe('轮次快照契约双写守卫（T-CKSEQ1，Issue #721）', () => {
   });
 });
 
+describe('会话内 Git 变更总览契约双写守卫（T-GDCSEQ1）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    if (!definition) return [];
+    return (
+      (definition as { values?: Array<{ name: { value: string } }> }).values ?? []
+    ).map((value) => value.name.value);
+  }
+
+  it('三枚举取值逐字双向同现', () => {
+    for (const name of ['GitDiffScope', 'GitFileChangeType', 'GitErrorCode']) {
+      const fromContract = enumValues(contract, name);
+      expect(fromContract.length).toBeGreaterThan(0);
+      expect(enumValues(sessionTypeDefs, name)).toEqual(fromContract);
+    }
+    expect(enumValues(contract, 'GitDiffScope')).toEqual([
+      'WORKING_TREE',
+      'VS_BASE',
+      'CHECKPOINT_RANGE',
+    ]);
+    expect(enumValues(contract, 'GitFileChangeType')).toEqual([
+      'modified',
+      'added',
+      'deleted',
+      'renamed',
+      'untracked',
+    ]);
+    expect(enumValues(contract, 'GitErrorCode')).toContain('PUSH_DEFAULT_BRANCH_BLOCKED');
+    expect(enumValues(contract, 'GitErrorCode')).toContain('INSUFFICIENT_BALANCE');
+  });
+
+  it('十类型字段名与类型集在契约与手写 schema 同现', () => {
+    const contractDocument = parse(contract);
+    const schemaDocument = parse(sessionTypeDefs);
+    const fieldMap = (document: ReturnType<typeof parse>, name: string): Record<string, string> => {
+      const definition = document.definitions.find(
+        (entry) =>
+          entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+          (entry as { name?: { value: string } }).name?.value === name,
+      ) as { fields?: Array<{ name: { value: string }; type: unknown }> } | undefined;
+      const result: Record<string, string> = {};
+      for (const field of definition?.fields ?? []) {
+        result[field.name.value] = print(field.type as never);
+      }
+      return result;
+    };
+
+    for (const name of [
+      'GitFileEntry',
+      'SessionGitStatus',
+      'GitDiffFileSummary',
+      'SessionGitDiff',
+      'GeneratedCommitMessage',
+      'SessionPullRequest',
+      'StageGitFilesPayload',
+      'CommitChangesPayload',
+      'PushBranchPayload',
+      'CreatePrPayload',
+    ]) {
+      expect(fieldMap(contractDocument, name)).toEqual(fieldMap(schemaDocument, name));
+    }
+  });
+
+  it('3 Query / 5 Mutation 签名在契约与手写 schema 同现', () => {
+    for (const token of [
+      'sessionGitStatus(sessionId: ID!): SessionGitStatus!',
+      'sessionGitDiff(',
+      'sessionPullRequest(sessionId: ID!): SessionPullRequest',
+      'generateSessionCommitMessage(sessionId: ID!, scope: GitDiffScope = WORKING_TREE): GeneratedCommitMessage!',
+      'stageSessionGitFiles(sessionId: ID!, paths: [String!]!, staged: Boolean!): StageGitFilesPayload!',
+      'commitSessionChanges(sessionId: ID!, message: String!, stageAll: Boolean = true): CommitChangesPayload!',
+      'pushSessionBranch(sessionId: ID!): PushBranchPayload!',
+      'createSessionPullRequest(',
+    ]) {
+      expect(contract).toContain(token);
+      expect(sessionTypeDefs.replace(/\s+/g, ' ')).toContain(token.replace(/\s+/g, ' '));
+    }
+  });
+});
+
 describe('交互式 PTY 令牌契约双写守卫（T-PTYSEQ1）', () => {
   const contract = readFileSync(
     resolve(process.cwd(), '../../contracts/agent-session.graphql'),

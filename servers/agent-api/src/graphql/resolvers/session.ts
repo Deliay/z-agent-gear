@@ -16,6 +16,7 @@ import { sessionQueueService } from '../../services/session-queue.js';
 import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
 import { checkpointService, CheckpointError } from '../../services/checkpoint-service.js';
+import { gitChangesService, GitChangesError } from '../../services/git-changes-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
@@ -50,6 +51,19 @@ function mapCheckpointError(err: unknown): GraphQLError {
     return new GraphQLError(err.message);
   }
   logger.error({ err }, 'checkpoint operation failed');
+  return new GraphQLError('internal error');
+}
+
+/** Git 变更/交付业务错误 → GraphQL error（守卫类逐字透传，其余遮蔽为 internal error） */
+function mapGitChangesError(err: unknown): GraphQLError {
+  if (err instanceof GitChangesError) {
+    if (err.code === 'NOT_FOUND') return new GraphQLError(err.message);
+    return new GraphQLError(err.message, { extensions: { code: err.code } });
+  }
+  if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+    return new GraphQLError(err.message);
+  }
+  logger.error({ err }, 'git changes operation failed');
   return new GraphQLError('internal error');
 }
 
@@ -459,6 +473,63 @@ export const sessionResolvers = {
       return runQueueMutation(args.sessionId, () =>
         sessionQueueService.getQueuedPrompt(args.sessionId, context.currentUser!.id, args.queuedPromptId),
       );
+    },
+    sessionGitStatus: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.status(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    sessionGitDiff: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        scope: 'WORKING_TREE' | 'VS_BASE' | 'CHECKPOINT_RANGE';
+        filePath?: string | null;
+        staged?: boolean | null;
+        baseBranch?: string | null;
+        fromCheckpointId?: string | null;
+        toCheckpointId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.diff(args.sessionId, context.currentUser.id, {
+          scope: args.scope,
+          filePath: args.filePath,
+          staged: args.staged,
+          baseBranch: args.baseBranch,
+          fromCheckpointId: args.fromCheckpointId,
+          toCheckpointId: args.toCheckpointId,
+        });
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    sessionPullRequest: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.getPullRequest(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
     },
     listHistorySessions: async (
       _parent: unknown,
@@ -1184,6 +1255,101 @@ export const sessionResolvers = {
         await sessionService.assertSessionWritable(args.sessionId, context.currentUser!.id);
         return sessionQueueDispatcher.tryDispatch(args.sessionId, 'explicit');
       });
+    },
+    generateSessionCommitMessage: async (
+      _parent: unknown,
+      args: { sessionId: string; scope?: 'WORKING_TREE' | 'VS_BASE' | 'CHECKPOINT_RANGE' },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.generateCommitMessage(
+          args.sessionId,
+          context.currentUser.id,
+          args.scope ?? 'WORKING_TREE',
+        );
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    stageSessionGitFiles: async (
+      _parent: unknown,
+      args: { sessionId: string; paths: string[]; staged: boolean },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.stage(
+          args.sessionId,
+          context.currentUser.id,
+          args.paths,
+          args.staged,
+        );
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    commitSessionChanges: async (
+      _parent: unknown,
+      args: { sessionId: string; message: string; stageAll?: boolean | null },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.commit(
+          args.sessionId,
+          context.currentUser.id,
+          args.message,
+          args.stageAll,
+        );
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    pushSessionBranch: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.push(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    createSessionPullRequest: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        title: string;
+        body?: string | null;
+        baseBranch?: string | null;
+        draft?: boolean | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.createPullRequest(args.sessionId, context.currentUser.id, {
+          title: args.title,
+          body: args.body,
+          baseBranch: args.baseBranch,
+          draft: args.draft,
+        });
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
     },
   },
 };

@@ -10,6 +10,7 @@ import { useSessionFileContent } from './useSessionFileContent';
 import { type SessionReviewData } from '../../../graphql/preview';
 import { type SessionPtyTokenData } from '../../../graphql/types';
 import type { AnnotationBatch } from '../../../lib/preview/types';
+import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
 import type { PreviewTerminalTab } from '../../../stores/preview';
 import type { InteractiveTerminalPanelProps } from '../InteractiveTerminalPanel';
 
@@ -26,6 +27,13 @@ export interface PreviewPaneProps {
   reviewStatuses?: Record<string, SessionReviewData['status']>;
   /** Review 面板（注入以避免环依赖；缺省动态加载） */
   renderReview?: (reviewId: string) => React.ReactNode;
+  /** 会话只读：Git 面板保留查看、禁用写操作 */
+  readOnly?: boolean;
+  /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
+  gitStatus?: SessionGitStatusQuery['sessionGitStatus'] | null;
+  gitStatusLoading?: boolean;
+  gitStatusError?: string | null;
+  onRefreshGitStatus?: () => void | Promise<unknown>;
   /** 终端 Tab 的初始令牌与重开申请（由 SessionView 注入） */
   terminalAccess?: (ptyId: string) => TerminalAccess | undefined;
   /** 终端面板（注入以避免测试/环依赖；缺省动态加载） */
@@ -66,7 +74,22 @@ function displayLanguageForPath(filePath: string): string {
   return 'Plain Text';
 }
 
-export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview, terminalAccess, renderTerminal, onNewTerminal, terminalLimitReached, onTerminalPtyIdChange }: PreviewPaneProps) {
+export function PreviewPane({
+  sessionId,
+  onAnnotation,
+  reviewStatuses = {},
+  renderReview,
+  readOnly,
+  gitStatus,
+  gitStatusLoading,
+  gitStatusError,
+  onRefreshGitStatus,
+  terminalAccess,
+  renderTerminal,
+  onNewTerminal,
+  terminalLimitReached,
+  onTerminalPtyIdChange,
+}: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
@@ -115,6 +138,18 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
         {active && active.kind === 'review' && (
           <div className="h-full min-h-0" data-testid="preview-review-tab">
             {renderReview ? renderReview(active.reviewId) : <ReviewPanelLazy reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />}
+          </div>
+        )}
+        {active && active.kind === 'git' && (
+          <div className="h-full min-h-0" data-testid="preview-git-tab">
+            <GitChangesPanelLazy
+              sessionId={sessionId}
+              status={gitStatus ?? null}
+              statusLoading={gitStatusLoading}
+              statusError={gitStatusError}
+              readOnly={readOnly}
+              onRefreshStatus={onRefreshGitStatus}
+            />
           </div>
         )}
         {/* 终端 Tab 常驻挂载（切走只隐藏），切回时连接不重建、终端不被回收 */}
@@ -245,6 +280,33 @@ function ReviewPanelLazy(props: { reviewId: string; sessionId: string; onAnnotat
   }, []);
   if (!Component) {
     return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="review-skeleton">加载中…</div>;
+  }
+  return <Component {...props} />;
+}
+
+type GitChangesPanelComponent = React.ComponentType<{
+  sessionId: string;
+  status: SessionGitStatusQuery['sessionGitStatus'] | null;
+  statusLoading?: boolean;
+  statusError?: string | null;
+  readOnly?: boolean;
+  onRefreshStatus?: () => void | Promise<unknown>;
+}>;
+
+/** Git 变更面板动态懒加载（仅打开页签时加载） */
+function GitChangesPanelLazy(props: React.ComponentProps<GitChangesPanelComponent>) {
+  const [Component, setComponent] = useState<GitChangesPanelComponent | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    void import('./GitChangesPanel').then((module: { default: GitChangesPanelComponent }) => {
+      if (!disposed) setComponent(() => module.default);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!Component) {
+    return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="git-panel-skeleton">加载中…</div>;
   }
   return <Component {...props} />;
 }
