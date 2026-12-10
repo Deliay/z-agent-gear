@@ -402,7 +402,7 @@ stateDiagram-v2
 
 ### 5.5 前端界面模型（设计口径）
 
-- **设置页 · 账号与安全 · 访问令牌**：新增 PAT 卡片（列表 + 「创建令牌」主操作），数据取 `settingsOverview.personalAccessTokens` 分支（per-branch 降级：分支失败仅本卡片内联错误 + 重试，不阻塞其余分区）；遵守「轮询零卸载 / `loading && !data`」与移动端设置分类收敛口径。
+- **设置页 · 账号与安全 · 访问令牌**：新增 PAT 卡片（列表 + 「创建令牌」主操作），数据取 `settingsOverview.personalAccessTokens` 分支（per-branch 降级：分支失败 degrade 为空数组，前端呈现空态；GraphQL 无 per-branch 错误信号，仅整查询失败时本卡片内联错误 + 重试，不阻塞其余分区）；遵守「轮询零卸载 / `loading && !data`」与移动端设置分类收敛口径。
 - **创建弹窗**（`Dialog`，`rounded-lg`、字号底线 `text-xs`）：名称输入、工作区多选（仅列可见工作区）、权限预设「查看 / 调度」（映射 §3.1.1 scopes 组合）、有效期（7/30/90 天/自定义日期）；确认前展示授权摘要（工作区 + 权限 + 到期时间）。
 - **一次性原文展示**：创建成功弹窗展示 `rawToken` + 复制按钮 + 「仅此一次展示」警示 + 「接入配置」入口；关闭后仅剩 `tokenPrefix`，无任何找回路径（丢失即撤销重建）。
 - **接入配置**：弹窗/浮层提供 Claude Code / Cursor / Codex 通用 MCP JSON 配置片段（`mcpServers` 结构，`url` 指向 `/mcp/control-plane`，`headers.Authorization` 为 `Bearer <你的令牌>` 占位说明）一键复制 + 三步接入说明；复制成功 Toast。

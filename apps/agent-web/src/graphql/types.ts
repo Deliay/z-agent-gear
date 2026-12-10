@@ -1649,6 +1649,54 @@ export interface McpServerData {
 }
 
 /** 设置页单次聚合返回（14 个只读分支） */
+// ---------- 个人访问令牌（contracts/pat.graphql） ----------
+
+/** 令牌作用域（细粒度授权单位；产品面收敛为「查看 / 调度」两档预设） */
+export type PatScope =
+  | 'SESSIONS_READ'
+  | 'SESSIONS_WRITE'
+  | 'WORKFLOWS_READ'
+  | 'WORKFLOWS_TRIGGER'
+  | 'WORKGROUPS_DISPATCH'
+
+/** 令牌状态（派生：REVOKED > EXPIRED > ACTIVE） */
+export type PatStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED'
+
+/** 个人访问令牌（出参永不包含令牌原文，仅 tokenPrefix 前缀预览） */
+export interface PersonalAccessTokenData {
+  id: string
+  name: string
+  tokenPrefix: string
+  workspaceIds: string[]
+  scopes: PatScope[]
+  status: PatStatus
+  expiresAt: string
+  revokedAt: string | null
+  lastUsedAt: string | null
+  createdAt: string
+}
+
+export interface CreatePersonalAccessTokenInputData {
+  name: string
+  workspaceIds: string[]
+  scopes: PatScope[]
+  expiresAt: string
+}
+
+/** 创建成功响应：rawToken 仅此一次返回 */
+export interface CreatePersonalAccessTokenPayloadData {
+  token: PersonalAccessTokenData
+  rawToken: string
+}
+
+export interface CreatePersonalAccessTokenMutation {
+  createPersonalAccessToken: CreatePersonalAccessTokenPayloadData
+}
+
+export interface RevokePersonalAccessTokenMutation {
+  revokePersonalAccessToken: PersonalAccessTokenData
+}
+
 export interface SettingsOverviewData {
   commitSettings: CommitSettings
   providers: ProviderData[]
@@ -1666,6 +1714,8 @@ export interface SettingsOverviewData {
   cloudStorages: CloudStorageData[]
   /** 第 15 分支：Harness 登录态（无候选/探测失败为 UNKNOWN） */
   harnessLoginStatus: HarnessLoginStatusValue
+  /** 第 16 分支：个人访问令牌（分支失败 degrade 为空数组） */
+  personalAccessTokens: PersonalAccessTokenData[]
 }
 
 /** Harness（Agent 工具）登录态（contracts/settings.graphql） */

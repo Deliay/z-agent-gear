@@ -1380,6 +1380,18 @@ export const SETTINGS_OVERVIEW = gql`
         ...CloudStorageFields
       }
       harnessLoginStatus
+      personalAccessTokens {
+        id
+        name
+        tokenPrefix
+        workspaceIds
+        scopes
+        status
+        expiresAt
+        revokedAt
+        lastUsedAt
+        createdAt
+      }
     }
   }
   ${CLOUD_STORAGE_FIELDS}
