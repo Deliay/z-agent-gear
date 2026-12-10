@@ -64,7 +64,6 @@ export default function NotificationWebhookCard({
   };
 
   const handleToggle = async (endpoint: WebhookEndpointData, enabled: boolean) => {
-    if (isReadOnly) return;
     setBusyId(endpoint.id);
     try {
       await updateEndpoint({ variables: { id: endpoint.id, input: { enabled } } });
@@ -121,12 +120,10 @@ export default function NotificationWebhookCard({
           <CardTitle>{NOTIFICATION_COPY.webhookTitle}</CardTitle>
           <p className="text-sm text-muted-foreground">{NOTIFICATION_COPY.webhookDescription}</p>
         </div>
-        {!isReadOnly ? (
-          <Button size="sm" variant="outline" onClick={openCreate}>
-            <Plus className="size-4" aria-hidden="true" />
-            {NOTIFICATION_COPY.webhookCreate}
-          </Button>
-        ) : null}
+        <Button size="sm" variant="outline" onClick={openCreate}>
+          <Plus className="size-4" aria-hidden="true" />
+          {NOTIFICATION_COPY.webhookCreate}
+        </Button>
       </CardHeader>
       <CardContent className="space-y-3">
         {isReadOnly ? (
@@ -143,6 +140,8 @@ export default function NotificationWebhookCard({
           <ul className="space-y-3">
             {webhooks.map((endpoint) => {
               const busy = busyId === endpoint.id;
+              // 只读门控只作用于工作区级：USER 级 Webhook 始终由本人管理（后端同口径）
+              const rowReadOnly = isReadOnly && endpoint.scope === 'WORKSPACE';
               return (
                 <li
                   key={endpoint.id}
@@ -156,6 +155,7 @@ export default function NotificationWebhookCard({
                           {endpoint.name}
                         </span>
                         <Badge variant="outline">{WEBHOOK_SCOPE_LABELS[endpoint.scope]}</Badge>
+                        {rowReadOnly ? <Badge variant="secondary">只读</Badge> : null}
                         {endpoint.lastDeliveryStatus ? (
                           <Badge variant={WEBHOOK_DELIVERY_STATUS_TONE[endpoint.lastDeliveryStatus]}>
                             {deliveryStatusLabel(endpoint.lastDeliveryStatus)}
@@ -183,7 +183,7 @@ export default function NotificationWebhookCard({
                         <Switch
                           aria-label={`启用 ${endpoint.name}`}
                           checked={endpoint.enabled}
-                          disabled={isReadOnly || busy}
+                          disabled={rowReadOnly || busy}
                           onCheckedChange={(checked) => void handleToggle(endpoint, checked === true)}
                         />
                         <span className="text-xs text-muted-foreground">
@@ -198,26 +198,22 @@ export default function NotificationWebhookCard({
                       >
                         {NOTIFICATION_COPY.webhookTest}
                       </Button>
-                      {!isReadOnly ? (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy}
-                            onClick={() => openEdit(endpoint)}
-                          >
-                            {NOTIFICATION_COPY.webhookEdit}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            disabled={busy}
-                            onClick={() => setDeleteTarget(endpoint)}
-                          >
-                            {NOTIFICATION_COPY.webhookDelete}
-                          </Button>
-                        </>
-                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={rowReadOnly || busy}
+                        onClick={() => openEdit(endpoint)}
+                      >
+                        {NOTIFICATION_COPY.webhookEdit}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={rowReadOnly || busy}
+                        onClick={() => setDeleteTarget(endpoint)}
+                      >
+                        {NOTIFICATION_COPY.webhookDelete}
+                      </Button>
                     </div>
                   </div>
                 </li>
@@ -231,6 +227,7 @@ export default function NotificationWebhookCard({
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         endpoint={editing}
+        workspaceReadOnly={isReadOnly}
         onSaved={onRefresh}
       />
 

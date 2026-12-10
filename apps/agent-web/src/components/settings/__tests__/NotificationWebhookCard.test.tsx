@@ -84,15 +84,48 @@ describe('T-NTF4 Webhook 管理', () => {
     expect(screen.getByText(/尚未配置 Webhook/)).toBeInTheDocument();
   });
 
-  it('只读工作区隐藏写操作并提示只读', () => {
+  it('只读工作区仅禁用 WORKSPACE 行写操作，USER 行仍可管理且可新建个人 Webhook', async () => {
     render(
-      <NotificationWebhookCard webhooks={[makeEndpoint({ scope: 'WORKSPACE' })]} readOnly onRefresh={onRefresh} />,
+      <NotificationWebhookCard
+        webhooks={[
+          makeEndpoint({ id: 'wh-user', name: '个人机器人', scope: 'USER' }),
+          makeEndpoint({ id: 'wh-workspace', name: '团队机器人', scope: 'WORKSPACE' }),
+        ]}
+        readOnly
+        onRefresh={onRefresh}
+      />,
     );
 
-    expect(screen.getByText(/只读/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '新建 Webhook' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+    expect(screen.getByText(/个人 Webhook 不受影响/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建 Webhook' })).toBeInTheDocument();
+
+    const userRow = screen.getByTestId('webhook-item-wh-user');
+    expect(within(userRow).getByRole('button', { name: '编辑' })).not.toBeDisabled();
+    expect(within(userRow).getByRole('button', { name: '删除' })).not.toBeDisabled();
+
+    const workspaceRow = screen.getByTestId('webhook-item-wh-workspace');
+    expect(within(workspaceRow).getByText('只读')).toBeInTheDocument();
+    expect(within(workspaceRow).getByRole('button', { name: '编辑' })).toBeDisabled();
+    expect(within(workspaceRow).getByRole('button', { name: '删除' })).toBeDisabled();
+    expect(within(workspaceRow).getByRole('switch')).toHaveAttribute('aria-disabled', 'true');
+
+    fireEvent.click(within(userRow).getByRole('switch'));
+    await waitFor(() => expect(UPDATE).toHaveBeenCalledWith({
+      variables: { id: 'wh-user', input: { enabled: false } },
+    }));
+  });
+
+  it('只读工作区新建弹窗仍可选择个人作用域，WORKSPACE 选项禁用', () => {
+    render(<NotificationWebhookCard webhooks={[]} readOnly onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建 Webhook' }));
+
+    const scope = screen.getByLabelText('作用域') as HTMLSelectElement;
+    expect(scope.value).toBe('USER');
+    const workspaceOption = Array.from(scope.options).find(
+      (option) => option.value === 'WORKSPACE',
+    );
+    expect(workspaceOption?.disabled).toBe(true);
   });
 
   it('启停切换调用 updateWebhookEndpoint 并刷新', async () => {

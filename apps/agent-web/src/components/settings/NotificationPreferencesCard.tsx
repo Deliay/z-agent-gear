@@ -31,6 +31,18 @@ interface NotificationPreferencesCardProps {
 const SUPPRESSION_MODES: SuppressionModeValue[] = ['OFF', 'DELAY', 'SUPPRESS'];
 const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
+/** 浏览器 Intl 预校验 IANA 时区；服务端仍保留权威校验。 */
+function isValidIanaTimeZone(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function browserTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
@@ -97,7 +109,7 @@ export default function NotificationPreferencesCard({
   const delayValid =
     Number.isInteger(delayNumber) && delayNumber >= 10 && delayNumber <= 600;
   const quietTimesValid = HH_MM.test(quietStart) && HH_MM.test(quietEnd);
-  const timezoneValid = timezone.trim().length > 0;
+  const timezoneValid = isValidIanaTimeZone(timezone);
   const canSave = delayValid && quietTimesValid && timezoneValid && !saving;
 
   const handleSave = async () => {
@@ -207,6 +219,12 @@ export default function NotificationPreferencesCard({
             </div>
           </div>
           <p className="text-xs text-muted-foreground">{NOTIFICATION_COPY.quietHoursHint}</p>
+          {!quietTimesValid ? (
+            <p className="text-sm text-warning-text">{NOTIFICATION_COPY.quietTimesInvalid}</p>
+          ) : null}
+          {!timezoneValid ? (
+            <p className="text-sm text-warning-text">{NOTIFICATION_COPY.timezoneInvalid}</p>
+          ) : null}
         </section>
 
         <section className="min-w-0 space-y-3 border-t pt-4" aria-label={NOTIFICATION_COPY.suppressionTitle}>

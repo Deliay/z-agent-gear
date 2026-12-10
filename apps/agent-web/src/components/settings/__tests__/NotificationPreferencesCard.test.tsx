@@ -180,6 +180,21 @@ describe('T-NTF3 通知偏好卡片', () => {
     expect(screen.getByLabelText('免打扰开始时间')).toHaveValue('01:15');
   });
 
+  it('非法 IANA 时区本地拦截并禁用保存（中文提示）', () => {
+    render(
+      <NotificationPreferencesCard preferences={makePreferences()} onRefresh={onRefresh} />,
+    );
+
+    fireEvent.change(screen.getByLabelText('免打扰时区'), {
+      target: { value: 'Mars/Olympus_Mons' },
+    });
+
+    expect(
+      screen.getByText('时区必须是合法的 IANA 时区（如 Asia/Shanghai）'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保存通知偏好' })).toBeDisabled();
+  });
+
   it('保存失败展示服务端校验文案', async () => {
     SAVE.mockRejectedValueOnce(
       Object.assign(new Error('bad input'), {

@@ -9,7 +9,7 @@ import type { PushStatusData } from '@/graphql/types';
 
 const { mockUseMutation, mockToast, pwaState } = vi.hoisted(() => ({
   mockUseMutation: vi.fn(),
-  mockToast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  mockToast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
   pwaState: {
     supported: true,
     permission: 'default' as NotificationPermission | 'unsupported',
@@ -164,5 +164,36 @@ describe('T-NTF2 浏览器推送卡片', () => {
     render(<NotificationPushCard push={PUSH_READY} onRefresh={onRefresh} />);
     expect(screen.getByText('Chrome on Linux')).toBeInTheDocument();
     expect(screen.getByTestId('push-subscription-ps1')).toBeInTheDocument();
+  });
+
+  it('服务端未配置 VAPID 时测试通知按钮同样禁用', () => {
+    render(<NotificationPushCard push={PUSH_NO_VAPID} onRefresh={onRefresh} />);
+    expect(screen.getByRole('button', { name: '发送测试通知' })).toBeDisabled();
+  });
+
+  it('服务端返回 false（全部投递失败）时告警而非成功', async () => {
+    TEST_PUSH.mockResolvedValueOnce({ data: { testPushNotification: false } });
+    render(<NotificationPushCard push={PUSH_READY} onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '发送测试通知' }));
+
+    await waitFor(() => expect(mockToast.warning).toHaveBeenCalled());
+    expect(mockToast.warning).toHaveBeenCalledWith(
+      expect.stringContaining('未成功投递'),
+    );
+    expect(mockToast.success).not.toHaveBeenCalled();
+  });
+
+  it('当前浏览器无本地订阅时关闭开关提示未订阅且不调用注销', async () => {
+    pwaState.unsubscribePush.mockResolvedValueOnce(null);
+    render(<NotificationPushCard push={PUSH_READY} onRefresh={onRefresh} />);
+
+    fireEvent.click(screen.getByRole('switch'));
+
+    await waitFor(() => expect(mockToast.info).toHaveBeenCalledWith(
+      expect.stringContaining('当前浏览器未订阅推送'),
+    ));
+    expect(UNREGISTER).not.toHaveBeenCalled();
+    expect(mockToast.success).not.toHaveBeenCalled();
   });
 });

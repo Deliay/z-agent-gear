@@ -37,6 +37,8 @@ interface WebhookEndpointDialogProps {
   onOpenChange: (open: boolean) => void
   /** null = 新建 */
   endpoint: WebhookEndpointData | null
+  /** 只读工作区：仅禁止选择 WORKSPACE 作用域；USER 级仍可创建 */
+  workspaceReadOnly?: boolean
   onSaved: () => void
 }
 
@@ -54,6 +56,7 @@ export default function WebhookEndpointDialog({
   open,
   onOpenChange,
   endpoint,
+  workspaceReadOnly = false,
   onSaved,
 }: WebhookEndpointDialogProps) {
   const [createEndpoint, { loading: creating }] =
@@ -208,7 +211,9 @@ export default function WebhookEndpointDialog({
               onChange={(event) => setScope(event.target.value as WebhookScopeValue)}
             >
               <option value="USER">{WEBHOOK_SCOPE_LABELS.USER}</option>
-              <option value="WORKSPACE">{WEBHOOK_SCOPE_LABELS.WORKSPACE}</option>
+              <option value="WORKSPACE" disabled={workspaceReadOnly}>
+                {WEBHOOK_SCOPE_LABELS.WORKSPACE}
+              </option>
             </select>
           </div>
 

@@ -84,9 +84,12 @@ export default function NotificationPushCard({ push, onRefresh }: NotificationPu
         toast.success(NOTIFICATION_COPY.pushEnabledToast);
       } else {
         const endpoint = await unsubscribePush();
-        if (endpoint) {
-          await unregisterSubscription({ variables: { endpoint } });
+        if (!endpoint) {
+          // 当前浏览器无本地订阅（多设备场景服务端 enabled 仍可能为 true）：明确开关的「当前浏览器」语义。
+          toast.info(NOTIFICATION_COPY.pushNotSubscribed);
+          return;
         }
+        await unregisterSubscription({ variables: { endpoint } });
         toast.success(NOTIFICATION_COPY.pushDisabledToast);
       }
       setPermission(permissionState());
@@ -101,8 +104,13 @@ export default function NotificationPushCard({ push, onRefresh }: NotificationPu
   const handleTest = async () => {
     setTesting(true);
     try {
-      await testPush();
-      toast.success(NOTIFICATION_COPY.pushTestSuccess);
+      const { data } = await testPush();
+      if (data?.testPushNotification) {
+        toast.success(NOTIFICATION_COPY.pushTestSuccess);
+      } else {
+        setPermission(permissionState());
+        toast.warning(NOTIFICATION_COPY.pushTestNotDelivered);
+      }
     } catch (error) {
       toast.error(
         `${NOTIFICATION_COPY.pushTestFailure}：${notificationErrorMessage(error)}`,
@@ -137,12 +145,13 @@ export default function NotificationPushCard({ push, onRefresh }: NotificationPu
               <p className="text-sm text-muted-foreground">
                 {push.enabled ? '切走或关闭标签页后仍可收到系统通知。' : NOTIFICATION_COPY.pushPermissionPrompt}
               </p>
+              <p className="text-xs text-muted-foreground">{NOTIFICATION_COPY.pushPerBrowserHint}</p>
             </div>
           </div>
           <Button
             variant="outline"
             size="sm"
-            disabled={!push.enabled || testing}
+            disabled={!push.enabled || !push.vapidPublicKey || testing}
             onClick={() => void handleTest()}
           >
             <Send className="size-4" aria-hidden="true" />
