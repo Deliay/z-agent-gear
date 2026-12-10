@@ -23,7 +23,7 @@ type: Permanent
 
 1. **契约增量**：`contracts/agent-session.graphql` 落地提案 §3.1 冻结口径（`Session.handedOffFromSessionId`、`HandoffContextStrategy`、`HandoffSessionInput`、`handoffSession: CreateSessionPayload!`）；`contracts/agent-session-websocket.md` 落地 §3.2 的 `acp:start.context.handoffPack` 与 `acp:start:result.contextDelivery`（additive），契约双写守卫先红。
 2. **交接包装配（agent-api）**：固定五节结构化 Markdown（任务目标 / 执行计划 / 历史摘要 / 最近关键对话 / Git 摘要），24,000 字符确定性裁剪、`reverted ≠ true` 过滤、Compaction 复用 + 增量摘要（模型选型回退链 / `BillingApiKey` 即用即销 / 402 静默降级）、Git 摘要逐字复用 #722 `gitChangesService.status`。
-3. **拉起与注入**：复用 `createSession` 同口径建档（工作区形态保真、MCP 重签发、`providersSync`、血缘与标题），交接包以 `acp:start.context.handoffPack` 透传；agent-gear bridge 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决 `system_prompt | first_message | failed`，回执经 controller-api 中转回 agent-api；`failed` 回退 #720 待发队列补发，入队也失败才原子清理。
+3. **拉起与注入**：复用 `createSession` 同口径建档（工作区形态保真、MCP 重签发、`providersSync`、血缘与标题），交接包以 `acp:start.context.handoffPack` 透传；agent-gear bridge 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决 `system_prompt | first_message | failed`，回执经 controller-api 中转回 agent-api；**结果键 `success:true` 且 `contextDelivery` 为 `failed`/`null` 时回退 #720 待发队列补发，入队也失败才原子清理；结果键缺失/`success:false` 直接按 `HANDOFF_TARGET_UNAVAILABLE` 原子清理**（D9 二分口径）。
 4. **前端（agent-web）**：`SessionHeader` 交接入口（与分叉并列）+ `HandoffSessionDialog`（可用目标过滤 / 策略 / Git 开关 / 备注 / Mode-Model 缺省口径）+ 「接力自 <源标题>」徽章一键回跳 + 降级首条消息折叠「交接上下文」卡片。
 5. **收口**：API 集成测试独立 spec、TDD 全链路覆盖、领域模型按代码事实回写、迁移 037、上线单。
 
@@ -89,7 +89,7 @@ flowchart TD
 | `servers/agent-api/src/services/model-summary-client.test.ts` | 新增 | 回退链逐级、Key 铸造/吊销三态（成功/失败/超时）、402 映射、缺 baseUrl/模型时 `MODEL_UNAVAILABLE` | T-HOFX3 |
 | `servers/agent-api/src/services/git-changes-service.ts` | 修改 | `generateCommitMessage` 改为调用 `modelSummaryClient.generateText(...)`（提交说明 prompt 与输出归一保留在原处），**行为零变化**（既有返回/错误码/`truncatedInput` 断言全绿）；删除内联铸造/吊销块 | 提案 §6.2「与 #722 共用同一客户端抽象」；D4 |
 | `servers/agent-api/src/services/session.ts` | 修改 | ① 私有抽取 `provisionSession(userId, input)`（create :475-936 的建档 + MCP 签发 + providersSync + `acp:start` 发布），`create()` 保持签名/行为不变；② 新增 `createHandoff(userId, input)`：入参含 `cwd`（非 Worktree 源的工作目录覆盖，仅 `existingWorktreePath`/`enableWorktree` 均空时生效）、`title`、`handedOffFromSessionId`、`acpStartRequestId`、`mcpServerIds`/`customMcpServerIds`（源 endpoint 快照）、`modeId/modelId`；`existingWorktreePath` **仅源 worktreePath 非空时传**，且**不写 worktreeBranch**（D6）；不传 workflow/workgroup 打标、不传源 `systemPrompt`；返回 `{ session, requestId }`；③ `mapSession` 增 `handedOffFromSessionId`（null 归一）；④ 提供 `appendHandoffContextMessage(sessionId, pack, messageId)`：以预生成 `_id` 插入 `direction:'input'`、`type:'text'`、`metadata:'{"handoffContext":true}'` 的 `AcpMessage`，**不 publish `session:message`**（避免 controller-api 二次下发重复 prompt；前端进入新会话时 GraphQL 直读） | 提案 §5.2；F2/F3/F11；D6/D8 |
-| `servers/agent-api/src/services/session-handoff.ts` | 新增 | 编排唯一入口 `handoffSession(input, userId)`：① 守卫矩阵（D5，顺序与错误码见提案 §5.3/§3.4）：`actorFilter` 归属 → `resolveSessionReadOnlyReason` 六场景 → 源就绪（`status ∉ {creating,connecting}`、`worktreePath ?? cwd` 非空、非 workflow/workgroup 会话）→ 目标 Harness 可用（`sessionService.getAcpCapabilities` 的 `available`；云会话叠加 `CloudHost.status=RUNNING ∧ harnessTypes`，复用 create 的 A-11 映射）→ 入参边界；② 有界读源：`SessionPlan.find(...).sort({updatedAt:-1,planId:1}).limit(2)`、最近 `recentTurnsCount` 轮 `AcpMessage.find({sessionId, subagentId:null, reverted:{$ne:true}})`、最近一条 `type:'compaction'` 快照、`gitChangesService.status`（5s race 超时）；③ 摘要：`SUMMARY/HYBRID` 复用 Compaction 摘要 + 其后增量消息调 `model-summary-client`（15s 超时），任一失败降级 `extractKeyTurns`（用户消息 + 回复首段，不调模型）；`RECENT_TURNS` 跳过模型；④ 调 `createHandoff` 拉起；⑤ 轮询 Redis `acp:start:{requestId}`（30×1s）取 `contextDelivery`，缺失按 `failed`；⑥ `system_prompt` → 直接留痕；`first_message` → `appendHandoffContextMessage`（预生成 ObjectId 在 `createHandoff` 前分配，保证消息序在输出之前）；`failed` → `sessionQueueService.enqueue` 补发（PENDING），入队失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED`；⑦ 插入系统 `notice`（info：「接力自 <源标题>（策略 / 注入形态）」）；⑧ 失败原子清理（D10）；⑨ `logger.child({component:'session-handoff'})` 事件 `handoff.created` / 单节降级 warn / 编排失败 error | 提案 §5.1~§5.4/§7.3；D3~D10 |
+| `servers/agent-api/src/services/session-handoff.ts` | 新增 | 编排唯一入口 `handoffSession(input, userId)`：① 守卫矩阵（D5，顺序与错误码见提案 §5.3/§3.4）：`actorFilter` 归属 → `resolveSessionReadOnlyReason` 六场景 → 源就绪（`status ∉ {creating,connecting}`、`worktreePath ?? cwd` 非空、非 workflow/workgroup 会话）→ 目标 Harness 可用（`sessionService.getAcpCapabilities` 的 `available`；云会话叠加 `CloudHost.status=RUNNING ∧ harnessTypes`，复用 create 的 A-11 映射）→ 入参边界；② 有界读源：`SessionPlan.find(...).sort({updatedAt:-1,planId:1}).limit(2)`、最近 `recentTurnsCount` 轮 `AcpMessage.find({sessionId, subagentId:null, reverted:{$ne:true}})`、最近一条 `type:'compaction'` 快照、`gitChangesService.status`（5s race 超时）；③ 摘要：`SUMMARY/HYBRID` 复用 Compaction 摘要 + 其后增量消息调 `model-summary-client`（15s 超时），任一失败降级 `extractKeyTurns`（用户消息 + 回复首段，不调模型）；`RECENT_TURNS` 跳过模型；④ 调 `createHandoff` 拉起；⑤ 轮询 Redis `acp:start:{requestId}`（**35×1s，略大于 controller-api 30s `registerPendingRequest`**，避免 29.8s 慢启动/写键边界竞态），按 **D9 二分支**处理：**结果键未出现 → `HANDOFF_TARGET_UNAVAILABLE` + 原子清理**；**结果键存在且 `success:false` → `HANDOFF_TARGET_UNAVAILABLE` + 原子清理**；**结果键存在且 `success:true`，仅 `contextDelivery` 为 `null`/`'failed'`（旧 agent-gear 未回传）→ 走待发队列兜底**；⑥ `system_prompt` → 直接留痕；`first_message` → `appendHandoffContextMessage`（预生成 ObjectId 在 `createHandoff` 前分配，保证消息序在输出之前）；`failed`/`null` → `sessionQueueService.enqueue` 补发（PENDING），入队失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED`；⑦ 插入系统 `notice`（info：「接力自 <源标题>（策略 / 注入形态）」）；⑧ 失败原子清理（D10）；⑨ `logger.child({component:'session-handoff'})` 事件 `handoff.created` / 单节降级 warn / 编排失败 error | 提案 §5.1~§5.4/§7.3；D3~D10 |
 | `servers/agent-api/src/services/session-handoff.test.ts` | 新增 | T-HOFS1~S4：守卫逐场景逐字、createHandoff 载荷与形态、contextDelivery 三态闭环、队列兜底与清理、竞态（fake 延迟/不应答） | §5；TDD |
 | `servers/agent-api/src/graphql/schemas/session.ts` | 修改 | `type Session`（:302 块）增 `handedOffFromSessionId: ID`；`extend type Query` 不变；`extend type Mutation`（:920 块）增 `handoffSession(input: HandoffSessionInput!): CreateSessionPayload!`；新增枚举/入参类型（与契约逐字一致） | 提案 §3.1；F14 |
 | `servers/agent-api/src/graphql/resolvers/session.ts` | 修改 | 新增 `handoffSession` resolver（仿 `forkSession` :648：未认证抛 `Not authenticated`，调 `sessionHandoffService.handoffSession`，返回 `{ session }`）；新增 `mapHandoffError`：`Session not found` / `session is ended` / `HANDOFF_*` / `BAD_USER_INPUT` 逐字透传（`extensions.code` 保留），其余 `internal error`；**不新增类型级 resolver**（规避 `resolvers/index.ts` 登记陷阱） | 提案 §3.4；F14 |
@@ -109,7 +109,7 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `packages/agent-controller/src/acp/bridge.ts` | 修改 | ① `AcpBridgeOptions` 增 `handoffPack?: string`；`AcpInitializedPayload` 增 `contextDelivery?: 'system_prompt' \| 'first_message' \| 'failed'`；② `start()` 在 `session/new` + `applyProvidersSync` + `applyInitialModeModel` 后裁决：`supportsSystemPrompt()` 命中 → `resolveSystemPrompt()` 把 `handoffPack` 作为 append text 块**随 `session/new` 注入**（不透传源 `systemPrompt`），置 `contextDelivery='system_prompt'`；未命中 → 在 `emit('acp:initialized')` 前把 `handoffPack` 写入 `inputQueue`（重试 1 次，异常置 `'failed'`），`emit` 后 `flushInputQueue()` 发送首条上下文消息，置 `'first_message'`；③ `buildInitializedPayload` 输出 `contextDelivery`（仅 handoff 启动携带；resume/fork 缺省不输出）；④ 首条消息不产生 `metadata.handoffContext`（持久化由 agent-api 收到回执后落库，D8） | 提案 §5.2；F10；D8 |
+| `packages/agent-controller/src/acp/bridge.ts` | 修改 | ① `AcpBridgeOptions` 增 `handoffPack?: string`；`AcpInitializedPayload` 增 `contextDelivery?: 'system_prompt' \| 'first_message' \| 'failed'`；② **裁决拆成两段时序（修正原表述）**：**(a) `initConnection()`（`initialize`）完成后、`this.adapter.newSession()` 调用前**判断 `supportsSystemPrompt()`——命中则 `resolveSystemPrompt()` 把 `handoffPack` 作为 append text 块**随本次 `newSession()` 入参注入**（不透传源 `systemPrompt`），置 `contextDelivery='system_prompt'`；**(b) `newSession()` + `applyProvidersSync()` + `applyInitialModeModel()` 完成后、`emit('acp:initialized')` 前**——未命中则把 `handoffPack` 写入 `inputQueue`（重试 1 次，成功置 `'first_message'`、异常置 `'failed'`），随后 `emit('acp:initialized')`（payload 携带 `contextDelivery`）并 `flushInputQueue()` 发送首条上下文消息；③ `buildInitializedPayload` 输出 `contextDelivery`（仅 handoff 启动携带；resume/fork 缺省不输出）；④ 首条消息不产生 `metadata.handoffContext`（持久化由 agent-api 收到回执后落库，D8） | 提案 §5.2；F10；D8 |
 | `packages/agent-controller/src/socketio-client.ts` | 修改 | `AcpStartPayload`（:217 附近）增 `context?: { handoffPack?: string }`；`runAcpBridgeStart` 构造 `AcpSessionBridge` 时透传 `handoffPack: data.context?.handoffPack`；`buildAcpInitResult`（:84）增 `if (payload.contextDelivery) result.contextDelivery = payload.contextDelivery`；`acp:start` 既有 handler 无需改分支 | 提案 §3.2；F11；D8 |
 | `packages/agent-controller/src/acp/bridge.test.ts` / `src/socketio-client.test.ts` | 修改 | T-HOFB1/B2：能力声明命中（`sessionCapabilities.systemPrompt`/`session.systemPrompt` 双栈）→ `system/new` 带 handoffPack、`contextDelivery=system_prompt`；未声明 → 首条 `session/prompt` 内容为交接包、`contextDelivery=first_message`；enqueue 异常 → `failed`；非 handoff 启动不输出该字段；`acp:fork` 不注入 | TDD §4.1 |
 
@@ -210,7 +210,7 @@ flowchart TD
 | 单测 | T-HOFX4 | Git 章节 | `currentBranch`/ahead-behind/三组 `GitFileEntry`（additions/deletions）；`includeGitDiff=false` 跳过；非 Git/超时静默跳过 |
 | 单测（编排） | T-HOFS1 | 守卫矩阵 | 归属 `Session not found`；只读六场景逐字 `session is ended`（含 `WORKGROUP_MEMBER_FAILED`）；源 `creating/connecting`/无目录 `HANDOFF_SOURCE_UNAVAILABLE`；workflow/workgroup `HANDOFF_SOURCE_UNSUPPORTED`；目标不可用 `HANDOFF_TARGET_UNAVAILABLE`；入参 `BAD_USER_INPUT` |
 | 单测 | T-HOFS2 | 拉起形态 | Worktree 源 → 同 `worktreePath` + `worktreeBranch=null`；非 Worktree 源 → 仅 `cwd`、`worktreePath=null`；Mode/Model 同 Harness 继承/跨 Harness null/显式优先；MCP 重签发不复用 token；不继承 workflow/workgroup 打标/源 systemPrompt；标题「接力自 …」≤200 |
-| 单测 | T-HOFS3 | 送达闭环 | `system_prompt` 直接留痕；`first_message` 预生成 ObjectId 落库且不 publish；`failed`/回执缺失入队 PENDING；入队失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED` + 清理；`acp:start` 失败/超时 → `HANDOFF_TARGET_UNAVAILABLE` + 清理 |
+| 单测 | T-HOFS3 | 送达闭环（二分口径） | `system_prompt` 直接留痕；`first_message` 预生成 ObjectId 落库且不 publish；**结果键 `success:true` 且 `contextDelivery` 为 `failed`/`null` → 入队 PENDING**；**结果键缺失（35s 超时）或 `success:false` → `HANDOFF_TARGET_UNAVAILABLE` + 清理**；入队失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED` + 清理 |
 | 单测 | T-HOFS4 | 源只读与清理 | 成功/失败源会话零写入（消息/计划/状态/标题/血缘不变）；失败无 Session/AcpMessage/SessionPlan/Queue 残留；MCP endpoint 吊销 |
 | 单测（bridge） | T-HOFB1 | 注入裁决 | 能力命中（v1/v2 两栈）→ 随 `session/new` 注入、`system_prompt`；未命中 → 首条 prompt 为交接包、`first_message`；enqueue 异常 → `failed`；非 handoff 不输出；`acp:fork` 不注入 |
 | 单测（bridge） | T-HOFB2 | 载荷/回执 | `socketio-client` 透传 `context.handoffPack`；`buildAcpInitResult` 输出 `contextDelivery`；旧载荷无字段零退化 |
@@ -250,8 +250,8 @@ flowchart TD
 1. **前置**：契约评审确认（§3.1 两文件与实现双写全等，T-HOFC1 先红后绿）；全量单测 + `pnpm -r run build` + `pnpm --dir apps/agent-web run lint` + `pnpm --dir apps/agent-web run graphql:check` 全绿（servers 包无 lint 脚本，以 `tsc` build 为准）。
 2. **发版顺序**（向后兼容，逐个发布）：
    1. **agent-gear**（bridge 注入裁决 + 回执；旧平台不下发 `context.handoffPack` 时行为完全不变）；
-   2. **controller-api**（`context` 透传 + `acp:start:{requestId}` 结果键；旧 agent-gear 不返回 `contextDelivery` 时键值为 null，agent-api 按 `failed` 走队列兜底，不丢交接包）；
-   3. **agent-api**（`handoffSession` + 装配 + 结果键消费 + 迁移 037；旧 controller-api 忽略 `context` 时 30s 超时后队列兜底，交接内容不丢）；
+   2. **controller-api**（`context` 透传 + `acp:start:{requestId}` 结果键；旧 agent-gear 回执 `success:true` 但 `contextDelivery` 为 null → agent-api 按 `failed` 走队列兜底，不丢交接包）；
+   3. **agent-api**（`handoffSession` + 装配 + 结果键消费 + 迁移 037；**强依赖 controller-api 先发**——旧 controller-api 忽略 `context` 且不写结果键，agent-api 35s 轮询超时后按 `HANDOFF_TARGET_UNAVAILABLE` 失败清理，**不会**误走队列兜底；发布顺序已保证 controller-api 先于 agent-api）；
    4. **agent-web**（入口/弹窗/徽章/折叠卡片；**必须最后发**，旧 agent-api 无 `handoffSession` 字段会报错）。
 3. **无灰度开关**：入口由用户显式操作触发；止损即版本回退（§7.2）。
 4. **验证冒烟**：① 普通 Worktree 会话交接给另一 Harness，新会话同工作区、徽章回跳、源会话完好；② 非 Worktree 会话交接后 `worktreePath=null`、`cwd` 保持源目录；③ 目标不支持 `systemPrompt` 时出现折叠「交接上下文」卡片；④ 模拟 bridge 回执 `failed` 时会话仍可用且队列补发成功；⑤ 交接包超出 24,000 字符自动裁剪、目标 Harness 不可用/只读会话/工作流节点会话被正确拦截；⑥ 摘要网关不可用（无模型/402）时交接不中断（关键轮次提取）。
@@ -259,7 +259,7 @@ flowchart TD
 ### 7.2 回滚方案
 
 - **版本回退顺序**：agent-web → agent-api → controller-api → agent-gear（**前端必须先退**——旧 agent-api 无新 GraphQL 字段，新前端查询会报错）。
-- **交叉兼容**：旧 agent-web 无入口即无请求；旧 agent-api 不调用 `handoffSession`（bridge/controller 新字段闲置零副作用）；旧 controller-api 丢弃 `context`（bridge 收不到交接包 → 无 `contextDelivery`，新 agent-api 不存在故无人消费）；旧 agent-gear 不裁决注入（新 controller-api 会写 `contextDelivery:null`，新 agent-api 走队列兜底）。
+- **交叉兼容**：旧 agent-web 无入口即无请求；旧 agent-api 不调用 `handoffSession`（bridge/controller 新字段闲置零副作用）；**旧 controller-api + 新 agent-api 属不支持组合**——旧 controller-api 既不透传 `context` 也不写 `acp:start:{requestId}`，新 agent-api 35s 轮询超时后按 `HANDOFF_TARGET_UNAVAILABLE` 失败清理（不丢脏会话，但本次交接不成功；发布顺序保证 controller-api 先于 agent-api，避免该组合）；**新 controller-api + 旧 agent-gear**——agent-gear 回执 `success:true` 但无 `contextDelivery`，controller-api 写 `contextDelivery:null`，agent-api 按 `failed` 走待发队列兜底（交接包不丢）。
 - **数据兼容**：仅新增可空字段与部分索引，旧代码读写不受影响；交接包不落库，无数据回滚；已创建接力会话保留血缘字段（旧代码不读，展示为普通会话）。
 - **运行期止损**：无独立开关；如需紧急静默，回退 agent-web 即切断入口（交接为用户显式操作，无后台副作用）。
 
@@ -278,7 +278,7 @@ flowchart TD
 | `CLOUD_HOST_MODEL_BASE_URL` | agent-api | 复用 | `''`（缺省即降级） | 模型网关入口（与 #722 提交说明同源） |
 | `MONGODB_URI` / `REDIS_URL` | agent-api / controller-api | 复用 | — | 持久化 + `acp:start:{requestId}` 结果键 / 既有 `session:command` 通道 |
 | `OTEL_*` | 全部 | 复用 | — | 可观测性导出（未设 `OTEL_EXPORTER_OTLP_ENDPOINT` 零外发） |
-| — | — | **无其他新增** | — | 24,000 字符、1..20 轮、2,000 字符、50/20 条、5s/15s/30×1s、EX 60 均取代码常量（提案冻结值） |
+| — | — | **无其他新增** | — | 24,000 字符、1..20 轮、2,000 字符、50/20 条、5s/15s 取提案冻结值；35×1s 为 D9 计划期裁决（略大于 controller-api 30s）；EX 60 取既有结果键口径 |
 
 ## 8. 代码事实核对（F）与计划期裁决（D）
 
@@ -318,9 +318,9 @@ flowchart TD
 | D5 | 守卫顺序：归属（`actorFilter`）→ 只读六场景（`WORKGROUP_MEMBER_FAILED` 不放行）→ 源就绪（`status ∉ {creating,connecting}`、`worktreePath ?? cwd` 非空、非 workflow/workgroup 会话）→ 目标 Harness 可用（控制器 `available`；云会话 `CloudHost.RUNNING ∧ harnessTypes`）→ 入参边界；`recentTurnsCount` / `customNote` 越界抛 `BAD_USER_INPUT`，**非法 `targetAcpServerType` 由 GraphQL 枚举校验层拒绝（`GRAPHQL_VALIDATION_FAILED`，不进 resolver）**；其余错误码逐字按提案 §3.4 | 提案 §5.3；F4 |
 | D6 | **工作区形态保真（修正提案 D15 表述）**：`existingWorktreePath` 仅源 `worktreePath` 非空时传；**新会话 `worktreeBranch=null`（不继承）**——`create()` 对 `existingWorktreePath` 明确不写该字段（F2 注释），沿用即可保证删除接力会话不触发 `git:worktree:remove` 误删源共享 Worktree；非 Worktree 源扩展 `createHandoff` 内部 `cwd` 覆盖（仅 `existingWorktreePath`/`enableWorktree` 均空时生效），**严禁把 `cwd` 填进 `existingWorktreePath`**。提案 D15 的「并继承 worktreeBranch」按代码事实修正（领域模型同步回写） | F2/F3；提案 D15；common-rules「代码 > 契约 > 领域模型」 |
 | D7 | Mode/Model 缺省：显式 `targetModeId/targetModelId` 优先；否则仅 `targetAcpServerType === source.acpServerType` 时继承 `currentModeId/currentModelId`，跨 Harness 缺省 null | 提案 D14；F2 |
-| D8 | 注入形态：bridge 在 `initialize` 后裁决。路径 A（能力命中）→ `resolveSystemPrompt()` 把 handoffPack 作为 append text 随 `session/new` 注入，`contextDelivery='system_prompt'`；路径 B（未命中）→ `emit initialized` 前把交接包写入 `inputQueue`（重试 1 次，异常 `failed`），`flushInputQueue` 发首条消息，`contextDelivery='first_message'`；**首条消息的 `AcpMessage` 持久化由 agent-api 收到回执后执行**（`appendHandoffContextMessage` 预生成 ObjectId、不 publish `session:message`，避免 controller-api 二次转发，F13）；`failed` → `SessionQueuedPrompt` 补发（补发条目按普通文本渲染，折叠标记降级，属可接受降级） | 提案 §5.2/D13；F10/F11/F13 |
-| D9 | **`contextDelivery` 回执中转**：controller-api 在 `acp:start` 成功/失败/异常三路径写 Redis `acp:start:{requestId}`（EX 60，JSON `{requestId,sessionId,success,contextDelivery,error}`）；agent-api 轮询该键（30×1s），缺失按 `failed`；requestId 由 agent-api 在 `createHandoff` 生成并随 `session:command.acp:start` 下发（controller-api 缺省仍自生成，create 链路零变化） | 提案 §5.2「回执闭环」；F12；不新增 WS 事件/pub/sub 信封 |
-| D10 | 失败清理与错误码：`acp:start` 失败/30s 无回执 → `HANDOFF_TARGET_UNAVAILABLE`；`contextDelivery=failed` 且入队失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED`；清理 = 吊销 MCP endpoint + 删除 Session/AcpMessage/SessionPlan/SessionQueuedPrompt（复用 `delete` 但 `skipAckWait`，`worktreeBranch=null` 故不触发 worktree 清理）+ 通知 removed；源会话零写入 | 提案 §5.4/§3.4；F2/F3 |
+| D8 | 注入形态（**两段时序，评审阻塞项 2**）：**(a)** `initConnection()`/`initialize` 完成后、`adapter.newSession()` 调用前判定 `supportsSystemPrompt()`；命中 → `resolveSystemPrompt()` 把 handoffPack 作为 append text 随**本次** `newSession()` 入参注入（不透传源 systemPrompt），`contextDelivery='system_prompt'`；**(b)** `newSession()` + `applyProvidersSync()` + `applyInitialModeModel()` 完成后、`emit('acp:initialized')` 前；未命中 → 把交接包写入 `inputQueue`（重试 1 次，成功 `first_message`、异常 `failed`），`emit` 后 `flushInputQueue()` 发首条消息。**首条消息的 `AcpMessage` 持久化由 agent-api 收到回执后执行**（`appendHandoffContextMessage` 预生成 ObjectId、不 publish `session:message`，避免 controller-api 二次转发，F13）；`failed`/`null` → `SessionQueuedPrompt` 补发（补发条目按普通文本渲染，折叠标记降级，属可接受降级） | 提案 §5.2/D13；F10/F11/F13 |
+| D9 | **`contextDelivery` 回执中转与二分支判定**：controller-api 在 `acp:start` 成功/失败/异常三路径写 Redis `acp:start:{requestId}`（EX 60，JSON `{requestId,sessionId,success,contextDelivery,error}`）；agent-api 轮询该键 **35×1s**（略大于 controller-api 30s `registerPendingRequest`，覆盖慢启动/写键边界）。判定分支唯一口径：**① 结果键未出现（35s 超时）→ `HANDOFF_TARGET_UNAVAILABLE` + 原子清理；② 结果键存在且 `success:false` → `HANDOFF_TARGET_UNAVAILABLE` + 原子清理；③ 结果键存在且 `success:true`，`contextDelivery` 为 `null`/`'failed'`（旧 agent-gear 未回传）→ 按 `failed` 走 `SessionQueuedPrompt` 队列补发**。requestId 由 agent-api 在 `createHandoff` 生成并随 `session:command.acp:start` 下发（controller-api 缺省仍自生成，create 链路零变化） | 提案 §5.2「回执闭环」；F12；不新增 WS 事件/pub/sub 信封；评审阻塞项 1 |
+| D10 | 失败清理与错误码：`acp:start` 结果键缺失/`success:false` → `HANDOFF_TARGET_UNAVAILABLE`；结果键 `success:true` 且 `contextDelivery=failed/null` 且入队失败 → `HANDOFF_CONTEXT_DELIVERY_FAILED`；清理 = 吊销 MCP endpoint + 删除 Session/AcpMessage/SessionPlan/SessionQueuedPrompt（复用 `delete` 但 `skipAckWait`，`worktreeBranch=null` 故不触发 worktree 清理）+ 通知 removed；源会话零写入 | 提案 §5.4/§3.4；F2/F3 |
 | D11 | 前端入口与徽章：桌面 `session-handoff` + 溢出 `overflow-handoff` 与分叉并列；`showHandoff = Boolean(onHandoff)`，`SessionView` 在 `readOnly || isWorkflowNodeSession || workgroupInstanceId` 时不传 `onHandoff`；徽章 `session-handed-off-from` 与 `session-forked-from` 同构；降级首条消息在 `MessageItem` 按 `metadata.handoffContext` 渲染 `HandoffContextCard`（默认折叠） | 提案 §5.5/D8；F15 |
 | D12 | 前端缺省与校验：目标列表仅 `available:true`，默认第一个非源 Harness（否则源）；策略默认 `HYBRID`；`recentTurnsCount` 默认 6（UI 仅暴露策略，不单独暴露轮次数，服务端默认）；`includeGitDiff` 默认开；`customNote` ≤2,000 实时计数；提交防重；错误文案常量表 | 提案 §5.5；ui-ux-standards |
 | D13 | 交接留痕：新会话插入系统 `notice`（`direction:'output'`、`type:'notice'`、content `{severity:'info',title:'接力自 <源标题>',description:'策略 … · 注入形态 …'}`），复用既有 `notice` 渲染；标题「接力自 <源标题>」截断 ≤200 | 提案 §5.2/D9；F6 |
@@ -332,7 +332,7 @@ flowchart TD
 
 PR #737 复审结论 **Approved**（2026-12-09T04:14:48Z，审核人 Deliay），上一轮 6 项评审意见已在 commit `584e9a7b` 全部闭环：
 
-1. `acp:start` 载荷透传 `context.handoffPack`，由 bridge 在 `initialize` 后按 `supportsSystemPrompt()` 裁决注入形态并回执 `contextDelivery`；失败经 `idling` 边沿入待发队列补发（→ D8/D9/T-HOFB1/T-HOFS3）；
+1. `acp:start` 载荷透传 `context.handoffPack`，由 bridge 在 `initialize` 后按 `supportsSystemPrompt()` 裁决注入形态并回执 `contextDelivery`；`success:true` 且 `contextDelivery` 为 `failed`/`null` 经 `idling` 边沿入待发队列补发，**结果键缺失/`success:false` 走启动失败清理**（→ D8/D9/T-HOFB1/T-HOFS3）；
 2. 第 5 节 Git 摘要逐字复用 #722（PR #735）`git:status` 增强回执，零冲突扩展（→ D3/T-HOFX4）；
 3. 工作区形态保真：仅 `source.worktreePath` 非空时传 `existingWorktreePath`，非 Worktree 源仅传 `cwd`（→ D6/T-HOFS2；本计划进一步按代码事实裁决**不继承 `worktreeBranch`**）；
 4. 第 3/4 节消息读取统一过滤 `reverted:{$ne:true}`（→ D3/T-HOFX2）；
@@ -380,9 +380,9 @@ pnpm --dir tests/e2e run test:isolated
 | 编号 | 风险 | 缓解 |
 |---|---|---|
 | R1 | 交接新会话误删共享 Worktree（复制 `worktreeBranch` 后 `delete()` 触发 `git:worktree:remove`） | **D6 明确不继承 `worktreeBranch`**；T-HOFS2/S4 + API-HOF11 断言；删除清理链路回归 |
-| R2 | 交接包静默丢包（bridge 未声明能力时 `systemPrompt` 被丢弃且无回执） | D8/D9：bridge 裁决 + `contextDelivery` 回执 + 结果键中转；缺失/`failed` 走队列兜底；T-HOFB1/T-HOFS3/API-HOF14 |
+| R2 | 交接包静默丢包（bridge 未声明能力时 `systemPrompt` 被丢弃且无回执） | D8/D9：bridge 裁决 + `contextDelivery` 回执 + 结果键中转；`success:true` 且 `failed/null` 走队列兜底；**结果键缺失/`success:false` → 失败清理**；T-HOFB1/T-HOFS3/API-HOF14/16 |
 | R3 | 降级首条消息双发（agent-api `addMessage` 又被 controller-api 转发） | D8：`appendHandoffContextMessage` 只落库不 publish；T-HOFS3/API-HOF13 |
-| R4 | `acp:start` 回执竞态/超时（fake 秒回掩盖、真实慢启动） | fake 延迟/不应答变体（D15）；30×1s 轮询 + 超时清理；API-HOF16 |
+| R4 | `acp:start` 回执竞态/超时（fake 秒回掩盖、真实慢启动） | fake 延迟/不应答变体（D15）；35×1s 轮询 + 超时清理；API-HOF16 |
 | R5 | 源会话被意外写入/状态被改 | 编排只读；T-HOFS4 逐字段断言源会话不变；API-HOF24 |
 | R6 | 24,000 预算失控/无界扫描历史 | 有界读取（计划 2 / 最近 N / 单条 Compaction / 单次 Git）；纯函数裁剪顺序测试；T-HOFX3/API-HOF6 |
 | R7 | 摘要调用泄漏 24h `BillingApiKey` | `finally revoke`（D4）；T-HOFX3/API-HOF7 成功/失败/超时三态断言 |
@@ -390,7 +390,7 @@ pnpm --dir tests/e2e run test:isolated
 | R9 | 失败留下半初始化会话 | D10 原子清理 + `removed`；T-HOFS3/API-HOF15/16/17 |
 | R10 | 前端横向溢出（长交接包/长备注/长 Harness 名） | `min-w-0` + `break-words` + `text-xs` 底线；T-HOFWB1 `expectNoHorizontalOverflow` |
 | R11 | `create()`/`generateCommitMessage` 重构回归 | 抽取后既有断言全绿（TDD §4.1）；API-GDC11/`session.test.ts` 回归行 |
-| R12 | 旧版本组合下交接内容丢失 | 发布顺序（§7.1）+ 交叉兼容（§7.2）：旧 controller 忽略 `context` → 结果键缺失 → 队列兜底，交接包不丢 |
+| R12 | 旧版本组合下交接内容丢失 | 发布顺序（§7.1）+ 交叉兼容（§7.2）：旧 controller-api 不写结果键 → `HANDOFF_TARGET_UNAVAILABLE` 失败清理（不支持该降级组合，发布顺序保证不回退到旧 controller-api）；旧 agent-gear 仅缺 `contextDelivery` → `success:true` + null → 队列兜底，交接包不丢 |
 
 回滚：版本回退与交叉兼容见 §7.2；零数据回滚负担（§6）。
 

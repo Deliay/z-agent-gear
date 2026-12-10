@@ -132,9 +132,9 @@ mutation Handoff($input: HandoffSessionInput!) {
 | ID | 场景 | 数据/前置 | 断言 | 失败判定 |
 |---|---|---|---|---|
 | API-HOF13 | `first_message` 成功 | fake 回执 `success:true, contextDelivery:'first_message'` | 新会话存在一条 `direction:'input'`、`type:'text'`、`metadata` 解析后 `handoffContext===true` 的 `AcpMessage`，`content` 含包文本；该消息 `_id` 小于后续输出消息；**controller 未收到该消息对应的二次 `acp:message` 转发**（仅桥内部发送）；`notice` 含 `contextDelivery=first_message` | 消息缺失/重复下发/字段标记缺失/notice 缺失 → 失败 |
-| API-HOF14 | `failed` → 队列补发 | fake 回执 `contextDelivery:'failed'` | 交接成功返回；新会话 `SessionQueuedPrompt` 存在 1 条 `PENDING`，`content` 含包文本（或等价分段）；`notice` 含 `failed`；无清理（Session 仍存在） | 交接报错 / 队列无记录 / 会话被清理 → 失败 |
-| API-HOF15 | `failed` + 入队失败 | 预填 20 条 `PENDING` 占满队列；fake 回执 `failed` | GraphQL error code `HANDOFF_CONTEXT_DELIVERY_FAILED`；新会话 Session/AcpMessage/SessionPlan/Queue 均无残留；MCP endpoint 已吊销；源会话不变 | 残留 / 错误码不符 / 源会话被写 → 失败 |
-| API-HOF16 | `acp:start` 无回执超时 | fake `silentStart=true`（不应答） | 轮询 `acp:start:{requestId}` 超时后返回 `HANDOFF_TARGET_UNAVAILABLE`；新会话清理无残留；源会话不变 | 永久挂起 / 残留 / 错误码不符 → 失败 |
+| API-HOF14 | `success:true` 且 `contextDelivery` 为 `failed`/`null` → 队列补发 | 两组：fake 回执 `success:true, contextDelivery:'failed'`；fake 回执 `success:true`（旧 agent-gear，无 `contextDelivery` 字段，controller-api 写 null） | 交接成功返回；新会话 `SessionQueuedPrompt` 存在 1 条 `PENDING`，`content` 含包文本（或等价分段）；`notice` 含实际注入形态（`failed` 或 `null` 按 `failed` 口径）；无清理（Session 仍存在） | 交接报错 / 队列无记录 / 会话被清理 → 失败 |
+| API-HOF15 | `failed`/`null` + 入队失败 | 预填 20 条 `PENDING` 占满队列；fake 回执 `success:true, contextDelivery:'failed'` | GraphQL error code `HANDOFF_CONTEXT_DELIVERY_FAILED`；新会话 Session/AcpMessage/SessionPlan/Queue 均无残留；MCP endpoint 已吊销；源会话不变 | 残留 / 错误码不符 / 源会话被写 → 失败 |
+| API-HOF16 | 结果键缺失/启动超时 | fake `silentStart=true`（不应答）；controller-api 30s `registerPendingRequest` 超时后 `cleanupFailedSession` 并写 `success:false` 结果键（或写键失败，则 agent-api 35×1s 结果键缺失） | 两条子路径（`success:false` / 结果键缺失）均返回 `HANDOFF_TARGET_UNAVAILABLE`（**不得按 `failed` 走队列**）；新会话清理无残留；源会话不变 | 永久挂起 / 走队列兜底 / 残留 / 错误码不符 → 失败 |
 | API-HOF17 | `acp:start:result success:false` | fake 回执 `success:false, error:'boom'` | `HANDOFF_TARGET_UNAVAILABLE`；清理无残留；`session:status removed`（或等价 removed 通知）被发出 | 残留 / 错误码不符 → 失败 |
 
 ### 4.4 守卫矩阵（API-HOF18~23）
@@ -165,7 +165,7 @@ mutation Handoff($input: HandoffSessionInput!) {
 - **GraphQL 必须成功**的用例（API-HOF1~14、24~28）：`errors` 必须为 `undefined`；出现任何 error 即失败。
 - **GraphQL 必须失败**的用例（API-HOF15~23）：断言 `errors[0].extensions.code` 与 `message` **逐字**匹配；不得出现 `internal error` 遮蔽业务码。
 - **阈值断言**：包长度 ≤24,000 字符；单条消息 ≤2,000；Git 清单截断 50→20；最近轮次 1..20；`customNote` ≤2,000；标题 ≤200。
-- **时序断言**：`contextDelivery` 回执 30s 内到达；超时按 `failed`；fake 延迟/不应答变体必须实际触发超时分支（不得假绿）。
+- **时序断言**：正常路径结果键 `acp:start:{requestId}` 必须出现；**若 agent-api 轮询 35×1s 仍缺失，或结果键 `success:false` → `HANDOFF_TARGET_UNAVAILABLE` + 原子清理**；**结果键 `success:true` 且 `contextDelivery` 为 `null`/`'failed'` → 队列兜底**（两种场景不得混用）。fake 延迟/不应答变体必须实际触发对应分支（不得假绿）。
 - **数据断言**：失败清理后 `Session`/`AcpMessage`/`SessionPlan`/`SessionQueuedPrompt` 均无该 `sessionId` 残留；`billingapikeys` 该 session 活跃 Key 数为 0。
 
 ### 5.2 红线（命中即失败并阻断发版）
