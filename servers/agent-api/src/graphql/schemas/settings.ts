@@ -39,6 +39,8 @@ export const settingsTypeDefs = `#graphql
     cloudStorages: [CloudStorage!]!
     # 第 15 分支：Harness 登录态（在线 kimi_code 控制器派生；无候选/探测失败 degrade 为 UNKNOWN）
     harnessLoginStatus: HarnessLoginStatus!
+    # 第 16 分支：个人访问令牌（PAT 列表；分支失败 degrade 为空数组，仅本卡片内联错误）
+    personalAccessTokens: [PersonalAccessToken!]!
   }
 
   extend type Query {

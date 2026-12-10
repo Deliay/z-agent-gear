@@ -43,6 +43,8 @@ export const REDACT_PATHS: string[] = [
   'err.config.headers.authorization',
   // agent-gear 接入 Key / resumeToken（精确路径；禁止裸 `*.value`，见契约 §6.1）
   'key', 'controllerKey', 'resumeToken', '*.key', '*.controllerKey', '*.resumeToken',
+  // 个人访问令牌（PAT）：创建响应一次性原文（token / *.token 已覆盖普通字段）
+  'rawToken', '*.rawToken',
 ];
 
 /** 解析 `LOG_LEVEL`；非法/缺省回落 `info`（契约 §3）。 */

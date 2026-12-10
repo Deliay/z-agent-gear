@@ -14,6 +14,7 @@ import { harnessLoginService } from '../../services/harness-login-service.js';
 import { modelService } from '../../services/model.js';
 import { providerService } from '../../services/provider.js';
 import { valutService } from '../../services/valut-service.js';
+import { personalAccessTokenService } from '../../services/personal-access-token-service.js';
 import { ensureAdminToolsServer } from '../../services/workflow/admin-tools.js';
 import { ensurePlatformMcpServers } from '../../services/platform-mcp-ensure.js';
 import { mapMcpServer } from './mcp-server.js';
@@ -65,6 +66,7 @@ export const settingsResolvers = {
         cloudStorageCapabilities,
         cloudStorages,
         harnessLoginStatus,
+        personalAccessTokens,
       ] = await Promise.all([
         degrade<Doc>(
           async () => (await commitSettingsService.getCommitSettings(userId)) as unknown as Doc,
@@ -176,6 +178,12 @@ export const settingsResolvers = {
           'UNKNOWN',
           'harnessLoginStatus',
         ),
+        // 第 16 分支：个人访问令牌（PAT 列表；分支失败 degrade 为空数组）
+        degrade<Doc[]>(
+          async () => (await personalAccessTokenService.listByUser(userId)) as unknown as Doc[],
+          [],
+          'personalAccessTokens',
+        ),
       ]);
 
       return {
@@ -194,6 +202,7 @@ export const settingsResolvers = {
         cloudStorageCapabilities,
         cloudStorages,
         harnessLoginStatus,
+        personalAccessTokens,
       };
     },
   },

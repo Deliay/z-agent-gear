@@ -37,6 +37,9 @@ vi.mock('../../services/cloud-storage-service.js', () => ({
 vi.mock('../../services/harness-login-service.js', () => ({
   harnessLoginService: { resolveSettingsStatus: vi.fn() },
 }));
+vi.mock('../../services/personal-access-token-service.js', () => ({
+  personalAccessTokenService: { listByUser: vi.fn() },
+}));
 vi.mock('../../middleware/redis.js', () => ({
   getRedisClient: () => ({ set: vi.fn().mockResolvedValue('OK') }),
 }));
@@ -60,6 +63,7 @@ import { listExternalLogins } from '../../services/external-login.js';
 import { AuthProvider } from '../../models/auth-provider.js';
 import { cloudStorageService } from '../../services/cloud-storage-service.js';
 import { harnessLoginService } from '../../services/harness-login-service.js';
+import { personalAccessTokenService } from '../../services/personal-access-token-service.js';
 
 const ctx = { currentUser: { id: 'user-1' } } as never;
 const emptyCtx = { currentUser: null } as never;
@@ -93,6 +97,7 @@ describe('settingsOverview resolver', () => {
     vi.mocked(cloudStorageService.getCapabilities).mockReturnValue({ enabled: true });
     vi.mocked(cloudStorageService.list).mockResolvedValue([{ id: 'cs1' }] as never);
     vi.mocked(harnessLoginService.resolveSettingsStatus).mockResolvedValue('LOGGED_IN');
+    vi.mocked(personalAccessTokenService.listByUser).mockResolvedValue([{ id: 'pat1' }] as never);
   });
 
   it('未认证拒绝', async () => {
@@ -101,7 +106,7 @@ describe('settingsOverview resolver', () => {
     );
   });
 
-  it('15 个分支原样组装（与被替代查询逐字段一致）', async () => {
+  it('16 个分支原样组装（与被替代查询逐字段一致）', async () => {
     const result = await settingsResolvers.Query.settingsOverview({}, {}, ctx);
     expect(ensureAdminToolsServer).toHaveBeenCalledWith('user-1');
     expect(ensurePlatformMcpServers).toHaveBeenCalledWith('user-1');
@@ -122,6 +127,7 @@ describe('settingsOverview resolver', () => {
     expect(result.cloudStorageCapabilities).toEqual({ enabled: true });
     expect(result.cloudStorages).toHaveLength(1);
     expect(result.harnessLoginStatus).toBe('LOGGED_IN');
+    expect(result.personalAccessTokens).toHaveLength(1);
   });
 
   it('单分支失败不拖垮整页：非空分支按 D12 兜底形态返回', async () => {

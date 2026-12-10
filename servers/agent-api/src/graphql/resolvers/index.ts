@@ -21,6 +21,7 @@ import { customMcpResolvers } from './custom-mcp.js';
 import { customToolResolvers } from './custom-tool.js';
 import { knowledgeBaseResolvers } from './knowledge-base.js';
 import { workgroupResolvers } from './workgroup.js';
+import { patResolvers } from './pat.js';
 
 export const resolvers = {
   JSON: GraphQLJSON,
@@ -47,6 +48,7 @@ export const resolvers = {
     ...customToolResolvers.Query,
     ...knowledgeBaseResolvers.Query,
     ...workgroupResolvers.Query,
+    ...patResolvers.Query,
   },
   Mutation: {
     ...authResolvers.Mutation,
@@ -69,6 +71,7 @@ export const resolvers = {
     ...customToolResolvers.Mutation,
     ...knowledgeBaseResolvers.Mutation,
     ...workgroupResolvers.Mutation,
+    ...patResolvers.Mutation,
   },
   User: {
     ...authResolvers.User,

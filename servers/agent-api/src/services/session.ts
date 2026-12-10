@@ -51,6 +51,30 @@ import { featuresFromSnapshot } from './agent-capabilities.js';
 
 const logger = rootLogger.child({ component: 'session' });
 
+/** 会话列表稳定分页游标：`base64(createdAtISO|_id)`（缺省/非法返回 null → 从头开始）。 */
+export function encodeSessionCursor(doc: { createdAt?: unknown; _id?: unknown }): string | null {
+  const createdAt = doc.createdAt instanceof Date ? doc.createdAt : null;
+  if (!createdAt || doc._id === undefined || doc._id === null) return null;
+  return Buffer.from(`${createdAt.toISOString()}|${String(doc._id)}`, 'utf8').toString('base64');
+}
+
+export function decodeSessionCursor(
+  cursor: string,
+): { createdAt: Date; id: mongoose.Types.ObjectId } | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64').toString('utf8');
+    const separator = raw.lastIndexOf('|');
+    if (separator <= 0) return null;
+    const createdAt = new Date(raw.slice(0, separator));
+    const id = raw.slice(separator + 1);
+    if (Number.isNaN(createdAt.getTime()) || !mongoose.isValidObjectId(id)) return null;
+    return { createdAt, id: new mongoose.Types.ObjectId(id) };
+  } catch {
+    return null;
+  }
+}
+
+
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
 /** 终端取消回执等待：200ms × 50 = 10s（D5/D3）。 */
 const TERMINAL_CANCEL_POLL_INTERVAL_MS = 200;
@@ -281,7 +305,14 @@ export class SessionService {
 
   async findAllByUser(
     userId: string,
-    options: { includeWorkflowSessions?: boolean; controllerId?: string; archived?: boolean } = {},
+    options: {
+      includeWorkflowSessions?: boolean;
+      controllerId?: string;
+      archived?: boolean;
+      status?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
   ): Promise<Record<string, unknown>[]> {
     // 默认排除工作流节点会话（workflowInstanceId != null）与工作组角色会话
     // （workgroupInstanceId != null，由 /workgroups/:id 页面承载）
@@ -293,7 +324,20 @@ export class SessionService {
     if (options.controllerId) {
       filter.controllerId = options.controllerId;
     }
-    const sessions = await Session.find(filter).sort({ createdAt: -1 }).lean();
+    if (options.status) {
+      filter.status = options.status;
+    }
+    // 稳定分页：createdAt 倒序 + _id 倒序；cursor = base64(createdAtISO|id)
+    const cursor = options.cursor ? decodeSessionCursor(options.cursor) : null;
+    if (cursor) {
+      filter.$and = [
+        ...((filter.$and as unknown[]) ?? []),
+        { $or: [{ createdAt: { $lt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $lt: cursor.id } }] },
+      ];
+    }
+    const query = Session.find(filter).sort({ createdAt: -1, _id: -1 });
+    if (options.limit !== undefined) query.limit(options.limit);
+    const sessions = await query.lean();
     return sessions.map(this.mapSession.bind(this));
   }
 
