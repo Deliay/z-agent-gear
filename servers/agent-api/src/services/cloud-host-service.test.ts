@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
     cloudControllerUrl: 'http://cc:10004',
     internalApiToken: 'internal-token',
     controllerApiPublicEndpoint: 'wss://controller-api',
+    controllerApiInternalEndpoint: 'wss://controller-api-internal',
     cloudHostModelBaseUrl: 'http://admin-api:8002/v1',
     cloudHostDefaultWorkspace: '/home/worker/workspace',
     agentGearAutoUpdateIntervalMinutes: 10,
@@ -563,6 +564,8 @@ describe('CloudHostService', () => {
         { workloadId: 'preset-1', params: {}, implicit: false, required: false },
       ]);
       expect(payload.secrets).toMatchObject({
+        // 云主机内访问控制器走 INTERNAL 地址，而非浏览器可达的 PUBLIC 地址
+        hostEndpoint: 'wss://controller-api-internal',
         hostKey: 'zag_k_1_raw',
         modelApiKey: 'zag_sk_secret',
         modelIds: '["model-a","model-b"]',
