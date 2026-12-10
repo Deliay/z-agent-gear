@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import MainLayout from '../MainLayout';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import { persistWorkspaceId, readPersistedWorkspaceId } from '../../stores/workspace';
@@ -13,6 +13,7 @@ const { sseOptions, mockToast, mockOpenHarnessLogin } = vi.hoisted(() => ({
     enabled?: boolean;
     onHarnessLoginRequired?: (data: unknown) => void;
     onHarnessLoginResolved?: (data: unknown) => void;
+    onConnectionChange?: (state: 'open' | 'closed') => void;
   },
   mockToast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
   mockOpenHarnessLogin: vi.fn(),
@@ -23,6 +24,16 @@ vi.mock('sonner', () => ({ toast: mockToast }));
 vi.mock('../../hooks/useUserEventStream', () => ({
   useUserEventStream: (options: typeof sseOptions) => {
     Object.assign(sseOptions, options);
+  },
+}));
+
+const { presenceOptions } = vi.hoisted(() => ({
+  presenceOptions: {} as { connected?: boolean; enabled?: boolean },
+}));
+
+vi.mock('../../hooks/useNotificationPresence', () => ({
+  useNotificationPresence: (options: typeof presenceOptions) => {
+    Object.assign(presenceOptions, options);
   },
 }));
 
@@ -272,6 +283,20 @@ describe('MainLayout 首页聚合查询', () => {
     expect(sseOptions.enabled).toBe(true);
     expect(typeof sseOptions.onHarnessLoginRequired).toBe('function');
     expect(typeof sseOptions.onHarnessLoginResolved).toBe('function');
+    expect(typeof sseOptions.onConnectionChange).toBe('function');
+    expect(presenceOptions.enabled).toBe(true);
+    expect(presenceOptions.connected).toBe(false);
+  });
+
+  it('SSE 连接态驱动在线活跃心跳（open → connected=true，closed → false）', () => {
+    mockUseQuery.mockReturnValue({ data: homeData, loading: false, error: undefined, refetch: mockRefetch });
+    render(<MainLayout />);
+
+    act(() => sseOptions.onConnectionChange?.('open'));
+    expect(presenceOptions.connected).toBe(true);
+
+    act(() => sseOptions.onConnectionChange?.('closed'));
+    expect(presenceOptions.connected).toBe(false);
   });
 
   it('SSE required 打开单例弹窗；resolved 关闭并 toast', () => {

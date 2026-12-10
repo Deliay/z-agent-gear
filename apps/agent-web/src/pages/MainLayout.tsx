@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { useAuth } from '../stores/auth';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useUserEventStream } from '../hooks/useUserEventStream';
+import { useNotificationPresence } from '../hooks/useNotificationPresence';
 import Sidebar from '../components/Sidebar';
 import SidebarResizer from '../components/SidebarResizer';
 import ActivityRail, { type RailKey } from '../components/layout/ActivityRail';
@@ -62,6 +63,8 @@ export default function MainLayout() {
   });
   // 记录用户在概览/费用/设置页显式点击某个领域图标时的临时高亮覆盖，路由变化时清空
   const [railOverride, setRailOverride] = useState<ContextDomainKey | null>(null);
+  // 用户级 SSE 连接态（在线活跃心跳仅在连接 + 页面可见时上报）
+  const [sseConnected, setSseConnected] = useState(false);
 
   useEffect(() => {
     setRailOverride(null);
@@ -113,6 +116,7 @@ export default function MainLayout() {
   // 用户级 SSE：harness 登录引导即时下发（待办轮询保留为断线兜底）
   useUserEventStream({
     enabled: Boolean(user) && !loading,
+    onConnectionChange: (state) => setSseConnected(state === 'open'),
     onHarnessLoginRequired: (request) => {
       openHarnessLoginDialog(request);
     },
@@ -134,6 +138,12 @@ export default function MainLayout() {
       void refetch();
       emitSessionReviewRefresh();
     },
+  });
+
+  // 在线活跃心跳（全局唯一实例）：SSE 已连接 + 页面可见时续约，供服务端抑制重复外部推送
+  useNotificationPresence({
+    connected: sseConnected,
+    enabled: Boolean(user) && !loading,
   });
 
   // D-2：云电脑就绪且服务端已建好默认会话时，自动进入该会话。

@@ -2112,3 +2112,139 @@ export interface CreateFrontBindTicketMutation {
 export interface UnbindExternalLoginMutation {
   unbindExternalLogin: boolean
 }
+
+// ---------- 统一通知（contracts/notification.graphql） ----------
+
+export type NotificationCategoryValue =
+  | 'PERMISSION_REQUEST'
+  | 'ELICITATION_REQUEST'
+  | 'HARNESS_LOGIN_REQUEST'
+  | 'WORKFLOW_INTERVENTION'
+  | 'SESSION_COMPLETED'
+  | 'SESSION_FAILED'
+  | 'SESSION_DISCONNECTED'
+  | 'SESSION_REVIEW_REQUESTED'
+
+export type SuppressionModeValue = 'OFF' | 'DELAY' | 'SUPPRESS'
+
+export type WebhookScopeValue = 'USER' | 'WORKSPACE'
+
+export type WebhookDeliveryStatusValue =
+  | 'PENDING'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'DEAD_LETTER'
+
+export interface NotificationCategorySettingData {
+  category: NotificationCategoryValue
+  enabled: boolean
+}
+
+export interface QuietHoursData {
+  enabled: boolean
+  startTime: string
+  endTime: string
+  timezone: string
+}
+
+export interface WebActiveSuppressionData {
+  mode: SuppressionModeValue
+  delaySeconds: number
+}
+
+export interface NotificationPreferencesData {
+  categories: NotificationCategorySettingData[]
+  quietHours: QuietHoursData
+  webActiveSuppression: WebActiveSuppressionData
+}
+
+export interface PushSubscriptionInfoData {
+  id: string
+  userAgent: string | null
+  createdAt: string
+  lastUsedAt: string | null
+}
+
+export interface PushStatusData {
+  enabled: boolean
+  vapidPublicKey: string | null
+  subscriptions: PushSubscriptionInfoData[]
+}
+
+export interface WebhookEndpointData {
+  id: string
+  scope: WebhookScopeValue
+  name: string
+  url: string
+  eventCategories: NotificationCategoryValue[]
+  enabled: boolean
+  createdAt: string
+  lastDeliveryAt: string | null
+  lastDeliveryStatus: WebhookDeliveryStatusValue | null
+  secretSet: boolean
+}
+
+export interface NotificationSettingsData {
+  preferences: NotificationPreferencesData
+  push: PushStatusData
+  webhooks: WebhookEndpointData[]
+}
+
+export interface NotificationSettingsQuery {
+  notificationSettings: NotificationSettingsData
+}
+
+export interface RegisterPushSubscriptionMutation {
+  registerPushSubscription: PushSubscriptionInfoData
+}
+
+export interface UnregisterPushSubscriptionMutation {
+  unregisterPushSubscription: boolean
+}
+
+export interface TestPushNotificationMutation {
+  testPushNotification: boolean
+}
+
+export interface UpdateNotificationPreferencesMutation {
+  updateNotificationPreferences: NotificationPreferencesData
+}
+
+export interface TouchNotificationActivityMutation {
+  touchNotificationActivity: boolean
+}
+
+export interface CreateWebhookEndpointMutation {
+  createWebhookEndpoint: WebhookEndpointData
+}
+
+export interface UpdateWebhookEndpointMutation {
+  updateWebhookEndpoint: WebhookEndpointData
+}
+
+export interface DeleteWebhookEndpointMutation {
+  deleteWebhookEndpoint: boolean
+}
+
+export interface WebhookTestResultData {
+  success: boolean
+  statusCode: number | null
+  error: string | null
+  durationMs: number
+}
+
+export interface TestWebhookEndpointMutation {
+  testWebhookEndpoint: WebhookTestResultData
+}
+
+export interface NotificationCategorySettingInputData {
+  category: NotificationCategoryValue
+  enabled: boolean
+}
+
+export interface NotificationPreferencesInputData {
+  categories: NotificationCategorySettingInputData[]
+  quietHours: QuietHoursData
+  webActiveSuppression: WebActiveSuppressionData
+}
