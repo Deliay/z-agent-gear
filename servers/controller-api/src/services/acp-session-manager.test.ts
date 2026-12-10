@@ -158,6 +158,43 @@ describe('ACPSessionManager', () => {
       expect(result.externalSessionId).toBe('ext-123');
     });
 
+    it('T-NTC1a: session:status 信封携带会话内单调 statusSeq（源头分配）', async () => {
+      const socket = createMockSocket();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ statusSeq: 7 } as never);
+
+      const resultPromise = manager.startSession(
+        socket as never, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/tmp',
+      );
+
+      await vi.waitFor(() => {
+        expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.anything());
+      });
+      const connecting = mockRedis.publish.mock.calls.find(
+        (call) => call[0] === 'session:status' && String(call[1]).includes('"status":"connecting"'),
+      );
+      expect(String(connecting?.[1])).toContain('"statusSeq":7');
+      // statusSeq 必须由 Session.$inc 原子自增分配
+      expect(Session.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: 'sess-1' },
+        { $inc: { statusSeq: 1 } },
+        { new: true, projection: { statusSeq: 1 } },
+      );
+
+      const emitArgs = socket.emit.mock.calls.find((c) => c[0] === 'acp:start');
+      const requestId = (emitArgs?.[1] as Record<string, unknown>)?.requestId as string;
+      socket._trigger('acp:start:result', {
+        requestId,
+        sessionId: 'sess-1',
+        success: true,
+        externalSessionId: 'ext-123',
+      });
+      await resultPromise;
+      // 避免 mockResolvedValue 泄漏到后续用例（clearAllMocks 不清实现）
+      vi.mocked(Session.findOneAndUpdate).mockReset();
+    });
+
     it('T-CAU2: start result 带 authMethods 时与上行同口径落库（authRequired=true + authMethods）', async () => {
       const socket = createMockSocket();
       vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
@@ -1467,6 +1504,13 @@ describe('ACPSessionManager', () => {
       await startPromise;
 
       mockRedis.publish.mockClear();
+      // startSession 的 publishStatus 也会经 nextStatusSeq 调用 findOneAndUpdate，
+      // 这里清掉 Once 队列后按「CAS 失败 → CAS 成功 → seq」顺序重新排布
+      vi.mocked(Session.findOneAndUpdate).mockReset();
+      vi.mocked(Session.findOneAndUpdate)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ _id: 'sess-1' } as never)
+        .mockResolvedValue({ statusSeq: 3 } as never);
 
       await manager.handleSocketDisconnect('socket-123');
 

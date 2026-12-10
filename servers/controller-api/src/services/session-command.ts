@@ -7,6 +7,7 @@ import { logger as rootLogger, type ObservationLogger } from '../observability/l
 import { runWithLogContext } from '../observability/log-context.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { acpSessionManager } from './acp-session-manager.js';
+import { nextStatusSeq } from './session-status-seq.js';
 import { acpCapabilityDetector } from './acp-capability-detector.js';
 import { acpOptionsProber } from './acp-options-prober.js';
 import { acpSessionSyncService } from './acp-session-sync.js';
@@ -506,6 +507,10 @@ export class SessionCommandService {
   private async publishStatus(sessionId: string, status: string, error?: string): Promise<void> {
     const payload: Record<string, unknown> = { sessionId, status };
     if (error) payload.error = error;
+    // 会话内单调序号（源头 controller-api）：agent-api 多副本据此拼装稳定 eventId。
+    // 文档已删除返回 null → 不携带，消费侧跳过入站（宁漏勿重）。
+    const statusSeq = await nextStatusSeq(sessionId);
+    if (statusSeq !== null) payload.statusSeq = statusSeq;
     await publish('session:status', payload);
   }
 
