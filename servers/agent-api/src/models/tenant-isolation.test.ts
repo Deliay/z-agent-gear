@@ -29,12 +29,16 @@ import { Workgroup } from './workgroup.js';
 import { WorkgroupMember } from './workgroup-member.js';
 import { WorkgroupMessage } from './workgroup-message.js';
 import { WorkgroupMessageRead } from './workgroup-message-read.js';
+import { NotificationOutbox } from './notification-outbox.js';
+import { NotificationPreferences } from './notification-preferences.js';
+import { PushSubscription } from './push-subscription.js';
+import { WebhookEndpoint } from './webhook-endpoint.js';
 import { PersonalAccessToken } from './personal-access-token.js';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 
 /**
- * T-ISO 等价层级：27 个带 userId 的集合逐一验证
+ * T-ISO 等价层级：31 个带 userId 的集合逐一验证
  * ① schema 同时声明 userId + tenantId；② 实际查询（countDocuments）经插件注入 tenantId=userId。
  * 这覆盖了 mock 掉 model 的 service 单测无法验证的「Mongoose 编译期注入」路径。
  *
@@ -69,6 +73,10 @@ const CASES = [
   ['WorkgroupMember', WorkgroupMember, 'workgroupmembers'],
   ['WorkgroupMessage', WorkgroupMessage, 'workgroupmessages'],
   ['WorkgroupMessageRead', WorkgroupMessageRead, 'workgroupmessagereads'],
+  ['NotificationOutbox', NotificationOutbox, 'notificationoutbox'],
+  ['NotificationPreferences', NotificationPreferences, 'notificationpreferences'],
+  ['PushSubscription', PushSubscription, 'pushsubscriptions'],
+  ['WebhookEndpoint', WebhookEndpoint, 'webhookendpoints'],
   ['PersonalAccessToken', PersonalAccessToken, 'personalaccesstokens'],
 ] as const;
 
@@ -78,9 +86,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('27 collections tenantId isolation (T-ISO)', () => {
-  it('has exactly the 27 planned collections', () => {
-    expect(CASES).toHaveLength(27);
+describe('31 collections tenantId isolation (T-ISO)', () => {
+  it('has exactly the 31 planned collections', () => {
+    expect(CASES).toHaveLength(31);
     expect(CASES.map(([, , collection]) => collection)).toEqual([
       'sessions',
       'controllers',
@@ -108,19 +116,23 @@ describe('27 collections tenantId isolation (T-ISO)', () => {
       'workgroupmembers',
       'workgroupmessages',
       'workgroupmessagereads',
+      'notificationoutbox',
+      'notificationpreferences',
+      'pushsubscriptions',
+      'webhookendpoints',
       'personalaccesstokens',
     ]);
   });
 
-  it('TENANT_ID_COLLECTIONS 的集合名与 26 个模型 model.collection.name 逐一相等', () => {
+  it('TENANT_ID_COLLECTIONS 的集合名与 31 个模型 model.collection.name 逐一相等', () => {
     const actualByModel = new Map(CASES.map(([, model]) => [model.modelName, model.collection.name]));
-    expect(TENANT_ID_COLLECTIONS).toHaveLength(27);
+    expect(TENANT_ID_COLLECTIONS).toHaveLength(31);
     for (const target of TENANT_ID_COLLECTIONS) {
       expect(actualByModel.get(target.model)).toBe(target.collection);
     }
-    // 反向覆盖：26 个模型逐一被常量覆盖，且无重复 model / 无遗漏
+    // 反向覆盖：31 个模型逐一被常量覆盖，且无重复 model / 无遗漏
     const constantModels = TENANT_ID_COLLECTIONS.map((target) => target.model);
-    expect(new Set(constantModels).size).toBe(27);
+    expect(new Set(constantModels).size).toBe(31);
     expect(new Set(constantModels)).toEqual(new Set(CASES.map(([, model]) => model.modelName)));
   });
 
@@ -209,7 +221,7 @@ describe('27 collections tenantId isolation (T-ISO)', () => {
       expect(actual).toEqual(filter);
       spy.mockRestore();
     }
-    // CASES 恒 26（知识库集合不进矩阵）
-    expect(CASES).toHaveLength(27);
+    // CASES 恒 31（知识库集合不进矩阵）
+    expect(CASES).toHaveLength(31);
   });
 });

@@ -6,6 +6,7 @@ import { sessionService } from './session.js';
 import { billingClient } from './billing-client.js';
 import { sessionQueueDispatcher } from './session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from './session-queue-steering.js';
+import { notificationStatusNotifier } from './notification/status-notifier.js';
 
 const SESSION_STATUS_CHANNEL = 'session:status';
 
@@ -33,7 +34,7 @@ export class SessionLifecycleSubscriber {
     });
 
     this.subscriber.on('message', async (_channel: string, message: string) => {
-      let parsed: { sessionId?: string; status?: string; promptCompleted?: boolean; requiresAction?: boolean; error?: string; _meta?: unknown };
+      let parsed: { sessionId?: string; status?: string; statusSeq?: number; promptCompleted?: boolean; requiresAction?: boolean; error?: string; _meta?: unknown };
       try {
         parsed = JSON.parse(message);
       } catch {
@@ -49,10 +50,24 @@ export class SessionLifecycleSubscriber {
           status: parsed.status,
           promptCompleted: parsed.promptCompleted,
           error: parsed.error,
+          ...(typeof parsed.statusSeq === 'number' ? { statusSeq: parsed.statusSeq } : {}),
           ...(typeof parsed.requiresAction === 'boolean' ? { requiresAction: parsed.requiresAction } : {}),
         });
       } catch (err) {
         logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to dispatch session status event');
+      }
+
+      // 外部通知入站（旁路；缺 statusSeq 由 notifier 跳过，既有 billing/idleEdge/queue 逻辑零变更）
+      try {
+        await notificationStatusNotifier.handleSessionStatus({
+          sessionId: parsed.sessionId,
+          status: parsed.status,
+          ...(typeof parsed.statusSeq === 'number' ? { statusSeq: parsed.statusSeq } : {}),
+          promptCompleted: parsed.promptCompleted,
+          error: parsed.error,
+        });
+      } catch (err) {
+        logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to enqueue session status notification');
       }
 
       // 队列运行时状态：任一状态事件解除在途派发门控；idle/终态清除 Steering 在途 timer
@@ -61,6 +76,7 @@ export class SessionLifecycleSubscriber {
         status: parsed.status,
         promptCompleted: parsed.promptCompleted,
         error: parsed.error,
+        ...(typeof parsed.statusSeq === 'number' ? { statusSeq: parsed.statusSeq } : {}),
         ...(typeof parsed.requiresAction === 'boolean' ? { requiresAction: parsed.requiresAction } : {}),
       };
       sessionQueueDispatcher.onSessionStatus(statusEvent);

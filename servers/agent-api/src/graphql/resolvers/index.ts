@@ -21,6 +21,7 @@ import { customMcpResolvers } from './custom-mcp.js';
 import { customToolResolvers } from './custom-tool.js';
 import { knowledgeBaseResolvers } from './knowledge-base.js';
 import { workgroupResolvers } from './workgroup.js';
+import { notificationResolvers } from './notification.js';
 import { patResolvers } from './pat.js';
 
 export const resolvers = {
@@ -48,6 +49,7 @@ export const resolvers = {
     ...customToolResolvers.Query,
     ...knowledgeBaseResolvers.Query,
     ...workgroupResolvers.Query,
+    ...notificationResolvers.Query,
     ...patResolvers.Query,
   },
   Mutation: {
@@ -71,6 +73,7 @@ export const resolvers = {
     ...customToolResolvers.Mutation,
     ...knowledgeBaseResolvers.Mutation,
     ...workgroupResolvers.Mutation,
+    ...notificationResolvers.Mutation,
     ...patResolvers.Mutation,
   },
   User: {

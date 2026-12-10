@@ -16,8 +16,25 @@ vi.mock('./session-sse.js', () => ({
   },
 }));
 
+vi.mock('./notification/event-publisher.js', () => ({
+  notificationEventPublisher: {
+    enqueueReviewRequested: vi.fn(),
+    enqueueTodoCreated: vi.fn(),
+  },
+}));
+
+vi.mock('./notification/session-scope.js', () => ({
+  resolveSessionScope: vi.fn().mockResolvedValue({
+    tenantId: '64b0000000000000000000aa',
+    workspaceId: null,
+    title: 'review-session',
+    userId: 'user-1',
+  }),
+}));
+
 import { SessionReviewService, getMcpReviewTimeoutMs } from './session-review-service.js';
 import { SessionReview } from '../models/session-review.js';
+import { notificationEventPublisher } from './notification/event-publisher.js';
 import { sessionSSEService } from './session-sse.js';
 import { runWithWorkspace } from './workspace-context.js';
 
@@ -350,5 +367,26 @@ describe('SessionReviewService', () => {
     } finally {
       delete process.env.MCP_REVIEW_TIMEOUT_MS;
     }
+  });
+
+  it('T-NTE1 createForMcp：落库后调用 enqueueReviewRequested（不直连渠道）', async () => {
+    vi.mocked(SessionReview.create).mockResolvedValue({
+      _id: 'review-1',
+      userId: 'user-1',
+      sessionId: 'sess-1',
+      files: [{ path: 'src/a.ts', absPath: '/ws/src/a.ts' }],
+      toObject: () => reviewDoc(),
+    } as never);
+    await service.createForMcp({
+      userId: 'user-1',
+      sessionId: '64b000000000000000000002',
+      controllerId: '64b000000000000000000003',
+      files: [{ path: 'src/a.ts', absPath: '/ws/src/a.ts' }],
+    });
+
+    expect(notificationEventPublisher.enqueueReviewRequested).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'review-1', sessionId: 'sess-1', userId: 'user-1' }),
+      expect.objectContaining({ tenantId: expect.anything() }),
+    );
   });
 });

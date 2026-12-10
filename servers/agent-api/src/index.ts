@@ -66,6 +66,7 @@ import * as migration035SessionQueuedPrompts from './migrations/035-session-queu
 import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
 import * as migration037PersonalAccessTokens from './migrations/037-personal-access-tokens.js';
 import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
+import * as migration039NotificationCollections from './migrations/039-notification-collections.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -83,6 +84,7 @@ import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.
 import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
+import { notificationWorker } from './services/notification/worker.js';
 import { sessionService } from './services/session.js';
 import { sessionReviewService } from './services/session-review-service.js';
 import { workflowOrchestrator } from './services/workflow/orchestrator.js';
@@ -130,17 +132,23 @@ const yoga = createYoga({
         currentUser: requestAuth.user,
         tenantId: requestAuth.user?.tenantId ?? null,
         workspaceAccess: requestAuth.workspace ?? null,
+        userAgent: request.headers.get('user-agent'),
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
     const currentUser = await authenticateUser(request);
     if (!currentUser) {
       enterWithWorkspace(undefined);
-      return { currentUser: null, tenantId: null };
+      return { currentUser: null, tenantId: null, userAgent: request.headers.get('user-agent') };
     }
     const workspace = await resolveWorkspaceAccess(request, currentUser);
     enterWithWorkspace(workspace);
-    return { currentUser, tenantId: currentUser.tenantId, workspaceAccess: workspace ?? null };
+    return {
+      currentUser,
+      tenantId: currentUser.tenantId,
+      workspaceAccess: workspace ?? null,
+      userAgent: request.headers.get('user-agent'),
+    };
   },
   graphiql: true,
   plugins: [usePatNoStore()],
@@ -260,6 +268,7 @@ async function start() {
       migration036SessionCheckpoints,
       migration037PersonalAccessTokens,
       migration038SessionHandoff,
+      migration039NotificationCollections,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -341,6 +350,12 @@ async function start() {
     // Workflow session lifecycle events (removed / prompt-completed idling)
     sessionLifecycleSubscriber.start();
     logger.info({ component: 'session-lifecycle-subscriber' }, 'session lifecycle subscriber started');
+
+    // 统一通知底座：Redis Stream 唤醒 + 30s Mongo 兜底扫描（认领租约，多副本安全）
+    void notificationWorker.start().catch((err: unknown) => {
+      logger.error({ err }, 'notification worker start failed');
+    });
+    logger.info({ component: 'notification-worker' }, 'notification worker started');
 
     // Review 自动取消（T-SR5）：会话 close/ended/removed 收敛其 PENDING Review（session_closed）
     sessionService.onSessionStatus((event) => {

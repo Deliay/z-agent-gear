@@ -34,6 +34,10 @@ vi.mock('./acp-session-manager.js', () => ({
   },
 }));
 
+vi.mock('./session-status-seq.js', () => ({
+  nextStatusSeq: vi.fn().mockResolvedValue(1),
+}));
+
 vi.mock('./acp-capability-detector.js', () => ({
   acpCapabilityDetector: {
     detectCapabilities: vi.fn(),
@@ -126,6 +130,7 @@ function createMockRedis() {
   return {
     duplicate: vi.fn().mockReturnThis(),
     subscribe: vi.fn(),
+    publish: vi.fn(),
     on: vi.fn((event: string, handler: (channel: string, message: string) => void) => {
       if (event === 'message') {
         messageHandlers.push(handler);
@@ -436,6 +441,36 @@ describe('SessionCommandService', () => {
           undefined,
         );
       });
+    });
+
+    it('T-NTC1b: CONTROLLER_OFFLINE ended 载荷携带 statusSeq', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      vi.mocked(Controller.findById).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(null),
+      } as never);
+
+      const service = new SessionCommandService();
+      service.start(createMockIO() as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'acp:resume',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        externalSessionId: 'ext-1',
+      }));
+
+      await vi.waitFor(() => {
+        expect(mockRedis.publish).toHaveBeenCalledWith(
+          'session:status',
+          expect.stringContaining('"status":"ended"'),
+        );
+      });
+      const payload = mockRedis.publish.mock.calls.find(
+        (call) => call[0] === 'session:status' && String(call[1]).includes('"status":"ended"'),
+      );
+      expect(String(payload?.[1])).toContain('"statusSeq":1');
+      expect(String(payload?.[1])).toContain('"error":"CONTROLLER_OFFLINE"');
     });
   });
 

@@ -18,6 +18,9 @@ const sessionSchema = new mongoose.Schema({
   controllerName: { type: String, required: true },
   acpServerType: { type: String, enum: ['opencode', 'github_copilot', 'claude_code', 'gemini_cli', 'codex', 'mimo_code', 'kimi_code', 'deepseek_harness'], required: true },
   status: { type: String, enum: ['creating', 'connecting', 'idling', 'running', 'disconnected', 'ended'], default: 'creating' },
+  // 会话内单调状态迁移序号：仅 controller-api 在发布 session:status 前 `$inc` 分配，
+  // agent-api 只读镜像。用于跨副本稳定拼装 `session:<id>:<status>:<statusSeq>` 幂等键。
+  statusSeq: { type: Number, default: 0 },
   requiresAction: { type: Boolean, default: false },
   title: { type: String, default: 'New Session' },
   externalSessionId: { type: String },

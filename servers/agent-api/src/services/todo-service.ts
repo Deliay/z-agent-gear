@@ -4,6 +4,30 @@ import { Session } from '../models/session.js';
 import { User } from '../models/user.js';
 import { Workspace } from '../models/workspace.js';
 import { actorFilter } from './workspace-context.js';
+import { config } from '../config/index.js';
+import { notificationEventPublisher } from './notification/event-publisher.js';
+import { resolveSessionScope } from './notification/session-scope.js';
+import { logger as rootLogger } from '../observability/logger.js';
+
+const log = rootLogger.child({ component: 'notification-outbox' });
+
+async function safeEnqueueTodoCreated(
+  todo: unknown,
+  context: { sessionId?: string | null; tenantId?: string | null; deepLink?: string },
+): Promise<void> {
+  try {
+    const scope = context.sessionId ? await resolveSessionScope(context.sessionId) : null;
+    await notificationEventPublisher.enqueueTodoCreated(todo as never, {
+      tenantId: context.tenantId ?? scope?.tenantId ?? null,
+      workspaceId: scope?.workspaceId ?? null,
+      sessionTitle: scope?.title ?? null,
+      ...(context.deepLink ? { deepLink: context.deepLink } : {}),
+    });
+  } catch (err) {
+    // 旁路不变量：即使会话查询或实现层抛出，也不影响待办创建返回
+    log.error({ err }, 'enqueue todo notification failed');
+  }
+}
 
 interface PermissionOption {
   optionId: string;
@@ -104,6 +128,8 @@ export class TodoService {
       expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
 
+    await safeEnqueueTodoCreated(todo, { sessionId: data.sessionId, tenantId });
+
     return todo;
   }
 
@@ -154,6 +180,12 @@ export class TodoService {
       description: `实例「${data.instanceName}」：${data.reason}。请打开工作流实例查看并处理（重启节点或在会话中给出指示）。`,
     });
 
+    await safeEnqueueTodoCreated(todo, {
+      sessionId: data.sessionId,
+      tenantId,
+      deepLink: `${config.frontendUrl.replace(/\/+$/, '')}/workflows/${data.instanceId}`,
+    });
+
     return todo;
   }
 
@@ -178,6 +210,8 @@ export class TodoService {
       },
       expiresAt: new Date(Date.now() + 5 * 60 * 1000),
     });
+
+    await safeEnqueueTodoCreated(todo, { sessionId: data.sessionId, tenantId });
 
     return todo;
   }
@@ -224,12 +258,14 @@ export class TodoService {
       { upsert: true, returnDocument: 'after', includeResultMetadata: true },
     );
 
+    // 幂等 upsert 后照常入站：eventId 相同自动去重，避免「首次入站失败后永远无法重试」
+    await safeEnqueueTodoCreated(result.value, { sessionId: data.sessionId, tenantId });
+
     return {
       todo: result.value as InstanceType<typeof TodoItem>,
       created: !result.lastErrorObject?.updatedExisting,
     };
   }
-
   async getTodoList(userId: string): Promise<InstanceType<typeof TodoItem>[]> {
     return TodoItem.find({ userId })
       .sort({ priority: 1, createdAt: -1 })

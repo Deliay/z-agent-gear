@@ -411,7 +411,9 @@ export interface RedisWatcher {
  */
 export async function watchRedis(channel: string): Promise<RedisWatcher> {
   if (!REDIS_URL) throw new Error('REDIS_URL is required for Redis channel assertions');
-  const subscriber = new Redis(REDIS_URL, { tls: { rejectUnauthorized: false } });
+  const subscriber = new Redis(REDIS_URL, {
+    ...(REDIS_URL.startsWith('rediss://') ? { tls: { rejectUnauthorized: false } } : {}),
+  });
   const events: Array<Record<string, any>> = [];
   subscriber.on('message', (_channel, message) => {
     try {

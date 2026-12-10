@@ -55,8 +55,8 @@ describe('tenant self check', () => {
     expect(result.sampled).toBe(1);
     expect(h.user.countDocuments).toHaveBeenCalledTimes(2);
     expect(h.user.find).toHaveBeenCalledWith({});
-    // 27 collections counted, each with a tenantId-missing filter
-    expect(h.collections.size).toBe(27);
+    // 31 collections counted, each with a tenantId-missing filter
+    expect(h.collections.size).toBe(31);
     for (const fake of h.collections.values()) {
       expect(fake.countDocuments).toHaveBeenCalledWith({ tenantId: { $exists: false } });
     }

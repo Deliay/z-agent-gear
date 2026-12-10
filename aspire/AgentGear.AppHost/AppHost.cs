@@ -147,6 +147,21 @@ var agentApiPublicUrl = builder.AddParameter("agent-api-public-url", value: "htt
 var acpProvidersSyncEnabled = builder.AddParameter(
     "acp-providers-sync-enabled",
     value: builder.Configuration["Parameters:acp-providers-sync-enabled"] ?? "false");
+// AddParameter 的显式 value 不读取配置，QA/本地需用 `Parameters__vapid-public-key` /
+// `Parameters__vapid-private-key` 注入真实密钥跑 API-NT10~13，故此处显式回读配置。
+var vapidPublicKey = builder.AddParameter(
+    "vapid-public-key",
+    value: builder.Configuration["Parameters:vapid-public-key"] ?? "");
+var vapidPrivateKey = builder.AddParameter(
+    "vapid-private-key",
+    secret: true,
+    value: builder.Configuration["Parameters:vapid-private-key"] ?? "");
+var vapidSubject = builder.AddParameter(
+    "vapid-subject",
+    value: builder.Configuration["Parameters:vapid-subject"] ?? "mailto:notifications@localhost");
+var webhookSsrfAllowlist = builder.AddParameter(
+    "webhook-ssrf-allowlist",
+    value: "127.0.0.1:18080,127.0.0.1:18081");
 
 var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/index.ts")
     .WithPnpm()
@@ -166,6 +181,10 @@ var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/i
     // 第三方登录：OIDC client secret 解密密钥（与 admin-api 同一来源）与后台 302 目标
     .WithEnvironment("CREDENTIAL_ENCRYPTION_KEY", credentialEncryptionKey)
     .WithEnvironment("ADMIN_FRONTEND_URL", adminFrontendUrl)
+    .WithEnvironment("VAPID_PUBLIC_KEY", vapidPublicKey)
+    .WithEnvironment("VAPID_PRIVATE_KEY", vapidPrivateKey)
+    .WithEnvironment("VAPID_SUBJECT", vapidSubject)
+    .WithEnvironment("WEBHOOK_SSRF_ALLOWLIST", webhookSsrfAllowlist)
     .WithReference(mongodb)
     .WithReference(redis)
     .WithExternalHttpEndpoints()
