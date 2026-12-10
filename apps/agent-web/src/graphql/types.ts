@@ -768,6 +768,8 @@ export interface SessionData {
   archived: boolean
   /** 只读原因：null=可写；三场景（工作区/控制器缺失、云电脑终态）由服务端统一计算 */
   readOnlyReason?: SessionReadOnlyReason | null
+  /** 所属控制器是否支持交互式 PTY 终端（服务端派生：Controller.ptyAvailable 且已配置 endpoint） */
+  ptyAvailable?: boolean
   /** 模型接入方式（controller-api 收敛写入；旧会话为 null） */
   modelAccessMode?: ModelAccessMode | null
   modes?: AgentModeData[] | null
@@ -793,11 +795,28 @@ export interface SessionData {
   queuedPrompts?: QueuedPromptData[] | null
   /** 分叉来源会话 id（分叉会话才有） */
   forkedFromSessionId?: string | null
+  /** 接力来源会话 id（跨 Harness 会话接力会话才有） */
+  handedOffFromSessionId?: string | null
+  /** 归属工作组（工作组角色会话才有，普通会话为 null） */
+  workgroupInstanceId?: string | null
+  /** 归属工作组成员（工作组角色会话才有，普通会话为 null） */
+  workgroupMemberId?: string | null
   /** 创建时系统提示词快照（未填写为 null） */
   systemPrompt?: string | null
   createdAt: string
   updatedAt: string
   endedAt: string | null
+}
+
+/** 交互式 PTY 一次性接入令牌（contracts/agent-session.graphql SessionPtyToken） */
+export interface SessionPtyTokenData {
+  token: string
+  endpoint: string
+  ptyId: string
+  sessionId: string
+  controllerId: string
+  cwd: string
+  expiresAt: string
 }
 
 /** 只读终端流（contracts/agent-session.graphql SessionTerminal；输出为 base64 字节） */
@@ -1062,6 +1081,27 @@ export interface CreateSessionMutation {
 
 export interface ForkSessionMutation {
   forkSession: {
+    session: SessionData
+  }
+}
+
+/** 交接上下文策略（contracts HandoffContextStrategy） */
+export type HandoffContextStrategy = 'SUMMARY' | 'RECENT_TURNS' | 'HYBRID'
+
+/** 跨 Harness 会话接力入参（contracts HandoffSessionInput） */
+export interface HandoffSessionInputData {
+  sourceSessionId: string
+  targetAcpServerType: string
+  targetModeId?: string | null
+  targetModelId?: string | null
+  strategy?: HandoffContextStrategy
+  recentTurnsCount?: number
+  includeGitDiff?: boolean
+  customNote?: string | null
+}
+
+export interface HandoffSessionMutation {
+  handoffSession: {
     session: SessionData
   }
 }
@@ -1609,6 +1649,54 @@ export interface McpServerData {
 }
 
 /** 设置页单次聚合返回（14 个只读分支） */
+// ---------- 个人访问令牌（contracts/pat.graphql） ----------
+
+/** 令牌作用域（细粒度授权单位；产品面收敛为「查看 / 调度」两档预设） */
+export type PatScope =
+  | 'SESSIONS_READ'
+  | 'SESSIONS_WRITE'
+  | 'WORKFLOWS_READ'
+  | 'WORKFLOWS_TRIGGER'
+  | 'WORKGROUPS_DISPATCH'
+
+/** 令牌状态（派生：REVOKED > EXPIRED > ACTIVE） */
+export type PatStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED'
+
+/** 个人访问令牌（出参永不包含令牌原文，仅 tokenPrefix 前缀预览） */
+export interface PersonalAccessTokenData {
+  id: string
+  name: string
+  tokenPrefix: string
+  workspaceIds: string[]
+  scopes: PatScope[]
+  status: PatStatus
+  expiresAt: string
+  revokedAt: string | null
+  lastUsedAt: string | null
+  createdAt: string
+}
+
+export interface CreatePersonalAccessTokenInputData {
+  name: string
+  workspaceIds: string[]
+  scopes: PatScope[]
+  expiresAt: string
+}
+
+/** 创建成功响应：rawToken 仅此一次返回 */
+export interface CreatePersonalAccessTokenPayloadData {
+  token: PersonalAccessTokenData
+  rawToken: string
+}
+
+export interface CreatePersonalAccessTokenMutation {
+  createPersonalAccessToken: CreatePersonalAccessTokenPayloadData
+}
+
+export interface RevokePersonalAccessTokenMutation {
+  revokePersonalAccessToken: PersonalAccessTokenData
+}
+
 export interface SettingsOverviewData {
   commitSettings: CommitSettings
   providers: ProviderData[]
@@ -1626,6 +1714,8 @@ export interface SettingsOverviewData {
   cloudStorages: CloudStorageData[]
   /** 第 15 分支：Harness 登录态（无候选/探测失败为 UNKNOWN） */
   harnessLoginStatus: HarnessLoginStatusValue
+  /** 第 16 分支：个人访问令牌（分支失败 degrade 为空数组） */
+  personalAccessTokens: PersonalAccessTokenData[]
 }
 
 /** Harness（Agent 工具）登录态（contracts/settings.graphql） */

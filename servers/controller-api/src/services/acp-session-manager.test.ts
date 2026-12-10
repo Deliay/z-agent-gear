@@ -195,6 +195,98 @@ describe('ACPSessionManager', () => {
       vi.mocked(Session.findOneAndUpdate).mockReset();
     });
 
+    it('T-HOFC2: 交接链路透传 requestId/context 并写 acp:start:{requestId} 结果键（EX 60）', async () => {
+      const socket = createMockSocket();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      const resultPromise = manager.startSession(
+        socket as never,
+        'sess-1',
+        'ctrl-1',
+        'user-1',
+        'claude_code',
+        '/tmp',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { requestId: 'hof-1', context: { handoffPack: '## 包' } },
+      );
+
+      await vi.waitFor(() => {
+        expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.objectContaining({
+          requestId: 'hof-1',
+          sessionId: 'sess-1',
+          context: { handoffPack: '## 包' },
+        }));
+      });
+
+      socket._trigger('acp:start:result', {
+        requestId: 'hof-1',
+        sessionId: 'sess-1',
+        success: true,
+        externalSessionId: 'ext-1',
+        contextDelivery: 'first_message',
+      });
+
+      const result = await resultPromise;
+      expect(result.success).toBe(true);
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        'acp:start:hof-1',
+        expect.stringContaining('"contextDelivery":"first_message"'),
+        'EX',
+        60,
+      );
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        'acp:start:hof-1',
+        expect.stringContaining('"success":true'),
+        'EX',
+        60,
+      );
+    });
+
+    it('T-HOFC2: success=false 时写失败结果键（contextDelivery=null）', async () => {
+      const socket = createMockSocket();
+      vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+      vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+      const resultPromise = manager.startSession(
+        socket as never,
+        'sess-1',
+        'ctrl-1',
+        'user-1',
+        'opencode',
+        '/tmp',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { requestId: 'hof-2' },
+      );
+
+      await vi.waitFor(() => {
+        expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.anything());
+      });
+      socket._trigger('acp:start:result', {
+        requestId: 'hof-2',
+        sessionId: 'sess-1',
+        success: false,
+        error: 'boom',
+      });
+
+      const result = await resultPromise;
+      expect(result.success).toBe(false);
+      const written = mockRedis.set.mock.calls.find((call) => call[0] === 'acp:start:hof-2');
+      expect(written).toBeDefined();
+      const payload = JSON.parse(String(written?.[1]));
+      expect(payload).toMatchObject({ success: false, contextDelivery: null, error: 'boom' });
+      expect(written?.[2]).toBe('EX');
+      expect(written?.[3]).toBe(60);
+    });
+
     it('T-CAU2: start result 带 authMethods 时与上行同口径落库（authRequired=true + authMethods）', async () => {
       const socket = createMockSocket();
       vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);

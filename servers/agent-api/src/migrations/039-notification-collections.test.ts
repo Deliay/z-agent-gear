@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createNotificationIndexes, NOTIFICATION_INDEXES } from './037-notification-collections.js';
+import { createNotificationIndexes, NOTIFICATION_INDEXES } from './039-notification-collections.js';
 
 let server: MongoMemoryServer;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri('agent-api-migration-037-test'));
+  await mongoose.connect(server.getUri('agent-api-migration-039-test'));
   await createNotificationIndexes();
 }, 60_000);
 
@@ -16,7 +16,7 @@ afterAll(async () => {
   await server.stop();
 });
 
-describe('migration 037 notification collections（API-NT9）', () => {
+describe('migration 039 notification collections（API-NT9）', () => {
   it('创建 9 个索引（3 unique + 1 TTL）', async () => {
     expect(NOTIFICATION_INDEXES).toHaveLength(9);
     const db = mongoose.connection.db!;

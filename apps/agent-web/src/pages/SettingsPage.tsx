@@ -41,6 +41,7 @@ import CustomMcpSection from '@/components/settings/CustomMcpSection';
 import CustomToolSection from '@/components/settings/CustomToolSection';
 import GithubBindingSection from '@/components/settings/GithubBindingSection';
 import ExternalLoginBindingSection from '@/components/settings/ExternalLoginBindingSection';
+import PersonalAccessTokenSection from '@/components/settings/PersonalAccessTokenSection';
 import GitSettingsSection from '@/components/settings/GitSettingsSection';
 import WorkflowSection from '@/components/settings/WorkflowSection';
 import WorkspaceContextBanner from '@/components/settings/WorkspaceContextBanner';
@@ -247,6 +248,9 @@ export default function SettingsPage() {
                   </Dialog>
                 </CardContent>
               </Card>
+              <div className="mt-4">
+                <PersonalAccessTokenSection />
+              </div>
               <div className="mt-4">
                 <ExternalLoginBindingSection />
               </div>

@@ -280,6 +280,25 @@ export const sessionTypeDefs = `#graphql
     status: SessionReviewAction!
   }
 
+  # 交互式 PTY 终端一次性接入令牌（Issue #725）
+  # token 为一次性短时效令牌（Redis GETDEL 消费，TTL 60s）；
+  # cwd 由服务端按 worktreePath ?? cwd 锁定，客户端不可自选；
+  # ptyId 为平台预分配 PTY 标识（{sessionId}:{uuid}）。
+  type SessionPtyToken {
+    # 一次性令牌（携带即凭据，只返回一次）
+    token: String!
+    # 浏览器可达的 controller-api Socket.IO 地址
+    endpoint: String!
+    # 平台预分配 PTY 标识（{sessionId}:{uuid}）
+    ptyId: String!
+    sessionId: ID!
+    controllerId: ID!
+    # 锁定目录（worktreePath ?? cwd）
+    cwd: String!
+    # ISO 8601，60s
+    expiresAt: String!
+  }
+
   type Session {
     id: ID!
     userId: ID!
@@ -314,6 +333,8 @@ export const sessionTypeDefs = `#graphql
     queuedPrompts: [QueuedPrompt!]!
     # 分叉来源会话（分叉会话才有，普通会话为 null）
     forkedFromSessionId: ID
+    # 接力来源会话（跨 Harness 会话接力产生的新会话才有，普通会话为 null）
+    handedOffFromSessionId: ID
     # 创建时系统提示词快照（未填写为 null）
     systemPrompt: String
     promptCapabilities: PromptCapabilities
@@ -333,6 +354,9 @@ export const sessionTypeDefs = `#graphql
     # 只读原因：null=可写；取值见 SessionReadOnlyReason。
     # 控制器缺失 / 项目工作区缺失 / 云电脑终态三场景统一（写路径拒绝文案统一 session is ended）
     readOnlyReason: SessionReadOnlyReason
+    # 会话所属控制器是否支持交互式 PTY 终端
+    # （派生读模型：Controller.ptyAvailable 且部署已配置 endpoint；不落库）
+    ptyAvailable: Boolean!
     createdAt: String!
     updatedAt: String!
     endedAt: String
@@ -695,6 +719,27 @@ export const sessionTypeDefs = `#graphql
     session: Session!
   }
 
+  # 交接上下文策略：SUMMARY=仅历史摘要；RECENT_TURNS=仅最近关键轮次（不调用模型）；HYBRID=摘要 + 最近轮次
+  enum HandoffContextStrategy {
+    SUMMARY
+    RECENT_TURNS
+    HYBRID
+  }
+
+  # 跨 Harness 会话接力入参（Issue #726）。
+  # targetModeId/targetModelId 缺省时仅同 acpServerType 继承源会话当前值，跨 Harness 缺省 null；
+  # recentTurnsCount 1..20，customNote ≤2,000 字符，越界抛 BAD_USER_INPUT。
+  input HandoffSessionInput {
+    sourceSessionId: ID!
+    targetAcpServerType: AcpServerType!
+    targetModelId: ID
+    targetModeId: ID
+    strategy: HandoffContextStrategy = HYBRID
+    recentTurnsCount: Int = 6
+    includeGitDiff: Boolean = true
+    customNote: String
+  }
+
   input UpdateSessionTitleInput {
     sessionId: ID!
     # trim 后 1..200 字符；空/超长抛 title must be 1-200 characters
@@ -705,6 +750,145 @@ export const sessionTypeDefs = `#graphql
     session: Session!
     # 是否已下发 session/set_title（Agent 不支持/未下发为 false）
     syncedToAgent: Boolean!
+  }
+
+  # 变更查看维度（三维度总览）
+  enum GitDiffScope {
+    WORKING_TREE
+    VS_BASE
+    CHECKPOINT_RANGE
+  }
+
+  # 文件变更类型（口径对齐 CheckpointFileChangeType，扩展 renamed/untracked）
+  enum GitFileChangeType {
+    modified
+    added
+    deleted
+    renamed
+    untracked
+  }
+
+  # Git 交付闭环错误码（payload.code，SCREAMING 口径）
+  enum GitErrorCode {
+    GIT_NOT_A_REPO
+    PATH_OUT_OF_BOUNDS
+    CHECKPOINT_NOT_FOUND
+    BASE_REF_NOT_FOUND
+    DIFF_UNAVAILABLE
+    NOTHING_TO_COMMIT
+    NOTHING_TO_PUSH
+    PUSH_REJECTED_NON_FAST_FORWARD
+    PUSH_DEFAULT_BRANCH_BLOCKED
+    PR_HEAD_EQUALS_BASE
+    PR_DETACHED_HEAD
+    PR_HEAD_NOT_PUSHED
+    GITHUB_NOT_BOUND
+    GH_UNAVAILABLE
+    WORKSPACE_SHARED
+    MODEL_UNAVAILABLE
+    INSUFFICIENT_BALANCE
+    CONTROLLER_UNAVAILABLE
+    VALIDATION_ERROR
+    UNKNOWN
+  }
+
+  # 变更文件条目（清单粒度；additions/deletions 为 stat 口径，二进制为 null）
+  type GitFileEntry {
+    path: String!
+    oldPath: String
+    changeType: GitFileChangeType!
+    binary: Boolean!
+    additions: Int
+    deletions: Int
+  }
+
+  # 会话 Worktree 级 Git 状态（派生读模型，实时取自控制器，不落库）
+  type SessionGitStatus {
+    isGitRepo: Boolean!
+    currentBranch: String
+    baseBranch: String
+    ahead: Int!
+    behind: Int!
+    staged: [GitFileEntry!]!
+    unstaged: [GitFileEntry!]!
+    untracked: [GitFileEntry!]!
+    totalCount: Int!
+  }
+
+  # 单文件 Diff 汇总条目（目录 stat 汇总）
+  type GitDiffFileSummary {
+    path: String!
+    oldPath: String
+    changeType: GitFileChangeType!
+    binary: Boolean!
+    additions: Int
+    deletions: Int
+  }
+
+  # 三维度 Diff 取数结果
+  type SessionGitDiff {
+    scope: GitDiffScope!
+    baseBranch: String
+    fromRef: String
+    toRef: String
+    filePath: String
+    patch: String
+    truncated: Boolean!
+    sizeBytes: Int!
+    files: [GitDiffFileSummary!]!
+    generatedAt: String!
+  }
+
+  # AI 生成的 Commit Message
+  type GeneratedCommitMessage {
+    message: String!
+    model: String
+    truncatedInput: Boolean!
+  }
+
+  # PR 事实（双通道归一）
+  type SessionPullRequest {
+    number: Int!
+    url: String!
+    title: String!
+    state: String!
+    draft: Boolean!
+    baseBranch: String!
+    headBranch: String!
+    source: String!
+  }
+
+  type StageGitFilesPayload {
+    success: Boolean!
+    status: SessionGitStatus
+    code: GitErrorCode
+    error: String
+  }
+
+  type CommitChangesPayload {
+    success: Boolean!
+    commitSha: String
+    status: SessionGitStatus
+    code: GitErrorCode
+    error: String
+  }
+
+  type PushBranchPayload {
+    success: Boolean!
+    branch: String
+    remote: String
+    ahead: Int
+    behind: Int
+    code: GitErrorCode
+    error: String
+  }
+
+  type CreatePrPayload {
+    success: Boolean!
+    created: Boolean!
+    pullRequest: SessionPullRequest
+    code: GitErrorCode
+    error: String
   }
 
   extend type Query {
@@ -740,12 +924,28 @@ export const sessionTypeDefs = `#graphql
     # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）。
     # 非归属会话 → Session not found（不泄露存在性）；本会话内不存在/非法 id 返回 null
     queuedPrompt(sessionId: ID!, queuedPromptId: ID!): QueuedPrompt
+    # 会话 Worktree 级 Git 状态（入口角标 + 面板清单 + ahead/behind 徽标）
+    sessionGitStatus(sessionId: ID!): SessionGitStatus!
+    # 三维度 Diff：目录汇总恒返回；filePath 给定时附单文件 patch（512KB 截断）
+    sessionGitDiff(
+      sessionId: ID!
+      scope: GitDiffScope!
+      filePath: String
+      staged: Boolean
+      baseBranch: String
+      fromCheckpointId: ID
+      toCheckpointId: ID
+    ): SessionGitDiff!
+    # 当前分支既有 PR：open 优先，无 open 时取最近一次 closed/merged；null = 无 PR
+    sessionPullRequest(sessionId: ID!): SessionPullRequest
   }
 
   extend type Mutation {
     createSession(input: CreateSessionInput!): CreateSessionPayload!
     # 从指定会话分叉出新会话（整会话；能力门控 session.fork）：失败不建档（无残留）
     forkSession(input: ForkSessionInput!): ForkSessionPayload!
+    # 跨 Harness 会话接力（Issue #726）：同一工作区拉起目标 Harness 新会话并记录血缘
+    handoffSession(input: HandoffSessionInput!): CreateSessionPayload!
     # 平台侧改名（即时生效）；Agent 声明 session.set_title 时 best-effort 回写，
     # 失败不阻断（syncedToAgent 记录是否下发）
     updateSessionTitle(input: UpdateSessionTitleInput!): UpdateSessionTitlePayload!
@@ -761,6 +961,11 @@ export const sessionTypeDefs = `#graphql
     # parts 为有序提示词片段（text/image）；attachments（image/audio/resource/resource_link）
     # 归一进同一有序 parts 链路（parts 在前、attachments 追加），12MB 上限，非法 type 抛 BAD_USER_INPUT。
     sendSessionMessage(sessionId: ID!, content: String!, type: AcpMessageType = text, attachments: [MessageAttachmentInput!], parts: [PromptPartInput!]): AcpMessage!
+    # 签发交互式 PTY 一次性接入令牌（Issue #725）。写路径准入与 sendSessionMessage 同口径：
+    # 非归属会话抛 Session not found；只读六场景 / 全局工作区只读角色抛 session is ended；
+    # 控制器 ptyAvailable=false 抛 pty is not available；部署缺 CONTROLLER_API_PUBLIC_WS_ENDPOINT
+    # 抛 pty endpoint is not configured。cwd 服务端锁定 worktreePath ?? cwd。
+    createSessionPtyToken(sessionId: ID!): SessionPtyToken!
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
     cancelGeneration(sessionId: ID!): Boolean!
@@ -807,5 +1012,21 @@ export const sessionTypeDefs = `#graphql
     steerSession(sessionId: ID!, content: String, parts: [PromptPartInput!], attachments: [MessageAttachmentInput!], queuedPromptId: ID): QueuedPrompt!
     # 「继续发送」/ 手动立即派发队首一条（STEER 优先 + FIFO，不改 mode）；无可派发项幂等返回 null
     dispatchQueuedPrompt(sessionId: ID!): QueuedPrompt
+    # AI 生成 Commit Message（仅可写会话；已结束会话禁用防计费滥用与 Key 泄漏）
+    generateSessionCommitMessage(sessionId: ID!, scope: GitDiffScope = WORKING_TREE): GeneratedCommitMessage!
+    # 暂存 / 取消暂存（paths 相对工作区根；staged=false 为取消暂存）
+    stageSessionGitFiles(sessionId: ID!, paths: [String!]!, staged: Boolean!): StageGitFilesPayload!
+    # 提交：stageAll=true 全量（git add -A 口径），false 仅提交已暂存内容
+    commitSessionChanges(sessionId: ID!, message: String!, stageAll: Boolean = true): CommitChangesPayload!
+    # 推送当前分支（无 force 面；默认分支硬禁强推；无 upstream 自动 --set-upstream）
+    pushSessionBranch(sessionId: ID!): PushBranchPayload!
+    # 创建 PR（幂等：分支已有 PR 时 created=false 并返回既有 PR）
+    createSessionPullRequest(
+      sessionId: ID!
+      title: String!
+      body: String
+      baseBranch: String
+      draft: Boolean = false
+    ): CreatePrPayload!
   }
 `;

@@ -2,9 +2,9 @@ import mongoose from 'mongoose';
 import { logger } from '../observability/logger.js';
 import { ensureIndex } from './index-utils.js';
 
-const log = logger.child({ component: 'migration/037-notification-collections' });
+const log = logger.child({ component: 'migration/039-notification-collections' });
 
-export const name = '037-notification-collections';
+export const name = '039-notification-collections';
 
 type Collection = ReturnType<typeof mongoose.connection.collection>;
 

@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import { computeDiff, type DiffLine } from '../../lib/diff';
+import { computeDiff } from '../../lib/diff';
+import { DIFF_HIGHLIGHT_LINE_LIMIT, diffLineClass, diffLinePrefix } from '../../lib/diff-styles';
 import { useIsDark } from './useIsDark';
 import { languageFromPath } from '../../lib/language-from-path';
 
@@ -29,20 +30,12 @@ function HighlightedLine({ text, language, highlight, dark }: { text: string; la
   );
 }
 
-function lineClass(type: DiffLine['type']) {
-  switch (type) {
-    case 'removed': return 'border-l-2 border-l-destructive bg-diff-del-bg text-code-foreground';
-    case 'added': return 'border-l-2 border-l-success bg-diff-add-bg text-code-foreground';
-    default: return 'text-code-foreground';
-  }
+function lineClass(type: 'same' | 'added' | 'removed') {
+  return diffLineClass(type);
 }
 
-function prefix(type: DiffLine['type']) {
-  switch (type) {
-    case 'removed': return '−';
-    case 'added': return '+';
-    default: return ' ';
-  }
+function prefix(type: 'same' | 'added' | 'removed') {
+  return diffLinePrefix(type);
 }
 
 export default function DiffView({ oldText, newText, filePath, inline }: DiffViewProps) {
@@ -64,7 +57,7 @@ export default function DiffView({ oldText, newText, filePath, inline }: DiffVie
     return { addedCount: added, removedCount: removed };
   }, [diffs]);
   // 大 diff 逐行 Prism 开销高，超过阈值退化为纯文本（M-6）
-  const highlightEnabled = diffs.length <= 400;
+  const highlightEnabled = diffs.length <= DIFF_HIGHLIGHT_LINE_LIMIT;
 
   const containerClass = inline
     ? 'overflow-hidden rounded-md border border-code-border bg-code text-xs'

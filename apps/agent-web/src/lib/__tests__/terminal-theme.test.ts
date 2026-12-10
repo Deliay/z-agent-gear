@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   TERMINAL_THEME,
+  INTERACTIVE_TERMINAL_THEMES,
+  toXtermTheme,
   paletteColor,
   resolveBg,
   resolveCellColors,
@@ -63,5 +65,26 @@ describe('terminal-theme (T-TT)', () => {
       { kind: 'default' },
       { inverse: true },
     )).toEqual({ fg: TERMINAL_THEME.background, bg: TERMINAL_THEME.foreground });
+  });
+
+  it('T-TT7 交互式终端明暗双态与 #682 固定主题并存互不干扰', () => {
+    expect(INTERACTIVE_TERMINAL_THEMES.dark.background).not.toBe(TERMINAL_THEME.background);
+    expect(INTERACTIVE_TERMINAL_THEMES.light.background).not.toBe(INTERACTIVE_TERMINAL_THEMES.dark.background);
+    // #682 口红色板零改动
+    expect(TERMINAL_THEME.background).toBe('#050505');
+    expect(paletteColor(0)).toBe(TERMINAL_THEME.palette[0]);
+  });
+
+  it('T-TT8 toXtermTheme 映射 named-keys（16 色 + 明暗背景/前景差异）', () => {
+    const dark = toXtermTheme(true);
+    const light = toXtermTheme(false);
+    expect(dark.background).toBe(INTERACTIVE_TERMINAL_THEMES.dark.background);
+    expect(light.background).toBe(INTERACTIVE_TERMINAL_THEMES.light.background);
+    expect(dark.black).toBe(INTERACTIVE_TERMINAL_THEMES.dark.palette[0]);
+    expect(light.brightWhite).toBe(INTERACTIVE_TERMINAL_THEMES.light.palette[15]);
+    expect(dark.cursor).toBe(INTERACTIVE_TERMINAL_THEMES.dark.foreground);
+    expect(dark.cursorAccent).toBe(INTERACTIVE_TERMINAL_THEMES.dark.background);
+    expect(INTERACTIVE_TERMINAL_THEMES.dark.palette).toHaveLength(16);
+    expect(INTERACTIVE_TERMINAL_THEMES.light.palette).toHaveLength(16);
   });
 });

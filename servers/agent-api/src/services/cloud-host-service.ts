@@ -215,7 +215,7 @@ export class CloudHostService {
 
   private assertConfigured(): void {
     if (
-      !config.controllerApiPublicEndpoint ||
+      !config.controllerApiInternalEndpoint ||
       !config.cloudHostModelBaseUrl ||
       !config.cloudControllerUrl ||
       !config.internalApiToken
@@ -446,7 +446,8 @@ export class CloudHostService {
               ? { storage: this.buildStoragePayload(attachment.storage, attachment.fromStatus) }
               : {}),
             secrets: {
-              hostEndpoint: config.controllerApiPublicEndpoint,
+              // 云主机内访问控制器走 INTERNAL 地址（未配置回退 PUBLIC）
+              hostEndpoint: config.controllerApiInternalEndpoint,
               hostKey: createdKey.rawKey,
               modelApiKey: modelKey.secret,
               modelBaseUrl: config.cloudHostModelBaseUrl,

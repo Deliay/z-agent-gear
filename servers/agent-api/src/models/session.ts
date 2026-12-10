@@ -60,6 +60,8 @@ const sessionSchema = new mongoose.Schema({
   controllerWorkspaceId: { type: mongoose.Schema.Types.ObjectId, ref: 'ControllerWorkspace', default: null },
   // 分叉来源会话（分叉会话才有；部分索引仅覆盖非空值，避免显式 null 入索引）
   forkedFromSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', default: null },
+  // 接力来源会话（跨 Harness 会话接力产生的新会话才有；与分叉血缘并列独立）
+  handedOffFromSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', default: null },
   // 创建时系统提示词快照（≤32,000 字符；内容禁入日志明文，仅记长度）
   systemPrompt: { type: String, default: null },
 }, { timestamps: true });
@@ -75,6 +77,11 @@ sessionSchema.index({ controllerId: 1, controllerWorkspaceId: 1 });
 sessionSchema.index(
   { forkedFromSessionId: 1 },
   { partialFilterExpression: { forkedFromSessionId: { $type: 'objectId' } } },
+);
+// 接力来源查询（仅索引非空 ObjectId；显式 null 不入索引）
+sessionSchema.index(
+  { handedOffFromSessionId: 1 },
+  { partialFilterExpression: { handedOffFromSessionId: { $type: 'objectId' } } },
 );
 
 applyTenantScope(sessionSchema);

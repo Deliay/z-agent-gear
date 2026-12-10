@@ -65,6 +65,20 @@ interface SessionCommandPayload {
   branch?: string;
   message?: string;
   force?: boolean;
+  /** Git 变更/交付命令族（Issue #722）：封闭白名单字段，不开放任意 git 命令。 */
+  baseBranch?: string;
+  stageAll?: boolean;
+  scope?: string;
+  filePath?: string;
+  staged?: boolean;
+  paths?: string[];
+  fromRef?: string;
+  toRef?: string | null;
+  remote?: string;
+  setUpstream?: boolean;
+  action?: 'create' | 'view';
+  body?: string;
+  draft?: boolean;
   mcpEndpoint?: { token: string; serverNames: string[] };
   /** 平台模型网关 Provider 注入载荷（acp:start/acp:resume/acp:providers:sync） */
   providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
@@ -95,6 +109,8 @@ interface SessionCommandPayload {
   context?: {
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
     prependBlocks?: Array<{ type: 'text'; text: string }>;
+    /** 跨 Harness 会话接力交接包（acp:start；由 agent-gear bridge 裁决注入形态） */
+    handoffPack?: string;
   };
   _meta?: { traceparent?: string };
 }
@@ -189,7 +205,7 @@ export class SessionCommandService {
 
   private async dispatchCommand(command: SessionCommandPayload): Promise<void> {
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> } }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }; requestId?: string; context?: { handoffPack?: string } }));
     } else if (command.type === 'acp:fork' && command.sessionId && command.controllerId && command.serverType && command.sourceSessionId) {
       await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpFork(command as { sessionId: string; sourceSessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
     } else if (command.type === 'acp:set-title' && command.sessionId && command.title) {
@@ -291,9 +307,44 @@ export class SessionCommandService {
     } else if (command.type === 'fs:remove-dir' && command.requestId && command.controllerId && command.path) {
       await worktreeService.handleRemoveDir(command.requestId, command.controllerId, command.path as string);
     } else if (command.type === 'git:status' && command.requestId && command.controllerId && command.path) {
-      await worktreeService.handleStatus(command.requestId, command.controllerId, command.path as string);
+      await worktreeService.handleStatus(command.requestId, command.controllerId, command.path as string, command.baseBranch);
     } else if (command.type === 'git:commit' && command.requestId && command.controllerId && command.path && command.message) {
-      await worktreeService.handleCommit(command.requestId, command.controllerId, command.path as string, command.message as string);
+      await worktreeService.handleCommit(command.requestId, command.controllerId, command.path as string, command.message as string, {
+        stageAll: command.stageAll,
+        committer: command.committer,
+      });
+    } else if (command.type === 'git:diff' && command.requestId && command.controllerId && command.path && command.scope) {
+      await worktreeService.handleDiff(command.requestId, command.controllerId, {
+        path: command.path as string,
+        scope: command.scope as string,
+        ...(command.filePath !== undefined ? { filePath: command.filePath } : {}),
+        ...(command.staged !== undefined ? { staged: command.staged } : {}),
+        ...(command.baseBranch !== undefined ? { baseBranch: command.baseBranch } : {}),
+        ...(command.fromRef !== undefined ? { fromRef: command.fromRef } : {}),
+        ...(command.toRef !== undefined ? { toRef: command.toRef } : {}),
+      });
+    } else if (command.type === 'git:stage' && command.requestId && command.controllerId && command.path && Array.isArray(command.paths) && typeof command.staged === 'boolean') {
+      await worktreeService.handleStage(command.requestId, command.controllerId, {
+        path: command.path as string,
+        paths: command.paths,
+        staged: command.staged,
+      });
+    } else if (command.type === 'git:push' && command.requestId && command.controllerId && command.path) {
+      await worktreeService.handlePush(command.requestId, command.controllerId, {
+        path: command.path as string,
+        ...(command.remote !== undefined ? { remote: command.remote } : {}),
+        ...(command.branch !== undefined ? { branch: command.branch } : {}),
+        ...(command.setUpstream !== undefined ? { setUpstream: command.setUpstream } : {}),
+      });
+    } else if (command.type === 'git:pr' && command.requestId && command.controllerId && command.path && (command.action === 'create' || command.action === 'view')) {
+      await worktreeService.handlePr(command.requestId, command.controllerId, {
+        path: command.path as string,
+        action: command.action,
+        ...(command.title !== undefined ? { title: command.title } : {}),
+        ...(command.body !== undefined ? { body: command.body } : {}),
+        ...(command.baseBranch !== undefined ? { baseBranch: command.baseBranch } : {}),
+        ...(command.draft !== undefined ? { draft: command.draft } : {}),
+      });
     } else if (command.type === 'git:checkpoint:preview' && command.requestId && command.controllerId && command.sessionId && command.path && command.treeSha && command.commitSha) {
       await worktreeService.handleCheckpointPreview(command.requestId, command.controllerId, {
         sessionId: command.sessionId,
@@ -343,6 +394,8 @@ export class SessionCommandService {
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
+    requestId?: string;
+    context?: { handoffPack?: string };
   }): Promise<void> {
     if (!this.io) return;
 
@@ -370,6 +423,17 @@ export class SessionCommandService {
     // Get user ID from controller
     const userId = controller.userId.toString();
 
+    // 仅交接链路携带第 11 参（requestId/context）；create 链路调用形态零变化（既有测试基线）
+    const handoffOpts =
+      command.requestId || command.context
+        ? [
+            {
+              ...(command.requestId ? { requestId: command.requestId } : {}),
+              ...(command.context ? { context: command.context } : {}),
+            },
+          ]
+        : [];
+
     // Start ACP session
     const result = await acpSessionManager.startSession(
       socket,
@@ -383,6 +447,7 @@ export class SessionCommandService {
       command.additionalDirectories,
       command.providersSync,
       command.systemPrompt,
+      ...handoffOpts,
     );
 
     if (!result.success) {

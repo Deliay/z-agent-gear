@@ -21,6 +21,7 @@ import { customToolTypeDefs } from './custom-tool.js';
 import { knowledgeBaseTypeDefs } from './knowledge-base.js';
 import { workgroupTypeDefs } from './workgroup.js';
 import { notificationTypeDefs } from './notification.js';
+import { patTypeDefs } from './pat.js';
 
 const baseTypeDefs = `#graphql
   type Query
@@ -28,4 +29,4 @@ const baseTypeDefs = `#graphql
   type Mutation
 `;
 
-export const typeDefs = [baseTypeDefs, authTypeDefs, providerTypeDefs, modelTypeDefs, controllerTypeDefs, controllerWorkspaceTypeDefs, sessionTypeDefs, gatewayTypeDefs, todoTypeDefs, mcpServerTypeDefs, githubTypeDefs, workflowTypeDefs, homeTypeDefs, billingTypeDefs, cloudHostTypeDefs, cloudStorageTypeDefs, workspaceTypeDefs, valutTypeDefs, customMcpTypeDefs, customToolTypeDefs, knowledgeBaseTypeDefs, workgroupTypeDefs, settingsTypeDefs, notificationTypeDefs];
+export const typeDefs = [baseTypeDefs, authTypeDefs, providerTypeDefs, modelTypeDefs, controllerTypeDefs, controllerWorkspaceTypeDefs, sessionTypeDefs, gatewayTypeDefs, todoTypeDefs, mcpServerTypeDefs, githubTypeDefs, workflowTypeDefs, homeTypeDefs, billingTypeDefs, cloudHostTypeDefs, cloudStorageTypeDefs, workspaceTypeDefs, valutTypeDefs, customMcpTypeDefs, customToolTypeDefs, knowledgeBaseTypeDefs, workgroupTypeDefs, patTypeDefs, notificationTypeDefs, settingsTypeDefs];

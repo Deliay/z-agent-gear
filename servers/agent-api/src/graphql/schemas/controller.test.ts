@@ -78,3 +78,24 @@ describe('agent-controller schema 契约对齐（T-LCP-SCH1）', () => {
     expect(extensionFields).toEqual(['defaultMcp', 'agentGearVersion']);
   });
 });
+
+describe('Controller.ptyAvailable 契约双写守卫（T-PTYSEQ1）', () => {
+  it('契约与手写 schema 均声明 ptyAvailable: Boolean! 且类型一致', () => {
+    const contract = readFileSync(CONTRACT_PATH, 'utf-8');
+    const contractDocument = parse(contract);
+    const schemaDocument = parse(controllerTypeDefs);
+    function fieldType(document: ReturnType<typeof parse>) {
+      const definition = document.definitions.find(
+        (entry) =>
+          entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+          (entry as { name?: { value: string } }).name?.value === 'Controller',
+      );
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ?? [];
+      const field = fields.find((entry) => entry.name.value === 'ptyAvailable');
+      return field ? print(field.type as never) : undefined;
+    }
+    expect(fieldType(contractDocument)).toBe('Boolean!');
+    expect(fieldType(schemaDocument)).toBe('Boolean!');
+  });
+});

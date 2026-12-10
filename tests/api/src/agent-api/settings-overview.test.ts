@@ -72,6 +72,7 @@ const SETTINGS_OVERVIEW = `
       authProviders { id type displayName }
       cloudStorageCapabilities { enabled }
       cloudStorages { id name sizeGi status }
+      personalAccessTokens { id name tokenPrefix workspaceIds scopes status expiresAt revokedAt lastUsedAt createdAt }
     }
   }
 `;
@@ -91,6 +92,7 @@ const ORIGINAL_QUERIES: Record<string, string> = {
   authProviders: `query Q { authProviders { id type displayName } }`,
   cloudStorageCapabilities: `query Q { cloudStorageCapabilities { enabled } }`,
   cloudStorages: `query Q { cloudStorages { id name sizeGi status } }`,
+  personalAccessTokens: `query Q { personalAccessTokens { id name tokenPrefix workspaceIds scopes status expiresAt revokedAt lastUsedAt createdAt } }`,
 };
 
 let token = '';
@@ -103,7 +105,7 @@ describe('SettingsOverview API（T-SET）', () => {
     username = user.username;
   });
 
-  it('T-SET1 settingsOverview 14 分支与直查原查询逐字段一致', async () => {
+  it('T-SET1 settingsOverview 15 分支与直查原查询逐字段一致', async () => {
     const overview = await gqlData<{ settingsOverview: Record<string, any> }>(
       SETTINGS_OVERVIEW,
       undefined,
@@ -158,5 +160,6 @@ describe('SettingsOverview API（T-SET）', () => {
     expect(data.settingsOverview.commitSettings).toBeTruthy();
     expect(data.settingsOverview.cloudStorageCapabilities).toBeTruthy();
     expect(Array.isArray(data.settingsOverview.cloudStorages)).toBe(true);
+    expect(Array.isArray(data.settingsOverview.personalAccessTokens)).toBe(true);
   });
 });

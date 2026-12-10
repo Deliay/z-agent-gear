@@ -31,7 +31,10 @@ const mcpServerSchema = new mongoose.Schema(
   },
 );
 
-mcpServerSchema.index({ userId: 1, name: 1 }, { unique: true });
+// 多租户一期（F6）：唯一索引与 agent-api `McpServer` 保持同构 `{tenantId,userId,name}`。
+// 两服务共享同一 `mcpservers` 集合；若此处仍声明旧 `{userId,name}` 唯一索引，
+// Mongoose autoIndex 会在迁移 018 删除旧索引后再次建回，导致团队租户同名服务 E11000。
+mcpServerSchema.index({ tenantId: 1, userId: 1, name: 1 }, { unique: true });
 
 applyTenantScope(mcpServerSchema);
 

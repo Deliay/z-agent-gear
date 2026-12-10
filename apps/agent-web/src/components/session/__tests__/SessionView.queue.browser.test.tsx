@@ -11,6 +11,7 @@ import {
   GET_SESSION_SUBAGENTS,
   GET_SESSION_TERMINALS,
   GET_QUEUED_PROMPT,
+  SESSION_GIT_STATUS,
 } from '../../../graphql/queries';
 import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import type { QueuedPromptData, SessionData } from '../../../graphql/types';
@@ -75,6 +76,7 @@ function makeSession(): SessionData {
     worktreeBranch: null,
     archived: false,
     readOnlyReason: null,
+    ptyAvailable: false,
     queuedPrompts: [makePrompt('a')],
     modes: [],
     currentModeId: null,
@@ -87,6 +89,9 @@ function makeSession(): SessionData {
     features: [],
     plans: [],
     forkedFromSessionId: null,
+    handedOffFromSessionId: null,
+    workgroupInstanceId: null,
+    workgroupMemberId: null,
     systemPrompt: null,
     promptCapabilities: null,
     agentInfo: null,
@@ -135,6 +140,26 @@ function buildMocks(
     {
       request: { query: GET_SESSION_REVIEWS, variables: { sessionId: 'session-1' } },
       result: { data: { sessionReviews: [] } },
+      maxUsageCount: 5,
+    },
+    {
+      request: { query: SESSION_GIT_STATUS, variables: { sessionId: 'session-1' } },
+      result: {
+        data: {
+          sessionGitStatus: {
+            __typename: 'SessionGitStatus',
+            isGitRepo: false,
+            currentBranch: null,
+            baseBranch: null,
+            ahead: 0,
+            behind: 0,
+            staged: [],
+            unstaged: [],
+            untracked: [],
+            totalCount: 0,
+          },
+        },
+      },
       maxUsageCount: 5,
     },
     {

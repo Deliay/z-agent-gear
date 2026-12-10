@@ -805,17 +805,15 @@ describe.skipIf(!HAS_MONGO)('Harness Login API: 云电脑（KIMI_CODE）候选',
       await db
         .collection('controllers')
         .updateOne({ _id: controllerDoc._id }, { $set: { type: 'cloud' } });
-      // 多租户二期：cloudhosts 挂 applyWorkspaceScope（resourceWorkspaceId），
-      // 请求级工作区上下文存在时查询会按当前（个人全局）工作区过滤；夹具必须显式落归属，
-      // 否则 settingsOverview 聚合分支取不到云电脑而恒为 UNKNOWN。
-      const globalWorkspace = await db
-        .collection('workspaces')
-        .findOne({ tenantId: controllerDoc.tenantId, type: 'global' });
       await db.collection('cloudhosts').insertOne({
         userId: controllerDoc.userId,
         tenantId: controllerDoc.tenantId,
-        resourceWorkspaceId: globalWorkspace?._id ?? null,
-        controllerId: controllerDoc._id,
+        // 与 Mongoose `CloudHost.controllerId` 的 ObjectId 类型保持一致；
+        // 直接 insertOne 不做 schema 转换，存字符串会导致产品侧 ObjectId 查询命中不到（UNKNOWN）。
+        controllerId: new mongoose.Types.ObjectId(controllerId),
+        // 云电脑按 `resourceWorkspaceId` 做工作区可见性收敛（workspace-scope 插件），
+        // 缺失时 settingsOverview 在请求工作区上下文下查不到该云电脑。
+        resourceWorkspaceId: controllerDoc.workspaceId ?? null,
         name: 'hl-cloud-host',
         status: 'RUNNING',
         harnessTypes: ['KIMI_CODE'],
@@ -829,7 +827,9 @@ describe.skipIf(!HAS_MONGO)('Harness Login API: 云电脑（KIMI_CODE）候选',
       expect(body.errors).toBeUndefined();
       expect(body.data.settingsOverview.harnessLoginStatus).toBe('LOGGED_IN');
     } finally {
-      await db.collection('cloudhosts').deleteMany({ controllerId });
+      await db.collection('cloudhosts').deleteMany({
+        controllerId: new mongoose.Types.ObjectId(controllerId),
+      });
       await db
         .collection('controllers')
         .updateOne({ _id: controllerDoc._id }, { $set: { type: 'local' } });

@@ -724,3 +724,251 @@ describe('轮次快照契约双写守卫（T-CKSEQ1，Issue #721）', () => {
     expect(unique?.[1]?.unique).toBe(true);
   });
 });
+
+describe('会话内 Git 变更总览契约双写守卫（T-GDCSEQ1）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    if (!definition) return [];
+    return (
+      (definition as { values?: Array<{ name: { value: string } }> }).values ?? []
+    ).map((value) => value.name.value);
+  }
+
+  it('三枚举取值逐字双向同现', () => {
+    for (const name of ['GitDiffScope', 'GitFileChangeType', 'GitErrorCode']) {
+      const fromContract = enumValues(contract, name);
+      expect(fromContract.length).toBeGreaterThan(0);
+      expect(enumValues(sessionTypeDefs, name)).toEqual(fromContract);
+    }
+    expect(enumValues(contract, 'GitDiffScope')).toEqual([
+      'WORKING_TREE',
+      'VS_BASE',
+      'CHECKPOINT_RANGE',
+    ]);
+    expect(enumValues(contract, 'GitFileChangeType')).toEqual([
+      'modified',
+      'added',
+      'deleted',
+      'renamed',
+      'untracked',
+    ]);
+    expect(enumValues(contract, 'GitErrorCode')).toContain('PUSH_DEFAULT_BRANCH_BLOCKED');
+    expect(enumValues(contract, 'GitErrorCode')).toContain('INSUFFICIENT_BALANCE');
+  });
+
+  it('十类型字段名与类型集在契约与手写 schema 同现', () => {
+    const contractDocument = parse(contract);
+    const schemaDocument = parse(sessionTypeDefs);
+    const fieldMap = (document: ReturnType<typeof parse>, name: string): Record<string, string> => {
+      const definition = document.definitions.find(
+        (entry) =>
+          entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+          (entry as { name?: { value: string } }).name?.value === name,
+      ) as { fields?: Array<{ name: { value: string }; type: unknown }> } | undefined;
+      const result: Record<string, string> = {};
+      for (const field of definition?.fields ?? []) {
+        result[field.name.value] = print(field.type as never);
+      }
+      return result;
+    };
+
+    for (const name of [
+      'GitFileEntry',
+      'SessionGitStatus',
+      'GitDiffFileSummary',
+      'SessionGitDiff',
+      'GeneratedCommitMessage',
+      'SessionPullRequest',
+      'StageGitFilesPayload',
+      'CommitChangesPayload',
+      'PushBranchPayload',
+      'CreatePrPayload',
+    ]) {
+      expect(fieldMap(contractDocument, name)).toEqual(fieldMap(schemaDocument, name));
+    }
+  });
+
+  it('3 Query / 5 Mutation 签名在契约与手写 schema 同现', () => {
+    for (const token of [
+      'sessionGitStatus(sessionId: ID!): SessionGitStatus!',
+      'sessionGitDiff(',
+      'sessionPullRequest(sessionId: ID!): SessionPullRequest',
+      'generateSessionCommitMessage(sessionId: ID!, scope: GitDiffScope = WORKING_TREE): GeneratedCommitMessage!',
+      'stageSessionGitFiles(sessionId: ID!, paths: [String!]!, staged: Boolean!): StageGitFilesPayload!',
+      'commitSessionChanges(sessionId: ID!, message: String!, stageAll: Boolean = true): CommitChangesPayload!',
+      'pushSessionBranch(sessionId: ID!): PushBranchPayload!',
+      'createSessionPullRequest(',
+    ]) {
+      expect(contract).toContain(token);
+      expect(sessionTypeDefs.replace(/\s+/g, ' ')).toContain(token.replace(/\s+/g, ' '));
+    }
+  });
+});
+
+describe('交互式 PTY 令牌契约双写守卫（T-PTYSEQ1）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function objectFields(document: ReturnType<typeof parse>, typeName: string) {
+    const definition = document.definitions.find(
+      (item) => item.kind === Kind.OBJECT_TYPE_DEFINITION && item.name.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    const fields =
+      (definition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ?? [];
+    return new Map(fields.map((field) => [field.name.value, field]));
+  }
+
+  function mutationFields(document: ReturnType<typeof parse>) {
+    const merged = new Map<string, { name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }>();
+    for (const definition of document.definitions) {
+      const isMutation =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Mutation';
+      if (!isMutation) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) merged.set(field.name.value, field);
+    }
+    return merged;
+  }
+
+  function describeField(field: { type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }) {
+    const args = (field.arguments ?? [])
+      .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+      .join(', ');
+    return `${print(field.type as never)}(${args})`;
+  }
+
+  it('SessionPtyToken 七字段与契约逐项一致', () => {
+    const contractFields = objectFields(parse(contract), 'SessionPtyToken');
+    const schemaFields = objectFields(parse(sessionTypeDefs), 'SessionPtyToken');
+    expect([...schemaFields.keys()].sort()).toEqual([...contractFields.keys()].sort());
+    expect([...schemaFields.keys()].sort()).toEqual([
+      'controllerId',
+      'cwd',
+      'endpoint',
+      'expiresAt',
+      'ptyId',
+      'sessionId',
+      'token',
+    ]);
+    for (const [name, field] of contractFields) {
+      expect(describeField(schemaFields.get(name)!)).toBe(describeField(field));
+    }
+  });
+
+  it('Session.ptyAvailable: Boolean! 在契约与手写 schema 双向同现', () => {
+    const contractField = objectFields(parse(contract), 'Session').get('ptyAvailable');
+    const schemaField = objectFields(parse(sessionTypeDefs), 'Session').get('ptyAvailable');
+    expect(contractField).toBeDefined();
+    expect(schemaField).toBeDefined();
+    expect(describeField(schemaField!)).toBe('Boolean!()');
+    expect(describeField(contractField!)).toBe(describeField(schemaField!));
+  });
+
+  it('createSessionPtyToken(sessionId: ID!): SessionPtyToken! 签名逐字一致', () => {
+    const contractMutation = mutationFields(parse(contract)).get('createSessionPtyToken');
+    const schemaMutation = mutationFields(parse(sessionTypeDefs)).get('createSessionPtyToken');
+    expect(contractMutation).toBeDefined();
+    expect(schemaMutation).toBeDefined();
+    expect(describeField(schemaMutation!)).toBe('SessionPtyToken!(sessionId: ID!)');
+    expect(describeField(schemaMutation!)).toBe(describeField(contractMutation!));
+  });
+});
+
+describe('跨 Harness 会话接力契约双写守卫（T-HOFC1，Issue #726）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function definitionOf(source: string, kind: Kind, name: string): any {
+    const document = parse(source);
+    return document.definitions.find(
+      (entry) => entry.kind === kind && (entry as { name?: { value: string } }).name?.value === name,
+    );
+  }
+
+  function inputFieldSignatures(source: string, name: string): string[] {
+    const definition = definitionOf(source, Kind.INPUT_OBJECT_TYPE_DEFINITION, name);
+    expect(definition, `input ${name}`).toBeDefined();
+    return (definition.fields ?? []).map((field: any) => print(field));
+  }
+
+  it('HandoffContextStrategy 三取值契约 ↔ 手写 schema 逐字一致', () => {
+    const contractEnum = definitionOf(contract, Kind.ENUM_TYPE_DEFINITION, 'HandoffContextStrategy');
+    const schemaEnum = definitionOf(sessionTypeDefs, Kind.ENUM_TYPE_DEFINITION, 'HandoffContextStrategy');
+    expect(contractEnum).toBeDefined();
+    expect(schemaEnum).toBeDefined();
+    expect(schemaEnum.values.map((value: any) => value.name.value)).toEqual([
+      'SUMMARY',
+      'RECENT_TURNS',
+      'HYBRID',
+    ]);
+    expect(schemaEnum.values.map((value: any) => value.name.value)).toEqual(
+      contractEnum.values.map((value: any) => value.name.value),
+    );
+  });
+
+  it('HandoffSessionInput 字段名/类型/默认值契约 ↔ 手写 schema 逐字一致', () => {
+    expect(inputFieldSignatures(sessionTypeDefs, 'HandoffSessionInput')).toEqual(
+      inputFieldSignatures(contract, 'HandoffSessionInput'),
+    );
+  });
+
+  it('handoffSession(input: HandoffSessionInput!): CreateSessionPayload! 签名逐字一致', () => {
+    const collect = (source: string) => {
+      const document = parse(source);
+      const merged = new Map<string, any>();
+      for (const entry of document.definitions) {
+        const isMutation =
+          (entry.kind === Kind.OBJECT_TYPE_DEFINITION || entry.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+          (entry as { name?: { value: string } }).name?.value === 'Mutation';
+        if (!isMutation) continue;
+        for (const field of (entry as any).fields ?? []) merged.set(field.name.value, field);
+      }
+      return merged;
+    };
+    const describeFieldOf = (field: any) => {
+      const args = (field.arguments ?? [])
+        .map((argument: any) => `${argument.name.value}: ${print(argument.type)}`)
+        .join(', ');
+      return `${print(field.type)}(${args})`;
+    };
+    const contractMutation = collect(contract).get('handoffSession');
+    const schemaMutation = collect(sessionTypeDefs).get('handoffSession');
+    expect(contractMutation).toBeDefined();
+    expect(schemaMutation).toBeDefined();
+    expect(describeFieldOf(schemaMutation)).toBe('CreateSessionPayload!(input: HandoffSessionInput!)');
+    expect(describeFieldOf(schemaMutation)).toBe(describeFieldOf(contractMutation));
+  });
+
+  it('Session.handedOffFromSessionId 契约 ↔ 手写 schema 双向同现', () => {
+    const sessionOf = (source: string) =>
+      definitionOf(source, Kind.OBJECT_TYPE_DEFINITION, 'Session') ??
+      definitionOf(source, Kind.OBJECT_TYPE_EXTENSION, 'Session');
+    const fieldOf = (source: string) =>
+      (sessionOf(source).fields ?? []).find(
+        (field: any) => field.name.value === 'handedOffFromSessionId',
+      );
+    expect(fieldOf(contract), 'contract Session.handedOffFromSessionId').toBeDefined();
+    expect(fieldOf(sessionTypeDefs), 'schema Session.handedOffFromSessionId').toBeDefined();
+    expect(print(fieldOf(sessionTypeDefs).type)).toBe(print(fieldOf(contract).type));
+    expect(print(fieldOf(sessionTypeDefs).type)).toBe('ID');
+  });
+});

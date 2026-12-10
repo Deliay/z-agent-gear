@@ -331,3 +331,115 @@ describe('WorktreeService 轮次快照 RPC（T-CKC3）', () => {
     expect(redis.set).toHaveBeenCalledWith('git:checkpoint:prune:req-3', expect.any(String), 'EX', 60);
   });
 });
+
+describe('WorktreeService Git 变更/交付命令族（T-GDCC）', () => {
+  let socket: ReturnType<typeof createMockSocket>;
+  let io: ReturnType<typeof createMockIO>;
+  let redis: { set: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    socket = createMockSocket();
+    io = createMockIO();
+    io.sockets.sockets.set('socket-123', socket);
+    redis = { set: vi.fn().mockResolvedValue('OK') };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ _id: 'ctrl-1', keyId: { toString: () => 'key-1' } }),
+    } as never);
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-123');
+  });
+
+  it('四新 handler 下发控制器载荷逐字（additive status/commit 透传）', async () => {
+    const service = new WorktreeService();
+    service.start(io as never);
+
+    await service.handleDiff('req-1', 'ctrl-1', {
+      path: '/wt',
+      scope: 'WORKING_TREE',
+      filePath: 'a.ts',
+      staged: true,
+      fromRef: 'sha1',
+      toRef: null,
+    });
+    await service.handleStage('req-2', 'ctrl-1', { path: '/wt', paths: ['a.ts'], staged: false });
+    await service.handlePush('req-3', 'ctrl-1', { path: '/wt', setUpstream: true });
+    await service.handlePr('req-4', 'ctrl-1', {
+      path: '/wt',
+      action: 'create',
+      title: 'feat: x',
+      body: 'body',
+      baseBranch: 'main',
+      draft: true,
+    });
+
+    expect(socket.emit).toHaveBeenCalledWith('git:diff', expect.objectContaining({
+      requestId: 'req-1',
+      path: '/wt',
+      scope: 'WORKING_TREE',
+      filePath: 'a.ts',
+      staged: true,
+      fromRef: 'sha1',
+      toRef: null,
+    }));
+    expect(socket.emit).toHaveBeenCalledWith('git:stage', expect.objectContaining({
+      requestId: 'req-2',
+      path: '/wt',
+      paths: ['a.ts'],
+      staged: false,
+    }));
+    expect(socket.emit).toHaveBeenCalledWith('git:push', expect.objectContaining({
+      requestId: 'req-3',
+      path: '/wt',
+      setUpstream: true,
+    }));
+    expect(socket.emit).toHaveBeenCalledWith('git:pr', expect.objectContaining({
+      requestId: 'req-4',
+      path: '/wt',
+      action: 'create',
+      title: 'feat: x',
+      body: 'body',
+      baseBranch: 'main',
+      draft: true,
+    }));
+  });
+
+  it('git:status/git:commit 载荷透传 baseBranch/stageAll/committer（无 force 字段）', async () => {
+    const service = new WorktreeService();
+    service.start(io as never);
+
+    await service.handleStatus('req-1', 'ctrl-1', '/wt', 'main');
+    await service.handleCommit('req-2', 'ctrl-1', '/wt', 'feat: x', {
+      stageAll: false,
+      committer: { name: 'Alice', email: 'alice@example.com' },
+    });
+
+    expect(socket.emit).toHaveBeenCalledWith('git:status', expect.objectContaining({
+      requestId: 'req-1',
+      path: '/wt',
+      baseBranch: 'main',
+    }));
+    expect(socket.emit).toHaveBeenCalledWith('git:commit', expect.objectContaining({
+      requestId: 'req-2',
+      path: '/wt',
+      message: 'feat: x',
+      stageAll: false,
+      committer: { name: 'Alice', email: 'alice@example.com' },
+    }));
+    const pushPayloads = vi.mocked(socket.emit).mock.calls.map((call) => call[1]);
+    expect(JSON.stringify(pushPayloads)).not.toContain('force');
+  });
+
+  it('四新 result 写 Redis 结果键（EX 60）', async () => {
+    const service = new WorktreeService();
+    await service.handleDiffResult('req-1', { files: [] });
+    await service.handleStageResult('req-2', { success: true });
+    await service.handlePushResult('req-3', { success: true });
+    await service.handlePrResult('req-4', { success: true, existed: false });
+
+    expect(redis.set).toHaveBeenCalledWith('git:diff:req-1', expect.any(String), 'EX', 60);
+    expect(redis.set).toHaveBeenCalledWith('git:stage:req-2', expect.any(String), 'EX', 60);
+    expect(redis.set).toHaveBeenCalledWith('git:push:req-3', expect.any(String), 'EX', 60);
+    expect(redis.set).toHaveBeenCalledWith('git:pr:req-4', expect.any(String), 'EX', 60);
+  });
+});

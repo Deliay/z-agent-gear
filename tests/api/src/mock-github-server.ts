@@ -35,13 +35,35 @@ export interface MockCheckRun {
   updated_at: string;
 }
 
+export interface MockPullRequest {
+  number: number;
+  html_url: string;
+  title: string;
+  state: string;
+  draft: boolean;
+  merged_at: string | null;
+  head: { ref: string };
+  base: { ref: string };
+}
+
 export interface MockGitHubServer {
   url: string;
   port: number;
   calls: MockGitHubCall[];
   checkRuns: MockCheckRun[];
+  pullRequests: MockPullRequest[];
   setHead(sha: string): void;
   setPullRequestState(state: string, merged?: boolean): void;
+  /** 预置一条 PR 事实（幂等 view-or-create / 状态查询夹具）。 */
+  seedPullRequest(input: {
+    number?: number;
+    headBranch: string;
+    baseBranch: string;
+    title?: string;
+    state?: string;
+    draft?: boolean;
+    merged?: boolean;
+  }): MockPullRequest;
   failNext(status: number, times?: number): void;
   /** GitHub OAuth 登录：设置 `GET /user` 返回的外部身份。 */
   setOAuthUser(user: { id: number; login: string; name?: string | null; avatar_url?: string | null }): void;
@@ -75,7 +97,9 @@ export async function startMockGitHubServer(options?: {
 }): Promise<MockGitHubServer> {
   const calls: MockGitHubCall[] = [];
   const checkRuns: MockCheckRun[] = [];
+  const pullRequests: MockPullRequest[] = [];
   let nextId = 1000;
+  let nextPrNumber = 100;
   let headSha = options?.headSha ?? 'sha-head-1';
   let state = 'open';
   let merged = false;
@@ -226,6 +250,52 @@ export async function startMockGitHubServer(options?: {
       return;
     }
 
+    // 仓库元数据（默认分支）
+    if (method === 'GET' && /^\/repos\/[^/]+\/[^/]+$/.test(url)) {
+      json(res, 200, { full_name: url.replace(/^\/repos\//, ''), default_branch: 'main' });
+      return;
+    }
+
+    // PR 列表（幂等 view-or-create / 状态查询）
+    if (method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/pulls(\?.*)?$/.test(url)) {
+      const parsedUrl = new URL(url, 'http://127.0.0.1');
+      const head = parsedUrl.searchParams.get('head');
+      const stateFilter = parsedUrl.searchParams.get('state') ?? 'open';
+      const rows = pullRequests.filter((pr) => {
+        if (head) {
+          const branch = head.includes(':') ? head.slice(head.indexOf(':') + 1) : head;
+          if (pr.head.ref !== branch) return false;
+        }
+        if (stateFilter !== 'all' && pr.state !== stateFilter) return false;
+        return true;
+      });
+      json(res, 200, rows);
+      return;
+    }
+
+    // PR 创建
+    if (method === 'POST' && /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(url)) {
+      const body = parsed ?? {};
+      const headRef = typeof body.head === 'string' ? body.head : '';
+      if (!headRef) {
+        json(res, 422, { message: 'Validation Failed: head is invalid' });
+        return;
+      }
+      const pr: MockPullRequest = {
+        number: nextPrNumber++,
+        html_url: `https://github.mock/repos/pull/${nextPrNumber - 1}`,
+        title: String(body.title ?? ''),
+        state: 'open',
+        draft: body.draft === true,
+        merged_at: null,
+        head: { ref: headRef },
+        base: { ref: String(body.base ?? 'main') },
+      };
+      pullRequests.push(pr);
+      json(res, 201, pr);
+      return;
+    }
+
     // pull request head
     const pullMatch = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(url);
     if (method === 'GET' && pullMatch) {
@@ -302,12 +372,27 @@ export async function startMockGitHubServer(options?: {
     port,
     calls,
     checkRuns,
+    pullRequests,
     setHead(sha: string) {
       headSha = sha;
     },
     setPullRequestState(nextState: string, nextMerged = false) {
       state = nextState;
       merged = nextMerged;
+    },
+    seedPullRequest(input) {
+      const pr: MockPullRequest = {
+        number: input.number ?? nextPrNumber++,
+        html_url: `https://github.mock/repos/pull/${input.number ?? nextPrNumber - 1}`,
+        title: input.title ?? 'existing pr',
+        state: input.state ?? 'open',
+        draft: input.draft === true,
+        merged_at: input.merged ? new Date().toISOString() : null,
+        head: { ref: input.headBranch },
+        base: { ref: input.baseBranch },
+      };
+      pullRequests.push(pr);
+      return pr;
     },
     failNext(status: number, times = 1) {
       for (let i = 0; i < times; i += 1) failures.push(status);
@@ -324,6 +409,7 @@ export async function startMockGitHubServer(options?: {
     reset() {
       calls.length = 0;
       checkRuns.length = 0;
+      pullRequests.length = 0;
       failures.length = 0;
       state = 'open';
       merged = false;
