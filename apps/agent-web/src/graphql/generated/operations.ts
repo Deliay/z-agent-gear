@@ -281,6 +281,14 @@ export type CreateValutEntryInput = {
   value: string;
 };
 
+export type CreateWebhookEndpointInput = {
+  eventCategories: Array<NotificationCategory>;
+  name: string;
+  scope: WebhookScope;
+  secret: string;
+  url: string;
+};
+
 export type CreateWorkgroupInput = {
   acpServerType: string;
   controllerId: string | number;
@@ -553,6 +561,27 @@ export type NodeHarnessMappingInput = {
   nodeId: string | number;
 };
 
+export type NotificationCategory =
+  | 'ELICITATION_REQUEST'
+  | 'HARNESS_LOGIN_REQUEST'
+  | 'PERMISSION_REQUEST'
+  | 'SESSION_COMPLETED'
+  | 'SESSION_DISCONNECTED'
+  | 'SESSION_FAILED'
+  | 'SESSION_REVIEW_REQUESTED'
+  | 'WORKFLOW_INTERVENTION';
+
+export type NotificationCategorySettingInput = {
+  category: NotificationCategory;
+  enabled: boolean;
+};
+
+export type NotificationPreferencesInput = {
+  categories: Array<NotificationCategorySettingInput>;
+  quietHours: QuietHoursInput;
+  webActiveSuppression: WebActiveSuppressionInput;
+};
+
 export type PatScope =
   | 'SESSIONS_READ'
   | 'SESSIONS_WRITE'
@@ -601,6 +630,11 @@ export type ProviderType =
   | 'Anthropic'
   | 'OpenAI';
 
+export type PushSubscriptionKeysInput = {
+  auth: string;
+  p256dh: string;
+};
+
 export type QueuedPromptMode =
   | 'QUEUE'
   | 'STEER';
@@ -610,8 +644,21 @@ export type QueuedPromptStatus =
   | 'DISPATCHING'
   | 'PENDING';
 
+export type QuietHoursInput = {
+  enabled: boolean;
+  endTime: string;
+  startTime: string;
+  timezone: string;
+};
+
 export type RegenerateControllerKeyInput = {
   controllerId: string | number;
+};
+
+export type RegisterPushSubscriptionInput = {
+  endpoint: string;
+  expirationTime?: string | null | undefined;
+  keys: PushSubscriptionKeysInput;
 };
 
 export type RenameInput = {
@@ -720,6 +767,11 @@ export type SubmitSessionReviewInput = {
   status: SessionReviewAction;
 };
 
+export type SuppressionMode =
+  | 'DELAY'
+  | 'OFF'
+  | 'SUPPRESS';
+
 export type TenantRole =
   | 'admin'
   | 'developer';
@@ -760,6 +812,30 @@ export type UpdateSessionTitleInput = {
   sessionId: string | number;
   title: string;
 };
+
+export type UpdateWebhookEndpointInput = {
+  enabled?: boolean | null | undefined;
+  eventCategories?: Array<NotificationCategory> | null | undefined;
+  name?: string | null | undefined;
+  secret?: string | null | undefined;
+  url?: string | null | undefined;
+};
+
+export type WebActiveSuppressionInput = {
+  delaySeconds: number;
+  mode: SuppressionMode;
+};
+
+export type WebhookDeliveryStatus =
+  | 'DEAD_LETTER'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'PENDING'
+  | 'SKIPPED';
+
+export type WebhookScope =
+  | 'USER'
+  | 'WORKSPACE';
 
 export type WorkflowInstanceUnavailableReason =
   | 'CONTROLLER_DELETED'
@@ -1907,6 +1983,68 @@ export type CreateSessionPullRequestMutationVariables = Exact<{
 
 export type CreateSessionPullRequestMutation = { createSessionPullRequest: { success: boolean, created: boolean, code: GitErrorCode | null, error: string | null, pullRequest: { number: number, url: string, title: string, state: string, draft: boolean, baseBranch: string, headBranch: string, source: string } | null } };
 
+export type RegisterPushSubscriptionMutationVariables = Exact<{
+  input: RegisterPushSubscriptionInput;
+}>;
+
+
+export type RegisterPushSubscriptionMutation = { registerPushSubscription: { id: string, userAgent: string | null, createdAt: string, lastUsedAt: string | null } };
+
+export type UnregisterPushSubscriptionMutationVariables = Exact<{
+  endpoint: string;
+}>;
+
+
+export type UnregisterPushSubscriptionMutation = { unregisterPushSubscription: boolean };
+
+export type TestPushNotificationMutationVariables = Exact<{ [key: string]: never; }>;
+
+
+export type TestPushNotificationMutation = { testPushNotification: boolean };
+
+export type UpdateNotificationPreferencesMutationVariables = Exact<{
+  input: NotificationPreferencesInput;
+}>;
+
+
+export type UpdateNotificationPreferencesMutation = { updateNotificationPreferences: { categories: Array<{ category: NotificationCategory, enabled: boolean }>, quietHours: { enabled: boolean, startTime: string, endTime: string, timezone: string }, webActiveSuppression: { mode: SuppressionMode, delaySeconds: number } } };
+
+export type TouchNotificationActivityMutationVariables = Exact<{
+  visible: boolean;
+}>;
+
+
+export type TouchNotificationActivityMutation = { touchNotificationActivity: boolean };
+
+export type CreateWebhookEndpointMutationVariables = Exact<{
+  input: CreateWebhookEndpointInput;
+}>;
+
+
+export type CreateWebhookEndpointMutation = { createWebhookEndpoint: { id: string, scope: WebhookScope, name: string, url: string, eventCategories: Array<NotificationCategory>, enabled: boolean, createdAt: string, lastDeliveryAt: string | null, lastDeliveryStatus: WebhookDeliveryStatus | null, secretSet: boolean } };
+
+export type UpdateWebhookEndpointMutationVariables = Exact<{
+  id: string | number;
+  input: UpdateWebhookEndpointInput;
+}>;
+
+
+export type UpdateWebhookEndpointMutation = { updateWebhookEndpoint: { id: string, scope: WebhookScope, name: string, url: string, eventCategories: Array<NotificationCategory>, enabled: boolean, createdAt: string, lastDeliveryAt: string | null, lastDeliveryStatus: WebhookDeliveryStatus | null, secretSet: boolean } };
+
+export type DeleteWebhookEndpointMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type DeleteWebhookEndpointMutation = { deleteWebhookEndpoint: boolean };
+
+export type TestWebhookEndpointMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type TestWebhookEndpointMutation = { testWebhookEndpoint: { success: boolean, statusCode: number | null, error: string | null, durationMs: number } };
+
 export type PersonalAccessTokenFieldsFragment = { id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string };
 
 export type CreatePersonalAccessTokenMutationVariables = Exact<{
@@ -2435,6 +2573,11 @@ export type SessionCheckpointsQueryVariables = Exact<{
 
 
 export type SessionCheckpointsQuery = { sessionCheckpoints: Array<{ id: string, sessionId: string, turnSeq: number, commitSha: string, changedFilesCount: number, isPreRevert: boolean, createdAt: string }> };
+
+export type NotificationSettingsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type NotificationSettingsQuery = { notificationSettings: { preferences: { categories: Array<{ category: NotificationCategory, enabled: boolean }>, quietHours: { enabled: boolean, startTime: string, endTime: string, timezone: string }, webActiveSuppression: { mode: SuppressionMode, delaySeconds: number } }, push: { enabled: boolean, vapidPublicKey: string | null, subscriptions: Array<{ id: string, userAgent: string | null, createdAt: string, lastUsedAt: string | null }> }, webhooks: Array<{ id: string, scope: WebhookScope, name: string, url: string, eventCategories: Array<NotificationCategory>, enabled: boolean, createdAt: string, lastDeliveryAt: string | null, lastDeliveryStatus: WebhookDeliveryStatus | null, secretSet: boolean }> } };
 
 export type TemplateNodeFieldsFragment = { nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null };
 

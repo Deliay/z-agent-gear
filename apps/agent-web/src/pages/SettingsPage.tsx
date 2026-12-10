@@ -47,6 +47,7 @@ import WorkflowSection from '@/components/settings/WorkflowSection';
 import WorkspaceContextBanner from '@/components/settings/WorkspaceContextBanner';
 import CloudStorageSection from '@/components/settings/CloudStorageSection';
 import HarnessLoginSection from '@/components/settings/HarnessLoginSection';
+import NotificationSection from '@/components/settings/NotificationSection';
 import SettingsCloudHostEntry from '@/components/settings/SettingsCloudHostEntry';
 import { hasHarnessLoginCandidate } from '@/lib/harness-login';
 import { useHomeOverview } from '@/stores/homeOverview';
@@ -318,6 +319,12 @@ export default function SettingsPage() {
         return (
           <section id="storage-section">
             <CloudStorageSection />
+          </section>
+        );
+      case 'notifications':
+        return (
+          <section id="notification-section">
+            <NotificationSection />
           </section>
         );
     }

@@ -1639,3 +1639,49 @@ export const SESSION_CHECKPOINTS = gql`
     }
   }
 `
+
+/** 通知设置聚合（契约 contracts/notification.graphql；独立分支查询，不并入 settingsOverview） */
+export const NOTIFICATION_SETTINGS = gql`
+  query NotificationSettings {
+    notificationSettings {
+      preferences {
+        categories {
+          category
+          enabled
+        }
+        quietHours {
+          enabled
+          startTime
+          endTime
+          timezone
+        }
+        webActiveSuppression {
+          mode
+          delaySeconds
+        }
+      }
+      push {
+        enabled
+        vapidPublicKey
+        subscriptions {
+          id
+          userAgent
+          createdAt
+          lastUsedAt
+        }
+      }
+      webhooks {
+        id
+        scope
+        name
+        url
+        eventCategories
+        enabled
+        createdAt
+        lastDeliveryAt
+        lastDeliveryStatus
+        secretSet
+      }
+    }
+  }
+`

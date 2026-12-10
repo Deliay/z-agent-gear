@@ -1366,3 +1366,104 @@ export const CREATE_SESSION_PULL_REQUEST = gql`
     }
   }
 `
+
+export const REGISTER_PUSH_SUBSCRIPTION = gql`
+  mutation RegisterPushSubscription($input: RegisterPushSubscriptionInput!) {
+    registerPushSubscription(input: $input) {
+      id
+      userAgent
+      createdAt
+      lastUsedAt
+    }
+  }
+`
+
+export const UNREGISTER_PUSH_SUBSCRIPTION = gql`
+  mutation UnregisterPushSubscription($endpoint: String!) {
+    unregisterPushSubscription(endpoint: $endpoint)
+  }
+`
+
+export const TEST_PUSH_NOTIFICATION = gql`
+  mutation TestPushNotification {
+    testPushNotification
+  }
+`
+
+export const UPDATE_NOTIFICATION_PREFERENCES = gql`
+  mutation UpdateNotificationPreferences($input: NotificationPreferencesInput!) {
+    updateNotificationPreferences(input: $input) {
+      categories {
+        category
+        enabled
+      }
+      quietHours {
+        enabled
+        startTime
+        endTime
+        timezone
+      }
+      webActiveSuppression {
+        mode
+        delaySeconds
+      }
+    }
+  }
+`
+
+export const TOUCH_NOTIFICATION_ACTIVITY = gql`
+  mutation TouchNotificationActivity($visible: Boolean!) {
+    touchNotificationActivity(visible: $visible)
+  }
+`
+
+export const CREATE_WEBHOOK_ENDPOINT = gql`
+  mutation CreateWebhookEndpoint($input: CreateWebhookEndpointInput!) {
+    createWebhookEndpoint(input: $input) {
+      id
+      scope
+      name
+      url
+      eventCategories
+      enabled
+      createdAt
+      lastDeliveryAt
+      lastDeliveryStatus
+      secretSet
+    }
+  }
+`
+
+export const UPDATE_WEBHOOK_ENDPOINT = gql`
+  mutation UpdateWebhookEndpoint($id: ID!, $input: UpdateWebhookEndpointInput!) {
+    updateWebhookEndpoint(id: $id, input: $input) {
+      id
+      scope
+      name
+      url
+      eventCategories
+      enabled
+      createdAt
+      lastDeliveryAt
+      lastDeliveryStatus
+      secretSet
+    }
+  }
+`
+
+export const DELETE_WEBHOOK_ENDPOINT = gql`
+  mutation DeleteWebhookEndpoint($id: ID!) {
+    deleteWebhookEndpoint(id: $id)
+  }
+`
+
+export const TEST_WEBHOOK_ENDPOINT = gql`
+  mutation TestWebhookEndpoint($id: ID!) {
+    testWebhookEndpoint(id: $id) {
+      success
+      statusCode
+      error
+      durationMs
+    }
+  }
+`

@@ -154,7 +154,7 @@ function mockQueries(options: boolean | QueryMockOptions = false) {
 
 const rail = () => screen.getByRole('navigation', { name: '设置导航' });
 
-describe('SettingsPage 7 分类主从工作室', () => {
+describe('SettingsPage 8 分类主从工作室', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
@@ -165,7 +165,7 @@ describe('SettingsPage 7 分类主从工作室', () => {
     mockHomeOverview.mockReturnValue({ data: null, loading: false, error: undefined, refetch: vi.fn() });
   });
 
-  it('左侧分类轨固定 7 类（云存储未开通时 6 类可见），默认账号分类', () => {
+  it('左侧分类轨固定 8 类（云存储未开通时 7 类可见），默认账号分类', () => {
     render(<SettingsPage />);
     const labels = within(rail()).getAllByRole('button').map((b) => b.textContent);
     expect(labels).toEqual([
@@ -175,6 +175,7 @@ describe('SettingsPage 7 分类主从工作室', () => {
       '控制器与云电脑',
       'MCP 与自定义工具',
       '工作流编排',
+      '通知',
     ]);
     expect(screen.getByText('个人资料')).toBeInTheDocument();
     expect(screen.queryByTestId('stub-provider')).not.toBeInTheDocument();
@@ -232,6 +233,7 @@ describe('SettingsPage 7 分类主从工作室', () => {
       controllers: 'controllers',
       workflows: 'workflows',
       'cloud-storage': 'storage',
+      notification: 'notifications',
     };
     for (const [section, cat] of Object.entries(map)) {
       expect(resolveSettingsCategory(new URLSearchParams(`section=${section}`))).toBe(cat);

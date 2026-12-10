@@ -6,9 +6,10 @@ import {
   Puzzle,
   Workflow,
   HardDrive,
+  Bell,
 } from 'lucide-react';
 
-/** 设置工作室 7 大分类键（URL `?category=<key>`）。 */
+/** 设置工作室 8 大分类键（URL `?category=<key>`）。 */
 export type SettingsCategoryKey =
   | 'account'
   | 'git'
@@ -16,7 +17,8 @@ export type SettingsCategoryKey =
   | 'controllers'
   | 'mcp'
   | 'workflows'
-  | 'storage';
+  | 'storage'
+  | 'notifications';
 
 export interface CategoryDef {
   key: SettingsCategoryKey;
@@ -35,6 +37,7 @@ export const SETTINGS_CATEGORIES: CategoryDef[] = [
   { key: 'mcp', label: 'MCP 与自定义工具', description: 'MCP 注册表、密钥库、自定义 MCP 与工具', icon: Puzzle, heavyOnMobile: true },
   { key: 'workflows', label: '工作流编排', description: '工作流模板与配置', icon: Workflow, heavyOnMobile: true },
   { key: 'storage', label: '云存储', description: '云存储的创建、详情与 Fork', icon: HardDrive, heavyOnMobile: true },
+  { key: 'notifications', label: '通知', description: '浏览器推送、事件偏好、免打扰与 Webhook', icon: Bell, heavyOnMobile: true },
 ];
 
 /** 旧版 `?section=` 深链 → 新分类键（向后兼容 HarnessLoginNudge 与既有 E2E）。 */
@@ -73,6 +76,9 @@ const SECTION_TO_CATEGORY: Record<string, SettingsCategoryKey> = {
   'cloud-storage': 'storage',
   storage: 'storage',
   'storage-section': 'storage',
+  notifications: 'notifications',
+  notification: 'notifications',
+  'notification-section': 'notifications',
 };
 
 const CATEGORY_KEYS = new Set<string>(SETTINGS_CATEGORIES.map((c) => c.key));
