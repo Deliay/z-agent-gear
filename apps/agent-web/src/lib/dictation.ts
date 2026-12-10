@@ -117,6 +117,33 @@ export function truncateDictationSegment(text: string, maxLength = 20000): strin
   return text.slice(text.length - maxLength);
 }
 
+/**
+ * 判断一次手动编辑是否与语音已插入区间重叠（D26）。
+ *
+ * 重叠时区间语义无法再精确区分「语音新增」与「手动编辑」，
+ * 调用方应封存当前区间（后续取消只回退封存后的新增），避免误删手动内容。
+ */
+export function dictationEditOverlapsRange(
+  previousValue: string,
+  nextValue: string,
+  range: DictationRange,
+): boolean {
+  if (previousValue === nextValue) return false;
+  const max = Math.min(previousValue.length, nextValue.length);
+  let prefix = 0;
+  while (prefix < max && previousValue[prefix] === nextValue[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < max - prefix &&
+    previousValue[previousValue.length - 1 - suffix] === nextValue[nextValue.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const changeStart = prefix;
+  const changeEnd = previousValue.length - suffix;
+  return changeStart < range.end && changeEnd > range.start;
+}
+
 export const DICTATION_PERMISSION_MESSAGE = '麦克风权限被拒绝，请在浏览器设置中允许麦克风后重试';
 export const DICTATION_NO_SPEECH_MESSAGE = '未识别到语音内容，请重试';
 export const DICTATION_NETWORK_MESSAGE = '语音识别服务不可用，请检查网络后重试';

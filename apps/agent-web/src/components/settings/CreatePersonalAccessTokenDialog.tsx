@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { toast } from 'sonner';
 import { SETTINGS_OVERVIEW } from '@/graphql/queries';
@@ -77,6 +77,24 @@ export default function CreatePersonalAccessTokenDialog({
   const [customDate, setCustomDate] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
+  const radioRefs = useRef<Record<PatPreset, HTMLButtonElement | null>>({
+    read: null,
+    dispatch: null,
+  });
+
+  const handlePresetKeyDown = (event: React.KeyboardEvent) => {
+    const order: PatPreset[] = ['read', 'dispatch'];
+    const index = order.indexOf(preset);
+    let nextIndex: number;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') nextIndex = (index + 1) % order.length;
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft')
+      nextIndex = (index + order.length - 1) % order.length;
+    else return;
+    event.preventDefault();
+    const next = order[nextIndex];
+    setPreset(next);
+    radioRefs.current[next]?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -211,13 +229,22 @@ export default function CreatePersonalAccessTokenDialog({
 
           <div className="space-y-2">
             <Label>权限范围</Label>
-            <div role="radiogroup" aria-label="权限范围" className="space-y-2">
+            <div
+              role="radiogroup"
+              aria-label="权限范围"
+              className="space-y-2"
+              onKeyDown={handlePresetKeyDown}
+            >
               {(['read', 'dispatch'] as const).map((key) => (
                 <button
                   key={key}
                   type="button"
                   role="radio"
                   aria-checked={preset === key}
+                  tabIndex={preset === key ? 0 : -1}
+                  ref={(element) => {
+                    radioRefs.current[key] = element;
+                  }}
                   onClick={() => setPreset(key)}
                   className={`w-full min-w-0 rounded-lg border p-2 text-left transition-colors ${
                     preset === key

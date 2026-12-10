@@ -201,4 +201,70 @@ describe('T-DICT6~10 useDictation 生命周期', () => {
     unmount();
     expect(fourth.aborted).toBe(true);
   });
+
+  it('T-DICT16 录音中光标移到区间外：后续 final 插入新光标且保留已插入文本', () => {
+    const onChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ value, caret }: { value: string; caret: number }) =>
+        useDictation({ value, getCaret: () => caret, onValueChange: onChange }),
+      { initialProps: { value: 'hello world', caret: 6 } },
+    );
+
+    act(() => result.current.start());
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    act(() => recognition.onresult?.(speechResults([{ text: '你好' }])));
+    expect(onChange).toHaveBeenLastCalledWith('hello 你好world', 8);
+
+    rerender({ value: 'hello 你好world', caret: 8 });
+    act(() => result.current.handleSelectionChange(11));
+    act(() => recognition.onresult?.(speechResults([{ text: '世界', final: true }])));
+
+    expect(onChange).toHaveBeenLastCalledWith('hello 你好wor世界ld', 13);
+  });
+
+  it('T-DICT17 录音中手动输入后 next result 不抢回原区间，取消不误删手动内容', () => {
+    const onChange = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ value, caret }: { value: string; caret: number }) =>
+        useDictation({ value, getCaret: () => caret, onValueChange: onChange }),
+      { initialProps: { value: 'abc', caret: 3 } },
+    );
+
+    act(() => result.current.start());
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    act(() => recognition.onresult?.(speechResults([{ text: '你好', final: true }])));
+    expect(onChange).toHaveBeenLastCalledWith('abc你好', 5);
+
+    rerender({ value: 'abc你好', caret: 5 });
+    // 用户把光标移到语音区间内部并手动插入字符（与区间重叠 → 封存）
+    act(() => result.current.handleManualChange('abc你好', 'abc你X好', 5));
+    act(() => result.current.handleSelectionChange(5));
+
+    const beforeCancel = onChange.mock.calls.length;
+    act(() => result.current.cancel());
+    expect(onChange.mock.calls.length).toBe(beforeCancel);
+    expect(result.current.status).toBe('idle');
+  });
+
+  it('T-DICT18 reset 停止录音并丢弃区间状态，后续结果不再写入', () => {
+    const onChange = vi.fn();
+    const { result } = renderHook(() =>
+      useDictation({ value: '', getCaret: () => 0, onValueChange: onChange }),
+    );
+
+    act(() => result.current.start());
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    act(() => recognition.onresult?.(speechResults([{ text: '你好' }])));
+    const calls = onChange.mock.calls.length;
+
+    act(() => result.current.reset());
+    expect(result.current.status).toBe('idle');
+    expect(recognition.aborted).toBe(true);
+
+    act(() => recognition.onresult?.(speechResults([{ text: '世界', final: true }])));
+    expect(onChange.mock.calls.length).toBe(calls);
+  });
 });

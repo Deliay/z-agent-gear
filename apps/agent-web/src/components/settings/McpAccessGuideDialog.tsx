@@ -11,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
 
 interface McpAccessGuideDialogProps {
   open: boolean;
@@ -50,7 +49,7 @@ export default function McpAccessGuideDialog({ open, onOpenChange }: McpAccessGu
 
         <div className="max-h-[65vh] min-w-0 space-y-4 overflow-y-auto pr-1">
           <div className="min-w-0 space-y-1">
-            <Label>控制面地址</Label>
+            <p className="text-sm font-medium text-foreground">控制面地址</p>
             <code
               className="block break-all rounded-md bg-muted px-2 py-1.5 text-xs text-foreground"
               data-testid="mcp-endpoint"
@@ -61,7 +60,7 @@ export default function McpAccessGuideDialog({ open, onOpenChange }: McpAccessGu
 
           <div className="min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Label>mcpServers 配置</Label>
+              <span className="text-sm font-medium text-foreground">mcpServers 配置</span>
               <Button
                 type="button"
                 size="sm"

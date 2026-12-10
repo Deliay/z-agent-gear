@@ -7,6 +7,7 @@ import {
   shiftDictationRange,
   truncateDictationSegment,
   dictationErrorMessage,
+  dictationEditOverlapsRange,
   DICTATION_PERMISSION_MESSAGE,
   DICTATION_NO_SPEECH_MESSAGE,
   DICTATION_NETWORK_MESSAGE,
@@ -109,6 +110,14 @@ describe('T-DICT4 锚点迁移', () => {
     const range = shiftDictationRange('Xabcd', 'abcd', { start: 3, end: 5 });
     expect(range).toEqual({ start: 2, end: 4 });
     expect(shiftDictationRange('abcd', 'bcd', { start: 0, end: 1 })).toEqual({ start: 0, end: 0 });
+  });
+
+  it('识别手动编辑是否与语音区间重叠（区间内编辑需封存语义）', () => {
+    const range = { start: 3, end: 5 };
+    expect(dictationEditOverlapsRange('abc你好def', 'abc你X好def', range)).toBe(true);
+    expect(dictationEditOverlapsRange('abc你好def', 'Xabc你好def', range)).toBe(false);
+    expect(dictationEditOverlapsRange('abc你好def', 'abc你好defX', range)).toBe(false);
+    expect(dictationEditOverlapsRange('abc你好def', 'abc你好def', range)).toBe(false);
   });
 });
 

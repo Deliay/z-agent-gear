@@ -173,4 +173,18 @@ describe('T-WEBPAT6 创建令牌弹窗', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('请至少选择一个工作区');
     expect(screen.getByRole('heading', { name: '创建访问令牌' })).toBeInTheDocument();
   });
+
+  it('T-WEBPAT6 权限预设支持方向键切换（roving tabindex）', () => {
+    renderDialog();
+    const readRadio = screen.getByRole('radio', { name: /查看/ });
+    expect(readRadio).toHaveAttribute('tabindex', '0');
+    readRadio.focus();
+
+    fireEvent.keyDown(readRadio, { key: 'ArrowDown' });
+
+    const dispatchRadio = screen.getByRole('radio', { name: /调度/ });
+    expect(dispatchRadio).toHaveAttribute('aria-checked', 'true');
+    expect(dispatchRadio).toHaveAttribute('tabindex', '0');
+    expect(readRadio).toHaveAttribute('tabindex', '-1');
+  });
 });

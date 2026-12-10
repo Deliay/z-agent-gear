@@ -177,4 +177,77 @@ describe('T-DICT11~14 InputBox 语音入口', () => {
 
     expect(screen.getByTestId('dictation-start')).toBeDisabled();
   });
+
+  it('T-DICT16 录音中移动光标后 final 插入新光标位置', async () => {
+    installSpeechRecognition();
+    render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'hello ' } });
+    textarea.setSelectionRange(6, 6);
+
+    fireEvent.click(screen.getByTestId('dictation-start'));
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    act(() => recognition.onresult?.(speechResults([{ text: '你好' }])));
+    await waitFor(() => expect(textarea).toHaveValue('hello 你好'));
+
+    textarea.focus();
+    textarea.setSelectionRange(0, 0);
+    act(() => {
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+
+    act(() => recognition.onresult?.(speechResults([{ text: '世界', final: true }])));
+    await waitFor(() => expect(textarea).toHaveValue('世界hello 你好'));
+    expect(textarea.selectionStart).toBe(2);
+  });
+
+  it('T-DICT17 录音中手动输入后下一次结果不抢回原区间', async () => {
+    installSpeechRecognition();
+    render(<InputBox onSend={vi.fn()} disabled={false} sessionId="s1" />);
+
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'abc' } });
+    textarea.setSelectionRange(3, 3);
+
+    fireEvent.click(screen.getByTestId('dictation-start'));
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    act(() => recognition.onresult?.(speechResults([{ text: '你好', final: true }])));
+    await waitFor(() => expect(textarea).toHaveValue('abc你好'));
+
+    // 在语音区间内部手动插入字符
+    fireEvent.change(textarea, { target: { value: 'abc你X好' } });
+    act(() => recognition.onresult?.(speechResults([{ text: '世界', final: true }])));
+
+    expect(textarea).toHaveValue('abc你X好世界');
+    expect(textarea.selectionStart).toBe('abc你X好世界'.length);
+
+    // 取消仅回退封存后的新增，手动输入 X 保留
+    fireEvent.click(screen.getByRole('button', { name: '取消录音' }));
+    await waitFor(() => expect(textarea).toHaveValue('abc你X好'));
+  });
+
+  it('T-DICT18 录音中发送会停止语音并清空输入，后续结果不再写入', async () => {
+    installSpeechRecognition();
+    const onSend = vi.fn();
+    render(<InputBox onSend={onSend} disabled={false} sessionId="s1" />);
+
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.click(screen.getByTestId('dictation-start'));
+    const recognition = FakeRecognition.instances[0];
+    act(() => recognition.onstart?.(new Event('start')));
+    act(() => recognition.onresult?.(speechResults([{ text: '你好' }])));
+    await waitFor(() => expect(textarea).toHaveValue('你好'));
+
+    fireEvent.click(screen.getByTestId('input-send'));
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '你好' })]),
+    );
+    await waitFor(() => expect(screen.queryByTestId('dictation-status-bar')).not.toBeInTheDocument());
+
+    act(() => recognition.onresult?.(speechResults([{ text: '世界', final: true }])));
+    expect(textarea).toHaveValue('');
+  });
 });

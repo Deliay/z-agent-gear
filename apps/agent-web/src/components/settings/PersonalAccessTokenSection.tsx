@@ -33,6 +33,7 @@ import type { CreatePersonalAccessTokenPayloadData } from '@/graphql/types';
  * 设置页「账号与安全 · 访问令牌」区块（contracts/pat.graphql；提案 §5.5）。
  *
  * - 列表数据取 `settingsOverview.personalAccessTokens`（第 16 分支，单次聚合，不新增轮询）；
+ *   分支失败 degrade 为空数组 → 呈现空态（GraphQL 无 per-branch 错误信号），仅整查询失败才内联错误 + 重试；
  * - 令牌原文仅在创建成功弹窗展示一次，列表永远只有 `tokenPrefix` 前缀预览；
  * - 撤销二次确认后即时置「已撤销」并 refetch 聚合数据。
  */
@@ -54,12 +55,12 @@ export default function PersonalAccessTokenSection() {
 
   const tokens = data?.personalAccessTokens ?? [];
 
-  // 工作区多选仅列当前工作区同租户（与设置页上下文一致，避免跨租户授权）
+  // 工作区多选仅列当前工作区同租户；无当前工作区时不允许跨租户授权
   const workspaceOptions = useMemo(
     () =>
       workspace
         ? myWorkspaces.filter((item) => item.tenant.id === workspace.tenant.id)
-        : myWorkspaces,
+        : [],
     [myWorkspaces, workspace],
   );
 
@@ -104,11 +105,16 @@ export default function PersonalAccessTokenSection() {
         <span className="text-xs text-muted-foreground">
           为 Claude Code / Cursor 等本地 MCP 客户端签发可撤销令牌
         </span>
+        {workspaceOptions.length === 0 && (
+          <span className="text-xs text-warning-text">请先选择有权限的工作区</span>
+        )}
         <div className="ml-auto">
           <Button
             type="button"
             size="sm"
             aria-label="创建令牌"
+            disabled={workspaceOptions.length === 0}
+            title={workspaceOptions.length === 0 ? '请先选择有权限的工作区' : undefined}
             onClick={() => setCreateOpen(true)}
           >
             <Plus className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
@@ -212,7 +218,7 @@ export default function PersonalAccessTokenSection() {
           if (!open) setReveal(null);
         }}
         onOpenGuide={() => {
-          setReveal(null);
+          // 保留一次性原文弹窗：引导关闭后仍可复制 rawToken（原文永不进入 guide）
           setGuideOpen(true);
         }}
       />

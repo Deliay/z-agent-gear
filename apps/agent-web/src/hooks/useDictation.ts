@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
   applyDictation,
+  dictationEditOverlapsRange,
   dictationErrorMessage,
   getSpeechRecognitionCtor,
   isDictationSupported,
@@ -18,6 +19,8 @@ export interface UseDictationOptions {
   value: string;
   /** 读取当前光标位置（缺省追加到末尾） */
   getCaret?: () => number;
+  /** 读取输入框元素（用于监听 selectionchange，跟踪录音中光标移动） */
+  getElement?: () => HTMLElement | null;
   /** 转写写回入口：组件据此更新受控文本并恢复光标 */
   onValueChange: (value: string, caret: number) => void;
   /** 切换会话时自动停止（保留已转写内容，不产生悬挂录音） */
@@ -31,8 +34,12 @@ export interface UseDictationResult {
   start: () => void;
   stop: () => void;
   cancel: () => void;
+  /** 发送/清空等场景：停止录音并丢弃区间状态（不回退已写入文本） */
+  reset: () => void;
   /** 录音期间用户手动编辑：迁移已插入区间（不破坏手动编辑内容） */
-  handleManualChange: (previousValue: string, nextValue: string) => void;
+  handleManualChange: (previousValue: string, nextValue: string, caret?: number) => void;
+  /** 录音期间光标移动：移动到区间外时重定位锚点（D26） */
+  handleSelectionChange: (caret: number) => void;
 }
 
 interface DictationSession {
@@ -54,6 +61,7 @@ const MAX_EMPTY_RESTARTS = 3;
 export function useDictation({
   value,
   getCaret,
+  getElement,
   onValueChange,
   sessionId,
   disabled = false,
@@ -66,6 +74,7 @@ export function useDictation({
   const statusRef = useRef<DictationStatus>('idle');
   const valueRef = useRef(value);
   const getCaretRef = useRef(getCaret);
+  const getElementRef = useRef(getElement);
   const onValueChangeRef = useRef(onValueChange);
   const stoppedRef = useRef(false);
   const cancelledRef = useRef(false);
@@ -76,9 +85,10 @@ export function useDictation({
   useEffect(() => {
     valueRef.current = value;
     getCaretRef.current = getCaret;
+    getElementRef.current = getElement;
     onValueChangeRef.current = onValueChange;
     statusRef.current = status;
-  }, [value, getCaret, onValueChange, status]);
+  }, [value, getCaret, getElement, onValueChange, status]);
 
   const release = useCallback(() => {
     const recognition = recognitionRef.current;
@@ -260,15 +270,49 @@ export function useDictation({
     finish();
   }, [finish, release]);
 
-  const handleManualChange = useCallback((previousValue: string, nextValue: string) => {
+  const reset = useCallback(() => {
+    cancelledRef.current = true;
+    release();
+    finish();
+  }, [finish, release]);
+
+  /**
+   * 录音期间光标移动（D26）：移动到当前插入区间之外时重定位锚点，
+   * 后续识别结果插入新光标位置；此前的转写内容保留在原处。
+   */
+  const handleSelectionChange = useCallback((caret: number) => {
     const session = sessionRef.current;
-    if (!session) {
-      valueRef.current = nextValue;
-      return;
-    }
-    session.range = shiftDictationRange(previousValue, nextValue, session.range);
-    valueRef.current = nextValue;
+    if (!session) return;
+    const next = Math.max(0, Math.min(caret, valueRef.current.length));
+    if (next >= session.range.start && next <= session.range.end) return;
+    session.range = { start: next, end: next };
+    session.committed = '';
+    session.interim = '';
   }, []);
+
+  const handleManualChange = useCallback(
+    (previousValue: string, nextValue: string, caret?: number) => {
+      const session = sessionRef.current;
+      if (!session) {
+        valueRef.current = nextValue;
+        return;
+      }
+      if (dictationEditOverlapsRange(previousValue, nextValue, session.range)) {
+        // 手动编辑落在语音区间内部：封存当前区间，避免取消时误删手动内容
+        const next = Math.max(
+          0,
+          Math.min(caret ?? session.range.start, nextValue.length),
+        );
+        session.range = { start: next, end: next };
+        session.committed = '';
+        session.interim = '';
+      } else {
+        session.range = shiftDictationRange(previousValue, nextValue, session.range);
+      }
+      valueRef.current = nextValue;
+    },
+    [],
+  );
 
   // 切换会话：先停止并释放识别器（保留已转写文字，不产生悬挂录音）
   const previousSessionRef = useRef(sessionId);
@@ -299,6 +343,19 @@ export function useDictation({
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, [finish]);
 
+  // 录音期间跟踪光标移动（selectionchange），区间外移动即重定位锚点（D26）
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleSelection = () => {
+      const element = getElementRef.current?.();
+      if (!element || document.activeElement !== element) return;
+      const selectionStart = (element as HTMLTextAreaElement).selectionStart;
+      if (typeof selectionStart === 'number') handleSelectionChange(selectionStart);
+    };
+    document.addEventListener('selectionchange', handleSelection);
+    return () => document.removeEventListener('selectionchange', handleSelection);
+  }, [handleSelectionChange]);
+
   // 组件卸载：释放识别器（保留文本）
   useEffect(
     () => () => {
@@ -318,5 +375,14 @@ export function useDictation({
     [],
   );
 
-  return { supported, status, start, stop, cancel, handleManualChange };
+  return {
+    supported,
+    status,
+    start,
+    stop,
+    cancel,
+    reset,
+    handleManualChange,
+    handleSelectionChange,
+  };
 }

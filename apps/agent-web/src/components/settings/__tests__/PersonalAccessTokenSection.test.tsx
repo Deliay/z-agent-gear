@@ -248,4 +248,43 @@ describe('T-WEBPAT2~5 访问令牌设置分区', () => {
     );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('从一次性原文弹窗点「接入配置」保留 rawToken，关闭引导后仍可复制', async () => {
+    render(<PersonalAccessTokenSection />);
+
+    fireEvent.click(screen.getByRole('button', { name: '创建令牌' }));
+    const createDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(createDialog).getByLabelText('名称'), {
+      target: { value: 'Claude Code' },
+    });
+    fireEvent.click(within(createDialog).getByRole('checkbox', { name: '项目 A' }));
+    fireEvent.click(within(createDialog).getByRole('button', { name: '创建令牌' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('pat-raw-token')).toHaveTextContent('zag_pat_1_rawsecretvalue'),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '接入配置' }));
+    const guide = await screen.findByTestId('mcp-access-guide');
+    // reveal 与 rawToken 均未被丢弃
+    expect(screen.getByTestId('pat-reveal-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('pat-raw-token')).toHaveTextContent('zag_pat_1_rawsecretvalue');
+
+    fireEvent.click(within(guide).getAllByRole('button', { name: '关闭' })[0]);
+    await waitFor(() => expect(screen.queryByTestId('mcp-access-guide')).not.toBeInTheDocument());
+    expect(screen.getByTestId('pat-reveal-dialog')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '复制令牌' }));
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith('zag_pat_1_rawsecretvalue'),
+    );
+  });
+
+  it('无当前工作区时禁用创建且不展示跨租户工作区', () => {
+    resetWorkspaceStore();
+    render(<PersonalAccessTokenSection />);
+
+    expect(screen.getByRole('button', { name: '创建令牌' })).toBeDisabled();
+    expect(screen.getByText('请先选择有权限的工作区')).toBeInTheDocument();
+  });
 });

@@ -97,6 +97,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const dictation = useDictation({
     value: input,
     getCaret: () => textareaRef[0]?.selectionStart ?? inputRef.current.length,
+    getElement: () => textareaRef[0],
     onValueChange: (next, caret) => {
       inputRef.current = next;
       setInput(next);
@@ -252,6 +253,8 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     if (sendParts.length === 0) return;
     const handler = mode === 'enqueue' ? onEnqueue : mode === 'steer' ? onSteer : onSend;
     if (!handler) return;
+    // 发送/入队/纠偏都会清空输入框：先停止并重置语音区间，避免下一次识别结果写入空框
+    if (dictation.status !== 'idle') dictation.reset();
     // 提交快照：仅清理/回填本次提交的内容，保留 pending 期间新输入的草稿与附件（P1 返工）
     const submittedInput = input;
     const submittedParts = composerParts.map((part) => ({ ...part }));
@@ -344,7 +347,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
-    dictation.handleManualChange(inputRef.current, value);
+    dictation.handleManualChange(inputRef.current, value, e.target.selectionStart ?? value.length);
     inputRef.current = value;
     setInput(value);
     autoGrow(e.target);
