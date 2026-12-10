@@ -64,7 +64,13 @@ export const config = {
   // cloud-controller 内部 API
   cloudControllerUrl: process.env.CLOUD_CONTROLLER_URL || '',
   // 容器内标准连接地址与模型网关地址（随创建请求下发，不落库）
+  // PUBLIC：浏览器可达地址（如 PTY endpoint 下发）；INTERNAL：云主机/容器内可达地址，
+  // 未配置时回退 PUBLIC（单地址部署保持既有行为）。
   controllerApiPublicEndpoint: process.env.CONTROLLER_API_PUBLIC_WS_ENDPOINT || '',
+  controllerApiInternalEndpoint:
+    process.env.CONTROLLER_API_INTERNAL_WS_ENDPOINT ||
+    process.env.CONTROLLER_API_PUBLIC_WS_ENDPOINT ||
+    '',
   cloudHostModelBaseUrl: process.env.CLOUD_HOST_MODEL_BASE_URL || '',
   // 跨 Harness 会话接力增量摘要生成模型（可选；空则回退源会话 currentModelId → availableModels[0]）
   handoffSummaryModel: process.env.HANDOFF_SUMMARY_MODEL || '',

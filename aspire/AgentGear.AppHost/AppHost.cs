@@ -263,6 +263,7 @@ var cloudHostModelBaseUrl = builder.Configuration["CLOUD_HOST_MODEL_BASE_URL"];
 agentApi
     .WithEnvironment("CLOUD_CONTROLLER_URL", cloudController.GetEndpoint("http"))
     .WithEnvironment("CONTROLLER_API_PUBLIC_WS_ENDPOINT", controllerApi.GetEndpoint("http"))
+    .WithEnvironment("CONTROLLER_API_INTERNAL_WS_ENDPOINT", controllerApi.GetEndpoint("http"))
     .WithEnvironment(
         "CLOUD_HOST_MODEL_BASE_URL",
         string.IsNullOrWhiteSpace(cloudHostModelBaseUrl) ? $"{adminApi.GetEndpoint("http")}/v1" : cloudHostModelBaseUrl!)
