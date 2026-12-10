@@ -1017,3 +1017,102 @@ describe('SessionHeader · Git 变更入口（T-GDCW5）', () => {
     expect(screen.queryByTestId('session-git-changes-badge')).toBeNull();
   });
 });
+
+describe('SessionHeader · 交接到其他 Agent（T-HOFW3）', () => {
+  const baseSession = {
+    id: 'sess-1',
+    userId: 'user-1',
+    controllerId: 'ctrl-1',
+    controllerName: 'My Dev Machine',
+    acpServerType: 'opencode',
+    status: 'running',
+    externalSessionId: null,
+    cwd: '/home/user/project',
+    createdAt: '2026-05-19T10:00:00.000Z',
+    updatedAt: '2026-05-19T10:00:00.000Z',
+    endedAt: null,
+  };
+  const noop = vi.fn();
+
+  it('与分叉并列展示入口，点击打开交接弹窗', () => {
+    const onHandoff = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        onFork={vi.fn()}
+        onHandoff={onHandoff}
+      />,
+    );
+
+    expect(screen.getByTestId('session-fork')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('session-handoff'));
+    expect(onHandoff).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    const menu = screen.getByTestId('session-header-overflow-menu');
+    expect(within(menu).getByTestId('overflow-handoff')).toBeInTheDocument();
+    fireEvent.click(within(menu).getByTestId('overflow-handoff'));
+    expect(onHandoff).toHaveBeenCalledTimes(2);
+  });
+
+  it('未注入 onHandoff 时隐藏入口', () => {
+    render(<SessionHeader session={baseSession} status="idling" onClose={noop} onDelete={noop} />);
+
+    expect(screen.queryByTestId('session-handoff')).toBeNull();
+    fireEvent.click(screen.getByTestId('session-header-overflow'));
+    expect(screen.queryByTestId('overflow-handoff')).toBeNull();
+  });
+
+  it('接力会话展示「接力自 源标题」，点击回跳源会话', () => {
+    const onOpen = vi.fn();
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        handedOffFromSessionId="source-1"
+        handedOffFromTitle="源会话标题"
+        onOpenHandedOffFrom={onOpen}
+      />,
+    );
+
+    const badge = screen.getByTestId('session-handed-off-from');
+    expect(badge.textContent).toContain('接力自 源会话标题');
+    fireEvent.click(badge);
+    expect(onOpen).toHaveBeenCalledWith('source-1');
+  });
+
+  it('源会话不可读时降级为「接力自 会话」', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        handedOffFromSessionId="source-1"
+        handedOffFromTitle={null}
+      />,
+    );
+
+    expect(screen.getByTestId('session-handed-off-from').textContent).toContain('接力自 会话');
+  });
+
+  it('交接进行中禁用入口', () => {
+    render(
+      <SessionHeader
+        session={baseSession}
+        status="idling"
+        onClose={noop}
+        onDelete={noop}
+        onHandoff={vi.fn()}
+        handoffing
+      />,
+    );
+
+    expect(screen.getByTestId('session-handoff')).toBeDisabled();
+  });
+});

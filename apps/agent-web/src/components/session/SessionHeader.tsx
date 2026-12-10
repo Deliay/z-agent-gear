@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal } from 'lucide-react';
+import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
@@ -115,6 +115,16 @@ interface SessionHeaderProps {
   forkedFromSessionId?: string | null;
   /** 分叉来源会话标题（源会话不可读时为 null，降级为「分叉自 会话」） */
   forkedFromTitle?: string | null;
+  /** 交接到其他 Agent（能力不设门控；不传则不渲染入口） */
+  onHandoff?: () => void;
+  /** 交接配置弹窗提交中（入口禁用防重） */
+  handoffing?: boolean;
+  /** 接力来源会话 id（跨 Harness 接力会话才有；用于展示「接力自 …」） */
+  handedOffFromSessionId?: string | null;
+  /** 接力来源会话标题（源会话不可读时为 null，降级为「接力自 会话」） */
+  handedOffFromTitle?: string | null;
+  /** 点击「接力自 …」徽章回跳源会话 */
+  onOpenHandedOffFrom?: (sessionId: string) => void;
   /** 会话 Git 状态摘要（非 Git 会话入口隐藏；totalCount 为角标口径） */
   gitChanges?: { isGitRepo: boolean; totalCount: number } | null;
   /** 打开/激活「Git 变更」预览页签 */
@@ -123,7 +133,7 @@ interface SessionHeaderProps {
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, gitChanges, onOpenGitChanges, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -134,6 +144,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
   const showFork = Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
+  // 交接入口独立于 fork 能力位：目标可用性由弹窗按 acpCapabilities 实时过滤。
+  const showHandoff = Boolean(onHandoff);
   // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
   // （D9：已认证但 authMethods 非空仍可登出；「未登录 / 已认证」持久可见）
   const effectiveAuthMethods = authMethods ?? session?.authMethods ?? [];
@@ -297,6 +309,18 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
           </span>
         )}
+        {handedOffFromSessionId && (
+          <button
+            type="button"
+            data-testid="session-handed-off-from"
+            title={handedOffFromTitle ?? undefined}
+            onClick={() => onOpenHandedOffFrom?.(handedOffFromSessionId)}
+            className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
+          </button>
+        )}
         {hasAuthMethods && (
           <SessionAuthPopover
             authRequired={Boolean(authRequired)}
@@ -426,6 +450,16 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               >
                 {forking ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />}
                 {forking ? '分叉中...' : '分叉会话'}
+              </DropdownMenuItem>
+            )}
+            {showHandoff && (
+              <DropdownMenuItem
+                data-testid="overflow-handoff"
+                onClick={onHandoff}
+                disabled={handoffing}
+              >
+                {handoffing ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />}
+                {handoffing ? '交接中...' : '交接到其他 Agent'}
               </DropdownMenuItem>
             )}
             {showSplitOptions && (
@@ -712,6 +746,24 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Loader2 className="size-3.5 animate-spin" />
             ) : (
               <GitFork className="size-3.5" />
+            )}
+          </Button>
+        )}
+        {showHandoff && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="交接到其他 Agent"
+            title="交接到其他 Agent"
+            onClick={onHandoff}
+            disabled={handoffing}
+            data-testid="session-handoff"
+            className="size-7 text-muted-foreground hover:text-foreground"
+          >
+            {handoffing ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <ArrowLeftRight className="size-3.5" />
             )}
           </Button>
         )}

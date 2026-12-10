@@ -27,6 +27,7 @@ import {
   AUTHENTICATE_ACP_SESSION,
   LOGOUT_ACP_SESSION,
   FORK_SESSION,
+  HANDOFF_SESSION,
   UPDATE_SESSION_TITLE,
   ENQUEUE_SESSION_PROMPT,
   UPDATE_QUEUED_PROMPT,
@@ -60,6 +61,8 @@ import type {
   AuthenticateAcpSessionMutation,
   LogoutAcpSessionMutation,
   ForkSessionMutation,
+  HandoffSessionMutation,
+  HandoffSessionInputData,
   UpdateSessionTitleMutation,
   QueuedPromptData,
   EnqueueSessionPromptMutation,
@@ -73,6 +76,7 @@ import type {
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
 import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
+import { handoffErrorMessage } from '../../lib/handoff-error-messages';
 import { gitGraphQLErrorMessage } from '../../lib/git-error-messages';
 import { isGitWriteDisabled } from '../../lib/git-write-policy';
 import SessionHeader from './SessionHeader';
@@ -81,6 +85,7 @@ import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
 import RevertConfirmDialog from './RevertConfirmDialog';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
+import HandoffSessionDialog from './HandoffSessionDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
 import HarnessLoginNudge from './HarnessLoginNudge';
 import QueuedPromptBar from './QueuedPromptBar';
@@ -216,9 +221,13 @@ interface SessionViewProps {
   onDeleted?: () => void;
   /** 分叉成功后跳转新会话（缺省整页跳转 /sessions/<id>） */
   onForked?: (sessionId: string) => void;
+  /** 交接成功后跳转新会话（缺省整页跳转 /sessions/<id>） */
+  onHandedOff?: (sessionId: string) => void;
+  /** 点击「接力自 …」徽章打开源会话（缺省整页跳转 /sessions/<id>） */
+  onOpenSession?: (sessionId: string) => void;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession }: SessionViewProps) {
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
@@ -239,6 +248,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const queueInitializedRef = useRef<string | null>(null);
   const queueEventReceivedRef = useRef(false);
   const [forking, setForking] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffing, setHandoffing] = useState(false);
   const [status, setStatus] = useState<string>('connecting');
   const [sending, setSending] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -581,6 +592,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     setRevertTarget(null);
     checkpointPatchRef.current.clear();
     lastRevertErrorRef.current = null;
+    setHandoffOpen(false);
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -600,6 +612,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   });
   const forkedFromTitle = forkedFromSessionId
     ? (forkedFromData?.session?.title ?? null)
+    : null;
+
+  // 接力来源标题（仅跨 Harness 接力会话）；源会话不可读时降级为「接力自 会话」徽标
+  const handedOffFromSessionId = sessionData?.session?.handedOffFromSessionId ?? null;
+  const { data: handedOffFromData } = useQuery<GetSessionQuery>(GET_SESSION, {
+    variables: { id: handedOffFromSessionId },
+    skip: !handedOffFromSessionId,
+    fetchPolicy: 'cache-first',
+  });
+  const handedOffFromTitle = handedOffFromSessionId
+    ? (handedOffFromData?.session?.title ?? null)
     : null;
 
   /** SSE 状态事件里的 availableModels 是 controller 原文（无来源字段）；合并时保留 GraphQL 推断结果 */
@@ -636,6 +659,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [authenticateAcpSession] = useMutation<AuthenticateAcpSessionMutation>(AUTHENTICATE_ACP_SESSION);
   const [logoutAcpSession] = useMutation<LogoutAcpSessionMutation>(LOGOUT_ACP_SESSION);
   const [forkSessionMutation] = useMutation<ForkSessionMutation>(FORK_SESSION);
+  const [handoffSessionMutation] = useMutation<HandoffSessionMutation>(HANDOFF_SESSION);
   const [updateSessionTitleMutation] = useMutation<UpdateSessionTitleMutation>(UPDATE_SESSION_TITLE);
   const [enqueueSessionPrompt] = useMutation<EnqueueSessionPromptMutation>(ENQUEUE_SESSION_PROMPT);
   const [updateQueuedPrompt] = useMutation<UpdateQueuedPromptMutation>(UPDATE_QUEUED_PROMPT);
@@ -1474,6 +1498,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   };
 
   const isWorkflowNodeSession = Boolean(sessionData?.session?.workflowInstanceId);
+  const isWorkgroupSession = Boolean(sessionData?.session?.workgroupInstanceId);
 
   /**
    * 归档/取消归档：
@@ -1769,6 +1794,41 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   };
 
+  const handleHandoffSession = async (input: HandoffSessionInputData) => {
+    if (!id || handoffing) return;
+    setHandoffing(true);
+    try {
+      const { data } = await handoffSessionMutation({
+        variables: { input },
+        // 新接力会话需即时出现在侧边栏（首页聚合为列表唯一数据源）
+        refetchQueries: [{ query: HOME_OVERVIEW }, { query: GET_SESSIONS }],
+      });
+      const newSessionId = data?.handoffSession?.session?.id;
+      if (!newSessionId) return;
+      toast.success('已交接到其他 Agent');
+      setHandoffOpen(false);
+      if (onHandedOff) {
+        onHandedOff(newSessionId);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(`/sessions/${newSessionId}`);
+      }
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to handoff session');
+      toast.error(handoffErrorMessage(error));
+      throw error;
+    } finally {
+      setHandoffing(false);
+    }
+  };
+
+  const handleOpenHandedOffSource = (sourceSessionId: string) => {
+    if (onOpenSession) {
+      onOpenSession(sourceSessionId);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(`/sessions/${sourceSessionId}`);
+    }
+  };
+
   /**
    * 顶栏就地改名：平台即时生效，返回 Agent 归一化后的标题（可能被 trim/截断）。
    * 同步失败不阻断平台改名（后端仅告警），因此 syncedToAgent=false 不视为错误。
@@ -1862,6 +1922,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         forking={forking}
         forkedFromSessionId={forkedFromSessionId}
         forkedFromTitle={forkedFromTitle}
+        onHandoff={readOnly || isWorkflowNodeSession || isWorkgroupSession ? undefined : () => setHandoffOpen(true)}
+        handoffing={handoffing}
+        handedOffFromSessionId={handedOffFromSessionId}
+        handedOffFromTitle={handedOffFromTitle}
+        onOpenHandedOffFrom={handleOpenHandedOffSource}
         splitMode={splitMode}
         onSplitModeChange={handleSplitModeChange}
         live={live}
@@ -1873,6 +1938,20 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         onOpenTerminal={handleOpenTerminal}
         terminalOpening={openingTerminal}
       />
+      {handoffOpen && sessionData?.session && (
+        <HandoffSessionDialog
+          controllerId={sessionData.session.controllerId}
+          sourceSessionId={id}
+          sourceAcpServerType={sessionData.session.acpServerType}
+          sourceModeId={sessionData.session.currentModeId}
+          sourceModelId={sessionData.session.currentModelId}
+          submitting={handoffing}
+          onClose={() => {
+            if (!handoffing) setHandoffOpen(false);
+          }}
+          onHandoff={handleHandoffSession}
+        />
+      )}
       <PendingElicitationBanner sessionId={id} />
       <HarnessLoginNudge
         controllerId={sessionData?.session?.controllerId}

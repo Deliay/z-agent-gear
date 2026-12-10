@@ -795,6 +795,12 @@ export interface SessionData {
   queuedPrompts?: QueuedPromptData[] | null
   /** 分叉来源会话 id（分叉会话才有） */
   forkedFromSessionId?: string | null
+  /** 接力来源会话 id（跨 Harness 会话接力会话才有） */
+  handedOffFromSessionId?: string | null
+  /** 归属工作组（工作组角色会话才有，普通会话为 null） */
+  workgroupInstanceId?: string | null
+  /** 归属工作组成员（工作组角色会话才有，普通会话为 null） */
+  workgroupMemberId?: string | null
   /** 创建时系统提示词快照（未填写为 null） */
   systemPrompt?: string | null
   createdAt: string
@@ -1075,6 +1081,27 @@ export interface CreateSessionMutation {
 
 export interface ForkSessionMutation {
   forkSession: {
+    session: SessionData
+  }
+}
+
+/** 交接上下文策略（contracts HandoffContextStrategy） */
+export type HandoffContextStrategy = 'SUMMARY' | 'RECENT_TURNS' | 'HYBRID'
+
+/** 跨 Harness 会话接力入参（contracts HandoffSessionInput） */
+export interface HandoffSessionInputData {
+  sourceSessionId: string
+  targetAcpServerType: string
+  targetModeId?: string | null
+  targetModelId?: string | null
+  strategy?: HandoffContextStrategy
+  recentTurnsCount?: number
+  includeGitDiff?: boolean
+  customNote?: string | null
+}
+
+export interface HandoffSessionMutation {
+  handoffSession: {
     session: SessionData
   }
 }
