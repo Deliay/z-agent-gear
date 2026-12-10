@@ -395,6 +395,40 @@ export type FragmentType =
   | 'Plain'
   | 'Valut';
 
+export type GitDiffScope =
+  | 'CHECKPOINT_RANGE'
+  | 'VS_BASE'
+  | 'WORKING_TREE';
+
+export type GitErrorCode =
+  | 'BASE_REF_NOT_FOUND'
+  | 'CHECKPOINT_NOT_FOUND'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'DIFF_UNAVAILABLE'
+  | 'GH_UNAVAILABLE'
+  | 'GITHUB_NOT_BOUND'
+  | 'GIT_NOT_A_REPO'
+  | 'INSUFFICIENT_BALANCE'
+  | 'MODEL_UNAVAILABLE'
+  | 'NOTHING_TO_COMMIT'
+  | 'NOTHING_TO_PUSH'
+  | 'PATH_OUT_OF_BOUNDS'
+  | 'PR_DETACHED_HEAD'
+  | 'PR_HEAD_EQUALS_BASE'
+  | 'PR_HEAD_NOT_PUSHED'
+  | 'PUSH_DEFAULT_BRANCH_BLOCKED'
+  | 'PUSH_REJECTED_NON_FAST_FORWARD'
+  | 'UNKNOWN'
+  | 'VALIDATION_ERROR'
+  | 'WORKSPACE_SHARED';
+
+export type GitFileChangeType =
+  | 'added'
+  | 'deleted'
+  | 'modified'
+  | 'renamed'
+  | 'untracked';
+
 export type GlobalPermissionTimeoutAction =
   | 'allow_once'
   | 'cancel'
@@ -858,6 +892,10 @@ export type DeleteCustomToolMutationVariables = Exact<{
 
 export type DeleteCustomToolMutation = { deleteCustomTool: boolean };
 
+export type GitFileEntryFieldsFragment = { path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null };
+
+export type SessionGitStatusFieldsFragment = { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> };
+
 export type HomeWorkflowInstanceFieldsFragment = { id: string, configuredWorkflowId: string | null, controllerId: string, workspaceId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, createdAt: string, updatedAt: string, workspace: { id: string, name: string } | null, controller: { id: string, name: string } | null };
 
 export type HomeOverviewQueryVariables = Exact<{ [key: string]: never; }>;
@@ -1187,6 +1225,13 @@ export type SendSessionMessageMutationVariables = Exact<{
 
 
 export type SendSessionMessageMutation = { sendSessionMessage: { id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, createdAt: string } };
+
+export type CreateSessionPtyTokenMutationVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type CreateSessionPtyTokenMutation = { createSessionPtyToken: { token: string, endpoint: string, ptyId: string, sessionId: string, controllerId: string, cwd: string, expiresAt: string } };
 
 export type CancelGenerationMutationVariables = Exact<{
   sessionId: string | number;
@@ -1776,6 +1821,50 @@ export type UndoCheckpointRevertMutationVariables = Exact<{
 
 export type UndoCheckpointRevertMutation = { undoCheckpointRevert: boolean };
 
+export type GenerateSessionCommitMessageMutationVariables = Exact<{
+  sessionId: string | number;
+  scope?: GitDiffScope | null | undefined;
+}>;
+
+
+export type GenerateSessionCommitMessageMutation = { generateSessionCommitMessage: { message: string, model: string | null, truncatedInput: boolean } };
+
+export type StageSessionGitFilesMutationVariables = Exact<{
+  sessionId: string | number;
+  paths: Array<string> | string;
+  staged: boolean;
+}>;
+
+
+export type StageSessionGitFilesMutation = { stageSessionGitFiles: { success: boolean, code: GitErrorCode | null, error: string | null, status: { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } | null } };
+
+export type CommitSessionChangesMutationVariables = Exact<{
+  sessionId: string | number;
+  message: string;
+  stageAll?: boolean | null | undefined;
+}>;
+
+
+export type CommitSessionChangesMutation = { commitSessionChanges: { success: boolean, commitSha: string | null, code: GitErrorCode | null, error: string | null, status: { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } | null } };
+
+export type PushSessionBranchMutationVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type PushSessionBranchMutation = { pushSessionBranch: { success: boolean, branch: string | null, remote: string | null, ahead: number | null, behind: number | null, code: GitErrorCode | null, error: string | null } };
+
+export type CreateSessionPullRequestMutationVariables = Exact<{
+  sessionId: string | number;
+  title: string;
+  body?: string | null | undefined;
+  baseBranch?: string | null | undefined;
+  draft?: boolean | null | undefined;
+}>;
+
+
+export type CreateSessionPullRequestMutation = { createSessionPullRequest: { success: boolean, created: boolean, code: GitErrorCode | null, error: string | null, pullRequest: { number: number, url: string, title: string, state: string, draft: boolean, baseBranch: string, headBranch: string, source: string } | null } };
+
 export type GetSessionFileContentQueryVariables = Exact<{
   sessionId: string | number;
   path: string;
@@ -1857,7 +1946,7 @@ export type GetSessionQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: AcpServerType, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
+export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: AcpServerType, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, ptyAvailable: boolean, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
 
 export type GetQueuedPromptQueryVariables = Exact<{
   sessionId: string | number;
@@ -2254,6 +2343,40 @@ export type AuthProvidersQueryVariables = Exact<{ [key: string]: never; }>;
 
 
 export type AuthProvidersQuery = { authProviders: Array<{ id: string, type: AuthProviderType, displayName: string }> };
+
+export type SessionGitStatusQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionGitStatusQuery = { sessionGitStatus: { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } };
+
+export type SessionGitDiffQueryVariables = Exact<{
+  sessionId: string | number;
+  scope: GitDiffScope;
+  filePath?: string | null | undefined;
+  staged?: boolean | null | undefined;
+  baseBranch?: string | null | undefined;
+  fromCheckpointId?: string | number | null | undefined;
+  toCheckpointId?: string | number | null | undefined;
+}>;
+
+
+export type SessionGitDiffQuery = { sessionGitDiff: { scope: GitDiffScope, baseBranch: string | null, fromRef: string | null, toRef: string | null, filePath: string | null, patch: string | null, truncated: boolean, sizeBytes: number, generatedAt: string, files: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } };
+
+export type SessionPullRequestQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionPullRequestQuery = { sessionPullRequest: { number: number, url: string, title: string, state: string, draft: boolean, baseBranch: string, headBranch: string, source: string } | null };
+
+export type SessionCheckpointsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionCheckpointsQuery = { sessionCheckpoints: Array<{ id: string, sessionId: string, turnSeq: number, commitSha: string, changedFilesCount: number, isPreRevert: boolean, createdAt: string }> };
 
 export type TemplateNodeFieldsFragment = { nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null };
 

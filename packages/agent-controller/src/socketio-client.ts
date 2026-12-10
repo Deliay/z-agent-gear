@@ -26,10 +26,12 @@ import { processRegistry, isProcessAlive } from './acp/process-registry.js';
 import { McpRelay } from './mcp/relay.js';
 import { LocalMcpServer } from './mcp/local-server.js';
 import { WorkloadExecutor, type WorkloadRunPayload, collectSecretValues, redactSecrets } from './workload-executor.js';
+import { ptyManager, type PtySink } from './pty-manager.js';
 import { EXIT_SERVER_SHUTDOWN, resolveShutdownExitCode } from './exit-codes.js';
 import { logger as rootLogger, type ObservationLogger } from './observability/logger.js';
 import { injectTraceparent, withSpan } from './observability/trace.js';
 import { CONTROLLER_VERSION } from './version.js';
+import type { DaemonConnectionStatus } from './service/status-file.js';
 
 // 版本号唯一事实源为 package.json（register 上报的完整版本；服务端按 MIN_WORKER_VERSION=2.2.0 门禁）。
 // 2.23.0 起仓库知识库扫描新增第三来源 `docs-root`（docs 一层文件夹，跳过 knowledges 容器）；
@@ -139,6 +141,12 @@ export interface ConnectToServerOptions {
   handshakeToken?: string | false;
   /** `registered` 回调（云电脑 supervisor 据此判断 `initializing`）。 */
   onRegistered?: (payload: RegisteredPayload) => void;
+  /**
+   * 连接生命周期回调（仅在 `--service-managed` 守护托管模式下注入）。
+   * 在内部 `connect` / `registered` / `error` / `disconnect` 处理中调用，
+   * 且**先于**既有 `process.exit`，用于落盘 `daemon-status.json`。
+   */
+  onConnectionStatus?: (status: DaemonConnectionStatus) => void;
   /** `workload:run` 批次结束回调（成功/失败都回调；用于 init 完成后建立标准连接）。 */
   onWorkloadBatchComplete?: (summary: WorkloadBatchSummary) => void;
   /**
@@ -393,12 +401,58 @@ interface GitWorktreeRemovePayload {
 interface GitStatusPayload {
   requestId: string;
   path: string;
+  /** 基准分支（可选；缺省由服务层解析工作区默认分支）。 */
+  baseBranch?: string;
 }
 
 interface GitCommitPayload {
   requestId: string;
   path: string;
   message: string;
+  /** 缺省 true = 存量「全量暂存后提交」；false 仅提交已暂存内容。 */
+  stageAll?: boolean;
+  committer?: {
+    name: string;
+    email: string;
+    coAuthorName?: string;
+    coAuthorEmail?: string;
+  };
+}
+
+interface GitDiffPayload {
+  requestId: string;
+  path: string;
+  scope: 'WORKING_TREE' | 'VS_BASE' | 'CHECKPOINT_RANGE';
+  filePath?: string;
+  staged?: boolean;
+  baseBranch?: string;
+  fromRef?: string;
+  toRef?: string | null;
+}
+
+interface GitStagePayload {
+  requestId: string;
+  path: string;
+  paths: string[];
+  staged: boolean;
+}
+
+interface GitPushPayload {
+  requestId: string;
+  path: string;
+  remote?: string;
+  branch?: string;
+  setUpstream?: boolean;
+}
+
+interface GitPrPayload {
+  requestId: string;
+  path: string;
+  action: 'create' | 'view';
+  title?: string;
+  body?: string;
+  baseBranch?: string;
+  draft?: boolean;
 }
 
 interface GitCheckpointPreviewPayload {
@@ -639,12 +693,24 @@ export function connectToServer(
     options?.onShutdown?.(payload);
   };
 
-  socket.on('connect', () => {
+  // 守护托管模式的连接状态落盘（未注入回调时零行为变化）。回调异常不得影响连接链路。
+  const reportConnectionStatus = (status: DaemonConnectionStatus): void => {
+    try {
+      options?.onConnectionStatus?.(status);
+    } catch (err) {
+      log.warn({ event: 'connection_status_callback_failed', err }, 'connection status callback failed');
+    }
+  };
+
+  socket.on('connect', async () => {
+    reportConnectionStatus({ state: 'connecting' });
     // 注意：不在此重置 reconnectAttempt —— KEY_ALREADY_ONLINE 在 connect 之后经 error 送达，
     // 若此处归零会使退避永远停留在 1s（R2-6）。仅在 registered（真正注册成功）后重置。
     // 不直接打印 endpoint：cloud-controller 场景下 endpoint 含一次性 token，避免凭据进入日志
     const { origin, namespace } = parseEndpoint(connectEndpoint);
     log.info({ event: 'connected', origin, namespace }, 'connected to server');
+    // node-pty 能力探测一次并缓存；缺失/异常降级 ptyAvailable=false，不阻塞注册。
+    await ptyManager.probeAvailability();
     const resumeToken = persistConfig ? getResumeTokenFromConfig() : undefined;
     socket.emit('register', {
       key,
@@ -653,6 +719,7 @@ export function connectToServer(
       resumeToken,
       homeDir: homedir(),
       platform: platform(),
+      ptyAvailable: ptyManager.isAvailable(),
     });
     // 重连重放：将未确认的工作负载执行结果重新上报；服务端按终态幂等忽略（契约 §2.9）。
     // controller-api 标准连接不处理工作负载事件（handleWorkload=false），避免结果被重放到非 worker 侧。
@@ -662,6 +729,7 @@ export function connectToServer(
   });
 
   socket.on('registered', (data: RegisteredPayload) => {
+    reportConnectionStatus({ state: 'connected' });
     log.info({ event: 'registered', controllerId: data.controllerId }, 'controller registered');
     // R2-6：注册成功才重置退避计数（connect 事件早于 register 结果，不能作为成功信号）。
     reconnectAttempt = 0;
@@ -675,6 +743,8 @@ export function connectToServer(
   });
 
   socket.on('error', (data: ErrorPayload) => {
+    // 先落盘终态再走既有分支（`process.exit` 之前）；`error` 为终态，后续 disconnect 不覆盖。
+    reportConnectionStatus({ state: 'error', errorCode: data.code });
     if (data.code === 'SESSION_REPLACED') {
       // 同一 Key 的新登录已接管本连接：不重连（避免互踢），不清本地 Key，
       // 按服务端终止语义退出（入口不保活重启）。
@@ -749,6 +819,8 @@ export function connectToServer(
     shutdownStarted = true;
     clearReconnectTimer();
     const finishShutdown = (): void => {
+      // 交互式 PTY：服务端终止即全量回收进程组（交互通道无恢复语义）
+      ptyManager.closeAll('shutdown');
       heartbeat.stop();
       if (options?.onShutdown) {
         // 云电脑双连接：由 supervisor 统一关闭两端并退出（不发送 unregister）。
@@ -1941,13 +2013,54 @@ export function connectToServer(
   });
 
   socket.on('git:status', async (data: GitStatusPayload) => {
-    const result = await worktreeHandler.status(data.path);
+    const result = await gitHandler.status(data.path, data.baseBranch);
     socket.emit('git:status:result', { requestId: data.requestId, ...result });
   });
 
   socket.on('git:commit', async (data: GitCommitPayload) => {
-    const result = await worktreeHandler.commit(data.path, data.message);
+    const result = await gitHandler.commit(data.path, {
+      message: data.message,
+      ...(data.stageAll !== undefined ? { stageAll: data.stageAll } : {}),
+      ...(data.committer ? { committer: data.committer } : {}),
+    });
     socket.emit('git:commit:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:diff', async (data: GitDiffPayload) => {
+    const result = await gitHandler.diff(data.path, {
+      scope: data.scope,
+      ...(data.filePath !== undefined ? { filePath: data.filePath } : {}),
+      ...(data.staged !== undefined ? { staged: data.staged } : {}),
+      ...(data.baseBranch !== undefined ? { baseBranch: data.baseBranch } : {}),
+      ...(data.fromRef !== undefined ? { fromRef: data.fromRef } : {}),
+      ...(data.toRef !== undefined ? { toRef: data.toRef } : {}),
+    });
+    socket.emit('git:diff:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:stage', async (data: GitStagePayload) => {
+    const result = await gitHandler.stage(data.path, data.paths, data.staged);
+    socket.emit('git:stage:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:push', async (data: GitPushPayload) => {
+    const result = await gitHandler.push(data.path, {
+      ...(data.remote !== undefined ? { remote: data.remote } : {}),
+      ...(data.branch !== undefined ? { branch: data.branch } : {}),
+      ...(data.setUpstream !== undefined ? { setUpstream: data.setUpstream } : {}),
+    });
+    socket.emit('git:push:result', { requestId: data.requestId, ...result });
+  });
+
+  socket.on('git:pr', async (data: GitPrPayload) => {
+    const result = await gitHandler.prFallback(data.path, {
+      action: data.action,
+      ...(data.title !== undefined ? { title: data.title } : {}),
+      ...(data.body !== undefined ? { body: data.body } : {}),
+      ...(data.baseBranch !== undefined ? { baseBranch: data.baseBranch } : {}),
+      ...(data.draft !== undefined ? { draft: data.draft } : {}),
+    });
+    socket.emit('git:pr:result', { requestId: data.requestId, ...result });
   });
 
   // Worktree list event
@@ -2163,6 +2276,8 @@ export function connectToServer(
       },
       'acp:reconcile received',
     );
+    // 交互式 PTY 反口径：重连对账不恢复临时通道，一律全量回收。
+    ptyManager.closeAll('socket_disconnected');
     const registered = processRegistry.listEntries();
     for (const entry of registered) {
       const shouldKill = data.pendingKillSessionIds.includes(entry.sessionId) || !data.activeSessionIds.includes(entry.sessionId);
@@ -2204,6 +2319,52 @@ export function connectToServer(
         }
       }
     }
+  });
+
+  // 交互式 PTY（契约 contracts/pty-websocket.md §3）：透传平台锁定 cwd，执行侧权威执行配额/回收。
+  const ptySink: PtySink = {
+    started: (payload) => socket.emit('pty:started', payload),
+    data: (payload) => socket.emit('pty:data', payload),
+    exit: (payload) => socket.emit('pty:exit', payload),
+    error: (payload) => socket.emit('pty:error', payload),
+  };
+
+  socket.on('pty:open', async (data: Record<string, unknown>) => {
+    const ptyId = typeof data?.ptyId === 'string' ? data.ptyId : '';
+    const sessionId = typeof data?.sessionId === 'string' ? data.sessionId : '';
+    const cwd = typeof data?.cwd === 'string' ? data.cwd : '';
+    if (!ptyId || !sessionId || !cwd) {
+      socket.emit('pty:error', { ptyId, code: 'SPAWN_FAILED', message: 'SPAWN_FAILED' });
+      return;
+    }
+    log.info({ event: 'pty_open', ptyId, sessionId }, 'pty open requested');
+    await ptyManager.open(
+      {
+        ptyId,
+        sessionId,
+        cwd,
+        cols: typeof data?.cols === 'number' ? data.cols : undefined,
+        rows: typeof data?.rows === 'number' ? data.rows : undefined,
+      },
+      ptySink,
+    );
+  });
+
+  // F11 豁免：PTY 字节流高频通道不逐条开 span（与 port-forward:data 同口径）
+  socket.on('pty:data', (data: { ptyId?: unknown; data?: unknown }) => {
+    if (typeof data?.ptyId !== 'string' || typeof data?.data !== 'string') return;
+    ptyManager.write(data.ptyId, data.data);
+  });
+
+  socket.on('pty:resize', (data: { ptyId?: unknown; cols?: unknown; rows?: unknown }) => {
+    if (typeof data?.ptyId !== 'string') return;
+    ptyManager.resize(data.ptyId, data.cols, data.rows);
+  });
+
+  socket.on('pty:close', (data: { ptyId?: unknown }) => {
+    if (typeof data?.ptyId !== 'string') return;
+    log.info({ event: 'pty_close', ptyId: data.ptyId }, 'pty close requested');
+    ptyManager.close(data.ptyId);
   });
 
   // Port Forward events (event names kept unchanged for backward compatibility)
@@ -2249,7 +2410,10 @@ export function connectToServer(
   });
 
   socket.on('disconnect', (reason) => {
+    reportConnectionStatus({ state: 'disconnected' });
     log.info({ event: 'disconnected', reason }, 'disconnected');
+    // 交互式 PTY：断连即全量回收（与 ACP 进程 reconcile 恢复语义相反）
+    ptyManager.closeAll('socket_disconnected');
     heartbeat.stop();
     gatewayManager.closeAll();
     // 断线后 pending 计时器必须就地收敛：socket.io 会缓存断线期间 emit，

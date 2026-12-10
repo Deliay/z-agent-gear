@@ -8,7 +8,11 @@ import { HtmlPreview } from './HtmlPreview';
 import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
 import { type SessionReviewData } from '../../../graphql/preview';
+import { type SessionPtyTokenData } from '../../../graphql/types';
 import type { AnnotationBatch } from '../../../lib/preview/types';
+import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
+import type { PreviewTerminalTab } from '../../../stores/preview';
+import type { InteractiveTerminalPanelProps } from '../InteractiveTerminalPanel';
 
 /**
  * 预览区容器（提案 §5.2 实现点 6）：标签栏 + 内容区，按 tab kind/扩展名分流渲染。
@@ -23,6 +27,31 @@ export interface PreviewPaneProps {
   reviewStatuses?: Record<string, SessionReviewData['status']>;
   /** Review 面板（注入以避免环依赖；缺省动态加载） */
   renderReview?: (reviewId: string) => React.ReactNode;
+  /** 会话只读：Git 面板保留查看、禁用写操作 */
+  readOnly?: boolean;
+  /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
+  gitStatus?: SessionGitStatusQuery['sessionGitStatus'] | null;
+  gitStatusLoading?: boolean;
+  gitStatusError?: string | null;
+  onRefreshGitStatus?: () => void | Promise<unknown>;
+  /** 终端 Tab 的初始令牌与重开申请（由 SessionView 注入） */
+  terminalAccess?: (ptyId: string) => TerminalAccess | undefined;
+  /** 终端面板（注入以避免测试/环依赖；缺省动态加载） */
+  renderTerminal?: (ptyId: string, access: TerminalAccess) => React.ReactNode;
+  /** 新建终端（Tab 栏「+」入口，上限 2 时置灰） */
+  onNewTerminal?: () => void;
+  /** 已达单会话 2 个终端上限 */
+  terminalLimitReached?: boolean;
+  /** 令牌自动补签/重开后回写 Tab 的 ptyId（单一事实源） */
+  onTerminalPtyIdChange?: (tabId: string, ptyId: string) => void;
+}
+
+/** 终端访问凭据（令牌只在内存中流转，不落到 tab 状态） */
+export interface TerminalAccess {
+  token: string;
+  endpoint: string;
+  cwd: string;
+  onRequestToken: () => Promise<SessionPtyTokenData | null>;
 }
 
 function componentForPath(filePath: string): 'markdown' | 'html' | 'code' {
@@ -45,7 +74,22 @@ function displayLanguageForPath(filePath: string): string {
   return 'Plain Text';
 }
 
-export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, renderReview }: PreviewPaneProps) {
+export function PreviewPane({
+  sessionId,
+  onAnnotation,
+  reviewStatuses = {},
+  renderReview,
+  readOnly,
+  gitStatus,
+  gitStatusLoading,
+  gitStatusError,
+  onRefreshGitStatus,
+  terminalAccess,
+  renderTerminal,
+  onNewTerminal,
+  terminalLimitReached,
+  onTerminalPtyIdChange,
+}: PreviewPaneProps) {
   const isMobile = useIsMobile();
   const store = usePreviewStore(sessionId);
   const active = store.tabs.find((tab) => tab.id === store.activeTabId) ?? null;
@@ -72,6 +116,8 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
         reviewStatuses={reviewStatuses}
         onActivate={store.setActive}
         onClose={store.closeTab}
+        onNewTerminal={onNewTerminal}
+        terminalLimitReached={terminalLimitReached}
       />
       <div className="min-h-0 flex-1 overflow-auto">
         {store.tabs.length === 0 && (
@@ -94,6 +140,51 @@ export function PreviewPane({ sessionId, onAnnotation, reviewStatuses = {}, rend
             {renderReview ? renderReview(active.reviewId) : <ReviewPanelLazy reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />}
           </div>
         )}
+        {active && active.kind === 'git' && (
+          <div className="h-full min-h-0" data-testid="preview-git-tab">
+            <GitChangesPanelLazy
+              sessionId={sessionId}
+              status={gitStatus ?? null}
+              statusLoading={gitStatusLoading}
+              statusError={gitStatusError}
+              readOnly={readOnly}
+              onRefreshStatus={onRefreshGitStatus}
+            />
+          </div>
+        )}
+        {/* 终端 Tab 常驻挂载（切走只隐藏），切回时连接不重建、终端不被回收 */}
+        {store.tabs
+          .filter((tab): tab is PreviewTerminalTab => tab.kind === 'terminal')
+          .map((tab) => {
+            const access = terminalAccess?.(tab.ptyId);
+            return (
+              <div
+                key={tab.id}
+                className={tab.id === store.activeTabId ? 'h-full min-h-0' : 'hidden'}
+                data-testid="preview-terminal-tab"
+              >
+                {access ? (
+                  renderTerminal ? (
+                    renderTerminal(tab.ptyId, access)
+                  ) : (
+                    <InteractiveTerminalPanelLazy
+                      sessionId={sessionId}
+                      ptyId={tab.ptyId}
+                      token={access.token}
+                      endpoint={access.endpoint}
+                      cwd={access.cwd}
+                      onRequestToken={access.onRequestToken}
+                      onPtyIdChange={(nextPtyId) => onTerminalPtyIdChange?.(tab.id, nextPtyId)}
+                    />
+                  )
+                ) : (
+                  <div className="p-4 text-sm text-muted-foreground" data-testid="preview-terminal-unavailable">
+                    终端凭证已失效，请关闭后重新开启
+                  </div>
+                )}
+              </div>
+            );
+          })}
       </div>
       {active && active.kind === 'file' && (
         <div
@@ -189,6 +280,59 @@ function ReviewPanelLazy(props: { reviewId: string; sessionId: string; onAnnotat
   }, []);
   if (!Component) {
     return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="review-skeleton">加载中…</div>;
+  }
+  return <Component {...props} />;
+}
+
+type GitChangesPanelComponent = React.ComponentType<{
+  sessionId: string;
+  status: SessionGitStatusQuery['sessionGitStatus'] | null;
+  statusLoading?: boolean;
+  statusError?: string | null;
+  readOnly?: boolean;
+  onRefreshStatus?: () => void | Promise<unknown>;
+}>;
+
+/** Git 变更面板动态懒加载（仅打开页签时加载） */
+function GitChangesPanelLazy(props: React.ComponentProps<GitChangesPanelComponent>) {
+  const [Component, setComponent] = useState<GitChangesPanelComponent | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    void import('./GitChangesPanel').then((module: { default: GitChangesPanelComponent }) => {
+      if (!disposed) setComponent(() => module.default);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!Component) {
+    return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="git-panel-skeleton">加载中…</div>;
+  }
+  return <Component {...props} />;
+}
+
+type InteractiveTerminalPanelComponent = React.ComponentType<InteractiveTerminalPanelProps>;
+
+/** 交互式终端面板动态懒加载（xterm 重量级依赖首屏不加载） */
+function InteractiveTerminalPanelLazy(props: InteractiveTerminalPanelProps) {
+  const [Component, setComponent] = useState<InteractiveTerminalPanelComponent | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    void import('../InteractiveTerminalPanel').then(
+      (module: { InteractiveTerminalPanel: InteractiveTerminalPanelComponent }) => {
+        if (!disposed) setComponent(() => module.InteractiveTerminalPanel);
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, []);
+  if (!Component) {
+    return (
+      <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="terminal-skeleton">
+        终端加载中…
+      </div>
+    );
   }
   return <Component {...props} />;
 }

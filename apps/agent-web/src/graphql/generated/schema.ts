@@ -666,6 +666,15 @@ export type CloudWorkloadKind =
   | 'HARNESS'
   | 'STANDARD';
 
+export type CommitChangesPayload = {
+  __typename?: 'CommitChangesPayload';
+  code?: Maybe<GitErrorCode>;
+  commitSha?: Maybe<Scalars['String']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  status?: Maybe<SessionGitStatus>;
+  success: Scalars['Boolean']['output'];
+};
+
 /** 成员级提交人设置 */
 export type CommitSettings = {
   __typename?: 'CommitSettings';
@@ -782,6 +791,7 @@ export type Controller = {
   keyId: Scalars['ID']['output'];
   lastHeartbeatAt?: Maybe<Scalars['String']['output']>;
   name: Scalars['String']['output'];
+  ptyAvailable: Scalars['Boolean']['output'];
   status: ControllerStatus;
   type: ControllerType;
   updatedAt: Scalars['String']['output'];
@@ -887,6 +897,15 @@ export type CreateMcpProxyKeyPayload = {
   __typename?: 'CreateMcpProxyKeyPayload';
   key: McpProxyKey;
   rawKey: Scalars['String']['output'];
+};
+
+export type CreatePrPayload = {
+  __typename?: 'CreatePrPayload';
+  code?: Maybe<GitErrorCode>;
+  created: Scalars['Boolean']['output'];
+  error?: Maybe<Scalars['String']['output']>;
+  pullRequest?: Maybe<SessionPullRequest>;
+  success: Scalars['Boolean']['output'];
 };
 
 export type CreateSessionInput = {
@@ -1179,6 +1198,67 @@ export type GatewayList = {
   gateways: Array<Gateway>;
   limit: Scalars['Int']['output'];
   total: Scalars['Int']['output'];
+};
+
+export type GeneratedCommitMessage = {
+  __typename?: 'GeneratedCommitMessage';
+  message: Scalars['String']['output'];
+  model?: Maybe<Scalars['String']['output']>;
+  truncatedInput: Scalars['Boolean']['output'];
+};
+
+export type GitDiffFileSummary = {
+  __typename?: 'GitDiffFileSummary';
+  additions?: Maybe<Scalars['Int']['output']>;
+  binary: Scalars['Boolean']['output'];
+  changeType: GitFileChangeType;
+  deletions?: Maybe<Scalars['Int']['output']>;
+  oldPath?: Maybe<Scalars['String']['output']>;
+  path: Scalars['String']['output'];
+};
+
+export type GitDiffScope =
+  | 'CHECKPOINT_RANGE'
+  | 'VS_BASE'
+  | 'WORKING_TREE';
+
+export type GitErrorCode =
+  | 'BASE_REF_NOT_FOUND'
+  | 'CHECKPOINT_NOT_FOUND'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'DIFF_UNAVAILABLE'
+  | 'GH_UNAVAILABLE'
+  | 'GITHUB_NOT_BOUND'
+  | 'GIT_NOT_A_REPO'
+  | 'INSUFFICIENT_BALANCE'
+  | 'MODEL_UNAVAILABLE'
+  | 'NOTHING_TO_COMMIT'
+  | 'NOTHING_TO_PUSH'
+  | 'PATH_OUT_OF_BOUNDS'
+  | 'PR_DETACHED_HEAD'
+  | 'PR_HEAD_EQUALS_BASE'
+  | 'PR_HEAD_NOT_PUSHED'
+  | 'PUSH_DEFAULT_BRANCH_BLOCKED'
+  | 'PUSH_REJECTED_NON_FAST_FORWARD'
+  | 'UNKNOWN'
+  | 'VALIDATION_ERROR'
+  | 'WORKSPACE_SHARED';
+
+export type GitFileChangeType =
+  | 'added'
+  | 'deleted'
+  | 'modified'
+  | 'renamed'
+  | 'untracked';
+
+export type GitFileEntry = {
+  __typename?: 'GitFileEntry';
+  additions?: Maybe<Scalars['Int']['output']>;
+  binary: Scalars['Boolean']['output'];
+  changeType: GitFileChangeType;
+  deletions?: Maybe<Scalars['Int']['output']>;
+  oldPath?: Maybe<Scalars['String']['output']>;
+  path: Scalars['String']['output'];
 };
 
 export type GitHubAccount = {
@@ -1544,6 +1624,7 @@ export type Mutation = {
   cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
   clearWorkspaces: Scalars['Boolean']['output'];
   closeSession: Scalars['Boolean']['output'];
+  commitSessionChanges: CommitChangesPayload;
   completeHumanNode: WorkflowNode;
   configureRepoWorkflow: ConfiguredWorkflow;
   configureWorkflow: ConfiguredWorkflow;
@@ -1564,6 +1645,8 @@ export type Mutation = {
   createMyBillingApiKey: BillingApiKeyPayload;
   createProvider: Provider;
   createSession: CreateSessionPayload;
+  createSessionPtyToken: SessionPtyToken;
+  createSessionPullRequest: CreatePrPayload;
   createTenantWorkspace: Workspace;
   createValutEntry: ValutEntry;
   createWorkflowTemplate: WorkflowTemplate;
@@ -1597,6 +1680,7 @@ export type Mutation = {
   failNode: WorkflowNode;
   forkCloudStorage: CloudStorage;
   forkSession: ForkSessionPayload;
+  generateSessionCommitMessage: GeneratedCommitMessage;
   importHistorySessions: Array<ImportSessionResult>;
   initGitRepo: Scalars['Boolean']['output'];
   installCloudHostWorkload: CloudHostSetupOperation;
@@ -1607,6 +1691,7 @@ export type Mutation = {
   markAllTodoRead: Scalars['Boolean']['output'];
   markTodoRead: Scalars['Boolean']['output'];
   provisionExternalLogin: AuthPayload;
+  pushSessionBranch: PushBranchPayload;
   refreshAcpCapabilities: Array<AcpCapability>;
   refreshAcpServerOptions: AcpServerOptions;
   refreshCloudStorageUsage: CloudStorage;
@@ -1644,6 +1729,7 @@ export type Mutation = {
   setWorkflowAdditionalPrompt: WorkflowInstance;
   setWorkspaceDefaultBranch: ControllerWorkspace;
   setupCloudHostGithubProject: CloudHostSetupOperation;
+  stageSessionGitFiles: StageGitFilesPayload;
   startHarnessLogin: StartHarnessLoginPayload;
   steerSession: QueuedPrompt;
   stopCloudHost: CloudHost;
@@ -1782,6 +1868,13 @@ export type MutationCloseSessionArgs = {
 };
 
 
+export type MutationCommitSessionChangesArgs = {
+  message: Scalars['String']['input'];
+  sessionId: Scalars['ID']['input'];
+  stageAll?: InputMaybe<Scalars['Boolean']['input']>;
+};
+
+
 export type MutationCompleteHumanNodeArgs = {
   input?: InputMaybe<Scalars['String']['input']>;
   instanceId: Scalars['ID']['input'];
@@ -1889,6 +1982,20 @@ export type MutationCreateProviderArgs = {
 
 export type MutationCreateSessionArgs = {
   input: CreateSessionInput;
+};
+
+
+export type MutationCreateSessionPtyTokenArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationCreateSessionPullRequestArgs = {
+  baseBranch?: InputMaybe<Scalars['String']['input']>;
+  body?: InputMaybe<Scalars['String']['input']>;
+  draft?: InputMaybe<Scalars['Boolean']['input']>;
+  sessionId: Scalars['ID']['input'];
+  title: Scalars['String']['input'];
 };
 
 
@@ -2071,6 +2178,12 @@ export type MutationForkSessionArgs = {
 };
 
 
+export type MutationGenerateSessionCommitMessageArgs = {
+  scope?: InputMaybe<GitDiffScope>;
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type MutationImportHistorySessionsArgs = {
   acpServerType?: InputMaybe<AcpServerType>;
   controllerId: Scalars['ID']['input'];
@@ -2118,6 +2231,11 @@ export type MutationMarkTodoReadArgs = {
 
 export type MutationProvisionExternalLoginArgs = {
   pendingToken: Scalars['String']['input'];
+};
+
+
+export type MutationPushSessionBranchArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -2340,6 +2458,13 @@ export type MutationSetWorkspaceDefaultBranchArgs = {
 
 export type MutationSetupCloudHostGithubProjectArgs = {
   input: SetupCloudHostGithubProjectInput;
+};
+
+
+export type MutationStageSessionGitFilesArgs = {
+  paths: Array<Scalars['String']['input']>;
+  sessionId: Scalars['ID']['input'];
+  staged: Scalars['Boolean']['input'];
 };
 
 
@@ -2651,6 +2776,17 @@ export type ProviderType =
   | 'Anthropic'
   | 'OpenAI';
 
+export type PushBranchPayload = {
+  __typename?: 'PushBranchPayload';
+  ahead?: Maybe<Scalars['Int']['output']>;
+  behind?: Maybe<Scalars['Int']['output']>;
+  branch?: Maybe<Scalars['String']['output']>;
+  code?: Maybe<GitErrorCode>;
+  error?: Maybe<Scalars['String']['output']>;
+  remote?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
 export type Query = {
   __typename?: 'Query';
   acpCapabilities: Array<AcpCapability>;
@@ -2731,8 +2867,11 @@ export type Query = {
   session?: Maybe<Session>;
   sessionCheckpoints: Array<SessionCheckpoint>;
   sessionFileContent: SessionFileContent;
+  sessionGitDiff: SessionGitDiff;
+  sessionGitStatus: SessionGitStatus;
   sessionInteractions: Array<SessionInteraction>;
   sessionMessages: Array<AcpMessage>;
+  sessionPullRequest?: Maybe<SessionPullRequest>;
   sessionReview?: Maybe<SessionReview>;
   sessionReviews: Array<SessionReview>;
   sessionSubagents: Array<SubagentNode>;
@@ -3010,6 +3149,22 @@ export type QuerySessionFileContentArgs = {
 };
 
 
+export type QuerySessionGitDiffArgs = {
+  baseBranch?: InputMaybe<Scalars['String']['input']>;
+  filePath?: InputMaybe<Scalars['String']['input']>;
+  fromCheckpointId?: InputMaybe<Scalars['ID']['input']>;
+  scope: GitDiffScope;
+  sessionId: Scalars['ID']['input'];
+  staged?: InputMaybe<Scalars['Boolean']['input']>;
+  toCheckpointId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QuerySessionGitStatusArgs = {
+  sessionId: Scalars['ID']['input'];
+};
+
+
 export type QuerySessionInteractionsArgs = {
   sessionId: Scalars['ID']['input'];
 };
@@ -3020,6 +3175,11 @@ export type QuerySessionMessagesArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   sessionId: Scalars['ID']['input'];
   subagentId?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QuerySessionPullRequestArgs = {
+  sessionId: Scalars['ID']['input'];
 };
 
 
@@ -3252,6 +3412,7 @@ export type Session = {
   permissionTimeoutAction?: Maybe<PermissionTimeoutAction>;
   plans: Array<SessionPlan>;
   promptCapabilities?: Maybe<PromptCapabilities>;
+  ptyAvailable: Scalars['Boolean']['output'];
   queuedPrompts: Array<QueuedPrompt>;
   readOnlyReason?: Maybe<SessionReadOnlyReason>;
   status: SessionStatus;
@@ -3309,6 +3470,33 @@ export type SessionFileContent = {
   path: Scalars['String']['output'];
   sizeBytes: Scalars['Int']['output'];
   truncated: Scalars['Boolean']['output'];
+};
+
+export type SessionGitDiff = {
+  __typename?: 'SessionGitDiff';
+  baseBranch?: Maybe<Scalars['String']['output']>;
+  filePath?: Maybe<Scalars['String']['output']>;
+  files: Array<GitDiffFileSummary>;
+  fromRef?: Maybe<Scalars['String']['output']>;
+  generatedAt: Scalars['String']['output'];
+  patch?: Maybe<Scalars['String']['output']>;
+  scope: GitDiffScope;
+  sizeBytes: Scalars['Int']['output'];
+  toRef?: Maybe<Scalars['String']['output']>;
+  truncated: Scalars['Boolean']['output'];
+};
+
+export type SessionGitStatus = {
+  __typename?: 'SessionGitStatus';
+  ahead: Scalars['Int']['output'];
+  baseBranch?: Maybe<Scalars['String']['output']>;
+  behind: Scalars['Int']['output'];
+  currentBranch?: Maybe<Scalars['String']['output']>;
+  isGitRepo: Scalars['Boolean']['output'];
+  staged: Array<GitFileEntry>;
+  totalCount: Scalars['Int']['output'];
+  unstaged: Array<GitFileEntry>;
+  untracked: Array<GitFileEntry>;
 };
 
 export type SessionInteraction = {
@@ -3384,6 +3572,35 @@ export type SessionPlanType =
   | 'ITEMS'
   | 'MARKDOWN'
   | 'UNKNOWN';
+
+/**
+ * 交互式 PTY 终端一次性接入令牌（Issue #725）。
+ * token 为一次性短时效令牌（Redis GETDEL 消费，TTL 60s）；
+ * cwd 由服务端按 `worktreePath ?? cwd` 锁定，客户端不可自选；
+ * ptyId 为平台预分配的 PTY 标识（{sessionId}:{uuid}）。
+ */
+export type SessionPtyToken = {
+  __typename?: 'SessionPtyToken';
+  controllerId: Scalars['ID']['output'];
+  cwd: Scalars['String']['output'];
+  endpoint: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+  ptyId: Scalars['String']['output'];
+  sessionId: Scalars['ID']['output'];
+  token: Scalars['String']['output'];
+};
+
+export type SessionPullRequest = {
+  __typename?: 'SessionPullRequest';
+  baseBranch: Scalars['String']['output'];
+  draft: Scalars['Boolean']['output'];
+  headBranch: Scalars['String']['output'];
+  number: Scalars['Int']['output'];
+  source: Scalars['String']['output'];
+  state: Scalars['String']['output'];
+  title: Scalars['String']['output'];
+  url: Scalars['String']['output'];
+};
 
 export type SessionReadOnlyReason =
   | 'CLOUD_HOST_DESTROYED'
@@ -3494,6 +3711,14 @@ export type SetupCloudHostGithubProjectInput = {
   repoFullName: Scalars['String']['input'];
   targetPath: Scalars['String']['input'];
   workloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+};
+
+export type StageGitFilesPayload = {
+  __typename?: 'StageGitFilesPayload';
+  code?: Maybe<GitErrorCode>;
+  error?: Maybe<Scalars['String']['output']>;
+  status?: Maybe<SessionGitStatus>;
+  success: Scalars['Boolean']['output'];
 };
 
 export type StartHarnessLoginInput = {

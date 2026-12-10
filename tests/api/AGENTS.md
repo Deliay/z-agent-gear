@@ -28,9 +28,10 @@ pnpm test
 
 | 脚本 | 说明 |
 |------|------|
-| `pnpm test` | 运行全部常规集成测试（`fileParallelism: false` 串行，不含 `acp-real-*`） |
+| `pnpm test` | 运行全部常规集成测试（`fileParallelism: false` 串行，不含 `acp-real-*` 与 `agent-gear-*` CLI 组） |
 | `pnpm run test:real` | 仅运行 `acp-real-*`（启动真实 `agent-gear` 进程，共享 `/tmp/agent-controller.pid` 与端口 34519，须串行） |
-| `pnpm run test:all` | 先运行 `acp-real-*` 再运行常规测试 |
+| `pnpm run test:cli` | 仅运行 `agent-gear-*`（`vitest.cli.config.ts`，本机 service/SSH 引导 API-CLI 组，须串行且依赖已构建的 `packages/agent-controller/dist`） |
+| `pnpm run test:all` | 依次运行 `acp-real-*` → `agent-gear-*` → 常规测试（无重复） |
 
 ## 关键环境变量
 

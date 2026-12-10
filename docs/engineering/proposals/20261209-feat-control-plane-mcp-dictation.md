@@ -12,7 +12,7 @@ type: Permanent
 **创建日期**: 2026-12-09
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261209-control-plane-mcp-dictation`
-**领域模型影响**: `docs/knowledges/domain/10-身份与租户/00-上下文概览.md`（聚合清单 + `PersonalAccessToken`、核心不变量「PAT 原文零外泄 / 不提权」、状态与枚举、对外契约 `contracts/pat.graphql`、跨上下文关系）+ `10-身份与租户/01-聚合与实体.md`（`PersonalAccessToken` 字段级明细与索引、错误文案白名单）+ `01-通用语言-术语表.md`（个人访问令牌（PAT）/ 控制面 MCP / 令牌作用域（scope）术语 + 「PAT vs 登录 JWT vs McpSessionEndpoint tokenHash vs BillingApiKey vs McpProxyKey」易混淆辨析）+ `02-上下文地图.md`（身份与租户职责补 PAT、集成方式新增「对外控制面 MCP（PAT 鉴权）」、新增 3.8 外部客户端跨上下文协作）+ `90-密钥与工具/00-上下文概览.md`（口径陷阱：MCP 令牌三分与「对外 / 对内」方向辨析）+ `00-领域模型库-索引.md`（10/01 文档清单内容列补 PersonalAccessToken）；语音输入（8b）为纯交互层能力（消息 parts 已支持 `audio` 内容块），不新增领域概念、状态机或权限，无领域模型变更。
+**领域模型影响**: `docs/knowledges/domain/10-身份与租户/00-上下文概览.md`（聚合清单 + `PersonalAccessToken`、核心不变量「PAT 原文零外泄 / 不提权」、状态与枚举、对外契约 `contracts/pat.graphql`、跨上下文关系）+ `10-身份与租户/01-聚合与实体.md`（`PersonalAccessToken` 字段级明细与索引、错误文案白名单）+ `01-通用语言-术语表.md`（个人访问令牌（PAT）/ 控制面 MCP / 令牌作用域（scope）术语 + 「PAT vs 登录 JWT vs McpSessionEndpoint tokenHash vs BillingApiKey vs McpProxyKey」易混淆辨析）+ `02-上下文地图.md`（身份与租户职责补 PAT、集成方式新增「对外控制面 MCP（PAT 鉴权）」、新增 3.9 外部客户端跨上下文协作（合入 main 后与 PTY 3.8 编号对齐））+ `90-密钥与工具/00-上下文概览.md`（口径陷阱：MCP 令牌三分与「对外 / 对内」方向辨析）+ `00-领域模型库-索引.md`（10/01 文档清单内容列补 PersonalAccessToken）；语音输入（8b）为纯交互层能力（消息 parts 已支持 `audio` 内容块），不新增领域概念、状态机或权限，无领域模型变更。
 
 > **本节点边界**：本提案只写技术设计（架构 / 契约 / 数据模型 / 机制 / 决策 / 非功能），不写实现步骤。任务拆解、测试矩阵、上线单、代码级实现细节与文件级改动由下游「实现方案」节点负责；§3 契约设计为下游更新 `contracts/` 文件的唯一输入口径。
 

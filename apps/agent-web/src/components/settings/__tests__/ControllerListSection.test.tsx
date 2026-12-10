@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import ControllerListSection from '../ControllerListSection';
 
 const mockUseQuery = vi.fn();
@@ -10,6 +10,10 @@ const mockHome = vi.fn();
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   useMutation: (...args: unknown[]) => mockUseMutation(...args),
+}));
+
+vi.mock('@/hooks/useControllerOnlineStatus', () => ({
+  useControllerOnlineStatus: () => ({ state: 'waiting' }),
 }));
 
 vi.mock('@/stores/settingsOverview', () => ({
@@ -173,5 +177,53 @@ describe('ControllerListSection cloud controller operations', () => {
     expect(
       screen.getByText(/暂无控制器.*\+ 新建云电脑.*生成 Key/),
     ).toBeInTheDocument();
+  });
+
+  it('T-WEB3 生成 Key 后打开接入引导弹窗并展示新 Key 命令', async () => {
+    mockQueries([]);
+    const createKey = vi.fn().mockResolvedValue({
+      data: {
+        createControllerKey: {
+          key: { id: 'key-new' },
+          rawKey: 'zag_k_1_newsecret',
+        },
+      },
+    });
+    mockUseMutation.mockReturnValue([createKey]);
+
+    render(<ControllerListSection />);
+    fireEvent.click(screen.getByRole('button', { name: '生成 Key' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('接入控制器')).toBeDefined();
+    });
+    expect(screen.getByTestId('install-command').textContent).toContain('zag_k_1_newsecret');
+  });
+
+  it('T-WEB3 未绑定 Key 卡片通过「查看安装命令」打开接入引导弹窗', () => {
+    mockHome.mockReturnValue({ data: { controllers: [], sessions: [] }, loading: false, refetch: vi.fn() });
+    mockSettings.mockReturnValue({
+      data: {
+        controllerKeys: [
+          {
+            id: 'key-1',
+            name: '等待接入的 Key',
+            type: 'local',
+            keyPrefix: 'zag_k_1_',
+            rawKey: 'zag_k_1_rawsecret',
+            status: 'active',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+
+    render(<ControllerListSection />);
+    fireEvent.click(screen.getByRole('button', { name: '查看安装命令' }));
+
+    expect(screen.getByText('接入控制器')).toBeDefined();
+    expect(screen.getByTestId('install-command').textContent).toContain('zag_k_1_rawsecret');
   });
 });
