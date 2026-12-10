@@ -118,7 +118,7 @@ pnpm --dir tests/api test -- \
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-PAT1 | 创建黄金路径 | F1 + F3 → `createPersonalAccessToken({name:'CI',workspaceIds:[WS_PERSONAL],scopes:['SESSIONS_READ','SESSIONS_WRITE'],expiresAt:+30d})` | 响应 `token.rawToken` 匹配 `^zag_pat_1_[0-9a-f]{48}$`；`tokenPrefix === 'zag_pat_1_'+raw.slice(10,18)+'…'`；`status:'ACTIVE'`；`workspaceIds/scopes` 去重后逐字；`expiresAt/createdAt` 为 ISO 8601 字符串；`revokedAt/lastUsedAt:null`；HTTP `cache-control` 含 `no-store` |
+| API-PAT1 | 创建黄金路径 | F1 + F3 → `createPersonalAccessToken({name:'CI',workspaceIds:[WS_PERSONAL],scopes:['SESSIONS_READ','SESSIONS_WRITE'],expiresAt:+30d})` | 响应**顶层** `rawToken` 匹配 `^zag_pat_1_[0-9a-f]{48}$`（payload = `{token,rawToken}`；`PersonalAccessToken` 类型**不含** rawToken）；`token.tokenPrefix === 'zag_pat_1_'+raw.slice(10,18)+'…'`；`token.status:'ACTIVE'`；`token.workspaceIds/scopes` 去重后逐字；`token.expiresAt/createdAt` 为 ISO 8601 字符串；`token.revokedAt/lastUsedAt:null`；HTTP `cache-control` 含 `no-store` |
 | API-PAT2 | 创建校验矩阵 | 逐发：name 空/65 字、`workspaceIds:[]`、非法 workspaceId、`scopes:[]`、非法 scope、`expiresAt` 过去 | 错误文案逐字：`at least one workspace is required` / `at least one scope is required` / `expiry must be in the future`；非法 id/不可见统一 `workspace not found`；DB 零新增 |
 | API-PAT3 | 工作区 allowlist 租户/可见性 | ① `WS_TEAM_NORMAL` 未被当前用户加入；② `WS_OTHER_TENANT`；③ 当前团队租户正常 workspace；④ 只读团队全局工作区 | ①② `workspace not found`；③ 成功；④ 成功但令牌后续写入类工具会被 `READ_ONLY_WORKSPACE` 拒绝（API-MCP30） |
 | API-PAT4 | 每用户上限 | 循环创建 20 个未撤销 PAT → 第 21 个 | 第 21 个 `personal access token limit reached`；前 20 个成功；撤销 1 个后可再创建 1 个 |
@@ -129,7 +129,7 @@ pnpm --dir tests/api test -- \
 | API-PAT9 | 原文零外泄 | 创建后直查 Mongo 文档与所有 GraphQL 出参 | 文档仅有 `tokenHash === sha256(rawToken)` / `tokenPrefix`；**不存在** `rawToken`/原文子串；列表/撤销/设置聚合均无原文 |
 | API-PAT10 | settingsOverview 分支 | 创建 1 个 PAT → `settingsOverview { personalAccessTokens { ... } }` | 字段与直查 `personalAccessTokens` 逐字段一致；其他分支（providers/models/controllerKeys/...）不因新增分支变化；只读上下文仍可返回 PAT 列表 |
 | API-PAT11 | 鉴权/跨用户 | ① 无 token 调三个 PAT 操作；② 用户 B 调 `revokePersonalAccessToken(A 的 id)` | ① `Not authenticated`；② `personal access token not found`（不泄露存在性） |
-| API-PAT12 | 一次性原文 | 创建响应保存 rawToken → 关闭/重查 `settingsOverview`/`personalAccessTokens` | 直查不再返回 rawToken；`tokenPrefix` 仅为预览；创建响应 `cache-control:no-store`；同一 rawToken 不再出现于任何响应 |
+| API-PAT12 | 一次性原文/`no-store` 不可绕过 | ① 创建响应保存 rawToken；② 关闭/重查 `settingsOverview`/`personalAccessTokens`；③ 分别以**匿名 mutation**（`mutation { createPersonalAccessToken(...) { rawToken } }`）、**自定义 operationName**（`mutation CreatePat { ... }`）、**字段别名**（`mutation { x: createPersonalAccessToken(...) { rawToken } }`）创建 | ①顶层 `rawToken` 仅此一次；②直查不再返回 rawToken、`tokenPrefix` 仅为预览；③三种形态**均** `cache-control:no-store`（不依赖 operationName/别名）；同一 rawToken 不再出现于任何响应 |
 
 ### 4.2 MCP 协议、鉴权与限流（API-MCP1~10）
 
@@ -173,7 +173,7 @@ pnpm --dir tests/api test -- \
 | API-MCP26 | `trigger_workflow` 黄金路径 | F5 configured workflow；传 `workspaceId:WS_PERSONAL`、`configuredWorkflowId`、`controllerId`、`projectWorkspaceId:PW_MAIN`、`name:'run-1'` | 返回 `{instanceId,name:'run-1',firstNodeStatus:'READY'}`；Mongo `workflowinstances` 一行，节点快照与 configured.nodes 一致；`resourceWorkspaceId=WS_PERSONAL`、`workspaceId=PW_MAIN` |
 | API-MCP27 | 工作流边界 | ① 缺 `controllerId`/`projectWorkspaceId`；② configured 不在 allowlist/不存在；③ `projectWorkspaceId` 不属于 controller；④ name 缺省 | ① `VALIDATION_ERROR`；② `RESOURCE_NOT_FOUND`；③ `WORKSPACE_NOT_FOUND`；④ 实例名 = configured.name；均零实例残留 |
 | API-MCP28 | `dispatch_workgroup_task` 黄金路径 | F6 ACTIVE 工作组；`task:'继续'` | 返回 `{messageId,slug,subject,sender}`；`workgroupmessages` 一行 `sender:'human'`、`body:'继续'`、默认 `receivers:['@orchestrator']` 语义；fake/成员收到调度 |
-| API-MCP29 | 工作组边界 | ① 他人/不存在工作组；② 归档工作组；③ 全局限工作区只读 | ① `RESOURCE_NOT_FOUND`；② `RESOURCE_NOT_FOUND`/`READ_ONLY_WORKSPACE`（按实现映射，二者取契约约定）；③ `READ_ONLY_WORKSPACE`；零消息残留 |
+| API-MCP29 | 工作组边界 | ① 他人/不存在工作组；② 归档工作组（`status:ARCHIVED`）；③ 全局限工作区只读 | ① `RESOURCE_NOT_FOUND` `resource not found`；② 同 `RESOURCE_NOT_FOUND`（D22 收敛，不返回 READ_ONLY_WORKSPACE）；③ `READ_ONLY_WORKSPACE` `global workspace is read-only`；零消息残留 |
 | API-MCP30 | 调度 scope/只读 | 仅 `SESSIONS_READ` PAT 调 `create_session`/`send_session_message`/`trigger_workflow`/`dispatch_workgroup_task`；只读全局工作区 + 有 `SESSIONS_WRITE` 调 `create_session` | 缺 scope → `SCOPE_DENIED`；只读 → `READ_ONLY_WORKSPACE`；均零写 |
 
 ### 4.5 隔离、撤销与回归（API-MCP31~36）
@@ -192,7 +192,7 @@ pnpm --dir tests/api test -- \
 ## 5. 失败判定
 
 1. **断言失败即用例失败**：HTTP 状态、错误码、文案、枚举取值逐字不匹配；工具结果 `isError` 形态不符；`rawToken` 格式/前缀/时间字段类型不符均判红。
-2. **不变量红线即失败**：任何响应/DB/日志字段出现 `zag_pat_1_` 原文；allowlist 之外的工作区/资源出现在结果；缺 scope 的工具成功；撤销后仍有请求成功；项目工作区被用于 PAT allowlist 裁决；全局只读写操作被放行；跨租户数据可见 → 立即判红并输出请求/响应、Mongo 文档快照、Redis 键。
+2. **不变量红线即失败**：任何响应/DB/日志字段出现 `zag_pat_1_` 原文；`createPersonalAccessToken` 的匿名 mutation/自定义 operationName/字段别名任一形态缺少 `cache-control:no-store`；allowlist 之外的工作区/资源出现在结果；缺 scope 的工具成功；撤销后仍有请求成功；项目工作区被用于 PAT allowlist 裁决；全局只读写操作被放行；跨租户数据可见 → 立即判红并输出请求/响应、Mongo 文档快照、Redis 键。
 3. **副作用红线即失败**：`create_session` 投影错误（`workspaceId`/`controllerWorkspaceId` 混用）、`send_session_message` 顺序/文案漂移、`trigger_workflow` 未用配置快照、`dispatch_workgroup_task` 未走 `sendMessageByHuman` → 判红。
 4. **超时即失败**：fake controller 应答/事件超过用例上限未到达 → 失败并输出 fake 事件序列；`acp:start` 慢启动用 `startDelayMs` 变体复跑，防假绿。
 5. **禁止静默跳过**：核心用例（API-PAT1/5/9、API-MCP1/3/4/10/11/13/14/17/18/21/23/24/26/30/31/32/34）不允许 skip；仅依赖 `MONGODB_URI`/`REDIS_URL` 的断言在缺省时 `skipIf` 且标题标注「(需 MONGODB_URI/REDIS_URL)」，套件汇总输出跳过清单。

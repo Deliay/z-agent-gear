@@ -1,5 +1,5 @@
 ---
-description: 平台控制面 MCP 开放（PAT 认证 + Streamable HTTP）与会话语音输入实现计划——contract（pat.graphql / control-plane-mcp.md / settings.graphql 增量 / observability 脱敏）、agent-api（PersonalAccessToken 模型与迁移、PAT GraphQL、/mcp/control-plane SDK transport + 10 工具 + 限流审计）、agent-web（设置页访问令牌分区与接入配置、InputBox 浏览器语音转写）、infra 与 qa 的任务拆解；含 F1~F29 代码事实核对、D1~D30 计划期裁决、T-* / API-* 测试矩阵、迁移执行顺序、上线单与验收 checklist
+description: 平台控制面 MCP 开放（PAT 认证 + Streamable HTTP）与会话语音输入实现计划——contract（pat.graphql / control-plane-mcp.md / settings.graphql 增量 / observability 脱敏）、agent-api（PersonalAccessToken 模型与迁移、PAT GraphQL、/mcp/control-plane SDK transport + 10 工具 + 限流审计）、agent-web（设置页访问令牌分区与接入配置、InputBox 浏览器语音转写）、infra 与 qa 的任务拆解；含 F1~F30 代码事实核对、D1~D30 计划期裁决、T-* / API-* 测试矩阵、迁移执行顺序、上线单与验收 checklist
 type: Permanent
 ---
 
@@ -108,7 +108,8 @@ flowchart TD
 | `src/graphql/schemas/pat.ts` | 新增 | 与 `contracts/pat.graphql` 同源的 typeDefs（`#graphql` 字符串）；枚举/类型/输入/输出；时间字段 `String` | 提案 §3.1.1/§3.1.2 |
 | `src/graphql/schemas/index.ts` | 修改 | import `patTypeDefs` 并加入 `typeDefs` 数组 | 仓库 schema 注册模式 |
 | `src/graphql/schemas/settings.ts` | 修改 | `SettingsOverview` 增 `personalAccessTokens: [PersonalAccessToken!]!` | 提案 §3.1.3 |
-| `src/graphql/resolvers/pat.ts` | 新增 | `Query.personalAccessTokens`、`Mutation.createPersonalAccessToken` / `revokePersonalAccessToken`；resolver 薄封装 service；创建响应设置 `Cache-Control: no-store`（由 §3.2.4 的 `/graphql` 中间件按 operationName 判定，resolver 不直接写 header） | 提案 §3.1.2；D24 |
+| `src/graphql/resolvers/pat.ts` | 新增 | `Query.personalAccessTokens`、`Mutation.createPersonalAccessToken` / `revokePersonalAccessToken`；resolver 薄封装 service；创建响应设置 `Cache-Control: no-store`（由下条 Yoga 插件按**请求 query 文本是否含 `createPersonalAccessToken`** 判定，不依赖 `operationName`；resolver 不直接写 HTTP header） | 提案 §3.1.2；D24 |
+| `src/graphql/plugins/pat-no-store.ts` | 新增 | Yoga 插件 `usePatNoStore()`：`onParams` 对**解析后的 query 文本**做 `includes('createPersonalAccessToken')` 判断（覆盖匿名 mutation、任意 operationName、字段别名；只做字符串判断，不记录/不输出 query 内容），在请求级 `WeakMap<Request, boolean>` 标记；`onResultProcess` 若标记则 `response.headers.set('cache-control','no-store')`；插件注册到 `createYoga({ plugins:[usePatNoStore()] })`。**不按 `operationName` 判定** | F19；D24；返工阻塞 1 |
 | `src/graphql/resolvers/index.ts` | 修改 | Query/Mutation 展开 `patResolvers`；**注意**：无类型级 resolver，无需登记类型合并键（对齐 backend-rules「resolver 合并清单」陷阱） | 仓库 resolver 注册模式 |
 | `src/graphql/resolvers/settings.ts` | 修改 | 第 16 分支 `personalAccessTokens`：`degrade(() => patService.listByUser(userId), [], 'personalAccessTokens')`；`Promise.all` 数组与返回对象同步增字段 | 提案 §3.1.3；F14/D25 |
 | `src/graphql/resolvers/settings.test.ts` / `src/graphql/schemas/settings.test.ts` | 修改 | 分支数 15 → **16**；新增 PAT 分支 stub/字段断言；既有分支逐字不变 | F14；T-GQLPAT2 |
@@ -118,14 +119,14 @@ flowchart TD
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
 | `src/services/control-plane-mcp/types.ts` | 新增 | `ControlPlaneAuth`（patId/userId/tenantId/workspaceIds/scopes）、`ToolError`、`ToolResult`、`WorkspaceScope`、`McpToolDefinition`、`ControlPlaneSession` 类型 | 提案 §2.3/§3.2 |
-| `src/services/control-plane-mcp/errors.ts` | 新增 | 错误码常量与映射：`SCOPE_DENIED`/`WORKSPACE_NOT_FOUND`/`VALIDATION_ERROR`/`SESSION_NOT_FOUND`/`RESOURCE_NOT_FOUND`/`READ_ONLY_WORKSPACE`/`INTERNAL_ERROR`；`toToolError(err)` 把 `global workspace is read-only` → `READ_ONLY_WORKSPACE`、`Session not found`/`session is ended` → `SESSION_NOT_FOUND`、`WorkgroupError NOT_FOUND`/工作流不存在 → `RESOURCE_NOT_FOUND`、其余 → `INTERNAL_ERROR`；未知工具 → `RESOURCE_NOT_FOUND`（D15） | 提案 §3.2.3；D15 |
+| `src/services/control-plane-mcp/errors.ts` | 新增 | 错误码常量与映射：`SCOPE_DENIED`/`WORKSPACE_NOT_FOUND`/`VALIDATION_ERROR`/`SESSION_NOT_FOUND`/`RESOURCE_NOT_FOUND`/`READ_ONLY_WORKSPACE`/`INTERNAL_ERROR`；`toToolError(err)` 把 `global workspace is read-only` → `READ_ONLY_WORKSPACE`、`Session not found`/`session is ended` → `SESSION_NOT_FOUND`、`WorkgroupError NOT_FOUND`/`INVALID_STATE`/工作流不存在 → `RESOURCE_NOT_FOUND`、其余 → `INTERNAL_ERROR`；未知工具 → `RESOURCE_NOT_FOUND`（D15/D22） | 提案 §3.2.3；D15 |
 | `src/services/control-plane-mcp/auth.ts` | 新增 | Express 中间件/助手：从 `Authorization: Bearer` 提取、拒绝 query/cookie；调用 `patService.authenticate`；401 body `{error,code}`；成功把 `ControlPlaneAuth` 挂到请求作用域（不写日志原文） | 提案 §3.2.1/§3.3；D11/D13 |
 | `src/services/control-plane-mcp/rate-limit.ts` | 新增 | Redis 固定窗口：`ratelimit:control-plane-mcp:{patId}:{yyyyMMddHHmm}`，`INCR` + `EXPIRE 120`；超限 429 + `Retry-After`（到下一分钟）；Redis 失败放行 + `warn`（fail-open）；读写工具同额度 | 提案 §4.2/§5.3；D12 |
 | `src/services/control-plane-mcp/workspace-scope.ts` | 新增 | 授权裁决助手：`resolveVisibleAllowlist(auth)`（`workspaceService.accessibleWorkspaces` ∩ allowlist）；`assertWorkspaceAllowed(auth, workspaceId)`；`runInWorkspace(auth, workspaceId, fn)`（`runWithRequestAuth` 构造 `AuthenticatedUser` + `resolveWorkspaceContext`，再回填 `runWithRequestAuth` 上下文）；`runInAllowedWorkspaces`（无显式 workspaceId 的列表工具逐工作区执行并合并）；`resolveResourceWorkspace(resourceModel, id, auth)`（按 `{_id, tenantId}` 显式点查 → 取 workspace 字段 → allowlist 校验，再进上下文） | 提案 §3.3/§5.2；D16 |
 | `src/services/control-plane-mcp/audit.ts` | 新增 | 每次工具调用/鉴权失败落一条结构化日志：`component:'control-plane-mcp'`，字段仅 `patId/userId/tenantId/toolName/workspaceId?/result/durationMs`；**禁止**写 `text/prompt/task/rawToken/Authorization/响应正文`；成功 `info`、限流/越权 `warn`、异常 `error({err})`；PAT 创建/撤销 `component:'pat'` 各一条 `info` | 提案 §5.3；D23 |
-| `src/services/control-plane-mcp/server.ts` | 新增 | 官方 SDK `McpServer` 实例：声明 `tools` 能力；`registerTool` 10 工具（schema 与契约一致）；每个 MCP 会话一个 `StreamableHTTPServerTransport`（`sessionIdGenerator: randomUUID`），进程内 `Map<sessionId,{server,transport,auth,lastActiveAt}>`；POST 初始化创建、后续按 `Mcp-Session-Id` 路由；**GET/DELETE/POST 必须校验会话所属 `patId` 与当前 Bearer 一致（不一致按 404，不泄露）**；GET SSE / DELETE 终止；未知/失效会话 404；单副本约束注释 | 提案 §3.2.1/D7/D10；F4；D13 |
+| `src/services/control-plane-mcp/server.ts` | 新增 | 官方 SDK `McpServer` 实例：声明 `tools` 能力；`registerTool` 10 工具（schema 与契约一致）；每个 MCP 会话一个 `StreamableHTTPServerTransport`（`sessionIdGenerator: randomUUID`），进程内 `Map<sessionId,{server,transport,auth,lastActiveAt}>`；POST 初始化创建、后续按 `Mcp-Session-Id` 路由；**GET/DELETE/POST 必须校验会话所属 `patId` 与当前 Bearer 一致（不一致按 404，不泄露）**；GET SSE / DELETE 终止；**空闲 TTL 30min + 每 60s 未 ref 定时清扫 + 单进程上限 500 会话（超限淘汰最旧 `lastActiveAt`）**；未知/失效会话 404；单副本约束注释 | 提案 §3.2.1/D7/D10；F4；D13；PR #740 返工 Minor 1 |
 | `src/routes/control-plane-mcp.ts` | 新增 | Express Router：`POST/GET/DELETE /`；POST 读取 `req.body`（全局 `express.json()` 已解析）；先 Bearer 鉴权 → 401/429 → `runWithRequestAuth` 包裹 `transport.handleRequest(req,res,req.body)`；GET/DELETE 同样鉴权并复用会话；`OPTIONS` 走既有 CORS；不把 body 写入日志 | 提案 §3.2.1；D14 |
-| `src/index.ts` | 修改 | `app.use('/mcp/control-plane', controlPlaneMcpRouter)`（在 `/graphql` 之前、`express.json()` 之后）；`/graphql` 路由增加 operationName 为 `CreatePersonalAccessToken` 时 `Cache-Control: no-store` 的轻量中间件 | F3；D14/D24 |
+| `src/index.ts` | 修改 | `app.use('/mcp/control-plane', controlPlaneMcpRouter)`（在 `/graphql` 之前、`express.json()` 之后）；`createYoga` 增加 `plugins:[usePatNoStore()]`；删除按 operationName 判定的方案 | F3；D14/D24 |
 | `package.json` + 根 lockfile | 修改 | 新增依赖 `@modelcontextprotocol/sdk@^1.32.2`、`zod@^4.6.7`（SDK 的 peer）；不改 Node 版本 | 提案 §6.1；F2 |
 
 #### 3.2.4 agent-api：10 个控制面工具（Phase 4/5）
@@ -142,7 +143,7 @@ flowchart TD
 | `create_session` | 新增 | `SESSIONS_WRITE`；显式 `workspaceId`（租户）→ allowlist；`controllerId` + `projectWorkspaceId`（ControllerWorkspace，映射 `SessionService.create.workspaceId`）；`acpServerType` 缺省 `opencode`；`enableWorktree/worktreeBranchSuffix/existingWorktreePath/modeId/modelId/systemPrompt/additionalDirectories/mcpServerIds/customMcpServerIds/initialPrompt` 忠实投影 `CreateSessionInput`；返回 `{sessionId,status,queuedPromptId,initialPromptAccepted}`（提供 prompt 成功 `true`、失败 `false`、未提供 `null`）；`initialPrompt` 在会话创建成功后经 `sessionQueueService.enqueue` 投递（**不直接 addMessage**），入队失败不回滚已建会话，返回 `initialPromptAccepted:false` + 错误码 | 提案 §3.2.2/D21；F8/F9；D18 |
 | `send_session_message` | 新增 | `SESSIONS_WRITE`；`sessionId`/`text`；`resolveResourceWorkspace(Session)` → allowlist → **共享 `sessionMessageService.sendUserMessage`**（归属 → `assertSessionWritable` → `checkpointService.isRevertInProgress` → `sessionService.addMessage`），与 GraphQL `sendSessionMessage` 同序同语义；返回 `{messageId,sessionId,createdAt}` | 提案 §3.2.2；F10；D19 |
 | `trigger_workflow` | 新增 | `WORKFLOWS_TRIGGER`；显式 `workspaceId`（租户）+ `configuredWorkflowId` + `controllerId` + `projectWorkspaceId` + `name?` + `createWorkflowWorktree?`；`configuredWorkflowService.findById`（并按 `resourceWorkspaceId`/controller 归属校验）→ 以配置快照 `nodes` 投影 `InstantiateWorkflowInput` → `workflowInstanceService.instantiate`；`name` 缺省配置名；返回 `{instanceId,name,firstNodeStatus}` | 提案 §3.2.2；F11/F25；D20 |
-| `dispatch_workgroup_task` | 新增 | `WORKGROUPS_DISPATCH`；`workgroupId`/`task`；`resolveResourceWorkspace(Workgroup)` → allowlist → `workgroupService.sendMessageByHuman(userId, workgroupId,{body:task})`；返回 `{messageId,slug,subject,sender}`；`WorkgroupError NOT_FOUND` → `RESOURCE_NOT_FOUND`、只读 → `READ_ONLY_WORKSPACE` | 提案 §3.2.2；F12/F13；D22 |
+| `dispatch_workgroup_task` | 新增 | `WORKGROUPS_DISPATCH`；`workgroupId`/`task`；`resolveResourceWorkspace(Workgroup)` → allowlist → `workgroupService.sendMessageByHuman(userId, workgroupId,{body:task})`；返回 `{messageId,slug,subject,sender}`；`WorkgroupError NOT_FOUND`/`INVALID_STATE`（已归档/已删除）→ `RESOURCE_NOT_FOUND`、全局限工作区只读 → `READ_ONLY_WORKSPACE` | 提案 §3.2.2；F12/F13；D22 |
 | `src/services/session-message-service.ts` | 新增 | 抽出 GraphQL `sendSessionMessage` 的归属/只读/回滚在途/addMessage 四步，供 GraphQL 与 MCP 共用；错误文案与调用顺序逐字保持 | F10；D19 |
 | `src/graphql/resolvers/session.ts` | 修改 | `sendSessionMessage` 改为调用 `sessionMessageService.sendUserMessage`；返回结构与既有逐字一致，既有单测/API 回归 | D19 |
 | `src/services/session.ts` | 修改 | `findAllByUser` 增可选 `{status,limit,cursor}`（缺省行为不变）；无其他语义改动 | F8/F10；D17 |
@@ -217,10 +218,11 @@ flowchart TD
 |---|---|---|---|
 | `servers/agent-api/src/services/personal-access-token-service.test.ts` | 新增 | T-PAT1~8：签发格式/哈希/前缀、创建校验、上限、撤销幂等、过期、lastUsedAt 节流、跨租户/越界工作区 | 提案 §5.1；§5 矩阵 |
 | `servers/agent-api/src/graphql/schemas/pat.test.ts` | 新增 | T-CONTRACT1：契约文本双写守卫（枚举/错误文案/字段/`String` 时间） | 仓库契约双写先例 |
-| `servers/agent-api/src/graphql/resolvers/pat.test.ts` | 新增 | T-GQLPAT1：resolver 薄封装、`no-store` 由中间件、错误白名单逐字、列表不含 rawToken | 提案 §3.1 |
+| `servers/agent-api/src/graphql/resolvers/pat.test.ts` | 新增 | T-GQLPAT1：resolver 薄封装、错误白名单逐字、列表不含 rawToken；`no-store` 由插件测试覆盖 | 提案 §3.1 |
+| `servers/agent-api/src/graphql/plugins/pat-no-store.test.ts` | 新增 | T-GQLPAT3：匿名 mutation/自定义 operationName/别名三态均带 `cache-control:no-store`；普通查询不带；WeakMap 清理；不记录 query 内容 | 返工阻塞 1；D24 |
 | `servers/agent-api/src/graphql/resolvers/settings.test.ts`、`schemas/settings.test.ts` | 修改 | T-GQLPAT2：16 分支；PAT 分支 degrade；只读上下文其余分支不受影响 | F14 |
 | `servers/agent-api/src/services/control-plane-mcp/*.test.ts` | 新增 | T-CPMCP1~14：Bearer 解析/401 码、限流 key/429/fail-open、workspace 裁决（allowlist ∩ visible）、resource 反查、scope 矩阵、错误映射、审计字段白名单、工具 schema 与契约逐字 | 提案 §3.2/§5.2/§5.3 |
-| `servers/agent-api/src/services/control-plane-mcp/server.test.ts` | 新增 | T-CPMCP15：initialize/tools/list/tools/call/ping 协议层；会话 Map 生命周期；未知工具 → `RESOURCE_NOT_FOUND` | 提案 §3.2.1；D13/D15 |
+| `servers/agent-api/src/services/control-plane-mcp/server.test.ts` | 新增 | T-CPMCP15：initialize/tools/list/tools/call/ping 协议层；会话 Map 生命周期；空闲 TTL/上限淘汰；未知工具 → `RESOURCE_NOT_FOUND` | 提案 §3.2.1；D13/D15；返工 Minor 1 |
 | `servers/agent-api/src/models/personal-access-token.test.ts` | 新增 | T-PAT9：状态派生、索引声明、`tokenPrefix` 不泄露随机段 | 提案 §4.1 |
 | `servers/agent-api/src/models/tenant-isolation.test.ts` | 修改 | T-ISO：27 集合矩阵 + `findOne({tokenHash})` 不注入 tenantId 豁免断言 | F15；D29 |
 | `servers/agent-api/src/migrations/037-personal-access-tokens.test.ts` | 新增 | T-MIG037：索引幂等/唯一约束/默认名替换 | F17 |
@@ -251,7 +253,7 @@ flowchart TD
 - **红（先写测试）落点**：
   - **Phase 0**：`pat.test.ts` 契约双写守卫（契约未落即红）；`control-plane-mcp-protocol.test.ts` 工具清单守卫（契约表格与实现同现）。
   - **Phase 1**：`personal-access-token-service.test.ts`（令牌格式、SHA-256、创建校验、上限、撤销幂等、过期、`lastUsedAt` 节流、跨租户）；`personal-access-token.test.ts`（状态派生/索引）；`tenant-isolation.test.ts`（27 集合 + `findOne({tokenHash})` 豁免）；`037-*.test.ts`（索引幂等/唯一）。
-  - **Phase 2**：`resolvers/pat.test.ts`（rawToken 仅一次、列表无原文、错误文案逐字、`no-store`）；`settings.test.ts`（16 分支 + degrade）。
+  - **Phase 2**：`resolvers/pat.test.ts`（rawToken 仅一次、列表无原文、错误文案逐字、匿名/自定义 operationName/别名三态 `no-store`）；`plugins/pat-no-store.test.ts`（query 文本检测/WeakMap/header）；`settings.test.ts`（16 分支 + degrade）。
   - **Phase 3**：`control-plane-mcp/auth.test.ts`（401 三码、JWT 拒绝、query/cookie 拒绝）；`rate-limit.test.ts`（key/429/Retry-After/fail-open）；`workspace-scope.test.ts`（allowlist ∩ visible、resource 反查、跨租户）；`server.test.ts`（initialize/tools/list/ping/未知工具/会话 Map）。
   - **Phase 4**：`tools.query.test.ts`（6 查询工具字段、分页、截断、无附件、越界统一 not found、scope 矩阵）。
   - **Phase 5**：`tools.dispatch.test.ts`（create_session 投影/队列、send_session_message 共享服务、trigger_workflow 必填参数、dispatch_workgroup_task 映射、只读拦截）。
@@ -290,15 +292,16 @@ flowchart TD
 | 单测（PAT） | T-PAT6 | 鉴权前置点查 | `findOne({tokenHash})` 不带 userId 时 tenant-scope 不注入；命中后返回 userId/tenantId/scopes/workspaceIds |
 | 单测（PAT） | T-PAT7 | lastUsedAt 节流 | 60s 内多次鉴权只写一次；失败鉴权不更新 |
 | 单测（PAT） | T-PAT8 | 原文零外泄 | list/出参/审计字段不含 rawToken；`REDACT_PATHS` 覆盖 `rawToken`/`*.rawToken` |
-| 单测（GQL） | T-GQLPAT1 | PAT resolver | create 返回 rawToken 一次；list 无 rawToken；撤销幂等；错误透传白名单 |
+| 单测（GQL） | T-GQLPAT1 | PAT resolver/`no-store` | create 返回 rawToken 一次；list 无 rawToken；撤销幂等；错误透传白名单；匿名 mutation/自定义 operationName/别名均带 `cache-control:no-store`（不依赖 operationName） |
 | 单测（GQL） | T-GQLPAT2 | settingsOverview 16 分支 | PAT 分支 degrade；其余 15 分支逐字不变；只读上下文不阻塞 PAT 列表 |
+| 单测（GQL） | T-GQLPAT3 | `no-store` 插件 | 匿名 mutation/自定义 operationName/字段别名均带 `cache-control:no-store`；普通查询不带；不按 operationName 判定；不记录 query 内容 |
 | 单测（MCP） | T-CPMCP1 | Bearer 鉴权 | 缺失/非法/过期/撤销 → 401 + `PAT_INVALID`/`PAT_EXPIRED`/`PAT_REVOKED`；登录 JWT 也 401 |
 | 单测（MCP） | T-CPMCP2 | 限流 | Redis key `ratelimit:control-plane-mcp:{patId}:{yyyyMMddHHmm}`；超限 429 + `Retry-After`；不同 PAT 不互相影响；Redis 故障放行 |
 | 单测（MCP） | T-CPMCP3 | workspace 裁决 | allowlist ∩ 可见集；显式 workspace 越界/跨租户 → `WORKSPACE_NOT_FOUND`；resource 反查走 `{_id,tenantId}` |
 | 单测（MCP） | T-CPMCP4 | scope 矩阵 | 10 工具 × 5 scope；缺 scope → `SCOPE_DENIED` `scope not granted`；`list_workspaces` 无门控 |
 | 单测（MCP） | T-CPMCP5 | 错误映射 | `global workspace is read-only` → `READ_ONLY_WORKSPACE`；`Session not found`/`session is ended` → `SESSION_NOT_FOUND`；未知工具 → `RESOURCE_NOT_FOUND`；其余 → `INTERNAL_ERROR` |
 | 单测（MCP） | T-CPMCP6 | 审计脱敏 | `component:'control-plane-mcp'` 字段白名单；`text/prompt/task/rawToken/authorization/响应正文` 零字段 |
-| 单测（MCP） | T-CPMCP7 | 会话 Map | initialize 创建 `Mcp-Session-Id`；后续按头复用；DELETE 移除；未知会话 404；单副本约束注释 |
+| 单测（MCP） | T-CPMCP7 | 会话 Map | initialize 创建 `Mcp-Session-Id`；后续按头复用；DELETE 移除；未知/patId 不匹配会话 404；空闲 30min 自动清理；上限 500 淘汰最旧 `lastActiveAt`；单副本约束注释 |
 | 单测（查询） | T-CPMCPQ1 | list_workspaces | 仅 allowlist ∩ 可见；含 `myRole/readOnly`；无 scope 仍可查 |
 | 单测（查询） | T-CPMCPQ2 | list_controllers | 逐 workspace 合并；`online` 派生；越界不返回 |
 | 单测（查询） | T-CPMCPQ3 | list_sessions | `limit` 缺省 20/上限 100；`cursor` 稳定分页；`status` 过滤；不含他人/他工作区 |
@@ -399,7 +402,7 @@ flowchart TD
   - `INTERNAL_ERROR` 5 分钟 > 5 次：服务层异常。
   - `SCOPE_DENIED` / `WORKSPACE_NOT_FOUND` 异常升高：授权配置/客户端误用。
 - **审计核对**：日志中 `toolName` 分布、成功率、P95 `durationMs`；PAT 撤销后 401 计数应上升。
-- **不变量看护**：任何日志/响应不出现 `zag_pat_1_` 原文；`create_session` 的 `initialPrompt` 不落审计；限流键不跨 PAT 串扰；MCP 会话 Map 不无限增长（DELETE/超时清理）。
+- **不变量看护**：任何日志/响应不出现 `zag_pat_1_` 原文；`create_session` 的 `initialPrompt` 不落审计；限流键不跨 PAT 串扰；MCP 会话 Map 不无限增长（DELETE 即时移除；空闲 30min 每 60s 清扫；单进程上限 500 淘汰最旧 `lastActiveAt`）。
 - **指标**：本期不新增 OTel meter（仓库无既有 meter 使用）；指标由结构化日志派生，后续有观测需求再独立接入（D28）。
 
 ### 7.4 环境变量清单
@@ -449,6 +452,7 @@ flowchart TD
 | F27 | `ControllerService.mapController` 不输出 `workspaceId`；控制面 `list_controllers` 需在逐 workspace 上下文执行时补 `workspaceId` |
 | F28 | 上游已同步领域模型（`10/01/00/02/90/00-索引`）；本计划只需核对回写，无新增聚合 |
 | F29 | `tests/api/src/agent-api/settings-overview.test.ts` 当前标题写 14 分支、未查询 `harnessLoginStatus`；新增 PAT 分支后需同步断言 |
+| F30 | agent-api `createYoga` 当前未注册任何 Yoga 插件；GraphQL `operationName` 为客户可选字段（匿名/自定义名/别名均可发同一 mutation）；`/graphql` 响应当前无统一 `Cache-Control` |
 
 ### 8.2 计划期裁决（D）
 
@@ -466,18 +470,18 @@ flowchart TD
 | D10 | 撤销幂等：已撤销再撤销返回当前文档，不写第二次 `revokedAt`、不报错 | 提案 D20；PR #740 修正 4 |
 | D11 | 鉴权前置点查 `findOne({tokenHash})` 不带 `userId`；依赖 tenant-scope 的既有豁免面，不新增 bypass API；命中后以文档 `userId/tenantId` 构造上下文 | 提案 D19；F5；T-ISO 登记 |
 | D12 | 限流 Redis 固定窗口 60/min/PAT，env 可调；超限 429 + `Retry-After`；Redis 故障 fail-open + warn | 提案 D10/§7.1；不因限流设施故障拒绝全部调用 |
-| D13 | MCP 会话态进程内 Map（key `Mcp-Session-Id`，value 含 `patId`）；第一版单副本或入口粘性；`Mcp-Session-Id` 由 SDK 生成；未知/失效/**patId 不匹配**会话统一 404 | 提案 D7/§6.2；无持久化会话需求；防止 A 的会话头被 B 复用 |
+| D13 | MCP 会话态进程内 Map（key `Mcp-Session-Id`，value 含 `patId`/`lastActiveAt`）；空闲 TTL 30min、每 60s `unref` 清扫、单进程上限 500（超限淘汰最旧）；第一版单副本或入口粘性；`Mcp-Session-Id` 由 SDK 生成；未知/失效/**patId 不匹配**会话统一 404 | 提案 D7/§6.2；无持久化会话需求；防止 A 的会话头被 B 复用；防 Map 无界增长（返工 Minor 1） |
 | D14 | 路由 `app.use('/mcp/control-plane', router)` 在 `express.json()` 之后、`/graphql` 之前；POST 用 `req.body`；GET/DELETE 复用会话 | F3；SDK Streamable HTTP 接入形态 |
-| D15 | 工具错误以提案 §3.2.3 七码为基线；未知工具映射 `RESOURCE_NOT_FOUND`，`session is ended`/`Session not found` 映射 `SESSION_NOT_FOUND` | 不新增契约码；统一不泄露存在性 |
+| D15 | 工具错误以提案 §3.2.3 七码为基线；未知工具映射 `RESOURCE_NOT_FOUND`，`session is ended`/`Session not found` 映射 `SESSION_NOT_FOUND`，工作组 `NOT_FOUND`/`INVALID_STATE` 映射 `RESOURCE_NOT_FOUND` | 不新增契约码；统一不泄露存在性；见 D22 |
 | D16 | workspace 裁决：显式 workspaceId 只查该工作区；列表工具逐 allowlist∩visible 执行并合并；资源 id 工具先按 `{_id, tenantId}` 反查 workspace 再校验 allowlist，再进 `runWithRequestAuth` | F5/F6/F13；避免跨租户点查与单上下文漏工作区 |
 | D17 | `SessionService.findAllByUser` 增可选 `{status,limit,cursor}`（cursor 为 `base64(createdAt\|id)`，按 `createdAt,_id` 复合稳定分页）；`ConfiguredWorkflowService.listForUser` 增可选 `{limit,cursor}`；缺省行为逐字不变 | 提案「limit 默认 20 / 上限 100 / 禁止无界列表」；F8/F11 |
 | D18 | `create_session` 先建会话再 `sessionQueueService.enqueue(initialPrompt)`；提供 prompt 时成功 `initialPromptAccepted:true` / 失败 `false` + 错误码，未提供时 `null`；入队失败不回滚会话；`acpServerType` 缺省 `opencode` | 提案 D21；F8/F9；异步创建期不直接 addMessage |
 | D19 | 抽出 `session-message-service.sendUserMessage`，GraphQL 与 MCP 共用；顺序/文案逐字保持 | F10；避免两套「归属→只读→回滚→addMessage」漂移 |
 | D20 | `trigger_workflow` 入参在提案基础上补齐 `controllerId` + `projectWorkspaceId` + `name?`；用 `ConfiguredWorkflow.nodes` 快照投影 `InstantiateWorkflowInput`；`name` 缺省配置名 | F11/F25；提案表格缺项目工作区与 controller，直接照抄无法实例化 |
 | D21 | `get_workflow_run` 的「最近事件」= 实例节点状态/时间/reject/fail 字段；不新增事件集合 | F24；当前模型无事件流 |
-| D22 | `dispatch_workgroup_task` 先反查 `Workgroup.workspaceId` 再进上下文；工具参数不暴露 `workspaceId` | F12/F13；工作组已绑定租户工作区 |
+| D22 | `dispatch_workgroup_task` 先反查 `Workgroup.workspaceId` 再进上下文；工具参数不暴露 `workspaceId`；`WorkgroupError` 的 `NOT_FOUND`/`INVALID_STATE`（已归档/已删除）统一 `RESOURCE_NOT_FOUND`，仅全局限工作区只读 → `READ_ONLY_WORKSPACE` | F12/F13；工作组已绑定租户工作区；返工 Minor 2 收敛单一错误码 |
 | D23 | 审计字段白名单；工具参数正文（`text/prompt/task`）与响应正文一律不落日志；`logger.<level>(obj,msg)` 禁 variadic | 提案 §5.3；common-rules 日志规范 |
-| D24 | `createPersonalAccessToken` 响应 `Cache-Control: no-store` 由 `/graphql` 路由按 operationName 判定设置；rawToken 只在组件内存态，关闭即清 | 提案 §5.1；F19；resolver 不直接写 HTTP header |
+| D24 | `createPersonalAccessToken` 响应 `Cache-Control: no-store` 由 Yoga 插件 `onParams` 检测**解析后 query 文本**（覆盖匿名/自定义 operationName/别名）+ `onResultProcess` 设置；rawToken 只在组件内存态，关闭即清 | 提案 §5.1；F19；operationName 是客户端可选，按名判定可绕过（返工阻塞 1） |
 | D25 | 前端 PAT 列表复用 `settingsOverview` 单次聚合（16 分支），不新增独立 Query/轮询；工作区多选复用 `useWorkspaceAccess().myWorkspaces` | F19/F26；ui-ux-standards「轮询零卸载」 |
 | D26 | 语音光标插入以「录音起点快照 + 已插入区间」维护；interim 原位替换、final 定稿推进；取消按已插入区间差量回退，保留录音前与手动编辑；手动移动光标重定位锚点 | 提案 D15/D17；PRD「取消不破坏录音前已有文字」 |
 | D27 | 语音仅浏览器原生识别，零后端；不支持不渲染；`continuous/interimResults=true`；`lang=navigator.language \|\| 'zh-CN'`；识别器生命周期在会话切换/卸载时 stop 保留 | 提案 D14/D16；F21；PRD §4.3 |
@@ -562,7 +566,7 @@ curl -sS http://localhost:10001/mcp/control-plane \
 - [ ] T-ISO 27 集合 + `findOne({tokenHash})` 豁免断言绿
 
 **Phase 2 PAT GraphQL**
-- [ ] `createPersonalAccessToken` rawToken 仅一次、`no-store`、出参无原文
+- [ ] `createPersonalAccessToken` rawToken 仅一次、出参无原文；匿名/自定义 operationName/别名三态均 `cache-control:no-store`（Yoga 插件，不按 operationName）
 - [ ] `personalAccessTokens` 仅当前租户、倒序、无原文；`settingsOverview` 16 分支
 - [ ] 错误白名单逐字；撤销幂等
 
