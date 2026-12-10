@@ -125,17 +125,23 @@ const yoga = createYoga({
         currentUser: requestAuth.user,
         tenantId: requestAuth.user?.tenantId ?? null,
         workspaceAccess: requestAuth.workspace ?? null,
+        userAgent: request.headers.get('user-agent'),
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
     const currentUser = await authenticateUser(request);
     if (!currentUser) {
       enterWithWorkspace(undefined);
-      return { currentUser: null, tenantId: null };
+      return { currentUser: null, tenantId: null, userAgent: request.headers.get('user-agent') };
     }
     const workspace = await resolveWorkspaceAccess(request, currentUser);
     enterWithWorkspace(workspace);
-    return { currentUser, tenantId: currentUser.tenantId, workspaceAccess: workspace ?? null };
+    return {
+      currentUser,
+      tenantId: currentUser.tenantId,
+      workspaceAccess: workspace ?? null,
+      userAgent: request.headers.get('user-agent'),
+    };
   },
   graphiql: true,
 });

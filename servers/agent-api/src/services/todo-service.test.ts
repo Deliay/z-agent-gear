@@ -988,5 +988,31 @@ describe('TodoService - elicitation resolution', () => {
         }),
       ).resolves.toBe(mockTodo);
     });
+
+    it('workflow_intervention 入站（无 API 触发面，service 四创建点单测覆盖）', async () => {
+      const mockTodo = mockTodoDoc({
+        type: 'workflow_intervention',
+        title: '工作流节点「节点A」需要人工介入',
+        description: '实例「实例A」：节点停滞',
+      });
+      vi.mocked(TodoItem.create).mockResolvedValue(mockTodo as never);
+
+      await service.createWorkflowInterventionTodo({
+        userId: 'user-1',
+        instanceId: 'instance-1',
+        instanceName: '实例A',
+        nodeId: 'node-1',
+        nodeName: '节点A',
+        sessionId: 'sess-1',
+        reason: '节点停滞',
+      });
+
+      expect(notificationEventPublisher.enqueueTodoCreated).toHaveBeenCalledWith(
+        mockTodo,
+        expect.objectContaining({
+          deepLink: expect.stringContaining('/workflows/instance-1'),
+        }),
+      );
+    });
   });
 });

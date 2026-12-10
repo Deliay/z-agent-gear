@@ -65,7 +65,11 @@ export class PushSubscriptionService {
     return getWorkspaceContext()?.tenantId ?? userId;
   }
 
-  async register(userId: string, input: RegisterPushSubscriptionInput): Promise<PushSubscriptionInfoView> {
+  async register(
+    userId: string,
+    input: RegisterPushSubscriptionInput,
+    userAgent?: string | null,
+  ): Promise<PushSubscriptionInfoView> {
     validateSubscription(input);
     const tenantId = this.resolveTenantId(userId);
     const existing = await PushSubscription.findOne({ endpoint: input.endpoint }).lean();
@@ -85,6 +89,7 @@ export class PushSubscriptionService {
           tenantId,
           keys: { p256dh: input.keys.p256dh, auth: input.keys.auth },
           expirationTime: expiration && !Number.isNaN(expiration.getTime()) ? expiration : null,
+          userAgent: userAgent ?? null,
         },
         $setOnInsert: { lastUsedAt: null },
       },
@@ -110,9 +115,10 @@ export class PushSubscriptionService {
 
   async status(userId: string): Promise<PushStatusView> {
     const subscriptions = await this.list(userId);
+    const vapidReady = Boolean(config.vapidPublicKey && config.vapidPrivateKey);
     return {
       enabled: subscriptions.length > 0,
-      vapidPublicKey: config.vapidPublicKey || null,
+      vapidPublicKey: vapidReady ? config.vapidPublicKey : null,
       subscriptions,
     };
   }

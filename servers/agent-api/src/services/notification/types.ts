@@ -24,6 +24,8 @@ export const DELIVERY_REASONS = {
   preferenceOff: 'preference-off',
   quietHoursExpired: 'quiet-hours-expired',
   webActive: 'web-active',
+  /** 内部标记：DELAY 顺延已排期（区分「初始到期」与「延迟窗口已过」） */
+  webActiveDelayed: 'web-active-delayed',
   subscriptionGone: 'subscription-gone',
   endpointGone: 'endpoint-gone',
   webPushNotConfigured: 'web-push-not-configured',

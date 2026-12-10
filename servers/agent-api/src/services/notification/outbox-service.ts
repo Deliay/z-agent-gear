@@ -60,16 +60,25 @@ export interface NotificationDispatchDeps {
 }
 
 type ReferenceState =
-  | { state: 'ok' }
-  | { state: 'resolved'; reason: string };
+  | { state: 'ok'; expiresAt?: Date | null }
+  | { state: 'resolved'; reason: string; expiresAt?: Date | null };
 
 function referenceKey(id: unknown): string | null {
   return id === null || id === undefined ? null : String(id);
 }
 
+function toDate(value: unknown): Date | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  if (typeof value === 'string' || typeof value === 'number') {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  return null;
+}
+
 /**
  * 消解判定（投递前复查）：对应 Todo 已响应 / Interaction 非 PENDING / Review 非 PENDING / 引用已删除。
- * 引用文档删除与已消解都视为「无需再打扰」。
+ * 引用文档删除与已消解都视为「无需再打扰」；存在 `TodoItem.expiresAt` 时一并返回作为时效窗口（D11）。
  */
 export async function resolveReferenceState(envelope: NotificationEventEnvelope): Promise<ReferenceState> {
   const reviewId = referenceKey(envelope.data?.reviewId);
@@ -83,12 +92,14 @@ export async function resolveReferenceState(envelope: NotificationEventEnvelope)
   }
 
   const todoId = referenceKey(envelope.data?.todoId);
+  let expiresAt: Date | null = null;
   if (todoId) {
-    const todo = await todoItemModelRef().findById(todoId).lean().catch(() => null);
+    const todo = (await todoItemModelRef().findById(todoId).lean().catch(() => null)) as
+      | { resolution?: unknown; expiresAt?: unknown }
+      | null;
     if (!todo) return { state: 'resolved', reason: DELIVERY_REASONS.referenceGone };
-    if ((todo as { resolution?: unknown }).resolution) {
-      return { state: 'resolved', reason: DELIVERY_REASONS.resolved };
-    }
+    expiresAt = toDate(todo.expiresAt);
+    if (todo.resolution) return { state: 'resolved', reason: DELIVERY_REASONS.resolved, expiresAt };
   }
 
   const interactionId = referenceKey(envelope.data?.interactionId);
@@ -98,11 +109,11 @@ export async function resolveReferenceState(envelope: NotificationEventEnvelope)
       .lean()
       .catch(() => null);
     if (interaction && (interaction as { status?: string }).status !== 'PENDING') {
-      return { state: 'resolved', reason: DELIVERY_REASONS.notPending };
+      return { state: 'resolved', reason: DELIVERY_REASONS.notPending, expiresAt };
     }
   }
 
-  return { state: 'ok' };
+  return { state: 'ok', expiresAt };
 }
 
 function isTerminal(delivery: OutboxDeliveryDoc): boolean {
@@ -118,11 +129,16 @@ export function nextDueAt(deliveries: OutboxDeliveryDoc[]): Date | null {
   return Number.isFinite(min) ? new Date(min) : new Date();
 }
 
-function withinEventWindow(envelope: NotificationEventEnvelope, now: Date): boolean {
+function eventDeadline(envelope: NotificationEventEnvelope, expiresAt?: Date | null): number {
+  if (expiresAt) return expiresAt.getTime();
   const occurredAt = Date.parse(envelope.occurredAt);
-  if (!Number.isFinite(occurredAt)) return true;
+  if (!Number.isFinite(occurredAt)) return Number.POSITIVE_INFINITY;
   const window = INTERACTION_WINDOWS_MS[envelope.category] ?? 5 * 60 * 1000;
-  return now.getTime() - occurredAt <= window;
+  return occurredAt + window;
+}
+
+function withinEventWindow(envelope: NotificationEventEnvelope, now: Date, expiresAt?: Date | null): boolean {
+  return now.getTime() <= eventDeadline(envelope, expiresAt);
 }
 
 /**
@@ -160,10 +176,13 @@ export class NotificationOutboxService {
       (entry) => entry.category === envelope.category,
     )?.enabled !== false;
 
-    const reference = categoryEnabled ? await resolveReferenceState(envelope) : { state: 'ok' as const };
+    const reference = categoryEnabled
+      ? await resolveReferenceState(envelope)
+      : { state: 'ok' as const, expiresAt: null };
     const quietActive = isQuietHoursActive(deps.preferences.quietHours, now);
     const quietEnd = quietActive ? nextQuietHoursEnd(deps.preferences.quietHours, now) : null;
     const suppression = deps.preferences.webActiveSuppression;
+    const expiresAt = reference.expiresAt;
 
     const deliveries: OutboxDeliveryDoc[] = [];
 
@@ -182,7 +201,7 @@ export class NotificationOutboxService {
         delivery.status = 'SKIPPED';
         delivery.lastError = reference.reason;
       } else if (quietActive && quietEnd) {
-        if (!withinEventWindow(envelope, now)) {
+        if (!withinEventWindow(envelope, now, expiresAt)) {
           delivery.status = 'SKIPPED';
           delivery.lastError = DELIVERY_REASONS.quietHoursExpired;
         } else {
@@ -194,6 +213,7 @@ export class NotificationOutboxService {
           delivery.lastError = DELIVERY_REASONS.webActive;
         } else if (suppression.mode === 'DELAY') {
           delivery.nextRetryAt = new Date(now.getTime() + suppression.delaySeconds * 1000);
+          delivery.lastError = DELIVERY_REASONS.webActiveDelayed;
         }
       }
       deliveries.push(delivery);
@@ -215,8 +235,11 @@ export class NotificationOutboxService {
       if (!categoryEnabled) {
         delivery.status = 'SKIPPED';
         delivery.lastError = DELIVERY_REASONS.preferenceOff;
+      } else if (reference.state === 'resolved') {
+        // 消解对所有渠道生效（已响应/非 PENDING/引用删除）；免打扰与在线抑制仍仅人类渠道
+        delivery.status = 'SKIPPED';
+        delivery.lastError = reference.reason;
       }
-      // 免打扰 / 在线抑制不作用于 Webhook（系统集成通道）
       deliveries.push(delivery);
     }
 
@@ -264,6 +287,7 @@ export class NotificationOutboxService {
       if (gate.kind === 'defer') {
         delivery.status = 'PENDING';
         delivery.nextRetryAt = gate.at;
+        delivery.lastError = gate.marker ?? null;
         continue;
       }
 
@@ -274,6 +298,13 @@ export class NotificationOutboxService {
       this.applyOutcome(outbox, delivery, outcome, now);
     }
 
+    // 聚合 attempts = 各 delivery 尝试次数最大值（领域模型「聚合投递轮次」语义）
+    const aggregateAttempts = outbox.deliveries.reduce(
+      (max, delivery) => Math.max(max, delivery.attempts ?? 0),
+      0,
+    );
+    outbox.attempts = Math.max(outbox.attempts ?? 0, aggregateAttempts);
+
     this.converge(outbox);
     await this.persist(outbox);
   }
@@ -283,19 +314,23 @@ export class NotificationOutboxService {
     delivery: OutboxDeliveryDoc,
     deps: NotificationDispatchDeps,
     now: Date,
-  ): Promise<{ kind: 'send' } | { kind: 'skip'; reason: string } | { kind: 'defer'; at: Date }> {
+  ): Promise<
+    | { kind: 'send' }
+    | { kind: 'skip'; reason: string }
+    | { kind: 'defer'; at: Date; marker?: string }
+  > {
     const categoryEnabled = deps.preferences.categories.find(
       (entry) => entry.category === outbox.category,
     )?.enabled !== false;
-    // 事件开关作用面为全渠道（API-NT22）；Webhook 不受免打扰 / 在线抑制影响。
+    // 事件开关作用面为全渠道（API-NT22）；Webhook 不受免打扰 / 在线抑制影响，但同样执行消解判定。
     if (!categoryEnabled) return { kind: 'skip', reason: DELIVERY_REASONS.preferenceOff };
-    if (delivery.channel === 'WEBHOOK') return { kind: 'send' };
 
     const reference = await resolveReferenceState(outbox.payload);
     if (reference.state === 'resolved') return { kind: 'skip', reason: reference.reason };
+    if (delivery.channel === 'WEBHOOK') return { kind: 'send' };
 
     if (isQuietHoursActive(deps.preferences.quietHours, now)) {
-      if (!withinEventWindow(outbox.payload, now)) {
+      if (!withinEventWindow(outbox.payload, now, reference.expiresAt)) {
         return { kind: 'skip', reason: DELIVERY_REASONS.quietHoursExpired };
       }
       return { kind: 'defer', at: nextQuietHoursEnd(deps.preferences.quietHours, now) };
@@ -307,12 +342,20 @@ export class NotificationOutboxService {
         return { kind: 'skip', reason: DELIVERY_REASONS.webActive };
       }
       if (suppression.mode === 'DELAY') {
-        // 延迟窗口已过（上一轮已顺延）→ 放行；否则继续顺延
+        // 延迟窗口已过（上一轮已按 DELAY 顺延）→ 放行；否则继续顺延（用 lastError 标记区分初始到期）
         const scheduled = delivery.nextRetryAt ? new Date(delivery.nextRetryAt) : null;
-        if (scheduled && scheduled.getTime() <= now.getTime()) {
+        if (
+          delivery.lastError === DELIVERY_REASONS.webActiveDelayed &&
+          scheduled &&
+          scheduled.getTime() <= now.getTime()
+        ) {
           return { kind: 'send' };
         }
-        return { kind: 'defer', at: new Date(now.getTime() + suppression.delaySeconds * 1000) };
+        return {
+          kind: 'defer',
+          at: new Date(now.getTime() + suppression.delaySeconds * 1000),
+          marker: DELIVERY_REASONS.webActiveDelayed,
+        };
       }
     }
 

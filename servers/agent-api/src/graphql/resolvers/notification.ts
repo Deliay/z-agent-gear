@@ -38,7 +38,9 @@ export const notificationResolvers = {
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
-      return mapError(() => pushSubscriptionService.register(userId, args.input));
+      return mapError(() =>
+        pushSubscriptionService.register(userId, args.input, context.userAgent ?? null),
+      );
     },
     unregisterPushSubscription: async (
       _parent: unknown,

@@ -2,13 +2,17 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const refs = vi.hoisted(() => ({
   todoExists: true,
+  todoExpiresAt: null as Date | null,
   reviewExists: true,
   interactionStatus: 'PENDING' as string,
 }));
 
 vi.mock('./reference-models.js', () => ({
   todoItemModelRef: () => ({
-    findById: () => ({ lean: async () => (refs.todoExists ? { resolution: null } : null) }),
+    findById: () => ({
+      lean: async () =>
+        refs.todoExists ? { resolution: null, expiresAt: refs.todoExpiresAt ?? undefined } : null,
+    }),
   }),
   sessionReviewModelRef: () => ({
     findById: () => ({ lean: async () => (refs.reviewExists ? { status: 'PENDING' } : null) }),
@@ -92,6 +96,7 @@ describe('NotificationOutboxService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     refs.todoExists = true;
+    refs.todoExpiresAt = null;
     refs.reviewExists = true;
     refs.interactionStatus = 'PENDING';
   });
@@ -174,6 +179,56 @@ describe('NotificationOutboxService', () => {
     });
   });
 
+  it('免打扰 + TodoItem.expiresAt 已过期（D11 优先用 expiresAt）→ Push SKIPPED', async () => {
+    const quiet = prefs({
+      quietHours: { enabled: true, startTime: '00:00', endTime: '23:59', timezone: 'UTC' },
+    });
+    const fresh = outbox(); // occurredAt 现在（固定窗口内）
+    refs.todoExpiresAt = new Date(NOW.getTime() - 60_000);
+    const deliveries = await service.planDeliveries(fresh, {
+      preferences: quiet,
+      subscriptions: [subscription],
+      webhooks: [],
+      webActive: false,
+      sendPush: vi.fn(),
+      sendWebhook: vi.fn(),
+      now: NOW,
+    });
+    expect(deliveries[0]).toMatchObject({
+      status: 'SKIPPED',
+      lastError: DELIVERY_REASONS.quietHoursExpired,
+    });
+  });
+
+  it('消解对 Webhook 同样生效（已响应 → SKIPPED）', async () => {
+    refs.todoExists = false; // 引用删除
+    const deliveries = await service.planDeliveries(outbox(), {
+      preferences: prefs(),
+      subscriptions: [],
+      webhooks: [webhook],
+      webActive: false,
+      sendPush: vi.fn(),
+      sendWebhook: vi.fn(),
+      now: NOW,
+    });
+    expect(deliveries[0]).toMatchObject({ status: 'SKIPPED', lastError: DELIVERY_REASONS.referenceGone });
+  });
+
+  it('聚合 attempts 取各 delivery 最大尝试次数', async () => {
+    const doc = outbox();
+    await service.processOutbox(doc, {
+      preferences: prefs(),
+      subscriptions: [subscription],
+      webhooks: [],
+      webActive: false,
+      sendPush: vi.fn().mockResolvedValue({ status: 'FAILED', error: 'boom' }),
+      sendWebhook: vi.fn(),
+      now: NOW,
+    });
+    expect(doc.attempts).toBe(1);
+    expect(doc.deliveries[0]?.attempts).toBe(1);
+  });
+
   it('在线抑制 SUPPRESS：Push SKIPPED(web-active)，Webhook 仍需投递', async () => {
     const suppress = prefs({ webActiveSuppression: { mode: 'SUPPRESS', delaySeconds: 60 } });
     const deliveries = await service.planDeliveries(outbox(), {
@@ -201,6 +256,7 @@ describe('NotificationOutboxService', () => {
       now: NOW,
     });
     expect(deliveries[0]?.nextRetryAt?.toISOString()).toBe(new Date(NOW.getTime() + 60_000).toISOString());
+    expect(deliveries[0]?.lastError).toBe(DELIVERY_REASONS.webActiveDelayed);
   });
 
   it('消解：引用文档删除 / 非 PENDING → SKIPPED', async () => {
