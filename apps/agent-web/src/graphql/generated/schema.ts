@@ -899,6 +899,19 @@ export type CreateMcpProxyKeyPayload = {
   rawKey: Scalars['String']['output'];
 };
 
+export type CreatePersonalAccessTokenInput = {
+  expiresAt: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+  scopes: Array<PatScope>;
+  workspaceIds: Array<Scalars['ID']['input']>;
+};
+
+export type CreatePersonalAccessTokenPayload = {
+  __typename?: 'CreatePersonalAccessTokenPayload';
+  rawToken: Scalars['String']['output'];
+  token: PersonalAccessToken;
+};
+
 export type CreatePrPayload = {
   __typename?: 'CreatePrPayload';
   code?: Maybe<GitErrorCode>;
@@ -1643,6 +1656,7 @@ export type Mutation = {
   createKnowledgeBaseDocument: KnowledgeBaseDocument;
   createMcpProxyKey: CreateMcpProxyKeyPayload;
   createMyBillingApiKey: BillingApiKeyPayload;
+  createPersonalAccessToken: CreatePersonalAccessTokenPayload;
   createProvider: Provider;
   createSession: CreateSessionPayload;
   createSessionPtyToken: SessionPtyToken;
@@ -1718,6 +1732,7 @@ export type Mutation = {
   revertSessionToCheckpoint: RevertCheckpointPayload;
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
+  revokePersonalAccessToken: PersonalAccessToken;
   sendSessionMessage: AcpMessage;
   sendWorkgroupMessage: WorkgroupMessage;
   setControllerDefaultMcp: Controller;
@@ -1972,6 +1987,11 @@ export type MutationCreateMcpProxyKeyArgs = {
 
 export type MutationCreateMyBillingApiKeyArgs = {
   name: Scalars['String']['input'];
+};
+
+
+export type MutationCreatePersonalAccessTokenArgs = {
+  input: CreatePersonalAccessTokenInput;
 };
 
 
@@ -2389,6 +2409,11 @@ export type MutationRevokeMyBillingApiKeyArgs = {
 };
 
 
+export type MutationRevokePersonalAccessTokenArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationSendSessionMessageArgs = {
   attachments?: InputMaybe<Array<MessageAttachmentInput>>;
   content: Scalars['String']['input'];
@@ -2653,6 +2678,18 @@ export type NodeHarnessMappingInput = {
   nodeId: Scalars['ID']['input'];
 };
 
+export type PatScope =
+  | 'SESSIONS_READ'
+  | 'SESSIONS_WRITE'
+  | 'WORKFLOWS_READ'
+  | 'WORKFLOWS_TRIGGER'
+  | 'WORKGROUPS_DISPATCH';
+
+export type PatStatus =
+  | 'ACTIVE'
+  | 'EXPIRED'
+  | 'REVOKED';
+
 export type PendingExternalLoginInfo = {
   __typename?: 'PendingExternalLoginInfo';
   externalUsername: Scalars['String']['output'];
@@ -2694,6 +2731,20 @@ export type PermissionToolCall = {
   rawInput?: Maybe<Scalars['JSON']['output']>;
   title?: Maybe<Scalars['String']['output']>;
   toolCallId: Scalars['String']['output'];
+};
+
+export type PersonalAccessToken = {
+  __typename?: 'PersonalAccessToken';
+  createdAt: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  lastUsedAt?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  revokedAt?: Maybe<Scalars['String']['output']>;
+  scopes: Array<PatScope>;
+  status: PatStatus;
+  tokenPrefix: Scalars['String']['output'];
+  workspaceIds: Array<Scalars['ID']['output']>;
 };
 
 export type PromptCapabilities = {
@@ -2852,6 +2903,7 @@ export type Query = {
   myTenants: Array<TenantMembership>;
   myWorkspaces: Array<Workspace>;
   pendingExternalLoginInfo?: Maybe<PendingExternalLoginInfo>;
+  personalAccessTokens: Array<PersonalAccessToken>;
   /** 当前账户对应的个人租户绑定的全部 GitHub 帐号（「导入Github帐号信息」弹窗数据源） */
   personalGithubAccounts: Array<GitHubAccount>;
   previewCheckpointRevert: CheckpointRevertPreview;
@@ -3700,6 +3752,7 @@ export type SettingsOverview = {
   mcpServers: Array<McpServer>;
   models: Array<Model>;
   myExternalLogins: Array<ExternalLoginInfo>;
+  personalAccessTokens: Array<PersonalAccessToken>;
   providers: Array<Provider>;
   valutEntries: Array<ValutNamespaceGroup>;
 };

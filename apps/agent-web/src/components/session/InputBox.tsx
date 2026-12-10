@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { ImagePlus, ListPlus, Send, Slash, Square, Zap } from 'lucide-react';
+import { ImagePlus, ListPlus, Mic, Send, Slash, Square, Zap } from 'lucide-react';
 import type { AgentModelInfoData } from '../../graphql/types';
 import type { SessionConfigOptionData } from '../../graphql/types';
 import type { Command } from '../../hooks/useCommandState';
@@ -9,6 +9,8 @@ import ModeSwitcher from './ModeSwitcher';
 import { ModelSwitcher } from './ModelSwitcher';
 import ConfigOptionsPanel from './ConfigOptionsPanel';
 import CommandSuggest from './CommandSuggest';
+import DictationStatusBar from './DictationStatusBar';
+import { useDictation } from '../../hooks/useDictation';
 import { usePromptComposer, type ComposerPart } from '../../stores/prompt-composer';
 import {
   buildSendParts,
@@ -78,6 +80,8 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const textareaRef = useState<HTMLTextAreaElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  /** 语音写入后待恢复的光标位置（受控 textarea 渲染完成后再 setSelectionRange） */
+  const pendingCaretRef = useRef<number | null>(null);
 
   // ---- 提示词片段区（#461，裁决 6）：prompt-composer store 单一来源 ----
   const composer = usePromptComposer(sessionId ?? 'standalone');
@@ -88,6 +92,20 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
   const refill = composer.refill;
   const clearRefill = composer.clearRefill;
   const textareaElement = textareaRef[0];
+
+  // ---- 语音输入（#728 / 8b）：能力探测 + 流式转写写回受控输入框 ----
+  const dictation = useDictation({
+    value: input,
+    getCaret: () => textareaRef[0]?.selectionStart ?? inputRef.current.length,
+    onValueChange: (next, caret) => {
+      inputRef.current = next;
+      setInput(next);
+      pendingCaretRef.current = caret;
+    },
+    sessionId,
+    disabled,
+  });
+
   useEffect(() => {
     if (!refill) return;
     inputRef.current = refill.text;
@@ -201,6 +219,21 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
     el.style.height = el.scrollHeight + 'px';
   };
 
+  // 语音转写写回后恢复光标并自适应高度（受控渲染完成再设置 selection）
+  useEffect(() => {
+    const el = textareaRef[0];
+    if (!el) return;
+    if (pendingCaretRef.current !== null) {
+      const caret = pendingCaretRef.current;
+      pendingCaretRef.current = null;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    }
+    autoGrow(el);
+    // autoGrow 为纯 DOM 操作，无稳定依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [input]);
+
   const working = Boolean(isWorking);
   const hasContent = composerParts.length > 0 || input.trim() !== '';
 
@@ -311,6 +344,7 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
+    dictation.handleManualChange(inputRef.current, value);
     inputRef.current = value;
     setInput(value);
     autoGrow(e.target);
@@ -332,6 +366,13 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
             onSetConfigOption={onSetConfigOption}
             booleanBlocked={capabilities?.isBlocked('config.boolean') ?? false}
             configOptionError={configOptionError}
+          />
+        )}
+        {dictation.status !== 'idle' && (
+          <DictationStatusBar
+            status={dictation.status}
+            onStop={dictation.stop}
+            onCancel={dictation.cancel}
           />
         )}
         {/* 提示词片段区（文本片段首行摘要 + 来源徽标；图片缩略 + 名称；逐行删除） */}
@@ -448,6 +489,19 @@ export default function InputBox({ onSend, onEnqueue, onSteer, onStop, disabled,
             />
           )}
           <div className="ml-auto flex items-center gap-1.5">
+            {dictation.supported && (
+              <button
+                type="button"
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                title="语音输入"
+                aria-label="语音输入"
+                data-testid="dictation-start"
+                disabled={disabled || dictation.status !== 'idle'}
+                onClick={() => dictation.start()}
+              >
+                <Mic className="size-4" aria-hidden="true" />
+              </button>
+            )}
             {!imageBlocked && (
               <>
                 <input
