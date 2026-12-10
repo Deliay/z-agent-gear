@@ -1,5 +1,5 @@
 ---
-description: 统一通知底座（NotificationOutbox）+ Browser Web Push / PWA + 通用 Webhook 实现计划——契约落文件（notification.graphql / notification-webhook.md）、agent-api 四聚合与 Redis Stream 唤醒 Worker（eventId 幂等 + 认领租约 + 退避重试/死信）、controller-api 会话内单调 statusSeq 源头下发、渠道适配器（web-push VAPID / HMAC-SHA256 Webhook + SSRF DNS 绑定防护）、偏好与免打扰/Web 活跃抑制（双 Redis 键）、agent-web PWA（manifest/sw.js）+ 通知设置面板 + presence 上报；含 F1~F22 代码事实核对、D1~D21 计划期裁决（PR #738 已批准 5 项评审意见的落地口径）、T-NT*/API-NT*/E2E-NT1 测试矩阵与上线单
+description: 统一通知底座（NotificationOutbox）+ Browser Web Push / PWA + 通用 Webhook 实现计划——契约落文件（notification.graphql / notification-webhook.md）、agent-api 四聚合与 Redis Stream 唤醒 Worker（eventId 幂等 + 认领租约 + 退避重试/死信）、controller-api 会话内单调 statusSeq 源头下发、渠道适配器（web-push VAPID / HMAC-SHA256 Webhook + SSRF DNS 绑定防护）、偏好与免打扰/Web 活跃抑制（双 Redis 键）、agent-web PWA（manifest/sw.js）+ 通知设置面板 + presence 上报；含 F1~F22 代码事实核对、D1~D23 计划期裁决（含 PR #738 两轮评审：5 项已批准口径 + 返工 3 项阻塞修复）、T-NT*/API-NT*/E2E-NT1 测试矩阵与上线单
 type: Permanent
 ---
 
@@ -100,28 +100,28 @@ flowchart TD
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
 | `servers/agent-api/src/models/notification-outbox.ts` | 新增 | `NotificationOutbox`（提案 §4.1 全字段）：`eventId` 必填 **unique**（`uniq_notification_outbox_event_id`）、`tenantId`/`userId` 必填、`workspaceId` 可空、`eventType`/`category` 必填、`payload` Mixed、`status` 默认 `PENDING`、`attempts` 默认 0、`nextRetryAt` 必填、`deliveries[]`（`channel`/`targetId`/`status`/`attempts`/`nextRetryAt`/`lastError`/`deliveredAt`，`_id: false` 子文档）、`claimedAt`/`claimedBy`；索引 `{userId:1,createdAt:-1}`、`{status:1,nextRetryAt:1}`、TTL `createdAt` 30 天；`applyTenantScope` + 文件头注明「唯一写方 agent-api、无用户查询面、payload 入站即脱敏」 | 提案 §4.1 |
-| `servers/agent-api/src/models/notification-preferences.ts` | 新增 | `userId` **unique**（`uniq_notification_preferences_user`）+ `tenantId`；`categories` 默认 8 类全开；`quietHours {enabled:false,startTime:'22:00',endTime:'08:00',timezone:'Asia/Shanghai'}`；`webActiveSuppression {mode:'DELAY',delaySeconds:60}`；`applyTenantScope`；导出 `NOTIFICATION_CATEGORIES` 常量（唯一枚举源，供 schema/resolver/双写守卫复用） | 提案 §4.1；PR #738 评审项 2 |
+| `servers/agent-api/src/models/notification-preferences.ts` | 新增 | **复合唯一索引 `{tenantId:1, userId:1}`**（`uniq_notification_preferences_tenant_user`）：偏好按租户隔离，同一用户在个人租户与团队租户各一套；`userId`/`tenantId` 必填（不设单独 `userId` 唯一）；`categories` 默认 8 类全开；`quietHours {enabled:false,startTime:'22:00',endTime:'08:00',timezone:'Asia/Shanghai'}`；`webActiveSuppression {mode:'DELAY',delaySeconds:60}`；`applyTenantScope`；导出 `NOTIFICATION_CATEGORIES` 常量（唯一枚举源，供 schema/resolver/双写守卫复用） | 提案 §4.1；PR #738 评审项 2；返工阻塞 1；D22 |
 | `servers/agent-api/src/models/push-subscription.ts` | 新增 | `endpoint` **unique**（`uniq_push_subscription_endpoint`）+ `userId` index + `tenantId` + `keys {p256dh,auth}` + `expirationTime` + `userAgent` + `lastUsedAt`；`applyTenantScope`；注释含「按 endpoint upsert 归属迁移」口径 | 提案 §4.1；PR #738 评审项 5 |
 | `servers/agent-api/src/models/webhook-endpoint.ts` | 新增 | `scope`/`userId`（创建者，tenant-scope 归属）/`workspaceId`（可空，工作区可见性）/`tenantId`/`name`/`url`/`secretEncrypted {iv,ciphertext,tag}`/`eventCategories`/`enabled`/`lastDeliveryAt`/`lastDeliveryStatus`；索引 `{scope:1,userId:1}`、`{scope:1,workspaceId:1}`；**仅挂 `applyTenantScope`**（混合 scope 不挂 workspace-scope，理由见 D4）；导出 `WebhookScope` 枚举 | 提案 §4.1；D4 |
 | `servers/agent-api/src/models/session.ts` | 修改 | 增 `statusSeq: { type: Number, default: 0 }`（只读镜像，保证 agent-api 读文档不丢字段；不新增索引） | 提案 §3.3；F3 |
-| `servers/agent-api/src/migrations/037-notification-collections.ts` | 新增 | `ensureIndex` 幂等创建 7 个索引：`notificationoutbox` `{eventId:1}` unique + `{userId:1,createdAt:-1}` + `{status:1,nextRetryAt:1}` + TTL `{createdAt:1}` `expireAfterSeconds:2592000`；`notificationpreferences` `{userId:1}` unique；`pushsubscriptions` `{endpoint:1}` unique + `{userId:1}`；`webhookendpoints` `{scope:1,userId:1}` + `{scope:1,workspaceId:1}`；`logger.child({component:'migration/037-notification-collections'})`；无回填（全新集合、无存量文档） | 提案 §4.1；F6 |
+| `servers/agent-api/src/migrations/037-notification-collections.ts` | 新增 | `ensureIndex` 幂等创建 **9 个索引**：`notificationoutbox` `{eventId:1}` unique + `{userId:1,createdAt:-1}` + `{status:1,nextRetryAt:1}` + TTL `{createdAt:1}` `expireAfterSeconds:2592000`；`notificationpreferences` **`{tenantId:1,userId:1}` unique**（`uniq_notification_preferences_tenant_user`）；`pushsubscriptions` `{endpoint:1}` unique + `{userId:1}`；`webhookendpoints` `{scope:1,userId:1}` + `{scope:1,workspaceId:1}`；`logger.child({component:'migration/037-notification-collections'})`；无回填（全新集合、无存量文档） | 提案 §4.1；F6；D22 |
 | `servers/agent-api/src/migrations/013-tenant-id-backfill.ts` | 修改 | `TENANT_ID_COLLECTIONS` 追加 4 项（`notificationoutbox`/`notificationpreferences`/`pushsubscriptions`/`webhookendpoints`，均 `model` 同名）。**存量环境不重跑该迁移**（runner 按 name 去重），新集合文档创建即写 `tenantId`，无需回填；追加仅用于新环境与租户隔离断言一致性 | F6/F7 |
 | `servers/agent-api/src/models/tenant-isolation.test.ts` | 修改 | `CASES` 追加 4 行、集合清单与 `toHaveLength(26)` 断言改 **30**（:80-122 三处），保持「模型 ↔ `TENANT_ID_COLLECTIONS` 一一对应」 | F7 |
 | `servers/agent-api/src/services/notification/types.ts` | 新增 | `NotificationEventInput`/`NotificationEventEnvelope`/`NotificationCategory` 联合类型、`DeliveryOutcome`（`DELIVERED` / `FAILED`(retryable) / `SKIPPED`(reason)）、`DeliveryReason` 常量（`preference-off`/`quiet-hours-expired`/`web-active`/`subscription-gone`/`endpoint-gone`/`web-push-not-configured`）、退避表与时效窗口常量（`RETRY_DELAYS_MS = [1_000,5_000,30_000,120_000]`、`INTERACTION_WINDOWS` 审批 15min / 提问 30min / 状态 5min）、`LEASE_MS=60_000` | 提案 §5.2/§5.4 |
-| `servers/agent-api/src/services/notification/event-publisher.ts` | 新增 | `NotificationEventPublisher.enqueue(input)`：① 确定性 `eventId` 已由调用方给出；② 装配信封（`title/summary/deepLink/data`，**入站即脱敏**，`deepLink` 用 `config.frontendUrl`，见 D7/D8）；③ `NotificationOutbox.create`（撞 E11000 回读忽略，同 `SessionInteraction` 幂等先例）；④ `XADD notification:dispatch`（失败仅 `logger.warn`，靠 30s tick 兜底）；⑤ **全链路 try/catch 吞异常 + `logger.error({err,eventId})`，绝不影响主流程**。附 `enqueueTodoCreated(todo, scope)` / `enqueueReviewRequested(review, scope)` 便捷方法（TODO/Rreview 主键拼 `todo:<id>` / `review:<id>`） | 提案 §5.1/§3.3 |
+| `servers/agent-api/src/services/notification/event-publisher.ts` | 新增 | `NotificationEventPublisher.enqueue(input)`：① 确定性 `eventId` 已由调用方给出；② 装配信封（`title/summary/deepLink/data`，**入站即脱敏**，`deepLink` 用 `config.frontendUrl`，见 D7/D8）；③ `NotificationOutbox.create`（撞 E11000 回读忽略，同 `SessionInteraction` 幂等先例）；④ `XADD notification:dispatch`（失败仅 `logger.warn`，靠 30s tick 兜底）；⑤ **全链路 try/catch 吞异常 + `logger.error({err,eventId})`，绝不影响主流程**。附 `enqueueTodoCreated(todo, scope)` / `enqueueReviewRequested(review, scope)` 便捷方法（**TODO/Review** 主键拼 `todo:<id>` / `review:<id>`） | 提案 §5.1/§3.3 |
 | `servers/agent-api/src/services/notification/status-notifier.ts` | 新增 | `handleSessionStatus({sessionId,status,statusSeq,promptCompleted,error})`：**缺 `statusSeq` → `logger.warn` 后跳过**（D2）；`idling && promptCompleted===true` → `SESSION_COMPLETED`；`disconnected` → `SESSION_DISCONNECTED`；`ended && error` → `SESSION_FAILED`；`ended` 无 error（用户主动停止）/`removed`/`connecting`/`running`/bare `idling` 不入站；`eventId = session:<id>:<status>:<statusSeq>`；`tenantId`/`userId`/`workspaceId` 由 `Session` 读取（`select('userId tenantId workspaceId title')`，标题作 summary 素材，**不含对话内容**） | 提案 §3.3/§5.1；D2 |
 | `servers/agent-api/src/services/notification/outbox-service.ts` | 新增 | `NotificationOutboxService`：① `claimDue(now, limit)`——`findOneAndUpdate({status:'PENDING', nextRetryAt:{$lte:now}, $or:[{claimedAt:null},{claimedAt:{$lt:now-LEASE}}]}, {$set:{claimedAt,claimedBy}}, {new:true})` 逐条认领（多副本安全，F5 对标 `billingoutbox`）；② `planDeliveries(outbox, {subscriptions, webhooks, preferences, activeChannels})`——首次扇出（`deliveries` 为空时）生成每「渠道×目标」一条，并做事件开关/免打扰/活跃抑制/消解的**派发时刻**过滤与初始 `SKIPPED` 判定；③ `settleDelivery(outboxId, targetId, outcome)`——`DELIVERED` / `FAILED`（`attempts+1`，未超限按 `RETRY_DELAYS_MS` 排 `nextRetryAt`，超限 `DEAD_LETTER`）/ `SKIPPED`；④ `converge(outbox)`——全部终态后聚合 `DELIVERED`（无死信）/`DEAD_LETTER`（存在死信）+ 释放租约/清 `nextRetryAt`；⑤ `nextDueAt(deliveries)` 计算聚合游标 | 提案 §5.2；F5 |
-| `servers/agent-api/src/services/notification/quiet-hours.ts` | 新增 | 纯函数：`isValidTimeZone(tz)`（`new Intl.DateTimeFormat('en-US',{timeZone:tz})` try/catch）、`isValidHhMm`、`isQuietHoursActive(quietHours, at)`（用 `Intl.DateTimeFormat(...,{hour12:false,hour,minute})` 取用户时区分量，支持 `start>end` 跨零点；文档口径：「命中」= `start<=local<end` 或跨零点 `local>=start || local<end`）、`nextQuietHoursEnd(quietHours, at)`（返回顺延目标时刻） | 提案 §5.4；PR #738 评审项 2；F8 |
-| `servers/agent-api/src/services/notification/preferences-service.ts` | 新增 | `get(userId)`：`findOne(userOwnedFilter(userId))`，无文档返回**默认值对象**（不落库）；`getOrDefaults` 对空嵌套对象做归一化（backend-rules「嵌套子文档空对象物化」陷阱）；`update(userId, input)`：校验（HH:mm、IANA、`delaySeconds` 10~600、**8 类分类必须齐全且不重复**）→ `findOneAndUpdate({userId,tenantId}, {$set:{...}}, {upsert:true,new:true})`；`isCategoryEnabled(prefs, category)`；`isSuppressedByPresence(prefs, userId)`（见 presence-service） | 提案 §5.4；F8；D5/D21 |
+| `servers/agent-api/src/services/notification/quiet-hours.ts` | 新增 | 纯函数：`isValidTimeZone(tz)`（`new Intl.DateTimeFormat('en-US',{timeZone:tz})` try/catch）、`isValidHhMm`、`isQuietHoursActive(quietHours, at)`（用 `Intl.DateTimeFormat(...,{hour12:false,hour,minute})` 取用户时区分量，支持 `start>end` 跨零点；文档口径：「命中」= `start<=local<end` 或跨零点 `local>=start 或 local<end`）、`nextQuietHoursEnd(quietHours, at)`（返回顺延目标时刻） | 提案 §5.4；PR #738 评审项 2；F8 |
+| `servers/agent-api/src/services/notification/preferences-service.ts` | 新增 | `get(userId, tenantId?)`：`tenantId` 显式优先，其次 `getWorkspaceContext()?.tenantId`，无上下文回退 `userId`（personal 租户口径）；`findOne({userId,tenantId})`，无文档返回**默认值对象**（不落库）；`getOrDefaults` 对空嵌套对象做归一化（backend-rules「嵌套子文档空对象物化」陷阱）；`update(userId, tenantId, input)`：校验（HH:mm、IANA、`delaySeconds` 10~600、**8 类分类必须齐全且不重复**）→ `findOneAndUpdate({tenantId,userId}, {$set:{...}}, {upsert:true,new:true})`，**E11000 时回读重试一次**（并发 upsert 收敛）；`isCategoryEnabled(prefs, category)`；`isSuppressedByPresence(prefs, userId)`（见 presence-service）。**Worker 侧必须显式传 `outbox.tenantId`**（无 ALS 上下文，不能依赖 `resolveTenantId(userId)` 回退） | 提案 §5.4；F8；D5/D21/D22 |
 | `servers/agent-api/src/services/notification/presence-service.ts` | 新增 | `markSseActive(userId)` / `renewSse(userId)`（`SET notification:sse:{userId} 'v' EX 60`）/ `clearSse(userId)`（最后一个用户级 SSE 连接断开时 `DEL`）；`touchActivity(userId, visible)`（visible → `SET notification:presence:{userId} 'v' EX 60`；false → `DEL`）；`isWebActive(userId)` = 两键 `EXISTS` 同时为 1（**只读 Redis，绝不读本进程 `userConnections`**） | 提案 §4.2/§5.4；PR #738 评审项 4 |
 | `servers/agent-api/src/services/notification/channel-adapter.ts` | 新增 | `interface NotificationChannelAdapter { channel: NotificationChannelKind; send(event, recipientConfig): Promise<DeliveryOutcome> }`；`recipientConfig` 判别联合（`WEB_PUSH` → subscription 文档；`WEBHOOK` → endpoint 文档） | 提案 §5.3 |
 | `servers/agent-api/src/services/notification/web-push-adapter.ts` | 新增 | `WebPushChannelAdapter`：构造注入 `sendNotification: typeof webpush.sendNotification`（默认 `webpush` 库，**测试 seam 见 D6**）；`configureVapid()` 惰性 `webpush.setVapidDetails(subject, publicKey, privateKey)`；未配置 → `SKIPPED('web-push-not-configured')`；载荷 `{eventId, category, title, body, url, todoId?, reviewId?}`（≤4KB）；`urgency` 交互类 `high` / 状态类 `normal`；`TTL` 交互类取事件窗口剩余（审批 900s / 提问 1800s）、状态类 300s；`404/410` → 删除订阅 + `SKIPPED('subscription-gone')`；成功 `DELIVERED` | 提案 §5.3；F12 |
-| `servers/agent-api/src/services/notification/webhook-security.ts` | 新增 | `assertSafeWebhookUrl(rawUrl)`：① 仅 http/https、禁 URL 内嵌凭据、主机名拒绝 `localhost`/`*.localhost`/`*.internal`；② `dns.promises.lookup(host,{all:true})` 后逐 IP 校验环回/私有/链路本地/元数据/组播/保留段；③ 返回 `{ url, addresses }` 供 `undici` 自定义 `lookup` 钩子绑定（解析-校验-连接原子化，防 DNS rebinding）。抛出带 `.code='WEBHOOK_URL_FORBIDDEN'` 的错误 | 提案 §5.5；D9 |
+| `servers/agent-api/src/services/notification/webhook-security.ts` | 新增 | `assertSafeWebhookUrl(rawUrl)`：① 仅 http/https、禁 URL 内嵌凭据、主机名拒绝 `localhost`/`*.localhost`/`*.internal`；② **精确白名单放行（仅非生产）**：`WEBHOOK_SSRF_ALLOWLIST` 为逗号分隔的 `host:port` 精确匹配（如 `127.0.0.1:18080`），仅当 `NODE_ENV !== 'production'` 时生效，命中则跳过 IP 段校验（**仍校验协议/凭据/主机名规则**，且仅该精确 `host:port` 可放行，`127.0.0.1`（80）、`127.0.0.1:其它端口`、`localhost`、私网段仍拒绝）；③ `dns.promises.lookup(host,{all:true})` 后逐 IP 校验环回/私有/链路本地/元数据/组播/保留段；④ 返回 `{ url, addresses }` 供 `undici` 自定义 `lookup` 钩子绑定（解析-校验-连接原子化，防 DNS rebinding）。抛出带 `.code='WEBHOOK_URL_FORBIDDEN'` 的错误 | 提案 §5.5；D9/D23；返工阻塞 2 |
 | `servers/agent-api/src/services/notification/webhook-adapter.ts` | 新增 | `WebhookChannelAdapter.send`：发送前**再校验** URL（D9）→ `decrypt(secretEncrypted)` → `JSON.stringify(payload)` 生成**同一份原始字节** → HMAC-SHA256 计算 `X-ZAG-Signature-256: sha256=<hex>`，附 `X-ZAG-Event`/`X-ZAG-Delivery` → `undici.fetch(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10_000),dispatcher: new Agent({connect:{lookup}})})`；2xx `DELIVERED`；3xx / 网络错误 / 超时 / 5xx / 429 `FAILED`；`410` → 停用端点 + `SKIPPED('endpoint-gone')`；4xx（非 410）/ 3xx 按契约记失败并可重试（不确定按可重试）；更新 `lastDeliveryAt/lastDeliveryStatus` | 提案 §3.2/§5.3/§5.5；D9 |
-| `servers/agent-api/src/services/notification/worker.ts` | 新增 | `NotificationWorker`：① `start()`——`XGROUP CREATE notification:dispatch notification-workers $ MKSTREAM`（忽略 `BUSYGROUP`）→ `XREADGROUP ... COUNT 50 BLOCK 5000` 循环；② `processDue()`（**可被 tick 与测试复用**，非 test-only）——`claimDue` → 逐条 `planDeliveries`（读偏好/订阅/Webhook）→ 逐 delivery 调适配器 → `settleDelivery` → `converge`；③ 30s `setInterval` 兜底扫描 `{status:'PENDING',nextRetryAt<=now}`（对齐 `interrupt-retry-scheduler` 先例，但以认领租约替代单实例约束）；④ `XAUTOCLAIM` 回收 >60s idle 的 pending 消息（多副本崩溃恢复）；⑤ 每批 1 个 span + `messaging.batch.message_count`，高频细节 `debug`；⑥ `stop()` 清定时器/断开 consumer | 提案 §3.4/§5.2；F5/F13 |
-| `servers/agent-api/src/services/notification/push-service.ts` | 新增 | `register(userId, input)`：校验 `endpoint`/`keys` 格式（非 http(s) endpoint 拒绝 `PUSH_SUBSCRIPTION_INVALID`）→ 按 `endpoint` **upsert**（`$set: {userId,tenantId,keys,expirationTime,userAgent}`；归属变更记 `logger.warn`，不撞 E11000）；`unregister(userId, endpoint)`：`deleteOne({endpoint, ...userOwnedFilter(userId)})`；`list(userId)`；`status(userId)` 返回 `{enabled, subscriptions, vapidPublicKey}`（`config.vapidPublicKey || null`）；`sendTest(userId)` 逐订阅调适配器（失败不影响返回，汇总布尔） | 提案 §3.1/§4.1；PR #738 评审项 1/5 |
+| `servers/agent-api/src/services/notification/worker.ts` | 新增 | `NotificationWorker`：① `start()`——`XGROUP CREATE notification:dispatch notification-workers $ MKSTREAM`（忽略 `BUSYGROUP`）→ `XREADGROUP ... COUNT 50 BLOCK 5000` 循环；② `processDue()`（**可被 tick 与测试复用**，非 test-only）——`claimDue` → 逐条 `planDeliveries`（读偏好时**显式传 `outbox.tenantId`**、读订阅/Webhook）→ 逐 delivery 调适配器 → `settleDelivery` → `converge`；③ 30s `setInterval` 兜底扫描 `{status:'PENDING',nextRetryAt<=now}`（对齐 `interrupt-retry-scheduler` 先例，但以认领租约替代单实例约束）；④ `XAUTOCLAIM` 回收 >60s idle 的 pending 消息（多副本崩溃恢复）；⑤ 每批 1 个 span + `messaging.batch.message_count`，高频细节 `debug`；⑥ `stop()` 清定时器/断开 consumer | 提案 §3.4/§5.2；F5/F13；D22 |
+| `servers/agent-api/src/services/notification/push-service.ts` | 新增 | `register(userId, input)`：校验 `endpoint`/`keys` 格式（非 http(s) endpoint 拒绝 `PUSH_SUBSCRIPTION_INVALID`）→ 按 `endpoint` **upsert**（`$set: {userId,tenantId,keys,expirationTime,userAgent}`；归属变更记 `logger.warn`，不撞 E11000）；`unregister(userId, endpoint)`：`deleteOne({endpoint, ...userOwnedFilter(userId)})`；`list(userId)`；`status(userId)` 返回 `{enabled, subscriptions, vapidPublicKey}`（`config.vapidPublicKey ?? null`）；`sendTest(userId)` 逐订阅调适配器（失败不影响返回，汇总布尔） | 提案 §3.1/§4.1；PR #738 评审项 1/5 |
 | `servers/agent-api/src/services/notification/webhook-service.ts` | 新增 | `list(userId)`（USER：`userOwnedFilter`；WORKSPACE：按 `getWorkspaceContext()` 可见集 `{scope:'WORKSPACE', workspaceId, tenantId}`，无上下文视为不可见）；`create/update/delete`（写前 `assertSafeWebhookUrl` + `assertWorkspaceWritable`；`WORKSPACE` 需当前工作区；secret 长度 6~128 → `encrypt()`；`update` 传 secret 即轮换）；`test(id, userId)` → 复用 adapter 单次发送并返回 `WebhookTestResult {success,statusCode,error,durationMs}`，同步更新 `lastDelivery*`；可见性/归属不命中统一 `WEBHOOK_ENDPOINT_NOT_FOUND` | 提案 §3.1/§3.7；D4 |
-| `servers/agent-api/src/services/notification/settings-service.ts` | 新增 | `getNotificationSettings(userId)` 聚合 `preferences` + `push` + `webhooks`（三分支独立降级：任一分支异常返回默认值，不拖垮整页，对齐 `settingsOverview` 范式）；`preferences` 归一化（8 类恒返回、空嵌套对象补默认） | 提案 §2.3/§5.7；F9 |
+| `servers/agent-api/src/services/notification/settings-service.ts` | 新增 | `getNotificationSettings(userId, tenantId)` 聚合 `preferences` + `push` + `webhooks`（三分支独立降级：任一分支异常返回默认值，不拖垮整页，对齐 `settingsOverview` 范式）；`tenantId` 来自 `getWorkspaceContext()?.tenantId`（无上下文回退 `userId`，D22）；`preferences` 归一化（8 类恒返回、空嵌套对象补默认） | 提案 §2.3/§5.7；F9；D22 |
 | `servers/agent-api/src/services/todo-service.ts` | 修改 | 四创建点（`createPermissionTodo` :88 / `createWorkflowInterventionTodo` :138 / `createElicitationTodo` :160 / `createHarnessLoginTodo` :191）落库成功后调 `notificationEventPublisher.enqueueTodoCreated(todo, scope)`；`scope` 由新增 `resolveSessionScope(sessionId)` 取得（`Session.findOne().select('tenantId workspaceId')`，与既有 `resolveSessionTenantId` :76 合并复用）；`createHarnessLoginTodo` 幂等 upsert 后**照常入站**（`eventId` 相同自动去重，避免首投失败后永远无法再入站）；**enqueue 在 service 内、subscriber 之外**（唯一入口，subscriber 不直连渠道） | 提案 §3.3/§5.1；F1/F2 |
 | `servers/agent-api/src/services/session-review-service.ts` | 修改 | `createForMcp`（:77-98）落库后调 `enqueueReviewRequested(review, scope)`（`review:<id>`，`category: SESSION_REVIEW_REQUESTED`，`deepLink` 带 `?review=<id>`）；`notify` SSE 链路零变更 | 提案 §3.3；F1 |
 | `servers/agent-api/src/services/session-lifecycle-subscriber.ts` | 修改 | `on('message')`（:35）解析增 `statusSeq?: number`；转发 `sessionService.notifySessionStatus` 时透传（`SessionStatusEvent` 加性字段）；新增 `notificationStatusNotifier.handleSessionStatus(parsed)` 调用（缺 `statusSeq` 由 notifier 跳过）；**既有 billing/idleEdge/queue 逻辑零变更** | 提案 §3.3；F3 |
@@ -131,7 +131,7 @@ flowchart TD
 | `servers/agent-api/src/graphql/schemas/index.ts` | 修改 | import + `typeDefs` 数组追加 `notificationTypeDefs`（:1-30） | F9 |
 | `servers/agent-api/src/graphql/resolvers/notification.ts` | 新增 | 薄 resolver：`notificationSettings` Query + 9 个 Mutation，唯一委托 `settings-service`/`push-service`/`preferences-service`/`webhook-service`/`presence-service`；未登录 `GraphQLError('Not authenticated')`；服务错误按 `{ code }` 映射 `GraphQLError(extensions.code)`（`BAD_USER_INPUT`/`WEBHOOK_URL_FORBIDDEN`/`WEBHOOK_ENDPOINT_NOT_FOUND`/`WEBHOOK_WRITE_FORBIDDEN`/`PUSH_SUBSCRIPTION_INVALID`） | 提案 §3.6；F10 |
 | `servers/agent-api/src/graphql/resolvers/index.ts` | 修改 | import + `Query`/`Mutation` spread 追加；**不新增类型级 resolver**（`PushStatus` 等由 service 直出，规避 :85-87 登记陷阱） | F10 |
-| `servers/agent-api/src/config/index.ts` | 修改 | 增 `vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? ''`、`vapidPrivateKey: process.env.VAPID_PRIVATE_KEY ?? ''`、`vapidSubject: process.env.VAPID_SUBJECT || 'mailto:notifications@localhost'`（缺省钥匙串 → 推送降级，不阻塞启动） | 提案 §4.2；F14 |
+| `servers/agent-api/src/config/index.ts` | 修改 | 增 `vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? ''`、`vapidPrivateKey: process.env.VAPID_PRIVATE_KEY ?? ''`、`vapidSubject`（`VAPID_SUBJECT` 缺省回退 `mailto:notifications@localhost`）（缺省钥匙串 → 推送降级，不阻塞启动） | 提案 §4.2；F14 |
 | `servers/agent-api/src/index.ts` | 修改 | ① import `./migrations/037-notification-collections`（:27-66 区）+ `runMigrations([...])`（:212-253）追加；② Redis gate 内 `notificationWorker.start()`（:299-357 区，置于 `sessionLifecycleSubscriber.start()` 之后）；③ `notificationEventPublisher` 无启动动作（按需调用） | F13 |
 | `servers/agent-api/package.json` + `pnpm-lock.yaml` | 修改 | 依赖新增 `web-push`（^3.6.x）+ devDep `@types/web-push`；lock 同步（`pnpm install`） | 提案 §6.2；F12 |
 | 测试（先红后绿，§4.1） | 新增/修改 | `services/notification/*.test.ts`（新增：publisher/status-notifier/outbox-service/quiet-hours/preferences/presence/web-push-adapter/webhook-security/webhook-adapter/worker/push-service/webhook-service/settings-service）、`services/todo-service.test.ts`（修改：四创建点入站、异常不影响返回）、`services/session-review-service.test.ts`（修改）、`services/session-lifecycle-subscriber.test.ts`（修改：statusSeq 透传/缺失跳过）、`services/session-sse.test.ts`（修改：presence 键写入/续约/清理）、`services/session.test.ts`（修改：statusSeq 事件字段）、`migrations/037-notification-collections.test.ts`（新增）、`graphql/resolvers/notification.test.ts`（新增）、`graphql/schemas/notification.test.ts`（Phase 0 已建） | TDD §4.1 |
@@ -183,24 +183,24 @@ flowchart TD
 
 | 项 | 内容 |
 |---|---|
-| 迁移 | **唯一迁移** `037-notification-collections.ts`：`ensureIndex` 幂等创建 4 集合 7 索引（含 2 个 unique + 1 个 TTL），无回填（新集合）。§6 给执行顺序 |
+| 迁移 | **唯一迁移** `037-notification-collections.ts`：`ensureIndex` 幂等创建 4 集合 **9 个索引**（含 3 个 unique + 1 个 TTL），无回填（新集合）。`notificationpreferences` 唯一键为复合 `{tenantId,userId}`（D22）。§6 给执行顺序 |
 | 依赖安装 | `servers/agent-api` 增 `web-push` + `@types/web-push`（`pnpm install` 更新 `pnpm-lock.yaml`）；无新服务/端口 |
-| Aspire | `aspire/AgentGear.AppHost/AppHost.cs`：新增 3 个参数 `vapid-public-key` / `vapid-private-key` / `vapid-subject`（`AddParameter(..., secret: true, value: ...)`，公钥/私钥缺省空串 → 推送降级），在 agent-api `.WithEnvironment(...)`（:150-166 区）注入三变量；`aspire publish -o aspire/manifest` 重新生成 `docker-compose.yaml` 的 env 段（如该产物入库） |
-| 日志 | `component` 取 `notification-outbox` / `notification-worker` / `notification-push` / `notification-webhook`；投递生命周期 `info`（一次投递至多一条，含 `eventId`/`channel`/`attempts`/`durationMs`）；高频细节 `debug`；失败 `logger.error({err,eventId,channel})`；**签名头 / secret / VAPID 私钥 / Authorization 零日志**（`contracts/observability.md` §6.1 `REDACT_PATHS`） |
+| Aspire | `aspire/AgentGear.AppHost/AppHost.cs`：新增 4 个参数 `vapid-public-key` / `vapid-private-key` / `vapid-subject` / `webhook-ssrf-allowlist`（公钥/私钥缺省空串 → 推送降级；allowlist 缺省空 → 全量 SSRF 拦截），在 agent-api `.WithEnvironment(...)`（:150-166 区）注入；本地/CI 需将 `127.0.0.1:18080,127.0.0.1:18081` 写入 `WEBHOOK_SSRF_ALLOWLIST` 以便 fake 接收方联调；`aspire publish -o aspire/manifest` 重新生成 `docker-compose.yaml` 的 env 段（如该产物入库） |
+| 日志 | `component` 取 `notification-outbox` / `notification-worker` / `notification-push` / `notification-webhook`；投递生命周期 `info`（一次投递至多一条，含 `eventId`/`channel`/`attempts`/`durationMs`）；高频细节 `debug`；失败 `logger.error({err,eventId,channel})`；**签名头 / secret / VAPID 私钥 / Authorization 零日志**（`contracts/observability.md` §6.1 `REDACT_PATHS`）；**allowlist 生效时记 `logger.warn({host,port})` 一次启动告警**（生产恒不生效，`NODE_ENV==='production'` 直接忽略该 env） |
 | 链路 | `enqueue` 开 span 并把 `traceparent` 写入 Stream 消息（`publishJson` 口径）；Worker 每批 1 span + `messaging.batch.message_count`；Webhook 外发由 undici 自动埋点承接 |
 | 指标 | 入站事件数（按 eventType/category）、投递成功/失败/跳过/死信计数、投递延迟（`occurredAt → deliveredAt`）、重试次数分布、Stream 消费 lag、Webhook 端点最近结果（面板已暴露 `lastDelivery*`） |
-| 环境变量 | 新增 3 个（详见 §7.4）；无其它运行期开关（退避/租约/TTL/批次/窗口全取代码常量，D16） |
+| 环境变量 | 新增 4 个（3 VAPID + 1 SSRF allowlist，详见 §7.4）；其余阈值全取代码常量（D16） |
 | 部署 | 无新增容器/K8s 资源；`deploy/k8s` 零变更（仅 cloud-controller）；发布顺序见 §7.1 |
 
 ### 3.5 qa（测试）
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `tests/api/src/agent-api/notification-support.ts` | 新增 | 测试基建：fake Webhook 接收方（`node:http` 起 127.0.0.1 随机端口，记录原始 body/headers，可配置响应码/延迟/302 跳转/410）、fake Push 接收方（HTTP endpoint，可配置 201/410/500）、HMAC 验签 helper、`seedTodo`/`seedOutbox`/`seedWebhook`/`seedSubscription`/`seedPreferences` Mongo 直写 helper、`setDue(outboxId)` 时间控制 helper、`watchRedis` 复用 `session-experience-support.ts:402-445` | api-spec §2.3 |
+| `tests/api/src/agent-api/notification-support.ts` | 新增 | 测试基建：fake Webhook 接收方（`node:http` 监听 127.0.0.1 **固定端口 18080/18081**，与 `WEBHOOK_SSRF_ALLOWLIST` 精确匹配；记录原始 body/headers，可配置响应码/延迟/302 跳转/410）、fake Push 接收方（HTTP endpoint，可配置 201/410/500）、HMAC 验签 helper、`seedTodo`/`seedOutbox`/`seedWebhook`/`seedSubscription`/`seedPreferences` Mongo 直写 helper、`setDue(outboxId)` 时间控制 helper、**`readStreamEntries('notification:dispatch', { fromId })`（`XREVRANGE` 取末条 id 后 `XRANGE` 读取并按 id 去重，Stream 专用）**、`watchRedis` 仅用于 Pub/Sub（`session:status`，复用 `session-experience-support.ts:402-445`） | api-spec §2.3；返工阻塞 3 |
 | `tests/api/src/agent-api/notification-outbox.test.ts` | 新增 | API-NT1~9（入站三事件、幂等、statusSeq 缺失跳过、失败分类、退避/死信、租约、索引落地），细则见独立 spec | 提案 §9 |
 | `tests/api/src/agent-api/notification-channels.test.ts` | 新增 | API-NT10~19（Push 注册/迁移/发送/410 清理；Webhook 签名脱敏/410 停用/SSRF/3xx/测试事件/工作区可见性） | 提案 §9 |
 | `tests/api/src/agent-api/notification-settings.test.ts` | 新增 | API-NT20~28（默认值/校验矩阵/事件开关/免打扰/在线抑制/消解/隔离/presence/零回归） | 提案 §9 |
-| `tests/e2e/src/notification-push.spec.ts` | 新增 | E2E-NT1（`isolated`）：设置页「通知」分类 → 推送降级态（本地无 VAPID → 禁用 + 提示）→ 新建 Webhook（fake 接收方）→ 发送测试事件验签成功 → 删除；外加 `manifest.webmanifest` / `sw.js` / 三尺寸图标 200 与 `navigator.serviceWorker` 注册成功断言。共 ≤1 条（`@smoke` 不扩充） | frontend-testing-architecture §6；提案 §9 |
+| `tests/e2e/src/notification-push.spec.ts` | 新增 | E2E-NT1（`isolated`）：设置页「通知」分类 → 推送降级态（本地无 VAPID → 禁用 + 提示）→ 新建 Webhook（fake 接收方固定端口已在 `WEBHOOK_SSRF_ALLOWLIST` 放行）→ 发送测试事件验签成功 → 删除；外加 `manifest.webmanifest` / `sw.js` / 三尺寸图标 200 与 `navigator.serviceWorker` 注册成功断言。共 ≤1 条（`@smoke` 不扩充） | frontend-testing-architecture §6；提案 §9；D23 |
 | 既有套件 | 回归 | `tests/api` 全量 + `servers/{agent-api,controller-api}` 单测 + `apps/agent-web` unit/browser 全绿（重点：`permission.test.ts`/`elicitation.test.ts`/`harness-login.test.ts`/`session-review.test.ts`/`session.test.ts` SSE 与待办链路零回归） | PRD §4.3 |
 
 > API 集成用例的**可独立执行**细则（范围/环境/数据准备/断言/失败判定）见独立交付物 [[20261209-feat-notification-outbox-api-spec.md]]。
@@ -214,7 +214,7 @@ flowchart TD
 - **红（先写测试）落点**：
   - 契约双写守卫（`schemas/notification.test.ts` T-NTSEQ1）→ Phase 0 先红（gen schema 未建即红）。
   - controller-api（T-NTC1）→ Phase 1 先红：并发 `$inc` 无重号、文档缺失返回 null、`removed` 先取 seq 再删、两处 `publishStatus` 载荷含 `statusSeq`。
-  - 模型与迁移（T-NTM1~4）→ Phase 2 先红：四模型字段/索引/默认值；`tenant-isolation.test.ts` 30 集合一一对应；迁移 037 `listIndexes` 断言（unique/TTL）。
+  - 模型与迁移（T-NTM1~4）→ Phase 2 先红：四模型字段/索引/默认值；`notificationpreferences` **复合唯一 `{tenantId,userId}`**；`tenant-isolation.test.ts` 30 集合一一对应；迁移 037 `listIndexes` 断言（3 unique/TTL）。
   - 底座服务（T-NTS1~8）→ Phase 2 先红：`eventId` 确定性拼装、撞唯一索引回读忽略、缺 `statusSeq` 跳过、状态分类（完成/失败/断连/主动停止不入站）、退避表与死信、聚合状态收敛、租约并发、`enqueue` 异常吞掉（主流程零影响）。
   - Worker/Stream（T-NTW1~3）→ Phase 2 先红：`XGROUP` 幂等（BUSYGROUP）、批次处理后 `XACK`、tick 兜底扫描、`XAUTOCLAIM` 回收。
   - 渠道适配器（T-NTP1~3 / T-NTH1~5）→ Phase 2 先红：Push 载荷/TTL/urgency、VAPID 未配置 `SKIPPED`、`404/410` 清理、endpoint 归属迁移；Webhook 签名逐字节、头字段、3xx 不跟随、410 停用、SSRF 六类地址与 DNS 绑定、secret 轮换。
@@ -244,7 +244,7 @@ flowchart TD
 |---|---|---|---|
 | 契约双写 | T-NTSEQ1 | schema 双写守卫 | 契约↔`schemas/notification.ts` 双向同现（5 枚举、10 类型、8 input、Query+9 Mutation、`vapidPublicKey`/`timezone`）；Mongoose 枚举三方比对；**先红** |
 | 单测（controller-api） | T-NTC1 | statusSeq 源头 | 并发 10 次 `nextStatusSeq` 得 1..10 无重号；文档缺失返回 null；`publishStatus` 载荷含 `statusSeq`；`removed` 先取后删；`ended`（CONTROLLER_OFFLINE）含 seq |
-| 单测（模型/迁移） | T-NTM1~4 | 四聚合与索引 | 字段/默认值/枚举逐字；`eventId`/`userId`(prefs)/`endpoint` 唯一索引；TTL 30 天；`tenant-isolation.test.ts` 30 集合且 filter 注入 `tenantId` |
+| 单测（模型/迁移） | T-NTM1~4 | 四聚合与索引 | 字段/默认值/枚举逐字；`eventId`/`{tenantId,userId}`(prefs)/`endpoint` 唯一索引；TTL 30 天；`tenant-isolation.test.ts` 30 集合且 filter 注入 `tenantId`；跨租户同用户偏好双文档不撞 E11000 |
 | 单测（底座） | T-NTS1 | 入站装配与脱敏 | `eventId` = `todo:<id>`/`review:<id>`/`session:<id>:<status>:<seq>`；payload 仅摘要+深链+引用 id（无 code/密钥/对话）；deepLink 基址 = `config.frontendUrl` |
 | 单测 | T-NTS2 | 幂等与旁路 | 同 `eventId` 重复入站单文档；`create` 异常/E11000 回读；`XADD` 失败仅 warn；`enqueue` 任意异常不抛（主流程零影响） |
 | 单测 | T-NTS3 | 状态分类与缺失跳过 | `idling+promptCompleted` → COMPLETED；`disconnected` → DISCONNECTED；`ended+error` → FAILED；`ended` 无 error / `removed` / `running` 不入站；缺 `statusSeq` 跳过 + warn |
@@ -255,7 +255,7 @@ flowchart TD
 | 单测 | T-NTS8 | 租约与设置默认值 | 租约期内同单不可二次认领；过期可重认领；`getNotificationSettings` 无文档返回 8 类全开 + 默认免打扰/抑制且**不落库**；空嵌套对象归一化 |
 | 单测（Worker） | T-NTW1~3 | Stream 消费与兜底 | `XGROUP CREATE MKSTREAM` 幂等（BUSYGROUP 忽略）；`processDue` 批处理后 `XACK`；tick 扫描 `{PENDING,nextRetryAt<=now}` 补投；`XAUTOCLAIM` 回收 idle >60s |
 | 单测（Push） | T-NTP1~3 | 推送适配器 | 载荷 ≤4KB 且 `urgency`/`TTL` 按类别；VAPID 未配置 → `SKIPPED('web-push-not-configured')`；404/410 → 删订阅 + `SKIPPED`（不计失败不重试）；endpoint 归属迁移（A→B 覆盖、A 注销 no-op） |
-| 单测（Webhook） | T-NTH1~5 | 签名与安全 | HMAC 覆盖原始字节（改一字节即验签失败）；三头逐字；3xx 不跟随记失败；410 停用端点；SSRF 六类地址 + `localhost`/内嵌凭据 + DNS 绑定（rebinding 场景连接已校验 IP）；secret 6~128 校验与轮换 |
+| 单测（Webhook） | T-NTH1~5 | 签名与安全 | HMAC 覆盖原始字节（改一字节即验签失败）；三头逐字；3xx 不跟随记失败；410 停用端点；SSRF 六类地址 + `localhost`/内嵌凭据 + DNS 绑定（rebinding 场景连接已校验 IP）；**`WEBHOOK_SSRF_ALLOWLIST` 精确 `host:port` 命中放行、同主机其它端口/默认端口仍拒绝、`NODE_ENV==='production'` 恒忽略**；secret 6~128 校验与轮换 |
 | 单测（GraphQL） | T-NTG1~4 | resolver 薄层 | 未登录 `Not authenticated`；错误码 `BAD_USER_INPUT`/`WEBHOOK_URL_FORBIDDEN`/`WEBHOOK_ENDPOINT_NOT_FOUND`/`WEBHOOK_WRITE_FORBIDDEN`/`PUSH_SUBSCRIPTION_INVALID` 逐字；`resolvers/index.ts` 无新增类型级 resolver；三分支降级 |
 | 单测（挂点） | T-NTE1~2 | 事件源与 presence | 四创建点均入站（harness 幂等 upsert 亦入站且去重）；`createForMcp` 入站；`session:status` notifier 接入且既有 billing/idleEdge 零变更；SSE 建连 SET/心跳续约/最后断开 DEL，事件帧序列不变 |
 | 前端（unit） | T-NTF1~5 | PWA 与设置 | `registerServiceWorker` 失败静默；`urlBase64ToUint8Array`；推送降级（`vapidPublicKey=null` 禁用 + 文案）；8 类全量提交 + HH:mm/IANA/delay 校验；输入不被重拉覆盖；Webhook 删除二次确认与测试结果反馈 |
@@ -271,7 +271,7 @@ flowchart TD
 | 集合.字段 | 归属服务 | 现状 | 本计划口径 | 迁移 |
 |---|---|---|---|---|
 | `notificationoutbox`（全新） | agent-api 唯一写方（controller-api / agent-gear 不读不写） | 不存在 | 提案 §4.1 全字段 + `deliveries[]` 子记录；索引 `eventId` unique、`{userId,createdAt}`、`{status,nextRetryAt}`；TTL 30 天；无用户查询面 | **迁移 037** `ensureIndex` 幂等创建（无回填） |
-| `notificationpreferences`（全新） | agent-api 唯一写方 | 不存在 | `userId` unique + `tenantId`；8 类开关默认全开；`quietHours{enabled,startTime,endTime,timezone}`；`webActiveSuppression{mode,delaySeconds}` | 迁移 037 |
+| `notificationpreferences`（全新） | agent-api 唯一写方 | 不存在 | **复合唯一 `{tenantId:1,userId:1}`**（`uniq_notification_preferences_tenant_user`，偏好按租户隔离；不设单独 `userId` 唯一）；8 类开关默认全开；`quietHours{enabled,startTime,endTime,timezone}`；`webActiveSuppression{mode,delaySeconds}` | 迁移 037；D22 |
 | `pushsubscriptions`（全新） | agent-api 唯一写方 | 不存在 | `endpoint` unique + `userId` index + `tenantId` + `keys{p256dh,auth}` + `expirationTime`/`userAgent`/`lastUsedAt` | 迁移 037 |
 | `webhookendpoints`（全新） | agent-api 唯一写方 | 不存在 | `scope`/`userId`/`workspaceId`(可空)/`tenantId`/`name`/`url`/`secretEncrypted`/`eventCategories`/`enabled`/`lastDelivery*`；索引 `{scope,userId}`、`{scope,workspaceId}` | 迁移 037 |
 | `sessions.statusSeq` | controller-api 分配（唯一写方）；agent-api 只读镜像 | 不存在 | `Number` 默认 0，会话内单调；仅 `session:status` 信封携带 | 无（schema 增量，Mongo 无迁移） |
@@ -280,7 +280,7 @@ flowchart TD
 **迁移执行顺序**：
 
 1. `Session.statusSeq`（controller-api + agent-api 镜像）与 `contracts/` 落文件（Phase 0/1）。
-2. 四聚合模型落地（agent-api 单服务）→ **迁移 037**（`ensureIndex` 幂等；新集合 `autoIndex` 开/关均安全；无回滚脚本——新集合留库无害；索引无需 drop）。
+2. 四聚合模型落地（agent-api 单服务）→ **迁移 037**（`ensureIndex` 幂等；`notificationpreferences` 建复合唯一 `{tenantId,userId}`；新集合 `autoIndex` 开/关均安全；无回滚脚本——新集合留库无害；索引无需 drop）。
 3. `TENANT_ID_COLLECTIONS` 追加 4 项 + `tenant-isolation.test.ts` 计数改 30（存量环境不重跑 013，新集合创建即带 `tenantId`）。
 4. 底座服务/Worker/适配器（Phase 2）→ GraphQL 与挂点（Phase 3）→ 前端（Phase 4）。
 5. 迁移编号注意：`origin/main` 现最大为 **036**（`036-session-checkpoints.ts`），本迁移定 **037**；若合入顺序变化导致 037 被占用，落地时按迁移目录最大编号 +1 重排并同步 `component` 命名与 `index.ts` 导入/数组登记（F6）。
@@ -325,11 +325,12 @@ flowchart TD
 | `VAPID_PUBLIC_KEY` | agent-api | **新增** | 空串 | Web Push VAPID 公钥（base64url）；空 → `PushStatus.vapidPublicKey=null`，前端禁用推送并降级提示 |
 | `VAPID_PRIVATE_KEY` | agent-api | **新增** | 空串 | VAPID 私钥（仅服务端；禁止入日志/镜像层） |
 | `VAPID_SUBJECT` | agent-api | **新增** | `mailto:notifications@localhost` | VAPID `sub`（`mailto:` 或 https URL），须与推送服务登记一致 |
+| `WEBHOOK_SSRF_ALLOWLIST` | agent-api | **新增** | 空串 | 逗号分隔精确 `host:port`（如 `127.0.0.1:18080`），**仅 `NODE_ENV !== 'production'` 生效**；仅用于本地/CI fake 接收方联调，命中仍受协议/凭据/主机名规则约束；生产环境恒忽略并记一次 warn（D23） |
 | `PUBLIC_BASE_URL` / `FRONTEND_URL` | agent-api | 复用 | 见 config | 深链基址取 `FRONTEND_URL`（`config.frontendUrl`）；`PUBLIC_BASE_URL` 仍为 API 基址 |
 | `CREDENTIAL_ENCRYPTION_KEY` | agent-api | 复用 | 全零占位（dev） | Webhook secret AES-256-GCM 加密；生产必须显式配置 |
 | `MONGODB_URI` / `REDIS_URI` | agent-api | 复用 | 本地默认 | 四集合持久化 / `notification:dispatch` Stream / `notification:presence:*` / `notification:sse:*` |
 | `OTEL_*` / `LOG_LEVEL` | 全部 | 复用 | — | 可观测性导出与日志级别（未设 OTLP endpoint 零外发） |
-| — | — | 无其它新增 | — | 退避 1s/5s/30s/2min、租约 60s、tick 30s、批次 ≤50、TTL 30 天、抑制 10~600s、窗口 15/30/5min 均为代码常量（D16） |
+| — | — | 其余无新增 | — | 退避 1s/5s/30s/2min、租约 60s、tick 30s、批次 ≤50、TTL 30 天、抑制 10~600s、窗口 15/30/5min 均为代码常量（D16） |
 
 ## 8. 代码事实核对（F）与计划期裁决（D）
 
@@ -368,27 +369,29 @@ flowchart TD
 | D2 | `statusSeq` **持久化在 `Session` 文档**（controller-api schema `$inc` 原子自增，agent-api 只读镜像），**不用 Redis INCR**；`removed` 先取后删；缺 `statusSeq` 跳过入站；`ended` 无 error（用户主动停止/归档）**不入站** | F3/F4；Redis 重启/清库会让序号回绕并击穿 `eventId` 唯一索引（历史事件 30 天内仍可撞）；Mongo `$inc` 持久单调；「用户自己的操作不需要推送」是 PRD 体验口径 |
 | D3 | 事件挂点唯一位置：`TodoService` 四创建点（service 内、subscriber 之外）+ `SessionReviewService.createForMcp` + `session-lifecycle-subscriber` 的 status notifier；subscriber 保持只推 SSE | F1；提案 §5.1「严禁业务订阅器直连外部渠道」；service 内挂载天然覆盖所有调用方（含 workflow orchestrator 直调 `createWorkflowInterventionTodo`） |
 | D4 | **WebhookEndpoint 只挂 `applyTenantScope`**（`userId` = 创建者，恒写），不挂 `applyWorkspaceScope`；工作区级可见性/写权限由 `webhook-service` 显式按 `getWorkspaceContext()` 可见集 + `assertWorkspaceWritable` 判定 | F8：`applyWorkspaceScope` 对所有查询注入 `workspaceId∈可见集`，混合 scope 集合会把 USER 级（`workspaceId=null`）行全部隐藏；`knowledgebases` 已有「不挂插件、服务层显式判定」先例；跨租户仍由 workspaceId 全局唯一 + 可见集约束兜底 |
-| D5 | 用户级三集合（outbox / preferences / push）一律用 `userOwnedFilter(userId)`，**禁止 `actorFilter`**（有工作区上下文时返回 `{}`，未挂 workspace 插件的集合会退化为无过滤） | F8；`session-review.ts` 同款先例与注释（「禁止仅按 tenantId 过滤」） |
-| D6 | Web Push 传输 seam：`WebPushChannelAdapter` 构造注入 `sendNotification`（默认 `webpush.sendNotification`）；API 测试以 127.0.0.1 fake HTTP 接收方验证**真实 web-push 加密链路与响应分类**（不引入 test-only env / 不 mock 掉加密） | F12；避免「mock 掉加密后假绿」；404/410/500 分类必须由真实 HTTP 响应驱动 |
+| D5 | 用户级三集合（outbox / preferences / push）一律用 `userOwnedFilter(userId)` 或**显式 `{userId, tenantId}`** 过滤，**禁止 `actorFilter`**（有工作区上下文时返回 `{}`，未挂 workspace 插件的集合会退化为无过滤）；`preferences-service` 的 `tenantId` 由调用方显式传入（GraphQL 取 `getWorkspaceContext()?.tenantId`，Worker 取 `outbox.tenantId`），无上下文时回退 `userId`（personal 租户口径） | F8；`session-review.ts` 同款先例与注释（「禁止仅按 tenantId 过滤」）；D22 |
+| D6 | Web Push 传输 seam：`WebPushChannelAdapter` 构造注入 `sendNotification`（默认 `webpush.sendNotification`）；API 测试以 127.0.0.1 fake HTTP 接收方验证**真实 web-push 加密链路与响应分类**（不 mock 加密；仅经 `WEBHOOK_SSRF_ALLOWLIST` 放行 Webhook 接收方，Push endpoint 不走 SSRF 校验） | F12；避免「mock 掉加密后假绿」；404/410/500 分类必须由真实 HTTP 响应驱动 |
 | D7 | 深链**复用既有前端语义**，不新增 `?focus=`：交互类（权限/提问/Harness 登录）`/sessions/:id#interaction-<requestId>`；评审 `/sessions/:id?review=<reviewId>`；工作流人工介入 `/workflows/<instanceId>`；会话状态 `/sessions/:id` | F16：`SessionPageRoute` 按 pathname 重挂载，新增 query 参数需额外消费逻辑；既有 hash/`?review=` 已被 `SessionView` 正确处理，零前端改动、零回归风险 |
 | D8 | `deepLink` 基址取 `config.frontendUrl`（**不是** `publicBaseUrl`，后者是 agent-api API 地址）；通知标题/摘要为定长中文短语 + 会话标题（截断 80 字符），**不含对话内容/工具入参原文**（权限类只写工具名） | F14；API 基址拼前端路由会 404；隐私面最小化（提案 §7.2） |
-| D9 | SSRF 采用 `undici.Agent` 自定义 `lookup` 钩子绑定已校验 IP（解析-校验-连接原子化）+ `redirect:'manual'`；写入期与每次发送前**双重校验**；发送期拦截按 `FAILED`（可重试），持续命中由退避收敛至死信（不立即终态，允许用户修好地址后恢复） | 提案 §5.5；不确定按可重试（失败分类不对称原则）；防止「配置修好后永远不恢复」 |
+| D9 | SSRF 采用 `undici.Agent` 自定义 `lookup` 钩子绑定已校验 IP（解析-校验-连接原子化）+ `redirect:'manual'`；写入期与每次发送前**双重校验**；**测试/开发放行仅经 `WEBHOOK_SSRF_ALLOWLIST` 精确 `host:port` 白名单（默认空、`NODE_ENV==='production'` 恒忽略）**，命中仅跳过 IP 段校验、协议/凭据/主机名规则仍生效（`127.0.0.1` 默认端口与其它端口仍拒绝）；发送期拦截按 `FAILED`（可重试），持续命中由退避收敛至死信（不立即终态，允许用户修好地址后恢复） | 提案 §5.5；返工阻塞 2；不确定按可重试（失败分类不对称原则）；防止「配置修好后永远不恢复」 |
 | D10 | presence 双键写入职责：`notification:sse:{userId}` 由 `session-sse.addUserConnection` SET/心跳续约/最后断开 DEL；`notification:presence:{userId}` 仅由前端 `touchNotificationActivity` 写入；抑制判定只 `EXISTS` 两键 | F17/F18；PR #738 评审项 4；Worker 可能在任意 Pod，读本进程 `userConnections` 会误判 |
 | D11 | 免打扰时效窗口：优先用 `TodoItem.expiresAt`（存在时，审批/提问已带）；无 `expiresAt`（状态类/工作流介入）用 `occurredAt + 5min`；命中免打扰则 `nextRetryAt = nextQuietHoursEnd()`，出时段投递前复查「消解 + 窗口」 | 提案 §5.4；与既有 15/30 分钟交互超时对齐，避免「免打扰补发已过期事件」 |
 | D12 | Worker 消费：`XGROUP CREATE ... MKSTREAM` 幂等（忽略 `BUSYGROUP`）、`XREADGROUP COUNT 50 BLOCK 5000`、处理完 `XACK`、`XAUTOCLAIM` 回收 idle >60s；**Stream 仅唤醒**，30s tick 以 Mongo `nextRetryAt` 为事实源兜底 | F5；提案 §3.4；Redis Stream 为全仓首次使用，需显式建档与僵尸消息回收 |
-| D13 | 迁移定 **037**（`origin/main` 已含 036）；7 索引一次建齐（含 2 unique + 1 TTL）；无回填；`TENANT_ID_COLLECTIONS` 追加 4 项但**存量环境不重跑 013**（新集合创建即写 `tenantId`），追加只为新环境与断言一致 | F6/F7 |
+| D13 | 迁移定 **037**（`origin/main` 已含 036）；**9 索引**一次建齐（含 3 unique + 1 TTL）；无回填；`TENANT_ID_COLLECTIONS` 追加 4 项但**存量环境不重跑 013**（新集合创建即写 `tenantId`），追加只为新环境与断言一致 | F6/F7 |
 | D14 | 投递状态与原因：`deliveries[].status` 五态（`PENDING/DELIVERED/FAILED/SKIPPED/DEAD_LETTER`），`SKIPPED` 复用 `lastError` 存原因常量（不新增 `reason` 字段，避免与提案 schema 漂移；原因常量集中在 `types.ts`） | 提案 §4.1 字段表无 `reason`；面板不展示原因，日志/测试需要可读原因 |
 | D15 | 设置入口为**独立第 8 分类 `notifications`**（不复用 `account` 锚点），`NOTIFICATION_SETTINGS` 独立查询**不并入 `SETTINGS_OVERVIEW`** | F11；通知面板有 Webhook 弹窗/写操作，并入聚合会让设置页首屏被写路径与体积拖慢；独立分支天然可按需 refetch |
-| D16 | 全部阈值取代码常量（退避 1/5/30/120s、租约 60s、tick 30s、批次 50、TTL 30 天、抑制 10~600s、窗口 15/30/5min、推送 TTL/urgency），**零新增开关**（仅 3 个 VAPID env） | 同仓先例（#721 D15）；避免配置面膨胀 |
+| D16 | 业务阈值全部取代码常量（退避 1/5/30/120s、租约 60s、tick 30s、批次 50、TTL 30 天、抑制 10~600s、窗口 15/30/5min、推送 TTL/urgency）；**运行期开关仅 4 个 env**（3 VAPID + `WEBHOOK_SSRF_ALLOWLIST`，后者仅非生产生效且精确 `host:port`） | 同仓先例（#721 D15）；allowlist 为联调/集成测试必需的最小放行面，生产恒不生效 |
 | D17 | PWA 图标提交 **PNG 192/512/maskable-512 + apple-touch-icon 180**（设计导出，二进制入库）；SW 不做 fetch 缓存劫持、`skipWaiting`+`clients.claim`；注册在 `load` 后且失败静默 | 提案 §5.6；iOS Safari 不支持 SVG `apple-touch-icon`；缓存劫持会与 Vite 指纹产物冲突；通知能力不得影响页面可用性 |
 | D18 | `enqueue` 顺序：先 `create` Outbox（撞 E11000 回读忽略），再 `XADD`；`XADD` 失败只 `warn`（不抛、不回滚 Outbox）；整函数 try/catch 兜底 | 提案 §5.1；Mongo 为事实源，Stream 丢失由 tick 兜底；业务侧绝不感知 |
 | D19 | Webhook 签名与发送使用**同一份 `Buffer`**（`JSON.stringify` 一次 → 签名 → body 原样发送），不二次序列化 | 提案 §3.2「签名覆盖原始请求体字节」；二次序列化会因键序/空格导致验签失败 |
 | D20 | 计划期不修改提案与 PRD 设计；**代码事实与提案冲突项仅两处**：① 提案 §6.2「依赖既有 `session-sse.ts` 用户连接表」与 D10/提案 §4.2 双键口径不一致 → 以提案 §4.2 与评审结论为准（不读内存表）；② 提案 §3.5/§5.6 的 `?focus=` 推送路由 → 以 D7 复用既有 hash/query 为准（产品语义不变：点击直达并聚焦卡片）。两处属实现口径细化，不回退方案，随本计划记录 | 避免方案与实现单源漂移；两处均不改变对外契约与用户可见行为 |
 | D21 | `NotificationPreferencesInput.categories` 按**全量覆盖**语义强校验：必须恰好覆盖 8 类且无重复，缺项/重复/未知类别一律 `BAD_USER_INPUT`；读侧无文档返回默认值（不落库），缺失嵌套对象归一化 | 契约注释「全量覆盖」+ PRD「逐项开关」；避免半量提交导致「未提交类别静默关闭/保留」两种歧义；读不落库避免 GET 产生写放大 |
+| D22 | `notificationpreferences` 唯一键改 **复合 `{tenantId:1,userId:1}`**（`uniq_notification_preferences_tenant_user`），不设单独 `{userId}` 唯一；读写均带 `tenantId`（Worker 显式取 `outbox.tenantId`），upsert 撞 E11000 时回读重试一次 | 返工阻塞 1：同用户跨个人/团队租户保存偏好时，`{userId}` 唯一会因 upsert 过滤不到另一租户文档而插入并抛 E11000（`commit-settings-service.real.test.ts:150` 同款教训）；偏好按租户隔离也与 `API-NT26` 断言一致 |
+| D23 | SSRF 放行机制：新增 `WEBHOOK_SSRF_ALLOWLIST`（逗号分隔精确 `host:port`，默认空，`NODE_ENV==='production'` 恒忽略）；测试 fake Webhook 接收方绑定**固定端口 18080/18081**，由 Aspire 参数注入白名单；`API-NT16` 明确「`127.0.0.1:18080` 允许 vs `127.0.0.1`（80）/其它端口仍 `WEBHOOK_URL_FORBIDDEN`」 | 返工阻塞 2：无放行机制则所有 Webhook 集成用例与 E2E 均被 SSRF 拦截；固定端口解决「服务先启动、测试后随机选端口」无法注入 env 的时序问题 |
 
-### 8.3 PR #738 复审意见落实（Approved）
+### 8.3 PR #738 评审意见落实（两轮）
 
-> 复审结论 **Approved**（2026-12-09），无修改要求；下列 5 项为此前轮次已闭环的评审项，本计划按其修订后口径拆解，逐项落点如下（用于下游实现与验收核对）：
+**第一轮（2026-12-09，Approved）**：下列 5 项为此前轮次已闭环的评审项，本计划按其修订后口径拆解，逐项落点如下（用于下游实现与验收核对）：
 
 | 评审项（已闭环） | 方案修订口径 | 本计划落点 |
 |---|---|---|
@@ -397,6 +400,16 @@ flowchart TD
 | 3. `session.status` 幂等键跨副本不稳定 | 改由发布源头 controller-api 下发会话内单调 `statusSeq`，缺字段跳过入站（宁漏勿重） | §3.2 controller-api（`session-status-seq.ts` + 两处 publishStatus）+ `status-notifier`；D2；API-NT3；T-NTC1/T-NTS3 |
 | 4. Web 活跃抑制依赖本进程连接表 | 收敛为双 Redis 键（`notification:presence` + `notification:sse`），跨副本无状态一致 | §3.2 `presence-service` + `session-sse` 键写入；§3.3 `useNotificationPresence`；D10；API-NT24/27；T-NTE |
 | 5. `endpoint` 跨账号归属迁移未明确 | 按 `endpoint` upsert 覆盖归属当前用户并 `logger.warn`，不撞 E11000 | §3.2 `push-service.register`；D5；API-NT11；T-NTP3 |
+
+**返工轮（2026-12-10，Request Changes）**：3 项阻塞 + 2 项 minor 的逐条落实：
+
+| 意见 | 修订落点 |
+|---|---|
+| 阻塞 1：`notificationpreferences` `{userId}` 唯一与 `{userId,tenantId}` upsert 冲突（跨租户 E11000） | 唯一键改复合 `{tenantId:1,userId:1}`（`uniq_notification_preferences_tenant_user`）并同步模型 / 迁移 037 / §6 / API-NT9；`preferences-service` 显式 `tenantId`（GraphQL 取工作区上下文，Worker 取 `outbox.tenantId`）+ E11000 回读重试；API-NT26 改断言「两租户各一套、互不可见」；D22；领域模型 D0 `01-聚合与实体.md` 同步 |
+| 阻塞 2：fake Webhook 接收方 `127.0.0.1` 与 SSRF 双重拦截死锁 | 新增 `WEBHOOK_SSRF_ALLOWLIST`（默认空、非生产生效、精确 `host:port`、其余规则仍生效）；fake 接收方固定端口 18080/18081 并由 Aspire 参数注入；`API-NT16` 明确「允许端口 vs 同主机其它端口仍拒绝」；§3.4 / §7.4 / D9 / D16 / D23 / api-spec §2.2~2.3 同步 |
+| 阻塞 3：`watchRedis`（Pub/Sub）误用于 Redis Stream | 测试基建拆分为 `readStreamEntries`（`XREVRANGE` 取末条 id + `XRANGE` 按 id 去重，Stream 专用）与 `watchRedis`（仅 `session:status` 等 Pub/Sub）；API-NT1 断言改用 `readStreamEntries`；§3.5 / api-spec §2.2~2.3 同步 |
+| Minor 1：`TODO/Rreview` 拼写 | §3.2 `event-publisher.ts` 行修正为 `TODO/Review` |
+| Minor 2：`API-NT28` 残留草稿自问句 | api-spec API-NT28 步骤改写为正式描述（三组变体：正常投递 / 外部渠道全失败 / 8 类全关） |
 
 ## 9. 命令参考
 
@@ -462,7 +475,8 @@ pnpm --dir tests/e2e run test:isolated
 - [ ] TDD 全链路覆盖（§5 矩阵：契约/controller-api/模型迁移/底座/Worker/适配器/偏好/GraphQL/挂点/前端均有红-绿记录）；API 集成测试通过（API-NT1~28，细则见 api-spec）；E2E-NT1 通过；既有套件全绿为零回归证明。
 - [ ] 领域模型同步完成（§4.2 按代码事实核对回写 D0 两文件 + 50-会话概览 + 术语表 + 上下文地图）；`contracts/` 与 `docs/knowledges/domain/` 同 PR 更新。
 - [ ] 上线单就绪（§7 发布顺序/回滚交叉兼容/监控告警/VAPID 环境变量核对）；日志脱敏红线核对（签名头/secret/VAPID 私钥零日志）；`pnpm -r test` + `pnpm -r build` + `graphql:check` + 前端 lint 全绿。
-- [ ] 迁移 037 已在目标环境执行且 `listIndexes` 与 §6 一致；`tenant-isolation.test.ts` 30 集合全绿。
+- [ ] 迁移 037 已在目标环境执行且 `listIndexes` 与 §6 一致（`notificationpreferences` 为 `{tenantId,userId}` 复合唯一）；`tenant-isolation.test.ts` 30 集合全绿。
+- [ ] `WEBHOOK_SSRF_ALLOWLIST` 生产不生效已核对（`NODE_ENV==='production'` 忽略 + 启动 warn）；集成测试基建已区分 `readStreamEntries`（Stream）与 `watchRedis`（Pub/Sub）。
 
 ## 12. 相关文档
 
