@@ -3,6 +3,7 @@ import type { ContentBlock, SessionUpdate } from '@agentclientprotocol/sdk';
 import MarkdownContent from './MarkdownContent';
 import MessageActions from './MessageActions';
 import { ContentBlockView } from './ContentBlockRenderer';
+import HandoffContextCard from './HandoffContextCard';
 import { markdownToPlainText } from '../../lib/markdown-plain-text';
 import { AgentGearLogo } from '../brand/AgentGearLogo';
 
@@ -47,6 +48,17 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
       return (parsed.parts ?? []).filter((part) => part.type === 'image' && typeof part.data === 'string');
     } catch {
       return [];
+    }
+  }, [isUser, message.metadata]);
+
+  // 跨 Harness 会话接力的降级首条消息：按 metadata.handoffContext 渲染折叠卡片，不按普通用户气泡。
+  const isHandoffContext = useMemo(() => {
+    if (!isUser || !message.metadata) return false;
+    try {
+      const parsed = JSON.parse(message.metadata) as { handoffContext?: unknown };
+      return parsed.handoffContext === true;
+    } catch {
+      return false;
     }
   }, [isUser, message.metadata]);
 
@@ -110,6 +122,14 @@ export default function MessageItem({ message, segments, onRevertTurn }: Message
     if (acpUpdate.sessionUpdate === 'tool_call_update') return acpUpdate.title;
     return null;
   })();
+
+  if (isHandoffContext) {
+    return (
+      <div className="flex min-w-0 justify-start" data-testid="handoff-context-row">
+        <HandoffContextCard content={displayContent} />
+      </div>
+    );
+  }
 
   // 实时 session_info_update 已由 controller-api 作为元信息处理（不落消息）；
   // 历史遗留 type:'text' 消息优雅降级：不渲染原始 JSON（D5/PRD 异常表）。

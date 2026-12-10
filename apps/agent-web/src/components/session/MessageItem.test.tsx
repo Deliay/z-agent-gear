@@ -117,6 +117,51 @@ describe('MessageItem', () => {
   });
 });
 
+describe('MessageItem 交接上下文（T-HOFW2）', () => {
+  it('metadata.handoffContext=true 的输入消息渲染为折叠卡片，不渲染普通用户气泡', () => {
+    const handoffMessage = {
+      id: 'handoff-1',
+      sessionId: 'sess-1',
+      direction: 'input',
+      type: 'text',
+      content: {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: '## 1. 交接说明与任务目标\n继续完成迁移脚本' },
+      },
+      metadata: JSON.stringify({ handoffContext: true }),
+      createdAt: '2026-12-10T00:00:00.000Z',
+    };
+
+    render(<MessageItem message={handoffMessage} />);
+
+    expect(screen.getByTestId('handoff-context-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('message-bubble')).not.toBeInTheDocument();
+    expect(screen.queryByText('交接说明与任务目标')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /交接上下文/ }));
+    expect(screen.getByTestId('handoff-context-content')).toHaveTextContent('继续完成迁移脚本');
+  });
+
+  it('普通输入消息即使带其它 metadata 也不走交接卡片', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'normal-1',
+          sessionId: 'sess-1',
+          direction: 'input',
+          type: 'text',
+          content: '普通消息',
+          metadata: JSON.stringify({ parts: [] }),
+          createdAt: '2026-12-10T00:00:00.000Z',
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId('handoff-context-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('message-bubble')).toHaveAttribute('data-direction', 'user');
+  });
+});
+
 describe('MessageItem 实时元信息与多模态片段', () => {
   const agentMessage = {
     id: '2',

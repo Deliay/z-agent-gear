@@ -174,6 +174,23 @@ export const FORK_SESSION = gql`
   }
 `
 
+export const HANDOFF_SESSION = gql`
+  mutation HandoffSession($input: HandoffSessionInput!) {
+    handoffSession(input: $input) {
+      session {
+        id
+        title
+        status
+        controllerId
+        acpServerType
+        cwd
+        worktreePath
+        handedOffFromSessionId
+      }
+    }
+  }
+`
+
 export const UPDATE_SESSION_TITLE = gql`
   mutation UpdateSessionTitle($input: UpdateSessionTitleInput!) {
     updateSessionTitle(input: $input) {
