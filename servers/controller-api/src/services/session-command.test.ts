@@ -281,6 +281,50 @@ describe('SessionCommandService', () => {
         );
       });
     });
+
+    it('T-HOFC2: acp:start 透传 requestId 与 context.handoffPack（交接链路第 11 参）', async () => {
+      const mockRedis = createMockRedis();
+      vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+      const { sessionService } = await import('./session.js');
+      vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+
+      const io = createMockIO();
+      const socket = { id: 'socket-1', emit: vi.fn() };
+      io.sockets.sockets.set('socket-1', socket as never);
+
+      const service = new SessionCommandService();
+      service.start(io as never);
+
+      mockRedis._emitMessage('session:command', JSON.stringify({
+        type: 'acp:start',
+        requestId: 'hof-1',
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        serverType: 'claude_code',
+        cwd: '/home/user',
+        context: { handoffPack: '## 1. 交接说明与任务目标\n包' },
+      }));
+
+      await vi.waitFor(() => {
+        expect(acpSessionManager.startSession).toHaveBeenCalledWith(
+          socket,
+          'sess-1',
+          'ctrl-1',
+          'user-1',
+          'claude_code',
+          '/home/user',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            requestId: 'hof-1',
+            context: { handoffPack: '## 1. 交接说明与任务目标\n包' },
+          },
+        );
+      });
+    });
   });
 
   describe('acp:start / acp:stop 同会话串行化', () => {

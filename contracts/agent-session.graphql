@@ -625,6 +625,9 @@ type Session {
   queuedPrompts: [QueuedPrompt!]!
   # 分叉来源会话（分叉会话才有，普通会话为 null）
   forkedFromSessionId: ID
+  # 接力来源会话（跨 Harness 会话接力产生的新会话才有，普通会话为 null）。
+  # 与 forkedFromSessionId 语义区分：后者=同 Harness 原生分叉，本字段=跨 Harness 会话接力。
+  handedOffFromSessionId: ID
   # 创建时系统提示词快照（未填写为 null）
   systemPrompt: String
   agentInfo: AgentInfo
@@ -911,6 +914,29 @@ type ForkSessionPayload {
   session: Session!
 }
 
+# 交接上下文策略：SUMMARY=仅历史摘要（复用 Compaction + 增量摘要）；
+# RECENT_TURNS=仅最近关键轮次（不调用模型）；HYBRID=摘要 + 最近轮次（默认）
+enum HandoffContextStrategy {
+  SUMMARY
+  RECENT_TURNS
+  HYBRID
+}
+
+# 跨 Harness 会话接力入参（Issue #726）。
+# - 目标 Harness 须在当前控制器 available:true（云会话叠加 CloudHost RUNNING 且目标类型在 harnessTypes）；
+# - targetModeId/targetModelId 缺省时仅同 acpServerType 继承源会话当前值，跨 Harness 缺省 null；
+# - recentTurnsCount 1..20，customNote ≤2,000 字符，越界抛 BAD_USER_INPUT。
+input HandoffSessionInput {
+  sourceSessionId: ID!
+  targetAcpServerType: AcpServerType!
+  targetModelId: ID
+  targetModeId: ID
+  strategy: HandoffContextStrategy = HYBRID
+  recentTurnsCount: Int = 6
+  includeGitDiff: Boolean = true
+  customNote: String
+}
+
 input UpdateSessionTitleInput {
   sessionId: ID!
   # trim 后 1..200 字符；空/超长抛 `title must be 1-200 characters`
@@ -1137,6 +1163,13 @@ type Mutation {
   # 从指定会话分叉出新会话（整会话；能力门控 session.fork）：
   # 失败不建档（无残留）；成功后新会话可独立续聊并记录 forkedFromSessionId
   forkSession(input: ForkSessionInput!): ForkSessionPayload!
+  # 跨 Harness 会话接力（Issue #726）：在源会话同一工作区以目标 acpServerType 拉起新会话，
+  # 自动装配五节结构化交接包并记录 handedOffFromSessionId（源会话只读引用，零写入）。
+  # 守卫：会话不存在 → `Session not found`；只读六场景 → `session is ended`；
+  # 源未就绪 → HANDOFF_SOURCE_UNAVAILABLE；编排会话 → HANDOFF_SOURCE_UNSUPPORTED；
+  # 目标 Harness 不可用 / 启动失败 / 回执超时 → HANDOFF_TARGET_UNAVAILABLE（失败原子清理）；
+  # 降级首条消息入队失败 → HANDOFF_CONTEXT_DELIVERY_FAILED。
+  handoffSession(input: HandoffSessionInput!): CreateSessionPayload!
   # 平台侧改名（即时生效）；Agent 声明 session.set_title 时 best-effort 回写，
   # 失败不阻断（syncedToAgent 记录是否下发）
   updateSessionTitle(input: UpdateSessionTitleInput!): UpdateSessionTitlePayload!

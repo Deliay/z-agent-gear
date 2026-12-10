@@ -354,8 +354,17 @@ export class ACPSessionManager {
     additionalDirectories?: string[],
     providersSync?: ProvidersSyncPayload,
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> },
+    opts?: {
+      /** 调用方预生成 requestId（跨 Harness 会话接力回执中转用；缺省自生成） */
+      requestId?: string;
+      /** 跨 Harness 会话接力交接包（`acp:start.context.handoffPack`） */
+      context?: { handoffPack?: string };
+    },
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
     let statusAtStart = 'creating';
+    // 预生成 requestId（缺省自生成，create 链路零变化）；结果键三路径统一写入
+    const requestId = opts?.requestId ?? `req_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const resultKey = `acp:start:${requestId}`;
     const settleStarting = this.trackStarting(sessionId);
     try {
       const session = await Session.findById(sessionId).lean();
@@ -366,8 +375,6 @@ export class ACPSessionManager {
       await this.publishStatus(sessionId, 'connecting');
 
       // Send acp:start to controller
-      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      
       this.logger.info({ sessionId, requestId, controllerId, serverType, cwd }, 'starting ACP session');
       
       const startPayload: Record<string, unknown> = {
@@ -394,6 +401,9 @@ export class ACPSessionManager {
       if (systemPrompt) {
         startPayload.systemPrompt = systemPrompt;
       }
+      if (opts?.context?.handoffPack) {
+        startPayload.context = { handoffPack: opts.context.handoffPack };
+      }
       controllerSocket.emit('acp:start', withTraceMeta(startPayload));
       // 发出即登记 MCP 归属：真实 agent 会在 session/new 期间发起 MCP initialize，
       // 早于 start:result，归属校验需在此时即通过（失败/停止路径负责清理）。
@@ -412,6 +422,7 @@ export class ACPSessionManager {
           userId,
           payload,
         });
+        await this.writeStartResult(resultKey, sessionId, true, payload.contextDelivery ?? null);
         this.logger.info({ sessionId }, 'session is now idling');
         return { success: true, externalSessionId: payload.externalSessionId };
       } else {
@@ -419,15 +430,38 @@ export class ACPSessionManager {
         this.unregisterRelayOwner(sessionId);
         await Session.findByIdAndUpdate(sessionId, { status: 'ended', endedAt: new Date() });
         await this.publishStatus(sessionId, 'ended');
+        await this.writeStartResult(resultKey, sessionId, false, null, payload.error);
         this.logger.info({ sessionId, error: payload.error }, 'session ended by controller');
         return { success: false, error: payload.error };
       }
     } catch (error) {
       this.logger.error({ sessionId, err: error }, 'error starting session');
       await this.cleanupFailedSession(sessionId, statusAtStart);
+      await this.writeStartResult(resultKey, sessionId, false, null, (error as Error).message);
       return { success: false, error: (error as Error).message };
     } finally {
       settleStarting();
+    }
+  }
+
+  /** 写 `acp:start:{requestId}` 回执中转键（EX 60；交接上下文注入形态唯一中转通道）。 */
+  private async writeStartResult(
+    resultKey: string,
+    sessionId: string,
+    success: boolean,
+    contextDelivery: 'system_prompt' | 'first_message' | 'failed' | null,
+    error?: string,
+  ): Promise<void> {
+    try {
+      const redis = getRedisClient();
+      await redis.set(
+        resultKey,
+        JSON.stringify({ requestId: resultKey.replace(/^acp:start:/, ''), sessionId, success, contextDelivery, ...(error ? { error } : {}) }),
+        'EX',
+        60,
+      );
+    } catch (err) {
+      this.logger.warn({ sessionId, resultKey, err }, 'failed to write acp:start result key');
     }
   }
 
@@ -2796,7 +2830,7 @@ export class ACPSessionManager {
     const dispatcher = new Map<string, PendingRequest>();
     this.socketDispatchers.set(socket.id, dispatcher);
 
-    socket.on('acp:start:result', (payload: { requestId: string; sessionId: string; success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }) => {
+    socket.on('acp:start:result', (payload: { requestId: string; sessionId: string; success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean; contextDelivery?: 'system_prompt' | 'first_message' | 'failed' }) => {
       const pending = dispatcher.get(payload.requestId);
       if (pending) {
         clearTimeout(pending.timeout);
@@ -2888,7 +2922,7 @@ export class ACPSessionManager {
     timeoutMs: number,
     timeoutMessage?: string,
     kind: 'start' | 'resume' | 'rebuild' = 'start',
-  ): Promise<{ success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown>; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean }> {
+  ): Promise<{ success: boolean; error?: string; externalSessionId?: string; modes?: Array<{ id: string; name: string; description?: string }>; currentModeId?: string; currentModel?: { id: string; name: string; provider?: string }; availableModels?: Array<{ id: string; name: string; provider?: string }>; currentModelId?: string; configOptions?: Array<Record<string, unknown>>; promptCapabilities?: { image: boolean; audio: boolean; embeddedContext: boolean }; agentInfo?: { name: string; version?: string }; authMethods?: Array<{ id: string; kind: string; description?: string; url?: string }>; supportsAdditionalDirectories?: boolean; capabilities?: Record<string, unknown>; providerAccessMode?: 'protocol' | 'file-sync' | 'fallback'; providersInjected?: boolean; contextDelivery?: 'system_prompt' | 'first_message' | 'failed' }> {
     this.ensureSocketDispatcher(socket);
     const dispatcher = this.socketDispatchers.get(socket.id)!;
     return new Promise((resolve) => {

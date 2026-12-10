@@ -10,6 +10,8 @@ export interface ChatCompletionInput {
   model: string;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   timeoutMs?: number;
+  /** SDK 自动重试次数（摘要链路自管回退链，传 0 避免超时被放大 N 倍） */
+  maxRetries?: number;
 }
 
 export interface ChatCompletionResult {
@@ -107,6 +109,7 @@ export class LLMAPIService {
       apiKey: input.apiKey,
       baseURL: input.baseUrl,
       timeout: input.timeoutMs ?? TIMEOUT_MS,
+      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
     });
     const completion = await client.chat.completions.create({
       model: input.model,

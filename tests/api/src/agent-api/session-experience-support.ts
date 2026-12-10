@@ -524,3 +524,74 @@ export function parseContent(value: unknown): Record<string, any> {
   }
   return (value ?? {}) as Record<string, any>;
 }
+
+/**
+ * 预置控制器 ACP 能力缓存（`acp:capability:{controllerId}`）。
+ * 跨 Harness 会话接力的目标可用性守卫读该缓存；预置避免真实探测 10s 延迟。
+ */
+export async function seedAcpCapabilities(
+  controllerId: string,
+  servers: Array<{ type: string; available: boolean; version?: string }>,
+): Promise<void> {
+  if (!REDIS_URL) throw new Error('REDIS_URL is required to seed ACP capabilities');
+  const client = new Redis(REDIS_URL, { tls: { rejectUnauthorized: false } });
+  try {
+    await client.set(
+      `acp:capability:${controllerId}`,
+      JSON.stringify({ servers, checkedAt: new Date().toISOString() }),
+      'EX',
+      3600,
+    );
+  } finally {
+    await client.quit().catch(() => {});
+  }
+}
+
+/** 默认可用能力集合（含跨 Harness 常用目标）。 */
+export function defaultAcpServers(): Array<{ type: string; available: boolean; version?: string }> {
+  return [
+    { type: 'opencode', available: true, version: '1.0.0' },
+    { type: 'claude_code', available: true, version: '1.0.0' },
+    { type: 'gemini_cli', available: true, version: '1.0.0' },
+  ];
+}
+
+/** 等待交接启动的 `acp:start`（带 `context.handoffPack`），返回载荷。 */
+export async function waitForHandoffStart(
+  controller: FakeController,
+  timeoutMs = 20000,
+): Promise<Record<string, any>> {
+  return waitUntil(
+    async () =>
+      controller.received.find(
+        (entry) => entry.event === 'acp:start' && Boolean((entry.data as Record<string, any>).context?.handoffPack),
+      )?.data as Record<string, any> | undefined,
+    'handoff acp:start',
+    timeoutMs,
+  );
+}
+
+/**
+ * 回执交接启动（fake controller）。`contextDelivery` 传 undefined 时模拟旧 agent-gear（无该字段）。
+ * 返回后等待新会话收敛为 idling。
+ */
+export async function ackHandoffStart(
+  token: string,
+  controller: FakeController,
+  payload: Record<string, any>,
+  contextDelivery?: 'system_prompt' | 'first_message' | 'failed',
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  controller.client.emit('acp:start:result', {
+    requestId: payload.requestId,
+    sessionId: payload.sessionId,
+    success: true,
+    externalSessionId: `ext-${String(payload.sessionId)}`,
+    modes: [],
+    configOptions: [],
+    capabilities: capabilitySnapshot(),
+    ...(contextDelivery !== undefined ? { contextDelivery } : {}),
+    ...extra,
+  });
+  await waitForSessionStatus(token, String(payload.sessionId), 'idling', 15000);
+}
