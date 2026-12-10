@@ -106,11 +106,16 @@ export interface PatCreateResult {
   status: string;
 }
 
-export async function createPat(token: string, input: PatCreateInput): Promise<PatCreateResult> {
+export async function createPat(
+  token: string,
+  input: PatCreateInput,
+  extraHeaders?: Record<string, string>,
+): Promise<PatCreateResult> {
   const res = await gql<{ createPersonalAccessToken: { token: PatCreateResult; rawToken: string } }>(
     CREATE_PAT,
     { input },
     token,
+    extraHeaders,
   );
   if (res.errors?.length) throw new Error(`createPersonalAccessToken failed: ${res.errors[0].message}`);
   const payload = res.data!.createPersonalAccessToken;
@@ -120,21 +125,34 @@ export async function createPat(token: string, input: PatCreateInput): Promise<P
   };
 }
 
-export async function listPats(token: string): Promise<Array<Record<string, unknown>>> {
-  const res = await gql<{ personalAccessTokens: Array<Record<string, unknown>> }>(LIST_PATS, undefined, token);
+export async function listPats(
+  token: string,
+  extraHeaders?: Record<string, string>,
+): Promise<Array<Record<string, unknown>>> {
+  const res = await gql<{ personalAccessTokens: Array<Record<string, unknown>> }>(
+    LIST_PATS,
+    undefined,
+    token,
+    extraHeaders,
+  );
   if (res.errors?.length) throw new Error(`personalAccessTokens failed: ${res.errors[0].message}`);
   return res.data!.personalAccessTokens;
 }
 
-export async function revokePat(token: string, id: string): Promise<GqlResult<{ revokePersonalAccessToken: Record<string, unknown> }>> {
-  return gql(REVOKE_PAT, { id }, token);
+export async function revokePat(
+  token: string,
+  id: string,
+  extraHeaders?: Record<string, string>,
+): Promise<GqlResult<{ revokePersonalAccessToken: Record<string, unknown> }>> {
+  return gql(REVOKE_PAT, { id }, token, extraHeaders);
 }
 
-export async function settingsPatIds(token: string): Promise<string[]> {
+export async function settingsPatIds(token: string, extraHeaders?: Record<string, string>): Promise<string[]> {
   const res = await gql<{ settingsOverview: { personalAccessTokens: Array<{ id: string }> } }>(
     SETTINGS_WITH_PATS,
     undefined,
     token,
+    extraHeaders,
   );
   if (res.errors?.length) throw new Error(`settingsOverview failed: ${res.errors[0].message}`);
   return res.data!.settingsOverview.personalAccessTokens.map((pat) => pat.id);
@@ -215,6 +233,11 @@ export async function createTeamWorkspace(
   if (![200, 201].includes(added.status)) {
     throw new Error(`add team member failed: ${added.status} ${JSON.stringify(added.body)}`);
   }
+  // 仅 admin 可创建普通工作区；developer 只用于只读全局工作区用例（如 API-MCP30），
+  // 此时 workspaceId 回落到团队全局工作区。
+  if (role !== 'admin') {
+    return { tenantId, globalWorkspaceId, workspaceId: globalWorkspaceId };
+  }
   const created = await gql<{ createTenantWorkspace: { id: string } }>(
     'mutation CreateTenantWorkspace($name: String!) { createTenantWorkspace(name: $name) { id } }',
     { name: `cp-ws-${Date.now().toString(36)}` },
@@ -225,6 +248,24 @@ export async function createTeamWorkspace(
     throw new Error(`createTenantWorkspace failed: ${created.errors[0].message}`);
   }
   return { tenantId, globalWorkspaceId, workspaceId: created.data!.createTenantWorkspace.id };
+}
+
+/** 直接改写租户成员角色（API-MCP30：先以 admin 造控制器，再降为 developer 验证只读）。 */
+export async function setTenantMemberRole(
+  tenantId: string,
+  userId: string,
+  role: 'admin' | 'developer',
+): Promise<void> {
+  const db = await mongoDb();
+  if (!db) throw new Error('setTenantMemberRole requires MONGODB_URI');
+  const result = await db.collection('tenantmembers').updateOne(
+    {
+      tenantId: new mongoose.Types.ObjectId(tenantId),
+      userId: new mongoose.Types.ObjectId(userId),
+    },
+    { $set: { role } },
+  );
+  if (result.matchedCount === 0) throw new Error('tenant member not found');
 }
 
 export async function deleteTenantWorkspace(
@@ -411,7 +452,7 @@ export interface FakeController {
   controllerId: string;
   client: ClientSocket;
   messages: Array<{ sessionId: string; message: any }>;
-  pendingStarts: Array<{ requestId: string }>;
+  pendingStarts: Array<{ requestId: string; sessionId?: string }>;
   ackStart(sessionId: string, delayMs?: number): Promise<void>;
   createWorkspace(): Promise<string>;
   stop(): void;
@@ -419,12 +460,14 @@ export interface FakeController {
 
 export async function createFakeController(
   token: string,
-  opts: { hostname?: string; autoAckStart?: boolean } = {},
+  opts: { hostname?: string; autoAckStart?: boolean; headers?: Record<string, string> } = {},
 ): Promise<FakeController> {
+  const headers = opts.headers ?? {};
   const keyRes = await gql<{ createControllerKey: { rawKey: string } }>(
     CREATE_KEY,
     { input: { name: `cp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, type: 'local' } },
     token,
+    headers,
   );
   if (keyRes.errors?.length) throw new Error(`createControllerKey failed: ${keyRes.errors[0].message}`);
   const rawKey = keyRes.data!.createControllerKey.rawKey;
@@ -449,13 +492,13 @@ export async function createFakeController(
   const { controllerId } = await registered;
 
   const messages: Array<{ sessionId: string; message: any }> = [];
-  const pendingStarts: Array<{ requestId: string }> = [];
+  const pendingStarts: Array<{ requestId: string; sessionId?: string }> = [];
   let autoSessionId: string | null = null;
 
   client.on('acp:message', (payload: { sessionId: string; message: any }) => {
     messages.push(payload);
   });
-  client.on('acp:start', async (payload: { requestId: string }) => {
+  client.on('acp:start', async (payload: { requestId: string; sessionId?: string }) => {
     pendingStarts.push(payload);
     if (opts.autoAckStart && autoSessionId) {
       client.emit('acp:start:result', {
@@ -473,8 +516,12 @@ export async function createFakeController(
     messages,
     pendingStarts,
     async ackStart(sessionId: string, delayMs = 0) {
-      const pending = pendingStarts[pendingStarts.length - 1];
-      if (!pending) throw new Error('no pending acp:start');
+      // controller-api 下发的 acp:start 携带 sessionId；按目标会话匹配，避免与历史待应答
+      // 请求（如 MCP create_session 触发但未 ack 的启动）串台导致假超时。
+      const pending =
+        [...pendingStarts].reverse().find((entry) => entry.sessionId === sessionId) ??
+        (pendingStarts.length === 1 ? pendingStarts[0] : undefined);
+      if (!pending) throw new Error(`no pending acp:start for session ${sessionId}`);
       if (delayMs) await sleep(delayMs);
       client.emit('acp:start:result', {
         requestId: pending.requestId,
@@ -493,6 +540,7 @@ export async function createFakeController(
           },
         },
         token,
+        headers,
       );
       if (res.errors?.length) throw new Error(`createWorkspace failed: ${res.errors[0].message}`);
       return res.data!.createWorkspace.id;
@@ -536,8 +584,9 @@ function mongodbConnected(): boolean {
 let redisClient: Redis | null = null;
 export function redis(): Redis {
   if (!redisClient) {
+    // 保留默认 enableOfflineQueue：连接建立期间的命令排队，避免首个 seed/clear 调用
+    // 命中 "Stream isn't writeable" 的竞态（Aspire 冷启动 / 首连抖动）。
     redisClient = new Redis(REDIS_URL, {
-      enableOfflineQueue: false,
       retryStrategy: () => null,
       lazyConnect: false,
     });
@@ -561,4 +610,10 @@ export async function clearRateLimit(patId: string): Promise<void> {
   const client = redis();
   const keys = await client.keys(`ratelimit:control-plane-mcp:${patId}:*`);
   if (keys.length > 0) await client.del(...keys);
+}
+
+/** 关闭测试进程持有的 Redis 连接（afterAll 收尾用，避免跨用例 "Connection is closed"）。 */
+export function closeRedis(): void {
+  redisClient?.disconnect();
+  redisClient = null;
 }

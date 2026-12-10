@@ -8,11 +8,11 @@ import {
   McpTestClient,
   clearRateLimit,
   closeMongo,
+  closeRedis,
   createPat,
   futureIso,
   mongoDb,
   personalWorkspaceId,
-  redis,
   revokePat,
   seedRateLimit,
 } from '../support/control-plane.js';
@@ -64,6 +64,7 @@ describe('控制面 MCP 协议/鉴权/限流/会话（API-MCP1~10）', () => {
 
   afterAll(async () => {
     await clearRateLimit(pat.id);
+    closeRedis();
     await closeMongo();
   });
 
@@ -253,6 +254,5 @@ describe('控制面 MCP 协议/鉴权/限流/会话（API-MCP1~10）', () => {
     await clearRateLimit(otherPat.id);
     await limited.deleteSession();
     await other.deleteSession();
-    redis().disconnect();
   });
 });

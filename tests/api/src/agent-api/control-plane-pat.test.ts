@@ -29,10 +29,18 @@ const CREATE_PAT = `
   }
 `;
 
-async function createPatRaw(token: string, input: Record<string, unknown>) {
+async function createPatRaw(
+  token: string,
+  input: Record<string, unknown>,
+  extraHeaders?: Record<string, string>,
+) {
   const res = await fetch(GRAPHQL_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(extraHeaders ?? {}),
+    },
     body: JSON.stringify({ query: CREATE_PAT, variables: { input } }),
   });
   return { res, body: (await res.json()) as any };
@@ -258,24 +266,51 @@ describe('平台控制面 PAT GraphQL（API-PAT1~12）', () => {
   it('API-PAT3 工作区 allowlist 租户/可见性', async () => {
     const other = await createFrontUser();
     const otherWs = await personalWorkspaceId(other.token);
-    const team = await createTeamWorkspace(user.token, user.username);
+    const team = await createTeamWorkspace(user.token, user.username, 'admin');
+    const teamHeaders = { 'x-workspace-id': team.globalWorkspaceId };
 
-    const ok = await createPat(user.token, {
-      name: 'team-workspace',
-      workspaceIds: [workspaceId, team.workspaceId],
-      scopes: ['SESSIONS_READ'],
-      expiresAt: futureIso(7),
-    });
-    expect(ok.workspaceIds.sort()).toEqual([workspaceId, team.workspaceId].sort());
+    // ③ 当前团队租户正常 workspace → 成功（请求需带该租户工作区上下文）
+    const ok = await createPat(
+      user.token,
+      {
+        name: 'team-workspace',
+        workspaceIds: [team.workspaceId],
+        scopes: ['SESSIONS_READ'],
+        expiresAt: futureIso(7),
+      },
+      teamHeaders,
+    );
+    expect(ok.workspaceIds).toEqual([team.workspaceId]);
 
-    const foreign = await createPatRaw(user.token, {
-      name: 'foreign-workspace',
-      workspaceIds: [otherWs],
-      scopes: ['SESSIONS_READ'],
-      expiresAt: futureIso(7),
-    });
-    expect(foreign.body.errors?.[0]?.message).toBe('workspace not found');
-  }, 30_000);
+    // ①② 他人/他租户工作区不可见 → workspace not found（不泄露存在性）
+    for (const foreignWs of [otherWs]) {
+      const foreign = await createPatRaw(
+        user.token,
+        {
+          name: 'foreign-workspace',
+          workspaceIds: [foreignWs],
+          scopes: ['SESSIONS_READ'],
+          expiresAt: futureIso(7),
+        },
+        teamHeaders,
+      );
+      expect(foreign.body.errors?.[0]?.message).toBe('workspace not found');
+    }
+
+    // ④ 只读团队全局工作区（developer）→ 创建成功（写入类工具由 API-MCP30 覆盖只读拒绝）
+    const devTeam = await createTeamWorkspace(user.token, user.username, 'developer');
+    const readOnly = await createPat(
+      user.token,
+      {
+        name: 'readonly-global',
+        workspaceIds: [devTeam.globalWorkspaceId],
+        scopes: ['SESSIONS_READ'],
+        expiresAt: futureIso(7),
+      },
+      { 'x-workspace-id': devTeam.globalWorkspaceId },
+    );
+    expect(readOnly.workspaceIds).toEqual([devTeam.globalWorkspaceId]);
+  }, 60_000);
 
   it('API-PAT7 过期语义：列表 EXPIRED / MCP 401 PAT_EXPIRED / 撤销优先 REVOKED（需 MONGODB_URI）', async () => {
     if (!HAS_MONGO) return;

@@ -42,7 +42,11 @@ async function createSessionViaGraphql(
   );
   if (res.errors?.length) throw new Error(`createSession failed: ${res.errors[0].message}`);
   const sessionId = res.data!.createSession.session.id;
-  await waitFor(() => fake.pendingStarts.length > 0, 15_000, 'acp:start');
+  await waitFor(
+    () => fake.pendingStarts.some((entry) => entry.sessionId === sessionId),
+    15_000,
+    `acp:start for ${sessionId}`,
+  );
   await fake.ackStart(sessionId);
   await waitFor(
     async () => (await gql<{ session: { status: string } }>(SESSION_STATUS, { id: sessionId }, token))
@@ -235,12 +239,17 @@ describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
 
   it('API-MCP35 工作区真实删除/重建：allowlist 惰性失效（需 MONGODB_URI + INTERNAL_API_TOKEN）', async () => {
     const team = await createTeamWorkspace(userA.token, userA.username, 'admin');
-    const pat = await createPat(userA.token, {
-      name: 'workspace-delete',
-      workspaceIds: [wsA, team.workspaceId],
-      scopes: ['SESSIONS_READ', 'SESSIONS_WRITE'],
-      expiresAt: futureIso(7),
-    });
+    const teamHeaders = { 'x-workspace-id': team.globalWorkspaceId };
+    const pat = await createPat(
+      userA.token,
+      {
+        name: 'workspace-delete',
+        workspaceIds: [team.workspaceId],
+        scopes: ['SESSIONS_READ', 'SESSIONS_WRITE'],
+        expiresAt: futureIso(7),
+      },
+      teamHeaders,
+    );
     const scoped = new McpTestClient(pat.rawToken);
     await scoped.initialize();
     await scoped.notifyInitialized();
@@ -262,7 +271,7 @@ describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
       projectWorkspaceId: pwA,
     });
     expect(create.code).toBe('WORKSPACE_NOT_FOUND');
-    const pats = await listPats(userA.token);
+    const pats = await listPats(userA.token, teamHeaders);
     expect(pats.find((item) => item.id === pat.id)?.status).toBe('ACTIVE');
 
     // API-MCP35b：重建同名工作区，旧 allowlist id 不复活

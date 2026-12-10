@@ -13,6 +13,7 @@ import {
   gql,
   mongoDb,
   personalWorkspaceId,
+  setTenantMemberRole,
   waitFor,
   type FakeController,
 } from '../support/control-plane.js';
@@ -48,7 +49,11 @@ async function createSessionViaGraphql(
   );
   if (res.errors?.length) throw new Error(`createSession failed: ${res.errors[0].message}`);
   const sessionId = res.data!.createSession.session.id;
-  await waitFor(() => fake.pendingStarts.length > 0, 15_000, 'acp:start');
+  await waitFor(
+    () => fake.pendingStarts.some((entry) => entry.sessionId === sessionId),
+    15_000,
+    `acp:start for ${sessionId}`,
+  );
   await fake.ackStart(sessionId);
   await waitFor(async () => (await sessionStatus(token, sessionId)) === 'idling', 20_000, 'session idling');
   return sessionId;
@@ -387,6 +392,7 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
   it('API-MCP25 消息边界：ended 会话 → SESSION_NOT_FOUND', async () => {
     const sessionId = await createSessionViaGraphql(user.token, fake, projectWorkspaceId);
     await gql(CLOSE_SESSION, { id: sessionId }, user.token);
+    await waitFor(async () => (await sessionStatus(user.token, sessionId)) === 'ended', 10_000, 'session ended');
     const result = await client.callTool('send_session_message', { sessionId, text: 'hi' });
     expect(result.isError).toBe(true);
     expect(result.code).toBe('SESSION_NOT_FOUND');
@@ -432,18 +438,30 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
 
   it('API-MCP30 只读全局工作区 + SESSIONS_WRITE → READ_ONLY_WORKSPACE', async () => {
     const developer = await createFrontUser();
-    const team = await createTeamWorkspace(developer.token, developer.username, 'developer');
-    const writePat = await createPat(developer.token, {
-      name: 'readonly-write',
-      workspaceIds: [team.globalWorkspaceId],
-      scopes: ['SESSIONS_WRITE'],
-      expiresAt: futureIso(7),
+    const team = await createTeamWorkspace(developer.token, developer.username, 'admin');
+    const teamHeaders = { 'x-workspace-id': team.globalWorkspaceId };
+    // 以 admin 身份在团队租户内创建控制器/项目工作区（只读全局工作区不允许写操作）
+    const teamFake = await createFakeController(developer.token, {
+      hostname: 'cp-readonly',
+      headers: teamHeaders,
     });
+    const teamWorkspace = await teamFake.createWorkspace();
+    // 造完夹具后把成员降级为 developer，使团队全局工作区进入 readOnly 语义
+    await setTenantMemberRole(team.tenantId, developer.userId, 'developer');
+
+    const writePat = await createPat(
+      developer.token,
+      {
+        name: 'readonly-write',
+        workspaceIds: [team.globalWorkspaceId],
+        scopes: ['SESSIONS_WRITE'],
+        expiresAt: futureIso(7),
+      },
+      teamHeaders,
+    );
     const writeClient = new McpTestClient(writePat.rawToken);
     await writeClient.initialize();
     await writeClient.notifyInitialized();
-    const teamFake = await createFakeController(developer.token, { hostname: 'cp-readonly' });
-    const teamWorkspace = await teamFake.createWorkspace();
     const result = await writeClient.callTool('create_session', {
       workspaceId: team.globalWorkspaceId,
       controllerId: teamFake.controllerId,
@@ -492,7 +510,7 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
         workgroupId,
         userId: new mongoose.Types.ObjectId(user.userId),
         tenantId: new mongoose.Types.ObjectId(user.tenantId),
-        slug: '@orchestrator',
+        slug: 'orchestrator',
         kind: 'ORCHESTRATOR',
         subject: 'Orchestrator',
         state: 'ACTIVE',
@@ -515,7 +533,7 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
     });
     expect(message?.body).toBe('继续');
     expect(message?.senderSlug).toBe('human');
-    expect(message?.receiverSlugs).toEqual(['@orchestrator']);
+    expect(message?.receiverSlugs).toEqual(['orchestrator']);
 
     // 归档工作组 → RESOURCE_NOT_FOUND（D22 收敛）
     await db!
