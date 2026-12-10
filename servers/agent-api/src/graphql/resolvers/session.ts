@@ -17,6 +17,10 @@ import { sessionQueueService } from '../../services/session-queue.js';
 import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
 import { checkpointService, CheckpointError } from '../../services/checkpoint-service.js';
+import {
+  SESSION_MESSAGE_ERRORS,
+  sessionMessageService,
+} from '../../services/session-message-service.js';
 import { gitChangesService, GitChangesError } from '../../services/git-changes-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
@@ -894,28 +898,26 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      // Verify session belongs to user
-      const session = await sessionService.findById(args.sessionId, context.currentUser.id);
-      if (!session) {
-        throw new GraphQLError('Session not found');
-      }
-      // A-2/B15：云电脑停止/软删除后会话只读，拒绝续写消息。
+      // D19：归属 → 只读 → 回滚在途 → addMessage 统一由共享服务执行（MCP 同链路）
       try {
-        await sessionService.assertSessionWritable(args.sessionId, context.currentUser.id);
+        return await sessionMessageService.sendUserMessage(context.currentUser.id, args.sessionId, {
+          type: args.type,
+          content: args.content,
+          ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
+          ...(args.attachments && args.attachments.length > 0
+            ? { attachments: args.attachments }
+            : {}),
+        });
       } catch (err) {
-        throw new GraphQLError((err as Error).message);
+        const message = (err as Error).message;
+        if (message === SESSION_MESSAGE_ERRORS.notFound || message === SESSION_MESSAGE_ERRORS.ended) {
+          throw new GraphQLError(message);
+        }
+        if (message === SESSION_MESSAGE_ERRORS.revertInProgress) {
+          throw new GraphQLError(message, { extensions: { code: 'REVERT_IN_PROGRESS' } });
+        }
+        throw err;
       }
-      // G7 在途写拦截：回滚持锁期间拒绝新消息（防回滚中被并发改盘）
-      if (await checkpointService.isRevertInProgress(args.sessionId)) {
-        throw new GraphQLError('revert in progress', { extensions: { code: 'REVERT_IN_PROGRESS' } });
-      }
-      return sessionService.addMessage(args.sessionId, {
-        direction: 'input',
-        type: args.type,
-        content: args.content,
-        ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
-        ...(args.attachments && args.attachments.length > 0 ? { attachments: args.attachments } : {}),
-      });
     },
     /**
      * 签发交互式 PTY 一次性令牌（Issue #725）：准入与 sendSessionMessage 同口径——

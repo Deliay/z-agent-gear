@@ -79,8 +79,8 @@ flowchart TD
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
 | `servers/agent-api/src/models/session.ts` | 修改 | `sessionSchema` 增 `handedOffFromSessionId: { type: ObjectId, ref: 'Session', default: null }`（与 `forkedFromSessionId` 并列）；声明稀疏部分索引 `{ handedOffFromSessionId: 1 }`（`partialFilterExpression: { handedOffFromSessionId: { $type: 'objectId' } }`，与 :73-76 同口径）；**controller-api 镜像模型不加该字段**（血缘仅 agent-api 消费） | 提案 §4.1；F1 |
-| `servers/agent-api/src/migrations/037-session-handoff.ts` | 新增 | 生产 `autoIndex=false` 兜底：`ensureIndex(sessions, { handedOffFromSessionId: 1 }, { name: 'session_handoff_source', partialFilterExpression: { handedOffFromSessionId: { $type: 'objectId' } } })`；无回填、幂等；`logger.child({ component: 'migration/037-session-handoff' })` | 提案 §4.1；F1/F17 |
-| `servers/agent-api/src/migrations/037-session-handoff.test.ts` | 新增 | 迁移名、索引键/`partialFilterExpression`、重复执行幂等、无 `handedOffFromSessionId` 文档不入索引（插入 null 文档不报 duplicate key） | §6；T-HOFM1 |
+| `servers/agent-api/src/migrations/038-session-handoff.ts` | 新增 | 生产 `autoIndex=false` 兜底：`ensureIndex(sessions, { handedOffFromSessionId: 1 }, { name: 'session_handoff_source', partialFilterExpression: { handedOffFromSessionId: { $type: 'objectId' } } })`；无回填、幂等；`logger.child({ component: 'migration/038-session-handoff' })` | 提案 §4.1；F1/F17 |
+| `servers/agent-api/src/migrations/038-session-handoff.test.ts` | 新增 | 迁移名、索引键/`partialFilterExpression`、重复执行幂等、无 `handedOffFromSessionId` 文档不入索引（插入 null 文档不报 duplicate key） | §6；T-HOFM1 |
 | `servers/agent-api/src/index.ts` | 修改 | import 迁移 037 并登记进 `runMigrations([...])`（:212 块） | F17 |
 | `servers/agent-api/src/config/index.ts` | 修改 | 增 `handoffSummaryModel: process.env.HANDOFF_SUMMARY_MODEL || ''`（可选摘要生成模型；空即回退链），位置与 `cloudHostModelBaseUrl` :68 相邻 | 提案 §6.2；D4 |
 | `servers/agent-api/src/services/session-handoff-context.ts` | 新增 | **纯函数装配层（无 I/O，深模块）**：① 常量 `HANDOFF_PACK_MAX_CHARS=24_000`、`HANDOFF_MESSAGE_TEXT_MAX=2_000`、`HANDOFF_GIT_LIST_MAX=50`、`HANDOFF_GIT_LIST_TRUNCATED=20`、`HANDOFF_PLAN_MAX_SECTIONS=2`、`HANDOFF_PLAN_MAX_ENTRIES=10`、`HANDOFF_RECENT_TURNS_MIN=1`、`HANDOFF_RECENT_TURNS_MAX=20`、`HANDOFF_CUSTOM_NOTE_MAX=2_000`；② `renderHandoffPack(input)`：固定五节 Markdown（节标题与顺序冻结，见 D2）、`HandoffContextStrategy` 取舍、`extractMessageText`/轮次渲染复用 `checkpoint-context.ts`、工具调用仅保留「工具名 + 文件路径」摘要行且单条 ≤2,000、超预算按 D3 确定性顺序裁剪并返回 `{ pack, truncated, sectionFlags }`；③ 纯函数级单测友好（不 touch DB/Redis） | 提案 §5.1/D3/D10；F5/F6/F7；D2/D3 |
@@ -147,7 +147,7 @@ flowchart TD
 
 | 项 | 内容 |
 |---|---|
-| 迁移 | **迁移 037-session-handoff**（仅 `sessions.handedOffFromSessionId` 稀疏部分索引；零新增集合、零回填）；生产 `autoIndex=false` 由迁移兜底；执行顺序见 §6 |
+| 迁移 | **迁移 038-session-handoff**（仅 `sessions.handedOffFromSessionId` 稀疏部分索引；零新增集合、零回填）；生产 `autoIndex=false` 由迁移兜底；执行顺序见 §6 |
 | 部署 | 无新增服务/端口/入口；全部经既有 GraphQL / Redis / Socket.IO 鉴权链路；发布顺序见 §7.1（agent-gear → controller-api → agent-api → agent-web） |
 | Aspire | 编排零变更（无新容器）；`HANDOFF_SUMMARY_MODEL` 为可选 env（缺省空 → 摘要走回退链/降级），不强制写入 AppHost |
 | 日志 | `component:'session-handoff'`（agent-api）/ `'acp-bridge'`（bridge 既有）；`info`：`handoff.created`（`sourceSessionId` / `targetAcpServerType` / `strategy` / `contextDelivery` / `packChars` / `truncated` / `durationMs`），一次交接至多一条；`warn`：单节装配降级（`section`/`reason`）、摘要降级、回退入队；`error`：编排失败（`err` + `stage`）；**交接包内容与 `customNote` 零日志**（只记长度/截断标志） |
@@ -235,13 +235,13 @@ flowchart TD
 
 | 聚合 | 归属服务 | 现状 | 本计划口径 | 迁移 |
 |---|---|---|---|---|
-| `sessions`（Session） | agent-api | 已有 `forkedFromSessionId`（#683） | 增 `handedOffFromSessionId`（默认 null；与 fork 并列）+ 稀疏部分索引 | **037-session-handoff** |
+| `sessions`（Session） | agent-api | 已有 `forkedFromSessionId`（#683） | 增 `handedOffFromSessionId`（默认 null；与 fork 并列）+ 稀疏部分索引 | **038-session-handoff** |
 | controller-api `Session` 镜像 | controller-api | 已有镜像模型 | **不加字段**（血缘仅 agent-api 消费；镜像差异说明照旧） | 无 |
 | `acpmessages`（AcpMessage） | agent-api / controller-api | 已有 `metadata`/`reverted`/`subagentId` | 降级首条消息 = `direction:'input'` + `metadata.handoffContext:true`（不新增字段/集合）；notice 复用 `type:'notice'` | 无 |
 | `sessionqueuedprompts`（SessionQueuedPrompt） | agent-api | 已有（#720） | 降级失败补发复用 `enqueue`（无字段变更；队列条目按普通文本派发，不保留折叠标记） | 无 |
 | 交接包 | — | — | **不持久化**（即用即弃；内容来自既有事实源） | 无 |
 
-**迁移执行顺序**：① 发布 agent-api（模型声明字段/索引，生产 `autoIndex=false` 下索引未建不影响功能正确性，仅查询性能）；② 执行 `migrations/037-session-handoff`（索引兜底）；③ 再开放交接入口（agent-web 最后发）。迁移幂等，可重复执行；无数据回填、无数据回滚负担（字段默认 null，旧数据天然兼容）。
+**迁移执行顺序**：① 发布 agent-api（模型声明字段/索引，生产 `autoIndex=false` 下索引未建不影响功能正确性，仅查询性能）；② 执行 `migrations/038-session-handoff`（索引兜底）；③ 再开放交接入口（agent-web 最后发）。迁移幂等，可重复执行；无数据回填、无数据回滚负担（字段默认 null，旧数据天然兼容）。
 
 ## 7. 上线单
 
@@ -352,7 +352,7 @@ pnpm --dir servers/controller-api test -- --run src/services/acp-session-manager
 pnpm --dir servers/agent-api test -- --run src/services/session-handoff-context.test.ts
 pnpm --dir servers/agent-api test -- --run src/services/model-summary-client.test.ts
 pnpm --dir servers/agent-api test -- --run src/services/session-handoff.test.ts
-pnpm --dir servers/agent-api test -- --run src/migrations/037-session-handoff.test.ts
+pnpm --dir servers/agent-api test -- --run src/migrations/038-session-handoff.test.ts
 
 # 全量单测 / 构建（servers 包无 lint 脚本，以 tsc 为准）
 pnpm -r test && pnpm -r run build

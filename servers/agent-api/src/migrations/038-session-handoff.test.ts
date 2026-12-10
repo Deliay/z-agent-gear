@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import * as migration from './037-session-handoff.js';
+import * as migration from './038-session-handoff.js';
 
 let server: MongoMemoryServer;
 
@@ -21,9 +21,9 @@ function indexMap(indexes: Array<Record<string, unknown>>) {
   return new Map(indexes.map((index) => [index.name as string, index]));
 }
 
-describe('migration 037-session-handoff（T-HOFM1）', () => {
+describe('migration 038-session-handoff（T-HOFM1）', () => {
   it('导出名与实现计划一致', () => {
-    expect(migration.name).toBe('037-session-handoff');
+    expect(migration.name).toBe('038-session-handoff');
   });
 
   it('创建 {handedOffFromSessionId} 稀疏部分索引 session_handoff_source', async () => {

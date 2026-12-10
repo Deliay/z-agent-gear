@@ -8,7 +8,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:real": "vitest run --config vitest.real.config.ts",
-    "test:all": "vitest run --config vitest.real.config.ts && vitest run"
+    "test:cli": "vitest run --config vitest.cli.config.ts",
+    "test:all": "vitest run --config vitest.real.config.ts && vitest run --config vitest.cli.config.ts && vitest run"
   },
   "dependencies": {
     "ioredis": "^6.0.0",

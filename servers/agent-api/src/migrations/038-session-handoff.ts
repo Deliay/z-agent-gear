@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { logger } from '../observability/logger.js';
 import { ensureIndex } from './index-utils.js';
 
-const log = logger.child({ component: 'migration/037-session-handoff' });
+const log = logger.child({ component: 'migration/038-session-handoff' });
 
 type Collection = ReturnType<typeof mongoose.connection.collection>;
 
@@ -21,7 +21,7 @@ export const SESSION_HANDOFF_INDEX = {
   },
 } as const;
 
-export const name = '037-session-handoff';
+export const name = '038-session-handoff';
 
 export async function createSessionHandoffIndex(): Promise<void> {
   const collection = mongoose.connection.collection('sessions') as Collection;
