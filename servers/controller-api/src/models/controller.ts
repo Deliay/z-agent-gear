@@ -14,6 +14,8 @@ const controllerSchema = new mongoose.Schema({
   version: { type: String, required: true },
   homeDir: { type: String },
   platform: { type: String },
+  // 交互式 PTY 终端能力（agent-gear register 上报，白名单归一化写入；缺省 false）
+  ptyAvailable: { type: Boolean, default: false },
   lastHeartbeatAt: { type: Date },
   lastIp: { type: String },
 }, { timestamps: true });

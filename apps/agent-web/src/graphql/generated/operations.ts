@@ -75,6 +75,15 @@ export type BillingRollupGranularity =
   | 'hour'
   | 'minute';
 
+export type CheckpointFileChangeType =
+  | 'added'
+  | 'deleted'
+  | 'modified';
+
+export type CheckpointRevertMode =
+  | 'CODE_AND_CONVERSATION'
+  | 'CODE_ONLY';
+
 export type CloudHostIssuesLinkageInput = {
   configuredWorkflowId: string | number;
   controllerId: string | number;
@@ -245,6 +254,13 @@ export type CreateKeyInput = {
   type?: ControllerType;
 };
 
+export type CreatePersonalAccessTokenInput = {
+  expiresAt: string;
+  name: string;
+  scopes: Array<PatScope>;
+  workspaceIds: Array<string | number>;
+};
+
 export type CreateSessionInput = {
   acpServerType?: AcpServerType;
   additionalDirectories?: Array<string> | null | undefined;
@@ -386,10 +402,60 @@ export type FragmentType =
   | 'Plain'
   | 'Valut';
 
+export type GitDiffScope =
+  | 'CHECKPOINT_RANGE'
+  | 'VS_BASE'
+  | 'WORKING_TREE';
+
+export type GitErrorCode =
+  | 'BASE_REF_NOT_FOUND'
+  | 'CHECKPOINT_NOT_FOUND'
+  | 'CONTROLLER_UNAVAILABLE'
+  | 'DIFF_UNAVAILABLE'
+  | 'GH_UNAVAILABLE'
+  | 'GITHUB_NOT_BOUND'
+  | 'GIT_NOT_A_REPO'
+  | 'INSUFFICIENT_BALANCE'
+  | 'MODEL_UNAVAILABLE'
+  | 'NOTHING_TO_COMMIT'
+  | 'NOTHING_TO_PUSH'
+  | 'PATH_OUT_OF_BOUNDS'
+  | 'PR_DETACHED_HEAD'
+  | 'PR_HEAD_EQUALS_BASE'
+  | 'PR_HEAD_NOT_PUSHED'
+  | 'PUSH_DEFAULT_BRANCH_BLOCKED'
+  | 'PUSH_REJECTED_NON_FAST_FORWARD'
+  | 'UNKNOWN'
+  | 'VALIDATION_ERROR'
+  | 'WORKSPACE_SHARED';
+
+export type GitFileChangeType =
+  | 'added'
+  | 'deleted'
+  | 'modified'
+  | 'renamed'
+  | 'untracked';
+
 export type GlobalPermissionTimeoutAction =
   | 'allow_once'
   | 'cancel'
   | 'reject';
+
+export type HandoffContextStrategy =
+  | 'HYBRID'
+  | 'RECENT_TURNS'
+  | 'SUMMARY';
+
+export type HandoffSessionInput = {
+  customNote?: string | null | undefined;
+  includeGitDiff?: boolean | null | undefined;
+  recentTurnsCount?: number | null | undefined;
+  sourceSessionId: string | number;
+  strategy?: HandoffContextStrategy | null | undefined;
+  targetAcpServerType: AcpServerType;
+  targetModeId?: string | number | null | undefined;
+  targetModelId?: string | number | null | undefined;
+};
 
 export type HarnessLoginAction =
   | 'cancel';
@@ -487,6 +553,18 @@ export type NodeHarnessMappingInput = {
   nodeId: string | number;
 };
 
+export type PatScope =
+  | 'SESSIONS_READ'
+  | 'SESSIONS_WRITE'
+  | 'WORKFLOWS_READ'
+  | 'WORKFLOWS_TRIGGER'
+  | 'WORKGROUPS_DISPATCH';
+
+export type PatStatus =
+  | 'ACTIVE'
+  | 'EXPIRED'
+  | 'REVOKED';
+
 export type PermissionOptionKind =
   | 'allow_always'
   | 'allow_once'
@@ -522,6 +600,15 @@ export type ProviderInput = {
 export type ProviderType =
   | 'Anthropic'
   | 'OpenAI';
+
+export type QueuedPromptMode =
+  | 'QUEUE'
+  | 'STEER';
+
+export type QueuedPromptStatus =
+  | 'CANCELLED'
+  | 'DISPATCHING'
+  | 'PENDING';
 
 export type RegenerateControllerKeyInput = {
   controllerId: string | number;
@@ -840,6 +927,10 @@ export type DeleteCustomToolMutationVariables = Exact<{
 
 export type DeleteCustomToolMutation = { deleteCustomTool: boolean };
 
+export type GitFileEntryFieldsFragment = { path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null };
+
+export type SessionGitStatusFieldsFragment = { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> };
+
 export type HomeWorkflowInstanceFieldsFragment = { id: string, configuredWorkflowId: string | null, controllerId: string, workspaceId: string, resourceWorkspaceId: string, name: string, currentNodeNames: Array<string>, lastNodeName: string | null, lastNodeStatus: string | null, archived: boolean, unavailableReason: WorkflowInstanceUnavailableReason | null, createdAt: string, updatedAt: string, workspace: { id: string, name: string } | null, controller: { id: string, name: string } | null };
 
 export type HomeOverviewQueryVariables = Exact<{ [key: string]: never; }>;
@@ -1071,6 +1162,13 @@ export type ForkSessionMutationVariables = Exact<{
 
 export type ForkSessionMutation = { forkSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string, acpServerType: AcpServerType, forkedFromSessionId: string | null } } };
 
+export type HandoffSessionMutationVariables = Exact<{
+  input: HandoffSessionInput;
+}>;
+
+
+export type HandoffSessionMutation = { handoffSession: { session: { id: string, title: string | null, status: SessionStatus, controllerId: string, acpServerType: AcpServerType, cwd: string | null, worktreePath: string | null, handedOffFromSessionId: string | null } } };
+
 export type UpdateSessionTitleMutationVariables = Exact<{
   input: UpdateSessionTitleInput;
 }>;
@@ -1170,12 +1268,63 @@ export type SendSessionMessageMutationVariables = Exact<{
 
 export type SendSessionMessageMutation = { sendSessionMessage: { id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, createdAt: string } };
 
+export type CreateSessionPtyTokenMutationVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type CreateSessionPtyTokenMutation = { createSessionPtyToken: { token: string, endpoint: string, ptyId: string, sessionId: string, controllerId: string, cwd: string, expiresAt: string } };
+
 export type CancelGenerationMutationVariables = Exact<{
   sessionId: string | number;
 }>;
 
 
 export type CancelGenerationMutation = { cancelGeneration: boolean };
+
+export type EnqueueSessionPromptMutationVariables = Exact<{
+  sessionId: string | number;
+  content: string;
+  parts?: Array<PromptPartInput> | PromptPartInput | null | undefined;
+}>;
+
+
+export type EnqueueSessionPromptMutation = { enqueueSessionPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } };
+
+export type UpdateQueuedPromptMutationVariables = Exact<{
+  sessionId: string | number;
+  queuedPromptId: string | number;
+  content: string;
+  parts?: Array<PromptPartInput> | PromptPartInput | null | undefined;
+}>;
+
+
+export type UpdateQueuedPromptMutation = { updateQueuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } };
+
+export type RemoveQueuedPromptMutationVariables = Exact<{
+  sessionId: string | number;
+  queuedPromptId: string | number;
+}>;
+
+
+export type RemoveQueuedPromptMutation = { removeQueuedPrompt: boolean };
+
+export type SteerSessionMutationVariables = Exact<{
+  sessionId: string | number;
+  content?: string | null | undefined;
+  parts?: Array<PromptPartInput> | PromptPartInput | null | undefined;
+  queuedPromptId?: string | number | null | undefined;
+}>;
+
+
+export type SteerSessionMutation = { steerSession: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } };
+
+export type DispatchQueuedPromptMutationVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type DispatchQueuedPromptMutation = { dispatchQueuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null };
 
 export type CancelSessionTerminalMutationVariables = Exact<{
   sessionId: string | number;
@@ -1697,6 +1846,83 @@ export type LogoutHarnessMutationVariables = Exact<{
 
 export type LogoutHarnessMutation = { logoutHarness: { requestId: string, success: boolean } };
 
+export type RevertSessionToCheckpointMutationVariables = Exact<{
+  sessionId: string | number;
+  checkpointId: string | number;
+  mode: CheckpointRevertMode;
+}>;
+
+
+export type RevertSessionToCheckpointMutation = { revertSessionToCheckpoint: { success: boolean, preRevertCheckpointId: string | null, restoredPromptText: string | null, error: string | null } };
+
+export type UndoCheckpointRevertMutationVariables = Exact<{
+  sessionId: string | number;
+  preRevertCheckpointId: string | number;
+}>;
+
+
+export type UndoCheckpointRevertMutation = { undoCheckpointRevert: boolean };
+
+export type GenerateSessionCommitMessageMutationVariables = Exact<{
+  sessionId: string | number;
+  scope?: GitDiffScope | null | undefined;
+}>;
+
+
+export type GenerateSessionCommitMessageMutation = { generateSessionCommitMessage: { message: string, model: string | null, truncatedInput: boolean } };
+
+export type StageSessionGitFilesMutationVariables = Exact<{
+  sessionId: string | number;
+  paths: Array<string> | string;
+  staged: boolean;
+}>;
+
+
+export type StageSessionGitFilesMutation = { stageSessionGitFiles: { success: boolean, code: GitErrorCode | null, error: string | null, status: { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } | null } };
+
+export type CommitSessionChangesMutationVariables = Exact<{
+  sessionId: string | number;
+  message: string;
+  stageAll?: boolean | null | undefined;
+}>;
+
+
+export type CommitSessionChangesMutation = { commitSessionChanges: { success: boolean, commitSha: string | null, code: GitErrorCode | null, error: string | null, status: { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } | null } };
+
+export type PushSessionBranchMutationVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type PushSessionBranchMutation = { pushSessionBranch: { success: boolean, branch: string | null, remote: string | null, ahead: number | null, behind: number | null, code: GitErrorCode | null, error: string | null } };
+
+export type CreateSessionPullRequestMutationVariables = Exact<{
+  sessionId: string | number;
+  title: string;
+  body?: string | null | undefined;
+  baseBranch?: string | null | undefined;
+  draft?: boolean | null | undefined;
+}>;
+
+
+export type CreateSessionPullRequestMutation = { createSessionPullRequest: { success: boolean, created: boolean, code: GitErrorCode | null, error: string | null, pullRequest: { number: number, url: string, title: string, state: string, draft: boolean, baseBranch: string, headBranch: string, source: string } | null } };
+
+export type PersonalAccessTokenFieldsFragment = { id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string };
+
+export type CreatePersonalAccessTokenMutationVariables = Exact<{
+  input: CreatePersonalAccessTokenInput;
+}>;
+
+
+export type CreatePersonalAccessTokenMutation = { createPersonalAccessToken: { rawToken: string, token: { id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string } } };
+
+export type RevokePersonalAccessTokenMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RevokePersonalAccessTokenMutation = { revokePersonalAccessToken: { id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string } };
+
 export type GetSessionFileContentQueryVariables = Exact<{
   sessionId: string | number;
   path: string;
@@ -1778,7 +2004,15 @@ export type GetSessionQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: AcpServerType, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
+export type GetSessionQuery = { session: { id: string, userId: string, controllerId: string, controllerName: string, controllerType: ControllerType | null, acpServerType: AcpServerType, status: SessionStatus, title: string | null, externalSessionId: string | null, cwd: string | null, worktreePath: string | null, worktreeBranch: string | null, currentModeId: string | null, currentModelId: string | null, modelAccessMode: ModelAccessMode | null, forkedFromSessionId: string | null, handedOffFromSessionId: string | null, systemPrompt: string | null, authRequired: boolean, supportsAdditionalDirectories: boolean, workflowInstanceId: string | null, workflowNodeId: string | null, workgroupInstanceId: string | null, workgroupMemberId: string | null, archived: boolean, readOnlyReason: SessionReadOnlyReason | null, ptyAvailable: boolean, createdAt: string, updatedAt: string, endedAt: string | null, cloudHost: { id: string, name: string, status: CloudHostStatus, harnessTypes: Array<HarnessType>, defaultSessionId: string | null, activeSessionCount: number, failureReason: string | null, deletedAt: string | null } | null, modes: Array<{ id: string, name: string, description: string | null }> | null, currentModel: { id: string, name: string, provider: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null, source: AgentModelSource | null, sourceProvider: string | null, group: string | null, basis: string | null }> | null, configOptions: Array<{ id: string, name: string, description: string | null, category: string | null, type: string, currentValue: string | null, options: Array<{ value: string, name: string | null }> | null }> | null, agentCapabilities: { protocolVersion: number | null, agentInfo: { name: string, version: string | null } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }> } | null, features: Array<{ id: string, status: AgentFeatureStatus, detail: string | null }>, plans: Array<{ planId: string, planType: SessionPlanType, content: string | null, path: string | null, updatedAt: string, entries: Array<{ content: string, priority: string, status: string }> }>, queuedPrompts: Array<{ id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> }>, promptCapabilities: { image: boolean, audio: boolean, embeddedContext: boolean } | null, agentInfo: { name: string, version: string | null } | null, authMethods: Array<{ id: string, kind: AuthMethodKind | null, name: string | null, description: string | null, url: string | null }> | null } | null };
+
+export type GetQueuedPromptQueryVariables = Exact<{
+  sessionId: string | number;
+  queuedPromptId: string | number;
+}>;
+
+
+export type GetQueuedPromptQuery = { queuedPrompt: { id: string, sessionId: string, content: string, mode: QueuedPromptMode, status: QueuedPromptStatus, error: string | null, createdAt: string, updatedAt: string, parts: Array<{ type: string, text: string | null, data: string | null, mimeType: string | null, name: string | null, uri: string | null, description: string | null, size: number | null, title: string | null }> } | null };
 
 export type GetSessionMessagesQueryVariables = Exact<{
   sessionId: string | number;
@@ -1788,7 +2022,15 @@ export type GetSessionMessagesQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, createdAt: string }> };
+export type GetSessionMessagesQuery = { sessionMessages: Array<{ id: string, sessionId: string, direction: AcpMessageDirection, type: AcpMessageType, content: unknown, metadata: string | null, subagentId: string | null, subagentPath: Array<string>, checkpointId: string | null, reverted: boolean, createdAt: string }> };
+
+export type PreviewCheckpointRevertQueryVariables = Exact<{
+  sessionId: string | number;
+  checkpointId: string | number;
+}>;
+
+
+export type PreviewCheckpointRevertQuery = { previewCheckpointRevert: { modifiedCount: number, addedCount: number, deletedCount: number, partial: boolean, skippedPaths: Array<string>, headAdvanced: boolean, commitsSince: number, files: Array<{ path: string, changeType: CheckpointFileChangeType }> } };
 
 export type GetSessionSubagentsQueryVariables = Exact<{
   sessionId: string | number;
@@ -2098,7 +2340,7 @@ export type CloudHostIssuesLinkagesQuery = { cloudHostIssuesLinkages: Array<{ id
 export type SettingsOverviewQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type SettingsOverviewQuery = { settingsOverview: { harnessLoginStatus: HarnessLoginStatus, commitSettings: { committerType: CommitterType, customName: string | null, customEmail: string | null, commitWithBot: boolean }, providers: Array<{ id: string, name: string, type: ProviderType, endpoint: string, credentialType: CredentialType, credentialValue: string, isEnabled: boolean, scope: ConfigScope, workspaceId: string | null, createdAt: string, updatedAt: string, models: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number }> }>, models: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number, contextLength: number | null, scope: ConfigScope, workspaceId: string | null, createdAt: string, updatedAt: string, provider: { id: string, name: string, type: ProviderType, isEnabled: boolean } | null }>, controllerKeys: Array<{ id: string, name: string, type: ControllerType, keyPrefix: string, status: ControllerKeyStatus, rawKey: string | null, lastUsedAt: string | null, createdAt: string, updatedAt: string }>, mcpServers: Array<{ id: string, name: string, transport: McpServerTransport, source: McpServerSource, enabled: boolean, systemAutoInjected: boolean, command: string | null, url: string | null, hostname: string | null, status: McpServerStatus, toolsSyncedAt: string | null, lastHeartbeatAt: string | null, createdAt: string, updatedAt: string, tools: Array<{ name: string, description: string | null }> }>, valutEntries: Array<{ namespace: { name: string, displayName: string, managed: boolean }, entries: Array<{ id: string, namespace: string, namespaceDisplayName: string, key: string, editable: boolean, deletable: boolean, createdBy: string, createdAt: string, updatedAt: string, refs: Array<{ feature: string, refId: string, refLabel: string | null, createdAt: string }> }> }>, customMcpServers: Array<{ id: string, name: string, description: string | null, endpoint: string, authType: CustomMcpAuthType, bearerEntryId: string | null, bearerEntryManaged: boolean | null, workspaceId: string, createdBy: string, createdAt: string, updatedAt: string, customHeaders: Array<{ key: string, values: Array<string> }> }>, customTools: Array<{ id: string, name: string, description: string | null, type: CustomToolType, workspaceId: string, createdBy: string, createdAt: string, updatedAt: string, args: Array<{ key: string, name: string, description: string | null }>, prompt: Array<{ type: FragmentType, value: string, format: FragmentFormat }> | null, http: { method: string, insecure: boolean, bodyType: CustomToolBodyType | null, endpoint: Array<{ type: FragmentType, value: string, format: FragmentFormat }>, body: Array<{ type: FragmentType, value: string, format: FragmentFormat }> | null, form: Array<{ key: string, type: CustomToolFormFieldType, value: Array<{ type: FragmentType, value: string, format: FragmentFormat }> }> | null, headers: Array<{ key: string, value: Array<{ type: FragmentType, value: string, format: FragmentFormat }> }>, queries: Array<{ key: string, value: Array<{ type: FragmentType, value: string, format: FragmentFormat }> }> } | null }>, githubAccounts: Array<{ id: string, githubUserId: number, githubLogin: string, githubAvatarUrl: string | null, workspaceId: string, createdAt: string, installations: Array<{ id: string, installationId: number, managementUrl: string, repos: Array<{ id: string, repoId: number, repoName: string, fullName: string, private: boolean, permissions: { read: boolean, write: boolean } }> | null }> | null }>, githubAppUrl: { url: string, state: string }, myExternalLogins: Array<{ id: string, providerId: string, providerType: AuthProviderType, providerDisplayName: string, providerEnabled: boolean, externalUsername: string, displayName: string | null, createdAt: string, lastLoginAt: string | null }>, authProviders: Array<{ id: string, type: AuthProviderType, displayName: string }>, cloudStorageCapabilities: { enabled: boolean }, cloudStorages: Array<{ id: string, name: string, sizeGi: number, status: CloudStorageStatus, usageBytes: number | null, usageUpdatedAt: string | null, hourlyCredits: number, hourlyCreditsFull: number, hourlyCreditsArchived: number, createdAt: string, attachedCloudHostId: string | null, attachedCloudHostName: string | null, attachedAt: string | null, forkedFromStorageId: string | null, failureReason: string | null, destroyedAt: string | null, createdBy: { id: string, name: string }, currentArchive: { id: string, fileName: string, status: CloudStorageArchiveStatus, cloudHostId: string | null, cloudHostName: string | null, usageBytes: number | null, startedAt: string | null, finishedAt: string | null, failureReason: string | null, sourcePvcReleased: boolean | null } | null, currentRestore: { id: string, status: CloudStorageRestoreStatus, startedAt: string | null, finishedAt: string | null, failureReason: string | null } | null, archiveSpace: { capacityGi: number, usedGi: number | null } }> } };
+export type SettingsOverviewQuery = { settingsOverview: { harnessLoginStatus: HarnessLoginStatus, commitSettings: { committerType: CommitterType, customName: string | null, customEmail: string | null, commitWithBot: boolean }, providers: Array<{ id: string, name: string, type: ProviderType, endpoint: string, credentialType: CredentialType, credentialValue: string, isEnabled: boolean, scope: ConfigScope, workspaceId: string | null, createdAt: string, updatedAt: string, models: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number }> }>, models: Array<{ id: string, providerId: string | null, name: string, isCustom: boolean, isEnabled: boolean, sortOrder: number, contextLength: number | null, scope: ConfigScope, workspaceId: string | null, createdAt: string, updatedAt: string, provider: { id: string, name: string, type: ProviderType, isEnabled: boolean } | null }>, controllerKeys: Array<{ id: string, name: string, type: ControllerType, keyPrefix: string, status: ControllerKeyStatus, rawKey: string | null, lastUsedAt: string | null, createdAt: string, updatedAt: string }>, mcpServers: Array<{ id: string, name: string, transport: McpServerTransport, source: McpServerSource, enabled: boolean, systemAutoInjected: boolean, command: string | null, url: string | null, hostname: string | null, status: McpServerStatus, toolsSyncedAt: string | null, lastHeartbeatAt: string | null, createdAt: string, updatedAt: string, tools: Array<{ name: string, description: string | null }> }>, valutEntries: Array<{ namespace: { name: string, displayName: string, managed: boolean }, entries: Array<{ id: string, namespace: string, namespaceDisplayName: string, key: string, editable: boolean, deletable: boolean, createdBy: string, createdAt: string, updatedAt: string, refs: Array<{ feature: string, refId: string, refLabel: string | null, createdAt: string }> }> }>, customMcpServers: Array<{ id: string, name: string, description: string | null, endpoint: string, authType: CustomMcpAuthType, bearerEntryId: string | null, bearerEntryManaged: boolean | null, workspaceId: string, createdBy: string, createdAt: string, updatedAt: string, customHeaders: Array<{ key: string, values: Array<string> }> }>, customTools: Array<{ id: string, name: string, description: string | null, type: CustomToolType, workspaceId: string, createdBy: string, createdAt: string, updatedAt: string, args: Array<{ key: string, name: string, description: string | null }>, prompt: Array<{ type: FragmentType, value: string, format: FragmentFormat }> | null, http: { method: string, insecure: boolean, bodyType: CustomToolBodyType | null, endpoint: Array<{ type: FragmentType, value: string, format: FragmentFormat }>, body: Array<{ type: FragmentType, value: string, format: FragmentFormat }> | null, form: Array<{ key: string, type: CustomToolFormFieldType, value: Array<{ type: FragmentType, value: string, format: FragmentFormat }> }> | null, headers: Array<{ key: string, value: Array<{ type: FragmentType, value: string, format: FragmentFormat }> }>, queries: Array<{ key: string, value: Array<{ type: FragmentType, value: string, format: FragmentFormat }> }> } | null }>, githubAccounts: Array<{ id: string, githubUserId: number, githubLogin: string, githubAvatarUrl: string | null, workspaceId: string, createdAt: string, installations: Array<{ id: string, installationId: number, managementUrl: string, repos: Array<{ id: string, repoId: number, repoName: string, fullName: string, private: boolean, permissions: { read: boolean, write: boolean } }> | null }> | null }>, githubAppUrl: { url: string, state: string }, myExternalLogins: Array<{ id: string, providerId: string, providerType: AuthProviderType, providerDisplayName: string, providerEnabled: boolean, externalUsername: string, displayName: string | null, createdAt: string, lastLoginAt: string | null }>, authProviders: Array<{ id: string, type: AuthProviderType, displayName: string }>, cloudStorageCapabilities: { enabled: boolean }, cloudStorages: Array<{ id: string, name: string, sizeGi: number, status: CloudStorageStatus, usageBytes: number | null, usageUpdatedAt: string | null, hourlyCredits: number, hourlyCreditsFull: number, hourlyCreditsArchived: number, createdAt: string, attachedCloudHostId: string | null, attachedCloudHostName: string | null, attachedAt: string | null, forkedFromStorageId: string | null, failureReason: string | null, destroyedAt: string | null, createdBy: { id: string, name: string }, currentArchive: { id: string, fileName: string, status: CloudStorageArchiveStatus, cloudHostId: string | null, cloudHostName: string | null, usageBytes: number | null, startedAt: string | null, finishedAt: string | null, failureReason: string | null, sourcePvcReleased: boolean | null } | null, currentRestore: { id: string, status: CloudStorageRestoreStatus, startedAt: string | null, finishedAt: string | null, failureReason: string | null } | null, archiveSpace: { capacityGi: number, usedGi: number | null } }>, personalAccessTokens: Array<{ id: string, name: string, tokenPrefix: string, workspaceIds: Array<string>, scopes: Array<PatScope>, status: PatStatus, expiresAt: string, revokedAt: string | null, lastUsedAt: string | null, createdAt: string }> } };
 
 export type HarnessLoginStatusQueryVariables = Exact<{
   controllerId: string | number;
@@ -2159,6 +2401,40 @@ export type AuthProvidersQueryVariables = Exact<{ [key: string]: never; }>;
 
 
 export type AuthProvidersQuery = { authProviders: Array<{ id: string, type: AuthProviderType, displayName: string }> };
+
+export type SessionGitStatusQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionGitStatusQuery = { sessionGitStatus: { isGitRepo: boolean, currentBranch: string | null, baseBranch: string | null, ahead: number, behind: number, totalCount: number, staged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, unstaged: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }>, untracked: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } };
+
+export type SessionGitDiffQueryVariables = Exact<{
+  sessionId: string | number;
+  scope: GitDiffScope;
+  filePath?: string | null | undefined;
+  staged?: boolean | null | undefined;
+  baseBranch?: string | null | undefined;
+  fromCheckpointId?: string | number | null | undefined;
+  toCheckpointId?: string | number | null | undefined;
+}>;
+
+
+export type SessionGitDiffQuery = { sessionGitDiff: { scope: GitDiffScope, baseBranch: string | null, fromRef: string | null, toRef: string | null, filePath: string | null, patch: string | null, truncated: boolean, sizeBytes: number, generatedAt: string, files: Array<{ path: string, oldPath: string | null, changeType: GitFileChangeType, binary: boolean, additions: number | null, deletions: number | null }> } };
+
+export type SessionPullRequestQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionPullRequestQuery = { sessionPullRequest: { number: number, url: string, title: string, state: string, draft: boolean, baseBranch: string, headBranch: string, source: string } | null };
+
+export type SessionCheckpointsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type SessionCheckpointsQuery = { sessionCheckpoints: Array<{ id: string, sessionId: string, turnSeq: number, commitSha: string, changedFilesCount: number, isPreRevert: boolean, createdAt: string }> };
 
 export type TemplateNodeFieldsFragment = { nodeKey: string, type: WorkflowNodeType, name: string, description: string | null, stage: string, prompts: Array<string> | null, artifactTitles: Array<string> | null, dependsOn: Array<string>, requiresWorktree: boolean, linkUpstreamPullRequest: boolean, reworkSessionBehavior: WorkflowNodeSessionBehavior | null, reworkCompactOriginalContext: boolean | null, resumeSessionBehavior: WorkflowNodeSessionBehavior | null, resumeCompactOriginalContext: boolean | null, sortOrder: number | null };
 

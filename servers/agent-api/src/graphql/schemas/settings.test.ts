@@ -21,9 +21,9 @@ describe('settings schema 契约双写守卫（T-SCHEMA2）', () => {
     expect(() => parse(settingsTypeDefs)).not.toThrow();
   });
 
-  it('SettingsOverview 15 个只读分支与契约逐字段一致', () => {
+  it('SettingsOverview 16 个只读分支与契约逐字段一致', () => {
     const contractFields = fieldsOf(CONTRACT, 'SettingsOverview');
-    expect(contractFields).toHaveLength(15);
+    expect(contractFields).toHaveLength(16);
     expect(fieldsOf(settingsTypeDefs, 'SettingsOverview')).toEqual(contractFields);
   });
 

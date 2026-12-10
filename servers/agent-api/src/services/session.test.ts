@@ -55,6 +55,22 @@ vi.mock('../models/session-terminal.js', () => ({
   },
 }));
 
+vi.mock('../models/session-queued-prompt.js', () => ({
+  SessionQueuedPrompt: {
+    find: vi.fn(() => ({ sort: vi.fn(() => ({ lean: vi.fn(async () => []) })) })),
+    findOne: vi.fn(() => ({ lean: vi.fn(async () => null) })),
+    countDocuments: vi.fn(async () => 0),
+    deleteMany: vi.fn(),
+  },
+}));
+
+vi.mock('../models/session-checkpoint.js', () => ({
+  SessionCheckpoint: {
+    deleteMany: vi.fn(),
+    find: vi.fn(),
+  },
+}));
+
 vi.mock('../models/subagent-node.js', () => ({
   SubagentNode: {
     find: vi.fn(),
@@ -4584,5 +4600,343 @@ describe('SessionService - 会话体验增强（T-SXPSESS1~9）', () => {
 
     expect(SessionPlan.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
 
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 待发队列接线（T-PQM8 / T-PQM7）：addMessage 幂等键 + 会话删除级联
+// ---------------------------------------------------------------------------
+
+describe('SessionService 待发队列接线（T-PQM8）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(AcpMessage.create).mockImplementation(async (doc: unknown) => ({
+      toObject: () => ({ _id: 'msg-1', createdAt: new Date(), ...(doc as Record<string, unknown>) }),
+    }) as never);
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(0 as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+  });
+
+  it('T-PQM8: parts 派发 metadata 携带 queuedPromptId 幂等键', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: 'ignored',
+      parts: [{ type: 'text', text: 'hi' }],
+      queuedPromptId: 'qp-1',
+    });
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(JSON.parse(doc.metadata as string)).toEqual({
+      parts: [{ type: 'text', text: 'hi' }],
+      queuedPromptId: 'qp-1',
+    });
+  });
+
+  it('T-PQM8b: 纯文本派发 metadata 仅携带幂等键', async () => {
+    await sessionService.addMessage('sess-1', {
+      direction: 'input',
+      type: 'text',
+      content: 'plain',
+      queuedPromptId: 'qp-2',
+    });
+    const doc = vi.mocked(AcpMessage.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(JSON.parse(doc.metadata as string)).toEqual({ queuedPromptId: 'qp-2' });
+  });
+
+  it('T-PQM7: delete 级联清理 SessionQueuedPrompt', async () => {
+    const { SessionQueuedPrompt } = await import('../models/session-queued-prompt.js');
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ ...mockSessionDoc(), status: 'ended' }),
+    } as never);
+    vi.mocked(Session.findOneAndDelete).mockResolvedValue(mockSessionDoc() as never);
+    vi.mocked(SessionQueuedPrompt.deleteMany).mockResolvedValue({} as never);
+    vi.spyOn(mcpEndpointService, 'revokeEndpoint').mockResolvedValue(undefined as never);
+
+    await sessionService.delete('sess-1', 'user-1');
+
+    expect(SessionQueuedPrompt.deleteMany).toHaveBeenCalledWith({ sessionId: 'sess-1' });
+  });
+});
+
+describe('SessionService 轮次快照接线（T-CKM3 / T-CKS4）', () => {
+  it('addMessage(input) 的 session:message 载荷携带 checkpointTurnId（= 新消息 id）', async () => {
+    const { sessionService } = await import('./session.js');
+    const { AcpMessage } = await import('../models/acp-message.js');
+    const { getRedisClient } = await import('../middleware/redis.js');
+    const redis = { publish: vi.fn().mockResolvedValue(1), get: vi.fn(), set: vi.fn(), del: vi.fn() };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+
+    vi.mocked(AcpMessage.countDocuments).mockResolvedValue(2 as never);
+    vi.mocked(AcpMessage.create).mockResolvedValue({
+      _id: { toString: () => 'msg-1' },
+      sessionId: { toString: () => 'sess-1' },
+      direction: 'input',
+      type: 'text',
+      content: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } },
+      metadata: null,
+      createdAt: new Date('2026-12-08T00:00:00Z'),
+      toObject(): Record<string, unknown> { return this as unknown as Record<string, unknown>; },
+    } as never);
+
+    await sessionService.addMessage('sess-1', { direction: 'input', type: 'text', content: 'hello' });
+
+    const messageCall = redis.publish.mock.calls.find((call: unknown[]) => call[0] === 'session:message');
+    expect(messageCall).toBeTruthy();
+    const payload = JSON.parse(messageCall![1] as string) as { message: Record<string, unknown> };
+    expect(payload.message.checkpointTurnId).toBe('msg-1');
+  });
+
+  it('mapMessage（getMessages）输出 checkpointId / reverted 字段', async () => {
+    const { sessionService } = await import('./session.js');
+    const { Session } = await import('../models/session.js');
+    const { AcpMessage } = await import('../models/acp-message.js');
+
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn(async () => ({ _id: 'sess-1' })) } as never);
+    const rows = [
+      {
+        _id: { toString: () => 'msg-1' },
+        sessionId: { toString: () => 'sess-1' },
+        direction: 'input',
+        type: 'text',
+        content: {},
+        metadata: null,
+        checkpointId: { toString: () => 'cp-1' },
+        reverted: true,
+        subagentId: null,
+        subagentPath: [],
+        createdAt: new Date('2026-12-08T00:00:00Z'),
+      },
+    ];
+    vi.mocked(AcpMessage.find).mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => rows }) }),
+    } as never);
+
+    const messages = await sessionService.getMessages('sess-1', 'user-1');
+    expect(messages).toEqual([
+      expect.objectContaining({ checkpointId: 'cp-1', reverted: true }),
+    ]);
+  });
+});
+
+
+describe('SessionService 快照清理（T-CKP1）', () => {
+  it('close 触发 git:checkpoint:prune（keep=50，preserveTurnSeqs 保留撤销窗口 pre-revert）', async () => {
+    const { sessionService } = await import('./session.js');
+    const { Session } = await import('../models/session.js');
+    const { SessionCheckpoint } = await import('../models/session-checkpoint.js');
+    const { getRedisClient } = await import('../middleware/redis.js');
+    const redis = { publish: vi.fn().mockResolvedValue(1), del: vi.fn().mockResolvedValue(1), get: vi.fn() };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn(async () => ({
+        _id: 'sess-1',
+        controllerId: 'ctrl-1',
+        cwd: '/repo',
+        worktreePath: null,
+        status: 'idling',
+      })),
+    } as never);
+    vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+    vi.mocked(SessionCheckpoint.find).mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => [{ turnSeq: 7 }] }) }),
+    } as never);
+
+    await sessionService.close('sess-1', 'user-1');
+
+    const pruneCall = redis.publish.mock.calls.find((call: unknown[]) => {
+      if (call[0] !== 'session:command') return false;
+      const payload = JSON.parse(String(call[1])) as Record<string, unknown>;
+      return payload.type === 'git:checkpoint:prune';
+    });
+    expect(pruneCall).toBeTruthy();
+    const payload = JSON.parse(String(pruneCall![1])) as Record<string, unknown>;
+    expect(payload).toMatchObject({ sessionId: 'sess-1', path: '/repo', keep: 50, preserveTurnSeqs: [7] });
+  });
+
+  it('archive 触发 git:checkpoint:prune；取消归档不触发', async () => {
+    const { sessionService } = await import('./session.js');
+    const { Session } = await import('../models/session.js');
+    const { SessionCheckpoint } = await import('../models/session-checkpoint.js');
+    const { getRedisClient } = await import('../middleware/redis.js');
+    const redis = { publish: vi.fn().mockResolvedValue(1), del: vi.fn(), get: vi.fn() };
+    vi.mocked(getRedisClient).mockReturnValue(redis as never);
+
+    vi.mocked(Session.findOne).mockReturnValue({
+      lean: vi.fn(async () => ({
+        _id: 'sess-1',
+        controllerId: 'ctrl-1',
+        cwd: '/repo',
+        worktreePath: null,
+      })),
+    } as never);
+    vi.mocked(Session.updateOne).mockResolvedValue({ acknowledged: true } as never);
+    vi.mocked(SessionCheckpoint.find).mockReturnValue({
+      sort: () => ({ limit: () => ({ lean: async () => [] }) }),
+    } as never);
+
+    await sessionService.setArchived('user-1', 'sess-1', true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    let pruneCalls = redis.publish.mock.calls.filter((call: unknown[]) => {
+      if (call[0] !== 'session:command') return false;
+      return (JSON.parse(String(call[1])) as Record<string, unknown>).type === 'git:checkpoint:prune';
+    });
+    expect(pruneCalls).toHaveLength(1);
+
+    redis.publish.mockClear();
+    await sessionService.setArchived('user-1', 'sess-1', false);
+    pruneCalls = redis.publish.mock.calls.filter((call: unknown[]) => {
+      if (call[0] !== 'session:command') return false;
+      return (JSON.parse(String(call[1])) as Record<string, unknown>).type === 'git:checkpoint:prune';
+    });
+    expect(pruneCalls).toHaveLength(0);
+  });
+});
+
+describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', () => {
+  const controllerDoc = {
+    _id: oid('ctrl-1'),
+    name: 'dev-machine',
+    type: 'local',
+    workspaceId: oid('ws-tenant'),
+    tenantId: oid('tenant-1'),
+    worktreeDir: '/repo/worktrees',
+    homeDir: '/home/user',
+    platform: 'linux',
+  };
+  const workspaceDoc = { path: '/repo', name: 'proj' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRedis.publish.mockResolvedValue(1);
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Controller.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(controllerDoc) } as never);
+    vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(workspaceDoc) } as never);
+    vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({ token: 'tok-new', serverNames: ['mcp'] });
+    vi.mocked(mcpEndpointService.revokeEndpoint).mockResolvedValue(undefined);
+    // create 共用链路：用户 MCP 有效性校验 + 自定义 MCP 可见性
+    vi.mocked(McpServer.countDocuments).mockResolvedValue(1);
+    vi.mocked(CustomMcpServer.find).mockReturnValue({
+      select: () => ({ lean: async () => [{ _id: '64b000000000000000000001', name: 'custom-mcp' }] }),
+    } as never);
+  });
+
+  it('Worktree 源：复用既有 worktreePath 且不写 worktreeBranch；acp:start 携带 requestId + handoffPack', async () => {
+    vi.mocked(Session.create).mockImplementation(async (doc: unknown) => mockSessionDoc(doc as Record<string, unknown>) as never);
+
+    const result = await sessionService.createHandoff('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'claude_code',
+      workspaceId: 'ws-1',
+      cwd: '/repo/worktrees/proj/wt1',
+      existingWorktreePath: '/repo/worktrees/proj/wt1',
+      title: '接力自 源会话',
+      handedOffFromSessionId: 'sess-source',
+      acpStartRequestId: 'hof-1',
+      handoffPack: '## 1. 交接说明与任务目标\n包',
+      modeId: 'mode-a',
+      modelId: 'model-a',
+    });
+
+    expect(result.requestId).toBe('hof-1');
+    const created = vi.mocked(Session.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(created).toMatchObject({
+      cwd: '/repo/worktrees/proj/wt1',
+      worktreePath: '/repo/worktrees/proj/wt1',
+      handedOffFromSessionId: 'sess-source',
+      controllerWorkspaceId: 'ws-1',
+      title: '接力自 源会话',
+    });
+    expect(created.worktreeBranch).toBeUndefined();
+    expect(created).not.toHaveProperty('workflowInstanceId');
+    expect(created).not.toHaveProperty('workgroupInstanceId');
+    expect(created).not.toHaveProperty('systemPrompt');
+
+    const startCall = mockRedis.publish.mock.calls.find(
+      (call: unknown[]) => String(call[1]).includes('"type":"acp:start"'),
+    );
+    expect(startCall).toBeDefined();
+    const payload = JSON.parse(String(startCall![1])) as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      requestId: 'hof-1',
+      sessionId: 'sess-1',
+      serverType: 'claude_code',
+      cwd: '/repo/worktrees/proj/wt1',
+      modeId: 'mode-a',
+      modelId: 'model-a',
+      context: { handoffPack: '## 1. 交接说明与任务目标\n包' },
+    });
+    expect(payload).not.toHaveProperty('systemPrompt');
+  });
+
+  it('非 Worktree 源：仅 cwd 覆盖、worktreePath 缺省（严禁把 cwd 填进 existingWorktreePath）', async () => {
+    vi.mocked(Session.create).mockImplementation(async (doc: unknown) => mockSessionDoc(doc as Record<string, unknown>) as never);
+
+    await sessionService.createHandoff('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'opencode',
+      workspaceId: 'ws-1',
+      cwd: '/repo/sub',
+      title: '接力自 源会话',
+      handedOffFromSessionId: 'sess-source',
+      acpStartRequestId: 'hof-2',
+      handoffPack: '包',
+    });
+
+    const created = vi.mocked(Session.create).mock.calls[0][0] as Record<string, unknown>;
+    expect(created.cwd).toBe('/repo/sub');
+    expect(created.worktreePath).toBeUndefined();
+    expect(created.worktreeBranch).toBeUndefined();
+  });
+
+  it('MCP 按源快照为新 sessionId 重新签发（不复用源 token）', async () => {
+    vi.mocked(Session.create).mockImplementation(async (doc: unknown) => mockSessionDoc(doc as Record<string, unknown>) as never);
+
+    await sessionService.createHandoff('user-1', {
+      controllerId: 'ctrl-1',
+      acpServerType: 'opencode',
+      workspaceId: 'ws-1',
+      title: '接力自 源会话',
+      handedOffFromSessionId: 'sess-source',
+      acpStartRequestId: 'hof-3',
+      handoffPack: '包',
+      mcpServerIds: ['mcp-1'],
+      customMcpServers: [{ id: '64b000000000000000000001', name: 'custom-mcp' }],
+    });
+
+    const [sessionId, userId, serverIds, scope, custom] = vi.mocked(mcpEndpointService.createEndpoint).mock
+      .calls[0] as unknown as [string, string, string[], unknown, Array<{ id: string; name: string }>];
+    expect(sessionId).toBe('sess-1');
+    expect(userId).toBe('user-1');
+    // create 共用链路：源快照 + 平台内置工具集（preview/valut/custom/kb/gateway/workgroup）
+    expect(serverIds).toEqual(expect.arrayContaining(['mcp-1']));
+    expect(scope).toBeUndefined();
+    expect(custom).toEqual([{ id: '64b000000000000000000001', name: 'custom-mcp' }]);
+    const startCall = mockRedis.publish.mock.calls.find(
+      (call: unknown[]) => String(call[1]).includes('"type":"acp:start"'),
+    );
+    const payload = JSON.parse(String(startCall![1])) as Record<string, unknown>;
+    expect(payload.mcpEndpoint).toEqual({ token: 'tok-new', serverNames: ['mcp'] });
+  });
+
+  it('acp:start publish 失败 → 吊销 MCP endpoint + 删除刚建会话（无脏文档）', async () => {
+    vi.mocked(Session.create).mockImplementation(async (doc: unknown) => mockSessionDoc(doc as Record<string, unknown>) as never);
+    mockRedis.publish.mockRejectedValueOnce(new Error('redis down'));
+
+    await expect(
+      sessionService.createHandoff('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'claude_code',
+        workspaceId: 'ws-1',
+        title: '接力自 源会话',
+        handedOffFromSessionId: 'sess-source',
+        acpStartRequestId: 'hof-fail',
+        handoffPack: '包',
+      }),
+    ).rejects.toThrow('redis down');
+
+    expect(mcpEndpointService.revokeEndpoint).toHaveBeenCalledWith('sess-1');
+    expect(Session.deleteOne).toHaveBeenCalledWith({ _id: expect.anything() });
   });
 });

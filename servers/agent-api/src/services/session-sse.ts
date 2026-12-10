@@ -150,6 +150,10 @@ export class SessionSSEService {
       await subscriber.subscribe('session:message', 'session:subagent');
       await subscriber.subscribe('session:plan');
       await subscriber.subscribe('session:terminal');
+      // 待发队列事件（agent-api → agent-api 回环；全量快照/独立错误事件）
+      await subscriber.subscribe('session:queue');
+      // 轮次快照与回滚结果（仅 agent-api 发布；created 仅转发已落库信封）
+      await subscriber.subscribe('session:checkpoint');
 
       subscriber.on('message', (channel, message) => {
         try {
@@ -216,6 +220,84 @@ export class SessionSSEService {
               }
             }
             // cancel-result 与 update 同语义：controller-api 已同步发布 update，无需重复下发。
+          } else if (channel === 'session:queue') {
+            const data = JSON.parse(message) as {
+              sessionId?: string;
+              event?: string;
+              queuedPrompts?: Array<Record<string, unknown>>;
+              error?: { queuedPromptId?: string | null; kind?: string; message?: string };
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.event === 'changed') {
+              // 全量快照语义：前端整体覆盖本地队列（摘要投影，无 base64 data）
+              res.write(`data: ${JSON.stringify({
+                type: 'queue:changed',
+                data: { sessionId, queuedPrompts: Array.isArray(data.queuedPrompts) ? data.queuedPrompts : [] },
+              })}\n\n`);
+            } else if (data.event === 'error' && data.error) {
+              res.write(`data: ${JSON.stringify({
+                type: 'queue:error',
+                data: {
+                  sessionId,
+                  queuedPromptId: data.error.queuedPromptId ?? null,
+                  kind: data.error.kind,
+                  message: data.error.message ?? '',
+                },
+              })}\n\n`);
+            }
+          } else if (channel === 'session:checkpoint') {
+            const data = JSON.parse(message) as {
+              sessionId?: string;
+              event?: string;
+              checkpoint?: Record<string, unknown>;
+              preRevertCheckpointId?: string | null;
+              revertedMessageIds?: string[];
+              error?: string;
+            };
+            if (data.sessionId !== sessionId) return;
+            if (data.event === 'created') {
+              // 仅转发含 checkpoint.id 的已落库信封；原始 ingest 事件不透传前端
+              if (!data.checkpoint || !data.checkpoint.id) return;
+              res.write(`data: ${JSON.stringify({
+                type: 'checkpoint:changed',
+                data: { sessionId, event: 'created', checkpoint: data.checkpoint },
+              })}\n\n`);
+              return;
+            }
+            if (data.event === 'reverted') {
+              res.write(`data: ${JSON.stringify({
+                type: 'checkpoint:changed',
+                data: {
+                  sessionId,
+                  event: 'reverted',
+                  preRevertCheckpointId: data.preRevertCheckpointId ?? null,
+                  revertedMessageIds: Array.isArray(data.revertedMessageIds) ? data.revertedMessageIds : [],
+                },
+              })}\n\n`);
+              return;
+            }
+            if (data.event === 'undone') {
+              res.write(`data: ${JSON.stringify({
+                type: 'checkpoint:changed',
+                data: {
+                  sessionId,
+                  event: 'undone',
+                  preRevertCheckpointId: data.preRevertCheckpointId ?? null,
+                },
+              })}\n\n`);
+              return;
+            }
+            if (data.event === 'rebuild-failed') {
+              res.write(`data: ${JSON.stringify({
+                type: 'checkpoint:changed',
+                data: {
+                  sessionId,
+                  event: 'rebuild-failed',
+                  preRevertCheckpointId: data.preRevertCheckpointId ?? null,
+                  error: data.error ?? '',
+                },
+              })}\n\n`);
+            }
           }
         } catch {
           // ignore parse errors

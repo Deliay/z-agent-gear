@@ -66,6 +66,8 @@ export const config = {
   // 容器内标准连接地址与模型网关地址（随创建请求下发，不落库）
   controllerApiPublicEndpoint: process.env.CONTROLLER_API_PUBLIC_WS_ENDPOINT || '',
   cloudHostModelBaseUrl: process.env.CLOUD_HOST_MODEL_BASE_URL || '',
+  // 跨 Harness 会话接力增量摘要生成模型（可选；空则回退源会话 currentModelId → availableModels[0]）
+  handoffSummaryModel: process.env.HANDOFF_SUMMARY_MODEL || '',
   // 平台级 providers/* 灰度与一键止损开关（缺省关闭：全部会话走文件同步）
   providersSyncEnabled: toBool(process.env.ACP_PROVIDERS_SYNC_ENABLED, false),
   cloudHostDefaultWorkspace: process.env.CLOUD_HOST_DEFAULT_WORKSPACE || '/home/worker/workspace',
@@ -99,4 +101,9 @@ export const config = {
   // 事件回调鉴权（两者都未配置时回调端点一律 401，默认拒绝）
   eventCallbackToken: process.env.EVENT_CALLBACK_TOKEN || '',
   githubWebhookSecret: process.env.GITHUB_WEBHOOK_SECRET || '',
+  // 平台控制面 MCP（PAT）per-PAT 每分钟请求上限；非法/缺省回落 60
+  controlPlaneMcpRateLimitPerMin: toPositiveInt(
+    process.env.CONTROL_PLANE_MCP_RATE_LIMIT_PER_MIN,
+    60,
+  ),
 };

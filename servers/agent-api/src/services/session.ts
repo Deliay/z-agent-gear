@@ -5,6 +5,8 @@ import { Session } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
 import { AcpMessage } from '../models/acp-message.js';
 import { SessionTerminal } from '../models/session-terminal.js';
+import { SessionQueuedPrompt } from '../models/session-queued-prompt.js';
+import { SessionCheckpoint } from '../models/session-checkpoint.js';
 import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
@@ -33,6 +35,12 @@ import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
 import { KeyedMutex } from './keyed-mutex.js';
+import {
+  combinePromptParts,
+  mergedPromptContent,
+  type MessageAttachmentInput,
+  type PromptPartInput,
+} from './prompt-content.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
 import {
@@ -42,6 +50,30 @@ import {
 import { featuresFromSnapshot } from './agent-capabilities.js';
 
 const logger = rootLogger.child({ component: 'session' });
+
+/** 会话列表稳定分页游标：`base64(createdAtISO|_id)`（缺省/非法返回 null → 从头开始）。 */
+export function encodeSessionCursor(doc: { createdAt?: unknown; _id?: unknown }): string | null {
+  const createdAt = doc.createdAt instanceof Date ? doc.createdAt : null;
+  if (!createdAt || doc._id === undefined || doc._id === null) return null;
+  return Buffer.from(`${createdAt.toISOString()}|${String(doc._id)}`, 'utf8').toString('base64');
+}
+
+export function decodeSessionCursor(
+  cursor: string,
+): { createdAt: Date; id: mongoose.Types.ObjectId } | null {
+  try {
+    const raw = Buffer.from(cursor, 'base64').toString('utf8');
+    const separator = raw.lastIndexOf('|');
+    if (separator <= 0) return null;
+    const createdAt = new Date(raw.slice(0, separator));
+    const id = raw.slice(separator + 1);
+    if (Number.isNaN(createdAt.getTime()) || !mongoose.isValidObjectId(id)) return null;
+    return { createdAt, id: new mongoose.Types.ObjectId(id) };
+  } catch {
+    return null;
+  }
+}
+
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
 /** 终端取消回执等待：200ms × 50 = 10s（D5/D3）。 */
@@ -106,68 +138,15 @@ export interface SessionStatusEvent {
   error?: string;
 }
 
-/** 提示词片段（契约 PromptPartInput；type=text 时 text 必填、type=image 时 data/mimeType 必填） */
-export interface PromptPartInput {
-  type: string;
-  text?: string;
-  data?: string;
-  mimeType?: string;
-  name?: string;
-  /** resource / resource_link 资源 URI */
-  uri?: string;
-  title?: string;
-  description?: string;
-  size?: number;
-}
-
-/** 附件输入（契约 MessageAttachmentInput）：image/audio/resource/resource_link 归一进 parts 链路 */
-export interface MessageAttachmentInput {
-  type: string;
-  data?: string | null;
-  mimeType?: string | null;
-  uri?: string | null;
-  text?: string | null;
-  name?: string | null;
-  description?: string | null;
-  size?: number | null;
-  title?: string | null;
-}
-
-const SUPPORTED_ATTACHMENT_TYPES = new Set(['image', 'audio', 'resource', 'resource_link']);
-
-/** 判断归一后的 parts 元素是否具备有效载荷（无效片段静默过滤，全空抛 BAD_USER_INPUT） */
-export function isEffectivePromptPart(part: PromptPartInput): boolean {
-  switch (part.type) {
-    case 'image':
-    case 'audio':
-      return typeof part.data === 'string' && part.data.length > 0;
-    case 'resource':
-      return Boolean(
-        (typeof part.uri === 'string' && part.uri.length > 0)
-        || (typeof part.text === 'string' && part.text.trim() !== '')
-        || (typeof part.data === 'string' && part.data.length > 0),
-      );
-    case 'resource_link':
-      return typeof part.uri === 'string' && part.uri.length > 0;
-    default:
-      return typeof part.text === 'string' && part.text.trim() !== '';
-  }
-}
-
-/** 附件归一为有序 parts 元素（与 PromptPartInput 同形） */
-export function attachmentToPromptPart(attachment: MessageAttachmentInput): PromptPartInput {
-  return {
-    type: attachment.type,
-    ...(typeof attachment.data === 'string' ? { data: attachment.data } : {}),
-    ...(typeof attachment.mimeType === 'string' ? { mimeType: attachment.mimeType } : {}),
-    ...(typeof attachment.uri === 'string' ? { uri: attachment.uri } : {}),
-    ...(typeof attachment.text === 'string' ? { text: attachment.text } : {}),
-    ...(typeof attachment.name === 'string' ? { name: attachment.name } : {}),
-    ...(typeof attachment.description === 'string' ? { description: attachment.description } : {}),
-    ...(typeof attachment.size === 'number' ? { size: attachment.size } : {}),
-    ...(typeof attachment.title === 'string' ? { title: attachment.title } : {}),
-  };
-}
+export type { PromptPartInput, MessageAttachmentInput } from './prompt-content.js';
+export {
+  SUPPORTED_ATTACHMENT_TYPES,
+  PROMPT_PARTS_MAX_BYTES,
+  isEffectivePromptPart,
+  attachmentToPromptPart,
+  combinePromptParts,
+  mergedPromptContent,
+} from './prompt-content.js';
 
 /**
  * 解析新建会话的初始 MCP 集合（纯函数，便于单测）：
@@ -326,7 +305,14 @@ export class SessionService {
 
   async findAllByUser(
     userId: string,
-    options: { includeWorkflowSessions?: boolean; controllerId?: string; archived?: boolean } = {},
+    options: {
+      includeWorkflowSessions?: boolean;
+      controllerId?: string;
+      archived?: boolean;
+      status?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
   ): Promise<Record<string, unknown>[]> {
     // 默认排除工作流节点会话（workflowInstanceId != null）与工作组角色会话
     // （workgroupInstanceId != null，由 /workgroups/:id 页面承载）
@@ -338,7 +324,20 @@ export class SessionService {
     if (options.controllerId) {
       filter.controllerId = options.controllerId;
     }
-    const sessions = await Session.find(filter).sort({ createdAt: -1 }).lean();
+    if (options.status) {
+      filter.status = options.status;
+    }
+    // 稳定分页：createdAt 倒序 + _id 倒序；cursor = base64(createdAtISO|id)
+    const cursor = options.cursor ? decodeSessionCursor(options.cursor) : null;
+    if (cursor) {
+      filter.$and = [
+        ...((filter.$and as unknown[]) ?? []),
+        { $or: [{ createdAt: { $lt: cursor.createdAt } }, { createdAt: cursor.createdAt, _id: { $lt: cursor.id } }] },
+      ];
+    }
+    const query = Session.find(filter).sort({ createdAt: -1, _id: -1 });
+    if (options.limit !== undefined) query.limit(options.limit);
+    const sessions = await query.lean();
     return sessions.map(this.mapSession.bind(this));
   }
 
@@ -369,6 +368,7 @@ export class SessionService {
       { _id: id, ...actorFilter(userId) },
       { $set: { archivedAt: archived ? new Date() : null } },
     );
+    if (archived) this.pruneSessionCheckpoints(session, 50);
     return true;
   }
 
@@ -553,6 +553,19 @@ export class SessionService {
     worktreeCommitter?: ResolvedWorktreeCommitter | null;
     /** 内部编排：允许在云电脑 STARTING 窗口创建默认会话（ready 回调原子写 RUNNING+defaultSessionId） */
     allowStartingCloudHost?: boolean;
+    /**
+     * 内部编排：跨 Harness 会话接力（Issue #726，GraphQL 不暴露）。
+     * 复用 create 全量建档链路（MCP 解析/签发、providersSync、acp:start），仅覆写标题/血缘/
+     * 非 Worktree cwd 与 acp:start 回执字段；不继承 workflow/workgroup 打标与源 systemPrompt。
+     */
+    handoff?: {
+      handedOffFromSessionId: string;
+      title: string;
+      acpStartRequestId: string;
+      handoffPack: string;
+      /** 非 Worktree 源的工作目录覆盖（仅 existingWorktreePath/enableWorktree 均空时生效） */
+      cwd?: string;
+    };
   }): Promise<Record<string, unknown>> {
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     const controller = await Controller.findOne({ _id: input.controllerId, ...actorFilter(userId) }).lean();
@@ -744,11 +757,14 @@ export class SessionService {
 
       // 已有 Worktree 不会重新走 git:worktree:add，共同作者配置只在创建时写入一次；
       // 成员在创建后勾选/取消「与 bot 共同提交」时，需在新建会话时重新同步一次。
-      const existingCommitter =
-        input.worktreeCommitter !== undefined
-          ? input.worktreeCommitter
-          : await this.resolveWorktreeCommitter(userId);
-      await this.syncWorktreeCoAuthor(input.controllerId, worktreePath, existingCommitter);
+      // 交接复用共享 Worktree 时不改写其共同作者配置（不继承源会话提交人）。
+      if (!input.handoff) {
+        const existingCommitter =
+          input.worktreeCommitter !== undefined
+            ? input.worktreeCommitter
+            : await this.resolveWorktreeCommitter(userId);
+        await this.syncWorktreeCoAuthor(input.controllerId, worktreePath, existingCommitter);
+      }
     } else if (input.enableWorktree && input.worktreeBranchSuffix && workspace.name) {
       // Create a new worktree via controller git:worktree:add
       // 使用随机后缀天然去重，避免多实例/多节点并发碰撞
@@ -799,6 +815,12 @@ export class SessionService {
       if (!added) {
         throw new Error('WORKTREE_ADD_FAILED: 等待 git worktree add 超时');
       }
+    }
+
+    // 交接：非 Worktree 源按源 cwd 覆盖（仅未走 existingWorktreePath / enableWorktree 时生效；
+    // 严禁把 cwd 填进 existingWorktreePath）。
+    if (input.handoff?.cwd && !worktreePath && !worktreeBranch) {
+      cwd = input.handoff.cwd;
     }
 
     // Validate selected MCP servers up front so an invalid selection fails the
@@ -863,6 +885,12 @@ export class SessionService {
       cwd,
       worktreePath,
       worktreeBranch,
+      ...(input.handoff
+        ? {
+            title: input.handoff.title.slice(0, SESSION_TITLE_MAX_LENGTH),
+            handedOffFromSessionId: input.handoff.handedOffFromSessionId,
+          }
+        : {}),
       // 项目工作区归属（D3：仅 create/import 3 处落库，存量不回填，旧数据走回退匹配）
       controllerWorkspaceId: input.workspaceId,
       // 租户工作区/租户归属显式落库（后台链路无 ALS 上下文时由控制器继承，见上）
@@ -873,6 +901,9 @@ export class SessionService {
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
       ...(systemPrompt ? { systemPrompt } : {}),
+      ...(input.additionalDirectories && input.additionalDirectories.length > 0
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
     });
 
     // A-3 残留窗口（毫秒级）：insert 之后立即回查；若 stop/terminal 已在复查与 insert 之间收口，
@@ -948,28 +979,42 @@ export class SessionService {
     }
 
     // Notify controller-api to start ACP session via Redis Pub/Sub
-    await publish('session:command', {
-      type: 'acp:start',
-      sessionId: session._id.toString(),
-      controllerId: input.controllerId,
-      serverType: input.acpServerType,
-      cwd,
-      mcpEndpoint,
-      ...(providersSync ? { providersSync } : {}),
-      ...(input.modeId ? { modeId: input.modeId } : {}),
-      ...(input.modelId ? { modelId: input.modelId } : {}),
-      ...(input.additionalDirectories && input.additionalDirectories.length > 0
-        ? { additionalDirectories: input.additionalDirectories }
-        : {}),
-      ...(systemPrompt
-        ? {
-            systemPrompt: {
-              mode: 'append' as const,
-              content: [{ type: 'text' as const, text: systemPrompt }],
-            },
-          }
-        : {}),
-    });
+    // 原子性：publish 失败（Redis 抖动）必须回收刚签发的 MCP endpoint 并删除刚建会话，
+    // 否则留下 status=creating 的脏会话（create 与 handoff 同一链路统一处理）。
+    try {
+      await publish('session:command', {
+        type: 'acp:start',
+        ...(input.handoff ? { requestId: input.handoff.acpStartRequestId } : {}),
+        sessionId: session._id.toString(),
+        controllerId: input.controllerId,
+        serverType: input.acpServerType,
+        cwd,
+        mcpEndpoint,
+        ...(providersSync ? { providersSync } : {}),
+        ...(input.modeId ? { modeId: input.modeId } : {}),
+        ...(input.modelId ? { modelId: input.modelId } : {}),
+        ...(input.additionalDirectories && input.additionalDirectories.length > 0
+          ? { additionalDirectories: input.additionalDirectories }
+          : {}),
+        ...(input.handoff ? { context: { handoffPack: input.handoff.handoffPack } } : {}),
+        ...(systemPrompt
+          ? {
+              systemPrompt: {
+                mode: 'append' as const,
+                content: [{ type: 'text' as const, text: systemPrompt }],
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      await mcpEndpointService.revokeEndpoint(session._id.toString()).catch(() => {});
+      try {
+        await Session.deleteOne({ _id: session._id });
+      } catch {
+        // 清理失败不覆盖原始 publish 错误
+      }
+      throw err;
+    }
 
     return this.mapSession(session.toObject());
   }
@@ -1132,6 +1177,115 @@ export class SessionService {
     );
 
     return this.mapSession(created.toObject());
+  }
+
+  /**
+   * 跨 Harness 会话接力（Portable Handoff，#726）的新会话建档与启动。
+   *
+   * 单一来源：复用 `create()` 全量建档链路（MCP 解析/校验/签发、providersSync、工作区形态、
+   * existingWorktreePath 归属校验、云电脑状态复查、acp:start 发布），交接差异仅经内部
+   * `handoff` 选项表达，避免与 create 漂移：
+   * - 工作区形态保真：仅源 `worktreePath` 非空时传 `existingWorktreePath`，不写 `worktreeBranch`（D6）；
+   * - 非 Worktree 源通过 `handoff.cwd` 覆盖；
+   * - 不继承 workflow/workgroup 打标与源 systemPrompt；
+   * - 交接包经 `acp:start.context.handoffPack` 透传，`requestId` 由调用方生成。
+   */
+  async createHandoff(
+    userId: string,
+    input: {
+      controllerId: string;
+      acpServerType: string;
+      workspaceId: string;
+      /** 非 Worktree 源的工作目录覆盖（仅 existingWorktreePath 为空时生效） */
+      cwd?: string;
+      existingWorktreePath?: string;
+      title: string;
+      handedOffFromSessionId: string;
+      acpStartRequestId: string;
+      handoffPack: string;
+      mcpServerIds?: string[];
+      customMcpServers?: CustomMcpSnapshotEntry[];
+      modeId?: string;
+      modelId?: string;
+      resourceWorkspaceId?: string;
+      additionalDirectories?: string[];
+    },
+  ): Promise<{ session: Record<string, unknown>; requestId: string }> {
+    const session = await this.create(userId, {
+      controllerId: input.controllerId,
+      acpServerType: input.acpServerType,
+      workspaceId: input.workspaceId,
+      ...(input.existingWorktreePath ? { existingWorktreePath: input.existingWorktreePath } : {}),
+      // 显式快照：不从控制器默认 MCP 重新解析（逐字继承源会话装配）
+      mcpServerIds: input.mcpServerIds ?? [],
+      customMcpServerIds: (input.customMcpServers ?? []).map((entry) => String(entry.id)),
+      ...(input.additionalDirectories && input.additionalDirectories.length > 0
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
+      ...(input.modeId ? { modeId: input.modeId } : {}),
+      ...(input.modelId ? { modelId: input.modelId } : {}),
+      ...(input.resourceWorkspaceId ? { resourceWorkspaceId: input.resourceWorkspaceId } : {}),
+      handoff: {
+        handedOffFromSessionId: input.handedOffFromSessionId,
+        title: input.title,
+        acpStartRequestId: input.acpStartRequestId,
+        handoffPack: input.handoffPack,
+        ...(!input.existingWorktreePath && input.cwd ? { cwd: input.cwd } : {}),
+      },
+    });
+    return { session, requestId: input.acpStartRequestId };
+  }
+
+  /**
+   * 降级首条交接上下文消息落库（D8）：预生成 `_id` 保证消息序在输出之前；
+   * **不 publish `session:message`**（controller-api 收到 input 会二次转发，造成重复 prompt）。
+   * 前端进入新会话时经 GraphQL 直读。
+   */
+  async appendHandoffContextMessage(
+    sessionId: string,
+    pack: string,
+    messageId: mongoose.Types.ObjectId,
+  ): Promise<void> {
+    await AcpMessage.create({
+      _id: messageId,
+      sessionId,
+      direction: 'input',
+      type: 'text',
+      content: {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: pack },
+      },
+      metadata: { handoffContext: true },
+      createdAt: messageId.getTimestamp(),
+    });
+  }
+
+  /** 交接留痕 notice（info）：复用既有 notice 渲染与 `session:message` 推送。 */
+  async appendHandoffNotice(
+    sessionId: string,
+    title: string,
+    description: string,
+  ): Promise<void> {
+    const content = {
+      sessionUpdate: 'notice',
+      severity: 'info',
+      title,
+      description,
+    };
+    const message = await AcpMessage.create({
+      sessionId,
+      direction: 'output',
+      type: 'notice',
+      content,
+      metadata: { severity: 'info' },
+    });
+    await publish('session:message', {
+      sessionId,
+      message: {
+        ...this.mapMessage(message.toObject()),
+        metadata: { severity: 'info' },
+      },
+    });
   }
 
   /**
@@ -1512,6 +1666,8 @@ export class SessionService {
       billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
         logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
       });
+      // 会话关闭：best-effort 清理控制器侧私有引用（保留撤销窗口内 pre-revert）
+      if (session) this.pruneSessionCheckpoints(session, 50);
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
@@ -1746,10 +1902,54 @@ export class SessionService {
       await SessionPlan.deleteMany({ sessionId: id });
       await SessionInteraction.deleteMany({ sessionId: id });
       await SessionTerminal.deleteMany({ sessionId: id });
+      await SessionQueuedPrompt.deleteMany({ sessionId: id });
+      await SessionCheckpoint.deleteMany({ sessionId: id });
+      // 控制器侧私有引用异步清理（keep=0），不阻塞删除响应
+      const checkpointPath = String((session as Record<string, unknown>).worktreePath ?? session.cwd ?? '');
+      if (checkpointPath) {
+        void publish('session:command', {
+          type: 'git:checkpoint:prune',
+          requestId: `ckprune_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          controllerId: session.controllerId.toString(),
+          sessionId: id,
+          path: checkpointPath,
+          keep: 0,
+        });
+      }
       await redis.del(`session:${id}:status`);
       return true;
     }
     return false;
+  }
+
+  /** 会话关闭/归档 best-effort 清理控制器侧快照 ref（保留最近 keep 个与撤销窗口内 pre-revert）。 */
+  private pruneSessionCheckpoints(session: Record<string, unknown>, keep: number): void {
+    const path = String(session.worktreePath ?? session.cwd ?? '');
+    const controllerId = session.controllerId ? String(session.controllerId) : '';
+    if (!path || !controllerId) return;
+    void (async () => {
+      const preserve = (await SessionCheckpoint.find({
+        sessionId: session._id,
+        isPreRevert: true,
+        undoneAt: null,
+      } as never)
+        .sort({ turnSeq: -1 })
+        .limit(1)
+        .lean()
+        .catch(() => [])) as Array<Record<string, unknown>>;
+      const preserveTurnSeqs = preserve.map((row) => Number(row.turnSeq)).filter(Number.isFinite);
+      await publish('session:command', {
+        type: 'git:checkpoint:prune',
+        requestId: `ckprune_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        controllerId,
+        sessionId: String(session._id),
+        path,
+        keep,
+        ...(preserveTurnSeqs.length > 0 ? { preserveTurnSeqs } : {}),
+      });
+    })().catch((err: unknown) => {
+      logger.warn({ err, sessionId: String(session._id) }, 'checkpoint prune publish failed');
+    });
   }
 
   private async waitForStopAck(redis: ReturnType<typeof getRedisClient>, sessionId: string): Promise<boolean> {
@@ -1960,38 +2160,25 @@ export class SessionService {
     return docs.map((doc) => this.mapSubagentNode(doc));
   }
 
-  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[] }): Promise<Record<string, unknown>> {
+  async addMessage(sessionId: string, message: { direction: string; type: string; content: unknown; metadata?: string; parts?: PromptPartInput[]; attachments?: MessageAttachmentInput[]; queuedPromptId?: string }): Promise<Record<string, unknown>> {
     let contentValue = message.content;
     let metadata = message.metadata;
     let keptParts: PromptPartInput[] | undefined;
-    const attachmentParts = (message.attachments ?? []).map((attachment) => {
-      if (!SUPPORTED_ATTACHMENT_TYPES.has(attachment.type)) {
-        throw new GraphQLError(`unsupported attachment type: ${attachment.type}`, {
-          extensions: { code: 'BAD_USER_INPUT' },
-        });
-      }
-      return attachmentToPromptPart(attachment);
-    });
-    const combinedParts = [...(message.parts ?? []), ...attachmentParts];
-    if (message.parts !== undefined || attachmentParts.length > 0) {
+    if (message.parts !== undefined || (message.attachments?.length ?? 0) > 0) {
       // 多片段输入（裁决 6/8）：服务端再过滤无效片段（文本 trim 空 / 图片音频无 data /
       // 资源缺 uri 与内容）；过滤后全空抛 BAD_USER_INPUT('empty prompt')；
       // 合并文本写 content（标题取自合并文本）；metadata = {parts}（全量，含非文本）；
       // parts 在前、attachments 追加（保序）；体积 >12MB 拒绝（Mongo 16MB 文档上限安全余量）。
-      const kept = combinedParts.filter(isEffectivePromptPart);
-      if (kept.length === 0) {
-        throw new GraphQLError('empty prompt', { extensions: { code: 'BAD_USER_INPUT' } });
-      }
+      const kept = combinePromptParts(message.parts, message.attachments);
       keptParts = kept;
-      const sizeBytes = Buffer.byteLength(JSON.stringify(kept), 'utf8');
-      if (sizeBytes > 12 * 1024 * 1024) {
-        throw new GraphQLError('prompt parts too large', { extensions: { code: 'BAD_USER_INPUT' } });
-      }
-      contentValue = kept
-        .filter((part) => part.type === 'text')
-        .map((part) => (part.text ?? '').trim())
-        .join('\n\n');
-      metadata = JSON.stringify({ parts: kept });
+      contentValue = mergedPromptContent(kept);
+      metadata = JSON.stringify({
+        parts: kept,
+        ...(message.queuedPromptId ? { queuedPromptId: message.queuedPromptId } : {}),
+      });
+    } else if (message.queuedPromptId) {
+      // 纯文本队列派发：仅携带幂等键（防「addMessage 成功但 deleteOne 前崩溃」重复派发）
+      metadata = JSON.stringify({ queuedPromptId: message.queuedPromptId });
     }
     const acpMessage = await AcpMessage.create({
       sessionId,
@@ -2037,6 +2224,8 @@ export class SessionService {
       message: {
         ...mappedMessage,
         ...(keptParts && keptParts.length > 0 ? { parts: keptParts } : {}),
+        // 轮次快照关联 id（仅 input；#720 队列派发经同一 addMessage 自动同链路）
+        ...(message.direction === 'input' ? { checkpointTurnId: String(acpMessage._id) } : {}),
       },
     });
 
@@ -2234,6 +2423,9 @@ export class SessionService {
       forkedFromSessionId: session.forkedFromSessionId
         ? String(session.forkedFromSessionId)
         : null,
+      handedOffFromSessionId: (session as { handedOffFromSessionId?: unknown }).handedOffFromSessionId
+        ? String((session as { handedOffFromSessionId?: unknown }).handedOffFromSessionId)
+        : null,
       systemPrompt: (session as { systemPrompt?: unknown }).systemPrompt ?? null,
       // 项目工作区归属（契约外内部字段：`readOnlyReason` 字段 resolver 实时判定用，GraphQL 不会返回）
       controllerWorkspaceId: session.controllerWorkspaceId
@@ -2302,6 +2494,10 @@ export class SessionService {
       subagentPath: Array.isArray((message as Record<string, unknown>).subagentPath)
         ? ((message as Record<string, unknown>).subagentPath as string[])
         : [],
+      checkpointId: (message as Record<string, unknown>).checkpointId
+        ? String((message as Record<string, unknown>).checkpointId)
+        : null,
+      reverted: (message as Record<string, unknown>).reverted === true,
       createdAt: (message.createdAt as Date).toISOString(),
     };
   }

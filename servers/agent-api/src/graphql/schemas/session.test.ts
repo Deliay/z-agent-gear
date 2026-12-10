@@ -525,3 +525,450 @@ describe('ACP 会话体验增强契约双写守卫（T-SXPSCH1，先红）', () 
     );
   });
 });
+
+describe('待发队列契约双写守卫（T-PQSEQ1，Issue #720）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function findQueueDefinition(source: string, name: string): any {
+    const document = parse(source);
+    return document.definitions.find((item: any) => item?.name?.value === name);
+  }
+
+  function queueEnumValues(source: string, name: string): string[] {
+    const definition = findQueueDefinition(source, name);
+    if (!definition?.values) throw new Error(`enum ${name} not found`);
+    return definition.values.map((value: any) => value.name.value);
+  }
+
+  function queueFieldSignature(source: string, parent: string, field: string): string {
+    const definition = findQueueDefinition(source, parent);
+    if (!definition?.fields) throw new Error(`${parent}.${field} not found`);
+    const target = definition.fields.find((item: any) => item.name.value === field);
+    if (!target) throw new Error(`${parent}.${field} not found`);
+    return print(target);
+  }
+
+  it('两枚举取值契约 ↔ 手写 schema 逐字一致', () => {
+    for (const name of ['QueuedPromptMode', 'QueuedPromptStatus']) {
+      expect(queueEnumValues(sessionTypeDefs, name)).toEqual(queueEnumValues(contract, name));
+    }
+    expect(queueEnumValues(contract, 'QueuedPromptMode')).toEqual(['QUEUE', 'STEER']);
+    expect(queueEnumValues(contract, 'QueuedPromptStatus')).toEqual(['PENDING', 'DISPATCHING', 'CANCELLED']);
+  });
+
+  it('QueuedPrompt / PromptPart 字段签名契约 ↔ 手写 schema 一致', () => {
+    for (const [parent, field] of [
+      ['QueuedPrompt', 'content'],
+      ['QueuedPrompt', 'parts'],
+      ['QueuedPrompt', 'mode'],
+      ['QueuedPrompt', 'status'],
+      ['QueuedPrompt', 'error'],
+      ['PromptPart', 'type'],
+      ['PromptPart', 'data'],
+      ['PromptPart', 'uri'],
+      ['PromptPart', 'size'],
+    ] as const) {
+      expect(queueFieldSignature(sessionTypeDefs, parent, field)).toBe(
+        queueFieldSignature(contract, parent, field),
+      );
+    }
+  });
+
+  it('Session.queuedPrompts 与 queuedPrompt Query 双向同现', () => {
+    expect(queueFieldSignature(contract, 'Session', 'queuedPrompts')).toBe(
+      queueFieldSignature(sessionTypeDefs, 'Session', 'queuedPrompts'),
+    );
+    expect(queueFieldSignature(contract, 'Query', 'queuedPrompt')).toBe(
+      queueFieldSignature(sessionTypeDefs, 'Query', 'queuedPrompt'),
+    );
+  });
+
+  it('5 个队列 Mutation 签名逐字一致', () => {
+    for (const name of [
+      'enqueueSessionPrompt',
+      'updateQueuedPrompt',
+      'removeQueuedPrompt',
+      'steerSession',
+      'dispatchQueuedPrompt',
+    ]) {
+      expect(queueFieldSignature(sessionTypeDefs, 'Mutation', name)).toBe(
+        queueFieldSignature(contract, 'Mutation', name),
+      );
+    }
+  });
+
+  it('Mongoose SessionQueuedPrompt enumValues 与契约三方一致', async () => {
+    const { SessionQueuedPrompt } = await import('../../models/session-queued-prompt.js');
+    expect((SessionQueuedPrompt.schema.path('mode') as any).enumValues).toEqual(
+      queueEnumValues(contract, 'QueuedPromptMode'),
+    );
+    expect((SessionQueuedPrompt.schema.path('status') as any).enumValues).toEqual(
+      queueEnumValues(contract, 'QueuedPromptStatus'),
+    );
+  });
+});
+
+describe('轮次快照契约双写守卫（T-CKSEQ1，Issue #721）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    expect(definition).toBeDefined();
+    return ((definition as { values?: Array<{ name: { value: string } }> }).values ?? []).map(
+      (value) => value.name.value,
+    );
+  }
+
+  function objectFields(source: string, typeName: string): Map<string, string> {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    const fields =
+      (definition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ?? [];
+    return new Map(fields.map((field) => [field.name.value, print(field.type as never)]));
+  }
+
+  function operationFields(source: string, parent: 'Query' | 'Mutation'): Map<string, string> {
+    const document = parse(source);
+    const merged = new Map<string, string>();
+    for (const definition of document.definitions) {
+      const isParent =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === parent;
+      if (!isParent) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) {
+        const args = (field.arguments ?? [])
+          .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+          .join(', ');
+        merged.set(field.name.value, `${print(field.type as never)}(${args})`);
+      }
+    }
+    return merged;
+  }
+
+  it('CheckpointRevertMode / CheckpointFileChangeType 契约与手写 schema 逐项一致', () => {
+    for (const name of ['CheckpointRevertMode', 'CheckpointFileChangeType']) {
+      expect(enumValues(sessionTypeDefs, name)).toEqual(enumValues(contract, name));
+    }
+    expect(enumValues(contract, 'CheckpointRevertMode')).toEqual([
+      'CODE_ONLY',
+      'CODE_AND_CONVERSATION',
+    ]);
+    expect(enumValues(contract, 'CheckpointFileChangeType')).toEqual([
+      'modified',
+      'added',
+      'deleted',
+    ]);
+  });
+
+  it('SessionCheckpoint / CheckpointRevertPreview / CheckpointRevertFile / RevertCheckpointPayload 字段集与类型一致', () => {
+    for (const typeName of [
+      'SessionCheckpoint',
+      'CheckpointRevertPreview',
+      'CheckpointRevertFile',
+      'RevertCheckpointPayload',
+    ]) {
+      expect([...objectFields(sessionTypeDefs, typeName).entries()].sort()).toEqual(
+        [...objectFields(contract, typeName).entries()].sort(),
+      );
+    }
+  });
+
+  it('AcpMessage 增 checkpointId / reverted 且契约与手写 schema 同现', () => {
+    for (const source of [contract, sessionTypeDefs]) {
+      const fields = objectFields(source, 'AcpMessage');
+      expect(fields.get('checkpointId')).toBe('ID');
+      expect(fields.get('reverted')).toBe('Boolean!');
+    }
+  });
+
+  it('Query/Mutation 签名与契约逐字一致', () => {
+    for (const [parent, names] of [
+      ['Query', ['sessionCheckpoints', 'previewCheckpointRevert']],
+      ['Mutation', ['revertSessionToCheckpoint', 'undoCheckpointRevert']],
+    ] as const) {
+      const contractFields = operationFields(contract, parent);
+      const schemaFields = operationFields(sessionTypeDefs, parent);
+      for (const name of names) {
+        expect(schemaFields.get(name)).toBe(contractFields.get(name));
+      }
+    }
+  });
+
+  it('Mongoose SessionCheckpoint 枚举与索引定义三方对齐', async () => {
+    const { SessionCheckpoint } = await import('../../models/session-checkpoint.js');
+    expect((SessionCheckpoint.schema.path('revertMode') as any).enumValues).toEqual(
+      enumValues(contract, 'CheckpointRevertMode'),
+    );
+    const indexes = SessionCheckpoint.schema.indexes();
+    const unique = indexes.find(([keys]) => keys.sessionId === 1 && keys.turnSeq === -1);
+    expect(unique?.[1]?.unique).toBe(true);
+  });
+});
+
+describe('会话内 Git 变更总览契约双写守卫（T-GDCSEQ1）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function enumValues(source: string, name: string): string[] {
+    const document = parse(source);
+    const definition = document.definitions.find(
+      (entry) =>
+        entry.kind === Kind.ENUM_TYPE_DEFINITION &&
+        (entry as { name?: { value: string } }).name?.value === name,
+    );
+    if (!definition) return [];
+    return (
+      (definition as { values?: Array<{ name: { value: string } }> }).values ?? []
+    ).map((value) => value.name.value);
+  }
+
+  it('三枚举取值逐字双向同现', () => {
+    for (const name of ['GitDiffScope', 'GitFileChangeType', 'GitErrorCode']) {
+      const fromContract = enumValues(contract, name);
+      expect(fromContract.length).toBeGreaterThan(0);
+      expect(enumValues(sessionTypeDefs, name)).toEqual(fromContract);
+    }
+    expect(enumValues(contract, 'GitDiffScope')).toEqual([
+      'WORKING_TREE',
+      'VS_BASE',
+      'CHECKPOINT_RANGE',
+    ]);
+    expect(enumValues(contract, 'GitFileChangeType')).toEqual([
+      'modified',
+      'added',
+      'deleted',
+      'renamed',
+      'untracked',
+    ]);
+    expect(enumValues(contract, 'GitErrorCode')).toContain('PUSH_DEFAULT_BRANCH_BLOCKED');
+    expect(enumValues(contract, 'GitErrorCode')).toContain('INSUFFICIENT_BALANCE');
+  });
+
+  it('十类型字段名与类型集在契约与手写 schema 同现', () => {
+    const contractDocument = parse(contract);
+    const schemaDocument = parse(sessionTypeDefs);
+    const fieldMap = (document: ReturnType<typeof parse>, name: string): Record<string, string> => {
+      const definition = document.definitions.find(
+        (entry) =>
+          entry.kind === Kind.OBJECT_TYPE_DEFINITION &&
+          (entry as { name?: { value: string } }).name?.value === name,
+      ) as { fields?: Array<{ name: { value: string }; type: unknown }> } | undefined;
+      const result: Record<string, string> = {};
+      for (const field of definition?.fields ?? []) {
+        result[field.name.value] = print(field.type as never);
+      }
+      return result;
+    };
+
+    for (const name of [
+      'GitFileEntry',
+      'SessionGitStatus',
+      'GitDiffFileSummary',
+      'SessionGitDiff',
+      'GeneratedCommitMessage',
+      'SessionPullRequest',
+      'StageGitFilesPayload',
+      'CommitChangesPayload',
+      'PushBranchPayload',
+      'CreatePrPayload',
+    ]) {
+      expect(fieldMap(contractDocument, name)).toEqual(fieldMap(schemaDocument, name));
+    }
+  });
+
+  it('3 Query / 5 Mutation 签名在契约与手写 schema 同现', () => {
+    for (const token of [
+      'sessionGitStatus(sessionId: ID!): SessionGitStatus!',
+      'sessionGitDiff(',
+      'sessionPullRequest(sessionId: ID!): SessionPullRequest',
+      'generateSessionCommitMessage(sessionId: ID!, scope: GitDiffScope = WORKING_TREE): GeneratedCommitMessage!',
+      'stageSessionGitFiles(sessionId: ID!, paths: [String!]!, staged: Boolean!): StageGitFilesPayload!',
+      'commitSessionChanges(sessionId: ID!, message: String!, stageAll: Boolean = true): CommitChangesPayload!',
+      'pushSessionBranch(sessionId: ID!): PushBranchPayload!',
+      'createSessionPullRequest(',
+    ]) {
+      expect(contract).toContain(token);
+      expect(sessionTypeDefs.replace(/\s+/g, ' ')).toContain(token.replace(/\s+/g, ' '));
+    }
+  });
+});
+
+describe('交互式 PTY 令牌契约双写守卫（T-PTYSEQ1）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function objectFields(document: ReturnType<typeof parse>, typeName: string) {
+    const definition = document.definitions.find(
+      (item) => item.kind === Kind.OBJECT_TYPE_DEFINITION && item.name.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    const fields =
+      (definition as { fields?: Array<{ name: { value: string }; type: unknown }> }).fields ?? [];
+    return new Map(fields.map((field) => [field.name.value, field]));
+  }
+
+  function mutationFields(document: ReturnType<typeof parse>) {
+    const merged = new Map<string, { name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }>();
+    for (const definition of document.definitions) {
+      const isMutation =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Mutation';
+      if (!isMutation) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) merged.set(field.name.value, field);
+    }
+    return merged;
+  }
+
+  function describeField(field: { type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }) {
+    const args = (field.arguments ?? [])
+      .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+      .join(', ');
+    return `${print(field.type as never)}(${args})`;
+  }
+
+  it('SessionPtyToken 七字段与契约逐项一致', () => {
+    const contractFields = objectFields(parse(contract), 'SessionPtyToken');
+    const schemaFields = objectFields(parse(sessionTypeDefs), 'SessionPtyToken');
+    expect([...schemaFields.keys()].sort()).toEqual([...contractFields.keys()].sort());
+    expect([...schemaFields.keys()].sort()).toEqual([
+      'controllerId',
+      'cwd',
+      'endpoint',
+      'expiresAt',
+      'ptyId',
+      'sessionId',
+      'token',
+    ]);
+    for (const [name, field] of contractFields) {
+      expect(describeField(schemaFields.get(name)!)).toBe(describeField(field));
+    }
+  });
+
+  it('Session.ptyAvailable: Boolean! 在契约与手写 schema 双向同现', () => {
+    const contractField = objectFields(parse(contract), 'Session').get('ptyAvailable');
+    const schemaField = objectFields(parse(sessionTypeDefs), 'Session').get('ptyAvailable');
+    expect(contractField).toBeDefined();
+    expect(schemaField).toBeDefined();
+    expect(describeField(schemaField!)).toBe('Boolean!()');
+    expect(describeField(contractField!)).toBe(describeField(schemaField!));
+  });
+
+  it('createSessionPtyToken(sessionId: ID!): SessionPtyToken! 签名逐字一致', () => {
+    const contractMutation = mutationFields(parse(contract)).get('createSessionPtyToken');
+    const schemaMutation = mutationFields(parse(sessionTypeDefs)).get('createSessionPtyToken');
+    expect(contractMutation).toBeDefined();
+    expect(schemaMutation).toBeDefined();
+    expect(describeField(schemaMutation!)).toBe('SessionPtyToken!(sessionId: ID!)');
+    expect(describeField(schemaMutation!)).toBe(describeField(contractMutation!));
+  });
+});
+
+describe('跨 Harness 会话接力契约双写守卫（T-HOFC1，Issue #726）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function definitionOf(source: string, kind: Kind, name: string): any {
+    const document = parse(source);
+    return document.definitions.find(
+      (entry) => entry.kind === kind && (entry as { name?: { value: string } }).name?.value === name,
+    );
+  }
+
+  function inputFieldSignatures(source: string, name: string): string[] {
+    const definition = definitionOf(source, Kind.INPUT_OBJECT_TYPE_DEFINITION, name);
+    expect(definition, `input ${name}`).toBeDefined();
+    return (definition.fields ?? []).map((field: any) => print(field));
+  }
+
+  it('HandoffContextStrategy 三取值契约 ↔ 手写 schema 逐字一致', () => {
+    const contractEnum = definitionOf(contract, Kind.ENUM_TYPE_DEFINITION, 'HandoffContextStrategy');
+    const schemaEnum = definitionOf(sessionTypeDefs, Kind.ENUM_TYPE_DEFINITION, 'HandoffContextStrategy');
+    expect(contractEnum).toBeDefined();
+    expect(schemaEnum).toBeDefined();
+    expect(schemaEnum.values.map((value: any) => value.name.value)).toEqual([
+      'SUMMARY',
+      'RECENT_TURNS',
+      'HYBRID',
+    ]);
+    expect(schemaEnum.values.map((value: any) => value.name.value)).toEqual(
+      contractEnum.values.map((value: any) => value.name.value),
+    );
+  });
+
+  it('HandoffSessionInput 字段名/类型/默认值契约 ↔ 手写 schema 逐字一致', () => {
+    expect(inputFieldSignatures(sessionTypeDefs, 'HandoffSessionInput')).toEqual(
+      inputFieldSignatures(contract, 'HandoffSessionInput'),
+    );
+  });
+
+  it('handoffSession(input: HandoffSessionInput!): CreateSessionPayload! 签名逐字一致', () => {
+    const collect = (source: string) => {
+      const document = parse(source);
+      const merged = new Map<string, any>();
+      for (const entry of document.definitions) {
+        const isMutation =
+          (entry.kind === Kind.OBJECT_TYPE_DEFINITION || entry.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+          (entry as { name?: { value: string } }).name?.value === 'Mutation';
+        if (!isMutation) continue;
+        for (const field of (entry as any).fields ?? []) merged.set(field.name.value, field);
+      }
+      return merged;
+    };
+    const describeFieldOf = (field: any) => {
+      const args = (field.arguments ?? [])
+        .map((argument: any) => `${argument.name.value}: ${print(argument.type)}`)
+        .join(', ');
+      return `${print(field.type)}(${args})`;
+    };
+    const contractMutation = collect(contract).get('handoffSession');
+    const schemaMutation = collect(sessionTypeDefs).get('handoffSession');
+    expect(contractMutation).toBeDefined();
+    expect(schemaMutation).toBeDefined();
+    expect(describeFieldOf(schemaMutation)).toBe('CreateSessionPayload!(input: HandoffSessionInput!)');
+    expect(describeFieldOf(schemaMutation)).toBe(describeFieldOf(contractMutation));
+  });
+
+  it('Session.handedOffFromSessionId 契约 ↔ 手写 schema 双向同现', () => {
+    const sessionOf = (source: string) =>
+      definitionOf(source, Kind.OBJECT_TYPE_DEFINITION, 'Session') ??
+      definitionOf(source, Kind.OBJECT_TYPE_EXTENSION, 'Session');
+    const fieldOf = (source: string) =>
+      (sessionOf(source).fields ?? []).find(
+        (field: any) => field.name.value === 'handedOffFromSessionId',
+      );
+    expect(fieldOf(contract), 'contract Session.handedOffFromSessionId').toBeDefined();
+    expect(fieldOf(sessionTypeDefs), 'schema Session.handedOffFromSessionId').toBeDefined();
+    expect(print(fieldOf(sessionTypeDefs).type)).toBe(print(fieldOf(contract).type));
+    expect(print(fieldOf(sessionTypeDefs).type)).toBe('ID');
+  });
+});

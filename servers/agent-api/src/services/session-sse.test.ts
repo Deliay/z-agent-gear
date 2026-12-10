@@ -872,3 +872,161 @@ describe('SessionSSEService', () => {
     });
   });
 });
+
+describe('SSE 待发队列事件（T-PQE1/T-PQE2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sessionService.getSubagents).mockResolvedValue([]);
+    vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+  });
+
+  it('T-PQE1: queue:changed 全量快照整体覆盖（摘要投影原样透传）', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+    expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:queue');
+
+    const queuedPrompts = [
+      {
+        id: 'qp-1',
+        sessionId: 'sess-1',
+        content: 'hi',
+        parts: [{ type: 'image', data: null, mimeType: 'image/png' }],
+        mode: 'QUEUE',
+        status: 'PENDING',
+        error: null,
+        createdAt: '2026-12-07T00:00:00.000Z',
+        updatedAt: '2026-12-07T00:00:00.000Z',
+      },
+    ];
+    mockRedis._emitMessage('session:queue', JSON.stringify({
+      sessionId: 'sess-1',
+      event: 'changed',
+      queuedPrompts,
+    }));
+
+    const line = res._written.find((item) => item.includes('"type":"queue:changed"'));
+    expect(line).toBeTruthy();
+    expect(JSON.parse(line!.slice('data: '.length))).toEqual({
+      type: 'queue:changed',
+      data: { sessionId: 'sess-1', queuedPrompts },
+    });
+  });
+
+  it('T-PQE2: queue:error 独立事件；不产生 session_error；其它会话不串线', async () => {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+    mockRedis._emitMessage('session:queue', JSON.stringify({
+      sessionId: 'sess-1',
+      event: 'error',
+      error: { queuedPromptId: 'qp-1', kind: 'dispatch_failed', message: 'failed' },
+    }));
+    mockRedis._emitMessage('session:queue', JSON.stringify({
+      sessionId: 'sess-other',
+      event: 'error',
+      error: { kind: 'steer_timeout', message: 'timeout' },
+    }));
+
+    const errorLines = res._written.filter((item) => item.includes('"type":"queue:error"'));
+    expect(errorLines).toHaveLength(1);
+    expect(JSON.parse(errorLines[0].slice('data: '.length))).toEqual({
+      type: 'queue:error',
+      data: { sessionId: 'sess-1', queuedPromptId: 'qp-1', kind: 'dispatch_failed', message: 'failed' },
+    });
+    expect(res._written.some((item) => item.includes('"type":"session_error"'))).toBe(false);
+
+    // 连接初态序列不变（不推 queue:*）
+    const initialTypes = res._written
+      .slice(0, 3)
+      .map((line) => JSON.parse(line.slice('data: '.length)).type);
+    expect(initialTypes).toEqual(['history', 'status', 'subagents']);
+  });
+});
+
+describe('SessionSSEService checkpoint:changed（T-CKE1~2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sessionService.getSubagents).mockResolvedValue([]);
+    vi.mocked(sessionService.getMessages).mockResolvedValue([]);
+  });
+
+  it('T-CKE2 订阅 session:checkpoint；连接初态不推 checkpoint:changed', async () => {
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+    expect(mockRedis._subscriber.subscribe).toHaveBeenCalledWith('session:checkpoint');
+    expect(res._written.join('')).not.toContain('checkpoint:changed');
+  });
+
+  it('T-CKE1 created 仅转发含 checkpoint.id 的已落库信封（原始 ingest 事件不透传）', async () => {
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+    mockRedis._emitMessage(
+      'session:checkpoint',
+      JSON.stringify({ sessionId: 'sess-1', event: 'created', checkpoint: { turnSeq: 1, commitSha: 'c' } }),
+    );
+    expect(res._written.join('')).not.toContain('checkpoint:changed');
+
+    mockRedis._emitMessage(
+      'session:checkpoint',
+      JSON.stringify({ sessionId: 'sess-1', event: 'created', checkpoint: { id: 'cp-1', turnSeq: 1 } }),
+    );
+    expect(res._written.join('')).toContain('"type":"checkpoint:changed"');
+    expect(res._written.join('')).toContain('"event":"created"');
+
+    // 其他会话事件不透传
+    mockRedis._emitMessage(
+      'session:checkpoint',
+      JSON.stringify({ sessionId: 'sess-2', event: 'created', checkpoint: { id: 'cp-2' } }),
+    );
+    expect(res._written.join('').match(/"type":"checkpoint:changed"/g)).toHaveLength(1);
+  });
+
+  it('T-CKE1b reverted / undone / rebuild-failed 四形态载荷', async () => {
+    vi.mocked(sessionService.findById).mockResolvedValue({ id: 'sess-1', status: 'idling' });
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const res = createMockResponse();
+    await sessionSSEService.addConnection('sess-1', 'user-1', res as never);
+
+    mockRedis._emitMessage(
+      'session:checkpoint',
+      JSON.stringify({
+        sessionId: 'sess-1',
+        event: 'reverted',
+        preRevertCheckpointId: 'pre-1',
+        revertedMessageIds: ['m1', 'm2'],
+      }),
+    );
+    mockRedis._emitMessage(
+      'session:checkpoint',
+      JSON.stringify({ sessionId: 'sess-1', event: 'undone', preRevertCheckpointId: 'pre-1' }),
+    );
+    mockRedis._emitMessage(
+      'session:checkpoint',
+      JSON.stringify({ sessionId: 'sess-1', event: 'rebuild-failed', error: 'boom' }),
+    );
+
+    const output = res._written.join('');
+    expect(output).toContain('"event":"reverted"');
+    expect(output).toContain('"revertedMessageIds":["m1","m2"]');
+    expect(output).toContain('"event":"undone"');
+    expect(output).toContain('"event":"rebuild-failed"');
+    expect(output).toContain('"error":"boom"');
+  });
+});

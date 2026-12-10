@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { NetworkStatus } from '@apollo/client';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { toast } from 'sonner';
 import {
@@ -10,6 +11,7 @@ import {
   GET_SESSION_MESSAGES,
   GET_SESSION_INTERACTIONS,
   GET_SESSION_SUBAGENTS,
+  SESSION_GIT_STATUS,
 } from '../../graphql/queries';
 import {
   CLOSE_SESSION,
@@ -25,7 +27,16 @@ import {
   AUTHENTICATE_ACP_SESSION,
   LOGOUT_ACP_SESSION,
   FORK_SESSION,
+  HANDOFF_SESSION,
   UPDATE_SESSION_TITLE,
+  ENQUEUE_SESSION_PROMPT,
+  UPDATE_QUEUED_PROMPT,
+  REMOVE_QUEUED_PROMPT,
+  STEER_SESSION,
+  DISPATCH_QUEUED_PROMPT,
+  REVERT_SESSION_TO_CHECKPOINT,
+  UNDO_CHECKPOINT_REVERT,
+  CREATE_SESSION_PTY_TOKEN,
 } from '../../graphql/mutations';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import type {
@@ -50,17 +61,35 @@ import type {
   AuthenticateAcpSessionMutation,
   LogoutAcpSessionMutation,
   ForkSessionMutation,
+  HandoffSessionMutation,
+  HandoffSessionInputData,
   UpdateSessionTitleMutation,
+  QueuedPromptData,
+  EnqueueSessionPromptMutation,
+  UpdateQueuedPromptMutation,
+  SteerSessionMutation,
+  DispatchQueuedPromptMutation,
+  RevertSessionToCheckpointMutation,
+  UndoCheckpointRevertMutation,
+  SessionPtyTokenData,
 } from '../../graphql/types';
 import { getApiBase } from '../../lib/api-base';
 import { logger } from '../../lib/logger';
+import { getRevertErrorMessage, getRevertPayloadErrorMessage } from '../../lib/revert-errors';
+import { handoffErrorMessage } from '../../lib/handoff-error-messages';
+import { gitGraphQLErrorMessage } from '../../lib/git-error-messages';
+import { isGitWriteDisabled } from '../../lib/git-write-policy';
 import SessionHeader from './SessionHeader';
 import MessageList from './MessageList';
 import SubagentDrilldownPanel from './SubagentDrilldownPanel';
 import InputBox from './InputBox';
+import RevertConfirmDialog from './RevertConfirmDialog';
 import ResumeConfirmDialog from './ResumeConfirmDialog';
+import HandoffSessionDialog from './HandoffSessionDialog';
 import { PendingElicitationBanner } from './PendingElicitationBanner';
 import HarnessLoginNudge from './HarnessLoginNudge';
+import QueuedPromptBar from './QueuedPromptBar';
+import QueuedPromptEditDialog from './QueuedPromptEditDialog';
 import { useCommandState } from '../../hooks/useCommandState';
 import { useAgentCapabilities } from '../../hooks/useAgentCapabilities';
 import { threadToMarkdown, downloadThreadMarkdown } from '../../lib/export-thread';
@@ -68,11 +97,15 @@ import { collectFullHistory } from '../../lib/session-messages';
 import { PreviewPane } from './preview/PreviewPane';
 import { destroyPreviewStore, getPreviewStore } from '../../stores/preview';
 import { getPromptComposer, destroyPromptComposer } from '../../stores/prompt-composer';
+import { useSessionQueue, destroySessionQueue } from '../../stores/session-queue';
 import { getSplitMode, setSplitMode, type SplitMode } from '../../lib/split-prefs';
 import { useLiveFileTracking } from '../../hooks/useLiveFileTracking';
 import { annotationsToPartText } from '../../lib/preview/annotations-to-part';
 import { mergeText, type PromptPart } from '../../lib/preview/prompt-parts';
+import { PTY_ERROR_MESSAGES, ptyTokenErrorMessage } from '../../lib/pty-errors';
 import type { AnnotationBatch } from '../../lib/preview/types';
+import type { PromptPartInput } from '../../graphql/generated/schema';
+import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
@@ -88,10 +121,25 @@ interface AcpMessage {
   metadata: string | null;
   subagentId?: string | null;
   subagentPath?: string[];
+  checkpointId?: string | null;
+  reverted?: boolean;
   createdAt: string;
 }
 
 const RESUME_TIMEOUT_MS = 30000;
+
+/** SSE `checkpoint:changed` 信封（四形态） */
+interface CheckpointChangedPayload {
+  event: 'created' | 'reverted' | 'undone' | 'rebuild-failed';
+  checkpoint?: {
+    id: string;
+    turnMessageId?: string | null;
+    turnSeq?: number;
+  };
+  preRevertCheckpointId?: string | null;
+  revertedMessageIds?: string[];
+  error?: string;
+}
 
 /** 分叉失败的用户可读文案；Agent/服务端原始错误码不直接透出 */
 const FORK_ERROR_MESSAGES: Record<string, string> = {
@@ -129,6 +177,26 @@ function getErrorMessage(error?: string): string {
   return error ? (errorMessages[error] || `恢复会话失败：${error}`) : '恢复会话失败，请重试。';
 }
 
+/** 队列操作错误文案（契约 §3.4 错误码逐字映射；未知/遮蔽错误统一中文兜底） */
+const QUEUE_ERROR_MESSAGES: Record<string, string> = {
+  'empty prompt': '请输入消息内容后重试。',
+  'prompt parts too large': '消息内容过大，请精简文本或移除图片。',
+  'use steerSession for steering': '纠偏请使用「立即纠偏」。',
+  'provide either content or queuedPromptId': '请提供纠偏内容或选择队列中的消息。',
+  'queue is full': '待发队列已满（最多 20 条），请先删除部分消息或等待发送。',
+  'queued prompt not found or already dispatched': '该消息已被发送或删除，队列已刷新。',
+  'Session not found': '会话不存在或无权访问。',
+  'session is ended': '会话已只读，无法操作待发队列。',
+  // 回滚在途（G7）：发送/入队/纠偏均可能被拒；必须提示并保留草稿，不得静默吞消息
+  'revert in progress': '当前会话正在回滚，请稍候再试。',
+};
+
+function queueErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  // 白名单外（含被解析器遮蔽的 `internal error`）统一中文兜底，避免向用户透出英文内部文案
+  return QUEUE_ERROR_MESSAGES[message] ?? '操作失败，请重试';
+}
+
 /** controller-api `session:status.providerAccessMode` 小写值 → GraphQL `ModelAccessMode` 枚举 */
 function normalizeModelAccessMode(value: unknown): ModelAccessMode | null {
   if (value === 'protocol') return 'PROTOCOL';
@@ -153,17 +221,46 @@ interface SessionViewProps {
   onDeleted?: () => void;
   /** 分叉成功后跳转新会话（缺省整页跳转 /sessions/<id>） */
   onForked?: (sessionId: string) => void;
+  /** 交接成功后跳转新会话（缺省整页跳转 /sessions/<id>） */
+  onHandedOff?: (sessionId: string) => void;
+  /** 点击「接力自 …」徽章打开源会话（缺省整页跳转 /sessions/<id>） */
+  onOpenSession?: (sessionId: string) => void;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession }: SessionViewProps) {
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
+  // 待发队列（Session.queuedPrompts 直读 + SSE queue:changed 全量覆盖）
+  const {
+    prompts: queuedPrompts,
+    setPrompts: setQueuedPrompts,
+    error: queueError,
+    setError: setQueueError,
+    clearError: clearQueueError,
+    getSnapshot: getQueueSnapshot,
+  } = useSessionQueue(id);
+  const [editingQueuePrompt, setEditingQueuePrompt] = useState<QueuedPromptData | null>(null);
+  const [queueBusy, setQueueBusy] = useState(false);
+  // 恢复后队列非空：高亮「继续发送 / 清空队列」（PRD 功能点 5）
+  const [queueResumeHint, setQueueResumeHint] = useState(false);
+  // 队列初始化守卫：GET_SESSION 仅在网络快照就绪时写入一次；此后只允许 SSE / refreshQueueSnapshot 写 store
+  const queueInitializedRef = useRef<string | null>(null);
+  const queueEventReceivedRef = useRef(false);
   const [forking, setForking] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [handoffing, setHandoffing] = useState(false);
   const [status, setStatus] = useState<string>('connecting');
   const [sending, setSending] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
+  // 回滚确认弹窗目标（带快照的用户消息）
+  const [revertTarget, setRevertTarget] = useState<{ checkpointId: string } | null>(null);
+  const [revertSubmitting, setRevertSubmitting] = useState(false);
+  // `checkpoint:changed(created)` 先于消息到达时的幂等补丁（messageId → checkpointId）
+  const checkpointPatchRef = useRef<Map<string, string>>(new Map());
+  // 重建失败双通道（Mutation success=false 与 SSE rebuild-failed）同因去重
+  const lastRevertErrorRef = useRef<{ message: string; at: number } | null>(null);
   // 断连「继续」确认后：会话 ready（SSE idling）时自动发送工作流继续提示词
   const autoPromptAfterResumeRef = useRef(false);
   // 「继续」受理成功后本地放行 WORKGROUP_MEMBER_FAILED 只读（PRD 功能点 3）：
@@ -284,6 +381,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   // destroyPreviewStore 注销旧实例，若 ref 仍指向旧实例，实况跟随写入的 tab 不会出现在
   // PreviewPane 重新取到的 store 上（右侧恒为「暂无预览内容」）。按 id 每次解析（Map 查找）。
   const previewStore = getPreviewStore(id);
+  // 交互式终端：每个 Tab 独立的令牌（一连接一令牌一 ptyId，令牌不落 tab 状态）
+  const [openingTerminal, setOpeningTerminal] = useState(false);
+  const [terminalTabCount, setTerminalTabCount] = useState(0);
+  const terminalTokensRef = useRef<Record<string, SessionPtyTokenData>>({});
 
   // 批注回传 → 提示词片段区（来源徽标 origin）
   const handleAnnotation = useCallback((batch: AnnotationBatch) => {
@@ -313,6 +414,32 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       },
     } as never,
   );
+
+  // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
+  // loading 判断统一用 `loading && !data`，避免轮询卸载面板与输入。
+  const {
+    data: gitStatusData,
+    loading: gitStatusLoading,
+    error: gitStatusQueryError,
+    refetch: refetchGitStatus,
+  } = useQuery<SessionGitStatusQuery>(SESSION_GIT_STATUS, {
+    variables: { sessionId: id },
+    pollInterval: 30000,
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  });
+  const gitStatus = gitStatusData?.sessionGitStatus ?? null;
+  const gitStatusError = gitStatusQueryError ? gitGraphQLErrorMessage(gitStatusQueryError) : null;
+
+  // 窗口聚焦刷新（30s 轮询之外的即时收敛；不在隐藏态请求）
+  useEffect(() => {
+    const onFocus = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (refetchGitStatus) void refetchGitStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refetchGitStatus]);
   useUserEventStream({
     enabled: true,
     onSessionInteraction: (event: SessionInteractionEventPayload) => {
@@ -327,24 +454,41 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     },
   });
 
-  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review 标签后回退 chat
+  // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
   const [tempSplit, setTempSplit] = useState(false);
-  const [hasReviewTab, setHasReviewTab] = useState(false);
+  const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
     const store = getPreviewStore(id);
-    setHasReviewTab(store.getSnapshot().tabs.some((tab) => tab.kind === 'review'));
+    const hasTransientTab = (): boolean =>
+      store.getSnapshot().tabs.some((tab) => tab.kind === 'review' || tab.kind === 'git');
+    setHasPreviewTab(hasTransientTab());
     return store.subscribe(() => {
-      setHasReviewTab(store.getSnapshot().tabs.some((tab) => tab.kind === 'review'));
+      setHasPreviewTab(hasTransientTab());
     });
   }, [id]);
 
+  // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
-    if (tempSplit && !hasReviewTab) {
+    const store = getPreviewStore(id);
+    const read = (): void => {
+      const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
+      setTerminalTabCount(terminalTabs.length);
+      const livePtyIds = new Set(terminalTabs.map((tab) => tab.ptyId));
+      for (const ptyId of Object.keys(terminalTokensRef.current)) {
+        if (!livePtyIds.has(ptyId)) delete terminalTokensRef.current[ptyId];
+      }
+    };
+    read();
+    return store.subscribe(read);
+  }, [id]);
+
+  useEffect(() => {
+    if (tempSplit && !hasPreviewTab && terminalTabCount === 0) {
       setTempSplit(false);
       setSplitModeState('chat');
       setLive(false);
     }
-  }, [tempSplit, hasReviewTab]);
+  }, [tempSplit, hasPreviewTab, terminalTabCount]);
 
   // 宽度门控：不足 1024px 隐藏「左右分栏」入口（偏好不改写）
   useEffect(() => {
@@ -389,6 +533,15 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     setLive(mode !== 'chat');
   }, [id]);
 
+  // 「Git 变更」入口：幂等打开/激活单例页签；chat 时按宽度临时分屏（不写偏好）
+  const handleOpenGitChanges = useCallback(() => {
+    getPreviewStore(id).openGit();
+    if (splitMode === 'chat') {
+      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+      setTempSplit(true);
+    }
+  }, [id, splitMode, wideEnoughForHorizontal]);
+
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
     splitMode === 'horizontal' && !wideEnoughForHorizontal ? 'vertical' : splitMode;
@@ -401,6 +554,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       destroyPreviewStore(id);
       destroyPromptComposer(id);
+      destroySessionQueue(id);
     };
   }, [id]);
 
@@ -411,6 +565,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     loading: sessionLoading,
     error: sessionError,
     refetch: refetchSession,
+    networkStatus,
   } = useQuery<GetSessionQuery>(GET_SESSION, {
     variables: { id },
     // 只读原因由服务端实时判定（含工作组成员销毁/归档）：工作组页面在成员状态变化时重挂载，
@@ -430,6 +585,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     resumeRequestedRef.current = false;
     lastSseStatusRef.current = null;
     updateResumeClearedReadOnly(false);
+    setQueueResumeHint(false);
+    setEditingQueuePrompt(null);
+    queueInitializedRef.current = null;
+    queueEventReceivedRef.current = false;
+    setRevertTarget(null);
+    checkpointPatchRef.current.clear();
+    lastRevertErrorRef.current = null;
+    setHandoffOpen(false);
   }, [id, updateResumeClearedReadOnly]);
 
   const { data: controllersData } = useQuery<GetControllersQuery>(GET_CONTROLLERS, {
@@ -449,6 +612,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   });
   const forkedFromTitle = forkedFromSessionId
     ? (forkedFromData?.session?.title ?? null)
+    : null;
+
+  // 接力来源标题（仅跨 Harness 接力会话）；源会话不可读时降级为「接力自 会话」徽标
+  const handedOffFromSessionId = sessionData?.session?.handedOffFromSessionId ?? null;
+  const { data: handedOffFromData } = useQuery<GetSessionQuery>(GET_SESSION, {
+    variables: { id: handedOffFromSessionId },
+    skip: !handedOffFromSessionId,
+    fetchPolicy: 'cache-first',
+  });
+  const handedOffFromTitle = handedOffFromSessionId
+    ? (handedOffFromData?.session?.title ?? null)
     : null;
 
   /** SSE 状态事件里的 availableModels 是 controller 原文（无来源字段）；合并时保留 GraphQL 推断结果 */
@@ -485,10 +659,88 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   const [authenticateAcpSession] = useMutation<AuthenticateAcpSessionMutation>(AUTHENTICATE_ACP_SESSION);
   const [logoutAcpSession] = useMutation<LogoutAcpSessionMutation>(LOGOUT_ACP_SESSION);
   const [forkSessionMutation] = useMutation<ForkSessionMutation>(FORK_SESSION);
+  const [handoffSessionMutation] = useMutation<HandoffSessionMutation>(HANDOFF_SESSION);
   const [updateSessionTitleMutation] = useMutation<UpdateSessionTitleMutation>(UPDATE_SESSION_TITLE);
+  const [enqueueSessionPrompt] = useMutation<EnqueueSessionPromptMutation>(ENQUEUE_SESSION_PROMPT);
+  const [updateQueuedPrompt] = useMutation<UpdateQueuedPromptMutation>(UPDATE_QUEUED_PROMPT);
+  const [removeQueuedPrompt] = useMutation(REMOVE_QUEUED_PROMPT);
+  const [steerSessionMutation] = useMutation<SteerSessionMutation>(STEER_SESSION);
+  const [createSessionPtyToken] = useMutation<CreateSessionPtyTokenMutation>(CREATE_SESSION_PTY_TOKEN);
+  const [dispatchQueuedPrompt] = useMutation<DispatchQueuedPromptMutation>(DISPATCH_QUEUED_PROMPT);
+  const [revertSessionToCheckpointMutation] = useMutation<RevertSessionToCheckpointMutation>(REVERT_SESSION_TO_CHECKPOINT);
+  const [undoCheckpointRevert] = useMutation<UndoCheckpointRevertMutation>(UNDO_CHECKPOINT_REVERT);
 
-  const handleSendMessage = useCallback(async (parts: PromptPart[]) => {
-    if (!id || parts.length === 0) return;
+  // 申请一次性终端令牌（每个终端 Tab 一次；重开/令牌失效自动补签复用同一入口）
+  const requestPtyToken = useCallback(async (): Promise<SessionPtyTokenData | null> => {
+    try {
+      const { data } = await createSessionPtyToken({ variables: { sessionId: id } });
+      const payload = data?.createSessionPtyToken;
+      if (!payload) return null;
+      terminalTokensRef.current[payload.ptyId] = payload;
+      return payload;
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to create session pty token');
+      toast.error(ptyTokenErrorMessage(error));
+      return null;
+    }
+  }, [createSessionPtyToken, id]);
+
+  const handleNewTerminal = useCallback(async () => {
+    if (openingTerminal) return;
+    if (terminalTabCount >= 2) {
+      toast.error(PTY_ERROR_MESSAGES.PTY_LIMIT_SESSION);
+      return;
+    }
+    setOpeningTerminal(true);
+    try {
+      const payload = await requestPtyToken();
+      if (!payload) return;
+      getPreviewStore(id).openTerminal(payload.ptyId);
+      // chat 态打开终端按宽度临时分屏（不写偏好），与 Review 深链同口径
+      if (getSplitMode(id) === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+    } finally {
+      setOpeningTerminal(false);
+    }
+  }, [id, openingTerminal, requestPtyToken, terminalTabCount, wideEnoughForHorizontal]);
+
+  /**
+   * 会话头部「终端」入口：已有终端 Tab 时仅激活复用（不新建、不重复申请令牌）；
+   * 仅当尚无终端时创建第一个。多终端新建由 Tab 栏「+」入口承担（上限 2）。
+   */
+  const handleOpenTerminal = useCallback(async () => {
+    const store = getPreviewStore(id);
+    const terminalTabs = store.getSnapshot().tabs.filter((tab) => tab.kind === 'terminal');
+    if (terminalTabs.length > 0) {
+      const active = terminalTabs.find((tab) => tab.id === store.getSnapshot().activeTabId) ?? terminalTabs[terminalTabs.length - 1];
+      store.setActive(active.id);
+      if (getSplitMode(id) === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+      return;
+    }
+    await handleNewTerminal();
+  }, [handleNewTerminal, id, wideEnoughForHorizontal]);
+
+  const getTerminalAccess = useCallback(
+    (ptyId: string) => {
+      const access = terminalTokensRef.current[ptyId];
+      if (!access) return undefined;
+      return {
+        token: access.token,
+        endpoint: access.endpoint,
+        cwd: access.cwd,
+        onRequestToken: requestPtyToken,
+      };
+    },
+    [requestPtyToken],
+  );
+
+  const handleSendMessage = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
     try {
       lastMessageIsSettingUpdateRef.current = false;
       setSending(true);
@@ -502,11 +754,287 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
           parts: parts.map(({ id: _partId, origin: _origin, ...part }) => part),
         },
       });
+      return true;
     } catch (err) {
       logger.error({ err }, 'Failed to send message');
       setSending(false);
+      // 回滚在途（G7）等发送失败必须提示并保留输入；返回 false 让 InputBox 恢复本次文本与片段
+      toast.error(queueErrorMessage(err));
+      return false;
     }
   }, [id, sendMessage]);
+
+  /** 队列操作公共 parts 投影：去掉前端本地 id/origin，仅保留契约字段 */
+  const toPromptPartInputs = useCallback((parts: PromptPart[]): PromptPartInput[] => (
+    parts.map(({ id: _partId, origin: _origin, ...part }) => part as PromptPartInput)
+  ), []);
+
+  /** 队列快照刷新（QUEUED_PROMPT_NOT_FOUND / 断线重连时以服务端为准） */
+  const refreshQueueSnapshot = useCallback(async (options?: { onlyIfUnchanged?: boolean }) => {
+    if (!id) return;
+    // 重连对齐：请求前记录本地快照引用；若期间 SSE 已推送新快照则丢弃本次网络结果，避免旧快照覆盖新事件
+    const before = options?.onlyIfUnchanged ? getQueueSnapshot().prompts : null;
+    try {
+      const { data } = await client.query<GetSessionQuery>({
+        query: GET_SESSION,
+        variables: { id },
+        // no-cache：刷新结果只经本方法 / SSE 写 store，避免写入 GET_SESSION 缓存后
+        // 触发 sessionQueuedPrompts effect 用旧网络快照反向覆盖更新的 SSE 快照
+        fetchPolicy: 'no-cache',
+      });
+      if (options?.onlyIfUnchanged && getQueueSnapshot().prompts !== before) return;
+      if (data?.session) setQueuedPrompts(data.session.queuedPrompts ?? []);
+    } catch (err) {
+      logger.error({ err }, 'Failed to refresh session queue');
+    }
+  }, [client, id, setQueuedPrompts, getQueueSnapshot]);
+
+  const handleQueueOperationError = useCallback((err: unknown, action: string) => {
+    logger.error({ err }, `Failed to ${action}`);
+    toast.error(queueErrorMessage(err));
+    const message = err instanceof Error ? err.message : '';
+    // 目标已被他端发送/删除：刷新快照，避免本地停留过期项
+    if (message === 'queued prompt not found or already dispatched') {
+      void refreshQueueSnapshot();
+    }
+  }, [refreshQueueSnapshot]);
+
+  /** 运行中加入待发队列（返回 false = 失败，InputBox 保留输入） */
+  const handleEnqueue = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
+    lastMessageIsSettingUpdateRef.current = false;
+    try {
+      await enqueueSessionPrompt({
+        variables: {
+          sessionId: id,
+          content: mergeText(parts),
+          parts: toPromptPartInputs(parts),
+        },
+      });
+      // 新入队不具备恢复语义；清除上一次队列错误提示
+      setQueueResumeHint(false);
+      clearQueueError();
+      return true;
+    } catch (err) {
+      handleQueueOperationError(err, 'enqueue prompt');
+      return false;
+    }
+  }, [id, enqueueSessionPrompt, toPromptPartInputs, handleQueueOperationError, clearQueueError]);
+
+  /** 运行中立即纠偏（新建 STEER 项） */
+  const handleSteer = useCallback(async (parts: PromptPart[]): Promise<boolean> => {
+    if (!id || parts.length === 0) return false;
+    try {
+      await steerSessionMutation({
+        variables: {
+          sessionId: id,
+          content: mergeText(parts),
+          parts: toPromptPartInputs(parts),
+        },
+      });
+      setQueueResumeHint(false);
+      clearQueueError();
+      return true;
+    } catch (err) {
+      handleQueueOperationError(err, 'steer session');
+      return false;
+    }
+  }, [id, steerSessionMutation, toPromptPartInputs, handleQueueOperationError, clearQueueError]);
+
+  /** 队列项一键转为立即纠偏（提升为 STEER，不改内容） */
+  const handleSteerQueuedPrompt = useCallback(async (prompt: QueuedPromptData) => {
+    if (!id) return;
+    setQueueBusy(true);
+    try {
+      await steerSessionMutation({ variables: { sessionId: id, queuedPromptId: prompt.id } });
+      clearQueueError();
+    } catch (err) {
+      handleQueueOperationError(err, 'steer queued prompt');
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, steerSessionMutation, handleQueueOperationError, clearQueueError]);
+
+  const handleRemoveQueuedPrompt = useCallback(async (prompt: QueuedPromptData) => {
+    if (!id) return;
+    setQueueBusy(true);
+    try {
+      await removeQueuedPrompt({ variables: { sessionId: id, queuedPromptId: prompt.id } });
+      clearQueueError();
+    } catch (err) {
+      handleQueueOperationError(err, 'remove queued prompt');
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, removeQueuedPrompt, handleQueueOperationError, clearQueueError]);
+
+  /** 编辑保存：parts 缺省=保留附件仅重建文本；显式 [] = 移除全部附件走纯文本 */
+  const handleSaveQueuedPrompt = useCallback(async (content: string, parts: PromptPartInput[] | undefined): Promise<boolean> => {
+    const target = editingQueuePrompt;
+    if (!id || !target) return false;
+    setQueueBusy(true);
+    try {
+      await updateQueuedPrompt({
+        variables: {
+          sessionId: id,
+          queuedPromptId: target.id,
+          content,
+          ...(parts !== undefined ? { parts } : {}),
+        },
+      });
+      return true;
+    } catch (err) {
+      handleQueueOperationError(err, 'update queued prompt');
+      // 目标已被他端发送/删除：刷新快照后关闭编辑弹窗，避免停留在 stale target 反复失败
+      if (err instanceof Error && err.message === 'queued prompt not found or already dispatched') {
+        setEditingQueuePrompt(null);
+      }
+      return false;
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, editingQueuePrompt, updateQueuedPrompt, handleQueueOperationError]);
+
+  /** 恢复后「继续发送」/ 队首继续：STEER 优先 + FIFO 立即派发一条；null 幂等吸收连点 */
+  const handleContinueQueue = useCallback(async () => {
+    if (!id) return;
+    setQueueBusy(true);
+    try {
+      const { data } = await dispatchQueuedPrompt({ variables: { sessionId: id } });
+      // null = 无可派发（非 idling / 门控中 / 队列空）：幂等吸收，保留恢复提示待条件就绪
+      if (data?.dispatchQueuedPrompt) {
+        setQueueResumeHint(false);
+        clearQueueError();
+      }
+    } catch (err) {
+      handleQueueOperationError(err, 'dispatch queued prompt');
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, dispatchQueuedPrompt, handleQueueOperationError, clearQueueError]);
+
+  /** 清空队列：逐条软取消（PENDING → CANCELLED） */
+  const handleClearQueue = useCallback(async () => {
+    if (!id || queuedPrompts.length === 0) return;
+    setQueueBusy(true);
+    setQueueResumeHint(false);
+    clearQueueError();
+    try {
+      for (const prompt of queuedPrompts) {
+        if (prompt.status !== 'PENDING') continue;
+        await removeQueuedPrompt({ variables: { sessionId: id, queuedPromptId: prompt.id } });
+      }
+    } catch (err) {
+      handleQueueOperationError(err, 'clear session queue');
+      void refreshQueueSnapshot();
+    } finally {
+      setQueueBusy(false);
+    }
+  }, [id, queuedPrompts, removeQueuedPrompt, handleQueueOperationError, refreshQueueSnapshot, clearQueueError]);
+
+  // ---- 轮次级快照回滚（#721） ----
+  const handleRevertTurn = useCallback((message: AcpMessage) => {
+    if (!message.checkpointId) return;
+    setRevertTarget({ checkpointId: message.checkpointId });
+  }, []);
+
+  /** 重建失败提示去重：同一失败可能同时经 Mutation payload 与 SSE 到达 */
+  const notifyRevertFailure = useCallback((error?: string | null) => {
+    const message = getRevertPayloadErrorMessage(error);
+    const now = Date.now();
+    if (lastRevertErrorRef.current?.message === message && now - lastRevertErrorRef.current.at < 3000) {
+      return;
+    }
+    lastRevertErrorRef.current = { message, at: now };
+    toast.error(message);
+  }, []);
+
+  const handleUndoRevert = useCallback(async (preRevertCheckpointId: string) => {    if (!id) return;
+    try {
+      const { data } = await undoCheckpointRevert({
+        variables: { sessionId: id, preRevertCheckpointId },
+      });
+      if (data?.undoCheckpointRevert) {
+        toast.success('已撤销回滚');
+      } else {
+        toast.error('撤销回滚失败，请稍后重试');
+      }
+    } catch (err) {
+      logger.error({ err }, 'Failed to undo checkpoint revert');
+      toast.error(getRevertErrorMessage(err));
+    }
+  }, [id, undoCheckpointRevert]);
+
+  const handleConfirmRevert = useCallback(async (mode: CheckpointRevertMode) => {
+    if (!id || !revertTarget) return;
+    setRevertSubmitting(true);
+    try {
+      const { data } = await revertSessionToCheckpointMutation({
+        variables: { sessionId: id, checkpointId: revertTarget.checkpointId, mode },
+      });
+      const payload = data?.revertSessionToCheckpoint;
+      if (!payload) return;
+      if (!payload.success) {
+        // ACP 重建失败：后端已自动回退磁盘并复位 reverted 标记，不关闭弹窗以便用户重试
+        notifyRevertFailure(payload.error);
+        return;
+      }
+      setRevertTarget(null);
+      if (mode === 'CODE_ONLY') {
+        const preRevertCheckpointId = payload.preRevertCheckpointId;
+        toast.success('已回滚到该轮次代码', {
+          action: preRevertCheckpointId
+            ? { label: '撤销回滚', onClick: () => { void handleUndoRevert(preRevertCheckpointId); } }
+            : undefined,
+        });
+        return;
+      }
+      toast.success('已回滚代码与对话');
+      if (payload.restoredPromptText) {
+        getPromptComposer(id).setText(payload.restoredPromptText);
+      } else {
+        toast.warning('未找到该轮原消息，可手动输入后重新发送');
+      }
+    } catch (err) {
+      logger.error({ err }, 'Failed to revert session checkpoint');
+      toast.error(getRevertErrorMessage(err));
+    } finally {
+      setRevertSubmitting(false);
+    }
+  }, [id, revertTarget, revertSessionToCheckpointMutation, handleUndoRevert, notifyRevertFailure]);
+
+  /** SSE `checkpoint:changed`：created 幂等补丁消息 checkpointId；reverted 局部 patch 折叠标记 */
+  const applyCheckpointChanged = useCallback((payload: CheckpointChangedPayload | undefined) => {
+    if (!payload) return;
+    if (payload.event === 'created') {
+      const checkpoint = payload.checkpoint;
+      const messageId = checkpoint?.turnMessageId;
+      if (!checkpoint?.id || !messageId) return;
+      checkpointPatchRef.current.set(messageId, checkpoint.id);
+      setMessages((prev) => prev.map((message) => (
+        message.id === messageId && message.checkpointId !== checkpoint.id
+          ? { ...message, checkpointId: checkpoint.id }
+          : message
+      )));
+      return;
+    }
+    if (payload.event === 'reverted') {
+      const ids = new Set(payload.revertedMessageIds ?? []);
+      if (ids.size === 0) return;
+      setMessages((prev) => prev.map((message) => (
+        ids.has(message.id) ? { ...message, reverted: true } : message
+      )));
+      return;
+    }
+    if (payload.event === 'undone') {
+      // 撤销成功由后端追加 notice（session:message 到达）+ 快照 undoneAt 收敛；无需本地 patch
+      return;
+    }
+    if (payload.event === 'rebuild-failed') {
+      // 失败时后端已幂等复位 reverted；本地未做乐观标记，仅提示重试
+      notifyRevertFailure(payload.error);
+    }
+  }, [notifyRevertFailure]);
 
   useEffect(() => {
     if (sessionData?.session && !initializedRef.current) {
@@ -527,6 +1055,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   }, [sessionData, id]);
 
+  // 队列 GraphQL 初始化（仅一次）：等待 cache-and-network 的网络快照就绪后再写入，
+  // 避免首次缓存快照滞后；session 对象后续 spread（title/status/modelAccessMode/单条查询写实体）
+  // 引起的新数组引用不得再覆盖 SSE 实时快照。此后唯一写入方为 SSE 与 refreshQueueSnapshot。
+  const sessionQueuedPrompts = sessionData?.session?.queuedPrompts;
+  useEffect(() => {
+    if (!id || sessionQueuedPrompts === undefined) return;
+    if (queueInitializedRef.current === id) return;
+    // 已有 SSE 事件先到：以 SSE 为准，不再用 GraphQL 结果回填
+    if (queueEventReceivedRef.current) {
+      queueInitializedRef.current = id;
+      return;
+    }
+    // 真实查询：仅网络结果就绪（networkStatus ready）时初始化；测试 mock 无该字段视为就绪
+    if (networkStatus !== undefined && networkStatus !== NetworkStatus.ready) return;
+    if (sessionData?.session?.id && sessionData.session.id !== id) return;
+    queueInitializedRef.current = id;
+    setQueuedPrompts(sessionQueuedPrompts ?? []);
+  }, [id, sessionQueuedPrompts, networkStatus, sessionData?.session?.id, setQueuedPrompts]);
+
+  // 队列清空后收起恢复提示
+  useEffect(() => {
+    if (queuedPrompts.length === 0) setQueueResumeHint(false);
+  }, [queuedPrompts.length]);
+
   useEffect(() => {
     if (!id) return;
 
@@ -541,10 +1093,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
 
     eventSource.onopen = () => {
       setSseError(false);
-      // 断线重连：SSE 不重推终端历史，必须以服务端快照重新对齐
-      // （断线期间结束/取消的终端不能停留在「运行中」）
+      // 断线重连：SSE 不重推终端历史与队列快照，必须以服务端快照重新对齐
+      // （断线期间结束/取消的终端、自动消费/他端编辑的队列不能停留过期状态）
       if (opened) {
         void refreshSessionTerminals();
+        void refreshQueueSnapshot({ onlyIfUnchanged: true });
       } else {
         opened = true;
       }
@@ -553,8 +1106,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     eventSource.onmessage = (event) => {
       const data = JSON.parse(event.data);
       if (data.type === 'history') {
-        setMessages(data.data);
-        setHasMore(data.data.length >= 25);
+        const history = Array.isArray(data.data) ? (data.data as AcpMessage[]) : [];
+        setMessages(history.map((message) => {
+          const patched = checkpointPatchRef.current.get(message.id);
+          return patched && !message.checkpointId ? { ...message, checkpointId: patched } : message;
+        }));
+        setHasMore(history.length >= 25);
         setSseLoading(false);
       } else if (data.type === 'subagents') {
         // 初态全量树快照（恒发；空数组 = 无原生子会话 → 启发式降级）
@@ -575,7 +1132,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         }
       } else if (data.type === 'message') {
         setSseLoading(false);
-        const incoming = data.data as AcpMessage;
+        const rawIncoming = data.data as AcpMessage;
+        // created 事件先于消息到达：套用幂等补丁，确保入口无需刷新即出现
+        const patch = checkpointPatchRef.current.get(rawIncoming.id);
+        const incoming: AcpMessage = patch && !rawIncoming.checkpointId
+          ? { ...rawIncoming, checkpointId: patch }
+          : rawIncoming;
         if (incoming.subagentId) {
           // 子会话消息按 subagentId 归档，绝不混入主对话流（PRD 功能点 2）
           setSubagentMessageMap((prev) => {
@@ -753,6 +1315,52 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         if (planId) {
           setPlans((prev) => prev.filter((item) => item.planId !== planId));
         }
+      } else if (data.type === 'queue:changed') {
+        // 待发队列全量快照：整体覆盖本地状态（抗乱序/丢事件；摘要投影不含 base64 data）
+        const prompts = Array.isArray(data.data?.queuedPrompts)
+          ? (data.data.queuedPrompts as QueuedPromptData[])
+          : [];
+        queueEventReceivedRef.current = true;
+        setQueuedPrompts(prompts);
+        // 错误提示与条目绑定：该条已离队（派发/删除）时自动清除误留的提示。
+        // 注意：不把 SSE 摘要投影写回 Apollo 缓存（缺 data/mimeType 等选择集字段会导致
+        // GET_SESSION readQuery 失败并触发额外网络重拉，见 P1 返工）。
+        const activeError = getQueueSnapshot().error;
+        if (activeError?.kind === 'steer_timeout') {
+          // 后端 steer_timeout 的 queuedPromptId 恒为 null（会话级中断超时）：
+          // 有 id 按 id 命中，无 id 时以「仍存在 STEER 项」为存活判据，离队即清除。
+          const stillPresent = activeError.queuedPromptId
+            ? prompts.some((prompt) => prompt.id === activeError.queuedPromptId)
+            : prompts.some((prompt) => prompt.mode === 'STEER');
+          if (!stillPresent) clearQueueError();
+        }
+      } else if (data.type === 'queue:error') {
+        // 队列/纠偏错误：独立于 session_error（configId 专用）链路，按 kind 弹 toast
+        const kind = data.data?.kind === 'steer_timeout' ? 'steer_timeout' : 'dispatch_failed';
+        const fallback = kind === 'steer_timeout'
+          ? '未能安全中断当前生成，纠偏内容已保留在队首，将在本轮结束后优先发送。'
+          : '队列消息自动发送失败，已取消该条。';
+        const message = typeof data.data?.message === 'string' && data.data.message
+          ? data.data.message
+          : fallback;
+        // 留存到队列容器：steer_timeout 在队列条常驻提示「将随本轮结束优先发送」。
+        // dispatch_failed 不得覆盖仍在队列中的 steer_timeout 提示（两者语义不同）。
+        const snapshot = getQueueSnapshot();
+        const keepSteerTimeout = snapshot.error?.kind === 'steer_timeout'
+          && (snapshot.error.queuedPromptId
+            ? snapshot.prompts.some((prompt) => prompt.id === snapshot.error?.queuedPromptId)
+            : snapshot.prompts.some((prompt) => prompt.mode === 'STEER'));
+        if (!keepSteerTimeout || kind === 'steer_timeout') {
+          setQueueError({
+            queuedPromptId: typeof data.data?.queuedPromptId === 'string' ? data.data.queuedPromptId : null,
+            kind,
+            message,
+          });
+        }
+        toast.error(message);
+      } else if (data.type === 'checkpoint:changed') {
+        // 轮次快照与回滚结果：created 幂等补丁入口、reverted 局部折叠、rebuild-failed 提示
+        applyCheckpointChanged(data.data as CheckpointChangedPayload | undefined);
       } else if (data.type === 'mode:changed') {
         if (data.data.modeId) setCurrentModeId(data.data.modeId);
       } else if (data.type === 'model:changed') {
@@ -788,7 +1396,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     return () => {
       eventSource.close();
     };
-  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals]);
+  }, [id, updateCommands, handleSendMessage, mergeModelSources, client.cache, updateResumeClearedReadOnly, applySessionTerminalUpdate, applySessionTerminalOutput, refreshSessionTerminals, setQueuedPrompts, setQueueError, clearQueueError, getQueueSnapshot, refreshQueueSnapshot, applyCheckpointChanged]);
 
   // 初始模式/模型应用失败（acp:initial-config:result 经 session:status 透传）：
   // 提示用户实际生效值，避免误以为所选模式/模型已生效。同一错误签名只提示一次。
@@ -890,6 +1498,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
   };
 
   const isWorkflowNodeSession = Boolean(sessionData?.session?.workflowInstanceId);
+  const isWorkgroupSession = Boolean(sessionData?.session?.workgroupInstanceId);
 
   /**
    * 归档/取消归档：
@@ -959,6 +1568,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       // 恢复后输入框立即可用、只读提示与「继续」入口随状态推进消失。
       resumeRequestedRef.current = false;
       updateResumeClearedReadOnly(true);
+      // 恢复后若仍有未发队列内容，队列栏高亮「继续发送 / 清空队列」（PRD 功能点 5）
+      if (queuedPrompts.length > 0) setQueueResumeHint(true);
       void refetchSessionRef.current().catch(() => undefined);
     } catch {
       resumeRequestedRef.current = false;
@@ -1050,8 +1661,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
       ? null
       : serverReadOnlyReason;
   const readOnly = readOnlyReason != null;
+  // 交互式终端能力门控（服务端派生：Controller.ptyAvailable 且已配置 endpoint）
+  const ptyAvailable = sessionData?.session?.ptyAvailable === true;
 
-  if (sessionLoading) {
+  if (sessionLoading && !sessionData) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-muted border-t-primary" />
@@ -1181,6 +1794,41 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
     }
   };
 
+  const handleHandoffSession = async (input: HandoffSessionInputData) => {
+    if (!id || handoffing) return;
+    setHandoffing(true);
+    try {
+      const { data } = await handoffSessionMutation({
+        variables: { input },
+        // 新接力会话需即时出现在侧边栏（首页聚合为列表唯一数据源）
+        refetchQueries: [{ query: HOME_OVERVIEW }, { query: GET_SESSIONS }],
+      });
+      const newSessionId = data?.handoffSession?.session?.id;
+      if (!newSessionId) return;
+      toast.success('已交接到其他 Agent');
+      setHandoffOpen(false);
+      if (onHandedOff) {
+        onHandedOff(newSessionId);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(`/sessions/${newSessionId}`);
+      }
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to handoff session');
+      toast.error(handoffErrorMessage(error));
+      throw error;
+    } finally {
+      setHandoffing(false);
+    }
+  };
+
+  const handleOpenHandedOffSource = (sourceSessionId: string) => {
+    if (onOpenSession) {
+      onOpenSession(sourceSessionId);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(`/sessions/${sourceSessionId}`);
+    }
+  };
+
   /**
    * 顶栏就地改名：平台即时生效，返回 Agent 归一化后的标题（可能被 trim/截断）。
    * 同步失败不阻断平台改名（后端仅告警），因此 syncedToAgent=false 不视为错误。
@@ -1274,12 +1922,36 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         forking={forking}
         forkedFromSessionId={forkedFromSessionId}
         forkedFromTitle={forkedFromTitle}
+        onHandoff={readOnly || isWorkflowNodeSession || isWorkgroupSession ? undefined : () => setHandoffOpen(true)}
+        handoffing={handoffing}
+        handedOffFromSessionId={handedOffFromSessionId}
+        handedOffFromTitle={handedOffFromTitle}
+        onOpenHandedOffFrom={handleOpenHandedOffSource}
         splitMode={splitMode}
         onSplitModeChange={handleSplitModeChange}
         live={live}
         onLiveChange={setLive}
         wideEnoughForHorizontal={wideEnoughForHorizontal}
+        gitChanges={gitStatus}
+        onOpenGitChanges={handleOpenGitChanges}
+        ptyAvailable={ptyAvailable}
+        onOpenTerminal={handleOpenTerminal}
+        terminalOpening={openingTerminal}
       />
+      {handoffOpen && sessionData?.session && (
+        <HandoffSessionDialog
+          controllerId={sessionData.session.controllerId}
+          sourceSessionId={id}
+          sourceAcpServerType={sessionData.session.acpServerType}
+          sourceModeId={sessionData.session.currentModeId}
+          sourceModelId={sessionData.session.currentModelId}
+          submitting={handoffing}
+          onClose={() => {
+            if (!handoffing) setHandoffOpen(false);
+          }}
+          onHandoff={handleHandoffSession}
+        />
+      )}
       <PendingElicitationBanner sessionId={id} />
       <HarnessLoginNudge
         controllerId={sessionData?.session?.controllerId}
@@ -1334,12 +2006,28 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
               hasMore={hasMore}
               onLoadMore={handleLoadMore}
               loadingMore={loadingMore}
+              onRevertTurn={readOnly ? undefined : handleRevertTurn}
             />
           </TerminalStreamContext.Provider>
+          <QueuedPromptBar
+            prompts={queuedPrompts}
+            error={queueError}
+            resumeHint={queueResumeHint}
+            busy={queueBusy}
+            readOnly={readOnly}
+            onEdit={setEditingQueuePrompt}
+            onRemove={handleRemoveQueuedPrompt}
+            onSteer={handleSteerQueuedPrompt}
+            onContinue={handleContinueQueue}
+            onClear={handleClearQueue}
+            onDismissError={clearQueueError}
+          />
           {!readOnly && (
             <InputBox
               sessionId={id}
               onSend={handleSendMessage}
+              onEnqueue={handleEnqueue}
+              onSteer={handleSteer}
               onStop={handleCancelGeneration}
               disabled={status !== 'idling' && status !== 'running'}
               sending={sending}
@@ -1359,16 +2047,35 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
             />
           )}
         </div>
-        {effectiveSplitMode !== 'chat' && (
-          <div
-            className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
-              effectiveSplitMode === 'horizontal' ? 'border-l' : 'border-t'
-            }`}
-            data-testid="session-preview-column"
-          >
-            <PreviewPane sessionId={id} onAnnotation={handleAnnotation} reviewStatuses={reviewStatuses} />
-          </div>
-        )}
+        {/* 预览列常驻挂载（chat 态仅隐藏）：折叠分屏不得卸载终端/回收 PTY，展开即恢复 */}
+        <div
+          className={`flex h-full min-h-0 min-w-0 flex-col border-border ${
+            effectiveSplitMode === 'chat'
+              ? 'hidden'
+              : effectiveSplitMode === 'horizontal'
+                ? 'border-l'
+                : 'border-t'
+          }`}
+          data-testid="session-preview-column"
+          data-collapsed={effectiveSplitMode === 'chat'}
+        >
+          <PreviewPane
+            sessionId={id}
+            onAnnotation={handleAnnotation}
+            reviewStatuses={reviewStatuses}
+            readOnly={isGitWriteDisabled(readOnly, status)}
+            gitStatus={gitStatus}
+            gitStatusLoading={gitStatusLoading && !gitStatus}
+            gitStatusError={gitStatusError}
+            onRefreshGitStatus={() => {
+              if (refetchGitStatus) void refetchGitStatus();
+            }}
+            terminalAccess={getTerminalAccess}
+            onNewTerminal={handleNewTerminal}
+            terminalLimitReached={terminalTabCount >= 2}
+            onTerminalPtyIdChange={(tabId, nextPtyId) => getPreviewStore(id).updateTerminalPtyId(tabId, nextPtyId)}
+          />
+        </div>
       </div>
       <SubagentDrilldownPanel
         sessionId={id}
@@ -1384,6 +2091,21 @@ export default function SessionView({ sessionId: id, onDeleted, onForked }: Sess
         onOpenChange={setResumeConfirmOpen}
         onConfirm={handleConfirmResume}
         isWorkflowNode={isWorkflowNodeSession}
+      />
+      <RevertConfirmDialog
+        open={revertTarget !== null}
+        onOpenChange={(open) => { if (!open) setRevertTarget(null); }}
+        sessionId={id}
+        checkpointId={revertTarget?.checkpointId ?? null}
+        onConfirm={handleConfirmRevert}
+        submitting={revertSubmitting}
+      />
+      <QueuedPromptEditDialog
+        open={editingQueuePrompt !== null}
+        sessionId={id}
+        prompt={editingQueuePrompt}
+        onOpenChange={(open) => { if (!open) setEditingQueuePrompt(null); }}
+        onSave={handleSaveQueuedPrompt}
       />
     </div>
   );

@@ -87,7 +87,14 @@ export default function SessionPage() {
 
   return (
     <>
-      <SessionView key={id} sessionId={id} onDeleted={() => navigate('/sessions')} onForked={(forkedId) => navigate(`/sessions/${forkedId}`)} />
+      <SessionView
+        key={id}
+        sessionId={id}
+        onDeleted={() => navigate('/sessions')}
+        onForked={(forkedId) => navigate(`/sessions/${forkedId}`)}
+        onHandedOff={(handedOffId) => navigate(`/sessions/${handedOffId}`)}
+        onOpenSession={(sourceId) => navigate(`/sessions/${sourceId}`)}
+      />
 
       {showNewSessionDialog && (
         <NewSessionDialog

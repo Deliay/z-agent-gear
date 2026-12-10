@@ -52,6 +52,10 @@ vi.mock('../config/index.js', () => ({
   },
 }));
 
+vi.mock('./workspace-default-branch.js', () => ({
+  findBoundRepoFullName: vi.fn(),
+}));
+
 import { logger as rootLogger } from '../observability/logger.js';
 import { createTestLogger } from '../observability/testing.js';
 
@@ -918,5 +922,142 @@ describe('handleSetup 落账（阻断-E/F）', () => {
     expect(accounts[0].installations).toHaveLength(1);
     expect(accounts[1].installations).toHaveLength(1);
     expect(accounts[1].installations[0].repos[0].fullName).toBe('o/r');
+  });
+});
+
+describe('PR 三来源与 App REST（T-GDCS5）', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('normalizeOriginToRepoFullName 归一 https / ssh / .git / 大小写', () => {
+    expect(githubService.normalizeOriginToRepoFullName('https://github.com/Owner/Repo.git')).toBe(
+      'owner/repo',
+    );
+    expect(githubService.normalizeOriginToRepoFullName('git@github.com:Owner/Repo.git')).toBe(
+      'owner/repo',
+    );
+    expect(githubService.normalizeOriginToRepoFullName('ssh://git@github.com/Owner/Repo')).toBe(
+      'owner/repo',
+    );
+    expect(githubService.normalizeOriginToRepoFullName('https://gitlab.com/o/r.git')).toBeNull();
+    expect(githubService.normalizeOriginToRepoFullName('https://github.example.com/o/r.git')).toBeNull();
+    expect(githubService.normalizeOriginToRepoFullName('not-a-url')).toBeNull();
+  });
+
+  it('findOpenPullRequest 查询 open PR 并归一事实', async () => {
+    vi.spyOn(githubService, 'resolveRepoAccount').mockResolvedValue('acc-1');
+    vi.spyOn(githubService, 'createRepoScopedToken').mockResolvedValue({
+      token: 't',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [
+        {
+          number: 7,
+          html_url: 'https://github.com/owner/repo/pull/7',
+          title: 'feat: x',
+          state: 'open',
+          draft: false,
+          head: { ref: 'feat/x' },
+          base: { ref: 'main' },
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pr = await githubService.findOpenPullRequest('user-1', 'Owner/Repo', 'feat/x');
+    expect(pr).toMatchObject({ number: 7, state: 'open', baseBranch: 'main', headBranch: 'feat/x' });
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/repos/Owner/Repo/pulls?');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('state=open');
+  });
+
+  it('listRecentPullRequest open 优先，无 open 取最近 closed/merged', async () => {
+    vi.spyOn(githubService, 'resolveRepoAccount').mockResolvedValue('acc-1');
+    vi.spyOn(githubService, 'createRepoScopedToken').mockResolvedValue({
+      token: 't',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [
+        {
+          number: 8,
+          html_url: 'https://github.com/owner/repo/pull/8',
+          title: 'old',
+          state: 'closed',
+          draft: false,
+          merged_at: null,
+          head: { ref: 'feat/x' },
+          base: { ref: 'main' },
+        },
+        {
+          number: 9,
+          html_url: 'https://github.com/owner/repo/pull/9',
+          title: 'merged',
+          state: 'closed',
+          draft: false,
+          merged_at: new Date().toISOString(),
+          head: { ref: 'feat/x' },
+          base: { ref: 'main' },
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pr = await githubService.listRecentPullRequest('user-1', 'owner/repo', 'feat/x');
+    expect(pr).toMatchObject({ number: 8, state: 'closed' });
+  });
+
+  it('createPullRequest POST body 逐字（title/body/base/head/draft）', async () => {
+    vi.spyOn(githubService, 'resolveRepoAccount').mockResolvedValue('acc-1');
+    vi.spyOn(githubService, 'createRepoScopedToken').mockResolvedValue({
+      token: 't',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        number: 42,
+        html_url: 'https://github.com/owner/repo/pull/42',
+        title: 'feat: x',
+        state: 'open',
+        draft: true,
+        head: { ref: 'feat/x' },
+        base: { ref: 'main' },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pr = await githubService.createPullRequest('user-1', 'owner/repo', {
+      title: 'feat: x',
+      body: 'body',
+      base: 'main',
+      head: 'feat/x',
+      draft: true,
+    });
+    expect(pr).toMatchObject({ number: 42, draft: true, baseBranch: 'main', headBranch: 'feat/x' });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toEqual({ title: 'feat: x', body: 'body', base: 'main', head: 'feat/x', draft: true });
+  });
+
+  it('resolveRepoFullNameForSession：origin 归一优先，未授权回退绑定仓库', async () => {
+    const { findBoundRepoFullName } = await import('./workspace-default-branch.js');
+    vi.spyOn(githubService, 'resolveRepoAccount').mockResolvedValueOnce('acc-1');
+    await expect(
+      githubService.resolveRepoFullNameForSession(
+        'user-1',
+        'ctrl-1',
+        '/workspace',
+        'https://github.com/Owner/Repo.git',
+      ),
+    ).resolves.toBe('owner/repo');
+
+    vi.spyOn(githubService, 'resolveRepoAccount').mockRejectedValueOnce(new Error('repo not authorized'));
+    vi.mocked(findBoundRepoFullName).mockResolvedValueOnce('bound/repo');
+    await expect(
+      githubService.resolveRepoFullNameForSession('user-1', 'ctrl-1', '/workspace', null),
+    ).resolves.toBe('bound/repo');
   });
 });

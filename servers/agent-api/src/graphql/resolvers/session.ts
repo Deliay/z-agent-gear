@@ -1,6 +1,7 @@
 import { GraphQLError } from 'graphql';
 import path from 'path';
 import { sessionService } from '../../services/session.js';
+import { sessionHandoffService } from '../../services/session-handoff.js';
 import { sessionImportService } from '../../services/session-import.js';
 import { controllerWorkspaceService } from '../../services/controller-workspace.js';
 import { modelService } from '../../services/model.js';
@@ -12,11 +13,22 @@ import { enrichSessionTitles } from '../../services/session-title.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionAuthService } from '../../services/session-auth-service.js';
 import { harnessLoginService } from '../../services/harness-login-service.js';
+import { sessionQueueService } from '../../services/session-queue.js';
+import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
+import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
+import { checkpointService, CheckpointError } from '../../services/checkpoint-service.js';
+import {
+  SESSION_MESSAGE_ERRORS,
+  sessionMessageService,
+} from '../../services/session-message-service.js';
+import { gitChangesService, GitChangesError } from '../../services/git-changes-service.js';
 import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
+import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
+import { config } from '../../config/index.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
 import { logger as rootLogger } from '../../observability/logger.js';
@@ -26,8 +38,39 @@ type Doc = Record<string, unknown>;
 
 const logger = rootLogger.child({ component: 'session-resolver' });
 
-/** `cancelGeneration` 可透传的写路径业务错误（其余一律 internal error） */
-const SESSION_WRITE_ERROR_WHITELIST = new Set(['session is ended']);
+/** `cancelGeneration` / PTY 签发可透传的写路径业务错误（其余一律 internal error） */
+const SESSION_WRITE_ERROR_WHITELIST = new Set([
+  'session is ended',
+  'pty is not available',
+  'pty endpoint is not configured',
+]);
+
+/** 轮次快照/回滚业务错误 → GraphQL error（非业务异常遮蔽为 internal error） */
+function mapCheckpointError(err: unknown): GraphQLError {
+  if (err instanceof CheckpointError) {
+    if (err.code === 'NOT_FOUND') return new GraphQLError(err.message);
+    return new GraphQLError(err.message, { extensions: { code: err.code } });
+  }
+  // 只读六场景（assertSessionWritable）等既有写路径业务错误逐字透传，与 sendSessionMessage 同口径
+  if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+    return new GraphQLError(err.message);
+  }
+  logger.error({ err }, 'checkpoint operation failed');
+  return new GraphQLError('internal error');
+}
+
+/** Git 变更/交付业务错误 → GraphQL error（守卫类逐字透传，其余遮蔽为 internal error） */
+function mapGitChangesError(err: unknown): GraphQLError {
+  if (err instanceof GitChangesError) {
+    if (err.code === 'NOT_FOUND') return new GraphQLError(err.message);
+    return new GraphQLError(err.message, { extensions: { code: err.code } });
+  }
+  if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+    return new GraphQLError(err.message);
+  }
+  logger.error({ err }, 'git changes operation failed');
+  return new GraphQLError('internal error');
+}
 
 /** sessionFileContent 轮询口径（裁决 4）：500ms × 30 ≈ 15s */
 const FILE_CONTENT_POLL_INTERVAL_MS = 500;
@@ -99,6 +142,28 @@ async function fetchSessionFileContent(
 
 /** `Session.plans` 单请求内按会话去重缓存（避免列表 N+1 放大） */
 const sessionPlansCache = new WeakMap<object, Map<string, Promise<Record<string, unknown>[]>>>();
+
+/**
+ * 队列 Mutation 错误口径：业务 GraphQLError（BAD_USER_INPUT / QUEUE_FULL /
+ * QUEUED_PROMPT_NOT_FOUND / Session not found）逐字透传；只读白名单逐字；
+ * 基础设施异常遮蔽为 internal error（不泄露连接串/集合名）。
+ */
+async function runQueueMutation<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+  try {
+    return await task();
+  } catch (err) {
+    if (err instanceof GraphQLError) throw err;
+    if (err instanceof CheckpointError) throw mapCheckpointError(err);
+    if (err instanceof Error && SESSION_WRITE_ERROR_WHITELIST.has(err.message)) {
+      throw new GraphQLError(err.message);
+    }
+    if (err instanceof Error && err.message === 'Session not found') {
+      throw new GraphQLError('Session not found');
+    }
+    logger.error({ event: 'session-queue-mutation-failed', sessionId, err }, 'session queue mutation failed');
+    throw new GraphQLError('internal error');
+  }
+}
 
 /** 会话计划只读投影（sessionplans → GraphQL SessionPlan） */
 async function loadSessionPlans(
@@ -186,6 +251,23 @@ export const sessionResolvers = {
       if (!userId) return null;
       return sessionService.resolveSessionReadOnlyReason(parent, userId);
     },
+    /**
+     * 交互式 PTY 能力（Issue #725，派生读模型不落库）：
+     * 所属控制器 `ptyAvailable === true` 且部署已配置浏览器可达 endpoint。
+     * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
+     */
+    ptyAvailable: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const userId = context.currentUser?.id;
+      if (!userId) return false;
+      if (!config.controllerApiPublicEndpoint) return false;
+      const controller = await Controller.findOne({
+        _id: parent.controllerId,
+        ...actorFilter(userId),
+      })
+        .select('ptyAvailable')
+        .lean();
+      return controller?.ptyAvailable === true;
+    },
     features: (session: Record<string, unknown>) => featuresFromSnapshot(session.agentCapabilities),
     /**
      * 当前计划集合（多计划独立存储）：从 sessionplans 直读，刷新不依赖历史消息。
@@ -200,8 +282,21 @@ export const sessionResolvers = {
       if (!sessionId) return [];
       return loadSessionPlans(context, sessionId);
     },
+    /**
+     * 待发队列（PENDING + DISPATCHING；STEER 优先 + createdAt 升序；摘要投影）。
+     * 读路径前置 `DISPATCHING` 滞留复查（D14：仅自愈不派发），保证恢复后前端立即可见回退项。
+     * **必须落在 `sessionResolvers.Session` 内**（`resolvers/index.ts` spread 登记）。
+     */
+    queuedPrompts: async (session: Record<string, unknown>) => {
+      const sessionId = String(session.id ?? session._id ?? '');
+      if (!sessionId) return [];
+      await sessionQueueDispatcher.recoverStaleDispatching(sessionId);
+      return sessionQueueService.listForSession(sessionId);
+    },
     forkedFromSessionId: (session: Record<string, unknown>) =>
       session.forkedFromSessionId ? String(session.forkedFromSessionId) : null,
+    handedOffFromSessionId: (session: Record<string, unknown>) =>
+      session.handedOffFromSessionId ? String(session.handedOffFromSessionId) : null,
     systemPrompt: (session: Record<string, unknown>) =>
       typeof session.systemPrompt === 'string' ? session.systemPrompt : null,
     availableModels: async (
@@ -302,6 +397,34 @@ export const sessionResolvers = {
         throw err;
       }
     },
+    sessionCheckpoints: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.listCheckpoints(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapCheckpointError(err);
+      }
+    },
+    previewCheckpointRevert: async (
+      _parent: unknown,
+      args: { sessionId: string; checkpointId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.preview(args.sessionId, args.checkpointId, context.currentUser.id);
+      } catch (err) {
+        throw mapCheckpointError(err);
+      }
+    },
     acpCapabilities: async (
       _parent: unknown,
       args: { controllerId: string },
@@ -345,6 +468,75 @@ export const sessionResolvers = {
         args.acpServerType,
         context.currentUser.id,
       );
+    },
+    queuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string; queuedPromptId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueService.getQueuedPrompt(args.sessionId, context.currentUser!.id, args.queuedPromptId),
+      );
+    },
+    sessionGitStatus: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.status(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    sessionGitDiff: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        scope: 'WORKING_TREE' | 'VS_BASE' | 'CHECKPOINT_RANGE';
+        filePath?: string | null;
+        staged?: boolean | null;
+        baseBranch?: string | null;
+        fromCheckpointId?: string | null;
+        toCheckpointId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.diff(args.sessionId, context.currentUser.id, {
+          scope: args.scope,
+          filePath: args.filePath,
+          staged: args.staged,
+          baseBranch: args.baseBranch,
+          fromCheckpointId: args.fromCheckpointId,
+          toCheckpointId: args.toCheckpointId,
+        });
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    sessionPullRequest: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.getPullRequest(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
     },
     listHistorySessions: async (
       _parent: unknown,
@@ -470,6 +662,44 @@ export const sessionResolvers = {
       }
       const session = await sessionService.fork(args.input.sessionId, context.currentUser.id);
       return { session };
+    },
+    handoffSession: async (
+      _parent: unknown,
+      args: {
+        input: {
+          sourceSessionId: string;
+          targetAcpServerType: string;
+          targetModelId?: string | null;
+          targetModeId?: string | null;
+          strategy?: 'SUMMARY' | 'RECENT_TURNS' | 'HYBRID' | null;
+          recentTurnsCount?: number | null;
+          includeGitDiff?: boolean | null;
+          customNote?: string | null;
+        };
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionHandoffService.handoffSession(
+          {
+            sourceSessionId: args.input.sourceSessionId,
+            targetAcpServerType: args.input.targetAcpServerType,
+            targetModeId: args.input.targetModeId ?? undefined,
+            targetModelId: args.input.targetModelId ?? undefined,
+            strategy: args.input.strategy ?? undefined,
+            recentTurnsCount: args.input.recentTurnsCount ?? undefined,
+            includeGitDiff: args.input.includeGitDiff ?? undefined,
+            customNote: args.input.customNote ?? undefined,
+          },
+          context.currentUser.id,
+        );
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError('internal error');
+      }
     },
     updateSessionTitle: async (
       _parent: unknown,
@@ -668,24 +898,100 @@ export const sessionResolvers = {
       if (!context.currentUser) {
         throw new GraphQLError('Not authenticated');
       }
-      // Verify session belongs to user
-      const session = await sessionService.findById(args.sessionId, context.currentUser.id);
+      // D19：归属 → 只读 → 回滚在途 → addMessage 统一由共享服务执行（MCP 同链路）
+      try {
+        return await sessionMessageService.sendUserMessage(context.currentUser.id, args.sessionId, {
+          type: args.type,
+          content: args.content,
+          ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
+          ...(args.attachments && args.attachments.length > 0
+            ? { attachments: args.attachments }
+            : {}),
+        });
+      } catch (err) {
+        const message = (err as Error).message;
+        if (message === SESSION_MESSAGE_ERRORS.notFound || message === SESSION_MESSAGE_ERRORS.ended) {
+          throw new GraphQLError(message);
+        }
+        if (message === SESSION_MESSAGE_ERRORS.revertInProgress) {
+          throw new GraphQLError(message, { extensions: { code: 'REVERT_IN_PROGRESS' } });
+        }
+        throw err;
+      }
+    },
+    /**
+     * 签发交互式 PTY 一次性令牌（Issue #725）：准入与 sendSessionMessage 同口径——
+     * 归属 → assertSessionWritable（只读六场景逐字 session is ended）→ 全局工作区只读角色 →
+     * 控制器 ptyAvailable 门控 → endpoint 配置门控 → cwd 服务端锁定 `worktreePath ?? cwd`。
+     */
+    createSessionPtyToken: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      const userId = context.currentUser.id;
+      const session = await sessionService.findById(args.sessionId, userId);
       if (!session) {
         throw new GraphQLError('Session not found');
       }
-      // A-2/B15：云电脑停止/软删除后会话只读，拒绝续写消息。
       try {
-        await sessionService.assertSessionWritable(args.sessionId, context.currentUser.id);
+        await sessionService.assertSessionWritable(args.sessionId, userId);
       } catch (err) {
         throw new GraphQLError((err as Error).message);
       }
-      return sessionService.addMessage(args.sessionId, {
-        direction: 'input',
-        type: args.type,
-        content: args.content,
-        ...(args.parts && args.parts.length > 0 ? { parts: args.parts } : {}),
-        ...(args.attachments && args.attachments.length > 0 ? { attachments: args.attachments } : {}),
-      });
+      // 全局工作区只读角色（纯 Redis 签发不触发 workspace-scope 插件，需显式拦截）
+      if (context.workspaceAccess?.readOnly) {
+        throw new GraphQLError('session is ended');
+      }
+      const raw = await Session.findOne({ _id: args.sessionId, ...actorFilter(userId) }).lean();
+      if (!raw) {
+        throw new GraphQLError('Session not found');
+      }
+      const controller = await Controller.findOne({
+        _id: raw.controllerId,
+        ...actorFilter(userId),
+      })
+        .select('ptyAvailable')
+        .lean();
+      if (!controller || controller.ptyAvailable !== true) {
+        throw new GraphQLError('pty is not available');
+      }
+      const endpoint = config.controllerApiPublicEndpoint;
+      if (!endpoint) {
+        throw new GraphQLError('pty endpoint is not configured');
+      }
+      const cwd = String((raw as { worktreePath?: unknown }).worktreePath || raw.cwd || '');
+      if (!cwd) {
+        throw new GraphQLError('pty is not available');
+      }
+      try {
+        const issued = await issuePtyToken({
+          userId,
+          tenantId: String(
+            raw.tenantId ?? context.tenantId ?? context.currentUser.tenantId ?? context.currentUser.id,
+          ),
+          workspaceId: String(raw.workspaceId ?? context.workspaceAccess?.id ?? ''),
+          sessionId: String(raw._id),
+          controllerId: String(raw.controllerId),
+          cwd,
+          ptyId: allocatePtyId(String(raw._id)),
+        });
+        return {
+          token: issued.token,
+          endpoint,
+          ptyId: issued.ptyId,
+          sessionId: String(raw._id),
+          controllerId: String(raw.controllerId),
+          cwd,
+          expiresAt: issued.expiresAt,
+        };
+      } catch (err) {
+        logger.error({ event: 'pty_token_issue_failed', sessionId: args.sessionId, err }, 'pty token issue failed');
+        throw new GraphQLError('internal error');
+      }
     },
     submitSessionReview: async (
       _parent: unknown,
@@ -758,6 +1064,43 @@ export const sessionResolvers = {
           'cancel session terminal failed',
         );
         throw new GraphQLError('internal error');
+      }
+    },
+    undoCheckpointRevert: async (
+      _parent: unknown,
+      args: { sessionId: string; preRevertCheckpointId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.undo(
+          args.sessionId,
+          args.preRevertCheckpointId,
+          context.currentUser.id,
+        );
+      } catch (err) {
+        throw mapCheckpointError(err);
+      }
+    },
+    revertSessionToCheckpoint: async (
+      _parent: unknown,
+      args: { sessionId: string; checkpointId: string; mode: 'CODE_ONLY' | 'CODE_AND_CONVERSATION' },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await checkpointService.revert(
+          args.sessionId,
+          args.checkpointId,
+          args.mode,
+          context.currentUser.id,
+        );
+      } catch (err) {
+        throw mapCheckpointError(err);
       }
     },
     resumeSession: async (
@@ -859,6 +1202,196 @@ export const sessionResolvers = {
         );
       } catch (err) {
         throw new GraphQLError((err as Error).message);
+      }
+    },
+    enqueueSessionPrompt: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        content: string;
+        parts?: Array<Record<string, unknown>>;
+        attachments?: Array<Record<string, unknown>>;
+        mode?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, async () => {
+        const item = await sessionQueueService.enqueue(args.sessionId, context.currentUser!.id, {
+          content: args.content,
+          parts: args.parts as never,
+          attachments: args.attachments as never,
+          mode: args.mode,
+        });
+        // D16：空闲态后置派发在 Mutation 内 await 完成；返回本次项派发后快照
+        return sessionQueueDispatcher.settleAfterMutation(
+          args.sessionId,
+          String(item.id ?? ''),
+          item,
+          'enqueue',
+        );
+      });
+    },
+    updateQueuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string; queuedPromptId: string; content: string; parts?: Array<Record<string, unknown>> },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueService.update(args.sessionId, context.currentUser!.id, args.queuedPromptId, {
+          content: args.content,
+          parts: args.parts as never,
+        }),
+      );
+    },
+    removeQueuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string; queuedPromptId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueService.remove(args.sessionId, context.currentUser!.id, args.queuedPromptId),
+      );
+    },
+    steerSession: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        content?: string | null;
+        parts?: Array<Record<string, unknown>>;
+        attachments?: Array<Record<string, unknown>>;
+        queuedPromptId?: string | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, () =>
+        sessionQueueSteeringService.steer(args.sessionId, context.currentUser!.id, {
+          content: args.content,
+          parts: args.parts as never,
+          attachments: args.attachments as never,
+          queuedPromptId: args.queuedPromptId,
+        }),
+      );
+    },
+    dispatchQueuedPrompt: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      return runQueueMutation(args.sessionId, async () => {
+        // 显式入口同样先校验归属与可写（与队列写照拒口径一致）
+        await sessionQueueService.assertOwnedSession(args.sessionId, context.currentUser!.id);
+        await sessionService.assertSessionWritable(args.sessionId, context.currentUser!.id);
+        return sessionQueueDispatcher.tryDispatch(args.sessionId, 'explicit');
+      });
+    },
+    generateSessionCommitMessage: async (
+      _parent: unknown,
+      args: { sessionId: string; scope?: 'WORKING_TREE' | 'VS_BASE' | 'CHECKPOINT_RANGE' },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.generateCommitMessage(
+          args.sessionId,
+          context.currentUser.id,
+          args.scope ?? 'WORKING_TREE',
+        );
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    stageSessionGitFiles: async (
+      _parent: unknown,
+      args: { sessionId: string; paths: string[]; staged: boolean },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.stage(
+          args.sessionId,
+          context.currentUser.id,
+          args.paths,
+          args.staged,
+        );
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    commitSessionChanges: async (
+      _parent: unknown,
+      args: { sessionId: string; message: string; stageAll?: boolean | null },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.commit(
+          args.sessionId,
+          context.currentUser.id,
+          args.message,
+          args.stageAll,
+        );
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    pushSessionBranch: async (
+      _parent: unknown,
+      args: { sessionId: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.push(args.sessionId, context.currentUser.id);
+      } catch (err) {
+        throw mapGitChangesError(err);
+      }
+    },
+    createSessionPullRequest: async (
+      _parent: unknown,
+      args: {
+        sessionId: string;
+        title: string;
+        body?: string | null;
+        baseBranch?: string | null;
+        draft?: boolean | null;
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await gitChangesService.createPullRequest(args.sessionId, context.currentUser.id, {
+          title: args.title,
+          body: args.body,
+          baseBranch: args.baseBranch,
+          draft: args.draft,
+        });
+      } catch (err) {
+        throw mapGitChangesError(err);
       }
     },
   },

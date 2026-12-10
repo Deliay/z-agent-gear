@@ -1,5 +1,6 @@
 import { gql } from '@apollo/client'
 import { CLOUD_HOST_SETUP_OPERATION_FIELDS, CLOUD_STORAGE_FIELDS } from './queries'
+import { SESSION_GIT_STATUS_FIELDS } from './git-changes'
 
 export const CREATE_PROVIDER = gql`
   mutation CreateProvider($input: ProviderInput!) {
@@ -173,6 +174,23 @@ export const FORK_SESSION = gql`
   }
 `
 
+export const HANDOFF_SESSION = gql`
+  mutation HandoffSession($input: HandoffSessionInput!) {
+    handoffSession(input: $input) {
+      session {
+        id
+        title
+        status
+        controllerId
+        acpServerType
+        cwd
+        worktreePath
+        handedOffFromSessionId
+      }
+    }
+  }
+`
+
 export const UPDATE_SESSION_TITLE = gql`
   mutation UpdateSessionTitle($input: UpdateSessionTitleInput!) {
     updateSessionTitle(input: $input) {
@@ -294,9 +312,167 @@ export const SEND_SESSION_MESSAGE = gql`
   }
 `
 
+/** 签发交互式 PTY 一次性接入令牌（每个终端 Tab 独立申请，令牌不可复用） */
+export const CREATE_SESSION_PTY_TOKEN = gql`
+  mutation CreateSessionPtyToken($sessionId: ID!) {
+    createSessionPtyToken(sessionId: $sessionId) {
+      token
+      endpoint
+      ptyId
+      sessionId
+      controllerId
+      cwd
+      expiresAt
+    }
+  }
+`
+
 export const CANCEL_GENERATION = gql`
   mutation CancelGeneration($sessionId: ID!) {
     cancelGeneration(sessionId: $sessionId)
+  }
+`
+
+/** 入队（运行态主操作；空闲态入队即由派发器立即消费） */
+export const ENQUEUE_SESSION_PROMPT = gql`
+  mutation EnqueueSessionPrompt(
+    $sessionId: ID!
+    $content: String!
+    $parts: [PromptPartInput!]
+  ) {
+    enqueueSessionPrompt(
+      sessionId: $sessionId
+      content: $content
+      parts: $parts
+    ) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
+/** 编辑排队内容（仅 PENDING；parts 缺省=保留非文本片段，显式 [] = 清空片段走纯文本） */
+export const UPDATE_QUEUED_PROMPT = gql`
+  mutation UpdateQueuedPrompt(
+    $sessionId: ID!
+    $queuedPromptId: ID!
+    $content: String!
+    $parts: [PromptPartInput!]
+  ) {
+    updateQueuedPrompt(
+      sessionId: $sessionId
+      queuedPromptId: $queuedPromptId
+      content: $content
+      parts: $parts
+    ) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
+/** 删除排队项（PENDING → CANCELLED 软取消） */
+export const REMOVE_QUEUED_PROMPT = gql`
+  mutation RemoveQueuedPrompt($sessionId: ID!, $queuedPromptId: ID!) {
+    removeQueuedPrompt(sessionId: $sessionId, queuedPromptId: $queuedPromptId)
+  }
+`
+
+/** 运行中纠偏：新建 STEER 项或将既有 PENDING 项提升为 STEER */
+export const STEER_SESSION = gql`
+  mutation SteerSession(
+    $sessionId: ID!
+    $content: String
+    $parts: [PromptPartInput!]
+    $queuedPromptId: ID
+  ) {
+    steerSession(
+      sessionId: $sessionId
+      content: $content
+      parts: $parts
+      queuedPromptId: $queuedPromptId
+    ) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
+  }
+`
+
+/** 恢复确认「继续发送」/ 手动立即派发：STEER 优先 + FIFO 派发队首一条；无可派发返回 null */
+export const DISPATCH_QUEUED_PROMPT = gql`
+  mutation DispatchQueuedPrompt($sessionId: ID!) {
+    dispatchQueuedPrompt(sessionId: $sessionId) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
+    }
   }
 `
 
@@ -1066,6 +1242,127 @@ export const LOGOUT_HARNESS = gql`
     logoutHarness(input: $input) {
       requestId
       success
+    }
+  }
+`
+
+/** 回滚到指定轮次快照（仅 idling；返回 pre-revert 撤销点与目标轮次原文） */
+export const REVERT_SESSION_TO_CHECKPOINT = gql`
+  mutation RevertSessionToCheckpoint(
+    $sessionId: ID!
+    $checkpointId: ID!
+    $mode: CheckpointRevertMode!
+  ) {
+    revertSessionToCheckpoint(
+      sessionId: $sessionId
+      checkpointId: $checkpointId
+      mode: $mode
+    ) {
+      success
+      preRevertCheckpointId
+      restoredPromptText
+      error
+    }
+  }
+`
+
+/** 撤销回滚（仅 CODE_ONLY 的 pre-revert 保护快照） */
+export const UNDO_CHECKPOINT_REVERT = gql`
+  mutation UndoCheckpointRevert($sessionId: ID!, $preRevertCheckpointId: ID!) {
+    undoCheckpointRevert(
+      sessionId: $sessionId
+      preRevertCheckpointId: $preRevertCheckpointId
+    )
+  }
+`
+
+/** AI 生成提交说明（仅可写会话；结果仅建议稿，可编辑后提交）。 */
+export const GENERATE_SESSION_COMMIT_MESSAGE = gql`
+  mutation GenerateSessionCommitMessage($sessionId: ID!, $scope: GitDiffScope) {
+    generateSessionCommitMessage(sessionId: $sessionId, scope: $scope) {
+      message
+      model
+      truncatedInput
+    }
+  }
+`
+
+/** 暂存 / 取消暂存（成功后返回最新状态，清单与角标原子刷新）。 */
+export const STAGE_SESSION_GIT_FILES = gql`
+  ${SESSION_GIT_STATUS_FIELDS}
+  mutation StageSessionGitFiles($sessionId: ID!, $paths: [String!]!, $staged: Boolean!) {
+    stageSessionGitFiles(sessionId: $sessionId, paths: $paths, staged: $staged) {
+      success
+      status {
+        ...SessionGitStatusFields
+      }
+      code
+      error
+    }
+  }
+`
+
+/** 提交（stageAll 缺省 true = 暂存内容 + 未暂存一并提交）。 */
+export const COMMIT_SESSION_CHANGES = gql`
+  ${SESSION_GIT_STATUS_FIELDS}
+  mutation CommitSessionChanges($sessionId: ID!, $message: String!, $stageAll: Boolean) {
+    commitSessionChanges(sessionId: $sessionId, message: $message, stageAll: $stageAll) {
+      success
+      commitSha
+      status {
+        ...SessionGitStatusFields
+      }
+      code
+      error
+    }
+  }
+`
+
+/** 推送当前分支（无 force 面；默认分支硬禁强推）。 */
+export const PUSH_SESSION_BRANCH = gql`
+  mutation PushSessionBranch($sessionId: ID!) {
+    pushSessionBranch(sessionId: $sessionId) {
+      success
+      branch
+      remote
+      ahead
+      behind
+      code
+      error
+    }
+  }
+`
+
+/** 创建 PR（幂等：分支已有 open PR 时 created=false 并返回既有事实）。 */
+export const CREATE_SESSION_PULL_REQUEST = gql`
+  mutation CreateSessionPullRequest(
+    $sessionId: ID!
+    $title: String!
+    $body: String
+    $baseBranch: String
+    $draft: Boolean
+  ) {
+    createSessionPullRequest(
+      sessionId: $sessionId
+      title: $title
+      body: $body
+      baseBranch: $baseBranch
+      draft: $draft
+    ) {
+      success
+      created
+      pullRequest {
+        number
+        url
+        title
+        state
+        draft
+        baseBranch
+        headBranch
+        source
+      }
+      code
+      error
     }
   }
 `

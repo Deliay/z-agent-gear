@@ -1,5 +1,6 @@
 import { gql } from '@apollo/client'
 import { CUSTOM_TOOL_FIELDS } from './custom-tool'
+import { SESSION_GIT_STATUS_FIELDS } from './git-changes'
 
 export const GET_PROVIDERS = gql`
   query GetProviders {
@@ -235,7 +236,30 @@ export const GET_SESSION = gql`
         path
         updatedAt
       }
+      # 待发队列（摘要投影：非文本片段 data 恒为 null；编辑态按需 GET_QUEUED_PROMPT 拉全量）
+      queuedPrompts {
+        id
+        sessionId
+        content
+        parts {
+          type
+          text
+          data
+          mimeType
+          name
+          uri
+          description
+          size
+          title
+        }
+        mode
+        status
+        error
+        createdAt
+        updatedAt
+      }
       forkedFromSessionId
+      handedOffFromSessionId
       systemPrompt
       promptCapabilities {
         image
@@ -257,11 +281,41 @@ export const GET_SESSION = gql`
       supportsAdditionalDirectories
       workflowInstanceId
       workflowNodeId
+      workgroupInstanceId
+      workgroupMemberId
       archived
       readOnlyReason
+      ptyAvailable
       createdAt
       updatedAt
       endedAt
+    }
+  }
+`
+
+/** 单条队列项全量读取（编辑态按需拉取含 base64 data 的完整 parts） */
+export const GET_QUEUED_PROMPT = gql`
+  query GetQueuedPrompt($sessionId: ID!, $queuedPromptId: ID!) {
+    queuedPrompt(sessionId: $sessionId, queuedPromptId: $queuedPromptId) {
+      id
+      sessionId
+      content
+      parts {
+        type
+        text
+        data
+        mimeType
+        name
+        uri
+        description
+        size
+        title
+      }
+      mode
+      status
+      error
+      createdAt
+      updatedAt
     }
   }
 `
@@ -277,7 +331,28 @@ export const GET_SESSION_MESSAGES = gql`
       metadata
       subagentId
       subagentPath
+      checkpointId
+      reverted
       createdAt
+    }
+  }
+`
+
+/** 回滚影响预览（确认弹窗；控制器离线/超时抛 CHECKPOINT_PREVIEW_UNAVAILABLE） */
+export const PREVIEW_CHECKPOINT_REVERT = gql`
+  query PreviewCheckpointRevert($sessionId: ID!, $checkpointId: ID!) {
+    previewCheckpointRevert(sessionId: $sessionId, checkpointId: $checkpointId) {
+      files {
+        path
+        changeType
+      }
+      modifiedCount
+      addedCount
+      deletedCount
+      partial
+      skippedPaths
+      headAdvanced
+      commitsSince
     }
   }
 `
@@ -1305,6 +1380,18 @@ export const SETTINGS_OVERVIEW = gql`
         ...CloudStorageFields
       }
       harnessLoginStatus
+      personalAccessTokens {
+        id
+        name
+        tokenPrefix
+        workspaceIds
+        scopes
+        status
+        expiresAt
+        revokedAt
+        lastUsedAt
+        createdAt
+      }
     }
   }
   ${CLOUD_STORAGE_FIELDS}
@@ -1467,6 +1554,88 @@ export const GET_AUTH_PROVIDERS = gql`
       id
       type
       displayName
+    }
+  }
+`
+
+/** 会话 Worktree 级 Git 状态（入口角标 + 面板清单 + ahead/behind）。 */
+export const SESSION_GIT_STATUS = gql`
+  ${SESSION_GIT_STATUS_FIELDS}
+  query SessionGitStatus($sessionId: ID!) {
+    sessionGitStatus(sessionId: $sessionId) {
+      ...SessionGitStatusFields
+    }
+  }
+`
+
+/** 三维度 Git Diff：filePath 给定时附单文件 unified diff patch（512KB 截断）。 */
+export const SESSION_GIT_DIFF = gql`
+  query SessionGitDiff(
+    $sessionId: ID!
+    $scope: GitDiffScope!
+    $filePath: String
+    $staged: Boolean
+    $baseBranch: String
+    $fromCheckpointId: ID
+    $toCheckpointId: ID
+  ) {
+    sessionGitDiff(
+      sessionId: $sessionId
+      scope: $scope
+      filePath: $filePath
+      staged: $staged
+      baseBranch: $baseBranch
+      fromCheckpointId: $fromCheckpointId
+      toCheckpointId: $toCheckpointId
+    ) {
+      scope
+      baseBranch
+      fromRef
+      toRef
+      filePath
+      patch
+      truncated
+      sizeBytes
+      generatedAt
+      files {
+        path
+        oldPath
+        changeType
+        binary
+        additions
+        deletions
+      }
+    }
+  }
+`
+
+/** 当前分支既有 PR：open 优先，无 open 时取最近 closed/merged；null = 无 PR。 */
+export const SESSION_PULL_REQUEST = gql`
+  query SessionPullRequest($sessionId: ID!) {
+    sessionPullRequest(sessionId: $sessionId) {
+      number
+      url
+      title
+      state
+      draft
+      baseBranch
+      headBranch
+      source
+    }
+  }
+`
+
+/** 会话轮次快照（「单轮变更」维度选择器；按 turnSeq 升序）。 */
+export const SESSION_CHECKPOINTS = gql`
+  query SessionCheckpoints($sessionId: ID!) {
+    sessionCheckpoints(sessionId: $sessionId) {
+      id
+      sessionId
+      turnSeq
+      commitSha
+      changedFilesCount
+      isPreRevert
+      createdAt
     }
   }
 `

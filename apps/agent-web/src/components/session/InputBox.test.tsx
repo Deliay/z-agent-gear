@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import InputBox from './InputBox';
+import { getPromptComposer } from '../../stores/prompt-composer';
 
 describe('InputBox', () => {
   it('T-SESS-IN1: 渲染一体化输入浮岛与中文「发送」主按钮', () => {
@@ -109,16 +110,98 @@ describe('InputBox', () => {
     expect((screen.getByRole('button', { name: /发送/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('T-SESS-IN3: 处理中展示中文「停止」按钮', () => {
+  it('T-PQW3: 运行中展示「加入队列 / 立即纠偏 / 停止」三按钮且输入可编辑', () => {
+    render(
+      <InputBox
+        onSend={vi.fn()}
+        onEnqueue={vi.fn()}
+        onSteer={vi.fn()}
+        onStop={vi.fn()}
+        disabled={false}
+        isWorking={true}
+      />,
+    );
+    expect(screen.getByRole('button', { name: /加入队列/ })).toBeDefined();
+    expect(screen.getByRole('button', { name: /立即纠偏/ })).toBeDefined();
+    expect(screen.getByRole('button', { name: '停止' })).toBeDefined();
+    const textarea = screen.getByPlaceholderText(/加入队列/) as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
+  });
+
+  it('T-PQW2: 运行中 Ctrl/Cmd+Enter 加入队列', async () => {
+    const onSend = vi.fn();
+    const onEnqueue = vi.fn();
+    render(<InputBox onSend={onSend} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    const textarea = screen.getByPlaceholderText(/加入队列/);
+    fireEvent.change(textarea, { target: { value: '补充约束' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    expect(onEnqueue).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '补充约束' })]);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('T-PQW2: 运行中 Ctrl+Shift+Enter 立即纠偏', async () => {
+    const onSend = vi.fn();
+    const onEnqueue = vi.fn();
+    const onSteer = vi.fn();
+    render(
+      <InputBox
+        onSend={onSend}
+        onEnqueue={onEnqueue}
+        onSteer={onSteer}
+        disabled={false}
+        isWorking={true}
+      />,
+    );
+    const textarea = screen.getByPlaceholderText(/加入队列/);
+    fireEvent.change(textarea, { target: { value: '方向不对' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    expect(onSteer).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '方向不对' })]);
+    expect(onEnqueue).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('T-PQW2: 空闲态 Cmd/Ctrl+Enter 仍发送（零回归），运行中点击「加入队列」入队', async () => {
+    const onSend = vi.fn();
+    const onEnqueue = vi.fn();
+    const { rerender } = render(<InputBox onSend={onSend} disabled={false} />);
+    fireEvent.change(screen.getByPlaceholderText(/发送/), { target: { value: '空闲消息' } });
+    fireEvent.keyDown(screen.getByPlaceholderText(/发送/), { key: 'Enter', ctrlKey: true });
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    rerender(<InputBox onSend={onSend} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    fireEvent.change(screen.getByPlaceholderText(/加入队列/), { target: { value: '排队消息' } });
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    expect(onEnqueue).toHaveBeenCalledWith([expect.objectContaining({ type: 'text', text: '排队消息' })]);
+  });
+
+  it('T-PQW3: 运行中空内容禁用主操作按钮', () => {
+    render(<InputBox onSend={vi.fn()} onEnqueue={vi.fn()} onSteer={vi.fn()} disabled={false} isWorking={true} />);
+    expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('input-steer') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('T-PQW3: 入队失败（返回 false）保留输入，成功才清空', async () => {
+    const onEnqueue = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    render(<InputBox onSend={vi.fn()} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    const textarea = screen.getByPlaceholderText(/加入队列/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '上限内容' } });
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    await waitFor(() => expect(textarea.value).toBe('上限内容'));
+
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    await waitFor(() => expect(textarea.value).toBe(''));
+  });
+
+  it('T-SESS-IN3: 发送中（无状态标记）保留中文「停止」与处理中占位', () => {
     render(<InputBox onSend={vi.fn()} onStop={vi.fn()} disabled={false} sending={true} />);
     expect(screen.getByRole('button', { name: '停止' })).toBeDefined();
     expect(screen.getByPlaceholderText('Agent 正在处理…')).toBeDefined();
   });
 
-  it('should disable input when sending', () => {
+  it('发送中输入框保持可编辑（运行态解除输入限制）', () => {
     render(<InputBox onSend={vi.fn()} disabled={false} sending={true} />);
-    const textarea = screen.getByPlaceholderText('Agent 正在处理…');
-    expect((textarea as HTMLTextAreaElement).disabled).toBe(true);
+    const textarea = screen.getByPlaceholderText('Agent 正在处理…') as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
   });
 
   it('should not call onSend when disabled', async () => {
@@ -142,5 +225,83 @@ describe('InputBox', () => {
     render(<InputBox onSend={onSend} disabled={false} />);
     fireEvent.click(screen.getByRole('button', { name: /发送/ }));
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('P3 返工: 入队 in-flight 期间连点只提交一次', async () => {
+    let resolveEnqueue: (value: boolean) => void = () => {};
+    const onEnqueue = vi.fn().mockImplementation(() => new Promise<boolean>((resolve) => {
+      resolveEnqueue = resolve;
+    }));
+    render(<InputBox onSend={vi.fn()} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    fireEvent.change(screen.getByPlaceholderText(/加入队列/), { target: { value: '只入队一次' } });
+
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    fireEvent.keyDown(screen.getByPlaceholderText(/加入队列/), { key: 'Enter', ctrlKey: true });
+    expect(onEnqueue).toHaveBeenCalledTimes(1);
+
+    resolveEnqueue(true);
+    await waitFor(() => expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(true));
+    expect(onEnqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1 返工: onSend pending 期间输入第二条，回包后不清空新草稿', async () => {
+    let resolveSend: (value: void) => void = () => {};
+    const onSend = vi.fn().mockImplementation(() => new Promise<void>((resolve) => {
+      resolveSend = resolve;
+    }));
+    render(<InputBox onSend={onSend} disabled={false} />);
+    const textarea = screen.getByPlaceholderText(/发送/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '第一条' } });
+    fireEvent.click(screen.getByTestId('input-send'));
+    // 提交即清空本次内容（空闲发送同步清空零回归）
+    expect(textarea.value).toBe('');
+    fireEvent.change(textarea, { target: { value: '第二条草稿' } });
+
+    resolveSend();
+    await waitFor(() => expect((screen.getByTestId('input-send') as HTMLButtonElement).disabled).toBe(false));
+    expect(textarea.value).toBe('第二条草稿');
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('P1 返工: onEnqueue pending 期间新增文本与图片片段不被回包清空', async () => {
+    let resolveEnqueue: (value: boolean) => void = () => {};
+    const onEnqueue = vi.fn().mockImplementation(() => new Promise<boolean>((resolve) => {
+      resolveEnqueue = resolve;
+    }));
+    const sessionId = 'pending-enqueue-parts';
+    const composer = getPromptComposer(sessionId);
+    composer.appendPart({ id: 'img-1', type: 'image', data: 'AAAA', mimeType: 'image/png', name: 'one.png' });
+    render(<InputBox sessionId={sessionId} onSend={vi.fn()} onEnqueue={onEnqueue} disabled={false} isWorking={true} />);
+    const textarea = screen.getByPlaceholderText(/加入队列/) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '第一条' } });
+    fireEvent.click(screen.getByTestId('input-enqueue'));
+    expect(textarea.value).toBe('');
+    expect(composer.getSnapshot().parts.map((part) => part.id)).toEqual([]);
+
+    fireEvent.change(textarea, { target: { value: '第二条草稿' } });
+    composer.appendPart({ id: 'img-2', type: 'image', data: 'BBBB', mimeType: 'image/png', name: 'two.png' });
+    resolveEnqueue(true);
+    await waitFor(() => expect((screen.getByTestId('input-enqueue') as HTMLButtonElement).disabled).toBe(false));
+
+    expect(textarea.value).toBe('第二条草稿');
+    expect(composer.getSnapshot().parts.map((part) => part.id)).toEqual(['img-2']);
+  });
+
+  it('T-CKW3 setText 外部回填一次性消费，二次回填覆盖草稿', () => {
+    const sessionId = 'refill-once';
+    localStorage.removeItem(`session_input_${sessionId}`);
+    const composer = getPromptComposer(sessionId);
+    render(<InputBox sessionId={sessionId} onSend={vi.fn()} disabled={false} />);
+    const textarea = screen.getByPlaceholderText(/输入消息/) as HTMLTextAreaElement;
+
+    act(() => composer.setText('把按钮改成蓝色'));
+    expect(textarea.value).toBe('把按钮改成蓝色');
+    // 一次性消费：载荷已清空，重渲染不回放
+    expect(composer.getSnapshot().refill).toBeNull();
+
+    act(() => composer.setText('换个说法重新发送'));
+    expect(textarea.value).toBe('换个说法重新发送');
+    expect(composer.getSnapshot().refill).toBeNull();
   });
 });

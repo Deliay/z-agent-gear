@@ -7,6 +7,7 @@ import { controllerWorkspaceService } from '../controller-workspace.js';
 import { validateTemplateGraph, assertAiOwned, type WorkflowCreatedBy } from './template.js';
 import { getAvailableServerTypes } from './capability.js';
 import { normalizeNodeSessionBehavior } from './node-config.js';
+import { decodeSessionCursor } from '../session.js';
 
 /**
  * 项目（仓库）工作流模板支持的控制器类型（需求 #613）：
@@ -193,10 +194,29 @@ function normalizeWorkflowName(raw: string): string {
 }
 
 class ConfiguredWorkflowService {
-  async listForUser(userId: string, controllerId?: string) {
+  async listForUser(
+    userId: string,
+    controllerId?: string,
+    options: { limit?: number; cursor?: string } = {},
+  ) {
     const filter: Record<string, unknown> = { ...actorFilter(userId) };
     if (controllerId) filter.controllerId = controllerId;
-    return ConfiguredWorkflow.find(filter).sort({ createdAt: -1 }).lean();
+    // 稳定分页：createdAt 倒序 + _id 倒序；cursor = base64(createdAtISO|id)（与 Session 同格式）
+    const cursor = options.cursor ? decodeSessionCursor(options.cursor) : null;
+    if (cursor) {
+      filter.$and = [
+        ...((filter.$and as unknown[]) ?? []),
+        {
+          $or: [
+            { createdAt: { $lt: cursor.createdAt } },
+            { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+          ],
+        },
+      ];
+    }
+    const query = ConfiguredWorkflow.find(filter).sort({ createdAt: -1, _id: -1 });
+    if (options.limit !== undefined) query.limit(options.limit);
+    return query.lean();
   }
 
   async findById(id: string, userId: string) {

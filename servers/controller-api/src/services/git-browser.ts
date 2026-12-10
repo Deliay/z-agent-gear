@@ -10,6 +10,8 @@ interface GitCheckResult {
   currentBranch?: string;
   branches?: string[];
   defaultBranch?: string;
+  /** Git 仓库根绝对路径（加性字段，共享仓库判定 G4） */
+  topLevel?: string;
   error?: string;
 }
 

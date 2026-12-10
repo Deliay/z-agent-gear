@@ -85,12 +85,47 @@ export class WorktreeService {
     await this.emitToController(controllerId, 'fs:remove-dir', { requestId, path });
   }
 
-  async handleStatus(requestId: string, controllerId: string, path: string): Promise<void> {
-    await this.emitToController(controllerId, 'git:status', { requestId, path });
+  async handleStatus(requestId: string, controllerId: string, path: string, baseBranch?: string): Promise<void> {
+    await this.emitToController(controllerId, 'git:status', {
+      requestId,
+      path,
+      ...(baseBranch ? { baseBranch } : {}),
+    });
   }
 
-  async handleCommit(requestId: string, controllerId: string, path: string, message: string): Promise<void> {
-    await this.emitToController(controllerId, 'git:commit', { requestId, path, message });
+  async handleCommit(
+    requestId: string,
+    controllerId: string,
+    path: string,
+    message: string,
+    options: {
+      stageAll?: boolean;
+      committer?: { name: string; email: string; coAuthorName?: string; coAuthorEmail?: string };
+    } = {},
+  ): Promise<void> {
+    await this.emitToController(controllerId, 'git:commit', {
+      requestId,
+      path,
+      message,
+      ...(options.stageAll !== undefined ? { stageAll: options.stageAll } : {}),
+      ...(options.committer ? { committer: options.committer } : {}),
+    });
+  }
+
+  async handleDiff(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:diff', { requestId, ...payload });
+  }
+
+  async handleStage(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:stage', { requestId, ...payload });
+  }
+
+  async handlePush(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:push', { requestId, ...payload });
+  }
+
+  async handlePr(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:pr', { requestId, ...payload });
   }
 
   async handleAddResult(requestId: string, result: Record<string, unknown>): Promise<void> {
@@ -113,6 +148,26 @@ export class WorktreeService {
     await redis.set(`git:commit:${requestId}`, JSON.stringify(result), 'EX', 60);
   }
 
+  async handleDiffResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:diff:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handleStageResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:stage:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handlePushResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:push:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handlePrResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:pr:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
   async handleListResult(requestId: string, result: Record<string, unknown>): Promise<void> {
     const redis = getRedisClient();
     await redis.set(`git:worktree:list:${requestId}`, JSON.stringify(result), 'EX', 60);
@@ -121,6 +176,35 @@ export class WorktreeService {
   async handleRemoveDirResult(requestId: string, result: Record<string, unknown>): Promise<void> {
     const redis = getRedisClient();
     await redis.set(`fs:remove-dir:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  // ---------- 轮次快照与回滚（agent-session-websocket.md §3.27） ----------
+
+  async handleCheckpointPreview(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:checkpoint:preview', { requestId, ...payload });
+  }
+
+  async handleCheckpointRevert(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:checkpoint:revert', { requestId, ...payload });
+  }
+
+  async handleCheckpointPrune(requestId: string, controllerId: string, payload: Record<string, unknown>): Promise<void> {
+    await this.emitToController(controllerId, 'git:checkpoint:prune', { requestId, ...payload });
+  }
+
+  async handleCheckpointPreviewResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:checkpoint:preview:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handleCheckpointRevertResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:checkpoint:revert:${requestId}`, JSON.stringify(result), 'EX', 60);
+  }
+
+  async handleCheckpointPruneResult(requestId: string, result: Record<string, unknown>): Promise<void> {
+    const redis = getRedisClient();
+    await redis.set(`git:checkpoint:prune:${requestId}`, JSON.stringify(result), 'EX', 60);
   }
 }
 

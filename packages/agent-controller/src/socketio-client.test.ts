@@ -63,6 +63,7 @@ vi.mock('./acp/spawner.js', () => ({
 
 import { buildAcpInitResult, cloudHostReconnectDelay, connectToServer } from './socketio-client.js';
 import { processRegistry } from './acp/process-registry.js';
+import { ptyManager } from './pty-manager.js';
 import { McpRelay } from './mcp/relay.js';
 import { clearConfigKey, clearResumeTokenFromConfig } from './config.js';
 
@@ -346,6 +347,17 @@ describe('buildAcpInitResult', () => {
     expect(result.configOptions).toEqual([]);
     expect(result).not.toHaveProperty('currentModeId');
     expect(result).not.toHaveProperty('agentInfo');
+    expect(result).not.toHaveProperty('contextDelivery');
+  });
+
+  it('T-HOFB2: contextDelivery 仅存在时透传（additive；非交接启动不携带）', () => {
+    expect(buildAcpInitResult({ contextDelivery: 'first_message' })).toMatchObject({
+      contextDelivery: 'first_message',
+    });
+    expect(buildAcpInitResult({ contextDelivery: 'failed' })).toMatchObject({
+      contextDelivery: 'failed',
+    });
+    expect(buildAcpInitResult({})).not.toHaveProperty('contextDelivery');
   });
 });
 
@@ -1158,5 +1170,86 @@ describe('会话体验增强接线（T-SXPSIO1~2）', () => {
       success: false,
       error: 'ACP bridge not found for session',
     });
+  });
+});
+
+describe('交互式 PTY 命令族（T-PTYB）', () => {
+  beforeEach(() => {
+    fake.handlers.clear();
+    fake.socket.emit.mockClear();
+    fake.socket.on.mockClear();
+    vi.spyOn(ptyManager, 'probeAvailability').mockResolvedValue(true);
+    vi.spyOn(ptyManager, 'isAvailable').mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('T-PTYB1: register 上报 ptyAvailable 探测值', async () => {
+    setup();
+    fake.handlers.get('connect')?.();
+    await vi.waitFor(() => {
+      expect(fake.socket.emit).toHaveBeenCalledWith(
+        'register',
+        expect.objectContaining({ ptyAvailable: true }),
+      );
+    });
+  });
+
+  it('T-PTYB2: pty:open/data/resize/close 分发到 PtyManager（cwd 用下行锁定值）', async () => {
+    const openSpy = vi.spyOn(ptyManager, 'open').mockResolvedValue(true);
+    const writeSpy = vi.spyOn(ptyManager, 'write').mockImplementation(() => undefined);
+    const resizeSpy = vi.spyOn(ptyManager, 'resize').mockImplementation(() => undefined);
+    const closeSpy = vi.spyOn(ptyManager, 'close').mockImplementation(() => undefined);
+    setup();
+
+    await fake.handlers.get('pty:open')?.({
+      ptyId: 'sess-1:pty-1',
+      sessionId: 'sess-1',
+      cwd: '/repo/.worktrees/feat',
+      cols: 120,
+      rows: 40,
+    });
+    expect(openSpy).toHaveBeenCalledWith(
+      {
+        ptyId: 'sess-1:pty-1',
+        sessionId: 'sess-1',
+        cwd: '/repo/.worktrees/feat',
+        cols: 120,
+        rows: 40,
+      },
+      expect.objectContaining({
+        started: expect.any(Function),
+        data: expect.any(Function),
+        exit: expect.any(Function),
+        error: expect.any(Function),
+      }),
+    );
+
+    fake.handlers.get('pty:data')?.({ ptyId: 'sess-1:pty-1', data: 'eA==' });
+    expect(writeSpy).toHaveBeenCalledWith('sess-1:pty-1', 'eA==');
+
+    fake.handlers.get('pty:resize')?.({ ptyId: 'sess-1:pty-1', cols: 5000, rows: 0 });
+    expect(resizeSpy).toHaveBeenCalledWith('sess-1:pty-1', 5000, 0);
+
+    fake.handlers.get('pty:close')?.({ ptyId: 'sess-1:pty-1' });
+    expect(closeSpy).toHaveBeenCalledWith('sess-1:pty-1');
+  });
+
+  it('T-PTYB3: disconnect / shutdown / reconcile 三链全量回收', () => {
+    const closeAllSpy = vi.spyOn(ptyManager, 'closeAll').mockImplementation(() => undefined);
+
+    setup(false);
+    fake.handlers.get('disconnect')?.('transport close');
+    expect(closeAllSpy).toHaveBeenCalledWith('socket_disconnected');
+
+    fake.handlers.get('acp:reconcile')?.({ activeSessionIds: [], pendingKillSessionIds: [] });
+    expect(closeAllSpy).toHaveBeenCalledTimes(2);
+    expect(closeAllSpy).toHaveBeenLastCalledWith('socket_disconnected');
+
+    setup(true);
+    fake.handlers.get('shutdown')?.({ reason: 'server_shutdown' });
+    expect(closeAllSpy).toHaveBeenCalledWith('shutdown');
   });
 });

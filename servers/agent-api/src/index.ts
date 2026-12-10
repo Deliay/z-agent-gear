@@ -62,8 +62,14 @@ import * as migration031IssuesLinkageWorkspaceLabelIndex from './migrations/031-
 import * as migration032IssueTriggerLinkageIndex from './migrations/032-issue-trigger-linkage-index.js';
 import * as migration033WorkgroupWorktreeBackfill from './migrations/033-workgroup-worktree-backfill.js';
 import * as migration034SessionReviewTenantBackfill from './migrations/034-session-review-tenant-backfill.js';
+import * as migration035SessionQueuedPrompts from './migrations/035-session-queued-prompts.js';
+import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
+import * as migration037PersonalAccessTokens from './migrations/037-personal-access-tokens.js';
+import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
+import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
+import { usePatNoStore } from './graphql/plugins/pat-no-store.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
 import { scheduleTenantSelfCheck } from './services/tenant-self-check.js';
 import { scheduleCloudStorageReconcile } from './services/cloud-storage-service.js';
@@ -74,6 +80,7 @@ import { elicitationSubscriberService } from './services/elicitation-subscriber.
 import { harnessLoginSubscriberService } from './services/harness-login-subscriber.js';
 import { sessionAuthSubscriberService } from './services/session-auth-subscriber.js';
 import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.js';
+import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
 import { sessionService } from './services/session.js';
@@ -105,6 +112,9 @@ app.use('/api', githubWebhookRouter);
 // webhook/事件回调路由在其之前挂载、读原始报文验签，不受影响。
 app.use(express.json({ limit: '20mb' }));
 
+// 平台控制面 MCP（PAT）：必须在全局 express.json 之后、/graphql 之前挂载
+app.use('/mcp/control-plane', controlPlaneMcpRouter);
+
 const schema = makeExecutableSchema({ typeDefs, resolvers });
 
 const yoga = createYoga({
@@ -133,6 +143,7 @@ const yoga = createYoga({
     return { currentUser, tenantId: currentUser.tenantId, workspaceAccess: workspace ?? null };
   },
   graphiql: true,
+  plugins: [usePatNoStore()],
 });
 
 /**
@@ -245,6 +256,10 @@ async function start() {
       migration032IssueTriggerLinkageIndex,
       migration033WorkgroupWorktreeBackfill,
       migration034SessionReviewTenantBackfill,
+      migration035SessionQueuedPrompts,
+      migration036SessionCheckpoints,
+      migration037PersonalAccessTokens,
+      migration038SessionHandoff,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -314,6 +329,10 @@ async function start() {
     // Revoke session MCP endpoints when sessions reach a terminal status
     mcpEndpointRevokeSubscriber.start();
     logger.info({ component: 'mcp-endpoint-subscriber' }, 'MCP endpoint revoke subscriber started');
+
+    // 轮次快照上报落库（session:checkpoint:ingest；幂等 + 首插者二次发布）
+    checkpointSubscriber.start();
+    logger.info({ component: 'checkpoint-subscriber' }, 'checkpoint subscriber started');
 
     // Consume MCP requests bridged from controller-api over Redis
     mcpRelayConsumer.start();

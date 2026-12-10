@@ -3,6 +3,7 @@ import type { ContentBlock, SessionUpdate } from '@agentclientprotocol/sdk';
 import MarkdownContent from './MarkdownContent';
 import MessageActions from './MessageActions';
 import { ContentBlockView } from './ContentBlockRenderer';
+import HandoffContextCard from './HandoffContextCard';
 import { markdownToPlainText } from '../../lib/markdown-plain-text';
 import { AgentGearLogo } from '../brand/AgentGearLogo';
 
@@ -13,6 +14,10 @@ interface AcpMessage {
   type: string;
   content: string | Record<string, unknown>;
   metadata: string | null;
+  /** 该 input 消息执行前创建的轮次快照 id（其余消息为 null） */
+  checkpointId?: string | null;
+  /** 已被「回滚代码与对话」标记折叠 */
+  reverted?: boolean;
   createdAt: string;
 }
 
@@ -28,9 +33,11 @@ interface MessageItemProps {
   message: AcpMessage;
   /** 非文本内容块的有序片段（由 MessageList 合并 chunk 后传入） */
   segments?: MessageSegment[];
+  /** 「回滚到此轮次」入口（仅带 checkpointId 的用户消息渲染） */
+  onRevertTurn?: (message: AcpMessage) => void;
 }
 
-export default function MessageItem({ message, segments }: MessageItemProps) {
+export default function MessageItem({ message, segments, onRevertTurn }: MessageItemProps) {
   const isUser = message.direction === 'input';
   const [zoomImage, setZoomImage] = useState<string | null>(null);
   // 多片段历史（裁决 16）：metadata.parts 提取图片片段（text 片段已并入 content 渲染）
@@ -41,6 +48,17 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
       return (parsed.parts ?? []).filter((part) => part.type === 'image' && typeof part.data === 'string');
     } catch {
       return [];
+    }
+  }, [isUser, message.metadata]);
+
+  // 跨 Harness 会话接力的降级首条消息：按 metadata.handoffContext 渲染折叠卡片，不按普通用户气泡。
+  const isHandoffContext = useMemo(() => {
+    if (!isUser || !message.metadata) return false;
+    try {
+      const parsed = JSON.parse(message.metadata) as { handoffContext?: unknown };
+      return parsed.handoffContext === true;
+    } catch {
+      return false;
     }
   }, [isUser, message.metadata]);
 
@@ -104,6 +122,14 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
     if (acpUpdate.sessionUpdate === 'tool_call_update') return acpUpdate.title;
     return null;
   })();
+
+  if (isHandoffContext) {
+    return (
+      <div className="flex min-w-0 justify-start" data-testid="handoff-context-row">
+        <HandoffContextCard content={displayContent} />
+      </div>
+    );
+  }
 
   // 实时 session_info_update 已由 controller-api 作为元信息处理（不落消息）；
   // 历史遗留 type:'text' 消息优雅降级：不渲染原始 JSON（D5/PRD 异常表）。
@@ -220,6 +246,20 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
     </>
   );
 
+  // 带快照的用户消息展示「回滚到此轮次」入口；无快照消息（历史消息/非 Git 会话）零入口
+  const showRevertAction = isUser && Boolean(message.checkpointId) && Boolean(onRevertTurn);
+  const renderRevertAction = () => (
+    showRevertAction ? (
+      <div className="mt-1 flex justify-end" data-testid="user-message-actions">
+        <MessageActions
+          content={displayContent}
+          showCopy={false}
+          onRevertTurn={() => onRevertTurn?.(message)}
+        />
+      </div>
+    ) : null
+  );
+
   return (
     <div className={`group flex ${isUser ? 'justify-end' : 'justify-start'}`} data-testid="message-row">
       {isUserPill ? (
@@ -234,6 +274,7 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
           <div className="mt-1.5 text-right text-xs tabular-nums text-muted-foreground">
             {timeLabel}
           </div>
+          {renderRevertAction()}
         </div>
       ) : (
         <div
@@ -284,6 +325,7 @@ export default function MessageItem({ message, segments }: MessageItemProps) {
               {timeLabel}
             </div>
           )}
+          {renderRevertAction()}
         </div>
       )}
       {zoomImage && (

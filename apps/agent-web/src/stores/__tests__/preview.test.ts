@@ -73,14 +73,62 @@ describe('reduceTabs（T-TABS1~6）', () => {
   });
 });
 
+describe('reduceTabs terminal（T-PTYW3 多标签独立）', () => {
+  it('openTerminal 生成独立标签与「终端 N」最小未占用序号', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'sess:pty-1' });
+    state = reduceTabs(state, { type: 'openTerminal', ptyId: 'sess:pty-2' });
+    expect(state.tabs).toHaveLength(2);
+    expect(state.tabs.map((tab) => (tab.kind === 'terminal' ? `${tab.ptyId}:${tab.title}` : ''))).toEqual([
+      'sess:pty-1:终端 1',
+      'sess:pty-2:终端 2',
+    ]);
+    // 每个 Terminal Tab 独立 ptyId，激活最新打开
+    expect(state.activeTabId).toBe(state.tabs[1].id);
+  });
+
+  it('关闭终端后复用空出的序号；关闭激活 Tab 回退邻近', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'p1' });
+    state = reduceTabs(state, { type: 'openTerminal', ptyId: 'p2' });
+    const firstId = state.tabs[0].id;
+    state = reduceTabs(state, { type: 'closeTab', id: firstId });
+    expect(state.tabs).toHaveLength(1);
+    // 关闭的是非激活 Tab：激活态保持
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+
+    state = reduceTabs(state, { type: 'openTerminal', ptyId: 'p3' });
+    expect(state.tabs.map((tab) => (tab.kind === 'terminal' ? tab.title : ''))).toEqual(['终端 2', '终端 1']);
+
+    // 关闭激活（终端 1，右侧无邻居 → 左侧）
+    state = reduceTabs(state, { type: 'closeTab', id: state.tabs[1].id });
+    expect(state.activeTabId).toBe(state.tabs[0].id);
+  });
+
+  it('终端与文件 / Review 标签共存互不影响', () => {    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'p1' });
+    state = reduceTabs(state, { type: 'openFile', input: { filePath: 'src/a.ts', pinned: true } });
+    state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-1' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['terminal', 'file', 'review']);
+    // 关闭终端不影响其它标签
+    state = reduceTabs(state, { type: 'closeTab', id: state.tabs[0].id });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['file', 'review']);
+  });
+
+  it('updateTerminalPtyId 回写令牌补签后的 ptyId（tab 身份与连接单源）', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openTerminal', ptyId: 'sess:old' });
+    const tabId = state.tabs[0].id;
+    state = reduceTabs(state, { type: 'updateTerminalPtyId', id: tabId, ptyId: 'sess:new' });
+    expect(state.tabs[0]).toMatchObject({ kind: 'terminal', ptyId: 'sess:new', title: '终端 1' });
+    // 不存在的 tab 幂等
+    expect(reduceTabs(state, { type: 'updateTerminalPtyId', id: 'missing', ptyId: 'x' })).toEqual(state);
+  });
+});
+
 describe('preview store 工厂（裁决 1）', () => {
   beforeEach(() => {
     destroyPreviewStore('sess-1');
     destroyPromptComposer('sess-1');
   });
 
-  it('按 sessionId 隔离 + destroy 清理', () => {
-    const storeA = getPreviewStore('sess-a');
+  it('按 sessionId 隔离 + destroy 清理', () => {    const storeA = getPreviewStore('sess-a');
     const storeB = getPreviewStore('sess-b');
     expect(storeA).not.toBe(storeB);
     storeA.openFile({ filePath: 'a.ts', pinned: true });
@@ -101,5 +149,32 @@ describe('preview store 工厂（裁决 1）', () => {
     expect(composer.getSnapshot().parts).toHaveLength(0);
     destroyPromptComposer('sess-1');
     expect(getPromptComposer('sess-1').getSnapshot().parts).toHaveLength(0);
+  });
+});
+
+describe('reduceTabs · Git 变更页签（T-GDCW1）', () => {
+  it('openGit 打开单例页签并激活', () => {
+    const state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0]).toEqual({ id: 'tab-git', kind: 'git' });
+    expect(state.activeTabId).toBe('tab-git');
+  });
+
+  it('重复 openGit 仅激活既有页签，不重复创建', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    state = open(state, 'a.ts', false);
+    expect(state.activeTabId).not.toBe('tab-git');
+    state = reduceTabs(state, { type: 'openGit' });
+    expect(state.tabs.filter((tab) => tab.kind === 'git')).toHaveLength(1);
+    expect(state.activeTabId).toBe('tab-git');
+  });
+
+  it('关闭激活的 Git 页签回退邻近页签', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openGit' });
+    state = open(state, 'a.ts', true);
+    state = reduceTabs(state, { type: 'setActive', id: 'tab-git' });
+    state = reduceTabs(state, { type: 'closeTab', id: 'tab-git' });
+    expect(state.tabs.map((tab) => tab.kind)).toEqual(['file']);
+    expect(state.activeTabId).toBe(state.tabs[0].id);
   });
 });

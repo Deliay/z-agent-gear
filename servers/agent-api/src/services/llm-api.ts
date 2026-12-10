@@ -3,6 +3,22 @@ import Anthropic from '@anthropic-ai/sdk';
 
 export type ProviderType = 'OpenAI' | 'Anthropic';
 
+/** 服务端补全调用入参（OpenAI 兼容网关）。 */
+export interface ChatCompletionInput {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  timeoutMs?: number;
+  /** SDK 自动重试次数（摘要链路自管回退链，传 0 避免超时被放大 N 倍） */
+  maxRetries?: number;
+}
+
+export interface ChatCompletionResult {
+  content: string;
+  model: string;
+}
+
 /** 上游模型清单条目（`contextLength` 为尽力获取，取不到为 undefined）。 */
 export interface ProviderModelEntry {
   name: string;
@@ -81,6 +97,29 @@ export class LLMAPIService {
   async fetchModels(type: ProviderType, endpoint: string, apiKey: string): Promise<string[]> {
     const entries = await this.fetchModelCatalog(type, endpoint, apiKey);
     return entries.map((entry) => entry.name);
+  }
+
+  /**
+   * 服务端 chat completions（AI 生成提交说明；agent-api 首个服务端补全调用）。
+   * 失败错误保留 SDK `status`，供上层归一 `INSUFFICIENT_BALANCE` / `MODEL_UNAVAILABLE`。
+   */
+  async chatCompletion(input: ChatCompletionInput): Promise<ChatCompletionResult> {
+    if (!input.baseUrl) throw new Error('model gateway unavailable');
+    const client = new OpenAI({
+      apiKey: input.apiKey,
+      baseURL: input.baseUrl,
+      timeout: input.timeoutMs ?? TIMEOUT_MS,
+      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+    });
+    const completion = await client.chat.completions.create({
+      model: input.model,
+      messages: input.messages,
+    });
+    const content = completion.choices?.[0]?.message?.content ?? '';
+    return {
+      content: typeof content === 'string' ? content : '',
+      model: completion.model || input.model,
+    };
   }
 
   private async fetchOpenAIModelCatalog(

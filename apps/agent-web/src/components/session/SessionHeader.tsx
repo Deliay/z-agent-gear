@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from '../ui/dropdown-menu';
-import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench } from 'lucide-react';
+import { GitBranch, GitFork, Info, Loader2, Download, Archive, ArchiveRestore, MessageSquare, Columns2, Rows2, Activity, MoreHorizontalIcon, Play, Trash2, X, ChevronDown, LogOut, Wrench, SquareTerminal, ArrowLeftRight } from 'lucide-react';
 import { ConfirmDialog } from '../ui/confirm-dialog';
 import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { AgentCapabilityPanel } from './AgentCapabilityPanel';
@@ -97,6 +97,12 @@ interface SessionHeaderProps {
   onLiveChange?: (live: boolean) => void;
   /** 宽度门控：不足 1024px 隐藏「左右分栏」入口 */
   wideEnoughForHorizontal?: boolean;
+  /** 会话所属控制器是否支持交互式 PTY 终端（false 置灰） */
+  ptyAvailable?: boolean;
+  /** 打开交互式终端（缺省不渲染入口） */
+  onOpenTerminal?: () => void;
+  /** 终端令牌申请中 */
+  terminalOpening?: boolean;
   /** 所属工作区名称（契约未下发时以工作目录末段兜底） */
   workspaceName?: string | null;
   /** 顶栏就地改名（返回 Agent 归一化后的标题；不传则不渲染编辑入口） */
@@ -109,11 +115,25 @@ interface SessionHeaderProps {
   forkedFromSessionId?: string | null;
   /** 分叉来源会话标题（源会话不可读时为 null，降级为「分叉自 会话」） */
   forkedFromTitle?: string | null;
+  /** 交接到其他 Agent（能力不设门控；不传则不渲染入口） */
+  onHandoff?: () => void;
+  /** 交接配置弹窗提交中（入口禁用防重） */
+  handoffing?: boolean;
+  /** 接力来源会话 id（跨 Harness 接力会话才有；用于展示「接力自 …」） */
+  handedOffFromSessionId?: string | null;
+  /** 接力来源会话标题（源会话不可读时为 null，降级为「接力自 会话」） */
+  handedOffFromTitle?: string | null;
+  /** 点击「接力自 …」徽章回跳源会话 */
+  onOpenHandedOffFrom?: (sessionId: string) => void;
+  /** 会话 Git 状态摘要（非 Git 会话入口隐藏；totalCount 为角标口径） */
+  gitChanges?: { isGitRepo: boolean; totalCount: number } | null;
+  /** 打开/激活「Git 变更」预览页签 */
+  onOpenGitChanges?: () => void;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -124,6 +144,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const titleText = session?.title || session?.controllerName || '会话';
   // 分叉入口严格按能力快照门控：有快照且 session.fork 明确 unsupported 时隐藏（缺快照放行）
   const showFork = Boolean(onFork) && !(capabilities?.isBlocked('session.fork') ?? false);
+  // 交接入口独立于 fork 能力位：目标可用性由弹窗按 acpCapabilities 实时过滤。
+  const showHandoff = Boolean(onHandoff);
   // 「登出」入口与认证状态徽标仅对声明过认证方式的 Agent 工具展示
   // （D9：已认证但 authMethods 非空仍可登出；「未登录 / 已认证」持久可见）
   const effectiveAuthMethods = authMethods ?? session?.authMethods ?? [];
@@ -135,6 +157,13 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const continueDisabled = resuming || !controllerOnline || continueBlocked;
 
   const showSplitOptions = Boolean(onSplitModeChange && splitMode);
+  const showTerminal = Boolean(onOpenTerminal) || ptyAvailable !== undefined;
+  const terminalDisabledReason = readOnly
+    ? '会话无写权限'
+    : ptyAvailable === false
+      ? '当前控制器不支持交互式终端'
+      : null;
+  const terminalDisabled = Boolean(terminalDisabledReason) || Boolean(terminalOpening);
   const showClose = status !== 'ended' && status !== 'creating' && status !== 'disconnected' && !resuming;
   const allowContinueWhileReadOnly = readOnlyReason === 'WORKGROUP_MEMBER_FAILED';
   const isPositiveStatus = status === 'running' || status === 'idling';
@@ -151,6 +180,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
   const capabilityCount = capabilities?.hasSnapshot
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
+  const showGitChanges = Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
+  const gitChangeCount = gitChanges?.totalCount ?? 0;
 
   const startTitleEdit = () => {
     if (!onRenameTitle) return;
@@ -278,6 +309,18 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             <span className="min-w-0 truncate">分叉自 {forkedFromTitle || '会话'}</span>
           </span>
         )}
+        {handedOffFromSessionId && (
+          <button
+            type="button"
+            data-testid="session-handed-off-from"
+            title={handedOffFromTitle ?? undefined}
+            onClick={() => onOpenHandedOffFrom?.(handedOffFromSessionId)}
+            className="flex min-w-0 max-w-48 shrink items-center gap-1 truncate rounded-full border border-border/60 bg-muted/50 px-2 py-0.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowLeftRight className="size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">接力自 {handedOffFromTitle || '会话'}</span>
+          </button>
+        )}
         {hasAuthMethods && (
           <SessionAuthPopover
             authRequired={Boolean(authRequired)}
@@ -388,6 +431,17 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Info className="size-4" />
               能力清单
             </DropdownMenuItem>
+            {showGitChanges && (
+              <DropdownMenuItem data-testid="overflow-git-changes" onClick={onOpenGitChanges}>
+                <GitBranch className="size-4" />
+                Git 变更
+                {gitChangeCount > 0 && (
+                  <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
+                    {gitChangeCount}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )}
             {showFork && (
               <DropdownMenuItem
                 data-testid="overflow-fork"
@@ -396,6 +450,16 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               >
                 {forking ? <Loader2 className="size-4 animate-spin" /> : <GitFork className="size-4" />}
                 {forking ? '分叉中...' : '分叉会话'}
+              </DropdownMenuItem>
+            )}
+            {showHandoff && (
+              <DropdownMenuItem
+                data-testid="overflow-handoff"
+                onClick={onHandoff}
+                disabled={handoffing}
+              >
+                {handoffing ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />}
+                {handoffing ? '交接中...' : '交接到其他 Agent'}
               </DropdownMenuItem>
             )}
             {showSplitOptions && (
@@ -510,6 +574,38 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
       </div>
       {/* 桌面端完整工具栏（≥md 常驻） */}
       <div className="hidden shrink-0 items-center gap-1.5 md:flex" data-testid="session-header-toolbar">
+        {showTerminal && (
+          <>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="终端"
+              aria-describedby={terminalDisabledReason ? 'session-terminal-reason' : undefined}
+              aria-disabled={terminalDisabled || undefined}
+              title={terminalDisabledReason ?? '终端'}
+              onClick={() => {
+                if (terminalDisabled) return;
+                onOpenTerminal?.();
+              }}
+              data-testid="session-terminal"
+              className={cn(
+                'size-7 text-muted-foreground hover:text-foreground',
+                terminalDisabled && 'cursor-not-allowed opacity-50 hover:bg-transparent hover:text-muted-foreground',
+              )}
+            >
+              {terminalOpening ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <SquareTerminal className="size-3.5" />
+              )}
+            </Button>
+            {terminalDisabledReason && (
+              <span id="session-terminal-reason" className="sr-only">
+                {terminalDisabledReason}
+              </span>
+            )}
+          </>
+        )}
         <Button
           variant="ghost"
           size="sm"
@@ -524,6 +620,28 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
             {capabilityCount > 0 && <span className="ml-1 tabular-nums">({capabilityCount})</span>}
           </span>
         </Button>
+        {showGitChanges && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Git 变更"
+            title="Git 变更"
+            onClick={onOpenGitChanges}
+            data-testid="session-git-changes"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <GitBranch className="size-3.5" />
+            <span>Git 变更</span>
+            {gitChangeCount > 0 && (
+              <span
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                data-testid="session-git-changes-badge"
+              >
+                {gitChangeCount}
+              </span>
+            )}
+          </Button>
+        )}
         <span className="mx-0.5 h-4 w-px bg-border/60" aria-hidden="true" />
         {onSplitModeChange && splitMode && (
           <div className="flex items-center gap-1" data-testid="split-mode-buttons">
@@ -628,6 +746,24 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
               <Loader2 className="size-3.5 animate-spin" />
             ) : (
               <GitFork className="size-3.5" />
+            )}
+          </Button>
+        )}
+        {showHandoff && (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="交接到其他 Agent"
+            title="交接到其他 Agent"
+            onClick={onHandoff}
+            disabled={handoffing}
+            data-testid="session-handoff"
+            className="size-7 text-muted-foreground hover:text-foreground"
+          >
+            {handoffing ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <ArrowLeftRight className="size-3.5" />
             )}
           </Button>
         )}

@@ -8,6 +8,7 @@ import { runWithLogContext, type LogContext } from '../observability/log-context
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { ControllerKey } from '../models/controller-key.js';
 import { Controller } from '../models/controller.js';
+import { Session } from '../models/session.js';
 import { sessionService } from './session.js';
 import { lookupKey } from './key-cache.js';
 import { acpSessionManager } from './acp-session-manager.js';
@@ -28,6 +29,7 @@ import { elicitationManager } from './elicitation-manager.js';
 import { harnessLoginManager } from './harness-login-manager.js';
 import { mcpRelayService } from './mcp-relay.js';
 import { connectionFields, disconnectFields } from './socket-diagnostics.js';
+import { ptyRelayService } from './pty-relay.js';
 
 const CURRENT_MAJOR_VERSION = '2';
 
@@ -38,6 +40,8 @@ interface RegisterPayload {
   resumeToken?: string;
   homeDir?: string;
   platform?: string;
+  /** 交互式 PTY 能力（agent-gear 探测上报；缺省/非 true 归一为 false）。 */
+  ptyAvailable?: unknown;
 }
 
 /** 事件报文顶层 `sessionId`（string）提取（A2 日志上下文）；缺失/非字符串返回 undefined。 */
@@ -246,6 +250,8 @@ export function createSocketIOServer(
             version,
             homeDir: payload.homeDir,
             platform: payload.platform,
+            // 不可信载荷白名单：严格 === true 才落 true；缺省/字符串/对象一律 false
+            ptyAvailable: payload.ptyAvailable === true,
             lastIp: socket.handshake.address,
             lastHeartbeatAt: new Date(),
             $setOnInsert: { name: hostname },
@@ -283,6 +289,9 @@ export function createSocketIOServer(
         // Generate resume token for reconnection after server restart
         const resumeToken = await sessionService.storeResumeToken(keyId);
         socket.emit('registered', withTraceMeta({ controllerId: controller._id.toString(), resumeToken }));
+
+        // 交互式 PTY 定向中继：登记控制器 socket（pty:* 上行按 controllerId 路由）
+        ptyRelayService.registerControllerSocket(controller._id.toString(), socket);
 
         // 重连对账：下发权威活跃会话与待清理会话，controller 据此收割孤儿进程（内部容错，不影响注册）
         await acpSessionManager.reconcileOnRegister(socket, controller._id.toString());
@@ -947,6 +956,68 @@ export function createSocketIOServer(
       await worktreeService.handleAddResult(payload.requestId, payload);
     });
 
+    // 轮次快照上报（Controller → Server，契约 §3.27）：校验会话存在后经
+    // session:checkpoint:ingest 转发（落库专用频道，不经 session-sse；每轮一次低频）
+    onEvent(socket, 'git:checkpoint:created', async (payload: {
+      sessionId?: string;
+      path?: string;
+      turnSeq?: number;
+      commitSha?: string;
+      treeSha?: string;
+      baseHeadSha?: string | null;
+      changedFilesCount?: number;
+      partial?: boolean;
+      skippedPaths?: string[];
+      turnMessageId?: string;
+    }) => {
+      if (!authenticated) return;
+      if (!payload || typeof payload.sessionId !== 'string' || typeof payload.turnSeq !== 'number'
+        || typeof payload.commitSha !== 'string' || typeof payload.treeSha !== 'string') {
+        return;
+      }
+      // 归属校验：只接受当前控制器名下会话，防止伪造快照污染时间线/回滚目标
+      const session = await Session.findOne({
+        _id: payload.sessionId,
+        controllerId: socket.data.controllerId,
+      }).select('_id').lean().catch(() => null);
+      if (!session) return;
+      const skippedPaths = Array.isArray(payload.skippedPaths)
+        ? payload.skippedPaths
+            .filter((path): path is string => typeof path === 'string' && path.length > 0)
+            .slice(0, 100)
+            .map((path) => path.slice(0, 1000))
+        : undefined;
+      await publish('session:checkpoint:ingest', {
+        sessionId: payload.sessionId,
+        event: 'created',
+        checkpoint: {
+          turnSeq: payload.turnSeq,
+          commitSha: payload.commitSha,
+          treeSha: payload.treeSha,
+          baseHeadSha: payload.baseHeadSha ?? null,
+          changedFilesCount: Number(payload.changedFilesCount ?? 0),
+          partial: payload.partial === true,
+          ...(skippedPaths ? { skippedPaths } : {}),
+          ...(payload.turnMessageId ? { turnMessageId: payload.turnMessageId } : {}),
+        },
+      });
+    });
+
+    onEvent(socket, 'git:checkpoint:preview:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleCheckpointPreviewResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:checkpoint:revert:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleCheckpointRevertResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:checkpoint:prune:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleCheckpointPruneResult(payload.requestId, payload);
+    });
+
     onEvent(socket, 'git:worktree:coauthor:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handleCoAuthorResult(payload.requestId, payload);
@@ -965,6 +1036,26 @@ export function createSocketIOServer(
     onEvent(socket, 'git:commit:result', async (payload: { requestId: string } & Record<string, unknown>) => {
       if (!authenticated) return;
       await worktreeService.handleCommitResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:diff:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleDiffResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:stage:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handleStageResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:push:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handlePushResult(payload.requestId, payload);
+    });
+
+    onEvent(socket, 'git:pr:result', async (payload: { requestId: string } & Record<string, unknown>) => {
+      if (!authenticated) return;
+      await worktreeService.handlePrResult(payload.requestId, payload);
     });
 
     onEvent(socket, 'git:worktree:list:result', async (payload: { requestId: string } & Record<string, unknown>) => {
@@ -1030,12 +1121,36 @@ export function createSocketIOServer(
       }
     });
 
+    // 交互式 PTY 定向中继（Issue #725）：agent-gear 上行事件按 ptyId 转发到绑定浏览器 socket。
+    onEvent(socket, 'pty:started', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      ptyRelayService.handleControllerEvent(socket.data.controllerId, 'pty:started', payload);
+    });
+
+    // F11 豁免：PTY 字节流高频通道不逐条开 span（与 acp:message / port-forward:data 同口径）
+    socket.on('pty:data', (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      ptyRelayService.handleControllerEvent(socket.data.controllerId, 'pty:data', payload);
+    });
+
+    onEvent(socket, 'pty:exit', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      ptyRelayService.handleControllerEvent(socket.data.controllerId, 'pty:exit', payload);
+    });
+
+    onEvent(socket, 'pty:error', async (payload: Record<string, unknown>) => {
+      if (!authenticated || !socket.data.controllerId) return;
+      ptyRelayService.handleControllerEvent(socket.data.controllerId, 'pty:error', payload);
+    });
+
     socket.on('disconnect', async (reason: string, description?: unknown) => {
       await runWithLogContext({ userId: socket.data.userId, controllerId: socket.data.controllerId }, async () => {
       await withSpan('socket.disconnect', { socketId: socket.id, reason }, async () => {
       logger.info(disconnectFields(socket, reason, description), 'socket disconnected');
 
       try {
+        // 交互式 PTY：断连即回收（关闭该控制器全部 /pty 绑定连接 + 审计收口）
+        ptyRelayService.handleControllerDisconnect(socket.id, socket.data.controllerId);
         mcpRelayService.handleSocketDisconnect(socket.id);
         acpSessionSyncService.cleanupSocket(socket);
         // 失联 controller 的 pending 问询无法再收到响应：清 timer，避免 1800s（提问）/900s（权限审批）后误发 timeout

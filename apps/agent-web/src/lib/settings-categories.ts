@@ -28,7 +28,7 @@ export interface CategoryDef {
 }
 
 export const SETTINGS_CATEGORIES: CategoryDef[] = [
-  { key: 'account', label: '账号与安全', description: '个人资料、第三方登录绑定与 Harness 登录', icon: User, heavyOnMobile: false },
+  { key: 'account', label: '账号与安全', description: '个人资料、访问令牌、第三方登录绑定与 Harness 登录', icon: User, heavyOnMobile: false },
   { key: 'git', label: 'Git 与 GitHub', description: 'GitHub 账号绑定与提交者信息', icon: GitBranch, heavyOnMobile: false },
   { key: 'models', label: '模型与供应商', description: '供应商接入与可用模型管理', icon: Boxes, heavyOnMobile: true },
   { key: 'controllers', label: '控制器与云电脑', description: '本地控制器密钥与在线状态', icon: Server, heavyOnMobile: false },
@@ -42,6 +42,8 @@ const SECTION_TO_CATEGORY: Record<string, SettingsCategoryKey> = {
   account: 'account',
   'account-section': 'account',
   'external-login': 'account',
+  'access-token': 'account',
+  'access-token-section': 'account',
   'harness-login': 'account',
   'harness-login-section': 'account',
   github: 'git',
@@ -88,6 +90,7 @@ export function resolveSettingsCategory(params: URLSearchParams): SettingsCatego
 export function sectionAnchor(section: string | null): string | null {
   if (!section) return null;
   if (section === 'harness-login') return 'harness-login-section';
+  if (section === 'access-token') return 'access-token-section';
   if (section.endsWith('-section')) return section;
   return null;
 }

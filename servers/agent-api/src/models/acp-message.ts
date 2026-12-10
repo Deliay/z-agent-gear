@@ -11,6 +11,10 @@ const acpMessageSchema = new mongoose.Schema({
   subagentId: { type: String, default: null, index: true },
   /** 归属节点层级路径（根→自身） */
   subagentPath: { type: [String], default: [] },
+  /** 该 input 消息执行前创建的轮次快照（其余消息恒 null） */
+  checkpointId: { type: mongoose.Schema.Types.ObjectId, ref: 'SessionCheckpoint', default: null },
+  /** 已被「回滚代码与对话」标记折叠（不物理删除） */
+  reverted: { type: Boolean, default: false },
 }, { timestamps: true });
 
 acpMessageSchema.index({ sessionId: 1, createdAt: 1 });

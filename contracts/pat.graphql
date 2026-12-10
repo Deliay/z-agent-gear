@@ -1,0 +1,73 @@
+# Personal Access Token（PAT）GraphQL 契约（Issue #728 / P2-8）
+#
+# 外部 MCP 客户端访问平台控制面（`/mcp/control-plane`）的授权凭证。
+# 红线：出参与日志永不包含令牌原文，仅 `tokenPrefix` 前缀预览；`rawToken` 仅在
+# `createPersonalAccessToken` 响应顶层返回一次（响应 `Cache-Control: no-store`）。
+# 时间字段统一 `String`（ISO 8601；本仓库无 DateTime scalar，对齐 contracts/workflow.graphql 口径）。
+#
+# 错误文案白名单（逐字，不允许变体）：
+# - at least one workspace is required
+# - at least one scope is required
+# - expiry must be in the future
+# - personal access token not found
+# - personal access token limit reached
+# - workspace not found
+# - name must be 1-64 characters
+# - invalid scope
+# 撤销幂等：已撤销的令牌再次撤销返回当前态，不报错、不重复写 revokedAt（白名单不含 already revoked）。
+
+# 令牌作用域（细粒度授权单位；产品面收敛为「查看 / 调度」两档预设）
+# list_workspaces 无 scope 门控：任意有效 PAT 可查自己的 allowlist ∩ 可见工作区。
+enum PatScope {
+  SESSIONS_READ        # list_controllers / list_sessions / get_session_summary
+  SESSIONS_WRITE       # create_session / send_session_message
+  WORKFLOWS_READ       # list_workflows / get_workflow_run
+  WORKFLOWS_TRIGGER    # trigger_workflow
+  WORKGROUPS_DISPATCH  # dispatch_workgroup_task
+}
+
+# 令牌状态（派生自 expiresAt / revokedAt，无状态字段）：REVOKED > EXPIRED > ACTIVE
+enum PatStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+}
+
+# 个人访问令牌（出参永不包含令牌原文；仅 tokenPrefix 前缀预览）
+type PersonalAccessToken {
+  id: ID!
+  name: String!
+  tokenPrefix: String!          # 前缀预览（zag_pat_1_ + 前 8 位 + …）
+  workspaceIds: [ID!]!          # 显式 allowlist，非空
+  scopes: [PatScope!]!          # 非空
+  status: PatStatus!
+  expiresAt: String!            # ISO 8601
+  revokedAt: String             # ISO 8601；未撤销为 null
+  lastUsedAt: String            # ISO 8601；未使用为 null
+  createdAt: String!            # ISO 8601
+}
+
+input CreatePersonalAccessTokenInput {
+  name: String!                 # 1..64
+  workspaceIds: [ID!]!          # 至少一个；必须属于当前用户可见工作区
+  scopes: [PatScope!]!          # 至少一个
+  expiresAt: String!            # ISO 8601，必须晚于当前时间（产品面映射 7/30/90 天/自定义日期）
+}
+
+# 创建成功响应：rawToken 仅此一次返回（响应不缓存）
+type CreatePersonalAccessTokenPayload {
+  token: PersonalAccessToken!
+  rawToken: String!
+}
+
+extend type Query {
+  # 当前用户的 PAT 列表（当前租户；不含原文；按创建时间倒序）
+  personalAccessTokens: [PersonalAccessToken!]!
+}
+
+extend type Mutation {
+  # 创建 PAT；rawToken 仅此一次返回
+  createPersonalAccessToken(input: CreatePersonalAccessTokenInput!): CreatePersonalAccessTokenPayload!
+  # 撤销（幂等：已撤销的令牌再次撤销直接返回当前态，不报错、不重复写 revokedAt）
+  revokePersonalAccessToken(id: ID!): PersonalAccessToken!
+}

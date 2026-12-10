@@ -62,6 +62,7 @@ const PLATFORM_SUPPORT: Record<string, PlatformSupport> = {
   'prompt.image': 'full',
   'prompt.audio': 'none',
   'prompt.embeddedContext': 'none',
+  'prompt.midRunInject': 'none',
   'auth.login': 'none',
   'auth.logout': 'none',
   'mcp.http': 'full',
@@ -91,6 +92,7 @@ export const FEATURE_IDS = [
   'prompt.image',
   'prompt.audio',
   'prompt.embeddedContext',
+  'prompt.midRunInject',
   'auth.login',
   'auth.logout',
   'mcp.http',
@@ -120,6 +122,7 @@ const SOURCE_FIELD: Record<string, string> = {
   'prompt.image': 'agentCapabilities.promptCapabilities.image',
   'prompt.audio': 'agentCapabilities.promptCapabilities.audio',
   'prompt.embeddedContext': 'agentCapabilities.promptCapabilities.embeddedContext',
+  'prompt.midRunInject': 'agentCapabilities.promptCapabilities.midRunInject（预留：一期平台侧直推未实现）',
   'auth.login': 'authMethods',
   'auth.logout': 'agentCapabilities.auth.logout',
   'mcp.http': 'agentCapabilities.mcpCapabilities.http',
@@ -214,6 +217,8 @@ function declaredMapV1(input: NormalizeCapabilitiesInput): Record<string, Declar
     'prompt.image': { declared: promptCaps?.image === true },
     'prompt.audio': { declared: promptCaps?.audio === true },
     'prompt.embeddedContext': { declared: promptCaps?.embeddedContext === true },
+    // 预留能力位（一期恒 none/未声明）：原生运行中注入直推分支仅保留判定位
+    'prompt.midRunInject': { declared: false },
     'auth.login': { declared: authMethods.length > 0 },
     'auth.logout': { declared: isTruthyCapability(authCaps?.logout) },
     'mcp.http': { declared: mcpCaps?.http === true },
@@ -263,6 +268,8 @@ function declaredMapV2(input: NormalizeCapabilitiesInput): Record<string, Declar
     'prompt.image': { declared: promptCaps?.image === true },
     'prompt.audio': { declared: promptCaps?.audio === true },
     'prompt.embeddedContext': { declared: promptCaps?.embeddedContext === true },
+    // 预留能力位（一期恒 none/未声明）：原生运行中注入直推分支仅保留判定位
+    'prompt.midRunInject': { declared: false },
     'auth.login': { declared: authMethods.length > 0 },
     'auth.logout': { declared: isTruthyCapability(authCaps?.logout) },
     'mcp.http': { declared: mcpCaps?.http === true },
@@ -351,14 +358,14 @@ function buildSnapshot(
 }
 
 /**
- * 纯函数映射器：ACP v1 能力声明 → 25 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v1 能力声明 → 26 项 AgentCapabilitySnapshot。
  */
 export function extractV1Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(input, declaredMapV1(input));
 }
 
 /**
- * 纯函数映射器：ACP v2 能力声明 → 25 项 AgentCapabilitySnapshot。
+ * 纯函数映射器：ACP v2 能力声明 → 26 项 AgentCapabilitySnapshot。
  */
 export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return buildSnapshot(
@@ -368,7 +375,7 @@ export function extractV2Capabilities(input: NormalizeCapabilitiesInput): AgentC
 }
 
 /**
- * 归一化能力快照。输出固定 25 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
+ * 归一化能力快照。输出固定 26 项（FEATURE_IDS 顺序），与 Agent 是否广播无关。
  */
 export function normalizeCapabilities(input: NormalizeCapabilitiesInput): AgentCapabilitySnapshot {
   return input.protocolVersion === 2

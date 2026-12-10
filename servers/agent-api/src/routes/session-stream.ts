@@ -1,12 +1,9 @@
 import { Router, type Request, type Response } from 'express';
 import { User } from '../models/user.js';
-import { Session } from '../models/session.js';
 import { verifyToken } from '../services/auth.js';
-import {
-  resolveWorkspaceContext,
-  type AuthenticatedUser,
-} from '../middleware/auth.js';
-import { runWithWorkspace, type WorkspaceContext } from '../services/workspace-context.js';
+import { type AuthenticatedUser } from '../middleware/auth.js';
+import { runWithWorkspace } from '../services/workspace-context.js';
+import { resolveSessionWorkspace } from '../services/session-workspace.js';
 import { sessionSSEService } from '../services/session-sse.js';
 import { logger as rootLogger } from '../observability/logger.js';
 
@@ -39,39 +36,6 @@ async function authenticateExpressUser(req: Request): Promise<AuthenticatedUser 
       tenantId: user.tenantId ? user.tenantId.toString() : id,
       name: user.name ?? '',
     };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 会话所属工作区上下文（多租户二期）。
- *
- * SSE 由 EventSource 发起，**无法携带 `x-workspace-id` 请求头**，因此不能复用 GraphQL 的
- * 请求头解析；改为按会话归属反查工作区，再走与 GraphQL 完全一致的可访问性校验：
- * - 会话存在且归属工作区可访问 → 返回上下文（查询在 `runWithWorkspace` 内执行，插件按
- *   `workspaceId ∈ [当前, 租户全局]` 过滤，团队租户不会再退化成 `tenantId = userId`）；
- * - 会话不存在 / 工作区不可访问 / id 非法 → `null`（统一按 Session not found 处理，不泄露存在性）；
- * - 历史一期会话无 `workspaceId` → `undefined`（保持 `{userId}` 归属口径，行为不变）。
- */
-async function resolveSessionWorkspace(
-  sessionId: string,
-  user: AuthenticatedUser,
-): Promise<WorkspaceContext | null | undefined> {
-  let workspaceId: string | undefined;
-  try {
-    const session = await Session.findById(sessionId).select('workspaceId').lean();
-    if (!session) return null;
-    workspaceId = session.workspaceId ? String(session.workspaceId) : undefined;
-  } catch {
-    // 非法 ObjectId（CastError）等一律按不存在处理
-    return null;
-  }
-
-  if (!workspaceId) return undefined;
-
-  try {
-    return await resolveWorkspaceContext(user, workspaceId);
   } catch {
     return null;
   }
