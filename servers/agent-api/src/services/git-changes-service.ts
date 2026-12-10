@@ -6,8 +6,7 @@ import { sessionService } from './session.js';
 import { commitSettingsService, type ResolvedWorktreeCommitter } from './commit-settings-service.js';
 import { githubService, type SessionPullRequestFact } from './github.js';
 import { resolveWorkspaceDefaultBranch } from './workspace-default-branch.js';
-import { billingClient, InsufficientBalanceError } from './billing-client.js';
-import { llmApiService } from './llm-api.js';
+import { modelSummaryClient, ModelSummaryError } from './model-summary-client.js';
 import { config } from '../config/index.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
@@ -748,8 +747,7 @@ export class GitChangesService {
       session.currentModelId ||
       session.availableModels?.map((entry) => entry.id).find((id): id is string => Boolean(id)) ||
       null;
-    const baseUrl = config.cloudHostModelBaseUrl;
-    if (!model || !baseUrl || !session.tenantId) {
+    if (!model || !config.cloudHostModelBaseUrl || !session.tenantId) {
       throw new GitChangesError(ERROR_MESSAGES.MODEL_UNAVAILABLE, 'MODEL_UNAVAILABLE');
     }
 
@@ -828,23 +826,14 @@ export class GitChangesService {
       },
     ];
 
-    let created: Awaited<ReturnType<typeof billingClient.createSessionApiKey>> | null = null;
     try {
-      const tenantId = String(session.tenantId);
-      const account = await billingClient.getOrCreateAccount('tenant', tenantId);
-      created = await billingClient.createSessionApiKey({
-        accountId: account.id,
-        ownerType: 'tenant',
-        ownerId: tenantId,
-        name: `commit-msg:${sessionId}`.slice(0, 64),
+      const completion = await modelSummaryClient.generateText({
         sessionId,
-      });
-      const completion = await llmApiService.chatCompletion({
-        baseUrl,
-        apiKey: created.secret,
-        model,
+        tenantId: String(session.tenantId),
+        candidates: [model],
         messages,
         timeoutMs: AI_TIMEOUT_MS,
+        name: `commit-msg:${sessionId}`,
       });
       logger.info(
         {
@@ -861,22 +850,13 @@ export class GitChangesService {
         truncatedInput,
       };
     } catch (err) {
-      if (err instanceof InsufficientBalanceError || (err as { status?: number })?.status === 402) {
+      if (err instanceof ModelSummaryError && err.code === 'INSUFFICIENT_BALANCE') {
         throw new GitChangesError(ERROR_MESSAGES.INSUFFICIENT_BALANCE, 'INSUFFICIENT_BALANCE');
       }
       logger.warn({ err, sessionId }, 'generate commit message failed');
       throw new GitChangesError(ERROR_MESSAGES.MODEL_UNAVAILABLE, 'MODEL_UNAVAILABLE');
-    } finally {
-      if (created) {
-        try {
-          await billingClient.revokeApiKeyById(created.apiKey.id);
-        } catch {
-          // 即用即销：吊销失败不覆盖主流程结果（Key 仍会在 24h 后自然过期）
-        }
-      }
     }
   }
-
   // ---------------------------------------------------------------------------
   // 守卫与取数
   // ---------------------------------------------------------------------------

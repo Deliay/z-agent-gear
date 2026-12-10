@@ -134,6 +134,7 @@
 | `modelId` | `string` | 否 | 初始 LLM 模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `systemPrompt` | `SystemPrompt` | 否 | 系统提示词（canonical `{ mode: 'append', content: [{ type: 'text', text }] }`；仅 Agent 声明 `session.systemPrompt` 时携带） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
+| `context` | `{ handoffPack?: string }` | 否 | 跨 Harness 会话接力交接包（Issue #726）。agent-api 不预判能力位：agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执。非交接启动不携带 |
 
 **ProvidersSyncPayload 结构：**
 
@@ -216,6 +217,9 @@
 | `capabilities` | `AgentCapabilitySnapshot` | 否 | 能力快照（缺省 = 该 controller 版本未上报，服务端按旧行为处理） |
 | `providersInjected` | `boolean` | 否 | 是否经 `providers/*` 注入成功（缺省 = 未注入） |
 | `providerAccessMode` | `"protocol" \| "file-sync" \| "fallback"` | 否 | 会话模型接入方式终值 |
+| `contextDelivery` | `"system_prompt" \| "first_message" \| "failed"` | 否 | 交接上下文注入形态（additive；仅携带 `acp:start.context.handoffPack` 的交接启动返回，非交接启动不携带）。`system_prompt`=随 `session/new` 注入；`first_message`=降级为首条 prompt；`failed`=两种通道均失败（agent-api 回退待发队列补发） |
+
+> **结果键 `acp:start:{requestId}`（Issue #726，内部中转键）**：agent-api 在 `session:command.acp:start` 中携带 `requestId`，controller-api 在成功/失败/异常三路径写 Redis 结果键 `acp:start:{requestId}`（`EX 60`，JSON `{requestId,sessionId,success,contextDelivery,error}`，`contextDelivery` 缺省 `null`）。agent-api 轮询该键 **35×1s** 消费 `contextDelivery`；结果键缺失或 `success:false` 按启动失败清理，`success:true` 且 `contextDelivery` 为 `null`/`failed` 走待发队列补发。该键复用既有结果键模式（同 `git:*:{requestId}`），不新增 pub/sub 频道。
 
 **AgentCapabilitySnapshot 结构：**
 

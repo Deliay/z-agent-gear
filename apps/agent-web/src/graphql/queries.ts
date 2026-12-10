@@ -259,6 +259,7 @@ export const GET_SESSION = gql`
         updatedAt
       }
       forkedFromSessionId
+      handedOffFromSessionId
       systemPrompt
       promptCapabilities {
         image
@@ -280,6 +281,8 @@ export const GET_SESSION = gql`
       supportsAdditionalDirectories
       workflowInstanceId
       workflowNodeId
+      workgroupInstanceId
+      workgroupMemberId
       archived
       readOnlyReason
       ptyAvailable

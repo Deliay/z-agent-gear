@@ -65,6 +65,7 @@ import * as migration034SessionReviewTenantBackfill from './migrations/034-sessi
 import * as migration035SessionQueuedPrompts from './migrations/035-session-queued-prompts.js';
 import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
 import * as migration037PersonalAccessTokens from './migrations/037-personal-access-tokens.js';
+import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -258,6 +259,7 @@ async function start() {
       migration035SessionQueuedPrompts,
       migration036SessionCheckpoints,
       migration037PersonalAccessTokens,
+      migration038SessionHandoff,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

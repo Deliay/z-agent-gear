@@ -1329,6 +1329,22 @@ export type GlobalPermissionTimeoutAction =
   | 'cancel'
   | 'reject';
 
+export type HandoffContextStrategy =
+  | 'HYBRID'
+  | 'RECENT_TURNS'
+  | 'SUMMARY';
+
+export type HandoffSessionInput = {
+  customNote?: InputMaybe<Scalars['String']['input']>;
+  includeGitDiff?: InputMaybe<Scalars['Boolean']['input']>;
+  recentTurnsCount?: InputMaybe<Scalars['Int']['input']>;
+  sourceSessionId: Scalars['ID']['input'];
+  strategy?: InputMaybe<HandoffContextStrategy>;
+  targetAcpServerType: AcpServerType;
+  targetModeId?: InputMaybe<Scalars['ID']['input']>;
+  targetModelId?: InputMaybe<Scalars['ID']['input']>;
+};
+
 export type HarnessLoginAction =
   | 'cancel';
 
@@ -1695,6 +1711,7 @@ export type Mutation = {
   forkCloudStorage: CloudStorage;
   forkSession: ForkSessionPayload;
   generateSessionCommitMessage: GeneratedCommitMessage;
+  handoffSession: CreateSessionPayload;
   importHistorySessions: Array<ImportSessionResult>;
   initGitRepo: Scalars['Boolean']['output'];
   installCloudHostWorkload: CloudHostSetupOperation;
@@ -2201,6 +2218,11 @@ export type MutationForkSessionArgs = {
 export type MutationGenerateSessionCommitMessageArgs = {
   scope?: InputMaybe<GitDiffScope>;
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationHandoffSessionArgs = {
+  input: HandoffSessionInput;
 };
 
 
@@ -3458,6 +3480,7 @@ export type Session = {
   externalSessionId?: Maybe<Scalars['String']['output']>;
   features: Array<AgentFeatureSupport>;
   forkedFromSessionId?: Maybe<Scalars['ID']['output']>;
+  handedOffFromSessionId?: Maybe<Scalars['ID']['output']>;
   id: Scalars['ID']['output'];
   modelAccessMode?: Maybe<ModelAccessMode>;
   modes?: Maybe<Array<AgentMode>>;

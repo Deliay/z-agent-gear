@@ -41,6 +41,36 @@ vi.mock('../ResumeConfirmDialog', () => ({
   default: () => null,
 }));
 
+vi.mock('../HandoffSessionDialog', () => ({
+  default: ({
+    onHandoff,
+    onClose,
+    submitting,
+  }: {
+    onHandoff: (input: Record<string, unknown>) => Promise<void>;
+    onClose: () => void;
+    submitting?: boolean;
+  }) => (
+    <div data-testid="handoff-dialog-stub">
+      <button
+        type="button"
+        data-testid="handoff-stub-submit"
+        disabled={submitting}
+        onClick={() => {
+          void onHandoff({
+            sourceSessionId: 'session-1',
+            targetAcpServerType: 'codex',
+            strategy: 'HYBRID',
+            includeGitDiff: true,
+          }).then(onClose).catch(() => undefined);
+        }}
+      >
+        提交交接
+      </button>
+    </div>
+  ),
+}));
+
 const eventSources: MockEventSource[] = [];
 
 class MockEventSource {
@@ -304,7 +334,74 @@ describe('SessionView - 分叉与标题收敛（T-SXPW-SSE/TTL）', () => {
     render(<SessionView sessionId="session-1" />);
 
     expect(screen.queryByTestId('session-fork')).toBeNull();
+    expect(screen.queryByTestId('session-handoff')).toBeNull();
     fireEvent.click(screen.getByText('原始标题'));
     expect(screen.queryByTestId('session-title-input')).toBeNull();
+  });
+
+  it('T-HOFW4 交接成功跳转新会话并刷新首页聚合列表', async () => {
+    mockQueries(makeSession());
+    mockMutation.mockResolvedValue({ data: { handoffSession: { session: { id: 'handoff-session' } } } });
+    const onHandedOff = vi.fn();
+
+    render(<SessionView sessionId="session-1" onHandedOff={onHandedOff} />);
+
+    fireEvent.click(screen.getByTestId('session-handoff'));
+    expect(screen.getByTestId('handoff-dialog-stub')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('handoff-stub-submit'));
+
+    await waitFor(() => expect(onHandedOff).toHaveBeenCalledWith('handoff-session'));
+    expect(mockMutation).toHaveBeenCalledWith(expect.objectContaining({
+      variables: {
+        input: {
+          sourceSessionId: 'session-1',
+          targetAcpServerType: 'codex',
+          strategy: 'HYBRID',
+          includeGitDiff: true,
+        },
+      },
+      refetchQueries: expect.arrayContaining([{ query: HOME_OVERVIEW }, { query: GET_SESSIONS }]),
+    }));
+    expect(toast.success).toHaveBeenCalledWith('已交接到其他 Agent');
+  });
+
+  it('T-HOFW4 交接失败映射中文提示、不跳转且弹窗保留', async () => {
+    mockQueries(makeSession());
+    mockMutation.mockRejectedValue(new Error('HANDOFF_TARGET_UNAVAILABLE'));
+    const onHandedOff = vi.fn();
+
+    render(<SessionView sessionId="session-1" onHandedOff={onHandedOff} />);
+
+    fireEvent.click(screen.getByTestId('session-handoff'));
+    fireEvent.click(screen.getByTestId('handoff-stub-submit'));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('目标 Agent 当前不可用，请刷新后重试'));
+    expect(onHandedOff).not.toHaveBeenCalled();
+    expect(screen.getByTestId('handoff-dialog-stub')).toBeInTheDocument();
+  });
+
+  it('T-HOFW3 工作流节点会话与工作组角色会话隐藏交接入口', () => {
+    mockQueries(makeSession({ workflowInstanceId: 'wf-1' }));
+    const workflow = render(<SessionView sessionId="session-1" />);
+    expect(screen.queryByTestId('session-handoff')).toBeNull();
+    workflow.unmount();
+
+    mockQueries(makeSession({ workgroupInstanceId: 'wg-1' }));
+    render(<SessionView sessionId="session-1" />);
+    expect(screen.queryByTestId('session-handoff')).toBeNull();
+  });
+
+  it('T-HOFW3 接力徽章点击回跳源会话', () => {
+    mockQueries(makeSession({
+      handedOffFromSessionId: 'source-1',
+      title: '接力会话标题',
+    }));
+    const onOpenSession = vi.fn();
+
+    render(<SessionView sessionId="session-1" onOpenSession={onOpenSession} />);
+
+    fireEvent.click(screen.getByTestId('session-handed-off-from'));
+    expect(onOpenSession).toHaveBeenCalledWith('source-1');
   });
 });
