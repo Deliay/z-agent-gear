@@ -114,7 +114,7 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
     expect(items.map((item) => item.id)).toEqual([workspaceId]);
   });
 
-  it('API-MCP12 list_controllers：只返回授权工作区控制器，online 派生', async () => {
+  it('API-MCP12 list_controllers：只返回授权工作区控制器（另一工作区控制器排除），online 派生', async () => {
     const result = await client.callTool('list_controllers', { workspaceId });
     expect(result.isError).toBe(false);
     const items = (result.data as { items: Array<Record<string, unknown>> }).items;
@@ -122,7 +122,30 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
     expect(controller).toBeTruthy();
     expect(controller?.online).toBe(true);
     expect(controller?.workspaceId).toBe(workspaceId);
-  });
+
+    // 另一工作区控制器 B：虽同属当前用户，但不在 PAT allowlist 内，任何形态都不可见。
+    const team = await createTeamWorkspace(user.token, user.username, 'admin');
+    const teamFake = await createFakeController(user.token, {
+      hostname: 'cp-team-ctrl',
+      headers: { 'x-workspace-id': team.globalWorkspaceId },
+    });
+    try {
+      const all = await client.callTool('list_controllers');
+      expect(all.isError).toBe(false);
+      const allIds = (all.data as { items: Array<{ id: string }> }).items.map((item) => item.id);
+      expect(allIds).toContain(fake.controllerId);
+      expect(allIds).not.toContain(teamFake.controllerId);
+
+      const scoped = await client.callTool('list_controllers', {
+        workspaceId: team.globalWorkspaceId,
+      });
+      expect(scoped.isError).toBe(true);
+      expect(scoped.code).toBe('WORKSPACE_NOT_FOUND');
+      expect(scoped.message).toBe('workspace not found');
+    } finally {
+      teamFake.stop();
+    }
+  }, 60_000);
 
   it('API-MCP13 list_sessions：limit 生效、倒序、status 过滤', async () => {
     await createSessionViaGraphql(user.token, fake, projectWorkspaceId);
@@ -183,10 +206,19 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
     expect(result.message).toBe('workspace not found');
   });
 
-  it('API-MCP20 参数校验：limit 越界/非法 status → VALIDATION_ERROR', async () => {
-    for (const args of [{ limit: 101 }, { limit: 0 }, { status: 'bogus' }] as const) {
-      const result = await client.callTool('list_sessions', { workspaceId, ...args });
-      expect(result.isError).toBe(true);
+  it('API-MCP20 参数校验：limit 越界/非法 status/cursor → VALIDATION_ERROR', async () => {
+    const cases: Array<{ tool: string; args: Record<string, unknown> }> = [
+      { tool: 'list_sessions', args: { workspaceId, limit: 101 } },
+      { tool: 'list_sessions', args: { workspaceId, limit: 0 } },
+      { tool: 'list_sessions', args: { workspaceId, limit: -1 } },
+      { tool: 'list_sessions', args: { workspaceId, status: 'bogus' } },
+      { tool: 'list_sessions', args: { workspaceId, cursor: 'not-a-cursor' } },
+      { tool: 'list_workflows', args: { workspaceId, limit: 101 } },
+      { tool: 'get_session_summary', args: { sessionId: '' } },
+    ];
+    for (const item of cases) {
+      const result = await client.callTool(item.tool, item.args);
+      expect(result.isError, `${item.tool} ${JSON.stringify(item.args)}`).toBe(true);
       expect(result.code).toBe('VALIDATION_ERROR');
       expect(result.message).toBe('invalid parameters');
     }
@@ -389,13 +421,24 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
     }
   });
 
-  it('API-MCP25 消息边界：ended 会话 → SESSION_NOT_FOUND', async () => {
+  it('API-MCP25 消息边界：ended 会话 → SESSION_NOT_FOUND 且零消息写入', async () => {
     const sessionId = await createSessionViaGraphql(user.token, fake, projectWorkspaceId);
     await gql(CLOSE_SESSION, { id: sessionId }, user.token);
     await waitFor(async () => (await sessionStatus(user.token, sessionId)) === 'ended', 10_000, 'session ended');
+    const before = HAS_MONGO
+      ? await (await mongoDb())!
+          .collection('acpmessages')
+          .countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId) })
+      : null;
     const result = await client.callTool('send_session_message', { sessionId, text: 'hi' });
     expect(result.isError).toBe(true);
     expect(result.code).toBe('SESSION_NOT_FOUND');
+    if (HAS_MONGO) {
+      const after = await (await mongoDb())!
+        .collection('acpmessages')
+        .countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId) });
+      expect(after).toBe(before);
+    }
   }, 30_000);
 
   it('API-MCP27 工作流边界：配置不存在 → RESOURCE_NOT_FOUND；项目工作区不属于控制器 → WORKSPACE_NOT_FOUND', async () => {
