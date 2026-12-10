@@ -1,0 +1,420 @@
+import { NotificationOutbox } from '../../models/notification-outbox.js';
+import { sessionReviewModelRef, sessionInteractionModelRef, todoItemModelRef } from './reference-models.js';
+import { isQuietHoursActive, nextQuietHoursEnd } from './quiet-hours.js';
+import {
+  DELIVERY_REASONS,
+  INTERACTION_WINDOWS_MS,
+  LEASE_MS,
+  MAX_DELIVERY_ATTEMPTS,
+  RETRY_DELAYS_MS,
+  type DeliveryOutcome,
+} from './types.js';
+import type { NotificationCategory } from '../../models/notification-preferences.js';
+import type {
+  NotificationPreferencesView,
+} from './preferences-service.js';
+import type { NotificationEventEnvelope } from './types.js';
+import { logger as rootLogger } from '../../observability/logger.js';
+
+const log = rootLogger.child({ component: 'notification-worker' });
+
+export interface OutboxDeliveryDoc {
+  channel: 'WEB_PUSH' | 'WEBHOOK';
+  targetId: unknown;
+  status: 'PENDING' | 'DELIVERED' | 'FAILED' | 'SKIPPED' | 'DEAD_LETTER';
+  attempts: number;
+  nextRetryAt?: Date | null;
+  lastError?: string | null;
+  deliveredAt?: Date | null;
+}
+
+export interface OutboxDoc {
+  _id: unknown;
+  tenantId: unknown;
+  userId: unknown;
+  workspaceId?: unknown;
+  category: NotificationCategory;
+  payload: NotificationEventEnvelope;
+  status: 'PENDING' | 'DELIVERED' | 'DEAD_LETTER';
+  attempts: number;
+  nextRetryAt: Date | null;
+  deliveries: OutboxDeliveryDoc[];
+  claimedAt?: Date | null;
+  claimedBy?: string | null;
+  save?: () => Promise<unknown>;
+}
+
+export interface ChannelTarget {
+  _id?: unknown;
+  [key: string]: unknown;
+}
+
+export interface NotificationDispatchDeps {
+  preferences: NotificationPreferencesView;
+  subscriptions: ChannelTarget[];
+  webhooks: ChannelTarget[];
+  webActive: boolean;
+  sendPush: (envelope: NotificationEventEnvelope, subscription: ChannelTarget) => Promise<DeliveryOutcome>;
+  sendWebhook: (envelope: NotificationEventEnvelope, endpoint: ChannelTarget) => Promise<DeliveryOutcome>;
+  now?: Date;
+}
+
+type ReferenceState =
+  | { state: 'ok' }
+  | { state: 'resolved'; reason: string };
+
+function referenceKey(id: unknown): string | null {
+  return id === null || id === undefined ? null : String(id);
+}
+
+/**
+ * 消解判定（投递前复查）：对应 Todo 已响应 / Interaction 非 PENDING / Review 非 PENDING / 引用已删除。
+ * 引用文档删除与已消解都视为「无需再打扰」。
+ */
+export async function resolveReferenceState(envelope: NotificationEventEnvelope): Promise<ReferenceState> {
+  const reviewId = referenceKey(envelope.data?.reviewId);
+  if (reviewId) {
+    const review = await sessionReviewModelRef().findById(reviewId).lean().catch(() => null);
+    if (!review) return { state: 'resolved', reason: DELIVERY_REASONS.referenceGone };
+    if ((review as { status?: string }).status !== 'PENDING') {
+      return { state: 'resolved', reason: DELIVERY_REASONS.notPending };
+    }
+    return { state: 'ok' };
+  }
+
+  const todoId = referenceKey(envelope.data?.todoId);
+  if (todoId) {
+    const todo = await todoItemModelRef().findById(todoId).lean().catch(() => null);
+    if (!todo) return { state: 'resolved', reason: DELIVERY_REASONS.referenceGone };
+    if ((todo as { resolution?: unknown }).resolution) {
+      return { state: 'resolved', reason: DELIVERY_REASONS.resolved };
+    }
+  }
+
+  const interactionId = referenceKey(envelope.data?.interactionId);
+  if (interactionId) {
+    const interaction = await sessionInteractionModelRef()
+      .findOne({ interactionId })
+      .lean()
+      .catch(() => null);
+    if (interaction && (interaction as { status?: string }).status !== 'PENDING') {
+      return { state: 'resolved', reason: DELIVERY_REASONS.notPending };
+    }
+  }
+
+  return { state: 'ok' };
+}
+
+function isTerminal(delivery: OutboxDeliveryDoc): boolean {
+  return delivery.status === 'DELIVERED' || delivery.status === 'SKIPPED' || delivery.status === 'DEAD_LETTER';
+}
+
+export function nextDueAt(deliveries: OutboxDeliveryDoc[]): Date | null {
+  const due = deliveries
+    .filter((delivery) => delivery.status === 'PENDING' || delivery.status === 'FAILED')
+    .map((delivery) => (delivery.nextRetryAt ? new Date(delivery.nextRetryAt).getTime() : Number.POSITIVE_INFINITY));
+  if (due.length === 0) return null;
+  const min = Math.min(...due);
+  return Number.isFinite(min) ? new Date(min) : new Date();
+}
+
+function withinEventWindow(envelope: NotificationEventEnvelope, now: Date): boolean {
+  const occurredAt = Date.parse(envelope.occurredAt);
+  if (!Number.isFinite(occurredAt)) return true;
+  const window = INTERACTION_WINDOWS_MS[envelope.category] ?? 5 * 60 * 1000;
+  return now.getTime() - occurredAt <= window;
+}
+
+/**
+ * 通知出站调度服务：认领租约、首次扇出、派发时刻过滤、退避重试 / 死信、聚合状态收敛。
+ *
+ * 多副本安全：`claimDue` 用 `findOneAndUpdate` 抢占 `claimedAt/claimedBy`（LEASE_MS 超时可重认领）；
+ * 幂等：`eventId` 唯一索引 + delivery 终态收敛（已终态永不二次发送）。
+ */
+export class NotificationOutboxService {
+  /** 认领到期事件单（多副本安全） */
+  async claimDue(now: Date, limit: number, workerId: string): Promise<OutboxDoc[]> {
+    const claimed: OutboxDoc[] = [];
+    const leaseExpiry = new Date(now.getTime() - LEASE_MS);
+    for (let index = 0; index < limit; index += 1) {
+      const doc = (await NotificationOutbox.findOneAndUpdate(
+        {
+          status: 'PENDING',
+          nextRetryAt: { $lte: now },
+          $or: [{ claimedAt: null }, { claimedAt: { $lt: leaseExpiry } }],
+        },
+        { $set: { claimedAt: now, claimedBy: workerId } },
+        { new: true, sort: { nextRetryAt: 1 } },
+      ).lean()) as OutboxDoc | null;
+      if (!doc) break;
+      claimed.push(doc);
+    }
+    return claimed;
+  }
+
+  /** 首次扇出：每个「渠道 × 目标」一条 delivery（已存在则不重复生成） */
+  async planDeliveries(outbox: OutboxDoc, deps: NotificationDispatchDeps): Promise<OutboxDeliveryDoc[]> {
+    const now = deps.now ?? new Date();
+    const envelope = outbox.payload;
+    const categoryEnabled = deps.preferences.categories.find(
+      (entry) => entry.category === envelope.category,
+    )?.enabled !== false;
+
+    const reference = categoryEnabled ? await resolveReferenceState(envelope) : { state: 'ok' as const };
+    const quietActive = isQuietHoursActive(deps.preferences.quietHours, now);
+    const quietEnd = quietActive ? nextQuietHoursEnd(deps.preferences.quietHours, now) : null;
+    const suppression = deps.preferences.webActiveSuppression;
+
+    const deliveries: OutboxDeliveryDoc[] = [];
+
+    for (const subscription of deps.subscriptions) {
+      const delivery: OutboxDeliveryDoc = {
+        channel: 'WEB_PUSH',
+        targetId: subscription._id,
+        status: 'PENDING',
+        attempts: 0,
+        nextRetryAt: now,
+      };
+      if (!categoryEnabled) {
+        delivery.status = 'SKIPPED';
+        delivery.lastError = DELIVERY_REASONS.preferenceOff;
+      } else if (reference.state === 'resolved') {
+        delivery.status = 'SKIPPED';
+        delivery.lastError = reference.reason;
+      } else if (quietActive && quietEnd) {
+        if (!withinEventWindow(envelope, now)) {
+          delivery.status = 'SKIPPED';
+          delivery.lastError = DELIVERY_REASONS.quietHoursExpired;
+        } else {
+          delivery.nextRetryAt = quietEnd;
+        }
+      } else if (deps.webActive) {
+        if (suppression.mode === 'SUPPRESS') {
+          delivery.status = 'SKIPPED';
+          delivery.lastError = DELIVERY_REASONS.webActive;
+        } else if (suppression.mode === 'DELAY') {
+          delivery.nextRetryAt = new Date(now.getTime() + suppression.delaySeconds * 1000);
+        }
+      }
+      deliveries.push(delivery);
+    }
+
+    for (const webhook of deps.webhooks) {
+      const subscribed = Array.isArray(webhook.eventCategories)
+        ? (webhook.eventCategories as string[])
+        : [];
+      // 端点未订阅该类别：不生成 delivery（不是「跳过」，而是本就无投递义务）
+      if (subscribed.length > 0 && !subscribed.includes(envelope.category)) continue;
+      const delivery: OutboxDeliveryDoc = {
+        channel: 'WEBHOOK',
+        targetId: webhook._id,
+        status: 'PENDING',
+        attempts: 0,
+        nextRetryAt: now,
+      };
+      if (!categoryEnabled) {
+        delivery.status = 'SKIPPED';
+        delivery.lastError = DELIVERY_REASONS.preferenceOff;
+      }
+      // 免打扰 / 在线抑制不作用于 Webhook（系统集成通道）
+      deliveries.push(delivery);
+    }
+
+    return deliveries;
+  }
+
+  /** 处理一张已认领事件单（扇出 + 逐 delivery 投递 + 收敛 + 释放租约） */
+  async processOutbox(outbox: OutboxDoc, deps: NotificationDispatchDeps): Promise<void> {
+    const now = deps.now ?? new Date();
+    if (!outbox.deliveries || outbox.deliveries.length === 0) {
+      outbox.deliveries = await this.planDeliveries(outbox, deps);
+    }
+
+    if (outbox.deliveries.length === 0) {
+      // 无任何渠道目标：无事可做，直接收敛
+      outbox.status = 'DELIVERED';
+      outbox.attempts = 0;
+      outbox.nextRetryAt = null;
+      await this.persist(outbox);
+      return;
+    }
+
+    for (const delivery of outbox.deliveries) {
+      if (delivery.status !== 'PENDING' && delivery.status !== 'FAILED') continue;
+      const dueAt = delivery.nextRetryAt ? new Date(delivery.nextRetryAt).getTime() : 0;
+      if (dueAt > now.getTime()) continue;
+
+      const target = this.findTarget(delivery, deps);
+      if (!target) {
+        delivery.status = 'SKIPPED';
+        delivery.lastError =
+          delivery.channel === 'WEB_PUSH'
+            ? DELIVERY_REASONS.subscriptionGone
+            : DELIVERY_REASONS.endpointGone;
+        continue;
+      }
+
+      // 派发时刻复查（偏好即时生效；消解 / 免打扰 / 在线抑制在顺延后可能变化）
+      const gate = await this.evaluatePushGate(outbox, delivery, deps, now);
+      if (gate.kind === 'skip') {
+        delivery.status = 'SKIPPED';
+        delivery.lastError = gate.reason;
+        continue;
+      }
+      if (gate.kind === 'defer') {
+        delivery.status = 'PENDING';
+        delivery.nextRetryAt = gate.at;
+        continue;
+      }
+
+      const outcome =
+        delivery.channel === 'WEB_PUSH'
+          ? await deps.sendPush(outbox.payload, target)
+          : await deps.sendWebhook(outbox.payload, target);
+      this.applyOutcome(outbox, delivery, outcome, now);
+    }
+
+    this.converge(outbox);
+    await this.persist(outbox);
+  }
+
+  private async evaluatePushGate(
+    outbox: OutboxDoc,
+    delivery: OutboxDeliveryDoc,
+    deps: NotificationDispatchDeps,
+    now: Date,
+  ): Promise<{ kind: 'send' } | { kind: 'skip'; reason: string } | { kind: 'defer'; at: Date }> {
+    const categoryEnabled = deps.preferences.categories.find(
+      (entry) => entry.category === outbox.category,
+    )?.enabled !== false;
+    // 事件开关作用面为全渠道（API-NT22）；Webhook 不受免打扰 / 在线抑制影响。
+    if (!categoryEnabled) return { kind: 'skip', reason: DELIVERY_REASONS.preferenceOff };
+    if (delivery.channel === 'WEBHOOK') return { kind: 'send' };
+
+    const reference = await resolveReferenceState(outbox.payload);
+    if (reference.state === 'resolved') return { kind: 'skip', reason: reference.reason };
+
+    if (isQuietHoursActive(deps.preferences.quietHours, now)) {
+      if (!withinEventWindow(outbox.payload, now)) {
+        return { kind: 'skip', reason: DELIVERY_REASONS.quietHoursExpired };
+      }
+      return { kind: 'defer', at: nextQuietHoursEnd(deps.preferences.quietHours, now) };
+    }
+
+    if (deps.webActive) {
+      const suppression = deps.preferences.webActiveSuppression;
+      if (suppression.mode === 'SUPPRESS') {
+        return { kind: 'skip', reason: DELIVERY_REASONS.webActive };
+      }
+      if (suppression.mode === 'DELAY') {
+        // 延迟窗口已过（上一轮已顺延）→ 放行；否则继续顺延
+        const scheduled = delivery.nextRetryAt ? new Date(delivery.nextRetryAt) : null;
+        if (scheduled && scheduled.getTime() <= now.getTime()) {
+          return { kind: 'send' };
+        }
+        return { kind: 'defer', at: new Date(now.getTime() + suppression.delaySeconds * 1000) };
+      }
+    }
+
+    return { kind: 'send' };
+  }
+
+  private applyOutcome(
+    outbox: OutboxDoc,
+    delivery: OutboxDeliveryDoc,
+    outcome: DeliveryOutcome,
+    now: Date,
+  ): void {
+    delivery.attempts = (delivery.attempts ?? 0) + 1;
+    if (outcome.status === 'DELIVERED') {
+      delivery.status = 'DELIVERED';
+      delivery.deliveredAt = now;
+      delivery.nextRetryAt = null;
+      delivery.lastError = null;
+      return;
+    }
+    if (outcome.status === 'SKIPPED') {
+      delivery.status = 'SKIPPED';
+      delivery.lastError = outcome.reason;
+      delivery.nextRetryAt = null;
+      log.debug(
+        { eventId: outbox.payload.eventId, channel: delivery.channel, reason: outcome.reason },
+        'notification delivery skipped',
+      );
+      return;
+    }
+
+    // FAILED：第 4 次失败进入死信；nextRetryAt 同步按退避表排布（终态不再消费）
+    delivery.lastError = outcome.error;
+    const delay = RETRY_DELAYS_MS[Math.min(delivery.attempts - 1, RETRY_DELAYS_MS.length - 1)];
+    delivery.nextRetryAt = new Date(now.getTime() + delay);
+    if (delivery.attempts >= MAX_DELIVERY_ATTEMPTS) {
+      delivery.status = 'DEAD_LETTER';
+      log.error(
+        { eventId: outbox.payload.eventId, channel: delivery.channel, attempts: delivery.attempts },
+        'notification delivery dead-lettered',
+      );
+    } else {
+      delivery.status = 'FAILED';
+    }
+  }
+
+  private findTarget(delivery: OutboxDeliveryDoc, deps: NotificationDispatchDeps): ChannelTarget | null {
+    const targetId = referenceKey(delivery.targetId);
+    if (!targetId) return null;
+    const pool = delivery.channel === 'WEB_PUSH' ? deps.subscriptions : deps.webhooks;
+    return pool.find((candidate) => referenceKey(candidate._id) === targetId) ?? null;
+  }
+
+  /** 聚合状态收敛：全部终态 → DELIVERED / DEAD_LETTER；否则保持 PENDING 并排下一次 */
+  converge(outbox: OutboxDoc): void {
+    if (outbox.deliveries.every(isTerminal)) {
+      outbox.status = outbox.deliveries.some((delivery) => delivery.status === 'DEAD_LETTER')
+        ? 'DEAD_LETTER'
+        : 'DELIVERED';
+      outbox.nextRetryAt = null;
+    } else {
+      outbox.status = 'PENDING';
+      outbox.nextRetryAt = nextDueAt(outbox.deliveries) ?? new Date();
+    }
+    outbox.claimedAt = null;
+    outbox.claimedBy = null;
+  }
+
+  async settleDelivery(
+    outbox: OutboxDoc,
+    targetId: unknown,
+    outcome: DeliveryOutcome,
+    now: Date = new Date(),
+  ): Promise<void> {
+    const delivery = outbox.deliveries.find(
+      (entry) => referenceKey(entry.targetId) === referenceKey(targetId),
+    );
+    if (!delivery) return;
+    this.applyOutcome(outbox, delivery, outcome, now);
+    this.converge(outbox);
+    await this.persist(outbox);
+  }
+
+  private async persist(outbox: OutboxDoc): Promise<void> {
+    if (typeof outbox.save === 'function') {
+      await outbox.save();
+      return;
+    }
+    await NotificationOutbox.updateOne(
+      { _id: outbox._id },
+      {
+        $set: {
+          deliveries: outbox.deliveries,
+          status: outbox.status,
+          attempts: outbox.attempts,
+          nextRetryAt: outbox.nextRetryAt,
+          claimedAt: outbox.claimedAt ?? null,
+          claimedBy: outbox.claimedBy ?? null,
+        },
+      },
+    );
+  }
+}
+
+export const notificationOutboxService = new NotificationOutboxService();

@@ -71,6 +71,11 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   { collection: 'workgroupmembers', model: 'WorkgroupMember' },
   { collection: 'workgroupmessages', model: 'WorkgroupMessage' },
   { collection: 'workgroupmessagereads', model: 'WorkgroupMessageRead' },
+  // D0-渠道集成（#723）：四集合注册；存量回填为 no-op（新集合创建即写 tenantId）
+  { collection: 'notificationoutbox', model: 'NotificationOutbox' },
+  { collection: 'notificationpreferences', model: 'NotificationPreferences' },
+  { collection: 'pushsubscriptions', model: 'PushSubscription' },
+  { collection: 'webhookendpoints', model: 'WebhookEndpoint' },
 ];
 
 /**

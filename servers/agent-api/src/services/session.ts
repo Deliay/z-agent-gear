@@ -110,6 +110,8 @@ export interface SessionStatusEvent {
   status: string;
   promptCompleted?: boolean;
   requiresAction?: boolean;
+  /** 会话内单调状态迁移序号（controller-api 源头下发）；旧信封缺失 */
+  statusSeq?: number;
   /** 会话意外结束的错误码（CONTROLLER_OFFLINE / ACP_RESUME_FAILED 等） */
   error?: string;
 }

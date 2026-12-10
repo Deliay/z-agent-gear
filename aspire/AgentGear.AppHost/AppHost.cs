@@ -144,6 +144,13 @@ var adminFrontendUrl = builder.AddParameter("admin-frontend-url", value: "http:/
 var agentApiPublicUrl = builder.AddParameter("agent-api-public-url", value: "http://localhost:10001");
 // ACP providers/* 平台级灰度/一键止损开关（缺省 false，API 测试环境可覆盖为 true）
 var acpProvidersSyncEnabled = builder.AddParameter("acp-providers-sync-enabled", value: "false");
+// Web Push VAPID（缺省空串 → 推送降级）与 Webhook SSRF 精确 host:port 白名单（仅非生产生效）
+var vapidPublicKey = builder.AddParameter("vapid-public-key", value: "");
+var vapidPrivateKey = builder.AddParameter("vapid-private-key", secret: true, value: "");
+var vapidSubject = builder.AddParameter("vapid-subject", value: "mailto:notifications@localhost");
+var webhookSsrfAllowlist = builder.AddParameter(
+    "webhook-ssrf-allowlist",
+    value: "127.0.0.1:18080,127.0.0.1:18081");
 
 var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/index.ts")
     .WithPnpm()
@@ -163,6 +170,10 @@ var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/i
     // 第三方登录：OIDC client secret 解密密钥（与 admin-api 同一来源）与后台 302 目标
     .WithEnvironment("CREDENTIAL_ENCRYPTION_KEY", credentialEncryptionKey)
     .WithEnvironment("ADMIN_FRONTEND_URL", adminFrontendUrl)
+    .WithEnvironment("VAPID_PUBLIC_KEY", vapidPublicKey)
+    .WithEnvironment("VAPID_PRIVATE_KEY", vapidPrivateKey)
+    .WithEnvironment("VAPID_SUBJECT", vapidSubject)
+    .WithEnvironment("WEBHOOK_SSRF_ALLOWLIST", webhookSsrfAllowlist)
     .WithReference(mongodb)
     .WithReference(redis)
     .WithExternalHttpEndpoints()

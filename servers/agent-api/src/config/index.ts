@@ -39,6 +39,12 @@ export const config = {
   githubTokenEncryptionKey: process.env.GITHUB_TOKEN_ENCRYPTION_KEY || '0000000000000000000000000000000000000000000000000000000000000000',
   // GitHub API base（测试指向本地 mock；默认官方 API）
   githubApiBaseUrl: process.env.GITHUB_API_BASE || 'https://api.github.com',
+  // Web Push VAPID（缺省空串 → 推送能力降级：PushStatus.vapidPublicKey=null，前端禁用开关）
+  vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
+  vapidPrivateKey: process.env.VAPID_PRIVATE_KEY || '',
+  vapidSubject: process.env.VAPID_SUBJECT || 'mailto:notifications@localhost',
+  // Webhook SSRF 精确 host:port 放行白名单（仅非生产生效；本地/CI fake 接收方 18080/18081）
+  webhookSsrfAllowlist: process.env.WEBHOOK_SSRF_ALLOWLIST || '',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
   // agent-api 对外基地址：拼 OAuth redirect_uri 的唯一事实源（`{PUBLIC_BASE_URL}/api/auth/oauth/callback`）。
   // 缺省 dev 回退 `http://localhost:10001`（与 AppHost dev 端口一致）。

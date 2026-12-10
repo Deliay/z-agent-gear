@@ -2,6 +2,7 @@ import type { Response } from 'express';
 import { getRedisClient } from '../middleware/redis.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { sessionService } from './session.js';
+import { presenceService } from './notification/presence-service.js';
 
 interface SSEConnection {
   res: Response;
@@ -331,6 +332,8 @@ export class SessionSSEService {
       userId,
       heartbeat: setInterval(() => {
         res.write(`data: ${JSON.stringify({ type: 'heartbeat' })}\n\n`);
+        // 心跳续约 SSE 活跃键（多副本抑制判定输入）
+        void presenceService.renewSse(userId);
       }, 30000),
     };
 
@@ -340,13 +343,17 @@ export class SessionSSEService {
       userConnections.set(userId, set);
     }
     set.add(connection);
+    void presenceService.markSseActive(userId);
 
     res.on('close', () => {
       clearInterval(connection.heartbeat);
       const current = userConnections.get(userId);
       if (!current) return;
       current.delete(connection);
-      if (current.size === 0) userConnections.delete(userId);
+      if (current.size === 0) {
+        userConnections.delete(userId);
+        void presenceService.clearSse(userId);
+      }
     });
   }
 

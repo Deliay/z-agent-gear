@@ -31,12 +31,25 @@ vi.mock('../models/workspace.js', () => ({
   },
 }));
 
+vi.mock('./notification/event-publisher.js', () => ({
+  notificationEventPublisher: {
+    enqueueTodoCreated: vi.fn(),
+    enqueueReviewRequested: vi.fn(),
+  },
+}));
+
+vi.mock('./notification/session-scope.js', () => ({
+  resolveSessionScope: vi.fn(),
+}));
+
 import { TodoService } from './todo-service.js';
 import { runWithWorkspace } from './workspace-context.js';
 import { TodoItem } from '../models/todo-item.js';
 import { Session } from '../models/session.js';
 import { User } from '../models/user.js';
 import { Workspace } from '../models/workspace.js';
+import { notificationEventPublisher } from './notification/event-publisher.js';
+import { resolveSessionScope } from './notification/session-scope.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -76,6 +89,12 @@ describe('TodoService', () => {
     vi.mocked(Workspace.findById).mockReturnValue({
       select: () => ({ lean: vi.fn().mockResolvedValue(null) }),
     } as never);
+    vi.mocked(resolveSessionScope).mockResolvedValue({
+      tenantId: null,
+      workspaceId: null,
+      title: null,
+      userId: null,
+    });
     service = new TodoService();
   });
 
@@ -914,6 +933,60 @@ describe('TodoService - elicitation resolution', () => {
       await expect(service.markHarnessLoginResolved('hl-1', 'cancelled', { userId: '' })).resolves.toBe(0);
       await expect(service.markHarnessLoginResolved('', 'cancelled', { userId: 'user-1' })).resolves.toBe(0);
       expect(TodoItem.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notification 入站（T-NTS1a）', () => {
+    it('权限待办落库后调用 enqueueTodoCreated（scope 来自会话）', async () => {
+      const mockTodo = mockTodoDoc();
+      vi.mocked(TodoItem.create).mockResolvedValue(mockTodo as never);
+      vi.mocked(Session.findById).mockReturnValue({
+        select: () => ({ lean: vi.fn().mockResolvedValue({ workspaceId: 'ws-1' }) }),
+      } as never);
+      vi.mocked(Workspace.findById).mockReturnValue({
+        select: () => ({ lean: vi.fn().mockResolvedValue({ tenantId: 'tenant-1' }) }),
+      } as never);
+      vi.mocked(resolveSessionScope).mockResolvedValue({
+        tenantId: 'tenant-1',
+        workspaceId: 'ws-1',
+        title: '修复登录缺陷',
+        userId: 'user-1',
+      });
+
+      await service.createPermissionTodo({
+        requestId: 'req-1',
+        controllerId: 'ctrl-1',
+        sessionId: '507f1f77bcf86cd799439011',
+        userId: 'user-1',
+        toolCall: { toolCallId: 'tc-1' },
+        options: [],
+      });
+
+      expect(notificationEventPublisher.enqueueTodoCreated).toHaveBeenCalledWith(
+        mockTodo,
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          workspaceId: 'ws-1',
+          sessionTitle: '修复登录缺陷',
+        }),
+      );
+    });
+
+    it('入站异常不影响待办创建返回（旁路不变量）', async () => {
+      const mockTodo = mockTodoDoc();
+      vi.mocked(TodoItem.create).mockResolvedValue(mockTodo as never);
+      vi.mocked(notificationEventPublisher.enqueueTodoCreated).mockRejectedValueOnce(new Error('down'));
+
+      await expect(
+        service.createPermissionTodo({
+          requestId: 'req-1',
+          controllerId: 'ctrl-1',
+          sessionId: 'sess-1',
+          userId: 'user-1',
+          toolCall: { toolCallId: 'tc-1' },
+          options: [],
+        }),
+      ).resolves.toBe(mockTodo);
     });
   });
 });

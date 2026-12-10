@@ -64,6 +64,7 @@ import * as migration033WorkgroupWorktreeBackfill from './migrations/033-workgro
 import * as migration034SessionReviewTenantBackfill from './migrations/034-session-review-tenant-backfill.js';
 import * as migration035SessionQueuedPrompts from './migrations/035-session-queued-prompts.js';
 import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
+import * as migration037NotificationCollections from './migrations/037-notification-collections.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './services/workspace-context.js';
@@ -79,6 +80,7 @@ import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.
 import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
+import { notificationWorker } from './services/notification/worker.js';
 import { sessionService } from './services/session.js';
 import { sessionReviewService } from './services/session-review-service.js';
 import { workflowOrchestrator } from './services/workflow/orchestrator.js';
@@ -250,6 +252,7 @@ async function start() {
       migration034SessionReviewTenantBackfill,
       migration035SessionQueuedPrompts,
       migration036SessionCheckpoints,
+      migration037NotificationCollections,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -331,6 +334,12 @@ async function start() {
     // Workflow session lifecycle events (removed / prompt-completed idling)
     sessionLifecycleSubscriber.start();
     logger.info({ component: 'session-lifecycle-subscriber' }, 'session lifecycle subscriber started');
+
+    // 统一通知底座：Redis Stream 唤醒 + 30s Mongo 兜底扫描（认领租约，多副本安全）
+    void notificationWorker.start().catch((err: unknown) => {
+      logger.error({ err }, 'notification worker start failed');
+    });
+    logger.info({ component: 'notification-worker' }, 'notification worker started');
 
     // Review 自动取消（T-SR5）：会话 close/ended/removed 收敛其 PENDING Review（session_closed）
     sessionService.onSessionStatus((event) => {
