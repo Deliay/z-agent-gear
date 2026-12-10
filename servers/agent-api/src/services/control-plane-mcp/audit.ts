@@ -32,31 +32,24 @@ function fields(
   };
 }
 
-/** 工具调用结果审计：成功 info；限流/越权 warn；其余异常 error。 */
+/** 工具调用结果审计：成功 info；限流/越权 warn；其余异常 error（INTERNAL_ERROR 带 err）。 */
 export function auditToolResult(
   auth: ControlPlaneAuth,
   toolName: string,
   result: ToolAuditFields['result'],
   durationMs: number,
-  workspaceId?: string,
+  opts: { workspaceId?: string; err?: unknown } = {},
 ): void {
-  const payload = fields(auth, toolName, result, durationMs, workspaceId);
+  const payload = fields(auth, toolName, result, durationMs, opts.workspaceId);
   if (result === 'ok') {
     logger.info(payload, 'control-plane tool call');
     return;
   }
-  if (
-    result === 'SCOPE_DENIED' ||
-    result === 'WORKSPACE_NOT_FOUND' ||
-    result === 'READ_ONLY_WORKSPACE' ||
-    result === 'SESSION_NOT_FOUND' ||
-    result === 'RESOURCE_NOT_FOUND' ||
-    result === 'VALIDATION_ERROR'
-  ) {
+  if (result !== 'INTERNAL_ERROR') {
     logger.warn(payload, 'control-plane tool call rejected');
     return;
   }
-  logger.error(payload, 'control-plane tool call failed');
+  logger.error({ ...payload, ...(opts.err !== undefined ? { err: opts.err } : {}) }, 'control-plane tool call failed');
 }
 
 /** 鉴权失败审计（不含令牌原文/哈希）。 */

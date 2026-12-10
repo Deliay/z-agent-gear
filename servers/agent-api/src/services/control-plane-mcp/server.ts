@@ -23,6 +23,13 @@ interface SessionEntry {
   transport: StreamableHTTPServerTransport;
   auth: ControlPlaneAuth;
   lastActiveAt: number;
+  close: () => Promise<void>;
+}
+
+/** 可测试的会话生命周期条目（real transport 与测试 fake 共用）。 */
+export interface SessionLifecycleEntry {
+  lastActiveAt: number;
+  close?: () => void | Promise<void>;
 }
 
 /**
@@ -41,34 +48,58 @@ function ensureSweeper(): void {
   sweeper.unref?.();
 }
 
-/** 清理空闲超时会话（返回清理数量，供测试断言）。 */
-export function cleanupExpiredSessions(now: number = Date.now()): number {
+function removeEntry(registry: Map<string, SessionLifecycleEntry>, sessionId: string): void {
+  const entry = registry.get(sessionId);
+  registry.delete(sessionId);
+  void Promise.resolve(entry?.close?.()).catch(() => undefined);
+}
+
+/** 清理空闲超时会话（纯函数，可注入 registry/now；返回清理数量）。 */
+export function cleanupExpiredFrom(
+  registry: Map<string, SessionLifecycleEntry>,
+  now: number = Date.now(),
+  ttlMs: number = SESSION_IDLE_TTL_MS,
+): number {
   let removed = 0;
-  for (const [sessionId, entry] of sessions) {
-    if (now - entry.lastActiveAt > SESSION_IDLE_TTL_MS) {
-      sessions.delete(sessionId);
-      void entry.transport.close().catch(() => undefined);
+  for (const [sessionId, entry] of registry) {
+    if (now - entry.lastActiveAt > ttlMs) {
+      removeEntry(registry, sessionId);
       removed += 1;
     }
   }
   return removed;
 }
 
-function evictOldestIfNeeded(): void {
-  while (sessions.size >= SESSION_MAX) {
+/** 清理空闲超时会话（默认进程内会话表）。 */
+export function cleanupExpiredSessions(now: number = Date.now()): number {
+  return cleanupExpiredFrom(sessions, now);
+}
+
+/**
+ * 上限淘汰（纯函数）：`size > max` 时循环淘汰最旧 `lastActiveAt`。
+ *
+ * 注意条件必须是 `>`：插入后调用时 `size === max` 是合法上限（500），
+ * 用 `>=` 会实际只保留 499。
+ */
+export function evictOverflowSessions(
+  registry: Map<string, SessionLifecycleEntry>,
+  max: number = SESSION_MAX,
+): number {
+  let removed = 0;
+  while (registry.size > max) {
     let oldestId: string | null = null;
     let oldestAt = Number.POSITIVE_INFINITY;
-    for (const [sessionId, entry] of sessions) {
+    for (const [sessionId, entry] of registry) {
       if (entry.lastActiveAt < oldestAt) {
         oldestAt = entry.lastActiveAt;
         oldestId = sessionId;
       }
     }
-    if (!oldestId) return;
-    const entry = sessions.get(oldestId);
-    sessions.delete(oldestId);
-    void entry?.transport.close().catch(() => undefined);
+    if (!oldestId) break;
+    removeEntry(registry, oldestId);
+    removed += 1;
   }
+  return removed;
 }
 
 /** 注册 10 个工具（schema 与 contracts/control-plane-mcp.md 一致）。 */
@@ -102,17 +133,23 @@ export async function createSessionTransport(
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (sessionId) => {
-      sessions.set(sessionId, { server, transport, auth, lastActiveAt: Date.now() });
-      evictOldestIfNeeded();
+      sessions.set(sessionId, {
+        server,
+        transport,
+        auth,
+        lastActiveAt: Date.now(),
+        close: () => transport.close(),
+      });
+      evictOverflowSessions(sessions);
       ensureSweeper();
       logger.info({ patId: auth.patId, sessionId }, 'control-plane session initialized');
     },
     onsessionclosed: (sessionId) => {
-      sessions.delete(sessionId);
+      removeEntry(sessions, sessionId);
     },
   });
   transport.onclose = () => {
-    if (transport.sessionId) sessions.delete(transport.sessionId);
+    if (transport.sessionId) removeEntry(sessions, transport.sessionId);
   };
   await server.connect(transport);
   return transport;

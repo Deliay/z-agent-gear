@@ -61,4 +61,29 @@ describe('T-GQLPAT3 usePatNoStore（D24 / 返工阻塞 1）', () => {
     const { processor } = runPlugin('query { personalAccessTokens { id } }');
     expect(processor).toBeUndefined();
   });
+
+  it('批量请求（params 数组）任一含 mutation 即 no-store', () => {
+    const plugin = usePatNoStore();
+    const request = makeRequest('batch');
+    plugin.onParams?.({
+      request,
+      params: [
+        { query: 'query { personalAccessTokens { id } }' },
+        { query: 'mutation { createPersonalAccessToken(input:{}) { rawToken } }' },
+      ],
+      setParams: () => undefined,
+    } as never);
+    let processor: ((result: unknown, fetchAPI: unknown, acceptedMediaType: string) => Promise<Response>) | undefined;
+    plugin.onResultProcess?.({
+      request,
+      result: [],
+      setResult: () => undefined,
+      acceptableMediaTypes: ['application/json'],
+      setResultProcessor: ((next: never) => {
+        processor = next as never;
+      }) as never,
+      serverContext: {},
+    } as never);
+    expect(processor).toBeDefined();
+  });
 });

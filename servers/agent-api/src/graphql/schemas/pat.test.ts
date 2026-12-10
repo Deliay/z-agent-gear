@@ -50,8 +50,6 @@ describe('T-CONTRACT1 PAT 契约双写守卫', () => {
 
   it('错误文案白名单逐字同现', () => {
     for (const message of Object.values(PAT_ERRORS)) {
-      // invalidName / invalidScope 是实现层补充校验，不在契约白名单正文中
-      if (message === PAT_ERRORS.invalidName || message === PAT_ERRORS.invalidScope) continue;
       expect(contract).toContain(message);
     }
   });

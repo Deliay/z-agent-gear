@@ -61,18 +61,19 @@ controlPlaneMcpRouter.all('/', async (req: Request, res: Response) => {
       const body = req.body as
         | { method?: unknown; params?: { name?: unknown }; id?: unknown }
         | undefined;
+      const sessionId = sessionHeader(req);
+      const transport = sessionId ? getSessionTransport(sessionId, auth) : null;
+      // 会话归属/存在性优先于工具名：他人或失效会话头统一 404（D13，不泄露存在性）
+      if (sessionId && !transport) {
+        res.status(404).json({ error: 'session not found' });
+        return;
+      }
       // 未知工具统一收敛为 RESOURCE_NOT_FOUND（不进入 SDK 的 JSON-RPC -32602 形态）
       if (
         body?.method === 'tools/call' &&
         !isKnownTool((body.params as { name?: unknown } | undefined)?.name)
       ) {
         unknownToolResult(req, res);
-        return;
-      }
-      const sessionId = sessionHeader(req);
-      const transport = sessionId ? getSessionTransport(sessionId, auth) : null;
-      if (sessionId && !transport) {
-        res.status(404).json({ error: 'session not found' });
         return;
       }
       const active = transport ?? (await createSessionTransport(auth));

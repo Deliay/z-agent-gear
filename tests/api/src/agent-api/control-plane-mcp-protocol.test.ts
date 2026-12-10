@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
 import {
   HAS_MONGO,
@@ -27,6 +29,11 @@ const TOOL_NAMES = [
   'trigger_workflow',
   'dispatch_workgroup_task',
 ];
+
+const CONTROL_PLANE_CONTRACT = fs.readFileSync(
+  path.resolve(process.cwd(), '../../contracts/control-plane-mcp.md'),
+  'utf8',
+);
 
 async function readJson(response: Response): Promise<any> {
   const text = await response.text();
@@ -80,6 +87,10 @@ describe('控制面 MCP 协议/鉴权/限流/会话（API-MCP1~10）', () => {
     const { body } = await client.request('tools/list');
     const tools = (body?.result as { tools: Array<{ name: string; inputSchema: { type: string } }> })
       .tools;
+    const contractToolNames = [...CONTROL_PLANE_CONTRACT.matchAll(/^\| `([a-z_]+)` \|/gm)].map(
+      (match) => match[1],
+    );
+    expect(tools.map((tool) => tool.name).sort()).toEqual(contractToolNames.sort());
     expect(tools.map((tool) => tool.name).sort()).toEqual([...TOOL_NAMES].sort());
     for (const tool of tools) expect(tool.inputSchema.type).toBe('object');
   });

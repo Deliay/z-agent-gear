@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
+import { McpTestClient } from '../support/control-plane.js';
 import {
   GRAPHQL_URL,
   HAS_MONGO,
   clearRateLimit,
   closeMongo,
   createPat,
+  createTeamWorkspace,
   futureIso,
   gql,
   listPats,
@@ -14,6 +16,8 @@ import {
   personalWorkspaceId,
   revokePat,
   settingsPatIds,
+  sleep,
+  waitFor,
 } from '../support/control-plane.js';
 
 const CREATE_PAT = `
@@ -96,6 +100,10 @@ describe('平台控制面 PAT GraphQL（API-PAT1~12）', () => {
           expiresAt: futureIso(),
         },
         message: 'workspace not found',
+      },
+      {
+        input: { name: '   ', workspaceIds: [workspaceId], scopes: ['SESSIONS_READ'], expiresAt: futureIso() },
+        message: 'name must be 1-64 characters',
       },
     ];
     for (const item of cases) {
@@ -246,6 +254,85 @@ describe('平台控制面 PAT GraphQL（API-PAT1~12）', () => {
       expect(res.headers.get('cache-control') ?? '').toContain('no-store');
     }
   });
+
+  it('API-PAT3 工作区 allowlist 租户/可见性', async () => {
+    const other = await createFrontUser();
+    const otherWs = await personalWorkspaceId(other.token);
+    const team = await createTeamWorkspace(user.token, user.username);
+
+    const ok = await createPat(user.token, {
+      name: 'team-workspace',
+      workspaceIds: [workspaceId, team.workspaceId],
+      scopes: ['SESSIONS_READ'],
+      expiresAt: futureIso(7),
+    });
+    expect(ok.workspaceIds.sort()).toEqual([workspaceId, team.workspaceId].sort());
+
+    const foreign = await createPatRaw(user.token, {
+      name: 'foreign-workspace',
+      workspaceIds: [otherWs],
+      scopes: ['SESSIONS_READ'],
+      expiresAt: futureIso(7),
+    });
+    expect(foreign.body.errors?.[0]?.message).toBe('workspace not found');
+  }, 30_000);
+
+  it('API-PAT7 过期语义：列表 EXPIRED / MCP 401 PAT_EXPIRED / 撤销优先 REVOKED（需 MONGODB_URI）', async () => {
+    if (!HAS_MONGO) return;
+    const pat = await createPat(user.token, {
+      name: 'expiring',
+      workspaceIds: [workspaceId],
+      scopes: ['SESSIONS_READ'],
+      expiresAt: futureIso(7),
+    });
+    const db = await mongoDb();
+    await db!
+      .collection('personalaccesstokens')
+      .updateOne({ tokenPrefix: pat.tokenPrefix }, { $set: { expiresAt: new Date(Date.now() - 60_000) } });
+
+    const list = await listPats(user.token);
+    expect(list.find((item) => item.id === pat.id)?.status).toBe('EXPIRED');
+
+    const client = new McpTestClient(pat.rawToken);
+    const init = await McpTestClient.rawInitialize(`Bearer ${pat.rawToken}`);
+    expect(init.status).toBe(401);
+    expect((await init.json()).code).toBe('PAT_EXPIRED');
+    expect(client.getSessionId()).toBeUndefined();
+
+    await revokePat(user.token, pat.id);
+    const afterRevoke = await listPats(user.token);
+    expect(afterRevoke.find((item) => item.id === pat.id)?.status).toBe('REVOKED');
+  }, 30_000);
+
+  it('API-PAT8 lastUsedAt 节流：60s 内多次鉴权只写一次（需 MONGODB_URI）', async () => {
+    if (!HAS_MONGO) return;
+    const pat = await createPat(user.token, {
+      name: 'last-used',
+      workspaceIds: [workspaceId],
+      scopes: ['SESSIONS_READ'],
+      expiresAt: futureIso(7),
+    });
+    const client = new McpTestClient(pat.rawToken);
+    await client.initialize();
+    await client.notifyInitialized();
+    await client.request('ping');
+    await client.request('ping');
+
+    const db = await mongoDb();
+    const first = await waitFor(async () => {
+      const doc = await db!
+        .collection('personalaccesstokens')
+        .findOne({ tokenPrefix: pat.tokenPrefix });
+      return doc?.lastUsedAt ? doc.lastUsedAt : null;
+    }, 10_000, 'lastUsedAt');
+    await sleep(300);
+    await client.request('ping');
+    const doc = await db!
+      .collection('personalaccesstokens')
+      .findOne({ tokenPrefix: pat.tokenPrefix });
+    expect(doc?.lastUsedAt?.getTime()).toBe(first.getTime());
+    await client.deleteSession();
+  }, 30_000);
 
   it('workspaces visible set includes personal global for PAT allowlist', async () => {
     const workspaces = await myWorkspaces(user.token);

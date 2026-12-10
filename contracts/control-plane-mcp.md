@@ -76,7 +76,7 @@
 |---|---|---|
 | `SCOPE_DENIED` | 工具所需 scope 未授予 | `scope not granted` |
 | `WORKSPACE_NOT_FOUND` | workspace 越界/不可见/不存在 | `workspace not found` |
-| `VALIDATION_ERROR` | 参数缺失/类型错误/越界（如 limit 超限） | `invalid parameters` |
+| `VALIDATION_ERROR` | 参数缺失/类型错误/越界（如 limit 超限、id 非法格式、`initialPrompt` 非字符串） | `invalid parameters` |
 | `SESSION_NOT_FOUND` | 会话越界/不可见/不存在/只读/回滚在途 | `session not found` |
 | `RESOURCE_NOT_FOUND` | 工作流实例/工作组/未知工具等资源越界或不存在 | `resource not found` |
 | `READ_ONLY_WORKSPACE` | 全局工作区写入被只读策略拦截 | `global workspace is read-only` |

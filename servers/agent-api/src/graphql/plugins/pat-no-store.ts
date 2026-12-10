@@ -14,9 +14,11 @@ export function usePatNoStore(): Plugin {
   const flagged = new WeakMap<Request, boolean>();
   return {
     onParams({ request, params }) {
-      if (typeof params.query === 'string' && params.query.includes('createPersonalAccessToken')) {
-        flagged.set(request, true);
-      }
+      const entries = Array.isArray(params) ? params : [params];
+      const hit = entries.some(
+        (entry) => typeof entry?.query === 'string' && entry.query.includes('createPersonalAccessToken'),
+      );
+      if (hit) flagged.set(request, true);
     },
     onResultProcess({ request, resultProcessor, setResultProcessor }) {
       if (!flagged.get(request)) return;

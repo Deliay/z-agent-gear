@@ -164,6 +164,86 @@ export async function personalWorkspaceId(token: string): Promise<string> {
   return global.id;
 }
 
+async function internalRequest(
+  pathName: string,
+  method: 'POST' | 'DELETE',
+  body?: unknown,
+): Promise<{ status: number; body: any }> {
+  const token = process.env.INTERNAL_API_TOKEN;
+  if (!token) throw new Error('requires INTERNAL_API_TOKEN');
+  const res = await fetch(`${AGENT_API_BASE}${pathName}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await res.text();
+  let parsed: any = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // keep raw text
+  }
+  return { status: res.status, body: parsed };
+}
+
+export interface TeamWorkspaceFixture {
+  tenantId: string;
+  globalWorkspaceId: string;
+  workspaceId: string;
+}
+
+/**
+ * 创建 team 租户 + 将用户加为 admin + 创建普通工作区（API-PAT3 / API-MCP35 夹具）。
+ * 依赖 `INTERNAL_API_TOKEN`；用户名必须是已存在的前台用户。
+ */
+export async function createTeamWorkspace(
+  userToken: string,
+  username: string,
+  role: 'admin' | 'developer' = 'admin',
+): Promise<TeamWorkspaceFixture> {
+  const name = `cp-team-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`.slice(0, 60);
+  const team = await internalRequest('/internal/tenants', 'POST', { name });
+  if (team.status !== 201) {
+    throw new Error(`create team failed: ${team.status} ${JSON.stringify(team.body)}`);
+  }
+  const tenantId = team.body.tenant.id as string;
+  const globalWorkspaceId = team.body.globalWorkspace.id as string;
+  const added = await internalRequest(`/internal/tenants/${tenantId}/members`, 'POST', {
+    username,
+    role,
+  });
+  if (![200, 201].includes(added.status)) {
+    throw new Error(`add team member failed: ${added.status} ${JSON.stringify(added.body)}`);
+  }
+  const created = await gql<{ createTenantWorkspace: { id: string } }>(
+    'mutation CreateTenantWorkspace($name: String!) { createTenantWorkspace(name: $name) { id } }',
+    { name: `cp-ws-${Date.now().toString(36)}` },
+    userToken,
+    { 'x-workspace-id': globalWorkspaceId },
+  );
+  if (created.errors?.length) {
+    throw new Error(`createTenantWorkspace failed: ${created.errors[0].message}`);
+  }
+  return { tenantId, globalWorkspaceId, workspaceId: created.data!.createTenantWorkspace.id };
+}
+
+export async function deleteTenantWorkspace(
+  userToken: string,
+  workspaceId: string,
+  contextWorkspaceId: string,
+): Promise<boolean> {
+  const res = await gql<{ deleteTenantWorkspace: boolean }>(
+    'mutation DeleteTenantWorkspace($id: ID!) { deleteTenantWorkspace(id: $id) }',
+    { id: workspaceId },
+    userToken,
+    { 'x-workspace-id': contextWorkspaceId },
+  );
+  if (res.errors?.length) {
+    throw new Error(`deleteTenantWorkspace failed: ${res.errors[0].message}`);
+  }
+  return res.data!.deleteTenantWorkspace;
+}
+
 // ---------------------------------------------------------------------------
 // MCP 客户端（raw JSON-RPC over Streamable HTTP）
 // ---------------------------------------------------------------------------

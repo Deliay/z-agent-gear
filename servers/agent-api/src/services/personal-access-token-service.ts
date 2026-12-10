@@ -226,6 +226,12 @@ export class PersonalAccessTokenService {
 
     const patId = String(token._id);
     const now = Date.now();
+    if (this.lastUsedWrittenAt.size > 1000) {
+      const cutoff = now - this.lastUsedThrottleMs;
+      for (const [key, writtenAt] of this.lastUsedWrittenAt) {
+        if (writtenAt < cutoff) this.lastUsedWrittenAt.delete(key);
+      }
+    }
     const lastWritten = this.lastUsedWrittenAt.get(patId) ?? 0;
     if (now - lastWritten >= this.lastUsedThrottleMs) {
       this.lastUsedWrittenAt.set(patId, now);

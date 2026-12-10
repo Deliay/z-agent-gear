@@ -18,6 +18,13 @@ describe('T-CPMCP5 工具错误映射', () => {
     expect(toToolError(new Error('Workspace not found')).code).toBe('WORKSPACE_NOT_FOUND');
   });
 
+  it('Mongoose CastError/ValidationError → VALIDATION_ERROR', () => {
+    const cast = Object.assign(new Error('Cast to ObjectId failed'), { name: 'CastError' });
+    expect(toToolError(cast).code).toBe('VALIDATION_ERROR');
+    const validation = Object.assign(new Error('invalid'), { name: 'ValidationError' });
+    expect(toToolError(validation).code).toBe('VALIDATION_ERROR');
+  });
+
   it('未知/其余 → INTERNAL_ERROR，ControlPlaneError 原样返回', () => {
     expect(toToolError(new Error('boom')).code).toBe('INTERNAL_ERROR');
     const original = new ControlPlaneError('RESOURCE_NOT_FOUND');

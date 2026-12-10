@@ -41,6 +41,11 @@ export function toToolError(err: unknown): ControlPlaneError {
       return new ControlPlaneError('RESOURCE_NOT_FOUND');
     }
   }
+  // Mongoose 类型转换/校验错误属于参数错误，禁止兜底成 INTERNAL_ERROR
+  const errName = (err as { name?: string } | null)?.name;
+  if (errName === 'CastError' || errName === 'ValidationError') {
+    return new ControlPlaneError('VALIDATION_ERROR');
+  }
   const message = err instanceof Error ? err.message : '';
   if (message === 'global workspace is read-only') {
     return new ControlPlaneError('READ_ONLY_WORKSPACE');

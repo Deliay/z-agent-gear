@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import mongoose from 'mongoose';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
 import {
   HAS_MONGO,
@@ -7,9 +8,12 @@ import {
   closeMongo,
   createFakeController,
   createPat,
+  createTeamWorkspace,
+  deleteTenantWorkspace,
   futureIso,
   gql,
   listPats,
+  mongoDb,
   personalWorkspaceId,
   revokePat,
   waitFor,
@@ -22,6 +26,9 @@ const CREATE_SESSION = `
   }
 `;
 const SESSION_STATUS = `query Session($id: ID!) { session(id: $id) { id status } }`;
+const CREATE_TENANT_WORKSPACE = `
+  mutation CreateTenantWorkspace($name: String!) { createTenantWorkspace(name: $name) { id } }
+`;
 
 async function createSessionViaGraphql(
   token: string,
@@ -45,6 +52,20 @@ async function createSessionViaGraphql(
   );
   return sessionId;
 }
+
+const OID = '507f1f77bcf86cd799439099';
+const TOOL_SCOPE: Record<string, string | null> = {
+  list_workspaces: null,
+  list_controllers: 'SESSIONS_READ',
+  list_sessions: 'SESSIONS_READ',
+  get_session_summary: 'SESSIONS_READ',
+  list_workflows: 'WORKFLOWS_READ',
+  get_workflow_run: 'WORKFLOWS_READ',
+  create_session: 'SESSIONS_WRITE',
+  send_session_message: 'SESSIONS_WRITE',
+  trigger_workflow: 'WORKFLOWS_TRIGGER',
+  dispatch_workgroup_task: 'WORKGROUPS_DISPATCH',
+};
 
 describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
   let userA: FrontUser;
@@ -94,15 +115,35 @@ describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
     await closeMongo();
   });
 
-  it('API-MCP31 跨租户隔离：A 的 PAT 读取 B 资源 → not found', async () => {
+  it('API-MCP31 跨租户隔离：A 的 PAT 读取 B 的真实会话/工作流实例 → not found', async () => {
     const summary = await client.callTool('get_session_summary', { sessionId: sessionB });
     expect(summary.isError).toBe(true);
     expect(summary.code).toBe('SESSION_NOT_FOUND');
 
-    const run = await client.callTool('get_workflow_run', {
-      workflowInstanceId: '000000000000000000000000',
-    });
-    expect(run.code).toBe('RESOURCE_NOT_FOUND');
+    if (HAS_MONGO) {
+      const db = await mongoDb();
+      const instanceId = new mongoose.Types.ObjectId();
+      await db!.collection('workflowinstances').insertOne({
+        _id: instanceId,
+        userId: new mongoose.Types.ObjectId(userB.userId),
+        tenantId: new mongoose.Types.ObjectId(userB.tenantId),
+        controllerId: new mongoose.Types.ObjectId(fakeB.controllerId),
+        workspaceId: new mongoose.Types.ObjectId(pwB),
+        resourceWorkspaceId: new mongoose.Types.ObjectId(wsB),
+        name: 'b-run',
+        nodes: [],
+        deletedAt: null,
+        archivedAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const run = await client.callTool('get_workflow_run', {
+        workflowInstanceId: String(instanceId),
+      });
+      expect(run.isError).toBe(true);
+      expect(run.code).toBe('RESOURCE_NOT_FOUND');
+      expect(JSON.stringify(run)).not.toContain('b-run');
+    }
   });
 
   it('API-MCP32 allowlist 反例：workspaceId 指向他人工作区 → WORKSPACE_NOT_FOUND', async () => {
@@ -114,22 +155,64 @@ describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
     expect(ids).toEqual([wsA]);
   });
 
-  it('API-MCP33 scope 全矩阵（抽样）：只读不越权、WORKFLOWS_READ 可查工作区', async () => {
-    const workflowsOnly = await createPat(userA.token, {
-      name: 'wf-read',
-      workspaceIds: [wsA],
-      scopes: ['WORKFLOWS_READ'],
-      expiresAt: futureIso(7),
-    });
-    const wfClient = new McpTestClient(workflowsOnly.rawToken);
-    await wfClient.initialize();
-    await wfClient.notifyInitialized();
-    expect((await wfClient.callTool('list_workspaces')).isError).toBe(false);
-    expect((await wfClient.callTool('list_workflows', { workspaceId: wsA })).isError).toBe(false);
-    const denied = await wfClient.callTool('list_sessions', { workspaceId: wsA });
-    expect(denied.code).toBe('SCOPE_DENIED');
-    await wfClient.deleteSession();
-  });
+  it('API-MCP33 scope 全矩阵：5 scope × 10 工具逐项校验', async () => {
+    const calls: Array<{ tool: string; args: Record<string, unknown> }> = [
+      { tool: 'list_workspaces', args: {} },
+      { tool: 'list_controllers', args: { workspaceId: wsA } },
+      { tool: 'list_sessions', args: { workspaceId: wsA, limit: 1 } },
+      { tool: 'get_session_summary', args: { sessionId: OID } },
+      { tool: 'list_workflows', args: { workspaceId: wsA, limit: 1 } },
+      { tool: 'get_workflow_run', args: { workflowInstanceId: OID } },
+      {
+        tool: 'create_session',
+        args: { workspaceId: wsA, controllerId: fakeA.controllerId, projectWorkspaceId: pwA },
+      },
+      { tool: 'send_session_message', args: { sessionId: OID, text: 'x' } },
+      {
+        tool: 'trigger_workflow',
+        args: {
+          workspaceId: wsA,
+          configuredWorkflowId: OID,
+          controllerId: fakeA.controllerId,
+          projectWorkspaceId: pwA,
+        },
+      },
+      { tool: 'dispatch_workgroup_task', args: { workgroupId: OID, task: 'x' } },
+    ];
+
+    for (const [scope, tools] of Object.entries({
+      SESSIONS_READ: ['list_controllers', 'list_sessions', 'get_session_summary'],
+      SESSIONS_WRITE: ['create_session', 'send_session_message'],
+      WORKFLOWS_READ: ['list_workflows', 'get_workflow_run'],
+      WORKFLOWS_TRIGGER: ['trigger_workflow'],
+      WORKGROUPS_DISPATCH: ['dispatch_workgroup_task'],
+    })) {
+      const pat = await createPat(userA.token, {
+        name: `matrix-${scope}`,
+        workspaceIds: [wsA],
+        scopes: [scope],
+        expiresAt: futureIso(7),
+      });
+      const scoped = new McpTestClient(pat.rawToken);
+      await scoped.initialize();
+      await scoped.notifyInitialized();
+      try {
+        for (const call of calls) {
+          const result = await scoped.callTool(call.tool, call.args);
+          const expectedScope = TOOL_SCOPE[call.tool];
+          if (expectedScope === null || tools.includes(call.tool)) {
+            expect(result.code, `${scope} → ${call.tool}`).not.toBe('SCOPE_DENIED');
+          } else {
+            expect(result.code, `${scope} → ${call.tool}`).toBe('SCOPE_DENIED');
+            expect(result.message).toBe('scope not granted');
+          }
+        }
+      } finally {
+        await scoped.deleteSession();
+        await clearRateLimit(pat.id);
+      }
+    }
+  }, 120_000);
 
   it('API-MCP34 撤销即时失效：同一 PAT 下一请求 401 PAT_REVOKED', async () => {
     const temp = await createPat(userA.token, {
@@ -150,24 +233,54 @@ describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
     expect(body?.code).toBe('PAT_REVOKED');
   });
 
-  it('API-MCP35 工作区删除惰性失效：allowlist 中不存在的工作区不可见', async () => {
-    const stale = await createPat(userA.token, {
-      name: 'stale-workspace',
-      workspaceIds: [wsA],
-      scopes: ['SESSIONS_READ'],
+  it('API-MCP35 工作区真实删除/重建：allowlist 惰性失效（需 MONGODB_URI + INTERNAL_API_TOKEN）', async () => {
+    const team = await createTeamWorkspace(userA.token, userA.username, 'admin');
+    const pat = await createPat(userA.token, {
+      name: 'workspace-delete',
+      workspaceIds: [wsA, team.workspaceId],
+      scopes: ['SESSIONS_READ', 'SESSIONS_WRITE'],
       expiresAt: futureIso(7),
     });
-    expect(stale.id).toBeTruthy();
-    const staleClient = new McpTestClient(stale.rawToken);
-    await staleClient.initialize();
-    const created = await staleClient.callTool('create_session', {
-      workspaceId: '000000000000000000000000',
+    const scoped = new McpTestClient(pat.rawToken);
+    await scoped.initialize();
+    await scoped.notifyInitialized();
+
+    const before = await scoped.callTool('list_workspaces');
+    expect(
+      (before.data as { items: Array<{ id: string }> }).items.map((item) => item.id).sort(),
+    ).toContain(team.workspaceId);
+
+    await deleteTenantWorkspace(userA.token, team.workspaceId, team.globalWorkspaceId);
+
+    const after = await scoped.callTool('list_workspaces');
+    expect(
+      (after.data as { items: Array<{ id: string }> }).items.map((item) => item.id),
+    ).not.toContain(team.workspaceId);
+    const create = await scoped.callTool('create_session', {
+      workspaceId: team.workspaceId,
       controllerId: fakeA.controllerId,
       projectWorkspaceId: pwA,
     });
-    expect(created.code).toBe('WORKSPACE_NOT_FOUND');
-    await staleClient.deleteSession();
-  });
+    expect(create.code).toBe('WORKSPACE_NOT_FOUND');
+    const pats = await listPats(userA.token);
+    expect(pats.find((item) => item.id === pat.id)?.status).toBe('ACTIVE');
+
+    // API-MCP35b：重建同名工作区，旧 allowlist id 不复活
+    const recreated = await gql<{ createTenantWorkspace: { id: string } }>(
+      CREATE_TENANT_WORKSPACE,
+      { name: `cp-ws-re-${Date.now().toString(36)}` },
+      userA.token,
+      { 'x-workspace-id': team.globalWorkspaceId },
+    );
+    if (!recreated.errors?.length) {
+      const stillGone = await scoped.callTool('list_workspaces');
+      expect(
+        (stillGone.data as { items: Array<{ id: string }> }).items.map((item) => item.id),
+      ).not.toContain(team.workspaceId);
+      expect(recreated.data!.createTenantWorkspace.id).not.toBe(team.workspaceId);
+    }
+    await scoped.deleteSession();
+  }, 60_000);
 
   it('API-MCP36 响应脱敏：工具/列表结果不含令牌原文/哈希/凭据字段', async () => {
     const workspaces = await client.callTool('list_workspaces');
@@ -181,9 +294,7 @@ describe('控制面 MCP 隔离/撤销/脱敏（API-MCP31~36）', () => {
     expect(JSON.stringify(pats)).not.toContain('tokenHash');
 
     if (HAS_MONGO) {
-      const summary = await client.callTool('get_session_summary', {
-        sessionId: '000000000000000000000000',
-      });
+      const summary = await client.callTool('get_session_summary', { sessionId: OID });
       expect(summary.isError).toBe(true);
       expect(summary.code).toBe('SESSION_NOT_FOUND');
     }

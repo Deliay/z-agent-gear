@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import mongoose from 'mongoose';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
 import {
   HAS_MONGO,
@@ -7,6 +8,7 @@ import {
   closeMongo,
   createFakeController,
   createPat,
+  createTeamWorkspace,
   futureIso,
   gql,
   mongoDb,
@@ -21,6 +23,7 @@ const CREATE_SESSION = `
   }
 `;
 const SESSION_STATUS = `query Session($id: ID!) { session(id: $id) { id status } }`;
+const CLOSE_SESSION = `mutation CloseSession($id: ID!) { closeSession(id: $id) }`;
 
 async function sessionStatus(token: string, id: string): Promise<string> {
   const res = await gql<{ session: { status: string } }>(SESSION_STATUS, { id }, token);
@@ -268,6 +271,262 @@ describe('控制面 MCP 工具（API-MCP11~30）', () => {
     expect(result.isError).toBe(true);
     expect(result.code).toBe('RESOURCE_NOT_FOUND');
     expect(result.message).toBe('resource not found');
+  });
+
+  it('API-MCP13b cursor 指向不存在 id：稳定返回空/从头（不报错）', async () => {
+    const createdAt = new Date('2026-01-01T00:00:00.000Z').toISOString();
+    const cursor = Buffer.from(`${createdAt}|000000000000000000000000`, 'utf8').toString('base64');
+    const result = await client.callTool('list_sessions', { workspaceId, limit: 5, cursor });
+    expect(result.isError).toBe(false);
+    const items = (result.data as { items: Array<unknown> }).items;
+    expect(Array.isArray(items)).toBe(true);
+    expect(items.length).toBeLessThanOrEqual(5);
+  });
+
+  it('API-MCP15 list_workflows：仅 allowlist，limit 生效（需 MONGODB_URI）', async () => {
+    if (!HAS_MONGO) return;
+    const db = await mongoDb();
+    await db!.collection('configuredworkflows').insertOne({
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      controllerId: new mongoose.Types.ObjectId(fake.controllerId),
+      resourceWorkspaceId: new mongoose.Types.ObjectId(workspaceId),
+      name: 'cp-workflow',
+      sourceKind: 'PLATFORM',
+      nodes: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const result = await client.callTool('list_workflows', { workspaceId, limit: 1 });
+    expect(result.isError).toBe(false);
+    const data = result.data as { items: Array<Record<string, unknown>>; nextCursor: string | null };
+    expect(data.items).toHaveLength(1);
+    expect(data.items[0]).toMatchObject({ name: 'cp-workflow', workspaceId, sourceKind: 'PLATFORM' });
+  });
+
+  it('API-MCP16 get_workflow_run：节点状态/reject/fail 字段逐字（需 MONGODB_URI）', async () => {
+    if (!HAS_MONGO) return;
+    const db = await mongoDb();
+    const instanceId = new mongoose.Types.ObjectId();
+    await db!.collection('workflowinstances').insertOne({
+      _id: instanceId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      controllerId: new mongoose.Types.ObjectId(fake.controllerId),
+      workspaceId: new mongoose.Types.ObjectId(projectWorkspaceId),
+      resourceWorkspaceId: new mongoose.Types.ObjectId(workspaceId),
+      name: 'cp-run',
+      deletedAt: null,
+      archivedAt: null,
+      nodes: [
+        {
+          nodeId: 'n1',
+          nodeKey: 'input',
+          type: 'HUMAN',
+          name: '输入',
+          status: 'DONE',
+          stage: 's1',
+          dependsOn: [],
+          reworkCount: 1,
+          rejectInfo: { reason: 'r', fromNodeId: 'n2', at: new Date() },
+        },
+        {
+          nodeId: 'n2',
+          nodeKey: 'exec',
+          type: 'AI',
+          name: '执行',
+          status: 'FAILED',
+          stage: 's1',
+          dependsOn: ['n1'],
+          reworkCount: 0,
+          failInfo: { reason: 'f', source: 'SESSION_STUCK', at: new Date() },
+        },
+      ],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const result = await client.callTool('get_workflow_run', {
+      workflowInstanceId: String(instanceId),
+    });
+    expect(result.isError).toBe(false);
+    const data = result.data as { status: string; nodes: Array<Record<string, unknown>> };
+    expect(data.status).toBe('FAILED');
+    expect(data.nodes[0].rejectInfo).toMatchObject({ reason: 'r', fromNodeId: 'n2' });
+    expect(data.nodes[1].failInfo).toMatchObject({ reason: 'f', source: 'SESSION_STUCK' });
+    expect(data).not.toHaveProperty('events');
+  });
+
+  it('API-MCP20b/27 畸形 id → VALIDATION_ERROR（不落 CastError/INTERNAL_ERROR）', async () => {
+    for (const [tool, args] of [
+      ['get_session_summary', { sessionId: 'not-an-id' }],
+      ['get_workflow_run', { workflowInstanceId: 'not-an-id' }],
+      ['send_session_message', { sessionId: 'not-an-id', text: 'hi' }],
+      [
+        'create_session',
+        { workspaceId, controllerId: 'not-an-id', projectWorkspaceId },
+      ],
+      [
+        'trigger_workflow',
+        {
+          workspaceId,
+          configuredWorkflowId: 'not-an-id',
+          controllerId: fake.controllerId,
+          projectWorkspaceId,
+        },
+      ],
+      ['dispatch_workgroup_task', { workgroupId: 'not-an-id', task: 'x' }],
+    ] as const) {
+      const result = await client.callTool(tool, args);
+      expect(result.isError).toBe(true);
+      expect(result.code).toBe('VALIDATION_ERROR');
+      expect(result.message).toBe('invalid parameters');
+    }
+  });
+
+  it('API-MCP25 消息边界：ended 会话 → SESSION_NOT_FOUND', async () => {
+    const sessionId = await createSessionViaGraphql(user.token, fake, projectWorkspaceId);
+    await gql(CLOSE_SESSION, { id: sessionId }, user.token);
+    const result = await client.callTool('send_session_message', { sessionId, text: 'hi' });
+    expect(result.isError).toBe(true);
+    expect(result.code).toBe('SESSION_NOT_FOUND');
+  }, 30_000);
+
+  it('API-MCP27 工作流边界：配置不存在 → RESOURCE_NOT_FOUND；项目工作区不属于控制器 → WORKSPACE_NOT_FOUND', async () => {
+    const missing = await client.callTool('trigger_workflow', {
+      workspaceId,
+      configuredWorkflowId: '507f1f77bcf86cd799439099',
+      controllerId: fake.controllerId,
+      projectWorkspaceId,
+    });
+    expect(missing.code).toBe('RESOURCE_NOT_FOUND');
+
+    const second = await createFakeController(user.token, { hostname: 'cp-second' });
+    const secondWorkspace = await second.createWorkspace();
+    if (HAS_MONGO) {
+      const db = await mongoDb();
+      const configuredId = new mongoose.Types.ObjectId();
+      await db!.collection('configuredworkflows').insertOne({
+        _id: configuredId,
+        userId: new mongoose.Types.ObjectId(user.userId),
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        controllerId: new mongoose.Types.ObjectId(fake.controllerId),
+        resourceWorkspaceId: new mongoose.Types.ObjectId(workspaceId),
+        name: 'cp-trigger',
+        sourceKind: 'PLATFORM',
+        nodes: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const mismatch = await client.callTool('trigger_workflow', {
+        workspaceId,
+        configuredWorkflowId: String(configuredId),
+        controllerId: fake.controllerId,
+        projectWorkspaceId: secondWorkspace,
+      });
+      expect(mismatch.isError).toBe(true);
+      expect(mismatch.code).toBe('WORKSPACE_NOT_FOUND');
+    }
+    second.stop();
+  }, 30_000);
+
+  it('API-MCP30 只读全局工作区 + SESSIONS_WRITE → READ_ONLY_WORKSPACE', async () => {
+    const developer = await createFrontUser();
+    const team = await createTeamWorkspace(developer.token, developer.username, 'developer');
+    const writePat = await createPat(developer.token, {
+      name: 'readonly-write',
+      workspaceIds: [team.globalWorkspaceId],
+      scopes: ['SESSIONS_WRITE'],
+      expiresAt: futureIso(7),
+    });
+    const writeClient = new McpTestClient(writePat.rawToken);
+    await writeClient.initialize();
+    await writeClient.notifyInitialized();
+    const teamFake = await createFakeController(developer.token, { hostname: 'cp-readonly' });
+    const teamWorkspace = await teamFake.createWorkspace();
+    const result = await writeClient.callTool('create_session', {
+      workspaceId: team.globalWorkspaceId,
+      controllerId: teamFake.controllerId,
+      projectWorkspaceId: teamWorkspace,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.code).toBe('READ_ONLY_WORKSPACE');
+    teamFake.stop();
+    await writeClient.deleteSession();
+  }, 60_000);
+
+  it('API-MCP28 dispatch_workgroup_task 黄金路径：落 workgroupmessages（需 MONGODB_URI）', async () => {
+    if (!HAS_MONGO) return;
+    const db = await mongoDb();
+    const workgroupId = new mongoose.Types.ObjectId();
+    const now = new Date();
+    await db!.collection('workgroups').insertOne({
+      _id: workgroupId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      workspaceId: new mongoose.Types.ObjectId(workspaceId),
+      controllerWorkspaceId: new mongoose.Types.ObjectId(projectWorkspaceId),
+      controllerId: new mongoose.Types.ObjectId(fake.controllerId),
+      name: 'cp-workgroup',
+      goal: 'test',
+      agentConfig: { acpServerType: 'opencode', initNewWorktree: false },
+      status: 'ACTIVE',
+      archivedAt: null,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db!.collection('workgroupmembers').insertMany([
+      {
+        workgroupId,
+        userId: new mongoose.Types.ObjectId(user.userId),
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        slug: 'human',
+        kind: 'HUMAN',
+        subject: 'Human',
+        state: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        workgroupId,
+        userId: new mongoose.Types.ObjectId(user.userId),
+        tenantId: new mongoose.Types.ObjectId(user.tenantId),
+        slug: '@orchestrator',
+        kind: 'ORCHESTRATOR',
+        subject: 'Orchestrator',
+        state: 'ACTIVE',
+        sessionId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+
+    const result = await client.callTool('dispatch_workgroup_task', {
+      workgroupId: String(workgroupId),
+      task: '继续',
+    });
+    expect(result.isError).toBe(false);
+    const data = result.data as { messageId: string; slug: string; subject: string; sender: string };
+    expect(data.messageId).toBeTruthy();
+    expect(data.sender).toBe('human');
+    const message = await db!.collection('workgroupmessages').findOne({
+      _id: new mongoose.Types.ObjectId(data.messageId),
+    });
+    expect(message?.body).toBe('继续');
+    expect(message?.senderSlug).toBe('human');
+    expect(message?.receiverSlugs).toEqual(['@orchestrator']);
+
+    // 归档工作组 → RESOURCE_NOT_FOUND（D22 收敛）
+    await db!
+      .collection('workgroups')
+      .updateOne({ _id: workgroupId }, { $set: { status: 'ARCHIVED' } });
+    const archived = await client.callTool('dispatch_workgroup_task', {
+      workgroupId: String(workgroupId),
+      task: '继续',
+    });
+    expect(archived.isError).toBe(true);
+    expect(archived.code).toBe('RESOURCE_NOT_FOUND');
   });
 
   it('API-MCP19 资源归属：他人会话 → SESSION_NOT_FOUND', async () => {

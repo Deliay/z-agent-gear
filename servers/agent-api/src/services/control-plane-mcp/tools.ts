@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidObjectId } from 'mongoose';
 import { encodeSessionCursor, decodeSessionCursor } from '../session.js';
 import { sessionService } from '../session.js';
 import { sessionMessageService } from '../session-message-service.js';
@@ -44,6 +45,13 @@ function requireString(args: Record<string, unknown>, key: string): string {
   const value = args[key];
   if (typeof value !== 'string' || value.trim() === '') throw new ValidationError();
   return value.trim();
+}
+
+/** id 型参数：缺失/格式错统一 `VALIDATION_ERROR`（不把 CastError 暴露成 INTERNAL_ERROR）。 */
+function requireObjectId(args: Record<string, unknown>, key: string): string {
+  const value = requireString(args, key);
+  if (!isValidObjectId(value)) throw new ValidationError();
+  return value;
 }
 
 function optionalString(args: Record<string, unknown>, key: string): string | undefined {
@@ -97,6 +105,16 @@ function iso(value: unknown): string | null {
     return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
   }
   return null;
+}
+
+/** 跨工作区合并后的稳定排序：createdAt DESC, _id DESC（与 cursor 复合键一致）。 */
+function compareByCreatedAtDesc(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): number {
+  const created = String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
+  if (created !== 0) return created;
+  return String(b.id ?? '').localeCompare(String(a.id ?? ''));
 }
 
 function mapSessionItem(session: Record<string, unknown>, workspaceId: string) {
@@ -244,7 +262,7 @@ async function listSessions(
     const results = await runInAllowedWorkspaces(auth, (ctx) => collect(ctx));
     items = results.flatMap((entry) => entry.value);
   }
-  items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  items.sort(compareByCreatedAtDesc);
   items = items.slice(0, limit);
   const last = items[items.length - 1];
   const nextCursor =
@@ -258,20 +276,17 @@ async function getSessionSummary(
   auth: ControlPlaneAuth,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const sessionId = requireString(args, 'sessionId');
+  const sessionId = requireObjectId(args, 'sessionId');
   const workspaceId = await resolveResourceWorkspace(auth, SessionModel, sessionId, 'workspaceId');
   if (!workspaceId) throw new ControlPlaneError('SESSION_NOT_FOUND');
   return runInWorkspace(auth, workspaceId, async () => {
     const session = await sessionService.findById(sessionId, auth.userId);
     if (!session) throw new ControlPlaneError('SESSION_NOT_FOUND');
     let messages: Array<Record<string, unknown>> = [];
-    try {
-      messages = await sessionService.getMessages(sessionId, auth.userId, {
-        limit: SUMMARY_MESSAGE_LIMIT,
-      });
-    } catch {
-      messages = [];
-    }
+    // DB/归属异常向上抛：由 toToolError 映射 SESSION_NOT_FOUND/INTERNAL_ERROR，禁止静默空消息
+    messages = await sessionService.getMessages(sessionId, auth.userId, {
+      limit: SUMMARY_MESSAGE_LIMIT,
+    });
     return {
       id: session.id,
       title: session.title,
@@ -321,7 +336,7 @@ async function listWorkflows(
     const results = await runInAllowedWorkspaces(auth, (ctx) => collect(ctx));
     items = results.flatMap((entry) => entry.value);
   }
-  items.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  items.sort(compareByCreatedAtDesc);
   items = items.slice(0, limit);
   const last = items[items.length - 1];
   const nextCursor =
@@ -335,7 +350,7 @@ async function getWorkflowRun(
   auth: ControlPlaneAuth,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const workflowInstanceId = requireString(args, 'workflowInstanceId');
+  const workflowInstanceId = requireObjectId(args, 'workflowInstanceId');
   const workspaceId = await resolveResourceWorkspace(
     auth,
     WorkflowInstance,
@@ -368,9 +383,9 @@ async function createSession(
   auth: ControlPlaneAuth,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const workspaceId = requireString(args, 'workspaceId');
-  const controllerId = requireString(args, 'controllerId');
-  const projectWorkspaceId = requireString(args, 'projectWorkspaceId');
+  const workspaceId = requireObjectId(args, 'workspaceId');
+  const controllerId = requireObjectId(args, 'controllerId');
+  const projectWorkspaceId = requireObjectId(args, 'projectWorkspaceId');
   const acpServerType = optionalString(args, 'acpServerType') ?? 'opencode';
   const initialPromptRaw = args.initialPrompt;
   let initialPrompt: string | undefined;
@@ -432,13 +447,14 @@ async function createSession(
         initialPromptAccepted: true,
       };
     } catch (err) {
-      // 入队失败不回滚已建会话（D18）
+      // 入队失败不回滚已建会话（D18）；透出真实错误码（QUEUE_FULL / QUEUE_* 等）
+      const extensions = (err as { extensions?: { code?: string } } | null)?.extensions;
       return {
         sessionId,
         status: created.status,
         queuedPromptId: null,
         initialPromptAccepted: false,
-        initialPromptError: err instanceof ControlPlaneError ? err.code : 'INTERNAL_ERROR',
+        initialPromptError: extensions?.code ?? toToolError(err).code,
       };
     }
   });
@@ -448,7 +464,7 @@ async function sendSessionMessage(
   auth: ControlPlaneAuth,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const sessionId = requireString(args, 'sessionId');
+  const sessionId = requireObjectId(args, 'sessionId');
   const text = requireString(args, 'text');
   const workspaceId = await resolveResourceWorkspace(auth, SessionModel, sessionId, 'workspaceId');
   if (!workspaceId) throw new ControlPlaneError('SESSION_NOT_FOUND');
@@ -469,10 +485,10 @@ async function triggerWorkflow(
   auth: ControlPlaneAuth,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const workspaceId = requireString(args, 'workspaceId');
-  const configuredWorkflowId = requireString(args, 'configuredWorkflowId');
-  const controllerId = requireString(args, 'controllerId');
-  const projectWorkspaceId = requireString(args, 'projectWorkspaceId');
+  const workspaceId = requireObjectId(args, 'workspaceId');
+  const configuredWorkflowId = requireObjectId(args, 'configuredWorkflowId');
+  const controllerId = requireObjectId(args, 'controllerId');
+  const projectWorkspaceId = requireObjectId(args, 'projectWorkspaceId');
   const name = optionalString(args, 'name');
   const createWorkflowWorktree = optionalBool(args, 'createWorkflowWorktree');
 
@@ -525,7 +541,7 @@ async function dispatchWorkgroupTask(
   auth: ControlPlaneAuth,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const workgroupId = requireString(args, 'workgroupId');
+  const workgroupId = requireObjectId(args, 'workgroupId');
   const task = requireString(args, 'task');
   const workspaceId = await resolveResourceWorkspace(
     auth,
@@ -673,9 +689,10 @@ export async function executeTool(
 ): Promise<{ data?: unknown; error?: ControlPlaneError }> {
   const definition = MCP_TOOL_DEFINITIONS.find((tool) => tool.name === toolName);
   const started = Date.now();
+  const workspaceId = typeof args.workspaceId === 'string' ? args.workspaceId : undefined;
   if (!definition) {
     const error = new ControlPlaneError('RESOURCE_NOT_FOUND');
-    auditToolResult(auth, toolName, error.code, Date.now() - started);
+    auditToolResult(auth, toolName, error.code, Date.now() - started, { workspaceId });
     return { error };
   }
   try {
@@ -683,12 +700,15 @@ export async function executeTool(
       throw new ControlPlaneError('SCOPE_DENIED');
     }
     const data = await definition.handler(auth, args);
-    auditToolResult(auth, toolName, 'ok', Date.now() - started);
+    auditToolResult(auth, toolName, 'ok', Date.now() - started, { workspaceId });
     return { data };
   } catch (err) {
     const error =
       err instanceof ControlPlaneError ? err : toToolError(err);
-    auditToolResult(auth, toolName, error.code, Date.now() - started);
+    auditToolResult(auth, toolName, error.code, Date.now() - started, {
+      workspaceId,
+      ...(error.code === 'INTERNAL_ERROR' ? { err } : {}),
+    });
     return { error };
   }
 }

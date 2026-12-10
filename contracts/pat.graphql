@@ -12,6 +12,8 @@
 # - personal access token not found
 # - personal access token limit reached
 # - workspace not found
+# - name must be 1-64 characters
+# - invalid scope
 # 撤销幂等：已撤销的令牌再次撤销返回当前态，不报错、不重复写 revokedAt（白名单不含 already revoked）。
 
 # 令牌作用域（细粒度授权单位；产品面收敛为「查看 / 调度」两档预设）
