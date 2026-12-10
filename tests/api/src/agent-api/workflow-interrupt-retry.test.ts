@@ -641,7 +641,9 @@ describe.skipIf(!HAS_MONGO)('Workflow Node Interrupt Retry API (T-WFIR1~9)', () 
 
     await waitFor(
       async () => (fake.resumes.filter((r) => r.sessionId === sessionId).length > beforeResumes ? true : undefined),
-      45_000,
+      // 扫描周期 30s，且共享 DB 下可能积压多轮到期节点（单轮 SCAN_LIMIT=50 串行处理）；
+      // 留足两个周期以上的余量，避免历史用例排期污染导致的偶发超时。
+      90_000,
       'scan A retry resume',
     );
     await waitFor(
@@ -670,7 +672,8 @@ describe.skipIf(!HAS_MONGO)('Workflow Node Interrupt Retry API (T-WFIR1~9)', () 
         const n = (await getInstance(token, instanceId)).nodes.find((x) => x.nodeKey === 'exec')!;
         return n.retryCount === 2 ? n : undefined;
       },
-      45_000,
+      // 同 T-WFIR6：扫描 30s 周期 + 共享 DB 积压时留足余量。
+      90_000,
       'scan B reschedule',
     );
     expect(node.nextRetryAt).toBeTruthy();

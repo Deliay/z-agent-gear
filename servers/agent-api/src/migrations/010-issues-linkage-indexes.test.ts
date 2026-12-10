@@ -11,7 +11,7 @@ describe('migration 010 issues linkage indexes', () => {
     expect(migration.name).toBe('010-issues-linkage-indexes');
   });
 
-  it('creates linkage and trigger indexes (含两个唯一索引)', async () => {
+  it('creates linkage / trigger plain indexes only（唯一索引由 031/032 拥有）', async () => {
     const createIndex = vi.fn().mockResolvedValue('ok');
     vi.spyOn(mongoose.connection, 'collection').mockReturnValue({ createIndex } as never);
 
@@ -19,14 +19,18 @@ describe('migration 010 issues linkage indexes', () => {
 
     const collections = vi.mocked(mongoose.connection.collection).mock.calls.map((c) => c[0]);
     expect(collections).toEqual(['cloud_host_issues_linkages', 'issue_workflow_triggers']);
-    expect(createIndex).toHaveBeenCalledWith(
-      { controllerId: 1, labelNameLower: 1 },
-      { unique: true, name: 'uniq_cloud_host_issues_linkage_label' },
+    expect(createIndex).not.toHaveBeenCalledWith(
+      expect.objectContaining({ labelNameLower: 1 }),
+      expect.objectContaining({ unique: true }),
     );
-    expect(createIndex).toHaveBeenCalledWith(
-      { controllerId: 1, repoFullName: 1, labelName: 1, issueId: 1 },
-      { unique: true, name: 'uniq_issue_workflow_trigger' },
+    expect(createIndex).not.toHaveBeenCalledWith(
+      expect.objectContaining({ issueId: 1 }),
+      expect.objectContaining({ unique: true }),
     );
+    expect(createIndex).toHaveBeenCalledWith({ userId: 1 });
+    expect(createIndex).toHaveBeenCalledWith({ repoFullNames: 1 });
+    expect(createIndex).toHaveBeenCalledWith({ controllerId: 1, status: 1 });
+    expect(createIndex).toHaveBeenCalledWith({ status: 1, updatedAt: -1 });
   });
 
   it('失败上抛，迁移下次启动重试', async () => {

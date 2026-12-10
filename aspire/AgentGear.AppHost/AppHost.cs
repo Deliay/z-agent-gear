@@ -142,8 +142,11 @@ var controllerApi = builder.AddNodeApp("controller-api", "../../servers/controll
 // 后台前端地址（OAuth 登录/绑定 302 目标）与 agent-api 对外基地址（redirect_uri 唯一事实源）
 var adminFrontendUrl = builder.AddParameter("admin-frontend-url", value: "http://localhost:5174");
 var agentApiPublicUrl = builder.AddParameter("agent-api-public-url", value: "http://localhost:10001");
-// ACP providers/* 平台级灰度/一键止损开关（缺省 false，API 测试环境可覆盖为 true）
-var acpProvidersSyncEnabled = builder.AddParameter("acp-providers-sync-enabled", value: "false");
+// ACP providers/* 平台级灰度/一键止损开关（缺省 false，API 测试环境可经
+// `Parameters:acp-providers-sync-enabled=true` 覆盖为 true）
+var acpProvidersSyncEnabled = builder.AddParameter(
+    "acp-providers-sync-enabled",
+    value: builder.Configuration["Parameters:acp-providers-sync-enabled"] ?? "false");
 
 var agentApi = builder.AddNodeApp("agent-api", "../../servers/agent-api", "src/index.ts")
     .WithPnpm()
@@ -260,6 +263,7 @@ var cloudHostModelBaseUrl = builder.Configuration["CLOUD_HOST_MODEL_BASE_URL"];
 agentApi
     .WithEnvironment("CLOUD_CONTROLLER_URL", cloudController.GetEndpoint("http"))
     .WithEnvironment("CONTROLLER_API_PUBLIC_WS_ENDPOINT", controllerApi.GetEndpoint("http"))
+    .WithEnvironment("CONTROLLER_API_INTERNAL_WS_ENDPOINT", controllerApi.GetEndpoint("http"))
     .WithEnvironment(
         "CLOUD_HOST_MODEL_BASE_URL",
         string.IsNullOrWhiteSpace(cloudHostModelBaseUrl) ? $"{adminApi.GetEndpoint("http")}/v1" : cloudHostModelBaseUrl!)
