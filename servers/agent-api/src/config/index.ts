@@ -99,4 +99,9 @@ export const config = {
   // 事件回调鉴权（两者都未配置时回调端点一律 401，默认拒绝）
   eventCallbackToken: process.env.EVENT_CALLBACK_TOKEN || '',
   githubWebhookSecret: process.env.GITHUB_WEBHOOK_SECRET || '',
+  // 平台控制面 MCP（PAT）per-PAT 每分钟请求上限；非法/缺省回落 60
+  controlPlaneMcpRateLimitPerMin: toPositiveInt(
+    process.env.CONTROL_PLANE_MCP_RATE_LIMIT_PER_MIN,
+    60,
+  ),
 };

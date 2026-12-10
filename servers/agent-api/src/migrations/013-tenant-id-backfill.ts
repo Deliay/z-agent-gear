@@ -71,6 +71,9 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   { collection: 'workgroupmembers', model: 'WorkgroupMember' },
   { collection: 'workgroupmessages', model: 'WorkgroupMessage' },
   { collection: 'workgroupmessagereads', model: 'WorkgroupMessageRead' },
+  // 个人访问令牌（PAT，#728）：集合矩阵注册；迁移 013 的存量回填对新集合为 no-op
+  // （创建路径由 applyTenantScope 直接写入 tenantId）
+  { collection: 'personalaccesstokens', model: 'PersonalAccessToken' },
 ];
 
 /**

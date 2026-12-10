@@ -148,7 +148,10 @@ secrets  secrets.*
 err.config.headers.authorization
 key  controllerKey  resumeToken  *.key  *.controllerKey  *.resumeToken
                              # agent-gear 接入 Key / resumeToken（精确路径；禁止裸 *.value，避免误伤计费/计量日志）
+rawToken  *.rawToken         # 个人访问令牌（PAT）创建响应一次性原文（token / *.token 已覆盖普通字段）
 ```
+
+> **PAT 原文防线**：令牌原文仅创建响应返回一次（`Cache-Control: no-store`），出参白名单 + 日志脱敏双防线；任何日志/响应/DB 均不得出现 `zag_pat_1_` 原文。
 
 ### 6.2 审计例外（唯一）
 
