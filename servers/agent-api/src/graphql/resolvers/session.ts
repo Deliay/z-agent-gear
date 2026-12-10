@@ -1,8 +1,8 @@
 import { GraphQLError } from 'graphql';
 import path from 'path';
 import { sessionService } from '../../services/session.js';
-import { sessionImportService } from '../../services/session-import.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
+import { sessionHandoffService } from '../../services/session-handoff.js';
+import { sessionImportService } from '../../services/session-import.js';import { controllerWorkspaceService } from '../../services/controller-workspace.js';
 import { modelService } from '../../services/model.js';
 import { featuresFromSnapshot } from '../../services/agent-capabilities.js';
 import { inferModelSource } from '../../services/model-source.js';
@@ -290,6 +290,8 @@ export const sessionResolvers = {
     },
     forkedFromSessionId: (session: Record<string, unknown>) =>
       session.forkedFromSessionId ? String(session.forkedFromSessionId) : null,
+    handedOffFromSessionId: (session: Record<string, unknown>) =>
+      session.handedOffFromSessionId ? String(session.handedOffFromSessionId) : null,
     systemPrompt: (session: Record<string, unknown>) =>
       typeof session.systemPrompt === 'string' ? session.systemPrompt : null,
     availableModels: async (
@@ -655,6 +657,44 @@ export const sessionResolvers = {
       }
       const session = await sessionService.fork(args.input.sessionId, context.currentUser.id);
       return { session };
+    },
+    handoffSession: async (
+      _parent: unknown,
+      args: {
+        input: {
+          sourceSessionId: string;
+          targetAcpServerType: string;
+          targetModelId?: string | null;
+          targetModeId?: string | null;
+          strategy?: 'SUMMARY' | 'RECENT_TURNS' | 'HYBRID' | null;
+          recentTurnsCount?: number | null;
+          includeGitDiff?: boolean | null;
+          customNote?: string | null;
+        };
+      },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionHandoffService.handoffSession(
+          {
+            sourceSessionId: args.input.sourceSessionId,
+            targetAcpServerType: args.input.targetAcpServerType,
+            targetModeId: args.input.targetModeId ?? undefined,
+            targetModelId: args.input.targetModelId ?? undefined,
+            strategy: args.input.strategy ?? undefined,
+            recentTurnsCount: args.input.recentTurnsCount ?? undefined,
+            includeGitDiff: args.input.includeGitDiff ?? undefined,
+            customNote: args.input.customNote ?? undefined,
+          },
+          context.currentUser.id,
+        );
+      } catch (err) {
+        if (err instanceof GraphQLError) throw err;
+        throw new GraphQLError('internal error');
+      }
     },
     updateSessionTitle: async (
       _parent: unknown,

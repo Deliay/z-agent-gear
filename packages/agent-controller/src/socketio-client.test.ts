@@ -347,6 +347,17 @@ describe('buildAcpInitResult', () => {
     expect(result.configOptions).toEqual([]);
     expect(result).not.toHaveProperty('currentModeId');
     expect(result).not.toHaveProperty('agentInfo');
+    expect(result).not.toHaveProperty('contextDelivery');
+  });
+
+  it('T-HOFB2: contextDelivery 仅存在时透传（additive；非交接启动不携带）', () => {
+    expect(buildAcpInitResult({ contextDelivery: 'first_message' })).toMatchObject({
+      contextDelivery: 'first_message',
+    });
+    expect(buildAcpInitResult({ contextDelivery: 'failed' })).toMatchObject({
+      contextDelivery: 'failed',
+    });
+    expect(buildAcpInitResult({})).not.toHaveProperty('contextDelivery');
   });
 });
 

@@ -890,3 +890,85 @@ describe('交互式 PTY 令牌契约双写守卫（T-PTYSEQ1）', () => {
     expect(describeField(schemaMutation!)).toBe(describeField(contractMutation!));
   });
 });
+
+describe('跨 Harness 会话接力契约双写守卫（T-HOFC1，Issue #726）', () => {
+  const contract = readFileSync(
+    resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+    'utf-8',
+  );
+
+  function definitionOf(source: string, kind: Kind, name: string): any {
+    const document = parse(source);
+    return document.definitions.find(
+      (entry) => entry.kind === kind && (entry as { name?: { value: string } }).name?.value === name,
+    );
+  }
+
+  function inputFieldSignatures(source: string, name: string): string[] {
+    const definition = definitionOf(source, Kind.INPUT_OBJECT_TYPE_DEFINITION, name);
+    expect(definition, `input ${name}`).toBeDefined();
+    return (definition.fields ?? []).map((field: any) => print(field));
+  }
+
+  it('HandoffContextStrategy 三取值契约 ↔ 手写 schema 逐字一致', () => {
+    const contractEnum = definitionOf(contract, Kind.ENUM_TYPE_DEFINITION, 'HandoffContextStrategy');
+    const schemaEnum = definitionOf(sessionTypeDefs, Kind.ENUM_TYPE_DEFINITION, 'HandoffContextStrategy');
+    expect(contractEnum).toBeDefined();
+    expect(schemaEnum).toBeDefined();
+    expect(schemaEnum.values.map((value: any) => value.name.value)).toEqual([
+      'SUMMARY',
+      'RECENT_TURNS',
+      'HYBRID',
+    ]);
+    expect(schemaEnum.values.map((value: any) => value.name.value)).toEqual(
+      contractEnum.values.map((value: any) => value.name.value),
+    );
+  });
+
+  it('HandoffSessionInput 字段名/类型/默认值契约 ↔ 手写 schema 逐字一致', () => {
+    expect(inputFieldSignatures(sessionTypeDefs, 'HandoffSessionInput')).toEqual(
+      inputFieldSignatures(contract, 'HandoffSessionInput'),
+    );
+  });
+
+  it('handoffSession(input: HandoffSessionInput!): CreateSessionPayload! 签名逐字一致', () => {
+    const collect = (source: string) => {
+      const document = parse(source);
+      const merged = new Map<string, any>();
+      for (const entry of document.definitions) {
+        const isMutation =
+          (entry.kind === Kind.OBJECT_TYPE_DEFINITION || entry.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+          (entry as { name?: { value: string } }).name?.value === 'Mutation';
+        if (!isMutation) continue;
+        for (const field of (entry as any).fields ?? []) merged.set(field.name.value, field);
+      }
+      return merged;
+    };
+    const describeFieldOf = (field: any) => {
+      const args = (field.arguments ?? [])
+        .map((argument: any) => `${argument.name.value}: ${print(argument.type)}`)
+        .join(', ');
+      return `${print(field.type)}(${args})`;
+    };
+    const contractMutation = collect(contract).get('handoffSession');
+    const schemaMutation = collect(sessionTypeDefs).get('handoffSession');
+    expect(contractMutation).toBeDefined();
+    expect(schemaMutation).toBeDefined();
+    expect(describeFieldOf(schemaMutation)).toBe('CreateSessionPayload!(input: HandoffSessionInput!)');
+    expect(describeFieldOf(schemaMutation)).toBe(describeFieldOf(contractMutation));
+  });
+
+  it('Session.handedOffFromSessionId 契约 ↔ 手写 schema 双向同现', () => {
+    const sessionOf = (source: string) =>
+      definitionOf(source, Kind.OBJECT_TYPE_DEFINITION, 'Session') ??
+      definitionOf(source, Kind.OBJECT_TYPE_EXTENSION, 'Session');
+    const fieldOf = (source: string) =>
+      (sessionOf(source).fields ?? []).find(
+        (field: any) => field.name.value === 'handedOffFromSessionId',
+      );
+    expect(fieldOf(contract), 'contract Session.handedOffFromSessionId').toBeDefined();
+    expect(fieldOf(sessionTypeDefs), 'schema Session.handedOffFromSessionId').toBeDefined();
+    expect(print(fieldOf(sessionTypeDefs).type)).toBe(print(fieldOf(contract).type));
+    expect(print(fieldOf(sessionTypeDefs).type)).toBe('ID');
+  });
+});

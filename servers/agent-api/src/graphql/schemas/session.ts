@@ -333,6 +333,8 @@ export const sessionTypeDefs = `#graphql
     queuedPrompts: [QueuedPrompt!]!
     # 分叉来源会话（分叉会话才有，普通会话为 null）
     forkedFromSessionId: ID
+    # 接力来源会话（跨 Harness 会话接力产生的新会话才有，普通会话为 null）
+    handedOffFromSessionId: ID
     # 创建时系统提示词快照（未填写为 null）
     systemPrompt: String
     promptCapabilities: PromptCapabilities
@@ -717,6 +719,27 @@ export const sessionTypeDefs = `#graphql
     session: Session!
   }
 
+  # 交接上下文策略：SUMMARY=仅历史摘要；RECENT_TURNS=仅最近关键轮次（不调用模型）；HYBRID=摘要 + 最近轮次
+  enum HandoffContextStrategy {
+    SUMMARY
+    RECENT_TURNS
+    HYBRID
+  }
+
+  # 跨 Harness 会话接力入参（Issue #726）。
+  # targetModeId/targetModelId 缺省时仅同 acpServerType 继承源会话当前值，跨 Harness 缺省 null；
+  # recentTurnsCount 1..20，customNote ≤2,000 字符，越界抛 BAD_USER_INPUT。
+  input HandoffSessionInput {
+    sourceSessionId: ID!
+    targetAcpServerType: AcpServerType!
+    targetModelId: ID
+    targetModeId: ID
+    strategy: HandoffContextStrategy = HYBRID
+    recentTurnsCount: Int = 6
+    includeGitDiff: Boolean = true
+    customNote: String
+  }
+
   input UpdateSessionTitleInput {
     sessionId: ID!
     # trim 后 1..200 字符；空/超长抛 title must be 1-200 characters
@@ -921,6 +944,8 @@ export const sessionTypeDefs = `#graphql
     createSession(input: CreateSessionInput!): CreateSessionPayload!
     # 从指定会话分叉出新会话（整会话；能力门控 session.fork）：失败不建档（无残留）
     forkSession(input: ForkSessionInput!): ForkSessionPayload!
+    # 跨 Harness 会话接力（Issue #726）：同一工作区拉起目标 Harness 新会话并记录血缘
+    handoffSession(input: HandoffSessionInput!): CreateSessionPayload!
     # 平台侧改名（即时生效）；Agent 声明 session.set_title 时 best-effort 回写，
     # 失败不阻断（syncedToAgent 记录是否下发）
     updateSessionTitle(input: UpdateSessionTitleInput!): UpdateSessionTitlePayload!

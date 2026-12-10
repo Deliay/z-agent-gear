@@ -108,6 +108,8 @@ interface SessionCommandPayload {
   context?: {
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
     prependBlocks?: Array<{ type: 'text'; text: string }>;
+    /** 跨 Harness 会话接力交接包（acp:start；由 agent-gear bridge 裁决注入形态） */
+    handoffPack?: string;
   };
   _meta?: { traceparent?: string };
 }
@@ -202,7 +204,7 @@ export class SessionCommandService {
 
   private async dispatchCommand(command: SessionCommandPayload): Promise<void> {
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> } }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }; requestId?: string; context?: { handoffPack?: string } }));
     } else if (command.type === 'acp:fork' && command.sessionId && command.controllerId && command.serverType && command.sourceSessionId) {
       await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpFork(command as { sessionId: string; sourceSessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
     } else if (command.type === 'acp:set-title' && command.sessionId && command.title) {
@@ -391,6 +393,8 @@ export class SessionCommandService {
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
+    requestId?: string;
+    context?: { handoffPack?: string };
   }): Promise<void> {
     if (!this.io) return;
 
@@ -418,6 +422,17 @@ export class SessionCommandService {
     // Get user ID from controller
     const userId = controller.userId.toString();
 
+    // 仅交接链路携带第 11 参（requestId/context）；create 链路调用形态零变化（既有测试基线）
+    const handoffOpts =
+      command.requestId || command.context
+        ? [
+            {
+              ...(command.requestId ? { requestId: command.requestId } : {}),
+              ...(command.context ? { context: command.context } : {}),
+            },
+          ]
+        : [];
+
     // Start ACP session
     const result = await acpSessionManager.startSession(
       socket,
@@ -431,6 +446,7 @@ export class SessionCommandService {
       command.additionalDirectories,
       command.providersSync,
       command.systemPrompt,
+      ...handoffOpts,
     );
 
     if (!result.success) {

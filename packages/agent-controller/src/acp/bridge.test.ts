@@ -1772,3 +1772,88 @@ describe('AcpSessionBridge - terminal stream', () => {
     }));
   });
 });
+
+describe('AcpSessionBridge - 跨 Harness 会话接力注入裁决（T-HOFB1，Issue #726）', () => {
+  let mockSocket: ReturnType<typeof createMockSocket>;
+  let mockSpawner: MockAcpSpawner;
+
+  function createBridge(handoffPack?: string, systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }, maxProtocolVersion?: 1 | 2) {
+    return new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-1', cwd: '/home/user', logger: testLog.logger, handoffPack, systemPrompt, maxProtocolVersion },
+      mockSpawner as never,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    mockSocket = createMockSocket();
+    mockSpawner = new MockAcpSpawner();
+    testLog = createTestLogger('acp-bridge');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('能力命中（v1 sessionCapabilities.systemPrompt）→ 随 session/new 注入并回执 system_prompt', async () => {
+    mockInitialize.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentCapabilities: { sessionCapabilities: { systemPrompt: {} } },
+    });
+    const bridge = createBridge('## 1. 交接说明与任务目标\n接力包');
+    const initialized = vi.fn();
+    bridge.on('acp:initialized', initialized);
+
+    await bridge.start();
+
+    const newSessionArgs = mockNewSession.mock.calls[0][0] as {
+      systemPrompt?: { content: Array<{ text: string }> };
+    };
+    expect(newSessionArgs.systemPrompt?.content.map((block) => block.text).join('\n')).toContain('接力包');
+    const payload = initialized.mock.calls[0][0] as { contextDelivery?: string };
+    expect(payload.contextDelivery).toBe('system_prompt');
+  });
+
+  it('能力命中（v2 session.systemPrompt）→ 裁决注入并置 system_prompt', () => {
+    const bridge = createBridge('接力包 v2') as unknown as {
+      agentCapabilitiesRaw: unknown;
+      adapter: { protocolVersion: number } | null;
+      contextDelivery?: string;
+      resolveStartSystemPrompt: () => { content: Array<{ text: string }> } | undefined;
+    };
+    bridge.agentCapabilitiesRaw = { session: { systemPrompt: {} } };
+    bridge.adapter = { protocolVersion: 2 };
+
+    const prompt = bridge.resolveStartSystemPrompt();
+    expect(prompt?.content.map((block) => block.text).join('\n')).toContain('接力包 v2');
+    expect(bridge.contextDelivery).toBe('system_prompt');
+  });
+
+  it('能力未命中 → 交接包入 inputQueue 作为首条 prompt 并回执 first_message（不随 session/new 注入）', async () => {
+    mockInitialize.mockResolvedValueOnce({ protocolVersion: 1, agentCapabilities: {} });
+    const bridge = createBridge('## 1. 交接说明与任务目标\n降级包');
+    const initialized = vi.fn();
+    const processPrompt = vi.fn().mockResolvedValue(undefined);
+    (bridge as unknown as { processPrompt: typeof processPrompt }).processPrompt = processPrompt;
+    bridge.on('acp:initialized', initialized);
+
+    await bridge.start();
+
+    const newSessionArgs = mockNewSession.mock.calls[0][0] as { systemPrompt?: unknown };
+    expect(newSessionArgs.systemPrompt).toBeUndefined();
+    expect(processPrompt).toHaveBeenCalledTimes(1);
+    expect(processPrompt.mock.calls[0][0]).toMatchObject({ type: 'text', content: '## 1. 交接说明与任务目标\n降级包' });
+    expect((initialized.mock.calls[0][0] as { contextDelivery?: string }).contextDelivery).toBe('first_message');
+  });
+
+  it('非交接启动不输出 contextDelivery', async () => {
+    const bridge = createBridge();
+    const initialized = vi.fn();
+    bridge.on('acp:initialized', initialized);
+    await bridge.start();
+    expect((initialized.mock.calls[0][0] as Record<string, unknown>).contextDelivery).toBeUndefined();
+  });
+});

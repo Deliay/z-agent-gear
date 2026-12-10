@@ -69,6 +69,8 @@ export interface AcpBridgeOptions {
   maxProtocolVersion?: AcpProtocolVersion;
   /** 系统提示词（canonical；仅 Agent 声明 session.systemPrompt 时随 session/new/resume 携带） */
   systemPrompt?: AcpSystemPrompt;
+  /** 跨 Harness 会话接力交接包（Issue #726）：initialize 后按实际能力裁决注入形态 */
+  handoffPack?: string;
   /** 平台模型网关 Provider 注入载荷（`acp:start`/`acp:resume` 随会话下发）。 */
   providersSync?: { enabled: boolean; spec?: GatewayProviderSpec };
   /** 回退文件重写落点（测试注入临时目录；缺省走 harness 默认路径）。 */
@@ -134,6 +136,8 @@ export interface AcpInitializedPayload {
   providersInjected?: boolean;
   /** 会话模型接入方式终值 */
   providerAccessMode?: ProviderAccessMode;
+  /** 交接上下文注入形态（仅交接启动携带；非交接启动不输出） */
+  contextDelivery?: 'system_prompt' | 'first_message' | 'failed';
 }
 
 interface TerminalOutputState {
@@ -280,6 +284,8 @@ export class AcpSessionBridge extends EventEmitter {
   private providerAccessMode: ProviderAccessMode | undefined;
   private providersInjected = false;
   private initialModelId: string | undefined;
+  private handoffPack: string | undefined;
+  private contextDelivery: 'system_prompt' | 'first_message' | 'failed' | undefined;
   private maxProtocolVersion: AcpProtocolVersion | undefined;
   private adapter: AcpProtocolAdapter | null = null;
   private acpSessionId: string | null = null;
@@ -355,6 +361,7 @@ export class AcpSessionBridge extends EventEmitter {
     this.maxProtocolVersion = options.maxProtocolVersion;
     this.providersSync = options.providersSync;
     this.systemPrompt = options.systemPrompt;
+    this.handoffPack = options.handoffPack;
     this.harnessModelPaths = options.harnessModelPaths;
     this.checkpointHandler = options.checkpointHandler;
     this.checkpointPath = options.checkpointPath;
@@ -410,7 +417,7 @@ export class AcpSessionBridge extends EventEmitter {
         cwd: this.cwd,
         mcpServers,
         additionalDirectories: this.additionalDirectories.length > 0 ? this.additionalDirectories : undefined,
-        systemPrompt: this.resolveSystemPrompt(),
+        systemPrompt: this.resolveStartSystemPrompt(),
       });
       this.acpSessionId = result.acpSessionId;
       this.initializing = false;
@@ -421,6 +428,9 @@ export class AcpSessionBridge extends EventEmitter {
       // 工作流节点配置的初始 mode/model：在首条 prompt 前应用，而非使用 harness 默认设置；
       // initialized payload 须在应用之后构造，携带确认后的生效值而非默认值
       await this.applyInitialModeModel();
+      // D8 路径 B：能力未命中时，在 emit('acp:initialized') 前把交接包写入 inputQueue，
+      // 由随后的 flushInputQueue() 作为目标会话首条 prompt 下发（重试 1 次，异常 → failed）
+      this.enqueueHandoffFallback();
       this.emit('acp:initialized', this.buildInitializedPayload(result));
       this.flushInputQueue();
     } catch (error) {
@@ -1097,6 +1107,41 @@ export class AcpSessionBridge extends EventEmitter {
     return { mode: 'append', content };
   }
 
+  /**
+   * 交接包随本次 `session/new` 注入（D8 路径 A）：能力命中时把交接包作为 append text 块，
+   * 与既有 systemPrompt / rollback 上下文拼接（不透传源会话 systemPrompt）。
+   */
+  private resolveStartSystemPrompt(): AcpSystemPrompt | undefined {
+    const base = this.resolveSystemPrompt();
+    if (!this.handoffPack) return base;
+    if (!this.supportsSystemPrompt()) return base;
+    const content = [...(base?.content ?? []), { type: 'text' as const, text: this.handoffPack }];
+    this.contextDelivery = 'system_prompt';
+    return { mode: 'append', content };
+  }
+
+  /**
+   * 交接包降级为首条 prompt（D8 路径 B）：在 initialized 之前入队（重试 1 次）。
+   * 入队成功 → first_message；两次都异常 → failed（由 agent-api 回退待发队列）。
+   */
+  private enqueueHandoffFallback(): void {
+    if (!this.handoffPack || this.contextDelivery === 'system_prompt') return;
+    const message: QueuedInput = { type: 'text', content: this.handoffPack };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        this.inputQueue.push(message);
+        this.contextDelivery = 'first_message';
+        return;
+      } catch (err) {
+        this.log.warn(
+          { event: 'handoff_context_enqueue_failed', sessionId: this.sessionId, attempt, err },
+          'failed to enqueue handoff context as first message',
+        );
+      }
+    }
+    this.contextDelivery = 'failed';
+  }
+
   /** 主机级灰度与门（`ZAG_ACP_PROVIDERS_SYNC`，缺省 off）。 */
   private providersSyncGateEnabled(): boolean {
     const raw = (process.env.ZAG_ACP_PROVIDERS_SYNC ?? '').trim().toLowerCase();
@@ -1283,6 +1328,7 @@ export class AcpSessionBridge extends EventEmitter {
       ...(this.providerAccessMode
         ? { providersInjected: this.providersInjected, providerAccessMode: this.providerAccessMode }
         : {}),
+      ...(this.contextDelivery ? { contextDelivery: this.contextDelivery } : {}),
       capabilities: normalizeCapabilities({
         protocolVersion: this.agentProtocolVersion,
         agentInfo: this.agentInfo

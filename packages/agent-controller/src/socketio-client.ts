@@ -98,6 +98,7 @@ export function buildAcpInitResult(payload: Record<string, unknown>): Record<str
   if (payload.capabilities) result.capabilities = payload.capabilities;
   if (payload.providersInjected !== undefined) result.providersInjected = payload.providersInjected;
   if (payload.providerAccessMode) result.providerAccessMode = payload.providerAccessMode;
+  if (payload.contextDelivery) result.contextDelivery = payload.contextDelivery;
   return result;
 }
 
@@ -216,6 +217,13 @@ interface AcpStartPayload {
   };
   /** 系统提示词（canonical；能力门控在 bridge：未声明 session.systemPrompt 则忽略） */
   systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
+  /** 跨 Harness 会话接力交接包（Issue #726；仅 acp:start 携带） */
+  context?: {
+    handoffPack?: string;
+    /** acp:rebuild 回滚点前上下文（与 handoffPack 共用载荷形状） */
+    systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
+    prependBlocks?: Array<{ type: 'text'; text: string }>;
+  };
 }
 
 /** `acp:fork`（Server → Controller）：与 acp:start 同构 + 源会话 ACP id */
@@ -477,11 +485,7 @@ interface GitCheckpointPrunePayload {
 }
 
 interface AcpRebuildPayload extends AcpStartPayload {
-  /** 回滚点前上下文（双路径注入；原 systemPrompt 与本字段拼接而非覆盖） */
-  context?: {
-    systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
-    prependBlocks?: Array<{ type: 'text'; text: string }>;
-  };
+  /** 回滚点前上下文（双路径注入；原 systemPrompt 与本字段拼接而非覆盖）——形状继承 AcpStartPayload.context */
 }
 
 export interface ParsedEndpoint {
@@ -1023,6 +1027,9 @@ export function connectToServer(
         // fork 默认不透传 systemPrompt（D8）；start/rebuild 由 bridge 按能力快照门控。
         // rebuild 的原始 systemPrompt 与回滚上下文拼接（原在前，不覆盖）。
         ...(options.includeSystemPrompt && data.systemPrompt ? { systemPrompt: data.systemPrompt } : {}),
+        ...(options.logOp === 'acp:start' && data.context?.handoffPack
+          ? { handoffPack: data.context.handoffPack }
+          : {}),
         ...(options.context?.systemPrompt ? { rollbackContextPrompt: options.context.systemPrompt } : {}),
         checkpointHandler,
         checkpointPath: data.cwd,
