@@ -1,0 +1,202 @@
+# 统一通知底座（NotificationOutbox / Web Push / Webhook）GraphQL 契约
+#
+# 口径来源：docs/engineering/proposals/20261209-feat-notification-outbox.md §3.1（PR #738 评审已批准）。
+# 运行时以 servers/agent-api/src/graphql/schemas/notification.ts 手写模板为准；
+# 双写守卫 servers/agent-api/src/graphql/schemas/notification.test.ts 逐字比对本文件与手写模板。
+
+# ===== 枚举 =====
+
+# 通知类别（偏好开关粒度；对外投递事件仍为三类事件类型：todo.created / session.status / session.review.requested）
+enum NotificationCategory {
+  PERMISSION_REQUEST
+  ELICITATION_REQUEST
+  HARNESS_LOGIN_REQUEST
+  WORKFLOW_INTERVENTION
+  SESSION_COMPLETED
+  SESSION_FAILED
+  SESSION_DISCONNECTED
+  SESSION_REVIEW_REQUESTED
+}
+
+enum NotificationChannelKind {
+  WEB_PUSH
+  WEBHOOK
+}
+
+enum WebhookScope {
+  USER
+  WORKSPACE
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
+  SKIPPED
+  DEAD_LETTER
+}
+
+enum SuppressionMode {
+  OFF
+  DELAY
+  SUPPRESS
+}
+
+# ===== 类型 =====
+
+type NotificationCategorySetting {
+  category: NotificationCategory!
+  enabled: Boolean!
+}
+
+type QuietHours {
+  enabled: Boolean!
+  # "HH:mm"
+  startTime: String!
+  # "HH:mm"，支持跨零点
+  endTime: String!
+  # IANA 时区（如 "Asia/Shanghai"）；前端默认 Intl.DateTimeFormat().resolvedOptions().timeZone，服务端校验合法 IANA 名称
+  timezone: String!
+}
+
+type WebActiveSuppression {
+  # 默认 DELAY
+  mode: SuppressionMode!
+  # 默认 60，范围 10~600
+  delaySeconds: Int!
+}
+
+type NotificationPreferences {
+  # 全部 8 类恒返回
+  categories: [NotificationCategorySetting!]!
+  quietHours: QuietHours!
+  webActiveSuppression: WebActiveSuppression!
+}
+
+type PushSubscriptionInfo {
+  id: ID!
+  userAgent: String
+  createdAt: String!
+  lastUsedAt: String
+}
+
+type PushStatus {
+  # 用户是否已开启（存在有效订阅）
+  enabled: Boolean!
+  # 服务端 VAPID 公钥（base64url）；服务端未配置 VAPID 环境变量时为 null，前端据此禁用推送开关并展示「服务端未配置 Web Push」降级提示
+  vapidPublicKey: String
+  subscriptions: [PushSubscriptionInfo!]!
+}
+
+type WebhookEndpoint {
+  id: ID!
+  scope: WebhookScope!
+  name: String!
+  # 明文地址可见
+  url: String!
+  eventCategories: [NotificationCategory!]!
+  enabled: Boolean!
+  createdAt: String!
+  lastDeliveryAt: String
+  lastDeliveryStatus: WebhookDeliveryStatus
+  # 密钥仅配置时由调用方写入，永不回读
+  secretSet: Boolean!
+}
+
+type WebhookTestResult {
+  success: Boolean!
+  statusCode: Int
+  error: String
+  durationMs: Int!
+}
+
+type NotificationSettings {
+  preferences: NotificationPreferences!
+  push: PushStatus!
+  # 本人用户级 + 当前工作区可见的工作区级
+  webhooks: [WebhookEndpoint!]!
+}
+
+# ===== 查询 =====
+
+extend type Query {
+  "通知设置聚合（偏好 + 推送状态 + Webhook 列表；分支独立、按需查询）"
+  notificationSettings: NotificationSettings!
+}
+
+# ===== 输入 =====
+
+input PushSubscriptionKeysInput {
+  p256dh: String!
+  auth: String!
+}
+
+input RegisterPushSubscriptionInput {
+  endpoint: String!
+  keys: PushSubscriptionKeysInput!
+  # 可空
+  expirationTime: String
+}
+
+input NotificationCategorySettingInput {
+  category: NotificationCategory!
+  enabled: Boolean!
+}
+
+input QuietHoursInput {
+  enabled: Boolean!
+  startTime: String!
+  endTime: String!
+  timezone: String!
+}
+
+input WebActiveSuppressionInput {
+  mode: SuppressionMode!
+  delaySeconds: Int!
+}
+
+input NotificationPreferencesInput {
+  # 全量覆盖：必须恰好覆盖 8 类且不重复
+  categories: [NotificationCategorySettingInput!]!
+  quietHours: QuietHoursInput!
+  webActiveSuppression: WebActiveSuppressionInput!
+}
+
+input CreateWebhookEndpointInput {
+  scope: WebhookScope!
+  name: String!
+  url: String!
+  # 6~128 字符，服务端加密保存
+  secret: String!
+  eventCategories: [NotificationCategory!]!
+}
+
+input UpdateWebhookEndpointInput {
+  name: String
+  url: String
+  # 传入即轮换（旧密钥即刻失效）
+  secret: String
+  eventCategories: [NotificationCategory!]
+  enabled: Boolean
+}
+
+# ===== 变更 =====
+
+extend type Mutation {
+  "注册/更新浏览器推送订阅（endpoint 唯一；重复注册幂等覆盖；endpoint 已归属他人时归属迁移——同一浏览器端点仅属于当前登录并显式开启推送的用户）"
+  registerPushSubscription(input: RegisterPushSubscriptionInput!): PushSubscriptionInfo!
+  "注销推送订阅（按 endpoint 归属校验）"
+  unregisterPushSubscription(endpoint: String!): Boolean!
+  "向本人全部有效订阅发送测试推送"
+  testPushNotification: Boolean!
+  "全量更新通知偏好（事件开关 / 免打扰时段 / 在线抑制）"
+  updateNotificationPreferences(input: NotificationPreferencesInput!): NotificationPreferences!
+  "在线活跃心跳（页面可见 + SSE 连接时上报；visible=false 立即失效）"
+  touchNotificationActivity(visible: Boolean!): Boolean!
+  "创建 Webhook（用户级或工作区级；工作区级需当前工作区写权限）"
+  createWebhookEndpoint(input: CreateWebhookEndpointInput!): WebhookEndpoint!
+  updateWebhookEndpoint(id: ID!, input: UpdateWebhookEndpointInput!): WebhookEndpoint!
+  deleteWebhookEndpoint(id: ID!): Boolean!
+  "发送测试事件（即时验证连通性与验签载荷）"
+  testWebhookEndpoint(id: ID!): WebhookTestResult!
+}

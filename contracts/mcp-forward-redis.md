@@ -103,6 +103,10 @@
 | Key | 内容 | TTL | 写入时机 | 删除时机 |
 |-----|------|-----|---------|---------|
 | `mcp:proxy:owner:{serverId}` | 副本 instanceId | 45s | `proxy:register` / `proxy:heartbeat` | `proxy:unregister` / socket 断开 |
+| `notification:presence:{userId}` | `'v'`（页面可见活跃） | 60s | 前端 `touchNotificationActivity(visible: true)`（页面可见 + SSE 已连） | `visible=false` / `pagehide` 立即 DEL；TTL 自然过期 |
+| `notification:sse:{userId}` | `'v'`（SSE 活跃，跨副本收敛） | 60s | `agent-api` 用户级 SSE 建连 `SET`，30s 服务端心跳续约 | 该用户最后一个用户级 SSE 连接断开时 `DEL`；TTL 自然过期 |
+
+> **在线抑制判定**：`notification:presence:{userId}` **且** `notification:sse:{userId}` 同时存在才视为「在线且可见」；任一键缺失 / 过期即视为离席。Worker 只读 Redis 双键，**不得读本进程 SSE 连接表**（多副本下连接表只在单个 Pod 内存中）。
 
 ---
 
@@ -135,7 +139,7 @@
 
 - 发布方经共享模块 `publishJson`（`packages/observability`）统一注入；**消费者必须容忍 `_meta` 缺失**（历史报文兼容）。
 - `_meta` 为平台保留位，不得与业务字段冲突；消费方不得把 `_meta` 转发进 ACP payload。
-- 受影响频道清单：`session:command`、`session:message`、`session:status`、`session:terminal`、`session:queue`、`session:checkpoint`、`session:checkpoint:ingest`、`permission:*`、`elicitation:*`、`harness:login:*`、`mcp:*`、`pr:check-run`。
+- 受影响频道清单：`session:command`、`session:message`、`session:status`、`session:terminal`、`session:queue`、`session:checkpoint`、`session:checkpoint:ingest`、`permission:*`、`elicitation:*`、`harness:login:*`、`mcp:*`、`pr:check-run`、`notification:dispatch`（Redis Stream，报文为字段映射而非单 JSON，`_meta` 以字段形式携带）。
 
 ## 8. 关联平台频道（只读终端流，Issue #682）
 
@@ -149,3 +153,18 @@
 | `session:checkpoint` | agent-api → agent-api（SSE 订阅回环） | `{sessionId, event:'created'\\|'reverted'\\|'undone'\\|'rebuild-failed', checkpoint?, preRevertCheckpointId?, revertedMessageIds?, error?}`：session-sse 仅转发含 `checkpoint.id` 的 `created` 信封 → SSE `checkpoint:changed` |
 | `session:command`（新增 type） | agent-api → controller-api | `{type:'acp:terminal:cancel', sessionId, terminalId, requestId}`（白名单字段） |
 | `session:terminal:cancel:result:{requestId}`（结果键） | controller-api → agent-api | 结果 JSON（EX 30），供 `cancelSessionTerminal` Mutation 等待器读取 |
+
+### 8.1 `notification:dispatch`（Redis Stream，通知投递唤醒）
+
+与上表 Pub/Sub 频道语义不同：**Redis Stream 仅作唤醒，事实源为 Mongo `notificationoutbox`**。
+
+| 项 | 口径 |
+|---|---|
+| Stream key | `notification:dispatch` |
+| 生产者 | `agent-api` 通知唯一入站入口 `NotificationEventPublisher.enqueue()`（Outbox 落库成功后 `XADD`） |
+| 消费者组 | `notification-workers`（consumer 名 `worker-<hostname>-<pid>`） |
+| 消息字段 | `outboxId`（Outbox `_id`）、`eventId`（幂等键）、`_meta`（JSON 字符串，含 `traceparent`） |
+| 消费方式 | `XGROUP CREATE ... MKSTREAM`（忽略 `BUSYGROUP`）→ `XREADGROUP COUNT 50 BLOCK 5000` → 处理后 `XACK`；`XAUTOCLAIM` 回收 idle > 60s 的 pending 消息 |
+| 兜底 | Stream 丢失 / 积压不丢投递：Worker 每 30s 扫描 Mongo `{status:'PENDING', nextRetryAt <= now}`（认领租约多副本安全） |
+
+> `notification:dispatch` **不是 Pub/Sub 频道**：测试与消费方必须使用 `XADD` / `XREADGROUP` / `XRANGE` / `XREVRANGE`，对 Stream key 调用 `SUBSCRIBE` 永远收不到消息。
