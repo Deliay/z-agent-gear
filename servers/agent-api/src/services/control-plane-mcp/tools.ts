@@ -469,6 +469,12 @@ async function sendSessionMessage(
   const workspaceId = await resolveResourceWorkspace(auth, SessionModel, sessionId, 'workspaceId');
   if (!workspaceId) throw new ControlPlaneError('SESSION_NOT_FOUND');
   return runInWorkspace(auth, workspaceId, async () => {
+    // 控制面写入口：ended 会话必须拒绝（契约 §4「只读」；GraphQL 共享链路的只读判定
+    // 不覆盖 status==='ended'，因此在进入共享 sendUserMessage 前显式校验，避免写 acpmessages）
+    const session = await sessionService.findById(sessionId, auth.userId);
+    if (!session || session.status === 'ended') {
+      throw new ControlPlaneError('SESSION_NOT_FOUND');
+    }
     const message = await sessionMessageService.sendUserMessage(auth.userId, sessionId, {
       type: 'text',
       content: text,

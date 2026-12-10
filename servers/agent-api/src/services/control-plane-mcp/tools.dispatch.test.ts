@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   runInWorkspace: vi.fn(),
   resolveResourceWorkspace: vi.fn(),
   sessionCreate: vi.fn(),
+  sessionFindById: vi.fn(),
   enqueue: vi.fn(),
   sendUserMessage: vi.fn(),
   configuredFindById: vi.fn(),
@@ -25,7 +26,7 @@ vi.mock('../session.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../session.js')>();
   return {
     ...actual,
-    sessionService: { create: mocks.sessionCreate },
+    sessionService: { create: mocks.sessionCreate, findById: mocks.sessionFindById },
   };
 });
 
@@ -155,8 +156,18 @@ describe('T-CPMCPD 调度工具', () => {
     expect(mocks.sessionCreate).not.toHaveBeenCalled();
   });
 
-  it('T-CPMCPD3 send_session_message 共享服务；只读/不存在 → SESSION_NOT_FOUND', async () => {
+  it('T-CPMCPD3 send_session_message：ended 会话拒绝且不写消息；running 正常；只读映射 SESSION_NOT_FOUND', async () => {
     mocks.resolveResourceWorkspace.mockResolvedValue(WS);
+
+    mocks.sessionFindById.mockResolvedValue({ id: '507f1f77bcf86cd799439099', status: 'ended' });
+    const ended = await executeTool(auth, 'send_session_message', {
+      sessionId: '507f1f77bcf86cd799439099',
+      text: 'hi',
+    });
+    expect(ended.error?.code).toBe('SESSION_NOT_FOUND');
+    expect(mocks.sendUserMessage).not.toHaveBeenCalled();
+
+    mocks.sessionFindById.mockResolvedValue({ id: '507f1f77bcf86cd799439099', status: 'running' });
     mocks.sendUserMessage.mockResolvedValue({
       id: 'msg1',
       createdAt: '2026-12-10T00:00:00.000Z',
@@ -167,12 +178,13 @@ describe('T-CPMCPD 调度工具', () => {
     });
     expect(ok.data).toMatchObject({ messageId: 'msg1' });
 
+    // 共享链路仍可把只读/不存在统一映射为 SESSION_NOT_FOUND（保持既有语义）
     mocks.sendUserMessage.mockRejectedValue(new Error('session is ended'));
-    const ended = await executeTool(auth, 'send_session_message', {
+    const shared = await executeTool(auth, 'send_session_message', {
       sessionId: '507f1f77bcf86cd799439099',
       text: 'hi',
     });
-    expect(ended.error?.code).toBe('SESSION_NOT_FOUND');
+    expect(shared.error?.code).toBe('SESSION_NOT_FOUND');
   });
 
   it('T-CPMCPD4 trigger_workflow 用配置快照投影节点、name 缺省配置名', async () => {
