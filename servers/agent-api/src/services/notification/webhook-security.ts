@@ -104,17 +104,96 @@ function isBlockedIpv4(address: string): boolean {
   return BLOCKED_V4_RANGES.some(([base, prefix]) => cidrContains(base, prefix, value));
 }
 
+/**
+ * IPv6 → 16 字节（支持 `::` 压缩、尾部点分 IPv4、zone id）。
+ * 解析失败返回 null（调用方按「不可信」拒绝）。
+ */
+function parseIpv6ToBytes(address: string): number[] | null {
+  let value = address.trim().toLowerCase();
+  const zoneIndex = value.indexOf('%');
+  if (zoneIndex >= 0) value = value.slice(0, zoneIndex);
+  if (!value || !value.includes(':')) return null;
+
+  // 尾部点分 IPv4（::ffff:127.0.0.1 / ::127.0.0.1）→ 两个十六进制 group
+  if (value.includes('.')) {
+    const lastColon = value.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const v4Int = ipv4ToInt(value.slice(lastColon + 1));
+    if (v4Int === null) return null;
+    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
+    const lo = (v4Int & 0xffff).toString(16);
+    value = `${value.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 2) {
+    if (missing < 1) return null;
+  } else if (missing !== 0) {
+    return null;
+  }
+  const groups = [
+    ...head,
+    ...Array.from({ length: halves.length === 2 ? missing : 0 }, () => '0'),
+    ...tail,
+  ];
+  if (groups.length !== 8) return null;
+
+  const bytes: number[] = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    const parsed = Number.parseInt(group, 16);
+    bytes.push((parsed >> 8) & 0xff, parsed & 0xff);
+  }
+  return bytes;
+}
+
+function bytesEqual(bytes: number[], start: number, expected: number[]): boolean {
+  return expected.every((byte, index) => bytes[start + index] === byte);
+}
+
+function ipv4FromBytes(bytes: number[], offset: number): string {
+  return `${bytes[offset]}.${bytes[offset + 1]}.${bytes[offset + 2]}.${bytes[offset + 3]}`;
+}
+
 function isBlockedIpv6(address: string): boolean {
-  const value = address.toLowerCase().split('%')[0] as string;
-  if (value === '::1' || value === '::') return true;
-  // IPv4-mapped（::ffff:127.0.0.1）
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-  if (mapped) return isBlockedIpv4(mapped[1] as string);
-  const firstGroup = value.split(':')[0] ?? '';
-  const firstPart = parseInt(firstGroup || '0', 16);
-  if ((firstPart & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-  if ((firstPart & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((firstPart & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  const bytes = parseIpv6ToBytes(address);
+  if (!bytes) return true;
+
+  // :: （未指定）与 ::1（环回）
+  if (bytes.every((byte) => byte === 0)) return true;
+  if (bytesEqual(bytes, 0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])) return true;
+
+  // IPv4-mapped ::ffff:0:0/96（URL 会规范化为十六进制组，如 ::ffff:7f00:1）
+  if (bytesEqual(bytes, 0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])) {
+    return isBlockedIpv4(ipv4FromBytes(bytes, 12));
+  }
+  // IPv4-compatible ::/96（::127.0.0.1 → ::7f00:1）；排除已处理的 :: / ::1
+  if (bytesEqual(bytes, 0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) {
+    return isBlockedIpv4(ipv4FromBytes(bytes, 12));
+  }
+  // NAT64 64:ff9b::/96 与其本地前缀 64:ff9b:1::/48
+  if (bytesEqual(bytes, 0, [0x00, 0x64, 0xff, 0x9b])) {
+    if (bytesEqual(bytes, 4, [0, 0, 0, 0, 0, 0, 0, 0])) {
+      return isBlockedIpv4(ipv4FromBytes(bytes, 12));
+    }
+    if (bytes[4] === 0 && bytes[5] === 1) return true;
+    return false;
+  }
+  // 6to4 2002::/16：内嵌 IPv4 位于第 2~5 字节
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) {
+    return isBlockedIpv4(ipv4FromBytes(bytes, 2));
+  }
+  // Teredo 2001::/32：内嵌 IPv4 语义复杂，整体拒绝
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0 && bytes[3] === 0) return true;
+
+  // fc00::/7 unique local / fe80::/10 link-local / ff00::/8 multicast
+  if ((bytes[0]! & 0xfe) === 0xfc) return true;
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0x80) return true;
+  if (bytes[0] === 0xff) return true;
   return false;
 }
 

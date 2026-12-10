@@ -45,11 +45,26 @@ describe('webhook-security', () => {
     'http://192.168.1.10/p',
     'http://169.254.169.254/latest/meta-data',
     'http://[::1]/p',
+    // IPv4-mapped / compatible / NAT64 / 6to4 绕过（PR 返工 Blocking 1）
+    'http://[::ffff:127.0.0.1]/p',
+    'http://[::ffff:7f00:1]/p',
+    'http://[::ffff:a00:1]/p',
+    'http://[::ffff:a9fe:a9fe]/latest',
+    'http://[::ffff:c0a8:101]/p',
+    'http://[::127.0.0.1]/p',
+    'http://[::7f00:1]/p',
+    'http://[64:ff9b::7f00:1]/p',
+    'http://[2002:7f00:1::]/p',
     'ftp://example.com/p',
     'http://user:pass@example.com/p',
     'http://foo.internal/p',
   ])('拒绝危险地址：%s', async (url) => {
     await expect(assertSafeWebhookUrl(url)).rejects.toMatchObject({ code: 'WEBHOOK_URL_FORBIDDEN' });
+  });
+
+  it('公网 IPv6 地址放行（不误伤合法目标）', async () => {
+    const target = await assertSafeWebhookUrl('http://[2606:2800:220:1:248:1893:25c8:1946]/p');
+    expect(target.addresses[0]?.address).toBe('2606:2800:220:1:248:1893:25c8:1946');
   });
 
   it('域名解析到私网地址时拒绝（防 DNS rebinding 前置）', async () => {

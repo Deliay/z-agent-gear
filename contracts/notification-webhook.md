@@ -17,6 +17,7 @@ User-Agent: zag-notification/1
 | `X-ZAG-Delivery` | 是 | 投递标识 = `eventId`，接收方按此幂等去重 |
 
 - 签名与发送使用**同一份 Buffer**（`JSON.stringify` 一次 → 签名 → body 原样发送），不得二次序列化。
+- **SSRF 的 IPv6 判定**：`::ffff:0:0/96`（IPv4-mapped）、`::/96`（compatible）、`64:ff9b::/96`（NAT64）、`2002::/16`（6to4）、`2001::/32`（Teredo）先还原为 IPv4 再复用 IPv4 网段判定，禁止仅按首组或点分写法识别。
 - 请求体与请求头不得写入任何应用日志（`Authorization` / 签名头 / secret 一律走 `contracts/observability.md` `REDACT_PATHS`）。
 
 ## 2. 请求体（默认脱敏摘要 + Web 跳转链接）
