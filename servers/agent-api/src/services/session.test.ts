@@ -4801,8 +4801,11 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
     type: 'local',
     workspaceId: oid('ws-tenant'),
     tenantId: oid('tenant-1'),
+    worktreeDir: '/repo/worktrees',
+    homeDir: '/home/user',
+    platform: 'linux',
   };
-  const workspaceDoc = { path: '/repo' };
+  const workspaceDoc = { path: '/repo', name: 'proj' };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -4812,6 +4815,11 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
     vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(workspaceDoc) } as never);
     vi.mocked(mcpEndpointService.createEndpoint).mockResolvedValue({ token: 'tok-new', serverNames: ['mcp'] });
     vi.mocked(mcpEndpointService.revokeEndpoint).mockResolvedValue(undefined);
+    // create 共用链路：用户 MCP 有效性校验 + 自定义 MCP 可见性
+    vi.mocked(McpServer.countDocuments).mockResolvedValue(1);
+    vi.mocked(CustomMcpServer.find).mockReturnValue({
+      select: () => ({ lean: async () => [{ _id: '64b000000000000000000001', name: 'custom-mcp' }] }),
+    } as never);
   });
 
   it('Worktree 源：复用既有 worktreePath 且不写 worktreeBranch；acp:start 携带 requestId + handoffPack', async () => {
@@ -4821,8 +4829,8 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
       controllerId: 'ctrl-1',
       acpServerType: 'claude_code',
       workspaceId: 'ws-1',
-      cwd: '/repo/worktrees/a',
-      existingWorktreePath: '/repo/worktrees/a',
+      cwd: '/repo/worktrees/proj/wt1',
+      existingWorktreePath: '/repo/worktrees/proj/wt1',
       title: '接力自 源会话',
       handedOffFromSessionId: 'sess-source',
       acpStartRequestId: 'hof-1',
@@ -4834,13 +4842,13 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
     expect(result.requestId).toBe('hof-1');
     const created = vi.mocked(Session.create).mock.calls[0][0] as Record<string, unknown>;
     expect(created).toMatchObject({
-      cwd: '/repo/worktrees/a',
-      worktreePath: '/repo/worktrees/a',
+      cwd: '/repo/worktrees/proj/wt1',
+      worktreePath: '/repo/worktrees/proj/wt1',
       handedOffFromSessionId: 'sess-source',
       controllerWorkspaceId: 'ws-1',
       title: '接力自 源会话',
     });
-    expect(created).not.toHaveProperty('worktreeBranch');
+    expect(created.worktreeBranch).toBeUndefined();
     expect(created).not.toHaveProperty('workflowInstanceId');
     expect(created).not.toHaveProperty('workgroupInstanceId');
     expect(created).not.toHaveProperty('systemPrompt');
@@ -4854,7 +4862,7 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
       requestId: 'hof-1',
       sessionId: 'sess-1',
       serverType: 'claude_code',
-      cwd: '/repo/worktrees/a',
+      cwd: '/repo/worktrees/proj/wt1',
       modeId: 'mode-a',
       modelId: 'model-a',
       context: { handoffPack: '## 1. 交接说明与任务目标\n包' },
@@ -4878,8 +4886,8 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
 
     const created = vi.mocked(Session.create).mock.calls[0][0] as Record<string, unknown>;
     expect(created.cwd).toBe('/repo/sub');
-    expect(created).not.toHaveProperty('worktreePath');
-    expect(created).not.toHaveProperty('worktreeBranch');
+    expect(created.worktreePath).toBeUndefined();
+    expect(created.worktreeBranch).toBeUndefined();
   });
 
   it('MCP 按源快照为新 sessionId 重新签发（不复用源 token）', async () => {
@@ -4894,16 +4902,17 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
       acpStartRequestId: 'hof-3',
       handoffPack: '包',
       mcpServerIds: ['mcp-1'],
-      customMcpServers: [{ id: 'custom-1', name: 'custom-mcp' }],
+      customMcpServers: [{ id: '64b000000000000000000001', name: 'custom-mcp' }],
     });
 
-    expect(mcpEndpointService.createEndpoint).toHaveBeenCalledWith(
-      'sess-1',
-      'user-1',
-      ['mcp-1'],
-      undefined,
-      [{ id: 'custom-1', name: 'custom-mcp' }],
-    );
+    const [sessionId, userId, serverIds, scope, custom] = vi.mocked(mcpEndpointService.createEndpoint).mock
+      .calls[0] as unknown as [string, string, string[], unknown, Array<{ id: string; name: string }>];
+    expect(sessionId).toBe('sess-1');
+    expect(userId).toBe('user-1');
+    // create 共用链路：源快照 + 平台内置工具集（preview/valut/custom/kb/gateway/workgroup）
+    expect(serverIds).toEqual(expect.arrayContaining(['mcp-1']));
+    expect(scope).toBeUndefined();
+    expect(custom).toEqual([{ id: '64b000000000000000000001', name: 'custom-mcp' }]);
     const startCall = mockRedis.publish.mock.calls.find(
       (call: unknown[]) => String(call[1]).includes('"type":"acp:start"'),
     );

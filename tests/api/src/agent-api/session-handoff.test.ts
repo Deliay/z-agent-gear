@@ -6,6 +6,7 @@
  * 执行：`pnpm --dir tests/api test -- run src/agent-api/session-handoff.test.ts`（需 Aspire 编排）。
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createServer, type Server } from 'node:http';
 import mongoose from 'mongoose';
 import type { Socket as ClientSocket } from 'socket.io-client';
 import {
@@ -20,9 +21,11 @@ import {
   findSessionDoc,
   gql,
   gqlRequest,
+  MONGODB_URI,
   seedAcpCapabilities,
   waitForHandoffStart,
   waitUntil,
+  watchRedis,
   type FakeController,
 } from './session-experience-support.js';
 
@@ -62,8 +65,66 @@ interface HandoffSession {
 let token = '';
 let controller: FakeController;
 let workspaceId = '';
+let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 
-let gitStatusPayload: Record<string, unknown> | null = null;
+/** 模型网关 mock（需在启动 Aspire 前把 CLOUD_HOST_MODEL_BASE_URL 指向本机空闲端口）。 */
+const MODEL_BASE = process.env.CLOUD_HOST_MODEL_BASE_URL ?? '';
+let modelMock: Server | null = null;
+let modelVariant: 'success' | '402' | '500' | 'timeout' = 'success';
+const modelRequests: Array<{ model?: string; messages?: Array<{ role: string; content: string }> }> = [];
+
+async function startModelMock(): Promise<void> {
+  if (!MODEL_BASE) return;
+  const port = Number(new URL(MODEL_BASE).port || 80);
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      try {
+        modelRequests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        modelRequests.push({});
+      }
+      if (modelVariant === 'timeout') return;
+      if (modelVariant === '402') {
+        res.writeHead(402, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'payment required' } }));
+        return;
+      }
+      if (modelVariant === '500') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'gateway down' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: 'cmpl-hof',
+          object: 'chat.completion',
+          created: 0,
+          model: 'mock-handoff-summary',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: '模型生成的交接摘要' }, finish_reason: 'stop' },
+          ],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.once('error', () => resolve());
+    server.listen(port, () => {
+      modelMock = server;
+      resolve();
+    });
+  });
+}
+
+async function activeBillingKeys(sessionId: string): Promise<number> {
+  if (!MONGODB_URI) return 0;
+  return mongoose.connection
+    .collection('billingapikeys')
+    .countDocuments({ sessionId: new mongoose.Types.ObjectId(sessionId), status: 'active' });
+}
 
 async function handoff(input: Record<string, unknown>): Promise<HandoffSession> {
   const result = await gql<{ handoffSession: { session: HandoffSession } }>(HANDOFF, { input }, token);
@@ -130,12 +191,21 @@ function agentChunk(text: string) {
   return { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } };
 }
 
-async function createSource(options: { worktree?: boolean; cwd?: string } = {}): Promise<string> {
+async function createSource(options: { worktree?: boolean; cwd?: string; systemPrompt?: string } = {}): Promise<string> {
   controller.received.length = 0;
-  const created = await createStartedSession(token, controller);
-  const worktreePath = options.worktree
-    ? `/home/fake/worktrees/api-hof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-    : undefined;
+  const created = await createStartedSession(token, controller, {
+    ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+  });
+  // create() 会校验 existingWorktreePath 归属：必须落在控制器 worktree scope 内
+  // （homeDir 展开后 `~/.zag/worktrees/<workspaceName>/`）。
+  let worktreePath: string | undefined;
+  if (options.worktree) {
+    const d = await db();
+    const doc = await findSessionDoc(created.sessionId);
+    const ws = await d.collection('controllerworkspaces').findOne({ _id: doc?.controllerWorkspaceId });
+    const name = String(ws?.name ?? 'workspace');
+    worktreePath = `/home/fake/.zag/worktrees/${name}/wt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  }
   await updateSessionDb(created.sessionId, {
     ...(worktreePath ? { worktreePath, cwd: worktreePath } : {}),
     ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -165,6 +235,10 @@ async function seedRichContext(sessionId: string): Promise<void> {
   await insertMessages(sessionId, [
     { direction: 'input', content: userChunk('先把调度器拆开') },
     { direction: 'output', content: agentChunk('已完成第一版拆分') },
+    { direction: 'input', content: userChunk('第3轮问题') },
+    { direction: 'output', content: agentChunk('第3轮回复') },
+    { direction: 'input', content: userChunk('第4轮问题') },
+    { direction: 'output', content: agentChunk('第4轮回复') },
     { direction: 'input', content: userChunk('已回滚的对话内容XYZ'), reverted: true },
     { direction: 'output', content: agentChunk('已回滚的回复XYZ'), reverted: true },
     { direction: 'input', content: userChunk('子会话内容ABC'), subagentId: 'sub-1' },
@@ -187,6 +261,7 @@ async function seedRichContext(sessionId: string): Promise<void> {
         status: 'completed',
         summary: '此前完成了调度器主体拆分。',
       },
+      createdAt: new Date(Date.now() - 60_000),
     },
   ]);
 }
@@ -208,12 +283,20 @@ beforeAll(async () => {
   token = user.token;
   controller = await createFreshController(token);
   await seedAcpCapabilities(controller.controllerId, defaultAcpServers());
+  // 与 mock 控制器 homeDir 对齐（create() existingWorktreePath 归属校验）
+  await (await db()).collection('controllers').updateOne(
+    { _id: new mongoose.Types.ObjectId(controller.controllerId) },
+    { $set: { homeDir: '/home/fake', platform: 'linux' } },
+  );
   const created = await gql<{ createWorkspace: { id: string } }>(
     `mutation CreateWorkspace($input: CreateWorkspaceInput!) { createWorkspace(input: $input) { id } }`,
     { input: { controllerId: controller.controllerId, path: `/tmp/api-hof-${Date.now()}` } },
     token,
   );
   workspaceId = created.createWorkspace.id;
+  await startModelMock();
+  // fake controller 需保活 Redis `session:{keyId}`（TTL 90s）；否则长套件中途会被判离线。
+  heartbeatTimer = setInterval(() => controller.client.emit('heartbeat'), 20_000);
 
   controller.client.on('git:status', (data: { requestId: string }) => {
     controller.client.emit('git:status:result', {
@@ -231,8 +314,10 @@ beforeAll(async () => {
   });
 });
 
-afterAll(() => {
+afterAll(async () => {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
   (controller?.client as ClientSocket | undefined)?.disconnect();
+  if (modelMock) await new Promise<void>((resolve) => modelMock!.close(() => resolve()));
 });
 
 describe('API-HOF 交接包装配（1~8）', () => {
@@ -248,15 +333,14 @@ describe('API-HOF 交接包装配（1~8）', () => {
     await promise;
 
     const pack = String(startPayload.context.handoffPack);
-    for (const title of [
+    const headings = pack.split('\n').filter((line) => line.startsWith('## '));
+    expect(headings).toEqual([
       '## 1. 交接说明与任务目标',
       '## 2. 当前执行计划',
       '## 3. 历史对话摘要',
       '## 4. 最近关键对话',
       '## 5. Git 状态与变更摘要',
-    ]) {
-      expect(pack).toContain(title);
-    }
+    ]);
     expect(pack).toContain('请接手完成重构');
     expect(pack).toContain('拆分调度器');
     expect(pack.length).toBeLessThanOrEqual(24_000);
@@ -309,6 +393,10 @@ describe('API-HOF 交接包装配（1~8）', () => {
     expect(pack).not.toContain('子会话内容ABC');
     expect(pack).toContain('[工具] run tests src/scheduler.ts');
     expect(pack).not.toContain('X'.repeat(2_500));
+    // recentTurnsCount=3：只保留最近 3 轮（第4轮问题、工具轮、继续补测试），更早轮次被裁
+    expect(pack).toContain('第4轮问题');
+    expect(pack).toContain('继续补测试');
+    expect(pack).not.toContain('先把调度器拆开');
   });
 
   it('API-HOF5: Compaction 复用（网关不可用降级不报错）', async () => {
@@ -357,7 +445,60 @@ describe('API-HOF 交接包装配（1~8）', () => {
     const pack = String(startPayload.context.handoffPack);
     expect(pack.length).toBeLessThanOrEqual(24_000);
     expect(pack).toContain('（内容已按长度裁剪）');
+    // 保底最近 1 轮
+    expect(pack).toContain('问题39');
+    // D3 顺序：计划条目被裁到 ≤10（或整节已移除）
+    if (pack.includes('## 2. 当前执行计划')) {
+      const planBlock = pack.split('## 3.')[0].split('## 2. 当前执行计划')[1] ?? '';
+      const entries = planBlock.split('\n').filter((line) => line.startsWith('- '));
+      expect(entries.length).toBeLessThanOrEqual(20);
+    }
   });
+
+  it.skipIf(!MODEL_BASE)(
+    'API-HOF7: 摘要网关四态（成功/402/500/超时）不中断交接 + 该 session 活跃 BillingApiKey=0',
+    async () => {
+      expect(modelMock).toBeTruthy();
+      const run = async (variant: 'success' | '402' | '500' | 'timeout') => {
+        modelVariant = variant;
+        const source = await createSource({ worktree: true });
+        await seedRichContext(source);
+        const before = modelRequests.length;
+        const { promise, startPayload } = await startHandoff({
+          sourceSessionId: source,
+          targetAcpServerType: 'claude_code',
+          strategy: 'SUMMARY',
+        });
+        await ackHandoffStart(token, controller, startPayload, 'system_prompt');
+        const created = await promise;
+        const pack = String(startPayload.context.handoffPack);
+        // 402/500/超时均静默降级为关键轮次摘要，交接不中断、不抛余额错误
+        if (variant === 'success') {
+          expect(pack).toContain('模型生成的交接摘要');
+        } else {
+          expect(pack).toContain('User: 继续补测试');
+        }
+        expect(created.id).toBeTruthy();
+        // BillingApiKey 即用即销：无论成功/失败/超时，活跃 Key 归零
+        expect(await activeBillingKeys(source)).toBe(0);
+        // 回退链：真实调用模型网关时记录 model（首选 env 或源会话 currentModelId）
+        if (variant === 'success') {
+          const request = modelRequests.slice(before).at(-1);
+          expect(request?.model).toBeTruthy();
+        }
+      };
+
+      try {
+        await run('success');
+        await run('402');
+        await run('500');
+        await run('timeout');
+      } finally {
+        modelVariant = 'success';
+      }
+    },
+    90_000,
+  );
 
   it('API-HOF8: Git 摘要装配与 includeGitDiff=false 跳过', async () => {
     const source = await createSource({ worktree: true });
@@ -425,6 +566,10 @@ describe('API-HOF 拉起形态与 Mode/Model（9~12）', () => {
     expect(created.worktreePath).toBe(sourceDoc?.worktreePath);
     expect(created.cwd).toBe(sourceDoc?.worktreePath);
     expect(created.worktreeBranch).toBeNull();
+    expect(startPayload.cwd).toBe(sourceDoc?.worktreePath);
+    // D6：新会话文档不写 worktreeBranch（绝不触发共享 Worktree 删除）
+    const newDoc = await findSessionDoc(created.id);
+    expect(newDoc?.worktreeBranch ?? null).toBeNull();
     expect(startPayload).not.toHaveProperty('systemPrompt');
   });
 
@@ -443,8 +588,9 @@ describe('API-HOF 拉起形态与 Mode/Model（9~12）', () => {
     expect(startPayload.cwd).toBe(cwd);
   });
 
-  it('API-HOF12: 血缘、标题与打标不继承', async () => {
+  it('API-HOF12: 血缘、标题截断与 MCP 重签发（不复用源 token）', async () => {
     const source = await createSource({ worktree: true });
+    await updateSessionDb(source, { title: 'T'.repeat(260) });
     const { promise, startPayload } = await startHandoff({
       sourceSessionId: source,
       targetAcpServerType: 'claude_code',
@@ -453,10 +599,17 @@ describe('API-HOF 拉起形态与 Mode/Model（9~12）', () => {
     const created = await promise;
     expect(created.handedOffFromSessionId).toBe(source);
     expect(created.title.startsWith('接力自 ')).toBe(true);
-    expect(created.title.length).toBeLessThanOrEqual(200);
+    expect(created.title.length).toBe(200);
     expect(created.workflowInstanceId).toBeNull();
     expect(created.workflowNodeId).toBeNull();
     expect(created.workgroupInstanceId).toBeNull();
+
+    const d = await db();
+    const sourceEndpoint = await d.collection('mcpsessionendpoints').findOne({ sessionId: source });
+    const newEndpoint = await d.collection('mcpsessionendpoints').findOne({ sessionId: created.id });
+    expect(sourceEndpoint).toBeTruthy();
+    expect(newEndpoint).toBeTruthy();
+    expect(newEndpoint!.tokenHash).not.toBe(sourceEndpoint!.tokenHash);
   });
 });
 
@@ -478,6 +631,10 @@ describe('API-HOF 注入回执与降级兜底（13~17）', () => {
       return message.direction === 'input' && metadata?.handoffContext === true;
     });
     expect(handoffMessage).toBeTruthy();
+    const notice = messages.find((message) => message.type === 'notice');
+    expect(notice).toBeTruthy();
+    // 预生成 ObjectId：交接消息序早于其后的输出/留痕消息
+    expect(String(handoffMessage!._id) < String(notice!._id)).toBe(true);
     // 未二次转发该输入给 controller（无对应 acp:message）
     expect(
       controller.received.some(
@@ -528,13 +685,32 @@ describe('API-HOF 注入回执与降级兜底（13~17）', () => {
       })),
     );
 
-    await ackHandoffStart(token, controller, startPayload, 'failed');
-    await expect(promise).rejects.toMatchObject({
-      message: 'HANDOFF_CONTEXT_DELIVERY_FAILED',
-      extensions: { code: 'HANDOFF_CONTEXT_DELIVERY_FAILED' },
-    });
+    const watcher = await watchRedis('session:command');
+    try {
+      await ackHandoffStart(token, controller, startPayload, 'failed');
+      await expect(promise).rejects.toMatchObject({
+        message: 'HANDOFF_CONTEXT_DELIVERY_FAILED',
+        extensions: { code: 'HANDOFF_CONTEXT_DELIVERY_FAILED' },
+      });
+      // 清理复用 delete()：对在途会话下发 acp:stop，避免控制器孤儿运行时
+      await watcher.waitFor(
+        (event) => event.type === 'acp:stop' && event.sessionId === newSessionId,
+        8000,
+      );
+    } finally {
+      await watcher.close();
+    }
     expect(await findSessionDoc(newSessionId)).toBeNull();
     expect(await findMessages(newSessionId)).toHaveLength(0);
+    const d2 = await db();
+    expect(
+      await d2.collection('sessionplans').countDocuments({ sessionId: new mongoose.Types.ObjectId(newSessionId) }),
+    ).toBe(0);
+    expect(
+      await d2.collection('sessionqueuedprompts').countDocuments({ sessionId: new mongoose.Types.ObjectId(newSessionId) }),
+    ).toBe(0);
+    const endpoint = await d2.collection('mcpsessionendpoints').findOne({ sessionId: newSessionId });
+    expect(endpoint?.status ?? 'revoked').toBe('revoked');
   }, 30_000);
 
   it('API-HOF16: 不应答 → 30s registerPendingRequest 超时后 success:false，交接失败清理', async () => {
@@ -548,6 +724,17 @@ describe('API-HOF 注入回执与降级兜底（13~17）', () => {
       extensions: { code: 'HANDOFF_TARGET_UNAVAILABLE' },
     });
     expect(await findSessionDoc(newSessionId)).toBeNull();
+    // 结果键缺失子路径（controller-api 不写键 / 35s 超时）由单测 T-HOFS3 覆盖；
+    // 此处 API 层覆盖 controller-api 30s registerPendingRequest 超时 → 写 success:false 的等价清理。
+    const d = await db();
+    expect(
+      await d.collection('sessionplans').countDocuments({ sessionId: new mongoose.Types.ObjectId(newSessionId) }),
+    ).toBe(0);
+    expect(
+      await d.collection('sessionqueuedprompts').countDocuments({ sessionId: new mongoose.Types.ObjectId(newSessionId) }),
+    ).toBe(0);
+    const endpoint = await d.collection('mcpsessionendpoints').findOne({ sessionId: newSessionId });
+    expect(endpoint?.status ?? 'revoked').toBe('revoked');
   }, 60_000);
 
   it('API-HOF17: acp:start:result success:false → HANDOFF_TARGET_UNAVAILABLE + 清理', async () => {
@@ -613,6 +800,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
       _id: groupId,
       userId: sourceDoc.userId,
       tenantId: sourceDoc.tenantId,
+      workspaceId: sourceDoc.workspaceId,
       status: 'ARCHIVED',
       archivedAt: new Date(),
       deletedAt: null,
@@ -622,6 +810,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
       workgroupId: groupId,
       userId: sourceDoc.userId,
       tenantId: sourceDoc.tenantId,
+      workspaceId: sourceDoc.workspaceId,
       state: 'ACTIVE',
       sessionId: sourceDoc._id,
     });
@@ -641,6 +830,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
       _id: groupId2,
       userId: failedDoc.userId,
       tenantId: failedDoc.tenantId,
+      workspaceId: failedDoc.workspaceId,
       status: 'ACTIVE',
       archivedAt: null,
       deletedAt: null,
@@ -650,6 +840,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
       workgroupId: groupId2,
       userId: failedDoc.userId,
       tenantId: failedDoc.tenantId,
+      workspaceId: failedDoc.workspaceId,
       state: 'FAILED',
       sessionId: failedDoc._id,
     });
@@ -669,6 +860,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
       _id: groupId3,
       userId: destroyedDoc.userId,
       tenantId: destroyedDoc.tenantId,
+      workspaceId: destroyedDoc.workspaceId,
       status: 'ACTIVE',
       archivedAt: null,
       deletedAt: null,
@@ -678,6 +870,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
       workgroupId: groupId3,
       userId: destroyedDoc.userId,
       tenantId: destroyedDoc.tenantId,
+      workspaceId: destroyedDoc.workspaceId,
       state: 'DESTROYED',
       sessionId: destroyedDoc._id,
     });
@@ -727,10 +920,34 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
     ).toBe('HANDOFF_SOURCE_UNSUPPORTED');
 
     const workgroup = await createSource({ worktree: true });
-    await updateSessionDb(workgroup, { workgroupInstanceId: new mongoose.Types.ObjectId() });
-    expect(
-      (await handoffError({ sourceSessionId: workgroup, targetAcpServerType: 'claude_code' })).code,
-    ).toBe('HANDOFF_SOURCE_UNSUPPORTED');
+    const wgDoc = (await findSessionDoc(workgroup))!;
+    const d = await db();
+    const wgId = new mongoose.Types.ObjectId();
+    const wgMemberId = new mongoose.Types.ObjectId();
+    await d.collection('workgroups').insertOne({
+      _id: wgId,
+      userId: wgDoc.userId,
+      tenantId: wgDoc.tenantId,
+      workspaceId: wgDoc.workspaceId,
+      status: 'ACTIVE',
+      archivedAt: null,
+      deletedAt: null,
+    });
+    await d.collection('workgroupmembers').insertOne({
+      _id: wgMemberId,
+      workgroupId: wgId,
+      userId: wgDoc.userId,
+      tenantId: wgDoc.tenantId,
+      workspaceId: wgDoc.workspaceId,
+      state: 'ACTIVE',
+      sessionId: wgDoc._id,
+    });
+    await updateSessionDb(workgroup, {
+      workgroupInstanceId: wgId,
+      workgroupMemberId: wgMemberId,
+    });
+    const wgErr = await handoffError({ sourceSessionId: workgroup, targetAcpServerType: 'claude_code' });
+    expect(wgErr.code).toBe('HANDOFF_SOURCE_UNSUPPORTED');
   });
 
   it('API-HOF22: 目标 Harness 不可用 → HANDOFF_TARGET_UNAVAILABLE（无 acp:start）', async () => {
@@ -792,7 +1009,30 @@ describe('API-HOF 源只读 / 留痕 / 多级血缘 / 零回归（24~28）', () 
     expect(after.handedOffFromSessionId ?? null).toBeNull();
     expect(await findMessages(source)).toHaveLength(beforeMessages.length);
     expect(await findPlans(source)).toHaveLength(beforePlans.length);
-  });
+
+    // 失败路径（success:false → 清理）源会话同样零写入
+    const failSource = await createSource({ worktree: true });
+    await seedRichContext(failSource);
+    const failBefore = (await findSessionDoc(failSource))!;
+    const failMessagesBefore = await findMessages(failSource);
+    await seedAcpCapabilities(controller.controllerId, defaultAcpServers());
+    controller.received.length = 0;
+    const failing = handoff({ sourceSessionId: failSource, targetAcpServerType: 'claude_code' });
+    const failStart = await waitForHandoffStart(controller);
+    controller.client.emit('acp:start:result', {
+      requestId: failStart.requestId,
+      sessionId: failStart.sessionId,
+      success: false,
+      error: 'boom',
+    });
+    await expect(failing).rejects.toMatchObject({
+      extensions: { code: 'HANDOFF_TARGET_UNAVAILABLE' },
+    });
+    const failAfter = (await findSessionDoc(failSource))!;
+    expect(failAfter.status).toBe(failBefore.status);
+    expect(failAfter.title).toBe(failBefore.title);
+    expect(await findMessages(failSource)).toHaveLength(failMessagesBefore.length);
+  }, 30_000);
 
   it('API-HOF25: notice 留痕与标题', async () => {
     const source = await createSource({ worktree: true });
@@ -827,14 +1067,15 @@ describe('API-HOF 源只读 / 留痕 / 多级血缘 / 零回归（24~28）', () 
     expect(aAfter.handedOffFromSessionId ?? null).toBeNull();
   });
 
-  it('API-HOF27: system_prompt 路径不生成 handoffContext 输入消息', async () => {
-    const source = await createSource({ worktree: true });
+  it('API-HOF27: system_prompt 路径不生成 handoffContext 输入消息且不透传源 systemPrompt', async () => {
+    const source = await createSource({ worktree: true, systemPrompt: '源 Harness 角色设定' });
     const { promise, startPayload, newSessionId } = await startHandoff({
       sourceSessionId: source,
       targetAcpServerType: 'claude_code',
     });
     await ackHandoffStart(token, controller, startPayload, 'system_prompt');
     await promise;
+    expect(startPayload).not.toHaveProperty('systemPrompt');
     const messages = await findMessages(newSessionId);
     expect(
       messages.some((message) => {

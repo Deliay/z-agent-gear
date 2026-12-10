@@ -377,72 +377,85 @@ export class SessionHandoffService {
       })),
       ...(modeId ? { modeId } : {}),
       ...(modelId ? { modelId } : {}),
-      tenantId: source.tenantId ? String(source.tenantId) : undefined,
     });
     const newSessionId = String((created.session as { id: string }).id);
 
-    const outcome = await this.waitForStartResult(requestId);
-    if (outcome.kind !== 'success') {
-      // 结果键缺失（35s 超时）或 success:false → HANDOFF_TARGET_UNAVAILABLE + 原子清理
-      await this.cleanupHandoff(newSessionId, userId).catch((err: unknown) => {
-        logger.error({ event: 'handoff.cleanup-failed', sessionId: newSessionId, err }, 'handoff cleanup failed');
-      });
-      throw handoffError('HANDOFF_TARGET_UNAVAILABLE', 'HANDOFF_TARGET_UNAVAILABLE');
-    }
-
-    const delivery: ContextDelivery | null = outcome.contextDelivery;
-    let effectiveDelivery: ContextDelivery = delivery ?? 'failed';
+    // 建会话后的一切步骤都必须原子：任何异常（Redis 抖动 / 送达失败 / 落库失败）先清理再抛，
+    // 不留 Mongo 脏文档与控制器侧孤儿运行时（D10）。
     try {
+      const outcome = await this.waitForStartResult(requestId);
+      if (outcome.kind !== 'success') {
+        throw handoffError('HANDOFF_TARGET_UNAVAILABLE', 'HANDOFF_TARGET_UNAVAILABLE');
+      }
+
+      const delivery: ContextDelivery | null = outcome.contextDelivery;
+      let effectiveDelivery: ContextDelivery = delivery ?? 'failed';
       if (delivery === 'system_prompt') {
         effectiveDelivery = 'system_prompt';
       } else if (delivery === 'first_message') {
-        await sessionService.appendHandoffContextMessage(newSessionId, pack, handoffMessageId);
+        try {
+          await sessionService.appendHandoffContextMessage(newSessionId, pack, handoffMessageId);
+        } catch (err) {
+          logger.error(
+            { event: 'handoff.context-delivery-failed', sessionId: newSessionId, err },
+            'first handoff message persist failed',
+          );
+          throw handoffError('HANDOFF_CONTEXT_DELIVERY_FAILED', 'HANDOFF_CONTEXT_DELIVERY_FAILED');
+        }
         effectiveDelivery = 'first_message';
       } else {
         // success:true 且 contextDelivery 为 failed/null（旧 agent-gear 未回传）→ 待发队列兜底
-        await sessionQueueService.enqueue(newSessionId, userId, { content: pack });
+        try {
+          await sessionQueueService.enqueue(newSessionId, userId, { content: pack });
+        } catch (err) {
+          logger.error(
+            { event: 'handoff.context-delivery-failed', sessionId: newSessionId, err },
+            'queue fallback failed',
+          );
+          throw handoffError('HANDOFF_CONTEXT_DELIVERY_FAILED', 'HANDOFF_CONTEXT_DELIVERY_FAILED');
+        }
         effectiveDelivery = 'failed';
       }
+
+      await sessionService
+        .appendHandoffNotice(
+          newSessionId,
+          `接力自 ${sourceTitle}`,
+          `策略 ${strategy} · 注入形态 ${effectiveDelivery}${truncated ? ' · 内容已按长度裁剪' : ''}`,
+        )
+        .catch((err: unknown) => {
+          logger.warn({ event: 'handoff.notice-failed', sessionId: newSessionId, err }, 'handoff notice failed');
+        });
+
+      logger.info(
+        {
+          event: 'handoff.created',
+          sourceSessionId: sessionId,
+          sessionId: newSessionId,
+          targetAcpServerType,
+          strategy,
+          contextDelivery: effectiveDelivery,
+          packChars: pack.length,
+          truncated,
+          sectionFlags,
+          durationMs: Date.now() - startedAt,
+        },
+        'session handoff created',
+      );
+
+      const fresh = await Session.findById(newSessionId).lean();
+      return { session: sessionService.mapSession((fresh ?? created.session) as Record<string, unknown>) };
     } catch (err) {
-      if (delivery === 'first_message') {
-        await this.cleanupHandoff(newSessionId, userId).catch(() => {});
-        logger.error({ event: 'handoff.context-delivery-failed', sessionId: newSessionId, err }, 'first message persist failed');
-        throw handoffError('HANDOFF_CONTEXT_DELIVERY_FAILED', 'HANDOFF_CONTEXT_DELIVERY_FAILED');
-      }
-      // 队列兜底失败（含 QUEUE_FULL）→ 启动失败口径清理
-      await this.cleanupHandoff(newSessionId, userId).catch(() => {});
-      logger.error({ event: 'handoff.context-delivery-failed', sessionId: newSessionId, err }, 'queue fallback failed');
-      throw handoffError('HANDOFF_CONTEXT_DELIVERY_FAILED', 'HANDOFF_CONTEXT_DELIVERY_FAILED');
-    }
-
-    await sessionService
-      .appendHandoffNotice(
-        newSessionId,
-        `接力自 ${sourceTitle}`,
-        `策略 ${strategy} · 注入形态 ${effectiveDelivery}${truncated ? ' · 内容已按长度裁剪' : ''}`,
-      )
-      .catch((err: unknown) => {
-        logger.warn({ event: 'handoff.notice-failed', sessionId: newSessionId, err }, 'handoff notice failed');
+      await this.cleanupHandoff(newSessionId, userId).catch((cleanupErr: unknown) => {
+        logger.error(
+          { event: 'handoff.cleanup-failed', sessionId: newSessionId, err: cleanupErr },
+          'handoff cleanup failed',
+        );
       });
-
-    logger.info(
-      {
-        event: 'handoff.created',
-        sourceSessionId: sessionId,
-        sessionId: newSessionId,
-        targetAcpServerType,
-        strategy,
-        contextDelivery: effectiveDelivery,
-        packChars: pack.length,
-        truncated,
-        sectionFlags,
-        durationMs: Date.now() - startedAt,
-      },
-      'session handoff created',
-    );
-
-    const fresh = await Session.findById(newSessionId).lean();
-    return { session: sessionService.mapSession((fresh ?? created.session) as Record<string, unknown>) };
+      if (err instanceof GraphQLError) throw err;
+      logger.error({ event: 'handoff.failed', sessionId: newSessionId, err }, 'handoff failed after session creation');
+      throw err;
+    }
   }
 
   /** G4：控制器 `available:true`；云会话叠加 CloudHost RUNNING ∧ harnessTypes（A-11 映射）。 */
@@ -548,8 +561,19 @@ export class SessionHandoffService {
     return { kind: 'missing' };
   }
 
-  /** 失败原子清理：吊销 MCP endpoint + 删除 Session/AcpMessage/SessionPlan/Queue + removed 通知。 */
+  /**
+   * 失败原子清理（D10）：复用 `sessionService.delete({ skipAckWait: true })` 统一收口——
+   * 对 creating/connecting 也会下发 `acp:stop`（避免控制器侧孤儿运行时）、吊销 MCP endpoint 与
+   * session 级 BillingApiKey、清理 Session/AcpMessage/SessionPlan/SessionQueuedPrompt/Interaction/
+   * Terminal/Checkpoint；`worktreeBranch=null` 故不会触发 worktree 删除。随后补发 `removed` 通知。
+   * 控制器已先删档时 delete 幂等返回 false，再做一次残留清扫兜底。
+   */
   private async cleanupHandoff(sessionId: string, userId: string): Promise<void> {
+    try {
+      await sessionService.delete(sessionId, userId, { skipAckWait: true });
+    } catch (err) {
+      logger.warn({ event: 'handoff.cleanup-delete-failed', sessionId, err }, 'session delete failed during handoff cleanup');
+    }
     await mcpEndpointService.revokeEndpoint(sessionId).catch(() => {});
     await Promise.allSettled([
       AcpMessage.deleteMany({ sessionId }),

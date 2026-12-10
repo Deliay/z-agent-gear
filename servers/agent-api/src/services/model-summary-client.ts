@@ -80,6 +80,7 @@ export class ModelSummaryClient {
             model,
             messages: input.messages,
             timeoutMs: input.timeoutMs,
+            maxRetries: 0,
           });
           return { content: completion.content ?? '', model: completion.model || model };
         } catch (err) {

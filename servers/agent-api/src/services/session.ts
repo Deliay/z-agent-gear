@@ -509,6 +509,19 @@ export class SessionService {
     worktreeCommitter?: ResolvedWorktreeCommitter | null;
     /** 内部编排：允许在云电脑 STARTING 窗口创建默认会话（ready 回调原子写 RUNNING+defaultSessionId） */
     allowStartingCloudHost?: boolean;
+    /**
+     * 内部编排：跨 Harness 会话接力（Issue #726，GraphQL 不暴露）。
+     * 复用 create 全量建档链路（MCP 解析/签发、providersSync、acp:start），仅覆写标题/血缘/
+     * 非 Worktree cwd 与 acp:start 回执字段；不继承 workflow/workgroup 打标与源 systemPrompt。
+     */
+    handoff?: {
+      handedOffFromSessionId: string;
+      title: string;
+      acpStartRequestId: string;
+      handoffPack: string;
+      /** 非 Worktree 源的工作目录覆盖（仅 existingWorktreePath/enableWorktree 均空时生效） */
+      cwd?: string;
+    };
   }): Promise<Record<string, unknown>> {
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
     const controller = await Controller.findOne({ _id: input.controllerId, ...actorFilter(userId) }).lean();
@@ -700,11 +713,14 @@ export class SessionService {
 
       // 已有 Worktree 不会重新走 git:worktree:add，共同作者配置只在创建时写入一次；
       // 成员在创建后勾选/取消「与 bot 共同提交」时，需在新建会话时重新同步一次。
-      const existingCommitter =
-        input.worktreeCommitter !== undefined
-          ? input.worktreeCommitter
-          : await this.resolveWorktreeCommitter(userId);
-      await this.syncWorktreeCoAuthor(input.controllerId, worktreePath, existingCommitter);
+      // 交接复用共享 Worktree 时不改写其共同作者配置（不继承源会话提交人）。
+      if (!input.handoff) {
+        const existingCommitter =
+          input.worktreeCommitter !== undefined
+            ? input.worktreeCommitter
+            : await this.resolveWorktreeCommitter(userId);
+        await this.syncWorktreeCoAuthor(input.controllerId, worktreePath, existingCommitter);
+      }
     } else if (input.enableWorktree && input.worktreeBranchSuffix && workspace.name) {
       // Create a new worktree via controller git:worktree:add
       // 使用随机后缀天然去重，避免多实例/多节点并发碰撞
@@ -755,6 +771,12 @@ export class SessionService {
       if (!added) {
         throw new Error('WORKTREE_ADD_FAILED: 等待 git worktree add 超时');
       }
+    }
+
+    // 交接：非 Worktree 源按源 cwd 覆盖（仅未走 existingWorktreePath / enableWorktree 时生效；
+    // 严禁把 cwd 填进 existingWorktreePath）。
+    if (input.handoff?.cwd && !worktreePath && !worktreeBranch) {
+      cwd = input.handoff.cwd;
     }
 
     // Validate selected MCP servers up front so an invalid selection fails the
@@ -819,6 +841,12 @@ export class SessionService {
       cwd,
       worktreePath,
       worktreeBranch,
+      ...(input.handoff
+        ? {
+            title: input.handoff.title.slice(0, SESSION_TITLE_MAX_LENGTH),
+            handedOffFromSessionId: input.handoff.handedOffFromSessionId,
+          }
+        : {}),
       // 项目工作区归属（D3：仅 create/import 3 处落库，存量不回填，旧数据走回退匹配）
       controllerWorkspaceId: input.workspaceId,
       // 租户工作区/租户归属显式落库（后台链路无 ALS 上下文时由控制器继承，见上）
@@ -909,6 +937,7 @@ export class SessionService {
     // Notify controller-api to start ACP session via Redis Pub/Sub
     await publish('session:command', {
       type: 'acp:start',
+      ...(input.handoff ? { requestId: input.handoff.acpStartRequestId } : {}),
       sessionId: session._id.toString(),
       controllerId: input.controllerId,
       serverType: input.acpServerType,
@@ -920,6 +949,7 @@ export class SessionService {
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
+      ...(input.handoff ? { context: { handoffPack: input.handoff.handoffPack } } : {}),
       ...(systemPrompt
         ? {
             systemPrompt: {
@@ -1096,12 +1126,13 @@ export class SessionService {
   /**
    * 跨 Harness 会话接力（Portable Handoff，#726）的新会话建档与启动。
    *
-   * 与 `create()` 同口径（MCP 重签发 / providersSync / `acp:start`），但：
-   * - 工作区形态保真：仅源 `worktreePath` 非空时传 `existingWorktreePath`，**不写 `worktreeBranch`**
-   *   （D6：避免删除接力会话触发 `git:worktree:remove` 误删源共享 Worktree）；
-   * - 非 Worktree 源通过 `cwd` 覆盖（仅 existingWorktreePath 为空时生效）；
+   * 单一来源：复用 `create()` 全量建档链路（MCP 解析/校验/签发、providersSync、工作区形态、
+   * existingWorktreePath 归属校验、云电脑状态复查、acp:start 发布），交接差异仅经内部
+   * `handoff` 选项表达，避免与 create 漂移：
+   * - 工作区形态保真：仅源 `worktreePath` 非空时传 `existingWorktreePath`，不写 `worktreeBranch`（D6）；
+   * - 非 Worktree 源通过 `handoff.cwd` 覆盖；
    * - 不继承 workflow/workgroup 打标与源 systemPrompt；
-   * - 交接包经 `acp:start.context.handoffPack` 透传，`requestId` 由调用方生成并随命令下发。
+   * - 交接包经 `acp:start.context.handoffPack` 透传，`requestId` 由调用方生成。
    */
   async createHandoff(
     userId: string,
@@ -1109,7 +1140,7 @@ export class SessionService {
       controllerId: string;
       acpServerType: string;
       workspaceId: string;
-      /** 非 Worktree 源的工作目录覆盖（仅现有 Worktree 为空时生效） */
+      /** 非 Worktree 源的工作目录覆盖（仅 existingWorktreePath 为空时生效） */
       cwd?: string;
       existingWorktreePath?: string;
       title: string;
@@ -1121,133 +1152,32 @@ export class SessionService {
       modeId?: string;
       modelId?: string;
       resourceWorkspaceId?: string;
-      tenantId?: string;
       additionalDirectories?: string[];
     },
   ): Promise<{ session: Record<string, unknown>; requestId: string }> {
-    const controller = await Controller.findOne({
-      _id: input.controllerId,
-      ...actorFilter(userId),
-    }).lean();
-    if (!controller) {
-      throw new GraphQLError('Controller not found');
-    }
-    const workspace = await ControllerWorkspace.findOne(
-      getWorkspaceContext()
-        ? { _id: input.workspaceId, controllerId: input.controllerId }
-        : { _id: input.workspaceId, userId, controllerId: input.controllerId },
-    ).lean();
-    if (!workspace) {
-      throw new GraphQLError('Workspace not found');
-    }
-
-    // 租户工作区归属：显式入参优先 → 请求上下文 → 控制器归属（与 create 同口径）。
-    const workspaceContext = getWorkspaceContext();
-    const targetWorkspaceId =
-      input.resourceWorkspaceId ??
-      workspaceContext?.id ??
-      (controller.workspaceId ? String(controller.workspaceId) : undefined);
-    const targetTenantId =
-      input.tenantId ??
-      workspaceContext?.tenantId ??
-      (controller.tenantId ? String(controller.tenantId) : undefined);
-
-    // D6：仅源 Worktree 非空时复用既有 Worktree；绝不把 cwd 填进 existingWorktreePath，
-    // 且不写 worktreeBranch（该字段标记归属，会触发 delete 的 worktree 清理）。
-    const worktreePath = input.existingWorktreePath;
-    const cwd = worktreePath ?? input.cwd ?? workspace.path;
-
-    const created = await Session.create({
-      userId,
+    const session = await this.create(userId, {
       controllerId: input.controllerId,
-      controllerName: controller.name,
-      acpServerType: input.acpServerType as 'opencode',
-      status: 'creating',
-      title: input.title.slice(0, SESSION_TITLE_MAX_LENGTH),
-      cwd,
-      ...(worktreePath ? { worktreePath } : {}),
-      controllerWorkspaceId: input.workspaceId,
-      ...(targetTenantId ? { tenantId: targetTenantId } : {}),
-      ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
-      handedOffFromSessionId: input.handedOffFromSessionId,
+      acpServerType: input.acpServerType,
+      workspaceId: input.workspaceId,
+      ...(input.existingWorktreePath ? { existingWorktreePath: input.existingWorktreePath } : {}),
+      // 显式快照：不从控制器默认 MCP 重新解析（逐字继承源会话装配）
+      mcpServerIds: input.mcpServerIds ?? [],
+      customMcpServerIds: (input.customMcpServers ?? []).map((entry) => String(entry.id)),
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
+      ...(input.modeId ? { modeId: input.modeId } : {}),
+      ...(input.modelId ? { modelId: input.modelId } : {}),
+      ...(input.resourceWorkspaceId ? { resourceWorkspaceId: input.resourceWorkspaceId } : {}),
+      handoff: {
+        handedOffFromSessionId: input.handedOffFromSessionId,
+        title: input.title,
+        acpStartRequestId: input.acpStartRequestId,
+        handoffPack: input.handoffPack,
+        ...(!input.existingWorktreePath && input.cwd ? { cwd: input.cwd } : {}),
+      },
     });
-
-    // MCP 装配：按源会话 endpoint 快照为**新 sessionId** 重新签发（token 与 sessionId 绑定，不复用源 token）。
-    const mcpServerIds = (input.mcpServerIds ?? []).filter(
-      (id): id is string => typeof id === 'string' && id.length > 0,
-    );
-    const customMcpServers = (input.customMcpServers ?? []).map((entry) => ({
-      id: String(entry.id),
-      name: String(entry.name),
-    }));
-    let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
-    if (mcpServerIds.length > 0 || customMcpServers.length > 0) {
-      try {
-        mcpEndpoint = await mcpEndpointService.createEndpoint(
-          created._id.toString(),
-          userId,
-          mcpServerIds,
-          undefined,
-          customMcpServers,
-        );
-      } catch (err) {
-        await Session.deleteOne({ _id: created._id });
-        throw new Error(
-          `MCP endpoint 创建失败：${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-
-    // providers/* 注入载荷：与 create 同口径（平台开关 ∧ 装配成功才 enabled；失败回退不阻断）
-    let providersSync: { enabled: boolean; spec?: unknown } | undefined;
-    if (config.providersSyncEnabled) {
-      try {
-        const spec = await gatewayProviderAssemblyService.buildSpec({
-          sessionId: created._id.toString(),
-          userId,
-          tenantId: String(targetTenantId ?? ''),
-          workspaceId: targetWorkspaceId ?? null,
-        });
-        providersSync = spec ? { enabled: true, spec } : { enabled: false };
-      } catch (err) {
-        logger.warn(
-          { event: 'providers-sync-assembly-failed', sessionId: created._id.toString(), err },
-          'handoff providers spec assembly failed, falling back to file sync',
-        );
-        providersSync = { enabled: false };
-      }
-    }
-
-    try {
-      await publish('session:command', {
-        type: 'acp:start',
-        requestId: input.acpStartRequestId,
-        sessionId: created._id.toString(),
-        controllerId: input.controllerId,
-        serverType: input.acpServerType,
-        cwd,
-        ...(mcpEndpoint ? { mcpEndpoint } : {}),
-        ...(providersSync ? { providersSync } : {}),
-        ...(input.modeId ? { modeId: input.modeId } : {}),
-        ...(input.modelId ? { modelId: input.modelId } : {}),
-        ...(input.additionalDirectories && input.additionalDirectories.length > 0
-          ? { additionalDirectories: input.additionalDirectories }
-          : {}),
-        context: { handoffPack: input.handoffPack },
-      });
-    } catch (err) {
-      await mcpEndpointService.revokeEndpoint(created._id.toString()).catch(() => {});
-      await Session.deleteOne({ _id: created._id });
-      throw err;
-    }
-
-    return {
-      session: this.mapSession(created.toObject()),
-      requestId: input.acpStartRequestId,
-    };
+    return { session, requestId: input.acpStartRequestId };
   }
 
   /**

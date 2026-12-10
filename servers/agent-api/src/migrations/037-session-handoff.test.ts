@@ -47,17 +47,18 @@ describe('migration 037-session-handoff（T-HOFM1）', () => {
     expect(second).toEqual(first);
   });
 
-  it('显式 null / 缺省字段的文档不进入部分索引，可重复插入', async () => {
+  it('显式 null / 缺省字段的存量文档共存不报错（字段默认 null 兼容）', async () => {
     const collection = db().collection('sessions');
     await collection.insertOne({ handedOffFromSessionId: null, title: 'a' });
     await collection.insertOne({ handedOffFromSessionId: null, title: 'b' });
     await collection.insertOne({ title: 'c' });
-    // 部分索引只覆盖非空 ObjectId：同 null 值不会命中唯一/重复键（本项目索引非 unique，
-    // 此处断言索引定义与文档共存不报错，确保存量兼容）。
     const count = await collection.countDocuments({});
     expect(count).toBeGreaterThanOrEqual(3);
+    // 索引边界：部分过滤表达式只覆盖 ObjectId 类型（显式 null 不满足）
     const indexes = indexMap((await collection.indexes()) as never);
-    expect(indexes.has('session_handoff_source')).toBe(true);
+    expect(indexes.get('session_handoff_source')).toMatchObject({
+      partialFilterExpression: { handedOffFromSessionId: { $type: 'objectId' } },
+    });
   });
 
   it('非空 ObjectId 文档可写入并命中索引', async () => {
