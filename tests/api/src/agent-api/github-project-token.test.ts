@@ -13,6 +13,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
+import { startMockGitHubServer, type MockGitHubServer } from '../mock-github-server.js';
 
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const API_BASE = API_URL.replace(/\/graphql\/?$/, '');
@@ -153,14 +154,27 @@ function credential(body?: Record<string, unknown>): Promise<Response> {
 }
 
 let fixtures: Fixtures | null = null;
+let githubMock: MockGitHubServer | null = null;
 
 beforeAll(async () => {
   if (!INTERNAL_TOKEN) throw new Error('INTERNAL_API_TOKEN 缺失：无法调用内部凭据端点');
   if (!MONGODB_URI) throw new Error('MONGODB_URI 缺失：无法构造云主机/绑定夹具');
+  // 200 签发路径需要 agent-api 的 `GITHUB_API_BASE` 指向一个可达的 mock GitHub。
+  // 与 `github.test.ts` 同口径：本文件自起 mock（固定端口），端口已被外部 mock 占用时复用。
+  if (HAS_SIGNING) {
+    const port = Number(new URL(process.env.GITHUB_API_BASE as string).port || 80);
+    try {
+      githubMock = await startMockGitHubServer({ port });
+    } catch {
+      githubMock = null;
+    }
+  }
   fixtures = await seedMovable();
 }, 60_000);
 
 afterAll(async () => {
+  await githubMock?.close();
+  githubMock = null;
   await cleanup(fixtures);
   fixtures = null;
   await mongoose.disconnect();
