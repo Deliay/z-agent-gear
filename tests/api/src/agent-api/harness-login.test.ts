@@ -805,10 +805,17 @@ describe.skipIf(!HAS_MONGO)('Harness Login API: 云电脑（KIMI_CODE）候选',
       await db
         .collection('controllers')
         .updateOne({ _id: controllerDoc._id }, { $set: { type: 'cloud' } });
+      // 多租户二期：cloudhosts 挂 applyWorkspaceScope（resourceWorkspaceId），
+      // 请求级工作区上下文存在时查询会按当前（个人全局）工作区过滤；夹具必须显式落归属，
+      // 否则 settingsOverview 聚合分支取不到云电脑而恒为 UNKNOWN。
+      const globalWorkspace = await db
+        .collection('workspaces')
+        .findOne({ tenantId: controllerDoc.tenantId, type: 'global' });
       await db.collection('cloudhosts').insertOne({
         userId: controllerDoc.userId,
         tenantId: controllerDoc.tenantId,
-        controllerId,
+        resourceWorkspaceId: globalWorkspace?._id ?? null,
+        controllerId: controllerDoc._id,
         name: 'hl-cloud-host',
         status: 'RUNNING',
         harnessTypes: ['KIMI_CODE'],
