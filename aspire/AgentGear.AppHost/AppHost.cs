@@ -144,10 +144,19 @@ var adminFrontendUrl = builder.AddParameter("admin-frontend-url", value: "http:/
 var agentApiPublicUrl = builder.AddParameter("agent-api-public-url", value: "http://localhost:10001");
 // ACP providers/* 平台级灰度/一键止损开关（缺省 false，API 测试环境可覆盖为 true）
 var acpProvidersSyncEnabled = builder.AddParameter("acp-providers-sync-enabled", value: "false");
-// Web Push VAPID（缺省空串 → 推送降级）与 Webhook SSRF 精确 host:port 白名单（仅非生产生效）
-var vapidPublicKey = builder.AddParameter("vapid-public-key", value: "");
-var vapidPrivateKey = builder.AddParameter("vapid-private-key", secret: true, value: "");
-var vapidSubject = builder.AddParameter("vapid-subject", value: "mailto:notifications@localhost");
+// Web Push VAPID（缺省空串 → 推送降级）与 Webhook SSRF 精确 host:port 白名单（仅非生产生效）。
+// AddParameter 的显式 value 不读取配置，QA/本地需用 `Parameters__vapid-public-key` /
+// `Parameters__vapid-private-key` 注入真实密钥跑 API-NT10~13，故此处显式回读配置。
+var vapidPublicKey = builder.AddParameter(
+    "vapid-public-key",
+    value: builder.Configuration["Parameters:vapid-public-key"] ?? "");
+var vapidPrivateKey = builder.AddParameter(
+    "vapid-private-key",
+    secret: true,
+    value: builder.Configuration["Parameters:vapid-private-key"] ?? "");
+var vapidSubject = builder.AddParameter(
+    "vapid-subject",
+    value: builder.Configuration["Parameters:vapid-subject"] ?? "mailto:notifications@localhost");
 var webhookSsrfAllowlist = builder.AddParameter(
     "webhook-ssrf-allowlist",
     value: "127.0.0.1:18080,127.0.0.1:18081");
