@@ -12,6 +12,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import Redis from 'ioredis';
+import type { Socket as ClientSocket } from 'socket.io-client';
 import { gql, gqlRequest, createFrontUser, connectDb } from './session-experience-support.js';
 
 export { gql, gqlRequest, createFrontUser, connectDb };
@@ -290,6 +291,180 @@ export async function seedOutbox(input: SeedOutboxInput): Promise<Record<string,
   return doc;
 }
 
+export async function findTodoByRequestId(
+  userId: string,
+  requestId: string,
+): Promise<Record<string, any> | null> {
+  const database = await db();
+  return (await database.collection('todoitems').findOne({
+    userId: oid(userId),
+    $or: [
+      { 'data.requestId': requestId },
+      { 'elicitationData.requestId': requestId },
+      { 'harnessLoginData.requestId': requestId },
+    ],
+  })) as Record<string, any> | null;
+}
+
+export async function readSessionStatusSeq(sessionId: string): Promise<number | null> {
+  const database = await db();
+  const doc = await database.collection('sessions').findOne({ _id: oid(sessionId) });
+  const seq = (doc as { statusSeq?: unknown } | null)?.statusSeq;
+  return typeof seq === 'number' ? seq : null;
+}
+
+export async function seedSessionInteraction(input: {
+  userId: string;
+  tenantId: string;
+  sessionId?: string;
+  interactionId: string;
+  status?: string;
+  kind?: 'ELICITATION' | 'PERMISSION';
+}): Promise<Record<string, unknown>> {
+  const database = await db();
+  const doc = {
+    _id: new mongoose.Types.ObjectId(),
+    userId: oid(input.userId),
+    tenantId: oid(input.tenantId),
+    sessionId: oid(input.sessionId ?? new mongoose.Types.ObjectId().toString()),
+    interactionId: input.interactionId,
+    kind: input.kind ?? 'ELICITATION',
+    status: input.status ?? 'PENDING',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  await database.collection('sessioninteractions').insertOne(doc as never);
+  return doc;
+}
+
+export async function seedReview(input: {
+  userId: string;
+  tenantId: string;
+  sessionId?: string;
+  status?: string;
+}): Promise<Record<string, unknown>> {
+  const database = await db();
+  const doc = {
+    _id: new mongoose.Types.ObjectId(),
+    userId: oid(input.userId),
+    tenantId: oid(input.tenantId),
+    sessionId: oid(input.sessionId ?? new mongoose.Types.ObjectId().toString()),
+    controllerId: new mongoose.Types.ObjectId(),
+    files: [{ path: 'src/a.ts', absPath: '/ws/src/a.ts' }],
+    status: input.status ?? 'PENDING',
+    createdAt: new Date(),
+  };
+  await database.collection('sessionreviews').insertOne(doc as never);
+  return doc;
+}
+
+export interface TeamTenantWorkspaceFixture {
+  teamTenantId: string;
+  globalWorkspaceId: string;
+  normalWorkspaceId: string;
+}
+
+/**
+ * 直插团队租户 + 全局/普通工作区 + 两名成员（admin/developer）。
+ * 用于 WORKSPACE 级 Webhook 可见性、只读全局工作区与跨租户偏好隔离断言（API-NT19/26）。
+ */
+export async function createTeamTenantWorkspace(input: {
+  adminUserId: string;
+  memberUserId: string;
+}): Promise<TeamTenantWorkspaceFixture> {
+  const database = await db();
+  const teamTenantId = new mongoose.Types.ObjectId();
+  const globalWorkspaceId = new mongoose.Types.ObjectId();
+  const normalWorkspaceId = new mongoose.Types.ObjectId();
+  const now = new Date();
+  await database.collection('tenants').insertOne({
+    _id: teamTenantId,
+    name: `nt-team-${teamTenantId}`,
+    type: 'team',
+    createdAt: now,
+    updatedAt: now,
+  } as never);
+  await database.collection('workspaces').insertMany([
+    {
+      _id: globalWorkspaceId,
+      tenantId: teamTenantId,
+      name: '全局工作区',
+      type: 'global',
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      _id: normalWorkspaceId,
+      tenantId: teamTenantId,
+      name: `nt-ws-${normalWorkspaceId}`,
+      type: 'normal',
+      createdBy: oid(input.adminUserId),
+      createdAt: now,
+      updatedAt: now,
+    },
+  ] as never);
+  await database.collection('tenantmembers').insertMany([
+    {
+      tenantId: teamTenantId,
+      userId: oid(input.adminUserId),
+      role: 'admin',
+      createdBy: 'test',
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      tenantId: teamTenantId,
+      userId: oid(input.memberUserId),
+      role: 'developer',
+      createdBy: 'test',
+      createdAt: now,
+      updatedAt: now,
+    },
+  ] as never);
+  await database.collection('workspacemembers').insertOne({
+    workspaceId: normalWorkspaceId,
+    tenantId: teamTenantId,
+    userId: oid(input.memberUserId),
+    createdAt: now,
+    updatedAt: now,
+  } as never);
+  return {
+    teamTenantId: teamTenantId.toString(),
+    globalWorkspaceId: globalWorkspaceId.toString(),
+    normalWorkspaceId: normalWorkspaceId.toString(),
+  };
+}
+
+/** 经 controller-api relay 调用平台 MCP 工具（review 会同步长等待，调用方自行 submit/cancel 收敛） */
+export async function callMcpTool(
+  socket: ClientSocket,
+  sessionId: string,
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs = 20_000,
+): Promise<{ httpStatus: number; body: Record<string, any> }> {
+  const requestId = `mcpreq_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`MCP relay timeout for ${name}`)), timeoutMs);
+    const onResponse = (data: { requestId: string; status: number; body: Record<string, any> }) => {
+      if (data.requestId !== requestId) return;
+      clearTimeout(timer);
+      socket.off('mcp:response', onResponse);
+      resolve({ httpStatus: data.status, body: data.body });
+    };
+    socket.on('mcp:response', onResponse);
+    socket.emit('mcp:request', {
+      requestId,
+      sessionId,
+      serverName: 'agent-session-preview-tools',
+      token,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+    });
+  });
+}
+
 export async function seedPreferences(input: {
   userId: string;
   tenantId: string;
@@ -469,28 +644,23 @@ export async function readStreamEntries(
   const timeoutMs = options.timeoutMs ?? 10_000;
   const client = getTestRedis();
   const deadline = Date.now() + timeoutMs;
+  // Stream 不 trim 且可能长期累积：使用服务端排他区间 `(fromId`（Redis ≥ 6.2），
+  // 避免「固定 COUNT 截断后本地过滤」在条数超过窗口时漏读目标条目。
+  const start = fromId === '0-0' ? '-' : `(${fromId}`;
   while (Date.now() < deadline) {
-    const entries = (await client.xrange(streamKey, '-', '+', 'COUNT', count)) as Array<[string, string[]]>;
-    const fresh = entries
-      .filter(([id]) => id !== fromId && compareStreamIds(id, fromId) > 0)
-      .map(([id, fields]) => {
+    const entries = (await client.xrange(streamKey, start, '+', 'COUNT', count)) as Array<[string, string[]]>;
+    if (entries.length > 0) {
+      return entries.map(([id, fields]) => {
         const mapped: Record<string, string> = {};
         for (let index = 0; index < fields.length; index += 2) {
           mapped[fields[index]!] = fields[index + 1] ?? '';
         }
         return { id, fields: mapped };
       });
-    if (fresh.length > 0) return fresh;
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return [];
-}
-
-function compareStreamIds(a: string, b: string): number {
-  const [aMs, aSeq] = a.split('-').map(Number);
-  const [bMs, bSeq] = b.split('-').map(Number);
-  if ((aMs ?? 0) !== (bMs ?? 0)) return (aMs ?? 0) - (bMs ?? 0);
-  return (aSeq ?? 0) - (bSeq ?? 0);
 }
 
 /** 向 Stream 注入唤醒消息（免等待 30s tick） */

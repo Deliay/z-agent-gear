@@ -27,8 +27,11 @@ import {
   verifySignature,
   connectDb,
   oid,
+  createTeamTenantWorkspace,
+  gqlWithWorkspace,
   type WebhookReceiver,
   type PushReceiver,
+  type TeamTenantWorkspaceFixture,
 } from './notification-support.js';
 
 const HAS_ENV = Boolean(MONGODB_URI && REDIS_URL && process.env.INTERNAL_API_TOKEN);
@@ -73,13 +76,18 @@ describe.skipIf(!HAS_ENV)('Web Push 与 Webhook 通道（API-NT10~19）', () => 
   let token: string;
   let userId: string;
   let tenantId: string;
+  let otherToken: string;
+  let team: TeamTenantWorkspaceFixture;
 
   beforeAll(async () => {
     const user = await createFrontUser();
     token = user.token;
     userId = user.userId;
     tenantId = user.tenantId;
-  }, 60_000);
+    const other = await createFrontUser();
+    otherToken = other.token;
+    team = await createTeamTenantWorkspace({ adminUserId: userId, memberUserId: other.userId });
+  }, 90_000);
 
   beforeEach(async () => {
     const connection = await connectDb();
@@ -301,6 +309,12 @@ describe.skipIf(!HAS_ENV)('Web Push 与 Webhook 通道（API-NT10~19）', () => 
       'http://10.0.0.1/p',
       'http://169.254.169.254/latest',
       'http://[::1]/p',
+      'http://[::ffff:127.0.0.1]/p',
+      'http://[::ffff:a00:1]/p',
+      'http://[::ffff:a9fe:a9fe]/latest',
+      'http://[::ffff:c0a8:101]/p',
+      'http://[::127.0.0.1]/p',
+      'http://[64:ff9b::7f00:1]/p',
       'http://user:pass@example.com/p',
       'ftp://example.com/p',
     ];
@@ -404,10 +418,71 @@ describe.skipIf(!HAS_ENV)('Web Push 与 Webhook 通道（API-NT10~19）', () => 
     }
   }, 60_000);
 
-  it('API-NT19: 工作区级 Webhook 可见性/只读拒写（他人端点不泄露存在性）', async () => {
+  it('API-NT19: 工作区级 Webhook 可见性 / 全局只读拒写 / 他人上下文不可见', async () => {
     const receiver = await startWebhookReceiver({ port: 18080, status: 200 });
     try {
-      const created = await gql<{ createWebhookEndpoint: { id: string } }>(CREATE_WEBHOOK, {
+      // A 在团队普通工作区创建 WORKSPACE 级端点
+      const created = await gqlWithWorkspace<{ createWebhookEndpoint: { id: string; scope: string } }>(
+        CREATE_WEBHOOK,
+        {
+          input: {
+            scope: 'WORKSPACE',
+            name: 'team-hook',
+            url: `${receiver.url}/team`,
+            secret: 'secret-19',
+            eventCategories: ['PERMISSION_REQUEST'],
+          },
+        },
+        token,
+        team.normalWorkspaceId,
+      );
+      expect(created.createWebhookEndpoint.scope).toBe('WORKSPACE');
+
+      // 同工作区成员 B 可见
+      const memberView = await gqlWithWorkspace<{ notificationSettings: Record<string, any> }>(
+        SETTINGS,
+        undefined,
+        otherToken,
+        team.normalWorkspaceId,
+      );
+      expect(memberView.notificationSettings.webhooks.map((entry: any) => entry.id)).toContain(
+        created.createWebhookEndpoint.id,
+      );
+
+      // B 在个人上下文不可见（他人工作区端点不泄露存在性）
+      const personalView = await gql<{ notificationSettings: Record<string, any> }>(SETTINGS, undefined, otherToken);
+      expect(personalView.notificationSettings.webhooks).toEqual([]);
+      await expectGraphQLError(
+        gqlWithWorkspace(
+          `mutation Update($id: ID!, $input: UpdateWebhookEndpointInput!) { updateWebhookEndpoint(id: $id, input: $input) { id } }`,
+          { id: created.createWebhookEndpoint.id, input: { name: 'hacked' } },
+          otherToken,
+          team.globalWorkspaceId,
+        ),
+        'WEBHOOK_ENDPOINT_NOT_FOUND',
+      );
+
+      // 团队全局工作区的 developer 只读 → 创建 WORKSPACE 级被拒
+      await expectGraphQLError(
+        gqlWithWorkspace(
+          CREATE_WEBHOOK,
+          {
+            input: {
+              scope: 'WORKSPACE',
+              name: 'readonly-hook',
+              url: `${receiver.url}/readonly`,
+              secret: 'secret-19',
+              eventCategories: ['PERMISSION_REQUEST'],
+            },
+          },
+          otherToken,
+          team.globalWorkspaceId,
+        ),
+        'WEBHOOK_WRITE_FORBIDDEN',
+      );
+
+      // USER 级端点仍按创建者隔离
+      const privateHook = await gql<{ createWebhookEndpoint: { id: string } }>(CREATE_WEBHOOK, {
         input: {
           scope: 'USER',
           name: 'private',
@@ -416,15 +491,12 @@ describe.skipIf(!HAS_ENV)('Web Push 与 Webhook 通道（API-NT10~19）', () => 
           eventCategories: ['PERMISSION_REQUEST'],
         },
       }, token);
-      const other = await createFrontUser();
-      const settings = await gql<{ notificationSettings: Record<string, any> }>(SETTINGS, undefined, other.token);
-      expect(settings.notificationSettings.webhooks).toEqual([]);
-
       await expectGraphQLError(
-        gql(`mutation Update($id: ID!, $input: UpdateWebhookEndpointInput!) { updateWebhookEndpoint(id: $id, input: $input) { id } }`, {
-          id: created.createWebhookEndpoint.id,
-          input: { name: 'hacked' },
-        }, other.token),
+        gql(
+          `mutation Update($id: ID!, $input: UpdateWebhookEndpointInput!) { updateWebhookEndpoint(id: $id, input: $input) { id } }`,
+          { id: privateHook.createWebhookEndpoint.id, input: { name: 'hacked' } },
+          otherToken,
+        ),
         'WEBHOOK_ENDPOINT_NOT_FOUND',
       );
     } finally {

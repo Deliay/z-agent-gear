@@ -5,6 +5,7 @@
  * `MONGODB_URI` / `REDIS_URL` / `INTERNAL_API_TOKEN` / `CONTROLLER_API_URL` 必需。
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import mongoose from 'mongoose';
 import {
   MONGODB_URI,
   REDIS_URL,
@@ -23,9 +24,20 @@ import {
   listIndexes,
   oid,
   connectDb,
+  findTodoByRequestId,
+  readSessionStatusSeq,
+  callMcpTool,
+  gql,
   type WebhookReceiver,
 } from './notification-support.js';
-import { createFreshController, createStartedSession } from './session-experience-support.js';
+import {
+  createFreshController,
+  createPendingSession,
+  createStartedSession,
+  findSessionDoc,
+  waitForSessionStatus,
+  watchRedis,
+} from './session-experience-support.js';
 import { io as SocketIOClient } from 'socket.io-client';
 
 const HAS_ENV = Boolean(MONGODB_URI && REDIS_URL && process.env.INTERNAL_API_TOKEN && process.env.CONTROLLER_API_URL);
@@ -35,24 +47,13 @@ vi.setConfig({ testTimeout: 90_000 });
 
 const PERMISSION_TIMEOUT_MS = 45_000;
 
-async function findTodoByRequestId(userId: string, requestId: string): Promise<Record<string, any> | null> {
-  const connection = await connectDb();
-  return (await connection.connection.db!.collection('todoitems').findOne({
-    userId: oid(userId),
-    $or: [
-      { 'data.requestId': requestId },
-      { 'elicitationData.requestId': requestId },
-      { 'harnessLoginData.requestId': requestId },
-    ],
-  })) as Record<string, any> | null;
-}
-
 describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
   let token: string;
   let userId: string;
   let tenantId: string;
   let controller: Awaited<ReturnType<typeof createFreshController>>;
   let sessionId: string;
+  let mcpToken = '';
 
   beforeAll(async () => {
     const user = await createFrontUser();
@@ -62,6 +63,7 @@ describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
     controller = await createFreshController(token);
     const started = await createStartedSession(token, controller);
     sessionId = started.sessionId;
+    mcpToken = String((started.startPayload.mcpEndpoint as { token?: string } | undefined)?.token ?? '');
   }, 90_000);
 
   afterAll(async () => {
@@ -77,42 +79,90 @@ describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
     await database.collection('webhookendpoints').deleteMany({});
   });
 
-  it('API-NT1: todo.created 黄金路径——权限审批入站 + 确定性 eventId + 脱敏 payload + Stream 唤醒', async () => {
+  it('API-NT1: todo.created 黄金路径——权限/提问/Harness 三类入站 + 确定性 eventId + 脱敏 payload + Stream 唤醒', async () => {
     const fromId = await lastStreamId();
-    const requestId = `perm_${Date.now()}`;
+    const session = await findSessionDoc(sessionId);
+    const sessionWorkspaceId = session?.workspaceId ? String(session.workspaceId) : null;
+
+    // ① 权限审批
+    const permRequestId = `perm_${Date.now()}`;
     controller.client.emit('acp:permission', {
-      requestId,
+      requestId: permRequestId,
       sessionId,
       toolCall: { toolCallId: 'call_001', title: 'Bash', kind: 'execute', rawInput: { command: 'rm -rf /tmp/x' } },
       options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }],
     });
-
-    const todo = await waitFor(() => findTodoByRequestId(userId, requestId), PERMISSION_TIMEOUT_MS);
-    const todoId = String(todo._id);
-    const outbox = await waitFor(() => findOutbox(`todo:${todoId}`), PERMISSION_TIMEOUT_MS);
-
-    expect(outbox).toMatchObject({
-      eventId: `todo:${todoId}`,
+    const permissionTodo = await waitFor(() => findTodoByRequestId(userId, permRequestId), PERMISSION_TIMEOUT_MS);
+    const permissionOutbox = await waitFor(
+      () => findOutbox(`todo:${String(permissionTodo._id)}`),
+      PERMISSION_TIMEOUT_MS,
+    );
+    expect(permissionOutbox).toMatchObject({
+      eventId: `todo:${String(permissionTodo._id)}`,
       eventType: 'todo.created',
       category: 'PERMISSION_REQUEST',
     });
-    // 无任何渠道目标的事件单会被 Worker 立即收敛为 DELIVERED（见实现计划 D24）
-    expect(['PENDING', 'DELIVERED']).toContain(outbox.status);
-    expect(String(outbox.userId)).toBe(userId);
-    expect(String(outbox.tenantId)).toBe(tenantId);
-    expect(outbox.deliveries).toEqual([]);
-
-    const payload = outbox.payload as Record<string, any>;
-    expect(Object.keys(payload).sort()).toEqual(
+    expect(['PENDING', 'DELIVERED']).toContain(permissionOutbox.status);
+    expect(permissionOutbox.deliveries).toEqual([]);
+    expect(String(permissionOutbox.userId)).toBe(userId);
+    expect(String(permissionOutbox.tenantId)).toBe(tenantId);
+    expect(String(permissionOutbox.workspaceId ?? '')).toBe(String(sessionWorkspaceId ?? ''));
+    const permissionPayload = permissionOutbox.payload as Record<string, any>;
+    expect(Object.keys(permissionPayload).sort()).toEqual(
       ['category', 'data', 'deepLink', 'eventId', 'eventType', 'occurredAt', 'summary', 'tenantId', 'title', 'userId', 'workspaceId'].sort(),
     );
-    expect(String(payload.deepLink).startsWith(process.env.FRONTEND_URL || 'http://localhost:5173')).toBe(true);
-    expect(String(payload.deepLink)).toContain(`#interaction-${requestId}`);
-    // 隐私红线：摘要不含工具入参原文
-    expect(JSON.stringify(payload)).not.toContain('rm -rf');
+    expect(String(permissionPayload.deepLink).startsWith(process.env.FRONTEND_URL || 'http://localhost:5173')).toBe(true);
+    expect(String(permissionPayload.deepLink)).toContain(`#interaction-${permRequestId}`);
+    expect(JSON.stringify(permissionPayload)).not.toContain('rm -rf');
+    expect(permissionPayload.data.todoId).toBe(String(permissionTodo._id));
+    expect(permissionPayload.data.interactionId).toBe(permRequestId);
+
+    // ② Elicitation 提问
+    const elicitationRequestId = `elic_${Date.now()}`;
+    controller.client.emit('acp:elicitation', {
+      requestId: elicitationRequestId,
+      sessionId,
+      mode: 'form',
+      message: '请补充发布说明',
+      toolCallId: 'tc-elic',
+      requestedSchema: { title: '发布说明' },
+    });
+    const elicitationTodo = await waitFor(
+      () => findTodoByRequestId(userId, elicitationRequestId),
+      PERMISSION_TIMEOUT_MS,
+    );
+    const elicitationOutbox = await waitFor(
+      () => findOutbox(`todo:${String(elicitationTodo._id)}`),
+      PERMISSION_TIMEOUT_MS,
+    );
+    expect(elicitationOutbox.category).toBe('ELICITATION_REQUEST');
+    expect((elicitationOutbox.payload as Record<string, any>).workspaceId).toBe(sessionWorkspaceId);
+
+    // ③ Harness 登录（无会话归属 → workspaceId=null）
+    const harnessRequestId = `hl_${Date.now()}`;
+    controller.client.emit('harness:login:required', {
+      requestId: harnessRequestId,
+      serverType: 'kimi_code',
+      trigger: 'probe-options',
+      url: 'https://login.example/device',
+      userCode: 'ABCD-1234',
+      expiresInSeconds: 1800,
+    });
+    const harnessTodo = await waitFor(() => findTodoByRequestId(userId, harnessRequestId), PERMISSION_TIMEOUT_MS);
+    const harnessOutbox = await waitFor(
+      () => findOutbox(`todo:${String(harnessTodo._id)}`),
+      PERMISSION_TIMEOUT_MS,
+    );
+    expect(harnessOutbox.category).toBe('HARNESS_LOGIN_REQUEST');
+    expect((harnessOutbox.payload as Record<string, any>).workspaceId).toBeNull();
+
+    // ④ workflow_intervention：无 API 触发面（由工作流引擎直调 service），
+    //    API-NT1 覆盖 3 类可外部触发待办；workflow 入站由 T-NTS1a 单测覆盖（spec §4.1 已同步修订）。
 
     const entries = await readStreamEntries('notification:dispatch', { fromId, timeoutMs: 15_000 });
-    expect(entries.some((entry) => entry.fields.eventId === `todo:${todoId}`)).toBe(true);
+    for (const outbox of [permissionOutbox, elicitationOutbox, harnessOutbox]) {
+      expect(entries.some((entry) => entry.fields.eventId === outbox.eventId)).toBe(true);
+    }
   });
 
   it('API-NT2: 同一待办重复触发 → eventId 唯一（恰一条）', async () => {
@@ -132,39 +182,182 @@ describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
     expect(await countOutbox(`todo:${String(todo._id)}`)).toBe(1);
   });
 
-  it('API-NT3: session.status 幂等键 statusSeq——重复同 seq 零新增，缺失 seq 不入站', async () => {
-    const seq = Date.now();
-    const eventId = `session:${sessionId}:disconnected:${seq}`;
-    await publishPubSub('session:status', { sessionId, status: 'disconnected', statusSeq: seq });
-    await waitFor(() => findOutbox(eventId), PERMISSION_TIMEOUT_MS);
-    await publishPubSub('session:status', { sessionId, status: 'disconnected', statusSeq: seq });
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-    expect(await countOutbox(eventId)).toBe(1);
+  it('API-NT3: 真实 controller-api 状态迁移下发 statusSeq；重复同信封零新增，缺失 seq 不入站', async () => {
+    const watcher = await watchRedis('session:status');
+    const seqBefore = (await readSessionStatusSeq(sessionId)) ?? 0;
+    try {
+      controller.client.emit('acp:session:state', {
+        sessionId,
+        state: 'running',
+        protocolVersion: 1,
+      });
+      controller.client.emit('acp:session:state', {
+        sessionId,
+        state: 'idle',
+        protocolVersion: 1,
+      });
+      const envelope = await watcher.waitFor(
+        (event) => event.sessionId === sessionId && event.status === 'idling' && event.promptCompleted === true,
+        20_000,
+      );
+      expect(typeof envelope.statusSeq).toBe('number');
+      expect(envelope.statusSeq).toBeGreaterThan(seqBefore);
+      const seqAfter = await readSessionStatusSeq(sessionId);
+      expect(seqAfter).toBeGreaterThan(seqBefore);
+      expect(seqAfter).toBe(envelope.statusSeq);
 
-    // 缺 statusSeq：宁漏勿重
-    const missingEventPrefix = `session:${sessionId}:disconnected:`;
+      const eventId = `session:${sessionId}:idling:${envelope.statusSeq}`;
+      const outbox = await waitFor(() => findOutbox(eventId), PERMISSION_TIMEOUT_MS);
+      expect(outbox.category).toBe('SESSION_COMPLETED');
+      expect((outbox.payload as Record<string, any>).data.sessionId).toBe(sessionId);
+
+      // 多副本重复广播同一信封：撞 eventId 唯一索引零新增
+      await publishPubSub('session:status', envelope);
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(await countOutbox(eventId)).toBe(1);
+    } finally {
+      await watcher.close();
+    }
+
+    // 缺 statusSeq（滚动升级旧信封）：宁漏勿重
+    const before = await countOutbox(`session:${sessionId}:disconnected:undefined`);
     await publishPubSub('session:status', { sessionId, status: 'disconnected' });
     await new Promise((resolve) => setTimeout(resolve, 1_500));
-    const found = await findOutbox(`${missingEventPrefix}undefined`);
-    expect(found).toBeNull();
-  });
+    expect(await countOutbox(`session:${sessionId}:disconnected:undefined`)).toBe(before);
+    expect(await findOutbox(`session:${sessionId}:disconnected:undefined`)).toBeNull();
+  }, 60_000);
 
-  it('API-NT4: session.status 分类矩阵（失败入站 / 主动停止与 removed 不入站）', async () => {
-    const failedSeq = Date.now();
-    await publishPubSub('session:status', { sessionId, status: 'ended', error: 'ACP_FAILED', statusSeq: failedSeq });
-    const failed = await waitFor(() => findOutbox(`session:${sessionId}:ended:${failedSeq}`), PERMISSION_TIMEOUT_MS);
-    expect(failed.category).toBe('SESSION_FAILED');
+  it('API-NT5: session.review.requested 入站（MCP review 挂起）', async () => {
+    const reviewController = await createFreshController(token);
+    const started = await createStartedSession(token, reviewController);
+    const reviewSessionId = started.sessionId;
+    const reviewMcpToken = String(
+      (started.startPayload.mcpEndpoint as { token?: string } | undefined)?.token ?? '',
+    );
+    const callPromise = callMcpTool(
+      reviewController.client,
+      reviewSessionId,
+      reviewMcpToken,
+      'review',
+      { files: ['src/a.ts'], summary: '通知入站断言' },
+      30_000,
+    ).catch(() => null);
 
-    const stopSeq = Date.now() + 1;
-    await publishPubSub('session:status', { sessionId, status: 'ended', statusSeq: stopSeq });
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-    expect(await findOutbox(`session:${sessionId}:ended:${stopSeq}`)).toBeNull();
+    try {
+      const connection = await connectDb();
+      const review = await waitFor(async () => {
+        const doc = await connection.connection.db!.collection('sessionreviews').findOne({
+          sessionId: oid(reviewSessionId),
+          status: 'PENDING',
+        });
+        return doc ?? null;
+      }, 30_000);
+      const reviewId = String(review._id);
+      const outbox = await waitFor(() => findOutbox(`review:${reviewId}`), PERMISSION_TIMEOUT_MS);
 
-    const removedSeq = Date.now() + 2;
-    await publishPubSub('session:status', { sessionId, status: 'removed', statusSeq: removedSeq });
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-    expect(await findOutbox(`session:${sessionId}:removed:${removedSeq}`)).toBeNull();
-  });
+      expect(outbox).toMatchObject({
+        eventId: `review:${reviewId}`,
+        eventType: 'session.review.requested',
+        category: 'SESSION_REVIEW_REQUESTED',
+      });
+      const payload = outbox.payload as Record<string, any>;
+      expect(String(payload.deepLink)).toContain(`?review=${reviewId}`);
+      expect(payload.data.reviewId).toBe(reviewId);
+      expect(payload.data.sessionId).toBe(reviewSessionId);
+
+      // 收敛挂起中的 MCP 调用，避免测试悬挂
+      await gql(
+        `mutation Submit($id: ID!, $input: SubmitSessionReviewInput!) { submitSessionReview(id: $id, input: $input) { id status } }`,
+        { id: reviewId, input: { fileReviews: { 'src/a.ts': [] }, comment: 'ok', status: 'approve' } },
+        token,
+      );
+      await callPromise;
+    } finally {
+      reviewController.client.disconnect();
+    }
+  }, 60_000);
+
+  it('API-NT4: 真实状态迁移分类矩阵（失败入站 / 主动停止与 removed 不入站）', async () => {
+    // ① ended + error：session:command 触发 controller-api 对离线控制器发布 CONTROLLER_OFFLINE
+    const failWatcher = await watchRedis('session:status');
+    try {
+      await publishPubSub('session:command', {
+        type: 'acp:resume',
+        sessionId,
+        controllerId: new mongoose.Types.ObjectId().toString(),
+        externalSessionId: 'ext-offline',
+      });
+      const envelope = await failWatcher.waitFor(
+        (event) => event.sessionId === sessionId && event.status === 'ended' && event.error === 'CONTROLLER_OFFLINE',
+        20_000,
+      );
+      expect(typeof envelope.statusSeq).toBe('number');
+      const failed = await waitFor(
+        () => findOutbox(`session:${sessionId}:ended:${envelope.statusSeq}`),
+        PERMISSION_TIMEOUT_MS,
+      );
+      expect(failed.category).toBe('SESSION_FAILED');
+      expect(await readSessionStatusSeq(sessionId)).toBe(envelope.statusSeq);
+    } finally {
+      await failWatcher.close();
+    }
+
+    // ② 主动停止（ended 无 error）→ 不入站
+    const stopController = await createFreshController(token);
+    const stopSession = await createStartedSession(token, stopController);
+    const stopWatcher = await watchRedis('session:status');
+    try {
+      stopController.client.emit('acp:stopped', {
+        sessionId: stopSession.sessionId,
+        reason: 'user_close',
+      });
+      const envelope = await stopWatcher.waitFor(
+        (event) => event.sessionId === stopSession.sessionId && event.status === 'ended' && !event.error,
+        20_000,
+      );
+      expect(typeof envelope.statusSeq).toBe('number');
+      expect(await findOutbox(`session:${stopSession.sessionId}:ended:${envelope.statusSeq}`)).toBeNull();
+    } finally {
+      await stopWatcher.close();
+      stopController.client.disconnect();
+    }
+
+    // ③ 断连（disconnected）→ SESSION_DISCONNECTED
+    const dcController = await createFreshController(token);
+    const dcSession = await createStartedSession(token, dcController);
+    const dcWatcher = await watchRedis('session:status');
+    try {
+      dcController.client.disconnect();
+      const envelope = await dcWatcher.waitFor(
+        (event) => event.sessionId === dcSession.sessionId && event.status === 'disconnected',
+        20_000,
+      );
+      expect(typeof envelope.statusSeq).toBe('number');
+      const outbox = await waitFor(
+        () => findOutbox(`session:${dcSession.sessionId}:disconnected:${envelope.statusSeq}`),
+        PERMISSION_TIMEOUT_MS,
+      );
+      expect(outbox.category).toBe('SESSION_DISCONNECTED');
+    } finally {
+      await dcWatcher.close();
+    }
+
+    // ④ removed（start 超时清理，删前取号）→ 不入站（controller-api start 等待窗口 30s）
+    const removedController = await createFreshController(token);
+    const pending = await createPendingSession(token, removedController);
+    const removedWatcher = await watchRedis('session:status');
+    try {
+      const envelope = await removedWatcher.waitFor(
+        (event) => event.sessionId === pending.sessionId && event.status === 'removed',
+        45_000,
+      );
+      expect(typeof envelope.statusSeq).toBe('number');
+      expect(await findOutbox(`session:${pending.sessionId}:removed:${envelope.statusSeq}`)).toBeNull();
+    } finally {
+      await removedWatcher.close();
+      removedController.client.disconnect();
+    }
+  }, 150_000);
 
   it('API-NT6/7/8: 通道失败不阻塞主链路；退避重试 → 死信；租约与聚合收敛', async () => {
     let receiver: WebhookReceiver | null = null;

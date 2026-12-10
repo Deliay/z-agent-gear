@@ -389,6 +389,7 @@ flowchart TD
 | D22 | `notificationpreferences` 唯一键改 **复合 `{tenantId:1,userId:1}`**（`uniq_notification_preferences_tenant_user`），不设单独 `{userId}` 唯一；读写均带 `tenantId`（Worker 显式取 `outbox.tenantId`），upsert 撞 E11000 时回读重试一次 | 返工阻塞 1：同用户跨个人/团队租户保存偏好时，`{userId}` 唯一会因 upsert 过滤不到另一租户文档而插入并抛 E11000（`commit-settings-service.real.test.ts:150` 同款教训）；偏好按租户隔离也与 `API-NT26` 断言一致 |
 | D23 | SSRF 放行机制：新增 `WEBHOOK_SSRF_ALLOWLIST`（逗号分隔精确 `host:port`，默认空，`NODE_ENV==='production'` 恒忽略）；测试 fake Webhook 接收方绑定**固定端口 18080/18081**，由 Aspire 参数注入白名单；`API-NT16` 明确「`127.0.0.1:18080` 允许 vs `127.0.0.1`（80）/其它端口仍 `WEBHOOK_URL_FORBIDDEN`」 | 返工阻塞 2：无放行机制则所有 Webhook 集成用例与 E2E 均被 SSRF 拦截；固定端口解决「服务先启动、测试后随机选端口」无法注入 env 的时序问题 |
 | D24 | **无任何渠道目标的事件单立即收敛为 `DELIVERED`**（`deliveries=[]` 时首次处理即终态，`nextRetryAt=null`）；`API-NT1` 断言放宽为「`PENDING` 或已收敛 `DELIVERED`，且 `deliveries` 为空」 | 实现期发现：入站后 Stream 唤醒近实时，若强制保持 `PENDING` 会因无目标永不收敛（30s tick 反复扫描）。用户未开启任何渠道时事件无投递义务，直接收敛是唯一不自旋语义；不影响「重复事件不重复发送」不变量 |
+| D25 | 返工轮裁决（后端 Review）：① 消解判定对**全渠道**生效（Webhook 已响应/非 PENDING/引用删除 → `SKIPPED`），免打扰与在线抑制仍只作用于人类渠道；② 免打扰时效窗口优先取 `TodoItem.expiresAt`（D11 落地），无 expiresAt 回退分类窗口；③ `NotificationOutbox.attempts` 取各 delivery `attempts` 最大值（聚合轮次语义）；④ `PushStatus.vapidPublicKey` 仅公私钥**同时齐备**时下发；订阅 `userAgent` 取请求 `User-Agent`；⑤ `readStreamEntries` 使用服务端排他区间 `XRANGE (fromId +`；⑥ SSRF IPv4-mapped/compatible/NAT64/6to4/Teredo IPv6 先还原 IPv4 再复用网段判定并补单测 | 后端 Review REQUEST CHANGES 的 Minor 1~6；消解属「事件已无意义」而非「打扰抑制」，与系统集成通道恒投递（免打扰/抑制）不冲突 |
 
 ### 8.3 PR #738 评审意见落实（两轮）
 
