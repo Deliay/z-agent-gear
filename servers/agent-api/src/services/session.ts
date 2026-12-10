@@ -935,30 +935,42 @@ export class SessionService {
     }
 
     // Notify controller-api to start ACP session via Redis Pub/Sub
-    await publish('session:command', {
-      type: 'acp:start',
-      ...(input.handoff ? { requestId: input.handoff.acpStartRequestId } : {}),
-      sessionId: session._id.toString(),
-      controllerId: input.controllerId,
-      serverType: input.acpServerType,
-      cwd,
-      mcpEndpoint,
-      ...(providersSync ? { providersSync } : {}),
-      ...(input.modeId ? { modeId: input.modeId } : {}),
-      ...(input.modelId ? { modelId: input.modelId } : {}),
-      ...(input.additionalDirectories && input.additionalDirectories.length > 0
-        ? { additionalDirectories: input.additionalDirectories }
-        : {}),
-      ...(input.handoff ? { context: { handoffPack: input.handoff.handoffPack } } : {}),
-      ...(systemPrompt
-        ? {
-            systemPrompt: {
-              mode: 'append' as const,
-              content: [{ type: 'text' as const, text: systemPrompt }],
-            },
-          }
-        : {}),
-    });
+    // 原子性：publish 失败（Redis 抖动）必须回收刚签发的 MCP endpoint 并删除刚建会话，
+    // 否则留下 status=creating 的脏会话（create 与 handoff 同一链路统一处理）。
+    try {
+      await publish('session:command', {
+        type: 'acp:start',
+        ...(input.handoff ? { requestId: input.handoff.acpStartRequestId } : {}),
+        sessionId: session._id.toString(),
+        controllerId: input.controllerId,
+        serverType: input.acpServerType,
+        cwd,
+        mcpEndpoint,
+        ...(providersSync ? { providersSync } : {}),
+        ...(input.modeId ? { modeId: input.modeId } : {}),
+        ...(input.modelId ? { modelId: input.modelId } : {}),
+        ...(input.additionalDirectories && input.additionalDirectories.length > 0
+          ? { additionalDirectories: input.additionalDirectories }
+          : {}),
+        ...(input.handoff ? { context: { handoffPack: input.handoff.handoffPack } } : {}),
+        ...(systemPrompt
+          ? {
+              systemPrompt: {
+                mode: 'append' as const,
+                content: [{ type: 'text' as const, text: systemPrompt }],
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      await mcpEndpointService.revokeEndpoint(session._id.toString()).catch(() => {});
+      try {
+        await Session.deleteOne({ _id: session._id });
+      } catch {
+        // 清理失败不覆盖原始 publish 错误
+      }
+      throw err;
+    }
 
     return this.mapSession(session.toObject());
   }

@@ -319,7 +319,7 @@ export function renderHandoffPack(input: RenderHandoffPackInput): RenderedHandof
       staged: cap(source.staged ?? [], HANDOFF_GIT_LIST_TRUNCATED),
       unstaged: cap(source.unstaged ?? [], HANDOFF_GIT_LIST_TRUNCATED),
       untracked: cap(source.untracked ?? [], HANDOFF_GIT_LIST_TRUNCATED),
-    })}`;
+    })}\n（文件清单已截断至 ${HANDOFF_GIT_LIST_TRUNCATED} 条/组）`;
     flags.git = 'truncated';
     if (!over()) return finish();
     state.git = null;

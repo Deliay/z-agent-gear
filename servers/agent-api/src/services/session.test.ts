@@ -4919,4 +4919,24 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
     const payload = JSON.parse(String(startCall![1])) as Record<string, unknown>;
     expect(payload.mcpEndpoint).toEqual({ token: 'tok-new', serverNames: ['mcp'] });
   });
+
+  it('acp:start publish 失败 → 吊销 MCP endpoint + 删除刚建会话（无脏文档）', async () => {
+    vi.mocked(Session.create).mockImplementation(async (doc: unknown) => mockSessionDoc(doc as Record<string, unknown>) as never);
+    mockRedis.publish.mockRejectedValueOnce(new Error('redis down'));
+
+    await expect(
+      sessionService.createHandoff('user-1', {
+        controllerId: 'ctrl-1',
+        acpServerType: 'claude_code',
+        workspaceId: 'ws-1',
+        title: '接力自 源会话',
+        handedOffFromSessionId: 'sess-source',
+        acpStartRequestId: 'hof-fail',
+        handoffPack: '包',
+      }),
+    ).rejects.toThrow('redis down');
+
+    expect(mcpEndpointService.revokeEndpoint).toHaveBeenCalledWith('sess-1');
+    expect(Session.deleteOne).toHaveBeenCalledWith({ _id: expect.anything() });
+  });
 });

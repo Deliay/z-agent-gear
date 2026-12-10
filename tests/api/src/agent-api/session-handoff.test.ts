@@ -447,11 +447,23 @@ describe('API-HOF 交接包装配（1~8）', () => {
     expect(pack).toContain('（内容已按长度裁剪）');
     // 保底最近 1 轮
     expect(pack).toContain('问题39');
-    // D3 顺序：计划条目被裁到 ≤10（或整节已移除）
+    // D3 顺序 ②：每个计划条目裁到 ≤10（或整节已移除）
     if (pack.includes('## 2. 当前执行计划')) {
       const planBlock = pack.split('## 3.')[0].split('## 2. 当前执行计划')[1] ?? '';
-      const entries = planBlock.split('\n').filter((line) => line.startsWith('- '));
-      expect(entries.length).toBeLessThanOrEqual(20);
+      for (const section of planBlock.split('### 计划').slice(1)) {
+        const entries = section.split('\n').filter((line) => line.startsWith('- '));
+        expect(entries.length).toBeLessThanOrEqual(10);
+      }
+    }
+    // D3 顺序 ⑤：Git 清单若保留则每组 ≤50；发生二次裁剪时每组 ≤20 且标注截断
+    if (pack.includes('## 5. Git 状态与变更摘要')) {
+      const gitBlock = pack.split('## 5. Git 状态与变更摘要')[1] ?? '';
+      const listLines = gitBlock.split('\n').filter((line) => line.startsWith('  - '));
+      if (gitBlock.includes('已截断')) {
+        expect(listLines.length).toBeLessThanOrEqual(60);
+      } else {
+        expect(listLines.length).toBeLessThanOrEqual(150);
+      }
     }
   });
 
@@ -610,6 +622,13 @@ describe('API-HOF 拉起形态与 Mode/Model（9~12）', () => {
     expect(sourceEndpoint).toBeTruthy();
     expect(newEndpoint).toBeTruthy();
     expect(newEndpoint!.tokenHash).not.toBe(sourceEndpoint!.tokenHash);
+
+    // providersSync 与 create 同口径：仅平台开关开启时携带（缺省关闭 → 不携带）
+    if (process.env.ACP_PROVIDERS_SYNC_ENABLED === 'true') {
+      expect(startPayload).toHaveProperty('providersSync');
+    } else {
+      expect(startPayload).not.toHaveProperty('providersSync');
+    }
   });
 });
 
@@ -1033,6 +1052,29 @@ describe('API-HOF 源只读 / 留痕 / 多级血缘 / 零回归（24~28）', () 
     expect(failAfter.title).toBe(failBefore.title);
     expect(await findMessages(failSource)).toHaveLength(failMessagesBefore.length);
   }, 30_000);
+
+  it('API-HOF24b: 结果键超时（不应答）源会话零写入', async () => {
+    const source = await createSource({ worktree: true });
+    await seedRichContext(source);
+    const before = (await findSessionDoc(source))!;
+    const beforeMessages = await findMessages(source);
+    const beforePlans = await findPlans(source);
+
+    const { promise } = await startHandoff({
+      sourceSessionId: source,
+      targetAcpServerType: 'claude_code',
+    });
+    await expect(promise).rejects.toMatchObject({
+      extensions: { code: 'HANDOFF_TARGET_UNAVAILABLE' },
+    });
+
+    const after = (await findSessionDoc(source))!;
+    expect(after.status).toBe(before.status);
+    expect(after.title).toBe(before.title);
+    expect(after.worktreePath).toBe(before.worktreePath);
+    expect(await findMessages(source)).toHaveLength(beforeMessages.length);
+    expect(await findPlans(source)).toHaveLength(beforePlans.length);
+  }, 70_000);
 
   it('API-HOF25: notice 留痕与标题', async () => {
     const source = await createSource({ worktree: true });

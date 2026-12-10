@@ -194,3 +194,41 @@ describe('session-handoff-context（T-HOFX3 摘要与预算裁剪）', () => {
     expect(pack).not.toContain('N'.repeat(2_001));
   });
 });
+
+describe('session-handoff-context（T-HOFX4 Git 清单裁剪顺序）', () => {
+  const files = (prefix: string) =>
+    Array.from({ length: 60 }, (_, index) => ({
+      path: `${prefix}${index}.ts`,
+      additions: 1,
+      deletions: 1,
+    }));
+
+  it('超预算时 Git 清单先 50→20 再整节移除，且标注省略', () => {
+    const { pack } = renderHandoffPack({
+      ...baseInput(),
+      plans: [],
+      messages: [textMessage('input', 'x'.repeat(2_000), 'm1')],
+      strategy: 'HYBRID',
+      compactionSummary: 'S'.repeat(20_000),
+      git: {
+        isGitRepo: true,
+        currentBranch: 'feat/x',
+        baseBranch: 'main',
+        ahead: 1,
+        behind: 0,
+        staged: files('s'),
+        unstaged: files('u'),
+        untracked: files('n'),
+      },
+    });
+    expect(pack.length).toBeLessThanOrEqual(HANDOFF_PACK_MAX_CHARS);
+    if (pack.includes(HANDOFF_SECTION_TITLES.git)) {
+      const gitBlock = pack.split(HANDOFF_SECTION_TITLES.git)[1] ?? '';
+      for (const group of gitBlock.split(/- (暂存改动|未暂存改动|未跟踪文件)/).filter((part) => part.startsWith('（'))) {
+        const entries = group.split('\n').filter((line) => line.startsWith('  - '));
+        expect(entries.length).toBeLessThanOrEqual(20);
+      }
+      expect(gitBlock).toContain('已截断');
+    }
+  });
+});

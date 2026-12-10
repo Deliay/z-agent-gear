@@ -536,7 +536,8 @@ export class SessionHandoffService {
     | { kind: 'success'; contextDelivery: ContextDelivery | null }
   > {
     const redis = getRedisClient();
-    for (let attempt = 0; attempt < RESULT_POLL_ATTEMPTS; attempt += 1) {
+    // 首次立即读取 + 35 次 1s 间隔（约 35s，语义对齐「35×1s」；略大于 controller-api 30s 超时）
+    for (let attempt = 0; attempt <= RESULT_POLL_ATTEMPTS; attempt += 1) {
       const raw = await redis.get(`acp:start:${requestId}`);
       if (raw) {
         await redis.del(`acp:start:${requestId}`).catch(() => {});
@@ -554,9 +555,8 @@ export class SessionHandoffService {
           return { kind: 'failed' };
         }
       }
-      if (attempt < RESULT_POLL_ATTEMPTS - 1) {
-        await new Promise((resolve) => setTimeout(resolve, RESULT_POLL_INTERVAL_MS));
-      }
+      if (attempt === RESULT_POLL_ATTEMPTS) break;
+      await new Promise((resolve) => setTimeout(resolve, RESULT_POLL_INTERVAL_MS));
     }
     return { kind: 'missing' };
   }
