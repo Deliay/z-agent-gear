@@ -346,6 +346,6 @@ flowchart TD
 
 - 技术方案：[`docs/engineering/proposals/20261211-feat-workflow-instantiate-batch-config.md`](../../engineering/proposals/20261211-feat-workflow-instantiate-batch-config.md)
 - 既有工作流接续产品方案：[`../released/20261114-workflow-instance-continuation.md`](../released/20261114-workflow-instance-continuation.md)（接续与逐节点 Harness 映射口径）
-- 既有工作流接续技术提案：[`../engineering/proposals/20261114-feat-workflow-instance-continuation.md`](../../engineering/proposals/20261114-feat-workflow-instance-continuation.md)
+- 既有工作流接续技术提案：[`../../engineering/proposals/20261114-feat-workflow-instance-continuation.md`](../../engineering/proposals/20261114-feat-workflow-instance-continuation.md)
 - 界面规范：[`docs/engineering/ui-ux-standards.md`](../../engineering/ui-ux-standards.md)
 - 领域模型：[`docs/knowledges/domain/60-工作流/00-上下文概览.md`](../../knowledges/domain/60-工作流/00-上下文概览.md)

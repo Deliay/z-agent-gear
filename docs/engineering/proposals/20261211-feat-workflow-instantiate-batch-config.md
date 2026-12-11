@@ -372,7 +372,7 @@ applyAgentConfigBatch(
 - **自动命名**：选择来源对象时计算 `nextName`；仅当当前 `name` 为空或等于 `autoFilledNameRef.current` 时才写入，随后更新 ref。用户手输后 `name !== autoFilledNameRef.current`，后续切换来源不再覆盖；清空输入则视为可再次自动填充。
 - **Worktree 默认值**：打开弹窗时先 `userTouchedWorktreeRef.current = false`，再按当前 Git 探测结果计算默认勾选；Git 探测延迟返回的补充 effect 仅在 `!userTouched` 时置为勾选。用户手动操作后置 `touched=true`，本次打开内不再被自动改写。
 - **名称校验**：`lib/workflow-name.ts` 单源导出 `WORKFLOW_NAME_MAX_LENGTH = 64` 与 `validateWorkflowName(name)`（trim 后 1~64，文案与实例详情页统一）；实例化弹窗与 `WorkflowInstancePage` 共用，避免两套口径。
-- **错误呈现**：沿用弹窗内 `duration/10` 提示条；首个阻断原因置于摘要区或按钮旁，提交前统一 `validateConfiguredNodes`。
+- **错误呈现**：沿用弹窗内 `bg-destructive/10` 提示条；首个阻断原因置于摘要区或按钮旁，提交前统一 `validateConfiguredNodes`。
 
 ### 5.7 配置工作流弹窗的控制器体验
 
