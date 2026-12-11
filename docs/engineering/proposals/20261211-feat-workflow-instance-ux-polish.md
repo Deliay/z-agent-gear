@@ -127,7 +127,7 @@ graph LR
 
 | 模块 | 职责 | 关键技术点 |
 |------|------|-----------|
-| 实例页编排层 | 持有实例维度交互状态，向子模块下发能力与回调 | 状态提升、路由参数驱动重置、单一 Harness 能力查询 |
+| 实例页编排层 | 持有实例维度交互状态，向子模块下发能力与回调 | 状态提升、路由参数驱动重置、单一 Harness 能力查询、向黑板模块下发 `nodeNameById` |
 | 查询三态与错误模型 | 区分加载失败/实例不存在/正常 | Apollo `error` 与 `data` 分别判定，重试入口 |
 | 黑板阅读模块 | 条目解析、折叠、复制、分区批量操作 | 复合键解析与回退、渲染按需、状态本地化 |
 | 黑板键解析模型 | 将条目键拆为可读标题与来源节点标签 | 约定格式优先、无法解析回退原文 |
@@ -142,14 +142,17 @@ graph LR
 
 ### 3.1 契约变更结论
 
-**无 schema 变更**。本需求全部消费既有契约字段：
+**无 GraphQL schema 变更**。本提案全部消费既有契约类型，但需要**扩展首页聚合查询的选择集**：`HomeWorkflowInstanceFields` 增加轻量内嵌字段 `nodes { id type status }`。
+
+- `nodes` 是 `WorkflowInstance` 文档的内嵌子文档，MongoDB 单次文档读取即返回，**不产生额外数据库查询**，不会放大 `HOME_OVERVIEW` 的 15s 轮询成本。
+- 不选择 `pendingInteractionSessionIds`：该字段是字段级 resolver，需按实例批量查询会话交互，若进入 15s 聚合轮询会形成 N+1 查询放大；索引页「待审批」筛选因此只以人类节点待办为准（见 §5.6）。
 
 | 契约 | 使用字段 | 用途 |
 |------|---------|------|
 | `contracts/workflow.graphql` · `WorkflowInstance` | `nodes`、`blackboard`、`blackboardTrash`、`additionalPrompts`、`pullRequestLinks`、`pendingInteractionSessionIds`、`unavailableReason`、`lastNodeStatus`、`lastNodeName`、`currentNodeNames`、`controllerId` | 实例页渲染与交互 |
 | `contracts/workflow.graphql` · `BlackboardEntry` | `key`、`value`、`updatedAt` | 黑板条目折叠阅读 |
 | `contracts/workflow.graphql` · `WorkflowNode` | `type`、`status`、`startedAt`、`agentConfig`、`prompts`、`failInfo`、`sessionId` | 详情抽屉、编辑入口、横幅重启 |
-| `contracts/home.graphql` · `workflowInstances` | `unavailableReason`、`updatedAt`、`lastNodeStatus`、`lastNodeName`、`currentNodeNames`、`controller` | 索引页卡片与筛选 |
+| `contracts/home.graphql` · `workflowInstances` | `unavailableReason`、`updatedAt`、`lastNodeStatus`、`lastNodeName`、`currentNodeNames`、`controller`，**新增选择集** `nodes { id type status }` | 索引页卡片、状态分桶与筛选 |
 | `contracts/home.graphql` · `controllers` | `status` | 在线控制器门禁 |
 
 ### 3.2 字段语义澄清（非变更）
@@ -157,7 +160,7 @@ graph LR
 `WorkflowInstance.blackboard[].updatedAt` 与 `blackboardTrash[].updatedAt` 的**唯一事实来源**是实例的 `blackboardUpdatedAt` 映射（按条目键记录写入时间）。契约约束：
 
 - 条目存在于黑板/垃圾桶时，其 `updatedAt` 应为该键在 `blackboardUpdatedAt` 中的记录值。
-- 记录缺失时（历史实例或异常写入）允许兜底，但兜底不得改变已有记录条目的返回值；不得在每次查询时用当前时间覆盖。
+- 记录缺失时（历史实例或异常写入）允许兜底，但兜底值必须稳定（实例 `updatedAt` → 实例 `createdAt` → 当前时间），不得在每次查询时用当前时间覆盖已有记录，也不得让缺失键在轮询间抖动。
 - 该字段为 ISO 字符串，前端只做展示格式化，不做时区以外的语义推导。
 
 ### 3.3 错误语义
@@ -172,7 +175,7 @@ graph LR
 
 ### 3.4 鉴权与多租户边界
 
-- 不新增查询字段，不改变现有鉴权中间件与资源作用域校验。
+- 不新增 GraphQL 字段与查询入口；仅扩展既有首页聚合查询的选择集（`nodes { id type status }`），不改变现有鉴权中间件与资源作用域校验。
 - 实例页只按路由 `id` 查询当前用户可见实例；切换实例不跨实例复用缓存内容。
 - 索引页数据来自首页聚合上下文，沿用既有工作区/租户作用域过滤。
 - 不新增「跨实例批量读取」或「以任意 `id` 直读黑板」的接口路径。
@@ -198,7 +201,16 @@ graph LR
 | `Map` 实例 | Mongoose 文档态（`doc.blackboardUpdatedAt`） | 按 `Map` 迭代 |
 | 普通对象 | `.lean()` 结果（实例查询路径） | 按 `Object.entries` 归一为 `Map` 后统一迭代 |
 
-两类形态归一后走同一套「键 → 条目」投影，确保文档态与 `lean` 态语义一致。兜底策略仅作用于缺失键：保留既有兜底，不改写已存在键的持久化时间。
+两类形态归一后走同一套「键 → 条目」投影，确保文档态与 `lean` 态语义一致。
+
+**缺失键兜底策略**：仅当某条目键在 `blackboardUpdatedAt` 中无记录时兜底，且兜底值必须**稳定**，不得使用 `new Date()`（否则 5s 轮询下时间持续变化，违背 PRD「刷新不抖动」验收）。兜底顺序：
+
+1. `blackboardUpdatedAt[key]` 的持久化记录（正常路径，唯一事实来源）；
+2. 实例级 `updatedAt`；
+3. 实例级 `createdAt`；
+4. 仅当上述实例时间均缺失（异常数据）时才退回当前时间。
+
+兜底只影响返回值，不回写数据库；一旦该键后续被写入，`blackboardUpdatedAt` 记录生效并自然覆盖兜底路径。
 
 ### 4.2 缓存
 
@@ -232,7 +244,8 @@ flowchart TD
 设计要点：
 
 - **解析优先级**：约定格式优先；不匹配、字段缺失或异常键一律回退原始键，保证「不丢信息」优先于「好看」。
-- **来源节点标签**：优先使用键中携带的节点名；节点名缺失时可由条目所属节点集合反查，两者都不可得时不渲染标签（不展示裸 ID）。
+- **来源节点标签**：优先使用键中携带的节点名；键中缺失节点名时，通过实例页向黑板阅读模块下发的 `nodes`（或由实例页预先构建的 `nodeNameById` 映射）反查；两者都不可得时不渲染标签（不展示裸节点 ID）。
+- **模块输入契约**：黑板阅读模块的输入为 `blackboard`、`trash` 与 `nodeNameById`（由实例页/实例资源抽屉基于实例 `nodes` 派生），模块自身不发起节点查询、不持有实例数据权限判断。
 - **折叠粒度**：条目级布尔状态 + 分区级批量操作。分区级操作以「覆盖当前分区所有条目」的语义实现，用户后续单独切换以用户操作为准。
 - **渲染成本**：折叠态不渲染 Markdown 正文，展开时才渲染；展开状态在轮询刷新时保持不变（以条目键为稳定标识）。
 - **状态生命周期**：折叠状态属于当前实例的会话内状态；切换实例后回到「全部折叠」初始态。
@@ -324,7 +337,13 @@ flowchart TB
 - **控制器门禁**：候选控制器集合只取在线状态；为空时不打开实例化弹窗，入口为禁用态并提供环境页引导。禁止「取第一个控制器」的兜底。
 - **三态渲染**：`loading && !data` 为骨架；`error` 为错误态 + 重试；成功为空为与筛选匹配的空态。
 - **卡片信息**：展示不可用原因徽标（离线/已删除）、相对更新时间；状态派生沿用「有运行中节点 → 执行中，否则取最后节点状态」的既有口径。
-- **快捷筛选**：全部 / 待审批 / 执行中 / 异常四档，纯前端过滤；筛选状态为页面会话内状态，不写 URL、不触发额外请求。
+- **状态分桶（互斥）**：筛选采用「按优先级互斥分桶」，每个实例只归属一个档位，保证筛选结果与档位语义一致。
+  1. **异常**：`unavailableReason` 非空（控制器离线/已删除），或 `nodes` 中存在 `FAILED` / `RETRY_FAILED` 节点。
+  2. **待审批**：非异常，且 `nodes` 中存在 `type === 'HUMAN' && status === 'READY'` 的节点。
+  3. **执行中**：非异常且非待审批，且 `currentNodeNames` 非空，或 `nodes` 中存在 `RUNNING` / `REWORK` / `REJECT` 节点（返工链路仍在推进）。
+  4. **其他**：其余实例（未开始、已完成等）。
+- **数据来源与边界**：分桶依赖首页聚合选择集 `nodes { id type status }`（内嵌子文档，零额外 DB 查询）。索引页「待审批」只覆盖人类节点待办；会话级待处理交互不纳入索引筛选（`pendingInteractionSessionIds` 为字段级 resolver，进入 15s 聚合轮询会造成 N+1 查询，且 `HOME_OVERVIEW.todos` 有 100 条上限，不足以做实例级精确映射）。该口径与实例页顶栏「待审批」不同，需在交互文案中保持「筛选口径 = 人类节点待办」的准确表述。
+- **执行方式**：纯前端过滤，筛选状态为页面会话内状态，不写 URL、不触发额外请求；「全部」展示未分桶的完整列表。
 - **接续入口**：不可用实例保留接续入口，与实例页的不可用横幅口径一致。
 
 ### 5.7 时间展示
@@ -346,6 +365,7 @@ flowchart TB
 | 重启入口 | 复用既有重启对话框 | 新增独立重启流程 | A | 避免出现两套重启语义与两条校验链路 |
 | 弹窗布局 | 统一布局契约/公共容器变体 | 每个弹窗各自调整 | A | 一致性与可测试性；避免后续再次漂移 |
 | 索引页筛选 | 前端本地过滤 | 服务端筛选参数 | A | 数据已由首页聚合返回，无需新增契约与请求 |
+| 索引页待审批数据源 | 首页聚合补充内嵌 `nodes { id type status }` | 引入 `pendingInteractionSessionIds` 或改用服务端筛选 | A | 内嵌字段零额外 DB 查询；`pendingInteractionSessionIds` 会放大 15s 轮询，todos 有上限不可精确映射 |
 | 控制器选择 | 仅在线控制器 | 在线优先、否则首个 | A | 离线兜底会创建立即不可用实例 |
 | 时间格式化 | 复用/新增轻量格式化工具 | 引入日期库 | A | 需求仅需固定展示格式，避免新增依赖 |
 
