@@ -32,7 +32,7 @@ type: Permanent
 | 平台 MCP 工具 | `workload_list` / `workload_install` | PRD 功能点 4；提案 §3.7 |
 | 会话 Harness 放宽 | `createSession` / `handoffSession` / `listHistorySessions` / `importHistorySessions` / `acpServerOptions` | PRD 功能点 2；提案 §3.5 |
 | 内部容器协议 | `POST /internal/containers`（purpose=harness） | 提案 §3.6 |
-| 规格收敛 | `harness:specs` / `harness:specs:result` + 两个 refresh 端点 | 提案 §3.6 |
+| 规格收敛 | `harness:specs` / `harness:specs:result` + 两个 refresh 端点 + `workload:result` 成功回执后的 `$addToSet` | 提案 §3.6 |
 | 存量兼容 | 旧载荷（无 `harnessSpecs`）、旧 `harnessTypes` 字段、旧会话 | 提案 §1.2/§6.2 |
 
 ### 1.2 不在本 spec 范围
@@ -106,7 +106,7 @@ pnpm --dir tests/api test
 | F7 | 隐藏标准负载 `hidden_std` | `adminCreateCloudWorkload({ workloadKind: STANDARD, visibility: HIDDEN, visibleTenantIds: [] , initScript:'echo ok'})` | 标准目录/安装 |
 | F8 | 公开标准负载 `public_std`（依赖 F7） | `dependsOnWorkloadIds: [hidden_std]`、`visibility: PUBLIC` | 隐式依赖 |
 | F9 | 存量云电脑 `legacy_host` | 直写 `cloudhosts`：`harnessTypes:['OPENCODE']`、无 `harnessKeys`；迁移 040 后断言回填 | 存量兼容 |
-| F10 | fake worker 容器 | `POST /internal/containers` 创建 `purpose=harness`，register 时上报 `2.21.0`；记录事件 | `harness:specs` |
+| F10 | fake worker 容器 | `POST /internal/containers` 创建 `purpose=harness`，register 时上报 `2.30.0`；记录事件 | `harness:specs` |
 | F11 | 旧版本 worker | register 上报 `2.17.1` | `worker_unsupported`/回退 |
 
 > 夹具清理：每个 describe 结束删除自建 `cloudworkloads`/`cloudhosts`/`sessions`/`harnessconfigs` 行；不要删除迁移内置行。
@@ -215,10 +215,11 @@ pnpm --dir tests/api test
 | CC-HS3 | 非法 spec 字段 | key 格式错/command 空/args 21 项/probe 513 字符 | 400；不创建 Job |
 | CC-HS4 | 旧载荷兼容 | 不带 `harnessSpecs`（旧 agent-api） | 200；容器 env 仅 `ZAG_HARNESS_TYPES`；不报错 |
 | CC-HS5 | 白名单移除 | `harnessTypes:['custom_key']` 且 DB 存在对应 harness 行 | 200（不再 400）；镜像缺失时仍 200（降级格式校验 + warn） |
-| CC-HS6 | register 后下发 | fake worker 2.21.0 register | 收到 `harness:specs`，payload 全量 `harnessTypes` + specs；worker 回 ack 后服务端 settle；ack ≤10s |
-| CC-HS7 | 运行期补装下发 | 已 online 容器安装 `my_agent` 后触发 | 收到新 `harness:specs` 全量（含 `my_agent`）；无重建容器 |
+| CC-HS6 | register 后下发 | fake worker 2.30.0 register | 收到 `harness:specs`，payload 全量 `harnessTypes` + specs；worker 回 ack 后服务端 settle；ack ≤10s |
+| CC-HS7 | 运行期补装下发（异步回执） | 已 online 容器提交安装 `my_agent`（HTTP 立即返回 batchId）；fake worker 执行脚本并回 `workload:result` success | 先断言 `cloudcontainers.harnessTypes` 追加 `my_agent`（由 `workload-dispatcher.appendInstalledWorkload` 在回执时 `$addToSet`，非 HTTP 路由层）；随后收到全量 `harness:specs`（含 `my_agent`）；无重建容器 |
+| CC-HS7b | dispatcher key 优先级 | 构造 workload 文档同时含 `harnessKey:'my_agent'` 与 legacy `harnessType:'opencode'`（以及仅 `harnessType` 的历史行） | 成功回执后 `harnessTypes` 追加 `my_agent`（`harnessKey` 优先）；仅 `harnessType` 的历史行回退追加 `opencode`；回调触发一次且失败仅 warn 不阻断 `installedWorkloads` 写入 |
 | CC-HS8 | refresh 端点 | `POST /internal/harness-specs/refresh {harnessKey:'my_agent'}` | 对 online 且命中的容器 emit；返回 `{delivered:n,skipped:n}`；无匹配返回 `delivered:0` 非错误；非法 key 400 |
-| CC-HS9 | 版本门禁 | fake worker 2.17.1 register | 不发 `harness:specs`（或返回 `worker_unsupported`）；内置 Harness 仍可注册/使用 |
+| CC-HS9 | 版本门禁 | fake worker 分别上报 `2.17.1` 与 `2.29.0`（均低于 `MIN_HARNESS_SPECS_WORKER_VERSION=2.30.0`）register | 两者都不发 `harness:specs`（或返回 `worker_unsupported`），且**不得**白等 ack；内置 Harness 仍可注册/使用；`2.30.0` worker 正常下发 |
 | CC-HS10 | 并发收敛 | 同容器快速两次 refresh | 旧请求收敛，仅最后一次结果生效；无重复 ack 泄漏 |
 
 ### 4.10 存量与回归（REG）
@@ -237,7 +238,7 @@ pnpm --dir tests/api test
 
 1. **安全**：不可见租户通过 GraphQL、MCP 或内部编排成功创建/安装/读取隐藏资源；拒绝响应泄露脚本、参数默认值、租户名单；错误文案与契约不一致。
 2. **数据**：拒绝路径产生 `cloudhosts`/`operations`/`sessions`/`cloudworkloads` 新行或修改既有行；`public` 保存后名单非空；内置 Harness 被删除/key/命令被改。
-3. **运行链路**：自定义 Harness 创建后 `startHarness` 载荷无 `harnessSpecs`；register 后无 `harness:specs`；运行期补装后未收敛；容器重启后自定义 Harness 不可用；单条探测 >5s 阻塞其他项。
+3. **运行链路**：自定义 Harness 创建后 `startHarness` 载荷无 `harnessSpecs`；register 后无 `harness:specs`；运行期补装回执后 `cloudcontainers.harnessTypes` 未追加或未触发收敛；容器重启后自定义 Harness 不可用；单条探测 >5s 阻塞其他项；`2.29.0` 及以下 worker 被误判支持并白等 ack。
 4. **兼容**：旧载荷（无 specs）/旧字段（`harnessTypes`）/旧会话失败；存量已安装隐藏 Harness 的云电脑会话被中断；存量工作负载默认不可见。
 5. **回归**：既有 `cloud-workload` / `harness-config` / `cloud-host` / `cloud-host-workload` / `session` / `cloud-controller` 套件任一失败；`no-console` 守卫失败。
 6. **测试自身**：用例依赖执行顺序（除显式 `serial`）、跨 describe 泄漏夹具、未 `skipIf` 缺 `MONGODB_URI` 而假绿。

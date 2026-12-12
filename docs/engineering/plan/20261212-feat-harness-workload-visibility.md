@@ -1,5 +1,5 @@
 ---
-description: 工作负载 Harness 化与租户可见性实现方案（从提案拆解到可执行任务）——以 cloudworkloads(workloadKind=harness)+harnessKey 为单一注册表，contract/agent-session 枚举放宽、cloudhosts.harnessKeys canonical、harness:specs 事件全量收敛与刷新端点、agent-gear 动态 ACP 注册表、admin/agent 两端可见性服务端强制；含 contract/backend/frontend/infra/qa 任务、精确文件改动、实现顺序、TDD/DDD 落点、测试矩阵、迁移执行顺序、上线单、F1~F20 代码事实核对与 D1~D18 计划期裁决（含 PR #788 LGTM 的 nit 落实）与验收 checklist
+description: 工作负载 Harness 化与租户可见性实现方案（从提案拆解到可执行任务）——以 cloudworkloads(workloadKind=harness)+harnessKey 为单一注册表，contract/agent-session 枚举放宽、cloudhosts.harnessKeys canonical、harness:specs 事件全量收敛与刷新端点、agent-gear 动态 ACP 注册表、admin/agent 两端可见性服务端强制；含 contract/backend/frontend/infra/qa 任务、精确文件改动、实现顺序、TDD/DDD 落点、测试矩阵、迁移执行顺序、上线单、F1~F23 代码事实核对与 D1~D21 计划期裁决（含 PR #788 LGTM nit 与返工 P0/P1/P2 修正）与验收 checklist
 type: Permanent
 ---
 
@@ -18,6 +18,8 @@ type: Permanent
 > 本计划是 [[../proposals/20261212-feat-harness-workload-visibility.md]]（技术方案，PR #788 已 Approve）到可执行任务的**拆解**，不重复撰写技术方案本身。架构、契约语义、数据模型字段/索引、状态机与安全口径以提案 §2~§7 为唯一输入；本文只给任务、文件、顺序、测试、迁移、上线与裁决。
 >
 > **评审闭环**：PR #788 二次评审 **LGTM**（2026-12-12T17:23:44Z，Deliay）。上一轮 P0-1/P0-2/P0-3、P1-4~6、P2-7~9 已在 `1f966589` 闭环；本轮唯一非阻塞 nit（提案 §3.2 残留「名单租户不存在 / 已停用」）已在 §8.2 裁决 **D11** 明确：实现以提案 §6.2 与 PRD 的「仅校验租户存在性，不校验停用状态」为准。
+>
+> **返工修正（2026-12-12T17:49:19Z Request Changes）**：① P0 版本门禁由 `2.21.0` 修正为 **`2.30.0`**（现网包版本 2.29.0，禁止降级；F23/D9）；② P1 运行期补装触发点从 HTTP 路由层移到 **`workload-dispatcher.appendInstalledWorkload`** 回执（`harnessKey ?? harnessType` → `$addToSet` → 回调 `requestHarnessSpecs`；F22/D21）；③ P2 删除不存在的 `graphql/resolvers/cloud-host-workload.ts`，合并到 `cloud-host.ts`（F21）。
 
 ## 1. 目标与范围
 
@@ -65,7 +67,7 @@ flowchart TD
     P1["Phase 1 admin-api 注册表与可见性<br/>模型/校验/DTO/配置/刷新 + 迁移 026"]
     P2["Phase 2 agent-api 读取与可见性<br/>visibleFilter / harnessKeys / capabilities / 会话放宽 + 迁移 040"]
     P3["Phase 3 controller-api 会话模型同步<br/>acpServerType 去枚举"]
-    P4["Phase 4 cloud-controller 规格通道<br/>harnessSpecs 校验 / env / harness:specs / refresh"]
+    P4["Phase 4 cloud-controller 规格通道<br/>harnessSpecs 校验 / env / register 下发 / dispatcher 补装触发 / refresh"]
     P5["Phase 5 agent-gear 动态注册表<br/>env 解析 / 事件替换 / 动态探测 spawn"]
     P6["Phase 6 前端 admin-web<br/>工作负载表单·列表 + Harness 配置页"]
     P7["Phase 7 前端 agent-web<br/>创建云电脑 / 设置-工作负载 / codegen"]
@@ -155,8 +157,7 @@ flowchart TD
 | `servers/agent-api/src/services/harness-login-service.ts` | 修改 | Kimi 闸门判定改 `host.harnessKeys.includes('kimi_code')`（旧行回退 `harnessTypes` 含 `KIMI_CODE`）；其它 key 一律不启用登录闸门。 | 提案 §5.2.4；F9 |
 | `servers/agent-api/src/graphql/schemas/cloud-host.ts` | 修改 | 与 `contracts/cloud-host.graphql` 同步：`HarnessConfigSource`、`CloudHostHarnessOption`、`harnessOptions`、`harnessKeys`、`CloudHostWorkloadItem.displayName/harnessKey`；`supportedHarnesses` 改 `[String!]!` deprecated。 | 契约双写 |
 | `servers/agent-api/src/graphql/schemas/session.ts` | 修改 | 9 处 `AcpServerType` → `String`（与 `contracts/agent-session.graphql` 逐一对应）；枚举保留 deprecated。 | 契约双写；PR #788 P0-1 |
-| `servers/agent-api/src/graphql/resolvers/cloud-host.ts` | 修改 | ① `createCloudHost` 透传 `harnessKeys`/`harnessTypes`；② `cloudHostCapabilities` 使用租户上下文；③ `CloudHost.harnessTypes` 字段 resolver 投影内置 key；④ `CloudHost.harnessKeys` 直接返回；⑤ `CloudHostWorkloadItem.displayName/harnessKey` 字段透传。 | 提案 §3.4 |
-| `servers/agent-api/src/graphql/resolvers/cloud-host-workload.ts` | 修改 | `cloudHostWorkloadCatalog` 解析租户上下文后调用 `listCatalog(tenantId)`；`cloudHostWorkloads` 不变（服务层已合并可见 ∪ 已安装）。 | 提案 §5.2.2 |
+| `servers/agent-api/src/graphql/resolvers/cloud-host.ts` | 修改 | ① `createCloudHost` 透传 `harnessKeys`/`harnessTypes`；② `cloudHostCapabilities` 使用租户上下文；③ `CloudHost.harnessTypes` 字段 resolver 投影内置 key；④ `CloudHost.harnessKeys` 直接返回；⑤ `CloudHostWorkloadItem.displayName/harnessKey` 字段透传；⑥ `cloudHostWorkloadCatalog` 解析租户上下文后调用 `listCatalog(tenantId)`；`cloudHostWorkloads` 不变（服务层已合并可见 ∪ 已安装）。现网这两个 resolver 均在本文件（F21），不存在独立 `cloud-host-workload.ts`。 | 提案 §5.2.2；PR #788 返工 P2 |
 | `servers/agent-api/src/services/cloud-controller-client.ts` | 修改 | `StartHarnessInput` 增加 `harnessSpecs`；新增 `refreshHarnessSpecs({harnessKey?})` 调 `POST /internal/harness-specs/refresh`，返回 `{delivered, skipped}`；超时/网络错误转 `CloudControllerUnavailableError`。 | 提案 §3.6 |
 | `servers/agent-api/src/routes/internal-harness-registry.ts` | 新增 | `POST /refresh`：Bearer `INTERNAL_API_TOKEN` 常量时间比较；body `{harnessKey}` 格式校验；转调 `cloudControllerClient.refreshHarnessSpecs`；返回 `{delivered, skipped}`；错误体 `{error:'UNAUTHORIZED'|'INVALID_HARNESS_KEY'|'CONTROL_PLANE_UNAVAILABLE'}`。 | 提案 §3.6(3) |
 | `servers/agent-api/src/index.ts` | 修改 | 挂载 `/internal/harness-registry`；注册 `migration040CloudHostHarnessKeysBackfill`。 | 路由/迁移 |
@@ -180,9 +181,10 @@ flowchart TD
 | `servers/cloud-controller/src/services/harness-specs.ts` | 新增 | 纯函数 + 装配器：`validateHarnessSpecs(types, specs)`（集合一致/key 格式/command 非空/probe ≤512/args ≤20）、`buildHarnessSpecsFromDefinitions(defs)`、`assembleHarnessSpecs(harnessTypes, repo)`（缺失 key 跳过 + warn，不阻断其他 key）。 | 提案 §3.6(1)(2) |
 | `servers/cloud-controller/src/routes/internal-api.ts` | 修改 | ① `parseHarnessRequest`：`harnessTypes` 去掉 `SUPPORTED_HARNESS_TYPES` 白名单，改格式校验 + `harnessSpecs` 一致性校验；镜像缺失时降级为仅格式校验（warn）；② `ParsedHarnessRequest` 携带 `harnessSpecs`；③ `StartHarnessOptions` 透传 specs 给 `containerService.start`；④ 新增 `POST /internal/harness-specs/refresh`（Bearer 内部 token）：body `{harnessKey?}`，校验 key，查询 online 且 `harnessTypes` 命中的容器，逐个 emit `harness:specs`，返回 `{delivered, skipped}`，无匹配返回 `delivered:0`；⑤ 错误 `INVALID_HARNESS` / `INVALID_HARNESS_KEY`。 | 提案 §3.6；F13/F14 |
 | `servers/cloud-controller/src/services/container-service.ts` | 修改 | `StartHarnessOptions` 增加 `harnessSpecs`；容器 env 注入 `ZAG_HARNESS_TYPES`（小写 key）与 `ZAG_HARNESS_SPECS`（JSON 字符串，引导快照）；不持久化 specs；历史/空 specs 不注入 `ZAG_HARNESS_SPECS`（旧行为逐字兼容）。 | 提案 §3.6(4)；F14 |
-| `servers/cloud-controller/src/services/socketio-gateway.ts` | 修改 | ① 新增 `requestHarnessSpecs(containerId, payload, timeoutMs)`：与 `harness:models` 同构的 requestId + ack（≤10s），并发新请求收敛旧请求；② `socket.on('harness:specs:result')` 校验 requestId/containerId/applied/count，settle 待回执；③ register 成功后（`registered` emit 之后、`markOnline`/初始化照旧）按 `record.harnessTypes` 实时装配并 emit；装配失败仅 warn；④ 版本 < `MIN_HARNESS_SPECS_WORKER_VERSION` 时短路返回 `worker_unsupported`；⑤ 运行期补装后由路由层调用同一 emit；⑥ 暴露 `requestHarnessSpecs` 给 internal-api/index 装配。 | 提案 §3.6(2)；PR #788 P0-2 |
-| `servers/cloud-controller/src/services/worker-version.ts` | 修改 | 新增 `MIN_HARNESS_SPECS_WORKER_VERSION = '2.21.0'` 与 `supportsHarnessSpecPush(raw)`（语义对齐 `supportsHarnessModelPush`：版本不可得视为 true，不短路）；`harnessMinVersion(keys)` 改为：内置 key 查 `MIN_HARNESS_VERSION_BY_TYPE`，自定义 key 取 `MIN_HARNESS_SPECS_WORKER_VERSION`；`MIN_HARNESS_WORKER_VERSION` 保持 2.17.1。 | 提案 §3.6/§6.2；D9 |
-| `servers/cloud-controller/src/index.ts` | 修改 | 装配 gateway bridge 的 `requestHarnessSpecs`（与 `requestHarnessModels` 同位置）；internal-api deps 注入。 | 路由接线 |
+| `servers/cloud-controller/src/services/workload-dispatcher.ts` | 修改 | ① `CloudWorkloadEntity` 已补 `harnessKey`（§3.2.4 仓储行）；`appendInstalledWorkload` 取 `workload.harnessKey ?? workload.harnessType` 作为 key 执行 `$addToSet`（现网只读 `harnessType`，F22）；② `WorkloadDispatcherDeps` 新增可选 `requestHarnessSpecs?: (containerId: string) => Promise<void>` 回调；仅在 `record.trigger==='runtime'` 且 `$addToSet` 成功后**由 dispatcher 触发**（fire-and-forget + catch warn，不阻塞 `workload:result` 回执，也不在 HTTP 路由层触发）；③ 单测覆盖 `harnessKey` 优先、legacy `harnessType` 回退、回调调用/失败不阻断执行记录。 | PR #788 返工 P1；F22 |
+| `servers/cloud-controller/src/services/socketio-gateway.ts` | 修改 | ① 新增 `requestHarnessSpecs(containerId, payload, timeoutMs)`：与 `harness:models` 同构的 requestId + ack（≤10s），并发新请求收敛旧请求；② `socket.on('harness:specs:result')` 校验 requestId/containerId/applied/count，settle 待回执；③ register 成功后（`registered` emit 之后、`markOnline`/初始化照旧）按 `record.harnessTypes` 实时装配并 emit；装配失败仅 warn；④ 版本 < `MIN_HARNESS_SPECS_WORKER_VERSION` 时短路返回 `worker_unsupported`；⑤ 暴露 `requestHarnessSpecs` 给 index 注入 dispatcher，运行期补装由 dispatcher 回调触发（不在路由层）；⑥ 单测覆盖 register/补装/刷新三条触发路径与 ack 超时。 | 提案 §3.6(2)；PR #788 P0-2/返工 P1 |
+| `servers/cloud-controller/src/services/worker-version.ts` | 修改 | 新增 `MIN_HARNESS_SPECS_WORKER_VERSION = '2.30.0'` 与 `supportsHarnessSpecPush(raw)`（语义对齐 `supportsHarnessModelPush`：版本不可得视为 true，不短路）；`harnessMinVersion(keys)` 改为：内置 key 查 `MIN_HARNESS_VERSION_BY_TYPE`，自定义 key 取 `MIN_HARNESS_SPECS_WORKER_VERSION`；`MIN_HARNESS_WORKER_VERSION` 保持 2.17.1。 | 提案 §3.6/§6.2；D9 |
+| `servers/cloud-controller/src/index.ts` | 修改 | 装配 gateway bridge 的 `requestHarnessSpecs`（与 `requestHarnessModels` 同位置）；internal-api deps 注入；在构造 `WorkloadDispatcher` 时注入 `requestHarnessSpecs: (containerId) => gateway.requestHarnessSpecs(containerId)` 回调（运行期补装触发点）。 | 路由/运行期接线；PR #788 返工 P1 |
 | `servers/cloud-controller/src/models/cloud-container.ts` | 修改 | 删除 `SUPPORTED_HARNESS_TYPES`（或改为 deprecated 空导出，D13）；`harnessTypes` 注释改「harnessKey 集合」；不持久化 specs。 | 提案 §4.1；PR #788 P0-3 |
 
 #### 3.2.5 agent-controller / agent-gear（动态 ACP 注册表）
@@ -194,7 +196,7 @@ flowchart TD
 | `packages/agent-controller/src/acp/prober.ts` | 修改 | 按 `serverType` 探测时使用 `getSpawnerConfig` 的动态结果；无变更路径保持。 | 提案 §5.2.4 |
 | `packages/agent-controller/src/socketio-client.ts` | 修改 | ① 启动时 `parseHarnessSpecsEnv(process.env.ZAG_HARNESS_SPECS)` 初始化 registry；② `socket.on('harness:specs', payload => ...)` 全量替换、失效探测缓存、回 `harness:specs:result {requestId,applied:true,count}`；非法 payload 回 `applied:false` + error（脱敏）；③ register 前/后不重复请求，依赖服务端触发。 | 提案 §3.6(2)；PR #788 P0-2 |
 | `packages/agent-controller/src/harness/env.ts` | 零/微改 | `resolvePrepareTypes()` 仍只接受 `opencode`/`deepseek_harness`；自定义 key 不进入 prepare。补注释与单测。 | 提案 §5.2.4 |
-| `packages/agent-controller/package.json` | 修改 | 版本提升到本计划约定的动态规格能力版本（建议 `2.21.0`，D9）；`version` 同时用于 register 上报与 `harness:specs` 门禁。 | 提案 §6.2 |
+| `packages/agent-controller/package.json` | 修改 | 版本由现网 **2.29.0** 提升到 **2.30.0**（F23）；只上调不降级；`version` 同时用于 register 上报与 `harness:specs` 门禁。 | 提案 §6.2；D9/PR #788 返工 P0 |
 | `packages/agent-controller/src/acp/specs.test.ts`、`detector.dynamic.test.ts`、`socketio-client.harness-specs.test.ts` | 新增 | 见 §5 测试矩阵 T-WORKER*。 | TDD |
 
 ### 3.3 frontend
@@ -249,6 +251,7 @@ flowchart TD
 | `tests/api/src/agent-api/cloud-host-workload.test.ts` | 修改 | 可见目录 ∪ 已安装、安装拒绝、MCP 同口径。 |
 | `tests/api/src/agent-api/session-acp-server-type.test.ts` | 新增 | 自定义 key 创建会话/接力、格式校验、可用性校验。 |
 | `tests/api/src/cloud-controller/internal-harness-specs.test.ts` | 新增 | `harnessSpecs` 校验/env 引导/refresh/register 下发（真实 socket 或 fake worker）。 |
+| `servers/cloud-controller/src/services/workload-dispatcher.test.ts` | 修改 | 补装成功回执：`harnessKey` 优先于 `harnessType`、`$addToSet` 后回调触发、回调失败不阻断 `installedWorkloads` 写入（T-CC8）。 |
 | `tests/e2e/src/harness-workload-visibility.spec.ts` | 新增 | 后台建自定义 Harness → 租户创建云电脑 → 会话对话；隐藏后不可见租户创建被拒、存量可用（1~2 条黄金路径，`serial`）。 |
 | `docs/engineering/plan/20261212-feat-harness-workload-visibility-api-spec.md` | 新增 | 独立 API 集成测试 spec（本节点交付）。 |
 
@@ -262,7 +265,7 @@ flowchart TD
 | P1 admin-api | `T-ADMIN-WL-HK1~8`、`T-ADMIN-WL-VIS1~6`、`T-ADMIN-HC1~4`、`T-MIG026-*` | 模型字段 + 服务校验 + 映射 | 把 key 正则/保留字/名单校验抽成纯函数，服务层只编排 |
 | P2 agent-api | `T-VIS1~5`、`T-CAP1~3`、`T-CREATE1~7`、`T-INSTALL1~3`、`T-SESSION1~4`、`T-MIG040-*` | `visibleFilter` + catalog + service 接线 | 把「可见 ∪ 已安装」合并抽成纯函数；把 harness 解析抽成 `resolveHarnessWorkloads` |
 | P3 controller-api | `T-CAPI1~2`：自定义 key 写入/透传 | 模型 match 正则 | 与 agent-api 模型注释对齐 |
-| P4 cloud-controller | `T-CC1~7`：specs 一致性、env、register emit、补装 emit、refresh、worker_unsupported、旧载荷兼容 | 路由校验 + gateway 事件 | 把 specs 装配/校验抽成纯模块，路由只做 IO |
+| P4 cloud-controller | `T-CC1~8`：specs 一致性、env、register emit、dispatcher 补装 `$addToSet`（`harnessKey ?? harnessType`）与回调触发、refresh、worker_unsupported、旧载荷兼容 | 路由校验 + gateway 事件 + dispatcher 回调 | 把 specs 装配/校验抽成纯模块，路由只做 IO；dispatcher 只触发不组装 |
 | P5 agent-gear | `T-WORKER1~8`：env 解析、事件替换、ack、探测超时、spawn 回退、prepare 过滤 | registry + detector + socket 监听 | 探测器依赖注入 registry，测试不真起进程 |
 | P6/P7 前端 | `T-WL-FORM*`、`T-HC-PAGE*`、`T-NCH-*`、`T-WL-SECTION*`、`T-WEB-LABEL*` | 表单/列表/动态页 | 抽出纯函数（key 校验、args 拼接、label 解析） |
 | P8 QA | API spec 用例、L2 溢出、L4 黄金路径 | 测试夹具/helpers | 复用既有 fake controller / fake worker |
@@ -293,7 +296,7 @@ flowchart TD
 | 契约静态 | `T-CONTRACT-*` | `graphql:check` + codegen；新旧字段并存；`AcpServerType` 放宽后旧 session/history/import/handoff 操作 codegen 与运行时通过；`harnessTypes`/`harnessKeys` 互斥注释存在 |
 | admin-api 单元 | `T-ADMIN-WL-*`、`T-ADMIN-HC-*`、`T-MIG026-*` | key 格式/保留字/唯一、acpCommand 必填、args/probe 越界、public 清空、租户仅存在性/上限 200、内置可编辑白名单、删除自定义清理配置行、压缩指令联动、迁移幂等 |
 | agent-api 单元 | `T-VIS-*`、`T-CAP-*`、`T-CREATE-*`、`T-INSTALL-*`、`T-SESSION-*`、`T-MIG040-*` | public/hidden+命中/hidden+空名单/存量缺省；无租户返回空；创建计划 harness 前置/依赖不校验可见性/≤5/≤10；安装拒绝；MCP 同口径；已安装保留展示；`harnessTypes` 只投影内置；会话格式+可用性双校验；迁移回填 |
-| cloud-controller 集成 | `T-CC-*` | specs 与 types 集合一致、command 非空、key 格式；env 引导快照；register 后 emit + ack；补装后 emit；refresh 无匹配返回 `delivered:0`；旧载荷无 specs 兼容；版本不足 `worker_unsupported`；探测 5s 不影响其他项 |
+| cloud-controller 集成 | `T-CC-*` | specs 与 types 集合一致、command 非空、key 格式；env 引导快照；register 后 emit + ack；dispatcher 补装 `$addToSet`（`harnessKey ?? harnessType`）后回调 emit；refresh 无匹配返回 `delivered:0`；旧载荷无 specs 兼容；版本不足 `worker_unsupported`；探测 5s 不影响其他项 |
 | agent-gear 单测 | `T-WORKER-*` | env 解析失败降级、事件全量替换、ack、原子性、动态 spawn、无 probe 检测 command、5s 超时、`resolvePrepareTypes` 只内置、非法 JSON 降级 |
 | 前端 unit | `T-WL-FORM-*`、`T-HC-PAGE-*`、`T-NCH-*`、`T-WEB-LABEL-*` | 类型切换/只读、可见性表单与租户选择、key 校验、动态配置页、Harness 选项显示名/来源、错误映射 |
 | 前端 L2 browser | `T-WL-FORM-B*`、`T-HC-PAGE-B*`、`T-NCH-B*`、`T-WL-SECTION-B*` | 真实 Chromium + Tailwind：表单/列表无横向溢出、窄视口、隐藏/展开交互、已安装项展示 |
@@ -318,7 +321,7 @@ flowchart TD
 flowchart LR
     A["admin-api 启动<br/>migration 026-cloud-workload-harness-registry"] --> B["cloud-controller 发布<br/>无迁移"]
     B --> C["agent-api 启动<br/>migration 040-cloud-host-harness-keys-backfill"]
-    C --> D["agent-gear 2.21.0 镜像"]
+    C --> D["agent-gear 2.30.0 镜像"]
     D --> E["admin-web / agent-web"]
 ```
 
@@ -344,7 +347,7 @@ flowchart LR
 | 2 | admin-api | 发布新镜像（含迁移 026）；观察启动日志 `migration completed` | `cloudworkloads` 内置 3 行有 `harnessKey`；存量 `visibility=public`；`harnessconfigs` 新索引存在 |
 | 3 | cloud-controller | 发布新镜像（无迁移） | `/internal/containers` 接受 `harnessSpecs`；旧 agent-api 请求（无 specs）仍 200 |
 | 4 | agent-api | 发布新镜像（含迁移 040） | `cloudhosts.harnessKeys` 回填；`cloudHostCapabilities.harnessOptions` 返回可见 Harness |
-| 5 | agent-gear / worker | 构建并发布 `2.21.0` 镜像；更新默认 worker 镜像与文档 | 新容器 register 后收到 `harness:specs` 并 ack；旧 worker 仍可用内置 Harness |
+| 5 | agent-gear / worker | 构建并发布 `2.30.0` 镜像；更新默认 worker 镜像与文档 | 新容器 register 后收到 `harness:specs` 并 ack；含自定义 Harness 的云电脑要求 2.30.0；旧 worker 仅内置 Harness 可用 |
 | 6 | admin-web | 发布前端 | 工作负载表单/列表、Harness 配置页动态；`graphql:check` + build 通过 |
 | 7 | agent-web | 发布前端 | 创建云电脑 Harness 多选显示名称/来源；设置-工作负载展示；`graphql:check` + build 通过 |
 | 8 | 验证 | 按 §9 checklist + API spec + 1 条 E2E | 全绿后关闭 Issue #786 |
@@ -384,12 +387,12 @@ flowchart LR
 | `ZAG_HARNESS_TYPES` | worker 容器 | 复用 | 小写 harnessKey 列表；仍由 cloud-controller 注入 |
 | `ZAG_HARNESS_SPECS` | worker 容器 | **新增内部注入** | JSON 引导快照；不进入服务端 env 配置；权威由 `harness:specs` 收敛 |
 | `HARNESS_ENABLED` | agent-api | 复用 | 关闭时 `enabled=false` 且 `harnessOptions=[]` |
-| `MIN_HARNESS_SPECS_WORKER_VERSION` | 代码常量 | **新增常量** | `2.21.0`（D9），非环境变量；用于事件门禁与自定义 Harness 最低版本 |
+| `MIN_HARNESS_SPECS_WORKER_VERSION` | 代码常量 | **新增常量** | `2.30.0`（D9），非环境变量；用于事件门禁与自定义 Harness 最低版本 |
 | 其它 | — | 无新增 | 无 K8s/Aspire/数据库连接串变更 |
 
 ## 8. 代码事实核对与计划期裁决
 
-### 8.1 代码事实（F1~F20）
+### 8.1 代码事实（F1~F23）
 
 | ID | 事实（实现必须以此为准） | 位置 |
 |---|---|---|
@@ -413,8 +416,11 @@ flowchart LR
 | F18 | MCP `workload_list` / `workload_install` 直接复用 `cloudHostWorkloadService.list/createInstallOperation` | `servers/agent-api/src/services/cloud-host-tools.ts` |
 | F19 | admin-web 工作负载表单只有基础字段；列表类型列已存在但无可见性；Harness 配置页固定 3 行 uppercase | `apps/admin-web/src/components/cloud-workloads/*`、`pages/HarnessConfigsPage.tsx` |
 | F20 | agent-web 创建弹窗使用 `capabilities.supportedHarnesses` + 本地 uppercase 标签；设置-工作负载查询无 `displayName/harnessKey`；`types.ts` 中 session `acpServerType` 已是 `string` | `apps/agent-web/src/components/cloud-host/*`、`graphql/{queries,types}.ts`、`lib/harness-labels.ts` |
+| F21 | `cloudHostWorkloads` 与 `cloudHostWorkloadCatalog` 的 resolver 都在 `cloud-host.ts`，**不存在** `graphql/resolvers/cloud-host-workload.ts` | `servers/agent-api/src/graphql/resolvers/cloud-host.ts:142/154` |
+| F22 | 运行期补装是异步的：HTTP 路由立即返回 batchId，`cloudcontainers.harnessTypes` 的 `$addToSet` 发生在 `workload-dispatcher.appendInstalledWorkload` 收到 `workload:result` success 时；当前只读 `workload.harnessType` | `servers/cloud-controller/src/services/workload-dispatcher.ts:757-775` |
+| F23 | `packages/agent-controller/package.json` 当前版本为 **2.29.0**；新版本只能上调，不能降级 | `packages/agent-controller/package.json` |
 
-### 8.2 计划期裁决（D1~D18）
+### 8.2 计划期裁决（D1~D21）
 
 | ID | 裁决 | 理由 |
 |---|---|---|
@@ -426,7 +432,7 @@ flowchart LR
 | D6 | `cloudhosts` 新写入同时写 `harnessKeys`（全量）与 `harnessTypes`（仅内置大写投影） | 回滚旧 agent-api 仍能识别内置 Harness；GraphQL deprecated 字段也天然可投影；与提案「不再写入」相比更保守，作为计划期裁决记录 |
 | D7 | `sessions` 两份模型（agent-api + controller-api）同版本去 enum | 技术方案只列 agent-api；controller-api 也写同一集合，漏改会让自定义 key 会话写入失败（F10） |
 | D8 | `harness:specs` 为权威；`ZAG_HARNESS_SPECS` 仅引导；不落库 | 解决 worker 自升级/重启丢规格与运行期补装断链（PR #788 P0-2） |
-| D9 | 新增 `MIN_HARNESS_SPECS_WORKER_VERSION='2.21.0'`；内置 Harness 保持 2.17.1 注册基线，自定义 key 的最低版本取该常量；`supportsHarnessSpecPush` 仅用于事件短路 | 不抬高所有云电脑注册门槛；把「支持动态规格的最低版本」具名化，便于灰度与回滚 |
+| D9 | 新增 `MIN_HARNESS_SPECS_WORKER_VERSION='2.30.0'`（高于现网包版本 2.29.0，F23）；`packages/agent-controller/package.json` 目标版本同为 `2.30.0`，**禁止降级**；内置 Harness 保持 2.17.1 注册基线，自定义 key 的最低版本取该常量（含自定义 Harness 的云电脑注册基线随之上调到 2.30.0，仅内置的云电脑仍为 2.17.1）；`supportsHarnessSpecPush` 仅用于事件短路 | 修正 PR #788 返工 P0：避免 package.json 降级；避免把 2.21.0~2.29.0 旧 worker 误判为支持而白等 10s ack |
 | D10 | `harness:specs` payload/ack 增加 `requestId`（与 `harness:models` 同构），同时保留 `applied/count` | 并发收敛与 ack 关联需要；提案 payload 未写 requestId，属实现层细化 |
 | D11 | **可见租户仅校验存在性，不校验停用状态**；`visibility=PUBLIC` 保存时强制清空名单；上限 200 | 落实 PR #788 LGTM nit：提案 §3.2 残留「已停用」文案作废，以 §6.2 与 PRD 为准，避免历史名单阻塞常规保存；不回改已批准提案，本裁决为实现唯一口径 |
 | D12 | `supportedHarnesses` 返回小写 key 并标 deprecated；新前端只读 `harnessOptions`；`source` 由 `isPreset`/内置 key 计算 | 纯目录语义，不混容器态（PR #788 P1-4） |
@@ -438,6 +444,7 @@ flowchart LR
 | D18 | `cloudHostWorkloadCatalog` 入口补租户上下文；`listCatalog(tenantId)` 无租户返回空集合；MCP 不单独实现过滤 | 修复 PR #788 P1-5；与 CloudHostSpec 同构 |
 | D19 | 内置 Harness 隐藏后：`cloudHostCapabilities` 不返回；已安装存量云电脑仍可发起会话（会话层不叠加可见性） | PRD 存量保护；与提案 §5.2.5 一致 |
 | D20 | 自定义 Harness 删除：先删 `harnessconfigs` 行（幂等）再删 `cloudworkloads` 行；删除后刷新 best-effort | 避免配置悬挂；任务顺序可重入（提案 §3.3） |
+| D21 | 运行期补装触发点落在 `workload-dispatcher.appendInstalledWorkload`：`$addToSet` 成功且 `trigger==='runtime'` 后，由注入回调触发 `requestHarnessSpecs`（fire-and-forget），**不在 HTTP 路由层**触发；key 取 `harnessKey ?? harnessType` | 修正 PR #788 返工 P1：HTTP 返回时脚本未执行、容器 `harnessTypes` 尚未追加；补齐 dispatcher 才能让自定义 Harness 补装后真正可会话（F22） |
 
 ## 9. 验收 checklist
 
