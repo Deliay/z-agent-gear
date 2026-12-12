@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
-import { Archive, ChevronDown, ChevronRight } from 'lucide-react';
+import { Archive, ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
 import {
   GET_WORKFLOW_INSTANCES,
   type GetWorkflowInstancesQuery,
@@ -9,21 +9,49 @@ import {
 import WorkflowInstanceCard from '../workflow/WorkflowInstanceCard';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
 
+/** 已归档分组单页大小（与契约缺省一致） */
+const ARCHIVED_PAGE_SIZE = 20;
+
 export interface WorkflowsPanelProps {
   workflowInstances: WorkflowInstanceSummaryData[];
   filterQuery: string;
   onClearFilter: () => void;
 }
 
-/** 已归档工作流：常驻折叠、无计数、首次点击展开按需懒加载 */
+/** 已归档工作流：常驻折叠、无计数、首次点击展开按页懒加载 */
 function ArchivedWorkflowGroup() {
   const [archivedOpen, setArchivedOpen] = useState(false);
-  const { data, loading, error, refetch } = useQuery<GetWorkflowInstancesQuery>(GET_WORKFLOW_INSTANCES, {
-    variables: { archived: true },
-    skip: !archivedOpen,
-    fetchPolicy: 'cache-and-network',
-  });
-  const instances = sortByUpdatedAtDesc(data?.workflowInstances ?? []);
+  const { data, loading, error, fetchMore, refetch } = useQuery<GetWorkflowInstancesQuery>(
+    GET_WORKFLOW_INSTANCES,
+    {
+      variables: { archived: true, first: ARCHIVED_PAGE_SIZE },
+      skip: !archivedOpen,
+      fetchPolicy: 'cache-and-network',
+    },
+  );
+  // 连接对象由 Apollo 分页缓存累积（见 createAgentGearCache）：展开首页替换、追加页按 id 合并。
+  const connection = data?.workflowInstances;
+  const instances = connection?.items ?? [];
+  const nextCursor = connection?.nextCursor ?? null;
+  const hasNextPage = connection?.hasNextPage ?? false;
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasNextPage || !nextCursor) return;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      await fetchMore({
+        variables: { archived: true, first: ARCHIVED_PAGE_SIZE, after: nextCursor },
+      });
+    } catch {
+      // 加载更多失败保留已加载内容，仅提示可重试
+      setLoadMoreError('加载更多失败');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
     <div className="shrink-0 border-t border-sidebar-border px-2 py-1.5">
@@ -41,7 +69,7 @@ function ArchivedWorkflowGroup() {
         <div className="mt-1 max-h-48 overflow-y-auto pl-2">
           {loading && instances.length === 0 ? (
             <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
-          ) : error ? (
+          ) : error && instances.length === 0 ? (
             <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
               加载失败
               <button
@@ -55,11 +83,35 @@ function ArchivedWorkflowGroup() {
           ) : instances.length === 0 ? (
             <p className="px-2.5 py-1.5 text-xs text-muted-foreground">暂无归档</p>
           ) : (
-            <ul className="space-y-0.5" data-testid="sidebar-archived-workflow-list">
-              {instances.map((instance) => (
-                <WorkflowInstanceCard key={instance.id} instance={instance} />
-              ))}
-            </ul>
+            <div className="space-y-1" data-testid="sidebar-archived-workflow-list">
+              <ul className="space-y-0.5">
+                {instances.map((instance) => (
+                  <WorkflowInstanceCard key={instance.id} instance={instance} />
+                ))}
+              </ul>
+              {loadMoreError && (
+                <p
+                  data-testid="sidebar-archived-load-more-error"
+                  className="px-2.5 text-xs text-destructive-text"
+                  role="alert"
+                >
+                  {loadMoreError}
+                </p>
+              )}
+              {hasNextPage && nextCursor && (
+                <button
+                  type="button"
+                  data-testid="sidebar-archived-load-more"
+                  className="flex w-full items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground"
+                  onClick={() => void handleLoadMore()}
+                  disabled={loadingMore}
+                >
+                  {loadingMore && <Loader2 className="size-3 animate-spin" />}
+                  {!loadingMore && loadMoreError && <RefreshCw className="size-3" />}
+                  {loadingMore ? '加载中…' : loadMoreError ? '重试加载更多' : '加载更多'}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

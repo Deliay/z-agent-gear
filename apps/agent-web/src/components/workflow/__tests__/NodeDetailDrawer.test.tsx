@@ -59,6 +59,7 @@ function node(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     nextRetryAt: null,
     rejectInfo: { reason: '缺少测试覆盖', fromNodeId: 'n0', at: '' },
     failInfo: null,
+    tokenUsage: null,
     ...overrides,
   }
 }

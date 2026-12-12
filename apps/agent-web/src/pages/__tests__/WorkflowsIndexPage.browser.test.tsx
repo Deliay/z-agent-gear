@@ -5,12 +5,23 @@ import {
   renderWithProviders,
   setViewport,
 } from '@/test/browser'
-import type { WorkflowInstanceSummaryData } from '@/graphql/workflow'
+import type { GetWorkflowInstancesQuery, WorkflowInstanceSummaryData } from '@/graphql/workflow'
 
 const h = vi.hoisted(() => ({
   useHomeOverview: vi.fn(),
+  useQuery: vi.fn(),
+  fetchMore: vi.fn(),
+  connection: null as GetWorkflowInstancesQuery['workflowInstances'] | null,
   navigate: vi.fn(),
 }))
+
+vi.mock('@apollo/client/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@apollo/client/react')>()
+  return {
+    ...actual,
+    useQuery: () => h.useQuery(),
+  }
+})
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>()
@@ -40,7 +51,11 @@ vi.mock('@/components/Sidebar', () => ({
   default: () => null,
 }))
 
-function instance(id: string, name: string, overrides: Partial<WorkflowInstanceSummaryData> = {}): WorkflowInstanceSummaryData {
+function instance(
+  id: string,
+  name: string,
+  overrides: Partial<WorkflowInstanceSummaryData> = {},
+): WorkflowInstanceSummaryData {
   return {
     id,
     configuredWorkflowId: null,
@@ -61,44 +76,89 @@ function instance(id: string, name: string, overrides: Partial<WorkflowInstanceS
   }
 }
 
+function connection(
+  items: WorkflowInstanceSummaryData[],
+  nextCursor: string | null,
+  hasNextPage: boolean,
+): GetWorkflowInstancesQuery['workflowInstances'] {
+  return { items, nextCursor, hasNextPage }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('WorkflowsIndexPage 窄视口布局（T-WFUXB2）', () => {
-  it('375px 单列无溢出；筛选可切换；无在线控制器时禁用按钮有可访问名称与引导', async () => {
+describe('WorkflowsIndexPage 窄视口布局与分页（T-WCLP-B1）', () => {
+  it('375px 单列无溢出；筛选可切换；真实点击加载更多且无横向溢出', async () => {
     await setViewport({ width: 375, height: 812 })
     h.useHomeOverview.mockReturnValue({
       data: {
         controllers: [{ id: 'ctrl-offline', name: '离线主机', status: 'offline' }],
-        workflowInstances: [
-          instance('wf-1', '待审批实例', {
-            nodes: [{ id: 'n1', name: '人工评审', type: 'HUMAN', status: 'READY' }],
-            lastNodeName: '人工评审',
-            lastNodeStatus: 'READY',
-          }),
-          instance('wf-2', '已完成实例', {
-            nodes: [{ id: 'n1', name: '实现', type: 'AI', status: 'DONE' }],
-            lastNodeName: '实现',
-            lastNodeStatus: 'DONE',
-          }),
-        ],
+        workflowInstances: [],
       },
       loading: false,
       error: undefined,
       refetch: vi.fn(),
     })
 
+    const longName = `超长无空格实例名称${'x'.repeat(120)}`
+    const firstPage = [
+      instance('wf-1', longName, {
+        nodes: [{ id: 'n1', name: '人工评审', type: 'HUMAN', status: 'READY' }],
+        lastNodeName: '人工评审',
+        lastNodeStatus: 'READY',
+      }),
+      ...Array.from({ length: 19 }, (_, index) =>
+        instance(`wf-${index + 2}`, `已完成实例 ${index + 2}`, {
+          nodes: [{ id: 'n1', name: '实现', type: 'AI', status: 'DONE' }],
+          lastNodeName: '实现',
+          lastNodeStatus: 'DONE',
+        }),
+      ),
+    ]
+    const secondPage = [
+      instance('wf-21', '第二页长名称实例', {
+        nodes: [{ id: 'n1', name: '实现', type: 'AI', status: 'DONE' }],
+        lastNodeName: '实现',
+        lastNodeStatus: 'DONE',
+      }),
+    ]
+
+    h.connection = connection(firstPage, 'cursor-1', true)
+    h.useQuery.mockImplementation(() => ({
+      data: h.connection ? { workflowInstances: h.connection } : undefined,
+      loading: false,
+      error: undefined,
+      fetchMore: h.fetchMore,
+      refetch: vi.fn(),
+    }))
+    // 模拟 Apollo 分页缓存 merge：追加页按 id 合并
+    h.fetchMore.mockImplementation(async () => {
+      if (!h.connection) return { data: undefined }
+      h.connection = connection([...h.connection.items, ...secondPage], null, false)
+      return { data: { workflowInstances: h.connection } }
+    })
+
     const screen = await renderWithProviders(<WorkflowsIndexPage />, { withToaster: false })
-    await expect.element(screen.getByText('待审批实例')).toBeVisible()
+
+    await expect.element(screen.getByText(longName)).toBeVisible()
+    expectNoHorizontalOverflow(document.documentElement)
 
     const button = screen.getByRole('button', { name: /实例化工作流/ })
     expect(button.element()).toBeDisabled()
     await expect.element(screen.getByTestId('workflows-no-online-controller')).toBeVisible()
 
-    await screen.getByRole('radio', { name: /待审批（人类节点待办）/ }).click()
-    expect(document.body.textContent).not.toContain('已完成实例')
+    await screen.getByRole('button', { name: '加载更多' }).click()
+    await expect.element(screen.getByText('第二页长名称实例')).toBeVisible()
+    expectNoHorizontalOverflow(document.documentElement)
 
+    await screen.getByRole('radio', { name: /待审批（人类节点待办）/ }).click()
+    await expect.poll(() => document.body.textContent).not.toContain('已完成实例 2')
+    await expect.element(screen.getByText(longName)).toBeVisible()
+    expectNoHorizontalOverflow(document.documentElement)
+
+    await screen.getByRole('radio', { name: '展示全部实例' }).click()
+    await expect.element(screen.getByText('第二页长名称实例')).toBeVisible()
     expectNoHorizontalOverflow(document.documentElement)
   })
 })

@@ -66,6 +66,7 @@ function node(): WorkflowNodeData {
     nextRetryAt: null,
     rejectInfo: null,
     failInfo: null,
+    tokenUsage: null,
   }
 }
 

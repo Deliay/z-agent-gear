@@ -51,6 +51,7 @@ function makeNode(patch: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     nextRetryAt: null,
     rejectInfo: null,
     failInfo: null,
+    tokenUsage: null,
     ...patch,
   }
 }

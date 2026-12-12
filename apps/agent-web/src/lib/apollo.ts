@@ -1,8 +1,9 @@
-import { ApolloClient, InMemoryCache, HttpLink, ApolloLink, from } from '@apollo/client';
+import { ApolloClient, HttpLink, ApolloLink, from } from '@apollo/client';
 import { onError } from '@apollo/client/link/error';
 import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { toast } from 'sonner';
 import { getCurrentWorkspaceId } from '../stores/workspace';
+import { createAgentGearCache } from './apollo-cache';
 
 let isRedirecting = false;
 
@@ -55,6 +56,6 @@ export function createApolloClient(apiBase: string): ApolloClient {
   });
   return new ApolloClient({
     link: from([errorLink, authLink, workspaceLink, httpLink]),
-    cache: new InMemoryCache(),
+    cache: createAgentGearCache(),
   });
 }

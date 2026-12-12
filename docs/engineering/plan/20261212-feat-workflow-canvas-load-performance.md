@@ -177,8 +177,8 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `apps/agent-web/src/pages/WorkflowsIndexPage.tsx` | 修改 | ① 控制器仍取 `useHomeOverview()`（在线门禁）；实例列表改为 `useQuery<GetWorkflowInstancesQuery>(GET_WORKFLOW_INSTANCES, { variables:{ first:20 }, fetchPolicy:'cache-and-network' })`；② 本地 `items` 状态累积首页与 `fetchMore` 结果，按 `id` 去重，**按服务端返回顺序渲染**（不再客户端按 `updatedAt` 重排，避免与游标顺序不一致）；`nextCursor` / `hasNextPage` 从连接对象读取；③ 底部「加载更多」按钮：`loading` 轻量占位、失败保留已加载内容并提示重试；④ 空态/错误态区分首屏失败与加载更多失败；⑤ 状态筛选继续在**已加载项**内执行（契约无服务端筛选参数），切换筛选不触发额外请求；⑥ 卸载/重新进入按首页重建，避免跨实例状态污染。 | PRD 功能点 3/4；提案 §3.1.2；F6/D1/D2/D13 |
-| `apps/agent-web/src/components/sidebar/WorkflowsPanel.tsx` | 修改 | `ArchivedWorkflowGroup` 改为分页：首次展开 `first:20`；`data.workflowInstances.items` 作为首页；新增「加载更多」入口调用 `fetchMore({ variables:{ archived:true, first:20, after:nextCursor } })` 并**替换**（非追加）首页以外的已加载页，避免收起再展开重复堆叠；加载更多失败保留已加载项；分组收起不重置，重新展开重新取首页。活跃列表仍由 `homeOverview.workflowInstances` 提供（侧边栏预览，不分页）。 | PRD 功能点 3；提案 §3.1.2；F7/D3 |
+| `apps/agent-web/src/pages/WorkflowsIndexPage.tsx` | 修改 | ① 控制器仍取 `useHomeOverview()`（在线门禁）；实例列表改为 `useQuery<GetWorkflowInstancesQuery>(GET_WORKFLOW_INSTANCES, { variables:{ first:20 }, fetchPolicy:'cache-and-network' })`；② 分页结果由 Apollo `Query.workflowInstances` 字段策略累积（`src/lib/apollo.ts`：`keyArgs:['workspaceId','controllerId','archived']`，首页替换、`after` 页按 id 去重合并），组件同步派生 `connection.items` / `nextCursor` / `hasNextPage`，**按服务端返回顺序渲染**（不再客户端按 `updatedAt` 重排，避免与游标顺序不一致）；③ 底部「加载更多」按钮：`loading` 轻量占位、失败保留已加载内容并提示重试；④ 空态/错误态区分首屏失败与加载更多失败；⑤ 状态筛选继续在**已加载项**内执行（契约无服务端筛选参数），切换筛选不触发额外请求；⑥ 首页/追加页统一由缓存派生，`HOME_OVERVIEW` 轮询更新实例实体不会丢弃已加载追加页。 | PRD 功能点 3/4；提案 §3.1.2；F6/D1/D2/D13/D15 |
+| `apps/agent-web/src/components/sidebar/WorkflowsPanel.tsx` | 修改 | `ArchivedWorkflowGroup` 改为分页：首次展开 `first:20`；分页与缓存合并复用同一 `Query.workflowInstances` 字段策略；新增「加载更多」入口调用 `fetchMore({ variables:{ archived:true, first:20, after:nextCursor } })`，追加页按 id 去重；重新展开时首页网络结果替换缓存连接（回到第一页），不重复堆叠；加载更多失败保留已加载项。活跃列表仍由 `homeOverview.workflowInstances` 提供（侧边栏预览，不分页）。 | PRD 功能点 3；提案 §3.1.2；F7/D3/D15 |
 | `apps/agent-web/src/pages/__tests__/WorkflowsIndexPage.test.tsx` | 修改 | mock `useQuery` 返回连接对象；保留 `useHomeOverview` 仅提供 controllers；新增 T-WCLP-LIST1~5：首页 20、加载更多追加去重、hasNextPage=false 隐藏入口、加载更多失败保留、切换筛选只作用于已加载项。 | §5 |
 | `apps/agent-web/src/pages/__tests__/WorkflowsIndexPage.browser.test.tsx` | 修改 | fixture 改为 `{items,nextCursor,hasNextPage}`；新增窄视口下加载更多按钮/长列表无横向溢出（`expectNoHorizontalOverflow`）。 | frontend-testing-architecture §4 |
 | `apps/agent-web/src/components/__tests__/Sidebar.test.tsx` | 修改 | `GetWorkflowInstances` mock 返回连接对象并暴露 `fetchMore`；新增 T-WCLP-ARCH1~3：首页渲染、加载更多追加、收起再展开不重复堆叠。 | §5 |
@@ -313,6 +313,8 @@ flowchart TD
 | 归档 | T-WCLP-ARCH2 | 收起再展开 | 不重复堆叠同一批；重新展开重新取首页 |
 | 归档 | T-WCLP-ARCH3 | 失败 | 加载更多失败保留已加载归档项 |
 | L2 browser | T-WCLP-B1 | 窄视口 | 375px + 多页列表 + 长名称：`expectNoHorizontalOverflow`；真实点击加载更多 |
+| L2 缓存回归 | T-WCLP-CACHE1 | 索引页分页缓存 | 真实 ApolloClient + InMemoryCache + MockLink：首屏 2 条 + 加载更多 1 条后修改第一页实例实体字段，追加项仍在、无重复、顺序稳定 |
+| L2 缓存回归 | T-WCLP-CACHE2 | 归档分组分页缓存 | 同上（archived 分组）：加载更多后更新第一页实例实体，归档追加项仍在且无重复 |
 | API 集成 | API-WCLP1~13 | 见独立 spec | [[20261212-feat-workflow-canvas-load-performance-api-spec.md]] §4 |
 | 回归 | 既有全量 | 零回归 | `tests/api` 全量 + agent-api 单测 + agent-web unit/browser 全绿；节点状态机/审批/打回/接续/归档/删除/权限不变 |
 
@@ -440,6 +442,7 @@ flowchart TD
 | D12 | 不新增 E2E 用例；画布连接数由 Hook/卡片单测 + L2 browser 覆盖，列表分页由 L2 + API 覆盖；既有 `home` / `workflow` E2E 仅回归 | frontend-testing-architecture：纯 UI 行为在 L2 覆盖，L4 仅保留跨服务黄金路径；本需求无新增跨服务协议。 |
 | D13 | 索引页排序改为服务端 `createdAt DESC, _id DESC`，不再客户端按 `updatedAt` 重排；PRD §5.2「排序规则沿用现状」在分页语义下让位于稳定游标 | 提案 §3.1.2/§5.2.3 与领域模型已冻结 `(createdAt,_id)` 游标；`updatedAt` 可变，无法作为稳定游标键，且客户端重排会与游标顺序不一致。展示的「相对更新时间」仍为 `updatedAt`，仅列表顺序变化。 |
 | D14 | `(createdAt,_id)` 排序必须由含 `_id:-1` 尾部键的索引覆盖；新增 8 个分页索引（迁移 041），同时覆盖 `{tenantId,userId}`（无 workspace 上下文）与 `resourceWorkspaceId`（真实用户请求）两种归属前缀；归档 true 使用 `archivedAt:$type=date` partial 索引 | 返工 Review 项 1 实测：旧索引缺 `_id` 导致全量扫描 + 内存 SORT（5000 条）。旧列表索引不再由模型声明/新建，生产既有旧索引不主动删除；新索引覆盖原查询形态。归档 true 用 partial 索引避免 `$ne`/范围键破坏排序，归档 + 项目工作区/控制器筛选做残余过滤（归档文档量远小于活跃集），属于索引数量与扫描范围的显式权衡。 |
+| D15 | 分页缓存由 Apollo `Query.workflowInstances` 字段策略承接：`keyArgs` 只含过滤维度（`workspaceId/controllerId/archived`），首页替换、`after` 页按 id 去重合并；侧边栏归档分组同样使用服务端 `createdAt DESC, _id DESC` 顺序（不再客户端按 `updatedAt` 重排），重新展开时首页网络结果替换页面；索引页不新增手动刷新入口，已加载项实体随 `HOME_OVERVIEW` 规范化缓存自动更新，新建实例在重新进入/重新挂载时按首页刷新出现 | 返工 Review 项 1/4/5：本地 `items` + 对象引用判据会在 `HOME_OVERVIEW` 轮询更新实例实体时误判为首页刷新，导致追加页被清空；缓存字段策略让实体更新只刷新条目内容、不丢分页结果。归档分组与索引页统一排序口径，避免活跃列表 `updatedAt DESC` 与归档 `createdAt DESC` 的无说明不一致；两种顺序均为展示层选择，分页稳定键以服务端游标为准。翻页期间不插入新实例、不重排已加载项，符合 PRD「刷新后按最新顺序重新组织」口径。 |
 
 ## 9. 命令参考
 
