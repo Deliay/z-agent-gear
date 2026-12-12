@@ -132,14 +132,33 @@ export class CloudHostWorkloadService {
     const host = await this.requireCloudHost(userId, controllerId);
     const tenantId = host.tenantId ? String(host.tenantId) : null;
     const installed = await this.installedMap(String(host._id));
-    // 可见目录（standard + harness）∪ 本机已安装（已安装项即使后来隐藏仍保留展示）
+    // 可见目录（standard + harness）∪ 本机已安装（已安装项即使后来隐藏/删除仍保留展示）
     const visible = await this.catalog.listAll(tenantId);
     const items = visible.map((item) => this.toItem(item, installed));
     const visibleIds = new Set(visible.map((item) => item.id));
     const missingInstalledIds = [...installed.keys()].filter((id) => !visibleIds.has(id));
-    if (missingInstalledIds.length > 0) {
-      const installedOnly = await this.catalog.findByIds(missingInstalledIds);
-      for (const item of installedOnly) items.push(this.toItem(item, installed));
+    const installedOnly = missingInstalledIds.length > 0
+      ? await this.catalog.findByIds(missingInstalledIds)
+      : [];
+    for (const item of installedOnly) items.push(this.toItem(item, installed));
+
+    // 定义已被删除但 installedWorkloads 仍留有记录的项：合成最小展示项（installed=true）。
+    const presentIds = new Set([...visibleIds, ...installedOnly.map((item) => item.id)]);
+    for (const [id, record] of installed) {
+      if (presentIds.has(id)) continue;
+      items.push({
+        workloadId: id,
+        name: record.name,
+        displayName: record.name,
+        workloadKind: 'HARNESS',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        installed: true,
+        installedAt: record.installedAt,
+        source: record.source,
+        harnessKey: null,
+      });
     }
     return items;
   }
@@ -191,9 +210,9 @@ export class CloudHostWorkloadService {
 
   private async installedMap(
     hostId: string,
-  ): Promise<Map<string, { installedAt: string | null; source: string | null }>> {
+  ): Promise<Map<string, { installedAt: string | null; source: string | null; name: string }>> {
     const container = await CloudContainer.findOne({ hostId }).sort({ createdAt: -1 }).lean();
-    const map = new Map<string, { installedAt: string | null; source: string | null }>();
+    const map = new Map<string, { installedAt: string | null; source: string | null; name: string }>();
     const entries = Array.isArray(container?.installedWorkloads)
       ? (container!.installedWorkloads as Array<Record<string, unknown>>)
       : [];
@@ -207,6 +226,7 @@ export class CloudHostWorkloadService {
               ? entry.installedAt
               : null,
         source: typeof entry.source === 'string' ? entry.source : null,
+        name: typeof entry.name === 'string' ? entry.name : id,
       });
     }
     return map;

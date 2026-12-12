@@ -39,6 +39,9 @@ let dispatcher: WorkloadDispatcher;
 let secretStore: SecretStore;
 let testLog: TestLogger;
 let gatewayHandle: WorkerGatewayHandle;
+let assembleHarnessSpecsOverride:
+  | ((harnessTypes: string[]) => Promise<Array<{ key: string; displayName: string; command: string; args: string[]; probeCommand: string | null }>>)
+  | null = null;
 
 function mkWorkload(
   id: string,
@@ -239,13 +242,15 @@ beforeAll(async () => {
     heartbeatTracker,
     workloadDispatcher: dispatcher,
     assembleHarnessSpecs: async (harnessTypes) =>
-      harnessTypes.map((key) => ({
-        key,
-        displayName: key,
-        command: key,
-        args: [],
-        probeCommand: null,
-      })),
+      assembleHarnessSpecsOverride
+        ? assembleHarnessSpecsOverride(harnessTypes)
+        : harnessTypes.map((key) => ({
+            key,
+            displayName: key,
+            command: key,
+            args: [],
+            probeCommand: null,
+          })),
     logger: testLog.logger,
     // 测试缩短升级在飞/回执窗口（生产默认 60s/10s），避免用例长时间等待。
     upgradeInflightMs: UPGRADE_INFLIGHT_MS,
@@ -1542,5 +1547,41 @@ describe('T-CC-HS 并发规格收敛', () => {
     });
     await expect(second).resolves.toEqual({ delivered: true, count: 1 });
     socket.close();
+  });
+});
+
+describe('T-CC-HS 定义缺失时保留已有规格', () => {
+  it('harnessTypes 含不可装配 key → 不下发空规格', async () => {
+    assembleHarnessSpecsOverride = async (harnessTypes) =>
+      harnessTypes
+        .filter((key) => key !== 'deleted_agent')
+        .map((key) => ({
+          key,
+          displayName: key,
+          command: key,
+          args: [],
+          probeCommand: null,
+        }));
+    const { container, token } = await newContainer([], {
+      purpose: 'harness',
+      harnessTypes: ['opencode', 'deleted_agent'],
+      agentGearMinVersion: '2.30.0',
+    });
+    const socket = await connectWith(token);
+    let received = 0;
+    socket.on('harness:specs', () => {
+      received += 1;
+    });
+    socket.emit('register', { hostname: 'worker-hs-missing', version: '2.30.0' });
+    await waitFor(socket, 'registered');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    await expect(gatewayHandle.pushHarnessSpecs(container.id)).resolves.toEqual({
+      delivered: false,
+      reason: 'unavailable',
+    });
+    expect(received).toBe(0);
+    socket.close();
+    assembleHarnessSpecsOverride = null;
   });
 });

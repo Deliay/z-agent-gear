@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
 import { createFrontUser } from '../support/front-users.js';
 import { adminGql, ensureAdminLogin } from '../admin-api/helpers.js';
+import { fundFrontUser } from './funding.js';
 
 /**
  * 前台 Harness 可见性与会话放宽（AGENT-CAP / AGENT-CREATE / AGENT-WL / AGENT-SESSION 节选）。
@@ -253,9 +254,10 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
 
   it('AGENT-CREATE2: hidden+名单命中可创建，名单外拒绝且零新增', async () => {
     const userA = await createFrontUser();
+    await fundFrontUser(userA.userId, userA.username);
     const userB = await createFrontUser();
     const key = `tenant_a_agent_${suffix}`;
-    await createWorkload({
+    const workloadId = await createWorkload({
       name: `tenant-a-harness-${suffix}`,
       initScript: 'echo ok',
       workloadKind: 'HARNESS',
@@ -291,7 +293,14 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
     const hostId = created.data.createCloudHost.id as string;
     const hostDoc = await db.collection('cloudhosts').findOne({ _id: new mongoose.Types.ObjectId(hostId) });
     expect(hostDoc?.harnessKeys).toEqual([key]);
+    const container = await db.collection('cloudcontainers').findOne({ hostId });
+    expect(container?.harnessTypes).toContain(key);
+    expect((container?.workloadPlan ?? [])[0]).toMatchObject({ workloadId });
 
+    const chargesBefore = await db.collection('billinginvoices').countDocuments({
+      ownerType: 'tenant',
+      ownerId: userB.tenantId,
+    });
     const before = await db.collection('cloudhosts').countDocuments();
     const rejected = await gql(
       CREATE_HOST,
@@ -300,6 +309,12 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
     );
     expect(rejected.errors?.[0]?.message).toBe(`harness is not available: ${key}`);
     expect(await db.collection('cloudhosts').countDocuments()).toBe(before);
+    expect(
+      await db.collection('billinginvoices').countDocuments({
+        ownerType: 'tenant',
+        ownerId: userB.tenantId,
+      }),
+    ).toBe(chargesBefore);
 
     await gql(STOP_HOST, { id: hostId }, userA.token);
     await gql(DELETE_HOST, { id: hostId }, userA.token);
@@ -332,7 +347,9 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
       dependsOnWorkloadIds: [hiddenStdId],
     });
 
-    const { token } = await createFrontUser();
+    const creator = await createFrontUser();
+    await fundFrontUser(creator.userId, creator.username);
+    const { token } = creator;
     const specs = await gql(SPECS, undefined, token);
     const specId = specs.data.cloudHostSpecs[0].id as string;
 

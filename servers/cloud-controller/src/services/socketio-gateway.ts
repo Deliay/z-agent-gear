@@ -419,6 +419,20 @@ export function registerWorkerGateway(
       return { delivered: false, reason: 'unavailable' };
     }
     if (harnessTypes.length === 0) return { delivered: true, count: 0 };
+    const assembledKeys = new Set(specs.map((spec) => spec.key));
+    const missingKeys = harnessTypes.filter((key) => !assembledKeys.has(key));
+    if (missingKeys.length > 0) {
+      // 定义被删除/镜像不一致时不下发空规格（避免 agent-gear 整体替换后错误回退 opencode）。
+      logger.warn(
+        {
+          event: 'harness_specs_missing_definitions',
+          containerId,
+          harnessKeys: missingKeys,
+        },
+        'skip harness:specs push: definitions missing',
+      );
+      return { delivered: false, reason: 'unavailable' };
+    }
     const result = await requestHarnessSpecs(containerId, { harnessTypes, specs });
     return result.delivered ? { delivered: true, count: specs.length } : result;
   };

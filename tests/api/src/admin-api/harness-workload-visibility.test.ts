@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
 import { adminGql, ensureAdminLogin } from './helpers.js';
+import { createFrontUser } from '../support/front-users.js';
 
 /**
  * 工作负载 Harness 注册与租户可见性（ADMIN-WL / ADMIN-VIS 节选）。
@@ -8,7 +9,18 @@ import { adminGql, ensureAdminLogin } from './helpers.js';
  * 契约：`contracts/admin-cloud-workload.graphql`
  * 红线：错误文案逐字；拒绝路径零新增；public 保存后名单清空；内置 Harness 不可删除。
  */
+const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const HAS_MONGO = Boolean(process.env.MONGODB_URI);
+
+function agentGql(query: string, variables?: Record<string, unknown>, token?: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(API_URL, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ query, variables }),
+  }).then((res) => res.json() as Promise<{ data?: any; errors?: Array<{ message: string }> }>);
+}
 
 const FIELDS = `
   id name workloadKind isPreset harnessKey displayName acpCommand acpArgs probeCommand
@@ -422,7 +434,7 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     expect(tooMany.errors?.[0]?.message).toBe('too many visible tenants');
   }, 30_000);
 
-  it('ADMIN-WL10: 删除自定义 Harness 清理配置行且存量云电脑不受影响', async () => {
+  it.skipIf(!HAS_MONGO)('ADMIN-WL10: 删除自定义 Harness 清理配置行且存量云电脑不受影响', async () => {
     const key = `delcfg_${suffix}`;
     const created = await create({
       name: `delcfg-workload-${suffix}`,
@@ -439,17 +451,64 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     expect(upsert.errors).toBeUndefined();
 
     const db = (await mongoDb())!;
+    const user = await createFrontUser();
     const hostId = new mongoose.Types.ObjectId();
+    const controllerId = new mongoose.Types.ObjectId();
+    const cwId = new mongoose.Types.ObjectId();
+    const keyId = new mongoose.Types.ObjectId();
+    const now = new Date();
+    await db.collection('controllers').insertOne({
+      _id: controllerId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      name: `delcfg-${controllerId}`,
+      hostname: `delcfg-${controllerId}`,
+      type: 'cloud',
+      version: '2.30.0',
+      keyId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection('controllerworkspaces').insertOne({
+      _id: cwId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      controllerId,
+      name: 'workspace',
+      path: '/home/worker/workspace',
+      isEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
     await db.collection('cloudhosts').insertOne({
       _id: hostId,
-      userId: new mongoose.Types.ObjectId(),
-      tenantId: new mongoose.Types.ObjectId(),
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
       name: `delcfg-host-${hostId}`,
       harnessKeys: [key],
       harnessTypes: [],
       status: 'RUNNING',
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      controllerId,
+      keyId,
+      workspaceId: cwId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const containerId = new mongoose.Types.ObjectId();
+    await db.collection('cloudcontainers').insertOne({
+      _id: containerId,
+      name: `container-${hostId}`,
+      namespace: 'zag-workers',
+      status: 'online',
+      purpose: 'harness',
+      hostId: hostId.toString(),
+      harnessTypes: [key],
+      installedWorkloads: [
+        { workloadId, name: `delcfg-workload-${suffix}`, installedAt: now, source: 'user' },
+      ],
+      image: 'zero-tools/zag-worker:latest',
+      createdAt: now,
+      updatedAt: now,
     });
 
     try {
@@ -466,8 +525,38 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
       const host = await db.collection('cloudhosts').findOne({ _id: hostId });
       expect(host?.harnessKeys).toEqual([key]);
       expect(host?.status).toBe('RUNNING');
+
+      const caps = await agentGql(
+        'query { cloudHostCapabilities { harnessOptions { harnessKey } } }',
+        undefined,
+        user.token,
+      );
+      expect(caps.errors).toBeUndefined();
+      expect(
+        (caps.data.cloudHostCapabilities.harnessOptions as Array<{ harnessKey: string }>).some(
+          (option) => option.harnessKey === key,
+        ),
+      ).toBe(false);
+
+      const workloadsRes = await agentGql(
+        `query($controllerId: ID!) { cloudHostWorkloads(controllerId: $controllerId) { workloadId name installed harnessKey } }`,
+        { controllerId: controllerId.toString() },
+        user.token,
+      );
+      expect(workloadsRes.errors).toBeUndefined();
+      const installedItem = (workloadsRes.data.cloudHostWorkloads as Array<Record<string, unknown>>).find(
+        (item) => item.workloadId === workloadId,
+      );
+      expect(installedItem).toMatchObject({
+        installed: true,
+        name: `delcfg-workload-${suffix}`,
+        harnessKey: null,
+      });
     } finally {
+      await db.collection('cloudcontainers').deleteOne({ _id: containerId });
       await db.collection('cloudhosts').deleteOne({ _id: hostId });
+      await db.collection('controllerworkspaces').deleteOne({ _id: cwId });
+      await db.collection('controllers').deleteOne({ _id: controllerId });
     }
   }, 30_000);
 

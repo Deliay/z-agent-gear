@@ -177,7 +177,35 @@ describe('CloudHostWorkloadService', () => {
     ).rejects.toThrow('Workload not found');
   });
 
-  it('T-CHW-CAT: listCatalog 按租户可见性返回 standard 且 installed=false', async () => {
+  it('T-CHW1b: 定义已删除但 installedWorkloads 仍保留 → 合成 installed=true 展示项', async () => {
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          installedWorkloads: [
+            { workloadId: 'deleted-1', name: 'Deleted Harness', installedAt: new Date(), source: 'user' },
+          ],
+        }),
+      }),
+    } as never);
+    const listAll = vi.fn().mockResolvedValue([]);
+    const findByIds = vi.fn().mockResolvedValue([]);
+    const service = new CloudHostWorkloadService({
+      catalog: { listAll, findByIds } as never,
+    });
+
+    const items = await service.list(USER_ID, CONTROLLER_ID);
+    expect(items).toEqual([
+      expect.objectContaining({
+        workloadId: 'deleted-1',
+        name: 'Deleted Harness',
+        displayName: 'Deleted Harness',
+        installed: true,
+        harnessKey: null,
+      }),
+    ]);
+  });
+
+  it('T-CHW2: listCatalog 按租户可见性返回 standard 且 installed=false', async () => {
     const listStandard = vi.fn().mockResolvedValue([
       {
         id: 'w1',
