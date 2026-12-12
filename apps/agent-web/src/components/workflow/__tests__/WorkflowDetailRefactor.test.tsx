@@ -225,10 +225,12 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
           hasCheckRun: false,
           resources: [],
           moreResources: 0,
-          actionable: false,
+          approvalPending: false,
+          hasPendingInteraction: false,
           selected: true,
           onOpenDetail: vi.fn(),
           onOpenResource: vi.fn(),
+          onOpenApproval: vi.fn(),
         }}
       />,
     );

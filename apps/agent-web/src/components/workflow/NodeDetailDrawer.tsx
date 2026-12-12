@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, FileText, GitPullRequest, MessageSquare, Pencil, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import {
   Sheet,
@@ -24,10 +24,10 @@ import {
 } from './WorkflowNodeTreeConstants'
 import { useFailNodeAction } from '@/hooks/useFailNodeAction'
 import HumanNodeActions from './HumanNodeActions'
-import type { GraphResource } from './graph/graph-layout'
+import { buildResourceOwnership, type GraphResource } from './graph/graph-layout'
 
 export type NodeDetailTarget =
-  | { type: 'node'; nodeId: string }
+  | { type: 'node'; nodeId: string; focus?: 'approval' }
   | { type: 'resource'; resource: GraphResource }
 
 interface NodeDetailDrawerProps {
@@ -53,19 +53,50 @@ function MetaCard({ label, value }: { label: string; value: React.ReactNode }) {
   )
 }
 
-function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = false }: {
+function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = false, focusApproval = false }: {
   instance: WorkflowInstanceData
   node: WorkflowNodeData
   onRestartNode?: (node: WorkflowNodeData) => void
   onEditNode?: (node: WorkflowNodeData) => void
   unavailable?: boolean
+  focusApproval?: boolean
 }) {
   const [configOpen, setConfigOpen] = useState(false)
   const nodeArtifacts = artifactsOf(node, instance.blackboard)
   const nodeLinks = instance.pullRequestLinks.filter((link) => link.nodeId === node.id)
+  // 追加提示词与卡片 ResourceChip 同源（单执行中节点归属），保证「+N → 抽屉完整列表」
+  const nodePrompts = (buildResourceOwnership(instance).byNode.get(node.id) ?? []).filter(
+    (resource) => resource.kind === 'prompt',
+  )
   const actionable =
     node.type === 'HUMAN' &&
     (node.status === 'READY' || node.status === 'RUNNING' || node.status === 'REWORK')
+  const approvalRef = useRef<HTMLElement | null>(null)
+
+  // 「去审批」入口：打开抽屉后滚动至审批区并聚焦结论输入（NodeDetailTarget.focus='approval'）
+  useEffect(() => {
+    if (!focusApproval || !actionable) return
+    // 双帧延迟：等抽屉打开动画与 Radix 默认聚焦完成后再聚焦结论输入，避免被抢焦点
+    let frame = 0
+    let cancelled = false
+    const focusApprovalInput = () => {
+      if (cancelled) return
+      const section = approvalRef.current
+      if (!section) return
+      if (typeof section.scrollIntoView === 'function') {
+        section.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }
+      section.querySelector<HTMLTextAreaElement>('[data-testid="human-node-input"]')?.focus()
+    }
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(focusApprovalInput)
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [focusApproval, actionable, node.id])
+
   const canRestart =
     node.type === 'AI' &&
     (node.status === 'RUNNING' ||
@@ -148,6 +179,7 @@ function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = f
       {/* 2. 人类节点审批/打回前置（Signal Amber 裁决卡片） */}
       {actionable && (
         <section
+          ref={approvalRef}
           data-testid="drawer-human-actions-section"
           className="rounded-[10px] border border-warning/40 bg-warning/10 p-3.5"
         >
@@ -165,6 +197,7 @@ function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = f
             approveLabel="批准并继续"
             rejectLabel="打回重做"
             stacked
+            autoFocus={focusApproval}
           />
         </section>
       )}
@@ -277,7 +310,32 @@ function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = f
         </section>
       )}
 
-      {/* 5. 提示词与 Agent 配置（折叠阅读；未配置给明确空态） */}
+      {/* 5. 追加提示词（与卡片「+N」同源，点击 +N 后在此查看完整列表） */}
+      {nodePrompts.length > 0 && (
+        <section
+          data-testid="drawer-prompts-section"
+          className="space-y-2 border-t border-border pt-3"
+        >
+          <div className="text-xs font-medium tabular-nums text-muted-foreground">
+            追加提示词（{nodePrompts.length}）
+          </div>
+          <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
+            {nodePrompts.map((prompt) => (
+              <div key={prompt.id} data-testid={`drawer-prompt-${prompt.title}`} className="min-w-0 p-3">
+                <div className="mb-1 flex items-center gap-1.5 text-xs wrap-anywhere font-medium text-foreground">
+                  <MessageSquare className="size-3.5 shrink-0 text-primary" />
+                  <span>{prompt.title}</span>
+                </div>
+                <p className="min-w-0 whitespace-pre-wrap break-all text-xs text-muted-foreground">
+                  {prompt.value}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 6. 提示词与 Agent 配置（折叠阅读；未配置给明确空态） */}
       <section data-testid="drawer-node-config-section" className="space-y-2 border-t border-border pt-3">
         <button
           type="button"
@@ -325,7 +383,7 @@ function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = f
         )}
       </section>
 
-      {/* 6. 节点元数据与异常说明 */}
+      {/* 7. 节点元数据与异常说明 */}
       <section className="space-y-2.5 border-t border-border pt-3">
         <div className="text-xs font-medium text-muted-foreground">节点元数据</div>
         <div className="grid grid-cols-2 gap-2">
@@ -486,6 +544,7 @@ export default function NodeDetailDrawer({
               unavailable={unavailable}
               onRestartNode={onRestartNode}
               onEditNode={onEditNode}
+              focusApproval={target.focus === 'approval'}
             />
           )}
           {target?.type === 'node' && !node && (
