@@ -389,21 +389,28 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
         updatedAt: new Date(),
       });
     }
-    const created = await create({
-      name: `vis-disabled-${suffix}`,
-      initScript: 'echo ok',
-      visibility: 'HIDDEN',
-      visibleTenantIds: [String(tenantId)],
-    });
-    expect(created.errors).toBeUndefined();
-    const id = created.data!.adminCreateCloudWorkload.id;
-    const updated = await adminGql<{ adminUpdateCloudWorkload: WorkloadNode }>(
-      UPDATE,
-      { id, input: { initScript: 'echo updated' } },
-      token,
-    );
-    expect(updated.errors).toBeUndefined();
-    expect(updated.data!.adminUpdateCloudWorkload.visibleTenantIds).toEqual([String(tenantId)]);
+    try {
+      const created = await create({
+        name: `vis-disabled-${suffix}`,
+        initScript: 'echo ok',
+        visibility: 'HIDDEN',
+        visibleTenantIds: [String(tenantId)],
+      });
+      expect(created.errors).toBeUndefined();
+      const id = created.data!.adminCreateCloudWorkload.id;
+      const updated = await adminGql<{ adminUpdateCloudWorkload: WorkloadNode }>(
+        UPDATE,
+        { id, input: { initScript: 'echo updated' } },
+        token,
+      );
+      expect(updated.errors).toBeUndefined();
+      expect(updated.data!.adminUpdateCloudWorkload.visibleTenantIds).toEqual([String(tenantId)]);
+    } finally {
+      if (HAS_MONGO) {
+        const db = (await mongoDb())!;
+        await db.collection('tenants').deleteOne({ _id: tenantId });
+      }
+    }
 
     const many = Array.from({ length: 201 }, () => new mongoose.Types.ObjectId().toString());
     const tooMany = await create({
@@ -413,6 +420,55 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
       visibleTenantIds: many,
     });
     expect(tooMany.errors?.[0]?.message).toBe('too many visible tenants');
+  }, 30_000);
+
+  it('ADMIN-WL10: 删除自定义 Harness 清理配置行且存量云电脑不受影响', async () => {
+    const key = `delcfg_${suffix}`;
+    const created = await create({
+      name: `delcfg-workload-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: key,
+      acpCommand: 'del-agent',
+      visibility: 'PUBLIC',
+    });
+    expect(created.errors).toBeUndefined();
+    const workloadId = created.data!.adminCreateCloudWorkload.id;
+
+    const upsert = await adminGql(UPSERT_CONFIG, { harnessKey: key, compactCommand: '/del' }, token);
+    expect(upsert.errors).toBeUndefined();
+
+    const db = (await mongoDb())!;
+    const hostId = new mongoose.Types.ObjectId();
+    await db.collection('cloudhosts').insertOne({
+      _id: hostId,
+      userId: new mongoose.Types.ObjectId(),
+      tenantId: new mongoose.Types.ObjectId(),
+      name: `delcfg-host-${hostId}`,
+      harnessKeys: [key],
+      harnessTypes: [],
+      status: 'RUNNING',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      const deleted = await adminGql(DELETE, { id: workloadId }, token);
+      expect(deleted.errors).toBeUndefined();
+
+      const configs = await adminGql<{ adminHarnessConfigs: Array<{ harnessKey: string }> }>(
+        HARNESS_CONFIGS,
+        undefined,
+        token,
+      );
+      expect(configs.data!.adminHarnessConfigs.some((item) => item.harnessKey === key)).toBe(false);
+      expect(await db.collection('harnessconfigs').countDocuments({ harnessKey: key })).toBe(0);
+      const host = await db.collection('cloudhosts').findOne({ _id: hostId });
+      expect(host?.harnessKeys).toEqual([key]);
+      expect(host?.status).toBe('RUNNING');
+    } finally {
+      await db.collection('cloudhosts').deleteOne({ _id: hostId });
+    }
   }, 30_000);
 
   it('ADMIN-WL9: 内置 Harness 不可删除、命令不可变，可改显示名/可见性/压缩指令', async () => {

@@ -22,7 +22,6 @@ export function logVisibilityDenied(
 ): void {
   visibilityLogger.warn(
     {
-      component: 'workload-visibility',
       entryPoint,
       tenantId: tenantId === undefined || tenantId === null ? null : String(tenantId),
       reason,

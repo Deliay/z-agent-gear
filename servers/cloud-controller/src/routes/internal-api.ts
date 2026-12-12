@@ -628,7 +628,12 @@ export async function parseHarnessRequest(
       }
     } catch (err) {
       log.warn(
-        { err: err instanceof Error ? err : new Error(String(err)) },
+        {
+          component: 'harness-specs',
+          reason: 'mirror_lookup_failed',
+          harnessKeys: uniqueHarnessTypes,
+          err: err instanceof Error ? err : new Error(String(err)),
+        },
         'harness types mirror lookup failed; falling back to format validation',
       );
     }

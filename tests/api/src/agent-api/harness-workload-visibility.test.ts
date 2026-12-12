@@ -52,8 +52,13 @@ const CREATE_SESSION = `
   }
 `;
 
-function gql(query: string, variables?: Record<string, unknown>, token?: string) {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+async function gql(
+  query: string,
+  variables?: Record<string, unknown>,
+  token?: string,
+  extraHeaders?: Record<string, string>,
+) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extraHeaders };
   if (token) headers.Authorization = `Bearer ${token}`;
   return fetch(API_URL, {
     method: 'POST',
@@ -245,6 +250,60 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
     );
     expect(res.errors?.[0]?.message).toBe('invalid harness key: My_Agent');
   }, 30_000);
+
+  it('AGENT-CREATE2: hidden+名单命中可创建，名单外拒绝且零新增', async () => {
+    const userA = await createFrontUser();
+    const userB = await createFrontUser();
+    const key = `tenant_a_agent_${suffix}`;
+    await createWorkload({
+      name: `tenant-a-harness-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: key,
+      acpCommand: 'my-agent',
+      visibility: 'HIDDEN',
+      visibleTenantIds: [userA.tenantId],
+    });
+    const db = await mongoDb();
+
+    const capsA = await gql(CAPABILITIES, undefined, userA.token);
+    expect(
+      (capsA.data.cloudHostCapabilities.harnessOptions as Array<{ harnessKey: string }>).some(
+        (option) => option.harnessKey === key,
+      ),
+    ).toBe(true);
+    const capsB = await gql(CAPABILITIES, undefined, userB.token);
+    expect(
+      (capsB.data.cloudHostCapabilities.harnessOptions as Array<{ harnessKey: string }>).some(
+        (option) => option.harnessKey === key,
+      ),
+    ).toBe(false);
+
+    const specsA = await gql(SPECS, undefined, userA.token);
+    const specId = specsA.data.cloudHostSpecs[0].id as string;
+
+    const created = await gql(
+      CREATE_HOST,
+      { input: { name: `tenant-a-host-${suffix}`, harnessKeys: [key], specId, createDefaultSession: false } },
+      userA.token,
+    );
+    expect(created.errors).toBeUndefined();
+    const hostId = created.data.createCloudHost.id as string;
+    const hostDoc = await db.collection('cloudhosts').findOne({ _id: new mongoose.Types.ObjectId(hostId) });
+    expect(hostDoc?.harnessKeys).toEqual([key]);
+
+    const before = await db.collection('cloudhosts').countDocuments();
+    const rejected = await gql(
+      CREATE_HOST,
+      { input: { name: `tenant-b-host-${suffix}`, harnessKeys: [key], specId, createDefaultSession: false } },
+      userB.token,
+    );
+    expect(rejected.errors?.[0]?.message).toBe(`harness is not available: ${key}`);
+    expect(await db.collection('cloudhosts').countDocuments()).toBe(before);
+
+    await gql(STOP_HOST, { id: hostId }, userA.token);
+    await gql(DELETE_HOST, { id: hostId }, userA.token);
+  }, 60_000);
 
   it('AGENT-CREATE1/6/8/9: 自定义/旧字段/依赖隐藏/0 harness 创建计划', async () => {
     const publicKey = `create_pub_${suffix}`;

@@ -251,5 +251,10 @@ pnpm --dir tests/api test
    - **不可在 tests/api 复现的用例及映射**（worker 一次性 token 仅在 cloud-controller 进程内签发，tests/api 无法合法握手）：
      - `CC-HS6/CC-HS7/CC-HS7b/CC-HS9/CC-HS10` → `servers/cloud-controller/src/services/socketio-gateway.test.ts`（真实 socket.io-client register/ack/版本门禁/并发收敛）与 `workload-dispatcher.test.ts`（运行期回执 $addToSet、harnessKey 优先级、回调失败不阻断）。
      - `AGENT-MCP1~3` 的协议层 → `servers/agent-api/src/services/cloud-host-tools.test.ts`（与 GraphQL 共用 `cloudHostWorkloadService.list/createInstallOperation`，可见性过滤同源）。
+     - `AGENT-WL5` 的真实 runtime 安装成功链路 → `servers/agent-api/src/services/cloud-host-workload-service.test.ts`（T-CHW3：startRuntimeWorkload→poll→SUCCEEDED→缓存失效）+ `servers/cloud-controller/src/services/workload-dispatcher.test.ts`（回执 $addToSet + harness:specs 回调）；tests/api T-AH-API2 覆盖已安装 SKIPPED 分支与 operation 终态。
+     - `AGENT-CREATE7` 单 Harness 默认会话 → `servers/agent-api/src/services/cloud-host-service.test.ts`（ready 自动建默认会话，含自定义 key）。
+     - `REG1`（迁移回填）→ admin `026-cloud-workload-harness-registry.test.ts` 与 agent `040-cloud-host-harness-keys-backfill.test.ts`（迁移细节不入 HTTP 集成层，与 §1.2 一致）；`REG3` 内置 Harness 零回归由既有 cloud-host 套件覆盖；`REG4` 旧字段创建由 tests/api AGENT-CREATE6 覆盖；`REG5` 拒绝响应脱敏由 tests/api AGENT-WL4 覆盖。
+     - `AGENT-CAP3`：GraphQL resolver 始终以当前用户个人租户兜底，故「无租户上下文」分支由 `workload-visibility.test.ts` 单测覆盖；HTTP 层可测分支为 `HARNESS_ENABLED=false`（`enabled=false` 且 `harnessOptions=[]`，由既有 tests/api cloud-host 的 disabled 套件覆盖）。
+     - `ADMIN-HC3/ADMIN-HC4` → 既有 `tests/api/src/admin-api/harness-config.test.ts` T-HCA-API2（非法 key / 非法压缩指令 / 不存在 key）。
    - 其余 ID 必须在 `tests/api` 落地；缺服务/MONGODB_URI 时按既有 skip 约定保留并显式标注。
 4. 结果记录：PR 描述附「API spec 用例通过数/总数」与失败项截图/日志；与实现计划 §9 验收 checklist 一并勾选。
