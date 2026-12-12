@@ -86,6 +86,7 @@ import { controllerWorkspaceService } from '../../services/controller-workspace.
 import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
 import { Controller } from '../../models/controller.js';
+import { encodeBlackboardKey } from '../../services/workflow/blackboard.js';
 import { mapInstance } from './workflow.js';
 
 const ctx = { currentUser: { id: 'user-1', username: 'u' } } as never;
@@ -215,6 +216,22 @@ describe('workflow instance blackboard updatedAt 投影（T-WFUX4）', () => {
     ]);
     expect(mapped.blackboardTrash).toEqual([
       { key: trashKey, value: '草稿', updatedAt: trashUpdatedAt.toISOString() },
+    ]);
+  });
+
+  it('存储层安全编码 key 在投影层还原为可读逻辑 key（`.` / `$` 不影响 updatedAt）', () => {
+    const logicalKey = 'n1-1. 需求评审-产物-README.md';
+    const storedKey = encodeBlackboardKey(logicalKey);
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboard: new Map([[storedKey, '评审文档']]),
+        blackboardTrash: new Map(),
+        blackboardUpdatedAt: new Map([[storedKey, artifactUpdatedAt]]),
+      }),
+    );
+
+    expect(mapped.blackboard).toEqual([
+      { key: logicalKey, value: '评审文档', updatedAt: artifactUpdatedAt.toISOString() },
     ]);
   });
 
