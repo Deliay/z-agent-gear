@@ -418,7 +418,12 @@ class WorkflowInstanceService {
       throw new Error('节点 requiresWorktree 必须为布尔值');
     }
     if (input.prompts !== undefined) {
-      if (input.prompts !== null) {
+      if (input.prompts === null) {
+        // 显式 null 也要过不变量：AI 节点至少 1 条非空提示词，不能靠置空绕过
+        if (node.type === 'AI') {
+          throw new Error(`AI 节点「${node.name}」至少需要 1 条提示词（prompts）`);
+        }
+      } else {
         if (!Array.isArray(input.prompts) || input.prompts.some((p) => typeof p !== 'string')) {
           throw new Error('节点 prompts 必须为字符串数组');
         }
@@ -442,17 +447,27 @@ class WorkflowInstanceService {
         }
       }
     }
-    if (input.agentConfig !== undefined && input.agentConfig !== null) {
-      const config = input.agentConfig;
-      if (
-        typeof config !== 'object' ||
-        typeof config.acpServerType !== 'string' ||
-        config.acpServerType.trim().length === 0 ||
-        typeof config.initNewWorktree !== 'boolean' ||
-        (config.modeId !== undefined && config.modeId !== null && typeof config.modeId !== 'string') ||
-        (config.modelId !== undefined && config.modelId !== null && typeof config.modelId !== 'string')
-      ) {
-        throw new Error('节点 agentConfig 非法：acpServerType 必填，initNewWorktree 必须为布尔值');
+    if (input.agentConfig !== undefined) {
+      if (input.agentConfig === null) {
+        // AI 节点必须有 agentConfig 才能拉起会话；显式 null 不能绕过
+        if (node.type === 'AI') {
+          throw new Error(`AI 节点「${node.name}」的 agentConfig 必填，不能清空`);
+        }
+      } else {
+        if (node.type !== 'AI') {
+          throw new Error(`非 AI 节点「${node.name}」不允许配置 agentConfig`);
+        }
+        const config = input.agentConfig;
+        if (
+          typeof config !== 'object' ||
+          typeof config.acpServerType !== 'string' ||
+          config.acpServerType.trim().length === 0 ||
+          typeof config.initNewWorktree !== 'boolean' ||
+          (config.modeId !== undefined && config.modeId !== null && typeof config.modeId !== 'string') ||
+          (config.modelId !== undefined && config.modelId !== null && typeof config.modelId !== 'string')
+        ) {
+          throw new Error('节点 agentConfig 非法：acpServerType 必填，initNewWorktree 必须为布尔值');
+        }
       }
     }
 

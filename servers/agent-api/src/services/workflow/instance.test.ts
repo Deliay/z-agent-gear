@@ -882,6 +882,53 @@ describe('WorkflowInstanceService.updateNode', () => {
     ).rejects.toThrow(/不允许配置产物标题/);
   });
 
+  it('N9a: AI 节点显式 prompts:null 不能绕过「至少 1 条提示词」不变量', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(makeInstance([makeNode()]) as never));
+
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { prompts: null }),
+    ).rejects.toThrow(/AI 节点「技术方案」至少需要 1 条提示词/);
+    expect(WorkflowInstance.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('N9b: AI 节点显式 agentConfig:null 不能绕过必填不变量', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(makeInstance([makeNode()]) as never));
+
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { agentConfig: null }),
+    ).rejects.toThrow(/AI 节点「技术方案」的 agentConfig 必填/);
+    expect(WorkflowInstance.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('N9c: 非 AI 节点显式非空 agentConfig 拒绝（不写入非法快照）', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(
+      leanQuery(makeInstance([makeNode({ type: 'HUMAN', agentConfig: null })]) as never),
+    );
+
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', {
+        agentConfig: { acpServerType: 'opencode', initNewWorktree: true },
+      }),
+    ).rejects.toThrow(/非 AI 节点「技术方案」不允许配置 agentConfig/);
+    expect(WorkflowInstance.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('N9d: 非 AI 节点显式 agentConfig:null 允许（清理残留快照）', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValueOnce(
+      leanQuery(makeInstance([makeNode({ type: 'HUMAN', agentConfig: null })]) as never),
+    );
+    vi.mocked(WorkflowInstance.findOneAndUpdate).mockReturnValueOnce(
+      leanQuery(makeInstance([makeNode({ type: 'HUMAN', agentConfig: null })]) as never),
+    );
+
+    await workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { agentConfig: null });
+
+    const update = vi.mocked(WorkflowInstance.findOneAndUpdate).mock.calls[0][1] as {
+      $set: Record<string, unknown>;
+    };
+    expect(update.$set['nodes.$[n].agentConfig']).toBeNull();
+  });
+
   it('N8: 仅改 NEW_SESSION 行为时同步归零对应 CompactOriginalContext', async () => {
     vi.mocked(WorkflowInstance.findOne).mockReturnValueOnce(
       leanQuery(

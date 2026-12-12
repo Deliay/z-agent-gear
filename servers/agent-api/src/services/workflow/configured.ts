@@ -251,7 +251,13 @@ class ConfiguredWorkflowService {
   }
 
   /** 从模板复制生成已配置工作流（快照副本） */
-  async configure(userId: string, templateId: string, input: ConfigureWorkflowInput, meta?: ConfiguredWorkflowCreationMeta) {    const template = await WorkflowTemplate.findOne({
+  async configure(
+    userId: string,
+    templateId: string,
+    input: ConfigureWorkflowInput,
+    meta?: ConfiguredWorkflowCreationMeta,
+  ) {
+    const template = await WorkflowTemplate.findOne({
       _id: templateId,
       ...actorOrBuiltinFilter(userId),
     }).lean();
