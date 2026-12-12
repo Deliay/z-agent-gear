@@ -3,11 +3,13 @@ import { promisify } from 'util';
 import {
   DynamicHarnessRegistry,
   dynamicHarnessRegistry,
-  runProbeCommand,
+  runProbeCommandDetailed,
   type HarnessSpec,
 } from './specs.js';
+import { logger as rootLogger } from '../observability/logger.js';
 
 const execAsync = promisify(exec);
+const logger = rootLogger.child({ component: 'acp-detector' });
 
 interface AcpServerInfo {
   type: string;
@@ -52,12 +54,23 @@ export class AcpDetector {
   /** 动态 Harness 探测：优先 probeCommand；无 probe 时检测 command 是否可执行。 */
   private async detectDynamic(spec: HarnessSpec): Promise<AcpServerInfo> {
     const command = spec.probeCommand ?? `command -v ${spec.command}`;
-    const stdout = await runProbeCommand(command);
-    if (stdout === null) {
+    const result = await runProbeCommandDetailed(command);
+    if (!result.ok) {
+      // 不打印命令原文；仅记录 key/耗时/是否超时（§7.3 同 key 连续 3 次告警可据此落地）。
+      logger.warn(
+        {
+          component: 'acp-detector',
+          event: result.timedOut ? 'harness_probe_timeout' : 'harness_probe_failed',
+          key: spec.key,
+          probeDurationMs: result.durationMs,
+          probeTimeout: result.timedOut,
+        },
+        'harness probe failed',
+      );
       return { type: spec.key, available: false };
     }
     // `command -v` 只输出路径，不含版本号；此时 version 记为 unknown。
-    return { type: spec.key, available: true, version: this.parseVersion(stdout) };
+    return { type: spec.key, available: true, version: this.parseVersion(result.stdout ?? '') };
   }
 
   private async detectOpenCode(): Promise<AcpServerInfo> {

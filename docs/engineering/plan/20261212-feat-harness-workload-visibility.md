@@ -37,7 +37,7 @@ type: Permanent
 
 | 子项目 | 范围 |
 |---|---|
-| contract | `admin-cloud-workload.graphql`、`admin-harness.graphql`、`cloud-host.graphql`、`agent-session.graphql`、`cloud-controller-websocket.md`、`control-plane-mcp.md`（口径注记） |
+| contract | `admin-cloud-workload.graphql`、`admin-harness.graphql`、`cloud-host.graphql`、`agent-session.graphql`、`cloud-controller-websocket.md`、`agent-session-websocket.md`（口径注记） |
 | admin-api | Harness 工作负载 CRUD 校验、可见性、内置保护、Harness 配置动态列表、定义变更刷新、迁移 026 |
 | agent-api | 可见性过滤与全部入口、`harnessKeys`、能力列表、创建计划装配、安装校验、MCP 同口径、会话/接力放宽、注册表刷新转发、迁移 040 |
 | controller-api | `sessions` 模型 `acpServerType` 去枚举（与 agent-api 共享集合，必须同步） |
@@ -113,7 +113,7 @@ flowchart TD
 | `contracts/cloud-host.graphql` | 修改 | ① 新增 `enum HarnessConfigSource`；② 新增 `type CloudHostHarnessOption { harnessKey displayName source available }`；③ `CloudHostCapabilities` 的 `supportedHarnesses` 改为 `[String!]! @deprecated(reason: "use harnessOptions")`（返回小写 key），新增 `harnessOptions: [CloudHostHarnessOption!]!`；④ `CreateCloudHostInput` 新增 `harnessKeys: [String!]`，旧 `harnessTypes` 保留 `@deprecated` 并注明互斥；⑤ `CloudHost` 新增 `harnessKeys: [String!]!`，旧 `harnessTypes` 保留 deprecated 且仅投影内置 key；⑥ `CloudHostWorkloadItem` 新增 `displayName: String!`、`harnessKey: String`；⑦ 补错误码与可见性口径表。 | 提案 §3.4/§3.7/§3.8 |
 | `contracts/agent-session.graphql` | 修改 | 9 处 `AcpServerType` → `String`：`Session.acpServerType`、`AcpServerInfo.type`、`CreateSessionInput.acpServerType`（默认 `opencode` 保留）、`acpServerOptions.acpServerType`、`refreshAcpServerOptions.acpServerType`、`harnessLoginStatus.serverType`、`HandoffSessionInput.targetAcpServerType`、`listHistorySessions.acpServerType`、`importHistorySessions.acpServerType`；`enum AcpServerType` 保留 deprecated 定义并加注释「无字段引用，仅旧客户端 codegen 过渡」。 | 提案 §3.5；PR #788 P0-1 |
 | `contracts/cloud-controller-websocket.md` | 修改 | ① `POST /internal/containers`（purpose=harness）新增 `harnessSpecs`（引导快照）与一致性校验 `invalid harness spec`；② 新增 `harness:specs` / `harness:specs:result` 事件（全量替换、ack ≤10s、requestId 关联、`worker_unsupported` 短路）；③ 新增 `POST /internal/harness-specs/refresh`（agent-api 调用）与 `POST /internal/harness-registry/refresh`（admin-api 调用）契约；④ `acp:check` type 可为任意 harnessKey、单条探测 5s；⑤ 版本门禁与 `agentGearMinVersion` 计算。 | 提案 §3.6；PR #788 P0-2 |
-| `contracts/control-plane-mcp.md` | 修改 | 注记 `workload_list` / `workload_install` 继承 agent-api `cloudHostWorkloadService` 的可见性过滤与 `requireCloudHost`，不单独实现过滤；不可见统一 `Workload not found`。 | 提案 §3.7/§5.2.2 |
+| `contracts/agent-session-websocket.md` | 修改 | 注记 `workload_list` / `workload_install` 继承 agent-api `cloudHostWorkloadService` 的可见性过滤与 `requireCloudHost`，不单独实现过滤；不可见统一 `Workload not found`。 | 提案 §3.7/§5.2.2 |
 | `contracts/workflow.graphql`、`contracts/workgroup.graphql` | 零改动（核对） | 两处早已使用 `String` 表达 `acpServerType`，本次只需在契约测试中断言其与 `agent-session` 放宽后的口径一致，不做字段变更。 | 提案 §3.5 |
 
 **契约双写守卫（先红）**：每个 `contracts/*.graphql` 变更都必须在对应 `servers/*/src/graphql/schemas/*.test.ts` 增加 SDL 双写断言。最少覆盖：`CloudWorkload` 新字段与 deprecated `harnessType` 并存、`CreateCloudWorkloadInput.harnessKey` 可空、`CloudHostCapabilities.harnessOptions` 类型、`CreateCloudHostInput.harnessKeys` 与 `harnessTypes` 互斥注释、`Session.acpServerType` 为 `String!` 且 `enum AcpServerType` 仍存在。
@@ -485,7 +485,7 @@ flowchart LR
 - 技术方案：[[../proposals/20261212-feat-harness-workload-visibility.md]]
 - 产品方案：[[../../product/draft/20261212-harness-workload-visibility.md]]
 - API 集成测试 spec：[[20261212-feat-harness-workload-visibility-api-spec.md]]
-- 契约：`contracts/admin-cloud-workload.graphql`、`contracts/admin-harness.graphql`、`contracts/cloud-host.graphql`、`contracts/agent-session.graphql`、`contracts/cloud-controller-websocket.md`、`contracts/control-plane-mcp.md`
+- 契约：`contracts/admin-cloud-workload.graphql`、`contracts/admin-harness.graphql`、`contracts/cloud-host.graphql`、`contracts/agent-session.graphql`、`contracts/cloud-controller-websocket.md`、`contracts/agent-session-websocket.md`
 - 领域模型：[`40-云资源与Harness`](../../knowledges/domain/40-云资源与Harness/00-上下文概览.md)、[`50-会话与交互`](../../knowledges/domain/50-会话与交互/00-上下文概览.md)、[`01-通用语言-术语表`](../../knowledges/domain/01-通用语言-术语表.md)、[`02-上下文地图`](../../knowledges/domain/02-上下文地图.md)
 - 规范：[[../common-rules.md]]、[[../backend-rules.md]]、[[../frontend-rules.md]]、[[../ui-ux-standards.md]]、[[AGENTS.md]]
 - 来源 Issue：[Deliay/z-agent-gear#786](https://github.com/Deliay/z-agent-gear/issues/786)

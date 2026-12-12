@@ -98,6 +98,8 @@ export const cloudWorkloadTypeDefs = `#graphql
     acpCommand: String
     acpArgs: [String!]
     probeCommand: String
+    # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）
+    compactCommand: String
     visibility: CloudWorkloadVisibility
     visibleTenantIds: [ID!]
     # 不可改：workloadKind / harnessKey（不提供输入字段）

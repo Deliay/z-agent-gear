@@ -259,6 +259,58 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     }
   }, 30_000);
 
+  it('ADMIN-WL6: args/probe 越界逐字拒绝', async () => {
+    const longArgs = await create({
+      name: `args-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: `args_${suffix}`,
+      acpCommand: 'x',
+      acpArgs: Array.from({ length: 21 }, () => 'a'),
+    });
+    expect(longArgs.errors?.[0]?.message).toBe('invalid acp args');
+
+    const longProbe = await create({
+      name: `probe-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: `probe_${suffix}`,
+      acpCommand: 'x',
+      probeCommand: 'x'.repeat(513),
+    });
+    expect(longProbe.errors?.[0]?.message).toBe('invalid probe command');
+  }, 30_000);
+
+  it('ADMIN-WL8/VIS8: 类型与 key 不可变；列表含类型/可见性字段', async () => {
+    const key = `immutable_${suffix}`;
+    const created = await create({
+      name: `immutable-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: key,
+      acpCommand: 'x',
+    });
+    expect(created.errors).toBeUndefined();
+    const id = created.data!.adminCreateCloudWorkload.id;
+
+    const mutatedKind = await adminGql(
+      UPDATE,
+      { id, input: { workloadKind: 'STANDARD' } },
+      token,
+    );
+    expect(mutatedKind.errors?.[0]?.message).toContain('workloadKind');
+
+    const list = await adminGql<{ adminCloudWorkloads: WorkloadNode[] }>(LIST, undefined, token);
+    const item = list.data!.adminCloudWorkloads.find((entry) => entry.id === id);
+    expect(item).toMatchObject({
+      workloadKind: 'HARNESS',
+      harnessKey: key,
+      displayName: `immutable-${suffix}`,
+      visibility: 'PUBLIC',
+      visibleTenantIds: [],
+    });
+  }, 30_000);
+
   it('ADMIN-VIS5: 不存在的租户被拒绝且零修改', async () => {
     const res = await create({
       name: `vis-missing-${suffix}`,
@@ -360,5 +412,21 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
       token,
     );
     expect(commandChanged.errors?.[0]?.message).toBe('preset harness command is immutable');
+
+    const compactUpdated = await adminGql(
+      UPDATE,
+      { id: preset!.id, input: { compactCommand: '/preset-compact' } },
+      token,
+    );
+    expect(compactUpdated.errors).toBeUndefined();
+    const configs = await adminGql<{ adminHarnessConfigs: Array<{ harnessKey: string; compactCommand: string }> }>(
+      HARNESS_CONFIGS,
+      undefined,
+      token,
+    );
+    expect(
+      configs.data!.adminHarnessConfigs.find((item) => item.harnessKey === preset!.harnessKey)
+        ?.compactCommand,
+    ).toBe('/preset-compact');
   }, 30_000);
 });

@@ -1,7 +1,9 @@
 import { exec } from 'child_process';
 import { promisify } from 'util';
+import { logger as rootLogger } from '../observability/logger.js';
 
 const execAsync = promisify(exec);
+const specLogger = rootLogger.child({ component: 'acp-specs' });
 
 /** 单条 Harness 运行规格（cloud-controller `harness:specs` / `ZAG_HARNESS_SPECS`）。 */
 export interface HarnessSpec {
@@ -60,13 +62,20 @@ export function parseHarnessSpecsEnv(raw: unknown): HarnessSpec[] {
   try {
     parsed = JSON.parse(raw);
   } catch {
+    specLogger.warn({ event: 'harness_specs_env_invalid', reason: 'invalid_json' }, 'ignore invalid ZAG_HARNESS_SPECS');
     return [];
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) {
+    specLogger.warn({ event: 'harness_specs_env_invalid', reason: 'not_array' }, 'ignore invalid ZAG_HARNESS_SPECS');
+    return [];
+  }
   const byKey = new Map<string, HarnessSpec>();
   for (const item of parsed) {
     const spec = normalizeSpec(item);
-    if (!spec) return [];
+    if (!spec) {
+      specLogger.warn({ event: 'harness_specs_env_invalid', reason: 'invalid_item' }, 'ignore invalid ZAG_HARNESS_SPECS');
+      return [];
+    }
     byKey.set(spec.key, spec);
   }
   return [...byKey.values()];
@@ -132,14 +141,40 @@ export async function runProbeCommand(
   command: string,
   timeoutMs: number = HARNESS_PROBE_TIMEOUT_MS,
 ): Promise<string | null> {
+  const result = await runProbeCommandDetailed(command, timeoutMs);
+  return result.ok ? result.stdout : null;
+}
+
+export interface ProbeCommandResult {
+  ok: boolean;
+  stdout: string | null;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+/**
+ * 探测命令详细结果（供 detector 记录超时与耗时；不返回/打印命令原文）。
+ * 超时判定：exec 被 kill 或 signal 非空；命令不存在等失败 `timedOut=false`。
+ */
+export async function runProbeCommandDetailed(
+  command: string,
+  timeoutMs: number = HARNESS_PROBE_TIMEOUT_MS,
+): Promise<ProbeCommandResult> {
+  const startedAt = Date.now();
   try {
     const { stdout } = await execAsync(command, {
       timeout: timeoutMs,
       killSignal: 'SIGKILL',
       maxBuffer: 1024 * 1024,
     });
-    return String(stdout);
-  } catch {
-    return null;
+    return { ok: true, stdout: String(stdout), timedOut: false, durationMs: Date.now() - startedAt };
+  } catch (err) {
+    const error = err as { killed?: boolean; signal?: string | null };
+    return {
+      ok: false,
+      stdout: null,
+      timedOut: error.killed === true || Boolean(error.signal),
+      durationMs: Date.now() - startedAt,
+    };
   }
 }

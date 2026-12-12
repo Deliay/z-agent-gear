@@ -203,18 +203,18 @@ pnpm --dir tests/api test
 | AGENT-SESSION2 | 格式非法 | `acpServerType:'My_Agent'` | `invalid harness key: My_Agent`；零会话 |
 | AGENT-SESSION3 | 未安装 key | `acpServerType:'not_installed'`（合法格式） | `unsupported harness type: not_installed`；零会话 |
 | AGENT-SESSION4 | 隐藏但已安装 | 隐藏 `my_agent` 后在已安装云电脑创建会话 | 成功（会话层不叠加可见性，D19）；不被拒绝 |
-| AGENT-SESSION5 | 接力目标校验 | `handoffSession({targetAcpServerType:'my_agent'})` 到已安装目标 | 成功；跨 Harness 缺省 Mode/Model 归一 null 的既有语义不变；未安装/格式非法按 SESSION2/3 文案拒绝 |
+| AGENT-SESSION5 | 接力目标校验 | `handoffSession({targetAcpServerType:'my_agent'})` 到已安装目标 | 成功；跨 Harness 缺省 Mode/Model 归一 null 的既有语义不变；key 格式非法 → `invalid harness key: <key>`；目标未安装/不可用 → `HANDOFF_TARGET_UNAVAILABLE` |
 | AGENT-SESSION6 | 历史/导入 | `listHistorySessions` / `importHistorySessions` 传自定义 key | GraphQL 不再因枚举拒绝；返回空/导入结果符合控制器能力 |
 
 ### 4.9 cloud-controller：内部容器协议（CC-HS）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| CC-HS1 | 合法 specs | `POST /internal/containers` purpose=harness，`harnessTypes:['my_agent']`，`harnessSpecs:[{key:'my_agent',displayName:'My Agent',command:'my-agent',args:['--acp'],probeCommand:'my-agent --version'}]` | 200；响应 `harnessTypes=['my_agent']`；容器 env `ZAG_HARNESS_TYPES='my_agent'`、`ZAG_HARNESS_SPECS` 为 JSON 数组；不落库 specs |
+| CC-HS1 | 合法 specs | `POST /internal/containers` purpose=harness，`harnessTypes:['my_agent']`，`harnessSpecs:[{key:'my_agent',displayName:'My Agent',command:'my-agent',args:['--acp'],probeCommand:'my-agent --version'}]` | 201；响应 `harnessTypes=['my_agent']`；容器 env `ZAG_HARNESS_TYPES='my_agent'`、`ZAG_HARNESS_SPECS` 为 JSON 数组；不落库 specs |
 | CC-HS2 | 集合不一致 | `harnessTypes:['a','b']`、specs 仅 a | 400 `INVALID_HARNESS` / `invalid harness spec`；不创建 Job |
 | CC-HS3 | 非法 spec 字段 | key 格式错/command 空/args 21 项/probe 513 字符 | 400；不创建 Job |
-| CC-HS4 | 旧载荷兼容 | 不带 `harnessSpecs`（旧 agent-api） | 200；容器 env 仅 `ZAG_HARNESS_TYPES`；不报错 |
-| CC-HS5 | 白名单移除 | `harnessTypes:['custom_key']` 且 DB 存在对应 harness 行 | 200（不再 400）；镜像缺失时仍 200（降级格式校验 + warn） |
+| CC-HS4 | 旧载荷兼容 | 仅内置 key 时可不带 `harnessSpecs`（旧 agent-api） | 201；容器 env 仅 `ZAG_HARNESS_TYPES`；不报错 |
+| CC-HS5 | 自定义 key 规格校验 | `harnessTypes:['custom_key']` 且 DB 存在对应 harness 行 | 缺 `harnessSpecs` → 400 `INVALID_HARNESS`；携带一致 `harnessSpecs` → 201；镜像不可用/查询失败时降级格式校验 + warn |
 | CC-HS6 | register 后下发 | fake worker 2.30.0 register | 收到 `harness:specs`，payload 全量 `harnessTypes` + specs；worker 回 ack 后服务端 settle；ack ≤10s |
 | CC-HS7 | 运行期补装下发（异步回执） | 已 online 容器提交安装 `my_agent`（HTTP 立即返回 batchId）；fake worker 执行脚本并回 `workload:result` success | 先断言 `cloudcontainers.harnessTypes` 追加 `my_agent`（由 `workload-dispatcher.appendInstalledWorkload` 在回执时 `$addToSet`，非 HTTP 路由层）；随后收到全量 `harness:specs`（含 `my_agent`）；无重建容器 |
 | CC-HS7b | dispatcher key 优先级 | 构造 workload 文档同时含 `harnessKey:'my_agent'` 与 legacy `harnessType:'opencode'`（以及仅 `harnessType` 的历史行） | 成功回执后 `harnessTypes` 追加 `my_agent`（`harnessKey` 优先）；仅 `harnessType` 的历史行回退追加 `opencode`；回调触发一次且失败仅 warn 不阻断 `installedWorkloads` 写入 |

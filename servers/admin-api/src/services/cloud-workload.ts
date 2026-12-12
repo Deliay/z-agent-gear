@@ -711,6 +711,11 @@ export class CloudWorkloadService {
       assertPresetHarnessCommandImmutable(Boolean(current.isPreset), current, input);
     }
 
+    const compactCommand =
+      input.compactCommand === undefined || input.compactCommand === null
+        ? null
+        : validateCompactCommand(input.compactCommand);
+
     const name = input.name === undefined ? (current.name as string) : (input.name ?? '').trim();
     assertName(name);
     const initScript =
@@ -782,6 +787,11 @@ export class CloudWorkloadService {
       { returnDocument: 'after', lean: true },
     );
     if (!doc) return null;
+    if (compactCommand) {
+      if (!currentKey) throw new Error('invalid harness key');
+      // 上下文压缩指令独立存储于 harnessconfigs；内置/自定义同口径。
+      await harnessConfigService.upsertConfig(currentKey, compactCommand);
+    }
     return this.mapWorkload(doc as unknown as Record<string, unknown>);
   }
 
