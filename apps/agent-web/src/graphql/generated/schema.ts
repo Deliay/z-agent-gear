@@ -3090,7 +3090,7 @@ export type Query = {
   valutEntries: Array<ValutNamespaceGroup>;
   valutManualOptions: Array<ValutEntry>;
   workflowInstance?: Maybe<WorkflowInstance>;
-  workflowInstances: Array<WorkflowInstance>;
+  workflowInstances: WorkflowInstanceConnection;
   workflowTemplate?: Maybe<WorkflowTemplate>;
   workflowTemplates: Array<WorkflowTemplate>;
   workgroup?: Maybe<Workgroup>;
@@ -3431,8 +3431,10 @@ export type QueryWorkflowInstanceArgs = {
 
 
 export type QueryWorkflowInstancesArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
   archived?: InputMaybe<Scalars['Boolean']['input']>;
   controllerId?: InputMaybe<Scalars['ID']['input']>;
+  first?: InputMaybe<Scalars['Int']['input']>;
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
@@ -4213,6 +4215,13 @@ export type WorkflowInstance = {
   workspaceId: Scalars['ID']['output'];
 };
 
+export type WorkflowInstanceConnection = {
+  __typename?: 'WorkflowInstanceConnection';
+  hasNextPage: Scalars['Boolean']['output'];
+  items: Array<WorkflowInstance>;
+  nextCursor?: Maybe<Scalars['String']['output']>;
+};
+
 export type WorkflowInstanceUnavailableReason =
   | 'CONTROLLER_DELETED'
   | 'CONTROLLER_OFFLINE';
@@ -4245,6 +4254,7 @@ export type WorkflowNode = {
   stage: Scalars['String']['output'];
   startedAt?: Maybe<Scalars['String']['output']>;
   status: WorkflowNodeStatus;
+  tokenUsage?: Maybe<Scalars['Int']['output']>;
   type: WorkflowNodeType;
 };
 

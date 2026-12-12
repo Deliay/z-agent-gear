@@ -42,6 +42,7 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string }): WorkflowNo
     nextRetryAt: null,
     rejectInfo: null,
     failInfo: null,
+    tokenUsage: null,
     ...overrides,
   }
 }
@@ -260,6 +261,20 @@ describe('卡片视图模型（T-GC-U16）', () => {
     expect(view.nodes[0].data).not.toHaveProperty('durationText')
     expect(view.nodes[0].data).not.toHaveProperty('tokenText')
     expect(MAX_NODE_RESOURCES).toBe(2)
+  })
+
+  it('T-WCLP-CARD4 tokenUsage 透传，变化时使卡片数据失效以触发轮询更新', () => {
+    const before = buildGraphViewModel(
+      instance([node({ id: 'a', type: 'AI', status: 'DONE', tokenUsage: 100 })]),
+    )
+    expect(before.nodes[0].data.tokenUsage).toBe(100)
+
+    const after = buildGraphViewModel(
+      instance([node({ id: 'a', type: 'AI', status: 'DONE', tokenUsage: 200 })]),
+      { previousNodes: before.nodes },
+    )
+    expect(after.nodes[0].data.tokenUsage).toBe(200)
+    expect(after.nodes[0].data).not.toBe(before.nodes[0].data)
   })
 
   it('模型名按节点自身 Harness 解析，缺失回退 modelId', () => {

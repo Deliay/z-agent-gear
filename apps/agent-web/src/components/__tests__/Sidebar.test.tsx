@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import Sidebar from '../Sidebar';
 import { logger } from '../../lib/logger';
 import type { CloudHostData, HomeOverviewData, HomeOverviewControllerData, HomeOverviewWorkspaceData, SessionData } from '../../graphql/types';
@@ -200,13 +200,27 @@ function makeCloudHost(overrides: Partial<CloudHostData> = {}): CloudHostData {
 /** 归档按需查询数据（展开「已归档」时才由 useQuery 返回） */
 let archivedWorkflowFixtures: WorkflowInstanceSummaryData[] = [];
 let archivedSessionFixtures: SessionData[] = [];
+const archivedFetchMore = vi.fn();
+/** 连接对象保持同一引用，避免测试 mock 每次渲染新建对象导致分页状态被重置 */
+let archivedWorkflowConnection: {
+  items: WorkflowInstanceSummaryData[];
+  nextCursor: string | null;
+  hasNextPage: boolean;
+} = { items: [], nextCursor: null, hasNextPage: false };
 
 function mockArchived(options: {
   workflows?: WorkflowInstanceSummaryData[];
   sessions?: SessionData[];
+  nextCursor?: string | null;
+  hasNextPage?: boolean;
 } = {}) {
   archivedWorkflowFixtures = options.workflows ?? [];
   archivedSessionFixtures = options.sessions ?? [];
+  archivedWorkflowConnection = {
+    items: archivedWorkflowFixtures,
+    nextCursor: options.nextCursor ?? null,
+    hasNextPage: options.hasNextPage ?? false,
+  };
 }
 
 /** 默认空数据；测试通过 mockHome 覆盖 */
@@ -234,9 +248,10 @@ function mockCapabilities(enabled = true, supportedHarnesses: CloudHostData['har
     const operationName = query?.definitions?.[0]?.name?.value;
     if (operationName === 'GetWorkflowInstances') {
       return {
-        data: { workflowInstances: archivedWorkflowFixtures },
+        data: { workflowInstances: archivedWorkflowConnection },
         loading: false,
         error: undefined,
+        fetchMore: archivedFetchMore,
         refetch: vi.fn(),
       };
     }
@@ -510,6 +525,74 @@ describe('Sidebar 集成测试', () => {
       expect(screen.getByTestId('context-panel-count')).toHaveTextContent('0');
       const archiveGroup = screen.getByRole('button', { name: '已归档' });
       expect(archiveGroup).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('T-WCLP-ARCH1 首次展开按 first:20 取一页，有更多时展示加载更多', () => {
+      mockArchived({
+        workflows: [makeInstance({ id: 'inst-archived', name: '已归档实例', archived: true })],
+        nextCursor: 'cursor-1',
+        hasNextPage: true,
+      });
+
+      renderSidebar({ activeDomain: 'workflows' });
+      fireEvent.click(screen.getByRole('button', { name: '已归档' }));
+
+      expect(screen.getByText('已归档实例')).toBeInTheDocument();
+      expect(screen.getByTestId('sidebar-archived-load-more')).toBeInTheDocument();
+    });
+
+    it('T-WCLP-ARCH2 加载更多追加去重，收起再展开不重复堆叠', async () => {
+      mockArchived({
+        workflows: [makeInstance({ id: 'inst-archived-1', name: '归档实例一', archived: true })],
+        nextCursor: 'cursor-1',
+        hasNextPage: true,
+      });
+      archivedFetchMore.mockResolvedValue({
+        data: {
+          workflowInstances: {
+            items: [
+              makeInstance({ id: 'inst-archived-1', name: '归档实例一', archived: true }),
+              makeInstance({ id: 'inst-archived-2', name: '归档实例二', archived: true }),
+            ],
+            nextCursor: null,
+            hasNextPage: false,
+          },
+        },
+      });
+
+      renderSidebar({ activeDomain: 'workflows' });
+      const archiveButton = screen.getByRole('button', { name: '已归档' });
+      fireEvent.click(archiveButton);
+      fireEvent.click(screen.getByTestId('sidebar-archived-load-more'));
+
+      await waitFor(() => expect(screen.getByText('归档实例二')).toBeInTheDocument());
+      expect(screen.getAllByText('归档实例一')).toHaveLength(1);
+      expect(archivedFetchMore).toHaveBeenCalledWith({
+        variables: { archived: true, first: 20, after: 'cursor-1' },
+      });
+
+      fireEvent.click(archiveButton);
+      fireEvent.click(archiveButton);
+      expect(screen.getAllByText('归档实例一')).toHaveLength(1);
+    });
+
+    it('T-WCLP-ARCH3 加载更多失败保留已加载归档项并提示重试', async () => {
+      mockArchived({
+        workflows: [makeInstance({ id: 'inst-archived', name: '已归档实例', archived: true })],
+        nextCursor: 'cursor-1',
+        hasNextPage: true,
+      });
+      archivedFetchMore.mockRejectedValue(new Error('boom'));
+
+      renderSidebar({ activeDomain: 'workflows' });
+      fireEvent.click(screen.getByRole('button', { name: '已归档' }));
+      fireEvent.click(screen.getByTestId('sidebar-archived-load-more'));
+
+      await waitFor(() =>
+        expect(screen.getByTestId('sidebar-archived-load-more-error')).toHaveTextContent('加载更多失败'),
+      );
+      expect(screen.getByText('已归档实例')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '重试加载更多' })).toBeInTheDocument();
     });
   });
 

@@ -75,6 +75,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
       {
         id: 'n-ai-2',
@@ -100,6 +101,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
       {
         id: 'n-ai-done',
@@ -125,6 +127,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
       {
         id: 'n-human',
@@ -150,6 +153,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
     ],
     blackboard: [],

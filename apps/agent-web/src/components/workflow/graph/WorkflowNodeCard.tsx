@@ -82,12 +82,10 @@ function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
     return () => clearInterval(timer)
   }, [isAiRunning, data.status, data.startedAt])
   const duration = nodeDurationText(data.status, data.startedAt, new Date(now))
-  // 首屏即为 DONE 的 AI 节点：短连一次拉 history 补 token；运行中完成的节点沿用已捕获用量
-  const [doneOnMount] = useState(() => data.type === 'AI' && data.status === 'DONE')
-  const { activity, tokenUsage } = useNodeSessionActivity({
+  // 已完成节点只读取实例详情摘要（不建连）；运行中节点才建立实时连接
+  const { activity, tokenUsage: liveTokenUsage } = useNodeSessionActivity({
     sessionId: data.sessionId,
     active: isAiRunning,
-    snapshot: doneOnMount && data.status === 'DONE',
   })
   const activityLabel = liveActivityLabel(activity)
 
@@ -95,10 +93,12 @@ function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
     data.type === 'AI'
       ? [data.harness, data.model].filter((value): value is string => Boolean(value)).join(' · ')
       : data.stage
-  const tokenText =
-    data.type === 'AI' && data.status === 'DONE' && tokenUsage != null
-      ? `${tokenUsage} tokens`
-      : null
+  // Token 口径：DONE 用详情摘要优先、已捕获值兜底；运行中/其他沿用实时捕获值
+  const tokenUsage =
+    data.type === 'AI' && data.status === 'DONE'
+      ? (data.tokenUsage ?? liveTokenUsage)
+      : liveTokenUsage
+  const tokenText = tokenUsage != null ? `${tokenUsage} tokens` : null
   const rightValue = duration ?? tokenText ?? startedTime
   const hasMetaRow = Boolean(metaLeft) || rightValue != null
 
