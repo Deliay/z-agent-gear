@@ -81,6 +81,7 @@ import { McpServer } from '../../models/mcp-server.js';
 import { scheduleInterruptionRetry } from './interrupt-retry.js';
 import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
 import { RESUME_CONTINUE_PROMPT } from './prompts.js';
+import { workflowStageBranchSuffix } from './worktree-utils.js';
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -292,17 +293,18 @@ describe('WorkflowOrchestrator', () => {
     );
   });
 
-  it('O4: 阶段 worktree 后缀为 <instance-slug>/<stage-slug>，同阶段节点复用', async () => {
+  it('O4: 阶段 worktree 后缀为 <instance-slug>-<id>/<stage-slug>-<hash>，同阶段节点复用', async () => {
     const instance = makeInstance([
       makeNode(),
       makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'READY', dependsOn: ['n1'] }),
       makeNode({ nodeId: 'n3', nodeKey: 'impl', type: 'AI', name: '代码实现', stage: 'impl', status: 'READY', dependsOn: ['n2'] }),
     ]);
+    const designSuffix = workflowStageBranchSuffix('inst-1', 'demo-instance', 'design');
 
     await workflowOrchestrator.startNodeSession(instance, instance.nodes[1]);
     expect(sessionService.create).toHaveBeenCalledWith(
       'user-1',
-      expect.objectContaining({ enableWorktree: true, worktreeBranchSuffix: 'demo-instance/design' }),
+      expect.objectContaining({ enableWorktree: true, worktreeBranchSuffix: designSuffix }),
     );
 
     // 同阶段（design）另一节点复用同一后缀
@@ -311,8 +313,33 @@ describe('WorkflowOrchestrator', () => {
     });
     await workflowOrchestrator.startNodeSession(instance, sameStageNode);
     expect(vi.mocked(sessionService.create).mock.calls[1][1]).toMatchObject({
-      worktreeBranchSuffix: 'demo-instance/design',
+      worktreeBranchSuffix: designSuffix,
     });
+  });
+
+  it('O4c: 中文阶段名与同名实例生成互不碰撞的分支后缀', async () => {
+    const instance = makeInstance([
+      makeNode(),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: '需求', status: 'READY', dependsOn: ['n1'] }),
+    ]);
+    const requirementSuffix = workflowStageBranchSuffix('inst-1', 'demo-instance', '需求');
+    const devSuffix = workflowStageBranchSuffix('inst-1', 'demo-instance', '开发');
+    expect(requirementSuffix).not.toEqual(devSuffix);
+
+    await workflowOrchestrator.startNodeSession(instance, instance.nodes[1]);
+    expect(vi.mocked(sessionService.create).mock.calls[0][1]).toMatchObject({
+      worktreeBranchSuffix: requirementSuffix,
+    });
+
+    // 同名实例（不同 ID）同阶段也不碰撞
+    const other = makeInstance([
+      makeNode(),
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: '需求', status: 'READY', dependsOn: ['n1'] }),
+    ]);
+    (other as unknown as { _id: { toString(): string } })._id = oid('inst-2');
+    await workflowOrchestrator.startNodeSession(other, other.nodes[1]);
+    const otherSuffix = vi.mocked(sessionService.create).mock.calls[1][1] as { worktreeBranchSuffix: string };
+    expect(otherSuffix.worktreeBranchSuffix).not.toEqual(requirementSuffix);
   });
 
   it('O4b: requiresWorktree=false 的节点不启用 worktree', async () => {
@@ -1405,5 +1432,33 @@ describe('WorkflowOrchestrator 会话行为分流（T-ORC）', () => {
     vi.mocked(consumeCompactInFlight).mockReturnValueOnce(false);
     await workflowOrchestrator.handleSessionIdled('sess-3');
     expect(scheduleInterruptionRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WorkflowOrchestrator.closeOrphanedSessions（转移失败清理孤儿会话）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(sessionService.close).mockResolvedValue(true);
+  });
+
+  it('逐个 best-effort 关闭；单个失败只告警不影响其余', async () => {
+    vi.mocked(sessionService.close)
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValueOnce(true);
+    const instance = makeInstance([]);
+
+    const orchestrator = workflowOrchestrator as unknown as {
+      closeOrphanedSessions(instance: WorkflowInstanceDoc, sessionIds: string[]): Promise<void>;
+    };
+    await orchestrator.closeOrphanedSessions(instance, ['sess-a', 'sess-b']);
+
+    expect(sessionService.close).toHaveBeenNthCalledWith(1, 'sess-a', 'user-1', {
+      suppressFallback: true,
+      reason: 'workflow_transition_rolled_back',
+    });
+    expect(sessionService.close).toHaveBeenNthCalledWith(2, 'sess-b', 'user-1', {
+      suppressFallback: true,
+      reason: 'workflow_transition_rolled_back',
+    });
   });
 });

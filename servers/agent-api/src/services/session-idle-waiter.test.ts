@@ -136,4 +136,16 @@ describe('armSessionIdleWaiter', () => {
     await flush();
     expect(settled).toBe(false);
   });
+
+  it('T-IDLE8: 同会话重复布防：旧 waiter 被 settle(false)，不永久挂起', async () => {
+    const first = armSessionIdleWaiter('sess-1', 60_000);
+    const second = armSessionIdleWaiter('sess-1', 60_000);
+
+    await expect(first.promise).resolves.toBe(false);
+
+    // 新 waiter 仍可正常判定成功
+    emit({ sessionId: 'sess-1', status: 'idling' });
+    await flush();
+    await expect(second.promise).resolves.toBe(true);
+  });
 });

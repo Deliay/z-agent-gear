@@ -1127,3 +1127,102 @@ describe('WorkflowEngine retry transitions', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 落库原子性与孤儿会话回收（#773 / 工作流耐用性）
+// ---------------------------------------------------------------------------
+
+describe('WorkflowEngine 落库原子性与孤儿会话', () => {
+  const atomicHooks = {
+    onNodeStart: vi.fn(),
+    onNodeDone: vi.fn(),
+    onNodeSessionOrphaned: vi.fn(),
+    onNodesTransitioned: vi.fn(),
+    onWorkflowFinished: vi.fn(),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    atomicHooks.onNodeSessionOrphaned.mockResolvedValue(undefined);
+    workflowEngine.registerHooks(atomicHooks);
+  });
+
+  it('E-ATOM1: onNodeDone 抛错不阻断完成落库，finishedAt 已随转移持久化', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', name: '需求', status: 'RUNNING' }),
+    ]);
+    loadInstance(instance);
+    atomicHooks.onNodeDone.mockRejectedValueOnce(new Error('close session failed'));
+
+    await expect(workflowEngine.transition('inst-1', 'n1', 'complete')).resolves.toMatchObject({
+      nodeId: 'n1',
+      status: 'DONE',
+    });
+
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.finishedAt).toBeInstanceOf(Date);
+    expect(instance.save).toHaveBeenCalled();
+    expect(atomicHooks.onNodesTransitioned).toHaveBeenCalledTimes(1);
+    expect(atomicHooks.onWorkflowFinished).toHaveBeenCalledTimes(1);
+  });
+
+  it('E-ATOM2: reject 的打回记录不再单独 save（单次落库）', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', name: '需求', status: 'DONE' }),
+      makeNode({ nodeId: 'n2', nodeKey: 'n2', name: '评审', status: 'RUNNING', dependsOn: ['n1'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'n2', 'reject', { reason: '不合格', fromNodeId: 'n2' });
+
+    expect([...instance.blackboard.keys()].some((k) => k.startsWith('打回-n2-'))).toBe(true);
+    expect(instance.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('E-ATOM3: completeRework 的旧产物清理不再逐 key save（单轮仅引擎落库）', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', name: '需求', status: 'REWORK' }),
+    ]);
+    instance.blackboard.set('n1-需求-产物-输入', '旧产物A');
+    instance.blackboard.set('n1-需求-产物-补充', '旧产物B');
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'n1', 'completeRework', {
+      artifacts: [{ title: '输入', value: '新产物' }],
+    });
+
+    expect(instance.blackboardTrash.has('n1-需求-产物-输入')).toBe(true);
+    expect(instance.blackboardTrash.has('n1-需求-产物-补充')).toBe(true);
+    // 引擎中间落库 + 最终落库各一次，旧实现会额外按产物 key 逐次 save
+    expect(instance.save.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(instance.blackboard.get('n1-需求-产物-输入')).toBe('新产物');
+  });
+
+  it('E-ATOM4: save 前抛错时 best-effort 关闭本次新建会话（不误伤既有会话）', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n1', nodeKey: 'n1', name: '需求', status: 'DONE' }),
+      makeNode({
+        nodeId: 'n2',
+        nodeKey: 'n2',
+        type: 'AI',
+        name: '技术方案',
+        status: 'READY',
+        dependsOn: ['n1'],
+        sessionId: 'sess-old',
+      }),
+    ]);
+    loadInstance(instance);
+    atomicHooks.onNodeStart.mockImplementationOnce(async (_i, node: WorkflowNodeDoc) => {
+      node.sessionId = 'sess-new';
+    });
+    instance.save.mockRejectedValueOnce(new Error('mongo down'));
+    // 清理复核：DB 中只有既有会话（新建会话未落库）
+    vi.mocked(WorkflowInstance.findById).mockResolvedValueOnce(instance as never).mockResolvedValueOnce({
+      lean: async () => ({ nodes: [{ nodeId: 'n2', sessionId: 'sess-old' }] }),
+    } as never);
+
+    await expect(workflowEngine.transition('inst-1', 'n2', 'start')).rejects.toThrow('mongo down');
+
+    expect(atomicHooks.onNodeSessionOrphaned).toHaveBeenCalledWith(instance, ['sess-new']);
+  });
+});
