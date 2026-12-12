@@ -425,6 +425,64 @@ describe('WorkflowEngine.transition', () => {
     expect(instance.blackboard.size).toBe(0);
   });
 
+  it('E27: 返工故障恢复穿透 FLAG：A→FLAG→B 中 resumeFailed 回到 REWORK 并可闭环', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'FAILED', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: '里程碑', status: 'INITIALIZING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['f'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'resumeFailed', {});
+
+    // 直接下游只有 FLAG（INITIALIZING），必须穿透才能发现 B=REJECT
+    expect(instance.nodes[0].status).toBe('REWORK');
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+    expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[2]);
+  });
+
+  it('E28: 返工故障恢复穿透 FLAG：restart 同样回到 REWORK 并可闭环', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', type: 'AI', name: 'A', status: 'FAILED', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: '里程碑', status: 'INITIALIZING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['f'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'restart', {});
+
+    expect(instance.nodes[0].status).toBe('REWORK');
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], {});
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+  });
+
+  it('E29: 返工故障恢复穿透多级 FLAG：A→F1→F2→B 仍能识别 B=REJECT', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'FAILED', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f1', nodeKey: 'f1', type: 'FLAG', name: '里程碑1', status: 'INITIALIZING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'f2', nodeKey: 'f2', type: 'FLAG', name: '里程碑2', status: 'INITIALIZING', dependsOn: ['f1'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['f2'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'resumeFailed', {});
+    expect(instance.nodes[0].status).toBe('REWORK');
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('DONE');
+    expect(instance.nodes[3].status).toBe('RUNNING');
+  });
+
   it('E10: 多上游汇合：部分上游 DONE 时不 RUNNING，全部 DONE 才 READY→RUNNING', async () => {
     const instance = makeInstance([
       makeNode({ nodeId: 'n1', nodeKey: 'n1', name: '需求', status: 'DONE' }),

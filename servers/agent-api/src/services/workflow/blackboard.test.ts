@@ -144,6 +144,56 @@ describe('BlackboardService', () => {
     expect([...instance.blackboardTrash.keys()]).toEqual([storedKey]);
   });
 
+  it('B10: 逻辑 key `a.b` 与 `a%2Eb` 共存时各自读写，removeKey 不误删', async () => {
+    await setValue(instance, 'a.b', 'DOT');
+    await setValue(instance, 'a%2Eb', 'PERCENT');
+
+    expect(getValue(instance, 'a.b')).toBe('DOT');
+    expect(getValue(instance, 'a%2Eb')).toBe('PERCENT');
+    expect(listKeys(instance).sort()).toEqual(['a%2Eb', 'a.b'].sort());
+
+    await removeKey(instance, 'a%2Eb');
+
+    // 只删除 a%2Eb 对应的编码项；a.b 的存储项保留
+    expect(getValue(instance, 'a.b')).toBe('DOT');
+    expect(instance.blackboard.has('a%252Eb')).toBe(false);
+    expect(instance.blackboard.has('a%2Eb')).toBe(true);
+    expect(instance.blackboardTrash.get('a%252Eb')).toBe('PERCENT');
+  });
+
+  it('B11: 历史未编码含 `%` 的产物 key 仍能被 getArtifactKeys 命中并可读删', async () => {
+    const nodeName = '进度100%';
+    const historicalKey = artifactKey('n1', nodeName, 'x');
+    // 模拟升级前落库的未编码原文
+    instance.blackboard.set(historicalKey, '历史值');
+    const newKey = artifactKey('n1', nodeName, 'y');
+    await setValue(instance, newKey, '新值');
+
+    expect(getArtifactKeys(instance, 'n1', nodeName).sort()).toEqual([historicalKey, newKey].sort());
+    expect(getValue(instance, historicalKey)).toBe('历史值');
+    expect(getValue(instance, newKey)).toBe('新值');
+
+    await removeKey(instance, historicalKey);
+    expect(instance.blackboard.has(historicalKey)).toBe(false);
+    expect(instance.blackboardTrash.get(historicalKey)).toBe('历史值');
+    expect(getValue(instance, newKey)).toBe('新值');
+  });
+
+  it('B12: 同一逻辑 key 的新编码与历史原文共存时去重，编码版本优先', async () => {
+    const nodeName = '进度100%';
+    const logicalKey = artifactKey('n1', nodeName, 'z');
+    instance.blackboard.set(logicalKey, '历史值');
+    await setValue(instance, logicalKey, '新值');
+
+    expect(getArtifactKeys(instance, 'n1', nodeName)).toEqual([logicalKey]);
+    expect(getValue(instance, logicalKey)).toBe('新值');
+
+    await removeKey(instance, logicalKey);
+    expect(instance.blackboard.has(encodeBlackboardKey(logicalKey))).toBe(false);
+    // 历史原文仍保留，不被编码版本的删除动作误删
+    expect(instance.blackboard.has(logicalKey)).toBe(true);
+  });
+
   it('B7: 产物标题含 `v1.0.2` / `$ref` 时仍可正常写入与复用', async () => {
     const nodeName = '设计';
     await setValue(instance, artifactKey('n1', nodeName, 'v1.0.2'), '版本产物');

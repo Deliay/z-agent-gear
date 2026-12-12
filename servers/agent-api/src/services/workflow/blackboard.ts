@@ -57,15 +57,18 @@ export function artifactKey(nodeId: string, nodeName: string, title: string): st
 
 /**
  * 兼容「逻辑 key」与「已编码存储 key」两种入参：
- * 优先命中原始 key（历史数据 / 内部直接读取），否则按逻辑 key 编码后查找。
+ * 优先按逻辑 key 编码后查找，未命中再回退原始 key（历史未编码数据 / 直接传存储 key）。
+ * 顺序不可颠倒：逻辑 key `a%2Eb` 编码为 `a%252Eb`，若先查原文会命中逻辑 key `a.b`
+ * 的存储项 `a%2Eb`，导致读写串数据。
  */
-function resolveStoredKey(instance: BlackboardInstance, key: string): string {
-  if (instance.blackboard.has(key) || instance.blackboardTrash.has(key)) return key;
-  return encodeBlackboardKey(key);
+function resolveStoredKey(map: Map<string, string>, key: string): string {
+  const encoded = encodeBlackboardKey(key);
+  if (map.has(encoded)) return encoded;
+  return key;
 }
 
 export function getValue(instance: BlackboardInstance, key: string): string | null {
-  return instance.blackboard.get(resolveStoredKey(instance, key)) ?? null;
+  return instance.blackboard.get(resolveStoredKey(instance.blackboard, key)) ?? null;
 }
 
 /**
@@ -86,7 +89,7 @@ export async function setValue(instance: BlackboardInstance, key: string, value:
 
 /** 移除 key：entry 从黑板挪入垃圾桶，并更新时间 */
 export async function removeKey(instance: BlackboardInstance, key: string): Promise<void> {
-  const storedKey = resolveStoredKey(instance, key);
+  const storedKey = resolveStoredKey(instance.blackboard, key);
   if (!instance.blackboard.has(storedKey)) {
     throw new Error(`黑板中不存在 key「${key}」`);
   }
@@ -102,12 +105,35 @@ export function listKeys(instance: BlackboardInstance): string[] {
   return [...instance.blackboard.keys()].map((key) => decodeBlackboardKey(key));
 }
 
-/** 产物 key 前缀匹配：`{nodeId}-{nodeName}-产物`，仅返回当前黑板中该节点的产物 keys（逻辑 key） */
+/**
+ * 产物 key 前缀匹配：`{nodeId}-{nodeName}-产物`，仅返回当前黑板中该节点的产物 keys（逻辑 key）。
+ *
+ * 同时兼容两种存储形态：
+ * - 新数据：落库 key 为编码后格式（含 `%` 也会变成 `%25`）→ 按编码前缀命中后解码；
+ * - 历史数据：升级前落库的未编码原文（如节点名含 `%`）→ 按逻辑前缀原文命中。
+ * 两种格式共存时按逻辑 key 去重，避免同一产物重复进入提示词或重复清理。
+ */
 export function getArtifactKeys(instance: BlackboardInstance, nodeId: string, nodeName: string): string[] {
-  const prefix = encodeBlackboardKey(`${nodeId}-${nodeName}${ARTIFACT_MARKER}`);
-  return [...instance.blackboard.keys()]
-    .filter((key) => key.startsWith(prefix))
-    .map((key) => decodeBlackboardKey(key));
+  const logicalPrefix = `${nodeId}-${nodeName}${ARTIFACT_MARKER}`;
+  const storedPrefix = encodeBlackboardKey(logicalPrefix);
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const key of instance.blackboard.keys()) {
+    let logicalKey: string;
+    if (key.startsWith(storedPrefix)) {
+      // 新编码格式（含无需编码的普通 key）：编码前缀命中后解码为逻辑 key
+      logicalKey = decodeBlackboardKey(key);
+    } else if (key.startsWith(logicalPrefix)) {
+      // 历史未编码原文（如节点名含 `%`）：物理 key 即逻辑 key
+      logicalKey = key;
+    } else {
+      continue;
+    }
+    if (seen.has(logicalKey)) continue;
+    seen.add(logicalKey);
+    keys.push(logicalKey);
+  }
+  return keys;
 }
 
 /**

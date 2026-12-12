@@ -534,11 +534,29 @@ class WorkflowEngine {
 
   /**
    * 故障恢复（restart / resumeFailed）后的运行状态：
-   * 存在 REJECT 下游说明节点处于返工周期，必须回到 REWORK 才能通过 completeRework 闭环；
-   * 否则维持既有行为回到 RUNNING。
+   * 直接或穿透 FLAG 后存在 REJECT 下游说明节点处于返工周期，必须回到 REWORK 才能通过
+   * completeRework 闭环；否则维持既有行为回到 RUNNING。
+   * 与 collectReworkTargets 的向上穿透对称：A→FLAG→B 中 B 打回后，A 的直接下游只有 FLAG，
+   * 必须继续穿透 FLAG 才能发现 B=REJECT（多级 FLAG 链同样生效）。
    */
   private restoreRunningStatus(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc): string {
-    return this.downstreamsOf(instance, node).some((n) => n.status === 'REJECT') ? 'REWORK' : 'RUNNING';
+    const visited = new Set<string>([node.nodeId]);
+    return this.hasRejectThroughFlags(instance, node, visited) ? 'REWORK' : 'RUNNING';
+  }
+
+  /** 递归穿透 FLAG 下游查找 REJECT；visited 防御脏数据成环 */
+  private hasRejectThroughFlags(
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    visited: Set<string>,
+  ): boolean {
+    for (const downstream of this.downstreamsOf(instance, node)) {
+      if (downstream.status === 'REJECT') return true;
+      if (downstream.type !== 'FLAG' || visited.has(downstream.nodeId)) continue;
+      visited.add(downstream.nodeId);
+      if (this.hasRejectThroughFlags(instance, downstream, visited)) return true;
+    }
+    return false;
   }
 
   private writeArtifacts(
