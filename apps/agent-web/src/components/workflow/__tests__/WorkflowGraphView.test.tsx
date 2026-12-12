@@ -146,6 +146,7 @@ describe('WorkflowGraphView 自动定位执行中节点', () => {
     expect(flowApi.fitView).toHaveBeenCalledWith({
       nodes: [{ id: 'n2' }, { id: 'n3' }, { id: 'n4' }, { id: 'n5' }, { id: 'n6' }],
       padding: 0.2,
+      maxZoom: 1,
       duration: 0,
     })
   })
@@ -176,7 +177,7 @@ describe('WorkflowGraphView 自动定位执行中节点', () => {
 
     await waitFor(() => expect(flowApi.fitView).toHaveBeenCalledTimes(2))
     expect(flowApi.fitView).toHaveBeenLastCalledWith(
-      expect.objectContaining({ duration: 300 }),
+      expect.objectContaining({ duration: 300, maxZoom: 1 }),
     )
     expect(flowApi.fitView).toHaveBeenLastCalledWith(
       expect.objectContaining({ nodes: [{ id: 'n1' }, { id: 'n2' }, { id: 'n3' }, { id: 'n4' }] }),

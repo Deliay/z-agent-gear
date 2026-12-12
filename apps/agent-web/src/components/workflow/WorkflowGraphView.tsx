@@ -161,6 +161,8 @@ export default function WorkflowGraphView({
       flowRef.current?.fitView({
         nodes: windowIds.map((id) => ({ id })),
         padding: 0.2,
+        // 少节点时不得放大超过阅读上限（1x）：显式传 maxZoom 覆盖 React Flow 默认 2x
+        maxZoom: 1,
         // 首屏直接定位避免动画闪烁，执行中切换保留 300ms 平滑过渡
         duration: firstFocusRef.current ? 0 : 300,
       })
@@ -191,7 +193,7 @@ export default function WorkflowGraphView({
     if (!flow) return
     const windowIds = pickFocusWindow(nodesRef.current, activeIds)
     if (windowIds.length === 0) return
-    flow.fitView({ nodes: windowIds.map((id) => ({ id })), padding: 0.2, duration: 300 })
+    flow.fitView({ nodes: windowIds.map((id) => ({ id })), padding: 0.2, maxZoom: 1, duration: 300 })
     logger.debug(
       { activeCount: activeIds.length, windowSize: windowIds.length },
       'graph.focus.active',
@@ -265,7 +267,7 @@ export default function WorkflowGraphView({
           fitView
           fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
           minZoom={0.2}
-          attributionPosition="bottom-left"
+          attributionPosition="bottom-center"
           className="h-full w-full bg-background"
         >
           <StageBands bands={stageBands} />

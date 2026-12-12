@@ -120,4 +120,17 @@ describe('useHumanNodeActions', () => {
     act(() => first.result.current.setInput('节点一'))
     expect(other.result.current.input).toBe('')
   })
+
+  it('T-GC-C12b 打回成功后清空共享草稿（避免返工带出旧结论）', async () => {
+    const { result } = renderHook(() => useHumanNodeActions({ instanceId: INSTANCE_ID, node: NODE }))
+    act(() => result.current.setInput('上次的结论'))
+    act(() => result.current.setReason('缺少测试'))
+    expect(localStorage.getItem(DRAFT_KEY)).toBe('上次的结论')
+
+    await act(async () => {
+      await result.current.handleReject()
+    })
+    expect(result.current.input).toBe('')
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull()
+  })
 })

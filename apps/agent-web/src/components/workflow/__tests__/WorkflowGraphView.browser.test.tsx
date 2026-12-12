@@ -117,6 +117,49 @@ function threeNodeInstance(): WorkflowInstanceData {
   }
 }
 
+function singleRunningInstance(): WorkflowInstanceData {
+  return {
+    ...threeNodeInstance(),
+    nodes: [node('r1', { status: 'RUNNING', startedAt: '2026-12-12T00:00:00Z' })],
+  }
+}
+
+function promptInstance(): WorkflowInstanceData {
+  return {
+    ...threeNodeInstance(),
+    nodes: [node('r1', { status: 'RUNNING' })],
+    additionalPrompts: [
+      { key: 'p1', value: '提示一' },
+      { key: 'p2', value: '提示二' },
+      { key: 'p3', value: '提示三' },
+    ],
+  }
+}
+
+function viewportScale(): number {
+  const viewport = document.querySelector<HTMLElement>('.react-flow__viewport')
+  if (!viewport) return 0
+  const transform = getComputedStyle(viewport).transform
+  if (!transform.startsWith('matrix')) return 1
+  return Number(transform.slice(transform.indexOf('(') + 1).split(',')[0])
+}
+
+function rectsIntersect(a: DOMRect, b: DOMRect, tolerance = 1): boolean {
+  return (
+    a.left < b.right - tolerance &&
+    a.right > b.left + tolerance &&
+    a.top < b.bottom - tolerance &&
+    a.bottom > b.top + tolerance
+  )
+}
+
+/** 解析颜色 alpha（rgb/rgba/color(srgb)/oklch 第四分量） */
+function colorAlpha(value: string): number {
+  const numbers = value.match(/-?[\d.]+/g)?.map(Number) ?? []
+  const hasAlpha = value.includes('/') || value.startsWith('rgba')
+  return hasAlpha && numbers.length >= 4 ? numbers[numbers.length - 1] : 1
+}
+
 const ACP_MOCK_TYPES = ['opencode', 'claude_code']
 
 function graphMocks() {
@@ -203,6 +246,36 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     }
   })
 
+  it('T-GC-B02 连线采样点不落在任何节点卡片内（内缩 2px）', async () => {
+    await setViewport('DESKTOP')
+    await renderWithProviders(<Harness instance={threeNodeInstance()} />, { mocks: graphMocks() })
+    await waitForCards(3)
+
+    const paths = [...document.querySelectorAll<SVGPathElement>('.react-flow__edge-path')]
+    expect(paths.length).toBe(2)
+    const cardRects = cardElements().map((element) => element.getBoundingClientRect())
+
+    for (const path of paths) {
+      const matrix = path.getScreenCTM()
+      expect(matrix).not.toBeNull()
+      const total = path.getTotalLength()
+      for (let distance = 0; distance <= total; distance += 6) {
+        const point = path.getPointAtLength(distance).matrixTransform(matrix!)
+        for (const rect of cardRects) {
+          const inside =
+            point.x > rect.left + 2 &&
+            point.x < rect.right - 2 &&
+            point.y > rect.top + 2 &&
+            point.y < rect.bottom - 2
+          expect(
+            inside,
+            `连线采样点 (${point.x.toFixed(1)}, ${point.y.toFixed(1)}) 落入卡片 [${rect.left.toFixed(1)}, ${rect.top.toFixed(1)}]`,
+          ).toBe(false)
+        }
+      }
+    }
+  })
+
   it('T-GC-B03 阶段带位于卡片之下（负 z-index）且不拦截指针', async () => {
     await setViewport('DESKTOP')
     await renderWithProviders(<Harness instance={worstInstance()} />, { mocks: graphMocks() })
@@ -250,6 +323,15 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     const transform = getComputedStyle(viewport!).transform
     const scale = transform.startsWith('matrix') ? Number(transform.split('(')[1].split(',')[0]) : 1
     expect(scale).toBeLessThanOrEqual(1.01)
+  })
+
+  it('T-GC-B07b 单节点 RUNNING 时自动定位不放大超过 1x', async () => {
+    await setViewport('DESKTOP')
+    await renderWithProviders(<Harness instance={singleRunningInstance()} />, { mocks: graphMocks() })
+    await waitForCards(1)
+
+    await vi.waitFor(() => expect(viewportScale()).toBeLessThanOrEqual(1.01), { timeout: 5000 })
+    expect(viewportScale()).toBeGreaterThan(0)
   })
 
   it('T-GC-B08 1280 / 1440 桌面视口无横向溢出', async () => {
@@ -310,6 +392,36 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     expect(moreRect.width).toBeGreaterThan(0)
     expect(moreRect.right).toBeLessThanOrEqual(cardRect.right + 1)
     expect(moreRect.bottom).toBeLessThanOrEqual(cardRect.bottom + 1)
+
+    // 点击「+N」→ 抽屉展示该节点全部产物
+    fireEvent.click(more!)
+    await vi.waitFor(() => {
+      const drawer = document.querySelector('[data-testid="node-detail-drawer"]')
+      expect(drawer).not.toBeNull()
+      expect(drawer!.textContent).toContain('变更摘要')
+      expect(drawer!.textContent).toContain('测试报告')
+      expect(drawer!.textContent).toContain('回滚预案')
+    }, { timeout: 5000 })
+  })
+
+  it('T-GC-B11b 追加提示词「+N」打开抽屉展示全部提示词', async () => {
+    await setViewport('DESKTOP')
+    await renderWithProviders(<Harness instance={promptInstance()} />, { mocks: graphMocks() })
+    await waitForCards(1)
+
+    const more = document.querySelector<HTMLElement>('[data-testid="resource-more"]')
+    expect(more).not.toBeNull()
+    expect(more!.textContent).toContain('1')
+
+    fireEvent.click(more!)
+    await vi.waitFor(() => {
+      const section = document.querySelector('[data-testid="drawer-prompts-section"]')
+      expect(section).not.toBeNull()
+      for (const key of ['p1', 'p2', 'p3']) {
+        expect(document.querySelector(`[data-testid="drawer-prompt-${key}"]`)).not.toBeNull()
+      }
+      expect(section!.textContent).toContain('提示三')
+    }, { timeout: 5000 })
   })
 
   it('T-GC-B12 超长标题两行内截断且保留完整 title', async () => {
@@ -324,6 +436,53 @@ describe('工作流图形画布（L2-b 真实浏览器）', () => {
     expect(title.clientHeight).toBeLessThanOrEqual(lineHeight * 2 + 2)
     expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth + 1)
     expect(title.getAttribute('title')).toContain('超长中文节点名称')
+  })
+
+  it('T-GC-B05 MiniMap 遮罩半透明且状态色可辨', async () => {
+    await setViewport('DESKTOP')
+    const onOpenDetail = vi.fn()
+    await renderWithProviders(<Harness instance={worstInstance()} onOpenDetail={onOpenDetail} />, {
+      mocks: graphMocks(),
+    })
+    await waitForCards(8)
+
+    const mask = document.querySelector<SVGElement>('.react-flow__minimap-mask')
+    expect(mask).not.toBeNull()
+    const maskFill = getComputedStyle(mask!).fill
+    expect(colorAlpha(maskFill)).toBeLessThan(1)
+
+    const minimapNodes = [...document.querySelectorAll<SVGElement>('.react-flow__minimap-node')]
+    expect(minimapNodes.length).toBeGreaterThan(0)
+    const nodeFill = getComputedStyle(minimapNodes[0]).fill
+    expect(nodeFill.length).toBeGreaterThan(0)
+    expect(nodeFill).not.toBe(maskFill)
+  })
+
+  it('T-GC-B06 实例资源栏不遮挡首卡，且缩放控件与版权标识不重叠', async () => {
+    await setViewport('DESKTOP')
+    const instanceWithResource: WorkflowInstanceData = {
+      ...worstInstance(),
+      pullRequestLinks: [pr('1', 'n2'), pr('2', 'n2'), pr('9', 'ghost-node')],
+    }
+    await renderWithProviders(<Harness instance={instanceWithResource} />, { mocks: graphMocks() })
+    await waitForCards(8)
+
+    const row = document.querySelector<HTMLElement>('[data-testid="instance-resource-row"]')
+    expect(row).not.toBeNull()
+    expect(row!.className).not.toContain('absolute')
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="graph-fit-view"]')!)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+
+    const rowRect = row!.getBoundingClientRect()
+    const minTop = Math.min(...cardElements().map((element) => element.getBoundingClientRect().top))
+    expect(minTop).toBeGreaterThanOrEqual(rowRect.bottom - 1)
+
+    const controls = document.querySelector<HTMLElement>('.react-flow__controls')
+    const attribution = document.querySelector<HTMLElement>('.react-flow__attribution')
+    expect(controls).not.toBeNull()
+    expect(attribution).not.toBeNull()
+    expect(rectsIntersect(controls!.getBoundingClientRect(), attribution!.getBoundingClientRect())).toBe(false)
   })
 })
 

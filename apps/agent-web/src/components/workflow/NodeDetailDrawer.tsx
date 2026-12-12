@@ -22,7 +22,7 @@ import {
 } from './WorkflowNodeTreeConstants'
 import { useFailNodeAction } from '@/hooks/useFailNodeAction'
 import HumanNodeActions from './HumanNodeActions'
-import type { GraphResource } from './graph/graph-layout'
+import { buildResourceOwnership, type GraphResource } from './graph/graph-layout'
 
 export type NodeDetailTarget =
   | { type: 'node'; nodeId: string; focus?: 'approval' }
@@ -58,6 +58,10 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false, focusA
 }) {
   const nodeArtifacts = artifactsOf(node, instance.blackboard)
   const nodeLinks = instance.pullRequestLinks.filter((link) => link.nodeId === node.id)
+  // 追加提示词与卡片 ResourceChip 同源（单执行中节点归属），保证「+N → 抽屉完整列表」
+  const nodePrompts = (buildResourceOwnership(instance).byNode.get(node.id) ?? []).filter(
+    (resource) => resource.kind === 'prompt',
+  )
   const actionable =
     node.type === 'HUMAN' &&
     (node.status === 'READY' || node.status === 'RUNNING' || node.status === 'REWORK')
@@ -275,7 +279,32 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false, focusA
         </section>
       )}
 
-      {/* 5. 节点元数据与异常说明 */}
+      {/* 5. 追加提示词（与卡片「+N」同源，点击 +N 后在此查看完整列表） */}
+      {nodePrompts.length > 0 && (
+        <section
+          data-testid="drawer-prompts-section"
+          className="space-y-2 border-t border-border pt-3"
+        >
+          <div className="text-xs font-medium tabular-nums text-muted-foreground">
+            追加提示词（{nodePrompts.length}）
+          </div>
+          <div className="divide-y divide-border rounded-[10px] border border-border bg-card">
+            {nodePrompts.map((prompt) => (
+              <div key={prompt.id} data-testid={`drawer-prompt-${prompt.title}`} className="min-w-0 p-3">
+                <div className="mb-1 flex items-center gap-1.5 text-xs wrap-anywhere font-medium text-foreground">
+                  <MessageSquare className="size-3.5 shrink-0 text-primary" />
+                  <span>{prompt.title}</span>
+                </div>
+                <p className="min-w-0 whitespace-pre-wrap break-all text-xs text-muted-foreground">
+                  {prompt.value}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 6. 节点元数据与异常说明 */}
       <section className="space-y-2.5 border-t border-border pt-3">
         <div className="text-xs font-medium text-muted-foreground">节点元数据</div>
         <div className="grid grid-cols-2 gap-2">

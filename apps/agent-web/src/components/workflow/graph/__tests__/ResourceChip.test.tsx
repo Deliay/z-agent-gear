@@ -65,6 +65,7 @@ describe('ResourceChip', () => {
     expect(row.className).not.toContain('flex-nowrap')
     const more = screen.getByTestId('resource-more')
     expect(more.className).toContain('shrink-0')
+    expect(more).toHaveAttribute('aria-label', '查看全部产物')
     fireEvent.click(more)
     expect(onOpenMore).toHaveBeenCalledTimes(1)
   })

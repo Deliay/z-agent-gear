@@ -69,6 +69,8 @@ export function ResourceChips({
         <button
           type="button"
           data-testid="resource-more"
+          aria-label="查看全部产物"
+          title="查看全部产物"
           className="nodrag inline-flex shrink-0 items-center gap-0.5 rounded border bg-background/80 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground hover:bg-muted"
           onClick={(event) => {
             event.stopPropagation()

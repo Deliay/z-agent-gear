@@ -73,6 +73,7 @@ export function useHumanNodeActions({ instanceId, node }: UseHumanNodeActionsOpt
         variables: { instanceId, nodeId, reason: reason.trim() },
         refetchQueries: refetch,
       })
+      workflowNodeDrafts.clearDraft(instanceId, nodeId)
       setRejectOpen(false)
       setReason('')
       toast.success('已打回上游节点')
