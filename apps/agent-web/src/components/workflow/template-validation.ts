@@ -226,32 +226,46 @@ export function toConfiguredNodeInput(node: EditableNode): ConfiguredWorkflowNod
   }
 }
 
+/** 校验问题（可携带节点定位信息，供弹窗展开并滚动到首个错误节点） */
+export interface TemplateValidationIssue {
+  message: string
+  /** 出错节点在 nodes 数组中的下标（图级错误可能缺省） */
+  nodeIndex?: number
+}
+
 /** 会话行为合法性校验：compact 仅在对应会话行为为「原始会话」时合法（仅 AI 节点） */
-function validateSessionBehavior(node: EditableNode, label: string, errors: string[]) {
+function validateSessionBehavior(
+  node: EditableNode,
+  label: string,
+  issues: TemplateValidationIssue[],
+  nodeIndex: number,
+) {
   if (node.type !== 'AI') return
   const name = node.name.trim() || node.nodeKey.trim()
   if (node.reworkCompactOriginalContext && node.reworkSessionBehavior !== 'ORIGINAL_SESSION') {
-    errors.push(
-      `${label}「${name}」：「返工时」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
-    )
+    issues.push({
+      message: `${label}「${name}」：「返工时」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
+      nodeIndex,
+    })
   }
   if (node.resumeCompactOriginalContext && node.resumeSessionBehavior !== 'ORIGINAL_SESSION') {
-    errors.push(
-      `${label}「${name}」：「打回后」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
-    )
+    issues.push({
+      message: `${label}「${name}」：「打回后」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
+      nodeIndex,
+    })
   }
 }
 
 /**
  * 前端基础校验（后端仍会做完整图校验：DAG、唯一首节点等）。
- * 返回错误文案列表，空数组表示通过。
+ * 返回带节点定位信息的问题列表，空数组表示通过。
  */
-export function validateTemplateNodes(nodes: EditableNode[]): string[] {
-  const errors: string[] = []
+export function validateTemplateNodesDetailed(nodes: EditableNode[]): TemplateValidationIssue[] {
+  const issues: TemplateValidationIssue[] = []
 
   if (nodes.length === 0) {
-    errors.push('至少需要一个节点')
-    return errors
+    issues.push({ message: '至少需要一个节点' })
+    return issues
   }
 
   const keys = nodes.map((n) => n.nodeKey.trim())
@@ -260,50 +274,71 @@ export function validateTemplateNodes(nodes: EditableNode[]): string[] {
   nodes.forEach((node, index) => {
     const label = `节点 ${index + 1}`
     if (!node.nodeKey.trim()) {
-      errors.push(`${label}：节点标识（nodeKey）不能为空`)
+      issues.push({ message: `${label}：节点标识（nodeKey）不能为空`, nodeIndex: index })
     }
     if (!node.name.trim()) {
-      errors.push(`${label}：节点名称不能为空`)
+      issues.push({ message: `${label}：节点名称不能为空`, nodeIndex: index })
     }
     if (!node.stage.trim()) {
-      errors.push(`${label}：所属阶段不能为空`)
+      issues.push({ message: `${label}：所属阶段不能为空`, nodeIndex: index })
     }
     if (node.type === 'AI' && splitLines(node.promptsText).length === 0) {
-      errors.push(`${label}「${node.name.trim() || node.nodeKey.trim()}」：AI 节点至少需要一条提示词`)
+      issues.push({
+        message: `${label}「${node.name.trim() || node.nodeKey.trim()}」：AI 节点至少需要一条提示词`,
+        nodeIndex: index,
+      })
     }
     if (node.type !== 'HUMAN' && node.linkUpstreamPullRequest) {
-      errors.push(`${label}「${node.name.trim() || node.nodeKey.trim()}」：仅人类节点可开启「联动上游 Pull Request」`)
+      issues.push({
+        message: `${label}「${node.name.trim() || node.nodeKey.trim()}」：仅人类节点可开启「联动上游 Pull Request」`,
+        nodeIndex: index,
+      })
     }
-    validateSessionBehavior(node, label, errors)
+    validateSessionBehavior(node, label, issues, index)
     for (const dep of node.dependsOn) {
       if (dep === node.nodeKey.trim()) {
-        errors.push(`${label}：不能依赖自身`)
+        issues.push({ message: `${label}：不能依赖自身`, nodeIndex: index })
       } else if (!keySet.has(dep)) {
-        errors.push(`${label}：依赖的节点「${dep}」不存在`)
+        issues.push({ message: `${label}：依赖的节点「${dep}」不存在`, nodeIndex: index })
       }
     }
   })
 
-  const seen = new Set<string>()
-  for (const key of keys) {
-    if (!key) continue
+  const seen = new Map<string, number>()
+  keys.forEach((key, index) => {
+    if (!key) return
     if (seen.has(key)) {
-      errors.push(`节点标识「${key}」重复`)
+      issues.push({ message: `节点标识「${key}」重复`, nodeIndex: index })
+    } else {
+      seen.set(key, index)
     }
-    seen.add(key)
-  }
+  })
 
   // 首节点（入度为 0）必须唯一且为人类节点
   const firstNodes = nodes.filter((n) => n.dependsOn.length === 0)
   if (firstNodes.length === 0) {
-    errors.push('必须有一个首节点（无上游依赖的节点）')
+    issues.push({ message: '必须有一个首节点（无上游依赖的节点）' })
   } else if (firstNodes.length > 1) {
-    errors.push('首节点必须唯一（仅允许一个无上游依赖的节点）')
+    issues.push({
+      message: '首节点必须唯一（仅允许一个无上游依赖的节点）',
+      nodeIndex: nodes.findIndex((node) => node === firstNodes[0]),
+    })
   } else if (firstNodes[0].type !== 'HUMAN') {
-    errors.push('首节点必须是人类节点')
+    issues.push({
+      message: '首节点必须是人类节点',
+      nodeIndex: nodes.findIndex((node) => node === firstNodes[0]),
+    })
   }
 
-  return errors
+  return issues
+}
+
+/**
+ * 前端基础校验（后端仍会做完整图校验：DAG、唯一首节点等）。
+ * 返回错误文案列表，空数组表示通过。
+ */
+export function validateTemplateNodes(nodes: EditableNode[]): string[] {
+  return validateTemplateNodesDetailed(nodes).map((issue) => issue.message)
 }
 
 /**
@@ -311,13 +346,16 @@ export function validateTemplateNodes(nodes: EditableNode[]): string[] {
  * 图校验与模板一致；AI 节点需已选 acpServerType（模式/模型可选）。
  */
 export function validateConfiguredNodes(nodes: EditableNode[]): string[] {
-  const errors = validateTemplateNodes(nodes)
+  const issues = validateTemplateNodesDetailed(nodes)
   nodes.forEach((node, index) => {
     if (node.type !== 'AI') return
     const label = `节点 ${index + 1}`
     if (!node.agentConfig?.acpServerType) {
-      errors.push(`${label}「${node.name.trim() || node.nodeKey.trim()}」：请为 AI 节点选择 Harness 工具`)
+      issues.push({
+        message: `${label}「${node.name.trim() || node.nodeKey.trim()}」：请为 AI 节点选择 Harness 工具`,
+        nodeIndex: index,
+      })
     }
   })
-  return errors
+  return issues.map((issue) => issue.message)
 }

@@ -19,11 +19,10 @@ import WorkflowInspectorDrawer from '@/components/workflow/WorkflowInspectorDraw
 import WorkflowNodeTree from '@/components/workflow/WorkflowNodeTree'
 import WorkflowGraphView from '@/components/workflow/WorkflowGraphView'
 import EditInstanceNodeDialog from '@/components/workflow/EditInstanceNodeDialog'
-import BlackboardPanel from '@/components/workflow/BlackboardPanel'
-import WorkflowContextPanel from '@/components/workflow/WorkflowContextPanel'
 import SessionSidePanel from '@/components/workflow/SessionSidePanel'
 import NodeDetailDrawer, { type NodeDetailTarget } from '@/components/workflow/NodeDetailDrawer'
 import ContinueWorkflowDialog from '@/components/workflow/ContinueWorkflowDialog'
+import { pendingApprovalSummary } from '@/components/workflow/pending-approval'
 import { useUserEventStream } from '@/hooks/useUserEventStream'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -57,7 +56,8 @@ export default function WorkflowInstancePage() {
   // 图表模式下的实例资源右侧抽屉（黑板/垃圾桶/关联 PR/追加提示词）
   const [inspectorOpen, setInspectorOpen] = useState(false)
   // 抽屉内「重启节点」：复用实例节点对话框 restartMode（页面级持有，列表视图另有自己的对话框）
-  const [restartTarget, setRestartTarget] = useState<WorkflowNodeData | null>(null)
+  // 唯一节点编辑弹窗目标：编辑（restartMode=false）或重启（restartMode=true）
+  const [editTarget, setEditTarget] = useState<{ node: WorkflowNodeData; restartMode: boolean } | null>(null)
   // 接续对话框：列表「接续」入口经 `?continue=1` 深链打开
   const [continueOpen, setContinueOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -82,7 +82,7 @@ export default function WorkflowInstancePage() {
     localStorage.setItem('workflow-view-mode', mode)
   }
 
-  const { data, loading, refetch } = useQuery<GetWorkflowInstanceQuery>(GET_WORKFLOW_INSTANCE, {
+  const { data, loading, error, refetch } = useQuery<GetWorkflowInstanceQuery>(GET_WORKFLOW_INSTANCE, {
     variables: { id: id ?? '' },
     skip: !id,
     pollInterval: 5000,
@@ -103,6 +103,23 @@ export default function WorkflowInstancePage() {
   const nodes = instance?.nodes
   const unavailable = Boolean(instance?.unavailableReason)
 
+  // 失败提醒去重集合（按实例隔离）
+  const toastedFailedRef = useRef<Set<string>>(new Set())
+
+  // 路由实例标识变化：重置全部浮层与失败提醒去重状态（D6：以 id 重置，不重挂载页面）
+  useEffect(() => {
+    setDetailTarget(null)
+    setSideSessionId(null)
+    setInspectorOpen(false)
+    setEditTarget(null)
+    setContinueOpen(false)
+    setRenameOpen(false)
+    setRenameDraft('')
+    setRenameError(null)
+    setDeleteOpen(false)
+    toastedFailedRef.current.clear()
+  }, [id])
+
   // `?continue=1` 深链：实例不可用时自动打开接续对话框
   useEffect(() => {
     if (searchParams.get('continue') === '1' && instance?.unavailableReason) {
@@ -120,7 +137,7 @@ export default function WorkflowInstancePage() {
   }
 
   // 重启对话框的可用 Harness 列表（与列表视图同源；控制器能力查询可复用缓存）
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
+  const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId: instance?.controllerId ?? '' },
     skip: !instance?.controllerId,
   })
@@ -130,12 +147,13 @@ export default function WorkflowInstancePage() {
 
   // 失败/重试用尽节点强提醒：toast 每个状态仅一次（轮询会反复返回同一状态；
   // 同一节点先 FAILED 后 RETRY_FAILED 属不同事件，键带 status 保证各自提醒）
-  const toastedFailedRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!nodes) return
     for (const node of nodes) {
       if (node.status !== 'FAILED' && node.status !== 'RETRY_FAILED') continue
-      const toastKey = `${node.id}:${node.status}`
+      // 去重键含失败 episode 维度：`failInfo.at` 每次 fail/retryExhausted 都会刷新；
+      // startedAt/retryCount 仅作补充（agent-api 手动重启不更新 startedAt，且会重置 retryCount）
+      const toastKey = `${node.id}:${node.status}:${node.failInfo?.at ?? ''}:${node.startedAt ?? ''}:${node.retryCount}`
       if (toastedFailedRef.current.has(toastKey)) continue
       toastedFailedRef.current.add(toastKey)
       toast.error(
@@ -147,6 +165,24 @@ export default function WorkflowInstancePage() {
     }
   }, [nodes])
 
+  // 查询三态：失败（可重试）/ 首次加载 / 成功但不存在（D13：轮询期间瞬时错误不替换已渲染内容）
+  if (error && !instance) {
+    return (
+      <div
+        className="flex h-full flex-col items-center justify-center gap-3 p-6"
+        data-testid="workflow-instance-error"
+      >
+        <p className="text-sm font-medium text-destructive-text">工作流实例加载失败</p>
+        <p className="max-w-md text-center text-xs text-muted-foreground">
+          请检查网络或服务状态后重试；本次失败不会被视为实例不存在。
+        </p>
+        <Button size="sm" variant="outline" onClick={() => void refetch()}>
+          重试
+        </Button>
+      </div>
+    )
+  }
+
   if (loading && !instance) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -157,7 +193,7 @@ export default function WorkflowInstancePage() {
 
   if (!instance) {
     return (
-      <div className="p-6">
+      <div className="p-6" data-testid="workflow-instance-not-found">
         <p className="text-muted-foreground">工作流实例不存在</p>
       </div>
     )
@@ -176,7 +212,7 @@ export default function WorkflowInstancePage() {
     try {
       await deleteWorkflowInstance({ variables: { id: instance.id } })
       toast.success('工作流实例已删除')
-      navigate('/sessions')
+      navigate('/workflows')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除失败，请重试')
       setDeleting(false)
@@ -191,7 +227,7 @@ export default function WorkflowInstancePage() {
         toast.success('已取消归档')
       } else {
         toast.success('工作流实例已归档')
-        navigate('/sessions')
+        navigate('/workflows')
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败，请重试')
@@ -227,6 +263,16 @@ export default function WorkflowInstancePage() {
     }
   }
 
+  /** 顶栏待审批点击：优先首个待审批人类节点详情，其次待处理交互会话 */
+  const handleOpenPendingApproval = () => {
+    const summary = pendingApprovalSummary(instance)
+    if (summary.firstNodeId) {
+      setDetailTarget({ type: 'node', nodeId: summary.firstNodeId })
+      return
+    }
+    if (summary.firstSessionId) setSideSessionId(summary.firstSessionId)
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <WorkflowTopBar
@@ -235,6 +281,7 @@ export default function WorkflowInstancePage() {
         onViewModeChange={handleViewModeChange}
         onOpenRename={handleOpenRename}
         onOpenInspector={() => setInspectorOpen(true)}
+        onOpenPendingApproval={handleOpenPendingApproval}
         onArchive={handleArchive}
         onOpenDelete={() => setDeleteOpen(true)}
       />
@@ -247,6 +294,7 @@ export default function WorkflowInstancePage() {
         onOpenSession={(node) => {
           if (node.sessionId) setSideSessionId(node.sessionId)
         }}
+        onRestartNode={unavailable ? undefined : (node) => setEditTarget({ node, restartMode: true })}
       />
 
       {viewMode === 'graph' && !isMobile ? (
@@ -261,7 +309,7 @@ export default function WorkflowInstancePage() {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
-          <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
+          <div className="mx-auto w-full max-w-5xl min-w-0">
             <WorkflowNodeTree
               instance={instance}
               unavailable={unavailable}
@@ -269,17 +317,8 @@ export default function WorkflowInstancePage() {
               pullRequestLinks={instance.pullRequestLinks}
               onOpenDetail={(nodeId) => setDetailTarget({ type: 'node', nodeId })}
               pendingInteractionSessionIds={instance.pendingInteractionSessionIds ?? []}
+              onEditNode={(node, restartMode = false) => setEditTarget({ node, restartMode })}
             />
-            <div className="min-w-0 space-y-3">
-              <BlackboardPanel
-                blackboard={instance.blackboard}
-                trash={instance.blackboardTrash}
-              />
-              <WorkflowContextPanel
-                additionalPrompts={instance.additionalPrompts}
-                pullRequestLinks={instance.pullRequestLinks}
-              />
-            </div>
           </div>
         </div>
       )}
@@ -299,20 +338,22 @@ export default function WorkflowInstancePage() {
         unavailable={unavailable}
         target={detailTarget}
         onOpenSession={(sessionId) => setSideSessionId(sessionId)}
-        onRestartNode={unavailable ? undefined : setRestartTarget}
+        onRestartNode={(node) => setEditTarget({ node, restartMode: true })}
+        onEditNode={(node) => setEditTarget({ node, restartMode: false })}
       />
 
-      {restartTarget && (
+      {editTarget && (
         <EditInstanceNodeDialog
           open
           onOpenChange={(open) => {
-            if (!open) setRestartTarget(null)
+            if (!open) setEditTarget(null)
           }}
           instanceId={instance.id}
-          node={restartTarget}
+          node={editTarget.node}
           controllerId={instance.controllerId}
           availableServerTypes={availableServerTypes}
-          restartMode
+          capabilitiesLoading={capabilitiesLoading}
+          restartMode={editTarget.restartMode}
         />
       )}
 

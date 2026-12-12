@@ -166,6 +166,7 @@ interface QueryFixtures {
   workspaces?: Array<Record<string, unknown>>
   capabilities?: Array<{ type: string; available: boolean }>
   git?: { isGitRepo: boolean }
+  gitLoading?: boolean
   refetchWorkspaces?: () => Promise<unknown>
 }
 
@@ -187,6 +188,7 @@ function mockQueries(fixtures: QueryFixtures = {}) {
       { type: 'cursor', available: false },
     ],
     git = { isGitRepo: true },
+    gitLoading = false,
     refetchWorkspaces = vi.fn().mockResolvedValue(undefined),
   } = fixtures
 
@@ -196,7 +198,7 @@ function mockQueries(fixtures: QueryFixtures = {}) {
     if (name === 'GetControllers') return { data: { controllers } }
     if (name === 'GetWorkspaces') return { data: { workspaces }, refetch: refetchWorkspaces }
     if (name === 'GetAcpCapabilities') return { data: { acpCapabilities: capabilities } }
-    if (name === 'DetectGitRepo') return { data: { detectGitRepo: git } }
+    if (name === 'DetectGitRepo') return { data: { detectGitRepo: git }, loading: gitLoading }
     return { data: undefined }
   })
   return { refetchWorkspaces }
@@ -228,13 +230,13 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
       expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'),
     )
     await selectWorkspaceOption('目标工作区')
-    expect(screen.getByRole('checkbox', { name: '创建新 Worktree' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: '创建新 Worktree' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByTestId('harness-mapping-n-ai-1')).toBeInTheDocument()
     expect(screen.getByTestId('harness-mapping-n-ai-2')).toBeInTheDocument()
     expect(screen.queryByTestId('harness-mapping-n-ai-done')).not.toBeInTheDocument()
     expect(screen.queryByTestId('harness-mapping-n-human')).not.toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('opencode')
-    expect(screen.getByRole('combobox', { name: '实现 Harness' })).toHaveTextContent('kimi_code')
+    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('OpenCode')
+    expect(screen.getByRole('combobox', { name: '实现 Harness' })).toHaveTextContent('Kimi Code')
   })
 
   it('T-WEB2b 原 Harness 不在能力清单：留空并提示改选', async () => {
@@ -281,9 +283,9 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
     await selectWorkspaceOption('目标工作区')
 
-    const checkbox = screen.getByRole('checkbox', { name: '创建新 Worktree' })
-    expect(checkbox).toBeDisabled()
-    expect(checkbox).not.toBeChecked()
+    const checkbox = screen.getByRole('switch', { name: '创建新 Worktree' })
+    expect(checkbox).toHaveAttribute('aria-disabled', 'true')
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText('目标路径不是 Git 仓库，将不创建 Worktree 继续接续')).toBeInTheDocument()
     const confirm = screen.getByRole('button', { name: '确认接续' })
     expect(confirm).not.toBeDisabled()
@@ -329,6 +331,46 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     fireEvent.click(option)
 
     expect(screen.getByRole('combobox', { name: '工作路径' })).toHaveTextContent('选择工作路径')
-    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('opencode')
+    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('OpenCode')
+  })
+})
+
+describe('ContinueWorkflowDialog 弹窗布局契约（T-WFUX12）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('固定头尾 + 主体滚动；下拉补齐 SelectIcon；加载期不闪现「不是 Git 仓库」', async () => {
+    mockQueries({ gitLoading: true })
+    renderDialog()
+
+    const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(content.className).toContain('flex')
+    expect(content.className).toContain('max-h-[85vh]')
+    expect(content.className).toContain('flex-col')
+    expect(content.className).toContain('overflow-hidden')
+    expect(content.querySelector('.overflow-y-auto')).toBeTruthy()
+    expect(
+      screen.getByRole('combobox', { name: '新控制器' }).querySelector('[data-slot="select-icon"]'),
+    ).toBeTruthy()
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
+    await selectWorkspaceOption('目标工作区')
+    expect(screen.queryByText('目标路径不是 Git 仓库，将不创建 Worktree 继续接续')).not.toBeInTheDocument()
+  })
+
+  it('有未保存改动时关闭弹出确认；无改动直接关闭', async () => {
+    const onOpenChange = vi.fn()
+    mockQueries()
+    render(<ContinueWorkflowDialog open onOpenChange={onOpenChange} instance={makeInstance()} />)
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
+    await selectWorkspaceOption('目标工作区')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '放弃并关闭' }))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

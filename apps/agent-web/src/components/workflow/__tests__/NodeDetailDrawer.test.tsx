@@ -143,7 +143,10 @@ describe('NodeDetailDrawer', () => {
     expect(checkRun).toHaveAttribute('href', 'https://checks/1')
     expect(checkRun).toHaveAttribute('title', '检查项 · commit abcdef1')
     expect(screen.getByText(/· commit abcdef1/)).toBeInTheDocument()
-    expect(screen.getByText(/最近同步：2026-10-31T12:00:00Z/)).toBeInTheDocument()
+    expect(screen.getByText(/最近同步：\d{2}-\d{2} \d{2}:\d{2}/)).toHaveAttribute(
+      'title',
+      '2026-10-31T12:00:00Z',
+    )
   })
 
   it('T-WFI-SH1 关联 PR 区块位于产物之前（同时存在两者时）', () => {
