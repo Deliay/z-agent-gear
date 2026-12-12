@@ -764,9 +764,9 @@ test.describe('Workflow E2E', () => {
     await expect(dialog.getByText('实例化工作流')).toBeVisible();
     await dialog.getByRole('button', { name: /wf-e1-配置/ }).click();
     await dialog.getByLabel('实例名称').fill(instanceName);
-    await dialog.getByRole('button', { name: '下一步', exact: true }).click();
-    await expect(dialog.getByText('实例化前配置')).toBeVisible();
-    await dialog.getByRole('button', { name: '确认实例化', exact: true }).click();
+    // 已配置来源一步直达：同屏摘要 + 立即实例化
+    await expect(dialog.getByTestId('instantiate-summary')).toBeVisible({ timeout: 5000 });
+    await dialog.getByRole('button', { name: '立即实例化', exact: true }).click();
 
     // 跳转到实例视图：首节点 READY（待开始），AI 节点 INITIALIZING（等待中）
     await page.waitForURL(/\/workflows\/[a-f0-9]+/, { timeout: 10000 });
@@ -1189,7 +1189,7 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('节点 1 名称').fill('需求输入');
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     await dialog.getByRole('button', { name: '添加节点' }).click();
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 新增节点默认展开，无需再点「展开节点 2」
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -1222,6 +1222,8 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('工作流名称').fill(`E2E配置${Date.now().toString(36)}`);
     await dialog.locator('[data-slot="select-trigger"][aria-label="控制器"]').click();
     await page.getByRole('option', { name: hostname }).click();
+    // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+    await dialog.getByRole('button', { name: '全部展开' }).click();
     await dialog.locator('[data-slot="select-trigger"][aria-label="AI执行 Harness 工具"]').click();
     await page.getByRole('option', { name: 'opencode', exact: true }).click();
     const configuredName = await dialog.getByLabel('工作流名称').inputValue();
@@ -1412,6 +1414,9 @@ test.describe('Workflow E2E', () => {
     await page.getByRole('option', { name: /开发工作流/ }).first().click();
     await dialog.locator('[data-slot="select-trigger"][aria-label="控制器"]').click();
     await page.getByRole('option', { name: hostname }).click();
+
+    // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+    await dialog.getByRole('button', { name: '全部展开' }).click();
 
     // 选择首个 AI 节点的 Harness 工具 → 触发空实例探测
     await dialog.locator('[data-slot="select-trigger"][aria-label*="Harness 工具"]').first().click();
@@ -1672,6 +1677,8 @@ test.describe('Workflow E2E', () => {
     // 步骤 2：实例化前配置界面 —— 模板 AI 节点缺 Agent 配置，需补齐 Harness 工具
     await expect(dialog.getByText('实例化前配置')).toBeVisible();
     await expect(dialog.getByText(/来源：模板/)).toBeVisible();
+    // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+    await dialog.getByRole('button', { name: '全部展开' }).click();
     await dialog.locator('[data-slot="select-trigger"][aria-label="AI执行 Harness 工具"]').click();
     // Base UI Select 的 popup keepMounted：关闭后残留隐藏 option 节点，
     // 同名定位须限定当前打开的 popup（[data-open]），否则 click 可能命中残留节点超时（N-21）
@@ -1729,7 +1736,7 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     // 添加 AI 节点并补全配置
     await dialog.getByRole('button', { name: '添加节点' }).click();
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 新增节点默认展开，无需再点「展开节点 2」
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -2105,24 +2112,21 @@ test.describe('Workflow E2E', () => {
     const configuredOption = dialog.getByRole('button', { name: /已配置工作流/ }).first();
     await configuredOption.click();
 
-    // 选择第一个配置工作流
+    // 选择第一个配置工作流（CONFIGURED 一步直达，无「下一步」）
     const workflowOption = dialog.locator('button').filter({ hasText: env.configuredName });
     if (await workflowOption.isVisible()) {
       await workflowOption.click();
     }
+    await expect(dialog.getByTestId('instantiate-summary')).toBeVisible({ timeout: 5000 });
 
-    // 点击下一步
-    await dialog.getByRole('button', { name: '下一步' }).click();
-
-    // 验证「为工作流创建 Worktree」选项可见且默认勾选（Git 工作区）
+    // 验证「为工作流创建 Worktree」选项同屏可见且默认勾选（Git 工作区）
     const worktreeCheckbox = dialog.getByLabel('为工作流创建独立 Worktree');
     await expect(worktreeCheckbox).toBeVisible({ timeout: 5000 });
     // git:check 异步返回后 useEffect 将 checkbox 默认置 true，需等待
     await expect(worktreeCheckbox).toBeChecked({ timeout: 5000 });
 
-    // 关闭对话框（step 2 footer 按钮为「上一步」）
-    await dialog.getByRole('button', { name: '上一步' }).click();
-    await dialog.getByRole('button', { name: '取消' }).click();
+    // 关闭对话框（一步直达 footer 为「取消」）
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 5000 });
 
     // 测试 2: 非 Git 工作区（禁用）
@@ -2144,12 +2148,50 @@ test.describe('Workflow E2E', () => {
     if (await workflowOption.isVisible()) {
       await workflowOption.click();
     }
+    await expect(dialog.getByTestId('instantiate-summary')).toBeVisible({ timeout: 5000 });
 
-    // 点击下一步
-    await dialog.getByRole('button', { name: '下一步' }).click();
-
-    // 验证提示文案「当前工作区不是 Git 仓库，无法创建 Worktree」
+    // 验证提示文案「当前工作区不是 Git 仓库，无法创建 Worktree」（同屏，无「下一步」）
     await expect(dialog.getByText('当前工作区不是 Git 仓库，无法创建 Worktree')).toBeVisible({ timeout: 5000 });
+
+    env.controller.disconnect();
+  });
+
+  test('E2E-WIB1: CONFIGURED 快速覆盖 + 高级微调往返保留修改（isolated，非 @smoke）', async ({ page }) => {
+    test.setTimeout(60000);
+    const env = await setupWorkflowEnv(page, 'wib1');
+
+    await loginViaUI(page, env.username);
+    await openInstantiateDialog(page);
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('实例化工作流')).toBeVisible();
+    await dialog.getByRole('button', { name: new RegExp(env.configuredName) }).click();
+
+    // 一步直达摘要
+    const summary = dialog.getByTestId('instantiate-summary');
+    await expect(summary).toBeVisible({ timeout: 5000 });
+    await expect(summary).toContainText('AI 2');
+
+    // 快速覆盖：一次应用到本次全部 AI 节点并提示覆盖数量
+    await dialog.getByLabel('批量 Harness 工具').click();
+    await page.getByRole('option', { name: 'opencode', exact: true }).click();
+    await dialog.getByRole('button', { name: '应用到全部 AI 节点' }).click();
+    await expect(page.getByText('已应用到 2 个 AI 节点').first()).toBeVisible({ timeout: 5000 });
+
+    // 高级微调：展开后修改节点名称
+    await dialog.getByRole('button', { name: '高级：微调节点配置' }).click();
+    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    await dialog.getByLabel('节点 2 名称').fill('AI执行-已微调');
+
+    // 收起再展开：草稿修改保留，不被重新加载覆盖
+    await dialog.getByRole('button', { name: '高级：微调节点配置' }).click();
+    await expect(summary).toBeVisible();
+    await dialog.getByRole('button', { name: '高级：微调节点配置' }).click();
+    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    await expect(dialog.getByLabel('节点 2 名称')).toHaveValue('AI执行-已微调');
+
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dialog).toBeHidden({ timeout: 5000 });
 
     env.controller.disconnect();
   });
@@ -2196,8 +2238,7 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     await dialog.getByRole('button', { name: '折叠节点 1' }).click();
 
-    // 节点 2：展开并填写 nodeKey + 名称 + 阶段 + 提示词（AI 节点必填）+ 上游依赖
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 节点 2：新增节点默认展开，填写 nodeKey + 名称 + 阶段 + 提示词（AI 节点必填）+ 上游依赖
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -2207,14 +2248,14 @@ test.describe('Workflow E2E', () => {
     if (await depCheckbox.isVisible({ timeout: 1000 }).catch(() => false)) {
       await depCheckbox.check();
     }
-    await dialog.getByRole('button', { name: '折叠节点 2' }).click();
 
-    // 选择 AI 节点的 Harness 工具（AI 节点必须选择才能确认）
-    const harnessCombobox = dialog.getByRole('combobox', { name: /Harness 工具/ });
+    // 选择 AI 节点的 Harness 工具（AI 节点必须选择才能确认；Agent 配置位于展开体内）
+    const harnessCombobox = dialog.getByRole('combobox', { name: 'AI执行 Harness 工具', exact: true });
     await harnessCombobox.click();
     const opencodeOption = page.getByRole('option', { name: /opencode/i });
     await expect(opencodeOption).toBeVisible({ timeout: 3000 });
     await opencodeOption.click();
+    await dialog.getByRole('button', { name: '折叠节点 2' }).click();
 
     // 记录节点顺序（填写完节点名后，流程预览区 badge 应已更新）
     await expect.poll(() => nodeCards.count(), { timeout: 5000 }).toBeGreaterThanOrEqual(2);

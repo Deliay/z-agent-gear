@@ -1,4 +1,5 @@
 import { WorkflowInstance, type IWorkflowInstance } from '../../models/workflow-instance.js';
+import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { ControllerWorkspace } from '../../models/controller-workspace.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { getAvailableServerTypes } from './capability.js';
@@ -15,6 +16,23 @@ const logger = rootLogger.child({ component: 'workflow-continuation' });
 export interface NodeHarnessMapping {
   nodeId: string;
   acpServerType: string;
+  /**
+   * 接续后 Mode：缺省 = 同一 Harness 保留原值 / 切换 Harness 归一 null；
+   * null 或空串 = 清空；非空 = trim 后覆盖（长度上限 128）
+   */
+  modeId?: string | null;
+  /** 接续后 Model，三态语义同 modeId */
+  modelId?: string | null;
+}
+
+/** Mode/Model 长度上限（trim 后） */
+const MODE_MODEL_MAX_LENGTH = 128;
+
+interface AgentConfigSnapshot {
+  acpServerType: string;
+  modeId?: string | null;
+  modelId?: string | null;
+  initNewWorktree?: boolean | null;
 }
 
 export interface ContinueWorkflowInstanceInput {
@@ -34,6 +52,7 @@ export const CONTINUATION_MESSAGES = {
   mappingsNotExact: 'Harness 映射必须恰好覆盖全部未完成 AI 节点',
   mappingInvalidNode: (name: string) => `Harness 映射包含非 AI 或已完成节点：${name}`,
   harnessUnsupported: (type: string) => `控制器不支持该 Harness 类型: ${type}`,
+  modeModelInvalid: 'Mode/Model 配置不合法（长度上限 128）',
   notGitRepo: '该工作区不是 Git 仓库（未设置默认分支），无法创建 Worktree',
   concurrent: '实例已被并发接续或状态已变化，请刷新后重试',
   nodeFailedReason: '控制器不可用，工作流已接续到新环境，请重启节点继续执行',
@@ -41,6 +60,81 @@ export const CONTINUATION_MESSAGES = {
 
 function isUnfinishedAiNode(node: { type?: string; status?: string }): boolean {
   return node.type === 'AI' && node.status !== 'DONE';
+}
+
+/**
+ * Mode/Model 三态归一：
+ * - `undefined`：保持缺省（由 resolveMappingAgentConfig 决定保留或清空）
+ * - `null` / 空串 / 纯空白：清空为 null
+ * - 非空字符串：trim 后覆盖，trim 后长度 > 128 拒绝
+ */
+function normalizeModeModelValue(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MODE_MODEL_MAX_LENGTH) {
+    throw new Error(CONTINUATION_MESSAGES.modeModelInvalid);
+  }
+  return trimmed;
+}
+
+/**
+ * 解析单个映射最终落库的完整 agentConfig：
+ * - 字段缺省且 Harness 未变 → 保留原值（含原值为 null）
+ * - 字段缺省且切换了 Harness → 归一为 null（不残留上一 Harness 的 Mode/Model）
+ * - 显式值 → 三态归一
+ * - initNewWorktree 始终沿用原配置（默认 false），避免整组写入时丢失
+ */
+function resolveMappingAgentConfig(
+  mapping: NodeHarnessMapping,
+  original: AgentConfigSnapshot | null | undefined,
+): Required<AgentConfigSnapshot> {
+  const sameHarness = original?.acpServerType === mapping.acpServerType;
+  const modeId =
+    mapping.modeId === undefined
+      ? (sameHarness ? (original?.modeId ?? null) : null)
+      : normalizeModeModelValue(mapping.modeId);
+  const modelId =
+    mapping.modelId === undefined
+      ? (sameHarness ? (original?.modelId ?? null) : null)
+      : normalizeModeModelValue(mapping.modelId);
+  return {
+    acpServerType: mapping.acpServerType,
+    modeId: modeId ?? null,
+    modelId: modelId ?? null,
+    initNewWorktree: original?.initNewWorktree ?? false,
+  };
+}
+
+/**
+ * legacy 实例（`nodes[].agentConfig` 为空）回退：按 `configuredWorkflowId` + `nodeKey`
+ * 读取已配置工作流同节点配置（对齐 instance.ts 的 backfillSnapshotFromConfigured 口径）。
+ * 回退不到时返回 null，由调用侧使用默认值，不阻断接续。
+ */
+async function loadLegacyAgentConfigs(
+  instance: { configuredWorkflowId?: unknown; nodes: Array<{ nodeId: string; nodeKey?: string; type?: string; status?: string; agentConfig?: unknown }> },
+): Promise<Map<string, AgentConfigSnapshot>> {
+  const result = new Map<string, AgentConfigSnapshot>();
+  const missing = instance.nodes.filter(
+    (node) => isUnfinishedAiNode(node) && !node.agentConfig,
+  );
+  if (missing.length === 0) return result;
+
+  const byNodeKey = new Map<string, AgentConfigSnapshot>();
+  if (instance.configuredWorkflowId) {
+    const configured = await ConfiguredWorkflow.findById(String(instance.configuredWorkflowId)).lean();
+    const nodes = (configured?.nodes ?? []) as Array<{ nodeKey: string; agentConfig?: AgentConfigSnapshot | null }>;
+    for (const node of nodes) {
+      if (node.agentConfig?.acpServerType) byNodeKey.set(node.nodeKey, node.agentConfig);
+    }
+  }
+
+  for (const node of missing) {
+    const fallback = node.nodeKey ? byNodeKey.get(node.nodeKey) : undefined;
+    if (fallback) result.set(node.nodeId, fallback);
+  }
+  return result;
 }
 
 /** 从实例快照还原 Worktree 提交人（换绑不换身份；两者皆空 = 不下发，沿用容器级 bot） */
@@ -134,6 +228,17 @@ export async function continueWorkflowInstance(
     }
   }
 
+  // 5.1 Mode/Model 三态归一 + legacy 回退（纯读），先于任何写入/Worktree 创建
+  const legacyAgentConfigs = await loadLegacyAgentConfigs(instance);
+  const resolvedConfigs = new Map<string, Required<AgentConfigSnapshot>>();
+  let hasModeModelOverride = false;
+  for (const mapping of mappings) {
+    if (mapping.modeId !== undefined || mapping.modelId !== undefined) hasModeModelOverride = true;
+    const node = nodeById.get(mapping.nodeId)!;
+    const original = (node.agentConfig ?? legacyAgentConfigs.get(mapping.nodeId) ?? null) as AgentConfigSnapshot | null;
+    resolvedConfigs.set(mapping.nodeId, resolveMappingAgentConfig(mapping, original));
+  }
+
   // 6. Worktree 决策：默认创建；非 Git 工作区（缺默认分支）先回填尝试，仍缺失则拒绝
   const createWorktree = input.createWorkflowWorktree ?? true;
   if (createWorktree && !workspace.defaultBranch) {
@@ -175,7 +280,8 @@ export async function continueWorkflowInstance(
   };
   const arrayFilters: Record<string, unknown>[] = [{ 'u.status': { $ne: 'DONE' } }];
   mappings.forEach((mapping, index) => {
-    set[`nodes.$[h${index}].agentConfig.acpServerType`] = mapping.acpServerType;
+    // 整组物化：避免 legacy agentConfig:null 的子路径写入冲突，同时保留 initNewWorktree
+    set[`nodes.$[h${index}].agentConfig`] = resolvedConfigs.get(mapping.nodeId);
     arrayFilters.push({ [`h${index}.nodeId`]: mapping.nodeId });
   });
 
@@ -215,6 +321,11 @@ export async function continueWorkflowInstance(
     }
     throw new Error(CONTINUATION_MESSAGES.concurrent);
   }
+
+  logger.debug(
+    { event: 'continuation-harness-config-resolved', instanceId, nodeCount: mappings.length, hasModeModelOverride },
+    'workflow continuation harness config resolved',
+  );
 
   // 9. RUNNING/REWORK 的 AI 节点会话已随原控制器死亡：经引擎收敛为 FAILED（单节点失败仅告警）
   for (const node of instance.nodes) {

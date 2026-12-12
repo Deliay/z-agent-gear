@@ -558,6 +558,8 @@ export type ModelAccessMode =
 
 export type NodeHarnessMappingInput = {
   acpServerType: string;
+  modeId?: string | null | undefined;
+  modelId?: string | null | undefined;
   nodeId: string | number;
 };
 

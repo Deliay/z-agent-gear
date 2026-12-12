@@ -2762,6 +2762,8 @@ export type MutationWorkspaceArchiveImpactArgs = {
 
 export type NodeHarnessMappingInput = {
   acpServerType: Scalars['String']['input'];
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId?: InputMaybe<Scalars['String']['input']>;
   nodeId: Scalars['ID']['input'];
 };
 

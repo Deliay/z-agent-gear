@@ -13,6 +13,7 @@ import {
 import { GET_ACP_CAPABILITIES } from '@/graphql/queries'
 import type { GetAcpCapabilitiesQuery } from '@/graphql/types'
 import { useIsMobile } from '@/hooks/useIsMobile'
+import { WORKFLOW_NAME_MAX_LENGTH, validateWorkflowName } from '@/lib/workflow-name'
 import WorkflowTopBar from '@/components/workflow/WorkflowTopBar'
 import WorkflowAlertBanners from '@/components/workflow/WorkflowAlertBanners'
 import WorkflowInspectorDrawer from '@/components/workflow/WorkflowInspectorDrawer'
@@ -34,17 +35,6 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog'
-
-/** 实例名称长度上限（与服务端 WORKFLOW_NAME_MAX_LENGTH 同口径） */
-const WORKFLOW_NAME_MAX_LENGTH = 64
-
-/** 前端名称校验（仅提示，服务端为权威）：返回错误文案或 null */
-function validateName(raw: string): string | null {
-  const name = raw.trim()
-  if (!name) return '名称不能为空'
-  if (name.length > WORKFLOW_NAME_MAX_LENGTH) return `名称最多 ${WORKFLOW_NAME_MAX_LENGTH} 个字符`
-  return null
-}
 
 export default function WorkflowInstancePage() {
   const { id } = useParams<{ id: string }>()
@@ -242,7 +232,7 @@ export default function WorkflowInstancePage() {
   }
 
   const handleRename = async () => {
-    const error = validateName(renameDraft)
+    const error = validateWorkflowName(renameDraft)
     if (error) {
       setRenameError(error)
       return
@@ -389,20 +379,20 @@ export default function WorkflowInstancePage() {
               id="workflow-rename-input"
               aria-label="实例名称"
               value={renameDraft}
-              aria-invalid={renameError != null || validateName(renameDraft) != null}
+              aria-invalid={renameError != null || validateWorkflowName(renameDraft) != null}
               onChange={(event) => {
                 setRenameDraft(event.target.value)
                 setRenameError(null)
               }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !renaming && !validateName(renameDraft)) {
+                if (event.key === 'Enter' && !renaming && !validateWorkflowName(renameDraft)) {
                   void handleRename()
                 }
               }}
             />
-            {(renameError ?? validateName(renameDraft)) && (
+            {(renameError ?? validateWorkflowName(renameDraft)) && (
               <p className="text-xs text-destructive-text">
-                {renameError ?? validateName(renameDraft)}
+                {renameError ?? validateWorkflowName(renameDraft)}
               </p>
             )}
           </div>
@@ -410,7 +400,7 @@ export default function WorkflowInstancePage() {
             <Button variant="outline" onClick={() => setRenameOpen(false)} disabled={renaming}>
               取消
             </Button>
-            <Button onClick={handleRename} disabled={renaming || validateName(renameDraft) != null}>
+            <Button onClick={handleRename} disabled={renaming || validateWorkflowName(renameDraft) != null}>
               {renaming ? '保存中…' : '保存'}
             </Button>
           </DialogFooter>

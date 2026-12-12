@@ -14,6 +14,12 @@ vi.mock('../../models/controller-workspace.js', () => ({
   },
 }));
 
+vi.mock('../../models/configured-workflow.js', () => ({
+  ConfiguredWorkflow: {
+    findById: vi.fn(),
+  },
+}));
+
 vi.mock('../../models/controller.js', () => ({
   Controller: {
     findById: vi.fn(),
@@ -45,6 +51,7 @@ vi.mock('./engine.js', () => ({
 
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { ControllerWorkspace } from '../../models/controller-workspace.js';
+import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { Controller } from '../../models/controller.js';
 import { getAvailableServerTypes } from './capability.js';
 import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
@@ -55,6 +62,7 @@ import { CONTINUATION_MESSAGES, continueWorkflowInstance } from './continuation.
 
 interface NodeLike {
   nodeId: string;
+  nodeKey: string;
   type: string;
   status: string;
   name: string;
@@ -64,9 +72,18 @@ interface NodeLike {
 
 function makeInstance(overrides: Record<string, unknown> = {}) {
   const nodes: NodeLike[] = [
-    { nodeId: 'n-human', type: 'HUMAN', status: 'DONE', name: '需求', sessionId: 's-human', agentConfig: null },
+    {
+      nodeId: 'n-human',
+      nodeKey: 'human',
+      type: 'HUMAN',
+      status: 'DONE',
+      name: '需求',
+      sessionId: 's-human',
+      agentConfig: null,
+    },
     {
       nodeId: 'n-ai-1',
+      nodeKey: 'ai-1',
       type: 'AI',
       status: 'RUNNING',
       name: '方案',
@@ -75,6 +92,7 @@ function makeInstance(overrides: Record<string, unknown> = {}) {
     },
     {
       nodeId: 'n-ai-2',
+      nodeKey: 'ai-2',
       type: 'AI',
       status: 'REWORK',
       name: '实现',
@@ -83,6 +101,7 @@ function makeInstance(overrides: Record<string, unknown> = {}) {
     },
     {
       nodeId: 'n-ai-done',
+      nodeKey: 'ai-done',
       type: 'AI',
       status: 'DONE',
       name: '验收',
@@ -159,6 +178,7 @@ describe('continueWorkflowInstance', () => {
     mockControllerStatus('offline');
     vi.mocked(ControllerWorkspace.findOne).mockReturnValue({ lean: () => Promise.resolve(workspace) } as never);
     vi.mocked(getAvailableServerTypes).mockResolvedValue(['opencode', 'kimi_code']);
+    vi.mocked(ConfiguredWorkflow.findById).mockReturnValue({ lean: () => Promise.resolve(null) } as never);
     vi.mocked(createWorkflowWorktree).mockResolvedValue({ path: '/wt/new', branch: 'workflow/new-1' });
     vi.mocked(removeWorkflowWorktree).mockResolvedValue(undefined);
     vi.mocked(resolveWorkspaceDefaultBranch).mockResolvedValue('main');
@@ -178,8 +198,21 @@ describe('continueWorkflowInstance', () => {
     expect(set.workspaceId).toBe('new-ws');
     expect(set.workflowWorktreePath).toBe('/wt/new');
     expect(set.workflowWorktreeBranch).toBe('workflow/new-1');
-    expect(set['nodes.$[h0].agentConfig.acpServerType']).toBe('kimi_code');
-    expect(set['nodes.$[h1].agentConfig.acpServerType']).toBe('opencode');
+    // 整组 agentConfig 物化（不做子路径 $set）；换 Harness 且缺省 Mode/Model 时清空
+    expect(set['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+    expect(set['nodes.$[h1].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+    expect(Object.keys(set).some((key) => key.startsWith('nodes.$[h0].agentConfig.'))).toBe(false);
+    expect(Object.keys(set).some((key) => key.startsWith('nodes.$[h1].agentConfig.'))).toBe(false);
     expect(set['nodes.$[u].sessionId']).toBeNull();
     const push = (update as { $push: { continuationHistory: Record<string, unknown> } }).$push;
     expect(push.continuationHistory).toMatchObject({
@@ -392,6 +425,242 @@ describe('continueWorkflowInstance', () => {
     const set = (update as { $set: Record<string, unknown> }).$set;
     expect(set.workflowWorktreePath).toBeNull();
     expect(set.workflowWorktreeBranch).toBeNull();
-    expect(set['nodes.$[h0].agentConfig.acpServerType']).toBe('kimi_code');
+    expect(set['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+  });
+
+  /** 读取最近一次整组写入的 agentConfig（测试辅助） */
+  function lastSet(): Record<string, unknown> {
+    const [, update] = vi.mocked(WorkflowInstance.updateOne).mock.calls.at(-1)!;
+    return (update as { $set: Record<string, unknown> }).$set;
+  }
+
+  function remockInstance(overrides: Record<string, unknown> = {}) {
+    instance = makeInstance(overrides);
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({ lean: () => Promise.resolve(instance) } as never);
+  }
+
+  it('T-CONT2M 旧客户端 + Harness 不变：modeId/modelId 缺省保留原值（含原值为 null）', async () => {
+    instance.nodes[1].agentConfig = {
+      acpServerType: 'opencode',
+      modeId: 'm1',
+      modelId: 'x1',
+      initNewWorktree: true,
+    };
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({ lean: () => Promise.resolve(instance) } as never);
+
+    await continueWorkflowInstance('user-1', 'inst-1', {
+      ...mappingOf(),
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'opencode' },
+        { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+      ],
+    });
+
+    const set = lastSet();
+    expect(set['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'm1',
+      modelId: 'x1',
+      initNewWorktree: true,
+    });
+    // 原 Mode/Model 缺失（undefined）→ 归一 null，不残留
+    expect(set['nodes.$[h1].agentConfig']).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+  });
+
+  it('T-CONT3M 旧客户端 + 切换 Harness：缺省 modeId/modelId 归一 null，不残留上一 Harness 值', async () => {
+    instance.nodes[1].agentConfig = {
+      acpServerType: 'opencode',
+      modeId: 'old-mode',
+      modelId: 'old-model',
+      initNewWorktree: true,
+    };
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue({ lean: () => Promise.resolve(instance) } as never);
+
+    await continueWorkflowInstance('user-1', 'inst-1', {
+      ...mappingOf(),
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'kimi_code' },
+        { nodeId: 'n-ai-2', acpServerType: 'opencode' },
+      ],
+    });
+
+    const set = lastSet();
+    expect(set['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: true,
+    });
+    expect(JSON.stringify(set)).not.toContain('old-mode');
+    expect(JSON.stringify(set)).not.toContain('old-model');
+  });
+
+  it('T-CONT4M 显式清空 / 覆盖 / trim：modeId 与 modelId 可独立三态', async () => {
+    const base = mappingOf();
+    const withMapping = (modeId: string | null | undefined, modelId: string | null | undefined) => ({
+      ...base,
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'opencode', modeId, modelId },
+        { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+      ],
+    });
+
+    await continueWorkflowInstance('user-1', 'inst-1', withMapping(null, ''));
+    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+
+    await continueWorkflowInstance('user-1', 'inst-1', withMapping('  new-mode  ', ' new-model '));
+    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'new-mode',
+      modelId: 'new-model',
+      initNewWorktree: false,
+    });
+
+    await continueWorkflowInstance('user-1', 'inst-1', withMapping('   ', null));
+    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+
+    // 独立三态：显式 modeId、缺省 modelId 且 Harness 不变 → 仅覆盖 modeId，modelId 保留
+    await continueWorkflowInstance('user-1', 'inst-1', withMapping('only-mode', undefined));
+    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'only-mode',
+      modelId: 'x1',
+      initNewWorktree: false,
+    });
+  });
+
+  it('T-CONT5M 长度校验：trim 后 128 通过；129 抛逐字文案且零改动（先于 Worktree/写库）', async () => {
+    const base = mappingOf();
+    await continueWorkflowInstance('user-1', 'inst-1', {
+      ...base,
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'opencode', modeId: 'm'.repeat(128), modelId: 'm'.repeat(128) },
+        { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+      ],
+    });
+    expect(lastSet()['nodes.$[h0].agentConfig']).toMatchObject({
+      modeId: 'm'.repeat(128),
+      modelId: 'm'.repeat(128),
+    });
+
+    vi.mocked(WorkflowInstance.updateOne).mockClear();
+    vi.mocked(createWorkflowWorktree).mockClear();
+
+    await expect(
+      continueWorkflowInstance('user-1', 'inst-1', {
+        ...base,
+        harnessMappings: [
+          { nodeId: 'n-ai-1', acpServerType: 'opencode', modeId: 'm'.repeat(129) },
+          { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+        ],
+      }),
+    ).rejects.toThrow('Mode/Model 配置不合法（长度上限 128）');
+    await expect(
+      continueWorkflowInstance('user-1', 'inst-1', {
+        ...base,
+        harnessMappings: [
+          { nodeId: 'n-ai-1', acpServerType: 'opencode' },
+          { nodeId: 'n-ai-2', acpServerType: 'kimi_code', modelId: 'm'.repeat(129) },
+        ],
+      }),
+    ).rejects.toThrow('Mode/Model 配置不合法（长度上限 128）');
+
+    expect(WorkflowInstance.updateOne).not.toHaveBeenCalled();
+    expect(createWorkflowWorktree).not.toHaveBeenCalled();
+  });
+
+  it('T-CONT6M legacy agentConfig:null：按 configuredWorkflowId + nodeKey 完整物化；无回退用默认值', async () => {
+    remockInstance({ configuredWorkflowId: 'cfg-1' });
+    instance.nodes[1].agentConfig = null;
+    vi.mocked(ConfiguredWorkflow.findById).mockReturnValue({
+      lean: () =>
+        Promise.resolve({
+          nodes: [
+            {
+              nodeKey: 'ai-1',
+              agentConfig: { acpServerType: 'opencode', modeId: 'cfg-mode', modelId: 'cfg-model', initNewWorktree: true },
+            },
+          ],
+        }),
+    } as never);
+
+    await continueWorkflowInstance('user-1', 'inst-1', {
+      ...mappingOf(),
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'opencode' },
+        { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+      ],
+    });
+
+    expect(ConfiguredWorkflow.findById).toHaveBeenCalledWith('cfg-1');
+    const set = lastSet();
+    expect(set['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'cfg-mode',
+      modelId: 'cfg-model',
+      initNewWorktree: true,
+    });
+    expect(Object.keys(set).some((key) => key.includes('agentConfig.'))).toBe(false);
+
+    // 无 configuredWorkflowId / 无匹配配置 → 默认值，不阻断接续
+    remockInstance({ configuredWorkflowId: null });
+    instance.nodes[1].agentConfig = null;
+    vi.mocked(WorkflowInstance.updateOne).mockClear();
+    await continueWorkflowInstance('user-1', 'inst-1', {
+      ...mappingOf(),
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'opencode' },
+        { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+      ],
+    });
+    expect(lastSet()['nodes.$[h0].agentConfig']).toEqual({
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+  });
+
+  it('T-CONT7M 写入形态：每映射恰一个整组 agentConfig；DONE 节点零改动；未完成 sessionId 清空', async () => {
+    const base = mappingOf();
+    await continueWorkflowInstance('user-1', 'inst-1', {
+      ...base,
+      harnessMappings: [
+        { nodeId: 'n-ai-1', acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' },
+        { nodeId: 'n-ai-2', acpServerType: 'kimi_code' },
+      ],
+    });
+
+    const set = lastSet();
+    const agentConfigKeys = Object.keys(set).filter((key) => key.includes('.agentConfig'));
+    expect(agentConfigKeys).toEqual(['nodes.$[h0].agentConfig', 'nodes.$[h1].agentConfig']);
+    expect(set['nodes.$[u].sessionId']).toBeNull();
+    // DONE 节点（n-ai-done）不在映射中，也没有任何针对它的写入
+    expect(Object.keys(set).some((key) => key.includes('n-ai-done'))).toBe(false);
+    const [filter, update, options] = vi.mocked(WorkflowInstance.updateOne).mock.calls.at(-1)!;
+    expect(filter).toMatchObject({ deletedAt: null, finishedAt: null });
+    expect((update as { $push: unknown }).$push).toBeDefined();
+    const arrayFilters = (options as { arrayFilters: Record<string, unknown>[] }).arrayFilters;
+    expect(arrayFilters).toContainEqual({ 'u.status': { $ne: 'DONE' } });
   });
 });

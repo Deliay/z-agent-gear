@@ -1,0 +1,17 @@
+/** 工作流实例名称长度上限（与服务端 WORKFLOW_NAME_MAX_LENGTH 同口径） */
+export const WORKFLOW_NAME_MAX_LENGTH = 64
+
+/**
+ * 工作流实例名称校验（唯一来源：实例化弹窗与实例详情页重命名共用）。
+ * 仅做前端提示，服务端为权威校验方。
+ *
+ * 返回错误文案；`null` 表示通过。文案保持既有用户可见口径。
+ */
+export function validateWorkflowName(raw: string): string | null {
+  const name = raw.trim()
+  if (!name) return '名称不能为空'
+  if (name.length > WORKFLOW_NAME_MAX_LENGTH) {
+    return `名称最多 ${WORKFLOW_NAME_MAX_LENGTH} 个字符`
+  }
+  return null
+}

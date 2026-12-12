@@ -177,6 +177,7 @@ export default function ConfigureRepoWorkflowDialog({
             availableServerTypes={availableAcpTypes}
             controllerId={controllerId}
             capabilitiesLoading={capabilitiesLoading}
+            resetKey={template?.fileName ?? 'none'}
           />
         </div>
 

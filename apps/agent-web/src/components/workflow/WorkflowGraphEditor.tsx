@@ -1,4 +1,3 @@
-import { useMutation, useQuery } from '@apollo/client/react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -32,20 +31,21 @@ import {
   SelectItem,
   SelectItemText,
 } from '@/components/ui/select'
-import { GET_ACP_SERVER_OPTIONS } from '@/graphql/queries'
-import { REFRESH_ACP_SERVER_OPTIONS } from '@/graphql/mutations'
-import type {
-  GetAcpServerOptionsQuery,
-  RefreshAcpServerOptionsMutation,
-} from '@/graphql/types'
+import { useAcpServerOptions } from '@/hooks/useAcpServerOptions'
 import type { WorkflowNodeType, WorkflowNodeSessionBehavior } from '@/graphql/workflow'
 import {
+  agentConfigSummary,
+  applyAgentConfigBatch,
   createEmptyNode,
+  emptyAgentConfig,
   type EditableNode,
   type AgentConfigForm,
+  type AgentConfigSelection,
   type SessionBehaviorForm,
 } from './template-validation'
-import { Plus, Trash2, ChevronDown, ChevronRight, GripVertical } from 'lucide-react'
+import AgentOptionField from './AgentOptionField'
+import BatchAgentConfigToolbar from './BatchAgentConfigToolbar'
+import { Plus, Trash2, ChevronDown, ChevronRight, GripVertical, RefreshCw } from 'lucide-react'
 
 const NODE_TYPE_LABELS: Record<WorkflowNodeType, string> = {
   HUMAN: '人类',
@@ -54,9 +54,6 @@ const NODE_TYPE_LABELS: Record<WorkflowNodeType, string> = {
 }
 
 const NODE_TYPE_ORDER: WorkflowNodeType[] = ['HUMAN', 'AI', 'FLAG']
-
-/** 下拉「留空」哨兵值（Select 不接受空字符串） */
-const EMPTY_OPTION_VALUE = '__default__'
 
 /** 只读流程图预览：按阶段分组静态渲染，按 sortOrder 排序 */
 function FlowPreview({ nodes }: { nodes: EditableNode[] }) {
@@ -83,8 +80,8 @@ function FlowPreview({ nodes }: { nodes: EditableNode[] }) {
             <div className="flex flex-wrap gap-1.5">
               {sortedNodes
                 .filter((n) => (n.stage.trim() || '未命名阶段') === stage)
-                .map((n, i) => (
-                  <Badge key={`${n.nodeKey}-${i}`} variant="secondary">
+                .map((n) => (
+                  <Badge key={n._uid} variant="secondary">
                     {NODE_TYPE_LABELS[n.type]} · {n.name || n.nodeKey || '未命名'}
                   </Badge>
                 ))}
@@ -96,7 +93,7 @@ function FlowPreview({ nodes }: { nodes: EditableNode[] }) {
         <div className="mt-3 space-y-0.5 border-t pt-2 text-xs text-muted-foreground">
           {nodes.flatMap((n) =>
             n.dependsOn.map((dep) => (
-              <div key={`${dep}->${n.nodeKey}`}>
+              <div key={`${n._uid}-${dep}`}>
                 {dep || '?'} → {n.nodeKey || '?'}
               </div>
             )),
@@ -104,148 +101,6 @@ function FlowPreview({ nodes }: { nodes: EditableNode[] }) {
         </div>
       )}
     </div>
-  )
-}
-
-/** Mode/模型字段：选中 Harness 工具后由 controller 拉起空实例探测可选选项。 */
-function AgentOptionField({
-  label,
-  ariaLabel,
-  value,
-  options,
-  probing,
-  disabled,
-  onChange,
-}: {
-  label: string
-  ariaLabel: string
-  value: string
-  options: { id: string; name: string }[]
-  probing: boolean
-  disabled: boolean
-  onChange: (v: string) => void
-}) {
-  if (options.length === 0) {
-    return (
-      <div className="space-y-1.5">
-        <Label>{label}</Label>
-        <Input
-          aria-label={ariaLabel}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder="留空则由会话内切换"
-          disabled={disabled}
-        />
-        {probing && <p className="text-xs text-muted-foreground">正在拉起空实例探测可选选项…</p>}
-      </div>
-    )
-  }
-
-  const known = options.some((o) => o.id === value)
-  const displayName =
-    value === '' ? '留空（默认）' : (options.find((o) => o.id === value)?.name ?? value)
-  return (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
-      <Select
-        value={value || EMPTY_OPTION_VALUE}
-        onValueChange={(v) => v && onChange(v === EMPTY_OPTION_VALUE ? '' : v)}
-      >
-        <SelectTrigger aria-label={ariaLabel} disabled={disabled}>
-          <SelectValue>{displayName}</SelectValue>
-          <SelectIcon />
-        </SelectTrigger>
-        <SelectPopup>
-          <SelectItem value={EMPTY_OPTION_VALUE}>
-            <SelectItemText>留空（默认）</SelectItemText>
-          </SelectItem>
-          {options.map((o) => (
-            <SelectItem key={o.id} value={o.id}>
-              <SelectItemText>{o.name}</SelectItemText>
-            </SelectItem>
-          ))}
-          {value && !known && (
-            <SelectItem value={value}>
-              <SelectItemText>{value}（当前值）</SelectItemText>
-            </SelectItem>
-          )}
-        </SelectPopup>
-      </Select>
-    </div>
-  )
-}
-
-/** 单个 AI 节点的 Mode/模型字段组：按所选工具独立发起选项探测 */
-function AgentNodeOptionFields({
-  controllerId,
-  nodeName,
-  config,
-  disabled,
-  onChange,
-}: {
-  controllerId: string
-  nodeName: string
-  config: AgentConfigForm
-  disabled: boolean
-  onChange: (patch: Partial<AgentConfigForm>) => void
-}) {
-  const { data, loading, refetch } = useQuery<GetAcpServerOptionsQuery>(GET_ACP_SERVER_OPTIONS, {
-    variables: { controllerId, acpServerType: config.acpServerType },
-    skip: !controllerId || !config.acpServerType,
-  })
-  const [refreshOptions, { loading: refreshing } = { loading: false }] =
-    useMutation<RefreshAcpServerOptionsMutation>(REFRESH_ACP_SERVER_OPTIONS)
-  const probing = Boolean(config.acpServerType) && (loading || refreshing)
-  const modes = data?.acpServerOptions?.modes ?? []
-  const models = data?.acpServerOptions?.models ?? []
-
-  // 主动刷新：服务端清缓存重探测后回读同一份 acpServerOptions，与新建会话对话框保持一致
-  const handleRefresh = async () => {
-    if (!controllerId || !config.acpServerType || refreshing) return
-    try {
-      await refreshOptions({
-        variables: { controllerId, acpServerType: config.acpServerType },
-      })
-      await refetch()
-      toast.success('选项已刷新')
-    } catch {
-      toast.error('刷新失败，可重试')
-    }
-  }
-
-  return (
-    <>
-      <AgentOptionField
-        label="Mode（可选）"
-        ariaLabel={`${nodeName} Mode`}
-        value={config.modeId}
-        options={modes}
-        probing={probing}
-        disabled={disabled}
-        onChange={(v) => onChange({ modeId: v })}
-      />
-      <AgentOptionField
-        label="模型（可选）"
-        ariaLabel={`${nodeName} 模型`}
-        value={config.modelId}
-        options={models}
-        probing={probing}
-        disabled={disabled}
-        onChange={(v) => onChange({ modelId: v })}
-      />
-      <div>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          aria-label={`${nodeName} 刷新选项`}
-          disabled={disabled || !config.acpServerType || refreshing}
-          onClick={() => { void handleRefresh() }}
-        >
-          {refreshing ? '刷新中...' : '刷新选项'}
-        </Button>
-      </div>
-    </>
   )
 }
 
@@ -275,11 +130,11 @@ function SortableNodeItem({
   controllerId: string
   capabilitiesLoading?: boolean
   nodes: EditableNode[]
-  onToggleCollapse: (index: number) => void
-  onRemove: (index: number) => void
-  onUpdate: (index: number, patch: Partial<EditableNode>) => void
-  onUpdateAgentConfig: (index: number, patch: Partial<AgentConfigForm>) => void
-  onToggleDependsOn: (index: number, depKey: string, checked: boolean) => void
+  onToggleCollapse: (uid: string) => void
+  onRemove: (uid: string) => void
+  onUpdate: (uid: string, patch: Partial<EditableNode>) => void
+  onUpdateAgentConfig: (uid: string, patch: Partial<AgentConfigForm>) => void
+  onToggleDependsOn: (uid: string, depKey: string, checked: boolean) => void
 }) {
   const {
     attributes,
@@ -288,7 +143,7 @@ function SortableNodeItem({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: node.nodeKey || `node-${index}` })
+  } = useSortable({ id: node._uid })
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -297,15 +152,25 @@ function SortableNodeItem({
     zIndex: isDragging ? 10 : 0,
   }
 
+  const displayName = node.name.trim() || node.nodeKey.trim() || `节点 ${index + 1}`
+  const bodyId = `workflow-node-body-${node._uid}`
+  const summary = showAgentConfig
+    ? agentConfigSummary(node)
+    : readOnly
+      ? '模板不含 Agent 配置'
+      : ''
+  const indexLabel = `节点 ${index + 1}`
+
   return (
     <div
       ref={setNodeRef}
       style={style}
-      className="space-y-3 rounded-lg border p-3"
+      className="min-w-0 space-y-3 rounded-lg border p-3"
+      data-testid={`workflow-node-${node._uid}`}
       data-node-index={index}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1">
           {!readOnly && (
             <button
               type="button"
@@ -320,10 +185,10 @@ function SortableNodeItem({
           <Button
             size="xs"
             variant="ghost"
-            aria-label={isCollapsed ? `展开节点 ${index + 1}` : `折叠节点 ${index + 1}`}
+            aria-label={`${isCollapsed ? '展开' : '折叠'}节点 ${index + 1}`}
             aria-expanded={!isCollapsed}
-            onClick={() => onToggleCollapse(index)}
-            disabled={readOnly}
+            aria-controls={isCollapsed ? undefined : bodyId}
+            onClick={() => onToggleCollapse(node._uid)}
           >
             {isCollapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
           </Button>
@@ -334,20 +199,30 @@ function SortableNodeItem({
               variant={node.type === t ? 'default' : 'outline'}
               aria-pressed={node.type === t}
               disabled={readOnly}
-              onClick={() => onUpdate(index, { type: t, linkUpstreamPullRequest: t === 'HUMAN' ? node.linkUpstreamPullRequest : false })}
+              onClick={() =>
+                onUpdate(node._uid, {
+                  type: t,
+                  linkUpstreamPullRequest: t === 'HUMAN' ? node.linkUpstreamPullRequest : false,
+                })
+              }
             >
               {NODE_TYPE_LABELS[t]}
             </Button>
           ))}
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-medium">{node.name.trim() || node.nodeKey.trim() || `节点 ${index + 1}`}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium">{displayName}</span>
+          {isCollapsed && node.type === 'AI' && summary && (
+            <Badge variant="outline" className="max-w-full truncate font-normal">
+              {summary}
+            </Badge>
+          )}
           {!readOnly && nodes.length > 1 && (
             <Button
               size="xs"
               variant="ghost"
               aria-label={`删除节点 ${index + 1}`}
-              onClick={() => onRemove(index)}
+              onClick={() => onRemove(node._uid)}
             >
               <Trash2 className="size-3.5" />
             </Button>
@@ -355,76 +230,69 @@ function SortableNodeItem({
         </div>
       </div>
 
-      {showAgentConfig && node.type === 'AI' && (
-        <AgentConfigFields
-          nodeName={node.name || node.nodeKey || `节点 ${index + 1}`}
-          config={
-            node.agentConfig ?? {
-              acpServerType: '',
-              modeId: '',
-              modelId: '',
-              initNewWorktree: false,
-            }
-          }
-          availableServerTypes={availableServerTypes}
-          controllerId={controllerId}
-          readOnly={readOnly}
-          capabilitiesLoading={capabilitiesLoading}
-          onChange={(patch) => onUpdateAgentConfig(index, patch)}
-        />
-      )}
-
-      {node.type === 'AI' && (
-        <SessionBehaviorFields
-          nodeType={node.type}
-          nodeName={node.name || node.nodeKey || `节点 ${index + 1}`}
-          value={node}
-          readOnly={readOnly}
-          onChange={(patch) => onUpdate(index, patch)}
-        />
-      )}
-
       {!isCollapsed && (
-        <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="space-y-1.5">
+        <div id={bodyId} className="min-w-0 space-y-3">
+          {showAgentConfig && node.type === 'AI' && (
+            <AgentConfigFields
+              nodeName={displayName}
+              config={node.agentConfig ?? emptyAgentConfig()}
+              availableServerTypes={availableServerTypes}
+              controllerId={controllerId}
+              readOnly={readOnly}
+              capabilitiesLoading={capabilitiesLoading}
+              onChange={(patch) => onUpdateAgentConfig(node._uid, patch)}
+            />
+          )}
+
+          {node.type === 'AI' && (
+            <SessionBehaviorFields
+              nodeType={node.type}
+              nodeName={displayName}
+              value={node}
+              readOnly={readOnly}
+              onChange={(patch) => onUpdate(node._uid, patch)}
+            />
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="min-w-0 space-y-1.5">
               <Label>节点标识</Label>
               <Input
-                aria-label={`节点 ${index + 1} 标识`}
+                aria-label={`${indexLabel} 标识`}
                 value={node.nodeKey}
-                onChange={(e) => onUpdate(index, { nodeKey: e.target.value })}
+                onChange={(e) => onUpdate(node._uid, { nodeKey: e.target.value })}
                 placeholder="如: requirement"
                 disabled={readOnly}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label>节点名称</Label>
               <Input
-                aria-label={`节点 ${index + 1} 名称`}
+                aria-label={`${indexLabel} 名称`}
                 value={node.name}
-                onChange={(e) => onUpdate(index, { name: e.target.value })}
+                onChange={(e) => onUpdate(node._uid, { name: e.target.value })}
                 placeholder="如: 产品需求"
                 disabled={readOnly}
               />
             </div>
-            <div className="space-y-1.5">
+            <div className="min-w-0 space-y-1.5">
               <Label>所属阶段</Label>
               <Input
-                aria-label={`节点 ${index + 1} 阶段`}
+                aria-label={`${indexLabel} 阶段`}
                 value={node.stage}
-                onChange={(e) => onUpdate(index, { stage: e.target.value })}
+                onChange={(e) => onUpdate(node._uid, { stage: e.target.value })}
                 placeholder="如: 方案阶段"
                 disabled={readOnly}
               />
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5">
             <Label>节点描述</Label>
             <Input
-              aria-label={`节点 ${index + 1} 描述`}
+              aria-label={`${indexLabel} 描述`}
               value={node.description}
-              onChange={(e) => onUpdate(index, { description: e.target.value })}
+              onChange={(e) => onUpdate(node._uid, { description: e.target.value })}
               placeholder="可选"
               disabled={readOnly}
             />
@@ -432,34 +300,34 @@ function SortableNodeItem({
 
           {node.type === 'AI' && (
             <>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label>提示词（每行一条）</Label>
                 <textarea
-                  aria-label={`节点 ${index + 1} 提示词`}
+                  aria-label={`${indexLabel} 提示词`}
                   className="min-h-20 w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                   value={node.promptsText}
-                  onChange={(e) => onUpdate(index, { promptsText: e.target.value })}
+                  onChange={(e) => onUpdate(node._uid, { promptsText: e.target.value })}
                   placeholder={'每行一条提示词\n如: 参照项目中的 AGENTS.md 产出技术方案'}
                   disabled={readOnly}
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label>产物标题（每行一条）</Label>
                 <textarea
-                  aria-label={`节点 ${index + 1} 产物标题`}
+                  aria-label={`${indexLabel} 产物标题`}
                   className="min-h-12 w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                   value={node.artifactTitlesText}
-                  onChange={(e) => onUpdate(index, { artifactTitlesText: e.target.value })}
+                  onChange={(e) => onUpdate(node._uid, { artifactTitlesText: e.target.value })}
                   placeholder={'每行一个产物标题\n如: 产品需求和技术方案'}
                   disabled={readOnly}
                 />
               </div>
               <div className="flex items-center gap-2">
                 <Switch
-                  aria-label={`节点 ${index + 1} Worktree 隔离`}
+                  aria-label={`${indexLabel} Worktree 隔离`}
                   checked={node.requiresWorktree}
                   onCheckedChange={(checked) =>
-                    onUpdate(index, { requiresWorktree: checked === true })
+                    onUpdate(node._uid, { requiresWorktree: checked === true })
                   }
                   disabled={readOnly}
                 />
@@ -471,10 +339,10 @@ function SortableNodeItem({
           {node.type === 'HUMAN' && (
             <div className="flex items-center gap-2">
               <Switch
-                aria-label={`节点 ${index + 1} 联动上游 Pull Request`}
+                aria-label={`${indexLabel} 联动上游 Pull Request`}
                 checked={node.linkUpstreamPullRequest}
                 onCheckedChange={(checked) =>
-                  onUpdate(index, { linkUpstreamPullRequest: checked === true })
+                  onUpdate(node._uid, { linkUpstreamPullRequest: checked === true })
                 }
                 disabled={readOnly}
               />
@@ -482,17 +350,17 @@ function SortableNodeItem({
             </div>
           )}
 
-          {nodes.filter((_, i) => i !== index).some((n) => n.nodeKey.trim()) && (
-            <div className="space-y-1.5">
+          {nodes.filter((other) => other._uid !== node._uid).some((n) => n.nodeKey.trim()) && (
+            <div className="min-w-0 space-y-1.5">
               <Label>依赖的上游节点</Label>
               <div className="flex flex-wrap gap-3">
-                {nodes.map((other, otherIndex) => {
+                {nodes.map((other) => {
                   const depKey = other.nodeKey.trim()
-                  if (otherIndex === index || !depKey) return null
+                  if (other._uid === node._uid || !depKey) return null
                   const checked = node.dependsOn.includes(depKey)
                   return (
                     <label
-                      key={`${otherIndex}-${depKey}`}
+                      key={other._uid}
                       className="flex items-center gap-1.5 text-sm"
                     >
                       <input
@@ -500,7 +368,7 @@ function SortableNodeItem({
                         className="size-4 accent-primary"
                         checked={checked}
                         disabled={readOnly}
-                        onChange={(e) => onToggleDependsOn(index, depKey, e.target.checked)}
+                        onChange={(e) => onToggleDependsOn(node._uid, depKey, e.target.checked)}
                       />
                       {other.name.trim() || depKey}（{depKey}）
                     </label>
@@ -509,11 +377,12 @@ function SortableNodeItem({
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   )
 }
+
 export interface AgentConfigFieldsProps {
   nodeName: string
   config: AgentConfigForm
@@ -525,6 +394,10 @@ export interface AgentConfigFieldsProps {
   onChange: (patch: Partial<AgentConfigForm>) => void
 }
 
+/**
+ * 单节点 Agent 配置区：标题行（含刷新按钮）+ Harness / Mode / Model 三列 + Worktree 开关。
+ * 刷新按钮固定在标题行右侧，不再作为第 4 个网格子项掉行。
+ */
 export function AgentConfigFields({
   nodeName,
   config,
@@ -534,15 +407,44 @@ export function AgentConfigFields({
   capabilitiesLoading = false,
   onChange,
 }: AgentConfigFieldsProps) {
+  const { modes, models, probing, refreshing, refresh } = useAcpServerOptions(
+    controllerId,
+    config.acpServerType,
+  )
+
+  const handleRefresh = async () => {
+    const ok = await refresh()
+    if (ok) toast.success('选项已刷新')
+    else toast.error('刷新失败，可重试')
+  }
+
   return (
-    <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
-      <div className="text-sm font-medium">Agent 配置</div>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="space-y-1.5">
+    <div className="min-w-0 space-y-3 rounded-lg border bg-muted/20 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-sm font-medium">Agent 配置</div>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-label={`${nodeName} 刷新选项`}
+          disabled={readOnly || !config.acpServerType || refreshing}
+          onClick={() => {
+            void handleRefresh()
+          }}
+        >
+          <RefreshCw className="size-3.5" />
+          {refreshing ? '刷新中...' : '刷新选项'}
+        </Button>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="min-w-0 space-y-1.5">
           <Label>Harness 工具</Label>
           <Select
             value={config.acpServerType}
-            onValueChange={(v) => v && onChange({ acpServerType: v })}
+            onValueChange={(v) =>
+              // 切换 Harness 原子清空旧的 Mode / Model，避免跨 Harness 残留
+              v && onChange({ acpServerType: v, modeId: '', modelId: '' })
+            }
           >
             <SelectTrigger aria-label={`${nodeName} Harness 工具`} disabled={readOnly}>
               <SelectValue>{config.acpServerType || '选择工具'}</SelectValue>
@@ -569,12 +471,23 @@ export function AgentConfigFields({
             <p className="text-xs text-muted-foreground">正在加载可用工具…</p>
           )}
         </div>
-        <AgentNodeOptionFields
-          controllerId={controllerId}
-          nodeName={nodeName}
-          config={config}
+        <AgentOptionField
+          label="Mode（可选）"
+          ariaLabel={`${nodeName} Mode`}
+          value={config.modeId}
+          options={modes}
+          probing={probing}
           disabled={readOnly}
-          onChange={onChange}
+          onChange={(v) => onChange({ modeId: v })}
+        />
+        <AgentOptionField
+          label="模型（可选）"
+          ariaLabel={`${nodeName} 模型`}
+          value={config.modelId}
+          options={models}
+          probing={probing}
+          disabled={readOnly}
+          onChange={(v) => onChange({ modelId: v })}
         />
       </div>
       <div className="flex items-center gap-2">
@@ -716,15 +629,21 @@ interface WorkflowGraphEditorProps {
   availableServerTypes?: string[]
   /** 用于探测 Mode/模型可选选项的 controllerId */
   controllerId?: string
-  /** Harness 能力查询进行中（加载期不展示「暂无可用工具」） */
+  /** 控制器能力查询是否加载中（透传批量工具条，避免误判无 Harness） */
   capabilitiesLoading?: boolean
+  /** 外部重置折叠状态的键（如模板 id / 文件名） */
+  resetKey?: string
   /** 校验定位：需要展开并滚动到视图中的节点下标（配合 revealNonce 重复触发） */
   revealIndex?: number | null
   /** 定位信号（每次校验失败递增；相同节点下标也能再次触发滚动） */
   revealNonce?: number
 }
 
-/** 节点图表单组件：增删节点、依赖多选、提示词/产物、阶段、Agent 配置。支持按节点折叠（默认全部折叠）。 */
+/**
+ * 节点图表单组件：增删节点、依赖多选、提示词/产物、阶段、Agent 配置。
+ * 以客户端 `_uid` 作为 React key / dnd id / 折叠键，保证拖拽、删除与标识编辑不串位；
+ * 默认全部折叠，新增节点默认展开，只读仍可展开查看。
+ */
 export default function WorkflowGraphEditor({
   nodes,
   onNodesChange,
@@ -733,19 +652,53 @@ export default function WorkflowGraphEditor({
   availableServerTypes = [],
   controllerId = '',
   capabilitiesLoading = false,
+  resetKey = 'default',
   revealIndex = null,
   revealNonce = 0,
 }: WorkflowGraphEditorProps) {
-  // 以「已展开下标集合」表达折叠：新节点天然默认折叠；删除时同步重排，避免陈旧索引
-  const [expandedIndexes, setExpandedIndexes] = useState<Set<number>>(() => new Set())
+  const [collapsed, setCollapsed] = useState<Set<string>>(
+    () => new Set(nodes.map((node) => node._uid)),
+  )
+  const skipCollapseUidRef = useRef<string | null>(null)
+  const knownUidsRef = useRef<Set<string>>(new Set(nodes.map((node) => node._uid)))
+  const prevResetKeyRef = useRef(resetKey)
   const containerRef = useRef<HTMLDivElement>(null)
 
+  // 外部替换节点图（模板切换等）时按 resetKey 重置为全部折叠
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return
+    prevResetKeyRef.current = resetKey
+    setCollapsed(new Set(nodes.map((node) => node._uid)))
+  }, [resetKey, nodes])
+
+  // 与节点列表保持同步：已有节点保留折叠态；新出现的外部节点默认折叠；
+  // 通过「添加节点」显式加入的节点默认展开（skipCollapseUidRef）。
+  useEffect(() => {
+    const known = knownUidsRef.current
+    const skipUid = skipCollapseUidRef.current
+    const currentUids = new Set(nodes.map((node) => node._uid))
+    setCollapsed((prev) => {
+      const next = new Set<string>()
+      for (const node of nodes) {
+        if (known.has(node._uid)) {
+          if (prev.has(node._uid)) next.add(node._uid)
+        } else if (skipUid !== node._uid) {
+          next.add(node._uid)
+        }
+      }
+      return next
+    })
+    knownUidsRef.current = currentUids
+    skipCollapseUidRef.current = null
+  }, [nodes])
+  // 校验定位：展开目标节点并滚动到视图（revealNonce 支持同一下标重复触发）
   useEffect(() => {
     if (revealIndex == null || nodes[revealIndex] == null) return
-    setExpandedIndexes((prev) => {
-      if (prev.has(revealIndex)) return prev
+    const targetUid = nodes[revealIndex]._uid
+    setCollapsed((prev) => {
+      if (!prev.has(targetUid)) return prev
       const next = new Set(prev)
-      next.add(revealIndex)
+      next.delete(targetUid)
       return next
     })
     const frame = requestAnimationFrame(() => {
@@ -770,46 +723,42 @@ export default function WorkflowGraphEditor({
     }),
   )
 
-  const updateNode = (index: number, patch: Partial<EditableNode>) => {
-    onNodesChange(nodes.map((n, i) => (i === index ? { ...n, ...patch } : n)))
+  const updateNode = (uid: string, patch: Partial<EditableNode>) => {
+    onNodesChange(nodes.map((n) => (n._uid === uid ? { ...n, ...patch } : n)))
   }
 
-  const updateAgentConfig = (index: number, patch: Partial<AgentConfigForm>) => {
+  const updateAgentConfig = (uid: string, patch: Partial<AgentConfigForm>) => {
     onNodesChange(
-      nodes.map((n, i) =>
-        i === index
-          ? { ...n, agentConfig: { ...(n.agentConfig ?? { acpServerType: '', modeId: '', modelId: '', initNewWorktree: false }), ...patch } }
+      nodes.map((n) =>
+        n._uid === uid
+          ? { ...n, agentConfig: { ...(n.agentConfig ?? emptyAgentConfig()), ...patch } }
           : n,
       ),
     )
   }
 
-  const removeNode = (index: number) => {
-    const removed = nodes[index]
+  const removeNode = (uid: string) => {
+    const removed = nodes.find((n) => n._uid === uid)
+    if (!removed) return
     onNodesChange(
       nodes
-        .filter((_, i) => i !== index)
+        .filter((n) => n._uid !== uid)
         .map((n) => ({
           ...n,
           dependsOn: n.dependsOn.filter((dep) => dep !== removed.nodeKey.trim()),
         })),
     )
-    // 删除后同步重排展开下标（大于被删下标的节点前移一位）
-    setExpandedIndexes((prev) => {
-      if (prev.size === 0) return prev
-      const next = new Set<number>()
-      for (const value of prev) {
-        if (value === index) continue
-        next.add(value > index ? value - 1 : value)
-      }
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      next.delete(uid)
       return next
     })
   }
 
-  const toggleDependsOn = (index: number, depKey: string, checked: boolean) => {
+  const toggleDependsOn = (uid: string, depKey: string, checked: boolean) => {
     onNodesChange(
-      nodes.map((n, i) => {
-        if (i !== index) return n
+      nodes.map((n) => {
+        if (n._uid !== uid) return n
         return {
           ...n,
           dependsOn: checked
@@ -821,25 +770,30 @@ export default function WorkflowGraphEditor({
   }
 
   const addNode = () => {
-    onNodesChange([...nodes, createEmptyNode('AI')])
-    // 新节点不在 expandedIndexes 中即默认折叠，无需额外状态
+    const node = createEmptyNode('AI')
+    // 新节点默认展开：同步 effect 遇到该 uid 不加入折叠集合
+    skipCollapseUidRef.current = node._uid
+    onNodesChange([...nodes, node])
   }
 
-  const toggleCollapse = (index: number) => {
-    setExpandedIndexes((prev) => {
+  const toggleCollapse = (uid: string) => {
+    setCollapsed((prev) => {
       const next = new Set(prev)
-      if (next.has(index)) next.delete(index)
-      else next.add(index)
+      if (next.has(uid)) next.delete(uid)
+      else next.add(uid)
       return next
     })
   }
+
+  const expandAll = () => setCollapsed(new Set())
+  const collapseAll = () => setCollapsed(new Set(nodes.map((node) => node._uid)))
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
 
-    const oldIndex = nodes.findIndex((n) => (n.nodeKey || `node-${nodes.indexOf(n)}`) === active.id)
-    const newIndex = nodes.findIndex((n) => (n.nodeKey || `node-${nodes.indexOf(n)}`) === over.id)
+    const oldIndex = nodes.findIndex((n) => n._uid === active.id)
+    const newIndex = nodes.findIndex((n) => n._uid === over.id)
 
     if (oldIndex !== -1 && newIndex !== -1) {
       const newNodes = arrayMove(nodes, oldIndex, newIndex)
@@ -852,41 +806,82 @@ export default function WorkflowGraphEditor({
     }
   }
 
+  const handleBatchApply = (
+    selection: AgentConfigSelection,
+    options: { onlyUnconfigured: boolean },
+  ): number => {
+    const result = applyAgentConfigBatch(nodes, selection, options)
+    if (result.affectedCount > 0) onNodesChange(result.nodes)
+    return result.affectedCount
+  }
+
   return (
-    <div className="space-y-3" ref={containerRef}>
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-        <SortableContext items={nodes.map((n, i) => n.nodeKey || `node-${i}`)} strategy={verticalListSortingStrategy}>
-          {nodes.map((node, index) => {
-            const isCollapsed = !expandedIndexes.has(index)
-            return (
-              <SortableNodeItem
-                key={index}
-                node={node}
-                index={index}
-                isCollapsed={isCollapsed}
-                readOnly={readOnly}
-                showAgentConfig={showAgentConfig}
-                availableServerTypes={availableServerTypes}
-                controllerId={controllerId}
-                capabilitiesLoading={capabilitiesLoading}
-                nodes={nodes}
-                onToggleCollapse={toggleCollapse}
-                onRemove={removeNode}
-                onUpdate={updateNode}
-                onUpdateAgentConfig={updateAgentConfig}
-                onToggleDependsOn={toggleDependsOn}
-              />
-            )
-          })}
-        </SortableContext>
-      </DndContext>
+    <div className="min-w-0 space-y-3" ref={containerRef}>
+      {showAgentConfig && !readOnly && (
+        <BatchAgentConfigToolbar
+          controllerId={controllerId}
+          availableServerTypes={availableServerTypes}
+          capabilitiesLoading={capabilitiesLoading}
+          targetCount={nodes.filter((node) => node.type === 'AI').length}
+          onApply={handleBatchApply}
+        />
+      )}
 
       {!readOnly && (
-        <Button variant="outline" size="sm" onClick={addNode}>
-          <Plus className="size-3.5" />
-          添加节点
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={addNode}>
+            <Plus className="size-3.5" />
+            添加节点
+          </Button>
+          {nodes.length > 0 && (
+            <>
+              <Button variant="ghost" size="sm" onClick={expandAll}>
+                全部展开
+              </Button>
+              <Button variant="ghost" size="sm" onClick={collapseAll}>
+                全部折叠
+              </Button>
+            </>
+          )}
+        </div>
       )}
+
+      {readOnly && nodes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={expandAll}>
+            全部展开
+          </Button>
+          <Button variant="ghost" size="sm" onClick={collapseAll}>
+            全部折叠
+          </Button>
+        </div>
+      )}
+
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <SortableContext
+          items={nodes.map((node) => node._uid)}
+          strategy={verticalListSortingStrategy}
+        >
+          {nodes.map((node, index) => (
+            <SortableNodeItem
+              key={node._uid}
+              node={node}
+              index={index}
+              isCollapsed={collapsed.has(node._uid)}
+              readOnly={readOnly}
+              showAgentConfig={showAgentConfig}
+              availableServerTypes={availableServerTypes}
+              controllerId={controllerId}
+              nodes={nodes}
+              onToggleCollapse={toggleCollapse}
+              onRemove={removeNode}
+              onUpdate={updateNode}
+              onUpdateAgentConfig={updateAgentConfig}
+              onToggleDependsOn={toggleDependsOn}
+            />
+          ))}
+        </SortableContext>
+      </DndContext>
 
       <FlowPreview nodes={nodes} />
     </div>

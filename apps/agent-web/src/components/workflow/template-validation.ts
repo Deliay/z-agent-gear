@@ -76,8 +76,25 @@ export function sessionBehaviorInput(node: SessionBehaviorForm): SessionBehavior
   }
 }
 
+/**
+ * 客户端节点稳定标识：React key / dnd id / 折叠键统一使用，不提交服务端。
+ * 优先生成 UUID；运行环境缺失 `crypto.randomUUID` 时回退到模块级单调计数器。
+ */
+let nodeUidCounter = 0
+
+export function createNodeUid(): string {
+  const cryptoApi = globalThis.crypto
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID()
+  }
+  nodeUidCounter += 1
+  return `uid-${nodeUidCounter}`
+}
+
 /** 模板编辑器中的可编辑节点（prompts/artifactTitles 以「每行一条」文本编辑） */
 export interface EditableNode extends SessionBehaviorForm {
+  /** 客户端稳定标识（不提交服务端） */
+  _uid: string
   nodeKey: string
   type: WorkflowNodeType
   name: string
@@ -97,6 +114,7 @@ export interface EditableNode extends SessionBehaviorForm {
 
 export function createEmptyNode(type: WorkflowNodeType = 'HUMAN'): EditableNode {
   return {
+    _uid: createNodeUid(),
     nodeKey: '',
     type,
     name: '',
@@ -115,6 +133,170 @@ export function createEmptyNode(type: WorkflowNodeType = 'HUMAN'): EditableNode 
 
 export function emptyAgentConfig(): AgentConfigForm {
   return { acpServerType: '', modeId: '', modelId: '', initNewWorktree: false }
+}
+
+/** 批量应用 Agent 配置的选择（Mode/Model 可选，空串=留空） */
+export interface AgentConfigSelection {
+  acpServerType: string
+  modeId: string
+  modelId: string
+}
+
+export interface ApplyAgentConfigBatchOptions {
+  /** 仅填充未配置的 AI 节点（已有 Harness 的节点不覆盖） */
+  onlyUnconfigured?: boolean
+}
+
+export interface ApplyAgentConfigBatchResult {
+  nodes: EditableNode[]
+  affectedCount: number
+}
+
+/**
+ * 一键批量应用 Harness / Mode / Model：
+ * - 只作用于 AI 节点，人类/旗帜节点与其它字段原样保留；
+ * - 保留节点既有 `initNewWorktree`；
+ * - `onlyUnconfigured` 时仅补 `agentConfig` 为空或无 Harness 的节点；
+ * - 不可变：返回新数组/新对象，`affectedCount` 为实际修改数量。
+ */
+export function applyAgentConfigBatch(
+  nodes: EditableNode[],
+  selection: AgentConfigSelection,
+  options: ApplyAgentConfigBatchOptions = {},
+): ApplyAgentConfigBatchResult {
+  if (!selection.acpServerType) {
+    return { nodes, affectedCount: 0 }
+  }
+  const onlyUnconfigured = options.onlyUnconfigured === true
+  let affectedCount = 0
+  const next = nodes.map((node) => {
+    if (node.type !== 'AI') return node
+    if (onlyUnconfigured && node.agentConfig?.acpServerType) return node
+    affectedCount += 1
+    return {
+      ...node,
+      agentConfig: {
+        acpServerType: selection.acpServerType,
+        modeId: selection.modeId ?? '',
+        modelId: selection.modelId ?? '',
+        initNewWorktree: node.agentConfig?.initNewWorktree ?? false,
+      },
+    }
+  })
+  return affectedCount > 0 ? { nodes: next, affectedCount } : { nodes, affectedCount: 0 }
+}
+
+/** 节点展示名（名称优先，回退节点标识） */
+function displayNameOf(node: EditableNode): string {
+  return node.name.trim() || node.nodeKey.trim() || '未命名节点'
+}
+
+/** 折叠标题里的 Harness · Mode · Model 摘要（无配置返回「未配置」） */
+export function agentConfigSummary(node: EditableNode): string {
+  if (node.type !== 'AI') return ''
+  const config = node.agentConfig
+  if (!config?.acpServerType) return '未配置'
+  const parts = [config.acpServerType, config.modeId, config.modelId].filter(Boolean)
+  return parts.join(' · ')
+}
+
+export interface NodeSummaryHarnessGroup {
+  acpServerType: string
+  modeId: string | null
+  modelId: string | null
+  count: number
+}
+
+export interface NodeSummary {
+  total: number
+  byType: Record<WorkflowNodeType, number>
+  harnessGroups: NodeSummaryHarnessGroup[]
+  missingHarness: string[]
+  unavailableHarness: string[]
+  /** 需要 Worktree 隔离的 AI 节点（口径与服务端 requiresWorktree && initNewWorktree 对齐） */
+  worktreeRequired: string[]
+  blockedReason: string | null
+}
+
+export interface SummarizeNodesOptions {
+  /** 实例名称（传入时参与阻断判断） */
+  name?: string
+  /** 是否已选择工作区（传入时参与阻断判断） */
+  hasWorkspace?: boolean
+  /**
+   * 目标控制器可用 Harness 清单。
+   * 为空且 `capabilitiesLoaded` 为 true 时表示控制器确实没有可用 Harness；
+   * 缺省/空且未加载完成时不做可用性判定，避免能力查询未返回时误报。
+   */
+  availableServerTypes?: string[]
+  /** 能力清单是否已返回（区分「加载中」与「确实为空」） */
+  capabilitiesLoaded?: boolean
+  /** 目标工作区是否 Git 仓库（传入时参与 Worktree 阻断判断） */
+  isGitRepo?: boolean
+}
+
+/**
+ * 实例化前紧凑摘要（纯函数，无 React 依赖）。
+ * 阻断原因优先级：名称 → 工作区 → 缺 Harness → Harness 不可用 → 非 Git 需 Worktree。
+ */
+export function summarizeNodes(
+  nodes: EditableNode[],
+  options: SummarizeNodesOptions = {},
+): NodeSummary {
+  const byType: Record<WorkflowNodeType, number> = { HUMAN: 0, AI: 0, FLAG: 0 }
+  const harnessGroups = new Map<string, NodeSummaryHarnessGroup>()
+  const missingHarness: string[] = []
+  const unavailableHarness: string[] = []
+  const worktreeRequired: string[] = []
+
+  const available = options.availableServerTypes ?? []
+  for (const node of nodes) {
+    byType[node.type] += 1
+    if (node.type !== 'AI') continue
+    const config = node.agentConfig
+    const serverType = config?.acpServerType?.trim() ?? ''
+    if (!serverType) {
+      missingHarness.push(displayNameOf(node))
+    } else {
+      if (available.length > 0 && !available.includes(serverType)) {
+        unavailableHarness.push(displayNameOf(node))
+      }
+      const modeId = config?.modeId?.trim() || null
+      const modelId = config?.modelId?.trim() || null
+      const key = `${serverType}|${modeId ?? ''}|${modelId ?? ''}`
+      const group = harnessGroups.get(key)
+      if (group) group.count += 1
+      else harnessGroups.set(key, { acpServerType: serverType, modeId, modelId, count: 1 })
+    }
+    if (node.requiresWorktree && config?.initNewWorktree) {
+      worktreeRequired.push(displayNameOf(node))
+    }
+  }
+
+  let blockedReason: string | null = null
+  if (options.name !== undefined && !options.name.trim()) {
+    blockedReason = '实例名称不能为空'
+  } else if (options.hasWorkspace === false) {
+    blockedReason = '请选择一个工作区'
+  } else if (missingHarness.length > 0) {
+    blockedReason = `以下 AI 节点缺少 Harness：${missingHarness.join('、')}`
+  } else if (options.capabilitiesLoaded === true && available.length === 0) {
+    blockedReason = '当前控制器暂无可用 Harness'
+  } else if (unavailableHarness.length > 0) {
+    blockedReason = `以下 AI 节点的 Harness 在当前控制器不可用：${unavailableHarness.join('、')}`
+  } else if (options.isGitRepo === false && worktreeRequired.length > 0) {
+    blockedReason = '当前工作区不支持 Git，无法实例化需要 Worktree 的工作流'
+  }
+
+  return {
+    total: nodes.length,
+    byType,
+    harnessGroups: [...harnessGroups.values()],
+    missingHarness,
+    unavailableHarness,
+    worktreeRequired,
+    blockedReason,
+  }
 }
 
 function splitLines(text: string): string[] {
@@ -145,6 +327,7 @@ export function templateNodeToEditable(
   },
 ): EditableNode {
   return {
+    _uid: createNodeUid(),
     nodeKey: node.nodeKey,
     type: node.type,
     name: node.name,

@@ -36,7 +36,12 @@ import {
   GET_WORKFLOW_INSTANCE,
   type NodeHarnessMappingInput,
   type WorkflowInstanceData,
+  type WorkflowNodeData,
 } from '@/graphql/workflow'
+import { useAcpServerOptions } from '@/hooks/useAcpServerOptions'
+import AgentOptionField from './AgentOptionField'
+import BatchAgentConfigToolbar from './BatchAgentConfigToolbar'
+import type { AgentConfigSelection } from './template-validation'
 import AddWorkspaceDialog from '@/components/settings/AddWorkspaceDialog'
 import { harnessLabel } from '@/lib/harness-labels'
 
@@ -54,10 +59,100 @@ interface CreateWorkspaceMutation {
   createWorkspace: { id: string }
 }
 
+/** 单节点接续 Harness / Mode / Model 三元组 */
+interface HarnessMapping {
+  acpServerType: string
+  modeId: string
+  modelId: string
+}
+
+const EMPTY_MAPPING: HarnessMapping = { acpServerType: '', modeId: '', modelId: '' }
+
+function HarnessMappingRow({
+  node,
+  value,
+  controllerId,
+  availableServerTypes,
+  onChange,
+}: {
+  node: WorkflowNodeData
+  value: HarnessMapping
+  controllerId: string
+  availableServerTypes: string[]
+  onChange: (next: HarnessMapping) => void
+}) {
+  const { modes, models, probing } = useAcpServerOptions(controllerId, value.acpServerType)
+  const original = node.agentConfig?.acpServerType
+
+  return (
+    <div
+      className="min-w-0 space-y-2 rounded-lg border p-2"
+      data-testid={`harness-mapping-${node.id}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm">{node.name}</span>
+        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+          原 Harness：{original ? harnessLabel(original) : '未设置'}
+        </span>
+        <Select
+          value={value.acpServerType}
+          onValueChange={(next) =>
+            // 切换 Harness 原子清空该行 Mode / Model
+            next && onChange({ acpServerType: next, modeId: '', modelId: '' })
+          }
+        >
+          <SelectTrigger className="w-40" aria-label={`${node.name} Harness`}>
+            <SelectValue>
+              {value.acpServerType ? harnessLabel(value.acpServerType) : '请选择 Harness'}
+            </SelectValue>
+            <SelectIcon />
+          </SelectTrigger>
+          <SelectPopup>
+            {availableServerTypes.length === 0 ? (
+              <SelectItem value="" disabled>
+                暂无可用 Harness
+              </SelectItem>
+            ) : (
+              availableServerTypes.map((type) => (
+                <SelectItem key={type} value={type}>
+                  <SelectItemText>{harnessLabel(type)}</SelectItemText>
+                </SelectItem>
+              ))
+            )}
+          </SelectPopup>
+        </Select>
+        {!value.acpServerType && availableServerTypes.length > 0 && (
+          <span className="w-full text-xs text-warning-text">原 Harness 不可用，请改选</span>
+        )}
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <AgentOptionField
+          label="Mode（可选）"
+          ariaLabel={`${node.name} Mode`}
+          value={value.modeId}
+          options={modes}
+          probing={probing}
+          disabled={!value.acpServerType}
+          onChange={(modeId) => onChange({ ...value, modeId })}
+        />
+        <AgentOptionField
+          label="模型（可选）"
+          ariaLabel={`${node.name} 模型`}
+          value={value.modelId}
+          options={models}
+          probing={probing}
+          disabled={!value.acpServerType}
+          onChange={(modelId) => onChange({ ...value, modelId })}
+        />
+      </div>
+    </div>
+  )
+}
+
 /**
- * 已实例化工作流接续对话框（PRD 功能点 2/3）：
+ * 已实例化工作流接续对话框：
  * 新控制器（在线）→ 工作路径（既有工作区或浏览目录新建）→ 创建新 Worktree（默认勾选）
- * → 逐节点 Harness 映射（列出全部未完成 AI 节点，默认沿用原 Harness 若可用）。
+ * → 逐节点 Harness / Mode / Model 三元组映射（列出全部未完成 AI 节点，默认沿用可用原配置）。
  */
 export default function ContinueWorkflowDialog({
   open,
@@ -67,7 +162,7 @@ export default function ContinueWorkflowDialog({
   const [controllerId, setControllerId] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
   const [createWorkflowWorktree, setCreateWorkflowWorktree] = useState(true)
-  const [overrides, setOverrides] = useState<Record<string, string>>({})
+  const [mappings, setMappings] = useState<Record<string, HarnessMapping>>({})
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -85,7 +180,7 @@ export default function ContinueWorkflowDialog({
   const { data: workspacesData, refetch: refetchWorkspaces } = useQuery<GetWorkspacesQuery>(GET_WORKSPACES, {
     fetchPolicy: 'cache-and-network',
   })
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
+  const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId },
     skip: !controllerId,
   })
@@ -123,7 +218,7 @@ export default function ContinueWorkflowDialog({
     setControllerId(initialControllerId)
     setWorkspaceId('')
     setCreateWorkflowWorktree(true)
-    setOverrides({})
+    setMappings({})
     setError(null)
     setSubmitting(false)
     setDiscardOpen(false)
@@ -132,7 +227,7 @@ export default function ContinueWorkflowDialog({
         controllerId: initialControllerId,
         workspaceId: '',
         createWorkflowWorktree: true,
-        overrides: {},
+        mappings: {},
       }),
     )
     // 仅在打开瞬间按当时列表初始化；在线控制器随查询到达后由下方 effect 兜底
@@ -149,17 +244,18 @@ export default function ContinueWorkflowDialog({
           controllerId: nextControllerId,
           workspaceId: '',
           createWorkflowWorktree: true,
-          overrides: {},
+          mappings: {},
         }),
       )
     }
   }, [open, controllerId, onlineControllers])
 
+  // 能力清单到达后清理已失效的映射覆盖值（原 Harness 不在清单时回落到空，待改选）
   const isDirty =
     open &&
     baseline != null &&
     baseline !==
-      JSON.stringify({ controllerId, workspaceId, createWorkflowWorktree, overrides })
+      JSON.stringify({ controllerId, workspaceId, createWorkflowWorktree, mappings })
 
   const handleOpenChange = (next: boolean) => {
     if (next) {
@@ -172,30 +268,40 @@ export default function ContinueWorkflowDialog({
     }
     onOpenChange(false)
   }
-
-  // 能力清单到达后清理不可用覆盖值（原 Harness 不在清单时留空待选）
   useEffect(() => {
-    setOverrides((prev) => {
-      const next: Record<string, string> = {}
+    if (availableServerTypes.length === 0) return
+    setMappings((prev) => {
       let changed = false
-      for (const [nodeId, value] of Object.entries(prev)) {
-        if (availableServerTypes.includes(value)) next[nodeId] = value
-        if (!availableServerTypes.includes(value)) changed = true
+      const next: Record<string, HarnessMapping> = { ...prev }
+      for (const [nodeId, mapping] of Object.entries(prev)) {
+        if (mapping.acpServerType && !availableServerTypes.includes(mapping.acpServerType)) {
+          delete next[nodeId]
+          changed = true
+        }
       }
       return changed ? next : prev
     })
   }, [availableServerTypes])
 
-  const mappingValueOf = (nodeId: string, original?: string | null): string => {
-    const override = overrides[nodeId]
-    if (override !== undefined) return override
-    return original && availableServerTypes.includes(original) ? original : ''
+  const mappingOf = (node: WorkflowNodeData): HarnessMapping => {
+    const override = mappings[node.id]
+    if (override) return override
+    const original = node.agentConfig
+    if (original?.acpServerType && availableServerTypes.includes(original.acpServerType)) {
+      return {
+        acpServerType: original.acpServerType,
+        modeId: original.modeId ?? '',
+        modelId: original.modelId ?? '',
+      }
+    }
+    return EMPTY_MAPPING
   }
 
   const handleControllerChange = (value: string) => {
     setControllerId(value)
     setWorkspaceId('')
-    setOverrides({})
+    // 控制器切换：清空全部映射，按新控制器能力重新初始化
+    setMappings({})
     setError(null)
   }
 
@@ -212,10 +318,24 @@ export default function ContinueWorkflowDialog({
     }
   }
 
-  const missingHarness = unfinishedAiNodes.some(
-    (node) => !mappingValueOf(node.id, node.agentConfig?.acpServerType),
-  )
-  // 非 Git 工作区：不创建 Worktree（勾选框置灰并展示未勾选），提交强制 false（与实例化先例同口径）
+  const handleBatchApply = (
+    selection: AgentConfigSelection,
+    options: { onlyUnconfigured: boolean },
+  ): number => {
+    const next: Record<string, HarnessMapping> = { ...mappings }
+    let affectedCount = 0
+    for (const node of unfinishedAiNodes) {
+      const current = mappingOf(node)
+      if (options.onlyUnconfigured && current.acpServerType) continue
+      next[node.id] = { ...selection }
+      affectedCount += 1
+    }
+    if (affectedCount > 0) setMappings(next)
+    return affectedCount
+  }
+
+  const missingHarness = unfinishedAiNodes.some((node) => !mappingOf(node).acpServerType)
+  // 非 Git 工作区：不创建 Worktree（勾选框置灰并展示未勾选），提交强制 false
   const effectiveCreateWorktree = isGitRepo && createWorkflowWorktree
   const canSubmit =
     !submitting &&
@@ -225,10 +345,16 @@ export default function ContinueWorkflowDialog({
 
   const handleSubmit = async () => {
     if (!canSubmit) return
-    const harnessMappings: NodeHarnessMappingInput[] = unfinishedAiNodes.map((node) => ({
-      nodeId: node.id,
-      acpServerType: mappingValueOf(node.id, node.agentConfig?.acpServerType),
-    }))
+    // 每个未完成节点显式提交三元组（空 Mode/Model 用 null 清空），不再依赖服务端「缺省保留」
+    const harnessMappings: NodeHarnessMappingInput[] = unfinishedAiNodes.map((node) => {
+      const mapping = mappingOf(node)
+      return {
+        nodeId: node.id,
+        acpServerType: mapping.acpServerType,
+        modeId: mapping.modeId.trim() || null,
+        modelId: mapping.modelId.trim() || null,
+      }
+    })
     setSubmitting(true)
     setError(null)
     try {
@@ -357,55 +483,39 @@ export default function ContinueWorkflowDialog({
             )}
           </div>
 
-          <div className="space-y-2">
-            <Label>节点 Harness 映射</Label>
+          <div className="min-w-0 space-y-2">
+            <Label>节点 Harness / Mode / Model 映射</Label>
             <p className="text-xs text-muted-foreground">
-              逐一为未完成 AI 节点选择接续后使用的 Harness（原 Harness 可用时默认沿用）。
+              逐一为未完成 AI 节点选择接续后使用的 Harness 与 Mode/Model（原配置可用时默认沿用）。
             </p>
             {unfinishedAiNodes.length === 0 ? (
               <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
                 当前实例没有未完成的 AI 节点
               </p>
             ) : (
-              unfinishedAiNodes.map((node) => {
-                const original = node.agentConfig?.acpServerType
-                const value = mappingValueOf(node.id, original)
-                return (
-                  <div key={node.id} className="flex flex-wrap items-center gap-2" data-testid={`harness-mapping-${node.id}`}>
-                    <span className="min-w-0 flex-1 truncate text-sm">{node.name}</span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                      原 Harness：{original ? harnessLabel(original) : '未设置'}
-                    </span>
-                    <Select
-                      value={value}
-                      onValueChange={(next) =>
-                        setOverrides((prev) => ({ ...prev, [node.id]: next || '' }))
+              <>
+                <BatchAgentConfigToolbar
+                  controllerId={controllerId}
+                  availableServerTypes={availableServerTypes}
+                  capabilitiesLoading={capabilitiesLoading}
+                  targetCount={unfinishedAiNodes.length}
+                  onApply={handleBatchApply}
+                />
+                <div className="space-y-2">
+                  {unfinishedAiNodes.map((node) => (
+                    <HarnessMappingRow
+                      key={node.id}
+                      node={node}
+                      value={mappingOf(node)}
+                      controllerId={controllerId}
+                      availableServerTypes={availableServerTypes}
+                      onChange={(next) =>
+                        setMappings((prev) => ({ ...prev, [node.id]: next }))
                       }
-                    >
-                      <SelectTrigger className="w-40" aria-label={`${node.name} Harness`}>
-                        <SelectValue>{value ? harnessLabel(value) : '请选择 Harness'}</SelectValue>
-                        <SelectIcon />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {availableServerTypes.length === 0 ? (
-                          <SelectItem value="" disabled>
-                            暂无可用 Harness
-                          </SelectItem>
-                        ) : (
-                          availableServerTypes.map((type) => (
-                            <SelectItem key={type} value={type}>
-                              <SelectItemText>{harnessLabel(type)}</SelectItemText>
-                            </SelectItem>
-                          ))
-                        )}
-                      </SelectPopup>
-                    </Select>
-                    {!value && availableServerTypes.length > 0 && (
-                      <span className="w-full text-xs text-warning-text">原 Harness 不可用，请改选</span>
-                    )}
-                  </div>
-                )
-              })
+                    />
+                  ))}
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -418,7 +528,12 @@ export default function ContinueWorkflowDialog({
           <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={submitting}>
             取消
           </Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit}>
+          <Button
+            onClick={() => {
+              void handleSubmit()
+            }}
+            disabled={!canSubmit}
+          >
             {submitting ? '接续中…' : '确认接续'}
           </Button>
         </DialogFooter>

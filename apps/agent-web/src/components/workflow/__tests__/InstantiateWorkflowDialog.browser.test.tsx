@@ -1,0 +1,210 @@
+import { describe, expect, it, vi } from 'vitest'
+import InstantiateWorkflowDialog from '../InstantiateWorkflowDialog'
+import { HomeOverviewContext } from '@/stores/homeOverview'
+import {
+  DETECT_GIT_REPO,
+  GET_ACP_CAPABILITIES,
+  GET_WORKSPACES,
+} from '@/graphql/queries'
+import {
+  renderWithProviders,
+  setViewport,
+  expectNoHorizontalOverflow,
+} from '@/test/browser'
+
+vi.mock('@/hooks/useAcpServerOptions', () => ({
+  useAcpServerOptions: () => ({
+    modes: [],
+    models: [],
+    probing: false,
+    refreshing: false,
+    refresh: vi.fn().mockResolvedValue(true),
+  }),
+}))
+
+const configuredWorkflow = {
+  id: 'cw-1',
+  name: '工作流一',
+  controllerId: 'ctrl-1',
+  sourceTemplateId: null,
+  sourceTemplateVersion: null,
+  sourceKind: 'PLATFORM',
+  sourceRepoPath: null,
+  sourceWorkspaceId: null,
+  createdBy: 'AI',
+  createdAt: '',
+  updatedAt: '',
+  nodes: [
+    {
+      nodeKey: 'req',
+      type: 'HUMAN',
+      name: '需求',
+      stage: '需求',
+      description: null,
+      prompts: null,
+      artifactTitles: null,
+      dependsOn: [],
+      requiresWorktree: false,
+      linkUpstreamPullRequest: false,
+      agentConfig: null,
+      sortOrder: null,
+    },
+    {
+      nodeKey: 'impl',
+      type: 'AI',
+      name: '超长节点名称'.repeat(12),
+      stage: '超长阶段'.repeat(8),
+      description: null,
+      prompts: ['实现'],
+      artifactTitles: null,
+      dependsOn: ['req'],
+      requiresWorktree: true,
+      linkUpstreamPullRequest: false,
+      agentConfig: {
+        acpServerType: 'opencode',
+        modeId: 'a-very-long-mode-identifier-0123456789',
+        modelId: 'a-very-long-model-identifier-0123456789',
+        initNewWorktree: true,
+      },
+      sortOrder: null,
+    },
+  ],
+}
+
+const homeValue = {
+  data: {
+    configuredWorkflows: [configuredWorkflow],
+    workflowTemplates: [
+      {
+        id: 'tpl-ai',
+        name: '实现模板',
+        description: null,
+        version: 1,
+        isBuiltin: false,
+        createdBy: 'AI',
+        createdAt: '',
+        updatedAt: '',
+        nodes: [
+          {
+            nodeKey: 'req',
+            type: 'HUMAN',
+            name: '需求',
+            stage: '需求',
+            description: null,
+            prompts: null,
+            artifactTitles: null,
+            dependsOn: [],
+            requiresWorktree: false,
+            linkUpstreamPullRequest: false,
+            sortOrder: null,
+          },
+          {
+            nodeKey: 'impl',
+            type: 'AI',
+            name: '超长节点名称'.repeat(12),
+            stage: '超长阶段'.repeat(8),
+            description: null,
+            prompts: ['实现'],
+            artifactTitles: null,
+            dependsOn: ['req'],
+            requiresWorktree: false,
+            linkUpstreamPullRequest: false,
+            sortOrder: null,
+          },
+        ],
+      },
+    ],
+    controllers: [],
+    workspaces: [],
+  },
+  loading: false,
+  error: undefined,
+  refetch: vi.fn().mockResolvedValue(undefined),
+}
+
+const mocks = [
+  {
+    request: { query: GET_WORKSPACES },
+    result: {
+      data: {
+        workspaces: [
+          {
+            id: 'ws-1',
+            controllerId: 'ctrl-1',
+            name: '研发工作区',
+            path: '/repo',
+            isEnabled: true,
+            isGitRepo: true,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ],
+      },
+    },
+  },
+  {
+    request: { query: DETECT_GIT_REPO, variables: { controllerId: 'ctrl-1', workspaceId: 'ws-1' } },
+    result: { data: { detectGitRepo: { isGitRepo: true } } },
+  },
+  {
+    request: { query: GET_ACP_CAPABILITIES, variables: { controllerId: 'ctrl-1' } },
+    result: { data: { acpCapabilities: [{ type: 'opencode', available: true }] } },
+  },
+]
+
+describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
+  it('375px 摘要与高级微调区无横向溢出，高级展开时仅一套批量栏', async () => {
+    await setViewport({ width: 375, height: 800 })
+    const view = await renderWithProviders(
+      <HomeOverviewContext.Provider value={homeValue as never}>
+        <InstantiateWorkflowDialog
+          open
+          onOpenChange={() => {}}
+          controllerId="ctrl-1"
+          workspaceId="ws-1"
+        />
+      </HomeOverviewContext.Provider>,
+      { mocks },
+    )
+
+    await view.getByRole('button', { name: '工作流一' }).click()
+    await expect.element(view.getByTestId('instantiate-summary')).toBeVisible()
+    expectNoHorizontalOverflow()
+
+    await view.getByRole('button', { name: '高级：微调节点配置' }).click()
+    await expect.element(view.getByText('批量应用 Agent 配置')).toBeVisible()
+    expect(view.getByTestId('batch-agent-config-toolbar').elements()).toHaveLength(1)
+    expectNoHorizontalOverflow()
+
+    await view.getByRole('button', { name: '高级：微调节点配置' }).click()
+    await expect.element(view.getByRole('button', { name: '立即实例化' })).toBeVisible()
+    expectNoHorizontalOverflow()
+  })
+})
+
+describe('InstantiateWorkflowDialog 模板第二步阻断态（T-WFB2b）', () => {
+  it('375px 下模板第二步展示缺 Harness 原因且无横向溢出', async () => {
+    await setViewport({ width: 375, height: 800 })
+    const view = await renderWithProviders(
+      <HomeOverviewContext.Provider value={homeValue as never}>
+        <InstantiateWorkflowDialog
+          open
+          onOpenChange={() => {}}
+          controllerId="ctrl-1"
+          workspaceId="ws-1"
+        />
+      </HomeOverviewContext.Provider>,
+      { mocks },
+    )
+
+    await view.getByRole('button', { name: /从模板实例化/ }).click()
+    await view.getByRole('button', { name: /实现模板/ }).click()
+    await view.getByRole('button', { name: '下一步' }).click()
+
+    await expect.element(view.getByTestId('instantiate-blocked-reason')).toBeVisible()
+    await expect
+      .element(view.getByTestId('instantiate-blocked-reason'))
+      .toHaveTextContent('以下 AI 节点缺少 Harness')
+    expectNoHorizontalOverflow()
+  })
+})

@@ -203,6 +203,7 @@ export default function TemplateEditorDialog({
             nodes={nodes}
             onNodesChange={setNodes}
             readOnly={readOnly}
+            resetKey={template?.id ?? 'new'}
             revealIndex={reveal?.index ?? null}
             revealNonce={reveal?.nonce}
           />
