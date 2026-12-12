@@ -53,3 +53,20 @@ export function harnessKeysFromLegacyTypes(types: readonly unknown[]): string[] 
   }
   return result;
 }
+
+/**
+ * 读取云电脑 canonical Harness key 集合（全链路唯一口径）：
+ * `harnessKeys` 非空优先；缺失/空时回退 deprecated uppercase `harnessTypes`。
+ */
+export function resolveHarnessKeysFromHost(host: {
+  harnessKeys?: unknown;
+  harnessTypes?: unknown;
+} | null | undefined): string[] {
+  const keys = Array.isArray(host?.harnessKeys)
+    ? (host!.harnessKeys as unknown[]).map(String).filter(Boolean)
+    : [];
+  if (keys.length > 0) return keys;
+  return harnessKeysFromLegacyTypes(
+    Array.isArray(host?.harnessTypes) ? (host!.harnessTypes as unknown[]) : [],
+  );
+}

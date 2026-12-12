@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   harnessConfig: {
     upsertConfig: vi.fn(),
     deleteConfig: vi.fn(),
+    getCompactCommand: vi.fn(),
   },
 }));
 
@@ -77,6 +78,7 @@ describe('CloudWorkloadService harness/visibility (T-ADMIN-WL / T-ADMIN-VIS)', (
     }));
     h.harnessConfig.upsertConfig.mockResolvedValue({});
     h.harnessConfig.deleteConfig.mockResolvedValue(undefined);
+    h.harnessConfig.getCompactCommand.mockResolvedValue(null);
   });
 
   it('T-ADMIN-WL-HK1/2/3: key 格式、保留字（大小写不敏感）、重复', async () => {

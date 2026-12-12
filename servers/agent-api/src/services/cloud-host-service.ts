@@ -4,7 +4,7 @@ import { config } from '../config/index.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
 import { CloudHost } from '../models/cloud-host.js';
-import { HARNESS_TYPES, HARNESS_ACP_TYPES, HARNESS_TYPE_FOR_ACP_SERVER, isBuiltinHarnessKey, projectBuiltinHarnessTypes, type HarnessType } from '../models/harness-keys.js';
+import { HARNESS_TYPES, HARNESS_ACP_TYPES, HARNESS_TYPE_FOR_ACP_SERVER, isBuiltinHarnessKey, projectBuiltinHarnessTypes, resolveHarnessKeysFromHost, type HarnessType } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
@@ -220,20 +220,10 @@ function parseWorkloadIds(raw: unknown): string[] {
 }
 
 /**
- * 读取云电脑 canonical Harness key 集合：
- * 优先 `harnessKeys`；历史行缺省时由 deprecated `harnessTypes`（uppercase）反推小写 key。
+ * 读取云电脑 canonical Harness key 集合（统一 helper；优先 harnessKeys，回退历史 harnessTypes）。
  */
 function resolveHostHarnessKeys(host: Doc): string[] {
-  const keys = Array.isArray(host.harnessKeys)
-    ? (host.harnessKeys as unknown[]).map(String).filter(Boolean)
-    : [];
-  if (keys.length > 0) return keys;
-  const legacy = Array.isArray(host.harnessTypes)
-    ? (host.harnessTypes as unknown[]).map(String)
-    : [];
-  return legacy
-    .map((type) => HARNESS_ACP_TYPES[type as HarnessType])
-    .filter((key): key is string => Boolean(key));
+  return resolveHarnessKeysFromHost(host);
 }
 
 /**

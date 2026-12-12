@@ -154,6 +154,14 @@ export class HarnessConfigService {
     return mapView(doc, workload, key);
   }
 
+  /** 读取已落库压缩指令（不存在返回 null）。 */
+  async getCompactCommand(harnessKey: string): Promise<string | null> {
+    const doc = (await HarnessConfig.findOne({ harnessKey }).lean()) as
+      | HarnessConfigDoc
+      | null;
+    return typeof doc?.compactCommand === 'string' ? doc.compactCommand : null;
+  }
+
   /** 删除自定义 Harness 时幂等清理配置行（不存在不报错）。 */
   async deleteConfig(harnessKey: string): Promise<void> {
     await HarnessConfig.deleteOne({ harnessKey });

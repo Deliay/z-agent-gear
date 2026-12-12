@@ -1343,6 +1343,26 @@ describe('CloudHostService', () => {
       expect(result).toMatchObject({ status: 'RUNNING', defaultSessionId: 'sess-1' });
     });
 
+    it('T-CREATE7: 单自定义 Harness key 的 ready 自动建默认会话', async () => {
+      const starting = hostDoc({
+        status: 'STARTING',
+        harnessKeys: ['my_agent'],
+        harnessTypes: [],
+      });
+      const running = hostDoc({ status: 'RUNNING', harnessKeys: ['my_agent'], harnessTypes: [] });
+      vi.mocked(CloudHost.findOne).mockReturnValueOnce(chain(starting) as never);
+      vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(chain(running) as never);
+      vi.mocked(Session.countDocuments).mockResolvedValue(0 as never);
+      vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-custom' } as never);
+
+      await service.handleReady(HOST_ID);
+
+      expect(sessionService.create).toHaveBeenCalledWith(
+        'user-1',
+        expect.objectContaining({ acpServerType: 'my_agent' }),
+      );
+    });
+
     it('ready keeps RUNNING (without session id) when default session creation fails', async () => {
       const starting = hostDoc({ status: 'STARTING' });
       const running = hostDoc({ status: 'RUNNING' });

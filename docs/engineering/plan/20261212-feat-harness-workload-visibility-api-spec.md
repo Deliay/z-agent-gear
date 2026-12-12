@@ -248,4 +248,8 @@ pnpm --dir tests/api test
 1. 按 `tests/api/AGENTS.md` 仅用 Aspire 编排；不与 `tests/e2e` 并行。
 2. 用例按 `ADMIN-WL → ADMIN-VIS → ADMIN-HC → AGENT-CAP → AGENT-CREATE → AGENT-WL → AGENT-MCP → AGENT-SESSION → CC-HS → REG` 顺序落地；共享 DB 状态，vitest 已串行。
 3. 实现完成定义（DoD）：本文全部用例通过 + 既有套件全绿 + `HARNESS_ENABLED=true` 下无 skip 未标注项。
+   - **不可在 tests/api 复现的用例及映射**（worker 一次性 token 仅在 cloud-controller 进程内签发，tests/api 无法合法握手）：
+     - `CC-HS6/CC-HS7/CC-HS7b/CC-HS9/CC-HS10` → `servers/cloud-controller/src/services/socketio-gateway.test.ts`（真实 socket.io-client register/ack/版本门禁/并发收敛）与 `workload-dispatcher.test.ts`（运行期回执 $addToSet、harnessKey 优先级、回调失败不阻断）。
+     - `AGENT-MCP1~3` 的协议层 → `servers/agent-api/src/services/cloud-host-tools.test.ts`（与 GraphQL 共用 `cloudHostWorkloadService.list/createInstallOperation`，可见性过滤同源）。
+   - 其余 ID 必须在 `tests/api` 落地；缺服务/MONGODB_URI 时按既有 skip 约定保留并显式标注。
 4. 结果记录：PR 描述附「API spec 用例通过数/总数」与失败项截图/日志；与实现计划 §9 验收 checklist 一并勾选。

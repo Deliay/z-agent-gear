@@ -25,7 +25,7 @@ import { logger as rootLogger } from '../observability/logger.js';
 import { config } from '../config/index.js';
 import { actorFilter } from './workspace-context.js';
 import { assertHarnessKey } from './workload-visibility.js';
-import { harnessKeysFromLegacyTypes } from '../models/harness-keys.js';
+import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { sessionService } from './session.js';
 import { gitChangesService, type SessionGitStatusView } from './git-changes-service.js';
 import { sessionQueueService } from './session-queue.js';
@@ -215,7 +215,11 @@ export class SessionHandoffService {
     }
 
     // G4 目标 Harness 可用（先做 key 格式校验，避免任意字符串透传）
-    assertHarnessKey(input.targetAcpServerType);
+    try {
+      assertHarnessKey(input.targetAcpServerType);
+    } catch (err) {
+      throw handoffError('INVALID_HARNESS_KEY', (err as Error).message);
+    }
     await this.assertTargetAvailable(source, input.targetAcpServerType, userId);
 
     // G5 入参边界
@@ -486,13 +490,7 @@ export class SessionHandoffService {
         .sort({ createdAt: -1 })
         .select('harnessTypes')
         .lean();
-      const legacyTypes = Array.isArray(host.harnessTypes)
-        ? (host.harnessTypes as unknown[]).map(String)
-        : [];
-      const legacyKeys = harnessKeysFromLegacyTypes(legacyTypes);
-      const hostKeys = Array.isArray(host.harnessKeys)
-        ? (host.harnessKeys as unknown[]).map(String)
-        : legacyKeys;
+      const hostKeys = resolveHarnessKeysFromHost(host);
       const allowed = new Set<string>([
         ...hostKeys,
         ...((container?.harnessTypes ?? []) as string[]),

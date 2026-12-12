@@ -11,7 +11,7 @@ import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
-import { harnessKeysFromLegacyTypes } from '../models/harness-keys.js';
+import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
 import { Workgroup } from '../models/workgroup.js';
@@ -610,13 +610,7 @@ export class SessionService {
         .sort({ createdAt: -1 })
         .select('harnessTypes')
         .lean();
-      const legacyTypes = Array.isArray(host.harnessTypes)
-        ? (host.harnessTypes as unknown[]).map(String)
-        : [];
-      const legacyKeys = harnessKeysFromLegacyTypes(legacyTypes);
-      const hostKeys = Array.isArray(host.harnessKeys)
-        ? (host.harnessKeys as unknown[]).map(String)
-        : legacyKeys;
+      const hostKeys = resolveHarnessKeysFromHost(host);
       const allowed = new Set<string>([
         ...hostKeys,
         ...((container?.harnessTypes ?? []) as string[]),

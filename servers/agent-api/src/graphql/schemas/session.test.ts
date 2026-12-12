@@ -86,6 +86,30 @@ describe('AcpServerType 枚举契约对齐', () => {
     expect(names).toEqual(contractAcpServerTypes());
   });
 
+  it('agent-api GraphQL schema 的 Session.acpServerType 与入参均为 String', () => {
+    const document = parse(sessionTypeDefs);
+    const namedType = (type: unknown): string | undefined => {
+      let current = type as { kind: string; name?: { value: string }; type?: unknown } | undefined;
+      while (current && current.kind !== Kind.NAMED_TYPE) current = current.type as typeof current;
+      return current?.name?.value;
+    };
+    const objectType = document.definitions.find(
+      (definition) =>
+        definition.kind === Kind.OBJECT_TYPE_DEFINITION &&
+        (definition as { name?: { value: string } }).name?.value === 'Session',
+    ) as { fields?: Array<{ name: { value: string }; type: unknown }> } | undefined;
+    const field = objectType?.fields?.find((entry) => entry.name.value === 'acpServerType');
+    expect(namedType(field?.type)).toBe('String');
+
+    const inputType = document.definitions.find(
+      (definition) =>
+        definition.kind === Kind.INPUT_OBJECT_TYPE_DEFINITION &&
+        (definition as { name?: { value: string } }).name?.value === 'CreateSessionInput',
+    ) as { fields?: Array<{ name: { value: string }; type: unknown }> } | undefined;
+    const inputField = inputType?.fields?.find((entry) => entry.name.value === 'acpServerType');
+    expect(namedType(inputField?.type)).toBe('String');
+  });
+
   it('agent-api Mongoose Session.acpServerType 去枚举并加 key 格式约束', () => {
     const path = Session.schema.path('acpServerType') as unknown as {
       enumValues: string[];

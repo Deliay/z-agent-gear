@@ -770,28 +770,47 @@ export class CloudWorkloadService {
         : await normalizeVisibleTenantIds(input.visibleTenantIds, visibility);
 
     // 先写压缩指令（harnessconfigs 单一职责），失败即返回且不产生工作负载字段的半更新。
+    let previousCompact: string | null = null;
     if (compactCommand) {
       if (!currentKey) throw new Error('invalid harness key');
+      previousCompact = await harnessConfigService.getCompactCommand(currentKey);
       await harnessConfigService.upsertConfig(currentKey, compactCommand);
     }
 
-    const doc = await CloudWorkload.findByIdAndUpdate(
-      id,
-      {
-        name,
-        initScript,
-        postScript,
-        paramSchema,
-        dependsOnWorkloadIds,
-        displayName,
-        acpCommand,
-        acpArgs,
-        probeCommand,
-        visibility,
-        visibleTenantIds,
-      },
-      { returnDocument: 'after', lean: true },
-    );
+    let doc: Record<string, unknown> | null;
+    try {
+      doc = (await CloudWorkload.findByIdAndUpdate(
+        id,
+        {
+          name,
+          initScript,
+          postScript,
+          paramSchema,
+          dependsOnWorkloadIds,
+          displayName,
+          acpCommand,
+          acpArgs,
+          probeCommand,
+          visibility,
+          visibleTenantIds,
+        },
+        { returnDocument: 'after', lean: true },
+      )) as Record<string, unknown> | null;
+    } catch (err) {
+      // 反向补偿：工作负载更新失败时恢复原压缩指令，避免半更新。
+      if (compactCommand && currentKey) {
+        await (previousCompact === null
+          ? harnessConfigService.deleteConfig(currentKey)
+          : harnessConfigService.upsertConfig(currentKey, previousCompact)
+        ).catch((restoreErr) => {
+          logger.warn(
+            { event: 'restore-compact-command-failed', harnessKey: currentKey, err: restoreErr },
+            'restore compact command after workload update failure failed',
+          );
+        });
+      }
+      throw err;
+    }
     if (!doc) return null;
     return this.mapWorkload(doc as unknown as Record<string, unknown>);
   }

@@ -616,6 +616,15 @@ export async function parseHarnessRequest(
         if (uniqueHarnessTypes.some((key) => !definedKeys.has(key))) {
           return null;
         }
+      } else {
+        log.warn(
+          {
+            component: 'harness-specs',
+            reason: 'mirror_unavailable',
+            harnessKeys: uniqueHarnessTypes,
+          },
+          'harness types mirror empty; falling back to format validation',
+        );
       }
     } catch (err) {
       log.warn(

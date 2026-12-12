@@ -91,12 +91,24 @@ describe('internal cloud host routes', () => {
     expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`, '')).status).toBe(401);
   });
 
-  it('returns 404 for unknown or non-harness hosts', async () => {
+  it('returns 404 only for unknown hosts; custom-only / 0-harness are accepted', async () => {
     vi.mocked(cloudHostService.findRawHost).mockResolvedValue(null);
     expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`)).status).toBe(404);
 
-    vi.mocked(cloudHostService.findRawHost).mockResolvedValue({ harnessTypes: [] } as never);
-    expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`)).status).toBe(404);
+    vi.mocked(cloudHostService.handleReady).mockResolvedValue({ status: 'RUNNING' } as never);
+    // 自定义 Harness：harnessTypes 仅内置投影（可能为空），canonical harnessKeys 存在
+    vi.mocked(cloudHostService.findRawHost).mockResolvedValue({
+      harnessKeys: ['my_agent'],
+      harnessTypes: [],
+    } as never);
+    expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`)).status).toBe(200);
+
+    // 0-harness 云电脑同样必须收到 ready
+    vi.mocked(cloudHostService.findRawHost).mockResolvedValue({
+      harnessKeys: [],
+      harnessTypes: [],
+    } as never);
+    expect((await post(`/internal/cloud-hosts/${HOST_ID}/ready`)).status).toBe(200);
   });
 
   it('handles ready callback idempotently', async () => {

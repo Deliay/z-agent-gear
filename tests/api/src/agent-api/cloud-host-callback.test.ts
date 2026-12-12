@@ -46,6 +46,7 @@ async function seedHost(db: mongoose.mongo.Db, options: {
   userId: string;
   status: 'STARTING' | 'RUNNING';
   harnessTypes?: string[];
+  harnessKeys?: string[];
   createDefaultSession?: boolean;
 }) {
   const hostId = new mongoose.Types.ObjectId();
@@ -83,6 +84,7 @@ async function seedHost(db: mongoose.mongo.Db, options: {
     tenantId: new mongoose.Types.ObjectId(options.userId),
     name: `cb-${hostId.toString()}`,
     harnessTypes: options.harnessTypes ?? ['OPENCODE'],
+    harnessKeys: options.harnessKeys ?? [],
     status: options.status,
     controllerId,
     keyId,
@@ -248,6 +250,29 @@ describe.skipIf(!TOKEN || !HAS_MONGO)('Cloud Host callbacks', () => {
       if (fixture) await cleanupHost(db, fixture);
     }
   });
+
+  it('T-CH19b: 自定义 Harness（harnessTypes 空投影）ready/terminal 均 200', async () => {
+    const db = (await mongoDb())!;
+    const { token, userId } = await newFrontUser();
+    const seeded = await seedHost(db, {
+      userId,
+      status: 'STARTING',
+      harnessTypes: [],
+      harnessKeys: ['my_agent'],
+      createDefaultSession: false,
+    });
+    try {
+      const ready = await callback(`/internal/cloud-hosts/${seeded.hostId}/ready`);
+      expect(ready.status).toBe(200);
+
+      const terminal = await callback(`/internal/cloud-hosts/${seeded.hostId}/terminal`, {
+        status: 'stopped',
+      });
+      expect(terminal.status).toBe(200);
+    } finally {
+      await seeded.cleanup();
+    }
+  }, 30_000);
 
   it('T-CH22: terminal ends sessions and is idempotent', async () => {
     const db = (await mongoDb())!;
