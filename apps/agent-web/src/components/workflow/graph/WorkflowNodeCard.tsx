@@ -1,24 +1,40 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import { Loader2, RotateCcw, AlertCircle, Clock, FileText, GitPullRequest } from 'lucide-react'
-import HumanNodeActions from '../HumanNodeActions'
+import {
+  AlertCircle,
+  Bot,
+  Clock,
+  Flag,
+  GitPullRequest,
+  Loader2,
+  MessageSquare,
+  RotateCcw,
+  ShieldAlert,
+  User,
+} from 'lucide-react'
 import { nodeStatusLabel, nodeStatusVisual } from '../WorkflowNodeTreeConstants'
-import { StatusDot } from '@/components/ui/status-badge'
 import { useNodeSessionActivity, type NodeLiveActivity } from '@/hooks/useNodeSessionActivity'
 import { ResourceChips } from './ResourceChip'
 import { nodeDurationText } from './node-duration'
-import type { WorkflowGraphNode } from './graph-layout'
+import { MAX_NODE_PULL_REQUESTS, type WorkflowGraphNode } from './graph-layout'
 
 export type WorkflowNodeCardNode = WorkflowGraphNode
 
+const TYPE_ICON = {
+  AI: Bot,
+  HUMAN: User,
+  FLAG: Flag,
+} as const
+
+const TYPE_LABEL = {
+  AI: 'AI 节点',
+  HUMAN: '人类节点',
+  FLAG: '旗帜节点',
+} as const
+
 /**
- * 工作流图表自定义节点卡片（PRD 功能点 9）：
- * 状态色左脊 + 名称 + 类型/返工徽标 + 元信息（Harness/模型）+ 进行中静态指示 +
- * 完成态 token 行 + PR/检查项徽标 + 资源小卡片 + 人类节点就地操作。
- *
- * 动态行按活动类型展示：思考「思考中...」、工具调用「执行中: {工具标题}」、
- * 文本输出「正在汇总结果…」；不渲染正文（避免长文本撑高卡片）。
- * 人类交互与拖拽隔离：交互元素统一 `nodrag` + `stopPropagation`。
+ * 动态活动行：思考「思考中...」、工具调用「执行中: {工具标题}」、文本输出「正在汇总结果…」；
+ * 不渲染正文（避免长文本撑高卡片）。运行中实时反馈必须保留（PR #776 评审提示 1）。
  */
 function liveActivityLabel(activity: NodeLiveActivity | null): string {
   if (activity?.kind === 'tool_call') {
@@ -37,12 +53,25 @@ function formatStartedTime(startedAt: string | null | undefined): string | null 
   return `${hh}:${mm}`
 }
 
-export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
+/**
+ * 工作流图表节点卡片（三段式信息架构）：
+ * 1. 顶栏：类型图标（title 类型名）+ 标题（最多 2 行，完整 title）+ 返工计数 + 状态胶囊 + 打开会话；
+ * 2. 元信息行：Harness · 模型（AI）或阶段名（人类/旗帜）；右值为耗时 / Token（等宽数字）；
+ * 3. 按需底栏：待处理入口 → 运行中动态行 → PR（唯一来源，上限 2 + 「+N」）→ 产物条目 → 单一「去审批」入口。
+ *
+ * 卡片不内嵌审批输入、不提供「一键通过」，裁决统一在详情抽屉完成（D-05）；
+ * 交互元素统一 `nodrag` + `stopPropagation`，避免与画布 onNodeClick 重复打开详情。
+ */
+function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNode>) {
   const visual = nodeStatusVisual(data.status, data.type)
+  const TypeIcon = TYPE_ICON[data.type]
   const isAiRunning =
     data.type === 'AI' && (data.status === 'RUNNING' || data.status === 'REWORK')
   const isWaitingApproval =
-    data.actionable || data.hasPendingInteraction || data.status === 'REJECT' || data.status === 'REWORK'
+    data.approvalPending ||
+    data.hasPendingInteraction ||
+    data.status === 'REJECT' ||
+    data.status === 'REWORK'
   const startedTime = formatStartedTime(data.startedAt)
   // 运行中耗时为实时派生：1s 心跳仅在执行中节点上开启，结束时立即停表
   const [now, setNow] = useState(() => Date.now())
@@ -53,11 +82,6 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
     return () => clearInterval(timer)
   }, [isAiRunning, data.status, data.startedAt])
   const duration = nodeDurationText(data.status, data.startedAt, new Date(now))
-  const artifactCount = data.resources.filter((resource) => resource.kind === 'blackboard').length
-  const hasMetaRow =
-    (data.type === 'AI' && Boolean(data.harness || data.model || startedTime)) ||
-    duration != null ||
-    artifactCount > 0
   // 首屏即为 DONE 的 AI 节点：短连一次拉 history 补 token；运行中完成的节点沿用已捕获用量
   const [doneOnMount] = useState(() => data.type === 'AI' && data.status === 'DONE')
   const { activity, tokenUsage } = useNodeSessionActivity({
@@ -66,6 +90,20 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
     snapshot: doneOnMount && data.status === 'DONE',
   })
   const activityLabel = liveActivityLabel(activity)
+
+  const metaLeft =
+    data.type === 'AI'
+      ? [data.harness, data.model].filter((value): value is string => Boolean(value)).join(' · ')
+      : data.stage
+  const tokenText =
+    data.type === 'AI' && data.status === 'DONE' && tokenUsage != null
+      ? `${tokenUsage} tokens`
+      : null
+  const rightValue = duration ?? tokenText ?? startedTime
+  const hasMetaRow = Boolean(metaLeft) || rightValue != null
+
+  const visiblePrs = data.prLinks.slice(0, MAX_NODE_PULL_REQUESTS)
+  const morePrs = Math.max(0, data.prLinks.length - visiblePrs.length)
 
   const borderClass = data.selected
     ? 'border-primary ring-2 ring-primary/40'
@@ -78,7 +116,7 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
       data-testid={`workflow-node-card-${data.nodeId}`}
       data-status={data.status}
       data-selected={data.selected ? 'true' : 'false'}
-      className={`relative flex flex-col gap-1.5 rounded-[10px] border ${borderClass} ${visual.tint} p-2.5 pl-3.5 text-card-foreground shadow-sm transition-shadow`}
+      className={`relative flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-[10px] border ${borderClass} ${visual.tint} p-3 pl-4 text-card-foreground shadow-sm transition-shadow hover:shadow-md ${data.selected ? '' : 'hover:border-primary/50'}`}
       style={{ width: '100%' }}
     >
       {/* 依赖连线连接点：视觉隐藏但保留几何尺寸，不拦截卡片点击（缺 Handle 会导致边不渲染） */}
@@ -95,30 +133,33 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         className={`absolute inset-y-0 left-0 w-1 rounded-l-[10px] ${visual.spine}`}
       />
 
-      <button
-        type="button"
-        className="flex min-w-0 items-center gap-1.5 text-left"
-        onClick={() => data.onOpenDetail(data.nodeId)}
-        aria-label={`${data.name} 详情`}
-      >
-        {(isAiRunning || data.actionable || data.hasPendingInteraction) && (
-          <StatusDot
-            domain="workflowNode"
-            status={data.actionable || data.hasPendingInteraction ? 'WAITING_HUMAN' : data.status}
-          />
-        )}
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-          {data.name}
+      {/* 1. 顶栏 */}
+      <div className="flex min-w-0 items-start gap-1.5">
+        <span aria-hidden title={TYPE_LABEL[data.type]} className="mt-0.5 shrink-0">
+          <TypeIcon className="size-3.5 text-muted-foreground" />
         </span>
+        <button
+          type="button"
+          data-testid={`node-title-${data.nodeId}`}
+          title={data.name}
+          aria-label={`${data.name} 详情`}
+          className="line-clamp-2 min-w-0 flex-1 text-left text-sm font-semibold leading-snug text-foreground"
+          onClick={(event) => {
+            event.stopPropagation()
+            data.onOpenDetail(data.nodeId)
+          }}
+        >
+          {data.name}
+        </button>
         {data.reworkCount > 0 && (
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/15 px-1 text-xs tabular-nums text-warning-text">
-            <RotateCcw className="size-2.5" />
+          <span
+            title={`返工 ${data.reworkCount} 次`}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/15 px-1 text-xs tabular-nums text-warning-text"
+          >
+            <RotateCcw className="size-3" />
             {data.reworkCount}
           </span>
         )}
-        <span className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground">
-          {data.type === 'AI' ? 'AI' : data.type === 'HUMAN' ? '人类' : '旗帜'}
-        </span>
         <span
           data-testid={`node-status-badge-${data.nodeId}`}
           data-status={data.status}
@@ -126,8 +167,57 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         >
           {nodeStatusLabel(data.status, data.type)}
         </span>
-      </button>
+        {data.sessionId && data.onOpenSession && (
+          <button
+            type="button"
+            data-testid={`node-open-session-${data.nodeId}`}
+            aria-label="打开会话"
+            title="打开会话"
+            className="nodrag shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            onClick={(event) => {
+              event.stopPropagation()
+              data.onOpenSession?.(data.sessionId!)
+            }}
+          >
+            <MessageSquare className="size-3.5" />
+          </button>
+        )}
+      </div>
 
+      {/* 2. 元信息行 */}
+      {hasMetaRow && (
+        <div className="flex min-w-0 items-center gap-2">
+          {metaLeft && (
+            <span
+              data-testid={`node-meta-${data.nodeId}`}
+              title={metaLeft}
+              className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            >
+              {metaLeft}
+            </span>
+          )}
+          {rightValue != null && (
+            <span
+              data-testid={
+                duration != null ? `node-duration-${data.nodeId}` : `node-result-${data.nodeId}`
+              }
+              title={
+                duration != null
+                  ? '已耗时'
+                  : tokenText != null
+                    ? '该数值为会话当前上下文长度'
+                    : '开始时间'
+              }
+              className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground"
+            >
+              <Clock className="size-3 shrink-0" />
+              {rightValue}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* 3. 按需底栏：待处理入口 */}
       {data.hasPendingInteraction && data.sessionId && data.onOpenSession && (
         <button
           type="button"
@@ -136,8 +226,8 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
           title="有待处理的提问或审批"
           className="nodrag flex w-fit items-center gap-1 rounded bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning-text hover:bg-warning/20"
           onClick={(event) => {
-            event.stopPropagation();
-            data.onOpenSession?.(data.sessionId!);
+            event.stopPropagation()
+            data.onOpenSession?.(data.sessionId!)
           }}
         >
           <AlertCircle className="size-3" />
@@ -145,77 +235,26 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         </button>
       )}
 
-      {hasMetaRow && (
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {data.type === 'AI' && data.harness && (
-            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-medium text-primary">
-              {data.harness}
-            </span>
-          )}
-          {data.type === 'AI' && data.model && (
-            <span
-              className="max-w-40 truncate rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
-              title={data.model}
-            >
-              {data.model}
-            </span>
-          )}
-          {artifactCount > 0 && (
-            <span
-              data-testid={`node-artifact-count-${data.nodeId}`}
-              title="本节点黑板产物数量"
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
-            >
-              <FileText className="size-3 shrink-0" />
-              产物 {artifactCount}
-            </span>
-          )}
-          {duration != null ? (
-            <span
-              data-testid={`node-duration-${data.nodeId}`}
-              title="已耗时"
-              className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground"
-            >
-              <Clock className="size-3 shrink-0" />
-              {duration}
-            </span>
-          ) : (
-            startedTime && (
-              <span
-                title="开始时间"
-                className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums text-muted-foreground"
-              >
-                <Clock className="size-3 shrink-0" />
-                {startedTime}
-              </span>
-            )
-          )}
-        </div>
-      )}
-
+      {/* 3. 按需底栏：运行中动态活动行（不可丢失） */}
       {isAiRunning && (
         <div
           data-testid={`node-live-activity-${data.nodeId}`}
           className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
         >
           <Loader2 className="size-3 shrink-0 animate-spin" />
-          <span className="min-w-0 truncate" title={activityLabel}>{activityLabel}</span>
+          <span className="min-w-0 truncate" title={activityLabel}>
+            {activityLabel}
+          </span>
         </div>
       )}
 
-      {data.type === 'AI' && data.status === 'DONE' && (
+      {/* 3. 按需底栏：PR 与检查项（唯一渲染源） */}
+      {data.prLinks.length > 0 && (
         <div
-          data-testid={`node-result-${data.nodeId}`}
-          title="该数值为会话当前上下文长度"
-          className="min-w-0 truncate text-xs tabular-nums text-success-text"
+          data-testid={`node-pr-section-${data.nodeId}`}
+          className="nodrag flex min-w-0 flex-wrap items-center gap-1"
         >
-          {tokenUsage != null ? `已完成 · ${tokenUsage} tokens` : '已完成'}
-        </div>
-      )}
-
-      {(data.prLinks.length > 0 || data.hasCheckRun) && (
-        <div className="nodrag flex min-w-0 flex-wrap items-center gap-1">
-          {data.prLinks.map((link) =>
+          {visiblePrs.map((link) =>
             link.prUrl ? (
               <a
                 key={`pr-${link.pullRequestId}`}
@@ -223,24 +262,24 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
                 target="_blank"
                 rel="noreferrer"
                 title={link.pullRequestId}
-                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary hover:underline"
+                className="inline-flex max-w-36 min-w-0 items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary hover:underline"
                 onClick={(event) => event.stopPropagation()}
               >
                 <GitPullRequest className="size-3 shrink-0" />
-                PR
+                <span className="truncate">{link.pullRequestId}</span>
               </a>
             ) : (
               <span
                 key={`pr-${link.pullRequestId}`}
                 title={link.pullRequestId}
-                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary"
+                className="inline-flex max-w-36 min-w-0 items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary"
               >
                 <GitPullRequest className="size-3 shrink-0" />
-                PR
+                <span className="truncate">{link.pullRequestId}</span>
               </span>
             ),
           )}
-          {data.prLinks
+          {visiblePrs
             .filter((link) => link.checkRunUrl)
             .map((link) => (
               <a
@@ -248,16 +287,36 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
                 href={link.checkRunUrl!}
                 target="_blank"
                 rel="noreferrer"
-                title={link.lastSyncedCommitSha ? `检查项 · commit ${link.lastSyncedCommitSha.slice(0, 7)}` : '检查项'}
-                className="rounded bg-success/15 px-1 py-0.5 text-xs text-success-text hover:underline"
+                title={
+                  link.lastSyncedCommitSha
+                    ? `检查项 · commit ${link.lastSyncedCommitSha.slice(0, 7)}`
+                    : '检查项'
+                }
+                className="shrink-0 rounded bg-success/15 px-1 py-0.5 text-xs text-success-text hover:underline"
                 onClick={(event) => event.stopPropagation()}
               >
                 检查项
               </a>
             ))}
+          {morePrs > 0 && (
+            <button
+              type="button"
+              data-testid={`node-pr-more-${data.nodeId}`}
+              title="查看全部关联 Pull Request"
+              aria-label="查看全部关联 Pull Request"
+              className="nodrag inline-flex shrink-0 items-center gap-0.5 rounded border bg-background/80 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground hover:bg-muted"
+              onClick={(event) => {
+                event.stopPropagation()
+                data.onOpenDetail(data.nodeId)
+              }}
+            >
+              +{morePrs}
+            </button>
+          )}
         </div>
       )}
 
+      {/* 3. 按需底栏：产物条目与「+N」 */}
       <ResourceChips
         resources={data.resources}
         moreResources={data.moreResources}
@@ -265,8 +324,23 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
         onOpenMore={() => data.onOpenDetail(data.nodeId)}
       />
 
-      {data.actionable && (
-        <HumanNodeActions instanceId={data.instanceId} node={{ id: data.nodeId, name: data.name }} compact />
+      {/* 3. 按需底栏：单一「去审批」入口（不提供一键通过，防空结论误推进） */}
+      {data.approvalPending && (
+        <button
+          type="button"
+          data-testid={`node-approval-entry-${data.nodeId}`}
+          disabled={data.unavailable}
+          title={data.unavailable ? '实例不可用，请先接续' : '在详情中完成裁决'}
+          className="nodrag inline-flex w-fit items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-text transition-colors hover:bg-warning/25 disabled:cursor-not-allowed disabled:opacity-60"
+          onClick={(event) => {
+            event.stopPropagation()
+            if (data.unavailable) return
+            data.onOpenApproval(data.nodeId)
+          }}
+        >
+          <ShieldAlert className="size-3" />
+          去审批
+        </button>
       )}
 
       <Handle
@@ -278,3 +352,5 @@ export default function WorkflowNodeCard({ data }: NodeProps<WorkflowNodeCardNod
     </div>
   )
 }
+
+export default memo(WorkflowNodeCard)

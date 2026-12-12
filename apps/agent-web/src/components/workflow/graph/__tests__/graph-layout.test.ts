@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ESTIMATE_MAX_HEIGHT,
+  ESTIMATE_MIN_HEIGHT,
+  GRAPH_EDGE_SEP,
+  GRAPH_NODE_SEP,
   GRAPH_NODE_WIDTH,
+  GRAPH_RANK_SEP,
+  MAX_NODE_RESOURCES,
   buildGraphViewModel,
   estimateNodeHeight,
   layoutGraphNodes,
+  layoutSignature,
+  mergeGraphNodes,
   pickFocusWindow,
+  quantizeHeight,
+  shouldRelayout,
 } from '../graph-layout'
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow'
 
@@ -61,8 +71,51 @@ function instance(nodes: WorkflowNodeData[]): WorkflowInstanceData {
   }
 }
 
+function heightInput(overrides: Partial<Parameters<typeof estimateNodeHeight>[0]> = {}) {
+  return {
+    type: 'FLAG' as const,
+    status: 'READY' as const,
+    sessionId: null,
+    approvalPending: false,
+    hasPendingInteraction: false,
+    prLinks: [],
+    resources: [],
+    moreResources: 0,
+    ...overrides,
+  }
+}
+
+function prLink(id: string) {
+  return {
+    pullRequestId: id,
+    prUrl: `https://github.com/acme/repo/pull/${id}`,
+    nodeId: 'a',
+    nodeName: 'a',
+    registeredAt: '',
+    checkRunUrl: null,
+    lastSyncedCommitSha: null,
+    lastSyncAt: '',
+    lastSyncError: null,
+  }
+}
+
+describe('布局参数（T-GC-U01）', () => {
+  it('卡片宽度 320，横向/纵向/边间距 56/88/24', () => {
+    expect(GRAPH_NODE_WIDTH).toBe(320)
+    expect(GRAPH_NODE_SEP).toBe(56)
+    expect(GRAPH_RANK_SEP).toBe(88)
+    expect(GRAPH_EDGE_SEP).toBe(24)
+  })
+
+  it('dagre 节点宽度与视觉宽度一致（320）', () => {
+    const positions = layoutGraphNodes([{ id: 'only', dependsOn: [], height: 140 }])
+    expect(positions.get('only')).toMatchObject({ height: 140 })
+    expect(Number.isFinite(positions.get('only')!.x)).toBe(true)
+  })
+})
+
 describe('layoutGraphNodes', () => {
-  it('T-UI4-GL1 竖向布局：链式依赖 y 坐标单调递增', () => {
+  it('竖向布局：链式依赖 y 坐标单调递增', () => {
     const positions = layoutGraphNodes([
       { id: 'a', dependsOn: [], height: 140 },
       { id: 'b', dependsOn: ['a'], height: 140 },
@@ -73,7 +126,7 @@ describe('layoutGraphNodes', () => {
     expect(ys[1]).toBeLessThan(ys[2])
   })
 
-  it('T-UI4-GL2 并行分支同层横排（同 y、不同 x）', () => {
+  it('并行分支同层横排（同 y、不同 x）', () => {
     const positions = layoutGraphNodes([
       { id: 'root', dependsOn: [], height: 140 },
       { id: 'left', dependsOn: ['root'], height: 140 },
@@ -83,42 +136,204 @@ describe('layoutGraphNodes', () => {
     expect(positions.get('left')!.x).not.toBe(positions.get('right')!.x)
   })
 
-  it('T-UI4-GL3 单节点布局：坐标有限且不抛错', () => {
-    const positions = layoutGraphNodes([{ id: 'only', dependsOn: [], height: 140 }])
-    const only = positions.get('only')!
-    expect(Number.isFinite(only.x)).toBe(true)
-    expect(Number.isFinite(only.y)).toBe(true)
+  it('T-GC-U05 自环 / 未知依赖不抛错，坐标有限', () => {
+    const positions = layoutGraphNodes([
+      { id: 'a', dependsOn: ['a', 'ghost'], height: 140 },
+      { id: 'b', dependsOn: ['a'], height: 140 },
+    ])
+    for (const id of ['a', 'b']) {
+      const position = positions.get(id)!
+      expect(Number.isFinite(position.x)).toBe(true)
+      expect(Number.isFinite(position.y)).toBe(true)
+    }
   })
 
-  it('T-UI4-GL4 节点宽度统一写入 dagre 测量（280）', () => {
-    expect(GRAPH_NODE_WIDTH).toBe(280)
-  })
-
-  it('T-UI4-GL5 节点高度按分档估算并收敛在 120–260', () => {
-    const base = estimateNodeHeight({
-      type: 'AI',
-      status: 'READY',
-      sessionId: null,
-      actionable: false,
-      resources: [],
-      moreResources: 0,
-    })
-    const rich = estimateNodeHeight({
-      type: 'HUMAN',
-      status: 'RUNNING',
-      sessionId: 's1',
-      actionable: true,
-      resources: [{ id: 'r1', kind: 'blackboard', title: 't', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'n1' }],
-      moreResources: 0,
-    })
-    expect(base).toBeGreaterThanOrEqual(120)
-    expect(rich).toBeGreaterThan(base)
-    expect(rich).toBeLessThanOrEqual(220)
+  it('T-GC-U05 空输入返回空映射（不抛错）', () => {
+    expect(layoutGraphNodes([]).size).toBe(0)
   })
 })
 
-describe('buildGraphViewModel', () => {
-  it('连线加粗（strokeWidth=2）且带箭头指向下游', () => {
+describe('结构高度估算（T-GC-U02）', () => {
+  it('最小 88、最大不超过 320（不再有 220 硬上限）', () => {
+    expect(estimateNodeHeight(heightInput())).toBe(ESTIMATE_MIN_HEIGHT)
+    const rich = estimateNodeHeight(
+      heightInput({
+        type: 'AI',
+        status: 'RUNNING',
+        sessionId: 's1',
+        hasPendingInteraction: true,
+        approvalPending: true,
+        prLinks: [prLink('1'), prLink('2'), prLink('3')],
+        resources: [
+          { id: 'r1', kind: 'blackboard', title: 't1', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'a' },
+          { id: 'r2', kind: 'blackboard', title: 't2', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'a' },
+        ],
+        moreResources: 1,
+      }),
+    )
+    expect(rich).toBeLessThanOrEqual(ESTIMATE_MAX_HEIGHT)
+    expect(rich).toBeGreaterThan(220)
+  })
+
+  it('分段递增：AI 运行中 / DONE / PR / 产物 / 审批各自增大高度', () => {
+    const base = estimateNodeHeight(heightInput({ type: 'AI', status: 'DONE' }))
+    const running = estimateNodeHeight(heightInput({ type: 'AI', status: 'RUNNING' }))
+    const withPr = estimateNodeHeight(heightInput({ type: 'AI', status: 'DONE', prLinks: [prLink('1')] }))
+    const withResource = estimateNodeHeight(
+      heightInput({
+        type: 'AI',
+        status: 'DONE',
+        resources: [
+          { id: 'r1', kind: 'blackboard', title: 't1', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'a' },
+        ],
+      }),
+    )
+    const approval = estimateNodeHeight(
+      heightInput({ type: 'HUMAN', status: 'READY', approvalPending: true }),
+    )
+
+    expect(running).toBeGreaterThan(base)
+    expect(withPr).toBeGreaterThan(base)
+    expect(withResource).toBeGreaterThan(base)
+    expect(approval).toBeGreaterThan(estimateNodeHeight(heightInput({ type: 'HUMAN' })))
+  })
+})
+
+describe('布局签名与测量校正（T-GC-U03 / U04）', () => {
+  it('2px 量化：桶内抖动签名不变，跨桶变化签名变化', () => {
+    expect(quantizeHeight(141.4)).toBe(142)
+    expect(layoutSignature([{ id: 'a', height: 140 }])).toBe(
+      layoutSignature([{ id: 'a', height: 140.9 }]),
+    )
+    expect(layoutSignature([{ id: 'a', height: 142 }])).not.toBe(
+      layoutSignature([{ id: 'a', height: 145 }]),
+    )
+    expect(shouldRelayout(layoutSignature([{ id: 'a', height: 140 }]), layoutSignature([{ id: 'a', height: 140.9 }]))).toBe(false)
+    expect(shouldRelayout(layoutSignature([{ id: 'a', height: 140 }]), layoutSignature([{ id: 'a', height: 144 }]))).toBe(true)
+  })
+
+  it('节点集合变化签名变化', () => {
+    const single = layoutSignature([{ id: 'a', height: 120 }])
+    const pair = layoutSignature([{ id: 'a', height: 120 }, { id: 'b', height: 120 }])
+    expect(pair).not.toBe(single)
+    expect(shouldRelayout(null, single)).toBe(true)
+  })
+
+  it('T-GC-U03 测量高度参与二次布局；缺失/0 高度回退估算', () => {
+    const instanceData = instance([
+      node({ id: 'a', type: 'AI', status: 'DONE' }),
+      node({ id: 'b', type: 'AI', status: 'DONE', dependsOn: ['a'] }),
+    ])
+    const estimated = buildGraphViewModel(instanceData)
+    const measured = buildGraphViewModel(instanceData, {
+      measuredHeights: new Map([
+        ['a', 300],
+        ['b', 0],
+      ]),
+    })
+    const estimatedB = estimated.nodes.find((item) => item.id === 'b')!.position.y
+    const measuredB = measured.nodes.find((item) => item.id === 'b')!.position.y
+    expect(measuredB).toBeGreaterThan(estimatedB)
+    expect(Number.isFinite(measured.nodes.find((item) => item.id === 'b')!.position.y)).toBe(true)
+  })
+})
+
+describe('卡片视图模型（T-GC-U16）', () => {
+  it('approvalPending 由类型与状态派生，AI READY 不算待审批', () => {
+    const view = buildGraphViewModel(
+      instance([
+        node({ id: 'h1', type: 'HUMAN', status: 'READY' }),
+        node({ id: 'h2', type: 'HUMAN', status: 'DONE' }),
+        node({ id: 'a1', type: 'AI', status: 'READY' }),
+      ]),
+    )
+    expect(view.nodes.find((item) => item.id === 'h1')!.data.approvalPending).toBe(true)
+    expect(view.nodes.find((item) => item.id === 'h2')!.data.approvalPending).toBe(false)
+    expect(view.nodes.find((item) => item.id === 'a1')!.data.approvalPending).toBe(false)
+  })
+
+  it('PR 与资源单源：prLinks 唯一，resources 不含 PR', () => {
+    const view = buildGraphViewModel(instance([node({ id: 'a' })]))
+    // 节点级 PR 不进入 resources 由 graph-layout.resources 覆盖；此处断言 VM 不含运行时时序字段
+    expect(view.nodes[0].data.prLinks).toEqual([])
+    expect(view.nodes[0].data.resources).toEqual([])
+    expect(view.nodes[0].data).not.toHaveProperty('durationText')
+    expect(view.nodes[0].data).not.toHaveProperty('tokenText')
+    expect(MAX_NODE_RESOURCES).toBe(2)
+  })
+
+  it('模型名按节点自身 Harness 解析，缺失回退 modelId', () => {
+    const view = buildGraphViewModel(
+      instance([
+        node({
+          id: 'a',
+          agentConfig: { acpServerType: 'opencode', modeId: null, modelId: 'gpt-4o', initNewWorktree: false },
+        }),
+        node({
+          id: 'b',
+          agentConfig: { acpServerType: 'claude_code', modeId: null, modelId: 'sonnet', initNewWorktree: false },
+        }),
+      ]),
+      {
+        modelLabelsByHarness: {
+          opencode: { 'gpt-4o': 'GPT-4o' },
+          claude_code: { sonnet: 'Claude Sonnet' },
+        },
+      },
+    )
+    expect(view.nodes.find((item) => item.id === 'a')!.data.model).toBe('GPT-4o')
+    expect(view.nodes.find((item) => item.id === 'b')!.data.model).toBe('Claude Sonnet')
+
+    const fallback = buildGraphViewModel(
+      instance([
+        node({
+          id: 'c',
+          agentConfig: { acpServerType: 'opencode', modeId: null, modelId: 'unknown-model', initNewWorktree: false },
+        }),
+      ]),
+      { modelLabelsByHarness: { opencode: {} } },
+    )
+    expect(fallback.nodes[0].data.model).toBe('unknown-model')
+  })
+})
+
+describe('引用稳定性（T-GC-U18）', () => {
+  it('相同 instance 二次构建复用 data 与节点引用', () => {
+    const instanceData = instance([
+      node({ id: 'a', type: 'AI', status: 'DONE' }),
+      node({ id: 'b', type: 'HUMAN', dependsOn: ['a'] }),
+    ])
+    const first = buildGraphViewModel(instanceData)
+    const second = buildGraphViewModel(instanceData, { previousNodes: first.nodes })
+    expect(second.nodes[0]).toBe(first.nodes[0])
+    expect(second.nodes[0].data).toBe(first.nodes[0].data)
+    expect(second.nodes[1].data).toBe(first.nodes[1].data)
+  })
+
+  it('单节点状态变化只替换该节点 data', () => {
+    const before = buildGraphViewModel(
+      instance([node({ id: 'a', type: 'AI', status: 'DONE' }), node({ id: 'b', type: 'AI', status: 'DONE' })]),
+    )
+    const after = buildGraphViewModel(
+      instance([node({ id: 'a', type: 'AI', status: 'DONE' }), node({ id: 'b', type: 'AI', status: 'RUNNING' })]),
+      { previousNodes: before.nodes },
+    )
+    expect(after.nodes[0].data).toBe(before.nodes[0].data)
+    expect(after.nodes[1].data).not.toBe(before.nodes[1].data)
+  })
+
+  it('mergeGraphNodes 保留未变化节点的对象与 measured 尺寸', () => {
+    const before = buildGraphViewModel(instance([node({ id: 'a', type: 'AI', status: 'DONE' })]))
+    const measuredNode = { ...before.nodes[0], measured: { width: 320, height: 132 } }
+    const next = buildGraphViewModel(instance([node({ id: 'a', type: 'AI', status: 'RUNNING' })])).nodes
+    const merged = mergeGraphNodes([measuredNode], next)
+    expect(merged[0].data.status).toBe('RUNNING')
+    expect(merged[0].measured).toEqual({ width: 320, height: 132 })
+  })
+})
+
+describe('连线（语义着色见 graph-edges）', () => {
+  it('strokeWidth=2 且带箭头指向下游', () => {
     const view = buildGraphViewModel(instance([node({ id: 'a' }), node({ id: 'b', dependsOn: ['a'] })]))
     expect(view.edges).toHaveLength(1)
     const edge = view.edges[0]
@@ -128,43 +343,13 @@ describe('buildGraphViewModel', () => {
     expect(edge.markerEnd).toBeTruthy()
   })
 
-  it('节点 data 带卡片视图模型且宽度统一', () => {
-    const view = buildGraphViewModel(
-      instance([
-        node({ id: 'a', type: 'AI', status: 'RUNNING', agentConfig: { acpServerType: 'opencode', modeId: null, modelId: 'gpt-4o', initNewWorktree: false } }),
-      ]),
-    )
-    const first = view.nodes[0]
-    expect(first.type).toBe('workflowNode')
-    expect(first.style).toMatchObject({ width: GRAPH_NODE_WIDTH })
-    expect(first.data.harness).toBe('OpenCode')
-    expect(first.data.model).toBe('gpt-4o')
-  })
-
-  it('模型展示名可经映射替换，缺失时回退 modelId 原值', () => {
-    const view = buildGraphViewModel(
-      instance([
-        node({ id: 'a', agentConfig: { acpServerType: 'opencode', modeId: null, modelId: 'gpt-4o', initNewWorktree: false } }),
-      ]),
-      { modelLabels: { 'gpt-4o': 'GPT-4o' } },
-    )
-    expect(view.nodes[0].data.model).toBe('GPT-4o')
-  })
-
-  it('人类节点可操作态判定（READY/RUNNING/REWORK）', () => {
-    const view = buildGraphViewModel(
-      instance([
-        node({ id: 'h1', type: 'HUMAN', status: 'READY' }),
-        node({ id: 'h2', type: 'HUMAN', status: 'DONE' }),
-      ]),
-    )
-    expect(view.nodes.find((n) => n.id === 'h1')!.data.actionable).toBe(true)
-    expect(view.nodes.find((n) => n.id === 'h2')!.data.actionable).toBe(false)
+  it('节点 data 宽度统一为 320', () => {
+    const view = buildGraphViewModel(instance([node({ id: 'a' })]))
+    expect(view.nodes[0].style).toMatchObject({ width: GRAPH_NODE_WIDTH })
   })
 })
 
-describe('pickFocusWindow（执行中节点前后各 2 卡片窗口）', () => {
-  /** 竖向排列 7 个节点：n1..n7（y 递增） */
+describe('pickFocusWindow（执行中节点前后各 2 卡片窗口，T-GC-U17）', () => {
   const vertical = Array.from({ length: 7 }, (_, index) => ({
     id: `n${index + 1}`,
     position: { x: 0, y: index * 150 },
@@ -196,7 +381,6 @@ describe('pickFocusWindow（执行中节点前后各 2 卡片窗口）', () => {
       { id: 'd', position: { x: 0, y: 150 } },
     ]
     expect(pickFocusWindow(sameLayer, ['c'], 0, 0)).toEqual(['c'])
-    // 同层按 x 升序：b(x=0) < c(x=200) < a(x=400)
     expect(pickFocusWindow(sameLayer, ['c'], 1, 0)).toEqual(['b', 'c'])
     expect(pickFocusWindow(sameLayer, ['a'], 0, 1)).toEqual(['a', 'd'])
   })

@@ -7,27 +7,37 @@ import type { WorkflowGraphNodeData } from '../graph-layout'
 const mockActivity = vi.hoisted(() => ({
   value: { activity: null as null | { kind: 'thinking' | 'tool_call' | 'text'; text: string }, tokenUsage: null as number | null },
 }))
-const mockHandleComplete = vi.fn()
-const mockSetRejectOpen = vi.fn()
 
 vi.mock('@/hooks/useNodeSessionActivity', () => ({
   useNodeSessionActivity: () => mockActivity.value,
 }))
 
-vi.mock('@/hooks/useHumanNodeActions', () => ({
-  useHumanNodeActions: () => ({
-    input: '',
-    setInput: vi.fn(),
-    rejectOpen: false,
-    setRejectOpen: mockSetRejectOpen,
-    reason: '',
-    setReason: vi.fn(),
-    submitting: false,
-    handleComplete: mockHandleComplete,
-    handleReject: vi.fn(),
-    canReject: false,
-  }),
-}))
+function prLink(id: string, withCheck = true) {
+  return {
+    pullRequestId: `acme/repo#${id}`,
+    prUrl: `https://github.com/acme/repo/pull/${id}`,
+    nodeId: 'n1',
+    nodeName: '实现',
+    registeredAt: '',
+    checkRunUrl: withCheck ? `https://checks/${id}` : null,
+    lastSyncedCommitSha: withCheck ? 'abcdef123' : null,
+    lastSyncAt: '',
+    lastSyncError: null,
+  }
+}
+
+function resource(id: string, title = `产物 ${id}`) {
+  return {
+    id,
+    kind: 'blackboard' as const,
+    title,
+    value: 'v',
+    url: null,
+    checkRunUrl: null,
+    pullRequestId: null,
+    nodeId: 'n1',
+  }
+}
 
 function data(overrides: Partial<WorkflowGraphNodeData> = {}): WorkflowGraphNodeData {
   return {
@@ -46,9 +56,11 @@ function data(overrides: Partial<WorkflowGraphNodeData> = {}): WorkflowGraphNode
     hasCheckRun: false,
     resources: [],
     moreResources: 0,
-    actionable: false,
+    approvalPending: false,
+    hasPendingInteraction: false,
     onOpenDetail: vi.fn(),
     onOpenResource: vi.fn(),
+    onOpenApproval: vi.fn(),
     ...overrides,
   }
 }
@@ -63,233 +75,282 @@ function card(props: unknown) {
 }
 
 function renderCard(overrides: Partial<WorkflowGraphNodeData> = {}) {
-  const props = {
-    id: 'n1',
-    data: data(overrides),
-  } as unknown as NodeProps<WorkflowNodeCardNode>
+  const props = { id: 'n1', data: data(overrides) } as unknown as NodeProps<WorkflowNodeCardNode>
   return render(card(props))
 }
 
 beforeEach(() => {
   mockActivity.value = { activity: null, tokenUsage: null }
-  mockHandleComplete.mockClear()
-  mockSetRejectOpen.mockClear()
 })
 
-describe('WorkflowNodeCard', () => {
-  it('T-WF-NC: bg-card 不透明 + 顶部/左侧语义色脊 + ResourceChip + 静态动态行', () => {
-    const { container } = renderCard({
-      status: 'REWORK',
-      reworkCount: 2,
-      resources: [{
-        id: 'r1',
-        kind: 'blackboard',
-        title: '产物 A',
-        value: 'v',
-        url: null,
-        checkRunUrl: null,
-        pullRequestId: null,
-        nodeId: 'n1',
-      }],
-    })
-
-    const cardEl = screen.getByTestId('workflow-node-card-n1')
-    expect(cardEl.className).toContain('bg-card')
-    expect(cardEl.className).not.toMatch(/bg-card\/\d+/)
-    const spine = screen.getByTestId('node-status-spine')
-    expect(spine.className).toContain('bg-warning')
-    expect(spine.className).toContain('inset-y-0')
-    // 资源小卡片（ResourceChip 族）
-    expect(container.textContent).toContain('产物 A')
-    // 进行中静态动态行
-    expect(screen.getByText('思考中...')).toBeInTheDocument()
+describe('三段式信息架构（T-GC-C01 / C02 / C03）', () => {
+  it('T-GC-C01 类型仅图标（带 title），完成态只有一处「已完成」（状态胶囊）', () => {
+    const { container } = renderCard({ status: 'DONE', sessionId: null })
+    // 类型文字徽标已由图标替代
+    expect(screen.queryByText('AI')).not.toBeInTheDocument()
+    expect(screen.getByTitle('AI 节点')).toBeInTheDocument()
+    expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('已完成')
+    expect((container.textContent?.match(/已完成/g) ?? []).length).toBe(1)
+    // 状态胶囊唯一
+    expect(screen.getAllByTestId('node-status-badge-n1')).toHaveLength(1)
   })
 
-  it('T-WF-NC: 人类节点静态展示类型徽标与状态徽标（READY=待审批）', () => {
-    renderCard({ type: 'HUMAN', status: 'READY', sessionId: null, actionable: true })
-    expect(screen.getByText('人类')).toBeInTheDocument()
-    expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('待审批')
-    expect(screen.getByTestId('node-status-badge-n1').className).toContain('warning')
-    expect(screen.getByTestId('node-status-spine').className).toContain('warning')
-  });
+  it('T-GC-C01 人类/旗帜节点类型图标带 title', () => {
+    renderCard({ type: 'HUMAN', status: 'READY', sessionId: null, approvalPending: true })
+    expect(screen.getByTitle('人类节点')).toBeInTheDocument()
+    renderCard({ type: 'FLAG', status: 'READY', sessionId: null })
+    expect(screen.getByTitle('旗帜节点')).toBeInTheDocument()
+  })
 
-  it('T-D09-NC: READY 的非人类节点保持中性「待开始」（不误报待审批）', () => {
-    renderCard({ type: 'AI', status: 'READY', sessionId: null, actionable: false })
-    expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('待开始')
-    expect(screen.getByTestId('node-status-badge-n1').className).toContain('muted')
-  });
+  it('T-GC-C02 长标题 2 行截断且保留完整 title', () => {
+    const longName = '这是一个非常长的工作流节点名称用于验证标题截断与完整提示是否正确'
+    renderCard({ name: longName, type: 'AI', status: 'RUNNING' })
+    const titleButton = screen.getByTestId('node-title-n1')
+    expect(titleButton.className).toContain('line-clamp-2')
+    expect(titleButton).toHaveAttribute('title', longName)
+    expect(titleButton).toHaveTextContent(longName)
+  })
 
-  it('T-D08-NC1 运行中节点 meta 行展示耗时 chip（真实 startedAt 派生）', () => {
+  it('T-GC-C03 元信息行：AI 展示 Harness · 模型', () => {
+    renderCard({ status: 'DONE' })
+    expect(screen.getByTestId('node-meta-n1')).toHaveTextContent('OpenCode · gpt-4o')
+  })
+
+  it('T-GC-C03 人类节点元信息行展示阶段名', () => {
+    renderCard({ type: 'HUMAN', status: 'DONE', harness: null, model: null, stage: '评审阶段' })
+    expect(screen.getByTestId('node-meta-n1')).toHaveTextContent('评审阶段')
+  })
+
+  it('T-GC-C03 完成态 Token 作为元信息右值（tabular-nums + 说明 title）', () => {
+    mockActivity.value = { activity: null, tokenUsage: 3210 }
+    renderCard({ status: 'DONE' })
+    const token = screen.getByTestId('node-result-n1')
+    expect(token).toHaveTextContent('3210 tokens')
+    expect(token.className).toContain('tabular-nums')
+    expect(token).toHaveAttribute('title', '该数值为会话当前上下文长度')
+    expect(token.textContent).not.toContain('已完成')
+  })
+
+  it('T-D08-NC1 运行中元信息右值展示实时耗时', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-30T10:02:14Z'))
     try {
       renderCard({ status: 'RUNNING', startedAt: '2026-11-30T10:00:00Z' })
-      const duration = screen.getByTestId('node-duration-n1')
-      expect(duration).toHaveTextContent('2m 14s')
+      expect(screen.getByTestId('node-duration-n1')).toHaveTextContent('2m 14s')
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('T-D08-NC2 无 startedAt 时不渲染耗时 chip（降级，不造假）', () => {
-    renderCard({ status: 'RUNNING', startedAt: null })
+  it('T-D08-NC2 无 startedAt 时不渲染耗时（降级，不造假）', () => {
+    renderCard({ status: 'RUNNING', startedAt: null, sessionId: null })
     expect(screen.queryByTestId('node-duration-n1')).not.toBeInTheDocument()
   })
 
-  it('T-D08-NC3 有黑板产物时 meta 行展示产物计数徽标', () => {
-    renderCard({
-      status: 'DONE',
-      resources: [
-        { id: 'r1', kind: 'blackboard', title: '设计方案.md', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'n1' },
-        { id: 'r2', kind: 'blackboard', title: '布局策略.md', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'n1' },
-      ],
-    })
-    expect(screen.getByTestId('node-artifact-count-n1')).toHaveTextContent('产物 2')
+  it('返工计数使用 tabular-nums', () => {
+    renderCard({ status: 'REWORK', reworkCount: 2 })
+    const badge = screen.getByTitle('返工 2 次')
+    expect(badge.className).toContain('tabular-nums')
+    expect(badge).toHaveTextContent('2')
   })
 
-  it('T-D08-NC4 无黑板产物时不渲染产物计数徽标', () => {
-    renderCard({ status: 'DONE', resources: [] })
-    expect(screen.queryByTestId('node-artifact-count-n1')).not.toBeInTheDocument()
-  });
-
-  it('T-UI4-NC1 七态渲染状态徽标与状态色脊', () => {
-    const { rerender } = renderCard({ status: 'RUNNING' })
-    expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('执行中')
-    expect(screen.getByTestId('node-status-badge-n1')).toHaveAttribute('data-status', 'RUNNING')
-    expect(screen.getByTestId('node-status-spine').className).toContain('bg-info')
-
-    const props = { id: 'n1', data: data({ status: 'FAILED' }) } as unknown as NodeProps<WorkflowNodeCardNode>
-    rerender(card(props))
+  it('状态徽标与状态色脊仍按七态渲染', () => {
+    renderCard({ status: 'FAILED' })
     expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('失败')
     expect(screen.getByTestId('node-status-spine').className).toContain('bg-destructive')
   })
+})
 
-  it('T-UI4-NC2 AI 节点展示 Harness 与模型', () => {
-    renderCard()
-    expect(screen.getByText('OpenCode')).toBeInTheDocument()
-    expect(screen.getByText('gpt-4o')).toBeInTheDocument()
-  })
-
-  it('T-WFI-NC1 运行中动态行按活动类型展示提示，不泄露注入正文', () => {
+describe('运行中动态活动行（T-GC-C04，PR #776 评审提示 1）', () => {
+  it('三态文案不泄露正文', () => {
     mockActivity.value = { activity: { kind: 'thinking', text: '…思考结尾' }, tokenUsage: null }
     const { rerender } = renderCard({ status: 'RUNNING' })
-    const row = screen.getByTestId('node-live-activity-n1')
-    expect(row).toHaveTextContent('思考中...')
-    expect(row).not.toHaveTextContent('思考结尾')
+    expect(screen.getByTestId('node-live-activity-n1')).toHaveTextContent('思考中...')
+    expect(screen.getByTestId('node-live-activity-n1')).not.toHaveTextContent('思考结尾')
 
     mockActivity.value = { activity: { kind: 'tool_call', text: '执行测试' }, tokenUsage: null }
     rerender(card({ id: 'n1', data: data({ status: 'RUNNING' }) } as unknown as NodeProps<WorkflowNodeCardNode>))
-    const toolRow = screen.getByTestId('node-live-activity-n1')
-    expect(toolRow).toHaveTextContent('执行中: 执行测试')
+    expect(screen.getByTestId('node-live-activity-n1')).toHaveTextContent('执行中: 执行测试')
 
     mockActivity.value = { activity: { kind: 'text', text: '…秘密正文' }, tokenUsage: null }
     rerender(card({ id: 'n1', data: data({ status: 'REWORK' }) } as unknown as NodeProps<WorkflowNodeCardNode>))
-    const textRow = screen.getByTestId('node-live-activity-n1')
-    expect(textRow).toHaveTextContent('正在汇总结果…')
-    expect(textRow).not.toHaveTextContent('秘密正文')
+    expect(screen.getByTestId('node-live-activity-n1')).toHaveTextContent('正在汇总结果…')
+    expect(screen.getByTestId('node-live-activity-n1')).not.toHaveTextContent('秘密正文')
   })
 
-  it('T-WFI-NC1b 尚无活动时动态行默认显示「思考中...」', () => {
-    mockActivity.value = { activity: null, tokenUsage: null }
-    renderCard({ status: 'RUNNING' })
-    expect(screen.getByTestId('node-live-activity-n1')).toHaveTextContent('思考中...')
-  })
-
-  it('T-WFI-NC2 完成态 token 行：「已完成 · N tokens」且不含「消耗」并带说明 title', () => {
-    mockActivity.value = { activity: null, tokenUsage: 3210 }
-    const { rerender } = renderCard({ status: 'DONE' })
-    const result = screen.getByTestId('node-result-n1')
-    expect(result).toHaveTextContent('已完成 · 3210 tokens')
-    expect(result).not.toHaveTextContent('消耗')
-    expect(result).toHaveAttribute('title', '该数值为会话当前上下文长度')
+  it('DONE 不渲染动态行', () => {
+    renderCard({ status: 'DONE' })
     expect(screen.queryByTestId('node-live-activity-n1')).not.toBeInTheDocument()
-
-    mockActivity.value = { activity: null, tokenUsage: null }
-    rerender(card({ id: 'n1', data: data({ status: 'DONE' }) } as unknown as NodeProps<WorkflowNodeCardNode>))
-    expect(screen.getByTestId('node-result-n1')).toHaveTextContent(/^已完成$/)
-  })
-
-  it('T-WFI-NC3 渲染 target(上)/source(下) Handle 且不拦截点击', () => {
-    const { container } = renderCard()
-    const target = container.querySelector('.react-flow__handle-top')
-    const source = container.querySelector('.react-flow__handle-bottom')
-    expect(target).toBeTruthy()
-    expect(source).toBeTruthy()
-    expect(target!.className).toContain('pointer-events-none')
-    expect(source!.className).toContain('pointer-events-none')
-  })
-
-  it('T-UI4-NC5 PR / 检查项 / 返工徽标按有无信息显隐', () => {
-    renderCard({ reworkCount: 2 })
-    expect(screen.getByText('2')).toBeInTheDocument()
-    expect(screen.queryByText('PR')).not.toBeInTheDocument()
-
-    const link = {
-      pullRequestId: 'acme/repo#1',
-      prUrl: 'https://github.com/acme/repo/pull/1',
-      nodeId: 'n1',
-      nodeName: '实现',
-      registeredAt: '',
-      checkRunUrl: 'https://checks/1',
-      lastSyncedCommitSha: 'abcdef123',
-      lastSyncAt: '',
-      lastSyncError: null,
-    }
-    const { container } = render(
-      card({ id: 'n1', data: data({ status: 'DONE', prLinks: [link], hasCheckRun: true }) } as unknown as NodeProps<WorkflowNodeCardNode>),
-    )
-    expect(container.querySelector('a[href="https://github.com/acme/repo/pull/1"]')).toBeTruthy()
-    expect(screen.getByText('检查项')).toBeInTheDocument()
-  })
-
-  it('T-UI4-NC6 人类节点可操作时展示输入与完成/打回，操作不冒泡', () => {
-    renderCard({ type: 'HUMAN', actionable: true, harness: null, model: null })
-    const textarea = screen.getByLabelText('实现 完成输入')
-    expect(textarea.className).toContain('nodrag')
-    expect(screen.getByText('完成').closest('div')?.className).toContain('nodrag')
-    fireEvent.click(screen.getByText('完成'))
-    expect(mockHandleComplete).toHaveBeenCalled()
-    fireEvent.click(screen.getByText('打回'))
-    expect(mockSetRejectOpen).toHaveBeenCalledWith(true)
-  })
-
-  it('T-UI4-NC7 头部点击打开节点详情抽屉', () => {
-    const onOpenDetail = vi.fn()
-    renderCard({ onOpenDetail })
-    fireEvent.click(screen.getByRole('button', { name: '实现 详情' }))
-    expect(onOpenDetail).toHaveBeenCalledWith('n1')
-  })
-
-  it('T-UI4-NC8 资源小卡片横排渲染并点击回调', () => {
-    const onOpenResource = vi.fn()
-    renderCard({
-      status: 'DONE',
-      resources: [
-        { id: 'r1', kind: 'blackboard', title: '评审报告', value: 'v', url: null, checkRunUrl: null, pullRequestId: null, nodeId: 'n1' },
-      ],
-      onOpenResource,
-    })
-    expect(screen.getByTestId('resource-row').className).not.toContain('flex-wrap')
-    fireEvent.click(screen.getByText('评审报告'))
-    expect(onOpenResource).toHaveBeenCalledTimes(1)
   })
 })
 
-describe('待处理交互感叹号（T-WFP 图形视图）', () => {
-  it('T-WFP5: hasPendingInteraction 渲染感叹号并点击打开会话', () => {
+describe('PR 单源与产物 +N（T-GC-C05 / C06）', () => {
+  it('T-GC-C05 2 个 PR → 2 个 PR 条目 + 2 个检查项，且只出现一处', () => {
+    const { container } = renderCard({
+      status: 'DONE',
+      prLinks: [prLink('1'), prLink('2')],
+      hasCheckRun: true,
+    })
+    const section = screen.getByTestId('node-pr-section-n1')
+    expect(section.querySelectorAll('a[href*="/pull/"]')).toHaveLength(2)
+    expect(section.querySelectorAll('a[href*="/checks/"]')).toHaveLength(2)
+    expect(screen.getAllByText('检查项')).toHaveLength(2)
+    expect(container.querySelector('[data-testid="resource-chip-pr"]')).toBeNull()
+  })
+
+  it('T-GC-C05 无 PR 时不渲染 PR 区', () => {
+    renderCard({ status: 'DONE' })
+    expect(screen.queryByTestId('node-pr-section-n1')).not.toBeInTheDocument()
+  })
+
+  it('T-GC-C06 4 个产物 → 可见 2 条 + 「+2」，点击打开详情', () => {
+    const onOpenDetail = vi.fn()
+    renderCard({
+      status: 'DONE',
+      resources: [resource('r1'), resource('r2')],
+      moreResources: 2,
+      onOpenDetail,
+    })
+    const row = screen.getByTestId('resource-row')
+    expect(row.textContent).toContain('产物 r1')
+    expect(row.textContent).toContain('产物 r2')
+    const more = screen.getByTestId('resource-more')
+    expect(more).toHaveTextContent('2')
+    fireEvent.click(more)
+    expect(onOpenDetail).toHaveBeenCalledWith('n1')
+  })
+
+  it('T-GC-C06 PR 超过上限折叠为「+N」并可打开详情', () => {
+    const onOpenDetail = vi.fn()
+    renderCard({
+      status: 'DONE',
+      prLinks: [prLink('1'), prLink('2'), prLink('3')],
+      onOpenDetail,
+    })
+    const more = screen.getByTestId('node-pr-more-n1')
+    expect(more).toHaveTextContent('+1')
+    fireEvent.click(more)
+    expect(onOpenDetail).toHaveBeenCalledWith('n1')
+  })
+})
+
+describe('审批单入口（T-GC-C07 / C08 / C09，D-05）', () => {
+  it('T-GC-C07 人类待裁决卡片无输入框，仅「去审批」入口', () => {
+    const onOpenApproval = vi.fn()
+    const onOpenDetail = vi.fn()
+    renderCard({
+      type: 'HUMAN',
+      status: 'READY',
+      sessionId: null,
+      harness: null,
+      model: null,
+      approvalPending: true,
+      onOpenApproval,
+      onOpenDetail,
+    })
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByText('完成')).not.toBeInTheDocument()
+    const entry = screen.getByTestId('node-approval-entry-n1')
+    fireEvent.click(entry)
+    expect(onOpenApproval).toHaveBeenCalledWith('n1')
+    // 审批入口不触发详情打开（由 onOpenApproval 单独承接 focus）
+    expect(onOpenDetail).not.toHaveBeenCalled()
+    // 待裁决高亮保留
+    expect(screen.getByTestId('workflow-node-card-n1').className).toContain('border-warning')
+  })
+
+  it('T-GC-C07 实例不可用时「去审批」禁用并说明原因', () => {
+    const onOpenApproval = vi.fn()
+    renderCard({
+      type: 'HUMAN',
+      status: 'READY',
+      sessionId: null,
+      approvalPending: true,
+      unavailable: true,
+      onOpenApproval,
+    })
+    const entry = screen.getByTestId('node-approval-entry-n1')
+    expect(entry).toBeDisabled()
+    expect(entry).toHaveAttribute('title', '实例不可用，请先接续')
+    fireEvent.click(entry)
+    expect(onOpenApproval).not.toHaveBeenCalled()
+  })
+
+  it('T-GC-C08 标题点击只回调一次详情并阻止冒泡', () => {
+    const onOpenDetail = vi.fn()
+    const parentClick = vi.fn()
+    render(
+      <div onClick={parentClick}>
+        {card({ id: 'n1', data: data({ status: 'DONE', onOpenDetail }) } as unknown as NodeProps<WorkflowNodeCardNode>)}
+      </div>,
+    )
+    fireEvent.click(screen.getByTestId('node-title-n1'))
+    expect(onOpenDetail).toHaveBeenCalledTimes(1)
+    expect(onOpenDetail).toHaveBeenCalledWith('n1')
+    expect(parentClick).not.toHaveBeenCalled()
+  })
+
+  it('T-GC-C08 PR / 产物 / 会话 / 审批入口不触发详情', () => {
+    const onOpenDetail = vi.fn()
+    const onOpenResource = vi.fn()
+    const onOpenSession = vi.fn()
+    const onOpenApproval = vi.fn()
+    renderCard({
+      status: 'DONE',
+      prLinks: [prLink('1')],
+      resources: [resource('r1')],
+      approvalPending: true,
+      onOpenDetail,
+      onOpenResource,
+      onOpenSession,
+      onOpenApproval,
+    })
+    fireEvent.click(screen.getByTestId('resource-chip-blackboard'))
+    fireEvent.click(screen.getByTestId('node-open-session-n1'))
+    fireEvent.click(screen.getByTestId('node-approval-entry-n1'))
+    expect(onOpenDetail).not.toHaveBeenCalled()
+    expect(onOpenResource).toHaveBeenCalledTimes(1)
+    expect(onOpenSession).toHaveBeenCalledWith('s1')
+    expect(onOpenApproval).toHaveBeenCalledWith('n1')
+  })
+
+  it('T-GC-C09 仅有 sessionId 且有 onOpenSession 时显示打开会话图标', () => {
+    const onOpenSession = vi.fn()
+    const { rerender } = renderCard({ sessionId: 's1', onOpenSession })
+    fireEvent.click(screen.getByTestId('node-open-session-n1'))
+    expect(onOpenSession).toHaveBeenCalledWith('s1')
+
+    rerender(card({ id: 'n1', data: data({ sessionId: null, onOpenSession }) } as unknown as NodeProps<WorkflowNodeCardNode>))
+    expect(screen.queryByTestId('node-open-session-n1')).not.toBeInTheDocument()
+  })
+})
+
+describe('待处理交互入口', () => {
+  it('hasPendingInteraction 渲染「待处理」并点击打开会话', () => {
     const onOpenSession = vi.fn()
     render(card({ data: data({ hasPendingInteraction: true, onOpenSession }) }))
-
     const badge = screen.getByTestId('node-pending-interaction-n1')
-    expect(badge).toBeDefined()
-    expect(badge.getAttribute('aria-label')).toBe('有待处理的提问或审批')
-
+    expect(badge).toHaveAttribute('aria-label', '有待处理的提问或审批')
     fireEvent.click(badge)
     expect(onOpenSession).toHaveBeenCalledWith('s1')
   })
 
-  it('T-WFP6: 无 pending 或忽略节点不渲染感叹号', () => {
-    render(card({ data: data({ hasPendingInteraction: false }) }))
+  it('无待处理交互时不渲染', () => {
+    renderCard({ hasPendingInteraction: false })
     expect(screen.queryByTestId('node-pending-interaction-n1')).toBeNull()
+  })
+})
+
+describe('卡片视觉与几何', () => {
+  it('bg-card 不透明 + 状态色左脊 + 上下 Handle 不拦截点击', () => {
+    const { container } = renderCard({ status: 'REWORK' })
+    const cardEl = screen.getByTestId('workflow-node-card-n1')
+    expect(cardEl.className).toContain('bg-card')
+    expect(cardEl.className).not.toMatch(/bg-card\/\d+/)
+    expect(screen.getByTestId('node-status-spine').className).toContain('bg-warning')
+    const target = container.querySelector('.react-flow__handle-top')
+    const source = container.querySelector('.react-flow__handle-bottom')
+    expect(target?.className).toContain('pointer-events-none')
+    expect(source?.className).toContain('pointer-events-none')
   })
 })

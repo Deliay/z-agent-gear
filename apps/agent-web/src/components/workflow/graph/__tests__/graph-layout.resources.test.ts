@@ -62,6 +62,20 @@ function entry(key: string, value = 'v') {
   return { key, value, updatedAt: '' }
 }
 
+function pr(id: string, nodeId = 'n2', nodeName = '实现') {
+  return {
+    pullRequestId: id,
+    prUrl: `https://github.com/acme/repo/pull/${id.replace(/\D/g, '')}`,
+    nodeId,
+    nodeName,
+    registeredAt: '',
+    checkRunUrl: `https://checks/${id.replace(/\D/g, '')}`,
+    lastSyncedCommitSha: 'abc123',
+    lastSyncAt: '',
+    lastSyncError: null,
+  }
+}
+
 describe('buildResourceOwnership', () => {
   it('T-UI4-GL6 黑板 key 前缀归属到对应节点', () => {
     const ownership = buildResourceOwnership(
@@ -74,29 +88,44 @@ describe('buildResourceOwnership', () => {
     expect(ownership.instanceResources).toHaveLength(0)
   })
 
-  it('T-UI4-GL7 PR 按 nodeId 精确归属', () => {
-    const ownership = buildResourceOwnership(
-      instance({
-        pullRequestLinks: [
-          {
-            pullRequestId: 'acme/repo#1',
-            prUrl: 'https://github.com/acme/repo/pull/1',
-            nodeId: 'n2',
-            nodeName: '实现',
-            registeredAt: '',
-            checkRunUrl: 'https://checks/1',
-            lastSyncedCommitSha: 'abc',
-            lastSyncAt: '',
-            lastSyncError: null,
-          },
-        ],
-      }),
-    )
-    expect(ownership.byNode.get('n2')!.map((r) => r.kind)).toEqual(['pr'])
-    expect(ownership.byNode.get('n2')![0].url).toBe('https://github.com/acme/repo/pull/1')
+  it('T-GC-U07 已归属 PR 不进入节点资源集合（PR 单源）', () => {
+    const ownership = buildResourceOwnership(instance({ pullRequestLinks: [pr('#1')] }))
+    expect(ownership.byNode.get('n2')!.map((resource) => resource.kind)).not.toContain('pr')
+    expect(ownership.byNode.get('n2')).toHaveLength(0)
+    // 已归属 PR 由卡片 prLinks 渲染，实例资源栏不再重复
+    expect(ownership.instanceResources).toHaveLength(0)
   })
 
-  it('T-UI4-GL8 追加提示词：恰好一个执行中节点时归属该节点', () => {
+  it('T-GC-U07 未归属 PR 保留在实例资源行（可追溯，不与卡片重复）', () => {
+    const ownership = buildResourceOwnership(instance({ pullRequestLinks: [pr('#9', 'ghost', '未知')] }))
+    expect(ownership.instanceResources).toHaveLength(1)
+    expect(ownership.instanceResources[0].kind).toBe('pr')
+    expect(ownership.instanceResources[0].nodeId).toBeNull()
+  })
+
+  it('T-GC-U07 resources 剥离 PR，moreResources 只计产物/提示词', () => {
+    const blackboard = Array.from({ length: MAX_NODE_RESOURCES + 1 }, (_, i) =>
+      entry(`n2-实现-产物-产物${i}`),
+    )
+    const view = buildGraphViewModel(instance({ blackboard, pullRequestLinks: [pr('#1')] }))
+    const card = view.nodes.find((item) => item.id === 'n2')!
+    expect(card.data.prLinks).toHaveLength(1)
+    expect(card.data.resources.every((resource) => resource.kind !== 'pr')).toBe(true)
+    expect(card.data.resources).toHaveLength(MAX_NODE_RESOURCES)
+    expect(card.data.moreResources).toBe(1)
+  })
+
+  it('T-GC-U08 多 PR 全部在 prLinks，资源「+N」不把 PR 计入', () => {
+    const view = buildGraphViewModel(
+      instance({ pullRequestLinks: [pr('#1'), pr('#2')] }),
+    )
+    const card = view.nodes.find((item) => item.id === 'n2')!
+    expect(card.data.prLinks).toHaveLength(2)
+    expect(card.data.resources).toHaveLength(0)
+    expect(card.data.moreResources).toBe(0)
+  })
+
+  it('追加提示词：恰好一个执行中节点时归属该节点', () => {
     const ownership = buildResourceOwnership(
       instance({ additionalPrompts: [{ key: 'review', value: '请重点看测试' }] }),
     )
@@ -104,7 +133,7 @@ describe('buildResourceOwnership', () => {
     expect(ownership.instanceResources).toHaveLength(0)
   })
 
-  it('T-UI4-GL9 多执行中/零执行中：追加提示词入实例资源行', () => {
+  it('多执行中/零执行中：追加提示词入实例资源行', () => {
     const multi = buildResourceOwnership(
       instance({
         nodes: [node({ id: 'a', name: 'A', status: 'RUNNING' }), node({ id: 'b', name: 'B', status: 'REWORK' })],
@@ -130,16 +159,16 @@ describe('buildResourceOwnership', () => {
     )
     expect(view.instanceResources).toHaveLength(1)
     expect(view.instanceResources[0].title).toBe('legacy-key-without-marker')
-    const allResourceTitles = view.nodes.flatMap((n) => n.data.resources.map((r) => r.title))
+    const allResourceTitles = view.nodes.flatMap((item) => item.data.resources.map((r) => r.title))
     expect(allResourceTitles).not.toContain('已删除')
   })
 
-  it('单节点最多可见 3 个资源，其余折叠计数', () => {
+  it('单节点最多可见 2 个资源，其余折叠计数', () => {
     const blackboard = Array.from({ length: MAX_NODE_RESOURCES + 2 }, (_, i) =>
       entry(`n1-评审-产物-产物${i}`),
     )
     const view = buildGraphViewModel(instance({ blackboard }))
-    const card = view.nodes.find((n) => n.id === 'n1')!
+    const card = view.nodes.find((item) => item.id === 'n1')!
     expect(card.data.resources).toHaveLength(MAX_NODE_RESOURCES)
     expect(card.data.moreResources).toBe(2)
   })
