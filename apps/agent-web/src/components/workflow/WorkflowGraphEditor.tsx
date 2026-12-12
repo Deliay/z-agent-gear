@@ -113,6 +113,7 @@ function SortableNodeItem({
   showAgentConfig,
   availableServerTypes,
   controllerId,
+  capabilitiesLoading,
   nodes,
   onToggleCollapse,
   onRemove,
@@ -127,6 +128,7 @@ function SortableNodeItem({
   showAgentConfig: boolean
   availableServerTypes: string[]
   controllerId: string
+  capabilitiesLoading?: boolean
   nodes: EditableNode[]
   onToggleCollapse: (uid: string) => void
   onRemove: (uid: string) => void
@@ -165,6 +167,7 @@ function SortableNodeItem({
       style={style}
       className="min-w-0 space-y-3 rounded-lg border p-3"
       data-testid={`workflow-node-${node._uid}`}
+      data-node-index={index}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1">
@@ -236,6 +239,7 @@ function SortableNodeItem({
               availableServerTypes={availableServerTypes}
               controllerId={controllerId}
               readOnly={readOnly}
+              capabilitiesLoading={capabilitiesLoading}
               onChange={(patch) => onUpdateAgentConfig(node._uid, patch)}
             />
           )}
@@ -385,6 +389,8 @@ export interface AgentConfigFieldsProps {
   availableServerTypes: string[]
   controllerId: string
   readOnly: boolean
+  /** 能力查询进行中：只展示加载态，不输出「暂无可用工具」结论 */
+  capabilitiesLoading?: boolean
   onChange: (patch: Partial<AgentConfigForm>) => void
 }
 
@@ -398,6 +404,7 @@ export function AgentConfigFields({
   availableServerTypes,
   controllerId,
   readOnly,
+  capabilitiesLoading = false,
   onChange,
 }: AgentConfigFieldsProps) {
   const { modes, models, probing, refreshing, refresh } = useAcpServerOptions(
@@ -457,8 +464,11 @@ export function AgentConfigFields({
               ) : null}
             </SelectPopup>
           </Select>
-          {controllerId && availableServerTypes.length === 0 && (
+          {controllerId && !capabilitiesLoading && availableServerTypes.length === 0 && (
             <p className="text-xs text-muted-foreground">该 Controller 暂无可用工具</p>
+          )}
+          {controllerId && capabilitiesLoading && (
+            <p className="text-xs text-muted-foreground">正在加载可用工具…</p>
           )}
         </div>
         <AgentOptionField
@@ -623,6 +633,10 @@ interface WorkflowGraphEditorProps {
   capabilitiesLoading?: boolean
   /** 外部重置折叠状态的键（如模板 id / 文件名） */
   resetKey?: string
+  /** 校验定位：需要展开并滚动到视图中的节点下标（配合 revealNonce 重复触发） */
+  revealIndex?: number | null
+  /** 定位信号（每次校验失败递增；相同节点下标也能再次触发滚动） */
+  revealNonce?: number
 }
 
 /**
@@ -639,6 +653,8 @@ export default function WorkflowGraphEditor({
   controllerId = '',
   capabilitiesLoading = false,
   resetKey = 'default',
+  revealIndex = null,
+  revealNonce = 0,
 }: WorkflowGraphEditorProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(
     () => new Set(nodes.map((node) => node._uid)),
@@ -646,6 +662,7 @@ export default function WorkflowGraphEditor({
   const skipCollapseUidRef = useRef<string | null>(null)
   const knownUidsRef = useRef<Set<string>>(new Set(nodes.map((node) => node._uid)))
   const prevResetKeyRef = useRef(resetKey)
+  const containerRef = useRef<HTMLDivElement>(null)
 
   // 外部替换节点图（模板切换等）时按 resetKey 重置为全部折叠
   useEffect(() => {
@@ -674,6 +691,26 @@ export default function WorkflowGraphEditor({
     knownUidsRef.current = currentUids
     skipCollapseUidRef.current = null
   }, [nodes])
+  // 校验定位：展开目标节点并滚动到视图（revealNonce 支持同一下标重复触发）
+  useEffect(() => {
+    if (revealIndex == null || nodes[revealIndex] == null) return
+    const targetUid = nodes[revealIndex]._uid
+    setCollapsed((prev) => {
+      if (!prev.has(targetUid)) return prev
+      const next = new Set(prev)
+      next.delete(targetUid)
+      return next
+    })
+    const frame = requestAnimationFrame(() => {
+      const target = containerRef.current?.querySelector<HTMLElement>(
+        `[data-node-index="${revealIndex}"]`,
+      )
+      target?.scrollIntoView?.({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+    // revealNonce 用于同一下标重复定位；nodes 仅用于校验下标存在
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealIndex, revealNonce])
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -779,7 +816,7 @@ export default function WorkflowGraphEditor({
   }
 
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 space-y-3" ref={containerRef}>
       {showAgentConfig && !readOnly && (
         <BatchAgentConfigToolbar
           controllerId={controllerId}

@@ -195,6 +195,14 @@ export interface WorkflowContinuationData {
   at: string
 }
 
+/** 首页聚合实例摘要的轻量节点选择集（`nodes { id name type status }`，零额外 DB 查询） */
+export interface WorkflowNodeSummaryData {
+  id: string
+  name: string
+  type: WorkflowNodeType
+  status: WorkflowNodeStatus
+}
+
 export interface WorkflowInstanceSummaryData {
   id: string
   // 统一实例化三来源中仅 CONFIGURED 来源保证存在，故可空
@@ -209,6 +217,8 @@ export interface WorkflowInstanceSummaryData {
   lastNodeName: string | null
   lastNodeStatus: WorkflowNodeStatus | null
   archived: boolean
+  /** 轻量节点摘要；归档列表等未选择 `nodes` 的查询保持缺失（可选，避免类型漂移） */
+  nodes?: WorkflowNodeSummaryData[]
   /** 实例不可用原因；null = 可用（字段级实时判定） */
   unavailableReason?: WorkflowInstanceUnavailableReason
   // 归属对象（集中列表展示所属工作区/控制器）；可能已被删除，消费方须判空

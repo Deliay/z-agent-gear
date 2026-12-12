@@ -8,9 +8,10 @@ const mockUseQuery = vi.fn();
 const mockDelete = vi.fn().mockResolvedValue({});
 const mockRename = vi.fn().mockResolvedValue({});
 const mockNavigate = vi.fn();
-const { searchParamsRef, setSearchParamsMock } = vi.hoisted(() => ({
+const { searchParamsRef, setSearchParamsMock, paramsRef } = vi.hoisted(() => ({
   searchParamsRef: { current: new URLSearchParams('') },
   setSearchParamsMock: vi.fn(),
+  paramsRef: { current: { id: 'inst-1' } },
 }));
 
 vi.mock('@apollo/client/react', () => ({
@@ -24,7 +25,7 @@ vi.mock('@apollo/client/react', () => ({
 }));
 
 vi.mock('react-router-dom', () => ({
-  useParams: () => ({ id: 'inst-1' }),
+  useParams: () => paramsRef.current,
   useNavigate: () => mockNavigate,
   useSearchParams: () => [searchParamsRef.current, setSearchParamsMock],
 }));
@@ -72,10 +73,12 @@ vi.mock('@/components/workflow/NodeDetailDrawer', () => ({
     open,
     target,
     onRestartNode,
+    onEditNode,
   }: {
     open: boolean
     target: unknown
     onRestartNode?: (node: { id: string; name: string; type: string; status: string }) => void
+    onEditNode?: (node: { id: string; name: string; type: string; status: string }) => void
   }) =>
     open ? (
       <div data-testid="node-detail-drawer">
@@ -87,6 +90,14 @@ vi.mock('@/components/workflow/NodeDetailDrawer', () => ({
           }
         >
           抽屉重启
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onEditNode?.({ id: 'n3', name: '未开始节点', type: 'AI', status: 'READY' })
+          }
+        >
+          抽屉编辑
         </button>
       </div>
     ) : null,
@@ -280,7 +291,7 @@ describe('WorkflowInstancePage 删除实例', () => {
     await waitFor(() =>
       expect(mockDelete).toHaveBeenCalledWith(expect.objectContaining({ variables: { id: 'inst-1' } })),
     );
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/sessions'));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workflows'));
     expect(toast.success).toHaveBeenCalled();
   });
 
@@ -330,7 +341,7 @@ describe('WorkflowInstancePage 实例状态与归档', () => {
         expect.objectContaining({ variables: { id: 'inst-1', archived: true } }),
       ),
     );
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/sessions'));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workflows'));
   });
 
   it('已归档实例显示「取消归档」，点击后调用 mutation 且不跳转', async () => {
@@ -451,18 +462,21 @@ describe('WorkflowInstancePage 关联 Pull Request 与追加提示词', () => {
     mockUseQuery.mockReturnValue({ data: { workflowInstance: instance }, loading: false });
     render(<WorkflowInstancePage />);
 
-    fireEvent.click(screen.getByRole('button', { name: /关联 Pull Request（1）/ }));
+    // 列表视图不再常驻右栏：资源统一收敛到顶栏「实例资源」抽屉
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
     expect(screen.getByText('Deliay/z-agent-gear#264')).toBeInTheDocument();
     expect(screen.getByText('所属节点：评审')).toBeInTheDocument();
     // check-run 同步信息（链接 / 最近同步 / 写入提交短 sha / 失败提示）
     expect(
       screen.getByText('https://github.com/Deliay/z-agent-gear/runs/1001'),
     ).toBeInTheDocument();
-    expect(screen.getByText(/最近同步：2026-10-25T00:00:00.000Z/)).toBeInTheDocument();
+    expect(screen.getByText(/最近同步：\d{2}-\d{2} \d{2}:\d{2}/)).toHaveAttribute(
+      'title',
+      '2026-10-25T00:00:00.000Z',
+    );
     expect(screen.getByText(/写入提交：deadbee/)).toBeInTheDocument();
     expect(screen.getByText('检查项写入权限不足')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /追加提示词（1）/ }));
     expect(screen.getByText('github-pr')).toBeInTheDocument();
     expect(screen.getByText(/指引内容/)).toBeInTheDocument();
   });
@@ -490,13 +504,14 @@ describe('WorkflowInstancePage 关联 Pull Request 与追加提示词', () => {
     expect(screen.getByTestId('node-detail-drawer')).toHaveTextContent('"nodeId":"n1"');
   });
 
-  it('T-UI4-GV3 列表视图保留右栏资源树（零变化）', () => {
+  it('T-UI4-GV3 列表视图移除冗余右栏，主区居中全宽（max-w-5xl）', () => {
     localStorage.setItem('workflow-view-mode', 'list');
     mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
-    render(<WorkflowInstancePage />);
+    const { container } = render(<WorkflowInstancePage />);
 
-    expect(screen.getByTestId('blackboard-panel')).toBeInTheDocument();
-    expect(screen.getByText(/关联 Pull Request/)).toBeInTheDocument();
+    expect(screen.queryByTestId('blackboard-panel')).not.toBeInTheDocument();
+    expect(container.querySelector('.max-w-5xl')).toBeTruthy();
+    expect(container.querySelector('.lg\\:grid-cols-\\[1fr_320px\\]')).toBeNull();
   });
 
   it('T-UI4-GV4 列表视图节点「详情」入口同样打开抽屉（功能点 6）', () => {
@@ -512,6 +527,7 @@ describe('WorkflowInstancePage 关联 Pull Request 与追加提示词', () => {
     mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
     render(<WorkflowInstancePage />);
 
+    fireEvent.click(screen.getByTestId('workflow-inspector-toggle'));
     fireEvent.click(screen.getByRole('button', { name: /关联 Pull Request（0）/ }));
     expect(screen.getByText('暂无关联')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /追加提示词（0）/ }));
@@ -606,8 +622,8 @@ describe('WorkflowInstancePage 视图默认与文案（D-07）', () => {
     mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
     render(<WorkflowInstancePage />);
 
-    expect(screen.getByTestId('blackboard-panel')).toBeInTheDocument();
     expect(screen.queryByTestId('workflow-graph-view')).not.toBeInTheDocument();
+    expect(screen.getByText('评审')).toBeInTheDocument();
   });
 });
 
@@ -670,5 +686,121 @@ describe('WorkflowInstancePage 不可用与接续（T-WEB5）', () => {
     render(<WorkflowInstancePage />);
     expect(screen.queryByTestId('workflow-unavailable-notice')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '接续' })).not.toBeInTheDocument();
+  });
+});
+
+describe('WorkflowInstancePage 查询三态与实例维度重置（T-WFUX10）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
+    paramsRef.current = { id: 'inst-1' };
+    searchParamsRef.current = new URLSearchParams('');
+  });
+
+  it('查询失败展示错误 + 重试，不误报「实例不存在」', () => {
+    const refetch = vi.fn();
+    mockUseQuery.mockReturnValue({
+      data: undefined,
+      loading: false,
+      error: new Error('network'),
+      refetch,
+    });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('workflow-instance-error')).toHaveTextContent('加载失败');
+    expect(screen.queryByText('工作流实例不存在')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('请求成功但实例为 null 时展示「实例不存在」', () => {
+    mockUseQuery.mockReturnValue({
+      data: { workflowInstance: null },
+      loading: false,
+      error: undefined,
+      refetch: vi.fn(),
+    });
+    render(<WorkflowInstancePage />);
+    expect(screen.getByTestId('workflow-instance-not-found')).toHaveTextContent('工作流实例不存在');
+    expect(screen.queryByTestId('workflow-instance-error')).not.toBeInTheDocument();
+  });
+
+  it('路由 id 变化时关闭上一实例的详情抽屉等浮层', () => {
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
+    const view = render(<WorkflowInstancePage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '评审 详情' }));
+    expect(screen.getByTestId('node-detail-drawer')).toBeInTheDocument();
+
+    paramsRef.current = { id: 'inst-2' };
+    view.rerender(<WorkflowInstancePage />);
+    expect(screen.queryByTestId('node-detail-drawer')).not.toBeInTheDocument();
+  });
+
+  it('失败提醒去重键包含失败 episode：同一 episode 不重复，重启后再次失败仍提醒', () => {
+    const failed = makeInstance();
+    failed.currentNodeNames = [];
+    failed.nodes = [
+      {
+        ...(failed.nodes[0] as WorkflowNodeData),
+        id: 'n2',
+        type: 'AI',
+        name: '代码实现',
+        status: 'FAILED',
+        startedAt: '2026-12-11T00:00:00Z',
+        retryCount: 0,
+        failInfo: { reason: '环境不可用', source: 'LLM_REPORTED', at: '2026-12-11T00:00:00Z' },
+      } as WorkflowNodeData,
+    ];
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: failed }, loading: false });
+    const view = render(<WorkflowInstancePage />);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+
+    view.rerender(<WorkflowInstancePage />);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+
+    // 手动重启后再次失败：agent-api 不更新 startedAt、retryCount 重置为 0，
+    // 仅 failInfo.at 刷新（真实运行期字段）；仍必须再次提醒
+    const restarted = structuredClone(failed);
+    restarted.nodes[0].failInfo = {
+      reason: '重启后仍然失败',
+      source: 'LLM_REPORTED',
+      at: '2026-12-11T01:00:00Z',
+    };
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: restarted }, loading: false });
+    view.rerender(<WorkflowInstancePage />);
+    expect(toast.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('失败横幅「重启节点」打开唯一编辑弹窗的 restartMode', () => {
+    const failed = makeInstance();
+    failed.currentNodeNames = [];
+    failed.nodes = [
+      {
+        ...(failed.nodes[0] as WorkflowNodeData),
+        id: 'n2',
+        type: 'AI',
+        name: '代码实现',
+        status: 'FAILED',
+        sessionId: 'sess-1',
+        failInfo: { reason: '环境不可用', source: 'LLM_REPORTED', at: '' },
+      } as WorkflowNodeData,
+    ];
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: failed }, loading: false });
+    render(<WorkflowInstancePage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '重启节点' }));
+    const dialog = screen.getByTestId('edit-node-dialog');
+    expect(dialog).toHaveAttribute('data-restart', 'true');
+    expect(dialog.textContent).toContain('代码实现');
+  });
+
+  it('抽屉「编辑节点」打开编辑模式（非重启）弹窗', () => {
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false });
+    render(<WorkflowInstancePage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '评审 详情' }));
+    fireEvent.click(screen.getByRole('button', { name: '抽屉编辑' }));
+    expect(screen.getByTestId('edit-node-dialog')).toHaveAttribute('data-restart', 'false');
   });
 });

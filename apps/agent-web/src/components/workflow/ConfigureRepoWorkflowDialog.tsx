@@ -10,6 +10,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { GET_ACP_CAPABILITIES } from '@/graphql/queries'
@@ -62,6 +63,8 @@ export default function ConfigureRepoWorkflowDialog({
   const [nodes, setNodes] = useState<EditableNode[]>([])
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [baseline, setBaseline] = useState<string | null>(null)
 
   const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId },
@@ -77,14 +80,32 @@ export default function ConfigureRepoWorkflowDialog({
     if (!open) return
     setError(null)
     setSaving(false)
+    setDiscardOpen(false)
     if (template) {
-      setNodes(template.nodes.map(templateNodeToEditable))
+      const initialNodes = template.nodes.map(templateNodeToEditable)
+      setNodes(initialNodes)
       setName(defaultName(template))
+      setBaseline(JSON.stringify({ name: defaultName(template), nodes: initialNodes }))
     } else {
       setNodes([])
       setName('')
+      setBaseline(JSON.stringify({ name: '', nodes: [] }))
     }
   }, [open, template])
+
+  const isDirty = open && baseline != null && baseline !== JSON.stringify({ name, nodes })
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      onOpenChange(true)
+      return
+    }
+    if (isDirty) {
+      setDiscardOpen(true)
+      return
+    }
+    onOpenChange(false)
+  }
 
   const handleSave = async () => {
     if (!template) {
@@ -126,8 +147,8 @@ export default function ConfigureRepoWorkflowDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl" data-testid="configure-repo-workflow-dialog">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl" data-testid="configure-repo-workflow-dialog">
         <DialogHeader>
           <DialogTitle>配置项目工作流</DialogTitle>
           {template && (
@@ -138,7 +159,7 @@ export default function ConfigureRepoWorkflowDialog({
           )}
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-1">
           <div className="space-y-1.5">
             <Label>工作流名称</Label>
             <Input
@@ -158,14 +179,14 @@ export default function ConfigureRepoWorkflowDialog({
             capabilitiesLoading={capabilitiesLoading}
             resetKey={template?.fileName ?? 'none'}
           />
-
-          {error && (
-            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">{error}</div>
-          )}
         </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+        {error && (
+          <div className="shrink-0 rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">{error}</div>
+        )}
+
+        <DialogFooter className="shrink-0">
+          <Button variant="outline" onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button onClick={handleSave} disabled={saving || !template}>
@@ -173,6 +194,18 @@ export default function ConfigureRepoWorkflowDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        title="放弃未保存的改动？"
+        description="当前工作流配置有未保存的修改，关闭后这些改动将丢失。"
+        confirmLabel="放弃并关闭"
+        onConfirm={() => {
+          setDiscardOpen(false)
+          onOpenChange(false)
+        }}
+      />
     </Dialog>
   )
 }

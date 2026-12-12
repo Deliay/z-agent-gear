@@ -12,6 +12,7 @@ import {
   toNodeInput,
   validateConfiguredNodes,
   validateTemplateNodes,
+  validateTemplateNodesDetailed,
 } from '../template-validation'
 import type { ConfiguredWorkflowNodeData } from '@/graphql/workflow'
 
@@ -442,5 +443,29 @@ describe('summarizeNodes 能力清单空态（T-WFN4b）', () => {
         capabilitiesLoaded: false,
       }).blockedReason,
     ).toBeNull()
+  })
+})
+
+describe('validateTemplateNodesDetailed 错误定位信息', () => {
+  it('节点级错误携带 nodeIndex，图级错误允许缺省', () => {
+    const nodes = [humanNode(), aiNode({ promptsText: '' })]
+    const issues = validateTemplateNodesDetailed(nodes)
+    const promptIssue = issues.find((issue) => issue.message.includes('至少需要一条提示词'))
+    expect(promptIssue?.nodeIndex).toBe(1)
+    expect(issues.map((issue) => issue.message)).toEqual(validateTemplateNodes(nodes))
+
+    const noFirst = validateTemplateNodesDetailed([
+      { ...humanNode(), dependsOn: ['missing'] },
+    ])
+    expect(noFirst.some((issue) => issue.message.includes('必须有一个首节点'))).toBe(true)
+  })
+
+  it('重复节点标识定位到后出现的节点', () => {
+    const nodes = [
+      humanNode({ nodeKey: 'same' }),
+      aiNode({ nodeKey: 'same', dependsOn: [] }),
+    ]
+    const issues = validateTemplateNodesDetailed(nodes)
+    expect(issues.find((issue) => issue.message.includes('重复'))?.nodeIndex).toBe(1)
   })
 })

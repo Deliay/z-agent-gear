@@ -65,6 +65,7 @@ const WORKFLOW_INSTANCES = `
   query WorkflowInstances($workspaceId: ID, $controllerId: ID, $archived: Boolean) {
     workflowInstances(workspaceId: $workspaceId, controllerId: $controllerId, archived: $archived) {
       id name controllerId workspaceId archived
+      nodes { id type status }
       workspace { id name }
       controller { id name }
     }
@@ -86,7 +87,7 @@ const HOME_OVERVIEW = `
       sessions { id controllerId }
       sessionTotalCount
       workspaces { id name worktrees { path branch sessionCount } }
-      workflowInstances { id name workspace { id name } controller { id name } }
+      workflowInstances { id name workspace { id name } controller { id name } nodes { id type status } }
       configuredWorkflows { id name }
       workflowTemplates { id name }
       workspaceContext { myWorkspaces { id name type myRole } myTenants { tenant { id name } role } }
@@ -310,7 +311,7 @@ describe('首页聚合与按控制器索引 API', () => {
         sessions: unknown[];
         sessionTotalCount: number;
         workspaces: Array<{ id: string }>;
-        workflowInstances: Array<{ id: string; workspace: { id: string } | null; controller: { id: string } | null }>;
+        workflowInstances: Array<{ id: string; workspace: { id: string } | null; controller: { id: string } | null; nodes: Array<{ id: string; type: string; status: string }> }>;
         configuredWorkflows: Array<{ id: string }>;
         workflowTemplates: Array<{ id: string }>;
         workspaceContext: { myWorkspaces: Array<{ id: string; name: string; type: string; myRole: string }>; myTenants: Array<{ tenant: { id: string; name: string }; role: string }> };
@@ -329,6 +330,8 @@ describe('首页聚合与按控制器索引 API', () => {
     const inst = home.workflowInstances.find((i) => i.id === instanceId)!;
     expect(inst.workspace?.id).toBe(workspaceId);
     expect(inst.controller?.id).toBe(controllerId);
+    // 索引页四档分桶依赖内嵌 nodes 选择集（API-WFUX6）
+    expect(inst.nodes).toEqual([expect.objectContaining({ type: 'HUMAN', status: 'READY' })]);
     expect(home.unreadTodoCount).toBeGreaterThanOrEqual(0);
     // #584：新三分支随 homeOverview 下发
     expect(Array.isArray(home.configuredWorkflows)).toBe(true);
@@ -338,6 +341,25 @@ describe('首页聚合与按控制器索引 API', () => {
     // 当前用户至少可见其个人租户全局工作区。
     expect(home.workspaceContext.myWorkspaces.some((w) => w.type === 'global')).toBe(true);
     expect(Array.isArray(home.workspaceContext.myTenants)).toBe(true);
+  });
+
+  it('API-WFUX6 homeOverview.workflowInstances 的 nodes 与 workflowInstances 单查询同口径', async () => {
+    const home = await gqlData<{
+      homeOverview: {
+        workflowInstances: Array<{ id: string; nodes: Array<{ id: string; type: string; status: string }> }>;
+      };
+    }>(HOME_OVERVIEW, undefined, token);
+    const listed = await gqlData<{
+      workflowInstances: Array<{ id: string; nodes: Array<{ id: string; type: string; status: string }> }>;
+    }>(WORKFLOW_INSTANCES, { workspaceId }, token);
+
+    const homeNodes = home.homeOverview.workflowInstances.find((i) => i.id === instanceId)!.nodes;
+    const listedNodes = listed.workflowInstances.find((i) => i.id === instanceId)!.nodes;
+    const normalize = (nodes: Array<{ id: string; type: string; status: string }>) =>
+      nodes.map((node) => ({ id: node.id, type: node.type, status: node.status }));
+
+    expect(normalize(homeNodes)).toEqual(normalize(listedNodes));
+    expect(normalize(homeNodes).some((node) => node.type === 'HUMAN' && node.status === 'READY')).toBe(true);
   });
 
   it('T-HP2 homeOverview.workspaceContext 与 myWorkspaces/myTenants 口径一致', async () => {

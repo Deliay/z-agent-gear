@@ -19,7 +19,12 @@ function toId(value: unknown): string | null {
 }
 
 function toIso(value: unknown): string | null {
-  return value ? (value as Date).toISOString() : null;
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  const date = new Date(value as string);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function mapTemplateNode(node: Doc) {
@@ -132,14 +137,19 @@ function mapInstanceNode(node: Doc) {
   };
 }
 
-function mapBlackboardEntries(map: unknown, updatedAtMap: unknown) {
+function mapBlackboardEntries(map: unknown, updatedAtMap: unknown, stableFallbackIso: string | null = null) {
   const entries = map instanceof Map ? map : new Map(Object.entries((map as Record<string, string>) ?? {}));
-  const updatedAt = updatedAtMap instanceof Map ? updatedAtMap : new Map();
+  // Map 字段在 Mongoose 文档态为 Map，在 `.lean()` 查询主路径为普通对象；两种形态归一后语义一致
+  const updatedAt =
+    updatedAtMap instanceof Map
+      ? updatedAtMap
+      : new Map<string, unknown>(Object.entries((updatedAtMap as Record<string, unknown>) ?? {}));
   return [...entries.entries()].map(([key, value]) => ({
     key,
     value,
-    // BlackboardEntry.updatedAt 非空；服务层在 set/remove 时均会记录，此处仅兜底
-    updatedAt: toIso(updatedAt.get(key)) ?? new Date().toISOString(),
+    // BlackboardEntry.updatedAt 非空：唯一事实来源为 blackboardUpdatedAt[key]；缺失时回退稳定实例时间，
+    // 避免 5s 轮询下每次查询取当前时间导致展示抖动（兜底不回写数据库）
+    updatedAt: toIso(updatedAt.get(key)) ?? stableFallbackIso ?? new Date().toISOString(),
   }));
 }
 
@@ -155,6 +165,8 @@ function mapAdditionalPrompts(raw: unknown) {
 }
 
 export function mapInstance(doc: Doc) {
+  // 缺失 blackboardUpdatedAt 记录时的稳定兜底：实例 updatedAt → createdAt（不回写数据库）
+  const stableFallbackIso = toIso(doc.updatedAt) ?? toIso(doc.createdAt);
   return {
     id: toId(doc._id),
     configuredWorkflowId: toId(doc.configuredWorkflowId),
@@ -169,8 +181,8 @@ export function mapInstance(doc: Doc) {
     workflowWorktreePath: doc.workflowWorktreePath ?? null,
     workflowWorktreeBranch: doc.workflowWorktreeBranch ?? null,
     nodes: ((doc.nodes as Doc[]) ?? []).map(mapInstanceNode),
-    blackboard: mapBlackboardEntries(doc.blackboard, doc.blackboardUpdatedAt),
-    blackboardTrash: mapBlackboardEntries(doc.blackboardTrash, doc.blackboardUpdatedAt),
+    blackboard: mapBlackboardEntries(doc.blackboard, doc.blackboardUpdatedAt, stableFallbackIso),
+    blackboardTrash: mapBlackboardEntries(doc.blackboardTrash, doc.blackboardUpdatedAt, stableFallbackIso),
     additionalPrompts: mapAdditionalPrompts(doc.additionalPrompts),
     // 接续历史（时间升序；存量行缺字段归一为空数组）
     continuationHistory: ((doc.continuationHistory as Doc[]) ?? []).map((entry) => ({

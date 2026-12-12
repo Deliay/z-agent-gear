@@ -10,9 +10,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import {
   Select,
+  SelectIcon,
   SelectItem,
   SelectItemText,
   SelectPopup,
@@ -40,6 +43,7 @@ import AgentOptionField from './AgentOptionField'
 import BatchAgentConfigToolbar from './BatchAgentConfigToolbar'
 import type { AgentConfigSelection } from './template-validation'
 import AddWorkspaceDialog from '@/components/settings/AddWorkspaceDialog'
+import { harnessLabel } from '@/lib/harness-labels'
 
 interface ContinueWorkflowDialogProps {
   open: boolean
@@ -88,7 +92,7 @@ function HarnessMappingRow({
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-sm">{node.name}</span>
         <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-          原 Harness：{original || '未设置'}
+          原 Harness：{original ? harnessLabel(original) : '未设置'}
         </span>
         <Select
           value={value.acpServerType}
@@ -98,7 +102,10 @@ function HarnessMappingRow({
           }
         >
           <SelectTrigger className="w-40" aria-label={`${node.name} Harness`}>
-            <SelectValue>{value.acpServerType || '请选择 Harness'}</SelectValue>
+            <SelectValue>
+              {value.acpServerType ? harnessLabel(value.acpServerType) : '请选择 Harness'}
+            </SelectValue>
+            <SelectIcon />
           </SelectTrigger>
           <SelectPopup>
             {availableServerTypes.length === 0 ? (
@@ -108,7 +115,7 @@ function HarnessMappingRow({
             ) : (
               availableServerTypes.map((type) => (
                 <SelectItem key={type} value={type}>
-                  <SelectItemText>{type}</SelectItemText>
+                  <SelectItemText>{harnessLabel(type)}</SelectItemText>
                 </SelectItem>
               ))
             )}
@@ -159,6 +166,8 @@ export default function ContinueWorkflowDialog({
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [baseline, setBaseline] = useState<string | null>(null)
 
   const unfinishedAiNodes = useMemo(
     () => instance.nodes.filter((node) => node.type === 'AI' && node.status !== 'DONE'),
@@ -175,7 +184,7 @@ export default function ContinueWorkflowDialog({
     variables: { controllerId },
     skip: !controllerId,
   })
-  const { data: gitData } = useQuery<DetectGitRepoQuery>(DETECT_GIT_REPO, {
+  const { data: gitData, loading: gitLoading } = useQuery<DetectGitRepoQuery>(DETECT_GIT_REPO, {
     variables: { controllerId, workspaceId },
     skip: !controllerId || !workspaceId,
   })
@@ -205,24 +214,60 @@ export default function ContinueWorkflowDialog({
   // 打开时重置：默认选择第一个在线控制器 + Worktree 默认勾选
   useEffect(() => {
     if (!open) return
-    setControllerId(onlineControllers[0]?.id ?? '')
+    const initialControllerId = onlineControllers[0]?.id ?? ''
+    setControllerId(initialControllerId)
     setWorkspaceId('')
     setCreateWorkflowWorktree(true)
     setMappings({})
     setError(null)
     setSubmitting(false)
+    setDiscardOpen(false)
+    setBaseline(
+      JSON.stringify({
+        controllerId: initialControllerId,
+        workspaceId: '',
+        createWorkflowWorktree: true,
+        mappings: {},
+      }),
+    )
     // 仅在打开瞬间按当时列表初始化；在线控制器随查询到达后由下方 effect 兜底
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  // 查询延迟返回时补充默认控制器
+  // 查询延迟返回时补充默认控制器（同步基线，避免未操作即被判为脏）
   useEffect(() => {
     if (open && !controllerId && onlineControllers.length > 0) {
-      setControllerId(onlineControllers[0].id)
+      const nextControllerId = onlineControllers[0].id
+      setControllerId(nextControllerId)
+      setBaseline(
+        JSON.stringify({
+          controllerId: nextControllerId,
+          workspaceId: '',
+          createWorkflowWorktree: true,
+          mappings: {},
+        }),
+      )
     }
   }, [open, controllerId, onlineControllers])
 
   // 能力清单到达后清理已失效的映射覆盖值（原 Harness 不在清单时回落到空，待改选）
+  const isDirty =
+    open &&
+    baseline != null &&
+    baseline !==
+      JSON.stringify({ controllerId, workspaceId, createWorkflowWorktree, mappings })
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      onOpenChange(true)
+      return
+    }
+    if (isDirty) {
+      setDiscardOpen(true)
+      return
+    }
+    onOpenChange(false)
+  }
   useEffect(() => {
     if (availableServerTypes.length === 0) return
     setMappings((prev) => {
@@ -339,8 +384,8 @@ export default function ContinueWorkflowDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>接续工作流「{instance.name}」</DialogTitle>
           <DialogDescription>
@@ -349,7 +394,7 @@ export default function ContinueWorkflowDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-w-0 space-y-4">
+        <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-1">
           <div className="space-y-1.5">
             <Label>新控制器</Label>
             <Select value={controllerId} onValueChange={(value) => handleControllerChange(value || '')}>
@@ -359,6 +404,7 @@ export default function ContinueWorkflowDialog({
                     ? onlineControllers.find((c) => c.id === controllerId)?.name || controllerId
                     : '选择在线控制器'}
                 </SelectValue>
+                <SelectIcon />
               </SelectTrigger>
               <SelectPopup>
                 {onlineControllers.length === 0 ? (
@@ -389,6 +435,7 @@ export default function ContinueWorkflowDialog({
                       ? workspaces.find((w) => w.id === workspaceId)?.name || workspaceId
                       : '选择工作路径'}
                   </SelectValue>
+                  <SelectIcon />
                 </SelectTrigger>
                 <SelectPopup>
                   {workspaces.length === 0 ? (
@@ -418,20 +465,18 @@ export default function ContinueWorkflowDialog({
 
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <input
-                type="checkbox"
+              <Switch
                 id="continue-create-worktree"
                 aria-label="创建新 Worktree"
                 checked={effectiveCreateWorktree}
                 disabled={!workspaceId || !isGitRepo}
-                onChange={(event) => setCreateWorkflowWorktree(event.target.checked)}
-                className="h-4 w-4 rounded border-input"
+                onCheckedChange={(checked) => setCreateWorkflowWorktree(checked === true)}
               />
               <Label htmlFor="continue-create-worktree" className="text-sm">
                 在新工作区创建新 Worktree
               </Label>
             </div>
-            {workspaceId && !isGitRepo && (
+            {workspaceId && !gitLoading && !isGitRepo && (
               <p className="text-xs text-muted-foreground">
                 目标路径不是 Git 仓库，将不创建 Worktree 继续接续
               </p>
@@ -473,14 +518,14 @@ export default function ContinueWorkflowDialog({
               </>
             )}
           </div>
-
-          {error && (
-            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">{error}</div>
-          )}
         </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+        {error && (
+          <div className="shrink-0 rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">{error}</div>
+        )}
+
+        <DialogFooter className="shrink-0">
+          <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={submitting}>
             取消
           </Button>
           <Button
@@ -500,6 +545,18 @@ export default function ContinueWorkflowDialog({
           onSelect={handleCreateWorkspace}
         />
       </DialogContent>
+
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        title="放弃未保存的改动？"
+        description="接续配置有未保存的修改，关闭后这些改动将丢失。"
+        confirmLabel="放弃并关闭"
+        onConfirm={() => {
+          setDiscardOpen(false)
+          onOpenChange(false)
+        }}
+      />
     </Dialog>
   )
 }
