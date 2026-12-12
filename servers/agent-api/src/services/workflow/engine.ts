@@ -1,7 +1,7 @@
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { KeyedMutex } from '../keyed-mutex.js';
-import { artifactKey, getArtifactKeys, removeKey, addRejectRecord } from './blackboard.js';
+import { artifactKey, getArtifactKeys, removeKey, addRejectRecord, putValue } from './blackboard.js';
 
 /** 引擎可操作的最小节点结构（Mongoose 文档或测试 mock 均可满足） */
 export interface WorkflowNodeDoc {
@@ -289,16 +289,9 @@ class WorkflowEngine {
         this.writeArtifacts(instance, node, payload.artifacts);
         node.status = 'DONE';
         this.markLastNode(instance, node);
-        // 先推进下游再结束本会话：
-        // - 下游 REJECT（链式打回场景：下游在打回更上游时自身被打回）→ resume 复工
-        // - 其余 → start（新建会话/激活）
-        for (const downstream of this.downstreamsOf(instance, node)) {
-          if (downstream.status === 'REJECT') {
-            await this.apply(instance, downstream, 'resume', {}, eventByNode);
-          } else {
-            await this.apply(instance, downstream, 'start', {}, eventByNode);
-          }
-        }
+        // 先推进下游再结束本会话：REJECT 且全部上游就绪 → resume；未激活 → start。
+        // 已激活的兄弟下游（RUNNING/DONE 等）直接跳过，避免对非 READY 节点重复 start。
+        await this.advanceDownstreams(instance, node, eventByNode);
         // 先落库再结束本会话：onNodeDone 关闭会话会触发兜底检查（读取 DB 节点状态），
         // 若此时新状态未持久化，兜底逻辑会误读节点仍为 RUNNING 而错误 resume 会话
         this.refreshCurrentNodeNames(instance);
@@ -311,15 +304,31 @@ class WorkflowEngine {
         if (upstreams.length === 0) {
           throw new Error(`节点「${node.name}」是首节点，没有上游节点可打回`);
         }
+        // 打回穿透 FLAG：FLAG 无会话/无完成 API，必须追溯到其真实非 FLAG 上游，
+        // 否则 FLAG 永久停在 REWORK，打回方永久停在 REJECT（死锁）。
+        const targets = payload.targetNodeIds ? new Set(payload.targetNodeIds) : null;
+        const reworkTargets = new Map<string, WorkflowNodeDoc>();
+        const flagNodes = new Map<string, WorkflowNodeDoc>();
+        for (const upstream of upstreams) {
+          if (targets && !targets.has(upstream.nodeId)) continue;
+          this.collectReworkTargets(instance, upstream, reworkTargets, flagNodes);
+        }
+        if (reworkTargets.size === 0) {
+          throw new Error(
+            `节点「${node.name}」打回的上游链路中没有可返工的真实上游节点（FLAG 节点无法自行返工）`,
+          );
+        }
         node.status = 'REJECT';
         node.rejectInfo = { reason: payload.reason ?? '', fromNodeId: payload.fromNodeId ?? null, at: new Date() };
         this.resetRetryState(node);
         this.markLastNode(instance, node);
         await addRejectRecord(instance, node.nodeId, payload.reason ?? '', payload.fromNodeId);
-        // 触发直接上游 REWORK（可通过 targetNodeIds 限定范围）
-        const targets = payload.targetNodeIds ? new Set(payload.targetNodeIds) : null;
-        for (const upstream of upstreams) {
-          if (targets && !targets.has(upstream.nodeId)) continue;
+        // 路径上的 FLAG 复位为 INITIALIZING：真实上游返工完成后再次透传激活打回方。
+        for (const flag of flagNodes.values()) {
+          flag.status = 'INITIALIZING';
+        }
+        // 触发真实上游 REWORK（可通过 targetNodeIds 限定范围）
+        for (const upstream of reworkTargets.values()) {
           if (TRANSITIONS.rework.from.includes(upstream.status)) {
             await this.apply(
               instance,
@@ -350,12 +359,10 @@ class WorkflowEngine {
         this.writeArtifacts(instance, node, payload.artifacts);
         node.status = 'DONE';
         this.markLastNode(instance, node);
-        // 通知下游 REJECT 节点复工
-        for (const downstream of this.downstreamsOf(instance, node)) {
-          if (downstream.status === 'REJECT') {
-            await this.apply(instance, downstream, 'resume', {}, eventByNode);
-          }
-        }
+        // 下游 REJECT 且全部上游就绪 → 复工；扇入场景下仍有其他上游在返工时保持 REJECT，
+        // 等最后一个上游完成返工再统一唤醒，避免用旧产物提前恢复。
+        // 同时唤醒因扇出等待本节点而停在 READY 的下游。
+        await this.advanceDownstreams(instance, node, eventByNode);
         this.refreshCurrentNodeNames(instance);
         await instance.save();
         await this.hooks.onNodeDone?.(instance, node);
@@ -396,16 +403,19 @@ class WorkflowEngine {
         break;
       }
       case 'resumeFailed': {
-        // 人工在节点会话中给出指示后由 LLM 调用恢复；会话仍在，无需 hook
-        node.status = 'RUNNING';
+        // 人工在节点会话中给出指示后由 LLM 调用恢复；会话仍在，无需 hook。
+        // 返工周期内的故障恢复必须回到 REWORK（而非 RUNNING），否则只能走 complete，
+        // 无法完成返工（completeRework 要求 REWORK），返工态下游永远等不到复工。
+        node.status = this.restoreRunningStatus(instance, node);
         this.markLastNode(instance, node);
         this.resetRetryState(node);
         node.failInfo = null;
         break;
       }
       case 'restart': {
-        // 会话失败/卡住时人工重启：清失败/打回标记与重试状态，关闭旧会话拉起全新会话
-        node.status = 'RUNNING';
+        // 会话失败/卡住时人工重启：清失败/打回标记与重试状态，关闭旧会话拉起全新会话。
+        // 返工周期内（存在 REJECT 下游）恢复为 REWORK，保留「待完成返工」语义。
+        node.status = this.restoreRunningStatus(instance, node);
         node.failInfo = null;
         node.rejectInfo = null;
         this.resetRetryState(node);
@@ -453,12 +463,11 @@ class WorkflowEngine {
     if (!this.upstreamsAllDone(instance, node)) return;
 
     if (node.type === 'FLAG') {
-      // FLAG 节点透传：自身 DONE，不产生会话，直接接力下游
+      // FLAG 节点透传：自身 DONE，不产生会话，直接接力下游。
+      // 下游可能是被打回后等待上游返工完成的 REJECT 节点，此时应 resume 而非 start。
       node.status = 'DONE';
       this.markLastNode(instance, node);
-      for (const downstream of this.downstreamsOf(instance, node)) {
-        await this.apply(instance, downstream, 'start', {}, eventByNode);
-      }
+      await this.advanceDownstreams(instance, node, eventByNode);
       return;
     }
 
@@ -482,15 +491,64 @@ class WorkflowEngine {
     return this.upstreamsOf(instance, node).every((n) => n.status === 'DONE');
   }
 
+  /**
+   * 推进下游（complete / completeRework / FLAG 透传共用）：
+   * - REJECT：仅当全部上游 DONE 时 resume（多上游返工必须等齐，否则会用旧产物提前复工）
+   * - INITIALIZING / READY：start（未满足上游条件时由 maybeActivate 保持 READY）
+   * - RUNNING / DONE / REWORK / FAILED 等已激活或被阻断的兄弟下游：保持原状
+   */
+  private async advanceDownstreams(
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    eventByNode?: Map<string, WorkflowEvent>,
+  ): Promise<void> {
+    for (const downstream of this.downstreamsOf(instance, node)) {
+      if (downstream.status === 'REJECT') {
+        if (this.upstreamsAllDone(instance, downstream)) {
+          await this.apply(instance, downstream, 'resume', {}, eventByNode);
+        }
+        continue;
+      }
+      if (downstream.status === 'INITIALIZING' || downstream.status === 'READY') {
+        await this.apply(instance, downstream, 'start', {}, eventByNode);
+      }
+    }
+  }
+
+  /** 打回目标解析：FLAG 自动穿透到真实非 FLAG 上游（与 start 的 FLAG 透传语义对称） */
+  private collectReworkTargets(
+    instance: WorkflowInstanceDoc,
+    node: WorkflowNodeDoc,
+    targets: Map<string, WorkflowNodeDoc>,
+    flagNodes: Map<string, WorkflowNodeDoc>,
+  ): void {
+    if (node.type !== 'FLAG') {
+      targets.set(node.nodeId, node);
+      return;
+    }
+    flagNodes.set(node.nodeId, node);
+    for (const upstream of this.upstreamsOf(instance, node)) {
+      this.collectReworkTargets(instance, upstream, targets, flagNodes);
+    }
+  }
+
+  /**
+   * 故障恢复（restart / resumeFailed）后的运行状态：
+   * 存在 REJECT 下游说明节点处于返工周期，必须回到 REWORK 才能通过 completeRework 闭环；
+   * 否则维持既有行为回到 RUNNING。
+   */
+  private restoreRunningStatus(instance: WorkflowInstanceDoc, node: WorkflowNodeDoc): string {
+    return this.downstreamsOf(instance, node).some((n) => n.status === 'REJECT') ? 'REWORK' : 'RUNNING';
+  }
+
   private writeArtifacts(
     instance: WorkflowInstanceDoc,
     node: WorkflowNodeDoc,
     artifacts?: { title: string; value: string }[],
   ): void {
     for (const artifact of artifacts ?? []) {
-      const key = artifactKey(node.nodeId, node.name, artifact.title);
-      instance.blackboard.set(key, artifact.value);
-      instance.blackboardUpdatedAt.set(key, new Date());
+      // putValue 负责 Mongoose Map 不兼容字符（`.` / `$`）的编码
+      putValue(instance, artifactKey(node.nodeId, node.name, artifact.title), artifact.value);
     }
   }
 

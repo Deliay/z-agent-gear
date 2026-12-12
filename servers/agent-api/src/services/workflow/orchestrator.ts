@@ -528,7 +528,9 @@ class WorkflowOrchestrator {
     })) as unknown as WorkflowInstanceDoc | null;
     if (!instance) return;
     const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
-    if (!node || node.status !== 'RUNNING') return;
+    // REWORK 与 RUNNING 同等对待：返工期间会话异常结束同样必须进入自动重试，
+    // 否则节点永久挂在返工态，既无重试也无人工介入待办（与 idled/removed 口径一致）。
+    if (!node || (node.status !== 'RUNNING' && node.status !== 'REWORK')) return;
 
     await scheduleInterruptionRetry({
       instanceId: instance._id.toString(),

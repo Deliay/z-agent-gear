@@ -6,6 +6,9 @@ import {
   listKeys,
   getArtifactKeys,
   addRejectRecord,
+  artifactKey,
+  encodeBlackboardKey,
+  decodeBlackboardKey,
   type BlackboardInstance,
 } from './blackboard.js';
 
@@ -107,5 +110,50 @@ describe('BlackboardService', () => {
     await removeKey(instance, 'k1');
 
     expect(listKeys(instance)).toEqual(['k2']);
+  });
+
+  it('B5: key 编码可逆，`.` / `$` / `%` 均被安全转义且不产生冲突', () => {
+    const cases = ['n1-1. 需求评审-产物-README.md', 'n1-x-产物-v1.0.2', 'n1-x-产物-$ref', 'n1-x-产物-a%2Eb'];
+    for (const key of cases) {
+      const encoded = encodeBlackboardKey(key);
+      expect(encoded).not.toContain('.');
+      expect(encoded.startsWith('$')).toBe(false);
+      expect(decodeBlackboardKey(encoded)).toBe(key);
+    }
+    // 不同逻辑 key 编码后仍不同（`%` 转义避免 `%2E` 与 `.` 冲突）
+    expect(encodeBlackboardKey('a.b')).not.toBe(encodeBlackboardKey('a%2Eb'));
+  });
+
+  it('B6: 节点名/产物标题含 `.` 或 `$` 时，读写/列表/垃圾桶全程使用可读逻辑 key', async () => {
+    const nodeName = '1. 需求评审';
+    const title = 'README.md';
+    const key = artifactKey('n1', nodeName, title);
+
+    await setValue(instance, key, '评审内容');
+
+    // 存储层 key 无非法字符，逻辑层 key 保持可读
+    const [storedKey] = [...instance.blackboard.keys()];
+    expect(storedKey).not.toContain('.');
+    expect(listKeys(instance)).toEqual([key]);
+    expect(getArtifactKeys(instance, 'n1', nodeName)).toEqual([key]);
+    expect(getValue(instance, key)).toBe('评审内容');
+    expect(instance.blackboardUpdatedAt.get(storedKey)).toBeInstanceOf(Date);
+
+    await removeKey(instance, key);
+    expect(getValue(instance, key)).toBeNull();
+    expect([...instance.blackboardTrash.keys()]).toEqual([storedKey]);
+  });
+
+  it('B7: 产物标题含 `v1.0.2` / `$ref` 时仍可正常写入与复用', async () => {
+    const nodeName = '设计';
+    await setValue(instance, artifactKey('n1', nodeName, 'v1.0.2'), '版本产物');
+    await setValue(instance, artifactKey('n1', nodeName, '$ref'), '引用产物');
+
+    expect(getArtifactKeys(instance, 'n1', nodeName)).toEqual([
+      artifactKey('n1', nodeName, 'v1.0.2'),
+      artifactKey('n1', nodeName, '$ref'),
+    ]);
+    expect(getValue(instance, artifactKey('n1', nodeName, 'v1.0.2'))).toBe('版本产物');
+    expect(getValue(instance, artifactKey('n1', nodeName, '$ref'))).toBe('引用产物');
   });
 });

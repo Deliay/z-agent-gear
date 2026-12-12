@@ -9,6 +9,7 @@ import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.j
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
 import { normalizeNodeSessionBehavior } from '../../services/workflow/node-config.js';
+import { decodeBlackboardKey } from '../../services/workflow/blackboard.js';
 import { loadControllerStatus, resolveInstanceUnavailableReason } from '../../services/workflow/unavailable.js';
 import type { AuthContext } from './auth.js';
 
@@ -144,12 +145,13 @@ function mapBlackboardEntries(map: unknown, updatedAtMap: unknown, stableFallbac
     updatedAtMap instanceof Map
       ? updatedAtMap
       : new Map<string, unknown>(Object.entries((updatedAtMap as Record<string, unknown>) ?? {}));
-  return [...entries.entries()].map(([key, value]) => ({
-    key,
+  return [...entries.entries()].map(([storedKey, value]) => ({
+    // 存储层 key 已对 `.` / `$` 做安全编码，对外还原为可读逻辑 key
+    key: decodeBlackboardKey(storedKey),
     value,
     // BlackboardEntry.updatedAt 非空：唯一事实来源为 blackboardUpdatedAt[key]；缺失时回退稳定实例时间，
     // 避免 5s 轮询下每次查询取当前时间导致展示抖动（兜底不回写数据库）
-    updatedAt: toIso(updatedAt.get(key)) ?? stableFallbackIso ?? new Date().toISOString(),
+    updatedAt: toIso(updatedAt.get(storedKey)) ?? stableFallbackIso ?? new Date().toISOString(),
   }));
 }
 
