@@ -464,6 +464,23 @@ describe('WorkflowOrchestrator', () => {
     expect(instance.nodes[0].status).toBe('RUNNING');
   });
 
+  it('O6b: 会话 ended 且节点为 REWORK → 同样进入中断自动重试排期（ENDED）', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'REWORK', dependsOn: [], sessionId: 'sess-2' }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+
+    await workflowOrchestrator.handleSessionEnded('sess-2');
+
+    expect(scheduleInterruptionRetry).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      nodeId: 'n2',
+      sessionId: 'sess-2',
+      trigger: 'ENDED',
+    });
+    expect(instance.nodes[0].status).toBe('REWORK');
+  });
+
   it('O7: 兜底——会话 ended 但节点已转移（非 RUNNING）时不发送兜底提示词', async () => {
     const instance = makeInstance([
       makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'DONE', dependsOn: [], sessionId: 'sess-2' }),

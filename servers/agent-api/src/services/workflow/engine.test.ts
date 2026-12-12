@@ -279,6 +279,210 @@ describe('WorkflowEngine.transition', () => {
     expect(hooks.onNodeDone).toHaveBeenCalledWith(instance, instance.nodes[1]);
   });
 
+  it('E20: 多上游 REJECT：单个上游完成返工不提前 resume 下游，全部完成后才 resume', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'DONE' }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', name: 'B', status: 'DONE' }),
+      makeNode({ nodeId: 'c', nodeKey: 'c', type: 'AI', name: 'C', status: 'RUNNING', dependsOn: ['a', 'b'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'c', 'reject', { reason: 'A/B 都不对', fromNodeId: 'c' });
+    expect(instance.nodes[0].status).toBe('REWORK');
+    expect(instance.nodes[1].status).toBe('REWORK');
+    expect(instance.nodes[2].status).toBe('REJECT');
+
+    // A 先完成返工：B 仍在返工，C 必须保持 REJECT，不得用 B 的旧产物提前复工
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('REJECT');
+    expect(hooks.onNodeResume).not.toHaveBeenCalled();
+
+    // B 完成返工：全部上游 DONE，C 才 resume
+    await workflowEngine.transition('inst-1', 'b', 'completeRework', {});
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+    expect(hooks.onNodeResume).toHaveBeenCalledTimes(1);
+    expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[2]);
+  });
+
+  it('E21: 扇出/扇入：completeRework 唤醒停在 READY 的下游，避免永久死锁', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'REWORK', reworkCount: 1 }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'c', nodeKey: 'c', type: 'AI', name: 'C', status: 'READY', dependsOn: ['a', 'd'] }),
+      makeNode({ nodeId: 'd', nodeKey: 'd', name: 'D', status: 'DONE' }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+
+    expect(instance.nodes[0].status).toBe('DONE');
+    // B 由 REJECT 复工；C 由 READY 激活（上游 A/D 均 DONE）
+    expect(instance.nodes[1].status).toBe('RUNNING');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+    expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[1]);
+    expect(hooks.onNodeStart).toHaveBeenCalledWith(instance, instance.nodes[2]);
+  });
+
+  it('E22: complete 跳过已激活的兄弟下游，不对 RUNNING/DONE 节点重复 start', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', type: 'AI', name: 'A', status: 'RUNNING' }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'RUNNING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'c', nodeKey: 'c', type: 'AI', name: 'C', status: 'DONE', dependsOn: ['a'] }),
+    ]);
+    loadInstance(instance);
+
+    await expect(workflowEngine.transition('inst-1', 'a', 'complete', {})).resolves.toBeDefined();
+
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('RUNNING');
+    expect(instance.nodes[2].status).toBe('DONE');
+    // 仅 B/C 均未被重复 start
+    expect(hooks.onNodeStart).not.toHaveBeenCalled();
+  });
+
+  it('E23: REWORK 故障恢复：fail→resumeFailed 回到 REWORK，可 completeRework 闭环', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'REWORK', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['a'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'fail', { reason: '会话异常结束', source: 'SESSION_STUCK' });
+    expect(instance.nodes[0].status).toBe('FAILED');
+
+    await workflowEngine.transition('inst-1', 'a', 'resumeFailed', {});
+    // 存在 REJECT 下游 = 仍在返工周期，恢复到 REWORK 而非 RUNNING
+    expect(instance.nodes[0].status).toBe('REWORK');
+    expect(instance.nodes[0].failInfo).toBeNull();
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('RUNNING');
+    expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[1]);
+  });
+
+  it('E24: REWORK 故障恢复：restart 保留返工态，随后 completeRework 正常闭环', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', type: 'AI', name: 'A', status: 'FAILED', sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['a'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'restart', {});
+
+    expect(instance.nodes[0].status).toBe('REWORK');
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], {});
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('RUNNING');
+  });
+
+  it('E25: 打回穿透 FLAG：A→FLAG→B 中 B 打回触发 A 返工，A 完成后 FLAG 透传恢复 B', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'DONE', sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: '里程碑', status: 'DONE', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'RUNNING', dependsOn: ['f'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'b', 'reject', { reason: '上游产出有问题', fromNodeId: 'b' });
+
+    // FLAG 不进入 REWORK（无会话无法完成），而是复位等待上游返工后再次透传
+    expect(instance.nodes[1].status).toBe('INITIALIZING');
+    expect(instance.nodes[0].status).toBe('REWORK');
+    expect(instance.nodes[2].status).toBe('REJECT');
+    expect(hooks.onNodeRework).toHaveBeenCalledTimes(1);
+    expect(hooks.onNodeRework).toHaveBeenCalledWith(
+      instance,
+      instance.nodes[0],
+      expect.objectContaining({ reason: '上游产出有问题', fromNodeId: 'b' }),
+    );
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+    expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[2]);
+  });
+
+  it('E26: 打回链路只有 FLAG 且无可返工真实上游 → 清晰报错且状态不变', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: '起始里程碑', status: 'DONE' }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'RUNNING', dependsOn: ['f'] }),
+    ]);
+    loadInstance(instance);
+
+    await expect(
+      workflowEngine.transition('inst-1', 'b', 'reject', { reason: '无法返工', fromNodeId: 'b' }),
+    ).rejects.toThrow(/FLAG|真实上游/);
+
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('RUNNING');
+    expect(instance.blackboard.size).toBe(0);
+  });
+
+  it('E27: 返工故障恢复穿透 FLAG：A→FLAG→B 中 resumeFailed 回到 REWORK 并可闭环', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'FAILED', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: '里程碑', status: 'INITIALIZING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['f'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'resumeFailed', {});
+
+    // 直接下游只有 FLAG（INITIALIZING），必须穿透才能发现 B=REJECT
+    expect(instance.nodes[0].status).toBe('REWORK');
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+    expect(hooks.onNodeResume).toHaveBeenCalledWith(instance, instance.nodes[2]);
+  });
+
+  it('E28: 返工故障恢复穿透 FLAG：restart 同样回到 REWORK 并可闭环', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', type: 'AI', name: 'A', status: 'FAILED', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f', nodeKey: 'f', type: 'FLAG', name: '里程碑', status: 'INITIALIZING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['f'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'restart', {});
+
+    expect(instance.nodes[0].status).toBe('REWORK');
+    expect(hooks.onNodeRestart).toHaveBeenCalledWith(instance, instance.nodes[0], {});
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('RUNNING');
+  });
+
+  it('E29: 返工故障恢复穿透多级 FLAG：A→F1→F2→B 仍能识别 B=REJECT', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'a', nodeKey: 'a', name: 'A', status: 'FAILED', reworkCount: 1, sessionId: 'sess-a' }),
+      makeNode({ nodeId: 'f1', nodeKey: 'f1', type: 'FLAG', name: '里程碑1', status: 'INITIALIZING', dependsOn: ['a'] }),
+      makeNode({ nodeId: 'f2', nodeKey: 'f2', type: 'FLAG', name: '里程碑2', status: 'INITIALIZING', dependsOn: ['f1'] }),
+      makeNode({ nodeId: 'b', nodeKey: 'b', type: 'AI', name: 'B', status: 'REJECT', dependsOn: ['f2'] }),
+    ]);
+    loadInstance(instance);
+
+    await workflowEngine.transition('inst-1', 'a', 'resumeFailed', {});
+    expect(instance.nodes[0].status).toBe('REWORK');
+
+    await workflowEngine.transition('inst-1', 'a', 'completeRework', {});
+    expect(instance.nodes[0].status).toBe('DONE');
+    expect(instance.nodes[1].status).toBe('DONE');
+    expect(instance.nodes[2].status).toBe('DONE');
+    expect(instance.nodes[3].status).toBe('RUNNING');
+  });
+
   it('E10: 多上游汇合：部分上游 DONE 时不 RUNNING，全部 DONE 才 READY→RUNNING', async () => {
     const instance = makeInstance([
       makeNode({ nodeId: 'n1', nodeKey: 'n1', name: '需求', status: 'DONE' }),
