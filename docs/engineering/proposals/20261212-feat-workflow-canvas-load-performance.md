@@ -23,7 +23,7 @@ tags: [工作流, 性能, GraphQL, 批量加载, SSE]
 1. **画布挂载时的实时连接风暴**。节点卡片为了在已完成 AI 节点上展示 Token 用量，在首屏挂载时对每个已完成节点单独建立一条实时数据连接，拉取一次历史后立即断开。一个包含 8～12 个已完成节点的工作流，打开瞬间会占满浏览器对同一站点的并发连接名额（HTTP/1.1 同源 6 连接），导致同一页面的 GraphQL 查询、状态刷新与用户操作排队。Token 用量本身是只读摘要，不需要持续连接。
 2. **实例列表的 4×N+1 查询与重型字段放大**。实例列表一次返回全部匹配实例，数据库读取包含完整的黑板、黑板垃圾桶、节点提示词等大文本；同时每个实例的 `pullRequestLinks`、`workspace`、`controller`、`pendingInteractionSessionIds` 都各自触发独立查询。50 个实例一次列表即产生 200+ 次数据库查询，响应体随黑板体积线性膨胀。
 
-上游 Issue 已明确允许两种 Token 用量来源（实例查询时批量聚合，或节点完成时快照）。本提案选择「实例查询时按请求批量聚合」作为唯一事实来源，避免写路径与历史数据分叉；列表侧选择「游标分页 + 选择感知投影 + 请求级批量加载」，从接口形态上约束列表不再返回重型字段与逐条查询。
+上游 Issue 已明确允许两种 Token 用量来源（实例查询时批量聚合，或节点完成时快照）。本提案选择「实例查询时按请求批量聚合」作为唯一事实来源，避免写路径与历史数据分叉；列表侧选择「游标分页 + 重型字段排除投影 + 请求级批量加载」，从接口形态上约束列表不再返回重型字段与逐条查询。
 
 本提案只描述技术设计，不包含任务拆解、测试矩阵、上线单、代码级实现步骤与文件级改动清单（由下游「实现方案」节点负责）。
 
@@ -131,7 +131,7 @@ graph LR
 | 模块 | 职责 | 关键技术点 |
 |------|------|-----------|
 | workflow 契约 | 描述节点 Token 摘要与列表分页返回形态 | `WorkflowNode.tokenUsage`、`WorkflowInstanceConnection` |
-| 列表分页与投影 | 解析游标、限制页大小、按选择裁剪重型字段 | 稳定排序 `createdAt DESC, _id DESC`、选择感知投影 |
+| 列表分页与投影 | 解析游标、限制页大小、按选择裁剪重型字段 | 稳定排序 `createdAt DESC, _id DESC`、重型字段排除投影 |
 | 请求级批量加载器 | 按请求聚合 workspace/controller/PR/interaction/token 的批量查询 | DataLoader、闭包绑定当前请求身份、单次 `$in` |
 | Token 用量聚合 | 读取每个已完成节点会话的最新用量 | `usage_update` 最新值、部分索引、单次聚合 |
 | 节点活动 Hook 与卡片 | 连接只跟随运行中状态，已完成节点读摘要 | 连接生命周期、已完成节点零连接、Token 回退 |
@@ -195,21 +195,29 @@ type Query {
 - **页大小**：缺省 20，最小 1，最大 100；越界不静默截断，返回 `BAD_USER_INPUT`，避免客户端误以为已取全量。
 - **`hasNextPage`**：服务端多取一条判断；`nextCursor` 取当前页最后一条。`items` 长度不会超过 `first`。
 - **筛选**：`archived` 缺省 / false 仅活跃实例；true 仅已归档实例；与现状一致。`workspaceId` / `controllerId` / 租户与工作区可见性规则不变。
-- **兼容性**：`workflowInstances` 由数组变为连接对象，属于契约破坏性变更；仓库内唯一消费方为 agent-web，需在同一变更中更新查询、生成类型与页面调用。无外部公开客户端依赖该字段。
+- **兼容性**：`workflowInstances` 由数组变为连接对象，属于契约破坏性变更；仓库内消费方包括 agent-web 的实例列表查询，以及 `tests/api/src/agent-api/` 下直接以数组形式消费该字段的 `home.test.ts`、`workflow-blackboard.test.ts`、`workflow-continuation.test.ts` 等 API 测试。需在同一变更中同步更新查询、生成类型、页面调用与测试断言。无外部公开客户端依赖该字段。
 
 #### 3.1.3 列表重型字段投影
 
-`WorkflowInstance` 类型保持不变，详情查询能力不变。列表解析器根据 GraphQL 选择集生成数据库投影：
+`WorkflowInstance` 类型保持不变，详情查询能力不变。列表解析器采用**重型字段排除投影**：默认保留实例的轻量字段与 `nodes` 子文档，只排除未选择的大文本字段；只有当客户端显式选择对应字段时才将其保留。
 
 | 字段 | 列表默认 | 说明 |
 |------|---------|------|
-| `blackboard` / `blackboardTrash` / `blackboardUpdatedAt` | 不读取 | 未选择时不进入投影，不传输 |
-| `additionalPrompts` | 不读取 | 列表无展示需求 |
-| `nodes.prompts` | 不读取 | 节点提示词正文只在详情 / 节点编辑需要 |
-| `nodes` 的标识、类型、名称、状态、阶段、`sessionId` 等轻量字段 | 读取 | 列表状态与筛选需要 |
+| `blackboard` / `blackboardTrash` / `blackboardUpdatedAt` | 排除 | 未选择时不读取、不传输 |
+| `additionalPrompts` | 排除 | 列表无展示需求 |
+| `nodes.prompts` | 排除 | 只排除提示词正文，节点其余轻量字段保留 |
+| `nodes` 的标识、类型、名称、状态、阶段、`sessionId` 等轻量字段 | 保留 | 列表状态、派生字段与筛选需要 |
 | `workspace` / `controller` / `pullRequestLinks` / `pendingInteractionSessionIds` / `unavailableReason` | 按选择解析 | 批量加载，不进入实例主查询 |
 
-投影只作用于列表分页解析器；详情、实例化、变更返回等路径仍读取完整实例文档。投影为服务端白名单策略，不接受客户端传入字段清单。
+**派生字段对 `nodes` 的强制依赖**（排除投影天然保留，不依赖客户端是否显式选择 `nodes`）：
+
+| 派生字段 | 依赖的实例字段 | 缺失时的错误表现 |
+|---------|---------------|-----------------|
+| `pullRequestLinks` | `nodes.id`、`nodes.name`（映射 `nodeId → nodeName`） | 节点名静默为 null |
+| `pendingInteractionSessionIds` | `nodes.sessionId` | 待处理集合静默为空 |
+| `unavailableReason` | `controllerId` | 误判为控制器已删除 |
+
+投影只作用于列表分页解析器；详情、实例化、变更返回等路径仍读取完整实例文档。投影为服务端策略，不接受客户端传入字段清单。排除投影的默认行为是「保留全部轻量字段 + 排除指定重型字段」，因此不会因为客户端未显式选择 `nodes` 而让上述派生字段失去输入。
 
 ### 3.2 错误码与错误语义
 
@@ -270,20 +278,26 @@ type Query {
 
 Token 摘要的读取口径为：**同一会话主会话流中最新一条 `usage_update` 的 `used`**。
 
-为把这个查询从「按会话扫描全部消息」收敛为「只扫描用量事件」，在 `acpmessages` 上新增部分索引：
+为把这个查询从「按会话扫描全部消息」收敛为「只扫描用量事件并按会话有序取最新」，在 `acpmessages` 上新增复合部分索引：
 
 ```text
-{ sessionId: 1 }
+{ sessionId: 1, _id: -1 }
 partialFilterExpression: {
-  "content.sessionUpdate": "usage_update",
-  "subagentId": null
+  "content.sessionUpdate": "usage_update"
 }
 ```
 
-- 索引只包含用量事件文档，体积远小于全量消息索引。
-- `subagentId: null` 与读取口径一致，排除子会话用量。
+- **键序与查询对齐**：`sessionId` 前缀匹配 `$match: { sessionId: { $in: [...] } }`，`_id: -1` 提供每个会话内部的倒序；聚合按 `{ sessionId: 1, _id: -1 }` 排序后分组，可直接按索引序扫描，避免长会话下对全部用量文档做内存排序。
+- **部分索引只覆盖用量事件**：索引体积远小于全量消息索引；查询的 `$match` 显式包含 `content.sessionUpdate='usage_update'` 以命中部分索引。
+- **存量文档兼容**：`partialFilterExpression` 不再包含 `subagentId` 条件。`subagentId` 的过滤移动到 `$match`：`{ subagentId: null }` 同时匹配显式 `null` 与字段缺失的历史文档（#681 之前落库），避免存量主会话用量被漏索引或漏查。
 - agent-api 与 controller-api 的 `AcpMessage` 模型均声明该索引以保持开发环境一致；生产环境 `autoIndex=false`，由迁移创建索引（具体迁移编号与文件由实现方案节点给出）。
-- 查询使用单次聚合：按会话集合过滤 → 按 `_id` 倒序 → 按 `sessionId` 分组取首条 `content.used`；无用量记录的会话返回 null。
+- 查询使用单次聚合：按会话集合 + 用量事件 + 主会话流过滤 → 按 `{ sessionId, _id }` 倒序 → 按 `sessionId` 分组取首条 `content.used`；无用量记录的会话返回 null。伪代码如下：
+
+```text
+$match: { sessionId: { $in: ids }, "content.sessionUpdate": "usage_update", subagentId: null }
+$sort:  { sessionId: 1, _id: -1 }
+$group: { _id: "$sessionId", used: { $first: "$content.used" } }
+```
 
 ### 4.3 缓存设计
 
@@ -365,7 +379,8 @@ sequenceDiagram
 
 - **解析时机**：`WorkflowNode.tokenUsage` 字段级解析；仅当父节点为 AI、状态为 `DONE` 且存在 `sessionId` 时进入批量队列，其余直接返回 null。
 - **批量粒度**：同一请求内所有被选择的节点会话 id 合并为一次聚合；详情查询通常是单实例多节点，首页 / 列表若选择该字段也可跨实例合并。
-- **数据来源**：`acpmessages` 中该会话主会话流最新一条 `usage_update.used`；不读取会话最近 25 条消息窗口，避免长会话取不到用量。
+- **数据来源**：`acpmessages` 中该会话主会话流最新一条 `usage_update.used`；不读取会话最近 25 条消息窗口，避免长会话取不到用量。聚合按 `{ sessionId: 1, _id: -1 }` 有序扫描并分组，`subagentId: null` 在 `$match` 中过滤（兼容字段缺失的存量文档）。
+- **索引命中**：查询包含 `content.sessionUpdate='usage_update'`，命中 `{ sessionId: 1, _id: -1 }` 部分索引；不会对全量消息做扫描或全局排序。
 - **错误处理**：聚合失败只让该字段为 null 并记录 warn 日志；详情与画布其余信息正常返回。
 
 #### 5.2.2 前端连接策略
@@ -382,11 +397,13 @@ sequenceDiagram
 - `first` 越界与游标非法显式报错；不使用 offset，避免归档/新建造成跨页重复。
 - 已归档与活跃列表使用同一分页实现，仅 `archived` 过滤不同；切换分组时游标重置。
 
-#### 5.2.4 选择感知投影
+#### 5.2.4 重型字段排除投影
 
-- 列表解析器从 GraphQL `info` 递归收集被选中的字段（含 inline fragment 与命名 fragment），生成数据库投影白名单。
-- 默认列表不读取：`blackboard`、`blackboardTrash`、`blackboardUpdatedAt`、`additionalPrompts`、`nodes.prompts`。
-- 当客户端显式选择上述字段时，投影才包含对应路径，保证契约能力不被破坏；常规列表操作不会选择它们。
+- 列表解析器从 GraphQL `info` 递归收集被选中的字段（含 inline fragment 与命名 fragment），但**不构造白名单**，而是构造排除投影：默认保留实例全部轻量字段与 `nodes`，仅排除未选择的重型字段。
+- 默认排除：`blackboard`、`blackboardTrash`、`blackboardUpdatedAt`、`additionalPrompts`、`nodes.prompts`。
+- 当客户端显式选择上述字段时，投影不再排除对应路径，保证契约能力不被破坏；常规列表操作不会选择它们。
+- **派生字段安全**：`nodes`（除 `nodes.prompts`）始终保留，因此 `pullRequestLinks` 可继续用 `nodes.id/name` 映射节点名、`pendingInteractionSessionIds` 可继续提取 `nodes.sessionId`、`unavailableReason` 可读取 `controllerId`；不依赖客户端是否显式选择 `nodes`，避免静默空值。
+- 若某个重型字段被选择，其排除项才会移除；不会出现「轻量字段因未显式选择而丢失」的情况。
 - 投影只用于实例集合查询；`workflowInstance(id)` 详情查询保持完整读取。
 - `mapInstance` 继续做归一化，但列表路径拿到的文档已不含重型字段，映射成本随响应体同步下降。
 
@@ -416,9 +433,9 @@ sequenceDiagram
 
 | 风险 | 影响 | 应对 |
 |------|------|------|
-| `usage_update` 聚合在长会话上变慢 | 详情页 Token 展示延迟 | 部分索引只覆盖用量事件；单次聚合按会话批量；失败降级 null |
-| 破坏性契约变更影响其他客户端 | 旧查询返回形态不兼容 | 仓库内只有 agent-web 消费该字段，同一变更更新查询与生成类型；无外部公开客户端 |
-| 选择感知投影漏掉片段字段 | 客户端选择黑板书却拿不到 | 投影收集递归 inline/named fragment；未识别时保守保留重型字段，保证正确性优先 |
+| `usage_update` 聚合在长会话上变慢 | 详情页 Token 展示延迟 | `{sessionId:1,_id:-1}` 复合部分索引只覆盖用量事件，聚合按索引序分组；失败降级 null |
+| 破坏性契约变更影响其他客户端 | 旧查询返回形态不兼容 | 同步更新 agent-web 与 `tests/api` 的 home / workflow 测试；无外部公开客户端 |
+| 投影误伤派生字段依赖 | `pullRequestLinks` / `pendingInteractionSessionIds` 静默为空 | 采用重型字段排除投影，`nodes` 默认保留；对 `nodes.id/name/sessionId` 建依赖表并在测试中断言 |
 | DataLoader 误做成全局单例 | 跨用户数据泄露 | context 内创建、闭包绑定请求身份；代码评审与单测覆盖 |
 | 批量加载器失败拖垮列表 | 列表不可用 | 单类关联失败降级为空/null 并记 warn，实例主体独立 |
 | 游标在并发写入下重复/漏项 | 分页体验差 | 以 `(createdAt,_id)` 稳定游标替代 offset；空闲写入不影响已加载项 |
@@ -434,7 +451,7 @@ sequenceDiagram
 | Token 是否落库 | 节点完成时写 `tokenUsage` | 读取时派生 | 读取时派生 | 不改引擎写路径；存量实例即时生效；用量可重算 |
 | 列表分页方式 | offset + limit | `(createdAt,_id)` 游标 | 游标分页 | 归档/新建并发下不重复、不漏项 |
 | 列表返回形态 | 继续数组、附加 limit | 连接对象 | 连接对象 | 明确 `nextCursor` / `hasNextPage`，避免客户端猜测 |
-| 列表重型字段处理 | 全量读取后前端不展示 | 选择感知投影 | 选择感知投影 | 从数据库与网络两层消除黑板/提示词放大，同时保留契约能力 |
+| 列表重型字段处理 | 全量读取后前端不展示 | 纯白名单投影 / 重型字段排除投影 | 重型字段排除投影 | 从数据库与网络两层消除黑板/提示词放大，同时保留 `nodes` 等派生字段依赖，避免静默空值 |
 | 关联字段批处理 | 请求级 Promise Map 手工去重 | DataLoader | DataLoader | 标准批处理、去重与请求缓存；边界清晰 |
 | 运行中节点连接 | 单节点多路复用 | 每节点一条 | 每节点一条 | 运行中节点通常 0～2 个；多路复用改造成本高，先解决风暴主因 |
 
@@ -463,6 +480,7 @@ servers/agent-api/src/migrations/  # 生产环境索引迁移（编号由实现�
 apps/agent-web/src/graphql/        # 列表查询与生成类型
 apps/agent-web/src/hooks/          # 节点活动连接策略
 apps/agent-web/src/components/     # 画布节点卡片、侧边栏已归档分组
+tests/api/                         # 直接消费 workflowInstances 的 home / workflow API 测试断言同步
 ```
 
 ## 8. 测试策略
@@ -470,7 +488,8 @@ apps/agent-web/src/components/     # 画布节点卡片、侧边栏已归档分�
 本节点只定义验证维度，测试矩阵、用例清单与执行编排由下游「实现方案」节点展开：
 
 - **契约层**：`workflowInstances` 分页参数、连接返回形态、`WorkflowNode.tokenUsage` 类型与生成类型一致。
-- **后端行为层**：分页边界（首/末/空/非法游标/越界页大小）、投影裁剪、批量加载器单次批处理与请求级隔离、Token 聚合取最新主会话用量。
+- **后端行为层**：分页边界（首/末/空/非法游标/越界页大小）、重型字段排除投影、批量加载器单次批处理与请求级隔离、Token 聚合取最新主会话用量（含 `subagentId` 缺失的存量文档）。
+- **契约与测试同步层**：`tests/api` 下 `home.test.ts`、`workflow-blackboard.test.ts`、`workflow-continuation.test.ts` 等直接消费 `workflowInstances` 数组的断言改为读取 `items`，并覆盖 `nextCursor` / `hasNextPage`。
 - **前端行为层**：已完成节点首屏不建连、运行中节点建连、状态结束断连、Token 回退与展示；列表加载更多、失败保留、归档分组重复展开。
 - **集成层**：50 个实例列表的查询次数为常数级；含 10 个已完成节点的画布不产生额外实时连接；长会话 Token 可展示。
 - **回归层**：节点状态机、审批、打回、接续、归档、删除、权限与详情黑板展示无回归。
@@ -508,6 +527,8 @@ apps/agent-web/src/components/     # 画布节点卡片、侧边栏已归档分�
 - [ ] 画布首屏对已完成节点不建立实时连接；运行中 / 返工中节点连接与释放符合设计。
 - [ ] `workflowInstances` 支持游标分页、`nextCursor`、`hasNextPage`，非法参数返回明确错误。
 - [ ] 列表默认投影不读取黑板、黑板垃圾桶、追加提示词与节点提示词正文；显式选择时仍可获取。
+- [ ] 列表投影保留 `nodes` 轻量字段，`pullRequestLinks` / `pendingInteractionSessionIds` / `unavailableReason` 在未显式选择 `nodes` 时仍正确。
+- [ ] `usage_update` 使用 `{sessionId:1,_id:-1}` 复合部分索引；`subagentId=null` 在查询侧过滤，历史缺失字段文档仍可命中。
 - [ ] 50 个实例列表的关联查询收敛为常数级（最坏 5 次数据库查询），不随实例数线性增长。
 - [ ] 请求级批量加载器不跨请求共享，权限与租户边界不退化。
 - [ ] 关联资源缺失 / 批量查询失败时列表主体可用，并有明确降级与日志。
