@@ -97,12 +97,17 @@ export async function listWorkflowInstancePage(
   projection: Record<string, 0 | 1> = {},
 ): Promise<WorkflowInstancePage> {
   const first = normalizePageSize(options.first);
-  const cursor = options.after ? decodeInstanceCursor(options.after) : null;
+  // 空串不是合法游标（契约：非法游标返回 invalid cursor），只有 undefined/null 视为未传
+  const cursor =
+    options.after !== undefined && options.after !== null
+      ? decodeInstanceCursor(options.after)
+      : null;
 
   const filter: Record<string, unknown> = {
     ...actorFilter(userId),
     deletedAt: null,
-    archivedAt: options.archived ? { $ne: null } : null,
+    // 归档 true 使用 $type:'date' 命中归档 partial 索引；等价于 archivedAt != null
+    archivedAt: options.archived ? { $type: 'date' } : null,
   };
   if (options.workspaceId) filter.workspaceId = options.workspaceId;
   if (options.controllerId) filter.controllerId = options.controllerId;

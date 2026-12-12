@@ -2,12 +2,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import * as migration from './040-acp-message-usage-index.js';
+import { AcpMessage } from '../models/acp-message.js';
 
 let server: MongoMemoryServer;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri('agent-api-migration-040-test'));
+  // 先完成模型 autoIndex，避免异步建索引插入到幂等断言之间
+  await AcpMessage.init();
 }, 60_000);
 
 afterAll(async () => {
@@ -45,6 +48,24 @@ describe('migration 040-acp-message-usage-index（T-WCLP-IDX1）', () => {
       .map((index) => index.name)
       .sort();
     expect(second).toEqual(first);
+  });
+
+  it('模型声明固定索引名，迁移后 autoIndex 重启幂等无 IndexOptionsConflict', async () => {
+    const declared = AcpMessage.schema.indexes().find(
+      ([keys]) => JSON.stringify(keys) === JSON.stringify({ sessionId: 1, _id: -1 }),
+    );
+    expect(declared?.[1]).toMatchObject({
+      name: 'acp_usage_session_id_desc',
+      partialFilterExpression: { 'content.sessionUpdate': 'usage_update' },
+    });
+    // 模拟服务重启：Mongoose autoIndex 按模型声明再次 createIndex（若名冲突会在此 reject）
+    await AcpMessage.createIndexes();
+    const indexes = indexMap((await db().collection('acpmessages').indexes()) as never);
+    const sameKey = [...indexes.values()].filter(
+      (index) => JSON.stringify(index.key) === JSON.stringify({ sessionId: 1, _id: -1 }),
+    );
+    expect(sameKey).toHaveLength(1);
+    expect(sameKey[0].name).toBe('acp_usage_session_id_desc');
   });
 
   it('已有默认名同键索引时替换为固定名且不冲突', async () => {

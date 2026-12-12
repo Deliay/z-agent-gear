@@ -65,6 +65,7 @@ describe('workflow instance cursor（T-WCLP-CUR1）', () => {
 
 describe('workflow instance cursor 非法输入（T-WCLP-CUR2）', () => {
   it.each([
+    ['', 'empty string'],
     ['not-base64', 'non base64 string'],
     [Buffer.from('{}').toString('base64url'), 'missing fields'],
     [Buffer.from('{"c":"not-a-date","i":"x"}').toString('base64url'), 'invalid date/id'],

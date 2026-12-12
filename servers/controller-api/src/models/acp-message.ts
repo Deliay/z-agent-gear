@@ -19,7 +19,10 @@ acpMessageSchema.index({ sessionId: 1, subagentId: 1, createdAt: 1 });
 // Token 用量聚合（与 agent-api 模型同构；生产索引由 agent-api 迁移 040 统一创建）
 acpMessageSchema.index(
   { sessionId: 1, _id: -1 },
-  { partialFilterExpression: { 'content.sessionUpdate': 'usage_update' } },
+  {
+    name: 'acp_usage_session_id_desc',
+    partialFilterExpression: { 'content.sessionUpdate': 'usage_update' },
+  },
 );
 
 export const AcpMessage = mongoose.model('AcpMessage', acpMessageSchema);

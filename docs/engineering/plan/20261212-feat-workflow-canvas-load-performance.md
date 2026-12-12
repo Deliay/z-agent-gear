@@ -1,5 +1,5 @@
 ---
-description: 工作流画布加载性能与实例列表查询优化实现方案（从提案拆解到可执行任务）——contracts/workflow.graphql 新增 WorkflowNode.tokenUsage 与 WorkflowInstanceConnection 游标分页，agent-api 列表分页/重型字段排除投影/请求级 DataLoader/Token 用量单次聚合与 AcpMessage 用量部分索引（迁移 040），agent-web 已完成节点零连接 + 实例列表加载更多 + 已归档分组分页，含实现顺序、TDD/DDD 落点、测试矩阵、迁移执行顺序、上线单、F1~F22 代码事实核对、D1~D13 计划期裁决与验收 checklist
+description: 工作流画布加载性能与实例列表查询优化实现方案（从提案拆解到可执行任务）——contracts/workflow.graphql 新增 WorkflowNode.tokenUsage 与 WorkflowInstanceConnection 游标分页，agent-api 列表分页/重型字段排除投影/请求级 DataLoader/Token 用量单次聚合、workflowinstances (createdAt,_id) 分页索引（迁移 041）与 AcpMessage 用量部分索引（迁移 040），agent-web 已完成节点零连接 + 实例列表加载更多 + 已归档分组分页，含实现顺序、TDD/DDD 落点、测试矩阵、迁移执行顺序、上线单、F1~F23 代码事实核对、D1~D14 计划期裁决与验收 checklist
 type: Permanent
 ---
 
@@ -29,11 +29,12 @@ type: Permanent
 
 1. **契约先行**：`contracts/workflow.graphql` 与 agent-api 手写 schema 同步新增 `WorkflowNode.tokenUsage: Int`、`WorkflowInstanceConnection`，并把 `workflowInstances` 改为连接对象（`first` / `after`）。
 2. **后端（agent-api）**：
-   - `(createdAt,_id)` 稳定游标分页，`first` 缺省 20、允许 1~100，非法参数返回 `BAD_USER_INPUT`；
+   - `(createdAt,_id)` 稳定游标分页，`first` 缺省 20、允许 1~100，非法参数返回 `BAD_USER_INPUT`；排序必须由包含 `_id: -1` 尾部键的索引覆盖，禁止全量扫描 + 内存 SORT；
    - 列表**重型字段排除投影**（默认排除黑板、黑板垃圾桶、追加提示词、`nodes.prompts`，`nodes` 其余字段保留）；
    - 请求级 DataLoader 批量解析 `workspace` / `controller` / `pullRequestLinks` / `pendingInteractionSessionIds` / `tokenUsage` / 控制器状态，列表查询数与页大小无关；
    - `WorkflowNode.tokenUsage` 单次聚合读取主会话最新 `usage_update.used`，仅 `AI + DONE + sessionId` 解析；
-   - `AcpMessage` 新增 `{sessionId:1,_id:-1}` 部分索引（`content.sessionUpdate='usage_update'`），生产由迁移 040 创建；agent-api 与 controller-api 模型同构声明。
+   - `workflowinstances` 新增 `(createdAt DESC, _id DESC)` 分页索引（迁移 041，覆盖 `tenantId+userId` 与 `resourceWorkspaceId` 两种归属口径；归档 true 使用 `archivedAt:$type=date` partial 索引）；
+   - `AcpMessage` 新增 `{sessionId:1,_id:-1}` 部分索引（`content.sessionUpdate='usage_update'`），生产由迁移 040 创建；agent-api 与 controller-api 模型同构声明且固定索引名一致。
 3. **前端（agent-web）**：
    - 节点活动 Hook 删除「已完成节点短连拉 history」快照模式；卡片 Token 改为「详情摘要优先、已捕获值兜底」；
    - 工作流实例索引页改为分页查询 + 加载更多，列表失败保留已加载内容；
@@ -69,7 +70,7 @@ flowchart TD
     P0["Phase 0 契约先行<br/>workflow.graphql + agent-api schema 镜像<br/>T-WCLP-SCHEMA1 先红"]
     P1["Phase 1 agent-api 列表分页与投影<br/>游标编解码 + 重型字段排除投影<br/>T-WCLP-CUR* / T-WCLP-PROJ* 先红"]
     P2["Phase 2 agent-api 请求级 Loader 与 Token 聚合<br/>workspace/controller/PR/interaction/token/status<br/>T-WCLP-LOAD* / T-WCLP-TOKEN* 先红"]
-    P3["Phase 3 agent-api 索引迁移 040<br/>AcpMessage 部分索引 + controller-api 镜像<br/>T-WCLP-IDX1 先红"]
+    P3["Phase 3 agent-api 索引迁移 040/041<br/>AcpMessage 部分索引 + workflowinstances 分页索引<br/>T-WCLP-IDX1 / PAGEIDX1~2 先红"]
     P4["Phase 4 agent-web 连接策略与卡片<br/>Hook 去快照 + tokenUsage 字段/展示<br/>T-WCLP-CARD* / T-WCLP-HOOK* 先红"]
     P5["Phase 5 agent-web 列表分页<br/>索引页加载更多 + 已归档分组分页<br/>T-WCLP-LIST* / T-WCLP-ARCH* 先红"]
     P6["Phase 6 codegen + L2 browser + API 集成<br/>graphql:codegen + 窄视口 + API-WCLP1~13<br/>回归既有套件"]
@@ -139,11 +140,15 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `servers/agent-api/src/models/acp-message.ts` | 修改 | 新增 `acpMessageSchema.index({ sessionId: 1, _id: -1 }, { partialFilterExpression: { 'content.sessionUpdate': 'usage_update' } })`；保留既有三个索引。 | 提案 §4.2；PR #785 评审项 1 |
-| `servers/controller-api/src/models/acp-message.ts` | 修改 | 同构声明同一部分索引，保持开发环境双模型一致；controller-api 无迁移框架，生产索引由 agent-api 迁移统一创建（同一 `acpmessages` 集合）。 | 提案 §4.2；F12 |
+| `servers/agent-api/src/models/acp-message.ts` | 修改 | 新增 `acpMessageSchema.index({ sessionId: 1, _id: -1 }, { name: 'acp_usage_session_id_desc', partialFilterExpression: { 'content.sessionUpdate': 'usage_update' } })`；固定名与迁移一致，避免 autoIndex 重启 IndexOptionsConflict；保留既有三个索引。 | 提案 §4.2；PR #785 评审项 1；返工 Review 项 2 |
+| `servers/controller-api/src/models/acp-message.ts` | 修改 | 同构声明同一部分索引并显式固定 `name: 'acp_usage_session_id_desc'`；controller-api 无迁移框架，生产索引由 agent-api 迁移统一创建（同一 `acpmessages` 集合）。 | 提案 §4.2；F12；返工 Review 项 2 |
 | `servers/agent-api/src/migrations/040-acp-message-usage-index.ts` | 新增 | 迁移名 `040-acp-message-usage-index`；`logger.child({ component:'migration/040-acp-message-usage-index' })`；`ensureIndex(mongoose.connection.collection('acpmessages'), {sessionId:1,_id:-1}, {name:'acp_usage_session_id_desc', partialFilterExpression:{'content.sessionUpdate':'usage_update'}})`；幂等，兼容 Mongoose 默认名索引；无回填。 | backend-rules「migrations 结构化口径」；提案 §4.2 |
-| `servers/agent-api/src/migrations/040-acp-message-usage-index.test.ts` | 新增 | T-WCLP-IDX1（mongodb-memory-server）：建索引后 `listIndexes` 含 `acp_usage_session_id_desc` 且键序 `{sessionId:1,_id:-1}`、部分过滤表达式正确；重复执行幂等；已有默认名同键索引时替换不冲突。 | 既有迁移测试范式 |
-| `servers/agent-api/src/index.ts` | 修改 | 增加 `import * as migration040AcpMessageUsageIndex ...` 并追加到 `runMigrations([...])` 列表末尾（:271 后），保持既有顺序。 | F11 |
+| `servers/agent-api/src/migrations/040-acp-message-usage-index.test.ts` | 新增 | T-WCLP-IDX1（mongodb-memory-server）：建索引后 `listIndexes` 含 `acp_usage_session_id_desc` 且键序 `{sessionId:1,_id:-1}`、部分过滤表达式正确；重复执行幂等；已有默认名同键索引时替换不冲突；模型声明固定名且迁移后 autoIndex 重启幂等。 | 既有迁移测试范式；返工 Review 项 2 |
+| `servers/agent-api/src/models/workflow-instance.ts` | 修改 | 列表索引增加 `_id: -1` 尾部键并固定名：`{tenantId,userId,archivedAt,createdAt,_id}`、`{tenantId,userId,workspaceId,createdAt,_id}`、`{tenantId,userId,controllerId,archivedAt,createdAt,_id}`、`{tenantId,userId,createdAt,_id}`（partial `archivedAt:$type=date`），以及 `resourceWorkspaceId` 前缀同构四条（真实用户请求经 workspace-scope 注入）。 | 提案 §4.1/§5.2.3；返工 Review 项 1 |
+| `servers/agent-api/src/migrations/041-workflow-instance-page-indexes.ts` | 新增 | 迁移名 `041-workflow-instance-page-indexes`；`ensureIndex` 幂等创建上述 8 个分页索引（归档 true 两条为 partial）；无回填。 | 返工 Review 项 1；backend-rules migrations 口径 |
+| `servers/agent-api/src/migrations/041-workflow-instance-page-indexes.test.ts` | 新增 | T-WCLP-PAGEIDX1：固定名/键序/partial/幂等/默认名替换。 | 返工 Review 项 1 |
+| `servers/agent-api/src/services/workflow/instance-page-index.test.ts` | 新增 | T-WCLP-PAGEIDX2：5000 条实例下首页、第 N 页（$or 游标）、workspaceId、controllerId、archived=true 与 resourceWorkspaceId 上下文 explain；断言 winningPlan 无 SORT 且 totalDocsExamined/totalKeysExamined 与 first 同阶。 | 返工 Review 项 1 |
+| `servers/agent-api/src/index.ts` | 修改 | 增加 `import * as migration040...` / `migration041...` 并追加到 `runMigrations([...])` 列表末尾，保持既有顺序。 | F11/F12 |
 
 ### 3.3 其他运行时子项目（零改动 / 仅索引镜像）
 
@@ -186,7 +191,7 @@ flowchart TD
 | 项 | 内容 |
 |---|---|
 | 依赖安装 | `servers/agent-api` 新增运行时依赖 `dataloader`（`pnpm --dir servers/agent-api add dataloader`），提交 `package.json` 与 `pnpm-lock.yaml`；前端不新增依赖。 |
-| 数据库迁移 | **新增迁移 040**：仅给 `acpmessages` 建 `{sessionId:1,_id:-1}` 部分索引（`content.sessionUpdate='usage_update'`）；无字段/回填/集合变更。 |
+| 数据库迁移 | **新增迁移 040**：`acpmessages` 建 `{sessionId:1,_id:-1}` 部分索引（`content.sessionUpdate='usage_update'`）；**新增迁移 041**：`workflowinstances` 建 8 个 `(createdAt DESC,_id DESC)` 分页索引（userId / resourceWorkspaceId 两种归属口径 × 全量、workspaceId、controllerId）；均无字段/回填/集合变更。 |
 | Aspire / 部署 | `aspire/AgentGear.AppHost/AppHost.cs` 与 `aspire/manifest/docker-compose.yaml` 零改动；无新增容器、端口、K8s manifest。 |
 | 契约生成 | Phase 0 后执行 `pnpm --dir apps/agent-web run graphql:codegen`，提交 `src/graphql/generated/{schema,operations}.ts`；`graphql:check` + `tsc -b` 为 PR 硬门禁。 |
 | 日志 | 后端统一 pino：列表解析 `debug` 记录 `first` / `hasNextPage` / 投影键；Loader `warn` 记录 `loader` / `batchSize` / `err`（`logger.warn({err,...}, 'msg')`，禁止第二参数传 Error）；禁止逐实例/逐消息日志。前端统一 `src/lib/logger.ts`，仅开发/显式级别记录加载更多失败与状态。 |
@@ -211,6 +216,8 @@ flowchart TD
 | `servers/agent-api/src/services/workflow/token-usage.test.ts` | 新增 | T-WCLP-TOKEN1~5。 | §5 |
 | `servers/agent-api/src/graphql/resolvers/workflow.test.ts` | 修改 | 列表 / 字段 resolver / tokenUsage 用例。 | §5 |
 | `servers/agent-api/src/migrations/040-acp-message-usage-index.test.ts` | 新增 | T-WCLP-IDX1。 | §5 |
+| `servers/agent-api/src/migrations/041-workflow-instance-page-indexes.test.ts` | 新增 | T-WCLP-PAGEIDX1。 | §5 |
+| `servers/agent-api/src/services/workflow/instance-page-index.test.ts` | 新增 | T-WCLP-PAGEIDX2（explain）。 | §5 |
 | `apps/agent-web/src/hooks/useNodeSessionActivity.test.tsx` | 修改 | 去快照、断连、保留值。 | §5 |
 | `apps/agent-web/src/components/workflow/graph/__tests__/WorkflowNodeCard.test.tsx` | 修改 | Token 摘要优先 / 回退 / 不建连。 | §5 |
 | `apps/agent-web/src/components/workflow/graph/__tests__/graph-layout.test.ts` | 修改 | tokenUsage 透传与比较。 | §5 |
@@ -235,6 +242,7 @@ flowchart TD
   - Loader（T-WCLP-LOAD1~7）→ Phase 2 先红：单批、去重、请求隔离、降级。
   - Token 聚合（T-WCLP-TOKEN1~5）→ Phase 2 先红：最新、主会话、存量缺失字段、无用量。
   - 索引（T-WCLP-IDX1）→ Phase 3 先红：固定名 + 键序 + 部分过滤。
+  - 分页索引（T-WCLP-PAGEIDX1~2）→ Phase 3 先红：固定名 + `_id` 尾部键 + explain 无 SORT。
   - 前端 Hook / 卡片 / 布局（T-WCLP-CARD*、T-WCLP-HOOK*）→ Phase 4 先红：DONE 不建连、摘要优先、轮询更新。
   - 列表 / 归档（T-WCLP-LIST*、T-WCLP-ARCH*）→ Phase 5 先红：加载更多、失败保留、重复展开。
   - API（API-WCLP1~13）→ Phase 6 先红：真实 GraphQL + Mongo 断言。
@@ -286,7 +294,9 @@ flowchart TD
 | Token | T-WCLP-TOKEN3 | 无用量 | 返回 map 无该 key；不返回 0 |
 | Token | T-WCLP-TOKEN4 | 非法 id | 非法 ObjectId 忽略，不抛错 |
 | Token | T-WCLP-TOKEN5 | 空集合 | 不执行聚合，直接返回空 Map |
-| 迁移 | T-WCLP-IDX1 | 用量索引 | 固定名 `acp_usage_session_id_desc`；键序 `{sessionId:1,_id:-1}`；部分过滤表达式正确；幂等 |
+| 迁移 | T-WCLP-IDX1 | 用量索引 | 固定名 `acp_usage_session_id_desc`；键序 `{sessionId:1,_id:-1}`；部分过滤表达式正确；幂等；模型声明固定名、autoIndex 重启无 IndexOptionsConflict |
+| 分页索引 | T-WCLP-PAGEIDX1 | 实例分页索引 | 8 个固定名索引含 `_id:-1` 尾部键；userId / resourceWorkspaceId 双口径；幂等、默认名替换 |
+| 分页 explain | T-WCLP-PAGEIDX2 | 无 SORT | 5000 条实例：首页/第 N 页/workspaceId/controllerId/archived=true/resourceWorkspaceId 上下文 winningPlan 无 `SORT`，totalDocsExamined/totalKeysExamined 与 first 同阶 |
 | 前端 Hook | T-WCLP-HOOK1 | 已完成节点不建连 | `active=false`（DONE）时 `useSessionStream` 收到空 sessionId |
 | 前端 Hook | T-WCLP-HOOK2 | 运行结束释放 | `active true→false` 时 sessionId 变空；已捕获值保留 |
 | 前端 Hook | T-WCLP-HOOK3 | history 不断连 | `onHistory` 后仍保持连接（运行中） |
@@ -312,7 +322,7 @@ flowchart TD
 
 | 集合.字段/索引 | 归属服务 | 现状 | 本计划口径 | 迁移 |
 |---|---|---|---|---|
-| `workflowinstances` | agent-api | 字段/索引不变（`models/workflow-instance.ts:160-183`） | 列表分页复用既有 `{userId,archivedAt,createdAt}`、`{userId,controllerId,archivedAt,createdAt}`、`{userId,workspaceId,createdAt}`；不新增索引（`_id` 仅作次序键） | **无** |
+| `workflowinstances` | agent-api | 字段不变；既有列表索引以 `createdAt:-1` 结尾，不含 `_id` 尾部键 | 列表分页新增 8 个索引，键尾统一 `createdAt:-1, _id:-1`：`{tenantId,userId,archivedAt,createdAt,_id}`、`{tenantId,userId,workspaceId,createdAt,_id}`、`{tenantId,userId,controllerId,archivedAt,createdAt,_id}`、`{tenantId,userId,createdAt,_id}`（partial `archivedAt:$type=date`），以及 `resourceWorkspaceId` 前缀同构四条（真实用户请求经 workspace-scope 注入 `resourceWorkspaceId`） | **迁移 041** |
 | `workflowinstances.nodes[].tokenUsage` | agent-api | 不存在 | **不落库**；GraphQL 只读派生字段，由 `AcpMessage` 聚合 | **无** |
 | `acpmessages` 索引 | agent-api / controller-api | `{sessionId,createdAt}`、`{sessionId,messageId}`、`{sessionId,subagentId,createdAt}` | 新增 `{sessionId:1,_id:-1}` 部分索引，`partialFilterExpression: {'content.sessionUpdate':'usage_update'}` | **迁移 040** |
 | `contracts/workflow.graphql` | 契约文件 | `workflowInstances` 返回数组 | 新增 `WorkflowInstanceConnection` 与 `tokenUsage` | **无 DB 迁移** |
@@ -322,10 +332,10 @@ flowchart TD
 1. **Phase 0**：落 `contracts/workflow.graphql` 与 agent-api 手写 schema 镜像；`T-WCLP-SCHEMA1` 先红后绿；前端执行 `graphql:codegen` 并提交生成物。
 2. **Phase 1**：落游标/投影纯函数与列表 resolver；无数据库动作。
 3. **Phase 2**：落 Loader 与 Token 聚合；先确保聚合查询在无索引时行为正确，再进入 Phase 3。
-4. **Phase 3**：声明两个服务的 `AcpMessage` 索引；新增迁移 040 并登记到 `runMigrations`；本地启动/迁移测试验证 `listIndexes`。
-5. **Phase 4~5**：前端 Hook、卡片、列表分页、归档分页；无数据库动作。
-6. **Phase 6**：codegen、L2 browser、API 集成测试；确认迁移 040 已在目标环境执行（`Migrations` 集合含 `040-acp-message-usage-index`），索引名与键序正确。
-7. **回滚/兼容**：迁移 040 为纯新增索引，回滚应用版本可保留；如需删除，单独 `dropIndex('acp_usage_session_id_desc')`，不影响数据。`tokenUsage` 不落库，无数据回滚。
+3. **Phase 3**：声明两个服务的 `AcpMessage` 索引（固定名 `acp_usage_session_id_desc`）；新增迁移 040 并登记；声明 `workflowinstances` 分页索引，新增迁移 041 并登记；本地启动/迁移测试验证 `listIndexes` 与 explain 无 SORT。
+4. **Phase 4~5**：前端 Hook、卡片、列表分页、归档分页；无数据库动作。
+5. **Phase 6**：codegen、L2 browser、API 集成测试；确认迁移 040/041 已在目标环境执行（`Migrations` 集合含 `040-acp-message-usage-index` / `041-workflow-instance-page-indexes`），索引名与键序正确。
+6. **回滚/兼容**：迁移 040/041 为纯新增索引，回滚应用版本可保留；如需删除，单独 `dropIndex('acp_usage_session_id_desc')` / `dropIndex('workflow_instance_*')`，不影响数据。`tokenUsage` 不落库，无数据回滚。
 
 ## 7. 上线单
 
@@ -334,10 +344,10 @@ flowchart TD
 1. **前置检查**：
    - 契约双写一致（T-WCLP-SCHEMA1 绿）；`graphql:codegen` 已执行且 `graphql:check` / `build` 通过；
    - `pnpm -r test`、agent-api 单测、agent-web unit/browser、`tests/api` 全绿；
-   - 迁移 040 已在预发执行并验证索引；
+   - 迁移 040 / 041 已在预发执行并验证索引（含 explain 无 SORT）；
    - 确认无新增环境变量、无 Aspire/K8s manifest 变更。
 2. **发版顺序（同窗口成对发布）**：
-   1. **agent-api**：上线连接对象契约、分页/投影/Loader/Token 聚合与迁移 040；此时旧 agent-web 的列表查询会因返回形态变化报错，必须在同一维护窗口继续下一步。
+   1. **agent-api**：上线连接对象契约、分页/投影/Loader/Token 聚合与迁移 040/041；此时旧 agent-web 的列表查询会因返回形态变化报错，必须在同一维护窗口继续下一步。
    2. **agent-web**：立即上线新的 `GET_WORKFLOW_INSTANCES` 连接查询、节点 Token 与列表加载更多。
    3. **窗口控制**：建议使用同一 release tag / 蓝绿或滚动发布，窗口控制在 5 分钟内；发布后提示用户刷新页面（旧 bundle 仍持有旧查询）。
    4. **无外部客户端**：`workflowInstances` 仅 agent-web 与 `tests/api` 消费，无第三方公开依赖。
@@ -358,7 +368,7 @@ flowchart TD
 - **交叉兼容**：
   - 新 agent-api + 旧 agent-web：旧前端按数组读取连接对象 → 列表页报错；因此**禁止**该组合长期存在，回滚时必须同时回退前端；
   - 旧 agent-api + 新 agent-web：新前端按连接对象读取数组 → 列表页报错；同样禁止。
-- **数据兼容**：`tokenUsage` 不落库；迁移 040 仅新增索引，回退应用版本不影响数据读取；索引可保留（对既有查询无副作用）。
+- **数据兼容**：`tokenUsage` 不落库；迁移 040/041 仅新增索引，回退应用版本不影响数据读取；索引可保留（对既有查询无副作用）。
 - **运行期止损**：若列表解析异常，可临时回退 agent-api + agent-web 到上一 release；已创建的索引无需删除。若 Token 聚合导致详情变慢，可先回退后端版本，前端 `tokenUsage=null` 回退耗时展示。
 
 ### 7.3 监控告警
@@ -391,15 +401,15 @@ flowchart TD
 | F1 | 契约现状：`contracts/workflow.graphql:227-277` 的 `WorkflowNode` 无 `tokenUsage`；:301-345 的 `WorkflowInstance` 无连接类型；:496 的 `workflowInstances` 返回 `[WorkflowInstance!]!`，参数仅 `workspaceId/controllerId/archived`。 |
 | F2 | 服务端镜像：`servers/agent-api/src/graphql/schemas/workflow.ts:187-230`（WorkflowNode）、:258-300（WorkflowInstance）、:442（Query）与契约同构，均无新字段/连接类型；运行时不加载 `contracts/`。 |
 | F3 | 列表解析器：`servers/agent-api/src/graphql/resolvers/workflow.ts:253-268` 只调用 `workflowInstanceService.list` 并 `mapInstance` 返回数组，无 `info`、无分页、无投影。 |
-| F4 | 服务层：`servers/agent-api/src/services/workflow/instance.ts:133-148` `list()` 用 `actorFilter + deletedAt + archivedAt` 过滤，`sort({createdAt:-1}).lean()`，无 limit/游标/投影；`listForWorkspace` 委托 `list`；`findById`（:154）保持完整读取。 |
+| F4 | 服务层：`servers/agent-api/src/services/workflow/instance.ts:133-148` `list()` 用 `actorFilter + deletedAt + archivedAt` 过滤，`sort({createdAt:-1}).lean()`，无 limit/游标/投影；`listForWorkspace` 委托 `list`；`findById`（:154）保持完整读取。既有 `workflowinstances` 列表索引均以 `createdAt:-1` 结尾，缺少 `_id:-1` 尾部键；新增 `(createdAt,_id)` 分页排序必须新增索引（返工事实，见 F23）。 |
 | F5 | 字段 resolver：`workflow.ts:471-526` 的 `pullRequestLinks` 每实例一次 `prHandlerRegistry.listByInstance`；`workspace` / `controller` 每实例一次 `findById`；`pendingInteractionSessionIds` 每实例一次 `findPendingBySessionIds`；`unavailableReason` 用请求级 `controllerStatusPromiseMap` 手工缓存（仅按 controllerId 去重，不是统一 Loader）。 |
 | F6 | 实例索引页：`apps/agent-web/src/pages/WorkflowsIndexPage.tsx:53-73` 从 `useHomeOverview().data.workflowInstances` 取全量数组并在客户端排序/筛选；未使用 `GET_WORKFLOW_INSTANCES`。 |
 | F7 | 侧边栏归档：`apps/agent-web/src/components/sidebar/WorkflowsPanel.tsx:21-26` 用 `GET_WORKFLOW_INSTANCES` 取 `data.workflowInstances` 数组直接渲染，无分页/加载更多；活跃列表（:77）来自 `homeOverview`。 |
 | F8 | 前端类型/查询：`apps/agent-web/src/graphql/workflow.ts:132-161` 的 `WorkflowNodeData` 无 `tokenUsage`；:480-560 的 `GET_WORKFLOW_INSTANCE` 未选择 `tokenUsage`；:458-477 的 `GET_WORKFLOW_INSTANCES` 仍为数组并只传三个变量。 |
 | F9 | 前端连接：`apps/agent-web/src/hooks/useNodeSessionActivity.ts:118-181` 含 `snapshot` 选项、`snapshotRef`、`onHistory`/`onError` 快照断连；`WorkflowNodeCard.tsx:85-91` 用 `doneOnMount` 对 DONE 节点传 `snapshot:true`，导致首屏短连风暴。 |
 | F10 | Token 展示：`WorkflowNodeCard.tsx:98-102` 仅 `AI && DONE && tokenUsage != null` 展示 `${tokenUsage} tokens`；无值时回退耗时/开始时间；`graph-layout.ts:44-70` 的 `NodeCardViewModel` 未含 `tokenUsage`，`SCALAR_DATA_KEYS`（:397-416）也未含。 |
-| F11 | AcpMessage：`servers/agent-api/src/models/acp-message.ts:20-22` 仅三个索引（`sessionId+createdAt`、`sessionId+messageId`、`sessionId+subagentId+createdAt`）；`content` 为 `Mixed`，`subagentId` 默认 null；`controller-api` 同构（:16-18）。 |
-| F12 | 迁移框架：`servers/agent-api/src/migrations/runner.ts` 按 `name` 去重执行；最新编号 039；`src/index.ts:228-272` 手工登记迁移数组。`controller-api` 无 `migrations/` 目录与 runner，生产索引由 agent-api 迁移统一创建。 |
+| F11 | AcpMessage：`servers/agent-api/src/models/acp-message.ts` 原有三个索引（`sessionId+createdAt`、`sessionId+messageId`、`sessionId+subagentId+createdAt`）；本次新增 `{sessionId:1,_id:-1}` 部分索引时**必须显式固定名 `acp_usage_session_id_desc`**，与迁移 040 一致，避免 autoIndex 重启 IndexOptionsConflict；`content` 为 `Mixed`，`subagentId` 默认 null；`controller-api` 同构。 |
+| F12 | 迁移框架：`servers/agent-api/src/migrations/runner.ts` 按 `name` 去重执行；最新编号 039，本需求新增 040/041；`src/index.ts` 手工登记迁移数组。`controller-api` 无 `migrations/` 目录与 runner，生产索引由 agent-api 迁移统一创建。 |
 | F13 | 依赖：`servers/agent-api/package.json` 无 `dataloader`；仓库各服务独立 `pnpm-lock.yaml`，需在 agent-api 目录安装并提交锁文件。 |
 | F14 | `tests/api` 数组消费方（全量）：`home.test.ts`（32 处）、`workflow-blackboard-support.ts`（`BLACKBOARD_INSTANCES_QUERY` + home 两处）、`workflow-blackboard.test.ts`（8 处）、`workflow-continuation.test.ts`（`query { workflowInstances {...} }` 与 home 分支）、`workflow.test.ts`（10 处）、`workspace.test.ts`（8 处，含 T-WS-ISO6）。`workflow-interrupt-retry.test.ts` / `workflow-manual-fail.test.ts` 的 `workflowInstances` 是本地 `db.collection()` 函数，非 GraphQL 消费方，零改动。 |
 | F15 | schema 测试：`servers/agent-api/src/graphql/schemas/workflow.test.ts` 已有 SDL 解析、枚举/字段双写、`NodeHarnessMappingInput` 双写范式；可复用 `parse` + `readFileSync` 方法。 |
@@ -410,6 +420,7 @@ flowchart TD
 | F20 | 生成物：`apps/agent-web/codegen.ts` 读取全部非 admin 契约（共 21 份），`graphql:codegen` / `graphql:check` 已在 package.json；生成物禁止手改。 |
 | F21 | Yoga context：`servers/agent-api/src/index.ts:122-152` context 工厂有「请求鉴权命中」「直接调用兜底」「未登录兜底」三条返回路径；Loader 必须三条路径都处理（未登录不创建或空对象）。 |
 | F22 | 前端测试：`WorkflowsIndexPage.test.tsx` / `.browser.test.tsx` mock `useHomeOverview` 提供实例；`Sidebar.test.tsx` / `ContextPanel.test.tsx` 按 operationName mock `useQuery` 返回 `{workflowInstances: 数组}`；改为连接对象后这些 fixture 必须同步。 |
+| F23 | 分页索引事实（返工实测）：旧 `workflowinstances` 列表索引以 `createdAt:-1` 结尾；`find({userId,archivedAt:null,deletedAt:null}).sort({createdAt:-1,_id:-1}).limit(21)` 在 5000 条同用户实例下 `winningPlan` 顶层为 `SORT`、`totalDocsExamined=5000`；带 `$or` 游标的第二页扫描 2501 条后 SORT。修复必须新增含 `_id:-1` 尾部键的分页索引（迁移 041），并用 explain 断言无 SORT。无 workspace 上下文时 tenant-scope 注入 `tenantId=userId`，因此 userId 口径索引需以 `{tenantId,userId}` 等值前缀；真实用户请求在 workspace-scope 注入 `resourceWorkspaceId` 后 `userId` 不在过滤条件内，因此需同时覆盖 `resourceWorkspaceId` 前缀。归档 true 使用 `archivedAt:$type=date` partial 索引，避免范围键导致排序失效。 |
 
 ### 8.2 计划期裁决（D）
 
@@ -428,6 +439,7 @@ flowchart TD
 | D11 | 迁移 040 只在 agent-api 登记；controller-api 仅声明模型索引 | controller-api 无迁移框架；两服务共享同一 MongoDB `acpmessages` 集合，单点迁移即可覆盖生产。 |
 | D12 | 不新增 E2E 用例；画布连接数由 Hook/卡片单测 + L2 browser 覆盖，列表分页由 L2 + API 覆盖；既有 `home` / `workflow` E2E 仅回归 | frontend-testing-architecture：纯 UI 行为在 L2 覆盖，L4 仅保留跨服务黄金路径；本需求无新增跨服务协议。 |
 | D13 | 索引页排序改为服务端 `createdAt DESC, _id DESC`，不再客户端按 `updatedAt` 重排；PRD §5.2「排序规则沿用现状」在分页语义下让位于稳定游标 | 提案 §3.1.2/§5.2.3 与领域模型已冻结 `(createdAt,_id)` 游标；`updatedAt` 可变，无法作为稳定游标键，且客户端重排会与游标顺序不一致。展示的「相对更新时间」仍为 `updatedAt`，仅列表顺序变化。 |
+| D14 | `(createdAt,_id)` 排序必须由含 `_id:-1` 尾部键的索引覆盖；新增 8 个分页索引（迁移 041），同时覆盖 `{tenantId,userId}`（无 workspace 上下文）与 `resourceWorkspaceId`（真实用户请求）两种归属前缀；归档 true 使用 `archivedAt:$type=date` partial 索引 | 返工 Review 项 1 实测：旧索引缺 `_id` 导致全量扫描 + 内存 SORT（5000 条）。保留旧索引兼容，不阻塞既有查询；归档 true 用 partial 索引避免 `$ne`/范围键破坏排序，归档 + 项目工作区/控制器筛选做残余过滤（归档文档量远小于活跃集），属于索引数量与扫描范围的显式权衡。 |
 
 ## 9. 命令参考
 
@@ -472,12 +484,13 @@ pnpm --dir tests/api test -- --run src/agent-api/home.test.ts src/agent-api/work
 - [ ] `contracts/workflow.graphql` 与 agent-api 手写 schema 双写一致（T-WCLP-SCHEMA1 绿）。
 - [ ] `workflowInstances` 返回 `{ items, nextCursor, hasNextPage }`；`first` 缺省 20、1~100，越界 `BAD_USER_INPUT`；非法游标 `invalid cursor`。
 - [ ] 排序 `createdAt DESC, _id DESC`；翻页无重复/漏项；末页 `nextCursor=null`。
+- [ ] `workflowinstances` 分页索引含 `_id:-1` 尾部键（8 个，`tenantId+userId` / `resourceWorkspaceId` 双口径，归档 true 为 partial）；5000 条实例 explain 无 `SORT` 且扫描与 first 同阶（首页/workspace/controller 实测 21 docs/keys，第 N 页 $or 52，归档 10）。
 - [ ] 列表默认不读取/不传输黑板、黑板垃圾桶、追加提示词、`nodes.prompts`；显式选择时仍可获取。
 - [ ] `nodes` 轻量字段默认保留；`pullRequestLinks` / `pendingInteractionSessionIds` / `unavailableReason` 在未显式选择 `nodes` 时正确。
 - [ ] 请求级 Loader 单批、去重、请求隔离；50 实例列表关联查询为常数级（单测断言批量调用次数）。
 - [ ] 单类关联失败降级为 null/空并记 warn，列表主体可用。
 - [ ] `WorkflowNode.tokenUsage` 仅 AI + DONE + sessionId 有值；长会话最新用量正确；存量 `subagentId` 缺失可命中。
-- [ ] `acpmessages` 部分索引 `{sessionId:1,_id:-1}` + `content.sessionUpdate='usage_update'` 已创建；迁移 040 幂等且已登记。
+- [ ] `acpmessages` 部分索引 `{sessionId:1,_id:-1}` + `content.sessionUpdate='usage_update'` 已创建；模型声明与迁移固定名一致，autoIndex 重启幂等。
 
 ### 10.2 前端
 
@@ -493,7 +506,7 @@ pnpm --dir tests/api test -- --run src/agent-api/home.test.ts src/agent-api/work
 
 - [ ] `docs/knowledges/domain/60-工作流/00-上下文概览.md` 已补充 homeOverview 列表口径边界；提案已同步的 50/60/02 文档无遗漏。
 - [ ] API 集成 spec 已提交并与测试实现一致；`tests/api` 既有消费方全部改为 `items`。
-- [ ] 迁移 040 在预发执行并验证索引；生产发布单包含索引核对步骤。
+- [ ] 迁移 040 / 041 在预发执行并验证索引（含 explain 无 SORT）；生产发布单包含索引核对步骤。
 - [ ] agent-api + agent-web 同窗口成对发布；回滚步骤与监控告警已确认；无新增环境变量。
 - [ ] 全量回归：`tests/api`、agent-api 单测、agent-web unit/browser、`graphql:check` / `build` 全绿。
 

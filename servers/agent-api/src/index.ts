@@ -69,6 +69,7 @@ import * as migration037PersonalAccessTokens from './migrations/037-personal-acc
 import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
 import * as migration039NotificationCollections from './migrations/039-notification-collections.js';
 import * as migration040AcpMessageUsageIndex from './migrations/040-acp-message-usage-index.js';
+import * as migration041WorkflowInstancePageIndexes from './migrations/041-workflow-instance-page-indexes.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -276,6 +277,7 @@ async function start() {
       migration038SessionHandoff,
       migration039NotificationCollections,
       migration040AcpMessageUsageIndex,
+      migration041WorkflowInstancePageIndexes,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

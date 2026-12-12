@@ -120,6 +120,8 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
 
   let specialInstanceId: mongoose.Types.ObjectId;
   let specialSessionId: mongoose.Types.ObjectId;
+  let loadSessionA: mongoose.Types.ObjectId;
+  let loadSessionB: mongoose.Types.ObjectId;
   let tokenInstanceId: mongoose.Types.ObjectId;
   let tokenSessionId: mongoose.Types.ObjectId;
   let degradedInstanceId: mongoose.Types.ObjectId;
@@ -342,7 +344,9 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       nodes: [],
     });
 
-    // 50 实例批量加载：带黑板 MARKER 证明默认不传输
+    // 50 实例批量加载：带黑板 MARKER 证明默认不传输；最新两条挂 PR / 待处理交互
+    loadSessionA = oid();
+    loadSessionB = oid();
     const loadDocs = Array.from({ length: 50 }, (_, index) =>
       instanceDoc({
         name: `wclp-load-${String(index).padStart(2, '0')}`,
@@ -357,13 +361,38 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
             name: 'Load AI',
             stage: 's',
             status: 'DONE',
-            sessionId: index === 0 ? specialSessionId : null,
+            sessionId:
+              index === 49 ? loadSessionA : index === 48 ? loadSessionB : null,
             createdAt: baseTime,
           },
         ],
       }),
     );
     await db().collection('workflowinstances').insertMany(loadDocs);
+
+    await db().collection('workflowprhandlers').insertOne({
+      userId: userId(),
+      tenantId: tenantId(),
+      workflowInstanceId: loadDocs[49]._id,
+      nodeId: 'load-node-49',
+      nodeKey: 'ai',
+      pullRequestId: 'acme/repo#9',
+      pullRequestIdLower: 'acme/repo#9',
+      prUrl: 'https://github.com/acme/repo/pull/9',
+      createdAt: baseTime,
+      updatedAt: baseTime,
+    });
+    await db().collection('sessioninteractions').insertOne({
+      userId: userId(),
+      tenantId: tenantId(),
+      sessionId: loadSessionB,
+      interactionId: `wclp-load-${Date.now()}`,
+      kind: 'ELICITATION',
+      status: 'PENDING',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      createdAt: baseTime,
+      updatedAt: baseTime,
+    });
   }, 120_000);
 
   afterAll(async () => {
@@ -385,6 +414,10 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
   });
 
   it('API-WCLP1 首页与默认页大小：严格 createdAt DESC, _id DESC', async () => {
+    const defaultPage = await listInstances(userA.token, { workspaceId: wsPaging.toString() });
+    expect(defaultPage.items).toHaveLength(20);
+    expect(defaultPage.hasNextPage).toBe(true);
+
     const page = await listInstances(userA.token, { workspaceId: wsPaging.toString(), first: 10 });
     expect(page.items).toHaveLength(10);
     expect(page.hasNextPage).toBe(true);
@@ -478,6 +511,7 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
 
   it('API-WCLP5 非法游标逐字 invalid cursor，不回退第一页', async () => {
     const invalidCursors = [
+      '',
       'not-base64',
       Buffer.from('{}').toString('base64url'),
       Buffer.from('{"c":"not-a-date","i":"x"}').toString('base64url'),
@@ -603,6 +637,17 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       expect(item.workspace?.id).toBe(wsLoad.toString());
       expect(item.controller?.id).toBe(controllerId.toString());
     }
+    const withPr = page.items.find((item) => item.name === 'wclp-load-49')!;
+    expect(withPr.pullRequestLinks).toEqual([
+      expect.objectContaining({ pullRequestId: 'acme/repo#9', nodeId: 'load-node-49', nodeName: 'Load AI' }),
+    ]);
+    const withPending = page.items.find((item) => item.name === 'wclp-load-48')!;
+    expect(withPending.pendingInteractionSessionIds).toContain(loadSessionB.toString());
+    // 其余实例没有关联登记，必须为空数组而不是共享错误数据
+    for (const item of page.items.filter((row) => row.name !== 'wclp-load-49' && row.name !== 'wclp-load-48')) {
+      expect(item.pullRequestLinks).toEqual([]);
+      expect(item.pendingInteractionSessionIds).toEqual([]);
+    }
     expect(JSON.stringify(body)).not.toContain('LOAD_BLACKBOARD_MARKER');
     expect(Date.now() - started).toBeLessThan(2000);
   });
@@ -646,7 +691,7 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
     expect(item.pendingInteractionSessionIds).toEqual([]);
   });
 
-  it('API-WCLP13 acpmessages 用量部分索引存在且无同键重复', async () => {
+  it('API-WCLP13 acpmessages 用量部分索引与 workflowinstances 分页索引', async () => {
     const indexes = (await db().collection('acpmessages').indexes()) as Array<{
       name?: string;
       key: Record<string, unknown>;
@@ -660,5 +705,30 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       (index) => JSON.stringify(index.key) === JSON.stringify({ sessionId: 1, _id: -1 }),
     );
     expect(sameKey).toHaveLength(1);
+
+    const pageIndexes = (await db().collection('workflowinstances').indexes()) as Array<{
+      name?: string;
+      key: Record<string, unknown>;
+      partialFilterExpression?: Record<string, unknown>;
+    }>;
+    const expected = {
+      workflow_instance_user_active_created_id: { tenantId: 1, userId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+      workflow_instance_user_workspace_created_id: { tenantId: 1, userId: 1, workspaceId: 1, createdAt: -1, _id: -1 },
+      workflow_instance_user_controller_active_created_id: { tenantId: 1, userId: 1, controllerId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+      workflow_instance_user_archived_created_id: { tenantId: 1, userId: 1, createdAt: -1, _id: -1 },
+      workflow_instance_resource_active_created_id: { resourceWorkspaceId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+      workflow_instance_resource_workspace_created_id: { resourceWorkspaceId: 1, workspaceId: 1, createdAt: -1, _id: -1 },
+      workflow_instance_resource_controller_active_created_id: { resourceWorkspaceId: 1, controllerId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+      workflow_instance_resource_archived_created_id: { resourceWorkspaceId: 1, createdAt: -1, _id: -1 },
+    };
+    for (const [name, key] of Object.entries(expected)) {
+      const index = pageIndexes.find((item) => item.name === name);
+      expect(index, `迁移 041 应创建 ${name}`).toBeDefined();
+      expect(index!.key).toEqual(key);
+    }
+    expect(
+      pageIndexes.find((item) => item.name === 'workflow_instance_user_archived_created_id')!
+        .partialFilterExpression,
+    ).toEqual({ archivedAt: { $type: 'date' } });
   });
 });

@@ -404,7 +404,7 @@ describe('首页聚合与按控制器索引 API', () => {
     expect(ws.worktrees.some((w) => w.path === '/tmp/fake-worktree')).toBe(true);
   });
 
-  it('T-W1/T-W3 workflowInstances 无参返回全部，controllerId 仅返回该控制器', async () => {
+  it('T-W1/T-W3 workflowInstances 无参返回活跃首页（默认 first=20），controllerId 仅返回该控制器', async () => {
     const all = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       {},

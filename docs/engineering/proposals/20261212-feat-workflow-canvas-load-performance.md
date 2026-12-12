@@ -104,7 +104,7 @@ graph TD
 |------|---------|------|
 | 前端 | React 19 + TypeScript（strict）、Apollo Client v4 | 沿用现有栈；仅调整连接策略与列表分页交互 |
 | API | Express 5 + GraphQL Yoga | 沿用现有栈；新增请求级批量加载器 |
-| 数据访问 | Mongoose 9 + MongoDB | 新增游标分页与 `AcpMessage` 部分索引；不新增集合 |
+| 数据访问 | Mongoose 9 + MongoDB | 新增游标分页索引（`createdAt,_id`）与 `AcpMessage` 部分索引；不新增集合 |
 | 批量加载 | `dataloader`（请求级实例） | 标准化的批处理 + 去重 + 请求内缓存；不跨请求共享 |
 | 实时 | 现有会话 SSE | 仅运行中 / 返工中节点使用，不新增通道 |
 | 可观测性 | pino + OpenTelemetry | 记录批量大小与耗时，不逐项打日志 |
@@ -257,12 +257,11 @@ type Query {
 - 用量摘要是可重算的只读投影，不进入节点状态机，不参与推进判定，持久化会引入双事实源。
 - 详情页 5s 轮询场景下，单个实例的聚合查询可通过部分索引收敛到少量用量文档，成本可控。
 
-`WorkflowInstance` 字段与索引保持不变；分页排序复用既有索引：
+`WorkflowInstance` 字段不变；分页排序必须由含 `_id:-1` 尾部键的索引覆盖：
 
-- `{userId, archivedAt, createdAt}`
-- `{userId, controllerId, archivedAt, createdAt}`
-- `{userId, workspaceId, createdAt}`
-- 游标的 `_id` 仅作为同时间戳的次序键，不新增索引；若后续数据量证明 `createdAt` 大量相等导致内存排序，再由实现方案评估补充复合索引。
+- 既有列表索引 `{userId, archivedAt, createdAt}`、`{userId, controllerId, archivedAt, createdAt}`、`{userId, workspaceId, createdAt}` 缺少 `_id:-1`，无法支持 `(createdAt DESC, _id DESC)`，会退化为全量扫描 + 内存 SORT；实现方案需新增分页索引与迁移。
+- 需要覆盖 `tenantId+userId`（无请求工作区上下文）与 `resourceWorkspaceId`（真实用户请求由 workspace-scope 注入）两种归属前缀，并覆盖全量/归档、`workspaceId`、`controllerId` 三类筛选；归档 true 使用 `archivedAt:$type=date` partial 索引，避免范围键破坏 `createdAt,_id` 排序。具体索引清单与迁移编号见实现方案。
+- 游标 `_id` 不再是纯次序键，而是索引尾部键的一部分；不新增持久化字段。
 
 ### 4.2 AcpMessage 用量事件索引
 
@@ -290,7 +289,7 @@ partialFilterExpression: {
 - **键序与查询对齐**：`sessionId` 前缀匹配 `$match: { sessionId: { $in: [...] } }`，`_id: -1` 提供每个会话内部的倒序；聚合按 `{ sessionId: 1, _id: -1 }` 排序后分组，可直接按索引序扫描，避免长会话下对全部用量文档做内存排序。
 - **部分索引只覆盖用量事件**：索引体积远小于全量消息索引；查询的 `$match` 显式包含 `content.sessionUpdate='usage_update'` 以命中部分索引。
 - **存量文档兼容**：`partialFilterExpression` 不再包含 `subagentId` 条件。`subagentId` 的过滤移动到 `$match`：`{ subagentId: null }` 同时匹配显式 `null` 与字段缺失的历史文档（#681 之前落库），避免存量主会话用量被漏索引或漏查。
-- agent-api 与 controller-api 的 `AcpMessage` 模型均声明该索引以保持开发环境一致；生产环境 `autoIndex=false`，由迁移创建索引（具体迁移编号与文件由实现方案节点给出）。
+- agent-api 与 controller-api 的 `AcpMessage` 模型均声明该索引以保持开发环境一致；模型声明必须显式固定名 `acp_usage_session_id_desc`，与迁移一致，避免 autoIndex 重启 IndexOptionsConflict；生产环境 `autoIndex=false`，由迁移创建索引（具体迁移编号与文件由实现方案节点给出）。
 - 查询使用单次聚合：按会话集合 + 用量事件 + 主会话流过滤 → 按 `{ sessionId, _id }` 倒序 → 按 `sessionId` 分组取首条 `content.used`；无用量记录的会话返回 null。伪代码如下：
 
 ```text

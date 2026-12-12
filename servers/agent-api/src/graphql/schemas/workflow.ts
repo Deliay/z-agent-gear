@@ -449,7 +449,7 @@ export const workflowTypeDefs = `#graphql
     # 控制器离线/版本不足/目录不存在时返回空列表（前端按云电脑状态另行提示）。
     repoWorkflowTemplates(workspaceId: ID!): [RepoWorkflowTemplate!]!
     # workspaceId / controllerId 均可选：都不传 = 当前用户全部实例；二者同传取交集
-    # first 缺省 20（1~100）；after 为不透明游标；非法参数返回 BAD_USER_INPUT
+    # first 缺省 20（1~100）；after 为不透明游标（空串视为非法）；非法参数返回 BAD_USER_INPUT
     # 排序 createdAt DESC, _id DESC；列表默认排除黑板/提示词等重型字段
     workflowInstances(
       workspaceId: ID

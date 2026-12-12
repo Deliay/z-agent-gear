@@ -508,7 +508,7 @@ type Query {
   # workspaceId 为项目工作区（ControllerWorkspace）语义；租户工作区取当前请求上下文
   # archived 缺省/false 返回活跃实例（未归档）；true 返回已归档实例
   # first：页大小，缺省 20，允许 1~100；越界返回 BAD_USER_INPUT('first must be between 1 and 100')
-  # after：不透明游标（Base64URL，仅含 createdAt/_id，不携带身份信息）；非法返回 BAD_USER_INPUT('invalid cursor')
+  # after：不透明游标（Base64URL，仅含 createdAt/_id，不携带身份信息）；非法/空串返回 BAD_USER_INPUT('invalid cursor')
   # 排序：createdAt DESC, _id DESC；列表默认不读取/不传输黑板、黑板垃圾桶、追加提示词与节点提示词正文
   workflowInstances(
     workspaceId: ID
