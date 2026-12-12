@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery } from '@apollo/client/react'
 import { toast } from 'sonner'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -16,24 +17,15 @@ import {
 import {
   ADMIN_HARNESS_CONFIGS,
   DEFAULT_COMPACT_COMMAND,
-  HARNESS_TYPES,
   UPSERT_HARNESS_CONFIG,
   type AdminHarnessConfigsData,
-  type HarnessType,
+  type HarnessConfigSource,
   type UpsertHarnessConfigData,
 } from '@/graphql/harness-config'
 
-/** Harness 展示名（与 agent-web 既有 harness 文案一致：OpenCode / Kimi Code / DeepSeek Harness）。 */
-const HARNESS_LABELS: Record<HarnessType, string> = {
-  OPENCODE: 'OpenCode',
-  KIMI_CODE: 'Kimi Code',
-  DEEPSEEK_HARNESS: 'DeepSeek Harness',
-}
-
-const HARNESS_DESCRIPTIONS: Record<HarnessType, string> = {
-  OPENCODE: 'OpenCode 云电脑恢复原始会话时的压缩指令',
-  KIMI_CODE: 'Kimi Code 云电脑恢复原始会话时的压缩指令',
-  DEEPSEEK_HARNESS: 'DeepSeek Harness 云电脑恢复原始会话时的压缩指令',
+const SOURCE_LABELS: Record<HarnessConfigSource, string> = {
+  BUILTIN: '内置',
+  CUSTOM: '自定义',
 }
 
 function formatUpdatedAt(updatedAt: string | undefined): string | null {
@@ -43,41 +35,41 @@ function formatUpdatedAt(updatedAt: string | undefined): string | null {
 }
 
 /**
- * Harness 配置页：固定三行（OPENCODE / KIMI_CODE / DEEPSEEK_HARNESS），
- * 逐行编辑「原始上下文压缩指令」并逐行保存（计划期裁决 D10，不做整页单保存）。
+ * Harness 配置页：动态渲染「内置 + 自定义」Harness 全集，
+ * 逐行编辑「原始上下文压缩指令」并逐行保存（不做整页单保存）。
  */
 export default function HarnessConfigsPage() {
-  const { data, loading, error, refetch } = useQuery<AdminHarnessConfigsData>(ADMIN_HARNESS_CONFIGS)
+  const { data, loading, error, refetch } = useQuery<AdminHarnessConfigsData>(
+    ADMIN_HARNESS_CONFIGS,
+    { fetchPolicy: 'cache-and-network' },
+  )
   const [upsertConfig] = useMutation<UpsertHarnessConfigData>(UPSERT_HARNESS_CONFIG)
 
   // 逐行草稿：未编辑时回显服务端值（缺失行回落默认 /compact）
-  const [drafts, setDrafts] = useState<Partial<Record<HarnessType, string>>>({})
-  const [savingType, setSavingType] = useState<HarnessType | null>(null)
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [savingKey, setSavingKey] = useState<string | null>(null)
 
   const configs = data?.adminHarnessConfigs ?? []
 
-  const serverValueOf = (harnessType: HarnessType) =>
-    configs.find((config) => config.harnessType === harnessType)?.compactCommand
+  const valueOf = (harnessKey: string, serverValue: string): string =>
+    drafts[harnessKey] ?? serverValue ?? DEFAULT_COMPACT_COMMAND
 
-  const valueOf = (harnessType: HarnessType) =>
-    drafts[harnessType] ?? serverValueOf(harnessType) ?? DEFAULT_COMPACT_COMMAND
-
-  const handleSave = async (harnessType: HarnessType) => {
-    const compactCommand = valueOf(harnessType).trim()
+  const handleSave = async (harnessKey: string, displayName: string, value: string) => {
+    const compactCommand = value.trim()
     if (!validateCompactCommand(compactCommand)) return
 
-    setSavingType(harnessType)
+    setSavingKey(harnessKey)
     try {
       await upsertConfig({
-        variables: { harnessType, compactCommand },
+        variables: { harnessKey, compactCommand },
         refetchQueries: [ADMIN_HARNESS_CONFIGS],
       })
-      setDrafts((prev) => ({ ...prev, [harnessType]: compactCommand }))
-      toast.success(`${HARNESS_LABELS[harnessType]} 压缩指令已保存`)
+      setDrafts((prev) => ({ ...prev, [harnessKey]: compactCommand }))
+      toast.success(`${displayName} 压缩指令已保存`)
     } catch (err) {
       toast.error(mapHarnessConfigError((err as Error).message))
     } finally {
-      setSavingType(null)
+      setSavingKey(null)
     }
   }
 
@@ -111,54 +103,63 @@ export default function HarnessConfigsPage() {
           <CardTitle className="text-base">压缩指令</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {HARNESS_TYPES.map((harnessType) => {
-            const value = valueOf(harnessType)
-            const valid = validateCompactCommand(value)
-            const saving = savingType === harnessType
-            const updatedAt = formatUpdatedAt(
-              configs.find((config) => config.harnessType === harnessType)?.updatedAt,
-            )
+          {configs.length === 0 ? (
+            <p className="text-sm text-muted-foreground">暂无可用 Harness</p>
+          ) : (
+            configs.map((config) => {
+              const value = valueOf(config.harnessKey, config.compactCommand)
+              const valid = validateCompactCommand(value)
+              const saving = savingKey === config.harnessKey
+              const updatedAt = formatUpdatedAt(config.updatedAt)
 
-            return (
-              <div key={harnessType} className="space-y-2 rounded-md bg-muted/40 p-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm font-medium">{HARNESS_LABELS[harnessType]}</p>
-                    <p className="text-xs tabular-nums text-muted-foreground">
-                      {HARNESS_DESCRIPTIONS[harnessType]}
-                      {updatedAt ? ` · 更新于 ${updatedAt}` : ''}
-                    </p>
+              return (
+                <div key={config.harnessKey} className="space-y-2 rounded-md bg-muted/40 p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-medium">{config.displayName}</p>
+                        <Badge variant={config.source === 'BUILTIN' ? 'info' : 'outline'}>
+                          {SOURCE_LABELS[config.source]}
+                        </Badge>
+                      </div>
+                      <p className="break-all text-xs tabular-nums text-muted-foreground">
+                        {config.harnessKey}
+                        {updatedAt ? ` · 更新于 ${updatedAt}` : ''}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {config.displayName} 云电脑恢复原始会话时的压缩指令
+                      </p>
+                    </div>
                   </div>
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {harnessType}
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`harness-compact-${harnessType}`}>压缩指令</Label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id={`harness-compact-${harnessType}`}
-                      aria-label={`${HARNESS_LABELS[harnessType]} 压缩指令`}
-                      aria-invalid={!valid}
-                      value={value}
-                      onChange={(e) =>
-                        setDrafts((prev) => ({ ...prev, [harnessType]: e.target.value }))
-                      }
-                    />
-                    <Button
-                      size="sm"
-                      aria-label={`保存 ${HARNESS_LABELS[harnessType]}`}
-                      disabled={!valid || saving}
-                      onClick={() => void handleSave(harnessType)}
-                    >
-                      {saving ? '保存中…' : '保存'}
-                    </Button>
+                  <div className="space-y-1">
+                    <Label htmlFor={`harness-compact-${config.harnessKey}`}>压缩指令</Label>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id={`harness-compact-${config.harnessKey}`}
+                        aria-label={`${config.displayName} 压缩指令`}
+                        aria-invalid={!valid}
+                        value={value}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({ ...prev, [config.harnessKey]: e.target.value }))
+                        }
+                      />
+                      <Button
+                        size="sm"
+                        aria-label={`保存 ${config.displayName}`}
+                        disabled={!valid || saving}
+                        onClick={() => void handleSave(config.harnessKey, config.displayName, value)}
+                      >
+                        {saving ? '保存中…' : '保存'}
+                      </Button>
+                    </div>
+                    {!valid && (
+                      <p className="text-xs text-destructive-text">{COMPACT_COMMAND_RULE_MESSAGE}</p>
+                    )}
                   </div>
-                  {!valid && <p className="text-xs text-destructive-text">{COMPACT_COMMAND_RULE_MESSAGE}</p>}
                 </div>
-              </div>
-            )
-          })}
+              )
+            })
+          )}
         </CardContent>
       </Card>
     </div>

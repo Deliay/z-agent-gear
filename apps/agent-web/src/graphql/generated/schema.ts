@@ -21,7 +21,7 @@ export type AcpCapability = {
   __typename?: 'AcpCapability';
   available: Scalars['Boolean']['output'];
   checkedAt?: Maybe<Scalars['String']['output']>;
-  type: AcpServerType;
+  type: Scalars['String']['output'];
   version?: Maybe<Scalars['String']['output']>;
 };
 
@@ -380,6 +380,8 @@ export type CloudHost = {
   deletedAt?: Maybe<Scalars['String']['output']>;
   failureReason?: Maybe<Scalars['String']['output']>;
   githubAccountId?: Maybe<Scalars['ID']['output']>;
+  harnessKeys: Array<Scalars['String']['output']>;
+  /** @deprecated use harnessKeys */
   harnessTypes: Array<HarnessType>;
   hasDefaultWorkspace: Scalars['Boolean']['output'];
   id: Scalars['ID']['output'];
@@ -418,7 +420,17 @@ export type CloudHostBillingQuote = {
 export type CloudHostCapabilities = {
   __typename?: 'CloudHostCapabilities';
   enabled: Scalars['Boolean']['output'];
-  supportedHarnesses: Array<HarnessType>;
+  harnessOptions: Array<CloudHostHarnessOption>;
+  /** @deprecated use harnessOptions */
+  supportedHarnesses: Array<Scalars['String']['output']>;
+};
+
+export type CloudHostHarnessOption = {
+  __typename?: 'CloudHostHarnessOption';
+  available: Scalars['Boolean']['output'];
+  displayName: Scalars['String']['output'];
+  harnessKey: Scalars['String']['output'];
+  source: HarnessConfigSource;
 };
 
 export type CloudHostIssuesLabelCleanupResult = {
@@ -534,6 +546,8 @@ export type CloudHostStopImpact = {
 export type CloudHostWorkloadItem = {
   __typename?: 'CloudHostWorkloadItem';
   dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
+  displayName: Scalars['String']['output'];
+  harnessKey?: Maybe<Scalars['String']['output']>;
   installed: Scalars['Boolean']['output'];
   installedAt?: Maybe<Scalars['String']['output']>;
   isPreset: Scalars['Boolean']['output'];
@@ -853,7 +867,9 @@ export type ControllerWorkspace = {
 export type CreateCloudHostInput = {
   createDefaultSession?: InputMaybe<Scalars['Boolean']['input']>;
   githubAccountId?: InputMaybe<Scalars['ID']['input']>;
-  harnessTypes: Array<HarnessType>;
+  harnessKeys?: InputMaybe<Array<Scalars['String']['input']>>;
+  /** @deprecated use harnessKeys */
+  harnessTypes?: InputMaybe<Array<HarnessType>>;
   name: Scalars['String']['input'];
   specId: Scalars['ID']['input'];
   storageId?: InputMaybe<Scalars['ID']['input']>;
@@ -922,7 +938,7 @@ export type CreatePrPayload = {
 };
 
 export type CreateSessionInput = {
-  acpServerType?: AcpServerType;
+  acpServerType: Scalars['String']['input'];
   additionalDirectories?: InputMaybe<Array<Scalars['String']['input']>>;
   controllerId: Scalars['ID']['input'];
   customMcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
@@ -1348,10 +1364,14 @@ export type HandoffSessionInput = {
   recentTurnsCount?: InputMaybe<Scalars['Int']['input']>;
   sourceSessionId: Scalars['ID']['input'];
   strategy?: InputMaybe<HandoffContextStrategy>;
-  targetAcpServerType: AcpServerType;
+  targetAcpServerType: Scalars['String']['input'];
   targetModeId?: InputMaybe<Scalars['ID']['input']>;
   targetModelId?: InputMaybe<Scalars['ID']['input']>;
 };
+
+export type HarnessConfigSource =
+  | 'BUILTIN'
+  | 'CUSTOM';
 
 export type HarnessLoginAction =
   | 'cancel';
@@ -1361,7 +1381,7 @@ export type HarnessLoginRequestData = {
   controllerId: Scalars['ID']['output'];
   expiresAt: Scalars['String']['output'];
   requestId: Scalars['String']['output'];
-  serverType: AcpServerType;
+  serverType: Scalars['String']['output'];
   trigger: Scalars['String']['output'];
   url: Scalars['String']['output'];
   userCode: Scalars['String']['output'];
@@ -1536,7 +1556,7 @@ export type KnowledgeBaseTreeItem = {
 
 export type LogoutHarnessInput = {
   controllerId: Scalars['ID']['input'];
-  serverType?: AcpServerType;
+  serverType: Scalars['String']['input'];
 };
 
 export type LogoutHarnessPayload = {
@@ -2261,7 +2281,7 @@ export type MutationHandoffSessionArgs = {
 
 
 export type MutationImportHistorySessionsArgs = {
-  acpServerType?: InputMaybe<AcpServerType>;
+  acpServerType?: InputMaybe<Scalars['String']['input']>;
   controllerId: Scalars['ID']['input'];
   sessionIds: Array<Scalars['String']['input']>;
   workspaceId: Scalars['ID']['input'];
@@ -2321,7 +2341,7 @@ export type MutationRefreshAcpCapabilitiesArgs = {
 
 
 export type MutationRefreshAcpServerOptionsArgs = {
-  acpServerType: AcpServerType;
+  acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
 };
 
@@ -3109,7 +3129,7 @@ export type QueryAcpCapabilitiesArgs = {
 
 
 export type QueryAcpServerOptionsArgs = {
-  acpServerType: AcpServerType;
+  acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
 };
 
@@ -3214,7 +3234,7 @@ export type QueryGetHomeDirectoryArgs = {
 
 export type QueryHarnessLoginStatusArgs = {
   controllerId: Scalars['ID']['input'];
-  serverType?: AcpServerType;
+  serverType: Scalars['String']['input'];
 };
 
 
@@ -3239,7 +3259,7 @@ export type QueryKnowledgeBaseEventsArgs = {
 
 
 export type QueryListHistorySessionsArgs = {
-  acpServerType?: InputMaybe<AcpServerType>;
+  acpServerType?: InputMaybe<Scalars['String']['input']>;
   controllerId: Scalars['ID']['input'];
   cursor?: InputMaybe<Scalars['String']['input']>;
   workspaceId: Scalars['ID']['input'];
@@ -3616,7 +3636,7 @@ export type RevertCheckpointPayload = {
 
 export type Session = {
   __typename?: 'Session';
-  acpServerType: AcpServerType;
+  acpServerType: Scalars['String']['output'];
   agentCapabilities?: Maybe<AgentCapabilitySnapshot>;
   agentInfo?: Maybe<AgentInfo>;
   archived: Scalars['Boolean']['output'];
@@ -3956,7 +3976,7 @@ export type StageGitFilesPayload = {
 
 export type StartHarnessLoginInput = {
   controllerId: Scalars['ID']['input'];
-  serverType?: AcpServerType;
+  serverType: Scalars['String']['input'];
 };
 
 export type StartHarnessLoginPayload = {

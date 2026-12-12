@@ -186,6 +186,9 @@ export type CloudWorkloadParamType = 'SELECT' | 'MULTI_SELECT' | 'TEXT' | 'BOOLE
 /** 工作负载分类（契约 CloudWorkloadKind）：standard = 运行环境/工具，harness = 云电脑 */
 export type CloudWorkloadKind = 'STANDARD' | 'HARNESS';
 
+/** 工作负载可见性（契约 CloudWorkloadVisibility）：PUBLIC 默认；HIDDEN 仅名单内租户可见。 */
+export type CloudWorkloadVisibility = 'PUBLIC' | 'HIDDEN';
+
 /**
  * 参数值/默认值（JSON scalar）：字符串（TEXT/SELECT）、字符串数组（MULTI_SELECT）或布尔（BOOLEAN）。
  * 服务端为唯一事实源，前端仅做预校验。
@@ -226,8 +229,22 @@ export interface CloudWorkloadData {
   isPreset: boolean;
   /** 工作负载分类；历史数据缺省 STANDARD */
   workloadKind?: CloudWorkloadKind;
-  /** harness 负载类型（如 opencode）；standard 为 null */
+  /** 历史 harness 类型列（deprecated）；standard 为 null */
   harnessType?: string | null;
+  /** Harness 标识（小写 slug，同时是 ACP server type）；standard 为 null */
+  harnessKey?: string | null;
+  /** 展示名称；缺省回退 name */
+  displayName?: string;
+  /** ACP 启动命令（仅 HARNESS） */
+  acpCommand?: string | null;
+  /** ACP 启动参数（仅 HARNESS） */
+  acpArgs?: string[];
+  /** 可用性探测命令（仅 HARNESS；空 = 检测 ACP 命令可执行） */
+  probeCommand?: string | null;
+  /** 可见性（缺省 PUBLIC） */
+  visibility?: CloudWorkloadVisibility;
+  /** 可见租户名单（PUBLIC 时恒为 []; 上限 200） */
+  visibleTenantIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -238,6 +255,18 @@ export interface CloudWorkloadInputData {
   postScript: string | null;
   paramSchema: CloudWorkloadParamFieldInputData[];
   dependsOnWorkloadIds: string[];
+  /** 新建时可选；更新不提交（不可变） */
+  workloadKind?: CloudWorkloadKind;
+  /** 新建时可选；更新不提交（不可变） */
+  harnessKey?: string;
+  displayName?: string | null;
+  acpCommand?: string;
+  acpArgs?: string[];
+  probeCommand?: string | null;
+  /** 新建/编辑 Harness 时可维护压缩指令；留空不提交 */
+  compactCommand?: string;
+  visibility?: CloudWorkloadVisibility;
+  visibleTenantIds?: string[];
 }
 
 /** 启动容器时对单个工作负载的选择与参数值（契约 CloudWorkloadSelectionInput）。 */

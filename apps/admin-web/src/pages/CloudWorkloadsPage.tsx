@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { toast } from 'sonner';
 import { ADMIN_CLOUD_WORKLOADS } from '@/graphql/queries';
+import { ADMIN_HARNESS_CONFIGS } from '@/graphql/harness-config';
 import {
   CREATE_CLOUD_WORKLOAD,
   UPDATE_CLOUD_WORKLOAD,
@@ -53,12 +54,12 @@ export default function CloudWorkloadsPage() {
     if (editing) {
       await updateWorkload({
         variables: { id: editing.id, input },
-        refetchQueries: [ADMIN_CLOUD_WORKLOADS],
+        refetchQueries: [ADMIN_CLOUD_WORKLOADS, ADMIN_HARNESS_CONFIGS],
       });
     } else {
       await createWorkload({
         variables: { input },
-        refetchQueries: [ADMIN_CLOUD_WORKLOADS],
+        refetchQueries: [ADMIN_CLOUD_WORKLOADS, ADMIN_HARNESS_CONFIGS],
       });
     }
     setEditing(null);
@@ -70,7 +71,7 @@ export default function CloudWorkloadsPage() {
     try {
       await deleteWorkload({
         variables: { id: deleting.id },
-        refetchQueries: [ADMIN_CLOUD_WORKLOADS],
+        refetchQueries: [ADMIN_CLOUD_WORKLOADS, ADMIN_HARNESS_CONFIGS],
       });
       setDeleting(null);
     } catch (err) {

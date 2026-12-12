@@ -45,9 +45,9 @@ function workload(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setupWorkloads(workloads: unknown[]) {
+function setupWorkloads(workloads: unknown[], tenants: unknown[] = []) {
   mocks.useQuery.mockReturnValue({
-    data: { adminCloudWorkloads: workloads },
+    data: { adminCloudWorkloads: workloads, adminTenants: tenants },
     loading: false,
     error: undefined,
     refetch: mocks.refetch,
@@ -138,6 +138,9 @@ describe('CloudWorkloadsPage', () => {
               postScript: null,
               paramSchema: [],
               dependsOnWorkloadIds: [],
+              workloadKind: 'STANDARD',
+              visibility: 'PUBLIC',
+              visibleTenantIds: [],
             },
           },
         }),
@@ -211,6 +214,8 @@ describe('CloudWorkloadsPage', () => {
               postScript: null,
               paramSchema: [],
               dependsOnWorkloadIds: [],
+              visibility: 'PUBLIC',
+              visibleTenantIds: [],
             },
           },
         }),
@@ -366,6 +371,9 @@ describe('CloudWorkloadsPage', () => {
                 },
               ],
               dependsOnWorkloadIds: [],
+              workloadKind: 'STANDARD',
+              visibility: 'PUBLIC',
+              visibleTenantIds: [],
             },
           },
         }),
@@ -385,5 +393,170 @@ describe('CloudWorkloadsPage', () => {
     expect(screen.getByText('参数标识必填')).toBeDefined();
     expect(screen.getByText('显示名称必填')).toBeDefined();
     expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+  });
+
+  it('T-WL-FORM1: 新建时选择 Harness 展示专属字段并提交 harnessKey/acp 命令', async () => {
+    setupWorkloads([]);
+    mocks.create.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建工作负载' }));
+    // 默认为标准，Harness 字段不渲染
+    expect(screen.queryByLabelText('Harness 标识')).toBeNull();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Harness' }));
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'My Agent Workload' } });
+    fireEvent.change(screen.getByLabelText('初始化脚本'), { target: { value: 'echo init' } });
+    fireEvent.change(screen.getByLabelText('Harness 标识'), { target: { value: 'my_agent' } });
+    fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: 'My Agent' } });
+    fireEvent.change(screen.getByLabelText('ACP 启动命令'), { target: { value: 'my-agent' } });
+    fireEvent.change(screen.getByLabelText('ACP 参数（每行一个）'), {
+      target: { value: '--acp\n--stdio' },
+    });
+    fireEvent.change(screen.getByLabelText('探测命令'), {
+      target: { value: 'my-agent --version' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: {
+            input: {
+              name: 'My Agent Workload',
+              initScript: 'echo init',
+              postScript: null,
+              paramSchema: [],
+              dependsOnWorkloadIds: [],
+              workloadKind: 'HARNESS',
+              harnessKey: 'my_agent',
+              displayName: 'My Agent',
+              acpCommand: 'my-agent',
+              acpArgs: ['--acp', '--stdio'],
+              probeCommand: 'my-agent --version',
+              compactCommand: '/compact',
+              visibility: 'PUBLIC',
+              visibleTenantIds: [],
+            },
+          },
+        }),
+      ),
+    );
+  });
+
+  it('T-WL-FORM2: key 格式非法/保留字时禁用保存并提示', () => {
+    setupWorkloads([]);
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建工作负载' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Harness' }));
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'My Agent' } });
+    fireEvent.change(screen.getByLabelText('初始化脚本'), { target: { value: 'echo ok' } });
+    fireEvent.change(screen.getByLabelText('ACP 启动命令'), { target: { value: 'my-agent' } });
+
+    const key = screen.getByLabelText('Harness 标识');
+    fireEvent.change(key, { target: { value: 'My_Agent' } });
+    // 提示文案与错误文案都包含「小写字母开头」，此处仅断言阻断与保留字提示
+    expect(screen.getAllByText(/小写字母开头/).length).toBeGreaterThan(1);
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+
+    fireEvent.change(key, { target: { value: 'opencode' } });
+    expect(screen.getByText(/保留标识/)).toBeDefined();
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+
+    fireEvent.change(key, { target: { value: 'my_agent' } });
+    expect(screen.getByRole('button', { name: '保存' })).not.toBeDisabled();
+  });
+
+  it('T-WL-FORM3: 未填 ACP 启动命令不可保存 Harness', () => {
+    setupWorkloads([]);
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建工作负载' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Harness' }));
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'My Agent' } });
+    fireEvent.change(screen.getByLabelText('初始化脚本'), { target: { value: 'echo ok' } });
+    fireEvent.change(screen.getByLabelText('Harness 标识'), { target: { value: 'my_agent' } });
+
+    expect(screen.getByText('ACP 启动命令必填')).toBeDefined();
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+  });
+
+  it('T-WL-FORM4: 隐藏可见性展示租户选择器并提交名单；切回公开清空', async () => {
+    setupWorkloads([], [{ id: 't1', name: '租户 A' }]);
+    mocks.create.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '新建工作负载' }));
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'hidden-only' } });
+    fireEvent.change(screen.getByLabelText('初始化脚本'), { target: { value: 'echo ok' } });
+
+    expect(screen.queryByLabelText('搜索租户')).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: '隐藏' }));
+    expect(screen.getByLabelText('搜索租户')).toBeDefined();
+    fireEvent.click(screen.getByRole('checkbox', { name: '租户 A' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: expect.objectContaining({
+            input: expect.objectContaining({
+              visibility: 'HIDDEN',
+              visibleTenantIds: ['t1'],
+            }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it('T-WL-FORM5: 内置 Harness 编辑时 key/命令只读且无删除入口', () => {
+    setupWorkloads([
+      workload({
+        id: 'w-harness',
+        name: 'OpenCode',
+        workloadKind: 'HARNESS',
+        harnessKey: 'opencode',
+        displayName: 'OpenCode',
+        acpCommand: 'opencode',
+        acpArgs: ['acp'],
+        probeCommand: 'opencode -v',
+        isPreset: true,
+      }),
+    ]);
+    render(<CloudWorkloadsPage />);
+
+    expect(screen.queryByRole('button', { name: '删除 OpenCode' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '编辑 OpenCode' }));
+
+    expect(screen.getByLabelText('Harness 标识')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('ACP 启动命令')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('ACP 参数（每行一个）')).toHaveAttribute('readonly');
+    expect(screen.getByLabelText('探测命令')).toHaveAttribute('readonly');
+    expect(screen.getByText('内置 Harness 的标识与 ACP 命令不可修改。')).toBeDefined();
+  });
+
+  it('T-WL-TABLE1: 列表展示可见性与 Harness key/显示名', () => {
+    setupWorkloads([
+      workload({
+        id: 'w1',
+        name: 'my-agent-workload',
+        workloadKind: 'HARNESS',
+        harnessKey: 'my_agent',
+        displayName: 'My Agent',
+        visibility: 'HIDDEN',
+        visibleTenantIds: ['t1', 't2'],
+      }),
+      workload({ id: 'w2', name: 'public-std' }),
+    ]);
+    render(<CloudWorkloadsPage />);
+
+    expect(screen.getByText('My Agent')).toBeDefined();
+    expect(screen.getByText('my_agent')).toBeDefined();
+    expect(screen.getByText('隐藏 · 2 个租户')).toBeDefined();
+    expect(screen.getByText('公开')).toBeDefined();
   });
 });

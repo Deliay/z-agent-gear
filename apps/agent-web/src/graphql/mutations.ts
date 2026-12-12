@@ -537,7 +537,7 @@ export const SET_SESSION_CONFIG_OPTION = gql`
 `;
 
 export const IMPORT_HISTORY_SESSIONS = gql`
-  mutation ImportHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType = opencode, $sessionIds: [String!]!) {
+  mutation ImportHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: String = "opencode", $sessionIds: [String!]!) {
     importHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, sessionIds: $sessionIds) {
       sessionId
       acpSessionId
@@ -903,7 +903,7 @@ export const SET_CONTROLLER_DEFAULT_MCP = gql`
 `
 
 export const REFRESH_ACP_SERVER_OPTIONS = gql`
-  mutation RefreshAcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  mutation RefreshAcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     refreshAcpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }

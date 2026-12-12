@@ -91,7 +91,15 @@ vi.mock('@/components/settings/NewCloudStorageDialog', () => ({
 
 const defaultCapabilities: CloudHostCapabilitiesData = {
   enabled: true,
-  supportedHarnesses: ['OPENCODE'],
+  supportedHarnesses: ['opencode'],
+  harnessOptions: [
+    {
+      harnessKey: 'opencode',
+      displayName: 'OpenCode',
+      source: 'BUILTIN',
+      available: true,
+    },
+  ],
 };
 
 const defaultProps = {
@@ -360,7 +368,7 @@ describe('NewCloudHostDialog', () => {
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
-        variables: { input: { name: '云电脑 A', harnessTypes: [], specId: 'spec-8c' } },
+        variables: { input: { name: '云电脑 A', harnessKeys: [], specId: 'spec-8c' } },
       });
     });
   });
@@ -391,7 +399,7 @@ describe('NewCloudHostDialog', () => {
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
-          input: { name: '云电脑 A', harnessTypes: ['OPENCODE'], specId: 'spec-8c' },
+          input: { name: '云电脑 A', harnessKeys: ['opencode'], specId: 'spec-8c' },
         },
       });
     });
@@ -410,7 +418,7 @@ describe('NewCloudHostDialog', () => {
 
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
     fireEvent.click(screen.getByLabelText('OpenCode'));
-    fireEvent.click(screen.getByLabelText('CLAUDE_CODE'));
+    fireEvent.click(screen.getByLabelText('Claude Code'));
 
     expect(screen.getByText('不自动创建会话')).toBeInTheDocument();
   });
@@ -529,7 +537,7 @@ describe('NewCloudHostDialog', () => {
         variables: {
           input: {
             name: '云电脑 A',
-            harnessTypes: ['OPENCODE'],
+            harnessKeys: ['opencode'],
             specId: 'spec-8c',
             workloadIds: ['wl-docker'],
           },
@@ -548,7 +556,7 @@ describe('NewCloudHostDialog', () => {
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
         variables: {
-          input: { name: '云电脑 A', harnessTypes: ['OPENCODE'], specId: 'spec-8c' },
+          input: { name: '云电脑 A', harnessKeys: ['opencode'], specId: 'spec-8c' },
         },
       });
     });
@@ -676,7 +684,7 @@ describe('NewCloudHostDialog 规格选择与总价', () => {
 
     await waitFor(() => {
       expect(mockCreateCloudHost).toHaveBeenCalledWith({
-        variables: { input: { name: '云电脑 A', harnessTypes: [], specId: 'spec-2c' } },
+        variables: { input: { name: '云电脑 A', harnessKeys: [], specId: 'spec-2c' } },
       });
     });
   });
@@ -749,7 +757,7 @@ describe('NewCloudHostDialog Github 项目编排', () => {
         variables: {
           input: {
             name: '云电脑 A',
-            harnessTypes: ['OPENCODE'],
+            harnessKeys: ['opencode'],
             specId: 'spec-8c',
             githubAccountId: 'acc-1',
             createDefaultSession: false,
@@ -910,7 +918,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
         variables: {
           input: {
             name: '云电脑 A',
-            harnessTypes: [],
+            harnessKeys: [],
             specId: 'spec-8c',
             storageId: 'st-archived',
           },
@@ -939,7 +947,7 @@ describe('NewCloudHostDialog 云存储区块', () => {
         variables: {
           input: {
             name: '云电脑 A',
-            harnessTypes: [],
+            harnessKeys: [],
             specId: 'spec-8c',
             storageId: 'st-new',
           },
@@ -959,8 +967,8 @@ describe('NewCloudHostDialog 云存储区块', () => {
       expect(mockCreateCloudHost).toHaveBeenCalled();
     });
     const input = mockCreateCloudHost.mock.calls[0][0].variables.input;
-    expect(input).toEqual({ name: '云电脑 A', harnessTypes: [], specId: 'spec-8c' });
-    expect(Object.keys(input).sort()).toEqual(['harnessTypes', 'name', 'specId']);
+    expect(input).toEqual({ name: '云电脑 A', harnessKeys: [], specId: 'spec-8c' });
+    expect(Object.keys(input).sort()).toEqual(['harnessKeys', 'name', 'specId']);
   })
 
   it('云存储能力关闭时隐藏整个区块', () => {
@@ -969,5 +977,118 @@ describe('NewCloudHostDialog 云存储区块', () => {
 
     expect(screen.queryByLabelText('挂载云存储')).not.toBeInTheDocument();
     expect(screen.queryByText('云存储（可选）')).not.toBeInTheDocument();
+  })
+})
+
+describe('NewCloudHostDialog Harness 选项（harnessKeys）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    installQueryMocks();
+    mockCreatedHost();
+  })
+
+  it('T-NCH1: 使用 harnessOptions 的显示名/来源，提交 harnessKeys', async () => {
+    render(
+      <NewCloudHostDialog
+        {...defaultProps}
+        capabilities={{
+          enabled: true,
+          supportedHarnesses: ['opencode', 'my_agent'],
+          harnessOptions: [
+            { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
+            {
+              harnessKey: 'my_agent',
+              displayName: 'My Agent',
+              source: 'CUSTOM',
+              available: true,
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByLabelText('OpenCode')).toBeInTheDocument();
+    expect(screen.getByLabelText('My Agent')).toBeInTheDocument();
+    expect(screen.getByText('内置')).toBeInTheDocument();
+    expect(screen.getByText('自定义')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.click(screen.getByLabelText('My Agent'));
+    fireEvent.click(submitButton());
+
+    await waitFor(() => {
+      expect(mockCreateCloudHost).toHaveBeenCalledWith({
+        variables: {
+          input: { name: '云电脑 A', harnessKeys: ['my_agent'], specId: 'spec-8c' },
+        },
+      });
+    });
+  })
+
+  it('T-NCH2: 不可用 Harness 禁用选择；空列表给出提示', () => {
+    render(
+      <NewCloudHostDialog
+        {...defaultProps}
+        capabilities={{
+          enabled: true,
+          supportedHarnesses: [],
+          harnessOptions: [
+            {
+              harnessKey: 'my_agent',
+              displayName: 'My Agent',
+              source: 'CUSTOM',
+              available: false,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByLabelText('My Agent')).toBeDisabled();
+    expect(screen.getByText('不可用')).toBeInTheDocument();
+
+    render(
+      <NewCloudHostDialog
+        {...defaultProps}
+        capabilities={{ enabled: true, supportedHarnesses: [], harnessOptions: [] }}
+      />,
+    );
+    expect(screen.getAllByText('暂无可用的 Harness 工具')).toHaveLength(1);
+  })
+
+  it('T-NCH3: 服务端 harness is not available 映射为可理解提示', async () => {
+    mockCreateCloudHost.mockRejectedValueOnce(
+      new Error('harness is not available: my_agent'),
+    );
+
+    render(<NewCloudHostDialog {...defaultProps} />);
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.click(screen.getByLabelText('OpenCode'));
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '所选 Harness 不可用（可能未对当前租户开放），请刷新后重试',
+    );
+  })
+
+  it('T-NCH4: 旧服务端无 harnessOptions 时回退 supportedHarnesses + harnessTypes', async () => {
+    render(
+      <NewCloudHostDialog
+        {...defaultProps}
+        capabilities={{ enabled: true, supportedHarnesses: ['OPENCODE'] }}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
+    fireEvent.click(screen.getByLabelText('OpenCode'));
+    fireEvent.click(submitButton());
+
+    await waitFor(() => {
+      expect(mockCreateCloudHost).toHaveBeenCalledWith({
+        variables: {
+          input: { name: '云电脑 A', harnessTypes: ['OPENCODE'], specId: 'spec-8c' },
+        },
+      });
+    });
   })
 })

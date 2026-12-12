@@ -18,7 +18,10 @@ export interface CloudHostProjectSelection {
 
 export interface StartCloudHostProvisioningInput {
   name: string
-  harnessTypes: HarnessType[]
+  /** canonical Harness key 列表（小写 slug）；与 legacy harnessTypes 互斥 */
+  harnessKeys?: string[]
+  /** 历史字段：旧服务端无 harnessOptions 时的回退（uppercase enum） */
+  harnessTypes?: HarnessType[]
   /** 容器规格（必填；服务端校验对当前租户可见） */
   specId: string
   workloadIds?: string[]
@@ -66,11 +69,16 @@ export function useCloudHostProvisioning() {
   const start = useCallback(
     async (input: StartCloudHostProvisioningInput): Promise<CloudHostData> => {
       setState({ hostId: null, operationId: null, submitting: true, error: null })
+      const harnessFields = input.harnessKeys
+        ? { harnessKeys: input.harnessKeys }
+        : input.harnessTypes
+          ? { harnessTypes: input.harnessTypes }
+          : { harnessKeys: [] }
       const { data } = await createCloudHost({
         variables: {
           input: {
             name: input.name,
-            harnessTypes: input.harnessTypes,
+            ...harnessFields,
             specId: input.specId,
             ...(input.workloadIds && input.workloadIds.length > 0
               ? { workloadIds: input.workloadIds }
@@ -98,7 +106,8 @@ export function useCloudHostProvisioning() {
   const beginProjectSetup = useCallback(
     async (input: {
       controllerId: string
-      harnessTypes: HarnessType[]
+      /** canonical Harness key 列表（仅用于决定是否自动建会话） */
+      harnessKeys: string[]
       project: CloudHostProjectSelection
     }): Promise<string | null> => {
       const { data } = await setupGithubProject({
@@ -112,7 +121,7 @@ export function useCloudHostProvisioning() {
               ? { workloadIds: input.project.workloadIds }
               : {}),
             // 单 Harness 自动建项目会话；多 Harness 记 SKIPPED
-            createSession: input.harnessTypes.length === 1,
+            createSession: input.harnessKeys.length === 1,
           },
         },
       })
