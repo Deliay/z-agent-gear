@@ -80,6 +80,7 @@ interface SourceNodeLike {
   artifactTitles?: string[] | null;
   dependsOn?: string[] | null;
   requiresWorktree: boolean;
+  sortOrder?: number | null;
   linkUpstreamPullRequest?: boolean | null;
   reworkSessionBehavior?: WorkflowNodeSessionBehavior | null;
   reworkCompactOriginalContext?: boolean | null;
@@ -101,7 +102,8 @@ export function copyFromTemplate(template: TemplateLike, input: ConfigureWorkflo
   const configByKey = new Map(input.nodes.map((n) => [n.nodeKey, n.agentConfig ?? null]));
   const inputByKey = new Map(input.nodes.map((n) => [n.nodeKey, n]));
   return {
-    name: input.name,
+    // 统一名称归一（与实例改名/项目模板同口径：trim 后 1~64）
+    name: normalizeWorkflowName(input.name),
     controllerId: input.controllerId,
     sourceTemplateId: template._id?.toString(),
     sourceTemplateVersion: template.version,
@@ -110,13 +112,29 @@ export function copyFromTemplate(template: TemplateLike, input: ConfigureWorkflo
       return {
         nodeKey: node.nodeKey,
         type: node.type,
-        name: node.name,
-        description: node.description ?? null,
-        stage: node.stage,
-        prompts: node.prompts ? [...node.prompts] : null,
-        artifactTitles: node.artifactTitles ? [...node.artifactTitles] : null,
+        // 可编辑标量字段：input 显式提供时覆盖模板，缺省沿用模板（图结构 nodeKey/dependsOn 以模板为准）
+        name:
+          override?.name !== undefined
+            ? normalizeNodeNameForOverride(override.name, node.nodeKey)
+            : node.name,
+        description:
+          override?.description !== undefined ? override.description : (node.description ?? null),
+        stage: override?.stage !== undefined ? override.stage : node.stage,
+        prompts:
+          override?.prompts !== undefined
+            ? (override.prompts ? [...override.prompts] : null)
+            : (node.prompts ? [...node.prompts] : null),
+        artifactTitles:
+          override?.artifactTitles !== undefined
+            ? (override.artifactTitles ? [...override.artifactTitles] : null)
+            : (node.artifactTitles ? [...node.artifactTitles] : null),
         dependsOn: [...(node.dependsOn ?? [])],
-        requiresWorktree: node.requiresWorktree,
+        requiresWorktree: override?.requiresWorktree ?? node.requiresWorktree,
+        // 展示排序：input 优先，其次模板（保留 sortOrder，避免复制后顺序丢失）
+        sortOrder:
+          override?.sortOrder !== undefined
+            ? (override.sortOrder ?? undefined)
+            : (node.sortOrder ?? undefined),
         // 仅 HUMAN 可联动；input 同 nodeKey 覆盖模板值，缺省回落模板值
         linkUpstreamPullRequest:
           node.type === 'HUMAN'
@@ -193,6 +211,15 @@ function normalizeWorkflowName(raw: string): string {
   return name;
 }
 
+/** 节点名称归一（configure 覆盖入口与 updateNode 同口径：trim 后 1~64） */
+function normalizeNodeNameForOverride(raw: unknown, nodeKey: string): string {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || name.length > WORKFLOW_NAME_MAX_LENGTH) {
+    throw new Error(`invalid node name: ${nodeKey}`);
+  }
+  return name;
+}
+
 class ConfiguredWorkflowService {
   async listForUser(
     userId: string,
@@ -224,7 +251,13 @@ class ConfiguredWorkflowService {
   }
 
   /** 从模板复制生成已配置工作流（快照副本） */
-  async configure(userId: string, templateId: string, input: ConfigureWorkflowInput, meta?: ConfiguredWorkflowCreationMeta) {    const template = await WorkflowTemplate.findOne({
+  async configure(
+    userId: string,
+    templateId: string,
+    input: ConfigureWorkflowInput,
+    meta?: ConfiguredWorkflowCreationMeta,
+  ) {
+    const template = await WorkflowTemplate.findOne({
       _id: templateId,
       ...actorOrBuiltinFilter(userId),
     }).lean();
@@ -233,6 +266,9 @@ class ConfiguredWorkflowService {
     }
     const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
     const snapshot = copyFromTemplate(template, input);
+    // 完整图校验：覆盖入口会采纳 input 的 prompts/artifactTitles/name/requiresWorktree，
+    // 必须与 updateWorkflowNode/实例化同口径，禁止落库非法节点快照。
+    validateTemplateGraph(snapshot.nodes as never);
     // 校验模板节点图的 agentConfig 完整性 + capabilities
     validateAgentConfigs(snapshot.nodes as unknown as SourceNodeLike[], availableServerTypes);
     const workspaceFields = this.currentWorkspaceFields();

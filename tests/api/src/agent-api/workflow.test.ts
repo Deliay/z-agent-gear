@@ -187,8 +187,12 @@ const WORKFLOW_INSTANCE_QUERY = `
 `;
 
 const WORKFLOW_INSTANCES_QUERY = `
-  query WorkflowInstances($workspaceId: ID!, $archived: Boolean) {
-    workflowInstances(workspaceId: $workspaceId, archived: $archived) { id name lastNodeName lastNodeStatus archived }
+  query WorkflowInstances($workspaceId: ID!, $archived: Boolean, $first: Int, $after: String) {
+    workflowInstances(workspaceId: $workspaceId, archived: $archived, first: $first, after: $after) {
+      items { id name lastNodeName lastNodeStatus archived }
+      nextCursor
+      hasNextPage
+    }
   }
 `;
 
@@ -1074,7 +1078,7 @@ describe('Workflow Instance & MCP Tools (A9-A18)', () => {
     const q2 = await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, otherToken);
     const body2 = await q2.json();
     expect(body2.errors).toBeUndefined();
-    expect(body2.data.workflowInstances).toEqual([]);
+    expect(body2.data.workflowInstances.items).toEqual([]);
 
     const m1 = await gqlRequest(REJECT_NODE, { instanceId, nodeId: execNodeId, reason: '越权打回' }, otherToken);
     const mBody1 = await m1.json();
@@ -1840,7 +1844,7 @@ describe('Workflow Chain Reject & Instance Delete (A25-A29)', () => {
     // 详情/列表排除已删实例
     const detail = (await (await gqlRequest(WORKFLOW_INSTANCE_QUERY, { id: instanceId }, token)).json()).data.workflowInstance;
     expect(detail).toBeNull();
-    const list = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances;
+    const list = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances.items;
     expect(list.find((i: Record<string, any>) => i.id === instanceId)).toBeUndefined();
 
     // 流程下会话已被删除
@@ -1967,9 +1971,9 @@ describe('Workflow Chain Reject & Instance Delete (A25-A29)', () => {
     const execSess = await startPromise;
 
     // 归档前：活跃列表包含，归档列表不含
-    const activeList1 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances;
+    const activeList1 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances.items;
     expect(activeList1.find((i: Record<string, any>) => i.id === instanceId)).toBeDefined();
-    const archList1 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId, archived: true }, token)).json()).data.workflowInstances;
+    const archList1 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId, archived: true }, token)).json()).data.workflowInstances.items;
     expect(archList1.find((i: Record<string, any>) => i.id === instanceId)).toBeUndefined();
 
     // 归档
@@ -1979,9 +1983,9 @@ describe('Workflow Chain Reject & Instance Delete (A25-A29)', () => {
     expect(archiveBody.data.archiveWorkflowInstance).toBe(true);
 
     // 归档后：活跃列表排除，归档列表包含
-    const activeList2 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances;
+    const activeList2 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances.items;
     expect(activeList2.find((i: Record<string, any>) => i.id === instanceId)).toBeUndefined();
-    const archList2 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId, archived: true }, token)).json()).data.workflowInstances;
+    const archList2 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId, archived: true }, token)).json()).data.workflowInstances.items;
     const archived = archList2.find((i: Record<string, any>) => i.id === instanceId);
     expect(archived).toBeDefined();
     expect(archived.archived).toBe(true);
@@ -2001,7 +2005,7 @@ describe('Workflow Chain Reject & Instance Delete (A25-A29)', () => {
     expect(unarchiveBody.errors).toBeUndefined();
     expect(unarchiveBody.data.archiveWorkflowInstance).toBe(true);
 
-    const activeList3 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances;
+    const activeList3 = (await (await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)).json()).data.workflowInstances.items;
     const restored = activeList3.find((i: Record<string, any>) => i.id === instanceId);
     expect(restored).toBeDefined();
     expect(restored.archived).toBe(false);
@@ -3033,7 +3037,7 @@ describe('Workflow Optimization Features (A35-A44)', () => {
     // 验证无半成品实例（查询该名称的实例应为空）
     const listRes = await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token);
     const listBody = await listRes.json();
-    const instances = listBody.data.workflowInstances as { name: string }[];
+    const instances = listBody.data.workflowInstances.items as { name: string }[];
     const created = instances.find((i) => i.name.startsWith('wf-a45-实例'));
     expect(created).toBeUndefined();
   }, 30_000);
@@ -3486,7 +3490,7 @@ describe('Workflow Instance Rename (A51-A55)', () => {
     const listBody = await (
       await gqlRequest(WORKFLOW_INSTANCES_QUERY, { workspaceId }, token)
     ).json();
-    const listed = listBody.data.workflowInstances.find((row: Record<string, any>) => row.id === instanceId);
+    const listed = listBody.data.workflowInstances.items.find((row: Record<string, any>) => row.id === instanceId);
     expect(listed?.name).toBe('迭代后的实例名');
   });
 

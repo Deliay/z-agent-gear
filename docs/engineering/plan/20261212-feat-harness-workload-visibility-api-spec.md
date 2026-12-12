@@ -105,7 +105,7 @@ pnpm --dir tests/api test
 | F6 | 自定义 Harness `tenant_a_agent`（hidden + [A]） | 同上 + `visibleTenantIds: [tenantA]` | 命中名单 |
 | F7 | 隐藏标准负载 `hidden_std` | `adminCreateCloudWorkload({ workloadKind: STANDARD, visibility: HIDDEN, visibleTenantIds: [] , initScript:'echo ok'})` | 标准目录/安装 |
 | F8 | 公开标准负载 `public_std`（依赖 F7） | `dependsOnWorkloadIds: [hidden_std]`、`visibility: PUBLIC` | 隐式依赖 |
-| F9 | 存量云电脑 `legacy_host` | 直写 `cloudhosts`：`harnessTypes:['OPENCODE']`、无 `harnessKeys`；迁移 040 后断言回填 | 存量兼容 |
+| F9 | 存量云电脑 `legacy_host` | 直写 `cloudhosts`：`harnessTypes:['OPENCODE']`、无 `harnessKeys`；迁移 042 后断言回填 | 存量兼容 |
 | F10 | fake worker 容器 | `POST /internal/containers` 创建 `purpose=harness`，register 时上报 `2.30.0`；记录事件 | `harness:specs` |
 | F11 | 旧版本 worker | register 上报 `2.17.1` | `worker_unsupported`/回退 |
 
@@ -226,7 +226,7 @@ pnpm --dir tests/api test
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| REG1 | 存量云电脑回填 | F9 直写后执行迁移 040 逻辑（或启动后查询） | `harnessKeys=['opencode']`；`harnessTypes` 不变；会话仍可用 |
+| REG1 | 存量云电脑回填 | F9 直写后执行迁移 042 逻辑（或启动后查询） | `harnessKeys=['opencode']`；`harnessTypes` 不变；会话仍可用 |
 | REG2 | 存量工作负载 public | 直写无 `visibility` 的 row 后查询/创建 | 按 public 可见；可安装 |
 | REG3 | 内置 Harness 零回归 | 创建 `opencode`/`kimi_code`/`deepseek_harness` 云电脑并建会话 | 与上线前一致；Kimi 登录闸门仍触发 |
 | REG4 | 旧前端字段 | 仅用 `harnessTypes` 创建/查询 | 成功；`CloudHost.harnessTypes` 只返回内置 key；自定义 key 不出现在该字段 |
@@ -253,7 +253,7 @@ pnpm --dir tests/api test
      - `AGENT-MCP1~3` 的协议层 → `servers/agent-api/src/services/cloud-host-tools.test.ts`（与 GraphQL 共用 `cloudHostWorkloadService.list/createInstallOperation`，可见性过滤同源）。
      - `AGENT-WL5` 的真实 runtime 安装成功链路 → `servers/agent-api/src/services/cloud-host-workload-service.test.ts`（T-CHW3：startRuntimeWorkload→poll→SUCCEEDED→缓存失效）+ `servers/cloud-controller/src/services/workload-dispatcher.test.ts`（回执 $addToSet + harness:specs 回调）；tests/api T-AH-API2 覆盖已安装 SKIPPED 分支与 operation 终态。
      - `AGENT-CREATE7` 单 Harness 默认会话 → `servers/agent-api/src/services/cloud-host-service.test.ts`（ready 自动建默认会话，含自定义 key）。
-     - `REG1`（迁移回填）→ admin `026-cloud-workload-harness-registry.test.ts` 与 agent `040-cloud-host-harness-keys-backfill.test.ts`（迁移细节不入 HTTP 集成层，与 §1.2 一致）；`REG3` 内置 Harness 零回归由既有 cloud-host 套件覆盖；`REG4` 旧字段创建由 tests/api AGENT-CREATE6 覆盖；`REG5` 拒绝响应脱敏由 tests/api AGENT-WL4 覆盖。
+     - `REG1`（迁移回填）→ admin `026-cloud-workload-harness-registry.test.ts` 与 agent `042-cloud-host-harness-keys-backfill.test.ts`（迁移细节不入 HTTP 集成层，与 §1.2 一致）；`REG3` 内置 Harness 零回归由既有 cloud-host 套件覆盖；`REG4` 旧字段创建由 tests/api AGENT-CREATE6 覆盖；`REG5` 拒绝响应脱敏由 tests/api AGENT-WL4 覆盖。
      - `AGENT-CAP3`：GraphQL resolver 始终以当前用户个人租户兜底，故「无租户上下文」分支由 `workload-visibility.test.ts` 单测覆盖；HTTP 层可测分支为 `HARNESS_ENABLED=false`（`enabled=false` 且 `harnessOptions=[]`，由既有 tests/api cloud-host 的 disabled 套件覆盖）。
      - `ADMIN-HC3/ADMIN-HC4` → 既有 `tests/api/src/admin-api/harness-config.test.ts` T-HCA-API2（非法 key / 非法压缩指令 / 不存在 key）。
    - 其余 ID 必须在 `tests/api` 落地；缺服务/MONGODB_URI 时按既有 skip 约定保留并显式标注。

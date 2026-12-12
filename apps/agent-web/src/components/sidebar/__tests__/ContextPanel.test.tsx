@@ -153,6 +153,12 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
       error: undefined,
       refetch: vi.fn(),
     });
+    const archivedSessions = [makeSession({ id: 'sess-arch', title: '历史归档会话', archived: true })];
+    const archivedWorkflowConnection = {
+      items: [makeInstance({ id: 'wf-arch', name: '历史归档流程', archived: true })],
+      nextCursor: null,
+      hasNextPage: false,
+    };
     mockUseQuery.mockImplementation((_doc: unknown, options?: { skip?: boolean }) => {
       if (options?.skip) {
         return { data: undefined, loading: false, error: undefined, refetch: vi.fn() };
@@ -160,11 +166,12 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
       return {
         data: {
           cloudHostCapabilities: { enabled: true, supportedHarnesses: ['OPENCODE'] },
-          sessions: [makeSession({ id: 'sess-arch', title: '历史归档会话', archived: true })],
-          workflowInstances: [makeInstance({ id: 'wf-arch', name: '历史归档流程', archived: true })],
+          sessions: archivedSessions,
+          workflowInstances: archivedWorkflowConnection,
         },
         loading: false,
         error: undefined,
+        fetchMore: vi.fn(),
         refetch: vi.fn(),
       };
     });

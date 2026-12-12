@@ -168,6 +168,7 @@ function makeInstance(): WorkflowInstanceData {
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
     ],
     blackboard: [],

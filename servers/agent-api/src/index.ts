@@ -11,6 +11,7 @@ import { logger as rootLogger } from './observability/logger.js';
 import { httpContext } from './observability/http-context.js';
 import { typeDefs } from './graphql/schemas/index.js';
 import { resolvers } from './graphql/resolvers/index.js';
+import { createWorkflowInstanceLoaders } from './graphql/loaders/workflow-instance-loaders.js';
 import { authenticateUser, resolveWorkspaceAccess } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
 import { getRedisClient } from './middleware/redis.js';
@@ -68,7 +69,9 @@ import * as migration036SessionCheckpoints from './migrations/036-session-checkp
 import * as migration037PersonalAccessTokens from './migrations/037-personal-access-tokens.js';
 import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
 import * as migration039NotificationCollections from './migrations/039-notification-collections.js';
-import * as migration040CloudHostHarnessKeysBackfill from './migrations/040-cloud-host-harness-keys-backfill.js';
+import * as migration040AcpMessageUsageIndex from './migrations/040-acp-message-usage-index.js';
+import * as migration041WorkflowInstancePageIndexes from './migrations/041-workflow-instance-page-indexes.js';
+import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-cloud-host-harness-keys-backfill.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -135,6 +138,9 @@ const yoga = createYoga({
         tenantId: requestAuth.user?.tenantId ?? null,
         workspaceAccess: requestAuth.workspace ?? null,
         userAgent: request.headers.get('user-agent'),
+        loaders: requestAuth.user?.id
+          ? createWorkflowInstanceLoaders({ userId: requestAuth.user.id })
+          : undefined,
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
@@ -150,6 +156,7 @@ const yoga = createYoga({
       tenantId: currentUser.tenantId,
       workspaceAccess: workspace ?? null,
       userAgent: request.headers.get('user-agent'),
+      loaders: createWorkflowInstanceLoaders({ userId: currentUser.id }),
     };
   },
   graphiql: true,
@@ -272,7 +279,9 @@ async function start() {
       migration037PersonalAccessTokens,
       migration038SessionHandoff,
       migration039NotificationCollections,
-      migration040CloudHostHarnessKeysBackfill,
+      migration040AcpMessageUsageIndex,
+      migration041WorkflowInstancePageIndexes,
+      migration042CloudHostHarnessKeysBackfill,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 import { logger } from '../observability/logger.js';
 
-const log = logger.child({ component: 'migration/040-cloud-host-harness-keys-backfill' });
+const log = logger.child({ component: 'migration/042-cloud-host-harness-keys-backfill' });
 
-export const name = '040-cloud-host-harness-keys-backfill';
+export const name = '042-cloud-host-harness-keys-backfill';
 
 type Collection = ReturnType<typeof mongoose.connection.collection>;
 
@@ -15,7 +15,7 @@ export const HARNESS_TYPE_TO_KEY: Record<string, string> = {
 };
 
 /**
- * 040-cloud-host-harness-keys-backfill：回填 `cloudhosts.harnessKeys`（幂等、追加式）。
+ * 042-cloud-host-harness-keys-backfill：回填 `cloudhosts.harnessKeys`（幂等、追加式）。
  *
  * - 仅处理 `harnessKeys` 缺失/为空且 deprecated `harnessTypes` 非空的行；
  * - 由 uppercase `harnessTypes` 反推小写 key，去重保序；

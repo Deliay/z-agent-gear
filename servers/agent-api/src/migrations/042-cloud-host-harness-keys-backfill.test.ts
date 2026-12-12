@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import * as migration from './040-cloud-host-harness-keys-backfill.js';
+import * as migration from './042-cloud-host-harness-keys-backfill.js';
 
 let server: MongoMemoryServer;
 
@@ -36,9 +36,9 @@ async function seedHost(overrides: Record<string, unknown> = {}) {
   return String(_id);
 }
 
-describe('migration 040-cloud-host-harness-keys-backfill', () => {
+describe('migration 042-cloud-host-harness-keys-backfill', () => {
   it('exposes the migration name', () => {
-    expect(migration.name).toBe('040-cloud-host-harness-keys-backfill');
+    expect(migration.name).toBe('042-cloud-host-harness-keys-backfill');
   });
 
   it('由 uppercase harnessTypes 反推小写 harnessKeys（单/多/未知/空）', async () => {

@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import WorkflowsIndexPage from '../WorkflowsIndexPage'
-import type { WorkflowInstanceSummaryData } from '@/graphql/workflow'
+import type { GetWorkflowInstancesQuery, WorkflowInstanceSummaryData } from '@/graphql/workflow'
 
 const h = vi.hoisted(() => ({
   useHomeOverview: vi.fn(),
+  useQuery: vi.fn(),
+  fetchMore: vi.fn(),
+  refetchList: vi.fn(),
   navigate: vi.fn(),
+}))
+
+vi.mock('@apollo/client/react', () => ({
+  useQuery: () => h.useQuery(),
 }))
 
 vi.mock('react-router-dom', () => ({
@@ -55,12 +62,40 @@ function makeInstance(
   }
 }
 
+let currentListConnection: GetWorkflowInstancesQuery['workflowInstances'] | null = null
+
+function setupList(overrides: {
+  items?: WorkflowInstanceSummaryData[]
+  nextCursor?: string | null
+  hasNextPage?: boolean
+  loading?: boolean
+  error?: Error
+  data?: boolean
+} = {}) {
+  const hasData = overrides.data ?? true
+  currentListConnection = hasData
+    ? {
+        items: overrides.items ?? [],
+        nextCursor: overrides.nextCursor ?? null,
+        hasNextPage: overrides.hasNextPage ?? false,
+      }
+    : null
+  h.useQuery.mockImplementation(() => ({
+    data: currentListConnection ? { workflowInstances: currentListConnection } : undefined,
+    loading: overrides.loading ?? false,
+    error: overrides.error,
+    fetchMore: h.fetchMore,
+    refetch: h.refetchList,
+  }))
+}
+
 function setupHome(overrides: {
   workflowInstances?: WorkflowInstanceSummaryData[]
   controllers?: Array<{ id: string; name: string; status: string }>
   loading?: boolean
   error?: Error
   data?: boolean
+  list?: Parameters<typeof setupList>[0]
 }) {
   const refetch = vi.fn()
   const hasData = overrides.data ?? true
@@ -75,7 +110,14 @@ function setupHome(overrides: {
     error: overrides.error,
     refetch,
   })
-  return { refetch }
+  setupList({
+    items: overrides.workflowInstances ?? [],
+    data: hasData,
+    loading: overrides.loading ?? false,
+    error: overrides.error,
+    ...overrides.list,
+  })
+  return { refetch, refetchList: h.refetchList }
 }
 
 describe('WorkflowsIndexPage 在线控制器门禁与错误态（T-WFUX11）', () => {
@@ -197,6 +239,22 @@ describe('WorkflowsIndexPage 四档互斥筛选与卡片信息（T-WFUX11）', (
     expect(screen.getByText('已完成实例')).toBeInTheDocument()
   })
 
+  it('T-WCLP-LIST5 筛选只作用于已加载项，切换筛选不发起额外请求', () => {
+    setupHome({
+      workflowInstances: [
+        makeInstance({ id: 'wf-pending', name: '待审批实例', nodes: [{ id: 'n1', name: '人工评审', type: 'HUMAN', status: 'READY' }] }),
+        makeInstance({ id: 'wf-done', name: '已完成实例', lastNodeStatus: 'DONE' }),
+      ],
+      controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
+    })
+    render(<WorkflowsIndexPage />)
+
+    fireEvent.click(screen.getByRole('radio', { name: /待审批（人类节点待办）/ }))
+    expect(screen.getByText('待审批实例')).toBeInTheDocument()
+    expect(screen.queryByText('已完成实例')).not.toBeInTheDocument()
+    expect(h.fetchMore).not.toHaveBeenCalled()
+  })
+
   it('卡片展示不可用徽标与相对更新时间（title 为完整时间）', () => {
     setupHome({
       workflowInstances: [
@@ -214,5 +272,79 @@ describe('WorkflowsIndexPage 四档互斥筛选与卡片信息（T-WFUX11）', (
     expect(screen.getByTestId('workflow-index-unavailable')).toHaveTextContent('控制器离线')
     const relative = screen.getByText('5m')
     expect(relative).toHaveAttribute('title', expect.stringContaining('2026'))
+  })
+})
+
+describe('WorkflowsIndexPage 实例列表分页（T-WCLP-LIST1~4）', () => {
+  const firstPage = [
+    makeInstance({ id: 'wf-1', name: '实例一', createdAt: '2026-12-12T03:00:00Z', updatedAt: '2026-12-12T03:00:00Z' }),
+    makeInstance({ id: 'wf-2', name: '实例二', createdAt: '2026-12-12T02:00:00Z', updatedAt: '2026-12-12T02:00:00Z' }),
+  ]
+
+  beforeEach(() => {
+    setupHome({
+      controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
+      list: { items: firstPage, nextCursor: 'cursor-1', hasNextPage: true },
+    })
+  })
+
+  it('T-WCLP-LIST1 首屏只渲染第一页，存在更多时展示加载更多', () => {
+    render(<WorkflowsIndexPage />)
+    expect(screen.getByText('实例一')).toBeInTheDocument()
+    expect(screen.getByText('实例二')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '加载更多' })).toBeInTheDocument()
+  })
+
+  it('T-WCLP-LIST2 加载更多按 id 去重并保持服务端顺序', async () => {
+    h.fetchMore.mockImplementation(async () => {
+      // 模拟 Apollo 分页缓存 merge：保留首页并按 id 去重追加
+      const existing = currentListConnection!.items
+      const incoming = [firstPage[1], makeInstance({ id: 'wf-3', name: '实例三' })]
+      const seen = new Set(existing.map((item) => item.id))
+      const items = [...existing]
+      for (const item of incoming) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        items.push(item)
+      }
+      currentListConnection = { items, nextCursor: null, hasNextPage: false }
+      return { data: { workflowInstances: currentListConnection } }
+    })
+    render(<WorkflowsIndexPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+
+    await waitFor(() => expect(screen.getByText('实例三')).toBeInTheDocument())
+    expect(h.fetchMore).toHaveBeenCalledWith({
+      variables: { first: 20, after: 'cursor-1' },
+    })
+    expect(screen.getAllByText('实例二')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument()
+    const names = ['实例一', '实例二', '实例三'].map((name) => screen.getByText(name))
+    expect(names[0].compareDocumentPosition(names[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(names[1].compareDocumentPosition(names[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('T-WCLP-LIST3 hasNextPage=false 或 nextCursor=null 时隐藏入口', () => {
+    setupHome({
+      controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
+      list: { items: firstPage, nextCursor: null, hasNextPage: true },
+    })
+    render(<WorkflowsIndexPage />)
+    expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument()
+  })
+
+  it('T-WCLP-LIST4 加载更多失败保留已加载项并提供重试', async () => {
+    h.fetchMore.mockRejectedValue(new Error('boom'))
+    render(<WorkflowsIndexPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('workflows-load-more-error')).toHaveTextContent('加载更多失败'),
+    )
+    expect(screen.getByText('实例一')).toBeInTheDocument()
+    expect(screen.getByText('实例二')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试加载更多' })).toBeInTheDocument()
   })
 })

@@ -115,7 +115,12 @@ describe('useNodeSessionActivity', () => {
     expect(streamCalls.at(-1)?.sessionId).toBe('s1')
   })
 
-  it('T-UI4-NA7 节点非进行中/无会话时不建立连接，且保留已捕获状态', () => {
+  it('T-WCLP-HOOK1 已完成节点（active=false）不建立连接', () => {
+    renderHook(() => useNodeSessionActivity({ sessionId: 's1', active: false }))
+    expect(streamCalls.at(-1)?.sessionId).toBe('')
+  })
+
+  it('T-WCLP-HOOK2 运行结束 active→false 释放连接且保留已捕获用量', () => {
     const { result, rerender } = renderHook(
       ({ active }: { active: boolean }) =>
         useNodeSessionActivity({ sessionId: 's1', active }),
@@ -131,35 +136,32 @@ describe('useNodeSessionActivity', () => {
     rerender({ active: false })
     expect(streamCalls.at(-1)?.sessionId).toBe('')
     expect(result.current.tokenUsage).toBe(42)
+    expect(disconnectSpy).not.toHaveBeenCalled()
   })
 
-  it('T-UI4-NA8 已完成节点快照模式：短连拉 history 补 usage 后立即断开', () => {
+  it('T-WCLP-HOOK3 onHistory 不断连（运行中保持连接）', () => {
     const { result } = renderHook(() =>
-      useNodeSessionActivity({ sessionId: 's1', active: false, snapshot: true }),
+      useNodeSessionActivity({ sessionId: 's1', active: true }),
     )
-    expect(streamCalls.at(-1)?.sessionId).toBe('s1')
-
     act(() => {
       streamCalls.at(-1)?.onHistory?.([
         message({ sessionUpdate: 'usage_update', used: 99 }),
       ])
     })
     expect(result.current.tokenUsage).toBe(99)
-    expect(disconnectSpy).toHaveBeenCalledTimes(1)
-  })
-
-  it('T-UI4-NA8 非快照的非进行中节点不建连', () => {
-    renderHook(() => useNodeSessionActivity({ sessionId: 's1', active: false }))
-    expect(streamCalls.at(-1)?.sessionId).toBe('')
+    expect(disconnectSpy).not.toHaveBeenCalled()
+    expect(streamCalls.at(-1)?.sessionId).toBe('s1')
   })
 
   it('history 首帧回填最新活动与用量', () => {
-    renderHook(() => useNodeSessionActivity({ sessionId: 's1', active: true }))
+    const { result } = renderHook(() => useNodeSessionActivity({ sessionId: 's1', active: true }))
     act(() => {
       streamCalls.at(-1)?.onHistory?.([
         message({ sessionUpdate: 'usage_update', used: 7 }),
         message({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '完成' } }),
       ])
     })
+    expect(result.current.activity).toEqual({ kind: 'text', text: '完成' })
+    expect(result.current.tokenUsage).toBe(7)
   })
 })

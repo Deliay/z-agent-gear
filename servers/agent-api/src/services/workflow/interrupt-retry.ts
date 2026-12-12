@@ -325,8 +325,21 @@ export async function exhaustInterruptionRetry(args: {
         return;
       }
       const delay = REENTRANT_RETRY_BASE_MS * 2 ** attempt;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-      return exhaustInterruptionRetry({ ...args, attempt: attempt + 1 });
+      // setTimeout 会继承当前 ALS 的 held 视图，必须在锁释放后经 runOutsideTransitionLock
+      // 真正脱离上下文再执行（任务内部自行取锁）；否则 3 次重试都只会撞 re-entrant，
+      // 节点永远进不了 RETRY_FAILED。
+      const timer = setTimeout(() => {
+        void workflowEngine
+          .runOutsideTransitionLock(instanceId, () => exhaustInterruptionRetry({ ...args, attempt: attempt + 1 }))
+          .catch((retryErr: unknown) => {
+            logger.warn(
+              { event: 'retry-exhausted-deferred-failed', instanceId, nodeId, attempt: attempt + 1, err: retryErr },
+              'retryExhausted deferred retry failed',
+            );
+          });
+      }, delay);
+      timer.unref?.();
+      return;
     }
     logger.warn({ event: 'retry-exhausted-transition-failed', instanceId, nodeId, err }, 'retryExhausted transition failed');
     return;

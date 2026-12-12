@@ -6,10 +6,14 @@ import type { WorkflowGraphNodeData } from '../graph-layout'
 
 const mockActivity = vi.hoisted(() => ({
   value: { activity: null as null | { kind: 'thinking' | 'tool_call' | 'text'; text: string }, tokenUsage: null as number | null },
+  args: [] as Array<{ sessionId?: string | null; active: boolean; [key: string]: unknown }>,
 }))
 
 vi.mock('@/hooks/useNodeSessionActivity', () => ({
-  useNodeSessionActivity: () => mockActivity.value,
+  useNodeSessionActivity: (options: { sessionId?: string | null; active: boolean; [key: string]: unknown }) => {
+    mockActivity.args.push(options)
+    return mockActivity.value
+  },
 }))
 
 function prLink(id: string, withCheck = true) {
@@ -51,6 +55,7 @@ function data(overrides: Partial<WorkflowGraphNodeData> = {}): WorkflowGraphNode
     harness: 'OpenCode',
     model: 'gpt-4o',
     sessionId: 's1',
+    tokenUsage: null,
     reworkCount: 0,
     prLinks: [],
     hasCheckRun: false,
@@ -81,6 +86,7 @@ function renderCard(overrides: Partial<WorkflowGraphNodeData> = {}) {
 
 beforeEach(() => {
   mockActivity.value = { activity: null, tokenUsage: null }
+  mockActivity.args.length = 0
 })
 
 describe('三段式信息架构（T-GC-C01 / C02 / C03）', () => {
@@ -158,6 +164,39 @@ describe('三段式信息架构（T-GC-C01 / C02 / C03）', () => {
     renderCard({ status: 'FAILED' })
     expect(screen.getByTestId('node-status-badge-n1')).toHaveTextContent('失败')
     expect(screen.getByTestId('node-status-spine').className).toContain('bg-destructive')
+  })
+})
+
+describe('已完成节点 Token 摘要与连接策略（T-WCLP-CARD1/2/3）', () => {
+  it('T-WCLP-CARD1 DONE 优先展示详情 tokenUsage 摘要', () => {
+    mockActivity.value = { activity: null, tokenUsage: 3210 }
+    renderCard({ status: 'DONE', tokenUsage: 900 })
+    expect(screen.getByTestId('node-result-n1')).toHaveTextContent('900 tokens')
+  })
+
+  it('T-WCLP-CARD1 摘要缺失时回退已捕获用量', () => {
+    mockActivity.value = { activity: null, tokenUsage: 3210 }
+    renderCard({ status: 'DONE', tokenUsage: null })
+    expect(screen.getByTestId('node-result-n1')).toHaveTextContent('3210 tokens')
+  })
+
+  it('T-WCLP-CARD2 无摘要无捕获值不渲染 0 tokens，回退开始时间', () => {
+    mockActivity.value = { activity: null, tokenUsage: null }
+    renderCard({ status: 'DONE', tokenUsage: null, startedAt: '2026-11-30T10:00:00Z' })
+    const right = screen.getByTestId('node-result-n1')
+    expect(right).not.toHaveTextContent('0 tokens')
+    expect(right).toHaveAttribute('title', '开始时间')
+  })
+
+  it('T-WCLP-CARD3 DONE 不传 snapshot 且 active=false（不建连）', () => {
+    renderCard({ status: 'DONE' })
+    expect(mockActivity.args.at(-1)).toEqual({ sessionId: 's1', active: false })
+    expect(mockActivity.args.at(-1)).not.toHaveProperty('snapshot')
+  })
+
+  it('T-WCLP-CARD3 运行中节点 active=true', () => {
+    renderCard({ status: 'RUNNING' })
+    expect(mockActivity.args.at(-1)).toEqual({ sessionId: 's1', active: true })
   })
 })
 

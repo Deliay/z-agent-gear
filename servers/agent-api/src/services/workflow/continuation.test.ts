@@ -46,6 +46,7 @@ vi.mock('./instance.js', () => ({
 vi.mock('./engine.js', () => ({
   workflowEngine: {
     transition: vi.fn(),
+    withInstanceLock: vi.fn(),
   },
 }));
 
@@ -59,6 +60,13 @@ import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-workt
 import { invalidateWorkflowInstanceCache } from './instance.js';
 import { workflowEngine } from './engine.js';
 import { CONTINUATION_MESSAGES, continueWorkflowInstance } from './continuation.js';
+
+vi.mocked(workflowEngine.withInstanceLock).mockImplementation((async (
+  id: string,
+  task: (ctx: { transition: (nodeId: string, event: string, payload?: unknown) => Promise<unknown> }) => Promise<unknown>,
+) => task({
+  transition: (nodeId, event, payload) => workflowEngine.transition(id, nodeId, event as never, payload as never),
+})) as never);
 
 interface NodeLike {
   nodeId: string;
@@ -431,6 +439,21 @@ describe('continueWorkflowInstance', () => {
       modelId: null,
       initNewWorktree: false,
     });
+  });
+
+  it('T-CONT11 换绑同时清空中断重试调度字段（避免接续后 RECONNECTING 悬挂）', async () => {
+    await continueWorkflowInstance('user-1', 'inst-1', mappingOf({ createWorkflowWorktree: false }));
+
+    const set = lastSet();
+    expect(set).toMatchObject({
+      'nodes.$[u].sessionId': null,
+      'nodes.$[u].retryPhase': null,
+      'nodes.$[u].nextRetryAt': null,
+      'nodes.$[u].retryDeadlineAt': null,
+      'nodes.$[u].retryTrigger': null,
+    });
+    const [, , options] = vi.mocked(WorkflowInstance.updateOne).mock.calls.at(-1)!;
+    expect((options as { arrayFilters: unknown[] }).arrayFilters).toContainEqual({ 'u.status': { $ne: 'DONE' } });
   });
 
   /** 读取最近一次整组写入的 agentConfig（测试辅助） */

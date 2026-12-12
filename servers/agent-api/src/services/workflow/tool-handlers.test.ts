@@ -9,6 +9,7 @@ vi.mock('../../models/workflow-instance.js', () => ({
 vi.mock('./engine.js', () => ({
   workflowEngine: {
     transition: vi.fn(),
+    withInstanceLock: vi.fn(),
   },
 }));
 
@@ -41,6 +42,11 @@ import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { syncNodeStatus } from './pr-check-run-sync.js';
 import { workflowInstanceService } from './instance.js';
+
+vi.mocked(workflowEngine.withInstanceLock).mockImplementation((async (
+  _id: string,
+  task: (ctx: { transition: typeof workflowEngine.transition }) => Promise<unknown>,
+) => task({ transition: workflowEngine.transition })) as never);
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -159,6 +165,13 @@ describe('workflow tool-handlers', () => {
         callWorkflowTool({ ...SCOPE, nodeId: 'ghost' }, 'getCurrentNodeId', {}),
       ).rejects.toSatisfy(expectToolError('NODE_NOT_FOUND'));
     });
+
+    it('实例已软删除时统一拒绝（不泄露存在性）', async () => {
+      loadInstance(makeInstance({ deletedAt: new Date() }));
+      await expect(callWorkflowTool(SCOPE, 'getCurrentNodeId', {})).rejects.toSatisfy(
+        expectToolError('NOT_FOUND'),
+      );
+    });
   });
 
   describe('信息获取类', () => {
@@ -231,11 +244,13 @@ describe('workflow tool-handlers', () => {
       );
     });
 
-    it('removeBlackboardKey 移除后黑板无、垃圾桶有', async () => {
+    it('removeBlackboardKey 移除后黑板无、垃圾桶有（实例锁内重新读取后写入）', async () => {
       const instance = loadInstance();
       await expect(
         callWorkflowTool(SCOPE, 'removeBlackboardKey', { key: 'n1-产品需求-产物-输入' }),
       ).resolves.toEqual({ removed: true, key: 'n1-产品需求-产物-输入' });
+      expect(workflowEngine.withInstanceLock).toHaveBeenCalledWith('inst-1', expect.any(Function));
+      expect(WorkflowInstance.findById).toHaveBeenCalledTimes(2);
       expect(instance.blackboard.has('n1-产品需求-产物-输入')).toBe(false);
       expect(instance.blackboardTrash.get('n1-产品需求-产物-输入')).toBe('做一个工作流功能');
     });

@@ -39,7 +39,7 @@ type: Permanent
 |---|---|
 | contract | `admin-cloud-workload.graphql`、`admin-harness.graphql`、`cloud-host.graphql`、`agent-session.graphql`、`cloud-controller-websocket.md`、`agent-session-websocket.md`（口径注记） |
 | admin-api | Harness 工作负载 CRUD 校验、可见性、内置保护、Harness 配置动态列表、定义变更刷新、迁移 026 |
-| agent-api | 可见性过滤与全部入口、`harnessKeys`、能力列表、创建计划装配、安装校验、MCP 同口径、会话/接力放宽、注册表刷新转发、迁移 040 |
+| agent-api | 可见性过滤与全部入口、`harnessKeys`、能力列表、创建计划装配、安装校验、MCP 同口径、会话/接力放宽、注册表刷新转发、迁移 042 |
 | controller-api | `sessions` 模型 `acpServerType` 去枚举（与 agent-api 共享集合，必须同步） |
 | cloud-controller | 内部容器载荷 `harnessSpecs` 校验/注入、`harness:specs` 下发与 ack、刷新端点、容器 `harnessTypes` 语义放宽、版本门禁 |
 | agent-controller | 动态 ACP 注册表（env 引导 + 事件全量替换）、探测 5s 超时、spawn 回退、版本号提升 |
@@ -65,7 +65,7 @@ type: Permanent
 flowchart TD
     P0["Phase 0 契约先行<br/>5 份契约 + 双写守卫先红"]
     P1["Phase 1 admin-api 注册表与可见性<br/>模型/校验/DTO/配置/刷新 + 迁移 026"]
-    P2["Phase 2 agent-api 读取与可见性<br/>visibleFilter / harnessKeys / capabilities / 会话放宽 + 迁移 040"]
+    P2["Phase 2 agent-api 读取与可见性<br/>visibleFilter / harnessKeys / capabilities / 会话放宽 + 迁移 042"]
     P3["Phase 3 controller-api 会话模型同步<br/>acpServerType 去枚举"]
     P4["Phase 4 cloud-controller 规格通道<br/>harnessSpecs 校验 / env / register 下发 / dispatcher 补装触发 / refresh"]
     P5["Phase 5 agent-gear 动态注册表<br/>env 解析 / 事件替换 / 动态探测 spawn"]
@@ -91,7 +91,7 @@ flowchart TD
 |---|---|---|
 | P0 契约 | 必须最先 | `contracts/*` 是 admin/agent 手写 schema、codegen、内部协议与测试断言的唯一输入；先红 `T-CONTRACT-*` |
 | P1 admin-api | 与 P2/P4 并行 | 注册表写入方；迁移 026 必须早于 P2 读 `harnessKey`（读取侧仍做 legacy 回退，降低滚动窗口风险） |
-| P2 agent-api | 依赖 P0，读路径可先按 fixture | 可见性/能力/创建是前台唯一裁决面；`harnessKeys` 迁移 040 只依赖历史 `cloudhosts.harnessTypes` |
+| P2 agent-api | 依赖 P0，读路径可先按 fixture | 可见性/能力/创建是前台唯一裁决面；`harnessKeys` 迁移 042 只依赖历史 `cloudhosts.harnessTypes` |
 | P3 controller-api | 依赖 P0 | 与 agent-api 共享 `sessions` 集合；模型枚举不同步会让自定义 Harness 会话被 controller-api 写入拒绝 |
 | P4 cloud-controller | 依赖 P0/P1 | 运行规格装配读 `cloudworkloads` 只读镜像；`harnessTypes` 格式校验替换静态白名单 |
 | P5 agent-gear | 依赖 P0/P4 | 事件名、payload、ack 与版本门禁由契约锁定；worker 包版本需先提升再出镜像 |
@@ -161,8 +161,8 @@ flowchart TD
 | `servers/agent-api/src/services/cloud-controller-client.ts` | 修改 | `StartHarnessInput` 增加 `harnessSpecs`；新增 `refreshHarnessSpecs({harnessKey?})` 调 `POST /internal/harness-specs/refresh`，返回 `{delivered, skipped}`；超时/网络错误转 `CloudControllerUnavailableError`。 | 提案 §3.6 |
 | `servers/agent-api/src/routes/internal-harness-registry.ts` | 新增 | `POST /refresh`：Bearer `INTERNAL_API_TOKEN` 常量时间比较；body `{harnessKey}` 格式校验；转调 `cloudControllerClient.refreshHarnessSpecs`；返回 `{delivered, skipped}`；错误体 `{error:'UNAUTHORIZED'|'INVALID_HARNESS_KEY'|'CONTROL_PLANE_UNAVAILABLE'}`。 | 提案 §3.6(3) |
 | `servers/agent-api/src/index.ts` | 修改 | 挂载 `/internal/harness-registry`；注册 `migration040CloudHostHarnessKeysBackfill`。 | 路由/迁移 |
-| `servers/agent-api/src/migrations/040-cloud-host-harness-keys-backfill.ts` | 新增 | 见 §6.2：`harnessKeys` 为空时由 deprecated `harnessTypes`（uppercase）反推小写 key；幂等；不修改 `harnessTypes`；结构化日志。 | 提案 §4.1 |
-| `servers/agent-api/src/migrations/040-cloud-host-harness-keys-backfill.test.ts` | 新增 | 迁移单测：单/多/未知/空 `harnessTypes`、已有 `harnessKeys` 不覆盖、重复执行稳定、`deletedAt` 行同样回填。 | TDD |
+| `servers/agent-api/src/migrations/042-cloud-host-harness-keys-backfill.ts` | 新增 | 见 §6.2：`harnessKeys` 为空时由 deprecated `harnessTypes`（uppercase）反推小写 key；幂等；不修改 `harnessTypes`；结构化日志。 | 提案 §4.1 |
+| `servers/agent-api/src/migrations/042-cloud-host-harness-keys-backfill.test.ts` | 新增 | 迁移单测：单/多/未知/空 `harnessTypes`、已有 `harnessKeys` 不覆盖、重复执行稳定、`deletedAt` 行同样回填。 | TDD |
 
 #### 3.2.3 controller-api（会话模型同步，零业务改动）
 
@@ -320,7 +320,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     A["admin-api 启动<br/>migration 026-cloud-workload-harness-registry"] --> B["cloud-controller 发布<br/>无迁移"]
-    B --> C["agent-api 启动<br/>migration 040-cloud-host-harness-keys-backfill"]
+    B --> C["agent-api 启动<br/>migration 042-cloud-host-harness-keys-backfill"]
     C --> D["agent-gear 2.30.0 镜像"]
     D --> E["admin-web / agent-web"]
 ```
@@ -328,7 +328,7 @@ flowchart LR
 | 顺序 | 迁移 | 所在服务 | 内容 | 幂等/回滚 |
 |---|---|---|---|---|
 | 1 | `026-cloud-workload-harness-registry` | admin-api | ① 为内置 3 行（`presetKey=harness-opencode` / `harness-kimi-code` / `harness-deepseek-harness`）`$set` 补齐 `harnessKey`/`displayName`/`acpCommand`/`acpArgs`/`probeCommand`，`$setOnInsert` 语义保证不覆盖运营已改的脚本/显示名；② 存量行 `visibility` 缺失 → `public`，`visibleTenantIds` 缺失 → `[]`；③ 创建 `uniq_cloud_workload_harness_key`（partial `{harnessKey:{$type:'string'}}`）与 `cloud_workload_visibility`；④ `harnessconfigs`：删除旧 `uniq_harness_config_type`，为每行写 `harnessKey`（大写 value 映射小写；内置映射表单一来源），保留/回填 `harnessType` 冗余，创建 `uniq_harness_config_key`；⑤ 结构化日志 `component: 'migration/026-cloud-workload-harness-registry'` 记录 updated/modified/matched 计数。 | 可重入；追加式；失败仅记录，下次启动重试（runner 口径） |
-| 2 | `040-cloud-host-harness-keys-backfill` | agent-api | 对 `cloudhosts`：`harnessKeys` 缺失/空且 `harnessTypes` 非空时，按内置映射（`OPENCODE→opencode`、`KIMI_CODE→kimi_code`、`DEEPSEEK_HARNESS→deepseek_harness`）写入去重 key；已有非空 `harnessKeys` 不覆盖；`deletedAt` 行同样处理；结构化日志 `component: 'migration/040-cloud-host-harness-keys-backfill'`。 | 可重入；不改 `harnessTypes`，旧读取方仍可用 |
+| 2 | `042-cloud-host-harness-keys-backfill` | agent-api | 对 `cloudhosts`：`harnessKeys` 缺失/空且 `harnessTypes` 非空时，按内置映射（`OPENCODE→opencode`、`KIMI_CODE→kimi_code`、`DEEPSEEK_HARNESS→deepseek_harness`）写入去重 key；已有非空 `harnessKeys` 不覆盖；`deletedAt` 行同样处理；结构化日志 `component: 'migration/042-cloud-host-harness-keys-backfill'`。 | 可重入；不改 `harnessTypes`，旧读取方仍可用 |
 | — | 无迁移 | cloud-controller / controller-api | 仅模型/校验放宽；`sessions` 存量值已符合 key 正则；`cloudcontainers.harnessTypes` 已是小写 slug。 | — |
 
 **执行注意**：
@@ -346,7 +346,7 @@ flowchart LR
 | 1 | 合并 PR | 主 PR #788 追加本计划、API spec 与后续实现提交；评审通过后合入 `main` | PR checks 全绿；领域模型文档在 diff 中 |
 | 2 | admin-api | 发布新镜像（含迁移 026）；观察启动日志 `migration completed` | `cloudworkloads` 内置 3 行有 `harnessKey`；存量 `visibility=public`；`harnessconfigs` 新索引存在 |
 | 3 | cloud-controller | 发布新镜像（无迁移） | `/internal/containers` 接受 `harnessSpecs`；旧 agent-api 请求（无 specs）仍 200 |
-| 4 | agent-api | 发布新镜像（含迁移 040） | `cloudhosts.harnessKeys` 回填；`cloudHostCapabilities.harnessOptions` 返回可见 Harness |
+| 4 | agent-api | 发布新镜像（含迁移 042） | `cloudhosts.harnessKeys` 回填；`cloudHostCapabilities.harnessOptions` 返回可见 Harness |
 | 5 | agent-gear / worker | 构建并发布 `2.30.0` 镜像；更新默认 worker 镜像与文档 | 新容器 register 后收到 `harness:specs` 并 ack；含自定义 Harness 的云电脑要求 2.30.0；旧 worker 仅内置 Harness 可用 |
 | 6 | admin-web | 发布前端 | 工作负载表单/列表、Harness 配置页动态；`graphql:check` + build 通过 |
 | 7 | agent-web | 发布前端 | 创建云电脑 Harness 多选显示名称/来源；设置-工作负载展示；`graphql:check` + build 通过 |
@@ -358,7 +358,7 @@ flowchart LR
 |---|---|---|---|
 | 前端 | admin-web / agent-web 回退上一版本 | 无 | 新字段为追加；旧前端不发送新字段 |
 | agent-gear | worker 镜像回退 2.17.1/2.20.x | 自定义 Harness 不可用（内置不受影响） | 旧 worker 忽略 `harness:specs`；新容器仍带引导 env 但旧代码忽略 |
-| agent-api | 回退上一版本 + 反向迁移 040（可选：`$unset harnessKeys` 或保留） | 保留 `harnessKeys` 无副作用 | 旧 agent-api 读 `harnessTypes`；因 D6 双写内置投影，存量内置 Harness 仍可识别；自定义 Harness 在回滚期不可用 |
+| agent-api | 回退上一版本 + 反向迁移 042（可选：`$unset harnessKeys` 或保留） | 保留 `harnessKeys` 无副作用 | 旧 agent-api 读 `harnessTypes`；因 D6 双写内置投影，存量内置 Harness 仍可识别；自定义 Harness 在回滚期不可用 |
 | cloud-controller | 回退上一版本 | 无 | 新 agent-api 若继续发送 `harnessSpecs`，旧 CC 忽略未知字段（需确认解析为白名单式；如不兼容，先回退 agent-api） |
 | admin-api | 回退上一版本 | 追加字段保留；旧代码忽略 | `harnessconfigs` 因 D5 保留 `harnessType` 冗余列，旧代码可读内置 3 行；自定义行回退默认 `/compact` |
 | 数据 | 无需删列/删索引 | 无破坏性 | 禁止在回滚脚本中删除 `harnessKey/harnessKeys/visibility` |
@@ -427,7 +427,7 @@ flowchart LR
 | D1 | `harnessKey` 为唯一 canonical；`cloudworkloads.harnessType` 与契约字段保留 **deprecated**，新写入不依赖它；内置投影只读 | 兼容旧客户端/旧代码与回滚；避免大爆炸删除 |
 | D2 | 内置 3 行回填值：`opencode` → `acpCommand='opencode'`, `acpArgs=['acp']`, `probeCommand='opencode -v'`；`kimi_code` → `kimi`, `['acp']`, `kimi --version`；`deepseek_harness` → `dsh`, `['--profile','acp']`, `dsh --version` | 与 agent-gear 现网 `AcpDetector`/`getSpawnerConfig` 逐字一致，保证零回归 |
 | D3 | 保留字集合 = 内置 3 + 检测器已占用 `github_copilot`/`claude_code`/`gemini_cli`/`codex`/`mimo_code`；大小写不敏感 | 防止自定义 key 抢占内置探测/spawn 分支 |
-| D4 | 迁移编号：admin-api `026-cloud-workload-harness-registry`，agent-api `040-cloud-host-harness-keys-backfill` | 现网最大编号分别为 025/039；一个迁移承载本特性所有 DB 变更，降低执行顺序复杂度 |
+| D4 | 迁移编号：admin-api `026-cloud-workload-harness-registry`，agent-api `042-cloud-host-harness-keys-backfill` | 合并 main 后 agent-api 已占用 040/041；本特性使用 042（admin-api 026），一个迁移承载本特性所有 DB 变更，降低执行顺序复杂度 |
 | D5 | `harnessconfigs` 迁移保留 `harnessType` 冗余列并双写内置三值 | 回滚旧 admin-api 仍能读内置配置；新代码只按 `harnessKey` 查询 |
 | D6 | `cloudhosts` 新写入同时写 `harnessKeys`（全量）与 `harnessTypes`（仅内置大写投影） | 回滚旧 agent-api 仍能识别内置 Harness；GraphQL deprecated 字段也天然可投影；与提案「不再写入」相比更保守，作为计划期裁决记录 |
 | D7 | `sessions` 两份模型（agent-api + controller-api）同版本去 enum | 技术方案只列 agent-api；controller-api 也写同一集合，漏改会让自定义 key 会话写入失败（F10） |
