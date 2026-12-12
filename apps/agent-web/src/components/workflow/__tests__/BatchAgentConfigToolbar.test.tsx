@@ -88,7 +88,7 @@ describe('BatchAgentConfigToolbar（T-WFBAT1~4）', () => {
     renderToolbar()
     await selectHarness('opencode')
     fireEvent.click(screen.getByRole('switch', { name: '仅填充未配置的 AI 节点' }))
-    fireEvent.click(screen.getByRole('button', { name: '应用到全部 AI 节点' }))
+    fireEvent.click(screen.getByRole('button', { name: '应用到未配置的 AI 节点' }))
 
     expect(mockOnApply).toHaveBeenCalledWith(
       { acpServerType: 'opencode', modeId: '', modelId: '' },

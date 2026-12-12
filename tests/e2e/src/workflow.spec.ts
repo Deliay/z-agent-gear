@@ -1189,7 +1189,7 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('节点 1 名称').fill('需求输入');
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     await dialog.getByRole('button', { name: '添加节点' }).click();
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 新增节点默认展开，无需再点「展开节点 2」
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -1222,6 +1222,8 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('工作流名称').fill(`E2E配置${Date.now().toString(36)}`);
     await dialog.locator('[data-slot="select-trigger"][aria-label="控制器"]').click();
     await page.getByRole('option', { name: hostname }).click();
+    // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+    await dialog.getByRole('button', { name: '全部展开' }).click();
     await dialog.locator('[data-slot="select-trigger"][aria-label="AI执行 Harness 工具"]').click();
     await page.getByRole('option', { name: 'opencode', exact: true }).click();
     const configuredName = await dialog.getByLabel('工作流名称').inputValue();
@@ -1412,6 +1414,9 @@ test.describe('Workflow E2E', () => {
     await page.getByRole('option', { name: /开发工作流/ }).first().click();
     await dialog.locator('[data-slot="select-trigger"][aria-label="控制器"]').click();
     await page.getByRole('option', { name: hostname }).click();
+
+    // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+    await dialog.getByRole('button', { name: '全部展开' }).click();
 
     // 选择首个 AI 节点的 Harness 工具 → 触发空实例探测
     await dialog.locator('[data-slot="select-trigger"][aria-label*="Harness 工具"]').first().click();
@@ -1672,6 +1677,8 @@ test.describe('Workflow E2E', () => {
     // 步骤 2：实例化前配置界面 —— 模板 AI 节点缺 Agent 配置，需补齐 Harness 工具
     await expect(dialog.getByText('实例化前配置')).toBeVisible();
     await expect(dialog.getByText(/来源：模板/)).toBeVisible();
+    // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+    await dialog.getByRole('button', { name: '全部展开' }).click();
     await dialog.locator('[data-slot="select-trigger"][aria-label="AI执行 Harness 工具"]').click();
     // Base UI Select 的 popup keepMounted：关闭后残留隐藏 option 节点，
     // 同名定位须限定当前打开的 popup（[data-open]），否则 click 可能命中残留节点超时（N-21）
@@ -1729,7 +1736,7 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     // 添加 AI 节点并补全配置
     await dialog.getByRole('button', { name: '添加节点' }).click();
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 新增节点默认展开，无需再点「展开节点 2」
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -2231,8 +2238,7 @@ test.describe('Workflow E2E', () => {
     await dialog.getByLabel('节点 1 阶段').fill('需求');
     await dialog.getByRole('button', { name: '折叠节点 1' }).click();
 
-    // 节点 2：展开并填写 nodeKey + 名称 + 阶段 + 提示词（AI 节点必填）+ 上游依赖
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 节点 2：新增节点默认展开，填写 nodeKey + 名称 + 阶段 + 提示词（AI 节点必填）+ 上游依赖
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
     await dialog.getByLabel('节点 2 阶段').fill('开发');
@@ -2242,14 +2248,14 @@ test.describe('Workflow E2E', () => {
     if (await depCheckbox.isVisible({ timeout: 1000 }).catch(() => false)) {
       await depCheckbox.check();
     }
-    await dialog.getByRole('button', { name: '折叠节点 2' }).click();
 
-    // 选择 AI 节点的 Harness 工具（AI 节点必须选择才能确认）
-    const harnessCombobox = dialog.getByRole('combobox', { name: /Harness 工具/ });
+    // 选择 AI 节点的 Harness 工具（AI 节点必须选择才能确认；Agent 配置位于展开体内）
+    const harnessCombobox = dialog.getByRole('combobox', { name: 'AI执行 Harness 工具', exact: true });
     await harnessCombobox.click();
     const opencodeOption = page.getByRole('option', { name: /opencode/i });
     await expect(opencodeOption).toBeVisible({ timeout: 3000 });
     await opencodeOption.click();
+    await dialog.getByRole('button', { name: '折叠节点 2' }).click();
 
     // 记录节点顺序（填写完节点名后，流程预览区 badge 应已更新）
     await expect.poll(() => nodeCards.count(), { timeout: 5000 }).toBeGreaterThanOrEqual(2);

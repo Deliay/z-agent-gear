@@ -421,3 +421,26 @@ describe('summarizeNodes 摘要（T-WFN4~5）', () => {
     expect(agentConfigSummary(configured)).toBe('opencode · code · gpt-5')
   })
 })
+
+describe('summarizeNodes 能力清单空态（T-WFN4b）', () => {
+  it('能力清单已返回但为空时给出阻断原因；加载中不误报', () => {
+    const nodes = [humanNode()]
+    expect(
+      summarizeNodes(nodes, {
+        name: '实例',
+        hasWorkspace: true,
+        availableServerTypes: [],
+        capabilitiesLoaded: true,
+      }).blockedReason,
+    ).toBe('当前控制器暂无可用 Harness')
+
+    expect(
+      summarizeNodes(nodes, {
+        name: '实例',
+        hasWorkspace: true,
+        availableServerTypes: [],
+        capabilitiesLoaded: false,
+      }).blockedReason,
+    ).toBeNull()
+  })
+})

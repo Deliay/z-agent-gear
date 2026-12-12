@@ -421,7 +421,7 @@ describe('ContinueWorkflowDialog 三元组映射（T-WFCO1~6）', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: '仅填充未配置的 AI 节点' }))
     await selectBatchHarness('opencode')
-    fireEvent.click(screen.getByRole('button', { name: '应用到全部 AI 节点' }))
+    fireEvent.click(screen.getByRole('button', { name: '应用到未配置的 AI 节点' }))
 
     fireEvent.click(screen.getByRole('button', { name: '确认接续' }))
     await waitFor(() => expect(mockContinueWorkflowInstance).toHaveBeenCalledTimes(1))

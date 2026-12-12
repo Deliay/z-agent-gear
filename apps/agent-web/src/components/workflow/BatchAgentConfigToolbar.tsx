@@ -150,7 +150,7 @@ export default function BatchAgentConfigToolbar({
           onClick={handleApply}
           disabled={!canApply}
         >
-          应用到全部 AI 节点
+          {onlyUnconfigured ? '应用到未配置的 AI 节点' : '应用到全部 AI 节点'}
         </Button>
       </div>
       {targetCount === 0 && (

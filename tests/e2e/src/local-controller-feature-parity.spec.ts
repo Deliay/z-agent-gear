@@ -141,6 +141,9 @@ test.describe('本地控制器能力开放', () => {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByLabel('工作流名称')).toHaveValue('本地项目流程');
 
+      // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+      await dialog.getByRole('button', { name: '全部展开' }).click();
+
       await dialog.getByLabel('技术方案 Harness 工具').click();
       await page.getByRole('option', { name: 'opencode', exact: true }).click();
       await dialog.getByRole('button', { name: '保存' }).click();

@@ -210,7 +210,7 @@ test.describe('工作流节点会话行为', () => {
 
     // 节点 2：AI
     await dialog.getByRole('button', { name: '添加节点' }).click();
-    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    // 新增节点默认展开，无需再点「展开节点 2」
     await dialog.getByRole('button', { name: 'AI', exact: true }).last().click();
     await dialog.getByLabel('节点 2 标识').fill('exec');
     await dialog.getByLabel('节点 2 名称').fill('AI执行');
@@ -243,7 +243,9 @@ test.describe('工作流节点会话行为', () => {
     await createdCard.getByRole('button', { name: '查看' }).click();
     const viewDialog = page.getByRole('dialog');
     await expect(viewDialog.getByText('查看工作流模板')).toBeVisible();
-    // 只读查看：会话行为区仍渲染（折叠不影响该区），值回显一致
+    // 只读查看默认折叠：先全部展开，会话行为区随展开体渲染
+    await viewDialog.getByRole('button', { name: '全部展开' }).click();
+    // 只读查看：会话行为区在展开后渲染，值回显一致
     await expect(viewDialog.getByRole('radio', { name: 'AI执行 返工时 新会话' })).toBeChecked();
     await expect(viewDialog.getByRole('radio', { name: 'AI执行 打回后 原始会话' })).toBeChecked();
     await expect(viewDialog.getByRole('checkbox', { name: 'AI执行 打回后压缩原始上下文' })).toBeChecked();

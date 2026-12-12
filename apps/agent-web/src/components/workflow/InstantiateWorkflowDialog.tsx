@@ -200,12 +200,12 @@ export default function InstantiateWorkflowDialog({
         name,
         hasWorkspace: Boolean(selectedWorkspaceId),
         availableServerTypes: capabilitiesLoading ? [] : availableAcpTypes,
+        capabilitiesLoaded: !capabilitiesLoading && Boolean(capabilitiesData),
         isGitRepo,
       }),
-    [draftNodes, name, selectedWorkspaceId, capabilitiesLoading, availableAcpTypes, isGitRepo],
+    [draftNodes, name, selectedWorkspaceId, capabilitiesLoading, availableAcpTypes, capabilitiesData, isGitRepo],
   )
 
-  const blockedByGit = summary.worktreeRequired.length > 0 && !isGitRepo
   const draftReady = draftKey === sourceKey
   // 摘要阻断原因即主按钮禁用原因（名称/工作区/缺 Harness/不可用 Harness/非 Git 需 Worktree）
   const blockedBySummary = summary.blockedReason !== null
@@ -536,7 +536,7 @@ export default function InstantiateWorkflowDialog({
                       variant="ghost"
                       size="sm"
                       aria-expanded={advancedOpen}
-                      aria-controls="instantiate-advanced-editor"
+                      aria-controls={advancedOpen ? 'instantiate-advanced-editor' : undefined}
                       onClick={() => setAdvancedOpen((prev) => !prev)}
                     >
                       高级：微调节点配置
@@ -590,9 +590,12 @@ export default function InstantiateWorkflowDialog({
 
               {worktreeControl}
 
-              {blockedByGit && (
-                <div className="rounded-md bg-warning/10 p-3 text-sm text-warning-text">
-                  当前工作区不支持 Git，无法实例化需要 Worktree 的工作流
+              {blockedBySummary && summary.blockedReason && (
+                <div
+                  data-testid="instantiate-blocked-reason"
+                  className="rounded-md bg-warning/10 p-3 text-sm text-warning-text"
+                >
+                  {summary.blockedReason}
                 </div>
               )}
 

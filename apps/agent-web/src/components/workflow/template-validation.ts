@@ -223,8 +223,14 @@ export interface SummarizeNodesOptions {
   name?: string
   /** 是否已选择工作区（传入时参与阻断判断） */
   hasWorkspace?: boolean
-  /** 目标控制器可用 Harness 清单（为空/缺省时不做可用性判定，避免能力查询未返回时误报） */
+  /**
+   * 目标控制器可用 Harness 清单。
+   * 为空且 `capabilitiesLoaded` 为 true 时表示控制器确实没有可用 Harness；
+   * 缺省/空且未加载完成时不做可用性判定，避免能力查询未返回时误报。
+   */
   availableServerTypes?: string[]
+  /** 能力清单是否已返回（区分「加载中」与「确实为空」） */
+  capabilitiesLoaded?: boolean
   /** 目标工作区是否 Git 仓库（传入时参与 Worktree 阻断判断） */
   isGitRepo?: boolean
 }
@@ -274,6 +280,8 @@ export function summarizeNodes(
     blockedReason = '请选择一个工作区'
   } else if (missingHarness.length > 0) {
     blockedReason = `以下 AI 节点缺少 Harness：${missingHarness.join('、')}`
+  } else if (options.capabilitiesLoaded === true && available.length === 0) {
+    blockedReason = '当前控制器暂无可用 Harness'
   } else if (unavailableHarness.length > 0) {
     blockedReason = `以下 AI 节点的 Harness 在当前控制器不可用：${unavailableHarness.join('、')}`
   } else if (options.isGitRepo === false && worktreeRequired.length > 0) {

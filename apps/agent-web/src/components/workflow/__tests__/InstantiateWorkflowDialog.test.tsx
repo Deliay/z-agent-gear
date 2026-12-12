@@ -135,6 +135,17 @@ const TEMPLATES = [
     updatedAt: '',
     nodes: [humanNode()],
   },
+  {
+    id: 'tpl-ai',
+    name: '实现模板',
+    description: null,
+    version: 1,
+    isBuiltin: false,
+    createdBy: 'AI',
+    createdAt: '',
+    updatedAt: '',
+    nodes: [humanNode(), aiNode('impl', '实现')],
+  },
 ]
 
 function queryName(query: unknown): string {
@@ -147,6 +158,7 @@ function setup(options: {
   configuredWorkflows?: typeof CONFIGURED
   capabilities?: Array<{ type: string; available: boolean }>
   workspaces?: typeof WORKSPACES
+  templates?: typeof TEMPLATES
 } = {}) {
   const {
     gitIsRepo = true,
@@ -156,11 +168,12 @@ function setup(options: {
       { type: 'kimi_code', available: true },
     ],
     workspaces = WORKSPACES,
+    templates = TEMPLATES,
   } = options
   h.home.mockReturnValue({
     data: {
       configuredWorkflows,
-      workflowTemplates: TEMPLATES,
+      workflowTemplates: templates,
       controllers: [],
       workspaces: [],
     },
@@ -507,5 +520,36 @@ describe('InstantiateWorkflowDialog 摘要阻断主按钮（T-WFI9~11）', () =>
 
     expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作区')
     expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+  })
+})
+
+describe('InstantiateWorkflowDialog 模板第二步阻断原因可见（T-WFI12）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setup()
+    h.useMutation.mockReturnValue([h.instantiate, { loading: false }])
+    h.instantiate.mockResolvedValue({ data: { instantiateWorkflow: { id: 'inst-1' } } })
+  })
+
+  it('缺 Harness 时「确认实例化」禁用且展示原因，补齐后恢复可用', async () => {
+    renderDialog()
+    fireEvent.click(screen.getByRole('button', { name: /从模板实例化/ }))
+    fireEvent.click(screen.getByRole('button', { name: /实现模板/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+
+    expect(screen.getByText('实例化前配置')).toBeInTheDocument()
+    const blocked = screen.getByTestId('instantiate-blocked-reason')
+    expect(blocked).toHaveTextContent('以下 AI 节点缺少 Harness：实现')
+    const confirm = screen.getByRole('button', { name: '确认实例化' })
+    expect(confirm).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }))
+    fireEvent.click(screen.getByLabelText('实现 Harness 工具'))
+    const option = await screen.findByText('opencode')
+    fireEvent.pointerDown(option, { pointerType: 'mouse' })
+    fireEvent.click(option)
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认实例化' })).toBeEnabled())
+    expect(screen.queryByTestId('instantiate-blocked-reason')).not.toBeInTheDocument()
   })
 })
