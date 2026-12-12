@@ -322,7 +322,6 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       });
     };
     await insertUsage(100);
-    await insertUsage(999, { subagentId: 'sub-1' });
     // 存量文档：无 subagentId 字段（#681 之前落库），仍应作为主会话用量命中
     await db().collection('acpmessages').insertOne({
       sessionId: tokenSessionId,
@@ -332,6 +331,8 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    // 子会话用量最后写入（_id 最大）：若查询未过滤 subagentId，将错误返回 999
+    await insertUsage(999, { subagentId: 'sub-1' });
 
     degradedInstanceId = oid();
     await db().collection('workflowinstances').insertOne({
@@ -581,7 +582,9 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
     expect(item.blackboard).toEqual([
       expect.objectContaining({ key: 'artifact-key', value: 'BLACKBOARD_MARKER_SHOULD_NOT_LEAK' }),
     ]);
-    expect(item.blackboard[0].updatedAt).toBeTruthy();
+    expect(item.blackboard[0].updatedAt).toBe(
+      new Date(baseTime.getTime() + 10 * 60 * 1000).toISOString(),
+    );
     expect(item.blackboardTrash).toEqual([]);
     expect(item.additionalPrompts).toEqual([{ key: 'github-pr', value: 'marker prompt' }]);
     expect(item.nodes.find((node) => node.id === 'n-ai')!.prompts).toEqual(['节点提示词 MARKER']);
@@ -649,7 +652,8 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       expect(item.pendingInteractionSessionIds).toEqual([]);
     }
     expect(JSON.stringify(body)).not.toContain('LOAD_BLACKBOARD_MARKER');
-    expect(Date.now() - started).toBeLessThan(2000);
+    // 本环境实测约 10~15ms；放宽到 5s，避免 CI 抖动（spec 允许按环境调整阈值并记录实测）
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it('API-WCLP10 用户/工作区隔离：他人实例不可见，详情返回 null', async () => {
@@ -721,15 +725,40 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       workflow_instance_resource_controller_active_created_id: { resourceWorkspaceId: 1, controllerId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
       workflow_instance_resource_archived_created_id: { resourceWorkspaceId: 1, createdAt: -1, _id: -1 },
     };
+    const paginationIndexes = pageIndexes.filter((index) =>
+      /^workflow_instance_(user|resource)_/.test(index.name ?? ''),
+    );
+    expect(paginationIndexes.map((index) => index.name).sort()).toEqual(
+      Object.keys(expected).sort(),
+    );
     for (const [name, key] of Object.entries(expected)) {
-      const index = pageIndexes.find((item) => item.name === name);
+      const index = paginationIndexes.find((item) => item.name === name);
       expect(index, `迁移 041 应创建 ${name}`).toBeDefined();
       expect(index!.key).toEqual(key);
+      // 每个键序只允许一个索引（含历史默认名重复即失败）
+      expect(
+        pageIndexes.filter((item) => JSON.stringify(item.key) === JSON.stringify(key)),
+        `${name} 存在同键重复索引`,
+      ).toHaveLength(1);
     }
-    expect(
-      pageIndexes.find((item) => item.name === 'workflow_instance_user_archived_created_id')!
-        .partialFilterExpression,
-    ).toEqual({ archivedAt: { $type: 'date' } });
+    const archivedIndexNames = [
+      'workflow_instance_user_archived_created_id',
+      'workflow_instance_resource_archived_created_id',
+    ];
+    for (const name of archivedIndexNames) {
+      expect(
+        paginationIndexes.find((item) => item.name === name)!.partialFilterExpression,
+        `${name} partialFilterExpression`,
+      ).toEqual({ archivedAt: { $type: 'date' } });
+    }
+    for (const name of Object.keys(expected).filter(
+      (name) => !archivedIndexNames.includes(name),
+    )) {
+      expect(
+        paginationIndexes.find((item) => item.name === name)!.partialFilterExpression,
+        `${name} 不应有 partialFilterExpression`,
+      ).toBeUndefined();
+    }
 
     const migrations = await db()
       .collection('migrations')

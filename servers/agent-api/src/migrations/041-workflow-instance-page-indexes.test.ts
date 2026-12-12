@@ -33,10 +33,20 @@ describe('migration 041-workflow-instance-page-indexes（T-WCLP-PAGEIDX1）', ()
   it('创建覆盖 userId / resourceWorkspaceId 两种归属口径的分页索引', async () => {
     await runMigration();
     const indexes = indexMap((await db().collection('workflowinstances').indexes()) as never);
+    const archivedNames = new Set([
+      'workflow_instance_user_archived_created_id',
+      'workflow_instance_resource_archived_created_id',
+    ]);
     for (const entry of WORKFLOW_INSTANCE_PAGE_INDEXES) {
-      expect(indexes.get(entry.options.name), entry.options.name).toMatchObject({
+      const index = indexes.get(entry.options.name);
+      expect(index, entry.options.name).toMatchObject({
         key: entry.keys,
       });
+      if (archivedNames.has(entry.options.name)) {
+        expect(index!.partialFilterExpression).toEqual({ archivedAt: { $type: 'date' } });
+      } else {
+        expect(index!.partialFilterExpression).toBeUndefined();
+      }
     }
   });
 
