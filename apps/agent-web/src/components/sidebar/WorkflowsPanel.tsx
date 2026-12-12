@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import { Archive, ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
 import {
@@ -18,22 +18,6 @@ export interface WorkflowsPanelProps {
   onClearFilter: () => void;
 }
 
-/** 按 id 去重并按服务端返回顺序追加 */
-function appendUniqueInstances(
-  current: WorkflowInstanceSummaryData[],
-  incoming: WorkflowInstanceSummaryData[],
-): WorkflowInstanceSummaryData[] {
-  if (incoming.length === 0) return current;
-  const seen = new Set(current.map((instance) => instance.id));
-  const merged = [...current];
-  for (const instance of incoming) {
-    if (seen.has(instance.id)) continue;
-    seen.add(instance.id);
-    merged.push(instance);
-  }
-  return merged;
-}
-
 /** 已归档工作流：常驻折叠、无计数、首次点击展开按页懒加载 */
 function ArchivedWorkflowGroup() {
   const [archivedOpen, setArchivedOpen] = useState(false);
@@ -45,37 +29,22 @@ function ArchivedWorkflowGroup() {
       fetchPolicy: 'cache-and-network',
     },
   );
-  const firstPage = data?.workflowInstances;
-  const [instances, setInstances] = useState<WorkflowInstanceSummaryData[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasNextPage, setHasNextPage] = useState(false);
+  // 连接对象由 Apollo 分页缓存累积（见 createAgentGearCache）：展开首页替换、追加页按 id 合并。
+  const connection = data?.workflowInstances;
+  const instances = connection?.items ?? [];
+  const nextCursor = connection?.nextCursor ?? null;
+  const hasNextPage = connection?.hasNextPage ?? false;
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  /** 首页连接变化（首次展开 / 收起后再展开刷新）时重建，已加载的追加页不重复堆叠 */
-  const firstPageRef = useRef<GetWorkflowInstancesQuery['workflowInstances'] | null>(null);
-
-  useEffect(() => {
-    if (!firstPage || firstPage === firstPageRef.current) return;
-    firstPageRef.current = firstPage;
-    setInstances(firstPage.items);
-    setNextCursor(firstPage.nextCursor);
-    setHasNextPage(firstPage.hasNextPage);
-    setLoadMoreError(null);
-  }, [firstPage]);
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasNextPage || !nextCursor) return;
     setLoadingMore(true);
     setLoadMoreError(null);
     try {
-      const result = await fetchMore({
+      await fetchMore({
         variables: { archived: true, first: ARCHIVED_PAGE_SIZE, after: nextCursor },
       });
-      const next = (result.data as GetWorkflowInstancesQuery | undefined)?.workflowInstances;
-      if (!next) throw new Error('empty page');
-      setInstances((prev) => appendUniqueInstances(prev, next.items));
-      setNextCursor(next.nextCursor);
-      setHasNextPage(next.hasNextPage);
     } catch {
       // 加载更多失败保留已加载内容，仅提示可重试
       setLoadMoreError('加载更多失败');

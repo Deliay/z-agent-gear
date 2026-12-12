@@ -541,23 +541,21 @@ describe('Sidebar 集成测试', () => {
       expect(screen.getByTestId('sidebar-archived-load-more')).toBeInTheDocument();
     });
 
-    it('T-WCLP-ARCH2 加载更多追加去重，收起再展开不重复堆叠', async () => {
+    it('T-WCLP-ARCH2 加载更多追加去重，收起再展开重新取首页且不重复堆叠', async () => {
+      const archivedFirst = makeInstance({ id: 'inst-archived-1', name: '归档实例一', archived: true });
+      const archivedSecond = makeInstance({ id: 'inst-archived-2', name: '归档实例二', archived: true });
       mockArchived({
-        workflows: [makeInstance({ id: 'inst-archived-1', name: '归档实例一', archived: true })],
+        workflows: [archivedFirst],
         nextCursor: 'cursor-1',
         hasNextPage: true,
       });
-      archivedFetchMore.mockResolvedValue({
-        data: {
-          workflowInstances: {
-            items: [
-              makeInstance({ id: 'inst-archived-1', name: '归档实例一', archived: true }),
-              makeInstance({ id: 'inst-archived-2', name: '归档实例二', archived: true }),
-            ],
-            nextCursor: null,
-            hasNextPage: false,
-          },
-        },
+      archivedFetchMore.mockImplementation(async () => {
+        // 模拟 Apollo 分页缓存 merge：保留首页并按 id 去重追加
+        const seen = new Set(archivedWorkflowConnection.items.map((item) => item.id));
+        const items = [...archivedWorkflowConnection.items];
+        if (!seen.has(archivedSecond.id)) items.push(archivedSecond);
+        archivedWorkflowConnection = { items, nextCursor: null, hasNextPage: false };
+        return { data: { workflowInstances: archivedWorkflowConnection } };
       });
 
       renderSidebar({ activeDomain: 'workflows' });
@@ -571,9 +569,23 @@ describe('Sidebar 集成测试', () => {
         variables: { archived: true, first: 20, after: 'cursor-1' },
       });
 
+      // 收起后再展开：服务端返回新的首页对象，追加页应被重置为首页
       fireEvent.click(archiveButton);
+      archivedWorkflowConnection = {
+        items: [archivedFirst],
+        nextCursor: 'cursor-1',
+        hasNextPage: true,
+      };
       fireEvent.click(archiveButton);
+
+      await waitFor(() => expect(screen.queryByText('归档实例二')).not.toBeInTheDocument());
       expect(screen.getAllByText('归档实例一')).toHaveLength(1);
+
+      // 重新展开后仍可再次加载下一页，且不重复堆叠
+      fireEvent.click(screen.getByTestId('sidebar-archived-load-more'));
+      await waitFor(() => expect(screen.getByText('归档实例二')).toBeInTheDocument());
+      expect(screen.getAllByText('归档实例一')).toHaveLength(1);
+      expect(screen.getAllByText('归档实例二')).toHaveLength(1);
     });
 
     it('T-WCLP-ARCH3 加载更多失败保留已加载归档项并提示重试', async () => {

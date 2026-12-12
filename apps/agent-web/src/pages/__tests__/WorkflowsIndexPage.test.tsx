@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import WorkflowsIndexPage from '../WorkflowsIndexPage'
-import type { WorkflowInstanceSummaryData } from '@/graphql/workflow'
+import type { GetWorkflowInstancesQuery, WorkflowInstanceSummaryData } from '@/graphql/workflow'
 
 const h = vi.hoisted(() => ({
   useHomeOverview: vi.fn(),
@@ -62,6 +62,8 @@ function makeInstance(
   }
 }
 
+let currentListConnection: GetWorkflowInstancesQuery['workflowInstances'] | null = null
+
 function setupList(overrides: {
   items?: WorkflowInstanceSummaryData[]
   nextCursor?: string | null
@@ -71,21 +73,20 @@ function setupList(overrides: {
   data?: boolean
 } = {}) {
   const hasData = overrides.data ?? true
-  h.useQuery.mockReturnValue({
-    data: hasData
-      ? {
-          workflowInstances: {
-            items: overrides.items ?? [],
-            nextCursor: overrides.nextCursor ?? null,
-            hasNextPage: overrides.hasNextPage ?? false,
-          },
-        }
-      : undefined,
+  currentListConnection = hasData
+    ? {
+        items: overrides.items ?? [],
+        nextCursor: overrides.nextCursor ?? null,
+        hasNextPage: overrides.hasNextPage ?? false,
+      }
+    : null
+  h.useQuery.mockImplementation(() => ({
+    data: currentListConnection ? { workflowInstances: currentListConnection } : undefined,
     loading: overrides.loading ?? false,
     error: overrides.error,
     fetchMore: h.fetchMore,
     refetch: h.refetchList,
-  })
+  }))
 }
 
 function setupHome(overrides: {
@@ -295,17 +296,19 @@ describe('WorkflowsIndexPage 实例列表分页（T-WCLP-LIST1~4）', () => {
   })
 
   it('T-WCLP-LIST2 加载更多按 id 去重并保持服务端顺序', async () => {
-    h.fetchMore.mockResolvedValue({
-      data: {
-        workflowInstances: {
-          items: [
-            firstPage[1],
-            makeInstance({ id: 'wf-3', name: '实例三' }),
-          ],
-          nextCursor: null,
-          hasNextPage: false,
-        },
-      },
+    h.fetchMore.mockImplementation(async () => {
+      // 模拟 Apollo 分页缓存 merge：保留首页并按 id 去重追加
+      const existing = currentListConnection!.items
+      const incoming = [firstPage[1], makeInstance({ id: 'wf-3', name: '实例三' })]
+      const seen = new Set(existing.map((item) => item.id))
+      const items = [...existing]
+      for (const item of incoming) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        items.push(item)
+      }
+      currentListConnection = { items, nextCursor: null, hasNextPage: false }
+      return { data: { workflowInstances: currentListConnection } }
     })
     render(<WorkflowsIndexPage />)
 

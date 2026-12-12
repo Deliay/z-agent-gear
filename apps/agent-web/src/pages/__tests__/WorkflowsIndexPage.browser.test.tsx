@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   useHomeOverview: vi.fn(),
   useQuery: vi.fn(),
   fetchMore: vi.fn(),
+  connection: null as GetWorkflowInstancesQuery['workflowInstances'] | null,
   navigate: vi.fn(),
 }))
 
@@ -50,7 +51,11 @@ vi.mock('@/components/Sidebar', () => ({
   default: () => null,
 }))
 
-function instance(id: string, name: string, overrides: Partial<WorkflowInstanceSummaryData> = {}): WorkflowInstanceSummaryData {
+function instance(
+  id: string,
+  name: string,
+  overrides: Partial<WorkflowInstanceSummaryData> = {},
+): WorkflowInstanceSummaryData {
   return {
     id,
     configuredWorkflowId: null,
@@ -71,12 +76,12 @@ function instance(id: string, name: string, overrides: Partial<WorkflowInstanceS
   }
 }
 
-function connectionData(
+function connection(
   items: WorkflowInstanceSummaryData[],
   nextCursor: string | null,
   hasNextPage: boolean,
-): GetWorkflowInstancesQuery {
-  return { workflowInstances: { items, nextCursor, hasNextPage } }
+): GetWorkflowInstancesQuery['workflowInstances'] {
+  return { items, nextCursor, hasNextPage }
 }
 
 beforeEach(() => {
@@ -119,14 +124,20 @@ describe('WorkflowsIndexPage 窄视口布局与分页（T-WCLP-B1）', () => {
       }),
     ]
 
-    h.useQuery.mockReturnValue({
-      data: connectionData(firstPage, 'cursor-1', true),
+    h.connection = connection(firstPage, 'cursor-1', true)
+    h.useQuery.mockImplementation(() => ({
+      data: h.connection ? { workflowInstances: h.connection } : undefined,
       loading: false,
       error: undefined,
       fetchMore: h.fetchMore,
       refetch: vi.fn(),
+    }))
+    // 模拟 Apollo 分页缓存 merge：追加页按 id 合并
+    h.fetchMore.mockImplementation(async () => {
+      if (!h.connection) return { data: undefined }
+      h.connection = connection([...h.connection.items, ...secondPage], null, false)
+      return { data: { workflowInstances: h.connection } }
     })
-    h.fetchMore.mockResolvedValue({ data: connectionData(secondPage, null, false) })
 
     const screen = await renderWithProviders(<WorkflowsIndexPage />, { withToaster: false })
 
@@ -137,16 +148,17 @@ describe('WorkflowsIndexPage 窄视口布局与分页（T-WCLP-B1）', () => {
     expect(button.element()).toBeDisabled()
     await expect.element(screen.getByTestId('workflows-no-online-controller')).toBeVisible()
 
+    await screen.getByRole('button', { name: '加载更多' }).click()
+    await expect.element(screen.getByText('第二页长名称实例')).toBeVisible()
+    expectNoHorizontalOverflow(document.documentElement)
+
     await screen.getByRole('radio', { name: /待审批（人类节点待办）/ }).click()
-    expect(document.body.textContent).not.toContain('已完成实例 2')
+    await expect.poll(() => document.body.textContent).not.toContain('已完成实例 2')
+    await expect.element(screen.getByText(longName)).toBeVisible()
     expectNoHorizontalOverflow(document.documentElement)
 
     await screen.getByRole('radio', { name: '展示全部实例' }).click()
-    await screen.getByRole('button', { name: '加载更多' }).click()
     await expect.element(screen.getByText('第二页长名称实例')).toBeVisible()
-    expect(h.fetchMore).toHaveBeenCalledWith({
-      variables: { first: 20, after: 'cursor-1' },
-    })
     expectNoHorizontalOverflow(document.documentElement)
   })
 })

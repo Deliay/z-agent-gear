@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { GitBranch, Loader2, Plus, RefreshCw } from 'lucide-react';
@@ -35,22 +35,6 @@ const INSTANCE_PAGE_SIZE = 20;
 
 function unavailableReasonLabel(reason: WorkflowInstanceUnavailableReason | undefined): string {
   return reason === 'CONTROLLER_DELETED' ? '控制器已删除' : '控制器离线';
-}
-
-/** 按 id 去重并按服务端返回顺序追加（不客户端重排，保持与游标顺序一致） */
-function appendUniqueInstances(
-  current: WorkflowInstanceSummaryData[],
-  incoming: WorkflowInstanceSummaryData[],
-): WorkflowInstanceSummaryData[] {
-  if (incoming.length === 0) return current;
-  const seen = new Set(current.map((instance) => instance.id));
-  const merged = [...current];
-  for (const instance of incoming) {
-    if (seen.has(instance.id)) continue;
-    seen.add(instance.id);
-    merged.push(instance);
-  }
-  return merged;
 }
 
 function IndexStatusBadge({ instance }: { instance: WorkflowInstanceSummaryData }) {
@@ -95,37 +79,23 @@ export default function WorkflowsIndexPage() {
   const [showInstantiateDialog, setShowInstantiateDialog] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkflowInstanceFilterKey>('all');
 
+  // 连接对象由 Apollo 分页缓存累积（见 createAgentGearCache）：首页替换、追加页按 id 合并。
+  // 组件直接同步派生列表，避免「先空态再 effect 填充」的闪烁，也避免缓存更新时丢弃追加页。
   const connection = listData?.workflowInstances;
-  const [instances, setInstances] = useState<WorkflowInstanceSummaryData[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasNextPage, setHasNextPage] = useState(false);
+  const instances = connection?.items ?? [];
+  const nextCursor = connection?.nextCursor ?? null;
+  const hasNextPage = connection?.hasNextPage ?? false;
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  /** 已消费的首页连接：仅在首页/刷新结果变化时重建，fetchMore 不改写首页 */
-  const firstPageRef = useRef<GetWorkflowInstancesQuery['workflowInstances'] | null>(null);
-
-  useEffect(() => {
-    if (!connection || connection === firstPageRef.current) return;
-    firstPageRef.current = connection;
-    setInstances(connection.items);
-    setNextCursor(connection.nextCursor);
-    setHasNextPage(connection.hasNextPage);
-    setLoadMoreError(null);
-  }, [connection]);
 
   const handleLoadMore = async () => {
     if (loadingMore || !hasNextPage || !nextCursor) return;
     setLoadingMore(true);
     setLoadMoreError(null);
     try {
-      const result = await fetchMore({
+      await fetchMore({
         variables: { first: INSTANCE_PAGE_SIZE, after: nextCursor },
       });
-      const next = (result.data as GetWorkflowInstancesQuery | undefined)?.workflowInstances;
-      if (!next) throw new Error('empty page');
-      setInstances((prev) => appendUniqueInstances(prev, next.items));
-      setNextCursor(next.nextCursor);
-      setHasNextPage(next.hasNextPage);
     } catch {
       // 加载更多失败保留已加载内容，仅提示可重试
       setLoadMoreError('加载更多失败，请重试');
@@ -149,9 +119,9 @@ export default function WorkflowsIndexPage() {
     : instances.filter((instance) => instanceFilterBucket(instance) === filter);
 
   const firstPageLoading =
-    instances.length === 0 && ((listLoading && !listData) || (homeLoading && !homeData));
+    !connection && ((listLoading && !listData) || (homeLoading && !homeData));
   const firstPageError =
-    instances.length === 0 && (Boolean(listError) || Boolean(homeError) || (!listLoading && !listData && !homeData));
+    !connection && (Boolean(listError) || Boolean(homeError) || (!listLoading && !listData && !homeData));
 
   const instantiateButton = (size: 'sm' = 'sm') => (
     <Button
