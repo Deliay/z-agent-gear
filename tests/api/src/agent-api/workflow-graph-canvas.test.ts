@@ -253,16 +253,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs: number, label: string): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (value !== undefined) return value;
-    await sleep(200);
-  }
-  throw new Error(`Timeout waiting for ${label}`);
-}
-
 /** 注册 fake controller 并保持连接；自动应答 acp:check / git:check / acp:stop */
 async function registerFakeController(
   token: string,
@@ -742,6 +732,9 @@ describe('Workflow Graph Canvas API (API-GC1~GC7)', () => {
       expect(refreshRes.status).toBe(200);
       expect(refreshBody.errors?.[0]?.message).toBe('Controller not found');
     }
+
+    // ②c mutation 面同样不得触达 B 的探测链路（归属校验失败即返回，先于探测）
+    await expectProbeCountStable(probesB, 0);
 
     // ③ 对照：A 查询自有控制器成功（排除 token/控制器失效导致的假阴性）
     const own = await queryAcpServerOptions(tokenA, fakeA.controllerId, 'opencode');
