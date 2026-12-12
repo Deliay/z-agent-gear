@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
 import {
@@ -23,8 +23,9 @@ import {
   createEmptyNode,
   templateNodeToEditable,
   toNodeInput,
-  validateTemplateNodes,
+  validateTemplateNodesDetailed,
   type EditableNode,
+  type TemplateValidationIssue,
 } from './template-validation'
 import WorkflowGraphEditor from './WorkflowGraphEditor'
 
@@ -50,15 +51,29 @@ export default function TemplateEditorDialog({
   const [saving, setSaving] = useState(false)
   const [discardOpen, setDiscardOpen] = useState(false)
   const [baseline, setBaseline] = useState<string | null>(null)
+  // 校验定位：携带 nodeIndex 的错误驱动编辑器展开并滚动到对应节点；nonce 保证重复提交同样生效
+  const [reveal, setReveal] = useState<{ index: number; nonce: number } | null>(null)
+  const errorSlotRef = useRef<HTMLDivElement>(null)
 
   const [createTemplate] = useMutation(CREATE_WORKFLOW_TEMPLATE)
   const [updateTemplate] = useMutation(UPDATE_WORKFLOW_TEMPLATE)
+
+  /** 校验失败后聚焦错误槽并保证其可见（读屏用户可立即感知） */
+  const focusErrorSlot = () => {
+    requestAnimationFrame(() => {
+      const slot = errorSlotRef.current
+      if (!slot) return
+      slot.scrollIntoView?.({ block: 'nearest' })
+      slot.focus()
+    })
+  }
 
   useEffect(() => {
     if (!open) return
     setErrors([])
     setSaving(false)
     setDiscardOpen(false)
+    setReveal(null)
     if (template) {
       setName(template.name)
       setDescription(template.description ?? '')
@@ -99,11 +114,18 @@ export default function TemplateEditorDialog({
   }
 
   const handleSave = async () => {
-    const nextErrors: string[] = []
-    if (!name.trim()) nextErrors.push('模板名称不能为空')
-    nextErrors.push(...validateTemplateNodes(nodes))
-    setErrors(nextErrors)
-    if (nextErrors.length > 0) return
+    const issues: TemplateValidationIssue[] = []
+    if (!name.trim()) issues.push({ message: '模板名称不能为空' })
+    issues.push(...validateTemplateNodesDetailed(nodes))
+    setErrors(issues.map((issue) => issue.message))
+
+    const firstIndex = issues.find((issue) => issue.nodeIndex != null)?.nodeIndex
+    setReveal(firstIndex != null ? { index: firstIndex, nonce: Date.now() } : null)
+
+    if (issues.length > 0) {
+      focusErrorSlot()
+      return
+    }
 
     const input = {
       name: name.trim(),
@@ -130,6 +152,8 @@ export default function TemplateEditorDialog({
     } catch (err) {
       const message = err instanceof Error ? err.message : '保存失败，请重试'
       setErrors([message])
+      setReveal(null)
+      focusErrorSlot()
     } finally {
       setSaving(false)
     }
@@ -175,11 +199,23 @@ export default function TemplateEditorDialog({
             </div>
           </div>
 
-          <WorkflowGraphEditor nodes={nodes} onNodesChange={setNodes} readOnly={readOnly} />
+          <WorkflowGraphEditor
+            nodes={nodes}
+            onNodesChange={setNodes}
+            readOnly={readOnly}
+            revealIndex={reveal?.index ?? null}
+            revealNonce={reveal?.nonce}
+          />
         </div>
 
         {errors.length > 0 && (
-          <div className="max-h-28 shrink-0 space-y-1 overflow-y-auto rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">
+          <div
+            ref={errorSlotRef}
+            tabIndex={-1}
+            role="alert"
+            data-testid="template-editor-errors"
+            className="max-h-28 shrink-0 space-y-1 overflow-y-auto rounded-md bg-destructive/10 p-3 text-sm text-destructive-text outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             {errors.map((err, i) => (
               <div key={i}>{err}</div>
             ))}

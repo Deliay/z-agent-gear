@@ -216,3 +216,31 @@ describe('EditInstanceNodeDialog 布局与脏检查（T-WFUX12）', () => {
     expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument()
   })
 })
+
+describe('EditInstanceNodeDialog 能力加载态（T-WFUX12）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockUseQuery.mockReturnValue({
+      data: {
+        acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: '' },
+      },
+      loading: false,
+    })
+  })
+
+  it('加载期展示加载态，不闪现「暂无可用工具」', () => {
+    render(
+      <EditInstanceNodeDialog
+        open
+        onOpenChange={vi.fn()}
+        instanceId="inst-1"
+        node={makeNode()}
+        controllerId="ctrl-1"
+        availableServerTypes={[]}
+        capabilitiesLoading
+      />,
+    )
+    expect(screen.getByText('正在加载可用工具…')).toBeInTheDocument()
+    expect(screen.queryByText('该 Controller 暂无可用工具')).not.toBeInTheDocument()
+  })
+})

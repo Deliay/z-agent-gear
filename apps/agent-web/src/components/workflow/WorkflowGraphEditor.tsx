@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@apollo/client/react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   DndContext,
@@ -302,6 +302,7 @@ function SortableNodeItem({
       ref={setNodeRef}
       style={style}
       className="space-y-3 rounded-lg border p-3"
+      data-node-index={index}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1">
@@ -320,6 +321,7 @@ function SortableNodeItem({
             size="xs"
             variant="ghost"
             aria-label={isCollapsed ? `展开节点 ${index + 1}` : `折叠节点 ${index + 1}`}
+            aria-expanded={!isCollapsed}
             onClick={() => onToggleCollapse(index)}
             disabled={readOnly}
           >
@@ -716,6 +718,10 @@ interface WorkflowGraphEditorProps {
   controllerId?: string
   /** Harness 能力查询进行中（加载期不展示「暂无可用工具」） */
   capabilitiesLoading?: boolean
+  /** 校验定位：需要展开并滚动到视图中的节点下标（配合 revealNonce 重复触发） */
+  revealIndex?: number | null
+  /** 定位信号（每次校验失败递增；相同节点下标也能再次触发滚动） */
+  revealNonce?: number
 }
 
 /** 节点图表单组件：增删节点、依赖多选、提示词/产物、阶段、Agent 配置。支持按节点折叠（默认全部折叠）。 */
@@ -727,8 +733,31 @@ export default function WorkflowGraphEditor({
   availableServerTypes = [],
   controllerId = '',
   capabilitiesLoading = false,
+  revealIndex = null,
+  revealNonce = 0,
 }: WorkflowGraphEditorProps) {
-  const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set(nodes.map((_, i) => i)))
+  // 以「已展开下标集合」表达折叠：新节点天然默认折叠；删除时同步重排，避免陈旧索引
+  const [expandedIndexes, setExpandedIndexes] = useState<Set<number>>(() => new Set())
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (revealIndex == null || nodes[revealIndex] == null) return
+    setExpandedIndexes((prev) => {
+      if (prev.has(revealIndex)) return prev
+      const next = new Set(prev)
+      next.add(revealIndex)
+      return next
+    })
+    const frame = requestAnimationFrame(() => {
+      const target = containerRef.current?.querySelector<HTMLElement>(
+        `[data-node-index="${revealIndex}"]`,
+      )
+      target?.scrollIntoView?.({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+    // revealNonce 用于同一下标重复定位；nodes 仅用于校验下标存在
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealIndex, revealNonce])
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -765,9 +794,14 @@ export default function WorkflowGraphEditor({
           dependsOn: n.dependsOn.filter((dep) => dep !== removed.nodeKey.trim()),
         })),
     )
-    setCollapsed((prev) => {
-      const next = new Set(prev)
-      next.delete(index)
+    // 删除后同步重排展开下标（大于被删下标的节点前移一位）
+    setExpandedIndexes((prev) => {
+      if (prev.size === 0) return prev
+      const next = new Set<number>()
+      for (const value of prev) {
+        if (value === index) continue
+        next.add(value > index ? value - 1 : value)
+      }
       return next
     })
   }
@@ -788,11 +822,11 @@ export default function WorkflowGraphEditor({
 
   const addNode = () => {
     onNodesChange([...nodes, createEmptyNode('AI')])
-    setCollapsed((prev) => new Set(prev).add(nodes.length))
+    // 新节点不在 expandedIndexes 中即默认折叠，无需额外状态
   }
 
   const toggleCollapse = (index: number) => {
-    setCollapsed((prev) => {
+    setExpandedIndexes((prev) => {
       const next = new Set(prev)
       if (next.has(index)) next.delete(index)
       else next.add(index)
@@ -819,11 +853,11 @@ export default function WorkflowGraphEditor({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={containerRef}>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={nodes.map((n, i) => n.nodeKey || `node-${i}`)} strategy={verticalListSortingStrategy}>
           {nodes.map((node, index) => {
-            const isCollapsed = collapsed.has(index)
+            const isCollapsed = !expandedIndexes.has(index)
             return (
               <SortableNodeItem
                 key={index}

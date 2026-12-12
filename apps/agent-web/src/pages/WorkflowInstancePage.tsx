@@ -137,7 +137,7 @@ export default function WorkflowInstancePage() {
   }
 
   // 重启对话框的可用 Harness 列表（与列表视图同源；控制器能力查询可复用缓存）
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
+  const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId: instance?.controllerId ?? '' },
     skip: !instance?.controllerId,
   })
@@ -351,6 +351,7 @@ export default function WorkflowInstancePage() {
           node={editTarget.node}
           controllerId={instance.controllerId}
           availableServerTypes={availableServerTypes}
+          capabilitiesLoading={capabilitiesLoading}
           restartMode={editTarget.restartMode}
         />
       )}

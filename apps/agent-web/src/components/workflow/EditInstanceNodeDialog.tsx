@@ -38,6 +38,8 @@ interface EditInstanceNodeDialogProps {
   controllerId: string
   /** 可用 acpServerType 列表（由实例页按 controller capabilities 传入） */
   availableServerTypes: string[]
+  /** Harness 能力查询进行中（加载期不展示「暂无可用工具」） */
+  capabilitiesLoading?: boolean
   /** 是否为重启模式（仅允许编辑 agentConfig，保存后执行重启） */
   restartMode?: boolean
 }
@@ -57,6 +59,7 @@ export default function EditInstanceNodeDialog({
   node,
   controllerId,
   availableServerTypes,
+  capabilitiesLoading = false,
   restartMode = false,
 }: EditInstanceNodeDialogProps) {
   const [name, setName] = useState('')
@@ -347,6 +350,7 @@ export default function EditInstanceNodeDialog({
                 availableServerTypes={availableServerTypes}
                 controllerId={controllerId}
                 readOnly={false}
+                capabilitiesLoading={capabilitiesLoading}
                 onChange={(patch) => setAgentConfig((prev) => ({ ...prev, ...patch }))}
               />
               {!restartMode && (
