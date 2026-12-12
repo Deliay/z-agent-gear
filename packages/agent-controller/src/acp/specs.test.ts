@@ -44,3 +44,39 @@ describe('agent-gear dynamic harness specs (T-WORKER)', () => {
     await expect(runProbeCommand('definitely-not-a-command-xyz', 500)).resolves.toBeNull();
   });
 });
+
+describe('AcpDetector dynamic registry (T-WORKER-DYN)', () => {
+  it('动态注册表优先于内置 spawn 配置；无 probe 时检测 command 可执行', async () => {
+    const { AcpDetector } = await import('./detector.js');
+    const registry = new DynamicHarnessRegistry();
+    registry.replace([
+      {
+        key: 'my_agent',
+        displayName: 'My Agent',
+        command: 'echo',
+        args: ['custom-arg'],
+        probeCommand: null,
+      },
+      {
+        key: 'probe_agent',
+        displayName: 'Probe Agent',
+        command: 'echo',
+        args: [],
+        probeCommand: 'echo 9.9.9',
+      },
+    ]);
+    const detector = new AcpDetector(registry);
+    expect(detector.getSpawnerConfig('my_agent')).toEqual({
+      command: 'echo',
+      args: ['custom-arg'],
+    });
+    // 内置 key 不被动态表覆盖
+    expect(detector.getSpawnerConfig('opencode')).toEqual({ command: 'opencode', args: ['acp'] });
+
+    const detected = await detector.detect();
+    const dynamic = detected.filter((item) => item.type === 'my_agent' || item.type === 'probe_agent');
+    expect(dynamic).toHaveLength(2);
+    expect(dynamic.find((item) => item.type === 'my_agent')?.available).toBe(true);
+    expect(dynamic.find((item) => item.type === 'probe_agent')?.version).toBe('9.9.9');
+  });
+});

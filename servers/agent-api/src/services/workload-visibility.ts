@@ -9,6 +9,29 @@
  * 禁止在 resolver/route 手写 `$or` 条件。
  */
 
+import { logger as rootLogger } from '../observability/logger.js';
+
+const visibilityLogger = rootLogger.child({ component: 'workload-visibility' });
+
+/** 可见性拒绝的结构化告警（plan §7.3：entryPoint/reason/tenantId，不打印脚本或名单）。 */
+export function logVisibilityDenied(
+  entryPoint: string,
+  tenantId: string | null | undefined,
+  reason: 'not_visible' | 'not_found' | 'invalid_key' | 'reserved_key' | 'no_tenant',
+  extra: Record<string, unknown> = {},
+): void {
+  visibilityLogger.warn(
+    {
+      component: 'workload-visibility',
+      entryPoint,
+      tenantId: tenantId === undefined || tenantId === null ? null : String(tenantId),
+      reason,
+      ...extra,
+    },
+    'workload visibility denied',
+  );
+}
+
 /** Harness key 格式（与 admin-api 契约同源）。 */
 export const HARNESS_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 

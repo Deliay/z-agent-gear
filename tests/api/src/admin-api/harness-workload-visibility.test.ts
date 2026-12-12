@@ -143,6 +143,15 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     });
     expect(reserved.errors?.[0]?.message).toBe('harness key is reserved');
 
+    const reservedUpper = await create({
+      name: `reserved-upper-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: 'OPENCODE',
+      acpCommand: 'x',
+    });
+    expect(reservedUpper.errors?.[0]?.message).toBe('harness key is reserved');
+
     const missingCommand = await create({
       name: `missing-${suffix}`,
       initScript: 'echo ok',
@@ -298,11 +307,58 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     expect(after.data!.adminHarnessConfigs.some((item) => item.harnessKey === key)).toBe(false);
   }, 30_000);
 
-  it('ADMIN-WL9: 内置 Harness 不可删除', async () => {
+  it('ADMIN-VIS6/7: 停用租户仍允许保存；名单上限 200', async () => {
+    const tenantId = new mongoose.Types.ObjectId();
+    if (HAS_MONGO) {
+      const db = (await mongoDb())!;
+      await db.collection('tenants').insertOne({
+        _id: tenantId,
+        name: `vis-disabled-${suffix}-${String(tenantId).slice(-6)}`,
+        type: 'team',
+        status: 'disabled',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+    const created = await create({
+      name: `vis-disabled-${suffix}`,
+      initScript: 'echo ok',
+      visibility: 'HIDDEN',
+      visibleTenantIds: [String(tenantId)],
+    });
+    expect(created.errors).toBeUndefined();
+    const id = created.data!.adminCreateCloudWorkload.id;
+    const updated = await adminGql<{ adminUpdateCloudWorkload: WorkloadNode }>(
+      UPDATE,
+      { id, input: { initScript: 'echo updated' } },
+      token,
+    );
+    expect(updated.errors).toBeUndefined();
+    expect(updated.data!.adminUpdateCloudWorkload.visibleTenantIds).toEqual([String(tenantId)]);
+
+    const many = Array.from({ length: 201 }, () => new mongoose.Types.ObjectId().toString());
+    const tooMany = await create({
+      name: `vis-many-${suffix}`,
+      initScript: 'echo ok',
+      visibility: 'HIDDEN',
+      visibleTenantIds: many,
+    });
+    expect(tooMany.errors?.[0]?.message).toBe('too many visible tenants');
+  }, 30_000);
+
+  it('ADMIN-WL9: 内置 Harness 不可删除且命令不可变', async () => {
     const list = await adminGql<{ adminCloudWorkloads: WorkloadNode[] }>(LIST, undefined, token);
     const preset = list.data!.adminCloudWorkloads.find((item) => item.isPreset && item.harnessKey);
     expect(preset).toBeTruthy();
-    const res = await adminGql(DELETE, { id: preset!.id }, token);
-    expect(res.errors?.[0]?.message).toBe('preset workload cannot be deleted');
+
+    const deleted = await adminGql(DELETE, { id: preset!.id }, token);
+    expect(deleted.errors?.[0]?.message).toBe('preset workload cannot be deleted');
+
+    const commandChanged = await adminGql(
+      UPDATE,
+      { id: preset!.id, input: { acpCommand: 'hijacked' } },
+      token,
+    );
+    expect(commandChanged.errors?.[0]?.message).toBe('preset harness command is immutable');
   }, 30_000);
 });

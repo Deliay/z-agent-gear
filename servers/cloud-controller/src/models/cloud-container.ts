@@ -104,7 +104,8 @@ const cloudContainerSchema = new mongoose.Schema(
     // 云电脑（purpose=harness）关联字段；历史记录缺失时读取层容忍为 null/[]
     hostId: { type: String, default: null, index: true },
     hostName: { type: String, default: null },
-    harnessTypes: { type: [String], default: [] },    controllerKeyId: { type: String, default: null },
+    harnessTypes: { type: [String], default: [] },
+    controllerKeyId: { type: String, default: null },
     containerApiKeyId: { type: String, default: null },
     /** 云电脑最低 agent-gear 版本（max(服务端常量, 请求值)）；普通容器为 null。 */
     agentGearMinVersion: { type: String, default: null },

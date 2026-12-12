@@ -29,12 +29,12 @@ import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { controllerKeyService } from './controller-key.js';
 import { controllerService } from './controller.js';
 import { cloudWorkloadCatalog } from './cloud-workload-catalog.js';
+import { logVisibilityDenied } from './workload-visibility.js';
 import { cloudHostIssuesLinkageService } from './cloud-host-issues-linkage.js';
 import { configuredWorkflowService } from './workflow/configured.js';
 import {
   MAX_CREATE_WORKLOADS,
   resolveCreateWorkloadPlan,
-  resolveDefaultParams,
   type CreateWorkloadPlanEntry,
 } from './cloud-host-workload-plan.js';
 import { cloudStorageService, type CloudStorageService } from './cloud-storage-service.js';
@@ -284,6 +284,15 @@ export class CloudHostService {
         source: isBuiltinHarnessKey(workload.harnessKey) ? 'BUILTIN' : 'CUSTOM',
         available: true,
       }));
+      logger.debug(
+        {
+          component: 'workload-visibility',
+          entryPoint: 'cloud_host_capabilities',
+          tenantId: tenantId ?? null,
+          visibleCount: harnessOptions.length,
+        },
+        'harness capabilities filtered',
+      );
       return {
         enabled: true,
         supportedHarnesses: harnessOptions.map((option) => option.harnessKey),
@@ -411,7 +420,12 @@ export class CloudHostService {
       const presets: HarnessPreset[] = [];
       for (const key of harnessKeys) {
         const found = await this.workloadReader.findHarnessWorkload(key, ownerTenantId);
-        if (!found) throw new Error(`harness is not available: ${key}`);
+        if (!found) {
+          logVisibilityDenied('create_cloud_host', ownerTenantId, 'not_visible', {
+            harnessKey: key,
+          });
+          throw new Error(`harness is not available: ${key}`);
+        }
         presets.push(found);
       }
       // 创建期负载展开先于任何落库：非法/超量/依赖环不留半成品
@@ -697,37 +711,36 @@ export class CloudHostService {
     await Promise.allSettled(tasks);
   }
 
-  /** 创建期负载计划：无勾选时与历史一致（仅 harness）；有勾选时展开依赖。 */
+  /** 创建期负载计划：harness 在前；显式 standard 走可见集校验，依赖展开走全量集。 */
   private async resolveWorkloadPlan(
     presets: HarnessPreset[],
     workloadIds: string[],
     tenantId: string,
   ): Promise<CreateWorkloadPlanEntry[]> {
-    // harness 为可选工作负载：安装失败不硬失败销毁容器，可事后在设置-工作负载补装。
-    const harnessPlan: CreateWorkloadPlanEntry[] = presets.map((preset) => ({
-      workloadId: preset.id,
-      params: resolveDefaultParams(preset),
-      implicit: false,
-      required: false,
-    }));
-    if (workloadIds.length === 0) return harnessPlan;
-
-    const standardCatalog = await this.catalog.listStandard(tenantId);
-    const standardIds = new Set(standardCatalog.map((item) => item.id));
+    // 显式选择必须对当前租户可见（不可见与不存在同码，不泄露存在性）。
+    const visibleStandard = await this.catalog.listStandard(tenantId);
+    const visibleIds = new Set(visibleStandard.map((item) => item.id));
     for (const id of workloadIds) {
-      if (standardIds.has(id)) continue;
+      if (visibleIds.has(id)) continue;
       if (!mongoose.isValidObjectId(id)) throw new Error(`invalid workload: ${id}`);
-      // 不可见与不存在同码（不泄露存在性）；可见但非 standard 走 installable 文案。
       const visible = await this.catalog.findById(id, tenantId);
-      if (!visible) throw new Error(`invalid workload: ${id}`);
-      if (String(visible.workloadKind).toLowerCase() === 'standard') continue;
+      if (!visible) {
+        logVisibilityDenied('create_cloud_host', tenantId, 'not_visible', { workloadId: id });
+        throw new Error(`invalid workload: ${id}`);
+      }
       throw new Error(`workload is not installable: ${visible.name}`);
     }
 
+    // 依赖展开使用全量 standard 定义：公开 A 依赖隐藏 B 时，B 随依赖链执行但不单独暴露。
+    const allStandard = await this.catalog.listStandardAll();
+    // 无论是否显式选择 standard，统一走计划展开以执行 ≤10 条上限与默认参数归一。
     return resolveCreateWorkloadPlan({
-      harnessPresets: presets.map((preset) => ({ id: preset.id })),
+      harnessPresets: presets.map((preset) => ({
+        id: preset.id,
+        paramSchema: preset.paramSchema,
+      })),
       selectedIds: workloadIds,
-      standardCatalog,
+      standardCatalog: allStandard,
     });
   }
 

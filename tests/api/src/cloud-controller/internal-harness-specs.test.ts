@@ -90,21 +90,41 @@ describe.skipIf(!TOKEN)('cloud-controller harness specs protocol (CC-HS)', () =>
     expect(((await invalidField.json()) as { error: string }).error).toBe('INVALID_HARNESS');
   }, 30_000);
 
-  it('CC-HS4/HS5: 旧载荷无 harnessSpecs 仍 200/201；自定义 key 不再命中白名单拒绝', async () => {
+  it('CC-HS4/HS5: 内置旧载荷无 harnessSpecs 仍 201；自定义 key 缺 specs → 400，带 specs → 201', async () => {
     const legacy = await req('/internal/containers', {
       method: 'POST',
-      body: JSON.stringify(harnessPayload({ harnessTypes: [] })),
+      body: JSON.stringify(harnessPayload({ harnessTypes: ['opencode'] })),
     });
     expect(legacy.status).toBe(201);
     const body = (await legacy.json()) as { id: string };
     await req(`/internal/containers/${body.id}?reason=cleanup`, { method: 'DELETE' });
 
-    const custom = await req('/internal/containers', {
+    const customNoSpecs = await req('/internal/containers', {
       method: 'POST',
       body: JSON.stringify(harnessPayload({ harnessTypes: ['custom_key'] })),
     });
-    expect(custom.status).toBe(201);
-    const customBody = (await custom.json()) as { id: string };
+    expect(customNoSpecs.status).toBe(400);
+    expect(((await customNoSpecs.json()) as { error: string }).error).toBe('INVALID_HARNESS');
+
+    const customWithSpecs = await req('/internal/containers', {
+      method: 'POST',
+      body: JSON.stringify(
+        harnessPayload({
+          harnessTypes: ['custom_key'],
+          harnessSpecs: [
+            {
+              key: 'custom_key',
+              displayName: 'Custom',
+              command: 'custom',
+              args: [],
+              probeCommand: null,
+            },
+          ],
+        }),
+      ),
+    });
+    expect(customWithSpecs.status).toBe(201);
+    const customBody = (await customWithSpecs.json()) as { id: string };
     await req(`/internal/containers/${customBody.id}?reason=cleanup`, { method: 'DELETE' });
   }, 30_000);
 

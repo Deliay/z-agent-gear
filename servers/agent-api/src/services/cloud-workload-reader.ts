@@ -110,15 +110,17 @@ export function harnessSlug(type: HarnessType): string {
 /**
  * 读取 Harness 工作负载（只读 `cloudworkloads`）。
  *
- * - `tenantId` 缺省 = 管理员/系统视角（不过滤）；前台调用必须传租户。
+ * - `tenantId === undefined` = 管理员/系统视角（不过滤可见性）；
+ * - `tenantId === null` / 空串 = 无租户上下文（返回空集合，不降级为全量）；
  * - 传入租户时叠加可见性过滤（不可见 = 不存在）。
  */
 export class CloudWorkloadReader {
   async listHarnessWorkloads(tenantId?: string | null): Promise<HarnessWorkload[]> {
-    const docs = await CloudWorkload.find({
-      workloadKind: 'harness',
-      ...visibleFilter(tenantId ?? undefined),
-    }).lean();
+    const filter =
+      tenantId === undefined
+        ? { workloadKind: 'harness' }
+        : { workloadKind: 'harness', ...visibleFilter(tenantId) };
+    const docs = await CloudWorkload.find(filter).lean();
     return (docs as Array<Record<string, unknown>>)
       .map((doc) => mapWorkload(doc))
       .filter((item): item is HarnessWorkload => item !== null);

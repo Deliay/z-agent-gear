@@ -438,11 +438,14 @@ async function normalizeVisibleTenantIds(
   return ids;
 }
 
-/** Harness key 校验：格式 → 保留字；返回 key。 */
+/** Harness key 校验：保留字（大小写不敏感）优先 → 格式；返回 key。 */
 function assertHarnessKey(raw: unknown): string {
   const key = optionalString(raw);
-  if (!key || !HARNESS_KEY_PATTERN.test(key)) throw new Error('invalid harness key');
-  if (RESERVED_HARNESS_KEYS.includes(key)) throw new Error('harness key is reserved');
+  if (!key) throw new Error('invalid harness key');
+  if (RESERVED_HARNESS_KEYS.includes(key.toLowerCase())) {
+    throw new Error('harness key is reserved');
+  }
+  if (!HARNESS_KEY_PATTERN.test(key)) throw new Error('invalid harness key');
   return key;
 }
 

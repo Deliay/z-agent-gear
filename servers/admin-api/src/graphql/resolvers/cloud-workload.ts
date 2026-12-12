@@ -25,6 +25,43 @@ function isDuplicateKeyError(err: unknown): boolean {
   return (err as Error).message.includes('E11000');
 }
 
+/** 依据唯一索引字段映射重复键文案（harnessKey/name 同事务可能同时命中）。 */
+function mapDuplicateKeyMessage(err: unknown): string {
+  const keyPattern = (err as { keyPattern?: Record<string, unknown> } | null)?.keyPattern;
+  if (keyPattern && Object.prototype.hasOwnProperty.call(keyPattern, 'harnessKey')) {
+    return 'harness key already exists';
+  }
+  return 'Workload name already exists';
+}
+
+/** 管理端校验拒绝的结构化告警（plan §7.3；不打印脚本/命令原文）。 */
+function logAdminValidationRejection(
+  entryPoint: string,
+  err: unknown,
+  input: { harnessKey?: string | null } | undefined,
+): void {
+  const message = err instanceof Error ? err.message : String(err);
+  const reason =
+    message === 'harness key is reserved'
+      ? 'reserved_key'
+      : message.startsWith('invalid harness key') || message === 'harness key already exists'
+        ? 'invalid_key'
+        : message === 'invalid tenant in visible tenants' ||
+            message === 'too many visible tenants'
+          ? 'not_visible'
+          : null;
+  if (!reason) return;
+  logger.warn(
+    {
+      component: 'workload-visibility',
+      entryPoint,
+      reason,
+      harnessKey: input?.harnessKey ?? null,
+    },
+    'admin workload validation rejected',
+  );
+}
+
 function isControlPlaneUnavailable(err: unknown): boolean {
   return (
     err instanceof ControlPlaneUnavailableError ||
@@ -92,8 +129,9 @@ export const cloudWorkloadResolvers = {
           }
           return result;
         } catch (err) {
+          logAdminValidationRejection('adminCreateCloudWorkload', err, args.input);
           if (isDuplicateKeyError(err)) {
-            throw new GraphQLError('Workload name already exists');
+            throw new GraphQLError(mapDuplicateKeyMessage(err));
           }
           throw new GraphQLError((err as Error).message);
         }
@@ -128,8 +166,9 @@ export const cloudWorkloadResolvers = {
           return result;
         } catch (err) {
           if (err instanceof GraphQLError) throw err;
+          logAdminValidationRejection('adminUpdateCloudWorkload', err, args.input);
           if (isDuplicateKeyError(err)) {
-            throw new GraphQLError('Workload name already exists');
+            throw new GraphQLError(mapDuplicateKeyMessage(err));
           }
           throw new GraphQLError((err as Error).message);
         }

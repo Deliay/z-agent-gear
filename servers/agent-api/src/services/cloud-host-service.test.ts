@@ -134,9 +134,12 @@ vi.mock('./controller-workspace.js', () => ({
 
 const catalogMock = vi.hoisted(() => ({
   listStandard: vi.fn(),
+  listStandardAll: vi.fn(),
   findById: vi.fn(),
   findByPresetKey: vi.fn(),
   findGithubPreset: vi.fn(),
+  listAll: vi.fn(),
+  findByIds: vi.fn(),
 }));
 
 vi.mock('./cloud-workload-catalog.js', () => ({ cloudWorkloadCatalog: catalogMock }));
@@ -310,6 +313,8 @@ beforeEach(() => {
     ephemeralStorageGi: 20,
   });
   h.config.harnessEnabled = true;
+  catalogMock.listStandard.mockResolvedValue([]);
+  catalogMock.listStandardAll.mockResolvedValue([]);
   vi.mocked(CloudHost.findByIdAndUpdate).mockReset();
   vi.mocked(CloudHost.findOneAndUpdate).mockReset();
   vi.mocked(CloudHost.findById).mockReset();
@@ -881,6 +886,7 @@ describe('CloudHostService', () => {
 
     beforeEach(() => {
       catalogMock.listStandard.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
+      catalogMock.listStandardAll.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
       catalogMock.findById.mockImplementation((id: string) =>
         Promise.resolve(
           id === HARNESS_ID ? catalogItem({ id: HARNESS_ID, name: 'OpenCode', workloadKind: 'harness' }) : null,
@@ -897,7 +903,54 @@ describe('CloudHostService', () => {
       expect(payload.workloadPlan).toEqual([
         { workloadId: 'preset-1', params: {}, implicit: false, required: false },
       ]);
-      expect(catalogMock.listStandard).not.toHaveBeenCalled();
+      // 仅 Harness 也统一走计划展开（可见集校验 + 依赖全量集 + ≤10 上限）
+      expect(catalogMock.listStandard).toHaveBeenCalledWith('user-1');
+      expect(catalogMock.listStandardAll).toHaveBeenCalled();
+    });
+
+    it('T-CH-C1b: 公开负载依赖隐藏负载时创建成功，plan 含隐藏依赖且目录不暴露', async () => {
+      setupCreateSuccess();
+      const visibleA = catalogItem({
+        id: 'public-a',
+        name: 'Public A',
+        dependsOnWorkloadIds: ['hidden-b'],
+      });
+      const hiddenB = catalogItem({ id: 'hidden-b', name: 'Hidden B' });
+      catalogMock.listStandard.mockResolvedValue([visibleA]);
+      catalogMock.listStandardAll.mockResolvedValue([visibleA, hiddenB]);
+
+      await service.create('user-1', {
+        specId: SPEC_ID,
+        name: 'my-cloud',
+        harnessTypes: ['OPENCODE'],
+        workloadIds: ['public-a'],
+      });
+
+      const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+      expect(payload.workloadPlan?.map((entry) => entry.workloadId)).toEqual([
+        'preset-1',
+        'hidden-b',
+        'public-a',
+      ]);
+      const hiddenEntry = payload.workloadPlan?.find((entry) => entry.workloadId === 'hidden-b');
+      expect(hiddenEntry?.implicit).toBe(true);
+    });
+
+    it('T-CH-C1c: 显式选择隐藏负载仍被拒绝', async () => {
+      setupCreateSuccess();
+      catalogMock.listStandard.mockResolvedValue([]);
+      catalogMock.listStandardAll.mockResolvedValue([catalogItem({ id: 'hidden-b', name: 'Hidden B' })]);
+      catalogMock.findById.mockResolvedValue(null);
+
+      await expect(
+        service.create('user-1', {
+          specId: SPEC_ID,
+          name: 'my-cloud',
+          harnessTypes: ['OPENCODE'],
+          workloadIds: ['hidden-b'],
+        }),
+      ).rejects.toThrow('invalid workload: hidden-b');
+      expect(billingClient.createCharge).not.toHaveBeenCalled();
     });
 
     it('T-CH-C2: 带 Docker 时 plan 含 harness + Docker（standard 非必须）', async () => {

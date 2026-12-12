@@ -1490,7 +1490,7 @@ describe('T-CC-HS harness:specs 运行规格下发（版本门禁 + ack）', () 
     socket.close();
   });
 
-  it('低于 2.30.0 的 worker 短路为 worker_unsupported（不 emit）', async () => {
+  it('2.29.0 worker 短路为 worker_unsupported（不 emit）', async () => {
     const { container, token } = await newContainer([], {
       purpose: 'harness',
       harnessTypes: ['opencode'],
@@ -1502,7 +1502,7 @@ describe('T-CC-HS harness:specs 运行规格下发（版本门禁 + ack）', () 
       received += 1;
     });
 
-    socket.emit('register', { hostname: 'worker-hs-old', version: '2.17.1' });
+    socket.emit('register', { hostname: 'worker-hs-old', version: '2.29.0' });
     await waitFor(socket, 'registered');
 
     await expect(gatewayHandle.pushHarnessSpecs(container.id)).resolves.toEqual({
@@ -1510,6 +1510,37 @@ describe('T-CC-HS harness:specs 运行规格下发（版本门禁 + ack）', () 
       reason: 'worker_unsupported',
     });
     expect(received).toBe(0);
+    socket.close();
+  });
+});
+
+describe('T-CC-HS 并发规格收敛', () => {
+  it('同容器并发 refresh 时旧请求收敛为 worker_error，仅最后一次生效', async () => {
+    const { container, token } = await newContainer([], {
+      purpose: 'harness',
+      harnessTypes: ['opencode'],
+      agentGearMinVersion: '2.30.0',
+    });
+    const socket = await connectWith(token);
+    const received: Array<{ requestId: string }> = [];
+    socket.on('harness:specs', (payload: { requestId: string }) => received.push(payload));
+
+    socket.emit('register', { hostname: 'worker-hs-race', version: '2.30.0' });
+    await waitFor(socket, 'registered');
+    await waitForCondition(() => received.length >= 1);
+
+    const first = gatewayHandle.pushHarnessSpecs(container.id);
+    await waitForCondition(() => received.length >= 2);
+    const second = gatewayHandle.pushHarnessSpecs(container.id);
+    await expect(first).resolves.toEqual({ delivered: false, reason: 'worker_error' });
+
+    await waitForCondition(() => received.length >= 3);
+    socket.emit('harness:specs:result', {
+      requestId: received[received.length - 1]!.requestId,
+      applied: true,
+      count: 1,
+    });
+    await expect(second).resolves.toEqual({ delivered: true, count: 1 });
     socket.close();
   });
 });

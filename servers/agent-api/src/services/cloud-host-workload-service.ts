@@ -15,6 +15,7 @@ import { cloudWorkloadCatalog, type CloudWorkloadCatalogItem } from './cloud-wor
 import { actorFilter } from './workspace-context.js';
 import { cloudHostService } from './cloud-host-service.js';
 import { invalidateAcpHarnessInstall } from './acp-options-cache.js';
+import { logVisibilityDenied } from './workload-visibility.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 
 type Doc = Record<string, unknown>;
@@ -168,6 +169,10 @@ export class CloudHostWorkloadService {
    * 无租户上下文返回空集合（不降级为全量）；无容器记录，`installed` 固定 false。
    */
   async listCatalog(tenantId?: string | null): Promise<CloudHostWorkloadItem[]> {
+    if (tenantId === undefined || tenantId === null || String(tenantId).trim() === '') {
+      logVisibilityDenied('cloud_host_workload_catalog', tenantId, 'no_tenant');
+      return [];
+    }
     const items = await this.catalog.listStandard(tenantId);
     return items.map((item) => ({
       workloadId: item.id,
@@ -212,6 +217,8 @@ export class CloudHostWorkloadService {
     controllerId: string;
     workloadId: string;
     params?: Record<string, unknown>;
+    /** 拒绝日志入口标识（GraphQL 安装 / MCP 安装）。 */
+    entryPoint?: string;
   }): Promise<Doc> {
     const host = await this.requireCloudHost(input.userId, input.controllerId);
     if (!host.containerId) throw new Error('cloud host is not running');
@@ -219,7 +226,15 @@ export class CloudHostWorkloadService {
     if (!mongoose.isValidObjectId(input.workloadId)) throw new Error('Workload not found');
     const tenantId = host.tenantId ? String(host.tenantId) : null;
     const workload = await this.catalog.findById(input.workloadId, tenantId);
-    if (!workload) throw new Error('Workload not found');
+    if (!workload) {
+      logVisibilityDenied(
+        input.entryPoint ?? 'install_workload',
+        tenantId,
+        'not_visible',
+        { workloadId: input.workloadId },
+      );
+      throw new Error('Workload not found');
+    }
     // 白名单：standard | harness（DB 落库为小写）；其余类别仍按「不存在」处理
     if (!INSTALLABLE_WORKLOAD_KINDS.has(String(workload.workloadKind).toLowerCase())) {
       throw new Error('Workload not found');

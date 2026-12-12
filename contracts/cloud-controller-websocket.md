@@ -623,7 +623,7 @@ Content-Type: application/json
 
 - `hostId`/`refId`/`userId`/`hostName`/`expiresAt`/`agentGearMinVersion`/`secrets` 为 harness 必填（`refId` 即标准连接 ControllerKey ID，`containerApiKeyId` 为运行专用模型 Key ID；`secrets` 各字段非空）；缺失或非法返回 `400 INVALID_HARNESS`，不创建 Job。
 - `harnessTypes`（harness）**允许空数组**：0 个 harness 的云电脑合法（harness 为可选工作负载，可在设置-工作负载中后期补装）；非空时每一项须为合法 `harnessKey`（`^[a-z][a-z0-9_-]{0,31}$`），非法返回 `400 INVALID_HARNESS`。
-- `harnessSpecs`（harness，可选但自定义 Harness 必需）：运行期最小规格数组，元素 `{ key, displayName, command, args, probeCommand }`。校验：与 `harnessTypes` 集合一致（不多不少）、`key` 格式合法、`command` 非空、`args` ≤20 项且单项 ≤128 字符、`probeCommand` ≤512 字符；非法返回 `400 INVALID_HARNESS`。旧调用方不传该字段时保持旧行为（仅注入 `ZAG_HARNESS_TYPES`）。
+- `harnessSpecs`（harness）：运行期最小规格数组，元素 `{ key, displayName, command, args, probeCommand }`。校验：与 `harnessTypes` 集合一致（不多不少）、`key` 格式合法、`command` 非空、`args` ≤20 项且单项 ≤128 字符、`probeCommand` ≤512 字符；非法返回 `400 INVALID_HARNESS`。**含自定义 Harness key（非内置 opencode/kimi_code/deepseek_harness）时必须携带**；旧调用方仅使用内置 key 且不传该字段时保持旧行为（仅注入 `ZAG_HARNESS_TYPES`）。
 - `workloadPlan`（harness）**允许为空**（省略或空数组）：0 harness + 0 standard 场景合法，容器无初始化脚本直接 `online`；显式下发时校验规则同下方 `workloadPlan` 通用条款。
 - `tenantId` **可选**（滚动升级兼容）：前台用户所属租户 id，落库到 `cloudcontainers.tenantId`；旧版 agent-api 未下发时回退为 `tenantId = userId` 并记录 warn（个人租户恒等，发布顺序已保证新版 agent-api 先上线，回退仅兜底）。显式下发但非法（空串/非字符串）返回 `400 INVALID_HARNESS`。
 - `workspaceId` **可选**（多租户二期新增）：前台用户当前租户工作区 id，落库到 `cloudcontainers.workspaceId`；缺失时按同库 `workspaces` 集合以 `{tenantId, type:'global'}` 解析全局工作区回退，解析不到置 `null` 并记录 warn；显式下发但非法（空串/非字符串）返回 `400 INVALID_HARNESS`。
@@ -699,7 +699,8 @@ Content-Type: application/json
 - 服务端按只读定义做后序 DFS 展开（依赖先行、去重、≤10），显式工作负载合并用户参数并按 `paramSchema` 校验；隐式依赖取默认参数。`required` 固定 `false`。
 - `workloadId` 可为 harness 负载（`workloadKind=harness`，可选工作负载）：安装成功后容器读模型 `harnessTypes` **追加**该负载的 `harnessKey`（回退 `harnessType`；去重，仅成功结果；失败不追加；standard 负载不动），并触发 `harness:specs` 全量收敛（无需重建容器）。
 - harness 负载安装前做**逐类型版本门禁**：所需版本 =
-  `max(MIN_HARNESS_VERSION_BY_TYPE[harnessType] ?? MIN_HARNESS_WORKER_VERSION, MIN_HARNESS_WORKER_VERSION)`，
+  `harnessMinVersion([harnessKey])`：内置 key 按 `MIN_HARNESS_VERSION_BY_TYPE` 与 2.17.1 基线取 max；
+  自定义 key 一律取 `MIN_HARNESS_SPECS_WORKER_VERSION = 2.30.0`（动态规格能力版本）。
   与在线 worker 上报版本（`register` 的 `version`）比较；不满足返回 `400 INVALID_WORKLOAD`（可读原因）。
   在线版本不可得（未注册/注册信息缺失）时放行并 `warn` 留痕。
 - runtime 批次与 init 批次**同口径注入云电脑初始化 env**（§2.9：`ZAG_HARNESS_TYPES` / `ZAG_MODEL_*` /

@@ -156,6 +156,7 @@ export async function handleCloudHostToolRequest(
             controllerId,
             workloadId,
             params,
+            entryPoint: 'mcp_workload_install',
           });
           const final = await service.waitForCompletion(String(operation.id), 600_000);
           return {

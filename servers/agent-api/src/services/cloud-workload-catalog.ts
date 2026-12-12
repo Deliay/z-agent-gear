@@ -50,6 +50,15 @@ export class CloudWorkloadCatalog {
     return docs.map((doc) => this.map(doc as Record<string, unknown>));
   }
 
+  /**
+   * 全量 standard 目录（**不叠加可见性**）：仅用于依赖链展开。
+   * 显式选择仍必须走 `listStandard(tenantId)` 校验；隐藏依赖只随依赖链执行，不单独暴露。
+   */
+  async listStandardAll(): Promise<CloudWorkloadCatalogItem[]> {
+    const docs = await CloudWorkload.find({ workloadKind: 'standard' }).lean();
+    return docs.map((doc) => this.map(doc as Record<string, unknown>));
+  }
+
   async findById(
     id: string,
     tenantId?: string | null,

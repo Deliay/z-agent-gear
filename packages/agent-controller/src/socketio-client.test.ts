@@ -1253,3 +1253,67 @@ describe('交互式 PTY 命令族（T-PTYB）', () => {
     expect(closeAllSpy).toHaveBeenCalledWith('shutdown');
   });
 });
+
+describe('harness:specs 运行规格收敛（T-AG-HS）', () => {
+  const SPEC = {
+    key: 'my_agent',
+    displayName: 'My Agent',
+    command: 'my-agent',
+    args: ['--acp'],
+    probeCommand: null,
+  };
+
+  it('T-AG-HS1: 原子替换动态注册表并回执 applied/count', async () => {
+    const { dynamicHarnessRegistry } = await import('./acp/specs.js');
+    dynamicHarnessRegistry.replace([]);
+    fake.handlers.clear();
+    fake.socket.emit.mockClear();
+    connectToServer('http://localhost:4001', 'controller-key', {
+      serverName: 'test-controller',
+      handshakeToken: 'controller-key',
+      skipLocalMcpStart: true,
+      handleWorkload: true,
+      persistConfig: false,
+      onShutdown: vi.fn(),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    const handler = fake.handlers.get('harness:specs') as (payload: unknown) => void;
+    expect(handler).toBeDefined();
+
+    handler({ requestId: 'r-hs1', harnessTypes: ['my_agent'], specs: [SPEC] });
+
+    expect(dynamicHarnessRegistry.get('my_agent')).toMatchObject({ command: 'my-agent' });
+    expect(fake.socket.emit).toHaveBeenCalledWith('harness:specs:result', {
+      requestId: 'r-hs1',
+      applied: true,
+      count: 1,
+    });
+  });
+
+  it('T-AG-HS2: 非法 payload 回 applied:false 且不污染注册表', async () => {
+    const { dynamicHarnessRegistry } = await import('./acp/specs.js');
+    fake.handlers.clear();
+    fake.socket.emit.mockClear();
+    connectToServer('http://localhost:4001', 'controller-key', {
+      serverName: 'test-controller',
+      handshakeToken: 'controller-key',
+      skipLocalMcpStart: true,
+      handleWorkload: true,
+      persistConfig: false,
+      onShutdown: vi.fn(),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    dynamicHarnessRegistry.replace([SPEC]);
+    const handler = fake.handlers.get('harness:specs') as (payload: unknown) => void;
+
+    handler({ requestId: 'r-hs2', specs: [{ ...SPEC, key: 'Bad_Key' }] });
+
+    expect(dynamicHarnessRegistry.get('my_agent')).toBeDefined();
+    expect(fake.socket.emit).toHaveBeenCalledWith('harness:specs:result', {
+      requestId: 'r-hs2',
+      applied: false,
+      count: 0,
+      error: 'invalid harness:specs payload',
+    });
+  });
+});

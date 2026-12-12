@@ -318,6 +318,100 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Cloud Host Workload & Github AP
     }
   });
 
+  it('T-AH-API3 (AGENT-WL1/2/4/6): 可见目录 ∪ 已安装；隐藏负载不可新装；恢复 public 立即生效', async () => {
+    const { token, userId } = await newFrontUser();
+    const seeded = await seedHost(userId);
+    const db = (await mongoDb())!;
+    const hiddenInstalledId = new mongoose.Types.ObjectId();
+    const hiddenNewId = new mongoose.Types.ObjectId();
+    const containerId = new mongoose.Types.ObjectId();
+    const now = new Date();
+    await db.collection('cloudworkloads').insertMany([
+      {
+        _id: hiddenInstalledId,
+        name: `hidden-installed-${hiddenInstalledId}`,
+        initScript: 'echo ok',
+        postScript: null,
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        workloadKind: 'standard',
+        visibility: 'hidden',
+        visibleTenantIds: [],
+        isPreset: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        _id: hiddenNewId,
+        name: `hidden-new-${hiddenNewId}`,
+        initScript: 'echo ok',
+        postScript: null,
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        workloadKind: 'standard',
+        visibility: 'hidden',
+        visibleTenantIds: [],
+        isPreset: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    await db.collection('cloudcontainers').insertOne({
+      _id: containerId,
+      name: `container-${containerId}`,
+      namespace: 'zag-workers',
+      status: 'online',
+      purpose: 'harness',
+      hostId: seeded.hostId,
+      harnessTypes: ['opencode'],
+      image: 'zero-tools/zag-worker:latest',
+      installedWorkloads: [
+        {
+          workloadId: hiddenInstalledId.toString(),
+          name: `hidden-installed-${hiddenInstalledId}`,
+          installedAt: now,
+          source: 'user',
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      const listed = await gql(WORKLOADS, { controllerId: seeded.controllerId }, token);
+      expect(listed.errors).toBeUndefined();
+      const items = listed.data.cloudHostWorkloads as Array<Record<string, unknown>>;
+      const installedHidden = items.find(
+        (item) => item.workloadId === hiddenInstalledId.toString(),
+      );
+      expect(installedHidden).toMatchObject({ installed: true, workloadKind: 'STANDARD' });
+      expect(items.some((item) => item.workloadId === hiddenNewId.toString())).toBe(false);
+
+      const rejected = await gql(
+        INSTALL,
+        { input: { controllerId: seeded.controllerId, workloadId: hiddenNewId.toString() } },
+        token,
+      );
+      expect(rejected.errors?.[0]?.message).toBe('Workload not found');
+
+      await db
+        .collection('cloudworkloads')
+        .updateOne({ _id: hiddenNewId }, { $set: { visibility: 'public' } });
+      const afterPublic = await gql(WORKLOADS, { controllerId: seeded.controllerId }, token);
+      expect(
+        (afterPublic.data.cloudHostWorkloads as Array<Record<string, unknown>>).some(
+          (item) => item.workloadId === hiddenNewId.toString(),
+        ),
+      ).toBe(true);
+    } finally {
+      await db.collection('cloudcontainers').deleteOne({ _id: containerId });
+      await db
+        .collection('cloudworkloads')
+        .deleteMany({ _id: { $in: [hiddenInstalledId, hiddenNewId] } });
+      await seeded.cleanup();
+    }
+  }, 30_000);
+
   it('T-CHG-API1: 相对路径/未授权仓库校验与 operation 归属', async () => {
     const { token, userId } = await newFrontUser();
     const seeded = await seedHost(userId);

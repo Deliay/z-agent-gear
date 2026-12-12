@@ -52,12 +52,12 @@ import {
   type HarnessSpec,
 } from '../services/harness-specs.js';
 import {
+  BUILTIN_HARNESS_KEYS,
   harnessMinVersion,
   isSupportedWorkerVersion,
   maxWorkerVersion,
   sanitizeVersionForLog,
   supportsHarnessModelPush,
-  MIN_HARNESS_VERSION_BY_TYPE,
   MIN_HARNESS_WORKER_VERSION,
   MIN_UPGRADE_WORKER_VERSION,
 } from '../services/worker-version.js';
@@ -625,6 +625,12 @@ export async function parseHarnessRequest(
     }
   }
 
+  // 自定义 Harness 依赖运行期规格下发：缺失 harnessSpecs 时拒绝（内置 key 保持旧载荷兼容）。
+  const hasCustomHarness = uniqueHarnessTypes.some(
+    (key) => !(BUILTIN_HARNESS_KEYS as readonly string[]).includes(key),
+  );
+  if (hasCustomHarness && harnessSpecs === null) return null;
+
   const rawExpiresAt = body.expiresAt;
   const expiresAt =
     typeof rawExpiresAt === 'string' && rawExpiresAt.trim().length > 0
@@ -706,8 +712,8 @@ function isHarnessWorkload(workload: {
 /**
  * runtime 安装 harness 负载的逐类型版本门禁（契约 A.2.5 第 3 条）。
  *
- * - 所需版本 = `max(MIN_HARNESS_VERSION_BY_TYPE[harnessType] ?? MIN_HARNESS_WORKER_VERSION,
- *   MIN_HARNESS_WORKER_VERSION)`（复用 `worker-version.ts` 语义，不新造比较逻辑）；
+ * - 所需版本 = `harnessMinVersion([harnessKey])`：内置 key 按类型常量，
+ *   自定义 key 取动态规格能力版本（2.30.0）；
  * - 在线 worker 版本不可得（未注入/未注册）→ 放行并 `warn` 留痕；
  * - 不满足 → 返回可读错误文案（调用方 400 `INVALID_WORKLOAD`）；满足 → `null`。
  */
@@ -817,7 +823,8 @@ export function createInternalRouter(
     }
   });
 
-  router.get('/containers', async (req: Request, res: Response) => {    try {
+  router.get('/containers', async (req: Request, res: Response) => {
+    try {
       const hostId = typeof req.query.hostId === 'string' ? req.query.hostId : undefined;
       const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
       const containers = await containerService.list();

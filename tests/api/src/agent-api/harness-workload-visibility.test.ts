@@ -38,9 +38,13 @@ const CATALOG = `
 
 const CREATE_HOST = `
   mutation CreateHost($input: CreateCloudHostInput!) {
-    createCloudHost(input: $input) { id harnessKeys }
+    createCloudHost(input: $input) { id harnessKeys harnessTypes status }
   }
 `;
+
+const STOP_HOST = `mutation Stop($id: ID!) { stopCloudHost(id: $id, force: true) { id status } }`;
+const DELETE_HOST = `mutation DeleteHost($id: ID!) { deleteCloudHost(id: $id) }`;
+const SPECS = `query Specs { cloudHostSpecs { id } }`;
 
 const CREATE_SESSION = `
   mutation CreateSession($input: CreateSessionInput!) {
@@ -211,6 +215,98 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
     );
     expect(res.errors?.[0]?.message).toBe('invalid harness key: My_Agent');
   }, 30_000);
+
+  it('AGENT-CREATE1/6/8/9: 自定义/旧字段/依赖隐藏/0 harness 创建计划', async () => {
+    const publicKey = `create_pub_${suffix}`;
+    await createWorkload({
+      name: `create-pub-wl-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: publicKey,
+      displayName: `Create Public ${suffix}`,
+      acpCommand: 'my-agent',
+      visibility: 'PUBLIC',
+    });
+    const hiddenStdName = `create-hidden-std-${suffix}`;
+    const hiddenStdId = await createWorkload({
+      name: hiddenStdName,
+      initScript: 'echo hidden',
+      workloadKind: 'STANDARD',
+      visibility: 'HIDDEN',
+      visibleTenantIds: [],
+    });
+    const publicStdId = await createWorkload({
+      name: `create-public-std-${suffix}`,
+      initScript: 'echo public',
+      workloadKind: 'STANDARD',
+      visibility: 'PUBLIC',
+      dependsOnWorkloadIds: [hiddenStdId],
+    });
+
+    const { token } = await createFrontUser();
+    const specs = await gql(SPECS, undefined, token);
+    const specId = specs.data.cloudHostSpecs[0].id as string;
+
+    const created = await gql(
+      CREATE_HOST,
+      { input: { name: `custom-${suffix}`, harnessKeys: [publicKey], specId, createDefaultSession: false } },
+      token,
+    );
+    expect(created.errors).toBeUndefined();
+    const hostId = created.data.createCloudHost.id as string;
+    expect(created.data.createCloudHost.harnessKeys).toEqual([publicKey]);
+    expect(created.data.createCloudHost.harnessTypes).toEqual([]);
+
+    const db = await mongoDb();
+    const hostDoc = await db.collection('cloudhosts').findOne({ _id: new mongoose.Types.ObjectId(hostId) });
+    expect(hostDoc?.harnessKeys).toEqual([publicKey]);
+    expect(hostDoc?.harnessTypes).toEqual([]);
+
+    const legacy = await gql(
+      CREATE_HOST,
+      { input: { name: `legacy-${suffix}`, harnessTypes: ['OPENCODE'], specId, createDefaultSession: false } },
+      token,
+    );
+    expect(legacy.errors).toBeUndefined();
+    const legacyId = legacy.data.createCloudHost.id as string;
+    expect(legacy.data.createCloudHost.harnessKeys).toEqual(['opencode']);
+    expect(legacy.data.createCloudHost.harnessTypes).toEqual(['OPENCODE']);
+
+    const hiddenOnly = await gql(
+      CREATE_HOST,
+      { input: { name: `hidden-std-${suffix}`, harnessKeys: [], workloadIds: [hiddenStdId], specId, createDefaultSession: false } },
+      token,
+    );
+    expect(hiddenOnly.errors?.[0]?.message).toBe(`invalid workload: ${hiddenStdId}`);
+
+    const dependent = await gql(
+      CREATE_HOST,
+      { input: { name: `dependent-${suffix}`, harnessKeys: [], workloadIds: [publicStdId], specId, createDefaultSession: false } },
+      token,
+    );
+    expect(dependent.errors).toBeUndefined();
+    const dependentId = dependent.data.createCloudHost.id as string;
+    const dependentDoc = await db.collection('cloudhosts').findOne({ _id: new mongoose.Types.ObjectId(dependentId) });
+    const container = await db.collection('cloudcontainers').findOne({ hostId: String(dependentDoc?._id) });
+    const planIds = ((container?.workloadPlan ?? []) as Array<{ workloadId: string }>).map((entry) =>
+      String(entry.workloadId),
+    );
+    expect(planIds).toContain(hiddenStdId);
+    expect(planIds).toContain(publicStdId);
+
+    const zero = await gql(
+      CREATE_HOST,
+      { input: { name: `zero-${suffix}`, harnessKeys: [], specId, createDefaultSession: false } },
+      token,
+    );
+    expect(zero.errors).toBeUndefined();
+    expect(zero.data.createCloudHost.harnessKeys).toEqual([]);
+
+    for (const id of [hostId, legacyId, dependentId, zero.data.createCloudHost.id as string]) {
+      await gql(STOP_HOST, { id }, token);
+      await gql(DELETE_HOST, { id }, token);
+    }
+  }, 60_000);
 });
 
 async function mongoDb(): Promise<mongoose.mongo.Db> {
