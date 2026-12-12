@@ -51,10 +51,10 @@ flowchart LR
 
 **在范围**：
 
-- 契约：`contracts/workgroup.graphql`（`worktreeMode` 三态、组级 Worktree 字段、成员覆盖与生效范围、`WorkgroupWorktree.scope` 等读模型增量、`CreateWorkgroupInput` 兼容入参、共享副本清理变更）。
+- 契约：`contracts/workgroup.graphql`（`worktreeMode` 三态、组级 Worktree 字段、成员覆盖与生效范围、限制增量（新增 `WorkgroupSharedWorktree` 读模型与查询）、`CreateWorkgroupInput` 兼容入参、共享副本清理变更）。
 - 平台 MCP：`workgroup_create` 开放 `worktree_mode`；`role_create` 开放 `worktree_mode` 并在回执中回显生效范围。
-- agent-api：策略解析与冻结、组级 Worktree 供给/复用/清理、成员级覆盖解析、共享副本清理编排与按需重建、提示词单一来源扩展、幂等回填迁移。
-- agent-web：新建工作组三选一、概览页策略展示、Worktrees 页签两类行与清理交互、归档/删除弹窗口径、角色详情工作目录类型。
+- agent-api：策略解析与冻结、组级 Worktree 供给/复用/清理、成员级覆盖解析、共享副本清理编排与生命周期约束、提示词单一来源扩展、幂等回填迁移。
+- agent-web：新建工作组三选一、工作组详情右栏头部策略展示、Worktrees 页签两类行与清理交互、归档/删除弹窗口径、成员行卡片工作目录类型。
 - 领域模型：C0 上下文概览/聚合与实体、上下文地图与索引描述同步。
 
 **不在范围**：
@@ -76,11 +76,11 @@ flowchart TB
         W1[CreateWorkgroupDialog<br/>三态单选 + 场景/风险说明]
         W2[WorkgroupPage 概览<br/>策略与组级副本徽标]
         W3[WorkgroupWorktreesTab<br/>共享行 + 成员行 + 清理]
-        W4[角色详情<br/>工作目录类型]
+        W4[WorkgroupDashboardTab 成员行卡片<br/>工作目录类型]
     end
     subgraph agent-api
-        GQL[GraphQL workgroup schema/resolver<br/>worktreeMode / scope / shared cleanup]
-        WS[WorkgroupService<br/>策略解析 · 建组编排 · 成员覆盖 · 按需重建]
+        GQL[GraphQL workgroup schema/resolver<br/>worktreeMode / shared worktree / cleanup]
+        WS[WorkgroupService<br/>策略解析 · 建组编排 · 成员覆盖 · 生命周期约束]
         WP[WorktreeProvisioner<br/>不依附会话的 Worktree 供给]
         WC[WorktreeCleanup<br/>组优先 + 先停后删 + 路径守卫]
         PR[workgroup-prompts<br/>按生效范围选择协作约定]
@@ -92,7 +92,7 @@ flowchart TB
     end
     subgraph data
         M[(MongoDB workgroups / workgroupmembers)]
-        R[(Redis 命令回执 / 单飞锁)]
+        R[(Redis 命令回执)]
     end
     W1 --> GQL
     W2 --> GQL
@@ -120,7 +120,7 @@ flowchart TB
 | 前端 | React 19 + TypeScript strict + Apollo Client v4 + Tailwind v4 | 沿用 agent-web；状态徽标走 `lib/status-matrix.ts` 语义 token |
 | 后端 | Node.js 24 + Express v5 + GraphQL-Yoga + Mongoose | 沿用 agent-api；写入口沿用 workspace 只读拦截与租户作用域插件 |
 | 数据库 | MongoDB（`workgroups` / `workgroupmembers`，兼容读取 + 幂等迁移） | 新增字段可空，存量派生解释 |
-| 缓存 | Redis（控制器命令回执键、组级供给单飞锁） | 不新增业务缓存，不缓存策略 |
+| 缓存 | Redis（控制器命令回执键） | 不新增业务缓存，不缓存策略/清理状态 |
 | 控制器协议 | `session:command`：`git:worktree:add` / `git:worktree:remove` / `fs:remove-dir` | 无协议新增，复用既有回执键 |
 
 ### 2.3 模块划分
@@ -136,15 +136,15 @@ flowchart LR
     D --> G
     F --> G
     B --> H[平台 MCP<br/>workgroup_create / role_create]
-    A --> I[前端<br/>建组 / 概览 / Worktrees / 角色详情]
+    A --> I[前端<br/>建组 / 详情头部 / Worktrees / 成员卡片]
 ```
 
 | 模块 | 职责 | 关键技术点 |
 |------|------|-----------|
 | 契约层 | GraphQL 单一契约与手写 schema 双写一致 | 枚举、可空读模型字段、兼容入参 |
-| Worktree 供给（新） | 不依附会话地创建 Worktree，返回路径与分支 | 从会话创建链路抽取共享能力；单飞去重；路径/分支命名口径与会话一致 |
-| 会话创建（既有） | 复用已有 Worktree（`existingWorktreePath`） | 仅写 `worktreePath` 不写 `worktreeBranch`，保证所有权归工作组 |
-| Workgroup 编排 | 策略解析、建组、成员创建、成员覆盖、按需重建 | 解析矩阵；失败 CAS；单飞锁 |
+| Worktree 供给（新） | 不依附会话地创建 Worktree，返回绝对路径与分支 | 从会话创建链路抽取共享能力；路径展开 `~`；透传提交人；命名口径与会话一致 |
+| 会话创建（既有） | 复用已有 Worktree（`existingWorktreePath`） | 仅写 `worktreePath` 不写 `worktreeBranch`；路径校验统一 `expandTildeWith` |
+| Workgroup 编排 | 策略解析、建组、成员创建、成员覆盖、生命周期约束 | 解析矩阵；失败 CAS；跨模式重试防孤儿 |
 | 清理编排 | 组共享与成员独立两类清理 | 组优先、先停后删、路径守卫、四态 CAS、并发 ≤2 |
 | 提示词 | 三套协作约定 + 覆盖声明 | 单一来源、按生效范围选择 |
 | 前端 | 策略选择、分类展示、清理交互 | 状态词表、空态区分、二次确认 |
@@ -199,26 +199,60 @@ type WorkgroupMember {
   worktreeBranch: String
 }
 
-# 读模型：一行 = 组共享副本（1 行）或一个成员独立副本
+# 成员独立副本读模型（既有类型；字段口径与可空性均不变，仅新增 activeSessionCount）
 type WorkgroupWorktree {
-  # 成员行 = memberId；组共享行 = workgroupId（合成 id）
+  # 成员 id
   id: ID!
-  scope: WorkgroupWorktreeScope!
-  memberSlug: String
-  subject: String
-  kind: WorkgroupMemberKind
-  memberState: WorkgroupMemberState
+  memberSlug: String!
+  subject: String!
+  kind: WorkgroupMemberKind!
+  memberState: WorkgroupMemberState!
   sessionId: ID
   sessionStatus: String
-  acpServerType: String
+  acpServerType: String!
   worktreeBranch: String
   worktreePath: String
-  # 新增：引用该目录的活跃会话数（共享行为 N，成员行 0/1）
+  # 新增：引用该目录的活跃会话数（成员行恒 0 或 1）
   activeSessionCount: Int!
   cleanupState: WorkgroupWorktreeCleanupState!
   cleanupError: String
   cleanupAttemptedAt: String
   removedAt: String
+}
+
+# 组级共享副本读模型（新增；仅 GROUP_SHARED 的组有值，无记录返回 null）
+type WorkgroupSharedWorktree {
+  # 组级副本目录/分支快照（清理后保留供追溯）
+  worktreePath: String
+  worktreeBranch: String
+  # 引用该目录的活跃会话数
+  activeSessionCount: Int!
+  cleanupState: WorkgroupWorktreeCleanupState!
+  cleanupError: String
+  cleanupAttemptedAt: String
+  removedAt: String
+}
+
+# 组共享副本销毁结果（单行语义，结构对齐既有 ItemResult 的三态）
+type WorkgroupSharedWorktreeDestroyResult {
+  # 本次是否完成目录移除（REMOVED）
+  success: Boolean!
+  # 幂等跳过（无副本 / REMOVED 终态 / PENDING 在飞 / ACTIVE 组不允许清理时由批量入口跳过）
+  skipped: Boolean!
+  # 拒绝（路径越界 / ACTIVE 组单行清理被拒）
+  rejected: Boolean!
+  error: String
+}
+
+# 批量销毁结果（既有类型增量：新增 shared 明细，统计含共享行）
+type WorkgroupWorktreeDestroyResult {
+  destroyed: Int!
+  failed: Int!
+  skipped: Int!
+  rejected: Int!
+  results: [WorkgroupWorktreeItemResult!]!
+  # 组共享副本处理结果；null = 本次未涉及共享行（无组级副本或非批量路径）
+  shared: WorkgroupSharedWorktreeDestroyResult
 }
 
 input CreateWorkgroupInput {
@@ -229,9 +263,15 @@ input CreateWorkgroupInput {
   initNewWorktree: Boolean
 }
 
+extend type Query {
+  # 组级共享副本（仅 GROUP_SHARED；不可见/不存在/无记录统一返回 null）
+  workgroupSharedWorktree(id: ID!): WorkgroupSharedWorktree
+}
+
 extend type Mutation {
-  # 组共享副本强制销毁：先关闭引用该目录的活跃会话（保留只读回看）再移除目录
-  destroyWorkgroupSharedWorktree(id: ID!): WorkgroupWorktreeDestroyResult!
+  # 组共享副本强制销毁：仅允许组已归档/软删流程中调用（ACTIVE → INVALID_STATE）；
+  # 执行前防御性关闭任何仍引用该目录的残余会话（正常归档流程已全部关闭）
+  destroyWorkgroupSharedWorktree(id: ID!): WorkgroupSharedWorktreeDestroyResult!
 }
 ```
 
@@ -239,11 +279,12 @@ extend type Mutation {
 
 - `CreateWorkgroupInput`：`worktreeMode` 优先；仅给 `initNewWorktree` 时按兼容映射；两者同时给出且映射结果不一致 → `INVALID_PARAMS`（`worktreeMode 与 initNewWorktree 不能同时指定且语义冲突`）；都不给 → `PER_MEMBER`（与现状一致）。
 - `Workgroup.initNewWorktree` 不再是独立事实源，恒由 `worktreeMode` 派生，保留只读以兼容旧客户端。
-- `workgroupWorktrees(id)` 返回行集合扩展：组共享副本（`scope=GROUP_SHARED`，`id=workgroupId`）在前，成员独立副本（`scope=MEMBER_ISOLATED`）在后；`GROUP_SHARED` 组成员不逐行重复登记。
-- `destroyWorkgroupWorktree(id, memberId)` 仅接受成员行（`memberId` 必须为非 HUMAN 成员且 `worktreeScope=MEMBER_ISOLATED`）；传入共享行 id → `NOT_FOUND`。
-- `destroyWorkgroupWorktrees(id)` 批量口径 = 组共享行优先 + 成员独立行；统计字段与逐项结果不变。
-- `archiveWorkgroup(destroyWorktrees)` / `deleteWorkgroup(destroyWorktrees)` 的 `destroyWorktrees` 覆盖范围扩展为「组共享 + 成员独立」，顺序仍为先归档语义、后 best-effort 清理。
-- 读模型字段 `memberSlug/subject/kind/memberState` 由非空放宽为可空，属向后兼容的宽松化变更；既有查询不受影响。
+- **读模型保持两个类型、两个入口，不改既有 `WorkgroupWorktree` 的非空契约**：`workgroupWorktrees(id)` 行集合收敛为「非 HUMAN 且 `worktreeScope='MEMBER_ISOLATED'` 的成员（含已销毁成员）」；`GROUP_SHARED` 成员与组级副本**不**逐行混入成员列表，组级副本单独由 `workgroupSharedWorktree(id)` 提供。前端页签用同一次 GraphQL 请求同时取两者组合展示，避免把输出字段由非空放宽为可空造成的 Breaking Change。
+- `destroyWorkgroupWorktree(id, memberId)`：错误口径统一为两级——`memberId` 无法解析为本组成员（含误传组 id / 共享行 id）→ `NOT_FOUND`；解析到成员但为 `HUMAN` 或 `worktreeScope !== 'MEMBER_ISOLATED'`（含 `GROUP_SHARED` 成员的共享路径）→ `INVALID_PARAMS`，零副作用。
+- `destroyWorkgroupSharedWorktree(id)`：组 `status='ACTIVE'` → `INVALID_STATE`（`工作组仍在协作中，组共享 Worktree 只能在归档或删除时清理`，零副作用）；`ARCHIVED`/软删流程中允许；无组级副本、`REMOVED`、`PENDING` → `skipped=true`；路径越界 → `rejected=true` 且状态不变。
+- `destroyWorkgroupWorktrees(id)`：批量口径 = 组共享行优先（仅当组非 `ACTIVE` 时参与，否则计入 `skipped`）+ 成员独立行；`results` 仍只承载成员逐项结果（类型不变），共享结果写 `shared`，统计四数包含共享项。
+- `archiveWorkgroup(destroyWorktrees)` / `deleteWorkgroup(destroyWorktrees)`：先完成状态收敛（归档置 `ARCHIVED`、成员置 `DESTROYED`、会话关闭），再 best-effort 清理「组共享（优先）+ 成员独立」；因此共享清理前置条件在归档/删除流程中天然满足。
+- 本增量的输出变更均为**新增可空字段/新类型**（`WorkgroupSharedWorktree`、`WorkgroupWorktree.activeSessionCount`、`WorkgroupWorktreeDestroyResult.shared`），不改既有非空字段，无 Breaking Change；前端只需对新可空字段判空（`shared` 缺省 null）。
 
 ### 3.2 平台 MCP 工具契约
 
@@ -272,12 +313,14 @@ extend type Mutation {
 
 | code | 本增量触发场景 |
 |---|---|
-| `INVALID_PARAMS` | `worktree_mode` 非法值 / `worktreeMode` 与 `initNewWorktree` 同时指定且语义冲突 / 对共享行调用成员级销毁 / HUMAN 成员要求 worktree |
-| `WORKGROUP_CREATE_FAILED` | 组共享副本供给失败（控制器离线、超时、命令失败），建组未产生半成品 |
+| `INVALID_PARAMS` | `worktree_mode` 非法值（回带允许集合）/ `worktreeMode` 与 `initNewWorktree` 同时指定且语义冲突 / 成员级销毁传入 HUMAN 或 `worktreeScope !== 'MEMBER_ISOLATED'` 的成员 / 成员重试跨模式变更且旧独立副本仍存在 |
+| `WORKGROUP_CREATE_FAILED` | 组共享副本供给失败（控制器离线、超时、命令失败），建组未产生半成品，且已对已建副本做 best-effort 回滚 |
 | `WORKGROUP_MEMBER_START_FAILED` | 成员会话拉起失败（含独立副本创建失败），成员行置 FAILED 保留 |
-| `INVALID_STATE` | 工作组已归档/软删后的写操作；组级副本处于 `PENDING` 时的并发操作 |
+| `INVALID_STATE` | 工作组已归档/软删后的写操作；**工作组 ACTIVE 时销毁组共享副本**；组级/成员级副本处于 `PENDING` 且租约未过期时的并发操作 |
 | `WORKTREE_PATH_INVALID` | 清理登记路径越出项目工作区 worktree 目录作用域 |
-| `NOT_FOUND` | 工作组/成员/共享行不可见、不存在、已删除 |
+| `NOT_FOUND` | 工作组/成员不可见、不存在、已删除；成员级销毁的 `memberId` 无法解析为本组成员（含误传工作组 id / 共享行 id） |
+
+批量入口的「非候选 / 不可处理」不计错误码，统一计入逐项 `skipped`（成员：`worktreeScope !== 'MEMBER_ISOLATED'`、无路径、`REMOVED`、`PENDING` 租约内；共享：组 `ACTIVE`、无副本、`REMOVED`、`PENDING` 租约内）；单行入口对应场景直接返回上表错误，零副作用。
 
 `WORKTREE_MODE` 相关错误文案要求：回带允许取值集合，便于 Agent 自纠（例如 `worktree_mode 仅支持 INHERIT / ISOLATED / WORKSPACE`）。
 
@@ -344,9 +387,8 @@ memberScope(m) = m.worktreeScope
 |---|---|---|
 | `git:worktree:add:<requestId>` | String / 命令回执，读取即删 | 沿用控制器回执通道（组级与成员级供给共用） |
 | `git:worktree:remove:<requestId>` / `fs:remove-dir:<requestId>` | String / 读取即删 | 清理命令回执（沿用） |
-| `workgroup:worktree:provision:<workgroupId>` | String `SET NX PX 60000` | 组级共享副本「按需重建」单飞锁，避免并发重复创建 |
 
-不缓存策略与清理状态（以 MongoDB 为准，避免多副本下状态漂移）。
+不缓存策略与清理状态（以 MongoDB 为准，避免多副本下状态漂移）；不引入组级供给单飞锁（无运行期重建路径）。
 
 ## 5. 技术方案
 
@@ -395,9 +437,11 @@ sequenceDiagram
 设计要点：
 
 - **抽取供给能力**：把会话创建链路中的「生成命名 → 发布 `git:worktree:add` → 轮询回执 → 失败归一」抽为共享供给模块，会话创建（`enableWorktree`）与组级供给共同调用，保证路径/分支命名口径一致（`<worktreeDir>/<workspaceName>/<组标识>/group-shared-<唯一后缀>`，分支 `<workspaceName>/<组标识>/group-shared-<唯一后缀>`），不新增控制器协议。
+- **路径一律绝对化**：供给模块返回的 `worktreePath` 必须已展开 `~`（控制器上报 `homeDir` 时展开；未上报且目录含 `~` 时直接报错引导配置绝对路径），与 `sessionService.create(existingWorktreePath)` 的归属校验同源。同时将 `session.ts` 的 `existingWorktreePath` 校验统一改用 `expandTildeWith` 归一（与 `worktree-cleanup.ts` 一致）作为防御层，避免任一调用方回退到 `~` 形态路径时被误判 `existingWorktreePath does not belong to this workspace`。
+- **提交人透传**：组级供给与会话创建同口径解析并透传 `worktreeCommitter`（显式入参优先，否则按建组用户实时解析，失败降级 null 沿用容器级 bot），保证组共享副本的首个提交身份与独立副本一致。
 - **归组不归会话**：组级副本不通过「编排者会话 `enableWorktree=true`」间接创建——否则删除编排者会话会连带删除共享目录，且语义上把组级资产挂在单会话所有权上。组级副本的所有权只存在于 `Workgroup` 行。
 - **复用不签分支**：编排者与 `INHERIT` 成员一律经 `sessionService.create(existingWorktreePath=group.worktreePath)`，会话只记录 `worktreePath`（`worktreeBranch` 为空），删除会话不会触发目录移除。
-- **失败原子性**：供给失败发生在写入工作组行之前 → 直接返回 `WORKGROUP_CREATE_FAILED`，不产生半成品组；供给成功但编排者会话拉起失败 → 沿用现状（组保留、编排者 `FAILED`、组级副本可在 Worktrees 页签清理）。
+- **失败原子性**：供给失败发生在写入工作组行之前 → 直接返回 `WORKGROUP_CREATE_FAILED`，不产生半成品组；若磁盘副本已创建、后续写库失败 → 对该副本执行 best-effort 回滚（`git:worktree:remove` → `fs:remove-dir`），回滚失败仅 `warn` 记录（含路径与组标识）不留 DB 行；供给成功且写库成功、但编排者会话拉起失败 → 沿用现状（组保留、编排者 `FAILED`、组级副本由组行追踪，归档后可清理）。
 - **名称净化**：组标识沿用现有 `worktreeSuffix` 净化规则（长度截断、非法字符归一、中文保留），保证分支与目录可读。
 
 ### 5.3 成员级覆盖的落地
@@ -408,8 +452,9 @@ flowchart TD
     B -->|非法| E[INVALID_PARAMS]
     B -->|合法| C[解析生效范围 = resolve 组模式 × 成员覆盖]
     C --> D{生效范围}
-    D -->|GROUP_SHARED| D1[确保组级副本有效<br/>必要时按需重建]
-    D1 --> D2[existingWorktreePath 复用]
+    D -->|GROUP_SHARED| D1{组级副本可用?}
+    D1 -->|否| D5[INVALID_STATE<br/>引导先归档/删除并新建工作组]
+    D1 -->|是| D2[existingWorktreePath 复用]
     D -->|MEMBER_ISOLATED| D3[新建独立副本<br/>enableWorktree + suffix=组标识/slug]
     D -->|无| D4[不建副本<br/>直接项目工作区目录]
     D2 --> F[回写成员 worktreeScope / worktreePath]
@@ -420,40 +465,48 @@ flowchart TD
 
 - 成员覆盖快照与 `agentConfig` 快照正交：`worktree_mode` 单独校验、单独冻结，互不影响。
 - 重试（同 slug `FAILED`）时若携带新 `worktree_mode` 则更新快照并重新解析；未携带则沿用成员行既有快照。
+- **跨模式重试防孤儿**：若成员行已有 `worktreeScope='MEMBER_ISOLATED'` 且 `worktreePath` 非空（例如首次以 `ISOLATED` 建出了副本但会话拉起失败），重试解析结果必须仍为 `MEMBER_ISOLATED`；要求切换到 `WORKSPACE` / `GROUP_SHARED` 一律 `INVALID_PARAMS`（提示「请先销毁该成员的独立 Worktree 后再切换工作目录策略」），避免旧副本失去引用成为孤儿。反向（共享/无副本 → 独立）允许。
 - 生效范围在建会话成功前冻结写入成员行；若拉起失败，成员行保留 `FAILED` + 已解析 scope（便于失败原因展示），重试会重新计算。
+- 组级共享副本不可用（`REMOVED` 或缺失）时，`GROUP_SHARED` 成员创建直接 `INVALID_STATE`，不建「指向已删除目录」的会话；生命周期收敛规则见 §5.4。
 - 独立副本分支后缀沿用 `<组标识>/<memberSlug>`，与会话创建既有权径一致。
 
-### 5.4 共享副本缺失与按需重建
+### 5.4 组共享副本的生命周期约束（ACTIVE 禁止清理 + 成员态收敛）
 
-组级副本被清理（`REMOVED`）后，工作组可能仍处于 `ACTIVE` 并继续增员。设计为**按需重建**：
+采用「归档/删除统一清理」的收敛方案（评审推荐方案 A），**不提供运行期销毁后的按需重建**：
 
-1. `role_create`（以及快照派生为 `GROUP_SHARED` 的成员重试）解析到 `GROUP_SHARED` 时，检查组级副本是否可用（`worktreePath` 非空且 `cleanupState !== 'REMOVED'`）。
-2. 不可用则获取单飞锁 `workgroup:worktree:provision:<workgroupId>`（`SET NX PX 60000`），在锁内重新供给一份组级副本，写回 `Workgroup` 并把清理状态重置 `NONE`、清空错误/移除时间，最后释放锁（`DEL`）。
-3. 未拿到锁（其他请求正在重建）时短暂轮询组级副本状态，超时则将该成员置 `FAILED` 并提示可重试；不阻塞其他成员/组级操作。
-4. 重建失败 → 成员会话按 `WORKGROUP_MEMBER_START_FAILED` 失败保留，不产生「指向已删除目录」的会话。
+1. **ACTIVE 组禁止销毁组共享副本**：单行 `destroyWorkgroupSharedWorktree` 返回 `INVALID_STATE`；批量 `destroyWorkgroupWorktrees` 在 `ACTIVE` 组跳过共享行并计入 `skipped`（前端共享行销毁按钮在 ACTIVE 时禁用，提示「归档或删除工作组后可清理」）。组共享副本只在工作组归档（`ARCHIVED`）或软删流程中清理；归档流程本身已把所有成员会话关闭、成员置 `DESTROYED`，天然满足「先停后删」。
+2. **不重建、不分裂**：`REMOVED` 为组级副本终态。ACTIVE 组出现「共享副本已 REMOVED」（仅可能来自历史数据/人工改动）时，`role_create` 解析到 `GROUP_SHARED` 直接 `INVALID_STATE`，引导先归档/删除再新建工作组；不会产生「新随机后缀副本 + 旧成员指向旧路径」的目录分裂。
+3. **成员态收敛**：归档/删除流程的成员态由归档语义先行收敛（`DESTROYED`、`sessionId` 保留只读回看，`HUMAN` 跳过）；清理阶段对残余活跃会话的防御性 `close` 只改变 `session:status`，因成员已 `DESTROYED`、组已 `ARCHIVED`，`workgroup-member-status-sync` 不会回写 `FAILED`，不会出现「FAILED 可继续但目录已删除」的假恢复入口。`@orchestrator` 同理随归档收敛 `DESTROYED`，不再接受 `role_create`，无需运行期重建闭环。
+4. **外部手工删除**：平台不实时探测磁盘。若用户在平台外删除共享目录，页签仍展示持久化状态（未清理），成员会话自身报错；用户归档该组后在 Worktrees 页签点一次「销毁」，目录不存在按幂等成功置 `REMOVED`，随后按需新建工作组。
+5. **闭环约束**：清理组共享副本后，该工作组不再可协作（无活跃编排者、无可用共享目录），语义上等价于「该组已收尾」，与归档/删除的产品心智一致。
 
 ### 5.5 清理编排（组优先 + 先停后删 + 路径守卫）
 
 ```mermaid
 flowchart TD
     A[清理请求: 单行 / 批量 / 归档删除联动] --> B{行类型}
-    B -->|组共享行| C1[组级 CAS NONE/FAILED → PENDING]
+    B -->|组共享行| G0{组 ACTIVE?}
+    G0 -->|是| R0[单行 INVALID_STATE<br/>批量 skipped]
+    G0 -->|否| C1[组级 CAS NONE/FAILED/租约过期PENDING → PENDING]
     C1 --> C2{路径在作用域内?}
     C2 -->|否| R1[WORKTREE_PATH_INVALID<br/>状态不变 计入 rejected]
-    C2 -->|是| C3[关闭引用该目录的全部活跃会话]
+    C2 -->|是| C3[防御性关闭仍引用该目录的会话]
     C3 --> C4[git:worktree:remove → fs:remove-dir]
     C4 --> C5[REMOVED / FAILED + 错误]
     B -->|成员独立行| D0{worktreeScope=MEMBER_ISOLATED?}
-    D0 -->|否| R2[skipped]
-    D0 -->|是| D1[成员级 CAS + 先关本成员会话]
-    D1 --> D2[git:worktree:remove → fs:remove-dir]
-    D2 --> D3[REMOVED / FAILED + 错误]
+    D0 -->|否| R2[单行 INVALID_PARAMS<br/>批量 skipped]
+    D0 -->|是| D1[成员级 CAS NONE/FAILED/租约过期PENDING]
+    D1 --> D2[先关本成员会话]
+    D2 --> D3[git:worktree:remove → fs:remove-dir]
+    D3 --> D4[REMOVED / FAILED + 错误]
 ```
 
 - **组优先**：批量清理与归档/删除联动时组共享行先于成员行；共享目录移除失败不回滚已成功的成员行，反之亦然。
-- **共享目录引用会话的识别**：以工作组内会话为作用域（`workgroupInstanceId` 或成员 `sessionId` 集合），按 `worktreePath` 归一化比较（`~` 展开 + 平台归一），状态不为 `ended/removed` 的全部先 `close(suppressFallback)`；关闭失败仅告警，不阻断目录移除（与成员级一致）。
+- **前置条件（P0 收敛）**：`ACTIVE` 组不参与组共享清理（单行 `INVALID_STATE`、批量 `skipped`）；归档/删除流程在状态收敛后再清理，因此共享清理总在「无活跃编排者、成员已 DESTROYED」的上下文中执行。
+- **共享目录引用会话的识别**：以工作组内会话为作用域（`workgroupInstanceId` 或成员 `sessionId` 集合），按 `worktreePath` 归一化比较（`~` 展开 + 平台归一），状态不为 `ended/removed` 的全部先 `close(suppressFallback)`；这是归档后的防御性动作，关闭失败仅告警，不阻断目录移除（与成员级一致）。
 - **路径守卫**：组级路径与会话创建时的作用域前缀同源；越界拒绝不改状态、计入 `rejected`（不可重试），并记录安全告警日志。
-- **幂等**：`REMOVED` 终态跳过；`PENDING` 在飞跳过；目录不存在视为成功。
+- **幂等与租约自愈**：`REMOVED` 终态跳过；`PENDING` 仅在 `worktreeCleanupAttemptedAt` 距今 < 2 分钟时跳过，超过租约视为进程中断（如 agent-api 重启）遗留，允许重新抢占（CAS 重置 `PENDING` + 新尝试时间），并按正常重试计数；目录不存在视为成功。组级与成员级共用同一租约口径。
+- **单行 vs 批量错误口径**：单行入口严格返回错误（`INVALID_STATE` / `INVALID_PARAMS` / `NOT_FOUND` / `WORKTREE_PATH_INVALID`），零副作用；批量入口按候选过滤，不可处理项计 `skipped`、越界计 `rejected`，不中断其他项。
 - **读模型**：共享行 `activeSessionCount` 按归一化路径实时统计（限制在工作组内，避免全表扫描）；成员行取 0/1。
 - **清理归属**：成员行只在 `MEMBER_ISOLATED` 时可清理；`GROUP_SHARED` 成员的 `worktreePath` 仅为展示快照，不生成可清理行，杜绝「成员清理误删组级副本」。
 
@@ -480,12 +533,12 @@ flowchart LR
 
 | 区域 | 设计要点 |
 |---|---|
-| 新建工作组 | 三态单选（`radiogroup`）替代原勾选框；每项含标题 + 场景/风险说明；默认 `PER_MEMBER`；提交时传 `worktreeMode`，不再依赖布尔 |
-| 概览页 | 策略徽标（不建 / 组共享 / 每成员独立）；`GROUP_SHARED` 展示组级分支与路径，空/已清理时给空态说明 |
-| Worktrees 页签 | 统一列表 + `scope` 分类标识；组共享行展示「组共享 · 引用 N 个活跃会话」；共享行销毁走 `destroyWorkgroupSharedWorktree`；成员行沿用成员级 mutation；`PENDING` 轮询与失败重试逻辑不变 |
-| 角色详情 | 展示覆盖类型（跟随组默认/独立副本/直接工作区）与生效范围；未持有副本时说明原因 |
-| 归档/删除弹窗 | 保持勾选项与「待清理」口径；影响数量文案含组共享副本 |
-| 状态词表 | 新增 scope 标签复用语义 token；字号 ≥12px、数值 `tabular-nums`、无硬编码色值 |
+| 新建工作组（`CreateWorkgroupDialog`） | 三态单选（`radiogroup`）替代原勾选框；每项含标题 + 场景/风险说明；默认 `PER_MEMBER`；提交时传 `worktreeMode`，不再依赖布尔 |
+| 工作组详情右栏头部（`WorkgroupPage`） | 策略徽标（不建 / 组共享 / 每成员独立）；`GROUP_SHARED` 展示组级分支与路径，已清理时给空态说明 |
+| 成员行卡片（`WorkgroupDashboardTab`） | 展示工作目录类型（跟随组默认 / 独立副本 / 直接工作区）与生效范围；未持有副本时说明原因 |
+| Worktrees 页签（`WorkgroupWorktreesTab`） | 同一次查询取 `workgroupWorktrees`（成员独立行）与 `workgroupSharedWorktree`（组共享行）组合展示；共享行展示「组共享 · 引用 N 个活跃会话」；共享行销毁走 `destroyWorkgroupSharedWorktree`，**ACTIVE 组按钮禁用并提示先归档**；成员行沿用成员级 mutation；`PENDING` 轮询与失败重试逻辑不变；新可空字段（`shared`）判空兜底 |
+| 归档/删除弹窗（`WorkgroupArchiveDialog`） | 保持勾选项与「待清理」口径；**待销毁数量 = `cleanupState ∈ {NONE, FAILED}` 的成员副本 + 组共享副本（同口径）**，显式排除 `REMOVED`/`PENDING`（修正现有把已清理项计入的缺陷）；`ACTIVE` 组的「单独销毁共享副本」入口不提供 |
+| 状态词表 | 新增 scope/工作目录类型标签复用语义 token；字号 ≥12px、数值 `tabular-nums`、无硬编码色值 |
 
 ## 6. 技术决策与依赖约束
 
@@ -496,9 +549,10 @@ flowchart LR
 | 组级策略载体 | 继续用两个布尔组合 | 三态枚举 + 布尔兼容镜像 | **B** | 二值无法表达中间态；镜像字段保证旧客户端与旧数据读取零回归 |
 | 组共享副本所有权 | 挂在编排者会话（`enableWorktree` 间接创建） | 工作组行持有、独立供给能力创建 | **B** | 避免删除编排者会话连带删除共享目录；生命周期语义正确；复用会话既有能力 |
 | 清理归属判定 | 从 `worktreePath/Branch` 推断 | 显式物化 `worktreeScope` | **B** | 共享成员也有 `worktreePath`，推断会把组级副本误判成成员资产 |
-| 读模型形态 | 新增独立共享查询 + 成员查询 | 统一列表 + `scope` 字段 | **B** | 页签只需一个数据源；前端按 scope 分支，减少双查询一致性问题 |
+| 读模型形态 | 统一列表 + `scope` 字段（输出字段放宽可空） | 成员读模型不变 + 新增组共享读模型与查询 | **B** | 避免把既有非空输出字段改可空造成 Breaking Change；前端一次查询可同时取两类数据 |
 | 共享副本清理顺序 | 组与成员并行 | 组优先串行、成员内部并发 ≤2 | **B** | 组目录被成员会话引用最多，先关会话再移除可降低失败率与竞态 |
-| 清理后增员 | 直接失败要求重建工作组 | 按需重建组级副本 | **B** | 保持 ACTIVE 工作组可继续协作；单飞锁防重复创建 |
+| ACTIVE 组清理共享副本 | 允许销毁 + 运行期按需重建 | 禁止，归档/删除统一清理 | **B** | 避免成员态收敛断裂（FAILED 指向已删目录）、编排者缺失无法触发重建、新旧路径分裂与单飞锁复杂度 |
+| PENDING 卡死 | 永久跳过 | 基于 `worktreeCleanupAttemptedAt` 的 2 分钟租约自愈 | **B** | 进程重启会遗留 PENDING；租约超时可重新抢占，避免副本永久不可清理 |
 | 默认策略 | 改为组共享 | 保持每成员独立 | **B** | 零行为变更，避免存量 Agent 并行协作突然共享目录而互踩 |
 | 提示词选择依据 | 继续传布尔 | 传生效范围 | **B** | 成员级覆盖下布尔无法表达真实工作目录 |
 
@@ -507,11 +561,13 @@ flowchart LR
 | 类型 | 内容 | 说明 |
 |---|---|---|
 | 依赖 | 控制器 `git:worktree:add/remove`、`fs:remove-dir` | 沿用现有命令与回执键，无新协议 |
-| 依赖 | `sessionService.create(existingWorktreePath)` | 复用既有能力；仅写 `worktreePath` 不写分支 |
+| 依赖 | `sessionService.create(existingWorktreePath)` | 复用既有能力；仅写 `worktreePath` 不写分支；路径校验统一 `expandTildeWith` 归一（防御 `~` 形态） |
 | 依赖 | workspace 上下文 / 只读拦截 / 租户作用域 | 写入口全部复用，不绕过 |
 | 约束 | GraphQL 契约与手写 schema 双写 | 必须逐字段同步，否则运行时 `Cannot query field` |
 | 约束 | 策略仅创建时冻结 | 运行期修改需另立需求（含成员目录迁移） |
 | 约束 | 共享目录内并发改动不自动合并 | 冲突由 Agent/用户处理，提示词显式声明 |
+| 约束 | 组共享副本仅归档/删除清理 | ACTIVE 组不可销毁；清理后该组视为已收尾，不再支持运行期重建 |
+| 约束 | 成员跨模式重试 | 已有 `MEMBER_ISOLATED` 副本时禁止切换到其他工作目录策略（防孤儿） |
 | 约束 | 清理为强制移除（丢弃未提交改动） | 不做自动 commit/push，二次确认口径不变 |
 | 约束 | 领域模型与方案同分支同 PR | 遵守 `common-rules.md` Domain Model Sync |
 
@@ -520,9 +576,9 @@ flowchart LR
 ### 7.1 性能
 
 - `PER_MEMBER` / `NONE` 建组路径不新增控制器命令，性能与现状一致；`GROUP_SHARED` 仅增加一次 `git:worktree:add`（与首个成员会话创建同量级），后续成员复用为纯读路径。
-- `workgroupWorktrees` 查询新增共享行与活跃会话计数：限定工作组内成员与会话集合，避免跨租户扫描；常见规模（≤20 成员）保持单次查询可接受延迟。
+- `workgroupWorktrees` / `workgroupSharedWorktree` 查询的活跃会话计数限定在工作组内成员与会话集合，避免跨租户扫描；常见规模（≤20 成员）保持单次查询可接受延迟。
 - 批量清理保持逐项独立、并发 ≤2；组级清理只执行一次目录移除；归档/删除联动 best-effort 不延长主流程失败路径。
-- 按需重建使用单飞锁，避免并发角色创建触发多次 `git:worktree:add`。
+- `PENDING` 租约判定为单字段比较（`worktreeCleanupAttemptedAt`），无额外查询与锁。
 
 ### 7.2 安全
 
@@ -536,8 +592,8 @@ flowchart LR
 
 - 复用结构化日志口径（pino `logger.<level>(obj, msg)`），`component: 'workgroup-worktree-cleanup'` / `'workgroup-worktree-provision'`。
 - 关键事件日志字段：`workgroupId`、`worktreeScope`、`worktreePath`、`worktreeBranch`、`sessionCount`（共享清理）、`controllerId`、`durationMs`；错误对象进 `err` 字段。
-- 日志事件：`shared worktree provision started/succeeded/failed`、`shared worktree re-provisioned`、`shared worktree destroy started/succeeded/failed`、`shared worktree path rejected`。
-- 越界拒绝、清理失败、重建失败为需关注的异常信号（`warn`）；一次操作至多一次 `info` 结果日志；高频查询（页签轮询）不逐条打 `info`。
+- 日志事件：`shared worktree provision started/succeeded/failed`、`shared worktree cleanup rollback`（建组写库失败回滚）、`shared worktree destroy started/succeeded/failed`、`shared worktree destroy rejected`、`worktree cleanup lease reclaimed`。
+- 越界拒绝、清理失败、回滚失败为需关注的异常信号（`warn`）；一次操作至多一次 `info` 结果日志；高频查询（页签轮询）不逐条打 `info`。
 - 不打印路径以外的敏感信息；不新增指标端点，沿用既有日志采集。
 
 ## 8. 验收标准（技术侧）
@@ -546,8 +602,11 @@ flowchart LR
 - [ ] 组级三态解析矩阵 100% 覆盖，`worktreeMode` 与 `initNewWorktree` 冲突语义明确返回 `INVALID_PARAMS`
 - [ ] 存量数据（两类历史取值）读取派生结果与升级前行为一致，回填迁移幂等可重入
 - [ ] `GROUP_SHARED` 建组仅产生一份组级副本，成员会话不写 `worktreeBranch`，删除单个会话不删除共享目录
-- [ ] 成员级三种覆盖在四种组模式组合下行为符合矩阵，回执与读模型一致
-- [ ] 组级/成员级清理路径守卫、先停后删、四态 CAS、`rejected`/`skipped` 统计与既有口径一致
+- [ ] 成员级三种覆盖在三种组模式组合下行为符合矩阵，回执与读模型一致
+- [ ] 组级/成员级清理路径守卫、先停后删、四态 CAS、`PENDING` 租约自愈、`rejected`/`skipped` 统计与既有口径一致
+- [ ] ACTIVE 组销毁组共享副本被拒绝（单行 `INVALID_STATE`、批量 `skipped`），归档/删除流程可清理且成员态收敛为 `DESTROYED`
+- [ ] 组共享副本建组写库失败时完成 best-effort 目录回滚，无 DB 孤儿行/孤儿目录
+- [ ] 既有 `WorkgroupWorktree` 非空字段不变；新增可空字段/类型有前端判空
 - [ ] Worktrees 页签共享行与成员行分类正确，混合组不重复登记、不误删组级副本
 - [ ] 提示词按生效范围生成且覆盖声明准确
 - [ ] 领域模型（`docs/knowledges/domain`）已同步并随本分支提交
