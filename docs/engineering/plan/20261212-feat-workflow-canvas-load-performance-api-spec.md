@@ -1,5 +1,5 @@
 ---
-description: 工作流画布加载性能与实例列表查询优化（#774）后端 API 集成测试 spec——范围、环境、数据准备、用例清单与断言、失败判定（可独立执行）；覆盖游标分页与参数校验（API-WCLP1~5）、重型字段排除投影与派生依赖（API-WCLP6~7）、节点 Token 用量与存量 subagentId 兼容（API-WCLP8）、50 实例批量加载正确性（API-WCLP9）、鉴权/租户隔离与关联降级（API-WCLP10~11）、既有列表消费方回归（API-WCLP12）、AcpMessage 用量部分索引（API-WCLP13）
+description: 工作流画布加载性能与实例列表查询优化（#774）后端 API 集成测试 spec——范围、环境、数据准备、用例清单与断言、失败判定（可独立执行）；覆盖游标分页与参数校验（API-WCLP1~5）、重型字段排除投影与派生依赖（API-WCLP6~7）、节点 Token 用量与存量 subagentId 兼容（API-WCLP8）、50 实例批量加载正确性（API-WCLP9）、鉴权/租户隔离与关联降级（API-WCLP10~11）、既有列表消费方回归（API-WCLP12）、AcpMessage 用量部分索引与 workflowinstances 分页索引（API-WCLP13）
 type: Permanent
 ---
 
@@ -33,14 +33,14 @@ type: Permanent
 | 鉴权 / 租户隔离 | 他人实例、跨工作区 | 提案 §3.3 |
 | 关联资源降级 | 删除 controllerworkspace / 归档、关联缺失 | 提案 §3.2/§5.2.5 |
 | 既有消费方回归 | `home` / `workflow-blackboard` / `workflow-continuation` / `workflow` / `workspace` | 提案 §3.1.2 兼容性 |
-| 索引 | `acpmessages` 部分索引 | 提案 §4.2；PR #785 评审项 1 |
+| 索引 | `acpmessages` 用量部分索引 + `workflowinstances` 8 个 `(createdAt,_id)` 分页索引 | 提案 §4.1/§4.2；PR #785 评审项 1；返工 Review 项 1 |
 
 ### 1.2 不在本 spec 范围
 
 - 前端画布连接策略、卡片 Token 展示、加载更多与归档分组交互——由 `apps/agent-web` unit / L2 browser（T-WCLP-HOOK*/CARD*/LIST*/ARCH*/B1）覆盖。
 - 游标编解码、投影 AST 收集、Loader 批处理、Token 聚合纯函数边界——由 agent-api 单测（T-WCLP-CUR*/PROJ*/LOAD*/TOKEN*/IDX1）覆盖。
 - 工作流状态机、审批、打回、接续、归档、删除业务规则——既有套件回归。
-- 数据库字段/回填变更——本期仅新增索引（迁移 040）。
+- 数据库字段/回填变更——本期仅新增索引（迁移 040 `acpmessages` 用量部分索引 + 迁移 041 `workflowinstances` 分页索引）。
 - 前端 UI 渲染细节与窄视口横向溢出——L2 browser 覆盖。
 
 ## 2. 环境
@@ -160,17 +160,17 @@ pnpm --dir tests/api test -- --run src/agent-api/workflow-instance-list.test.ts
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-WCLP13 | `acpmessages` 用量部分索引 | 连接 `MONGODB_URI`；`db.collection('acpmessages').indexes()` | 存在 `name === 'acp_usage_session_id_desc'`；`key === {sessionId:1,_id:-1}`；`partialFilterExpression === {'content.sessionUpdate':'usage_update'}`；无同键不同名的重复索引；迁移 040 重复执行幂等（可再次调用迁移后索引数量不变） |
+| API-WCLP13 | `acpmessages` 用量部分索引 + `workflowinstances` 分页索引 | 连接 `MONGODB_URI`；`db.collection('acpmessages').indexes()`；`db.collection('workflowinstances').indexes()`；`db.collection('migrations').find({name:{$in:['040-acp-message-usage-index','041-workflow-instance-page-indexes']}})` | ① `acpmessages`：存在 `name === 'acp_usage_session_id_desc'`，`key === {sessionId:1,_id:-1}`，`partialFilterExpression === {'content.sessionUpdate':'usage_update'}`；无同键不同名重复索引；迁移 040 重复执行幂等。② `workflowinstances`：存在且仅存在以下 8 个分页索引（名称与键序逐字断言）：`workflow_instance_user_active_created_id` `{tenantId:1,userId:1,archivedAt:1,createdAt:-1,_id:-1}`、`workflow_instance_user_workspace_created_id` `{tenantId:1,userId:1,workspaceId:1,createdAt:-1,_id:-1}`、`workflow_instance_user_controller_active_created_id` `{tenantId:1,userId:1,controllerId:1,archivedAt:1,createdAt:-1,_id:-1}`、`workflow_instance_user_archived_created_id` `{tenantId:1,userId:1,createdAt:-1,_id:-1}`、`workflow_instance_resource_active_created_id` `{resourceWorkspaceId:1,archivedAt:1,createdAt:-1,_id:-1}`、`workflow_instance_resource_workspace_created_id` `{resourceWorkspaceId:1,workspaceId:1,createdAt:-1,_id:-1}`、`workflow_instance_resource_controller_active_created_id` `{resourceWorkspaceId:1,controllerId:1,archivedAt:1,createdAt:-1,_id:-1}`、`workflow_instance_resource_archived_created_id` `{resourceWorkspaceId:1,createdAt:-1,_id:-1}`；两条归档索引的 `partialFilterExpression === {archivedAt:{$type:'date'}}`；每个索引键尾均为 `createdAt:-1,_id:-1`。③ `migrations` 集合（Mongoose model `Migrations`）含 `040-acp-message-usage-index` 与 `041-workflow-instance-page-indexes`；迁移 041 重复执行幂等（索引数量/名称不变）。 |
 
 ## 5. 失败判定
 
-1. **断言失败即用例失败**：分页条数/顺序/游标不一致；`hasNextPage` 与 `nextCursor` 矛盾；同页重复 id；投影后仍返回重型字段；显式选择黑板取不到；派生字段为空；Token 取值不是最新主会话用量；索引键序或部分过滤表达式不符。
+1. **断言失败即用例失败**：分页条数/顺序/游标不一致；`hasNextPage` 与 `nextCursor` 矛盾；同页重复 id；投影后仍返回重型字段；显式选择黑板取不到；派生字段为空；Token 取值不是最新主会话用量；索引键序或部分过滤表达式不符；`workflowinstances` 分页索引缺失、键序不符或归档 partial 不一致。
 2. **不变量红线即失败**：`items.length > first`；非法 `first` 被静默截断；非法 `after` 回退第一页/全量；列表默认携带黑板/提示词正文；未显式选择 `nodes` 时 `pullRequestLinks.nodeName` / `pendingInteractionSessionIds` / `unavailableReason` 静默为空或误判；`tokenUsage` 伪造 0；跨用户/跨工作区读到他人实例。
 3. **降级红线即失败**：关联资源删除导致整页 GraphQL 错误；单类关联失败拖垮列表主体（API 层以「删除工作区仍返回实例」验证；Loader 单类失败由 T-WCLP-LOAD7 覆盖）。
 4. **超时即失败**：GraphQL 请求或 Mongo 回读超过用例上限未达 → 失败并输出请求变量、响应原文与相关文档快照（`workflowinstances` 的 `_id/createdAt/archivedAt/workspaceId/controllerId`、`acpmessages` 的 `sessionId/subagentId/_id/content`）。
 5. **禁止静默跳过**：API-WCLP1~13 不允许 skip；缺 `MONGODB_URI` 时整组显式 `skipIf` 并在标题标注「(需 MONGODB_URI)」，套件汇总输出跳过清单。
 6. **假失败甄别**：分页/归档涉及并发写入，复跑 API-WCLP3；API 与 E2E **禁止并行**（共用 Mongo/Redis/服务进程）；分页用例固定 `createdAt` 后避免 ms 内多次创建导致次序抖动。
-7. **索引迁移**：若 `acp_usage_session_id_desc` 缺失，先确认迁移 040 已执行（`Migrations` 集合）且 `autoIndex` 未抢先建出默认名索引；`ensureIndex` 应自动替换默认名同键索引，冲突即失败。
+7. **索引迁移**：若 `acp_usage_session_id_desc` 缺失，先确认迁移 040 已执行（`migrations` 集合（Mongoose model `Migrations`））且 `autoIndex` 未抢先建出默认名索引；`ensureIndex` 应自动替换默认名同键索引，冲突即失败。若 8 个 `workflow_instance_*` 分页索引缺失、键序缺失 `_id:-1`、或归档索引 `partialFilterExpression` 不是 `{archivedAt:{$type:'date'}}`，先确认迁移 041 已执行（`migrations` 集合（Mongoose model `Migrations`）含 `041-workflow-instance-page-indexes`），再用 `explain('executionStats')` 复核首页与第 N 页无 `SORT`。
 
 ## 6. 与方案文档的映射
 
@@ -182,7 +182,7 @@ pnpm --dir tests/api test -- --run src/agent-api/workflow-instance-list.test.ts
 | §4.4 | 实现计划 §3.2.2 / §5、D7；提案 §5.2.5 |
 | §4.5 | 实现计划 §3.2.2、D7；提案 §3.2/§3.3/§5.2.5 |
 | §4.6 | 实现计划 §3.6、F14；提案 §3.1.2 兼容性 |
-| §4.7 | 实现计划 §3.2.3 / §6；提案 §4.2 |
+| §4.7 | 实现计划 §3.2.3 / §6、F23/D14；提案 §4.1/§4.2；返工 Review 项 1/2 |
 | §5 | 实现计划 §10 风险与 common-rules「Test Pitfalls」 |
 
 ## 7. 相关文档

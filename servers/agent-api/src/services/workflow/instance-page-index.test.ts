@@ -4,6 +4,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { runWithWorkspace } from '../workspace-context.js';
 import { run as runMigration } from '../../migrations/041-workflow-instance-page-indexes.js';
+import { WORKFLOW_INSTANCE_PAGE_INDEXES } from '../../migrations/041-workflow-instance-page-indexes.js';
 
 /**
  * T-WCLP-PAGEIDX2：分页 explain 验证。
@@ -43,6 +44,12 @@ beforeAll(async () => {
   }));
   await mongoose.connection.collection('workflowinstances').insertMany(docs);
   await WorkflowInstance.init();
+  // 先删掉模型 autoIndex 建出的 8 个分页索引，再仅由迁移 041 重建，
+  // 保证后续 explain 的索引来源可归因于迁移而非模型 init。
+  const collection = mongoose.connection.collection('workflowinstances');
+  for (const entry of WORKFLOW_INSTANCE_PAGE_INDEXES) {
+    await collection.dropIndex(entry.options.name).catch(() => undefined);
+  }
   await runMigration();
   expect(await WorkflowInstance.countDocuments({})).toBe(5000);
 }, 120_000);
@@ -73,8 +80,26 @@ async function explain(findFilter: Record<string, unknown>) {
   };
 }
 
+function planIndexNames(plan: unknown): string[] {
+  const names = new Set<string>();
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    const record = node as Record<string, unknown>;
+    if (typeof record.indexName === 'string') names.add(record.indexName);
+    for (const value of Object.values(record)) {
+      if (Array.isArray(value)) value.forEach(walk);
+      else walk(value);
+    }
+  };
+  walk(plan);
+  return [...names];
+}
+
 function expectIndexedPlan(stats: Awaited<ReturnType<typeof explain>>, threshold = 60) {
   expect(hasSortStage(stats.queryPlanner.winningPlan), JSON.stringify(stats.queryPlanner.winningPlan)).toBe(false);
+  const indexNames = planIndexNames(stats.queryPlanner.winningPlan);
+  expect(indexNames.length).toBeGreaterThan(0);
+  for (const name of indexNames) expect(name).toMatch(/^workflow_instance_/);
   expect(stats.executionStats.nReturned).toBeGreaterThan(0);
   expect(stats.executionStats.nReturned).toBeLessThanOrEqual(FIRST + 1);
   expect(stats.executionStats.totalDocsExamined).toBeLessThanOrEqual(threshold);
@@ -116,8 +141,14 @@ describe('workflowinstances 分页 explain（T-WCLP-PAGEIDX2）', () => {
   it('归档 true：命中归档 partial 索引，无 SORT', async () => {
     const stats = await explain({ userId, deletedAt: null, archivedAt: { $type: 'date' } });
     expect(hasSortStage(stats.queryPlanner.winningPlan)).toBe(false);
+    expect(planIndexNames(stats.queryPlanner.winningPlan)).toContain(
+      'workflow_instance_user_archived_created_id',
+    );
     expect(stats.executionStats.nReturned).toBeGreaterThan(0);
     expect(stats.executionStats.nReturned).toBeLessThanOrEqual(FIRST + 1);
+    // 夹具仅 10 条归档文档，partial 索引应只扫描这 10 条
+    expect(stats.executionStats.totalDocsExamined).toBe(10);
+    expect(stats.executionStats.totalKeysExamined).toBe(10);
   });
 
   it('请求工作区上下文（resourceWorkspaceId 注入）：无 SORT', async () => {

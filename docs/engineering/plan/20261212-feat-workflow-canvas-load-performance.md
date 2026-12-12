@@ -322,7 +322,7 @@ flowchart TD
 
 | 集合.字段/索引 | 归属服务 | 现状 | 本计划口径 | 迁移 |
 |---|---|---|---|---|
-| `workflowinstances` | agent-api | 字段不变；既有列表索引以 `createdAt:-1` 结尾，不含 `_id` 尾部键 | 列表分页新增 8 个索引，键尾统一 `createdAt:-1, _id:-1`：`{tenantId,userId,archivedAt,createdAt,_id}`、`{tenantId,userId,workspaceId,createdAt,_id}`、`{tenantId,userId,controllerId,archivedAt,createdAt,_id}`、`{tenantId,userId,createdAt,_id}`（partial `archivedAt:$type=date`），以及 `resourceWorkspaceId` 前缀同构四条（真实用户请求经 workspace-scope 注入 `resourceWorkspaceId`） | **迁移 041** |
+| `workflowinstances` | agent-api | 字段不变；既有列表索引以 `createdAt:-1` 结尾，不含 `_id` 尾部键；模型不再声明 3 条旧列表索引（生产既有索引不主动删除） | 列表分页新增 8 个索引，键尾统一 `createdAt:-1, _id:-1`：`{tenantId,userId,archivedAt,createdAt,_id}`、`{tenantId,userId,workspaceId,createdAt,_id}`、`{tenantId,userId,controllerId,archivedAt,createdAt,_id}`、`{tenantId,userId,createdAt,_id}`（partial `archivedAt:$type=date`），以及 `resourceWorkspaceId` 前缀同构四条（真实用户请求经 workspace-scope 注入 `resourceWorkspaceId`） | **迁移 041** |
 | `workflowinstances.nodes[].tokenUsage` | agent-api | 不存在 | **不落库**；GraphQL 只读派生字段，由 `AcpMessage` 聚合 | **无** |
 | `acpmessages` 索引 | agent-api / controller-api | `{sessionId,createdAt}`、`{sessionId,messageId}`、`{sessionId,subagentId,createdAt}` | 新增 `{sessionId:1,_id:-1}` 部分索引，`partialFilterExpression: {'content.sessionUpdate':'usage_update'}` | **迁移 040** |
 | `contracts/workflow.graphql` | 契约文件 | `workflowInstances` 返回数组 | 新增 `WorkflowInstanceConnection` 与 `tokenUsage` | **无 DB 迁移** |
@@ -335,7 +335,7 @@ flowchart TD
 3. **Phase 3**：声明两个服务的 `AcpMessage` 索引（固定名 `acp_usage_session_id_desc`）；新增迁移 040 并登记；声明 `workflowinstances` 分页索引，新增迁移 041 并登记；本地启动/迁移测试验证 `listIndexes` 与 explain 无 SORT。
 4. **Phase 4~5**：前端 Hook、卡片、列表分页、归档分页；无数据库动作。
 5. **Phase 6**：codegen、L2 browser、API 集成测试；确认迁移 040/041 已在目标环境执行（`Migrations` 集合含 `040-acp-message-usage-index` / `041-workflow-instance-page-indexes`），索引名与键序正确。
-6. **回滚/兼容**：迁移 040/041 为纯新增索引，回滚应用版本可保留；如需删除，单独 `dropIndex('acp_usage_session_id_desc')` / `dropIndex('workflow_instance_*')`，不影响数据。`tokenUsage` 不落库，无数据回滚。
+6. **回滚/兼容**：迁移 040/041 为纯新增索引，回滚应用版本可保留；如需删除，单独 `dropIndex('acp_usage_session_id_desc')` / `dropIndex('workflow_instance_*')`，不影响数据。旧列表索引不再由模型声明/新建，生产既有旧索引不主动删除（回滚后旧版本仍可继续使用）；新索引覆盖原查询形态。`tokenUsage` 不落库，无数据回滚。
 
 ## 7. 上线单
 
@@ -368,7 +368,7 @@ flowchart TD
 - **交叉兼容**：
   - 新 agent-api + 旧 agent-web：旧前端按数组读取连接对象 → 列表页报错；因此**禁止**该组合长期存在，回滚时必须同时回退前端；
   - 旧 agent-api + 新 agent-web：新前端按连接对象读取数组 → 列表页报错；同样禁止。
-- **数据兼容**：`tokenUsage` 不落库；迁移 040/041 仅新增索引，回退应用版本不影响数据读取；索引可保留（对既有查询无副作用）。
+- **数据兼容**：`tokenUsage` 不落库；迁移 040/041 仅新增索引，回退应用版本不影响数据读取；索引可保留（对既有查询无副作用）。旧列表索引不再由模型声明/新建，生产既有旧索引不主动删除，回退旧版本后仍可继续使用。
 - **运行期止损**：若列表解析异常，可临时回退 agent-api + agent-web 到上一 release；已创建的索引无需删除。若 Token 聚合导致详情变慢，可先回退后端版本，前端 `tokenUsage=null` 回退耗时展示。
 
 ### 7.3 监控告警
@@ -439,7 +439,7 @@ flowchart TD
 | D11 | 迁移 040 只在 agent-api 登记；controller-api 仅声明模型索引 | controller-api 无迁移框架；两服务共享同一 MongoDB `acpmessages` 集合，单点迁移即可覆盖生产。 |
 | D12 | 不新增 E2E 用例；画布连接数由 Hook/卡片单测 + L2 browser 覆盖，列表分页由 L2 + API 覆盖；既有 `home` / `workflow` E2E 仅回归 | frontend-testing-architecture：纯 UI 行为在 L2 覆盖，L4 仅保留跨服务黄金路径；本需求无新增跨服务协议。 |
 | D13 | 索引页排序改为服务端 `createdAt DESC, _id DESC`，不再客户端按 `updatedAt` 重排；PRD §5.2「排序规则沿用现状」在分页语义下让位于稳定游标 | 提案 §3.1.2/§5.2.3 与领域模型已冻结 `(createdAt,_id)` 游标；`updatedAt` 可变，无法作为稳定游标键，且客户端重排会与游标顺序不一致。展示的「相对更新时间」仍为 `updatedAt`，仅列表顺序变化。 |
-| D14 | `(createdAt,_id)` 排序必须由含 `_id:-1` 尾部键的索引覆盖；新增 8 个分页索引（迁移 041），同时覆盖 `{tenantId,userId}`（无 workspace 上下文）与 `resourceWorkspaceId`（真实用户请求）两种归属前缀；归档 true 使用 `archivedAt:$type=date` partial 索引 | 返工 Review 项 1 实测：旧索引缺 `_id` 导致全量扫描 + 内存 SORT（5000 条）。保留旧索引兼容，不阻塞既有查询；归档 true 用 partial 索引避免 `$ne`/范围键破坏排序，归档 + 项目工作区/控制器筛选做残余过滤（归档文档量远小于活跃集），属于索引数量与扫描范围的显式权衡。 |
+| D14 | `(createdAt,_id)` 排序必须由含 `_id:-1` 尾部键的索引覆盖；新增 8 个分页索引（迁移 041），同时覆盖 `{tenantId,userId}`（无 workspace 上下文）与 `resourceWorkspaceId`（真实用户请求）两种归属前缀；归档 true 使用 `archivedAt:$type=date` partial 索引 | 返工 Review 项 1 实测：旧索引缺 `_id` 导致全量扫描 + 内存 SORT（5000 条）。旧列表索引不再由模型声明/新建，生产既有旧索引不主动删除；新索引覆盖原查询形态。归档 true 用 partial 索引避免 `$ne`/范围键破坏排序，归档 + 项目工作区/控制器筛选做残余过滤（归档文档量远小于活跃集），属于索引数量与扫描范围的显式权衡。 |
 
 ## 9. 命令参考
 

@@ -730,5 +730,14 @@ describeApi('workflow instance list API（API-WCLP1~13）(需 MONGODB_URI)', () 
       pageIndexes.find((item) => item.name === 'workflow_instance_user_archived_created_id')!
         .partialFilterExpression,
     ).toEqual({ archivedAt: { $type: 'date' } });
+
+    const migrations = await db()
+      .collection('migrations')
+      .find({ name: { $in: ['040-acp-message-usage-index', '041-workflow-instance-page-indexes'] } })
+      .toArray();
+    expect(migrations.map((row) => row.name).sort()).toEqual([
+      '040-acp-message-usage-index',
+      '041-workflow-instance-page-indexes',
+    ]);
   });
 });

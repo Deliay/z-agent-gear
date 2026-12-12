@@ -91,14 +91,6 @@ describe('createWorkflowInstanceLoaders 批量加载（T-WCLP-LOAD1~3、7）', (
     expect(workspace).toBeNull();
     expect(controller).toMatchObject({ id: 'ctrl-1' });
   });
-
-  it('空集合不触发批量服务（DataLoader 空批短路）', async () => {
-    const loaders = createWorkflowInstanceLoaders({ userId: 'user-1' });
-    const result = await Promise.all([]);
-    expect(result).toEqual([]);
-    expect(controllerService.findByIds).not.toHaveBeenCalled();
-    expect(loaders.tokenUsage).toBeDefined();
-  });
 });
 
 describe('createWorkflowInstanceLoaders 关联字段（T-WCLP-LOAD4~6）', () => {
