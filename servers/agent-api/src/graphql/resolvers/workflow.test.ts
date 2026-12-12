@@ -172,6 +172,130 @@ const instanceDoc = {
   updatedAt: new Date('2026-08-02'),
 };
 
+describe('workflow instance blackboard updatedAt 投影（T-WFUX4）', () => {
+  const artifactKey = 'n1-需求输入-产物-输入';
+  const trashKey = '人工移除-产物-草稿';
+  const instanceUpdatedAt = new Date('2026-08-02T00:00:00.000Z');
+  const instanceCreatedAt = new Date('2026-08-01T00:00:00.000Z');
+  const artifactUpdatedAt = new Date('2026-08-03T01:02:03.000Z');
+  const trashUpdatedAt = new Date('2026-08-04T04:05:06.000Z');
+
+  function instanceDocWith(overrides: Record<string, unknown>): Record<string, unknown> {
+    return {
+      _id: oid('inst-wfux'),
+      configuredWorkflowId: oid('cfg-wfux'),
+      controllerId: oid('ctrl-wfux'),
+      workspaceId: oid('ws-wfux'),
+      name: 'WFUX 实例',
+      currentNodeNames: [],
+      nodes: [],
+      // `.lean()` 查询的主路径形态：Map 字段为普通对象
+      blackboard: { [artifactKey]: '需求文本' },
+      blackboardTrash: { [trashKey]: '草稿' },
+      createdAt: instanceCreatedAt,
+      updatedAt: instanceUpdatedAt,
+      ...overrides,
+    };
+  }
+
+  it('Map 形态取 blackboardUpdatedAt 记录值', () => {
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboard: new Map([[artifactKey, '需求文本']]),
+        blackboardTrash: new Map([[trashKey, '草稿']]),
+        blackboardUpdatedAt: new Map([
+          [artifactKey, artifactUpdatedAt],
+          [trashKey, trashUpdatedAt],
+        ]),
+      }),
+    );
+
+    expect(mapped.blackboard).toEqual([
+      { key: artifactKey, value: '需求文本', updatedAt: artifactUpdatedAt.toISOString() },
+    ]);
+    expect(mapped.blackboardTrash).toEqual([
+      { key: trashKey, value: '草稿', updatedAt: trashUpdatedAt.toISOString() },
+    ]);
+  });
+
+  it('`.lean()` 普通对象形态同样取 blackboardUpdatedAt 记录值', () => {
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboardUpdatedAt: Object.fromEntries([
+          [artifactKey, artifactUpdatedAt],
+          [trashKey, trashUpdatedAt],
+        ]),
+      }),
+    );
+
+    expect(mapped.blackboard[0].updatedAt).toBe(artifactUpdatedAt.toISOString());
+    expect(mapped.blackboardTrash[0].updatedAt).toBe(trashUpdatedAt.toISOString());
+  });
+
+  it('缺失键回退实例 updatedAt（稳定兜底，不取当前时间）', () => {
+    const mapped = mapInstance(instanceDocWith({ blackboardUpdatedAt: {} }));
+
+    expect(mapped.blackboard[0].updatedAt).toBe(instanceUpdatedAt.toISOString());
+    expect(mapped.blackboard[0].updatedAt).not.toBe(new Date().toISOString());
+  });
+
+  it('实例 updatedAt 缺失时回退 createdAt', () => {
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboardUpdatedAt: {},
+        updatedAt: undefined,
+      }),
+    );
+
+    expect(mapped.blackboard[0].updatedAt).toBe(instanceCreatedAt.toISOString());
+  });
+
+  it('实例时间均缺失时返回可解析的 ISO 字符串（防御分支）', () => {
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboardUpdatedAt: {},
+        updatedAt: undefined,
+        createdAt: undefined,
+      }),
+    );
+
+    expect(typeof mapped.blackboard[0].updatedAt).toBe('string');
+    expect(Number.isNaN(Date.parse(mapped.blackboard[0].updatedAt as string))).toBe(false);
+  });
+
+  it('blackboardUpdatedAt 整表缺失时所有条目回退稳定实例时间且不丢 key/value/顺序', () => {
+    const secondKey = 'n2-技术方案-产物-方案';
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboard: { [artifactKey]: '需求文本', [secondKey]: '方案文本' },
+        blackboardTrash: {},
+        blackboardUpdatedAt: undefined,
+      }),
+    );
+
+    expect(mapped.blackboard).toEqual([
+      { key: artifactKey, value: '需求文本', updatedAt: instanceUpdatedAt.toISOString() },
+      { key: secondKey, value: '方案文本', updatedAt: instanceUpdatedAt.toISOString() },
+    ]);
+    expect(mapped.blackboardTrash).toEqual([]);
+  });
+
+  it('黑板与垃圾桶按各自 key 取更新时间，互不覆盖', () => {
+    const mapped = mapInstance(
+      instanceDocWith({
+        blackboardUpdatedAt: Object.fromEntries([
+          [artifactKey, artifactUpdatedAt],
+          [trashKey, trashUpdatedAt],
+        ]),
+      }),
+    );
+
+    expect(mapped.blackboard[0].updatedAt).not.toBe(mapped.blackboardTrash[0].updatedAt);
+    expect(mapped.blackboard[0].updatedAt).toBe(artifactUpdatedAt.toISOString());
+    expect(mapped.blackboardTrash[0].updatedAt).toBe(trashUpdatedAt.toISOString());
+  });
+});
+
 describe('workflow resolvers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
