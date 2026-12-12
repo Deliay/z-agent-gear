@@ -86,13 +86,17 @@ describe('workload-harness 纯函数', () => {
     ).toHaveProperty('acpArgs');
   });
 
-  it('T-WL-FORM-VALID2: 内置 Harness 不校验只读命令字段', () => {
+  it('T-WL-FORM-VALID2: 编辑内置 Harness 跳过只读 key/命令校验', () => {
     expect(
       validateHarnessFields(
-        harnessForm({ acpCommand: '', probeCommand: 'p'.repeat(513) }),
-        { isPreset: true },
+        harnessForm({ harnessKey: 'opencode', acpCommand: '', probeCommand: 'p'.repeat(513) }),
+        { isPreset: true, mode: 'update' },
       ),
     ).toEqual({});
+    // 新建仍会拒绝保留字
+    expect(
+      validateHarnessFields(harnessForm({ harnessKey: 'opencode' }), { mode: 'create' }),
+    ).toHaveProperty('harnessKey');
   });
 
   it('T-WL-FORM-INPUT1: 新建 Harness 提交类型/key/命令/可见性，public 清空名单', () => {

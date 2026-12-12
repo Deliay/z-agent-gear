@@ -14,7 +14,6 @@ import type {
   CloudHostSpecData,
   CloudHostSpecQuoteTierData,
   CloudStorageData,
-  HarnessType,
 } from '../../../graphql/types';
 const mockCreateCloudHost = vi.fn();
 const mockSetupGithubProject = vi.fn();
@@ -412,7 +411,19 @@ describe('NewCloudHostDialog', () => {
     render(
       <NewCloudHostDialog
         {...defaultProps}
-        capabilities={{ enabled: true, supportedHarnesses: ['OPENCODE', 'CLAUDE_CODE'] as HarnessType[] }}
+        capabilities={{
+          enabled: true,
+          supportedHarnesses: ['OPENCODE', 'CLAUDE_CODE'],
+          harnessOptions: [
+            { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
+            {
+              harnessKey: 'claude_code',
+              displayName: 'Claude Code',
+              source: 'BUILTIN',
+              available: true,
+            },
+          ],
+        }}
       />,
     );
 
@@ -785,7 +796,14 @@ describe('NewCloudHostDialog Github 项目编排', () => {
     render(
       <NewCloudHostDialog
         {...defaultProps}
-        capabilities={{ enabled: true, supportedHarnesses: ['OPENCODE', 'KIMI_CODE'] }}
+        capabilities={{
+          enabled: true,
+          supportedHarnesses: ['OPENCODE', 'KIMI_CODE'],
+          harnessOptions: [
+            { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
+            { harnessKey: 'kimi_code', displayName: 'Kimi Code', source: 'BUILTIN', available: true },
+          ],
+        }}
       />,
     );
 
@@ -805,7 +823,20 @@ describe('NewCloudHostDialog Github 项目编排', () => {
     render(
       <NewCloudHostDialog
         {...defaultProps}
-        capabilities={{ enabled: true, supportedHarnesses: ['OPENCODE', 'KIMI_CODE', 'DEEPSEEK_HARNESS'] }}
+        capabilities={{
+          enabled: true,
+          supportedHarnesses: ['OPENCODE', 'KIMI_CODE', 'DEEPSEEK_HARNESS'],
+          harnessOptions: [
+            { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
+            { harnessKey: 'kimi_code', displayName: 'Kimi Code', source: 'BUILTIN', available: true },
+            {
+              harnessKey: 'deepseek_harness',
+              displayName: 'DeepSeek Harness',
+              source: 'BUILTIN',
+              available: true,
+            },
+          ],
+        }}
       />,
     );
 
@@ -1069,26 +1100,5 @@ describe('NewCloudHostDialog Harness 选项（harnessKeys）', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '所选 Harness 不可用（可能未对当前租户开放），请刷新后重试',
     );
-  })
-
-  it('T-NCH4: 旧服务端无 harnessOptions 时回退 supportedHarnesses + harnessTypes', async () => {
-    render(
-      <NewCloudHostDialog
-        {...defaultProps}
-        capabilities={{ enabled: true, supportedHarnesses: ['OPENCODE'] }}
-      />,
-    );
-
-    fireEvent.change(screen.getByLabelText('名称'), { target: { value: '云电脑 A' } });
-    fireEvent.click(screen.getByLabelText('OpenCode'));
-    fireEvent.click(submitButton());
-
-    await waitFor(() => {
-      expect(mockCreateCloudHost).toHaveBeenCalledWith({
-        variables: {
-          input: { name: '云电脑 A', harnessTypes: ['OPENCODE'], specId: 'spec-8c' },
-        },
-      });
-    });
   })
 })

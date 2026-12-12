@@ -119,7 +119,10 @@ export default function WorkloadFormDialog({
 
   const isHarness = harness.workloadKind === 'HARNESS';
   const harnessErrors: HarnessFieldErrors = isHarness
-    ? validateHarnessFields(harness, { isPreset })
+    ? validateHarnessFields(harness, {
+        mode: isEditing ? 'update' : 'create',
+        isPreset,
+      })
     : {};
   const harnessValid = Object.keys(harnessErrors).length === 0;
   const isValid = baseValid && paramErrors.length === 0 && cycle === null && harnessValid;

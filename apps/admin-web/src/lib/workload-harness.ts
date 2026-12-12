@@ -126,18 +126,27 @@ export interface ToWorkloadInputOptions {
   isPreset?: boolean;
 }
 
+export interface HarnessFieldValidationOptions {
+  /** 编辑时 harnessKey 只读且更新不提交，跳过 key 格式/保留字校验 */
+  mode?: 'create' | 'update';
+  /** 内置 Harness（isPreset）命令字段只读，不参与前端阻断 */
+  isPreset?: boolean;
+}
+
 /**
  * 校验 Harness 字段组；返回按字段定位的错误（空对象表示通过）。
- * `isPreset` 时 key/命令字段只读，不参与前端阻断。
+ * 新建时校验 key；编辑时 key 只读，不再参与校验（内置 key 本身即保留字）。
  */
 export function validateHarnessFields(
   values: HarnessFormValues,
-  options: { isPreset?: boolean } = {},
+  options: HarnessFieldValidationOptions = {},
 ): HarnessFieldErrors {
   const errors: HarnessFieldErrors = {};
 
-  const keyError = validateHarnessKey(values.harnessKey);
-  if (keyError) errors.harnessKey = keyError;
+  if ((options.mode ?? 'create') === 'create') {
+    const keyError = validateHarnessKey(values.harnessKey);
+    if (keyError) errors.harnessKey = keyError;
+  }
 
   const displayName = values.displayName.trim();
   if (displayName.length > DISPLAY_NAME_MAX_LENGTH) {

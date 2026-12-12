@@ -513,7 +513,7 @@ describe('CloudWorkloadsPage', () => {
     );
   });
 
-  it('T-WL-FORM5: 内置 Harness 编辑时 key/命令只读且无删除入口', () => {
+  it('T-WL-FORM5: 内置 Harness 编辑时 key/命令只读且无删除入口，保存仍可用', async () => {
     setupWorkloads([
       workload({
         id: 'w-harness',
@@ -527,6 +527,7 @@ describe('CloudWorkloadsPage', () => {
         isPreset: true,
       }),
     ]);
+    mocks.update.mockResolvedValue({});
     render(<CloudWorkloadsPage />);
 
     expect(screen.queryByRole('button', { name: '删除 OpenCode' })).toBeNull();
@@ -537,6 +538,67 @@ describe('CloudWorkloadsPage', () => {
     expect(screen.getByLabelText('ACP 参数（每行一个）')).toHaveAttribute('readonly');
     expect(screen.getByLabelText('探测命令')).toHaveAttribute('readonly');
     expect(screen.getByText('内置 Harness 的标识与 ACP 命令不可修改。')).toBeDefined();
+    // P0 回归：内置保留 key 不参与编辑校验，修改显示名/脚本后仍可保存
+    expect(screen.queryByText(/保留标识/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: 'OpenCode Builtin' } });
+    fireEvent.change(screen.getByLabelText('初始化脚本'), { target: { value: 'echo changed' } });
+    expect(screen.getByRole('button', { name: '保存' })).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: expect.objectContaining({
+            id: 'w-harness',
+            input: expect.objectContaining({
+              displayName: 'OpenCode Builtin',
+              initScript: 'echo changed',
+            }),
+          }),
+        }),
+      ),
+    );
+    const input = mocks.update.mock.calls[0][0].variables.input;
+    expect(input).not.toHaveProperty('harnessKey');
+    expect(input).not.toHaveProperty('acpCommand');
+    expect(input).not.toHaveProperty('acpArgs');
+    expect(input).not.toHaveProperty('probeCommand');
+  });
+
+  it('T-WL-FORM6: 从隐藏切回公开保存时清空可见租户名单', async () => {
+    setupWorkloads(
+      [
+        workload({
+          id: 'w-hidden',
+          name: 'tenant-agent',
+          workloadKind: 'HARNESS',
+          harnessKey: 'tenant_agent',
+          displayName: 'Tenant Agent',
+          acpCommand: 'tenant-agent',
+          visibility: 'HIDDEN',
+          visibleTenantIds: ['t1'],
+        }),
+      ],
+      [{ id: 't1', name: '租户 A' }],
+    );
+    mocks.update.mockResolvedValue({});
+    render(<CloudWorkloadsPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑 tenant-agent' }));
+    expect(screen.getByRole('checkbox', { name: '租户 A' })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('radio', { name: '公开' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variables: expect.objectContaining({
+            input: expect.objectContaining({ visibility: 'PUBLIC', visibleTenantIds: [] }),
+          }),
+        }),
+      ),
+    );
   });
 
   it('T-WL-TABLE1: 列表展示可见性与 Harness key/显示名', () => {

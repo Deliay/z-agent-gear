@@ -25,11 +25,9 @@ import type {
   CloudStorageData,
   CreateCloudHostMutation,
   GetCloudStoragesQuery,
-  HarnessType,
 } from '../../graphql/types'
 import { useGithubProjectForm } from '../../hooks/useGithubProjectForm'
 import { useCloudHostProvisioning } from '../../hooks/useCloudHostProvisioning'
-import { harnessLabel } from '../../lib/harness-labels'
 import GithubSetupProgressDialog from './GithubSetupProgressDialog'
 import NewCloudStorageDialog from '@/components/settings/NewCloudStorageDialog'
 import { cloudStorageStatusLabel, isArchivedStorage } from '@/lib/cloud-storage'
@@ -265,24 +263,10 @@ export default function NewCloudHostDialog({
     [workloads],
   )
 
-  // 新服务端返回 harnessOptions（含自定义与可见性过滤）；旧服务端缺省时回退 supportedHarnesses。
-  const useLegacyHarnessTypes = capabilities.harnessOptions === undefined
-  const harnessOptions = useMemo<CloudHostHarnessOptionData[]>(() => {
-    if (capabilities.harnessOptions !== undefined) return capabilities.harnessOptions
-    return (capabilities.supportedHarnesses ?? []).map((type) => {
-      const harnessKey = type.toLowerCase()
-      return {
-        harnessKey,
-        displayName: harnessLabel(harnessKey) || type,
-        source: 'BUILTIN' as const,
-        available: true,
-      }
-    })
-  }, [capabilities.harnessOptions, capabilities.supportedHarnesses])
-
-  const legacyHarnessTypes = useMemo<HarnessType[]>(
-    () => selectedHarnesses.map((key) => key.toUpperCase() as HarnessType),
-    [selectedHarnesses],
+  // 新服务端固定返回 harnessOptions（含自定义与可见性过滤）；旧后端不支持该字段。
+  const harnessOptions = useMemo<CloudHostHarnessOptionData[]>(
+    () => capabilities.harnessOptions ?? [],
+    [capabilities.harnessOptions],
   )
 
   const trimmedName = name.trim()
@@ -371,10 +355,8 @@ export default function NewCloudHostDialog({
     }
   }
 
-  /** 新旧服务端兼容：新字段 harnessKeys 优先；仅旧能力响应回退 harnessTypes。 */
-  const harnessSelection = useLegacyHarnessTypes
-    ? { harnessTypes: legacyHarnessTypes }
-    : { harnessKeys: selectedHarnesses }
+  /** 仅提交 canonical harnessKeys（新契约）；旧 harnessTypes 由服务端 deprecated 字段保留读取。 */
+  const harnessSelection = { harnessKeys: selectedHarnesses }
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()

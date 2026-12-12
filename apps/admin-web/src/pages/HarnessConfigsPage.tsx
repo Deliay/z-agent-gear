@@ -117,7 +117,9 @@ export default function HarnessConfigsPage() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-medium">{config.displayName}</p>
+                        <p className="min-w-0 break-words text-sm font-medium">
+                          {config.displayName}
+                        </p>
                         <Badge variant={config.source === 'BUILTIN' ? 'info' : 'outline'}>
                           {SOURCE_LABELS[config.source]}
                         </Badge>
@@ -126,7 +128,7 @@ export default function HarnessConfigsPage() {
                         {config.harnessKey}
                         {updatedAt ? ` · 更新于 ${updatedAt}` : ''}
                       </p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="break-words text-xs text-muted-foreground">
                         {config.displayName} 云电脑恢复原始会话时的压缩指令
                       </p>
                     </div>
