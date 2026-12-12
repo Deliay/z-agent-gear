@@ -81,6 +81,46 @@ export class ControllerWorkspaceService {
     return this.mapWorkspace(workspace);
   }
 
+  /**
+   * 请求级批量读取项目工作区（列表关联字段 Loader 单源）：
+   * 单次 `$in` 查询复用 `findVisibleWorkspace` 的可见性口径（有请求工作区上下文时跟随
+   * 控制器可见性；无上下文时按 `userId` 归属），不可见/不存在项不进入 Map。
+   */
+  async findByIdsVisible(
+    ids: string[],
+    userId: string,
+  ): Promise<Map<string, Record<string, unknown>>> {
+    const validIds = [...new Set(ids.filter((id) => mongoose.isValidObjectId(id)))];
+    if (validIds.length === 0) return new Map();
+
+    const hasContext = Boolean(getWorkspaceContext());
+    const workspaces = (await ControllerWorkspace.find({
+      _id: { $in: validIds },
+      ...(hasContext ? {} : { userId }),
+    }).lean()) as unknown as Record<string, unknown>[];
+
+    if (!hasContext) {
+      const result = new Map<string, Record<string, unknown>>();
+      for (const workspace of workspaces) {
+        const mapped = this.mapWorkspace(workspace);
+        result.set(String(mapped.id), mapped);
+      }
+      return result;
+    }
+
+    const controllerIds = [
+      ...new Set(workspaces.map((workspace) => String(workspace.controllerId))),
+    ];
+    const visibleControllers = await controllerService.findByIds(controllerIds, userId);
+    const result = new Map<string, Record<string, unknown>>();
+    for (const workspace of workspaces) {
+      if (!visibleControllers.has(String(workspace.controllerId))) continue;
+      const mapped = this.mapWorkspace(workspace);
+      result.set(String(mapped.id), mapped);
+    }
+    return result;
+  }
+
   async create(controllerId: string, userId: string, path: string): Promise<Record<string, unknown>> {
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {

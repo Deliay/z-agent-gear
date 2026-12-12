@@ -103,6 +103,9 @@ export const resolvers = {
   WorkflowInstance: {
     ...workflowResolvers.WorkflowInstance,
   },
+  WorkflowNode: {
+    ...workflowResolvers.WorkflowNode,
+  },
   Controller: {
     ...controllerResolvers.Controller,
     ...homeResolvers.Controller,
