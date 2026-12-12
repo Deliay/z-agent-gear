@@ -1,4 +1,4 @@
-import { AlertTriangle, MessageSquare, PanelRight } from 'lucide-react';
+import { AlertTriangle, MessageSquare, PanelRight, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow';
 
@@ -8,6 +8,8 @@ export interface WorkflowAlertBannersProps {
   onOpenContinue: () => void;
   onSelectNode: (nodeId: string) => void;
   onOpenSession: (node: WorkflowNodeData) => void;
+  /** 重启节点（仅可用实例下发；缺失时按钮禁用并说明原因） */
+  onRestartNode?: (node: WorkflowNodeData) => void;
 }
 
 /**
@@ -21,6 +23,7 @@ export default function WorkflowAlertBanners({
   onOpenContinue,
   onSelectNode,
   onOpenSession,
+  onRestartNode,
 }: WorkflowAlertBannersProps) {
   if (!instance.unavailableReason && blockedNodes.length === 0) {
     return null;
@@ -105,6 +108,16 @@ export default function WorkflowAlertBanners({
                       打开会话
                     </Button>
                   )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onRestartNode?.(node)}
+                    disabled={!onRestartNode}
+                    title={!onRestartNode ? '实例不可用，请先接续' : undefined}
+                  >
+                    <RefreshCw className="size-3" />
+                    重启节点
+                  </Button>
                 </span>
               </li>
             ))}

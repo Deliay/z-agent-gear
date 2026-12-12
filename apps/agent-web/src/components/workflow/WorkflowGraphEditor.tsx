@@ -258,6 +258,7 @@ function SortableNodeItem({
   showAgentConfig,
   availableServerTypes,
   controllerId,
+  capabilitiesLoading,
   nodes,
   onToggleCollapse,
   onRemove,
@@ -272,6 +273,7 @@ function SortableNodeItem({
   showAgentConfig: boolean
   availableServerTypes: string[]
   controllerId: string
+  capabilitiesLoading?: boolean
   nodes: EditableNode[]
   onToggleCollapse: (index: number) => void
   onRemove: (index: number) => void
@@ -365,6 +367,7 @@ function SortableNodeItem({
           availableServerTypes={availableServerTypes}
           controllerId={controllerId}
           readOnly={readOnly}
+          capabilitiesLoading={capabilitiesLoading}
           onChange={(patch) => onUpdateAgentConfig(index, patch)}
         />
       )}
@@ -515,6 +518,8 @@ export interface AgentConfigFieldsProps {
   availableServerTypes: string[]
   controllerId: string
   readOnly: boolean
+  /** 能力查询进行中：只展示加载态，不输出「暂无可用工具」结论 */
+  capabilitiesLoading?: boolean
   onChange: (patch: Partial<AgentConfigForm>) => void
 }
 
@@ -524,6 +529,7 @@ export function AgentConfigFields({
   availableServerTypes,
   controllerId,
   readOnly,
+  capabilitiesLoading = false,
   onChange,
 }: AgentConfigFieldsProps) {
   return (
@@ -554,8 +560,11 @@ export function AgentConfigFields({
               ) : null}
             </SelectPopup>
           </Select>
-          {controllerId && availableServerTypes.length === 0 && (
+          {controllerId && !capabilitiesLoading && availableServerTypes.length === 0 && (
             <p className="text-xs text-muted-foreground">该 Controller 暂无可用工具</p>
+          )}
+          {controllerId && capabilitiesLoading && (
+            <p className="text-xs text-muted-foreground">正在加载可用工具…</p>
           )}
         </div>
         <AgentNodeOptionFields
@@ -705,6 +714,8 @@ interface WorkflowGraphEditorProps {
   availableServerTypes?: string[]
   /** 用于探测 Mode/模型可选选项的 controllerId */
   controllerId?: string
+  /** Harness 能力查询进行中（加载期不展示「暂无可用工具」） */
+  capabilitiesLoading?: boolean
 }
 
 /** 节点图表单组件：增删节点、依赖多选、提示词/产物、阶段、Agent 配置。支持按节点折叠（默认全部折叠）。 */
@@ -715,6 +726,7 @@ export default function WorkflowGraphEditor({
   showAgentConfig = false,
   availableServerTypes = [],
   controllerId = '',
+  capabilitiesLoading = false,
 }: WorkflowGraphEditorProps) {
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set(nodes.map((_, i) => i)))
 
@@ -822,6 +834,7 @@ export default function WorkflowGraphEditor({
                 showAgentConfig={showAgentConfig}
                 availableServerTypes={availableServerTypes}
                 controllerId={controllerId}
+                capabilitiesLoading={capabilitiesLoading}
                 nodes={nodes}
                 onToggleCollapse={toggleCollapse}
                 onRemove={removeNode}

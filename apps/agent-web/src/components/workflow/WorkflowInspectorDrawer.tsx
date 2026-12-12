@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import {
   Sheet,
   SheetContent,
@@ -21,6 +22,12 @@ export default function WorkflowInspectorDrawer({
   onOpenChange,
   instance,
 }: WorkflowInspectorDrawerProps) {
+  // 黑板键内缺节点名时按节点 id 反查（模块输入契约：由抽屉派生后下发）
+  const nodeNameById = useMemo(
+    () => Object.fromEntries(instance.nodes.map((node) => [node.id, node.name])),
+    [instance.nodes],
+  );
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent data-testid="workflow-inspector-drawer" className="sm:max-w-lg">
@@ -32,8 +39,10 @@ export default function WorkflowInspectorDrawer({
         </SheetHeader>
         <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto">
           <BlackboardPanel
+            key={instance.id}
             blackboard={instance.blackboard}
             trash={instance.blackboardTrash}
+            nodeNameById={nodeNameById}
           />
           <WorkflowContextPanel
             additionalPrompts={instance.additionalPrompts}

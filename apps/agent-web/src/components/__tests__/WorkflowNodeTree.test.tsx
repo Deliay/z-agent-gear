@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import WorkflowNodeTree from '../workflow/WorkflowNodeTree';
-import { toast } from 'sonner';
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow';
 
 const mockComplete = vi.fn().mockResolvedValue({});
@@ -337,73 +336,35 @@ describe('节点折叠（移动端适配）', () => {
   });
 });
 
-describe('节点重启（编辑面板模式）', () => {
-  beforeEach(() => {
-    mockRestart.mockClear();
-    mockRestart.mockResolvedValue({});
-    vi.mocked(toast.success).mockClear();
-    vi.mocked(toast.error).mockClear();
-  });
-
-  it('点击「重启」打开编辑面板', () => {
+describe('节点重启（编辑能力单点）', () => {
+  it('点击「重启」把节点与 restartMode 交给实例页统一弹窗', () => {
+    const onEditNode = vi.fn();
     render(
       <WorkflowNodeTree
         instance={makeInstance([
           makeNode({ id: 'n-ai', nodeKey: 'exec', type: 'AI', name: '执行', status: 'RUNNING' }),
         ])}
         onOpenSession={vi.fn()}
+        onEditNode={onEditNode}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '重启' }));
-    // 编辑面板出现
-    expect(screen.getByText('重启节点「执行」')).toBeDefined();
-  });
-
-  it('编辑面板显示 Harness 配置', () => {
-    render(
-      <WorkflowNodeTree
-        instance={makeInstance([
-          makeNode({
-            id: 'n-ai',
-            nodeKey: 'exec',
-            type: 'AI',
-            name: '执行',
-            status: 'RUNNING',
-            agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
-          }),
-        ])}
-        onOpenSession={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '重启' }));
-    expect(screen.getByText('重启节点「执行」')).toBeDefined();
-  });
-
-  it('取消则关闭编辑面板', () => {
-    render(
-      <WorkflowNodeTree
-        instance={makeInstance([
-          makeNode({ id: 'n-ai', nodeKey: 'exec', type: 'AI', name: '执行', status: 'RUNNING' }),
-        ])}
-        onOpenSession={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '重启' }));
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onEditNode).toHaveBeenCalledWith(expect.objectContaining({ id: 'n-ai' }), true);
+    // 节点树不再自行挂载编辑弹窗（实例页单点持有）
     expect(screen.queryByText('重启节点「执行」')).toBeNull();
   });
 
-  it('编辑面板文案说明重启语义', () => {
+  it('未下发 onEditNode 时不渲染编辑/重启入口', () => {
     render(
       <WorkflowNodeTree
         instance={makeInstance([
-          makeNode({ id: 'n-ai', nodeKey: 'exec', type: 'AI', name: '执行', status: 'FAILED' }),
+          makeNode({ id: 'n-ai', nodeKey: 'exec', type: 'AI', name: '执行', status: 'RUNNING' }),
         ])}
         onOpenSession={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: '重启' }));
-    expect(screen.getByText(/重启将关闭当前会话并以新配置重新拉起/)).toBeDefined();
+    expect(screen.queryByRole('button', { name: '重启' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '编辑' })).toBeNull();
   });
 });
 

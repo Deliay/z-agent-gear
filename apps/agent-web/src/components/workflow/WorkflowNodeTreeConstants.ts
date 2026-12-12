@@ -69,16 +69,43 @@ export function nodeStatusVisual(
   return workflowNodeStatusVisual(status, type)
 }
 
+/** 首页聚合/实例摘要可提供的轻量节点信息（用于类型感知状态语义） */
+export interface InstanceStatusNode {
+  name: string
+  type: WorkflowNodeType
+  status: WorkflowNodeStatus
+}
+
+/**
+ * 按「最后节点名 + 最后节点状态」反查节点类型。
+ * 无法取得类型且状态为 READY 时视作非人类节点（待开始），不误报「待审批」。
+ */
+export function resolveLastNodeSemanticType(instance: {
+  lastNodeName: string | null
+  lastNodeStatus: WorkflowNodeStatus | null
+  nodes?: InstanceStatusNode[]
+}): WorkflowNodeType | null {
+  if (!instance.lastNodeName || !instance.lastNodeStatus) return null
+  const match = instance.nodes?.find(
+    (node) => node.name === instance.lastNodeName && node.status === instance.lastNodeStatus,
+  )
+  if (match) return match.type
+  // 缺类型信息时 READY 一律按「待开始」处理（领域不变量：READY 按类型区分）
+  return instance.lastNodeStatus === 'READY' ? 'AI' : null
+}
+
 export function instanceStatusText(instance: {
   currentNodeNames: string[]
   lastNodeName: string | null
   lastNodeStatus: WorkflowNodeStatus | null
+  nodes?: InstanceStatusNode[]
 }): string {
   if (instance.currentNodeNames.length > 0) {
     return `执行中：${instance.currentNodeNames.join('、')}`
   }
   if (instance.lastNodeName && instance.lastNodeStatus) {
-    return `${instance.lastNodeName} · ${NODE_STATUS_LABELS[instance.lastNodeStatus]}`
+    const type = resolveLastNodeSemanticType(instance)
+    return `${instance.lastNodeName} · ${nodeStatusLabel(instance.lastNodeStatus, type)}`
   }
   return '暂无执行中的节点'
 }

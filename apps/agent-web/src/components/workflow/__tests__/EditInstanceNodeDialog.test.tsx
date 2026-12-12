@@ -153,3 +153,66 @@ describe('EditInstanceNodeDialog 会话行为区（T-SB-WEB4）', () => {
     expect(screen.queryByTestId('session-behavior-fields')).not.toBeInTheDocument()
   })
 })
+
+describe('EditInstanceNodeDialog 布局与脏检查（T-WFUX12）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockUseQuery.mockReturnValue({
+      data: {
+        acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: '' },
+      },
+      loading: false,
+    })
+  })
+
+  it('固定头尾 + 主体滚动，错误固定底栏上方', () => {
+    renderDialog(makeNode())
+    const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(content.className).toContain('flex')
+    expect(content.className).toContain('max-h-[85vh]')
+    expect(content.className).toContain('flex-col')
+    expect(content.className).toContain('overflow-hidden')
+    expect(content.querySelector('.overflow-y-auto')).toBeTruthy()
+  })
+
+  it('编辑有改动时关闭弹出确认，确认后丢弃改动', () => {
+    const onOpenChange = vi.fn()
+    render(
+      <EditInstanceNodeDialog
+        open
+        onOpenChange={onOpenChange}
+        instanceId="inst-1"
+        node={makeNode()}
+        controllerId="ctrl-1"
+        availableServerTypes={['opencode']}
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('节点名称'), { target: { value: '新节点名' } })
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '放弃并关闭' }))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('重启模式同样受脏检查保护', () => {
+    const onOpenChange = vi.fn()
+    render(
+      <EditInstanceNodeDialog
+        open
+        onOpenChange={onOpenChange}
+        instanceId="inst-1"
+        node={makeNode({ status: 'FAILED' })}
+        controllerId="ctrl-1"
+        availableServerTypes={['opencode']}
+        restartMode
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('switch', { name: 'AI执行 初始化新 Worktree' }))
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument()
+  })
+})

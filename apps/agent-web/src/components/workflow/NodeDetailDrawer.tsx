@@ -1,4 +1,5 @@
-import { Ban, Check, ExternalLink, FileText, GitPullRequest, MessageSquare, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
+import { useState } from 'react'
+import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, FileText, GitPullRequest, MessageSquare, Pencil, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import {
   Sheet,
   SheetContent,
@@ -11,6 +12,8 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import MarkdownContent from '@/components/session/MarkdownContent'
 import { artifactsOf } from '@/lib/artifact-owners'
+import { formatShortDateTime } from '@/lib/format'
+import { harnessLabel } from '@/lib/harness-labels'
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow'
 import {
   NODE_TYPE_LABELS,
@@ -37,6 +40,8 @@ interface NodeDetailDrawerProps {
   onOpenSession?: (sessionId: string) => void
   /** 重启节点（与列表视图同源：交给页面级 EditInstanceNodeDialog restartMode） */
   onRestartNode?: (node: WorkflowNodeData) => void
+  /** 编辑未开始节点（页面级唯一编辑弹窗） */
+  onEditNode?: (node: WorkflowNodeData) => void
 }
 
 function MetaCard({ label, value }: { label: string; value: React.ReactNode }) {
@@ -48,12 +53,14 @@ function MetaCard({ label, value }: { label: string; value: React.ReactNode }) {
   )
 }
 
-function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
+function NodeDetail({ instance, node, onRestartNode, onEditNode, unavailable = false }: {
   instance: WorkflowInstanceData
   node: WorkflowNodeData
   onRestartNode?: (node: WorkflowNodeData) => void
+  onEditNode?: (node: WorkflowNodeData) => void
   unavailable?: boolean
 }) {
+  const [configOpen, setConfigOpen] = useState(false)
   const nodeArtifacts = artifactsOf(node, instance.blackboard)
   const nodeLinks = instance.pullRequestLinks.filter((link) => link.nodeId === node.id)
   const actionable =
@@ -65,6 +72,9 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
       node.status === 'REWORK' ||
       node.status === 'FAILED' ||
       node.status === 'RETRY_FAILED')
+  // 未开始：初始化/等待且尚未真正开始执行（沿用既有实例不变量，不新增状态语义）
+  const nodeNotStarted =
+    (node.status === 'INITIALIZING' || node.status === 'READY') && node.startedAt == null
   const retryProgress = retryProgressText(node)
   const failAction = useFailNodeAction({ instanceId: instance.id, node })
   const statusVisual = nodeStatusVisual(node.status, node.type)
@@ -72,6 +82,11 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
     (link) => Boolean(link.lastSyncedCommitSha) || Boolean(link.lastSyncAt),
   )
   const syncedSha = nodeLinks.find((link) => link.lastSyncedCommitSha)?.lastSyncedCommitSha ?? null
+  const startedAt = formatShortDateTime(node.startedAt)
+  const reworkedAt = formatShortDateTime(node.reworkedAt)
+  const prompts = node.prompts ?? []
+  const hasAgentConfig = node.agentConfig != null
+  const configEmpty = prompts.length === 0 && !hasAgentConfig
 
   return (
     <div className="min-w-0 space-y-4">
@@ -102,6 +117,18 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
           >
             <RefreshCw className="size-3" />
             重启节点
+          </Button>
+        )}
+        {nodeNotStarted && onEditNode && (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => onEditNode(node)}
+            disabled={unavailable}
+            title={unavailable ? '实例不可用，请先接续' : undefined}
+          >
+            <Pencil className="size-3" />
+            编辑节点
           </Button>
         )}
         {failAction.canFail && (
@@ -201,8 +228,13 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
                   )}
                 </div>
               )}
-              {link.lastSyncAt && (
-                <div className="mt-1 text-xs tabular-nums text-muted-foreground">最近同步：{link.lastSyncAt}</div>
+              {link.lastSyncAt && formatShortDateTime(link.lastSyncAt) && (
+                <div
+                  className="mt-1 text-xs tabular-nums text-muted-foreground"
+                  title={link.lastSyncAt}
+                >
+                  最近同步：{formatShortDateTime(link.lastSyncAt)}
+                </div>
               )}
               {link.lastSyncError && (
                 <div className="mt-1 break-all text-xs text-destructive-text">{link.lastSyncError}</div>
@@ -245,13 +277,71 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
         </section>
       )}
 
-      {/* 5. 节点元数据与异常说明 */}
+      {/* 5. 提示词与 Agent 配置（折叠阅读；未配置给明确空态） */}
+      <section data-testid="drawer-node-config-section" className="space-y-2 border-t border-border pt-3">
+        <button
+          type="button"
+          aria-expanded={configOpen}
+          aria-label={`${configOpen ? '折叠' : '展开'} 提示词与 Agent 配置`}
+          onClick={() => setConfigOpen((prev) => !prev)}
+          className="flex w-full items-center gap-1.5 text-left text-xs font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {configOpen ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
+          <span>提示词与 Agent 配置</span>
+        </button>
+        {configOpen && (
+          <div className="space-y-2 rounded-lg border border-border bg-card/70 p-2.5">
+            {configEmpty ? (
+              <p className="text-xs text-muted-foreground">未配置提示词与 Agent 配置</p>
+            ) : (
+              <>
+                {prompts.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-xs text-muted-foreground">提示词（{prompts.length}）</div>
+                    {prompts.map((prompt, index) => (
+                      <p key={index} className="text-xs wrap-anywhere text-foreground">
+                        {prompt}
+                      </p>
+                    ))}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <MetaCard
+                    label="Harness"
+                    value={node.agentConfig?.acpServerType
+                      ? harnessLabel(node.agentConfig.acpServerType)
+                      : '未配置'}
+                  />
+                  <MetaCard label="模型" value={node.agentConfig?.modelId || '未配置'} />
+                  <MetaCard
+                    label="初始化新 Worktree"
+                    value={node.agentConfig?.initNewWorktree ? '是' : '否'}
+                  />
+                  <MetaCard label="需要 Worktree 隔离" value={node.requiresWorktree ? '是' : '否'} />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 6. 节点元数据与异常说明 */}
       <section className="space-y-2.5 border-t border-border pt-3">
         <div className="text-xs font-medium text-muted-foreground">节点元数据</div>
         <div className="grid grid-cols-2 gap-2">
           <MetaCard label="阶段" value={node.stage} />
-          {node.startedAt && <MetaCard label="开始时间" value={<span className="tabular-nums">{node.startedAt}</span>} />}
-          {node.reworkedAt && <MetaCard label="最近返工" value={<span className="tabular-nums">{node.reworkedAt}</span>} />}
+          {startedAt && (
+            <MetaCard
+              label="开始时间"
+              value={<span className="tabular-nums" title={node.startedAt ?? undefined}>{startedAt}</span>}
+            />
+          )}
+          {reworkedAt && (
+            <MetaCard
+              label="最近返工"
+              value={<span className="tabular-nums" title={node.reworkedAt ?? undefined}>{reworkedAt}</span>}
+            />
+          )}
           {retryProgress && <MetaCard label="自动重试" value={<span className="tabular-nums">{retryProgress}</span>} />}
         </div>
         {node.description && (
@@ -355,6 +445,7 @@ export default function NodeDetailDrawer({
   unavailable = false,
   onOpenSession,
   onRestartNode,
+  onEditNode,
 }: NodeDetailDrawerProps) {
   const node = target?.type === 'node' ? instance.nodes.find((item) => item.id === target.nodeId) ?? null : null
 
@@ -381,7 +472,7 @@ export default function NodeDetailDrawer({
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         data-testid="node-detail-drawer"
-        className="w-full gap-0 border-l border-border bg-sidebar p-0 sm:max-w-[380px]"
+        className="w-full gap-0 border-l border-border bg-sidebar p-0 sm:max-w-lg"
       >
         <SheetHeader className="border-b border-border px-4 py-3.5">
           <SheetTitle className="break-all">{title}</SheetTitle>
@@ -394,6 +485,7 @@ export default function NodeDetailDrawer({
               node={node}
               unavailable={unavailable}
               onRestartNode={onRestartNode}
+              onEditNode={onEditNode}
             />
           )}
           {target?.type === 'node' && !node && (
