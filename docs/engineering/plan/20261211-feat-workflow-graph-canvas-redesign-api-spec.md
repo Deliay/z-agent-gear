@@ -108,6 +108,7 @@ pnpm --dir tests/api test src/agent-api/workflow-graph-canvas.test.ts
 ## 4. 用例清单与断言
 
 > **断言口径**：GraphQL 错误码/文案**逐字**；字段类型/可空性严格；探测次数以 fake 捕获的 `probeEvents` 为准；缓存以 Redis 键值/TTL 为准。所有「期望无错误」的请求必须先断言 `body.errors === undefined`。
+> **错误掩码口径（实现期核准）**：`acpServerOptions` 查询 resolver 未包裹 `GraphQLError`，Yoga 把 plain Error 掩码为 `Unexpected error.`，业务文案位于 `extensions.originalError.message`；`refreshAcpServerOptions` mutation 逐字返回业务文案。因此归属用例同时覆盖「查询面结构一致 + 原始文案 + mutation 面逐字」三段断言（API-GC5）。
 
 ### 4.1 多 Harness 与缓存（API-GC1~GC3）
 
@@ -122,7 +123,7 @@ pnpm --dir tests/api test src/agent-api/workflow-graph-canvas.test.ts
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-GC4 | 未认证查询 | 不带 `Authorization` 调 `acpServerOptions` | HTTP 200；`errors[0].message` 逐字 `Not authenticated`；无 `data.acpServerOptions` 数据泄露；fake `probeEvents` 不增加 |
-| API-GC5 | 跨用户控制器与不存在控制器 | ① F4：用户 B 的 controllerId，用户 A 查询；② 用户 A 查询不存在 id（如 24 位随机 hex）；③ 用户 A 查询自己 F1 控制器作为对照 | ①②`errors[0].message` 逐字 `Controller not found`（`actorFilter` 归属过滤与不存在同码，不泄露存在性）；`probeEvents` 不增加；③成功（证明 token/控制器有效，排除假阴性） |
+| API-GC5 | 跨用户控制器与不存在控制器 | ① F4：用户 B 的 controllerId，用户 A 查询；② 用户 A 查询不存在 id（如 24 位随机 hex）；③ 用户 A 查询自己 F1 控制器作为对照 | ①②`data=null`，`errors[0].message` 一致（Yoga 对查询未包裹的 plain Error 掩码为 `Unexpected error.`），`errors[0].extensions.originalError.message` 逐字 `Controller not found`（`actorFilter` 归属过滤与不存在同码，不泄露存在性）；同参数经 `refreshAcpServerOptions` mutation 断言 `errors[0].message` 逐字 `Controller not found`；`probeEvents` 不增加；③成功（证明 token/控制器有效，排除假阴性） |
 
 ### 4.3 探测失败降级（API-GC6）
 
@@ -243,7 +244,7 @@ query GraphCanvasAcpServerOptions($controllerId: ID!, $acpServerType: AcpServerT
 3. 探测次数与预期不符（API-GC1 多/少探测、API-GC2 二次查询新增探测、API-GC6 失败缓存内重复探测）。
 4. `probedAt` 在同一缓存窗口内发生变化，或 `models/modes` 深比较不等。
 5. Redis key 缺失、TTL 越界（成功 >300 或 ≤0；失败 >60 或 ≤0），或 JSON 缺五字段。
-6. 跨用户/不存在控制器返回任何数据或不同错误码（必须统一 `Controller not found`，不泄露存在性）。
+6. 跨用户/不存在控制器返回任何数据，或两者错误结构不一致（必须统一 `Controller not found` 语义：查询面 `extensions.originalError.message` 与 mutation 面 `errors[0].message` 均逐字；不泄露存在性）。
 7. API-GC7 任一画布消费字段缺失、类型不符、`dependsOn` 指向未知节点、`pendingInteractionSessionIds` 重复、`unavailableReason` 与在线 fake 矛盾。
 8. 用例依赖执行顺序或共享状态导致单独运行失败；用例超时（探测类 >30s，其余 >15s）。
 9. 为让用例通过而修改后端源码或契约（违反 §1.3 零变更声明）。
