@@ -36,12 +36,13 @@ describe('worker-version constants', () => {
 });
 
 describe('harnessMinVersion', () => {
-  it('T-V6: 仅 opencode / 含 kimi_code 均取基线 2.17.1', () => {
+  it('T-V6: 内置 key 取基线 2.17.1；自定义 key 上调到 2.30.0', () => {
     expect(harnessMinVersion(['opencode'])).toBe('2.17.1');
     expect(harnessMinVersion(['opencode', 'kimi_code'])).toBe('2.17.1');
     expect(harnessMinVersion(['kimi_code'])).toBe('2.17.1');
     expect(harnessMinVersion(['kimi_code', 'opencode'])).toBe('2.17.1');
-    expect(harnessMinVersion(['bogus'])).toBe('2.17.1');
+    expect(harnessMinVersion(['bogus'])).toBe('2.30.0');
+    expect(harnessMinVersion(['opencode', 'my_agent'])).toBe('2.30.0');
     expect(harnessMinVersion([])).toBe('2.17.1');
   });
 

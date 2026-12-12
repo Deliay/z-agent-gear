@@ -50,7 +50,7 @@ function gqlRequest(query: string, variables?: Record<string, unknown>, token?: 
 // ---------------------------------------------------------------------------
 
 const ACP_SERVER_OPTIONS_QUERY = `
-  query GraphCanvasAcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  query GraphCanvasAcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     acpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }
@@ -62,7 +62,7 @@ const ACP_SERVER_OPTIONS_QUERY = `
 `;
 
 const REFRESH_ACP_SERVER_OPTIONS = `
-  mutation RefreshAcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  mutation RefreshAcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     refreshAcpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }

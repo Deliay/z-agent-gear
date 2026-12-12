@@ -2,6 +2,17 @@ import mongoose from 'mongoose';
 import { applyTenantScope } from '../services/tenant-scope.js';
 import { applyWorkspaceScope } from '../services/workspace-scope.js';
 
+export {
+  HARNESS_TYPES,
+  HARNESS_ACP_TYPES,
+  HARNESS_TYPE_FOR_ACP_SERVER,
+  BUILTIN_HARNESS_KEYS,
+  isBuiltinHarnessKey,
+  projectBuiltinHarnessTypes,
+  harnessKeysFromLegacyTypes,
+} from './harness-keys.js';
+export type { HarnessType, BuiltinHarnessKey } from './harness-keys.js';
+
 export const CLOUD_HOST_STATUSES = [
   'STARTING',
   'RUNNING',
@@ -11,27 +22,6 @@ export const CLOUD_HOST_STATUSES = [
 ] as const;
 
 export type CloudHostStatus = (typeof CLOUD_HOST_STATUSES)[number];
-
-export const HARNESS_TYPES = ['OPENCODE', 'KIMI_CODE', 'DEEPSEEK_HARNESS'] as const;
-
-export type HarnessType = (typeof HARNESS_TYPES)[number];
-
-/**
- * Harness 类型 → ACP Server 类型映射（单一事实源）。
- *
- * 模型层叶模块承载：cloud-host-service 与 harness-config（压缩指令解析）共用，
- * 避免两处私有常量各自漂移（实现计划 D5）。
- */
-export const HARNESS_ACP_TYPES: Record<HarnessType, string> = {
-  OPENCODE: 'opencode',
-  KIMI_CODE: 'kimi_code',
-  DEEPSEEK_HARNESS: 'deepseek_harness',
-};
-
-/** 反向映射（ACP ServerType slug → HarnessType 大写枚举），供云电脑 harnessTypes 判定复用。 */
-export const HARNESS_TYPE_FOR_ACP_SERVER: Record<string, HarnessType> = Object.fromEntries(
-  Object.entries(HARNESS_ACP_TYPES).map(([harnessType, acpType]) => [acpType, harnessType as HarnessType]),
-) as Record<string, HarnessType>;
 
 /**
  * 前台云电脑（集合 `cloudhosts`）。
@@ -45,9 +35,14 @@ const cloudHostSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
     name: { type: String, required: true, trim: true },
+    // canonical Harness key 集合（含自定义，小写 slug）
+    harnessKeys: {
+      type: [String],
+      default: [],
+    },
+    // 历史字段（deprecated）：仅保留旧读取方/回滚兼容，新写入只投影内置 key
     harnessTypes: {
       type: [String],
-      enum: HARNESS_TYPES,
       default: [],
     },
     status: {

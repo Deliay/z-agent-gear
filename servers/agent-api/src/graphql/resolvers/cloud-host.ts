@@ -56,8 +56,10 @@ function requireUser(context: AuthContext): string {
 export const cloudHostResolvers = {
   Query: {
     cloudHostCapabilities: async (_parent: unknown, _args: unknown, context: AuthContext) => {
-      requireUser(context);
-      return cloudHostService.getCapabilities();
+      const userId = requireUser(context);
+      const tenantId =
+        context.workspaceAccess?.tenantId ?? context.currentUser?.tenantId ?? userId;
+      return cloudHostService.getCapabilities(tenantId);
     },
     myCloudHosts: async (_parent: unknown, _args: unknown, context: AuthContext) => {
       const userId = requireUser(context);
@@ -152,9 +154,11 @@ export const cloudHostResolvers = {
       }
     },
     cloudHostWorkloadCatalog: async (_parent: unknown, _args: unknown, context: AuthContext) => {
-      requireUser(context);
+      const userId = requireUser(context);
+      const tenantId =
+        context.workspaceAccess?.tenantId ?? context.currentUser?.tenantId ?? userId;
       try {
-        return await cloudHostWorkloadService.listCatalog();
+        return await cloudHostWorkloadService.listCatalog(tenantId);
       } catch (err) {
         toCloudHostSetupGraphQLError(err);
       }
@@ -212,13 +216,14 @@ export const cloudHostResolvers = {
   Mutation: {
     createCloudHost: async (
       _parent: unknown,
-      args: { input: { name: string; harnessTypes: string[]; workloadIds?: string[]; createDefaultSession?: boolean | null; githubAccountId?: string | null; storageId?: string | null; specId: string } },
+      args: { input: { name: string; harnessKeys?: string[]; harnessTypes?: string[]; workloadIds?: string[]; createDefaultSession?: boolean | null; githubAccountId?: string | null; storageId?: string | null; specId: string } },
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
       try {
         return await cloudHostService.create(userId, {
           name: args.input.name,
+          harnessKeys: args.input.harnessKeys,
           harnessTypes: args.input.harnessTypes,
           workloadIds: args.input.workloadIds,
           githubAccountId: args.input.githubAccountId,

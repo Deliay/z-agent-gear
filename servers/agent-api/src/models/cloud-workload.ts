@@ -9,7 +9,17 @@ const cloudWorkloadSchema = new mongoose.Schema(
     name: { type: String, required: true },
     presetKey: { type: String, default: null },
     workloadKind: { type: String, default: 'standard' },
+    // 历史列（deprecated）；新读取路径以 harnessKey 为准，缺失时回退 harnessType
     harnessType: { type: String, default: null },
+    // Harness 标识（小写 slug，同时是 ACP server type）
+    harnessKey: { type: String, default: null },
+    displayName: { type: String, default: null },
+    acpCommand: { type: String, default: null },
+    acpArgs: { type: [String], default: [] },
+    probeCommand: { type: String, default: null },
+    // 可见性（public/hidden）+ 可见租户名单；存量缺省按 public
+    visibility: { type: String, default: 'public' },
+    visibleTenantIds: { type: [String], default: [] },
     initScript: { type: String, default: null },
     postScript: { type: String, default: null },
     paramSchema: { type: [mongoose.Schema.Types.Mixed], default: [] },

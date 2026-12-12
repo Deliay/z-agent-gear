@@ -1,7 +1,15 @@
 import { exec } from 'child_process';
 import { promisify } from 'util';
+import {
+  DynamicHarnessRegistry,
+  dynamicHarnessRegistry,
+  runProbeCommandDetailed,
+  type HarnessSpec,
+} from './specs.js';
+import { logger as rootLogger } from '../observability/logger.js';
 
 const execAsync = promisify(exec);
+const logger = rootLogger.child({ component: 'acp-detector' });
 
 interface AcpServerInfo {
   type: string;
@@ -9,7 +17,20 @@ interface AcpServerInfo {
   version?: string;
 }
 
+const BUILTIN_SERVER_TYPES = new Set([
+  'opencode',
+  'github_copilot',
+  'claude_code',
+  'gemini_cli',
+  'codex',
+  'mimo_code',
+  'kimi_code',
+  'deepseek_harness',
+]);
+
 export class AcpDetector {
+  constructor(private readonly registry: DynamicHarnessRegistry = dynamicHarnessRegistry) {}
+
   async detect(): Promise<AcpServerInfo[]> {
     const [opencode, copilot, claudeCode, geminiCli, codex, mimoCode, kimiCode, deepseekHarness] = await Promise.all([
       this.detectOpenCode(),
@@ -21,7 +42,35 @@ export class AcpDetector {
       this.detectKimiCode(),
       this.detectDeepseekHarness(),
     ]);
-    return [opencode, copilot, claudeCode, geminiCli, codex, mimoCode, kimiCode, deepseekHarness];
+    const builtin = [opencode, copilot, claudeCode, geminiCli, codex, mimoCode, kimiCode, deepseekHarness];
+    // 动态项并行探测；与内置 key 冲突时内置优先（保持零回归）。
+    const dynamic = this.registry
+      .list()
+      .filter((spec) => !BUILTIN_SERVER_TYPES.has(spec.key));
+    const dynamicResults = await Promise.all(dynamic.map((spec) => this.detectDynamic(spec)));
+    return [...builtin, ...dynamicResults];
+  }
+
+  /** 动态 Harness 探测：优先 probeCommand；无 probe 时检测 command 是否可执行。 */
+  private async detectDynamic(spec: HarnessSpec): Promise<AcpServerInfo> {
+    const command = spec.probeCommand ?? `command -v ${spec.command}`;
+    const result = await runProbeCommandDetailed(command);
+    if (!result.ok) {
+      // 不打印命令原文；仅记录 key/耗时/是否超时（§7.3 同 key 连续 3 次告警可据此落地）。
+      logger.warn(
+        {
+          component: 'acp-detector',
+          event: result.timedOut ? 'harness_probe_timeout' : 'harness_probe_failed',
+          key: spec.key,
+          probeDurationMs: result.durationMs,
+          probeTimeout: result.timedOut,
+        },
+        'harness probe failed',
+      );
+      return { type: spec.key, available: false };
+    }
+    // `command -v` 只输出路径，不含版本号；此时 version 记为 unknown。
+    return { type: spec.key, available: true, version: this.parseVersion(result.stdout ?? '') };
   }
 
   private async detectOpenCode(): Promise<AcpServerInfo> {
@@ -106,6 +155,10 @@ export class AcpDetector {
   }
 
   getSpawnerConfig(serverType: string): { command: string; args: string[] } {
+    const dynamic = this.registry.get(serverType);
+    if (dynamic) {
+      return { command: dynamic.command, args: [...dynamic.args] };
+    }
     switch (serverType) {
       case 'github_copilot':
         return { command: 'copilot', args: ['--acp', '--stdio'] };

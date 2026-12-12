@@ -149,6 +149,12 @@ export interface WorkloadDispatcherDeps {
   now?: () => number;
   /** 云电脑运行期 secret（仅 harness 使用；缺失时 init 失败，见 T-CC13）。 */
   secretStore?: HarnessSecretStore;
+  /**
+   * 运行期补装 Harness 成功后收敛运行规格（gateway 注入）：
+   * `$addToSet` 成功且 `trigger==='runtime'` 时由 dispatcher fire-and-forget 触发，
+   * 不阻塞 `workload:result` 回执，也不在 HTTP 路由层触发（D21）。
+   */
+  requestHarnessSpecs?: (containerId: string) => Promise<void>;
   logger: ObservationLogger;
 }
 
@@ -744,6 +750,7 @@ export class WorkloadDispatcher {
         record.workloadId,
         record.workloadName,
         source,
+        record.trigger,
       );
     }
 
@@ -754,35 +761,52 @@ export class WorkloadDispatcher {
   /**
    * 回填已安装工作负载（按 workloadId 去重，保留首次记录）。
    *
-   * harness 负载（`harnessType` 非空）额外对 `cloudcontainers.harnessTypes` `$addToSet`
-   * （决策 8：已安装回填的唯一写点同点扩展；standard 负载不动）。该追加独立于
+   * harness 负载（`harnessKey ?? harnessType` 非空）额外对 `cloudcontainers.harnessTypes`
+   * `$addToSet`（决策 8：已安装回填的唯一写点同点扩展；standard 负载不动）。该追加独立于
    * `installedWorkloads` 去重：历史上已安装但尚未登记 harness 类型时也能补登记。
+   * 运行期补装（`trigger==='runtime'`）在追加成功后触发 `harness:specs` 全量收敛。
    */
   private async appendInstalledWorkload(
     containerId: string,
     workloadId: string,
     name: string,
     source: 'start' | 'user' | 'mcp',
+    trigger?: string,
   ): Promise<void> {
     const container = await this.deps.containerRepository.findById(containerId);
     if (!container) return;
     const workload = await this.deps.workloadRepository.findById(workloadId);
-    const harnessType =
-      typeof workload?.harnessType === 'string' && workload.harnessType.trim()
-        ? workload.harnessType.trim()
-        : null;
-    if (harnessType) {
-      await this.deps.containerRepository.addHarnessType(containerId, harnessType);
+    const harnessKeyValue =
+      typeof workload?.harnessKey === 'string' && workload.harnessKey.trim()
+        ? workload.harnessKey.trim()
+        : typeof workload?.harnessType === 'string' && workload.harnessType.trim()
+          ? workload.harnessType.trim()
+          : null;
+    if (harnessKeyValue) {
+      await this.deps.containerRepository.addHarnessType(containerId, harnessKeyValue);
     }
-    if ((container.installedWorkloads ?? []).some((item) => item.workloadId === workloadId)) {
-      return;
+    if (!(container.installedWorkloads ?? []).some((item) => item.workloadId === workloadId)) {
+      await this.deps.containerRepository.update(containerId, {
+        installedWorkloads: [
+          ...(container.installedWorkloads ?? []),
+          { workloadId, name, installedAt: new Date(this.now()), source },
+        ],
+      });
     }
-    await this.deps.containerRepository.update(containerId, {
-      installedWorkloads: [
-        ...(container.installedWorkloads ?? []),
-        { workloadId, name, installedAt: new Date(this.now()), source },
-      ],
-    });
+    if (harnessKeyValue && trigger === 'runtime' && this.deps.requestHarnessSpecs) {
+      // fire-and-forget：失败仅告警，不阻塞回执，也不影响已安装写入。
+      void this.deps.requestHarnessSpecs(containerId).catch((err) => {
+        this.deps.logger.warn(
+          {
+            event: 'harness-specs-refresh-after-install-failed',
+            containerId,
+            harnessKey: harnessKeyValue,
+            err,
+          },
+          'harness specs refresh after runtime install failed',
+        );
+      });
+    }
   }
 
   /** 推到下一条 pending（RUNNING）或收口本阶段。 */

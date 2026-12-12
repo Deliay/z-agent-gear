@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { GraphQLError } from 'graphql';
 import { Controller } from '../models/controller.js';
-import { CloudHost, HARNESS_TYPE_FOR_ACP_SERVER, type HarnessType } from '../models/cloud-host.js';
+import { CloudHost } from '../models/cloud-host.js';
+import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
@@ -329,11 +330,13 @@ export class HarnessLoginService {
           deletedAt: null,
           ...actorFilter(userId),
         })
-          .select('harnessTypes')
+          .select('harnessTypes harnessKeys')
           .lean();
-        // 云电脑 harnessTypes 为契约 HarnessType 大写枚举（KIMI_CODE），≠ ACP slug（kimi_code）
-        const harnessTypes = (host as { harnessTypes?: HarnessType[] } | null)?.harnessTypes ?? [];
-        if (!harnessTypes.includes(HARNESS_TYPE_FOR_ACP_SERVER[KIMI_SERVER_TYPE])) continue;
+        // canonical harnessKeys 优先；历史行回退 uppercase harnessTypes → 小写 key
+        const harnessKeys = resolveHarnessKeysFromHost(
+          host as { harnessKeys?: unknown; harnessTypes?: unknown } | null,
+        );
+        if (!harnessKeys.includes(KIMI_SERVER_TYPE)) continue;
       }
       return String(controller._id);
     }

@@ -25,6 +25,7 @@ function mkWorkload(
     postScript?: string | null;
     workloadKind?: string | null;
     harnessType?: string | null;
+    harnessKey?: string | null;
   } = {},
 ): CloudWorkloadEntity {
   return {
@@ -34,6 +35,7 @@ function mkWorkload(
     postScript: opts.postScript ?? null,
     workloadKind: opts.workloadKind ?? 'standard',
     harnessType: opts.harnessType ?? null,
+    harnessKey: opts.harnessKey ?? null,
     createdAt: new Date(0),
     updatedAt: new Date(0),
   };
@@ -78,6 +80,7 @@ function setup(
     logMaxBytes?: number;
     connected?: boolean;
     secretStore?: SecretStore;
+    requestHarnessSpecs?: (containerId: string) => Promise<void>;
   } = {},
 ) {
   const log = createTestLogger('workload-dispatcher');
@@ -128,6 +131,7 @@ function setup(
     logMaxBytes: options.logMaxBytes ?? 64,
     forceDestroy: (containerId, reason) => forceDestroyImpl.fn(containerId, reason),
     secretStore,
+    requestHarnessSpecs: options.requestHarnessSpecs,
     now: () => nowMs,
     logger: log.logger,
   });
@@ -1774,6 +1778,101 @@ describe('WorkloadDispatcher - harness env', () => {
         exitCode: 1,
       });
       expect((await repo.findById(container.id))?.harnessTypes).toEqual(['opencode', 'kimi_code']);
+    });
+
+    it('T-CC-R4: 运行期补装 harnessKey 优先于 legacy harnessType，并在成功后触发规格刷新', async () => {
+      const calls: string[] = [];
+      const { dispatcher, repo, workloadRepository } = setup({
+        requestHarnessSpecs: async (containerId) => {
+          calls.push(containerId);
+        },
+      });
+      workloadRepository.add(
+        mkWorkload('w-key', 'My Agent', {
+          initScript: 'echo install',
+          workloadKind: 'harness',
+          harnessKey: 'my_agent',
+          harnessType: 'opencode',
+        }),
+      );
+      workloadRepository.add(
+        mkWorkload('w-legacy', 'Kimi Code', {
+          initScript: 'echo install',
+          workloadKind: 'harness',
+          harnessType: 'kimi_code',
+        }),
+      );
+      const container = await repo.create({
+        name: 'zag-worker-runtime-harness-key',
+        namespace: 'zag-workers',
+        purpose: 'harness',
+        image: 'zero-tools/zag-worker:latest',
+        status: 'online',
+        harnessTypes: ['opencode'],
+      });
+
+      const keyBatch = await dispatcher.startRuntimeBatch(container.id, {
+        entries: [{ workloadId: 'w-key', workloadName: 'My Agent', script: 'x', params: {} }],
+        source: 'user',
+      });
+      await dispatcher.handleResult(container.id, {
+        logId: keyBatch.items[0].logId,
+        status: 'success',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await repo.findById(container.id))?.harnessTypes).toEqual(['opencode', 'my_agent']);
+
+      const legacyBatch = await dispatcher.startRuntimeBatch(container.id, {
+        entries: [{ workloadId: 'w-legacy', workloadName: 'Kimi Code', script: 'x', params: {} }],
+        source: 'mcp',
+      });
+      await dispatcher.handleResult(container.id, {
+        logId: legacyBatch.items[0].logId,
+        status: 'success',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await repo.findById(container.id))?.harnessTypes).toEqual([
+        'opencode',
+        'my_agent',
+        'kimi_code',
+      ]);
+      expect(calls).toEqual([container.id, container.id]);
+    });
+
+    it('T-CC-R4b: 规格刷新回调失败不阻断 installedWorkloads 写入', async () => {
+      const { dispatcher, repo, workloadRepository } = setup({
+        requestHarnessSpecs: async () => {
+          throw new Error('gateway offline');
+        },
+      });
+      workloadRepository.add(
+        mkWorkload('w-key', 'My Agent', {
+          initScript: 'echo install',
+          workloadKind: 'harness',
+          harnessKey: 'my_agent',
+        }),
+      );
+      const container = await repo.create({
+        name: 'zag-worker-runtime-harness-cb-fail',
+        namespace: 'zag-workers',
+        purpose: 'harness',
+        image: 'zero-tools/zag-worker:latest',
+        status: 'online',
+        harnessTypes: [],
+      });
+
+      const batch = await dispatcher.startRuntimeBatch(container.id, {
+        entries: [{ workloadId: 'w-key', workloadName: 'My Agent', script: 'x', params: {} }],
+        source: 'user',
+      });
+      await dispatcher.handleResult(container.id, {
+        logId: batch.items[0].logId,
+        status: 'success',
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      const updated = await repo.findById(container.id);
+      expect(updated?.installedWorkloads?.some((item) => item.workloadId === 'w-key')).toBe(true);
+      expect(updated?.harnessTypes).toEqual(['my_agent']);
     });
 
     it('T-WD-R5: 非 online 容器拒绝 runtime 批次', async () => {

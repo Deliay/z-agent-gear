@@ -23,7 +23,16 @@ export interface StartHarnessInput {
   /** 前台当前租户工作区 ID（多租户二期；缺失由 cloud-controller 按 tenantId 回退全局工作区） */
   workspaceId?: string | null;
   hostName: string;
+  /** harnessKey 列表（小写 slug） */
   harnessTypes: string[];
+  /** 运行期 Harness 规格（引导快照）；旧链路缺省不发送。 */
+  harnessSpecs?: Array<{
+    key: string;
+    displayName: string;
+    command: string;
+    args: string[];
+    probeCommand: string | null;
+  }>;
   expiresAt: Date;
   billingAccountId: string;
   agentGearMinVersion: string;
@@ -239,6 +248,7 @@ export class CloudControllerClient {
       workspaceId: input.workspaceId ?? undefined,
       hostName: input.hostName,
       harnessTypes: input.harnessTypes,
+      ...(input.harnessSpecs ? { harnessSpecs: input.harnessSpecs } : {}),
       expiresAt: input.expiresAt.toISOString(),
       billingAccountId: input.billingAccountId,
       agentGearMinVersion: input.agentGearMinVersion,
@@ -256,6 +266,23 @@ export class CloudControllerClient {
       throw new CloudControllerUnavailableError();
     }
     return { id: result.id, status: result.status ?? 'creating' };
+  }
+
+  /**
+   * 请求 cloud-controller 对在线容器重新收敛 Harness 运行规格
+   * （`POST /internal/harness-specs/refresh`）。
+   */
+  async refreshHarnessSpecs(input: { harnessKey?: string } = {}): Promise<{
+    delivered: number;
+    skipped: number;
+  }> {
+    return this.request<{ delivered: number; skipped: number }>(
+      '/internal/harness-specs/refresh',
+      {
+        method: 'POST',
+        body: JSON.stringify(input.harnessKey ? { harnessKey: input.harnessKey } : {}),
+      },
+    );
   }
 
   async listContainers(filter: { hostId?: string; userId?: string } = {}): Promise<CloudContainerSummary[]> {

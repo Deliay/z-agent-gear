@@ -7,9 +7,7 @@ vi.mock('../models/harness-config.js', () => ({
 }));
 
 import { HarnessConfig } from '../models/harness-config.js';
-import { HARNESS_ACP_TYPES, HARNESS_TYPES } from '../models/cloud-host.js';
 import {
-  ACP_SERVER_TO_HARNESS,
   DEFAULT_COMPACT_COMMAND,
   _clearCompactCommandCache,
   resolveCompactCommand,
@@ -31,23 +29,19 @@ describe('resolveCompactCommand', () => {
     vi.useRealTimers();
   });
 
-  it('T-HCR1: opcode/kimi_code/deepseek_harness 映射命中并读只读镜像值', async () => {
-    vi.mocked(HarnessConfig.findOne).mockReturnValue(leanQuery({ compactCommand: '/compact-kimi' }));
-
-    for (const acp of ['opencode', 'kimi_code', 'deepseek_harness']) {
+  it('T-HCR1: 内置/自定义 harnessKey 均按 harnessKey 读只读镜像值', async () => {
+    for (const acp of ['opencode', 'kimi_code', 'deepseek_harness', 'my_agent']) {
       _clearCompactCommandCache();
       vi.mocked(HarnessConfig.findOne).mockReturnValue(
         leanQuery({ compactCommand: `/compact-${acp}` }),
       );
       await expect(resolveCompactCommand(acp)).resolves.toBe(`/compact-${acp}`);
-      expect(HarnessConfig.findOne).toHaveBeenCalledWith({
-        harnessType: ACP_SERVER_TO_HARNESS[acp],
-      });
+      expect(HarnessConfig.findOne).toHaveBeenCalledWith({ harnessKey: acp });
     }
   });
 
-  it('T-HCR2: 未映射 acpServerType → 默认 /compact 且不查库', async () => {
-    await expect(resolveCompactCommand('claude_code')).resolves.toBe(DEFAULT_COMPACT_COMMAND);
+  it('T-HCR2: 格式非法 key → 默认 /compact 且不查库', async () => {
+    await expect(resolveCompactCommand('Bad_Key')).resolves.toBe(DEFAULT_COMPACT_COMMAND);
     expect(DEFAULT_COMPACT_COMMAND).toBe('/compact');
     expect(HarnessConfig.findOne).not.toHaveBeenCalled();
   });
@@ -81,10 +75,9 @@ describe('resolveCompactCommand', () => {
     expect(HarnessConfig.findOne).toHaveBeenCalledTimes(2);
   });
 
-  it('T-HCR4: ACP_SERVER_TO_HARNESS 与 HARNESS_ACP_TYPES 互为逆映射且覆盖 HARNESS_TYPES 全集', () => {
-    for (const harness of HARNESS_TYPES) {
-      expect(ACP_SERVER_TO_HARNESS[HARNESS_ACP_TYPES[harness]]).toBe(harness);
-    }
-    expect(Object.keys(ACP_SERVER_TO_HARNESS)).toHaveLength(HARNESS_TYPES.length);
+  it('T-HCR4: 合法 key 归一后查询 harnessKey；自定义 key 同构', async () => {
+    vi.mocked(HarnessConfig.findOne).mockReturnValue(leanQuery(null));
+    await resolveCompactCommand('claude_code');
+    expect(HarnessConfig.findOne).toHaveBeenCalledWith({ harnessKey: 'claude_code' });
   });
 });

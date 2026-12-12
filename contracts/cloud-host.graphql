@@ -26,18 +26,37 @@ enum HarnessType {
   DEEPSEEK_HARNESS
 }
 
-# HarnessType → AcpServerType 映射：OPENCODE → opencode、KIMI_CODE → kimi_code、
-# DEEPSEEK_HARNESS → deepseek_harness。
-# `harnessTypes` 中的类型均须存在对应预置工作负载（presetKey：
-# OPENCODE → harness-opencode、KIMI_CODE → harness-kimi-code、
-# DEEPSEEK_HARNESS → harness-deepseek-harness）；
-# 缺失时 `cloudHostCapabilities.supportedHarnesses` 不列出该类型。
-# 白名单外类型创建报 `unsupported harness type: <type>`；预置缺失报
-# `harness workload preset not found: <slug>`。
-# `harnessTypes` **可为空数组**（harness 为可选工作负载，可在云电脑设置-工作负载中后期补装）：
+# Harness 来源：BUILTIN = 内置；CUSTOM = 管理员注册的自定义 Harness
+enum HarnessConfigSource {
+  BUILTIN
+  CUSTOM
+}
+
+# 前台展示的 Harness 选项（纯目录语义，不含容器态）
+type CloudHostHarnessOption {
+  harnessKey: String!
+  displayName: String!
+  source: HarnessConfigSource!
+  # 该 Harness 工作负载存在且对当前租户可见
+  available: Boolean!
+}
+
+# Harness 标识口径：`harnessKey`（小写 slug，`^[a-z][a-z0-9_-]{0,31}$`）同时是 ACP server type；
+# 内置 key：`opencode` / `kimi_code` / `deepseek_harness`。历史 `HarnessType` 大写枚举已 deprecated，
+# 仅作为旧客户端/回滚兼容投影（`CloudHost.harnessTypes` 只投影内置 key）。
+# `harnessKeys` / `harnessTypes` **可为空数组**（harness 为可选工作负载，可在云电脑设置-工作负载中后期补装）：
 # 0 个 harness 时容器照常就绪、不默认创建会话、会话工具范围不限制（A-11 门仅在非空时生效）；
 # 恰好 1 个时沿用默认会话规则（有默认工作区时创建并进入会话）。
-# 运行期成功安装 harness 负载后，读模型的 `harnessTypes` 追加该类型（去重）。
+# 运行期成功安装 harness 负载后，读模型的 `harnessKeys` / 容器 `harnessTypes` 追加该 key（去重）。
+#
+# 错误码（服务端强制）：
+# - `harnessTypes and harnessKeys are mutually exclusive`：新旧字段同时非空；
+# - `harness is not available: <key>`：key 不存在或对当前租户不可见；
+# - `invalid harness key: <key>`：key 格式非法；
+# - `invalid workload: <id>`：standard 负载不存在或不可见（不泄露存在性）；
+# - 隐式依赖到隐藏负载允许进入计划，但不单独出现在目录中；
+# - `cloudHostWorkloads` 返回「可见目录 ∪ 本机已安装」，已安装项即使后来隐藏仍返回并标记 installed=true；
+# - `installCloudHostWorkload` 目标负载不可见/不存在统一 `Workload not found`。
 
 # 工作负载分类：standard = 运行环境/工具（Aspire/Docker/.NET/Github 等），harness = 云电脑 harness（如 OpenCode / Kimi Code / DeepSeek Harness）
 enum CloudWorkloadKind {
@@ -119,7 +138,10 @@ type CloudHost {
   name: String!
   controllerId: ID!
   status: CloudHostStatus!
-  harnessTypes: [HarnessType!]!
+  # 历史字段：仅投影 harnessKeys 中的内置 key（uppercase）；自定义 key 不出现在该字段
+  harnessTypes: [HarnessType!]! @deprecated(reason: "use harnessKeys")
+  # canonical Harness key 集合（含自定义），小写 slug
+  harnessKeys: [String!]!
   defaultSessionId: ID
   activeSessionCount: Int!
   containerId: String
@@ -185,6 +207,8 @@ enum CloudHostSetupStepStatus {
 type CloudHostWorkloadItem {
   workloadId: ID!
   name: String!
+  # 展示名称（Harness 类优先显示）；缺省回退 name
+  displayName: String!
   workloadKind: CloudWorkloadKind!
   paramSchema: JSON!
   dependsOnWorkloadIds: [ID!]!
@@ -192,6 +216,8 @@ type CloudHostWorkloadItem {
   installed: Boolean!
   installedAt: String
   source: String
+  # HARNESS 类返回其 harnessKey；standard 为 null
+  harnessKey: String
 }
 
 type CloudHostSetupStep {
@@ -228,7 +254,10 @@ type CloudHostStopImpact {
 
 type CloudHostCapabilities {
   enabled: Boolean!
-  supportedHarnesses: [HarnessType!]!
+  # 语义变更：返回 harnessKey 列表（小写 slug）；deprecated，新前端只读 harnessOptions
+  supportedHarnesses: [String!]! @deprecated(reason: "use harnessOptions")
+  # 受租户可见性过滤后的 Harness 选项（纯目录）
+  harnessOptions: [CloudHostHarnessOption!]!
 }
 
 # 控制器 GitHub Issues 联动配置（每控制器多条；名称沿用历史 CloudHost 前缀）
@@ -267,9 +296,11 @@ type CloudHostIssuesLabelCleanupResult {
 
 input CreateCloudHostInput {
   name: String!
-  # 云电脑 harness 类型（**可为空数组**：harness 为可选工作负载，可在设置-工作负载中后期补装）；
-  # 恰好 1 个时沿用默认会话规则（有默认工作区时创建并进入会话）
-  harnessTypes: [HarnessType!]!
+  # 云电脑 harness key 列表（小写 slug，**可为空数组**）；自定义 Harness 只能走该字段。
+  # 与 `harnessTypes` 互斥：同时非空返回 `harnessTypes and harnessKeys are mutually exclusive`。
+  harnessKeys: [String!]
+  # 历史字段：deprecated，与 harnessKeys 互斥
+  harnessTypes: [HarnessType!] @deprecated(reason: "use harnessKeys")
   # 可选：创建时附加预装的 standard 负载（去重后 ≤5；依赖由服务端后序展开）
   # 缺省/空数组 = 仅安装 harness 负载（与历史行为一致）
   workloadIds: [ID!]

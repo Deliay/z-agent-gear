@@ -182,6 +182,20 @@ describe('session-handoff 守卫矩阵（T-HOFS1）', () => {
     ).rejects.toThrow('Session not found');
   });
 
+  it('目标 key 格式非法 → INVALID_HARNESS_KEY 且逐字文案', async () => {
+    const source = sourceDoc();
+    vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);
+    await expect(
+      sessionHandoffService.handoffSession(
+        { ...baseInput(source), targetAcpServerType: 'Bad_Key' },
+        'user-1',
+      ),
+    ).rejects.toMatchObject({
+      message: 'invalid harness key: Bad_Key',
+      extensions: { code: 'INVALID_HARNESS_KEY' },
+    });
+  });
+
   it('只读六场景 → session is ended（WORKGROUP_MEMBER_FAILED 不放行）', async () => {
     const source = sourceDoc();
     vi.mocked(Session.findOne).mockReturnValue(chain(source) as never);

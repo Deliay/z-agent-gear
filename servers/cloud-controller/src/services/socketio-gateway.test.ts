@@ -39,6 +39,9 @@ let dispatcher: WorkloadDispatcher;
 let secretStore: SecretStore;
 let testLog: TestLogger;
 let gatewayHandle: WorkerGatewayHandle;
+let assembleHarnessSpecsOverride:
+  | ((harnessTypes: string[]) => Promise<Array<{ key: string; displayName: string; command: string; args: string[]; probeCommand: string | null }>>)
+  | null = null;
 
 function mkWorkload(
   id: string,
@@ -238,6 +241,16 @@ beforeAll(async () => {
     containerService: service,
     heartbeatTracker,
     workloadDispatcher: dispatcher,
+    assembleHarnessSpecs: async (harnessTypes) =>
+      assembleHarnessSpecsOverride
+        ? assembleHarnessSpecsOverride(harnessTypes)
+        : harnessTypes.map((key) => ({
+            key,
+            displayName: key,
+            command: key,
+            args: [],
+            probeCommand: null,
+          })),
     logger: testLog.logger,
     // 测试缩短升级在飞/回执窗口（生产默认 60s/10s），避免用例长时间等待。
     upgradeInflightMs: UPGRADE_INFLIGHT_MS,
@@ -1440,5 +1453,135 @@ describe('agent-gear 升级事件与版本落库（T-UPG-G）', () => {
     expect(await gatewayHandle.requestAgentGearUpgrade(container.id)).toEqual({
       code: 'NOT_ONLINE',
     });
+  });
+});
+
+describe('T-CC-HS harness:specs 运行规格下发（版本门禁 + ack）', () => {
+  interface HarnessSpecsEvent {
+    requestId: string;
+    harnessTypes: string[];
+    specs: Array<{ key: string; command: string }>;
+    _meta?: unknown;
+  }
+
+  it('2.30.0 worker 收到全量 specs 并 ack → delivered/count', async () => {
+    const { container, token } = await newContainer([], {
+      purpose: 'harness',
+      harnessTypes: ['opencode', 'my_agent'],
+      agentGearMinVersion: '2.30.0',
+    });
+    const socket = await connectWith(token);
+    const received: HarnessSpecsEvent[] = [];
+    socket.on('harness:specs', (payload: HarnessSpecsEvent) => received.push(payload));
+
+    socket.emit('register', { hostname: 'worker-hs', version: '2.30.0' });
+    await waitFor(socket, 'registered');
+    // register 成功本身会触发一次推送；等它先完成，再手动 push 验证 ack。
+    await waitForCondition(() => received.length >= 1);
+
+    const pending = gatewayHandle.pushHarnessSpecs(container.id);
+    await waitForCondition(() => received.length >= 2);
+    const event = received[received.length - 1]!;
+    expect(event.harnessTypes).toEqual(['opencode', 'my_agent']);
+    expect(event.specs.map((spec) => spec.key)).toEqual(['opencode', 'my_agent']);
+    expectValidMeta(event._meta);
+
+    socket.emit('harness:specs:result', {
+      requestId: event.requestId,
+      applied: true,
+      count: 2,
+    });
+    await expect(pending).resolves.toEqual({ delivered: true, count: 2 });
+    socket.close();
+  });
+
+  it('2.29.0 worker 短路为 worker_unsupported（不 emit）', async () => {
+    const { container, token } = await newContainer([], {
+      purpose: 'harness',
+      harnessTypes: ['opencode'],
+      agentGearMinVersion: '2.17.1',
+    });
+    const socket = await connectWith(token);
+    let received = 0;
+    socket.on('harness:specs', () => {
+      received += 1;
+    });
+
+    socket.emit('register', { hostname: 'worker-hs-old', version: '2.29.0' });
+    await waitFor(socket, 'registered');
+
+    await expect(gatewayHandle.pushHarnessSpecs(container.id)).resolves.toEqual({
+      delivered: false,
+      reason: 'worker_unsupported',
+    });
+    expect(received).toBe(0);
+    socket.close();
+  });
+});
+
+describe('T-CC-HS 并发规格收敛', () => {
+  it('同容器并发 refresh 时旧请求收敛为 worker_error，仅最后一次生效', async () => {
+    const { container, token } = await newContainer([], {
+      purpose: 'harness',
+      harnessTypes: ['opencode'],
+      agentGearMinVersion: '2.30.0',
+    });
+    const socket = await connectWith(token);
+    const received: Array<{ requestId: string }> = [];
+    socket.on('harness:specs', (payload: { requestId: string }) => received.push(payload));
+
+    socket.emit('register', { hostname: 'worker-hs-race', version: '2.30.0' });
+    await waitFor(socket, 'registered');
+    await waitForCondition(() => received.length >= 1);
+
+    const first = gatewayHandle.pushHarnessSpecs(container.id);
+    await waitForCondition(() => received.length >= 2);
+    const second = gatewayHandle.pushHarnessSpecs(container.id);
+    await expect(first).resolves.toEqual({ delivered: false, reason: 'worker_error' });
+
+    await waitForCondition(() => received.length >= 3);
+    socket.emit('harness:specs:result', {
+      requestId: received[received.length - 1]!.requestId,
+      applied: true,
+      count: 1,
+    });
+    await expect(second).resolves.toEqual({ delivered: true, count: 1 });
+    socket.close();
+  });
+});
+
+describe('T-CC-HS 定义缺失时保留已有规格', () => {
+  it('harnessTypes 含不可装配 key → 不下发空规格', async () => {
+    assembleHarnessSpecsOverride = async (harnessTypes) =>
+      harnessTypes
+        .filter((key) => key !== 'deleted_agent')
+        .map((key) => ({
+          key,
+          displayName: key,
+          command: key,
+          args: [],
+          probeCommand: null,
+        }));
+    const { container, token } = await newContainer([], {
+      purpose: 'harness',
+      harnessTypes: ['opencode', 'deleted_agent'],
+      agentGearMinVersion: '2.30.0',
+    });
+    const socket = await connectWith(token);
+    let received = 0;
+    socket.on('harness:specs', () => {
+      received += 1;
+    });
+    socket.emit('register', { hostname: 'worker-hs-missing', version: '2.30.0' });
+    await waitFor(socket, 'registered');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    await expect(gatewayHandle.pushHarnessSpecs(container.id)).resolves.toEqual({
+      delivered: false,
+      reason: 'unavailable',
+    });
+    expect(received).toBe(0);
+    socket.close();
+    assembleHarnessSpecsOverride = null;
   });
 });

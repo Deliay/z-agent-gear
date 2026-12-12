@@ -46,6 +46,7 @@ async function seedHost(db: mongoose.mongo.Db, options: {
   userId: string;
   status: 'STARTING' | 'RUNNING';
   harnessTypes?: string[];
+  harnessKeys?: string[];
   createDefaultSession?: boolean;
 }) {
   const hostId = new mongoose.Types.ObjectId();
@@ -83,6 +84,7 @@ async function seedHost(db: mongoose.mongo.Db, options: {
     tenantId: new mongoose.Types.ObjectId(options.userId),
     name: `cb-${hostId.toString()}`,
     harnessTypes: options.harnessTypes ?? ['OPENCODE'],
+    harnessKeys: options.harnessKeys ?? [],
     status: options.status,
     controllerId,
     keyId,
@@ -195,7 +197,7 @@ describe.skipIf(!TOKEN || !HAS_MONGO)('Cloud Host callbacks', () => {
       fixture = await seedHost(db, {
         userId,
         status: 'STARTING',
-        harnessTypes: ['OPENCODE', 'CODEX'],
+        harnessTypes: ['OPENCODE', 'KIMI_CODE'],
       });
       const { hostId, controllerId } = fixture;
 
@@ -248,6 +250,31 @@ describe.skipIf(!TOKEN || !HAS_MONGO)('Cloud Host callbacks', () => {
       if (fixture) await cleanupHost(db, fixture);
     }
   });
+
+  it('T-CH19b: 自定义 Harness（harnessTypes 空投影）ready/terminal 均 200', async () => {
+    const db = (await mongoDb())!;
+    const frontUser = await createFrontUser();
+    const userId = frontUser.userId;
+    let fixture: Awaited<ReturnType<typeof seedHost>> | undefined;
+    try {
+      fixture = await seedHost(db, {
+        userId,
+        status: 'STARTING',
+        harnessTypes: [],
+        harnessKeys: ['my_agent'],
+        createDefaultSession: false,
+      });
+      const ready = await callback(`/internal/cloud-hosts/${fixture.hostId}/ready`);
+      expect(ready.status).toBe(200);
+
+      const terminal = await callback(`/internal/cloud-hosts/${fixture.hostId}/terminal`, {
+        status: 'stopped',
+      });
+      expect(terminal.status).toBe(200);
+    } finally {
+      if (fixture) await cleanupHost(db, fixture);
+    }
+  }, 30_000);
 
   it('T-CH22: terminal ends sessions and is idempotent', async () => {
     const db = (await mongoDb())!;

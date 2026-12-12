@@ -15,6 +15,7 @@ import { cloudWorkloadCatalog, type CloudWorkloadCatalogItem } from './cloud-wor
 import { actorFilter } from './workspace-context.js';
 import { cloudHostService } from './cloud-host-service.js';
 import { invalidateAcpHarnessInstall } from './acp-options-cache.js';
+import { logVisibilityDenied } from './workload-visibility.js';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 
 type Doc = Record<string, unknown>;
@@ -22,6 +23,7 @@ type Doc = Record<string, unknown>;
 export interface CloudHostWorkloadItem {
   workloadId: string;
   name: string;
+  displayName: string;
   workloadKind: string;
   paramSchema: unknown[];
   dependsOnWorkloadIds: string[];
@@ -29,6 +31,7 @@ export interface CloudHostWorkloadItem {
   installed: boolean;
   installedAt: string | null;
   source: string | null;
+  harnessKey: string | null;
 }
 
 interface CloudHostWorkloadServiceDeps {
@@ -127,34 +130,73 @@ export class CloudHostWorkloadService {
 
   async list(userId: string, controllerId: string): Promise<CloudHostWorkloadItem[]> {
     const host = await this.requireCloudHost(userId, controllerId);
+    const tenantId = host.tenantId ? String(host.tenantId) : null;
     const installed = await this.installedMap(String(host._id));
-    // 全量目录：standard + harness（harness 为可选工作负载，运行期可补装）
-    const items = await this.catalog.listAll();
-    return items.map((item) => {
-      const record = installed.get(item.id);
-      return {
-        workloadId: item.id,
-        name: item.name,
-        workloadKind: toWorkloadKind(item.workloadKind),
-        paramSchema: item.paramSchema,
-        dependsOnWorkloadIds: item.dependsOnWorkloadIds,
-        isPreset: item.isPreset,
-        installed: record !== undefined,
-        installedAt: record?.installedAt ?? null,
-        source: record?.source ?? null,
-      };
-    });
+    // 可见目录（standard + harness）∪ 本机已安装（已安装项即使后来隐藏/删除仍保留展示）
+    const visible = await this.catalog.listAll(tenantId);
+    const items = visible.map((item) => this.toItem(item, installed));
+    const visibleIds = new Set(visible.map((item) => item.id));
+    const missingInstalledIds = [...installed.keys()].filter((id) => !visibleIds.has(id));
+    const installedOnly = missingInstalledIds.length > 0
+      ? await this.catalog.findByIds(missingInstalledIds)
+      : [];
+    for (const item of installedOnly) items.push(this.toItem(item, installed));
+
+    // 定义已被删除但 installedWorkloads 仍留有记录的项：合成最小展示项（installed=true）。
+    const presentIds = new Set([...visibleIds, ...installedOnly.map((item) => item.id)]);
+    for (const [id, record] of installed) {
+      if (presentIds.has(id)) continue;
+      items.push({
+        workloadId: id,
+        name: record.name,
+        displayName: record.name,
+        workloadKind: 'HARNESS',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        installed: true,
+        installedAt: record.installedAt,
+        source: record.source,
+        harnessKey: null,
+      });
+    }
+    return items;
+  }
+
+  private toItem(
+    item: CloudWorkloadCatalogItem,
+    installed: Map<string, { installedAt: string | null; source: string | null }>,
+  ): CloudHostWorkloadItem {
+    const record = installed.get(item.id);
+    return {
+      workloadId: item.id,
+      name: item.name,
+      displayName: item.displayName,
+      workloadKind: toWorkloadKind(item.workloadKind),
+      paramSchema: item.paramSchema,
+      dependsOnWorkloadIds: item.dependsOnWorkloadIds,
+      isPreset: item.isPreset,
+      installed: record !== undefined,
+      installedAt: record?.installedAt ?? null,
+      source: record?.source ?? null,
+      harnessKey: item.harnessKey ?? null,
+    };
   }
 
   /**
    * 无主机上下文的 standard 负载目录（创建云电脑时可勾选预装）。
-   * 复用同一 `CloudHostWorkloadItem` 类型；无容器记录，`installed` 固定 false。
+   * 无租户上下文返回空集合（不降级为全量）；无容器记录，`installed` 固定 false。
    */
-  async listCatalog(): Promise<CloudHostWorkloadItem[]> {
-    const items = await this.catalog.listStandard();
+  async listCatalog(tenantId?: string | null): Promise<CloudHostWorkloadItem[]> {
+    if (tenantId === undefined || tenantId === null || String(tenantId).trim() === '') {
+      logVisibilityDenied('cloud_host_workload_catalog', tenantId, 'no_tenant');
+      return [];
+    }
+    const items = await this.catalog.listStandard(tenantId);
     return items.map((item) => ({
       workloadId: item.id,
       name: item.name,
+      displayName: item.displayName,
       workloadKind: 'STANDARD',
       paramSchema: item.paramSchema,
       dependsOnWorkloadIds: item.dependsOnWorkloadIds,
@@ -162,14 +204,15 @@ export class CloudHostWorkloadService {
       installed: false,
       installedAt: null,
       source: null,
+      harnessKey: item.harnessKey ?? null,
     }));
   }
 
   private async installedMap(
     hostId: string,
-  ): Promise<Map<string, { installedAt: string | null; source: string | null }>> {
+  ): Promise<Map<string, { installedAt: string | null; source: string | null; name: string }>> {
     const container = await CloudContainer.findOne({ hostId }).sort({ createdAt: -1 }).lean();
-    const map = new Map<string, { installedAt: string | null; source: string | null }>();
+    const map = new Map<string, { installedAt: string | null; source: string | null; name: string }>();
     const entries = Array.isArray(container?.installedWorkloads)
       ? (container!.installedWorkloads as Array<Record<string, unknown>>)
       : [];
@@ -183,6 +226,7 @@ export class CloudHostWorkloadService {
               ? entry.installedAt
               : null,
         source: typeof entry.source === 'string' ? entry.source : null,
+        name: typeof entry.name === 'string' ? entry.name : id,
       });
     }
     return map;
@@ -193,13 +237,24 @@ export class CloudHostWorkloadService {
     controllerId: string;
     workloadId: string;
     params?: Record<string, unknown>;
+    /** 拒绝日志入口标识（GraphQL 安装 / MCP 安装）。 */
+    entryPoint?: string;
   }): Promise<Doc> {
     const host = await this.requireCloudHost(input.userId, input.controllerId);
     if (!host.containerId) throw new Error('cloud host is not running');
     if (host.status !== 'RUNNING') throw new Error('cloud host is not running');
     if (!mongoose.isValidObjectId(input.workloadId)) throw new Error('Workload not found');
-    const workload = await this.catalog.findById(input.workloadId);
-    if (!workload) throw new Error('Workload not found');
+    const tenantId = host.tenantId ? String(host.tenantId) : null;
+    const workload = await this.catalog.findById(input.workloadId, tenantId);
+    if (!workload) {
+      logVisibilityDenied(
+        input.entryPoint ?? 'install_workload',
+        tenantId,
+        'not_visible',
+        { workloadId: input.workloadId },
+      );
+      throw new Error('Workload not found');
+    }
     // 白名单：standard | harness（DB 落库为小写）；其余类别仍按「不存在」处理
     if (!INSTALLABLE_WORKLOAD_KINDS.has(String(workload.workloadKind).toLowerCase())) {
       throw new Error('Workload not found');
@@ -309,11 +364,14 @@ export class CloudHostWorkloadService {
           detail: workload.name,
         });
         // 运行期新装 harness：失效 ACP 可用性/选项缓存，使新工具与选项立即可见（裁决 16）。
-        if (workload.workloadKind.toLowerCase() === 'harness' && workload.harnessType) {
-          await invalidateAcpHarnessInstall(
-            String((operation as Doc).controllerId ?? ''),
-            workload.harnessType,
-          );
+        if (workload.workloadKind.toLowerCase() === 'harness') {
+          const harnessKey = workload.harnessKey ?? workload.harnessType;
+          if (harnessKey) {
+            await invalidateAcpHarnessInstall(
+              String((operation as Doc).controllerId ?? ''),
+              harnessKey,
+            );
+          }
         }
       }
 
@@ -329,7 +387,7 @@ export class CloudHostWorkloadService {
   private async resolveInstallWorkload(operation: Doc): Promise<CloudWorkloadCatalogItem> {
     const explicit = String((operation as Record<string, unknown>).workloadId ?? '');
     if (explicit) {
-      const found = await this.catalog.findById(explicit);
+      const found = await this.catalog.findById(explicit, null, { skipVisibility: true });
       if (found) return found;
     }
     // 兼容 runner 未持久化 workloadId 的场景：从 step detail 无法反推，直接报错。

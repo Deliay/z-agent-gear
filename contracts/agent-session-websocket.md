@@ -581,7 +581,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 |------------|----------|------|------------------|
 | `agent-workflow-tools` | 工作流节点会话 | 节点推进/产物/PR 联动等 14 个工具 | `payload.workflow` 节点作用域；本地 handler 直发 |
 | `agent-workflow-admin-tools` | 工作流会话 | 管理类工具 | 仅需 `userId/sessionId`；本地 handler 直发 |
-| `agent-cloud-host-tools` | 云会话 | `workload_list`/`workload_install` | 本地 handler 直发 |
+| `agent-cloud-host-tools` | 云会话 | `workload_list`/`workload_install` | 本地 handler 直发；复用 agent-api `cloudHostWorkloadService.list` / `createInstallOperation`，自动继承 `requireCloudHost` 与工作负载可见性过滤（不单独实现）；不可见负载统一 `Workload not found` |
 | `agent-session-preview-tools` | 全部会话（恒装配） | `review` | 长时等待（30min 超时按 serverName 放宽） |
 | `agent-valut-tools` | 全部会话（恒装配） | `valut_list` | **名单工具**：返回当前会话工作区 manual 密钥名称；**不提供任何获取密钥值的工具**（取值诉求一律 `METHOD_NOT_FOUND`） |
 | `agent-custom-tools` | 全部会话（恒装配） | 动态目录（`tools/list` 实时枚举） | **动态目录**：`tools/list` 按会话工作区实时查询 `customtools`（无快照/缓存）；`tools/call` 参数齐全校验后 prompt 渲染返回 / http 服务端执行 |

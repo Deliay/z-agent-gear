@@ -47,8 +47,16 @@ const cloudWorkloadSchema = new mongoose.Schema(
       default: 'standard',
       index: true,
     },
-    // harness 类型（opencode / kimi_code / deepseek_harness）；standard 为 null
-    harnessType: { type: String, enum: ['opencode', 'kimi_code', 'deepseek_harness', null], default: null },
+    // harness 类型（历史列，deprecated）；新读取路径以 harnessKey 为准
+    harnessType: { type: String, default: null },
+    // Harness 标识（小写 slug，同时是 ACP server type）
+    harnessKey: { type: String, default: null },
+    displayName: { type: String, default: null },
+    acpCommand: { type: String, default: null },
+    acpArgs: { type: [String], default: [] },
+    probeCommand: { type: String, default: null },
+    visibility: { type: String, default: 'public' },
+    visibleTenantIds: { type: [String], default: [] },
   },
   { timestamps: true, collection: 'cloudworkloads' },
 );

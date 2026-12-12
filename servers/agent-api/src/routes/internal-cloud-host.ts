@@ -279,7 +279,8 @@ internalCloudHostRouter.use((req: Request, res: Response, next) => {
 
 async function findHarnessHost(id: string, res: Response): Promise<Record<string, unknown> | Response> {
   const host = await cloudHostService.findRawHost(id);
-  if (!host || !Array.isArray(host.harnessTypes) || host.harnessTypes.length === 0) {
+  // `cloudhosts` 集合本身即云电脑（harness 宿主）；0-harness 与自定义 Harness 都必须放行 ready/terminal。
+  if (!host) {
     return res.status(404).json({ error: 'NOT_FOUND' });
   }
   return host;

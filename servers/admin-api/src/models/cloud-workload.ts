@@ -52,8 +52,26 @@ const cloudWorkloadSchema = new mongoose.Schema(
       default: 'standard',
       index: true,
     },
-    // harness 类型（opencode / kimi_code / deepseek_harness）；standard 为 null
-    harnessType: { type: String, enum: ['opencode', 'kimi_code', 'deepseek_harness', null], default: null },
+    // 历史 harness 类型列（保留 deprecated，供旧读取方与回滚；新写入不依赖）
+    harnessType: { type: String, default: null },
+    // Harness 标识（小写 slug，同时是 ACP server type）；仅 harness 有值、创建后不可变
+    harnessKey: { type: String, default: null },
+    // 展示名称；读取侧缺省回退 name
+    displayName: { type: String, default: null },
+    // ACP 启动命令与参数（仅 harness）
+    acpCommand: { type: String, default: null },
+    acpArgs: { type: [String], default: [] },
+    // 可用性探测命令（仅 harness；空 = 检测 acpCommand 可执行）
+    probeCommand: { type: String, default: null },
+    // 可见性：public（默认）/ hidden；存量缺省按 public 处理
+    visibility: {
+      type: String,
+      enum: ['public', 'hidden'],
+      default: 'public',
+      index: true,
+    },
+    // 可见租户名单（public 时恒为 []；上限 200）
+    visibleTenantIds: { type: [String], default: [] },
   },
   { collection: 'cloudworkloads', timestamps: true },
 );
@@ -61,6 +79,22 @@ const cloudWorkloadSchema = new mongoose.Schema(
 cloudWorkloadSchema.index(
   { presetKey: 1 },
   { unique: true, partialFilterExpression: { presetKey: { $type: 'string' } } },
+);
+
+// Harness key 全局唯一（仅对字符串生效，允许多个 null）
+cloudWorkloadSchema.index(
+  { harnessKey: 1 },
+  {
+    unique: true,
+    name: 'uniq_cloud_workload_harness_key',
+    partialFilterExpression: { harnessKey: { $type: 'string' } },
+  },
+);
+
+// 可见性过滤（参照 cloudhostspecs）
+cloudWorkloadSchema.index(
+  { visibility: 1, visibleTenantIds: 1 },
+  { name: 'cloud_workload_visibility' },
 );
 
 export const CloudWorkload = mongoose.model('CloudWorkload', cloudWorkloadSchema);

@@ -7,6 +7,11 @@ import { homedir } from 'os';
 import { Heartbeat } from './heartbeat.js';
 import { clearConfigKey, saveKeyToConfig, saveEndpointToConfig, getResumeTokenFromConfig, saveResumeTokenToConfig, clearResumeTokenFromConfig } from './config.js';
 import { acpDetector } from './acp/detector.js';
+import {
+  dynamicHarnessRegistry,
+  parseHarnessSpecsEnv,
+  normalizeHarnessSpecs,
+} from './acp/specs.js';
 import { probeAcpServerOptions } from './acp/prober.js';
 import { AcpSpawner } from './acp/spawner.js';
 import { AcpSessionBridge } from './acp/bridge.js';
@@ -635,6 +640,10 @@ export function connectToServer(
     }
   };
   const handleWorkload = options?.handleWorkload !== false;
+  // 创建期引导快照：解析失败静默回退空表（不阻断容器启动），权威来源是 harness:specs 事件。
+  if (handleWorkload) {
+    dynamicHarnessRegistry.replace(parseHarnessSpecsEnv(process.env.ZAG_HARNESS_SPECS));
+  }
   // 双连接（云电脑）只启动一个本地 MCP 回环服务：worker 连接传 skipLocalMcpStart=true，
   // controller-api 标准连接负责启动（ACP 会话的 `mcpEndpoint` 走标准连接）。
   const localServer = options?.skipLocalMcpStart ? null : new LocalMcpServer(mcpRelay);
@@ -2268,6 +2277,40 @@ export function connectToServer(
       appliedTypes: result.appliedTypes,
     });
   });
+
+  // 运行期 Harness 规格全量收敛（契约 §2.15/§2.16）：原子替换动态注册表并回执。
+  socket.on(
+    'harness:specs',
+    (data: { requestId?: unknown; harnessTypes?: unknown; specs?: unknown }) => {
+      if (!handleWorkload) return;
+      const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+      const specs = normalizeHarnessSpecs(data?.specs);
+      if (!requestId || specs === null) {
+        log.warn(
+          { event: 'harness_specs_invalid', requestId },
+          'harness:specs payload invalid',
+        );
+        socket.emit('harness:specs:result', {
+          requestId,
+          applied: false,
+          count: 0,
+          error: 'invalid harness:specs payload',
+        });
+        return;
+      }
+      dynamicHarnessRegistry.replace(specs);
+      dynamicHarnessRegistry.invalidateProbes();
+      log.info(
+        { event: 'harness_specs_applied', requestId, count: specs.length },
+        'harness:specs applied',
+      );
+      socket.emit('harness:specs:result', {
+        requestId,
+        applied: true,
+        count: specs.length,
+      });
+    },
+  );
 
   // Reconnection reconciliation
   socket.on('acp:reconcile', async (data: { activeSessionIds: string[]; pendingKillSessionIds: string[] }) => {
