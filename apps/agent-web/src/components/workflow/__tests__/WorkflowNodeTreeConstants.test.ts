@@ -5,6 +5,7 @@ import {
   NODE_STATUS_LABELS,
   NODE_STATUS_VISUAL,
   failSourceText,
+  nodeStatusColorVar,
   retryProgressText,
 } from '../WorkflowNodeTreeConstants'
 import type { WorkflowNodeStatus } from '@/graphql/workflow'
@@ -69,8 +70,23 @@ describe('NODE_STATUS_VISUAL', () => {
   })
 })
 
-describe('RETRY_FAILED 与自动重试进度（T-FE1）', () => {
-  it('T-FE1a: 标签「重试失败」，三张映射全覆盖且徽标派生不缺失', () => {
+describe('类型感知取色（T-GC-U19 MiniMap 取色）', () => {
+  it('AI READY → 中性；HUMAN READY → 琥珀 warning', () => {
+    expect(nodeStatusColorVar('READY', 'AI')).toBe('var(--color-muted-foreground)')
+    expect(nodeStatusColorVar('READY', 'FLAG')).toBe('var(--color-muted-foreground)')
+    expect(nodeStatusColorVar('READY', 'HUMAN')).toBe('var(--color-warning)')
+  })
+
+  it('其余状态沿用状态矩阵；未知状态回退中性连线色', () => {
+    expect(nodeStatusColorVar('DONE', 'AI')).toBe(NODE_STATUS_COLOR_VAR.DONE)
+    expect(nodeStatusColorVar('RUNNING', 'AI')).toBe(NODE_STATUS_COLOR_VAR.RUNNING)
+    expect(nodeStatusColorVar('SOMETHING_NEW' as WorkflowNodeStatus, 'AI')).toBe(
+      'var(--color-graph-edge)',
+    )
+  })
+})
+
+describe('RETRY_FAILED 与自动重试进度（T-FE1）', () => {  it('T-FE1a: 标签「重试失败」，三张映射全覆盖且徽标派生不缺失', () => {
     expect(NODE_STATUS_LABELS.RETRY_FAILED).toBe('重试失败')
     for (const mapping of [NODE_STATUS_VISUAL, NODE_STATUS_COLOR_VAR, NODE_STATUS_BADGE, NODE_STATUS_LABELS]) {
       expect(mapping.RETRY_FAILED).toBeTruthy()

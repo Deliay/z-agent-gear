@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
 import {
@@ -6,6 +6,7 @@ import {
   COMPLETE_HUMAN_NODE,
   REJECT_NODE,
 } from '@/graphql/workflow'
+import { workflowNodeDrafts } from '@/stores/workflow-node-drafts'
 
 interface HumanNodeTarget {
   id: string
@@ -19,29 +20,29 @@ export interface UseHumanNodeActionsOptions {
 
 /**
  * 人类节点操作（完成 / 打回）的共享实现：
- * 列表视图 `WorkflowNodeTree`、图表卡片 `WorkflowNodeCard`、详情抽屉 `NodeDetailDrawer` 三处共用，
- * 行为与抽离前完全一致（草稿持久化键 `workflow-node-draft:{instanceId}:{nodeId}`）。
+ * 列表视图 `WorkflowNodeTree` 与详情抽屉 `NodeDetailDrawer` 共用；图形卡片不再持有输入。
+ * 草稿由模块级 external store 按 `workflow-node-draft:{instanceId}:{nodeId}` 键共享：
+ * 多个挂载点同时存在时输入实时同步，提交成功/打回成功后清空，重开时从 localStorage 恢复。
  */
 export function useHumanNodeActions({ instanceId, node }: UseHumanNodeActionsOptions) {
-  // 实例页轮询期间节点状态翻转会使输入区重挂；输入内容按 instanceId+nodeId 持久化到 localStorage，
-  // 刷新/重挂后自动恢复，完成/打回后清除。
-  const draftKey = `workflow-node-draft:${instanceId}:${node.id}`
-  const [input, setInput] = useState(() => {
-    if (typeof localStorage === 'undefined') return ''
-    return localStorage.getItem(draftKey) ?? ''
-  })
+  const nodeId = node.id
+  const subscribe = useCallback(
+    (listener: () => void) => workflowNodeDrafts.subscribe(instanceId, nodeId, listener),
+    [instanceId, nodeId],
+  )
+  const getSnapshot = useCallback(
+    () => workflowNodeDrafts.getSnapshot(instanceId, nodeId),
+    [instanceId, nodeId],
+  )
+  const input = useSyncExternalStore(subscribe, getSnapshot, () => '')
+  const setInput = useCallback(
+    (value: string) => workflowNodeDrafts.setDraft(instanceId, nodeId, value),
+    [instanceId, nodeId],
+  )
+
   const [rejectOpen, setRejectOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
-
-  useEffect(() => {
-    if (typeof localStorage === 'undefined') return
-    if (input) {
-      localStorage.setItem(draftKey, input)
-    } else {
-      localStorage.removeItem(draftKey)
-    }
-  }, [draftKey, input])
 
   const [completeHumanNode] = useMutation(COMPLETE_HUMAN_NODE)
   const [rejectNode] = useMutation(REJECT_NODE)
@@ -52,11 +53,10 @@ export function useHumanNodeActions({ instanceId, node }: UseHumanNodeActionsOpt
     setSubmitting(true)
     try {
       await completeHumanNode({
-        variables: { instanceId, nodeId: node.id, input: input.trim() || null },
+        variables: { instanceId, nodeId, input: input.trim() || null },
         refetchQueries: refetch,
       })
-      setInput('')
-      localStorage.removeItem(draftKey)
+      workflowNodeDrafts.clearDraft(instanceId, nodeId)
       toast.success('节点已完成')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败，请重试')
@@ -70,7 +70,7 @@ export function useHumanNodeActions({ instanceId, node }: UseHumanNodeActionsOpt
     setSubmitting(true)
     try {
       await rejectNode({
-        variables: { instanceId, nodeId: node.id, reason: reason.trim() },
+        variables: { instanceId, nodeId, reason: reason.trim() },
         refetchQueries: refetch,
       })
       setRejectOpen(false)

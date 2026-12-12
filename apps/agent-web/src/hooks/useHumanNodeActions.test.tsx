@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { useHumanNodeActions } from './useHumanNodeActions'
+import { workflowNodeDrafts } from '@/stores/workflow-node-drafts'
 import { toast } from 'sonner'
 
 const mockComplete = vi.fn()
@@ -25,6 +26,7 @@ describe('useHumanNodeActions', () => {
   beforeEach(() => {
     mockComplete.mockReset().mockResolvedValue({})
     mockReject.mockReset().mockResolvedValue({})
+    workflowNodeDrafts.resetForTests()
     localStorage.clear()
     vi.mocked(toast.success).mockClear()
     vi.mocked(toast.error).mockClear()
@@ -89,5 +91,33 @@ describe('useHumanNodeActions', () => {
     })
     expect(toast.error).toHaveBeenCalledWith('boom')
     expect(result.current.submitting).toBe(false)
+  })
+
+  it('T-GC-C12 双挂载共享草稿：输入同步、提交后清空、重挂从存储恢复', async () => {
+    const first = renderHook(() => useHumanNodeActions({ instanceId: INSTANCE_ID, node: NODE }))
+    const second = renderHook(() => useHumanNodeActions({ instanceId: INSTANCE_ID, node: NODE }))
+
+    act(() => first.result.current.setInput('共享内容'))
+    expect(second.result.current.input).toBe('共享内容')
+
+    await act(async () => {
+      await second.result.current.handleComplete()
+    })
+    expect(first.result.current.input).toBe('')
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull()
+
+    act(() => first.result.current.setInput('重挂恢复'))
+    first.unmount()
+    const remounted = renderHook(() => useHumanNodeActions({ instanceId: INSTANCE_ID, node: NODE }))
+    expect(remounted.result.current.input).toBe('重挂恢复')
+  })
+
+  it('T-GC-C12 不同节点草稿互相隔离', () => {
+    const first = renderHook(() => useHumanNodeActions({ instanceId: INSTANCE_ID, node: NODE }))
+    const other = renderHook(() =>
+      useHumanNodeActions({ instanceId: INSTANCE_ID, node: { id: 'n2', name: '实现' } }),
+    )
+    act(() => first.result.current.setInput('节点一'))
+    expect(other.result.current.input).toBe('')
   })
 })

@@ -1,5 +1,5 @@
 import dagre from '@dagrejs/dagre'
-import { MarkerType, type Edge, type Node } from '@xyflow/react'
+import type { Node } from '@xyflow/react'
 import type {
   WorkflowInstanceData,
   WorkflowNodeData,
@@ -9,15 +9,19 @@ import type {
 } from '@/graphql/workflow'
 import { harnessLabel } from '@/lib/harness-labels'
 import { ARTIFACT_KEY_MARKER, artifactTitle, findArtifactOwner } from '@/lib/artifact-owners'
-import { NODE_STATUS_COLOR_VAR } from '../WorkflowNodeTreeConstants'
+import { buildGraphEdges } from './graph-edges'
 
-/** 竖向卡片统一宽度（dagre 测量与视觉宽度一致） */
-export const GRAPH_NODE_WIDTH = 280
-/** 边距：并行分支横向间距 / 层级纵向间距 */
-export const GRAPH_NODE_SEP = 40
-export const GRAPH_RANK_SEP = 70
+/** 竖向卡片统一宽度（dagre 测量与视觉宽度必须一致，否则排班失效） */
+export const GRAPH_NODE_WIDTH = 320
+/** 并行分支横向间距 / 层级纵向间距 / 多入边分道间距 */
+export const GRAPH_NODE_SEP = 56
+export const GRAPH_RANK_SEP = 88
+export const GRAPH_EDGE_SEP = 24
 /** 单个节点最多可见资源小卡片数量，其余折叠为「+N」 */
-export const MAX_NODE_RESOURCES = 3
+export const MAX_NODE_RESOURCES = 2
+/** 卡片内次多可见 PR 条目数，其余折叠为「+N」 */
+export const MAX_NODE_PULL_REQUESTS = 2
+
 export { ARTIFACT_KEY_MARKER }
 
 export type GraphResourceKind = 'blackboard' | 'prompt' | 'pr'
@@ -47,20 +51,22 @@ export interface NodeCardViewModel {
   description: string | null
   /** Harness 展示名（未知回退原值） */
   harness: string | null
-  /** 模型展示名（映射失败回退 modelId 原值） */
+  /** 模型展示名（按节点自身 Harness 解析，失败回退 modelId 原值） */
   model: string | null
   sessionId: string | null
   startedAt?: string | null
   reworkCount: number
+  /** PR 唯一数据源（资源集合中不再包含 PR） */
   prLinks: WorkflowPullRequestLinkData[]
   hasCheckRun: boolean
+  /** 仅黑板产物与追加提示词（已剥离 PR） */
   resources: GraphResource[]
-  /** 超出 MAX_NODE_RESOURCES 被折叠的资源数量 */
+  /** 超出 MAX_NODE_RESOURCES 被折叠的资源数量（不含 PR） */
   moreResources: number
-  /** 人类节点可就地操作（READY / RUNNING / REWORK） */
-  actionable: boolean
-  /** 会话存在待处理交互（提问/审批）：卡片渲染感叹号入口 */
-  hasPendingInteraction?: boolean
+  /** 人类节点待裁决（READY / RUNNING / REWORK） */
+  approvalPending: boolean
+  /** 会话存在待处理交互（提问/审批）：卡片渲染待处理入口 */
+  hasPendingInteraction: boolean
 }
 
 export interface WorkflowGraphNodeData extends NodeCardViewModel {
@@ -68,9 +74,13 @@ export interface WorkflowGraphNodeData extends NodeCardViewModel {
   [key: string]: unknown
   /** 当前节点是否正在详情抽屉中被检视 */
   selected?: boolean
+  /** 实例不可用（控制器离线/已删除）：禁用流转类入口 */
+  unavailable?: boolean
   onOpenDetail: (nodeId: string) => void
   onOpenResource: (resource: GraphResource) => void
   onOpenSession?: (sessionId: string) => void
+  /** 卡片「去审批」单入口：打开抽屉并聚焦审批区 */
+  onOpenApproval: (nodeId: string) => void
 }
 
 /** React Flow 自定义节点类型（节点 data 为卡片视图模型） */
@@ -83,7 +93,7 @@ export interface ResourceOwnership {
 
 export interface GraphViewModel {
   nodes: WorkflowGraphNode[]
-  edges: Edge[]
+  edges: ReturnType<typeof buildGraphEdges>
   instanceResources: GraphResource[]
 }
 
@@ -92,7 +102,7 @@ const ACTIVE_STATUSES: WorkflowNodeStatus[] = ['RUNNING', 'REWORK']
 /**
  * 资源归属纯函数：
  * - 黑板条目按 key 前缀 `{nodeId}-{nodeName}-产物-` 归属（与 `WorkflowNodeTree.artifactsOf` 同构）
- * - Pull Request 按 `pullRequestLinks[].nodeId` 精确归属
+ * - Pull Request 按 `pullRequestLinks[].nodeId` 精确归属；**已归属 PR 不进入 `byNode`**（单源：只在 `prLinks` 渲染）
  * - 追加提示词：恰好一个 RUNNING/REWORK 节点时归属该节点，否则（多执行中/零执行中）入实例资源行
  * - 无法解析归属的一律入实例资源行（可见可点，不丢失）；`blackboardTrash` 永不渲染
  */
@@ -124,7 +134,9 @@ export function buildResourceOwnership(instance: WorkflowInstanceData): Resource
 
   for (const link of instance.pullRequestLinks) {
     const ownerId = byNode.has(link.nodeId) ? link.nodeId : null
-    const resource: GraphResource = {
+    // 已归属 PR 不进入节点资源集合：卡片由 prLinks 单源渲染，避免重复与「+N 里还是 PR」
+    if (ownerId) continue
+    instanceResources.push({
       id: `pr:${link.nodeId}:${link.pullRequestId}`,
       kind: 'pr',
       title: link.pullRequestId,
@@ -132,13 +144,8 @@ export function buildResourceOwnership(instance: WorkflowInstanceData): Resource
       url: link.prUrl,
       checkRunUrl: link.checkRunUrl,
       pullRequestId: link.pullRequestId,
-      nodeId: ownerId,
-    }
-    if (ownerId) {
-      byNode.get(ownerId)!.push(resource)
-    } else {
-      instanceResources.push(resource)
-    }
+      nodeId: null,
+    })
   }
 
   const promptOwnerId = activeNodes.length === 1 ? activeNodes[0].id : null
@@ -164,7 +171,8 @@ export function buildResourceOwnership(instance: WorkflowInstanceData): Resource
 }
 
 export interface BuildNodeViewModelOptions {
-  modelLabels?: Record<string, string>
+  /** Harness 类型 → (modelId → 展示名) 映射；多 Harness 各自解析，缺失回退 modelId */
+  modelLabelsByHarness?: Record<string, Record<string, string>>
 }
 
 export function toNodeCardViewModel(
@@ -174,7 +182,9 @@ export function toNodeCardViewModel(
   options: BuildNodeViewModelOptions = {},
 ): NodeCardViewModel {
   const prLinks = instance.pullRequestLinks.filter((link) => link.nodeId === node.id)
+  const harnessType = node.agentConfig?.acpServerType ?? null
   const modelId = node.agentConfig?.modelId ?? null
+  const labelMap = harnessType ? options.modelLabelsByHarness?.[harnessType] : undefined
   return {
     instanceId: instance.id,
     nodeId: node.id,
@@ -183,8 +193,8 @@ export function toNodeCardViewModel(
     status: node.status,
     stage: node.stage,
     description: node.description,
-    harness: node.agentConfig?.acpServerType ? harnessLabel(node.agentConfig.acpServerType) : null,
-    model: modelId ? (options.modelLabels?.[modelId] ?? modelId) : null,
+    harness: harnessType ? harnessLabel(harnessType) : null,
+    model: modelId ? (labelMap?.[modelId] ?? modelId) : null,
     sessionId: node.sessionId,
     startedAt: node.startedAt,
     reworkCount: node.reworkCount,
@@ -192,7 +202,7 @@ export function toNodeCardViewModel(
     hasCheckRun: prLinks.some((link) => Boolean(link.checkRunUrl)),
     resources: resources.slice(0, MAX_NODE_RESOURCES),
     moreResources: Math.max(0, resources.length - MAX_NODE_RESOURCES),
-    actionable:
+    approvalPending:
       node.type === 'HUMAN' &&
       (node.status === 'READY' || node.status === 'RUNNING' || node.status === 'REWORK'),
     hasPendingInteraction: Boolean(
@@ -201,18 +211,58 @@ export function toNodeCardViewModel(
   }
 }
 
-/** 卡片高度分档估算（±20px 可接受，dagre 间距已留余量） */
-export function estimateNodeHeight(viewModel: Pick<
+/**
+ * 卡片结构高度估算（仅首帧使用，`node.measured` 为第二级权威来源）：
+ * 由分段常量推导（内边距 + 顶栏 + 元信息行 + 条件段），区间 88–320px，不再使用单一硬上限。
+ */
+export const ESTIMATE_MIN_HEIGHT = 88
+export const ESTIMATE_MAX_HEIGHT = 320
+
+const HEIGHT_SEGMENTS = {
+  base: 88,
+  metaRow: 20,
+  liveActivity: 18,
+  pendingInteraction: 22,
+  approvalEntry: 32,
+  prSection: 26,
+  prRow: 22,
+  resourceSection: 26,
+  resourceRow: 22,
+} as const
+
+export type NodeHeightInput = Pick<
   NodeCardViewModel,
-  'type' | 'status' | 'sessionId' | 'actionable' | 'resources' | 'moreResources'
->): number {
-  let height = 104
-  if (viewModel.type === 'AI') height += 26
-  if (viewModel.type === 'AI' && viewModel.status === 'DONE') height += 24
-  if (viewModel.type === 'AI' && ACTIVE_STATUSES.includes(viewModel.status)) height += 26
-  if (viewModel.resources.length > 0 || viewModel.moreResources > 0) height += 44
-  if (viewModel.actionable) height += 104
-  return Math.min(220, Math.max(120, height))
+  | 'type'
+  | 'status'
+  | 'sessionId'
+  | 'approvalPending'
+  | 'hasPendingInteraction'
+  | 'prLinks'
+  | 'resources'
+  | 'moreResources'
+>
+
+export function estimateNodeHeight(viewModel: NodeHeightInput): number {
+  let height = HEIGHT_SEGMENTS.base
+  if (viewModel.type === 'AI') height += HEIGHT_SEGMENTS.metaRow
+  if (viewModel.type === 'AI' && ACTIVE_STATUSES.includes(viewModel.status)) {
+    height += HEIGHT_SEGMENTS.liveActivity
+  }
+  if (viewModel.hasPendingInteraction) height += HEIGHT_SEGMENTS.pendingInteraction
+  if (viewModel.approvalPending) height += HEIGHT_SEGMENTS.approvalEntry
+
+  const visiblePrs = Math.min(MAX_NODE_PULL_REQUESTS, viewModel.prLinks.length)
+  if (visiblePrs > 0) {
+    height += HEIGHT_SEGMENTS.prSection + HEIGHT_SEGMENTS.prRow * visiblePrs
+  }
+
+  const chipCount = viewModel.resources.length + (viewModel.moreResources > 0 ? 1 : 0)
+  if (chipCount > 0) {
+    const rows = Math.min(2, Math.max(1, Math.ceil(chipCount / 2)))
+    height += HEIGHT_SEGMENTS.resourceSection + HEIGHT_SEGMENTS.resourceRow * rows
+  }
+
+  return Math.min(ESTIMATE_MAX_HEIGHT, Math.max(ESTIMATE_MIN_HEIGHT, height))
 }
 
 export interface LayoutInput {
@@ -221,34 +271,91 @@ export interface LayoutInput {
   height: number
 }
 
-/** dagre 竖向布局（rankdir TB）：返回每个节点的左上角坐标 */
-export function layoutGraphNodes(inputs: LayoutInput[]): Map<string, { x: number; y: number; height: number }> {
-  const graph = new dagre.graphlib.Graph()
-  graph.setDefaultEdgeLabel(() => ({}))
-  graph.setGraph({ rankdir: 'TB', nodesep: GRAPH_NODE_SEP, ranksep: GRAPH_RANK_SEP })
+const SIGNATURE_QUANTIZATION = 2
 
-  const known = new Set(inputs.map((input) => input.id))
-  for (const input of inputs) {
-    graph.setNode(input.id, { width: GRAPH_NODE_WIDTH, height: input.height })
-  }
-  for (const input of inputs) {
-    for (const dependency of input.dependsOn) {
-      if (known.has(dependency)) graph.setEdge(dependency, input.id)
-    }
-  }
+/** 量化高度（2px）避免亚像素测量抖动触发重排 */
+export function quantizeHeight(height: number): number {
+  const safe = Number.isFinite(height) ? Math.max(0, height) : 0
+  return Math.round(safe / SIGNATURE_QUANTIZATION) * SIGNATURE_QUANTIZATION
+}
 
-  dagre.layout(graph)
+/**
+ * 布局签名 = 节点集合 + 各节点量化高度（2px）。签名不变则不重排，
+ * 从而在 5s 轮询下保持坐标稳定、不打断用户手势。
+ */
+export function layoutSignature(inputs: Array<{ id: string; height: number }>): string {
+  return inputs
+    .map((input) => `${input.id}#${quantizeHeight(input.height)}`)
+    .sort()
+    .join('|')
+}
 
+export function shouldRelayout(
+  previous: string | null | undefined,
+  next: string,
+): boolean {
+  return previous !== next
+}
+
+/** 降级布局：估算高度顺序堆叠，保证 dagre 异常时画布仍可渲染可点击 */
+function fallbackLayout(inputs: LayoutInput[]): Map<string, { x: number; y: number; height: number }> {
   const positions = new Map<string, { x: number; y: number; height: number }>()
+  let y = 0
   for (const input of inputs) {
-    const position = graph.node(input.id)
-    positions.set(input.id, {
-      x: position.x - GRAPH_NODE_WIDTH / 2,
-      y: position.y - input.height / 2,
-      height: input.height,
-    })
+    const height = Number.isFinite(input.height) && input.height > 0 ? input.height : 140
+    positions.set(input.id, { x: 0, y, height })
+    y += height + GRAPH_RANK_SEP
   }
   return positions
+}
+
+/**
+ * dagre 竖向布局（rankdir TB）：返回每个节点的左上角坐标。
+ * 自环与未知依赖忽略；布局抛错时降级为顺序堆叠（不白屏）。
+ */
+export function layoutGraphNodes(
+  inputs: LayoutInput[],
+): Map<string, { x: number; y: number; height: number }> {
+  try {
+    const graph = new dagre.graphlib.Graph()
+    graph.setDefaultEdgeLabel(() => ({}))
+    graph.setGraph({
+      rankdir: 'TB',
+      nodesep: GRAPH_NODE_SEP,
+      ranksep: GRAPH_RANK_SEP,
+      edgesep: GRAPH_EDGE_SEP,
+    })
+
+    const known = new Set(inputs.map((input) => input.id))
+    for (const input of inputs) {
+      const height = Number.isFinite(input.height) && input.height > 0 ? input.height : 140
+      graph.setNode(input.id, { width: GRAPH_NODE_WIDTH, height })
+    }
+    for (const input of inputs) {
+      for (const dependency of input.dependsOn) {
+        if (dependency !== input.id && known.has(dependency)) graph.setEdge(dependency, input.id)
+      }
+    }
+
+    dagre.layout(graph)
+
+    const positions = new Map<string, { x: number; y: number; height: number }>()
+    for (const input of inputs) {
+      const position = graph.node(input.id)
+      if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
+        return fallbackLayout(inputs)
+      }
+      const height = Number.isFinite(input.height) && input.height > 0 ? input.height : 140
+      positions.set(input.id, {
+        x: position.x - GRAPH_NODE_WIDTH / 2,
+        y: position.y - height / 2,
+        height,
+      })
+    }
+    return positions
+  } catch {
+    return fallbackLayout(inputs)
+  }
 }
 
 /**
@@ -274,47 +381,139 @@ export function pickFocusWindow(
   return ordered.slice(start, end + 1).map((node) => node.id)
 }
 
-function buildEdges(instance: WorkflowInstanceData): Edge[] {
-  const known = new Set(instance.nodes.map((node) => node.id))
-  const edges: Edge[] = []
-  for (const node of instance.nodes) {
-    for (const dependency of node.dependsOn) {
-      if (!known.has(dependency)) continue
-      const color =
-        node.status === 'RUNNING'
-          ? NODE_STATUS_COLOR_VAR.RUNNING
-          : 'var(--color-border)'
-      edges.push({
-        id: `${dependency}->${node.id}`,
-        source: dependency,
-        target: node.id,
-        type: 'smoothstep',
-        animated: node.status === 'RUNNING',
-        style: { stroke: color, strokeWidth: 2 },
-        markerEnd: {
-          type: MarkerType.ArrowClosed,
-          width: 16,
-          height: 16,
-          color,
-        },
-      })
-    }
+const NOOP_OPEN_DETAIL = (_nodeId: string) => {}
+const NOOP_OPEN_RESOURCE = (_resource: GraphResource) => {}
+const NOOP_OPEN_APPROVAL = (_nodeId: string) => {}
+
+function toGraphNodeData(viewModel: NodeCardViewModel): WorkflowGraphNodeData {
+  return {
+    ...viewModel,
+    onOpenDetail: NOOP_OPEN_DETAIL,
+    onOpenResource: NOOP_OPEN_RESOURCE,
+    onOpenApproval: NOOP_OPEN_APPROVAL,
   }
-  return edges
+}
+
+const SCALAR_DATA_KEYS = [
+  'instanceId',
+  'nodeId',
+  'name',
+  'type',
+  'status',
+  'stage',
+  'description',
+  'harness',
+  'model',
+  'sessionId',
+  'startedAt',
+  'reworkCount',
+  'hasCheckRun',
+  'moreResources',
+  'approvalPending',
+  'hasPendingInteraction',
+  'selected',
+  'unavailable',
+] as const
+
+function sameResource(a: GraphResource, b: GraphResource): boolean {
+  return (
+    a.id === b.id &&
+    a.kind === b.kind &&
+    a.title === b.title &&
+    a.value === b.value &&
+    a.url === b.url &&
+    a.checkRunUrl === b.checkRunUrl &&
+    a.pullRequestId === b.pullRequestId &&
+    a.nodeId === b.nodeId
+  )
+}
+
+function samePullRequest(a: WorkflowPullRequestLinkData, b: WorkflowPullRequestLinkData): boolean {
+  return (
+    a.pullRequestId === b.pullRequestId &&
+    a.prUrl === b.prUrl &&
+    a.nodeId === b.nodeId &&
+    a.nodeName === b.nodeName &&
+    a.registeredAt === b.registeredAt &&
+    a.checkRunUrl === b.checkRunUrl &&
+    a.lastSyncedCommitSha === b.lastSyncedCommitSha &&
+    a.lastSyncAt === b.lastSyncAt &&
+    a.lastSyncError === b.lastSyncError
+  )
+}
+
+/** 卡片派生字段是否等价（忽略回调引用，保证轮询时 data 引用稳定） */
+export function isSameNodeCardData(a: object | undefined, b: object | undefined): boolean {
+  if (!a || !b) return a === b
+  const left = a as Partial<Record<string, unknown>>
+  const right = b as Partial<Record<string, unknown>>
+  for (const key of SCALAR_DATA_KEYS) {
+    if (left[key] !== right[key]) return false
+  }
+  const aPrs = (left.prLinks ?? []) as WorkflowPullRequestLinkData[]
+  const bPrs = (right.prLinks ?? []) as WorkflowPullRequestLinkData[]
+  if (aPrs.length !== bPrs.length || !aPrs.every((link, index) => samePullRequest(link, bPrs[index]))) {
+    return false
+  }
+  const aResources = (left.resources ?? []) as GraphResource[]
+  const bResources = (right.resources ?? []) as GraphResource[]
+  if (
+    aResources.length !== bResources.length ||
+    !aResources.every((resource, index) => sameResource(resource, bResources[index]))
+  ) {
+    return false
+  }
+  return true
 }
 
 /**
- * 构建图表视图模型：节点卡片视图模型 + dagre TB 坐标 + 加粗箭头连线 + 实例级资源行。
+ * 轮询合并：坐标与派生字段均未变化的节点复用既有对象（保留 `measured` 与 data 引用），
+ * 只替换真正变化的节点，避免 5s 轮询导致整图重渲染。
+ */
+export function mergeGraphNodes(
+  previous: WorkflowGraphNode[],
+  next: WorkflowGraphNode[],
+): WorkflowGraphNode[] {
+  const previousById = new Map(previous.map((node) => [node.id, node]))
+  return next.map((node) => {
+    const prev = previousById.get(node.id)
+    if (!prev) return node
+    const samePosition = prev.position.x === node.position.x && prev.position.y === node.position.y
+    if (samePosition && isSameNodeCardData(prev.data, node.data)) return prev
+    return { ...node, measured: prev.measured ?? node.measured }
+  })
+}
+
+export interface BuildGraphViewModelOptions {
+  modelLabelsByHarness?: Record<string, Record<string, string>>
+  /** React Flow 实测高度：作为二次布局的唯一权威来源 */
+  measuredHeights?: Map<string, number>
+  /** 上一轮节点：签名相同则复用 data 引用，抑制轮询重建 */
+  previousNodes?: WorkflowGraphNode[]
+}
+
+function resolveNodeHeight(measured: number | undefined, viewModel: NodeCardViewModel): number {
+  if (measured != null && Number.isFinite(measured) && measured > 0) return measured
+  return estimateNodeHeight(viewModel)
+}
+
+/**
+ * 构建图表视图模型：节点卡片视图模型 + dagre TB 坐标 + 语义箭头连线 + 实例级资源行。
  */
 export function buildGraphViewModel(
   instance: WorkflowInstanceData,
-  options: { modelLabels?: Record<string, string> } = {},
+  options: BuildGraphViewModelOptions = {},
 ): GraphViewModel {
   const ownership = buildResourceOwnership(instance)
   const viewModels = instance.nodes.map((node) =>
     toNodeCardViewModel(instance, node, ownership.byNode.get(node.id) ?? [], options),
   )
-  const heights = new Map(viewModels.map((viewModel) => [viewModel.nodeId, estimateNodeHeight(viewModel)]))
+  const heights = new Map(
+    viewModels.map((viewModel) => [
+      viewModel.nodeId,
+      resolveNodeHeight(options.measuredHeights?.get(viewModel.nodeId), viewModel),
+    ]),
+  )
   const positions = layoutGraphNodes(
     instance.nodes.map((node) => ({
       id: node.id,
@@ -322,27 +521,34 @@ export function buildGraphViewModel(
       height: heights.get(node.id) ?? 140,
     })),
   )
+  const previousById = new Map((options.previousNodes ?? []).map((node) => [node.id, node]))
 
   const nodes: WorkflowGraphNode[] = instance.nodes.map((node) => {
     const viewModel = viewModels.find((candidate) => candidate.nodeId === node.id)!
     const position = positions.get(node.id)!
+    const previous = previousById.get(node.id)
+    // 派生字段等价时复用上一轮 data 引用（回调由画布层注入，此处不比较）
+    const data =
+      previous && isSameNodeCardData(previous.data, viewModel)
+        ? previous.data
+        : toGraphNodeData(viewModel)
+    const samePosition =
+      previous != null && previous.position.x === position.x && previous.position.y === position.y
+    if (previous && samePosition && data === previous.data) return previous
     return {
       id: node.id,
       type: 'workflowNode',
       position: { x: position.x, y: position.y },
-      data: {
-        ...viewModel,
-        onOpenDetail: () => {},
-        onOpenResource: () => {},
-      },
+      data,
       width: GRAPH_NODE_WIDTH,
       style: { width: GRAPH_NODE_WIDTH },
+      measured: previous?.measured,
     }
   })
 
   return {
     nodes,
-    edges: buildEdges(instance),
+    edges: buildGraphEdges(instance),
     instanceResources: ownership.instanceResources,
   }
 }

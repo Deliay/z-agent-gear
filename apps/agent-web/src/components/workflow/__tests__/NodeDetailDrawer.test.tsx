@@ -121,6 +121,8 @@ function renderDrawer(target: NodeDetailTarget | null, inst = instance()) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // jsdom 不实现 scrollIntoView：以 spy 断言「去审批」聚焦行为
+  Element.prototype.scrollIntoView = vi.fn()
 })
 
 describe('NodeDetailDrawer', () => {
@@ -299,9 +301,32 @@ describe('NodeDetailDrawer', () => {
     expect(screen.getByRole('button', { name: '打回重做' })).toBeInTheDocument()
   })
 
+  it('T-GC-C11 target.focus=approval 时审批区滚动可见且输入获得焦点', async () => {
+    renderDrawer(
+      { type: 'node', nodeId: 'n1', focus: 'approval' },
+      instance({ nodes: [node({ status: 'RUNNING', rejectInfo: null })] }),
+    )
+    const input = screen.getByTestId('human-node-input')
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1), {
+      timeout: 3000,
+    })
+    await waitFor(() => expect(document.activeElement).toBe(input), { timeout: 3000 })
+    expect(screen.getByTestId('drawer-human-actions-section')).toContainElement(input)
+  })
+
   it('节点不存在时展示兜底文案', () => {
     renderDrawer({ type: 'node', nodeId: 'missing' })
     expect(screen.getByText('节点不存在或已被删除')).toBeInTheDocument()
+  })
+
+  it('T-GC-C11 未指定 focus 时不滚动、不抢焦点', async () => {
+    renderDrawer(
+      { type: 'node', nodeId: 'n1' },
+      instance({ nodes: [node({ status: 'RUNNING', rejectInfo: null })] }),
+    )
+    await waitFor(() => expect(screen.getByTestId('human-node-input')).toBeInTheDocument())
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled()
+    expect(document.activeElement).not.toBe(screen.getByTestId('human-node-input'))
   })
 })
 

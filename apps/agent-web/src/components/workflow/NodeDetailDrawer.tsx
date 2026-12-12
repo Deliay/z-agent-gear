@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { Ban, Check, ExternalLink, FileText, GitPullRequest, MessageSquare, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react'
 import {
   Sheet,
@@ -24,7 +25,7 @@ import HumanNodeActions from './HumanNodeActions'
 import type { GraphResource } from './graph/graph-layout'
 
 export type NodeDetailTarget =
-  | { type: 'node'; nodeId: string }
+  | { type: 'node'; nodeId: string; focus?: 'approval' }
   | { type: 'resource'; resource: GraphResource }
 
 interface NodeDetailDrawerProps {
@@ -48,17 +49,44 @@ function MetaCard({ label, value }: { label: string; value: React.ReactNode }) {
   )
 }
 
-function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
+function NodeDetail({ instance, node, onRestartNode, unavailable = false, focusApproval = false }: {
   instance: WorkflowInstanceData
   node: WorkflowNodeData
   onRestartNode?: (node: WorkflowNodeData) => void
   unavailable?: boolean
+  focusApproval?: boolean
 }) {
   const nodeArtifacts = artifactsOf(node, instance.blackboard)
   const nodeLinks = instance.pullRequestLinks.filter((link) => link.nodeId === node.id)
   const actionable =
     node.type === 'HUMAN' &&
     (node.status === 'READY' || node.status === 'RUNNING' || node.status === 'REWORK')
+  const approvalRef = useRef<HTMLElement | null>(null)
+
+  // 「去审批」入口：打开抽屉后滚动至审批区并聚焦结论输入（NodeDetailTarget.focus='approval'）
+  useEffect(() => {
+    if (!focusApproval || !actionable) return
+    // 双帧延迟：等抽屉打开动画与 Radix 默认聚焦完成后再聚焦结论输入，避免被抢焦点
+    let frame = 0
+    let cancelled = false
+    const focusApprovalInput = () => {
+      if (cancelled) return
+      const section = approvalRef.current
+      if (!section) return
+      if (typeof section.scrollIntoView === 'function') {
+        section.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }
+      section.querySelector<HTMLTextAreaElement>('[data-testid="human-node-input"]')?.focus()
+    }
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(focusApprovalInput)
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [focusApproval, actionable, node.id])
+
   const canRestart =
     node.type === 'AI' &&
     (node.status === 'RUNNING' ||
@@ -121,6 +149,7 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
       {/* 2. 人类节点审批/打回前置（Signal Amber 裁决卡片） */}
       {actionable && (
         <section
+          ref={approvalRef}
           data-testid="drawer-human-actions-section"
           className="rounded-[10px] border border-warning/40 bg-warning/10 p-3.5"
         >
@@ -138,6 +167,7 @@ function NodeDetail({ instance, node, onRestartNode, unavailable = false }: {
             approveLabel="批准并继续"
             rejectLabel="打回重做"
             stacked
+            autoFocus={focusApproval}
           />
         </section>
       )}
@@ -394,6 +424,7 @@ export default function NodeDetailDrawer({
               node={node}
               unavailable={unavailable}
               onRestartNode={onRestartNode}
+              focusApproval={target.focus === 'approval'}
             />
           )}
           {target?.type === 'node' && !node && (

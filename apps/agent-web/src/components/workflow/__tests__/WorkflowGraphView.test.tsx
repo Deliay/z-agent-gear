@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { useEffect } from 'react'
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow'
 
@@ -12,11 +12,19 @@ vi.mock('@apollo/client/react', () => ({
   useQuery: () => ({ data: undefined }),
 }))
 
+const EMPTY_LABELS = vi.hoisted(() => ({}))
+
+vi.mock('@/hooks/useGraphModelLabels', () => ({
+  useGraphModelLabels: () => EMPTY_LABELS,
+}))
+
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>()
   const MockReactFlow = (props: {
     onInit?: (instance: unknown) => void
     children?: React.ReactNode
+    nodesDraggable?: boolean
+    fitViewOptions?: { maxZoom?: number }
   }) => {
     useEffect(() => {
       props.onInit?.({
@@ -27,14 +35,32 @@ vi.mock('@xyflow/react', async (importOriginal) => {
       // 仅在挂载时初始化一次，模拟真实 React Flow 的 onInit 语义
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
-    return <div data-testid="react-flow-mock">{props.children}</div>
+    return (
+      <div
+        data-testid="react-flow-mock"
+        data-nodes-draggable={String(props.nodesDraggable)}
+        data-max-zoom={String(props.fitViewOptions?.maxZoom)}
+      >
+        {props.children}
+      </div>
+    )
   }
   return {
     ...actual,
     ReactFlow: MockReactFlow,
     Background: () => null,
     Controls: () => null,
-    MiniMap: () => null,
+    MiniMap: (props: {
+      maskColor?: string
+      nodeColor?: (node: unknown) => string
+    }) => (
+      <div
+        data-testid="minimap-mock"
+        data-mask-color={props.maskColor}
+        data-node-color={props.nodeColor?.({ data: { status: 'READY', type: 'AI' } })}
+      />
+    ),
+    ViewportPortal: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   }
 })
 
@@ -161,5 +187,61 @@ describe('WorkflowGraphView 自动定位执行中节点', () => {
     render(<WorkflowGraphView instance={instance(chain(['DONE', 'READY', 'READY']))} />)
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(flowApi.fitView).not.toHaveBeenCalled()
+  })
+})
+
+describe('画布 chrome 与交互（T-GC-C13 ~ C16）', () => {
+  it('T-GC-C13 实例资源栏在正常文档流，工具条含两个按钮；无执行中时定位禁用', () => {
+    const inst = instance(chain(['DONE', 'READY']))
+    inst.blackboard = [{ key: 'legacy-key-without-marker', value: 'v', updatedAt: '' }]
+    render(<WorkflowGraphView instance={inst} />)
+
+    const row = screen.getByTestId('instance-resource-row')
+    expect(row.className).not.toContain('absolute')
+    expect(screen.getByTestId('graph-fit-view')).toBeInTheDocument()
+    expect(screen.getByTestId('graph-focus-active')).toBeDisabled()
+    expect(screen.getByTestId('graph-focus-active')).toHaveAttribute('title', '当前没有执行中的节点')
+  })
+
+  it('T-GC-C13 有执行中节点时「定位执行中节点」可用', () => {
+    render(<WorkflowGraphView instance={instance(chain(['DONE', 'RUNNING']))} />)
+    expect(screen.getByTestId('graph-focus-active')).not.toBeDisabled()
+  })
+
+  it('T-GC-C14 节点不可拖动（nodesDraggable=false）+ fitView maxZoom=1', () => {
+    render(<WorkflowGraphView instance={instance(chain(['DONE']))} />)
+    const flow = screen.getByTestId('react-flow-mock')
+    expect(flow).toHaveAttribute('data-nodes-draggable', 'false')
+    expect(flow).toHaveAttribute('data-max-zoom', '1')
+  })
+
+  it('T-GC-C15 多阶段渲染阶段带（负 z-index + pointer-events-none），单阶段不渲染', () => {
+    const multi = instance([
+      node({ id: 'a', stage: '设计', status: 'DONE' }),
+      node({ id: 'b', stage: '实现', status: 'DONE', dependsOn: ['a'] }),
+    ])
+    const { rerender } = render(<WorkflowGraphView instance={multi} />)
+
+    const band = screen.getByTestId('stage-band-设计')
+    expect(band.className).toContain('pointer-events-none')
+    expect(band.style.zIndex).toBe('-1')
+    expect(screen.getByTestId('stage-band-实现')).toBeInTheDocument()
+
+    rerender(
+      <WorkflowGraphView
+        instance={instance([
+          node({ id: 'a', stage: '设计' }),
+          node({ id: 'b', stage: '设计', dependsOn: ['a'] }),
+        ])}
+      />,
+    )
+    expect(screen.queryByTestId('stage-band-设计')).not.toBeInTheDocument()
+  })
+
+  it('T-GC-C16 MiniMap 遮罩半透明，节点取色类型感知（AI READY=中性）', () => {
+    render(<WorkflowGraphView instance={instance(chain(['READY']))} />)
+    const mini = screen.getByTestId('minimap-mock')
+    expect(mini.getAttribute('data-mask-color')).toContain('70%')
+    expect(mini.getAttribute('data-node-color')).toBe('var(--color-muted-foreground)')
   })
 })

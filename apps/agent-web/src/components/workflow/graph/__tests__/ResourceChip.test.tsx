@@ -30,10 +30,10 @@ describe('ResourceChip', () => {
     expect(screen.getByTestId('resource-chip-prompt')).toBeInTheDocument()
   })
 
-  it('T-UI4-RC2 限宽 12rem 且标题最多 2 行截断', () => {
+  it('T-UI4-RC2 限宽（≤144px）且标题最多 2 行截断', () => {
     render(<ResourceChip resource={resource({ title: '很长的资源标题'.repeat(10) })} />)
     const chip = screen.getByTestId('resource-chip-blackboard')
-    expect(chip.className).toContain('max-w-48')
+    expect(chip.className).toContain('max-w-36')
     expect(chip.querySelector('.line-clamp-2')).toBeTruthy()
   })
 
@@ -50,22 +50,23 @@ describe('ResourceChip', () => {
     expect(parentClick).not.toHaveBeenCalled()
   })
 
-  it('T-UI4-RC4 超过 3 个资源时折叠为「+N」入口', () => {
+  it('T-GC-C10 资源行换行布局（不再单行隐藏溢出），「+N」始终可见可点', () => {
     const onOpenMore = vi.fn()
     render(
       <ResourceChips
-        resources={[resource({ id: 'a' }), resource({ id: 'b' }), resource({ id: 'c' })]}
+        resources={[resource({ id: 'a' }), resource({ id: 'b' })]}
         moreResources={2}
         onOpenMore={onOpenMore}
       />,
     )
-    fireEvent.click(screen.getByText('2'))
+    const row = screen.getByTestId('resource-row')
+    expect(row.className).toContain('flex-wrap')
+    expect(row.className).not.toContain('overflow-hidden')
+    expect(row.className).not.toContain('flex-nowrap')
+    const more = screen.getByTestId('resource-more')
+    expect(more.className).toContain('shrink-0')
+    fireEvent.click(more)
     expect(onOpenMore).toHaveBeenCalledTimes(1)
-  })
-
-  it('T-UI4-RC5 实例资源行横排换行', () => {
-    render(<ResourceChips resources={[resource()]} wrap />)
-    expect(screen.getByTestId('resource-row').className).toContain('flex-wrap')
   })
 
   it('T-UI4-RC6 无资源时不渲染（垃圾桶资源不会进入视图模型）', () => {
