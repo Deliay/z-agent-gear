@@ -171,7 +171,7 @@ export default function ContinueWorkflowDialog({
   const { data: workspacesData, refetch: refetchWorkspaces } = useQuery<GetWorkspacesQuery>(GET_WORKSPACES, {
     fetchPolicy: 'cache-and-network',
   })
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
+  const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId },
     skip: !controllerId,
   })
@@ -452,6 +452,7 @@ export default function ContinueWorkflowDialog({
                 <BatchAgentConfigToolbar
                   controllerId={controllerId}
                   availableServerTypes={availableServerTypes}
+                  capabilitiesLoading={capabilitiesLoading}
                   targetCount={unfinishedAiNodes.length}
                   onApply={handleBatchApply}
                 />

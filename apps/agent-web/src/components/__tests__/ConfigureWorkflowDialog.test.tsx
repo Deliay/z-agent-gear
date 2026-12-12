@@ -374,7 +374,7 @@ describe('ConfigureWorkflowDialog 控制器体验（T-WFCON1~4）', () => {
     });
 
     render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} editing={editingFixture()} />);
-    expect(screen.getByText('正在获取能力清单…')).toBeInTheDocument();
+    expect(screen.getAllByText('正在获取能力清单…').length).toBeGreaterThan(0);
     expect(screen.queryByText(/以下节点的 Harness 在当前控制器不可用/)).not.toBeInTheDocument();
   });
 });

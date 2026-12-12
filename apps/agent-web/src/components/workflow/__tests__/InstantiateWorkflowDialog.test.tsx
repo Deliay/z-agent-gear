@@ -146,6 +146,7 @@ function setup(options: {
   gitIsRepo?: boolean
   configuredWorkflows?: typeof CONFIGURED
   capabilities?: Array<{ type: string; available: boolean }>
+  workspaces?: typeof WORKSPACES
 } = {}) {
   const {
     gitIsRepo = true,
@@ -154,6 +155,7 @@ function setup(options: {
       { type: 'opencode', available: true },
       { type: 'kimi_code', available: true },
     ],
+    workspaces = WORKSPACES,
   } = options
   h.home.mockReturnValue({
     data: {
@@ -168,7 +170,7 @@ function setup(options: {
   h.useQuery.mockImplementation((doc: unknown, queryOptions?: { skip?: boolean }) => {
     if (queryOptions?.skip) return { data: undefined, loading: false }
     const name = queryName(doc)
-    if (name === 'GetWorkspaces') return { data: { workspaces: WORKSPACES }, refetch: h.refetchWorkspaces }
+    if (name === 'GetWorkspaces') return { data: { workspaces }, refetch: h.refetchWorkspaces }
     if (name === 'DetectGitRepo') return { data: { detectGitRepo: { isGitRepo: gitIsRepo } } }
     if (name === 'GetAcpCapabilities') return { data: { acpCapabilities: capabilities }, loading: false }
     return { data: undefined, loading: false }
@@ -427,5 +429,83 @@ describe('InstantiateWorkflowDialog 以受控开关验证每次打开重置', ()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     fireEvent.click(screen.getByRole('button', { name: '打开实例化' }))
     expect(screen.getByLabelText('实例名称')).toHaveValue('')
+  })
+})
+
+describe('InstantiateWorkflowDialog 摘要阻断主按钮（T-WFI9~11）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setup()
+    h.useMutation.mockReturnValue([h.instantiate, { loading: false }])
+    h.instantiate.mockResolvedValue({ data: { instantiateWorkflow: { id: 'inst-1' } } })
+  })
+
+  it('T-WFI9 缺 Harness 时摘要给出原因并禁用主按钮，快速覆盖后恢复可用', async () => {
+    setup({
+      configuredWorkflows: [
+        {
+          ...CONFIGURED[0],
+          nodes: [
+            humanNode(),
+            { ...aiNode('impl', '实现'), agentConfig: null },
+            { ...aiNode('review', '评审'), agentConfig: null },
+          ],
+        },
+      ] as unknown as typeof CONFIGURED,
+    })
+    renderDialog()
+    await selectConfigured('工作流一')
+
+    const summary = screen.getByTestId('instantiate-summary')
+    expect(summary).toHaveTextContent('以下 AI 节点缺少 Harness：实现、评审')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+
+    await selectHarness('opencode')
+    fireEvent.click(screen.getByRole('button', { name: '应用到全部 AI 节点' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '立即实例化' })).toBeEnabled(),
+    )
+  })
+
+  it('T-WFI10 Harness 在当前控制器不可用时摘要给出原因并禁用主按钮', async () => {
+    setup({
+      capabilities: [{ type: 'opencode', available: true }],
+      configuredWorkflows: [
+        {
+          ...CONFIGURED[0],
+          nodes: [humanNode(), aiNode('impl', '实现', 'cursor')],
+        },
+      ] as unknown as typeof CONFIGURED,
+    })
+    renderDialog()
+    await selectConfigured('工作流一')
+
+    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent(
+      '以下 AI 节点的 Harness 在当前控制器不可用：实现',
+    )
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+  })
+
+  it('T-WFI11 名称清空 / 未选工作区时主按钮禁用并给出原因', async () => {
+    renderDialog()
+    await selectConfigured('工作流一')
+
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: '   ' } })
+    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('实例名称不能为空')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText('实例名称'), { target: { value: '合法实例' } })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '立即实例化' })).toBeEnabled(),
+    )
+  })
+
+  it('T-WFI11b 未选工作区时主按钮禁用并给出原因', async () => {
+    setup({ workspaces: [] })
+    renderDialog({ workspaceId: '' })
+    await selectConfigured('工作流一')
+
+    expect(screen.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作区')
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeDisabled()
   })
 })

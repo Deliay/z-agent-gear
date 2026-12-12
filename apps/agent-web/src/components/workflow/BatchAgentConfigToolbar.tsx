@@ -20,6 +20,8 @@ export interface BatchAgentConfigToolbarProps {
   controllerId: string
   /** 当前目标控制器可用 Harness 清单 */
   availableServerTypes: string[]
+  /** 控制器能力查询加载中（与「确实无可用 Harness」区分） */
+  capabilitiesLoading?: boolean
   /** 目标 AI 节点数量（0 时禁用并提示） */
   targetCount: number
   /** 应用回调：返回受影响节点数（0 表示无节点需要填充） */
@@ -36,6 +38,7 @@ export interface BatchAgentConfigToolbarProps {
 export default function BatchAgentConfigToolbar({
   controllerId,
   availableServerTypes,
+  capabilitiesLoading = false,
   targetCount,
   onApply,
 }: BatchAgentConfigToolbarProps) {
@@ -58,7 +61,7 @@ export default function BatchAgentConfigToolbar({
   }, [availableServerTypes, harness])
 
   const noHarness = availableServerTypes.length === 0
-  const canApply = targetCount > 0 && Boolean(harness) && !noHarness
+  const canApply = targetCount > 0 && Boolean(harness) && !noHarness && !capabilitiesLoading
 
   const handleHarnessChange = (next: string | null) => {
     if (!next || next === harness) return
@@ -91,7 +94,10 @@ export default function BatchAgentConfigToolbar({
         <div className="min-w-0 space-y-1.5">
           <Label>Harness 工具</Label>
           <Select value={harness} onValueChange={handleHarnessChange}>
-            <SelectTrigger aria-label="批量 Harness 工具" disabled={noHarness}>
+            <SelectTrigger
+              aria-label="批量 Harness 工具"
+              disabled={noHarness || capabilitiesLoading}
+            >
               <SelectValue>{harness || '选择工具'}</SelectValue>
               <SelectIcon />
             </SelectTrigger>
@@ -103,8 +109,10 @@ export default function BatchAgentConfigToolbar({
               ))}
             </SelectPopup>
           </Select>
-          {noHarness && (
-            <p className="text-xs text-muted-foreground">该控制器暂无可用 Harness</p>
+          {capabilitiesLoading ? (
+            <p className="text-xs text-muted-foreground">正在获取能力清单…</p>
+          ) : (
+            noHarness && <p className="text-xs text-muted-foreground">该控制器暂无可用 Harness</p>
           )}
         </div>
         <AgentOptionField

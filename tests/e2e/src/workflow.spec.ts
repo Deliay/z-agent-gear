@@ -764,9 +764,9 @@ test.describe('Workflow E2E', () => {
     await expect(dialog.getByText('实例化工作流')).toBeVisible();
     await dialog.getByRole('button', { name: /wf-e1-配置/ }).click();
     await dialog.getByLabel('实例名称').fill(instanceName);
-    await dialog.getByRole('button', { name: '下一步', exact: true }).click();
-    await expect(dialog.getByText('实例化前配置')).toBeVisible();
-    await dialog.getByRole('button', { name: '确认实例化', exact: true }).click();
+    // 已配置来源一步直达：同屏摘要 + 立即实例化
+    await expect(dialog.getByTestId('instantiate-summary')).toBeVisible({ timeout: 5000 });
+    await dialog.getByRole('button', { name: '立即实例化', exact: true }).click();
 
     // 跳转到实例视图：首节点 READY（待开始），AI 节点 INITIALIZING（等待中）
     await page.waitForURL(/\/workflows\/[a-f0-9]+/, { timeout: 10000 });
@@ -2105,24 +2105,21 @@ test.describe('Workflow E2E', () => {
     const configuredOption = dialog.getByRole('button', { name: /已配置工作流/ }).first();
     await configuredOption.click();
 
-    // 选择第一个配置工作流
+    // 选择第一个配置工作流（CONFIGURED 一步直达，无「下一步」）
     const workflowOption = dialog.locator('button').filter({ hasText: env.configuredName });
     if (await workflowOption.isVisible()) {
       await workflowOption.click();
     }
+    await expect(dialog.getByTestId('instantiate-summary')).toBeVisible({ timeout: 5000 });
 
-    // 点击下一步
-    await dialog.getByRole('button', { name: '下一步' }).click();
-
-    // 验证「为工作流创建 Worktree」选项可见且默认勾选（Git 工作区）
+    // 验证「为工作流创建 Worktree」选项同屏可见且默认勾选（Git 工作区）
     const worktreeCheckbox = dialog.getByLabel('为工作流创建独立 Worktree');
     await expect(worktreeCheckbox).toBeVisible({ timeout: 5000 });
     // git:check 异步返回后 useEffect 将 checkbox 默认置 true，需等待
     await expect(worktreeCheckbox).toBeChecked({ timeout: 5000 });
 
-    // 关闭对话框（step 2 footer 按钮为「上一步」）
-    await dialog.getByRole('button', { name: '上一步' }).click();
-    await dialog.getByRole('button', { name: '取消' }).click();
+    // 关闭对话框（一步直达 footer 为「取消」）
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 5000 });
 
     // 测试 2: 非 Git 工作区（禁用）
@@ -2144,12 +2141,50 @@ test.describe('Workflow E2E', () => {
     if (await workflowOption.isVisible()) {
       await workflowOption.click();
     }
+    await expect(dialog.getByTestId('instantiate-summary')).toBeVisible({ timeout: 5000 });
 
-    // 点击下一步
-    await dialog.getByRole('button', { name: '下一步' }).click();
-
-    // 验证提示文案「当前工作区不是 Git 仓库，无法创建 Worktree」
+    // 验证提示文案「当前工作区不是 Git 仓库，无法创建 Worktree」（同屏，无「下一步」）
     await expect(dialog.getByText('当前工作区不是 Git 仓库，无法创建 Worktree')).toBeVisible({ timeout: 5000 });
+
+    env.controller.disconnect();
+  });
+
+  test('E2E-WIB1: CONFIGURED 快速覆盖 + 高级微调往返保留修改（isolated，非 @smoke）', async ({ page }) => {
+    test.setTimeout(60000);
+    const env = await setupWorkflowEnv(page, 'wib1');
+
+    await loginViaUI(page, env.username);
+    await openInstantiateDialog(page);
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('实例化工作流')).toBeVisible();
+    await dialog.getByRole('button', { name: new RegExp(env.configuredName) }).click();
+
+    // 一步直达摘要
+    const summary = dialog.getByTestId('instantiate-summary');
+    await expect(summary).toBeVisible({ timeout: 5000 });
+    await expect(summary).toContainText('AI 2');
+
+    // 快速覆盖：一次应用到本次全部 AI 节点并提示覆盖数量
+    await dialog.getByLabel('批量 Harness 工具').click();
+    await page.getByRole('option', { name: 'opencode', exact: true }).click();
+    await dialog.getByRole('button', { name: '应用到全部 AI 节点' }).click();
+    await expect(page.getByText('已应用到 2 个 AI 节点').first()).toBeVisible({ timeout: 5000 });
+
+    // 高级微调：展开后修改节点名称
+    await dialog.getByRole('button', { name: '高级：微调节点配置' }).click();
+    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    await dialog.getByLabel('节点 2 名称').fill('AI执行-已微调');
+
+    // 收起再展开：草稿修改保留，不被重新加载覆盖
+    await dialog.getByRole('button', { name: '高级：微调节点配置' }).click();
+    await expect(summary).toBeVisible();
+    await dialog.getByRole('button', { name: '高级：微调节点配置' }).click();
+    await dialog.getByRole('button', { name: '展开节点 2' }).click();
+    await expect(dialog.getByLabel('节点 2 名称')).toHaveValue('AI执行-已微调');
+
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dialog).toBeHidden({ timeout: 5000 });
 
     env.controller.disconnect();
   });

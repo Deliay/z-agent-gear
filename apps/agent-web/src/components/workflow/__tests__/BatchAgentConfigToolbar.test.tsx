@@ -118,3 +118,18 @@ describe('BatchAgentConfigToolbar（T-WFBAT1~4）', () => {
     )
   })
 })
+
+describe('BatchAgentConfigToolbar 能力加载态（T-WFBAT5）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('能力查询加载中展示「正在获取能力清单…」，不误报无可用 Harness', () => {
+    renderToolbar({ availableServerTypes: [], capabilitiesLoading: true })
+
+    expect(screen.getByText('正在获取能力清单…')).toBeInTheDocument()
+    expect(screen.queryByText('该控制器暂无可用 Harness')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('批量 Harness 工具')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '应用到全部 AI 节点' })).toBeDisabled()
+  })
+})

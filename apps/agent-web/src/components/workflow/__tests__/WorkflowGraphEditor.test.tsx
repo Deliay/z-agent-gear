@@ -185,3 +185,32 @@ describe('WorkflowGraphEditor 稳定标识与折叠（T-WFE1~8）', () => {
     expect(title.parentElement).toContainElement(refresh)
   })
 })
+
+function ReorderHarness({ initialNodes }: { initialNodes: EditableNode[] }) {
+  const [nodes, setNodes] = useState(initialNodes)
+  return (
+    <>
+      <button type="button" onClick={() => setNodes([...nodes].reverse())}>
+        外部重排
+      </button>
+      <WorkflowGraphEditor nodes={nodes} onNodesChange={setNodes} />
+    </>
+  )
+}
+
+describe('WorkflowGraphEditor 外部重排折叠跟随（T-WFE1b）', () => {
+  it('外部重排节点顺序后折叠状态仍跟随 _uid，不串位', () => {
+    render(<ReorderHarness initialNodes={[makeHuman('u1', '需求'), makeAi('u2', '实现')]} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }))
+    expect(screen.getByLabelText('节点 2 标识')).toHaveValue('impl')
+
+    fireEvent.click(screen.getByRole('button', { name: '外部重排' }))
+
+    // AI 节点移动为首个节点，展开态随 _uid 保留
+    expect(screen.getByLabelText('节点 1 标识')).toHaveValue('impl')
+    expect(screen.getByRole('button', { name: '折叠节点 1' })).toBeInTheDocument()
+    // 人类节点移动到第二位且保持折叠
+    expect(screen.queryByLabelText('节点 2 标识')).not.toBeInTheDocument()
+  })
+})

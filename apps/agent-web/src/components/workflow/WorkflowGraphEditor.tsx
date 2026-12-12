@@ -184,7 +184,7 @@ function SortableNodeItem({
             variant="ghost"
             aria-label={`${isCollapsed ? '展开' : '折叠'}节点 ${index + 1}`}
             aria-expanded={!isCollapsed}
-            aria-controls={bodyId}
+            aria-controls={isCollapsed ? undefined : bodyId}
             onClick={() => onToggleCollapse(node._uid)}
           >
             {isCollapsed ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}
@@ -619,6 +619,8 @@ interface WorkflowGraphEditorProps {
   availableServerTypes?: string[]
   /** 用于探测 Mode/模型可选选项的 controllerId */
   controllerId?: string
+  /** 控制器能力查询是否加载中（透传批量工具条，避免误判无 Harness） */
+  capabilitiesLoading?: boolean
   /** 外部重置折叠状态的键（如模板 id / 文件名） */
   resetKey?: string
 }
@@ -635,6 +637,7 @@ export default function WorkflowGraphEditor({
   showAgentConfig = false,
   availableServerTypes = [],
   controllerId = '',
+  capabilitiesLoading = false,
   resetKey = 'default',
 }: WorkflowGraphEditorProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(
@@ -655,21 +658,21 @@ export default function WorkflowGraphEditor({
   // 通过「添加节点」显式加入的节点默认展开（skipCollapseUidRef）。
   useEffect(() => {
     const known = knownUidsRef.current
+    const skipUid = skipCollapseUidRef.current
+    const currentUids = new Set(nodes.map((node) => node._uid))
     setCollapsed((prev) => {
       const next = new Set<string>()
-      const currentUids = new Set<string>()
       for (const node of nodes) {
-        currentUids.add(node._uid)
         if (known.has(node._uid)) {
           if (prev.has(node._uid)) next.add(node._uid)
-        } else if (skipCollapseUidRef.current !== node._uid) {
+        } else if (skipUid !== node._uid) {
           next.add(node._uid)
         }
       }
-      knownUidsRef.current = currentUids
-      skipCollapseUidRef.current = null
       return next
     })
+    knownUidsRef.current = currentUids
+    skipCollapseUidRef.current = null
   }, [nodes])
 
   const sensors = useSensors(
@@ -781,6 +784,7 @@ export default function WorkflowGraphEditor({
         <BatchAgentConfigToolbar
           controllerId={controllerId}
           availableServerTypes={availableServerTypes}
+          capabilitiesLoading={capabilitiesLoading}
           targetCount={nodes.filter((node) => node.type === 'AI').length}
           onApply={handleBatchApply}
         />

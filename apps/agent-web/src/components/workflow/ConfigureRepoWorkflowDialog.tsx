@@ -63,7 +63,7 @@ export default function ConfigureRepoWorkflowDialog({
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
+  const { data: capabilitiesData, loading: capabilitiesLoading } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId },
     skip: !open || !controllerId,
   })
@@ -155,6 +155,7 @@ export default function ConfigureRepoWorkflowDialog({
             showAgentConfig
             availableServerTypes={availableAcpTypes}
             controllerId={controllerId}
+            capabilitiesLoading={capabilitiesLoading}
             resetKey={template?.fileName ?? 'none'}
           />
 

@@ -74,7 +74,7 @@ export default function InstantiateWorkflowDialog({
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(workspaceId || '')
   // 节点草稿：TEMPLATE/BLANK 第二步编辑；CONFIGURED 一步直达摘要 / 快速覆盖 / 高级微调共用
   const [draftNodes, setDraftNodes] = useState<EditableNode[]>([])
-  const draftKeyRef = useRef<string>('')
+  const [draftKey, setDraftKey] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   // TEMPLATE/BLANK 两步中的步骤
   const [step, setStep] = useState<1 | 2>(1)
@@ -132,9 +132,9 @@ export default function InstantiateWorkflowDialog({
 
   /** 草稿仅在来源 key 变化时重建，往返 / 高级微调不覆盖用户修改 */
   const ensureDraft = (): EditableNode[] => {
-    if (draftKeyRef.current === sourceKey) return draftNodes
+    if (draftKey === sourceKey) return draftNodes
     const next = loadNodesForSource()
-    draftKeyRef.current = sourceKey
+    setDraftKey(sourceKey)
     setDraftNodes(next)
     return next
   }
@@ -160,7 +160,7 @@ export default function InstantiateWorkflowDialog({
     setName('')
     autoFilledNameRef.current = ''
     setDraftNodes([])
-    draftKeyRef.current = ''
+    setDraftKey('')
     setAdvancedOpen(false)
     // 设置默认工作区：优先使用传入值，否则使用第一个 enabled 工作区
     setSelectedWorkspaceId(workspaceId || enabledWorkspaces[0]?.id || '')
@@ -188,11 +188,11 @@ export default function InstantiateWorkflowDialog({
   // 来源变化（source/sourceId）时按需重建草稿；同一来源内保持用户修改
   useEffect(() => {
     if (!open) return
-    if (draftKeyRef.current === sourceKey) return
-    draftKeyRef.current = sourceKey
+    if (draftKey === sourceKey) return
+    setDraftKey(sourceKey)
     setDraftNodes(loadNodesForSource())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sourceKey])
+  }, [open, sourceKey, draftKey])
 
   const summary = useMemo(
     () =>
@@ -206,6 +206,9 @@ export default function InstantiateWorkflowDialog({
   )
 
   const blockedByGit = summary.worktreeRequired.length > 0 && !isGitRepo
+  const draftReady = draftKey === sourceKey
+  // 摘要阻断原因即主按钮禁用原因（名称/工作区/缺 Harness/不可用 Harness/非 Git 需 Worktree）
+  const blockedBySummary = summary.blockedReason !== null
 
   const handleSourceChange = (next: InstantiateSource) => {
     if (next === source) return
@@ -521,6 +524,7 @@ export default function InstantiateWorkflowDialog({
                     <BatchAgentConfigToolbar
                       controllerId={controllerId}
                       availableServerTypes={availableAcpTypes}
+                      capabilitiesLoading={capabilitiesLoading}
                       targetCount={summary.byType.AI}
                       onApply={applyBatch}
                     />
@@ -545,6 +549,7 @@ export default function InstantiateWorkflowDialog({
                           showAgentConfig
                           availableServerTypes={availableAcpTypes}
                           controllerId={controllerId}
+                          capabilitiesLoading={capabilitiesLoading}
                           resetKey={sourceKey}
                         />
                       </div>
@@ -579,6 +584,7 @@ export default function InstantiateWorkflowDialog({
                 showAgentConfig
                 availableServerTypes={availableAcpTypes}
                 controllerId={controllerId}
+                capabilitiesLoading={capabilitiesLoading}
                 resetKey={sourceKey}
               />
 
@@ -620,7 +626,7 @@ export default function InstantiateWorkflowDialog({
               onClick={() => {
                 void handleSubmit()
               }}
-              disabled={!selectedWorkflow || blockedByGit || submitting}
+              disabled={!selectedWorkflow || !draftReady || blockedBySummary || submitting}
             >
               {submitting ? '实例化中...' : '立即实例化'}
             </Button>
@@ -631,7 +637,7 @@ export default function InstantiateWorkflowDialog({
               onClick={() => {
                 void handleSubmit()
               }}
-              disabled={blockedByGit || submitting}
+              disabled={blockedBySummary || submitting}
             >
               {submitting ? '实例化中...' : '确认实例化'}
             </Button>

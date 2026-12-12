@@ -285,6 +285,7 @@ export default function ConfigureWorkflowDialog({
             showAgentConfig
             availableServerTypes={availableAcpTypes}
             controllerId={controllerId}
+            capabilitiesLoading={capabilitiesLoading}
             resetKey={editing ? editing.id : (templateId || 'new')}
           />
 
