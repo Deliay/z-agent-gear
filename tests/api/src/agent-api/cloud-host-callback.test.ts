@@ -197,7 +197,7 @@ describe.skipIf(!TOKEN || !HAS_MONGO)('Cloud Host callbacks', () => {
       fixture = await seedHost(db, {
         userId,
         status: 'STARTING',
-        harnessTypes: ['OPENCODE', 'CODEX'],
+        harnessTypes: ['OPENCODE', 'KIMI_CODE'],
       });
       const { hostId, controllerId } = fixture;
 
@@ -253,24 +253,26 @@ describe.skipIf(!TOKEN || !HAS_MONGO)('Cloud Host callbacks', () => {
 
   it('T-CH19b: 自定义 Harness（harnessTypes 空投影）ready/terminal 均 200', async () => {
     const db = (await mongoDb())!;
-    const { token, userId } = await newFrontUser();
-    const seeded = await seedHost(db, {
-      userId,
-      status: 'STARTING',
-      harnessTypes: [],
-      harnessKeys: ['my_agent'],
-      createDefaultSession: false,
-    });
+    const frontUser = await createFrontUser();
+    const userId = frontUser.userId;
+    let fixture: Awaited<ReturnType<typeof seedHost>> | undefined;
     try {
-      const ready = await callback(`/internal/cloud-hosts/${seeded.hostId}/ready`);
+      fixture = await seedHost(db, {
+        userId,
+        status: 'STARTING',
+        harnessTypes: [],
+        harnessKeys: ['my_agent'],
+        createDefaultSession: false,
+      });
+      const ready = await callback(`/internal/cloud-hosts/${fixture.hostId}/ready`);
       expect(ready.status).toBe(200);
 
-      const terminal = await callback(`/internal/cloud-hosts/${seeded.hostId}/terminal`, {
+      const terminal = await callback(`/internal/cloud-hosts/${fixture.hostId}/terminal`, {
         status: 'stopped',
       });
       expect(terminal.status).toBe(200);
     } finally {
-      await seeded.cleanup();
+      if (fixture) await cleanupHost(db, fixture);
     }
   }, 30_000);
 

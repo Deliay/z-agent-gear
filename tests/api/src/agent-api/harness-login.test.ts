@@ -542,7 +542,7 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness Login API: version gate
 
 const HARNESS_LOGIN_STATUS_QUERY = `
   query HarnessLoginStatus($controllerId: ID!) {
-    harnessLoginStatus(controllerId: $controllerId, serverType: kimi_code)
+    harnessLoginStatus(controllerId: $controllerId, serverType: "kimi_code")
   }
 `;
 

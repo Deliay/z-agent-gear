@@ -49,7 +49,7 @@ const SPECS = `query Specs { cloudHostSpecs { id } }`;
 
 const CREATE_SESSION = `
   mutation CreateSession($input: CreateSessionInput!) {
-    createSession(input: $input) { id acpServerType }
+    createSession(input: $input) { session { id acpServerType } }
   }
 `;
 
@@ -295,7 +295,8 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
     expect(hostDoc?.harnessKeys).toEqual([key]);
     const container = await db.collection('cloudcontainers').findOne({ hostId });
     expect(container?.harnessTypes).toContain(key);
-    expect((container?.workloadPlan ?? [])[0]).toMatchObject({ workloadId });
+    const firstPlan = ((container?.workloadPlan ?? []) as Array<{ workloadId?: unknown }>)[0];
+    expect(String(firstPlan?.workloadId)).toBe(workloadId);
 
     const chargesBefore = await db.collection('billinginvoices').countDocuments({
       ownerType: 'tenant',

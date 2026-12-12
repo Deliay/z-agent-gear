@@ -1089,7 +1089,7 @@ describe('Workflow Instance & MCP Tools (A9-A18)', () => {
 // ---------------------------------------------------------------------------
 
 const ACP_SERVER_OPTIONS_QUERY = `
-  query AcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  query AcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     acpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }

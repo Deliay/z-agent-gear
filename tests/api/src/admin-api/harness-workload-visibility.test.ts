@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
 import { adminGql, ensureAdminLogin } from './helpers.js';
 import { createFrontUser } from '../support/front-users.js';
+import { personalWorkspaceId } from '../support/control-plane.js';
 
 /**
  * 工作负载 Harness 注册与租户可见性（ADMIN-WL / ADMIN-VIS 节选）。
@@ -452,6 +453,7 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
 
     const db = (await mongoDb())!;
     const user = await createFrontUser();
+    const resourceWorkspaceId = new mongoose.Types.ObjectId(await personalWorkspaceId(user.token));
     const hostId = new mongoose.Types.ObjectId();
     const controllerId = new mongoose.Types.ObjectId();
     const cwId = new mongoose.Types.ObjectId();
@@ -461,6 +463,7 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
       _id: controllerId,
       userId: new mongoose.Types.ObjectId(user.userId),
       tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      workspaceId: resourceWorkspaceId,
       name: `delcfg-${controllerId}`,
       hostname: `delcfg-${controllerId}`,
       type: 'cloud',
@@ -491,6 +494,7 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
       controllerId,
       keyId,
       workspaceId: cwId,
+      resourceWorkspaceId,
       createdAt: now,
       updatedAt: now,
     });

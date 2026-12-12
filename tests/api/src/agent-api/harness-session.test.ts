@@ -29,7 +29,7 @@ const HANDOFF = `
 const HISTORY = `
   query History($controllerId: ID!, $workspaceId: ID!, $acpServerType: String) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType) {
-      sessions { id }
+      sessions { sessionId title cwd updatedAt }
       nextCursor
     }
   }
@@ -37,9 +37,15 @@ const HISTORY = `
 const IMPORT = `
   mutation Import($controllerId: ID!, $workspaceId: ID!, $acpServerType: String, $sessionIds: [String!]!) {
     importHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, sessionIds: $sessionIds) {
-      imported
-      skipped
+      sessionId
+      success
+      error
     }
+  }
+`;
+const CREATE_WORKSPACE = `
+  mutation CreateWorkspace($input: CreateWorkspaceInput!) {
+    createWorkspace(input: $input) { id controllerId path }
   }
 `;
 const CLOSE = `mutation Close($id: ID!) { closeSession(id: $id) }`;
@@ -52,11 +58,29 @@ describe.skipIf(!HAS_MONGO)('Harness session key API (AGENT-SESSION)', () => {
   let user: FrontUser;
   let fake: FakeController;
   let workspaceId = '';
+  let controllerWorkspaceId = '';
 
   beforeAll(async () => {
     user = await createFrontUser();
     workspaceId = await personalWorkspaceId(user.token);
     fake = await createFakeController(user.token, { autoAckStart: true });
+    // fake controller 完成注册后创建其名下的项目工作区，供 createSession/listHistorySessions 使用。
+    const ws = await gql<{ createWorkspace: { id: string } }>(
+      CREATE_WORKSPACE,
+      { input: { controllerId: fake.controllerId, path: `/tmp/harness-session-${Date.now()}` } },
+      user.token,
+    );
+    expect(ws.errors).toBeUndefined();
+    controllerWorkspaceId = ws.data!.createWorkspace.id;
+    // 历史列表命令：fake controller 立即回空页，避免 agent-api 轮询 Redis 等到超时。
+    fake.client.on('acp:list-sessions', (payload: { requestId: string }) => {
+      fake.client.emit('acp:list-sessions:result', {
+        requestId: payload.requestId,
+        success: true,
+        sessions: [],
+        nextCursor: null,
+      });
+    });
   }, 60_000);
 
   afterAll(async () => {
@@ -172,7 +196,7 @@ describe.skipIf(!HAS_MONGO)('Harness session key API (AGENT-SESSION)', () => {
     const before = await database.collection('sessions').countDocuments();
     const res = await gql(
       CREATE_SESSION,
-      { input: { controllerId: fake.controllerId, workspaceId, acpServerType: 'My_Agent' } },
+      { input: { controllerId: fake.controllerId, workspaceId: controllerWorkspaceId, acpServerType: 'My_Agent' } },
       user.token,
     );
     expect(res.errors?.[0]?.message).toBe('invalid harness key: My_Agent');
@@ -223,15 +247,27 @@ describe.skipIf(!HAS_MONGO)('Harness session key API (AGENT-SESSION)', () => {
   }, 30_000);
 
   it('AGENT-SESSION5: 接力目标格式非法/不可用文案', async () => {
+    const seeded = await seedCloudHost(['opencode']);
     let sourceId = '';
     try {
       const source = await gql<{ createSession: { session: { id: string } } }>(
         CREATE_SESSION,
-        { input: { controllerId: fake.controllerId, workspaceId, acpServerType: 'opencode' } },
+        {
+          input: {
+            controllerId: seeded.controllerId,
+            workspaceId: seeded.workspaceId,
+            acpServerType: 'opencode',
+          },
+        },
         user.token,
       );
       expect(source.errors).toBeUndefined();
       sourceId = source.data!.createSession.session.id;
+      // 源会话上下文就绪（G3）：离线 seeded controller 不会推进 ACP，显式归一为 idling + cwd。
+      await (await db()).collection('sessions').updateOne(
+        { _id: new mongoose.Types.ObjectId(sourceId) },
+        { $set: { status: 'idling', cwd: '/home/worker/workspace' } },
+      );
 
       const badFormat = await gql(
         HANDOFF,
@@ -248,23 +284,27 @@ describe.skipIf(!HAS_MONGO)('Harness session key API (AGENT-SESSION)', () => {
       expect(unavailable.errors?.[0]?.message).toBe('HANDOFF_TARGET_UNAVAILABLE');
     } finally {
       if (sourceId) await gql(CLOSE, { id: sourceId }, user.token);
+      await seeded.cleanup();
     }
   }, 30_000);
 
   it('AGENT-SESSION6: list/import history 传自定义 key 不再因枚举拒绝', async () => {
-    const history = await gql(
+    const history = await gql<{
+      listHistorySessions: { sessions: Array<{ sessionId: string }>; nextCursor: string | null };
+    }>(
       HISTORY,
-      { controllerId: fake.controllerId, workspaceId, acpServerType: 'my_agent' },
+      { controllerId: fake.controllerId, workspaceId: controllerWorkspaceId, acpServerType: 'my_agent' },
       user.token,
     );
     expect(history.errors).toBeUndefined();
-    expect(history.data?.listHistorySessions).toBeTruthy();
+    expect(history.data?.listHistorySessions.sessions).toEqual([]);
+    expect(history.data?.listHistorySessions.nextCursor).toBeNull();
 
     const imported = await gql(
       IMPORT,
       {
         controllerId: fake.controllerId,
-        workspaceId,
+        workspaceId: controllerWorkspaceId,
         acpServerType: 'my_agent',
         sessionIds: [],
       },

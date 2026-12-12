@@ -56,7 +56,7 @@ const IMPORT_HISTORY_SESSIONS = `
 `;
 
 const LIST_HISTORY_SESSIONS_WITH_TYPE = `
-  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType) {
+  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: String) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType) {
       sessions { sessionId title cwd updatedAt }
       nextCursor
@@ -65,7 +65,7 @@ const LIST_HISTORY_SESSIONS_WITH_TYPE = `
 `;
 
 const IMPORT_HISTORY_SESSIONS_WITH_TYPE = `
-  mutation ImportHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType, $sessionIds: [String!]!) {
+  mutation ImportHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: String, $sessionIds: [String!]!) {
     importHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, sessionIds: $sessionIds) {
       sessionId acpSessionId title success error messageCount
     }
