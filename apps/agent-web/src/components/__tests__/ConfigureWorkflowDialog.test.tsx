@@ -4,6 +4,7 @@ import { useState } from 'react';
 import ConfigureWorkflowDialog from '../workflow/ConfigureWorkflowDialog';
 import {
   GET_WORKFLOW_TEMPLATES,
+  type ConfiguredWorkflowData,
   type GetWorkflowTemplatesQuery,
 } from '@/graphql/workflow';
 import {
@@ -105,9 +106,16 @@ function setupQueries(optionsData: unknown, optionsLoading = false) {
 
 async function openDialogAndSelect() {
   render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} initialTemplateId="tpl-1" />);
-  // 选择控制器
-  fireEvent.click(screen.getByLabelText('控制器'));
-  fireEvent.click(await screen.findByText('本机'));
+  // 仅一台在线控制器时自动选中；未选中时手动选择
+  const controllerTrigger = screen.getByLabelText('控制器');
+  if (!controllerTrigger.textContent?.includes('本机')) {
+    fireEvent.click(controllerTrigger);
+    const option = await screen.findByRole('option', { name: '本机' });
+    fireEvent.pointerDown(option, { pointerType: 'mouse' });
+    fireEvent.click(option);
+  }
+  // 节点默认折叠：先展开 AI 节点，Agent 配置位于展开体内
+  fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }));
   // 选择 AI 节点的 Harness 工具
   fireEvent.click(screen.getByLabelText('AI执行 Harness 工具'));
   fireEvent.click(await screen.findByText('opencode'));
@@ -119,7 +127,7 @@ describe('ConfigureWorkflowDialog Mode/模型动态选项', () => {
     mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
   });
 
-  it('dismiss 后再次打开仍载入模板节点图（不复为空）', async () => {
+  it('T-WFCON4 关闭中不重置节点：dismiss 后再次打开仍载入模板节点图（不复为空）', async () => {
     setupQueries({
       acpServerOptions: {
         modes: [],
@@ -141,12 +149,15 @@ describe('ConfigureWorkflowDialog Mode/模型动态选项', () => {
     }
     render(<Harness />);
 
-    // 第一次打开 → 模板节点图已载入（节点 2 为 AI，AgentConfig 可见，且展开节点 2 后详情字段可见）
+    // 第一次打开 → 模板节点图已载入（节点 2 为 AI，展开后 AgentConfig 与详情字段可见）
     fireEvent.click(screen.getByRole('button', { name: '打开' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '展开节点 2' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }));
     await waitFor(() => {
       expect(screen.getByLabelText('AI执行 Harness 工具')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }));
     expect(screen.getByLabelText('节点 2 标识')).toBeInTheDocument();
     expect(screen.getByLabelText('节点 2 提示词')).toHaveValue('执行');
 
@@ -156,9 +167,12 @@ describe('ConfigureWorkflowDialog Mode/模型动态选项', () => {
     // 再次打开 → 节点图应重新载入，而非空
     fireEvent.click(screen.getByRole('button', { name: '打开' }));
     await waitFor(() => {
-      expect(screen.getByLabelText('AI执行 Harness 工具')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '展开节点 2' })).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: '展开节点 2' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('AI执行 Harness 工具')).toBeInTheDocument();
+    });
     expect(screen.getByLabelText('节点 2 标识')).toBeInTheDocument();
     expect(screen.getByLabelText('节点 2 提示词')).toHaveValue('执行');
   });
@@ -255,5 +269,112 @@ describe('ConfigureWorkflowDialog 联动上游 Pull Request', () => {
       nodeKey: 'input',
       linkUpstreamPullRequest: true,
     });
+  });
+});
+
+function editingFixture(overrides: Partial<ConfiguredWorkflowData> = {}): ConfiguredWorkflowData {
+  return {
+    id: 'cfg-1',
+    name: '已配置工作流',
+    controllerId: 'ctrl-1',
+    sourceTemplateId: 'tpl-1',
+    sourceTemplateVersion: 1,
+    sourceKind: 'PLATFORM',
+    sourceRepoPath: null,
+    sourceWorkspaceId: null,
+    createdBy: 'AI',
+    createdAt: '',
+    updatedAt: '',
+    nodes: [
+      {
+        nodeKey: 'input',
+        type: 'HUMAN',
+        name: '需求输入',
+        stage: '需求',
+        description: null,
+        prompts: null,
+        artifactTitles: null,
+        dependsOn: [],
+        requiresWorktree: false,
+        linkUpstreamPullRequest: false,
+        agentConfig: null,
+        sortOrder: null,
+      },
+      {
+        nodeKey: 'exec',
+        type: 'AI',
+        name: 'AI执行',
+        stage: '开发',
+        description: null,
+        prompts: ['执行'],
+        artifactTitles: ['产物'],
+        dependsOn: ['input'],
+        requiresWorktree: false,
+        linkUpstreamPullRequest: false,
+        agentConfig: {
+          acpServerType: 'kimi_code',
+          modeId: null,
+          modelId: null,
+          initNewWorktree: false,
+        },
+        sortOrder: null,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+describe('ConfigureWorkflowDialog 控制器体验（T-WFCON1~4）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+    setupQueries({
+      acpServerOptions: { modes: [], models: [], currentModeId: null, currentModelId: null, probedAt: null },
+    });
+  });
+
+  it('T-WFCON1 仅一台在线控制器时新建配置自动选中', async () => {
+    render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} initialTemplateId="tpl-1" />);
+    await waitFor(() => expect(screen.getByLabelText('控制器')).toHaveTextContent('本机'));
+  });
+
+  it('T-WFCON2 编辑绑定离线控制器时展示「原控制器 · 离线」并阻止保存', async () => {
+    const mutate = vi.fn().mockResolvedValue({});
+    mockUseMutation.mockReturnValue([mutate]);
+
+    render(
+      <ConfigureWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        editing={editingFixture({ controllerId: 'ctrl-offline' })}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText('控制器')).toHaveTextContent('原控制器 · 离线'));
+    expect(screen.getByText('当前控制器已离线，请选择在线控制器')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(screen.getAllByText('当前控制器已离线，请选择在线控制器').length).toBeGreaterThan(0);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it('T-WFCON3 切换控制器后列出 Harness 不兼容节点，不静默清空', async () => {
+    render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} editing={editingFixture()} />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/以下节点的 Harness 在当前控制器不可用/)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/以下节点的 Harness 在当前控制器不可用/)).toHaveTextContent('AI执行');
+  });
+
+  it('T-WFCON3b 能力查询切换期间展示「正在获取能力清单」而非用旧结果误判', () => {
+    mockUseQuery.mockImplementation((doc: unknown) => {
+      if (doc === GET_ACP_CAPABILITIES) return { data: undefined, loading: true };
+      return { data: undefined, loading: false };
+    });
+
+    render(<ConfigureWorkflowDialog open onOpenChange={vi.fn()} editing={editingFixture()} />);
+    expect(screen.getByText('正在获取能力清单…')).toBeInTheDocument();
+    expect(screen.queryByText(/以下节点的 Harness 在当前控制器不可用/)).not.toBeInTheDocument();
   });
 });

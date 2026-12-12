@@ -13,8 +13,22 @@ vi.mock('@apollo/client/react', () => ({
 }));
 
 vi.mock('../WorkflowGraphEditor', () => ({
-  default: ({ nodes }: { nodes: unknown[] }) => (
-    <div data-testid="stub-graph-editor">{nodes.length} nodes</div>
+  default: ({
+    nodes,
+    showAgentConfig,
+    resetKey,
+  }: {
+    nodes: unknown[]
+    showAgentConfig?: boolean
+    resetKey?: string
+  }) => (
+    <div
+      data-testid="stub-graph-editor"
+      data-show-agent-config={showAgentConfig ? 'true' : 'false'}
+      data-reset-key={resetKey}
+    >
+      {nodes.length} nodes
+    </div>
   ),
 }));
 
@@ -103,5 +117,43 @@ describe('ConfigureRepoWorkflowDialog（T-RW-WEB7）', () => {
     });
     expect(onConfigured).toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe('ConfigureRepoWorkflowDialog 编辑器透传（T-WFN 批量工具条复用）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.useQuery.mockReturnValue({
+      data: { acpCapabilities: [{ type: 'opencode', available: true }] },
+      loading: false,
+    });
+    h.useMutation.mockReturnValue([h.configure]);
+  });
+
+  it('透传 showAgentConfig 与 resetKey（仓库文件名），批量工具条由编辑器统一挂载', () => {
+    const { rerender } = render(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        workspaceId="ws-1"
+        controllerId="ctrl-1"
+        template={humanOnlyTemplate}
+      />,
+    );
+
+    const editor = screen.getByTestId('stub-graph-editor');
+    expect(editor).toHaveAttribute('data-show-agent-config', 'true');
+    expect(editor).toHaveAttribute('data-reset-key', 'dev.json');
+
+    rerender(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        workspaceId="ws-1"
+        controllerId="ctrl-1"
+        template={{ ...humanOnlyTemplate, fileName: 'ops.json' }}
+      />,
+    );
+    expect(screen.getByTestId('stub-graph-editor')).toHaveAttribute('data-reset-key', 'ops.json');
   });
 });

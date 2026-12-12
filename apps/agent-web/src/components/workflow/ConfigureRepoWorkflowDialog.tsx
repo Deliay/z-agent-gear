@@ -155,6 +155,7 @@ export default function ConfigureRepoWorkflowDialog({
             showAgentConfig
             availableServerTypes={availableAcpTypes}
             controllerId={controllerId}
+            resetKey={template?.fileName ?? 'none'}
           />
 
           {error && (

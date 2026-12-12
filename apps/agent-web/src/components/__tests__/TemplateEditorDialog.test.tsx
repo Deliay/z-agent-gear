@@ -102,9 +102,8 @@ describe('TemplateEditorDialog', () => {
     fireEvent.change(screen.getByLabelText('节点 1 名称'), { target: { value: '产品需求' } });
     fireEvent.change(screen.getByLabelText('节点 1 阶段'), { target: { value: '方案阶段' } });
 
-    // 添加一个 AI 节点并依赖首节点
+    // 添加一个 AI 节点并依赖首节点（新节点默认展开）
     fireEvent.click(screen.getByRole('button', { name: /添加节点/ }));
-    expandNode(2);
     fireEvent.change(screen.getByLabelText('节点 2 标识'), { target: { value: 'plan' } });
     fireEvent.change(screen.getByLabelText('节点 2 名称'), { target: { value: '产出方案' } });
     fireEvent.change(screen.getByLabelText('节点 2 阶段'), { target: { value: '方案阶段' } });
@@ -232,5 +231,77 @@ describe('TemplateEditorDialog 联动上游 Pull Request', () => {
     expandNode(1);
     fireEvent.click(screen.getByRole('button', { name: 'AI' }));
     expect(screen.queryByLabelText('节点 1 联动上游 Pull Request')).not.toBeInTheDocument();
+  });
+});
+
+describe('TemplateEditorDialog 只读查看（T-WFT1~2）', () => {
+  const builtin = {
+    id: 'builtin-1',
+    name: '内置模板',
+    description: '只读查看',
+    version: 1,
+    isBuiltin: true,
+    createdBy: 'AI' as const,
+    createdAt: '',
+    updatedAt: '',
+    nodes: [
+      {
+        nodeKey: 'input',
+        type: 'HUMAN' as const,
+        name: '需求输入',
+        stage: '需求',
+        description: null,
+        prompts: null,
+        artifactTitles: null,
+        dependsOn: [],
+        requiresWorktree: false,
+        linkUpstreamPullRequest: false,
+        sortOrder: null,
+      },
+      {
+        nodeKey: 'exec',
+        type: 'AI' as const,
+        name: 'AI执行',
+        stage: '开发',
+        description: null,
+        prompts: ['执行'],
+        artifactTitles: ['产物'],
+        dependsOn: ['input'],
+        requiresWorktree: false,
+        linkUpstreamPullRequest: false,
+        sortOrder: null,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseMutation.mockReturnValue([vi.fn().mockResolvedValue({})]);
+  });
+
+  it('T-WFT1 只读可展开查看节点，控件禁用且无保存入口', () => {
+    render(<TemplateEditorDialog open onOpenChange={vi.fn()} template={builtin} readOnly />);
+
+    expect(screen.getByText('查看工作流模板')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '保存' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '展开节点 1' }));
+    expect(screen.getByLabelText('节点 1 标识')).toBeDisabled();
+    expect(screen.getByLabelText('节点 1 名称')).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: '人类' })[0]).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /添加节点/ })).not.toBeInTheDocument();
+  });
+
+  it('T-WFT2 全部展开 / 全部折叠可用，折叠标题提示模板不含 Agent 配置', () => {
+    render(<TemplateEditorDialog open onOpenChange={vi.fn()} template={builtin} readOnly />);
+
+    expect(screen.getByText('模板不含 Agent 配置')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '全部展开' }));
+    expect(screen.getByLabelText('节点 1 标识')).toBeInTheDocument();
+    expect(screen.getByLabelText('节点 2 标识')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '全部折叠' }));
+    expect(screen.queryByLabelText('节点 1 标识')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('节点 2 标识')).not.toBeInTheDocument();
   });
 });

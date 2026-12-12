@@ -143,7 +143,12 @@ export default function TemplateEditorDialog({
             </div>
           </div>
 
-          <WorkflowGraphEditor nodes={nodes} onNodesChange={setNodes} readOnly={readOnly} />
+          <WorkflowGraphEditor
+            nodes={nodes}
+            onNodesChange={setNodes}
+            readOnly={readOnly}
+            resetKey={template?.id ?? 'new'}
+          />
 
           {errors.length > 0 && (
             <div className="space-y-1 rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">

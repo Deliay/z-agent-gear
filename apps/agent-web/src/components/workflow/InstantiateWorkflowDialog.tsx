@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
@@ -27,16 +27,21 @@ import type { DetectGitRepoQuery, GetAcpCapabilitiesQuery, GetWorkspacesQuery } 
 import { INSTANTIATE_WORKFLOW, type InstantiateSource } from '@/graphql/workflow'
 import { useHomeOverview } from '@/stores/homeOverview'
 import { HOME_OVERVIEW } from '@/graphql/home'
+import { validateWorkflowName } from '@/lib/workflow-name'
+import { cn } from '@/lib/utils'
 import {
+  applyAgentConfigBatch,
   configuredNodeToEditable,
   templateNodeToEditable,
   createEmptyNode,
+  summarizeNodes,
   toConfiguredNodeInput,
   validateConfiguredNodes,
+  type AgentConfigSelection,
   type EditableNode,
 } from './template-validation'
 import WorkflowGraphEditor from './WorkflowGraphEditor'
-import { cn } from '@/lib/utils'
+import BatchAgentConfigToolbar from './BatchAgentConfigToolbar'
 
 interface InstantiateWorkflowMutation {
   instantiateWorkflow: { id: string }
@@ -62,24 +67,25 @@ export default function InstantiateWorkflowDialog({
   controllerId,
 }: InstantiateWorkflowDialogProps) {
   const navigate = useNavigate()
-  // 步骤 1：来源选择与目标
+  // 来源与目标
   const [source, setSource] = useState<InstantiateSource>('CONFIGURED')
   const [sourceId, setSourceId] = useState('')
   const [name, setName] = useState('')
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>(workspaceId || '')
-  // 步骤 2：实例化前配置界面
+  // 节点草稿：TEMPLATE/BLANK 第二步编辑；CONFIGURED 一步直达摘要 / 快速覆盖 / 高级微调共用
+  const [draftNodes, setDraftNodes] = useState<EditableNode[]>([])
+  const draftKeyRef = useRef<string>('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  // TEMPLATE/BLANK 两步中的步骤
   const [step, setStep] = useState<1 | 2>(1)
-  const [nodes, setNodes] = useState<EditableNode[]>([])
   const [createWorkflowWorktree, setCreateWorkflowWorktree] = useState(false)
   const userTouchedWorktreeRef = useRef(false)
+  const autoFilledNameRef = useRef('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [refreshFailed, setRefreshFailed] = useState(false)
 
-  const {
-    data: homeData,
-    refetch: refetchHome,
-  } = useHomeOverview()
+  const { data: homeData, refetch: refetchHome } = useHomeOverview()
   const { data: workspacesData, refetch: refetchWorkspaces } = useQuery<GetWorkspacesQuery>(
     GET_WORKSPACES,
     { fetchPolicy: 'cache-and-network' },
@@ -88,7 +94,10 @@ export default function InstantiateWorkflowDialog({
     variables: { controllerId, workspaceId: selectedWorkspaceId },
     skip: !selectedWorkspaceId,
   })
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
+  const {
+    data: capabilitiesData,
+    loading: capabilitiesLoading,
+  } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
     variables: { controllerId },
     skip: !controllerId,
   })
@@ -100,7 +109,7 @@ export default function InstantiateWorkflowDialog({
   const templates = homeData?.workflowTemplates ?? []
   const allWorkspaces = workspacesData?.workspaces ?? []
   const enabledWorkspaces = allWorkspaces.filter(
-    (w) => w.controllerId === controllerId && w.isEnabled
+    (w) => w.controllerId === controllerId && w.isEnabled,
   )
   const availableAcpTypes = (capabilitiesData?.acpCapabilities ?? [])
     .filter((c) => c.available && c.type)
@@ -108,9 +117,27 @@ export default function InstantiateWorkflowDialog({
 
   const selectedWorkflow = configuredWorkflows.find((w) => w.id === sourceId)
   const selectedTemplate = templates.find((t) => t.id === sourceId)
-  const requiresWorktree = nodes.some((n) => n.requiresWorktree)
+  const sourceKey = `${source}:${sourceId}`
   const isGitRepo = gitData?.detectGitRepo?.isGitRepo ?? false
-  const blockedByGit = requiresWorktree && !isGitRepo
+
+  const loadNodesForSource = (): EditableNode[] => {
+    if (source === 'CONFIGURED') {
+      return selectedWorkflow ? selectedWorkflow.nodes.map(configuredNodeToEditable) : []
+    }
+    if (source === 'TEMPLATE') {
+      return selectedTemplate ? selectedTemplate.nodes.map(templateNodeToEditable) : []
+    }
+    return [createEmptyNode('HUMAN')]
+  }
+
+  /** 草稿仅在来源 key 变化时重建，往返 / 高级微调不覆盖用户修改 */
+  const ensureDraft = (): EditableNode[] => {
+    if (draftKeyRef.current === sourceKey) return draftNodes
+    const next = loadNodesForSource()
+    draftKeyRef.current = sourceKey
+    setDraftNodes(next)
+    return next
+  }
 
   // 「+」打开即刷新来源列表（MCP 新建的工作流/模板立即可见），失败保留旧列表并提示
   useEffect(() => {
@@ -124,21 +151,25 @@ export default function InstantiateWorkflowDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  // 打开对话框时重置状态，并根据 isGitRepo 设置 Worktree 默认值
+  // 打开对话框时重置状态；Worktree 默认值每次打开按 Git 探测结果重算
   useEffect(() => {
     if (!open) return
     setStep(1)
     setSource('CONFIGURED')
     setSourceId('')
     setName('')
-    setNodes([])
+    autoFilledNameRef.current = ''
+    setDraftNodes([])
+    draftKeyRef.current = ''
+    setAdvancedOpen(false)
     // 设置默认工作区：优先使用传入值，否则使用第一个 enabled 工作区
     setSelectedWorkspaceId(workspaceId || enabledWorkspaces[0]?.id || '')
-    // 若已检测到 Git 仓库且用户未手动操作，默认勾选 Worktree
-    setCreateWorkflowWorktree(isGitRepo && !userTouchedWorktreeRef.current)
+    // 每次打开都重新计算默认值：不继承上一次打开时的取消勾选
     userTouchedWorktreeRef.current = false
+    setCreateWorkflowWorktree(isGitRepo)
     setError(null)
     setSubmitting(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   // enabledWorkspaces 查询延迟返回时，补充设置默认工作区
@@ -148,46 +179,107 @@ export default function InstantiateWorkflowDialog({
     }
   }, [open, selectedWorkspaceId, enabledWorkspaces])
 
-  // isGitRepo 查询延迟返回时，补充设置默认值
+  // isGitRepo 查询延迟返回时，用户未手动操作则跟随探测结果设置默认值
   useEffect(() => {
-    if (isGitRepo && !userTouchedWorktreeRef.current && open) {
-      setCreateWorkflowWorktree(true)
-    }
+    if (!open || userTouchedWorktreeRef.current) return
+    setCreateWorkflowWorktree(isGitRepo)
   }, [isGitRepo, open])
 
-  const handleSourceIdSelect = (id: string, workflowName?: string) => {
-    setSourceId(id)
-    if (!name && workflowName) setName(workflowName)
+  // 来源变化（source/sourceId）时按需重建草稿；同一来源内保持用户修改
+  useEffect(() => {
+    if (!open) return
+    if (draftKeyRef.current === sourceKey) return
+    draftKeyRef.current = sourceKey
+    setDraftNodes(loadNodesForSource())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, sourceKey])
+
+  const summary = useMemo(
+    () =>
+      summarizeNodes(draftNodes, {
+        name,
+        hasWorkspace: Boolean(selectedWorkspaceId),
+        availableServerTypes: capabilitiesLoading ? [] : availableAcpTypes,
+        isGitRepo,
+      }),
+    [draftNodes, name, selectedWorkspaceId, capabilitiesLoading, availableAcpTypes, isGitRepo],
+  )
+
+  const blockedByGit = summary.worktreeRequired.length > 0 && !isGitRepo
+
+  const handleSourceChange = (next: InstantiateSource) => {
+    if (next === source) return
+    setSource(next)
+    setSourceId('')
+    setStep(1)
+    setAdvancedOpen(false)
+    setError(null)
+    // 未手输名称时清空，待新来源选中后自动填充
+    if (!name || name === autoFilledNameRef.current) {
+      setName('')
+      autoFilledNameRef.current = ''
+    }
   }
 
-  const loadNodesForSource = (): EditableNode[] => {
-    if (source === 'CONFIGURED' && selectedWorkflow) {
-      return selectedWorkflow.nodes.map(configuredNodeToEditable)
+  const handleSourceIdSelect = (id: string, sourceName?: string) => {
+    setSourceId(id)
+    if (!name || name === autoFilledNameRef.current) {
+      const next = sourceName ?? ''
+      autoFilledNameRef.current = next
+      setName(next)
     }
-    if (source === 'TEMPLATE' && selectedTemplate) {
-      return selectedTemplate.nodes.map(templateNodeToEditable)
-    }
-    return [createEmptyNode('HUMAN')]
+    setError(null)
+  }
+
+  const handleNameChange = (value: string) => {
+    setName(value)
+    setError(null)
+  }
+
+  const validateTarget = (): string | null => {
+    const nameError = validateWorkflowName(name)
+    if (nameError) return nameError
+    if (!selectedWorkspaceId) return '请选择一个工作区'
+    if (source === 'CONFIGURED' && !sourceId) return '请选择一个已配置工作流'
+    if (source === 'TEMPLATE' && !sourceId) return '请选择一个模板'
+    return null
   }
 
   const goToConfig = () => {
-    const nextErrors: string[] = []
-    if (!name.trim()) nextErrors.push('实例名称不能为空')
-    if (!selectedWorkspaceId) nextErrors.push('请选择一个工作区')
-    if (source === 'CONFIGURED' && !sourceId) nextErrors.push('请选择一个已配置工作流')
-    if (source === 'TEMPLATE' && !sourceId) nextErrors.push('请选择一个模板')
-    if (nextErrors.length > 0) {
-      setError(nextErrors[0])
+    const nextError = validateTarget()
+    if (nextError) {
+      setError(nextError)
       return
     }
-    setNodes(loadNodesForSource())
+    ensureDraft()
     setError(null)
     setStep(2)
   }
 
+  const applyBatch = (
+    selection: AgentConfigSelection,
+    options: { onlyUnconfigured: boolean },
+  ): number => {
+    const result = applyAgentConfigBatch(draftNodes, selection, options)
+    if (result.affectedCount > 0) setDraftNodes(result.nodes)
+    return result.affectedCount
+  }
+
   const handleSubmit = async () => {
-    if (blockedByGit) return
-    const nextErrors = validateConfiguredNodes(nodes)
+    const targetError = validateTarget()
+    if (targetError) {
+      setError(targetError)
+      return
+    }
+    const nodesToSubmit = ensureDraft()
+    if (
+      nodesToSubmit.some((node) => node.requiresWorktree && node.agentConfig?.initNewWorktree) &&
+      !isGitRepo
+    ) {
+      setError('当前工作区不支持 Git，无法实例化需要 Worktree 的工作流')
+      return
+    }
+    const nextErrors = validateConfiguredNodes(nodesToSubmit)
     if (nextErrors.length > 0) {
       setError(nextErrors[0])
       return
@@ -202,7 +294,7 @@ export default function InstantiateWorkflowDialog({
         controllerId,
         workspaceId: selectedWorkspaceId,
         name: name.trim(),
-        nodes: nodes.map(toConfiguredNodeInput),
+        nodes: nodesToSubmit.map(toConfiguredNodeInput),
         createWorkflowWorktree: isGitRepo ? createWorkflowWorktree : false,
       }
       const { data } = await instantiateWorkflow({
@@ -221,27 +313,94 @@ export default function InstantiateWorkflowDialog({
     }
   }
 
+  const worktreeControl = (
+    <>
+      {isGitRepo && (
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            id="createWorkflowWorktree"
+            checked={createWorkflowWorktree}
+            onChange={(e) => {
+              userTouchedWorktreeRef.current = true
+              setCreateWorkflowWorktree(e.target.checked)
+            }}
+            className="h-4 w-4 rounded border-input"
+          />
+          <Label htmlFor="createWorkflowWorktree" className="text-sm">
+            为工作流创建独立 Worktree
+          </Label>
+        </div>
+      )}
+      {!isGitRepo && (
+        <div className="text-xs text-muted-foreground">
+          当前工作区不是 Git 仓库，无法创建 Worktree
+        </div>
+      )}
+    </>
+  )
+
+  const summaryCard = (
+    <div
+      className="space-y-2 rounded-lg border bg-muted/30 p-3 text-sm"
+      data-testid="instantiate-summary"
+    >
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>节点总数 {summary.total}</span>
+        <span>人类 {summary.byType.HUMAN}</span>
+        <span>AI {summary.byType.AI}</span>
+        <span>旗帜 {summary.byType.FLAG}</span>
+      </div>
+      {summary.harnessGroups.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {summary.harnessGroups.map((group) => (
+            <Badge
+              key={`${group.acpServerType}-${group.modeId ?? ''}-${group.modelId ?? ''}`}
+              variant="secondary"
+            >
+              {[group.acpServerType, group.modeId, group.modelId].filter(Boolean).join(' · ')} ×
+              {group.count}
+            </Badge>
+          ))}
+        </div>
+      )}
+      {summary.worktreeRequired.length > 0 && (
+        <div className="text-xs text-muted-foreground">
+          需要 Worktree：{summary.worktreeRequired.join('、')}
+        </div>
+      )}
+      {summary.blockedReason && (
+        <div className="text-xs text-warning-text">{summary.blockedReason}</div>
+      )}
+    </div>
+  )
+
+  const isConfigured = source === 'CONFIGURED'
+  const title = isConfigured ? '实例化工作流' : step === 1 ? '实例化工作流' : '实例化前配置'
+  const description = isConfigured
+    ? '选择已配置工作流与目标后，确认摘要即可立即实例化；也可按需展开高级微调。'
+    : step === 1
+      ? '选择实例化来源与目标，随后在配置界面确认节点图后创建实例。'
+      : '确认节点图与 Agent 配置，提交后将创建实例。'
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{step === 1 ? '实例化工作流' : '实例化前配置'}</DialogTitle>
-          <DialogDescription>
-            {step === 1
-              ? '选择实例化来源与目标，随后在配置界面确认节点图后创建实例。'
-              : '确认节点图与 Agent 配置，提交后将创建实例。'}
-          </DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           {refreshFailed && (
             <p className="text-xs text-muted-foreground">列表刷新失败，可重试</p>
           )}
-          {step === 1 ? (
+
+          {(isConfigured || step === 1) && (
             <>
               <div className="space-y-1.5">
                 <Label>实例化来源</Label>
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                   {SOURCES.map((s) => (
                     <button
                       key={s.value}
@@ -251,10 +410,7 @@ export default function InstantiateWorkflowDialog({
                         'rounded-lg border px-3 py-2 text-left text-sm transition-colors hover:bg-accent',
                         source === s.value && 'border-primary bg-accent',
                       )}
-                      onClick={() => {
-                        setSource(s.value)
-                        setSourceId('')
-                      }}
+                      onClick={() => handleSourceChange(s.value)}
                     >
                       <div className="font-medium">{s.label}</div>
                       <div className="text-xs text-muted-foreground">{s.desc}</div>
@@ -321,9 +477,13 @@ export default function InstantiateWorkflowDialog({
                 <Input
                   aria-label="实例名称"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="如: 用户登录功能开发"
+                  aria-invalid={validateWorkflowName(name) != null}
                 />
+                {!name.trim() ? null : validateWorkflowName(name) ? (
+                  <p className="text-xs text-destructive-text">{validateWorkflowName(name)}</p>
+                ) : null}
               </div>
 
               <div className="space-y-1.5">
@@ -353,54 +513,76 @@ export default function InstantiateWorkflowDialog({
                 </Select>
               </div>
 
-              {error && (
+              {isConfigured && selectedWorkflow && (
+                <>
+                  {summaryCard}
+
+                  {!advancedOpen && (
+                    <BatchAgentConfigToolbar
+                      controllerId={controllerId}
+                      availableServerTypes={availableAcpTypes}
+                      targetCount={summary.byType.AI}
+                      onApply={applyBatch}
+                    />
+                  )}
+
+                  <div className="space-y-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-expanded={advancedOpen}
+                      aria-controls="instantiate-advanced-editor"
+                      onClick={() => setAdvancedOpen((prev) => !prev)}
+                    >
+                      高级：微调节点配置
+                    </Button>
+                    {advancedOpen && (
+                      <div id="instantiate-advanced-editor" className="min-w-0">
+                        <WorkflowGraphEditor
+                          nodes={draftNodes}
+                          onNodesChange={setDraftNodes}
+                          showAgentConfig
+                          availableServerTypes={availableAcpTypes}
+                          controllerId={controllerId}
+                          resetKey={sourceKey}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {worktreeControl}
+                </>
+              )}
+
+              {!isConfigured && step === 1 && error && (
                 <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">
                   {error}
                 </div>
               )}
             </>
-          ) : (
+          )}
+
+          {!isConfigured && step === 2 && (
             <>
               <div className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
                 实例名称：{name} · 来源：
                 {SOURCES.find((s) => s.value === source)?.label}
-                {source === 'CONFIGURED' && selectedWorkflow ? ` · ${selectedWorkflow.name}` : ''}
                 {source === 'TEMPLATE' && selectedTemplate
                   ? ` · ${selectedTemplate.name}`
                   : ''}
               </div>
 
               <WorkflowGraphEditor
-                nodes={nodes}
-                onNodesChange={setNodes}
+                nodes={draftNodes}
+                onNodesChange={setDraftNodes}
                 showAgentConfig
                 availableServerTypes={availableAcpTypes}
                 controllerId={controllerId}
+                resetKey={sourceKey}
               />
 
-              {isGitRepo && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    id="createWorkflowWorktree"
-                    checked={createWorkflowWorktree}
-                    onChange={(e) => {
-                      userTouchedWorktreeRef.current = true
-                      setCreateWorkflowWorktree(e.target.checked)
-                    }}
-                    className="h-4 w-4 rounded border-input"
-                  />
-                  <Label htmlFor="createWorkflowWorktree" className="text-sm">
-                    为工作流创建独立 Worktree
-                  </Label>
-                </div>
-              )}
-
-              {!isGitRepo && (
-                <div className="text-xs text-muted-foreground">
-                  当前工作区不是 Git 仓库，无法创建 Worktree
-                </div>
-              )}
+              {worktreeControl}
 
               {blockedByGit && (
                 <div className="rounded-md bg-warning/10 p-3 text-sm text-warning-text">
@@ -415,10 +597,16 @@ export default function InstantiateWorkflowDialog({
               )}
             </>
           )}
+
+          {isConfigured && selectedWorkflow && error && (
+            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive-text">
+              {error}
+            </div>
+          )}
         </div>
 
         <DialogFooter>
-          {step === 2 ? (
+          {!isConfigured && step === 2 ? (
             <Button variant="outline" onClick={() => setStep(1)}>
               上一步
             </Button>
@@ -427,10 +615,24 @@ export default function InstantiateWorkflowDialog({
               取消
             </Button>
           )}
-          {step === 1 ? (
+          {isConfigured ? (
+            <Button
+              onClick={() => {
+                void handleSubmit()
+              }}
+              disabled={!selectedWorkflow || blockedByGit || submitting}
+            >
+              {submitting ? '实例化中...' : '立即实例化'}
+            </Button>
+          ) : step === 1 ? (
             <Button onClick={goToConfig}>下一步</Button>
           ) : (
-            <Button onClick={handleSubmit} disabled={blockedByGit || submitting}>
+            <Button
+              onClick={() => {
+                void handleSubmit()
+              }}
+              disabled={blockedByGit || submitting}
+            >
               {submitting ? '实例化中...' : '确认实例化'}
             </Button>
           )}

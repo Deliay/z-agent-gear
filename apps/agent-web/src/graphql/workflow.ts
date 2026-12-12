@@ -307,6 +307,10 @@ export interface InstantiateWorkflowInput {
 export interface NodeHarnessMappingInput {
   nodeId: string
   acpServerType: string
+  // 缺省 = 同一 Harness 保留原值，切换 Harness 时归一为 null；null/空串 = 清空；非空 = trim 后覆盖
+  modeId?: string | null
+  // 三态语义同 modeId
+  modelId?: string | null
 }
 
 export interface ContinueWorkflowInstanceInput {
