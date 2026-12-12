@@ -144,7 +144,8 @@ input UpdateCloudWorkloadInput {
   acpCommand: String
   acpArgs: [String!]
   probeCommand: String
-  # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）
+  # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）；
+  # 缺省/null = 不修改；写入值必须 trim 后 1~64 且以 / 开头（不可用 null 清空）
   compactCommand: String
   visibility: CloudWorkloadVisibility
   visibleTenantIds: [ID!]

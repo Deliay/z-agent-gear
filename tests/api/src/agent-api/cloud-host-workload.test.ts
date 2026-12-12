@@ -397,6 +397,9 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Cloud Host Workload & Github AP
         token,
       );
       expect(rejected.errors?.[0]?.message).toBe('Workload not found');
+      // REG5：拒绝响应不泄露脚本/租户名单（仅统一不存在文案）
+      expect(JSON.stringify(rejected)).not.toContain('echo ok');
+      expect(JSON.stringify(rejected)).not.toContain('visibleTenantIds');
 
       await db
         .collection('cloudworkloads')

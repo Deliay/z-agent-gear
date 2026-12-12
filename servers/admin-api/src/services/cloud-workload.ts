@@ -769,6 +769,12 @@ export class CloudWorkloadService {
         ? normalizeVisibilityListFromDoc(current.visibleTenantIds)
         : await normalizeVisibleTenantIds(input.visibleTenantIds, visibility);
 
+    // 先写压缩指令（harnessconfigs 单一职责），失败即返回且不产生工作负载字段的半更新。
+    if (compactCommand) {
+      if (!currentKey) throw new Error('invalid harness key');
+      await harnessConfigService.upsertConfig(currentKey, compactCommand);
+    }
+
     const doc = await CloudWorkload.findByIdAndUpdate(
       id,
       {
@@ -787,11 +793,6 @@ export class CloudWorkloadService {
       { returnDocument: 'after', lean: true },
     );
     if (!doc) return null;
-    if (compactCommand) {
-      if (!currentKey) throw new Error('invalid harness key');
-      // 上下文压缩指令独立存储于 harnessconfigs；内置/自定义同口径。
-      await harnessConfigService.upsertConfig(currentKey, compactCommand);
-    }
     return this.mapWorkload(doc as unknown as Record<string, unknown>);
   }
 

@@ -12,16 +12,20 @@ import {
 } from '../support/control-plane.js';
 
 /**
- * 会话/历史 Harness key 放宽（AGENT-SESSION1/2/6 节选）。
+ * 会话/历史 Harness key 放宽（AGENT-SESSION1/2/3/4/5/6）。
  *
- * 契约：`contracts/agent-session.graphql`（String + 服务端格式校验）
+ * 契约：`contracts/agent-session.graphql`（String + 服务端格式/可用性校验）
  */
 const CREATE_SESSION = `
   mutation CreateSession($input: CreateSessionInput!) {
     createSession(input: $input) { session { id status acpServerType } }
   }
 `;
-
+const HANDOFF = `
+  mutation Handoff($input: HandoffSessionInput!) {
+    handoffSession(input: $input) { session { id acpServerType } }
+  }
+`;
 const HISTORY = `
   query History($controllerId: ID!, $workspaceId: ID!, $acpServerType: String) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType) {
@@ -30,8 +34,19 @@ const HISTORY = `
     }
   }
 `;
-
+const IMPORT = `
+  mutation Import($controllerId: ID!, $workspaceId: ID!, $acpServerType: String, $sessionIds: [String!]!) {
+    importHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, sessionIds: $sessionIds) {
+      imported
+      skipped
+    }
+  }
+`;
 const CLOSE = `mutation Close($id: ID!) { closeSession(id: $id) }`;
+
+async function db() {
+  return (await mongoDb())!;
+}
 
 describe.skipIf(!HAS_MONGO)('Harness session key API (AGENT-SESSION)', () => {
   let user: FrontUser;
@@ -49,42 +64,213 @@ describe.skipIf(!HAS_MONGO)('Harness session key API (AGENT-SESSION)', () => {
     await closeMongo();
   });
 
-  it('AGENT-SESSION1: 自定义 key 创建会话并落库', async () => {
-    const res = await gql<{ createSession: { session: { id: string; acpServerType: string } } }>(
-      CREATE_SESSION,
-      { input: { controllerId: fake.controllerId, workspaceId, acpServerType: 'my_agent' } },
-      user.token,
-    );
-    expect(res.errors).toBeUndefined();
-    const session = res.data!.createSession.session;
-    expect(session.acpServerType).toBe('my_agent');
+  async function seedCloudHost(harnessKeys: string[]) {
+    const database = await db();
+    const controllerId = new mongoose.Types.ObjectId();
+    const hostId = new mongoose.Types.ObjectId();
+    const cwId = new mongoose.Types.ObjectId();
+    const keyId = new mongoose.Types.ObjectId();
+    const resourceWorkspaceId = new mongoose.Types.ObjectId(workspaceId);
+    const now = new Date();
+    await database.collection('controllers').insertOne({
+      _id: controllerId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      workspaceId: resourceWorkspaceId,
+      name: `cloud-${controllerId}`,
+      hostname: `cloud-${controllerId}`,
+      type: 'cloud',
+      version: '2.30.0',
+      keyId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await database.collection('controllerworkspaces').insertOne({
+      _id: cwId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      controllerId,
+      name: 'workspace',
+      path: '/home/worker/workspace',
+      isEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await database.collection('cloudhosts').insertOne({
+      _id: hostId,
+      userId: new mongoose.Types.ObjectId(user.userId),
+      tenantId: new mongoose.Types.ObjectId(user.tenantId),
+      name: `cloud-${hostId}`,
+      harnessKeys,
+      harnessTypes: [],
+      status: 'RUNNING',
+      controllerId,
+      keyId,
+      workspaceId: cwId,
+      resourceWorkspaceId,
+      readyAt: now,
+      startedAt: now,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await database.collection('cloudcontainers').insertOne({
+      _id: new mongoose.Types.ObjectId(),
+      name: `container-${hostId}`,
+      namespace: 'zag-workers',
+      status: 'online',
+      purpose: 'harness',
+      hostId: hostId.toString(),
+      harnessTypes: harnessKeys,
+      image: 'zero-tools/zag-worker:latest',
+      createdAt: now,
+      updatedAt: now,
+    });
+    return {
+      controllerId: controllerId.toString(),
+      workspaceId: cwId.toString(),
+      hostId,
+      cleanup: async () => {
+        await database.collection('cloudcontainers').deleteMany({ hostId: hostId.toString() });
+        await database.collection('cloudhosts').deleteOne({ _id: hostId });
+        await database.collection('controllerworkspaces').deleteOne({ _id: cwId });
+        await database.collection('controllers').deleteOne({ _id: controllerId });
+      },
+    };
+  }
 
-    const db = (await mongoDb())!;
-    const doc = await db.collection('sessions').findOne({ _id: new mongoose.Types.ObjectId(session.id) });
-    expect(doc?.acpServerType).toBe('my_agent');
-
-    await gql(CLOSE, { id: session.id }, user.token);
+  it('AGENT-SESSION1: 云电脑已安装自定义 key 可创建会话并落库', async () => {
+    const seeded = await seedCloudHost(['my_agent']);
+    let sessionId = '';
+    try {
+      const res = await gql<{ createSession: { session: { id: string; acpServerType: string } } }>(
+        CREATE_SESSION,
+        {
+          input: {
+            controllerId: seeded.controllerId,
+            workspaceId: seeded.workspaceId,
+            acpServerType: 'my_agent',
+          },
+        },
+        user.token,
+      );
+      expect(res.errors).toBeUndefined();
+      sessionId = res.data!.createSession.session.id;
+      expect(res.data!.createSession.session.acpServerType).toBe('my_agent');
+      const doc = await (await db()).collection('sessions').findOne({
+        _id: new mongoose.Types.ObjectId(sessionId),
+      });
+      expect(doc?.acpServerType).toBe('my_agent');
+    } finally {
+      if (sessionId) await gql(CLOSE, { id: sessionId }, user.token);
+      await seeded.cleanup();
+    }
   }, 30_000);
 
   it('AGENT-SESSION2: 格式非法逐字拒绝且零会话', async () => {
-    const db = (await mongoDb())!;
-    const before = await db.collection('sessions').countDocuments();
+    const database = await db();
+    const before = await database.collection('sessions').countDocuments();
     const res = await gql(
       CREATE_SESSION,
       { input: { controllerId: fake.controllerId, workspaceId, acpServerType: 'My_Agent' } },
       user.token,
     );
     expect(res.errors?.[0]?.message).toBe('invalid harness key: My_Agent');
-    expect(await db.collection('sessions').countDocuments()).toBe(before);
+    expect(await database.collection('sessions').countDocuments()).toBe(before);
   }, 30_000);
 
-  it('AGENT-SESSION6: 历史会话查询不再因枚举拒绝（自定义 key）', async () => {
-    const res = await gql(
+  it('AGENT-SESSION3: 未安装 key → unsupported harness type', async () => {
+    const seeded = await seedCloudHost(['opencode']);
+    try {
+      const res = await gql(
+        CREATE_SESSION,
+        {
+          input: {
+            controllerId: seeded.controllerId,
+            workspaceId: seeded.workspaceId,
+            acpServerType: 'not_installed',
+          },
+        },
+        user.token,
+      );
+      expect(res.errors?.[0]?.message).toBe('unsupported harness type: not_installed');
+    } finally {
+      await seeded.cleanup();
+    }
+  }, 30_000);
+
+  it('AGENT-SESSION4: 隐藏但已安装的 key 仍可创建会话（会话层不叠加可见性）', async () => {
+    const seeded = await seedCloudHost(['hidden_agent']);
+    let sessionId = '';
+    try {
+      const res = await gql<{ createSession: { session: { id: string } } }>(
+        CREATE_SESSION,
+        {
+          input: {
+            controllerId: seeded.controllerId,
+            workspaceId: seeded.workspaceId,
+            acpServerType: 'hidden_agent',
+          },
+        },
+        user.token,
+      );
+      expect(res.errors).toBeUndefined();
+      sessionId = res.data!.createSession.session.id;
+    } finally {
+      if (sessionId) await gql(CLOSE, { id: sessionId }, user.token);
+      await seeded.cleanup();
+    }
+  }, 30_000);
+
+  it('AGENT-SESSION5: 接力目标格式非法/不可用文案', async () => {
+    let sourceId = '';
+    try {
+      const source = await gql<{ createSession: { session: { id: string } } }>(
+        CREATE_SESSION,
+        { input: { controllerId: fake.controllerId, workspaceId, acpServerType: 'opencode' } },
+        user.token,
+      );
+      expect(source.errors).toBeUndefined();
+      sourceId = source.data!.createSession.session.id;
+
+      const badFormat = await gql(
+        HANDOFF,
+        { input: { sourceSessionId: sourceId, targetAcpServerType: 'Bad_Key' } },
+        user.token,
+      );
+      expect(badFormat.errors?.[0]?.message).toBe('invalid harness key: Bad_Key');
+
+      const unavailable = await gql(
+        HANDOFF,
+        { input: { sourceSessionId: sourceId, targetAcpServerType: 'not_installed' } },
+        user.token,
+      );
+      expect(unavailable.errors?.[0]?.message).toBe('HANDOFF_TARGET_UNAVAILABLE');
+    } finally {
+      if (sourceId) await gql(CLOSE, { id: sourceId }, user.token);
+    }
+  }, 30_000);
+
+  it('AGENT-SESSION6: list/import history 传自定义 key 不再因枚举拒绝', async () => {
+    const history = await gql(
       HISTORY,
       { controllerId: fake.controllerId, workspaceId, acpServerType: 'my_agent' },
       user.token,
     );
-    expect(res.errors).toBeUndefined();
-    expect(res.data?.listHistorySessions).toBeTruthy();
+    expect(history.errors).toBeUndefined();
+    expect(history.data?.listHistorySessions).toBeTruthy();
+
+    const imported = await gql(
+      IMPORT,
+      {
+        controllerId: fake.controllerId,
+        workspaceId,
+        acpServerType: 'my_agent',
+        sessionIds: [],
+      },
+      user.token,
+    );
+    expect(imported.errors).toBeUndefined();
+    expect(imported.data?.importHistorySessions).toEqual([]);
   }, 30_000);
 });

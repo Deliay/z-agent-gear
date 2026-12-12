@@ -611,7 +611,25 @@ describe('CloudHostService', () => {
       });
     });
 
-    it('T-BILL2: 工作区上下文下计费 owner=workspace.tenantId 且 startHarness 下发 workspaceId', async () => {
+    it('T-AH-SPEC: startHarness 载荷携带 harnessSpecs（自定义/内置同构）', async () => {
+    setupCreateSuccess();
+
+    await service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] });
+
+    const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+    expect(payload.harnessTypes).toEqual(['opencode']);
+    expect(payload.harnessSpecs).toEqual([
+      {
+        key: 'opencode',
+        displayName: 'OpenCode',
+        command: 'opencode',
+        args: ['acp'],
+        probeCommand: 'opencode -v',
+      },
+    ]);
+  });
+
+  it('T-BILL2: 工作区上下文下计费 owner=workspace.tenantId 且 startHarness 下发 workspaceId', async () => {
       setupCreateSuccess();
       await runWithWorkspace(
         {

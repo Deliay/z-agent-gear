@@ -225,6 +225,24 @@ describe('CloudWorkloadService harness/visibility (T-ADMIN-WL / T-ADMIN-VIS)', (
     expect(h.harnessConfig.upsertConfig).toHaveBeenCalledWith('opencode', '/sum');
   });
 
+  it('T-ADMIN-WL9c: compactCommand 写失败时不产生工作负载半更新', async () => {
+    h.workload.findById.mockReturnValue(
+      lean(
+        doc({
+          workloadKind: 'harness',
+          harnessKey: 'opencode',
+          acpCommand: 'opencode',
+        }),
+      ),
+    );
+    h.harnessConfig.upsertConfig.mockRejectedValueOnce(new Error('harness config down'));
+
+    await expect(service.update('w1', { compactCommand: '/sum' })).rejects.toThrow(
+      /^harness config down$/,
+    );
+    expect(h.workload.findByIdAndUpdate).not.toHaveBeenCalled();
+  });
+
   it('T-ADMIN-WL10: 删除自定义 Harness 先清理配置行', async () => {
     h.workload.findById.mockReturnValue(
       lean(doc({ workloadKind: 'harness', harnessKey: 'my_agent', acpCommand: 'my-agent' })),

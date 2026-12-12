@@ -270,6 +270,16 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     });
     expect(longArgs.errors?.[0]?.message).toBe('invalid acp args');
 
+    const longArg = await create({
+      name: `arg-${suffix}`,
+      initScript: 'echo ok',
+      workloadKind: 'HARNESS',
+      harnessKey: `arg_${suffix}`,
+      acpCommand: 'x',
+      acpArgs: ['a'.repeat(129)],
+    });
+    expect(longArg.errors?.[0]?.message).toBe('invalid acp args');
+
     const longProbe = await create({
       name: `probe-${suffix}`,
       initScript: 'echo ok',
@@ -299,6 +309,13 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
       token,
     );
     expect(mutatedKind.errors?.[0]?.message).toContain('workloadKind');
+
+    const mutatedKey = await adminGql(
+      UPDATE,
+      { id, input: { harnessKey: 'renamed_key' } },
+      token,
+    );
+    expect(mutatedKey.errors?.[0]?.message).toContain('harnessKey');
 
     const list = await adminGql<{ adminCloudWorkloads: WorkloadNode[] }>(LIST, undefined, token);
     const item = list.data!.adminCloudWorkloads.find((entry) => entry.id === id);
@@ -398,35 +415,79 @@ describe('Admin harness workload registry API (ADMIN-WL)', () => {
     expect(tooMany.errors?.[0]?.message).toBe('too many visible tenants');
   }, 30_000);
 
-  it('ADMIN-WL9: 内置 Harness 不可删除且命令不可变', async () => {
+  it('ADMIN-WL9: 内置 Harness 不可删除、命令不可变，可改显示名/可见性/压缩指令', async () => {
     const list = await adminGql<{ adminCloudWorkloads: WorkloadNode[] }>(LIST, undefined, token);
     const preset = list.data!.adminCloudWorkloads.find((item) => item.isPreset && item.harnessKey);
     expect(preset).toBeTruthy();
+    const configsBefore = await adminGql<{
+      adminHarnessConfigs: Array<{ harnessKey: string; compactCommand: string }>;
+    }>(HARNESS_CONFIGS, undefined, token);
+    const originalCompact =
+      configsBefore.data!.adminHarnessConfigs.find((item) => item.harnessKey === preset!.harnessKey)
+        ?.compactCommand ?? '/compact';
 
-    const deleted = await adminGql(DELETE, { id: preset!.id }, token);
-    expect(deleted.errors?.[0]?.message).toBe('preset workload cannot be deleted');
+    try {
+      const deleted = await adminGql(DELETE, { id: preset!.id }, token);
+      expect(deleted.errors?.[0]?.message).toBe('preset workload cannot be deleted');
 
-    const commandChanged = await adminGql(
-      UPDATE,
-      { id: preset!.id, input: { acpCommand: 'hijacked' } },
-      token,
-    );
-    expect(commandChanged.errors?.[0]?.message).toBe('preset harness command is immutable');
+      const commandChanged = await adminGql(
+        UPDATE,
+        { id: preset!.id, input: { acpCommand: 'hijacked' } },
+        token,
+      );
+      expect(commandChanged.errors?.[0]?.message).toBe('preset harness command is immutable');
 
-    const compactUpdated = await adminGql(
-      UPDATE,
-      { id: preset!.id, input: { compactCommand: '/preset-compact' } },
-      token,
-    );
-    expect(compactUpdated.errors).toBeUndefined();
-    const configs = await adminGql<{ adminHarnessConfigs: Array<{ harnessKey: string; compactCommand: string }> }>(
-      HARNESS_CONFIGS,
-      undefined,
-      token,
-    );
-    expect(
-      configs.data!.adminHarnessConfigs.find((item) => item.harnessKey === preset!.harnessKey)
-        ?.compactCommand,
-    ).toBe('/preset-compact');
+      const editable = await adminGql<{ adminUpdateCloudWorkload: WorkloadNode }>(
+        UPDATE,
+        {
+          id: preset!.id,
+          input: {
+            displayName: `${preset!.displayName}-edited`,
+            visibility: 'HIDDEN',
+            visibleTenantIds: [],
+          },
+        },
+        token,
+      );
+      expect(editable.errors).toBeUndefined();
+      expect(editable.data!.adminUpdateCloudWorkload).toMatchObject({
+        displayName: `${preset!.displayName}-edited`,
+        visibility: 'HIDDEN',
+        visibleTenantIds: [],
+      });
+
+      const compactUpdated = await adminGql(
+        UPDATE,
+        { id: preset!.id, input: { compactCommand: '/preset-compact' } },
+        token,
+      );
+      expect(compactUpdated.errors).toBeUndefined();
+      const configs = await adminGql<{
+        adminHarnessConfigs: Array<{ harnessKey: string; compactCommand: string }>;
+      }>(HARNESS_CONFIGS, undefined, token);
+      expect(
+        configs.data!.adminHarnessConfigs.find((item) => item.harnessKey === preset!.harnessKey)
+          ?.compactCommand,
+      ).toBe('/preset-compact');
+    } finally {
+      // 恢复共享内置行默认口径，避免污染后续套件（Spec §5.6）。
+      await adminGql(
+        UPDATE,
+        {
+          id: preset!.id,
+          input: {
+            displayName: preset!.displayName,
+            visibility: preset!.visibility,
+            visibleTenantIds: preset!.visibleTenantIds,
+          },
+        },
+        token,
+      );
+      await adminGql(
+        UPSERT_CONFIG,
+        { harnessKey: preset!.harnessKey, compactCommand: originalCompact },
+        token,
+      );
+    }
   }, 30_000);
 });

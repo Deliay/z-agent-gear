@@ -89,6 +89,36 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness workload visibility API
     return id;
   }
 
+  it('REG2: 存量工作负载无 visibility 字段按 public 处理', async () => {
+    const db = await mongoDb();
+    const id = new mongoose.Types.ObjectId();
+    const now = new Date();
+    await db.collection('cloudworkloads').insertOne({
+      _id: id,
+      name: `legacy-public-${id}`,
+      initScript: 'echo ok',
+      postScript: null,
+      paramSchema: [],
+      dependsOnWorkloadIds: [],
+      workloadKind: 'standard',
+      isPreset: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    try {
+      const { token } = await createFrontUser();
+      const catalog = await gql(CATALOG, undefined, token);
+      expect(catalog.errors).toBeUndefined();
+      expect(
+        (catalog.data.cloudHostWorkloadCatalog as Array<{ workloadId: string }>).some(
+          (item) => item.workloadId === id.toString(),
+        ),
+      ).toBe(true);
+    } finally {
+      await db.collection('cloudworkloads').deleteOne({ _id: id });
+    }
+  }, 30_000);
+
   it('AGENT-CAP1/2: 能力列表按租户过滤 public/hidden', async () => {
     const publicKey = `pub_agent_${suffix}`;
     const hiddenKey = `hidden_agent_${suffix}`;
