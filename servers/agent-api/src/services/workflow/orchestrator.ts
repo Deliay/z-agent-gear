@@ -25,14 +25,6 @@ const logger = rootLogger.child({ component: 'workflow-orchestrator' });
 // 提示词常量从 prompts.ts 统一导出（interrupt-retry 复用，避免循环依赖）；此处重导出保持既有引用口径
 export { WORKFLOW_SYSTEM_PROMPT, FALLBACK_PROMPT, IDLE_NUDGE_PROMPT };
 
-/** 转为 slug（小写字母/数字/连字符）；无 ASCII 字符时返回空串由调用方兜底 */
-export function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
 /** N-4：锁内兜底回环的延迟重试上限与退避基数（100ms/200ms/400ms） */
 const FALLBACK_RETRY_MAX = 3;
 const FALLBACK_RETRY_BASE_MS = 100;

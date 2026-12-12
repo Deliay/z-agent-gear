@@ -113,7 +113,10 @@ export function copyFromTemplate(template: TemplateLike, input: ConfigureWorkflo
         nodeKey: node.nodeKey,
         type: node.type,
         // 可编辑标量字段：input 显式提供时覆盖模板，缺省沿用模板（图结构 nodeKey/dependsOn 以模板为准）
-        name: override?.name !== undefined ? override.name : node.name,
+        name:
+          override?.name !== undefined
+            ? normalizeNodeNameForOverride(override.name, node.nodeKey)
+            : node.name,
         description:
           override?.description !== undefined ? override.description : (node.description ?? null),
         stage: override?.stage !== undefined ? override.stage : node.stage,
@@ -208,6 +211,15 @@ function normalizeWorkflowName(raw: string): string {
   return name;
 }
 
+/** 节点名称归一（configure 覆盖入口与 updateNode 同口径：trim 后 1~64） */
+function normalizeNodeNameForOverride(raw: unknown, nodeKey: string): string {
+  const name = typeof raw === 'string' ? raw.trim() : '';
+  if (!name || name.length > WORKFLOW_NAME_MAX_LENGTH) {
+    throw new Error(`invalid node name: ${nodeKey}`);
+  }
+  return name;
+}
+
 class ConfiguredWorkflowService {
   async listForUser(
     userId: string,
@@ -248,6 +260,9 @@ class ConfiguredWorkflowService {
     }
     const availableServerTypes = await getAvailableServerTypes(input.controllerId, userId);
     const snapshot = copyFromTemplate(template, input);
+    // 完整图校验：覆盖入口会采纳 input 的 prompts/artifactTitles/name/requiresWorktree，
+    // 必须与 updateWorkflowNode/实例化同口径，禁止落库非法节点快照。
+    validateTemplateGraph(snapshot.nodes as never);
     // 校验模板节点图的 agentConfig 完整性 + capabilities
     validateAgentConfigs(snapshot.nodes as unknown as SourceNodeLike[], availableServerTypes);
     const workspaceFields = this.currentWorkspaceFields();

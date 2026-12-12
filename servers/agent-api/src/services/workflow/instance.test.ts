@@ -1332,6 +1332,38 @@ describe('WorkflowInstanceService.deleteInstance', () => {
     );
   });
 
+  it('Worktree 清理时所属工作区已删除：记日志并标记 worktreeCleanupFailed', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValueOnce(
+      leanQuery({
+        _id: oid('inst-1'),
+        userId: oid('user-1'),
+        workflowWorktreePath: '/worktrees/my-project/workflow-test',
+        workflowWorktreeBranch: 'workflow/test',
+        workspaceId: oid('ws-gone'),
+        controllerId: oid('ctrl-1'),
+      }),
+    );
+    vi.mocked(WorkflowInstance.updateOne).mockResolvedValue({} as never);
+    mockSessions([]);
+    vi.mocked(ControllerWorkspace.findOne).mockReturnValue(leanQuery(null));
+    testLog.reset();
+
+    const result = await workflowInstanceService.deleteInstance('user-1', 'inst-1');
+
+    expect(result).toBe(true);
+    // 无法推导 repoPath：不得静默跳过，标记待回收并留下日志
+    expect(WorkflowInstance.updateOne).toHaveBeenCalledWith(
+      { _id: 'inst-1' },
+      { $set: { worktreeCleanupFailed: true } },
+    );
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+    expect(
+      testLog.records.some(
+        (r) => (r as { event?: string }).event === 'delete-instance-workspace-missing',
+      ),
+    ).toBe(true);
+  });
+
   it('无 Worktree 的实例删除时不触发清理', async () => {
     vi.mocked(WorkflowInstance.findOne)
       .mockReturnValueOnce(

@@ -14,7 +14,7 @@ vi.mock('../../middleware/publish.js', () => ({
   publish: vi.fn(),
 }));
 
-import { createWorkflowWorktree } from './workflow-worktree.js';
+import { createWorkflowWorktree, WORKTREE_TIMEOUT_CLEANUP_DELAY_MS } from './workflow-worktree.js';
 import { Controller } from '../../models/controller.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
@@ -33,7 +33,7 @@ describe('createWorkflowWorktree', () => {
     vi.useRealTimers();
   });
 
-  it('add 超时后异步 best-effort 发起 remove 命令（避免遗留孤儿 worktree/分支）', async () => {
+  it('add 超时后延迟异步 best-effort 发起 remove 命令（避免遗留孤儿 worktree/分支）', async () => {
     vi.useFakeTimers();
     mockRedis.get.mockResolvedValue(null);
 
@@ -43,11 +43,18 @@ describe('createWorkflowWorktree', () => {
       'demo-flow',
     );
 
+    // 必须先挂接拒绝断言，再推进定时器：否则 pending 在推进期间拒绝时没有处理器，
+    // Vitest 会记为 Unhandled Rejection（CI 门禁失败）。
+    const rejection = expect(pending).rejects.toThrow('创建工作流 Worktree 超时');
     await vi.advanceTimersByTimeAsync(30_000);
-    await expect(pending).rejects.toThrow('创建工作流 Worktree 超时');
+    await rejection;
 
-    // 第一次 publish 是 add，超时清理会追加一条 remove
+    // 第一次 publish 是 add；清理延迟期内不应提前 remove
     expect(vi.mocked(publish).mock.calls[0][1]).toMatchObject({ type: 'git:worktree:add' });
+    expect(vi.mocked(publish)).toHaveBeenCalledTimes(1);
+
+    // 延迟到期后再发起 remove（降低与仍在执行 add 的竞态）
+    await vi.advanceTimersByTimeAsync(WORKTREE_TIMEOUT_CLEANUP_DELAY_MS);
     expect(vi.mocked(publish).mock.calls[1][1]).toMatchObject({ type: 'git:worktree:remove' });
 
     // 推进清理链路自身等待（10s），避免 fake timer 残留

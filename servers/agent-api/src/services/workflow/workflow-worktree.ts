@@ -5,6 +5,14 @@ import { logger as rootLogger } from '../../observability/logger.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir } from './worktree-utils.js';
 import type { ResolvedWorktreeCommitter } from '../commit-settings-service.js';
 
+/** 创建工作流 Worktree 的等待上限（控制器回执） */
+const WORKTREE_ADD_TIMEOUT_MS = 30_000;
+/**
+ * add 超时后延迟多久再发起 best-effort 清理：
+ * 避免与控制器仍在执行的 git:worktree:add 竞态（remove 先失败、add 后成功 → 仍遗留孤儿）。
+ */
+export const WORKTREE_TIMEOUT_CLEANUP_DELAY_MS = 60_000;
+
 const logger = rootLogger.child({ component: 'workflow-worktree' });
 
 /**
@@ -54,7 +62,7 @@ export async function createWorkflowWorktree(
   });
 
   // 等待控制器响应（最多 30 秒）
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < WORKTREE_ADD_TIMEOUT_MS / 1000; i++) {
     const result = await redis.get(`git:worktree:add:${requestId}`);
     if (result) {
       const parsed = JSON.parse(result);
@@ -71,13 +79,17 @@ export async function createWorkflowWorktree(
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  // 超时：控制器可能稍后仍完成创建，触发异步 best-effort 清理，避免遗留孤儿 worktree/分支
-  void removeWorkflowWorktree(controllerId, workspace.path, wtPath, branch).catch((err: unknown) => {
-    logger.warn(
-      { event: 'workflow-worktree-timeout-cleanup-failed', controllerId, worktreePath: wtPath, branch, err },
-      'best-effort cleanup after worktree add timeout failed',
-    );
-  });
+  // 超时：控制器可能稍后仍完成创建。延迟一段时间再 best-effort 清理（避免与仍在执行的 add 竞态），
+  // 仍失败则仅告警，由孤儿回收兜底。
+  const cleanupTimer = setTimeout(() => {
+    void removeWorkflowWorktree(controllerId, workspace.path, wtPath, branch).catch((err: unknown) => {
+      logger.warn(
+        { event: 'workflow-worktree-timeout-cleanup-failed', controllerId, worktreePath: wtPath, branch, err },
+        'best-effort cleanup after worktree add timeout failed',
+      );
+    });
+  }, WORKTREE_TIMEOUT_CLEANUP_DELAY_MS);
+  cleanupTimer.unref?.();
   throw new Error('创建工作流 Worktree 超时');
 }
 
