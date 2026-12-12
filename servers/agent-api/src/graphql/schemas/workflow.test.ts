@@ -71,3 +71,39 @@ describe('workflow schema 会话行为双写守卫', () => {
     }
   });
 });
+
+/**
+ * T-WFSCHEMA1：接续 Mode/Model 契约双写守卫。
+ * `NodeHarnessMappingInput` 在两份 SDL 中都必须含可选 `modeId: String` / `modelId: String`，
+ * 且 `ContinueWorkflowInstanceInput.harnessMappings` 类型保持 `[NodeHarnessMappingInput!]!`。
+ */
+describe('NodeHarnessMappingInput 接续 Mode/Model 双写守卫', () => {
+  function blockOf(source: string, name: string): string {
+    const match = source.match(new RegExp(`input ${name} \\{([\\s\\S]*?)\\n\\s*\\}`, 'm'));
+    expect(match, `${name} 应存在于两份 schema`).not.toBeNull();
+    return match![1];
+  }
+
+  it('两份 SDL 的 NodeHarnessMappingInput 均含可选 modeId / modelId', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const body = blockOf(source, 'NodeHarnessMappingInput');
+      expect(body).toMatch(/\bmodeId: String(?!\!)/);
+      expect(body).toMatch(/\bmodelId: String(?!\!)/);
+    }
+  });
+
+  it('ContinueWorkflowInstanceInput.harnessMappings 类型不变', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const body = blockOf(source, 'ContinueWorkflowInstanceInput');
+      expect(body).toMatch(/harnessMappings:\s*\[NodeHarnessMappingInput!\]!/);
+    }
+  });
+
+  it('modeId / modelId 不得为必填（String!）', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const body = blockOf(source, 'NodeHarnessMappingInput');
+      expect(body).not.toMatch(/\bmodeId: String!/);
+      expect(body).not.toMatch(/\bmodelId: String!/);
+    }
+  });
+});

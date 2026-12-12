@@ -437,6 +437,11 @@ input NodeHarnessMappingInput {
   nodeId: ID!
   # 该节点接续后使用的 Harness（必须在目标控制器可用能力内）
   acpServerType: String!
+  # 接续后 Mode：字段缺省 = 同一 Harness 保留原值，切换 Harness 时归一为 null；
+  # null / 空字符串 = 清空；非空字符串 = trim 后覆盖（长度上限 128）
+  modeId: String
+  # 接续后 Model，三态语义同 modeId
+  modelId: String
 }
 
 input ContinueWorkflowInstanceInput {
@@ -448,7 +453,7 @@ input ContinueWorkflowInstanceInput {
   # 是否在新工作区创建全新工作流 Worktree（默认 true；工作区非 Git 仓库时拒绝）
   createWorkflowWorktree: Boolean
   # 逐节点 Harness 映射：必须恰好覆盖全部未完成 AI 节点（不多不少）；
-  # 每个 acpServerType 逐一校验在目标控制器可用能力内
+  # 每个 acpServerType 逐一校验在目标控制器可用能力内；映射可携带 Mode/Model（可选）
   harnessMappings: [NodeHarnessMappingInput!]!
 }
 
