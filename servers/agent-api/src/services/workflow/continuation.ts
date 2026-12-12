@@ -7,7 +7,7 @@ import { getWorkspaceContext, actorFilter } from '../workspace-context.js';
 import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
 import { createWorkflowWorktree, removeWorkflowWorktree } from './workflow-worktree.js';
 import { invalidateWorkflowInstanceCache } from './instance.js';
-import { workflowEngine } from './engine.js';
+import { workflowEngine, type LockedTransitionContext } from './engine.js';
 import { resolveInstanceUnavailableReason, loadControllerStatus } from './unavailable.js';
 import type { ResolvedWorktreeCommitter } from '../commit-settings-service.js';
 
@@ -162,12 +162,24 @@ function resolveCommitterSnapshot(instance: {
  * 字段级 CAS 换绑（含 Harness 逐节点改写、清未完成节点 sessionId、追加接续历史）→
  * RUNNING/REWORK AI 节点经引擎收敛 FAILED(CONTROLLER_UNAVAILABLE) → 缓存失效。
  *
- * 任一前置校验失败即整体拒绝，实例零改动。
+ * 任一前置校验失败即整体拒绝，实例零改动。全程持有实例转移锁，避免与进行中的 engine.transition 并发覆盖写。
  */
 export async function continueWorkflowInstance(
   userId: string,
   instanceId: string,
   input: ContinueWorkflowInstanceInput,
+): Promise<IWorkflowInstance> {
+  return workflowEngine.withInstanceLock(instanceId, (ctx) =>
+    continueWorkflowInstanceLocked(userId, instanceId, input, ctx),
+  );
+}
+
+/** 接续主流程（调用方已持有实例锁；状态收敛使用 ctx.transition 避免重复取锁） */
+async function continueWorkflowInstanceLocked(
+  userId: string,
+  instanceId: string,
+  input: ContinueWorkflowInstanceInput,
+  ctx: LockedTransitionContext,
 ): Promise<IWorkflowInstance> {
   // 1. 读取与状态门（不过滤 deletedAt，区分「不存在」与「已删除」）
   const instance = await WorkflowInstance.findOne({ _id: instanceId, ...actorFilter(userId) }).lean();
@@ -277,6 +289,11 @@ export async function continueWorkflowInstance(
     workflowWorktreeBranch: created?.branch ?? null,
     // 未完成节点会话随原控制器不可达：清空 sessionId（DONE 节点保留供只读回看）
     'nodes.$[u].sessionId': null,
+    // 同时清空中断重试调度字段：换绑后旧排期不再成立，避免接续后残留 RECONNECTING 悬挂
+    'nodes.$[u].retryPhase': null,
+    'nodes.$[u].nextRetryAt': null,
+    'nodes.$[u].retryDeadlineAt': null,
+    'nodes.$[u].retryTrigger': null,
   };
   const arrayFilters: Record<string, unknown>[] = [{ 'u.status': { $ne: 'DONE' } }];
   mappings.forEach((mapping, index) => {
@@ -332,7 +349,7 @@ export async function continueWorkflowInstance(
     if (node.type !== 'AI') continue;
     if (node.status !== 'RUNNING' && node.status !== 'REWORK') continue;
     try {
-      await workflowEngine.transition(instanceId, node.nodeId, 'fail', {
+      await ctx.transition(node.nodeId, 'fail', {
         reason: CONTINUATION_MESSAGES.nodeFailedReason,
         source: 'CONTROLLER_UNAVAILABLE',
       });

@@ -80,6 +80,7 @@ interface SourceNodeLike {
   artifactTitles?: string[] | null;
   dependsOn?: string[] | null;
   requiresWorktree: boolean;
+  sortOrder?: number | null;
   linkUpstreamPullRequest?: boolean | null;
   reworkSessionBehavior?: WorkflowNodeSessionBehavior | null;
   reworkCompactOriginalContext?: boolean | null;
@@ -101,7 +102,8 @@ export function copyFromTemplate(template: TemplateLike, input: ConfigureWorkflo
   const configByKey = new Map(input.nodes.map((n) => [n.nodeKey, n.agentConfig ?? null]));
   const inputByKey = new Map(input.nodes.map((n) => [n.nodeKey, n]));
   return {
-    name: input.name,
+    // 统一名称归一（与实例改名/项目模板同口径：trim 后 1~64）
+    name: normalizeWorkflowName(input.name),
     controllerId: input.controllerId,
     sourceTemplateId: template._id?.toString(),
     sourceTemplateVersion: template.version,
@@ -110,13 +112,26 @@ export function copyFromTemplate(template: TemplateLike, input: ConfigureWorkflo
       return {
         nodeKey: node.nodeKey,
         type: node.type,
-        name: node.name,
-        description: node.description ?? null,
-        stage: node.stage,
-        prompts: node.prompts ? [...node.prompts] : null,
-        artifactTitles: node.artifactTitles ? [...node.artifactTitles] : null,
+        // 可编辑标量字段：input 显式提供时覆盖模板，缺省沿用模板（图结构 nodeKey/dependsOn 以模板为准）
+        name: override?.name !== undefined ? override.name : node.name,
+        description:
+          override?.description !== undefined ? override.description : (node.description ?? null),
+        stage: override?.stage !== undefined ? override.stage : node.stage,
+        prompts:
+          override?.prompts !== undefined
+            ? (override.prompts ? [...override.prompts] : null)
+            : (node.prompts ? [...node.prompts] : null),
+        artifactTitles:
+          override?.artifactTitles !== undefined
+            ? (override.artifactTitles ? [...override.artifactTitles] : null)
+            : (node.artifactTitles ? [...node.artifactTitles] : null),
         dependsOn: [...(node.dependsOn ?? [])],
-        requiresWorktree: node.requiresWorktree,
+        requiresWorktree: override?.requiresWorktree ?? node.requiresWorktree,
+        // 展示排序：input 优先，其次模板（保留 sortOrder，避免复制后顺序丢失）
+        sortOrder:
+          override?.sortOrder !== undefined
+            ? (override.sortOrder ?? undefined)
+            : (node.sortOrder ?? undefined),
         // 仅 HUMAN 可联动；input 同 nodeKey 覆盖模板值，缺省回落模板值
         linkUpstreamPullRequest:
           node.type === 'HUMAN'

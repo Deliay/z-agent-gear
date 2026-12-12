@@ -193,6 +193,10 @@ async function loadScopeContext(
   if (!instance) {
     throw new WorkflowToolError('NOT_FOUND', `工作流实例不存在或无权限：${scope.instanceId}`);
   }
+  // 已软删除实例统一拒绝（不区分删除与不存在，避免泄露存在性）
+  if (instance.deletedAt) {
+    throw new WorkflowToolError('NOT_FOUND', `工作流实例不存在或无权限：${scope.instanceId}`);
+  }
   // 多租户二期（F11）：归属校验以「实例所属租户工作区 = 会话工作区」为准；
   // 无请求上下文（引擎/内部）时退回创建者校验。
   const workspaceContext = getWorkspaceContext();
@@ -336,8 +340,18 @@ export async function callWorkflowTool(
     case 'removeBlackboardKey': {
       const key = requireString(args, 'key', '可用 getBlackboardKeys 查看全部 keys。');
       try {
-        await removeKey(instance, key);
+        // 黑板写操作与引擎转移共享实例锁：锁内重新读取，避免覆盖进行中转移的读改写
+        await workflowEngine.withInstanceLock(instance._id.toString(), async () => {
+          const fresh = (await WorkflowInstance.findById(instance._id.toString())) as unknown as
+            | WorkflowInstanceDoc
+            | null;
+          if (!fresh || fresh.deletedAt) {
+            throw new WorkflowToolError('NOT_FOUND', `工作流实例不存在或无权限：${instance._id.toString()}`);
+          }
+          await removeKey(fresh, key);
+        });
       } catch (err) {
+        if (err instanceof WorkflowToolError) throw err;
         throw new WorkflowToolError('KEY_NOT_FOUND', err instanceof Error ? err.message : String(err));
       }
       return { removed: true, key };

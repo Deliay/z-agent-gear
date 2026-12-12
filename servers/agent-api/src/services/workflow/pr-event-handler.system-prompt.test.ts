@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   instance: {
     _id: { toString: () => 'inst-1' },
     userId: { toString: () => 'user-1' },
+    controllerId: { toString: () => 'ctrl-1' },
     nodes: [
       { nodeId: 'n1', nodeKey: 'exec', type: 'AI', name: '执行', status: 'DONE', dependsOn: [] },
       { nodeId: 'n2', nodeKey: 'review', type: 'HUMAN', name: '审核', status: 'RUNNING', dependsOn: ['n1'] },
@@ -33,7 +34,19 @@ vi.mock('../../middleware/redis.js', () => ({
 }));
 
 vi.mock('./engine.js', () => ({
-  workflowEngine: { transition: vi.fn().mockResolvedValue({}) },
+  workflowEngine: {
+    transition: vi.fn().mockResolvedValue({}),
+    transitionSequence: vi.fn(),
+    withInstanceLock: vi.fn(),
+  },
+}));
+
+vi.mock('../../models/controller.js', () => ({
+  Controller: {
+    findById: vi.fn().mockReturnValue({
+      select: () => ({ lean: async () => ({ status: 'online' }) }),
+    }),
+  },
 }));
 
 vi.mock('./pr-handler-registry.js', async (importOriginal) => {
@@ -54,6 +67,17 @@ import { workflowEngine } from './engine.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { workflowInstanceService } from './instance.js';
 import { handlePullRequestEvent } from './pr-event-handler.js';
+
+vi.mocked(workflowEngine.transitionSequence).mockImplementation((async (
+  id: string,
+  steps: { nodeId: string; event: string; payload?: unknown }[],
+) => {
+  const results = [];
+  for (const step of steps) {
+    results.push(await workflowEngine.transition(id, step.nodeId, step.event as never, step.payload as never));
+  }
+  return results;
+}) as never);
 
 function lean(value: unknown) {
   return { lean: vi.fn().mockResolvedValue(value) };

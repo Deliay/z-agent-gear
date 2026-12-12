@@ -60,6 +60,44 @@ export function sanitizeWorkspaceName(name: string): string {
     || 'workspace';
 }
 
+/** slug 化为小写 ASCII（字母/数字/连字符）；纯中文返回空串由调用方兜底 */
+export function slugifyAscii(text: string): string {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * 稳定短哈希（djb2 → base36，补足 6 位）：跨进程/重启一致，避免随机后缀带来不可复现的分支名。
+ * 用于中文阶段名的分支后缀去重（slug 退化为空时仍能区分）。
+ */
+export function shortStableHash(text: string): string {
+  let hash = 5381;
+  const value = String(text ?? '');
+  for (let i = 0; i < value.length; i++) {
+    hash = ((hash << 5) + hash + value.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36).padStart(6, '0').slice(-6);
+}
+
+/**
+ * 工作流节点阶段 Worktree 分支后缀：`<instance-slug>-<instanceId 后 6 位>/<stage-slug>-<stageHash>`。
+ *
+ * - 中文实例名/阶段名 slug 为空时不会全部退化为 `stage`：阶段名稳定短哈希保证互不相同；
+ * - 同名 ASCII 实例靠实例 ID 后 6 位区分，彻底消除跨实例分支碰撞。
+ */
+export function workflowStageBranchSuffix(
+  instanceId: string,
+  instanceName: string,
+  stage: string,
+): string {
+  const idSuffix = String(instanceId ?? '').slice(-6).toLowerCase() || '000000';
+  const instanceSlug = slugifyAscii(instanceName) || 'wf';
+  const stageSlug = slugifyAscii(stage) || 'stage';
+  return `${instanceSlug}-${idSuffix}/${stageSlug}-${shortStableHash(stage)}`;
+}
+
 /**
  * 生成 8 位随机 hex 字符串，用作 worktree 路径/分支的唯一后缀。
  * 天然碰撞概率极低（16^8 = 4.2B 组合），无需冲突重试。

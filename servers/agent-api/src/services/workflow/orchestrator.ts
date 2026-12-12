@@ -17,6 +17,7 @@ import { initialModeModel, loadNodeConfig } from './node-config.js';
 import { scheduleInterruptionRetry } from './interrupt-retry.js';
 import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
 import { isReentrantLockError } from '../keyed-mutex.js';
+import { workflowStageBranchSuffix } from './worktree-utils.js';
 import { WORKFLOW_SYSTEM_PROMPT, FALLBACK_PROMPT, IDLE_NUDGE_PROMPT, RESUME_CONTINUE_PROMPT, buildReworkSection } from './prompts.js';
 
 const logger = rootLogger.child({ component: 'workflow-orchestrator' });
@@ -45,6 +46,7 @@ class WorkflowOrchestrator {
       onNodeResume: (instance, node) => this.resumeNodeSession(instance, node),
       onNodeDone: (instance, node) => this.endNodeSession(instance, node),
       onNodeRestart: (instance, node, payload) => this.restartNodeSession(instance, node, payload),
+      onNodeSessionOrphaned: (instance, sessionIds) => this.closeOrphanedSessions(instance, sessionIds),
     });
     sessionService.onSessionEnded((sessionId) => this.handleSessionEnded(sessionId));
     sessionService.onSessionRemoved((sessionId) => this.handleSessionRemoved(sessionId));
@@ -155,9 +157,13 @@ class WorkflowOrchestrator {
       ? instance.workflowWorktreePath
       : undefined;
 
-    // 阶段 worktree 后缀：<instance-slug>/<stage-slug>（同阶段节点会话复用同一 worktree）
-    const instanceSlug = slugify(instance.name) || instance._id.toString();
-    const stageSlug = slugify(node.stage) || 'stage';
+    // 阶段 worktree 后缀：<instance-slug>-<实例 ID 后 6 位>/<stage-slug>-<阶段短哈希>
+    // 中文阶段名不再全部退化为 'stage'，同名实例也不再碰撞（见 workflowStageBranchSuffix）
+    const worktreeBranchSuffix = workflowStageBranchSuffix(
+      instance._id.toString(),
+      instance.name,
+      node.stage,
+    );
 
     // 节点级 Worktree 复用实例初始化时的提交人快照（成员中途改设置不影响已建 Worktree）；
     // 快照缺失显式传 null，避免 session.create 回退到会话创建者的实时解析。
@@ -186,7 +192,7 @@ class WorkflowOrchestrator {
       acpServerType: agentConfig.acpServerType,
       workspaceId: instance.workspaceId.toString(),
       enableWorktree,
-      worktreeBranchSuffix: enableWorktree ? `${instanceSlug}/${stageSlug}` : undefined,
+      worktreeBranchSuffix: enableWorktree ? worktreeBranchSuffix : undefined,
       existingWorktreePath,
       worktreeCommitter,
       workflowInstanceId: instance._id.toString(),
@@ -405,6 +411,29 @@ class WorkflowOrchestrator {
       suppressFallback: true,
       reason: 'workflow_node_done',
     });
+  }
+
+  /**
+   * 转移落库前失败：best-effort 关闭本次新建的会话，避免产生孤儿会话（引擎已过滤已落库会话）。
+   * 失败只告警，不回流工作流流转。
+   */
+  private async closeOrphanedSessions(
+    instance: WorkflowInstanceDoc,
+    sessionIds: string[],
+  ): Promise<void> {
+    for (const sessionId of sessionIds) {
+      try {
+        await sessionService.close(sessionId, instance.userId.toString(), {
+          suppressFallback: true,
+          reason: 'workflow_transition_rolled_back',
+        });
+      } catch (err) {
+        logger.warn(
+          { event: 'orphan-session-close-failed', workflowInstanceId: instance._id.toString(), sessionId, err },
+          'close orphan session failed',
+        );
+      }
+    }
   }
 
   /**

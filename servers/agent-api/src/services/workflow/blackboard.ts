@@ -33,8 +33,12 @@ export async function setValue(instance: BlackboardInstance, key: string, value:
   await instance.save?.();
 }
 
-/** 移除 key：entry 从黑板挪入垃圾桶，并更新时间 */
-export async function removeKey(instance: BlackboardInstance, key: string): Promise<void> {
+/** 移除 key：entry 从黑板挪入垃圾桶，并更新时间（`save: false` 时由调用方统一落库） */
+export async function removeKey(
+  instance: BlackboardInstance,
+  key: string,
+  options: { save?: boolean } = {},
+): Promise<void> {
   if (!instance.blackboard.has(key)) {
     throw new Error(`黑板中不存在 key「${key}」`);
   }
@@ -42,7 +46,7 @@ export async function removeKey(instance: BlackboardInstance, key: string): Prom
   instance.blackboard.delete(key);
   instance.blackboardTrash.set(key, value);
   instance.blackboardUpdatedAt.set(key, new Date());
-  await instance.save?.();
+  if (options.save !== false) await instance.save?.();
 }
 
 /** 当前黑板 keys（不含垃圾桶） */
@@ -66,6 +70,7 @@ export async function addRejectRecord(
   nodeId: string,
   reason: string,
   fromNodeId?: string | null,
+  options: { save?: boolean } = {},
 ): Promise<string> {
   const prefix = `${REJECT_KEY_PREFIX}${nodeId}-`;
   let maxSeq = 0;
@@ -84,6 +89,6 @@ export async function addRejectRecord(
   });
   instance.blackboard.set(key, value);
   instance.blackboardUpdatedAt.set(key, new Date());
-  await instance.save?.();
+  if (options.save !== false) await instance.save?.();
   return key;
 }

@@ -51,6 +51,8 @@ vi.mock('../session.js', () => ({
 vi.mock('./engine.js', () => ({
   workflowEngine: {
     transition: vi.fn(),
+    transitionSequence: vi.fn(),
+    withInstanceLock: vi.fn(),
   },
 }));
 
@@ -103,6 +105,18 @@ function oid(id: string) {
 function leanQuery(result: unknown) {
   return { lean: vi.fn().mockResolvedValue(result) } as never;
 }
+
+/** 控制器可用性默认桩（工作流流转门禁） */
+function mockControllerStatus(status: string | null) {
+  vi.mocked(Controller.findById).mockReturnValue({
+    select: () => ({ lean: () => Promise.resolve(status === null ? null : { status }) }),
+  } as never);
+}
+
+vi.mocked(workflowEngine.withInstanceLock).mockImplementation((async (
+  _id: string,
+  task: (ctx: { transition: typeof workflowEngine.transition }) => Promise<unknown>,
+) => task({ transition: workflowEngine.transition })) as never);
 
 const mockRedis = { get: vi.fn(), del: vi.fn(), publish: vi.fn() };
 
@@ -275,6 +289,19 @@ describe('WorkflowInstanceService.instantiate', () => {
     expect(created.nodes[1].agentConfig).toMatchObject({ acpServerType: 'opencode', initNewWorktree: true });
     expect(created.nodes[1].dependsOn).toEqual([created.nodes[0].nodeId]);
     expect(created.nodes[0].nodeId).toBeTruthy();
+  });
+
+  it('I1b: CONFIGURED 来源校验已配置工作流归属（不存在/他人拒绝）', async () => {
+    vi.mocked(ConfiguredWorkflow.findOne).mockReturnValueOnce(leanQuery(null));
+
+    await expect(workflowInstanceService.instantiate('user-1', instantiateInput() as never)).rejects.toThrow(
+      '已配置工作流不存在或无权限',
+    );
+    expect(WorkflowInstance.create).not.toHaveBeenCalled();
+    // 归属过滤与实例列表同口径（工作区上下文交给 scope 插件）
+    expect(ConfiguredWorkflow.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'cfg-1', userId: 'user-1' }),
+    );
   });
 
   it('T-SNAP1: 实例化快照携带会话行为 4 字段（显式落库、缺省归一、HUMAN 恒 null）', async () => {
@@ -807,92 +834,173 @@ describe('WorkflowInstanceService.updateNode', () => {
       workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { name: 'x' }),
     ).rejects.toThrow(/不存在节点/);
   });
+
+  it('N5: 空 patch 拒绝（不发起无意义条件更新）', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValueOnce(leanQuery(makeInstance([makeNode()]) as never));
+
+    await expect(workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', {})).rejects.toThrow(
+      /没有可更新的字段/,
+    );
+    expect(WorkflowInstance.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('N6: 非法 name / requiresWorktree / prompts / agentConfig 拒绝', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(makeInstance([makeNode()]) as never));
+
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { name: '   ' }),
+    ).rejects.toThrow(/invalid node name/);
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { name: 'x'.repeat(65) }),
+    ).rejects.toThrow(/invalid node name/);
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { requiresWorktree: 'yes' as never }),
+    ).rejects.toThrow(/requiresWorktree/);
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { prompts: [''] }),
+    ).rejects.toThrow(/prompts/);
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { agentConfig: { acpServerType: '' } as never }),
+    ).rejects.toThrow(/agentConfig/);
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', {
+        agentConfig: { acpServerType: 'opencode', initNewWorktree: 'yes' } as never,
+      }),
+    ).rejects.toThrow(/agentConfig/);
+    expect(WorkflowInstance.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('N7: HUMAN 节点不允许写提示词/产物标题', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(
+      leanQuery(makeInstance([makeNode({ type: 'HUMAN', agentConfig: null })]) as never),
+    );
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { prompts: ['不该有'] }),
+    ).rejects.toThrow(/不允许配置提示词/);
+    await expect(
+      workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', { artifactTitles: ['不该有'] }),
+    ).rejects.toThrow(/不允许配置产物标题/);
+  });
+
+  it('N8: 仅改 NEW_SESSION 行为时同步归零对应 CompactOriginalContext', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValueOnce(
+      leanQuery(
+        makeInstance([
+          makeNode({
+            reworkSessionBehavior: 'ORIGINAL_SESSION',
+            reworkCompactOriginalContext: true,
+            resumeSessionBehavior: 'ORIGINAL_SESSION',
+            resumeCompactOriginalContext: true,
+          }),
+        ]) as never,
+      ),
+    );
+    vi.mocked(WorkflowInstance.findOneAndUpdate).mockReturnValueOnce(leanQuery(makeInstance([makeNode()]) as never));
+
+    await workflowInstanceService.updateNode('user-1', 'inst-1', 'n1', {
+      reworkSessionBehavior: 'NEW_SESSION',
+      resumeSessionBehavior: 'NEW_SESSION',
+    });
+
+    const update = vi.mocked(WorkflowInstance.findOneAndUpdate).mock.calls[0][1] as {
+      $set: Record<string, unknown>;
+    };
+    expect(update.$set['nodes.$[n].reworkCompactOriginalContext']).toBe(false);
+    expect(update.$set['nodes.$[n].resumeCompactOriginalContext']).toBe(false);
+  });
 });
 
 describe('WorkflowInstanceService.completeHumanNode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockControllerStatus('online');
+    vi.mocked(workflowEngine.transitionSequence).mockResolvedValue([] as never);
   });
 
-  it('首节点输入文本：start → complete 组合转移，产物写入黑板', async () => {
-    const instance = {
+  function mockNode(instance: Record<string, unknown>) {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
+  }
+
+  it('首节点输入文本：start → complete 在同一实例锁内原子执行，产物写入黑板', async () => {
+    mockNode({
       _id: oid('inst-1'),
       userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
       nodes: [
         { nodeId: 'n1', nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', status: 'READY', dependsOn: [] },
       ],
-    };
-    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
-    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+    });
 
     await workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'n1', '初版需求文本');
 
-    expect(workflowEngine.transition).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(workflowEngine.transition).mock.calls[0]).toEqual(['inst-1', 'n1', 'start', {}]);
-    expect(vi.mocked(workflowEngine.transition).mock.calls[1]).toEqual([
-      'inst-1',
-      'n1',
-      'complete',
-      { artifacts: [{ title: '输入', value: '初版需求文本' }] },
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledTimes(1);
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledWith('inst-1', [
+      { nodeId: 'n1', event: 'start', payload: {} },
+      {
+        nodeId: 'n1',
+        event: 'complete',
+        payload: { artifacts: [{ title: '输入', value: '初版需求文本' }] },
+      },
     ]);
+    // 不再分散调用 transition（两步之间可能被并发写插入）
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
   });
 
-  it('下游人类节点已被引擎激活（RUNNING）：跳过 start 直接 complete', async () => {
-    const instance = {
+  it('下游人类节点已被引擎激活（RUNNING）：单步 complete', async () => {
+    mockNode({
       _id: oid('inst-1'),
       userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
       nodes: [
         { nodeId: 'n1', nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', status: 'DONE', dependsOn: [] },
         { nodeId: 'n2', nodeKey: 'review', type: 'HUMAN', name: '评审', status: 'RUNNING', dependsOn: ['n1'] },
       ],
-    };
-    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
-    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+    });
 
     await workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'n2', '同意方案');
 
-    expect(workflowEngine.transition).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(workflowEngine.transition).mock.calls[0]).toEqual([
-      'inst-1',
-      'n2',
-      'complete',
-      { artifacts: [{ title: '输入', value: '同意方案' }] },
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledWith('inst-1', [
+      {
+        nodeId: 'n2',
+        event: 'complete',
+        payload: { artifacts: [{ title: '输入', value: '同意方案' }] },
+      },
     ]);
   });
 
   it('REWORK 人类节点重新提交：走 completeRework 转移（重置产物入垃圾桶、复工下游）', async () => {
-    const instance = {
+    mockNode({
       _id: oid('inst-1'),
       userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
       nodes: [
         { nodeId: 'n1', nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', status: 'REWORK', dependsOn: [], reworkCount: 1 },
       ],
-    };
-    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
-    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+    });
 
     await workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'n1', '修订后的需求');
 
-    expect(workflowEngine.transition).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(workflowEngine.transition).mock.calls[0]).toEqual([
-      'inst-1',
-      'n1',
-      'completeRework',
-      { artifacts: [{ title: '输入', value: '修订后的需求' }] },
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledWith('inst-1', [
+      {
+        nodeId: 'n1',
+        event: 'completeRework',
+        payload: { artifacts: [{ title: '输入', value: '修订后的需求' }] },
+      },
     ]);
   });
 
   it('非人类节点拒绝人工完成', async () => {
-    const instance = {
+    mockNode({
       _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
       nodes: [{ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', status: 'RUNNING', dependsOn: ['n1'] }],
-    };
-    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
+    });
 
     await expect(workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'n2', 'x')).rejects.toThrow(
       /人类节点/,
     );
-    expect(workflowEngine.transition).not.toHaveBeenCalled();
+    expect(workflowEngine.transitionSequence).not.toHaveBeenCalled();
   });
 
   it('他人实例拒绝', async () => {
@@ -901,59 +1009,110 @@ describe('WorkflowInstanceService.completeHumanNode', () => {
       /不存在/,
     );
   });
+
+  it('控制器离线/已删除：拒绝人工完成（先接续再操作）', async () => {
+    mockNode({
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      nodes: [
+        { nodeId: 'n1', nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', status: 'RUNNING', dependsOn: [] },
+      ],
+    });
+
+    for (const status of ['offline', null]) {
+      mockControllerStatus(status);
+      await expect(workflowInstanceService.completeHumanNode('user-1', 'inst-1', 'n1', 'x')).rejects.toThrow(
+        '工作流实例不可用（控制器离线或已删除），请先接续后再操作',
+      );
+    }
+    expect(workflowEngine.transitionSequence).not.toHaveBeenCalled();
+  });
 });
 
 describe('WorkflowInstanceService.rejectNode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockControllerStatus('online');
+    vi.mocked(workflowEngine.transitionSequence).mockResolvedValue([] as never);
   });
 
-  it('人类打回：走引擎 reject 转移', async () => {
-    const instance = {
-      _id: oid('inst-1'),
-      nodes: [{ nodeId: 'n2', nodeKey: 'review', type: 'HUMAN', name: '评审', status: 'RUNNING', dependsOn: ['n1'] }],
-    };
+  function mockNode(instance: Record<string, unknown>) {
     vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
-    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+  }
+
+  it('人类打回：单步 reject 转移', async () => {
+    mockNode({
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      nodes: [{ nodeId: 'n2', nodeKey: 'review', type: 'HUMAN', name: '评审', status: 'RUNNING', dependsOn: ['n1'] }],
+    });
 
     await workflowInstanceService.rejectNode('user-1', 'inst-1', 'n2', '方案不完整');
 
-    expect(workflowEngine.transition).toHaveBeenCalledWith('inst-1', 'n2', 'reject', {
-      reason: '方案不完整',
-      fromNodeId: null,
-    });
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledWith('inst-1', [
+      { nodeId: 'n2', event: 'reject', payload: { reason: '方案不完整', fromNodeId: null } },
+    ]);
   });
 
-  it('READY 人类节点：先 start 再 reject', async () => {
-    const instance = {
+  it('READY 且有上游：start → reject 同锁原子执行', async () => {
+    mockNode({
       _id: oid('inst-1'),
-      nodes: [{ nodeId: 'n1', nodeKey: 'requirement', type: 'HUMAN', name: '需求', status: 'READY', dependsOn: [] }],
-    };
-    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
-    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
-
-    await workflowInstanceService.rejectNode('user-1', 'inst-1', 'n1', '不通过');
-
-    expect(workflowEngine.transition).toHaveBeenNthCalledWith(1, 'inst-1', 'n1', 'start', {});
-    expect(workflowEngine.transition).toHaveBeenNthCalledWith(2, 'inst-1', 'n1', 'reject', {
-      reason: '不通过',
-      fromNodeId: null,
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      nodes: [{ nodeId: 'n2', nodeKey: 'review', type: 'HUMAN', name: '评审', status: 'READY', dependsOn: ['n1'] }],
     });
+
+    await workflowInstanceService.rejectNode('user-1', 'inst-1', 'n2', '不通过');
+
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledWith('inst-1', [
+      { nodeId: 'n2', event: 'start', payload: {} },
+      { nodeId: 'n2', event: 'reject', payload: { reason: '不通过', fromNodeId: null } },
+    ]);
+  });
+
+  it('首节点无上游：直接拒绝且不改状态（不会被误置 RUNNING 锁死编辑）', async () => {
+    mockNode({
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      nodes: [{ nodeId: 'n1', nodeKey: 'requirement', type: 'HUMAN', name: '需求', status: 'READY', dependsOn: [] }],
+    });
+
+    await expect(workflowInstanceService.rejectNode('user-1', 'inst-1', 'n1', '不通过')).rejects.toThrow(
+      /首节点.*上游/,
+    );
+    expect(workflowEngine.transitionSequence).not.toHaveBeenCalled();
+    expect(workflowEngine.transition).not.toHaveBeenCalled();
   });
 
   it('人工打回沿用既有类型无关语义（AI 节点可被打回，见裁决 17）', async () => {
-    const instance = {
+    mockNode({
       _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
       nodes: [{ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', status: 'RUNNING', dependsOn: ['n1'] }],
-    };
-    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery(instance));
-    vi.mocked(workflowEngine.transition).mockResolvedValue({} as never);
+    });
 
     await workflowInstanceService.rejectNode('user-1', 'inst-1', 'n2', 'x');
-    expect(workflowEngine.transition).toHaveBeenCalledWith('inst-1', 'n2', 'reject', {
-      reason: 'x',
-      fromNodeId: null,
+    expect(workflowEngine.transitionSequence).toHaveBeenCalledWith('inst-1', [
+      { nodeId: 'n2', event: 'reject', payload: { reason: 'x', fromNodeId: null } },
+    ]);
+  });
+
+  it('控制器离线/已删除：拒绝人工打回', async () => {
+    mockNode({
+      _id: oid('inst-1'),
+      userId: oid('user-1'),
+      controllerId: oid('ctrl-1'),
+      nodes: [{ nodeId: 'n2', nodeKey: 'review', type: 'HUMAN', name: '评审', status: 'RUNNING', dependsOn: ['n1'] }],
     });
+    mockControllerStatus('offline');
+    await expect(workflowInstanceService.rejectNode('user-1', 'inst-1', 'n2', 'x')).rejects.toThrow(
+      '工作流实例不可用（控制器离线或已删除），请先接续后再操作',
+    );
+    expect(workflowEngine.transitionSequence).not.toHaveBeenCalled();
   });
 });
 
@@ -1342,6 +1501,7 @@ describe('WorkflowInstanceService 追加提示词与联动注销', () => {
   });
 
   it('setAdditionalPrompt 同 key 覆盖并拒绝系统键', async () => {
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery({ _id: 'inst-1', additionalPrompts: {} }));
     vi.mocked(WorkflowInstance.findOneAndUpdate).mockReturnValue(leanQuery({ _id: 'inst-1' }));
     await workflowInstanceService.setAdditionalPrompt('user-1', 'inst-1', 'my-note', 'v');
     expect(WorkflowInstance.findOneAndUpdate).toHaveBeenCalledWith(
@@ -1356,6 +1516,25 @@ describe('WorkflowInstanceService 追加提示词与联动注销', () => {
     await expect(
       workflowInstanceService.setAdditionalPrompt('user-1', 'inst-1', 'bad.key', 'x'),
     ).rejects.toThrow(/key 非法/);
+    // 系统键大小写不敏感拦截
+    await expect(
+      workflowInstanceService.setAdditionalPrompt('user-1', 'inst-1', 'GitHub-PR', 'x'),
+    ).rejects.toThrow(/系统保留/);
+    // key 超长拦截
+    await expect(
+      workflowInstanceService.setAdditionalPrompt('user-1', 'inst-1', 'a'.repeat(65), 'x'),
+    ).rejects.toThrow(/key 非法/);
+    // 条数上限：已满且新增 key 拒绝；同 key 覆盖仍允许
+    const full = Object.fromEntries(
+      Array.from({ length: 50 }, (_, i) => [`k-${i}`, 'v']),
+    );
+    vi.mocked(WorkflowInstance.findOne).mockReturnValue(leanQuery({ _id: 'inst-1', additionalPrompts: full }));
+    await expect(
+      workflowInstanceService.setAdditionalPrompt('user-1', 'inst-1', 'new-key', 'x'),
+    ).rejects.toThrow(/数量已达上限/);
+    await expect(
+      workflowInstanceService.setAdditionalPrompt('user-1', 'inst-1', 'k-0', 'updated'),
+    ).resolves.toBeTruthy();
   });
 
   it('removeAdditionalPrompt 幂等删除并拒绝系统键', async () => {

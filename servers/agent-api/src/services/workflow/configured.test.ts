@@ -166,6 +166,36 @@ describe('copyFromTemplate', () => {
     expect(snapshot.nodes[1].prompts).toEqual(['产出技术方案']);
     expect(snapshot.nodes[1].dependsOn).toEqual(['requirement']);
   });
+
+  it('归一工作流名称，并保留 sortOrder 与 input 可编辑字段', () => {
+    const template = makeTemplate();
+    (template.nodes[0] as { sortOrder?: number }).sortOrder = 3;
+    (template.nodes[1] as { sortOrder?: number }).sortOrder = 7;
+
+    const snapshot = copyFromTemplate(template as never, makeInput({
+      name: '  我的开发流  ',
+      nodes: [
+        { nodeKey: 'requirement', name: '需求（改名）', sortOrder: 9, agentConfig: null },
+        { nodeKey: 'tech-design', agentConfig: { acpServerType: 'opencode', initNewWorktree: true } },
+      ],
+    }) as never);
+
+    expect(snapshot.name).toBe('我的开发流');
+    expect(snapshot.nodes[0].name).toBe('需求（改名）');
+    // input 显式 sortOrder 优先；未提供时保留模板 sortOrder
+    expect(snapshot.nodes[0].sortOrder).toBe(9);
+    expect(snapshot.nodes[1].sortOrder).toBe(7);
+  });
+
+  it('名称为空白/超长时拒绝（invalid workflow name）', () => {
+    const template = makeTemplate();
+    expect(() => copyFromTemplate(template as never, makeInput({ name: '   ' }) as never)).toThrow(
+      'invalid workflow name',
+    );
+    expect(() =>
+      copyFromTemplate(template as never, makeInput({ name: 'x'.repeat(65) }) as never),
+    ).toThrow('invalid workflow name');
+  });
 });
 
 describe('ConfiguredWorkflowService.configure', () => {

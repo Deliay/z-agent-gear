@@ -57,6 +57,10 @@ export const WORKFLOW_NAME_MAX_LENGTH = 64;
 /** 实例改名非法名称统一文案（GraphQL/MCP 两个入口共用） */
 export const WORKFLOW_NAME_INVALID = 'invalid workflow name';
 
+/** 人工追加提示词 key 长度上限与条数上限（防超长/无限膨胀） */
+export const USER_PROMPT_KEY_MAX_LENGTH = 64;
+export const USER_PROMPT_MAX_COUNT = 50;
+
 /**
  * 归一工作流实例名称：trim 后必须 1~64 字符，否则抛 `invalid workflow name`。
  * 仅作用于改名入口，不改变实例化历史行为（见实现计划 D2）。
@@ -293,12 +297,20 @@ class WorkflowInstanceService {
 
     try {
       const anyLink = nodes.some((n) => n.type === 'HUMAN' && n.linkUpstreamPullRequest);
-      const inheritedWorkspaceId =
-        input.source === 'CONFIGURED' && input.configuredWorkflowId
-          ? (
-              await ConfiguredWorkflow.findOne({ _id: input.configuredWorkflowId }).lean()
-            )?.resourceWorkspaceId
+      // CONFIGURED 来源：校验已配置工作流存在且归属当前 actor（工作区上下文内由 scope 插件隔离）
+      let inheritedWorkspaceId: string | undefined;
+      if (input.source === 'CONFIGURED' && input.configuredWorkflowId) {
+        const configured = await ConfiguredWorkflow.findOne({
+          _id: input.configuredWorkflowId,
+          ...actorFilter(userId),
+        }).lean();
+        if (!configured) {
+          throw new Error('已配置工作流不存在或无权限');
+        }
+        inheritedWorkspaceId = configured.resourceWorkspaceId
+          ? String(configured.resourceWorkspaceId)
           : undefined;
+      }
       return await WorkflowInstance.create({
         userId,
         controllerId: input.controllerId,
@@ -394,6 +406,56 @@ class WorkflowInstanceService {
       throw new Error(`工作流实例中不存在节点：${nodeId}`);
     }
 
+    // 入参校验（编辑入口与模板/实例化同口径，避免非法快照落库）
+    if (input.name !== undefined) {
+      const nextName = typeof input.name === 'string' ? input.name.trim() : '';
+      if (!nextName || nextName.length > WORKFLOW_NAME_MAX_LENGTH) {
+        throw new Error('invalid node name');
+      }
+      input.name = nextName;
+    }
+    if (input.requiresWorktree !== undefined && typeof input.requiresWorktree !== 'boolean') {
+      throw new Error('节点 requiresWorktree 必须为布尔值');
+    }
+    if (input.prompts !== undefined) {
+      if (input.prompts !== null) {
+        if (!Array.isArray(input.prompts) || input.prompts.some((p) => typeof p !== 'string')) {
+          throw new Error('节点 prompts 必须为字符串数组');
+        }
+        const nonEmpty = input.prompts.filter((p) => p.trim().length > 0);
+        if (node.type === 'AI') {
+          if (nonEmpty.length === 0) {
+            throw new Error(`AI 节点「${node.name}」至少需要 1 条提示词（prompts）`);
+          }
+        } else if (nonEmpty.length > 0) {
+          throw new Error(`非 AI 节点「${node.name}」不允许配置提示词（prompts）`);
+        }
+      }
+    }
+    if (input.artifactTitles !== undefined) {
+      if (input.artifactTitles !== null) {
+        if (!Array.isArray(input.artifactTitles) || input.artifactTitles.some((t) => typeof t !== 'string')) {
+          throw new Error('节点 artifactTitles 必须为字符串数组');
+        }
+        if (node.type !== 'AI' && input.artifactTitles.length > 0) {
+          throw new Error(`非 AI 节点「${node.name}」不允许配置产物标题（artifactTitles）`);
+        }
+      }
+    }
+    if (input.agentConfig !== undefined && input.agentConfig !== null) {
+      const config = input.agentConfig;
+      if (
+        typeof config !== 'object' ||
+        typeof config.acpServerType !== 'string' ||
+        config.acpServerType.trim().length === 0 ||
+        typeof config.initNewWorktree !== 'boolean' ||
+        (config.modeId !== undefined && config.modeId !== null && typeof config.modeId !== 'string') ||
+        (config.modelId !== undefined && config.modelId !== null && typeof config.modelId !== 'string')
+      ) {
+        throw new Error('节点 agentConfig 非法：acpServerType 必填，initNewWorktree 必须为布尔值');
+      }
+    }
+
     // 快照字段存在的节点可直接原子更新；旧实例节点先补齐快照再更新
     const patch: Record<string, unknown> = {};
     if (input.name !== undefined) patch['nodes.$[n].name'] = input.name;
@@ -435,16 +497,24 @@ class WorkflowInstanceService {
       });
       if (input.reworkSessionBehavior !== undefined) {
         patch['nodes.$[n].reworkSessionBehavior'] = normalized.reworkSessionBehavior;
+        // NEW_SESSION 时同步归零 compact（否则旧 true 会残留在快照里误导读取侧）
+        patch['nodes.$[n].reworkCompactOriginalContext'] = normalized.reworkCompactOriginalContext;
       }
       if (input.reworkCompactOriginalContext !== undefined) {
         patch['nodes.$[n].reworkCompactOriginalContext'] = normalized.reworkCompactOriginalContext;
       }
       if (input.resumeSessionBehavior !== undefined) {
         patch['nodes.$[n].resumeSessionBehavior'] = normalized.resumeSessionBehavior;
+        patch['nodes.$[n].resumeCompactOriginalContext'] = normalized.resumeCompactOriginalContext;
       }
       if (input.resumeCompactOriginalContext !== undefined) {
         patch['nodes.$[n].resumeCompactOriginalContext'] = normalized.resumeCompactOriginalContext;
       }
+    }
+
+    // 空 patch 防护：不发无意义的条件更新（也避免误判「已开始」）
+    if (Object.keys(patch).length === 0) {
+      throw new Error('没有可更新的字段');
     }
 
     // 若该节点是旧实例（无快照字段），先补齐快照（回查已配置工作流）
@@ -485,9 +555,8 @@ class WorkflowInstanceService {
     }
 
     const updatedNode = updated.nodes.find((n) => n.nodeId === nodeId)!;
-    // 使节点缓存失效
-    const redis = getRedisClient();
-    await redis.del(`workflow:instance:${instanceId}`);
+    // 使节点缓存失效（统一入口，避免各处裸 redis.del 口径漂移）
+    await invalidateWorkflowInstanceCache(instanceId);
     // 联动开关变化：重算 github-pr 指引提示词
     if (input.linkUpstreamPullRequest !== undefined) {
       await this.syncGithubPrPrompt(instanceId);
@@ -532,9 +601,23 @@ class WorkflowInstanceService {
     );
   }
 
-  /** 人工写入/覆盖追加提示词（系统键拒绝；同 key 覆盖） */
+  /** 人工写入/覆盖追加提示词（系统键拒绝；同 key 覆盖；数量上限保护） */
   async setAdditionalPrompt(userId: string, instanceId: string, key: string, value: string) {
     this.assertUserPromptKey(key);
+    const existing = await WorkflowInstance.findOne({
+      _id: instanceId,
+      ...actorFilter(userId),
+      deletedAt: null,
+    }).lean();
+    if (!existing) {
+      throw new Error('工作流实例不存在或无权限');
+    }
+    const prompts = normalizeAdditionalPrompts(
+      (existing as unknown as { additionalPrompts?: unknown }).additionalPrompts,
+    );
+    if (!prompts.has(key) && prompts.size >= USER_PROMPT_MAX_COUNT) {
+      throw new Error(`追加提示词数量已达上限（${USER_PROMPT_MAX_COUNT} 条）`);
+    }
     const updated = await WorkflowInstance.findOneAndUpdate(
       { _id: instanceId, ...actorFilter(userId), deletedAt: null },
       { $set: { [`additionalPrompts.${key}`]: value } },
@@ -619,10 +702,17 @@ class WorkflowInstanceService {
   }
 
   private assertUserPromptKey(key: string): void {
-    if (typeof key !== 'string' || !/^[a-z0-9][a-z0-9-]*$/i.test(key)) {
-      throw new Error('追加提示词 key 非法：仅允许字母、数字与连字符，且需以字母或数字开头');
+    if (
+      typeof key !== 'string' ||
+      key.length > USER_PROMPT_KEY_MAX_LENGTH ||
+      !/^[a-z0-9][a-z0-9-]*$/i.test(key)
+    ) {
+      throw new Error(
+        `追加提示词 key 非法：仅允许字母、数字与连字符，需以字母或数字开头且不超过 ${USER_PROMPT_KEY_MAX_LENGTH} 字符`,
+      );
     }
-    if ((SYSTEM_PROMPT_KEYS as readonly string[]).includes(key)) {
+    // 系统键大小写不敏感拦截（`GitHub-PR` 等变体同样不得人工写入）
+    if (SYSTEM_PROMPT_KEYS.some((systemKey) => systemKey.toLowerCase() === key.toLowerCase())) {
       throw new Error('系统保留的追加提示词 key，不允许人工修改');
     }
   }
@@ -644,7 +734,8 @@ class WorkflowInstanceService {
   }
 
   /** 人类节点完成：READY→RUNNING→DONE（已 RUNNING 时直接完成），input 作为产物写入黑板；
-   *  REWORK（被 AI 打回）时走 completeRework 重新提交：重置旧产物入垃圾桶、复工下游 REJECT 节点 */
+   *  REWORK（被 AI 打回）时走 completeRework 重新提交：重置旧产物入垃圾桶、复工下游 REJECT 节点
+   *  两步流转在同一实例锁内原子执行，避免中间被接续/删除/其他转移插入。 */
   async completeHumanNode(userId: string, instanceId: string, nodeId: string, input?: string | null) {
     const instance = await WorkflowInstance.findOne({ _id: instanceId, ...actorFilter(userId), deletedAt: null }).lean();
     if (!instance) {
@@ -657,23 +748,34 @@ class WorkflowInstanceService {
     if (node.type !== 'HUMAN') {
       throw new Error(`节点「${node.name}」不是人类节点，不能人工完成`);
     }
+    // 不可用实例（控制器离线/已删除）拒绝流转类操作：必须先接续到新控制器
+    const unavailableReason = await resolveInstanceUnavailableReason(instance, loadControllerStatus);
+    if (unavailableReason) {
+      throw new Error('工作流实例不可用（控制器离线或已删除），请先接续后再操作');
+    }
+
+    const artifacts = input ? [{ title: '输入', value: input }] : [];
     // REWORK：被下游打回后重新提交，走 completeRework（重置产物 + 复工下游）
     if (node.status === 'REWORK') {
-      return workflowEngine.transition(instanceId, nodeId, 'completeRework', {
-        artifacts: input ? [{ title: '输入', value: input }] : [],
-      });
+      const results = await workflowEngine.transitionSequence(instanceId, [
+        { nodeId, event: 'completeRework', payload: { artifacts } },
+      ]);
+      return results[results.length - 1];
     }
     // 下游人类节点在上游全部 DONE 时会被引擎自动激活为 RUNNING（「待人工处理」），
     // 此时无需补 start；READY 时才需要 start→complete 组合。其余非法状态由 complete 转移报错。
-    if (node.status === 'READY') {
-      await workflowEngine.transition(instanceId, nodeId, 'start', {});
-    }
-    return workflowEngine.transition(instanceId, nodeId, 'complete', {
-      artifacts: input ? [{ title: '输入', value: input }] : [],
-    });
+    const steps = node.status === 'READY'
+      ? [
+          { nodeId, event: 'start' as const, payload: {} },
+          { nodeId, event: 'complete' as const, payload: { artifacts } },
+        ]
+      : [{ nodeId, event: 'complete' as const, payload: { artifacts } }];
+    const results = await workflowEngine.transitionSequence(instanceId, steps);
+    return results[results.length - 1];
   }
 
-  /** 人类打回：READY 先补 start；RUNNING/REWORK→REJECT 并触发上游 REWORK（引擎校验） */
+  /** 人类打回：READY 先补 start；RUNNING/REWORK→REJECT 并触发上游 REWORK（引擎校验）。
+   *  首节点无上游时在改状态前拒绝，避免 READY 被误置 RUNNING 后锁死编辑。 */
   async rejectNode(userId: string, instanceId: string, nodeId: string, reason: string) {
     const instance = await WorkflowInstance.findOne({ _id: instanceId, ...actorFilter(userId), deletedAt: null }).lean();
     if (!instance) {
@@ -683,11 +785,24 @@ class WorkflowInstanceService {
     if (!node) {
       throw new Error(`工作流实例中不存在节点：${nodeId}`);
     }
-    // 与 completeHumanNode 的组合语义对称：READY（首节点或刚被激活）先 start 再 reject
-    if (node.status === 'READY') {
-      await workflowEngine.transition(instanceId, nodeId, 'start', {});
+    // 不可用实例（控制器离线/已删除）拒绝流转类操作：必须先接续到新控制器
+    const unavailableReason = await resolveInstanceUnavailableReason(instance, loadControllerStatus);
+    if (unavailableReason) {
+      throw new Error('工作流实例不可用（控制器离线或已删除），请先接续后再操作');
     }
-    return workflowEngine.transition(instanceId, nodeId, 'reject', { reason, fromNodeId: null });
+    if ((node.dependsOn ?? []).length === 0) {
+      throw new Error(`节点「${node.name}」是首节点，没有上游节点可打回`);
+    }
+
+    // 与 completeHumanNode 的组合语义对称：READY（刚被激活）先 start 再 reject
+    const steps = node.status === 'READY'
+      ? [
+          { nodeId, event: 'start' as const, payload: {} },
+          { nodeId, event: 'reject' as const, payload: { reason, fromNodeId: null } },
+        ]
+      : [{ nodeId, event: 'reject' as const, payload: { reason, fromNodeId: null } }];
+    const results = await workflowEngine.transitionSequence(instanceId, steps);
+    return results[results.length - 1];
   }
 
   /** 重启节点：RUNNING/REWORK/FAILED 会话失败或卡住时人工触发，关闭旧会话拉起全新会话（引擎校验） */
@@ -847,53 +962,64 @@ class WorkflowInstanceService {
    * 删除实例（软删除）：停止流程运转、删除流程下全部会话，实例数据保留（仅标记 deletedAt）。
    * 先标记 deletedAt 使引擎/orchestrator 兜底立即排除本实例，再逐个删除节点会话，避免竞态。
    * 如果实例有工作流 Worktree，一并清理；清理失败时标记 worktreeCleanupFailed 供后续孤儿回收。
+   *
+   * 全程持有实例转移锁：避免与进行中的 engine.transition 并发覆盖写/产生孤儿会话。
    */
   async deleteInstance(userId: string, id: string) {
-    const instance = await WorkflowInstance.findOne({ _id: id, ...actorFilter(userId), deletedAt: null }).lean();
-    if (!instance) {
-      throw new Error('工作流实例不存在或无权限');
-    }
-    await WorkflowInstance.updateOne({ _id: id }, { $set: { deletedAt: new Date() } });
-    // 删除即解除 PR 联动
-    await this.unregisterPrHandlers(id, 'DELETED');
-    // 删除流程下全部会话（停止 ACP 会话、清理 worktree 与消息记录）
-    const sessions = await Session.find({ workflowInstanceId: id }).select('_id').lean();
-    for (const session of sessions) {
-      try {
-        await sessionService.delete(session._id.toString(), userId, { skipAckWait: true });
-      } catch (err) {
-        logger.error(
-          { event: 'delete-instance-session-failed', instanceName: instance.name, sessionId: String(session._id), err },
-          'delete instance session failed',
-        );
+    return workflowEngine.withInstanceLock(id, async () => {
+      const instance = await WorkflowInstance.findOne({ _id: id, ...actorFilter(userId), deletedAt: null }).lean();
+      if (!instance) {
+        throw new Error('工作流实例不存在或无权限');
       }
-    }
-    // 清理工作流 Worktree（如果存在）
-    if (instance.workflowWorktreePath) {
-      try {
-        // 查询工作区路径作为 repoPath
-        const workspace = await ControllerWorkspace.findOne({ _id: instance.workspaceId }).lean();
-        if (workspace) {
-          await this.removeWorkflowWorktree(
-            instance.controllerId.toString(),
-            workspace.path,
-            instance.workflowWorktreePath,
-            instance.workflowWorktreeBranch ?? undefined,
+      await WorkflowInstance.updateOne({ _id: id }, { $set: { deletedAt: new Date() } });
+      // 删除即解除 PR 联动
+      await this.unregisterPrHandlers(id, 'DELETED');
+      // 删除流程下全部会话（停止 ACP 会话、清理 worktree 与消息记录）
+      const sessions = await Session.find({ workflowInstanceId: id }).select('_id').lean();
+      for (const session of sessions) {
+        try {
+          await sessionService.delete(session._id.toString(), userId, { skipAckWait: true });
+        } catch (err) {
+          logger.error(
+            { event: 'delete-instance-session-failed', instanceName: instance.name, sessionId: String(session._id), err },
+            'delete instance session failed',
           );
         }
-      } catch (err) {
-        logger.error(
-          { event: 'delete-instance-worktree-failed', instanceName: instance.name, err },
-          'delete instance worktree failed',
-        );
-        // 标记清理失败，便于后续孤儿 Worktree 回收
-        await WorkflowInstance.updateOne(
-          { _id: id },
-          { $set: { worktreeCleanupFailed: true } },
-        );
       }
-    }
-    return true;
+      // 清理工作流 Worktree（如果存在）
+      if (instance.workflowWorktreePath) {
+        try {
+          // 查询工作区路径作为 repoPath
+          const workspace = await ControllerWorkspace.findOne({ _id: instance.workspaceId }).lean();
+          if (!workspace) {
+            // 所属工作区已删除：无法推导 repoPath，记录并标记待回收（不静默丢弃）
+            logger.warn(
+              { event: 'delete-instance-workspace-missing', instanceName: instance.name, workspaceId: String(instance.workspaceId) },
+              'delete instance worktree skipped: controller workspace missing',
+            );
+            await WorkflowInstance.updateOne({ _id: id }, { $set: { worktreeCleanupFailed: true } });
+          } else {
+            await this.removeWorkflowWorktree(
+              instance.controllerId.toString(),
+              workspace.path,
+              instance.workflowWorktreePath,
+              instance.workflowWorktreeBranch ?? undefined,
+            );
+          }
+        } catch (err) {
+          logger.error(
+            { event: 'delete-instance-worktree-failed', instanceName: instance.name, err },
+            'delete instance worktree failed',
+          );
+          // 标记清理失败，便于后续孤儿 Worktree 回收
+          await WorkflowInstance.updateOne(
+            { _id: id },
+            { $set: { worktreeCleanupFailed: true } },
+          );
+        }
+      }
+      return true;
+    });
   }
 
   /** 清理工作流 Worktree（零行为抽取到 workflow-worktree.ts） */
@@ -908,3 +1034,21 @@ class WorkflowInstanceService {
 }
 
 export const workflowInstanceService = new WorkflowInstanceService();
+
+/** 追加提示词归一化：兼容 Mongoose Map / lean 普通对象 / null */
+function normalizeAdditionalPrompts(raw: unknown): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!raw) return result;
+  if (raw instanceof Map) {
+    for (const [key, value] of raw.entries()) {
+      if (typeof value === 'string') result.set(key, value);
+    }
+    return result;
+  }
+  if (typeof raw === 'object') {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'string') result.set(key, value);
+    }
+  }
+  return result;
+}

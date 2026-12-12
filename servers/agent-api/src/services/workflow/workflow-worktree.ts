@@ -1,8 +1,11 @@
 import { Controller } from '../../models/controller.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
+import { logger as rootLogger } from '../../observability/logger.js';
 import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir } from './worktree-utils.js';
 import type { ResolvedWorktreeCommitter } from '../commit-settings-service.js';
+
+const logger = rootLogger.child({ component: 'workflow-worktree' });
 
 /**
  * 工作流 Worktree 助手（自 `services/workflow/instance.ts` 零行为抽取）：
@@ -68,6 +71,13 @@ export async function createWorkflowWorktree(
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
+  // 超时：控制器可能稍后仍完成创建，触发异步 best-effort 清理，避免遗留孤儿 worktree/分支
+  void removeWorkflowWorktree(controllerId, workspace.path, wtPath, branch).catch((err: unknown) => {
+    logger.warn(
+      { event: 'workflow-worktree-timeout-cleanup-failed', controllerId, worktreePath: wtPath, branch, err },
+      'best-effort cleanup after worktree add timeout failed',
+    );
+  });
   throw new Error('创建工作流 Worktree 超时');
 }
 
