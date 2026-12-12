@@ -182,21 +182,27 @@ export const cloudWorkloadResolvers = {
       assertAdmin(context);
       // tenantId 不可得：入参与删除结果均不含租户归属。
       return runWithLogContext({ userId: context.currentAdmin!.id }, async () => {
-        const removed = await cloudWorkloadService.get(args.id);
-        const deleted = await cloudWorkloadService.delete(args.id);
-        if (deleted && removed?.workloadKind === 'HARNESS' && removed.harnessKey) {
-          logger.info(
-            {
-              component: 'harness-registry',
-              harnessKey: removed.harnessKey,
-              workloadId: removed.id,
-              entryPoint: 'adminDeleteCloudWorkload',
-            },
-            'harness workload deleted',
-          );
-          void notifyHarnessRegistryChanged(removed.harnessKey);
+        try {
+          const removed = await cloudWorkloadService.get(args.id);
+          const deleted = await cloudWorkloadService.delete(args.id);
+          if (deleted && removed?.workloadKind === 'HARNESS' && removed.harnessKey) {
+            logger.info(
+              {
+                component: 'harness-registry',
+                harnessKey: removed.harnessKey,
+                workloadId: removed.id,
+                entryPoint: 'adminDeleteCloudWorkload',
+              },
+              'harness workload deleted',
+            );
+            void notifyHarnessRegistryChanged(removed.harnessKey);
+          }
+          return deleted;
+        } catch (err) {
+          if (err instanceof GraphQLError) throw err;
+          logAdminValidationRejection('adminDeleteCloudWorkload', err, undefined);
+          throw new GraphQLError((err as Error).message);
         }
-        return deleted;
       });
     },
   },

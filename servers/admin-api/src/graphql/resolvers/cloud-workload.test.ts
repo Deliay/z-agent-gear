@@ -213,6 +213,20 @@ describe('cloudWorkloadResolvers', () => {
       (cloudWorkloadService.delete as any).mockResolvedValue(true);
       await expect(Mutation.adminDeleteCloudWorkload({}, { id: 'w1' }, good)).resolves.toBe(true);
     });
+
+    it('adminDeleteCloudWorkload surfaces preset protection as GraphQLError', async () => {
+      (cloudWorkloadService.get as any).mockResolvedValue({
+        id: 'w1',
+        workloadKind: 'HARNESS',
+        harnessKey: 'kimi_code',
+      });
+      (cloudWorkloadService.delete as any).mockRejectedValue(
+        new Error('preset workload cannot be deleted'),
+      );
+      await expect(Mutation.adminDeleteCloudWorkload({}, { id: 'w1' }, good)).rejects.toThrow(
+        'preset workload cannot be deleted',
+      );
+    });
   });
 
   describe('adminCloudContainerWorkloadLogs (T-W8)', () => {
