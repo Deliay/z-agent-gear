@@ -73,10 +73,89 @@ describe('workflow schema 会话行为双写守卫', () => {
 });
 
 /**
- * T-WFSCHEMA1：接续 Mode/Model 契约双写守卫。
- * `NodeHarnessMappingInput` 在两份 SDL 中都必须含可选 `modeId: String` / `modelId: String`，
- * 且 `ContinueWorkflowInstanceInput.harnessMappings` 类型保持 `[NodeHarnessMappingInput!]!`。
+ * T-WCLP-SCHEMA1：节点 Token + 列表连接契约双写守卫。
+ * `WorkflowNode.tokenUsage: Int`、`WorkflowInstanceConnection` 三字段与
+ * `workflowInstances(first: Int = 20, after: String)` 在两份 SDL 中必须一致。
  */
+describe('WorkflowNode.tokenUsage 与 workflowInstances 连接双写守卫（T-WCLP-SCHEMA1）', () => {
+  function objectFields(source: string, name: string) {
+    const doc = parse(source);
+    const definition = doc.definitions.find(
+      (item) =>
+        (item.kind === 'ObjectTypeDefinition' || item.kind === 'ObjectTypeExtension') &&
+        item.name.value === name,
+    );
+    if (!definition || (definition.kind !== 'ObjectTypeDefinition' && definition.kind !== 'ObjectTypeExtension')) {
+      throw new Error(`${name} missing`);
+    }
+    return new Map(definition.fields?.map((field) => [field.name.value, field]));
+  }
+
+  it('两份 SDL 均可解析', () => {
+    expect(() => parse(CONTRACT)).not.toThrow();
+    expect(() => parse(workflowTypeDefs)).not.toThrow();
+  });
+
+  it('WorkflowNode.tokenUsage 在两份 schema 均为可选 Int', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const node = objectFields(source, 'WorkflowNode');
+      const tokenUsage = node.get('tokenUsage');
+      expect(tokenUsage, 'WorkflowNode.tokenUsage 应存在').toBeDefined();
+      expect(tokenUsage!.type.kind).toBe('NamedType');
+      if (tokenUsage!.type.kind === 'NamedType') {
+        expect(tokenUsage!.type.name.value).toBe('Int');
+      }
+    }
+  });
+
+  it('WorkflowInstanceConnection 三字段双写一致', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const connection = objectFields(source, 'WorkflowInstanceConnection');
+      expect([...connection.keys()]).toEqual(['items', 'nextCursor', 'hasNextPage']);
+      expect(connection.get('items')!.type).toMatchObject({
+        kind: 'NonNullType',
+        type: { kind: 'ListType' },
+      });
+      expect(connection.get('nextCursor')!.type).toMatchObject({
+        kind: 'NamedType',
+        name: { value: 'String' },
+      });
+      expect(connection.get('hasNextPage')!.type).toMatchObject({
+        kind: 'NonNullType',
+        type: { kind: 'NamedType', name: { value: 'Boolean' } },
+      });
+    }
+  });
+
+  it('workflowInstances 参数含 first 默认 20 / after，返回 WorkflowInstanceConnection!', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      const query = objectFields(source, 'Query');
+      const field = query.get('workflowInstances');
+      expect(field, 'workflowInstances 应存在').toBeDefined();
+      const args = new Map(field!.arguments?.map((arg) => [arg.name.value, arg]));
+      expect([...args.keys()]).toEqual(['workspaceId', 'controllerId', 'archived', 'first', 'after']);
+      const first = args.get('first')!;
+      expect(first.type).toMatchObject({ kind: 'NamedType', name: { value: 'Int' } });
+      expect(first.defaultValue).toMatchObject({ kind: 'IntValue', value: '20' });
+      expect(args.get('after')!.type).toMatchObject({
+        kind: 'NamedType',
+        name: { value: 'String' },
+      });
+      expect(field!.type).toMatchObject({
+        kind: 'NonNullType',
+        type: { kind: 'NamedType', name: { value: 'WorkflowInstanceConnection' } },
+      });
+    }
+  });
+
+  it('不存在 first: Int! 或数组返回残留', () => {
+    for (const source of [CONTRACT, workflowTypeDefs]) {
+      expect(source).not.toMatch(/workflowInstances\([^)]*first:\s*Int!/s);
+      expect(source).not.toMatch(/workflowInstances\([^)]*\):\s*\[WorkflowInstance/);
+    }
+  });
+});
+
 describe('NodeHarnessMappingInput 接续 Mode/Model 双写守卫', () => {
   function blockOf(source: string, name: string): string {
     const match = source.match(new RegExp(`input ${name} \\{([\\s\\S]*?)\\n\\s*\\}`, 'm'));

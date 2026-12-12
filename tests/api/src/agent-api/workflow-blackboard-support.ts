@@ -128,9 +128,13 @@ export const BLACKBOARD_INSTANCE_QUERY = `
 export const BLACKBOARD_INSTANCES_QUERY = `
   query WorkflowInstancesBlackboard($workspaceId: ID!) {
     workflowInstances(workspaceId: $workspaceId) {
-      id
-      blackboard { key value updatedAt }
-      blackboardTrash { key value updatedAt }
+      items {
+        id
+        blackboard { key value updatedAt }
+        blackboardTrash { key value updatedAt }
+      }
+      nextCursor
+      hasNextPage
     }
   }
 `;

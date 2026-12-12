@@ -109,7 +109,7 @@ const WORKFLOW_INSTANCE_QUERY = `
 `;
 
 const WORKFLOW_INSTANCES_QUERY = `
-  query { workflowInstances { id controllerId unavailableReason } }
+  query { workflowInstances { items { id controllerId unavailableReason } nextCursor hasNextPage } }
 `;
 
 const HOME_OVERVIEW_QUERY = `
@@ -474,7 +474,7 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
       const body = await res.json();
       expect(body.errors).toBeUndefined();
       const rows =
-        body.data.workflowInstances ??
+        body.data.workflowInstances?.items ??
         body.data.homeOverview.workflowInstances ??
         [];
       expect(rows.find((row: { id: string }) => row.id === instance.id)?.unavailableReason).toBe(
