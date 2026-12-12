@@ -828,9 +828,11 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
   let otherToken = '';
   let source: FakeController;
   let target: FakeController;
+  let foreign: FakeController;
   let sourceWorkspace = '';
   let targetWorkspace = '';
   let targetNoGitWorkspace = '';
+  let foreignWorkspace = '';
 
   const originalAgentConfig: AgentConfigFixture = {
     acpServerType: 'opencode',
@@ -863,15 +865,21 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
     expect(await refreshCapabilities(token, source.controllerId)).toContain('opencode');
     expect(await refreshCapabilities(token, target.controllerId)).toContain('opencode');
 
+    // 跨租户隔离夹具：他人名下的控制器 + 工作区，用于验证接续目标不可越权
+    foreign = await registerFakeController(otherToken, 'mm-foreign');
+    expect(await refreshCapabilities(otherToken, foreign.controllerId)).toContain('opencode');
+
     sourceWorkspace = await createWorkspace(token, source.controllerId);
     targetWorkspace = await createWorkspace(token, target.controllerId);
     targetNoGitWorkspace = await createWorkspace(token, target.controllerId);
+    foreignWorkspace = await createWorkspace(otherToken, foreign.controllerId);
     await setWorkspaceDefaultBranch(targetWorkspace, 'main');
   }, 120_000);
 
   afterAll(async () => {
     source?.client.disconnect();
     target?.client.disconnect();
+    foreign?.client.disconnect();
     await mongoose.disconnect().catch(() => undefined);
   });
 
@@ -1208,6 +1216,12 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
     expect(continued.workflowWorktreePath).toBeTruthy();
     expect(target.worktrees.length).toBe(worktreesBefore + 1);
     expect(continued.continuationHistory).toHaveLength(1);
+    expect(continued.continuationHistory[0]).toMatchObject({
+      fromControllerId: source.controllerId,
+      fromWorkspaceId: sourceWorkspace,
+      toControllerId: target.controllerId,
+      toWorkspaceId: targetWorkspace,
+    });
 
     const after = await rawInstance(instance.id);
     const afterAi1 = after!.nodes.find((node: { nodeId: string }) => node.nodeId === ai1.id);
@@ -1234,6 +1248,9 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
     });
     const ai = aiNodeOf(instance);
     const human = instance.nodes.find((node) => node.type === 'HUMAN')!;
+    const beforeInstance = await rawInstance(instance.id);
+    const beforeOther = await rawInstance(otherInstance.id);
+    const worktreesBefore = target.worktrees.length;
 
     // ⑥ 当前可用实例
     const availableRes = await continueWorkflow(token, instance.id, {
@@ -1243,6 +1260,18 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
       harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
     });
     expect(errorMessage(await availableRes.json())).toBe('工作流实例当前可用，无需接续');
+
+    // 未认证：拒绝且不触达实例（鉴权前置）
+    const anonymousRes = await gqlRequest(CONTINUE_WORKFLOW_INSTANCE, {
+      id: instance.id,
+      input: {
+        controllerId: target.controllerId,
+        workspaceId: targetWorkspace,
+        createWorkflowWorktree: false,
+        harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
+      },
+    });
+    expect(errorMessage(await anonymousRes.json())).toBe('Not authenticated');
 
     // ④ 他人实例
     const foreignRes = await continueWorkflow(otherToken, instance.id, {
@@ -1254,6 +1283,15 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
     expect(errorMessage(await foreignRes.json())).toBe('工作流实例不存在或无权限');
 
     await offlineSource();
+
+    // ⑧ 跨租户目标控制器：他人控制器不可作为接续目标
+    const foreignControllerRes = await continueWorkflow(token, instance.id, {
+      controllerId: foreign.controllerId,
+      workspaceId: foreignWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2' }],
+    });
+    expect(errorMessage(await foreignControllerRes.json())).toBe('控制器不存在或不属于当前用户');
 
     // ① 缺节点
     const missingRes = await continueWorkflow(token, instance.id, {
@@ -1309,16 +1347,26 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-
       '该工作区不是 Git 仓库（未设置默认分支），无法创建 Worktree',
     );
 
-    // 全部拒绝均为零写入
-    const raw = await rawInstance(otherInstance.id);
-    expect(String(raw!.controllerId)).toBe(source.controllerId);
-    expect(String(raw!.workspaceId)).toBe(sourceWorkspace);
-    const rawAi = raw!.nodes.find((node: { nodeId: string }) => node.nodeId === aiNodeOf(otherInstance).id);
-    expect(rawAi.agentConfig).toEqual({
+    // 全部拒绝均为零写入：主实例（可用/未认证/跨租户/缺节点/非 AI/能力/已完成）与
+    // 无 Git 变体实例（controller/workspace/nodes）逐字段与调用前一致，且未创建任何 Worktree
+    const afterInstance = await rawInstance(instance.id);
+    expect(String(afterInstance!.controllerId)).toBe(String(beforeInstance!.controllerId));
+    expect(String(afterInstance!.workspaceId)).toBe(String(beforeInstance!.workspaceId));
+    expect(afterInstance!.nodes).toEqual(beforeInstance!.nodes);
+    expect(afterInstance!.continuationHistory ?? []).toHaveLength(0);
+
+    const afterOther = await rawInstance(otherInstance.id);
+    expect(String(afterOther!.controllerId)).toBe(String(beforeOther!.controllerId));
+    expect(String(afterOther!.workspaceId)).toBe(String(beforeOther!.workspaceId));
+    expect(afterOther!.nodes).toEqual(beforeOther!.nodes);
+
+    const afterAi = afterOther!.nodes.find((node: { nodeId: string }) => node.nodeId === aiNodeOf(otherInstance).id);
+    expect(afterAi.agentConfig).toEqual({
       acpServerType: 'opencode',
       modeId: 'm1',
       modelId: 'x1',
       initNewWorktree: true,
     });
+    expect(target.worktrees.length).toBe(worktreesBefore);
   }, 180_000);
 });
