@@ -16,7 +16,8 @@ const sessionSchema = new mongoose.Schema({
   tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
   controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', required: true, index: true },
   controllerName: { type: String, required: true },
-  acpServerType: { type: String, enum: ['opencode', 'github_copilot', 'claude_code', 'gemini_cli', 'codex', 'mimo_code', 'kimi_code', 'deepseek_harness'], required: true },
+  // Harness key（小写 slug，= ACP server type）；自定义 Harness 无法穷举，去枚举 + 格式约束
+  acpServerType: { type: String, required: true, match: /^[a-z][a-z0-9_-]{0,31}$/ },
   status: { type: String, enum: ['creating', 'connecting', 'idling', 'running', 'disconnected', 'ended'], default: 'creating' },
   // 会话内单调状态迁移序号：仅 controller-api 在发布 session:status 前 `$inc` 分配，
   // agent-api 只读镜像。用于跨副本稳定拼装 `session:<id>:<status>:<statusSeq>` 幂等键。

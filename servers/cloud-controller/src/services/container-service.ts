@@ -145,8 +145,16 @@ export interface StartHarnessOptions {
   hostId?: string | null;
   /** 云电脑用户命名。 */
   hostName?: string | null;
-  /** harness 类型列表（本期仅 `opencode`）。 */
+  /** harness 类型列表（harnessKey，小写 slug）。 */
   harnessTypes?: string[];
+  /** Harness 运行规格（引导快照；不持久化；旧调用方缺省不注入）。 */
+  harnessSpecs?: Array<{
+    key: string;
+    displayName: string;
+    command: string;
+    args: string[];
+    probeCommand: string | null;
+  }> | null;
   /** 云电脑 controllerId（Job env `ZAG_CONTROLLER_ID`）。 */
   controllerId?: string | null;
   /** 标准连接使用的 ControllerKey ID。 */
@@ -564,6 +572,10 @@ export class ContainerService {
     if (options.hostName) env.ZAG_HOST_NAME = options.hostName;
     if (options.harnessTypes && options.harnessTypes.length > 0) {
       env.ZAG_HARNESS_TYPES = options.harnessTypes.join(',');
+    }
+    if (options.harnessSpecs && options.harnessSpecs.length > 0) {
+      // 引导快照：权威来源仍为 register/补装/刷新触发的 harness:specs 事件
+      env.ZAG_HARNESS_SPECS = JSON.stringify(options.harnessSpecs);
     }
     if (secrets?.defaultWorkspace) env.ZAG_DEFAULT_WORKSPACE = secrets.defaultWorkspace;
     env.ZAG_USER_TYPE = 'front_user';

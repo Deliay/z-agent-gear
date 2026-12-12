@@ -1,5 +1,16 @@
+import mongoose from 'mongoose';
 import { CloudWorkload } from '../models/cloud-workload.js';
 import { findStoredWorkloadLogs } from '../models/cloud-workload-log.js';
+import { Tenant } from '../models/tenant.js';
+import {
+  HARNESS_KEY_PATTERN,
+  RESERVED_HARNESS_KEYS,
+  isBuiltinHarnessKey,
+} from '../models/harness-config.js';
+import { validateCompactCommand, harnessConfigService } from './harness-config.js';
+import { logger as rootLogger } from '../observability/logger.js';
+
+const logger = rootLogger.child({ component: 'workload-visibility' });
 
 /** 契约 `CloudWorkloadParamField` 的服务端形态（枚举已大写，与 GraphQL 契约一致） */
 export interface CloudWorkloadParamFieldDTO {
@@ -21,8 +32,19 @@ export interface CloudWorkloadDTO {
   isPreset: boolean;
   /** STANDARD / HARNESS；历史数据缺省 STANDARD */
   workloadKind: string;
-  /** harness 负载类型（如 opencode）；standard 为 null */
+  /** 历史 harness 类型列（deprecated；standard 为 null） */
   harnessType: string | null;
+  /** Harness 标识（小写 slug）；standard 为 null */
+  harnessKey: string | null;
+  /** 展示名称；缺省回退 name */
+  displayName: string;
+  /** ACP 启动命令与参数（仅 HARNESS） */
+  acpCommand: string | null;
+  acpArgs: string[];
+  probeCommand: string | null;
+  /** PUBLIC / HIDDEN */
+  visibility: string;
+  visibleTenantIds: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -64,6 +86,15 @@ export interface CreateCloudWorkloadInput {
   postScript?: string | null;
   paramSchema?: CloudWorkloadParamFieldInput[] | null;
   dependsOnWorkloadIds?: string[] | null;
+  workloadKind?: string | null;
+  harnessKey?: string | null;
+  displayName?: string | null;
+  acpCommand?: string | null;
+  acpArgs?: string[] | null;
+  probeCommand?: string | null;
+  compactCommand?: string | null;
+  visibility?: string | null;
+  visibleTenantIds?: string[] | null;
 }
 
 export interface UpdateCloudWorkloadInput {
@@ -72,6 +103,17 @@ export interface UpdateCloudWorkloadInput {
   postScript?: string | null;
   paramSchema?: CloudWorkloadParamFieldInput[] | null;
   dependsOnWorkloadIds?: string[] | null;
+  /** 不可变字段（GraphQL 不暴露；服务层防御性校验） */
+  workloadKind?: string | null;
+  harnessKey?: string | null;
+  displayName?: string | null;
+  acpCommand?: string | null;
+  acpArgs?: string[] | null;
+  probeCommand?: string | null;
+  /** 服务层防御性字段（GraphQL 不暴露；更新走 Harness 配置页） */
+  compactCommand?: string | null;
+  visibility?: string | null;
+  visibleTenantIds?: string[] | null;
 }
 
 /** 名称 trim 后上限（裁决 12） */
@@ -92,6 +134,16 @@ export const WORKLOAD_PARAM_OPTION_MAX_LENGTH = 100;
 export const WORKLOAD_PARAM_TEXT_MAX_LENGTH = 1024;
 /** 依赖数量上限（裁决 6/9） */
 export const WORKLOAD_MAX_DEPENDENCIES = 5;
+/** ACP 参数上限与单项长度上限 */
+export const ACP_ARGS_MAX = 20;
+export const ACP_ARG_MAX_LENGTH = 128;
+/** ACP 启动命令 / 探测命令长度上限 */
+export const ACP_COMMAND_MAX_LENGTH = 256;
+export const PROBE_COMMAND_MAX_LENGTH = 512;
+/** 展示名称长度上限 */
+export const DISPLAY_NAME_MAX_LENGTH = 64;
+/** 可见租户名单上限 */
+export const MAX_VISIBLE_TENANTS = 200;
 
 /** 内部小写阶段 → GraphQL 大写枚举 */
 const PHASE_TO_GQL: Record<string, string> = { init: 'INIT', post: 'POST' };
@@ -292,6 +344,156 @@ function normalizeParamsObject(value: unknown): Record<string, unknown> {
   return {};
 }
 
+/** 可选字符串：undefined/null/空白 → null；否则 trim 保留。 */
+function optionalString(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  return text.length > 0 ? text : null;
+}
+
+/** 工作负载类型归一：STANDARD / HARNESS（拒绝其他值）。 */
+function normalizeWorkloadKind(raw: unknown): 'standard' | 'harness' {
+  if (raw === undefined || raw === null) return 'standard';
+  const value = String(raw).toLowerCase();
+  if (value === 'standard' || value === 'harness') return value;
+  throw new Error('invalid workload kind');
+}
+
+/** 展示名称：trim 后 1~64；空 → null。 */
+function normalizeDisplayName(raw: unknown): string | null {
+  const value = optionalString(raw);
+  if (value === null) return null;
+  if (value.length > DISPLAY_NAME_MAX_LENGTH) {
+    throw new Error(`displayName must be at most ${DISPLAY_NAME_MAX_LENGTH} characters`);
+  }
+  return value;
+}
+
+/** ACP 参数：≤20 项、单项 trim 非空且 ≤128；非数组报错。 */
+function normalizeAcpArgs(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error('invalid acp args');
+  if (raw.length > ACP_ARGS_MAX) throw new Error('invalid acp args');
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') throw new Error('invalid acp args');
+    const value = item.trim();
+    if (!value || value.length > ACP_ARG_MAX_LENGTH) throw new Error('invalid acp args');
+    result.push(value);
+  }
+  return result;
+}
+
+/** ACP 启动命令：harness 必填、≤256。 */
+function assertAcpCommand(raw: unknown): string {
+  const value = optionalString(raw);
+  if (!value) throw new Error('acp command is required');
+  if (value.length > ACP_COMMAND_MAX_LENGTH) throw new Error('invalid acp command');
+  return value;
+}
+
+/** 探测命令：可空、≤512。 */
+function normalizeProbeCommand(raw: unknown): string | null {
+  const value = optionalString(raw);
+  if (value !== null && value.length > PROBE_COMMAND_MAX_LENGTH) {
+    throw new Error('invalid probe command');
+  }
+  return value;
+}
+
+/** 可见性归一：PUBLIC / HIDDEN → public / hidden（缺省 public）。 */
+function normalizeVisibility(raw: unknown, fallback: 'public' | 'hidden'): 'public' | 'hidden' {
+  if (raw === undefined || raw === null) return fallback;
+  const value = String(raw).toLowerCase();
+  if (value === 'public' || value === 'hidden') return value;
+  throw new Error('invalid visibility');
+}
+
+/**
+ * 可见租户名单校验（D11）：去重保序；上限 200；ObjectId 合法；仅校验租户存在性
+ * （不校验停用状态）。`visibility=public` 时强制归一为空数组。
+ */
+async function normalizeVisibleTenantIds(
+  raw: unknown,
+  visibility: 'public' | 'hidden',
+): Promise<string[]> {
+  if (visibility === 'public') return [];
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new Error('invalid tenant in visible tenants');
+  const ids: string[] = [];
+  for (const item of raw) {
+    if (item === undefined || item === null) continue;
+    const id = String(item).trim();
+    if (!id) continue;
+    if (!mongoose.isValidObjectId(id)) throw new Error('invalid tenant in visible tenants');
+    if (!ids.includes(id)) ids.push(id);
+  }
+  if (ids.length > MAX_VISIBLE_TENANTS) throw new Error('too many visible tenants');
+  if (ids.length === 0) return [];
+  const found = await Tenant.find({ _id: { $in: ids } }).select('_id').lean();
+  const foundIds = new Set((found as Array<{ _id: unknown }>).map((row) => String(row._id)));
+  if (ids.some((id) => !foundIds.has(id))) {
+    throw new Error('invalid tenant in visible tenants');
+  }
+  return ids;
+}
+
+/** Harness key 校验：格式 → 保留字；返回 key。 */
+function assertHarnessKey(raw: unknown): string {
+  const key = optionalString(raw);
+  if (!key || !HARNESS_KEY_PATTERN.test(key)) throw new Error('invalid harness key');
+  if (RESERVED_HARNESS_KEYS.includes(key)) throw new Error('harness key is reserved');
+  return key;
+}
+
+/**
+ * 内置 Harness 保护（D17）：允许改 `name/displayName/脚本/参数/依赖/可见性/压缩指令`；
+ * 禁止修改 `workloadKind/harnessKey/acpCommand/acpArgs/probeCommand`，禁止删除。
+ */
+function assertPresetHarnessCommandImmutable(
+  isPreset: boolean,
+  current: Record<string, unknown>,
+  next: { acpCommand?: string | null; acpArgs?: string[] | null; probeCommand?: string | null },
+): void {
+  if (!isPreset) return;
+  const currentArgs = Array.isArray(current.acpArgs) ? (current.acpArgs as unknown[]).map(String) : [];
+  if (next.acpCommand !== undefined && next.acpCommand !== null) {
+    const currentCommand = optionalString(current.acpCommand) ?? '';
+    if (next.acpCommand !== currentCommand) throw new Error('preset harness command is immutable');
+  }
+  if (next.acpArgs !== undefined && next.acpArgs !== null) {
+    if (JSON.stringify(next.acpArgs) !== JSON.stringify(currentArgs)) {
+      throw new Error('preset harness command is immutable');
+    }
+  }
+  if (next.probeCommand !== undefined) {
+    const currentProbe = optionalString(current.probeCommand);
+    if ((next.probeCommand ?? null) !== currentProbe) {
+      throw new Error('preset harness command is immutable');
+    }
+  }
+}
+
+/** 标准负载不得携带 Harness 专属配置。 */
+function assertStandardHasNoHarnessConfig(input: CreateCloudWorkloadInput | UpdateCloudWorkloadInput): void {
+  const hasHarnessField =
+    optionalString(input.harnessKey) !== null ||
+    optionalString(input.displayName) !== null ||
+    optionalString(input.acpCommand) !== null ||
+    optionalString(input.probeCommand) !== null ||
+    (Array.isArray(input.acpArgs) && input.acpArgs.length > 0) ||
+    optionalString(input.compactCommand) !== null;
+  if (hasHarnessField) {
+    throw new Error('harness config is only allowed for harness workload');
+  }
+}
+
+/** 读取已落库可见租户名单（不做存在性校验，保留历史名单）。 */
+function normalizeVisibilityListFromDoc(raw: unknown): string[] {
+  return Array.isArray(raw) ? (raw as unknown[]).map(String).filter(Boolean) : [];
+}
+
+
 /**
  * 校验依赖（裁决 6）：≤5、存在、非自身、数组内去重；更新时 DFS 检测依赖环并返回环路径。
  * 返回去重后的依赖 ID 列表（保持首次出现顺序）。
@@ -403,6 +605,7 @@ export class CloudWorkloadService {
   }
 
   async create(input: CreateCloudWorkloadInput): Promise<CloudWorkloadDTO> {
+    const kind = normalizeWorkloadKind(input.workloadKind);
     const name = (input.name ?? '').trim();
     assertName(name);
     const initScript = normalizeScript(input.initScript);
@@ -415,6 +618,32 @@ export class CloudWorkloadService {
       null,
     );
 
+    let harnessKey: string | null = null;
+    let displayName: string | null = null;
+    let acpCommand: string | null = null;
+    let acpArgs: string[] = [];
+    let probeCommand: string | null = null;
+    let compactCommand: string | null = null;
+
+    if (kind === 'standard') {
+      assertStandardHasNoHarnessConfig(input);
+    } else {
+      harnessKey = assertHarnessKey(input.harnessKey);
+      const conflict = await CloudWorkload.findOne({ harnessKey }).select('_id').lean();
+      if (conflict) throw new Error('harness key already exists');
+      displayName = normalizeDisplayName(input.displayName);
+      acpCommand = assertAcpCommand(input.acpCommand);
+      acpArgs = normalizeAcpArgs(input.acpArgs);
+      probeCommand = normalizeProbeCommand(input.probeCommand);
+      compactCommand =
+        input.compactCommand === undefined || input.compactCommand === null
+          ? null
+          : validateCompactCommand(input.compactCommand);
+    }
+
+    const visibility = normalizeVisibility(input.visibility, 'public');
+    const visibleTenantIds = await normalizeVisibleTenantIds(input.visibleTenantIds, visibility);
+
     // 重名由 E11000 唯一索引错误抛出，resolver 统一映射
     const doc = await CloudWorkload.create({
       name,
@@ -422,8 +651,29 @@ export class CloudWorkloadService {
       postScript,
       paramSchema,
       dependsOnWorkloadIds,
+      workloadKind: kind,
+      harnessType: kind === 'harness' && isBuiltinHarnessKey(harnessKey ?? '') ? harnessKey : null,
+      harnessKey,
+      displayName,
+      acpCommand,
+      acpArgs,
+      probeCommand,
+      visibility,
+      visibleTenantIds,
     });
-    return this.mapWorkload(doc.toObject());
+
+    if (compactCommand) {
+      // 新建时可选种子压缩指令；失败不翻转创建（读取侧回退 /compact）
+      await harnessConfigService
+        .upsertConfig(harnessKey as string, compactCommand)
+        .catch((err) => {
+          logger.warn(
+            { event: 'seed-compact-command-failed', harnessKey, err },
+            'seed harness compact command failed',
+          );
+        });
+    }
+    return this.mapWorkload(doc.toObject() as unknown as Record<string, unknown>);
   }
 
   async update(id: string, input: UpdateCloudWorkloadInput): Promise<CloudWorkloadDTO | null> {
@@ -431,6 +681,32 @@ export class CloudWorkloadService {
     const existing = await CloudWorkload.findById(id).lean();
     if (!existing) return null;
     const current = existing as unknown as Record<string, unknown>;
+
+    const currentKind: 'standard' | 'harness' =
+      String(current.workloadKind ?? 'standard').toLowerCase() === 'harness'
+        ? 'harness'
+        : 'standard';
+    const currentKey = optionalString(current.harnessKey);
+    if (
+      input.workloadKind !== undefined &&
+      input.workloadKind !== null &&
+      normalizeWorkloadKind(input.workloadKind) !== currentKind
+    ) {
+      throw new Error('workload kind is immutable');
+    }
+    if (
+      input.harnessKey !== undefined &&
+      input.harnessKey !== null &&
+      optionalString(input.harnessKey) !== currentKey
+    ) {
+      throw new Error('harness key is immutable');
+    }
+
+    if (currentKind === 'standard') {
+      assertStandardHasNoHarnessConfig(input);
+    } else {
+      assertPresetHarnessCommandImmutable(Boolean(current.isPreset), current, input);
+    }
 
     const name = input.name === undefined ? (current.name as string) : (input.name ?? '').trim();
     assertName(name);
@@ -455,9 +731,51 @@ export class CloudWorkloadService {
             : [])
         : await validateDependencies((input.dependsOnWorkloadIds ?? []).map(String), id);
 
+    const displayName =
+      input.displayName === undefined
+        ? optionalString(current.displayName)
+        : normalizeDisplayName(input.displayName);
+    const acpCommand =
+      currentKind === 'harness'
+        ? input.acpCommand === undefined
+          ? optionalString(current.acpCommand)
+          : assertAcpCommand(input.acpCommand)
+        : null;
+    const acpArgs =
+      currentKind === 'harness'
+        ? input.acpArgs === undefined
+          ? (Array.isArray(current.acpArgs) ? (current.acpArgs as unknown[]).map(String) : [])
+          : normalizeAcpArgs(input.acpArgs)
+        : [];
+    const probeCommand =
+      currentKind === 'harness'
+        ? input.probeCommand === undefined
+          ? optionalString(current.probeCommand)
+          : normalizeProbeCommand(input.probeCommand)
+        : null;
+
+    const currentVisibility = normalizeVisibility(current.visibility, 'public');
+    const visibility = normalizeVisibility(input.visibility, currentVisibility);
+    const visibleTenantIds =
+      input.visibleTenantIds === undefined && visibility === currentVisibility
+        ? normalizeVisibilityListFromDoc(current.visibleTenantIds)
+        : await normalizeVisibleTenantIds(input.visibleTenantIds, visibility);
+
     const doc = await CloudWorkload.findByIdAndUpdate(
       id,
-      { name, initScript, postScript, paramSchema, dependsOnWorkloadIds },
+      {
+        name,
+        initScript,
+        postScript,
+        paramSchema,
+        dependsOnWorkloadIds,
+        displayName,
+        acpCommand,
+        acpArgs,
+        probeCommand,
+        visibility,
+        visibleTenantIds,
+      },
       { returnDocument: 'after', lean: true },
     );
     if (!doc) return null;
@@ -465,8 +783,42 @@ export class CloudWorkloadService {
   }
 
   async delete(id: string): Promise<boolean> {
+    const existing = (await CloudWorkload.findById(id).lean()) as
+      | Record<string, unknown>
+      | null;
+    if (!existing) return false;
+    if (existing.isPreset === true) throw new Error('preset workload cannot be deleted');
+    const harnessKey = optionalString(existing.harnessKey);
+    if (harnessKey) {
+      // D20：先删配置行（幂等）再删工作负载，避免配置悬挂
+      await harnessConfigService.deleteConfig(harnessKey).catch((err) => {
+        logger.warn(
+          { event: 'delete-harness-config-failed', harnessKey, err },
+          'delete harness config failed',
+        );
+      });
+    }
     const result = await CloudWorkload.deleteOne({ _id: id });
     return result.deletedCount > 0;
+  }
+
+  /** 按 harnessKey 查找 Harness 工作负载（供刷新与配置服务使用）。 */
+  async findHarnessByKey(harnessKey: string): Promise<CloudWorkloadDTO | null> {
+    const doc = await CloudWorkload.findOne({ harnessKey }).lean();
+    return doc ? this.mapWorkload(doc as unknown as Record<string, unknown>) : null;
+  }
+
+  /** 当前全部 Harness key（去重保序）。 */
+  async listHarnessKeys(): Promise<string[]> {
+    const docs = await CloudWorkload.find({
+      workloadKind: 'harness',
+      harnessKey: { $type: 'string' },
+    })
+      .select('harnessKey')
+      .lean();
+    return (docs as Array<{ harnessKey?: string | null }>)
+      .map((doc) => doc.harnessKey ?? '')
+      .filter(Boolean);
   }
 
   /** 降级直读 Mongo（控制面不可达时）：返回契约形态的执行记录 */
@@ -491,6 +843,29 @@ export class CloudWorkloadService {
         typeof doc.harnessType === 'string' && doc.harnessType.trim().length > 0
           ? doc.harnessType
           : null,
+      harnessKey:
+        typeof doc.harnessKey === 'string' && doc.harnessKey.trim().length > 0
+          ? doc.harnessKey
+          : null,
+      displayName:
+        typeof doc.displayName === 'string' && doc.displayName.trim().length > 0
+          ? doc.displayName
+          : (doc.name as string),
+      acpCommand:
+        typeof doc.acpCommand === 'string' && doc.acpCommand.trim().length > 0
+          ? doc.acpCommand
+          : null,
+      acpArgs: Array.isArray(doc.acpArgs)
+        ? (doc.acpArgs as unknown[]).map(String).filter(Boolean)
+        : [],
+      probeCommand:
+        typeof doc.probeCommand === 'string' && doc.probeCommand.trim().length > 0
+          ? doc.probeCommand
+          : null,
+      visibility: doc.visibility === 'hidden' ? 'HIDDEN' : 'PUBLIC',
+      visibleTenantIds: Array.isArray(doc.visibleTenantIds)
+        ? (doc.visibleTenantIds as unknown[]).map(String).filter(Boolean)
+        : [],
       createdAt: (doc.createdAt as Date).toISOString(),
       updatedAt: (doc.updatedAt as Date).toISOString(),
     };

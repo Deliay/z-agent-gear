@@ -40,6 +40,7 @@ import {
 import { BillingOutbox } from './models/billing-outbox.js';
 import { internalAuth } from './middleware/internal-auth.js';
 import { createInternalRouter } from './routes/internal-api.js';
+import { assembleHarnessSpecs } from './services/harness-specs.js';
 import { runMigrations } from './migrations/runner.js';
 import * as migration001CloudcontainersTenantId from './migrations/001-cloudcontainers-tenant-id-backfill.js';
 import * as migration002CloudcontainersWorkspaceId from './migrations/002-cloudcontainers-workspace-id.js';
@@ -351,12 +352,16 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
       containerId: string,
       payload?: { targetVersion?: string },
     ) => Promise<import('./services/socketio-gateway.js').UpgradeRequestResult>;
+    pushHarnessSpecs: (
+      containerId: string,
+    ) => Promise<import('./services/socketio-gateway.js').HarnessSpecsPushResult>;
   } = {
     emitToContainer: () => {},
     isConnected: () => false,
     getWorkerVersion: () => undefined,
     requestHarnessModels: async () => ({ delivered: false, reason: 'offline' }),
     requestAgentGearUpgrade: async () => ({ code: 'NOT_ONLINE' }),
+    pushHarnessSpecs: async () => ({ delivered: false, reason: 'offline' }),
   };
   const dispatcher = new WorkloadDispatcher({
     containerRepository: repo,
@@ -372,6 +377,9 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     // 必须失败通知：锁外强制注销（复用既有 destroy，reason 写入 exitReason；裁决 7）。
     forceDestroy: (containerId, reason) => containerService.destroy(containerId, { reason }),
     secretStore,
+    // 运行期补装 Harness 后由 dispatcher 触发规格全量收敛（D21；不在 HTTP 路由层）
+    requestHarnessSpecs: (containerId) =>
+      gatewayBridge.pushHarnessSpecs(containerId).then(() => undefined),
     logger: logger.child({ component: 'workload-dispatcher' }),
   });
 
@@ -392,6 +400,8 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
     containerService,
     heartbeatTracker,
     workloadDispatcher: dispatcher,
+    assembleHarnessSpecs: (harnessTypes) =>
+      assembleHarnessSpecs(harnessTypes, workloadRepository, logger.child({ component: 'harness-specs' })),
     logger: logger.child({ component: 'worker-gateway' }),
   });
   gatewayBridge.emitToContainer = gateway.emitToContainer;
@@ -399,6 +409,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
   gatewayBridge.getWorkerVersion = gateway.getWorkerVersion;
   gatewayBridge.requestHarnessModels = gateway.requestHarnessModels;
   gatewayBridge.requestAgentGearUpgrade = gateway.requestAgentGearUpgrade;
+  gatewayBridge.pushHarnessSpecs = gateway.pushHarnessSpecs;
 
   app.use(
     '/internal',
@@ -412,6 +423,7 @@ export function createCloudControllerApp(options: { logger?: PinoLogger } = {}):
         gatewayBridge.requestHarnessModels(containerId, provision, timeoutMs, minimal),
       requestAgentGearUpgrade: (containerId, payload) =>
         gatewayBridge.requestAgentGearUpgrade(containerId, payload),
+      pushHarnessSpecs: (containerId) => gatewayBridge.pushHarnessSpecs(containerId),
       storageService,
     }),
   );

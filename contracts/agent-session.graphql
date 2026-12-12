@@ -18,6 +18,8 @@ enum ModelAccessMode {
   FALLBACK
 }
 
+# 历史枚举：自定义 Harness key 无法穷举，所有字段已改用 String + 服务端格式/可用性校验。
+# 本枚举保留定义但 deprecated，无字段再引用，仅供旧客户端 codegen 过渡。
 enum AcpServerType {
   opencode
   github_copilot
@@ -485,7 +487,7 @@ enum ElicitationResolution {
 type HarnessLoginRequestData {
   requestId: String!
   controllerId: ID!
-  serverType: AcpServerType!
+  serverType: String!
   # 触发登录检查的来源：probe-options / acp:start / acp:resume / settings（设置页主动发起，不建待办）
   trigger: String!
   # `kimi login` stdio 原文登录链接（http(s)，≤2048）；会话源回放用
@@ -499,7 +501,7 @@ type HarnessLoginRequestData {
 # 设置页主动发起 Harness 登录（复用 `kimi login` 设备码流程）
 input StartHarnessLoginInput {
   controllerId: ID!
-  serverType: AcpServerType! = kimi_code
+  serverType: String! = kimi_code
 }
 
 type StartHarnessLoginPayload {
@@ -512,7 +514,7 @@ type StartHarnessLoginPayload {
 # 设置页主动登出 Harness
 input LogoutHarnessInput {
   controllerId: ID!
-  serverType: AcpServerType! = kimi_code
+  serverType: String! = kimi_code
 }
 
 type LogoutHarnessPayload {
@@ -600,7 +602,7 @@ type Session {
   controllerType: ControllerType
   # 会话所属云电脑（含已软删除留档）；普通主机/不存在时为 null
   cloudHost: CloudHost
-  acpServerType: AcpServerType!
+  acpServerType: String!
   status: SessionStatus!
   title: String
   externalSessionId: String
@@ -809,7 +811,7 @@ type SubagentNode {
 }
 
 type AcpCapability {
-  type: AcpServerType!
+  type: String!
   available: Boolean!
   version: String
   checkedAt: String
@@ -880,7 +882,7 @@ type AuthenticateSessionPayload {
 
 input CreateSessionInput {
   controllerId: ID!
-  acpServerType: AcpServerType! = opencode
+  acpServerType: String! = opencode
   # 项目工作区（ControllerWorkspace）id；租户工作区取当前请求上下文（x-workspace-id），不在此入参暴露
   workspaceId: ID!
   enableWorktree: Boolean = false
@@ -928,7 +930,7 @@ enum HandoffContextStrategy {
 # - recentTurnsCount 1..20，customNote ≤2,000 字符，越界抛 BAD_USER_INPUT。
 input HandoffSessionInput {
   sourceSessionId: ID!
-  targetAcpServerType: AcpServerType!
+  targetAcpServerType: String!
   targetModelId: ID
   targetModeId: ID
   strategy: HandoffContextStrategy = HYBRID
@@ -1110,11 +1112,11 @@ type Query {
   sessionSubagents(sessionId: ID!): [SubagentNode!]!
   acpCapabilities(controllerId: ID!): [AcpCapability!]!
   # 拉起空实例探测指定工具的 Mode/模型选项（结果按 controllerId+type 缓存 5 分钟）
-  acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
+  acpServerOptions(controllerId: ID!, acpServerType: String!): AcpServerOptions!
   # 历史会话列表（按 Agent 侧 session/list 分页）：
   # cursor 缺省取第一页；返回 nextCursor 为空即末页，续拉时原样回传 nextCursor。
   # 已导入到系统的会话会被过滤，分页仍按 Agent 游标推进（单页可能少于 Agent 返回条数）。
-  listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, cursor: String): HistorySessionPage!
+  listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, cursor: String): HistorySessionPage!
   getTodoList: [TodoItem!]!
   getUnreadTodoCount: Int!
   # Review 查询：status 单值或 statuses 集合过滤（二者互斥，同给报
@@ -1135,7 +1137,7 @@ type Query {
   # Harness 登录态探测（设置页/会话温和提示）：委托控制器 stat 凭据目录，
   # 无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一返回 UNKNOWN（不抛错；
   # 非 kimi_code 入参亦按 UNKNOWN 返回）。
-  harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
+  harnessLoginStatus(controllerId: ID!, serverType: String! = kimi_code): HarnessLoginStatus!
   # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）。
   # 非归属会话 → `Session not found`（不泄露存在性）；本会话内不存在/非法 id 返回 null
   queuedPrompt(sessionId: ID!, queuedPromptId: ID!): QueuedPrompt
@@ -1208,7 +1210,7 @@ type Mutation {
   # additionalDirectories 透传至 ACP session/new / session/resume：
   # 仅在 Agent 声明 supportsAdditionalDirectories=true 时生效（否则上下发忽略、零报错）。
   resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
-  importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
+  importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
   setSessionMode(sessionId: ID!, modeId: String!): Boolean!
   setSessionModel(sessionId: ID!, modelId: String!): Boolean!
   # value 为字符串承载；服务端按该 configId 的 configOption.type 权威校验与转换：
@@ -1242,7 +1244,7 @@ type Mutation {
   updatePermissionTimeout(sessionId: ID, timeoutAction: PermissionTimeoutAction!): Boolean!
   updateGlobalPermissionTimeout(timeoutAction: GlobalPermissionTimeoutAction!): Boolean!
   # 删除该 controllerId+acpServerType 的探测缓存并立即重新探测（失败返回空选项）
-  refreshAcpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
+  refreshAcpServerOptions(controllerId: ID!, acpServerType: String!): AcpServerOptions!
   # 入队（运行态主操作；空闲态入队即由派发器在 Mutation 内 await 后置消费）。
   # parts 非空时优先、attachments 归一化追加，口径同 sendSessionMessage；mode 仅接受 QUEUE（默认），
   # 传 STEER → BAD_USER_INPUT('use steerSession for steering')；单会话 PENDING 上限 20（QUEUE_FULL）。

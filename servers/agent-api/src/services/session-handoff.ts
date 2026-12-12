@@ -24,6 +24,8 @@ import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { config } from '../config/index.js';
 import { actorFilter } from './workspace-context.js';
+import { assertHarnessKey } from './workload-visibility.js';
+import { harnessKeysFromLegacyTypes } from '../models/harness-keys.js';
 import { sessionService } from './session.js';
 import { gitChangesService, type SessionGitStatusView } from './git-changes-service.js';
 import { sessionQueueService } from './session-queue.js';
@@ -212,7 +214,8 @@ export class SessionHandoffService {
       throw handoffError('HANDOFF_SOURCE_UNAVAILABLE', 'HANDOFF_SOURCE_UNAVAILABLE');
     }
 
-    // G4 目标 Harness 可用
+    // G4 目标 Harness 可用（先做 key 格式校验，避免任意字符串透传）
+    assertHarnessKey(input.targetAcpServerType);
     await this.assertTargetAvailable(source, input.targetAcpServerType, userId);
 
     // G5 入参边界
@@ -479,21 +482,20 @@ export class SessionHandoffService {
         deletedAt: null,
       }).lean();
       if (!host || host.status !== 'RUNNING') throw unavailable();
-      const harnessAcpTypes: Record<string, string> = {
-        OPENCODE: 'opencode',
-        KIMI_CODE: 'kimi_code',
-        DEEPSEEK_HARNESS: 'deepseek_harness',
-      };
-      const allowedAcpTypes = new Set(Object.values(harnessAcpTypes));
       const container = await CloudContainer.findOne({ hostId: String(host._id) })
         .sort({ createdAt: -1 })
         .select('harnessTypes')
         .lean();
+      const legacyTypes = Array.isArray(host.harnessTypes)
+        ? (host.harnessTypes as unknown[]).map(String)
+        : [];
+      const legacyKeys = harnessKeysFromLegacyTypes(legacyTypes);
+      const hostKeys = Array.isArray(host.harnessKeys)
+        ? (host.harnessKeys as unknown[]).map(String)
+        : legacyKeys;
       const allowed = new Set<string>([
-        ...((host.harnessTypes ?? []) as string[])
-          .map((type) => harnessAcpTypes[type])
-          .filter((type): type is string => Boolean(type)),
-        ...((container?.harnessTypes ?? []) as string[]).filter((type) => allowedAcpTypes.has(type)),
+        ...hostKeys,
+        ...((container?.harnessTypes ?? []) as string[]),
       ]);
       if (allowed.size > 0 && !allowed.has(targetAcpServerType)) throw unavailable();
     }

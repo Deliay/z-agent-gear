@@ -46,6 +46,17 @@ export const MIN_HARNESS_VERSION_BY_TYPE: Record<string, string> = {
  */
 export const MIN_HARNESS_MODELS_WORKER_VERSION = '2.20.0';
 
+/**
+ * 运行期 Harness 运行规格（`harness:specs`）的最低 agent-gear 版本：能力自 2.30.0 起提供。
+ *
+ * - 仅用于推送短路判断（版本可得且低于该值 → 不 emit / 不白等 ack）；
+ * - 同时作为**自定义 Harness key** 的注册基线（`harnessMinVersion`）。
+ */
+export const MIN_HARNESS_SPECS_WORKER_VERSION = '2.30.0';
+
+/** 内置 Harness key（与 admin-api 迁移 026 同源）。 */
+export const BUILTIN_HARNESS_KEYS = ['opencode', 'kimi_code', 'deepseek_harness'] as const;
+
 /** 本期支持的 worker major 版本。 */
 export const SUPPORTED_MAJOR = 2;
 
@@ -165,10 +176,20 @@ export function maxWorkerVersion(a: string, b: string, fallback = MIN_HARNESS_WO
 export function harnessMinVersion(harnessTypes: readonly string[]): string {
   let minimum: string = MIN_HARNESS_WORKER_VERSION;
   for (const harnessType of harnessTypes) {
+    if (!(BUILTIN_HARNESS_KEYS as readonly string[]).includes(harnessType)) {
+      // 自定义 Harness 依赖动态规格下发，最低版本取 harness:specs 能力版本
+      minimum = maxWorkerVersion(minimum, MIN_HARNESS_SPECS_WORKER_VERSION);
+      continue;
+    }
     const required = MIN_HARNESS_VERSION_BY_TYPE[harnessType];
     if (required) minimum = maxWorkerVersion(minimum, required);
   }
   return minimum;
+}
+
+/** 运行期规格下发能力判定（别名，语义同 `supportsHarnessSpecPush`）。 */
+export function supportsHarnessSpecsPush(raw: unknown): boolean {
+  return supportsHarnessSpecPush(raw);
 }
 
 /**
@@ -196,6 +217,18 @@ export function supportsHarnessModelPush(raw: unknown): boolean {
   const minimum = parseWorkerVersion(MIN_HARNESS_MODELS_WORKER_VERSION);
   if (!minimum.ok) return true;
   // 纯版本比较：未来 major（如 3.0.0）仍具备该能力，不能复用注册门禁的 major 限制误判。
+  return compareVersions(parsed, minimum) >= 0;
+}
+
+/**
+ * 运行期 Harness 规格下发能力判定（与 `supportsHarnessModelPush` 同口径）：
+ * 版本可得且 `< 2.30.0` → 不支持（短路，不白等 ack）；版本不可得 → `true`。
+ */
+export function supportsHarnessSpecPush(raw: unknown): boolean {
+  const parsed = parseWorkerVersion(raw);
+  if (!parsed.ok) return true;
+  const minimum = parseWorkerVersion(MIN_HARNESS_SPECS_WORKER_VERSION);
+  if (!minimum.ok) return true;
   return compareVersions(parsed, minimum) >= 0;
 }
 

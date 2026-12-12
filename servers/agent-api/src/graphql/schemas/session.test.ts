@@ -86,10 +86,15 @@ describe('AcpServerType 枚举契约对齐', () => {
     expect(names).toEqual(contractAcpServerTypes());
   });
 
-  it('agent-api Mongoose Session.acpServerType 与契约逐项一致', () => {
-    const path = Session.schema.path('acpServerType') as unknown as { enumValues: string[] };
-    expect(path.enumValues).toContain('deepseek_harness');
-    expect([...path.enumValues].sort()).toEqual([...contractAcpServerTypes()].sort());
+  it('agent-api Mongoose Session.acpServerType 去枚举并加 key 格式约束', () => {
+    const path = Session.schema.path('acpServerType') as unknown as {
+      enumValues: string[];
+      options: { match?: RegExp };
+    };
+    expect(path.enumValues).toEqual([]);
+    expect(path.options.match?.test('deepseek_harness')).toBe(true);
+    expect(path.options.match?.test('my_agent')).toBe(true);
+    expect(path.options.match?.test('My_Agent')).toBe(false);
   });
 });
 

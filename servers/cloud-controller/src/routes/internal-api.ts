@@ -2,7 +2,6 @@ import { Router, type Request, type Response } from 'express';
 import mongoose from 'mongoose';
 import {
   STARTABLE_PURPOSES,
-  SUPPORTED_HARNESS_TYPES,
   isTerminalStatus,
   type WorkloadPlanEntry,
 } from '../models/cloud-container.js';
@@ -47,6 +46,11 @@ import {
 import { resolveGlobalWorkspaceId } from '../services/workspace-resolver.js';
 import type { HarnessModelsPushResult } from '../services/socketio-gateway.js';
 import type { UpgradeRequestResult } from '../services/socketio-gateway.js';
+import {
+  HARNESS_KEY_PATTERN,
+  validateHarnessSpecs,
+  type HarnessSpec,
+} from '../services/harness-specs.js';
 import {
   harnessMinVersion,
   isSupportedWorkerVersion,
@@ -257,6 +261,12 @@ export interface InternalRouterDeps {
 
   /** 云存储编排（PVC / 归档 / 恢复 / 用量 / 清理）；缺省时存储端点返回 503。 */
   storageService?: StorageService;
+
+  /**
+   * `harness:specs` 全量收敛（gateway 句柄注入）：内部刷新端点与运行期补装共用。
+   * 缺省（单测/未注入）时刷新端点按成功 0 处理。
+   */
+  pushHarnessSpecs?: (containerId: string) => Promise<{ delivered: boolean }>;
 }
 
 /**
@@ -335,6 +345,8 @@ interface ParsedHarnessRequest {
   workspaceId: string | null;
   hostName: string;
   harnessTypes: string[];
+  /** Harness 运行规格（引导快照）；旧载荷缺省为 null。 */
+  harnessSpecs: HarnessSpec[] | null;
   controllerKeyId: string | null;
   containerApiKeyId: string | null;
   agentGearMinVersion: string;
@@ -350,6 +362,8 @@ interface ParsedHarnessRequest {
 /** `parseHarnessRequest` 的可注入依赖（单测免真库）。 */
 export interface ParseHarnessRequestDeps {
   resolveGlobalWorkspaceId?: (tenantId: string) => Promise<string | null>;
+  /** 只读镜像：校验自定义 harness key 对应 `workloadKind='harness'` 行存在（缺失时降级格式校验）。 */
+  workloadRepository?: WorkloadRepository;
 }
 
 /**
@@ -569,16 +583,46 @@ export async function parseHarnessRequest(
   }
 
   const harnessTypes = body.harnessTypes;
-  // harness 为可选工作负载：允许空数组（0-harness 云电脑）；非空时仍须全部在白名单内。
+  // harness 为可选工作负载：允许空数组（0-harness 云电脑）；非空时每一项须为合法 harnessKey。
   if (
     !Array.isArray(harnessTypes) ||
     harnessTypes.some(
-      (value) =>
-        typeof value !== 'string' ||
-        !(SUPPORTED_HARNESS_TYPES as readonly string[]).includes(value),
+      (value) => typeof value !== 'string' || !HARNESS_KEY_PATTERN.test(value),
     )
   ) {
     return null;
+  }
+  const uniqueHarnessTypes = [...new Set(harnessTypes as string[])];
+
+  // harnessSpecs（可选，引导快照）：与 harnessTypes 集合一致；旧载荷缺省时保持旧行为。
+  let harnessSpecs: HarnessSpec[] | null = null;
+  if (body.harnessSpecs !== undefined && body.harnessSpecs !== null) {
+    const validated = validateHarnessSpecs(uniqueHarnessTypes, body.harnessSpecs);
+    if (!validated.ok) return null;
+    harnessSpecs = validated.specs;
+  }
+
+  // 只读镜像确认对应 harness 行存在（镜像不可用/查询失败时降级为仅格式校验）。
+  if (deps.workloadRepository && uniqueHarnessTypes.length > 0) {
+    try {
+      const definitions = await deps.workloadRepository.findByHarnessKeys(uniqueHarnessTypes);
+      // 镜像不可用/集合为空时降级为仅格式校验（避免控制面耦合与空测试库误拒）。
+      if (definitions.length > 0) {
+        const definedKeys = new Set(
+          definitions
+            .filter((definition) => String(definition.workloadKind ?? '').toLowerCase() === 'harness')
+            .map((definition) => definition.harnessKey ?? definition.harnessType ?? ''),
+        );
+        if (uniqueHarnessTypes.some((key) => !definedKeys.has(key))) {
+          return null;
+        }
+      }
+    } catch (err) {
+      log.warn(
+        { err: err instanceof Error ? err : new Error(String(err)) },
+        'harness types mirror lookup failed; falling back to format validation',
+      );
+    }
   }
 
   const rawExpiresAt = body.expiresAt;
@@ -630,13 +674,14 @@ export async function parseHarnessRequest(
     tenantId,
     workspaceId,
     hostName,
-    harnessTypes: [...new Set(harnessTypes as string[])],
+    harnessTypes: uniqueHarnessTypes,
+    harnessSpecs,
     controllerKeyId,
     containerApiKeyId,
     // C-4 / A7：落库下限恒为 MIN_HARNESS_WORKER_VERSION（2.17.1，fs:read-file / 有序 parts / MCP 按名超时）；
-    // 按类型常量为能力引入历史，与 2.17.1 取 max 后不再改变落库值，注册门禁按落库值生效。
+    // 含自定义 key 时按 harnessMinVersion 上调到 2.30.0，注册门禁按落库值生效。
     agentGearMinVersion: maxWorkerVersion(
-      maxWorkerVersion(agentGearMinVersion, harnessMinVersion(harnessTypes as string[])),
+      maxWorkerVersion(agentGearMinVersion, harnessMinVersion(uniqueHarnessTypes)),
       MIN_HARNESS_WORKER_VERSION,
     ),
     controllerId,
@@ -668,18 +713,15 @@ function isHarnessWorkload(workload: {
  */
 function checkRuntimeHarnessVersionGate(
   containerId: string,
-  workload: { name: string; workloadKind?: string | null; harnessType?: string | null } | undefined,
+  workload: { name: string; workloadKind?: string | null; harnessType?: string | null; harnessKey?: string | null } | undefined,
   getWorkerVersion?: (containerId: string) => string | undefined,
 ): string | null {
   if (!workload) return null;
   if (!isHarnessWorkload(workload)) return null;
 
-  const harnessType = workload.harnessType ?? '';
-  const required = harnessType
-    ? maxWorkerVersion(
-        MIN_HARNESS_VERSION_BY_TYPE[harnessType] ?? MIN_HARNESS_WORKER_VERSION,
-        MIN_HARNESS_WORKER_VERSION,
-      )
+  const harnessKey = workload.harnessKey ?? workload.harnessType ?? '';
+  const required = harnessKey
+    ? harnessMinVersion([harnessKey])
     : MIN_HARNESS_WORKER_VERSION;
   const current = getWorkerVersion?.(containerId);
   if (!current) {
@@ -688,7 +730,7 @@ function checkRuntimeHarnessVersionGate(
         component: 'internal-api',
         event: 'runtime-harness-version-unknown',
         containerId,
-        harnessType,
+        harnessKey,
         required,
       },
       'worker version unavailable; allowing harness install',
@@ -703,7 +745,7 @@ function checkRuntimeHarnessVersionGate(
       component: 'internal-api',
       event: 'runtime-harness-version-rejected',
       containerId,
-      harnessType,
+      harnessKey,
       required,
       currentVersion,
       reason: support.reason,
@@ -723,8 +765,59 @@ export function createInternalRouter(
   const workloadDispatcher = deps.workloadDispatcher;
   const globalWorkspaceResolver = deps.resolveGlobalWorkspaceId;
 
-  router.get('/containers', async (req: Request, res: Response) => {
+  /**
+   * Harness 运行规格刷新（契约 A.2.16）：按 key（缺省全部）向 online 且命中的容器
+   * 逐个下发 `harness:specs`（全量替换）；返回 `{delivered, skipped}`，无匹配返回 0。
+   */
+  router.post('/harness-specs/refresh', async (req: Request, res: Response) => {
+    const rawKey = (req.body as { harnessKey?: unknown } | undefined)?.harnessKey;
+    let harnessKey: string | null = null;
+    if (rawKey !== undefined && rawKey !== null) {
+      if (typeof rawKey !== 'string' || !HARNESS_KEY_PATTERN.test(rawKey)) {
+        res.status(400).json({ error: 'INVALID_HARNESS_KEY' });
+        return;
+      }
+      harnessKey = rawKey;
+    }
+
+    let delivered = 0;
+    let skipped = 0;
     try {
+      const containers = await containerService.list();
+      const targets = containers.filter(
+        (container) =>
+          container.status === 'online' &&
+          (harnessKey === null ||
+            (Array.isArray(container.harnessTypes) &&
+              container.harnessTypes.includes(harnessKey))),
+      );
+      for (const container of targets) {
+        if (!deps.pushHarnessSpecs) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          const result = await deps.pushHarnessSpecs(container.id);
+          if (result.delivered) delivered += 1;
+          else skipped += 1;
+        } catch (err) {
+          skipped += 1;
+          log.warn(
+            { err: err instanceof Error ? err : new Error(String(err)), containerId: container.id, harnessKey },
+            'harness specs refresh failed for container',
+          );
+        }
+      }
+      res.json({ delivered, skipped });
+    } catch (err) {
+      res.status(500).json({
+        error: 'INTERNAL_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  router.get('/containers', async (req: Request, res: Response) => {    try {
       const hostId = typeof req.query.hostId === 'string' ? req.query.hostId : undefined;
       const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
       const containers = await containerService.list();
@@ -755,15 +848,15 @@ export function createInternalRouter(
     }
     const isHarness = purpose === 'harness';
     const harness = isHarness
-      ? await parseHarnessRequest(
-          body,
-          globalWorkspaceResolver ? { resolveGlobalWorkspaceId: globalWorkspaceResolver } : {},
-        )
+      ? await parseHarnessRequest(body, {
+          ...(globalWorkspaceResolver ? { resolveGlobalWorkspaceId: globalWorkspaceResolver } : {}),
+          workloadRepository,
+        })
       : null;
     if (isHarness && !harness) {
       res.status(400).json({
         error: 'INVALID_HARNESS',
-        message: '云电脑参数非法（缺少必填字段、harnessTypes 非白名单或 secrets 不完整）',
+        message: '云电脑参数非法（缺少必填字段、harness key 非法或 secrets 不完整）',
       });
       return;
     }
@@ -848,6 +941,7 @@ export function createInternalRouter(
           hostId: harness.hostId,
           hostName: harness.hostName,
           harnessTypes: harness.harnessTypes,
+          harnessSpecs: harness.harnessSpecs,
           controllerKeyId: harness.controllerKeyId,
           containerApiKeyId: harness.containerApiKeyId,
           agentGearMinVersion: harness.agentGearMinVersion,

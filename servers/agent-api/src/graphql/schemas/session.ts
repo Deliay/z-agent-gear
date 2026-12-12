@@ -308,7 +308,7 @@ export const sessionTypeDefs = `#graphql
     controllerType: ControllerType
     # 会话所属云电脑（含已软删除留档）；普通主机/不存在时为 null
     cloudHost: CloudHost
-    acpServerType: AcpServerType!
+    acpServerType: String!
     status: SessionStatus!
     title: String
     externalSessionId: String
@@ -539,7 +539,7 @@ export const sessionTypeDefs = `#graphql
   }
 
   type AcpCapability {
-    type: AcpServerType!
+    type: String!
     available: Boolean!
     version: String
     checkedAt: String
@@ -599,7 +599,7 @@ export const sessionTypeDefs = `#graphql
   # 设置页主动发起 Harness 登录（复用 kimi login 设备码流程）
   input StartHarnessLoginInput {
     controllerId: ID!
-    serverType: AcpServerType! = kimi_code
+    serverType: String! = kimi_code
   }
 
   type StartHarnessLoginPayload {
@@ -610,7 +610,7 @@ export const sessionTypeDefs = `#graphql
 
   input LogoutHarnessInput {
     controllerId: ID!
-    serverType: AcpServerType! = kimi_code
+    serverType: String! = kimi_code
   }
 
   type LogoutHarnessPayload {
@@ -690,7 +690,7 @@ export const sessionTypeDefs = `#graphql
 
   input CreateSessionInput {
     controllerId: ID!
-    acpServerType: AcpServerType! = opencode
+    acpServerType: String! = opencode
     workspaceId: ID!
     enableWorktree: Boolean = false
     worktreeBranchSuffix: String
@@ -731,7 +731,7 @@ export const sessionTypeDefs = `#graphql
   # recentTurnsCount 1..20，customNote ≤2,000 字符，越界抛 BAD_USER_INPUT。
   input HandoffSessionInput {
     sourceSessionId: ID!
-    targetAcpServerType: AcpServerType!
+    targetAcpServerType: String!
     targetModelId: ID
     targetModeId: ID
     strategy: HandoffContextStrategy = HYBRID
@@ -907,9 +907,9 @@ export const sessionTypeDefs = `#graphql
     # 会话子会话树快照（按 path/createdAt 升序，含占位节点）；无子会话 → 空列表
     sessionSubagents(sessionId: ID!): [SubagentNode!]!
     acpCapabilities(controllerId: ID!): [AcpCapability!]!
-    acpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
+    acpServerOptions(controllerId: ID!, acpServerType: String!): AcpServerOptions!
     # 历史会话列表（按 Agent session/list 游标分页）；cursor 缺省取第一页，nextCursor 为空即末页
-    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, cursor: String): HistorySessionPage!
+    listHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, cursor: String): HistorySessionPage!
     # Review 查询：status 单值或 statuses 集合过滤（二者互斥，同给报
     # Provide either status or statuses, not both / BAD_USER_INPUT）；sessionId 过滤；缺省返回当前用户全部（PENDING 在前）。
     # statuses 为空数组等价无过滤；按非空 statuses 过滤上限 50，其余维持 20。
@@ -920,7 +920,7 @@ export const sessionTypeDefs = `#graphql
     # 会话交互记录（elicitation / permission）：归属校验同 sessionMessages（只读会话允许），按 createdAt 升序
     sessionInteractions(sessionId: ID!): [SessionInteraction!]!
     # Harness 登录态探测：无在线 kimi_code 控制器 / 版本过旧 / 探测超时或异常统一 UNKNOWN（不抛错）
-    harnessLoginStatus(controllerId: ID!, serverType: AcpServerType! = kimi_code): HarnessLoginStatus!
+    harnessLoginStatus(controllerId: ID!, serverType: String! = kimi_code): HarnessLoginStatus!
     # 单条队列项全量读取（编辑态用）：parts 携带完整 data（含 base64）。
     # 非归属会话 → Session not found（不泄露存在性）；本会话内不存在/非法 id 返回 null
     queuedPrompt(sessionId: ID!, queuedPromptId: ID!): QueuedPrompt
@@ -981,7 +981,7 @@ export const sessionTypeDefs = `#graphql
     undoCheckpointRevert(sessionId: ID!, preRevertCheckpointId: ID!): Boolean!
     # additionalDirectories 透传至 ACP session/new / session/resume（Agent supportsAdditionalDirectories=true 时生效）
     resumeSession(id: ID!, additionalDirectories: [String!]): ResumeSessionPayload!
-    importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: AcpServerType = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
+    importHistorySessions(controllerId: ID!, workspaceId: ID!, acpServerType: String = opencode, sessionIds: [String!]!): [ImportSessionResult!]!
     setSessionMode(sessionId: ID!, modeId: String!): Boolean!
     setSessionModel(sessionId: ID!, modelId: String!): Boolean!
     # value 为字符串承载；服务端按 configOption.type 校验：boolean 仅接受 "true"/"false"
@@ -998,7 +998,7 @@ export const sessionTypeDefs = `#graphql
     logoutHarness(input: LogoutHarnessInput!): LogoutHarnessPayload!
     refreshAcpCapabilities(controllerId: ID!): [AcpCapability!]!
     # 删除该 controllerId+acpServerType 的探测缓存并立即重新探测（失败返回空选项）
-    refreshAcpServerOptions(controllerId: ID!, acpServerType: AcpServerType!): AcpServerOptions!
+    refreshAcpServerOptions(controllerId: ID!, acpServerType: String!): AcpServerOptions!
     # 入队（运行态主操作；空闲态入队即由派发器在 Mutation 内 await 后置消费）。
     # parts 非空时优先、attachments 归一化追加，口径同 sendSessionMessage；mode 仅接受 QUEUE（默认），
     # 传 STEER → BAD_USER_INPUT('use steerSession for steering')；单会话 PENDING 上限 20（QUEUE_FULL）。

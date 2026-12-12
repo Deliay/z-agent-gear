@@ -91,7 +91,20 @@ vi.mock('./cloud-controller-client.js', () => ({
 
 vi.mock('./cloud-workload-reader.js', () => ({
   harnessSlug: (type: string) => type.toLowerCase(),
-  cloudWorkloadReader: { findHarnessPreset: vi.fn() },
+  cloudWorkloadReader: { findHarnessPreset: vi.fn(), findHarnessWorkload: vi.fn(), listHarnessWorkloads: vi.fn() },
+  toHarnessSpec: (workload: {
+    harnessKey?: string;
+    displayName?: string;
+    acpCommand?: string;
+    acpArgs?: string[];
+    probeCommand?: string | null;
+  }) => ({
+    key: workload.harnessKey,
+    displayName: workload.displayName,
+    command: workload.acpCommand,
+    args: workload.acpArgs ?? [],
+    probeCommand: workload.probeCommand ?? null,
+  }),
 }));
 
 vi.mock('./key-cache.js', () => ({ evictKeyById: vi.fn() }));
@@ -263,12 +276,17 @@ function setupCreateSuccess() {
     apiKey: { id: 'model-key-1' },
     secret: 'zag_sk_secret',
   } as never);
-  vi.mocked(cloudWorkloadReader.findHarnessPreset).mockResolvedValue({
+  vi.mocked(cloudWorkloadReader.findHarnessWorkload).mockResolvedValue({
     id: 'preset-1',
     name: 'OpenCode（Harness）',
+    displayName: 'OpenCode',
+    harnessKey: 'opencode',
     initScript: 'echo',
     postScript: null,
-    harnessType: 'OPENCODE',
+    paramSchema: [],
+    acpCommand: 'opencode',
+    acpArgs: ['acp'],
+    probeCommand: 'opencode -v',
   } as never);
   vi.mocked(cloudControllerClient.startHarness).mockResolvedValue({
     id: 'container-1',
@@ -317,23 +335,20 @@ describe('CloudHostService', () => {
   const service = new CloudHostService();
 
   describe('capabilities', () => {
-    it('returns every harness whose preset exists', async () => {
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockResolvedValue({} as never);
-      await expect(service.getCapabilities()).resolves.toEqual({
+    it('returns visible harness options (builtin + custom)', async () => {
+      vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockResolvedValue([
+        { harnessKey: 'opencode', displayName: 'OpenCode' },
+        { harnessKey: 'my_agent', displayName: 'My Agent' },
+      ] as never);
+      await expect(service.getCapabilities('tenant-1')).resolves.toEqual({
         enabled: true,
-        supportedHarnesses: ['OPENCODE', 'KIMI_CODE', 'DEEPSEEK_HARNESS'],
+        supportedHarnesses: ['opencode', 'my_agent'],
+        harnessOptions: [
+          { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
+          { harnessKey: 'my_agent', displayName: 'My Agent', source: 'CUSTOM', available: true },
+        ],
       });
-    });
-
-    it('T-HL-API10: skips harnesses whose preset is missing', async () => {
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockImplementation((async (type: string) => {
-        if (type === 'OPENCODE') return {};
-        throw new Error('missing');
-      }) as never);
-      await expect(service.getCapabilities()).resolves.toEqual({
-        enabled: true,
-        supportedHarnesses: ['OPENCODE'],
-      });
+      expect(cloudWorkloadReader.listHarnessWorkloads).toHaveBeenCalledWith('tenant-1');
     });
 
     it('returns disabled when harness feature is off', async () => {
@@ -341,14 +356,16 @@ describe('CloudHostService', () => {
       await expect(service.getCapabilities()).resolves.toEqual({
         enabled: false,
         supportedHarnesses: [],
+        harnessOptions: [],
       });
     });
 
-    it('returns empty list when preset is missing', async () => {
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockRejectedValue(new Error('missing'));
+    it('returns empty list when catalog read fails', async () => {
+      vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockRejectedValue(new Error('mongo down'));
       await expect(service.getCapabilities()).resolves.toEqual({
         enabled: true,
         supportedHarnesses: [],
+        harnessOptions: [],
       });
     });
   });
@@ -418,7 +435,7 @@ describe('CloudHostService', () => {
     it('T-AH3: harnessTypes 允许 0 个；白名单外仍报错、去重保序不变', async () => {
       setupCreateSuccess();
       await service.create('user-1', { specId: SPEC_ID, name: 'x', harnessTypes: [] });
-      expect(cloudWorkloadReader.findHarnessPreset).not.toHaveBeenCalled();
+      expect(cloudWorkloadReader.findHarnessWorkload).not.toHaveBeenCalled();
       expect(CloudHost.create).toHaveBeenCalledWith(
         expect.objectContaining({ harnessTypes: [] }),
       );
@@ -504,7 +521,7 @@ describe('CloudHostService', () => {
 
     it('T-CH-C7: allows consecutive creates without one-active-host limit', async () => {
       setupCreateSuccess();
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockResolvedValue({} as never);
+      vi.mocked(cloudWorkloadReader.findHarnessWorkload).mockResolvedValue({} as never);
       await expect(
         service.create('user-1', { specId: SPEC_ID, name: 'first', harnessTypes: ['OPENCODE'] }),
       ).resolves.toMatchObject({ name: 'my-cloud' });
@@ -1293,8 +1310,17 @@ describe('CloudHostService', () => {
       );
     });
 
-    it('does not create a default session when multiple harness types are selected', async () => {      const starting = hostDoc({ status: 'STARTING', harnessTypes: ['OPENCODE', 'CODEX'] });
-      const running = hostDoc({ status: 'RUNNING', harnessTypes: ['OPENCODE', 'CODEX'] });
+    it('does not create a default session when multiple harness keys are selected', async () => {
+      const starting = hostDoc({
+        status: 'STARTING',
+        harnessKeys: ['opencode', 'my_agent'],
+        harnessTypes: ['OPENCODE'],
+      });
+      const running = hostDoc({
+        status: 'RUNNING',
+        harnessKeys: ['opencode', 'my_agent'],
+        harnessTypes: ['OPENCODE'],
+      });
       vi.mocked(CloudHost.findOne)
         .mockReturnValueOnce(chain(starting) as never)
         .mockReturnValueOnce(chain(running) as never);

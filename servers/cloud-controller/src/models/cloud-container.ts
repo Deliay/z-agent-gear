@@ -23,8 +23,7 @@ export const CONTAINER_PURPOSES = [
 /** 可被 `/internal/containers` 启动的用途白名单（契约 A.2.2）。 */
 export const STARTABLE_PURPOSES = ['idle', 'harness'] as const;
 
-/** 本期支持的 harness 类型白名单（opencode / kimi_code / deepseek_harness）。 */
-export const SUPPORTED_HARNESS_TYPES = ['opencode', 'kimi_code', 'deepseek_harness'] as const;
+/** 本期支持的 harness 类型白名单已下线（D13）；harnessTypes 语义改为 harnessKey 集合。 */
 
 export type CloudContainerPurpose = (typeof CONTAINER_PURPOSES)[number];
 
@@ -105,8 +104,7 @@ const cloudContainerSchema = new mongoose.Schema(
     // 云电脑（purpose=harness）关联字段；历史记录缺失时读取层容忍为 null/[]
     hostId: { type: String, default: null, index: true },
     hostName: { type: String, default: null },
-    harnessTypes: { type: [String], default: [] },
-    controllerKeyId: { type: String, default: null },
+    harnessTypes: { type: [String], default: [] },    controllerKeyId: { type: String, default: null },
     containerApiKeyId: { type: String, default: null },
     /** 云电脑最低 agent-gear 版本（max(服务端常量, 请求值)）；普通容器为 null。 */
     agentGearMinVersion: { type: String, default: null },

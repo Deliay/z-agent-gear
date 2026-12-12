@@ -177,11 +177,13 @@ describe('CloudHostWorkloadService', () => {
     ).rejects.toThrow('Workload not found');
   });
 
-  it('T-CHW-CAT: listCatalog 无主机上下文返回全部 standard 且 installed=false', async () => {
+  it('T-CHW-CAT: listCatalog 按租户可见性返回 standard 且 installed=false', async () => {
     const listStandard = vi.fn().mockResolvedValue([
       {
         id: 'w1',
         name: 'Aspire',
+        displayName: 'Aspire',
+        harnessKey: null,
         paramSchema: [{ key: 'x', label: 'X', type: 'text', options: [], defaultValue: '' }],
         dependsOnWorkloadIds: ['w0'],
         isPreset: false,
@@ -191,12 +193,14 @@ describe('CloudHostWorkloadService', () => {
     ]);
     const service = new CloudHostWorkloadService({ catalog: { listStandard } as never });
 
-    const items = await service.listCatalog();
+    const items = await service.listCatalog('tenant-1');
 
+    expect(listStandard).toHaveBeenCalledWith('tenant-1');
     expect(items).toEqual([
       {
         workloadId: 'w1',
         name: 'Aspire',
+        displayName: 'Aspire',
         workloadKind: 'STANDARD',
         paramSchema: [{ key: 'x', label: 'X', type: 'text', options: [], defaultValue: '' }],
         dependsOnWorkloadIds: ['w0'],
@@ -204,6 +208,7 @@ describe('CloudHostWorkloadService', () => {
         installed: false,
         installedAt: null,
         source: null,
+        harnessKey: null,
       },
     ]);
     expect(CloudContainer.findOne).not.toHaveBeenCalled();

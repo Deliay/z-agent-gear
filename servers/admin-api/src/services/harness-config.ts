@@ -1,13 +1,17 @@
 import { logger as rootLogger } from '../observability/logger.js';
 import {
-  HARNESS_CONFIG_TYPES,
+  BUILTIN_HARNESS_KEYS,
+  HARNESS_KEY_PATTERN,
+  HARNESS_KEY_TO_TYPE,
   HarnessConfig,
-  type HarnessConfigType,
+  isBuiltinHarnessKey,
+  type BuiltinHarnessKey,
 } from '../models/harness-config.js';
+import { CloudWorkload } from '../models/cloud-workload.js';
 
 const logger = rootLogger.child({ component: 'harness-config' });
 
-/** 默认压缩指令（唯一来源：迁移 023 种子与未配置行的归一值均取此常量）。 */
+/** 默认压缩指令（唯一来源：迁移种子与未配置行的归一值均取此常量）。 */
 export const DEFAULT_COMPACT_COMMAND = '/compact';
 /** compactCommand trim 后长度上限。 */
 export const MAX_COMPACT_COMMAND_LENGTH = 64;
@@ -17,28 +21,40 @@ export const MAX_COMPACT_COMMAND_LENGTH = 64;
  */
 export const UNSET_UPDATED_AT = new Date(0).toISOString();
 
+export type HarnessConfigSource = 'BUILTIN' | 'CUSTOM';
+
 export interface HarnessConfigView {
-  harnessType: HarnessConfigType;
+  harnessKey: string;
+  displayName: string;
+  source: HarnessConfigSource;
   compactCommand: string;
   updatedAt: string;
 }
 
 interface HarnessConfigDoc {
-  harnessType: string;
+  harnessKey?: string | null;
+  harnessType?: string | null;
   compactCommand: string;
   createdAt?: Date | null;
   updatedAt?: Date | null;
 }
 
-/** 校验并归一 Harness 类型；非法值抛 `invalid harness type`。 */
-export function validateHarnessType(harnessType: unknown): HarnessConfigType {
-  if (
-    typeof harnessType !== 'string' ||
-    !(HARNESS_CONFIG_TYPES as readonly string[]).includes(harnessType)
-  ) {
-    throw new Error('invalid harness type');
+interface HarnessWorkloadDoc {
+  _id: unknown;
+  harnessKey?: string | null;
+  name?: string | null;
+  displayName?: string | null;
+  isPreset?: boolean | null;
+  harnessType?: string | null;
+  createdAt?: Date | null;
+}
+
+/** 校验 Harness key 格式；非法抛 `invalid harness key`。 */
+export function assertHarnessKeyFormat(raw: unknown): string {
+  if (typeof raw !== 'string' || !HARNESS_KEY_PATTERN.test(raw)) {
+    throw new Error('invalid harness key');
   }
-  return harnessType as HarnessConfigType;
+  return raw;
 }
 
 /**
@@ -57,50 +73,96 @@ export function validateCompactCommand(raw: unknown): string {
   return value;
 }
 
-function mapDoc(doc: HarnessConfigDoc): HarnessConfigView {
+function mapView(
+  doc: HarnessConfigDoc | undefined,
+  workload: HarnessWorkloadDoc | undefined,
+  harnessKey: string,
+): HarnessConfigView {
   return {
-    harnessType: doc.harnessType as HarnessConfigType,
-    compactCommand: doc.compactCommand,
-    updatedAt: doc.updatedAt ? new Date(doc.updatedAt).toISOString() : UNSET_UPDATED_AT,
+    harnessKey,
+    displayName: String(workload?.displayName ?? workload?.name ?? harnessKey),
+    source:
+      workload?.isPreset === true || isBuiltinHarnessKey(harnessKey) ? 'BUILTIN' : 'CUSTOM',
+    compactCommand:
+      typeof doc?.compactCommand === 'string' && doc.compactCommand.trim()
+        ? doc.compactCommand.trim()
+        : DEFAULT_COMPACT_COMMAND,
+    updatedAt: doc?.updatedAt ? new Date(doc.updatedAt).toISOString() : UNSET_UPDATED_AT,
   };
 }
 
 /**
  * Harness 平台配置读写服务（`harnessconfigs` 唯一写方）。
  *
- * - `listConfigs()` 恒返回三种 Harness（读库一次后按类型索引；未配置行以默认 `/compact` 归一）；
- * - `upsertConfig()` 校验 → `findOneAndUpdate` upsert → 返回视图。
+ * - `listConfigs()` 返回「平台可用 Harness 全集」：内置 3 项 + 全部
+ *   `cloudworkloads(workloadKind='harness')` 自定义项；未配置行以默认 `/compact` 归一；
+ * - `upsertConfig()` 校验 key 格式与存在性 → `findOneAndUpdate` upsert → 返回视图；
+ * - 内置 key 同步写 deprecated `harnessType` 冗余列（回滚可读）。
  */
 export class HarnessConfigService {
   async listConfigs(): Promise<HarnessConfigView[]> {
-    const docs = (await HarnessConfig.find({}).lean()) as unknown as HarnessConfigDoc[];
-    const byType = new Map<string, HarnessConfigDoc>();
-    for (const doc of docs) byType.set(doc.harnessType, doc);
-    return HARNESS_CONFIG_TYPES.map((harnessType) => {
-      const doc = byType.get(harnessType);
-      return doc
-        ? mapDoc(doc)
-        : {
-            harnessType,
-            compactCommand: DEFAULT_COMPACT_COMMAND,
-            updatedAt: UNSET_UPDATED_AT,
-          };
-    });
+    const [configs, workloads] = await Promise.all([
+      HarnessConfig.find({}).lean() as unknown as Promise<HarnessConfigDoc[]>,
+      CloudWorkload.find({
+        workloadKind: 'harness',
+        harnessKey: { $type: 'string' },
+      }).lean() as unknown as Promise<HarnessWorkloadDoc[]>,
+    ]);
+
+    const configByKey = new Map<string, HarnessConfigDoc>();
+    for (const config of configs) {
+      const key = config.harnessKey ?? null;
+      if (key) configByKey.set(key, config);
+    }
+    const workloadByKey = new Map<string, HarnessWorkloadDoc>();
+    for (const workload of workloads) {
+      const key = workload.harnessKey ?? null;
+      if (key) workloadByKey.set(key, workload);
+    }
+
+    const orderedKeys: string[] = [...BUILTIN_HARNESS_KEYS];
+    for (const key of workloadByKey.keys()) {
+      if (!orderedKeys.includes(key)) orderedKeys.push(key);
+    }
+
+    return orderedKeys.map((key) =>
+      mapView(configByKey.get(key), workloadByKey.get(key), key),
+    );
   }
 
-  async upsertConfig(harnessType: unknown, compactCommand: unknown): Promise<HarnessConfigView> {
-    const type = validateHarnessType(harnessType);
+  async upsertConfig(harnessKey: unknown, compactCommand: unknown): Promise<HarnessConfigView> {
+    const key = assertHarnessKeyFormat(harnessKey);
     const command = validateCompactCommand(compactCommand);
 
+    const workload = (await CloudWorkload.findOne({ harnessKey: key }).lean()) as
+      | HarnessWorkloadDoc
+      | null;
+    if (!workload) throw new Error('invalid harness key');
+
+    const harnessType = isBuiltinHarnessKey(key)
+      ? HARNESS_KEY_TO_TYPE[key as BuiltinHarnessKey]
+      : null;
+
     const doc = (await HarnessConfig.findOneAndUpdate(
-      { harnessType: type },
-      { $set: { compactCommand: command } },
+      { harnessKey: key },
+      { $set: { harnessKey: key, compactCommand: command, harnessType } },
       { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     ).lean()) as unknown as HarnessConfigDoc | null;
-    if (!doc) throw new Error('harness config not found');
+    if (!doc) throw new Error('invalid harness key');
 
-    logger.info({ harnessType: type }, 'harness config upserted');
-    return mapDoc(doc);
+    logger.info({ harnessKey: key }, 'harness config upserted');
+    return mapView(doc, workload, key);
+  }
+
+  /** 删除自定义 Harness 时幂等清理配置行（不存在不报错）。 */
+  async deleteConfig(harnessKey: string): Promise<void> {
+    await HarnessConfig.deleteOne({ harnessKey });
+  }
+
+  /** 按 key 查找 Harness 工作负载（供注册表刷新等使用）。 */
+  async findHarnessWorkload(harnessKey: string): Promise<HarnessWorkloadDoc | null> {
+    if (!HARNESS_KEY_PATTERN.test(harnessKey)) return null;
+    return (await CloudWorkload.findOne({ harnessKey }).lean()) as HarnessWorkloadDoc | null;
   }
 }
 

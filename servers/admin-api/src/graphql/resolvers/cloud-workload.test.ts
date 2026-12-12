@@ -20,6 +20,7 @@ vi.mock('../../services/cloud-workload.js', async (importOriginal) => {
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
+      get: vi.fn(),
       listByContainerLogs: vi.fn(),
       getByIds: vi.fn(),
     },

@@ -12,6 +12,7 @@ import {
   type CreateCloudWorkloadInput,
   type UpdateCloudWorkloadInput,
 } from '../../services/cloud-workload.js';
+import { notifyHarnessRegistryChanged } from '../../services/harness-registry-refresh.js';
 import { assertAdmin } from './guard.js';
 import type { AdminAuthContext } from './auth.js';
 
@@ -75,7 +76,21 @@ export const cloudWorkloadResolvers = {
       // tenantId 不可得：创建入参与结果（CloudWorkloadDTO）均不含租户归属。
       return runWithLogContext({ userId: context.currentAdmin!.id }, async () => {
         try {
-          return await cloudWorkloadService.create(args.input);
+          const result = await cloudWorkloadService.create(args.input);
+          if (result.workloadKind === 'HARNESS' && result.harnessKey) {
+            logger.info(
+              {
+                component: 'harness-registry',
+                harnessKey: result.harnessKey,
+                workloadId: result.id,
+                visibility: result.visibility,
+                entryPoint: 'adminCreateCloudWorkload',
+              },
+              'harness workload created',
+            );
+            void notifyHarnessRegistryChanged(result.harnessKey);
+          }
+          return result;
         } catch (err) {
           if (isDuplicateKeyError(err)) {
             throw new GraphQLError('Workload name already exists');
@@ -97,6 +112,19 @@ export const cloudWorkloadResolvers = {
           if (!result) {
             throw new GraphQLError('Workload not found');
           }
+          if (result.workloadKind === 'HARNESS' && result.harnessKey) {
+            logger.info(
+              {
+                component: 'harness-registry',
+                harnessKey: result.harnessKey,
+                workloadId: result.id,
+                visibility: result.visibility,
+                entryPoint: 'adminUpdateCloudWorkload',
+              },
+              'harness workload updated',
+            );
+            void notifyHarnessRegistryChanged(result.harnessKey);
+          }
           return result;
         } catch (err) {
           if (err instanceof GraphQLError) throw err;
@@ -114,9 +142,23 @@ export const cloudWorkloadResolvers = {
     ) => {
       assertAdmin(context);
       // tenantId 不可得：入参与删除结果均不含租户归属。
-      return runWithLogContext({ userId: context.currentAdmin!.id }, () =>
-        cloudWorkloadService.delete(args.id),
-      );
+      return runWithLogContext({ userId: context.currentAdmin!.id }, async () => {
+        const removed = await cloudWorkloadService.get(args.id);
+        const deleted = await cloudWorkloadService.delete(args.id);
+        if (deleted && removed?.workloadKind === 'HARNESS' && removed.harnessKey) {
+          logger.info(
+            {
+              component: 'harness-registry',
+              harnessKey: removed.harnessKey,
+              workloadId: removed.id,
+              entryPoint: 'adminDeleteCloudWorkload',
+            },
+            'harness workload deleted',
+          );
+          void notifyHarnessRegistryChanged(removed.harnessKey);
+        }
+        return deleted;
+      });
     },
   },
 };

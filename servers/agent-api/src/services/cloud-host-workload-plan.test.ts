@@ -8,6 +8,7 @@ import type { CloudWorkloadCatalogItem } from './cloud-workload-catalog.js';
 function item(overrides: Partial<CloudWorkloadCatalogItem> & { id: string }): CloudWorkloadCatalogItem {
   return {
     name: overrides.id,
+    displayName: overrides.id,
     paramSchema: [],
     dependsOnWorkloadIds: [],
     isPreset: false,

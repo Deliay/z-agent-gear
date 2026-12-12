@@ -1037,7 +1037,7 @@ describe('internal management API', () => {
     const bogus = await createContainer({
       ...base,
       hostId: 'host-bogus',
-      harnessTypes: ['kimi_code', 'bogus'],
+      harnessTypes: ['kimi_code', '1bogus'],
     });
     expect(bogus.status).toBe(400);
     expect(((await bogus.json()) as { error: string }).error).toBe('INVALID_HARNESS');
@@ -1081,7 +1081,7 @@ describe('internal management API', () => {
     const bogus = await createContainer({
       ...base,
       hostId: 'host-deepseek-bogus',
-      harnessTypes: ['deepseek_harness', 'bogus'],
+      harnessTypes: ['deepseek_harness', '1bogus'],
     });
     expect(bogus.status).toBe(400);
     expect(((await bogus.json()) as { error: string }).error).toBe('INVALID_HARNESS');
@@ -1115,7 +1115,7 @@ describe('internal management API', () => {
       ['missing userId', { ...valid, userId: undefined }],
       ['missing hostName', { ...valid, hostName: undefined }],
       ['harnessTypes 非数组', { ...valid, harnessTypes: 'opencode' }],
-      ['unsupported harness type', { ...valid, harnessTypes: ['unknown'] }],
+      ['invalid harness key format', { ...valid, harnessTypes: ['1unknown'] }],
       ['invalid expiresAt', { ...valid, expiresAt: 'not-a-date' }],
       ['missing agentGearMinVersion', { ...valid, agentGearMinVersion: undefined }],
       ['invalid agentGearMinVersion', { ...valid, agentGearMinVersion: '2.x' }],
