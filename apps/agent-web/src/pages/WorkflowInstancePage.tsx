@@ -151,8 +151,9 @@ export default function WorkflowInstancePage() {
     if (!nodes) return
     for (const node of nodes) {
       if (node.status !== 'FAILED' && node.status !== 'RETRY_FAILED') continue
-      // 去重键含失败 episode 维度：重启后 startedAt/retryCount 变化可再次提醒
-      const toastKey = `${node.id}:${node.status}:${node.startedAt ?? ''}:${node.retryCount}`
+      // 去重键含失败 episode 维度：`failInfo.at` 每次 fail/retryExhausted 都会刷新；
+      // startedAt/retryCount 仅作补充（agent-api 手动重启不更新 startedAt，且会重置 retryCount）
+      const toastKey = `${node.id}:${node.status}:${node.failInfo?.at ?? ''}:${node.startedAt ?? ''}:${node.retryCount}`
       if (toastedFailedRef.current.has(toastKey)) continue
       toastedFailedRef.current.add(toastKey)
       toast.error(

@@ -749,7 +749,7 @@ describe('WorkflowInstancePage 查询三态与实例维度重置（T-WFUX10）',
         status: 'FAILED',
         startedAt: '2026-12-11T00:00:00Z',
         retryCount: 0,
-        failInfo: { reason: '环境不可用', source: 'LLM_REPORTED', at: '' },
+        failInfo: { reason: '环境不可用', source: 'LLM_REPORTED', at: '2026-12-11T00:00:00Z' },
       } as WorkflowNodeData,
     ];
     mockUseQuery.mockReturnValue({ data: { workflowInstance: failed }, loading: false });
@@ -759,9 +759,14 @@ describe('WorkflowInstancePage 查询三态与实例维度重置（T-WFUX10）',
     view.rerender(<WorkflowInstancePage />);
     expect(toast.error).toHaveBeenCalledTimes(1);
 
+    // 手动重启后再次失败：agent-api 不更新 startedAt、retryCount 重置为 0，
+    // 仅 failInfo.at 刷新（真实运行期字段）；仍必须再次提醒
     const restarted = structuredClone(failed);
-    restarted.nodes[0].startedAt = '2026-12-11T01:00:00Z';
-    restarted.nodes[0].retryCount = 1;
+    restarted.nodes[0].failInfo = {
+      reason: '重启后仍然失败',
+      source: 'LLM_REPORTED',
+      at: '2026-12-11T01:00:00Z',
+    };
     mockUseQuery.mockReturnValue({ data: { workflowInstance: restarted }, loading: false });
     view.rerender(<WorkflowInstancePage />);
     expect(toast.error).toHaveBeenCalledTimes(2);
