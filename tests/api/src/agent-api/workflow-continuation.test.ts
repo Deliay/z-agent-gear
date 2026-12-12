@@ -5,7 +5,8 @@ import mongoose from 'mongoose';
 import { createFrontUser } from '../support/front-users.js';
 
 /**
- * 已实例化工作流接续 —— API 用例 T-WFC1 ~ T-WFC6。
+ * 已实例化工作流接续 —— API 用例 T-WFC1 ~ T-WFC6 + API-WFC7 ~ API-WFC13
+ * （Mode/Model 三态、长度校验、legacy 完整物化、整组写入与既有门零回归）。
  *
  * 前置：`aspire start`（agent-api + controller-api 就绪）+ `MONGODB_URI`（直连改控制器状态与节点快照）。
  * 控制器离线/删除不可经真实链路稳定复现，统一直连 Mongo 等价覆盖（与 T-WFIR 同口径）。
@@ -86,7 +87,7 @@ const CONTINUE_WORKFLOW_INSTANCE = `
       continuationHistory { fromControllerId fromWorkspaceId toControllerId toWorkspaceId at }
       nodes {
         id nodeKey type status sessionId
-        agentConfig { acpServerType }
+        agentConfig { acpServerType modeId modelId initNewWorktree }
         failInfo { reason source at }
       }
     }
@@ -100,7 +101,7 @@ const WORKFLOW_INSTANCE_QUERY = `
       continuationHistory { fromControllerId fromWorkspaceId toControllerId toWorkspaceId at }
       nodes {
         id nodeKey type status sessionId
-        agentConfig { acpServerType }
+        agentConfig { acpServerType modeId modelId initNewWorktree }
         failInfo { reason source at }
       }
     }
@@ -251,14 +252,45 @@ function twoNodeTemplate() {
   };
 }
 
+interface AgentConfigFixture {
+  acpServerType: string;
+  modeId?: string | null;
+  modelId?: string | null;
+  initNewWorktree?: boolean;
+}
+
+interface CreateInstanceOptions {
+  startAi?: boolean;
+  /** 实例化节点图上的 AI agentConfig（默认 opencode / 不建 Worktree） */
+  agentConfig?: AgentConfigFixture;
+  /** 已配置工作流上的 AI agentConfig（legacy 回退来源） */
+  configuredAgentConfig?: AgentConfigFixture;
+  /** 自定义模板节点（默认两节点 HUMAN→AI） */
+  templateNodes?: Array<Record<string, unknown>>;
+}
+
 async function createInstance(
   token: string,
   controllerId: string,
   workspaceId: string,
-  options: { startAi?: boolean } = {},
-): Promise<{ id: string; nodes: Array<{ id: string; nodeKey: string; type: string; status: string; sessionId: string | null }> }> {
+  options: CreateInstanceOptions = {},
+): Promise<{
+  id: string;
+  configuredWorkflowId: string;
+  nodes: Array<{
+    id: string;
+    nodeKey: string;
+    type: string;
+    status: string;
+    sessionId: string | null;
+    agentConfig?: AgentConfigFixture | null;
+  }>;
+}> {
   const template = twoNodeTemplate();
-  const tplRes = await gqlRequest(CREATE_WORKFLOW_TEMPLATE, { input: template }, token);
+  const nodes = (options.templateNodes ?? template.nodes) as Array<{ type?: string } & Record<string, unknown>>;
+  const configuredAgentConfig = options.configuredAgentConfig ?? { acpServerType: 'opencode', initNewWorktree: false };
+  const agentConfig = options.agentConfig ?? configuredAgentConfig;
+  const tplRes = await gqlRequest(CREATE_WORKFLOW_TEMPLATE, { input: { ...template, nodes } }, token);
   const tplBody = await tplRes.json();
   expect(tplBody.errors).toBeUndefined();
 
@@ -269,9 +301,9 @@ async function createInstance(
       input: {
         name: `${template.name}-cfg`,
         controllerId,
-        nodes: template.nodes.map((node) => ({
+        nodes: nodes.map((node) => ({
           ...node,
-          agentConfig: node.type === 'AI' ? { acpServerType: 'opencode', initNewWorktree: false } : null,
+          agentConfig: node.type === 'AI' ? configuredAgentConfig : null,
         })),
       },
     },
@@ -279,19 +311,20 @@ async function createInstance(
   );
   const cfgBody = await cfgRes.json();
   expect(cfgBody.errors).toBeUndefined();
+  const configuredWorkflowId = cfgBody.data.configureWorkflow.id as string;
 
   const instRes = await gqlRequest(
     INSTANTIATE_WORKFLOW,
     {
       input: {
         source: 'CONFIGURED',
-        configuredWorkflowId: cfgBody.data.configureWorkflow.id,
+        configuredWorkflowId,
         controllerId,
         workspaceId,
         name: `${template.name}-inst`,
-        nodes: template.nodes.map((node) => ({
+        nodes: nodes.map((node) => ({
           ...node,
-          agentConfig: node.type === 'AI' ? { acpServerType: 'opencode', initNewWorktree: false } : null,
+          agentConfig: node.type === 'AI' ? agentConfig : null,
         })),
         createWorkflowWorktree: false,
       },
@@ -301,13 +334,14 @@ async function createInstance(
   const instBody = await instRes.json();
   expect(instBody.errors).toBeUndefined();
   const instance = instBody.data.instantiateWorkflow;
+  const result = { ...instance, configuredWorkflowId };
 
   if (options.startAi) {
     const human = instance.nodes.find((node: { type: string }) => node.type === 'HUMAN');
     await gqlRequest(COMPLETE_HUMAN_NODE, { instanceId: instance.id, nodeId: human.id, input: '已提交' }, token);
-    return getInstance(token, instance.id);
+    return { ...(await getInstance(token, instance.id)), configuredWorkflowId };
   }
-  return instance;
+  return result;
 }
 
 async function getInstance(token: string, id: string): Promise<{
@@ -322,7 +356,12 @@ async function getInstance(token: string, id: string): Promise<{
     type: string;
     status: string;
     sessionId: string | null;
-    agentConfig: { acpServerType: string } | null;
+    agentConfig: {
+      acpServerType: string;
+      modeId: string | null;
+      modelId: string | null;
+      initNewWorktree: boolean | null;
+    } | null;
     failInfo: { reason: string; source: string } | null;
   }>;
 }> {
@@ -359,6 +398,28 @@ async function setWorkspaceDefaultBranch(workspaceId: string, defaultBranch: str
 
 function instancesCollection() {
   return mongoose.connection.db!.collection('workflowinstances');
+}
+
+async function rawInstance(id: string) {
+  return instancesCollection().findOne({ _id: new mongoose.Types.ObjectId(id) });
+}
+
+function continueWorkflow(
+  token: string,
+  instanceId: string,
+  input: {
+    controllerId: string;
+    workspaceId: string;
+    createWorkflowWorktree?: boolean;
+    harnessMappings: Array<{
+      nodeId: string;
+      acpServerType: string;
+      modeId?: string | null;
+      modelId?: string | null;
+    }>;
+  },
+) {
+  return gqlRequest(CONTINUE_WORKFLOW_INSTANCE, { id: instanceId, input }, token);
 }
 
 function errorMessage(body: { errors?: Array<{ message: string }> }): string {
@@ -755,4 +816,557 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
     expect(runningNode.sessionId ?? null).toBeNull();
     expect(raw?.blackboard?.[`${humanNode.id}-需求输入-产物-输入`]).toBe('原始产物');
   }, 120_000);
+});
+
+/**
+ * NodeHarnessMappingInput.modeId / modelId 三态（API-WFC7~13）。
+ * 独立夹具：source 控制器（非 Git，承载实例）→ target 控制器（Git，接续目标），
+ * 避免与 T-WFC1~6 共享控制器状态互相污染。需 MONGODB_URI（直连构造 legacy/DONE 快照与字段级断言）。
+ */
+describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation Mode/Model API (API-WFC7~13, 需 MONGODB_URI)', () => {
+  let token = '';
+  let otherToken = '';
+  let source: FakeController;
+  let target: FakeController;
+  let foreign: FakeController;
+  let sourceWorkspace = '';
+  let targetWorkspace = '';
+  let targetNoGitWorkspace = '';
+  let foreignWorkspace = '';
+
+  const originalAgentConfig: AgentConfigFixture = {
+    acpServerType: 'opencode',
+    modeId: 'm1',
+    modelId: 'x1',
+    initNewWorktree: true,
+  };
+
+  async function bootSource(): Promise<void> {
+    await setControllerStatus(source.controllerId, 'online');
+  }
+
+  async function offlineSource(): Promise<void> {
+    await takeControllerOffline(source);
+  }
+
+  function aiNodeOf(instance: { nodes: Array<{ id: string; nodeKey: string; type: string }> }) {
+    const node = instance.nodes.find((row) => row.type === 'AI' && row.nodeKey === 'exec')!;
+    expect(node).toBeTruthy();
+    return node;
+  }
+
+  beforeAll(async () => {
+    if (mongoose.connection.readyState === 0) await mongoose.connect(MONGODB_URI);
+    token = (await createFrontUser()).token;
+    otherToken = (await createFrontUser()).token;
+
+    source = await registerFakeController(token, 'mm-src');
+    target = await registerFakeController(token, 'mm-dst', { isGitRepo: true });
+    expect(await refreshCapabilities(token, source.controllerId)).toContain('opencode');
+    expect(await refreshCapabilities(token, target.controllerId)).toContain('opencode');
+
+    // 跨租户隔离夹具：他人名下的控制器 + 工作区，用于验证接续目标不可越权
+    foreign = await registerFakeController(otherToken, 'mm-foreign');
+    expect(await refreshCapabilities(otherToken, foreign.controllerId)).toContain('opencode');
+
+    sourceWorkspace = await createWorkspace(token, source.controllerId);
+    targetWorkspace = await createWorkspace(token, target.controllerId);
+    targetNoGitWorkspace = await createWorkspace(token, target.controllerId);
+    foreignWorkspace = await createWorkspace(otherToken, foreign.controllerId);
+    await setWorkspaceDefaultBranch(targetWorkspace, 'main');
+  }, 120_000);
+
+  afterAll(async () => {
+    source?.client.disconnect();
+    target?.client.disconnect();
+    foreign?.client.disconnect();
+    await mongoose.disconnect().catch(() => undefined);
+  });
+
+  it('API-WFC7 旧客户端 + Harness 不变：保留原 modeId/modelId/initNewWorktree', async () => {
+    await bootSource();
+    const instance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      agentConfig: originalAgentConfig,
+    });
+    const ai = aiNodeOf(instance);
+    await offlineSource();
+
+    const res = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode' }],
+    });
+    const body = await res.json();
+    expect(body.errors).toBeUndefined();
+    const continuedAi = body.data.continueWorkflowInstance.nodes.find(
+      (node: { id: string }) => node.id === ai.id,
+    );
+    expect(continuedAi.agentConfig).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'm1',
+      modelId: 'x1',
+      initNewWorktree: true,
+    });
+
+    const raw = await rawInstance(instance.id);
+    const rawAi = raw!.nodes.find((node: { nodeId: string }) => node.nodeId === ai.id);
+    expect(rawAi.agentConfig).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'm1',
+      modelId: 'x1',
+      initNewWorktree: true,
+    });
+  }, 120_000);
+
+  it('API-WFC8 旧客户端 + 切换 Harness：modeId/modelId 归一清空，不残留上一 Harness 值', async () => {
+    await bootSource();
+    const instance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      agentConfig: originalAgentConfig,
+    });
+    const ai = aiNodeOf(instance);
+    await offlineSource();
+
+    const res = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'kimi_code' }],
+    });
+    const body = await res.json();
+    expect(body.errors).toBeUndefined();
+    const continuedAi = body.data.continueWorkflowInstance.nodes.find(
+      (node: { id: string }) => node.id === ai.id,
+    );
+    expect(continuedAi.agentConfig).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: true,
+    });
+
+    const raw = await rawInstance(instance.id);
+    const rawAi = raw!.nodes.find((node: { nodeId: string }) => node.nodeId === ai.id);
+    expect(rawAi.agentConfig).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: true,
+    });
+    expect(JSON.stringify(rawAi.agentConfig)).not.toContain('m1');
+    expect(JSON.stringify(rawAi.agentConfig)).not.toContain('x1');
+  }, 120_000);
+
+  it('API-WFC9 显式清空 / 覆盖 / trim：三组变体均按语义落库', async () => {
+    await bootSource();
+    const instances = [];
+    for (let i = 0; i < 3; i += 1) {
+      instances.push(
+        await createInstance(token, source.controllerId, sourceWorkspace, {
+          agentConfig: originalAgentConfig,
+        }),
+      );
+    }
+    await offlineSource();
+
+    const [clearInstance, trimInstance, blankInstance] = instances;
+
+    const clearRes = await continueWorkflow(token, clearInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [
+        { nodeId: aiNodeOf(clearInstance).id, acpServerType: 'kimi_code', modeId: null, modelId: '' },
+      ],
+    });
+    expect((await clearRes.json()).errors).toBeUndefined();
+
+    const trimRes = await continueWorkflow(token, trimInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [
+        {
+          nodeId: aiNodeOf(trimInstance).id,
+          acpServerType: 'kimi_code',
+          modeId: '  new-mode  ',
+          modelId: ' new-model ',
+        },
+      ],
+    });
+    expect((await trimRes.json()).errors).toBeUndefined();
+
+    const blankRes = await continueWorkflow(token, blankInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [
+        { nodeId: aiNodeOf(blankInstance).id, acpServerType: 'kimi_code', modeId: '   ', modelId: null },
+      ],
+    });
+    expect((await blankRes.json()).errors).toBeUndefined();
+
+    const expectRaw = async (instanceId: string, nodeId: string, modeId: string | null, modelId: string | null) => {
+      const raw = await rawInstance(instanceId);
+      const node = raw!.nodes.find((row: { nodeId: string }) => row.nodeId === nodeId);
+      expect(node.agentConfig).toEqual({
+        acpServerType: 'kimi_code',
+        modeId,
+        modelId,
+        initNewWorktree: true,
+      });
+    };
+
+    await expectRaw(clearInstance.id, aiNodeOf(clearInstance).id, null, null);
+    await expectRaw(trimInstance.id, aiNodeOf(trimInstance).id, 'new-mode', 'new-model');
+    await expectRaw(blankInstance.id, aiNodeOf(blankInstance).id, null, null);
+  }, 120_000);
+
+  it('API-WFC10 长度：trim 后 128 通过；129 逐字拒绝且零写入（含 Worktree）', async () => {
+    await bootSource();
+    const okInstance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      agentConfig: originalAgentConfig,
+    });
+    const failInstance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      agentConfig: originalAgentConfig,
+    });
+    await offlineSource();
+
+    const okRes = await continueWorkflow(token, okInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [
+        {
+          nodeId: aiNodeOf(okInstance).id,
+          acpServerType: 'kimi_code',
+          modeId: 'm'.repeat(128),
+          modelId: 'm'.repeat(128),
+        },
+      ],
+    });
+    const okBody = await okRes.json();
+    expect(okBody.errors).toBeUndefined();
+    const okRaw = await rawInstance(okInstance.id);
+    expect(okRaw!.nodes.find((node: { nodeId: string }) => node.nodeId === aiNodeOf(okInstance).id).agentConfig).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: 'm'.repeat(128),
+      modelId: 'm'.repeat(128),
+      initNewWorktree: true,
+    });
+
+    const before = await rawInstance(failInstance.id);
+    const worktreesBefore = target.worktrees.length;
+
+    const tooLongRes = await continueWorkflow(token, failInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: true,
+      harnessMappings: [
+        {
+          nodeId: aiNodeOf(failInstance).id,
+          acpServerType: 'kimi_code',
+          modeId: 'm'.repeat(128),
+          modelId: 'm'.repeat(129),
+        },
+      ],
+    });
+    const tooLongBody = await tooLongRes.json();
+    expect(errorMessage(tooLongBody)).toBe('Mode/Model 配置不合法（长度上限 128）');
+
+    const after = await rawInstance(failInstance.id);
+    expect(String(after!.controllerId)).toBe(String(before!.controllerId));
+    expect(String(after!.workspaceId)).toBe(String(before!.workspaceId));
+    expect(after!.nodes).toEqual(before!.nodes);
+    expect(target.worktrees.length).toBe(worktreesBefore);
+  }, 120_000);
+
+  it('API-WFC11 legacy agentConfig:null：按 configuredWorkflowId + nodeKey 完整物化；无回退用默认值', async () => {
+    await bootSource();
+    const configuredAgentConfig: AgentConfigFixture = {
+      acpServerType: 'opencode',
+      modeId: 'cfg-mode',
+      modelId: 'cfg-model',
+      initNewWorktree: true,
+    };
+    const fallbackInstance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      configuredAgentConfig,
+      agentConfig: configuredAgentConfig,
+    });
+    const defaultInstance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      configuredAgentConfig,
+      agentConfig: configuredAgentConfig,
+    });
+
+    await instancesCollection().updateOne(
+      { _id: new mongoose.Types.ObjectId(fallbackInstance.id), 'nodes.nodeId': aiNodeOf(fallbackInstance).id },
+      { $unset: { 'nodes.$.agentConfig': '' } },
+    );
+    await instancesCollection().updateOne(
+      { _id: new mongoose.Types.ObjectId(defaultInstance.id), 'nodes.nodeId': aiNodeOf(defaultInstance).id },
+      { $unset: { 'nodes.$.agentConfig': '' }, $set: { configuredWorkflowId: null } },
+    );
+    await offlineSource();
+
+    const fallbackRes = await continueWorkflow(token, fallbackInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: aiNodeOf(fallbackInstance).id, acpServerType: 'opencode' }],
+    });
+    const fallbackBody = await fallbackRes.json();
+    expect(fallbackBody.errors).toBeUndefined();
+    const fallbackRaw = await rawInstance(fallbackInstance.id);
+    expect(
+      fallbackRaw!.nodes.find((node: { nodeId: string }) => node.nodeId === aiNodeOf(fallbackInstance).id).agentConfig,
+    ).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'cfg-mode',
+      modelId: 'cfg-model',
+      initNewWorktree: true,
+    });
+
+    // 无已配置工作流可回退：默认值，不阻断接续
+    const defaultRes = await continueWorkflow(token, defaultInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: aiNodeOf(defaultInstance).id, acpServerType: 'opencode' }],
+    });
+    const defaultBody = await defaultRes.json();
+    expect(defaultBody.errors).toBeUndefined();
+    const defaultRaw = await rawInstance(defaultInstance.id);
+    expect(
+      defaultRaw!.nodes.find((node: { nodeId: string }) => node.nodeId === aiNodeOf(defaultInstance).id).agentConfig,
+    ).toEqual({
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: false,
+    });
+  }, 120_000);
+
+  it('API-WFC12 整组写入 + DONE/未完成不变量：DONE 零改动、未完成 sessionId 清空', async () => {
+    await bootSource();
+    const instance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      startAi: true,
+      agentConfig: originalAgentConfig,
+      templateNodes: [
+        { nodeKey: 'input', type: 'HUMAN', name: '需求输入', stage: '阶段一', dependsOn: [], requiresWorktree: false },
+        {
+          nodeKey: 'ai1',
+          type: 'AI',
+          name: 'AI一',
+          stage: '阶段一',
+          prompts: ['一'],
+          artifactTitles: ['一'],
+          dependsOn: ['input'],
+          requiresWorktree: false,
+        },
+        {
+          nodeKey: 'ai2',
+          type: 'AI',
+          name: 'AI二',
+          stage: '阶段一',
+          prompts: ['二'],
+          artifactTitles: ['二'],
+          dependsOn: ['input'],
+          requiresWorktree: false,
+        },
+      ],
+    });
+    const ai1 = instance.nodes.find((node) => node.nodeKey === 'ai1')!;
+    const ai2 = instance.nodes.find((node) => node.nodeKey === 'ai2')!;
+    const doneSessionId = new mongoose.Types.ObjectId();
+    await instancesCollection().updateOne(
+      { _id: new mongoose.Types.ObjectId(instance.id), 'nodes.nodeId': ai1.id },
+      {
+        $set: {
+          'nodes.$.status': 'DONE',
+          'nodes.$.sessionId': doneSessionId,
+          'nodes.$.agentConfig': {
+            acpServerType: 'opencode',
+            modeId: 'done-mode',
+            modelId: 'done-model',
+            initNewWorktree: false,
+          },
+        },
+      },
+    );
+    await instancesCollection().updateOne(
+      { _id: new mongoose.Types.ObjectId(instance.id), 'nodes.nodeId': ai2.id },
+      { $set: { 'nodes.$.status': 'RUNNING', 'nodes.$.sessionId': new mongoose.Types.ObjectId() } },
+    );
+    const before = await rawInstance(instance.id);
+    const beforeAi1 = before!.nodes.find((node: { nodeId: string }) => node.nodeId === ai1.id);
+    const worktreesBefore = target.worktrees.length;
+
+    await offlineSource();
+    const res = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: true,
+      harnessMappings: [{ nodeId: ai2.id, acpServerType: 'kimi_code' }],
+    });
+    const body = await res.json();
+    expect(body.errors).toBeUndefined();
+    const continued = body.data.continueWorkflowInstance;
+    expect(continued.controllerId).toBe(target.controllerId);
+    expect(continued.workspaceId).toBe(targetWorkspace);
+    expect(continued.workflowWorktreePath).toBeTruthy();
+    expect(target.worktrees.length).toBe(worktreesBefore + 1);
+    expect(continued.continuationHistory).toHaveLength(1);
+    expect(continued.continuationHistory[0]).toMatchObject({
+      fromControllerId: source.controllerId,
+      fromWorkspaceId: sourceWorkspace,
+      toControllerId: target.controllerId,
+      toWorkspaceId: targetWorkspace,
+    });
+
+    const after = await rawInstance(instance.id);
+    const afterAi1 = after!.nodes.find((node: { nodeId: string }) => node.nodeId === ai1.id);
+    const afterAi2 = after!.nodes.find((node: { nodeId: string }) => node.nodeId === ai2.id);
+    expect(afterAi1).toEqual(beforeAi1);
+    expect(afterAi1.status).toBe('DONE');
+    expect(String(afterAi1.sessionId)).toBe(String(doneSessionId));
+    expect(afterAi2.sessionId ?? null).toBeNull();
+    expect(afterAi2.agentConfig).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: null,
+      modelId: null,
+      initNewWorktree: true,
+    });
+  }, 120_000);
+
+  it('API-WFC13 既有门与鉴权零回归：带 modeId/modelId 的映射不改变校验顺序与文案', async () => {
+    await bootSource();
+    const instance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      agentConfig: originalAgentConfig,
+    });
+    const otherInstance = await createInstance(token, source.controllerId, sourceWorkspace, {
+      agentConfig: originalAgentConfig,
+    });
+    const ai = aiNodeOf(instance);
+    const human = instance.nodes.find((node) => node.type === 'HUMAN')!;
+    const beforeInstance = await rawInstance(instance.id);
+    const beforeOther = await rawInstance(otherInstance.id);
+    const worktreesBefore = target.worktrees.length;
+
+    // ⑥ 当前可用实例
+    const availableRes = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
+    });
+    expect(errorMessage(await availableRes.json())).toBe('工作流实例当前可用，无需接续');
+
+    // 未认证：拒绝且不触达实例（鉴权前置）
+    const anonymousRes = await gqlRequest(CONTINUE_WORKFLOW_INSTANCE, {
+      id: instance.id,
+      input: {
+        controllerId: target.controllerId,
+        workspaceId: targetWorkspace,
+        createWorkflowWorktree: false,
+        harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
+      },
+    });
+    expect(errorMessage(await anonymousRes.json())).toBe('Not authenticated');
+
+    // ④ 他人实例
+    const foreignRes = await continueWorkflow(otherToken, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2' }],
+    });
+    expect(errorMessage(await foreignRes.json())).toBe('工作流实例不存在或无权限');
+
+    await offlineSource();
+
+    // ⑧ 跨租户目标控制器：他人控制器不可作为接续目标
+    const foreignControllerRes = await continueWorkflow(token, instance.id, {
+      controllerId: foreign.controllerId,
+      workspaceId: foreignWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2' }],
+    });
+    expect(errorMessage(await foreignControllerRes.json())).toBe('控制器不存在或不属于当前用户');
+
+    // ① 缺节点
+    const missingRes = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [],
+    });
+    expect(errorMessage(await missingRes.json())).toBe('Harness 映射必须恰好覆盖全部未完成 AI 节点');
+
+    // ② 含 HUMAN 节点
+    const humanRes = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [
+        { nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' },
+        { nodeId: human.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' },
+      ],
+    });
+    expect(errorMessage(await humanRes.json())).toContain('Harness 映射包含非 AI 或已完成节点');
+
+    // ③ Harness 不在目标能力清单
+    const cursorRes = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'cursor', modeId: 'm2', modelId: 'x2' }],
+    });
+    expect(errorMessage(await cursorRes.json())).toBe('控制器不支持该 Harness 类型: cursor');
+
+    // ⑤ 已完成实例
+    await instancesCollection().updateOne(
+      { _id: new mongoose.Types.ObjectId(instance.id) },
+      { $set: { finishedAt: new Date() } },
+    );
+    const finishedRes = await continueWorkflow(token, instance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetWorkspace,
+      createWorkflowWorktree: false,
+      harnessMappings: [{ nodeId: ai.id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
+    });
+    expect(errorMessage(await finishedRes.json())).toBe('工作流实例已完成，无需接续');
+
+    // ⑦ 非 Git 工作区勾选 Worktree
+    const noGitRes = await continueWorkflow(token, otherInstance.id, {
+      controllerId: target.controllerId,
+      workspaceId: targetNoGitWorkspace,
+      createWorkflowWorktree: true,
+      harnessMappings: [{ nodeId: aiNodeOf(otherInstance).id, acpServerType: 'opencode', modeId: 'm2', modelId: 'x2' }],
+    });
+    expect(errorMessage(await noGitRes.json())).toBe(
+      '该工作区不是 Git 仓库（未设置默认分支），无法创建 Worktree',
+    );
+
+    // 全部拒绝均为零写入：主实例（可用/未认证/跨租户/缺节点/非 AI/能力/已完成）与
+    // 无 Git 变体实例（controller/workspace/nodes）逐字段与调用前一致，且未创建任何 Worktree
+    const afterInstance = await rawInstance(instance.id);
+    expect(String(afterInstance!.controllerId)).toBe(String(beforeInstance!.controllerId));
+    expect(String(afterInstance!.workspaceId)).toBe(String(beforeInstance!.workspaceId));
+    expect(afterInstance!.nodes).toEqual(beforeInstance!.nodes);
+    expect(afterInstance!.continuationHistory ?? []).toHaveLength(0);
+
+    const afterOther = await rawInstance(otherInstance.id);
+    expect(String(afterOther!.controllerId)).toBe(String(beforeOther!.controllerId));
+    expect(String(afterOther!.workspaceId)).toBe(String(beforeOther!.workspaceId));
+    expect(afterOther!.nodes).toEqual(beforeOther!.nodes);
+
+    const afterAi = afterOther!.nodes.find((node: { nodeId: string }) => node.nodeId === aiNodeOf(otherInstance).id);
+    expect(afterAi.agentConfig).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'm1',
+      modelId: 'x1',
+      initNewWorktree: true,
+    });
+    expect(target.worktrees.length).toBe(worktreesBefore);
+  }, 180_000);
 });

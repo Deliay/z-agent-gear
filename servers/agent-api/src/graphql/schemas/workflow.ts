@@ -389,6 +389,11 @@ export const workflowTypeDefs = `#graphql
   input NodeHarnessMappingInput {
     nodeId: ID!
     acpServerType: String!
+    # 接续后 Mode：字段缺省 = 同一 Harness 保留原值，切换 Harness 时归一为 null；
+    # null / 空字符串 = 清空；非空字符串 = trim 后覆盖（长度上限 128）
+    modeId: String
+    # 接续后 Model，三态语义同 modeId
+    modelId: String
   }
 
   input ContinueWorkflowInstanceInput {
@@ -396,7 +401,7 @@ export const workflowTypeDefs = `#graphql
     workspaceId: ID!
     # 是否创建全新工作流 Worktree（默认 true；非 Git 工作区拒绝）
     createWorkflowWorktree: Boolean
-    # 必须恰好覆盖全部未完成 AI 节点；逐一校验目标控制器能力
+    # 必须恰好覆盖全部未完成 AI 节点；逐一校验目标控制器能力；映射可携带 Mode/Model（可选）
     harnessMappings: [NodeHarnessMappingInput!]!
   }
 
