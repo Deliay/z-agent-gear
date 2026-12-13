@@ -1,6 +1,6 @@
 {
   "name": "zag-dev-workflow",
-  "description": "ZAG 项目开发工作流：需求明确（产品方案 + 技术方案 + 领域变更 → 实现方案）→ 后端开发（实现 → Review → API 集成 QA 并交付）→ 前端开发（实现 → Review → 交付）→ 交付（整体 Review → 合并 → 完成）。主分支统一承载需求，前后端从主分支切出独立分支并以 PR 合并回主分支。",
+  "description": "ZAG 项目开发工作流：需求明确（产品方案 + 技术方案 + 领域变更 → AI 审核 → 实现方案 → AI 审核 → 人类最终确认）→ 后端开发（实现 → Review → API 集成 QA 并交付）→ 前端开发（实现 → Review → 交付）→ 交付（整体 Review → 合并 → 完成）。主分支统一承载需求，前后端从主分支切出独立分支并以 PR 合并回主分支。",
   "nodes": [
     {
       "nodeKey": "requirement",
@@ -38,15 +38,33 @@
     },
     {
       "nodeKey": "review-product",
-      "type": "HUMAN",
+      "type": "AI",
       "name": "方案审核（产品与技术）",
-      "description": "人工审核产品方案、技术方案与领域模型变更；打回时需填写打回理由。",
+      "description": "AI 独立评审产品方案、技术方案与领域模型变更：需求覆盖度、方案自洽性、契约与多租户边界、规范与领域同步；阻断问题打回「产品方案与技术方案」，非阻断建议顺延到人类最终确认节点。",
       "stage": "需求明确",
+      "prompts": [
+        "读取上游产物（产品方案、技术方案、领域模型变更、主分支、主PR）与需求描述；检出主分支 feature/{YYYYMMDD}-{slug}，以实际提交的文档为准核对黑板摘要，必要时查看主 PR 的最新 diff。",
+        "按产品视角审查产品方案（PRD）：是否完整覆盖需求描述与验收预期；背景与目标、用户分析、功能列表与验收标准、用户操作流程（Mermaid）、页面/界面描述、异常与边界情况是否齐全；是否夹带技术实现细节；与领域模型变更是否一致。",
+        "按技术视角审查技术方案：背景与目标、范围（含不在范围）、技术架构、API 契约设计（GraphQL schema / OpenAPI / 事件与错误码 / 鉴权与多租户边界）、数据模型、技术决策与依赖约束、非功能需求是否齐全；是否越界写成任务拆解、测试矩阵、上线单或文件级实现步骤；是否遵守 docs/engineering/AGENTS.md 的提案结构以及 common-rules、backend-rules、frontend-rules、ui-ux-standards。",
+        "核对领域模型同步：涉及领域概念、术语、上下文边界、聚合、状态机或权限变化时，是否已按 common-rules 的 Domain Model Sync 更新 docs/knowledges/domain/**；“无影响”的理由是否成立。",
+        "发现阻断性问题（需求未覆盖、产品与技术方案互相矛盾、契约或边界缺失、文档结构不合规、领域模型漏同步）时，调用 rejectCurrentNode 打回 product-design，并在产物「问题清单」中按文档与章节列出问题与期望修改；不得直接完成本节点。",
+        "若本节点被下游打回，先读取打回理由并转述到产物；确需修改方案时打回 product-design，确认无需修改时在审核结论中说明理由后完成。",
+        "仅有非阻断建议（表述优化、补充说明、可选增强）时写入产物「待确认事项」，交下游人类最终确认节点裁决，可正常调用 completeCurrentNode。",
+        "使用工作流工具将产物写入黑板，产物 title 必须与 artifactTitles 完全一致：「产品与技术方案审核结论」（通过/不通过 + 主要依据）、「问题清单」（阻断问题，无则写“无”）、「待确认事项」（非阻断建议，无则写“无”）。然后按结论调用 rejectCurrentNode 或 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "产品与技术方案审核结论",
+        "问题清单",
+        "待确认事项"
+      ],
       "dependsOn": [
         "product-design"
       ],
-      "requiresWorktree": false,
-      "linkUpstreamPullRequest": true
+      "requiresWorktree": true,
+      "reworkSessionBehavior": "ORIGINAL_SESSION",
+      "reworkCompactOriginalContext": true,
+      "resumeSessionBehavior": "ORIGINAL_SESSION",
+      "resumeCompactOriginalContext": true
     },
     {
       "nodeKey": "tech-design",
@@ -72,12 +90,42 @@
     },
     {
       "nodeKey": "review-tech",
-      "type": "HUMAN",
+      "type": "AI",
       "name": "方案审核（实现）",
-      "description": "人工审核实现方案与 API 集成测试 spec；打回时需填写打回理由。",
+      "description": "AI 独立评审实现方案与 API 集成测试 spec：任务拆解完整性与可执行性、与产品/技术方案一致性、测试矩阵与上线单；阻断问题打回「实现方案」，根因在上游则打回「产品方案与技术方案」，非阻断建议顺延到人类最终确认节点。",
       "stage": "需求明确",
+      "prompts": [
+        "读取上游产物（产品方案、技术方案、领域模型变更、实现方案、API集成测试Spec、主分支、主PR）；检出主分支 feature/{YYYYMMDD}-{slug}，以实际提交的文档为准，必要时查看主 PR 的最新 diff。",
+        "审查实现方案：目标与范围（含不在范围）、按 contract / backend / frontend / infra / qa 拆分的任务与精确文件改动、实现顺序与依赖、TDD 与 DDD 落点、测试矩阵、数据模型与迁移执行顺序、上线单（发布步骤、回滚方案、监控告警、环境变量清单）、代码事实核对与计划期裁决、验收 checklist 是否齐全且可执行。",
+        "审查一致性：实现方案是否完整覆盖技术方案的范围、契约、数据模型与非功能要求；与产品方案验收标准是否逐项对应；是否擅自改变技术方案中的契约或架构决策；是否遵守 docs/engineering/AGENTS.md、docs/engineering/plan/AGENTS.md 等规范。",
+        "审查 API 集成测试 spec：范围、环境、数据准备、用例清单与断言、失败判定是否可落地，是否覆盖验收标准、鉴权与多租户隔离、错误码与边界情况，并与实现方案的任务拆解对应。",
+        "发现阻断性问题时调用 rejectCurrentNode 打回 tech-design，并在产物「问题清单」中按文档与章节列出问题与期望修改；若问题根因在产品方案或技术方案，使用 targetNodeId 打回 product-design。不得直接完成本节点。",
+        "若本节点被下游（含人类最终确认节点）打回，先读取打回理由并转述到产物；问题在实现方案时打回 tech-design，根因在产品方案或技术方案时打回 product-design，确认无需修改时在审核结论中说明理由后完成。",
+        "仅有非阻断建议（表述优化、补充说明、可选增强）时写入产物「待确认事项」，交下游人类最终确认节点裁决，可正常调用 completeCurrentNode。",
+        "使用工作流工具将产物写入黑板，产物 title 必须与 artifactTitles 完全一致：「实现方案审核结论」（通过/不通过 + 主要依据）、「问题清单」（阻断问题，无则写“无”）、「待确认事项」（非阻断建议，无则写“无”）。然后按结论调用 rejectCurrentNode 或 completeCurrentNode 完成本节点。"
+      ],
+      "artifactTitles": [
+        "实现方案审核结论",
+        "问题清单",
+        "待确认事项"
+      ],
       "dependsOn": [
         "tech-design"
+      ],
+      "requiresWorktree": true,
+      "reworkSessionBehavior": "ORIGINAL_SESSION",
+      "reworkCompactOriginalContext": true,
+      "resumeSessionBehavior": "ORIGINAL_SESSION",
+      "resumeCompactOriginalContext": true
+    },
+    {
+      "nodeKey": "review-plan-final",
+      "type": "HUMAN",
+      "name": "方案确认（人类最终）",
+      "description": "人类最终确认产品方案、技术方案与实现方案，并裁决 AI 审核留下的待确认事项；通过后进入开发，打回时需填写打回理由。",
+      "stage": "需求明确",
+      "dependsOn": [
+        "review-tech"
       ],
       "requiresWorktree": false,
       "linkUpstreamPullRequest": true
@@ -98,7 +146,7 @@
         "后端分支"
       ],
       "dependsOn": [
-        "review-tech"
+        "review-plan-final"
       ],
       "requiresWorktree": true,
       "reworkSessionBehavior": "ORIGINAL_SESSION",
