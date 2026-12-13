@@ -7,7 +7,6 @@ import {
   MEMBER_RUNTIME_MAX_IDLE_ACTIONS,
   applyMemberRuntime,
   loadMemberRuntime,
-  withRuntime,
 } from './member-runtime.js';
 
 let server: MongoMemoryServer;
@@ -73,10 +72,10 @@ describe('member runtime 读模型（T-WGMR1~5）', () => {
     expect(runtime.get(missing)?.sessionStatus).toBeNull();
 
     expect(
-      applyMemberRuntime({ kind: 'MEMBER', sessionId: running }, runtime, 0, null),
+      applyMemberRuntime({ kind: 'MEMBER', sessionId: running }, runtime, 0),
     ).toMatchObject({ sessionStatus: 'running', idleStalled: false });
     expect(
-      applyMemberRuntime({ kind: 'HUMAN', sessionId: null }, runtime, 0, null),
+      applyMemberRuntime({ kind: 'HUMAN', sessionId: null }, runtime, 0),
     ).toEqual({ sessionStatus: null, lastSessionActivityAt: null, idleStalled: false });
   });
 
@@ -96,39 +95,32 @@ describe('member runtime 读模型（T-WGMR1~5）', () => {
     const sessionId = await seedSession(new mongoose.Types.ObjectId(), 'idling');
     const runtime = await loadMemberRuntime([String(sessionId)]);
     expect(
-      applyMemberRuntime({ kind: 'MEMBER', sessionId }, runtime, MEMBER_RUNTIME_MAX_IDLE_ACTIONS, null)
+      applyMemberRuntime({ kind: 'MEMBER', sessionId }, runtime, MEMBER_RUNTIME_MAX_IDLE_ACTIONS)
         .idleStalled,
     ).toBe(true);
     expect(
-      applyMemberRuntime({ kind: 'MEMBER', sessionId }, runtime, MEMBER_RUNTIME_MAX_IDLE_ACTIONS - 1, null)
+      applyMemberRuntime({ kind: 'MEMBER', sessionId }, runtime, MEMBER_RUNTIME_MAX_IDLE_ACTIONS - 1)
         .idleStalled,
     ).toBe(false);
 
     await Session.updateOne({ _id: sessionId }, { $set: { status: 'running' } });
     const runningRuntime = await loadMemberRuntime([String(sessionId)]);
     expect(
-      applyMemberRuntime({ kind: 'MEMBER', sessionId }, runningRuntime, MEMBER_RUNTIME_MAX_IDLE_ACTIONS, null)
+      applyMemberRuntime({ kind: 'MEMBER', sessionId }, runningRuntime, MEMBER_RUNTIME_MAX_IDLE_ACTIONS)
         .idleStalled,
     ).toBe(false);
   });
 
-  it('T-WGMR4: withRuntime 批量映射保留成员字段并补齐运行态', async () => {
+  it('T-WGMR4: 批量映射保留成员字段并补齐运行态', async () => {
     const sessionId = await seedSession(new mongoose.Types.ObjectId(), 'idling');
     const runtime = await loadMemberRuntime([String(sessionId)]);
-    const result = withRuntime(
-      [
-        { slug: 'dev', kind: 'MEMBER', sessionId, idleActionCount: 2 },
-        { slug: 'human', kind: 'HUMAN', sessionId: null, idleActionCount: 0 },
-      ],
-      runtime,
-    );
-    expect(result[0]).toMatchObject({
-      slug: 'dev',
+    const dev = applyMemberRuntime({ kind: 'MEMBER', sessionId }, runtime, 2);
+    expect(dev).toMatchObject({
       sessionStatus: 'idling',
       idleStalled: true,
     });
-    expect(result[1]).toMatchObject({
-      slug: 'human',
+    const human = applyMemberRuntime({ kind: 'HUMAN', sessionId: null }, runtime, 0);
+    expect(human).toEqual({
       sessionStatus: null,
       lastSessionActivityAt: null,
       idleStalled: false,

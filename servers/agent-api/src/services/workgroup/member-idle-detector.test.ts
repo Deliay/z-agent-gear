@@ -296,18 +296,63 @@ describe('member idle detector（T-WGID1~12）', () => {
     expect(enqueueEscalated).not.toHaveBeenCalled();
   });
 
+  it('T-WGID8b（P1 回归）: 存量成员缺 idleActionCount 字段 → 0→1→2 全链路可达', async () => {
+    const f = await seedFixture();
+    // 模拟部署前存量文档：字段不存在（collection 直写，绕过 Mongoose 默认值）。
+    await WorkgroupMember.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(f.memberId) },
+      { $unset: { idleActionCount: '' } },
+    );
+    expect((await memberRow(f.memberId))?.idleActionCount).toBeUndefined();
+
+    await runOnce(f.sessionId, 5);
+    const afterLayer1 = await memberRow(f.memberId);
+    expect(afterLayer1?.idleActionCount).toBe(1);
+    expect(addMessage).toHaveBeenCalledTimes(1);
+    expect(addMessage.mock.calls[0]![0]).toBe(f.sessionId);
+
+    await runOnce(f.sessionId, 6);
+    const afterLayer2 = await memberRow(f.memberId);
+    expect(afterLayer2?.idleActionCount).toBe(2);
+    expect(addMessage).toHaveBeenCalledTimes(2);
+    expect(addMessage.mock.calls[1]![0]).toBe(f.orchestratorSessionId);
+    expect(enqueueEscalated).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-WGID8c: idleActionCount=null 的脏数据同样可被 CAS 归一为 1', async () => {
+    const f = await seedFixture();
+    await WorkgroupMember.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(f.memberId) },
+      { $set: { idleActionCount: null } },
+    );
+    await runOnce(f.sessionId);
+    expect((await memberRow(f.memberId))?.idleActionCount).toBe(1);
+  });
+
   it('T-WGID9: CAS 1→2 同一分支唤醒编排者 + 入队升级（eventId 由 idleActionAt 派生）', async () => {
     const f = await seedFixture();
     await WorkgroupMember.updateOne({ _id: f.memberId }, { $set: { idleActionCount: 1 } });
+    // 告警「最后活动时间」必须与读模型同源（MAX(acpmessages.createdAt)），而不是回合基线。
+    const latestActivityAt = new Date(Date.now() - 1_000);
+    await AcpMessage.collection.insertOne({
+      sessionId: new mongoose.Types.ObjectId(f.sessionId),
+      direction: 'output',
+      type: 'text',
+      content: 'latest activity',
+      createdAt: latestActivityAt,
+      updatedAt: latestActivityAt,
+    });
     await runOnce(f.sessionId);
 
     const row = await memberRow(f.memberId);
     expect(row?.idleActionCount).toBe(2);
     expect(addMessage).toHaveBeenCalledTimes(1);
     expect(addMessage.mock.calls[0]![0]).toBe(f.orchestratorSessionId);
-    expect(String((addMessage.mock.calls[0]![1] as { content: string }).content)).toContain(
-      '成员停滞告警',
+    const alertContent = String(
+      (addMessage.mock.calls[0]![1] as { content: string }).content,
     );
+    expect(alertContent).toContain('成员停滞告警');
+    expect(alertContent).toContain(latestActivityAt.toISOString());
     expect(enqueueEscalated).toHaveBeenCalledTimes(1);
     const payload = enqueueEscalated.mock.calls[0]![0] as Record<string, unknown>;
     expect(payload.eventId).toBe(

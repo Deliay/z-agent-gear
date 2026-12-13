@@ -17,7 +17,7 @@ const log = rootLogger.child({ component: 'notification-outbox' });
 const SUMMARY_MAX_LENGTH = 200;
 const TITLE_MAX_LENGTH = 80;
 
-/** todo.type → NotificationCategory（8 类中的 4 类待办） */
+/** todo.type → NotificationCategory（9 类中的 4 类待办） */
 export const TODO_TYPE_TO_CATEGORY: Record<string, NotificationCategory> = {
   permission_request: 'PERMISSION_REQUEST',
   elicitation_request: 'ELICITATION_REQUEST',

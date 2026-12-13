@@ -2220,8 +2220,13 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(await escalationRows(wg.id)).toHaveLength(0);
     }, 180_000);
 
-    it('API-WGRI4/5: 第 1 层催成员 → 短间隔第 2 层唤醒编排者 + 入队升级（无重复催促）', async () => {
+    it('API-WGRI4/5: 存量缺字段成员 0→1→2；第 1 层催成员 → 短间隔第 2 层唤醒编排者 + 入队升级', async () => {
       const { wg, dev, seq } = await idleScenario('wgri45');
+      // P1 回归：模拟部署前存量成员文档（无 idleActionCount），验证 CAS 仍可 0→1→2。
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne({ _id: oid(dev.id) }, { $unset: { idleActionCount: '', idleActionAt: '' } });
+      expect((await getMemberRow(wg.id, 'dev'))?.idleActionCount).toBeUndefined();
       const orchestratorInputsBefore = await inputTexts(wg.orchestratorSessionId);
 
       await triggerIdle(dev.sessionId, seq);

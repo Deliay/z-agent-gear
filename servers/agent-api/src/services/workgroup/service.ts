@@ -180,7 +180,7 @@ function mapMember(
     typeof member.idleActionCount === 'number' && Number.isFinite(member.idleActionCount)
       ? member.idleActionCount
       : 0;
-  const runtimeFields = applyMemberRuntime(member, runtime, idleActionCount, null);
+  const runtimeFields = applyMemberRuntime(member, runtime, idleActionCount);
   return {
     id: String(member._id),
     slug: String(member.slug),
@@ -1012,9 +1012,19 @@ export class WorkgroupService {
     } else {
       filter.slug = identifier;
     }
-    await WorkgroupMember.updateOne(filter, {
+    const result = await WorkgroupMember.updateOne(filter, {
       $set: { idleActionCount: 0, idleActionAt: null },
     });
+    if (result.modifiedCount > 0) {
+      logger.info(
+        {
+          event: 'workgroup-idle-counter-reset',
+          workgroupId,
+          member: identifier,
+        },
+        'workgroup idle counter reset',
+      );
+    }
   }
 
   /**
@@ -1049,11 +1059,26 @@ export class WorkgroupService {
     if (!member.sessionId) {
       throw new WorkgroupError('INVALID_STATE', '成员会话不存在，无法催促');
     }
-    const session = await Session.findById(String(member.sessionId)).select('status').lean();
+    const session = await Session.findById(String(member.sessionId))
+      .select('status workgroupInstanceId workgroupMemberId')
+      .lean();
     if (!session) {
       throw new WorkgroupError('INVALID_STATE', '成员会话不存在，无法催促');
     }
-    if ((session as { status?: string }).status !== 'idling') {
+    const sessionRow = session as {
+      status?: string;
+      workgroupInstanceId?: unknown;
+      workgroupMemberId?: unknown;
+    };
+    if (
+      !sessionRow.workgroupInstanceId ||
+      String(sessionRow.workgroupInstanceId) !== workgroupId ||
+      (sessionRow.workgroupMemberId &&
+        String(sessionRow.workgroupMemberId) !== String(member._id))
+    ) {
+      throw new WorkgroupError('INVALID_STATE', '成员会话与工作组不一致，无法催促');
+    }
+    if (sessionRow.status !== 'idling') {
       throw new WorkgroupError('INVALID_STATE', '成员不在空闲态，无法催促');
     }
 
@@ -1062,11 +1087,12 @@ export class WorkgroupService {
       if (typeof note !== 'string') {
         throw new WorkgroupError('INVALID_PARAMS', 'note 必须为字符串');
       }
-      const trimmed = note.trim();
-      if (trimmed.length > NUDGE_NOTE_MAX_LENGTH) {
+      // 备注单行化（与 body 同源），避免换行进入消息元数据。
+      const normalized = note.replace(/\s+/g, ' ').trim();
+      if (normalized.length > NUDGE_NOTE_MAX_LENGTH) {
         throw new WorkgroupError('INVALID_PARAMS', `note 最多 ${NUDGE_NOTE_MAX_LENGTH} 个字符`);
       }
-      noteText = trimmed || null;
+      noteText = normalized || null;
     }
 
     const body = buildHumanNudgeMessage(noteText);
@@ -1294,6 +1320,17 @@ export class WorkgroupService {
     if (updated.matchedCount === 0) {
       throw new WorkgroupError('NOT_FOUND', `角色「${memberSlug}」不存在`);
     }
+    if (updated.modifiedCount > 0) {
+      logger.info(
+        {
+          event: 'workgroup-idle-counter-reset',
+          workgroupId,
+          member: memberSlug,
+          reason: 'status-update',
+        },
+        'workgroup idle counter reset',
+      );
+    }
     return { ok: true };
   }
 
@@ -1483,7 +1520,7 @@ export class WorkgroupService {
     workgroupId: string,
   ): Promise<{ id: string; name: string; status: WorkgroupStatus } | null> {
     if (!mongoose.isValidObjectId(workgroupId)) return null;
-    const group = await Workgroup.findById(workgroupId)
+    const group = await Workgroup.findOne({ _id: workgroupId, deletedAt: null })
       .select('_id name status')
       .lean();
     if (!group) return null;

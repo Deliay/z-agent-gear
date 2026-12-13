@@ -91,7 +91,6 @@ export function applyMemberRuntime(
   member: { kind?: string | null; sessionId?: unknown },
   runtime: Map<string, MemberRuntimeSnapshot>,
   idleActionCount: number,
-  _idleActionAt: Date | null,
 ): MemberRuntimeFields {
   if (member.kind === 'HUMAN' || !member.sessionId) {
     return { sessionStatus: null, lastSessionActivityAt: null, idleStalled: false };
@@ -106,16 +105,3 @@ export function applyMemberRuntime(
   };
 }
 
-/** 批量映射（HUMAN 不查询，直接空值） */
-export function withRuntime<
-  T extends { kind?: string | null; sessionId?: unknown; idleActionCount?: number | null; idleActionAt?: Date | null },
->(members: T[], runtime: Map<string, MemberRuntimeSnapshot>): Array<T & MemberRuntimeFields> {
-  return members.map((member) => {
-    const count = typeof member.idleActionCount === 'number' ? member.idleActionCount : 0;
-    const idleActionAt = member.idleActionAt instanceof Date ? member.idleActionAt : null;
-    return {
-      ...member,
-      ...applyMemberRuntime(member, runtime, count, idleActionAt),
-    };
-  });
-}

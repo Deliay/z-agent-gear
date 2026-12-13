@@ -1565,6 +1565,20 @@ describe('Workgroup 运行态与停滞催促闭环（T-WGID13~18 / T-WGMR6）', 
       kind: 'MEMBER',
       sessionId: devSessionId,
     });
+    // nudge 的会话/工作组一致性校验（P2.6）：夹具补齐真实会话打标。
+    await Session.updateOne(
+      { _id: orchestratorSessionId },
+      {
+        $set: {
+          workgroupInstanceId: group._id,
+          workgroupMemberId: orchestrator._id,
+        },
+      },
+    );
+    await Session.updateOne(
+      { _id: devSessionId },
+      { $set: { workgroupInstanceId: group._id, workgroupMemberId: dev._id } },
+    );
     return {
       group,
       orchestrator,
@@ -1683,20 +1697,25 @@ describe('Workgroup 运行态与停滞催促闭环（T-WGID13~18 / T-WGMR6）', 
       USER_ID,
       String(f.group._id),
       String(f.dev._id),
-      '请继续补充测试',
+      '请继续\n补充   测试',
     );
     expect(message).toMatchObject({
       sender: 'human',
       receivers: ['dev'],
       unreadForHuman: false,
     });
-    expect(message.subject).toContain('请继续补充测试');
+    // P2.5：subject/description/body 与备注同源单行化，换行不进入消息元数据。
+    expect(message.subject).toBe('请继续 补充 测试');
+    expect(message.description).toBe('请继续 补充 测试');
+    expect(message.subject).not.toContain('\n');
+    expect(message.description).not.toContain('\n');
+    expect(message.subject).toContain('请继续 补充 测试');
     expect(sessionService.addMessage).toHaveBeenCalledWith(
       f.devSessionId,
       expect.objectContaining({
         direction: 'input',
         type: 'text',
-        content: expect.stringContaining('请继续补充测试'),
+        content: expect.stringContaining('请继续 补充 测试'),
       }),
     );
     expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
@@ -1732,6 +1751,22 @@ describe('Workgroup 运行态与停滞催促闭环（T-WGID13~18 / T-WGMR6）', 
     await expect(
       workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id), longNote),
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // P2.6：会话与工作组不一致（脏数据）拒绝注入。
+    await Session.updateOne(
+      { _id: f.devSessionId },
+      { $set: { workgroupInstanceId: other.group._id } },
+    );
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id)),
+    ).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: '成员会话与工作组不一致，无法催促',
+    });
+    await Session.updateOne(
+      { _id: f.devSessionId },
+      { $set: { workgroupInstanceId: f.group._id } },
+    );
 
     await WorkgroupMember.updateOne(
       { _id: f.dev._id },

@@ -111,7 +111,7 @@ pnpm --dir tests/api test -- src/agent-api/workgroup-optimization.test.ts
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-WGRI1 | 运行态字段与 `sessions` 一致 | F1 组 → 直写成员会话 `running` → 查询 `workgroup(id)` 选择 6 字段 → 改为 `idling` 再查 → `@人类` 行同查 | `sessionStatus` 分别为 `running` / `idling`；`lastSessionActivityAt` 等于该会话最新消息 ISO；`statusUpdatedAt` 与 DB 一致；`idleActionCount=0`、`idleActionAt=null`、`idleStalled=false`；HUMAN 的 `sessionStatus/lastSessionActivityAt=null`、`idleActionCount=0`、`idleStalled=false`；会话行缺失时 `sessionStatus=null` |
-| API-WGRI2 | 人工催促成功链路 | F2 + 成员 `idleActionCount=2`、`idleActionAt` 非空 → `nudgeWorkgroupMember(id, memberId, note='请继续补充测试')` → 查 Messages / 成员会话消息 / fake 命令 | 返回 `WorkgroupMessage`：`sender='human'`、`receivers=[member.slug]`、`subject/description/body` 含备注；`workgroup.messages` 可见该条且对 @人类未读；成员会话新增 `direction='input'` 消息（内容含备注/缺省文案）；**fake 未收到 `acp:cancel`**；成员 `idleActionCount=0`、`idleActionAt=null`；`idleStalled=false` |
+| API-WGRI2 | 人工催促成功链路 | F2 + 成员 `idleActionCount=2`、`idleActionAt` 非空 → `nudgeWorkgroupMember(id, memberId, note='请继续补充测试')` → 查 Messages / 成员会话消息 / fake 命令 | 返回 `WorkgroupMessage`：`sender='human'`、`receivers=[member.slug]`、`subject/description/body` 含备注；`workgroup.messages` 可见该条且 `unreadForHuman=false`（C0 不变量 11：@人类 自己发送的消息排除在人类未读之外）；成员会话新增 `direction='input'` 消息（内容含备注/缺省文案）；**fake 未收到 `acp:cancel`**；成员 `idleActionCount=0`、`idleActionAt=null`；`idleStalled=false` |
 | API-WGRI3 | 催促拒绝矩阵（零副作用） | 分别对：`running` 成员、`FAILED`、`DESTROYED`、HUMAN、已归档组（F5）、跨用户组、`memberId` 不属于该组、`note` 超 500 字调用 mutation | 对应 `INVALID_STATE` / `NOT_FOUND` / `INVALID_PARAMS`，文案逐字透传（提案 §3.2）；每次调用后成员计数、消息集合、Outbox 均无新增；跨组 `memberId` 返回 `NOT_FOUND`（不泄露存在性） |
 
 ### 4.2 非预期停滞两层闭环（API-WGRI4~7）
@@ -128,14 +128,14 @@ pnpm --dir tests/api test -- src/agent-api/workgroup-optimization.test.ts
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-WGRI8 | 复位仅 4 处 | 计数预置 1/2 后分别执行：① 成员 MCP `status_update`；② 成员 MCP `message_send`；③ `nudgeWorkgroupMember`；④ FAILED 成员 `resumeSession` + fake `acp:resume` 受理 → `connecting` | 每个入口成功后 `idleActionCount=0`、`idleActionAt=null`、`idleStalled=false`；`dispatchMessage`（编排者/其他成员发消息）路径**不出现**上述复位（由 API-WGRI7 + 单测 T-WGID13 双重覆盖） |
-| API-WGRI9 | 跳过矩阵（不误报） | 分别构造：已汇报（F3）、无 input 基线（F4）、事件后 8s 内注入新 input（`_id` 变化）、`statusSeq` 前进来晚事件、非 `promptCompleted` 裸 idling、非 ACTIVE（FAILED/DESTROYED）、HUMAN、orchestrator、已归档组、`disconnected`，发布事件并等待 | 每个场景 `idleActionCount` 不变、无新增催促/告警、无新增 Outbox；已汇报场景可将计数从 1/2 复位为 0（该项允许），其余严格零动作 |
+| API-WGRI9 | 跳过矩阵（不误报） | API 层覆盖：已汇报（F3）、无 input 基线（F4）、事件后 8s 内注入新 input（`_id` 变化）、非 ACTIVE（FAILED/DESTROYED）、已归档组；`statusSeq` 前进来晚事件、裸 idling、HUMAN、orchestrator、`disconnected` 由单测 `T-WGID1/T-WGID3/T-WGID7` 覆盖（同一判定函数，避免 API 侧重复 8s 窗口）。「零动作」场景必须等待 8s 防抖 + 2s 余量后断言，这是证明「不动作」的必要观察窗口，不用固定 sleep 断言「已动作」 | 每个场景 `idleActionCount` 不变、无新增催促/告警、无新增 Outbox；已汇报场景可将计数从 1/2 复位为 0（该项允许），其余严格零动作 |
 | API-WGRI10 | 重复事件/防抖幂等 | 计数 0，对同一 `sessionId` 在 8s 内连续发布 3 次相同 `idling,promptCompleted` 事件（相同/递增 `statusSeq` 变体） | 防抖窗口内只处理一次：`idleActionCount=1`（非 3）；成员会话只有 1 条催促；Outbox 0；`idleActionAt` 唯一 |
 
 ### 4.4 编排者观测、通知类别与运行态查询（API-WGRI11~12）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-WGRI11 | `members_list` 权限与数据同源 | orchestrator 会话经 MCP relay 调 `members_list`；普通成员会话调用；无工作组作用域会话调用；结果与 `workgroup(id)` 运行态字段比对 | orchestrator 返回 `{group:{id,name,status},members:[...]}`，字段含 `slug/kind/subject/state/sessionStatus/lastSessionActivityAt/statusSubject/statusDescription/statusUpdatedAt/idleActionCount/idleActionAt/idleStalled/failReason`；与 GraphQL 同成员同值；含已销毁/异常成员；不含消息正文；普通成员 `FORBIDDEN`；无 scope `SCOPE_REQUIRED` |
+| API-WGRI11 | `members_list` 权限与数据同源 | orchestrator 会话经 MCP relay 调 `members_list`；普通成员会话 / 无工作组作用域会话经 relay 调用；结果与 `workgroup(id)` 运行态字段比对 | orchestrator 返回 `{group:{id,name,status},members:[...]}`，字段含 `slug/kind/subject/state/sessionStatus/lastSessionActivityAt/statusSubject/statusDescription/statusUpdatedAt/idleActionCount/idleActionAt/idleStalled/failReason`；与 GraphQL 同成员同值；含已销毁/异常成员；不含消息正文。普通成员 / 无 scope 在 relay 层返回 `SERVER_NOT_FOUND`（编排者 MCP 只在 @orchestrator 会话装配）；handler 内的 `FORBIDDEN` / `SCOPE_REQUIRED` 由单测 `T-WGMCP1~3` 覆盖 |
 | API-WGRI12 | 通知偏好 9 类与运行态基础查询 | 查询 `notificationSettings.preferences`（F7 旧 8 类文档）；`GET_WORKGROUPS` 基础选择集查询；更新偏好关闭 `WORKGROUP_INTERVENTION` 再查 | 偏好恒返回 9 类且 `WORKGROUP_INTERVENTION.enabled=true`（缺失补默认，不落库写放大）；`workgroups` 基础查询可正常返回（不因缺运行态字段报错）；关闭后保存成功、回读为 `false`；再开启恢复 `true` |
 
 ## 5. 失败判定

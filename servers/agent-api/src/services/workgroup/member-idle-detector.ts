@@ -10,7 +10,10 @@ import { AcpMessage } from '../../models/acp-message.js';
 import { sessionService, type SessionStatusEvent } from '../session.js';
 import { notificationEventPublisher } from '../notification/event-publisher.js';
 import { logger as rootLogger } from '../../observability/logger.js';
-import { MEMBER_RUNTIME_MAX_IDLE_ACTIONS } from './member-runtime.js';
+import {
+  MEMBER_RUNTIME_MAX_IDLE_ACTIONS,
+  loadMemberRuntime,
+} from './member-runtime.js';
 import {
   buildContinueNudge,
   buildIdleAlertNotice,
@@ -59,8 +62,15 @@ async function latestInputMessage(sessionId: string): Promise<{
   };
 }
 
+/**
+ * 上线可观测性：默认 LOG_LEVEL=info 下也必须能看到「异常类跳过」的分布
+ * （new-input-pending / no-turn-baseline / capped），其余预期跳过保持 debug。
+ */
+const INFO_SKIP_REASONS = new Set(['new-input-pending', 'no-turn-baseline', 'capped']);
+
 function skip(event: string, sessionId: string, reason: string, extra: Record<string, unknown> = {}) {
-  logger.debug(
+  const level = INFO_SKIP_REASONS.has(reason) ? 'info' : 'debug';
+  logger[level](
     { event, sessionId, reason, ...extra },
     'workgroup idle skipped',
   );
@@ -93,8 +103,16 @@ export async function scheduleIdleCheck(
   event: SessionStatusEvent,
   debounceMs: number = IDLE_DEBOUNCE_MS,
 ): Promise<void> {
-  if (!isIdleEdge(event)) return;
   const sessionId = event.sessionId;
+  // 会话终态即回收进程内状态，避免 lastHandledStatusSeq 在长进程中缓慢增长。
+  if (event.status === 'ended' || event.status === 'removed') {
+    const existing = pending.get(sessionId);
+    if (existing) clearTimeout(existing.timer);
+    pending.delete(sessionId);
+    lastHandledStatusSeq.delete(sessionId);
+    return;
+  }
+  if (!isIdleEdge(event)) return;
   const statusSeq = typeof event.statusSeq === 'number' ? event.statusSeq : null;
   if (statusSeq !== null) {
     const last = lastHandledStatusSeq.get(sessionId);
@@ -267,10 +285,22 @@ async function evaluateIdle(sessionId: string, entry: PendingIdleCheck): Promise
         }),
       );
   if (reportedByStatus || reportedByMessage) {
-    await WorkgroupMember.updateOne(
+    const reset = await WorkgroupMember.updateOne(
       { _id: member._id, state: 'ACTIVE' },
       { $set: { idleActionCount: 0, idleActionAt: null } },
     );
+    if (reset.modifiedCount > 0) {
+      logger.info(
+        {
+          event: 'workgroup-idle-counter-reset',
+          workgroupId,
+          memberId,
+          memberSlug: String(member.slug),
+          reason: 'reported',
+        },
+        'workgroup idle counter reset',
+      );
+    }
     logger.debug(
       {
         event: 'workgroup-idle-skipped',
@@ -286,15 +316,30 @@ async function evaluateIdle(sessionId: string, entry: PendingIdleCheck): Promise
   }
 
   // CAS 唯一生效点：跨实例/跨重启都只有一个动作生效。
+  //
+  // 存量兼容（P1）：部署前的成员文档没有 `idleActionCount` / 值可能为 null，
+  // MongoDB 的 `$lt` 比较不会命中「字段不存在」，因此不能用单一 `$lt` 过滤。
+  // filter 显式放行 missing/null；update 用 pipeline 把缺失归一为 0 后 +1（`$inc` 遇 null 会报错）。
   const now = new Date();
   const updated = await WorkgroupMember.findOneAndUpdate(
     {
       _id: member._id,
       state: 'ACTIVE',
-      idleActionCount: { $lt: IDLE_ACTION_MAX },
+      $or: [
+        { idleActionCount: { $lt: IDLE_ACTION_MAX } },
+        { idleActionCount: { $exists: false } },
+        { idleActionCount: null },
+      ],
     },
-    { $inc: { idleActionCount: 1 }, $set: { idleActionAt: now } },
-    { returnDocument: 'after' },
+    [
+      {
+        $set: {
+          idleActionCount: { $add: [{ $ifNull: ['$idleActionCount', 0] }, 1] },
+          idleActionAt: now,
+        },
+      },
+    ],
+    { returnDocument: 'after', updatePipeline: true },
   ).lean();
   if (!updated) {
     skip('workgroup-idle-skipped', sessionId, 'capped', { workgroupId, memberId });
@@ -342,6 +387,11 @@ async function evaluateIdle(sessionId: string, entry: PendingIdleCheck): Promise
         ? ((updated as { idleActionAt: Date }).idleActionAt)
         : now;
 
+    // 告警与 Dashboard 同源：取该会话 MAX(acpmessages.createdAt)，而不是回合基线。
+    const runtime = await loadMemberRuntime([sessionId]);
+    const lastSessionActivityAt =
+      runtime.get(sessionId)?.lastSessionActivityAt ?? null;
+
     // ① 编排者告警：可投递则注入，不可达跳过；②③ 不受影响。
     try {
       const orchestrator = await WorkgroupMember.findOne({
@@ -382,8 +432,7 @@ async function evaluateIdle(sessionId: string, entry: PendingIdleCheck): Promise
             content: buildIdleAlertNotice({
               memberSlug: String(member.slug),
               memberSubject: String(member.subject),
-              lastSessionActivityAt:
-                baseline instanceof Date ? baseline.toISOString() : null,
+              lastSessionActivityAt,
               idleActionCount: newCount,
               statusSubject: (member.statusSubject as string | null) ?? null,
               statusDescription: (member.statusDescription as string | null) ?? null,
