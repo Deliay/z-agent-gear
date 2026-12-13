@@ -5,12 +5,13 @@ import type {
   WebhookScopeValue,
 } from '@/graphql/types';
 
-/** 通知类别展示顺序（与契约/服务端 8 类常量保持一致）。 */
+/** 通知类别展示顺序（与契约/服务端 9 类常量保持一致）。 */
 export const NOTIFICATION_CATEGORY_ORDER: readonly NotificationCategoryValue[] = [
   'PERMISSION_REQUEST',
   'ELICITATION_REQUEST',
   'HARNESS_LOGIN_REQUEST',
   'WORKFLOW_INTERVENTION',
+  'WORKGROUP_INTERVENTION',
   'SESSION_COMPLETED',
   'SESSION_FAILED',
   'SESSION_DISCONNECTED',
@@ -22,6 +23,7 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategoryValue, str
   ELICITATION_REQUEST: '提问',
   HARNESS_LOGIN_REQUEST: 'Harness 登录',
   WORKFLOW_INTERVENTION: '工作流人工介入',
+  WORKGROUP_INTERVENTION: '工作组干预',
   SESSION_COMPLETED: '会话完成',
   SESSION_FAILED: '会话失败',
   SESSION_DISCONNECTED: '会话断连',
@@ -33,6 +35,7 @@ export const NOTIFICATION_CATEGORY_HINTS: Record<NotificationCategoryValue, stri
   ELICITATION_REQUEST: 'Agent 等待你补充信息时提醒',
   HARNESS_LOGIN_REQUEST: '需要完成 Harness 设备登录时提醒',
   WORKFLOW_INTERVENTION: '工作流运行到人工节点时提醒',
+  WORKGROUP_INTERVENTION: '成员非预期停滞时提醒',
   SESSION_COMPLETED: '长任务完成时提醒',
   SESSION_FAILED: '长任务失败时提醒',
   SESSION_DISCONNECTED: '会话与控制器断连时提醒',

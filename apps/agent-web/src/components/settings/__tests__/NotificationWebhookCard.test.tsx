@@ -214,6 +214,7 @@ describe('T-NTF4 Webhook 管理', () => {
             'ELICITATION_REQUEST',
             'HARNESS_LOGIN_REQUEST',
             'WORKFLOW_INTERVENTION',
+            'WORKGROUP_INTERVENTION',
             'SESSION_COMPLETED',
             'SESSION_FAILED',
             'SESSION_DISCONNECTED',

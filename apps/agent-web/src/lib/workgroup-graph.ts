@@ -19,6 +19,9 @@ export interface WorkgroupGraphMemberInput {
   subject: string;
   state: WorkgroupMemberState | string;
   kind: WorkgroupMemberKind | string;
+  /** 运行态（#761）：原样透传，不参与布局 */
+  sessionStatus?: string | null;
+  idleStalled?: boolean;
 }
 
 export interface WorkgroupGraphMessageInput {
@@ -35,6 +38,9 @@ export interface WorkgroupGraphNode {
   subject: string;
   state: WorkgroupMemberState | string;
   kind: WorkgroupMemberKind | string;
+  /** 运行态（#761）：透传给节点卡片取视觉，不参与布局 */
+  sessionStatus?: string | null;
+  idleStalled?: boolean;
   /** 入边数量（聚合后的方向数，非消息条数） */
   incoming: number;
   /** 出边数量（聚合后的方向数，非消息条数） */
@@ -121,6 +127,8 @@ export function buildWorkgroupGraph(
     subject: member.subject,
     state: member.state,
     kind: member.kind,
+    sessionStatus: member.sessionStatus ?? null,
+    idleStalled: member.idleStalled ?? false,
     incoming: incoming.get(member.slug) ?? 0,
     outgoing: outgoing.get(member.slug) ?? 0,
   }));

@@ -6,16 +6,25 @@ import type {
   WorkgroupWorktreeData,
 } from '@/graphql/workgroup';
 
-const { mockUseQuery, mockUseMutation, mockUseIsMobile, archiveMock, deleteMock, refetchMock, toastSuccess } =
-  vi.hoisted(() => ({
-    mockUseQuery: vi.fn(),
-    mockUseMutation: vi.fn(),
-    mockUseIsMobile: vi.fn(() => false),
-    archiveMock: vi.fn(async () => ({ data: {} })),
-    deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
-    refetchMock: vi.fn(async () => ({})),
-    toastSuccess: vi.fn(),
-  }));
+const {
+  mockUseQuery,
+  mockUseMutation,
+  mockUseIsMobile,
+  archiveMock,
+  deleteMock,
+  nudgeMock,
+  refetchMock,
+  toastSuccess,
+} = vi.hoisted(() => ({
+  mockUseQuery: vi.fn(),
+  mockUseMutation: vi.fn(),
+  mockUseIsMobile: vi.fn(() => false),
+  archiveMock: vi.fn(async () => ({ data: {} })),
+  deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
+  nudgeMock: vi.fn(async () => ({ data: {} })),
+  refetchMock: vi.fn(async () => ({})),
+  toastSuccess: vi.fn(),
+}));
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -174,9 +183,9 @@ describe('WorkgroupPage', () => {
     mockUseMutation.mockImplementation(
       (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
         const name = doc?.definitions?.[0]?.name?.value ?? '';
-        return name === 'ArchiveWorkgroup'
-          ? [archiveMock, { loading: false }]
-          : [deleteMock, { loading: false }];
+        if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
+        if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
+        return [deleteMock, { loading: false }];
       },
     );
   });
@@ -324,6 +333,44 @@ describe('WorkgroupPage', () => {
         variables: { id: 'wg-1', destroyWorktrees: false },
       }),
     );
+  });
+
+  it('T-WGWEB7: 空闲成员一键催促提交 note、成功后 refetch 刷新', async () => {
+    const idleMember = {
+      ...makeWorkgroup().members[0],
+      id: 'm-2',
+      slug: 'backend',
+      kind: 'MEMBER' as const,
+      subject: '后端开发',
+      state: 'ACTIVE' as const,
+      sessionStatus: 'idling',
+      lastSessionActivityAt: '2026-12-01T00:00:00.000Z',
+      idleActionCount: 1,
+      idleActionAt: '2026-12-01T00:01:00.000Z',
+      idleStalled: false,
+      agentConfig: null,
+    };
+    installQueries({ pageData: makeWorkgroup({ members: [idleMember] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-nudge-backend'));
+    fireEvent.change(await screen.findByTestId('workgroup-nudge-note'), {
+      target: { value: '请继续补充测试' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-nudge-submit'));
+
+    await waitFor(() =>
+      expect(nudgeMock).toHaveBeenCalledWith({
+        variables: {
+          id: 'wg-1',
+          memberId: 'm-2',
+          note: '请继续补充测试',
+        },
+      }),
+    );
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+    expect(refetchMock).toHaveBeenCalled();
   });
 
   it('删除弹窗同样联动 worktree 清理并导航回首页', async () => {
