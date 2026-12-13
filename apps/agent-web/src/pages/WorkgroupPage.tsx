@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/format';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
+import { worktreeModeLabel } from '@/lib/workgroup-worktree';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
@@ -213,6 +214,12 @@ export default function WorkgroupPage() {
               <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-xs font-medium', statusVisual.badge)}>
                 {statusVisual.label}
               </span>
+              <span
+                data-testid="workgroup-worktree-mode-badge"
+                className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+              >
+                {worktreeModeLabel(workgroup.worktreeMode)}
+              </span>
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 <Button
                   variant="outline"
@@ -244,6 +251,21 @@ export default function WorkgroupPage() {
                 名成员
               </span>
               <span className="min-w-0 truncate">创建于 {formatDateTime(workgroup.createdAt)}</span>
+              {workgroup.worktreeMode === 'GROUP_SHARED' && (
+                <span
+                  data-testid="workgroup-shared-worktree-summary"
+                  className="min-w-0 truncate"
+                  title={workgroup.worktreePath ?? ''}
+                >
+                  {workgroup.worktreeCleanupState === 'REMOVED'
+                    ? '共享副本已清理'
+                    : workgroup.worktreeBranch || workgroup.worktreePath
+                      ? `共享副本：${workgroup.worktreeBranch ?? ''}${
+                          workgroup.worktreeBranch && workgroup.worktreePath ? ' · ' : ''
+                        }${workgroup.worktreePath ?? ''}`
+                      : '共享副本创建中'}
+                </span>
+              )}
               {archived && <span>已归档，成员会话仅只读回看</span>}
             </div>
           </header>
@@ -301,7 +323,7 @@ export default function WorkgroupPage() {
               <WorkgroupWorktreesTab
                 workgroupId={workgroup.id}
                 archived={archived}
-                initNewWorktree={workgroup.initNewWorktree}
+                worktreeMode={workgroup.worktreeMode}
               />
             )}
           </div>

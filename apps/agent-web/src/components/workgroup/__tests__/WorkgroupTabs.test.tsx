@@ -56,6 +56,10 @@ const members: WorkgroupMemberData[] = [
     state: 'ACTIVE',
     sessionId: 's-1',
     agentConfig: null,
+    worktreeMode: 'INHERIT',
+    worktreeScope: 'MEMBER_ISOLATED',
+    worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
+    worktreeBranch: 'wg/orchestrator',
     createdAt: '2026-11-28T00:00:00.000Z',
     destroyedAt: null,
   },
@@ -69,6 +73,10 @@ const members: WorkgroupMemberData[] = [
     state: 'DESTROYED',
     sessionId: 's-2',
     agentConfig: { acpServerType: 'opencode', modeId: '', modelId: 'gpt-5' },
+    worktreeMode: 'ISOLATED',
+    worktreeScope: 'MEMBER_ISOLATED',
+    worktreePath: '/home/worker/.zag/worktrees/ws/backend',
+    worktreeBranch: 'wg/backend',
     createdAt: '2026-11-28T00:01:00.000Z',
     destroyedAt: '2026-11-28T01:00:00.000Z',
   },
@@ -82,6 +90,10 @@ const members: WorkgroupMemberData[] = [
     state: 'FAILED',
     sessionId: null,
     agentConfig: null,
+    worktreeMode: 'WORKSPACE',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
     createdAt: '2026-11-28T00:01:30.000Z',
     destroyedAt: null,
   },
@@ -137,6 +149,10 @@ describe('WorkgroupDashboardTab', () => {
             state: 'ACTIVE',
             sessionId: null,
             agentConfig: null,
+            worktreeMode: 'INHERIT',
+            worktreeScope: null,
+            worktreePath: null,
+            worktreeBranch: null,
             createdAt: '2026-11-28T00:05:00.000Z',
             destroyedAt: null,
           },
@@ -220,6 +236,10 @@ describe('WorkgroupDashboardTab', () => {
             state: 'ACTIVE',
             sessionId: null,
             agentConfig: null,
+            worktreeMode: 'INHERIT',
+            worktreeScope: null,
+            worktreePath: null,
+            worktreeBranch: null,
             createdAt: '2026-11-28T00:05:00.000Z',
             destroyedAt: null,
           },
@@ -229,6 +249,41 @@ describe('WorkgroupDashboardTab', () => {
       />,
     );
     expect(screen.queryByTestId('workgroup-member-config-human')).not.toBeInTheDocument();
+  });
+
+  it('T-WGWTM-WEB6: 成员卡展示工作目录类型与生效范围（跟随 / 独立 / 直接工作区 / 共享复用）', () => {
+    const sharedMember: WorkgroupMemberData = {
+      ...members[1],
+      id: 'm-shared',
+      slug: 'shared',
+      subject: '共享成员',
+      worktreeMode: 'INHERIT',
+      worktreeScope: 'GROUP_SHARED',
+      worktreeBranch: null,
+      worktreePath: '/home/worker/.zag/worktrees/ws/group',
+    };
+    render(
+      <WorkgroupDashboardTab
+        members={[...members, sharedMember]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const orchestrator = screen.getByTestId('workgroup-member-worktree-orchestrator');
+    expect(orchestrator).toHaveTextContent('跟随组默认');
+    expect(orchestrator).toHaveTextContent('成员独立 · 独立副本');
+
+    const backend = screen.getByTestId('workgroup-member-worktree-backend');
+    expect(backend).toHaveTextContent('独立副本');
+    expect(backend).toHaveTextContent('成员独立 · 独立副本');
+
+    const frontend = screen.getByTestId('workgroup-member-worktree-frontend');
+    expect(frontend).toHaveTextContent('直接工作区');
+    expect(frontend).toHaveTextContent('直接使用项目工作区目录');
+
+    const shared = screen.getByTestId('workgroup-member-worktree-shared');
+    expect(shared).toHaveTextContent('跟随组默认');
+    expect(shared).toHaveTextContent('组共享 · 复用组共享副本');
   });
 
   it('T-WGRW1: FAILED 且有 sessionId 展示失败原因与「继续」，重复点击仅触发一次', async () => {
@@ -254,6 +309,10 @@ describe('WorkgroupDashboardTab', () => {
             sessionId: 's-4',
             failReason: '控制器离线',
             agentConfig: null,
+            worktreeMode: 'ISOLATED',
+            worktreeScope: 'MEMBER_ISOLATED',
+            worktreePath: '/home/worker/.zag/worktrees/ws/tester',
+            worktreeBranch: 'wg/tester',
             createdAt: '2026-11-28T00:06:00.000Z',
             destroyedAt: null,
           },
@@ -312,6 +371,10 @@ describe('WorkgroupDashboardTab', () => {
       sessionId: `s-${slug}`,
       failReason: '控制器离线',
       agentConfig: null,
+      worktreeMode: 'WORKSPACE',
+      worktreeScope: null,
+      worktreePath: null,
+      worktreeBranch: null,
       createdAt: '2026-11-28T00:08:00.000Z',
       destroyedAt: null,
     });
@@ -359,6 +422,10 @@ describe('WorkgroupDashboardTab', () => {
             sessionId: 's-5',
             failReason: '控制器离线',
             agentConfig: null,
+            worktreeMode: 'ISOLATED',
+            worktreeScope: 'MEMBER_ISOLATED',
+            worktreePath: '/home/worker/.zag/worktrees/ws/reviewer',
+            worktreeBranch: 'wg/reviewer',
             createdAt: '2026-11-28T00:07:00.000Z',
             destroyedAt: null,
           },
