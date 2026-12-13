@@ -158,7 +158,7 @@ describe('WorkgroupDashboardTab', () => {
     expect(onSelectHuman).toHaveBeenCalledWith(expect.objectContaining({ slug: 'human' }));
   });
 
-  it('渲染成员行、角色徽标、状态与当前状态描述，并支持行点击切换', () => {
+  it('T-WGWEB8: 渲染成员行、角色徽标、运行态与当前状态描述，并支持行点击切换', () => {
     const onSelectMember = vi.fn();
     render(
       <WorkgroupDashboardTab

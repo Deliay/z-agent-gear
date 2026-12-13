@@ -30,18 +30,22 @@ const longMember: WorkgroupMemberData = {
   destroyedAt: null,
 };
 
+function renderDashboard() {
+  return renderWithProviders(
+    <div className="w-full">
+      <WorkgroupDashboardTab
+        members={[longMember]}
+        onSelectMember={vi.fn()}
+        onNudgeMember={vi.fn(async () => undefined)}
+      />
+    </div>,
+  );
+}
+
 describe('T-WGWEB-B1 工作组 Dashboard 窄视口布局', () => {
-  it('320px 下成员行与催促弹窗均无横向溢出，长状态文案不撑破', async () => {
+  it('320px 下成员行无横向溢出，长状态文案与运行态信息不撑破', async () => {
     await setViewport(VIEWPORTS.MOBILE_NARROW);
-    await renderWithProviders(
-      <div className="w-full">
-        <WorkgroupDashboardTab
-          members={[longMember]}
-          onSelectMember={vi.fn()}
-          onNudgeMember={vi.fn(async () => undefined)}
-        />
-      </div>,
-    );
+    await renderDashboard();
 
     await expect.element(page.getByTestId('workgroup-dashboard')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);
@@ -53,8 +57,14 @@ describe('T-WGWEB-B1 工作组 Dashboard 窄视口布局', () => {
       .getByTestId(`workgroup-member-runtime-${longMember.slug}`)
       .element() as HTMLElement;
     expectNoHorizontalOverflow(runtime);
+  });
+});
 
-    // 打开备注弹窗（Portal 到 body），窄视口下同样不得横向溢出
+describe('T-WGWEB-B2 催促弹窗窄视口布局', () => {
+  it('320px 下打开催促弹窗无横向溢出', async () => {
+    await setViewport(VIEWPORTS.MOBILE_NARROW);
+    await renderDashboard();
+
     await page.getByTestId(`workgroup-member-nudge-${longMember.slug}`).click();
     await expect.element(page.getByTestId('workgroup-nudge-dialog')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);

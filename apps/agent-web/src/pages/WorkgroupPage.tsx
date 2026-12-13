@@ -168,9 +168,8 @@ export default function WorkgroupPage() {
       toast.success('已发送催促，成员将继续当前任务');
       await refetch();
     } catch (err) {
-      const message = err instanceof Error ? err.message : '催促失败，请稍后重试';
-      toast.error(message);
-      throw err instanceof Error ? err : new Error(message);
+      // 失败由弹窗内联展示（便于就地修正备注）；这里不再重复 toast
+      throw err instanceof Error ? err : new Error('催促失败，请稍后重试');
     }
   };
 

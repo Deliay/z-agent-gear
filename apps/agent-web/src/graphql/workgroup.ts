@@ -217,25 +217,13 @@ const WORKGROUP_FIELDS = gql`
  */
 const WORKGROUP_DETAIL_FIELDS = gql`
   fragment WorkgroupDetailFields on Workgroup {
-    id
-    name
-    status
-    controllerId
-    workspaceId
-    initNewWorktree
-    createdAt
-    unreadForHuman
+    ...WorkgroupFields
     members {
-      ...WorkgroupMemberFields
       ...WorkgroupMemberRuntimeFields
     }
-    messages {
-      ...WorkgroupMessageFields
-    }
   }
-  ${WORKGROUP_MEMBER_FIELDS}
+  ${WORKGROUP_FIELDS}
   ${WORKGROUP_MEMBER_RUNTIME_FIELDS}
-  ${WORKGROUP_MESSAGE_FIELDS}
 `;
 
 const WORKTREE_FIELDS = gql`

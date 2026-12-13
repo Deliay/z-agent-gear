@@ -57,7 +57,7 @@ describe('T-NTF3 通知偏好卡片', () => {
     });
   });
 
-  it('渲染 9 类事件开关、免打扰与在线抑制', () => {
+  it('T-WGWEB9: 渲染 9 类事件开关（含工作组干预）、免打扰与在线抑制', () => {
     render(
       <NotificationPreferencesCard preferences={makePreferences()} onRefresh={onRefresh} />,
     );
@@ -83,7 +83,7 @@ describe('T-NTF3 通知偏好卡片', () => {
     expect(screen.getByLabelText('延迟秒数')).toHaveValue(60);
   });
 
-  it('保存时全量提交 9 类开关、免打扰与在线抑制', async () => {
+  it('T-WGWEB9: 保存时全量提交 9 类开关、免打扰与在线抑制', async () => {
     render(
       <NotificationPreferencesCard preferences={makePreferences()} onRefresh={onRefresh} />,
     );

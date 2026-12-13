@@ -7,6 +7,7 @@ import {
 } from '@/lib/status-matrix';
 import { formatRelativeTimeText, formatShortDateTime } from '@/lib/format';
 import { harnessLabel } from '@/lib/harness-labels';
+import { useNowTick } from '@/hooks/useNowTick';
 import { EmptyState } from '@/components/ui/empty-state';
 import WorkgroupNudgeDialog from '@/components/workgroup/WorkgroupNudgeDialog';
 import { Users } from 'lucide-react';
@@ -106,6 +107,9 @@ export default function WorkgroupDashboardTab({
   const [nudgingSlug, setNudgingSlug] = useState<string | null>(null);
   const [nudgeTarget, setNudgeTarget] = useState<WorkgroupMemberData | null>(null);
   const busyRef = useRef(false);
+  // 本地 30s 心跳：不依赖 Apollo 轮询重渲染，静止页面也推进「最后活动于 X」
+  const nowTick = useNowTick();
+  const now = new Date(nowTick);
 
   // 恢复与催促共享一把互斥锁：任一操作进行中，全部成员操作入口禁用
   const busySlug = resumingSlug ?? nudgingSlug;
@@ -178,9 +182,10 @@ export default function WorkgroupDashboardTab({
           const actionBlockedByOther = actionInFlight && busySlug !== member.slug;
           const resumeBlockedByOther = actionInFlight && !resuming;
           const idleActionCount = member.idleActionCount ?? 0;
-          const lastActivity = formatRelativeTimeText(member.lastSessionActivityAt);
+          const lastActivity = formatRelativeTimeText(member.lastSessionActivityAt, now);
           const statusUpdated = formatShortDateTime(member.statusUpdatedAt);
           const idleActionAt = formatShortDateTime(member.idleActionAt);
+          // 「最后活动于」按 PRD 只用于空闲 / 停滞行；申报更新时间对所有非 HUMAN 成员展示
           const showRuntimeDetails =
             !isHuman &&
             !ended &&
@@ -248,6 +253,24 @@ export default function WorkgroupDashboardTab({
                   ) : (
                     <p className="mt-0.5 text-xs text-muted-foreground">暂无状态更新</p>
                   )}
+                  {!isHuman && (
+                    <p
+                      data-testid={`workgroup-member-status-updated-${member.slug}`}
+                      className="mt-0.5 min-w-0 truncate text-xs text-muted-foreground"
+                    >
+                      申报更新于{' '}
+                      {statusUpdated ? (
+                        <span
+                          className="tabular-nums"
+                          title={member.statusUpdatedAt ?? undefined}
+                        >
+                          {statusUpdated}
+                        </span>
+                      ) : (
+                        '尚未申报'
+                      )}
+                    </p>
+                  )}
                   {showRuntimeDetails && (
                     <div
                       data-testid={`workgroup-member-runtime-${member.slug}`}
@@ -257,25 +280,13 @@ export default function WorkgroupDashboardTab({
                         最后活动于{' '}
                         <span className="tabular-nums">{lastActivity ?? '未知'}</span>
                       </p>
-                      <p className="min-w-0 truncate">
-                        申报状态：
-                        {statusUpdated ? (
-                          <span
-                            className="tabular-nums"
-                            title={member.statusUpdatedAt ?? undefined}
-                          >
-                            {statusUpdated}
-                          </span>
-                        ) : (
-                          '尚未申报'
-                        )}
-                      </p>
                       {member.idleStalled && (
                         <p
                           data-testid={`workgroup-member-stalled-${member.slug}`}
                           className="min-w-0 break-words text-warning-text"
                         >
-                          已自动处理 {idleActionCount}/2 次
+                          已自动处理{' '}
+                          <span className="tabular-nums">{idleActionCount}</span>/2 次
                           {idleActionAt ? ` · 最近处理于 ${idleActionAt}` : ''}
                         </p>
                       )}

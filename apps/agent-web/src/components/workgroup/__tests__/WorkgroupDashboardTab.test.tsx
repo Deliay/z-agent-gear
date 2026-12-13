@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { WorkgroupMemberData } from '@/graphql/workgroup';
 import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
 
@@ -27,7 +27,11 @@ function member(overrides: Partial<WorkgroupMemberData> = {}): WorkgroupMemberDa
 }
 
 describe('WorkgroupDashboardTab 运行态与催促入口（#761 / T-WGWEB5）', () => {
-  it('空闲成员显示「空闲中」与最后活动 / 申报状态，而不是「工作中」', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('空闲成员显示「空闲中」、最后活动与「申报更新于」，而不是「工作中」', () => {
     render(<WorkgroupDashboardTab members={[member()]} onSelectMember={vi.fn()} />);
 
     const row = screen.getByTestId('workgroup-member-row-backend');
@@ -36,8 +40,52 @@ describe('WorkgroupDashboardTab 运行态与催促入口（#761 / T-WGWEB5）', 
 
     const runtime = screen.getByTestId('workgroup-member-runtime-backend');
     expect(runtime).toHaveTextContent('最后活动于');
-    expect(runtime).toHaveTextContent('申报状态：');
-    expect(runtime).not.toHaveTextContent('尚未申报');
+
+    const statusUpdated = screen.getByTestId('workgroup-member-status-updated-backend');
+    expect(statusUpdated).toHaveTextContent('申报更新于');
+    expect(statusUpdated).not.toHaveTextContent('尚未申报');
+    expect(statusUpdated).not.toHaveTextContent('申报状态：');
+  });
+
+  it('T-WGWEB5c: 申报更新时间对所有非 HUMAN 成员展示，最后活动仅空闲 / 停滞行', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          member({ id: 'm-running', slug: 'running', sessionStatus: 'running' }),
+          member({ id: 'm-human', slug: 'human', kind: 'HUMAN', sessionId: null }),
+        ]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('workgroup-member-status-updated-running')).toHaveTextContent(
+      '申报更新于',
+    );
+    expect(screen.queryByTestId('workgroup-member-runtime-running')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-member-status-updated-human')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-member-runtime-human')).not.toBeInTheDocument();
+  });
+
+  it('T-WGWEB5b: 本地 tick 推进「最后活动于」，不依赖 Apollo 轮询重渲染', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-13T10:00:00.000Z'));
+    const lastActivity = new Date(Date.now() - 5 * 60_000).toISOString();
+
+    render(
+      <WorkgroupDashboardTab
+        members={[member({ lastSessionActivityAt: lastActivity })]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const runtime = screen.getByTestId('workgroup-member-runtime-backend');
+    expect(runtime).toHaveTextContent('5 分钟前');
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+
+    expect(runtime).toHaveTextContent('6 分钟前');
   });
 
   it('停滞成员显示「停滞」徽标与自动处理次数 / 最近处理时间', () => {
