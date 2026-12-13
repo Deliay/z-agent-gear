@@ -17,6 +17,9 @@ const SESSION_CONTRACT = resolve(process.cwd(), '../../contracts/agent-session.g
 
 const COMPARED_DEFINITIONS = [
   'WorkgroupStatus',
+  'WorktreeMode',
+  'WorkgroupMemberWorktreeMode',
+  'WorkgroupWorktreeScope',
   'WorkgroupMemberKind',
   'WorkgroupMemberState',
   'Workgroup',
@@ -24,6 +27,8 @@ const COMPARED_DEFINITIONS = [
   'WorkgroupMemberAgentConfig',
   'WorkgroupWorktreeCleanupState',
   'WorkgroupWorktree',
+  'WorkgroupSharedWorktree',
+  'WorkgroupSharedWorktreeDestroyResult',
   'WorkgroupWorktreeItemResult',
   'WorkgroupWorktreeDestroyResult',
   'WorkgroupMessage',
@@ -61,23 +66,53 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
     expect(definitionPrint(workgroupTypeDefs, name)).toBe(definitionPrint(contract, name));
   });
 
-  it('T-WGSCHEMA1: 建组 Worktree 可选三字段契约↔手写 schema 双向同现', () => {
+  it('T-WGSCHEMA1: 建组 Worktree 三态契约↔手写 schema 双向同现', () => {
     const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
     const createInput = definitionPrint(contract, 'CreateWorkgroupInput');
     const workgroup = definitionPrint(contract, 'Workgroup');
     const member = definitionPrint(contract, 'WorkgroupMember');
 
-    // 契约侧（先红基线）
-    expect(createInput).toContain('initNewWorktree: Boolean = true');
+    // 契约侧：worktreeMode 与可空 initNewWorktree（无 GraphQL 默认值，避免误判冲突，D1）
+    expect(createInput).toContain('worktreeMode: WorktreeMode');
+    expect(createInput).toContain('initNewWorktree: Boolean\n');
+    expect(createInput).not.toContain('initNewWorktree: Boolean = true');
+    expect(workgroup).toContain('worktreeMode: WorktreeMode!');
     expect(workgroup).toContain('initNewWorktree: Boolean!');
+    expect(workgroup).toContain('worktreeCleanupState: WorkgroupWorktreeCleanupState!');
+    expect(member).toContain('worktreeMode: WorkgroupMemberWorktreeMode!');
+    expect(member).toContain('worktreeScope: WorkgroupWorktreeScope');
     expect(member).toContain('failReason: String');
 
     // 手写 schema 与契约逐字同形
-    expect(definitionPrint(workgroupTypeDefs, 'CreateWorkgroupInput')).toContain(
-      'initNewWorktree: Boolean = true',
+    const schemaInput = definitionPrint(workgroupTypeDefs, 'CreateWorkgroupInput');
+    expect(schemaInput).toContain('worktreeMode: WorktreeMode');
+    expect(schemaInput).not.toContain('initNewWorktree: Boolean = true');
+    expect(definitionPrint(workgroupTypeDefs, 'Workgroup')).toContain(
+      'worktreeMode: WorktreeMode!',
     );
-    expect(definitionPrint(workgroupTypeDefs, 'Workgroup')).toContain('initNewWorktree: Boolean!');
-    expect(definitionPrint(workgroupTypeDefs, 'WorkgroupMember')).toContain('failReason: String');
+    expect(definitionPrint(workgroupTypeDefs, 'WorkgroupMember')).toContain(
+      'worktreeMode: WorkgroupMemberWorktreeMode!',
+    );
+  });
+
+  it('T-WGWTM20: 共享读模型/变更与 activeSessionCount 契约↔手写 schema 双向同现', () => {
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    for (const source of [contract, workgroupTypeDefs]) {
+      const worktree = definitionPrint(source, 'WorkgroupWorktree');
+      const destroyResult = definitionPrint(source, 'WorkgroupWorktreeDestroyResult');
+      const shared = definitionPrint(source, 'WorkgroupSharedWorktree');
+      const sharedDestroy = definitionPrint(source, 'WorkgroupSharedWorktreeDestroyResult');
+      const query = definitionPrint(source, 'Query');
+      const mutation = definitionPrint(source, 'Mutation');
+      expect(worktree).toContain('activeSessionCount: Int!');
+      expect(destroyResult).toContain('shared: WorkgroupSharedWorktreeDestroyResult');
+      expect(shared).toContain('activeSessionCount: Int!');
+      expect(sharedDestroy).toContain('rejected: Boolean!');
+      expect(query).toContain('workgroupSharedWorktree(id: ID!): WorkgroupSharedWorktree');
+      expect(mutation).toContain(
+        'destroyWorkgroupSharedWorktree(id: ID!): WorkgroupSharedWorktreeDestroyResult!',
+      );
+    }
   });
 
   it('Session 输出含 workgroupInstanceId / workgroupMemberId 且契约双向同现', () => {

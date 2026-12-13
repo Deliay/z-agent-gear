@@ -29,6 +29,7 @@ export async function callWorkgroupTool(
       return workgroupService.create(caller.userId, caller.sessionId, {
         name: nameValue,
         goal,
+        worktreeMode: args.worktree_mode,
       });
     }
     case 'workgroup_list':

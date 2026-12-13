@@ -6,7 +6,12 @@ vi.mock('./service.js', async (importOriginal) => {
     ...actual,
     workgroupService: {
       assertMemberScope: vi.fn(async () => undefined),
-      createMember: vi.fn(async () => ({ slug: 'dev', agentConfig: null })),
+      createMember: vi.fn(async () => ({
+        slug: 'dev',
+        agentConfig: null,
+        worktreeMode: 'INHERIT',
+        worktreeScope: null,
+      })),
       destroyMember: vi.fn(async () => ({ ok: true })),
       getGroupControllerId: vi.fn(async () => 'ctrl-1'),
     },
@@ -72,6 +77,7 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       'acp_server_type',
       'mode_id',
       'model_id',
+      'worktree_mode',
     ]);
     expect(schema.required).toEqual(['slug', 'subject', 'initial_prompt']);
     const harnessOptions = tools.find((tool) => tool.name === 'harness_options')!;
@@ -109,6 +115,7 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       acpServerType: 'kimi_code',
       modeId: '',
       modelId: '',
+      worktreeMode: undefined,
     });
 
     await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'role_create', {
@@ -123,6 +130,7 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       acpServerType: undefined,
       modeId: undefined,
       modelId: undefined,
+      worktreeMode: undefined,
     });
   });
 
@@ -132,12 +140,19 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       subject: '开发',
       initial_prompt: '实现',
     });
-    expect(inherit).toEqual({ slug: 'dev', agent_config: null });
+    expect(inherit).toEqual({
+      slug: 'dev',
+      agent_config: null,
+      worktree_mode: 'INHERIT',
+      worktree_scope: null,
+    });
     expect(inherit).not.toHaveProperty('agentConfig');
 
     vi.mocked(workgroupService.createMember).mockResolvedValueOnce({
       slug: 'kimi',
       agentConfig: { acpServerType: 'kimi_code', modeId: '', modelId: 'mimo' },
+      worktreeMode: 'ISOLATED',
+      worktreeScope: 'MEMBER_ISOLATED',
     } as never);
     const overridden = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'role_create', {
       slug: 'kimi',
@@ -146,10 +161,41 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       acp_server_type: 'kimi_code',
       mode_id: '',
       model_id: 'mimo',
+      worktree_mode: 'ISOLATED',
     });
     expect(overridden).toEqual({
       slug: 'kimi',
       agent_config: { acpServerType: 'kimi_code', modeId: '', modelId: 'mimo' },
+      worktree_mode: 'ISOLATED',
+      worktree_scope: 'MEMBER_ISOLATED',
+    });
+  });
+
+  it('role_create 透传 worktree_mode 并回显生效范围（T-WGWTM）', async () => {
+    vi.mocked(workgroupService.createMember).mockResolvedValueOnce({
+      slug: 'shared',
+      agentConfig: null,
+      worktreeMode: 'INHERIT',
+      worktreeScope: 'GROUP_SHARED',
+    } as never);
+    const result = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'role_create', {
+      slug: 'shared',
+      subject: '共享',
+      initial_prompt: '实现',
+      worktree_mode: 'INHERIT',
+    });
+    expect(workgroupService.createMember).toHaveBeenLastCalledWith('user-1', 'wg-1', {
+      slug: 'shared',
+      subject: '共享',
+      initialPrompt: '实现',
+      acpServerType: undefined,
+      modeId: undefined,
+      modelId: undefined,
+      worktreeMode: 'INHERIT',
+    });
+    expect(result).toMatchObject({
+      worktree_mode: 'INHERIT',
+      worktree_scope: 'GROUP_SHARED',
     });
   });
 

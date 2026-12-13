@@ -2,6 +2,42 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
+const provisionState = vi.hoisted(() => ({
+  commands: [] as Array<Record<string, unknown>>,
+  results: new Map<string, string>(),
+}));
+
+vi.mock('../../middleware/publish.js', () => ({
+  publish: vi.fn(async (_channel: string, payload: Record<string, unknown>) => {
+    provisionState.commands.push(payload);
+    if (payload.type === 'git:worktree:add') {
+      provisionState.results.set(
+        `git:worktree:add:${String(payload.requestId)}`,
+        JSON.stringify({
+          success: true,
+          worktreePath: payload.worktreePath,
+          branch: payload.branch,
+        }),
+      );
+    } else {
+      provisionState.results.set(
+        `${String(payload.type)}:${String(payload.requestId)}`,
+        JSON.stringify({ success: true }),
+      );
+    }
+  }),
+}));
+
+vi.mock('../../middleware/redis.js', () => ({
+  getRedisClient: () => ({
+    get: async (key: string) => provisionState.results.get(key) ?? null,
+    del: async (key: string) => {
+      provisionState.results.delete(key);
+      return 1;
+    },
+  }),
+}));
+
 vi.mock('../session.js', () => ({
   sessionService: {
     create: vi.fn(async () => ({ id: '507f1f77bcf86cd7994390a1' })),
@@ -80,6 +116,8 @@ afterAll(async () => {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  provisionState.commands.length = 0;
+  provisionState.results.clear();
   vi.mocked(sessionService.create).mockReset().mockImplementation(
     async () => ({ id: '507f1f77bcf86cd7994390a1' }) as never,
   );
@@ -1200,15 +1238,17 @@ describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR
     );
   }
 
-  it('T-WGT1: createByUser 贯通 initNewWorktree（缺省 true / 显式 false）', async () => {
+  it('T-WGT1: createByUser 贯通 worktreeMode（缺省 PER_MEMBER / initNewWorktree=false → NONE）', async () => {
     const defaultView = await createUserGroup();
     expect(defaultView.initNewWorktree).toBe(true);
+    expect(defaultView.worktreeMode).toBe('PER_MEMBER');
     expect(sessionService.create).toHaveBeenLastCalledWith(
       USER_ID,
       expect.objectContaining({ enableWorktree: true }),
     );
     const defaultGroup = await Workgroup.findById(defaultView.id).lean();
     expect(defaultGroup!.agentConfig.initNewWorktree).toBe(true);
+    expect(defaultGroup!.worktreeMode).toBe('PER_MEMBER');
 
     await Promise.all([
       Workgroup.deleteMany({}),
@@ -1218,15 +1258,19 @@ describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR
 
     const sharedView = await createUserGroup(false);
     expect(sharedView.initNewWorktree).toBe(false);
-    expect(sessionService.create).toHaveBeenLastCalledWith(
-      USER_ID,
-      expect.objectContaining({ enableWorktree: false }),
-    );
+    expect(sharedView.worktreeMode).toBe('NONE');
+    const lastCreateInput = vi.mocked(sessionService.create).mock.calls.at(-1)![1] as Record<
+      string,
+      unknown
+    >;
+    expect(lastCreateInput.enableWorktree).toBeUndefined();
+    expect(lastCreateInput.existingWorktreePath).toBeUndefined();
     const sharedGroup = await Workgroup.findById(sharedView.id).lean();
     expect(sharedGroup!.agentConfig.initNewWorktree).toBe(false);
+    expect(sharedGroup!.worktreeMode).toBe('NONE');
   });
 
-  it('T-WGT2: MCP create() 恒 initNewWorktree=true（不受用户入参影响）', async () => {
+  it('T-WGT2: MCP create() 缺省 worktreeMode=PER_MEMBER（不受用户入参影响）', async () => {
     const callerSessionId = await seedCallerSession();
     const created = await workgroupService.create(USER_ID, callerSessionId, {
       name: 'MCP 组',
@@ -1234,6 +1278,7 @@ describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR
     });
     const group = await Workgroup.findById(created.workgroupId).lean();
     expect(group!.agentConfig.initNewWorktree).toBe(true);
+    expect(group!.worktreeMode).toBe('PER_MEMBER');
     expect(sessionService.create).toHaveBeenLastCalledWith(
       USER_ID,
       expect.objectContaining({ enableWorktree: true }),
@@ -1479,5 +1524,304 @@ describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR
     });
     await listener({ sessionId: String(plainSessionId), status: 'connecting' });
     expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('Workgroup Worktree 三态与成员覆盖（T-WGWTM7~12）', () => {
+  const workspaceContext = {
+    id: WORKSPACE_ID,
+    tenantId: USER_ID,
+    type: 'normal' as const,
+    role: 'admin' as const,
+    readOnly: false,
+    globalWorkspaceId: WORKSPACE_ID,
+  };
+
+  async function seedController() {
+    const existing = await Controller.findById(CONTROLLER_ID).lean();
+    if (existing) return;
+    await Controller.create({
+      _id: CONTROLLER_ID,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      name: 'ctrl',
+      hostname: 'host',
+      type: 'local',
+      status: 'online',
+      keyId: new mongoose.Types.ObjectId(),
+      version: '2.0.0',
+      worktreeDir: '~/.zag/worktrees',
+      homeDir: '/home/fake',
+    });
+    await ControllerWorkspace.create({
+      _id: CONTROLLER_WORKSPACE_ID,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      name: 'ws',
+      path: '/home/fake/project',
+    });
+  }
+
+  function addCommands() {
+    return provisionState.commands.filter((command) => command.type === 'git:worktree:add');
+  }
+
+  async function createUserGroup(
+    input: { worktreeMode?: 'NONE' | 'GROUP_SHARED' | 'PER_MEMBER'; initNewWorktree?: boolean } = {},
+  ) {
+    await seedController();
+    return runWithWorkspace(workspaceContext, () =>
+      workgroupService.createByUser(USER_ID, {
+        name: 'Alpha',
+        goal: '完成目标',
+        controllerId: CONTROLLER_ID,
+        acpServerType: 'opencode',
+        controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        ...input,
+      }),
+    );
+  }
+
+  it('T-WGWTM7: 三态建组——NONE 不建、GROUP_SHARED 恰一份、PER_MEMBER 沿用独立副本', async () => {
+    const none = await createUserGroup({ worktreeMode: 'NONE' });
+    expect(none.worktreeMode).toBe('NONE');
+    expect(none.initNewWorktree).toBe(false);
+    expect(addCommands()).toHaveLength(0);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.not.objectContaining({ enableWorktree: true }),
+    );
+
+    await Promise.all([Workgroup.deleteMany({}), WorkgroupMember.deleteMany({})]);
+    provisionState.commands.length = 0;
+    vi.mocked(sessionService.create).mockClear();
+
+    const shared = await createUserGroup({ worktreeMode: 'GROUP_SHARED' });
+    expect(shared.worktreeMode).toBe('GROUP_SHARED');
+    expect(shared.initNewWorktree).toBe(false);
+    expect(shared.worktreePath).toMatch(/Alpha\/group-shared-[a-f0-9]{8}$/);
+    expect(addCommands()).toHaveLength(1);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({ existingWorktreePath: shared.worktreePath }),
+    );
+
+    await Promise.all([Workgroup.deleteMany({}), WorkgroupMember.deleteMany({})]);
+    provisionState.commands.length = 0;
+    vi.mocked(sessionService.create).mockClear();
+
+    const perMember = await createUserGroup({ worktreeMode: 'PER_MEMBER' });
+    expect(perMember.worktreeMode).toBe('PER_MEMBER');
+    expect(perMember.initNewWorktree).toBe(true);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({ enableWorktree: true }),
+    );
+  });
+
+  it('T-WGWTM8: GROUP_SHARED 编排者与 INHERIT 成员复用组副本且 branch=null', async () => {
+    const view = await createUserGroup({ worktreeMode: 'GROUP_SHARED' });
+    const groupPath = view.worktreePath!;
+    expect(addCommands()).toHaveLength(1);
+
+    const orchestrator = await WorkgroupMember.findOne({
+      workgroupId: view.id,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
+    expect(orchestrator).toMatchObject({
+      worktreeScope: 'GROUP_SHARED',
+      worktreePath: groupPath,
+      worktreeBranch: null,
+    });
+
+    vi.mocked(sessionService.create).mockClear();
+    const created = await runWithWorkspace(workspaceContext, () =>
+      workgroupService.createMember(USER_ID, view.id, {
+        slug: 'shared-inherit',
+        subject: '共享成员',
+        initialPrompt: '实现',
+        worktreeMode: 'INHERIT',
+      }),
+    );
+    expect(created).toMatchObject({ worktreeMode: 'INHERIT', worktreeScope: 'GROUP_SHARED' });
+    // 不新增组级副本
+    expect(addCommands()).toHaveLength(1);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({ existingWorktreePath: groupPath }),
+    );
+    const member = await WorkgroupMember.findOne({
+      workgroupId: view.id,
+      slug: 'shared-inherit',
+    }).lean();
+    expect(member).toMatchObject({
+      worktreeScope: 'GROUP_SHARED',
+      worktreePath: groupPath,
+      worktreeBranch: null,
+    });
+  });
+
+  it('T-WGWTM9: 成员覆盖矩阵——ISOLATED 额外建、WORKSPACE 不建，非法值零副作用', async () => {
+    const sharedView = await createUserGroup({ worktreeMode: 'GROUP_SHARED' });
+    vi.mocked(sessionService.create).mockClear();
+
+    vi.mocked(sessionService.create).mockResolvedValueOnce({
+      id: '507f1f77bcf86cd7994390a2',
+      worktreePath: '/home/fake/.zag/worktrees/ws/shared-isolated-abcd1234',
+      worktreeBranch: 'ws/Alpha/shared-isolated-abcd1234',
+    } as never);
+    const isolated = await runWithWorkspace(workspaceContext, () =>
+      workgroupService.createMember(USER_ID, sharedView.id, {
+        slug: 'shared-isolated',
+        subject: '独立成员',
+        initialPrompt: '实现',
+        worktreeMode: 'ISOLATED',
+      }),
+    );
+    expect(isolated.worktreeScope).toBe('MEMBER_ISOLATED');
+    // 组副本仅 1 份；成员独立副本由会话创建链路（enableWorktree）负责
+    expect(addCommands()).toHaveLength(1);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.objectContaining({
+        enableWorktree: true,
+        worktreeBranchSuffix: 'Alpha/shared-isolated',
+      }),
+    );
+    const isolatedRow = await WorkgroupMember.findOne({
+      workgroupId: sharedView.id,
+      slug: 'shared-isolated',
+    }).lean();
+    expect(isolatedRow?.worktreePath).toContain('shared-isolated');
+    expect(isolatedRow?.worktreeBranch).toBeTruthy();
+
+    const workspaceMember = await runWithWorkspace(workspaceContext, () =>
+      workgroupService.createMember(USER_ID, sharedView.id, {
+        slug: 'shared-workspace',
+        subject: '工作区成员',
+        initialPrompt: '实现',
+        worktreeMode: 'WORKSPACE',
+      }),
+    );
+    expect(workspaceMember.worktreeScope).toBeNull();
+    expect(addCommands()).toHaveLength(1);
+    expect(sessionService.create).toHaveBeenLastCalledWith(
+      USER_ID,
+      expect.not.objectContaining({ enableWorktree: true }),
+    );
+    const workspaceRow = await WorkgroupMember.findOne({
+      workgroupId: sharedView.id,
+      slug: 'shared-workspace',
+    }).lean();
+    expect(workspaceRow).toMatchObject({ worktreePath: null, worktreeBranch: null });
+
+    await expect(
+      runWithWorkspace(workspaceContext, () =>
+        workgroupService.createMember(USER_ID, sharedView.id, {
+          slug: 'invalid',
+          subject: '非法',
+          initialPrompt: '实现',
+          worktreeMode: 'SHARED',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: sharedView.id, slug: 'invalid' }).lean(),
+    ).toBeNull();
+  });
+
+  it('T-WGWTM10: 跨模式重试防孤儿——已有独立副本时切 WORKSPACE 拒绝且零副作用', async () => {
+    const view = await createUserGroup({ worktreeMode: 'PER_MEMBER' });
+    const existing = await WorkgroupMember.create({
+      userId: USER_ID,
+      workgroupId: view.id,
+      slug: 'orphan',
+      kind: 'MEMBER',
+      subject: '旧成员',
+      initialPrompt: '实现',
+      state: 'FAILED',
+      failReason: 'boom',
+      worktreeMode: 'ISOLATED',
+      worktreeScope: 'MEMBER_ISOLATED',
+      worktreePath: '/home/fake/.zag/worktrees/ws/orphan-abcd1234',
+      worktreeBranch: 'ws/Alpha/orphan-abcd1234',
+    });
+
+    await expect(
+      runWithWorkspace(workspaceContext, () =>
+        workgroupService.createMember(USER_ID, view.id, {
+          slug: 'orphan',
+          subject: '旧成员',
+          initialPrompt: '实现',
+          worktreeMode: 'WORKSPACE',
+        }),
+      ),
+    ).rejects.toThrow(/请先销毁该成员的独立 Worktree/);
+
+    const unchanged = await WorkgroupMember.findById(existing._id).lean();
+    expect(unchanged).toMatchObject({
+      state: 'FAILED',
+      worktreeScope: 'MEMBER_ISOLATED',
+      worktreePath: '/home/fake/.zag/worktrees/ws/orphan-abcd1234',
+    });
+
+    // 同 scope 重试允许
+    await runWithWorkspace(workspaceContext, () =>
+      workgroupService.createMember(USER_ID, view.id, {
+        slug: 'orphan',
+        subject: '旧成员',
+        initialPrompt: '实现',
+        worktreeMode: 'ISOLATED',
+      }),
+    );
+    const retried = await WorkgroupMember.findById(existing._id).lean();
+    expect(retried?.state).toBe('ACTIVE');
+  });
+
+  it('T-WGWTM11: 组副本 REMOVED 后创建 GROUP_SHARED 成员 → INVALID_STATE', async () => {
+    const view = await createUserGroup({ worktreeMode: 'GROUP_SHARED' });
+    await Workgroup.updateOne(
+      { _id: view.id },
+      { $set: { worktreeCleanupState: 'REMOVED', worktreeRemovedAt: new Date() } },
+    );
+    vi.mocked(sessionService.create).mockClear();
+    await expect(
+      runWithWorkspace(workspaceContext, () =>
+        workgroupService.createMember(USER_ID, view.id, {
+          slug: 'after-removed',
+          subject: '晚到成员',
+          initialPrompt: '实现',
+          worktreeMode: 'INHERIT',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(sessionService.create).not.toHaveBeenCalled();
+  });
+
+  it('T-WGWTM12: 归档收敛成员态并组优先清理共享副本', async () => {
+    const view = await createUserGroup({ worktreeMode: 'GROUP_SHARED' });
+    const groupPath = view.worktreePath!;
+    provisionState.commands.length = 0;
+
+    const archived = await runWithWorkspace(workspaceContext, () =>
+      workgroupService.archive(USER_ID, view.id, { destroyWorktrees: true }),
+    );
+    expect(archived.status).toBe('ARCHIVED');
+    const members = await WorkgroupMember.find({
+      workgroupId: view.id,
+      kind: { $ne: 'HUMAN' },
+    }).lean();
+    expect(members.every((member) => member.state === 'DESTROYED')).toBe(true);
+
+    const group = await Workgroup.findById(view.id).lean();
+    expect(group).toMatchObject({ worktreeCleanupState: 'REMOVED' });
+    expect(group?.worktreeRemovedAt).toBeInstanceOf(Date);
+    const removeCommands = provisionState.commands.filter(
+      (command) => command.type === 'git:worktree:remove',
+    );
+    expect(removeCommands).toHaveLength(1);
+    expect(removeCommands[0]).toMatchObject({ worktreePath: groupPath, force: true });
   });
 });
