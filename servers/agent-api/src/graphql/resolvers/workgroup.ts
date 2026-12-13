@@ -9,7 +9,11 @@ import {
 import {
   destroyGroupWorktrees,
   destroyMemberWorktree,
+  destroySharedWorktree,
+  getSharedWorktree,
   listWorkgroupWorktrees,
+  type WorkgroupSharedWorktreeDestroyResult,
+  type WorkgroupSharedWorktreeView,
   type WorkgroupWorktreeDestroyResult,
   type WorkgroupWorktreeView,
 } from '../../services/workgroup/worktree-cleanup.js';
@@ -139,6 +143,14 @@ export const workgroupResolvers = {
       const userId = requireUser(context);
       return wrap(() => listWorkgroupWorktrees(userId, args.id));
     },
+    workgroupSharedWorktree: async (
+      _parent: unknown,
+      args: { id: string },
+      context: AuthContext,
+    ): Promise<WorkgroupSharedWorktreeView | null> => {
+      const userId = requireUser(context);
+      return wrap(() => getSharedWorktree(userId, args.id));
+    },
   },
   Mutation: {
     createWorkgroup: async (
@@ -152,6 +164,7 @@ export const workgroupResolvers = {
           controllerWorkspaceId: string;
           modeId?: string | null;
           modelId?: string | null;
+          worktreeMode?: string | null;
           initNewWorktree?: boolean | null;
         };
       },
@@ -163,6 +176,7 @@ export const workgroupResolvers = {
           ...args.input,
           modeId: args.input.modeId ?? undefined,
           modelId: args.input.modelId ?? undefined,
+          worktreeMode: args.input.worktreeMode ?? undefined,
           initNewWorktree: args.input.initNewWorktree ?? undefined,
         }),
       );
@@ -241,6 +255,14 @@ export const workgroupResolvers = {
     ): Promise<WorkgroupWorktreeDestroyResult> => {
       const userId = requireUser(context);
       return wrap(() => destroyGroupWorktrees(userId, args.id));
+    },
+    destroyWorkgroupSharedWorktree: async (
+      _parent: unknown,
+      args: { id: string },
+      context: AuthContext,
+    ): Promise<WorkgroupSharedWorktreeDestroyResult> => {
+      const userId = requireUser(context);
+      return wrap(() => destroySharedWorktree(userId, args.id));
     },
   },
   /** Mongoose 嵌套子文档空对象物化归一（backend-rules）：缺 acpServerType → null（继承） */

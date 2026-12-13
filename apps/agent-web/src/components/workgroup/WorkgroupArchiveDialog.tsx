@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@apollo/client/react';
 import {
-  GET_WORKGROUP_WORKTREES,
-  type GetWorkgroupWorktreesQuery,
+  GET_WORKGROUP_WORKTREES_OVERVIEW,
+  type GetWorkgroupWorktreesOverviewQuery,
 } from '@/graphql/workgroup';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { countDestroyableWorktrees } from '@/lib/workgroup-worktree';
 
 export type WorkgroupArchiveDialogMode = 'archive' | 'delete';
 
@@ -37,8 +38,8 @@ export default function WorkgroupArchiveDialog({
 }: WorkgroupArchiveDialogProps) {
   const [destroyChecked, setDestroyChecked] = useState(false);
 
-  const { data, loading: countLoading, error } = useQuery<GetWorkgroupWorktreesQuery>(
-    GET_WORKGROUP_WORKTREES,
+  const { data, loading: countLoading, error } = useQuery<GetWorkgroupWorktreesOverviewQuery>(
+    GET_WORKGROUP_WORKTREES_OVERVIEW,
     {
       variables: { id: workgroupId },
       skip: !open,
@@ -48,10 +49,12 @@ export default function WorkgroupArchiveDialog({
   );
 
   const rows = data?.workgroupWorktrees ?? [];
+  const shared = data?.workgroupSharedWorktree ?? null;
   const countFailed = Boolean(error);
-  const worktreeCount = countFailed ? 0 : rows.length;
+  // 待销毁数量 = 成员独立副本 + 组共享副本，仅计 NONE / FAILED（排除 REMOVED / PENDING）
+  const worktreeCount = countFailed ? 0 : countDestroyableWorktrees(rows, shared);
 
-  // 每次打开按「有 worktree 则默认勾选」重置；统计失败 / 无 worktree 一律不勾选
+  // 每次打开按「有可销毁 worktree 则默认勾选」重置；统计失败 / 无可销毁项一律不勾选
   useEffect(() => {
     if (open) setDestroyChecked(worktreeCount > 0);
   }, [open, worktreeCount]);

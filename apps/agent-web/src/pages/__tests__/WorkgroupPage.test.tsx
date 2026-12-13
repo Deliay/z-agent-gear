@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type {
   WorkgroupData,
+  WorkgroupSharedWorktreeData,
   WorkgroupWorktreeData,
 } from '@/graphql/workgroup';
 
@@ -48,8 +49,20 @@ vi.mock('@/components/session/SessionView', () => ({
 }));
 
 vi.mock('@/components/workgroup/WorkgroupWorktreesTab', () => ({
-  default: ({ workgroupId, archived }: { workgroupId: string; archived?: boolean }) => (
-    <div data-testid="workgroup-worktrees-mock" data-archived={String(Boolean(archived))}>
+  default: ({
+    workgroupId,
+    archived,
+    worktreeMode,
+  }: {
+    workgroupId: string;
+    archived?: boolean;
+    worktreeMode?: string;
+  }) => (
+    <div
+      data-testid="workgroup-worktrees-mock"
+      data-archived={String(Boolean(archived))}
+      data-worktree-mode={worktreeMode ?? ''}
+    >
       {workgroupId}
     </div>
   ),
@@ -74,7 +87,14 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
     controllerId: 'ctrl-1',
     workspaceId: 'ws-1',
     status: 'ACTIVE',
+    worktreeMode: 'PER_MEMBER',
     initNewWorktree: true,
+    worktreePath: null,
+    worktreeBranch: null,
+    worktreeCleanupState: 'NONE',
+    worktreeCleanupError: null,
+    worktreeCleanupAttemptedAt: null,
+    worktreeRemovedAt: null,
     unreadForHuman: 0,
     createdAt: '2026-11-30T00:00:00.000Z',
     members: [
@@ -88,6 +108,10 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
         state: 'ACTIVE',
         sessionId: 'sess-1',
         agentConfig: null,
+        worktreeMode: 'INHERIT',
+        worktreeScope: 'MEMBER_ISOLATED',
+        worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
+        worktreeBranch: 'wg/orchestrator',
         createdAt: '2026-11-30T00:00:00.000Z',
         destroyedAt: null,
       },
@@ -101,6 +125,10 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
         state: 'ACTIVE',
         sessionId: null,
         agentConfig: null,
+        worktreeMode: 'INHERIT',
+        worktreeScope: null,
+        worktreePath: null,
+        worktreeBranch: null,
         createdAt: '2026-11-30T00:00:00.000Z',
         destroyedAt: null,
       },
@@ -122,6 +150,22 @@ function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): Workgroup
     acpServerType: 'opencode',
     worktreeBranch: 'wg/orchestrator',
     worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
+    activeSessionCount: 1,
+    cleanupState: 'NONE',
+    cleanupError: null,
+    cleanupAttemptedAt: null,
+    removedAt: null,
+    ...overrides,
+  };
+}
+
+function makeSharedWorktree(
+  overrides: Partial<WorkgroupSharedWorktreeData> = {},
+): WorkgroupSharedWorktreeData {
+  return {
+    worktreePath: '/home/worker/.zag/worktrees/ws/group-shared',
+    worktreeBranch: 'wg/group-shared',
+    activeSessionCount: 2,
     cleanupState: 'NONE',
     cleanupError: null,
     cleanupAttemptedAt: null,
@@ -134,6 +178,7 @@ interface PageState {
   pageData?: WorkgroupData;
   pageLoading?: boolean;
   worktrees?: WorkgroupWorktreeData[];
+  sharedWorktree?: WorkgroupSharedWorktreeData | null;
   worktreesLoading?: boolean;
   worktreesError?: boolean;
 }
@@ -142,11 +187,14 @@ function installQueries(state: PageState = {}) {
   mockUseQuery.mockImplementation(
     (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
       const name = doc?.definitions?.[0]?.name?.value ?? '';
-      if (name === 'GetWorkgroupWorktrees') {
+      if (name === 'GetWorkgroupWorktreesOverview') {
         return {
           data: state.worktreesLoading || state.worktreesError
             ? undefined
-            : { workgroupWorktrees: state.worktrees ?? [makeWorktree()] },
+            : {
+                workgroupWorktrees: state.worktrees ?? [makeWorktree()],
+                workgroupSharedWorktree: state.sharedWorktree ?? null,
+              },
           loading: state.worktreesLoading ?? false,
           error: state.worktreesError ? new Error('worktrees unavailable') : undefined,
           refetch: refetchMock,
@@ -208,6 +256,51 @@ describe('WorkgroupPage', () => {
     expect(screen.getByTestId('workgroup-worktrees-mock')).toHaveTextContent('wg-1');
   });
 
+  it('T-WGWTM-WEB7: 头部展示策略徽标；GROUP_SHARED 展示共享分支/路径并传给 Worktrees 页签', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        worktreeMode: 'GROUP_SHARED',
+        initNewWorktree: false,
+        worktreeBranch: 'wg/group-shared',
+        worktreePath: '/home/worker/.zag/worktrees/ws/group-shared',
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('workgroup-worktree-mode-badge')).toHaveTextContent(
+      '工作组共享 Worktree',
+    );
+    expect(screen.getByTestId('workgroup-shared-worktree-summary')).toHaveTextContent(
+      'wg/group-shared',
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-worktrees'));
+    expect(screen.getByTestId('workgroup-worktrees-mock')).toHaveAttribute(
+      'data-worktree-mode',
+      'GROUP_SHARED',
+    );
+  });
+
+  it('T-WGWTM-WEB7b: 共享副本已清理给空态说明；PER_MEMBER 不展示共享路径', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        worktreeMode: 'GROUP_SHARED',
+        initNewWorktree: false,
+        worktreeCleanupState: 'REMOVED',
+      }),
+    });
+    const { unmount } = renderPage();
+    expect(screen.getByTestId('workgroup-shared-worktree-summary')).toHaveTextContent('共享副本已清理');
+    unmount();
+
+    installQueries({ pageData: makeWorkgroup({ worktreeMode: 'PER_MEMBER' }) });
+    renderPage();
+    expect(screen.getByTestId('workgroup-worktree-mode-badge')).toHaveTextContent(
+      '每个成员独立 Worktree',
+    );
+    expect(screen.queryByTestId('workgroup-shared-worktree-summary')).not.toBeInTheDocument();
+  });
+
   it('移动端（<768px）隐藏协作拓扑页签，保留成员概览 / 群消息 / Worktrees', () => {
     mockUseIsMobile.mockReturnValue(true);
     renderPage();
@@ -262,8 +355,11 @@ describe('WorkgroupPage', () => {
     );
   });
 
-  it('归档弹窗展示 worktree 数量并默认勾选强制销毁，提交显式 destroyWorktrees', async () => {
-    installQueries({ worktrees: [makeWorktree(), makeWorktree({ id: 'm-2', memberSlug: 'backend' })] });
+  it('归档弹窗展示 worktree 数量（含共享行）并默认勾选强制销毁，提交显式 destroyWorktrees', async () => {
+    installQueries({
+      worktrees: [makeWorktree()],
+      sharedWorktree: makeSharedWorktree(),
+    });
 
     renderPage();
 

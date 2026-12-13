@@ -72,6 +72,7 @@ import * as migration039NotificationCollections from './migrations/039-notificat
 import * as migration040AcpMessageUsageIndex from './migrations/040-acp-message-usage-index.js';
 import * as migration041WorkflowInstancePageIndexes from './migrations/041-workflow-instance-page-indexes.js';
 import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-cloud-host-harness-keys-backfill.js';
+import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -283,6 +284,7 @@ async function start() {
       migration040AcpMessageUsageIndex,
       migration041WorkflowInstancePageIndexes,
       migration042CloudHostHarnessKeysBackfill,
+      migration043WorkgroupWorktreeModes,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');

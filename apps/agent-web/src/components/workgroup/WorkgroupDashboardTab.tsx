@@ -8,6 +8,7 @@ import {
 import { formatRelativeTimeText, formatShortDateTime } from '@/lib/format';
 import { harnessLabel } from '@/lib/harness-labels';
 import { useNowTick } from '@/hooks/useNowTick';
+import { memberWorktreeModeLabel, worktreeScopeLabel } from '@/lib/workgroup-worktree';
 import { EmptyState } from '@/components/ui/empty-state';
 import WorkgroupNudgeDialog from '@/components/workgroup/WorkgroupNudgeDialog';
 import { Users } from 'lucide-react';
@@ -84,6 +85,41 @@ function MemberConfigCapsule({ member }: { member: WorkgroupMemberData }) {
         覆盖
       </span>
       <span className="min-w-0 truncate text-xs text-muted-foreground">{summary}</span>
+    </p>
+  );
+}
+
+/**
+ * 成员工作目录类型（#760 功能点 3）：覆盖请求 + 生效范围，只读展示。
+ * - 生效范围 GROUP_SHARED → 复用组共享副本（成员级 INHERIT 才可能出现）；
+ * - MEMBER_ISOLATED → 独立副本；
+ * - null → 直接使用项目工作区目录。
+ */
+function MemberWorktreeCapsule({ member }: { member: WorkgroupMemberData }) {
+  if (member.kind === 'HUMAN') return null;
+
+  const modeLabel = memberWorktreeModeLabel(member.worktreeMode);
+  const scopeLabel = worktreeScopeLabel(member.worktreeScope);
+  const detail =
+    member.worktreeScope === 'GROUP_SHARED'
+      ? '复用组共享副本'
+      : member.worktreeScope === 'MEMBER_ISOLATED'
+        ? '独立副本'
+        : '直接使用项目工作区目录';
+  const title = member.worktreePath ? `${detail}：${member.worktreePath}` : detail;
+
+  return (
+    <p
+      data-testid={`workgroup-member-worktree-${member.slug}`}
+      className="mt-1 flex min-w-0 items-center gap-1.5"
+      title={title}
+    >
+      <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+        {modeLabel}
+      </span>
+      <span className="min-w-0 truncate text-xs text-muted-foreground">
+        {scopeLabel} · {detail}
+      </span>
     </p>
   );
 }
@@ -241,6 +277,7 @@ export default function WorkgroupDashboardTab({
                     {member.subject || member.slug}
                   </p>
                   <MemberConfigCapsule member={member} />
+                  <MemberWorktreeCapsule member={member} />
                   {isHuman ? (
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       人类参与者 · 点击查看消息

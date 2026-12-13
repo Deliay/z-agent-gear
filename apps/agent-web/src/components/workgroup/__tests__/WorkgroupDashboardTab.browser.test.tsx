@@ -26,6 +26,10 @@ const longMember: WorkgroupMemberData = {
   idleActionAt: new Date().toISOString(),
   idleStalled: true,
   agentConfig: { acpServerType: 'opencode', modeId: 'build', modelId: 'gpt-5' },
+  worktreeMode: 'INHERIT',
+  worktreeScope: null,
+  worktreePath: null,
+  worktreeBranch: null,
   createdAt: '2026-12-01T00:00:00.000Z',
   destroyedAt: null,
 };

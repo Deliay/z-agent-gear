@@ -799,10 +799,13 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         },
       );
       expect(full.isError).toBe(false);
-      // 契约 §3.2.3：role_create 回显 agent_config（MCP wire snake_case）
+      // 契约 §3.2.3：role_create 回显 agent_config（MCP wire snake_case）；
+      // #760 起追加 worktree_mode / worktree_scope 回执（缺省 INHERIT → 组 PER_MEMBER 派生 MEMBER_ISOLATED）
       expect(full.data).toEqual({
         slug: 'full',
         agent_config: { acpServerType: 'kimi_code', modeId: 'build', modelId: 'mimo' },
+        worktree_mode: 'INHERIT',
+        worktree_scope: 'MEMBER_ISOLATED',
       });
       const rows = await memberRows(wg.id);
       const fullRow = rows.find((row) => row.slug === 'full');
@@ -844,6 +847,9 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(createStart.data).toEqual({
         slug: 'kimi',
         agent_config: { acpServerType: 'kimi_code', modeId: '', modelId: '' },
+        // #760 起 role_create 追加 worktree_mode / worktree_scope 回执
+        worktree_mode: 'INHERIT',
+        worktree_scope: 'MEMBER_ISOLATED',
       });
       const view = await gql<any>(WORKGROUP, { id: wg.id }, user.token);
       const kimi = memberBySlug(view.workgroup, 'kimi');
@@ -1015,10 +1021,19 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         failed: 0,
         skipped: 0,
       });
-      const stopIndex = fake.events.indexOf('acp:stop');
-      const removeIndex = fake.events.indexOf('git:worktree:remove');
-      expect(stopIndex).toBeGreaterThanOrEqual(0);
-      expect(removeIndex).toBeGreaterThan(stopIndex);
+      // 先停后删：服务层先 `await sessionService.close()`（会话行 ended + 下发 acp:stop）再下发
+      // remove。跨服务 Redis 订阅回调并发派发，控制器侧收包顺序不受契约约束，故断言会话已结束
+      // 且两类命令均已下发，不锁到达顺序（调用顺序由 worktree-cleanup 单测断言）。
+      const devSessionDoc = await mongoose.connection
+        .collection('sessions')
+        .findOne({ _id: new mongoose.Types.ObjectId(wg.devSessionId) });
+      expect(devSessionDoc?.status).toBe('ended');
+      await waitFor(
+        () => (fake.events.includes('acp:stop') ? true : undefined),
+        5_000,
+        'acp:stop delivered',
+      );
+      expect(fake.events).toContain('git:worktree:remove');
 
       const rows = await gql<any>(WORKTREES, { id: wg.id }, user.token);
       const dev = (rows.workgroupWorktrees as any[]).find((row) => row.memberSlug === 'dev');

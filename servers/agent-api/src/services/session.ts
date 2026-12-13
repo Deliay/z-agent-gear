@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import path from 'path';
 import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
@@ -44,12 +43,13 @@ import {
   type PromptPartInput,
 } from './prompt-content.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
-import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
+import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
 import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
 } from './commit-settings-service.js';
 import { featuresFromSnapshot } from './agent-capabilities.js';
+import { provisionWorktree } from './worktree-provisioner.js';
 
 const logger = rootLogger.child({ component: 'session' });
 
@@ -727,7 +727,6 @@ export class SessionService {
     let cwd = workspace.path;
     let worktreePath: string | undefined;
     let worktreeBranch: string | undefined;
-    const redis = getRedisClient();
 
     if (input.existingWorktreePath) {
       // Reuse an existing worktree (no git:worktree:add needed).
@@ -747,7 +746,12 @@ export class SessionService {
         worktreeScopePrefix(effectiveDir, workspace.name, (controller as any).homeDir),
         (controller as any).platform,
       );
-      if (!normalizeForCompare(input.existingWorktreePath, (controller as any).platform).startsWith(scopePrefix)) {
+      if (
+        !normalizeForCompare(
+          expandTildeWith(input.existingWorktreePath, (controller as any).homeDir),
+          (controller as any).platform,
+        ).startsWith(scopePrefix)
+      ) {
         throw new GraphQLError('existingWorktreePath does not belong to this workspace', {
           extensions: { code: 'BAD_USER_INPUT' },
         });
@@ -766,55 +770,23 @@ export class SessionService {
         await this.syncWorktreeCoAuthor(input.controllerId, worktreePath, existingCommitter);
       }
     } else if (input.enableWorktree && input.worktreeBranchSuffix && workspace.name) {
-      // Create a new worktree via controller git:worktree:add
-      // 使用随机后缀天然去重，避免多实例/多节点并发碰撞
-      const worktreeDir = resolveEffectiveWorktreeDir(controller as { worktreeDir?: string | null } | null);
-      const safeName = sanitizeWorkspaceName(workspace.name);
-      const uniqueSuffix = generateWorktreeSuffix();
-      const branch = `${safeName}/${input.worktreeBranchSuffix}-${uniqueSuffix}`;
-      const wtPath = path.join(worktreeDir, safeName, `${input.worktreeBranchSuffix}-${uniqueSuffix}`);
-
-      const requestId = `wt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      // Create a new worktree via shared provisioner (same command/naming contract as group-shared).
       // Worktree 提交人：调用方显式传入优先（工作流节点复用实例快照）；
       // 未传时按会话创建者实时解析；解析失败降级 null（沿用容器级 bot）。
       const worktreeCommitter =
         input.worktreeCommitter !== undefined
           ? input.worktreeCommitter
           : await this.resolveWorktreeCommitter(userId);
-      await publish('session:command', {
-        type: 'git:worktree:add',
-        requestId,
+      const provisioned = await provisionWorktree({
         controllerId: input.controllerId,
-        repoPath: workspace.path,
-        worktreePath: wtPath,
-        branch,
-        ...(worktreeCommitter ? { committer: worktreeCommitter } : {}),
+        controller: controller as { worktreeDir?: string | null; homeDir?: string | null } | null,
+        workspace: { name: String(workspace.name), path: String(workspace.path) },
+        branchSuffix: input.worktreeBranchSuffix,
+        worktreeCommitter,
       });
-
-      let added = false;
-      for (let i = 0; i < 30; i++) {
-        const result = await redis.get(`git:worktree:add:${requestId}`);
-        if (result) {
-          const parsed = JSON.parse(result);
-          await redis.del(`git:worktree:add:${requestId}`);
-
-          if (!parsed.success) {
-            throw new Error(`WORKTREE_ADD_FAILED: ${parsed.error}`);
-          }
-
-          const resolvedPath = parsed.worktreePath || wtPath;
-          cwd = resolvedPath;
-          worktreePath = resolvedPath;
-          worktreeBranch = branch;
-          added = true;
-          break;
-        }
-        await new Promise(r => setTimeout(r, 1000));
-      }
-
-      if (!added) {
-        throw new Error('WORKTREE_ADD_FAILED: 等待 git worktree add 超时');
-      }
+      cwd = provisioned.worktreePath;
+      worktreePath = provisioned.worktreePath;
+      worktreeBranch = provisioned.worktreeBranch;
     }
 
     // 交接：非 Worktree 源按源 cwd 覆盖（仅未走 existingWorktreePath / enableWorktree 时生效；

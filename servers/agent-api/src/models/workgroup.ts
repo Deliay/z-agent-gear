@@ -1,18 +1,25 @@
 import mongoose from 'mongoose';
 import { applyTenantScope } from '../services/tenant-scope.js';
 import { applyWorkspaceScope } from '../services/workspace-scope.js';
+import {
+  WORKGROUP_WORKTREE_CLEANUP_STATES,
+  type WorkgroupWorktreeCleanupState,
+} from './workgroup-member.js';
 
 /** 工作组状态（契约 WorkgroupStatus） */
 export const WORKGROUP_STATUSES = ['ACTIVE', 'ARCHIVED'] as const;
 export type WorkgroupStatus = (typeof WORKGROUP_STATUSES)[number];
 
+/** 组级 Worktree 三态策略（契约 WorktreeMode；创建时冻结） */
+export const WORKTREE_MODES = ['NONE', 'GROUP_SHARED', 'PER_MEMBER'] as const;
+export type WorktreeMode = (typeof WORKTREE_MODES)[number];
+
 /**
  * 成员会话统一 Agent 配置快照（同 AgentNodeConfig 口径）。
  *
  * `workgroup_create` 从调用会话快照推导：`acpServerType` + `currentModeId/currentModelId`
- * 映射 `modeId/modelId`（计划 D7/F10）；`initNewWorktree` 缺省 true，`createWorkgroup`
- * （用户入口）可显式传 false 复用现有 worktree，MCP `workgroup_create` 恒 true——
- * 并行角色共用 worktree 会互踩工作区，独立 worktree 是编排正确性前提。
+ * 映射 `modeId/modelId`（计划 D7/F10）；`initNewWorktree` 为兼容镜像，恒等于
+ * `worktreeMode === 'PER_MEMBER'`（Issue #760），不再作为独立事实源。
  */
 export const workgroupAgentConfigSchema = new mongoose.Schema(
   {
@@ -42,6 +49,20 @@ const workgroupSchema = new mongoose.Schema(
     // 成员会话运行位置与统一 Agent 配置快照
     controllerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Controller', required: true },
     agentConfig: { type: workgroupAgentConfigSchema, required: true },
+    // Worktree 三态策略（Issue #760）：创建时冻结；存量 null 由派生函数按 initNewWorktree 解释
+    worktreeMode: { type: String, enum: WORKTREE_MODES, default: null },
+    // 组级共享 Worktree（仅 GROUP_SHARED；清理后保留快照供追溯）
+    worktreePath: { type: String, default: null },
+    worktreeBranch: { type: String, default: null },
+    // 组级清理状态机（与成员级同语义；默认 NONE）
+    worktreeCleanupState: {
+      type: String,
+      enum: WORKGROUP_WORKTREE_CLEANUP_STATES,
+      default: 'NONE',
+    },
+    worktreeCleanupError: { type: String, default: null },
+    worktreeCleanupAttemptedAt: { type: Date, default: null },
+    worktreeRemovedAt: { type: Date, default: null },
     status: { type: String, enum: WORKGROUP_STATUSES, default: 'ACTIVE' },
     // 默认角色 @orchestrator 引用
     orchestratorMemberId: {

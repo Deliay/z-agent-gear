@@ -1,0 +1,141 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type {
+  WorkgroupSharedWorktreeData,
+  WorkgroupWorktreeData,
+} from '@/graphql/workgroup';
+
+const mocks = vi.hoisted(() => ({
+  useQuery: vi.fn(),
+}));
+
+vi.mock('@apollo/client/react', () => ({
+  useQuery: (...args: unknown[]) => mocks.useQuery(...args),
+}));
+
+const { default: WorkgroupArchiveDialog } = await import('../WorkgroupArchiveDialog');
+
+function row(cleanupState: WorkgroupWorktreeData['cleanupState']): WorkgroupWorktreeData {
+  return {
+    id: `m-${cleanupState}`,
+    memberSlug: `member-${cleanupState}`,
+    subject: '成员',
+    kind: 'MEMBER',
+    memberState: 'ACTIVE',
+    sessionId: null,
+    sessionStatus: null,
+    acpServerType: 'opencode',
+    worktreeBranch: 'wg/x',
+    worktreePath: '/w/x',
+    activeSessionCount: 0,
+    cleanupState,
+    cleanupError: null,
+    cleanupAttemptedAt: null,
+    removedAt: null,
+  };
+}
+
+function shared(cleanupState: WorkgroupSharedWorktreeData['cleanupState']): WorkgroupSharedWorktreeData {
+  return {
+    worktreePath: '/w/group',
+    worktreeBranch: 'wg/group',
+    activeSessionCount: 1,
+    cleanupState,
+    cleanupError: null,
+    cleanupAttemptedAt: null,
+    removedAt: null,
+  };
+}
+
+function installQuery(options: {
+  rows?: WorkgroupWorktreeData[];
+  shared?: WorkgroupSharedWorktreeData | null;
+  error?: boolean;
+}) {
+  mocks.useQuery.mockReturnValue({
+    data: options.error
+      ? undefined
+      : {
+          workgroupWorktrees: options.rows ?? [],
+          workgroupSharedWorktree: options.shared ?? null,
+        },
+    loading: false,
+    error: options.error ? new Error('worktrees unavailable') : undefined,
+  });
+}
+
+function renderDialog(onConfirm = vi.fn()) {
+  return {
+    onConfirm,
+    ...render(
+      <WorkgroupArchiveDialog
+        open
+        onOpenChange={vi.fn()}
+        mode="archive"
+        workgroupId="wg-1"
+        workgroupName="发布组"
+        onConfirm={onConfirm}
+      />,
+    ),
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('WorkgroupArchiveDialog（T-WGWTM-WEB8）', () => {
+  it('待销毁数量排除 REMOVED / PENDING，并合并组共享行', () => {
+    installQuery({
+      rows: [row('NONE'), row('FAILED'), row('REMOVED'), row('PENDING')],
+      shared: shared('NONE'),
+    });
+    renderDialog();
+
+    const checkbox = screen.getByTestId('workgroup-destroy-worktrees');
+    expect(checkbox).toBeChecked();
+    expect(screen.getByText(/同时强制销毁 3 个 worktree（未提交改动将丢失）/)).toBeInTheDocument();
+  });
+
+  it('共享行已清理 / 清理中不计入数量', () => {
+    installQuery({ rows: [row('NONE')], shared: shared('REMOVED') });
+    renderDialog();
+    expect(screen.getByText(/同时强制销毁 1 个 worktree/)).toBeInTheDocument();
+  });
+
+  it('取消勾选提交 destroyWorktrees=false，默认勾选提交 true', () => {
+    installQuery({ rows: [row('NONE'), row('FAILED')] });
+    const { onConfirm, unmount } = renderDialog();
+
+    fireEvent.click(screen.getByTestId('workgroup-destroy-worktrees'));
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    expect(onConfirm).toHaveBeenCalledWith(false);
+    unmount();
+
+    installQuery({ rows: [row('NONE')] });
+    const second = renderDialog(vi.fn());
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    expect(second.onConfirm).toHaveBeenCalledWith(true);
+  });
+
+  it('统计失败降级为 0 但保留警示，确认可用', () => {
+    installQuery({ error: true });
+    const { onConfirm } = renderDialog();
+
+    expect(
+      screen.getByText(/无法统计 worktree 数量，归档后可在 Worktrees 页签清理/),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+    const confirm = screen.getByRole('button', { name: '确认归档' });
+    expect(confirm).not.toBeDisabled();
+    fireEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith(false);
+  });
+
+  it('无可销毁项时不展示勾选项', () => {
+    installQuery({ rows: [row('REMOVED')], shared: shared('PENDING') });
+    renderDialog();
+    expect(screen.getByText(/当前没有可销毁的 worktree/)).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+  });
+});

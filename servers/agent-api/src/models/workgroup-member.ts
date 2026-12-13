@@ -19,6 +19,18 @@ export const HUMAN_SLUG = 'human';
 export const WORKGROUP_WORKTREE_CLEANUP_STATES = ['NONE', 'PENDING', 'FAILED', 'REMOVED'] as const;
 export type WorkgroupWorktreeCleanupState = (typeof WORKGROUP_WORKTREE_CLEANUP_STATES)[number];
 
+/** 成员级 Worktree 覆盖请求（契约 WorkgroupMemberWorktreeMode；缺省 INHERIT） */
+export const WORKGROUP_MEMBER_WORKTREE_MODES = [
+  'INHERIT',
+  'ISOLATED',
+  'WORKSPACE',
+] as const;
+export type WorkgroupMemberWorktreeMode = (typeof WORKGROUP_MEMBER_WORKTREE_MODES)[number];
+
+/** 成员 Worktree 生效范围（契约 WorkgroupWorktreeScope；null = 不持有副本） */
+export const WORKGROUP_WORKTREE_SCOPES = ['GROUP_SHARED', 'MEMBER_ISOLATED'] as const;
+export type WorkgroupWorktreeScope = (typeof WORKGROUP_WORKTREE_SCOPES)[number];
+
 /**
  * 成员级 harness/模式/模型快照（Issue #648）：创建时冻结，三项全有或全无。
  *
@@ -64,6 +76,14 @@ const workgroupMemberSchema = new mongoose.Schema(
     failReason: { type: String, default: null },
     // 成员级 harness 快照（Issue #648）：未赋值即继承组配置，读取侧归一为 null。
     agentConfig: { type: workgroupMemberAgentConfigSchema, default: undefined },
+    // 成员级 Worktree 覆盖请求（Issue #760）：创建角色时冻结；HUMAN 不适用
+    worktreeMode: {
+      type: String,
+      enum: WORKGROUP_MEMBER_WORKTREE_MODES,
+      default: 'INHERIT',
+    },
+    // 生效范围物化：启动会话时冻结；null = 不持有 Worktree（直接项目工作区目录）
+    worktreeScope: { type: String, enum: WORKGROUP_WORKTREE_SCOPES, default: null },
     // worktree 登记与清理状态机（Issue #648；会话创建成功后回写，存量由迁移 033 补登记）
     worktreePath: { type: String, default: null },
     worktreeBranch: { type: String, default: null },

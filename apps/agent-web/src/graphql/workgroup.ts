@@ -14,6 +14,12 @@ export type WorkgroupMemberKind = 'ORCHESTRATOR' | 'MEMBER' | 'HUMAN';
 export type WorkgroupMemberState = 'CREATING' | 'ACTIVE' | 'DESTROYED' | 'FAILED';
 /** 成员 worktree 清理状态机（#648）：NONE → PENDING → REMOVED | FAILED（可重试） */
 export type WorkgroupWorktreeCleanupState = 'NONE' | 'PENDING' | 'FAILED' | 'REMOVED';
+/** 组级 Worktree 三态策略（#760，创建时冻结）：不建 / 组共享 / 每成员独立 */
+export type WorktreeMode = 'NONE' | 'GROUP_SHARED' | 'PER_MEMBER';
+/** 成员级覆盖请求（#760，创建角色时冻结）：跟随组 / 独立副本 / 直接工作区 */
+export type WorkgroupMemberWorktreeMode = 'INHERIT' | 'ISOLATED' | 'WORKSPACE';
+/** 成员 Worktree 生效范围（物化口径）：组共享 / 成员独立；null = 不持有副本 */
+export type WorkgroupWorktreeScope = 'GROUP_SHARED' | 'MEMBER_ISOLATED';
 
 /**
  * 成员级 harness / 模式 / 模型快照；
@@ -62,6 +68,14 @@ export interface WorkgroupMemberData {
   failReason?: string | null;
   /** 成员级配置快照；null = 完整继承组默认 */
   agentConfig: WorkgroupMemberAgentConfigData | null;
+  /** 成员级 Worktree 覆盖请求（缺省 INHERIT） */
+  worktreeMode: WorkgroupMemberWorktreeMode;
+  /** 生效范围；null = 不持有副本（直接使用项目工作区目录） */
+  worktreeScope: WorkgroupWorktreeScope | null;
+  /** 实际工作目录快照（GROUP_SHARED 时等于组级路径；不持副本时 null） */
+  worktreePath: string | null;
+  /** 实际分支快照（GROUP_SHARED 恒 null：复用不签分支） */
+  worktreeBranch: string | null;
   createdAt: string;
   destroyedAt: string | null;
 }
@@ -87,8 +101,17 @@ export interface WorkgroupData {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
-  /** 建组时冻结的 Worktree 选项（false = 全部成员共享项目工作区目录） */
+  /** 组级 Worktree 三态策略（权威事实源，创建时冻结） */
+  worktreeMode: WorktreeMode;
+  /** 兼容镜像字段：恒等于 worktreeMode === PER_MEMBER */
   initNewWorktree: boolean;
+  /** 组级共享副本快照（仅 GROUP_SHARED 非空；清理后保留供追溯） */
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  worktreeCleanupState: WorkgroupWorktreeCleanupState;
+  worktreeCleanupError: string | null;
+  worktreeCleanupAttemptedAt: string | null;
+  worktreeRemovedAt: string | null;
   createdAt: string;
   /** 发给 @人类（含广播）且未读的消息数 */
   unreadForHuman: number;
@@ -116,10 +139,34 @@ export interface WorkgroupWorktreeData {
   acpServerType: string;
   worktreeBranch: string | null;
   worktreePath: string | null;
+  /** 引用该目录的活跃会话数（成员行恒 0 或 1） */
+  activeSessionCount: number;
   cleanupState: WorkgroupWorktreeCleanupState;
   cleanupError: string | null;
   cleanupAttemptedAt: string | null;
   removedAt: string | null;
+}
+
+/** 组级共享 Worktree 读模型（仅 GROUP_SHARED 的组有值；无记录返回 null） */
+export interface WorkgroupSharedWorktreeData {
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  /** 引用该目录的活跃会话数（限制在工作组内） */
+  activeSessionCount: number;
+  cleanupState: WorkgroupWorktreeCleanupState;
+  cleanupError: string | null;
+  cleanupAttemptedAt: string | null;
+  removedAt: string | null;
+}
+
+/** 组共享副本销毁结果（单行语义） */
+export interface WorkgroupSharedWorktreeDestroyResultData {
+  success: boolean;
+  /** 幂等跳过（无副本 / REMOVED 终态 / PENDING 租约内 / 批量入口的 ACTIVE 组） */
+  skipped: boolean;
+  /** 仅表示路径越界（WORKTREE_PATH_INVALID） */
+  rejected: boolean;
+  error: string | null;
 }
 
 export interface WorkgroupWorktreeItemResultData {
@@ -139,6 +186,8 @@ export interface WorkgroupWorktreeDestroyResultData {
   skipped: number;
   rejected: number;
   results: WorkgroupWorktreeItemResultData[];
+  /** 组共享副本处理结果；null = 本次未涉及共享行 */
+  shared: WorkgroupSharedWorktreeDestroyResultData | null;
 }
 
 const WORKGROUP_MEMBER_FIELDS = gql`
@@ -157,6 +206,10 @@ const WORKGROUP_MEMBER_FIELDS = gql`
       modeId
       modelId
     }
+    worktreeMode
+    worktreeScope
+    worktreePath
+    worktreeBranch
     createdAt
     destroyedAt
   }
@@ -197,7 +250,14 @@ const WORKGROUP_FIELDS = gql`
     status
     controllerId
     workspaceId
+    worktreeMode
     initNewWorktree
+    worktreePath
+    worktreeBranch
+    worktreeCleanupState
+    worktreeCleanupError
+    worktreeCleanupAttemptedAt
+    worktreeRemovedAt
     createdAt
     unreadForHuman
     members {
@@ -238,10 +298,32 @@ const WORKTREE_FIELDS = gql`
     acpServerType
     worktreeBranch
     worktreePath
+    activeSessionCount
     cleanupState
     cleanupError
     cleanupAttemptedAt
     removedAt
+  }
+`;
+
+const SHARED_WORKTREE_FIELDS = gql`
+  fragment WorkgroupSharedWorktreeFields on WorkgroupSharedWorktree {
+    worktreePath
+    worktreeBranch
+    activeSessionCount
+    cleanupState
+    cleanupError
+    cleanupAttemptedAt
+    removedAt
+  }
+`;
+
+const SHARED_WORKTREE_DESTROY_RESULT_FIELDS = gql`
+  fragment WorkgroupSharedWorktreeDestroyResultFields on WorkgroupSharedWorktreeDestroyResult {
+    success
+    skipped
+    rejected
+    error
   }
 `;
 
@@ -259,7 +341,11 @@ const WORKTREE_DESTROY_RESULT_FIELDS = gql`
       rejected
       error
     }
+    shared {
+      ...WorkgroupSharedWorktreeDestroyResultFields
+    }
   }
+  ${SHARED_WORKTREE_DESTROY_RESULT_FIELDS}
 `;
 
 /**
@@ -302,6 +388,32 @@ export const GET_WORKGROUP_WORKTREES = gql`
   ${WORKTREE_FIELDS}
 `;
 
+/**
+ * Worktrees 页签 / 归档弹窗共用：一次查询同时取「成员独立行」与「组共享行」，
+ * 避免两次往返与计数口径分裂（提案 §5.7）。
+ */
+export const GET_WORKGROUP_WORKTREES_OVERVIEW = gql`
+  query GetWorkgroupWorktreesOverview($id: ID!) {
+    workgroupWorktrees(id: $id) {
+      ...WorkgroupWorktreeFields
+    }
+    workgroupSharedWorktree(id: $id) {
+      ...WorkgroupSharedWorktreeFields
+    }
+  }
+  ${WORKTREE_FIELDS}
+  ${SHARED_WORKTREE_FIELDS}
+`;
+
+export const GET_WORKGROUP_SHARED_WORKTREE = gql`
+  query GetWorkgroupSharedWorktree($id: ID!) {
+    workgroupSharedWorktree(id: $id) {
+      ...WorkgroupSharedWorktreeFields
+    }
+  }
+  ${SHARED_WORKTREE_FIELDS}
+`;
+
 export const ARCHIVE_WORKGROUP = gql`
   mutation ArchiveWorkgroup($id: ID!, $destroyWorktrees: Boolean) {
     archiveWorkgroup(id: $id, destroyWorktrees: $destroyWorktrees) {
@@ -335,6 +447,15 @@ export const DESTROY_WORKGROUP_WORKTREES = gql`
   ${WORKTREE_DESTROY_RESULT_FIELDS}
 `;
 
+export const DESTROY_WORKGROUP_SHARED_WORKTREE = gql`
+  mutation DestroyWorkgroupSharedWorktree($id: ID!) {
+    destroyWorkgroupSharedWorktree(id: $id) {
+      ...WorkgroupSharedWorktreeDestroyResultFields
+    }
+  }
+  ${SHARED_WORKTREE_DESTROY_RESULT_FIELDS}
+`;
+
 export interface GetWorkgroupsQuery {
   workgroups: WorkgroupData[];
 }
@@ -353,6 +474,15 @@ export interface GetWorkgroupMessageBodyQuery {
 
 export interface GetWorkgroupWorktreesQuery {
   workgroupWorktrees: WorkgroupWorktreeData[];
+}
+
+export interface GetWorkgroupWorktreesOverviewQuery {
+  workgroupWorktrees: WorkgroupWorktreeData[];
+  workgroupSharedWorktree: WorkgroupSharedWorktreeData | null;
+}
+
+export interface GetWorkgroupSharedWorktreeQuery {
+  workgroupSharedWorktree: WorkgroupSharedWorktreeData | null;
 }
 
 export interface ArchiveWorkgroupMutation {
@@ -390,6 +520,14 @@ export interface DestroyWorkgroupWorktreesVariables {
   id: string;
 }
 
+export interface DestroyWorkgroupSharedWorktreeMutation {
+  destroyWorkgroupSharedWorktree: WorkgroupSharedWorktreeDestroyResultData;
+}
+
+export interface DestroyWorkgroupSharedWorktreeVariables {
+  id: string;
+}
+
 export interface CreateWorkgroupInputData {
   name: string;
   goal: string;
@@ -398,7 +536,9 @@ export interface CreateWorkgroupInputData {
   controllerWorkspaceId: string;
   modeId?: string | null;
   modelId?: string | null;
-  /** 每个成员独立 Worktree（缺省 true；false = 全部成员共享项目工作区目录，仅创建时生效） */
+  /** 组级 Worktree 三态策略（缺省 PER_MEMBER；仅创建时生效，创建后不可修改） */
+  worktreeMode?: WorktreeMode | null;
+  /** 兼容入参（新前端不再发送）：true = PER_MEMBER、false = NONE */
   initNewWorktree?: boolean | null;
 }
 

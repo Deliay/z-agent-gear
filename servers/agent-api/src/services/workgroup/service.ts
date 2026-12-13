@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Session } from '../../models/session.js';
 import { Controller } from '../../models/controller.js';
+import { ControllerWorkspace } from '../../models/controller-workspace.js';
 import { Workgroup, type WorkgroupStatus } from '../../models/workgroup.js';
 import {
   WorkgroupMember,
@@ -39,6 +40,22 @@ import { resolveMemberAgentConfig, type ResolvedMemberAgentConfig } from './harn
 import { cleanupGroupWorktreesBestEffort } from './worktree-cleanup.js';
 import { workgroupMemberStateMutex } from './member-state-lock.js';
 import { WorkgroupError } from './errors.js';
+import { commitSettingsService } from '../commit-settings-service.js';
+import {
+  provisionWorktree,
+  rollbackProvisionedWorktree,
+} from '../worktree-provisioner.js';
+import {
+  deriveGroupWorktreeMode,
+  deriveMemberWorktreeScope,
+  mirrorInitNewWorktree,
+  resolveGroupWorktreeMode,
+  resolveMemberWorktreeMode,
+  resolveMemberWorktreeScope,
+  type WorkgroupMemberWorktreeMode,
+  type WorkgroupWorktreeScope,
+  type WorktreeMode,
+} from './worktree-mode.js';
 
 export { WorkgroupError };
 
@@ -64,8 +81,17 @@ export interface WorkgroupView {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
-  /** 建组时冻结的 Worktree 选项（agentConfig.initNewWorktree !== false） */
+  /** 组级 Worktree 三态策略（权威事实源；存量按派生） */
+  worktreeMode: WorktreeMode;
+  /** 兼容镜像：恒等于 worktreeMode === PER_MEMBER */
   initNewWorktree: boolean;
+  /** 组级共享副本快照（仅 GROUP_SHARED；清理后保留） */
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  worktreeCleanupState: 'NONE' | 'PENDING' | 'FAILED' | 'REMOVED';
+  worktreeCleanupError: string | null;
+  worktreeCleanupAttemptedAt: string | null;
+  worktreeRemovedAt: string | null;
   createdAt: string;
   unreadForHuman: number;
   members: WorkgroupMemberView[];
@@ -96,6 +122,12 @@ export interface WorkgroupMemberView {
   /** 拉起失败 / 意外失效原因（FAILED 时非空；恢复成功后清空） */
   failReason: string | null;
   agentConfig: ResolvedMemberAgentConfig | null;
+  /** 成员级覆盖请求（缺省 INHERIT） */
+  worktreeMode: WorkgroupMemberWorktreeMode;
+  /** 生效范围（物化；null = 不持有副本） */
+  worktreeScope: WorkgroupWorktreeScope | null;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
   createdAt: string;
   destroyedAt: string | null;
 }
@@ -196,6 +228,14 @@ function mapMember(
     sessionId: member.sessionId ? String(member.sessionId) : null,
     failReason: (member.failReason as string | null) ?? null,
     agentConfig: normalizeMemberAgentConfig(member.agentConfig),
+    worktreeMode: resolveMemberWorktreeMode(member.worktreeMode),
+    worktreeScope: deriveMemberWorktreeScope(member as {
+      worktreeScope?: unknown;
+      worktreeBranch?: string | null;
+      worktreePath?: string | null;
+    }),
+    worktreePath: member.worktreePath ? String(member.worktreePath) : null,
+    worktreeBranch: member.worktreeBranch ? String(member.worktreeBranch) : null,
     createdAt: iso(member.createdAt) ?? '',
     destroyedAt: iso(member.destroyedAt),
   };
@@ -261,6 +301,10 @@ export class WorkgroupService {
       workspaceId: unknown;
       controllerId: unknown;
       controllerWorkspaceId: unknown;
+      worktreeMode?: unknown;
+      worktreePath?: string | null;
+      worktreeBranch?: string | null;
+      worktreeCleanupState?: string | null;
       agentConfig: {
         acpServerType: string;
         modeId?: string | null;
@@ -268,7 +312,7 @@ export class WorkgroupService {
         initNewWorktree?: boolean | null;
       };
     },
-    member: { _id: unknown; slug: string; agentConfig?: unknown },
+    member: { _id: unknown; slug: string; agentConfig?: unknown; worktreeMode?: unknown },
     prompt: string,
   ): Promise<string> {
     let sessionId: string | undefined;
@@ -279,13 +323,38 @@ export class WorkgroupService {
       modeId: snapshot ? snapshot.modeId : (group.agentConfig.modeId ?? ''),
       modelId: snapshot ? snapshot.modelId : (group.agentConfig.modelId ?? ''),
     };
+
+    // Worktree 生效范围：组策略 × 成员覆盖（Issue #760；编排者恒 INHERIT）
+    const groupMode = deriveGroupWorktreeMode(group);
+    const memberMode = resolveMemberWorktreeMode(member.worktreeMode);
+    const worktreeScope = resolveMemberWorktreeScope(groupMode, memberMode);
+    let existingWorktreePath: string | undefined;
+    let enableWorktree = false;
+    let worktreeBranchSuffix: string | undefined;
+    if (worktreeScope === 'GROUP_SHARED') {
+      const groupWorktreePath = group.worktreePath ? String(group.worktreePath) : null;
+      // REMOVED 为终态：不重建、不指向已删除目录（D4）
+      if (!groupWorktreePath || group.worktreeCleanupState === 'REMOVED') {
+        throw new WorkgroupError(
+          'INVALID_STATE',
+          '组共享 Worktree 已不可用，请先归档或删除工作组后新建工作组',
+        );
+      }
+      existingWorktreePath = groupWorktreePath;
+    } else if (worktreeScope === 'MEMBER_ISOLATED') {
+      enableWorktree = true;
+      worktreeBranchSuffix = this.worktreeSuffix(group.name, member.slug);
+    }
+
     try {
       const session = await sessionService.create(userId, {
         controllerId: String(group.controllerId),
         acpServerType: effective.acpServerType,
         workspaceId: String(group.controllerWorkspaceId),
-        enableWorktree: group.agentConfig.initNewWorktree !== false,
-        worktreeBranchSuffix: this.worktreeSuffix(group.name, member.slug),
+        ...(existingWorktreePath ? { existingWorktreePath } : {}),
+        ...(enableWorktree
+          ? { enableWorktree: true, worktreeBranchSuffix }
+          : {}),
         resourceWorkspaceId: String(group.workspaceId),
         workgroupInstanceId: String(group._id),
         workgroupMemberId: String(member._id),
@@ -298,18 +367,24 @@ export class WorkgroupService {
         ...(effective.modelId ? { modelId: effective.modelId } : {}),
       });
       sessionId = String(session.id);
-      // worktree 快照回写成员行（C0 不变量 14 / D-B9）；会话无 worktree 则保持 null
-      if (session.worktreePath || session.worktreeBranch) {
-        await WorkgroupMember.updateOne(
-          { _id: member._id },
-          {
-            $set: {
-              worktreePath: session.worktreePath ?? null,
-              worktreeBranch: session.worktreeBranch ?? null,
-            },
+      // 生效范围与工作目录快照回写成员行（C0 不变量 14 / D-B9）：
+      // GROUP_SHARED 复用组路径且不写分支；MEMBER_ISOLATED 写独立路径+分支；null 清空三者。
+      await WorkgroupMember.updateOne(
+        { _id: member._id },
+        {
+          $set: {
+            worktreeScope,
+            worktreePath:
+              worktreeScope === 'GROUP_SHARED'
+                ? existingWorktreePath ?? null
+                : worktreeScope === 'MEMBER_ISOLATED'
+                  ? session.worktreePath ?? null
+                  : null,
+            worktreeBranch:
+              worktreeScope === 'MEMBER_ISOLATED' ? session.worktreeBranch ?? null : null,
           },
-        );
-      }
+        },
+      );
       await sessionService.addMessage(sessionId, {
         direction: 'input',
         type: 'text',
@@ -347,6 +422,9 @@ export class WorkgroupService {
    *
    * 建组 → 生成 @orchestrator + @人类 两行 → `startMemberSession` → 回写 `orchestratorMemberId`；
    * 失败把 orchestrator 行 CAS 置 `FAILED` 并保留行（与一期口径逐字一致）。
+   *
+   * GROUP_SHARED：在写入 `Workgroup` 行**之前**供给组级副本（D5）；写库失败 best-effort 回滚，
+   * 不留 DB 行。组级副本归 `Workgroup` 行所有，不依附编排者会话。
    */
   private async createGroupCore(
     userId: string,
@@ -356,25 +434,99 @@ export class WorkgroupService {
       workspaceId: string;
       controllerWorkspaceId: string;
       controllerId: string;
+      worktreeMode: WorktreeMode;
       agentConfig: {
         acpServerType: string;
         modeId?: string;
         modelId?: string;
-        initNewWorktree: boolean;
       };
     },
   ): Promise<{ workgroupId: string; name: string }> {
-    const { name, goal } = params;
-    const group = await Workgroup.create({
-      userId,
-      workspaceId: params.workspaceId,
-      controllerWorkspaceId: params.controllerWorkspaceId,
-      name,
-      goal,
-      controllerId: params.controllerId,
-      agentConfig: params.agentConfig,
-      status: 'ACTIVE',
-    });
+    const { name, goal, worktreeMode } = params;
+
+    let provisioned: { worktreePath: string; worktreeBranch: string } | null = null;
+    let provisionController: { worktreeDir?: string | null; homeDir?: string | null } | null = null;
+    let provisionRepoPath: string | null = null;
+    if (worktreeMode === 'GROUP_SHARED') {
+      const controller = await Controller.findOne({
+        _id: params.controllerId,
+        ...actorFilter(userId),
+      }).lean();
+      const controllerWorkspace = controller
+        ? await ControllerWorkspace.findOne({
+            _id: params.controllerWorkspaceId,
+            controllerId: params.controllerId,
+          }).lean()
+        : null;
+      if (!controller || !controllerWorkspace) {
+        throw new WorkgroupError(
+          'WORKGROUP_CREATE_FAILED',
+          '工作组控制器或项目工作区不可用，无法创建组共享 Worktree',
+        );
+      }
+      provisionController = controller as { worktreeDir?: string | null; homeDir?: string | null };
+      provisionRepoPath = String(controllerWorkspace.path);
+      let worktreeCommitter = null;
+      try {
+        worktreeCommitter = await commitSettingsService.resolveWorktreeCommitter(userId);
+      } catch (err) {
+        logger.warn({ event: 'resolve-committer-failed', err }, 'resolve worktree committer failed');
+      }
+      try {
+        provisioned = await provisionWorktree({
+          controllerId: params.controllerId,
+          controller: provisionController,
+          workspace: { name: String(controllerWorkspace.name), path: provisionRepoPath },
+          branchSuffix: this.worktreeSuffix(name, 'group-shared'),
+          worktreeCommitter,
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new WorkgroupError(
+          'WORKGROUP_CREATE_FAILED',
+          `组共享 Worktree 创建失败：${reason}`,
+        );
+      }
+    }
+
+    let group: { _id: mongoose.Types.ObjectId } & Record<string, unknown>;
+    try {
+      group = (await Workgroup.create({
+        userId,
+        workspaceId: params.workspaceId,
+        controllerWorkspaceId: params.controllerWorkspaceId,
+        name,
+        goal,
+        controllerId: params.controllerId,
+        agentConfig: {
+          ...params.agentConfig,
+          initNewWorktree: mirrorInitNewWorktree(worktreeMode),
+        },
+        worktreeMode,
+        ...(provisioned
+          ? {
+              worktreePath: provisioned.worktreePath,
+              worktreeBranch: provisioned.worktreeBranch,
+              worktreeCleanupState: 'NONE',
+            }
+          : {}),
+        status: 'ACTIVE',
+      })) as never;
+    } catch (err) {
+      if (provisioned) {
+        await rollbackProvisionedWorktree({
+          controllerId: params.controllerId,
+          repoPath: provisionRepoPath,
+          worktreePath: provisioned.worktreePath,
+        });
+      }
+      throw err instanceof WorkgroupError
+        ? err
+        : new WorkgroupError(
+            'WORKGROUP_CREATE_FAILED',
+            `工作组创建失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+    }
 
     const orchestrator = await WorkgroupMember.create({
       userId,
@@ -399,15 +551,16 @@ export class WorkgroupService {
       destroyedAt: null,
     });
 
+    const orchestratorMode = resolveMemberWorktreeScope(worktreeMode, 'INHERIT');
     try {
       await this.startMemberSession(
         userId,
-        group.toObject() as never,
+        group as never,
         { _id: orchestrator._id, slug: ORCHESTRATOR_SLUG },
         buildOrchestratorPrompt({
           workgroupName: name,
           goal,
-          initNewWorktree: params.agentConfig.initNewWorktree,
+          worktreeScope: orchestratorMode,
         }),
       );
       await Workgroup.updateOne(
@@ -432,10 +585,11 @@ export class WorkgroupService {
   async create(
     userId: string,
     callerSessionId: string,
-    input: { name: unknown; goal: unknown },
+    input: { name: unknown; goal: unknown; worktreeMode?: unknown },
   ): Promise<{ workgroupId: string; name: string }> {
     const name = requireText(input.name, 'name', WORKGROUP_NAME_MAX_LENGTH);
     const goal = requireText(input.goal, 'goal', STATUS_DESCRIPTION_MAX_LENGTH);
+    const worktreeMode = resolveGroupWorktreeMode({ worktreeMode: input.worktreeMode });
     const snapshot = await this.loadCallerSession(userId, callerSessionId);
 
     return this.createGroupCore(userId, {
@@ -444,11 +598,11 @@ export class WorkgroupService {
       workspaceId: snapshot.workspaceId,
       controllerWorkspaceId: snapshot.controllerWorkspaceId,
       controllerId: snapshot.controllerId,
+      worktreeMode,
       agentConfig: {
         acpServerType: snapshot.acpServerType,
         modeId: snapshot.modeId,
         modelId: snapshot.modelId,
-        initNewWorktree: true,
       },
     });
   }
@@ -464,7 +618,9 @@ export class WorkgroupService {
       controllerWorkspaceId: unknown;
       modeId?: unknown;
       modelId?: unknown;
-      /** 是否每个成员独立 Worktree（缺省 true；仅创建时生效） */
+      /** 组级 Worktree 三态策略（优先；与 initNewWorktree 二选一） */
+      worktreeMode?: unknown;
+      /** 兼容入参：true = PER_MEMBER、false = NONE（缺省按组策略解析） */
       initNewWorktree?: unknown;
     },
   ): Promise<WorkgroupView> {
@@ -472,7 +628,10 @@ export class WorkgroupService {
     const name = requireText(input.name, 'name', WORKGROUP_NAME_MAX_LENGTH);
     const goal = requireText(input.goal, 'goal', STATUS_DESCRIPTION_MAX_LENGTH);
     const acpServerType = requireText(input.acpServerType, 'acpServerType', 64);
-    const initNewWorktree = input.initNewWorktree !== false;
+    const worktreeMode = resolveGroupWorktreeMode({
+      worktreeMode: input.worktreeMode,
+      initNewWorktree: input.initNewWorktree,
+    });
     const controllerId = requireText(input.controllerId, 'controllerId', 64);
     const controllerWorkspaceId = requireText(
       input.controllerWorkspaceId,
@@ -501,11 +660,11 @@ export class WorkgroupService {
       workspaceId,
       controllerWorkspaceId,
       controllerId,
+      worktreeMode,
       agentConfig: {
         acpServerType,
         ...(typeof input.modeId === 'string' ? { modeId: input.modeId } : {}),
         ...(typeof input.modelId === 'string' ? { modelId: input.modelId } : {}),
-        initNewWorktree,
       },
     });
 
@@ -602,8 +761,15 @@ export class WorkgroupService {
       acpServerType?: unknown;
       modeId?: unknown;
       modelId?: unknown;
+      /** 成员级 Worktree 覆盖请求（INHERIT / ISOLATED / WORKSPACE；缺省沿用成员行快照或 INHERIT） */
+      worktreeMode?: unknown;
     },
-  ): Promise<{ slug: string; agentConfig: ResolvedMemberAgentConfig | null }> {
+  ): Promise<{
+    slug: string;
+    agentConfig: ResolvedMemberAgentConfig | null;
+    worktreeMode: WorkgroupMemberWorktreeMode;
+    worktreeScope: WorkgroupWorktreeScope | null;
+  }> {
     const slug = assertSlug(input.slug, 'slug');
     if (slug === ORCHESTRATOR_SLUG) {
       throw new WorkgroupError('INVALID_PARAMS', `slug「${ORCHESTRATOR_SLUG}」为编排者保留标识`);
@@ -627,17 +793,51 @@ export class WorkgroupService {
       throw new WorkgroupError('INVALID_STATE', '工作组已归档，不能创建角色');
     }
 
+    const existing = await WorkgroupMember.findOne({ workgroupId, slug }).lean();
+    if (existing && existing.state !== 'FAILED') {
+      throw new WorkgroupError('SLUG_CONFLICT', `角色 slug「${slug}」已存在`);
+    }
+
+    // 成员级覆盖快照：显式入参优先；FAILED 重试未携带则沿用成员行快照（提案 §5.3）
+    const requestedMode =
+      input.worktreeMode !== undefined && input.worktreeMode !== null
+        ? resolveMemberWorktreeMode(input.worktreeMode)
+        : existing
+          ? resolveMemberWorktreeMode(existing.worktreeMode)
+          : 'INHERIT';
+    const groupMode = deriveGroupWorktreeMode(group);
+    const worktreeScope = resolveMemberWorktreeScope(groupMode, requestedMode);
+
+    // 跨模式重试防孤儿（D5）：已有独立副本时禁止切换到不持有该副本的范围
+    if (
+      existing &&
+      deriveMemberWorktreeScope(existing) === 'MEMBER_ISOLATED' &&
+      existing.worktreePath &&
+      worktreeScope !== 'MEMBER_ISOLATED'
+    ) {
+      throw new WorkgroupError(
+        'INVALID_PARAMS',
+        '该成员已有独立 Worktree，请先销毁该成员的独立 Worktree 后再切换工作目录策略',
+      );
+    }
+
+    // 组共享副本不可用（REMOVED 或缺失）时，GROUP_SHARED 成员创建直接拒绝（D4）
+    if (worktreeScope === 'GROUP_SHARED') {
+      const groupWorktreePath = group.worktreePath ? String(group.worktreePath) : null;
+      if (!groupWorktreePath || group.worktreeCleanupState === 'REMOVED') {
+        throw new WorkgroupError(
+          'INVALID_STATE',
+          '组共享 Worktree 已不可用，请先归档或删除工作组后新建工作组',
+        );
+      }
+    }
+
     // 成员配置快照校验（D-B7：落库前完成，失败不产生半成品成员）
     const agentConfig = await resolveMemberAgentConfig(userId, String(group.controllerId), {
       acpServerType: input.acpServerType,
       modeId: input.modeId,
       modelId: input.modelId,
     });
-
-    const existing = await WorkgroupMember.findOne({ workgroupId, slug }).lean();
-    if (existing && existing.state !== 'FAILED') {
-      throw new WorkgroupError('SLUG_CONFLICT', `角色 slug「${slug}」已存在`);
-    }
 
     let memberId: string;
     if (existing) {
@@ -651,6 +851,7 @@ export class WorkgroupService {
             initialPrompt,
             failReason: null,
             destroyedAt: null,
+            worktreeMode: requestedMode,
             ...(agentConfig ? { agentConfig } : {}),
           },
           ...(agentConfig ? {} : { $unset: { agentConfig: '' } }),
@@ -671,6 +872,7 @@ export class WorkgroupService {
           subject,
           initialPrompt,
           state: 'CREATING',
+          worktreeMode: requestedMode,
           ...(agentConfig ? { agentConfig } : {}),
         });
         memberId = String(member._id);
@@ -686,13 +888,19 @@ export class WorkgroupService {
       await this.startMemberSession(
         userId,
         group as never,
-        { _id: memberId, slug, agentConfig: agentConfig ?? undefined },
+        {
+          _id: memberId,
+          slug,
+          agentConfig: agentConfig ?? undefined,
+          worktreeMode: requestedMode,
+        },
         buildMemberPrompt({
           workgroupName: String(group.name),
           slug,
           subject,
           initialPrompt,
-          initNewWorktree: group.agentConfig.initNewWorktree !== false,
+          worktreeScope,
+          memberWorktreeMode: requestedMode,
         }),
       );
     } catch (err) {
@@ -706,7 +914,7 @@ export class WorkgroupService {
         : new WorkgroupError('WORKGROUP_MEMBER_START_FAILED', `角色会话拉起失败：${reason}`);
     }
 
-    return { slug, agentConfig };
+    return { slug, agentConfig, worktreeMode: requestedMode, worktreeScope };
   }
 
   /** `role_destroy`：CAS 收敛 DESTROYED 并关闭会话（保留只读回看） */
@@ -1459,14 +1667,31 @@ export class WorkgroupService {
       const groupId = String(group._id);
       const groupMessages = messagesByGroup.get(groupId) ?? [];
       const flags = buildHumanUnreadFlags(groupMessages as never, readIds);
-      const agentConfig = group.agentConfig as { initNewWorktree?: boolean } | undefined;
+      const worktreeMode = deriveGroupWorktreeMode(group as {
+        worktreeMode?: unknown;
+        agentConfig?: { initNewWorktree?: boolean | null } | null;
+      });
       return {
         id: groupId,
         name: String(group.name),
         status: group.status as WorkgroupStatus,
         controllerId: String(group.controllerId),
         workspaceId: String(group.workspaceId),
-        initNewWorktree: agentConfig?.initNewWorktree !== false,
+        worktreeMode,
+        initNewWorktree: mirrorInitNewWorktree(worktreeMode),
+        worktreePath: group.worktreePath ? String(group.worktreePath) : null,
+        worktreeBranch: group.worktreeBranch ? String(group.worktreeBranch) : null,
+        worktreeCleanupState:
+          group.worktreeCleanupState === 'PENDING' ||
+          group.worktreeCleanupState === 'FAILED' ||
+          group.worktreeCleanupState === 'REMOVED'
+            ? group.worktreeCleanupState
+            : 'NONE',
+        worktreeCleanupError: group.worktreeCleanupError
+          ? String(group.worktreeCleanupError)
+          : null,
+        worktreeCleanupAttemptedAt: iso(group.worktreeCleanupAttemptedAt),
+        worktreeRemovedAt: iso(group.worktreeRemovedAt),
         createdAt: iso(group.createdAt) ?? '',
         unreadForHuman: flags.count,
         members: (membersByGroup.get(groupId) ?? []).map((member) =>
@@ -1616,6 +1841,7 @@ async function handleMemberSessionResumed(sessionId: string): Promise<void> {
   // 与 member-status-sync 共用成员级锁：锁内重读 Session 状态，保证
   // 「ended 先到 → 读到终态跳过」/「连接先到 → ACTIVE 后由 ended 回写 FAILED」二选一，
   // 不会出现成员 ACTIVE + 会话 ended。
+  let recoveredWorktreeScope: WorkgroupWorktreeScope | null = null;
   const resumed = await workgroupMemberStateMutex.runExclusive(String(memberId), async () => {
     // controller-api 先写 Session 状态再 publish，锁内重读可判别连接事件是否已过期
     const fresh = await Session.findById(sessionId).select('status').lean();
@@ -1655,7 +1881,7 @@ async function handleMemberSessionResumed(sessionId: string): Promise<void> {
       sessionId: sessionObjectId,
       state: 'FAILED',
     })
-      .select('_id')
+      .select('_id worktreeScope worktreeBranch worktreePath')
       .lean();
     if (!member) {
       logger.debug(
@@ -1669,6 +1895,8 @@ async function handleMemberSessionResumed(sessionId: string): Promise<void> {
       );
       return false;
     }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- lean record 形态由派生函数收敛
+    recoveredWorktreeScope = deriveMemberWorktreeScope(member as any);
 
     const updated = await WorkgroupMember.findOneAndUpdate(
       {
@@ -1710,7 +1938,7 @@ async function handleMemberSessionResumed(sessionId: string): Promise<void> {
     await sessionService.addMessage(sessionId, {
       direction: 'input',
       type: 'text',
-      content: buildRecoveryPrompt(),
+      content: buildRecoveryPrompt(recoveredWorktreeScope),
     });
   } catch (err) {
     logger.warn(

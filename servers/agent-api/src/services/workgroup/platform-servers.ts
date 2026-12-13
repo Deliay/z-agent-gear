@@ -40,12 +40,18 @@ export const WORKGROUP_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
   {
     name: 'workgroup_create',
     description:
-      '创建一个工作组（Workgroup）并拉起默认编排者 @orchestrator 会话；name 为工作组名称，goal 为工作组目标（写入编排者初始提示词）。',
+      '创建一个工作组（Workgroup）并拉起默认编排者 @orchestrator 会话；name 为工作组名称，goal 为工作组目标（写入编排者初始提示词）；可选 worktree_mode 指定组级 Worktree 策略。',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: '工作组名称（trim 后 1~64 字符）' },
         goal: { type: 'string', description: '工作组目标（编排者据此拆解任务与创建角色）' },
+        worktree_mode: {
+          type: 'string',
+          enum: ['NONE', 'GROUP_SHARED', 'PER_MEMBER'],
+          description:
+            '组级 Worktree 策略：NONE 不建 / GROUP_SHARED 组共享一份 / PER_MEMBER 每成员独立（缺省 PER_MEMBER）',
+        },
       },
       required: ['name', 'goal'],
     },
@@ -115,7 +121,7 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
   {
     name: 'role_create',
     description:
-      '创建角色并拉起其会话；slug 为工作组内唯一角色标识，initial_prompt 为首个任务。可选成员级 harness 配置：acp_server_type / mode_id / model_id 三项需一并指定或全部不指定（mode_id/model_id 传空串 = 沿用该 harness 默认）。',
+      '创建角色并拉起其会话；slug 为工作组内唯一角色标识，initial_prompt 为首个任务。可选成员级 harness 配置：acp_server_type / mode_id / model_id 三项需一并指定或全部不指定（mode_id/model_id 传空串 = 沿用该 harness 默认）。可选 worktree_mode 指定成员工作目录策略。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -133,6 +139,12 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
         model_id: {
           type: 'string',
           description: '成员级模型覆盖；空串 = 沿用该 harness 默认模型（不覆盖）',
+        },
+        worktree_mode: {
+          type: 'string',
+          enum: ['INHERIT', 'ISOLATED', 'WORKSPACE'],
+          description:
+            '成员级工作目录覆盖：INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区（缺省 INHERIT）',
         },
       },
       required: ['slug', 'subject', 'initial_prompt'],

@@ -27,14 +27,20 @@ vi.mock('../../services/workgroup/service.js', async (importOriginal) => {
 
 vi.mock('../../services/workgroup/worktree-cleanup.js', () => ({
   listWorkgroupWorktrees: vi.fn(),
+  getSharedWorktree: vi.fn(),
   destroyMemberWorktree: vi.fn(),
   destroyGroupWorktrees: vi.fn(),
+  destroySharedWorktree: vi.fn(),
 }));
 
 const { WorkgroupError, workgroupService } = await import('../../services/workgroup/service.js');
-const { listWorkgroupWorktrees, destroyMemberWorktree, destroyGroupWorktrees } = await import(
-  '../../services/workgroup/worktree-cleanup.js'
-);
+const {
+  listWorkgroupWorktrees,
+  getSharedWorktree,
+  destroyMemberWorktree,
+  destroyGroupWorktrees,
+  destroySharedWorktree,
+} = await import('../../services/workgroup/worktree-cleanup.js');
 const { workgroupResolvers, wantsMemberRuntime } = await import('./workgroup.js');
 const { typeDefs } = await import('../schemas/index.js');
 const { resolvers } = await import('./index.js');
@@ -109,6 +115,36 @@ describe('workgroup resolvers（Phase 3）', () => {
       controllerWorkspaceId: 'w',
       modeId: undefined,
       modelId: 'm',
+      worktreeMode: undefined,
+      initNewWorktree: undefined,
+    });
+  });
+
+  it('createWorkgroup 透传 worktreeMode（initNewWorktree 保持可空，D1）', async () => {
+    vi.mocked(workgroupService.createByUser).mockResolvedValue({ id: 'wg-1' } as never);
+    await workgroupResolvers.Mutation.createWorkgroup(
+      {},
+      {
+        input: {
+          name: 'n',
+          goal: 'g',
+          controllerId: 'c',
+          acpServerType: 'opencode',
+          controllerWorkspaceId: 'w',
+          worktreeMode: 'GROUP_SHARED',
+          initNewWorktree: null,
+        },
+      },
+      context,
+    );
+    expect(workgroupService.createByUser).toHaveBeenLastCalledWith('user-1', {
+      name: 'n',
+      goal: 'g',
+      controllerId: 'c',
+      acpServerType: 'opencode',
+      controllerWorkspaceId: 'w',
+      worktreeMode: 'GROUP_SHARED',
+      initNewWorktree: undefined,
     });
   });
 
@@ -319,11 +355,16 @@ describe('workgroup resolvers（Phase 3）', () => {
 
   it('workgroupWorktrees / destroyWorkgroupWorktree(s) 委托清理模块', async () => {
     vi.mocked(listWorkgroupWorktrees).mockResolvedValue([] as never);
+    vi.mocked(getSharedWorktree).mockResolvedValue(null as never);
     vi.mocked(destroyMemberWorktree).mockResolvedValue({ destroyed: 1 } as never);
     vi.mocked(destroyGroupWorktrees).mockResolvedValue({ destroyed: 2 } as never);
+    vi.mocked(destroySharedWorktree).mockResolvedValue({ success: true } as never);
 
     await workgroupResolvers.Query.workgroupWorktrees({}, { id: 'wg-1' }, context);
     expect(listWorkgroupWorktrees).toHaveBeenCalledWith('user-1', 'wg-1');
+
+    await workgroupResolvers.Query.workgroupSharedWorktree({}, { id: 'wg-1' }, context);
+    expect(getSharedWorktree).toHaveBeenCalledWith('user-1', 'wg-1');
 
     await workgroupResolvers.Mutation.destroyWorkgroupWorktree(
       {},
@@ -334,6 +375,9 @@ describe('workgroup resolvers（Phase 3）', () => {
 
     await workgroupResolvers.Mutation.destroyWorkgroupWorktrees({}, { id: 'wg-1' }, context);
     expect(destroyGroupWorktrees).toHaveBeenCalledWith('user-1', 'wg-1');
+
+    await workgroupResolvers.Mutation.destroyWorkgroupSharedWorktree({}, { id: 'wg-1' }, context);
+    expect(destroySharedWorktree).toHaveBeenCalledWith('user-1', 'wg-1');
   });
 
   it('越界文案逐字透传（worktree path is not managed by this workspace）', async () => {
