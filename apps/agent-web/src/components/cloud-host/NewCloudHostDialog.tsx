@@ -263,7 +263,7 @@ export default function NewCloudHostDialog({
     [workloads],
   )
 
-  // 新服务端固定返回 harnessOptions（含自定义与可见性过滤）；旧后端不支持该字段。
+  // 新契约固定返回 harnessOptions（含自定义与可见性过滤）；缺失时按空列表渲染。
   const harnessOptions = useMemo<CloudHostHarnessOptionData[]>(
     () => capabilities.harnessOptions ?? [],
     [capabilities.harnessOptions],

@@ -54,8 +54,8 @@ describe('WorkloadFormDialog（browser）', () => {
     expect(isSaveDisabled()).toBe(true)
 
     await page.getByLabelText('名称', { exact: true }).fill('My Agent')
-    await page.getByLabelText('初始化脚本').fill('echo init')
-    await page.getByLabelText('Harness 标识').fill('my_agent')
+    await page.getByLabelText('初始化脚本', { exact: true }).fill(LONG_UNBROKEN.repeat(5))
+    await page.getByLabelText('Harness 标识').fill('a'.repeat(32))
     await page.getByLabelText('显示名称').fill(LONG_UNBROKEN)
     await page.getByLabelText('ACP 启动命令').fill(`my-agent ${LONG_UNBROKEN}`)
     await page.getByLabelText('ACP 参数（每行一个）').fill(`--acp\n${LONG_UNBROKEN}`)
