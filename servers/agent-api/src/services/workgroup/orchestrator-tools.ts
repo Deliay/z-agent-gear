@@ -52,11 +52,14 @@ export async function callWorkgroupOrchestratorTool(
         acpServerType: args.acp_server_type,
         modeId: args.mode_id,
         modelId: args.model_id,
+        worktreeMode: args.worktree_mode,
       });
-      // 契约 §3.2.3：成员视图新增回显 agent_config（三项快照或 null），MCP wire 为 snake_case
+      // 契约 §3.2.3：成员视图回显 agent_config（三项快照或 null）与生效范围，MCP wire 为 snake_case
       return {
         slug: created.slug,
         agent_config: created.agentConfig ?? null,
+        worktree_mode: created.worktreeMode,
+        worktree_scope: created.worktreeScope ?? null,
       };
     }
     case 'role_destroy': {
