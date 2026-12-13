@@ -20,6 +20,7 @@ vi.mock('../../services/cloud-workload.js', async (importOriginal) => {
       create: vi.fn(),
       update: vi.fn(),
       delete: vi.fn(),
+      get: vi.fn(),
       listByContainerLogs: vi.fn(),
       getByIds: vi.fn(),
     },
@@ -211,6 +212,20 @@ describe('cloudWorkloadResolvers', () => {
     it('adminDeleteCloudWorkload delegates to the service', async () => {
       (cloudWorkloadService.delete as any).mockResolvedValue(true);
       await expect(Mutation.adminDeleteCloudWorkload({}, { id: 'w1' }, good)).resolves.toBe(true);
+    });
+
+    it('adminDeleteCloudWorkload surfaces preset protection as GraphQLError', async () => {
+      (cloudWorkloadService.get as any).mockResolvedValue({
+        id: 'w1',
+        workloadKind: 'HARNESS',
+        harnessKey: 'kimi_code',
+      });
+      (cloudWorkloadService.delete as any).mockRejectedValue(
+        new Error('preset workload cannot be deleted'),
+      );
+      await expect(Mutation.adminDeleteCloudWorkload({}, { id: 'w1' }, good)).rejects.toThrow(
+        'preset workload cannot be deleted',
+      );
     });
   });
 

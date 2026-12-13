@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import { useCloudHostProvisioning } from './useCloudHostProvisioning'
-import type { HarnessType } from '../graphql/types'
 
 const mockCreateCloudHost = vi.fn()
 const mockSetupGithubProject = vi.fn()
@@ -31,7 +30,7 @@ describe('useCloudHostProvisioning', () => {
           name: '云电脑 A',
           controllerId: 'ctrl-cloud',
           status: 'STARTING',
-          harnessTypes: ['OPENCODE'],
+          harnessKeys: ['opencode'],
           defaultSessionId: null,
           activeSessionCount: 0,
           failureReason: null,
@@ -50,7 +49,7 @@ describe('useCloudHostProvisioning', () => {
     await act(async () => {
       await result.current.start({
         name: '云电脑 A',
-        harnessTypes: ['OPENCODE'],
+        harnessKeys: ['opencode'],
         specId,
         project,
         workloadIds: ['wl-docker'],
@@ -61,7 +60,7 @@ describe('useCloudHostProvisioning', () => {
       variables: {
         input: {
           name: '云电脑 A',
-          harnessTypes: ['OPENCODE'],
+          harnessKeys: ['opencode'],
           specId,
           workloadIds: ['wl-docker'],
           createDefaultSession: false,
@@ -78,7 +77,7 @@ describe('useCloudHostProvisioning', () => {
     await act(async () => {
       await result.current.start({
         name: '云电脑 A',
-        harnessTypes: ['OPENCODE'],
+        harnessKeys: ['opencode'],
         specId,
         project,
         githubAccountId: 'acc-1',
@@ -93,13 +92,13 @@ describe('useCloudHostProvisioning', () => {
   it('单 Harness 时 setup 传 createSession=true 并记录 operationId', async () => {
     const { result } = renderHook(() => useCloudHostProvisioning())
     await act(async () => {
-      await result.current.start({ name: '云电脑 A', harnessTypes: ['OPENCODE'], specId, project })
+      await result.current.start({ name: '云电脑 A', harnessKeys: ['opencode'], specId, project })
     })
 
     await act(async () => {
       await result.current.beginProjectSetup({
         controllerId: 'ctrl-cloud',
-        harnessTypes: ['OPENCODE'],
+        harnessKeys: ['opencode'],
         project,
       })
     })
@@ -124,7 +123,7 @@ describe('useCloudHostProvisioning', () => {
     await act(async () => {
       await result.current.beginProjectSetup({
         controllerId: 'ctrl-cloud',
-        harnessTypes: ['OPENCODE', 'CLAUDE_CODE'] as unknown as HarnessType[],
+        harnessKeys: ['opencode', 'claude_code'],
         project,
       })
     })
@@ -137,7 +136,7 @@ describe('useCloudHostProvisioning', () => {
   it('reset 清空编排状态', async () => {
     const { result } = renderHook(() => useCloudHostProvisioning())
     await act(async () => {
-      await result.current.start({ name: '云电脑 A', harnessTypes: ['OPENCODE'], specId, project })
+      await result.current.start({ name: '云电脑 A', harnessKeys: ['opencode'], specId, project })
     })
 
     act(() => result.current.reset())

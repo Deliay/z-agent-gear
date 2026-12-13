@@ -6,6 +6,18 @@ export const cloudHostTypeDefs = `#graphql
     DEEPSEEK_HARNESS
   }
 
+  enum HarnessConfigSource {
+    BUILTIN
+    CUSTOM
+  }
+
+  type CloudHostHarnessOption {
+    harnessKey: String!
+    displayName: String!
+    source: HarnessConfigSource!
+    available: Boolean!
+  }
+
   # 工作负载分类：standard = 运行环境/工具，harness = 云电脑 harness
   enum CloudWorkloadKind {
     STANDARD
@@ -70,7 +82,8 @@ export const cloudHostTypeDefs = `#graphql
     name: String!
     controllerId: ID!
     status: CloudHostStatus!
-    harnessTypes: [HarnessType!]!
+    harnessTypes: [HarnessType!]! @deprecated(reason: "use harnessKeys")
+    harnessKeys: [String!]!
     defaultSessionId: ID
     activeSessionCount: Int!
     containerId: String
@@ -129,6 +142,7 @@ export const cloudHostTypeDefs = `#graphql
   type CloudHostWorkloadItem {
     workloadId: ID!
     name: String!
+    displayName: String!
     workloadKind: CloudWorkloadKind!
     paramSchema: JSON!
     dependsOnWorkloadIds: [ID!]!
@@ -136,6 +150,7 @@ export const cloudHostTypeDefs = `#graphql
     installed: Boolean!
     installedAt: String
     source: String
+    harnessKey: String
   }
 
   type CloudHostSetupStep {
@@ -171,7 +186,8 @@ export const cloudHostTypeDefs = `#graphql
 
   type CloudHostCapabilities {
     enabled: Boolean!
-    supportedHarnesses: [HarnessType!]!
+    supportedHarnesses: [String!]! @deprecated(reason: "use harnessOptions")
+    harnessOptions: [CloudHostHarnessOption!]!
   }
 
   # 控制器 GitHub Issues 联动配置（每控制器多条；名称沿用历史 CloudHost 前缀）
@@ -202,7 +218,8 @@ export const cloudHostTypeDefs = `#graphql
 
   input CreateCloudHostInput {
     name: String!
-    harnessTypes: [HarnessType!]!
+    harnessKeys: [String!]
+    harnessTypes: [HarnessType!] @deprecated(reason: "use harnessKeys")
     # 可选：创建时附加预装的 standard 负载（去重后 ≤5；依赖由服务端后序展开）
     workloadIds: [ID!]
     # false 时 ready 不自动建默认会话（由 setup 的 session 步骤建项目会话）

@@ -4,6 +4,11 @@ const h = vi.hoisted(() => ({
   model: {
     find: vi.fn(),
     findOneAndUpdate: vi.fn(),
+    deleteOne: vi.fn(),
+  },
+  workload: {
+    find: vi.fn(),
+    findOne: vi.fn(),
   },
 }));
 
@@ -12,13 +17,18 @@ vi.mock('../models/harness-config.js', async (importOriginal) => {
   return { ...actual, HarnessConfig: h.model };
 });
 
+vi.mock('../models/cloud-workload.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../models/cloud-workload.js')>();
+  return { ...actual, CloudWorkload: h.workload };
+});
+
 import {
   DEFAULT_COMPACT_COMMAND,
   UNSET_UPDATED_AT,
   HarnessConfigService,
   validateCompactCommand,
 } from './harness-config.js';
-import { HARNESS_CONFIG_TYPES } from '../models/harness-config.js';
+import { BUILTIN_HARNESS_KEYS } from '../models/harness-config.js';
 
 const service = new HarnessConfigService();
 
@@ -29,9 +39,22 @@ function leanOne(value: unknown) {
   return { lean: async () => value };
 }
 
+function workload(key: string, overrides: Record<string, unknown> = {}) {
+  return {
+    _id: `id-${key}`,
+    harnessKey: key,
+    name: key,
+    displayName: key,
+    isPreset: (BUILTIN_HARNESS_KEYS as readonly string[]).includes(key),
+    ...overrides,
+  };
+}
+
 describe('harness-config 服务（T-HCA）', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    h.workload.find.mockReturnValue(leanList([]));
+    h.workload.findOne.mockReturnValue(leanOne(null));
   });
 
   describe('T-HCA1: upsert 校验矩阵', () => {
@@ -57,69 +80,83 @@ describe('harness-config 服务（T-HCA）', () => {
       expect(validateCompactCommand(`  ${atLimit}  `)).toBe(atLimit);
     });
 
-    it('合法值 upsert 成功：trim 后落库、returnDocument=after、返回视图', async () => {
+    it('合法值 upsert 成功：按 harnessKey 落库并返回视图', async () => {
+      h.workload.findOne.mockReturnValue(leanOne(workload('opencode')));
       h.model.findOneAndUpdate.mockReturnValue(
         leanOne({
-          harnessType: 'OPENCODE',
+          harnessKey: 'opencode',
           compactCommand: '/trimmed',
           updatedAt: new Date('2026-01-02T03:04:05.000Z'),
         }),
       );
 
-      const view = await service.upsertConfig('OPENCODE', '  /trimmed  ');
+      const view = await service.upsertConfig('opencode', '  /trimmed  ');
 
       expect(h.model.findOneAndUpdate).toHaveBeenCalledWith(
-        { harnessType: 'OPENCODE' },
-        { $set: { compactCommand: '/trimmed' } },
+        { harnessKey: 'opencode' },
+        {
+          $set: {
+            harnessKey: 'opencode',
+            compactCommand: '/trimmed',
+            harnessType: 'OPENCODE',
+          },
+        },
         { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       expect(view).toEqual({
-        harnessType: 'OPENCODE',
+        harnessKey: 'opencode',
+        displayName: 'opencode',
+        source: 'BUILTIN',
         compactCommand: '/trimmed',
         updatedAt: '2026-01-02T03:04:05.000Z',
       });
     });
 
     it('非法 compactCommand 在落库前被拒绝（不写库）', async () => {
-      await expect(service.upsertConfig('KIMI_CODE', 'no-slash')).rejects.toThrow(
+      await expect(service.upsertConfig('kimi_code', 'no-slash')).rejects.toThrow(
         /^invalid compact command$/,
       );
       expect(h.model.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
-    it('非法 harnessType → invalid harness type（不写库）', async () => {
+    it('非法 key → invalid harness key（不写库）', async () => {
       await expect(service.upsertConfig('CLAUDE_CODE' as never, '/compact')).rejects.toThrow(
-        /^invalid harness type$/,
+        /^invalid harness key$/,
+      );
+      await expect(service.upsertConfig('not-exist', '/compact')).rejects.toThrow(
+        /^invalid harness key$/,
       );
       expect(h.model.findOneAndUpdate).not.toHaveBeenCalled();
     });
   });
 
-  describe('T-HCA2: listConfigs 恒返回三 Harness', () => {
-    it('空库：三种 Harness 全量返回并归一为默认 /compact（updatedAt 稳定占位）', async () => {
+  describe('T-HCA2: listConfigs 返回内置 + 自定义全集', () => {
+    it('空库：内置三项全量返回并归一为默认 /compact（updatedAt 稳定占位）', async () => {
       h.model.find.mockReturnValue(leanList([]));
 
       const list = await service.listConfigs();
 
-      expect(h.model.find).toHaveBeenCalledTimes(1);
       expect(h.model.find).toHaveBeenCalledWith({});
-      expect(list.map((item) => item.harnessType)).toEqual([...HARNESS_CONFIG_TYPES]);
-      expect(list).toHaveLength(3);
+      expect(list.map((item) => item.harnessKey)).toEqual([...BUILTIN_HARNESS_KEYS]);
+      expect(list).toHaveLength(BUILTIN_HARNESS_KEYS.length);
       for (const item of list) {
-        expect(item).toEqual({
-          harnessType: item.harnessType,
+        expect(item).toMatchObject({
           compactCommand: DEFAULT_COMPACT_COMMAND,
+          source: 'BUILTIN',
           updatedAt: UNSET_UPDATED_AT,
         });
       }
       expect(UNSET_UPDATED_AT).toBe(new Date(0).toISOString());
     });
 
-    it('部分落库：已配置返回库内值，其余以默认值补齐（顺序固定）', async () => {
+    it('部分落库 + 自定义：库内值优先，其余以默认值补齐', async () => {
+      h.workload.find.mockReturnValue(
+        leanList([workload('kimi_code'), workload('my_agent', { isPreset: false })]),
+      );
       h.model.find.mockReturnValue(
         leanList([
           {
-            harnessType: 'KIMI_CODE',
+            harnessKey: 'kimi_code',
             compactCommand: '/kimi-compact',
             updatedAt: new Date('2026-02-03T04:05:06.000Z'),
           },
@@ -127,21 +164,24 @@ describe('harness-config 服务（T-HCA）', () => {
       );
 
       const list = await service.listConfigs();
-      const byType = new Map(list.map((item) => [item.harnessType, item]));
+      const byKey = new Map(list.map((item) => [item.harnessKey, item]));
 
-      expect(list.map((item) => item.harnessType)).toEqual([...HARNESS_CONFIG_TYPES]);
-      expect(byType.get('KIMI_CODE')).toEqual({
-        harnessType: 'KIMI_CODE',
+      expect(list.map((item) => item.harnessKey)).toEqual([
+        ...BUILTIN_HARNESS_KEYS,
+        'my_agent',
+      ]);
+      expect(byKey.get('kimi_code')).toEqual({
+        harnessKey: 'kimi_code',
+        displayName: 'kimi_code',
+        source: 'BUILTIN',
         compactCommand: '/kimi-compact',
         updatedAt: '2026-02-03T04:05:06.000Z',
       });
-      expect(byType.get('OPENCODE')).toEqual({
-        harnessType: 'OPENCODE',
+      expect(byKey.get('my_agent')).toMatchObject({
+        source: 'CUSTOM',
         compactCommand: DEFAULT_COMPACT_COMMAND,
-        updatedAt: UNSET_UPDATED_AT,
       });
-      expect(byType.get('DEEPSEEK_HARNESS')).toEqual({
-        harnessType: 'DEEPSEEK_HARNESS',
+      expect(byKey.get('opencode')).toMatchObject({
         compactCommand: DEFAULT_COMPACT_COMMAND,
         updatedAt: UNSET_UPDATED_AT,
       });

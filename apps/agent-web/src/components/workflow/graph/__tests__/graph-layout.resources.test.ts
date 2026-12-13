@@ -25,6 +25,7 @@ function node(overrides: Partial<WorkflowNodeData> & { id: string; name: string 
     nextRetryAt: null,
     rejectInfo: null,
     failInfo: null,
+    tokenUsage: null,
     ...overrides,
   }
 }

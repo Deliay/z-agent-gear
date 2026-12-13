@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { parse, type FieldNode, type FragmentDefinitionNode, type OperationDefinitionNode } from 'graphql';
 
 vi.mock('../../services/workflow/template.js', () => ({
   workflowTemplateService: {
@@ -43,8 +44,12 @@ vi.mock('../../services/workflow/instance.js', () => ({
   },
 }));
 
+vi.mock('../../services/workflow/instance-page.js', () => ({
+  listWorkflowInstancePage: vi.fn(),
+}));
+
 vi.mock('../../services/workflow/pr-handler-registry.js', () => ({
-  prHandlerRegistry: { listByInstance: vi.fn() },
+  prHandlerRegistry: { listByInstance: vi.fn(), listByInstances: vi.fn() },
 }));
 
 vi.mock('../../services/session-interaction-service.js', () => ({
@@ -56,12 +61,14 @@ vi.mock('../../services/session-interaction-service.js', () => ({
 vi.mock('../../services/controller.js', () => ({
   controllerService: {
     findById: vi.fn(),
+    findByIds: vi.fn(),
   },
 }));
 
 vi.mock('../../services/controller-workspace.js', () => ({
   controllerWorkspaceService: {
     findById: vi.fn(),
+    findByIdsVisible: vi.fn(),
   },
 }));
 
@@ -69,28 +76,62 @@ vi.mock('../../services/workflow/continuation.js', () => ({
   continueWorkflowInstance: vi.fn(),
 }));
 
-vi.mock('../../models/controller.js', () => ({
-  Controller: {
-    findById: vi.fn(),
-  },
-}));
-
 import { workflowResolvers } from './workflow.js';
-import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { workflowTemplateService } from '../../services/workflow/template.js';
 import { configuredWorkflowService } from '../../services/workflow/configured.js';
 import { repoTemplateService } from '../../services/workflow/repo-templates.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
+import { listWorkflowInstancePage } from '../../services/workflow/instance-page.js';
 import { controllerService } from '../../services/controller.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
-import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
-import { Controller } from '../../models/controller.js';
+import { createWorkflowInstanceLoaders } from '../loaders/workflow-instance-loaders.js';
 import { encodeBlackboardKey } from '../../services/workflow/blackboard.js';
 import { mapInstance } from './workflow.js';
 
 const ctx = { currentUser: { id: 'user-1', username: 'u' } } as never;
 const emptyCtx = { currentUser: null } as never;
+
+/** 解析 GraphQL 查询，构造 workflowInstances 字段的 resolve info（含 fragment 表） */
+function infoFor(selection = 'items { id }') {
+  const ast = parse(`query Q { workflowInstances { ${selection} } }`);
+  const operation = ast.definitions.find(
+    (definition): definition is OperationDefinitionNode => definition.kind === 'OperationDefinition',
+  )!;
+  const field = operation.selectionSet.selections.find(
+    (item): item is FieldNode =>
+      item.kind === 'Field' && item.name.value === 'workflowInstances',
+  )!;
+  const fragments: Record<string, FragmentDefinitionNode> = {};
+  for (const definition of ast.definitions) {
+    if (definition.kind === 'FragmentDefinition') fragments[definition.name.value] = definition;
+  }
+  return { fieldNodes: [field], fragments } as never;
+}
+
+type LoaderStub = { load: ReturnType<typeof vi.fn> };
+
+function makeLoaders(overrides: Partial<Record<
+  'workspace' | 'controller' | 'pullRequestLinks' | 'pendingInteractionSessions' | 'tokenUsage',
+  LoaderStub
+>> = {}) {
+  return {
+    workspace: { load: vi.fn(async () => null) },
+    controller: { load: vi.fn(async () => null) },
+    pullRequestLinks: { load: vi.fn(async () => []) },
+    pendingInteractionSessions: { load: vi.fn(async () => false) },
+    tokenUsage: { load: vi.fn(async () => null) },
+    ...overrides,
+  } as never;
+}
+
+function ctxWithLoaders(
+  overrides: Partial<Record<
+    'workspace' | 'controller' | 'pullRequestLinks' | 'pendingInteractionSessions' | 'tokenUsage',
+    LoaderStub
+  >> = {},
+) {
+  return { currentUser: { id: 'user-1' }, loaders: makeLoaders(overrides) } as never;
+}
 
 function oid(id: string) {
   return { toString: () => id } as import('mongoose').Types.ObjectId;
@@ -431,63 +472,117 @@ describe('workflow resolvers', () => {
       ).rejects.toThrow('Not authenticated');
     });
 
-    it('workflowInstances 按 workspaceId 列出，黑板映射为 entry 数组', async () => {
-      vi.mocked(workflowInstanceService.list).mockResolvedValue([instanceDoc] as never);
+    it('workflowInstances 走游标分页并映射为 items 连接', async () => {
+      const projectedDoc = {
+        ...instanceDoc,
+        // 列表默认投影排除重型字段后由 mapInstance 归一
+        blackboard: undefined,
+        blackboardTrash: undefined,
+        additionalPrompts: undefined,
+      };
+      vi.mocked(listWorkflowInstancePage).mockResolvedValue({
+        docs: [projectedDoc],
+        nextCursor: 'cursor-1',
+        hasNextPage: true,
+      } as never);
 
-      const result = await workflowResolvers.Query.workflowInstances({}, { workspaceId: 'ws-1' }, ctx);
+      const result = await workflowResolvers.Query.workflowInstances(
+        {},
+        { workspaceId: 'ws-1' },
+        ctx,
+        infoFor('items { id name nodes { id status } } nextCursor hasNextPage'),
+      );
 
-      expect(workflowInstanceService.list).toHaveBeenCalledWith('user-1', {
-        workspaceId: 'ws-1',
-        controllerId: undefined,
-        archived: false,
+      expect(listWorkflowInstancePage).toHaveBeenCalledWith(
+        'user-1',
+        {
+          workspaceId: 'ws-1',
+          controllerId: undefined,
+          archived: false,
+          first: 20,
+          after: undefined,
+        },
+        expect.objectContaining({
+          blackboard: 0,
+          blackboardTrash: 0,
+          blackboardUpdatedAt: 0,
+          additionalPrompts: 0,
+          'nodes.prompts': 0,
+        }),
+      );
+      expect(result).toMatchObject({
+        nextCursor: 'cursor-1',
+        hasNextPage: true,
       });
-      const inst = result[0];
+      const inst = result.items[0];
       expect(inst).toMatchObject({ id: 'inst-1', currentNodeNames: ['技术方案'] });
-      expect(inst.blackboard).toEqual([
-        { key: 'n1-产品需求-产物-输入', value: '需求文本', updatedAt: '2026-08-01T00:00:00.000Z' },
-      ]);
-      expect(inst.blackboardTrash[0]).toMatchObject({ key: 'old-key', value: '旧值' });
-      // rejectInfo 空对象归一化为 null
-      expect(inst.nodes[0].rejectInfo).toBeNull();
+      // 投影排除后 mapInstance 归一为空数组（重型字段未读取）
+      expect(inst.blackboard).toEqual([]);
+      expect(inst.blackboardTrash).toEqual([]);
       expect(inst.nodes[0]).toMatchObject({ id: 'n1', status: 'DONE', reworkCount: 0 });
     });
 
-    it('workflowInstances 支持 controllerId / 无参全量与 archived 透传', async () => {
-      vi.mocked(workflowInstanceService.list).mockResolvedValue([] as never);
+    it('workflowInstances 透传 controllerId / archived / first / after', async () => {
+      vi.mocked(listWorkflowInstancePage).mockResolvedValue({
+        docs: [],
+        nextCursor: null,
+        hasNextPage: false,
+      } as never);
 
-      await workflowResolvers.Query.workflowInstances({}, {}, ctx);
-      expect(workflowInstanceService.list).toHaveBeenCalledWith('user-1', {
-        workspaceId: undefined,
-        controllerId: undefined,
-        archived: false,
-      });
+      await workflowResolvers.Query.workflowInstances({}, {}, ctx, infoFor());
+      expect(listWorkflowInstancePage).toHaveBeenCalledWith(
+        'user-1',
+        {
+          workspaceId: undefined,
+          controllerId: undefined,
+          archived: false,
+          first: 20,
+          after: undefined,
+        },
+        expect.any(Object),
+      );
 
-      await workflowResolvers.Query.workflowInstances({}, { controllerId: 'ctrl-1', archived: true }, ctx);
-      expect(workflowInstanceService.list).toHaveBeenCalledWith('user-1', {
-        workspaceId: undefined,
-        controllerId: 'ctrl-1',
-        archived: true,
-      });
+      await workflowResolvers.Query.workflowInstances(
+        {},
+        { controllerId: 'ctrl-1', archived: true, first: 5, after: 'cursor-x' },
+        ctx,
+        infoFor(),
+      );
+      expect(listWorkflowInstancePage).toHaveBeenLastCalledWith(
+        'user-1',
+        {
+          workspaceId: undefined,
+          controllerId: 'ctrl-1',
+          archived: true,
+          first: 5,
+          after: 'cursor-x',
+        },
+        expect.any(Object),
+      );
     });
 
-    it('WorkflowInstance.workspace / controller 惰性解析归属（已删除返回 null）', async () => {
-      vi.mocked(controllerWorkspaceService.findById).mockResolvedValue({ id: 'ws-1', name: 'project' } as never);
-      vi.mocked(controllerService.findById).mockResolvedValue({ id: 'ctrl-1', name: '控制器' } as never);
+    it('WorkflowInstance.workspace / controller 经请求级 Loader 解析（已删除返回 null）', async () => {
+      const workspaceLoad = vi.fn(async () => ({ id: 'ws-1', name: 'project' }));
+      const controllerLoad = vi.fn(async () => ({ id: 'ctrl-1', name: '控制器' }));
+      const loaders = makeLoaders({
+        workspace: { load: workspaceLoad },
+        controller: { load: controllerLoad },
+      });
 
       const workspace = await workflowResolvers.WorkflowInstance.workspace(
         { workspaceId: 'ws-1' },
         {},
-        ctx,
+        { currentUser: { id: 'user-1' }, loaders } as never,
       );
       const controller = await workflowResolvers.WorkflowInstance.controller(
         { controllerId: 'ctrl-1' },
         {},
-        ctx,
+        { currentUser: { id: 'user-1' }, loaders } as never,
       );
       expect(workspace).toMatchObject({ id: 'ws-1' });
       expect(controller).toMatchObject({ id: 'ctrl-1' });
-      expect(controllerWorkspaceService.findById).toHaveBeenCalledWith('ws-1', 'user-1');
-      expect(controllerService.findById).toHaveBeenCalledWith('ctrl-1', 'user-1');
+      expect(workspaceLoad).toHaveBeenCalledWith('ws-1');
+      expect(controllerLoad).toHaveBeenCalledWith('ctrl-1');
 
       // 未认证 / 无归属 id → null，不查库
       await expect(
@@ -727,8 +822,8 @@ describe('workflow PR 联动字段与 mutation', () => {
     expect(empty.additionalPrompts).toEqual([]);
   });
 
-  it('pullRequestLinks 按实例查询并映射节点名', async () => {
-    vi.mocked(prHandlerRegistry.listByInstance).mockResolvedValue([
+  it('pullRequestLinks 经 Loader 批量读取并映射节点名', async () => {
+    const load = vi.fn(async () => [
       {
         _id: 'h1',
         pullRequestId: 'Deliay/z-agent-gear#264',
@@ -740,12 +835,16 @@ describe('workflow PR 联动字段与 mutation', () => {
         lastSyncAt: new Date('2026-10-25T00:00:00Z'),
         lastSyncError: null,
       },
-    ] as never);
+    ]);
     const parent = mapInstance(instanceDoc);
 
-    const links = await workflowResolvers.WorkflowInstance.pullRequestLinks(parent as never, {}, ctx);
+    const links = await workflowResolvers.WorkflowInstance.pullRequestLinks(
+      parent as never,
+      {},
+      ctxWithLoaders({ pullRequestLinks: { load } }),
+    );
 
-    expect(prHandlerRegistry.listByInstance).toHaveBeenCalledWith('inst-1');
+    expect(load).toHaveBeenCalledWith('inst-1');
     expect(links).toEqual([
       {
         pullRequestId: 'Deliay/z-agent-gear#264',
@@ -762,7 +861,7 @@ describe('workflow PR 联动字段与 mutation', () => {
   });
 
   it('pullRequestLinks 未同步时四个同步字段为 null（存量兼容）', async () => {
-    vi.mocked(prHandlerRegistry.listByInstance).mockResolvedValue([
+    const load = vi.fn(async () => [
       {
         _id: 'h2',
         pullRequestId: 'Deliay/z-agent-gear#264',
@@ -774,10 +873,14 @@ describe('workflow PR 联动字段与 mutation', () => {
         lastSyncAt: null,
         lastSyncError: null,
       },
-    ] as never);
+    ]);
     const parent = mapInstance(instanceDoc);
 
-    const links = await workflowResolvers.WorkflowInstance.pullRequestLinks(parent as never, {}, ctx);
+    const links = await workflowResolvers.WorkflowInstance.pullRequestLinks(
+      parent as never,
+      {},
+      ctxWithLoaders({ pullRequestLinks: { load } }),
+    );
 
     expect(links[0]).toMatchObject({
       checkRunUrl: null,
@@ -819,23 +922,31 @@ describe('WorkflowInstance.pendingInteractionSessionIds', () => {
     vi.clearAllMocks();
   });
 
-  it('收集节点 sessionId（去空）并做实例级一次查询', async () => {
-    vi.mocked(sessionInteractionService.findPendingBySessionIds).mockResolvedValue(['sess-2']);
+  it('收集节点 sessionId（去空）并经 Loader 批量判定', async () => {
+    const load = vi.fn(async (sessionId: string) => sessionId === 'sess-2');
 
-    const result = await workflowResolvers.WorkflowInstance.pendingInteractionSessionIds({
-      nodes: [{ sessionId: 'sess-1' }, { sessionId: null }, { sessionId: 'sess-2' }],
-    });
+    const result = await workflowResolvers.WorkflowInstance.pendingInteractionSessionIds(
+      { nodes: [{ sessionId: 'sess-1' }, { sessionId: null }, { sessionId: 'sess-2' }] },
+      {},
+      ctxWithLoaders({ pendingInteractionSessions: { load } }),
+    );
 
     expect(result).toEqual(['sess-2']);
-    expect(sessionInteractionService.findPendingBySessionIds).toHaveBeenCalledWith(['sess-1', 'sess-2']);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenNthCalledWith(1, 'sess-1');
+    expect(load).toHaveBeenNthCalledWith(2, 'sess-2');
   });
 
-  it('无节点会话时空集合短路（服务层返回 []）', async () => {
-    vi.mocked(sessionInteractionService.findPendingBySessionIds).mockResolvedValue([]);
+  it('无节点会话时不触达 Loader', async () => {
+    const load = vi.fn(async () => true);
     await expect(
-      workflowResolvers.WorkflowInstance.pendingInteractionSessionIds({ nodes: [] }),
+      workflowResolvers.WorkflowInstance.pendingInteractionSessionIds(
+        { nodes: [] },
+        {},
+        ctxWithLoaders({ pendingInteractionSessions: { load } }),
+      ),
     ).resolves.toEqual([]);
-    expect(sessionInteractionService.findPendingBySessionIds).toHaveBeenCalledWith([]);
+    expect(load).not.toHaveBeenCalled();
   });
 });
 
@@ -844,35 +955,89 @@ describe('WorkflowInstance.unavailableReason（T-WFCR1）', () => {
     vi.clearAllMocks();
   });
 
-  function mockStatus(status: string | null) {
-    vi.mocked(Controller.findById).mockReturnValue({
-      select: () => ({ lean: () => Promise.resolve(status === null ? null : { status }) }),
-    } as never);
-  }
-
-  it('同一请求内同控制器只查一次（请求级 Promise 缓存）', async () => {
-    mockStatus('offline');
-    const context: Record<string, unknown> = { currentUser: { id: 'user-1' } };
+  it('同一请求内同控制器只查一次（controller Loader 复用）', async () => {
+    vi.mocked(controllerService.findByIds).mockResolvedValue(
+      new Map([['ctrl-1', { id: 'ctrl-1', status: 'offline' }]]) as never,
+    );
+    const loaders = createWorkflowInstanceLoaders({ userId: 'user-1' });
+    const context = { currentUser: { id: 'user-1' }, loaders } as never;
     const parent = { controllerId: 'ctrl-1' };
 
-    const first = await workflowResolvers.WorkflowInstance.unavailableReason(parent, {}, context as never);
-    const second = await workflowResolvers.WorkflowInstance.unavailableReason(parent, {}, context as never);
+    const first = await workflowResolvers.WorkflowInstance.unavailableReason(parent, {}, context);
+    const controller = await workflowResolvers.WorkflowInstance.controller(parent, {}, context);
+    const second = await workflowResolvers.WorkflowInstance.unavailableReason(parent, {}, context);
 
     expect(first).toBe('CONTROLLER_OFFLINE');
+    expect(controller).toMatchObject({ id: 'ctrl-1', status: 'offline' });
     expect(second).toBe('CONTROLLER_OFFLINE');
-    expect(Controller.findById).toHaveBeenCalledTimes(1);
+    expect(controllerService.findByIds).toHaveBeenCalledTimes(1);
+    expect(controllerService.findByIds).toHaveBeenCalledWith(['ctrl-1'], 'user-1');
   });
 
   it('控制器文档缺失 → CONTROLLER_DELETED；online → null', async () => {
-    const context = { currentUser: { id: 'user-1' } } as never;
-    mockStatus(null);
+    vi.mocked(controllerService.findByIds).mockResolvedValue(new Map() as never);
+    const missing = createWorkflowInstanceLoaders({ userId: 'user-1' });
     await expect(
-      workflowResolvers.WorkflowInstance.unavailableReason({ controllerId: 'ctrl-x' }, {}, context),
+      workflowResolvers.WorkflowInstance.unavailableReason(
+        { controllerId: 'ctrl-x' },
+        {},
+        { currentUser: { id: 'user-1' }, loaders: missing } as never,
+      ),
     ).resolves.toBe('CONTROLLER_DELETED');
 
-    mockStatus('online');
+    vi.mocked(controllerService.findByIds).mockResolvedValue(
+      new Map([['ctrl-y', { id: 'ctrl-y', status: 'online' }]]) as never,
+    );
+    const online = createWorkflowInstanceLoaders({ userId: 'user-1' });
     await expect(
-      workflowResolvers.WorkflowInstance.unavailableReason({ controllerId: 'ctrl-y' }, {}, context),
+      workflowResolvers.WorkflowInstance.unavailableReason(
+        { controllerId: 'ctrl-y' },
+        {},
+        { currentUser: { id: 'user-1' }, loaders: online } as never,
+      ),
+    ).resolves.toBeNull();
+  });
+});
+
+describe('WorkflowNode.tokenUsage（T-WCLP-TOKEN-API）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('AI + DONE + sessionId 经 Loader 取值', async () => {
+    const load = vi.fn(async () => 1234);
+    const result = await workflowResolvers.WorkflowNode.tokenUsage(
+      { type: 'AI', status: 'DONE', sessionId: 'sess-1' },
+      {},
+      ctxWithLoaders({ tokenUsage: { load } }),
+    );
+    expect(result).toBe(1234);
+    expect(load).toHaveBeenCalledWith('sess-1');
+  });
+
+  it('非 DONE / 非 AI / 无 sessionId 直接 null 且不触达 Loader', async () => {
+    const load = vi.fn(async () => 1234);
+    const context = ctxWithLoaders({ tokenUsage: { load } });
+    await expect(
+      workflowResolvers.WorkflowNode.tokenUsage({ type: 'AI', status: 'RUNNING', sessionId: 'sess-1' }, {}, context),
+    ).resolves.toBeNull();
+    await expect(
+      workflowResolvers.WorkflowNode.tokenUsage({ type: 'HUMAN', status: 'DONE', sessionId: 'sess-1' }, {}, context),
+    ).resolves.toBeNull();
+    await expect(
+      workflowResolvers.WorkflowNode.tokenUsage({ type: 'AI', status: 'DONE', sessionId: null }, {}, context),
+    ).resolves.toBeNull();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('无用量时 Loader 返回 null（不伪造 0）', async () => {
+    const load = vi.fn(async () => null);
+    await expect(
+      workflowResolvers.WorkflowNode.tokenUsage(
+        { type: 'AI', status: 'DONE', sessionId: 'sess-1' },
+        {},
+        ctxWithLoaders({ tokenUsage: { load } }),
+      ),
     ).resolves.toBeNull();
   });
 });

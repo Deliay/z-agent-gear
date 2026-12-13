@@ -1,4 +1,4 @@
-import { GraphQLError } from 'graphql';
+import { GraphQLError, type GraphQLResolveInfo, type SelectionSetNode } from 'graphql';
 import {
   WorkgroupError,
   workgroupService,
@@ -43,25 +43,89 @@ function requireUser(context: AuthContext): string {
   return context.currentUser.id;
 }
 
+/** WorkgroupMember 运行态字段集合（惰性装配选择集判定，D1） */
+const MEMBER_RUNTIME_FIELDS = new Set([
+  'statusUpdatedAt',
+  'sessionStatus',
+  'lastSessionActivityAt',
+  'idleActionCount',
+  'idleActionAt',
+  'idleStalled',
+]);
+
+function selectionWantsRuntime(
+  selectionSet: SelectionSetNode | undefined,
+  fragments: GraphQLResolveInfo['fragments'],
+  insideMembers: boolean,
+  depth = 0,
+): boolean {
+  if (!selectionSet || depth > 20) return false;
+  for (const selection of selectionSet.selections) {
+    if (selection.kind === 'Field') {
+      if (insideMembers && MEMBER_RUNTIME_FIELDS.has(selection.name.value)) return true;
+      const nextInside = insideMembers || selection.name.value === 'members';
+      if (
+        selection.selectionSet &&
+        selectionWantsRuntime(selection.selectionSet, fragments, nextInside, depth + 1)
+      ) {
+        return true;
+      }
+    } else if (selection.kind === 'InlineFragment') {
+      if (
+        selectionWantsRuntime(selection.selectionSet, fragments, insideMembers, depth + 1)
+      ) {
+        return true;
+      }
+    } else if (selection.kind === 'FragmentSpread') {
+      const fragment = fragments[selection.name.value];
+      if (
+        fragment &&
+        selectionWantsRuntime(fragment.selectionSet, fragments, insideMembers, depth + 1)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 本请求是否请求了成员运行态字段（含 inline fragment 与 fragment spread）。
+ * false → 服务端零额外聚合查询；true → 批量装配固定 2 次查询。
+ */
+export function wantsMemberRuntime(info: GraphQLResolveInfo): boolean {
+  return info.fieldNodes.some((fieldNode) =>
+    selectionWantsRuntime(fieldNode.selectionSet, info.fragments, false),
+  );
+}
+
 export const workgroupResolvers = {
   Query: {
     workgroups: async (
       _parent: unknown,
       args: { archived?: boolean | null },
       context: AuthContext,
+      info: GraphQLResolveInfo,
     ): Promise<WorkgroupView[]> => {
       const userId = requireUser(context);
       return wrap(() =>
-        workgroupService.listViews(userId, args.archived ?? undefined),
+        workgroupService.listViews(userId, args.archived ?? undefined, {
+          withRuntime: wantsMemberRuntime(info),
+        }),
       );
     },
     workgroup: async (
       _parent: unknown,
       args: { id: string },
       context: AuthContext,
+      info: GraphQLResolveInfo,
     ): Promise<WorkgroupView | null> => {
       const userId = requireUser(context);
-      return wrap(() => workgroupService.get(userId, args.id));
+      return wrap(() =>
+        workgroupService.get(userId, args.id, {
+          withRuntime: wantsMemberRuntime(info),
+        }),
+      );
     },
     workgroupMessageBody: async (
       _parent: unknown,
@@ -140,6 +204,16 @@ export const workgroupResolvers = {
           body: args.input.body,
           receivers: args.input.receivers ?? undefined,
         }),
+      );
+    },
+    nudgeWorkgroupMember: async (
+      _parent: unknown,
+      args: { id: string; memberId: string; note?: string | null },
+      context: AuthContext,
+    ): Promise<WorkgroupMessageView> => {
+      const userId = requireUser(context);
+      return wrap(() =>
+        workgroupService.nudgeMember(userId, args.id, args.memberId, args.note ?? undefined),
       );
     },
     archiveWorkgroup: async (

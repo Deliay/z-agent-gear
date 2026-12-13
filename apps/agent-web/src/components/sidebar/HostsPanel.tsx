@@ -178,7 +178,7 @@ export default function HostsPanel({
                             )}
                           {cloudHostRunning &&
                             cloudHost.hasDefaultWorkspace !== false &&
-                            cloudHost.harnessTypes.length === 1 &&
+                            (cloudHost.harnessKeys ?? cloudHost.harnessTypes).length === 1 &&
                             !cloudHost.defaultSessionId && (
                               <span
                                 className="truncate text-xs text-destructive-text"

@@ -35,6 +35,7 @@ function node(
     nextRetryAt: null,
     rejectInfo: null,
     failInfo: null,
+    tokenUsage: null,
     ...overrides,
   }
 }

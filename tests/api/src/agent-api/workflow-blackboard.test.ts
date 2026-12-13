@@ -226,9 +226,13 @@ describe.skipIf(!HAS_MONGO)('Workflow 黑板 updatedAt 投影 API (API-WFUX1~8)'
       const single = await queryInstance(fx.token, fx.instanceId);
 
       const listedData = await gqlData<{
-        workflowInstances: Array<{ id: string; blackboard: BlackboardEntry[]; blackboardTrash: BlackboardEntry[] }>;
+        workflowInstances: {
+          items: Array<{ id: string; blackboard: BlackboardEntry[]; blackboardTrash: BlackboardEntry[] }>;
+          nextCursor: string | null;
+          hasNextPage: boolean;
+        };
       }>(BLACKBOARD_INSTANCES_QUERY, { workspaceId: fx.workspaceId }, fx.token);
-      const listed = listedData.workflowInstances.find((item) => item.id === fx.instanceId);
+      const listed = listedData.workflowInstances.items.find((item) => item.id === fx.instanceId);
       expect(listed, '列表查询应包含该实例').toBeDefined();
 
       const homeData = await gqlData<{

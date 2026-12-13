@@ -14,6 +14,25 @@ vi.mock('./service.js', async (importOriginal) => {
       })),
       destroyMember: vi.fn(async () => ({ ok: true })),
       getGroupControllerId: vi.fn(async () => 'ctrl-1'),
+      getGroupSummary: vi.fn(async () => ({ id: 'wg-1', name: 'Alpha', status: 'ACTIVE' })),
+      listMemberRuntime: vi.fn(async () => [
+        {
+          id: 'm-1',
+          slug: 'dev',
+          kind: 'MEMBER',
+          subject: '开发',
+          state: 'ACTIVE',
+          sessionStatus: 'idling',
+          lastSessionActivityAt: '2026-12-12T08:00:00.000Z',
+          statusSubject: '进行中',
+          statusDescription: '实现 API',
+          statusUpdatedAt: '2026-12-12T07:58:00.000Z',
+          idleActionCount: 1,
+          idleActionAt: '2026-12-12T08:01:20.000Z',
+          idleStalled: false,
+          failReason: null,
+        },
+      ]),
     },
   };
 });
@@ -54,7 +73,7 @@ beforeEach(() => {
 });
 
 describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
-  it('tools/list 声明 role_create / role_destroy / harness_list / harness_options', async () => {
+  it('tools/list 声明 role_create / role_destroy / harness_list / harness_options / members_list', async () => {
     const outcome = await handleWorkgroupOrchestratorToolsMcpRequest(ORCHESTRATOR_CALLER, {
       method: 'tools/list',
     });
@@ -64,6 +83,7 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       'role_destroy',
       'harness_list',
       'harness_options',
+      'members_list',
     ]);
     const roleCreate = tools.find((tool) => tool.name === 'role_create')!;
     const schema = roleCreate.inputSchema as {
@@ -82,6 +102,34 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
     expect(schema.required).toEqual(['slug', 'subject', 'initial_prompt']);
     const harnessOptions = tools.find((tool) => tool.name === 'harness_options')!;
     expect((harnessOptions.inputSchema as { required: string[] }).required).toEqual(['harness']);
+  });
+
+  it('T-WGMCP1~3: members_list 返回 group + 运行态成员（与详情读模型同源、不含消息正文）', async () => {
+    const result = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'members_list', {});
+    expect(workgroupService.listMemberRuntime).toHaveBeenCalledWith('wg-1');
+    expect(result).toEqual({
+      group: { id: 'wg-1', name: 'Alpha', status: 'ACTIVE' },
+      members: [
+        {
+          slug: 'dev',
+          kind: 'MEMBER',
+          subject: '开发',
+          state: 'ACTIVE',
+          sessionStatus: 'idling',
+          lastSessionActivityAt: '2026-12-12T08:00:00.000Z',
+          statusSubject: '进行中',
+          statusDescription: '实现 API',
+          statusUpdatedAt: '2026-12-12T07:58:00.000Z',
+          idleActionCount: 1,
+          idleActionAt: '2026-12-12T08:01:20.000Z',
+          idleStalled: false,
+          failReason: null,
+        },
+      ],
+    });
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('body');
+    expect(serialized).not.toContain('messages');
   });
 
   it('harness_list 仅作用于本工作组控制器', async () => {

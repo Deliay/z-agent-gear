@@ -272,6 +272,27 @@ class PrHandlerRegistry {
       .lean()) as unknown as HandlerDoc[];
   }
 
+  /**
+   * 请求级批量读取实例 PR 登记（列表字段 Loader 单源）：
+   * 单次 `$in` 查询后按 `workflowInstanceId` 分组；无登记的实例返回空数组。
+   * 既有 `listByInstance` 保留，供单实例调用方零回归。
+   */
+  async listByInstances(instanceIds: string[]): Promise<Map<string, HandlerDoc[]>> {
+    const ids = [...new Set(instanceIds.filter(Boolean))];
+    if (ids.length === 0) return new Map();
+    const rows = (await WorkflowPrHandler.find({ workflowInstanceId: { $in: ids } })
+      .sort({ nodeId: 1, createdAt: 1 })
+      .lean()) as unknown as HandlerDoc[];
+    const grouped = new Map<string, HandlerDoc[]>();
+    for (const row of rows) {
+      const key = String(row.workflowInstanceId);
+      const list = grouped.get(key);
+      if (list) list.push(row);
+      else grouped.set(key, [row]);
+    }
+    return grouped;
+  }
+
   /** 注销实例全部登记，返回条数（失败由调用方告警，不回滚主流程） */
   async unregisterByInstance(instanceId: string, reason: PrHandlerUnregisterReason): Promise<number> {
     const result = (await WorkflowPrHandler.deleteMany({

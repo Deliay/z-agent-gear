@@ -1,5 +1,5 @@
 ---
-description: 工作组 Worktree 精细化控制（Issue #760）实现计划——从已评审 PRD/技术提案拆解 contract / backend / frontend / infra / qa 任务：WorktreeMode 三态与兼容镜像、组共享 Worktree 供给（绝对路径 + 提交人透传 + 写库失败回滚）与归档/删除统一清理（ACTIVE 禁止销毁、REMOVED 终态不重建）、成员级 INHERIT/ISOLATED/WORKSPACE 覆盖与防孤儿重试、WorkgroupSharedWorktree/activeSessionCount 读模型、PENDING 2 分钟租约自愈、040 幂等回填迁移、三套提示词与 agent-web 三选一/分类页签/归档计数；含 F1~F32 代码事实核对、D1~D18 计划期裁决、T-WGWTM*/API-WGWTM*/E2E-WGWTM1 测试矩阵与上线单
+description: 工作组 Worktree 精细化控制（Issue #760）实现计划——从已评审 PRD/技术提案拆解 contract / backend / frontend / infra / qa 任务：WorktreeMode 三态与兼容镜像、组共享 Worktree 供给（绝对路径 + 提交人透传 + 写库失败回滚）与归档/删除统一清理（ACTIVE 禁止销毁、REMOVED 终态不重建）、成员级 INHERIT/ISOLATED/WORKSPACE 覆盖与防孤儿重试、WorkgroupSharedWorktree/activeSessionCount 读模型、PENDING 2 分钟租约自愈、043 幂等回填迁移、三套提示词与 agent-web 三选一/分类页签/归档计数；含 F1~F32 代码事实核对、D1~D18 计划期裁决、T-WGWTM*/API-WGWTM*/E2E-WGWTM1 测试矩阵与上线单
 type: Permanent
 ---
 
@@ -29,7 +29,7 @@ type: Permanent
 3. **成员级覆盖（backend + MCP）**：`role_create` 新增 `worktree_mode`（`INHERIT` / `ISOLATED` / `WORKSPACE`），服务端按矩阵解析生效范围并物化 `worktreeScope`，回执回显 `worktree_mode` / `worktree_scope`；跨模式重试防孤儿。
 4. **生命周期与清理（backend + frontend）**：组共享副本只随归档/删除统一清理（ACTIVE 组禁止单独销毁，`REMOVED` 终态不重建）；组优先、先停后删、路径守卫、四态 CAS、2 分钟 `PENDING` 租约自愈；批量结果新增 `shared` 明细且统计含共享项。
 5. **提示词（backend）**：按生效范围输出三套协作约定（组共享 / 成员独立 / 项目工作区目录），成员级覆盖追加覆盖声明；恢复提示词强调按当前工作目录类型继续。
-6. **前端与兼容（agent-web）**：建组三选一、详情右栏头部策略徽标与组级路径、Worktrees 页签两类行与 ACTIVE 禁用、归档/删除弹窗计数排除 `REMOVED`/`PENDING`、成员行卡片工作目录类型；存量数据零迁移成本读取 + 040 幂等回填迁移。
+6. **前端与兼容（agent-web）**：建组三选一、详情右栏头部策略徽标与组级路径、Worktrees 页签两类行与 ACTIVE 禁用、归档/删除弹窗计数排除 `REMOVED`/`PENDING`、成员行卡片工作目录类型；存量数据零迁移成本读取 + 043 幂等回填迁移。
 
 ### 1.2 在范围
 
@@ -58,7 +58,7 @@ type: Permanent
 ```mermaid
 flowchart TD
     P0[Phase 0 契约与纯函数<br/>workgroup.graphql 增量 + 手写 schema<br/>worktree-mode 纯函数 T-WGWTM1~3 先红<br/>agent-web GraphQL 文档 + codegen]
-    P1[Phase 1 数据模型与迁移<br/>Workgroup/Member 字段<br/>040 回填迁移 + T-MIG40 先红]
+    P1[Phase 1 数据模型与迁移<br/>Workgroup/Member 字段<br/>043 回填迁移 + T-MIG43 先红]
     P2[Phase 2 供给能力抽取<br/>worktree-provisioner + session.ts 接入<br/>T-WGWTM4~6 先红]
     P3[Phase 3 建组与成员覆盖<br/>createGroupCore / startMemberSession / createMember<br/>提示词三套 + T-WGWTM7~12 先红]
     P4[Phase 4 清理编排<br/>shared 读模型/销毁 + 批量 + 租约<br/>T-WGWTM13~18 先红]
@@ -135,9 +135,9 @@ flowchart TD
 | `servers/agent-api/src/graphql/schemas/workgroup.test.ts` | 修改 | `COMPARED_DEFINITIONS` 增三个新枚举、`WorkgroupSharedWorktree`、`WorkgroupSharedWorktreeDestroyResult`；`CreateWorkgroupInput` 断言改为 `worktreeMode` 存在且 `initNewWorktree: Boolean` **无默认值**；新增 `workgroupSharedWorktree` / `destroyWorkgroupSharedWorktree` 双写断言。 | TDD §4.1；F22 |
 | `servers/agent-api/src/graphql/resolvers/workgroup.ts` | 修改 | ① `createWorkgroup` 解析并透传 `worktreeMode`（`initNewWorktree` 保持 `null` 语义）；② Query 增 `workgroupSharedWorktree` → `getSharedWorktree`；③ Mutation 增 `destroyWorkgroupSharedWorktree` → `destroySharedWorktree`；④ 既有成员销毁/批量继续透传。 | 提案 §3.1；F23 |
 | `servers/agent-api/src/graphql/resolvers/workgroup.test.ts` | 修改 | 新查询/变更的参数透传、错误文案、`workspace 只读` 拦截；既有 resolver 用例零回归。 | TDD §4.1 |
-| `servers/agent-api/src/migrations/040-workgroup-worktree-modes.ts` | 新增 | 幂等回填：① `workgroups` 中 `worktreeMode` 缺失 → 按 `agentConfig.initNewWorktree === false ? NONE : PER_MEMBER` 回填，并把 `agentConfig.initNewWorktree` 置为镜像；② `workgroupmembers` 中 `worktreeMode` 缺失 → `INHERIT`，`worktreeScope` 缺失（非 HUMAN）→ 按 `worktreeBranch ? MEMBER_ISOLATED : worktreePath ? GROUP_SHARED : null` 回填；③ 只补缺失字段，按缺失过滤，重复执行零变化；失败仅告警不阻塞启动。 | 提案 §4.1；F24 |
-| `servers/agent-api/src/migrations/040-workgroup-worktree-modes.test.ts` | 新增 | T-MIG40：两类存量组合（true/false）、成员三形态（branch/path/none）、HUMAN 跳过、重复执行幂等、失败不抛出。 | TDD §4.1 |
-| `servers/agent-api/src/index.ts` | 修改 | import `migration040WorkgroupWorktreeModes` 并追加到 `runMigrations` 列表（`migration039` 之后）。 | F25 |
+| `servers/agent-api/src/migrations/043-workgroup-worktree-modes.ts` | 新增 | 幂等回填：① `workgroups` 中 `worktreeMode` 缺失 → 按 `agentConfig.initNewWorktree === false ? NONE : PER_MEMBER` 回填，并把 `agentConfig.initNewWorktree` 置为镜像；② `workgroupmembers` 中 `worktreeMode` 缺失 → `INHERIT`，`worktreeScope` 缺失（非 HUMAN）→ 按 `worktreeBranch ? MEMBER_ISOLATED : worktreePath ? GROUP_SHARED : null` 回填；③ 只补缺失字段，按缺失过滤，重复执行零变化；失败仅告警不阻塞启动。 | 提案 §4.1；F24 |
+| `servers/agent-api/src/migrations/043-workgroup-worktree-modes.test.ts` | 新增 | T-MIG43：两类存量组合（true/false）、成员三形态（branch/path/none）、HUMAN 跳过、重复执行幂等、失败不抛出。 | TDD §4.1 |
+| `servers/agent-api/src/index.ts` | 修改 | import `migration043WorkgroupWorktreeModes` 并追加到 `runMigrations` 列表（`migration039` 之后）。 | F25 |
 
 **无需改动但需核对**：
 
@@ -185,7 +185,7 @@ flowchart TD
 
 | 项 | 内容 |
 |---|---|
-| 数据迁移 | 新增 `040-workgroup-worktree-modes`（agent-api 启动自检执行；只补字段、幂等、无索引变更）。 |
+| 数据迁移 | 新增 `043-workgroup-worktree-modes`（agent-api 启动自检执行；只补字段、幂等、无索引变更）。 |
 | 契约/代码生成 | `contracts/workgroup.graphql` 变更 → agent-api 手写 schema 双写 → `apps/agent-web` 再生成 `generated/*.ts`（L1 门禁）。 |
 | 依赖 | 无新增 npm 依赖（纯函数、供给模块复用现有 Redis 命令通道）。 |
 | Aspire / 部署产物 | `aspire/`、`deploy/k8s`、`deploy/images` 零变更；无新端口/新服务。 |
@@ -204,7 +204,7 @@ flowchart TD
 | `servers/agent-api/src/services/workgroup/service.test.ts` | 修改 | T-WGWTM7~12（三态建组/成员覆盖/防孤儿/归档收敛） | 提案 §5.3~§5.4 |
 | `servers/agent-api/src/services/workgroup/worktree-cleanup.test.ts` | 修改 | T-WGWTM13~18（共享/成员清理、租约、批量、计数） | 提案 §5.5 |
 | `servers/agent-api/src/services/workgroup/workgroup-prompts.test.ts` | 修改 | T-WGWTM19（三套提示词与覆盖声明） | 提案 §5.6 |
-| `servers/agent-api/src/migrations/040-workgroup-worktree-modes.test.ts` | 新增 | T-MIG40（回填幂等/派生/跳过 HUMAN） | 提案 §4.1 |
+| `servers/agent-api/src/migrations/043-workgroup-worktree-modes.test.ts` | 新增 | T-MIG43（回填幂等/派生/跳过 HUMAN） | 提案 §4.1 |
 | `servers/agent-api/src/graphql/schemas/workgroup.test.ts`、`graphql/resolvers/workgroup.test.ts` | 修改 | T-WGWTM20~21（双写/resolver 透传） | 提案 §3.1 |
 | `apps/agent-web/src/**/__tests__/*` | 新增/修改 | T-WGWTM-WEB1~8 与 T-WGWTM-WEB-B1（见 §5） | frontend-testing-architecture |
 | `tests/api/src/agent-api/workgroup-worktree-modes.test.ts` | 新增 | API-WGWTM1~29，细则见独立 spec | 提案 §3/§5；F33 |
@@ -225,7 +225,7 @@ flowchart TD
   - 建组/成员（T-WGWTM7~12）：`GROUP_SHARED` 只发一次 `git:worktree:add`、编排者与 `INHERIT` 成员路径等于组路径且分支为空；`NONE` 不发命令；`PER_MEMBER` 沿用旧行为；成员 `ISOLATED/WORKSPACE/INHERIT` 组合；已有独立副本时切换策略被拒。
   - 清理（T-WGWTM13~18）：ACTIVE 单行抛错/批量 skipped；归档后组优先清理；路径越界 `rejected` 且状态不变；离线 FAILED 可重试；`PENDING` 超租约可抢占；批量统计含共享项；`GROUP_SHARED` 成员单行销毁 `INVALID_PARAMS`；`activeSessionCount` 实时统计。
   - 提示词（T-WGWTM19）：三套文案互斥、覆盖声明、恢复提示。
-  - 迁移（T-MIG40）：两类存量组、三类成员、HUMAN 跳过、重复执行零变化。
+  - 迁移（T-MIG43）：两类存量组、三类成员、HUMAN 跳过、重复执行零变化。
   - 契约（T-WGWTM20）：三枚举/新类型/新查询/新 mutation 与手写 schema 逐字段一致；`initNewWorktree` 无默认值。
   - 前端（T-WGWTM-WEB1~8/B1）：标签/计数纯函数、三选一提交、共享行禁用/销毁、归档计数、成员卡类型、窄视口无溢出。
 - **绿（最小实现）**：一次只满足当前测试（例如先让 `GROUP_SHARED` 建组通过，再补 `NONE`；先让 ACTIVE 拒绝通过，再补租约抢占）。
@@ -251,7 +251,7 @@ flowchart TD
 
 ## 5. 测试矩阵
 
-> 命名空间 **WGWTM**（Workgroup Worktree Modes）：`T-WGWTM*` 单测/组件测试、`T-WGWTM-WEB*` 前端、`T-WGWTM-WEB-B*` 真实浏览器、`API-WGWTM*` API 集成、`T-MIG40` 迁移、`E2E-WGWTM1` E2E；全仓检索 `WGWTM` 无冲突。
+> 命名空间 **WGWTM**（Workgroup Worktree Modes）：`T-WGWTM*` 单测/组件测试、`T-WGWTM-WEB*` 前端、`T-WGWTM-WEB-B*` 真实浏览器、`API-WGWTM*` API 集成、`T-MIG43` 迁移、`E2E-WGWTM1` E2E；全仓检索 `WGWTM` 无冲突。
 
 | 层 | 用例 ID | 覆盖行为 | 断言要点 |
 |---|---|---|---|
@@ -276,7 +276,7 @@ flowchart TD
 | unit（agent-api） | T-WGWTM19 | 提示词 | 三套文案互斥；共享组不出现「每个角色有独立 Worktree」；覆盖声明；恢复提示按 scope |
 | unit（agent-api） | T-WGWTM20 | 契约双写 | 三枚举/新类型/新查询/新 mutation；`initNewWorktree` 无默认值；`shared` 可空 |
 | unit（agent-api） | T-WGWTM21 | resolver 透传 | `createWorkgroup` 传 `worktreeMode`；`workgroupSharedWorktree`/`destroyWorkgroupSharedWorktree` 映射；只读工作区拒绝 |
-| unit 迁移 | T-MIG40 | 040 回填 | 组 true→PER_MEMBER/false→NONE + 镜像；成员 branch→MEMBER_ISOLATED/path→GROUP_SHARED/none→null；HUMAN 跳过；重复执行零变化 |
+| unit 迁移 | T-MIG43 | 043 回填 | 组 true→PER_MEMBER/false→NONE + 镜像；成员 branch→MEMBER_ISOLATED/path→GROUP_SHARED/none→null；HUMAN 跳过；重复执行零变化 |
 | 前端 unit | T-WGWTM-WEB1 | 标签/计数纯函数 | 三套标签；计数只含 NONE/FAILED；共享行计入；summary 合并 |
 | 前端 unit | T-WGWTM-WEB2 | CreateWorkgroupDialog | 默认 PER_MEMBER；三选一互斥；提交仅 `worktreeMode`；风险说明；错误保留 |
 | 前端 unit | T-WGWTM-WEB3 | Worktrees 共享行 | 仅 GROUP_SHARED 渲染；活跃会话数；ACTIVE 禁用 + 提示；归档后可销毁 |
@@ -296,11 +296,11 @@ flowchart TD
 
 | 集合.字段 | 归属服务 | 现状 | 本计划口径 | 迁移 |
 |---|---|---|---|---|
-| `workgroups.worktreeMode` | agent-api 唯一写方 | 不存在 | `NONE`/`GROUP_SHARED`/`PER_MEMBER`；新写入必填，存量 null 派生 | 040 回填 |
-| `workgroups.agentConfig.initNewWorktree` | agent-api | 既有 Boolean（默认 true） | 兼容镜像，恒 `worktreeMode === PER_MEMBER` | 040 回填为镜像 |
+| `workgroups.worktreeMode` | agent-api 唯一写方 | 不存在 | `NONE`/`GROUP_SHARED`/`PER_MEMBER`；新写入必填，存量 null 派生 | 043 回填 |
+| `workgroups.agentConfig.initNewWorktree` | agent-api | 既有 Boolean（默认 true） | 兼容镜像，恒 `worktreeMode === PER_MEMBER` | 043 回填为镜像 |
 | `workgroups.worktreePath/worktreeBranch` | agent-api | 不存在 | 仅 `GROUP_SHARED`；清理后保留快照 | 无（新字段） |
 | `workgroups.worktreeCleanupState/Error/AttemptedAt/RemovedAt` | agent-api | 不存在 | 组级四态清理；与成员级同语义 | 无（新字段，默认 NONE） |
-| `workgroupmembers.worktreeMode` | agent-api | 不存在 | `INHERIT`/`ISOLATED`/`WORKSPACE`；默认 `INHERIT`；HUMAN 不适用 | 040 回填 `INHERIT` |
+| `workgroupmembers.worktreeMode` | agent-api | 不存在 | `INHERIT`/`ISOLATED`/`WORKSPACE`；默认 `INHERIT`；HUMAN 不适用 | 043 回填 `INHERIT` |
 | `workgroupmembers.worktreeScope` | agent-api | 不存在 | `GROUP_SHARED`/`MEMBER_ISOLATED`/null；启动会话时冻结 | 040 按派生回填 |
 | `workgroupmembers.worktreePath/worktreeBranch` | agent-api | 既有 | `GROUP_SHARED` 时 path=组路径、branch=null；`MEMBER_ISOLATED` 时两者均有；不持副本时 null | 无（语义扩展） |
 | `workgroupmembers.worktreeCleanup*` | agent-api | 既有 | 候选口径收敛为 `MEMBER_ISOLATED && path` | 无（语义收敛） |
@@ -308,7 +308,7 @@ flowchart TD
 **执行顺序**：
 
 1. Phase 0：改契约与手写 schema → `pnpm --dir apps/agent-web run graphql:codegen`（生成物同提交）→ `graphql:check` + `tsc -b`。
-2. Phase 1：模型字段 → 040 迁移 + 单测 → `index.ts` 注册。迁移在 agent-api 启动时自动执行；**必须先于新代码读取派生字段上线**（同一次发布内完成）。
+2. Phase 1：模型字段 → 043 迁移 + 单测 → `index.ts` 注册。迁移在 agent-api 启动时自动执行；**必须先于新代码读取派生字段上线**（同一次发布内完成）。
 3. Phase 2/3/4/5：供给、编排、清理、GraphQL/MCP 依次落地（无额外迁移）。
 4. Phase 6：前端 codegen 后实现页面（无迁移）。
 5. Phase 7：API 集成/E2E；领域模型 6 条口径核对；无回写则在 PR 描述标注「已核对，无回写」。
@@ -333,7 +333,7 @@ flowchart TD
    - `pnpm --dir servers/agent-api run build`
    - `tests/api` 串行全量通过（含新增 `workgroup-worktree-modes.test.ts`）
 2. **发版顺序**（向后兼容，逐个发布）：
-   1. **agent-api**：模型字段 + 040 迁移 + 供给/编排/清理/GraphQL/MCP。旧前端只读 `initNewWorktree`，由兼容镜像保持旧行为；旧前端不会发送 `worktreeMode`，因此不会创建 `GROUP_SHARED` 组。
+   1. **agent-api**：模型字段 + 043 迁移 + 供给/编排/清理/GraphQL/MCP。旧前端只读 `initNewWorktree`，由兼容镜像保持旧行为；旧前端不会发送 `worktreeMode`，因此不会创建 `GROUP_SHARED` 组。
    2. **agent-web**：三选一与分类页签。依赖同版本 agent-api 返回 `worktreeMode` 与 `workgroupSharedWorktree`；前端后发。
 3. **无灰度开关**：策略为创建时冻结，无运行期开关；如前端异常按 §7.2 回退。
 4. **验证冒烟**（真实环境）：
@@ -452,7 +452,7 @@ flowchart TD
 ### Phase 1 data
 
 - [ ] 模型字段与提案 §4.1 一致；无新增索引。
-- [ ] 040 迁移幂等、只补缺失、失败不阻塞；`T-MIG40` 全绿。
+- [ ] 043 迁移幂等、只补缺失、失败不阻塞；`T-MIG43` 全绿。
 - [ ] 存量两类组/三类成员读取派生与升级前一致。
 
 ### Phase 2 provisioning

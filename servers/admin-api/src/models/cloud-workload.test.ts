@@ -69,7 +69,7 @@ describe('CloudWorkload 存量兼容（workloadKind/harnessType）', () => {
     expect(harness).toMatchObject({ workloadKind: 'harness', harnessType: 'opencode', isPreset: true });
   });
 
-  it('拒绝非法 workloadKind/harnessType', async () => {
+  it('接受自定义 harnessKey（去枚举）并拒绝非法 workloadKind', async () => {
     await expect(
       CloudWorkload.create({
         name: 'bad-kind',
@@ -77,13 +77,13 @@ describe('CloudWorkload 存量兼容（workloadKind/harnessType）', () => {
         workloadKind: 'other',
       }),
     ).rejects.toThrow();
-    await expect(
-      CloudWorkload.create({
-        name: 'bad-harness',
-        initScript: 'x',
-        workloadKind: 'harness',
-        harnessType: 'claude',
-      }),
-    ).rejects.toThrow();
+    const custom = await CloudWorkload.create({
+      name: 'custom-harness',
+      initScript: 'x',
+      workloadKind: 'harness',
+      harnessKey: 'my_agent',
+      acpCommand: 'my-agent',
+    });
+    expect(custom.harnessKey).toBe('my_agent');
   });
 });

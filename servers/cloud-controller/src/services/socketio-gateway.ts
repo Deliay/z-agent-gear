@@ -6,6 +6,7 @@ import { injectTraceparent, withSpan } from '../observability/trace.js';
 import type { ContainerService } from './container-service.js';
 import type { HeartbeatTracker } from './heartbeat-tracker.js';
 import type { ModelProvision } from './model-provision.js';
+import type { HarnessSpec } from './harness-specs.js';
 import type { TokenService } from './token-service.js';
 import type { WorkloadDispatcher } from './workload-dispatcher.js';
 import {
@@ -14,6 +15,7 @@ import {
   SUPPORTED_MAJOR,
   isSupportedWorkerVersion,
   sanitizeVersionForLog,
+  supportsHarnessSpecPush,
 } from './worker-version.js';
 
 export const WORKER_NAMESPACE = '/worker';
@@ -69,6 +71,11 @@ export interface WorkerGatewayDeps {
   upgradeInflightMs?: number;
   /** 升级事件回执等待超时（ms，默认 10000；仅单测缩短）。 */
   upgradeResultTimeoutMs?: number;
+  /**
+   * Harness 运行规格装配（从 `cloudworkloads` 只读镜像）：register / 运行期补装 / 刷新端点共用。
+   * 未注入时 `harness:specs` 推送跳过（单测/旧装配）。
+   */
+  assembleHarnessSpecs?: (harnessTypes: string[]) => Promise<HarnessSpec[]>;
 }
 
 /** `requestAgentGearUpgrade` 的结果码（A.2.14 由 internal-api 映射为 HTTP 错误码）。 */
@@ -120,7 +127,21 @@ export interface WorkerGatewayHandle {
     containerId: string,
     payload?: { targetVersion?: string },
   ) => Promise<UpgradeRequestResult>;
+
+  /**
+   * 按容器当前 `harnessTypes` 装配并下发 `harness:specs`（全量替换，ack ≤10s）。
+   * 触发点：register 成功后、运行期补装（dispatcher 回调）、定义变更刷新端点。
+   */
+  pushHarnessSpecs: (containerId: string) => Promise<HarnessSpecsPushResult>;
 }
+
+/** `harness:specs` 下发结果（`delivered=false` 不视为失败，best-effort）。 */
+export type HarnessSpecsPushResult =
+  | { delivered: true; count: number }
+  | {
+      delivered: false;
+      reason: 'offline' | 'ack_timeout' | 'worker_error' | 'worker_unsupported' | 'unavailable';
+    };
 
 /** `requestHarnessModels` 的结果（`worker_unsupported` 由路由层短路产生，不在此返回）。 */
 export type HarnessModelsPushResult =
@@ -129,6 +150,9 @@ export type HarnessModelsPushResult =
 
 /** 运行期模型下发的 ack 等待上限（契约 §2.13 / A.2.15：≤10s）。 */
 export const DEFAULT_HARNESS_MODELS_TIMEOUT_MS = 10_000;
+
+/** Harness 运行规格下发（`harness:specs`）ack 等待上限（契约 §2.15：≤10s）。 */
+export const DEFAULT_HARNESS_SPECS_TIMEOUT_MS = 10_000;
 
 /**
  * 轻量滑动窗口速率限制：按 key 统计窗口内握手次数。
@@ -298,6 +322,119 @@ export function registerWorkerGateway(
       if (settleHarnessModels(requestId, result)) settled += 1;
     }
     return settled;
+  };
+
+  /** Harness 运行规格下发的 pending ack（requestId → 待收敛请求）。 */
+  const pendingHarnessSpecs = new Map<
+    string,
+    { containerId: string; resolve: (result: HarnessSpecsPushResult) => void; timer: NodeJS.Timeout }
+  >();
+
+  const settleHarnessSpecs = (requestId: string, result: HarnessSpecsPushResult): boolean => {
+    const pending = pendingHarnessSpecs.get(requestId);
+    if (!pending) return false;
+    pendingHarnessSpecs.delete(requestId);
+    clearTimeout(pending.timer);
+    pending.resolve(result);
+    return true;
+  };
+
+  const settleHarnessSpecsForContainer = (
+    containerId: string,
+    result: HarnessSpecsPushResult,
+  ): number => {
+    let settled = 0;
+    for (const [requestId, pending] of pendingHarnessSpecs) {
+      if (pending.containerId !== containerId) continue;
+      if (settleHarnessSpecs(requestId, result)) settled += 1;
+    }
+    return settled;
+  };
+
+  const requestHarnessSpecs = (
+    containerId: string,
+    payload: { harnessTypes: string[]; specs: HarnessSpec[] },
+    timeoutMs: number = DEFAULT_HARNESS_SPECS_TIMEOUT_MS,
+  ): Promise<HarnessSpecsPushResult> => {
+    // 有界：同容器并发新请求先收敛旧请求（全量替换语义，旧请求结果已无意义）。
+    const superseded = settleHarnessSpecsForContainer(containerId, {
+      delivered: false,
+      reason: 'worker_error',
+    });
+    if (superseded > 0) {
+      logger.warn(
+        { event: 'harness_specs_superseded', containerId, count: superseded },
+        'harness:specs request superseded by a newer one',
+      );
+    }
+    if (!isConnected(containerId)) {
+      return Promise.resolve({ delivered: false, reason: 'offline' });
+    }
+
+    const requestId = randomUUID();
+    return new Promise<HarnessSpecsPushResult>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingHarnessSpecs.delete(requestId);
+        logger.warn(
+          { event: 'harness_specs_ack_timeout', containerId, requestId, timeoutMs },
+          'harness:specs ack timeout',
+        );
+        resolve({ delivered: false, reason: 'ack_timeout' });
+      }, timeoutMs);
+      timer.unref?.();
+      pendingHarnessSpecs.set(requestId, { containerId, resolve, timer });
+      emitToContainer(containerId, 'harness:specs', { requestId, ...payload });
+    });
+  };
+
+  /** 按容器当前 harnessTypes 装配并下发规格（版本门禁 + 只读镜像装配）。 */
+  const pushHarnessSpecs = async (containerId: string): Promise<HarnessSpecsPushResult> => {
+    const version = workerVersions.get(containerId);
+    if (!supportsHarnessSpecPush(version)) {
+      logger.info(
+        {
+          event: 'harness_specs_worker_unsupported',
+          containerId,
+          version: sanitizeVersionForLog(version),
+        },
+        'worker does not support harness:specs; skipping push',
+      );
+      return { delivered: false, reason: 'worker_unsupported' };
+    }
+    if (!deps.assembleHarnessSpecs) return { delivered: false, reason: 'unavailable' };
+    let container: Awaited<ReturnType<ContainerService['getById']>> = null;
+    try {
+      container = await deps.containerService.getById(containerId);
+    } catch (err) {
+      logger.warn({ event: 'harness_specs_container_lookup_failed', containerId, err }, 'load container failed');
+    }
+    const harnessTypes = Array.isArray(container?.harnessTypes)
+      ? container.harnessTypes.map(String)
+      : [];
+    let specs: HarnessSpec[] = [];
+    try {
+      specs = await deps.assembleHarnessSpecs(harnessTypes);
+    } catch (err) {
+      logger.warn({ event: 'harness_specs_assemble_failed', containerId, err }, 'assemble harness specs failed');
+      return { delivered: false, reason: 'unavailable' };
+    }
+    if (harnessTypes.length === 0) return { delivered: true, count: 0 };
+    const assembledKeys = new Set(specs.map((spec) => spec.key));
+    const missingKeys = harnessTypes.filter((key) => !assembledKeys.has(key));
+    if (missingKeys.length > 0) {
+      // 定义被删除/镜像不一致时不下发空规格（避免 agent-gear 整体替换后错误回退 opencode）。
+      logger.warn(
+        {
+          event: 'harness_specs_missing_definitions',
+          containerId,
+          harnessKeys: missingKeys,
+        },
+        'skip harness:specs push: definitions missing',
+      );
+      return { delivered: false, reason: 'unavailable' };
+    }
+    const result = await requestHarnessSpecs(containerId, { harnessTypes, specs });
+    return result.delivered ? { delivered: true, count: specs.length } : result;
   };
 
   /** containerId → 升级在飞互斥截止时间（ms；窗口内重复请求返回 IN_PROGRESS）。 */
@@ -628,6 +765,15 @@ export function registerWorkerGateway(
             }
           }
 
+          // register 后收敛 Harness 运行规格（权威通道；解决 worker 重启丢规格）。
+          // fire-and-forget：ack 超时/失败仅告警，不阻断 register。
+          void pushHarnessSpecs(containerId).catch((err) => {
+            logger.warn(
+              { event: 'harness_specs_push_failed', containerId, err },
+              'harness:specs push after register failed',
+            );
+          });
+
           logger.info(
             {
               event: 'registered',
@@ -732,6 +878,66 @@ export function registerWorkerGateway(
       });
     });
 
+    socket.on('harness:specs:result', (payload: unknown) => {
+      runWithLogContext({ containerId }, () => {
+        const record =
+          payload && typeof payload === 'object' && !Array.isArray(payload)
+            ? (payload as Record<string, unknown>)
+            : null;
+        const requestId =
+          record && typeof record.requestId === 'string' ? record.requestId : '';
+        const count = record?.count;
+        if (
+          !record ||
+          !requestId ||
+          typeof record.applied !== 'boolean' ||
+          typeof count !== 'number' ||
+          !Number.isFinite(count)
+        ) {
+          logger.warn(
+            { event: 'harness_specs_result_invalid', containerId },
+            'harness:specs:result payload invalid',
+          );
+          return;
+        }
+        const pending = pendingHarnessSpecs.get(requestId);
+        if (!pending) {
+          logger.warn(
+            { event: 'harness_specs_result_unknown', containerId, requestId: requestId.slice(0, 64) },
+            'harness:specs:result without pending request',
+          );
+          return;
+        }
+        if (pending.containerId !== containerId) {
+          logger.warn(
+            {
+              event: 'harness_specs_result_container_mismatch',
+              containerId,
+              pendingContainerId: pending.containerId,
+            },
+            'harness:specs:result container mismatch',
+          );
+          return;
+        }
+        settleHarnessSpecs(
+          requestId,
+          record.applied === true
+            ? { delivered: true, count }
+            : { delivered: false, reason: 'worker_error' },
+        );
+        if (record.applied !== true && typeof record.error === 'string') {
+          logger.warn(
+            {
+              event: 'harness_specs_worker_error',
+              containerId,
+              error: sanitizeVersionForLog(record.error),
+            },
+            'worker reported harness:specs failure',
+          );
+        }
+      });
+    });
+
     // 升级回执（契约 §2.12）：一次性解析待回执，accepted:false 与超时同收敛为 NOT_ACCEPTED。
     socket.on('agent-gear:upgrade:result', (payload: unknown) => {
       runWithLogContext({ containerId }, () => {
@@ -790,6 +996,7 @@ export function registerWorkerGateway(
         workerVersions.delete(containerId);
         // 断连/重连窗口：pending 模型下发以 offline 收敛（契约 §2.14），避免等待方空等到超时。
         settleHarnessModelsForContainer(containerId, { delivered: false, reason: 'offline' });
+        settleHarnessSpecsForContainer(containerId, { delivered: false, reason: 'offline' });
         // 升级在飞窗/待回执随断连清理：重启窗口内不会误判并发，回执未到按 NOT_ACCEPTED 收敛。
         upgradeInflight.delete(containerId);
         settleUpgradePending(containerId, { code: 'NOT_ACCEPTED' });
@@ -817,6 +1024,7 @@ export function registerWorkerGateway(
     isConnected,
     getWorkerVersion,
     requestHarnessModels,
+    pushHarnessSpecs,
     requestAgentGearUpgrade,
   };
 }

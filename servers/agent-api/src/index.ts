@@ -11,6 +11,7 @@ import { logger as rootLogger } from './observability/logger.js';
 import { httpContext } from './observability/http-context.js';
 import { typeDefs } from './graphql/schemas/index.js';
 import { resolvers } from './graphql/resolvers/index.js';
+import { createWorkflowInstanceLoaders } from './graphql/loaders/workflow-instance-loaders.js';
 import { authenticateUser, resolveWorkspaceAccess } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
 import { getRedisClient } from './middleware/redis.js';
@@ -20,6 +21,7 @@ import { githubRouter } from './routes/github.js';
 import { internalCloudHostRouter } from './routes/internal-cloud-host.js';
 import { internalCloudStorageRouter } from './routes/internal-cloud-storage.js';
 import { internalModelConfigRouter } from './routes/internal-model-config.js';
+import { internalHarnessRegistryRouter } from './routes/internal-harness-registry.js';
 import { eventCallbackRouter } from './routes/event-callback.js';
 import { githubWebhookRouter } from './routes/github-webhook.js';
 import { authOauthRouter } from './routes/auth-oauth.js';
@@ -67,7 +69,10 @@ import * as migration036SessionCheckpoints from './migrations/036-session-checkp
 import * as migration037PersonalAccessTokens from './migrations/037-personal-access-tokens.js';
 import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
 import * as migration039NotificationCollections from './migrations/039-notification-collections.js';
-import * as migration040WorkgroupWorktreeModes from './migrations/040-workgroup-worktree-modes.js';
+import * as migration040AcpMessageUsageIndex from './migrations/040-acp-message-usage-index.js';
+import * as migration041WorkflowInstancePageIndexes from './migrations/041-workflow-instance-page-indexes.js';
+import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-cloud-host-harness-keys-backfill.js';
+import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -97,6 +102,7 @@ import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscribe
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
 import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 import { startWorkgroupSessionResumeHook } from './services/workgroup/service.js';
+import { startWorkgroupIdleDetector } from './services/workgroup/member-idle-detector.js';
 
 const app = express();
 
@@ -134,6 +140,9 @@ const yoga = createYoga({
         tenantId: requestAuth.user?.tenantId ?? null,
         workspaceAccess: requestAuth.workspace ?? null,
         userAgent: request.headers.get('user-agent'),
+        loaders: requestAuth.user?.id
+          ? createWorkflowInstanceLoaders({ userId: requestAuth.user.id })
+          : undefined,
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
@@ -149,6 +158,7 @@ const yoga = createYoga({
       tenantId: currentUser.tenantId,
       workspaceAccess: workspace ?? null,
       userAgent: request.headers.get('user-agent'),
+      loaders: createWorkflowInstanceLoaders({ userId: currentUser.id }),
     };
   },
   graphiql: true,
@@ -198,6 +208,7 @@ app.use('/api', authOauthRouter);
 app.use('/internal/cloud-hosts', internalCloudHostRouter);
 app.use('/internal/cloud-storages', internalCloudStorageRouter);
 app.use('/internal/model-config', internalModelConfigRouter);
+app.use('/internal/harness-registry', internalHarnessRegistryRouter);
 app.use('/internal/users', internalUsersRouter);
 app.use('/internal/tenants', internalTenantsRouter);
 
@@ -270,7 +281,10 @@ async function start() {
       migration037PersonalAccessTokens,
       migration038SessionHandoff,
       migration039NotificationCollections,
-      migration040WorkgroupWorktreeModes,
+      migration040AcpMessageUsageIndex,
+      migration041WorkflowInstancePageIndexes,
+      migration042CloudHostHarnessKeysBackfill,
+      migration043WorkgroupWorktreeModes,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -375,6 +389,10 @@ async function start() {
     // 失效成员手动「继续」恢复：acp:resume 受理成功 → CAS FAILED→ACTIVE + 恢复提示（#686）
     startWorkgroupSessionResumeHook();
     logger.info({ component: 'workgroup-session-resume-hook' }, 'workgroup session resume hook started');
+
+    // 成员非预期停滞检测：onSessionStatus 多监听（不占工作流 onSessionIdled 单槽位）
+    startWorkgroupIdleDetector();
+    logger.info({ component: 'workgroup-idle-detector' }, 'workgroup idle detector started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();

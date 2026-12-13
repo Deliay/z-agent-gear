@@ -55,6 +55,12 @@ const members: WorkgroupMemberData[] = [
     statusDescription: '正在安排角色',
     state: 'ACTIVE',
     sessionId: 's-1',
+    statusUpdatedAt: '2026-11-28T00:00:30.000Z',
+    sessionStatus: 'running',
+    lastSessionActivityAt: '2026-11-28T00:00:30.000Z',
+    idleActionCount: 0,
+    idleActionAt: null,
+    idleStalled: false,
     agentConfig: null,
     worktreeMode: 'INHERIT',
     worktreeScope: 'MEMBER_ISOLATED',
@@ -168,7 +174,7 @@ describe('WorkgroupDashboardTab', () => {
     expect(onSelectHuman).toHaveBeenCalledWith(expect.objectContaining({ slug: 'human' }));
   });
 
-  it('渲染成员行、角色徽标、状态与当前状态描述，并支持行点击切换', () => {
+  it('T-WGWEB8: 渲染成员行、角色徽标、运行态与当前状态描述，并支持行点击切换', () => {
     const onSelectMember = vi.fn();
     render(
       <WorkgroupDashboardTab
@@ -184,7 +190,7 @@ describe('WorkgroupDashboardTab', () => {
     const orchestratorRow = screen.getByTestId('workgroup-member-row-orchestrator');
     // 编排者徽标 + 角色主题（同文案）
     expect(within(orchestratorRow).getAllByText('编排者')).toHaveLength(2);
-    expect(within(orchestratorRow).getByText('工作中')).toBeInTheDocument();
+    expect(within(orchestratorRow).getByText('执行中')).toBeInTheDocument();
     expect(within(orchestratorRow).getByText('拆解任务')).toBeInTheDocument();
 
     const backendRow = screen.getByTestId('workgroup-member-row-backend');

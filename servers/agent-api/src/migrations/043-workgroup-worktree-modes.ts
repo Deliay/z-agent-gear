@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 import { logger as rootLogger } from '../observability/logger.js';
 
-export const name = '040-workgroup-worktree-modes';
+export const name = '043-workgroup-worktree-modes';
 
-const logger = rootLogger.child({ component: 'migration/040-workgroup-worktree-modes' });
+const logger = rootLogger.child({ component: 'migration/043-workgroup-worktree-modes' });
 
 /** 缺失字段判据（`$exists:false` 或 `null`） */
 const MISSING = { $exists: false } as const;

@@ -61,6 +61,15 @@ describe('CloudWorkloadService', () => {
         postScript: null,
         paramSchema: [],
         dependsOnWorkloadIds: [],
+        workloadKind: 'standard',
+        harnessType: null,
+        harnessKey: null,
+        displayName: null,
+        acpCommand: null,
+        acpArgs: [],
+        probeCommand: null,
+        visibility: 'public',
+        visibleTenantIds: [],
       });
       expect(result).toEqual({
         id: 'w1',
@@ -72,6 +81,13 @@ describe('CloudWorkloadService', () => {
         isPreset: false,
         workloadKind: 'STANDARD',
         harnessType: null,
+        harnessKey: null,
+        displayName: 'setup',
+        acpCommand: null,
+        acpArgs: [],
+        probeCommand: null,
+        visibility: 'PUBLIC',
+        visibleTenantIds: [],
         createdAt: '2026-10-17T00:00:00.000Z',
         updatedAt: '2026-10-17T01:00:00.000Z',
       });
@@ -99,6 +115,15 @@ describe('CloudWorkloadService', () => {
         postScript: 'b',
         paramSchema: [],
         dependsOnWorkloadIds: [],
+        workloadKind: 'standard',
+        harnessType: null,
+        harnessKey: null,
+        displayName: null,
+        acpCommand: null,
+        acpArgs: [],
+        probeCommand: null,
+        visibility: 'public',
+        visibleTenantIds: [],
       });
     });
 
@@ -202,6 +227,15 @@ describe('CloudWorkloadService', () => {
           { key: 'enabled', label: '启用', type: 'boolean', options: [], defaultValue: true },
         ],
         dependsOnWorkloadIds: [],
+        workloadKind: 'standard',
+        harnessType: null,
+        harnessKey: null,
+        displayName: null,
+        acpCommand: null,
+        acpArgs: [],
+        probeCommand: null,
+        visibility: 'public',
+        visibleTenantIds: [],
       });
 
       // 输出为 GraphQL 大写枚举
@@ -431,6 +465,12 @@ describe('CloudWorkloadService', () => {
           postScript: null,
           paramSchema: [],
           dependsOnWorkloadIds: [],
+          displayName: null,
+          acpCommand: null,
+          acpArgs: [],
+          probeCommand: null,
+          visibility: 'public',
+          visibleTenantIds: [],
         },
         { returnDocument: 'after', lean: true },
       );

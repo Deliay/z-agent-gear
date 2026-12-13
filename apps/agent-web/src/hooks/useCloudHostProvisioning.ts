@@ -4,7 +4,6 @@ import { CREATE_CLOUD_HOST, SETUP_CLOUD_HOST_GITHUB_PROJECT } from '../graphql/m
 import type {
   CloudHostData,
   CreateCloudHostMutation,
-  HarnessType,
   SetupCloudHostGithubProjectMutation,
 } from '../graphql/types'
 
@@ -18,7 +17,8 @@ export interface CloudHostProjectSelection {
 
 export interface StartCloudHostProvisioningInput {
   name: string
-  harnessTypes: HarnessType[]
+  /** canonical Harness key 列表（小写 slug） */
+  harnessKeys: string[]
   /** 容器规格（必填；服务端校验对当前租户可见） */
   specId: string
   workloadIds?: string[]
@@ -41,7 +41,7 @@ export interface CloudHostProvisioningState {
 /**
  * 新建云电脑 + Git 项目准备的编排：
  * createCloudHost(createDefaultSession=false) → 等待 RUNNING（由进度对话框轮询）
- * → setupCloudHostGithubProject(createSession = harnessTypes.length === 1)。
+ * → setupCloudHostGithubProject(createSession = harnessKeys.length === 1)。
  *
  * 启动阶段完全由 `GithubSetupProgressDialog` 的 `hostId` 轮询驱动，
  * 本 Hook 只负责两次请求与状态串联，便于单测断言请求顺序。
@@ -70,7 +70,7 @@ export function useCloudHostProvisioning() {
         variables: {
           input: {
             name: input.name,
-            harnessTypes: input.harnessTypes,
+            harnessKeys: input.harnessKeys,
             specId: input.specId,
             ...(input.workloadIds && input.workloadIds.length > 0
               ? { workloadIds: input.workloadIds }
@@ -98,7 +98,8 @@ export function useCloudHostProvisioning() {
   const beginProjectSetup = useCallback(
     async (input: {
       controllerId: string
-      harnessTypes: HarnessType[]
+      /** canonical Harness key 列表（仅用于决定是否自动建会话） */
+      harnessKeys: string[]
       project: CloudHostProjectSelection
     }): Promise<string | null> => {
       const { data } = await setupGithubProject({
@@ -112,7 +113,7 @@ export function useCloudHostProvisioning() {
               ? { workloadIds: input.project.workloadIds }
               : {}),
             // 单 Harness 自动建项目会话；多 Harness 记 SKIPPED
-            createSession: input.harnessTypes.length === 1,
+            createSession: input.harnessKeys.length === 1,
           },
         },
       })

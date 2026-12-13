@@ -6,12 +6,15 @@
 
 # ===== 枚举 =====
 
-# 通知类别（偏好开关粒度；对外投递事件仍为三类事件类型：todo.created / session.status / session.review.requested）
+# 通知类别（偏好开关粒度；对外投递事件为四类事件类型：
+# todo.created / session.status / session.review.requested / workgroup.idle.escalated）
 enum NotificationCategory {
   PERMISSION_REQUEST
   ELICITATION_REQUEST
   HARNESS_LOGIN_REQUEST
   WORKFLOW_INTERVENTION
+  # 工作组干预：成员非预期停滞时提醒（默认开启、可关闭，深链 /workgroups/{id}）
+  WORKGROUP_INTERVENTION
   SESSION_COMPLETED
   SESSION_FAILED
   SESSION_DISCONNECTED
@@ -67,7 +70,7 @@ type WebActiveSuppression {
 }
 
 type NotificationPreferences {
-  # 全部 8 类恒返回
+  # 全部 9 类恒返回
   categories: [NotificationCategorySetting!]!
   quietHours: QuietHours!
   webActiveSuppression: WebActiveSuppression!
@@ -156,7 +159,7 @@ input WebActiveSuppressionInput {
 }
 
 input NotificationPreferencesInput {
-  # 全量覆盖：必须恰好覆盖 8 类且不重复
+  # 全量覆盖：必须恰好覆盖 9 类且不重复
   categories: [NotificationCategorySettingInput!]!
   quietHours: QuietHoursInput!
   webActiveSuppression: WebActiveSuppressionInput!

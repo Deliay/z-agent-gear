@@ -4,7 +4,7 @@ import { applyTenantScope } from '../services/tenant-scope.js';
 const { Schema } = mongoose;
 
 /**
- * 通知类别（偏好开关粒度，契约 `NotificationCategory` 8 值）。
+ * 通知类别（偏好开关粒度，契约 `NotificationCategory` 9 值）。
  *
  * **唯一枚举源**：GraphQL 手写模板、契约双写守卫、definitions 与 resolver 均复用本常量，
  * 禁止在其它文件重复声明（实现计划 §4.1「重构收敛单一来源」）。
@@ -14,6 +14,7 @@ export const NOTIFICATION_CATEGORIES = [
   'ELICITATION_REQUEST',
   'HARNESS_LOGIN_REQUEST',
   'WORKFLOW_INTERVENTION',
+  'WORKGROUP_INTERVENTION',
   'SESSION_COMPLETED',
   'SESSION_FAILED',
   'SESSION_DISCONNECTED',

@@ -70,6 +70,11 @@ describe('graphql resolver registry', () => {
     expect(mutationType.getFields().createSessionPtyToken.resolve).toEqual(expect.any(Function));
   });
 
+  it('registers WorkflowNode.tokenUsage（WCLP 派生字段登记守卫）', () => {
+    const fields = (schema.getType('WorkflowNode') as GraphQLObjectType).getFields();
+    expect(fields.tokenUsage.resolve).toEqual(expect.any(Function));
+  });
+
   it('registers McpServer.systemAutoInjected（#615 派生字段登记守卫）', () => {
     const fields = (schema.getType('McpServer') as GraphQLObjectType).getFields();
     const resolve = fields.systemAutoInjected.resolve as

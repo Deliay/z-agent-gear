@@ -482,19 +482,19 @@ async function mongoDb(): Promise<mongoose.mongo.Db | null> {
 }
 
 describe.skipIf(!HARNESS_ENABLED)('Harness Login API: capabilities', () => {
-  it('T-HL-API10: supportedHarnesses lists KIMI_CODE when its preset exists', async () => {
+  it('T-HL-API10: supportedHarnesses lists kimi_code when its definition exists', async () => {
     const token = (await newFrontUser()).token;
     const result = await gqlRequest(CAPABILITIES, undefined, token);
     const body = await result.json();
     expect(body.errors).toBeUndefined();
     expect(body.data.cloudHostCapabilities.enabled).toBe(true);
-    expect(body.data.cloudHostCapabilities.supportedHarnesses).toContain('OPENCODE');
+    expect(body.data.cloudHostCapabilities.supportedHarnesses).toContain('opencode');
     if (HAS_MONGO) {
       const preset = await (await mongoDb())!.collection('cloudworkloads').findOne({
         presetKey: 'harness-kimi-code',
       });
       expect(preset, 'migration 009 should seed harness-kimi-code').toBeTruthy();
-      expect(body.data.cloudHostCapabilities.supportedHarnesses).toContain('KIMI_CODE');
+      expect(body.data.cloudHostCapabilities.supportedHarnesses).toContain('kimi_code');
     }
   });
 });
@@ -542,7 +542,7 @@ describe.skipIf(!HARNESS_ENABLED || !HAS_MONGO)('Harness Login API: version gate
 
 const HARNESS_LOGIN_STATUS_QUERY = `
   query HarnessLoginStatus($controllerId: ID!) {
-    harnessLoginStatus(controllerId: $controllerId, serverType: kimi_code)
+    harnessLoginStatus(controllerId: $controllerId, serverType: "kimi_code")
   }
 `;
 

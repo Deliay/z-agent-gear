@@ -561,7 +561,7 @@ describe('ACP 会话能力快照 API', () => {
 
 // Phase 9：refreshAcpServerOptions（清缓存 + 重探测 + 失败空回退）
 const ACP_SERVER_OPTIONS_QUERY = `
-  query AcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  query AcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     acpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }
@@ -573,7 +573,7 @@ const ACP_SERVER_OPTIONS_QUERY = `
 `;
 
 const REFRESH_ACP_SERVER_OPTIONS = `
-  mutation RefreshAcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  mutation RefreshAcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     refreshAcpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }

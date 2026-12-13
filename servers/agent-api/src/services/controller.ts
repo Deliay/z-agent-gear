@@ -80,6 +80,28 @@ export class ControllerService {
     return this.mapController(controller);
   }
 
+  /**
+   * 请求级批量读取控制器（列表关联字段 Loader 单源）：
+   * 单次 `$in` + 与 findById 相同的 actorFilter 可见性口径；不可见/不存在项不进入 Map。
+   */
+  async findByIds(
+    ids: string[],
+    userId: string,
+  ): Promise<Map<string, Record<string, unknown>>> {
+    const validIds = [...new Set(ids.filter((id) => mongoose.isValidObjectId(id)))];
+    if (validIds.length === 0) return new Map();
+    const controllers = await Controller.find({
+      _id: { $in: validIds },
+      ...actorFilter(userId),
+    }).lean();
+    const result = new Map<string, Record<string, unknown>>();
+    for (const controller of controllers) {
+      const mapped = this.mapController(controller);
+      result.set(String(mapped.id), mapped);
+    }
+    return result;
+  }
+
   async rename(id: string, userId: string, name: string): Promise<Record<string, unknown> | null> {
     // 先查存在性与类型：云电脑名称由 createCloudHost 编排，拒绝改名且零副作用。
     const existing = await Controller.findOne({ _id: id, ...actorFilter(userId) }).lean();

@@ -113,6 +113,17 @@ export interface ControllerKeyData {
 
 export type HarnessType = 'OPENCODE' | 'KIMI_CODE' | 'DEEPSEEK_HARNESS'
 
+/** Harness 来源（contracts/cloud-host.graphql HarnessConfigSource） */
+export type HarnessConfigSource = 'BUILTIN' | 'CUSTOM'
+
+/** 前台 Harness 选项（纯目录语义，已按租户可见性过滤） */
+export interface CloudHostHarnessOptionData {
+  harnessKey: string
+  displayName: string
+  source: HarnessConfigSource
+  available: boolean
+}
+
 /** 工作负载分类：standard = 运行环境/工具，harness = 云电脑 harness */
 export type CloudWorkloadKind = 'STANDARD' | 'HARNESS'
 
@@ -289,6 +300,8 @@ export interface CloudHostData {
   controllerId?: string
   status: CloudHostStatus
   harnessTypes: HarnessType[]
+  /** canonical Harness key 集合（含自定义，小写 slug）；旧服务端缺省 */
+  harnessKeys?: string[]
   defaultSessionId?: string | null
   activeSessionCount: number
   containerId?: string | null
@@ -386,6 +399,8 @@ export interface CloudHostWorkloadParamFieldData {
 export interface CloudHostWorkloadItemData {
   workloadId: string
   name: string
+  /** 展示名称（Harness 类优先显示）；缺省回退 name */
+  displayName?: string
   /** 工作负载分类：STANDARD（运行环境/工具）或 HARNESS */
   workloadKind?: CloudWorkloadKind
   paramSchema: CloudHostWorkloadParamFieldData[]
@@ -394,6 +409,8 @@ export interface CloudHostWorkloadItemData {
   installed: boolean
   installedAt?: string | null
   source?: string | null
+  /** HARNESS 类返回其 harnessKey；standard 为 null */
+  harnessKey?: string | null
 }
 
 export interface CloudHostSetupStepData {
@@ -439,7 +456,10 @@ export interface RetryCloudHostSetupOperationMutation {
 
 export interface CloudHostCapabilitiesData {
   enabled: boolean
-  supportedHarnesses: HarnessType[]
+  /** @deprecated 返回 harnessKey 列表；新代码只读 harnessOptions */
+  supportedHarnesses: string[]
+  /** 受租户可见性过滤后的 Harness 选项（纯目录）；旧服务端缺省 */
+  harnessOptions?: CloudHostHarnessOptionData[]
 }
 
 export interface CloudHostSessionSummaryData {
@@ -2120,6 +2140,7 @@ export type NotificationCategoryValue =
   | 'ELICITATION_REQUEST'
   | 'HARNESS_LOGIN_REQUEST'
   | 'WORKFLOW_INTERVENTION'
+  | 'WORKGROUP_INTERVENTION'
   | 'SESSION_COMPLETED'
   | 'SESSION_FAILED'
   | 'SESSION_DISCONNECTED'

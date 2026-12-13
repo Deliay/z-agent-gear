@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import * as migration040 from './040-workgroup-worktree-modes.js';
+import * as migration043 from './043-workgroup-worktree-modes.js';
 
-/** T-MIG40：040 幂等回填（只补缺失字段、HUMAN 跳过、重复执行零变化） */
+/** T-MIG43：043 幂等回填（只补缺失字段、HUMAN 跳过、重复执行零变化） */
 let server: MongoMemoryServer;
 
 beforeAll(async () => {
@@ -54,14 +54,14 @@ async function memberDoc(id: string) {
     .findOne({ _id: new mongoose.Types.ObjectId(id) });
 }
 
-describe('040-workgroup-worktree-modes（T-MIG40）', () => {
+describe('043-workgroup-worktree-modes（T-MIG43）', () => {
   it('组：initNewWorktree true → PER_MEMBER、false → NONE，并回填兼容镜像', async () => {
     const trueId = '507f1f77bcf86cd799439001';
     const falseId = '507f1f77bcf86cd799439002';
     await seedLegacyGroup(trueId, true);
     await seedLegacyGroup(falseId, false);
 
-    await migration040.run();
+    await migration043.run();
 
     const trueGroup = await groupDoc(trueId);
     expect(trueGroup?.worktreeMode).toBe('PER_MEMBER');
@@ -82,7 +82,7 @@ describe('040-workgroup-worktree-modes（T-MIG40）', () => {
     await seedLegacyMember(sharedId, { worktreePath: '/data/wt/shared' });
     await seedLegacyMember(noneId, {});
 
-    await migration040.run();
+    await migration043.run();
 
     expect(await memberDoc(isolatedId)).toMatchObject({
       worktreeMode: 'INHERIT',
@@ -101,7 +101,7 @@ describe('040-workgroup-worktree-modes（T-MIG40）', () => {
   it('HUMAN 跳过回填', async () => {
     const humanId = '507f1f77bcf86cd799439021';
     await seedLegacyMember(humanId, { kind: 'HUMAN' });
-    await migration040.run();
+    await migration043.run();
     const human = await memberDoc(humanId);
     expect(human?.worktreeMode).toBeUndefined();
     expect(human?.worktreeScope).toBeUndefined();
@@ -123,7 +123,7 @@ describe('040-workgroup-worktree-modes（T-MIG40）', () => {
       worktreePath: '/data/wt/x',
     });
 
-    await migration040.run();
+    await migration043.run();
 
     expect((await groupDoc(groupId))?.worktreeMode).toBe('GROUP_SHARED');
     expect(await memberDoc(memberId)).toMatchObject({
@@ -138,12 +138,12 @@ describe('040-workgroup-worktree-modes（T-MIG40）', () => {
     await seedLegacyGroup(groupId, false);
     await seedLegacyMember(memberId, { worktreePath: '/data/wt/y' });
 
-    await migration040.run();
+    await migration043.run();
     const firstGroup = await groupDoc(groupId);
     const firstMember = await memberDoc(memberId);
     const firstUpdatedAt = firstMember?.updatedAt;
 
-    await migration040.run();
+    await migration043.run();
     expect(await groupDoc(groupId)).toMatchObject({
       worktreeMode: firstGroup?.worktreeMode,
       agentConfig: firstGroup?.agentConfig,

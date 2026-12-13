@@ -8,11 +8,14 @@
  * - 白名单 ≤ 200 个租户。
  */
 
+import { MAX_VISIBLE_TENANTS } from './tenant-whitelist';
+
 export const SPEC_NAME_MAX_LENGTH = 64;
 export const SPEC_MAX_CPU = 64;
 export const SPEC_MAX_MEMORY_GI = 256;
 export const SPEC_MAX_EPHEMERAL_STORAGE_GI = 512;
-export const SPEC_WHITELIST_MAX_TENANTS = 200;
+/** 兼容旧命名：容器规格白名单与工作负载可见租户共用同一上限。 */
+export const SPEC_WHITELIST_MAX_TENANTS = MAX_VISIBLE_TENANTS;
 
 /** 表单原始输入（数字以字符串承载，便于就地校验与逐字符键入）。 */
 export interface SpecFormValues {

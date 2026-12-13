@@ -20,6 +20,15 @@ const acpMessageSchema = new mongoose.Schema({
 acpMessageSchema.index({ sessionId: 1, createdAt: 1 });
 acpMessageSchema.index({ sessionId: 1, messageId: 1 });
 acpMessageSchema.index({ sessionId: 1, subagentId: 1, createdAt: 1 });
+// Token 用量聚合（生产 autoIndex=false，由 agent-api 迁移 040 兜底）：
+// {sessionId:1,_id:-1} 只覆盖 usage_update 事件，按会话内倒序取最新一条
+acpMessageSchema.index(
+  { sessionId: 1, _id: -1 },
+  {
+    name: 'acp_usage_session_id_desc',
+    partialFilterExpression: { 'content.sessionUpdate': 'usage_update' },
+  },
+);
 
 export const AcpMessage = mongoose.model('AcpMessage', acpMessageSchema);
 export type IAcpMessage = mongoose.InferSchemaType<typeof acpMessageSchema>;

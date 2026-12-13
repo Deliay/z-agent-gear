@@ -23,6 +23,12 @@ export const cloudWorkloadTypeDefs = `#graphql
     HARNESS
   }
 
+  # 可见性：PUBLIC = 所有租户可见（默认）；HIDDEN = 仅 visibleTenantIds 内租户可见
+  enum CloudWorkloadVisibility {
+    PUBLIC
+    HIDDEN
+  }
+
   # 单个参数定义
   type CloudWorkloadParamField {
     key: String! # 参数标识，工作负载内唯一，用于脚本中引用（WORKLOAD_PARAM_<KEY_UPPER>）
@@ -49,7 +55,14 @@ export const cloudWorkloadTypeDefs = `#graphql
     dependsOnWorkloadIds: [ID!]! # 依赖的工作负载，按配置顺序初始化；一期最多 5 个
     isPreset: Boolean! # 是否为预制工作负载（仅展示用）
     workloadKind: CloudWorkloadKind! # 历史数据缺省 STANDARD
-    harnessType: String # harness 负载类型（如 opencode）；standard 为 null
+    harnessType: String @deprecated(reason: "use harnessKey") # 历史/回滚读取列；standard 为 null
+    harnessKey: String # Harness 标识（小写 slug）；standard 为 null；创建后不可变
+    displayName: String! # 展示名称；缺省回退 name
+    acpCommand: String # ACP 启动命令（仅 HARNESS）
+    acpArgs: [String!]!
+    probeCommand: String # 可用性探测命令（仅 HARNESS）
+    visibility: CloudWorkloadVisibility!
+    visibleTenantIds: [ID!]!
     createdAt: String!
     updatedAt: String!
   }
@@ -60,6 +73,18 @@ export const cloudWorkloadTypeDefs = `#graphql
     postScript: String
     paramSchema: [CloudWorkloadParamFieldInput!]
     dependsOnWorkloadIds: [ID!]
+    # 工作负载类型；缺省 STANDARD。创建后不可变。
+    workloadKind: CloudWorkloadKind
+    # 仅 HARNESS 生效；STANDARD 传入非空报 harness config is only allowed for harness workload
+    harnessKey: String
+    displayName: String
+    acpCommand: String
+    acpArgs: [String!]
+    probeCommand: String
+    compactCommand: String
+    # 可见性（缺省 PUBLIC）
+    visibility: CloudWorkloadVisibility
+    visibleTenantIds: [ID!]
   }
 
   input UpdateCloudWorkloadInput {
@@ -68,6 +93,17 @@ export const cloudWorkloadTypeDefs = `#graphql
     postScript: String
     paramSchema: [CloudWorkloadParamFieldInput!]
     dependsOnWorkloadIds: [ID!]
+    # 可改：displayName / acpCommand / acpArgs / probeCommand / visibility / visibleTenantIds
+    displayName: String
+    acpCommand: String
+    acpArgs: [String!]
+    probeCommand: String
+    # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）
+    # 缺省/null = 不修改；写入值必须 trim 后 1~64 且以 / 开头（不可用 null 清空）
+    compactCommand: String
+    visibility: CloudWorkloadVisibility
+    visibleTenantIds: [ID!]
+    # 不可改：workloadKind / harnessKey（不提供输入字段）
   }
 
   # 启动容器时对单个工作负载的选择与参数值

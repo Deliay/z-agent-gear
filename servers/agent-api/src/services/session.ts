@@ -10,6 +10,7 @@ import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
+import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
 import { Workgroup } from '../models/workgroup.js';
@@ -33,6 +34,7 @@ import { ensureGatewayToolsServer } from './gateway-tools.js';
 import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
+import { assertHarnessKey } from './workload-visibility.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import {
   combinePromptParts,
@@ -570,6 +572,8 @@ export class SessionService {
     };
   }): Promise<Record<string, unknown>> {
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
+    // 放宽后的 acpServerType 必须前置格式校验，禁止任意字符串落库/透传。
+    assertHarnessKey(input.acpServerType);
     const controller = await Controller.findOne({ _id: input.controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -598,24 +602,18 @@ export class SessionService {
       if (!host || !cloudHostRunning(host as { status?: string })) {
         throw new Error('cloud host is not running');
       }
-      // A-11：会话 ACP 工具必须落在云电脑已启用的 harnessTypes 映射内。
-      // 「已启用」= 创建时选定（cloudhosts 快照）∪ 运行期成功安装（cloudcontainers 读模型，
+      // A-11：会话 ACP 工具必须落在云电脑已启用的 harness key 集合内。
+      // 「已启用」= 创建时选定（cloudhosts.harnessKeys）∪ 运行期成功安装（cloudcontainers.harnessTypes，
       // 写方 cloud-controller 在 appendInstalledWorkload 时 $addToSet）。只看创建期快照会在
-      // 补装 harness 后误拒该类型会话（#498）。
-      const harnessAcpTypes: Record<string, string> = { OPENCODE: 'opencode', KIMI_CODE: 'kimi_code', DEEPSEEK_HARNESS: 'deepseek_harness' };
-      const allowedAcpTypes = new Set(Object.values(harnessAcpTypes));
+      // 补装 harness 后误拒该类型会话（#498）。历史行回退 deprecated harnessTypes。
       const container = await CloudContainer.findOne({ hostId: String(host._id) })
         .sort({ createdAt: -1 })
         .select('harnessTypes')
         .lean();
+      const hostKeys = resolveHarnessKeysFromHost(host);
       const allowed = new Set<string>([
-        ...((host.harnessTypes ?? []) as string[])
-          .map((type) => harnessAcpTypes[type])
-          .filter((type): type is string => Boolean(type)),
-        // 容器读模型本身已是「创建时 ∪ 运行期安装」，仍按已知映射白名单过滤，避免脏值放行。
-        ...((container?.harnessTypes ?? []) as string[]).filter((type) =>
-          allowedAcpTypes.has(type),
-        ),
+        ...hostKeys,
+        ...((container?.harnessTypes ?? []) as string[]),
       ]);
       if (allowed.size > 0 && !allowed.has(input.acpServerType)) {
         throw new Error(`unsupported harness type: ${input.acpServerType}`);
@@ -1617,13 +1615,21 @@ export class SessionService {
    * `suppressFallback`：主动/受控关闭（工作流节点完成、重启、复工替换会话）时置 true，
    * 跳过 `sessionEndedCallback`，避免在引擎转移尚未落库时把「人为关闭」误判为会话意外终止，
    * 也避免在同一实例锁内同步嵌套 `workflowEngine.transition`（N-1）。
+   *
+   * `waitForStopAck`：置 true 时在活跃会话上等待控制器停止回执（`acp:stop:ack:*`），
+   * 供「先停后删」等需要严格顺序的调用方使用；回执超时仅告警、不阻断后续清理。
    */
   async close(
     id: string,
     userId: string,
-    opts?: { suppressFallback?: boolean; reason?: string },
+    opts?: { suppressFallback?: boolean; reason?: string; waitForStopAck?: boolean },
   ): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
+    const wasActive =
+      session?.status === 'creating' ||
+      session?.status === 'connecting' ||
+      session?.status === 'running' ||
+      session?.status === 'idling';
     const result = await Session.findOneAndUpdate(
       { _id: id, ...actorFilter(userId) },
       { status: 'ended', endedAt: new Date() },
@@ -1642,12 +1648,26 @@ export class SessionService {
       });
       // 会话关闭：best-effort 清理控制器侧私有引用（保留撤销窗口内 pre-revert）
       if (session) this.pruneSessionCheckpoints(session, 50);
+      // 需要「先停后删」顺序保证时（如销毁成员 Worktree）：先丢弃陈旧 ack，
+      // 再发 acp:stop 并等待控制器回执，确保删除命令不会抢在会话停止之前到达。
+      if (opts?.waitForStopAck && wasActive) {
+        await redis.del(`acp:stop:ack:${id}`);
+      }
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
         sessionId: id,
         reason: opts?.reason ?? 'user_close',
       });
+      if (opts?.waitForStopAck && wasActive) {
+        const acked = await this.waitForStopAck(redis, id);
+        if (!acked) {
+          logger.warn(
+            { event: 'stop-ack-timeout', sessionId: id, reason: opts?.reason },
+            'ACP stop ack timeout, proceeding with cleanup',
+          );
+        }
+      }
       // 工作流兜底检查：受控关闭（节点完成/重启/复工）不触发
       if (!opts?.suppressFallback) {
         await this.sessionEndedCallback?.(id);

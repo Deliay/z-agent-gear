@@ -45,6 +45,22 @@ export interface WorkgroupMemberData {
   statusSubject: string | null;
   /** 当前状态·描述（status_update 写入） */
   statusDescription: string | null;
+  /**
+   * 这些运行态字段只由详情查询（`GET_WORKGROUP`）请求；侧边栏基础查询
+   * （`GET_WORKGROUPS`）不请求它们，因此类型统一按「可能缺失」处理。
+   */
+  /** 自我申报状态更新时间（status_update 写入；null = 从未申报） */
+  statusUpdatedAt?: string | null;
+  /** 成员会话当前运行态 = Session.status 镜像；无会话/会话缺失为 null */
+  sessionStatus?: string | null;
+  /** 成员会话最后活动时间（该会话最近一条消息时间；近似口径） */
+  lastSessionActivityAt?: string | null;
+  /** 本停滞周期系统已自动处理次数（0..2） */
+  idleActionCount?: number;
+  /** 本停滞周期最近一次自动处理时间；null = 未自动处理 */
+  idleActionAt?: string | null;
+  /** 是否「停滞」：自动推进已用尽（计数达 2）且会话仍为空闲 */
+  idleStalled?: boolean;
   state: WorkgroupMemberState;
   /** 当前会话（销毁后保留供只读回看） */
   sessionId: string | null;
@@ -199,6 +215,21 @@ const WORKGROUP_MEMBER_FIELDS = gql`
   }
 `;
 
+/**
+ * 成员运行态 fragment（Issue #761）：
+ * 只在详情查询请求，侧边栏基础列表不请求，避免服务端按选择集做额外聚合。
+ */
+const WORKGROUP_MEMBER_RUNTIME_FIELDS = gql`
+  fragment WorkgroupMemberRuntimeFields on WorkgroupMember {
+    statusUpdatedAt
+    sessionStatus
+    lastSessionActivityAt
+    idleActionCount
+    idleActionAt
+    idleStalled
+  }
+`;
+
 const WORKGROUP_MESSAGE_FIELDS = gql`
   fragment WorkgroupMessageFields on WorkgroupMessage {
     id
@@ -238,6 +269,21 @@ const WORKGROUP_FIELDS = gql`
   }
   ${WORKGROUP_MEMBER_FIELDS}
   ${WORKGROUP_MESSAGE_FIELDS}
+`;
+
+/**
+ * 详情页专用 fragment：在基础字段上追加成员运行态。
+ * 侧边栏继续使用 `WORKGROUP_FIELDS`（基础 fragment），保持 15s 轮询零额外聚合。
+ */
+const WORKGROUP_DETAIL_FIELDS = gql`
+  fragment WorkgroupDetailFields on Workgroup {
+    ...WorkgroupFields
+    members {
+      ...WorkgroupMemberRuntimeFields
+    }
+  }
+  ${WORKGROUP_FIELDS}
+  ${WORKGROUP_MEMBER_RUNTIME_FIELDS}
 `;
 
 const WORKTREE_FIELDS = gql`
@@ -318,10 +364,10 @@ export const GET_WORKGROUPS = gql`
 export const GET_WORKGROUP = gql`
   query GetWorkgroup($id: ID!) {
     workgroup(id: $id) {
-      ...WorkgroupFields
+      ...WorkgroupDetailFields
     }
   }
-  ${WORKGROUP_FIELDS}
+  ${WORKGROUP_DETAIL_FIELDS}
 `;
 
 export const GET_WORKGROUP_MESSAGE_BODY = gql`
@@ -522,10 +568,29 @@ export const SEND_WORKGROUP_MESSAGE = gql`
   ${WORKGROUP_MESSAGE_FIELDS}
 `;
 
+export const NUDGE_WORKGROUP_MEMBER = gql`
+  mutation NudgeWorkgroupMember($id: ID!, $memberId: ID!, $note: String) {
+    nudgeWorkgroupMember(id: $id, memberId: $memberId, note: $note) {
+      ...WorkgroupMessageFields
+    }
+  }
+  ${WORKGROUP_MESSAGE_FIELDS}
+`;
+
 export interface CreateWorkgroupMutation {
   createWorkgroup: WorkgroupData;
 }
 
 export interface SendWorkgroupMessageMutation {
   sendWorkgroupMessage: WorkgroupMessageData;
+}
+
+export interface NudgeWorkgroupMemberMutation {
+  nudgeWorkgroupMember: WorkgroupMessageData;
+}
+
+export interface NudgeWorkgroupMemberVariables {
+  id: string;
+  memberId: string;
+  note?: string | null;
 }

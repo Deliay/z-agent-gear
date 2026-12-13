@@ -27,7 +27,7 @@ function gql(query: string, variables?: Record<string, unknown>, token?: string)
   }).then((res) => res.json() as Promise<{ data?: any; errors?: Array<{ message: string }> }>);
 }
 
-const CAPABILITIES = `query { cloudHostCapabilities { enabled supportedHarnesses } }`;
+const CAPABILITIES = `query { cloudHostCapabilities { enabled supportedHarnesses harnessOptions { harnessKey displayName source available } } }`;
 const SPECS = `query { cloudHostSpecs { id name unlimited } }`;
 
 /** 规格为创建必填项：从当前租户可见规格中取一款（迁移 025 预制的公开规格）。 */
@@ -98,6 +98,7 @@ describe.skipIf(HARNESS_ENABLED)('Cloud Host API (feature disabled)', () => {
     expect(capabilities.data.cloudHostCapabilities).toEqual({
       enabled: false,
       supportedHarnesses: [],
+      harnessOptions: [],
     });
 
     const created = await gql(
@@ -110,18 +111,18 @@ describe.skipIf(HARNESS_ENABLED)('Cloud Host API (feature disabled)', () => {
 });
 
 describe.skipIf(!HARNESS_ENABLED)('Cloud Host API', () => {
-  it('T-CH1: capabilities exposes OPENCODE (and KIMI_CODE / DEEPSEEK_HARNESS once their presets exist)', async () => {
+  it('T-CH1: capabilities exposes opencode (and kimi_code / deepseek_harness once their definitions exist)', async () => {
     const token = await newUserToken();
     const result = await gql(CAPABILITIES, undefined, token);
     expect(result.errors).toBeUndefined();
     expect(result.data.cloudHostCapabilities.enabled).toBe(true);
-    expect(result.data.cloudHostCapabilities.supportedHarnesses).toContain('OPENCODE');
-    // preset 由 admin-api 迁移 009/010 写入：存在即列出（缺失时跳过，不误伤旧库）
+    expect(result.data.cloudHostCapabilities.supportedHarnesses).toContain('opencode');
+    // 内置行由迁移 026 补齐：存在即列出（缺失时跳过，不误伤旧库）
     if (HAS_MONGO) {
       const db = (await mongoDb())!;
       for (const [presetKey, harness] of [
-        ['harness-kimi-code', 'KIMI_CODE'],
-        ['harness-deepseek-harness', 'DEEPSEEK_HARNESS'],
+        ['harness-kimi-code', 'kimi_code'],
+        ['harness-deepseek-harness', 'deepseek_harness'],
       ] as const) {
         const preset = await db.collection('cloudworkloads').findOne({ presetKey });
         expect(result.data.cloudHostCapabilities.supportedHarnesses.includes(harness)).toBe(

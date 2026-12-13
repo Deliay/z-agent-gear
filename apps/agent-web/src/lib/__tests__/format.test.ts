@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatRelativeTime, formatShortDateTime } from '../format'
+import { formatRelativeTime, formatRelativeTimeText, formatShortDateTime } from '../format'
 
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
@@ -44,5 +44,36 @@ describe('formatRelativeTime（T-WFUX2）', () => {
     expect(formatRelativeTime(new Date(now.getTime() + 60_000).toISOString(), now)).toBe('刚刚')
     expect(formatRelativeTime(null, now)).toBeNull()
     expect(formatRelativeTime('nope', now)).toBeNull()
+  })
+})
+
+describe('formatRelativeTimeText（T-WGWEB2，D15）', () => {
+  const now = new Date('2026-11-27T12:00:00Z')
+
+  it('输出中文完整相对时间，供「最后活动于 X」使用', () => {
+    expect(formatRelativeTimeText(new Date(now.getTime() - 30_000).toISOString(), now)).toBe('刚刚')
+    expect(formatRelativeTimeText(new Date(now.getTime() - 5 * 60_000).toISOString(), now)).toBe(
+      '5 分钟前',
+    )
+    expect(formatRelativeTimeText(new Date(now.getTime() - 3 * 3_600_000).toISOString(), now)).toBe(
+      '3 小时前',
+    )
+    expect(
+      formatRelativeTimeText(new Date(now.getTime() - 24 * 3_600_000).toISOString(), now),
+    ).toBe('昨天')
+    expect(
+      formatRelativeTimeText(new Date(now.getTime() - 5 * 24 * 3_600_000).toISOString(), now),
+    ).toBe('5 天前')
+    expect(
+      formatRelativeTimeText(new Date(now.getTime() - 45 * 24 * 3_600_000).toISOString(), now),
+    ).toBe(new Date(now.getTime() - 45 * 24 * 3_600_000).toLocaleDateString('zh-CN'))
+  })
+
+  it('未来时间按刚刚处理，非法/缺失返回 null', () => {
+    expect(formatRelativeTimeText(new Date(now.getTime() + 60_000).toISOString(), now)).toBe('刚刚')
+    expect(formatRelativeTimeText(null, now)).toBeNull()
+    expect(formatRelativeTimeText(undefined, now)).toBeNull()
+    expect(formatRelativeTimeText('', now)).toBeNull()
+    expect(formatRelativeTimeText('not-a-date', now)).toBeNull()
   })
 })

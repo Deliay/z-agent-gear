@@ -55,6 +55,8 @@ export interface NodeCardViewModel {
   model: string | null
   sessionId: string | null
   startedAt?: string | null
+  /** 实例详情提供的节点主会话最新 Token 用量摘要；null = 无摘要 */
+  tokenUsage: number | null
   reworkCount: number
   /** PR 唯一数据源（资源集合中不再包含 PR） */
   prLinks: WorkflowPullRequestLinkData[]
@@ -197,6 +199,7 @@ export function toNodeCardViewModel(
     model: modelId ? (labelMap?.[modelId] ?? modelId) : null,
     sessionId: node.sessionId,
     startedAt: node.startedAt,
+    tokenUsage: node.tokenUsage ?? null,
     reworkCount: node.reworkCount,
     prLinks,
     hasCheckRun: prLinks.some((link) => Boolean(link.checkRunUrl)),
@@ -406,6 +409,7 @@ const SCALAR_DATA_KEYS = [
   'model',
   'sessionId',
   'startedAt',
+  'tokenUsage',
   'reworkCount',
   'hasCheckRun',
   'moreResources',

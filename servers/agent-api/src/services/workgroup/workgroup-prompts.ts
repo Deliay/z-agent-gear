@@ -43,7 +43,15 @@ const STATUS_RULES = [
   '状态纪律（必须遵守）：',
   '- 每完成一步、开始一项新工作或遇到阻塞，都要调用 `status_update(subject, description)` 更新自己的状态；',
   '- `subject` 是一句话当前状态，`description` 补充关键细节（进行中/已完成/阻塞原因）；',
-  '- 不要长时间不更新状态，用户依赖 Dashboard 上的状态判断协作进展。',
+  '- 不要长时间不更新状态，用户依赖 Dashboard 上的状态判断协作进展；',
+  '- 每轮结束前必须用 `status_update` 或 `message_send` 向 @orchestrator 汇报本轮结果，未汇报会被视为非预期停滞；',
+  '- 受阻必须明确声明；受阻声明仅当前回合有效，新回合开始后需重新声明。',
+].join('\n');
+
+const ORCHESTRATOR_ALERT_RULES = [
+  '停滞告警处置纪律：',
+  '- 收到成员停滞告警后，先调用 `members_list` 核对全班运行态、最近活动时间与自我申报状态；',
+  '- 再决定催促、协助或销毁；不得无脑重复催促；已声明受阻的成员应协助其解除阻塞或销毁该角色。',
 ].join('\n');
 
 /** 成员独立副本约定（MEMBER_ISOLATED） */
@@ -120,9 +128,11 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区）；缺省 INHERIT。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
-    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `harness_list` / `harness_options`。',
+    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `harness_list` / `harness_options` / `members_list`。',
     '',
     STATUS_RULES,
+    '',
+    ORCHESTRATOR_ALERT_RULES,
     '',
     buildCollaborationRules(scope),
     '',
@@ -169,6 +179,78 @@ export function buildRecoveryPrompt(scope?: WorkgroupWorktreeScope | null): stri
     '随后继续原任务，并用 `status_update(subject, description)` 同步当前状态。',
     ...(scope === undefined ? [] : [`请按当前工作目录类型（${scopeLabel(scope ?? null)}）继续。`]),
   ].join('\n');
+}
+
+function singleLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 第 1 层自动催促文案（检测器唯一来源）：不 cancel，仅排队唤醒空闲成员。
+ */
+export function buildContinueNudge(): string {
+  return [
+    '[系统催促] 检测到你已空闲但尚未汇报本轮结果。',
+    '请继续当前任务；完成或告一段落后立即用 `status_update` 或 `message_send` 向 @orchestrator 汇报。',
+    '若确实受阻，请明确声明阻塞原因（受阻声明仅当前回合有效，新回合需重新声明）。',
+  ].join('\n');
+}
+
+export interface IdleAlertNoticeInput {
+  memberSlug: string;
+  memberSubject: string;
+  lastSessionActivityAt: string | null;
+  idleActionCount: number;
+  statusSubject: string | null;
+  statusDescription: string | null;
+}
+
+/**
+ * 第 2 层编排者停滞告警（仅注入、不 cancel；编排者不可达时由检测器跳过注入）。
+ */
+export function buildIdleAlertNotice(input: IdleAlertNoticeInput): string {
+  const status =
+    input.statusSubject === null && input.statusDescription === null
+      ? '未申报'
+      : `${input.statusSubject ?? '未申报'}：${input.statusDescription ?? ''}`.trim();
+  return [
+    `[成员停滞告警] 成员 \`${input.memberSlug}\`（${input.memberSubject}）在空闲后未按纪律汇报，已自动处理 ${input.idleActionCount} 次。`,
+    `最后活动时间：${input.lastSessionActivityAt ?? '未知'}`,
+    `自我申报：${status}`,
+    '请先调用 `members_list` 核对全班运行态，再决定催促、协助或销毁；不要无脑重复催促。',
+  ].join('\n');
+}
+
+export interface IdleEscalationInput {
+  workgroupName: string;
+  memberSlug: string;
+  memberSubject: string;
+  idleActionCount: number;
+}
+
+/**
+ * 升级到人的通知文案（只含元数据，不含会话/消息正文）。
+ */
+export function buildIdleEscalation(input: IdleEscalationInput): {
+  title: string;
+  summary: string;
+} {
+  return {
+    title: '工作组需要人工介入',
+    summary: `工作组「${input.workgroupName}」成员 ${input.memberSlug}（${input.memberSubject}）连续未汇报，自动催促已达上限（${input.idleActionCount} 次），请介入处理。`,
+  };
+}
+
+/**
+ * 人工一键催促消息正文（单一来源）：缺省温和催促 + 可选单行备注。
+ */
+export function buildHumanNudgeMessage(note?: string | null): string {
+  const lines = [
+    '请继续当前任务，并在本轮结束时用 `status_update` 或 `message_send` 向 @orchestrator 汇报进展；若受阻请明确说明原因。',
+  ];
+  const normalized = typeof note === 'string' ? singleLine(note) : '';
+  if (normalized) lines.push(`备注：${normalized}`);
+  return lines.join('\n');
 }
 
 export interface MessageNotificationInput {

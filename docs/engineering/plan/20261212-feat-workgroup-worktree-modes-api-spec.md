@@ -38,7 +38,7 @@ type: Permanent
 ### 1.2 不在本 spec 范围
 
 - 前端三选一、页签分类、归档弹窗计数、成员卡标签——由 `T-WGWTM-WEB*` / `T-WGWTM-WEB-B1` 覆盖（实现计划 §5）。
-- 040 迁移脚本本身的幂等/回填算法——由 `T-MIG40` 单测覆盖；本 spec 只验证「未迁移的存量文档读取派生正确」与「新字段写入后 API 可读」。
+- 043 迁移脚本本身的幂等/回填算法——由 `T-MIG43` 单测覆盖；本 spec 只验证「未迁移的存量文档读取派生正确」与「新字段写入后 API 可读」。
 - 控制器命令实现（真实 git/fs）——由 fake controller 应答；本 spec 验证命令时序与结果映射，不验证控制器内部。
 - 提示词文案逐字内容——由 `T-WGWTM19` 覆盖；本 spec 只抽检成员会话首条消息包含生效范围关键字（可选）。
 - 真实磁盘外部手工删除探测——平台不探测，由 PRD 口径说明；本 spec 不构造真实磁盘。
@@ -233,7 +233,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-worktree-modes.test.ts
 | §3.2 `worktree-cleanup.ts` 共享/成员/批量/租约 | API-WGWTM17~27 |
 | §3.2 MCP 工具参数与回执 | API-WGWTM7~9/10~16 |
 | §3.2 resolver/schema | 全部 GraphQL 用例 |
-| §3.2 040 迁移（派生读取） | API-WGWTM29（迁移算法由 T-MIG40 覆盖） |
+| §3.2 043 迁移（派生读取） | API-WGWTM29（迁移算法由 T-MIG43 覆盖） |
 | §7.3 不变量看护（ACTIVE 禁止/组优先/共享成员只读/越界不改状态） | API-WGWTM20~27 |
 
 ## 7. 相关文档

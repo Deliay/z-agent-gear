@@ -20,7 +20,7 @@ import {
   type WorkgroupGraphNode,
 } from '@/lib/workgroup-graph';
 import { layoutGraphNodes } from '@/components/workflow/graph/graph-layout';
-import { workgroupMemberStateVisual } from '@/lib/status-matrix';
+import { workgroupMemberRuntimeVisual } from '@/lib/status-matrix';
 import { EmptyState } from '@/components/ui/empty-state';
 
 export interface WorkgroupGraphTabProps {
@@ -37,7 +37,7 @@ type WorkgroupMemberGraphNode = Node<WorkgroupMemberGraphNodeData, 'workgroupMem
 
 /** 角色节点卡片：slug + 状态 + 入/出边徽标 */
 function WorkgroupMemberNodeCard({ data }: NodeProps<WorkgroupMemberGraphNode>) {
-  const visual = workgroupMemberStateVisual(data.state);
+  const visual = workgroupMemberRuntimeVisual(data);
 
   return (
     <div
@@ -52,9 +52,13 @@ function WorkgroupMemberNodeCard({ data }: NodeProps<WorkgroupMemberGraphNode>) 
       />
       <div className="flex min-w-0 items-center gap-1.5">
         <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">@{data.id}</span>
-        <span className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${visual.badge}`}>
-          {visual.label}
-        </span>
+        {visual && (
+          <span
+            className={`ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium ${visual.badge}`}
+          >
+            {visual.label}
+          </span>
+        )}
       </div>
       <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">{data.label}</p>
       <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">

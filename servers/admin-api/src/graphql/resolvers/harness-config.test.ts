@@ -20,7 +20,9 @@ const ADMIN = { id: 'a1', username: 'admin', mustChangePassword: false };
 const CONTEXT = { currentAdmin: ADMIN };
 
 const CONFIG = {
-  harnessType: 'OPENCODE',
+  harnessKey: 'opencode',
+  displayName: 'OpenCode',
+  source: 'BUILTIN',
   compactCommand: '/compact',
   updatedAt: new Date(0).toISOString(),
 };
@@ -40,7 +42,7 @@ describe('harness-config resolver 守卫与登记（T-HCA3）', () => {
     await expect(
       harnessConfigResolvers.Mutation.upsertHarnessConfig(
         {},
-        { harnessType: 'OPENCODE', compactCommand: '/compact' },
+        { harnessKey: 'opencode', compactCommand: '/compact' },
         { currentAdmin: null },
       ),
     ).rejects.toMatchObject({
@@ -61,7 +63,7 @@ describe('harness-config resolver 守卫与登记（T-HCA3）', () => {
     ).rejects.toMatchObject({ extensions: { code: 'MUST_CHANGE_PASSWORD' } });
   });
 
-  it('已认证 → 委托 service（查询全量 / 按 harnessType upsert）', async () => {
+  it('已认证 → 委托 service（查询全量 / 按 harnessKey upsert）', async () => {
     h.service.listConfigs.mockResolvedValue([CONFIG]);
     h.service.upsertConfig.mockResolvedValue({ ...CONFIG, compactCommand: '/custom' });
 
@@ -71,44 +73,46 @@ describe('harness-config resolver 守卫与登记（T-HCA3）', () => {
     await expect(
       harnessConfigResolvers.Mutation.upsertHarnessConfig(
         {},
-        { harnessType: 'OPENCODE', compactCommand: '/custom' },
+        { harnessKey: 'opencode', compactCommand: '/custom' },
         CONTEXT,
       ),
     ).resolves.toEqual({ ...CONFIG, compactCommand: '/custom' });
-    expect(h.service.upsertConfig).toHaveBeenCalledWith('OPENCODE', '/custom');
+    expect(h.service.upsertConfig).toHaveBeenCalledWith('opencode', '/custom');
   });
 
   it('服务层文案逐字透传：invalid compact command', async () => {
     h.service.upsertConfig.mockRejectedValue(new Error('invalid compact command'));
     const call = harnessConfigResolvers.Mutation.upsertHarnessConfig(
       {},
-      { harnessType: 'OPENCODE', compactCommand: 'nope' },
+      { harnessKey: 'opencode', compactCommand: 'nope' },
       CONTEXT,
     );
     await expect(call).rejects.toBeInstanceOf(GraphQLError);
     await expect(call).rejects.toThrow(/^invalid compact command$/);
   });
 
-  it('服务层文案逐字透传：invalid harness type', async () => {
-    h.service.upsertConfig.mockRejectedValue(new Error('invalid harness type'));
+  it('服务层文案逐字透传：invalid harness key', async () => {
+    h.service.upsertConfig.mockRejectedValue(new Error('invalid harness key'));
     await expect(
       harnessConfigResolvers.Mutation.upsertHarnessConfig(
         {},
-        { harnessType: 'CLAUDE_CODE' as never, compactCommand: '/compact' },
+        { harnessKey: 'not-exist', compactCommand: '/compact' },
         CONTEXT,
       ),
-    ).rejects.toThrow(/^invalid harness type$/);
+    ).rejects.toThrow(/^invalid harness key$/);
   });
 
-  it('E11000 → 配置已存在', async () => {
-    h.service.upsertConfig.mockRejectedValue(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
+  it('E11000 → invalid harness key', async () => {
+    h.service.upsertConfig.mockRejectedValue(
+      Object.assign(new Error('E11000 duplicate key'), { code: 11000 }),
+    );
     await expect(
       harnessConfigResolvers.Mutation.upsertHarnessConfig(
         {},
-        { harnessType: 'OPENCODE', compactCommand: '/compact' },
+        { harnessKey: 'opencode', compactCommand: '/compact' },
         CONTEXT,
       ),
-    ).rejects.toThrow(/^配置已存在$/);
+    ).rejects.toThrow(/^invalid harness key$/);
   });
 
   it('index 守卫：typeDefs 与 resolvers 均已登记（漏登记运行时无效）', () => {
@@ -121,7 +125,9 @@ describe('harness-config resolver 守卫与登记（T-HCA3）', () => {
 
     const config = schema.getType('HarnessConfig') as GraphQLObjectType;
     expect(Object.keys(config.getFields())).toEqual([
-      'harnessType',
+      'harnessKey',
+      'displayName',
+      'source',
       'compactCommand',
       'updatedAt',
     ]);

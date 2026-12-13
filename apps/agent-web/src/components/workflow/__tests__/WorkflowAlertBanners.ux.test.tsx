@@ -26,6 +26,7 @@ function node(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     reworkCount: 0,
     retryCount: 0,
     nextRetryAt: null,
+    tokenUsage: null,
     rejectInfo: null,
     failInfo: { reason: '测试失败', source: 'LLM_REPORTED', at: '' },
     ...overrides,

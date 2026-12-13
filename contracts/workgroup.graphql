@@ -5,6 +5,13 @@
 # 关联 PRD: docs/product/draft/20261201-workgroup-optimization.md（Issue #686）
 # 关联提案: docs/engineering/proposals/20261201-feat-workgroup-optimization.md
 #
+# 本期（#761）增量（成员运行态可见性与非预期空闲催促闭环）：
+# - WorkgroupMember 追加 6 个只读运行态字段（statusUpdatedAt / sessionStatus /
+#   lastSessionActivityAt / idleActionCount / idleActionAt / idleStalled），
+#   读时 join Session.status 与 Acpmessage.createdAt，零迁移；
+# - 追加 nudgeWorkgroupMember(id, memberId, note) 人类一键催促；
+# - 自动推进上限（idleActionCount 0..2）为服务端单一来源策略，不外泄契约常量。
+#
 # 本期（#686）增量：
 # - CreateWorkgroupInput.initNewWorktree（缺省 true，仅创建时生效）；
 # - Workgroup.initNewWorktree 只读透出（agentConfig.initNewWorktree !== false 冻结值）；
@@ -122,6 +129,21 @@ type WorkgroupMember {
   statusSubject: String
   # 当前状态·描述（status_update 写入）
   statusDescription: String
+  # 自我申报状态更新时间（status_update 写入；null = 从未申报）
+  statusUpdatedAt: String
+  # 成员会话当前运行态 = Session.status 镜像：
+  # running / idling / connecting / disconnected / ended；
+  # 无会话（HUMAN）、会话行缺失为 null
+  sessionStatus: String
+  # 成员会话最后活动时间（该会话最近一条消息时间；无会话/无消息为 null）。
+  # 近似口径：不等于「进入空闲的时刻」，UI 文案按「最后活动于 X 分钟前」展示
+  lastSessionActivityAt: String
+  # 本停滞周期系统已自动处理次数（0..2：1=催成员、2=唤醒编排者并升级到人）
+  idleActionCount: Int!
+  # 本停滞周期最近一次自动处理时间；null = 未自动处理
+  idleActionAt: String
+  # 是否「停滞」：本周期自动推进已用尽（计数达 2），且会话仍为空闲
+  idleStalled: Boolean!
   state: WorkgroupMemberState!
   # 当前会话（销毁后保留供只读回看；HUMAN 恒 null）
   sessionId: ID
@@ -346,4 +368,8 @@ extend type Mutation {
   # 组共享副本强制销毁：仅允许组已归档/软删流程中调用（ACTIVE → INVALID_STATE）；
   # 执行前防御性关闭任何仍引用该目录的残余会话。
   destroyWorkgroupSharedWorktree(id: ID!): WorkgroupSharedWorktreeDestroyResult!
+  # 人类一键催促：以 @人类 身份向目标成员发送催促消息并复位其停滞周期。
+  # 目标须为本组成员且 state=ACTIVE、sessionStatus=idling；HUMAN / 已销毁 / 已归档 / 已删除拒绝。
+  # 复用 sendWorkgroupMessage 的落库与未读语义；会话已空闲，注入不再下发 acp:cancel。
+  nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
 }

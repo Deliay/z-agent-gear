@@ -43,6 +43,7 @@ export const INTERACTION_WINDOWS_MS: Record<NotificationCategory, number> = {
   ELICITATION_REQUEST: 30 * 60 * 1000,
   HARNESS_LOGIN_REQUEST: 30 * 60 * 1000,
   WORKFLOW_INTERVENTION: 5 * 60 * 1000,
+  WORKGROUP_INTERVENTION: 5 * 60 * 1000,
   SESSION_COMPLETED: 5 * 60 * 1000,
   SESSION_FAILED: 5 * 60 * 1000,
   SESSION_DISCONNECTED: 5 * 60 * 1000,
@@ -55,6 +56,7 @@ export const INTERACTIVE_CATEGORIES: ReadonlySet<NotificationCategory> = new Set
   'ELICITATION_REQUEST',
   'HARNESS_LOGIN_REQUEST',
   'WORKFLOW_INTERVENTION',
+  'WORKGROUP_INTERVENTION',
   'SESSION_REVIEW_REQUESTED',
 ]);
 
@@ -62,6 +64,7 @@ export const NOTIFICATION_EVENT_TYPES = {
   todoCreated: 'todo.created',
   sessionStatus: 'session.status',
   reviewRequested: 'session.review.requested',
+  workgroupIdleEscalated: 'workgroup.idle.escalated',
 } as const;
 
 export type NotificationEventType =
@@ -84,6 +87,9 @@ export interface NotificationEventEnvelope {
     todoId?: string | null;
     interactionId?: string | null;
     reviewId?: string | null;
+    /** 工作组干预事件（workgroup.idle.escalated）元数据 */
+    workgroupId?: string | null;
+    memberSlug?: string | null;
   };
 }
 

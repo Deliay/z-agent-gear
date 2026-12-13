@@ -2082,7 +2082,11 @@ const ISO_WORKFLOW_TEMPLATES = `
 `;
 const ISO_WORKFLOW_INSTANCES = `
   query IsoWorkflowInstances {
-    workflowInstances { id name resourceWorkspaceId workspaceId }
+    workflowInstances {
+      items { id name resourceWorkspaceId workspaceId }
+      nextCursor
+      hasNextPage
+    }
   }
 `;
 const ISO_REFRESH_CAPABILITIES = `
@@ -2936,7 +2940,7 @@ describe('多租户二期：8 个资源集合的工作区隔离（T-WS-ISO）', 
   it('T-WS-ISO6 workflowInstances：成员可见他人实例，非成员不可见，resourceWorkspaceId=当前工作区', async () => {
     const member = await gql(ISO_WORKFLOW_INSTANCES, undefined, developer.token, normalId);
     expect(member.errors, JSON.stringify(member.errors)).toBeUndefined();
-    const row = member.data.workflowInstances.find((item: { id: string }) => item.id === instanceId);
+    const row = member.data.workflowInstances.items.find((item: { id: string }) => item.id === instanceId);
     expect(row, 'developer 应看到 admin 在普通工作区实例化的工作流').toBeDefined();
     expect(row.resourceWorkspaceId).toBe(normalId);
     // 项目工作区语义（workspaceId）与租户工作区语义（resourceWorkspaceId）互不影响
@@ -2956,13 +2960,13 @@ describe('多租户二期：8 个资源集合的工作区隔离（T-WS-ISO）', 
     });
 
     const outsiderList = await gql(ISO_WORKFLOW_INSTANCES, undefined, outsider.token);
-    expect(outsiderList.data.workflowInstances.some((item: { id: string }) => item.id === instanceId)).toBe(false);
+    expect(outsiderList.data.workflowInstances.items.some((item: { id: string }) => item.id === instanceId)).toBe(false);
 
     const otherWorkspace = await gql(ISO_WORKFLOW_INSTANCES, undefined, admin.token, teamGlobalId);
-    expect(otherWorkspace.data.workflowInstances.some((item: { id: string }) => item.id === instanceId)).toBe(false);
+    expect(otherWorkspace.data.workflowInstances.items.some((item: { id: string }) => item.id === instanceId)).toBe(false);
 
     const adminList = await gql(ISO_WORKFLOW_INSTANCES, undefined, admin.token, normalId);
-    expect(adminList.data.workflowInstances.some((item: { id: string }) => item.id === instanceId)).toBe(true);
+    expect(adminList.data.workflowInstances.items.some((item: { id: string }) => item.id === instanceId)).toBe(true);
   });
 
   it('T-WS-ISO7 workflowTemplates：内置模板全工作区可用且 resourceWorkspaceId=null，自定义模板归属工作区', async () => {

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { GitBranch, Plus, RefreshCw } from 'lucide-react';
+import { useQuery } from '@apollo/client/react';
+import { GitBranch, Loader2, Plus, RefreshCw } from 'lucide-react';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../stores/auth';
 import { useHomeOverview } from '../stores/homeOverview';
@@ -15,7 +16,12 @@ import {
   nodeStatusVisual,
   resolveLastNodeSemanticType,
 } from '../components/workflow/WorkflowNodeTreeConstants';
-import type { WorkflowInstanceSummaryData, WorkflowInstanceUnavailableReason } from '../graphql/workflow';
+import {
+  GET_WORKFLOW_INSTANCES,
+  type GetWorkflowInstancesQuery,
+  type WorkflowInstanceSummaryData,
+  type WorkflowInstanceUnavailableReason,
+} from '../graphql/workflow';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
 import {
   WORKFLOW_INSTANCE_FILTERS,
@@ -24,6 +30,8 @@ import {
 } from '../lib/workflow-instance-filter';
 
 const NO_ONLINE_CONTROLLER_HINT = '暂无在线控制器，请先在主机页确认环境在线';
+/** 实例列表单页大小（与契约缺省一致，服务端上限 100） */
+const INSTANCE_PAGE_SIZE = 20;
 
 function unavailableReasonLabel(reason: WorkflowInstanceUnavailableReason | undefined): string {
   return reason === 'CONTROLLER_DELETED' ? '控制器已删除' : '控制器离线';
@@ -50,27 +58,70 @@ function IndexStatusBadge({ instance }: { instance: WorkflowInstanceSummaryData 
 export default function WorkflowsIndexPage() {
   const isMobile = useIsMobile();
   const { user } = useAuth();
-  const { data, loading, error, refetch } = useHomeOverview();
+  const {
+    data: homeData,
+    loading: homeLoading,
+    error: homeError,
+    refetch: refetchHome,
+  } = useHomeOverview();
+  const {
+    data: listData,
+    loading: listLoading,
+    error: listError,
+    fetchMore,
+    refetch: refetchList,
+  } = useQuery<GetWorkflowInstancesQuery>(GET_WORKFLOW_INSTANCES, {
+    variables: { first: INSTANCE_PAGE_SIZE },
+    skip: isMobile,
+    fetchPolicy: 'cache-and-network',
+  });
   const navigate = useNavigate();
   const [showInstantiateDialog, setShowInstantiateDialog] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkflowInstanceFilterKey>('all');
+
+  // 连接对象由 Apollo 分页缓存累积（见 createAgentGearCache）：首页替换、追加页按 id 合并。
+  // 组件直接同步派生列表，避免「先空态再 effect 填充」的闪烁，也避免缓存更新时丢弃追加页。
+  const connection = listData?.workflowInstances;
+  const instances = connection?.items ?? [];
+  const nextCursor = connection?.nextCursor ?? null;
+  const hasNextPage = connection?.hasNextPage ?? false;
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasNextPage || !nextCursor) return;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      await fetchMore({
+        variables: { first: INSTANCE_PAGE_SIZE, after: nextCursor },
+      });
+    } catch {
+      // 加载更多失败保留已加载内容，仅提示可重试
+      setLoadMoreError('加载更多失败，请重试');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   if (isMobile) {
     return <Sidebar name={user?.name ?? ''} mobile activeDomain="workflows" />;
   }
 
-  const workflowInstances = [...(data?.workflowInstances ?? [])].sort(
-    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-  );
-  const controllers = data?.controllers ?? [];
+  const controllers = homeData?.controllers ?? [];
   // 门禁：仅在线控制器可实例化，禁止离线兜底（领域不变量：离线实例化会立即不可用）
   const onlineControllers = controllers.filter((c) => c.status === 'online');
   const defaultController = onlineControllers[0] ?? null;
   const canInstantiate = defaultController != null;
 
   const filteredInstances = filter === 'all'
-    ? workflowInstances
-    : workflowInstances.filter((instance) => instanceFilterBucket(instance) === filter);
+    ? instances
+    : instances.filter((instance) => instanceFilterBucket(instance) === filter);
+
+  const firstPageLoading =
+    !connection && ((listLoading && !listData) || (homeLoading && !homeData));
+  const firstPageError =
+    !connection && (Boolean(listError) || Boolean(homeError) || (!listLoading && !listData && !homeData));
 
   const instantiateButton = (size: 'sm' = 'sm') => (
     <Button
@@ -104,14 +155,14 @@ export default function WorkflowsIndexPage() {
         </div>
       </div>
 
-      {loading && !data ? (
+      {firstPageLoading ? (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="workflows-index-skeleton">
           <Skeleton variant="card" />
           <Skeleton variant="card" />
           <Skeleton variant="card" />
           <Skeleton variant="card" />
         </div>
-      ) : error && !data ? (
+      ) : firstPageError ? (
         <div
           className="flex flex-col items-center justify-center gap-3 py-12 text-center"
           data-testid="workflows-index-error"
@@ -120,12 +171,19 @@ export default function WorkflowsIndexPage() {
           <p className="max-w-xs text-xs text-muted-foreground">
             请检查网络或服务状态后重试；本次失败不会被视为暂无实例。
           </p>
-          <Button size="sm" variant="outline" onClick={() => void refetch()}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              void refetchList();
+              void refetchHome();
+            }}
+          >
             <RefreshCw className="size-3.5" />
             重试
           </Button>
         </div>
-      ) : workflowInstances.length === 0 ? (
+      ) : instances.length === 0 ? (
         <EmptyState
           icon={GitBranch}
           title="暂无活跃工作流实例"
@@ -170,7 +228,7 @@ export default function WorkflowsIndexPage() {
                     className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex min-w-0 items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-foreground">
+                      <span className="min-w-0 truncate text-sm font-medium text-foreground">
                         {wf.name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
@@ -187,7 +245,7 @@ export default function WorkflowsIndexPage() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="truncate">
+                      <span className="min-w-0 truncate">
                         {wf.controller?.name || '未知控制器'} ·{' '}
                         {wf.currentNodeNames[0] ?? wf.lastNodeName ?? '未开始'}
                       </span>
@@ -203,6 +261,34 @@ export default function WorkflowsIndexPage() {
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {hasNextPage && nextCursor && (
+            <div className="flex flex-col items-center gap-2 pt-1">
+              {loadMoreError && (
+                <p
+                  data-testid="workflows-load-more-error"
+                  className="text-xs text-destructive-text"
+                  role="alert"
+                >
+                  {loadMoreError}
+                </p>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void handleLoadMore()}
+                disabled={loadingMore}
+                aria-label={loadMoreError ? '重试加载更多' : '加载更多'}
+              >
+                {loadingMore ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                {loadingMore ? '加载中…' : loadMoreError ? '重试加载更多' : '加载更多'}
+              </Button>
             </div>
           )}
         </div>

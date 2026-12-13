@@ -33,6 +33,7 @@ import {
   cloudHostStatusText,
 } from '@/components/cloud-host/cloud-host-status';
 import { cloudStorageStatusLabel } from '@/lib/cloud-storage';
+import { harnessLabel } from '@/lib/harness-labels';
 import {
   AGENT_GEAR_UPGRADE_POLL_INTERVAL_MS,
   AGENT_GEAR_UPGRADE_TIMEOUT_MESSAGE,
@@ -193,7 +194,11 @@ function CloudHostPanel({
         </div>
         <div className="col-span-2 sm:col-span-1">
           <dt className="text-xs text-muted-foreground">Harness 工具</dt>
-          <dd className="break-words">{cloudHost.harnessTypes.join(', ') || '—'}</dd>
+          <dd className="break-words">
+            {(cloudHost.harnessKeys ?? cloudHost.harnessTypes)
+              .map((key) => harnessLabel(key))
+              .join(', ') || '—'}
+          </dd>
         </div>
       </dl>
       {cloudHost.spec && (
