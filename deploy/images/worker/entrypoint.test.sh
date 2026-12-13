@@ -471,6 +471,32 @@ assert_contains "$STUB_DIR/setpriv_env" "PNPM_HOME=/home/worker/.local/share/pnp
 assert_contains "$STUB_DIR/setpriv_env" "PATH=$ZAG_WORKER_NVM_DIR/current/bin:/home/worker/.local/share/pnpm/bin:/home/worker/.local/share/pnpm:" "T-EP11 PATH 以 worker nvm 打头并含 pnpm 全局 bin"
 assert_contains "$ENTRYPOINT" 'WORKER_NVM_DIR="${ZAG_WORKER_NVM_DIR:-$WORKER_HOME/.nvm}"' "T-EP11 默认 nvm 目录为 /home/worker/.nvm"
 teardown_env
+
+echo "== T-EP11a: 运行期 PATH 覆盖用户级 bin（自定义 Harness 探测/拉起） =="
+# 回归：#800「添加自定义 Harness 工具无法被探测到」。
+# 官方/第三方安装器（如 Antigravity 的 install-agy.sh）按 XDG 惯例把 CLI 装到
+# $HOME/.local/bin，仅把 PATH 写进 ~/.bashrc/~/.profile（登录/交互 shell 生效）；
+# 而 agent-gear 的探测（exec → sh -c）与 ACP 拉起（spawn 继承 process.env）都只看
+# 入口构造的 worker PATH。若该 PATH 不含 $HOME/.local/bin，就会出现「人在容器里能跑、
+# 平台探测不到」的分裂。此用例锁定用户级 bin 必须进入运行期 PATH。
+setup_env
+rc=$(run_entrypoint)
+assert_eq 0 "$rc" "T-EP11a 入口正常退出"
+assert_contains "$STUB_DIR/setpriv_env" "PATH=$ZAG_WORKER_NVM_DIR/current/bin:/home/worker/.local/share/pnpm/bin:/home/worker/.local/share/pnpm:/home/worker/.local/bin:" "T-EP11a worker PATH 含 ~/.local/bin 且不抢占平台工具链"
+# 行为断言：用入口构造的 PATH（把固定 HOME 换成本次夹具）以 `sh -c` 执行探测命令，
+# 用户级 bin 里的 CLI 必须可被解析——这正是 AcpDetector 对 probeCommand 的执行形态。
+mkdir -p "$TEST_DIR/home-local-bin"
+printf '#!/usr/bin/env bash\necho "1.5.30"\n' > "$TEST_DIR/home-local-bin/agy"
+chmod +x "$TEST_DIR/home-local-bin/agy"
+WORKER_PATH_VALUE="$(grep -F 'PATH=' "$STUB_DIR/setpriv_env" | tail -n 1 | sed 's/^PATH=//')"
+WORKER_PATH_VALUE="${WORKER_PATH_VALUE//\/home\/worker\/.local\/bin/$TEST_DIR/home-local-bin}"
+if PATH="$WORKER_PATH_VALUE" sh -c 'agy --version' > "$TEST_DIR/probe.out" 2>&1; then
+  pass "T-EP11a 探测命令经运行期 PATH 命中用户级 bin（$(cat "$TEST_DIR/probe.out")）"
+else
+  fail "T-EP11a 探测命令无法命中用户级 bin（PATH=$WORKER_PATH_VALUE）"
+fi
+teardown_env
+
 echo "== T-EP12: 单行 JSON 日志（T-OBS16） =="
 setup_env
 # 提取 log/json_escape 函数做单元级验证（source 整个 entrypoint 会执行主流程）
