@@ -18,6 +18,8 @@ type: Permanent
 > 本 spec 是 [[20261213-feat-workgroup-stability-hardening.md]] §5 引用的**可独立执行交付物**：实现完成后在 `tests/api/src/agent-api/workgroup-stability-hardening.test.ts` 落地 API-WGSTB1~45，夹具与 helper 收敛在 `workgroup-stability-hardening-support.ts`。
 > 契约口径以 `contracts/workgroup.graphql`（本期增量）为准；**本 spec 不引入契约变更**，只验证新契约/既有契约的输出正确性、生命周期约束、队列语义与兼容读取。
 > 测试底座复用 `tests/api/src/agent-api/workgroup-optimization.test.ts`（fake controller：`acp:*`、`git:worktree:*`、`fs:remove-dir`、MCP relay）与 `tests/api/src/agent-api/session-queue.test.ts`（`acp:prompt:start/complete` 驱动会话状态、`session:message`/`session:queue` 观测）；**不要另写一套协议 mock**。
+>
+> **返工修订**：① `API-WGSTB8` 改为「成员发给成员」并移除错误的 `unreadForHuman` 断言（`human-unread.ts:38`，人类自发/成员定向均不计人类未读）；② `API-WGSTB22/23/25/27` 按 `sessionService.create` **异步**语义重写构造路径（同步失败用 `git:worktree:add` 失败；带旧 `sessionId` 的 `FAILED` 用异步 `ended` 制造；新 `sessionId` 经 `nextAcpStartSession` 获取）；③ `API-WGSTB14` 标注 ~90s 慢用例并移除不存在的超时常量注入假设（F45）；④ 新增 helper `nextAcpStartSession` / `waitMemberState`。
 
 ## 1. 范围
 
@@ -80,7 +82,9 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 
 | 组件 | 能力 | 断言用途 |
 |---|---|---|
-| `registerFakeController(token, tag, opts)` | 复用 `workgroup-optimization.test.ts` 样板并扩展：应答 `acp:check` / `acp:start` / `acp:stop` / `acp:cancel`（记录 `events`）/ `git:worktree:add|remove` / `fs:remove-dir`；记录 `acp:message`；提供 `runPrompt(sessionId)`（发 `acp:prompt:start`）、`completePrompt(sessionId)`（发 `acp:prompt:complete`）；变体 `failStart`、`failRemove`、`gitRemoveSuccess`、`fsRemoveSuccess`、`startDelayMs`、`ignoreCancel` | 全部用例 |
+| `registerFakeController(token, tag, opts)` | 复用 `workgroup-optimization.test.ts` 样板并扩展：应答 `acp:check` / `acp:start` / `acp:stop` / `acp:cancel`（记录 `events`）/ `git:worktree:add\|remove` / `fs:remove-dir`；记录 `acp:message`；提供 `runPrompt(sessionId)`（发 `acp:prompt:start`）、`completePrompt(sessionId)`（发 `acp:prompt:complete`）；变体 `failWorktreeAdd`（构造同步拉起失败）、`failRemove`、`gitRemoveSuccess`、`fsRemoveSuccess`、`startDelayMs`、`ignoreCancel` | 全部用例 |
+| `nextAcpStartSession(fake, predicate?)` | 等待（或预注册）下一次 `acp:start` 事件并返回 `data.sessionId`（agent-api 侧会话 id）；用于「`role_create` 返回前拿不到新会话 id」的场景（API-WGSTB27） | API-WGSTB27 |
+| `waitMemberState(token, groupId, slug, state, timeoutMs)` | 轮询 `workgroup(id)` 等待成员状态收敛 | API-WGSTB22~27 |
 | `watchRedis(pattern)` | 订阅并收集 `session:message` / `session:queue` / `session:status` 载荷 | API-WGSTB5~16/22~27 |
 | `createWorkgroup(token, input)` | `CREATE_WORKGROUP`（三态 Worktree） | 全部 |
 | `queryWorkgroup(token, id)` | `workgroup(id)` 全字段（含成员 `state/sessionId/failReason/delivery`） | 全部 |
@@ -104,7 +108,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 | # | 夹具 | 构造方式 | 复用 |
 |---|---|---|---|
 | F1 | 用户 A / B | `createFrontUser()` ×2（独立 token） | 全部；越权用 B 访问 A |
-| F2 | fake controller + 能力 | `registerFakeController`；`homeDir=/home/fake`；`acp:check` 返回 `opencode available`；`git:worktree:add` 返回 `worktreePath/branch` | 全部 |
+| F2 | fake controller + 能力 | `registerFakeController`；`homeDir=/home/fake`；`acp:check` 返回 `opencode available`；`git:worktree:add` 返回 `worktreePath/branch`；按用例切换 `failWorktreeAdd` / `failRemove` / `ignoreCancel` 变体 | 全部 |
 | F3 | 项目工作区 | `createWorkspace`（`path=/home/fake/project`） | 全部 |
 | F4 | 单人工作区工作组 | `createWorkgroup`（`PER_MEMBER`，编排者 + @人类） | API-WGSTB1~16/22~27/38~43 |
 | F5 | 三成员工作组 | F4 + MCP `role_create` ×2（`worker-a` / `worker-b`），各自有会话 | 队列矩阵与顺序、保序 |
@@ -135,9 +139,9 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 | API-WGSTB5 | `idling` + `QUEUE`：入队后立即派发、不打断 | F4，等待成员会话 `status='idling'` → `sendMessage({ body, delivery:'QUEUE' })` | 队列项最终被消费（`queuedPrompts` 为空或该项 `DISPATCHING→消失`）；fake 收到 1 条含消息 `slug` 的 `acp:message`；`events` 不含 `acp:cancel`；成员 `state` 仍 `ACTIVE` |
 | API-WGSTB6 | `running` + `QUEUE`：不打断、回合结束派发 | fake `runPrompt(memberSessionId)` → 等 `status='running'` → `sendMessage({ body, delivery:'QUEUE' })` | 1s 内无该通知的 `acp:message`；`events` 不含 `acp:cancel`；会话 `queuedPrompts` 含 1 条 `mode='QUEUE' status='PENDING'`；`completePrompt()` 后 `waitFor` 通知到达且队列清空 |
 | API-WGSTB7 | 连续多条 QUEUE 保序 | `running` 态连续发送 3 条（不同 slug）→ `completePrompt()` | 3 条通知按**发送顺序**到达（fake `acp:message` 内容顺序 = 发送顺序）；无 `acp:cancel` |
-| API-WGSTB8 | `creating` / `connecting` 跳过 | 直写成员会话 `status='creating'`（或刚创建未握手）发消息；再直写 `connecting` 发另一条 | 两种状态均：`queuedPrompts` 无新增 `PENDING`；无 `acp:message`；无 `acp:cancel`；消息落库且 `unreadForHuman` 计数包含该消息（收件箱兜底） |
-| API-WGSTB9 | `disconnected` 跳过 | 直写会话 `status='disconnected'` → 发消息 | 同 API-WGSTB8：零入队、零注入、零 cancel；消息可经未读查收 |
-| API-WGSTB10 | `ended` 跳过且不 resume | 关闭成员会话（`closeSession`）→ 发消息 | 零入队、零注入；无 `acp:resume` / `acp:start` 命令；会话仍 `ended`；消息落库可查 |
+| API-WGSTB8 | `creating` / `connecting` 跳过 | F5 成员 A 经 MCP `message_send` 发消息，B 的会话分别直写为 `creating` / `connecting` 后再各发一条（共 2 条定向消息） | 两种状态均：B 的会话 `queuedPrompts` 无 `PENDING` 项；无 `acp:message` 注入、无 `acp:cancel`；**消息已落库**（DB 按 slug 可查、`workgroup.messages` 可见）；随后把 B 会话置为 `idling`/`ACTIVE` 后，B 调 `messages_unread` 能查收到这两条（收件箱兜底）。**不**断言 `unreadForHuman`（接收者是成员 B，非 @人类；且人类自发消息恒不计未读） |
+| API-WGSTB9 | `disconnected` 跳过 | 直写成员 B 会话 `status='disconnected'` → 人类 `sendMessage({ body, receivers:['<B slug>'] })` | 零入队、零注入、零 cancel；消息落库；把 B 会话恢复为 `idling` 后 B 调 `messages_unread` 能查收该消息（收件箱兜底） |
+| API-WGSTB10 | `ended` 跳过且不 resume | `closeSession(B)` → 人类 `sendMessage({ body, receivers:['<B slug>'] })` | 零入队、零注入；无 `acp:resume` / `acp:start` 命令；B 会话仍 `ended`；消息落库（DB 可查，不自动恢复会话） |
 | API-WGSTB11 | 待发队列满不叠加、不降级打断 | 直写会话已有 20 条 `PENDING` `QUEUE` 项 → `running` 态发第 21 条 | 队列仍 20 条（无新增）；消息落库；无 `acp:cancel`（**不得静默降级为硬打断**）；不抛错给发送方 |
 
 ### 4.3 INTERRUPT 投递矩阵（API-WGSTB12~16）
@@ -146,7 +150,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 |---|---|---|---|
 | API-WGSTB12 | `idling` + `INTERRUPT`：不产生多余打断 | 成员 `idling` → `sendMessage({ delivery:'INTERRUPT' })` | 通知即时到达（`acp:message`）；**无** `acp:cancel`；队列项短暂存在后消费，最终 `PENDING` 为 0 |
 | API-WGSTB13 | `running` + `INTERRUPT`：先停后发 | fake `runPrompt()` → `status='running'` → `sendMessage({ delivery:'INTERRUPT' })` → `completePrompt()` | `events` 含 1 次 `acp:cancel`；通知 `acp:message` 出现在 `acp:prompt:complete` **之后**（回归「先停后发」无竞态）；消息不丢失 |
-| API-WGSTB14 | 打断超时兜底 | fake `ignoreCancel`，`running` 态发 `INTERRUPT` → 等待 60s+（测试用短超时可注入常量则优先） | 30s 附近出现第 2 次 `acp:cancel`；60s 后收到 `session:queue` 的 `error(steer_timeout)`；队列项仍为 `PENDING`/`STEER` 且位于队首；消息未丢失 |
+| API-WGSTB14 | 打断超时兜底（**慢用例 ~90s，置于套件末尾**） | fake `ignoreCancel`，`running` 态发 `INTERRUPT`；按 `session-queue.test.ts` `API-PQ14`（`session-queue.test.ts:780`）先例等待 | 约 30s 出现第 2 次 `acp:cancel`；约 60s 收到 `session:queue` 的 `error(steer_timeout)`（SSE `queue:error` 或 Redis 订阅二者其一）；队列项仍为 `mode='STEER' status='PENDING'` 且位于队首；随后 `completePrompt()` 仍优先派发该通知（不丢内容）。**不依赖 env 注入缩短超时**（`STEER_TIMEOUT_MS`/`STEER_GIVEUP_MS` 硬编码，F45） |
 | API-WGSTB15 | 回滚持锁：入队延迟派发 | `acquireRevertLock(memberSessionId)` → `idling` 态发 `QUEUE` 消息 | 队列项保留 `PENDING`；`events` 无 `acp:cancel`；无「dispatch failed」可观测副作用（消息未丢）；`releaseRevertLock` + `completePrompt/runPrompt` 后消息被正常消费 |
 | API-WGSTB16 | 投递不写已读 | ① 人类在 `idling` 态分别发 `QUEUE` 与 `INTERRUPT` 各 1 条 → 查成员 `messages_unread`；② 成员 A 经 MCP 向 @人类 发 1 条 → 查 `workgroup.unreadForHuman` | ① 两条均在成员未读列表中出现（投递不消费未读）；@人类 自己的 `unreadForHuman` 不因自己发送而增加（排除自己发送）；② 人类未读 +1，与 `delivery` 取值无关；成员 A 自身未读不变 |
 
@@ -162,14 +166,19 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 
 ### 4.5 成员状态一致性（API-WGSTB22~27）
 
+> **构造前提（会话创建是异步的）**：`sessionService.create()` 只写 `Session(status='creating')` 并 publish `acp:start` 后**立即返回，不等待** `acp:start:result`（F42 / `session.ts:954-991`）。因此：
+> - **同步拉起失败**只能由 `git:worktree:add` 失败（`PER_MEMBER` 组）等 `create()` 内失败构造，此时 `sessionId` 为 `null`、不会 publish `acp:start`；
+> - **带旧 `sessionId` 的 `FAILED`** 必须先生成成员（`perMember` 建出独立副本），再经 fake `acp:stopped` / publish `session:status ended` 让 `member-status-sync` 置 `FAILED`；
+> - `role_create` 返回前拿不到新 `sessionId`，需用 `nextAcpStartSession(fake)` 从 `acp:start` 事件获取。
+
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-WGSTB22 | 旧会话迟到 `ended` 不误杀新成员 | 成员首次拉起失败（`failStart`）→ 同 slug 重试成功得到新 `sessionId` → 对**旧** `sessionId` publish `session:status ended` | 成员仍 `ACTIVE`；`sessionId` 仍为新会话；`failReason=null`；成员未被置 `FAILED` |
-| API-WGSTB23 | 启动失败收敛 `FAILED` | `failStart` → `role_create` | 成员 `state='FAILED'`、`failReason` 非空（含失败原因）；不出现 `ACTIVE`；组内其它成员不受影响 |
+| API-WGSTB22 | 旧会话迟到 `ended` 不误杀新成员 | F5 成员首次成功建出（记 `oldSessionId`）→ fake 发 `acp:stopped` 或 publish `session:status ended(old)` → `waitMemberState=FAILED` 且成员 `sessionId===oldSessionId` → 同 slug `role_create` 重试成功（`newSessionId`）→ 再 publish `ended(old)` | 成员 `ACTIVE`；`sessionId===newSessionId`；`failReason=null`；未被置 `FAILED`（旧会话事件按 `sessionId` 失配） |
+| API-WGSTB23 | 同步拉起失败收敛 `FAILED` | `PER_MEMBER` 组 + fake `failWorktreeAdd` → `role_create` | 调用返回失败（`WORKGROUP_MEMBER_START_FAILED` 或等价文案）；成员 `state='FAILED'`、`sessionId=null`、`failReason` 非空；不存在该成员的可写会话（`sessions` 中无可写/存活会话）；组内其它成员不受影响 |
 | API-WGSTB24 | 重复结束通知幂等 | 对当前会话连续 publish `ended` 两次 | 成员 `FAILED`（或已由受控入口置 `DESTROYED`，见用例前置）；`failReason` 不重复追加、不变化；无异常日志升级为 error 的副作用（消息/状态未被二次改写） |
-| API-WGSTB25 | `FAILED → CREATING` 清旧 `sessionId` | F2 `failStart` 制造 `FAILED`（记录旧 `sessionId`）→ 同 slug 重试成功 | 重试后成员 `sessionId` ≠ 旧值；重试过程中对旧 `sessionId` publish `ended` 无副作用；成员最终 `ACTIVE` |
+| API-WGSTB25 | `FAILED → CREATING` 清旧 `sessionId` | 复用 API-WGSTB22 的 `FAILED(oldSessionId)` 前置 → 同 slug 重试成功（`newSessionId`）→ 直读成员行 | 重试复位后旧值被清空、最终 `sessionId===newSessionId`（≠ 旧值）；重试过程中对 `oldSessionId` publish `ended` 无副作用；成员最终 `ACTIVE` |
 | API-WGSTB26 | 归档与启动并发最终唯一态 | `role_create` 后立即 `archiveWorkgroup(id, destroyWorktrees:false)` | `waitFor` 收敛：组 `status='ARCHIVED'` 且该成员 `state='DESTROYED'`；**不存在**「组 `ARCHIVED` + 成员 `ACTIVE`」；归档后成员会话不可写（`readOnlyReason` 非空或 `status` 终态） |
-| API-WGSTB27 | 不变量：无稳定「ACTIVE + ended」 | 对 `role_create` 期间的成员会话立刻 `closeSession`（制造激活前终态） | 5s 内收敛为：成员 `FAILED`（`failReason` 非空）**或** 成员 `ACTIVE` 且其 `sessionId` 对应会话状态非 `ended/removed`；**禁止**出现稳定 `ACTIVE` + `ended`（确定性单元覆盖见 `T-WGSTB9`） |
+| API-WGSTB27 | 不变量：无稳定「ACTIVE + ended」 | 先 `nextAcpStartSession(fake)` 预注册 → 调 `role_create`；拿到新 `sessionId` 后立即 `closeSession`（或 publish `ended`） | 5s 内收敛为：成员 `FAILED`（`failReason` 非空、`sessionId===该新会话 id`）**或** 成员 `ACTIVE` 且其 `sessionId` 对应会话状态非 `ended/removed`；**禁止**出现稳定 `ACTIVE` + `ended`（确定性单元覆盖见 `T-WGSTB9`） |
 
 ### 4.6 Worktree 销毁终态与编排者保护（API-WGSTB28~33）
 
@@ -244,7 +253,8 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 - **命令时序不可判定**：fake controller 未记录 `acp:cancel`/`acp:stop`/`git:worktree:remove`/`fs:remove-dir`，导致「普通不打断」「先停后删」无法断言。
 - **事件观测缺失**：未订阅 `session:queue` / `session:message`，导致超时兜底与「已入队」不可判定。
 - **前置缺失**：`MONGODB_URI` 缺失时依赖 DB 的用例必须显式 skip 并标注，而不是静默通过。
-- **时间阈值滥用**：用固定 `sleep` 替代 `waitFor`，或把 60s 超时用例的等待阈值设为恰好等于实现常量（应留 ≥5s 余量或注入短超时）。
+- **时间阈值滥用**：用固定 `sleep` 替代 `waitFor`，或把 60s 超时用例的等待阈值设为恰好等于实现常量（应留 ≥5s 余量）。
+- **假设超时常量可注入**：`STEER_TIMEOUT_MS=30s` / `STEER_GIVEUP_MS=60s` 为硬编码常量且本期零改动（F45）；`API-WGSTB14` 必须作为 ~90s 慢用例串行执行并置于套件末尾（参照 `session-queue.test.ts` `API-PQ14` 先例），不得依赖不存在的 env 注入。
 
 ### 5.3 执行纪律
 
@@ -265,7 +275,8 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 | §3.2 `member-status-sync.ts` | API-WGSTB22/24/27 |
 | §3.2 `worktree-cleanup.ts`（终态先行/编排者保护/派生） | API-WGSTB28~37 |
 | §3.2 `summary.ts` 固定 3 查询与未读口径 | API-WGSTB38~43 |
-| §3.2 MCP `message_send.delivery` 与读工具不变 | API-WGSTB18~21 |
+| §3.2 MCP `message_send.delivery` 与读工具投影（`includeDelivery:false`） | API-WGSTB18~21 |
+| §3.2 `service.ts` 建会话即回写 `sessionId` 与 `D27` 持锁复核 | API-WGSTB22/25/27 |
 | §3.2 GraphQL schema/resolver | 全部 GraphQL 用例 |
 | §7.3 不变量看护 | API-WGSTB5~17/22~37/42 |
 
