@@ -47,7 +47,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * 归一化偏好读模型：
- * - 8 类恒返回且顺序稳定（缺失类别补默认开启）；
+ * - 全部类别恒返回且顺序稳定（缺失类别补默认开启）；
  * - 嵌套子文档空对象（Mongoose 物化陷阱）补默认值。
  */
 export function normalizePreferences(raw: Record<string, unknown> | null | undefined): NotificationPreferencesView {
@@ -90,7 +90,7 @@ export function normalizePreferences(raw: Record<string, unknown> | null | undef
 
 function validateInput(input: NotificationPreferencesInput): NotificationPreferencesInput {
   if (!input || !Array.isArray(input.categories)) {
-    throw badUserInput('categories must cover all 8 notification categories');
+    throw badUserInput(`categories must cover all ${NOTIFICATION_CATEGORIES.length} notification categories`);
   }
   const seen = new Set<string>();
   for (const entry of input.categories) {
@@ -98,12 +98,12 @@ function validateInput(input: NotificationPreferencesInput): NotificationPrefere
       throw badUserInput('categories contains an unknown notification category');
     }
     if (seen.has(entry.category)) {
-      throw badUserInput('categories must cover all 8 notification categories without duplicates');
+      throw badUserInput(`categories must cover all ${NOTIFICATION_CATEGORIES.length} notification categories without duplicates`);
     }
     seen.add(entry.category);
   }
   if (seen.size !== NOTIFICATION_CATEGORIES.length) {
-    throw badUserInput('categories must cover all 8 notification categories without duplicates');
+    throw badUserInput(`categories must cover all ${NOTIFICATION_CATEGORIES.length} notification categories without duplicates`);
   }
 
   const quietHours = input.quietHours;

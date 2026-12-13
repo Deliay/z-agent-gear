@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { io as SocketIOClient, type Socket as ClientSocket } from 'socket.io-client';
+import Redis from 'ioredis';
 import mongoose from 'mongoose';
 import { createFrontUser, type FrontUser } from '../support/front-users.js';
 
@@ -17,9 +18,12 @@ import { createFrontUser, type FrontUser } from '../support/front-users.js';
 const API_URL = process.env.API_URL || 'http://localhost:10001/graphql';
 const CONTROLLER_API_URL = process.env.CONTROLLER_API_URL || 'http://localhost:35273';
 const MONGODB_URI = process.env.MONGODB_URI;
+const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+const HAS_IDLE_ENV = Boolean(MONGODB_URI && process.env.REDIS_URL);
 
 const ORCHESTRATOR_TOOLS = 'agent-workgroup-orchestrator-tools';
 const WORKGROUP_TOOLS = 'agent-workgroup-tools';
+const WORKGROUP_MEMBER_TOOLS = 'agent-workgroup-member-tools';
 
 function gqlRequest(
   query: string,
@@ -160,6 +164,32 @@ const WORKGROUP = `
 
 const WORKGROUPS = `query Workgroups($archived: Boolean) { workgroups(archived: $archived) { ${WORKGROUP_FIELDS} } }`;
 
+const MEMBER_RUNTIME_FIELDS = `
+  statusUpdatedAt sessionStatus lastSessionActivityAt idleActionCount idleActionAt idleStalled
+`;
+
+const WORKGROUP_RUNTIME = `
+  query WorkgroupRuntime($id: ID!) {
+    workgroup(id: $id) {
+      id name status
+      members {
+        id slug kind subject state sessionId failReason createdAt destroyedAt
+        ${MEMBER_RUNTIME_FIELDS}
+        agentConfig { acpServerType modeId modelId }
+      }
+      messages { id slug subject description sender receivers unreadForHuman createdAt }
+    }
+  }
+`;
+
+const NUDGE_MEMBER = `
+  mutation NudgeMember($id: ID!, $memberId: ID!, $note: String) {
+    nudgeWorkgroupMember(id: $id, memberId: $memberId, note: $note) {
+      id slug subject description sender receivers unreadForHuman createdAt
+    }
+  }
+`;
+
 const WORKTREE_FIELDS = `
   id memberSlug subject kind memberState sessionId sessionStatus acpServerType
   worktreeBranch worktreePath cleanupState cleanupError cleanupAttemptedAt removedAt
@@ -293,6 +323,11 @@ function attachFakeHandlers(fake: FakeController, client: ClientSocket): void {
       externalSessionId: `ext_${fake.tag}_${data.sessionId}`,
     });
   });
+  client.on('acp:cancel', (data: { sessionId: string }) => {
+    // 人工催促/停滞告警不应下发 cancel（API-WGRI2）；记录但不回包。
+    fake.events.push('acp:cancel');
+    void data;
+  });
   client.on('acp:stop', (data: { sessionId: string }) => {
     fake.events.push('acp:stop');
     client.emit('acp:stopped', { sessionId: data.sessionId, reason: 'user_close' });
@@ -422,6 +457,23 @@ async function callWorkgroupTool(
   args: Record<string, unknown> = {},
 ): Promise<{ isError: boolean; data: any }> {
   const response = await relayMcpTool(fake, token, sessionId, WORKGROUP_TOOLS, name, args);
+  expect(response.status).toBe(200);
+  const result = response.body?.result;
+  if (!result) {
+    throw new Error(`MCP tool ${name} failed: ${JSON.stringify(response.body)}`);
+  }
+  const text = result.content?.[0]?.text;
+  return { isError: result.isError === true, data: text ? JSON.parse(text) : null };
+}
+
+async function callMemberTool(
+  fake: FakeController,
+  token: string,
+  sessionId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ isError: boolean; data: any }> {
+  const response = await relayMcpTool(fake, token, sessionId, WORKGROUP_MEMBER_TOOLS, name, args);
   expect(response.status).toBe(200);
   const result = response.body?.result;
   if (!result) {
@@ -1871,6 +1923,712 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(
         (rows.workgroupWorktrees as any[]).every((row) => row.cleanupState === 'NONE'),
       ).toBe(true);
+    }, 120_000);
+  });
+
+  describe.skipIf(!HAS_IDLE_ENV)('4.5 成员运行态与停滞催促闭环（API-WGRI1~12）', () => {
+    let redis: Redis | null = null;
+
+    beforeAll(() => {
+      redis = new Redis(REDIS_URL, {
+        enableOfflineQueue: false,
+        retryStrategy: () => null,
+        // Aspire 自签证书：rediss:// 连接放行自签（与 MONGODB_URI tlsAllowInvalidCertificates 同口径）。
+        ...(REDIS_URL.startsWith('rediss://') ? { tls: { rejectUnauthorized: false } } : {}),
+      });
+    });
+
+    afterAll(async () => {
+      redis?.disconnect();
+      redis = null;
+    });
+
+    function oid(id: string): mongoose.Types.ObjectId {
+      return new mongoose.Types.ObjectId(id);
+    }
+
+    async function waitForAsync<T>(
+      fn: () => Promise<T | undefined>,
+      timeoutMs: number,
+      label: string,
+    ): Promise<T> {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const value = await fn();
+        if (value !== undefined) return value;
+        await sleep(200);
+      }
+      throw new Error(`Timeout waiting for ${label}`);
+    }
+
+    async function getMemberRow(workgroupId: string, slug: string): Promise<any> {
+      return mongoose.connection
+        .collection('workgroupmembers')
+        .findOne({ workgroupId: oid(workgroupId), slug });
+    }
+
+    async function getSessionRow(sessionId: string): Promise<any> {
+      return mongoose.connection.collection('sessions').findOne({ _id: oid(sessionId) });
+    }
+
+    async function insertInput(sessionId: string, text = 'round baseline'): Promise<void> {
+      const now = new Date();
+      await mongoose.connection.collection('acpmessages').insertOne({
+        sessionId: oid(sessionId),
+        direction: 'input',
+        type: 'text',
+        content: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } },
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    async function inputTexts(sessionId: string): Promise<string[]> {
+      const rows = await mongoose.connection
+        .collection('acpmessages')
+        .find({ sessionId: oid(sessionId), direction: 'input' })
+        .sort({ createdAt: 1 })
+        .toArray();
+      return rows.map((row) => JSON.stringify(row.content ?? ''));
+    }
+
+    async function setSessionIdling(sessionId: string, statusSeq: number): Promise<void> {
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne(
+          { _id: oid(sessionId) },
+          { $set: { status: 'idling', statusSeq } },
+        );
+    }
+
+    async function publishStatus(
+      sessionId: string,
+      status: string,
+      statusSeq: number,
+      promptCompleted = false,
+    ): Promise<void> {
+      await redis!.publish(
+        'session:status',
+        JSON.stringify({ sessionId, status, statusSeq, ...(promptCompleted ? { promptCompleted: true } : {}) }),
+      );
+    }
+
+    async function triggerIdle(sessionId: string, statusSeq: number): Promise<void> {
+      await setSessionIdling(sessionId, statusSeq);
+      await publishStatus(sessionId, 'idling', statusSeq, true);
+    }
+
+    async function idleScenario(tag: string) {
+      const wg = await newWorkgroup(fake, tag);
+      const created = await callOrchestratorTool(
+        fake,
+        wg.orchestratorToken,
+        wg.orchestratorSessionId,
+        'role_create',
+        { slug: 'dev', subject: '开发', initial_prompt: '实现功能' },
+      );
+      expect(created.isError, JSON.stringify(created.data)).toBe(false);
+      const view = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      const dev = memberBySlug(view.workgroup, 'dev');
+      const devToken = sessionToken(fake, dev.sessionId);
+      const seq = 10;
+      await setSessionIdling(dev.sessionId, seq);
+      await insertInput(dev.sessionId);
+      return { wg, dev, devToken, seq, view: view.workgroup };
+    }
+
+    async function escalationRows(workgroupId: string): Promise<any[]> {
+      return mongoose.connection
+        .collection('notificationoutbox')
+        .find({
+          'payload.eventType': 'workgroup.idle.escalated',
+          'payload.data.workgroupId': workgroupId,
+        })
+        .toArray();
+    }
+
+    it('API-WGRI1: 运行态字段与 sessions/acpmessages 一致；HUMAN/缺失会话为空值', async () => {
+      const wg = await newWorkgroup(fake, 'wgri1');
+      const created = await callOrchestratorTool(
+        fake,
+        wg.orchestratorToken,
+        wg.orchestratorSessionId,
+        'role_create',
+        { slug: 'dev', subject: '开发', initial_prompt: '实现' },
+      );
+      expect(created.isError).toBe(false);
+      const first = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      const dev = memberBySlug(first.workgroup, 'dev');
+
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne({ _id: oid(dev.sessionId) }, { $set: { status: 'running', statusSeq: 3 } });
+      let view = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      let row = memberBySlug(view.workgroup, 'dev');
+      expect(row.sessionStatus).toBe('running');
+      expect(row.idleActionCount).toBe(0);
+      expect(row.idleActionAt).toBeNull();
+      expect(row.idleStalled).toBe(false);
+
+      await insertInput(dev.sessionId, 'latest activity');
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne({ _id: oid(dev.sessionId) }, { $set: { status: 'idling', statusSeq: 4 } });
+      const session = await getSessionRow(dev.sessionId);
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { workgroupId: oid(wg.id), slug: 'dev' },
+          { $set: { statusUpdatedAt: session.updatedAt } },
+        );
+      view = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      row = memberBySlug(view.workgroup, 'dev');
+      expect(row.sessionStatus).toBe('idling');
+      const latest = await mongoose.connection
+        .collection('acpmessages')
+        .find({ sessionId: oid(dev.sessionId) })
+        .sort({ createdAt: -1 })
+        .limit(1)
+        .next();
+      expect(row.lastSessionActivityAt).toBe(new Date(latest!.createdAt).toISOString());
+      expect(row.statusUpdatedAt).toBe(new Date(session.updatedAt).toISOString());
+
+      const human = memberBySlug(view.workgroup, 'human');
+      expect(human).toMatchObject({
+        sessionStatus: null,
+        lastSessionActivityAt: null,
+        idleActionCount: 0,
+        idleStalled: false,
+      });
+
+      // 会话行缺失 → sessionStatus null（保留成员行）
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { workgroupId: oid(wg.id), slug: 'dev' },
+          { $set: { sessionId: new mongoose.Types.ObjectId() } },
+        );
+      view = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      expect(memberBySlug(view.workgroup, 'dev').sessionStatus).toBeNull();
+    }, 120_000);
+
+    it('API-WGRI2: 人工催促成功链路（@人类消息对本人未读=false、直接注入、不 cancel、复位）', async () => {
+      const { wg, dev, devToken } = await idleScenario('wgri2');
+      expect(devToken).toBeTruthy();
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { _id: oid(dev.id) },
+          { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+        );
+      fake.events.length = 0;
+      const before = await inputTexts(dev.sessionId);
+
+      const result = await gql<any>(
+        NUDGE_MEMBER,
+        { id: wg.id, memberId: dev.id, note: '请继续补充测试' },
+        user.token,
+      );
+      const message = result.nudgeWorkgroupMember;
+      expect(message).toMatchObject({
+        sender: 'human',
+        receivers: ['dev'],
+        unreadForHuman: false,
+      });
+      expect(`${message.subject}${message.description}`).toContain('请继续补充测试');
+
+      const view = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      const stored = (view.workgroup.messages as any[]).find((entry) => entry.id === message.id);
+      expect(stored).toMatchObject({ sender: 'human', unreadForHuman: false });
+
+      const after = await waitForAsync(
+        async () => {
+          const texts = await inputTexts(dev.sessionId);
+          return texts.length > before.length ? texts : undefined;
+        },
+        15_000,
+        'nudge input message',
+      );
+      expect(after.at(-1)).toContain('请继续补充测试');
+      expect(fake.events).not.toContain('acp:cancel');
+
+      const row = await getMemberRow(wg.id, 'dev');
+      expect(row?.idleActionCount).toBe(0);
+      expect(row?.idleActionAt).toBeNull();
+    }, 120_000);
+
+    it('API-WGRI3: nudge 拒绝矩阵（零副作用）', async () => {
+      const { wg, dev } = await idleScenario('wgri3');
+      const other = await newWorkgroup(fake, 'wgri3b');
+      const messageCount = await mongoose.connection
+        .collection('workgroupmessages')
+        .countDocuments({ workgroupId: oid(wg.id) });
+
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne({ _id: oid(dev.sessionId) }, { $set: { status: 'running' } });
+      expect(
+        await gqlError(
+          NUDGE_MEMBER,
+          { id: wg.id, memberId: dev.id },
+          user.token,
+        ),
+      ).toBe('成员不在空闲态，无法催促');
+
+      const human = await getMemberRow(wg.id, 'human');
+      expect(
+        await gqlError(NUDGE_MEMBER, { id: wg.id, memberId: String(human!._id) }, user.token),
+      ).toBe('不能催促 @人类 成员');
+
+      const otherDev = await getMemberRow(other.id, 'dev');
+      if (!otherDev) {
+        await callOrchestratorTool(
+          fake,
+          other.orchestratorToken,
+          other.orchestratorSessionId,
+          'role_create',
+          { slug: 'dev', subject: '开发', initial_prompt: '实现' },
+        );
+      }
+      const otherView = await gql<any>(WORKGROUP_RUNTIME, { id: other.id }, user.token);
+      const otherDevId = memberBySlug(otherView.workgroup, 'dev').id;
+      expect(
+        await gqlError(NUDGE_MEMBER, { id: wg.id, memberId: otherDevId }, user.token),
+      ).toBe('成员不存在');
+
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne({ _id: oid(dev.sessionId) }, { $set: { status: 'idling' } });
+      expect(
+        await gqlError(
+          NUDGE_MEMBER,
+          { id: wg.id, memberId: dev.id, note: 'x'.repeat(501) },
+          user.token,
+        ),
+      ).toBe('note 最多 500 个字符');
+
+      await gql<any>(ARCHIVE_WORKGROUP, { id: wg.id, destroyWorktrees: false }, user.token);
+      expect(
+        await gqlError(NUDGE_MEMBER, { id: wg.id, memberId: dev.id }, user.token),
+      ).toBe('工作组已归档，不能催促成员');
+
+      expect(
+        await mongoose.connection
+          .collection('workgroupmessages')
+          .countDocuments({ workgroupId: oid(wg.id) }),
+      ).toBe(messageCount);
+      expect(await escalationRows(wg.id)).toHaveLength(0);
+    }, 180_000);
+
+    it('API-WGRI4/5: 第 1 层催成员 → 短间隔第 2 层唤醒编排者 + 入队升级（无重复催促）', async () => {
+      const { wg, dev, seq } = await idleScenario('wgri45');
+      const orchestratorInputsBefore = await inputTexts(wg.orchestratorSessionId);
+
+      await triggerIdle(dev.sessionId, seq);
+      await waitForAsync(
+        async () => {
+          const row = await getMemberRow(wg.id, 'dev');
+          return row?.idleActionCount === 1 ? row : undefined;
+        },
+        25_000,
+        'idleActionCount=1',
+      );
+      expect(await escalationRows(wg.id)).toHaveLength(0);
+      const orchestratorInputsAfterL1 = await inputTexts(wg.orchestratorSessionId);
+      expect(orchestratorInputsAfterL1.length).toBe(orchestratorInputsBefore.length);
+
+      const inputsAfterL1 = await inputTexts(dev.sessionId);
+      await triggerIdle(dev.sessionId, seq + 1);
+      const row = await waitForAsync(
+        async () => {
+          const current = await getMemberRow(wg.id, 'dev');
+          return current?.idleActionCount === 2 ? current : undefined;
+        },
+        25_000,
+        'idleActionCount=2',
+      );
+      expect(row.idleActionAt).toBeTruthy();
+      const escalated = await waitForAsync(
+        async () => {
+          const rows = await escalationRows(wg.id);
+          return rows.length > 0 ? rows : undefined;
+        },
+        15_000,
+        'workgroup.idle.escalated outbox',
+      );
+      expect(escalated).toHaveLength(1);
+      expect(escalated[0].payload).toMatchObject({
+        eventType: 'workgroup.idle.escalated',
+        category: 'WORKGROUP_INTERVENTION',
+        eventId: `workgroup-idle:${dev.id}:${new Date(row.idleActionAt).getTime()}`,
+        data: { workgroupId: wg.id, memberSlug: 'dev' },
+      });
+      expect(escalated[0].payload.deepLink.endsWith(`/workgroups/${wg.id}`)).toBe(true);
+
+      const orchestratorInputs = await inputTexts(wg.orchestratorSessionId);
+      expect(orchestratorInputs.length).toBe(orchestratorInputsAfterL1.length + 1);
+      expect(orchestratorInputs.at(-1)).toContain('成员停滞告警');
+      expect((await inputTexts(dev.sessionId)).length).toBe(inputsAfterL1.length);
+
+      const view = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      expect(memberBySlug(view.workgroup, 'dev').idleStalled).toBe(true);
+    }, 180_000);
+
+    it('API-WGRI6: 编排者不可达仍升级（跳过注入但不跳过通知）', async () => {
+      const { wg, dev, seq } = await idleScenario('wgri6');
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne(
+          { _id: oid(wg.orchestratorSessionId) },
+          { $set: { status: 'ended' } },
+        );
+      const orchestratorInputs = await inputTexts(wg.orchestratorSessionId);
+
+      await triggerIdle(dev.sessionId, seq);
+      await waitForAsync(
+        async () => {
+          const current = await getMemberRow(wg.id, 'dev');
+          return current?.idleActionCount === 1 ? current : undefined;
+        },
+        25_000,
+        'idleActionCount=1',
+      );
+      await triggerIdle(dev.sessionId, seq + 1);
+      await waitForAsync(
+        async () => {
+          const current = await getMemberRow(wg.id, 'dev');
+          return current?.idleActionCount === 2 ? current : undefined;
+        },
+        25_000,
+        'idleActionCount=2',
+      );
+      const escalated = await waitForAsync(
+        async () => {
+          const rows = await escalationRows(wg.id);
+          return rows.length > 0 ? rows : undefined;
+        },
+        15_000,
+        'escalation despite unreachable orchestrator',
+      );
+      expect(escalated).toHaveLength(1);
+      expect((await inputTexts(wg.orchestratorSessionId)).length).toBe(orchestratorInputs.length);
+    }, 180_000);
+
+    it('API-WGRI7: 编排者触达不复位、计数保持 2、不重复通知（闭环无死循环）', async () => {
+      const { wg, dev, seq } = await idleScenario('wgri7');
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { _id: oid(dev.id) },
+          { $set: { idleActionCount: 2, idleActionAt: new Date(Date.now() - 5_000) } },
+        );
+      // 先触发第 2 层，产生 1 条升级（计数已达 2 时 CAS 不会动作，因此先回填 1 再触发）
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne({ _id: oid(dev.id) }, { $set: { idleActionCount: 1 } });
+      await triggerIdle(dev.sessionId, seq);
+      await waitForAsync(
+        async () => {
+          const rows = await escalationRows(wg.id);
+          return rows.length === 1 ? rows : undefined;
+        },
+        30_000,
+        'initial escalation',
+      );
+
+      const inputsBefore = await inputTexts(dev.sessionId);
+      const sent = await callMemberTool(
+        fake,
+        wg.orchestratorToken,
+        wg.orchestratorSessionId,
+        'message_send',
+        {
+          slug: `orch-touch-${Date.now().toString(36)}`,
+          subject: '继续推进',
+          description: '请继续',
+          body: 'continue',
+          receivers: ['dev'],
+        },
+      );
+      expect(sent.isError).toBe(false);
+      await waitForAsync(
+        async () => {
+          const texts = await inputTexts(dev.sessionId);
+          return texts.length > inputsBefore.length ? texts : undefined;
+        },
+        15_000,
+        'dispatch message injection',
+      );
+      expect((await getMemberRow(wg.id, 'dev'))?.idleActionCount).toBe(2);
+
+      await triggerIdle(dev.sessionId, seq + 1);
+      await sleep(10_000);
+      expect((await getMemberRow(wg.id, 'dev'))?.idleActionCount).toBe(2);
+      expect(await escalationRows(wg.id)).toHaveLength(1);
+      expect((await inputTexts(dev.sessionId)).length).toBe(inputsBefore.length + 1);
+    }, 240_000);
+
+    it('API-WGRI8: 复位仅四入口（成员自报/成员发消息/人工催促/会话恢复）', async () => {
+      const { wg, dev, devToken } = await idleScenario('wgri8');
+
+      const setCount = async () => {
+        await mongoose.connection
+          .collection('workgroupmembers')
+          .updateOne(
+            { _id: oid(dev.id) },
+            { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+          );
+      };
+
+      // ① status_update
+      await setCount();
+      const status = await callMemberTool(
+        fake,
+        devToken,
+        dev.sessionId,
+        'status_update',
+        { subject: '完成', description: '已完成' },
+      );
+      expect(status.isError, JSON.stringify(status.data)).toBe(false);
+      await waitForAsync(
+        async () =>
+          (await getMemberRow(wg.id, 'dev'))?.idleActionCount === 0 ? true : undefined,
+        10_000,
+        'reset after status_update',
+      );
+      expect((await getMemberRow(wg.id, 'dev')).idleActionAt).toBeNull();
+
+      // ② message_send
+      await setCount();
+      const sent = await callMemberTool(
+        fake,
+        devToken,
+        dev.sessionId,
+        'message_send',
+        {
+          slug: `dev-reset-${Date.now().toString(36)}`,
+          subject: '汇报',
+          description: '完成',
+          body: 'done',
+        },
+      );
+      expect(sent.isError).toBe(false);
+      await waitForAsync(
+        async () =>
+          (await getMemberRow(wg.id, 'dev'))?.idleActionCount === 0 ? true : undefined,
+        10_000,
+        'reset after message_send',
+      );
+
+      // ③ nudge
+      await setCount();
+      await gql<any>(NUDGE_MEMBER, { id: wg.id, memberId: dev.id }, user.token);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(0);
+
+      // ④ resume（FAILED + ended → acp:resume 受理 → connecting 钩子复位）
+      await setCount();
+      await mongoose.connection
+        .collection('sessions')
+        .updateOne({ _id: oid(dev.sessionId) }, { $set: { status: 'ended' } });
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { _id: oid(dev.id) },
+          { $set: { state: 'FAILED', failReason: 'crash' } },
+        );
+      const resumed = await gql<any>(RESUME_SESSION, { id: dev.sessionId }, user.token);
+      expect(resumed.resumeSession.success).toBe(true);
+      await waitForAsync(
+        async () => {
+          const row = await getMemberRow(wg.id, 'dev');
+          return row?.state === 'ACTIVE' && row?.idleActionCount === 0 ? row : undefined;
+        },
+        20_000,
+        'reset after resume',
+      );
+      expect((await getMemberRow(wg.id, 'dev')).idleActionAt).toBeNull();
+    }, 240_000);
+
+    it('API-WGRI9: 跳过矩阵（已汇报/无基线/新输入/非 ACTIVE/归档）零动作', async () => {
+      const { wg, dev, seq } = await idleScenario('wgri9');
+
+      // 已汇报（statusUpdatedAt ≥ 基线）→ 允许复位，但不得计数/催促
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { _id: oid(dev.id) },
+          { $set: { statusUpdatedAt: new Date(Date.now() + 60_000), idleActionCount: 1 } },
+        );
+      await triggerIdle(dev.sessionId, seq);
+      await sleep(10_000);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(0);
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne(
+          { _id: oid(dev.id) },
+          { $set: { statusUpdatedAt: null } },
+        );
+
+      // 无 input 基线
+      await mongoose.connection
+        .collection('acpmessages')
+        .deleteMany({ sessionId: oid(dev.sessionId), direction: 'input' });
+      await triggerIdle(dev.sessionId, seq + 1);
+      await sleep(9_000);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(0);
+
+      // 事件后注入新 input（_id 游标变化）
+      await insertInput(dev.sessionId, 'baseline');
+      await setSessionIdling(dev.sessionId, seq + 2);
+      await publishStatus(dev.sessionId, 'idling', seq + 2, true);
+      await sleep(1_000);
+      await insertInput(dev.sessionId, 'new round');
+      await sleep(9_000);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(0);
+
+      // 非 ACTIVE
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne({ _id: oid(dev.id) }, { $set: { state: 'FAILED' } });
+      await triggerIdle(dev.sessionId, seq + 3);
+      await sleep(9_000);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(0);
+
+      // 归档组
+      await mongoose.connection
+        .collection('workgroupmembers')
+        .updateOne({ _id: oid(dev.id) }, { $set: { state: 'ACTIVE' } });
+      await gql<any>(ARCHIVE_WORKGROUP, { id: wg.id, destroyWorktrees: false }, user.token);
+      await triggerIdle(dev.sessionId, seq + 4);
+      await sleep(9_000);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(0);
+
+      expect(await escalationRows(wg.id)).toHaveLength(0);
+    }, 240_000);
+
+    it('API-WGRI10: 8s 防抖 + CAS 幂等（同 seq 连发三次只动作一次）', async () => {
+      const { wg, dev, seq } = await idleScenario('wgri10');
+      await triggerIdle(dev.sessionId, seq);
+      await publishStatus(dev.sessionId, 'idling', seq, true);
+      await publishStatus(dev.sessionId, 'idling', seq + 1, true);
+      await waitForAsync(
+        async () => {
+          const row = await getMemberRow(wg.id, 'dev');
+          return row?.idleActionCount === 1 ? row : undefined;
+        },
+        25_000,
+        'single action after duplicate events',
+      );
+      await sleep(2_000);
+      expect((await getMemberRow(wg.id, 'dev')).idleActionCount).toBe(1);
+      const nudgeMessages = (await inputTexts(dev.sessionId)).filter((text) =>
+        text.includes('请继续当前任务'),
+      );
+      expect(nudgeMessages).toHaveLength(1);
+      expect(await escalationRows(wg.id)).toHaveLength(0);
+    }, 180_000);
+
+    it('API-WGRI11: members_list 权限与 GraphQL 运行态同源', async () => {
+      const { wg, dev } = await idleScenario('wgri11');
+      const result = await callOrchestratorTool(
+        fake,
+        wg.orchestratorToken,
+        wg.orchestratorSessionId,
+        'members_list',
+      );
+      expect(result.isError).toBe(false);
+      expect(result.data.group).toEqual({
+        id: wg.id,
+        name: wg.name,
+        status: 'ACTIVE',
+      });
+      const listed = (result.data.members as any[]).find((member) => member.slug === 'dev');
+      // idleScenario 在首次查询后写入了回合基线，比较前重取一次 GraphQL 运行态。
+      const fresh = await gql<any>(WORKGROUP_RUNTIME, { id: wg.id }, user.token);
+      const graph = memberBySlug(fresh.workgroup, 'dev');
+      expect(listed).toMatchObject({
+        slug: 'dev',
+        kind: graph.kind,
+        state: graph.state,
+        sessionStatus: graph.sessionStatus,
+        lastSessionActivityAt: graph.lastSessionActivityAt,
+        statusUpdatedAt: graph.statusUpdatedAt,
+        idleActionCount: graph.idleActionCount,
+        idleActionAt: graph.idleActionAt,
+        idleStalled: graph.idleStalled,
+        failReason: graph.failReason,
+      });
+      expect(JSON.stringify(result.data)).not.toContain('body');
+
+      // 普通成员会话未装配编排者工具（relay 层拒绝）
+      const devToken = sessionToken(fake, dev.sessionId);
+      const forbidden = await relayOrchestratorTool(
+        fake,
+        devToken,
+        dev.sessionId,
+        'members_list',
+      );
+      expect(forbidden.body.error).toMatchObject({
+        code: 'SERVER_NOT_FOUND',
+        message: 'Server not assembled in this session',
+      });
+    }, 120_000);
+
+    it('API-WGRI12: 通知偏好 9 类默认开启；基础 workgroups 查询不受运行态影响', async () => {
+      const settings = await gql<any>(
+        `query { notificationSettings { preferences { categories { category enabled } } } }`,
+        undefined,
+        user.token,
+      );
+      const categories = settings.notificationSettings.preferences.categories as any[];
+      expect(categories).toHaveLength(9);
+      const workgroupCategory = categories.find(
+        (entry) => entry.category === 'WORKGROUP_INTERVENTION',
+      );
+      expect(workgroupCategory).toMatchObject({ enabled: true });
+
+      const base = await gql<any>(WORKGROUPS, undefined, user.token);
+      expect(Array.isArray(base.workgroups)).toBe(true);
+
+      const off = categories.map((entry) => ({
+        category: entry.category,
+        enabled: entry.category === 'WORKGROUP_INTERVENTION' ? false : entry.enabled,
+      }));
+      const updated = await gql<any>(
+        `mutation Update($input: NotificationPreferencesInput!) {
+          updateNotificationPreferences(input: $input) { categories { category enabled } }
+        }`,
+        {
+          input: {
+            categories: off,
+            quietHours: { enabled: false, startTime: '22:00', endTime: '08:00', timezone: 'Asia/Shanghai' },
+            webActiveSuppression: { mode: 'OFF', delaySeconds: 60 },
+          },
+        },
+        user.token,
+      );
+      expect(
+        updated.updateNotificationPreferences.categories.find(
+          (entry: any) => entry.category === 'WORKGROUP_INTERVENTION',
+        ).enabled,
+      ).toBe(false);
+
+      await gql<any>(
+        `mutation Enable($input: NotificationPreferencesInput!) {
+          updateNotificationPreferences(input: $input) { categories { category enabled } }
+        }`,
+        {
+          input: {
+            categories: off.map((entry) => ({
+              category: entry.category,
+              enabled: true,
+            })),
+            quietHours: { enabled: false, startTime: '22:00', endTime: '08:00', timezone: 'Asia/Shanghai' },
+            webActiveSuppression: { mode: 'OFF', delaySeconds: 60 },
+          },
+        },
+        user.token,
+      );
     }, 120_000);
   });
 });

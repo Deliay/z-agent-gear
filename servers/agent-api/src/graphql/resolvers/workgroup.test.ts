@@ -1,5 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { GraphQLError, type GraphQLObjectType } from 'graphql';
+import {
+  GraphQLError,
+  parse,
+  type GraphQLObjectType,
+  type GraphQLResolveInfo,
+} from 'graphql';
 import { makeExecutableSchema } from '@graphql-tools/schema';
 import type { AuthContext } from './auth.js';
 
@@ -12,6 +17,7 @@ vi.mock('../../services/workgroup/service.js', async (importOriginal) => {
       sendMessageByHuman: vi.fn(),
       listViews: vi.fn(),
       get: vi.fn(),
+      nudgeMember: vi.fn(),
       getMessageBodyForUser: vi.fn(),
       archive: vi.fn(),
       delete: vi.fn(),
@@ -29,11 +35,39 @@ const { WorkgroupError, workgroupService } = await import('../../services/workgr
 const { listWorkgroupWorktrees, destroyMemberWorktree, destroyGroupWorktrees } = await import(
   '../../services/workgroup/worktree-cleanup.js'
 );
-const { workgroupResolvers } = await import('./workgroup.js');
+const { workgroupResolvers, wantsMemberRuntime } = await import('./workgroup.js');
 const { typeDefs } = await import('../schemas/index.js');
 const { resolvers } = await import('./index.js');
 
 const context = { currentUser: { id: 'user-1' } } as unknown as AuthContext;
+
+/** 最小 ResolveInfo（无选择集 = 不装配运行态） */
+const EMPTY_INFO = { fieldNodes: [], fragments: {} } as unknown as GraphQLResolveInfo;
+
+const MEMBER_RUNTIME_FRAGMENT = `
+  fragment MemberRuntime on WorkgroupMember {
+    statusUpdatedAt sessionStatus lastSessionActivityAt
+    idleActionCount idleActionAt idleStalled
+  }
+`;
+
+/** 由 GraphQL 查询文档构造 ResolveInfo（fieldNodes/fragments 取根查询字段） */
+function infoFor(query: string, fieldName = 'workgroup'): GraphQLResolveInfo {
+  const document = parse(query);
+  const fragments: GraphQLResolveInfo['fragments'] = {};
+  for (const definition of document.definitions) {
+    if (definition.kind === 'FragmentDefinition') {
+      fragments[definition.name.value] = definition;
+    }
+  }
+  const operation = document.definitions.find(
+    (definition) => definition.kind === 'OperationDefinition',
+  ) as unknown as { selectionSet: { selections: Array<{ kind: string; name?: { value: string } }> } };
+  const root = operation.selectionSet.selections.find(
+    (selection) => selection.kind === 'Field' && selection.name?.value === fieldName,
+  ) as unknown as GraphQLResolveInfo['fieldNodes'][number];
+  return { fieldNodes: [root], fragments } as unknown as GraphQLResolveInfo;
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -138,22 +172,117 @@ describe('workgroup resolvers（Phase 3）', () => {
     expect(fields.sendWorkgroupMessage.resolve).toEqual(expect.any(Function));
     expect(fields.destroyWorkgroupWorktree.resolve).toEqual(expect.any(Function));
     expect(fields.destroyWorkgroupWorktrees.resolve).toEqual(expect.any(Function));
+    expect(fields.nudgeWorkgroupMember.resolve).toEqual(expect.any(Function));
     const workgroup = schema.getType('Workgroup') as GraphQLObjectType;
     expect(workgroup.getFields().unreadForHuman).toBeDefined();
     const message = schema.getType('WorkgroupMessage') as GraphQLObjectType;
     expect(message.getFields().unreadForHuman).toBeDefined();
     const member = schema.getType('WorkgroupMember') as GraphQLObjectType;
     expect(member.getFields().agentConfig).toBeDefined();
+    for (const field of [
+      'statusUpdatedAt',
+      'sessionStatus',
+      'lastSessionActivityAt',
+      'idleActionCount',
+      'idleActionAt',
+      'idleStalled',
+    ]) {
+      expect(member.getFields()[field], field).toBeDefined();
+    }
   });
 
-  it('workgroups(archived) 透传三档过滤语义（省略 = undefined）', async () => {
+  it('workgroups(archived) 透传三档过滤语义（省略 = undefined，基础选择集不装配运行态）', async () => {
     vi.mocked(workgroupService.listViews).mockResolvedValue([] as never);
-    await workgroupResolvers.Query.workgroups({}, {}, context);
-    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', undefined);
-    await workgroupResolvers.Query.workgroups({}, { archived: true }, context);
-    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', true);
-    await workgroupResolvers.Query.workgroups({}, { archived: false }, context);
-    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', false);
+    await workgroupResolvers.Query.workgroups({}, {}, context, EMPTY_INFO);
+    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', undefined, {
+      withRuntime: false,
+    });
+    await workgroupResolvers.Query.workgroups({}, { archived: true }, context, EMPTY_INFO);
+    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', true, {
+      withRuntime: false,
+    });
+    await workgroupResolvers.Query.workgroups({}, { archived: false }, context, EMPTY_INFO);
+    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', false, {
+      withRuntime: false,
+    });
+  });
+
+  it('T-WGRES1: wantsMemberRuntime 识别基础/运行态/fragment spread/inline fragment', () => {
+    expect(
+      wantsMemberRuntime(
+        infoFor(`query { workgroup(id: "x") { id members { slug state } } }`),
+      ),
+    ).toBe(false);
+    expect(
+      wantsMemberRuntime(
+        infoFor(`query { workgroup(id: "x") { members { slug idleStalled } } }`),
+      ),
+    ).toBe(true);
+    expect(
+      wantsMemberRuntime(
+        infoFor(`
+          ${MEMBER_RUNTIME_FRAGMENT}
+          query { workgroup(id: "x") { members { ...MemberRuntime } } }
+        `),
+      ),
+    ).toBe(true);
+    expect(
+      wantsMemberRuntime(
+        infoFor(`
+          query { workgroups { members { ... on WorkgroupMember { sessionStatus } } } }
+        `, 'workgroups'),
+      ),
+    ).toBe(true);
+  });
+
+  it('T-WGRES1: resolver 按选择集透传 withRuntime', async () => {
+    vi.mocked(workgroupService.get).mockResolvedValue(null as never);
+    vi.mocked(workgroupService.listViews).mockResolvedValue([] as never);
+    await workgroupResolvers.Query.workgroup(
+      {},
+      { id: 'wg-1' },
+      context,
+      infoFor(`query { workgroup(id: "x") { members { sessionStatus } } }`),
+    );
+    expect(workgroupService.get).toHaveBeenLastCalledWith('user-1', 'wg-1', {
+      withRuntime: true,
+    });
+    await workgroupResolvers.Query.workgroups(
+      {},
+      {},
+      context,
+      infoFor(`query { workgroups { id members { slug } } }`, 'workgroups'),
+    );
+    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', undefined, {
+      withRuntime: false,
+    });
+  });
+
+  it('nudgeWorkgroupMember 委托 nudgeMember 并透传 note', async () => {
+    vi.mocked(workgroupService.nudgeMember).mockResolvedValue({ id: 'msg-1' } as never);
+    await workgroupResolvers.Mutation.nudgeWorkgroupMember(
+      {},
+      { id: 'wg-1', memberId: 'm-1', note: '请继续补充测试' },
+      context,
+    );
+    expect(workgroupService.nudgeMember).toHaveBeenCalledWith(
+      'user-1',
+      'wg-1',
+      'm-1',
+      '请继续补充测试',
+    );
+
+    await workgroupResolvers.Mutation.nudgeWorkgroupMember(
+      {},
+      { id: 'wg-1', memberId: 'm-1', note: null },
+      context,
+    );
+    expect(workgroupService.nudgeMember).toHaveBeenLastCalledWith(
+      'user-1',
+      'wg-1',
+      'm-1',
+      undefined,
+    );
   });
 
   it('archiveWorkgroup destroyWorktrees 缺省 false、显式 true 透传', async () => {

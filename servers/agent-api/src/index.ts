@@ -96,6 +96,7 @@ import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscribe
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
 import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 import { startWorkgroupSessionResumeHook } from './services/workgroup/service.js';
+import { startWorkgroupIdleDetector } from './services/workgroup/member-idle-detector.js';
 
 const app = express();
 
@@ -373,6 +374,10 @@ async function start() {
     // 失效成员手动「继续」恢复：acp:resume 受理成功 → CAS FAILED→ACTIVE + 恢复提示（#686）
     startWorkgroupSessionResumeHook();
     logger.info({ component: 'workgroup-session-resume-hook' }, 'workgroup session resume hook started');
+
+    // 成员非预期停滞检测：onSessionStatus 多监听（不占工作流 onSessionIdled 单槽位）
+    startWorkgroupIdleDetector();
+    logger.info({ component: 'workgroup-idle-detector' }, 'workgroup idle detector started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();

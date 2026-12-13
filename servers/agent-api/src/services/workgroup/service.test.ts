@@ -30,6 +30,7 @@ const { WorkgroupMember, ORCHESTRATOR_SLUG } = await import('../../models/workgr
 const { WorkgroupMessage } = await import('../../models/workgroup-message.js');
 const { WorkgroupMessageRead } = await import('../../models/workgroup-message-read.js');
 const { Session } = await import('../../models/session.js');
+const { AcpMessage } = await import('../../models/acp-message.js');
 const { Controller } = await import('../../models/controller.js');
 const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
 const { runWithWorkspace } = await import('../workspace-context.js');
@@ -1479,5 +1480,360 @@ describe('Workgroup 优化三期：Worktree 可选与失效恢复（T-WGT*/T-WGR
     });
     await listener({ sessionId: String(plainSessionId), status: 'connecting' });
     expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('Workgroup 运行态与停滞催促闭环（T-WGID13~18 / T-WGMR6）', () => {
+  const CONTROLLER_OBJECT_ID = new mongoose.Types.ObjectId(CONTROLLER_ID);
+  const CONTROLLER_WORKSPACE_OBJECT_ID = new mongoose.Types.ObjectId(CONTROLLER_WORKSPACE_ID);
+  const TENANT_OBJECT_ID = new mongoose.Types.ObjectId(USER_ID);
+
+  async function seedSessionRow(status = 'idling', statusSeq = 1): Promise<string> {
+    const _id = new mongoose.Types.ObjectId();
+    await Session.create({
+      _id,
+      userId: USER_ID,
+      tenantId: TENANT_OBJECT_ID,
+      controllerId: CONTROLLER_OBJECT_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: status as never,
+      statusSeq,
+    });
+    return String(_id);
+  }
+
+  async function seedGroup(name = 'Alpha') {
+    return Workgroup.create({
+      userId: USER_ID,
+      tenantId: TENANT_OBJECT_ID,
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      controllerId: CONTROLLER_OBJECT_ID,
+      name,
+      goal: 'ship it',
+      agentConfig: { acpServerType: 'opencode', initNewWorktree: true },
+      status: 'ACTIVE',
+    });
+  }
+
+  async function seedMemberRow(input: {
+    workgroupId: mongoose.Types.ObjectId;
+    slug: string;
+    kind: 'ORCHESTRATOR' | 'MEMBER' | 'HUMAN';
+    state?: 'CREATING' | 'ACTIVE' | 'DESTROYED' | 'FAILED';
+    sessionId?: string | null;
+    idleActionCount?: number;
+    idleActionAt?: Date | null;
+    statusUpdatedAt?: Date | null;
+  }) {
+    return WorkgroupMember.create({
+      userId: USER_ID,
+      tenantId: TENANT_OBJECT_ID,
+      workgroupId: input.workgroupId,
+      slug: input.slug,
+      kind: input.kind,
+      subject: input.slug,
+      state: input.state ?? 'ACTIVE',
+      sessionId: input.sessionId ?? null,
+      idleActionCount: input.idleActionCount ?? 0,
+      idleActionAt: input.idleActionAt ?? null,
+      statusUpdatedAt: input.statusUpdatedAt ?? null,
+    });
+  }
+
+  async function seedFixture() {
+    const group = await seedGroup();
+    const orchestratorSessionId = await seedSessionRow('idling');
+    const devSessionId = await seedSessionRow('idling');
+    const orchestrator = await seedMemberRow({
+      workgroupId: group._id,
+      slug: ORCHESTRATOR_SLUG,
+      kind: 'ORCHESTRATOR',
+      sessionId: orchestratorSessionId,
+    });
+    const human = await seedMemberRow({
+      workgroupId: group._id,
+      slug: 'human',
+      kind: 'HUMAN',
+    });
+    const dev = await seedMemberRow({
+      workgroupId: group._id,
+      slug: 'dev',
+      kind: 'MEMBER',
+      sessionId: devSessionId,
+    });
+    return {
+      group,
+      orchestrator,
+      human,
+      dev,
+      devSessionId,
+      orchestratorSessionId,
+    };
+  }
+
+  it('T-WGID13: updateStatus / sendMessage / nudge / 恢复钩子四入口复位，dispatchMessage 不复位', async () => {
+    const f = await seedFixture();
+
+    // ① 成员自报
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    await workgroupService.updateStatus(String(f.group._id), 'dev', {
+      subject: '完成',
+      description: '已完成',
+    });
+    expect(await WorkgroupMember.findById(f.dev._id).lean()).toMatchObject({
+      idleActionCount: 0,
+      idleActionAt: null,
+    });
+
+    // ② 成员发群消息
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    await workgroupService.sendMessage(USER_ID, String(f.group._id), 'dev', {
+      slug: 'dev-report',
+      subject: '汇报',
+      description: '完成',
+      body: 'done',
+    });
+    expect(await WorkgroupMember.findById(f.dev._id).lean()).toMatchObject({
+      idleActionCount: 0,
+      idleActionAt: null,
+    });
+
+    // ③ 人工催促
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    await workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id));
+    expect(await WorkgroupMember.findById(f.dev._id).lean()).toMatchObject({
+      idleActionCount: 0,
+      idleActionAt: null,
+    });
+
+    // ④ 恢复钩子（FAILED → ACTIVE）
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { state: 'FAILED', idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    await Session.updateOne(
+      { _id: f.devSessionId },
+      {
+        $set: {
+          workgroupInstanceId: f.group._id,
+          workgroupMemberId: f.dev._id,
+          status: 'idling',
+        },
+      },
+    );
+    vi.mocked(sessionService.onSessionStatus).mockClear();
+    startWorkgroupSessionResumeHook();
+    const listener = vi.mocked(sessionService.onSessionStatus).mock.calls[0][0] as never as (
+      event: { sessionId: string; status: string },
+    ) => Promise<void>;
+    await listener({ sessionId: f.devSessionId, status: 'connecting' });
+    expect(await WorkgroupMember.findById(f.dev._id).lean()).toMatchObject({
+      state: 'ACTIVE',
+      idleActionCount: 0,
+      idleActionAt: null,
+    });
+
+    // dispatchMessage（编排者/他人发消息给成员）不复位接收者
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    await workgroupService.sendMessage(USER_ID, String(f.group._id), ORCHESTRATOR_SLUG, {
+      slug: 'orch-ping',
+      subject: '请继续',
+      description: '继续',
+      body: 'continue',
+      receivers: ['dev'],
+    });
+    // 等待 fire-and-forget 调度落定
+    await vi.waitFor(() => {
+      expect(sessionService.addMessage).toHaveBeenCalledWith(
+        f.devSessionId,
+        expect.objectContaining({ content: expect.stringContaining('继续') }),
+      );
+    });
+    expect(await WorkgroupMember.findById(f.dev._id).lean()).toMatchObject({
+      idleActionCount: 2,
+    });
+  });
+
+  it('T-WGID14: nudgeMember 成功链路（落 @人类 消息 + 直接注入 + 复位；不 cancel；unreadForHuman=false）', async () => {
+    const f = await seedFixture();
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    vi.mocked(sessionService.addMessage).mockClear();
+    vi.mocked(sessionService.cancelGeneration).mockClear();
+
+    const message = await workgroupService.nudgeMember(
+      USER_ID,
+      String(f.group._id),
+      String(f.dev._id),
+      '请继续补充测试',
+    );
+    expect(message).toMatchObject({
+      sender: 'human',
+      receivers: ['dev'],
+      unreadForHuman: false,
+    });
+    expect(message.subject).toContain('请继续补充测试');
+    expect(sessionService.addMessage).toHaveBeenCalledWith(
+      f.devSessionId,
+      expect.objectContaining({
+        direction: 'input',
+        type: 'text',
+        content: expect.stringContaining('请继续补充测试'),
+      }),
+    );
+    expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
+
+    const stored = await WorkgroupMessage.findById(message.id).lean();
+    expect(stored).toMatchObject({ senderSlug: 'human', receiverSlugs: ['dev'] });
+    expect(await WorkgroupMember.findById(f.dev._id).lean()).toMatchObject({
+      idleActionCount: 0,
+      idleActionAt: null,
+    });
+  });
+
+  it('T-WGID15: nudgeMember 拒绝矩阵（零副作用）', async () => {
+    const f = await seedFixture();
+    const other = await seedFixture();
+    await Session.updateOne({ _id: f.devSessionId }, { $set: { status: 'running' } });
+    const messageCount = await WorkgroupMessage.countDocuments({});
+
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: '成员不在空闲态，无法催促' });
+
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.human._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(other.dev._id)),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const longNote = 'x'.repeat(501);
+    await Session.updateOne({ _id: f.devSessionId }, { $set: { status: 'idling' } });
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id), longNote),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { state: 'FAILED' } },
+    );
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    await Workgroup.updateOne(
+      { _id: f.group._id },
+      { $set: { status: 'ARCHIVED', archivedAt: new Date() } },
+    );
+    await WorkgroupMember.updateOne({ _id: f.dev._id }, { $set: { state: 'ACTIVE' } });
+    await expect(
+      workgroupService.nudgeMember(USER_ID, String(f.group._id), String(f.dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    expect(await WorkgroupMessage.countDocuments({})).toBe(messageCount);
+  });
+
+  it('T-WGID16: get/listViews 按 opting 装配运行态，未请求时零额外查询，listViews 无 N+1', async () => {
+    const f = await seedFixture();
+    const second = await seedGroup('Beta');
+    await seedMemberRow({
+      workgroupId: second._id,
+      slug: 'dev',
+      kind: 'MEMBER',
+    });
+    await AcpMessage.collection.insertOne({
+      sessionId: new mongoose.Types.ObjectId(f.devSessionId),
+      direction: 'input',
+      type: 'text',
+      content: 'hi',
+      createdAt: new Date('2026-12-12T08:00:00.000Z'),
+      updatedAt: new Date('2026-12-12T08:00:00.000Z'),
+    });
+
+    const sessionFind = vi.spyOn(Session, 'find');
+    const aggregate = vi.spyOn(AcpMessage, 'aggregate');
+
+    const basic = await workgroupService.get(USER_ID, String(f.group._id));
+    expect(basic!.members.find((member) => member.slug === 'dev')).toMatchObject({
+      sessionStatus: null,
+      lastSessionActivityAt: null,
+      idleStalled: false,
+      idleActionCount: 0,
+    });
+    expect(sessionFind).not.toHaveBeenCalled();
+    expect(aggregate).not.toHaveBeenCalled();
+
+    const detailed = await workgroupService.get(USER_ID, String(f.group._id), {
+      withRuntime: true,
+    });
+    expect(detailed!.members.find((member) => member.slug === 'dev')).toMatchObject({
+      sessionStatus: 'idling',
+      lastSessionActivityAt: '2026-12-12T08:00:00.000Z',
+      idleStalled: false,
+    });
+    expect(sessionFind).toHaveBeenCalledTimes(1);
+    expect(aggregate).toHaveBeenCalledTimes(1);
+
+    sessionFind.mockClear();
+    aggregate.mockClear();
+    const views = await workgroupService.listViews(USER_ID, undefined, { withRuntime: true });
+    expect(views.map((view) => view.name).sort()).toEqual(['Alpha', 'Beta']);
+    expect(sessionFind).toHaveBeenCalledTimes(1);
+    expect(aggregate).toHaveBeenCalledTimes(1);
+
+    sessionFind.mockRestore();
+    aggregate.mockRestore();
+  });
+
+  it('T-WGID17: listMemberRuntime 强制装配且含 HUMAN 空值/异常成员', async () => {
+    const f = await seedFixture();
+    await WorkgroupMember.updateOne({ _id: f.dev._id }, { $set: { state: 'DESTROYED' } });
+    const members = await workgroupService.listMemberRuntime(String(f.group._id));
+    expect(members.map((member) => member.slug).sort()).toEqual(['dev', 'human', 'orchestrator']);
+    const human = members.find((member) => member.slug === 'human')!;
+    expect(human).toMatchObject({
+      sessionStatus: null,
+      lastSessionActivityAt: null,
+      idleActionCount: 0,
+      idleStalled: false,
+    });
+    expect(members.find((member) => member.slug === 'dev')).toMatchObject({
+      state: 'DESTROYED',
+      sessionStatus: 'idling',
+    });
+  });
+
+  it('T-WGID18: idleStalled 由计数 2 + 会话 idling 派生；running 时为 false', async () => {
+    const f = await seedFixture();
+    await WorkgroupMember.updateOne(
+      { _id: f.dev._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    let view = await workgroupService.get(USER_ID, String(f.group._id), { withRuntime: true });
+    expect(view!.members.find((member) => member.slug === 'dev')!.idleStalled).toBe(true);
+
+    await Session.updateOne({ _id: f.devSessionId }, { $set: { status: 'running' } });
+    view = await workgroupService.get(USER_ID, String(f.group._id), { withRuntime: true });
+    expect(view!.members.find((member) => member.slug === 'dev')!.idleStalled).toBe(false);
   });
 });

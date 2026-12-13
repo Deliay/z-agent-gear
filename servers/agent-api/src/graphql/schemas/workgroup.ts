@@ -39,6 +39,12 @@ export const workgroupTypeDefs = `#graphql
     subject: String!
     statusSubject: String
     statusDescription: String
+    statusUpdatedAt: String
+    sessionStatus: String
+    lastSessionActivityAt: String
+    idleActionCount: Int!
+    idleActionAt: String
+    idleStalled: Boolean!
     state: WorkgroupMemberState!
     sessionId: ID
     failReason: String
@@ -143,5 +149,6 @@ export const workgroupTypeDefs = `#graphql
     deleteWorkgroup(id: ID!, destroyWorktrees: Boolean = true): Boolean!
     destroyWorkgroupWorktree(id: ID!, memberId: ID!): WorkgroupWorktreeDestroyResult!
     destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
+    nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
   }
 `;

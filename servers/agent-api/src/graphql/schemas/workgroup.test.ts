@@ -80,6 +80,26 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
     expect(definitionPrint(workgroupTypeDefs, 'WorkgroupMember')).toContain('failReason: String');
   });
 
+  it('T-WGSCHEMA1: 成员运行态 6 字段 + nudgeWorkgroupMember 契约↔手写 schema 双向同现', () => {
+    // 契约侧（先红基线）：6 个只读运行态字段且非空修饰符正确
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    const member = definitionPrint(contract, 'WorkgroupMember');
+    expect(member).toContain('statusUpdatedAt: String');
+    expect(member).toContain('sessionStatus: String');
+    expect(member).toContain('lastSessionActivityAt: String');
+    expect(member).toContain('idleActionCount: Int!');
+    expect(member).toContain('idleActionAt: String');
+    expect(member).toContain('idleStalled: Boolean!');
+
+    // 手写 schema 逐字同形
+    expect(definitionPrint(workgroupTypeDefs, 'WorkgroupMember')).toBe(member);
+
+    // 催促 mutation 双向同现
+    const mutation = definitionPrint(contract, 'Mutation');
+    expect(mutation).toContain('nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!');
+    expect(definitionPrint(workgroupTypeDefs, 'Mutation')).toBe(mutation);
+  });
+
   it('Session 输出含 workgroupInstanceId / workgroupMemberId 且契约双向同现', () => {
     const contract = readFileSync(SESSION_CONTRACT, 'utf-8');
     for (const field of ['workgroupInstanceId', 'workgroupMemberId']) {
