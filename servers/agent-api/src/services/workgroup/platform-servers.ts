@@ -165,6 +165,12 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
       required: ['harness'],
     },
   },
+  {
+    name: 'members_list',
+    description:
+      '查询全组成员运行态与进展（仅 @orchestrator）：成员状态、会话运行态、最后活动时间、自我申报状态与停滞标记',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
 ];
 
 function definitionsFor(name: string): WorkgroupToolDefinition[] {

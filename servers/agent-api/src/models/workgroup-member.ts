@@ -57,6 +57,9 @@ const workgroupMemberSchema = new mongoose.Schema(
     statusSubject: { type: String, default: null },
     statusDescription: { type: String, default: null },
     statusUpdatedAt: { type: Date, default: null },
+    // 停滞周期审计字段（Issue #761）：0..2，CAS `$lt:2` 是唯一生效点；零迁移（缺字段按 0/null）
+    idleActionCount: { type: Number, default: 0 },
+    idleActionAt: { type: Date, default: null },
     destroyedAt: { type: Date, default: null },
     failReason: { type: String, default: null },
     // 成员级 harness 快照（Issue #648）：未赋值即继承组配置，读取侧归一为 null。

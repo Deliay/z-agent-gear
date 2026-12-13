@@ -348,7 +348,11 @@ describe('destroyMemberWorktree（API-WGWT2/4/5/6/7）', () => {
     expect(sessionService.close).toHaveBeenCalledWith(
       String(session._id),
       String(USER_ID),
-      expect.objectContaining({ suppressFallback: true, reason: 'workgroup_worktree_destroy' }),
+      expect.objectContaining({
+        suppressFallback: true,
+        reason: 'workgroup_worktree_destroy',
+        waitForStopAck: true,
+      }),
     );
     expect(hoisted.commands.map((command) => command.type)).toEqual(['git:worktree:remove']);
     expect(hoisted.commands[0]).toMatchObject({ force: true, worktreePath: WORKTREE_PATH });

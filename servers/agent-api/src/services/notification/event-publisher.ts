@@ -17,7 +17,7 @@ const log = rootLogger.child({ component: 'notification-outbox' });
 const SUMMARY_MAX_LENGTH = 200;
 const TITLE_MAX_LENGTH = 80;
 
-/** todo.type → NotificationCategory（8 类中的 4 类待办） */
+/** todo.type → NotificationCategory（9 类中的 4 类待办） */
 export const TODO_TYPE_TO_CATEGORY: Record<string, NotificationCategory> = {
   permission_request: 'PERMISSION_REQUEST',
   elicitation_request: 'ELICITATION_REQUEST',
@@ -30,6 +30,7 @@ const CATEGORY_TITLES: Record<NotificationCategory, string> = {
   ELICITATION_REQUEST: 'Agent 请求输入',
   HARNESS_LOGIN_REQUEST: 'Harness 需要登录',
   WORKFLOW_INTERVENTION: '工作流需要人工介入',
+  WORKGROUP_INTERVENTION: '工作组需要人工介入',
   SESSION_COMPLETED: '会话已完成',
   SESSION_FAILED: '会话失败',
   SESSION_DISCONNECTED: '会话连接已断开',
@@ -129,6 +130,8 @@ export class NotificationEventPublisher {
           todoId: input.data?.todoId ?? null,
           interactionId: input.data?.interactionId ?? null,
           reviewId: input.data?.reviewId ?? null,
+          workgroupId: input.data?.workgroupId ?? null,
+          memberSlug: input.data?.memberSlug ?? null,
         },
       };
 
@@ -263,6 +266,42 @@ export class NotificationEventPublisher {
       });
     } catch (err) {
       log.error({ err }, 'enqueue review notification failed');
+    }
+  }
+
+  /**
+   * `workgroup.idle.escalated` 入站（成员非预期停滞两层闭环第 2 层）。
+   *
+   * - `eventId` 由检测器用 CAS 写入的 `idleActionAt` 毫秒值构造，同周期幂等；
+   * - 只携带工作组 / 成员标识元数据，不含会话或消息正文；
+   * - 深链固定 `/workgroups/{id}`，失败只告警（通知旁路不变量）。
+   */
+  async enqueueWorkgroupIdleEscalated(input: {
+    eventId: string;
+    workgroupId: string;
+    workgroupName: string;
+    userId: string;
+    tenantId?: string | null;
+    workspaceId?: string | null;
+    memberSlug: string;
+    title: string;
+    summary: string;
+  }): Promise<void> {
+    try {
+      await this.enqueue({
+        eventId: input.eventId,
+        eventType: NOTIFICATION_EVENT_TYPES.workgroupIdleEscalated,
+        category: 'WORKGROUP_INTERVENTION',
+        tenantId: input.tenantId || input.userId,
+        workspaceId: input.workspaceId ?? null,
+        userId: input.userId,
+        title: input.title,
+        summary: input.summary,
+        deepLink: `${this.frontendBase()}/workgroups/${input.workgroupId}`,
+        data: { workgroupId: input.workgroupId, memberSlug: input.memberSlug },
+      });
+    } catch (err) {
+      log.error({ err, eventId: input.eventId }, 'enqueue workgroup idle escalation failed');
     }
   }
 }

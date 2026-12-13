@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildContinueNudge,
+  buildHumanNudgeMessage,
+  buildIdleAlertNotice,
+  buildIdleEscalation,
   buildMemberPrompt,
   buildOrchestratorPrompt,
   buildRecoveryPrompt,
@@ -51,6 +55,64 @@ describe('Workgroup 协作约定条件化（T-WGT-PROMPT）', () => {
         initialPrompt: '实现',
       }),
     ).toContain('每个角色在自己的 Git Worktree 中工作');
+  });
+});
+
+describe('Workgroup 汇报/处置纪律与三类注入文案（T-WGPR1~4）', () => {
+  it('T-WGPR1: 成员提示词要求回合结束前汇报，受阻声明仅当前回合有效', () => {
+    const prompt = buildMemberPrompt({
+      workgroupName: 'Alpha',
+      slug: 'dev',
+      subject: '开发',
+      initialPrompt: '实现',
+    });
+    expect(prompt).toContain('每轮结束前必须用 `status_update` 或 `message_send` 向 @orchestrator 汇报本轮结果');
+    expect(prompt).toContain('受阻声明仅当前回合有效');
+  });
+
+  it('T-WGPR2: 编排者提示词要求先 members_list 核对再处置，不得无脑重复催促', () => {
+    const prompt = buildOrchestratorPrompt({ workgroupName: 'Alpha', goal: 'ship it' });
+    expect(prompt).toContain('先调用 `members_list`');
+    expect(prompt).toContain('不得无脑重复催促');
+    expect(prompt).toContain('已声明受阻的成员应协助');
+    expect(prompt).toContain('`members_list`');
+  });
+
+  it('T-WGPR3: 第 1 层催促文案要求继续并汇报，受阻需再次声明', () => {
+    const prompt = buildContinueNudge();
+    expect(prompt).toContain('请继续当前任务');
+    expect(prompt).toContain('status_update');
+    expect(prompt).toContain('受阻声明仅当前回合有效');
+  });
+
+  it('T-WGPR4: 第 2 层告警含成员/最后活动/已处理次数/申报状态；升级文案只含元数据', () => {
+    const notice = buildIdleAlertNotice({
+      memberSlug: 'dev',
+      memberSubject: '开发',
+      lastSessionActivityAt: '2026-12-12T08:00:00.000Z',
+      idleActionCount: 2,
+      statusSubject: '已完成初评',
+      statusDescription: '等待补充测试',
+    });
+    expect(notice).toContain('dev');
+    expect(notice).toContain('最后活动时间：2026-12-12T08:00:00.000Z');
+    expect(notice).toContain('已自动处理 2 次');
+    expect(notice).toContain('已完成初评');
+
+    const escalation = buildIdleEscalation({
+      workgroupName: 'Alpha',
+      memberSlug: 'dev',
+      memberSubject: '开发',
+      idleActionCount: 2,
+    });
+    expect(escalation.summary).toContain('Alpha');
+    expect(escalation.summary).toContain('dev');
+    expect(escalation.summary).not.toContain('等待补充测试');
+  });
+
+  it('T-WGPR4: 人工催促文案单行化备注、缺省可用', () => {
+    expect(buildHumanNudgeMessage()).toContain('请继续当前任务');
+    expect(buildHumanNudgeMessage('  请补充\n测试  ')).toContain('备注：请补充 测试');
   });
 });
 

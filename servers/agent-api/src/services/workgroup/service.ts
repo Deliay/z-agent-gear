@@ -22,11 +22,17 @@ import { KeyedMutex } from '../keyed-mutex.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { ensureMemberToolsServer, ensureOrchestratorToolsServer } from './platform-servers.js';
 import {
+  buildHumanNudgeMessage,
   buildMemberPrompt,
   buildMessageNotification,
   buildOrchestratorPrompt,
   buildRecoveryPrompt,
 } from './workgroup-prompts.js';
+import {
+  applyMemberRuntime,
+  loadMemberRuntime,
+  type MemberRuntimeSnapshot,
+} from './member-runtime.js';
 import { deriveHumanMessageDefaults } from './human-message-defaults.js';
 import { buildHumanUnreadFlags } from './human-unread.js';
 import { resolveMemberAgentConfig, type ResolvedMemberAgentConfig } from './harness-capability.js';
@@ -46,6 +52,8 @@ const STATUS_DESCRIPTION_MAX_LENGTH = 2000;
 const MESSAGE_SUBJECT_MAX_LENGTH = 200;
 const MESSAGE_DESCRIPTION_MAX_LENGTH = 1000;
 const MESSAGE_BODY_MAX_LENGTH = 200_000;
+/** 人工催促备注上限（可选、单行化后校验） */
+const NUDGE_NOTE_MAX_LENGTH = 500;
 
 /** 落库后「先停后发」调度的进程内串行锁（按 workgroupId + 接收者 slug 串行保序） */
 const dispatchMutex = new KeyedMutex();
@@ -71,6 +79,18 @@ export interface WorkgroupMemberView {
   subject: string;
   statusSubject: string | null;
   statusDescription: string | null;
+  /** 自我申报状态更新时间（status_update 写入；null = 从未申报） */
+  statusUpdatedAt: string | null;
+  /** 成员会话运行态镜像（Session.status；HUMAN/无会话/会话行缺失为 null） */
+  sessionStatus: string | null;
+  /** 成员会话最后活动时间（Acpmessage.createdAt MAX；近似口径） */
+  lastSessionActivityAt: string | null;
+  /** 本停滞周期系统已自动处理次数（0..2） */
+  idleActionCount: number;
+  /** 本停滞周期最近一次自动处理时间 */
+  idleActionAt: string | null;
+  /** 自动推进已用尽且会话仍空闲（派生状态，不落库） */
+  idleStalled: boolean;
   state: WorkgroupMemberState;
   sessionId: string | null;
   /** 拉起失败 / 意外失效原因（FAILED 时非空；恢复成功后清空） */
@@ -152,7 +172,15 @@ export function normalizeMemberAgentConfig(value: unknown): ResolvedMemberAgentC
   };
 }
 
-function mapMember(member: Record<string, unknown>): WorkgroupMemberView {
+function mapMember(
+  member: Record<string, unknown>,
+  runtime: Map<string, MemberRuntimeSnapshot> = new Map(),
+): WorkgroupMemberView {
+  const idleActionCount =
+    typeof member.idleActionCount === 'number' && Number.isFinite(member.idleActionCount)
+      ? member.idleActionCount
+      : 0;
+  const runtimeFields = applyMemberRuntime(member, runtime, idleActionCount);
   return {
     id: String(member._id),
     slug: String(member.slug),
@@ -160,6 +188,10 @@ function mapMember(member: Record<string, unknown>): WorkgroupMemberView {
     subject: String(member.subject),
     statusSubject: (member.statusSubject as string | null) ?? null,
     statusDescription: (member.statusDescription as string | null) ?? null,
+    statusUpdatedAt: iso(member.statusUpdatedAt),
+    ...runtimeFields,
+    idleActionCount,
+    idleActionAt: iso(member.idleActionAt),
     state: member.state as WorkgroupMemberState,
     sessionId: member.sessionId ? String(member.sessionId) : null,
     failReason: (member.failReason as string | null) ?? null,
@@ -807,6 +839,16 @@ export class WorkgroupService {
       throw err;
     }
 
+    // 复位入口 2/4：成员发出群消息 = 已汇报，清空本停滞周期（@人类 不参与计数）。
+    if (senderSlug !== HUMAN_SLUG) {
+      await this.resetIdleCycle(workgroupId, senderSlug).catch((err: unknown) => {
+        logger.warn(
+          { event: 'workgroup-idle-counter-reset-failed', workgroupId, memberSlug: senderSlug, err },
+          'workgroup idle counter reset failed',
+        );
+      });
+    }
+
     // fire-and-forget：调度失败仅 warn，不影响消息落库与工具返回（计划 D7/D12）
     void this.dispatchMessage(userId, workgroupId, senderSlug, {
       messageId: String(message._id),
@@ -953,6 +995,167 @@ export class WorkgroupService {
     if (!message) {
       throw new WorkgroupError('NOT_FOUND', '消息不存在');
     }
+    return mapMessage(message as Record<string, unknown>, false);
+  }
+
+  /**
+   * 复位停滞周期（复位入口唯一助手）：仅 ACTIVE 成员行受影响。
+   *
+   * 4 个合法入口：成员自报（`updateStatus`）、成员发群消息（`sendMessage`）、
+   * 人工催促（`nudgeMember`）、会话恢复钩子 CAS 成功后。`dispatchMessage` 显式不复位。
+   */
+  async resetIdleCycle(workgroupId: string, identifier: string): Promise<void> {
+    if (!mongoose.isValidObjectId(workgroupId) || !identifier) return;
+    const filter: Record<string, unknown> = { workgroupId, state: 'ACTIVE' };
+    if (mongoose.isValidObjectId(identifier)) {
+      filter._id = identifier;
+    } else {
+      filter.slug = identifier;
+    }
+    const result = await WorkgroupMember.updateOne(filter, {
+      $set: { idleActionCount: 0, idleActionAt: null },
+    });
+    if (result.modifiedCount > 0) {
+      logger.info(
+        {
+          event: 'workgroup-idle-counter-reset',
+          workgroupId,
+          member: identifier,
+        },
+        'workgroup idle counter reset',
+      );
+    }
+  }
+
+  /**
+   * 人类一键催促（GraphQL `nudgeWorkgroupMember`）：
+   * 校验组可见/成员归属/ACTIVE/idling → 以 @人类 身份落消息 → 直接注入成员会话（不 cancel）
+   * → 复位停滞周期。注入失败仅告警，消息与复位照常生效。
+   */
+  async nudgeMember(
+    userId: string,
+    workgroupId: string,
+    memberId: string,
+    note?: string | null,
+  ): Promise<WorkgroupMessageView> {
+    this.assertWritable();
+    const group = await this.loadGroup(userId, workgroupId);
+    if (group.status !== 'ACTIVE') {
+      throw new WorkgroupError('INVALID_STATE', '工作组已归档，不能催促成员');
+    }
+    if (!mongoose.isValidObjectId(memberId)) {
+      throw new WorkgroupError('NOT_FOUND', '成员不存在');
+    }
+    const member = await WorkgroupMember.findOne({ _id: memberId, workgroupId }).lean();
+    if (!member) {
+      throw new WorkgroupError('NOT_FOUND', '成员不存在');
+    }
+    if (member.kind === 'HUMAN') {
+      throw new WorkgroupError('INVALID_STATE', '不能催促 @人类 成员');
+    }
+    if (member.state !== 'ACTIVE') {
+      throw new WorkgroupError('INVALID_STATE', '成员不在活跃状态，无法催促');
+    }
+    if (!member.sessionId) {
+      throw new WorkgroupError('INVALID_STATE', '成员会话不存在，无法催促');
+    }
+    const session = await Session.findById(String(member.sessionId))
+      .select('status workgroupInstanceId workgroupMemberId')
+      .lean();
+    if (!session) {
+      throw new WorkgroupError('INVALID_STATE', '成员会话不存在，无法催促');
+    }
+    const sessionRow = session as {
+      status?: string;
+      workgroupInstanceId?: unknown;
+      workgroupMemberId?: unknown;
+    };
+    if (
+      !sessionRow.workgroupInstanceId ||
+      String(sessionRow.workgroupInstanceId) !== workgroupId ||
+      (sessionRow.workgroupMemberId &&
+        String(sessionRow.workgroupMemberId) !== String(member._id))
+    ) {
+      throw new WorkgroupError('INVALID_STATE', '成员会话与工作组不一致，无法催促');
+    }
+    if (sessionRow.status !== 'idling') {
+      throw new WorkgroupError('INVALID_STATE', '成员不在空闲态，无法催促');
+    }
+
+    let noteText: string | null = null;
+    if (note !== undefined && note !== null) {
+      if (typeof note !== 'string') {
+        throw new WorkgroupError('INVALID_PARAMS', 'note 必须为字符串');
+      }
+      // 备注单行化（与 body 同源），避免换行进入消息元数据。
+      const normalized = note.replace(/\s+/g, ' ').trim();
+      if (normalized.length > NUDGE_NOTE_MAX_LENGTH) {
+        throw new WorkgroupError('INVALID_PARAMS', `note 最多 ${NUDGE_NOTE_MAX_LENGTH} 个字符`);
+      }
+      noteText = normalized || null;
+    }
+
+    const body = buildHumanNudgeMessage(noteText);
+    const defaults = deriveHumanMessageDefaults(body);
+    // 备注优先进入 subject/description（与 body 同源），保证消息列表无需展开正文即可看到催促原因。
+    const subject = noteText
+      ? noteText.slice(0, MESSAGE_SUBJECT_MAX_LENGTH)
+      : defaults.subject;
+    const description = noteText
+      ? noteText.slice(0, MESSAGE_DESCRIPTION_MAX_LENGTH)
+      : defaults.description;
+    let message: Record<string, unknown> & { _id: unknown };
+    try {
+      message = (await WorkgroupMessage.create({
+        userId,
+        workgroupId,
+        slug: defaults.slug,
+        subject,
+        description,
+        body,
+        senderSlug: HUMAN_SLUG,
+        receiverSlugs: [String(member.slug)],
+      })) as never;
+    } catch (err) {
+      if (isDuplicateKeyError(err)) {
+        throw new WorkgroupError('SLUG_CONFLICT', `消息 slug「${defaults.slug}」已存在`);
+      }
+      throw err;
+    }
+
+    // 目标已强校验 idling：直接 addMessage，不下发 acp:cancel（避免多余命令与噪声事件）。
+    try {
+      await sessionService.addMessage(String(member.sessionId), {
+        direction: 'input',
+        type: 'text',
+        content: body,
+      });
+    } catch (err) {
+      logger.warn(
+        {
+          event: 'workgroup-member-nudge-injection-failed',
+          workgroupId,
+          memberId: String(member._id),
+          sessionId: String(member.sessionId),
+          err,
+        },
+        'workgroup member nudge injection failed',
+      );
+    }
+
+    await this.resetIdleCycle(workgroupId, String(member._id));
+
+    logger.info(
+      {
+        event: 'workgroup-member-nudge',
+        workgroupId,
+        memberId: String(member._id),
+        memberSlug: String(member.slug),
+        messageId: String(message._id),
+      },
+      'workgroup member nudged by human',
+    );
+
     return mapMessage(message as Record<string, unknown>, false);
   }
 
@@ -1108,11 +1311,25 @@ export class WorkgroupService {
           statusSubject: subject,
           statusDescription: description,
           statusUpdatedAt: new Date(),
+          // 复位入口 1/4：成员自报 = 已汇报，清空本停滞周期（与状态写入同一次原子更新）。
+          idleActionCount: 0,
+          idleActionAt: null,
         },
       },
     );
     if (updated.matchedCount === 0) {
       throw new WorkgroupError('NOT_FOUND', `角色「${memberSlug}」不存在`);
+    }
+    if (updated.modifiedCount > 0) {
+      logger.info(
+        {
+          event: 'workgroup-idle-counter-reset',
+          workgroupId,
+          member: memberSlug,
+          reason: 'status-update',
+        },
+        'workgroup idle counter reset',
+      );
     }
     return { ok: true };
   }
@@ -1178,8 +1395,96 @@ export class WorkgroupService {
     return true;
   }
 
+  /**
+   * 批量装配工作组视图（读路径唯一装配点）：
+   * 成员 / 消息 / 人类已读各一次批量查询；`withRuntime` 时再固定 2 次批量装配运行态。
+   * `listViews` 复用以消除逐组 `get` 的 N+1；成员顺序 `kind desc, createdAt asc` 与消息顺序
+   * `createdAt asc` 保持不变。
+   */
+  private async assembleViews(
+    groups: Array<Record<string, unknown>>,
+    opts: { withRuntime?: boolean } = {},
+  ): Promise<WorkgroupView[]> {
+    if (groups.length === 0) return [];
+    const groupIds = groups.map((group) => group._id as mongoose.Types.ObjectId);
+
+    const [members, messages] = await Promise.all([
+      WorkgroupMember.find({ workgroupId: { $in: groupIds } })
+        .sort({ kind: -1, createdAt: 1 })
+        .lean(),
+      WorkgroupMessage.find({ workgroupId: { $in: groupIds } })
+        .sort({ createdAt: 1 })
+        .lean(),
+    ]);
+
+    const messageIds = messages.map((message) => message._id);
+    const reads =
+      messageIds.length === 0
+        ? []
+        : await WorkgroupMessageRead.find({
+            workgroupId: { $in: groupIds },
+            memberSlug: HUMAN_SLUG,
+            messageId: { $in: messageIds },
+          })
+            .select('messageId')
+            .lean();
+    const readIds = new Set(
+      reads.map((read) => String((read as { messageId: unknown }).messageId)),
+    );
+
+    let runtime = new Map<string, MemberRuntimeSnapshot>();
+    if (opts.withRuntime) {
+      const sessionIds = members
+        .filter((member) => member.kind !== 'HUMAN' && member.sessionId)
+        .map((member) => String(member.sessionId));
+      runtime = await loadMemberRuntime(sessionIds);
+    }
+
+    const membersByGroup = new Map<string, Array<Record<string, unknown>>>();
+    for (const member of members) {
+      const key = String(member.workgroupId);
+      const list = membersByGroup.get(key) ?? [];
+      list.push(member as Record<string, unknown>);
+      membersByGroup.set(key, list);
+    }
+    const messagesByGroup = new Map<string, Array<Record<string, unknown>>>();
+    for (const message of messages) {
+      const key = String(message.workgroupId);
+      const list = messagesByGroup.get(key) ?? [];
+      list.push(message as Record<string, unknown>);
+      messagesByGroup.set(key, list);
+    }
+
+    return groups.map((group) => {
+      const groupId = String(group._id);
+      const groupMessages = messagesByGroup.get(groupId) ?? [];
+      const flags = buildHumanUnreadFlags(groupMessages as never, readIds);
+      const agentConfig = group.agentConfig as { initNewWorktree?: boolean } | undefined;
+      return {
+        id: groupId,
+        name: String(group.name),
+        status: group.status as WorkgroupStatus,
+        controllerId: String(group.controllerId),
+        workspaceId: String(group.workspaceId),
+        initNewWorktree: agentConfig?.initNewWorktree !== false,
+        createdAt: iso(group.createdAt) ?? '',
+        unreadForHuman: flags.count,
+        members: (membersByGroup.get(groupId) ?? []).map((member) =>
+          mapMember(member, runtime),
+        ),
+        messages: groupMessages.map((message) =>
+          mapMessage(message, flags.messageUnread.get(String(message._id)) ?? false),
+        ),
+      };
+    });
+  }
+
   /** 查询单个工作组（含成员与消息元数据）；不可见/不存在返回 null（读口径对齐知识库先例） */
-  async get(userId: string, workgroupId: string): Promise<WorkgroupView | null> {
+  async get(
+    userId: string,
+    workgroupId: string,
+    opts: { withRuntime?: boolean } = {},
+  ): Promise<WorkgroupView | null> {
     if (!mongoose.isValidObjectId(workgroupId)) return null;
     const group = await Workgroup.findOne({
       _id: workgroupId,
@@ -1187,39 +1492,19 @@ export class WorkgroupService {
       deletedAt: null,
     }).lean();
     if (!group) return null;
-    const [members, messages] = await Promise.all([
-      WorkgroupMember.find({ workgroupId }).sort({ kind: -1, createdAt: 1 }).lean(),
-      WorkgroupMessage.find({ workgroupId }).sort({ createdAt: 1 }).lean(),
-    ]);
-    const readIds = await this.loadHumanReadIds(
-      workgroupId,
-      messages.map((message) => message._id),
-    );
-    const flags = buildHumanUnreadFlags(messages as never, readIds);
-    return {
-      id: String(group._id),
-      name: String(group.name),
-      status: group.status as WorkgroupStatus,
-      controllerId: String(group.controllerId),
-      workspaceId: String(group.workspaceId),
-      initNewWorktree: group.agentConfig?.initNewWorktree !== false,
-      createdAt: iso(group.createdAt) ?? '',
-      unreadForHuman: flags.count,
-      members: members.map((member) => mapMember(member as Record<string, unknown>)),
-      messages: messages.map((message) =>
-        mapMessage(
-          message as Record<string, unknown>,
-          flags.messageUnread.get(String(message._id)) ?? false,
-        ),
-      ),
-    };
+    const views = await this.assembleViews([group as Record<string, unknown>], opts);
+    return views[0] ?? null;
   }
 
   /**
    * 列出工作组（GraphQL）。`archived` 省略 = 全部（兼容现状）；
    * true = 仅已归档；false = 仅活跃（D-C6）。
    */
-  async listViews(userId: string, archived?: boolean): Promise<WorkgroupView[]> {
+  async listViews(
+    userId: string,
+    archived?: boolean,
+    opts: { withRuntime?: boolean } = {},
+  ): Promise<WorkgroupView[]> {
     const groups = await Workgroup.find({
       ...actorFilter(userId),
       deletedAt: null,
@@ -1227,12 +1512,39 @@ export class WorkgroupService {
     })
       .sort({ createdAt: -1 })
       .lean();
-    const views: WorkgroupView[] = [];
-    for (const group of groups) {
-      const view = await this.get(userId, String(group._id));
-      if (view) views.push(view);
-    }
-    return views;
+    return this.assembleViews(groups as Array<Record<string, unknown>>, opts);
+  }
+
+  /** 工作组只读摘要（`members_list` 返回 group 元数据；不做成员/消息装配） */
+  async getGroupSummary(
+    workgroupId: string,
+  ): Promise<{ id: string; name: string; status: WorkgroupStatus } | null> {
+    if (!mongoose.isValidObjectId(workgroupId)) return null;
+    const group = await Workgroup.findOne({ _id: workgroupId, deletedAt: null })
+      .select('_id name status')
+      .lean();
+    if (!group) return null;
+    return {
+      id: String(group._id),
+      name: String(group.name),
+      status: group.status as WorkgroupStatus,
+    };
+  }
+
+  /**
+   * 成员运行态列表（`members_list` 与 GraphQL 详情同源）：
+   * 强制装配运行态，固定 2 次批量查询；含已销毁/异常成员，不含消息正文。
+   */
+  async listMemberRuntime(workgroupId: string): Promise<WorkgroupMemberView[]> {
+    if (!mongoose.isValidObjectId(workgroupId)) return [];
+    const members = await WorkgroupMember.find({ workgroupId })
+      .sort({ kind: -1, createdAt: 1 })
+      .lean();
+    const sessionIds = members
+      .filter((member) => member.kind !== 'HUMAN' && member.sessionId)
+      .map((member) => String(member.sessionId));
+    const runtime = await loadMemberRuntime(sessionIds);
+    return members.map((member) => mapMember(member as Record<string, unknown>, runtime));
   }
 
   /**
@@ -1375,6 +1687,11 @@ async function handleMemberSessionResumed(sessionId: string): Promise<void> {
       );
       return false;
     }
+    // 复位入口 4/4：会话恢复成功 = 新回合，清空停滞周期（与 CAS 同一串行域内）。
+    await workgroupService.resetIdleCycle(
+      String(workgroupInstanceId),
+      String(memberId),
+    );
     return true;
   });
   if (!resumed) return;

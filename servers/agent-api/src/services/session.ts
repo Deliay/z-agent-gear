@@ -1643,13 +1643,21 @@ export class SessionService {
    * `suppressFallback`：主动/受控关闭（工作流节点完成、重启、复工替换会话）时置 true，
    * 跳过 `sessionEndedCallback`，避免在引擎转移尚未落库时把「人为关闭」误判为会话意外终止，
    * 也避免在同一实例锁内同步嵌套 `workflowEngine.transition`（N-1）。
+   *
+   * `waitForStopAck`：置 true 时在活跃会话上等待控制器停止回执（`acp:stop:ack:*`），
+   * 供「先停后删」等需要严格顺序的调用方使用；回执超时仅告警、不阻断后续清理。
    */
   async close(
     id: string,
     userId: string,
-    opts?: { suppressFallback?: boolean; reason?: string },
+    opts?: { suppressFallback?: boolean; reason?: string; waitForStopAck?: boolean },
   ): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
+    const wasActive =
+      session?.status === 'creating' ||
+      session?.status === 'connecting' ||
+      session?.status === 'running' ||
+      session?.status === 'idling';
     const result = await Session.findOneAndUpdate(
       { _id: id, ...actorFilter(userId) },
       { status: 'ended', endedAt: new Date() },
@@ -1668,12 +1676,26 @@ export class SessionService {
       });
       // 会话关闭：best-effort 清理控制器侧私有引用（保留撤销窗口内 pre-revert）
       if (session) this.pruneSessionCheckpoints(session, 50);
+      // 需要「先停后删」顺序保证时（如销毁成员 Worktree）：先丢弃陈旧 ack，
+      // 再发 acp:stop 并等待控制器回执，确保删除命令不会抢在会话停止之前到达。
+      if (opts?.waitForStopAck && wasActive) {
+        await redis.del(`acp:stop:ack:${id}`);
+      }
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
         sessionId: id,
         reason: opts?.reason ?? 'user_close',
       });
+      if (opts?.waitForStopAck && wasActive) {
+        const acked = await this.waitForStopAck(redis, id);
+        if (!acked) {
+          logger.warn(
+            { event: 'stop-ack-timeout', sessionId: id, reason: opts?.reason },
+            'ACP stop ack timeout, proceeding with cleanup',
+          );
+        }
+      }
       // 工作流兜底检查：受控关闭（节点完成/重启/复工）不触发
       if (!opts?.suppressFallback) {
         await this.sessionEndedCallback?.(id);

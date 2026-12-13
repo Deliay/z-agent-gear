@@ -1467,6 +1467,39 @@ describe('SessionService', () => {
       );
     });
 
+    it('waitForStopAck=true 时先清陈旧 ack、发 stop 后等待控制器回执（先停后删）', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({ status: 'idling' })),
+      } as never);
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+        mockSessionDoc({ status: 'ended' }) as never,
+      );
+      mockRedis.get.mockResolvedValue(JSON.stringify({ stopped: true }));
+
+      const result = await sessionService.close('sess-1', 'user-1', { waitForStopAck: true });
+
+      expect(result).toBe(true);
+      expect(mockRedis.del).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"type":"acp:stop"'),
+      );
+      expect(mockRedis.get).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+    });
+
+    it('waitForStopAck=true 但会话已结束时不等待回执（无在途 ACP 进程）', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({ status: 'ended' })),
+      } as never);
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+        mockSessionDoc({ status: 'ended' }) as never,
+      );
+
+      await sessionService.close('sess-1', 'user-1', { waitForStopAck: true });
+
+      expect(mockRedis.get).not.toHaveBeenCalledWith('acp:stop:ack:sess-1');
+    });
+
     it('should NOT revoke MCP endpoint on close for workflow node session (validity follows workflow)', async () => {
       vi.mocked(Session.findOne).mockReturnValue({
         lean: vi.fn().mockResolvedValue(mockSessionDoc({ workflowInstanceId: oid('inst-1') })),

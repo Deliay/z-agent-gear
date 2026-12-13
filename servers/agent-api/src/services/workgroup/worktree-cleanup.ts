@@ -429,6 +429,9 @@ async function destroyOne(
         await sessionService.close(String(member.sessionId), context.userId, {
           suppressFallback: true,
           reason: 'workgroup_worktree_destroy',
+          // 先停后删：等待控制器停止回执后再移除目录，避免 acp:stop 与
+          // git:worktree:remove 在 controller-api 侧并发处理导致顺序倒置。
+          waitForStopAck: true,
         });
       } catch (err) {
         logger.warn(

@@ -63,6 +63,34 @@ export async function callWorkgroupOrchestratorTool(
       const slug = requireStringParam(args, 'slug', '角色 slug 可从 Dashboard 或消息中获得。');
       return workgroupService.destroyMember(caller.userId, workgroupId, slug);
     }
+    case 'members_list': {
+      const [group, members] = await Promise.all([
+        workgroupService.getGroupSummary(workgroupId),
+        workgroupService.listMemberRuntime(workgroupId),
+      ]);
+      if (!group) {
+        throw new WorkgroupError('NOT_FOUND', '工作组不存在或无权限');
+      }
+      // 只暴露运行态元数据（与详情页读模型同源），不含消息/会话正文。
+      return {
+        group,
+        members: members.map((member) => ({
+          slug: member.slug,
+          kind: member.kind,
+          subject: member.subject,
+          state: member.state,
+          sessionStatus: member.sessionStatus,
+          lastSessionActivityAt: member.lastSessionActivityAt,
+          statusSubject: member.statusSubject,
+          statusDescription: member.statusDescription,
+          statusUpdatedAt: member.statusUpdatedAt,
+          idleActionCount: member.idleActionCount,
+          idleActionAt: member.idleActionAt,
+          idleStalled: member.idleStalled,
+          failReason: member.failReason,
+        })),
+      };
+    }
     case 'harness_list': {
       const controllerId = await workgroupService.getGroupControllerId(caller.userId, workgroupId);
       return { harnesses: await listAvailableHarnesses(caller.userId, controllerId) };
