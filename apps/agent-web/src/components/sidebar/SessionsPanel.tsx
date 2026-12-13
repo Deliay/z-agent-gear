@@ -9,6 +9,7 @@ import type {
 import { sessionStatusVisual } from '@/lib/status-matrix';
 import { getStatusDotColor } from '../session/status-colors';
 import { sortByUpdatedAtDesc } from '@/lib/sidebar-prefs';
+import { formatRelativeTime } from '@/lib/format';
 import { countPendingApprovals, pendingApprovalSessionIds } from './session-approvals';
 
 export interface SessionsPanelProps {
@@ -23,21 +24,9 @@ export interface SessionsPanelProps {
   mobile?: boolean;
 }
 
-/** 将 ISO 时间戳格式化为侧边栏紧凑相对时间 */
-function formatRelativeTime(isoDate?: string | null): string {
-  if (!isoDate) return '';
-  const ts = new Date(isoDate).getTime();
-  if (Number.isNaN(ts)) return '';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return '刚刚';
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
-  const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}h`;
-  const diffDay = Math.floor(diffHour / 24);
-  if (diffDay === 1) return '昨天';
-  if (diffDay < 30) return `${diffDay}d`;
-  return new Date(ts).toLocaleDateString('zh-CN');
+/** 将 ISO 时间戳格式化为侧边栏紧凑相对时间（单一来源：lib/format） */
+function relativeTimeOf(isoDate?: string | null): string {
+  return formatRelativeTime(isoDate) ?? '';
 }
 
 /** 会话条目（活跃列表与已归档分组共用同一两行卡片结构） */
@@ -60,7 +49,7 @@ export function SessionListEntry({
 }) {
   const wsName = resolveWorkspaceName(session);
   const displayTitle = session.title || '未命名会话';
-  const relativeTime = formatRelativeTime(session.updatedAt || session.createdAt);
+  const relativeTime = relativeTimeOf(session.updatedAt || session.createdAt);
   const statusVisual = sessionStatusVisual(session.status);
 
   return (

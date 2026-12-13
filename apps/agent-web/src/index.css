@@ -26,6 +26,7 @@
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
+  --color-graph-edge: var(--graph-edge);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive-text: var(--destructive-text);
@@ -106,6 +107,8 @@
   /* 遮罩层统一来源（替代 bg-black/*） */
   --overlay: oklch(0.12 0.005 255);
   --border: oklch(0.890 0.007 85);
+  /* 画布连线中性色：分割线 token 在暗色不可见，语义化独立调校 */
+  --graph-edge: color-mix(in oklch, var(--foreground) 55%, transparent);
   --input: oklch(0.865 0.008 85);
   --ring: oklch(0.50 0.16 232);
   --chart-1: oklch(0.50 0.16 232);
@@ -167,6 +170,8 @@
   --info-text: oklch(0.82 0.11 245);
   --overlay: oklch(0 0 0);
   --border: oklch(1 0 0 / 10%);
+  /* 画布连线中性色（暗色）：与 --background 约 ≥ 4:1 */
+  --graph-edge: color-mix(in oklch, var(--foreground) 45%, transparent);
   --input: oklch(1 0 0 / 14%);
   --ring: oklch(0.72 0.14 222);
   --chart-1: oklch(0.72 0.14 222);

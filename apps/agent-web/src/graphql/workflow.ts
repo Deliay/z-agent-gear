@@ -156,6 +156,11 @@ export interface WorkflowNodeData extends WorkflowNodeSessionBehaviorFields {
   nextRetryAt: string | null
   rejectInfo: WorkflowNodeRejectInfoData | null
   failInfo: WorkflowNodeFailInfoData | null
+  /**
+   * 节点主会话（`subagentId=null`）最近一次 `usage_update.used` 摘要。
+   * 只读派生：仅 AI + DONE + sessionId 时有值；null 表示无用量数据。
+   */
+  tokenUsage: number | null
 }
 
 export interface BlackboardEntryData {
@@ -195,6 +200,14 @@ export interface WorkflowContinuationData {
   at: string
 }
 
+/** 首页聚合实例摘要的轻量节点选择集（`nodes { id name type status }`，零额外 DB 查询） */
+export interface WorkflowNodeSummaryData {
+  id: string
+  name: string
+  type: WorkflowNodeType
+  status: WorkflowNodeStatus
+}
+
 export interface WorkflowInstanceSummaryData {
   id: string
   // 统一实例化三来源中仅 CONFIGURED 来源保证存在，故可空
@@ -209,6 +222,8 @@ export interface WorkflowInstanceSummaryData {
   lastNodeName: string | null
   lastNodeStatus: WorkflowNodeStatus | null
   archived: boolean
+  /** 轻量节点摘要；归档列表等未选择 `nodes` 的查询保持缺失（可选，避免类型漂移） */
+  nodes?: WorkflowNodeSummaryData[]
   /** 实例不可用原因；null = 可用（字段级实时判定） */
   unavailableReason?: WorkflowInstanceUnavailableReason
   // 归属对象（集中列表展示所属工作区/控制器）；可能已被删除，消费方须判空
@@ -307,6 +322,10 @@ export interface InstantiateWorkflowInput {
 export interface NodeHarnessMappingInput {
   nodeId: string
   acpServerType: string
+  // 缺省 = 同一 Harness 保留原值，切换 Harness 时归一为 null；null/空串 = 清空；非空 = trim 后覆盖
+  modeId?: string | null
+  // 三态语义同 modeId
+  modelId?: string | null
 }
 
 export interface ContinueWorkflowInstanceInput {
@@ -441,26 +460,54 @@ export const REPO_WORKFLOW_TEMPLATES = gql`
   ${TEMPLATE_NODE_FIELDS}
 `
 
+/**
+ * 工作流实例列表共用字段集：列表查询（分页连接）与侧边栏归档分组复用，
+ * 避免两处字段漂移。`nodes { id type status }` 是状态筛选桶的派生依赖，必须保留。
+ */
+export const WORKFLOW_INSTANCE_LIST_FIELDS = gql`
+  fragment WorkflowInstanceListFields on WorkflowInstance {
+    id
+    configuredWorkflowId
+    controllerId
+    workspaceId
+    resourceWorkspaceId
+    name
+    currentNodeNames
+    lastNodeName
+    lastNodeStatus
+    archived
+    unavailableReason
+    workspace { id name }
+    controller { id name }
+    nodes { id type status }
+    createdAt
+    updatedAt
+  }
+`
+
 export const GET_WORKFLOW_INSTANCES = gql`
-  query GetWorkflowInstances($workspaceId: ID, $controllerId: ID, $archived: Boolean) {
-    workflowInstances(workspaceId: $workspaceId, controllerId: $controllerId, archived: $archived) {
-      id
-      configuredWorkflowId
-      controllerId
-      workspaceId
-      resourceWorkspaceId
-      name
-      currentNodeNames
-      lastNodeName
-      lastNodeStatus
-      archived
-      unavailableReason
-      workspace { id name }
-      controller { id name }
-      createdAt
-      updatedAt
+  query GetWorkflowInstances(
+    $workspaceId: ID
+    $controllerId: ID
+    $archived: Boolean
+    $first: Int
+    $after: String
+  ) {
+    workflowInstances(
+      workspaceId: $workspaceId
+      controllerId: $controllerId
+      archived: $archived
+      first: $first
+      after: $after
+    ) {
+      items {
+        ...WorkflowInstanceListFields
+      }
+      nextCursor
+      hasNextPage
     }
   }
+  ${WORKFLOW_INSTANCE_LIST_FIELDS}
 `
 
 export const GET_WORKFLOW_INSTANCE = gql`
@@ -512,6 +559,7 @@ export const GET_WORKFLOW_INSTANCE = gql`
         reworkCount
         retryCount
         nextRetryAt
+        tokenUsage
         rejectInfo {
           reason
           fromNodeId
@@ -758,8 +806,14 @@ export interface GetConfiguredWorkflowsQuery {
   configuredWorkflows: ConfiguredWorkflowData[]
 }
 
+export interface WorkflowInstanceConnectionData {
+  items: WorkflowInstanceSummaryData[]
+  nextCursor: string | null
+  hasNextPage: boolean
+}
+
 export interface GetWorkflowInstancesQuery {
-  workflowInstances: WorkflowInstanceSummaryData[]
+  workflowInstances: WorkflowInstanceConnectionData
 }
 
 export interface GetWorkflowInstanceQuery {

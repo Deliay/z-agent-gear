@@ -326,8 +326,13 @@ export type CloudContainerStatus =
 
 export type CloudWorkload = {
   __typename?: 'CloudWorkload';
+  acpArgs: Array<Scalars['String']['output']>;
+  acpCommand?: Maybe<Scalars['String']['output']>;
   createdAt: Scalars['String']['output'];
   dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
+  displayName: Scalars['String']['output'];
+  harnessKey?: Maybe<Scalars['String']['output']>;
+  /** @deprecated use harnessKey */
   harnessType?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   initScript?: Maybe<Scalars['String']['output']>;
@@ -335,7 +340,10 @@ export type CloudWorkload = {
   name: Scalars['String']['output'];
   paramSchema: Array<CloudWorkloadParamField>;
   postScript?: Maybe<Scalars['String']['output']>;
+  probeCommand?: Maybe<Scalars['String']['output']>;
   updatedAt: Scalars['String']['output'];
+  visibility: CloudWorkloadVisibility;
+  visibleTenantIds: Array<Scalars['ID']['output']>;
   workloadKind: CloudWorkloadKind;
 };
 
@@ -412,16 +420,29 @@ export type CloudWorkloadSelectionInput = {
   workloadId: Scalars['ID']['input'];
 };
 
+export type CloudWorkloadVisibility =
+  | 'HIDDEN'
+  | 'PUBLIC';
+
 export type ConfigScope =
   | 'global'
   | 'user';
 
 export type CreateCloudWorkloadInput = {
+  acpArgs?: InputMaybe<Array<Scalars['String']['input']>>;
+  acpCommand?: InputMaybe<Scalars['String']['input']>;
+  compactCommand?: InputMaybe<Scalars['String']['input']>;
   dependsOnWorkloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  displayName?: InputMaybe<Scalars['String']['input']>;
+  harnessKey?: InputMaybe<Scalars['String']['input']>;
   initScript?: InputMaybe<Scalars['String']['input']>;
   name: Scalars['String']['input'];
   paramSchema?: InputMaybe<Array<CloudWorkloadParamFieldInput>>;
   postScript?: InputMaybe<Scalars['String']['input']>;
+  probeCommand?: InputMaybe<Scalars['String']['input']>;
+  visibility?: InputMaybe<CloudWorkloadVisibility>;
+  visibleTenantIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  workloadKind?: InputMaybe<CloudWorkloadKind>;
 };
 
 export type CredentialType =
@@ -458,9 +479,15 @@ export type GithubOauthInput = {
 export type HarnessConfig = {
   __typename?: 'HarnessConfig';
   compactCommand: Scalars['String']['output'];
-  harnessType: HarnessType;
+  displayName: Scalars['String']['output'];
+  harnessKey: Scalars['String']['output'];
+  source: HarnessConfigSource;
   updatedAt: Scalars['String']['output'];
 };
+
+export type HarnessConfigSource =
+  | 'BUILTIN'
+  | 'CUSTOM';
 
 export type HarnessType =
   | 'DEEPSEEK_HARNESS'
@@ -820,7 +847,7 @@ export type MutationUpsertGithubOauthConfigArgs = {
 
 export type MutationUpsertHarnessConfigArgs = {
   compactCommand: Scalars['String']['input'];
-  harnessType: HarnessType;
+  harnessKey: Scalars['String']['input'];
 };
 
 export type OidcProvider = {
@@ -1064,11 +1091,18 @@ export type TenantType =
   | 'team';
 
 export type UpdateCloudWorkloadInput = {
+  acpArgs?: InputMaybe<Array<Scalars['String']['input']>>;
+  acpCommand?: InputMaybe<Scalars['String']['input']>;
+  compactCommand?: InputMaybe<Scalars['String']['input']>;
   dependsOnWorkloadIds?: InputMaybe<Array<Scalars['ID']['input']>>;
+  displayName?: InputMaybe<Scalars['String']['input']>;
   initScript?: InputMaybe<Scalars['String']['input']>;
   name?: InputMaybe<Scalars['String']['input']>;
   paramSchema?: InputMaybe<Array<CloudWorkloadParamFieldInput>>;
   postScript?: InputMaybe<Scalars['String']['input']>;
+  probeCommand?: InputMaybe<Scalars['String']['input']>;
+  visibility?: InputMaybe<CloudWorkloadVisibility>;
+  visibleTenantIds?: InputMaybe<Array<Scalars['ID']['input']>>;
 };
 
 export type WorkspaceType =

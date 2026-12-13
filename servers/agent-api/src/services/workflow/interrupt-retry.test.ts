@@ -392,7 +392,7 @@ describe('executeScheduledRetry', () => {
     );
   });
 
-  it('T-RETRY13: 超限转移遇 re-entrant 锁错 → 退避后重试并最终成功；非重入异常只告警', async () => {
+  it('T-RETRY13: 锁内重入 → 脱离 ALS 延迟重试（runOutsideTransitionLock）并最终成功；非重入异常只告警', async () => {
     vi.useFakeTimers();
     try {
       vi.mocked(workflowEngine.transition)
@@ -400,17 +400,26 @@ describe('executeScheduledRetry', () => {
         .mockResolvedValueOnce({} as never);
       stubInstance(makeInstance({ retryCount: 10 }));
 
-      const pending = exhaustInterruptionRetry({
+      await exhaustInterruptionRetry({
         instanceId: INSTANCE_ID,
         nodeId: NODE_ID,
         sessionId: SESSION_ID,
         retryCount: 10,
       });
-      await vi.advanceTimersByTimeAsync(100);
-      await pending;
 
-      expect(workflowEngine.transition).toHaveBeenCalledTimes(2);
-      expect(todoService.createWorkflowInterventionTodo).toHaveBeenCalled();
+      // 同步失败后不得在锁内递归（否则必然反复 re-entrant）
+      expect(workflowEngine.transition).toHaveBeenCalledTimes(1);
+      expect(workflowEngine.runOutsideTransitionLock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(workflowEngine.runOutsideTransitionLock).toHaveBeenCalledWith(INSTANCE_ID, expect.any(Function));
+      await vi.waitFor(() => {
+        expect(workflowEngine.transition).toHaveBeenCalledTimes(2);
+      });
+      await vi.waitFor(() => {
+        expect(todoService.createWorkflowInterventionTodo).toHaveBeenCalled();
+      });
 
       vi.clearAllMocks();
       vi.mocked(workflowEngine.transition).mockRejectedValue(new Error('event not allowed'));

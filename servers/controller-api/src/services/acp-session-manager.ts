@@ -9,6 +9,7 @@ import { SubagentNode } from '../models/subagent-node.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { publish } from '../middleware/publish.js';
 import { withTraceMeta } from '../middleware/trace-meta.js';
+import { nextStatusSeq } from './session-status-seq.js';
 import { acpPersistenceService } from './acp-persistence.js';
 import {
   isValidTerminalId,
@@ -578,11 +579,18 @@ export class ACPSessionManager {
     // Only delete sessions that never successfully connected
     if (previousStatus === 'creating' || previousStatus === 'connecting') {
       this.logger.info({ sessionId, previousStatus }, 'removing failed session');
+      // `removed` 后文档已删除无法再自增：删除前先取序号随信封下发（该事件不入站，仅保持信封一致）
+      const removedSeq = await nextStatusSeq(sessionId);
       await AcpMessage.deleteMany({ sessionId });
       await SubagentNode.deleteMany({ sessionId });
       await SessionPlan.deleteMany({ sessionId });
       await Session.findByIdAndDelete(sessionId);
-      await this.publishStatus(sessionId, 'removed');
+      await this.publishStatus(
+        sessionId,
+        'removed',
+        undefined,
+        removedSeq !== null ? { statusSeq: removedSeq } : undefined,
+      );
     } else {
       await Session.findByIdAndUpdate(sessionId, { status: 'ended', endedAt: new Date() });
       await this.publishStatus(sessionId, 'ended');
@@ -2801,6 +2809,11 @@ export class ACPSessionManager {
   private async publishStatus(sessionId: string, status: string, error?: string, extra?: Record<string, unknown>): Promise<void> {
     const payload: Record<string, unknown> = { sessionId, status };
     if (error) payload.error = error;
+    // 幂等键源头：会话内单调序号（删除前由调用方经 extra.statusSeq 显式带入）。
+    // 文档已删除 / 不存在时返回 null → 不携带字段，agent-api 跳过入站（宁漏勿重）。
+    const statusSeq =
+      typeof extra?.statusSeq === 'number' ? extra.statusSeq : await nextStatusSeq(sessionId);
+    if (statusSeq !== null) payload.statusSeq = statusSeq;
     if (extra) {
       if (Array.isArray(extra.modes) && extra.modes.length) payload.modes = extra.modes;
       if (extra.currentModeId) payload.currentModeId = extra.currentModeId;

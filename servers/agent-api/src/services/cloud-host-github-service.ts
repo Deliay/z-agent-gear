@@ -316,7 +316,7 @@ export class CloudHostGithubService {
     const extraNames: string[] = [];
     for (const extraId of extras) {
       if (extraId === github.id) continue;
-      const workload = await this.catalog.findById(extraId);
+      const workload = await this.catalog.findById(extraId, String(op.tenantId ?? ''));
       if (!workload || workload.workloadKind !== 'standard') {
         throw new Error('工作负载不存在或不支持安装');
       }

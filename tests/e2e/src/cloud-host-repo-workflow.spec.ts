@@ -187,6 +187,9 @@ test.describe('云电脑项目工作流模板', () => {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByLabel('工作流名称')).toHaveValue('项目开发流程');
 
+      // 节点默认折叠：展开后 Agent 配置才在 DOM 中
+      await dialog.getByRole('button', { name: '全部展开' }).click();
+
       // 为 AI 节点选择 Harness 工具（模板预填时 agentConfig 为空）
       await dialog.getByLabel('技术方案 Harness 工具').click();
       await page.getByRole('option', { name: 'opencode', exact: true }).click();

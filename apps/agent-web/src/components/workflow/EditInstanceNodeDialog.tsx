@@ -10,6 +10,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -37,6 +38,8 @@ interface EditInstanceNodeDialogProps {
   controllerId: string
   /** 可用 acpServerType 列表（由实例页按 controller capabilities 传入） */
   availableServerTypes: string[]
+  /** Harness 能力查询进行中（加载期不展示「暂无可用工具」） */
+  capabilitiesLoading?: boolean
   /** 是否为重启模式（仅允许编辑 agentConfig，保存后执行重启） */
   restartMode?: boolean
 }
@@ -56,6 +59,7 @@ export default function EditInstanceNodeDialog({
   node,
   controllerId,
   availableServerTypes,
+  capabilitiesLoading = false,
   restartMode = false,
 }: EditInstanceNodeDialogProps) {
   const [name, setName] = useState('')
@@ -69,6 +73,8 @@ export default function EditInstanceNodeDialog({
   const [sessionBehavior, setSessionBehavior] = useState<SessionBehaviorForm>(emptySessionBehavior())
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [baseline, setBaseline] = useState<string | null>(null)
 
   const [updateWorkflowNode] = useMutation(UPDATE_WORKFLOW_NODE)
   const [restartNode] = useMutation(RESTART_NODE)
@@ -77,26 +83,74 @@ export default function EditInstanceNodeDialog({
     if (!open) return
     setError(null)
     setSaving(false)
-    setName(node.name)
-    setDescription(node.description ?? '')
-    setStage(node.stage)
-    setPromptsText((node.prompts ?? []).join('\n'))
-    setArtifactTitlesText((node.artifactTitles ?? []).join('\n'))
-    setRequiresWorktree(node.requiresWorktree ?? false)
-    setLinkUpstreamPullRequest(node.linkUpstreamPullRequest ?? false)
-    setAgentConfig(
-      node.agentConfig
-        ? {
-            acpServerType: node.agentConfig.acpServerType,
-            modeId: node.agentConfig.modeId ?? '',
-            modelId: node.agentConfig.modelId ?? '',
-            initNewWorktree: node.agentConfig.initNewWorktree,
-          }
-        : emptyAgentConfig(),
-    )
+    setDiscardOpen(false)
+    const initialName = node.name
+    const initialDescription = node.description ?? ''
+    const initialStage = node.stage
+    const initialPromptsText = (node.prompts ?? []).join('\n')
+    const initialArtifactTitlesText = (node.artifactTitles ?? []).join('\n')
+    const initialRequiresWorktree = node.requiresWorktree ?? false
+    const initialLinkUpstreamPullRequest = node.linkUpstreamPullRequest ?? false
+    const initialAgentConfig = node.agentConfig
+      ? {
+          acpServerType: node.agentConfig.acpServerType,
+          modeId: node.agentConfig.modeId ?? '',
+          modelId: node.agentConfig.modelId ?? '',
+          initNewWorktree: node.agentConfig.initNewWorktree,
+        }
+      : emptyAgentConfig()
+    const initialSessionBehavior = normalizeSessionBehavior(node)
+    setName(initialName)
+    setDescription(initialDescription)
+    setStage(initialStage)
+    setPromptsText(initialPromptsText)
+    setArtifactTitlesText(initialArtifactTitlesText)
+    setRequiresWorktree(initialRequiresWorktree)
+    setLinkUpstreamPullRequest(initialLinkUpstreamPullRequest)
+    setAgentConfig(initialAgentConfig)
     // 实例节点快照缺字段（存量实例 / HUMAN-FLAG）按默认值归一
-    setSessionBehavior(normalizeSessionBehavior(node))
-  }, [open, node])
+    setSessionBehavior(initialSessionBehavior)
+    setBaseline( restartMode
+      ? JSON.stringify({ agentConfig: initialAgentConfig })
+      : JSON.stringify({
+          name: initialName,
+          description: initialDescription,
+          stage: initialStage,
+          promptsText: initialPromptsText,
+          artifactTitlesText: initialArtifactTitlesText,
+          requiresWorktree: initialRequiresWorktree,
+          linkUpstreamPullRequest: initialLinkUpstreamPullRequest,
+          agentConfig: initialAgentConfig,
+          sessionBehavior: initialSessionBehavior,
+        }),
+    )
+  }, [open, node, restartMode])
+
+  const isDirty = open && baseline != null && baseline !== (restartMode
+    ? JSON.stringify({ agentConfig })
+    : JSON.stringify({
+        name,
+        description,
+        stage,
+        promptsText,
+        artifactTitlesText,
+        requiresWorktree,
+        linkUpstreamPullRequest,
+        agentConfig,
+        sessionBehavior,
+      }))
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      onOpenChange(true)
+      return
+    }
+    if (isDirty) {
+      setDiscardOpen(true)
+      return
+    }
+    onOpenChange(false)
+  }
 
   const handleSave = async () => {
     if (restartMode) {
@@ -192,8 +246,8 @@ export default function EditInstanceNodeDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>
             {restartMode ? `重启节点「${node.name}」` : `编辑节点「${node.name}」`}
@@ -205,7 +259,7 @@ export default function EditInstanceNodeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {!restartMode && (
             <>
               <div className="grid gap-3 sm:grid-cols-3">
@@ -296,6 +350,7 @@ export default function EditInstanceNodeDialog({
                 availableServerTypes={availableServerTypes}
                 controllerId={controllerId}
                 readOnly={false}
+                capabilitiesLoading={capabilitiesLoading}
                 onChange={(patch) => setAgentConfig((prev) => ({ ...prev, ...patch }))}
               />
               {!restartMode && (
@@ -315,8 +370,8 @@ export default function EditInstanceNodeDialog({
           )}
         </div>
 
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+        <DialogFooter className="shrink-0">
+          <Button variant="outline" onClick={() => handleOpenChange(false)}>
             取消
           </Button>
           <Button onClick={handleSave} disabled={saving}>
@@ -324,6 +379,18 @@ export default function EditInstanceNodeDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        title="放弃未保存的改动？"
+        description="当前节点设置有未保存的修改，关闭后这些改动将丢失。"
+        confirmLabel="放弃并关闭"
+        onConfirm={() => {
+          setDiscardOpen(false)
+          onOpenChange(false)
+        }}
+      />
     </Dialog>
   )
 }

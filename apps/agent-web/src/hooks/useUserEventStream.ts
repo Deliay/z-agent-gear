@@ -17,6 +17,8 @@ interface UserSSEMessage {
 
 interface UseUserEventStreamOptions {
   enabled?: boolean;
+  /** SSE 建连状态（open=已连接；closed=断开/错误/卸载），供在线活跃心跳使用 */
+  onConnectionChange?: (state: 'open' | 'closed') => void;
   onHarnessLoginRequired?: (data: HarnessLoginRequestDataFields) => void;
   onHarnessLoginResolved?: (data: HarnessLoginResolvedEvent) => void;
   /** Review 创建/终态（session_review_requested / session_review_updated） */
@@ -68,6 +70,7 @@ export function useUserEventStream(options: UseUserEventStreamOptions): void {
 
       eventSource.onopen = () => {
         retries = 0;
+        optionsRef.current.onConnectionChange?.('open');
       };
 
       eventSource.onmessage = (event: MessageEvent) => {
@@ -114,6 +117,7 @@ export function useUserEventStream(options: UseUserEventStreamOptions): void {
         optionsRef.current.onError?.(event);
         eventSource.close();
         if (source === eventSource) source = null;
+        optionsRef.current.onConnectionChange?.('closed');
         if (closed) return;
         const delay = Math.min(INITIAL_RETRY_MS * 2 ** retries, MAX_RETRY_MS);
         retries += 1;
@@ -126,6 +130,7 @@ export function useUserEventStream(options: UseUserEventStreamOptions): void {
 
     return () => {
       closed = true;
+      optionsRef.current.onConnectionChange?.('closed');
       clearTimer();
       source?.close();
       source = null;

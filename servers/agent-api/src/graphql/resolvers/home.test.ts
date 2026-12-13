@@ -66,7 +66,36 @@ const instanceDoc = {
   workspaceId: oid('ws-1'),
   name: '需求A开发',
   currentNodeNames: ['技术方案'],
-  nodes: [],
+  nodes: [
+    {
+      nodeId: 'n1',
+      nodeKey: 'input',
+      type: 'HUMAN',
+      name: '需求输入',
+      status: 'READY',
+      stage: '阶段一',
+      sessionId: null,
+      createdAt: new Date('2026-08-01'),
+      startedAt: null,
+      reworkedAt: null,
+      reworkCount: 0,
+      rejectInfo: {},
+    },
+    {
+      nodeId: 'n2',
+      nodeKey: 'exec',
+      type: 'AI',
+      name: 'AI执行',
+      status: 'INITIALIZING',
+      stage: '阶段一',
+      sessionId: null,
+      createdAt: new Date('2026-08-01'),
+      startedAt: null,
+      reworkedAt: null,
+      reworkCount: 0,
+      rejectInfo: {},
+    },
+  ],
   blackboard: new Map(),
   blackboardTrash: new Map(),
   blackboardUpdatedAt: new Map(),
@@ -142,6 +171,22 @@ describe('home resolvers', () => {
     expect(result.workflowTemplates).toHaveLength(1);
     expect(result.workspaceContext.myWorkspaces).toHaveLength(1);
     expect(result.workspaceContext.myTenants).toHaveLength(1);
+  });
+
+  it('homeOverview.workflowInstances 透出 nodes { id type status } 供索引页四档分桶（T-WFUX6）', async () => {
+    const result = await homeResolvers.Query.homeOverview({}, {}, ctx);
+
+    expect(result.workflowInstances[0].nodes).toEqual([
+      expect.objectContaining({ id: 'n1', type: 'HUMAN', status: 'READY' }),
+      expect.objectContaining({ id: 'n2', type: 'AI', status: 'INITIALIZING' }),
+    ]);
+    // 索引页「待审批」口径依赖 HUMAN + READY 可判定
+    expect(
+      result.workflowInstances[0].nodes.some(
+        (node) =>
+          (node as { type?: unknown }).type === 'HUMAN' && (node as { status?: unknown }).status === 'READY',
+      ),
+    ).toBe(true);
   });
 
   it('单分支失败降级为空值，其余信息流正常', async () => {

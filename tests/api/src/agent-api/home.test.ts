@@ -62,11 +62,16 @@ const CREATE_SESSION = `
 `;
 
 const WORKFLOW_INSTANCES = `
-  query WorkflowInstances($workspaceId: ID, $controllerId: ID, $archived: Boolean) {
-    workflowInstances(workspaceId: $workspaceId, controllerId: $controllerId, archived: $archived) {
-      id name controllerId workspaceId archived
-      workspace { id name }
-      controller { id name }
+  query WorkflowInstances($workspaceId: ID, $controllerId: ID, $archived: Boolean, $first: Int, $after: String) {
+    workflowInstances(workspaceId: $workspaceId, controllerId: $controllerId, archived: $archived, first: $first, after: $after) {
+      items {
+        id name controllerId workspaceId archived
+        nodes { id type status }
+        workspace { id name }
+        controller { id name }
+      }
+      nextCursor
+      hasNextPage
     }
   }
 `;
@@ -86,7 +91,7 @@ const HOME_OVERVIEW = `
       sessions { id controllerId }
       sessionTotalCount
       workspaces { id name worktrees { path branch sessionCount } }
-      workflowInstances { id name workspace { id name } controller { id name } }
+      workflowInstances { id name workspace { id name } controller { id name } nodes { id type status } }
       configuredWorkflows { id name }
       workflowTemplates { id name }
       workspaceContext { myWorkspaces { id name type myRole } myTenants { tenant { id name } role } }
@@ -310,7 +315,7 @@ describe('首页聚合与按控制器索引 API', () => {
         sessions: unknown[];
         sessionTotalCount: number;
         workspaces: Array<{ id: string }>;
-        workflowInstances: Array<{ id: string; workspace: { id: string } | null; controller: { id: string } | null }>;
+        workflowInstances: Array<{ id: string; workspace: { id: string } | null; controller: { id: string } | null; nodes: Array<{ id: string; type: string; status: string }> }>;
         configuredWorkflows: Array<{ id: string }>;
         workflowTemplates: Array<{ id: string }>;
         workspaceContext: { myWorkspaces: Array<{ id: string; name: string; type: string; myRole: string }>; myTenants: Array<{ tenant: { id: string; name: string }; role: string }> };
@@ -329,6 +334,8 @@ describe('首页聚合与按控制器索引 API', () => {
     const inst = home.workflowInstances.find((i) => i.id === instanceId)!;
     expect(inst.workspace?.id).toBe(workspaceId);
     expect(inst.controller?.id).toBe(controllerId);
+    // 索引页四档分桶依赖内嵌 nodes 选择集（API-WFUX6）
+    expect(inst.nodes).toEqual([expect.objectContaining({ type: 'HUMAN', status: 'READY' })]);
     expect(home.unreadTodoCount).toBeGreaterThanOrEqual(0);
     // #584：新三分支随 homeOverview 下发
     expect(Array.isArray(home.configuredWorkflows)).toBe(true);
@@ -338,6 +345,29 @@ describe('首页聚合与按控制器索引 API', () => {
     // 当前用户至少可见其个人租户全局工作区。
     expect(home.workspaceContext.myWorkspaces.some((w) => w.type === 'global')).toBe(true);
     expect(Array.isArray(home.workspaceContext.myTenants)).toBe(true);
+  });
+
+  it('API-WFUX6 homeOverview.workflowInstances 的 nodes 与 workflowInstances 单查询同口径', async () => {
+    const home = await gqlData<{
+      homeOverview: {
+        workflowInstances: Array<{ id: string; nodes: Array<{ id: string; type: string; status: string }> }>;
+      };
+    }>(HOME_OVERVIEW, undefined, token);
+    const listed = await gqlData<{
+      workflowInstances: {
+        items: Array<{ id: string; nodes: Array<{ id: string; type: string; status: string }> }>;
+        nextCursor: string | null;
+        hasNextPage: boolean;
+      };
+    }>(WORKFLOW_INSTANCES, { workspaceId }, token);
+
+    const homeNodes = home.homeOverview.workflowInstances.find((i) => i.id === instanceId)!.nodes;
+    const listedNodes = listed.workflowInstances.items.find((i) => i.id === instanceId)!.nodes;
+    const normalize = (nodes: Array<{ id: string; type: string; status: string }>) =>
+      nodes.map((node) => ({ id: node.id, type: node.type, status: node.status }));
+
+    expect(normalize(homeNodes)).toEqual(normalize(listedNodes));
+    expect(normalize(homeNodes).some((node) => node.type === 'HUMAN' && node.status === 'READY')).toBe(true);
   });
 
   it('T-HP2 homeOverview.workspaceContext 与 myWorkspaces/myTenants 口径一致', async () => {
@@ -374,64 +404,62 @@ describe('首页聚合与按控制器索引 API', () => {
     expect(ws.worktrees.some((w) => w.path === '/tmp/fake-worktree')).toBe(true);
   });
 
-  it('T-W1/T-W3 workflowInstances 无参返回全部，controllerId 仅返回该控制器', async () => {
-    const all = await gqlData<{ workflowInstances: Array<{ id: string }> }>(
+  it('T-W1/T-W3 workflowInstances 无参返回活跃首页（默认 first=20），controllerId 仅返回该控制器', async () => {
+    const all = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       {},
       token,
     );
-    expect(all.workflowInstances.some((i) => i.id === instanceId)).toBe(true);
+    expect(all.workflowInstances.items.some((i) => i.id === instanceId)).toBe(true);
 
-    const byController = await gqlData<{ workflowInstances: Array<{ controllerId: string }> }>(
-      WORKFLOW_INSTANCES,
-      { controllerId },
-      token,
-    );
-    expect(byController.workflowInstances.every((i) => i.controllerId === controllerId)).toBe(true);
-    expect(byController.workflowInstances.some((i) => i.id === instanceId)).toBe(true);
+    const byController = await gqlData<{
+      workflowInstances: { items: Array<{ id: string; controllerId: string }> };
+    }>(WORKFLOW_INSTANCES, { controllerId }, token);
+    expect(
+      byController.workflowInstances.items.every((i) => i.controllerId === controllerId),
+    ).toBe(true);
+    expect(byController.workflowInstances.items.some((i) => i.id === instanceId)).toBe(true);
   });
 
   it('T-W2/T-W4 workspaceId 与 workspaceId+controllerId 交集', async () => {
-    const byWorkspace = await gqlData<{ workflowInstances: Array<{ workspaceId: string }> }>(
-      WORKFLOW_INSTANCES,
-      { workspaceId },
-      token,
-    );
-    expect(byWorkspace.workflowInstances.every((i) => i.workspaceId === workspaceId)).toBe(true);
+    const byWorkspace = await gqlData<{
+      workflowInstances: { items: Array<{ workspaceId: string }> };
+    }>(WORKFLOW_INSTANCES, { workspaceId }, token);
+    expect(byWorkspace.workflowInstances.items.every((i) => i.workspaceId === workspaceId)).toBe(true);
 
-    const intersection = await gqlData<{ workflowInstances: Array<{ id: string }> }>(
+    const intersection = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       { workspaceId, controllerId },
       token,
     );
-    expect(intersection.workflowInstances.some((i) => i.id === instanceId)).toBe(true);
+    expect(intersection.workflowInstances.items.some((i) => i.id === instanceId)).toBe(true);
 
     // 交叉不匹配：他人工作区 + 当前控制器 → 空
-    const mismatch = await gqlData<{ workflowInstances: Array<{ id: string }> }>(
+    const mismatch = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       { workspaceId, controllerId: otherControllerId },
       token,
     );
-    expect(mismatch.workflowInstances).toHaveLength(0);
+    expect(mismatch.workflowInstances.items).toHaveLength(0);
   });
 
   it('T-W5/T-W6 archived 过滤与跨用户隔离', async () => {
     // 归档本用户实例
     await gqlData(ARCHIVE_INSTANCE, { id: instanceId, archived: true }, token);
 
-    const active = await gqlData<{ workflowInstances: Array<{ id: string }> }>(
+    const active = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       {},
       token,
     );
-    expect(active.workflowInstances.some((i) => i.id === instanceId)).toBe(false);
+    expect(active.workflowInstances.items.some((i) => i.id === instanceId)).toBe(false);
 
-    const archived = await gqlData<{ workflowInstances: Array<{ id: string }> }>(
+    const archived = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       { archived: true },
       token,
     );
-    expect(archived.workflowInstances.some((i) => i.id === instanceId)).toBe(true);
+    expect(archived.workflowInstances.items.some((i) => i.id === instanceId)).toBe(true);
 
     // homeOverview 不再返回归档清单（#584：改为展开时按需拉取）
     const home = await gqlData<{ homeOverview: { workflowInstances: Array<{ id: string }> } }>(
@@ -442,12 +470,12 @@ describe('首页聚合与按控制器索引 API', () => {
     expect(home.homeOverview.workflowInstances.some((i) => i.id === instanceId)).toBe(false);
 
     // 跨用户隔离：其他用户看不到本用户实例
-    const otherList = await gqlData<{ workflowInstances: Array<{ id: string }> }>(
+    const otherList = await gqlData<{ workflowInstances: { items: Array<{ id: string }> } }>(
       WORKFLOW_INSTANCES,
       {},
       otherToken,
     );
-    expect(otherList.workflowInstances.some((i) => i.id === instanceId)).toBe(false);
+    expect(otherList.workflowInstances.items.some((i) => i.id === instanceId)).toBe(false);
   });
 
   it('T-S1/T-S2 sessions(controllerId) 过滤且无参与现状一致', async () => {
@@ -507,14 +535,16 @@ describe('首页聚合与按控制器索引 API', () => {
     expect(delBody.data.deleteWorkspace).toBe(true);
 
     const list = await gqlData<{
-      workflowInstances: Array<{
-        id: string;
-        workspace: { id: string } | null;
-        controller: { id: string } | null;
-      }>;
+      workflowInstances: {
+        items: Array<{
+          id: string;
+          workspace: { id: string } | null;
+          controller: { id: string } | null;
+        }>;
+      };
     }>(WORKFLOW_INSTANCES, { controllerId }, token);
 
-    const target = list.workflowInstances.find((i) => i.id === inst);
+    const target = list.workflowInstances.items.find((i) => i.id === inst);
     expect(target).toBeDefined();
     expect(target!.workspace).toBeNull();
     expect(target!.controller?.id).toBe(controllerId);

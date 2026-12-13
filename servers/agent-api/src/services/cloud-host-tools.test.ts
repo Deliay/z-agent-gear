@@ -171,6 +171,7 @@ describe('cloud-host-tools', () => {
       controllerId: CONTROLLER_ID,
       workloadId: 'wl-opencode',
       params: undefined,
+      entryPoint: 'mcp_workload_install',
     });
     expect(JSON.parse((installResult.result as any).content[0].text)).toMatchObject({
       status: 'SUCCEEDED',
@@ -228,6 +229,7 @@ describe('cloud-host-tools', () => {
       controllerId: CONTROLLER_ID,
       workloadId: 'w1',
       params: undefined,
+      entryPoint: 'mcp_workload_install',
     });
     expect(service.waitForCompletion).toHaveBeenCalled();
     expect((result.result as any).content[0].text).toContain('SUCCEEDED');

@@ -3,7 +3,8 @@ import mongoose from 'mongoose';
 import { config } from '../config/index.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { withSpan } from '../observability/trace.js';
-import { CloudHost, HARNESS_TYPES, HARNESS_ACP_TYPES, type HarnessType } from '../models/cloud-host.js';
+import { CloudHost } from '../models/cloud-host.js';
+import { HARNESS_TYPES, HARNESS_ACP_TYPES, HARNESS_TYPE_FOR_ACP_SERVER, isBuiltinHarnessKey, projectBuiltinHarnessTypes, resolveHarnessKeysFromHost, type HarnessType } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { Controller } from '../models/controller.js';
 import { ControllerKey } from '../models/controller-key.js';
@@ -17,7 +18,7 @@ import {
   CloudControllerUnavailableError,
   cloudControllerClient,
 } from './cloud-controller-client.js';
-import { cloudWorkloadReader, harnessSlug, type HarnessPreset } from './cloud-workload-reader.js';
+import { cloudWorkloadReader, toHarnessSpec, type HarnessPreset } from './cloud-workload-reader.js';
 import { evictKeyById } from './key-cache.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import { modelService } from './model.js';
@@ -28,6 +29,7 @@ import { actorFilter, getWorkspaceContext } from './workspace-context.js';
 import { controllerKeyService } from './controller-key.js';
 import { controllerService } from './controller.js';
 import { cloudWorkloadCatalog } from './cloud-workload-catalog.js';
+import { logVisibilityDenied } from './workload-visibility.js';
 import { cloudHostIssuesLinkageService } from './cloud-host-issues-linkage.js';
 import { configuredWorkflowService } from './workflow/configured.js';
 import {
@@ -41,6 +43,12 @@ import { getLatestAgentGearVersion } from './agent-gear-version.js';
 import { cloudHostSpecService } from './cloud-host-spec-service.js';
 
 export const CLOUD_HOST_AGENT_GEAR_MIN_VERSION = '2.17.1';
+
+/**
+ * 动态 Harness 规格（`harness:specs`）最低 worker 版本：自定义 Harness 的注册基线。
+ * 高于现网包版本（2.29.0），避免把 2.21.0~2.29.0 旧 worker 误判为支持。
+ */
+export const MIN_HARNESS_SPECS_WORKER_VERSION = '2.30.0';
 
 /** 工作组件版本信息（契约 `CloudHostAgentGearVersion`）。 */
 export interface CloudHostAgentGearVersionInfo {
@@ -63,15 +71,29 @@ export const HARNESS_MIN_AGENT_GEAR_VERSION: Record<HarnessType, string> = {
   DEEPSEEK_HARNESS: '2.17.1',
 };
 
-/** 按 harnessTypes 计算 agentGearMinVersion：取各类型要求版本与基线 2.17.1 的最大值 */
-export function resolveAgentGearMinVersion(types: HarnessType[]): string {
-  const versions = [CLOUD_HOST_AGENT_GEAR_MIN_VERSION, ...types.map((type) => HARNESS_MIN_AGENT_GEAR_VERSION[type] ?? CLOUD_HOST_AGENT_GEAR_MIN_VERSION)];
-  return versions.reduce((max, current) => (compareVersions(current, max) > 0 ? current : max), CLOUD_HOST_AGENT_GEAR_MIN_VERSION);
+/** 按 harnessKeys 计算 agentGearMinVersion：内置 key 查表，自定义 key 取动态规格最低版本。 */
+export function resolveAgentGearMinVersion(keys: readonly string[]): string {
+  const versions = [
+    CLOUD_HOST_AGENT_GEAR_MIN_VERSION,
+    ...keys.map((key) => {
+      const type = HARNESS_TYPE_FOR_ACP_SERVER[key];
+      return type
+        ? (HARNESS_MIN_AGENT_GEAR_VERSION[type] ?? CLOUD_HOST_AGENT_GEAR_MIN_VERSION)
+        : MIN_HARNESS_SPECS_WORKER_VERSION;
+    }),
+  ];
+  return versions.reduce(
+    (max, current) => (compareVersions(current, max) > 0 ? current : max),
+    CLOUD_HOST_AGENT_GEAR_MIN_VERSION,
+  );
 }
 
 export interface CreateCloudHostInput {
   name: string;
-  harnessTypes: string[];
+  /** canonical Harness key 列表（小写 slug）；与 `harnessTypes` 互斥。 */
+  harnessKeys?: string[];
+  /** 历史字段（deprecated）：uppercase HarnessType 列表；与 `harnessKeys` 互斥。 */
+  harnessTypes?: string[];
   /** 创建时附加预装的 standard 负载（去重后 ≤5；缺省/空 = 仅 harness）。 */
   workloadIds?: string[];
   /** D1：false 时 ready 不自动建默认会话（由项目准备 session 步骤建）；缺省 true。 */
@@ -126,10 +148,10 @@ function iso(value: unknown): string | null {
 }
 
 /**
- * 归一 harness 类型：允许 0 个（harness 为可选工作负载，运行期可在设置-工作负载补装）。
- * 非数组按空处理；非字符串/白名单外仍报 `unsupported harness type: …`；去重保序。
+ * 归一历史 `harnessTypes`（uppercase HarnessType）：允许 0 个；非法类型报
+ * `unsupported harness type: …`；去重保序。
  */
-function parseHarnessTypes(raw: string[]): HarnessType[] {
+function parseLegacyHarnessTypes(raw: unknown): HarnessType[] {
   if (!Array.isArray(raw) || raw.length === 0) return [];
   const result: HarnessType[] = [];
   for (const value of raw) {
@@ -145,6 +167,39 @@ function parseHarnessTypes(raw: string[]): HarnessType[] {
     }
   }
   return result;
+}
+
+/** 归一 canonical `harnessKeys`：格式校验 `^[a-z][a-z0-9_-]{0,31}$`，去重保序。 */
+function parseHarnessKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const result: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(value)) {
+      throw new Error(`invalid harness key: ${String(value ?? '')}`);
+    }
+    if (!result.includes(value)) result.push(value);
+  }
+  return result;
+}
+
+/**
+ * 解析创建入参的 Harness 选择：
+ * - `harnessKeys` 与 `harnessTypes` 互斥（同时非空报错）；
+ * - 统一输出 canonical keys（历史 uppercase 经唯一映射表转小写）与 legacy 投影。
+ */
+function resolveHarnessSelection(input: CreateCloudHostInput): {
+  harnessKeys: string[];
+  legacyTypes: HarnessType[];
+} {
+  const keys = parseHarnessKeys(input.harnessKeys);
+  const legacyTypes = parseLegacyHarnessTypes(input.harnessTypes);
+  if (keys.length > 0 && legacyTypes.length > 0) {
+    throw new Error('harnessTypes and harnessKeys are mutually exclusive');
+  }
+  const canonical = keys.length > 0
+    ? keys
+    : legacyTypes.map((type) => HARNESS_ACP_TYPES[type]);
+  return { harnessKeys: canonical, legacyTypes: keys.length > 0 ? [] : legacyTypes };
 }
 
 /** 创建期显式 workloadIds：去重保序；空/缺省 = 仅 harness（与历史行为一致）。 */
@@ -165,9 +220,30 @@ function parseWorkloadIds(raw: unknown): string[] {
 }
 
 /**
+ * 读取云电脑 canonical Harness key 集合（统一 helper；优先 harnessKeys，回退历史 harnessTypes）。
+ */
+function resolveHostHarnessKeys(host: Doc): string[] {
+  return resolveHarnessKeysFromHost(host);
+}
+
+/**
  * 前台云电脑领域服务：创建编排（扣费/退款）/ 数量无限制 / 停止即销毁 / 软删除 /
  * ready+terminal 回调 / 默认会话 / 会话只读判定入口。
  */
+export interface CloudHostHarnessOption {
+  harnessKey: string;
+  displayName: string;
+  source: 'BUILTIN' | 'CUSTOM';
+  available: boolean;
+}
+
+export interface CloudHostCapabilitiesView {
+  enabled: boolean;
+  /** deprecated：小写 key 列表 */
+  supportedHarnesses: string[];
+  harnessOptions: CloudHostHarnessOption[];
+}
+
 export class CloudHostService {
   private readonly userMutex = new KeyedMutex();
   private readonly hostMutex = new KeyedMutex();
@@ -185,25 +261,36 @@ export class CloudHostService {
     this.storageService = deps.storageService ?? cloudStorageService;
   }
 
-  async getCapabilities(): Promise<{ enabled: boolean; supportedHarnesses: HarnessType[] }> {
+  async getCapabilities(tenantId?: string | null): Promise<CloudHostCapabilitiesView> {
     if (!config.harnessEnabled) {
-      return { enabled: false, supportedHarnesses: [] };
+      return { enabled: false, supportedHarnesses: [], harnessOptions: [] };
     }
     try {
-      // 逐个 harness 探测 preset：存在即列出，缺失跳过
-      const supportedHarnesses: HarnessType[] = [];
-      for (const type of HARNESS_TYPES) {
-        try {
-          await this.workloadReader.findHarnessPreset(type);
-          supportedHarnesses.push(type);
-        } catch {
-          // 单个 preset 缺失不阻断其他 harness
-        }
-      }
-      return { enabled: true, supportedHarnesses };
+      // 纯目录语义：Harness 工作负载行存在且对当前租户可见即列出；不逐项探测。
+      const workloads = await this.workloadReader.listHarnessWorkloads(tenantId);
+      const harnessOptions: CloudHostHarnessOption[] = workloads.map((workload) => ({
+        harnessKey: workload.harnessKey,
+        displayName: workload.displayName,
+        source: isBuiltinHarnessKey(workload.harnessKey) ? 'BUILTIN' : 'CUSTOM',
+        available: true,
+      }));
+      logger.debug(
+        {
+          component: 'workload-visibility',
+          entryPoint: 'cloud_host_capabilities',
+          tenantId: tenantId ?? null,
+          visibleCount: harnessOptions.length,
+        },
+        'harness capabilities filtered',
+      );
+      return {
+        enabled: true,
+        supportedHarnesses: harnessOptions.map((option) => option.harnessKey),
+        harnessOptions,
+      };
     } catch {
-      // preset 缺失：能力列表为空，create 返回明确错误
-      return { enabled: true, supportedHarnesses: [] };
+      // 目录读取失败：能力列表为空，create 返回明确错误
+      return { enabled: true, supportedHarnesses: [], harnessOptions: [] };
     }
   }
 
@@ -226,7 +313,8 @@ export class CloudHostService {
 
   private validateInput(input: CreateCloudHostInput): {
     name: string;
-    harnessTypes: HarnessType[];
+    harnessKeys: string[];
+    legacyHarnessTypes: HarnessType[];
     workloadIds: string[];
     createDefaultSession: boolean;
     githubAccountId: string | null;
@@ -254,9 +342,11 @@ export class CloudHostService {
       input.specId === undefined || input.specId === null ? '' : String(input.specId).trim();
     if (!rawSpecId) throw new Error('spec not found');
     if (!mongoose.isValidObjectId(rawSpecId)) throw new Error('spec not found');
+    const selection = resolveHarnessSelection(input);
     return {
       name,
-      harnessTypes: parseHarnessTypes(input.harnessTypes),
+      harnessKeys: selection.harnessKeys,
+      legacyHarnessTypes: selection.legacyTypes,
       workloadIds: parseWorkloadIds(input.workloadIds),
       createDefaultSession: input.createDefaultSession !== false,
       githubAccountId: rawAccountId || null,
@@ -284,8 +374,16 @@ export class CloudHostService {
   async create(userId: string, input: CreateCloudHostInput): Promise<Doc> {
     this.assertFeature();
     this.assertConfigured();
-    const { name, harnessTypes, workloadIds, createDefaultSession, githubAccountId, storageId, specId } =
-      this.validateInput(input);
+    const {
+      name,
+      harnessKeys,
+      legacyHarnessTypes,
+      workloadIds,
+      createDefaultSession,
+      githubAccountId,
+      storageId,
+      specId,
+    } = this.validateInput(input);
     if (githubAccountId) {
       const account = await GitHubAccount.findOne({
         _id: githubAccountId,
@@ -293,15 +391,6 @@ export class CloudHostService {
       }).lean();
       if (!account) throw new Error('Github 账号不存在或不属于当前用户');
     }
-
-    // 读取 harness preset 先于任何落库（缺失时不留下半成品记录）
-    const presets: HarnessPreset[] = [];
-    for (const type of harnessTypes) {
-      presets.push(await this.workloadReader.findHarnessPreset(type));
-    }
-
-    // 创建期负载展开同样先于落库：非法/超量/依赖环不留半成品
-    const workloadPlan = await this.resolveWorkloadPlan(presets, workloadIds);
 
     const createWc = getWorkspaceContext();
     return withSpan(
@@ -316,6 +405,23 @@ export class CloudHostService {
       const workspaceContext = getWorkspaceContext();
       const ownerTenantId = workspaceContext?.tenantId ?? userId;
       const ownerWorkspaceId = workspaceContext?.id ?? null;
+
+      // Harness 必须对当前租户可见（不可见/不存在统一拒绝，整体失败不部分创建）。
+      const presets: HarnessPreset[] = [];
+      for (const key of harnessKeys) {
+        const found = await this.workloadReader.findHarnessWorkload(key, ownerTenantId);
+        if (!found) {
+          logVisibilityDenied('create_cloud_host', ownerTenantId, 'not_visible', {
+            harnessKey: key,
+          });
+          throw new Error(`harness is not available: ${key}`);
+        }
+        presets.push(found);
+      }
+      // 创建期负载展开先于任何落库：非法/超量/依赖环不留半成品
+      const workloadPlan = await this.resolveWorkloadPlan(presets, workloadIds, ownerTenantId);
+      const harnessSpecs = presets.map(toHarnessSpec);
+
       let account: { id: string };
       try {
         account = await billingClient.getAccount('tenant', ownerTenantId);
@@ -399,7 +505,11 @@ export class CloudHostService {
           _id: cloudHostId,
           userId,
           name,
-          harnessTypes,
+          harnessKeys,
+          // D6：内置 key 大写投影双写，回滚旧 agent-api 仍可识别
+          harnessTypes: Array.from(
+            new Set([...legacyHarnessTypes, ...projectBuiltinHarnessTypes(harnessKeys)]),
+          ),
           status: 'STARTING',
           controllerId,
           keyId,
@@ -436,10 +546,11 @@ export class CloudHostService {
             tenantId: ownerTenantId,
             workspaceId: ownerWorkspaceId,
             hostName: name,
-            harnessTypes: harnessTypes.map((type) => harnessSlug(type)),
+            harnessTypes: harnessKeys,
+            harnessSpecs,
             expiresAt,
             billingAccountId: account.id,
-            agentGearMinVersion: resolveAgentGearMinVersion(harnessTypes),
+            agentGearMinVersion: resolveAgentGearMinVersion(harnessKeys),
             workloadPlan,
             spec: specPayload,
             ...(attachment
@@ -590,34 +701,36 @@ export class CloudHostService {
     await Promise.allSettled(tasks);
   }
 
-  /** 创建期负载计划：无勾选时与历史一致（仅 harness）；有勾选时展开依赖。 */
+  /** 创建期负载计划：harness 在前；显式 standard 走可见集校验，依赖展开走全量集。 */
   private async resolveWorkloadPlan(
     presets: HarnessPreset[],
     workloadIds: string[],
+    tenantId: string,
   ): Promise<CreateWorkloadPlanEntry[]> {
-    // harness 为可选工作负载：安装失败不硬失败销毁容器，可事后在设置-工作负载补装。
-    const harnessPlan: CreateWorkloadPlanEntry[] = presets.map((preset) => ({
-      workloadId: preset.id,
-      params: {},
-      implicit: false,
-      required: false,
-    }));
-    if (workloadIds.length === 0) return harnessPlan;
-
-    const standardCatalog = await this.catalog.listStandard();
-    const standardIds = new Set(standardCatalog.map((item) => item.id));
+    // 显式选择必须对当前租户可见（不可见与不存在同码，不泄露存在性）。
+    const visibleStandard = await this.catalog.listStandard(tenantId);
+    const visibleIds = new Set(visibleStandard.map((item) => item.id));
     for (const id of workloadIds) {
-      if (standardIds.has(id)) continue;
+      if (visibleIds.has(id)) continue;
       if (!mongoose.isValidObjectId(id)) throw new Error(`invalid workload: ${id}`);
-      const found = await this.catalog.findById(id);
-      if (!found) throw new Error(`invalid workload: ${id}`);
-      throw new Error(`workload is not installable: ${found.name}`);
+      const visible = await this.catalog.findById(id, tenantId);
+      if (!visible) {
+        logVisibilityDenied('create_cloud_host', tenantId, 'not_visible', { workloadId: id });
+        throw new Error(`invalid workload: ${id}`);
+      }
+      throw new Error(`workload is not installable: ${visible.name}`);
     }
 
+    // 依赖展开使用全量 standard 定义：公开 A 依赖隐藏 B 时，B 随依赖链执行但不单独暴露。
+    const allStandard = await this.catalog.listStandardAll();
+    // 无论是否显式选择 standard，统一走计划展开以执行 ≤10 条上限与默认参数归一。
     return resolveCreateWorkloadPlan({
-      harnessPresets: presets.map((preset) => ({ id: preset.id })),
+      harnessPresets: presets.map((preset) => ({
+        id: preset.id,
+        paramSchema: preset.paramSchema,
+      })),
       selectedIds: workloadIds,
-      standardCatalog,
+      standardCatalog: allStandard,
     });
   }
 
@@ -816,11 +929,11 @@ export class CloudHostService {
     // RUNNING/readyAt 合并为一次 CAS 落库；前端永远不会观测到「RUNNING + defaultSessionId=null」
     // 的中间态，消除自动进入丢失与误报失败提示的竞态。
     if (host.status === 'STARTING') {
-      const harnessTypes = (host.harnessTypes ?? []) as HarnessType[];
+      const harnessKeys = resolveHostHarnessKeys(host as Doc);
       const wantsDefaultSession = host.createDefaultSession !== false;
       let defaultSessionId: string | null = null;
       // 自动建会话需同时满足：单 Harness + 允许默认会话 + 已有工作区（会话必须绑定工作区）
-      if (harnessTypes.length === 1 && wantsDefaultSession && host.workspaceId) {
+      if (harnessKeys.length === 1 && wantsDefaultSession && host.workspaceId) {
         try {
           const session = await sessionService.create(String(host.userId), {
             controllerId: String(host.controllerId),
@@ -828,7 +941,7 @@ export class CloudHostService {
             resourceWorkspaceId: host.resourceWorkspaceId
               ? String(host.resourceWorkspaceId)
               : undefined,
-            acpServerType: HARNESS_ACP_TYPES[harnessTypes[0]] ?? 'opencode',
+            acpServerType: harnessKeys[0] ?? 'opencode',
             allowStartingCloudHost: true,
           });
           defaultSessionId = session.id as string;
@@ -839,7 +952,7 @@ export class CloudHostService {
             'create default session failed',
           );
         }
-      } else if (harnessTypes.length === 1) {
+      } else if (harnessKeys.length === 1) {
         logger.info(
           {
             event: 'skip-default-session',
@@ -869,9 +982,9 @@ export class CloudHostService {
 
     // 已 RUNNING 的重复 ready（历史遗留/回调重试）：仅在缺默认会话时补建，不改变状态。
     let current = host;
-    const harnessTypes = (current.harnessTypes ?? []) as HarnessType[];
+    const harnessKeys = resolveHostHarnessKeys(current);
     if (
-      harnessTypes.length === 1 &&
+      harnessKeys.length === 1 &&
       current.createDefaultSession !== false &&
       current.workspaceId &&
       !current.defaultSessionId
@@ -883,7 +996,7 @@ export class CloudHostService {
           resourceWorkspaceId: current.resourceWorkspaceId
             ? String(current.resourceWorkspaceId)
             : undefined,
-          acpServerType: HARNESS_ACP_TYPES[harnessTypes[0]] ?? 'opencode',
+          acpServerType: harnessKeys[0] ?? 'opencode',
         });
         await CloudHost.updateOne(
           { _id: id, defaultSessionId: null },
@@ -896,7 +1009,7 @@ export class CloudHostService {
           'create default session failed',
         );
       }
-    } else if (harnessTypes.length === 1 && !current.defaultSessionId) {
+    } else if (harnessKeys.length === 1 && !current.defaultSessionId) {
       logger.info(
         {
           event: 'skip-default-session',
@@ -1169,12 +1282,15 @@ export class CloudHostService {
   }
 
   mapCloudHost(host: Doc, activeSessionCount = 0): Doc {
+    const harnessKeys = resolveHostHarnessKeys(host);
     return {
       id: String(host._id ?? host.id),
       name: host.name,
       controllerId: String(host.controllerId),
       status: host.status,
-      harnessTypes: (host.harnessTypes ?? []) as string[],
+      // deprecated 字段：仅投影内置 key（uppercase），自定义 key 过滤，避免枚举序列化失败
+      harnessTypes: projectBuiltinHarnessTypes(harnessKeys),
+      harnessKeys,
       defaultSessionId: host.defaultSessionId ? String(host.defaultSessionId) : null,
       activeSessionCount,
       containerId: host.containerId ?? null,
@@ -1259,11 +1375,14 @@ export function mapAgentGearUpgradeError(err: unknown): string {
   'container is not online',
   'agent-gear upgrade is not supported by the current version',
   'agent-gear upgrade already in progress',
+  'harnessTypes and harnessKeys are mutually exclusive',
 ]);
 
 /** 供 resolver 统一把 service 错误转为 GraphQLError（白名单透传契约文案）。 */
 const CLOUD_HOST_PUBLIC_ERROR_PREFIXES = [
   'unsupported harness type:',
+  'harness is not available:',
+  'invalid harness key:',
   'invalid workload:',
   'workload is not installable:',
   'invalid workload parameter:',

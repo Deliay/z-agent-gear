@@ -1,16 +1,18 @@
-import { GraphQLError } from 'graphql';
+import { GraphQLError, type GraphQLResolveInfo } from 'graphql';
 import { workflowTemplateService } from '../../services/workflow/template.js';
 import { configuredWorkflowService } from '../../services/workflow/configured.js';
 import { repoTemplateService } from '../../services/workflow/repo-templates.js';
 import { workflowInstanceService } from '../../services/workflow/instance.js';
-import { controllerService } from '../../services/controller.js';
-import { controllerWorkspaceService } from '../../services/controller-workspace.js';
-import { prHandlerRegistry } from '../../services/workflow/pr-handler-registry.js';
-import { sessionInteractionService } from '../../services/session-interaction-service.js';
+import { listWorkflowInstancePage } from '../../services/workflow/instance-page.js';
+import { buildWorkflowInstanceListProjection } from '../workflow-instance-projection.js';
 import { continueWorkflowInstance } from '../../services/workflow/continuation.js';
 import { normalizeNodeSessionBehavior } from '../../services/workflow/node-config.js';
-import { loadControllerStatus, resolveInstanceUnavailableReason } from '../../services/workflow/unavailable.js';
+import { decodeBlackboardKey } from '../../services/workflow/blackboard.js';
+import { resolveInstanceUnavailableReason } from '../../services/workflow/unavailable.js';
+import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
+
+const pageLog = rootLogger.child({ component: 'workflow-instance-list' });
 
 type Doc = Record<string, unknown>;
 
@@ -19,7 +21,12 @@ function toId(value: unknown): string | null {
 }
 
 function toIso(value: unknown): string | null {
-  return value ? (value as Date).toISOString() : null;
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  const date = new Date(value as string);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function mapTemplateNode(node: Doc) {
@@ -132,14 +139,20 @@ function mapInstanceNode(node: Doc) {
   };
 }
 
-function mapBlackboardEntries(map: unknown, updatedAtMap: unknown) {
+function mapBlackboardEntries(map: unknown, updatedAtMap: unknown, stableFallbackIso: string | null = null) {
   const entries = map instanceof Map ? map : new Map(Object.entries((map as Record<string, string>) ?? {}));
-  const updatedAt = updatedAtMap instanceof Map ? updatedAtMap : new Map();
-  return [...entries.entries()].map(([key, value]) => ({
-    key,
+  // Map 字段在 Mongoose 文档态为 Map，在 `.lean()` 查询主路径为普通对象；两种形态归一后语义一致
+  const updatedAt =
+    updatedAtMap instanceof Map
+      ? updatedAtMap
+      : new Map<string, unknown>(Object.entries((updatedAtMap as Record<string, unknown>) ?? {}));
+  return [...entries.entries()].map(([storedKey, value]) => ({
+    // 存储层 key 已对 `.` / `$` 做安全编码，对外还原为可读逻辑 key
+    key: decodeBlackboardKey(storedKey),
     value,
-    // BlackboardEntry.updatedAt 非空；服务层在 set/remove 时均会记录，此处仅兜底
-    updatedAt: toIso(updatedAt.get(key)) ?? new Date().toISOString(),
+    // BlackboardEntry.updatedAt 非空：唯一事实来源为 blackboardUpdatedAt[key]；缺失时回退稳定实例时间，
+    // 避免 5s 轮询下每次查询取当前时间导致展示抖动（兜底不回写数据库）
+    updatedAt: toIso(updatedAt.get(storedKey)) ?? stableFallbackIso ?? new Date().toISOString(),
   }));
 }
 
@@ -155,6 +168,8 @@ function mapAdditionalPrompts(raw: unknown) {
 }
 
 export function mapInstance(doc: Doc) {
+  // 缺失 blackboardUpdatedAt 记录时的稳定兜底：实例 updatedAt → createdAt（不回写数据库）
+  const stableFallbackIso = toIso(doc.updatedAt) ?? toIso(doc.createdAt);
   return {
     id: toId(doc._id),
     configuredWorkflowId: toId(doc.configuredWorkflowId),
@@ -169,8 +184,8 @@ export function mapInstance(doc: Doc) {
     workflowWorktreePath: doc.workflowWorktreePath ?? null,
     workflowWorktreeBranch: doc.workflowWorktreeBranch ?? null,
     nodes: ((doc.nodes as Doc[]) ?? []).map(mapInstanceNode),
-    blackboard: mapBlackboardEntries(doc.blackboard, doc.blackboardUpdatedAt),
-    blackboardTrash: mapBlackboardEntries(doc.blackboardTrash, doc.blackboardUpdatedAt),
+    blackboard: mapBlackboardEntries(doc.blackboard, doc.blackboardUpdatedAt, stableFallbackIso),
+    blackboardTrash: mapBlackboardEntries(doc.blackboardTrash, doc.blackboardUpdatedAt, stableFallbackIso),
     additionalPrompts: mapAdditionalPrompts(doc.additionalPrompts),
     // 接续历史（时间升序；存量行缺字段归一为空数组）
     continuationHistory: ((doc.continuationHistory as Doc[]) ?? []).map((entry) => ({
@@ -238,16 +253,43 @@ export const workflowResolvers = {
     },
     workflowInstances: async (
       _parent: unknown,
-      args: { workspaceId?: string; controllerId?: string; archived?: boolean },
+      args: {
+        workspaceId?: string;
+        controllerId?: string;
+        archived?: boolean;
+        first?: number;
+        after?: string;
+      },
       context: AuthContext,
+      info: GraphQLResolveInfo,
     ) => {
       const userId = requireUser(context);
-      const docs = await workflowInstanceService.list(userId, {
-        workspaceId: args.workspaceId,
-        controllerId: args.controllerId,
-        archived: args.archived ?? false,
-      });
-      return docs.map((doc) => mapInstance(doc as unknown as Doc));
+      const first = args.first ?? 20;
+      const projection = buildWorkflowInstanceListProjection(info);
+      const page = await listWorkflowInstancePage(
+        userId,
+        {
+          workspaceId: args.workspaceId,
+          controllerId: args.controllerId,
+          archived: args.archived ?? false,
+          first,
+          after: args.after,
+        },
+        projection,
+      );
+      pageLog.debug(
+        {
+          first,
+          hasNextPage: page.hasNextPage,
+          projectionKeyCount: Object.keys(projection).length,
+        },
+        'workflow instance page resolved',
+      );
+      return {
+        items: page.docs.map((doc) => mapInstance(doc)),
+        nextCursor: page.nextCursor,
+        hasNextPage: page.hasNextPage,
+      };
     },
     workflowInstance: async (_parent: unknown, args: { id: string }, context: AuthContext) => {
       const userId = requireUser(context);
@@ -455,13 +497,15 @@ export const workflowResolvers = {
     },
   },
   WorkflowInstance: {
-    // 关联 Pull Request：节点名从父对象节点快照映射（不额外查库）
-    pullRequestLinks: async (parent: Doc, _args: unknown, _context: AuthContext) => {
+    // 关联 Pull Request：节点名从父对象节点快照映射；批量读取走请求级 Loader（不逐实例查库）
+    pullRequestLinks: async (parent: Doc, _args: unknown, context: AuthContext) => {
       if (!parent.id) return [];
       const nodeNames = new Map(
         ((parent.nodes as Doc[]) ?? []).map((node) => [String(node.id), String(node.name)]),
       );
-      const rows = (await prHandlerRegistry.listByInstance(String(parent.id))) as unknown as Doc[];
+      const rows = context.loaders
+        ? await context.loaders.pullRequestLinks.load(String(parent.id))
+        : [];
       return rows.map((row) => ({
         pullRequestId: row.pullRequestId,
         prUrl: row.prUrl ?? null,
@@ -478,33 +522,44 @@ export const workflowResolvers = {
     // 归属字段（惰性解析）：仅查询语句选择时执行；工作区/控制器可能已被删除，返回 null
     workspace: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
-      if (!userId || !parent.workspaceId) return null;
-      return controllerWorkspaceService.findById(String(parent.workspaceId), userId);
+      if (!userId || !parent.workspaceId || !context.loaders) return null;
+      return context.loaders.workspace.load(String(parent.workspaceId));
     },
     controller: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const userId = context.currentUser?.id;
-      if (!userId || !parent.controllerId) return null;
-      return controllerService.findById(String(parent.controllerId), userId);
+      if (!userId || !parent.controllerId || !context.loaders) return null;
+      return context.loaders.controller.load(String(parent.controllerId));
     },
-    // 实例不可用原因：字段级实时判定（控制器状态不落库）；同请求内按 controllerId 去重复用 Promise
+    // 实例不可用原因：字段级实时判定（控制器状态不落库）；复用 controller Loader 的请求级批处理
     unavailableReason: async (parent: Doc, _args: unknown, context: AuthContext) => {
       if (!parent.controllerId) return 'CONTROLLER_DELETED';
-      const controllerId = String(parent.controllerId);
-      context.controllerStatusPromiseMap ??= new Map();
-      let pending = context.controllerStatusPromiseMap.get(controllerId);
-      if (!pending) {
-        pending = loadControllerStatus(controllerId);
-        context.controllerStatusPromiseMap.set(controllerId, pending);
-      }
-      return resolveInstanceUnavailableReason(parent, () => pending!);
+      const loaders = context.loaders;
+      if (!loaders) return 'CONTROLLER_DELETED';
+      return resolveInstanceUnavailableReason(parent, (controllerId) =>
+        loaders.controller.load(controllerId),
+      );
     },
-    // 待处理交互的节点会话集合：实例级一次 distinct 查询（空集合短路，避免 N+1）
-    pendingInteractionSessionIds: async (parent: Doc) => {
+    // 待处理交互的节点会话集合：经请求级 Loader 批量去重（空集合短路，避免 N+1）
+    pendingInteractionSessionIds: async (parent: Doc, _args: unknown, context: AuthContext) => {
       const sessionIds = ((parent.nodes as Doc[]) ?? [])
         .map((node) => node.sessionId)
         .filter((id): id is NonNullable<typeof id> => Boolean(id))
         .map((id) => String(id));
-      return sessionInteractionService.findPendingBySessionIds(sessionIds);
+      const loaders = context.loaders;
+      if (!loaders || sessionIds.length === 0) return [];
+      const flags = await Promise.all(
+        sessionIds.map((sessionId) => loaders.pendingInteractionSessions.load(sessionId)),
+      );
+      return sessionIds.filter((_sessionId, index) => flags[index]);
+    },
+  },
+  WorkflowNode: {
+    // 节点主会话最新 Token 用量：仅 AI + DONE + sessionId 入批；其余直接 null（不触发聚合）
+    tokenUsage: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (parent.type !== 'AI' || parent.status !== 'DONE' || !parent.sessionId) return null;
+      const loaders = context.loaders;
+      if (!loaders) return null;
+      return loaders.tokenUsage.load(String(parent.sessionId));
     },
   },
 };

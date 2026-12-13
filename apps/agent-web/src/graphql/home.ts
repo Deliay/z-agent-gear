@@ -19,6 +19,13 @@ const HOME_WORKFLOW_INSTANCE_FIELDS = gql`
     lastNodeStatus
     archived
     unavailableReason
+    # 内嵌子文档，零额外 DB 查询；索引页四档互斥筛选与类型感知状态文案依赖节点类型/状态
+    nodes {
+      id
+      name
+      type
+      status
+    }
     workspace {
       id
       name

@@ -18,7 +18,7 @@ interface ResourceChipProps {
   onOpen?: (resource: GraphResource) => void
 }
 
-/** 资源小卡片：类型图标 + 标题单行截断，限宽 12rem（不参与 dagre 测量） */
+/** 资源小卡片：类型图标 + 标题最多 2 行截断，限宽保证 320px 卡片内两列不溢出 */
 export default function ResourceChip({ resource, onOpen }: ResourceChipProps) {
   const Icon = KIND_ICON[resource.kind]
   return (
@@ -26,7 +26,7 @@ export default function ResourceChip({ resource, onOpen }: ResourceChipProps) {
       type="button"
       data-testid={`resource-chip-${resource.kind}`}
       title={`${KIND_LABEL[resource.kind]}：${resource.title}`}
-      className="nodrag flex max-w-48 min-w-0 items-center gap-1 rounded border bg-background/80 px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-muted"
+      className="nodrag flex max-w-36 min-w-0 items-center gap-1 rounded border bg-background/80 px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-muted"
       onClick={(event) => {
         event.stopPropagation()
         onOpen?.(resource)
@@ -45,39 +45,39 @@ interface ResourceChipsProps {
   resources: GraphResource[]
   moreResources?: number
   onOpen?: (resource: GraphResource) => void
-  /** 实例资源行使用横排换行；节点内资源行不换行（单行横向排布） */
-  wrap?: boolean
   /** 「+N」折叠入口：打开节点详情抽屉的资源列表区 */
   onOpenMore?: () => void
 }
 
-/** 资源行：最多 3 个可见小卡片 + 「+N」折叠入口 */
+/**
+ * 资源行：换行布局 + 最多 2 个可见小卡片 + 「+N」折叠入口。
+ * 禁用「单行 + 隐藏溢出」，计数入口与条目同层渲染、始终可见可点（不静默裁切）。
+ */
 export function ResourceChips({
   resources,
   moreResources = 0,
   onOpen,
-  wrap,
   onOpenMore,
 }: ResourceChipsProps) {
   if (resources.length === 0 && moreResources === 0) return null
   return (
-    <div
-      data-testid="resource-row"
-      className={`flex min-w-0 gap-1 ${wrap ? 'flex-wrap' : 'flex-nowrap overflow-hidden'}`}
-    >
+    <div data-testid="resource-row" className="flex min-w-0 flex-wrap items-center gap-1">
       {resources.map((resource) => (
         <ResourceChip key={resource.id} resource={resource} onOpen={onOpen} />
       ))}
       {moreResources > 0 && (
         <button
           type="button"
+          data-testid="resource-more"
+          aria-label="查看全部产物"
+          title="查看全部产物"
           className="nodrag inline-flex shrink-0 items-center gap-0.5 rounded border bg-background/80 px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground hover:bg-muted"
           onClick={(event) => {
             event.stopPropagation()
             onOpenMore?.()
           }}
         >
-          <Plus className="size-2.5" />
+          <Plus className="size-3" />
           {moreResources}
         </button>
       )}

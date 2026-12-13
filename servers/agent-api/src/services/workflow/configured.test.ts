@@ -166,6 +166,55 @@ describe('copyFromTemplate', () => {
     expect(snapshot.nodes[1].prompts).toEqual(['产出技术方案']);
     expect(snapshot.nodes[1].dependsOn).toEqual(['requirement']);
   });
+
+  it('归一工作流名称，并保留 sortOrder 与 input 可编辑字段', () => {
+    const template = makeTemplate();
+    (template.nodes[0] as { sortOrder?: number }).sortOrder = 3;
+    (template.nodes[1] as { sortOrder?: number }).sortOrder = 7;
+
+    const snapshot = copyFromTemplate(template as never, makeInput({
+      name: '  我的开发流  ',
+      nodes: [
+        { nodeKey: 'requirement', name: '需求（改名）', sortOrder: 9, agentConfig: null },
+        { nodeKey: 'tech-design', agentConfig: { acpServerType: 'opencode', initNewWorktree: true } },
+      ],
+    }) as never);
+
+    expect(snapshot.name).toBe('我的开发流');
+    expect(snapshot.nodes[0].name).toBe('需求（改名）');
+    // input 显式 sortOrder 优先；未提供时保留模板 sortOrder
+    expect(snapshot.nodes[0].sortOrder).toBe(9);
+    expect(snapshot.nodes[1].sortOrder).toBe(7);
+  });
+
+  it('名称为空白/超长时拒绝（invalid workflow name）', () => {
+    const template = makeTemplate();
+    expect(() => copyFromTemplate(template as never, makeInput({ name: '   ' }) as never)).toThrow(
+      'invalid workflow name',
+    );
+    expect(() =>
+      copyFromTemplate(template as never, makeInput({ name: 'x'.repeat(65) }) as never),
+    ).toThrow('invalid workflow name');
+  });
+
+  it('覆盖节点名做 trim 与 1~64 校验', () => {
+    const template = makeTemplate();
+    const trimmed = copyFromTemplate(template as never, makeInput({
+      nodes: [{ nodeKey: 'requirement', name: '  需求（改名）  ', agentConfig: null }],
+    }) as never);
+    expect(trimmed.nodes[0].name).toBe('需求（改名）');
+
+    expect(() =>
+      copyFromTemplate(template as never, makeInput({
+        nodes: [{ nodeKey: 'requirement', name: '   ', agentConfig: null }],
+      }) as never),
+    ).toThrow(/invalid node name: requirement/);
+    expect(() =>
+      copyFromTemplate(template as never, makeInput({
+        nodes: [{ nodeKey: 'requirement', name: 'x'.repeat(65), agentConfig: null }],
+      }) as never),
+    ).toThrow(/invalid node name: requirement/);
+  });
 });
 
 describe('ConfiguredWorkflowService.configure', () => {
@@ -261,6 +310,44 @@ describe('ConfiguredWorkflowService.configure', () => {
     const input = makeInput({ nodes: [{ nodeKey: 'requirement' }, { nodeKey: 'tech-design', agentConfig: { acpServerType: 'opencode', initNewWorktree: true } }] });
     vi.mocked(ConfiguredWorkflow.create).mockResolvedValue({ _id: oid('cfg-1') } as never);
     await expect(configuredWorkflowService.configure('user-1', 'tpl-1', input as never)).resolves.toBeTruthy();
+  });
+
+  it('覆盖入口执行完整图校验：AI 节点 prompts 为空 / HUMAN 节点 prompts 非空均拒绝', async () => {
+    const aiEmpty = makeInput({
+      nodes: [
+        { nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', stage: '需求', dependsOn: [], requiresWorktree: false, agentConfig: null },
+        { nodeKey: 'tech-design', type: 'AI', name: '技术方案', stage: '设计', prompts: [], dependsOn: ['requirement'], requiresWorktree: false, agentConfig: { acpServerType: 'opencode', initNewWorktree: true } },
+      ],
+    });
+    await expect(configuredWorkflowService.configure('user-1', 'tpl-1', aiEmpty as never)).rejects.toThrow(
+      /至少需要 1 条提示词/,
+    );
+
+    const humanPrompts = makeInput({
+      nodes: [
+        { nodeKey: 'requirement', type: 'HUMAN', name: '产品需求', stage: '需求', prompts: ['不该有'], dependsOn: [], requiresWorktree: false, agentConfig: null },
+        { nodeKey: 'tech-design', type: 'AI', name: '技术方案', stage: '设计', prompts: ['产出技术方案'], dependsOn: ['requirement'], requiresWorktree: false, agentConfig: { acpServerType: 'opencode', initNewWorktree: true } },
+      ],
+    });
+    await expect(configuredWorkflowService.configure('user-1', 'tpl-1', humanPrompts as never)).rejects.toThrow(
+      /不允许配置提示词/,
+    );
+    expect(ConfiguredWorkflow.create).not.toHaveBeenCalled();
+  });
+
+  it('覆盖节点名空白/超长时拒绝落库', async () => {
+    for (const badName of ['   ', 'x'.repeat(65)]) {
+      const input = makeInput({
+        nodes: [
+          { nodeKey: 'requirement', type: 'HUMAN', name: badName, stage: '需求', dependsOn: [], requiresWorktree: false, agentConfig: null },
+          { nodeKey: 'tech-design', type: 'AI', name: '技术方案', stage: '设计', prompts: ['产出技术方案'], dependsOn: ['requirement'], requiresWorktree: false, agentConfig: { acpServerType: 'opencode', initNewWorktree: true } },
+        ],
+      });
+      await expect(configuredWorkflowService.configure('user-1', 'tpl-1', input as never)).rejects.toThrow(
+        /invalid node name: requirement/,
+      );
+    }
+    expect(ConfiguredWorkflow.create).not.toHaveBeenCalled();
   });
 });
 

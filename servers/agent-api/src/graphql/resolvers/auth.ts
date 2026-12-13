@@ -23,6 +23,7 @@ import {
   type ExternalIdentityInput,
 } from '../../services/external-login.js';
 import { ProvisioningError } from '../../services/provisioning.js';
+import type { WorkflowInstanceLoaders } from '../loaders/workflow-instance-loaders.js';
 
 export interface WorkspaceAccess {
   id: string;
@@ -44,12 +45,14 @@ export interface AuthContext {
   tenantId?: string | null;
   /** 请求级租户工作区上下文（多租户二期；缺省回退个人全局工作区）。 */
   workspaceAccess?: WorkspaceAccess | null;
+  /** 当前请求 User-Agent（推送订阅设备标识来源）。 */
+  userAgent?: string | null;
   /** 请求级可访问工作区惰性缓存（与 modelLibraryPromise 同模式）。 */
   accessibleWorkspacesPromise?: Promise<unknown[]>;
   /** 请求级平台模型库缓存（Session.availableModels 来源推断用，避免 N+1） */
   modelLibraryPromise?: Promise<Array<{ name: string; scope: 'user' | 'global' }>>;
-  /** 请求级控制器状态缓存（WorkflowInstance.unavailableReason 判定用；按 controllerId 去重） */
-  controllerStatusPromiseMap?: Map<string, Promise<{ status?: string | null } | null>>;
+  /** 请求级工作流实例关联字段批量加载器（每请求新建；未登录时不创建） */
+  loaders?: WorkflowInstanceLoaders;
 }
 
 export function requireTenantId(context: AuthContext): string {

@@ -177,11 +177,41 @@ describe('CloudHostWorkloadService', () => {
     ).rejects.toThrow('Workload not found');
   });
 
-  it('T-CHW-CAT: listCatalog 无主机上下文返回全部 standard 且 installed=false', async () => {
+  it('T-CHW1b: 定义已删除但 installedWorkloads 仍保留 → 合成 installed=true 展示项', async () => {
+    vi.mocked(CloudContainer.findOne).mockReturnValue({
+      sort: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          installedWorkloads: [
+            { workloadId: 'deleted-1', name: 'Deleted Harness', installedAt: new Date(), source: 'user' },
+          ],
+        }),
+      }),
+    } as never);
+    const listAll = vi.fn().mockResolvedValue([]);
+    const findByIds = vi.fn().mockResolvedValue([]);
+    const service = new CloudHostWorkloadService({
+      catalog: { listAll, findByIds } as never,
+    });
+
+    const items = await service.list(USER_ID, CONTROLLER_ID);
+    expect(items).toEqual([
+      expect.objectContaining({
+        workloadId: 'deleted-1',
+        name: 'Deleted Harness',
+        displayName: 'Deleted Harness',
+        installed: true,
+        harnessKey: null,
+      }),
+    ]);
+  });
+
+  it('T-CHW2: listCatalog 按租户可见性返回 standard 且 installed=false', async () => {
     const listStandard = vi.fn().mockResolvedValue([
       {
         id: 'w1',
         name: 'Aspire',
+        displayName: 'Aspire',
+        harnessKey: null,
         paramSchema: [{ key: 'x', label: 'X', type: 'text', options: [], defaultValue: '' }],
         dependsOnWorkloadIds: ['w0'],
         isPreset: false,
@@ -191,12 +221,14 @@ describe('CloudHostWorkloadService', () => {
     ]);
     const service = new CloudHostWorkloadService({ catalog: { listStandard } as never });
 
-    const items = await service.listCatalog();
+    const items = await service.listCatalog('tenant-1');
 
+    expect(listStandard).toHaveBeenCalledWith('tenant-1');
     expect(items).toEqual([
       {
         workloadId: 'w1',
         name: 'Aspire',
+        displayName: 'Aspire',
         workloadKind: 'STANDARD',
         paramSchema: [{ key: 'x', label: 'X', type: 'text', options: [], defaultValue: '' }],
         dependsOnWorkloadIds: ['w0'],
@@ -204,6 +236,7 @@ describe('CloudHostWorkloadService', () => {
         installed: false,
         installedAt: null,
         source: null,
+        harnessKey: null,
       },
     ]);
     expect(CloudContainer.findOne).not.toHaveBeenCalled();

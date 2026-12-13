@@ -3,6 +3,8 @@ import { SessionReview } from '../models/session-review.js';
 import { sessionSSEService } from './session-sse.js';
 import { userOwnedFilter } from './workspace-context.js';
 import { logger } from '../observability/logger.js';
+import { notificationEventPublisher } from './notification/event-publisher.js';
+import { resolveSessionScope } from './notification/session-scope.js';
 
 const log = logger.child({ component: 'session-review-service' });
 
@@ -94,6 +96,26 @@ export class SessionReviewService {
     });
     const mapped = this.mapReview(doc.toObject() as Record<string, unknown>);
     this.notify(input.userId, 'session_review_requested', mapped);
+
+    try {
+      const scope = await resolveSessionScope(input.sessionId);
+      await notificationEventPublisher.enqueueReviewRequested(
+        {
+          _id: (doc as unknown as { _id: unknown })._id,
+          sessionId: doc.sessionId,
+          userId: input.userId,
+          files: doc.files,
+        },
+        {
+          tenantId: input.tenantId ?? scope.tenantId,
+          workspaceId: scope.workspaceId,
+          sessionTitle: scope.title,
+        },
+      );
+    } catch (err) {
+      // 旁路不变量：通知入站异常不影响 Review 返回
+      log.error({ err, reviewId: String(mapped.id) }, 'enqueue review notification failed');
+    }
     return mapped;
   }
 

@@ -19,12 +19,29 @@
 #   （SELECT 必须属于 options；MULTI_SELECT 为 options 子集且去重，可空数组；
 #   TEXT 为 ≤1024 字符字符串；BOOLEAN 为布尔值）；
 # - `dependsOnWorkloadIds`：≤ 5 个、存在、非自身、数组内去重、禁止依赖环。
+# - Harness 类型工作负载（workloadKind=HARNESS）：
+#   `harnessKey` 必填且匹配 `^[a-z][a-z0-9_-]{0,31}$`、跨工作负载全局唯一、不得命中保留 key
+#   （内置 `opencode`/`kimi_code`/`deepseek_harness` 与 ACP 检测器已占用
+#   `github_copilot`/`claude_code`/`gemini_cli`/`codex`/`mimo_code`，大小写不敏感）；
+#   `acpCommand` 必填（≤256）；`acpArgs` ≤20 项、单项 ≤128 字符；`probeCommand` ≤512 字符；
+#   `workloadKind` 与 `harnessKey` 创建后不可修改。
+# - 可见性：`visibility` 缺省 `PUBLIC`；`PUBLIC` 保存时 `visibleTenantIds` 强制归一为 `[]`；
+#   `HIDDEN` 允许空名单（= 对所有租户不可见）；名单上限 200、去重保序、**仅校验租户存在性**
+#   （不校验停用状态）。
+# - 内置 Harness（`isPreset=true`）允许修改 `name/displayName/脚本/参数/依赖/可见性/压缩指令`，
+#   禁止修改 `workloadKind/harnessKey/acpCommand/acpArgs/probeCommand` 与删除。
 #
 # 错误文案：
 # - 名称重复 → `Workload name already exists`
 # - 校验失败 → 明确字段错误信息（如 `name is required` / `at least one script is required`）
 # - 参数/依赖校验失败 → 字段路径（如 `paramSchema[1].defaultValue is invalid`）、
 #   `too many dependencies` / `workload cannot depend on itself` / `dependency cycle detected`
+# - Harness 校验失败 → `invalid harness key` / `harness key is reserved` /
+#   `harness key already exists` / `acp command is required` / `invalid acp args` /
+#   `invalid probe command` / `harness config is only allowed for harness workload`
+# - 可见性校验失败 → `invalid tenant in visible tenants` / `too many visible tenants`
+# - 不可变/内置保护 → `workload kind is immutable` / `harness key is immutable` /
+#   `preset harness command is immutable` / `preset workload cannot be deleted`
 
 # 参数值、默认值使用的 JSON 标量：
 # 支持字符串（TEXT/SELECT）、字符串数组（MULTI_SELECT）与布尔值（BOOLEAN）。
@@ -43,6 +60,12 @@ enum CloudWorkloadParamType {
 enum CloudWorkloadKind {
   STANDARD
   HARNESS
+}
+
+# 工作负载可见性：PUBLIC = 所有租户可见（默认）；HIDDEN = 仅 visibleTenantIds 内租户可见
+enum CloudWorkloadVisibility {
+  PUBLIC
+  HIDDEN
 }
 
 # 单个参数定义
@@ -71,7 +94,20 @@ type CloudWorkload {
   dependsOnWorkloadIds: [ID!]! # 依赖的工作负载，按配置顺序初始化；一期最多 5 个
   isPreset: Boolean! # 是否为预制工作负载（仅展示用）
   workloadKind: CloudWorkloadKind! # 历史数据缺省 STANDARD
-  harnessType: String # harness 负载类型（如 opencode）；standard 为 null
+  harnessType: String @deprecated(reason: "use harnessKey") # 历史/回滚读取列；standard 为 null
+  # Harness 标识（小写 slug，同时是 ACP server type）；仅 HARNESS 有值，standard 为 null；创建后不可变
+  harnessKey: String
+  # 展示名称；缺省回退 name
+  displayName: String!
+  # ACP 启动命令与参数（仅 HARNESS 有值）
+  acpCommand: String
+  acpArgs: [String!]!
+  # 可用性探测命令（仅 HARNESS 有值；空 = 检测 acpCommand 可执行）
+  probeCommand: String
+  # 可见性（缺省 PUBLIC；存量缺省按 PUBLIC 处理）
+  visibility: CloudWorkloadVisibility!
+  # 可见租户名单（PUBLIC 时恒为 []；上限 200）
+  visibleTenantIds: [ID!]!
   createdAt: String!
   updatedAt: String!
 }
@@ -82,6 +118,19 @@ input CreateCloudWorkloadInput {
   postScript: String
   paramSchema: [CloudWorkloadParamFieldInput!]
   dependsOnWorkloadIds: [ID!]
+  # 工作负载类型；缺省 STANDARD（与现状一致）。创建后不可变。
+  workloadKind: CloudWorkloadKind
+  # 以下仅 HARNESS 生效；STANDARD 传入非空报 `harness config is only allowed for harness workload`
+  harnessKey: String
+  displayName: String
+  acpCommand: String
+  acpArgs: [String!]
+  probeCommand: String
+  # 新建时可选种子压缩指令；缺省不写 harnessconfigs（读取侧回退 /compact）
+  compactCommand: String
+  # 可见性（缺省 PUBLIC）
+  visibility: CloudWorkloadVisibility
+  visibleTenantIds: [ID!]
 }
 
 input UpdateCloudWorkloadInput {
@@ -90,6 +139,17 @@ input UpdateCloudWorkloadInput {
   postScript: String
   paramSchema: [CloudWorkloadParamFieldInput!]
   dependsOnWorkloadIds: [ID!]
+  # 可改：displayName / acpCommand / acpArgs / probeCommand / visibility / visibleTenantIds
+  displayName: String
+  acpCommand: String
+  acpArgs: [String!]
+  probeCommand: String
+  # 内置与自定义 Harness 均可经工作负载编辑维护上下文压缩指令（写 harnessconfigs）；
+  # 缺省/null = 不修改；写入值必须 trim 后 1~64 且以 / 开头（不可用 null 清空）
+  compactCommand: String
+  visibility: CloudWorkloadVisibility
+  visibleTenantIds: [ID!]
+  # 不可改（不提供 workloadKind / harnessKey；传入即 schema 层拒绝）
 }
 
 # 启动容器时对单个工作负载的选择与参数值

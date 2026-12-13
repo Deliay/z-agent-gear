@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+### 新增能力（2.30.0）
+
+- 统一通知底座（Notification Outbox）+ Web Push + Webhook：`todo.created` / `session.status` / `session.review.requested` 事件统一入站，Outbox 唯一 `eventId`、退避重试与死信、认领租约与 TTL；浏览器推送（VAPID、失效端点清理）与 Webhook（HMAC 原始字节验签、SSRF 双重校验、3xx 不跟随）双渠道；偏好支持事件开关、免打扰时区、在线抑制三态；新增 `contracts/notification.graphql` 与 `contracts/notification-webhook.md`（Issue #723，实现 PR #754 #755）
+- 工作负载 Harness 化与租户可见性：Harness 注册表以 canonical `harnessKey` 管理，支持 public / hidden 与租户名单、内置 Harness 禁删保护；agent-api 能力列表 / 创建云电脑 / 工作负载目录与安装 / MCP / 会话与接力按同源可见性裁决；cloud-controller 新增内部 `harnessSpecs` 协议、`harness:specs` 收敛与运行期补装回执，并以 worker `2.30.0` 作为能力门禁；存量 `harnessTypes` 双写投影与回填，旧载荷保持兼容（Issue #786，方案 PR #788，实现 PR #793 #794）
+- 工作流实例化提速与一键批量配置 Harness/模型：已配置工作流一步直达（紧凑只读摘要 + 本次快速覆盖 + 默认收起的高级微调），模板 / 空白保留两步并在第二步展示阻断原因；配置工作流 / 从仓库配置 / 实例化 / 离线接续四处统一批量应用 Harness + Mode + Model，支持「仅填充未配置 AI 节点」；接续契约 `NodeHarnessMappingInput` 新增可选 `modeId` / `modelId` 三态语义（Issue #769，方案 PR #777，实现 PR #778 #783）
+- 工作流图形画布排版与节点卡片视觉重塑：修复节点重叠、PR 重复渲染、文字截断、暗色连线不可见与误拖弹回等 10 类现象，统一 DSL 布局与节点卡片视觉（Issue #770，方案 PR #776，实现 PR #779 #781）
+- 工作流实例页与索引页日常操作体验优化：黑板条目默认折叠（产物 / 打回 / 原文回退键解析、来源节点与时间、单条复制）、实例资源统一收敛到顶栏抽屉、待审批胶囊定位、失败横幅一键重启；索引页四档互斥筛选与仅在线控制器可实例化（Issue #771，方案 PR #775，实现 PR #780 #782）
+- 工作流画布加载性能与实例列表查询优化：已完成 AI 节点首屏不再建立实时连接，节点 Token 改为实例详情只读批量聚合；`workflowInstances` 引入 `(createdAt, _id)` 稳定游标分页（`first` 1~100，非法游标逐字 `invalid cursor`）、列表重型字段排除投影与请求级 5 类 DataLoader，消除 4×N+1 查询；新增迁移 040（acp 消息用量索引）与 041（实例分页索引）（Issue #774，方案 PR #785，实现 PR #791 #792）
+
+### 修复（2.30.0）
+
+- 修复复杂 DAG 工作流永久挂起与崩溃（Issue #772）：返工状态机的扇入 / 扇出 3 处死锁与提前恢复；打回上游命中 FLAG 节点导致永久卡死；REWORK 节点会话异常结束被静默丢弃；产物标题或节点名包含 `.` 导致 Mongoose `Map` 崩溃（实现 PR #784）
+- 工作流耐用性加固（Issue #773）：中断重试调度器 / 等待器、引擎落库原子性与孤儿会话、人工流转门禁与并发互斥、Worktree 分支碰撞与清理、节点编辑 / 配置 / MCP 工具校验及软删隔离（实现 PR #787）
+
+### 变更（2.30.0）
+
+- **破坏性变更（单仓内契约）**：GraphQL `Query.workflowInstances` 返回形态由 `[WorkflowInstance!]!` 改为 `WorkflowInstanceConnection`（`items` / `nextCursor` / `hasNextPage`）并新增 `first` / `after` 参数。仓库内消费方（agent-web 实例列表、`tests/api` 相关断言）已同版本同步更新，无外部公开客户端依赖该字段
+- agent-gear 包版本提升至 `2.30.0`（与 worker / `harness:specs` 能力门禁 `MIN_HARNESS_SPECS_WORKER_VERSION` 对齐，禁止降级）
+
+### 测试与验收（2.30.0）
+
+- 新增 / 扩充 API 集成套件：通知（API-NT1~28）、工作流图形画布（API-GC1~GC7）、实例列表分页与 Token 批量加载、接续契约三态（API-WFC7~13）、实例页黑板投影（API-WFUX1~8）、工作负载 Harness 注册表与租户可见性、内部 harness specs 下发与版本门禁
+
 ### 新增能力（2.29.0）
 
 - 会话消息队列（Prompt Queue）与运行中纠偏（Steering）：会话运行期间可连续入队多条提示词、可视化管理待发队列（查看 / 编辑 / 删除），并支持安全中断当前生成后优先发送纠偏内容，轮次结束后按先进先出自动发送（Issue #720，方案 PR #729，实现 PR #730 #731）

@@ -42,6 +42,19 @@ export const NODE_STATUS_VISUAL: Record<
 /** 状态 → 语义色 CSS 变量（Canvas / MiniMap / 连线等无法使用 Tailwind 类的场景） */
 export const NODE_STATUS_COLOR_VAR: Record<WorkflowNodeStatus, string> = WORKFLOW_NODE_COLOR_VAR
 
+/**
+ * 类型感知的状态取色（MiniMap 等无法使用 Tailwind 的场景）：
+ * READY 在人类节点上为「待审批」（琥珀），在 AI/FLAG 上为「待开始」（中性），
+ * 修正 `WORKFLOW_NODE_COLOR_VAR.READY` 恒为 warning 的既有偏差（D-P09）。
+ */
+export function nodeStatusColorVar(
+  status: WorkflowNodeStatus | string,
+  type?: WorkflowNodeType | null,
+): string {
+  if (status === 'READY' && type !== 'HUMAN') return 'var(--color-muted-foreground)'
+  return NODE_STATUS_COLOR_VAR[status as WorkflowNodeStatus] ?? 'var(--color-graph-edge)'
+}
+
 /** 兼容存量调用方的导出名：徽标类值取自语义映射 `badge` 段 */
 export const NODE_STATUS_BADGE: Record<WorkflowNodeStatus, string> = Object.fromEntries(
   (Object.keys(NODE_STATUS_VISUAL) as WorkflowNodeStatus[]).map((status) => [
@@ -69,16 +82,43 @@ export function nodeStatusVisual(
   return workflowNodeStatusVisual(status, type)
 }
 
+/** 首页聚合/实例摘要可提供的轻量节点信息（用于类型感知状态语义） */
+export interface InstanceStatusNode {
+  name: string
+  type: WorkflowNodeType
+  status: WorkflowNodeStatus
+}
+
+/**
+ * 按「最后节点名 + 最后节点状态」反查节点类型。
+ * 无法取得类型且状态为 READY 时视作非人类节点（待开始），不误报「待审批」。
+ */
+export function resolveLastNodeSemanticType(instance: {
+  lastNodeName: string | null
+  lastNodeStatus: WorkflowNodeStatus | null
+  nodes?: InstanceStatusNode[]
+}): WorkflowNodeType | null {
+  if (!instance.lastNodeName || !instance.lastNodeStatus) return null
+  const match = instance.nodes?.find(
+    (node) => node.name === instance.lastNodeName && node.status === instance.lastNodeStatus,
+  )
+  if (match) return match.type
+  // 缺类型信息时 READY 一律按「待开始」处理（领域不变量：READY 按类型区分）
+  return instance.lastNodeStatus === 'READY' ? 'AI' : null
+}
+
 export function instanceStatusText(instance: {
   currentNodeNames: string[]
   lastNodeName: string | null
   lastNodeStatus: WorkflowNodeStatus | null
+  nodes?: InstanceStatusNode[]
 }): string {
   if (instance.currentNodeNames.length > 0) {
     return `执行中：${instance.currentNodeNames.join('、')}`
   }
   if (instance.lastNodeName && instance.lastNodeStatus) {
-    return `${instance.lastNodeName} · ${NODE_STATUS_LABELS[instance.lastNodeStatus]}`
+    const type = resolveLastNodeSemanticType(instance)
+    return `${instance.lastNodeName} · ${nodeStatusLabel(instance.lastNodeStatus, type)}`
   }
   return '暂无执行中的节点'
 }

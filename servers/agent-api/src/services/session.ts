@@ -11,6 +11,7 @@ import { SubagentNode } from '../models/subagent-node.js';
 import { SessionInteraction } from '../models/session-interaction.js';
 import { Controller } from '../models/controller.js';
 import { CloudHost } from '../models/cloud-host.js';
+import { resolveHarnessKeysFromHost } from '../models/harness-keys.js';
 import { CloudContainer } from '../models/cloud-container.js';
 import { ControllerWorkspace } from '../models/controller-workspace.js';
 import { Workgroup } from '../models/workgroup.js';
@@ -34,6 +35,7 @@ import { ensureGatewayToolsServer } from './gateway-tools.js';
 import { ensureWorkgroupToolsServer } from './workgroup/platform-servers.js';
 import { PLATFORM_AUTO_INJECTED_MCP_SERVER_NAMES } from './platform-mcp-servers.js';
 import { sessionReviewService } from './session-review-service.js';
+import { assertHarnessKey } from './workload-visibility.js';
 import { KeyedMutex } from './keyed-mutex.js';
 import {
   combinePromptParts,
@@ -134,6 +136,8 @@ export interface SessionStatusEvent {
   status: string;
   promptCompleted?: boolean;
   requiresAction?: boolean;
+  /** 会话内单调状态迁移序号（controller-api 源头下发）；旧信封缺失 */
+  statusSeq?: number;
   /** 会话意外结束的错误码（CONTROLLER_OFFLINE / ACP_RESUME_FAILED 等） */
   error?: string;
 }
@@ -568,6 +572,8 @@ export class SessionService {
     };
   }): Promise<Record<string, unknown>> {
     const systemPrompt = normalizeSystemPrompt(input.systemPrompt);
+    // 放宽后的 acpServerType 必须前置格式校验，禁止任意字符串落库/透传。
+    assertHarnessKey(input.acpServerType);
     const controller = await Controller.findOne({ _id: input.controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -596,24 +602,18 @@ export class SessionService {
       if (!host || !cloudHostRunning(host as { status?: string })) {
         throw new Error('cloud host is not running');
       }
-      // A-11：会话 ACP 工具必须落在云电脑已启用的 harnessTypes 映射内。
-      // 「已启用」= 创建时选定（cloudhosts 快照）∪ 运行期成功安装（cloudcontainers 读模型，
+      // A-11：会话 ACP 工具必须落在云电脑已启用的 harness key 集合内。
+      // 「已启用」= 创建时选定（cloudhosts.harnessKeys）∪ 运行期成功安装（cloudcontainers.harnessTypes，
       // 写方 cloud-controller 在 appendInstalledWorkload 时 $addToSet）。只看创建期快照会在
-      // 补装 harness 后误拒该类型会话（#498）。
-      const harnessAcpTypes: Record<string, string> = { OPENCODE: 'opencode', KIMI_CODE: 'kimi_code', DEEPSEEK_HARNESS: 'deepseek_harness' };
-      const allowedAcpTypes = new Set(Object.values(harnessAcpTypes));
+      // 补装 harness 后误拒该类型会话（#498）。历史行回退 deprecated harnessTypes。
       const container = await CloudContainer.findOne({ hostId: String(host._id) })
         .sort({ createdAt: -1 })
         .select('harnessTypes')
         .lean();
+      const hostKeys = resolveHarnessKeysFromHost(host);
       const allowed = new Set<string>([
-        ...((host.harnessTypes ?? []) as string[])
-          .map((type) => harnessAcpTypes[type])
-          .filter((type): type is string => Boolean(type)),
-        // 容器读模型本身已是「创建时 ∪ 运行期安装」，仍按已知映射白名单过滤，避免脏值放行。
-        ...((container?.harnessTypes ?? []) as string[]).filter((type) =>
-          allowedAcpTypes.has(type),
-        ),
+        ...hostKeys,
+        ...((container?.harnessTypes ?? []) as string[]),
       ]);
       if (allowed.size > 0 && !allowed.has(input.acpServerType)) {
         throw new Error(`unsupported harness type: ${input.acpServerType}`);

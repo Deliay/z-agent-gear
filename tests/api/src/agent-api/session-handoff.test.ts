@@ -985,7 +985,7 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
     await seedAcpCapabilities(controller.controllerId, defaultAcpServers());
   });
 
-  it('API-HOF23: 入参边界 BAD_USER_INPUT；非法枚举在 GraphQL 校验层拒绝', async () => {
+  it('API-HOF23: 入参边界 BAD_USER_INPUT；非法 key 格式在服务层拒绝', async () => {
     const source = await createSource({ worktree: true });
     for (const input of [
       { sourceSessionId: source, targetAcpServerType: 'claude_code', recentTurnsCount: 0 },
@@ -997,11 +997,11 @@ describe('API-HOF 守卫矩阵（18~23）', () => {
 
     const res = await gqlRequest(
       HANDOFF,
-      { input: { sourceSessionId: source, targetAcpServerType: 'not_a_harness' } },
+      { input: { sourceSessionId: source, targetAcpServerType: 'Bad_Key' } },
       token,
     );
     const body = (await res.json()) as { errors?: Array<{ message: string; extensions?: { code?: string } }> };
-    expect(body.errors?.[0]?.message).toContain('AcpServerType');
+    expect(body.errors?.[0]?.message).toBe('invalid harness key: Bad_Key');
   });
 });
 

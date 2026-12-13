@@ -91,7 +91,20 @@ vi.mock('./cloud-controller-client.js', () => ({
 
 vi.mock('./cloud-workload-reader.js', () => ({
   harnessSlug: (type: string) => type.toLowerCase(),
-  cloudWorkloadReader: { findHarnessPreset: vi.fn() },
+  cloudWorkloadReader: { findHarnessPreset: vi.fn(), findHarnessWorkload: vi.fn(), listHarnessWorkloads: vi.fn() },
+  toHarnessSpec: (workload: {
+    harnessKey?: string;
+    displayName?: string;
+    acpCommand?: string;
+    acpArgs?: string[];
+    probeCommand?: string | null;
+  }) => ({
+    key: workload.harnessKey,
+    displayName: workload.displayName,
+    command: workload.acpCommand,
+    args: workload.acpArgs ?? [],
+    probeCommand: workload.probeCommand ?? null,
+  }),
 }));
 
 vi.mock('./key-cache.js', () => ({ evictKeyById: vi.fn() }));
@@ -121,9 +134,12 @@ vi.mock('./controller-workspace.js', () => ({
 
 const catalogMock = vi.hoisted(() => ({
   listStandard: vi.fn(),
+  listStandardAll: vi.fn(),
   findById: vi.fn(),
   findByPresetKey: vi.fn(),
   findGithubPreset: vi.fn(),
+  listAll: vi.fn(),
+  findByIds: vi.fn(),
 }));
 
 vi.mock('./cloud-workload-catalog.js', () => ({ cloudWorkloadCatalog: catalogMock }));
@@ -263,12 +279,17 @@ function setupCreateSuccess() {
     apiKey: { id: 'model-key-1' },
     secret: 'zag_sk_secret',
   } as never);
-  vi.mocked(cloudWorkloadReader.findHarnessPreset).mockResolvedValue({
+  vi.mocked(cloudWorkloadReader.findHarnessWorkload).mockResolvedValue({
     id: 'preset-1',
     name: 'OpenCode（Harness）',
+    displayName: 'OpenCode',
+    harnessKey: 'opencode',
     initScript: 'echo',
     postScript: null,
-    harnessType: 'OPENCODE',
+    paramSchema: [],
+    acpCommand: 'opencode',
+    acpArgs: ['acp'],
+    probeCommand: 'opencode -v',
   } as never);
   vi.mocked(cloudControllerClient.startHarness).mockResolvedValue({
     id: 'container-1',
@@ -292,6 +313,8 @@ beforeEach(() => {
     ephemeralStorageGi: 20,
   });
   h.config.harnessEnabled = true;
+  catalogMock.listStandard.mockResolvedValue([]);
+  catalogMock.listStandardAll.mockResolvedValue([]);
   vi.mocked(CloudHost.findByIdAndUpdate).mockReset();
   vi.mocked(CloudHost.findOneAndUpdate).mockReset();
   vi.mocked(CloudHost.findById).mockReset();
@@ -317,23 +340,20 @@ describe('CloudHostService', () => {
   const service = new CloudHostService();
 
   describe('capabilities', () => {
-    it('returns every harness whose preset exists', async () => {
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockResolvedValue({} as never);
-      await expect(service.getCapabilities()).resolves.toEqual({
+    it('returns visible harness options (builtin + custom)', async () => {
+      vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockResolvedValue([
+        { harnessKey: 'opencode', displayName: 'OpenCode' },
+        { harnessKey: 'my_agent', displayName: 'My Agent' },
+      ] as never);
+      await expect(service.getCapabilities('tenant-1')).resolves.toEqual({
         enabled: true,
-        supportedHarnesses: ['OPENCODE', 'KIMI_CODE', 'DEEPSEEK_HARNESS'],
+        supportedHarnesses: ['opencode', 'my_agent'],
+        harnessOptions: [
+          { harnessKey: 'opencode', displayName: 'OpenCode', source: 'BUILTIN', available: true },
+          { harnessKey: 'my_agent', displayName: 'My Agent', source: 'CUSTOM', available: true },
+        ],
       });
-    });
-
-    it('T-HL-API10: skips harnesses whose preset is missing', async () => {
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockImplementation((async (type: string) => {
-        if (type === 'OPENCODE') return {};
-        throw new Error('missing');
-      }) as never);
-      await expect(service.getCapabilities()).resolves.toEqual({
-        enabled: true,
-        supportedHarnesses: ['OPENCODE'],
-      });
+      expect(cloudWorkloadReader.listHarnessWorkloads).toHaveBeenCalledWith('tenant-1');
     });
 
     it('returns disabled when harness feature is off', async () => {
@@ -341,14 +361,16 @@ describe('CloudHostService', () => {
       await expect(service.getCapabilities()).resolves.toEqual({
         enabled: false,
         supportedHarnesses: [],
+        harnessOptions: [],
       });
     });
 
-    it('returns empty list when preset is missing', async () => {
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockRejectedValue(new Error('missing'));
+    it('returns empty list when catalog read fails', async () => {
+      vi.mocked(cloudWorkloadReader.listHarnessWorkloads).mockRejectedValue(new Error('mongo down'));
       await expect(service.getCapabilities()).resolves.toEqual({
         enabled: true,
         supportedHarnesses: [],
+        harnessOptions: [],
       });
     });
   });
@@ -418,7 +440,7 @@ describe('CloudHostService', () => {
     it('T-AH3: harnessTypes 允许 0 个；白名单外仍报错、去重保序不变', async () => {
       setupCreateSuccess();
       await service.create('user-1', { specId: SPEC_ID, name: 'x', harnessTypes: [] });
-      expect(cloudWorkloadReader.findHarnessPreset).not.toHaveBeenCalled();
+      expect(cloudWorkloadReader.findHarnessWorkload).not.toHaveBeenCalled();
       expect(CloudHost.create).toHaveBeenCalledWith(
         expect.objectContaining({ harnessTypes: [] }),
       );
@@ -504,7 +526,7 @@ describe('CloudHostService', () => {
 
     it('T-CH-C7: allows consecutive creates without one-active-host limit', async () => {
       setupCreateSuccess();
-      vi.mocked(cloudWorkloadReader.findHarnessPreset).mockResolvedValue({} as never);
+      vi.mocked(cloudWorkloadReader.findHarnessWorkload).mockResolvedValue({} as never);
       await expect(
         service.create('user-1', { specId: SPEC_ID, name: 'first', harnessTypes: ['OPENCODE'] }),
       ).resolves.toMatchObject({ name: 'my-cloud' });
@@ -589,7 +611,25 @@ describe('CloudHostService', () => {
       });
     });
 
-    it('T-BILL2: 工作区上下文下计费 owner=workspace.tenantId 且 startHarness 下发 workspaceId', async () => {
+    it('T-AH-SPEC: startHarness 载荷携带 harnessSpecs（自定义/内置同构）', async () => {
+    setupCreateSuccess();
+
+    await service.create('user-1', { specId: SPEC_ID, name: 'my-cloud', harnessTypes: ['OPENCODE'] });
+
+    const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+    expect(payload.harnessTypes).toEqual(['opencode']);
+    expect(payload.harnessSpecs).toEqual([
+      {
+        key: 'opencode',
+        displayName: 'OpenCode',
+        command: 'opencode',
+        args: ['acp'],
+        probeCommand: 'opencode -v',
+      },
+    ]);
+  });
+
+  it('T-BILL2: 工作区上下文下计费 owner=workspace.tenantId 且 startHarness 下发 workspaceId', async () => {
       setupCreateSuccess();
       await runWithWorkspace(
         {
@@ -864,6 +904,7 @@ describe('CloudHostService', () => {
 
     beforeEach(() => {
       catalogMock.listStandard.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
+      catalogMock.listStandardAll.mockResolvedValue([DOCKER, DOTNET, ASPIRE]);
       catalogMock.findById.mockImplementation((id: string) =>
         Promise.resolve(
           id === HARNESS_ID ? catalogItem({ id: HARNESS_ID, name: 'OpenCode', workloadKind: 'harness' }) : null,
@@ -880,7 +921,54 @@ describe('CloudHostService', () => {
       expect(payload.workloadPlan).toEqual([
         { workloadId: 'preset-1', params: {}, implicit: false, required: false },
       ]);
-      expect(catalogMock.listStandard).not.toHaveBeenCalled();
+      // 仅 Harness 也统一走计划展开（可见集校验 + 依赖全量集 + ≤10 上限）
+      expect(catalogMock.listStandard).toHaveBeenCalledWith('user-1');
+      expect(catalogMock.listStandardAll).toHaveBeenCalled();
+    });
+
+    it('T-CH-C1b: 公开负载依赖隐藏负载时创建成功，plan 含隐藏依赖且目录不暴露', async () => {
+      setupCreateSuccess();
+      const visibleA = catalogItem({
+        id: 'public-a',
+        name: 'Public A',
+        dependsOnWorkloadIds: ['hidden-b'],
+      });
+      const hiddenB = catalogItem({ id: 'hidden-b', name: 'Hidden B' });
+      catalogMock.listStandard.mockResolvedValue([visibleA]);
+      catalogMock.listStandardAll.mockResolvedValue([visibleA, hiddenB]);
+
+      await service.create('user-1', {
+        specId: SPEC_ID,
+        name: 'my-cloud',
+        harnessTypes: ['OPENCODE'],
+        workloadIds: ['public-a'],
+      });
+
+      const payload = vi.mocked(cloudControllerClient.startHarness).mock.calls[0][0];
+      expect(payload.workloadPlan?.map((entry) => entry.workloadId)).toEqual([
+        'preset-1',
+        'hidden-b',
+        'public-a',
+      ]);
+      const hiddenEntry = payload.workloadPlan?.find((entry) => entry.workloadId === 'hidden-b');
+      expect(hiddenEntry?.implicit).toBe(true);
+    });
+
+    it('T-CH-C1c: 显式选择隐藏负载仍被拒绝', async () => {
+      setupCreateSuccess();
+      catalogMock.listStandard.mockResolvedValue([]);
+      catalogMock.listStandardAll.mockResolvedValue([catalogItem({ id: 'hidden-b', name: 'Hidden B' })]);
+      catalogMock.findById.mockResolvedValue(null);
+
+      await expect(
+        service.create('user-1', {
+          specId: SPEC_ID,
+          name: 'my-cloud',
+          harnessTypes: ['OPENCODE'],
+          workloadIds: ['hidden-b'],
+        }),
+      ).rejects.toThrow('invalid workload: hidden-b');
+      expect(billingClient.createCharge).not.toHaveBeenCalled();
     });
 
     it('T-CH-C2: 带 Docker 时 plan 含 harness + Docker（standard 非必须）', async () => {
@@ -1255,6 +1343,26 @@ describe('CloudHostService', () => {
       expect(result).toMatchObject({ status: 'RUNNING', defaultSessionId: 'sess-1' });
     });
 
+    it('T-CREATE7: 单自定义 Harness key 的 ready 自动建默认会话', async () => {
+      const starting = hostDoc({
+        status: 'STARTING',
+        harnessKeys: ['my_agent'],
+        harnessTypes: [],
+      });
+      const running = hostDoc({ status: 'RUNNING', harnessKeys: ['my_agent'], harnessTypes: [] });
+      vi.mocked(CloudHost.findOne).mockReturnValueOnce(chain(starting) as never);
+      vi.mocked(CloudHost.findOneAndUpdate).mockReturnValue(chain(running) as never);
+      vi.mocked(Session.countDocuments).mockResolvedValue(0 as never);
+      vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-custom' } as never);
+
+      await service.handleReady(HOST_ID);
+
+      expect(sessionService.create).toHaveBeenCalledWith(
+        'user-1',
+        expect.objectContaining({ acpServerType: 'my_agent' }),
+      );
+    });
+
     it('ready keeps RUNNING (without session id) when default session creation fails', async () => {
       const starting = hostDoc({ status: 'STARTING' });
       const running = hostDoc({ status: 'RUNNING' });
@@ -1293,8 +1401,17 @@ describe('CloudHostService', () => {
       );
     });
 
-    it('does not create a default session when multiple harness types are selected', async () => {      const starting = hostDoc({ status: 'STARTING', harnessTypes: ['OPENCODE', 'CODEX'] });
-      const running = hostDoc({ status: 'RUNNING', harnessTypes: ['OPENCODE', 'CODEX'] });
+    it('does not create a default session when multiple harness keys are selected', async () => {
+      const starting = hostDoc({
+        status: 'STARTING',
+        harnessKeys: ['opencode', 'my_agent'],
+        harnessTypes: ['OPENCODE'],
+      });
+      const running = hostDoc({
+        status: 'RUNNING',
+        harnessKeys: ['opencode', 'my_agent'],
+        harnessTypes: ['OPENCODE'],
+      });
       vi.mocked(CloudHost.findOne)
         .mockReturnValueOnce(chain(starting) as never)
         .mockReturnValueOnce(chain(running) as never);

@@ -1,10 +1,7 @@
 import { useState } from 'react'
-import { useQuery } from '@apollo/client/react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import MarkdownContent from '@/components/session/MarkdownContent'
-import { GET_ACP_CAPABILITIES } from '@/graphql/queries'
-import type { GetAcpCapabilitiesQuery } from '@/graphql/types'
 import {
   type WorkflowInstanceData,
   type WorkflowNodeData,
@@ -12,9 +9,9 @@ import {
   type WorkflowNodeStatus,
   type WorkflowPullRequestLinkData,
 } from '@/graphql/workflow'
-import EditInstanceNodeDialog from './EditInstanceNodeDialog'
 import HumanNodeActions from './HumanNodeActions'
 import { artifactsOf } from '@/lib/artifact-owners'
+import { harnessLabel } from '@/lib/harness-labels'
 import {
   NODE_TYPE_LABELS,
   nodeStatusLabel,
@@ -34,6 +31,8 @@ interface WorkflowNodeTreeProps {
   onOpenDetail?: (nodeId: string) => void
   /** 存在待处理交互（提问/审批）的节点会话 id 集合 */
   pendingInteractionSessionIds?: string[]
+  /** 打开节点编辑弹窗（实例页单点持有；缺失时不渲染编辑/重启入口） */
+  onEditNode?: (node: WorkflowNodeData, restartMode?: boolean) => void
 }
 
 /** 默认折叠的状态：已完成/等待中（其余状态默认展开，需关注或可操作） */
@@ -55,7 +54,7 @@ function NodeCard({
   node: WorkflowNodeData
   blackboard: BlackboardEntryData[]
   onOpenSession: (sessionId: string) => void
-  onEdit: (node: WorkflowNodeData, restartMode?: boolean) => void
+  onEdit?: (node: WorkflowNodeData, restartMode?: boolean) => void
   pullRequestLinks?: WorkflowPullRequestLinkData[]
   onOpenDetail?: (nodeId: string) => void
   hasPendingInteraction?: boolean
@@ -99,7 +98,7 @@ function NodeCard({
         {node.type === 'AI' && node.agentConfig && (
           <div className="flex items-center gap-1">
             <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-              {node.agentConfig.acpServerType}
+              {harnessLabel(node.agentConfig.acpServerType)}
             </span>
             {node.agentConfig.modelId && (
               <span className="rounded bg-secondary px-1.5 py-0.5 text-xs font-medium text-secondary-foreground">
@@ -167,13 +166,20 @@ function NodeCard({
             {retryProgress}
           </span>
         )}
-        {(node.status === 'INITIALIZING' || node.status === 'READY') && (
-          <Button size="xs" variant="outline" onClick={() => onEdit(node)}>
+        {onEdit && (node.status === 'INITIALIZING' || node.status === 'READY') && (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => onEdit(node)}
+            disabled={unavailable}
+            title={unavailable ? '实例不可用，请先接续' : undefined}
+          >
             <Pencil className="size-3" />
             编辑
           </Button>
         )}
-        {node.type === 'AI' &&
+        {onEdit &&
+          node.type === 'AI' &&
           (node.status === 'RUNNING' ||
             node.status === 'REWORK' ||
             node.status === 'FAILED' ||
@@ -291,28 +297,14 @@ export default function WorkflowNodeTree({
   pullRequestLinks = [],
   onOpenDetail,
   pendingInteractionSessionIds = [],
+  onEditNode,
 }: WorkflowNodeTreeProps) {
   const stages: string[] = []
   for (const node of instance.nodes) {
     if (!stages.includes(node.stage)) stages.push(node.stage)
   }
 
-  const [editNode, setEditNode] = useState<WorkflowNodeData | null>(null)
-  const [editNodeRestartMode, setEditNodeRestartMode] = useState(false)
-  const { data: capabilitiesData } = useQuery<GetAcpCapabilitiesQuery>(GET_ACP_CAPABILITIES, {
-    variables: { controllerId: instance.controllerId },
-    skip: !instance.controllerId,
-  })
-  const availableServerTypes = (capabilitiesData?.acpCapabilities ?? [])
-    .filter((c) => c.available && c.type)
-    .map((c) => c.type)
   const pendingSet = new Set(pendingInteractionSessionIds)
-
-  // 编辑按钮点击
-  const handleEdit = (node: WorkflowNodeData, restartMode = false) => {
-    setEditNode(node)
-    setEditNodeRestartMode(restartMode)
-  }
 
   return (
     <div className="min-w-0 space-y-6">
@@ -329,7 +321,7 @@ export default function WorkflowNodeTree({
                   node={node}
                   blackboard={instance.blackboard}
                   onOpenSession={onOpenSession}
-                  onEdit={handleEdit}
+                  onEdit={onEditNode}
                   pullRequestLinks={pullRequestLinks}
                   onOpenDetail={onOpenDetail}
                   hasPendingInteraction={Boolean(node.sessionId && pendingSet.has(node.sessionId))}
@@ -339,22 +331,6 @@ export default function WorkflowNodeTree({
           </div>
         </div>
       ))}
-      {editNode && (
-        <EditInstanceNodeDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              setEditNode(null)
-              setEditNodeRestartMode(false)
-            }
-          }}
-          instanceId={instance.id}
-          node={editNode}
-          controllerId={instance.controllerId}
-          availableServerTypes={availableServerTypes}
-          restartMode={editNodeRestartMode}
-        />
-      )}
     </div>
   )
 }

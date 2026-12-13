@@ -21,7 +21,7 @@ export type AcpCapability = {
   __typename?: 'AcpCapability';
   available: Scalars['Boolean']['output'];
   checkedAt?: Maybe<Scalars['String']['output']>;
-  type: AcpServerType;
+  type: Scalars['String']['output'];
   version?: Maybe<Scalars['String']['output']>;
 };
 
@@ -380,6 +380,8 @@ export type CloudHost = {
   deletedAt?: Maybe<Scalars['String']['output']>;
   failureReason?: Maybe<Scalars['String']['output']>;
   githubAccountId?: Maybe<Scalars['ID']['output']>;
+  harnessKeys: Array<Scalars['String']['output']>;
+  /** @deprecated use harnessKeys */
   harnessTypes: Array<HarnessType>;
   hasDefaultWorkspace: Scalars['Boolean']['output'];
   id: Scalars['ID']['output'];
@@ -418,7 +420,17 @@ export type CloudHostBillingQuote = {
 export type CloudHostCapabilities = {
   __typename?: 'CloudHostCapabilities';
   enabled: Scalars['Boolean']['output'];
-  supportedHarnesses: Array<HarnessType>;
+  harnessOptions: Array<CloudHostHarnessOption>;
+  /** @deprecated use harnessOptions */
+  supportedHarnesses: Array<Scalars['String']['output']>;
+};
+
+export type CloudHostHarnessOption = {
+  __typename?: 'CloudHostHarnessOption';
+  available: Scalars['Boolean']['output'];
+  displayName: Scalars['String']['output'];
+  harnessKey: Scalars['String']['output'];
+  source: HarnessConfigSource;
 };
 
 export type CloudHostIssuesLabelCleanupResult = {
@@ -534,6 +546,8 @@ export type CloudHostStopImpact = {
 export type CloudHostWorkloadItem = {
   __typename?: 'CloudHostWorkloadItem';
   dependsOnWorkloadIds: Array<Scalars['ID']['output']>;
+  displayName: Scalars['String']['output'];
+  harnessKey?: Maybe<Scalars['String']['output']>;
   installed: Scalars['Boolean']['output'];
   installedAt?: Maybe<Scalars['String']['output']>;
   isPreset: Scalars['Boolean']['output'];
@@ -853,7 +867,9 @@ export type ControllerWorkspace = {
 export type CreateCloudHostInput = {
   createDefaultSession?: InputMaybe<Scalars['Boolean']['input']>;
   githubAccountId?: InputMaybe<Scalars['ID']['input']>;
-  harnessTypes: Array<HarnessType>;
+  harnessKeys?: InputMaybe<Array<Scalars['String']['input']>>;
+  /** @deprecated use harnessKeys */
+  harnessTypes?: InputMaybe<Array<HarnessType>>;
   name: Scalars['String']['input'];
   specId: Scalars['ID']['input'];
   storageId?: InputMaybe<Scalars['ID']['input']>;
@@ -922,7 +938,7 @@ export type CreatePrPayload = {
 };
 
 export type CreateSessionInput = {
-  acpServerType?: AcpServerType;
+  acpServerType: Scalars['String']['input'];
   additionalDirectories?: InputMaybe<Array<Scalars['String']['input']>>;
   controllerId: Scalars['ID']['input'];
   customMcpServerIds?: InputMaybe<Array<Scalars['ID']['input']>>;
@@ -944,6 +960,14 @@ export type CreateSessionPayload = {
 export type CreateValutEntryInput = {
   key: Scalars['String']['input'];
   value: Scalars['String']['input'];
+};
+
+export type CreateWebhookEndpointInput = {
+  eventCategories: Array<NotificationCategory>;
+  name: Scalars['String']['input'];
+  scope: WebhookScope;
+  secret: Scalars['String']['input'];
+  url: Scalars['String']['input'];
 };
 
 export type CreateWorkgroupInput = {
@@ -1340,10 +1364,14 @@ export type HandoffSessionInput = {
   recentTurnsCount?: InputMaybe<Scalars['Int']['input']>;
   sourceSessionId: Scalars['ID']['input'];
   strategy?: InputMaybe<HandoffContextStrategy>;
-  targetAcpServerType: AcpServerType;
+  targetAcpServerType: Scalars['String']['input'];
   targetModeId?: InputMaybe<Scalars['ID']['input']>;
   targetModelId?: InputMaybe<Scalars['ID']['input']>;
 };
+
+export type HarnessConfigSource =
+  | 'BUILTIN'
+  | 'CUSTOM';
 
 export type HarnessLoginAction =
   | 'cancel';
@@ -1353,7 +1381,7 @@ export type HarnessLoginRequestData = {
   controllerId: Scalars['ID']['output'];
   expiresAt: Scalars['String']['output'];
   requestId: Scalars['String']['output'];
-  serverType: AcpServerType;
+  serverType: Scalars['String']['output'];
   trigger: Scalars['String']['output'];
   url: Scalars['String']['output'];
   userCode: Scalars['String']['output'];
@@ -1528,7 +1556,7 @@ export type KnowledgeBaseTreeItem = {
 
 export type LogoutHarnessInput = {
   controllerId: Scalars['ID']['input'];
-  serverType?: AcpServerType;
+  serverType: Scalars['String']['input'];
 };
 
 export type LogoutHarnessPayload = {
@@ -1679,6 +1707,8 @@ export type Mutation = {
   createSessionPullRequest: CreatePrPayload;
   createTenantWorkspace: Workspace;
   createValutEntry: ValutEntry;
+  /** 创建 Webhook（用户级或工作区级；工作区级需当前工作区写权限） */
+  createWebhookEndpoint: WebhookEndpoint;
   createWorkflowTemplate: WorkflowTemplate;
   createWorkgroup: Workgroup;
   createWorkspace: ControllerWorkspace;
@@ -1696,6 +1726,7 @@ export type Mutation = {
   deleteSession: Scalars['Boolean']['output'];
   deleteTenantWorkspace: Scalars['Boolean']['output'];
   deleteValutEntry: Scalars['Boolean']['output'];
+  deleteWebhookEndpoint: Scalars['Boolean']['output'];
   deleteWorkflowInstance: Scalars['Boolean']['output'];
   deleteWorkflowTemplate: Scalars['Boolean']['output'];
   deleteWorkgroup: Scalars['Boolean']['output'];
@@ -1728,6 +1759,8 @@ export type Mutation = {
   refreshCloudStorageUsage: CloudStorage;
   refreshGitHubInstallations: GitHubAccount;
   regenerateControllerKey: CreateKeyPayload;
+  /** 注册/更新浏览器推送订阅（endpoint 唯一；重复注册幂等覆盖；endpoint 已归属他人时归属迁移——同一浏览器端点仅属于当前登录并显式开启推送的用户） */
+  registerPushSubscription: PushSubscriptionInfo;
   rejectNode: WorkflowNode;
   removeQueuedPrompt: Scalars['Boolean']['output'];
   removeTenantMember: Scalars['Boolean']['output'];
@@ -1766,14 +1799,22 @@ export type Mutation = {
   steerSession: QueuedPrompt;
   stopCloudHost: CloudHost;
   submitSessionReview: SessionReview;
+  /** 向本人全部有效订阅发送测试推送 */
+  testPushNotification: Scalars['Boolean']['output'];
+  /** 发送测试事件（即时验证连通性与验签载荷） */
+  testWebhookEndpoint: WebhookTestResult;
   toggleModel: Model;
   toggleProvider: Provider;
   toggleWorkspace: ControllerWorkspace;
+  /** 在线活跃心跳（页面可见 + SSE 连接时上报；visible=false 立即失效） */
+  touchNotificationActivity: Scalars['Boolean']['output'];
   unbindController: Scalars['Boolean']['output'];
   unbindExternalLogin: Scalars['Boolean']['output'];
   unbindGitHubAccount: Scalars['Boolean']['output'];
   unbindMcpServer: Scalars['Boolean']['output'];
   undoCheckpointRevert: Scalars['Boolean']['output'];
+  /** 注销推送订阅（按 endpoint 归属校验） */
+  unregisterPushSubscription: Scalars['Boolean']['output'];
   updateCloudHostIssuesLinkage: CloudHostIssuesLinkage;
   /** 保存当前成员的提交人设置；非法输入返回白名单错误文案 */
   updateCommitSettings: CommitSettings;
@@ -1785,11 +1826,14 @@ export type Mutation = {
   updateKnowledgeBasePermission: KnowledgeBase;
   updateModelContextLength: Model;
   updateModelSortOrder: Array<Model>;
+  /** 全量更新通知偏好（事件开关 / 免打扰时段 / 在线抑制） */
+  updateNotificationPreferences: NotificationPreferences;
   updatePermissionTimeout: Scalars['Boolean']['output'];
   updateProvider: Provider;
   updateQueuedPrompt: QueuedPrompt;
   updateSessionTitle: UpdateSessionTitlePayload;
   updateValutEntry: ValutEntry;
+  updateWebhookEndpoint: WebhookEndpoint;
   updateWorkflowNode: WorkflowNode;
   updateWorkflowTemplate: WorkflowTemplate;
   upgradeCloudHostAgentGear: CloudHostAgentGearUpgradeResult;
@@ -2046,6 +2090,11 @@ export type MutationCreateValutEntryArgs = {
 };
 
 
+export type MutationCreateWebhookEndpointArgs = {
+  input: CreateWebhookEndpointInput;
+};
+
+
 export type MutationCreateWorkflowTemplateArgs = {
   input: WorkflowTemplateInput;
 };
@@ -2130,6 +2179,11 @@ export type MutationDeleteTenantWorkspaceArgs = {
 
 
 export type MutationDeleteValutEntryArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationDeleteWebhookEndpointArgs = {
   id: Scalars['ID']['input'];
 };
 
@@ -2227,7 +2281,7 @@ export type MutationHandoffSessionArgs = {
 
 
 export type MutationImportHistorySessionsArgs = {
-  acpServerType?: InputMaybe<AcpServerType>;
+  acpServerType?: InputMaybe<Scalars['String']['input']>;
   controllerId: Scalars['ID']['input'];
   sessionIds: Array<Scalars['String']['input']>;
   workspaceId: Scalars['ID']['input'];
@@ -2287,7 +2341,7 @@ export type MutationRefreshAcpCapabilitiesArgs = {
 
 
 export type MutationRefreshAcpServerOptionsArgs = {
-  acpServerType: AcpServerType;
+  acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
 };
 
@@ -2304,6 +2358,11 @@ export type MutationRefreshGitHubInstallationsArgs = {
 
 export type MutationRegenerateControllerKeyArgs = {
   input: RegenerateControllerKeyInput;
+};
+
+
+export type MutationRegisterPushSubscriptionArgs = {
+  input: RegisterPushSubscriptionInput;
 };
 
 
@@ -2542,6 +2601,11 @@ export type MutationSubmitSessionReviewArgs = {
 };
 
 
+export type MutationTestWebhookEndpointArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationToggleModelArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2554,6 +2618,11 @@ export type MutationToggleProviderArgs = {
 
 export type MutationToggleWorkspaceArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationTouchNotificationActivityArgs = {
+  visible: Scalars['Boolean']['input'];
 };
 
 
@@ -2580,6 +2649,11 @@ export type MutationUnbindMcpServerArgs = {
 export type MutationUndoCheckpointRevertArgs = {
   preRevertCheckpointId: Scalars['ID']['input'];
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationUnregisterPushSubscriptionArgs = {
+  endpoint: Scalars['String']['input'];
 };
 
 
@@ -2642,6 +2716,11 @@ export type MutationUpdateModelSortOrderArgs = {
 };
 
 
+export type MutationUpdateNotificationPreferencesArgs = {
+  input: NotificationPreferencesInput;
+};
+
+
 export type MutationUpdatePermissionTimeoutArgs = {
   sessionId?: InputMaybe<Scalars['ID']['input']>;
   timeoutAction: PermissionTimeoutAction;
@@ -2673,6 +2752,12 @@ export type MutationUpdateValutEntryArgs = {
 };
 
 
+export type MutationUpdateWebhookEndpointArgs = {
+  id: Scalars['ID']['input'];
+  input: UpdateWebhookEndpointInput;
+};
+
+
 export type MutationUpdateWorkflowNodeArgs = {
   input: WorkflowNodeUpdateInput;
   instanceId: Scalars['ID']['input'];
@@ -2697,7 +2782,54 @@ export type MutationWorkspaceArchiveImpactArgs = {
 
 export type NodeHarnessMappingInput = {
   acpServerType: Scalars['String']['input'];
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId?: InputMaybe<Scalars['String']['input']>;
   nodeId: Scalars['ID']['input'];
+};
+
+export type NotificationCategory =
+  | 'ELICITATION_REQUEST'
+  | 'HARNESS_LOGIN_REQUEST'
+  | 'PERMISSION_REQUEST'
+  | 'SESSION_COMPLETED'
+  | 'SESSION_DISCONNECTED'
+  | 'SESSION_FAILED'
+  | 'SESSION_REVIEW_REQUESTED'
+  | 'WORKFLOW_INTERVENTION';
+
+export type NotificationCategorySetting = {
+  __typename?: 'NotificationCategorySetting';
+  category: NotificationCategory;
+  enabled: Scalars['Boolean']['output'];
+};
+
+export type NotificationCategorySettingInput = {
+  category: NotificationCategory;
+  enabled: Scalars['Boolean']['input'];
+};
+
+export type NotificationChannelKind =
+  | 'WEBHOOK'
+  | 'WEB_PUSH';
+
+export type NotificationPreferences = {
+  __typename?: 'NotificationPreferences';
+  categories: Array<NotificationCategorySetting>;
+  quietHours: QuietHours;
+  webActiveSuppression: WebActiveSuppression;
+};
+
+export type NotificationPreferencesInput = {
+  categories: Array<NotificationCategorySettingInput>;
+  quietHours: QuietHoursInput;
+  webActiveSuppression: WebActiveSuppressionInput;
+};
+
+export type NotificationSettings = {
+  __typename?: 'NotificationSettings';
+  preferences: NotificationPreferences;
+  push: PushStatus;
+  webhooks: Array<WebhookEndpoint>;
 };
 
 export type PatScope =
@@ -2860,6 +2992,26 @@ export type PushBranchPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+export type PushStatus = {
+  __typename?: 'PushStatus';
+  enabled: Scalars['Boolean']['output'];
+  subscriptions: Array<PushSubscriptionInfo>;
+  vapidPublicKey?: Maybe<Scalars['String']['output']>;
+};
+
+export type PushSubscriptionInfo = {
+  __typename?: 'PushSubscriptionInfo';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  lastUsedAt?: Maybe<Scalars['String']['output']>;
+  userAgent?: Maybe<Scalars['String']['output']>;
+};
+
+export type PushSubscriptionKeysInput = {
+  auth: Scalars['String']['input'];
+  p256dh: Scalars['String']['input'];
+};
+
 export type Query = {
   __typename?: 'Query';
   acpCapabilities: Array<AcpCapability>;
@@ -2924,6 +3076,8 @@ export type Query = {
   myExternalLogins: Array<ExternalLoginInfo>;
   myTenants: Array<TenantMembership>;
   myWorkspaces: Array<Workspace>;
+  /** 通知设置聚合（偏好 + 推送状态 + Webhook 列表；分支独立、按需查询） */
+  notificationSettings: NotificationSettings;
   pendingExternalLoginInfo?: Maybe<PendingExternalLoginInfo>;
   personalAccessTokens: Array<PersonalAccessToken>;
   /** 当前账户对应的个人租户绑定的全部 GitHub 帐号（「导入Github帐号信息」弹窗数据源） */
@@ -2956,7 +3110,7 @@ export type Query = {
   valutEntries: Array<ValutNamespaceGroup>;
   valutManualOptions: Array<ValutEntry>;
   workflowInstance?: Maybe<WorkflowInstance>;
-  workflowInstances: Array<WorkflowInstance>;
+  workflowInstances: WorkflowInstanceConnection;
   workflowTemplate?: Maybe<WorkflowTemplate>;
   workflowTemplates: Array<WorkflowTemplate>;
   workgroup?: Maybe<Workgroup>;
@@ -2975,7 +3129,7 @@ export type QueryAcpCapabilitiesArgs = {
 
 
 export type QueryAcpServerOptionsArgs = {
-  acpServerType: AcpServerType;
+  acpServerType: Scalars['String']['input'];
   controllerId: Scalars['ID']['input'];
 };
 
@@ -3080,7 +3234,7 @@ export type QueryGetHomeDirectoryArgs = {
 
 export type QueryHarnessLoginStatusArgs = {
   controllerId: Scalars['ID']['input'];
-  serverType?: AcpServerType;
+  serverType: Scalars['String']['input'];
 };
 
 
@@ -3105,7 +3259,7 @@ export type QueryKnowledgeBaseEventsArgs = {
 
 
 export type QueryListHistorySessionsArgs = {
-  acpServerType?: InputMaybe<AcpServerType>;
+  acpServerType?: InputMaybe<Scalars['String']['input']>;
   controllerId: Scalars['ID']['input'];
   cursor?: InputMaybe<Scalars['String']['input']>;
   workspaceId: Scalars['ID']['input'];
@@ -3297,8 +3451,10 @@ export type QueryWorkflowInstanceArgs = {
 
 
 export type QueryWorkflowInstancesArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
   archived?: InputMaybe<Scalars['Boolean']['input']>;
   controllerId?: InputMaybe<Scalars['ID']['input']>;
+  first?: InputMaybe<Scalars['Int']['input']>;
   workspaceId?: InputMaybe<Scalars['ID']['input']>;
 };
 
@@ -3360,8 +3516,29 @@ export type QueuedPromptStatus =
   | 'DISPATCHING'
   | 'PENDING';
 
+export type QuietHours = {
+  __typename?: 'QuietHours';
+  enabled: Scalars['Boolean']['output'];
+  endTime: Scalars['String']['output'];
+  startTime: Scalars['String']['output'];
+  timezone: Scalars['String']['output'];
+};
+
+export type QuietHoursInput = {
+  enabled: Scalars['Boolean']['input'];
+  endTime: Scalars['String']['input'];
+  startTime: Scalars['String']['input'];
+  timezone: Scalars['String']['input'];
+};
+
 export type RegenerateControllerKeyInput = {
   controllerId: Scalars['ID']['input'];
+};
+
+export type RegisterPushSubscriptionInput = {
+  endpoint: Scalars['String']['input'];
+  expirationTime?: InputMaybe<Scalars['String']['input']>;
+  keys: PushSubscriptionKeysInput;
 };
 
 export type RenameInput = {
@@ -3459,7 +3636,7 @@ export type RevertCheckpointPayload = {
 
 export type Session = {
   __typename?: 'Session';
-  acpServerType: AcpServerType;
+  acpServerType: Scalars['String']['output'];
   agentCapabilities?: Maybe<AgentCapabilitySnapshot>;
   agentInfo?: Maybe<AgentInfo>;
   archived: Scalars['Boolean']['output'];
@@ -3799,7 +3976,7 @@ export type StageGitFilesPayload = {
 
 export type StartHarnessLoginInput = {
   controllerId: Scalars['ID']['input'];
-  serverType?: AcpServerType;
+  serverType: Scalars['String']['input'];
 };
 
 export type StartHarnessLoginPayload = {
@@ -3836,6 +4013,11 @@ export type SubmitSessionReviewInput = {
   fileReviews: Scalars['JSON']['input'];
   status: SessionReviewAction;
 };
+
+export type SuppressionMode =
+  | 'DELAY'
+  | 'OFF'
+  | 'SUPPRESS';
 
 export type Tenant = {
   __typename?: 'Tenant';
@@ -3915,6 +4097,14 @@ export type UpdateSessionTitlePayload = {
   syncedToAgent: Scalars['Boolean']['output'];
 };
 
+export type UpdateWebhookEndpointInput = {
+  enabled?: InputMaybe<Scalars['Boolean']['input']>;
+  eventCategories?: InputMaybe<Array<NotificationCategory>>;
+  name?: InputMaybe<Scalars['String']['input']>;
+  secret?: InputMaybe<Scalars['String']['input']>;
+  url?: InputMaybe<Scalars['String']['input']>;
+};
+
 export type User = {
   __typename?: 'User';
   createdAt: Scalars['String']['output'];
@@ -3956,6 +4146,50 @@ export type ValutRef = {
   feature: Scalars['String']['output'];
   refId: Scalars['ID']['output'];
   refLabel?: Maybe<Scalars['String']['output']>;
+};
+
+export type WebActiveSuppression = {
+  __typename?: 'WebActiveSuppression';
+  delaySeconds: Scalars['Int']['output'];
+  mode: SuppressionMode;
+};
+
+export type WebActiveSuppressionInput = {
+  delaySeconds: Scalars['Int']['input'];
+  mode: SuppressionMode;
+};
+
+export type WebhookDeliveryStatus =
+  | 'DEAD_LETTER'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'PENDING'
+  | 'SKIPPED';
+
+export type WebhookEndpoint = {
+  __typename?: 'WebhookEndpoint';
+  createdAt: Scalars['String']['output'];
+  enabled: Scalars['Boolean']['output'];
+  eventCategories: Array<NotificationCategory>;
+  id: Scalars['ID']['output'];
+  lastDeliveryAt?: Maybe<Scalars['String']['output']>;
+  lastDeliveryStatus?: Maybe<WebhookDeliveryStatus>;
+  name: Scalars['String']['output'];
+  scope: WebhookScope;
+  secretSet: Scalars['Boolean']['output'];
+  url: Scalars['String']['output'];
+};
+
+export type WebhookScope =
+  | 'USER'
+  | 'WORKSPACE';
+
+export type WebhookTestResult = {
+  __typename?: 'WebhookTestResult';
+  durationMs: Scalars['Int']['output'];
+  error?: Maybe<Scalars['String']['output']>;
+  statusCode?: Maybe<Scalars['Int']['output']>;
+  success: Scalars['Boolean']['output'];
 };
 
 export type WorkflowAdditionalPrompt = {
@@ -4001,6 +4235,13 @@ export type WorkflowInstance = {
   workspaceId: Scalars['ID']['output'];
 };
 
+export type WorkflowInstanceConnection = {
+  __typename?: 'WorkflowInstanceConnection';
+  hasNextPage: Scalars['Boolean']['output'];
+  items: Array<WorkflowInstance>;
+  nextCursor?: Maybe<Scalars['String']['output']>;
+};
+
 export type WorkflowInstanceUnavailableReason =
   | 'CONTROLLER_DELETED'
   | 'CONTROLLER_OFFLINE';
@@ -4033,6 +4274,7 @@ export type WorkflowNode = {
   stage: Scalars['String']['output'];
   startedAt?: Maybe<Scalars['String']['output']>;
   status: WorkflowNodeStatus;
+  tokenUsage?: Maybe<Scalars['Int']['output']>;
   type: WorkflowNodeType;
 };
 

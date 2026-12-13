@@ -8,6 +8,7 @@ import type { CloudWorkloadCatalogItem } from './cloud-workload-catalog.js';
 function item(overrides: Partial<CloudWorkloadCatalogItem> & { id: string }): CloudWorkloadCatalogItem {
   return {
     name: overrides.id,
+    displayName: overrides.id,
     paramSchema: [],
     dependsOnWorkloadIds: [],
     isPreset: false,
@@ -50,6 +51,42 @@ describe('resolveCreateWorkloadPlan', () => {
     });
 
     expect(plan).toEqual([]);
+  });
+
+  it('T-WP-HSP1: Harness paramSchema 默认参数归一（含同时选择 standard）', () => {
+    const harness = {
+      id: 'harness-custom',
+      paramSchema: [
+        { key: 'mode', label: '模式', type: 'select', options: ['a', 'b'], defaultValue: 'b' },
+        { key: 'note', label: '备注', type: 'text', defaultValue: 'x' },
+      ],
+    };
+    const plan = resolveCreateWorkloadPlan({
+      harnessPresets: [harness],
+      selectedIds: ['docker'],
+      standardCatalog: CATALOG,
+    });
+
+    expect(plan[0]).toEqual({
+      workloadId: 'harness-custom',
+      params: { mode: 'b', note: 'x' },
+      implicit: false,
+      required: false,
+    });
+    expect(plan.slice(1).map((entry) => entry.workloadId)).toEqual(['docker']);
+  });
+
+  it('T-WP-HSP2: 仅 harness 也执行 plan ≤10 上限', () => {
+    const harnessPresets = Array.from({ length: 11 }, (_, index) => ({
+      id: `harness-${index}`,
+    }));
+    expect(() =>
+      resolveCreateWorkloadPlan({
+        harnessPresets,
+        selectedIds: [],
+        standardCatalog: [],
+      }),
+    ).toThrow('workloads exceed 10');
   });
 
   it('T-WP2: 选中 Aspire 时依赖先行，standard 项 required=false', () => {

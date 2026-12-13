@@ -85,8 +85,12 @@ describe('Auth API', () => {
       };
       expect(body.errors).toBeUndefined();
       const names = body.data!.__schema.mutationType.fields.map((f) => f.name.toLowerCase());
-      expect(names.some((n) => n.includes('signup') || n.includes('register'))).toBe(false);
-      expect(names).toContain('login');
+      // 推送订阅注册（registerPushSubscription）不属于账号自助注册，排除后再做断言。
+      const accountMutations = names.filter(
+        (name) => !name.includes('pushsubscription'),
+      );
+      expect(accountMutations.some((n) => n.includes('signup') || n.includes('register'))).toBe(false);
+      expect(accountMutations).toContain('login');
     });
 
     it('User 契约暴露 name + tenant，不再暴露登录字段 username', async () => {

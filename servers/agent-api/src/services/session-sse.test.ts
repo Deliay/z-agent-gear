@@ -12,9 +12,20 @@ vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
 
+vi.mock('./notification/presence-service.js', () => ({
+  presenceService: {
+    markSseActive: vi.fn(),
+    renewSse: vi.fn(),
+    clearSse: vi.fn(),
+    touchActivity: vi.fn(),
+    isWebActive: vi.fn(),
+  },
+}));
+
 import { sessionSSEService } from './session-sse.js';
 import { sessionService } from './session.js';
 import { getRedisClient } from '../middleware/redis.js';
+import { presenceService } from './notification/presence-service.js';
 
 function createMockResponse() {
   const written: string[] = [];
@@ -1028,5 +1039,14 @@ describe('SessionSSEService checkpoint:changed（T-CKE1~2）', () => {
     expect(output).toContain('"event":"undone"');
     expect(output).toContain('"event":"rebuild-failed"');
     expect(output).toContain('"error":"boom"');
+  });
+
+  it('用户级 SSE 建连写 notification:sse 键，最后断开清理（T-NTE2）', () => {
+    const res = createMockResponse() as never;
+    sessionSSEService.addUserConnection('user-1', res);
+    expect(presenceService.markSseActive).toHaveBeenCalledWith('user-1');
+
+    (res as unknown as { _triggerClose: () => void })._triggerClose();
+    expect(presenceService.clearSse).toHaveBeenCalledWith('user-1');
   });
 });

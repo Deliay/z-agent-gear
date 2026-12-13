@@ -222,6 +222,9 @@ export const workflowTypeDefs = `#graphql
     nextRetryAt: String
     rejectInfo: WorkflowNodeRejectInfo
     failInfo: WorkflowNodeFailInfo
+    # 节点主会话（subagentId=null）最近一次 usage_update.used；
+    # 仅 AI 节点、状态为 DONE 且存在 sessionId 时有值；只读派生字段，不落库。
+    tokenUsage: Int
   }
 
   type BlackboardEntry {
@@ -289,6 +292,13 @@ export const workflowTypeDefs = `#graphql
     controller: Controller
     createdAt: String!
     updatedAt: String!
+  }
+
+  # 工作流实例分页连接（根查询 workflowInstances 专用）
+  type WorkflowInstanceConnection {
+    items: [WorkflowInstance!]!
+    nextCursor: String
+    hasNextPage: Boolean!
   }
 
   # ---------- Input ----------
@@ -389,6 +399,11 @@ export const workflowTypeDefs = `#graphql
   input NodeHarnessMappingInput {
     nodeId: ID!
     acpServerType: String!
+    # 接续后 Mode：字段缺省 = 同一 Harness 保留原值，切换 Harness 时归一为 null；
+    # null / 空字符串 = 清空；非空字符串 = trim 后覆盖（长度上限 128）
+    modeId: String
+    # 接续后 Model，三态语义同 modeId
+    modelId: String
   }
 
   input ContinueWorkflowInstanceInput {
@@ -396,7 +411,7 @@ export const workflowTypeDefs = `#graphql
     workspaceId: ID!
     # 是否创建全新工作流 Worktree（默认 true；非 Git 工作区拒绝）
     createWorkflowWorktree: Boolean
-    # 必须恰好覆盖全部未完成 AI 节点；逐一校验目标控制器能力
+    # 必须恰好覆盖全部未完成 AI 节点；逐一校验目标控制器能力；映射可携带 Mode/Model（可选）
     harnessMappings: [NodeHarnessMappingInput!]!
   }
 
@@ -434,7 +449,15 @@ export const workflowTypeDefs = `#graphql
     # 控制器离线/版本不足/目录不存在时返回空列表（前端按云电脑状态另行提示）。
     repoWorkflowTemplates(workspaceId: ID!): [RepoWorkflowTemplate!]!
     # workspaceId / controllerId 均可选：都不传 = 当前用户全部实例；二者同传取交集
-    workflowInstances(workspaceId: ID, controllerId: ID, archived: Boolean): [WorkflowInstance!]!
+    # first 缺省 20（1~100）；after 为不透明游标（空串视为非法）；非法参数返回 BAD_USER_INPUT
+    # 排序 createdAt DESC, _id DESC；列表默认排除黑板/提示词等重型字段
+    workflowInstances(
+      workspaceId: ID
+      controllerId: ID
+      archived: Boolean
+      first: Int = 20
+      after: String
+    ): WorkflowInstanceConnection!
     workflowInstance(id: ID!): WorkflowInstance
   }
 

@@ -24,11 +24,14 @@ export interface CreateWorkloadPlanEntry {
 }
 
 export interface CreateWorkloadPlanInput {
-  /** harness 预制项（可选工作负载，`required=false`；0 个合法）。 */
-  harnessPresets: Array<{ id: string }>;
+  /**
+   * harness 预制项（可选工作负载，`required=false`；0 个合法）。
+   * `paramSchema` 用于按类型归一默认参数（与 standard 同口径）。
+   */
+  harnessPresets: Array<{ id: string; paramSchema?: WorkloadParamField[] }>;
   /** 创建时显式勾选的 standard 负载 ID（去重后 ≤5）。 */
   selectedIds: string[];
-  /** standard 负载目录（`catalog.listStandard()`）。 */
+  /** standard 负载目录（显式校验用可见集；依赖展开可传全量集）。 */
   standardCatalog: CloudWorkloadCatalogItem[];
 }
 
@@ -122,7 +125,12 @@ export function resolveCreateWorkloadPlan(
     // harness 固定在前，required=false（可选工作负载：失败不硬失败）；重复项按已出现去重。
     if (emitted.has(workloadId)) continue;
     emitted.add(workloadId);
-    plan.push({ workloadId, params: {}, implicit: false, required: false });
+    plan.push({
+      workloadId,
+      params: resolveDefaultParams({ paramSchema: preset.paramSchema ?? [] }),
+      implicit: false,
+      required: false,
+    });
   }
 
   const visit = (item: CloudWorkloadCatalogItem): void => {

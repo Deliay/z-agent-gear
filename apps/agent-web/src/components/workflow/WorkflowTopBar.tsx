@@ -17,10 +17,13 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { EnvCapsulePopover } from '@/components/ui/env-capsule-popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { StatusBadge } from '@/components/ui/status-badge';
-import { resolveStatus } from '@/lib/status-tokens';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { pendingApprovalSummary } from './pending-approval';
+import {
+  nodeStatusLabel,
+  nodeStatusVisual,
+  resolveLastNodeSemanticType,
+} from './WorkflowNodeTreeConstants';
 import type { WorkflowInstanceData } from '@/graphql/workflow';
 
 export interface WorkflowTopBarProps {
@@ -29,6 +32,8 @@ export interface WorkflowTopBarProps {
   onViewModeChange: (mode: 'list' | 'graph') => void;
   onOpenRename: () => void;
   onOpenInspector: () => void;
+  /** 点击待审批胶囊：优先定位首个待审批节点/会话（页面统一编排） */
+  onOpenPendingApproval?: () => void;
   onArchive: () => void;
   onOpenDelete: () => void;
 }
@@ -45,6 +50,7 @@ export default function WorkflowTopBar({
   onViewModeChange,
   onOpenRename,
   onOpenInspector,
+  onOpenPendingApproval,
   onArchive,
   onOpenDelete,
 }: WorkflowTopBarProps) {
@@ -63,13 +69,15 @@ export default function WorkflowTopBar({
     null;
 
   const pendingApproval = pendingApprovalSummary(instance);
+  const lastNodeType = resolveLastNodeSemanticType(instance);
+  const lastNodeStatus = instance.lastNodeStatus;
 
   return (
     <header
       data-testid="workflow-top-bar"
       className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-card px-3 md:px-4"
     >
-      <MobileBackButton to="/sessions" />
+      <MobileBackButton to="/workflows" />
       <h1 className="min-w-0 max-w-[40%] truncate text-base font-semibold text-foreground md:max-w-md">
         {instance.name}
       </h1>
@@ -97,24 +105,27 @@ export default function WorkflowTopBar({
       </span>
 
       {pendingApproval.count > 0 && (
-        <span
+        <button
+          type="button"
+          onClick={onOpenPendingApproval}
           data-testid="workflow-pending-approval"
           aria-label={`待人工审批 ${pendingApproval.count} 项`}
           title={`待人工审批：人类节点待办 ${pendingApproval.humanPending} 个 · 会话待处理交互 ${pendingApproval.pendingInteractions} 个`}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning-text"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning-text transition-colors hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+          disabled={!onOpenPendingApproval}
         >
           <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-warning" />
           待人工审批{pendingApproval.count > 1 ? ` ${pendingApproval.count}` : ''}
-        </span>
+        </button>
       )}
 
-      {instance.lastNodeStatus && instance.currentNodeNames.length === 0 && !isMobile && (
-        <StatusBadge
-          domain="workflowNode"
-          status={instance.lastNodeStatus}
-          label={`${instance.lastNodeName} · ${resolveStatus('workflowNode', instance.lastNodeStatus).label}`}
-          size="sm"
-        />
+      {lastNodeStatus && instance.currentNodeNames.length === 0 && !isMobile && (
+        <span
+          data-testid="workflow-last-node-status"
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${nodeStatusVisual(lastNodeStatus, lastNodeType).badge}`}
+        >
+          {instance.lastNodeName} · {nodeStatusLabel(lastNodeStatus, lastNodeType)}
+        </span>
       )}
 
       {envLabel && (

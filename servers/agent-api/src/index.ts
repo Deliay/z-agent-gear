@@ -11,6 +11,7 @@ import { logger as rootLogger } from './observability/logger.js';
 import { httpContext } from './observability/http-context.js';
 import { typeDefs } from './graphql/schemas/index.js';
 import { resolvers } from './graphql/resolvers/index.js';
+import { createWorkflowInstanceLoaders } from './graphql/loaders/workflow-instance-loaders.js';
 import { authenticateUser, resolveWorkspaceAccess } from './middleware/auth.js';
 import { compressionMiddleware } from './middleware/compression.js';
 import { getRedisClient } from './middleware/redis.js';
@@ -20,6 +21,7 @@ import { githubRouter } from './routes/github.js';
 import { internalCloudHostRouter } from './routes/internal-cloud-host.js';
 import { internalCloudStorageRouter } from './routes/internal-cloud-storage.js';
 import { internalModelConfigRouter } from './routes/internal-model-config.js';
+import { internalHarnessRegistryRouter } from './routes/internal-harness-registry.js';
 import { eventCallbackRouter } from './routes/event-callback.js';
 import { githubWebhookRouter } from './routes/github-webhook.js';
 import { authOauthRouter } from './routes/auth-oauth.js';
@@ -66,6 +68,10 @@ import * as migration035SessionQueuedPrompts from './migrations/035-session-queu
 import * as migration036SessionCheckpoints from './migrations/036-session-checkpoints.js';
 import * as migration037PersonalAccessTokens from './migrations/037-personal-access-tokens.js';
 import * as migration038SessionHandoff from './migrations/038-session-handoff.js';
+import * as migration039NotificationCollections from './migrations/039-notification-collections.js';
+import * as migration040AcpMessageUsageIndex from './migrations/040-acp-message-usage-index.js';
+import * as migration041WorkflowInstancePageIndexes from './migrations/041-workflow-instance-page-indexes.js';
+import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-cloud-host-harness-keys-backfill.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -83,6 +89,7 @@ import { mcpEndpointRevokeSubscriber } from './services/mcp-endpoint-subscriber.
 import { checkpointSubscriber } from './services/checkpoint-subscriber.js';
 import { mcpRelayConsumer } from './services/mcp-relay-consumer.js';
 import { sessionLifecycleSubscriber } from './services/session-lifecycle-subscriber.js';
+import { notificationWorker } from './services/notification/worker.js';
 import { sessionService } from './services/session.js';
 import { sessionReviewService } from './services/session-review-service.js';
 import { workflowOrchestrator } from './services/workflow/orchestrator.js';
@@ -130,17 +137,27 @@ const yoga = createYoga({
         currentUser: requestAuth.user,
         tenantId: requestAuth.user?.tenantId ?? null,
         workspaceAccess: requestAuth.workspace ?? null,
+        userAgent: request.headers.get('user-agent'),
+        loaders: requestAuth.user?.id
+          ? createWorkflowInstanceLoaders({ userId: requestAuth.user.id })
+          : undefined,
       };
     }
     // 兜底（直接调用 yoga handler 的非 Express 场景，如单测）
     const currentUser = await authenticateUser(request);
     if (!currentUser) {
       enterWithWorkspace(undefined);
-      return { currentUser: null, tenantId: null };
+      return { currentUser: null, tenantId: null, userAgent: request.headers.get('user-agent') };
     }
     const workspace = await resolveWorkspaceAccess(request, currentUser);
     enterWithWorkspace(workspace);
-    return { currentUser, tenantId: currentUser.tenantId, workspaceAccess: workspace ?? null };
+    return {
+      currentUser,
+      tenantId: currentUser.tenantId,
+      workspaceAccess: workspace ?? null,
+      userAgent: request.headers.get('user-agent'),
+      loaders: createWorkflowInstanceLoaders({ userId: currentUser.id }),
+    };
   },
   graphiql: true,
   plugins: [usePatNoStore()],
@@ -189,6 +206,7 @@ app.use('/api', authOauthRouter);
 app.use('/internal/cloud-hosts', internalCloudHostRouter);
 app.use('/internal/cloud-storages', internalCloudStorageRouter);
 app.use('/internal/model-config', internalModelConfigRouter);
+app.use('/internal/harness-registry', internalHarnessRegistryRouter);
 app.use('/internal/users', internalUsersRouter);
 app.use('/internal/tenants', internalTenantsRouter);
 
@@ -260,6 +278,10 @@ async function start() {
       migration036SessionCheckpoints,
       migration037PersonalAccessTokens,
       migration038SessionHandoff,
+      migration039NotificationCollections,
+      migration040AcpMessageUsageIndex,
+      migration041WorkflowInstancePageIndexes,
+      migration042CloudHostHarnessKeysBackfill,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -341,6 +363,12 @@ async function start() {
     // Workflow session lifecycle events (removed / prompt-completed idling)
     sessionLifecycleSubscriber.start();
     logger.info({ component: 'session-lifecycle-subscriber' }, 'session lifecycle subscriber started');
+
+    // 统一通知底座：Redis Stream 唤醒 + 30s Mongo 兜底扫描（认领租约，多副本安全）
+    void notificationWorker.start().catch((err: unknown) => {
+      logger.error({ err }, 'notification worker start failed');
+    });
+    logger.info({ component: 'notification-worker' }, 'notification worker started');
 
     // Review 自动取消（T-SR5）：会话 close/ended/removed 收敛其 PENDING Review（session_closed）
     sessionService.onSessionStatus((event) => {

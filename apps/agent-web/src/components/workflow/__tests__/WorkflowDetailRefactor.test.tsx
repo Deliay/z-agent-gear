@@ -62,6 +62,7 @@ function makeNode(overrides: Partial<WorkflowNodeData> = {}): WorkflowNodeData {
     nextRetryAt: null,
     rejectInfo: null,
     failInfo: null,
+    tokenUsage: null,
     ...overrides,
   };
 }
@@ -220,15 +221,18 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
           harness: 'OpenCode',
           model: 'claude-sonnet',
           sessionId: 'sess-1',
+          tokenUsage: null,
           reworkCount: 0,
           prLinks: [],
           hasCheckRun: false,
           resources: [],
           moreResources: 0,
-          actionable: false,
+          approvalPending: false,
+          hasPendingInteraction: false,
           selected: true,
           onOpenDetail: vi.fn(),
           onOpenResource: vi.fn(),
+          onOpenApproval: vi.fn(),
         }}
       />,
     );

@@ -270,6 +270,43 @@ describe('ControllerConfigPage', () => {
       expect(screen.getByTestId('harness-section')).toBeInTheDocument();
     });
 
+    it('T-HW-DETAIL1 自定义 Harness 云电脑展示 harnessKey 而非空', () => {
+      mockControllers([
+        makeController({
+          type: 'cloud',
+          cloudHost: makeCloudHost({
+            status: 'RUNNING',
+            harnessKeys: ['my_agent'],
+            harnessTypes: [],
+          }),
+        }),
+      ]);
+
+      render(<ControllerConfigPage {...defaultProps} />);
+
+      const harnessTerm = screen.getByText('Harness 工具', { selector: 'dt' });
+      const harnessValue = harnessTerm.parentElement?.querySelector('dd');
+      expect(harnessValue).toHaveTextContent('my_agent');
+      expect(harnessValue).not.toHaveTextContent('—');
+    });
+
+    it('T-HW-DETAIL2 内置 + 自定义混合 Harness 展示全部 key', () => {
+      mockControllers([
+        makeController({
+          type: 'cloud',
+          cloudHost: makeCloudHost({
+            status: 'RUNNING',
+            harnessKeys: ['opencode', 'my_agent'],
+            harnessTypes: ['OPENCODE'],
+          }),
+        }),
+      ]);
+
+      render(<ControllerConfigPage {...defaultProps} />);
+
+      expect(screen.getByText('OpenCode, my_agent')).toBeInTheDocument();
+    });
+
     it('T-AW9 STOPPED 云电脑展示删除入口、无停止入口', () => {
       mockControllers([
         makeController({ type: 'cloud', cloudHost: makeCloudHost({ status: 'STOPPED' }) }),

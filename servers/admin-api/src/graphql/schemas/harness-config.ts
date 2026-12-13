@@ -1,5 +1,11 @@
 export const harnessConfigTypeDefs = `#graphql
-  # Harness 类型（与 contracts/cloud-host.graphql 的 HarnessType 同枚举值）
+  # Harness 来源：BUILTIN = 内置；CUSTOM = 自定义 Harness 工作负载
+  enum HarnessConfigSource {
+    BUILTIN
+    CUSTOM
+  }
+
+  # 历史大写枚举（deprecated；无 Query/Mutation 再使用，供旧客户端 codegen 过渡）
   enum HarnessType {
     OPENCODE
     KIMI_CODE
@@ -7,21 +13,23 @@ export const harnessConfigTypeDefs = `#graphql
   }
 
   # Harness 平台配置（harnessconfigs 集合，admin-api 唯一写方，agent-api 只读镜像）
-  # - 三种 Harness 固定存在；未配置行以默认 /compact 归一返回
-  # - compactCommand：trim 后 1~64 字符且以 / 开头，非法返回 invalid compact command
+  # - 列表 = 内置 + 全部 Harness 类型工作负载（管理端不做租户过滤）
+  # - 主键口径 harnessKey（小写 slug）；未配置行以默认 /compact 归一返回
   type HarnessConfig {
-    harnessType: HarnessType!
+    harnessKey: String!
+    displayName: String!
+    source: HarnessConfigSource!
     compactCommand: String!
     updatedAt: String!
   }
 
   extend type Query {
-    # 全量 Harness 配置（未配置的 Harness 以默认 /compact 归一返回）
+    # 全量 Harness 配置（内置 + 自定义；未配置的以默认 /compact 归一返回）
     adminHarnessConfigs: [HarnessConfig!]!
   }
 
   extend type Mutation {
-    # 按 harnessType upsert；compactCommand 校验失败返回 invalid compact command
-    upsertHarnessConfig(harnessType: HarnessType!, compactCommand: String!): HarnessConfig!
+    # 按 harnessKey upsert；key 非法/不存在返回 invalid harness key
+    upsertHarnessConfig(harnessKey: String!, compactCommand: String!): HarnessConfig!
   }
 `;

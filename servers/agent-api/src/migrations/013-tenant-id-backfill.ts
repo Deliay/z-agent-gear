@@ -71,6 +71,11 @@ export const TENANT_ID_COLLECTIONS: readonly TenantIdCollection[] = [
   { collection: 'workgroupmembers', model: 'WorkgroupMember' },
   { collection: 'workgroupmessages', model: 'WorkgroupMessage' },
   { collection: 'workgroupmessagereads', model: 'WorkgroupMessageRead' },
+  // D0-渠道集成（#723）：四集合注册；存量回填为 no-op（新集合创建即写 tenantId）
+  { collection: 'notificationoutbox', model: 'NotificationOutbox' },
+  { collection: 'notificationpreferences', model: 'NotificationPreferences' },
+  { collection: 'pushsubscriptions', model: 'PushSubscription' },
+  { collection: 'webhookendpoints', model: 'WebhookEndpoint' },
   // 个人访问令牌（PAT，#728）：集合矩阵注册；迁移 013 的存量回填对新集合为 no-op
   // （创建路径由 applyTenantScope 直接写入 tenantId）
   { collection: 'personalaccesstokens', model: 'PersonalAccessToken' },

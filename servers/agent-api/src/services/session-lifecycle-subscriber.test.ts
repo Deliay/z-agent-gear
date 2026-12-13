@@ -28,6 +28,12 @@ vi.mock('./session-queue-steering.js', () => ({
   },
 }));
 
+vi.mock('./notification/status-notifier.js', () => ({
+  notificationStatusNotifier: {
+    handleSessionStatus: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
 import { SessionLifecycleSubscriber } from './session-lifecycle-subscriber.js';
 import { sessionService } from './session.js';
 import { getRedisClient } from '../middleware/redis.js';
@@ -262,5 +268,24 @@ describe('SessionLifecycleSubscriber 待发队列接线（T-PQD8 / D14）', () =
     await new Promise((r) => setImmediate(r));
     expect(sessionQueueDispatcher.reset).toHaveBeenCalledWith('sess-1');
     expect(sessionQueueSteeringService.reset).toHaveBeenCalledWith('sess-1');
+  });
+
+  it('T-NTS3b: session:status 的 statusSeq 透传给 notifier 与监听者', async () => {
+    const { notificationStatusNotifier } = await import('./notification/status-notifier.js');
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    const subscriber = new SessionLifecycleSubscriber();
+    subscriber.start();
+
+    mockRedis._emitMessage(
+      'session:status',
+      JSON.stringify({ sessionId: 'sess-1', status: 'disconnected', statusSeq: 9 }),
+    );
+    await vi.waitFor(() => {
+      expect(notificationStatusNotifier.handleSessionStatus).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'sess-1', status: 'disconnected', statusSeq: 9 }),
+      );
+    });
+    await subscriber.stop();
   });
 });

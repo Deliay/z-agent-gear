@@ -106,13 +106,10 @@ export function armSessionIdleWaiter(
   timeoutMs: number,
   options: { heartbeatMs?: number } = {},
 ): { promise: Promise<boolean>; cancel: () => void } {
-  // 同会话重复布防：先取消旧 waiter（避免遗留定时器与双 settle）
+  // 同会话重复布防：先 settle 旧 waiter（false），避免旧协程永久挂起并泄漏互斥锁
   const existing = waiters.get(sessionId);
   if (existing && !existing.settled) {
-    existing.settled = true;
-    if (existing.timeoutTimer) clearTimeout(existing.timeoutTimer);
-    if (existing.heartbeatTimer) clearInterval(existing.heartbeatTimer);
-    waiters.delete(sessionId);
+    settle(existing, false);
   }
 
   let resolveFn!: (value: boolean) => void;

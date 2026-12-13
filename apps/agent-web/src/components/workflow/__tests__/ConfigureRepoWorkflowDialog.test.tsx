@@ -13,8 +13,22 @@ vi.mock('@apollo/client/react', () => ({
 }));
 
 vi.mock('../WorkflowGraphEditor', () => ({
-  default: ({ nodes }: { nodes: unknown[] }) => (
-    <div data-testid="stub-graph-editor">{nodes.length} nodes</div>
+  default: ({
+    nodes,
+    showAgentConfig,
+    resetKey,
+  }: {
+    nodes: unknown[]
+    showAgentConfig?: boolean
+    resetKey?: string
+  }) => (
+    <div
+      data-testid="stub-graph-editor"
+      data-show-agent-config={showAgentConfig ? 'true' : 'false'}
+      data-reset-key={resetKey}
+    >
+      {nodes.length} nodes
+    </div>
   ),
 }));
 
@@ -102,6 +116,94 @@ describe('ConfigureRepoWorkflowDialog（T-RW-WEB7）', () => {
       );
     });
     expect(onConfigured).toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+describe('ConfigureRepoWorkflowDialog 编辑器透传（T-WFN 批量工具条复用）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.useQuery.mockReturnValue({
+      data: { acpCapabilities: [{ type: 'opencode', available: true }] },
+      loading: false,
+    });
+    h.useMutation.mockReturnValue([h.configure]);
+  });
+
+  it('透传 showAgentConfig 与 resetKey（仓库文件名），批量工具条由编辑器统一挂载', () => {
+    const { rerender } = render(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        workspaceId="ws-1"
+        controllerId="ctrl-1"
+        template={humanOnlyTemplate}
+      />,
+    );
+
+    const editor = screen.getByTestId('stub-graph-editor');
+    expect(editor).toHaveAttribute('data-show-agent-config', 'true');
+    expect(editor).toHaveAttribute('data-reset-key', 'dev.json');
+
+    rerender(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        workspaceId="ws-1"
+        controllerId="ctrl-1"
+        template={{ ...humanOnlyTemplate, fileName: 'ops.json' }}
+      />,
+    );
+    expect(screen.getByTestId('stub-graph-editor')).toHaveAttribute('data-reset-key', 'ops.json');
+  });
+});
+
+describe('ConfigureRepoWorkflowDialog 布局与脏检查（T-WFUX12）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    h.useQuery.mockReturnValue({
+      data: { acpCapabilities: [{ type: 'opencode', available: true }] },
+      loading: true,
+    });
+    h.useMutation.mockReturnValue([h.configure]);
+  });
+
+  it('固定头尾 + 主体滚动，能力查询加载期交由编辑器展示加载态', () => {
+    render(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={vi.fn()}
+        workspaceId="ws-1"
+        controllerId="ctrl-1"
+        template={humanOnlyTemplate}
+      />,
+    );
+    const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement;
+    expect(content.className).toContain('flex');
+    expect(content.className).toContain('max-h-[85vh]');
+    expect(content.className).toContain('flex-col');
+    expect(content.className).toContain('overflow-hidden');
+    expect(content.querySelector('.overflow-y-auto')).toBeTruthy();
+  });
+
+  it('有未保存改动时关闭弹出确认', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfigureRepoWorkflowDialog
+        open
+        onOpenChange={onOpenChange}
+        workspaceId="ws-1"
+        controllerId="ctrl-1"
+        template={humanOnlyTemplate}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('工作流名称'), { target: { value: '新名称' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '放弃并关闭' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

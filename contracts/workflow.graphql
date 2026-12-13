@@ -265,6 +265,10 @@ type WorkflowNode {
   nextRetryAt: String
   rejectInfo: WorkflowNodeRejectInfo
   failInfo: WorkflowNodeFailInfo
+  # 节点主会话（subagentId=null）最近一次 usage_update.used；
+  # 仅 AI 节点、状态为 DONE 且存在 sessionId 时有值；其余为 null。
+  # 只读派生字段，不落库，不参与节点状态机，不可写入。
+  tokenUsage: Int
 }
 
 type BlackboardEntry {
@@ -338,6 +342,16 @@ type WorkflowInstance {
   controller: Controller
   createdAt: String!
   updatedAt: String!
+}
+
+# 工作流实例分页连接（根查询 workflowInstances 专用；homeOverview 仍返回轻量数组）
+type WorkflowInstanceConnection {
+  # 当前页实例，按 createdAt DESC, _id DESC 稳定排序；items.length <= first
+  items: [WorkflowInstance!]!
+  # 下一页游标；null = 没有更多（末页）
+  nextCursor: String
+  # 是否还有下一页
+  hasNextPage: Boolean!
 }
 
 # ---------- Input ----------
@@ -437,6 +451,11 @@ input NodeHarnessMappingInput {
   nodeId: ID!
   # 该节点接续后使用的 Harness（必须在目标控制器可用能力内）
   acpServerType: String!
+  # 接续后 Mode：字段缺省 = 同一 Harness 保留原值，切换 Harness 时归一为 null；
+  # null / 空字符串 = 清空；非空字符串 = trim 后覆盖（长度上限 128）
+  modeId: String
+  # 接续后 Model，三态语义同 modeId
+  modelId: String
 }
 
 input ContinueWorkflowInstanceInput {
@@ -448,7 +467,7 @@ input ContinueWorkflowInstanceInput {
   # 是否在新工作区创建全新工作流 Worktree（默认 true；工作区非 Git 仓库时拒绝）
   createWorkflowWorktree: Boolean
   # 逐节点 Harness 映射：必须恰好覆盖全部未完成 AI 节点（不多不少）；
-  # 每个 acpServerType 逐一校验在目标控制器可用能力内
+  # 每个 acpServerType 逐一校验在目标控制器可用能力内；映射可携带 Mode/Model（可选）
   harnessMappings: [NodeHarnessMappingInput!]!
 }
 
@@ -488,7 +507,16 @@ type Query {
   # workspaceId / controllerId 均可选：都不传 = 当前用户全部实例；二者同传取交集
   # workspaceId 为项目工作区（ControllerWorkspace）语义；租户工作区取当前请求上下文
   # archived 缺省/false 返回活跃实例（未归档）；true 返回已归档实例
-  workflowInstances(workspaceId: ID, controllerId: ID, archived: Boolean): [WorkflowInstance!]!
+  # first：页大小，缺省 20，允许 1~100；越界返回 BAD_USER_INPUT('first must be between 1 and 100')
+  # after：不透明游标（Base64URL，仅含 createdAt/_id，不携带身份信息）；非法/空串返回 BAD_USER_INPUT('invalid cursor')
+  # 排序：createdAt DESC, _id DESC；列表默认不读取/不传输黑板、黑板垃圾桶、追加提示词与节点提示词正文
+  workflowInstances(
+    workspaceId: ID
+    controllerId: ID
+    archived: Boolean
+    first: Int = 20
+    after: String
+  ): WorkflowInstanceConnection!
   workflowInstance(id: ID!): WorkflowInstance
 }
 

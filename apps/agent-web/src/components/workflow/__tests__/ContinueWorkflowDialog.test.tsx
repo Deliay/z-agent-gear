@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ContinueWorkflowDialog from '../ContinueWorkflowDialog'
 import type { WorkflowInstanceData } from '@/graphql/workflow'
+import { harnessLabel } from '@/lib/harness-labels'
 
 const mockUseQuery = vi.fn()
 const mockContinueWorkflowInstance = vi.fn()
@@ -74,6 +75,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
       {
         id: 'n-ai-2',
@@ -99,6 +101,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
       {
         id: 'n-ai-done',
@@ -124,6 +127,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
       {
         id: 'n-human',
@@ -149,6 +153,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
         nextRetryAt: null,
         rejectInfo: null,
         failInfo: null,
+        tokenUsage: null,
       },
     ],
     blackboard: [],
@@ -166,6 +171,7 @@ interface QueryFixtures {
   workspaces?: Array<Record<string, unknown>>
   capabilities?: Array<{ type: string; available: boolean }>
   git?: { isGitRepo: boolean }
+  gitLoading?: boolean
   refetchWorkspaces?: () => Promise<unknown>
 }
 
@@ -187,6 +193,7 @@ function mockQueries(fixtures: QueryFixtures = {}) {
       { type: 'cursor', available: false },
     ],
     git = { isGitRepo: true },
+    gitLoading = false,
     refetchWorkspaces = vi.fn().mockResolvedValue(undefined),
   } = fixtures
 
@@ -196,7 +203,7 @@ function mockQueries(fixtures: QueryFixtures = {}) {
     if (name === 'GetControllers') return { data: { controllers } }
     if (name === 'GetWorkspaces') return { data: { workspaces }, refetch: refetchWorkspaces }
     if (name === 'GetAcpCapabilities') return { data: { acpCapabilities: capabilities } }
-    if (name === 'DetectGitRepo') return { data: { detectGitRepo: git } }
+    if (name === 'DetectGitRepo') return { data: { detectGitRepo: git }, loading: gitLoading }
     return { data: undefined }
   })
   return { refetchWorkspaces }
@@ -228,13 +235,13 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
       expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'),
     )
     await selectWorkspaceOption('目标工作区')
-    expect(screen.getByRole('checkbox', { name: '创建新 Worktree' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: '创建新 Worktree' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByTestId('harness-mapping-n-ai-1')).toBeInTheDocument()
     expect(screen.getByTestId('harness-mapping-n-ai-2')).toBeInTheDocument()
     expect(screen.queryByTestId('harness-mapping-n-ai-done')).not.toBeInTheDocument()
     expect(screen.queryByTestId('harness-mapping-n-human')).not.toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('opencode')
-    expect(screen.getByRole('combobox', { name: '实现 Harness' })).toHaveTextContent('kimi_code')
+    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('OpenCode')
+    expect(screen.getByRole('combobox', { name: '实现 Harness' })).toHaveTextContent('Kimi Code')
   })
 
   it('T-WEB2b 原 Harness 不在能力清单：留空并提示改选', async () => {
@@ -281,9 +288,9 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
     await selectWorkspaceOption('目标工作区')
 
-    const checkbox = screen.getByRole('checkbox', { name: '创建新 Worktree' })
-    expect(checkbox).toBeDisabled()
-    expect(checkbox).not.toBeChecked()
+    const checkbox = screen.getByRole('switch', { name: '创建新 Worktree' })
+    expect(checkbox).toHaveAttribute('aria-disabled', 'true')
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText('目标路径不是 Git 仓库，将不创建 Worktree 继续接续')).toBeInTheDocument()
     const confirm = screen.getByRole('button', { name: '确认接续' })
     expect(confirm).not.toBeDisabled()
@@ -329,6 +336,187 @@ describe('ContinueWorkflowDialog（T-WEB2/3/4）', () => {
     fireEvent.click(option)
 
     expect(screen.getByRole('combobox', { name: '工作路径' })).toHaveTextContent('选择工作路径')
-    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('opencode')
+    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('OpenCode')
+  })
+})
+
+describe('ContinueWorkflowDialog 弹窗布局契约（T-WFUX12）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('固定头尾 + 主体滚动；下拉补齐 SelectIcon；加载期不闪现「不是 Git 仓库」', async () => {
+    mockQueries({ gitLoading: true })
+    renderDialog()
+
+    const content = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(content.className).toContain('flex')
+    expect(content.className).toContain('max-h-[85vh]')
+    expect(content.className).toContain('flex-col')
+    expect(content.className).toContain('overflow-hidden')
+    expect(content.querySelector('.overflow-y-auto')).toBeTruthy()
+    expect(
+      screen.getByRole('combobox', { name: '新控制器' }).querySelector('[data-slot="select-icon"]'),
+    ).toBeTruthy()
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
+    await selectWorkspaceOption('目标工作区')
+    expect(screen.queryByText('目标路径不是 Git 仓库，将不创建 Worktree 继续接续')).not.toBeInTheDocument()
+  })
+
+  it('有未保存改动时关闭弹出确认；无改动直接关闭', async () => {
+    const onOpenChange = vi.fn()
+    mockQueries()
+    render(<ContinueWorkflowDialog open onOpenChange={onOpenChange} instance={makeInstance()} />)
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '新控制器' })).toHaveTextContent('新主机A'))
+    await selectWorkspaceOption('目标工作区')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByText('放弃未保存的改动？')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '放弃并关闭' }))
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})
+
+describe('ContinueWorkflowDialog 三元组映射（T-WFCO1~6）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockContinueWorkflowInstance.mockResolvedValue({ data: { continueWorkflowInstance: { id: 'inst-1', unavailableReason: null } } })
+    mockCreateWorkspace.mockResolvedValue({ data: { createWorkspace: { id: 'ws-new' } } })
+  })
+
+  function instanceWithModes(overrides: Partial<WorkflowInstanceData> = {}) {
+    const base = makeInstance()
+    return makeInstance({
+      nodes: base.nodes.map((node) => {
+        if (node.id === 'n-ai-1') {
+          return {
+            ...node,
+            agentConfig: { acpServerType: 'opencode', modeId: 'code', modelId: 'gpt-5', initNewWorktree: false },
+          }
+        }
+        if (node.id === 'n-ai-2') {
+          return {
+            ...node,
+            agentConfig: { acpServerType: 'cursor', modeId: 'legacy', modelId: 'legacy-model', initNewWorktree: false },
+          }
+        }
+        return node
+      }),
+      ...overrides,
+    })
+  }
+
+  async function selectRowHarness(nodeName: string, value: string) {
+    fireEvent.click(screen.getByRole('combobox', { name: `${nodeName} Harness` }))
+    const option = await screen.findByRole('option', { name: harnessLabel(value) })
+    fireEvent.pointerDown(option, { pointerType: 'mouse' })
+    fireEvent.click(option)
+  }
+
+  async function selectBatchHarness(value: string) {
+    fireEvent.click(screen.getByRole('combobox', { name: '批量 Harness 工具' }))
+    const option = await screen.findByRole('option', { name: value })
+    fireEvent.pointerDown(option, { pointerType: 'mouse' })
+    fireEvent.click(option)
+  }
+
+  it('T-WFCO1 默认沿用可用原 Harness + 原 Mode/Model；不可用整体清空', async () => {
+    mockQueries({ capabilities: [{ type: 'opencode', available: true }, { type: 'kimi_code', available: true }] })
+    renderDialog(instanceWithModes())
+
+    expect(screen.getByLabelText('方案 Mode')).toHaveValue('code')
+    expect(screen.getByLabelText('方案 模型')).toHaveValue('gpt-5')
+    // n-ai-2 原 Harness cursor 不在能力清单 → 整体清空待改选
+    expect(screen.getByLabelText('实现 Mode')).toHaveValue('')
+    expect(screen.getByLabelText('实现 模型')).toHaveValue('')
+  })
+
+  it('T-WFCO2 切换 Harness 原子清空该行 Mode/Model', async () => {
+    mockQueries({ capabilities: [{ type: 'opencode', available: true }, { type: 'kimi_code', available: true }] })
+    renderDialog(instanceWithModes())
+
+    expect(screen.getByLabelText('方案 Mode')).toHaveValue('code')
+    await selectRowHarness('方案', 'kimi_code')
+    await waitFor(() => expect(screen.getByLabelText('方案 Mode')).toHaveValue(''))
+    expect(screen.getByLabelText('方案 模型')).toHaveValue('')
+  })
+
+  it('T-WFCO3 批量应用全部未完成 AI 节点，并随确认提交', async () => {
+    mockQueries({ capabilities: [{ type: 'opencode', available: true }, { type: 'kimi_code', available: true }] })
+    renderDialog(instanceWithModes())
+    await selectWorkspaceOption('目标工作区')
+
+    await selectBatchHarness('kimi_code')
+    fireEvent.click(screen.getByRole('button', { name: '应用到全部 AI 节点' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '确认接续' }))
+    await waitFor(() => expect(mockContinueWorkflowInstance).toHaveBeenCalledTimes(1))
+    const mappings = mockContinueWorkflowInstance.mock.calls[0][0].variables.input.harnessMappings
+    expect(mappings).toEqual([
+      { nodeId: 'n-ai-1', acpServerType: 'kimi_code', modeId: null, modelId: null },
+      { nodeId: 'n-ai-2', acpServerType: 'kimi_code', modeId: null, modelId: null },
+    ])
+  })
+
+  it('T-WFCO4 onlyUnconfigured 只补空，不覆盖已有映射', async () => {
+    mockQueries({ capabilities: [{ type: 'opencode', available: true }, { type: 'kimi_code', available: true }] })
+    renderDialog(instanceWithModes())
+    await selectWorkspaceOption('目标工作区')
+
+    fireEvent.click(screen.getByRole('switch', { name: '仅填充未配置的 AI 节点' }))
+    await selectBatchHarness('opencode')
+    fireEvent.click(screen.getByRole('button', { name: '应用到未配置的 AI 节点' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '确认接续' }))
+    await waitFor(() => expect(mockContinueWorkflowInstance).toHaveBeenCalledTimes(1))
+    const mappings = mockContinueWorkflowInstance.mock.calls[0][0].variables.input.harnessMappings
+    // 方案已有 opencode + mode/model 保留；实现原 Harness 不可用被补齐
+    expect(mappings[0]).toEqual({
+      nodeId: 'n-ai-1',
+      acpServerType: 'opencode',
+      modeId: 'code',
+      modelId: 'gpt-5',
+    })
+    expect(mappings[1]).toEqual({
+      nodeId: 'n-ai-2',
+      acpServerType: 'opencode',
+      modeId: null,
+      modelId: null,
+    })
+  })
+
+  it('T-WFCO5 提交显式携带 modeId/modelId（空值为 null，清空用 null）', async () => {
+    mockQueries()
+    renderDialog(makeInstance())
+    await selectWorkspaceOption('目标工作区')
+
+    fireEvent.click(screen.getByRole('button', { name: '确认接续' }))
+    await waitFor(() => expect(mockContinueWorkflowInstance).toHaveBeenCalledTimes(1))
+    const mappings = mockContinueWorkflowInstance.mock.calls[0][0].variables.input.harnessMappings
+    expect(mappings).toEqual([
+      { nodeId: 'n-ai-1', acpServerType: 'opencode', modeId: null, modelId: null },
+      { nodeId: 'n-ai-2', acpServerType: 'kimi_code', modeId: null, modelId: null },
+    ])
+  })
+
+  it('T-WFCO6 切换控制器清空 mappings 并按新控制器能力重新初始化', async () => {
+    mockQueries()
+    renderDialog(instanceWithModes())
+
+    expect(screen.getByLabelText('方案 Mode')).toHaveValue('code')
+    await selectRowHarness('方案', 'kimi_code')
+    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('Kimi Code')
+
+    fireEvent.click(screen.getByRole('combobox', { name: '新控制器' }))
+    const option = await screen.findByRole('option', { name: '新主机C' })
+    fireEvent.pointerDown(option, { pointerType: 'mouse' })
+    fireEvent.click(option)
+
+    // 映射覆盖清空，回到原 Harness 默认值
+    expect(screen.getByRole('combobox', { name: '方案 Harness' })).toHaveTextContent('OpenCode')
+    expect(screen.getByLabelText('方案 Mode')).toHaveValue('code')
   })
 })

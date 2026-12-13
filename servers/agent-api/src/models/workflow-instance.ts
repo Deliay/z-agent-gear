@@ -173,12 +173,48 @@ const workflowInstanceSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-workflowInstanceSchema.index({ userId: 1, workspaceId: 1, createdAt: -1 });
+// 列表游标分页（createdAt DESC, _id DESC）：索引必须包含 _id 尾部键，避免内存 SORT（迁移 041）
+// 无上下文请求由 tenant-scope 注入 tenantId=userId，故 userId 口径索引同时包含 tenantId 等值前缀
+workflowInstanceSchema.index(
+  { tenantId: 1, userId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_user_active_created_id' },
+);
+workflowInstanceSchema.index(
+  { tenantId: 1, userId: 1, workspaceId: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_user_workspace_created_id' },
+);
+workflowInstanceSchema.index(
+  { tenantId: 1, userId: 1, controllerId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_user_controller_active_created_id' },
+);
+workflowInstanceSchema.index(
+  { tenantId: 1, userId: 1, createdAt: -1, _id: -1 },
+  {
+    name: 'workflow_instance_user_archived_created_id',
+    partialFilterExpression: { archivedAt: { $type: 'date' } },
+  },
+);
+// 真实用户请求经 workspace-scope 注入 resourceWorkspaceId（actorFilter 为空）
+workflowInstanceSchema.index(
+  { resourceWorkspaceId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_resource_active_created_id' },
+);
+workflowInstanceSchema.index(
+  { resourceWorkspaceId: 1, workspaceId: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_resource_workspace_created_id' },
+);
+workflowInstanceSchema.index(
+  { resourceWorkspaceId: 1, controllerId: 1, archivedAt: 1, createdAt: -1, _id: -1 },
+  { name: 'workflow_instance_resource_controller_active_created_id' },
+);
+workflowInstanceSchema.index(
+  { resourceWorkspaceId: 1, createdAt: -1, _id: -1 },
+  {
+    name: 'workflow_instance_resource_archived_created_id',
+    partialFilterExpression: { archivedAt: { $type: 'date' } },
+  },
+);
 workflowInstanceSchema.index({ configuredWorkflowId: 1 });
-// 跨工作区全量列表（活跃/归档分开查）
-workflowInstanceSchema.index({ userId: 1, archivedAt: 1, createdAt: -1 });
-// 按控制器过滤（controllerId 当前未单独建索引）
-workflowInstanceSchema.index({ userId: 1, controllerId: 1, archivedAt: 1, createdAt: -1 });
 // 中断自动重试调度扫描（30s 周期）：只索引存在排期的节点（部分索引，生产 autoIndex=false 由迁移 021 兜底）
 workflowInstanceSchema.index(
   { 'nodes.nextRetryAt': 1 },

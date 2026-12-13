@@ -76,8 +76,25 @@ export function sessionBehaviorInput(node: SessionBehaviorForm): SessionBehavior
   }
 }
 
+/**
+ * 客户端节点稳定标识：React key / dnd id / 折叠键统一使用，不提交服务端。
+ * 优先生成 UUID；运行环境缺失 `crypto.randomUUID` 时回退到模块级单调计数器。
+ */
+let nodeUidCounter = 0
+
+export function createNodeUid(): string {
+  const cryptoApi = globalThis.crypto
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID()
+  }
+  nodeUidCounter += 1
+  return `uid-${nodeUidCounter}`
+}
+
 /** 模板编辑器中的可编辑节点（prompts/artifactTitles 以「每行一条」文本编辑） */
 export interface EditableNode extends SessionBehaviorForm {
+  /** 客户端稳定标识（不提交服务端） */
+  _uid: string
   nodeKey: string
   type: WorkflowNodeType
   name: string
@@ -97,6 +114,7 @@ export interface EditableNode extends SessionBehaviorForm {
 
 export function createEmptyNode(type: WorkflowNodeType = 'HUMAN'): EditableNode {
   return {
+    _uid: createNodeUid(),
     nodeKey: '',
     type,
     name: '',
@@ -115,6 +133,170 @@ export function createEmptyNode(type: WorkflowNodeType = 'HUMAN'): EditableNode 
 
 export function emptyAgentConfig(): AgentConfigForm {
   return { acpServerType: '', modeId: '', modelId: '', initNewWorktree: false }
+}
+
+/** 批量应用 Agent 配置的选择（Mode/Model 可选，空串=留空） */
+export interface AgentConfigSelection {
+  acpServerType: string
+  modeId: string
+  modelId: string
+}
+
+export interface ApplyAgentConfigBatchOptions {
+  /** 仅填充未配置的 AI 节点（已有 Harness 的节点不覆盖） */
+  onlyUnconfigured?: boolean
+}
+
+export interface ApplyAgentConfigBatchResult {
+  nodes: EditableNode[]
+  affectedCount: number
+}
+
+/**
+ * 一键批量应用 Harness / Mode / Model：
+ * - 只作用于 AI 节点，人类/旗帜节点与其它字段原样保留；
+ * - 保留节点既有 `initNewWorktree`；
+ * - `onlyUnconfigured` 时仅补 `agentConfig` 为空或无 Harness 的节点；
+ * - 不可变：返回新数组/新对象，`affectedCount` 为实际修改数量。
+ */
+export function applyAgentConfigBatch(
+  nodes: EditableNode[],
+  selection: AgentConfigSelection,
+  options: ApplyAgentConfigBatchOptions = {},
+): ApplyAgentConfigBatchResult {
+  if (!selection.acpServerType) {
+    return { nodes, affectedCount: 0 }
+  }
+  const onlyUnconfigured = options.onlyUnconfigured === true
+  let affectedCount = 0
+  const next = nodes.map((node) => {
+    if (node.type !== 'AI') return node
+    if (onlyUnconfigured && node.agentConfig?.acpServerType) return node
+    affectedCount += 1
+    return {
+      ...node,
+      agentConfig: {
+        acpServerType: selection.acpServerType,
+        modeId: selection.modeId ?? '',
+        modelId: selection.modelId ?? '',
+        initNewWorktree: node.agentConfig?.initNewWorktree ?? false,
+      },
+    }
+  })
+  return affectedCount > 0 ? { nodes: next, affectedCount } : { nodes, affectedCount: 0 }
+}
+
+/** 节点展示名（名称优先，回退节点标识） */
+function displayNameOf(node: EditableNode): string {
+  return node.name.trim() || node.nodeKey.trim() || '未命名节点'
+}
+
+/** 折叠标题里的 Harness · Mode · Model 摘要（无配置返回「未配置」） */
+export function agentConfigSummary(node: EditableNode): string {
+  if (node.type !== 'AI') return ''
+  const config = node.agentConfig
+  if (!config?.acpServerType) return '未配置'
+  const parts = [config.acpServerType, config.modeId, config.modelId].filter(Boolean)
+  return parts.join(' · ')
+}
+
+export interface NodeSummaryHarnessGroup {
+  acpServerType: string
+  modeId: string | null
+  modelId: string | null
+  count: number
+}
+
+export interface NodeSummary {
+  total: number
+  byType: Record<WorkflowNodeType, number>
+  harnessGroups: NodeSummaryHarnessGroup[]
+  missingHarness: string[]
+  unavailableHarness: string[]
+  /** 需要 Worktree 隔离的 AI 节点（口径与服务端 requiresWorktree && initNewWorktree 对齐） */
+  worktreeRequired: string[]
+  blockedReason: string | null
+}
+
+export interface SummarizeNodesOptions {
+  /** 实例名称（传入时参与阻断判断） */
+  name?: string
+  /** 是否已选择工作区（传入时参与阻断判断） */
+  hasWorkspace?: boolean
+  /**
+   * 目标控制器可用 Harness 清单。
+   * 为空且 `capabilitiesLoaded` 为 true 时表示控制器确实没有可用 Harness；
+   * 缺省/空且未加载完成时不做可用性判定，避免能力查询未返回时误报。
+   */
+  availableServerTypes?: string[]
+  /** 能力清单是否已返回（区分「加载中」与「确实为空」） */
+  capabilitiesLoaded?: boolean
+  /** 目标工作区是否 Git 仓库（传入时参与 Worktree 阻断判断） */
+  isGitRepo?: boolean
+}
+
+/**
+ * 实例化前紧凑摘要（纯函数，无 React 依赖）。
+ * 阻断原因优先级：名称 → 工作区 → 缺 Harness → Harness 不可用 → 非 Git 需 Worktree。
+ */
+export function summarizeNodes(
+  nodes: EditableNode[],
+  options: SummarizeNodesOptions = {},
+): NodeSummary {
+  const byType: Record<WorkflowNodeType, number> = { HUMAN: 0, AI: 0, FLAG: 0 }
+  const harnessGroups = new Map<string, NodeSummaryHarnessGroup>()
+  const missingHarness: string[] = []
+  const unavailableHarness: string[] = []
+  const worktreeRequired: string[] = []
+
+  const available = options.availableServerTypes ?? []
+  for (const node of nodes) {
+    byType[node.type] += 1
+    if (node.type !== 'AI') continue
+    const config = node.agentConfig
+    const serverType = config?.acpServerType?.trim() ?? ''
+    if (!serverType) {
+      missingHarness.push(displayNameOf(node))
+    } else {
+      if (available.length > 0 && !available.includes(serverType)) {
+        unavailableHarness.push(displayNameOf(node))
+      }
+      const modeId = config?.modeId?.trim() || null
+      const modelId = config?.modelId?.trim() || null
+      const key = `${serverType}|${modeId ?? ''}|${modelId ?? ''}`
+      const group = harnessGroups.get(key)
+      if (group) group.count += 1
+      else harnessGroups.set(key, { acpServerType: serverType, modeId, modelId, count: 1 })
+    }
+    if (node.requiresWorktree && config?.initNewWorktree) {
+      worktreeRequired.push(displayNameOf(node))
+    }
+  }
+
+  let blockedReason: string | null = null
+  if (options.name !== undefined && !options.name.trim()) {
+    blockedReason = '实例名称不能为空'
+  } else if (options.hasWorkspace === false) {
+    blockedReason = '请选择一个工作区'
+  } else if (missingHarness.length > 0) {
+    blockedReason = `以下 AI 节点缺少 Harness：${missingHarness.join('、')}`
+  } else if (options.capabilitiesLoaded === true && available.length === 0) {
+    blockedReason = '当前控制器暂无可用 Harness'
+  } else if (unavailableHarness.length > 0) {
+    blockedReason = `以下 AI 节点的 Harness 在当前控制器不可用：${unavailableHarness.join('、')}`
+  } else if (options.isGitRepo === false && worktreeRequired.length > 0) {
+    blockedReason = '当前工作区不支持 Git，无法实例化需要 Worktree 的工作流'
+  }
+
+  return {
+    total: nodes.length,
+    byType,
+    harnessGroups: [...harnessGroups.values()],
+    missingHarness,
+    unavailableHarness,
+    worktreeRequired,
+    blockedReason,
+  }
 }
 
 function splitLines(text: string): string[] {
@@ -145,6 +327,7 @@ export function templateNodeToEditable(
   },
 ): EditableNode {
   return {
+    _uid: createNodeUid(),
     nodeKey: node.nodeKey,
     type: node.type,
     name: node.name,
@@ -226,32 +409,46 @@ export function toConfiguredNodeInput(node: EditableNode): ConfiguredWorkflowNod
   }
 }
 
+/** 校验问题（可携带节点定位信息，供弹窗展开并滚动到首个错误节点） */
+export interface TemplateValidationIssue {
+  message: string
+  /** 出错节点在 nodes 数组中的下标（图级错误可能缺省） */
+  nodeIndex?: number
+}
+
 /** 会话行为合法性校验：compact 仅在对应会话行为为「原始会话」时合法（仅 AI 节点） */
-function validateSessionBehavior(node: EditableNode, label: string, errors: string[]) {
+function validateSessionBehavior(
+  node: EditableNode,
+  label: string,
+  issues: TemplateValidationIssue[],
+  nodeIndex: number,
+) {
   if (node.type !== 'AI') return
   const name = node.name.trim() || node.nodeKey.trim()
   if (node.reworkCompactOriginalContext && node.reworkSessionBehavior !== 'ORIGINAL_SESSION') {
-    errors.push(
-      `${label}「${name}」：「返工时」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
-    )
+    issues.push({
+      message: `${label}「${name}」：「返工时」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
+      nodeIndex,
+    })
   }
   if (node.resumeCompactOriginalContext && node.resumeSessionBehavior !== 'ORIGINAL_SESSION') {
-    errors.push(
-      `${label}「${name}」：「打回后」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
-    )
+    issues.push({
+      message: `${label}「${name}」：「打回后」为「新会话」时不可开启「压缩原始上下文」（仅原始会话可压缩）`,
+      nodeIndex,
+    })
   }
 }
 
 /**
  * 前端基础校验（后端仍会做完整图校验：DAG、唯一首节点等）。
- * 返回错误文案列表，空数组表示通过。
+ * 返回带节点定位信息的问题列表，空数组表示通过。
  */
-export function validateTemplateNodes(nodes: EditableNode[]): string[] {
-  const errors: string[] = []
+export function validateTemplateNodesDetailed(nodes: EditableNode[]): TemplateValidationIssue[] {
+  const issues: TemplateValidationIssue[] = []
 
   if (nodes.length === 0) {
-    errors.push('至少需要一个节点')
-    return errors
+    issues.push({ message: '至少需要一个节点' })
+    return issues
   }
 
   const keys = nodes.map((n) => n.nodeKey.trim())
@@ -260,50 +457,71 @@ export function validateTemplateNodes(nodes: EditableNode[]): string[] {
   nodes.forEach((node, index) => {
     const label = `节点 ${index + 1}`
     if (!node.nodeKey.trim()) {
-      errors.push(`${label}：节点标识（nodeKey）不能为空`)
+      issues.push({ message: `${label}：节点标识（nodeKey）不能为空`, nodeIndex: index })
     }
     if (!node.name.trim()) {
-      errors.push(`${label}：节点名称不能为空`)
+      issues.push({ message: `${label}：节点名称不能为空`, nodeIndex: index })
     }
     if (!node.stage.trim()) {
-      errors.push(`${label}：所属阶段不能为空`)
+      issues.push({ message: `${label}：所属阶段不能为空`, nodeIndex: index })
     }
     if (node.type === 'AI' && splitLines(node.promptsText).length === 0) {
-      errors.push(`${label}「${node.name.trim() || node.nodeKey.trim()}」：AI 节点至少需要一条提示词`)
+      issues.push({
+        message: `${label}「${node.name.trim() || node.nodeKey.trim()}」：AI 节点至少需要一条提示词`,
+        nodeIndex: index,
+      })
     }
     if (node.type !== 'HUMAN' && node.linkUpstreamPullRequest) {
-      errors.push(`${label}「${node.name.trim() || node.nodeKey.trim()}」：仅人类节点可开启「联动上游 Pull Request」`)
+      issues.push({
+        message: `${label}「${node.name.trim() || node.nodeKey.trim()}」：仅人类节点可开启「联动上游 Pull Request」`,
+        nodeIndex: index,
+      })
     }
-    validateSessionBehavior(node, label, errors)
+    validateSessionBehavior(node, label, issues, index)
     for (const dep of node.dependsOn) {
       if (dep === node.nodeKey.trim()) {
-        errors.push(`${label}：不能依赖自身`)
+        issues.push({ message: `${label}：不能依赖自身`, nodeIndex: index })
       } else if (!keySet.has(dep)) {
-        errors.push(`${label}：依赖的节点「${dep}」不存在`)
+        issues.push({ message: `${label}：依赖的节点「${dep}」不存在`, nodeIndex: index })
       }
     }
   })
 
-  const seen = new Set<string>()
-  for (const key of keys) {
-    if (!key) continue
+  const seen = new Map<string, number>()
+  keys.forEach((key, index) => {
+    if (!key) return
     if (seen.has(key)) {
-      errors.push(`节点标识「${key}」重复`)
+      issues.push({ message: `节点标识「${key}」重复`, nodeIndex: index })
+    } else {
+      seen.set(key, index)
     }
-    seen.add(key)
-  }
+  })
 
   // 首节点（入度为 0）必须唯一且为人类节点
   const firstNodes = nodes.filter((n) => n.dependsOn.length === 0)
   if (firstNodes.length === 0) {
-    errors.push('必须有一个首节点（无上游依赖的节点）')
+    issues.push({ message: '必须有一个首节点（无上游依赖的节点）' })
   } else if (firstNodes.length > 1) {
-    errors.push('首节点必须唯一（仅允许一个无上游依赖的节点）')
+    issues.push({
+      message: '首节点必须唯一（仅允许一个无上游依赖的节点）',
+      nodeIndex: nodes.findIndex((node) => node === firstNodes[0]),
+    })
   } else if (firstNodes[0].type !== 'HUMAN') {
-    errors.push('首节点必须是人类节点')
+    issues.push({
+      message: '首节点必须是人类节点',
+      nodeIndex: nodes.findIndex((node) => node === firstNodes[0]),
+    })
   }
 
-  return errors
+  return issues
+}
+
+/**
+ * 前端基础校验（后端仍会做完整图校验：DAG、唯一首节点等）。
+ * 返回错误文案列表，空数组表示通过。
+ */
+export function validateTemplateNodes(nodes: EditableNode[]): string[] {
+  return validateTemplateNodesDetailed(nodes).map((issue) => issue.message)
 }
 
 /**
@@ -311,13 +529,16 @@ export function validateTemplateNodes(nodes: EditableNode[]): string[] {
  * 图校验与模板一致；AI 节点需已选 acpServerType（模式/模型可选）。
  */
 export function validateConfiguredNodes(nodes: EditableNode[]): string[] {
-  const errors = validateTemplateNodes(nodes)
+  const issues = validateTemplateNodesDetailed(nodes)
   nodes.forEach((node, index) => {
     if (node.type !== 'AI') return
     const label = `节点 ${index + 1}`
     if (!node.agentConfig?.acpServerType) {
-      errors.push(`${label}「${node.name.trim() || node.nodeKey.trim()}」：请为 AI 节点选择 Harness 工具`)
+      issues.push({
+        message: `${label}「${node.name.trim() || node.nodeKey.trim()}」：请为 AI 节点选择 Harness 工具`,
+        nodeIndex: index,
+      })
     }
   })
-  return errors
+  return issues.map((issue) => issue.message)
 }

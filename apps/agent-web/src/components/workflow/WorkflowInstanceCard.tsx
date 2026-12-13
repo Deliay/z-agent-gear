@@ -2,11 +2,11 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import type { WorkflowInstanceSummaryData, WorkflowInstanceUnavailableReason } from '@/graphql/workflow'
 import {
-  NODE_STATUS_BADGE,
-  NODE_STATUS_LABELS,
   instanceStatusText,
+  nodeStatusLabel,
+  nodeStatusVisual,
+  resolveLastNodeSemanticType,
 } from './WorkflowNodeTreeConstants'
-import { workflowNodeStatusVisual } from '@/lib/status-matrix'
 
 interface WorkflowInstanceCardProps {
   instance: WorkflowInstanceSummaryData
@@ -30,7 +30,10 @@ export default function WorkflowInstanceCard({ instance }: WorkflowInstanceCardP
     ? 'RUNNING'
     : (instance.lastNodeStatus ?? 'INITIALIZING')
   const statusText = instanceStatusText(instance)
-  const statusVisual = workflowNodeStatusVisual(status)
+  const statusType = instance.currentNodeNames.length > 0
+    ? null
+    : resolveLastNodeSemanticType(instance)
+  const statusVisual = nodeStatusVisual(status, statusType)
   const unavailable = Boolean(instance.unavailableReason)
 
   const handleContinue = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -78,9 +81,9 @@ export default function WorkflowInstanceCard({ instance }: WorkflowInstanceCardP
             <span
               data-testid="workflow-instance-status"
               data-status={status}
-              className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${NODE_STATUS_BADGE[status]}`}
+              className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${statusVisual.badge}`}
             >
-              {NODE_STATUS_LABELS[status]}
+              {nodeStatusLabel(status, statusType)}
             </span>
           </div>
           <div

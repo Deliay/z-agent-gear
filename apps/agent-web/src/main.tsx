@@ -4,9 +4,15 @@ import { ApolloProvider } from '@apollo/client/react'
 import { createApolloClient } from './lib/apollo'
 import { resolveApiBase } from './lib/api-base'
 import { logger } from './lib/logger'
+import { registerServiceWorker } from './lib/pwa'
 import '@fontsource-variable/geist'
 import './index.css'
 import App from './App.tsx'
+
+// Service Worker 注册不阻塞首屏：load 后异步执行，失败静默（仅影响后台推送能力）。
+window.addEventListener('load', () => {
+  void registerServiceWorker()
+})
 
 function renderApp(apiBase: string) {
   const client = createApolloClient(apiBase)

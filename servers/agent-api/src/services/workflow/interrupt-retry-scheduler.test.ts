@@ -38,7 +38,10 @@ function instance(nodes: Record<string, unknown>[], id = 'inst-1') {
 
 function stubFindOnce(rows: unknown[]) {
   vi.mocked(WorkflowInstance.find).mockImplementationOnce(
-    (() => ({ limit: () => ({ lean: async () => rows }) })) as never,
+    (() => ({
+      sort: () => ({ limit: () => ({ lean: async () => rows }) }),
+      limit: () => ({ lean: async () => rows }),
+    })) as never,
   );
 }
 
@@ -98,24 +101,25 @@ describe('InterruptRetryScheduler', () => {
         release = resolve;
       }),
     );
-    stubFindOnce([instance([node({ nodeId: 'n1' })]), instance([node({ nodeId: 'n2' })], 'inst-2')]);
+    stubFindOnce([instance([node({ nodeId: 'n1' })])]);
     stubFindOnce([]);
 
     const scheduler = new InterruptRetryScheduler();
     try {
       const first = scheduler.scan();
-      const second = scheduler.scan(); // 同一轮未完成 → 直接返回
+      const second = scheduler.scan(); // 同一轮未完成 → 直接返回，不再发起查询
       await second;
       await vi.waitFor(() => {
         expect(executeScheduledRetry).toHaveBeenCalledTimes(1);
       });
+      expect(WorkflowInstance.find).toHaveBeenCalledTimes(2);
 
       release();
       await first;
     } finally {
       release?.();
     }
-    expect(executeScheduledRetry).toHaveBeenCalledTimes(2);
+    expect(executeScheduledRetry).toHaveBeenCalledTimes(1);
   });
 
   it('T-SCH3b: 单条执行异常只告警，不拖垮其余条目', async () => {
@@ -147,6 +151,65 @@ describe('InterruptRetryScheduler', () => {
 
     scheduler.stop();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('T-SCH6: 扫描 B 不再跳过 sessionId 缺失的 RECONNECTING 节点（透传 null 消耗预算）', async () => {
+    stubFindOnce([]);
+    stubFindOnce([
+      instance([
+        node({
+          nodeId: 'orphan',
+          sessionId: null,
+          retryPhase: 'RECONNECTING',
+          retryTrigger: 'ENDED',
+          retryDeadlineAt: new Date(Date.now() - 1_000),
+        }),
+      ]),
+    ]);
+
+    await new InterruptRetryScheduler().scan();
+
+    expect(scheduleInterruptionRetry).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      nodeId: 'orphan',
+      sessionId: null,
+      trigger: 'ENDED',
+      expectedPhase: 'RECONNECTING',
+    });
+  });
+
+  it('T-SCH7: 到期节点受控并发派发，单个慢节点不阻塞其他节点', async () => {
+    let release!: () => void;
+    vi.mocked(executeScheduledRetry).mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    stubFindOnce([instance([node({ nodeId: 'slow' }), node({ nodeId: 'fast' })])]);
+    stubFindOnce([]);
+
+    const scanPromise = new InterruptRetryScheduler().scan();
+    try {
+      await vi.waitFor(() => {
+        expect(executeScheduledRetry).toHaveBeenCalledTimes(2);
+      });
+      expect(executeScheduledRetry).toHaveBeenCalledWith('inst-1', 'fast');
+    } finally {
+      release?.();
+      await scanPromise;
+    }
+  });
+
+  it('T-SCH8: 扫描查询按 nextRetryAt / retryDeadlineAt 升序，异常文档不饿死正常实例', async () => {
+    const sortSpy = vi.fn(() => ({ limit: () => ({ lean: async () => [] }) }));
+    vi.mocked(WorkflowInstance.find)
+      .mockImplementationOnce((() => ({ sort: sortSpy })) as never)
+      .mockImplementationOnce((() => ({ sort: sortSpy })) as never);
+
+    await new InterruptRetryScheduler().scan();
+
+    expect(sortSpy).toHaveBeenNthCalledWith(1, { 'nodes.nextRetryAt': 1 });
+    expect(sortSpy).toHaveBeenNthCalledWith(2, { 'nodes.retryDeadlineAt': 1 });
   });
 
   it('T-SCH5: 已删除 / 节点非 RUNNING、REWORK 的条目跳过', async () => {

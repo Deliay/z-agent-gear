@@ -261,6 +261,15 @@ const CLOUD_WORKLOAD_FIELDS = gql`
     }
     dependsOnWorkloadIds
     isPreset
+    workloadKind
+    harnessType
+    harnessKey
+    displayName
+    acpCommand
+    acpArgs
+    probeCommand
+    visibility
+    visibleTenantIds
     createdAt
     updatedAt
   }

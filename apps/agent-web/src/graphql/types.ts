@@ -113,6 +113,17 @@ export interface ControllerKeyData {
 
 export type HarnessType = 'OPENCODE' | 'KIMI_CODE' | 'DEEPSEEK_HARNESS'
 
+/** Harness 来源（contracts/cloud-host.graphql HarnessConfigSource） */
+export type HarnessConfigSource = 'BUILTIN' | 'CUSTOM'
+
+/** 前台 Harness 选项（纯目录语义，已按租户可见性过滤） */
+export interface CloudHostHarnessOptionData {
+  harnessKey: string
+  displayName: string
+  source: HarnessConfigSource
+  available: boolean
+}
+
 /** 工作负载分类：standard = 运行环境/工具，harness = 云电脑 harness */
 export type CloudWorkloadKind = 'STANDARD' | 'HARNESS'
 
@@ -289,6 +300,8 @@ export interface CloudHostData {
   controllerId?: string
   status: CloudHostStatus
   harnessTypes: HarnessType[]
+  /** canonical Harness key 集合（含自定义，小写 slug）；旧服务端缺省 */
+  harnessKeys?: string[]
   defaultSessionId?: string | null
   activeSessionCount: number
   containerId?: string | null
@@ -386,6 +399,8 @@ export interface CloudHostWorkloadParamFieldData {
 export interface CloudHostWorkloadItemData {
   workloadId: string
   name: string
+  /** 展示名称（Harness 类优先显示）；缺省回退 name */
+  displayName?: string
   /** 工作负载分类：STANDARD（运行环境/工具）或 HARNESS */
   workloadKind?: CloudWorkloadKind
   paramSchema: CloudHostWorkloadParamFieldData[]
@@ -394,6 +409,8 @@ export interface CloudHostWorkloadItemData {
   installed: boolean
   installedAt?: string | null
   source?: string | null
+  /** HARNESS 类返回其 harnessKey；standard 为 null */
+  harnessKey?: string | null
 }
 
 export interface CloudHostSetupStepData {
@@ -439,7 +456,10 @@ export interface RetryCloudHostSetupOperationMutation {
 
 export interface CloudHostCapabilitiesData {
   enabled: boolean
-  supportedHarnesses: HarnessType[]
+  /** @deprecated 返回 harnessKey 列表；新代码只读 harnessOptions */
+  supportedHarnesses: string[]
+  /** 受租户可见性过滤后的 Harness 选项（纯目录）；旧服务端缺省 */
+  harnessOptions?: CloudHostHarnessOptionData[]
 }
 
 export interface CloudHostSessionSummaryData {
@@ -2111,4 +2131,140 @@ export interface CreateFrontBindTicketMutation {
 
 export interface UnbindExternalLoginMutation {
   unbindExternalLogin: boolean
+}
+
+// ---------- 统一通知（contracts/notification.graphql） ----------
+
+export type NotificationCategoryValue =
+  | 'PERMISSION_REQUEST'
+  | 'ELICITATION_REQUEST'
+  | 'HARNESS_LOGIN_REQUEST'
+  | 'WORKFLOW_INTERVENTION'
+  | 'SESSION_COMPLETED'
+  | 'SESSION_FAILED'
+  | 'SESSION_DISCONNECTED'
+  | 'SESSION_REVIEW_REQUESTED'
+
+export type SuppressionModeValue = 'OFF' | 'DELAY' | 'SUPPRESS'
+
+export type WebhookScopeValue = 'USER' | 'WORKSPACE'
+
+export type WebhookDeliveryStatusValue =
+  | 'PENDING'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'DEAD_LETTER'
+
+export interface NotificationCategorySettingData {
+  category: NotificationCategoryValue
+  enabled: boolean
+}
+
+export interface QuietHoursData {
+  enabled: boolean
+  startTime: string
+  endTime: string
+  timezone: string
+}
+
+export interface WebActiveSuppressionData {
+  mode: SuppressionModeValue
+  delaySeconds: number
+}
+
+export interface NotificationPreferencesData {
+  categories: NotificationCategorySettingData[]
+  quietHours: QuietHoursData
+  webActiveSuppression: WebActiveSuppressionData
+}
+
+export interface PushSubscriptionInfoData {
+  id: string
+  userAgent: string | null
+  createdAt: string
+  lastUsedAt: string | null
+}
+
+export interface PushStatusData {
+  enabled: boolean
+  vapidPublicKey: string | null
+  subscriptions: PushSubscriptionInfoData[]
+}
+
+export interface WebhookEndpointData {
+  id: string
+  scope: WebhookScopeValue
+  name: string
+  url: string
+  eventCategories: NotificationCategoryValue[]
+  enabled: boolean
+  createdAt: string
+  lastDeliveryAt: string | null
+  lastDeliveryStatus: WebhookDeliveryStatusValue | null
+  secretSet: boolean
+}
+
+export interface NotificationSettingsData {
+  preferences: NotificationPreferencesData
+  push: PushStatusData
+  webhooks: WebhookEndpointData[]
+}
+
+export interface NotificationSettingsQuery {
+  notificationSettings: NotificationSettingsData
+}
+
+export interface RegisterPushSubscriptionMutation {
+  registerPushSubscription: PushSubscriptionInfoData
+}
+
+export interface UnregisterPushSubscriptionMutation {
+  unregisterPushSubscription: boolean
+}
+
+export interface TestPushNotificationMutation {
+  testPushNotification: boolean
+}
+
+export interface UpdateNotificationPreferencesMutation {
+  updateNotificationPreferences: NotificationPreferencesData
+}
+
+export interface TouchNotificationActivityMutation {
+  touchNotificationActivity: boolean
+}
+
+export interface CreateWebhookEndpointMutation {
+  createWebhookEndpoint: WebhookEndpointData
+}
+
+export interface UpdateWebhookEndpointMutation {
+  updateWebhookEndpoint: WebhookEndpointData
+}
+
+export interface DeleteWebhookEndpointMutation {
+  deleteWebhookEndpoint: boolean
+}
+
+export interface WebhookTestResultData {
+  success: boolean
+  statusCode: number | null
+  error: string | null
+  durationMs: number
+}
+
+export interface TestWebhookEndpointMutation {
+  testWebhookEndpoint: WebhookTestResultData
+}
+
+export interface NotificationCategorySettingInputData {
+  category: NotificationCategoryValue
+  enabled: boolean
+}
+
+export interface NotificationPreferencesInputData {
+  categories: NotificationCategorySettingInputData[]
+  quietHours: QuietHoursData
+  webActiveSuppression: WebActiveSuppressionData
 }

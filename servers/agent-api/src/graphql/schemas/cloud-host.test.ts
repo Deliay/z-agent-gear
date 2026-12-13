@@ -17,6 +17,11 @@ const COMPARED_DEFINITIONS = [
   'CloudHostAgentGearVersion',
   'CloudHostAgentGearUpgradeResult',
   'CloudHost',
+  'CloudHostCapabilities',
+  'CloudHostHarnessOption',
+  'CloudHostWorkloadItem',
+  'HarnessConfigSource',
+  'CreateCloudHostInput',
   'Query',
   'Mutation',
 ] as const;
