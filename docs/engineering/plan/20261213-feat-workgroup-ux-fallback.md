@@ -9,7 +9,7 @@ type: Permanent
 **关联 PRD**：[[../../product/draft/20261213-workgroup-ux-fallback.md]]（v1.1）
 **关联技术提案**：[[../proposals/20261213-feat-workgroup-ux-fallback.md]]（v1.1，已评审通过）
 **关联领域模型**：[[../../knowledges/domain/C0-工作群组/00-上下文概览.md]]、[[../../knowledges/domain/C0-工作群组/01-聚合与实体.md]]
-**计划版本**：v1.0
+**计划版本**：v1.1（返工修订）
 **创建日期**：2026-12-13
 **feat-branch**：`feature/20261213-workgroup-ux-fallback`
 **主 PR**：[Deliay/z-agent-gear#803](https://github.com/Deliay/z-agent-gear/pull/803)
@@ -18,6 +18,8 @@ type: Permanent
 > 本文件是技术提案到可执行任务的**拆解**，不重复撰写架构、契约与数据模型（以 [[../proposals/20261213-feat-workgroup-ux-fallback.md]] §3~§5 为准并引用路径）。本文件只负责：子项目任务与精确文件改动、实现顺序与依赖、TDD/DDD 落点、测试矩阵、数据与迁移执行顺序、上线单、代码事实核对与计划期裁决、验收 checklist。
 >
 > **评审输入**：上游方案审核结论为「通过（v1.1 复审通过）」；4 条非阻断提醒的处理方式见 §8.3，其中「重试失败分支先条件回写再透传」与「`Workgroup` 类型级 resolver 必须登记」已吸收为强制实现口径。
+>
+> **v1.1 返工修订**：① 修正前端重试入口条件（历史无会话失败编排者可重试，仅销毁排除编排者/人类）；② `goal/agentConfig/projectWorkspace` 统一只进详情 fragment，基础 `WORKGROUP_FIELDS` 保持不变，避免 15s 列表轮询放大；③ 补齐 `createWorkgroup`/`archiveWorkgroup`/`destroyWorkgroupMember` 的 `GraphQLResolveInfo` 选择集透传；④ 修正 API spec 的夹具/只读全局工作区构造与 32,000 字边界口径；⑤ 移除不存在的 `agent-api lint` 脚本与错误的 `tests/api` 参数；⑥ 顺带修正 F* 交叉引用、`WorkgroupPage` 人类节点回调文案、浏览器测试文件名、SSE 边沿去重与历史缺 `agentConfig` 的 retry 校验。
 
 ## 1. 目标与范围
 
@@ -119,23 +121,23 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `servers/agent-api/src/services/workgroup/service.ts` | 修改 | ① 新增并导出 `WORKGROUP_GOAL_MAX_LENGTH = 32_000`、`MEMBER_INITIAL_PROMPT_MAX_LENGTH = 32_000`；`STATUS_DESCRIPTION_MAX_LENGTH` 保持 2,000；`create`/`createByUser` 的 `goal` 改用前者，`createMember` 的 `initial_prompt` 改用后者；② 新增导出 `normalizeGroupAgentConfig(value): { acpServerType, modeId, modelId } \| null`（缺失/空对象/缺 `acpServerType` → null；`modeId/modelId` 非字符串归一 `''`）；③ `WorkgroupView` 增 `goal: string`、`agentConfig: WorkgroupAgentConfigView \| null`、`projectWorkspace: WorkgroupProjectWorkspaceView \| null`；④ `assembleViews(groups, opts)` 扩 `{ withRuntime?, withEnvironment? }`：`goal` 归一 `''`、`agentConfig` 调 `normalizeGroupAgentConfig`；`withEnvironment` 时按本轮 `controllerWorkspaceId` 一次批量查 `controllerworkspaces`、按 `controllerId` 一次批量查 `controllers`，行缺失/控制器不匹配降级 `null`；⑤ `get` / `listViews` 透传 `withEnvironment`；⑥ `createGroupCore` 在 `Workgroup.create` 之后包一层 `try/catch`，任一步失败执行补偿清理（见下）；⑦ 新增 `destroyMemberForUser(userId, workgroupId, memberId)`、`retryMember(userId, workgroupId, memberId, opts?: { withRuntime?: boolean })`、`markAllMessagesReadForHuman(userId, workgroupId)`；⑧ `markRead` 返回 `{ upsertedCount, matchedCount }`（既有调用方忽略返回值）；新增 `markAllMessagesReadForHuman` 按候选消息 − 既有 `(messageId,'human')` 差集批量 upsert，再重算未读 | 提案 §3.1、§3.2、§5.1~§5.4；领域模型不变量 22~25 |
+| `servers/agent-api/src/services/workgroup/service.ts` | 修改 | ① 新增并导出 `WORKGROUP_GOAL_MAX_LENGTH = 32_000`、`MEMBER_INITIAL_PROMPT_MAX_LENGTH = 32_000`；`STATUS_DESCRIPTION_MAX_LENGTH` 保持 2,000；`create`/`createByUser` 的 `goal` 改用前者，`createMember` 的 `initial_prompt` 改用后者；② 新增导出 `normalizeGroupAgentConfig(value): { acpServerType, modeId, modelId } \| null`（缺失/空对象/缺 `acpServerType` → null；`modeId/modelId` 非字符串归一 `''`）；③ `WorkgroupView` 增 `goal: string`、`agentConfig: WorkgroupAgentConfigView \| null`、`projectWorkspace: WorkgroupProjectWorkspaceView \| null`；④ `assembleViews(groups, opts)` 扩 `{ withRuntime?, withEnvironment? }`：`goal` 归一 `''`、`agentConfig` 调 `normalizeGroupAgentConfig`；`withEnvironment` 时按本轮 `controllerWorkspaceId` 一次批量查 `controllerworkspaces`、按 `controllerId` 一次批量查 `controllers`，行缺失/控制器不匹配降级 `null`；⑤ `get` / `listViews` 透传 `withEnvironment`；`createByUser` 与 `archive` 增加 `opts?: { withRuntime?: boolean; withEnvironment?: boolean }` 并透传给 `this.get(...)`；⑥ `createGroupCore` 在 `Workgroup.create` 之后包一层 `try/catch`，任一步失败执行补偿清理（见下）；⑦ 新增 `destroyMemberForUser(userId, workgroupId, memberId, opts?: { withRuntime?: boolean })`、`retryMember(userId, workgroupId, memberId, opts?: { withRuntime?: boolean })`、`markAllMessagesReadForHuman(userId, workgroupId)`；`retryMember` 在 CAS 前用 `normalizeGroupAgentConfig(group.agentConfig)` 校验历史组默认配置，缺失且成员无 `agentConfig` 快照时返回可读 `INVALID_STATE`（不得在 `startMemberSession` 内部空指针）；⑧ `markRead` 返回 `{ upsertedCount, matchedCount }`（既有调用方忽略返回值）；新增 `markAllMessagesReadForHuman` 按候选消息 − 既有 `(messageId,'human')` 差集批量 upsert，再重算未读 | 提案 §3.1、§3.2、§5.1~§5.4；领域模型不变量 22~25 |
 | `servers/agent-api/src/services/workgroup/service.ts` | 修改（建组补偿） | **保护范围**：`Workgroup.create` 之后的全部步骤（@orchestrator/@人类 成员行创建、`startMemberSession`、会话激活、`orchestratorMemberId` 回写失败除外）。失败时：① 记录本次编排者会话快照（`workgroupInstanceId + workgroupMemberId`，`startMemberSession` 已 best-effort 关闭半成品会话）；② 按 `workgroupId` 级联 `deleteMany`：`workgroupmessagereads → workgroupmessages → workgroupmembers → workgroups`；③ 组级副本（`GROUP_SHARED` 且已供给）与本次编排者独立副本（编排者会话 `worktreeBranch` 非空）均调 `rollbackProvisionedWorktree`（`git:worktree:remove` → `fs:remove-dir`，失败仅 `warn`）；④ `WorkgroupError` 逐字透传，非业务错误归一 `WORKGROUP_CREATE_FAILED`；⑤ 会话激活成功后的 `orchestratorMemberId` 回写失败**不回滚**，仅 `warn` | 提案 §5.2；上游审核提醒 4 |
 | `servers/agent-api/src/services/workgroup/service.ts` | 修改（成员兜底） | ① 抽出私有 `destroyMemberCore(userId, group, member, { archivedBeforeIdempotent })`：`role_destroy` 保持既有顺序；用户侧传 `archivedBeforeIdempotent: true`（组 `ARCHIVED` 先于 `DESTROYED` 幂等判定）；CAS `CREATING/ACTIVE/FAILED → DESTROYED`，关闭会话 best-effort，不删 worktree；② `retryMember`：`assertWritable()` → `loadGroup` → `memberId` 双键定位本组成员 → `HUMAN`/归档/状态/`sessionId` 校验 → 解析 `worktreeScope` 并在 CAS 前校验 `GROUP_SHARED` 副本可用 → `FAILED → CREATING` CAS（`$set: { state:'CREATING', failReason:null }`）→ 按既有 `subject/initialPrompt/agentConfig/worktreeMode` 调 `buildOrchestratorPrompt`/`buildMemberPrompt` 重新拉起 → 成功返回成员视图，编排者且 `orchestratorMemberId` 为空时回写；失败**先**条件 `updateOne({ _id, state:'CREATING' }, { $set:{ state:'FAILED', failReason } })`（已并发销毁为 `DESTROYED` 时 0 命中不覆盖），再决定透传 `WorkgroupError` 或包装 `WORKGROUP_MEMBER_START_FAILED` | 提案 §5.3；上游审核提醒 2；领域模型不变量 23 |
 | `servers/agent-api/src/services/workgroup/service.test.ts` | 修改 | 新增 T-WGFB1~7（先红后绿）：目标/初始任务 32,000 边界；`normalizeGroupAgentConfig` 空对象/缺字段；`assembleViews` 工作区/控制器 join 与缺失降级；建组补偿（成员行/会话/组级/独立副本失败路径）；用户销毁（归档优先、幂等、编排者/人类拒绝、关会话不删 worktree）；重试（仅无会话 FAILED、CAS 清 `failReason`、GROUP_SHARED 前置校验、失败回写、编排者回写）；全部已读（差集、`upsertedCount`、重复 0、其他成员不变）。既有建组/成员/归档/已读断言回填新字段零回归 | 提案 §5；TDD §4.1 |
-| `servers/agent-api/src/graphql/schemas/workgroup.ts` | 修改 | 与 `contracts/workgroup.graphql` 逐字段双写：三个新类型、`Workgroup` 三字段、三个新 mutation、`CreateWorkgroupInput.goal` 注释（类型不变）。 | 提案 §3.1；F21 |
-| `servers/agent-api/src/graphql/schemas/workgroup.test.ts` | 修改 | `COMPARED_DEFINITIONS` 增 `WorkgroupAgentConfig`、`WorkgroupProjectWorkspace`、`WorkgroupMessagesReadResult`；新增三字段/三 mutation 双写断言；`goal` 非空、`agentConfig` 可空、`projectWorkspace` 可空 | TDD §4.1；F22 |
-| `servers/agent-api/src/graphql/resolvers/workgroup.ts` | 修改 | ① 新增选择集工具 `wantsWorkgroupEnvironment(info): boolean`（含 inline fragment / fragment spread，判定 `projectWorkspace`）；② `workgroups`/`workgroup` 透传 `withEnvironment`；③ 新增 `destroyWorkgroupMember`、`retryWorkgroupMember`、`markWorkgroupMessagesRead` resolver，按 `GraphQLResolveInfo` 判定成员对象根节点运行态字段（`wantsMemberRuntimeOnObject`），未请求不装配；④ 新增 `Workgroup: { agentConfig: normalizeGroupAgentConfig }` 字段 resolver；⑤ `wrap()` 保持 `WorkgroupError` 文案逐字透传 | 提案 §3.1、§5.1、§5.3；F11/F23 |
-| `servers/agent-api/src/graphql/resolvers/workgroup.test.ts` | 修改 | 新查询/变更参数透传与错误文案；选择集判定（请求/不请求 `projectWorkspace`）；`Workgroup.agentConfig` 归一；既有 resolver 用例零回归 | TDD §4.1 |
+| `servers/agent-api/src/graphql/schemas/workgroup.ts` | 修改 | 与 `contracts/workgroup.graphql` 逐字段双写：三个新类型、`Workgroup` 三字段、三个新 mutation、`CreateWorkgroupInput.goal` 注释（类型不变）。 | 提案 §3.1；F2 |
+| `servers/agent-api/src/graphql/schemas/workgroup.test.ts` | 修改 | `COMPARED_DEFINITIONS` 增 `WorkgroupAgentConfig`、`WorkgroupProjectWorkspace`、`WorkgroupMessagesReadResult`；新增三字段/三 mutation 双写断言；`goal` 非空、`agentConfig` 可空、`projectWorkspace` 可空 | TDD §4.1；F2 |
+| `servers/agent-api/src/graphql/resolvers/workgroup.ts` | 修改 | ① 新增选择集工具 `wantsWorkgroupEnvironment(info): boolean`（含 inline fragment / fragment spread，判定 `projectWorkspace`）；② `workgroups`/`workgroup` 透传 `withEnvironment`；③ `createWorkgroup`、`archiveWorkgroup` 接收 `info: GraphQLResolveInfo` 并透传 `{ withRuntime: wantsMemberRuntime(info), withEnvironment: wantsWorkgroupEnvironment(info) }`；④ 新增 `destroyWorkgroupMember`、`retryWorkgroupMember`、`markWorkgroupMessagesRead` resolver，`destroy`/`retry` 均透传 `{ withRuntime: wantsMemberRuntimeOnObject(info) }`（根节点即成员对象时按字段名判定，未请求不装配）；⑤ 新增 `Workgroup: { agentConfig: normalizeGroupAgentConfig }` 字段 resolver；⑥ `wrap()` 保持 `WorkgroupError` 文案逐字透传 | 提案 §3.1、§5.1、§5.3；F10 |
+| `servers/agent-api/src/graphql/resolvers/workgroup.test.ts` | 修改 | 新查询/变更参数透传与错误文案；选择集判定（请求/不请求 `projectWorkspace`）；`createWorkgroup`/`archiveWorkgroup` 的 `withRuntime/withEnvironment` 透传、`destroyWorkgroupMember`/`retryWorkgroupMember` 成员根对象运行态判定；`Workgroup.agentConfig` 归一；既有 resolver 用例零回归 | TDD §4.1 |
 | `servers/agent-api/src/graphql/resolvers/index.ts` | 修改 | 新增 `Workgroup: { ...workgroupResolvers.Workgroup }`（当前仅登记 `WorkgroupMember`；backend-rules 明确类型级 resolver 必须手工登记） | backend-rules「resolver 合并清单是隐性陷阱」；上游审核提醒 3 |
 | `servers/agent-api/src/services/workgroup/platform-servers.ts` | 修改 | `workgroup_create.goal` 与 `role_create.initial_prompt` 描述补充「上限 32,000 字符」；**不写 JSON Schema `maxLength`**（单一来源仍在服务层）；无新增参数 | 提案 §3.2、§5.10 |
 | `servers/agent-api/src/services/workgroup/workgroup-prompts.ts` | **零改动（复用）** | 重试复用既有 `buildOrchestratorPrompt` / `buildMemberPrompt`；提示词单一来源，不在调用点复制文案。 | 提案 §5.3 |
 | `servers/agent-api/src/services/workgroup/tool-handlers.ts`、`orchestrator-tools.ts`、`member-tools.ts` | **零改动** | `workgroup_create` / `role_create` 参数与回执不变；长度由服务层统一校验；用户侧兜底不新增 MCP 工具。 | 提案 §3.2、§3.3 |
 | `servers/agent-api/src/models/workgroup.ts`、`workgroup-member.ts`、`workgroup-message-read.ts` | **零改动** | `goal` / `agentConfig` / `controllerWorkspaceId` / 已读唯一索引均已存在；本期只新增读投影、补偿删除与既有状态机转移，无字段/索引变更。 | 提案 §4.1；F1~F4 |
-| `servers/agent-api/src/services/worktree-provisioner.ts`、`services/workgroup/worktree-cleanup.ts` | **零改动（复用）** | 补偿清理复用 `rollbackProvisionedWorktree`（git remove → fs remove，失败告警）；不新增控制器协议。 | 提案 §5.2；F5/F6 |
+| `servers/agent-api/src/services/worktree-provisioner.ts`、`services/workgroup/worktree-cleanup.ts` | **零改动（复用）** | 补偿清理复用 `rollbackProvisionedWorktree`（git remove → fs remove，失败告警）；不新增控制器协议。 | 提案 §5.2；F19 |
 | `servers/agent-api/src/services/workgroup/human-unread.ts` | **零改动（复用）** | 全部已读复用 `buildHumanUnreadFlags` / `isHumanUnread` 口径，不新增第二套未读来源。 | 提案 §5.4 |
 | `servers/agent-api/src/services/workgroup/member-status-sync.ts`、`member-state-lock.ts`、`worktree-mode.ts` | **零改动** | 状态同步、成员状态锁与 Worktree 策略解析均复用既有实现；重试直接 `CREATING → ACTIVE`，不依赖恢复钩子。 | 提案 §6.2 |
-| `servers/agent-api/src/migrations/**`、`index.ts` | **零改动** | 无集合/字段/索引变更；历史数据读取降级即可，无需回填迁移。 | 提案 §4.1；F24 |
+| `servers/agent-api/src/migrations/**`、`index.ts` | **零改动** | 无集合/字段/索引变更；历史数据读取降级即可，无需回填迁移。 | 提案 §4.1；F23 |
 
 **无需改动但需核对**：
 
@@ -158,13 +160,13 @@ flowchart TD
 
 | 文件 | 改动 | 内容 | 依据 |
 |---|---|---|---|
-| `apps/agent-web/src/graphql/workgroup.ts` | 修改 | ① 新增 `WorkgroupAgentConfigData`、`WorkgroupProjectWorkspaceData`、`WorkgroupMessagesReadResultData`；② `WorkgroupData` 增 `goal: string`、`agentConfig: WorkgroupAgentConfigData \| null`、`projectWorkspace?: WorkgroupProjectWorkspaceData \| null`（基础列表不请求，故可选）；③ `WORKGROUP_FIELDS` 增 `goal/agentConfig`（组文档零额外查询，侧边栏可随 fragment 请求）；`projectWorkspace` **只**进入详情 `WORKGROUP_DETAIL_FIELDS`（D3）；④ 新增 `MARK_WORKGROUP_MESSAGES_READ`、`DESTROY_WORKGROUP_MEMBER`、`RETRY_WORKGROUP_MEMBER` 及返回类型；⑤ 选择集不手工拼字符串，复用标准 fragment | 提案 §5.1、§5.7~§5.10；frontend-rules L1 |
+| `apps/agent-web/src/graphql/workgroup.ts` | 修改 | ① 新增 `WorkgroupAgentConfigData`、`WorkgroupProjectWorkspaceData`、`WorkgroupMessagesReadResultData`；② `WorkgroupData` 增 `goal?: string`、`agentConfig?: WorkgroupAgentConfigData \| null`、`projectWorkspace?: WorkgroupProjectWorkspaceData \| null`（三字段仅详情请求，按既有运行态字段惯例声明为可选）；③ **`WORKGROUP_FIELDS` 保持不变**（侧边栏 15s 轮询不放大，尤其 `goal` 上限 32,000）；`goal`、`agentConfig`、`projectWorkspace` 统一只追加到详情 `WORKGROUP_DETAIL_FIELDS`（D3）；④ 新增 `MARK_WORKGROUP_MESSAGES_READ`、`DESTROY_WORKGROUP_MEMBER`、`RETRY_WORKGROUP_MEMBER` 及返回类型；⑤ 选择集不手工拼字符串，复用标准 fragment | 提案 §5.1、§5.7~§5.10；frontend-rules L1 |
 | `apps/agent-web/src/graphql/generated/{schema,operations}.ts` | 生成物 | 契约变更后执行 `pnpm --dir apps/agent-web run graphql:codegen` 再生成（禁止手改）；`graphql:check` + `tsc -b` 必须零错误。 | frontend-rules L1 |
-| `apps/agent-web/src/pages/WorkgroupPage.tsx` | 修改 | ① `SessionView` 的 `key` 收敛为 `selectedMember.sessionId`；传入 `readOnlySyncToken = \`${selectedMember.state}:${selectedMember.sessionStatus ?? ''}:${workgroup.status}\``；② 头部挂载 `<WorkgroupEnvironmentSummary workgroup={workgroup} />`（可折叠目标/组默认配置/项目工作区/控制器/工作目录策略）；③ `WorkgroupDashboardTab` 增 `groupAgentConfig={workgroup.agentConfig}`、`onRetryMember`/`onDestroyMember`；④ `WorkgroupMessagesTab` 增 `unreadForHuman={workgroup.unreadForHuman}`；⑤ `WorkgroupGraphTab` 增 `selectedSlug={selectedMember?.slug ?? null}` 与 `onSelectMember={handleSelectMember}`，人类节点复用 `handleSelectHuman`；⑥ 新增 `handleRetryMember`/`handleDestroyMember` mutation → `refetch()`，失败文案就地/ toast 展示 | 提案 §5.5、§5.7~§5.9；PRD 功能点 1~7/9 |
-| `apps/agent-web/src/components/session/SessionView.tsx` | 修改 | ① `SessionViewProps` 增可选 `readOnlySyncToken?: string`；② 新增 `useEffect` 监听 token，跳过首次挂载，token 变化时 `refetchSessionRef.current()`（refetch 恒 network-only），不重建 `EventSource`；③ SSE `status` 处理补「进入 `ended/disconnected/error`」与「从终态回到 `connecting/running/idling`」两个边沿的 `GET_SESSION` 重拉，按 `lastReadOnlySyncRef` 去重；④ 保持 SSE effect 依赖不含 token；⑤ `sessionLoading && !sessionData` 才展示骨架，refetch 期间保留已渲染数据 | 提案 §5.5；F12/F13 |
-| `apps/agent-web/src/components/session/InputBox.tsx` | **零改动（复用）** | 草稿已按 `sessionId` 持久化到 `session_input_<sessionId>`；只读期间输入区按现有规则收起，恢复可写后挂载即还原。本期不改变其存储语义。 | 提案 §5.5；F20 |
+| `apps/agent-web/src/pages/WorkgroupPage.tsx` | 修改 | ① `SessionView` 的 `key` 收敛为 `selectedMember.sessionId`；传入 `readOnlySyncToken = \`${selectedMember.state}:${selectedMember.sessionStatus ?? ''}:${workgroup.status}\``；② 头部挂载 `<WorkgroupEnvironmentSummary workgroup={workgroup} />`（可折叠目标/组默认配置/项目工作区/控制器/工作目录策略）；③ `WorkgroupDashboardTab` 增 `groupAgentConfig={workgroup.agentConfig}`、`onRetryMember`/`onDestroyMember`；④ `WorkgroupMessagesTab` 增 `unreadForHuman={workgroup.unreadForHuman}`；⑤ `WorkgroupGraphTab` 增 `selectedSlug={selectedMember?.slug ?? null}` 与 `onSelectMember={handleSelectMember}`，人类节点复用既有 `handleSelectMember`（其内部按 `kind === 'HUMAN'` 切 `messages`，无独立 `handleSelectHuman`）；⑥ 新增 `handleRetryMember`/`handleDestroyMember` mutation → `refetch()`，失败文案就地/ toast 展示；⑦ 无会话 `FAILED` 成员的左栏空态文案改为「无会话失败成员可点击『重试拉起』恢复；有会话失败请使用『继续』」 | 提案 §5.5、§5.7~§5.9；PRD 功能点 1~7/9 |
+| `apps/agent-web/src/components/session/SessionView.tsx` | 修改 | ① `SessionViewProps` 增可选 `readOnlySyncToken?: string`；② 新增 `useEffect` 监听 token，跳过首次挂载，token 变化时 `refetchSessionRef.current()`（refetch 恒 network-only），不重建 `EventSource`；③ SSE `status` 处理补「进入 `ended/disconnected/error`」与「从终态回到 `connecting/running/idling`」两个边沿的 `GET_SESSION` 重拉；去重键为 `token ?? 'standalone'` + 边沿状态，独立会话（token undefined）仍按边沿重拉，不被抑制；④ 保持 SSE effect 依赖不含 token；⑤ `sessionLoading && !sessionData` 才展示骨架，refetch 期间保留已渲染数据 | 提案 §5.5；F12/F13 |
+| `apps/agent-web/src/components/session/InputBox.tsx` | **零改动（复用）** | 草稿已按 `sessionId` 持久化到 `session_input_<sessionId>`；只读期间输入区按现有规则收起，恢复可写后挂载即还原。本期不改变其存储语义。 | 提案 §5.5；F18 |
 | `apps/agent-web/src/components/workgroup/WorkgroupEnvironmentSummary.tsx` | 新增 | 可折叠头部摘要：默认折叠展示目标首行 + 关键环境胶囊；展开展示完整目标（`whitespace-pre-wrap break-words`、`min-w-0`）、组默认 Harness/模式/模型（空值显示「默认模式/默认模型」）、项目工作区名称/路径（等宽、`break-all`）、控制器名、现有工作目录策略；缺失降级 `未记录/环境不可用或已删除`；原生可聚焦按钮 + `aria-expanded`；字号 ≥12px | 提案 §5.8；ui-ux-standards |
-| `apps/agent-web/src/components/workgroup/WorkgroupDashboardTab.tsx` | 修改 | ① 新增 `groupAgentConfig` 入参；`MemberConfigCapsule` 改为 `effective = member.agentConfig ?? groupAgentConfig`：继承 →「继承」+ 实际 `harnessLabel · 模式 · 模型`（`title` 注明继承自组默认），覆盖 → 自身快照；两者皆空 →「继承 · 组默认配置未记录」；② 新增 `onRetryMember`/`onDestroyMember` 与 `destroyingSlug`/`retryingSlug`，统一 `busyRef` 与「继续」「催促」共享互斥；③ 重试入口仅 `!archived && kind !== HUMAN/ORCHESTRATOR && state === 'FAILED' && !sessionId`；有 `sessionId` 的 FAILED 只显示「继续」；④ 销毁入口仅 `!archived && kind === MEMBER`（编排者/人类不提供），点击打开二次确认；⑤ 操作失败就地展示原因 | PRD 功能点 2/7；提案 §5.3、§5.9 |
+| `apps/agent-web/src/components/workgroup/WorkgroupDashboardTab.tsx` | 修改 | ① 新增 `groupAgentConfig` 入参；`MemberConfigCapsule` 改为 `effective = member.agentConfig ?? groupAgentConfig`：继承 →「继承」+ 实际 `harnessLabel · 模式 · 模型`（`title` 注明继承自组默认），覆盖 → 自身快照；两者皆空 →「继承 · 组默认配置未记录」；② 新增 `onRetryMember`/`onDestroyMember` 与 `destroyingSlug`/`retryingSlug`，统一 `busyRef` 与「继续」「催促」共享互斥；③ 重试入口为 `!archived && kind !== 'HUMAN' && state === 'FAILED' && !sessionId`（**包含历史无会话失败编排者**；有 `sessionId` 的 FAILED 只显示「继续」）；④ 销毁入口仅 `!archived && kind === 'MEMBER'`（编排者/人类不提供），点击打开二次确认；⑤ 无会话 FAILED 提示文案区分「可重试拉起」与「继续」；操作失败就地展示原因 | PRD 功能点 2/7；提案 §5.3、§5.9 |
 | `apps/agent-web/src/components/workgroup/WorkgroupMemberDestroyDialog.tsx` | 新增 | 销毁二次确认弹窗：说明「立即停止工作、会话转只读回看、不删除工作副本」；确认/取消；`loading` 禁用重复提交；复用现有 Dialog 视觉与语义 token | PRD 功能点 7；ui-ux-standards §5 |
 | `apps/agent-web/src/components/workgroup/WorkgroupMessagesTab.tsx` | 修改 | ① 接收者改为多选复选面板：活跃区（`ACTIVE` 可选；`CREATING` 标注「创建中」不可选）→ 失效区（`DESTROYED/FAILED` 标注「已销毁/拉起失败」、默认折叠、不可选）；`@all` 与具体成员互斥、去重；默认接收者 `@orchestrator` 为 ACTIVE 时 `['orchestrator']`，否则首个 ACTIVE 成员；无 ACTIVE 成员时空选择、禁止发送并提示「暂无可用接收者」；全部取消且存在可选成员时回退默认；② textarea `onKeyDown`：`(ctrlKey||metaKey)&&Enter` 触发提交，`sending`/空正文/`archived` 短路；提示「发送 Ctrl/Cmd + Enter」；③ 顶部「全部标为已读」按钮，`unreadForHuman===0 || marking` 禁用，成功后 refetch 详情与列表；④ 筛选/排序：仅看未读、按成员（匹配 `sender` 或 `receivers`；广播 `receivers=[]` 视为命中任意成员）、最新在前（默认）/最早在前（本地 `useMemo` 派生，不改 props）；⑤ 正文缓存按消息 id 保留，切换排序/筛选不清空；发送框不卸载、草稿不丢 | PRD 功能点 4/5；提案 §5.7；F14 |
 | `apps/agent-web/src/lib/workgroup-messages.ts` | 新增 | 纯函数：`resolveDefaultReceivers(members)`、`partitionReceivers(members)`、`filterAndSortMessages(messages, { unreadOnly, memberSlug, order })`；广播消息在成员筛选下命中任意成员；失效成员不可选；输入不变返回稳定结果（便于 `useMemo`） | 提案 §5.7；TDD §4.1 |
@@ -172,7 +174,7 @@ flowchart TD
 | `apps/agent-web/src/lib/workgroup-graph.ts` | 修改 | 新增纯函数：`computeWorkgroupRanks(graph)`（初始 `human=0`、`orchestrator=1`、其余=2；按无序节点对聚合双向消息条数、取主导方向（条数多者；平手首次出现）；单趟松弛仅抬高非人类/非编排者目标；rank 压缩为连续 `0..n`）与 `buildWorkgroupLayoutEdges(graph, ranks)`（仅取 `rank[source] < rank[target]` 的主导边；无递增入边节点锚定「最近非空更低层」首个节点）；保持 `buildWorkgroupGraph` 输出不变 | 提案 §5.6；F16 |
 | `apps/agent-web/src/components/workgroup/WorkgroupGraphTab.tsx` | 修改 | ① 新增 `selectedSlug?: string \| null`、`onSelectMember?: (member) => void` / `onSelectHuman?: () => void`；② `layoutGraphNodes` 的 `dependsOn` 改用 `buildWorkgroupLayoutEdges`，渲染边仍用完整 `graph.edges`；③ `onNodeClick` 按 slug 找成员并回调：成员 → 切左侧会话，`human` → 切群消息；④ 节点卡片 `cursor-pointer`、`aria-label`、选中描边；保留 `nodesDraggable=false`；⑤ 无消息时仍展示「人类 → 编排者 → 成员」层级与空关系说明 | PRD 功能点 9；提案 §5.6；F16 |
 | `apps/agent-web/src/components/workgroup/CreateWorkgroupDialog.tsx` | 修改 | `GOAL_MAX_LENGTH = 32000`；textarea 保留 `maxLength`，新增字数计数（`text-xs tabular-nums`，接近上限用 `warning` 语义色）；提交前仍以服务端为准；超限错误就地展示 | PRD 功能点 8；提案 §5.10；F17 |
-| `apps/agent-web/src/components/workgroup/__tests__/WorkgroupTabs.test.tsx` | 修改 | 新增 T-WGFB-WEB2/4/5/6/8：继承/覆盖生效配置、多选/失效分组/默认接收者、快捷发送/全部已读/筛选排序、重试/销毁入口与互斥、拓扑点击/选中高亮；既有 #648/#760/#761 用例零回归 | TDD §4.1 |
+| `apps/agent-web/src/components/workgroup/__tests__/WorkgroupTabs.test.tsx` | 修改 | 新增 T-WGFB-WEB2/4/5/6/8：继承/覆盖生效配置、多选/失效分组/默认接收者、快捷发送/全部已读/筛选排序、重试/销毁入口与互斥、拓扑点击/选中高亮；**T-WGFB-WEB6 断言历史无会话失败编排者展示「重试拉起」且不展示「销毁」**；既有 #648/#760/#761 用例零回归 | TDD §4.1 |
 | `apps/agent-web/src/components/workgroup/__tests__/WorkgroupEnvironmentSummary.test.tsx` | 新增 | T-WGFB-WEB1：折叠/展开、完整目标换行、默认模式/模型、工作区/控制器缺失降级、无编辑入口 | TDD §4.1 |
 | `apps/agent-web/src/components/workgroup/__tests__/WorkgroupMemberDestroyDialog.test.tsx` | 新增 | T-WGFB-WEB6b：二次确认文案、取消不提交、loading 禁用重复提交 | TDD §4.1 |
 | `apps/agent-web/src/components/workgroup/__tests__/CreateWorkgroupDialog.test.tsx` | 修改 | T-WGFB-WEB9：32,000 上限、字数计数、超限提示；既有三选一/提交用例零回归 | TDD §4.1 |
@@ -180,8 +182,8 @@ flowchart TD
 | `apps/agent-web/src/lib/__tests__/workgroup-config.test.ts` | 新增 | T-WGFB-WEB2：继承回退、空串/null 默认、覆盖来源 | TDD §4.1 |
 | `apps/agent-web/src/lib/__tests__/workgroup-graph.test.ts` | 修改 | T-WGFB-WEB7：无消息三层、双向边主导方向、三节点环无反转、rank 压缩无空层、孤立成员锚定最近非空更低层、自环跳过 | TDD §4.1 |
 | `apps/agent-web/src/pages/__tests__/WorkgroupPage.test.tsx` | 修改 | T-WGFB-WEB3/8：`SessionView` key 仅 sessionId、`readOnlySyncToken` 透传、环境摘要挂载、拓扑回调切换会话/群消息、成员兜底 mutation 后 refetch；既有归档/删除用例零回归 | TDD §4.1 |
-| `apps/agent-web/src/components/session/__tests__/SessionView.readonly.test.tsx` | 修改 | T-WGFB-SESS1/2：token 变化触发一次 network 重拉且不重建 `EventSource`；SSE 终态/恢复边沿重拉；只读期间输入区收起、恢复后草稿还原（沿用 InputBox localStorage） | 提案 §5.5；F13/F20 |
-| `apps/agent-web/src/**/__tests__/*.browser.test.tsx` | 新增/修改 | T-WGFB-WEB-B1：375px 下环境摘要长目标/长路径无横向溢出（`expectNoHorizontalOverflow`）、群消息多选面板、拓扑节点卡片不溢出、成员兜底按钮 | frontend-testing-architecture §2/§4 |
+| `apps/agent-web/src/components/session/__tests__/SessionView.readonly.test.tsx` | 修改 | T-WGFB-SESS1/2：token 变化触发一次 network 重拉且不重建 `EventSource`；SSE 终态/恢复边沿重拉；只读期间输入区收起、恢复后草稿还原（沿用 InputBox localStorage） | 提案 §5.5；F13/F18 |
+| `apps/agent-web/src/components/workgroup/__tests__/WorkgroupUxFallback.browser.test.tsx` | 新增 | T-WGFB-WEB-B1：`VIEWPORTS.MOBILE_NARROW`（320px）与 375px 下环境摘要长目标/长路径、群消息多选面板、拓扑节点卡片、成员兜底按钮无横向溢出（`expectNoHorizontalOverflow`） | frontend-testing-architecture §2/§4 |
 
 #### admin-web（零改动）
 
@@ -209,8 +211,8 @@ flowchart TD
 | `servers/agent-api/src/graphql/schemas/workgroup.test.ts` | 修改 | T-WGFB9（契约双写） | 提案 §3.1 |
 | `servers/agent-api/src/graphql/resolvers/workgroup.test.ts` | 修改 | T-WGFB8（resolver/选择集/错误文案） | 提案 §3.1 |
 | `servers/agent-api/src/services/workgroup/platform-servers.test.ts`（如存在则修改；否则在 `orchestrator-tools.test.ts`） | 修改 | T-WGFB10：工具描述包含 32,000 上限、无 `maxLength` JSON Schema | 提案 §3.2 |
-| `apps/agent-web/src/**/__tests__/*` | 新增/修改 | T-WGFB-WEB1~9、T-WGFB-WEB-B1、T-WGFB-SESS1~2（见 §5） | frontend-testing-architecture |
-| `tests/api/src/agent-api/workgroup-ux-fallback.test.ts` | 新增 | API-WGFB1~29，细则见独立 spec | 提案 §3/§5；F23 |
+| `apps/agent-web/src/components/workgroup/__tests__/WorkgroupUxFallback.browser.test.tsx` 及既有 `Workgroup*.test.tsx`、`SessionView.readonly.test.tsx` | 新增/修改 | T-WGFB-WEB1~9、T-WGFB-WEB-B1、T-WGFB-SESS1~2（见 §5） | frontend-testing-architecture |
+| `tests/api/src/agent-api/workgroup-ux-fallback.test.ts` | 新增 | API-WGFB1~29，细则见独立 spec | 提案 §3/§5；F22 |
 | `tests/api/src/agent-api/workgroup-ux-fallback-support.ts` | 新增 | 复用 `workgroup-optimization.test.ts` 的 fake controller 样板并补充 `failWorktreeAdd`/`respondStop` 等变体；不修改既有测试断言 | tests/api/AGENTS.md |
 | `tests/e2e/src/workgroup-ux-fallback.spec.ts` | 新增 | E2E-WGFB1（`isolated`，1 条黄金路径）：建组（长目标）→ 详情头部展示目标/环境 → 群消息一键全部已读；不扩 `@smoke` | PRD 功能点 1/5；frontend-testing-architecture §6 |
 | 既有套件 | 回归 | agent-api 全量单测、agent-web unit+browser、`tests/api` 串行全量；重点 `workgroup.test.ts`、`workgroup-optimization.test.ts`、`workgroup-worktree-modes.test.ts`、`WorkgroupPage.test.tsx`、`WorkgroupTabs.test.tsx`、`SessionView.readonly.test.tsx` 零回归。 | common-rules Test Pitfalls |
@@ -227,9 +229,9 @@ flowchart TD
   - **长度与归一（T-WGFB1~2）**：`goal` / `initial_prompt` 等于 32,000 通过、超 1 字符拒绝；`status_update.description` 仍 2,000；`normalizeGroupAgentConfig` 对 `undefined/null/{}/缺 acpServerType/空串 mode` 的归一矩阵。
   - **读模型（T-WGFB3）**：`assembleViews` 无 `withEnvironment` 时零 join；有 `withEnvironment` 时批量 join；工作区行缺失 / 控制器行缺失 / 控制器不匹配 → `null`；`goal` 缺失 → `''`。
   - **建组补偿（T-WGFB4）**：`Workgroup.create` 后成员行创建失败、`startMemberSession` 失败、会话激活失败；级联删除顺序；`GROUP_SHARED` 组级副本回滚；`PER_MEMBER` 编排者独立副本回滚；回滚失败仅 warn；`orchestratorMemberId` 回写失败不回滚。
-  - **成员兜底（T-WGFB5~6）**：用户销毁在归档组的判定先于幂等；HUMAN/ORCHESTRATOR 拒绝；CAS 并发失败；关会话失败不阻断；worktree 未删除。重试仅 `FAILED && !sessionId`；有会话 FAILED → `INVALID_PARAMS`；非 FAILED → `INVALID_STATE`；GROUP_SHARED 副本不可用 → CAS 前 `INVALID_STATE` 且零副作用；CAS 清 `failReason`；失败先条件回写再透传；编排者成功后回写 `orchestratorMemberId`。
+  - **成员兜底（T-WGFB5~6）**：用户销毁在归档组的判定先于幂等；HUMAN/ORCHESTRATOR 拒绝；CAS 并发失败；关会话失败不阻断；worktree 未删除。重试仅 `FAILED && !sessionId`；有会话 FAILED → `INVALID_PARAMS`；非 FAILED → `INVALID_STATE`；GROUP_SHARED 副本不可用 → CAS 前 `INVALID_STATE` 且零副作用；CAS 清 `failReason`；**历史缺 `agentConfig` 时用 `normalizeGroupAgentConfig` 校验，缺失且成员无快照 → 可读 `INVALID_STATE`**；失败先条件回写再透传；编排者成功后回写 `orchestratorMemberId`。
   - **全部已读（T-WGFB7）**：候选集合口径；差集批量 upsert；`markedCount=upsertedCount`；重复调用 0；`unreadForHuman` 准确；其他成员已读不变；归档组可调用。
-  - **契约/resolver（T-WGFB8~9~10）**：三类型/三字段/三 mutation 双写；选择集判定；`Workgroup.agentConfig` 字段 resolver 生效（登记 `resolvers/index.ts`）；MCP 描述含 32,000 且无 `maxLength`。
+  - **契约/resolver（T-WGFB8~9~10）**：三类型/三字段/三 mutation 双写；选择集判定；`createWorkgroup`/`archiveWorkgroup` 透传 `withRuntime/withEnvironment`、`destroyWorkgroupMember`/`retryWorkgroupMember` 透传成员根对象运行态；`Workgroup.agentConfig` 字段 resolver 生效（登记 `resolvers/index.ts`）；MCP 描述含 32,000 且无 `maxLength`。
   - **前端纯函数（T-WGFB-WEB2/4/5/7）**：生效配置回退；默认接收者/失效分组/广播筛选/排序；rank 主导方向/压缩/锚定。
   - **前端交互（T-WGFB-WEB1/3/6/8/9、SESS1~2、WEB-B1）**：环境摘要折叠/降级；`SessionView` key 与 token；成员兜底入口与确认；拓扑点击；字数计数；只读态重拉不重建 SSE；窄视口无溢出。
 - **绿（最小实现）**：一次只满足当前测试（例如先让 `goal` 边界通过，再补 `initial_prompt`；先让销毁归档优先通过，再补 CAS；先让无消息三层通过，再补双向边主导方向）。
@@ -264,9 +266,9 @@ flowchart TD
 | unit（agent-api） | T-WGFB3 | 读模型投影 | 无 `withEnvironment` 零 join；有则按 `_id in` 批量 join；工作区/控制器缺失或不匹配 → null；`goal` 缺失 → `''`；`projectWorkspace.controllerName` 可空 |
 | unit（agent-api） | T-WGFB4 | 建组补偿 | `Workgroup.create` 后成员行失败/会话拉起失败/激活失败均级联删除 reads→messages→members→groups；组级与编排者独立副本回滚；回滚失败仅 warn；`orchestratorMemberId` 回写失败不回滚；`WorkgroupError` 透传、非业务归一 `WORKGROUP_CREATE_FAILED` |
 | unit（agent-api） | T-WGFB5 | 用户销毁 | 归档判定先于 `DESTROYED` 幂等；HUMAN/ORCHESTRATOR → `INVALID_PARAMS`；跨组 memberId → `NOT_FOUND`；CAS 并发失败 → `INVALID_STATE`；关会话失败不阻断；不调用 worktree remove |
-| unit（agent-api） | T-WGFB6 | 重试拉起 | 仅 `FAILED && !sessionId`；有会话 FAILED → `INVALID_PARAMS`；非 FAILED/归档 → `INVALID_STATE`；GROUP_SHARED 不可用 → CAS 前拒绝且零副作用；CAS 清 `failReason`；成功 ACTIVE + `sessionId`；失败先条件回写再透传；编排者回写 `orchestratorMemberId` |
+| unit（agent-api） | T-WGFB6 | 重试拉起 | 仅 `FAILED && !sessionId`；有会话 FAILED → `INVALID_PARAMS`；非 FAILED/归档 → `INVALID_STATE`；GROUP_SHARED 不可用 → CAS 前拒绝且零副作用；历史缺 `agentConfig` 且成员无快照 → 可读 `INVALID_STATE`；CAS 清 `failReason`；成功 ACTIVE + `sessionId`；失败先条件回写再透传；编排者回写 `orchestratorMemberId` |
 | unit（agent-api） | T-WGFB7 | 全部已读 | 仅 `@人类` 未读候选；差集 upsert；`markedCount=upsertedCount`；重复 0；`unreadForHuman` 准确；其他成员未读不变；归档组可调用；不触发 `dispatchMessage` |
-| unit（agent-api） | T-WGFB8 | resolver 选择集 | 请求 `projectWorkspace` 时 `withEnvironment=true`；未请求 false；成员根对象运行态按字段名判定；`Workgroup.agentConfig` 归一；`wrap` 文案透传 |
+| unit（agent-api） | T-WGFB8 | resolver 选择集 | 请求 `projectWorkspace` 时 `withEnvironment=true`；未请求 false；`createWorkgroup`/`archiveWorkgroup` 透传 `withRuntime/withEnvironment`；`destroyWorkgroupMember`/`retryWorkgroupMember` 成员根对象运行态按字段名判定；`Workgroup.agentConfig` 归一；`wrap` 文案透传 |
 | unit（agent-api） | T-WGFB9 | 契约双写 | 三类型/三字段/三 mutation 与手写 schema 逐字段一致；`goal: String!`、`agentConfig`/`projectWorkspace` 可空 |
 | unit（agent-api） | T-WGFB10 | MCP 描述 | `workgroup_create.goal` / `role_create.initial_prompt` 描述含 32,000；无 JSON Schema `maxLength`；无新增参数 |
 | 前端 unit | T-WGFB-WEB1 | 环境摘要 | 折叠/展开；目标首行与完整目标；组默认 Harness/模式/模型；工作区名称/路径/控制器；缺失降级；无编辑入口 |
@@ -274,13 +276,13 @@ flowchart TD
 | 前端 unit | T-WGFB-WEB3 | 页面 key/参数 | `SessionView` key 仅 `sessionId`；`readOnlySyncToken` 由 state/sessionStatus/group.status 组合；切换成员重新挂载目标会话；环境摘要/Dashboard/Messages/Graph 参数透传 |
 | 前端 unit | T-WGFB-WEB4 | 接收者多选 | 默认 `orchestrator`（ACTIVE）；非 ACTIVE 回退首个 ACTIVE；无活跃禁用发送；`@all` 互斥；失效成员折叠/不可选；发送成功恢复默认 |
 | 前端 unit | T-WGFB-WEB5 | 消息操作 | `Ctrl/Cmd+Enter` 发送、空正文/发送中/归档短路；全部已读按钮禁用条件与成功后收敛；仅看未读/按成员（广播命中）/排序；正文缓存与草稿不丢 |
-| 前端 unit | T-WGFB-WEB6 | 成员兜底入口 | 无会话 FAILED 显示重试；有会话 FAILED 只显示继续；HUMAN/ORCHESTRATOR/归档不显示销毁；busy 互斥；确认弹窗取消不提交 |
+| 前端 unit | T-WGFB-WEB6 | 成员兜底入口 | 无会话 FAILED（含历史失败编排者）显示重试；有会话 FAILED 只显示继续；HUMAN/ORCHESTRATOR/归档不显示销毁；busy 互斥；确认弹窗取消不提交 |
 | 前端 unit | T-WGFB-WEB7 | 拓扑 rank 纯函数 | 无消息 `human 0 / orchestrator 1 / member 2`；双向边取主导方向；三节点环无反转；rank 压缩无空层；孤立成员锚定最近非空更低层；自环跳过 |
 | 前端 unit | T-WGFB-WEB8 | 拓扑联动 | 点击成员切换左侧会话并高亮；点击人类切群消息；归档组仍可点击；选中态描边 |
 | 前端 unit | T-WGFB-WEB9 | 长文本计数 | `GOAL_MAX_LENGTH=32000`；计数展示；接近上限 warning；超限错误保留对话框 |
 | 前端 unit | T-WGFB-SESS1 | 只读 token | token 变化触发一次 `GET_SESSION` network 重拉；首次挂载不重复；不重建 `EventSource` |
-| 前端 unit | T-WGFB-SESS2 | SSE 边沿 | 进入终态与从终态恢复均重拉；同一 token 去重；只读期间输入区收起、恢复后草稿还原 |
-| browser（L2） | T-WGFB-WEB-B1 | 窄视口 | 375px 环境摘要长目标/长路径、群消息多选、拓扑节点、成员兜底按钮无横向溢出 |
+| 前端 unit | T-WGFB-SESS2 | SSE 边沿 | 进入终态与从终态恢复均重拉；`readOnlySyncToken` 有值时按 token 去重，独立会话（undefined）仍按边沿重拉；只读期间输入区收起、恢复后草稿还原 |
+| browser（L2） | T-WGFB-WEB-B1 | 窄视口 | 320px/375px 环境摘要长目标/长路径、群消息多选、拓扑节点、成员兜底按钮无横向溢出 |
 | API 集成 | API-WGFB1~29 | 见独立 spec | [[20261213-feat-workgroup-ux-fallback-api-spec.md]] §4 |
 | E2E | E2E-WGFB1 | 跨服务黄金路径 | 建组（长目标）→ 详情头部展示目标/环境 → 群消息一键全部已读（`isolated`；≤1 条，不扩 `@smoke`） |
 | 回归 | 既有全量 | 零回归 | `tests/api` 串行全量；`workgroup.test.ts`/`workgroup-optimization.test.ts`/`workgroup-worktree-modes.test.ts`；前端 Workgroup 全套 + `SessionView.readonly.test.tsx` |
@@ -325,7 +327,6 @@ flowchart TD
    - `pnpm --dir apps/agent-web test`
    - `pnpm --dir servers/agent-api test`
    - `pnpm --dir servers/agent-api run build`
-   - `pnpm --dir servers/agent-api run lint`
    - `tests/api` 串行全量通过（含新增 `workgroup-ux-fallback.test.ts`）
 2. **发版顺序**（向后兼容，逐个发布）：
    1. **agent-api**：契约手写 schema、读模型、补偿清理、三个新 mutation、长度常量、MCP 描述。旧前端不请求新字段、不调用新 mutation，行为不变。
@@ -412,19 +413,20 @@ flowchart TD
 |---|---|---|---|
 | D1 | 用户侧销毁与 `role_destroy` 的归档/幂等顺序不同 | 抽出 `destroyMemberCore`，用户侧 `archivedBeforeIdempotent=true`，`role_destroy` 保持既有顺序 | 用户侧契约明确「归档组一律 `INVALID_STATE`，即使成员已 DESTROYED」；MCP 侧已有 `requireActiveMember` 归档拦截，保持行为零回归 |
 | D2 | 建组补偿如何覆盖 `Workgroup.create` 之后全段 | 以 `Workgroup.create` 成功为补偿起点，统一 `try/catch` 包住成员行、会话、激活；`Workgroup.create` 自身失败只回滚已供给组级副本 | 避免组行先消失导致级联目标不可定位；与领域模型不变量 22 一致 |
-| D3 | `projectWorkspace` 是否进入侧边栏基础 fragment | **不进入** `GET_WORKGROUPS` 基础 fragment；仅详情 `WORKGROUP_DETAIL_FIELDS` 追加。`goal/agentConfig` 随组文档零额外查询，可进入基础 fragment | 避免 15s 列表轮询触发 +2 次 join；提案 §5.1「侧边栏基础 fragment 不变」 |
+| D3 | `goal/agentConfig/projectWorkspace` 是否进入侧边栏基础 fragment | **不进入** `GET_WORKGROUPS` 使用的 `WORKGROUP_FIELDS`；三者统一只追加到详情 `WORKGROUP_DETAIL_FIELDS`。服务端 `workgroups` 查询仍可被任何调用方按需请求这些字段（选择集决定是否 join），但前端基础列表 fragment 保持不变 | 技术提案 §5.1 明确锁定「侧边栏基础 fragment 不变」；`goal` 上限 32,000，若进入 15s 轮询会放大 `N × 32,000` 载荷并扩大既有列表测试夹具改动面 |
 | D4 | `markRead` 返回计数的兼容性 | 返回 `{ upsertedCount, matchedCount }`；既有调用方忽略返回值；重复键冲突 catch 返回 `{ upsertedCount: 0, matchedCount: 0 }` | 不改变既有已读语义，仅新增可观测计数 |
 | D5 | 重试失败如何避免停在 `CREATING` | catch 内**先**执行 `updateOne({ _id, state:'CREATING' }, { $set:{ state:'FAILED', failReason } })`（0 命中不覆盖 `DESTROYED`），再决定 `WorkgroupError` 透传或包装 `WORKGROUP_MEMBER_START_FAILED` | 吸收上游审核提醒 2；与既有 `createMember` 一致 |
 | D6 | 编排者重试成功后的组级引用 | 成功后若 `Workgroup.orchestratorMemberId` 为空则 `$set` 该成员 `_id`；失败仅告警不回滚 | 历史残废组恢复后 MCP 装配需要组级引用；领域模型不变量 23 |
 | D7 | 历史 `agentConfig` 空对象 | `normalizeGroupAgentConfig` 在 `assembleViews` 与 `Workgroup.agentConfig` 字段 resolver 双归一；`goal` 单独归 `''` | backend-rules 嵌套子文档空对象物化陷阱；上游审核提醒 3 |
 | D8 | 长文本常量放哪里 | 放 `service.ts` 顶部并导出 `WORKGROUP_GOAL_MAX_LENGTH`/`MEMBER_INITIAL_PROMPT_MAX_LENGTH`；`STATUS_DESCRIPTION_MAX_LENGTH` 保持私有 2,000 | 单一来源、改动最小；MCP 工具描述只写文案不写 `maxLength` |
-| D9 | `SessionView` 只读同步如何避免重复请求 | token effect 跳过首次；SSE 终态/恢复边沿用 `lastReadOnlySyncRef` 记录最近 token 去重；不把 token 加入 SSE effect 依赖 | 不重建 EventSource，避免双请求与闪烁 |
+| D9 | `SessionView` 只读同步如何避免重复请求 | token effect 跳过首次；SSE 终态/恢复边沿用去重键 `readOnlySyncToken ?? 'standalone'` + 边沿状态记录最近一次重拉；独立会话（token undefined）不参与 token 去重，仍按边沿重拉；不把 token 加入 SSE effect 依赖 | 不重建 EventSource；避免工作组页双请求/闪烁，同时不误抑制独立会话 `/sessions/:id` 的终态重拉 |
 | D10 | 群消息「全部取消」语义 | 存在可选成员时回退默认接收者；无活跃成员时保持空选择并禁止发送 | 避免空数组被服务端解释为广播；PRD 异常边界 |
 | D11 | 拓扑无消息时是否保留所有节点 | 保留全部节点，初始层级 human 0 / orchestrator 1 / members 2；无递增入边成员锚定最近非空更低层 | 满足 PRD「不再一字排开」；避免 dagre 把孤立成员当根节点 |
 | D12 | 是否新增 MCP 工具 | **不新增**；用户侧销毁/重试/全部已读仅 GraphQL | 不扩散角色级写权限面；提案 §3.2 |
 | D13 | 是否新增迁移 | **不新增**；历史数据读取降级 | 字段/index 已存在；避免无意义回填与部署风险 |
 | D14 | API 测试如何确定性触发建组失败 | 通过 fake controller `git:worktree:add` 失败（`failWorktreeAdd`）在 `Workgroup.create` 之后/之前触发；成功后失败分支由 T-WGFB4 单测 mock 覆盖 | API 层不伪造会话内部异常；单测覆盖 `startMemberSession` 后失败 |
 | D15 | 归档组「草稿恢复」验收口径 | 归档为不可逆终态，不实现取消归档；草稿保留/恢复只在成员 `FAILED → ACTIVE`（继续）验收；归档仅验收只读回看、草稿保留、滚动不重置 | 与领域模型「归档不可逆」一致；吸收上游审核提醒 1 |
+| D16 | 历史组缺组默认 `agentConfig` 时重试拉起 | `retryMember` 在 CAS 前用 `normalizeGroupAgentConfig(group.agentConfig)` 校验；组默认与成员快照均缺失时返回可读 `INVALID_STATE`（引导归档/删除后重建），不进入 `startMemberSession` | 避免 `startMemberSession` 读取 `group.agentConfig.acpServerType` 时空指针异常；历史数据降级口径 |
 
 ### 8.3 上游非阻断提醒处理
 
@@ -460,7 +462,7 @@ flowchart TD
 ### 9.3 测试与交付
 
 - [ ] `pnpm --dir apps/agent-web run graphql:check`、`build`、`test`（unit + browser）通过。
-- [ ] `pnpm --dir servers/agent-api test`、`build`、`lint` 通过。
+- [ ] `pnpm --dir servers/agent-api test`、`build` 通过（该包无 `lint` 脚本，以后端测试 + 构建为门禁）。
 - [ ] `tests/api` 串行全量通过（含 API-WGFB1~29）；E2E-WGFB1 通过（`isolated`）。
 - [ ] 既有 #648/#686/#760/#761 用例零回归（继续/催促/Worktree 清理/归档删除/消息调度/未读展开）。
 - [ ] 领域模型核对完成；无回写时 PR 描述标注「已核对，无回写」。
@@ -479,7 +481,6 @@ pnpm --dir apps/agent-web run test:browser
 # 后端
 pnpm --dir servers/agent-api test
 pnpm --dir servers/agent-api run build
-pnpm --dir servers/agent-api run lint
 
 # API 集成（仅 Aspire 编排；串行，不与 E2E 并行）
 aspire start && aspire wait agent-api && aspire wait controller-api
@@ -488,7 +489,7 @@ CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<internal-api-token> \
 MONGODB_URI=<mongodb-uri> \
 REDIS_URL=<redis-uri> \
-pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
+pnpm --dir tests/api test -- src/agent-api/workgroup-ux-fallback.test.ts
 
 # E2E（isolated）
 pnpm --dir tests/e2e run typecheck

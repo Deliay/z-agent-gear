@@ -9,7 +9,7 @@ type: Permanent
 **关联 PRD**：[[../../product/draft/20261213-workgroup-ux-fallback.md]]
 **关联实现方案**：[[20261213-feat-workgroup-ux-fallback.md]]
 **关联技术提案**：[[../proposals/20261213-feat-workgroup-ux-fallback.md]]
-**Spec 版本**：v1.0
+**Spec 版本**：v1.1（返工修订）
 **创建日期**：2026-12-13
 **作者**：ZeroAsh Agent
 **feat-branch**：`feature/20261213-workgroup-ux-fallback`
@@ -55,7 +55,7 @@ CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<internal-api-token> \
 MONGODB_URI=<mongodb-uri> \
 REDIS_URL=<redis-uri> \
-pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
+pnpm --dir tests/api test -- src/agent-api/workgroup-ux-fallback.test.ts
 ```
 
 - `tests/api` 已强制串行（`fileParallelism: false`），**禁止**与 `tests/e2e` 并行跑在同一套服务上（common-rules Test Pitfalls）。
@@ -77,7 +77,8 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
 
 | 组件 | 能力 | 断言用途 |
 |---|---|---|
-| `registerFakeController(token, tag, opts)` | 复用既有样板：注册控制器、`acp:check`、`acp:start/stop`、`git:worktree:add`、`git:worktree:remove`、`fs:remove-dir`；记录 `events`；新增 `failWorktreeAdd`、`failStart`、`respondStop`、`startDelayMs` 变体 | 全部用例 |
+| `registerFakeController(token, tag, opts)` | 复用既有样板：注册控制器、`acp:check`、`acp:start/stop`、`git:worktree:add`、`git:worktree:remove`、`fs:remove-dir`；记录 `events`；新增 `failWorktreeAdd`、`respondStop` 变体（`acp:start` 在 `sessionService.create` 中为异步发布，不用于同步失败注入） | 全部用例 |
+| `gqlRequest(query, variables, token, opts?)` | GraphQL 请求；`opts.workspaceId` 写入 `x-workspace-id` 头，用于只读全局工作区场景 | 全部；API-WGFB25/28 |
 | `createWorkgroup(token, input)` | `CREATE_WORKGROUP` mutation，返回 `id/goal/agentConfig/projectWorkspace/members` | 投影/建组/补偿/长度 |
 | `queryWorkgroup(token, id)` | `workgroup(id)` 全字段（含成员运行态） | 全部 |
 | `queryWorkgroups(token, archived?)` | `workgroups` 基础列表（不请求 `projectWorkspace`） | 可见性/列表不新增组 |
@@ -105,12 +106,12 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
 | F3 | 标准工作组 | `createWorkgroup({ name, goal:'标准目标', acpServerType:'opencode', modeId:'build', modelId:'mimo', ... })` | API-WGFB1/6/9/11~26 |
 | F4 | PER_MEMBER 成员组 | F3 建组后经 MCP `role_create` 创建 `dev-a`；可选 `ISOLATED` | API-WGFB11~16 |
 | F5 | 创建阶段失败成员（无会话） | F3 建组 → fake `failWorktreeAdd=true` → MCP `role_create({ worktree_mode:'ISOLATED' })` → 成员 `FAILED` 且 `sessionId=null` | API-WGFB21/22 |
-| F6 | 归档工作组 | F3 建组 → `archiveWorkgroup` | API-WGFB13/19/25 |
+| F6 | 归档工作组（含可兜底成员） | F4 建出 `dev-a` 后 `archiveWorkgroup`（成员收敛 DESTROYED、组 ARCHIVED）；若用例只需要编排者/人类，可用 F3 → `archiveWorkgroup` 变体 | API-WGFB13/19/25 |
 | F7 | 历史旧文档 | `seedLegacyGroup`：一条缺 `goal`、`agentConfig:{}`；一条 `agentConfig.acpServerType='opencode'`；可选删除 `controllerworkspaces` 行 | API-WGFB2/3/5 |
 | F8 | GROUP_SHARED 组 | `createWorkgroup({ worktreeMode:'GROUP_SHARED' })` | API-WGFB10/20 |
 | F9 | 历史残废编排者 | F3 建组后直写 orchestrator `state='FAILED', sessionId=null`，组 `orchestratorMemberId=null` | API-WGFB23 |
 | F10 | 多接收者消息 | F3 建组 + F4 成员后 `sendWorkgroupMessage`：广播、定向 human、human 自己发送 | API-WGFB24~26 |
-| F11 | 只读全局工作区 | 既有 helper 创建全局工作区并切换为只读（或按既有 suite 口径构造） | API-WGFB28 |
+| F11 | 只读全局工作区（真实平台口径） | ① `POST /internal/tenants` 创建团队租户，取得 `globalWorkspace.id`（`teamGlobalId`）；② 将用户以 `role:'developer'` 加入该租户；③ 以 `admin`/直写在 `teamGlobalId` 下准备一个含未读消息的可见工作组；④ 该用户后续 GraphQL 请求带 `x-workspace-id: teamGlobalId`。平台无「切换工作区只读」接口，禁止用不存在的 mutation 构造 | API-WGFB25/28 |
 
 > 通用约定：**写工作目录策略、成员生命周期必须走真实入口**（GraphQL `createWorkgroup` / `archiveWorkgroup`、MCP `role_create`）；直写仅用于「历史旧文档、创建阶段失败、归档/清理状态、环境失效、只读工作区」等无法用正常路径确定性构造的变体，且必须在断言中说明「直写模拟的是同一字段语义」。
 
@@ -141,7 +142,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-WGFB9 | PER_MEMBER 编排者独立副本创建失败 → 不残留组 | F1/F2：`failWorktreeAdd=true` → `createWorkgroup({ worktreeMode:'PER_MEMBER' })` | 返回可读失败（`WORKGROUP_CREATE_FAILED` 或原业务码，不含内部路径）；`workgroups` 不新增该组；`workgroupmembers` 无该组行；`sessions` 无 `workgroupInstanceId` 行；fake `events` 记录 `git:worktree:add`（失败）且无残留成功副本 |
-| API-WGFB10 | GROUP_SHARED 组级副本供给失败 → 不产生组/副本 | F1/F2：`failWorktreeAdd=true` → `createWorkgroup({ worktreeMode:'GROUP_SHARED' })` | 返回可读失败；无 `workgroups`/`workgroupmembers`/`sessions` 行；fake `events` 含一次失败的 `git:worktree:add`，无 `git:worktree:add` 成功后残留路径；列表不出现该组 |
+| API-WGFB10 | GROUP_SHARED 组级副本供给失败（写库前）→ 不产生组/副本 | F1/F2：`failWorktreeAdd=true` → `createWorkgroup({ worktreeMode:'GROUP_SHARED' })` | 返回可读失败；无 `workgroups`/`workgroupmembers`/`sessions` 行；fake `events` 含一次失败的 `git:worktree:add`，无 `git:worktree:add` 成功后残留路径；列表不出现该组。**说明**：该路径在 `Workgroup.create` 之前失败，属 #760 既有供给路径；`GROUP_SHARED` 写库后失败触发的组级副本回滚由 `T-WGFB4` 单测 mock 覆盖 |
 
 > 说明：`Workgroup.create` 之后成员行/会话激活失败的分支由 `T-WGFB4` 单测用 mock 覆盖；API 层用 worktree 供给失败做确定性注入（D14）。
 
@@ -151,7 +152,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
 |---|---|---|---|
 | API-WGFB11 | 销毁活跃成员：状态收敛、会话只读、worktree 保留 | F4：`destroyMember(dev-a)` | 返回成员 `state='DESTROYED'`、`sessionId` 保留非空、`destroyedAt` 非空；DB 成员行同值；会话 `status='ended'`（或 `acp:stop` 已发）；fake `events` 含 `acp:stop` 且**不含** `git:worktree:remove`/`fs:remove-dir`；成员 `worktreePath` 不变 |
 | API-WGFB12 | 非归档组重复销毁幂等 | F4：连续两次 `destroyMember(dev-a)` | 第一次成功；第二次成功返回同一成员（`state='DESTROYED'`），无 `errors`；不重复关闭会话/不报错 |
-| API-WGFB13 | 归档判定先于已销毁幂等 | F6：先归档组（成员已 `DESTROYED`）→ `destroyMember(dev-a)` | `errors[0].message` 含「工作组已归档」或 `INVALID_STATE` 语义；成员/会话/worktree 状态不变；即使成员已 `DESTROYED` 也不返回成功 |
+| API-WGFB13 | 归档判定先于已销毁幂等 | F6 已归档组（`dev-a` 已 `DESTROYED`）→ `destroyMember(dev-a)` | `errors[0].message` 含「工作组已归档」或 `INVALID_STATE` 语义；成员/会话/worktree 状态不变；即使成员已 `DESTROYED` 也不返回成功 |
 | API-WGFB14 | 编排者/人类不可销毁 | F3：分别对 `orchestrator`、`human` 成员 id 调 `destroyMember` | 两者均 `INVALID_PARAMS`，message 含「不能销毁」语义；成员状态/worktree/会话不变 |
 | API-WGFB15 | 跨组/不存在 memberId 不泄存在性 | 用户 A 的组 + 用户 B 的成员 id；或误传组 id 作为 memberId | `NOT_FOUND`；不泄露目标成员是否存在；无状态变化 |
 | API-WGFB16 | 并发重复销毁只生效一次 | F4：`Promise.all([destroyMember, destroyMember])` | 最终成员 `DESTROYED`；两次结果均成功幂等或一次 `INVALID_STATE`（CAS 并发），不得出现 `CREATING`/`ACTIVE`；`acp:stop` 至多一次；无 worktree remove |
@@ -173,7 +174,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-WGFB24 | 只标记 `@人类` 未读并返回计数 | F10：构造广播、定向 human、human 自己发送三类消息 → `markAllRead` | 返回 `markedCount` 等于广播 + 定向 human（不含 human 自己发送、不含已读）；`unreadForHuman=0`；`workgroup.unreadForHuman=0` 且消息 `unreadForHuman` 全 false；`(messageId,'human')` 记录数正确 |
-| API-WGFB25 | 归档组与只读工作区可标记已读 | F6 归档组 + F11 只读全局工作区场景：`markAllRead` | 归档组成功（`markedCount>=0`、无 `INVALID_STATE`）；只读工作区成功（不返回 `global workspace is read-only`）；其他成员未读不变；不触发消息调度（fake 无新增 `acp:cancel`/`addMessage` 注入） |
+| API-WGFB25 | 归档组与只读工作区可标记已读 | ① F6 归档组：`markAllRead`；② F11 只读全局工作区：`admin`/直写在 `teamGlobalId` 下准备含未读消息的可见工作组 → `developer` 带 `x-workspace-id: teamGlobalId` 调 `markAllRead` | ① 归档组成功（`markedCount>=0`、无 `INVALID_STATE`）；② 只读工作区成功（不返回 `global workspace is read-only`），`markedCount` 与实际未读一致；两者其他成员未读不变；不触发消息调度（fake 无新增 `acp:cancel`/`addMessage` 注入） |
 | API-WGFB26 | 无未读/重复/并发幂等 | F10 已全部已读后再次 `markAllRead`；或并发两次 | 首次后再次 `markedCount=0`、`unreadForHuman=0`、无错误；并发两次合计 `markedCount` 等于实际未读数（唯一索引吸收），不重复统计、不报错；其他成员 `(messageId,'member')` 不受影响 |
 | API-WGFB27 | 不可见组不泄露存在性 | 用户 B 对 A 的组调 `markAllRead` | `NOT_FOUND`；不返回计数；无已读写入 |
 
@@ -181,8 +182,8 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-ux-fallback.test.ts
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-WGFB28 | 未登录/越权/全局只读写入口 | ① 无 token `createWorkgroup` / `destroyMember` / `retryMember`；② 用户 B 对 A 的组执行三个 mutation；③ 全局只读工作区 developer 执行 `createWorkgroup` / `destroyMember` / `retryMember` | ① `Not authenticated`；② `NOT_FOUND`/不泄露存在性、零副作用；③ `global workspace is read-only`（`WORKSPACE_READ_ONLY_MESSAGE`），无组/无 `acp:start`/无状态变化 |
-| API-WGFB29 | 项目工作区存在但控制器缺失 | F3 后直写删除 `controllers` 行（或直写组 `controllerId` 指向不存在控制器）→ `queryWorkgroup` | `projectWorkspace.id/name/path` 仍返回（工作区行存在），`controllerName=null`；组其余字段正常；不因 join 缺失抛错 |
+| API-WGFB28 | 未登录/越权/全局只读写入口 | ① 无 token `createWorkgroup` / `destroyMember` / `retryMember`；② 用户 B 对 A 的组执行三个 mutation；③ F11 的 `developer` 带 `x-workspace-id: teamGlobalId` 执行 `createWorkgroup` / `destroyMember` / `retryMember` | ① `Not authenticated`；② `NOT_FOUND`/不泄露存在性、零副作用；③ `global workspace is read-only`（`WORKSPACE_READ_ONLY_MESSAGE`），无组/无 `acp:start`/无状态变化 |
+| API-WGFB29 | 项目工作区存在但控制器行缺失 | F3 后**仅删除 `controllers` 行**（保留工作区行及其 `controllerId`）→ `queryWorkgroup` | `projectWorkspace.id/name/path` 仍返回（工作区行存在且 `controllerId` 与组匹配），`controllerName=null`；组其余字段正常；不因 join 缺失抛错。**禁止**只改组 `controllerId` 指向不存在控制器（会命中「控制器不匹配」而降级 `projectWorkspace=null`，与本用例断言冲突；该降级由 API-WGFB3 覆盖） |
 
 ## 5. 失败判定与执行纪律
 
