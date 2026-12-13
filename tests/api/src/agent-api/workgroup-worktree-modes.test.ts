@@ -16,6 +16,7 @@ import {
   destroyWorktrees,
   gql,
   gqlError,
+  internalApi,
   mcpCall,
   memberBySlug,
   queryShared,
@@ -23,6 +24,7 @@ import {
   queryWorktrees,
   registerFakeController,
   sessionToken,
+  waitFor,
   type FakeController,
 } from './workgroup-worktree-modes-support.js';
 
@@ -114,6 +116,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         expect(wg.view.initNewWorktree).toBe(false);
         expect(wg.view.worktreePath).toBeTruthy();
         expect(wg.view.worktreeBranch).toBeTruthy();
+        expect(wg.view.worktreeBranch).toContain('group-shared');
+        expect(wg.view.worktreeBranch).toContain(wg.name);
         expect(wg.view.worktreeCleanupState).toBe('NONE');
         expect(fake.addedPaths).toHaveLength(1);
 
@@ -393,7 +397,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           worktreeBranch: wg.view.worktreeBranch,
           cleanupState: 'NONE',
         });
-        expect(shared.activeSessionCount).toBeGreaterThanOrEqual(2);
+        // 工作组内仍持有该路径的活跃会话：编排者 + shared-inherit 成员
+        expect(shared.activeSessionCount).toBe(2);
         expect(fake.addedPaths).toHaveLength(1);
       }, 120_000);
 
@@ -407,6 +412,9 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
         const perMember = await createWorkgroup(userA.token, fake, { worktreeMode: 'PER_MEMBER' });
         expect(await queryShared(userA.token, perMember.id)).toBeNull();
+        const perMemberDestroy = await destroyShared(userA.token, perMember.id);
+        expect(perMemberDestroy).toMatchObject({ success: false, skipped: true });
+        expect(fake.removedPaths).toHaveLength(0);
       }, 120_000);
     });
 
@@ -577,16 +585,26 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         const destroyed = await destroyMember(userA.token, wg.id, isolated.id);
         expect(destroyed.results[0]).toMatchObject({ success: true });
         expect(fake.removedPaths).toEqual([isolated.worktreePath]);
-        const stopIndex = fake.events.indexOf('acp:stop');
-        const removeIndex = fake.events.indexOf('git:worktree:remove');
-        expect(stopIndex).toBeGreaterThanOrEqual(0);
-        expect(stopIndex).toBeLessThan(removeIndex);
+        expect((await readMember(isolated.id))?.worktreeCleanupState).toBe('REMOVED');
+
+        // 先停后删：服务层先 `await sessionService.close()`（会话行 ended + 下发 acp:stop）再下发
+        // remove（调用顺序由单测 T-WGWTM18 断言）。跨服务 Redis 订阅回调并发派发，控制器侧
+        // 收包顺序不受契约约束，因此这里断言「会话已结束 + 两类命令均已下发」，不锁到达顺序。
+        expect((await readSession(isolated.sessionId))?.status).toBe('ended');
+        await waitFor(
+          () => (fake.events.includes('acp:stop') ? true : undefined),
+          5_000,
+          'acp:stop delivered',
+        );
+        expect(fake.events).toContain('git:worktree:remove');
+        // 组共享副本不受成员单行清理影响
+        expect((await readGroup(wg.id))?.worktreePath).toBe(wg.view.worktreePath);
         expect((await readMember(inherit.id))?.worktreeCleanupState).toBe('NONE');
       }, 180_000);
     });
 
     describe('4.7 鉴权与可见性（API-WGWTM28）', () => {
-      it('API-WGWTM28: 未登录拒绝；他人工作组不可见/不可清理', async () => {
+      it('API-WGWTM28: 未登录拒绝；他人工作组不可见/不可清理；只读工作区拒写', async () => {
         const unauthenticated = await gqlError(
           `mutation Create($input: CreateWorkgroupInput!) { createWorkgroup(input: $input) { id } }`,
           { input: { name: 'x', goal: 'y', controllerId: 'c', acpServerType: 'opencode', controllerWorkspaceId: 'w' } },
@@ -607,8 +625,49 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           userB.token,
         );
         expect(error).toContain('工作组不存在');
-        // 只读工作区（全局工作区 developer）由 agent-api 单测 service.test.ts / worktree-cleanup.test.ts
-        // 的「global workspace is read-only」用例覆盖（API 夹具需跨租户成员，不在本 spec 构造）。
+
+        // ③ 团队全局工作区 + developer：写入口（建组 / 销毁共享副本）一律只读拒绝且零副作用
+        const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+        const team = await internalApi('/internal/tenants', 'POST', {
+          name: `wgwtm-ro-${suffix}`.slice(0, 60),
+        });
+        expect(team.status, JSON.stringify(team.body)).toBe(201);
+        const teamTenantId = team.body.tenant.id as string;
+        const teamGlobalId = team.body.globalWorkspace.id as string;
+        const joined = await internalApi(`/internal/tenants/${teamTenantId}/members`, 'POST', {
+          username: userB.username,
+          role: 'developer',
+        });
+        expect([200, 201], JSON.stringify(joined.body)).toContain(joined.status);
+
+        const beforeGroups = await groupCount();
+        fake.addedPaths.length = 0;
+        const readOnlyCreate = await gqlError(
+          `mutation Create($input: CreateWorkgroupInput!) { createWorkgroup(input: $input) { id } }`,
+          {
+            input: {
+              name: 'ro-create',
+              goal: 'ship it',
+              controllerId: fake.controllerId,
+              acpServerType: 'opencode',
+              controllerWorkspaceId: new mongoose.Types.ObjectId().toString(),
+              worktreeMode: 'GROUP_SHARED',
+            },
+          },
+          userB.token,
+          teamGlobalId,
+        );
+        expect(readOnlyCreate).toBe('global workspace is read-only');
+
+        const readOnlyDestroy = await gqlError(
+          `mutation D($id: ID!) { destroyWorkgroupSharedWorktree(id: $id) { success } }`,
+          { id: new mongoose.Types.ObjectId().toString() },
+          userB.token,
+          teamGlobalId,
+        );
+        expect(readOnlyDestroy).toBe('global workspace is read-only');
+        expect(await groupCount()).toBe(beforeGroups);
+        expect(fake.addedPaths).toHaveLength(0);
       }, 120_000);
     });
 

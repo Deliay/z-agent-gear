@@ -111,9 +111,16 @@ export const CREATE_SESSION = `
   }
 `;
 
-export function gqlRequest(query: string, variables?: Record<string, unknown>, token?: string) {
+export function gqlRequest(
+  query: string,
+  variables?: Record<string, unknown>,
+  token?: string,
+  workspaceId?: string,
+) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
+  // 工作区上下文：全局只读工作区（团队 developer）用例需要显式 x-workspace-id
+  if (workspaceId) headers['x-workspace-id'] = workspaceId;
   return fetch(API_URL, {
     method: 'POST',
     headers,
@@ -125,8 +132,9 @@ export async function gql<T = any>(
   query: string,
   variables?: Record<string, unknown>,
   token?: string,
+  workspaceId?: string,
 ): Promise<T> {
-  const res = await gqlRequest(query, variables, token);
+  const res = await gqlRequest(query, variables, token, workspaceId);
   const body = (await res.json()) as { data?: T; errors?: Array<{ message: string }> };
   expect(body.errors, JSON.stringify(body.errors)).toBeUndefined();
   return body.data as T;
@@ -136,10 +144,36 @@ export async function gqlError(
   query: string,
   variables?: Record<string, unknown>,
   token?: string,
+  workspaceId?: string,
 ): Promise<string> {
-  const res = await gqlRequest(query, variables, token);
+  const res = await gqlRequest(query, variables, token, workspaceId);
   const body = (await res.json()) as { errors?: Array<{ message: string }> };
   return body.errors?.[0]?.message ?? '';
+}
+
+/** agent-api 内部端点 origin（`API_URL` 去掉 `/graphql`），用于造团队租户/成员夹具 */
+export const AGENT_API_BASE = API_URL.replace(/\/graphql\/?$/, '');
+
+export async function internalApi(
+  path: string,
+  method: 'POST' | 'DELETE',
+  body?: unknown,
+): Promise<{ status: number; body: any }> {
+  const token = process.env.INTERNAL_API_TOKEN;
+  if (!token) throw new Error('internalApi requires INTERNAL_API_TOKEN');
+  const res = await fetch(`${AGENT_API_BASE}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await res.text();
+  let parsed: any = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // 保留原始文本便于排查
+  }
+  return { status: res.status, body: parsed };
 }
 
 export function createClient(): ClientSocket {
