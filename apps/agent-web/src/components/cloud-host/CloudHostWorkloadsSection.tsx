@@ -29,8 +29,17 @@ interface CloudHostWorkloadsSectionProps {
 }
 
 function getErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
+  if (error instanceof Error && error.message) {
+    if (error.message === 'Workload not found') {
+      return '工作负载不存在或当前租户不可用'
+    }
+    return error.message
+  }
   return '安装工作负载失败，请稍后重试'
+}
+
+function workloadLabel(workload: CloudHostWorkloadItemData): string {
+  return workload.displayName ?? workload.name
 }
 
 // 后端 paramSchema.type 落库为小写（text/select/multi_select/boolean），
@@ -288,7 +297,9 @@ export default function CloudHostWorkloadsSection({
                       data-testid={`workload-item-${workload.workloadId}`}
                     >
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="min-w-0 break-words text-sm font-medium">{workload.name}</span>
+                        <span className="min-w-0 break-words text-sm font-medium">
+                          {workloadLabel(workload)}
+                        </span>
                         {workload.isPreset && (
                           <Badge variant="outline" className="shrink-0">
                             预制
@@ -298,6 +309,11 @@ export default function CloudHostWorkloadsSection({
                           <Badge variant="outline" className="shrink-0">
                             可选
                           </Badge>
+                        )}
+                        {workload.workloadKind === 'HARNESS' && workload.harnessKey && (
+                          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                            {workload.harnessKey}
+                          </span>
                         )}
                         {workload.installed && (
                           <Badge variant="secondary" className="shrink-0">
@@ -309,7 +325,7 @@ export default function CloudHostWorkloadsSection({
                             type="button"
                             size="sm"
                             variant="outline"
-                            aria-label={`安装 ${workload.name}`}
+                            aria-label={`安装 ${workloadLabel(workload)}`}
                             disabled={workload.installed || !hostRunning}
                             onClick={() => openInstallDialog(workload)}
                           >
@@ -341,7 +357,7 @@ export default function CloudHostWorkloadsSection({
           <DialogHeader>
             <DialogTitle>安装工作负载</DialogTitle>
             <DialogDescription>
-              {installTarget?.name}
+              {installTarget ? workloadLabel(installTarget) : null}
             </DialogDescription>
           </DialogHeader>
           <div className="min-w-0 space-y-3">

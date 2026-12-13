@@ -456,7 +456,7 @@ export const GET_ACP_CAPABILITIES = gql`
 `
 
 export const GET_ACP_SERVER_OPTIONS = gql`
-  query GetAcpServerOptions($controllerId: ID!, $acpServerType: AcpServerType!) {
+  query GetAcpServerOptions($controllerId: ID!, $acpServerType: String!) {
     acpServerOptions(controllerId: $controllerId, acpServerType: $acpServerType) {
       modes { id name description }
       models { id name provider }
@@ -474,6 +474,7 @@ export const CLOUD_HOST_FIELDS = gql`
     name
     status
     harnessTypes
+    harnessKeys
     defaultSessionId
     activeSessionCount
     failureReason
@@ -547,6 +548,12 @@ export const CLOUD_HOST_CAPABILITIES = gql`
     cloudHostCapabilities {
       enabled
       supportedHarnesses
+      harnessOptions {
+        harnessKey
+        displayName
+        source
+        available
+      }
     }
   }
 `
@@ -640,7 +647,9 @@ export const CLOUD_HOST_WORKLOADS = gql`
     cloudHostWorkloads(controllerId: $controllerId) {
       workloadId
       name
+      displayName
       workloadKind
+      harnessKey
       paramSchema
       dependsOnWorkloadIds
       isPreset
@@ -657,7 +666,9 @@ export const CLOUD_HOST_WORKLOAD_CATALOG = gql`
     cloudHostWorkloadCatalog {
       workloadId
       name
+      displayName
       workloadKind
+      harnessKey
       paramSchema
       dependsOnWorkloadIds
       isPreset
@@ -855,7 +866,7 @@ export const GET_HOME_DIRECTORY = gql`
 `
 
 export const LIST_HISTORY_SESSIONS = gql`
-  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: AcpServerType = opencode, $cursor: String) {
+  query ListHistorySessions($controllerId: ID!, $workspaceId: ID!, $acpServerType: String = "opencode", $cursor: String) {
     listHistorySessions(controllerId: $controllerId, workspaceId: $workspaceId, acpServerType: $acpServerType, cursor: $cursor) {
       sessions {
         sessionId
@@ -1401,7 +1412,7 @@ export const SETTINGS_OVERVIEW = gql`
 /** Harness 登录态探测（设置页/会话温和提示）：控制器离线/版本过旧统一 UNKNOWN。 */
 export const HARNESS_LOGIN_STATUS = gql`
   query HarnessLoginStatus($controllerId: ID!) {
-    harnessLoginStatus(controllerId: $controllerId, serverType: kimi_code)
+    harnessLoginStatus(controllerId: $controllerId, serverType: "kimi_code")
   }
 `
 

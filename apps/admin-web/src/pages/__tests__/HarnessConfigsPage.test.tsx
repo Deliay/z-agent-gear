@@ -27,17 +27,43 @@ vi.mock('sonner', () => ({
 }))
 
 interface ConfigRow {
-  harnessType: string
+  harnessKey: string
+  displayName: string
+  source: 'BUILTIN' | 'CUSTOM'
   compactCommand: string
   updatedAt: string
 }
 
 interface MutationArgs {
-  variables?: { harnessType?: string; compactCommand?: string }
+  variables?: { harnessKey?: string; compactCommand?: string }
   refetchQueries?: unknown[]
 }
 
 const UPDATED_AT = '2026-11-15T08:00:00.000Z'
+
+const BUILTIN_ROWS: ConfigRow[] = [
+  {
+    harnessKey: 'opencode',
+    displayName: 'OpenCode',
+    source: 'BUILTIN',
+    compactCommand: '/compact',
+    updatedAt: UPDATED_AT,
+  },
+  {
+    harnessKey: 'kimi_code',
+    displayName: 'Kimi Code',
+    source: 'BUILTIN',
+    compactCommand: '/compact',
+    updatedAt: UPDATED_AT,
+  },
+  {
+    harnessKey: 'deepseek_harness',
+    displayName: 'DeepSeek Harness',
+    source: 'BUILTIN',
+    compactCommand: '/compact',
+    updatedAt: UPDATED_AT,
+  },
+]
 
 function mockQuery(configs?: ConfigRow[], overrides: Partial<{ loading: boolean; error?: Error }> = {}) {
   mocks.useQuery.mockReturnValue({
@@ -62,31 +88,44 @@ describe('HarnessConfigsPage', () => {
     mocks.mutationImpl = undefined
   })
 
-  // T-HC-WEB1：三行 Harness 展示与默认 /compact 回显（含库内自定义值回显）、加载分支
-  it('T-HC-WEB1 固定渲染三行 Harness，缺失行回显默认 /compact，库内值原样回显', () => {
+  // T-HC-PAGE1：动态渲染内置 + 自定义，默认 /compact 回显、来源徽标、加载/错误分支
+  it('T-HC-PAGE1 动态渲染内置与自定义 Harness，回显压缩指令与来源徽标', () => {
     mockQuery([
-      { harnessType: 'OPENCODE', compactCommand: '/compact', updatedAt: UPDATED_AT },
-      { harnessType: 'DEEPSEEK_HARNESS', compactCommand: '/ctx-compact', updatedAt: UPDATED_AT },
+      ...BUILTIN_ROWS.slice(0, 2),
+      {
+        harnessKey: 'my_agent',
+        displayName: 'My Agent',
+        source: 'CUSTOM',
+        compactCommand: '/ctx-compact',
+        updatedAt: UPDATED_AT,
+      },
     ])
     render(<HarnessConfigsPage />)
 
     expect(screen.getByText('OpenCode')).toBeDefined()
     expect(screen.getByText('Kimi Code')).toBeDefined()
-    expect(screen.getByText('DeepSeek Harness')).toBeDefined()
+    expect(screen.getByText('My Agent')).toBeDefined()
+    expect(screen.getByText(/^opencode/)).toBeDefined()
+    expect(screen.getByText(/^my_agent/)).toBeDefined()
+    expect(screen.getAllByText('内置')).toHaveLength(2)
+    expect(screen.getByText('自定义')).toBeDefined()
 
-    const opencode = screen.getByLabelText('OpenCode 压缩指令') as HTMLInputElement
-    const kimi = screen.getByLabelText('Kimi Code 压缩指令') as HTMLInputElement
-    const deepseek = screen.getByLabelText('DeepSeek Harness 压缩指令') as HTMLInputElement
-
-    expect(opencode.value).toBe('/compact')
-    expect(kimi.value).toBe('/compact')
-    expect(deepseek.value).toBe('/ctx-compact')
-
+    expect((screen.getByLabelText('OpenCode 压缩指令') as HTMLInputElement).value).toBe('/compact')
+    expect((screen.getByLabelText('My Agent 压缩指令') as HTMLInputElement).value).toBe(
+      '/ctx-compact',
+    )
     expect(screen.getAllByRole('button', { name: /^保存 / })).toHaveLength(3)
-    expect(screen.getAllByRole('button', { name: /^保存 / }).every((btn) => btn.hasAttribute('disabled'))).toBe(false)
   })
 
-  it('T-HC-WEB1 首次加载分支为 loading && !data', () => {
+  it('T-HC-PAGE1 空列表提示「暂无可用 Harness」', () => {
+    mockQuery([])
+    render(<HarnessConfigsPage />)
+
+    expect(screen.getByText('暂无可用 Harness')).toBeDefined()
+    expect(screen.queryByRole('button', { name: /^保存 / })).toBeNull()
+  })
+
+  it('T-HC-PAGE1 首次加载分支为 loading && !data', () => {
     mockQuery(undefined, { loading: true })
     render(<HarnessConfigsPage />)
 
@@ -94,7 +133,7 @@ describe('HarnessConfigsPage', () => {
     expect(screen.queryByLabelText('OpenCode 压缩指令')).toBeNull()
   })
 
-  it('T-HC-WEB1 首次加载失败展示错误态并可重试', () => {
+  it('T-HC-PAGE1 首次加载失败展示错误态并可重试', () => {
     mockQuery(undefined, { error: new Error('boom') })
     render(<HarnessConfigsPage />)
 
@@ -103,25 +142,23 @@ describe('HarnessConfigsPage', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeDefined()
   })
 
-  // T-HC-WEB2：逐行保存调用 UPSERT_HARNESS_CONFIG（变量逐字段对齐）+ 成功 refetch
-  it('T-HC-WEB2 逐行保存提交 harnessType/compactCommand 并 refetch', async () => {
-    mockQuery([
-      { harnessType: 'OPENCODE', compactCommand: '/compact', updatedAt: UPDATED_AT },
-      { harnessType: 'KIMI_CODE', compactCommand: '/compact', updatedAt: UPDATED_AT },
-      { harnessType: 'DEEPSEEK_HARNESS', compactCommand: '/compact', updatedAt: UPDATED_AT },
-    ])
+  // T-HC-PAGE2：逐行保存按 harnessKey upsert + 成功 refetch
+  it('T-HC-PAGE2 逐行保存提交 harnessKey/compactCommand 并 refetch', async () => {
+    mockQuery(BUILTIN_ROWS)
     render(<HarnessConfigsPage />)
 
-    fireEvent.change(screen.getByLabelText('Kimi Code 压缩指令'), { target: { value: '  /summarize  ' } })
+    fireEvent.change(screen.getByLabelText('Kimi Code 压缩指令'), {
+      target: { value: '  /summarize  ' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '保存 Kimi Code' }))
 
     await waitFor(() => {
       expect(screen.getByLabelText('Kimi Code 压缩指令')).toHaveValue('/summarize')
     })
 
-    const call = mutationCall((args) => args.variables?.harnessType === 'KIMI_CODE')
+    const call = mutationCall((args) => args.variables?.harnessKey === 'kimi_code')
     expect(call).toBeDefined()
-    expect(call!.variables).toEqual({ harnessType: 'KIMI_CODE', compactCommand: '/summarize' })
+    expect(call!.variables).toEqual({ harnessKey: 'kimi_code', compactCommand: '/summarize' })
     expect(call!.refetchQueries).toHaveLength(1)
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
     // 逐行保存：只提交当前行
@@ -129,39 +166,31 @@ describe('HarnessConfigsPage', () => {
     expect(mocks.mutations.filter(({ fn }) => fn.mock.calls.length > 0)).toHaveLength(1)
   })
 
-  it('T-HC-WEB2 非法输入禁用保存并给出提示', () => {
-    mockQuery([
-      { harnessType: 'OPENCODE', compactCommand: '/compact', updatedAt: UPDATED_AT },
-    ])
+  it('T-HC-PAGE2 非法输入禁用保存并给出提示', () => {
+    mockQuery([BUILTIN_ROWS[0]])
     render(<HarnessConfigsPage />)
 
     const input = screen.getByLabelText('OpenCode 压缩指令')
     const save = screen.getByRole('button', { name: '保存 OpenCode' })
 
-    // 空值
     fireEvent.change(input, { target: { value: '' } })
     expect(save).toBeDisabled()
     expect(screen.getByText('指令需以 / 开头且长度 1~64')).toBeDefined()
 
-    // 不以 / 开头
     fireEvent.change(input, { target: { value: 'compact' } })
     expect(save).toBeDisabled()
     expect(screen.getByText('指令需以 / 开头且长度 1~64')).toBeDefined()
 
-    // 超 64 字符
     fireEvent.change(input, { target: { value: `/${'a'.repeat(64)}` } })
     expect(save).toBeDisabled()
 
-    // 合法后恢复可用且提示消失
     fireEvent.change(input, { target: { value: '/compact' } })
     expect(save).not.toBeDisabled()
     expect(screen.queryByText('指令需以 / 开头且长度 1~64')).toBeNull()
   })
 
-  it('T-HC-WEB2 服务端 invalid compact command 映射为中文提示', async () => {
-    mockQuery([
-      { harnessType: 'OPENCODE', compactCommand: '/compact', updatedAt: UPDATED_AT },
-    ])
+  it('T-HC-PAGE2 服务端 invalid compact command 映射为中文提示', async () => {
+    mockQuery([BUILTIN_ROWS[0]])
     render(<HarnessConfigsPage />)
 
     mocks.mutationImpl = () => Promise.reject(new Error('invalid compact command'))
@@ -174,10 +203,20 @@ describe('HarnessConfigsPage', () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
   })
 
-  it('T-HC-WEB2 其他服务端错误原样透出', async () => {
-    mockQuery([
-      { harnessType: 'OPENCODE', compactCommand: '/compact', updatedAt: UPDATED_AT },
-    ])
+  it('T-HC-PAGE2 服务端 invalid harness key 映射为中文提示', async () => {
+    mockQuery([BUILTIN_ROWS[0]])
+    render(<HarnessConfigsPage />)
+
+    mocks.mutationImpl = () => Promise.reject(new Error('invalid harness key'))
+    fireEvent.click(screen.getByRole('button', { name: '保存 OpenCode' }))
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith('Harness 标识无效或不存在')
+    })
+  })
+
+  it('T-HC-PAGE2 其他服务端错误原样透出', async () => {
+    mockQuery([BUILTIN_ROWS[0]])
     render(<HarnessConfigsPage />)
 
     mocks.mutationImpl = () => Promise.reject(new Error('Not authenticated'))

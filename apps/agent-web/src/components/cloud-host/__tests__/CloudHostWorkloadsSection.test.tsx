@@ -286,4 +286,39 @@ describe('CloudHostWorkloadsSection', () => {
       })
     })
   })
+
+  it('T-WL-SECTION1: Harness 项展示 displayName 与 harnessKey；已安装隐藏项仍展示', () => {
+    mockWorkloads([
+      {
+        workloadId: 'wl-custom',
+        name: 'my-agent-workload',
+        displayName: 'My Agent',
+        workloadKind: 'HARNESS',
+        harnessKey: 'my_agent',
+        paramSchema: [],
+        dependsOnWorkloadIds: [],
+        isPreset: false,
+        installed: true,
+      },
+    ])
+    renderSection()
+
+    const item = screen.getByTestId('workload-item-wl-custom')
+    expect(item).toHaveTextContent('My Agent')
+    expect(item).toHaveTextContent('my_agent')
+    expect(item).toHaveTextContent('已安装')
+    expect(screen.getByRole('button', { name: '安装 My Agent' })).toBeDisabled()
+  })
+
+  it('T-WL-SECTION2: 不可见安装统一映射为可理解错误', async () => {
+    mockInstallWorkload.mockRejectedValueOnce(new Error('Workload not found'))
+    renderSection()
+
+    fireEvent.click(screen.getByRole('button', { name: '安装 Node.js' }))
+    fireEvent.click(screen.getByRole('button', { name: '开始安装' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '工作负载不存在或当前租户不可用',
+    )
+  })
 })

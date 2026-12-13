@@ -891,6 +891,50 @@ describe('Sidebar 集成测试', () => {
       expect(screen.queryByTestId('cloud-host-default-session-hint')).not.toBeInTheDocument();
     });
 
+    it('D-2 内置 + 自定义双 Harness（harnessTypes 仅投影内置）不误报默认会话失败', () => {
+      mockHome({
+        controllers: [
+          makeController({
+            id: 'ctrl-cloud',
+            type: 'cloud',
+            cloudHost: makeCloudHost({
+              status: 'RUNNING',
+              defaultSessionId: null,
+              harnessKeys: ['opencode', 'my_agent'],
+              harnessTypes: ['OPENCODE'],
+            }),
+          }),
+        ],
+      });
+
+      renderSidebar();
+
+      expect(screen.queryByTestId('cloud-host-default-session-hint')).not.toBeInTheDocument();
+    });
+
+    it('D-2 单一自定义 Harness 且无默认会话时展示失败提示', () => {
+      mockHome({
+        controllers: [
+          makeController({
+            id: 'ctrl-cloud',
+            type: 'cloud',
+            cloudHost: makeCloudHost({
+              status: 'RUNNING',
+              defaultSessionId: null,
+              harnessKeys: ['my_agent'],
+              harnessTypes: [],
+            }),
+          }),
+        ],
+      });
+
+      renderSidebar();
+
+      expect(screen.getByTestId('cloud-host-default-session-hint')).toHaveTextContent(
+        '默认会话创建失败，可手动创建会话',
+      );
+    });
+
     it('无默认工作区的 RUNNING 云电脑展示无工作区提示且不展示默认会话失败', () => {
       mockHome({
         controllers: [

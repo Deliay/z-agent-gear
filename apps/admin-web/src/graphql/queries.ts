@@ -176,6 +176,13 @@ export const ADMIN_CLOUD_WORKLOADS = gql`
       isPreset
       workloadKind
       harnessType
+      harnessKey
+      displayName
+      acpCommand
+      acpArgs
+      probeCommand
+      visibility
+      visibleTenantIds
       createdAt
       updatedAt
     }

@@ -14,6 +14,7 @@ import type {
   CloudHostBillingQuoteQuery,
   CloudHostCapabilitiesData,
   CloudHostData,
+  CloudHostHarnessOptionData,
   CloudHostSpecBillingQuoteQuery,
   CloudHostSpecData,
   CloudHostSpecsQuery,
@@ -24,7 +25,6 @@ import type {
   CloudStorageData,
   CreateCloudHostMutation,
   GetCloudStoragesQuery,
-  HarnessType,
 } from '../../graphql/types'
 import { useGithubProjectForm } from '../../hooks/useGithubProjectForm'
 import { useCloudHostProvisioning } from '../../hooks/useCloudHostProvisioning'
@@ -49,19 +49,9 @@ interface NewCloudHostDialogProps {
   onCreated: (cloudHost: CloudHostData) => void
 }
 
-const HARNESS_LABELS: Record<string, string> = {
-  OPENCODE: 'OpenCode',
-  KIMI_CODE: 'Kimi Code',
-  DEEPSEEK_HARNESS: 'DeepSeek Harness',
-}
-
 const NAME_MAX_LENGTH = 64
 /** 创建时显式勾选的 standard 负载上限（契约：去重后 ≤5） */
 const MAX_CREATE_WORKLOADS = 5
-
-function harnessLabel(harness: HarnessType): string {
-  return HARNESS_LABELS[harness] ?? harness
-}
 
 /** 金额展示收敛浮点误差（credits 最多两位小数） */
 function roundCredits(value: number): number {
@@ -89,6 +79,13 @@ function getErrorMessage(error: unknown): string {
     if (message.startsWith('workload is not installable')) return '该工作负载不支持创建时预装'
     if (message.startsWith('dependency workload not found')) return '工作负载依赖缺失，无法创建'
     if (message.startsWith('dependency cycle detected')) return '工作负载依赖成环，无法创建'
+    if (message.startsWith('harness is not available:')) {
+      return '所选 Harness 不可用（可能未对当前租户开放），请刷新后重试'
+    }
+    if (message.startsWith('invalid harness key:')) return '所选 Harness 标识无效'
+    if (message.startsWith('harnessTypes and harnessKeys')) {
+      return 'Harness 选择参数冲突，请刷新后重试'
+    }
     return message
   }
   return '创建云电脑失败，请稍后重试'
@@ -118,7 +115,7 @@ export default function NewCloudHostDialog({
 }: NewCloudHostDialogProps) {
   const [name, setName] = useState('')
   const [selectedSpecId, setSelectedSpecId] = useState('')
-  const [selectedHarnesses, setSelectedHarnesses] = useState<HarnessType[]>([])
+  const [selectedHarnesses, setSelectedHarnesses] = useState<string[]>([])
   const [selectedWorkloadIds, setSelectedWorkloadIds] = useState<string[]>([])
   const [projectEnabled, setProjectEnabled] = useState(false)
   const [storageAttachEnabled, setStorageAttachEnabled] = useState(false)
@@ -266,6 +263,12 @@ export default function NewCloudHostDialog({
     [workloads],
   )
 
+  // 新契约固定返回 harnessOptions（含自定义与可见性过滤）；缺失时按空列表渲染。
+  const harnessOptions = useMemo<CloudHostHarnessOptionData[]>(
+    () => capabilities.harnessOptions ?? [],
+    [capabilities.harnessOptions],
+  )
+
   const trimmedName = name.trim()
   const nameError = trimmedName.length === 0
     ? '请输入云电脑名称'
@@ -299,7 +302,7 @@ export default function NewCloudHostDialog({
     }
   };
 
-  const toggleHarness = (harness: HarnessType, checked: boolean) => {
+  const toggleHarness = (harness: string, checked: boolean) => {
     setSelectedHarnesses((prev) =>
       checked ? [...prev.filter((item) => item !== harness), harness] : prev.filter((item) => item !== harness),
     )
@@ -338,7 +341,7 @@ export default function NewCloudHostDialog({
     try {
       await provisioning.beginProjectSetup({
         controllerId: host.controllerId ?? '',
-        harnessTypes: selectedHarnesses,
+        harnessKeys: selectedHarnesses,
         project: {
           accountId: projectForm.accountId,
           repoFullName: projectForm.repoFullName,
@@ -351,6 +354,9 @@ export default function NewCloudHostDialog({
       setSetupError(getErrorMessage(err))
     }
   }
+
+  /** 仅提交 canonical harnessKeys（新契约）；旧 harnessTypes 由服务端 deprecated 字段保留读取。 */
+  const harnessSelection = { harnessKeys: selectedHarnesses }
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -368,7 +374,7 @@ export default function NewCloudHostDialog({
       try {
         await provisioning.start({
           name: trimmedName,
-          harnessTypes: selectedHarnesses,
+          ...harnessSelection,
           specId: selectedSpecId,
           githubAccountId: projectForm.accountId,
           ...(selectedWorkloadIds.length > 0 ? { workloadIds: selectedWorkloadIds } : {}),
@@ -394,7 +400,7 @@ export default function NewCloudHostDialog({
         variables: {
           input: {
             name: trimmedName,
-            harnessTypes: selectedHarnesses,
+            ...harnessSelection,
             specId: selectedSpecId,
             // 未勾选时不传 workloadIds / storageId，保持旧报文形状
             ...(selectedWorkloadIds.length > 0 ? { workloadIds: selectedWorkloadIds } : {}),
@@ -416,7 +422,7 @@ export default function NewCloudHostDialog({
     }
   }
 
-  const supportedHarnesses = capabilities.supportedHarnesses
+  const supportedHarnesses = harnessOptions
 
   // 编排中：同一对话框推进「启动云电脑 → 工作负载 → Git 项目 → 会话创建」
   if (provisioning.hostId) {
@@ -540,14 +546,24 @@ export default function NewCloudHostDialog({
             ) : (
               <div className="space-y-2 rounded-md border border-border p-3">
                 {supportedHarnesses.map((harness) => (
-                  <label key={harness} className="flex cursor-pointer items-center gap-2">
+                  <label key={harness.harnessKey} className="flex min-w-0 items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={selectedHarnesses.includes(harness)}
-                      onChange={(event) => toggleHarness(harness, event.target.checked)}
-                      className="h-4 w-4"
+                      aria-label={harness.displayName}
+                      checked={selectedHarnesses.includes(harness.harnessKey)}
+                      disabled={!harness.available}
+                      onChange={(event) => toggleHarness(harness.harnessKey, event.target.checked)}
+                      className="h-4 w-4 shrink-0"
                     />
-                    <span className="text-sm text-foreground">{harnessLabel(harness)}</span>
+                    <span className="min-w-0 truncate text-sm text-foreground">
+                      {harness.displayName}
+                    </span>
+                    <Badge variant="outline" className="shrink-0">
+                      {harness.source === 'BUILTIN' ? '内置' : '自定义'}
+                    </Badge>
+                    {!harness.available && (
+                      <span className="shrink-0 text-xs text-muted-foreground">不可用</span>
+                    )}
                   </label>
                 ))}
               </div>
