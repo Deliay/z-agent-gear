@@ -103,4 +103,35 @@ describe('buildWorkgroupGraph（消息依赖图纯函数）', () => {
     expect(graph.nodes).toHaveLength(3);
     expect(graph.edges).toEqual([]);
   });
+
+  it('T-WGWEB3: 运行态字段原样透传到节点，不参与布局/边聚合', () => {
+    const graph = buildWorkgroupGraph(
+      [
+        ...members.slice(0, 2),
+        {
+          slug: 'idle',
+          subject: '空闲成员',
+          state: 'ACTIVE',
+          kind: 'MEMBER',
+          sessionStatus: 'idling',
+          idleStalled: true,
+        },
+      ],
+      [message({ slug: 'm1', sender: 'orchestrator', receivers: ['idle'] })],
+    );
+
+    const idleNode = graph.nodes.find((node) => node.id === 'idle');
+    expect(idleNode).toMatchObject({
+      sessionStatus: 'idling',
+      idleStalled: true,
+      incoming: 1,
+      outgoing: 0,
+    });
+    expect(graph.edges).toHaveLength(1);
+    // 缺少运行态字段时归一为 null / false，节点集合与边数不变
+    expect(graph.nodes.find((node) => node.id === 'backend')).toMatchObject({
+      sessionStatus: null,
+      idleStalled: false,
+    });
+  });
 });

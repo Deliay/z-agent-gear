@@ -1752,6 +1752,7 @@ export type Mutation = {
   logoutHarness: LogoutHarnessPayload;
   markAllTodoRead: Scalars['Boolean']['output'];
   markTodoRead: Scalars['Boolean']['output'];
+  nudgeWorkgroupMember: WorkgroupMessage;
   provisionExternalLogin: AuthPayload;
   pushSessionBranch: PushBranchPayload;
   refreshAcpCapabilities: Array<AcpCapability>;
@@ -2325,6 +2326,13 @@ export type MutationMarkTodoReadArgs = {
 };
 
 
+export type MutationNudgeWorkgroupMemberArgs = {
+  id: Scalars['ID']['input'];
+  memberId: Scalars['ID']['input'];
+  note?: InputMaybe<Scalars['String']['input']>;
+};
+
+
 export type MutationProvisionExternalLoginArgs = {
   pendingToken: Scalars['String']['input'];
 };
@@ -2795,7 +2803,8 @@ export type NotificationCategory =
   | 'SESSION_DISCONNECTED'
   | 'SESSION_FAILED'
   | 'SESSION_REVIEW_REQUESTED'
-  | 'WORKFLOW_INTERVENTION';
+  | 'WORKFLOW_INTERVENTION'
+  | 'WORKGROUP_INTERVENTION';
 
 export type NotificationCategorySetting = {
   __typename?: 'NotificationCategorySetting';
@@ -4418,12 +4427,18 @@ export type WorkgroupMember = {
   destroyedAt?: Maybe<Scalars['String']['output']>;
   failReason?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
+  idleActionAt?: Maybe<Scalars['String']['output']>;
+  idleActionCount: Scalars['Int']['output'];
+  idleStalled: Scalars['Boolean']['output'];
   kind: WorkgroupMemberKind;
+  lastSessionActivityAt?: Maybe<Scalars['String']['output']>;
   sessionId?: Maybe<Scalars['ID']['output']>;
+  sessionStatus?: Maybe<Scalars['String']['output']>;
   slug: Scalars['String']['output'];
   state: WorkgroupMemberState;
   statusDescription?: Maybe<Scalars['String']['output']>;
   statusSubject?: Maybe<Scalars['String']['output']>;
+  statusUpdatedAt?: Maybe<Scalars['String']['output']>;
   subject: Scalars['String']['output'];
 };
 

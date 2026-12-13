@@ -1,6 +1,11 @@
 import type { CloudHostStatus } from '@/graphql/types'
 import type { WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
-import type { WorkgroupMemberState, WorkgroupStatus, WorkgroupWorktreeCleanupState } from '@/graphql/workgroup'
+import type {
+  WorkgroupMemberKind,
+  WorkgroupMemberState,
+  WorkgroupStatus,
+  WorkgroupWorktreeCleanupState,
+} from '@/graphql/workgroup'
 
 /**
  * 跨领域状态语义矩阵：会话 / 云电脑 / 工作流节点的状态 → 视觉与文案唯一映射。
@@ -198,6 +203,117 @@ export const WORKGROUP_MEMBER_STATE_MATRIX: Record<WorkgroupMemberState, StatusV
     badge: 'bg-muted text-muted-foreground',
     label: '已销毁',
   },
+}
+
+/** 工作组成员运行态（#761）：Session.status 镜像 + 停滞派生 */
+export type WorkgroupMemberRuntimeStatus =
+  | 'running'
+  | 'idling'
+  | 'connecting'
+  | 'disconnected'
+  | 'ended'
+
+/**
+ * 成员运行态矩阵（Issue #761 / PRD 功能点 1）：
+ * 「执行中 / 空闲中 / 连接中 / 断连 / 已结束」。
+ * 与 `SESSION_STATUS_MATRIX` 分开维护，避免把会话页的「工作中」直接搬进工作组语境。
+ */
+export const WORKGROUP_MEMBER_RUNTIME_MATRIX: Record<
+  WorkgroupMemberRuntimeStatus,
+  StatusVisual
+> = {
+  running: {
+    dot: 'bg-info animate-pulse',
+    badge: 'bg-info/15 text-info-text animate-pulse',
+    label: '执行中',
+  },
+  idling: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '空闲中',
+  },
+  connecting: {
+    dot: 'bg-warning animate-pulse',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '连接中',
+  },
+  disconnected: {
+    dot: 'bg-destructive',
+    badge: 'bg-destructive/15 text-destructive-text',
+    label: '断连',
+  },
+  ended: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '已结束',
+  },
+}
+
+/** 停滞派生视觉：自动推进已用尽且会话仍空闲 */
+export const WORKGROUP_MEMBER_STALLED_VISUAL: StatusVisual = {
+  dot: 'bg-warning',
+  badge: 'bg-warning/15 text-warning-text',
+  label: '停滞',
+}
+
+/** ACTIVE 但运行态缺失时的中性视觉（不冒用「工作中」） */
+export const WORKGROUP_MEMBER_READY_VISUAL: StatusVisual = {
+  dot: 'bg-muted-foreground',
+  badge: 'bg-muted text-muted-foreground',
+  label: '已就绪',
+}
+
+export interface WorkgroupMemberRuntimeInput {
+  kind?: WorkgroupMemberKind | string | null
+  state?: WorkgroupMemberState | string | null
+  sessionStatus?: string | null
+  idleStalled?: boolean
+}
+
+/**
+ * 成员运行态视觉唯一派生入口（组件禁止第二套映射）：
+ * HUMAN → null；FAILED / DESTROYED / CREATING 优先于会话运行态；
+ * 停滞优先于「空闲中」；运行态缺失时回退中性「已就绪」。
+ */
+export function workgroupMemberRuntimeVisual(
+  member: WorkgroupMemberRuntimeInput,
+): StatusVisual | null {
+  if (member.kind === 'HUMAN') return null
+  if (member.state === 'FAILED') return WORKGROUP_MEMBER_STATE_MATRIX.FAILED
+  if (member.state === 'DESTROYED') return WORKGROUP_MEMBER_STATE_MATRIX.DESTROYED
+  if (member.state === 'CREATING') return WORKGROUP_MEMBER_STATE_MATRIX.CREATING
+  if (member.idleStalled) return WORKGROUP_MEMBER_STALLED_VISUAL
+  if (member.sessionStatus) {
+    const visual =
+      WORKGROUP_MEMBER_RUNTIME_MATRIX[
+        member.sessionStatus as WorkgroupMemberRuntimeStatus
+      ]
+    if (visual) return visual
+  }
+  return WORKGROUP_MEMBER_READY_VISUAL
+}
+
+/** 成员运行态文案；HUMAN 返回 null（与视觉一致，由调用方决定是否渲染） */
+export function workgroupMemberRuntimeLabel(
+  member: WorkgroupMemberRuntimeInput,
+): string | null {
+  return workgroupMemberRuntimeVisual(member)?.label ?? null
+}
+
+/**
+ * 是否可一键催促（PRD 功能点 5 / D14）：
+ * 仅未归档、非 HUMAN、ACTIVE 且会话空闲（`sessionStatus === 'idling'`）。
+ */
+export function isWorkgroupMemberNudgeable(
+  member: WorkgroupMemberRuntimeInput,
+  archived = false,
+): boolean {
+  return (
+    !archived &&
+    member.kind !== 'HUMAN' &&
+    member.state === 'ACTIVE' &&
+    member.sessionStatus === 'idling'
+  )
 }
 
 /**

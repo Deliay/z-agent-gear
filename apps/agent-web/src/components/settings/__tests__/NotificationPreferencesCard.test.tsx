@@ -28,6 +28,7 @@ function makePreferences(
       { category: 'ELICITATION_REQUEST', enabled: true },
       { category: 'HARNESS_LOGIN_REQUEST', enabled: true },
       { category: 'WORKFLOW_INTERVENTION', enabled: true },
+      { category: 'WORKGROUP_INTERVENTION', enabled: true },
       { category: 'SESSION_COMPLETED', enabled: true },
       { category: 'SESSION_FAILED', enabled: true },
       { category: 'SESSION_DISCONNECTED', enabled: true },
@@ -56,7 +57,7 @@ describe('T-NTF3 通知偏好卡片', () => {
     });
   });
 
-  it('渲染 8 类事件开关、免打扰与在线抑制', () => {
+  it('渲染 9 类事件开关、免打扰与在线抑制', () => {
     render(
       <NotificationPreferencesCard preferences={makePreferences()} onRefresh={onRefresh} />,
     );
@@ -66,6 +67,7 @@ describe('T-NTF3 通知偏好卡片', () => {
       '提问',
       'Harness 登录',
       '工作流人工介入',
+      '工作组干预',
       '会话完成',
       '会话失败',
       '会话断连',
@@ -81,7 +83,7 @@ describe('T-NTF3 通知偏好卡片', () => {
     expect(screen.getByLabelText('延迟秒数')).toHaveValue(60);
   });
 
-  it('保存时全量提交 8 类开关、免打扰与在线抑制', async () => {
+  it('保存时全量提交 9 类开关、免打扰与在线抑制', async () => {
     render(
       <NotificationPreferencesCard preferences={makePreferences()} onRefresh={onRefresh} />,
     );
@@ -107,6 +109,7 @@ describe('T-NTF3 通知偏好卡片', () => {
             { category: 'ELICITATION_REQUEST', enabled: true },
             { category: 'HARNESS_LOGIN_REQUEST', enabled: true },
             { category: 'WORKFLOW_INTERVENTION', enabled: true },
+            { category: 'WORKGROUP_INTERVENTION', enabled: true },
             { category: 'SESSION_COMPLETED', enabled: true },
             { category: 'SESSION_FAILED', enabled: true },
             { category: 'SESSION_DISCONNECTED', enabled: true },

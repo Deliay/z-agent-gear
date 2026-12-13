@@ -1,9 +1,14 @@
 import { useRef, useState } from 'react';
 import type { WorkgroupMemberData } from '@/graphql/workgroup';
 import { cn } from '@/lib/utils';
-import { workgroupMemberStateVisual } from '@/lib/status-matrix';
+import {
+  isWorkgroupMemberNudgeable,
+  workgroupMemberRuntimeVisual,
+} from '@/lib/status-matrix';
+import { formatRelativeTimeText, formatShortDateTime } from '@/lib/format';
 import { harnessLabel } from '@/lib/harness-labels';
 import { EmptyState } from '@/components/ui/empty-state';
+import WorkgroupNudgeDialog from '@/components/workgroup/WorkgroupNudgeDialog';
 import { Users } from 'lucide-react';
 
 export interface WorkgroupDashboardTabProps {
@@ -21,6 +26,11 @@ export interface WorkgroupDashboardTabProps {
    * 仅 FAILED 且 sessionId 非空的成员渲染入口。
    */
   onResumeMember?: (member: WorkgroupMemberData) => void | Promise<void>;
+  /**
+   * 一键催促空闲成员（#761 / PRD 功能点 5）；
+   * 仅 `ACTIVE + idling` 成员渲染入口，可选备注随 mutation 提交。
+   */
+  onNudgeMember?: (member: WorkgroupMemberData, note?: string) => Promise<void>;
 }
 
 const KIND_LABELS: Record<WorkgroupMemberData['kind'], string> = {
@@ -90,20 +100,40 @@ export default function WorkgroupDashboardTab({
   onSelectHuman,
   archived = false,
   onResumeMember,
+  onNudgeMember,
 }: WorkgroupDashboardTabProps) {
   const [resumingSlug, setResumingSlug] = useState<string | null>(null);
-  const resumingRef = useRef(false);
+  const [nudgingSlug, setNudgingSlug] = useState<string | null>(null);
+  const [nudgeTarget, setNudgeTarget] = useState<WorkgroupMemberData | null>(null);
+  const busyRef = useRef(false);
+
+  // 恢复与催促共享一把互斥锁：任一操作进行中，全部成员操作入口禁用
+  const busySlug = resumingSlug ?? nudgingSlug;
 
   const handleResume = async (member: WorkgroupMemberData) => {
     // 互斥：恢复期间其余成员入口一律禁用（PRD「重复点击 / 并发触发仅一次生效」）
-    if (resumingRef.current || !onResumeMember) return;
-    resumingRef.current = true;
+    if (busyRef.current || !onResumeMember) return;
+    busyRef.current = true;
     setResumingSlug(member.slug);
     try {
       await onResumeMember(member);
     } finally {
-      resumingRef.current = false;
+      busyRef.current = false;
       setResumingSlug(null);
+    }
+  };
+
+  const handleConfirmNudge = async (note?: string) => {
+    if (!nudgeTarget || !onNudgeMember || busyRef.current) return;
+    busyRef.current = true;
+    setNudgingSlug(nudgeTarget.slug);
+    try {
+      await onNudgeMember(nudgeTarget, note);
+      // 成功后由父级 refetch 刷新成员行；关闭弹窗
+      setNudgeTarget(null);
+    } finally {
+      busyRef.current = false;
+      setNudgingSlug(null);
     }
   };
 
@@ -130,7 +160,7 @@ export default function WorkgroupDashboardTab({
       <ul className="space-y-2">
         {members.map((member) => {
           const isHuman = member.kind === 'HUMAN';
-          const visual = isHuman ? null : workgroupMemberStateVisual(member.state);
+          const visual = workgroupMemberRuntimeVisual(member);
           const selected = !isHuman && member.slug === selectedSlug;
           const ended = member.state === 'DESTROYED';
           const canContinue =
@@ -139,10 +169,22 @@ export default function WorkgroupDashboardTab({
             member.state === 'FAILED' &&
             Boolean(member.sessionId) &&
             Boolean(onResumeMember);
+          const canNudge =
+            !isHuman && isWorkgroupMemberNudgeable(member, archived) && Boolean(onNudgeMember);
           const resuming = resumingSlug === member.slug;
-          // 恢复期间禁用全部「继续」入口（含其他成员），避免并发恢复被静默丢弃
-          const resumeInFlight = resumingSlug !== null;
-          const resumeBlockedByOther = resumeInFlight && !resuming;
+          const nudging = nudgingSlug === member.slug;
+          // 恢复 / 催促期间禁用全部成员操作入口（含其他成员），避免并发被静默丢弃
+          const actionInFlight = busySlug !== null;
+          const actionBlockedByOther = actionInFlight && busySlug !== member.slug;
+          const resumeBlockedByOther = actionInFlight && !resuming;
+          const idleActionCount = member.idleActionCount ?? 0;
+          const lastActivity = formatRelativeTimeText(member.lastSessionActivityAt);
+          const statusUpdated = formatShortDateTime(member.statusUpdatedAt);
+          const idleActionAt = formatShortDateTime(member.idleActionAt);
+          const showRuntimeDetails =
+            !isHuman &&
+            !ended &&
+            (member.sessionStatus === 'idling' || Boolean(member.idleStalled));
           const failureHint =
             !isHuman && member.state === 'FAILED'
               ? `${member.failReason ? `失败原因：${member.failReason}` : '会话异常结束或拉起失败。'}${
@@ -206,6 +248,39 @@ export default function WorkgroupDashboardTab({
                   ) : (
                     <p className="mt-0.5 text-xs text-muted-foreground">暂无状态更新</p>
                   )}
+                  {showRuntimeDetails && (
+                    <div
+                      data-testid={`workgroup-member-runtime-${member.slug}`}
+                      className="mt-1 space-y-0.5 text-xs text-muted-foreground"
+                    >
+                      <p className="min-w-0 truncate">
+                        最后活动于{' '}
+                        <span className="tabular-nums">{lastActivity ?? '未知'}</span>
+                      </p>
+                      <p className="min-w-0 truncate">
+                        申报状态：
+                        {statusUpdated ? (
+                          <span
+                            className="tabular-nums"
+                            title={member.statusUpdatedAt ?? undefined}
+                          >
+                            {statusUpdated}
+                          </span>
+                        ) : (
+                          '尚未申报'
+                        )}
+                      </p>
+                      {member.idleStalled && (
+                        <p
+                          data-testid={`workgroup-member-stalled-${member.slug}`}
+                          className="min-w-0 break-words text-warning-text"
+                        >
+                          已自动处理 {idleActionCount}/2 次
+                          {idleActionAt ? ` · 最近处理于 ${idleActionAt}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   {isHuman ? null : ended ? (
                     <p className="mt-1 text-xs text-muted-foreground">会话已结束，可只读回看。</p>
                   ) : failureHint ? (
@@ -220,7 +295,7 @@ export default function WorkgroupDashboardTab({
                     data-testid={`workgroup-member-continue-${member.slug}`}
                     aria-label={`继续 ${member.slug} 的会话`}
                     aria-busy={resuming}
-                    disabled={resumeInFlight}
+                    disabled={actionInFlight}
                     title={resumeBlockedByOther ? '正在恢复其他成员，请稍候' : undefined}
                     onClick={() => void handleResume(member)}
                     className="shrink-0 self-stretch rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
@@ -228,11 +303,33 @@ export default function WorkgroupDashboardTab({
                     {resuming ? '继续中...' : '继续'}
                   </button>
                 )}
+                {canNudge && (
+                  <button
+                    type="button"
+                    data-testid={`workgroup-member-nudge-${member.slug}`}
+                    aria-label={`催促继续 ${member.slug}`}
+                    aria-busy={nudging}
+                    disabled={actionInFlight}
+                    title={actionBlockedByOther ? '正在处理其他成员，请稍候' : undefined}
+                    onClick={() => setNudgeTarget(member)}
+                    className="shrink-0 self-stretch rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {nudging ? '催促中...' : '催促继续'}
+                  </button>
+                )}
               </div>
             </li>
           );
         })}
       </ul>
+      <WorkgroupNudgeDialog
+        open={nudgeTarget !== null}
+        member={nudgeTarget}
+        onOpenChange={(open) => {
+          if (!open && !busyRef.current) setNudgeTarget(null);
+        }}
+        onConfirm={handleConfirmNudge}
+      />
     </div>
   );
 }

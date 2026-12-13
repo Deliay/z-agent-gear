@@ -8,6 +8,7 @@ import {
   GET_WORKGROUP,
   GET_WORKGROUPS,
   GET_WORKGROUP_WORKTREES,
+  NUDGE_WORKGROUP_MEMBER,
 } from '../workgroup';
 
 describe('工作组优化（#648）GraphQL 文档', () => {
@@ -81,5 +82,46 @@ describe('工作组优化（#648）GraphQL 文档', () => {
     expect(print(DELETE_WORKGROUP)).toContain(
       'deleteWorkgroup(id: $id, destroyWorktrees: $destroyWorktrees)',
     );
+  });
+});
+
+describe('成员运行态与催促入口（#761 / T-WGWEB4）', () => {
+  const RUNTIME_FIELDS = [
+    'statusUpdatedAt',
+    'sessionStatus',
+    'lastSessionActivityAt',
+    'idleActionCount',
+    'idleActionAt',
+    'idleStalled',
+  ];
+
+  it('GET_WORKGROUP 详情 fragment 请求全部 6 个运行态字段', () => {
+    const document = print(GET_WORKGROUP);
+    for (const field of RUNTIME_FIELDS) {
+      expect(document).toContain(field);
+    }
+    expect(document).toContain('WorkgroupMemberRuntimeFields');
+  });
+
+  it('GET_WORKGROUPS 侧边栏基础 fragment 不请求运行态字段（零额外聚合）', () => {
+    const document = print(GET_WORKGROUPS);
+    for (const field of RUNTIME_FIELDS) {
+      expect(document).not.toContain(field);
+    }
+    expect(document).not.toContain('WorkgroupMemberRuntimeFields');
+    // 基础字段仍然完整
+    expect(document).toContain('WorkgroupMemberFields');
+    expect(document).toContain('agentConfig');
+  });
+
+  it('NUDGE_WORKGROUP_MEMBER mutation 携带 id / memberId / note 并返回消息元数据', () => {
+    const document = print(NUDGE_WORKGROUP_MEMBER);
+    expect(document).toContain('$id: ID!');
+    expect(document).toContain('$memberId: ID!');
+    expect(document).toContain('$note: String');
+    expect(document).toContain('nudgeWorkgroupMember(id: $id, memberId: $memberId, note: $note)');
+    for (const field of ['sender', 'receivers', 'unreadForHuman', 'createdAt']) {
+      expect(document).toContain(field);
+    }
   });
 });

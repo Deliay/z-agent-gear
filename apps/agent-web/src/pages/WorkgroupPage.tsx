@@ -8,9 +8,11 @@ import {
   DELETE_WORKGROUP,
   GET_WORKGROUP,
   GET_WORKGROUPS,
+  NUDGE_WORKGROUP_MEMBER,
   type ArchiveWorkgroupMutation,
   type DeleteWorkgroupMutation,
   type GetWorkgroupQuery,
+  type NudgeWorkgroupMemberMutation,
   type WorkgroupMemberData,
 } from '@/graphql/workgroup';
 import { RESUME_SESSION } from '@/graphql/mutations';
@@ -72,6 +74,9 @@ export default function WorkgroupPage() {
   });
   const [deleteWorkgroup] = useMutation<DeleteWorkgroupMutation>(DELETE_WORKGROUP);
   const [resumeSession] = useMutation<ResumeSessionMutation>(RESUME_SESSION);
+  const [nudgeWorkgroupMember] = useMutation<NudgeWorkgroupMemberMutation>(
+    NUDGE_WORKGROUP_MEMBER,
+  );
 
   const workgroup = data?.workgroup;
   const members = workgroup?.members ?? [];
@@ -142,6 +147,30 @@ export default function WorkgroupPage() {
       await refetch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '恢复会话失败，请稍后重试');
+    }
+  };
+
+  /**
+   * 一键催促空闲成员（#761 / PRD 功能点 5）：
+   * 服务端负责「落库 @人类 消息 + 注入成员会话 + 复位停滞周期」；
+   * 成功后 refetch 刷新成员行与 Messages 页签。失败文案逐字透传并抛回弹窗就地展示。
+   */
+  const handleNudgeMember = async (member: WorkgroupMemberData, note?: string) => {
+    if (!workgroup) return;
+    try {
+      await nudgeWorkgroupMember({
+        variables: {
+          id: workgroup.id,
+          memberId: member.id,
+          note: note ?? null,
+        },
+      });
+      toast.success('已发送催促，成员将继续当前任务');
+      await refetch();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '催促失败，请稍后重试';
+      toast.error(message);
+      throw err instanceof Error ? err : new Error(message);
     }
   };
 
@@ -283,6 +312,7 @@ export default function WorkgroupPage() {
                 onSelectHuman={handleSelectMember}
                 archived={archived}
                 onResumeMember={handleResumeMember}
+                onNudgeMember={handleNudgeMember}
               />
             )}
             {activeTab === 'messages' && (
