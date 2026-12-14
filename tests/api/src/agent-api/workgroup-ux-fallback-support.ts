@@ -1,7 +1,5 @@
 import mongoose from 'mongoose';
 import {
-  API_URL,
-  CONTROLLER_API_URL,
   HOME_DIR,
   MONGODB_URI,
   ORCHESTRATOR_TOOLS,
@@ -16,7 +14,6 @@ import {
   sleep,
   waitFor,
   type FakeController,
-  type StartEvent,
   type WorkgroupFixture,
 } from './workgroup-worktree-modes-support.js';
 
@@ -28,13 +25,10 @@ import {
  */
 
 export {
-  API_URL,
-  CONTROLLER_API_URL,
   HOME_DIR,
   MONGODB_URI,
   ORCHESTRATOR_TOOLS,
   WORKGROUP_TOOLS,
-  gql,
   gqlError,
   internalApi,
   mcpCall,
@@ -43,7 +37,6 @@ export {
   sleep,
   waitFor,
   type FakeController,
-  type StartEvent,
   type WorkgroupFixture,
 };
 

@@ -135,7 +135,7 @@ flowchart TD
 | `servers/agent-api/src/services/workgroup/tool-handlers.ts`、`orchestrator-tools.ts`、`member-tools.ts` | **零改动** | `workgroup_create` / `role_create` 参数与回执不变；长度由服务层统一校验；用户侧兜底不新增 MCP 工具。 | 提案 §3.2、§3.3 |
 | `servers/agent-api/src/models/workgroup.ts`、`workgroup-member.ts`、`workgroup-message-read.ts` | **零改动** | `goal` / `agentConfig` / `controllerWorkspaceId` / 已读唯一索引均已存在；本期只新增读投影、补偿删除与既有状态机转移，无字段/索引变更。 | 提案 §4.1；F1~F4 |
 | `servers/agent-api/src/services/worktree-provisioner.ts`、`services/workgroup/worktree-cleanup.ts` | **零改动（复用）** | 补偿清理复用 `rollbackProvisionedWorktree`（git remove → fs remove，失败告警）；不新增控制器协议。 | 提案 §5.2；F19 |
-| `servers/agent-api/src/services/workgroup/human-unread.ts` | **零改动（复用）** | 全部已读复用 `buildHumanUnreadFlags` / `isHumanUnread` 口径，不新增第二套未读来源。 | 提案 §5.4 |
+| `servers/agent-api/src/services/workgroup/human-unread.ts` | 修改（新增候选过滤单一来源） | 新增导出 `humanUnreadMessageFilter`（Mongo 候选过滤）；全部已读复用既有 `isHumanUnread` / `countHumanUnread` 口径，不新增第二套未读来源。 | 提案 §5.4 |
 | `servers/agent-api/src/services/workgroup/member-status-sync.ts`、`member-state-lock.ts`、`worktree-mode.ts` | **零改动** | 状态同步、成员状态锁与 Worktree 策略解析均复用既有实现；重试直接 `CREATING → ACTIVE`，不依赖恢复钩子。 | 提案 §6.2 |
 | `servers/agent-api/src/migrations/**`、`index.ts` | **零改动** | 无集合/字段/索引变更；历史数据读取降级即可，无需回填迁移。 | 提案 §4.1；F23 |
 
@@ -402,7 +402,7 @@ flowchart TD
 | F17 | `CreateWorkgroupDialog` 的 `GOAL_MAX_LENGTH=2000` | `apps/agent-web/src/components/workgroup/CreateWorkgroupDialog.tsx` | 改 32000 + 计数 |
 | F18 | `InputBox` 已按 `sessionId` 持久化草稿 | `apps/agent-web/src/components/session/InputBox.tsx` | 不重挂载即可保留草稿 |
 | F19 | `rollbackProvisionedWorktree` 已实现 git remove → fs remove best-effort | `servers/agent-api/src/services/worktree-provisioner.ts` | 补偿直接复用 |
-| F20 | `human-unread` 已是人类未读口径单一来源 | `servers/agent-api/src/services/workgroup/human-unread.ts` | 全部已读复用 |
+| F20 | `human-unread` 已是人类未读口径单一来源 | `servers/agent-api/src/services/workgroup/human-unread.ts` | 全部已读复用，仅补候选过滤导出 |
 | F21 | 领域模型已写入 Issue #765 不变量 22~25 与口径陷阱 23~26 | `docs/knowledges/domain/C0-工作群组/00-上下文概览.md`、`01-聚合与实体.md` | 本计划零领域模型改动 |
 | F22 | 现有 `tests/api` 已有 fake controller / MCP relay / 建组 helpers | `tests/api/src/agent-api/workgroup-optimization.test.ts` | 新 spec 复用样板并补失败注入 |
 | F23 | 无集合/字段/索引变更需求；`goal/agentConfig` 等字段已存在 | `servers/agent-api/src/models/workgroup.ts` 等 | 无迁移 |
@@ -489,7 +489,7 @@ CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<internal-api-token> \
 MONGODB_URI=<mongodb-uri> \
 REDIS_URL=<redis-uri> \
-pnpm --dir tests/api test -- src/agent-api/workgroup-ux-fallback.test.ts
+npx vitest run src/agent-api/workgroup-ux-fallback.test.ts   # 在 tests/api 目录执行
 
 # E2E（isolated）
 pnpm --dir tests/e2e run typecheck

@@ -55,8 +55,10 @@ CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<internal-api-token> \
 MONGODB_URI=<mongodb-uri> \
 REDIS_URL=<redis-uri> \
-pnpm --dir tests/api test -- src/agent-api/workgroup-ux-fallback.test.ts
+npx vitest run src/agent-api/workgroup-ux-fallback.test.ts   # 在 tests/api 目录执行
 ```
+
+> 注意：vitest 4 下 `pnpm --dir tests/api test -- <path>` 会忽略过滤参数并跑全量套件，按路径过滤请用 `npx vitest run <path>`（或 `pnpm exec vitest run <path>`）。
 
 - `tests/api` 已强制串行（`fileParallelism: false`），**禁止**与 `tests/e2e` 并行跑在同一套服务上（common-rules Test Pitfalls）。
 - 每个用例使用独立用户（`createFrontUser`）与独立 fake controller；共享生命周期用例可按用例内子步骤承接，但不得跨用例依赖。
@@ -192,7 +194,7 @@ pnpm --dir tests/api test -- src/agent-api/workgroup-ux-fallback.test.ts
 1. `Workgroup.goal` / `agentConfig` / `projectWorkspace` 与夹具不一致，或历史空值未按 `''`/`null` 降级。
 2. 未请求 `projectWorkspace` 的查询出现字段错误，或 `projectWorkspace` join 缺失时抛错/泄露其他工作区。
 3. 32,000 字边界在 GraphQL/MCP 任一路径不一致，或超限仍落组/落成员。
-4. 建组失败后仍存在 `workgroups` / `workgroupmembers` / `sessions`（按 `workgroupId`）行，或返回内部路径/堆栈。
+4. 建组失败后仍残留可运行/可见会话行（`sessions` 按 `workgroupId`；`ended` 审计行允许），或残留 `workgroups` / `workgroupmembers` 行，或返回内部路径/堆栈。
 5. 用户销毁在归档组未返回 `INVALID_STATE`，或 HUMAN/ORCHESTRATOR 未被拒绝，或跨组 memberId 未返回 `NOT_FOUND`。
 6. 用户销毁删除了 worktree（出现 `git:worktree:remove`/`fs:remove-dir`），或会话未转只读。
 7. 有 `sessionId` 的 FAILED 被重试成功（产生双会话），或 GROUP_SHARED 不可用时成员状态被改写。
