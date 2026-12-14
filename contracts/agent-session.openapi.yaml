@@ -206,7 +206,8 @@ paths:
         `harness_login_resolved.data` 字段：`requestId`、`result`（`succeeded`/`cancelled`/`expired`/`failed`）、
         `account?`、`error?`。
         `session_review_requested.data` 字段：`review`（SessionReview，Review 创建/MCP 调用到达时推送）。
-        `session_review_updated.data` 字段：`review`（SessionReview，提交/取消后的终态）。
+        `session_review_updated.data` 字段：`review`（SessionReview，提交/取消后的终态）；`status=CANCELLED` 时
+        `cancelReason ∈ timeout | session_closed | generation_cancelled`（超时 / 会话结束 / 停止生成或 MCP 取消联动）。
       tags:
         - User SSE
       parameters:
@@ -244,6 +245,10 @@ paths:
                   summary: Review 终态（提交/取消）
                   value: |
                     data: {"type":"session_review_updated","data":{"review":{"id":"rev_1","sessionId":"sess_1","files":["src/app.ts","README.md"],"status":"APPROVED","fileReviews":{"src/app.ts":[{"id":"c1","anchor":{"kind":"code","filePath":"src/app.ts","startLine":12,"endLine":14},"body":"这里应该用 readonly 数组","createdAt":"2026-11-05T12:05:00.000Z"}]},"comment":"整体 OK","cancelReason":null,"createdAt":"2026-11-05T12:00:00.000Z","resolvedAt":"2026-11-05T12:06:00.000Z"}}}
+                session_review_cancelled:
+                  summary: Review 取消（超时 / 会话结束 / 停止生成或 MCP 取消）
+                  value: |
+                    data: {"type":"session_review_updated","data":{"review":{"id":"rev_2","sessionId":"sess_1","files":["src/app.ts"],"status":"CANCELLED","fileReviews":null,"comment":null,"cancelReason":"generation_cancelled","createdAt":"2026-11-05T12:00:00.000Z","resolvedAt":"2026-11-05T12:10:00.000Z"}}}
                 heartbeat:
                   summary: 心跳（每30s）
                   value: |

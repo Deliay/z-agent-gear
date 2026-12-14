@@ -340,7 +340,10 @@ type SessionReview {
   fileReviews: JSON
   # 总体评审意见
   comment: String
-  # 取消原因（status=CANCELLED 时）：timeout | session_closed
+  # 取消原因（status=CANCELLED 时）：timeout | session_closed | generation_cancelled
+  # - timeout：超时（进程定时器或重启后后台兜底扫描收敛）
+  # - session_closed：会话 ended/removed 收敛
+  # - generation_cancelled：用户停止生成 / MCP 请求取消联动收敛
   cancelReason: String
   createdAt: String!
   resolvedAt: String
