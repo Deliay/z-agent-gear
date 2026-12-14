@@ -5,6 +5,7 @@ import SessionView from '../SessionView';
 import { GET_SESSION, GET_CONTROLLERS } from '../../../graphql/queries';
 import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
 import { getPreviewStore, destroyPreviewStore } from '../../../stores/preview';
+import { emitUserEvent } from '../../../lib/user-event-bus';
 
 const mockUseQuery = vi.fn();
 
@@ -68,11 +69,11 @@ function sessionData(id: string) {
 }
 
 let reviewStatusRows: Array<{ id: string; status: string }> = [];
-let reviewOnCompleted: ((data: unknown) => void) | null = null;
 
+// 列表兜底（Apollo v4：data 驱动，无 onCompleted）
 function installQueryMock(sessionId: string) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 测试 mock 复用任意 Apollo 选项
-  mockUseQuery.mockImplementation((query: unknown, options: Record<string, any> = {}) => {
+  mockUseQuery.mockImplementation((query: unknown, _options: Record<string, any> = {}) => {
     if (query === GET_SESSION) {
       return { data: { session: sessionData(sessionId) }, loading: false, error: undefined };
     }
@@ -80,19 +81,9 @@ function installQueryMock(sessionId: string) {
       return { data: { controllers: [] }, loading: false };
     }
     if (query === GET_SESSION_REVIEWS) {
-      reviewOnCompleted = options.onCompleted ?? null;
-      queueMicrotask(() => reviewOnCompleted?.({ sessionReviews: reviewStatusRows }));
       return { data: { sessionReviews: reviewStatusRows }, loading: false, refetch: vi.fn() };
     }
     return { data: undefined, loading: false };
-  });
-}
-
-function emitUserEvent(payload: unknown) {
-  const source = [...eventSources].reverse().find((item) => item.url.includes('/api/user/stream'));
-  if (!source) throw new Error('user event stream not connected');
-  act(() => {
-    source.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
   });
 }
 
@@ -137,14 +128,15 @@ describe('SessionView Review 状态单条权威（T-RLH-WEB8~10）', () => {
     installQueryMock('sess-a');
     getPreviewStore('sess-a').openReview('rev-1');
 
-    render(<SessionView sessionId="sess-a" />);
+    const view = render(<SessionView sessionId="sess-a" />);
     await waitFor(() =>
       expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED'),
     );
 
-    await act(async () => {
-      reviewOnCompleted?.({ sessionReviews: [{ id: 'rev-1', status: 'PENDING' }] });
-    });
+    // 迟到轮询：列表回退为 PENDING（跨端漂移/旧窗口），不得覆盖已终态
+    reviewStatusRows = [{ id: 'rev-1', status: 'PENDING' }];
+    view.rerender(<SessionView sessionId="sess-a" />);
+    await act(async () => {});
     expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED');
   });
 
@@ -159,16 +151,15 @@ describe('SessionView Review 状态单条权威（T-RLH-WEB8~10）', () => {
     );
 
     // 其它会话的 SSE 事件被忽略（即使 reviewId 相同）
-    emitUserEvent({
-      type: 'session_review_updated',
-      data: { review: { id: 'rev-1', status: 'PENDING', sessionId: 'sess-b' } },
+    act(() => {
+      emitUserEvent('session-review', { reviewId: 'rev-1', status: 'PENDING', sessionId: 'sess-b' });
     });
     expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED');
 
-    // 本会话事件正常合并
-    emitUserEvent({
-      type: 'session_review_updated',
-      data: { review: { id: 'rev-1', status: 'CANCELLED', sessionId: 'sess-a' } },
+    // 本会话事件正常合并（事件到达后兜底 refetch 同步收敛：服务端已取消）
+    reviewStatusRows = [{ id: 'rev-1', status: 'CANCELLED' }];
+    act(() => {
+      emitUserEvent('session-review', { reviewId: 'rev-1', status: 'CANCELLED', sessionId: 'sess-a' });
     });
     await waitFor(() =>
       expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'CANCELLED'),

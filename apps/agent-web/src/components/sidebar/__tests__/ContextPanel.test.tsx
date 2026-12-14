@@ -253,7 +253,8 @@ describe('ContextPanel 领域聚焦侧边栏（T-SIDEBAR-2~6）', () => {
 
     const row = screen.getByTestId('review-collapse-row');
     const archivedBtn = screen.getByRole('button', { name: '已归档' });
-    expect(row.textContent).toBe('Review');
+    expect(row.textContent).toContain('Review');
+    expect(screen.getByTestId('review-pending-badge').textContent).toBe('1');
     expect(row.getAttribute('aria-expanded')).toBe('false');
     // DOM 顺序：Review 收纳行位于「已归档」行上方
     expect(row.compareDocumentPosition(archivedBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

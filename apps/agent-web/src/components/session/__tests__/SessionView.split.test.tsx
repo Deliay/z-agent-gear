@@ -54,11 +54,10 @@ function sessionData(id: string) {
 }
 
 let reviewStatusRows: Array<{ id: string; status: string }> = [];
-let reviewOnCompleted: ((data: unknown) => void) | null = null;
 
 function installQueryMock(sessionId: string) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 测试 mock 复用任意 Apollo 选项
-  mockUseQuery.mockImplementation((query: unknown, options: Record<string, any> = {}) => {
+  mockUseQuery.mockImplementation((query: unknown, _options: Record<string, any> = {}) => {
     if (query === GET_SESSION) {
       return { data: { session: sessionData(sessionId) }, loading: false, error: undefined };
     }
@@ -66,8 +65,6 @@ function installQueryMock(sessionId: string) {
       return { data: { controllers: [] }, loading: false };
     }
     if (query === GET_SESSION_REVIEWS) {
-      reviewOnCompleted = options.onCompleted ?? null;
-      queueMicrotask(() => reviewOnCompleted?.({ sessionReviews: reviewStatusRows }));
       return { data: { sessionReviews: reviewStatusRows }, loading: false, refetch: vi.fn() };
     }
     return { data: undefined, loading: false };
@@ -194,21 +191,24 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
     installQueryMock('sess-a');
     getPreviewStore('sess-a').openReview('rev-1');
 
-    render(<SessionView sessionId="sess-a" />);
+    const { rerender } = render(<SessionView sessionId="sess-a" />);
     await waitFor(() =>
       expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'PENDING'),
     );
 
-    // 状态推进（SSE/轮询经 onCompleted 到达）→ 标签色跟随
+    // 状态推进（轮询兜底 / SSE 事件后由 data 驱动）→ 标签色跟随
     reviewStatusRows = [{ id: 'rev-1', status: 'APPROVED' }];
-    await reviewOnCompleted?.({ sessionReviews: reviewStatusRows });
+    rerender(<SessionView sessionId="sess-a" />);
     await waitFor(() =>
       expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED'),
     );
 
     // T-RLH-WEB9：轮询窗口内迟到的 PENDING 不得把已终态回退为黄色
-    await reviewOnCompleted?.({ sessionReviews: [{ id: 'rev-1', status: 'PENDING' }] });
-    expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED');
+    reviewStatusRows = [{ id: 'rev-1', status: 'PENDING' }];
+    rerender(<SessionView sessionId="sess-a" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED'),
+    );
   });
 
   it('T-DLINK/A4：?review= 深链消费并清参；会话切换（重挂载）重新读取偏好与深链', async () => {

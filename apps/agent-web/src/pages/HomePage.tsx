@@ -218,7 +218,7 @@ export default function HomePage() {
                   >
                     <GitPullRequest className="size-4 shrink-0 text-warning-text" strokeWidth={1.75} />
                     <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                      待评审：{review.sessionTitle || review.files[0] || '会话内容'}
+                      待审查：{review.sessionTitle || review.files[0] || '会话内容'}
                     </span>
                   </button>
                 </li>

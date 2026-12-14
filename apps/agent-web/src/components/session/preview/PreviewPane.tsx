@@ -106,9 +106,9 @@ export function PreviewPane({
         <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
           <Monitor className="size-5" strokeWidth={1.75} aria-hidden />
         </div>
-        <p className="text-sm font-medium text-foreground">桌面端专属功能</p>
+        <p className="text-sm font-medium text-foreground">分屏预览请在桌面端使用</p>
         <p className="max-w-xs text-xs text-muted-foreground">
-          分屏代码预览、DOM 元素拾取与逐行代码评审仅在桌面端提供，请前往桌面端进行完整操作。
+          分屏代码预览、页面元素拾取与逐行批注仅桌面端提供；评审阅读与总体结论请在移动评审视图完成。
         </p>
       </div>
     );
@@ -144,9 +144,12 @@ export function PreviewPane({
         {active && active.kind === 'review' && (
           <div className="h-full min-h-0" data-testid="preview-review-tab">
             {renderReview ? (
-              renderReview(active.reviewId, onReviewStatusChange)
+              <div key={active.reviewId} className="h-full min-h-0">
+                {renderReview(active.reviewId, onReviewStatusChange)}
+              </div>
             ) : (
               <ReviewPanelLazy
+                key={active.reviewId}
                 reviewId={active.reviewId}
                 sessionId={sessionId}
                 onAnnotation={onAnnotation}

@@ -31,6 +31,7 @@ import type { HomeOverviewQuery } from '../graphql/types';
 import { HomeOverviewContext } from '../stores/homeOverview';
 import { useWorkspaceContextSync } from '../hooks/useWorkspaceContextSync';
 import { emitSessionReviewRefresh } from '../components/sidebar/review-refresh';
+import { emitUserEvent, type UserSessionReviewEvent } from '../lib/user-event-bus';
 
 /** 工作区上下文同步桥：必须在 HomeOverviewContext.Provider 内（消费聚合数据）。 */
 function WorkspaceContextSyncBridge() {
@@ -134,9 +135,26 @@ export default function MainLayout() {
       if (matched) void refetch();
     },
     // Review 创建/终态：刷新侧边栏 Review 收纳行（可见性经聚合 + 展开面板经刷新信号）
-    onSessionReview: () => {
+    onSessionReview: (data) => {
       void refetch();
-      emitSessionReviewRefresh();
+      const review = data?.review;
+      if (review?.id) {
+        emitSessionReviewRefresh({
+          reviewId: review.id,
+          sessionId: review.sessionId,
+          status: review.status as UserSessionReviewEvent['status'],
+          files: review.files,
+          summary: review.summary ?? null,
+          cancelReason: review.cancelReason ?? null,
+        });
+      } else {
+        // 缺失 review 载荷：不抛错，仍广播整体刷新作为兜底
+        emitSessionReviewRefresh();
+      }
+    },
+    // 会话交互创建/终态：广播给会话页 / 工作流页订阅方（不再各自建 SSE）
+    onSessionInteraction: (event) => {
+      emitUserEvent('session-interaction', event);
     },
   });
 

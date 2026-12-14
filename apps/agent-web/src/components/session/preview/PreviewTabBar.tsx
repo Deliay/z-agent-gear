@@ -24,8 +24,8 @@ export interface PreviewTabBarProps {
 }
 
 function tabLabel(tab: PreviewTab): string {
-  // Review 标签对齐 Stitch「变更审查」语义；reviewId 仅作内部锚点，不暴露给用户
-  if (tab.kind === 'review') return '变更审查';
+  // Review 标签对齐 Stitch「变更审查」语义，并以会话内稳定序号区分多个评审
+  if (tab.kind === 'review') return `变更审查 #${tab.reviewOrdinal}`;
   if (tab.kind === 'git') return 'Git 变更';
   // 终端 Tab 使用独立序号标题（终端 1 / 终端 2）
   if (tab.kind === 'terminal') return tab.title;

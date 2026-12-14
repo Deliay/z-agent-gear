@@ -120,6 +120,63 @@ describe('useUserEventStream（用户级 SSE）', () => {
   });
 });
 
+describe('useUserEventStream - session_review（T-RXP-WEB19）', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    MockEventSource.instances = [];
+    vi.stubGlobal('EventSource', MockEventSource);
+    localStorage.setItem('auth_token', 'token-1');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('解析 session_review_requested/updated 的 id/sessionId/status/files/summary 并回调', () => {
+    const onSessionReview = vi.fn();
+    renderHook(() => useUserEventStream({ onSessionReview }));
+
+    MockEventSource.instances[0].emit({
+      type: 'session_review_requested',
+      data: {
+        review: {
+          id: 'rev-1',
+          sessionId: 'sess-1',
+          status: 'PENDING',
+          files: ['src/a.ts', 'README.md'],
+          summary: '评审背景',
+        },
+      },
+    });
+    expect(onSessionReview).toHaveBeenCalledWith({
+      review: {
+        id: 'rev-1',
+        sessionId: 'sess-1',
+        status: 'PENDING',
+        files: ['src/a.ts', 'README.md'],
+        summary: '评审背景',
+      },
+    });
+
+    MockEventSource.instances[0].emit({
+      type: 'session_review_updated',
+      data: { review: { id: 'rev-1', sessionId: 'sess-1', status: 'CANCELLED', cancelReason: 'user_cancelled' } },
+    });
+    expect(onSessionReview).toHaveBeenLastCalledWith({
+      review: { id: 'rev-1', sessionId: 'sess-1', status: 'CANCELLED', cancelReason: 'user_cancelled' },
+    });
+  });
+
+  it('缺失 review 载荷不抛错', () => {
+    const onSessionReview = vi.fn();
+    renderHook(() => useUserEventStream({ onSessionReview }));
+    expect(() => MockEventSource.instances[0].emit({ type: 'session_review_updated', data: {} })).not.toThrow();
+    expect(onSessionReview).toHaveBeenCalledWith({});
+  });
+});
+
 describe('useUserEventStream - session_interaction（T-SSE）', () => {
   beforeEach(() => {
     vi.useFakeTimers();

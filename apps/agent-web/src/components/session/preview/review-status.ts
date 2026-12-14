@@ -32,6 +32,15 @@ export const REVIEW_STATUS_LABELS: Record<SessionReviewStatus, string> = {
   CANCELLED: '已取消',
 };
 
+/** Review 状态徽标底色/文字（ReviewPanel 与移动评审共用，禁止第二套映射） */
+export const REVIEW_STATUS_BADGE_CLASSES: Record<SessionReviewStatus, string> = {
+  PENDING: 'bg-warning/15 text-warning-text',
+  APPROVED: 'bg-success/15 text-success-text',
+  REJECTED: 'bg-destructive/15 text-destructive-text',
+  COMMENTED: 'bg-muted text-muted-foreground',
+  CANCELLED: 'bg-muted text-muted-foreground italic',
+};
+
 /** 取消原因中文标注（契约 `cancelReason`: timeout | session_closed | user_cancelled | generation_cancelled） */
 export const REVIEW_CANCEL_REASON_LABELS: Record<string, string> = {
   timeout: '等待超时',
@@ -52,6 +61,20 @@ export const TERMINAL_REVIEW_STATUSES: ReadonlySet<SessionReviewStatus> = new Se
 ]);
 
 /**
+ * 单条状态迁移规则（唯一权威）：终态不被迟到的 PENDING 回退，其余以新值为准。
+ * `mergeReviewStatus` / 列表合并 / SSE 行级 upsert 共用，避免多处各写一套判定。
+ */
+export function nextReviewStatus(
+  current: SessionReviewStatus | undefined,
+  incoming: SessionReviewStatus,
+): SessionReviewStatus {
+  if (incoming === 'PENDING' && current !== undefined && TERMINAL_REVIEW_STATUSES.has(current)) {
+    return current;
+  }
+  return incoming;
+}
+
+/**
  * 合并单条评审状态（`SessionView.reviewStatuses` 唯一写入口）：
  * - 值相等返回原对象（短路，避免无谓重渲染）；
  * - 终态不被迟到的 PENDING 回退；
@@ -63,9 +86,9 @@ export function mergeReviewStatus(
   status: SessionReviewStatus,
 ): Record<string, SessionReviewStatus> {
   const current = prev[reviewId];
-  if (current === status) return prev;
-  if (status === 'PENDING' && current !== undefined && TERMINAL_REVIEW_STATUSES.has(current)) return prev;
-  return { ...prev, [reviewId]: status };
+  const next = nextReviewStatus(current, status);
+  if (current === next) return prev;
+  return { ...prev, [reviewId]: next };
 }
 
 /**
