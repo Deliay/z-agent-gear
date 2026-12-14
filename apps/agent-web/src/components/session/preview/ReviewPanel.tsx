@@ -345,6 +345,7 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
           <textarea
             className="min-h-12 w-full rounded-sm border border-input bg-background p-2 text-xs"
             placeholder="总体评审意见"
+            aria-label="总体评审意见"
             value={overallComment}
             onChange={(event) => setOverallComment(event.target.value)}
             data-testid="review-summary"

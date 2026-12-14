@@ -142,6 +142,15 @@ describe('SessionView · Review 触达与移动端接管（T-RXP-WEB11/12）', (
     });
     await waitFor(() => expect(screen.getByTestId('review-nudge-bar')).toBeTruthy());
 
+    // 桌面点击「查看评审」打开/激活标签后引导条隐藏
+    fireEvent.click(screen.getByTestId('review-nudge-view'));
+    expect(screen.queryByTestId('review-nudge-bar')).toBeNull();
+    expect(
+      getPreviewStore('sess-a')
+        .getSnapshot()
+        .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === 'rev-new'),
+    ).toBe(true);
+
     // 非当前会话：不打开标签
     act(() => {
       emitUserEvent('session-review', {

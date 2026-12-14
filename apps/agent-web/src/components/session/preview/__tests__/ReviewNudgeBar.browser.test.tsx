@@ -2,12 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders, setViewport, expectNoHorizontalOverflow } from '@/test/browser';
 import { ReviewNudgeBar } from '../ReviewNudgeBar';
 
-describe('ReviewNudgeBar · 375px 触达不溢出（T-RXP-WEB-B3）', () => {
+describe('ReviewNudgeBar · 375px 触达触控热区与不溢出（T-RXP-WEB-B3-support）', () => {
   beforeEach(async () => {
     await setViewport('MOBILE');
   });
 
-  it('超长文件数文案不溢出，查看/稍后均可点击', async () => {
+  it('移动端查看/稍后按钮触控高度与宽度均 ≥44px，超长文案不溢出', async () => {
     const onView = vi.fn();
     const onDismiss = vi.fn();
     const screen = await renderWithProviders(
@@ -16,6 +16,13 @@ describe('ReviewNudgeBar · 375px 触达不溢出（T-RXP-WEB-B3）', () => {
 
     await expect.element(screen.getByTestId('review-nudge-bar')).toBeVisible();
     expectNoHorizontalOverflow(document.documentElement);
+
+    const viewRect = screen.getByTestId('review-nudge-view').element().getBoundingClientRect();
+    expect(viewRect.height).toBeGreaterThanOrEqual(44);
+    expect(viewRect.width).toBeGreaterThanOrEqual(44);
+    const dismissRect = screen.getByTestId('review-nudge-dismiss').element().getBoundingClientRect();
+    expect(dismissRect.height).toBeGreaterThanOrEqual(44);
+    expect(dismissRect.width).toBeGreaterThanOrEqual(44);
 
     await screen.getByTestId('review-nudge-view').click();
     expect(onView).toHaveBeenCalledTimes(1);

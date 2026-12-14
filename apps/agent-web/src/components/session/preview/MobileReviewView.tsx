@@ -244,6 +244,7 @@ export function MobileReviewView({ reviewId, sessionId, onBack }: MobileReviewVi
           <textarea
             className="mb-1 min-h-16 w-full rounded-md border border-input bg-background p-2 text-sm"
             placeholder="总体评审意见"
+            aria-label="总体评审意见"
             value={overallComment}
             onChange={(event) => setOverallComment(event.target.value)}
             data-testid="mobile-review-comment"

@@ -101,6 +101,7 @@ describe('MobileReviewView（T-RXP-WEB13）', () => {
     expect(screen.getByTestId('mobile-review-status').textContent).toBe('待审查');
     expect(screen.getByTestId('mobile-review-background').textContent).toContain('本次修改了鉴权与说明文档');
     expect(screen.getByTestId('mobile-review-annotation-hint').textContent).toContain('逐行批注请在桌面端进行');
+    expect(screen.getByLabelText('总体评审意见')).toBe(screen.getByTestId('mobile-review-comment'));
     expect(screen.getByTestId('mock-markdown-content').textContent).toBe('# 标题\n\n正文');
     expect(state.markdownAnnotate).toBe(false);
     expect(screen.queryByTestId('md-annotate-toggle')).toBeNull();

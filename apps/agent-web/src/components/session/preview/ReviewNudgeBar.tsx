@@ -26,7 +26,7 @@ export function ReviewNudgeBar({ fileCount, onView, onDismiss }: ReviewNudgeBarP
       </span>
       <button
         type="button"
-        className="min-h-8 shrink-0 rounded-md bg-warning/20 px-2.5 py-1 font-medium hover:bg-warning/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-md bg-warning/20 px-2.5 py-1 font-medium hover:bg-warning/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:min-w-11"
         data-testid="review-nudge-view"
         onClick={onView}
       >
@@ -34,7 +34,7 @@ export function ReviewNudgeBar({ fileCount, onView, onDismiss }: ReviewNudgeBarP
       </button>
       <button
         type="button"
-        className="min-h-8 shrink-0 rounded-md px-2 py-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-md px-2 py-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:min-w-11"
         data-testid="review-nudge-dismiss"
         onClick={onDismiss}
         aria-label="稍后处理"
