@@ -244,10 +244,21 @@ export function normalizeMemberAgentConfig(value: unknown): ResolvedMemberAgentC
   };
 }
 
+/**
+ * 组级 Agent 默认（读模型回退来源）：只有显式存在的字段才参与回退，
+ * 缺失（undefined/null）必须回落到 null——不得归一为 ''（运行期 '' 只表示
+ * 「该 harness 默认」的显式快照值，与「字段缺失」语义不同）。
+ */
+export interface GroupAgentDefaults {
+  acpServerType: string;
+  modeId?: string;
+  modelId?: string;
+}
+
 function mapMember(
   member: Record<string, unknown>,
   runtime: Map<string, MemberRuntimeSnapshot> = new Map(),
-  groupDefaults: ResolvedMemberAgentConfig | null = null,
+  groupDefaults: GroupAgentDefaults | null = null,
 ): WorkgroupMemberView {
   const idleActionCount =
     typeof member.idleActionCount === 'number' && Number.isFinite(member.idleActionCount)
@@ -309,14 +320,15 @@ function mapMember(
  */
 function groupAgentDefaults(
   group: { agentConfig?: unknown } | null | undefined,
-): ResolvedMemberAgentConfig | null {
+): GroupAgentDefaults | null {
   const cfg = group?.agentConfig as Record<string, unknown> | null | undefined;
   if (!cfg || typeof cfg !== 'object') return null;
   if (typeof cfg.acpServerType !== 'string' || cfg.acpServerType === '') return null;
   return {
     acpServerType: cfg.acpServerType,
-    modeId: typeof cfg.modeId === 'string' ? cfg.modeId : '',
-    modelId: typeof cfg.modelId === 'string' ? cfg.modelId : '',
+    // 缺失 ≠ ''：缺失不参与回退（effective* 落到 null），显式 '' 才保留 harness 默认语义
+    ...(typeof cfg.modeId === 'string' ? { modeId: cfg.modeId } : {}),
+    ...(typeof cfg.modelId === 'string' ? { modelId: cfg.modelId } : {}),
   };
 }
 
@@ -1288,8 +1300,10 @@ export class WorkgroupService {
   /**
    * 复位停滞周期（复位入口唯一助手）：仅 ACTIVE 成员行受影响。
    *
-   * 4 个合法入口：成员自报（`updateStatus`）、成员发群消息（`sendMessage`）、
-   * 人工催促（`nudgeMember`）、会话恢复钩子 CAS 成功后。`dispatchMessage` 显式不复位。
+   * 5 个合法入口：成员自报（`updateStatus`）、成员发群消息（`sendMessage`）、
+   * 人工催促（`nudgeMember`）、会话恢复钩子 CAS 成功后、
+   * 运行期更换模型并续跑成功（`switchMemberModel`，Issue #762）。
+   * `dispatchMessage` 显式不复位。
    */
   async resetIdleCycle(workgroupId: string, identifier: string): Promise<void> {
     if (!mongoose.isValidObjectId(workgroupId) || !identifier) return;
@@ -1463,6 +1477,13 @@ export class WorkgroupService {
     input: SwitchMemberModelInput,
   ): Promise<SwitchMemberModelResult> {
     this.assertWritable();
+    const startedAt = Date.now();
+    const logContext: { workgroupId: string; memberSlug?: string } = {
+      workgroupId: input.workgroupId,
+    };
+    let stage = 'validate';
+    let insideLock = false;
+    try {
     const workgroupId = input.workgroupId;
     if (!input.memberId && !input.memberSlug) {
       throw new WorkgroupError('INVALID_PARAMS', 'memberId 或 memberSlug 必填');
@@ -1553,6 +1574,7 @@ export class WorkgroupService {
       throw new WorkgroupError('INVALID_STATE', '成员会话状态不可用，无法更换模型');
     }
 
+    // 锁外（参数 / 可见性 / 状态 / 清单 / 探测）统一按 validate 阶段记录失败事件
     const snapshot = normalizeMemberAgentConfig(member.agentConfig);
     const defaults = groupAgentDefaults(group);
     const options = await resolveSwitchOptions({
@@ -1563,12 +1585,11 @@ export class WorkgroupService {
         modes: sessionRow.modes,
       },
       memberSnapshot: snapshot,
-      groupDefault:
-        defaults ?? {
-          acpServerType: String(group.agentConfig?.acpServerType ?? ''),
-          modeId: '',
-          modelId: '',
-        },
+      groupDefault: {
+        acpServerType: defaults?.acpServerType ?? String(group.agentConfig?.acpServerType ?? ''),
+        modeId: defaults?.modeId ?? '',
+        modelId: defaults?.modelId ?? '',
+      },
       requestedModeId,
       probe: (harness) => getHarnessOptions(userId, String(group.controllerId), harness),
     });
@@ -1580,9 +1601,12 @@ export class WorkgroupService {
     const effectiveModelId = sessionModelId ?? snapshot?.modelId ?? defaults?.modelId ?? null;
     const effectiveModeId = sessionModeId ?? snapshot?.modeId ?? defaults?.modeId ?? null;
 
-    // 无变更拦截（锁外快速失败：不为「切到同一个模型」白白停止正在执行的成员）
-    if (modelId === effectiveModelId && requestedModeId === null) {
-      throw new WorkgroupError('INVALID_PARAMS', '目标模型与当前生效模型相同，未发生变更');
+    // 无变更拦截（锁外快速失败）：模型与模式都未变化时不得停止成员、下发命令或续跑。
+    // 注意 requestedModeId === effectiveModeId（显式传入当前模式）同样视为「未改模式」。
+    const requestedModeUnchanged =
+      requestedModeId === null || requestedModeId === effectiveModeId;
+    if (modelId === effectiveModelId && requestedModeUnchanged) {
+      throw new WorkgroupError('INVALID_PARAMS', '目标模型与当前生效配置相同，未发生变更');
     }
     if (!options.models.some((option) => option.id === modelId)) {
       throw new WorkgroupError(
@@ -1600,9 +1624,10 @@ export class WorkgroupService {
     }
 
     const memberSlug = String(member.slug);
-    const logContext = { workgroupId: String(group._id), memberSlug };
-    const startedAt = Date.now();
+    logContext.workgroupId = String(group._id);
+    logContext.memberSlug = memberSlug;
 
+    insideLock = true;
     return memberCommandMutex.runExclusive(
       memberCommandKey(String(group._id), memberSlug),
       async (): Promise<SwitchMemberModelResult> => {
@@ -1639,9 +1664,11 @@ export class WorkgroupService {
             snapshot?.modeId ??
             defaults?.modeId ??
             null;
-          // 锁内二次无变更校验（并发/重复提交只产生一次效果）
-          if (modelId === currentModelId && requestedModeId === null) {
-            throw new WorkgroupError('INVALID_PARAMS', '目标模型与当前生效模型相同，未发生变更');
+          // 锁内二次无变更校验（并发/重复提交只产生一次效果）：模型与模式都未变化即拒绝
+          const lockedModeUnchanged =
+            requestedModeId === null || requestedModeId === currentModeId;
+          if (modelId === currentModelId && lockedModeUnchanged) {
+            throw new WorkgroupError('INVALID_PARAMS', '目标模型与当前生效配置相同，未发生变更');
           }
 
           const previousModelId = currentModelId;
@@ -1659,7 +1686,14 @@ export class WorkgroupService {
 
           if (freshStatus === 'running') {
             stage = 'stop';
-            const cancelled = await sessionService.cancelGeneration(sessionId, userId);
+            let cancelled: boolean;
+            try {
+              cancelled = await sessionService.cancelGeneration(sessionId, userId);
+            } catch {
+              // cancelGeneration 内部 assertControllerWritable 抛普通 Error：
+              // 统一转译 INVALID_STATE，避免逃逸成 GraphQL internal error
+              throw new WorkgroupError('INVALID_STATE', '会话不可写');
+            }
             if (!cancelled) {
               throw new WorkgroupError('INVALID_STATE', '成员状态已变化，请重试');
             }
@@ -1845,9 +1879,41 @@ export class WorkgroupService {
         }
       },
     );
+    } catch (err) {
+      if (!insideLock) {
+        // 锁外参数/可见性/状态/清单/探测失败同样计入 ...-failed{stage}，供失败率与阶段定位
+        if (err instanceof WorkgroupError) {
+          logger.warn(
+            {
+              event: 'workgroup-member-model-switch-failed',
+              stage,
+              code: err.code,
+              durationMs: Date.now() - startedAt,
+              ...logContext,
+              err,
+            },
+            'workgroup member model switch failed',
+          );
+        } else {
+          logger.error(
+            {
+              event: 'workgroup-member-model-switch-failed',
+              stage,
+              code: 'INTERNAL_ERROR',
+              durationMs: Date.now() - startedAt,
+              ...logContext,
+              err,
+            },
+            'workgroup member model switch failed',
+          );
+        }
+      }
+      throw err;
+    }
   }
 
-  /** 消息已读 id 集合（@人类 共享已读，(messageId,'human')） */  private async loadHumanReadIds(
+  /** 消息已读 id 集合（@人类 共享已读，(messageId,'human')） */
+  private async loadHumanReadIds(
     workgroupId: string,
     messageIds: unknown[],
   ): Promise<Set<string>> {
@@ -2243,7 +2309,7 @@ export class WorkgroupService {
    */
   async listMemberRuntime(
     workgroupId: string,
-    groupDefaults?: ResolvedMemberAgentConfig | null,
+    groupDefaults?: GroupAgentDefaults | null,
   ): Promise<WorkgroupMemberView[]> {
     if (!mongoose.isValidObjectId(workgroupId)) return [];
     const members = await WorkgroupMember.find({ workgroupId })

@@ -126,10 +126,12 @@ interface FakeController {
   starts: StartEvent[];
   /** controller 收到的命令时序（acp:stop / acp:cancel / acp:set-model / acp:message / ...） */
   events: string[];
-  /** acp:set-mode 下发的 modeId 序列（API-WGSM*） */
-  setModes: string[];
-  /** acp:set-model 下发的 modelId 序列（API-WGSM*） */
-  setModels: string[];
+  /** 带会话维度的事件日志（换模型命令顺序断言用，避免其他会话事件污染） */
+  eventLog: Array<{ type: string; sessionId?: string }>;
+  /** acp:set-mode 下发记录（含 sessionId） */
+  setModes: Array<{ sessionId: string; modeId: string }>;
+  /** acp:set-model 下发记录（含 sessionId） */
+  setModels: Array<{ sessionId: string; modelId: string }>;
   /** acp:message 投递记录（续跑提示断言） */
   messages: Array<{ sessionId?: string; message?: { content?: unknown } }>;
   probes: Array<{ serverType: string }>;
@@ -348,18 +350,21 @@ function attachFakeHandlers(fake: FakeController, client: ClientSocket): void {
   client.on('acp:cancel', (data: { sessionId: string }) => {
     // 人工催促/停滞告警不应下发 cancel（API-WGRI2）；记录但不回包。
     fake.events.push('acp:cancel');
-    void data;
+    fake.eventLog.push({ type: 'acp:cancel', sessionId: data.sessionId });
   });
   client.on('acp:set-mode', (data: { sessionId: string; modeId: string }) => {
     fake.events.push('acp:set-mode');
-    fake.setModes.push(data.modeId);
+    fake.eventLog.push({ type: 'acp:set-mode', sessionId: data.sessionId });
+    fake.setModes.push({ sessionId: data.sessionId, modeId: data.modeId });
   });
   client.on('acp:set-model', (data: { sessionId: string; modelId: string }) => {
     fake.events.push('acp:set-model');
-    fake.setModels.push(data.modelId);
+    fake.eventLog.push({ type: 'acp:set-model', sessionId: data.sessionId });
+    fake.setModels.push({ sessionId: data.sessionId, modelId: data.modelId });
   });
   client.on('acp:message', (data: { sessionId?: string; message?: { content?: unknown } }) => {
     fake.events.push('acp:message');
+    fake.eventLog.push({ type: 'acp:message', sessionId: data.sessionId });
     fake.messages.push(data);
   });
   client.on('acp:stop', (data: { sessionId: string }) => {
@@ -421,6 +426,7 @@ async function registerFakeController(
     tag,
     starts: [],
     events: [],
+    eventLog: [],
     setModes: [],
     setModels: [],
     messages: [],
@@ -2687,6 +2693,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         user.token,
       );
     }, 120_000);
+  });
   // -------------------------------------------------------------------------
   // 4.8 成员运行期更换模型（API-WGSM1~16，#762）
   // -------------------------------------------------------------------------
@@ -2699,6 +2706,23 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       { id: 'build', name: 'Build' },
       { id: 'plan', name: 'Plan', description: '规划' },
     ];
+    /** GraphQL 对可选字段显式返回 null；MCP 侧无该键。统一归一后比较，避免 null/缺键假红。 */
+    function normalizeModels(list: any[] | null | undefined) {
+      return (list ?? []).map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        provider: entry.provider ?? null,
+      }));
+    }
+    function normalizeModes(list: any[] | null | undefined) {
+      return (list ?? []).map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        description: entry.description ?? null,
+      }));
+    }
+    const EXPECTED_MODELS = normalizeModels(MODEL_OPTIONS);
+    const EXPECTED_MODES = normalizeModes(MODE_OPTIONS);
     const MODEL_FIELDS = `
       effectiveModelId effectiveModeId
       availableModels { id name provider }
@@ -2762,9 +2786,29 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
     function resetFakeEvents(): void {
       fake.events.length = 0;
+      fake.eventLog.length = 0;
       fake.setModes.length = 0;
       fake.setModels.length = 0;
       fake.messages.length = 0;
+    }
+
+    /** 仅本会话相关的事件名序列（避免其他会话 / 延迟到达的提示污染） */
+    function sessionEventTypes(sessionId: string): string[] {
+      return fake.eventLog
+        .filter((entry) => entry.sessionId === sessionId)
+        .map((entry) => entry.type);
+    }
+
+    function sessionSetModels(sessionId: string): string[] {
+      return fake.setModels
+        .filter((entry) => entry.sessionId === sessionId)
+        .map((entry) => entry.modelId);
+    }
+
+    function sessionSetModes(sessionId: string): string[] {
+      return fake.setModes
+        .filter((entry) => entry.sessionId === sessionId)
+        .map((entry) => entry.modeId);
     }
 
     async function getMemberRow(workgroupId: string, slug: string): Promise<any> {
@@ -2895,6 +2939,18 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           },
         );
       }
+      // role_create 的初始提示可能晚于 fixture 返回才到达控制器；先等它落网，
+      // 后续 resetFakeEvents 才能保证命令序列断言只包含本次换模型（API spec §2.3）。
+      await waitForAsync(
+        async () =>
+          fake.eventLog.some(
+            (entry) => entry.type === 'acp:message' && entry.sessionId === sessionId,
+          )
+            ? true
+            : undefined,
+        10_000,
+        'member initial prompt delivery',
+      );
       return { wg, member, memberId: String(member._id), sessionId };
     }
 
@@ -2909,8 +2965,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       let dev = memberBySlug(view.workgroup, 'dev');
       expect(dev.effectiveModelId).toBe('mimo');
       expect(dev.effectiveModeId).toBe('build');
-      expect(dev.availableModels).toEqual(MODEL_OPTIONS);
-      expect(dev.availableModes).toEqual(MODE_OPTIONS);
+      expect(normalizeModels(dev.availableModels)).toEqual(EXPECTED_MODELS);
+      expect(normalizeModes(dev.availableModes)).toEqual(EXPECTED_MODES);
 
       // 会话当前值缺失 → 回退成员快照
       await updateSession(fx.sessionId, { currentModelId: null, currentModeId: null });
@@ -2987,25 +3043,26 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(text).toContain('重点先把测试补齐');
 
       expect(await countGroupMessages(fx.wg.id)).toBe(beforeMessageCount);
-      expect(fake.setModes).toEqual([]);
-      expect(fake.setModels).toEqual(['gpt']);
+      expect(sessionSetModes(fx.sessionId)).toEqual([]);
+      expect(sessionSetModels(fx.sessionId)).toEqual(['gpt']);
       await waitForAsync(
-        async () => (fake.events.includes('acp:message') ? true : undefined),
+        async () => (sessionEventTypes(fx.sessionId).includes('acp:message') ? true : undefined),
         10_000,
         'continue prompt acp:message',
       );
-      expect(fake.events.indexOf('acp:set-model')).toBeLessThan(
-        fake.events.indexOf('acp:message'),
+      const switchEvents = sessionEventTypes(fx.sessionId).filter((event) =>
+        SWITCH_RELEVANT_EVENTS.includes(event),
       );
+      expect(switchEvents).toEqual(['acp:set-model', 'acp:message']);
     });
 
     it('API-WGSM3: 执行中成员 停止 → 等空闲 → 切模式 → 切模型 → 续跑（严格有序）', async () => {
-      const fx = await switchFixture('wgsm3', { status: 'running' });
+      const fx = await switchFixture('wgsm3', { status: 'running', currentModelId: 'gpt' });
       resetFakeEvents();
 
       const pending = switchModel(fx.wg.id, fx.memberId, 'mimo', { modeId: 'plan' });
       await waitForAsync(
-        async () => (fake.events.includes('acp:cancel') ? true : undefined),
+        async () => (sessionEventTypes(fx.sessionId).includes('acp:cancel') ? true : undefined),
         10_000,
         'acp:cancel',
       );
@@ -3018,14 +3075,16 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(returned.agentConfig).toMatchObject({ modeId: 'plan', modelId: 'mimo' });
 
       await waitForAsync(
-        async () => (fake.events.includes('acp:message') ? true : undefined),
+        async () => (sessionEventTypes(fx.sessionId).includes('acp:message') ? true : undefined),
         10_000,
         'continue prompt acp:message',
       );
-      const sequence = fake.events.filter((event) => SWITCH_RELEVANT_EVENTS.includes(event));
+      const sequence = sessionEventTypes(fx.sessionId).filter((event) =>
+        SWITCH_RELEVANT_EVENTS.includes(event),
+      );
       expect(sequence).toEqual(['acp:cancel', 'acp:set-mode', 'acp:set-model', 'acp:message']);
-      expect(fake.setModes).toEqual(['plan']);
-      expect(fake.setModels).toEqual(['mimo']);
+      expect(sessionSetModes(fx.sessionId)).toEqual(['plan']);
+      expect(sessionSetModels(fx.sessionId)).toEqual(['mimo']);
 
       const session = await getSessionRow(fx.sessionId);
       expect(session!.currentModeId).toBe('plan');
@@ -3044,7 +3103,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         resetFakeEvents();
         const res = await switchModel(fx.wg.id, fx.memberId, 'gpt', extra as never);
         expect(res.errors, `${label}: ${JSON.stringify(res.errors)}`).toBeUndefined();
-        expect(fake.setModes, label).toEqual([]);
+        expect(sessionSetModes(fx.sessionId), label).toEqual([]);
         const member = await getMemberRow(fx.wg.id, 'dev');
         expect(member!.agentConfig.modeId, label).toBe('build');
         const session = await getSessionRow(fx.sessionId);
@@ -3060,8 +3119,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const returned = res.data!.switchWorkgroupMemberModel;
       expect(returned.effectiveModelId).toBe('mimo');
       expect(returned.effectiveModeId).toBe('plan');
-      expect(fake.setModels).toEqual([]);
-      expect(fake.setModes).toEqual(['plan']);
+      expect(sessionSetModels(onlyMode.sessionId)).toEqual([]);
+      expect(sessionSetModes(onlyMode.sessionId)).toEqual(['plan']);
       const member = await getMemberRow(onlyMode.wg.id, 'dev');
       expect(member!.agentConfig).toMatchObject({ modeId: 'plan', modelId: 'mimo' });
     }, 60_000);
@@ -3079,9 +3138,9 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(member!.idleActionCount).toBe(2);
       const session = await getSessionRow(fx.sessionId);
       expect(session!.currentModelId).toBe('mimo');
-      expect(fake.setModels).toEqual([]);
-      expect(fake.setModes).toEqual([]);
-      expect(fake.events).not.toContain('acp:set-model');
+      expect(sessionSetModels(fx.sessionId)).toEqual([]);
+      expect(sessionSetModes(fx.sessionId)).toEqual([]);
+      expect(sessionEventTypes(fx.sessionId)).not.toContain('acp:set-model');
       const inputs = await inputMessages(fx.sessionId);
       expect(inputs.some((message) => inputText(message).includes('模型已切换'))).toBe(false);
     }, 40_000);
@@ -3108,8 +3167,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         ),
       ).toEqual(expect.arrayContaining(['build', 'plan']));
 
-      expect(fake.events).not.toContain('acp:set-model');
-      expect(fake.events).not.toContain('acp:cancel');
+      expect(sessionEventTypes(fx.sessionId)).not.toContain('acp:set-model');
+      expect(sessionEventTypes(fx.sessionId)).not.toContain('acp:cancel');
 
       // F11：独立控制器（fresh acp:options 缓存键）+ 会话清单为空 + 探测失败
       const probeFake = await registerFakeController(user.token, 'wgsm6', {
@@ -3149,7 +3208,10 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
       const unchanged = await switchModel(fx.wg.id, fx.memberId, 'mimo');
       expect(unchanged.errors?.[0]?.extensions?.code).toBe('INVALID_PARAMS');
-      expect(fake.events).not.toContain('acp:cancel');
+      // 显式传入当前模式也视为无变更（模型与模式都未变）
+      const sameMode = await switchModel(fx.wg.id, fx.memberId, 'mimo', { modeId: 'build' });
+      expect(sameMode.errors?.[0]?.extensions?.code).toBe('INVALID_PARAMS');
+      expect(sessionEventTypes(fx.sessionId)).not.toContain('acp:cancel');
 
       const tooLong = await switchModel(fx.wg.id, fx.memberId, 'gpt', {
         continuePrompt: 'x'.repeat(501),
@@ -3158,7 +3220,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
       const member = await getMemberRow(fx.wg.id, 'dev');
       expect(member!.agentConfig ?? null).toBeNull();
-      expect(fake.events).not.toContain('acp:set-model');
+      expect(sessionEventTypes(fx.sessionId)).not.toContain('acp:set-model');
     });
 
     it('API-WGSM8a: 只读留档穿透锁内 assertSessionWritable（idling / running 双路径）', async () => {
@@ -3189,6 +3251,9 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
             .collection('controllerworkspaces')
             .deleteOne({ _id: oid(workspaceId) });
           roFake.events.length = 0;
+          roFake.eventLog.length = 0;
+          roFake.setModels.length = 0;
+          roFake.setModes.length = 0;
 
           const res = await switchModel(wg.id, String(member!._id), 'gpt');
           expect(res.errors?.[0]?.extensions?.code, status).toBe('INVALID_STATE');
@@ -3199,10 +3264,12 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           expect(after!.agentConfig ?? null, status).toBeNull();
           const session = await getSessionRow(String(member!.sessionId));
           expect(session!.currentModelId, status).toBe('mimo');
-          expect(roFake.events).not.toContain('acp:set-model');
-          expect(roFake.events).not.toContain('acp:set-mode');
+          expect(sessionSetModels(String(member!.sessionId))).toEqual([]);
+          expect(sessionSetModes(String(member!.sessionId))).toEqual([]);
           // running 变体：写前校验先于停止
-          if (status === 'running') expect(roFake.events).not.toContain('acp:cancel');
+          if (status === 'running') {
+            expect(sessionEventTypes(String(member!.sessionId))).not.toContain('acp:cancel');
+          }
         } finally {
           roFake.client.disconnect();
         }
@@ -3258,8 +3325,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         (await switchModel(other.wg.id, fx.memberId, 'gpt')).errors?.[0]?.extensions?.code,
       ).toBe('NOT_FOUND');
 
-      expect(fake.events).not.toContain('acp:set-model');
       expect(fake.setModels).toEqual([]);
+      expect(fake.setModes).toEqual([]);
     }, 60_000);
 
     it('API-WGSM9: 等待期间会话终止 → INVALID_STATE（终态提前打断，不空等 15s）', async () => {
@@ -3269,7 +3336,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
 
       const pending = switchModel(fx.wg.id, fx.memberId, 'gpt');
       await waitForAsync(
-        async () => (fake.events.includes('acp:cancel') ? true : undefined),
+        async () => (sessionEventTypes(fx.sessionId).includes('acp:cancel') ? true : undefined),
         10_000,
         'acp:cancel',
       );
@@ -3279,7 +3346,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const res = await pending;
       expect(res.errors?.[0]?.extensions?.code).toBe('INVALID_STATE');
       expect(Date.now() - startedAt).toBeLessThan(15_000);
-      expect(fake.events).not.toContain('acp:set-model');
+      expect(sessionEventTypes(fx.sessionId)).not.toContain('acp:set-model');
       const member = await getMemberRow(fx.wg.id, 'dev');
       expect(member!.agentConfig ?? null).toBeNull();
     }, 40_000);
@@ -3340,7 +3407,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       );
       expect(sent.isError).toBe(false);
       await waitForAsync(
-        async () => (fake.events.includes('acp:message') ? true : undefined),
+        async () => (sessionEventTypes(fx.sessionId).includes('acp:message') ? true : undefined),
         10_000,
         'dispatch acp:message',
       );
@@ -3360,7 +3427,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(codes.filter((code) => code === undefined)).toHaveLength(1);
       expect(codes.filter((code) => code === 'INVALID_PARAMS')).toHaveLength(1);
       await waitForAsync(
-        async () => (fake.events.includes('acp:message') ? true : undefined),
+        async () => (sessionEventTypes(dup.sessionId).includes('acp:message') ? true : undefined),
         10_000,
         'dup continue prompt',
       );
@@ -3382,13 +3449,14 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         expect(entry.errors, JSON.stringify(entry.errors)).toBeUndefined();
       }
       await waitForAsync(
-        async () => (fake.setModels.length >= 2 ? true : undefined),
+        async () => (sessionSetModels(serial.sessionId).length >= 2 ? true : undefined),
         20_000,
         'two set-model commands',
       );
       const finalSession = await getSessionRow(serial.sessionId);
-      expect(['gpt', 'o3']).toContain(finalSession!.currentModelId);
-      expect(fake.setModels).toEqual(['gpt', 'o3']);
+      // 并发抢锁顺序不假设：命令集合稳定为两个目标，最终生效模型 = 最后一条下发命令
+      expect([...sessionSetModels(serial.sessionId)].sort()).toEqual(['gpt', 'o3']);
+      expect(finalSession!.currentModelId).toBe(sessionSetModels(serial.sessionId).at(-1));
 
       // ③ 不同成员并行：互不阻塞
       const pair = await switchFixture('wgsm12-pair');
@@ -3435,16 +3503,17 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const [switchRes, sendRes] = await Promise.all([switchPromise, sendPromise]);
       expect(switchRes.errors, JSON.stringify(switchRes.errors)).toBeUndefined();
       expect(sendRes.isError).toBe(false);
+      const mixedEvents = () => sessionEventTypes(mixed.sessionId);
       await waitForAsync(
-        async () => (fake.events.filter((event) => event === 'acp:message').length >= 2
+        async () => (mixedEvents().filter((event) => event === 'acp:message').length >= 2
           ? true
           : undefined),
         20_000,
         'switch + dispatch messages',
       );
-      const setModelIndex = fake.events.indexOf('acp:set-model');
+      const setModelIndex = mixedEvents().indexOf('acp:set-model');
       expect(setModelIndex).toBeGreaterThanOrEqual(0);
-      const nextRelevant = fake.events
+      const nextRelevant = mixedEvents()
         .slice(setModelIndex + 1)
         .find((event) => SWITCH_RELEVANT_EVENTS.includes(event));
       expect(nextRelevant).toBe('acp:message');
@@ -3469,13 +3538,15 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         effectiveModelId: 'mimo',
         effectiveModeId: 'build',
       });
-      expect(dev.availableModels).toEqual(MODEL_OPTIONS);
+      expect(normalizeModels(dev.availableModels)).toEqual(EXPECTED_MODELS);
 
       const view = await gql<any>(WORKGROUP_MODELS, { id: fx.wg.id }, user.token);
       const graphDev = memberBySlug(view.workgroup, 'dev');
       expect(graphDev.effectiveModelId).toBe(dev.effectiveModelId);
       expect(graphDev.effectiveModeId).toBe(dev.effectiveModeId);
-      expect(graphDev.availableModels).toEqual(dev.availableModels);
+      expect(normalizeModels(graphDev.availableModels)).toEqual(
+        normalizeModels(dev.availableModels),
+      );
 
       // 会话行缺失 → acpServerType 回退组默认
       await mongoose.connection.collection('sessions').deleteOne({ _id: oid(fx.sessionId) });
@@ -3569,10 +3640,10 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(dev.effectiveModelId).toBe(dev.agentConfig.modelId);
       expect(dev.effectiveModelId).toBe(member!.agentConfig.modelId);
       expect(dev.effectiveModelId).toBe(session!.currentModelId);
-      expect(dev.effectiveModelId).toBe(fake.setModels.at(-1));
+      expect(dev.effectiveModelId).toBe(sessionSetModels(fx.sessionId).at(-1));
       expect(dev.effectiveModeId).toBe(dev.agentConfig.modeId);
       expect(dev.effectiveModeId).toBe(session!.currentModeId);
-      expect(dev.effectiveModeId).toBe(fake.setModes.at(-1));
+      expect(dev.effectiveModeId).toBe(sessionSetModes(fx.sessionId).at(-1));
       expect(dev.agentConfig.acpServerType).toBe('opencode');
       expect(dev.sessionStatus).toBe(session!.status);
     });
@@ -3607,5 +3678,4 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
     });
   });
 
-  });
 });

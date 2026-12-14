@@ -2395,7 +2395,7 @@ describe('WorkgroupService.switchMemberModel（T-WGSM1~14）', () => {
     ).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
-  it('T-WGSM3: 目标与当前生效模型相同且未改模式 → INVALID_PARAMS（不停止、不续跑）', async () => {
+  it('T-WGSM3: 目标模型与模式都未变 → INVALID_PARAMS（不停止、不续跑）', async () => {
     const fx = await seedSwitchFixture({ status: 'running' });
     await expect(
       workgroupService.switchMemberModel(USER_ID, {
@@ -2404,8 +2404,20 @@ describe('WorkgroupService.switchMemberModel（T-WGSM1~14）', () => {
         modelId: 'mimo',
       }),
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // 显式传入当前模式（与 effectiveModeId 相同）同样视为「未改模式」
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'mimo',
+        modeId: 'build',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
     expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
     expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.setMode).not.toHaveBeenCalled();
     expect(sessionService.addMessage).not.toHaveBeenCalled();
   });
 
@@ -2487,6 +2499,24 @@ describe('WorkgroupService.switchMemberModel（T-WGSM1~14）', () => {
     expect(sessionService.addMessage).not.toHaveBeenCalled();
   });
 
+  it('T-WGSM5b: cancelGeneration 抛普通 Error（控制器/工作区在锁内校验后消失）→ INVALID_STATE', async () => {
+    const fx = await seedSwitchFixture({ status: 'running' });
+    vi.mocked(sessionService.cancelGeneration).mockRejectedValueOnce(
+      new Error('session is ended'),
+    );
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: '会话不可写' });
+
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
   it('T-WGSM6: 状态矩阵（connecting / disconnected / ended / 无会话 / HUMAN / 非 ACTIVE）零副作用', async () => {
     const cases: Array<{ name: string; options: Parameters<typeof seedSwitchFixture>[0] }> = [
       { name: 'connecting', options: { status: 'connecting' as never } },
@@ -2540,7 +2570,26 @@ describe('WorkgroupService.switchMemberModel（T-WGSM1~14）', () => {
     expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
   });
 
-  it('T-WGSM8: 继承成员物化三项且 acpServerType 保持冻结（不随会话漂移）', async () => {
+  it('T-WGSM8b: 真正继承成员（agentConfig=null）首次更换后物化三项（acpServerType 取自会话）', async () => {
+    const fx = await seedSwitchFixture({
+      snapshot: null,
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+    });
+    await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+    });
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'build',
+      modelId: 'gpt',
+    });
+  });
+
+  it('T-WGSM8: 已有快照的成员 acpServerType 保持冻结（不随会话漂移）', async () => {
     const fx = await seedSwitchFixture({
       snapshot: { acpServerType: 'kimi_code', modeId: 'build', modelId: 'mimo' },
       currentModelId: 'mimo',
@@ -2733,6 +2782,50 @@ describe('WorkgroupService 模型读模型装配（T-WGSM15~16，#762）', () =>
     expect(devGroup.effectiveModelId).toBe('model-1');
     expect(devGroup.effectiveModeId).toBe('mode-1');
     expect(devGroup.agentConfig).toBeNull();
+  });
+
+  it('T-WGSM15c: 继承 + 会话 current 为空 + 组默认字段缺失 → effective* 为 null（不归一为 \'\'）', async () => {
+    const group = await createGroup();
+    const workgroupId = String(group.workgroupId);
+    const memberId = new mongoose.Types.ObjectId();
+    const sessionId = new mongoose.Types.ObjectId();
+    await WorkgroupMember.create({
+      _id: memberId,
+      userId: USER_ID,
+      workgroupId,
+      slug: 'dev',
+      kind: 'MEMBER',
+      subject: '开发',
+      state: 'ACTIVE',
+      sessionId,
+    });
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: 'idling',
+      currentModelId: null,
+      currentModeId: null,
+      availableModels: [],
+      modes: [],
+      workgroupInstanceId: workgroupId,
+      workgroupMemberId: String(memberId),
+    });
+    // 组默认缺失 modeId/modelId（字段不存在，而非显式 ''）
+    await Workgroup.updateOne(
+      { _id: workgroupId },
+      { $unset: { 'agentConfig.modeId': 1, 'agentConfig.modelId': 1 } },
+    );
+
+    const view = await workgroupService.get(USER_ID, workgroupId, { withRuntime: true });
+    const dev = view!.members.find((member) => member.slug === 'dev')!;
+    expect(dev.agentConfig).toBeNull();
+    expect(dev.effectiveModelId).toBeNull();
+    expect(dev.effectiveModeId).toBeNull();
   });
 
   it('T-WGSM15b: HUMAN / 无会话成员模型字段为 null（不误回退组默认）', async () => {

@@ -128,7 +128,7 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区）；缺省 INHERIT。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
-    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `harness_list` / `harness_options` / `members_list`。',
+    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `role_switch_model` / `harness_list` / `harness_options` / `members_list`。',
     '',
     STATUS_RULES,
     '',
