@@ -7,7 +7,7 @@ import {
   ARCHIVE_WORKGROUP,
   DELETE_WORKGROUP,
   GET_WORKGROUP,
-  GET_WORKGROUPS,
+  GET_WORKGROUP_SUMMARIES,
   NUDGE_WORKGROUP_MEMBER,
   type ArchiveWorkgroupMutation,
   type DeleteWorkgroupMutation,
@@ -70,8 +70,13 @@ export default function WorkgroupPage() {
     notifyOnNetworkStatusChange: false,
   });
 
+  /**
+   * 归档/删除后刷新侧边栏摘要（#763）：直接传 DocumentNode、不显式给 variables，
+   * Apollo 会按「当前活跃且未 skip」的同文档查询各自的变量重取 —— 活跃段必刷，
+   * 已展开过的归档段同样刷新，未展开的归档段不产生请求。
+   */
   const [archiveWorkgroup] = useMutation<ArchiveWorkgroupMutation>(ARCHIVE_WORKGROUP, {
-    refetchQueries: [{ query: GET_WORKGROUPS }],
+    refetchQueries: [GET_WORKGROUP_SUMMARIES],
   });
   const [deleteWorkgroup] = useMutation<DeleteWorkgroupMutation>(DELETE_WORKGROUP);
   const [resumeSession] = useMutation<ResumeSessionMutation>(RESUME_SESSION);
@@ -121,7 +126,7 @@ export default function WorkgroupPage() {
     try {
       await deleteWorkgroup({
         variables: { id: workgroup.id, destroyWorktrees },
-        refetchQueries: [{ query: GET_WORKGROUPS }],
+        refetchQueries: [GET_WORKGROUP_SUMMARIES],
       });
       toast.success('工作组已删除');
       navigate('/');

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   countDestroyableWorktrees,
+  hasInFlightPending,
+  isPendingRetryable,
   memberWorktreeModeLabel,
   sharedWorktreeDestroySummary,
   worktreeDestroySummary,
@@ -66,37 +68,72 @@ describe('workgroup worktree labels（T-WGWTM-WEB1）', () => {
     expect(worktreeScopeLabel(null)).toBe('直接工作区');
   });
 
-  it('可销毁计数只含 NONE / FAILED，排除 REMOVED / PENDING，并含共享行', () => {
+  it('可销毁计数按 cleanupRetryable：NONE / FAILED / 超租约 PENDING 计入，租约内 PENDING / REMOVED 排除', () => {
     const rows = [
-      { cleanupState: 'NONE' as const },
-      { cleanupState: 'FAILED' as const },
-      { cleanupState: 'REMOVED' as const },
-      { cleanupState: 'PENDING' as const },
+      { cleanupState: 'NONE' as const, cleanupRetryable: true },
+      { cleanupState: 'FAILED' as const, cleanupRetryable: true },
+      { cleanupState: 'PENDING' as const, cleanupRetryable: true },
+      { cleanupState: 'PENDING' as const, cleanupRetryable: false },
+      { cleanupState: 'REMOVED' as const, cleanupRetryable: false },
+    ];
+    expect(countDestroyableWorktrees(rows)).toBe(3);
+    expect(countDestroyableWorktrees([])).toBe(0);
+  });
+
+  it('组共享行同口径计入', () => {
+    const retryableShared = {
+      worktreePath: '/w',
+      worktreeBranch: 'b',
+      activeSessionCount: 0,
+      cleanupState: 'PENDING' as const,
+      cleanupError: null,
+      cleanupAttemptedAt: null,
+      removedAt: null,
+      cleanupRetryable: true,
+    };
+    expect(countDestroyableWorktrees([], retryableShared)).toBe(1);
+    expect(
+      countDestroyableWorktrees([], { ...retryableShared, cleanupRetryable: false }),
+    ).toBe(0);
+  });
+
+  it('excludeSlugs 排除编排者独立副本（ACTIVE 组批量入口）', () => {
+    const rows = [
+      { memberSlug: 'orchestrator', cleanupState: 'NONE' as const, cleanupRetryable: true },
+      { memberSlug: 'backend', cleanupState: 'NONE' as const, cleanupRetryable: true },
     ];
     expect(countDestroyableWorktrees(rows)).toBe(2);
-    expect(
-      countDestroyableWorktrees(rows, {
-        worktreePath: '/w',
-        worktreeBranch: 'b',
-        activeSessionCount: 0,
-        cleanupState: 'NONE',
-        cleanupError: null,
-        cleanupAttemptedAt: null,
-        removedAt: null,
-      }),
-    ).toBe(3);
-    expect(
-      countDestroyableWorktrees(rows, {
-        worktreePath: '/w',
-        worktreeBranch: 'b',
-        activeSessionCount: 0,
-        cleanupState: 'PENDING',
-        cleanupError: null,
-        cleanupAttemptedAt: null,
-        removedAt: null,
-      }),
-    ).toBe(2);
-    expect(countDestroyableWorktrees([])).toBe(0);
+    expect(countDestroyableWorktrees(rows, null, { excludeSlugs: ['orchestrator'] })).toBe(1);
+    expect(countDestroyableWorktrees(rows, null, { excludeSlugs: [] })).toBe(2);
+  });
+
+  it('双判据互斥：在飞 PENDING 只触发轮询，超租约 PENDING 只展示可重试', () => {
+    const inFlight = { cleanupState: 'PENDING' as const, cleanupRetryable: false };
+    const retryable = { cleanupState: 'PENDING' as const, cleanupRetryable: true };
+
+    expect(hasInFlightPending([inFlight])).toBe(true);
+    expect(isPendingRetryable(inFlight)).toBe(false);
+
+    expect(hasInFlightPending([retryable])).toBe(false);
+    expect(isPendingRetryable(retryable)).toBe(true);
+
+    // 同一行不得同时为真
+    expect(hasInFlightPending([retryable]) && isPendingRetryable(retryable)).toBe(false);
+    expect(hasInFlightPending([inFlight]) && isPendingRetryable(inFlight)).toBe(false);
+  });
+
+  it('共享行参与在飞轮询与可重试判定', () => {
+    const shared = { cleanupState: 'PENDING' as const, cleanupRetryable: false };
+    expect(hasInFlightPending([], shared)).toBe(true);
+    expect(isPendingRetryable(shared)).toBe(false);
+    expect(hasInFlightPending([], { ...shared, cleanupRetryable: true })).toBe(false);
+    expect(isPendingRetryable({ ...shared, cleanupRetryable: true })).toBe(true);
+  });
+
+  it('非 PENDING 行不进入任一判据', () => {
+    expect(hasInFlightPending([{ cleanupState: 'NONE', cleanupRetryable: true }])).toBe(false);
+    expect(isPendingRetryable({ cleanupState: 'FAILED', cleanupRetryable: true })).toBe(false);
+    expect(isPendingRetryable(null)).toBe(false);
   });
 });
 

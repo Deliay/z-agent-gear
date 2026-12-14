@@ -1,17 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { WorkgroupMemberData, WorkgroupMessageData } from '@/graphql/workgroup';
+import {
+  GET_WORKGROUP,
+  GET_WORKGROUP_SUMMARIES,
+  type WorkgroupMemberData,
+  type WorkgroupMessageData,
+} from '@/graphql/workgroup';
 import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
 import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
 import WorkgroupGraphTab from '../WorkgroupGraphTab';
 
-const { sendMessageMock, refetchQueriesMock } = vi.hoisted(() => ({
+const { sendMessageMock, refetchQueriesMock, loadBodyMock } = vi.hoisted(() => ({
   sendMessageMock: vi.fn(async () => ({ data: {} })),
   refetchQueriesMock: vi.fn(),
+  loadBodyMock: vi.fn(async (options?: { variables?: { id?: string } }) => ({
+    data: {
+      workgroupMessageBody: { id: options?.variables?.id ?? 'msg-1', body: '消息正文内容' },
+    },
+  })),
 }));
 
 vi.mock('@apollo/client/react', () => ({
-  useLazyQuery: () => [vi.fn(), { loading: false }],
+  useLazyQuery: () => [loadBodyMock, { loading: false }],
   useMutation: () => [sendMessageMock, { loading: false }],
   useApolloClient: () => ({ refetchQueries: refetchQueriesMock }),
 }));
@@ -114,6 +124,7 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: ['backend'],
     unreadForHuman: false,
+    delivery: 'QUEUE',
     createdAt: '2026-11-28T00:02:00.000Z',
   },
   {
@@ -124,6 +135,7 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: [],
     unreadForHuman: false,
+    delivery: 'INTERRUPT',
     createdAt: '2026-11-28T00:03:00.000Z',
   },
   {
@@ -134,6 +146,8 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: ['backend'],
     unreadForHuman: false,
+    // 历史消息缺字段（服务端兜底 QUEUE）：前端按普通展示
+    delivery: undefined as unknown as WorkgroupMessageData['delivery'],
     createdAt: '2026-11-28T00:04:00.000Z',
   },
 ];
@@ -472,6 +486,7 @@ describe('WorkgroupMessagesTab', () => {
           slug: undefined,
           subject: undefined,
           description: undefined,
+          delivery: 'QUEUE',
         },
       },
     }));
@@ -511,6 +526,88 @@ describe('WorkgroupMessagesTab', () => {
     expect(screen.getByText('暂无消息')).toBeInTheDocument();
   });
 
+  it('T-WGSTB-WEB6: 投递方式默认普通、切换紧急不丢正文、提交变量含 delivery', async () => {
+    sendMessageMock.mockClear();
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={members} />,
+    );
+
+    const normal = screen.getByRole('radio', { name: /普通/ });
+    const urgent = screen.getByRole('radio', { name: /紧急/ });
+    expect(normal).toBeChecked();
+    expect(urgent).not.toBeChecked();
+    expect(screen.getByText('回合结束后送达，不打断当前任务')).toBeInTheDocument();
+    expect(screen.getByText('立即打断并等待成员停下')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('消息正文'), {
+      target: { value: '立刻停下，有紧急情况' },
+    });
+    fireEvent.click(urgent);
+
+    expect(urgent).toBeChecked();
+    expect(normal).not.toBeChecked();
+    // 切换投递方式不丢已输入正文
+    expect((screen.getByLabelText('消息正文') as HTMLTextAreaElement).value).toBe(
+      '立刻停下，有紧急情况',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /发送消息/ }));
+
+    await waitFor(() =>
+      expect(sendMessageMock).toHaveBeenCalledWith({
+        variables: {
+          id: 'wg-1',
+          input: {
+            body: '立刻停下，有紧急情况',
+            receivers: ['orchestrator'],
+            slug: undefined,
+            subject: undefined,
+            description: undefined,
+            delivery: 'INTERRUPT',
+          },
+        },
+      }),
+    );
+    // 发送后回到安全默认（普通）
+    await waitFor(() => expect(screen.getByRole('radio', { name: /普通/ })).toBeChecked());
+  });
+
+  it('T-WGSTB-WEB7: 消息条目展示投递方式标记，历史缺字段按普通', () => {
+    render(<WorkgroupMessagesTab messages={messages} />);
+
+    const normal = screen.getByTestId('workgroup-message-delivery-m1');
+    expect(normal).toHaveTextContent('普通');
+    expect(normal.className).toContain('text-xs');
+
+    const urgent = screen.getByTestId('workgroup-message-delivery-m2');
+    expect(urgent).toHaveTextContent('紧急');
+    expect(urgent.className).toContain('text-xs');
+
+    // 历史消息（无 delivery 字段）按普通展示
+    expect(screen.getByTestId('workgroup-message-delivery-m3')).toHaveTextContent('普通');
+  });
+
+  it('T-WGSTB-WEB8: 展开人类未读正文后刷新详情 + 侧边栏摘要（徽标立即收敛）', async () => {
+    refetchQueriesMock.mockClear();
+    loadBodyMock.mockClear();
+    render(
+      <WorkgroupMessagesTab
+        messages={[{ ...messages[0], unreadForHuman: true }]}
+        workgroupId="wg-1"
+        members={members}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
+
+    await waitFor(() => expect(loadBodyMock).toHaveBeenCalledWith({ variables: { id: 'msg-1' } }));
+    await waitFor(() =>
+      expect(refetchQueriesMock).toHaveBeenCalledWith({
+        include: [GET_WORKGROUP, GET_WORKGROUP_SUMMARIES],
+      }),
+    );
+  });
+
   it('T-WGC-WEB2: 已归档工作组禁用发送表单并提示只读', () => {
     render(
       <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={members} archived />,
@@ -521,6 +618,8 @@ describe('WorkgroupMessagesTab', () => {
     );
     expect(screen.getByLabelText('消息正文')).toBeDisabled();
     expect(screen.getByLabelText('接收者')).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /普通/ })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /紧急/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
     // 历史消息仍可只读展开
     fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));

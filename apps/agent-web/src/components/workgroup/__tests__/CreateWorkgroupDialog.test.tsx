@@ -1,10 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { GET_WORKGROUP_SUMMARIES } from '@/graphql/workgroup';
 
-const { createWorkgroupMock, navigateMock } = vi.hoisted(() => ({
+const { createWorkgroupMock, navigateMock, mutationOptions } = vi.hoisted(() => ({
   createWorkgroupMock: vi.fn(),
   navigateMock: vi.fn(),
+  mutationOptions: [] as Array<Record<string, unknown> | undefined>,
 }));
 
 vi.mock('react-router-dom', async (importOriginal) => {
@@ -74,13 +76,17 @@ vi.mock('@apollo/client/react', () => ({
     }
     return { data: undefined, loading: false };
   },
-  useMutation: () => [createWorkgroupMock, { loading: false }],
+  useMutation: (_doc: unknown, options?: Record<string, unknown>) => {
+    mutationOptions.push(options);
+    return [createWorkgroupMock, { loading: false }];
+  },
 }));
 
 const { default: CreateWorkgroupDialog } = await import('../CreateWorkgroupDialog');
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mutationOptions.length = 0;
   createWorkgroupMock.mockResolvedValue({ data: { createWorkgroup: { id: 'wg-1' } } });
 });
 
@@ -166,6 +172,17 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
       }),
     );
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/workgroups/wg-1'));
+  });
+
+  it('T-WGSTB-WEB5: 建组 after-mutation 以 DocumentNode 刷新侧边栏摘要（不再拉全量列表）', async () => {
+    renderDialog();
+    fireEvent.change(screen.getByLabelText('工作组名称'), { target: { value: '新组' } });
+    fireEvent.change(screen.getByLabelText('工作组目标'), { target: { value: '目标' } });
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'c-local' } });
+    fireEvent.click(screen.getByText('创建工作组'));
+
+    await waitFor(() => expect(createWorkgroupMock).toHaveBeenCalled());
+    expect(mutationOptions.at(-1)?.refetchQueries).toEqual([GET_WORKGROUP_SUMMARIES]);
   });
 
   it('服务端错误原样展示且对话框保持打开', async () => {

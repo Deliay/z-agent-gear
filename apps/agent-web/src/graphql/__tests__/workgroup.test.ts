@@ -9,9 +9,11 @@ import {
   GET_WORKGROUP,
   GET_WORKGROUPS,
   GET_WORKGROUP_SHARED_WORKTREE,
+  GET_WORKGROUP_SUMMARIES,
   GET_WORKGROUP_WORKTREES,
   GET_WORKGROUP_WORKTREES_OVERVIEW,
   NUDGE_WORKGROUP_MEMBER,
+  SEND_WORKGROUP_MESSAGE,
 } from '../workgroup';
 
 describe('工作组优化（#648）GraphQL 文档', () => {
@@ -192,6 +194,35 @@ describe('成员运行态与催促入口（#761 / T-WGWEB4）', () => {
     expect(document).toContain('nudgeWorkgroupMember(id: $id, memberId: $memberId, note: $note)');
     for (const field of ['sender', 'receivers', 'unreadForHuman', 'createdAt']) {
       expect(document).toContain(field);
+    }
+  });
+});
+
+describe('工作组稳定性与耐用性加固（#763）GraphQL 文档', () => {
+  it('GET_WORKGROUP_SUMMARIES 使用汇总读模型最小选择集（不含成员与消息明细）', () => {
+    const document = print(GET_WORKGROUP_SUMMARIES);
+    expect(document).toContain('$archived: Boolean');
+    expect(document).toContain('workgroupSummaries(archived: $archived)');
+    for (const field of ['id', 'name', 'status', 'createdAt', 'unreadForHuman', 'memberCount']) {
+      expect(document).toContain(field);
+    }
+    // 列表请求体不随数据量放大
+    expect(document).not.toContain('members');
+    expect(document).not.toContain('messages');
+  });
+
+  it('消息选择集与发送 mutation 均携带投递方式 delivery', () => {
+    expect(print(GET_WORKGROUP)).toContain('delivery');
+    expect(print(SEND_WORKGROUP_MESSAGE)).toContain('delivery');
+  });
+
+  it('Worktree 读模型选择集携带 cleanupRetryable（成员级与组共享级）', () => {
+    for (const query of [
+      GET_WORKGROUP_WORKTREES,
+      GET_WORKGROUP_WORKTREES_OVERVIEW,
+      GET_WORKGROUP_SHARED_WORKTREE,
+    ]) {
+      expect(print(query)).toContain('cleanupRetryable');
     }
   });
 });

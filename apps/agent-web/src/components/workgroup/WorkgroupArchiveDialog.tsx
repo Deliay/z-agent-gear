@@ -51,7 +51,9 @@ export default function WorkgroupArchiveDialog({
   const rows = data?.workgroupWorktrees ?? [];
   const shared = data?.workgroupSharedWorktree ?? null;
   const countFailed = Boolean(error);
-  // 待销毁数量 = 成员独立副本 + 组共享副本，仅计 NONE / FAILED（排除 REMOVED / PENDING）
+  // 待销毁数量 = 成员独立副本 + 组共享副本，统一按服务端 `cleanupRetryable`
+  // （NONE + FAILED + 超租约 PENDING；排除 REMOVED 与租约内 PENDING）。
+  // 归档会先置 ARCHIVED 再清理，因此编排者副本照常计入、不传 excludeSlugs。
   const worktreeCount = countFailed ? 0 : countDestroyableWorktrees(rows, shared);
 
   // 每次打开按「有可销毁 worktree 则默认勾选」重置；统计失败 / 无可销毁项一律不勾选

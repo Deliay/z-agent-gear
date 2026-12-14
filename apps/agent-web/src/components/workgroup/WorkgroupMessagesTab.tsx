@@ -4,16 +4,32 @@ import { ChevronDown, ChevronRight, MessageSquare, Send } from 'lucide-react';
 import {
   GET_WORKGROUP,
   GET_WORKGROUP_MESSAGE_BODY,
-  GET_WORKGROUPS,
+  GET_WORKGROUP_SUMMARIES,
   SEND_WORKGROUP_MESSAGE,
   type GetWorkgroupMessageBodyQuery,
   type SendWorkgroupMessageMutation,
   type WorkgroupMemberData,
   type WorkgroupMessageData,
+  type WorkgroupMessageDelivery,
 } from '@/graphql/workgroup';
 import { formatDateTime } from '@/lib/format';
+import {
+  deliveryHint,
+  deliveryLabel,
+  normalizeDeliveryDraft,
+} from '@/lib/workgroup-message';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+
+const DELIVERY_OPTIONS: ReadonlyArray<{
+  value: WorkgroupMessageDelivery;
+  label: string;
+  hint: string;
+}> = [
+  { value: 'QUEUE', label: '普通', hint: '回合结束后送达，不打断当前任务' },
+  { value: 'INTERRUPT', label: '紧急', hint: '立即打断并等待成员停下' },
+];
 
 export interface WorkgroupMessagesTabProps {
   messages: WorkgroupMessageData[];
@@ -63,6 +79,8 @@ export default function WorkgroupMessagesTab({
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [slug, setSlug] = useState('');
+  /** 投递方式：默认普通（回合结束后送达），紧急需显式切换 */
+  const [delivery, setDelivery] = useState<WorkgroupMessageDelivery>('QUEUE');
   const [sendError, setSendError] = useState<string | null>(null);
 
   const agentMembers = useMemo(
@@ -74,8 +92,12 @@ export default function WorkgroupMessagesTab({
     SEND_WORKGROUP_MESSAGE,
   );
 
+  /**
+   * 人类展开正文即记已读：同时刷新详情与侧边栏汇总，徽标立即收敛
+   * （#763：列表刷新目标是 `workgroupSummaries`，不等 15s 轮询）。
+   */
   const refreshUnread = useCallback(() => {
-    void client.refetchQueries({ include: [GET_WORKGROUP, GET_WORKGROUPS] });
+    void client.refetchQueries({ include: [GET_WORKGROUP, GET_WORKGROUP_SUMMARIES] });
   }, [client]);
 
   const loadBody = useCallback(
@@ -143,6 +165,7 @@ export default function WorkgroupMessagesTab({
             slug: slug.trim() || undefined,
             subject: subject.trim() || undefined,
             description: description.trim() || undefined,
+            delivery: normalizeDeliveryDraft(delivery),
           },
         },
       });
@@ -150,6 +173,8 @@ export default function WorkgroupMessagesTab({
       setSubject('');
       setDescription('');
       setSlug('');
+      // 发送后回到安全默认（普通），避免下一次误打断成员
+      setDelivery('QUEUE');
       refreshUnread();
       onSent?.();
     } catch (err) {
@@ -184,6 +209,38 @@ export default function WorkgroupMessagesTab({
           className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
           required
         />
+        <div
+          role="radiogroup"
+          aria-label="投递方式"
+          className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+        >
+          <span className="shrink-0 text-muted-foreground">投递方式</span>
+          {DELIVERY_OPTIONS.map((option) => (
+            <label
+              key={option.value}
+              className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
+            >
+              <input
+                type="radio"
+                name="workgroup-message-delivery"
+                value={option.value}
+                checked={delivery === option.value}
+                disabled={archived}
+                onChange={() => setDelivery(option.value)}
+                className="size-3.5 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              <span
+                className={cn(
+                  'shrink-0 font-medium',
+                  delivery === option.value ? 'text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                {option.label}
+              </span>
+              <span className="min-w-0 text-muted-foreground">{option.hint}</span>
+            </label>
+          ))}
+        </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           <label className="inline-flex items-center gap-1 text-muted-foreground">
             接收者
@@ -307,6 +364,18 @@ export default function WorkgroupMessagesTab({
                   <span className="min-w-0 truncate text-sm font-medium text-foreground">
                     {message.subject}
                   </span>
+                  <span
+                    data-testid={`workgroup-message-delivery-${message.slug}`}
+                    title={deliveryHint(message.delivery)}
+                    className={cn(
+                      'shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
+                      message.delivery === 'INTERRUPT'
+                        ? 'bg-warning/15 text-warning-text'
+                        : 'bg-muted text-muted-foreground',
+                    )}
+                  >
+                    {deliveryLabel(message.delivery)}
+                  </span>
                   {message.unreadForHuman && (
                     <span
                       data-testid={`workgroup-message-unread-${message.slug}`}
@@ -349,7 +418,7 @@ export default function WorkgroupMessagesTab({
                       </button>
                     </div>
                   ) : (
-                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs text-foreground">
+                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere break-words text-xs text-foreground">
                       {bodyText ?? ''}
                     </pre>
                   )}
