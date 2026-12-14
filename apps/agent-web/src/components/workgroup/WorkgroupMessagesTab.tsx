@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApolloClient, useLazyQuery, useMutation } from '@apollo/client/react';
 import { ChevronDown, ChevronRight, MessageSquare, Send } from 'lucide-react';
 import { toast } from 'sonner';
@@ -90,6 +90,7 @@ export default function WorkgroupMessagesTab({
   const [selectedReceivers, setSelectedReceivers] = useState<string[] | null>(null);
   const [receiverPanelOpen, setReceiverPanelOpen] = useState(false);
   const [inactiveOpen, setInactiveOpen] = useState(false);
+  const receiverPanelRef = useRef<HTMLDivElement | null>(null);
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [slug, setSlug] = useState('');
@@ -103,8 +104,46 @@ export default function WorkgroupMessagesTab({
 
   const partition = useMemo(() => partitionReceivers(members), [members]);
   const defaultReceivers = useMemo(() => resolveDefaultReceivers(members), [members]);
-  const receivers = selectedReceivers ?? defaultReceivers;
+  /**
+   * 生效接收者（随成员状态实时收敛，PRD 功能点 4 / §3.5）：
+   * - `null`（跟随默认）→ 默认接收者（由当前可投递成员派生）；
+   * - `@all` 仅在存在可投递成员时有效；
+   * - 显式选择过滤掉已失效/创建中的 slug；过滤后为空且有可投递成员时回退默认，
+   *   否则置空并禁止发送（避免空数组被服务端解释为全员广播）。
+   */
+  const selectableSlugs = useMemo(
+    () => new Set(partition.selectable.map((member) => member.slug)),
+    [partition.selectable],
+  );
+  const receivers = useMemo(() => {
+    if (selectedReceivers === null) return defaultReceivers;
+    if (selectedReceivers.includes('@all')) {
+      return partition.selectable.length > 0 ? ['@all'] : [];
+    }
+    const active = selectedReceivers.filter((slug) => selectableSlugs.has(slug));
+    if (active.length > 0) return active;
+    return defaultReceivers;
+  }, [selectedReceivers, defaultReceivers, partition.selectable.length, selectableSlugs]);
   const noReceivers = receivers.length === 0;
+
+  // 接收者浮层可访问性：Escape 与点击外部关闭（键盘可达，aria-expanded 同步）
+  useEffect(() => {
+    if (!receiverPanelOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (receiverPanelRef.current && !receiverPanelRef.current.contains(event.target as Node)) {
+        setReceiverPanelOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setReceiverPanelOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [receiverPanelOpen]);
 
   const visibleMessages = useMemo(
     () =>
@@ -321,7 +360,10 @@ export default function WorkgroupMessagesTab({
             </label>
           ))}
         </div>
-        <div className="relative flex min-w-0 flex-wrap items-center gap-2 text-xs">
+        <div
+          ref={receiverPanelRef}
+          className="relative flex min-w-0 flex-wrap items-center gap-2 text-xs"
+        >
           <span className="shrink-0 text-muted-foreground">接收者</span>
           <button
             type="button"
@@ -348,6 +390,7 @@ export default function WorkgroupMessagesTab({
                   type="checkbox"
                   data-testid="workgroup-receiver-option-@all"
                   checked={receivers.includes('@all')}
+                  disabled={partition.selectable.length === 0}
                   onChange={handleToggleBroadcast}
                   className="size-3.5 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />

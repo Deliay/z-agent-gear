@@ -8,14 +8,18 @@ import type { ControllerData, SessionData, SessionReadOnlyReason } from '../../.
 const mockUseQuery = vi.fn();
 const mockRefetchSession = vi.fn();
 const resumeMutationMock = vi.fn();
+// 其余 mutation 使用稳定引用：避免 mock 每次渲染新建函数导致 SSE effect 重跑
+const stableMutationMock = vi.fn(async () => ({ data: {} }));
+// Apollo client 使用稳定引用（真实环境为单例；mock 每次新建会连带 SSE effect 重跑）
+const apolloClientMock = { query: vi.fn() };
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
-  // 仅拦截 resumeSession（「继续」链路），其余 mutation 保持空成功
+  // 仅拦截 resumeSession（「继续」链路），其余 mutation 保持稳定成功函数
   useMutation: (mutation: unknown) => [
-    mutation === RESUME_SESSION ? resumeMutationMock : vi.fn().mockResolvedValue({ data: {} }),
+    mutation === RESUME_SESSION ? resumeMutationMock : stableMutationMock,
   ],
-  useApolloClient: () => ({ query: vi.fn() }),
+  useApolloClient: () => apolloClientMock,
 }));
 
 vi.mock('../MessageList', () => ({
@@ -118,6 +122,11 @@ const READ_ONLY_CASES: Array<{
   { reason: 'WORKGROUP_ARCHIVED', notice: '工作组已归档，会话记录仅供只读回看。' },
 ];
 
+/**
+ * 只读提示与输入区收起由本文件既有 T-WEB3/T-WGRW* 用例覆盖；
+ * 草稿保留/恢复写后还原由 InputBox 按 `sessionId` 的 localStorage 既有用例覆盖，
+ * 本文件聚焦 `readOnlySyncToken` / SSE 边沿驱动的服务端只读态重拉与连接稳定性。
+ */
 describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -274,12 +283,15 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
     const initialSourceCount = MockEventSource.instances.length;
     expect(initialSourceCount).toBeGreaterThan(0);
 
+    // 同 props 重渲染不得重建连接（基线）
+    rerender(<SessionView sessionId="session-1" readOnlySyncToken="ACTIVE:running:ACTIVE" />);
+    expect(MockEventSource.instances).toHaveLength(initialSourceCount);
+
     rerender(<SessionView sessionId="session-1" readOnlySyncToken="FAILED:ended:ACTIVE" />);
 
     await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(1));
-    // token 不在 SSE effect 依赖中：本次 prop 更新最多引起一次（既有）连接重建，
-    // 不会因 token 额外触发第二条 stream 连接
-    expect(MockEventSource.instances.length - initialSourceCount).toBeLessThanOrEqual(1);
+    // 仅 token 变化：不得新增任何 SSE 连接（PRD「不重新建立实时连接」）
+    expect(MockEventSource.instances).toHaveLength(initialSourceCount);
 
     // 同一 token 再次渲染不产生重复请求
     rerender(<SessionView sessionId="session-1" readOnlySyncToken="FAILED:ended:ACTIVE" />);
@@ -312,7 +324,7 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
     const sourceCount = MockEventSource.instances.length;
     rerender(<SessionView sessionId="session-1" readOnlySyncToken="ACTIVE:idling:ACTIVE" />);
     await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(3));
-    expect(MockEventSource.instances.length - sourceCount).toBeLessThanOrEqual(1);
+    expect(MockEventSource.instances).toHaveLength(sourceCount);
   });
 
   it('T-WGFB-SESS2b: 独立会话（无 token）不参与 token 去重，每条终态边沿都重拉', async () => {

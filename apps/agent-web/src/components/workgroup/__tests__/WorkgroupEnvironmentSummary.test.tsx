@@ -87,6 +87,21 @@ describe('WorkgroupEnvironmentSummary（T-WGFB-WEB1）', () => {
     );
   });
 
+  it('目标以空行开头时折叠摘要取首个非空行，不误报「未记录」', () => {
+    render(
+      <WorkgroupEnvironmentSummary
+        workgroup={makeWorkgroup({ goal: '\n\n第一行目标\n第二行补充说明' })}
+      />,
+    );
+
+    expect(screen.getByTestId('workgroup-environment-goal-summary')).toHaveTextContent(
+      '第一行目标',
+    );
+    expect(screen.getByTestId('workgroup-environment-goal-summary')).not.toHaveTextContent(
+      '未记录',
+    );
+  });
+
   it('组默认配置与项目工作区缺失时降级，不阻塞其余内容查看', () => {
     render(
       <WorkgroupEnvironmentSummary

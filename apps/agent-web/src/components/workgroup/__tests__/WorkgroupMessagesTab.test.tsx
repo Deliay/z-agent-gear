@@ -411,6 +411,73 @@ describe('WorkgroupMessagesTab #765 交互', () => {
     expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
   });
 
+  it('T-WGFB-WEB4c: 成员状态变化后接收者实时收敛：剔除失效成员，全部失效时禁止发送', async () => {
+    const opsActive = receiverMember({ id: 'm-6', slug: 'ops-active', subject: '运维' });
+    const { rerender } = render(
+      <WorkgroupMessagesTab
+        messages={messages}
+        workgroupId="wg-1"
+        members={[...receiverMembers, opsActive]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-receiver-toggle'));
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-backend'));
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@orchestrator');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@backend');
+
+    // 编排者 + backend 失效、仍有活跃 ops-active：显式选择过滤后回退默认活跃成员
+    const degraded = [...receiverMembers, opsActive].map((member) =>
+      member.slug === 'orchestrator' || member.slug === 'backend'
+        ? { ...member, state: 'FAILED' as const, sessionId: null }
+        : member,
+    );
+    rerender(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={degraded} />,
+    );
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@ops-active');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).not.toHaveTextContent('@backend');
+
+    fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '收敛后发送' } });
+    fireEvent.click(screen.getByRole('button', { name: /发送消息/ }));
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalled());
+    expect(sendMessageMock).toHaveBeenLastCalledWith({
+      variables: expect.objectContaining({
+        input: expect.objectContaining({ receivers: ['ops-active'] }),
+      }),
+    });
+
+    // 全部 Agent 成员失效：接收者为空并禁止发送，提示暂无可用接收者
+    const allFailed = degraded.map((member) =>
+      member.kind === 'HUMAN'
+        ? member
+        : { ...member, state: 'FAILED' as const, sessionId: null },
+    );
+    rerender(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={allFailed} />,
+    );
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('暂无可用接收者');
+    expect(screen.getByText('暂无可用接收者，无法发送')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
+  });
+
+  it('T-WGFB-WEB4d: 接收者浮层支持 Escape 与点击外部关闭', () => {
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,
+    );
+    const toggle = screen.getByTestId('workgroup-receiver-toggle');
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('workgroup-receiver-panel')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('workgroup-receiver-panel')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('workgroup-receiver-panel')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('workgroup-receiver-panel')).not.toBeInTheDocument();
+  });
+
   it('T-WGFB-WEB5a: Ctrl/Cmd+Enter 发送；空正文/归档短路', async () => {
     const { unmount } = render(
       <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,

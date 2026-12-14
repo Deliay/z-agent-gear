@@ -531,6 +531,31 @@ describe('WorkgroupDashboardTab', () => {
     await waitFor(() => expect(retryButton).toHaveTextContent('重试拉起'));
   });
 
+  it('T-WGFB-WEB6d: 重试拉起失败行内展示错误，按钮恢复可用可再次重试', async () => {
+    const onRetryMember = vi.fn(async () => {
+      throw new Error('控制器离线，无法拉起会话');
+    });
+    render(
+      <WorkgroupDashboardTab
+        members={[members[2]]}
+        onSelectMember={vi.fn()}
+        onRetryMember={onRetryMember}
+      />,
+    );
+
+    const retryButton = screen.getByTestId('workgroup-member-retry-frontend');
+    fireEvent.click(retryButton);
+
+    expect(
+      await screen.findByTestId('workgroup-member-action-error-frontend'),
+    ).toHaveTextContent('控制器离线，无法拉起会话');
+    expect(retryButton).toBeEnabled();
+    expect(retryButton).toHaveTextContent('重试拉起');
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(onRetryMember).toHaveBeenCalledTimes(2));
+  });
+
   it('T-WGFB-WEB6b: 归档组不提供重试/销毁；已销毁成员不再提供销毁；销毁需二次确认且取消不提交', () => {
     const onDestroyMember = vi.fn();
     const { unmount } = render(

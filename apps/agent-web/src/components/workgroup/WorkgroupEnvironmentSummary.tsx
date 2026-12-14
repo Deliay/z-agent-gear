@@ -9,9 +9,13 @@ export interface WorkgroupEnvironmentSummaryProps {
   workgroup: WorkgroupData;
 }
 
-/** 目标首行摘要：折叠态只展示首行，空目标降级「未记录」 */
+/** 目标首行摘要：取首个非空行（允许目标以空行开头），全空降级「未记录」 */
 function goalFirstLine(goal: string): string {
-  const first = goal.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  const first =
+    goal
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? '';
   if (!first) return '未记录';
   return first.length > 120 ? `${first.slice(0, 120)}…` : first;
 }
