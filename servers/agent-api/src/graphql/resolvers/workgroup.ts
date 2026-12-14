@@ -385,8 +385,6 @@ export const workgroupResolvers = {
   Workgroup: {
     agentConfig: (parent: { agentConfig?: unknown }) =>
       normalizeGroupAgentConfig(parent?.agentConfig),
-    projectWorkspace: (parent: { projectWorkspace?: unknown }) =>
-      (parent?.projectWorkspace as WorkgroupView['projectWorkspace']) ?? null,
   },
   /** Mongoose 嵌套子文档空对象物化归一（backend-rules）：缺 acpServerType → null（继承） */
   WorkgroupMember: {

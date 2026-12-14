@@ -245,6 +245,27 @@ describe('workgroup resolvers（Phase 3）', () => {
     }
   });
 
+  it('T-WGFB8: archiveWorkgroup 透传 withRuntime/withEnvironment 选择集', async () => {
+    vi.mocked(workgroupService.archive).mockResolvedValue({ id: 'wg-1' } as never);
+    await workgroupResolvers.Mutation.archiveWorkgroup(
+      {},
+      { id: 'wg-1' },
+      context,
+      infoFor(
+        `mutation { archiveWorkgroup(id: "x") {
+          projectWorkspace { id }
+          members { sessionStatus }
+        } }`,
+        'archiveWorkgroup',
+      ),
+    );
+    expect(workgroupService.archive).toHaveBeenLastCalledWith('user-1', 'wg-1', {
+      destroyWorktrees: false,
+      withRuntime: true,
+      withEnvironment: true,
+    });
+  });
+
   it('workgroups(archived) 透传三档过滤语义（省略 = undefined，基础选择集不装配运行态）', async () => {
     vi.mocked(workgroupService.listViews).mockResolvedValue([] as never);
     await workgroupResolvers.Query.workgroups({}, {}, context, EMPTY_INFO);
@@ -604,6 +625,6 @@ describe('workgroup resolvers（Phase 3）', () => {
     const workgroup = schema.getType('Workgroup') as GraphQLObjectType;
     expect(workgroup.getFields().goal).toBeDefined();
     expect(workgroup.getFields().agentConfig.resolve).toEqual(expect.any(Function));
-    expect(workgroup.getFields().projectWorkspace.resolve).toEqual(expect.any(Function));
+    expect(workgroup.getFields().projectWorkspace).toBeDefined();
   });
 });

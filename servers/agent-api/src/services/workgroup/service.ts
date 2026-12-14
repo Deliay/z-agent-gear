@@ -35,7 +35,12 @@ import {
   type MemberRuntimeSnapshot,
 } from './member-runtime.js';
 import { deriveHumanMessageDefaults } from './human-message-defaults.js';
-import { buildHumanUnreadFlags } from './human-unread.js';
+import {
+  buildHumanUnreadFlags,
+  countHumanUnread,
+  humanUnreadMessageFilter,
+  isHumanUnread,
+} from './human-unread.js';
 import { resolveMemberAgentConfig, type ResolvedMemberAgentConfig } from './harness-capability.js';
 import { cleanupGroupWorktreesBestEffort } from './worktree-cleanup.js';
 import { workgroupMemberStateMutex } from './member-state-lock.js';
@@ -474,7 +479,9 @@ export class WorkgroupService {
    * 建组共用下层私有方法（计划 D1）：MCP `workgroup_create` 与用户 `createWorkgroup` 共用。
    *
    * 建组 → 生成 @orchestrator + @人类 两行 → `startMemberSession` → 回写 `orchestratorMemberId`；
-   * 失败把 orchestrator 行 CAS 置 `FAILED` 并保留行（与一期口径逐字一致）。
+   * `Workgroup.create` 之后任一步失败均补偿清理（不保留工作组/成员行，Issue #765）。
+   * 会话激活成功后的 `orchestratorMemberId` 回写失败不回滚，仅告警（无自动补齐；
+   * 历史残废组可经用户「重试拉起」成功后再回写）。
    *
    * GROUP_SHARED：在写入 `Workgroup` 行**之前**供给组级副本（D5）；写库失败 best-effort 回滚，
    * 不留 DB 行。组级副本归 `Workgroup` 行所有，不依附编排者会话。
@@ -632,7 +639,8 @@ export class WorkgroupService {
         : new WorkgroupError('WORKGROUP_CREATE_FAILED', `编排者会话拉起失败：${reason}`);
     }
 
-    // 会话激活成功后的组级引用回写失败不回滚（组已可用），仅告警并由后续读取/启动自检补齐。
+    // 会话激活成功后的组级引用回写失败不回滚（组已可用），仅告警；无自动补齐路径，
+    // 历史残废组需由用户「重试拉起」成功后回写。
     try {
       await Workgroup.updateOne(
         { _id: group._id },
@@ -1318,16 +1326,17 @@ export class WorkgroupService {
       'workgroup member retry started',
     );
 
-    // startMemberSession 读取组默认配置：历史缺失时用成员快照兜底（已在前置校验保证二者至少一个存在）。
+    // startMemberSession 读取组默认配置：组配置存在时沿用原始子文档（保留 initNewWorktree
+    // 兼容镜像，避免存量组 worktreeMode=null 的派生策略漂移）；仅缺失时才用成员快照兜底。
     const groupForStart = {
       ...(group as Record<string, unknown>),
-      agentConfig:
-        groupAgentConfig ??
-        ({
-          acpServerType: memberAgentConfig!.acpServerType,
-          modeId: memberAgentConfig!.modeId,
-          modelId: memberAgentConfig!.modelId,
-        } as const),
+      agentConfig: groupAgentConfig
+        ? group.agentConfig
+        : {
+            acpServerType: memberAgentConfig!.acpServerType,
+            modeId: memberAgentConfig!.modeId,
+            modelId: memberAgentConfig!.modelId,
+          },
     };
 
     try {
@@ -1435,19 +1444,20 @@ export class WorkgroupService {
     workgroupId: string,
   ): Promise<{ markedCount: number; unreadForHuman: number }> {
     await this.loadGroup(userId, workgroupId);
-    const candidateFilter = {
-      workgroupId,
-      senderSlug: { $ne: HUMAN_SLUG },
-      $or: [{ receiverSlugs: { $size: 0 } }, { receiverSlugs: HUMAN_SLUG }],
-    };
-    const candidates = await WorkgroupMessage.find(candidateFilter).select('_id').lean();
+    // 候选集合与单条未读判定复用 human-unread 单一来源，避免全部已读与展示口径漂移。
+    const candidateFilter = humanUnreadMessageFilter(workgroupId);
+    const candidates = await WorkgroupMessage.find(candidateFilter as never)
+      .select('_id senderSlug receiverSlugs')
+      .lean();
     const existingReadIds = await this.loadHumanReadIds(
       workgroupId,
       candidates.map((message) => message._id),
     );
     const unreadIds = candidates
-      .map((message) => String(message._id))
-      .filter((messageId) => !existingReadIds.has(messageId));
+      .filter((message) =>
+        isHumanUnread(message as never, existingReadIds.has(String(message._id))),
+      )
+      .map((message) => String(message._id));
 
     const result =
       unreadIds.length === 0
@@ -1455,14 +1465,14 @@ export class WorkgroupService {
         : await this.markRead(userId, workgroupId, HUMAN_SLUG, unreadIds);
 
     // 标记后重新按同一未读口径统计（并发新增消息时可能 > 0）。
-    const remaining = await WorkgroupMessage.find(candidateFilter).select('_id').lean();
+    const remaining = await WorkgroupMessage.find(candidateFilter as never)
+      .select('_id senderSlug receiverSlugs')
+      .lean();
     const remainingReadIds = await this.loadHumanReadIds(
       workgroupId,
       remaining.map((message) => message._id),
     );
-    const unreadForHuman = remaining.filter(
-      (message) => !remainingReadIds.has(String(message._id)),
-    ).length;
+    const unreadForHuman = countHumanUnread(remaining as never, remainingReadIds);
 
     logger.info(
       {
@@ -2019,9 +2029,16 @@ export class WorkgroupService {
         matchedCount: result.matchedCount ?? 0,
       };
     } catch (err) {
-      // 并发重复标记：唯一约束兜底，视为已读（本次无新写入可计数）
+      // 并发重复标记：唯一约束兜底。部分成功时读回 bulkWrite 已计入的计数，
+      // 避免并发两次各成功一条却都返回 0（spec §4.6 合计 = 实际未读）。
       if (!isDuplicateKeyError(err)) throw err;
-      return { upsertedCount: 0, matchedCount: 0 };
+      const partial = err as { upsertedCount?: unknown; matchedCount?: unknown };
+      return {
+        upsertedCount:
+          typeof partial.upsertedCount === 'number' ? partial.upsertedCount : 0,
+        matchedCount:
+          typeof partial.matchedCount === 'number' ? partial.matchedCount : 0,
+      };
     }
   }
 

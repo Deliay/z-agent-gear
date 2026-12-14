@@ -414,7 +414,7 @@ flowchart TD
 | D1 | 用户侧销毁与 `role_destroy` 的归档/幂等顺序不同 | 抽出 `destroyMemberCore`，用户侧 `archivedBeforeIdempotent=true`，`role_destroy` 保持既有顺序 | 用户侧契约明确「归档组一律 `INVALID_STATE`，即使成员已 DESTROYED」；MCP 侧已有 `requireActiveMember` 归档拦截，保持行为零回归 |
 | D2 | 建组补偿如何覆盖 `Workgroup.create` 之后全段 | 以 `Workgroup.create` 成功为补偿起点，统一 `try/catch` 包住成员行、会话、激活；`Workgroup.create` 自身失败只回滚已供给组级副本 | 避免组行先消失导致级联目标不可定位；与领域模型不变量 22 一致 |
 | D3 | `goal/agentConfig/projectWorkspace` 是否进入侧边栏基础 fragment | **不进入** `GET_WORKGROUPS` 使用的 `WORKGROUP_FIELDS`；三者统一只追加到详情 `WORKGROUP_DETAIL_FIELDS`。服务端 `workgroups` 查询仍可被任何调用方按需请求这些字段（选择集决定是否 join），但前端基础列表 fragment 保持不变 | 技术提案 §5.1 明确锁定「侧边栏基础 fragment 不变」；`goal` 上限 32,000，若进入 15s 轮询会放大 `N × 32,000` 载荷并扩大既有列表测试夹具改动面 |
-| D4 | `markRead` 返回计数的兼容性 | 返回 `{ upsertedCount, matchedCount }`；既有调用方忽略返回值；重复键冲突 catch 返回 `{ upsertedCount: 0, matchedCount: 0 }` | 不改变既有已读语义，仅新增可观测计数 |
+| D4 | `markRead` 返回计数的兼容性 | 返回 `{ upsertedCount, matchedCount }`；既有调用方忽略返回值；重复键冲突 catch 优先读回 `MongoBulkWriteError.upsertedCount/matchedCount`（部分成功时不少计），异常无计数时回退 `{ upsertedCount: 0, matchedCount: 0 }` | 不改变既有已读语义，仅新增可观测计数；并发两次合计 `markedCount` 等于实际未读数 |
 | D5 | 重试失败如何避免停在 `CREATING` | catch 内**先**执行 `updateOne({ _id, state:'CREATING' }, { $set:{ state:'FAILED', failReason } })`（0 命中不覆盖 `DESTROYED`），再决定 `WorkgroupError` 透传或包装 `WORKGROUP_MEMBER_START_FAILED` | 吸收上游审核提醒 2；与既有 `createMember` 一致 |
 | D6 | 编排者重试成功后的组级引用 | 成功后若 `Workgroup.orchestratorMemberId` 为空则 `$set` 该成员 `_id`；失败仅告警不回滚 | 历史残废组恢复后 MCP 装配需要组级引用；领域模型不变量 23 |
 | D7 | 历史 `agentConfig` 空对象 | `normalizeGroupAgentConfig` 在 `assembleViews` 与 `Workgroup.agentConfig` 字段 resolver 双归一；`goal` 单独归 `''` | backend-rules 嵌套子文档空对象物化陷阱；上游审核提醒 3 |

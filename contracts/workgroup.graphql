@@ -415,8 +415,8 @@ extend type Mutation {
   # 复用 sendWorkgroupMessage 的落库与未读语义；会话已空闲，注入不再下发 acp:cancel。
   nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
   # 用户侧销毁成员：立即停止工作并关闭会话（记录保留只读回看），不删除工作副本。
-  # memberId 必须是本组成员（否则 NOT_FOUND）；HUMAN / ORCHESTRATOR → INVALID_PARAMS；
-  # 归档判定先于「已销毁幂等」：组 ARCHIVED 一律 INVALID_STATE；非归档组内 DESTROYED 幂等返回该行。
+  # memberId 必须是本组成员（否则 NOT_FOUND）；HUMAN / ORCHESTRATOR → INVALID_PARAMS
+  # （类型保护优先于归档判定）；归档判定先于「已销毁幂等」：组 ARCHIVED 一律 INVALID_STATE。
   destroyWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
   # 用户侧重试拉起：仅 state=FAILED 且 sessionId=null（创建阶段失败，无可恢复会话）。
   # 有 sessionId 的 FAILED 走既有 resumeSession（「继续」）；GROUP_SHARED 副本不可用在 CAS 前拒绝。

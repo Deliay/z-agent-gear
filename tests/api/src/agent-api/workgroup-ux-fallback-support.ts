@@ -9,7 +9,6 @@ import {
   ensureWorkspace,
   gql,
   gqlError,
-  gqlRequest,
   internalApi,
   mcpCall,
   memberBySlug,
@@ -35,10 +34,8 @@ export {
   MONGODB_URI,
   ORCHESTRATOR_TOOLS,
   WORKGROUP_TOOLS,
-  ensureWorkspace,
   gql,
   gqlError,
-  gqlRequest,
   internalApi,
   mcpCall,
   memberBySlug,
@@ -249,17 +246,6 @@ export async function createMemberViaMcpUx(
   return result;
 }
 
-/** 建组后经 MCP 创建一个成员并返回刷新后的成员行 */
-export async function createMemberRow(
-  token: string,
-  wg: UxWorkgroupFixture,
-  slug: string,
-  input: Record<string, unknown> = {},
-): Promise<any> {
-  await createMemberViaMcpUx(token, wg, slug, input);
-  const view = await queryWorkgroupUx(token, wg.id);
-  return memberBySlug(view, slug);
-}
 
 export function dbOf(): mongoose.mongo.Db {
   if (!MONGODB_URI) throw new Error('MONGODB_URI required');
@@ -289,17 +275,7 @@ export async function groupCount() {
   return dbOf().collection('workgroups').countDocuments({});
 }
 
-export async function memberCount(workgroupId: string) {
-  return dbOf()
-    .collection('workgroupmembers')
-    .countDocuments({ workgroupId: new mongoose.Types.ObjectId(workgroupId) });
-}
 
-export async function sessionCountByWorkgroup(workgroupId: string) {
-  return dbOf()
-    .collection('sessions')
-    .countDocuments({ workgroupInstanceId: new mongoose.Types.ObjectId(workgroupId) });
-}
 
 /** 直写历史工作组（缺 goal / 空 agentConfig / 缺失项目工作区关联） */
 export async function seedLegacyGroup(input: {
@@ -371,10 +347,4 @@ export async function readControllerWorkspace(id: string) {
   return dbOf()
     .collection('controllerworkspaces')
     .findOne({ _id: new mongoose.Types.ObjectId(id) });
-}
-
-export function startCount(fake: FakeController, sessionId?: string): number {
-  return sessionId
-    ? fake.starts.filter((entry) => entry.sessionId === sessionId).length
-    : fake.starts.length;
 }

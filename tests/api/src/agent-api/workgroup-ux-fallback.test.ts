@@ -40,14 +40,24 @@ import {
 /**
  * Issue #765 工作组前端交互与兜底管理 API 集成测试（API-WGFB1~29）。
  * Spec: docs/engineering/plan/20261213-feat-workgroup-ux-fallback-api-spec.md
+ *
+ * INTERNAL_API_TOKEN 缺失显式失败（spec §2.2）；MONGODB_URI 缺失时核心用例无法构造夹具，
+ * 整套显式跳过并在套件名标注「需 MONGODB_URI」。
  */
-describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
-  'Workgroup UX / Fallback API（#765）',
+if (!process.env.INTERNAL_API_TOKEN) {
+  throw new Error(
+    'INTERNAL_API_TOKEN is required to run workgroup-ux-fallback API tests (spec §2.2)',
+  );
+}
+describe.skipIf(!MONGODB_URI)(
+  'Workgroup UX / Fallback API（#765，需 MONGODB_URI）',
   () => {
     let userA: FrontUser;
     let userB: FrontUser;
     let fake: FakeController;
     let db: mongoose.mongo.Db;
+    /** 控制器收到的 session:message（用于断言全部已读不触发消息调度） */
+    const dispatchedMessages: Array<Record<string, unknown>> = [];
 
     const groups = () => db.collection('workgroups');
     const members = () => db.collection('workgroupmembers');
@@ -69,6 +79,10 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       const view = await queryWorkgroupUx(userA.token, wg.id);
       return { wg, dev: memberBySlug(view, 'dev') };
     }
+
+    const workgroupMemberTotal = () => members().countDocuments({});
+    const workgroupSessionTotal = () =>
+      sessions().countDocuments({ workgroupInstanceId: { $ne: null } });
 
     async function createFailedMemberWithoutSession(wg: UxWorkgroupFixture, slug: string) {
       fake.flags.failAdd = true;
@@ -97,6 +111,9 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       userA = await createFrontUser();
       userB = await createFrontUser();
       fake = await registerFakeController(userA.token, 'ux');
+      fake.client.on('session:message', (payload: Record<string, unknown>) => {
+        dispatchedMessages.push(payload);
+      });
       await mongoose.connect(MONGODB_URI!);
       db = mongoose.connection.db!;
     }, 180_000);
@@ -116,6 +133,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       fake.flags.gitRemoveSuccess = true;
       fake.flags.fsRemoveSuccess = true;
       fake.flags.silent = false;
+      dispatchedMessages.length = 0;
     });
 
     describe('4.1 只读投影与历史降级（API-WGFB1~5）', () => {
@@ -295,6 +313,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         const controllerWorkspaceId = (await freshGroup({}, { withMember: false })).wg
           .controllerWorkspaceId;
         const before = await groupCount();
+        const memberBefore = await workgroupMemberTotal();
+        const sessionBefore = await workgroupSessionTotal();
         fake.addedPaths.length = 0;
         fake.flags.failAdd = true;
         const error = await gqlError(
@@ -315,6 +335,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         expect(error).toMatch(/WORKGROUP_CREATE_FAILED|创建失败|失败/);
         expect(error).not.toContain(HOME_DIR);
         expect(await groupCount()).toBe(before);
+        expect(await workgroupMemberTotal()).toBe(memberBefore);
+        expect(await workgroupSessionTotal()).toBe(sessionBefore);
         expect(fake.addedPaths.length).toBeGreaterThanOrEqual(1);
         expect(fake.events).not.toContain('acp:stop');
       }, 120_000);
@@ -323,6 +345,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         const controllerWorkspaceId = (await freshGroup({}, { withMember: false })).wg
           .controllerWorkspaceId;
         const before = await groupCount();
+        const memberBefore = await workgroupMemberTotal();
+        const sessionBefore = await workgroupSessionTotal();
         fake.addedPaths.length = 0;
         fake.flags.failAdd = true;
         const error = await gqlError(
@@ -342,6 +366,8 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
         fake.flags.failAdd = false;
         expect(error).toMatch(/WORKGROUP_CREATE_FAILED|创建失败|失败/);
         expect(await groupCount()).toBe(before);
+        expect(await workgroupMemberTotal()).toBe(memberBefore);
+        expect(await workgroupSessionTotal()).toBe(sessionBefore);
         expect(fake.addedPaths).toHaveLength(1);
         expect(fake.removedPaths).toHaveLength(0);
       }, 120_000);
@@ -694,10 +720,12 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           createdAt: new Date(),
           updatedAt: new Date(),
         } as never);
+        const archivedDispatchBefore = dispatchedMessages.length;
         expect(await markAllReadUx(userA.token, wg.id)).toEqual({
           markedCount: 1,
           unreadForHuman: 0,
         });
+        expect(dispatchedMessages.length).toBe(archivedDispatchBefore);
 
         // ② 团队全局工作区（developer，只读）
         const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
@@ -745,8 +773,10 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           updatedAt: new Date(),
         } as never);
 
+        const readOnlyDispatchBefore = dispatchedMessages.length;
         const result = await markAllReadUx(userB.token, String(groupId), teamGlobalId);
         expect(result).toEqual({ markedCount: 1, unreadForHuman: 0 });
+        expect(dispatchedMessages.length).toBe(readOnlyDispatchBefore);
       }, 180_000);
 
       it('API-WGFB26: 无未读/重复/并发幂等', async () => {
