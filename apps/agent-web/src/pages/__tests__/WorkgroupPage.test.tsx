@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import {
   GET_WORKGROUP_SUMMARIES,
   type WorkgroupData,
+  type WorkgroupMemberData,
   type WorkgroupSharedWorktreeData,
   type WorkgroupWorktreeData,
 } from '@/graphql/workgroup';
@@ -15,8 +16,10 @@ const {
   archiveMock,
   deleteMock,
   nudgeMock,
+  switchMock,
   refetchMock,
   toastSuccess,
+  toastError,
   mutationConfigs,
 } = vi.hoisted(() => ({
   mockUseQuery: vi.fn(),
@@ -25,8 +28,10 @@ const {
   archiveMock: vi.fn(async () => ({ data: {} })),
   deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
   nudgeMock: vi.fn(async () => ({ data: {} })),
+  switchMock: vi.fn(async () => ({ data: {} })),
   refetchMock: vi.fn(async () => ({})),
   toastSuccess: vi.fn(),
+  toastError: vi.fn(),
   mutationConfigs: [] as Array<{ name: string; options: Record<string, unknown> | undefined }>,
 }));
 
@@ -42,7 +47,7 @@ vi.mock('@/hooks/useIsMobile', () => ({
 }));
 
 vi.mock('sonner', () => ({
-  toast: { success: toastSuccess, error: vi.fn() },
+  toast: { success: toastSuccess, error: toastError },
 }));
 
 vi.mock('@/components/session/SessionView', () => ({
@@ -185,6 +190,44 @@ function makeSharedWorktree(
   };
 }
 
+function makeSwitchableMember(
+  overrides: Partial<WorkgroupMemberData> = {},
+): WorkgroupMemberData {
+  return {
+    id: 'm-2',
+    slug: 'backend',
+    kind: 'MEMBER',
+    subject: '后端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'ACTIVE',
+    sessionId: 'sess-2',
+    sessionStatus: 'idling',
+    idleActionCount: 0,
+    idleActionAt: null,
+    idleStalled: false,
+    agentConfig: {
+      acpServerType: 'opencode',
+      modeId: 'build',
+      modelId: 'claude-sonnet-4',
+    },
+    effectiveModelId: 'claude-sonnet-4',
+    effectiveModeId: 'build',
+    availableModels: [
+      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+      { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
+    ],
+    availableModes: [{ id: 'build', name: 'Build', description: '实现模式' }],
+    worktreeMode: 'INHERIT',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    destroyedAt: null,
+    ...overrides,
+  };
+}
+
 interface PageState {
   pageData?: WorkgroupData;
   pageLoading?: boolean;
@@ -249,6 +292,7 @@ describe('WorkgroupPage', () => {
         mutationConfigs.push({ name, options });
         if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
         if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
+        if (name === 'SwitchWorkgroupMemberModel') return [switchMock, { loading: false }];
         return [deleteMock, { loading: false }];
       },
     );
@@ -506,7 +550,7 @@ describe('WorkgroupPage', () => {
     await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
   });
 
-  it('T-WGSTB-WEB4: 归档以 DocumentNode 触发摘要刷新（不含成员/消息明细查询）', async () => {
+  it('T-WGSTB-WEB4a: 归档 mutation 以 DocumentNode 配置摘要刷新（真实请求行为见 WorkgroupsPanel.summariesRefetch.test.tsx）', async () => {
     installQueries({ worktrees: [makeWorktree()] });
     renderPage();
 
@@ -518,5 +562,101 @@ describe('WorkgroupPage', () => {
     const archiveConfig = mutationConfigs.find((config) => config.name === 'ArchiveWorkgroup');
     // DocumentNode 直传、不显式给 variables：Apollo 按活跃/已展开的归档查询各自变量重取
     expect(archiveConfig?.options?.refetchQueries).toEqual([GET_WORKGROUP_SUMMARIES]);
+  });
+
+  it('T-WGWEB16: 更换模型提交 mutation 入参、成功后 toast 与 refetch 刷新成员行', async () => {
+    const switchable = makeSwitchableMember();
+    // mutation 返回成员视图：toast 模型名优先取服务端返回清单
+    switchMock.mockResolvedValueOnce({
+      data: {
+        switchWorkgroupMemberModel: {
+          ...switchable,
+          effectiveModelId: 'claude-opus-4',
+          availableModels: [
+            { id: 'claude-opus-4', name: 'Claude Opus 4（服务端清单）', provider: 'anthropic' },
+          ],
+        },
+      },
+    });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.change(screen.getByTestId('workgroup-switch-model-prompt'), {
+      target: { value: '重点补齐测试' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(switchMock).toHaveBeenCalledWith({
+        variables: {
+          id: 'wg-1',
+          memberId: 'm-2',
+          modelId: 'claude-opus-4',
+          modeId: null,
+          continuePrompt: '重点补齐测试',
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith(
+        '已更换为 Claude Opus 4（服务端清单），成员将继续当前任务',
+      ),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('T-WGWEB16b: mutation 未返回清单时 toast 回退成员快照模型名', async () => {
+    const switchable = makeSwitchableMember();
+    switchMock.mockResolvedValueOnce({ data: {} });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith('已更换为 Claude Opus 4，成员将继续当前任务'),
+    );
+  });
+
+  it('T-WGWEB17: 更换失败逐字透传原因给弹窗，不重复 toast 且弹窗保持打开', async () => {
+    switchMock.mockRejectedValueOnce(
+      Object.assign(new Error('模型已切换，但续跑提示发送失败，请手动让成员继续'), {
+        graphQLErrors: [
+          {
+            message: '模型已切换，但续跑提示发送失败，请手动让成员继续',
+            extensions: { code: 'CONTINUE_PROMPT_FAILED' },
+          },
+        ],
+      }),
+    );
+    const switchable = makeSwitchableMember({
+      sessionStatus: 'running',
+      agentConfig: null,
+      availableModes: [],
+    });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    expect(await screen.findByTestId('workgroup-switch-model-error')).toHaveTextContent(
+      '模型已切换',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-step-continue')).toHaveAttribute(
+      'data-state',
+      'failed',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-dialog')).toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
   });
 });

@@ -14,6 +14,7 @@ import {
   GET_WORKGROUP_WORKTREES_OVERVIEW,
   NUDGE_WORKGROUP_MEMBER,
   SEND_WORKGROUP_MESSAGE,
+  SWITCH_WORKGROUP_MEMBER_MODEL,
 } from '../workgroup';
 
 describe('工作组优化（#648）GraphQL 文档', () => {
@@ -223,6 +224,72 @@ describe('工作组稳定性与耐用性加固（#763）GraphQL 文档', () => {
       GET_WORKGROUP_SHARED_WORKTREE,
     ]) {
       expect(print(query)).toContain('cleanupRetryable');
+    }
+  });
+});
+
+const MODEL_FIELDS = [
+  'effectiveModelId',
+  'effectiveModeId',
+  'availableModels',
+  'availableModes',
+] as const;
+
+describe('工作组成员运行期更换模型（#762 / T-WGWEB10）GraphQL 文档', () => {
+  it('GET_WORKGROUP 详情 fragment 请求契约 4 个模型字段（含 id/name/provider）', () => {
+    const document = print(GET_WORKGROUP);
+    for (const field of MODEL_FIELDS) {
+      expect(document).toContain(field);
+    }
+    expect(document).toContain('WorkgroupMemberModelFields');
+    // 模型 fragment 自身不夹带 acpServerType（契约无该字段，harness 展示取 agentConfig）
+    const modelFragment = document
+      .split('fragment WorkgroupMemberModelFields on WorkgroupMember')[1]
+      ?.split('\n}')[0];
+    expect(modelFragment).toBeTruthy();
+    expect(modelFragment).not.toContain('acpServerType');
+    for (const field of ['provider', 'description', 'id', 'name']) {
+      expect(modelFragment).toContain(field);
+    }
+  });
+
+  it('GET_WORKGROUPS 侧边栏基础 fragment 不请求模型字段（零额外装配）', () => {
+    const document = print(GET_WORKGROUPS);
+    for (const field of MODEL_FIELDS) {
+      expect(document).not.toContain(field);
+    }
+    expect(document).not.toContain('WorkgroupMemberModelFields');
+  });
+
+  it('SWITCH_WORKGROUP_MEMBER_MODEL mutation 携带契约全部入参并返回成员模型 + 运行态', () => {
+    const document = print(SWITCH_WORKGROUP_MEMBER_MODEL);
+    for (const declaration of [
+      '$id: ID!',
+      '$memberId: ID!',
+      '$modelId: String!',
+      '$modeId: String',
+      '$continuePrompt: String',
+    ]) {
+      expect(document).toContain(declaration);
+    }
+    expect(document).toContain('switchWorkgroupMemberModel(');
+    for (const argument of [
+      'workgroupId: $id',
+      'memberId: $memberId',
+      'modelId: $modelId',
+      'modeId: $modeId',
+      'continuePrompt: $continuePrompt',
+    ]) {
+      expect(document).toContain(argument);
+    }
+    for (const field of [
+      ...MODEL_FIELDS,
+      'sessionStatus',
+      'state',
+      'agentConfig',
+      'acpServerType',
+    ]) {
+      expect(document).toContain(field);
     }
   });
 });
