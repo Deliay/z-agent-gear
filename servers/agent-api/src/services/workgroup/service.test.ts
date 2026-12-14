@@ -63,7 +63,7 @@ vi.mock('./platform-servers.js', async (importOriginal) => {
 });
 
 const { sessionService } = await import('../session.js');
-const { workgroupService, WorkgroupError, startWorkgroupSessionResumeHook } = await import(
+const { workgroupService, WorkgroupError, startWorkgroupSessionResumeHook, normalizeGroupAgentConfig, WORKGROUP_GOAL_MAX_LENGTH, MEMBER_INITIAL_PROMPT_MAX_LENGTH } = await import(
   './service.js'
 );
 const { Workgroup } = await import('../../models/workgroup.js');
@@ -224,24 +224,16 @@ describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
     );
   });
 
-  it('T-WG1: 成员会话拉起失败保留 FAILED 行与 failReason', async () => {
+  it('T-WG1/T-WGFB4: 编排者会话拉起失败不残留工作组（补偿清理）', async () => {
     vi.mocked(sessionService.create).mockRejectedValueOnce(new Error('boom'));
     await expect(createGroup()).rejects.toThrow(/编排者会话拉起失败/);
 
-    const members = await WorkgroupMember.find({}).lean();
-    expect(members).toHaveLength(2);
-    expect(members.find((member) => member.kind === 'ORCHESTRATOR')).toMatchObject({
-      state: 'FAILED',
-      failReason: 'boom',
-    });
-    expect(members.find((member) => member.kind === 'HUMAN')).toMatchObject({
-      slug: 'human',
-      state: 'ACTIVE',
-      sessionId: null,
-    });
+    expect(await Workgroup.countDocuments({})).toBe(0);
+    expect(await WorkgroupMember.countDocuments({})).toBe(0);
+    expect(await WorkgroupMessage.countDocuments({})).toBe(0);
   });
 
-  it('T-WG1: 会话已建但首条提示词失败时关闭孤儿会话并置 FAILED', async () => {
+  it('T-WG1/T-WGFB4: 会话已建但首条提示词失败时关闭孤儿会话且不残留工作组', async () => {
     vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('prompt failed'));
     await expect(createGroup()).rejects.toThrow(/prompt failed/);
 
@@ -250,8 +242,8 @@ describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
       USER_ID,
       { suppressFallback: true, reason: 'workgroup_member_start_failed' },
     );
-    const members = await WorkgroupMember.find({}).lean();
-    expect(members[0]).toMatchObject({ state: 'FAILED', failReason: 'prompt failed' });
+    expect(await Workgroup.countDocuments({})).toBe(0);
+    expect(await WorkgroupMember.countDocuments({})).toBe(0);
   });
 
   it('T-WG1: role_create 成功后成员 ACTIVE；重复 slug 冲突；FAILED 可重试', async () => {
@@ -708,7 +700,7 @@ describe('WorkgroupService 参数与归属校验矩阵', () => {
       workgroupService.createMember(USER_ID, workgroupId, {
         slug: 'dev',
         subject: 's',
-        initialPrompt: 'x'.repeat(2001),
+        initialPrompt: 'x'.repeat(32_001),
       }),
       'INVALID_PARAMS',
     );
@@ -2252,6 +2244,746 @@ describe('Workgroup 运行态与停滞催促闭环（T-WGID13~18 / T-WGMR6）', 
     await Session.updateOne({ _id: f.devSessionId }, { $set: { status: 'running' } });
     view = await workgroupService.get(USER_ID, String(f.group._id), { withRuntime: true });
     expect(view!.members.find((member) => member.slug === 'dev')!.idleStalled).toBe(false);
+  });
+});
+
+describe('Workgroup 前端交互与兜底（T-WGFB1~7）', () => {
+  const workspaceContext = {
+    id: WORKSPACE_ID,
+    tenantId: USER_ID,
+    type: 'normal' as const,
+    role: 'admin' as const,
+    readOnly: false,
+    globalWorkspaceId: WORKSPACE_ID,
+  };
+
+  async function seedController() {
+    const existing = await Controller.findById(CONTROLLER_ID).lean();
+    if (existing) return;
+    await Controller.create({
+      _id: CONTROLLER_ID,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      workspaceId: WORKSPACE_ID,
+      name: 'ctrl',
+      hostname: 'host',
+      type: 'local',
+      status: 'online',
+      keyId: new mongoose.Types.ObjectId(),
+      version: '2.0.0',
+      worktreeDir: '~/.zag/worktrees',
+      homeDir: '/home/fake',
+    });
+    await ControllerWorkspace.create({
+      _id: CONTROLLER_WORKSPACE_ID,
+      userId: USER_ID,
+      tenantId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      name: 'ws',
+      path: '/home/fake/project',
+    });
+  }
+
+  async function createUserGroup(
+    input: { worktreeMode?: 'NONE' | 'GROUP_SHARED' | 'PER_MEMBER'; goal?: string } = {},
+  ) {
+    await seedController();
+    return runWithWorkspace(workspaceContext, () =>
+      workgroupService.createByUser(USER_ID, {
+        name: 'Alpha',
+        goal: input.goal ?? '完成目标',
+        controllerId: CONTROLLER_ID,
+        acpServerType: 'opencode',
+        controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        modeId: 'build',
+        modelId: 'mimo',
+        ...(input.worktreeMode ? { worktreeMode: input.worktreeMode } : {}),
+      }),
+    );
+  }
+
+  async function createMember(groupId: string, slug = 'dev') {
+    await workgroupService.createMember(USER_ID, groupId, {
+      slug,
+      subject: slug,
+      initialPrompt: '实现',
+    });
+    return (await WorkgroupMember.findOne({ workgroupId: groupId, slug }).lean())!;
+  }
+
+  async function setFailed(
+    groupId: string,
+    slug: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    await WorkgroupMember.updateOne(
+      { workgroupId: groupId, slug },
+      { $set: { state: 'FAILED', failReason: 'start failed', ...extra } },
+    );
+    return (await WorkgroupMember.findOne({ workgroupId: groupId, slug }).lean())!;
+  }
+
+  it('T-WGFB1: goal / initial_prompt 32000 边界，短文本仍 2000', async () => {
+    const goal = 'a'.repeat(WORKGROUP_GOAL_MAX_LENGTH);
+    const created = await createGroup('LongGoal', goal);
+    const group = await Workgroup.findById(created.workgroupId).lean();
+    expect(group?.goal).toHaveLength(WORKGROUP_GOAL_MAX_LENGTH);
+
+    await expect(
+      createGroup('TooLongGoal', 'a'.repeat(WORKGROUP_GOAL_MAX_LENGTH + 1)),
+    ).rejects.toThrow(/32000/);
+    expect(await Workgroup.countDocuments({ name: 'TooLongGoal' })).toBe(0);
+
+    const prompt = 'b'.repeat(MEMBER_INITIAL_PROMPT_MAX_LENGTH);
+    await workgroupService.createMember(USER_ID, created.workgroupId, {
+      slug: 'big',
+      subject: 'big',
+      initialPrompt: prompt,
+    });
+    const big = await WorkgroupMember.findOne({
+      workgroupId: created.workgroupId,
+      slug: 'big',
+    }).lean();
+    expect(big?.initialPrompt).toHaveLength(MEMBER_INITIAL_PROMPT_MAX_LENGTH);
+
+    await expect(
+      workgroupService.createMember(USER_ID, created.workgroupId, {
+        slug: 'toobig',
+        subject: 'toobig',
+        initialPrompt: `${prompt}x`,
+      }),
+    ).rejects.toThrow(/32000/);
+    expect(
+      await WorkgroupMember.findOne({ workgroupId: created.workgroupId, slug: 'toobig' }).lean(),
+    ).toBeNull();
+
+    // 短文本上限不变：status_update.description 仍 2000
+    await expect(
+      workgroupService.updateStatus(created.workgroupId, ORCHESTRATOR_SLUG, {
+        subject: 's',
+        description: 'c'.repeat(2001),
+      }),
+    ).rejects.toThrow(/2000/);
+  });
+
+  it('T-WGFB2: normalizeGroupAgentConfig 归一矩阵与读模型双归一', async () => {
+    expect(WORKGROUP_GOAL_MAX_LENGTH).toBe(32000);
+    expect(MEMBER_INITIAL_PROMPT_MAX_LENGTH).toBe(32000);
+    expect(normalizeGroupAgentConfig(undefined)).toBeNull();
+    expect(normalizeGroupAgentConfig(null)).toBeNull();
+    expect(normalizeGroupAgentConfig({})).toBeNull();
+    expect(normalizeGroupAgentConfig({ acpServerType: '' })).toBeNull();
+    expect(normalizeGroupAgentConfig({ acpServerType: 'opencode' })).toEqual({
+      acpServerType: 'opencode',
+      modeId: '',
+      modelId: '',
+    });
+    expect(
+      normalizeGroupAgentConfig({ acpServerType: 'kimi_code', modeId: 1, modelId: null }),
+    ).toEqual({ acpServerType: 'kimi_code', modeId: '', modelId: '' });
+
+    const { workgroupId } = await createGroup();
+    const objectId = new mongoose.Types.ObjectId(workgroupId);
+    await Workgroup.collection.updateOne({ _id: objectId }, { $set: { agentConfig: {} } });
+    await Workgroup.collection.updateOne({ _id: objectId }, { $unset: { goal: 1 } });
+
+    const view = await workgroupService.get(USER_ID, workgroupId);
+    expect(view?.goal).toBe('');
+    expect(view?.agentConfig).toBeNull();
+  });
+
+  it('T-WGFB3: 项目工作区摘要按 withEnvironment 惰性 join 且缺失降级 null', async () => {
+    const view = await createUserGroup({ worktreeMode: 'NONE' });
+
+    const workspaceFind = vi.spyOn(ControllerWorkspace, 'find');
+    const controllerFind = vi.spyOn(Controller, 'find');
+    try {
+      const plain = await workgroupService.get(USER_ID, view.id);
+      expect(plain?.projectWorkspace).toBeNull();
+      expect(workspaceFind).not.toHaveBeenCalled();
+      expect(controllerFind).not.toHaveBeenCalled();
+
+      const withEnvironment = await workgroupService.get(USER_ID, view.id, {
+        withEnvironment: true,
+      });
+      expect(withEnvironment?.projectWorkspace).toEqual({
+        id: CONTROLLER_WORKSPACE_ID,
+        name: 'ws',
+        path: '/home/fake/project',
+        controllerName: 'ctrl',
+      });
+      expect(workspaceFind).toHaveBeenCalledTimes(1);
+      expect(controllerFind).toHaveBeenCalledTimes(1);
+
+      // 工作区行缺失 → null（控制器行仍在）
+      await ControllerWorkspace.deleteOne({ _id: CONTROLLER_WORKSPACE_ID });
+      const withoutWorkspace = await workgroupService.get(USER_ID, view.id, {
+        withEnvironment: true,
+      });
+      expect(withoutWorkspace?.projectWorkspace).toBeNull();
+
+      // 恢复工作区行、仅控制器缺失 → 返回摘要但 controllerName=null
+      await ControllerWorkspace.create({
+        _id: CONTROLLER_WORKSPACE_ID,
+        userId: USER_ID,
+        tenantId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        name: 'ws',
+        path: '/home/fake/project',
+      });
+      await Controller.deleteOne({ _id: CONTROLLER_ID });
+      const withoutController = await workgroupService.get(USER_ID, view.id, {
+        withEnvironment: true,
+      });
+      expect(withoutController?.projectWorkspace).toEqual({
+        id: CONTROLLER_WORKSPACE_ID,
+        name: 'ws',
+        path: '/home/fake/project',
+        controllerName: null,
+      });
+
+      // 控制器不匹配（组 controllerId 指向其它控制器）→ null
+      await Workgroup.updateOne(
+        { _id: view.id },
+        { $set: { controllerId: new mongoose.Types.ObjectId() } },
+      );
+      const mismatched = await workgroupService.get(USER_ID, view.id, {
+        withEnvironment: true,
+      });
+      expect(mismatched?.projectWorkspace).toBeNull();
+    } finally {
+      workspaceFind.mockRestore();
+      controllerFind.mockRestore();
+    }
+  });
+
+  it('T-WGFB4: 建组失败补偿清理全部从属行与组行', async () => {
+    const createSpy = vi
+      .spyOn(WorkgroupMember, 'create')
+      .mockRejectedValueOnce(new Error('member create failed') as never);
+    try {
+      await expect(createUserGroup({ worktreeMode: 'NONE' })).rejects.toMatchObject({
+        code: 'WORKGROUP_CREATE_FAILED',
+      });
+    } finally {
+      createSpy.mockRestore();
+    }
+    expect(await Workgroup.countDocuments({})).toBe(0);
+    expect(await WorkgroupMember.countDocuments({})).toBe(0);
+    expect(await WorkgroupMessage.countDocuments({})).toBe(0);
+    expect(await WorkgroupMessageRead.countDocuments({})).toBe(0);
+  });
+
+  it('T-WGFB4: GROUP_SHARED 组级副本在补偿时 best-effort 回滚', async () => {
+    provisionState.commands.length = 0;
+    vi.mocked(sessionService.create).mockRejectedValueOnce(new Error('start failed'));
+    await expect(createUserGroup({ worktreeMode: 'GROUP_SHARED' })).rejects.toMatchObject({
+      code: 'WORKGROUP_CREATE_FAILED',
+    });
+
+    expect(await Workgroup.countDocuments({})).toBe(0);
+    expect(await WorkgroupMember.countDocuments({})).toBe(0);
+    const add = provisionState.commands.filter((command) => command.type === 'git:worktree:add');
+    const remove = provisionState.commands.filter(
+      (command) => command.type === 'git:worktree:remove',
+    );
+    expect(add).toHaveLength(1);
+    expect(remove).toHaveLength(1);
+    expect(String(remove[0].worktreePath)).toContain('group-shared');
+  });
+
+  it('T-WGFB4: PER_MEMBER 编排者独立副本在补偿时 best-effort 回滚', async () => {
+    provisionState.commands.length = 0;
+    const sessionId = new mongoose.Types.ObjectId().toString();
+    const worktreePath = '/home/fake/.zag/worktrees/ws/Alpha/orchestrator-abcd1234';
+    vi.mocked(sessionService.create).mockImplementationOnce(async (_userId, input) => {
+      await Session.create({
+        _id: sessionId,
+        userId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        controllerName: 'ctrl',
+        acpServerType: 'opencode',
+        workspaceId: WORKSPACE_ID,
+        controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        status: 'creating',
+        workgroupInstanceId: (input as { workgroupInstanceId?: string }).workgroupInstanceId,
+        workgroupMemberId: (input as { workgroupMemberId?: string }).workgroupMemberId,
+        worktreePath,
+        worktreeBranch: 'ws/Alpha/orchestrator-abcd1234',
+      });
+      return {
+        id: sessionId,
+        worktreePath,
+        worktreeBranch: 'ws/Alpha/orchestrator-abcd1234',
+      } as never;
+    });
+    vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('prompt failed'));
+
+    await expect(createUserGroup({ worktreeMode: 'PER_MEMBER' })).rejects.toThrow(/prompt failed/);
+    expect(await Workgroup.countDocuments({})).toBe(0);
+    expect(await WorkgroupMember.countDocuments({})).toBe(0);
+    const remove = provisionState.commands.filter(
+      (command) => command.type === 'git:worktree:remove',
+    );
+    expect(remove).toHaveLength(1);
+    expect(remove[0].worktreePath).toBe(worktreePath);
+    // 会话记录保留供审计，不物理删除
+    expect(await Session.countDocuments({ _id: sessionId })).toBe(1);
+  });
+
+  it('T-WGFB4: 会话激活后 orchestratorMemberId 回写失败不回滚（仅告警）', async () => {
+    const updateSpy = vi
+      .spyOn(Workgroup, 'updateOne')
+      .mockRejectedValueOnce(new Error('writeback failed') as never);
+    let created: { workgroupId: string; name: string };
+    try {
+      created = await createGroup();
+    } finally {
+      updateSpy.mockRestore();
+    }
+    const group = await Workgroup.findById(created.workgroupId).lean();
+    expect(group).not.toBeNull();
+    expect(group?.orchestratorMemberId ?? null).toBeNull();
+    expect(await WorkgroupMember.countDocuments({ workgroupId: created.workgroupId })).toBe(2);
+  });
+
+  it('T-WGFB4: WorkgroupError 逐字透传、非业务错误归一 WORKGROUP_CREATE_FAILED', async () => {
+    vi.mocked(sessionService.create).mockRejectedValueOnce(
+      new WorkgroupError('INVALID_STATE', '组共享 Worktree 已不可用'),
+    );
+    await expect(createGroup()).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: '组共享 Worktree 已不可用',
+    });
+    expect(await Workgroup.countDocuments({})).toBe(0);
+
+    vi.mocked(sessionService.create).mockRejectedValueOnce(new Error('boom'));
+    await expect(createGroup()).rejects.toMatchObject({
+      code: 'WORKGROUP_CREATE_FAILED',
+      message: expect.stringContaining('编排者会话拉起失败：boom'),
+    });
+  });
+
+  it('T-WGFB5: 用户销毁活跃成员——归档优先、幂等、拒绝人类/编排者、不删 worktree', async () => {
+    const view = await createUserGroup({ worktreeMode: 'PER_MEMBER' });
+    const dev = await createMember(view.id, 'dev');
+    provisionState.commands.length = 0;
+
+    const destroyed = await workgroupService.destroyMemberForUser(USER_ID, view.id, String(dev._id));
+    expect(destroyed).toMatchObject({
+      state: 'DESTROYED',
+      sessionId: String(dev.sessionId),
+    });
+    expect(destroyed.destroyedAt).toBeTruthy();
+    expect(sessionService.close).toHaveBeenCalledWith(
+      String(dev.sessionId),
+      USER_ID,
+      expect.objectContaining({ suppressFallback: true }),
+    );
+    // 用户销毁不得删除 worktree
+    expect(
+      provisionState.commands.filter(
+        (command) => command.type === 'git:worktree:remove' || command.type === 'fs:remove-dir',
+      ),
+    ).toHaveLength(0);
+
+    // 非归档组重复销毁幂等，不重复关闭会话
+    vi.mocked(sessionService.close).mockClear();
+    const again = await workgroupService.destroyMemberForUser(USER_ID, view.id, String(dev._id));
+    expect(again.state).toBe('DESTROYED');
+    expect(sessionService.close).not.toHaveBeenCalled();
+
+    // HUMAN / ORCHESTRATOR 拒绝
+    const human = await WorkgroupMember.findOne({ workgroupId: view.id, slug: HUMAN_SLUG }).lean();
+    const orchestrator = await WorkgroupMember.findOne({
+      workgroupId: view.id,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
+    await expect(
+      workgroupService.destroyMemberForUser(USER_ID, view.id, String(human!._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      workgroupService.destroyMemberForUser(USER_ID, view.id, String(orchestrator!._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // 跨组 memberId → NOT_FOUND
+    const other = await createUserGroup({ worktreeMode: 'NONE' });
+    const otherDev = await createMember(other.id, 'other-dev');
+    await expect(
+      workgroupService.destroyMemberForUser(USER_ID, view.id, String(otherDev._id)),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // 归档判定先于已销毁幂等：归档组即使成员已 DESTROYED 也 INVALID_STATE
+    await runWithWorkspace(workspaceContext, () => workgroupService.archive(USER_ID, view.id));
+    await expect(
+      workgroupService.destroyMemberForUser(USER_ID, view.id, String(dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    // 类型保护优先于归档判定：归档组上的 HUMAN / ORCHESTRATOR 仍返回 INVALID_PARAMS
+    await expect(
+      workgroupService.destroyMemberForUser(USER_ID, view.id, String(human!._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(
+      workgroupService.destroyMemberForUser(USER_ID, view.id, String(orchestrator!._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('T-WGFB5: 销毁 CAS 并发失败 → INVALID_STATE，关会话失败不阻断', async () => {
+    const view = await createUserGroup({ worktreeMode: 'NONE' });
+    const dev = await createMember(view.id, 'dev');
+
+    const casSpy = vi.spyOn(WorkgroupMember, 'findOneAndUpdate').mockResolvedValueOnce(null);
+    try {
+      await expect(
+        workgroupService.destroyMemberForUser(USER_ID, view.id, String(dev._id)),
+      ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    } finally {
+      casSpy.mockRestore();
+    }
+    expect((await WorkgroupMember.findById(dev._id).lean())?.state).toBe('ACTIVE');
+
+    vi.mocked(sessionService.close).mockRejectedValueOnce(new Error('close failed'));
+    const destroyed = await workgroupService.destroyMemberForUser(
+      USER_ID,
+      view.id,
+      String(dev._id),
+    );
+    expect(destroyed.state).toBe('DESTROYED');
+  });
+
+  it('T-WGFB6: 仅 FAILED && !sessionId 可重试，有会话引导继续', async () => {
+    const view = await createUserGroup({ worktreeMode: 'PER_MEMBER' });
+    const dev = await createMember(view.id, 'dev');
+
+    // ACTIVE 不可重试
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    // 有会话的 FAILED 不可重试
+    await setFailed(view.id, 'dev');
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // 归档组即使成员 FAILED 也不可重试
+    await WorkgroupMember.updateOne(
+      { workgroupId: view.id, slug: 'dev' },
+      { $set: { sessionId: null } },
+    );
+    await runWithWorkspace(workspaceContext, () => workgroupService.archive(USER_ID, view.id));
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    // HUMAN 不可重试
+    const human = await WorkgroupMember.findOne({ workgroupId: view.id, slug: HUMAN_SLUG }).lean();
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String(human!._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('T-WGFB6: 无会话 FAILED 重试成功——CAS 清 failReason、ACTIVE + sessionId', async () => {
+    const view = await createUserGroup({ worktreeMode: 'PER_MEMBER' });
+    const dev = await createMember(view.id, 'dev');
+    await setFailed(view.id, 'dev', { sessionId: null });
+    vi.mocked(sessionService.create).mockClear();
+
+    const retried = await workgroupService.retryMember(USER_ID, view.id, String(dev._id));
+    expect(retried).toMatchObject({
+      state: 'ACTIVE',
+      failReason: null,
+      sessionId: '507f1f77bcf86cd7994390a1',
+    });
+    expect(sessionService.create).toHaveBeenCalledWith(
+      USER_ID,
+      expect.objectContaining({
+        enableWorktree: true,
+        worktreeBranchSuffix: 'Alpha/dev',
+        workgroupMemberSlug: 'dev',
+      }),
+    );
+    const row = await WorkgroupMember.findById(dev._id).lean();
+    expect(row).toMatchObject({ state: 'ACTIVE', failReason: null });
+  });
+
+  it('T-WGFB6: GROUP_SHARED 副本不可用时 CAS 前拒绝且零副作用', async () => {
+    const view = await createUserGroup({ worktreeMode: 'GROUP_SHARED' });
+    await createMember(view.id, 'dev');
+    await setFailed(view.id, 'dev', { sessionId: null });
+    await Workgroup.updateOne(
+      { _id: view.id },
+      { $set: { worktreeCleanupState: 'REMOVED' } },
+    );
+    vi.mocked(sessionService.create).mockClear();
+
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String((await WorkgroupMember.findOne({ workgroupId: view.id, slug: 'dev' }).lean())!._id)),
+    ).rejects.toThrow(/组共享 Worktree 已不可用/);
+    const row = await WorkgroupMember.findOne({ workgroupId: view.id, slug: 'dev' }).lean();
+    expect(row).toMatchObject({ state: 'FAILED', failReason: 'start failed' });
+    expect(sessionService.create).not.toHaveBeenCalled();
+  });
+
+  it('T-WGFB6: 历史缺组默认 agentConfig 且成员无快照 → 可读 INVALID_STATE', async () => {
+    const view = await createUserGroup({ worktreeMode: 'PER_MEMBER' });
+    const dev = await createMember(view.id, 'dev');
+    await setFailed(view.id, 'dev', { sessionId: null });
+    await Workgroup.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(view.id) },
+      { $unset: { agentConfig: 1 } },
+    );
+    await WorkgroupMember.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(String(dev._id)) },
+      { $unset: { agentConfig: 1 } },
+    );
+    vi.mocked(sessionService.create).mockClear();
+
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('配置') });
+    expect(sessionService.create).not.toHaveBeenCalled();
+  });
+
+  it('T-WGFB6: 重试 CAS 失败 → INVALID_STATE；拉起失败先回写 FAILED 再透传', async () => {
+    const view = await createUserGroup({ worktreeMode: 'NONE' });
+    const dev = await createMember(view.id, 'dev');
+    await setFailed(view.id, 'dev', { sessionId: null });
+
+    const casSpy = vi.spyOn(WorkgroupMember, 'findOneAndUpdate').mockResolvedValueOnce(null);
+    try {
+      await expect(
+        workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+      ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    } finally {
+      casSpy.mockRestore();
+    }
+
+    vi.mocked(sessionService.create).mockRejectedValueOnce(new Error('start failed'));
+    await expect(
+      workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+    ).rejects.toMatchObject({
+      code: 'WORKGROUP_MEMBER_START_FAILED',
+      message: expect.stringContaining('start failed'),
+    });
+    const row = await WorkgroupMember.findById(dev._id).lean();
+    expect(row).toMatchObject({ state: 'FAILED', failReason: 'start failed' });
+  });
+
+  it('T-WGFB6: 存量组 worktreeMode=null 重试保留 initNewWorktree 派生策略', async () => {
+    const { workgroupId } = await createGroup();
+    const dev = await createMember(workgroupId, 'dev');
+    await setFailed(workgroupId, 'dev', { sessionId: null });
+    // 存量形态：worktreeMode 未物化，仅 initNewWorktree=false 兼容镜像
+    await Workgroup.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(workgroupId) },
+      {
+        $set: {
+          worktreeMode: null,
+          agentConfig: {
+            acpServerType: 'opencode',
+            modeId: 'mode-1',
+            modelId: 'model-1',
+            initNewWorktree: false,
+          },
+        },
+      },
+    );
+    vi.mocked(sessionService.create).mockClear();
+
+    const retried = await workgroupService.retryMember(USER_ID, workgroupId, String(dev._id));
+    expect(retried.state).toBe('ACTIVE');
+    expect(retried.worktreeScope).toBeNull();
+    expect(sessionService.create).toHaveBeenCalledWith(
+      USER_ID,
+      expect.not.objectContaining({ enableWorktree: true }),
+    );
+    const row = await WorkgroupMember.findById(dev._id).lean();
+    expect(row?.worktreePath).toBeNull();
+    expect(row?.worktreeBranch).toBeNull();
+  });
+
+  it('T-WGFB6: 会话激活 CAS 失败 → INVALID_STATE 且不停留 CREATING', async () => {
+    const view = await createUserGroup({ worktreeMode: 'NONE' });
+    const dev = await createMember(view.id, 'dev');
+    await setFailed(view.id, 'dev', { sessionId: null });
+
+    const casSpy = vi.spyOn(WorkgroupMember, 'findOneAndUpdate');
+    casSpy.mockResolvedValueOnce({ ...dev, state: 'CREATING' } as never);
+    casSpy.mockResolvedValueOnce(null as never);
+    try {
+      await expect(
+        workgroupService.retryMember(USER_ID, view.id, String(dev._id)),
+      ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    } finally {
+      casSpy.mockRestore();
+    }
+    const row = await WorkgroupMember.findById(dev._id).lean();
+    expect(row?.state).toBe('FAILED');
+  });
+
+  it('T-WGFB6: 历史无会话失败编排者重试并补齐 orchestratorMemberId', async () => {    const { workgroupId } = await createGroup();
+    const orchestrator = await WorkgroupMember.findOne({
+      workgroupId,
+      slug: ORCHESTRATOR_SLUG,
+    }).lean();
+    await WorkgroupMember.updateOne(
+      { _id: orchestrator!._id },
+      { $set: { state: 'FAILED', sessionId: null, failReason: 'orphan' } },
+    );
+    await Workgroup.updateOne({ _id: workgroupId }, { $set: { orchestratorMemberId: null } });
+    vi.mocked(sessionService.create).mockClear();
+
+    const retried = await workgroupService.retryMember(
+      USER_ID,
+      workgroupId,
+      String(orchestrator!._id),
+    );
+    expect(retried).toMatchObject({ state: 'ACTIVE', failReason: null });
+    expect(retried.sessionId).toBeTruthy();
+    const group = await Workgroup.findById(workgroupId).lean();
+    expect(String(group?.orchestratorMemberId)).toBe(String(orchestrator!._id));
+    expect(sessionService.create).toHaveBeenCalledWith(
+      USER_ID,
+      expect.objectContaining({
+        workgroupMemberSlug: ORCHESTRATOR_SLUG,
+        mcpServerIds: expect.arrayContaining(['mcp-workgroup-orchestrator-tools']),
+      }),
+    );
+  });
+
+  it('T-WGFB7: 一键全部已读只标记 @人类 未读并返回 upsertedCount', async () => {
+    const { workgroupId } = await createGroup();
+    await createMember(workgroupId, 'dev');
+
+    await workgroupService.sendMessage(USER_ID, workgroupId, ORCHESTRATOR_SLUG, {
+      slug: 'broadcast',
+      subject: '广播',
+      description: '广播',
+      body: '广播正文',
+      receivers: [],
+    });
+    await workgroupService.sendMessage(USER_ID, workgroupId, ORCHESTRATOR_SLUG, {
+      slug: 'to-human',
+      subject: '定向人类',
+      description: '定向人类',
+      body: '定向正文',
+      receivers: [HUMAN_SLUG],
+    });
+    await workgroupService.sendMessage(USER_ID, workgroupId, HUMAN_SLUG, {
+      slug: 'human-self',
+      subject: '人类自己',
+      description: '人类自己',
+      body: '人类正文',
+      receivers: [ORCHESTRATOR_SLUG],
+    });
+    await workgroupService.sendMessage(USER_ID, workgroupId, ORCHESTRATOR_SLUG, {
+      slug: 'to-dev',
+      subject: '定向成员',
+      description: '定向成员',
+      body: '成员正文',
+      receivers: ['dev'],
+    });
+    const toDev = await WorkgroupMessage.findOne({ workgroupId, slug: 'to-dev' }).lean();
+    await WorkgroupMessageRead.create({
+      userId: USER_ID,
+      workgroupId,
+      messageId: toDev!._id,
+      memberSlug: 'dev',
+      readAt: new Date(),
+    });
+
+    vi.mocked(sessionService.addMessage).mockClear();
+    // 展示口径 == 全部已读口径（同一 human-unread 单一来源）
+    const beforeMark = await workgroupService.get(USER_ID, workgroupId);
+    expect(beforeMark?.unreadForHuman).toBe(2);
+    expect(beforeMark?.messages.filter((message) => message.unreadForHuman)).toHaveLength(2);
+
+    const result = await workgroupService.markAllMessagesReadForHuman(USER_ID, workgroupId);
+    expect(result).toEqual({ markedCount: 2, unreadForHuman: 0 });
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+
+    const humanReads = await WorkgroupMessageRead.countDocuments({
+      workgroupId,
+      memberSlug: HUMAN_SLUG,
+    });
+    expect(humanReads).toBe(2);
+    // 其他成员未读不受影响
+    expect(
+      await WorkgroupMessageRead.countDocuments({ workgroupId, memberSlug: 'dev' }),
+    ).toBe(1);
+
+    const view = await workgroupService.get(USER_ID, workgroupId);
+    expect(view?.unreadForHuman).toBe(0);
+    expect(view?.messages.every((message) => message.unreadForHuman === false)).toBe(true);
+
+    // 重复调用幂等
+    expect(await workgroupService.markAllMessagesReadForHuman(USER_ID, workgroupId)).toEqual({
+      markedCount: 0,
+      unreadForHuman: 0,
+    });
+  });
+
+  it('T-WGFB7: bulkWrite 部分成功时读回 upsertedCount，不少计', async () => {
+    const { workgroupId } = await createGroup();
+    for (const slug of ['partial-1', 'partial-2']) {
+      await WorkgroupMessage.create({
+        userId: USER_ID,
+        workgroupId,
+        slug,
+        subject: slug,
+        description: slug,
+        body: slug,
+        senderSlug: ORCHESTRATOR_SLUG,
+        receiverSlugs: [],
+      });
+    }
+    const originalBulkWrite = WorkgroupMessageRead.bulkWrite.bind(WorkgroupMessageRead);
+    const bulkSpy = vi
+      .spyOn(WorkgroupMessageRead, 'bulkWrite')
+      .mockImplementationOnce(async (operations) => {
+        // 模拟部分成功：第一条已 upsert，第二条撞唯一索引
+        await originalBulkWrite([operations[0]] as never, { ordered: false } as never);
+        throw Object.assign(new Error('E11000 duplicate key'), {
+          code: 11000,
+          upsertedCount: 1,
+          matchedCount: 0,
+        });
+      });
+    try {
+      expect(await workgroupService.markAllMessagesReadForHuman(USER_ID, workgroupId)).toEqual({
+        markedCount: 1,
+        unreadForHuman: 1,
+      });
+    } finally {
+      bulkSpy.mockRestore();
+    }
+    expect(
+      await WorkgroupMessageRead.countDocuments({ workgroupId, memberSlug: HUMAN_SLUG }),
+    ).toBe(1);
+  });
+
+  it('T-WGFB7: 归档组可标记已读；不可见组 NOT_FOUND', async () => {    const view = await createUserGroup({ worktreeMode: 'NONE' });
+    await runWithWorkspace(workspaceContext, () => workgroupService.archive(USER_ID, view.id));
+    await WorkgroupMessage.create({
+      userId: USER_ID,
+      workgroupId: view.id,
+      slug: 'archived-broadcast',
+      subject: '归档后',
+      description: '归档后',
+      body: '归档后',
+      senderSlug: ORCHESTRATOR_SLUG,
+      receiverSlugs: [],
+    });
+
+    expect(await workgroupService.markAllMessagesReadForHuman(USER_ID, view.id)).toEqual({
+      markedCount: 1,
+      unreadForHuman: 0,
+    });
+
+    await expect(
+      workgroupService.markAllMessagesReadForHuman(new mongoose.Types.ObjectId().toString(), view.id),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 

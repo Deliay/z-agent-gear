@@ -23,6 +23,9 @@ vi.mock('../../services/workgroup/service.js', async (importOriginal) => {
       getMessageBodyForUser: vi.fn(),
       archive: vi.fn(),
       delete: vi.fn(),
+      destroyMemberForUser: vi.fn(),
+      retryMember: vi.fn(),
+      markAllMessagesReadForHuman: vi.fn(),
     },
   };
 });
@@ -43,7 +46,8 @@ const {
   destroyGroupWorktrees,
   destroySharedWorktree,
 } = await import('../../services/workgroup/worktree-cleanup.js');
-const { workgroupResolvers, wantsMemberRuntime } = await import('./workgroup.js');
+const { workgroupResolvers, wantsMemberRuntime, wantsWorkgroupEnvironment, wantsMemberRuntimeOnObject } =
+  await import('./workgroup.js');
 const { typeDefs } = await import('../schemas/index.js');
 const { resolvers } = await import('./index.js');
 
@@ -88,11 +92,12 @@ describe('workgroup resolvers（Phase 3）', () => {
         {},
         { input: {} as never },
         {} as AuthContext,
+        EMPTY_INFO,
       ),
     ).rejects.toThrow('Not authenticated');
   });
 
-  it('createWorkgroup 委托 createByUser 并透传可选 mode/model', async () => {
+  it('createWorkgroup 委托 createByUser 并透传可选 mode/model 与选择集', async () => {
     vi.mocked(workgroupService.createByUser).mockResolvedValue({ id: 'wg-1' } as never);
     await workgroupResolvers.Mutation.createWorkgroup(
       {},
@@ -108,18 +113,23 @@ describe('workgroup resolvers（Phase 3）', () => {
         },
       },
       context,
+      EMPTY_INFO,
     );
-    expect(workgroupService.createByUser).toHaveBeenCalledWith('user-1', {
-      name: 'n',
-      goal: 'g',
-      controllerId: 'c',
-      acpServerType: 'opencode',
-      controllerWorkspaceId: 'w',
-      modeId: undefined,
-      modelId: 'm',
-      worktreeMode: undefined,
-      initNewWorktree: undefined,
-    });
+    expect(workgroupService.createByUser).toHaveBeenCalledWith(
+      'user-1',
+      {
+        name: 'n',
+        goal: 'g',
+        controllerId: 'c',
+        acpServerType: 'opencode',
+        controllerWorkspaceId: 'w',
+        modeId: undefined,
+        modelId: 'm',
+        worktreeMode: undefined,
+        initNewWorktree: undefined,
+      },
+      { withRuntime: false, withEnvironment: false },
+    );
   });
 
   it('createWorkgroup 透传 worktreeMode（initNewWorktree 保持可空，D1）', async () => {
@@ -138,16 +148,21 @@ describe('workgroup resolvers（Phase 3）', () => {
         },
       },
       context,
+      EMPTY_INFO,
     );
-    expect(workgroupService.createByUser).toHaveBeenLastCalledWith('user-1', {
-      name: 'n',
-      goal: 'g',
-      controllerId: 'c',
-      acpServerType: 'opencode',
-      controllerWorkspaceId: 'w',
-      worktreeMode: 'GROUP_SHARED',
-      initNewWorktree: undefined,
-    });
+    expect(workgroupService.createByUser).toHaveBeenLastCalledWith(
+      'user-1',
+      {
+        name: 'n',
+        goal: 'g',
+        controllerId: 'c',
+        acpServerType: 'opencode',
+        controllerWorkspaceId: 'w',
+        worktreeMode: 'GROUP_SHARED',
+        initNewWorktree: undefined,
+      },
+      { withRuntime: false, withEnvironment: false },
+    );
   });
 
   it('sendWorkgroupMessage 委托 sendMessageByHuman 并归一可空字段', async () => {
@@ -204,6 +219,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         {},
         { input: {} as never },
         context,
+        EMPTY_INFO,
       ),
     ).rejects.toMatchObject({ message: 'name 不能为空' });
 
@@ -213,6 +229,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         {},
         { input: {} as never },
         context,
+        EMPTY_INFO,
       ),
     ).rejects.toMatchObject({ message: 'internal error' });
 
@@ -224,6 +241,7 @@ describe('workgroup resolvers（Phase 3）', () => {
         {},
         { input: {} as never },
         context,
+        EMPTY_INFO,
       ),
     ).rejects.toMatchObject({ message: 'Not authenticated' });
   });
@@ -260,19 +278,43 @@ describe('workgroup resolvers（Phase 3）', () => {
     }
   });
 
+  it('T-WGFB8: archiveWorkgroup 透传 withRuntime/withEnvironment 选择集', async () => {
+    vi.mocked(workgroupService.archive).mockResolvedValue({ id: 'wg-1' } as never);
+    await workgroupResolvers.Mutation.archiveWorkgroup(
+      {},
+      { id: 'wg-1' },
+      context,
+      infoFor(
+        `mutation { archiveWorkgroup(id: "x") {
+          projectWorkspace { id }
+          members { sessionStatus }
+        } }`,
+        'archiveWorkgroup',
+      ),
+    );
+    expect(workgroupService.archive).toHaveBeenLastCalledWith('user-1', 'wg-1', {
+      destroyWorktrees: false,
+      withRuntime: true,
+      withEnvironment: true,
+    });
+  });
+
   it('workgroups(archived) 透传三档过滤语义（省略 = undefined，基础选择集不装配运行态）', async () => {
     vi.mocked(workgroupService.listViews).mockResolvedValue([] as never);
     await workgroupResolvers.Query.workgroups({}, {}, context, EMPTY_INFO);
     expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', undefined, {
       withRuntime: false,
+      withEnvironment: false,
     });
     await workgroupResolvers.Query.workgroups({}, { archived: true }, context, EMPTY_INFO);
     expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', true, {
       withRuntime: false,
+      withEnvironment: false,
     });
     await workgroupResolvers.Query.workgroups({}, { archived: false }, context, EMPTY_INFO);
     expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', false, {
       withRuntime: false,
+      withEnvironment: false,
     });
   });
 
@@ -315,6 +357,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     );
     expect(workgroupService.get).toHaveBeenLastCalledWith('user-1', 'wg-1', {
       withRuntime: true,
+      withEnvironment: false,
     });
     await workgroupResolvers.Query.workgroups(
       {},
@@ -324,6 +367,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     );
     expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', undefined, {
       withRuntime: false,
+      withEnvironment: false,
     });
   });
 
@@ -354,19 +398,24 @@ describe('workgroup resolvers（Phase 3）', () => {
     );
   });
 
-  it('archiveWorkgroup destroyWorktrees 缺省 false、显式 true 透传', async () => {
+  it('archiveWorkgroup destroyWorktrees 缺省 false、显式 true 透传（含选择集）', async () => {
     vi.mocked(workgroupService.archive).mockResolvedValue({ id: 'wg-1' } as never);
-    await workgroupResolvers.Mutation.archiveWorkgroup({}, { id: 'wg-1' }, context);
+    await workgroupResolvers.Mutation.archiveWorkgroup({}, { id: 'wg-1' }, context, EMPTY_INFO);
     expect(workgroupService.archive).toHaveBeenLastCalledWith('user-1', 'wg-1', {
       destroyWorktrees: false,
+      withRuntime: false,
+      withEnvironment: false,
     });
     await workgroupResolvers.Mutation.archiveWorkgroup(
       {},
       { id: 'wg-1', destroyWorktrees: true },
       context,
+      EMPTY_INFO,
     );
     expect(workgroupService.archive).toHaveBeenLastCalledWith('user-1', 'wg-1', {
       destroyWorktrees: true,
+      withRuntime: false,
+      withEnvironment: false,
     });
   });
 
@@ -436,6 +485,180 @@ describe('workgroup resolvers（Phase 3）', () => {
         agentConfig: { acpServerType: 'kimi_code', modeId: '', modelId: '' },
       }),
     ).toEqual({ acpServerType: 'kimi_code', modeId: '', modelId: '' });
+  });
+
+  it('T-WGFB8: wantsWorkgroupEnvironment 识别 projectWorkspace（含 fragment/inline）', () => {
+    expect(
+      wantsWorkgroupEnvironment(
+        infoFor(`query { workgroup(id: "x") { id goal agentConfig { acpServerType } } }`),
+      ),
+    ).toBe(false);
+    expect(
+      wantsWorkgroupEnvironment(
+        infoFor(`query { workgroup(id: "x") { projectWorkspace { id name } } }`),
+      ),
+    ).toBe(true);
+    expect(
+      wantsWorkgroupEnvironment(
+        infoFor(`
+          fragment Detail on Workgroup { projectWorkspace { path } }
+          query { workgroup(id: "x") { ...Detail } }
+        `),
+      ),
+    ).toBe(true);
+    expect(
+      wantsWorkgroupEnvironment(
+        infoFor(`
+          query { workgroups { ... on Workgroup { projectWorkspace { id } } } }
+        `, 'workgroups'),
+      ),
+    ).toBe(true);
+  });
+
+  it('T-WGFB8: workgroup/workgroups 按选择集透传 withEnvironment', async () => {
+    vi.mocked(workgroupService.get).mockResolvedValue(null as never);
+    vi.mocked(workgroupService.listViews).mockResolvedValue([] as never);
+
+    await workgroupResolvers.Query.workgroup(
+      {},
+      { id: 'wg-1' },
+      context,
+      infoFor(`query { workgroup(id: "x") { projectWorkspace { id } } }`),
+    );
+    expect(workgroupService.get).toHaveBeenLastCalledWith('user-1', 'wg-1', {
+      withRuntime: false,
+      withEnvironment: true,
+    });
+
+    await workgroupResolvers.Query.workgroups(
+      {},
+      {},
+      context,
+      infoFor(`query { workgroups { id } }`, 'workgroups'),
+    );
+    expect(workgroupService.listViews).toHaveBeenLastCalledWith('user-1', undefined, {
+      withRuntime: false,
+      withEnvironment: false,
+    });
+  });
+
+  it('T-WGFB8: createWorkgroup 透传 withRuntime/withEnvironment 选择集', async () => {
+    vi.mocked(workgroupService.createByUser).mockResolvedValue({ id: 'wg-1' } as never);
+    await workgroupResolvers.Mutation.createWorkgroup(
+      {},
+      {
+        input: {
+          name: 'n',
+          goal: 'g',
+          controllerId: 'c',
+          acpServerType: 'opencode',
+          controllerWorkspaceId: 'w',
+        },
+      },
+      context,
+      infoFor(`
+        mutation {
+          createWorkgroup(input: {}) {
+            projectWorkspace { id }
+            members { sessionStatus }
+          }
+        }
+      `, 'createWorkgroup'),
+    );
+    expect(workgroupService.createByUser).toHaveBeenLastCalledWith(
+      'user-1',
+      expect.any(Object),
+      { withRuntime: true, withEnvironment: true },
+    );
+  });
+
+  it('T-WGFB8: destroy/retry 透传成员根对象运行态选择集', async () => {
+    vi.mocked(workgroupService.destroyMemberForUser).mockResolvedValue({ id: 'm-1' } as never);
+    vi.mocked(workgroupService.retryMember).mockResolvedValue({ id: 'm-1' } as never);
+
+    await workgroupResolvers.Mutation.destroyWorkgroupMember(
+      {},
+      { id: 'wg-1', memberId: 'm-1' },
+      context,
+      infoFor(
+        `mutation { destroyWorkgroupMember(id: "x", memberId: "m") { id state } }`,
+        'destroyWorkgroupMember',
+      ),
+    );
+    expect(workgroupService.destroyMemberForUser).toHaveBeenLastCalledWith('user-1', 'wg-1', 'm-1', {
+      withRuntime: false,
+    });
+
+    await workgroupResolvers.Mutation.retryWorkgroupMember(
+      {},
+      { id: 'wg-1', memberId: 'm-1' },
+      context,
+      infoFor(
+        `mutation { retryWorkgroupMember(id: "x", memberId: "m") { id sessionStatus } }`,
+        'retryWorkgroupMember',
+      ),
+    );
+    expect(workgroupService.retryMember).toHaveBeenLastCalledWith('user-1', 'wg-1', 'm-1', {
+      withRuntime: true,
+    });
+  });
+
+  it('T-WGFB8: wantsMemberRuntimeOnObject 仅按成员对象字段名判定', () => {
+    expect(
+      wantsMemberRuntimeOnObject(
+        infoFor(
+          `mutation { retryWorkgroupMember(id: "x", memberId: "m") { id state } }`,
+          'retryWorkgroupMember',
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      wantsMemberRuntimeOnObject(
+        infoFor(
+          `mutation { retryWorkgroupMember(id: "x", memberId: "m") { sessionStatus idleStalled } }`,
+          'retryWorkgroupMember',
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it('T-WGFB8: markWorkgroupMessagesRead 委托并原样返回计数', async () => {
+    vi.mocked(workgroupService.markAllMessagesReadForHuman).mockResolvedValue({
+      markedCount: 3,
+      unreadForHuman: 0,
+    } as never);
+    const result = await workgroupResolvers.Mutation.markWorkgroupMessagesRead(
+      {},
+      { id: 'wg-1' },
+      context,
+    );
+    expect(workgroupService.markAllMessagesReadForHuman).toHaveBeenCalledWith('user-1', 'wg-1');
+    expect(result).toEqual({ markedCount: 3, unreadForHuman: 0 });
+  });
+
+  it('T-WGFB8: Workgroup.agentConfig 字段 resolver 归一空对象为 null', () => {
+    expect(workgroupResolvers.Workgroup.agentConfig({ agentConfig: {} })).toBeNull();
+    expect(
+      workgroupResolvers.Workgroup.agentConfig({
+        agentConfig: { acpServerType: 'opencode', modeId: 'build', modelId: 'mimo' },
+      }),
+    ).toEqual({ acpServerType: 'opencode', modeId: 'build', modelId: 'mimo' });
+  });
+
+  it('T-WGFB8: 新字段与三个 mutation 在可执行 schema 上登记生效', () => {
+    const schema = makeExecutableSchema({ typeDefs, resolvers });
+    const mutation = schema.getType('Mutation') as GraphQLObjectType;
+    for (const field of [
+      'destroyWorkgroupMember',
+      'retryWorkgroupMember',
+      'markWorkgroupMessagesRead',
+    ]) {
+      expect(mutation.getFields()[field]?.resolve, field).toEqual(expect.any(Function));
+    }
+    const workgroup = schema.getType('Workgroup') as GraphQLObjectType;
+    expect(workgroup.getFields().goal).toBeDefined();
+    expect(workgroup.getFields().agentConfig.resolve).toEqual(expect.any(Function));
+    expect(workgroup.getFields().projectWorkspace).toBeDefined();
   });
 });
 

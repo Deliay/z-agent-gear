@@ -40,12 +40,15 @@ export const WORKGROUP_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
   {
     name: 'workgroup_create',
     description:
-      '创建一个工作组（Workgroup）并拉起默认编排者 @orchestrator 会话；name 为工作组名称，goal 为工作组目标（写入编排者初始提示词）；可选 worktree_mode 指定组级 Worktree 策略。',
+      '创建一个工作组（Workgroup）并拉起默认编排者 @orchestrator 会话；name 为工作组名称，goal 为工作组目标（写入编排者初始提示词，上限 32000 字符）；可选 worktree_mode 指定组级 Worktree 策略。',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: '工作组名称（trim 后 1~64 字符）' },
-        goal: { type: 'string', description: '工作组目标（编排者据此拆解任务与创建角色）' },
+        goal: {
+          type: 'string',
+          description: '工作组目标（上限 32000 字符；编排者据此拆解任务与创建角色）',
+        },
         worktree_mode: {
           type: 'string',
           enum: ['NONE', 'GROUP_SHARED', 'PER_MEMBER'],
@@ -133,7 +136,10 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
       properties: {
         slug: { type: 'string', description: '角色 slug（工作组内唯一，1~64 位字母/数字/下划线/短横线）' },
         subject: { type: 'string', description: '角色主题' },
-        initial_prompt: { type: 'string', description: '角色初始任务提示词' },
+        initial_prompt: {
+          type: 'string',
+          description: '角色初始任务提示词（上限 32000 字符）',
+        },
         acp_server_type: {
           type: 'string',
           description: '成员级 harness 覆盖（须在 harness_list 可用清单内；三项全有或全无）',
