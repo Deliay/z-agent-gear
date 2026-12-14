@@ -916,8 +916,13 @@ export type WorkgroupMemberWorktreeMode =
   | 'ISOLATED'
   | 'WORKSPACE';
 
+export type WorkgroupMessageDelivery =
+  | 'INTERRUPT'
+  | 'QUEUE';
+
 export type WorkgroupMessageInput = {
   body: string;
+  delivery?: WorkgroupMessageDelivery | null | undefined;
   description?: string | null | undefined;
   receivers?: Array<string> | null | undefined;
   slug?: string | null | undefined;
