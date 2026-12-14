@@ -160,3 +160,24 @@ describe('Workgroup 恢复提示模板（T-WGWTM19 / T-WGR-PROMPT）', () => {
     expect(buildRecoveryPrompt(null)).toContain('项目工作区目录');
   });
 });
+
+describe('T-WGSTB23: 投递纪律提示词', () => {
+  it('三套提示词均含投递纪律；不出现旧「广播立即打断全部接收者」口径', () => {
+    const collaborationPrompts = [
+      buildOrchestratorPrompt({ workgroupName: 'Alpha', goal: 'ship' }),
+      buildMemberPrompt({
+        workgroupName: 'Alpha',
+        slug: 'dev',
+        subject: '开发',
+        initialPrompt: '实现',
+      }),
+    ];
+    for (const prompt of collaborationPrompts) {
+      expect(prompt).toContain('delivery=queue');
+      expect(prompt).toContain('delivery=interrupt');
+      expect(prompt).not.toContain('广播会立即打断全部接收者');
+    }
+    // 恢复提示只指引查收消息，不重复投递纪律
+    expect(buildRecoveryPrompt('MEMBER_ISOLATED')).toContain('messages_unread');
+  });
+});

@@ -110,6 +110,7 @@ export const workgroupTypeDefs = `#graphql
     cleanupError: String
     cleanupAttemptedAt: String
     removedAt: String
+    cleanupRetryable: Boolean!
   }
 
   type WorkgroupSharedWorktree {
@@ -120,6 +121,7 @@ export const workgroupTypeDefs = `#graphql
     cleanupError: String
     cleanupAttemptedAt: String
     removedAt: String
+    cleanupRetryable: Boolean!
   }
 
   type WorkgroupSharedWorktreeDestroyResult {
@@ -147,6 +149,11 @@ export const workgroupTypeDefs = `#graphql
     shared: WorkgroupSharedWorktreeDestroyResult
   }
 
+  enum WorkgroupMessageDelivery {
+    QUEUE
+    INTERRUPT
+  }
+
   type WorkgroupMessage {
     id: ID!
     slug: String!
@@ -155,7 +162,17 @@ export const workgroupTypeDefs = `#graphql
     sender: String!
     receivers: [String!]!
     unreadForHuman: Boolean!
+    delivery: WorkgroupMessageDelivery!
     createdAt: String!
+  }
+
+  type WorkgroupSummary {
+    id: ID!
+    name: String!
+    status: WorkgroupStatus!
+    createdAt: String!
+    unreadForHuman: Int!
+    memberCount: Int!
   }
 
   type WorkgroupMessageBody {
@@ -181,10 +198,12 @@ export const workgroupTypeDefs = `#graphql
     description: String
     body: String!
     receivers: [String!]
+    delivery: WorkgroupMessageDelivery
   }
 
   extend type Query {
     workgroups(archived: Boolean): [Workgroup!]!
+    workgroupSummaries(archived: Boolean): [WorkgroupSummary!]!
     workgroup(id: ID!): Workgroup
     workgroupMessageBody(id: ID!): WorkgroupMessageBody
     workgroupWorktrees(id: ID!): [WorkgroupWorktree!]!

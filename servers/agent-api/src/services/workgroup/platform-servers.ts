@@ -81,7 +81,7 @@ export const WORKGROUP_MEMBER_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
   {
     name: 'message_send',
     description:
-      '发送工作组消息；slug 为工作组内唯一消息标识，receivers 省略、空数组或 @all 表示全员广播（广播会立即打断全部接收者）。',
+      '发送工作组消息；slug 为工作组内唯一消息标识，receivers 省略、空数组或 @all 表示全员广播。投递方式 delivery：缺省 queue（普通，接收者执行中则排队、回合结束后送达，不打断）；interrupt（紧急，先打断当前回合并等待停下后再送达），仅用于阻塞性纠偏或紧急叫停。delivery 只表达发送意图，不代表已被处理。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -93,6 +93,12 @@ export const WORKGROUP_MEMBER_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
           type: 'array',
           items: { type: 'string' },
           description: '接收者角色 slug；省略、空数组或 @all = 全员广播（@all 不可与具体 slug 混用）',
+        },
+        delivery: {
+          type: 'string',
+          enum: ['queue', 'interrupt'],
+          description:
+            '投递方式：queue（缺省，普通排队不打断）/ interrupt（紧急，先打断并等待停下）',
         },
       },
       required: ['slug', 'subject', 'description', 'body'],

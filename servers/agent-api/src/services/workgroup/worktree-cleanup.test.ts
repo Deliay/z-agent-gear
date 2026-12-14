@@ -931,3 +931,214 @@ describe('组共享 Worktree 读模型与清理（T-WGWTM13~18）', () => {
     expect(rows[0].activeSessionCount).toBe(1);
   });
 });
+
+describe('稳定性加固：销毁终态 / 编排者保护 / cleanupRetryable（T-WGSTB13~18）', () => {
+  it('T-WGSTB13: 销毁活跃成员先收敛 DESTROYED，再关闭会话与移除目录', async () => {
+    const { groupId } = await seedGroup();
+    const session = await seedSession('idling', WORKTREE_PATH);
+    const member = await seedMember(groupId, {
+      slug: 'dev',
+      state: 'ACTIVE',
+      worktreePath: WORKTREE_PATH,
+      worktreeBranch: 'ws-one/dev',
+      sessionId: String(session._id),
+    });
+
+    const result = await destroyMemberWorktree(String(USER_ID), groupId, String(member._id));
+    expect(result.destroyed).toBe(1);
+
+    const row = await WorkgroupMember.findById(member._id).lean();
+    expect(row).toMatchObject({ state: 'DESTROYED', worktreeCleanupState: 'REMOVED' });
+    expect(row?.destroyedAt).toBeInstanceOf(Date);
+    // 先停后删：acp:stop（close 调用）先于 git:worktree:remove
+    expect(sessionService.close).toHaveBeenCalled();
+    const commandTypes = hoisted.commands
+      .map((command) => String(command.type))
+      .filter((type) => type === 'git:worktree:remove' || type === 'fs:remove-dir');
+    expect(commandTypes[0]).toBe('git:worktree:remove');
+
+    // 已 DESTROYED 重复销毁幂等（REMOVED 终态跳过）
+    const again = await destroyMemberWorktree(String(USER_ID), groupId, String(member._id));
+    expect(again.skipped).toBe(1);
+  });
+
+  it('T-WGSTB14: 移除失败不回滚成员终态；重试成功收敛 REMOVED', async () => {
+    const { groupId } = await seedGroup();
+    const member = await seedMember(groupId, {
+      slug: 'dev',
+      worktreePath: WORKTREE_PATH,
+      worktreeBranch: 'ws-one/dev',
+    });
+    hoisted.handlers.set('git:worktree:remove', () => ({ success: false, error: 'boom' }));
+    hoisted.handlers.set('fs:remove-dir', () => ({ success: false, error: 'denied' }));
+
+    const first = await destroyMemberWorktree(String(USER_ID), groupId, String(member._id));
+    expect(first.failed).toBe(1);
+    const failedRow = await WorkgroupMember.findById(member._id).lean();
+    expect(failedRow).toMatchObject({
+      state: 'DESTROYED',
+      worktreeCleanupState: 'FAILED',
+    });
+    expect(failedRow?.worktreeCleanupError).toBeTruthy();
+
+    hoisted.handlers.clear();
+    const retry = await destroyMemberWorktree(String(USER_ID), groupId, String(member._id));
+    expect(retry.destroyed).toBe(1);
+    const removed = await WorkgroupMember.findById(member._id).lean();
+    expect(removed).toMatchObject({ state: 'DESTROYED', worktreeCleanupState: 'REMOVED' });
+    expect(removed?.worktreeCleanupError).toBeNull();
+  });
+
+  it('T-WGSTB15: ACTIVE 组单行编排者副本 INVALID_STATE；批量在 candidates 之后计 skipped；归档后放行', async () => {
+    const { groupId } = await seedGroup();
+    const orchestrator = await seedMember(groupId, {
+      slug: ORCHESTRATOR_SLUG,
+      kind: 'ORCHESTRATOR',
+      worktreePath: WORKTREE_PATH,
+      worktreeBranch: 'ws-one/orchestrator',
+    });
+    const member = await seedMember(groupId, {
+      slug: 'dev',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/dev-abc123`,
+      worktreeBranch: 'ws-one/dev',
+    });
+
+    const commandsBefore = hoisted.commands.length;
+    await expect(
+      destroyMemberWorktree(String(USER_ID), groupId, String(orchestrator._id)),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(hoisted.commands.length).toBe(commandsBefore);
+    const untouched = await WorkgroupMember.findById(orchestrator._id).lean();
+    expect(untouched).toMatchObject({ state: 'ACTIVE', worktreeCleanupState: 'NONE' });
+
+    const batch = await destroyGroupWorktrees(String(USER_ID), groupId);
+    expect(batch.skipped).toBe(1);
+    expect(batch.failed).toBe(0);
+    expect(batch.destroyed).toBe(1);
+    expect(batch.results.find((item) => item.memberSlug === ORCHESTRATOR_SLUG)?.skipped).toBe(true);
+    expect(await WorkgroupMember.findById(orchestrator._id).lean()).toMatchObject({
+      worktreeCleanupState: 'NONE',
+    });
+    expect(await WorkgroupMember.findById(member._id).lean()).toMatchObject({
+      worktreeCleanupState: 'REMOVED',
+    });
+
+    // 归档后放行
+    await Workgroup.updateOne({ _id: groupId }, { $set: { status: 'ARCHIVED', archivedAt: new Date() } });
+    const archivedBatch = await destroyGroupWorktrees(String(USER_ID), groupId);
+    expect(archivedBatch.results.find((item) => item.memberSlug === ORCHESTRATOR_SLUG)?.skipped).toBe(
+      false,
+    );
+    expect(archivedBatch.destroyed).toBe(1);
+    expect(await WorkgroupMember.findById(orchestrator._id).lean()).toMatchObject({
+      state: 'DESTROYED',
+      worktreeCleanupState: 'REMOVED',
+    });
+  });
+
+  it('T-WGSTB15: NONE / GROUP_SHARED 组批量不产生幻影 skipped', async () => {
+    const { groupId } = await seedGroup();
+    await seedMember(groupId, { slug: ORCHESTRATOR_SLUG, kind: 'ORCHESTRATOR' });
+    await seedMember(groupId, { slug: 'dev' });
+    const result = await destroyGroupWorktrees(String(USER_ID), groupId);
+    expect(result.skipped).toBe(0);
+    expect(result.results).toEqual([]);
+  });
+
+  it('T-WGSTB16: cleanupRetryable 五态与租约边界；成员级与组级同口径', async () => {
+    const { cleanupRetryable, CLEANUP_PENDING_LEASE_MS } = await import('./worktree-cleanup.js');
+    const now = Date.now();
+    expect(cleanupRetryable('NONE', null, now)).toBe(true);
+    expect(cleanupRetryable('FAILED', null, now)).toBe(true);
+    expect(cleanupRetryable('REMOVED', null, now)).toBe(false);
+    expect(cleanupRetryable('PENDING', new Date(now - 1000), now)).toBe(false);
+    expect(cleanupRetryable('PENDING', new Date(now - 3 * 60 * 1000), now)).toBe(true);
+    // 恰好 2 分钟：按租约已过期 → 可重试
+    expect(cleanupRetryable('PENDING', new Date(now - CLEANUP_PENDING_LEASE_MS), now)).toBe(true);
+    // 缺失 attemptedAt：视为中断遗留 → 可重试
+    expect(cleanupRetryable('PENDING', null, now)).toBe(true);
+
+    const { groupId } = await seedGroup();
+    const pendingRecent = await seedMember(groupId, {
+      slug: 'pending-recent',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/recent-abc123`,
+      cleanupState: 'PENDING',
+      cleanupAttemptedAt: new Date(),
+    });
+    const pendingStale = await seedMember(groupId, {
+      slug: 'pending-stale',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/stale-abc123`,
+      cleanupState: 'PENDING',
+      cleanupAttemptedAt: new Date(Date.now() - 3 * 60 * 1000),
+    });
+    const removed = await seedMember(groupId, {
+      slug: 'removed',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/removed-abc123`,
+      cleanupState: 'REMOVED',
+    });
+    const fresh = await seedMember(groupId, {
+      slug: 'fresh',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/fresh-abc123`,
+      cleanupState: 'NONE',
+    });
+    const rows = await listWorkgroupWorktrees(String(USER_ID), groupId);
+    const bySlug = new Map(rows.map((row) => [row.memberSlug, row.cleanupRetryable]));
+    expect(bySlug.get('pending-recent')).toBe(false);
+    expect(bySlug.get('pending-stale')).toBe(true);
+    expect(bySlug.get('removed')).toBe(false);
+    expect(bySlug.get('fresh')).toBe(true);
+    void pendingRecent;
+    void pendingStale;
+    void removed;
+    void fresh;
+  });
+
+  it('T-WGSTB17: 越界拒绝与租约内 PENDING 均不改状态且零命令', async () => {
+    const { groupId } = await seedGroup();
+    const outOfScope = await seedMember(groupId, {
+      slug: 'outside',
+      worktreePath: '/tmp/outside-abc123',
+      worktreeBranch: 'x/outside',
+    });
+    const leaseMember = await seedMember(groupId, {
+      slug: 'in-flight',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/inflight-abc123`,
+      cleanupState: 'PENDING',
+      cleanupAttemptedAt: new Date(),
+    });
+
+    await expect(
+      destroyMemberWorktree(String(USER_ID), groupId, String(outOfScope._id)),
+    ).rejects.toMatchObject({ code: 'WORKTREE_PATH_INVALID' });
+    expect(await WorkgroupMember.findById(outOfScope._id).lean()).toMatchObject({
+      state: 'ACTIVE',
+      worktreeCleanupState: 'NONE',
+    });
+
+    const skipped = await destroyMemberWorktree(String(USER_ID), groupId, String(leaseMember._id));
+    expect(skipped.skipped).toBe(1);
+    expect(hoisted.commands).toEqual([]);
+  });
+
+  it('T-WGSTB18: 超租约重新认领记 warn 日志（含 attemptedAt）', async () => {
+    const { groupId } = await seedGroup();
+    const attemptedAt = new Date(Date.now() - 3 * 60 * 1000);
+    const member = await seedMember(groupId, {
+      slug: 'stale',
+      worktreePath: `${HOME_DIR}/.zag/worktrees/ws-one/stale2-abc123`,
+      worktreeBranch: 'ws-one/stale',
+      cleanupState: 'PENDING',
+      cleanupAttemptedAt: attemptedAt,
+    });
+
+    const result = await destroyMemberWorktree(String(USER_ID), groupId, String(member._id));
+    expect(result.destroyed).toBe(1);
+    const leaseLog = hoisted.logs.find(
+      (entry) =>
+        entry.level === 'warn' && entry.msg === 'worktree cleanup pending lease expired, reclaim allowed',
+    );
+    expect(leaseLog).toBeTruthy();
+    expect(leaseLog?.fields).toMatchObject({ memberId: String(member._id) });
+    expect(String(leaseLog?.fields.attemptedAt)).toBe(attemptedAt.toISOString());
+  });
+});

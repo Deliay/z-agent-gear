@@ -18,6 +18,7 @@ import {
   type WorkgroupWorktreeView,
 } from '../../services/workgroup/worktree-cleanup.js';
 import type { AuthContext } from './auth.js';
+import type { WorkgroupSummaryView } from '../../services/workgroup/summary.js';
 
 /**
  * 工作组 GraphQL resolvers（契约 `contracts/workgroup.graphql`）。
@@ -114,6 +115,14 @@ export const workgroupResolvers = {
         }),
       );
     },
+    workgroupSummaries: async (
+      _parent: unknown,
+      args: { archived?: boolean | null },
+      context: AuthContext,
+    ): Promise<WorkgroupSummaryView[]> => {
+      const userId = requireUser(context);
+      return wrap(() => workgroupService.listSummaries(userId, args.archived ?? undefined));
+    },
     workgroup: async (
       _parent: unknown,
       args: { id: string },
@@ -191,6 +200,7 @@ export const workgroupResolvers = {
           description?: string | null;
           body: string;
           receivers?: string[] | null;
+          delivery?: 'QUEUE' | 'INTERRUPT' | null;
         };
       },
       context: AuthContext,
@@ -203,6 +213,7 @@ export const workgroupResolvers = {
           description: args.input.description ?? undefined,
           body: args.input.body,
           receivers: args.input.receivers ?? undefined,
+          delivery: args.input.delivery ?? undefined,
         }),
       );
     },

@@ -42,10 +42,24 @@ async function handleStatusEvent(event: SessionStatusEvent): Promise<void> {
       : `成员会话意外结束${event.error ? `（${event.error}）` : ''}`;
   // 与恢复钩子共用成员级锁：ended 先到则恢复钩子随后读到终态跳过；恢复钩子先到则此处回写 FAILED
   await workgroupMemberStateMutex.runExclusive(String(memberId), async () => {
-    await WorkgroupMember.updateOne(
-      { _id: memberId, state: 'ACTIVE' },
+    // sessionId 作用域 CAS（评审 F5）：旧会话迟到 ended/removed 与重试后的新成员 sessionId
+    // 必然失配 → 幂等无副作用，不会误杀重试后的新成员。
+    const updated = await WorkgroupMember.updateOne(
+      { _id: memberId, state: 'ACTIVE', sessionId: event.sessionId },
       { $set: { state: 'FAILED', failReason: reason } },
     );
+    if (updated.modifiedCount === 0) {
+      logger.debug(
+        {
+          event: 'workgroup-member-state-cas-conflict',
+          sessionId: event.sessionId,
+          memberId: String(memberId),
+          from: 'ACTIVE',
+          to: 'FAILED',
+        },
+        'workgroup member status sync skipped: state or session scope changed',
+      );
+    }
   });
 }
 
