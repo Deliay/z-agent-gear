@@ -75,7 +75,7 @@ pnpm --dir tests/api test -- review-draft-persistence
 | `API_URL` | 是 | agent-api GraphQL |
 | `CONTROLLER_API_URL` | 是 | controller-api 基础地址（不带 `/graphql`），fake controller WebSocket 连接 |
 | `INTERNAL_API_TOKEN` | 是 | `createFrontUser` 开户；缺失即显式失败，不跳过 |
-| `MONGODB_URI` | 是（`API-RVDP9` 造量、`API-RVDP13` 造取消态） | 直接 seed `sessionreviews`；Aspire 自签 TLS 需 `tlsAllowInvalidCertificates=true` |
+| `MONGODB_URI` | 是（`API-RVDP7` 取消态直插、`API-RVDP9` 造量、`API-RVDP13` 取消态） | 直接 seed `sessionreviews`；Aspire 自签 TLS 需 `tlsAllowInvalidCertificates=true` |
 | `REDIS_URL` | 否 | 本 spec 不直接断言 Redis |
 
 ### 2.3 helpers（置于 `review-draft-persistence-support.ts`）
@@ -90,6 +90,9 @@ pnpm --dir tests/api test -- review-draft-persistence
 | `triggerReview(socket, sessionId, files, summary)` | 发起 MCP `review` 调用但不等结果（同步长等待），用于制造 PENDING |
 | `waitForPendingReview(token, sessionId, file, deadlineMs = 15_000)` | 轮询 `statuses:[PENDING]` 直到出现指定文件（400ms 步进），超时抛错 |
 | `submitReview(token, id, input)` | `submitSessionReview` 包装，返回 `{ data, errors }` |
+| `respondFileReads(socket, files)` | fake controller 挂载 `fs:read-file` 监听并按路径回 `fs:read-file:result`：本路径下发字段为 `{ requestId, path }`（`maxBytes` 在本链路恒为 undefined，兼容处理即可），回执 `{ requestId, success:true, content, truncated:false, sizeBytes }`；未命中路径回 `{ success:false, error:'not found' }`（对齐 `tests/e2e/src/helpers.ts` 的 `respondFileReads`）。**`API-RVDP12` 必须挂该应答器** |
+| `closeSession(token, sessionId)` | `closeSession` mutation，用于构造已结束（只读）会话 |
+| `internalApi(path, method, body)` | 复用 `tests/api/src/support/control-plane.ts` 的内部接口，用于 `API-RVDP10b` 建团队租户与加成员 |
 | `openUserStream(apiBase, token)` | 复用 `../support/user-stream.js`，用于 SSE 断言 |
 
 **测试数据命名**：所有 username 前缀短且唯一（`rvdpu-<ts>` / `rvdpo-<ts>`），文件路径带 `rvdp-` 前缀，避免与既有套件冲突。
@@ -103,9 +106,11 @@ pnpm --dir tests/api test -- review-draft-persistence
 | 工作区 `path=/tmp/rvdp-ws-<ts>` | `createWorkspace(controllerId, path)` | 套件级 |
 | 会话 `S1`（用户 A） | `createSession({controllerId, workspaceId, acpServerType:'opencode', mcpServerIds:[]})` + fake `acp:start` 回执 | 套件级，仅供 `API-RVDP1~5` / `API-RVDP10~12` / `API-RVDP14` |
 | 精确计数会话 `S6` / `S7`（用户 A） | 用例内新建（同工作区），分别供 `API-RVDP6` / `API-RVDP7` 独占 | 用例级；**不复用 S1**，避免前序用例残留破坏精确计数 |
+| 造量会话 `S9`（用户 A） | `API-RVDP9` 独占；55 条终态 `createdAt` 取 `now - 1s/2s/...`，25 条混合（13 PENDING / 12 REJECTED）`createdAt` 取 `now + 1s/2s/...`（**必须晚于全部终态**，以适配 service 的 `limit * 2 = 40` 候选窗口） | 用例级 |
+| 只读会话 `S12`（用户 A） | 用例内新建 → `closeSession(S12)`（`status:'ended'`）→ 在 fake controller 在线且已挂 `respondFileReads` 前提下调用 `sessionFileContent` | `API-RVDP12` 专用 |
 | PENDING 评审 | `triggerReview` 后 `waitForPendingReview` | 用例级，按需创建 |
 | 终态评审 | 对 PENDING 调 `submitReview`（approve/reject/comment） | 用例级 |
-| 取消态评审 | `seedSessionWithReviews` 直插 `status:'CANCELLED', cancelReason:'session_closed', resolvedAt`；或 `closeSession` 触发批量取消（同 `T-API-SR6/SR8` 口径） | `API-RVDP7` / `API-RVDP13` |
+| 取消态评审 | `seedSessionWithReviews` 直插 `status:'CANCELLED', cancelReason:'session_closed', resolvedAt`（**不使用 `closeSession` 批量取消**：`cancelBySession` 为不等待的异步调用，结果时序不确定） | `API-RVDP7` / `API-RVDP13` |
 | 批量评审（55 条终态 + 25 条混合） | `seedSessionWithReviews` 直插（含 `userId/tenantId/sessionId/controllerId`、`files:[{path,absPath}]`、`createdAt/resolvedAt`） | `API-RVDP9` 专用 |
 
 约束：
@@ -175,7 +180,7 @@ pnpm --dir tests/api test -- review-draft-persistence
 
 **API-RVDP7 历史分区：四终态 + `sessionId` 与 `resolvedAt` 倒序**
 
-- 准备：**独立会话 `S7`** 各造 `APPROVED` / `REJECTED` / `COMMENTED` / `CANCELLED` 各 1 条（`CANCELLED` 经 `seedSessionWithReviews` 直插或 `closeSession` 批量取消），构造错开的 `resolvedAt`。
+- 准备：**独立会话 `S7`** 各造 `APPROVED` / `REJECTED` / `COMMENTED` / `CANCELLED` 各 1 条（`CANCELLED` 经 `seedSessionWithReviews` 直插，**不用 `closeSession`**），构造错开的 `resolvedAt`。
 - 断言：
   - `sessionReviews(statuses:[APPROVED,REJECTED,COMMENTED,CANCELLED], sessionId:S7)` 返回 4 条，状态集合完全命中，`PENDING` 不出现。
   - 顺序按 `resolvedAt` 倒序（逐条比较）。
@@ -189,7 +194,7 @@ pnpm --dir tests/api test -- review-draft-persistence
 
 **API-RVDP9 上限口径：`statuses` 50 / 无过滤 20，且 PENDING 在前**
 
-- 准备：seed 55 条终态 + 25 条混合（13 PENDING / 12 REJECTED），`createdAt` 与 `resolvedAt` 有序错开。
+- 准备：**独立会话 `S9`**，seed 55 条终态（`createdAt = now - 1s, -2s, …`）+ 25 条混合（13 PENDING / 12 REJECTED，`createdAt = now + 1s, +2s, …`，**必须晚于全部终态**）。`createdAt` 必须有序错开且混合数据晚于终态，否则 service 的 `limit * 2 = 40` 候选窗口会把 PENDING 挤掉。
 - 断言：
   - `statuses:[四个终态]` → 恰好 50 条。
   - 无 `status/statuses` → 恰好 20 条，前段全部 `PENDING`，`PENDING` 段内 `createdAt` 倒序。
@@ -200,11 +205,21 @@ pnpm --dir tests/api test -- review-draft-persistence
 
 **API-RVDP10 跨用户隔离**
 
+**10a 独立个人租户**
+
 - 断言（用户 B）：
   - `sessionReviews(sessionId:S1)` → `[]`（不因知道 sessionId 而可见）。
   - `sessionReview(id)` → `null`。
   - `submitSessionReview(id, …)` → `errors[0].message === 'Review not found or already resolved'`，且用户 A 再查该评审状态未变。
-- 意义：「草稿只在评审可读时加载」「不扩大跨用户可见性」的服务端前提。
+
+**10b 同团队租户 + `x-workspace-id`（对齐 `T-API-SR16`）**
+
+- 准备：`internalApi('POST /internal/tenants')` 建团队租户 → 把用户 A、B 的 username 加入为成员 → 直插一条 `tenantId=团队租户`、`userId=A` 的 PENDING 评审（`sessionId` 用 S1）。
+- 断言：
+  - 正控制：用户 A 携带团队 global workspace 头可读到该评审（证明租户上下文生效）。
+  - 用户 B 携带同头：列表不含该 id、详情 `null`、提交返回 `Review not found or already resolved`。
+  - 用户 A 随后提交成功（未误伤归属人）。
+- 意义：`SessionReview` 按 `userId` 主键 + `tenantId` 辅助隔离，同租户其他成员不可读不可提交（提案 §3.6）。
 
 **API-RVDP11 未认证**
 
@@ -213,12 +228,14 @@ pnpm --dir tests/api test -- review-draft-persistence
 
 **API-RVDP12 文件内容读取：会话归属与只读会话**
 
-- 准备：会话 `S1` 的 `worktreePath ?? cwd` 下写入 `rvdp-file.ts`（内容 `line1\nline2\n`）。
+- 准备：
+  - fake controller 已注册且在线，`respondFileReads(socket, { '/tmp/rvdp-ws-<ts>/rvdp-file.ts': 'line1\nline2\n' })`（键为绝对路径；relay 下发的是 `path.resolve(worktreePath ?? cwd, 相对路径)`）。
+  - 用例内新建只读会话 `S12`（同工作区）→ `closeSession(S12)`。
 - 断言：
-  - 用户 A：`sessionFileContent(S1, 'rvdp-file.ts')` 返回 `path` / `content` / `truncated=false` / `sizeBytes > 0`。
-  - 用户 B：返回 `errors[0].message === 'Session not found'`。
-  - 已结束只读会话（如可持续构造）：仍允许读取（不因只读拒绝）。
-- 意义：终态回看的文件内容与定位依赖；错误分流文案。
+  - 用户 A：`sessionFileContent(S12, 'rvdp-file.ts')` 返回 `path === 'rvdp-file.ts'`、`content === 'line1\nline2\n'`（12 字节）、`truncated === false`、`sizeBytes === 12`；已结束（只读）会话仍允许读取。
+  - 用户 B：`sessionFileContent(S12, 'rvdp-file.ts')` → `errors[0].message === 'Session not found'`（归属校验先于 relay）。
+  - 越界路径 `../../etc/passwd`：`extensions.code === 'BAD_USER_INPUT'`（路径守卫）。
+- 意义：终态回看的文件内容与定位依赖；确保 fake controller 显式应答，避免 15s 超时被误判为失败。
 
 ### 4.5 终态只读快照与实时载荷（API-RVDP13~15）
 
@@ -237,15 +254,16 @@ pnpm --dir tests/api test -- review-draft-persistence
   - `session_review_requested` 事件 `data.review` 至少包含 `{ id, status:'PENDING', files, sessionId }`（入口计数与打开评审需要 `id`；`sessionId` 用于会话内归属判定）。
   - `session_review_updated` 事件 `data.review.id` 与提交的评审一致，`status` 为终态。
   - 用户 B 的流不收到该评审事件。
-- 说明：载荷字段以现网实现为准；若 `sessionId` 缺失，本用例失败并触发实现计划 §8.1 追加 F 条目（入口按会话过滤需要它）。
+- 说明：`mapReview`（`session-review-service.ts:55-68`）固定输出 `id` / `sessionId` / `files` / `status` / `fileReviews` / `comment` / `cancelReason` / `createdAt` / `resolvedAt`，SSE 载荷即其原样投影，因此 `sessionId` 必须存在且与会话一致；本断言为确定性要求，不接受字段缺失。
 
 **API-RVDP15 零契约变更回归**
 
+- 准备：测试内用 `readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf8')` 读取并做**正则/轻量解析**（不引入 GraphQL parser 依赖）。
 - 断言：
-  - `contracts/agent-session.graphql` 中 `SessionReview` 字段集合 = {`id`,`sessionId`,`files`,`sessionTitle`,`status`,`fileReviews`,`comment`,`cancelReason`,`createdAt`,`resolvedAt`}，本需求未新增字段。
-  - `sessionReviews` 参数集合 = {`status`,`statuses`,`sessionId`}，未新增参数。
-  - `SubmitSessionReviewInput` 字段集合 = {`fileReviews`,`comment`,`status`}。
-  - `pnpm --dir apps/agent-web run graphql:check` 通过（前端 operation 与契约一致，无手写类型漂移）。
+  - `type SessionReview { ... }` 的字段集合 = {`id`,`sessionId`,`files`,`sessionTitle`,`status`,`fileReviews`,`comment`,`cancelReason`,`createdAt`,`resolvedAt`}，本需求未新增字段。
+  - `type Query` 中 `sessionReviews(` 的参数集合 = {`status`,`statuses`,`sessionId`}，未新增参数。
+  - `input SubmitSessionReviewInput` 字段集合 = {`fileReviews`,`comment`,`status`}。
+- 说明：`graphql:check` 属 L1 门禁（`apps/agent-web` 构建期），**不在本 API 套件内 `exec` 前端 CLI**，避免运行期与前端工具链耦合。
 - 意义：守住「零契约变更」结论，避免后续误加字段破坏兼容。
 
 ## 5. 失败判定与执行纪律
@@ -258,6 +276,7 @@ pnpm --dir tests/api test -- review-draft-persistence
 - 跨用户用例出现任何越权可见（列表非空、详情非 `null`、提交成功）。
 - 归属性字段（`userId`/`tenantId`/`sessionId`）与夹具不一致导致列表命中他人数据。
 - 时间预算内未达到期望状态（如 PENDING 未在 15s 内出现）——视为**失败**，不允许 `skip` 或 `soft` 通过。
+- 文件读取用例出现 `Controller offline or file read timeout`——视为**失败**（说明 fake controller 未挂 `respondFileReads` 或路径键不匹配绝对路径），不接受「环境问题」解释。
 - 出现 `5xx`、连接重置、SSE 连接未建立即超时。
 
 ### 5.2 套件级失败判定
