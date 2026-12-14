@@ -323,6 +323,32 @@ describe('CodePreview · 共享弹层与列表（T-CODE1~4）', () => {
     fireEvent.click(screen.getByTestId('annotation-confirm'));
   }
 
+  it('T-CODE 弹层取消/确认追加/关闭批注模式后焦点回落预览容器', async () => {
+    render(<CodePreview filePath="a.ts" content={'line1\nline2\n'} onConfirm={vi.fn()} />);
+    const root = screen.getByTestId('code-preview');
+    expect(root.getAttribute('tabindex')).toBe('-1');
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await waitFor(() => expect(createdEditors.length).toBe(1));
+    const handler = createdEditors[0].onMouseDown.mock.calls[0][0];
+
+    handler({ target: { position: { lineNumber: 1 } }, event: { shiftKey: false } });
+    await screen.findByTestId('annotation-popup');
+    fireEvent.click(screen.getByTestId('annotation-cancel'));
+    expect(document.activeElement).toBe(root);
+
+    handler({ target: { position: { lineNumber: 1 } }, event: { shiftKey: false } });
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: '确认焦点' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+    expect(document.activeElement).toBe(root);
+
+    handler({ target: { position: { lineNumber: 2 } }, event: { shiftKey: false } });
+    await screen.findByTestId('annotation-popup');
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    expect(screen.queryByTestId('annotation-popup')).toBeNull();
+    expect(document.activeElement).toBe(root);
+  });
+
   it('T-CODE1 弹层锚定：使用 Monaco 行位置矩形 + 宿主偏移并做视口定位', async () => {
     render(<CodePreview filePath="src/a.ts" content={'line1\nline2\n'} onConfirm={vi.fn()} />);
     fireEvent.click(screen.getByTestId('code-annotate-toggle'));

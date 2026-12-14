@@ -158,6 +158,7 @@ export function CodePreview({
   onLocateResult,
 }: CodePreviewProps) {
   const controlled = mode === 'review';
+  const previewRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | null>(null);
   const monacoRef = useRef<MonacoModule | null>(null);
@@ -189,6 +190,10 @@ export function CodePreview({
     `${filePath}:${content}`,
   );
 
+  const focusPreview = useCallback(() => {
+    previewRef.current?.focus();
+  }, []);
+
   const clearLocateHighlight = useCallback(() => {
     if (locateTimerRef.current !== null) {
       clearTimeout(locateTimerRef.current);
@@ -205,6 +210,17 @@ export function CodePreview({
   }, []);
 
   const isDiff = oldText !== undefined && oldText !== null;
+
+  // 关闭批注模式 / 转终态：收起弹层并归还焦点到预览容器
+  const prevSelectionEnabledRef = useRef(selectionEnabled);
+  useEffect(() => {
+    const was = prevSelectionEnabledRef.current;
+    prevSelectionEnabledRef.current = selectionEnabled;
+    if (selectionEnabled || !was) return;
+    setPopupOpen(false);
+    setRange(null);
+    focusPreview();
+  }, [focusPreview, selectionEnabled]);
 
   // 编辑器（或 diff 编辑器）创建/销毁
   useEffect(() => {
@@ -397,7 +413,8 @@ export function CodePreview({
     else setLocalComments((prev) => [...prev, comment]);
     setRange(null);
     setPopupOpen(false);
-  }, [controlled, effectiveComments.length, filePath, onAddComment, range]);
+    focusPreview();
+  }, [controlled, effectiveComments.length, filePath, focusPreview, onAddComment, range]);
 
   // 双模式共用定位入口（D19）：受控态 activeCommentId effect 与预览态列表点击共用
   const locateComment = useCallback((commentId: string): 'located' | 'not-found' => {
@@ -484,7 +501,12 @@ export function CodePreview({
   }, []);
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="code-preview">
+    <div
+      ref={previewRef}
+      tabIndex={-1}
+      className="flex h-full min-h-0 min-w-0 flex-col focus-visible:outline-none"
+      data-testid="code-preview"
+    >
       {truncated && (
         <div className="border-b border-warning/40 bg-warning/10 px-2 py-1 text-xs" data-testid="code-truncated">
           文件过大，内容已截断展示
@@ -496,7 +518,13 @@ export function CodePreview({
           <button
             type="button"
             className={`rounded-sm px-2 py-1 text-xs ${annotate ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-            onClick={() => { setAnnotate((value) => !value); setRange(null); setPopupOpen(false); }}
+            onClick={() => {
+              const next = !annotate;
+              setAnnotate(next);
+              setRange(null);
+              setPopupOpen(false);
+              if (!next) focusPreview();
+            }}
             data-testid="code-annotate-toggle"
           >
             批注模式
@@ -522,7 +550,7 @@ export function CodePreview({
             anchorRect={popupAnchorRect}
             containerRect={popupContainerRect}
             onConfirm={addComment}
-            onCancel={() => { setPopupOpen(false); setRange(null); }}
+            onCancel={() => { setPopupOpen(false); setRange(null); focusPreview(); }}
           />
         )}
       </div>

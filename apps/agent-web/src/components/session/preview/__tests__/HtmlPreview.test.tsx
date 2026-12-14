@@ -391,14 +391,17 @@ describe('HtmlPreview · 协议 v1 预览链路（T-HTML1~6 / T-HTP1~8）', () =
     vi.useFakeTimers();
     const { handlers } = setupMessageCapture();
     render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
-    const { frame, fakeWindow, token } = attachFrame();
+    const { frame, fakeWindow, token, postMessage } = attachFrame();
 
     fireEvent.load(frame);
+    // 纯只读预览 load 不发送 ping，也不启动超时
+    expect(postMessage.mock.calls.map((call) => (call[0] as { type: string }).type)).not.toContain('zag:ping');
     act(() => { vi.advanceTimersByTime(1600); });
     expect(screen.queryByTestId('html-not-ready')).toBeNull();
 
     fireEvent.click(screen.getByTestId('html-annotate-toggle'));
-    // 点击开启批注后启动计时；若已 load 则保持
+    // 用户尝试进入批注模式：直接绕过队列发出 zag:ping（不是只入队）
+    expect(postMessage.mock.calls.map((call) => (call[0] as { type: string }).type)).toContain('zag:ping');
     act(() => { vi.advanceTimersByTime(1600); });
     expect(screen.getByTestId('html-not-ready').textContent).toContain('预览未就绪');
     expect((screen.getByTestId('html-annotate-toggle') as HTMLButtonElement).disabled).toBe(true);
@@ -406,6 +409,102 @@ describe('HtmlPreview · 协议 v1 预览链路（T-HTML1~6 / T-HTP1~8）', () =
     ready(handlers, fakeWindow, token);
     expect(screen.queryByTestId('html-not-ready')).toBeNull();
     expect((screen.getByTestId('html-annotate-toggle') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('T-HTP8b load/toggle 立即直发 zag:ping；ready 回执清除超时并先 setMode 再冲刷队列', () => {
+    vi.useFakeTimers();
+    const { handlers } = setupMessageCapture();
+    render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    const { frame, fakeWindow, token, postMessage } = attachFrame();
+
+    fireEvent.load(frame);
+    expect(postMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    expect(postMessage.mock.calls.map((call) => (call[0] as { type: string }).type)).toContain('zag:ping');
+
+    ready(handlers, fakeWindow, token);
+    const envelopes = postMessage.mock.calls.map((call) => call[0] as {
+      type: string;
+      payload?: { annotate?: boolean };
+    });
+    const pingIndex = envelopes.findIndex((env) => env.type === 'zag:ping');
+    const setModeIndex = envelopes.findIndex((env) => env.type === 'zag:setMode' && env.payload?.annotate === true);
+    expect(pingIndex).toBeGreaterThanOrEqual(0);
+    expect(setModeIndex).toBeGreaterThan(pingIndex);
+    expect(envelopes.some((env) => env.type === 'zag:syncHighlights')).toBe(true);
+
+    act(() => { vi.advanceTimersByTime(1600); });
+    expect(screen.queryByTestId('html-not-ready')).toBeNull();
+    expect(screen.getByTestId('html-confirm')).toBeTruthy();
+  });
+
+  it('T-HTP8c 评审态首帧 load 即直发 zag:ping；ready 回执后清除超时', () => {
+    vi.useFakeTimers();
+    const { handlers } = setupMessageCapture();
+    render(<HtmlPreview html={html} mode="review" editable={false} comments={[]} />);
+    const { frame, fakeWindow, token, postMessage } = attachFrame();
+
+    fireEvent.load(frame);
+    expect(postMessage.mock.calls.map((call) => (call[0] as { type: string }).type)).toContain('zag:ping');
+
+    ready(handlers, fakeWindow, token);
+    const envelopes = postMessage.mock.calls.map((call) => call[0] as {
+      type: string;
+      payload?: { locate?: boolean };
+    });
+    expect(envelopes.some((env) => env.type === 'zag:setMode' && env.payload?.locate === true)).toBe(true);
+
+    act(() => { vi.advanceTimersByTime(1600); });
+    expect(screen.queryByTestId('html-not-ready')).toBeNull();
+  });
+
+  it('T-HTP 弹层打开期间取消末次选中 → 弹层立即收起无残留', async () => {
+    const { handlers } = setupMessageCapture();
+    render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const { fakeWindow, token } = attachFrame();
+    ready(handlers, fakeWindow, token);
+    const payload = {
+      selector: '#go', innerHtml: 'Go', truncated: false, selected: true, rect: { x: 0, y: 0, width: 10, height: 10 },
+    };
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', payload);
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', { ...payload, selected: false });
+    expect(screen.queryByTestId('annotation-popup')).toBeNull();
+    expect(screen.queryByTestId('html-annotate-selected')).toBeNull();
+  });
+
+  it('T-HTP 弹层取消/确认追加/关闭批注模式后焦点回到预览容器', async () => {
+    const { handlers } = setupMessageCapture();
+    render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    const root = screen.getByTestId('html-preview');
+    expect(root.getAttribute('tabindex')).toBe('-1');
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const { fakeWindow, token } = attachFrame();
+    ready(handlers, fakeWindow, token);
+    const payload = {
+      selector: '#go', innerHtml: 'Go', truncated: false, selected: true, rect: { x: 0, y: 0, width: 10, height: 10 },
+    };
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', payload);
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    fireEvent.click(screen.getByTestId('annotation-cancel'));
+    expect(document.activeElement).toBe(root);
+
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: '焦点归还' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+    expect(document.activeElement).toBe(root);
+
+    // 关闭批注模式（弹层打开时）焦点回到预览容器
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', payload);
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    expect(document.activeElement).toBe(root);
+    expect(screen.queryByTestId('annotation-popup')).toBeNull();
   });
 
   it('T-HTP7/T-HTP9 预览批注模式列表定位：发 zag:locate 带 requestId，回执 located 成功', async () => {
@@ -602,6 +701,7 @@ describe('HtmlPreview · 评审受控模式与只读定位（T-RVDP25 回归）'
     view.rerender(<HtmlPreview html={html} mode="review" editable={false} comments={[]} onAddComment={onAddComment} />);
     expect(screen.queryByTestId('annotation-popup')).toBeNull();
     expect(screen.queryByTestId('html-annotate-selected')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('html-preview'));
     const commands = postMessage.mock.calls.map((call) => (call[0] as { type: string }).type);
     expect(commands).toContain('zag:clearSelection');
     sendEnvelope(handlers, fakeWindow, token, 'zag:select', selectPayload);

@@ -191,6 +191,26 @@ export function HtmlPreview({
     resetLocateFeedback();
   }, [clearPendingLocates, clearReadyTimer, resetLocateFeedback, token]);
 
+  const focusContainer = useCallback(() => {
+    containerRef.current?.focus();
+  }, []);
+
+  const sendDirectCommand = useCallback((
+    type: ZagPreviewEnvelope['type'],
+    payload?: unknown,
+    requestId?: string,
+  ): boolean => {
+    const envelope = buildEnvelope(refs.current.token, type, payload, requestId);
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return false;
+    try {
+      win.postMessage(envelope, '*');
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const postCommand = useCallback((type: ZagPreviewEnvelope['type'], payload?: unknown, requestId?: string) => {
     const envelope = buildEnvelope(refs.current.token, type, payload, requestId);
     const win = iframeRef.current?.contentWindow;
@@ -218,7 +238,10 @@ export function HtmlPreview({
         selectionRef.current = [];
         setSelection([]);
         setPopupOpen(false);
+        setPopupAnchor(null);
+        setPopupContainerRect(null);
         recentRectRef.current = null;
+        containerRef.current?.focus();
       }
     }, READY_TIMEOUT_MS);
   }, []);
@@ -250,9 +273,10 @@ export function HtmlPreview({
     setPopupAnchor(null);
     setPopupContainerRect(null);
     recentRectRef.current = null;
+    focusContainer();
     postCommand('zag:clearSelection', {});
     postCommand('zag:syncHighlights', { selected: [], annotated: annotatedRef.current });
-  }, [postCommand, selectEnabled]);
+  }, [focusContainer, postCommand, selectEnabled]);
 
   // 滚动后过期矩形自动弃用
   useEffect(() => {
@@ -391,6 +415,9 @@ export function HtmlPreview({
         setSelection(next);
         if (next.length === 0) {
           recentRectRef.current = null;
+          setPopupOpen(false);
+          setPopupAnchor(null);
+          setPopupContainerRect(null);
         } else if (!exists) {
           if (payload.rect) {
             recentRectRef.current = { selector: entry.selector, rect: payload.rect };
@@ -455,7 +482,7 @@ export function HtmlPreview({
     iframeLoadedRef.current = true;
     if (refs.current.selectEnabled || refs.current.locateEnabled) {
       startReadyTimer();
-      postCommand('zag:ping', {});
+      if (!childReadyRef.current) sendDirectCommand('zag:ping', {});
     }
   };
 
@@ -466,9 +493,10 @@ export function HtmlPreview({
     setPopupOpen(false);
     setPopupAnchor(null);
     setPopupContainerRect(null);
+    if (!next) focusContainer();
     if (next && !childReadyRef.current) {
       startReadyTimer();
-      if (iframeLoadedRef.current) postCommand('zag:ping', {});
+      if (iframeLoadedRef.current) sendDirectCommand('zag:ping', {});
     }
   };
 
@@ -535,7 +563,14 @@ export function HtmlPreview({
 
   const addComment = (body: string): void => {
     const current = selectionRef.current;
-    if (!refs.current.effectiveSelectEnabled || body.trim() === '' || current.length === 0) return;
+    if (!refs.current.effectiveSelectEnabled || body.trim() === '') return;
+    if (current.length === 0) {
+      setPopupOpen(false);
+      setPopupAnchor(null);
+      setPopupContainerRect(null);
+      focusContainer();
+      return;
+    }
     const now = new Date().toISOString();
     const created: ReviewComment[] = current.map((entry, index) => ({
       id: `html-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${index}`,
@@ -554,6 +589,7 @@ export function HtmlPreview({
     setPopupAnchor(null);
     setPopupContainerRect(null);
     recentRectRef.current = null;
+    focusContainer();
     const annotated = annotatedSelectorsOf([...commentsRef.current, ...created]);
     postCommand('zag:clearSelection', {});
     postCommand('zag:syncHighlights', { selected: [], annotated });
@@ -609,7 +645,12 @@ export function HtmlPreview({
   );
 
   return (
-    <div ref={containerRef} className="flex h-full min-h-0 min-w-0 flex-col" data-testid="html-preview">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="flex h-full min-h-0 min-w-0 flex-col focus-visible:outline-none"
+      data-testid="html-preview"
+    >
       {truncated && (
         <div className="border-b border-warning/40 bg-warning/10 px-2 py-1 text-xs" data-testid="html-truncated">
           文件过大，内容已截断展示
@@ -692,7 +733,7 @@ export function HtmlPreview({
           anchorRect={popupAnchor}
           containerRect={popupContainerRect}
           onConfirm={addComment}
-          onCancel={() => setPopupOpen(false)}
+          onCancel={() => { setPopupOpen(false); focusContainer(); }}
         />
       )}
       {!controlled && annotate && (
