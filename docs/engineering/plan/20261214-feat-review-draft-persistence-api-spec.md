@@ -62,9 +62,10 @@ API_URL=http://localhost:10001/graphql \
 CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<internal-api-token> \
 MONGODB_URI=<aspire 连接串，需 tlsAllowInvalidCertificates=true> \
-pnpm --dir tests/api test -- review-draft-persistence
+pnpm --dir tests/api test review-draft-persistence
 ```
 
+- **过滤命令不要带 `--`**：`pnpm --dir tests/api test review-draft-persistence` 直接跟过滤串；写成 `test -- review-draft-persistence` 时 pnpm 12 会把 `--` 透传给 vitest，导致按全量套件执行（实现期已踩坑并修正）。
 - **串行执行**：`tests/api` 已 `fileParallelism: false`；禁止与本 spec 之外的 API 套件或 `tests/e2e` 并行（共用 Mongo/Redis/服务进程）。
 - **服务就绪判据**：`aspire wait` 成功且 `GET ${CONTROLLER_API_URL}/health`（或既有健康探测）返回 ok。
 
