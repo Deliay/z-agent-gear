@@ -1677,6 +1677,7 @@ export type Mutation = {
   bindExternalLoginWithPassword: AuthPayload;
   bindRemoteMcpServer: BindRemoteMcpServerResult;
   cancelGeneration: Scalars['Boolean']['output'];
+  cancelSessionReview: SessionReview;
   cancelSessionTerminal: CancelSessionTerminalPayload;
   changeTenantMemberRole: WorkspaceMember;
   cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
@@ -1920,6 +1921,11 @@ export type MutationBindRemoteMcpServerArgs = {
 
 export type MutationCancelGenerationArgs = {
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationCancelSessionReviewArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -3932,6 +3938,7 @@ export type SessionReview = {
   sessionId: Scalars['ID']['output'];
   sessionTitle?: Maybe<Scalars['String']['output']>;
   status: SessionReviewStatus;
+  summary?: Maybe<Scalars['String']['output']>;
 };
 
 export type SessionReviewAction =
