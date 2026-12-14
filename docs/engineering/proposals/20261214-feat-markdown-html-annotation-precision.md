@@ -7,7 +7,7 @@ type: Permanent
 
 **功能名称**: Markdown / HTML 批注组件精度、状态同步与通用批注列表体验优化（Issue #767）
 **关联 PRD**: [[../../product/draft/20261214-markdown-html-annotation-precision.md]]
-**技术提案版本**: v1.0
+**技术提案版本**: v1.1
 **创建日期**: 2026-12-14
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261214-markdown-html-annotation-precision`

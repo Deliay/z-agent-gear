@@ -6,7 +6,7 @@ type: Permanent
 # Markdown / HTML 批注精度与通用批注体验优化
 
 **功能名称**: Markdown / HTML 批注组件精度、状态同步与通用批注列表体验优化
-**PRD 版本**: v1.0
+**PRD 版本**: v1.1
 **创建日期**: 2026-12-14
 **作者**: ZeroAsh Agent
 **关联 Issue**: [Deliay/z-agent-gear#767](https://github.com/Deliay/z-agent-gear/issues/767)（父 Issue [#756](https://github.com/Deliay/z-agent-gear/issues/756)）
