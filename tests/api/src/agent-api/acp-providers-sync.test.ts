@@ -150,8 +150,9 @@ describe('ACP providers/* 注入与动态同步（API-PRV）', () => {
       async () => {
         const body = await readSession(sessionId);
         const features = body.data?.session?.features ?? [];
-        // 能力快照固定 25 项（#681 subagents.native / #682 terminal.stream 后由 23 增至 25）。
-        expect(features.length).toBe(25);
+        // 能力快照项数跟随能力清单唯一事实源（本文件已 import FEATURE_IDS），避免清单扩充后
+        // 手写数字漂移（#720 prompt.midRunInject 后由 25 增至 26）。
+        expect(features.length).toBe(FEATURE_IDS.length);
         expect(features.find((feature) => feature.id === 'providers.manage')?.status).toBe(
           'supported',
         );

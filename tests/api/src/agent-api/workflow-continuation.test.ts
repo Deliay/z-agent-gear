@@ -744,6 +744,9 @@ describe.skipIf(!HAS_MONGO)('Workflow Instance Continuation API (T-WFC1~6)', () 
   }, 120_000);
 
   it('T-WFC5 restartNode 于不可用实例拒绝；接续后同调用成功', async () => {
+    // 夹具隔离：T-WFC4 已把 controllerA 置为 offline；本用例前半段需要 AI 节点真实启动为 RUNNING，
+    // 否则 completeHumanNode 会被「不可用实例」门拒绝，后续接续也不会收敛 FAILED。
+    await setControllerStatus(controllerA.controllerId, 'online');
     const instance = await createInstance(token, controllerA.controllerId, workspaceA, { startAi: true });
     const aiNode = instance.nodes.find((node) => node.type === 'AI')!;
     await takeControllerOffline(controllerA);
