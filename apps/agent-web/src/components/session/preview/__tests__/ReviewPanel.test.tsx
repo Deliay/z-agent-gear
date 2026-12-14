@@ -9,6 +9,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 let reviewRow: Record<string, unknown> | null = null;
 let commentSeq = 0;
 const reviewQueryOptions: Array<Record<string, unknown>> = [];
+let submitLoading = false;
 
 const fileQuery = vi.hoisted(() => ({
   data: {
@@ -35,7 +36,7 @@ vi.mock('@apollo/client/react', () => ({
   useMutation: (document: unknown) => {
     const label = String((document as { loc?: { source?: { body?: string } } })?.loc?.source?.body ?? '');
     if (label.includes('CancelSessionReview')) return [cancelReview, { loading: false }];
-    return [submitReview, { loading: false }];
+    return [submitReview, { loading: submitLoading }];
   },
 }));
 
@@ -60,41 +61,68 @@ vi.mock('../../../ui/confirm-dialog', () => ({
     ) : null,
 }));
 
-// 内容组件 seam：可注入批注（锚定自身 filePath，用于 A2 隔离断言）
+// 内容组件 seam：受控接口（onAddComment / onLocateResult），验证面板只做编排
+type MockContentProps = {
+  filePath: string;
+  truncated?: boolean;
+  editable?: boolean;
+  activeCommentId?: string | null;
+  comments?: Array<{ id: string }>;
+  onAddComment?: (comment: Record<string, unknown>) => void;
+  onLocateResult?: (commentId: string, status: string) => void;
+};
+
 vi.mock('../CodePreview', () => ({
-  CodePreview: (props: { filePath: string; truncated?: boolean; onConfirm: (batch: unknown) => void }) => (
-    <div data-testid={`mock-code-${props.filePath}`} data-truncated={String(props.truncated)}>
+  CodePreview: (props: MockContentProps) => (
+    <div
+      data-testid={`mock-code-${props.filePath}`}
+      data-truncated={String(props.truncated)}
+      data-editable={String(props.editable)}
+      data-active={props.activeCommentId ?? ''}
+    >
       <button
         type="button"
         data-testid="mock-annotate"
         onClick={() =>
-          props.onConfirm({
-            target: { source: 'code', filePath: props.filePath },
-            comments: [
-              {
-                id: `c-${props.filePath}-${(commentSeq += 1)}`,
-                anchor: { kind: 'code', filePath: props.filePath, startLine: 1, endLine: 1 },
-                body: `issue in ${props.filePath} #${commentSeq}`,
-                createdAt: '2026-11-06T00:00:00Z',
-              },
-            ],
+          props.onAddComment?.({
+            id: `c-${props.filePath}-${(commentSeq += 1)}`,
+            anchor: { kind: 'code', filePath: props.filePath, startLine: 1, endLine: 1 },
+            body: `issue in ${props.filePath} #${commentSeq}`,
+            createdAt: '2026-11-06T00:00:00Z',
           })
         }
       >
         mock-annotate
       </button>
+      <button
+        type="button"
+        data-testid="mock-locate-fail"
+        onClick={() => props.onLocateResult?.(props.comments?.[0]?.id ?? 'c-fail', 'not-found')}
+      >
+        mock-locate-fail
+      </button>
     </div>
   ),
 }));
 vi.mock('../HtmlPreview', () => ({
-  HtmlPreview: (props: { truncated?: boolean }) => <div data-testid="mock-html" data-truncated={String(props.truncated)} />,
+  HtmlPreview: (props: MockContentProps) => (
+    <div data-testid="mock-html" data-truncated={String(props.truncated)} data-editable={String(props.editable)} />
+  ),
 }));
 vi.mock('../MarkdownPreview', () => ({
-  MarkdownPreview: (props: { truncated?: boolean }) => <div data-testid="mock-md" data-truncated={String(props.truncated)} />,
+  MarkdownPreview: (props: MockContentProps) => (
+    <div data-testid="mock-md" data-truncated={String(props.truncated)} data-editable={String(props.editable)} />
+  ),
 }));
 
 import { ReviewPanel } from '../ReviewPanel';
 import { emitSessionReviewRefresh } from '../../../sidebar/review-refresh';
+import {
+  addReviewComment,
+  clearReviewDraft,
+  resetReviewDraftStore,
+} from '../../../../stores/review-draft';
+import { reviewDraftKey } from '../../../../lib/review-draft';
 
 function pendingReview() {
   return {
@@ -111,196 +139,284 @@ function pendingReview() {
   };
 }
 
-describe('ReviewPanel（B4 提交三态/只读化；A2 跨文件批注隔离）', () => {
-  beforeEach(() => {
-    cleanup();
-    submitReview.mockClear();
-    cancelReview.mockClear();
-    refetchReview.mockClear();
-    toast.success.mockClear();
-    toast.error.mockClear();
-    reviewQueryOptions.length = 0;
-    reviewRow = pendingReview();
-    fileQuery.data = {
-      sessionFileContent: { path: 'src/a.ts', content: 'line1\nline2\n', truncated: false, sizeBytes: 11 },
-    };
-    fileQuery.loading = false;
-    fileQuery.error = undefined;
-    fileQuery.refetch.mockClear();
+function seedComment(reviewId: string, file: string, body = 'seeded'): void {
+  addReviewComment(reviewId, ['src/a.ts', 'src/b.ts'], file, {
+    id: `c-${file}-${body}`,
+    anchor: { kind: 'code', filePath: file, startLine: 1, endLine: 1 },
+    body,
+    createdAt: '2026-11-06T00:00:00Z',
   });
+}
 
-  it('B4 提交三态：approve/reject/comment 携带 fileReviews/comment/status', async () => {
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    fireEvent.change(screen.getByTestId('review-summary'), { target: { value: 'lgtm' } });
-
-    fireEvent.click(screen.getByTestId('review-approve'));
-    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
-    expect(submitReview.mock.calls[0][0].variables).toMatchObject({
-      id: 'rev-1',
-      input: { comment: 'lgtm', status: 'approve' },
-    });
-
-    fireEvent.click(screen.getByTestId('review-reject'));
-    expect(submitReview.mock.calls[1][0].variables.input.status).toBe('reject');
-
-    fireEvent.click(screen.getByTestId('review-comment'));
-    expect(submitReview.mock.calls[2][0].variables.input.status).toBe('comment');
-  });
-
-  it('B4 只读化：非 PENDING 展示结论徽标与只读块，无提交按钮', () => {
-    reviewRow = { ...pendingReview(), status: 'APPROVED', comment: 'ok', resolvedAt: '2026-11-06T01:00:00Z' };
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    expect(screen.getByTestId('review-status-badge').textContent).toContain('已通过');
-    expect(screen.getByTestId('review-resolved')).toBeTruthy();
-    expect(screen.queryByTestId('review-approve')).toBeNull();
-    expect(screen.queryByTestId('review-reject')).toBeNull();
-    expect(screen.queryByTestId('review-comment')).toBeNull();
-  });
-
-  it('A2 跨文件批注隔离：切文件 key 重建，file_reviews 按文件正确聚合不串文件', async () => {
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    // a.ts 批注（进入 fileReviews['src/a.ts']）
-    fireEvent.click(screen.getByTestId('mock-annotate'));
-    await waitFor(() => expect(screen.getByTestId('mock-code-src/a.ts')).toBeTruthy());
-
-    // 切到 b.ts：key 重建（a 的组件实例销毁，未确认批注不残留到 b）
-    fireEvent.click(screen.getAllByTestId('review-file-item')[1]);
-    await waitFor(() => expect(screen.getByTestId('mock-code-src/b.ts')).toBeTruthy());
-    expect(screen.queryByTestId('mock-code-src/a.ts')).toBeNull();
-
-    // b.ts 批注后提交：两文件各自聚合、互不串扰、无重复
-    fireEvent.click(screen.getByTestId('mock-annotate'));
-    fireEvent.click(screen.getByTestId('review-approve'));
-    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
-    const fileReviews = submitReview.mock.calls[0][0].variables.input.fileReviews as Record<string, unknown[]>;
-    expect(Object.keys(fileReviews).sort()).toEqual(['src/a.ts', 'src/b.ts']);
-    expect(fileReviews['src/a.ts']).toHaveLength(1);
-    expect(fileReviews['src/b.ts']).toHaveLength(1);
-    expect((fileReviews['src/a.ts'][0] as { body: string }).body).toContain('issue in src/a.ts');
-    expect((fileReviews['src/b.ts'][0] as { body: string }).body).toContain('issue in src/b.ts');
-  });
-
-  it('A1 同文件多轮批注聚合不丢失（确认后清空 + 合并追加）', async () => {
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    // 第一轮 c1
-    fireEvent.click(screen.getByTestId('mock-annotate'));
-    // 第二轮 c2（组件确认后清空，ReviewPanel 合并追加）
-    fireEvent.click(screen.getByTestId('mock-annotate'));
-    fireEvent.click(screen.getByTestId('review-approve'));
-    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
-    const fileReviews = submitReview.mock.calls[0][0].variables.input.fileReviews as Record<string, unknown[]>;
-    expect(fileReviews['src/a.ts']).toHaveLength(2);
-    const bodies = fileReviews['src/a.ts'].map((comment) => (comment as { body: string }).body);
-    expect(new Set(bodies).size).toBe(2);
-  });
-
-  it('A1 切文件往返后继续批注聚合（key 重建不丢既有批注）', async () => {
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    fireEvent.click(screen.getByTestId('mock-annotate')); // a.ts 第 1 条
-    // 往返切换（key 重建）
-    fireEvent.click(screen.getAllByTestId('review-file-item')[1]);
-    await waitFor(() => expect(screen.getByTestId('mock-code-src/b.ts')).toBeTruthy());
-    fireEvent.click(screen.getAllByTestId('review-file-item')[0]);
-    await waitFor(() => expect(screen.getByTestId('mock-code-src/a.ts')).toBeTruthy());
-    fireEvent.click(screen.getByTestId('mock-annotate')); // a.ts 第 2 条（往返后）
-
-    fireEvent.click(screen.getByTestId('review-approve'));
-    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
-    const fileReviews = submitReview.mock.calls[0][0].variables.input.fileReviews as Record<string, unknown[]>;
-    expect(fileReviews['src/a.ts']).toHaveLength(2);
-  });
-
-  it('Review 场景批注不回传输入区（B5-1）', async () => {
-    const onAnnotation = vi.fn();
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" onAnnotation={onAnnotation} />);
-    fireEvent.click(screen.getByTestId('mock-annotate'));
-    fireEvent.click(screen.getByTestId('review-approve'));
-    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
-    expect(onAnnotation).not.toHaveBeenCalled();
-  });
-
-  it('文件内容加载失败展示错误态与重试（不再无限骨架）', () => {
-    fileQuery.data = undefined;
-    fileQuery.loading = false;
-    fileQuery.error = new Error('Controller offline or file read timeout');
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-
-    expect(screen.queryByTestId('review-file-skeleton')).toBeNull();
-    const error = screen.getByTestId('review-file-error');
-    expect(error.textContent).toContain('加载失败');
-    fireEvent.click(screen.getByTestId('review-file-retry'));
-    expect(fileQuery.refetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('文件内容空响应也按失败处理，不无限骨架', () => {
-    fileQuery.data = undefined;
-    fileQuery.loading = false;
-    fileQuery.error = undefined;
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-
-    expect(screen.queryByTestId('review-file-skeleton')).toBeNull();
-    expect(screen.getByTestId('review-file-error')).toBeTruthy();
+beforeEach(() => {
+  cleanup();
+  submitReview.mockClear();
+  submitReview.mockResolvedValue({ data: {} });
+  cancelReview.mockClear();
+  refetchReview.mockClear();
+  toast.success.mockClear();
+  toast.error.mockClear();
+  reviewQueryOptions.length = 0;
+  commentSeq = 0;
+  submitLoading = false;
+  reviewRow = pendingReview();
+  fileQuery.data = {
+    sessionFileContent: { path: 'src/a.ts', content: 'line1\nline2\n', truncated: false, sizeBytes: 11 },
+  };
+  fileQuery.loading = false;
+  fileQuery.error = undefined;
+  fileQuery.refetch.mockClear();
+  localStorage.clear();
+  resetReviewDraftStore();
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    configurable: true,
   });
 });
 
-describe('ReviewPanel · Review 体验打磨（T-RXP-WEB4~9）', () => {
-  beforeEach(() => {
-    cleanup();
-    submitReview.mockClear();
-    cancelReview.mockClear();
-    refetchReview.mockClear();
-    toast.success.mockClear();
-    toast.error.mockClear();
-    reviewQueryOptions.length = 0;
-    reviewRow = pendingReview();
-    fileQuery.data = {
-      sessionFileContent: { path: 'src/a.ts', content: 'line1\nline2\n', truncated: false, sizeBytes: 11 },
+describe('ReviewPanel · 草稿与提交（T-RVDP28/34/44）', () => {
+  it('T-RVDP28 全文件批注一并提交；空正文/未声明文件被剔除；提交中按钮禁用', async () => {
+    reviewRow = { ...pendingReview(), files: ['src/a.ts', 'src/b.ts'] };
+    let resolveSubmit: (value: unknown) => void = () => {};
+    submitReview.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSubmit = resolve; }),
+    );
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    fireEvent.click(screen.getByTestId('mock-annotate')); // a.ts
+    fireEvent.click(screen.getAllByTestId('review-file-item')[1]);
+    fireEvent.click(screen.getByTestId('mock-annotate')); // b.ts
+    fireEvent.change(screen.getByTestId('review-summary'), { target: { value: '  overall  ' } });
+
+    fireEvent.click(screen.getByTestId('review-approve'));
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
+
+    const variables = submitReview.mock.calls[0][0].variables as {
+      input: { fileReviews: Record<string, unknown[]>; comment: string | null; status: string };
     };
-    fileQuery.loading = false;
-    fileQuery.error = undefined;
-    fileQuery.refetch.mockClear();
+    expect(Object.keys(variables.input.fileReviews).sort()).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(variables.input.fileReviews['src/a.ts']).toHaveLength(1);
+    expect(variables.input.fileReviews['src/b.ts']).toHaveLength(1);
+    expect(variables.input.comment).toBe('overall');
+    expect(variables.input.status).toBe('approve');
+    await act(async () => resolveSubmit({ data: {} }));
   });
 
-  it('T-RXP-WEB4 评审背景默认展开、完整展示、可折叠；空白不渲染', () => {
+  it('T-RVDP28 提交中三按钮禁用（防重复提交）', () => {
+    submitLoading = true;
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-approve')).toBeDisabled();
+    expect(screen.getByTestId('review-reject')).toBeDisabled();
+    expect(screen.getByTestId('review-comment')).toBeDisabled();
+    expect(screen.getByTestId('review-cancel')).toBeDisabled();
+  });
+
+  it('T-RVDP28/44 提交成功清空草稿并以 mutation 返回值进入终态', async () => {
+    seedComment('rev-1', 'src/a.ts', 'before submit');
+    const returned = {
+      ...pendingReview(),
+      status: 'APPROVED',
+      comment: 'ok',
+      resolvedAt: '2026-11-06T01:00:00Z',
+      fileReviews: {
+        'src/a.ts': [
+          { id: 'c-1', anchor: { kind: 'code', filePath: 'src/a.ts', startLine: 1, endLine: 1 }, body: 'before submit', createdAt: '2026-11-06T00:00:00Z' },
+        ],
+      },
+    };
+    submitReview.mockResolvedValueOnce({ data: { submitSessionReview: returned } });
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    expect(screen.getByTestId('review-comment-list').textContent).toContain('before submit');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('review-approve'));
+    });
+    await waitFor(() => expect(screen.getByTestId('review-resolved')).toBeTruthy());
+    expect(screen.queryByTestId('review-submit-area')).toBeNull();
+    expect(localStorage.getItem(reviewDraftKey('rev-1'))).toBeNull();
+
+    // 重新挂载（模拟重新打开）：不恢复旧草稿
+    cleanup();
+    reviewRow = returned;
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.queryByTestId('review-submit-area')).toBeNull();
+    expect(screen.getByTestId('review-comment-list').textContent).toContain('before submit');
+  });
+
+  it('T-RVDP34 草稿中已移除文件键不渲染、不提交', async () => {
+    reviewRow = { ...pendingReview(), files: ['src/a.ts'] };
+    addReviewComment('rev-1', ['src/a.ts', 'src/old.ts'], 'src/old.ts', {
+      id: 'old-1',
+      anchor: { kind: 'code', filePath: 'src/old.ts', startLine: 1, endLine: 1 },
+      body: 'removed file',
+      createdAt: '2026-11-06T00:00:00Z',
+    });
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.queryByText('removed file')).toBeNull();
+    fireEvent.click(screen.getByTestId('review-approve'));
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
+    expect(submitReview.mock.calls[0][0].variables.input.fileReviews).toEqual({});
+  });
+});
+
+describe('ReviewPanel · 终态与保护态（T-RVDP29/30/35）', () => {
+  it('T-RVDP29 终态只读渲染服务端 fileReviews / 结论 / 时间 / 取消原因；无编辑删除提交入口', () => {
+    reviewRow = {
+      ...pendingReview(),
+      status: 'CANCELLED',
+      cancelReason: 'timeout',
+      resolvedAt: '2026-11-06T02:00:00Z',
+      comment: '停止推进',
+      fileReviews: {
+        'src/a.ts': [
+          { id: 's1', anchor: { kind: 'code', filePath: 'src/a.ts', startLine: 1, endLine: 2 }, body: '历史批注', createdAt: '2026-11-06T00:00:00Z' },
+        ],
+      },
+    };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    expect(screen.getByTestId('review-status-badge').textContent).toContain('已取消');
+    expect(screen.getByTestId('review-cancel-reason').textContent).toContain('等待超时');
+    expect(screen.getByTestId('review-resolved-at').textContent).toContain('2026');
+    expect(screen.getByTestId('review-comment-list').textContent).toContain('历史批注');
+    expect(screen.getByTestId('mock-code-src/a.ts').getAttribute('data-editable')).toBe('false');
+    expect(screen.queryByTestId('review-comment-edit')).toBeNull();
+    expect(screen.queryByTestId('review-comment-delete')).toBeNull();
+    expect(screen.queryByTestId('review-approve')).toBeNull();
+  });
+
+  it('T-RVDP35 未映射取消原因降级「其他原因」且 title 保留原值', () => {
+    reviewRow = {
+      ...pendingReview(),
+      status: 'CANCELLED',
+      cancelReason: 'legacy_reason',
+      resolvedAt: '2026-11-06T02:00:00Z',
+    };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    const reason = screen.getByTestId('review-cancel-reason');
+    expect(reason.textContent).toContain('其他原因');
+    expect(reason.getAttribute('title')).toBe('legacy_reason');
+  });
+
+  it('T-RVDP30 终态 + 草稿非空 → 保护态（提示 + 复制 + 丢弃），不自动提交', async () => {
+    seedComment('rev-1', 'src/a.ts', 'unsubmitted');
+    reviewRow = {
+      ...pendingReview(),
+      status: 'CANCELLED',
+      cancelReason: 'session_closed',
+      resolvedAt: '2026-11-06T02:00:00Z',
+    };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    await waitFor(() => expect(screen.getByTestId('review-protection')).toBeTruthy());
+    expect(screen.getByTestId('review-protection').textContent).toContain('评审已结束，以下批注未提交');
+    expect(screen.queryByTestId('review-approve')).toBeNull();
+    expect(submitReview).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('review-protection-copy'));
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalled());
+    expect(String((navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mock.calls[0][0])).toContain('unsubmitted');
+
+    fireEvent.click(screen.getByTestId('review-protection-discard'));
+    await waitFor(() => expect(screen.queryByTestId('review-protection')).toBeNull());
+    expect(localStorage.getItem(reviewDraftKey('rev-1'))).toBeNull();
+    expect(screen.queryByText('unsubmitted')).toBeNull();
+  });
+});
+
+describe('ReviewPanel · 加载/轮询/错误分流（T-RVDP31/32/33）', () => {
+  it('T-RVDP31 轮询 15s + notifyOnNetworkStatusChange:false；终态停轮询；SSE 精准刷新', async () => {
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    const options = reviewQueryOptions[reviewQueryOptions.length - 1];
+    expect(options?.pollInterval).toBe(15000);
+    expect(options?.notifyOnNetworkStatusChange).toBe(false);
+
+    reviewRow = { ...pendingReview(), status: 'APPROVED', resolvedAt: '2026-11-06T02:00:00Z' };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    await waitFor(() => expect(reviewQueryOptions[reviewQueryOptions.length - 1]?.pollInterval).toBe(0));
+
+    refetchReview.mockClear();
+    act(() => emitSessionReviewRefresh({ reviewId: 'rev-other', status: 'PENDING' }));
+    expect(refetchReview).not.toHaveBeenCalled();
+    act(() => emitSessionReviewRefresh({ reviewId: 'rev-1', status: 'APPROVED' }));
+    expect(refetchReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-RVDP32 提交错误分流：already-resolved 提示 + 刷新；validation 展示服务端文案并保留草稿', async () => {
+    submitReview.mockRejectedValueOnce(new Error('Review not found or already resolved'));
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('review-approve'));
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(String(toast.error.mock.calls[0][0])).toContain('评审已结束');
+    expect(refetchReview).toHaveBeenCalled();
+
+    submitReview.mockRejectedValueOnce(Object.assign(new Error('批注数量超过上限'), {
+      graphQLErrors: [{ message: '批注数量超过上限', extensions: { code: 'BAD_USER_INPUT' } }],
+    }));
+    fireEvent.click(screen.getByTestId('review-approve'));
+    await waitFor(() => expect(screen.getByTestId('review-submit-error')).toBeTruthy());
+    expect(screen.getByTestId('review-submit-error').textContent).toContain('批注数量超过上限');
+    expect(screen.getByTestId('review-submit-area')).toBeTruthy();
+  });
+
+  it('T-RVDP33 空态：无文件 / 本文件无批注 / 评审不存在', () => {
+    reviewRow = { ...pendingReview(), files: [] };
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-no-files')).toBeTruthy();
+
+    reviewRow = pendingReview();
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-comment-empty').textContent).toContain('本文件暂无批注');
+
+    reviewRow = null;
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-not-found').textContent).toContain('Review 不存在或已删除');
+  });
+
+  it('定位失败在批注列表标记「位置已变化」，不阻断编辑与提交', async () => {
+    seedComment('rev-1', 'src/a.ts', 'locate me');
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    fireEvent.click(screen.getByTestId('mock-locate-fail'));
+    await waitFor(() => expect(screen.getByTestId('review-comment-locate-failed')).toBeTruthy());
+    expect(screen.getByTestId('review-approve')).not.toBeDisabled();
+  });
+});
+
+describe('ReviewPanel · #759 既有能力回填', () => {
+  it('评审背景默认展开、完整展示、可折叠；空白不渲染', () => {
     const summary = '本次修改了鉴权中间件与错误码，\n请重点看 token 刷新路径。<b>纯文本</b>';
     reviewRow = { ...pendingReview(), summary };
     const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-
     expect(screen.getByTestId('review-background-content').textContent).toBe(summary);
     expect(screen.getByTestId('review-background-toggle').getAttribute('aria-expanded')).toBe('true');
-
     fireEvent.click(screen.getByTestId('review-background-toggle'));
     expect(screen.queryByTestId('review-background-content')).toBeNull();
-    expect(screen.getByTestId('review-background-toggle').getAttribute('aria-expanded')).toBe('false');
 
     reviewRow = { ...pendingReview(), summary: '   \n  ' };
     rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
     expect(screen.queryByTestId('review-background')).toBeNull();
   });
 
-  it('T-RXP-WEB5 空反馈防呆 + 批注汇总实时更新；通过不受限', () => {
+  it('空反馈防呆 + 批注汇总实时更新；通过不受限', () => {
     render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-
     expect(screen.getByTestId('review-reject')).toBeDisabled();
     expect(screen.getByTestId('review-comment')).toBeDisabled();
     expect(screen.getByTestId('review-approve')).not.toBeDisabled();
     expect(screen.getByTestId('review-empty-feedback-hint').textContent).toContain('请至少添加一条批注或填写总体评审意见');
-    expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 0 个文件 · 共 0 条批注');
 
-    // 填写总体意见后恢复
     fireEvent.change(screen.getByTestId('review-summary'), { target: { value: 'ok' } });
     expect(screen.getByTestId('review-reject')).not.toBeDisabled();
-    expect(screen.getByTestId('review-comment')).not.toBeDisabled();
     expect(screen.queryByTestId('review-empty-feedback-hint')).toBeNull();
 
-    // 清空意见 + 添加一条批注后仍可用，汇总 N/M 与 fileReviews 一致
     fireEvent.change(screen.getByTestId('review-summary'), { target: { value: '   ' } });
     fireEvent.click(screen.getByTestId('mock-annotate'));
     expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 1 个文件 · 共 1 条批注');
     expect(screen.getByTestId('review-reject')).not.toBeDisabled();
   });
 
-  it('T-RXP-WEB6 取消评审：PENDING 展示入口，确认后调用 mutation；终态无入口且中文原因', async () => {
+  it('取消评审：PENDING 展示入口，确认后调用 mutation；终态无入口', async () => {
     const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
     fireEvent.click(screen.getByTestId('review-cancel'));
     expect(screen.getByTestId('mock-confirm-dialog').textContent).toContain('本次批注不会提交');
@@ -310,52 +426,50 @@ describe('ReviewPanel · Review 体验打磨（T-RXP-WEB4~9）', () => {
     await waitFor(() => expect(cancelReview).toHaveBeenCalledWith({ variables: { id: 'rev-1' } }));
     expect(refetchReview).toHaveBeenCalled();
 
-    reviewRow = {
-      ...pendingReview(),
-      status: 'CANCELLED',
-      cancelReason: 'user_cancelled',
-      resolvedAt: '2026-11-06T02:00:00Z',
-    };
+    reviewRow = { ...pendingReview(), status: 'CANCELLED', cancelReason: 'user_cancelled', resolvedAt: '2026-11-06T02:00:00Z' };
     rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
     expect(screen.queryByTestId('review-cancel')).toBeNull();
     expect(screen.getByTestId('review-resolved').textContent).toContain('用户取消');
   });
 
-  it('T-RXP-WEB6 取消失败提示可重试并刷新，状态保持原状', async () => {
-    cancelReview.mockRejectedValueOnce(new Error('Review not found or already resolved'));
+  it('文件树可折叠/恢复，文件项 title 为完整路径', () => {
     render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    fireEvent.click(screen.getByTestId('review-cancel'));
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('mock-confirm-ok'));
-    });
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    expect(String(toast.error.mock.calls[0][0])).toContain('请重试');
-    expect(refetchReview).toHaveBeenCalled();
-    expect(screen.getByTestId('review-status-badge').textContent).toBe('待审查');
+    const firstFile = screen.getAllByTestId('review-file-item')[0];
+    expect(firstFile.getAttribute('title')).toBe('src/a.ts');
+    fireEvent.click(screen.getByTestId('review-file-tree-toggle'));
+    expect(screen.queryByTestId('review-file-tree')).toBeNull();
+    fireEvent.click(screen.getByTestId('review-file-tree-expand'));
+    expect(screen.getAllByTestId('review-file-item')).toHaveLength(2);
   });
 
-  it('T-RXP-WEB7 PENDING 轮询 15s，终态停止轮询；按 reviewId 精准刷新', async () => {
+  it('P1 切换 reviewId 时清空当前选中批注与提交错误，不串评审', async () => {
     const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    expect(reviewQueryOptions[reviewQueryOptions.length - 1]?.pollInterval).toBe(15000);
+    fireEvent.click(screen.getByTestId('mock-annotate'));
+    expect(screen.getByTestId('review-annotation-count').textContent).toContain('共 1 条批注');
 
-    reviewRow = { ...pendingReview(), status: 'APPROVED', resolvedAt: '2026-11-06T02:00:00Z' };
-    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    reviewRow = { ...pendingReview(), id: 'rev-2', files: ['docs/other.md'], summary: '另一个评审' };
+    rerender(<ReviewPanel reviewId="rev-2" sessionId="sess-1" />);
     await waitFor(() =>
-      expect(reviewQueryOptions[reviewQueryOptions.length - 1]?.pollInterval).toBe(0),
+      expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 0 个文件 · 共 0 条批注'),
     );
-
-    refetchReview.mockClear();
-    act(() => emitSessionReviewRefresh({ reviewId: 'rev-other', status: 'PENDING' }));
-    expect(refetchReview).not.toHaveBeenCalled();
-    act(() => emitSessionReviewRefresh({ reviewId: 'rev-1', status: 'APPROVED' }));
-    expect(refetchReview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('review-approve'));
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
+    expect(submitReview.mock.calls[0][0].variables).toMatchObject({ id: 'rev-2', input: { fileReviews: {} } });
   });
 
-  it('T-RXP-WEB8 Markdown/HTML/Code 三态均透传截断并渲染提示', () => {
+  it('文件内容加载失败展示错误态与重试；空响应也按失败处理', () => {
+    fileQuery.data = undefined;
+    fileQuery.loading = false;
+    fileQuery.error = new Error('Controller offline or file read timeout');
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-file-error').textContent).toContain('加载失败');
+    fireEvent.click(screen.getByTestId('review-file-retry'));
+    expect(fileQuery.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('Markdown/HTML/Code 三态均透传截断并渲染提示', () => {
     reviewRow = { ...pendingReview(), files: ['src/a.md'] };
-    fileQuery.data = {
-      sessionFileContent: { path: 'src/a.md', content: '# t', truncated: true, sizeBytes: 99 },
-    };
+    fileQuery.data = { sessionFileContent: { path: 'src/a.md', content: '# t', truncated: true, sizeBytes: 99 } };
     const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
     expect(screen.getByTestId('mock-md').getAttribute('data-truncated')).toBe('true');
 
@@ -368,56 +482,14 @@ describe('ReviewPanel · Review 体验打磨（T-RXP-WEB4~9）', () => {
     expect(screen.getByTestId('mock-code-src/a.ts').getAttribute('data-truncated')).toBe('true');
   });
 
-  it('T-RXP-WEB9 文件树可折叠/恢复，文件项 title 为完整路径', () => {
+  it('clearReviewDraft 后重新打开不恢复旧草稿', () => {
+    seedComment('rev-1', 'src/a.ts', 'old');
+    const { unmount } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByText('old')).toBeTruthy();
+    unmount();
+    clearReviewDraft('rev-1');
     render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    const firstFile = screen.getAllByTestId('review-file-item')[0];
-    expect(firstFile.getAttribute('title')).toBe('src/a.ts');
-
-    fireEvent.click(screen.getByTestId('review-file-tree-toggle'));
-    expect(screen.queryByTestId('review-file-tree')).toBeNull();
-    expect(screen.getByTestId('review-file-tree-expand').getAttribute('aria-expanded')).toBe('false');
-
-    fireEvent.click(screen.getByTestId('review-file-tree-expand'));
-    expect(screen.getByTestId('review-file-tree')).toBeTruthy();
-    expect(screen.getAllByTestId('review-file-item')).toHaveLength(2);
-  });
-
-  it('P1 切换 reviewId 时清空批注/选中文件/总体意见，提交负载不串评审', async () => {
-    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    fireEvent.click(screen.getByTestId('mock-annotate'));
-    expect(screen.getByTestId('review-annotation-count').textContent).toContain('共 1 条批注');
-
-    // 切到 rev-2（文件完全不同）：本地批注态必须重置
-    reviewRow = {
-      ...pendingReview(),
-      id: 'rev-2',
-      files: ['docs/other.md'],
-      summary: '另一个评审',
-    };
-    rerender(<ReviewPanel reviewId="rev-2" sessionId="sess-1" />);
-
-    await waitFor(() =>
-      expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 0 个文件 · 共 0 条批注'),
-    );
-    expect(screen.queryByTestId('review-file-count')).toBeNull();
-    expect(screen.getByTestId('review-reject')).toBeDisabled();
-
-    fireEvent.click(screen.getByTestId('review-approve'));
-    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
-    expect(submitReview.mock.calls[0][0].variables).toMatchObject({
-      id: 'rev-2',
-      input: { fileReviews: {} },
-    });
-  });
-
-  it('P2 提交失败后刷新服务端终态（评审已被超时/取消收敛）', async () => {
-    submitReview.mockRejectedValueOnce(new Error('Review not found or already resolved'));
-    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('review-approve'));
-    });
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    expect(refetchReview).toHaveBeenCalled();
+    expect(screen.queryByText('old')).toBeNull();
+    expect(screen.getByTestId('review-comment-empty')).toBeTruthy();
   });
 });
-

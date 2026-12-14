@@ -148,6 +148,32 @@ describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
     expect(statusOf('rev-x').textContent).toContain('等待超时');
   });
 
+  it('T-RVDP35 未映射取消原因在侧边栏收纳行降级「其他原因」（单一来源）', () => {
+    queryResult = {
+      data: {
+        pending: [makeItem()],
+        history: [
+          makeItem({
+            id: 'rev-legacy',
+            sessionId: 'sess-66666666',
+            sessionTitle: '未知原因',
+            files: ['f.ts'],
+            status: 'CANCELLED',
+            cancelReason: 'legacy_reason',
+            resolvedAt: '2026-11-30T05:00:00Z',
+          }),
+        ],
+      },
+      loading: false,
+      refetch: vi.fn().mockResolvedValue({}),
+    };
+    render(<ReviewCollapseGroup sessionReviews={[makeReview()]} />);
+    fireEvent.click(screen.getByTestId('review-collapse-row'));
+    fireEvent.click(screen.getByTestId('review-history-toggle'));
+    expect(screen.getByTestId('review-collapse-item-rev-legacy').textContent).toContain('其他原因');
+    expect(screen.getByTestId('review-collapse-item-rev-legacy').textContent).not.toContain('legacy_reason');
+  });
+
   it("T-RSEC4' 点击条目深链 ?review=（待审查/已审查两态）", () => {
     render(<ReviewCollapseGroup sessionReviews={[makeReview()]} />);
     fireEvent.click(screen.getByTestId('review-collapse-row'));

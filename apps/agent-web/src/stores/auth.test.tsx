@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useAuth } from './auth';
 import { AuthProvider } from './AuthProvider';
+import { addReviewComment, getReviewDraftSnapshot, resetReviewDraftStore } from './review-draft';
+import { reviewDraftKey } from '../lib/review-draft';
 import type { ReactNode } from 'react';
 
 const { mockUnsubscribePush, mockGetApiBase } = vi.hoisted(() => ({
@@ -26,6 +28,7 @@ function wrapper({ children }: { children: ReactNode }) {
 describe('useAuth', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetReviewDraftStore();
     mockUnsubscribePush.mockReset();
     mockUnsubscribePush.mockResolvedValue(null);
     mockGetApiBase.mockReset();
@@ -80,6 +83,48 @@ describe('useAuth', () => {
     expect(result.current.user).toBeNull();
     expect(localStorage.getItem('auth_token')).toBeNull();
     expect(localStorage.getItem('auth_user')).toBeNull();
+  });
+
+  it('T-RVDP40 登出清理评审草稿（内存 + 本地），保留其他键；SPA 重登不复活', () => {
+    localStorage.setItem(reviewDraftKey('r1'), JSON.stringify({
+      v: 1,
+      reviewId: 'r1',
+      fileReviews: {},
+      summary: 'x',
+      activeFile: null,
+      updatedAt: Date.now(),
+    }));
+    localStorage.setItem('kb-doc-draft:kb:path', 'keep');
+    addReviewComment('r1', ['a.ts'], 'a.ts', {
+      id: 'c1',
+      anchor: { kind: 'code', filePath: 'a.ts', startLine: 1, endLine: 1 },
+      body: 'draft',
+      createdAt: '',
+    });
+    const { result } = renderHook(() => useAuth(), { wrapper });
+
+    act(() => {
+      result.current.login('token-1', { id: '1', name: 'u1' });
+    });
+    expect(localStorage.getItem(reviewDraftKey('r1'))).toBeNull();
+    expect(localStorage.getItem('kb-doc-draft:kb:path')).toBe('keep');
+    expect(getReviewDraftSnapshot('r1', ['a.ts']).fileReviews).toEqual({});
+
+    // 重新写入 → 登出再登入（SPA 不刷新）仍不复活
+    addReviewComment('r1', ['a.ts'], 'a.ts', {
+      id: 'c2',
+      anchor: { kind: 'code', filePath: 'a.ts', startLine: 1, endLine: 1 },
+      body: 'draft2',
+      createdAt: '',
+    });
+    act(() => {
+      result.current.logout();
+    });
+    expect(getReviewDraftSnapshot('r1', ['a.ts']).fileReviews).toEqual({});
+    act(() => {
+      result.current.login('token-2', { id: '2', name: 'u2' });
+    });
+    expect(getReviewDraftSnapshot('r1', ['a.ts']).fileReviews).toEqual({});
   });
 
   it('should restore token and user from localStorage on mount', () => {

@@ -19,6 +19,24 @@ vi.mock('../MessageList', () => ({ default: () => <div data-testid="message-list
 vi.mock('../InputBox', () => ({ default: () => <textarea data-testid="input-box" /> }));
 vi.mock('../ResumeConfirmDialog', () => ({ default: () => null }));
 vi.mock('../../MobileBackButton', () => ({ default: () => <div data-testid="mock-mobile-back" /> }));
+vi.mock('../ReviewRecordsDialog', () => ({
+  default: (props: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onOpenReview: (reviewId: string) => void;
+  }) =>
+    props.open ? (
+      <div data-testid="mock-records-dialog">
+        <button type="button" data-testid="mock-records-open" onClick={() => props.onOpenReview('rev-hist')}>
+          打开历史评审
+        </button>
+        <button type="button" data-testid="mock-records-close" onClick={() => props.onOpenChange(false)}>
+          关闭
+        </button>
+      </div>
+    ) : null,
+}));
+
 vi.mock('../preview/MobileReviewView', () => ({
   MobileReviewView: (props: { reviewId: string; onBack: () => void }) => (
     <div data-testid="mock-mobile-review" data-review-id={props.reviewId}>
@@ -217,5 +235,100 @@ describe('SessionView · Review 触达与移动端接管（T-RXP-WEB11/12）', (
     fireEvent.click(screen.getByTestId('mock-mobile-review-back'));
     expect(screen.getByTestId('session-split-body')).toBeTruthy();
     expect(screen.getByTestId('session-split-root').getAttribute('data-split-mode')).toBe('chat');
+  });
+});
+
+
+describe('SessionView · 评审记录入口与接线（T-RVDP39）', () => {
+  beforeEach(() => {
+    cleanup();
+    localStorage.clear();
+    reviewRows = [];
+    window.history.replaceState({}, '', '/sessions/sess-a');
+    destroyPreviewStore('sess-a');
+  });
+
+  it('入口可见性 / 待审计数由 data 派生（无 onCompleted）：任意状态存在即显示，待审清零后仍在', async () => {
+    setViewport(1280);
+    reviewRows = [
+      { id: 'rev-p', sessionId: 'sess-a', files: ['a.ts'], status: 'PENDING' },
+      { id: 'rev-h', sessionId: 'sess-a', files: ['b.ts'], status: 'APPROVED' },
+    ];
+    installQueryMock('sess-a');
+    const { rerender } = render(<SessionView sessionId="sess-a" />);
+
+    expect(screen.getByTestId('session-review-records-badge').textContent).toBe('1');
+    expect(screen.getByTestId('session-review-records')).toBeTruthy();
+
+    reviewRows = [
+      { id: 'rev-p', sessionId: 'sess-a', files: ['a.ts'], status: 'APPROVED' },
+      { id: 'rev-h', sessionId: 'sess-a', files: ['b.ts'], status: 'APPROVED' },
+    ];
+    rerender(<SessionView sessionId="sess-a" />);
+    await waitFor(() => expect(screen.queryByTestId('session-review-records-badge')).toBeNull());
+    expect(screen.getByTestId('session-review-records')).toBeTruthy();
+  });
+
+  it('无评审记录不渲染入口', () => {
+    setViewport(1280);
+    reviewRows = [];
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+    expect(screen.queryByTestId('session-review-records')).toBeNull();
+  });
+
+  it('跨会话 SSE 不污染当前会话入口与计数', async () => {
+    setViewport(1280);
+    reviewRows = [{ id: 'rev-h', sessionId: 'sess-a', files: ['b.ts'], status: 'APPROVED' }];
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+    expect(screen.queryByTestId('session-review-records-badge')).toBeNull();
+
+    act(() => {
+      emitUserEvent('session-review', {
+        reviewId: 'rev-other',
+        sessionId: 'sess-b',
+        status: 'PENDING',
+        files: ['x.ts'],
+      });
+    });
+    expect(screen.queryByTestId('session-review-records-badge')).toBeNull();
+
+    act(() => {
+      emitUserEvent('session-review', {
+        reviewId: 'rev-current',
+        sessionId: 'sess-a',
+        status: 'PENDING',
+        files: ['y.ts'],
+      });
+    });
+    await waitFor(() => expect(screen.getByTestId('session-review-records-badge').textContent).toBe('1'));
+  });
+
+  it('从记录弹层打开评审：打开评审标签并临时分屏；关闭评审回到原布局', async () => {
+    setViewport(1280);
+    reviewRows = [{ id: 'rev-h', sessionId: 'sess-a', files: ['b.ts'], status: 'APPROVED' }];
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+
+    fireEvent.click(screen.getByTestId('session-review-records'));
+    await screen.findByTestId('mock-records-dialog');
+    fireEvent.click(screen.getByTestId('mock-records-open'));
+
+    await waitFor(() => {
+      const tabs = getPreviewStore('sess-a').getSnapshot().tabs;
+      expect(tabs.some((tab) => tab.kind === 'review' && tab.reviewId === 'rev-hist')).toBe(true);
+    });
+    expect(screen.getByTestId('session-preview-column').getAttribute('data-collapsed')).toBe('false');
+
+    // 关闭评审标签后回退 chat（临时分屏不写偏好）
+    act(() => {
+      const store = getPreviewStore('sess-a');
+      const tab = store.getSnapshot().tabs.find((item) => item.kind === 'review' && item.reviewId === 'rev-hist');
+      if (tab) store.closeTab(tab.id);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('session-preview-column').getAttribute('data-collapsed')).toBe('true'),
+    );
   });
 });

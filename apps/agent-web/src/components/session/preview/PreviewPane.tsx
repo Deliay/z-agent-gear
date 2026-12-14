@@ -142,7 +142,7 @@ export function PreviewPane({
                 {renderReview(active.reviewId)}
               </div>
             ) : (
-              <ReviewPanelLazy key={active.reviewId} reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />
+              <ReviewPanelLazy key={active.reviewId} reviewId={active.reviewId} sessionId={sessionId} />
             )}
           </div>
         )}
@@ -269,11 +269,10 @@ function FileTabContent({
 type ReviewPanelComponent = React.ComponentType<{
   reviewId: string;
   sessionId: string;
-  onAnnotation?: (batch: AnnotationBatch) => void;
 }>;
 
 /** Review 面板动态懒加载（monaco/Mermaid 同型 seam） */
-function ReviewPanelLazy(props: { reviewId: string; sessionId: string; onAnnotation: (batch: AnnotationBatch) => void }) {
+function ReviewPanelLazy(props: { reviewId: string; sessionId: string }) {
   const [Component, setComponent] = useState<ReviewPanelComponent | null>(null);
   useEffect(() => {
     let disposed = false;

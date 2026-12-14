@@ -115,6 +115,45 @@ export interface SidebarSessionReviewsData {
   history: SidebarSessionReviewItem[];
 }
 
+/** 会话「评审记录」弹层条目（含结论与时间字段） */
+export interface SessionReviewRecordItem extends SidebarSessionReviewItem {
+  resolvedAt?: string | null;
+}
+
+export interface SessionReviewRecordsData {
+  pending: SessionReviewRecordItem[];
+  history: SessionReviewRecordItem[];
+}
+
+/**
+ * 会话内「评审记录」弹层查询（#757 D7）：会话维度别名双查询，一次取回待审与历史。
+ * 待审 `statuses: [PENDING]`（上限 50）；历史用四终态 `statuses`（上限 50）；
+ * `skip: !open` 懒加载，零契约变更（复用既有 SessionReview 字段与过滤参数）。
+ */
+export const GET_SESSION_REVIEW_RECORDS = gql`
+  query GetSessionReviewRecords($sessionId: ID!) {
+    pending: sessionReviews(statuses: [PENDING], sessionId: $sessionId) {
+      id
+      sessionId
+      sessionTitle
+      files
+      status
+      createdAt
+    }
+    history: sessionReviews(statuses: [APPROVED, REJECTED, COMMENTED, CANCELLED], sessionId: $sessionId) {
+      id
+      sessionId
+      sessionTitle
+      files
+      status
+      createdAt
+      resolvedAt
+      cancelReason
+    }
+  }
+`;
+
+
 /**
  * 侧边栏 Review 收纳行展开按需查询（contract D6）：
  * 别名双查询一次取回待审查与已审查两组，`statuses` 过滤与 `sessionTitle` 均由契约冻结。
