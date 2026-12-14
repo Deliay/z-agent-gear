@@ -53,6 +53,64 @@ export const REVIEW_CANCEL_REASON_LABELS: Record<string, string> = {
 /** 未映射取消原因的降级文案（不回显英文原值；原值走 `reviewCancelReasonTitle`） */
 export const REVIEW_CANCEL_REASON_FALLBACK = '其他原因';
 
+/**
+ * 终态集合（除 PENDING 外五态中的四个）。
+ * 终态不可逆：迟到的列表轮询 / SSE 不得把终态回退为 PENDING（见 `mergeReviewStatus`）。
+ */
+export const TERMINAL_REVIEW_STATUSES: ReadonlySet<SessionReviewStatus> = new Set([
+  'APPROVED',
+  'REJECTED',
+  'COMMENTED',
+  'CANCELLED',
+]);
+
+/**
+ * 单条状态迁移规则（唯一权威）：终态不被迟到的 PENDING 回退，其余以新值为准。
+ * `mergeReviewStatus` / 列表合并 / SSE 行级 upsert 共用，避免多处各写一套判定。
+ */
+export function nextReviewStatus(
+  current: SessionReviewStatus | undefined,
+  incoming: SessionReviewStatus,
+): SessionReviewStatus {
+  if (incoming === 'PENDING' && current !== undefined && TERMINAL_REVIEW_STATUSES.has(current)) {
+    return current;
+  }
+  return incoming;
+}
+
+/**
+ * 合并单条评审状态（`SessionView.reviewStatuses` 唯一写入口）：
+ * - 值相等返回原对象（短路，避免无谓重渲染）；
+ * - 终态不被迟到的 PENDING 回退；
+ * - 其余情况返回新对象（新增键 / 终态覆盖）。
+ */
+export function mergeReviewStatus(
+  prev: Record<string, SessionReviewStatus>,
+  reviewId: string,
+  status: SessionReviewStatus,
+): Record<string, SessionReviewStatus> {
+  const current = prev[reviewId];
+  const next = nextReviewStatus(current, status);
+  if (current === next) return prev;
+  return { ...prev, [reviewId]: next };
+}
+
+/**
+ * 合并列表轮询/SSE 批量结果（窗口内以列表为准，窗口外保留已知状态）：
+ * 逐条委托 `mergeReviewStatus`，重复应用同一批 rows 幂等；空 rows 返回原对象。
+ */
+export function mergeReviewStatuses(
+  prev: Record<string, SessionReviewStatus>,
+  rows: ReadonlyArray<{ id: string; status: SessionReviewStatus }> | null | undefined,
+): Record<string, SessionReviewStatus> {
+  if (!rows || rows.length === 0) return prev;
+  let next = prev;
+  for (const row of rows) {
+    next = mergeReviewStatus(next, row.id, row.status);
+  }
+  return next;
+}
+
 export function reviewStatusLabel(status: SessionReviewStatus): string {
   return REVIEW_STATUS_LABELS[status];
 }

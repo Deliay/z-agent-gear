@@ -107,6 +107,7 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
 import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
+import { nextReviewStatus } from './preview/review-status';
 import { subscribeUserEvent } from '../../lib/user-event-bus';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { ReviewNudgeBar } from './preview/ReviewNudgeBar';
@@ -410,6 +411,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // A2：Review 标签状态色 + 当前会话触达数据源
   // （session_review_* SSE 即时 + sessionReviews 15s 轮询兜底；Apollo v4 无 onCompleted，改由 data + useEffect 同步）
+  // 单条评审面板（ReviewPanel）为权威源，经 onReviewStatusChange 回写本表（§5.6）。
   type ReviewStatusRow = {
     id: string;
     sessionId?: string;
@@ -418,6 +420,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     status: SessionReviewData['status'];
   };
   const [reviewRows, setReviewRows] = useState<ReviewStatusRow[]>([]);
+
+  // 会话切换（含重挂载）重置状态表：避免跨会话键累积与同名 reviewId 串色
+  useEffect(() => {
+    setReviewRows([]);
+  }, [id]);
+
   const { data: reviewsData, refetch: refetchReviewStatuses } = useQuery<{ sessionReviews: ReviewStatusRow[] }>(
     GET_SESSION_REVIEWS,
     {
@@ -428,6 +436,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       notifyOnNetworkStatusChange: false,
     },
   );
+  // 列表兜底合并：窗口内以列表为准、窗口外保留已知状态；终态不被迟到 PENDING 回退（§5.6）
   useEffect(() => {
     const rows = reviewsData?.sessionReviews;
     if (!rows) return;
@@ -436,14 +445,24 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       let changed = false;
       for (const row of rows) {
         const current = merged.get(row.id);
+        // 列表行缺失的附加字段回落到已知值：避免把 SSE 已补全的 sessionId/files/summary 丢掉，
+        // 也避免「字段缺失 vs 已知值」永远判为变化导致逐帧 setState
+        const next: ReviewStatusRow = {
+          ...current,
+          ...row,
+          sessionId: row.sessionId ?? current?.sessionId,
+          files: row.files ?? current?.files,
+          summary: row.summary ?? current?.summary,
+          status: nextReviewStatus(current?.status, row.status),
+        };
         if (
           !current ||
-          current.status !== row.status ||
-          current.sessionId !== row.sessionId ||
-          current.files !== row.files ||
-          current.summary !== row.summary
+          current.status !== next.status ||
+          current.sessionId !== next.sessionId ||
+          current.files !== next.files ||
+          current.summary !== next.summary
         ) {
-          merged.set(row.id, current ? { ...current, ...row } : row);
+          merged.set(row.id, next);
           changed = true;
         }
       }
@@ -457,6 +476,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     for (const row of reviewRows) map[row.id] = row.status;
     return map;
   }, [reviewRows]);
+  // SSE 处理需要同步判定「已知终态」（异步 setState 内不可读），故镜像一份最新投影
+  const reviewStatusesRef = useRef(reviewStatuses);
+  useEffect(() => {
+    reviewStatusesRef.current = reviewStatuses;
+  }, [reviewStatuses]);
 
   // 会话「评审记录」入口（#757 D13）：复用同一轻量投影，不新增第二事实源。
   // 仅统计本会话（SSE 可能带来他会话事件；无 sessionId 的旧载荷按当前会话兼容）。
@@ -482,6 +506,21 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
   // 当前会话待评审引导条候选：取最新一条未 dismiss 且当前未打开的 PENDING（兜底查询重入恢复）
   // 计算移动到「预览 store 订阅」之后（需排除已打开的 reviewId）。
+
+  // ReviewPanel 单条状态回写：面板为单条权威源（§5.6），稳定回调避免面板每次渲染触发 effect。
+  // 窗口内行仅更新状态（保留 files/summary 供引导条使用）；窗口外评审插入一行以纠正标签状态。
+  const handleReviewStatusChange = useCallback(
+    (reviewId: string, status: SessionReviewData['status']) => {
+      setReviewRows((prev) => {
+        const existing = prev.find((row) => row.id === reviewId);
+        if (!existing) return [...prev, { id: reviewId, sessionId: id, status }];
+        const next = nextReviewStatus(existing.status, status);
+        if (next === existing.status) return prev;
+        return prev.map((row) => (row.id === reviewId ? { ...row, status: next } : row));
+      });
+    },
+    [id],
+  );
 
   // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
   // loading 判断统一用 `loading && !data`，避免轮询卸载面板与输入。
@@ -513,12 +552,16 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   const [tempSplit, setTempSplit] = useState(false);
 
   // 用户级 SSE 收口后只订阅事件总线（MainLayout 唯一连接）：
-  // - session-review：更新状态色；当前会话新 PENDING → 桌面自动开标签，移动端仅引导条
+  // - session-review：合并状态色（终态不被迟到 PENDING 回退）；当前会话新 PENDING → 桌面自动开标签，移动端仅引导条
   // - session-interaction：命中当前会话则刷新交互卡片
   useEffect(() => {
     const unsubscribeReview = subscribeUserEvent('session-review', (payload) => {
       if (!payload?.reviewId || !payload.status) return;
       const { reviewId, sessionId, status, files, summary } = payload;
+      // 用户级总线广播所有会话：非本会话事件忽略，避免跨会话状态串色与无界累积
+      if (sessionId && sessionId !== id) return;
+      // 同步判定生效状态：已知终态不被迟到的 PENDING 回退（§5.6 权威优先级 单条 > 列表 > SSE）
+      const effectiveStatus = nextReviewStatus(reviewStatusesRef.current[reviewId], status);
       setReviewRows((prev) => {
         const existing = prev.find((row) => row.id === reviewId);
         const row: ReviewStatusRow = {
@@ -526,11 +569,11 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           sessionId: sessionId ?? existing?.sessionId,
           files: files ?? existing?.files,
           summary: summary ?? existing?.summary,
-          status,
+          status: effectiveStatus,
         };
         return [row, ...prev.filter((item) => item.id !== reviewId)];
       });
-      if (status === 'PENDING' && (!sessionId || sessionId === id)) {
+      if (effectiveStatus === 'PENDING' && (!sessionId || sessionId === id)) {
         // 新 PENDING：取消该条的「稍后处理」，使引导条重新可见
         setDismissedReviewId((prev) => (prev === reviewId ? null : prev));
         if (!isMobile) {
@@ -2302,6 +2345,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             sessionId={id}
             onAnnotation={handleAnnotation}
             reviewStatuses={reviewStatuses}
+            onReviewStatusChange={handleReviewStatusChange}
             readOnly={isGitWriteDisabled(readOnly, status)}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}

@@ -7,7 +7,7 @@ import { CodePreview } from './CodePreview';
 import { HtmlPreview } from './HtmlPreview';
 import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
-import { type SessionReviewData } from '../../../graphql/preview';
+import { type SessionReviewData, type SessionReviewStatus } from '../../../graphql/preview';
 import { type SessionPtyTokenData } from '../../../graphql/types';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
@@ -25,8 +25,13 @@ export interface PreviewPaneProps {
   onAnnotation: (batch: AnnotationBatch) => void;
   /** Review 状态数据源（session_review_updated SSE + 轮询兜底由上层提供） */
   reviewStatuses?: Record<string, SessionReviewData['status']>;
+  /** 单条评审状态回写（透传到 ReviewPanel，纠正列表窗口外的旧标签状态） */
+  onReviewStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
   /** Review 面板（注入以避免环依赖；缺省动态加载） */
-  renderReview?: (reviewId: string) => React.ReactNode;
+  renderReview?: (
+    reviewId: string,
+    onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void,
+  ) => React.ReactNode;
   /** 会话只读：Git 面板保留查看、禁用写操作 */
   readOnly?: boolean;
   /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
@@ -78,6 +83,7 @@ export function PreviewPane({
   sessionId,
   onAnnotation,
   reviewStatuses = {},
+  onReviewStatusChange,
   renderReview,
   readOnly,
   gitStatus,
@@ -139,10 +145,15 @@ export function PreviewPane({
           <div className="h-full min-h-0" data-testid="preview-review-tab">
             {renderReview ? (
               <div key={active.reviewId} className="h-full min-h-0">
-                {renderReview(active.reviewId)}
+                {renderReview(active.reviewId, onReviewStatusChange)}
               </div>
             ) : (
-              <ReviewPanelLazy key={active.reviewId} reviewId={active.reviewId} sessionId={sessionId} />
+              <ReviewPanelLazy
+                key={active.reviewId}
+                reviewId={active.reviewId}
+                sessionId={sessionId}
+                onStatusChange={onReviewStatusChange}
+              />
             )}
           </div>
         )}
@@ -269,10 +280,15 @@ function FileTabContent({
 type ReviewPanelComponent = React.ComponentType<{
   reviewId: string;
   sessionId: string;
+  onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
 }>;
 
 /** Review 面板动态懒加载（monaco/Mermaid 同型 seam） */
-function ReviewPanelLazy(props: { reviewId: string; sessionId: string }) {
+function ReviewPanelLazy(props: {
+  reviewId: string;
+  sessionId: string;
+  onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+}) {
   const [Component, setComponent] = useState<ReviewPanelComponent | null>(null);
   useEffect(() => {
     let disposed = false;

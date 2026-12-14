@@ -68,6 +68,8 @@ beforeEach(() => {
         makeItem({ id: 'rev-r', sessionId: 'sess-33333333', sessionTitle: '样式修复', files: ['c.ts'], status: 'REJECTED', resolvedAt: '2026-11-30T02:00:00Z' }),
         makeItem({ id: 'rev-c', sessionId: 'sess-44444444', sessionTitle: '批注会话', files: ['d.ts'], status: 'COMMENTED', resolvedAt: '2026-11-30T03:00:00Z' }),
         makeItem({ id: 'rev-x', sessionId: 'sess-55555555', sessionTitle: '取消会话', files: ['e.ts'], status: 'CANCELLED', cancelReason: 'timeout', resolvedAt: '2026-11-30T04:00:00Z' }),
+        makeItem({ id: 'rev-g', sessionId: 'sess-66666666', sessionTitle: '停止生成会话', files: ['f.ts'], status: 'CANCELLED', cancelReason: 'generation_cancelled', resolvedAt: '2026-11-30T05:00:00Z' }),
+        makeItem({ id: 'rev-u', sessionId: 'sess-77777777', sessionTitle: '历史数据会话', files: ['g.ts'], status: 'CANCELLED', cancelReason: 'legacy_reason', resolvedAt: '2026-11-30T06:00:00Z' }),
       ],
     },
     loading: false,
@@ -146,6 +148,11 @@ describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
     expect(statusOf('rev-x').className).toContain('italic');
     // 取消原因中文标注
     expect(statusOf('rev-x').textContent).toContain('等待超时');
+    // 停止生成取消原因中文化
+    expect(statusOf('rev-g').textContent).toContain('已停止生成');
+    // 未知历史原因降级为仅「已取消」徽标，不透出原始英文枚举
+    expect(statusOf('rev-u').textContent).toContain('已取消');
+    expect(statusOf('rev-u').textContent).not.toContain('legacy_reason');
   });
 
   it('T-RVDP35 未映射取消原因在侧边栏收纳行降级「其他原因」（单一来源）', () => {

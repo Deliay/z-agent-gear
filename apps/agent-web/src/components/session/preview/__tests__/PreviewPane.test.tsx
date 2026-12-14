@@ -108,6 +108,30 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     expect(wrapper.className).toContain('min-h-0');
   });
 
+  it('T-RLH-WEB7 review 状态回调经 renderReview 透传到上层', () => {
+    const onReviewStatusChange = vi.fn();
+    getPreviewStore('pane-sess').openReview('rev-1');
+    render(
+      <PreviewPane
+        sessionId="pane-sess"
+        onAnnotation={vi.fn()}
+        onReviewStatusChange={onReviewStatusChange}
+        renderReview={(reviewId, onStatusChange) => (
+          <button
+            type="button"
+            data-testid="mock-review-status"
+            onClick={() => onStatusChange?.(reviewId, 'APPROVED')}
+          >
+            mock-review-status
+          </button>
+        )}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('mock-review-status'));
+    expect(onReviewStatusChange).toHaveBeenCalledWith('rev-1', 'APPROVED');
+  });
+
   it('Git 变更 tab：标签文案「Git 变更」并懒加载面板', async () => {
     getPreviewStore('pane-sess').openGit();
     render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);

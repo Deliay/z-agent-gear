@@ -13,6 +13,7 @@ import {
   CANCEL_SESSION_REVIEW,
   type SessionReviewData,
   type SessionReviewCommentData,
+  type SessionReviewStatus,
 } from '../../../graphql/preview';
 import type { ReviewComment } from '../../../lib/preview/types';
 import {
@@ -58,6 +59,8 @@ import { formatDateTime } from '../../../lib/format';
 export interface ReviewPanelProps {
   reviewId: string;
   sessionId: string;
+  /** 单条评审状态回写（§5.6：面板为单条权威源，终态/取消变化即时通知上层标签状态表） */
+  onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
 }
 
 type FileReviews = Record<string, ReviewComment[]>;
@@ -115,7 +118,7 @@ function mergeFileReviews(server: FileReviews, draft: FileReviews): FileReviews 
   return merged;
 }
 
-export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
+export function ReviewPanel({ reviewId, sessionId, onStatusChange }: ReviewPanelProps) {
   const [backgroundOpen, setBackgroundOpen] = useState(true);
   const [fileTreeOpen, setFileTreeOpen] = useState(true);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -202,6 +205,15 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
     draft.activeFile && files.includes(draft.activeFile) ? draft.activeFile : files[0] ?? null;
   const activeComments = activeFile ? viewFileReviews[activeFile] ?? [] : [];
   const editable = !resolved && !draft.protection;
+
+  // 单条评审状态权威回写：获得非空评审 / 状态变化（轮询或 SSE 触发 refetch）时通知上层。
+  // 无评审不回调；依赖仅 id/status/回调，避免每次轮询数据对象变化都触发。
+  const reviewStatus = review?.status;
+  const resolvedReviewId = review?.id;
+  useEffect(() => {
+    if (!resolvedReviewId || !reviewStatus) return;
+    onStatusChange?.(resolvedReviewId, reviewStatus);
+  }, [resolvedReviewId, reviewStatus, onStatusChange]);
 
   const {
     status: fileStatus,
@@ -336,6 +348,7 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
 
   const background = review.summary?.trim() ? review.summary : null;
   const badgeLabel = reviewStatusLabel(review.status);
+  // 未知/历史取消原因降级：不展示原始英文枚举，仅保留「已取消」徽标
   const cancelReason = review.status === 'CANCELLED' ? reviewCancelReasonLabel(review.cancelReason) : null;
   const cancelReasonTitle = review.status === 'CANCELLED' ? reviewCancelReasonTitle(review.cancelReason) : null;
 
