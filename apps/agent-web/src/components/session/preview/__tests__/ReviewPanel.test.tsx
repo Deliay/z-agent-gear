@@ -63,12 +63,16 @@ vi.mock('../../../ui/confirm-dialog', () => ({
 
 // 内容组件 seam：受控接口（onAddComment / onLocateResult），验证面板只做编排
 type MockContentProps = {
+  sessionId?: string;
   filePath: string;
   truncated?: boolean;
   editable?: boolean;
   activeCommentId?: string | null;
-  comments?: Array<{ id: string }>;
+  comments?: Array<{ id: string; body?: string }>;
   onAddComment?: (comment: Record<string, unknown>) => void;
+  onUpdateComment?: (patch: { id: string; body: string }) => void;
+  onRemoveComment?: (commentId: string) => void;
+  onActivateComment?: (commentId: string | null) => void;
   onLocateResult?: (commentId: string, status: string) => void;
 };
 
@@ -76,6 +80,7 @@ vi.mock('../CodePreview', () => ({
   CodePreview: (props: MockContentProps) => (
     <div
       data-testid={`mock-code-${props.filePath}`}
+      data-session-id={props.sessionId ?? ''}
       data-truncated={String(props.truncated)}
       data-editable={String(props.editable)}
       data-active={props.activeCommentId ?? ''}
@@ -93,6 +98,30 @@ vi.mock('../CodePreview', () => ({
         }
       >
         mock-annotate
+      </button>
+      <button
+        type="button"
+        data-testid="mock-update"
+        onClick={() => props.onUpdateComment?.({
+          id: props.comments?.[0]?.id ?? 'missing',
+          body: `updated ${props.filePath}`,
+        })}
+      >
+        mock-update
+      </button>
+      <button
+        type="button"
+        data-testid="mock-remove"
+        onClick={() => props.onRemoveComment?.(props.comments?.[0]?.id ?? 'missing')}
+      >
+        mock-remove
+      </button>
+      <button
+        type="button"
+        data-testid="mock-activate"
+        onClick={() => props.onActivateComment?.(props.comments?.[0]?.id ?? 'missing')}
+      >
+        mock-activate
       </button>
       <button
         type="button"
@@ -290,6 +319,22 @@ describe('ReviewPanel · 草稿与提交（T-RVDP28/34/44）', () => {
     render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
     expect(screen.queryByTestId('review-submit-area')).toBeNull();
     expect(screen.getByTestId('review-comment-list').textContent).toContain('before submit');
+  });
+
+  it('T-MIA-WEB17 CodePreview 收到 sessionId 与三回调，编辑/删除写回草稿，激活同步 activeCommentId', async () => {
+    seedComment('rev-1', 'src/a.ts', 'existing');
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    const mock = await screen.findByTestId('mock-code-src/a.ts');
+    expect(mock.getAttribute('data-session-id')).toBe('sess-1');
+
+    fireEvent.click(screen.getByTestId('mock-update'));
+    await waitFor(() => expect(screen.getByTestId('review-comment-list').textContent).toContain('updated src/a.ts'));
+
+    fireEvent.click(screen.getByTestId('mock-activate'));
+    await waitFor(() => expect(screen.getByTestId('mock-code-src/a.ts').getAttribute('data-active')).toBe('c-src/a.ts-existing'));
+
+    fireEvent.click(screen.getByTestId('mock-remove'));
+    await waitFor(() => expect(screen.queryByText('updated src/a.ts')).toBeNull());
   });
 
   it('T-RVDP34 草稿中已移除文件键不渲染、不提交', async () => {
