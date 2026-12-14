@@ -1,5 +1,5 @@
 ---
-description: Markdown / HTML 批注精度与通用批注体验优化（#767）后端 API 集成测试 spec——零后端变更下的消费面回归契约：范围、Aspire 环境、fake controller + MCP review 夹具、精确 Markdown 锚点与特殊字符 HTML selector/innerHtml 原样回读、新旧锚点混排、详情/列表/SSE 一致性、100/500 条与 256 KiB/10,000 字符边界、归属与未认证隔离、GraphQL 零契约漂移、sessionFileContent 内容版本连续性、空载荷合法；含失败判定与执行纪律
+description: Markdown / HTML 批注精度与通用批注体验优化（#767）后端 API 集成测试 spec——零后端变更下的消费面回归契约：范围、Aspire 环境、fake controller + MCP review 夹具与 fs:read-file 应答、精确 Markdown 锚点与特殊字符 HTML selector/innerHtml 原样回读、新旧锚点混排、详情/列表/SSE 一致（先建流后创建）、独立 PENDING 评审的归属与无 token 读写隔离、100/500 条与 256 KiB/10,000 字符边界、live introspection 零契约漂移、sessionFileContent 内容版本连续性、空载荷合法；含失败判定与执行纪律
 type: Permanent
 ---
 
@@ -10,7 +10,7 @@ type: Permanent
 **关联实现计划**：[[20261214-feat-markdown-html-annotation-precision.md]]
 **关联技术提案**：[[../proposals/20261214-feat-markdown-html-annotation-precision.md]]
 **关联契约**：[[../../../contracts/agent-session.graphql]]（**本 spec 断言零契约变更**）
-**Spec 版本**：v1.0
+**Spec 版本**：v1.1（返工修订）
 **创建日期**：2026-12-14
 **作者**：ZeroAsh Agent
 **feat-branch**：`feature/20261214-markdown-html-annotation-precision`
@@ -23,6 +23,8 @@ type: Permanent
 > **复用与交叉说明**：既有 `tests/api/src/agent-api/session-review.test.ts` 覆盖 `T-API-SR1~16`（MCP 创建、提交、取消、过滤、上限、隔离、SSE），`session-content-preview.test.ts` 覆盖 `sessionFileContent`。本 spec **复用其 fake controller + MCP token + `mcp:request` 范式**，不复制/不删除既有断言；交叉部分（如提交、隔离）以「本需求消费的载荷形态」为增量重新表述。
 >
 > **实现期偏差处理**：若发现代码事实与本 spec 不一致（错误文案、上限、字段形态），以代码为准修订本文件，并在实现计划 §8.1 追加 F 条目，不得为了「让 spec 变绿」修改服务端行为。
+>
+> **v1.1 返工修订**：`API-MHA8` 改为独立 PENDING 评审并补无 token 读/写隔离；`API-MHA10` 补齐 fake controller `fs:read-file` 应答夹具；`API-MHA6` 改为先建 SSE 流后创建并统一按 `data.review.id` 过滤；`API-MHA9` 改为 live introspection 与契约字段集合对比（CI 用 `origin/main...HEAD`）；`API-MHA2` 措辞改为「未改写 `anchor.kind`」。
 
 ## 1. 范围
 
@@ -87,11 +89,12 @@ pnpm test -- markdown-html-annotation-precision
 | `newUserToken(prefix)` | `createFrontUser` 开户，返回 token |
 | `registerFakeController(socket, rawKey)` | 复用既有 `register` 握手，返回 `controllerId` |
 | `createWorkspaceAndSession(...)` | 建工作区 + 会话，等待 `acp:start` 并记录 MCP token、回执成功 |
-| `createPendingReview(files, summary)` | `mcp:request` 调 `review` 工具创建 PENDING；用 `sessionReviews(status:PENDING, sessionId)` 轮询确认，不等待工具返回 |
+| `createPendingReview(files, summary)` | `mcp:request` 调 `review` 工具创建 PENDING；用 `sessionReviews(status:PENDING, sessionId)` 轮询确认，不等待工具返回；长等待 promise 以 `.catch(() => null)` 吸收（同 `T-API-SR1`） |
 | `submitReview(reviewId, input)` | `submitSessionReview` mutation，返回 `{ data, errors }` |
 | `fetchReviewDetail(reviewId, token)` | `sessionReview(id)`（字段：`id/sessionId/files/status/fileReviews/comment/cancelReason/resolvedAt`） |
 | `fetchSessionReviews(sessionId, statuses?)` | `sessionReviews(status/statuses, sessionId)` |
-| `openReviewStream(token)` | 复用 `openUserStream`，收集 SSE 事件并支持 `waitFor(type, timeoutMs=8000)` |
+| `openReviewStream(token)` | 封装 `openUserStream(AGENT_API_BASE, token)`（`AGENT_API_BASE = API_URL.replace(/\/graphql\/?$/,'')`）；`waitForEvent(type, predicate, timeoutMs=8000)` 基于 `stream.next(predicate, timeoutMs)` 实现，谓词必须同时匹配 `type` 与 `data.review.id`（避免误收前序事件）；返回 `{ stream, waitForEvent, close }` |
+| `respondFileReads(socket, files)` | **新增**（复用 `review-draft-persistence-support.ts:289-316` 范式）：监听 `fs:read-file`，按绝对路径回发 `fs:read-file:result{success:true,content,truncated,sizeBytes:Buffer.byteLength(content)}`；未命中回 `{success:false,error:'not found'}` |
 | `expectBadUserInput(errors, pattern?)` | 断言 `extensions.code === 'BAD_USER_INPUT'` 且文案匹配 |
 
 ## 3. 数据准备（fixtures）
@@ -102,7 +105,8 @@ pnpm test -- markdown-html-annotation-precision
 - Controller：`type: 'local'`，fake socket 注册 `version: '2.0.0'`。
 - 工作区：`/tmp/mha-ws-<timestamp>`。
 - 会话：`acpServerType: 'opencode'`，`mcpServerIds: []`；`acp:start` 后保存 `mcpEndpoint.token`。
-- 评审文件集合（一次创建，覆盖三种锚点与多文件）：
+- **文件读取应答（`API-MHA10` 前置夹具）**：fake controller 注册后立即调用 `respondFileReads(socket, { "<workspacePath>/README.md": MD_SOURCE, "<workspacePath>/index.html": HTML_SOURCE })`。`sessionFileContent` 下发的是 `path.resolve(worktreePath ?? cwd, rawPath)` 的**绝对路径**，键必须用绝对路径（若不等于 `workspacePath`，以 `createSession` 落库的 `worktreePath ?? cwd` 为准）；响应必须带 `content/truncated/sizeBytes`，否则 15s 后返回 `Controller offline or file read timeout`。
+- 评审文件集合（每个用例各自 `createPendingReview(FILES)`；`FILES` 为候选集合，覆盖三种锚点与多文件，不复用其他用例的评审文档）：
 
 ```ts
 const FILES = [
@@ -117,13 +121,15 @@ const FILES = [
 
 ### 3.2 内容与锚点样本
 
-**Markdown 源文样本**（`README.md`，用于校验区间自洽）：
+**Markdown 源文样本**（`README.md`，用于校验区间自洽；同时作为 `MD_SOURCE` 常量与 `respondFileReads` 的 content）：
 
 ```text
 # Title
 
 Hello **world**
 ```
+
+**HTML 源文样本**（`index.html`，`HTML_SOURCE`）：见下方 HTML 代码块。
 
 - `"world"` 的源文区间为 `[17, 22)`；`source.slice(17, 22) === 'world'`。
 - 旧块级锚点样本：`{ text: 'Hello **world**', startOffset: 9, endOffset: 24 }`（同一文件，用于新旧混排）。
@@ -169,12 +175,14 @@ const specialHtml = {
 
 ## 4. 用例清单与断言
 
+> **通用前置**：除特别说明外，每个用例独立执行「`createPendingReview(FILES)` → 提交 → 读取」，不共享其他用例的评审文档；`API-MHA6` 需先建 SSE 流，`API-MHA8` 必须新建独立 PENDING 评审，`API-MHA10` 依赖 §3.1 的 `respondFileReads` 夹具。
+
 ### 4.1 精确锚点透传（API-MHA1~4）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | **API-MHA1** | Markdown 精确区间与正文原样回读 | 1) `createPendingReview(['README.md',...])`；2) 提交 `{ 'README.md': [preciseMarkdown] }`，`status:'comment'`；3) `sessionReview(id)` | ① `status='COMMENTED'`；② `fileReviews['README.md'][0]` 与 `preciseMarkdown` 深度相等（含 `text/startOffset/endOffset`、body 首尾空格）；③ 未出现「扩展为整段」的 `endOffset=24`；④ `resolvedAt` 非空 |
-| **API-MHA2** | HTML 特殊字符 selector + 净化 innerHtml | 提交 `{ 'index.html': [specialHtml] }` | ① `anchor.selector` 逐字一致；② `innerHtml` 逐字一致且不含 `data-zag-`；③ 服务端未新增 `anchor.kind`、未添加额外字段；④ `body` 原样 |
+| **API-MHA2** | HTML 特殊字符 selector + 净化 innerHtml | 提交 `{ 'index.html': [specialHtml] }` | ① `anchor.selector` 逐字一致；② `innerHtml` 逐字一致且不含 `data-zag-`；③ 服务端未改写 `anchor.kind`、未添加额外字段；④ `body` 原样 |
 | **API-MHA3** | 前端上限内外的 innerHtml 均不被服务端改写 | 同文件提交两条：`innerHtml='a'.repeat(4000)` 与 `'a'.repeat(4001)`，selector 2 KB | ① 两条均被接受且回读长度分别为 4000/4001；② selector 长度不变；③ 说明「4000 截断」是前端职责，服务端只做 256 KiB 总载荷与结构校验 |
 | **API-MHA4** | 新旧 Markdown 锚点同文件混排 | 同文件提交 `[legacyBlock, preciseMarkdown]` | ① 顺序与提交一致；② 两个 `anchor` 各自原样；③ 旧锚点 `text='Hello **world**'`、`start=9/end=24` 未被改写；④ 详情与列表读取一致 |
 
@@ -183,21 +191,21 @@ const specialHtml = {
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | **API-MHA5** | 提交后详情与列表同源 | 提交含 `preciseMarkdown + specialHtml`（跨两文件）→ 分别 `sessionReview(id)` 与 `sessionReviews(sessionId, ['COMMENTED'])` | ① 两处 `fileReviews` 深度相等；② `id/status/resolvedAt` 一致；③ 列表按既有排序返回且能命中本评审 |
-| **API-MHA6** | SSE `session_review_updated` 载荷完整 | 先 `openReviewStream`，再提交 | ① 8s 内收到 `session_review_updated`；② `data.review.id` 匹配；③ `data.review.fileReviews` 与详情深度相等；④ `session_review_requested`（创建时）不携带已提交批注（`fileReviews` 为 null 或缺省） |
+| **API-MHA6** | SSE `session_review_requested` 与 `session_review_updated` 载荷 | 1) 先 `openReviewStream(token)`；2) `createPendingReview` 并等待匹配本评审 `data.review.id` 的 `session_review_requested`；3) `submitReview` 并等待匹配同 id 的 `session_review_updated` | ① 创建事件在流建立之后被捕获（不得先创建后开流）；② `session_review_requested.data.review.fileReviews === null`；③ 更新事件 `data.review.fileReviews` 与 `sessionReview(id)` 详情深度相等；④ `status='COMMENTED'`、`resolvedAt` 非空 |
 
 ### 4.3 既有规则不漂移（API-MHA7~9）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | **API-MHA7** | 条数与字符/字节上限不变 | ① 单文件 100 条精确锚点 → 成功；② 单文件 101 条 → 失败；③ 5 文件 ×100 条 = 500 → 成功；④ 6 文件合计 501 条 → 失败；⑤ 单条 body 10,000 字符 → 成功；⑥ 10,001 字符 → 失败；⑦ 构造 >262,144 字节（100 条 × 2,700 字符）→ 失败 | ②④⑥⑦ 均 `BAD_USER_INPUT`，文案分别匹配 `too many comments for file` / `too many comments` / `comment body too long` / `payload too large`；①③⑤ 成功；失败用例**不改变**评审状态（仍 PENDING，`resolvedAt=null`） |
-| **API-MHA8** | 归属与未认证隔离 | 用户 B 读取/提交用户 A 的 review；无 token 读取 | ① B 读取 `sessionReview(id)` 返回 `null`；② B 提交返回错误文案 `Review not found or already resolved`（无 `BAD_USER_INPUT` 扩展码），且不改变 A 的评审；③ 无 token 读取返回 `Not authenticated`；④ A 的 `fileReviews` 保持 API-MHA5 的结果 |
-| **API-MHA9** | GraphQL 零契约漂移 | introspection 查询 `SessionReview.fileReviews` 与 `SubmitSessionReviewInput.fileReviews` | ① 类型分别为 `JSON` 与 `JSON!`（`SCALAR` / `NON_NULL`）；② `SessionReview` 字段集合与契约文件一致，无 `anchor` 相关新增字段/枚举；③ `git diff --exit-code contracts/` 为空（CI 静态断言） |
+| **API-MHA8** | 归属与未认证隔离（独立 PENDING 评审，不复用其他用例终态） | 1) 用户 A 新建**独立** `PENDING` 评审；2) 用户 B 读取并提交该评审；3) 无 token 读取与提交；4) 用户 A 提交成功后用户 B 再读取 | ① B 读取 `sessionReview(id)` 返回 `null`；② B 对 **PENDING** 评审提交抛 `Review not found or already resolved`（无 `BAD_USER_INPUT`），复查 A 的评审仍为 `PENDING`（`fileReviews=null`、`resolvedAt=null`）；③ 无 token 的 `sessionReview` 与 `submitSessionReview` 均返回 `Not authenticated`；④ A 提交成功后 `status='COMMENTED'`，B 再次读取仍为 `null`；⑤ 同租户跨用户隔离显式复用既有 `T-API-SR16` 基线（本用例覆盖跨用户/跨租户与无 token 边界，不重复其团队工作区夹具） |
+| **API-MHA9** | GraphQL 零契约漂移 | 1) live introspection 查询 `SessionReview.fileReviews` 与 `SubmitSessionReviewInput.fileReviews`；2) 用 `graphql.parse` 解析 `contracts/agent-session.graphql` 的 `SessionReview` / `SubmitSessionReviewInput` 字段集合并与 introspection 对比 | ① 类型分别为 `JSON` 与 `JSON!`（`SCALAR` / `NON_NULL`）；② introspection 字段集合（名称/类型/可空性）与契约文件解析结果完全一致，无 `anchor` 相关新增字段/枚举；③ CI 静态检查为 `git diff --exit-code origin/main...HEAD -- contracts/`（不使用仅探测工作区的 `git diff -- contracts/`） |
 
 ### 4.4 文件读取与空载荷（API-MHA10~11）
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| **API-MHA10** | 同一路径连续读取稳定（前端内容版本依据） | 对 `README.md` 连续调用 `sessionFileContent(sessionId, 'README.md')` 两次 | ① `content` 逐字相等且 `source.slice(17,22)==='world'`；② `truncated/sizeBytes` 两次一致；③ `path` 与请求一致；④ 前端可据此判定「内容未变 → 不重建预览、不换 token」 |
+| **API-MHA10** | 同一路径连续读取稳定（前端内容版本依据） | 前置：fake controller 已注册 `${workspacePath}/README.md` 的 `fs:read-file` 应答（§3.1）；对 `README.md` 连续调用 `sessionFileContent(sessionId, 'README.md')` 两次 | ① `content` 逐字相等且 `source.slice(17,22)==='world'`；② `truncated/sizeBytes` 两次一致（`sizeBytes=Buffer.byteLength(MD_SOURCE)`）；③ `path` 与请求一致（`README.md`）；④ 前端可据此判定「内容未变 → 不重建预览、不换 token」；⑤ 无 15s 超时 |
 | **API-MHA11** | 空 `fileReviews` 合法（清空全部批注） | 提交 `{ fileReviews: {}, status: 'comment' }` | ① 提交成功、`status='COMMENTED'`；② `fileReviews` 回读为 `{}`（非 `null`，区别于 PENDING/CANCELLED 的 `null`）；③ `comment` 可为空；④ 不因空载荷触发 `BAD_USER_INPUT` |
 
 ### 4.5 覆盖矩阵映射
@@ -219,12 +227,14 @@ const specialHtml = {
 1. HTTP 非 2xx，或 GraphQL 返回非预期 `errors`（负向用例只允许指定 `BAD_USER_INPUT`）。
 2. `fileReviews` 任一字段与提交载荷不深度相等：`anchor` 被改写/补字段/丢字段、`body` 被 trim、offset 被字符串化、selector 被转义或反转义、innerHtml 实体被转换。
 3. 状态机不符合预期：成功提交后非 `COMMENTED`、`resolvedAt` 为空；负向用例改变了状态。
-4. 详情、列表、SSE 三处任一数据不一致，或 8s 内未收到 `session_review_updated`。
+4. 详情、列表、SSE 三处任一数据不一致；未在流建立后捕获匹配 `data.review.id` 的 `session_review_requested` / `session_review_updated`（8s 超时）。
 5. 上限用例的错误文案不匹配，或本该通过的边界被拒绝（100/10,000/256 KiB 口径与代码不一致）。
-6. 隔离用例越权成功（能读到/改动他人评审）。
-7. introspection 出现 `anchor` 相关字段/枚举/标量变化，或 `contracts/` 出现非空 diff。
-8. 同一路径两次 `sessionFileContent` 的 `content/truncated/sizeBytes` 不一致（无并发写入前提下）。
+6. 隔离用例越权成功（能读到/改动他人评审），或未使用独立 PENDING 评审导致「终态拦截」冒充「归属隔离」。
+7. live introspection 的字段集合与 `contracts/agent-session.graphql` 解析结果不一致，或出现 `anchor` 相关字段/枚举/标量变化。
+8. 同一路径两次 `sessionFileContent` 的 `content/truncated/sizeBytes` 不一致，或出现 `Controller offline or file read timeout`（说明 `respondFileReads` 未注册/键不是绝对路径）。
 9. 出现未捕获异常、socket/stream 泄漏导致后续用例超时。
+10. `API-MHA8` 复用了其他用例的评审文档，或未覆盖无 token 写路径。
+11. `API-MHA6` 在 `createPendingReview` 之后才建立 SSE 流（必然漏收创建事件）。
 
 ### 5.2 套件级失败判定
 
@@ -235,7 +245,9 @@ const specialHtml = {
 ### 5.3 执行纪律
 
 - **串行**：`tests/api` 已强制 `fileParallelism: false`；本文件内用例顺序执行，不共享评审状态。
-- **一个用例一个评审**（除明确的多文件/多状态用例外），避免 PENDING 文档互相干扰。
+- **一个用例一个评审**（除明确的多文件/多状态用例外），避免 PENDING 文档互相干扰；**隔离用例必须新建独立 PENDING 评审**，不得复用已终态文档。
+- **SSE 先建流后触发**：需要断言创建/更新事件的用例，必须先 `openReviewStream`，再 `createPendingReview` / `submitReview`，谓词同时匹配 `type` 与 `data.review.id`。
+- **文件读取先注册应答**：涉及 `sessionFileContent` 的用例，fake controller 必须已 `respondFileReads` 注册绝对路径，否则按超时直接失败而非降级。
 - **时间断言**只用「非空 / ISO 可解析」，不断言具体时间。
 - **不清理他人数据**：只关闭本套件 socket / SSE stream；测试用户与评审按既有套件惯例保留。
 - **不修改既有 `T-API-SR*`**：若交叉断言冲突，以既有用例为基线、本 spec 调整载荷，不改服务端。
