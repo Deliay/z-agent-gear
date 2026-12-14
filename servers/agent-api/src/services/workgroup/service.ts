@@ -9,7 +9,7 @@ import {
   ORCHESTRATOR_SLUG,
   type WorkgroupMemberState,
 } from '../../models/workgroup-member.js';
-import { WorkgroupMessage } from '../../models/workgroup-message.js';
+import { WorkgroupMessage, type WorkgroupMessageDelivery } from '../../models/workgroup-message.js';
 import { WorkgroupMessageRead } from '../../models/workgroup-message-read.js';
 import {
   actorFilter,
@@ -48,6 +48,9 @@ import { cleanupGroupWorktreesBestEffort } from './worktree-cleanup.js';
 import { workgroupMemberStateMutex } from './member-state-lock.js';
 import { memberCommandKey, memberCommandMutex } from './member-command-mutex.js';
 import { WorkgroupError } from './errors.js';
+import { normalizeMessageDelivery } from './message-delivery.js';
+import { dispatchWorkgroupMessage } from './message-dispatch.js';
+import { listWorkgroupSummaries, type WorkgroupSummaryView } from './summary.js';
 import { commitSettingsService } from '../commit-settings-service.js';
 import {
   provisionWorktree,
@@ -79,6 +82,9 @@ const MESSAGE_DESCRIPTION_MAX_LENGTH = 1000;
 const MESSAGE_BODY_MAX_LENGTH = 200_000;
 /** 人工催促备注上限（可选、单行化后校验） */
 const NUDGE_NOTE_MAX_LENGTH = 500;
+
+/** 落库后投递由 `message-dispatch.ts` 编排（同一接收者串行保序，见该模块） */
+
 /** 换模型续跑附加指令上限（与催促备注同口径） */
 const CONTINUE_PROMPT_MAX_LENGTH = 500;
 
@@ -160,10 +166,16 @@ export interface WorkgroupMessageView {
   sender: string;
   receivers: string[];
   unreadForHuman: boolean;
+  /** 投递方式（发送期意图，随消息冻结；历史行缺字段按 QUEUE） */
+  delivery: WorkgroupMessageDelivery;
   createdAt: string;
 }
 
-export interface WorkgroupSummary {
+/** MCP 读工具投影：不透出 delivery（D22/D26 单一实现） */
+export type WorkgroupMessageMcpView = Omit<WorkgroupMessageView, 'delivery'>;
+
+/** 工作组列表轻量条目（MCP `workgroup_list`；与 GraphQL WorkgroupSummary 同名不同义，D16） */
+export interface WorkgroupListEntry {
   workgroupId: string;
   name: string;
   status: WorkgroupStatus;
@@ -315,6 +327,12 @@ function mapMember(
 }
 
 /**
+ * 消息视图投影单一实现（D26）：
+ * - `includeDelivery` 缺省 true（GraphQL / 人类视图）；
+ * - `listMessages` / `listUnread`（MCP 读工具）传 false，输出不含 `delivery`。
+ */
+
+/**
  * 组级 Agent 默认配置（读时回退来源；缺 `acpServerType` 视为不可用）。
  * 仅在已持有 group 的装配阶段使用，避免 resolver 内额外查组。
  */
@@ -335,8 +353,9 @@ function groupAgentDefaults(
 function mapMessage(
   message: Record<string, unknown>,
   unreadForHuman = false,
+  opts: { includeDelivery?: boolean } = {},
 ): WorkgroupMessageView {
-  return {
+  const view: WorkgroupMessageView = {
     id: String(message._id),
     slug: String(message.slug),
     subject: String(message.subject),
@@ -344,8 +363,19 @@ function mapMessage(
     sender: String(message.senderSlug),
     receivers: ((message.receiverSlugs ?? []) as string[]).map(String),
     unreadForHuman,
+    delivery: message.delivery === 'INTERRUPT' ? 'INTERRUPT' : 'QUEUE',
     createdAt: iso(message.createdAt) ?? '',
   };
+  return view;
+}
+
+/** MCP 读投影：在 `mapMessage` 单一实现上剥离 delivery（禁止在调用方二次拼装） */
+function mapMessageForMcp(
+  message: Record<string, unknown>,
+  unreadForHuman = false,
+): WorkgroupMessageMcpView {
+  const { delivery: _delivery, ...rest } = mapMessage(message, unreadForHuman);
+  return rest;
 }
 
 export class WorkgroupService {
@@ -383,7 +413,12 @@ export class WorkgroupService {
     return `${groupSlug}/${slug}`;
   }
 
-  /** 拉起成员会话（orchestrator / role），成功后 CAS CREATING→ACTIVE */
+  /**
+   * 拉起成员会话（orchestrator / role），成功后 CAS CREATING→ACTIVE。
+   *
+   * **调用方必须持有 `workgroupMemberStateMutex`（按 memberId）**：本方法不再自行加锁，
+   * 避免与调用方的启动/重试/失败收敛段形成嵌套（`KeyedMutex` 非可重入，F38）。
+   */
   private async startMemberSession(
     userId: string,
     group: {
@@ -407,6 +442,7 @@ export class WorkgroupService {
     prompt: string,
   ): Promise<string> {
     let sessionId: string | undefined;
+    let closed = false;
     // 快照优先、缺省回退组默认（Issue #648）：成员快照 `''` = 沿用该 harness 默认（不覆盖）
     const snapshot = normalizeMemberAgentConfig(member.agentConfig);
     const effective = {
@@ -458,12 +494,14 @@ export class WorkgroupService {
         ...(effective.modelId ? { modelId: effective.modelId } : {}),
       });
       sessionId = String(session.id);
-      // 生效范围与工作目录快照回写成员行（C0 不变量 14 / D-B9）：
+      // 生效范围、工作目录快照与**本次 sessionId** 同一次回写（F42 / D12）：
+      // 建会话成功后立即落库，保证 CREATING → FAILED 时仍保留本次会话 id 可追溯。
       // GROUP_SHARED 复用组路径且不写分支；MEMBER_ISOLATED 写独立路径+分支；null 清空三者。
       await WorkgroupMember.updateOne(
         { _id: member._id },
         {
           $set: {
+            sessionId,
             worktreeScope,
             worktreePath:
               worktreeScope === 'GROUP_SHARED'
@@ -481,9 +519,31 @@ export class WorkgroupService {
         type: 'text',
         content: prompt,
       });
+      // 激活前重读会话存活态：创建瞬间崩溃/已结束不得留下僵尸 ACTIVE（D12）。
+      // 注：`Session.status` 枚举无 `removed`（removed 仅事件态），故只判 `ended` 与文档缺失。
+      const live = await Session.findById(sessionId).select('status').lean();
+      const liveStatus = (live as { status?: string } | null)?.status;
+      if (!live || liveStatus === 'ended') {
+        closed = true;
+        await this.closeMemberSession(userId, sessionId, 'workgroup_member_start_failed');
+        logger.warn(
+          {
+            event: 'workgroup-member-activation-session-dead',
+            workgroupId: String(group._id),
+            memberId: String(member._id),
+            sessionId,
+            sessionStatus: liveStatus ?? null,
+          },
+          'workgroup member activation aborted: session already terminal',
+        );
+        throw new WorkgroupError(
+          'WORKGROUP_MEMBER_START_FAILED',
+          '成员会话在激活前已结束，请重试拉起',
+        );
+      }
       const activated = await WorkgroupMember.findOneAndUpdate(
         { _id: member._id, state: 'CREATING' },
-        { $set: { state: 'ACTIVE', sessionId } },
+        { $set: { state: 'ACTIVE', sessionId, failReason: null } },
         { returnDocument: 'after' },
       );
       if (!activated) {
@@ -492,7 +552,7 @@ export class WorkgroupService {
       return sessionId;
     } catch (err) {
       // 拉起半途失败：关闭已创建的会话，避免孤儿会话继续运行（成员行随后由调用方置 FAILED）
-      if (sessionId) {
+      if (sessionId && !closed) {
         await this.closeMemberSession(userId, sessionId, 'workgroup_member_start_failed');
       }
       throw err;
@@ -643,31 +703,34 @@ export class WorkgroupService {
     });
 
     const orchestratorMode = resolveMemberWorktreeScope(worktreeMode, 'INHERIT');
-    try {
-      await this.startMemberSession(
-        userId,
-        group as never,
-        { _id: orchestrator._id, slug: ORCHESTRATOR_SLUG },
-        buildOrchestratorPrompt({
-          workgroupName: name,
-          goal,
-          worktreeScope: orchestratorMode,
-        }),
-      );
-      await Workgroup.updateOne(
-        { _id: group._id },
-        { $set: { orchestratorMemberId: orchestrator._id } },
-      );
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      await WorkgroupMember.updateOne(
-        { _id: orchestrator._id, state: 'CREATING' },
-        { $set: { state: 'FAILED', failReason: reason } },
-      );
-      throw err instanceof WorkgroupError
-        ? err
-        : new WorkgroupError('WORKGROUP_CREATE_FAILED', `编排者会话拉起失败：${reason}`);
-    }
+    // per-member 互斥最外层：启动 + 失败收敛单段（D11，禁止嵌套同 key）
+    await workgroupMemberStateMutex.runExclusive(String(orchestrator._id), async () => {
+      try {
+        await this.startMemberSession(
+          userId,
+          group as never,
+          { _id: orchestrator._id, slug: ORCHESTRATOR_SLUG },
+          buildOrchestratorPrompt({
+            workgroupName: name,
+            goal,
+            worktreeScope: orchestratorMode,
+          }),
+        );
+        await Workgroup.updateOne(
+          { _id: group._id },
+          { $set: { orchestratorMemberId: orchestrator._id } },
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        await WorkgroupMember.updateOne(
+          { _id: orchestrator._id, state: 'CREATING' },
+          { $set: { state: 'FAILED', failReason: reason } },
+        );
+        throw err instanceof WorkgroupError
+          ? err
+          : new WorkgroupError('WORKGROUP_CREATE_FAILED', `编排者会话拉起失败：${reason}`);
+      }
+    });
 
     return { workgroupId: String(group._id), name };
   }
@@ -767,7 +830,7 @@ export class WorkgroupService {
   }
 
   /** `workgroup_list`：当前用户可见（未删除）工作组 */
-  async list(userId: string): Promise<WorkgroupSummary[]> {
+  async list(userId: string): Promise<WorkgroupListEntry[]> {
     const groups = await Workgroup.find({ ...actorFilter(userId), deletedAt: null })
       .sort({ createdAt: -1 })
       .lean();
@@ -932,27 +995,7 @@ export class WorkgroupService {
 
     let memberId: string;
     if (existing) {
-      // 失败重试：复用同一成员行（Dashboard 可见失败行，编排者可重试）
-      const retried = await WorkgroupMember.findOneAndUpdate(
-        { _id: existing._id, state: 'FAILED' },
-        {
-          $set: {
-            state: 'CREATING',
-            subject,
-            initialPrompt,
-            failReason: null,
-            destroyedAt: null,
-            worktreeMode: requestedMode,
-            ...(agentConfig ? { agentConfig } : {}),
-          },
-          ...(agentConfig ? {} : { $unset: { agentConfig: '' } }),
-        },
-        { returnDocument: 'after' },
-      );
-      if (!retried) {
-        throw new WorkgroupError('SLUG_CONFLICT', `角色 slug「${slug}」状态已变化，请刷新后重试`);
-      }
-      memberId = String(retried._id);
+      memberId = String(existing._id);
     } else {
       try {
         const member = await WorkgroupMember.create({
@@ -975,35 +1018,87 @@ export class WorkgroupService {
       }
     }
 
-    try {
-      await this.startMemberSession(
-        userId,
-        group as never,
-        {
-          _id: memberId,
-          slug,
-          agentConfig: agentConfig ?? undefined,
-          worktreeMode: requestedMode,
-        },
-        buildMemberPrompt({
-          workgroupName: String(group.name),
-          slug,
-          subject,
-          initialPrompt,
-          worktreeScope,
-          memberWorktreeMode: requestedMode,
-        }),
-      );
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      await WorkgroupMember.updateOne(
-        { _id: memberId, state: 'CREATING' },
-        { $set: { state: 'FAILED', failReason: reason } },
-      );
-      throw err instanceof WorkgroupError
-        ? err
-        : new WorkgroupError('WORKGROUP_MEMBER_START_FAILED', `角色会话拉起失败：${reason}`);
-    }
+    // per-member 互斥最外层（D11）：持锁后复核 → 重试复位 → 启动 → 失败收敛单段，
+    // 禁止嵌套同 key；`startMemberSession` 契约要求调用方已持锁。
+    await workgroupMemberStateMutex.runExclusive(memberId, async () => {
+      // 持锁后复核组仍 ACTIVE 未软删（D27：与归档/删除并发时不白建孤儿会话）
+      const liveGroup = await Workgroup.findOne({ _id: group._id, deletedAt: null })
+        .select('status')
+        .lean();
+      if (!liveGroup || liveGroup.status !== 'ACTIVE') {
+        if (!existing) {
+          // 新建行尚未建会话：直接收敛为不可恢复的终态，避免 ARCHIVED 组残留 CREATING 僵尸
+          await WorkgroupMember.updateOne(
+            { _id: memberId, state: 'CREATING' },
+            { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
+          );
+        }
+        throw new WorkgroupError('INVALID_STATE', '工作组已归档或删除，不能创建角色');
+      }
+
+      if (existing) {
+        // 失败重试：复用同一成员行；同步清空旧 sessionId 与 failReason（D13）
+        const retried = await WorkgroupMember.findOneAndUpdate(
+          { _id: existing._id, state: 'FAILED' },
+          {
+            $set: {
+              state: 'CREATING',
+              subject,
+              initialPrompt,
+              failReason: null,
+              destroyedAt: null,
+              sessionId: null,
+              worktreeMode: requestedMode,
+              ...(agentConfig ? { agentConfig } : {}),
+            },
+            ...(agentConfig ? {} : { $unset: { agentConfig: '' } }),
+          },
+          { returnDocument: 'after' },
+        );
+        if (!retried) {
+          throw new WorkgroupError(
+            'SLUG_CONFLICT',
+            `角色 slug「${slug}」状态已变化，请刷新后重试`,
+          );
+        }
+      } else {
+        // 新建行复核仍为 CREATING（并发销毁/归档可能已改写）
+        const created = await WorkgroupMember.findById(memberId).select('state').lean();
+        if (!created || created.state !== 'CREATING') {
+          throw new WorkgroupError('INVALID_STATE', '角色状态已变化，请刷新后重试');
+        }
+      }
+
+      try {
+        await this.startMemberSession(
+          userId,
+          group as never,
+          {
+            _id: memberId,
+            slug,
+            agentConfig: agentConfig ?? undefined,
+            worktreeMode: requestedMode,
+          },
+          buildMemberPrompt({
+            workgroupName: String(group.name),
+            slug,
+            subject,
+            initialPrompt,
+            worktreeScope,
+            memberWorktreeMode: requestedMode,
+          }),
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        await WorkgroupMember.updateOne(
+          { _id: memberId, state: 'CREATING' },
+          { $set: { state: 'FAILED', failReason: reason } },
+        );
+        throw err instanceof WorkgroupError
+          ? err
+          : new WorkgroupError('WORKGROUP_MEMBER_START_FAILED', `角色会话拉起失败：${reason}`);
+      }
+    });
 
     return { slug, agentConfig, worktreeMode: requestedMode, worktreeScope };
   }
@@ -1032,17 +1127,21 @@ export class WorkgroupService {
     if (group.status === 'ARCHIVED') {
       throw new WorkgroupError('INVALID_STATE', '工作组已归档，不能销毁角色');
     }
-    const destroyed = await WorkgroupMember.findOneAndUpdate(
-      { _id: member._id, state: { $in: ['CREATING', 'ACTIVE', 'FAILED'] } },
-      { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
-      { returnDocument: 'after' },
-    );
-    if (!destroyed) {
-      throw new WorkgroupError('INVALID_STATE', `角色「${slug}」状态已变化，请刷新后重试`);
-    }
-    if (member.sessionId) {
-      await this.closeMemberSession(userId, String(member.sessionId), 'workgroup_role_destroy');
-    }
+    // per-member 互斥最外层（D11）：CAS 与关会话单段，避免与启动/失效同步互相覆盖
+    const memberId = String(member._id);
+    await workgroupMemberStateMutex.runExclusive(memberId, async () => {
+      const destroyed = await WorkgroupMember.findOneAndUpdate(
+        { _id: member._id, state: { $in: ['CREATING', 'ACTIVE', 'FAILED'] } },
+        { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
+        { returnDocument: 'after' },
+      );
+      if (!destroyed) {
+        throw new WorkgroupError('INVALID_STATE', `角色「${slug}」状态已变化，请刷新后重试`);
+      }
+      if (member.sessionId) {
+        await this.closeMemberSession(userId, String(member.sessionId), 'workgroup_role_destroy');
+      }
+    });
     return { ok: true };
   }
 
@@ -1058,7 +1157,7 @@ export class WorkgroupService {
     }
   }
 
-  /** `message_send`：slug 预检 + E11000 兜底（D8）；receivers 空/@all = 广播；落库后触发调度 */
+  /** `message_send`：slug 预检 + E11000 兜底（D8）；receivers 空/@all = 广播；落库后触发投递编排 */
   async sendMessage(
     userId: string,
     workgroupId: string,
@@ -1069,6 +1168,8 @@ export class WorkgroupService {
       description: unknown;
       body: unknown;
       receivers?: unknown;
+      /** 投递方式（可选，缺省 QUEUE；发送期意图，随消息冻结） */
+      delivery?: unknown;
     },
   ): Promise<{ messageId: string; slug: string }> {
     await this.requireActiveMember(workgroupId, senderSlug);
@@ -1080,6 +1181,7 @@ export class WorkgroupService {
       MESSAGE_DESCRIPTION_MAX_LENGTH,
     );
     const body = requireText(input.body, 'body', MESSAGE_BODY_MAX_LENGTH);
+    const delivery = normalizeMessageDelivery(input.delivery);
 
     const members = await WorkgroupMember.find({ workgroupId }).select('slug').lean();
     const memberSlugs = new Set(members.map((member) => String(member.slug)));
@@ -1130,6 +1232,7 @@ export class WorkgroupService {
         body,
         senderSlug,
         receiverSlugs: receivers,
+        delivery,
       })) as never;
     } catch (err) {
       if (isDuplicateKeyError(err)) {
@@ -1148,13 +1251,18 @@ export class WorkgroupService {
       });
     }
 
-    // fire-and-forget：调度失败仅 warn，不影响消息落库与工具返回（计划 D7/D12）
-    void this.dispatchMessage(userId, workgroupId, senderSlug, {
-      messageId: String(message._id),
-      slug,
-      subject,
-      description,
-      receiverSlugs: receivers,
+    // fire-and-forget：投递失败仅 warn，不影响消息落库与工具返回（计划 D7/D12）
+    void dispatchWorkgroupMessage({
+      workgroupId,
+      senderSlug,
+      message: {
+        messageId: String(message._id),
+        slug,
+        subject,
+        description,
+        receiverSlugs: receivers,
+      },
+      delivery,
     }).catch((err: unknown) => {
       logger.warn(
         { event: 'workgroup-message-dispatch-failed', workgroupId, err },
@@ -1163,92 +1271,6 @@ export class WorkgroupService {
     });
 
     return { messageId: String(message._id), slug };
-  }
-
-  /**
-   * 落库后「先停后发」调度（计划 D7/D12）。
-   *
-   * - 目标集合：定向接收者或广播 → 排除 sender 自身 / `HUMAN` / 非 ACTIVE / 空 sessionId；
-   * - 轻量校验会话：文档不存在（已删除 ≙ removed）或 `status==='ended'` → 跳过；
-   * - 每接收者经 `memberCommandMutex`（与换模型共用同一 key）串行：先 cancelGeneration 再 addMessage；
-   * - 投递不写已读记录、不 resume 已结束会话。
-   */
-  private async dispatchMessage(
-    userId: string,
-    workgroupId: string,
-    senderSlug: string,
-    message: {
-      messageId: string;
-      slug: string;
-      subject: string;
-      description: string;
-      receiverSlugs: string[];
-    },
-  ): Promise<void> {
-    const members = await WorkgroupMember.find({ workgroupId }).lean();
-    const receiverSet = new Set(message.receiverSlugs);
-    const broadcast = message.receiverSlugs.length === 0;
-    const targets = members.filter((member) => {
-      const slug = String(member.slug);
-      if (slug === senderSlug) return false;
-      if (member.kind === 'HUMAN') return false;
-      if (member.state !== 'ACTIVE') return false;
-      if (!member.sessionId) return false;
-      return broadcast || receiverSet.has(slug);
-    });
-    if (targets.length === 0) return;
-
-    const notification = buildMessageNotification({
-      senderSlug,
-      subject: message.subject,
-      description: message.description,
-      messageId: message.messageId,
-      slug: message.slug,
-    });
-
-    await Promise.all(
-      targets.map(async (member) => {
-        const sessionId = String(member.sessionId);
-        const session = await Session.findById(sessionId).select('status').lean();
-        if (!session || session.status === 'ended') return;
-
-        await memberCommandMutex.runExclusive(
-          memberCommandKey(workgroupId, String(member.slug)),
-          async () => {
-            try {
-              await sessionService.cancelGeneration(sessionId, userId);
-            } catch (err) {
-              logger.warn(
-                {
-                  event: 'workgroup-dispatch-cancel-failed',
-                  workgroupId,
-                  sessionId,
-                  err,
-                },
-                'workgroup dispatch cancel failed',
-              );
-            }
-            try {
-              await sessionService.addMessage(sessionId, {
-                direction: 'input',
-                type: 'text',
-                content: notification,
-              });
-            } catch (err) {
-              logger.warn(
-                {
-                  event: 'workgroup-dispatch-send-failed',
-                  workgroupId,
-                  sessionId,
-                  err,
-                },
-                'workgroup dispatch send failed',
-              );
-            }
-          },
-        );
-      }),
-    );
   }
 
   /** 人类发消息（GraphQL `sendWorkgroupMessage`）：缺省兜底 + 默认 @orchestrator，复用 sendMessage */
@@ -1261,6 +1283,7 @@ export class WorkgroupService {
       description?: unknown;
       body: unknown;
       receivers?: unknown;
+      delivery?: unknown;
     },
   ): Promise<WorkgroupMessageView> {
     this.assertWritable();
@@ -1289,6 +1312,7 @@ export class WorkgroupService {
       description,
       body,
       receivers,
+      delivery: input.delivery,
     });
     const message = await WorkgroupMessage.findById(created.messageId).lean();
     if (!message) {
@@ -1303,7 +1327,7 @@ export class WorkgroupService {
    * 5 个合法入口：成员自报（`updateStatus`）、成员发群消息（`sendMessage`）、
    * 人工催促（`nudgeMember`）、会话恢复钩子 CAS 成功后、
    * 运行期更换模型并续跑成功（`switchMemberModel`，Issue #762）。
-   * `dispatchMessage` 显式不复位。
+   * 投递编排（`message-dispatch`）显式不复位。
    */
   async resetIdleCycle(workgroupId: string, identifier: string): Promise<void> {
     if (!mongoose.isValidObjectId(workgroupId) || !identifier) return;
@@ -1465,7 +1489,8 @@ export class WorkgroupService {
    *
    * 单一写入口（GraphQL `switchWorkgroupMemberModel` 与 MCP `role_switch_model` 共用）：
    * 锁外无副作用校验（可见性 / 入参 / 归属三元 / 权威清单 / 无变更）
-   * → 成员级 `memberCommandMutex`（与「先停后发」同一把锁）→ 写前 `assertSessionWritable`
+   * → 成员级 `memberCommandMutex`（同一成员的写命令串行；群消息投递经会话待发队列在 idle 边沿派发，
+   * 天然不与换模型续跑交错）→ 写前 `assertSessionWritable`
    * → 锁内重读状态 →（running 时）停止 + 等待 idling（15s）→ `setMode`（可选）→ `setModel`
    * → CAS 物化 `agentConfig` → 注入续跑提示 → 续跑成功后复位停滞周期。
    *
@@ -1928,8 +1953,8 @@ export class WorkgroupService {
     return new Set(reads.map((read) => String((read as { messageId: unknown }).messageId)));
   }
 
-  /** `messages_list`：全部消息元数据（不含正文），附带人类未读标记 */
-  async listMessages(workgroupId: string): Promise<WorkgroupMessageView[]> {
+  /** `messages_list`：全部消息元数据（不含正文与 delivery；MCP 读投影，D22/D26） */
+  async listMessages(workgroupId: string): Promise<WorkgroupMessageMcpView[]> {
     const messages = await WorkgroupMessage.find({ workgroupId }).sort({ createdAt: 1 }).lean();
     const readIds = await this.loadHumanReadIds(
       workgroupId,
@@ -1937,7 +1962,7 @@ export class WorkgroupService {
     );
     const flags = buildHumanUnreadFlags(messages as never, readIds);
     return messages.map((message) =>
-      mapMessage(
+      mapMessageForMcp(
         message as Record<string, unknown>,
         flags.messageUnread.get(String(message._id)) ?? false,
       ),
@@ -1971,7 +1996,7 @@ export class WorkgroupService {
     userId: string,
     workgroupId: string,
     memberSlug: string,
-  ): Promise<WorkgroupMessageView[]> {
+  ): Promise<WorkgroupMessageMcpView[]> {
     await this.requireActiveMember(workgroupId, memberSlug);
     const candidates = await WorkgroupMessage.find({
       workgroupId,
@@ -2003,7 +2028,7 @@ export class WorkgroupService {
     );
     const flags = buildHumanUnreadFlags(unread as never, humanReadIds);
     return unread.map((message) =>
-      mapMessage(
+      mapMessageForMcp(
         message as Record<string, unknown>,
         flags.messageUnread.get(String(message._id)) ?? false,
       ),
@@ -2095,14 +2120,17 @@ export class WorkgroupService {
       // @人类 无会话且恒 ACTIVE：归档不置 DESTROYED（计划 D8/实现点 4）
       if (member.kind === 'HUMAN') continue;
       if (member.state === 'DESTROYED') continue;
-      const destroyed = await WorkgroupMember.findOneAndUpdate(
-        { _id: member._id, state: { $in: ['CREATING', 'ACTIVE', 'FAILED'] } },
-        { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
-        { returnDocument: 'after' },
-      );
-      if (destroyed && member.sessionId) {
-        await this.closeMemberSession(userId, String(member.sessionId), 'workgroup_archive');
-      }
+      // per-member 互斥最外层（D11）：CAS + 关会话单段
+      await workgroupMemberStateMutex.runExclusive(String(member._id), async () => {
+        const destroyed = await WorkgroupMember.findOneAndUpdate(
+          { _id: member._id, state: { $in: ['CREATING', 'ACTIVE', 'FAILED'] } },
+          { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
+          { returnDocument: 'after' },
+        );
+        if (destroyed && member.sessionId) {
+          await this.closeMemberSession(userId, String(member.sessionId), 'workgroup_archive');
+        }
+      });
     }
     if (group.status !== 'ARCHIVED' || !group.archivedAt) {
       await Workgroup.updateOne(
@@ -2284,6 +2312,11 @@ export class WorkgroupService {
       .sort({ createdAt: -1 })
       .lean();
     return this.assembleViews(groups as Array<Record<string, unknown>>, opts);
+  }
+
+  /** 侧边栏列表轻量汇总（GraphQL `workgroupSummaries`）：固定成本、不含成员与消息明细 */
+  async listSummaries(userId: string, archived?: boolean): Promise<WorkgroupSummaryView[]> {
+    return listWorkgroupSummaries(userId, archived);
   }
 
   /** 工作组只读摘要（`members_list` 返回 group 元数据；不做成员/消息装配） */

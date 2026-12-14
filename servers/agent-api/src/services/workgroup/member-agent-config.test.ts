@@ -8,6 +8,8 @@ vi.mock('../session.js', () => ({
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
     cancelGeneration: vi.fn(async () => true),
+    assertSessionWritable: vi.fn(async () => undefined),
+    getSessionStatusRaw: vi.fn(async () => 'idling'),
     getAcpServerOptions: vi.fn(async () => ({
       modes: [{ id: 'build', name: 'Build' }],
       models: [{ id: 'mimo', name: 'MiMo' }],
@@ -108,6 +110,16 @@ beforeEach(async () => {
     WorkgroupMessageRead.deleteMany({}),
     Session.deleteMany({}),
   ]);
+  // F44：seed 存活会话供激活前存活校验
+  await Session.create({
+    _id: '507f1f77bcf86cd7994390a1',
+    userId: USER_ID,
+    controllerId: CONTROLLER_ID,
+    controllerName: 'ctrl',
+    acpServerType: 'opencode',
+    controllerWorkspaceId: '507f1f77bcf86cd799439014',
+    status: 'idling',
+  });
 });
 
 describe('role_create 成员配置快照（API-WGC*）', () => {

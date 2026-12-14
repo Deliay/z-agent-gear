@@ -16,6 +16,7 @@ vi.mock('../../services/workgroup/service.js', async (importOriginal) => {
       createByUser: vi.fn(),
       sendMessageByHuman: vi.fn(),
       listViews: vi.fn(),
+      listSummaries: vi.fn(),
       get: vi.fn(),
       nudgeMember: vi.fn(),
       switchMemberModel: vi.fn(),
@@ -165,7 +166,33 @@ describe('workgroup resolvers（Phase 3）', () => {
       description: undefined,
       body: '正文',
       receivers: undefined,
+      delivery: undefined,
     });
+  });
+
+  it('T-WGSTB23: sendWorkgroupMessage 透传 delivery；workgroupSummaries 透传 archived 三态', async () => {
+    vi.mocked(workgroupService.sendMessageByHuman).mockResolvedValue({ id: 'm-1' } as never);
+    await workgroupResolvers.Mutation.sendWorkgroupMessage(
+      {},
+      { id: 'wg-1', input: { body: '正文', delivery: 'INTERRUPT' } },
+      context,
+    );
+    expect(workgroupService.sendMessageByHuman).toHaveBeenLastCalledWith('user-1', 'wg-1', {
+      slug: undefined,
+      subject: undefined,
+      description: undefined,
+      body: '正文',
+      receivers: undefined,
+      delivery: 'INTERRUPT',
+    });
+
+    vi.mocked(workgroupService.listSummaries).mockResolvedValue([] as never);
+    await workgroupResolvers.Query.workgroupSummaries({}, {}, context);
+    expect(workgroupService.listSummaries).toHaveBeenLastCalledWith('user-1', undefined);
+    await workgroupResolvers.Query.workgroupSummaries({}, { archived: true }, context);
+    expect(workgroupService.listSummaries).toHaveBeenLastCalledWith('user-1', true);
+    await workgroupResolvers.Query.workgroupSummaries({}, { archived: false }, context);
+    expect(workgroupService.listSummaries).toHaveBeenLastCalledWith('user-1', false);
   });
 
   it('WorkgroupError 文案逐字透传，其余收敛 internal error', async () => {

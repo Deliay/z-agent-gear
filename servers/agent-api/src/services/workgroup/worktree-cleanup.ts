@@ -5,6 +5,7 @@ import { Session } from '../../models/session.js';
 import { Workgroup } from '../../models/workgroup.js';
 import {
   WorkgroupMember,
+  ORCHESTRATOR_SLUG,
   type WorkgroupMemberKind,
   type WorkgroupMemberState,
   type WorkgroupWorktreeCleanupState,
@@ -30,6 +31,7 @@ import {
 } from '../workflow/worktree-utils.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import { WorkgroupError, WORKTREE_PATH_INVALID_MESSAGE } from './errors.js';
+import { workgroupMemberStateMutex } from './member-state-lock.js';
 
 /**
  * 成员 Worktree 清理编排（Issue #648 / 后端方案 §2.3、§5.1.2）。
@@ -69,6 +71,8 @@ export interface WorkgroupWorktreeView {
   cleanupError: string | null;
   cleanupAttemptedAt: string | null;
   removedAt: string | null;
+  /** 派生：是否允许再次发起销毁（单行/批量/弹窗计数唯一口径） */
+  cleanupRetryable: boolean;
 }
 
 /** 组级共享副本读模型（仅 GROUP_SHARED 的组有值） */
@@ -80,6 +84,8 @@ export interface WorkgroupSharedWorktreeView {
   cleanupError: string | null;
   cleanupAttemptedAt: string | null;
   removedAt: string | null;
+  /** 派生：与成员级逐字同口径 */
+  cleanupRetryable: boolean;
 }
 
 /** 组共享副本销毁结果（单行语义） */
@@ -218,6 +224,41 @@ function isPendingLeaseActive(attemptedAt: unknown): boolean {
   if (!(attemptedAt instanceof Date)) return false;
   const age = Date.now() - attemptedAt.getTime();
   return age >= 0 && age < CLEANUP_PENDING_LEASE_MS;
+}
+
+/**
+ * 可销毁口径（唯一裁决点，D15）：
+ * `state != REMOVED && !(state == PENDING && 清理租约未过期)`。
+ * 边界：恰好 2 分钟按「租约已过期」处理 → 可重试。前端不做时间比较、不复制租约常量。
+ */
+export function cleanupRetryable(
+  state: WorkgroupWorktreeCleanupState,
+  attemptedAt: unknown,
+  now: number = Date.now(),
+): boolean {
+  if (state === 'REMOVED') return false;
+  if (state === 'PENDING') {
+    if (!(attemptedAt instanceof Date)) return true;
+    const age = now - attemptedAt.getTime();
+    if (age >= 0 && age < CLEANUP_PENDING_LEASE_MS) return false;
+  }
+  return true;
+}
+
+/**
+ * 超租约 PENDING 的重新认领条件（与 `cleanupRetryable` 单一口径对齐）：
+ * - `attemptedAt` 早于 cutoff（正常过期）；
+ * - `attemptedAt` 为 null / 缺失（中断遗留，无法判定在飞 → 允许重试）；
+ * - `attemptedAt` 在未来（时钟回拨，按中断遗留处理）。
+ * Mongoose `$lt` 不匹配 null/缺失，因此必须显式 `$or`，否则派生字段显示「可重试」但认领恒失败。
+ */
+function pendingReclaimConditions(cutoff: Date): Array<Record<string, unknown>> {
+  return [
+    { worktreeCleanupAttemptedAt: { $lt: cutoff } },
+    { worktreeCleanupAttemptedAt: null },
+    { worktreeCleanupAttemptedAt: { $exists: false } },
+    { worktreeCleanupAttemptedAt: { $gt: new Date() } },
+  ];
 }
 
 function normalizePath(context: CleanupContext, worktreePath: unknown): string | null {
@@ -360,6 +401,7 @@ export async function listWorkgroupWorktrees(
       cleanupError: member.worktreeCleanupError ? String(member.worktreeCleanupError) : null,
       cleanupAttemptedAt: iso(member.worktreeCleanupAttemptedAt),
       removedAt: iso(member.worktreeRemovedAt),
+      cleanupRetryable: cleanupRetryable(cleanupState, member.worktreeCleanupAttemptedAt),
     });
   }
   return views;
@@ -406,6 +448,7 @@ export async function getSharedWorktree(
       : null,
     cleanupAttemptedAt: iso(context.group.worktreeCleanupAttemptedAt),
     removedAt: iso(context.group.worktreeRemovedAt),
+    cleanupRetryable: cleanupRetryable(cleanupState, context.group.worktreeCleanupAttemptedAt),
   };
 }
 
@@ -506,6 +549,13 @@ async function destroyOne(
   if (currentState !== 'NONE' && currentState !== 'FAILED' && currentState !== 'PENDING') {
     return { id, memberSlug, success: false, skipped: true, rejected: false, error: null };
   }
+  // 编排者保护（D14）：ACTIVE 组不得销毁 @orchestrator 独立副本；归档/删除后放行
+  if (context.group.status === 'ACTIVE' && memberSlug === ORCHESTRATOR_SLUG) {
+    throw new WorkgroupError(
+      'INVALID_STATE',
+      '工作组仍在协作中，不能销毁编排者的 Worktree；请先归档或删除工作组',
+    );
+  }
   const logContext = {
     memberId: id,
     workgroupId: context.workgroupId,
@@ -522,6 +572,17 @@ async function destroyOne(
   }
 
   // CAS：NONE/FAILED → PENDING（并发/多副本下的唯一防线）
+  if (currentState === 'PENDING' && !isPendingLeaseActive(member.worktreeCleanupAttemptedAt)) {
+    logger.warn(
+      {
+        event: 'workgroup-worktree-cleanup-lease-expired',
+        ...logContext,
+        attemptedAt: iso(member.worktreeCleanupAttemptedAt),
+        leaseMs: CLEANUP_PENDING_LEASE_MS,
+      },
+      'worktree cleanup pending lease expired, reclaim allowed',
+    );
+  }
   const casFilter: Record<string, unknown> = {
     _id: member._id,
     kind: { $ne: 'HUMAN' },
@@ -533,9 +594,9 @@ async function destroyOne(
     ];
   } else if (currentState === 'PENDING') {
     casFilter.worktreeCleanupState = 'PENDING';
-    casFilter.worktreeCleanupAttemptedAt = {
-      $lt: new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
-    };
+    casFilter.$or = pendingReclaimConditions(
+      new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
+    );
   } else {
     casFilter.worktreeCleanupState = currentState;
   }
@@ -549,6 +610,22 @@ async function destroyOne(
   }
 
   logger.info(logContext, 'worktree destroy started');
+
+  // 终态先行（评审 §5.3 / D14）：认领成功后**先**在成员互斥内收敛 DESTROYED，
+  // 再关会话/删目录。失败不回滚终态：目录移除失败时成员仍为「已销毁」+ 清理 FAILED 可重试，
+  // 不再被 member-status-sync 置为可「继续」的 FAILED。
+  await workgroupMemberStateMutex.runExclusive(id, async () => {
+    const destroyed = await WorkgroupMember.updateOne(
+      { _id: member._id, state: { $in: ['CREATING', 'ACTIVE', 'FAILED'] } },
+      { $set: { state: 'DESTROYED', destroyedAt: new Date() } },
+    );
+    if (destroyed.modifiedCount > 0) {
+      logger.info(
+        { ...logContext, event: 'workgroup-worktree-member-destroyed' },
+        'workgroup member converged to DESTROYED before worktree removal',
+      );
+    }
+  });
 
   // 控制器不在线：快速失败为「待清理」，避免归档被长时间阻塞
   if (!context.controller || context.controller.status !== 'online') {
@@ -720,9 +797,9 @@ export async function destroySharedWorktree(
     ];
   } else if (currentState === 'PENDING') {
     casFilter.worktreeCleanupState = 'PENDING';
-    casFilter.worktreeCleanupAttemptedAt = {
-      $lt: new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
-    };
+    casFilter.$or = pendingReclaimConditions(
+      new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
+    );
   } else {
     casFilter.worktreeCleanupState = currentState;
   }
@@ -881,6 +958,18 @@ export async function destroyGroupWorktrees(
       candidates,
       opts?.concurrency ?? DEFAULT_BATCH_CONCURRENCY,
       async (member) => {
+        // 编排者保护（D14）：仅在 candidates（MEMBER_ISOLATED 且有路径）之后计 skipped，
+        // NONE/GROUP_SHARED 组不产生幻影 skipped；不捕获异常误计 failed。
+        if (context.group.status === 'ACTIVE' && String(member.slug) === ORCHESTRATOR_SLUG) {
+          return {
+            id: String(member._id),
+            memberSlug: String(member.slug),
+            success: false,
+            skipped: true,
+            rejected: false,
+            error: null,
+          } satisfies WorkgroupWorktreeItemResult;
+        }
         try {
           return await destroyOne(context, member);
         } catch (err) {

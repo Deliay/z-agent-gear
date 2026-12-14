@@ -50,6 +50,20 @@
 # 关联 PRD: docs/product/draft/20261212-workgroup-worktree-modes.md（Issue #760）
 # 关联提案: docs/engineering/proposals/20261212-feat-workgroup-worktree-modes.md
 #
+# 本期（#763）增量（工作组稳定性与耐用性加固）：
+# - 新增枚举 WorkgroupMessageDelivery（QUEUE / INTERRUPT）：消息投递方式「发送期意图」，
+#   不代表投递结果，也不回写；历史行缺字段按 QUEUE 读取；
+# - WorkgroupMessage 追加只读字段 delivery；WorkgroupMessageInput 追加可选 delivery（缺省 QUEUE）；
+# - 新增 WorkgroupSummary 列表读模型与 workgroupSummaries(archived) 查询（固定成本，不含成员/消息明细）；
+#   `workgroups` 保留但不再是列表推荐路径；
+# - WorkgroupWorktree / WorkgroupSharedWorktree 追加只读派生字段 cleanupRetryable
+#   （= state != REMOVED && !(state == PENDING 且租约未过期)；租约常量只在服务端，2 分钟；
+#   该字段是单行/批量/弹窗计数的唯一可销毁口径，前端不做时间比较）。
+# 无 Breaking Change：全部为追加式增量（新枚举/新类型/新查询/新可空入参/新派生字段）。
+#
+# 关联 PRD: docs/product/draft/20261213-workgroup-stability-hardening.md（Issue #763）
+# 关联提案: docs/engineering/proposals/20261213-feat-workgroup-stability-hardening.md
+#
 # 写入口 = 角色级写收敛在平台 MCP（agent-workgroup-tools / agent-workgroup-member-tools /
 # agent-workgroup-orchestrator-tools）+ 用户侧 createWorkgroup / sendWorkgroupMessage 两个
 # GraphQL 入口；其余 GraphQL 以只读查询为主，仅保留生命周期变更
@@ -259,6 +273,10 @@ type WorkgroupWorktree {
   cleanupAttemptedAt: String
   # 目录移除成功时间（REMOVED 时非空）
   removedAt: String
+  # 派生字段（非持久化）：是否允许再次发起销毁。
+  # = cleanupState != REMOVED && !(cleanupState == PENDING && 清理租约未过期)。
+  # 租约常量只在服务端（2 分钟），前端不做时间比较；该字段为单行/批量/弹窗计数唯一口径。
+  cleanupRetryable: Boolean!
 }
 
 # 组级共享 Worktree 读模型（仅 GROUP_SHARED 的组有值；无记录返回 null）
@@ -272,6 +290,9 @@ type WorkgroupSharedWorktree {
   cleanupError: String
   cleanupAttemptedAt: String
   removedAt: String
+  # 派生字段（非持久化）：与成员级逐字同口径（cleanupState != REMOVED &&
+  # !(cleanupState == PENDING && 租约未过期)）。
+  cleanupRetryable: Boolean!
 }
 
 # 组共享副本销毁结果（单行语义，结构对齐既有 ItemResult 的三态）
@@ -326,7 +347,29 @@ type WorkgroupMessage {
   receivers: [String!]!
   # 该消息对 @人类 未读（含广播，排除 @人类 自己发送）
   unreadForHuman: Boolean!
+  # 投递方式（只读）：发送期意图，随消息冻结，不表示投递结果；历史行缺字段按 QUEUE 读取
+  delivery: WorkgroupMessageDelivery!
   createdAt: String!
+}
+
+# 消息投递方式（发送期意图，非投递结果，不回写）
+# QUEUE = 普通：接收者空闲立即派发，运行中则排队等回合结束（不打断）
+# INTERRUPT = 紧急：接收者空闲立即派发；运行中先中断当前回合并等待停下后再送达
+enum WorkgroupMessageDelivery {
+  QUEUE
+  INTERRUPT
+}
+
+# 侧边栏列表读模型（轻量汇总，不含成员与消息明细）
+type WorkgroupSummary {
+  id: ID!
+  name: String!
+  status: WorkgroupStatus!
+  createdAt: String!
+  # 与 Workgroup.unreadForHuman 逐字同口径（human-unread 判定）
+  unreadForHuman: Int!
+  # 非 HUMAN 成员数（含已销毁成员，与既有「N 名成员」口径一致）
+  memberCount: Int!
 }
 
 type WorkgroupMessageBody {
@@ -366,6 +409,8 @@ input WorkgroupMessageInput {
   body: String!
   # 接收者角色 slug；缺省默认 @orchestrator，空数组/@all = 全员广播
   receivers: [String!]
+  # 投递方式（可选，缺省 QUEUE）：QUEUE 普通排队不打断 / INTERRUPT 紧急打断并等待停下
+  delivery: WorkgroupMessageDelivery
 }
 
 extend type Query {
@@ -373,6 +418,10 @@ extend type Query {
   # archived 省略 = 返回全部（兼容现状，不带过滤条件的既有查询行为不变）；
   # archived: true = 仅已归档；archived: false = 仅活跃。
   workgroups(archived: Boolean): [Workgroup!]!
+  # 侧边栏列表读模型（推荐路径）：固定成本，不含成员与消息明细。
+  # archived 语义与 workgroups(archived) 逐字一致：省略 = 全部、true = 仅已归档、false = 仅活跃。
+  # 排序固定 createdAt desc + id asc（防轮询跳动）。
+  workgroupSummaries(archived: Boolean): [WorkgroupSummary!]!
   workgroup(id: ID!): Workgroup
   # 消息正文按需单独取（列表查询不含 body）。
   # 该查询不改变其他成员的未读，但会记 @人类 自身已读（(messageId, 'human')），
