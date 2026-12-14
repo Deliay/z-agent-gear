@@ -269,6 +269,7 @@ stateDiagram-v2
 - **正文区域不做任何批注拦截**：点击、划选、复制、双击选词全部交还 Monaco 默认行为。
 - **`Shift+点击`**：以最近一次锚点（单选/拖拽起点）为基准；无锚点时按单行选择处理。
 - **拖拽收敛（窗口级监听）**：进入 `Selecting` 后在 `window` 上注册 `mousemove` / `mouseup`（capture 阶段），编辑器内的 `onMouseMove` 只作为补充；指针移出编辑器容器后仍能继续选择。指针靠近或超出内容视口上下边缘时，用 `requestAnimationFrame` 循环调用 `revealLine` 自动滚动，并把 `focusLine` 收敛到 `[1, lineCount]`。在窗口任意位置松手都会结束选择并注销监听；`window.blur`、`Esc`、`annotateEnabled=false` 或组件卸载同样强制清理，避免卡在 `Selecting`。
+- **草稿放弃确认形态**：复用现有全局 `ConfirmDialog`（非行内二次确认），由 `CodePreview` 持有 `pendingSwitch` 目标并暂停切换；确认后执行目标切换或收起，取消则保持当前面板与焦点。选择前先保存编辑器焦点状态，弹窗关闭后按「是否仍展开」决定把焦点还给面板输入框或编辑器，避免与 Overlay 浮层层级冲突。
 - **Glyph Margin** 需显式开启 `glyphMargin: true`；悬停「+」由「当前悬停行」单条装饰驱动（行号变化才更新），避免为每行常驻装饰。
 
 ### 5.3 行内面板：ViewZone 占位 + OverlayWidget 交互层
