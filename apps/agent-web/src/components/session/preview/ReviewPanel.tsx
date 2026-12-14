@@ -1,4 +1,4 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState, useCallback, useEffect } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { toast } from 'sonner';
 import { CodePreview } from './CodePreview';
@@ -10,7 +10,9 @@ import {
   SUBMIT_SESSION_REVIEW,
   type SessionReviewData,
   type SessionReviewCommentData,
+  type SessionReviewStatus,
 } from '../../../graphql/preview';
+import { reviewCancelReasonLabel } from './review-status';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 
 /**
@@ -24,6 +26,8 @@ export interface ReviewPanelProps {
   reviewId: string;
   sessionId: string;
   onAnnotation?: (batch: AnnotationBatch) => void;
+  /** 单条评审状态回写（§5.6：面板为单条权威源，终态/取消变化即时通知上层标签状态表） */
+  onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
 }
 
 function componentKind(filePath: string): 'markdown' | 'html' | 'code' {
@@ -54,7 +58,7 @@ const STATUS_BADGES: Record<SessionReviewData['status'], { label: string; classN
   CANCELLED: { label: '已取消', className: 'bg-muted text-muted-foreground italic' },
 };
 
-export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
+export function ReviewPanel({ reviewId, sessionId, onStatusChange }: ReviewPanelProps) {
   const [currentFile, setCurrentFile] = useState<string | null>(null);
   const [fileReviews, setFileReviews] = useState<Record<string, SessionReviewCommentData[]>>({});
   const [summary, setSummary] = useState('');
@@ -65,6 +69,15 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
     pollInterval: 15_000,
   });
   const review = data?.sessionReview ?? null;
+
+  // 单条评审状态权威回写：获得非空评审 / 状态变化（轮询或 SSE 触发 refetch）时通知上层。
+  // 无评审不回调；依赖仅 id/status/回调，避免每次轮询数据对象变化都触发。
+  const reviewStatus = review?.status;
+  const resolvedReviewId = review?.id;
+  useEffect(() => {
+    if (!resolvedReviewId || !reviewStatus) return;
+    onStatusChange?.(resolvedReviewId, reviewStatus);
+  }, [resolvedReviewId, reviewStatus, onStatusChange]);
 
   const activeFile = currentFile ?? review?.files[0] ?? null;
   const {
@@ -128,6 +141,9 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
   }
 
   const badge = STATUS_BADGES[review.status] ?? STATUS_BADGES.PENDING;
+  // 未知/历史取消原因降级：不展示原始英文枚举，仅保留「已取消」徽标
+  const cancelReasonLabel =
+    review.status === 'CANCELLED' ? reviewCancelReasonLabel(review.cancelReason) : null;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="review-panel">
@@ -136,8 +152,10 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
           {badge.label}
         </span>
         {review.comment && <span className="truncate text-xs text-muted-foreground">{review.comment}</span>}
-        {review.status === 'CANCELLED' && review.cancelReason && (
-          <span className="text-xs text-muted-foreground">（{review.cancelReason}）</span>
+        {review.status === 'CANCELLED' && cancelReasonLabel && (
+          <span className="text-xs text-muted-foreground" data-testid="review-cancel-reason">
+            （{cancelReasonLabel}）
+          </span>
         )}
       </div>
       <div className="flex min-h-0 flex-1">

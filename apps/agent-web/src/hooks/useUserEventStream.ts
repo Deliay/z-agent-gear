@@ -22,7 +22,9 @@ interface UseUserEventStreamOptions {
   onHarnessLoginRequired?: (data: HarnessLoginRequestDataFields) => void;
   onHarnessLoginResolved?: (data: HarnessLoginResolvedEvent) => void;
   /** Review 创建/终态（session_review_requested / session_review_updated） */
-  onSessionReview?: (data: { review?: { id: string; status: string } }) => void;
+  onSessionReview?: (data: {
+    review?: { id: string; status: string; sessionId?: string };
+  }) => void;
   /** 会话交互创建/终态（session_interaction）：按 sessionId 命中则 refetch 卡片 */
   onSessionInteraction?: (data: SessionInteractionEventPayload) => void;
   onReady?: () => void;
@@ -98,7 +100,7 @@ export function useUserEventStream(options: UseUserEventStreamOptions): void {
           case 'session_review_requested':
           case 'session_review_updated':
             optionsRef.current.onSessionReview?.(
-              message.data as { review?: { id: string; status: string } },
+              message.data as { review?: { id: string; status: string; sessionId?: string } },
             );
             break;
           case 'session_interaction':

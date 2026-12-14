@@ -198,4 +198,48 @@ describe('ReviewPanel（B4 提交三态/只读化；A2 跨文件批注隔离）'
     expect(screen.queryByTestId('review-file-skeleton')).toBeNull();
     expect(screen.getByTestId('review-file-error')).toBeTruthy();
   });
+
+  it('T-RLH-WEB5 取消原因中文：generation_cancelled/timeout/session_closed', () => {
+    reviewRow = { ...pendingReview(), status: 'CANCELLED', cancelReason: 'generation_cancelled', resolvedAt: '2026-11-06T01:00:00Z' };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-cancel-reason').textContent).toContain('已停止生成');
+
+    cleanup();
+    reviewRow = { ...pendingReview(), status: 'CANCELLED', cancelReason: 'timeout', resolvedAt: '2026-11-06T01:00:00Z' };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-cancel-reason').textContent).toContain('等待超时');
+
+    cleanup();
+    reviewRow = { ...pendingReview(), status: 'CANCELLED', cancelReason: 'session_closed', resolvedAt: '2026-11-06T01:00:00Z' };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('review-cancel-reason').textContent).toContain('会话已关闭');
+  });
+
+  it('T-RLH-WEB5 未知取消原因仅展示「已取消」徽标，不透出英文枚举', () => {
+    reviewRow = { ...pendingReview(), status: 'CANCELLED', cancelReason: 'legacy_reason', resolvedAt: '2026-11-06T01:00:00Z' };
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    expect(screen.getByTestId('review-status-badge').textContent).toContain('已取消');
+    expect(screen.queryByTestId('review-cancel-reason')).toBeNull();
+    expect(screen.getByTestId('review-panel').textContent).not.toContain('legacy_reason');
+  });
+
+  it('T-RLH-WEB6 非空评审回调 onStatusChange（获得状态与状态变化），review=null 不回调', async () => {
+    const onStatusChange = vi.fn();
+    reviewRow = pendingReview();
+    const { rerender } = render(
+      <ReviewPanel reviewId="rev-1" sessionId="sess-1" onStatusChange={onStatusChange} />,
+    );
+    await waitFor(() => expect(onStatusChange).toHaveBeenCalledWith('rev-1', 'PENDING'));
+
+    reviewRow = { ...pendingReview(), status: 'APPROVED', comment: 'ok', resolvedAt: '2026-11-06T01:00:00Z' };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" onStatusChange={onStatusChange} />);
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('rev-1', 'APPROVED'));
+
+    cleanup();
+    onStatusChange.mockClear();
+    reviewRow = null;
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" onStatusChange={onStatusChange} />);
+    expect(onStatusChange).not.toHaveBeenCalled();
+  });
 });

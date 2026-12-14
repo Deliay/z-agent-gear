@@ -107,6 +107,7 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
 import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
+import { mergeReviewStatus, mergeReviewStatuses } from './preview/review-status';
 import { useUserEventStream } from '../../hooks/useUserEventStream';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
 import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
@@ -405,20 +406,34 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   }, [id]);
 
   // A2：Review 标签状态色（session_review_* SSE 即时 + sessionReviews 15s 轮询兜底）
+  // 单条评审面板（ReviewPanel）为权威源，经 onReviewStatusChange 回写本表（§5.6）。
   const [reviewStatuses, setReviewStatuses] = useState<Record<string, SessionReviewData['status']>>({});
-  type ReviewStatusRow = { id: string; status: SessionReviewData['status'] };
+  type ReviewStatusRow = { id: string; status: SessionReviewData['status']; sessionId?: string };
+
+  // 会话切换（含重挂载）重置状态表：避免跨会话键累积与同名 reviewId 串色
+  useEffect(() => {
+    setReviewStatuses({});
+  }, [id]);
+
   const { refetch: refetchReviewStatuses } = useQuery<{ sessionReviews: ReviewStatusRow[] }>(
     GET_SESSION_REVIEWS as never,
     {
       variables: { sessionId: id },
       pollInterval: 15000,
       fetchPolicy: 'cache-and-network',
+      // 合并式写入：窗口内以列表为准，窗口外保留已知状态；终态不被迟到 PENDING 回退
       onCompleted: (data: { sessionReviews: ReviewStatusRow[] }) => {
-        const map: Record<string, SessionReviewData['status']> = {};
-        for (const review of data?.sessionReviews ?? []) map[review.id] = review.status;
-        setReviewStatuses(map);
+        setReviewStatuses((prev) => mergeReviewStatuses(prev, data?.sessionReviews ?? []));
       },
     } as never,
+  );
+
+  // ReviewPanel 单条状态回写：稳定回调，避免面板每次渲染触发 effect
+  const handleReviewStatusChange = useCallback(
+    (reviewId: string, status: SessionReviewData['status']) => {
+      setReviewStatuses((prev) => mergeReviewStatus(prev, reviewId, status));
+    },
+    [],
   );
 
   // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
@@ -453,10 +468,10 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     },
     onSessionReview: (event) => {
       const review = (event as { review?: ReviewStatusRow }).review;
-      if (review?.id) {
-        setReviewStatuses((prev) => ({ ...prev, [review.id]: review.status }));
-        void refetchReviewStatuses?.();
-      }
+      // 用户级 SSE 广播所有会话：仅合并本会话事件，避免跨会话状态串色
+      if (!review?.id || review.sessionId !== id) return;
+      setReviewStatuses((prev) => mergeReviewStatus(prev, review.id, review.status));
+      void refetchReviewStatuses?.();
     },
   });
 
@@ -2121,6 +2136,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             sessionId={id}
             onAnnotation={handleAnnotation}
             reviewStatuses={reviewStatuses}
+            onReviewStatusChange={handleReviewStatusChange}
             readOnly={isGitWriteDisabled(readOnly, status)}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}

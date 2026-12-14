@@ -32,11 +32,57 @@ export const REVIEW_STATUS_LABELS: Record<SessionReviewStatus, string> = {
   CANCELLED: '已取消',
 };
 
-/** 取消原因中文标注（契约 `cancelReason`: timeout | session_closed） */
+/** 取消原因中文标注（契约 `cancelReason`: timeout | session_closed | user_cancelled | generation_cancelled） */
 export const REVIEW_CANCEL_REASON_LABELS: Record<string, string> = {
   timeout: '等待超时',
   session_closed: '会话已关闭',
+  user_cancelled: '用户取消',
+  generation_cancelled: '已停止生成',
 };
+
+/**
+ * 终态集合（除 PENDING 外五态中的四个）。
+ * 终态不可逆：迟到的列表轮询 / SSE 不得把终态回退为 PENDING（见 `mergeReviewStatus`）。
+ */
+export const TERMINAL_REVIEW_STATUSES: ReadonlySet<SessionReviewStatus> = new Set([
+  'APPROVED',
+  'REJECTED',
+  'COMMENTED',
+  'CANCELLED',
+]);
+
+/**
+ * 合并单条评审状态（`SessionView.reviewStatuses` 唯一写入口）：
+ * - 值相等返回原对象（短路，避免无谓重渲染）；
+ * - 终态不被迟到的 PENDING 回退；
+ * - 其余情况返回新对象（新增键 / 终态覆盖）。
+ */
+export function mergeReviewStatus(
+  prev: Record<string, SessionReviewStatus>,
+  reviewId: string,
+  status: SessionReviewStatus,
+): Record<string, SessionReviewStatus> {
+  const current = prev[reviewId];
+  if (current === status) return prev;
+  if (status === 'PENDING' && current !== undefined && TERMINAL_REVIEW_STATUSES.has(current)) return prev;
+  return { ...prev, [reviewId]: status };
+}
+
+/**
+ * 合并列表轮询/SSE 批量结果（窗口内以列表为准，窗口外保留已知状态）：
+ * 逐条委托 `mergeReviewStatus`，重复应用同一批 rows 幂等；空 rows 返回原对象。
+ */
+export function mergeReviewStatuses(
+  prev: Record<string, SessionReviewStatus>,
+  rows: ReadonlyArray<{ id: string; status: SessionReviewStatus }> | null | undefined,
+): Record<string, SessionReviewStatus> {
+  if (!rows || rows.length === 0) return prev;
+  let next = prev;
+  for (const row of rows) {
+    next = mergeReviewStatus(next, row.id, row.status);
+  }
+  return next;
+}
 
 export function reviewStatusLabel(status: SessionReviewStatus): string {
   return REVIEW_STATUS_LABELS[status];
@@ -44,5 +90,5 @@ export function reviewStatusLabel(status: SessionReviewStatus): string {
 
 export function reviewCancelReasonLabel(reason?: string | null): string | null {
   if (!reason) return null;
-  return REVIEW_CANCEL_REASON_LABELS[reason] ?? reason;
+  return REVIEW_CANCEL_REASON_LABELS[reason] ?? null;
 }
