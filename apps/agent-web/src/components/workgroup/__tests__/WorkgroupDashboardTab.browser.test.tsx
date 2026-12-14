@@ -77,3 +77,64 @@ describe('T-WGWEB-B2 催促弹窗窄视口布局', () => {
     );
   });
 });
+
+describe('T-WGWEB-B4 更换模型入口窄视口布局（#762）', () => {
+  const switchableMember: WorkgroupMemberData = {
+    ...longMember,
+    effectiveModelId: 'provider/very-long-model-id-0123456789abcdef',
+    effectiveModeId: 'mode-0123456789abcdef',
+    availableModels: [
+      {
+        id: 'provider/very-long-model-id-0123456789abcdef',
+        name: 'Very-Long-Model-Name-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        provider: 'provider-with-a-very-long-name',
+      },
+      {
+        id: 'provider/second-model-id-0123456789abcdef',
+        name: 'Second-Model-Name-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+        provider: 'another-provider',
+      },
+    ],
+    availableModes: [],
+  };
+
+  async function renderSwitchableDashboard() {
+    return renderWithProviders(
+      <div className="w-full">
+        <WorkgroupDashboardTab
+          members={[switchableMember]}
+          onSelectMember={vi.fn()}
+          onNudgeMember={vi.fn(async () => undefined)}
+          onSwitchMemberModel={vi.fn(async () => undefined)}
+        />
+      </div>,
+    );
+  }
+
+  it('320px 下成员行同时展示催促与更换模型入口且无横向溢出', async () => {
+    await setViewport(VIEWPORTS.MOBILE_NARROW);
+    await renderSwitchableDashboard();
+
+    await expect
+      .element(page.getByTestId(`workgroup-member-switch-model-${switchableMember.slug}`))
+      .toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+
+    const row = page
+      .getByTestId(`workgroup-member-row-${switchableMember.slug}`)
+      .element() as HTMLElement;
+    expectNoHorizontalOverflow(row);
+  });
+
+  it('320px 下打开更换模型弹窗无横向溢出', async () => {
+    await setViewport(VIEWPORTS.MOBILE_NARROW);
+    await renderSwitchableDashboard();
+
+    await page.getByTestId(`workgroup-member-switch-model-${switchableMember.slug}`).click();
+    await expect.element(page.getByTestId('workgroup-switch-model-dialog')).toBeVisible();
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(
+      page.getByTestId('workgroup-switch-model-dialog').element() as HTMLElement,
+    );
+  });
+});

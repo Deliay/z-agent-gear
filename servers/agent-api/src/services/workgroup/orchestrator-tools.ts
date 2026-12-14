@@ -67,17 +67,15 @@ export async function callWorkgroupOrchestratorTool(
       return workgroupService.destroyMember(caller.userId, workgroupId, slug);
     }
     case 'members_list': {
-      const [group, members] = await Promise.all([
-        workgroupService.getGroupSummary(workgroupId),
-        workgroupService.listMemberRuntime(workgroupId),
-      ]);
-      if (!group) {
+      const summary = await workgroupService.listMembersForOrchestrator(workgroupId);
+      if (!summary) {
         throw new WorkgroupError('NOT_FOUND', '工作组不存在或无权限');
       }
       // 只暴露运行态元数据（与详情页读模型同源），不含消息/会话正文。
+      // 含当前生效 Harness / 模型 / 模式与可选模型清单，编排者可「查清 → 决定 → 切换」闭环。
       return {
-        group,
-        members: members.map((member) => ({
+        group: summary.group,
+        members: summary.members.map((member) => ({
           slug: member.slug,
           kind: member.kind,
           subject: member.subject,
@@ -91,7 +89,37 @@ export async function callWorkgroupOrchestratorTool(
           idleActionAt: member.idleActionAt,
           idleStalled: member.idleStalled,
           failReason: member.failReason,
+          acpServerType: member.acpServerType,
+          effectiveModelId: member.effectiveModelId,
+          effectiveModeId: member.effectiveModeId,
+          availableModels: member.availableModels,
         })),
+      };
+    }
+    case 'role_switch_model': {
+      const memberSlug = requireStringParam(args, 'member', '成员 slug 可由 members_list 获得。');
+      const modelId = requireStringParam(args, 'model_id', '目标模型须在成员当前 Harness 的可用模型清单内。');
+      const modeId = typeof args.mode_id === 'string' ? args.mode_id : undefined;
+      const continuePrompt =
+        typeof args.continue_prompt === 'string' ? args.continue_prompt : undefined;
+      const result = await workgroupService.switchMemberModel(caller.userId, {
+        workgroupId,
+        memberSlug,
+        modelId,
+        modeId,
+        continuePrompt,
+      });
+      return {
+        member: {
+          slug: result.member.slug,
+          state: result.member.state,
+          sessionStatus: result.member.sessionStatus,
+          acpServerType: result.member.acpServerType,
+        },
+        previousModelId: result.previousModelId,
+        modelId: result.modelId,
+        modeId: result.modeId,
+        continued: true,
       };
     }
     case 'harness_list': {

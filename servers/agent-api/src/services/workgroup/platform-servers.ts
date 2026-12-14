@@ -84,7 +84,7 @@ export const WORKGROUP_MEMBER_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
   {
     name: 'message_send',
     description:
-      '发送工作组消息；slug 为工作组内唯一消息标识，receivers 省略、空数组或 @all 表示全员广播（广播会立即打断全部接收者）。',
+      '发送工作组消息；slug 为工作组内唯一消息标识，receivers 省略、空数组或 @all 表示全员广播。投递方式 delivery：缺省 queue（普通，接收者执行中则排队、回合结束后送达，不打断）；interrupt（紧急，先打断当前回合并等待停下后再送达），仅用于阻塞性纠偏或紧急叫停。delivery 只表达发送意图，不代表已被处理。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -96,6 +96,12 @@ export const WORKGROUP_MEMBER_TOOL_DEFINITIONS: WorkgroupToolDefinition[] = [
           type: 'array',
           items: { type: 'string' },
           description: '接收者角色 slug；省略、空数组或 @all = 全员广播（@all 不可与具体 slug 混用）',
+        },
+        delivery: {
+          type: 'string',
+          enum: ['queue', 'interrupt'],
+          description:
+            '投递方式：queue（缺省，普通排队不打断）/ interrupt（紧急，先打断并等待停下）',
         },
       },
       required: ['slug', 'subject', 'description', 'body'],
@@ -186,8 +192,30 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
   {
     name: 'members_list',
     description:
-      '查询全组成员运行态与进展（仅 @orchestrator）：成员状态、会话运行态、最后活动时间、自我申报状态与停滞标记',
+      '查询全组成员运行态与进展（仅 @orchestrator）：成员状态、会话运行态、最后活动时间、自我申报状态与停滞标记，以及当前生效 Harness / 模型 / 模式与可选模型清单',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'role_switch_model',
+    description:
+      '为组内成员更换模型并续跑：先停止当前回合，等待其空闲后切换模型（可选模式），再注入续跑提示。仅在同一 Harness 内更换；适用于成员模型配额耗尽或能力不足。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        member: { type: 'string', description: '成员 slug（由 members_list 获得）' },
+        model_id: {
+          type: 'string',
+          description: '目标模型 id（须在成员当前 Harness 的可用模型清单内）',
+        },
+        mode_id: {
+          type: 'string',
+          description:
+            '可选模式 id；缺省 / 空串 = 保持当前模式（要切模式须传成员当前 Harness 的模式清单中的非空 id）',
+        },
+        continue_prompt: { type: 'string', description: '可选续跑附加指令（≤500 字符）' },
+      },
+      required: ['member', 'model_id'],
+    },
   },
 ];
 

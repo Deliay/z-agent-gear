@@ -1734,6 +1734,7 @@ export type Mutation = {
   deleteWorkspace: Scalars['Boolean']['output'];
   deleteWorktree: DeleteWorktreeResult;
   destroyCloudStorage: CloudStorage;
+  destroyWorkgroupMember: WorkgroupMember;
   destroyWorkgroupSharedWorktree: WorkgroupSharedWorktreeDestroyResult;
   destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
   destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
@@ -1754,6 +1755,7 @@ export type Mutation = {
   logoutHarness: LogoutHarnessPayload;
   markAllTodoRead: Scalars['Boolean']['output'];
   markTodoRead: Scalars['Boolean']['output'];
+  markWorkgroupMessagesRead: WorkgroupMessagesReadResult;
   nudgeWorkgroupMember: WorkgroupMessage;
   provisionExternalLogin: AuthPayload;
   pushSessionBranch: PushBranchPayload;
@@ -1782,6 +1784,7 @@ export type Mutation = {
   resumeSession: ResumeSessionPayload;
   retryCloudHostSetupOperation: CloudHostSetupOperation;
   retryCloudStorageArchive: CloudStorage;
+  retryWorkgroupMember: WorkgroupMember;
   revertSessionToCheckpoint: RevertCheckpointPayload;
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
@@ -1802,6 +1805,7 @@ export type Mutation = {
   steerSession: QueuedPrompt;
   stopCloudHost: CloudHost;
   submitSessionReview: SessionReview;
+  switchWorkgroupMemberModel: WorkgroupMember;
   /** 向本人全部有效订阅发送测试推送 */
   testPushNotification: Scalars['Boolean']['output'];
   /** 发送测试事件（即时验证连通性与验签载荷） */
@@ -2224,6 +2228,12 @@ export type MutationDestroyCloudStorageArgs = {
 };
 
 
+export type MutationDestroyWorkgroupMemberArgs = {
+  id: Scalars['ID']['input'];
+  memberId: Scalars['ID']['input'];
+};
+
+
 export type MutationDestroyWorkgroupSharedWorktreeArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2330,6 +2340,11 @@ export type MutationLogoutHarnessArgs = {
 
 export type MutationMarkTodoReadArgs = {
   todoId: Scalars['ID']['input'];
+};
+
+
+export type MutationMarkWorkgroupMessagesReadArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2488,6 +2503,12 @@ export type MutationRetryCloudStorageArchiveArgs = {
 };
 
 
+export type MutationRetryWorkgroupMemberArgs = {
+  id: Scalars['ID']['input'];
+  memberId: Scalars['ID']['input'];
+};
+
+
 export type MutationRevertSessionToCheckpointArgs = {
   checkpointId: Scalars['ID']['input'];
   mode: CheckpointRevertMode;
@@ -2613,6 +2634,15 @@ export type MutationStopCloudHostArgs = {
 export type MutationSubmitSessionReviewArgs = {
   id: Scalars['ID']['input'];
   input: SubmitSessionReviewInput;
+};
+
+
+export type MutationSwitchWorkgroupMemberModelArgs = {
+  continuePrompt?: InputMaybe<Scalars['String']['input']>;
+  memberId: Scalars['ID']['input'];
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId: Scalars['String']['input'];
+  workgroupId: Scalars['ID']['input'];
 };
 
 
@@ -3132,6 +3162,7 @@ export type Query = {
   workgroup?: Maybe<Workgroup>;
   workgroupMessageBody?: Maybe<WorkgroupMessageBody>;
   workgroupSharedWorktree?: Maybe<WorkgroupSharedWorktree>;
+  workgroupSummaries: Array<WorkgroupSummary>;
   workgroupWorktrees: Array<WorkgroupWorktree>;
   workgroups: Array<Workgroup>;
   workspaceMembers: Array<WorkspaceMember>;
@@ -3493,6 +3524,11 @@ export type QueryWorkgroupMessageBodyArgs = {
 
 export type QueryWorkgroupSharedWorktreeArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type QueryWorkgroupSummariesArgs = {
+  archived?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 
@@ -4421,13 +4457,16 @@ export type WorkflowTemplateNodeInput = {
 
 export type Workgroup = {
   __typename?: 'Workgroup';
+  agentConfig?: Maybe<WorkgroupAgentConfig>;
   controllerId: Scalars['ID']['output'];
   createdAt: Scalars['String']['output'];
+  goal: Scalars['String']['output'];
   id: Scalars['ID']['output'];
   initNewWorktree: Scalars['Boolean']['output'];
   members: Array<WorkgroupMember>;
   messages: Array<WorkgroupMessage>;
   name: Scalars['String']['output'];
+  projectWorkspace?: Maybe<WorkgroupProjectWorkspace>;
   status: WorkgroupStatus;
   unreadForHuman: Scalars['Int']['output'];
   workspaceId: Scalars['ID']['output'];
@@ -4440,11 +4479,22 @@ export type Workgroup = {
   worktreeRemovedAt?: Maybe<Scalars['String']['output']>;
 };
 
+export type WorkgroupAgentConfig = {
+  __typename?: 'WorkgroupAgentConfig';
+  acpServerType: Scalars['String']['output'];
+  modeId?: Maybe<Scalars['String']['output']>;
+  modelId?: Maybe<Scalars['String']['output']>;
+};
+
 export type WorkgroupMember = {
   __typename?: 'WorkgroupMember';
   agentConfig?: Maybe<WorkgroupMemberAgentConfig>;
+  availableModels?: Maybe<Array<WorkgroupMemberModelOption>>;
+  availableModes?: Maybe<Array<WorkgroupMemberModeOption>>;
   createdAt: Scalars['String']['output'];
   destroyedAt?: Maybe<Scalars['String']['output']>;
+  effectiveModeId?: Maybe<Scalars['String']['output']>;
+  effectiveModelId?: Maybe<Scalars['String']['output']>;
   failReason?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   idleActionAt?: Maybe<Scalars['String']['output']>;
@@ -4478,6 +4528,20 @@ export type WorkgroupMemberKind =
   | 'MEMBER'
   | 'ORCHESTRATOR';
 
+export type WorkgroupMemberModeOption = {
+  __typename?: 'WorkgroupMemberModeOption';
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type WorkgroupMemberModelOption = {
+  __typename?: 'WorkgroupMemberModelOption';
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  provider?: Maybe<Scalars['String']['output']>;
+};
+
 export type WorkgroupMemberState =
   | 'ACTIVE'
   | 'CREATING'
@@ -4492,6 +4556,7 @@ export type WorkgroupMemberWorktreeMode =
 export type WorkgroupMessage = {
   __typename?: 'WorkgroupMessage';
   createdAt: Scalars['String']['output'];
+  delivery: WorkgroupMessageDelivery;
   description: Scalars['String']['output'];
   id: Scalars['ID']['output'];
   receivers: Array<Scalars['String']['output']>;
@@ -4507,12 +4572,31 @@ export type WorkgroupMessageBody = {
   id: Scalars['ID']['output'];
 };
 
+export type WorkgroupMessageDelivery =
+  | 'INTERRUPT'
+  | 'QUEUE';
+
 export type WorkgroupMessageInput = {
   body: Scalars['String']['input'];
+  delivery?: InputMaybe<WorkgroupMessageDelivery>;
   description?: InputMaybe<Scalars['String']['input']>;
   receivers?: InputMaybe<Array<Scalars['String']['input']>>;
   slug?: InputMaybe<Scalars['String']['input']>;
   subject?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type WorkgroupMessagesReadResult = {
+  __typename?: 'WorkgroupMessagesReadResult';
+  markedCount: Scalars['Int']['output'];
+  unreadForHuman: Scalars['Int']['output'];
+};
+
+export type WorkgroupProjectWorkspace = {
+  __typename?: 'WorkgroupProjectWorkspace';
+  controllerName?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
 };
 
 export type WorkgroupSharedWorktree = {
@@ -4520,6 +4604,7 @@ export type WorkgroupSharedWorktree = {
   activeSessionCount: Scalars['Int']['output'];
   cleanupAttemptedAt?: Maybe<Scalars['String']['output']>;
   cleanupError?: Maybe<Scalars['String']['output']>;
+  cleanupRetryable: Scalars['Boolean']['output'];
   cleanupState: WorkgroupWorktreeCleanupState;
   removedAt?: Maybe<Scalars['String']['output']>;
   worktreeBranch?: Maybe<Scalars['String']['output']>;
@@ -4538,12 +4623,23 @@ export type WorkgroupStatus =
   | 'ACTIVE'
   | 'ARCHIVED';
 
+export type WorkgroupSummary = {
+  __typename?: 'WorkgroupSummary';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  memberCount: Scalars['Int']['output'];
+  name: Scalars['String']['output'];
+  status: WorkgroupStatus;
+  unreadForHuman: Scalars['Int']['output'];
+};
+
 export type WorkgroupWorktree = {
   __typename?: 'WorkgroupWorktree';
   acpServerType: Scalars['String']['output'];
   activeSessionCount: Scalars['Int']['output'];
   cleanupAttemptedAt?: Maybe<Scalars['String']['output']>;
   cleanupError?: Maybe<Scalars['String']['output']>;
+  cleanupRetryable: Scalars['Boolean']['output'];
   cleanupState: WorkgroupWorktreeCleanupState;
   id: Scalars['ID']['output'];
   kind: WorkgroupMemberKind;

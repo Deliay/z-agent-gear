@@ -254,8 +254,12 @@ export class SessionCommandService {
     } else if (command.type === 'fs:home' && command.requestId && command.controllerId) {
       await this.handleFsHome(command.requestId, command.controllerId);
     } else if (command.type === 'acp:set-mode' && command.sessionId && command.modeId) {
+      // 顺序红线（Issue #762）：`session:command` 与 `session:message` 必须共用同一个订阅连接，
+      // 单连接按发布顺序投递是 agent-api「先 set-mode/set-model 再 addMessage（续跑提示）」的前提；
+      // 拆成不同订阅连接即破坏该保证（模型配置与首条 prompt 可能乱序）。
       await this.handleAcpSetMode(command.sessionId, command.modeId as string);
     } else if (command.type === 'acp:set-model' && command.sessionId && command.modelId) {
+      // 顺序红线同 `acp:set-mode`：不得拆分订阅连接。
       await this.handleAcpSetModel(command.sessionId, command.modelId as string);
     } else if (command.type === 'acp:set-config-option' && command.sessionId && command.configId && command.value !== undefined) {
       await this.handleAcpSetConfigOption(command.sessionId, command.configId as string, command.value);

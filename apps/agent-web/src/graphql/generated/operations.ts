@@ -916,8 +916,13 @@ export type WorkgroupMemberWorktreeMode =
   | 'ISOLATED'
   | 'WORKSPACE';
 
+export type WorkgroupMessageDelivery =
+  | 'INTERRUPT'
+  | 'QUEUE';
+
 export type WorkgroupMessageInput = {
   body: string;
+  delivery?: WorkgroupMessageDelivery | null | undefined;
   description?: string | null | undefined;
   receivers?: Array<string> | null | undefined;
   slug?: string | null | undefined;
@@ -2792,15 +2797,19 @@ export type WorkgroupMemberFieldsFragment = { id: string, slug: string, kind: Wo
 
 export type WorkgroupMemberRuntimeFieldsFragment = { statusUpdatedAt: string | null, sessionStatus: string | null, lastSessionActivityAt: string | null, idleActionCount: number, idleActionAt: string | null, idleStalled: boolean };
 
-export type WorkgroupMessageFieldsFragment = { id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string };
+export type WorkgroupMemberModelFieldsFragment = { effectiveModelId: string | null, effectiveModeId: string | null, availableModels: Array<{ id: string, name: string, provider: string | null }> | null, availableModes: Array<{ id: string, name: string, description: string | null }> | null };
 
-export type WorkgroupFieldsFragment = { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string }> };
+export type WorkgroupMessageFieldsFragment = { id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string };
 
-export type WorkgroupDetailFieldsFragment = { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ statusUpdatedAt: string | null, sessionStatus: string | null, lastSessionActivityAt: string | null, idleActionCount: number, idleActionAt: string | null, idleStalled: boolean, id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string }> };
+export type WorkgroupSummaryFieldsFragment = { id: string, name: string, status: WorkgroupStatus, createdAt: string, unreadForHuman: number, memberCount: number };
 
-export type WorkgroupWorktreeFieldsFragment = { id: string, memberSlug: string, subject: string, kind: WorkgroupMemberKind, memberState: WorkgroupMemberState, sessionId: string | null, sessionStatus: string | null, acpServerType: string, worktreeBranch: string | null, worktreePath: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null };
+export type WorkgroupFieldsFragment = { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string }> };
 
-export type WorkgroupSharedWorktreeFieldsFragment = { worktreePath: string | null, worktreeBranch: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null };
+export type WorkgroupDetailFieldsFragment = { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ statusUpdatedAt: string | null, sessionStatus: string | null, lastSessionActivityAt: string | null, idleActionCount: number, idleActionAt: string | null, idleStalled: boolean, effectiveModelId: string | null, effectiveModeId: string | null, id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, availableModels: Array<{ id: string, name: string, provider: string | null }> | null, availableModes: Array<{ id: string, name: string, description: string | null }> | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string }> };
+
+export type WorkgroupWorktreeFieldsFragment = { id: string, memberSlug: string, subject: string, kind: WorkgroupMemberKind, memberState: WorkgroupMemberState, sessionId: string | null, sessionStatus: string | null, acpServerType: string, worktreeBranch: string | null, worktreePath: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null, cleanupRetryable: boolean };
+
+export type WorkgroupSharedWorktreeFieldsFragment = { worktreePath: string | null, worktreeBranch: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null, cleanupRetryable: boolean };
 
 export type WorkgroupSharedWorktreeDestroyResultFieldsFragment = { success: boolean, skipped: boolean, rejected: boolean, error: string | null };
 
@@ -2811,14 +2820,21 @@ export type GetWorkgroupsQueryVariables = Exact<{
 }>;
 
 
-export type GetWorkgroupsQuery = { workgroups: Array<{ id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string }> }> };
+export type GetWorkgroupsQuery = { workgroups: Array<{ id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string }> }> };
+
+export type GetWorkgroupSummariesQueryVariables = Exact<{
+  archived?: boolean | null | undefined;
+}>;
+
+
+export type GetWorkgroupSummariesQuery = { workgroupSummaries: Array<{ id: string, name: string, status: WorkgroupStatus, createdAt: string, unreadForHuman: number, memberCount: number }> };
 
 export type GetWorkgroupQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type GetWorkgroupQuery = { workgroup: { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ statusUpdatedAt: string | null, sessionStatus: string | null, lastSessionActivityAt: string | null, idleActionCount: number, idleActionAt: string | null, idleStalled: boolean, id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string }> } | null };
+export type GetWorkgroupQuery = { workgroup: { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ statusUpdatedAt: string | null, sessionStatus: string | null, lastSessionActivityAt: string | null, idleActionCount: number, idleActionAt: string | null, idleStalled: boolean, effectiveModelId: string | null, effectiveModeId: string | null, id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, availableModels: Array<{ id: string, name: string, provider: string | null }> | null, availableModes: Array<{ id: string, name: string, description: string | null }> | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string }> } | null };
 
 export type GetWorkgroupMessageBodyQueryVariables = Exact<{
   id: string | number;
@@ -2832,21 +2848,21 @@ export type GetWorkgroupWorktreesQueryVariables = Exact<{
 }>;
 
 
-export type GetWorkgroupWorktreesQuery = { workgroupWorktrees: Array<{ id: string, memberSlug: string, subject: string, kind: WorkgroupMemberKind, memberState: WorkgroupMemberState, sessionId: string | null, sessionStatus: string | null, acpServerType: string, worktreeBranch: string | null, worktreePath: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null }> };
+export type GetWorkgroupWorktreesQuery = { workgroupWorktrees: Array<{ id: string, memberSlug: string, subject: string, kind: WorkgroupMemberKind, memberState: WorkgroupMemberState, sessionId: string | null, sessionStatus: string | null, acpServerType: string, worktreeBranch: string | null, worktreePath: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null, cleanupRetryable: boolean }> };
 
 export type GetWorkgroupWorktreesOverviewQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type GetWorkgroupWorktreesOverviewQuery = { workgroupWorktrees: Array<{ id: string, memberSlug: string, subject: string, kind: WorkgroupMemberKind, memberState: WorkgroupMemberState, sessionId: string | null, sessionStatus: string | null, acpServerType: string, worktreeBranch: string | null, worktreePath: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null }>, workgroupSharedWorktree: { worktreePath: string | null, worktreeBranch: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null } | null };
+export type GetWorkgroupWorktreesOverviewQuery = { workgroupWorktrees: Array<{ id: string, memberSlug: string, subject: string, kind: WorkgroupMemberKind, memberState: WorkgroupMemberState, sessionId: string | null, sessionStatus: string | null, acpServerType: string, worktreeBranch: string | null, worktreePath: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null, cleanupRetryable: boolean }>, workgroupSharedWorktree: { worktreePath: string | null, worktreeBranch: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null, cleanupRetryable: boolean } | null };
 
 export type GetWorkgroupSharedWorktreeQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type GetWorkgroupSharedWorktreeQuery = { workgroupSharedWorktree: { worktreePath: string | null, worktreeBranch: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null } | null };
+export type GetWorkgroupSharedWorktreeQuery = { workgroupSharedWorktree: { worktreePath: string | null, worktreeBranch: string | null, activeSessionCount: number, cleanupState: WorkgroupWorktreeCleanupState, cleanupError: string | null, cleanupAttemptedAt: string | null, removedAt: string | null, cleanupRetryable: boolean } | null };
 
 export type ArchiveWorkgroupMutationVariables = Exact<{
   id: string | number;
@@ -2854,7 +2870,7 @@ export type ArchiveWorkgroupMutationVariables = Exact<{
 }>;
 
 
-export type ArchiveWorkgroupMutation = { archiveWorkgroup: { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string }> } };
+export type ArchiveWorkgroupMutation = { archiveWorkgroup: { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string }> } };
 
 export type DeleteWorkgroupMutationVariables = Exact<{
   id: string | number;
@@ -2891,7 +2907,7 @@ export type CreateWorkgroupMutationVariables = Exact<{
 }>;
 
 
-export type CreateWorkgroupMutation = { createWorkgroup: { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string }> } };
+export type CreateWorkgroupMutation = { createWorkgroup: { id: string, name: string, status: WorkgroupStatus, controllerId: string, workspaceId: string, worktreeMode: WorktreeMode, initNewWorktree: boolean, worktreePath: string | null, worktreeBranch: string | null, worktreeCleanupState: WorkgroupWorktreeCleanupState, worktreeCleanupError: string | null, worktreeCleanupAttemptedAt: string | null, worktreeRemovedAt: string | null, createdAt: string, unreadForHuman: number, members: Array<{ id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null }>, messages: Array<{ id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string }> } };
 
 export type SendWorkgroupMessageMutationVariables = Exact<{
   id: string | number;
@@ -2899,7 +2915,7 @@ export type SendWorkgroupMessageMutationVariables = Exact<{
 }>;
 
 
-export type SendWorkgroupMessageMutation = { sendWorkgroupMessage: { id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string } };
+export type SendWorkgroupMessageMutation = { sendWorkgroupMessage: { id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string } };
 
 export type NudgeWorkgroupMemberMutationVariables = Exact<{
   id: string | number;
@@ -2908,7 +2924,18 @@ export type NudgeWorkgroupMemberMutationVariables = Exact<{
 }>;
 
 
-export type NudgeWorkgroupMemberMutation = { nudgeWorkgroupMember: { id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, createdAt: string } };
+export type NudgeWorkgroupMemberMutation = { nudgeWorkgroupMember: { id: string, slug: string, subject: string, description: string, sender: string, receivers: Array<string>, unreadForHuman: boolean, delivery: WorkgroupMessageDelivery, createdAt: string } };
+
+export type SwitchWorkgroupMemberModelMutationVariables = Exact<{
+  id: string | number;
+  memberId: string | number;
+  modelId: string;
+  modeId?: string | null | undefined;
+  continuePrompt?: string | null | undefined;
+}>;
+
+
+export type SwitchWorkgroupMemberModelMutation = { switchWorkgroupMemberModel: { id: string, slug: string, kind: WorkgroupMemberKind, subject: string, statusSubject: string | null, statusDescription: string | null, state: WorkgroupMemberState, sessionId: string | null, failReason: string | null, worktreeMode: WorkgroupMemberWorktreeMode, worktreeScope: WorkgroupWorktreeScope | null, worktreePath: string | null, worktreeBranch: string | null, createdAt: string, destroyedAt: string | null, statusUpdatedAt: string | null, sessionStatus: string | null, lastSessionActivityAt: string | null, idleActionCount: number, idleActionAt: string | null, idleStalled: boolean, effectiveModelId: string | null, effectiveModeId: string | null, agentConfig: { acpServerType: string, modeId: string | null, modelId: string | null } | null, availableModels: Array<{ id: string, name: string, provider: string | null }> | null, availableModes: Array<{ id: string, name: string, description: string | null }> | null } };
 
 export type ExchangeLoginTicketMutationVariables = Exact<{
   ticket: string;

@@ -15,7 +15,14 @@ vi.mock('@apollo/client/react', () => ({
 
 const { default: WorkgroupArchiveDialog } = await import('../WorkgroupArchiveDialog');
 
-function row(cleanupState: WorkgroupWorktreeData['cleanupState']): WorkgroupWorktreeData {
+function defaultRetryable(cleanupState: WorkgroupWorktreeData['cleanupState']): boolean {
+  return cleanupState === 'NONE' || cleanupState === 'FAILED';
+}
+
+function row(
+  cleanupState: WorkgroupWorktreeData['cleanupState'],
+  cleanupRetryable = defaultRetryable(cleanupState),
+): WorkgroupWorktreeData {
   return {
     id: `m-${cleanupState}`,
     memberSlug: `member-${cleanupState}`,
@@ -32,10 +39,14 @@ function row(cleanupState: WorkgroupWorktreeData['cleanupState']): WorkgroupWork
     cleanupError: null,
     cleanupAttemptedAt: null,
     removedAt: null,
+    cleanupRetryable,
   };
 }
 
-function shared(cleanupState: WorkgroupSharedWorktreeData['cleanupState']): WorkgroupSharedWorktreeData {
+function shared(
+  cleanupState: WorkgroupSharedWorktreeData['cleanupState'],
+  cleanupRetryable = defaultRetryable(cleanupState),
+): WorkgroupSharedWorktreeData {
   return {
     worktreePath: '/w/group',
     worktreeBranch: 'wg/group',
@@ -44,6 +55,7 @@ function shared(cleanupState: WorkgroupSharedWorktreeData['cleanupState']): Work
     cleanupError: null,
     cleanupAttemptedAt: null,
     removedAt: null,
+    cleanupRetryable,
   };
 }
 
@@ -137,5 +149,37 @@ describe('WorkgroupArchiveDialog（T-WGWTM-WEB8）', () => {
     renderDialog();
     expect(screen.getByText(/当前没有可销毁的 worktree/)).toBeInTheDocument();
     expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+  });
+});
+
+describe('WorkgroupArchiveDialog 可销毁口径按 cleanupRetryable（T-WGSTB-WEB12）', () => {
+  it('仅剩超租约 PENDING（cleanupRetryable=true）时仍展示勾选并默认勾选', () => {
+    installQuery({
+      rows: [row('PENDING', true), row('REMOVED')],
+      shared: shared('PENDING', true),
+    });
+    renderDialog();
+
+    const checkbox = screen.getByTestId('workgroup-destroy-worktrees');
+    expect(checkbox).toBeChecked();
+    expect(screen.getByText(/同时强制销毁 2 个 worktree（未提交改动将丢失）/)).toBeInTheDocument();
+  });
+
+  it('租约内 PENDING（在飞）不计入', () => {
+    installQuery({ rows: [row('PENDING', false)], shared: shared('PENDING', false) });
+    renderDialog();
+    expect(screen.getByText(/当前没有可销毁的 worktree/)).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+  });
+
+  it('全部 REMOVED 时不展示勾选项，也不产生默认勾选', () => {
+    installQuery({
+      rows: [row('REMOVED'), row('REMOVED')],
+      shared: shared('REMOVED'),
+    });
+    const { onConfirm } = renderDialog();
+    expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    expect(onConfirm).toHaveBeenCalledWith(false);
   });
 });

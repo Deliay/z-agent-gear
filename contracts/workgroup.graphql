@@ -15,6 +15,24 @@
 # 关联 PRD: docs/product/draft/20261201-workgroup-optimization.md（Issue #686）
 # 关联提案: docs/engineering/proposals/20261201-feat-workgroup-optimization.md
 #
+# 本期（#762）增量（成员运行期更换模型：停止 → 等空闲 → 切换 → 续跑）：
+# - WorkgroupMember 追加 4 个只读装配字段（effectiveModelId / effectiveModeId /
+#   availableModels / availableModes）：读时 join sessions（currentModelId / currentModeId /
+#   availableModels / modes），按「会话 → 成员快照 → 组默认」回退，零迁移、不落库；
+# - 新增轻量类型 WorkgroupMemberModelOption / WorkgroupMemberModeOption（不复用 AgentModelInfo）；
+# - 新增 switchWorkgroupMemberModel(workgroupId, memberId, modelId, modeId, continuePrompt)
+#   （人类入口；与平台 MCP agent-workgroup-orchestrator-tools.role_switch_model 共用同一服务实现）；
+# - 运行期 modeId 语义与创建期快照语义区分：缺省 / null / '' 一律「保持当前模式」且不下发
+#   acp:set-mode；要切模式必须传该成员当前 Harness 权威清单内的非空 modeId；
+# - WorkgroupMember.agentConfig 注释修正：acpServerType 创建后冻结；modeId/modelId 可经运行期
+#   更换模型更新（继承成员首次更换后物化为覆盖，不回退继承）。
+#
+# 错误信封（GraphQL）：resolver wrap() 对 WorkgroupError 透传
+# `extensions: { code, details? }`（message 仍逐字透传）；非业务错误仍收敛 `internal error`（不带 code）。
+# 错误码：INVALID_PARAMS / NOT_FOUND / INVALID_STATE / MODEL_NOT_AVAILABLE /
+# MODE_NOT_AVAILABLE / HARNESS_OPTIONS_UNAVAILABLE / SESSION_STOP_TIMEOUT /
+# CONTINUE_PROMPT_FAILED。
+#
 # 本期（#761）增量（成员运行态可见性与非预期空闲催促闭环）：
 # - WorkgroupMember 追加 6 个只读运行态字段（statusUpdatedAt / sessionStatus /
 #   lastSessionActivityAt / idleActionCount / idleActionAt / idleStalled），
@@ -41,6 +59,20 @@
 #
 # 关联 PRD: docs/product/draft/20261212-workgroup-worktree-modes.md（Issue #760）
 # 关联提案: docs/engineering/proposals/20261212-feat-workgroup-worktree-modes.md
+#
+# 本期（#763）增量（工作组稳定性与耐用性加固）：
+# - 新增枚举 WorkgroupMessageDelivery（QUEUE / INTERRUPT）：消息投递方式「发送期意图」，
+#   不代表投递结果，也不回写；历史行缺字段按 QUEUE 读取；
+# - WorkgroupMessage 追加只读字段 delivery；WorkgroupMessageInput 追加可选 delivery（缺省 QUEUE）；
+# - 新增 WorkgroupSummary 列表读模型与 workgroupSummaries(archived) 查询（固定成本，不含成员/消息明细）；
+#   `workgroups` 保留但不再是列表推荐路径；
+# - WorkgroupWorktree / WorkgroupSharedWorktree 追加只读派生字段 cleanupRetryable
+#   （= state != REMOVED && !(state == PENDING 且租约未过期)；租约常量只在服务端，2 分钟；
+#   该字段是单行/批量/弹窗计数的唯一可销毁口径，前端不做时间比较）。
+# 无 Breaking Change：全部为追加式增量（新枚举/新类型/新查询/新可空入参/新派生字段）。
+#
+# 关联 PRD: docs/product/draft/20261213-workgroup-stability-hardening.md（Issue #763）
+# 关联提案: docs/engineering/proposals/20261213-feat-workgroup-stability-hardening.md
 #
 # 写入口 = 角色级写收敛在平台 MCP（agent-workgroup-tools / agent-workgroup-member-tools /
 # agent-workgroup-orchestrator-tools）+ 用户侧 createWorkgroup / sendWorkgroupMessage 两个
@@ -167,6 +199,16 @@ type WorkgroupMember {
   failReason: String
   # 成员级 harness/模式/模型快照；null = 完整继承工作组组默认（前端标注「继承」）
   agentConfig: WorkgroupMemberAgentConfig
+  # 当前生效模型 id（读时装配：Session.currentModelId ?? 成员快照 modelId ?? 组默认 modelId ?? null）
+  effectiveModelId: String
+  # 当前生效模式 id（同口径；'' 仅表示「该 harness 默认模式」快照值，不是运行期可写值）
+  effectiveModeId: String
+  # 该成员当前 Harness 的可选模型清单（读时取成员会话 availableModels，不落库；
+  # 无会话为 null，会话存在但清单为空返回空数组）
+  availableModels: [WorkgroupMemberModelOption!]
+  # 该成员当前 Harness 的可选模式清单（读时取成员会话 modes，不落库；
+  # 无会话为 null，会话存在但清单为空返回空数组）
+  availableModes: [WorkgroupMemberModeOption!]
   # 成员级 Worktree 覆盖请求（缺省 INHERIT）
   worktreeMode: WorkgroupMemberWorktreeMode!
   # 生效范围；null = 不持有 Worktree（直接使用项目工作区目录）
@@ -179,14 +221,17 @@ type WorkgroupMember {
   destroyedAt: String
 }
 
-# 成员级 harness/模式/模型快照（创建时冻结，三项全有或全无；
-# 整体缺失 = 完整继承 Workgroup 组默认）
+# 成员级 harness/模式/模型快照：
+# - acpServerType 创建后冻结（运行期不支持更换 Harness）；
+# - modeId/modelId 可经运行期更换模型更新：继承成员（agentConfig = null）首次更换后物化三项，
+#   之后恒为「覆盖」，不回退继承；运行期不接受 '' 承载「重置为 harness 默认」语义。
+# 整体缺失 = 完整继承 Workgroup 组默认
 type WorkgroupMemberAgentConfig {
-  # Harness / ACP 类型（快照）
+  # Harness / ACP 类型（快照，创建后冻结）
   acpServerType: String!
-  # 模式快照；'' = 沿用该 harness 默认模式（不覆盖）
+  # 模式快照；'' = 沿用该 harness 默认模式（仅创建期语义）
   modeId: String
-  # 模型快照；'' = 沿用该 harness 默认模型（不覆盖）
+  # 模型快照；'' = 沿用该 harness 默认模型（仅创建期语义）
   modelId: String
 }
 
@@ -214,6 +259,20 @@ type WorkgroupMessagesReadResult {
   markedCount: Int!
   # 标记后 @人类 剩余未读（正常为 0；并发新增消息时可能 > 0）
   unreadForHuman: Int!
+}
+
+# 成员当前 Harness 的可选模型（读时取自会话 ACP 协商快照，不落库）
+type WorkgroupMemberModelOption {
+  id: String!
+  name: String!
+  provider: String
+}
+
+# 成员当前 Harness 的可选模式（读时取成员会话 modes，不落库）
+type WorkgroupMemberModeOption {
+  id: String!
+  name: String!
+  description: String
 }
 
 # 成员 worktree 清理状态机（Issue #648）：
@@ -256,6 +315,10 @@ type WorkgroupWorktree {
   cleanupAttemptedAt: String
   # 目录移除成功时间（REMOVED 时非空）
   removedAt: String
+  # 派生字段（非持久化）：是否允许再次发起销毁。
+  # = cleanupState != REMOVED && !(cleanupState == PENDING && 清理租约未过期)。
+  # 租约常量只在服务端（2 分钟），前端不做时间比较；该字段为单行/批量/弹窗计数唯一口径。
+  cleanupRetryable: Boolean!
 }
 
 # 组级共享 Worktree 读模型（仅 GROUP_SHARED 的组有值；无记录返回 null）
@@ -269,6 +332,9 @@ type WorkgroupSharedWorktree {
   cleanupError: String
   cleanupAttemptedAt: String
   removedAt: String
+  # 派生字段（非持久化）：与成员级逐字同口径（cleanupState != REMOVED &&
+  # !(cleanupState == PENDING && 租约未过期)）。
+  cleanupRetryable: Boolean!
 }
 
 # 组共享副本销毁结果（单行语义，结构对齐既有 ItemResult 的三态）
@@ -323,7 +389,29 @@ type WorkgroupMessage {
   receivers: [String!]!
   # 该消息对 @人类 未读（含广播，排除 @人类 自己发送）
   unreadForHuman: Boolean!
+  # 投递方式（只读）：发送期意图，随消息冻结，不表示投递结果；历史行缺字段按 QUEUE 读取
+  delivery: WorkgroupMessageDelivery!
   createdAt: String!
+}
+
+# 消息投递方式（发送期意图，非投递结果，不回写）
+# QUEUE = 普通：接收者空闲立即派发，运行中则排队等回合结束（不打断）
+# INTERRUPT = 紧急：接收者空闲立即派发；运行中先中断当前回合并等待停下后再送达
+enum WorkgroupMessageDelivery {
+  QUEUE
+  INTERRUPT
+}
+
+# 侧边栏列表读模型（轻量汇总，不含成员与消息明细）
+type WorkgroupSummary {
+  id: ID!
+  name: String!
+  status: WorkgroupStatus!
+  createdAt: String!
+  # 与 Workgroup.unreadForHuman 逐字同口径（human-unread 判定）
+  unreadForHuman: Int!
+  # 非 HUMAN 成员数（含已销毁成员，与既有「N 名成员」口径一致）
+  memberCount: Int!
 }
 
 type WorkgroupMessageBody {
@@ -363,6 +451,8 @@ input WorkgroupMessageInput {
   body: String!
   # 接收者角色 slug；缺省默认 @orchestrator，空数组/@all = 全员广播
   receivers: [String!]
+  # 投递方式（可选，缺省 QUEUE）：QUEUE 普通排队不打断 / INTERRUPT 紧急打断并等待停下
+  delivery: WorkgroupMessageDelivery
 }
 
 extend type Query {
@@ -370,6 +460,10 @@ extend type Query {
   # archived 省略 = 返回全部（兼容现状，不带过滤条件的既有查询行为不变）；
   # archived: true = 仅已归档；archived: false = 仅活跃。
   workgroups(archived: Boolean): [Workgroup!]!
+  # 侧边栏列表读模型（推荐路径）：固定成本，不含成员与消息明细。
+  # archived 语义与 workgroups(archived) 逐字一致：省略 = 全部、true = 仅已归档、false = 仅活跃。
+  # 排序固定 createdAt desc + id asc（防轮询跳动）。
+  workgroupSummaries(archived: Boolean): [WorkgroupSummary!]!
   workgroup(id: ID!): Workgroup
   # 消息正文按需单独取（列表查询不含 body）。
   # 该查询不改变其他成员的未读，但会记 @人类 自身已读（(messageId, 'human')），
@@ -425,4 +519,21 @@ extend type Mutation {
   # 一键全部已读：把当前对 @人类 未读的消息批量标为已读（幂等）。
   # ACTIVE / ARCHIVED 均可；不改变其他成员未读；不触发消息调度。
   markWorkgroupMessagesRead(id: ID!): WorkgroupMessagesReadResult!
+  # 工作组成员运行期更换模型（人类入口）。
+  # 严格按序：只读校验 → 停止（running 时）→ 等待 idling（15s 上限）→ 切换模型（可选模式）
+  # → 回写成员配置快照 → 注入续跑提示 → 续跑成功后复位停滞周期。任一硬失败即整体中止（不发送续跑提示）。
+  # modeId：缺省 / null / '' 一律表示「保持当前模式」，不下发 set-mode；
+  #         需要切换模式时必须传权威清单内的非空 modeId。
+  # 无变更：目标模型等于当前生效模型且未指定有效不同模式 → INVALID_PARAMS，不停止、不续跑。
+  # 错误：INVALID_PARAMS / NOT_FOUND / INVALID_STATE / MODEL_NOT_AVAILABLE /
+  #      MODE_NOT_AVAILABLE / HARNESS_OPTIONS_UNAVAILABLE / SESSION_STOP_TIMEOUT /
+  #      CONTINUE_PROMPT_FAILED（语义见提案 §3.3）。
+  # 返回成员视图（携带 effectiveModelId/effectiveModeId/availableModels/availableModes）。
+  switchWorkgroupMemberModel(
+    workgroupId: ID!
+    memberId: ID!
+    modelId: String!
+    modeId: String
+    continuePrompt: String
+  ): WorkgroupMember!
 }

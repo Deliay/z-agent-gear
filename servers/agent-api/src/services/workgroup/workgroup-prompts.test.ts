@@ -5,6 +5,7 @@ import {
   buildIdleAlertNotice,
   buildIdleEscalation,
   buildMemberPrompt,
+  buildModelSwitchedPrompt,
   buildOrchestratorPrompt,
   buildRecoveryPrompt,
 } from './workgroup-prompts.js';
@@ -158,5 +159,64 @@ describe('Workgroup 恢复提示模板（T-WGWTM19 / T-WGR-PROMPT）', () => {
     expect(buildRecoveryPrompt('GROUP_SHARED')).toContain('组共享 Worktree');
     expect(buildRecoveryPrompt('MEMBER_ISOLATED')).toContain('成员独立 Worktree');
     expect(buildRecoveryPrompt(null)).toContain('项目工作区目录');
+  });
+});
+
+describe('T-WGSTB23: 投递纪律提示词', () => {
+  it('三套提示词均含投递纪律；不出现旧「广播立即打断全部接收者」口径', () => {
+    const collaborationPrompts = [
+      buildOrchestratorPrompt({ workgroupName: 'Alpha', goal: 'ship' }),
+      buildMemberPrompt({
+        workgroupName: 'Alpha',
+        slug: 'dev',
+        subject: '开发',
+        initialPrompt: '实现',
+      }),
+    ];
+    for (const prompt of collaborationPrompts) {
+      expect(prompt).toContain('delivery=queue');
+      expect(prompt).toContain('delivery=interrupt');
+      expect(prompt).not.toContain('广播会立即打断全部接收者');
+    }
+    // 恢复提示只指引查收消息，不重复投递纪律
+    expect(buildRecoveryPrompt('MEMBER_ISOLATED')).toContain('messages_unread');
+  });
+});
+
+describe('Workgroup 成员换模型续跑提示（T-WGPR5，#762）', () => {
+  it('T-WGPR5: 说明模型已切换、检查未读、继续未完成并汇报（单一来源）', () => {
+    const prompt = buildModelSwitchedPrompt({
+      previousModelId: 'mimo',
+      modelId: 'gpt',
+      modeId: 'plan',
+    });
+    expect(prompt).toContain('模型已切换');
+    expect(prompt).toContain('gpt');
+    expect(prompt).toContain('mimo');
+    expect(prompt).toContain('messages_unread');
+    expect(prompt).toContain('继续未完成');
+    expect(prompt).toContain('status_update');
+    expect(prompt).toContain('受阻');
+  });
+
+  it('T-WGPR5: 自定义指令单行化后以「附加指令」追加；空指令不追加', () => {
+    const withNote = buildModelSwitchedPrompt({
+      previousModelId: null,
+      modelId: 'gpt',
+      modeId: null,
+      continuePrompt: '重点：\n先补测试',
+    });
+    expect(withNote).toContain('附加指令：重点： 先补测试');
+    expect(withNote).not.toContain('重点：\n先补测试');
+
+    const withoutNote = buildModelSwitchedPrompt({
+      previousModelId: null,
+      modelId: 'gpt',
+      modeId: null,
+      continuePrompt: '   ',
+    });
+    expect(withoutNote).not.toContain('附加指令');
+    // 上一模型缺省时说明由默认继承推出，不出现空括号
+    expect(withoutNote).not.toContain('上一模型');
   });
 });

@@ -10,6 +10,8 @@ vi.mock('../session.js', () => ({
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
     cancelGeneration: vi.fn(async () => true),
+    assertSessionWritable: vi.fn(async () => undefined),
+    getSessionStatusRaw: vi.fn(async () => 'idling'),
   },
 }));
 
@@ -25,7 +27,7 @@ vi.mock('./platform-servers.js', async (importOriginal) => {
 const { sessionService } = await import('../session.js');
 const { workgroupService } = await import('./service.js');
 const { callWorkgroupTool, handleWorkgroupToolsMcpRequest } = await import('./tool-handlers.js');
-const { callWorkgroupMemberTool } = await import('./member-tools.js');
+const { callWorkgroupMemberTool, handleWorkgroupMemberToolsMcpRequest } = await import('./member-tools.js');
 const {
   callWorkgroupOrchestratorTool,
   handleWorkgroupOrchestratorToolsMcpRequest,
@@ -91,6 +93,7 @@ beforeEach(async () => {
   vi.mocked(sessionService.addMessage).mockResolvedValue({} as never);
   vi.mocked(sessionService.close).mockResolvedValue(true as never);
   vi.mocked(sessionService.cancelGeneration).mockResolvedValue(true as never);
+  vi.mocked(sessionService.assertSessionWritable).mockResolvedValue(undefined);
   await Promise.all([
     Workgroup.deleteMany({}),
     WorkgroupMember.deleteMany({}),
@@ -98,6 +101,16 @@ beforeEach(async () => {
     WorkgroupMessageRead.deleteMany({}),
     Session.deleteMany({}),
   ]);
+  // F44：create mock 固定返回该会话 id，seed 存活行供「激活前存活校验」读取
+  await Session.create({
+    _id: '507f1f77bcf86cd7994390a1',
+    userId: USER_ID,
+    controllerId: '507f1f77bcf86cd799439013',
+    controllerName: 'ctrl',
+    acpServerType: 'opencode',
+    controllerWorkspaceId: '507f1f77bcf86cd799439014',
+    status: 'idling',
+  });
 });
 
 describe('agent-workgroup-tools（T-WGMCP1/T-WGMCP2）', () => {
@@ -434,5 +447,88 @@ describe('T-WGMCP10~11: @all 归一与 human 保留标识', () => {
     await expect(
       callWorkgroupOrchestratorTool(caller, 'role_destroy', { slug: 'human' }),
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+});
+
+describe('T-WGSTB23: MCP message_send.delivery 与读工具投影', () => {
+  async function memberCaller() {
+    const { workgroupId } = await setupWorkgroup();
+    return {
+      userId: USER_ID,
+      sessionId: '507f1f77bcf86cd7994390a1',
+      workgroup: { workgroupId, memberSlug: ORCHESTRATOR_SLUG },
+    };
+  }
+
+  it('tools/list：仅 message_send 声明 delivery；读工具不含该参数', async () => {
+    const caller = await memberCaller();
+    const list = await handleWorkgroupMemberToolsMcpRequest(caller, { method: 'tools/list' });
+    const tools = (list.result as {
+      tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }>;
+    }).tools;
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    expect(byName.get('message_send')?.inputSchema.properties).toHaveProperty('delivery');
+    for (const readTool of ['messages_list', 'messages_unread', 'message_body']) {
+      expect(byName.get(readTool)?.inputSchema.properties ?? {}).not.toHaveProperty('delivery');
+    }
+  });
+
+  it('message_send 透传/归一 delivery；非法值返回 INVALID_PARAMS 允许集合', async () => {
+    const caller = await memberCaller();
+    await callWorkgroupMemberTool(caller, 'message_send', {
+      slug: 'interrupt-1',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      delivery: 'interrupt',
+    });
+    expect(
+      (await WorkgroupMessage.findOne({ slug: 'interrupt-1' }).lean())?.delivery,
+    ).toBe('INTERRUPT');
+
+    await callWorkgroupMemberTool(caller, 'message_send', {
+      slug: 'upper-1',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      delivery: 'QUEUE',
+    });
+    expect((await WorkgroupMessage.findOne({ slug: 'upper-1' }).lean())?.delivery).toBe('QUEUE');
+
+    const outcome = await handleWorkgroupMemberToolsMcpRequest(caller, {
+      method: 'tools/call',
+      params: {
+        name: 'message_send',
+        arguments: { slug: 'bad-1', subject: 's', description: 'd', body: 'b', delivery: 'steer' },
+      },
+    });
+    const parsed = parse(outcome.result);
+    expect(parsed.isError).toBe(true);
+    expect(parsed.text).toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(JSON.stringify(parsed.text)).toContain('queue');
+    expect(await WorkgroupMessage.countDocuments({ slug: 'bad-1' })).toBe(0);
+  });
+
+  it('messages_list / messages_unread 输出不含 delivery', async () => {
+    const caller = await memberCaller();
+    await callWorkgroupMemberTool(caller, 'message_send', {
+      slug: 'list-1',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      delivery: 'INTERRUPT',
+    });
+    const listed = (await callWorkgroupMemberTool(
+      caller,
+      'messages_list',
+      {},
+    )) as Array<Record<string, unknown>>;
+    expect(listed[0]).not.toHaveProperty('delivery');
+    const unread = (await callWorkgroupMemberTool(
+      caller,
+      'messages_unread',
+      {},
+    )) as Array<Record<string, unknown>>;
+    expect(unread.every((item) => !('delivery' in item))).toBe(true);
   });
 });

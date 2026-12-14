@@ -2,19 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { WorkgroupMemberData, WorkgroupMessageData } from '@/graphql/workgroup';
 import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
-import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
 import WorkgroupGraphTab from '../WorkgroupGraphTab';
-
-const { sendMessageMock, refetchQueriesMock } = vi.hoisted(() => ({
-  sendMessageMock: vi.fn(async () => ({ data: {} })),
-  refetchQueriesMock: vi.fn(),
-}));
-
-vi.mock('@apollo/client/react', () => ({
-  useLazyQuery: () => [vi.fn(), { loading: false }],
-  useMutation: () => [sendMessageMock, { loading: false }],
-  useApolloClient: () => ({ refetchQueries: refetchQueriesMock }),
-}));
 
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>();
@@ -114,6 +102,7 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: ['backend'],
     unreadForHuman: false,
+    delivery: 'QUEUE',
     createdAt: '2026-11-28T00:02:00.000Z',
   },
   {
@@ -124,6 +113,7 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: [],
     unreadForHuman: false,
+    delivery: 'INTERRUPT',
     createdAt: '2026-11-28T00:03:00.000Z',
   },
   {
@@ -134,6 +124,8 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: ['backend'],
     unreadForHuman: false,
+    // 历史消息缺字段（服务端兜底 QUEUE）：前端按普通展示
+    delivery: undefined as unknown as WorkgroupMessageData['delivery'],
     createdAt: '2026-11-28T00:04:00.000Z',
   },
 ];
@@ -443,87 +435,6 @@ describe('WorkgroupDashboardTab', () => {
     );
 
     expect(screen.queryByTestId('workgroup-member-continue-reviewer')).not.toBeInTheDocument();
-  });
-});
-
-describe('WorkgroupMessagesTab', () => {
-  it('T-WGOW3/T-WGOW4: 仅填正文即可发送（默认 @orchestrator），未读消息高亮', async () => {
-    const sendMessage = sendMessageMock;
-    sendMessage.mockClear();
-    render(
-      <WorkgroupMessagesTab
-        messages={[{ ...messages[0], unreadForHuman: true }]}
-        workgroupId="wg-1"
-        members={members}
-      />,
-    );
-    expect(screen.getByTestId('workgroup-message-unread-m1')).toBeInTheDocument();
-    const composer = screen.getByTestId('workgroup-message-composer');
-    fireEvent.change(within(composer).getByLabelText('消息正文'), {
-      target: { value: '请帮忙看一下' },
-    });
-    fireEvent.click(within(composer).getByText('发送消息'));
-    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith({
-      variables: {
-        id: 'wg-1',
-        input: {
-          body: '请帮忙看一下',
-          receivers: ['orchestrator'],
-          slug: undefined,
-          subject: undefined,
-          description: undefined,
-        },
-      },
-    }));
-  });
-
-  it('渲染消息元数据（发送者 → 接收者 / 全员），展开时按需加载正文', async () => {
-    const onLoadBody = vi.fn(async () => '消息正文内容');
-    render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
-
-    expect(screen.getByTestId('workgroup-message-row-m1')).toBeInTheDocument();
-    expect(screen.getAllByText('审查代码')).toHaveLength(2);
-    expect(screen.getByText('请检查依赖图实现')).toBeInTheDocument();
-    // 定向消息展示接收者；广播展示「全员」
-    expect(screen.getByTestId('workgroup-message-row-m2')).toHaveTextContent('全员');
-    expect(onLoadBody).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
-
-    await waitFor(() => expect(onLoadBody).toHaveBeenCalledWith('msg-1'));
-    expect(await screen.findByText('消息正文内容')).toBeInTheDocument();
-    expect(screen.getByTestId('workgroup-message-body-m1')).toBeInTheDocument();
-  });
-
-  it('正文加载失败时就地展示错误（不吞错）', async () => {
-    const onLoadBody = vi.fn(async () => {
-      throw new Error('正文加载失败');
-    });
-    render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
-
-    fireEvent.click(screen.getByTestId('workgroup-message-row-m2'));
-
-    expect(await screen.findByText('正文加载失败')).toBeInTheDocument();
-  });
-
-  it('无消息时展示空态', () => {
-    render(<WorkgroupMessagesTab messages={[]} />);
-    expect(screen.getByText('暂无消息')).toBeInTheDocument();
-  });
-
-  it('T-WGC-WEB2: 已归档工作组禁用发送表单并提示只读', () => {
-    render(
-      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={members} archived />,
-    );
-
-    expect(screen.getByTestId('workgroup-messages-archived-notice')).toHaveTextContent(
-      '工作组已归档，无法发送消息',
-    );
-    expect(screen.getByLabelText('消息正文')).toBeDisabled();
-    expect(screen.getByLabelText('接收者')).toBeDisabled();
-    expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
-    // 历史消息仍可只读展开
-    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
   });
 });
 

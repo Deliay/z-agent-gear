@@ -4,6 +4,7 @@ import {
   workgroupService,
   normalizeGroupAgentConfig,
   normalizeMemberAgentConfig,
+  type WorkgroupMemberView,
   type WorkgroupMessageView,
   type WorkgroupView,
 } from '../../services/workgroup/service.js';
@@ -19,6 +20,7 @@ import {
   type WorkgroupWorktreeView,
 } from '../../services/workgroup/worktree-cleanup.js';
 import type { AuthContext } from './auth.js';
+import type { WorkgroupSummaryView } from '../../services/workgroup/summary.js';
 
 /**
  * 工作组 GraphQL resolvers（契约 `contracts/workgroup.graphql`）。
@@ -29,12 +31,23 @@ import type { AuthContext } from './auth.js';
  *   非业务错误一律 `internal error`，不泄露实现细节）。
  */
 
+/**
+ * 错误信封（#762）：WorkgroupError 透传 `extensions.code` 与白名单化 `details`（可用清单），
+ * `message` 逐字不变；非业务错误仍收敛 `internal error`（不带 code），不泄露实现细节。
+ */
 async function wrap<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
     if (err instanceof GraphQLError) throw err;
-    if (err instanceof WorkgroupError) throw new GraphQLError(err.message);
+    if (err instanceof WorkgroupError) {
+      throw new GraphQLError(err.message, {
+        extensions: {
+          code: err.code,
+          ...(err.details ? { details: err.details } : {}),
+        },
+      });
+    }
     throw new GraphQLError('internal error');
   }
 }
@@ -52,6 +65,11 @@ const MEMBER_RUNTIME_FIELDS = new Set([
   'idleActionCount',
   'idleActionAt',
   'idleStalled',
+  // #762：模型/模式读模型字段与运行态同一批装配（会话侧事实）
+  'effectiveModelId',
+  'effectiveModeId',
+  'availableModels',
+  'availableModes',
 ]);
 
 function selectionWantsRuntime(
@@ -181,6 +199,14 @@ export const workgroupResolvers = {
         }),
       );
     },
+    workgroupSummaries: async (
+      _parent: unknown,
+      args: { archived?: boolean | null },
+      context: AuthContext,
+    ): Promise<WorkgroupSummaryView[]> => {
+      const userId = requireUser(context);
+      return wrap(() => workgroupService.listSummaries(userId, args.archived ?? undefined));
+    },
     workgroup: async (
       _parent: unknown,
       args: { id: string },
@@ -267,6 +293,7 @@ export const workgroupResolvers = {
           description?: string | null;
           body: string;
           receivers?: string[] | null;
+          delivery?: 'QUEUE' | 'INTERRUPT' | null;
         };
       },
       context: AuthContext,
@@ -279,6 +306,7 @@ export const workgroupResolvers = {
           description: args.input.description ?? undefined,
           body: args.input.body,
           receivers: args.input.receivers ?? undefined,
+          delivery: args.input.delivery ?? undefined,
         }),
       );
     },
@@ -291,6 +319,30 @@ export const workgroupResolvers = {
       return wrap(() =>
         workgroupService.nudgeMember(userId, args.id, args.memberId, args.note ?? undefined),
       );
+    },
+    switchWorkgroupMemberModel: async (
+      _parent: unknown,
+      args: {
+        workgroupId: string;
+        memberId: string;
+        modelId: string;
+        modeId?: string | null;
+        continuePrompt?: string | null;
+      },
+      context: AuthContext,
+    ): Promise<WorkgroupMemberView> => {
+      const userId = requireUser(context);
+      const result = await wrap(() =>
+        workgroupService.switchMemberModel(userId, {
+          workgroupId: args.workgroupId,
+          memberId: args.memberId,
+          modelId: args.modelId,
+          modeId: args.modeId ?? undefined,
+          continuePrompt: args.continuePrompt ?? undefined,
+        }),
+      );
+      // previousModelId 等编排元数据仅供 MCP 使用，不外泄到 GraphQL
+      return result.member;
     },
     archiveWorkgroup: async (
       _parent: unknown,

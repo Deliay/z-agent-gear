@@ -216,3 +216,196 @@ describe('WorkgroupDashboardTab 运行态与催促入口（#761 / T-WGWEB5）', 
     expect(screen.getByTestId('workgroup-nudge-dialog')).toBeInTheDocument();
   });
 });
+
+const MODEL_OPTIONS = [
+  { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+  { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
+];
+
+const MODE_OPTIONS = [
+  { id: 'build', name: 'Build', description: '实现模式' },
+  { id: 'plan', name: 'Plan', description: '规划模式' },
+];
+
+describe('WorkgroupDashboardTab 成员当前生效模型与更换入口（#762 / T-WGWEB15）', () => {
+  it('成员行展示当前生效模型与模式（名称优先，回退 id），并区分继承 / 覆盖', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          member({
+            id: 'm-inherit',
+            slug: 'inherit',
+            agentConfig: null,
+            effectiveModelId: 'claude-opus-4',
+            effectiveModeId: 'plan',
+            availableModels: MODEL_OPTIONS,
+            availableModes: MODE_OPTIONS,
+          }),
+          member({
+            id: 'm-override',
+            slug: 'override',
+            agentConfig: { acpServerType: 'opencode', modeId: 'build', modelId: 'claude-sonnet-4' },
+            effectiveModelId: 'claude-sonnet-4',
+            effectiveModeId: 'build',
+            availableModels: MODEL_OPTIONS,
+            availableModes: MODE_OPTIONS,
+          }),
+        ]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const inherited = screen.getByTestId('workgroup-member-config-inherit');
+    expect(inherited).toHaveTextContent('继承');
+    expect(inherited).toHaveTextContent('Claude Opus 4');
+    expect(inherited).toHaveTextContent('Plan');
+
+    const override = screen.getByTestId('workgroup-member-config-override');
+    expect(override).toHaveTextContent('覆盖');
+    expect(override).toHaveTextContent('Claude Sonnet 4');
+    expect(override).toHaveTextContent('Build');
+  });
+
+  it('清单未就绪时回退模型 id，空模式显示「默认模式」', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          member({
+            effectiveModelId: 'unknown-model-x',
+            effectiveModeId: null,
+            availableModels: null,
+            availableModes: null,
+          }),
+        ]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const capsule = screen.getByTestId('workgroup-member-config-backend');
+    expect(capsule).toHaveTextContent('unknown-model-x');
+    expect(capsule).toHaveTextContent('默认模式');
+  });
+
+  it('仅执行中 / 空闲中且可操作的成员渲染「更换模型」入口', () => {
+    const { rerender } = render(
+      <WorkgroupDashboardTab
+        members={[
+          member({ id: 'm-idle', slug: 'idle' }),
+          member({ id: 'm-running', slug: 'running', sessionStatus: 'running' }),
+          member({ id: 'm-failed', slug: 'failed', state: 'FAILED' }),
+          member({ id: 'm-connecting', slug: 'connecting', sessionStatus: 'connecting' }),
+          member({ id: 'm-human', slug: 'human', kind: 'HUMAN', sessionId: null }),
+        ]}
+        onSelectMember={vi.fn()}
+        onSwitchMemberModel={vi.fn(async () => undefined)}
+      />,
+    );
+
+    expect(screen.getByTestId('workgroup-member-switch-model-idle')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-member-switch-model-running')).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-member-switch-model-failed')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('workgroup-member-switch-model-connecting'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-member-switch-model-human')).not.toBeInTheDocument();
+
+    rerender(
+      <WorkgroupDashboardTab
+        members={[member({ id: 'm-idle', slug: 'idle' })]}
+        onSelectMember={vi.fn()}
+        onSwitchMemberModel={vi.fn(async () => undefined)}
+        archived
+      />,
+    );
+    expect(screen.queryByTestId('workgroup-member-switch-model-idle')).not.toBeInTheDocument();
+  });
+
+  it('点击入口打开弹窗，提交目标模型与续跑指令并调用父级', async () => {
+    const onSwitchMemberModel = vi.fn(async () => undefined);
+    render(
+      <WorkgroupDashboardTab
+        members={[
+          member({
+            effectiveModelId: 'claude-sonnet-4',
+            effectiveModeId: 'build',
+            availableModels: MODEL_OPTIONS,
+            availableModes: MODE_OPTIONS,
+          }),
+        ]}
+        onSelectMember={vi.fn()}
+        onSwitchMemberModel={onSwitchMemberModel}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    const dialog = await screen.findByTestId('workgroup-switch-model-dialog');
+    expect(dialog).toHaveTextContent('后端开发');
+
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.change(screen.getByTestId('workgroup-switch-model-prompt'), {
+      target: { value: '重点补齐测试' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(onSwitchMemberModel).toHaveBeenCalledWith(
+        expect.objectContaining({ slug: 'backend' }),
+        {
+          modelId: 'claude-opus-4',
+          modeId: undefined,
+          continuePrompt: '重点补齐测试',
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('workgroup-switch-model-dialog')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('更换失败时弹窗就地展示原因且不关闭；其他成员操作进行中时本入口禁用', async () => {
+    const onSwitchMemberModel = vi.fn(async () => {
+      throw new Error('会话不可写');
+    });
+    const { rerender } = render(
+      <WorkgroupDashboardTab
+        members={[
+          member({
+            id: 'm-idle',
+            slug: 'idle',
+            effectiveModelId: 'claude-sonnet-4',
+            availableModels: MODEL_OPTIONS,
+          }),
+          member({ id: 'm-other', slug: 'other' }),
+        ]}
+        onSelectMember={vi.fn()}
+        onSwitchMemberModel={onSwitchMemberModel}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-idle'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    expect(await screen.findByTestId('workgroup-switch-model-error')).toHaveTextContent(
+      '会话不可写',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-dialog')).toBeInTheDocument();
+
+    // 页面级切换中（switchingSlug 由父级维护）：所有成员入口禁用
+    rerender(
+      <WorkgroupDashboardTab
+        members={[
+          member({ id: 'm-idle', slug: 'idle' }),
+          member({ id: 'm-other', slug: 'other' }),
+        ]}
+        onSelectMember={vi.fn()}
+        onSwitchMemberModel={onSwitchMemberModel}
+        switchingSlug="other"
+      />,
+    );
+
+    const idleSwitch = screen.getByTestId('workgroup-member-switch-model-idle');
+    expect(idleSwitch).toBeDisabled();
+    expect(idleSwitch).toHaveAttribute('title', '正在处理其他成员，请稍候');
+  });
+});

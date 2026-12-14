@@ -44,7 +44,12 @@ vi.mock('../session.js', () => ({
     addMessage: vi.fn(async () => ({})),
     close: vi.fn(async () => true),
     cancelGeneration: vi.fn(async () => true),
+    assertSessionWritable: vi.fn(async () => undefined),
+    getSessionStatusRaw: vi.fn(async () => 'idling'),
     onSessionStatus: vi.fn(() => () => {}),
+    awaitSessionIdle: vi.fn(async () => 'idling'),
+    setMode: vi.fn(async () => true),
+    setModel: vi.fn(async () => true),
   },
 }));
 
@@ -63,14 +68,18 @@ const { workgroupService, WorkgroupError, startWorkgroupSessionResumeHook, norma
 );
 const { Workgroup } = await import('../../models/workgroup.js');
 const { WorkgroupMember, ORCHESTRATOR_SLUG, HUMAN_SLUG } = await import(
-  '../../models/workgroup-member.js'
+  '../../models/workgroup-member.js',
 );
 const { WorkgroupMessage } = await import('../../models/workgroup-message.js');
 const { WorkgroupMessageRead } = await import('../../models/workgroup-message-read.js');
+const { SessionQueuedPrompt } = await import('../../models/session-queued-prompt.js');
+const { sessionQueueDispatcher } = await import('../session-queue-dispatcher.js');
 const { Session } = await import('../../models/session.js');
 const { AcpMessage } = await import('../../models/acp-message.js');
 const { Controller } = await import('../../models/controller.js');
 const { ControllerWorkspace } = await import('../../models/controller-workspace.js');
+const { Workspace } = await import('../../models/workspace.js');
+const { TenantMember } = await import('../../models/tenant-member.js');
 const { runWithWorkspace } = await import('../workspace-context.js');
 const { workgroupMemberStatusSync } = await import('./member-status-sync.js');
 
@@ -127,15 +136,35 @@ beforeEach(async () => {
   vi.mocked(sessionService.addMessage).mockReset().mockResolvedValue({} as never);
   vi.mocked(sessionService.close).mockReset().mockResolvedValue(true as never);
   vi.mocked(sessionService.cancelGeneration).mockReset().mockResolvedValue(true as never);
+  vi.mocked(sessionService.assertSessionWritable).mockReset().mockResolvedValue(undefined as never);
+  sessionQueueDispatcher.reset();
+  vi.mocked(sessionService.awaitSessionIdle).mockReset().mockResolvedValue('idling' as never);
+  vi.mocked(sessionService.setMode).mockReset().mockResolvedValue(true as never);
+  vi.mocked(sessionService.setModel).mockReset().mockResolvedValue(true as never);
   await Promise.all([
     Workgroup.deleteMany({}),
     WorkgroupMember.deleteMany({}),
     WorkgroupMessage.deleteMany({}),
     WorkgroupMessageRead.deleteMany({}),
     Session.deleteMany({}),
+    SessionQueuedPrompt.deleteMany({}),
     Controller.deleteMany({}),
     ControllerWorkspace.deleteMany({}),
   ]);
+  // F44：sessionService.create 默认 mock 返回固定会话 id，需同步 seed 存活 Session，
+  // 否则「激活前存活校验」会把所有建员用例判为终态（T-WGSTB9）。
+  for (const id of ['507f1f77bcf86cd7994390a1', '507f1f77bcf86cd7994390a2']) {
+    await Session.create({
+      _id: id,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      workspaceId: WORKSPACE_ID,
+      status: 'idling',
+    });
+  }
 });
 
 describe('WorkgroupService 创建与成员状态机（T-WG1/T-WG8）', () => {
@@ -854,14 +883,19 @@ describe('Workgroup 优化（T-WGO*）', () => {
 
   async function seedReceiverSession(sessionId = '507f1f77bcf86cd7994390a1') {
     const existing = await Session.findById(sessionId).lean();
-    if (existing) return sessionId;
+    if (existing) {
+      // 无 workspaceId = 历史一期会话口径（{userId}）；避免投递时依赖工作区成员夹具
+      if (existing.workspaceId) {
+        await Session.updateOne({ _id: sessionId }, { $set: { workspaceId: null } });
+      }
+      return sessionId;
+    }
     await Session.create({
       _id: sessionId,
       userId: USER_ID,
       controllerId: CONTROLLER_ID,
       controllerName: 'ctrl',
       acpServerType: 'opencode',
-      workspaceId: WORKSPACE_ID,
       controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
       status: 'idling',
     });
@@ -1021,7 +1055,7 @@ describe('Workgroup 优化（T-WGO*）', () => {
     ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 
-  it('T-WGO6/T-WGO7: 调度排除 sender/HUMAN/非 ACTIVE/结束会话，先停后发 best-effort', async () => {
+  it('T-WGO6/T-WGO7: 投递排除 sender/HUMAN/非 ACTIVE/结束会话，普通消息不打断，失败 best-effort', async () => {
     const { workgroupId } = await createGroup();
     await workgroupService.createMember(USER_ID, workgroupId, {
       slug: 'dev',
@@ -1041,10 +1075,6 @@ describe('Workgroup 优化（T-WGO*）', () => {
     });
 
     await vi.waitFor(() => {
-      expect(sessionService.cancelGeneration).toHaveBeenCalledWith(
-        '507f1f77bcf86cd7994390a1',
-        USER_ID,
-      );
       expect(sessionService.addMessage).toHaveBeenCalledWith(
         '507f1f77bcf86cd7994390a1',
         expect.objectContaining({
@@ -1054,11 +1084,12 @@ describe('Workgroup 优化（T-WGO*）', () => {
         }),
       );
     });
-    // sender 自身与 @人类 不参与调度
-    expect(vi.mocked(sessionService.cancelGeneration).mock.calls).toHaveLength(1);
+    // 普通投递不打断（QUEUE 语义）；sender 自身与 @人类 不参与投递
+    expect(vi.mocked(sessionService.cancelGeneration).mock.calls).toHaveLength(0);
+    expect(vi.mocked(sessionService.addMessage).mock.calls).toHaveLength(1);
 
-    // 调度失败仅 warn，不影响发送返回；失败也不写已读
-    vi.mocked(sessionService.cancelGeneration).mockRejectedValueOnce(new Error('cancel boom'));
+    // 投递失败仅 warn，不影响发送返回（队列项回退 PENDING）
+    sessionQueueDispatcher.reset();
     vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('send boom'));
     await expect(
       workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
@@ -1070,9 +1101,11 @@ describe('Workgroup 优化（T-WGO*）', () => {
       }),
     ).resolves.toMatchObject({ slug: 'notify-2' });
 
-    // 会话已结束 → 跳过调度
+    // 会话已结束 → 跳过投递（不新增队列项、不注入）；notify-2 的失败项按设计回退 PENDING 等重试
     await Session.updateOne({ _id: '507f1f77bcf86cd7994390a1' }, { $set: { status: 'ended' } });
-    vi.mocked(sessionService.cancelGeneration).mockClear();
+    sessionQueueDispatcher.reset();
+    vi.mocked(sessionService.addMessage).mockClear();
+    const pendingBefore = await SessionQueuedPrompt.countDocuments({ status: 'PENDING' });
     await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
       slug: 'notify-3',
       subject: 's',
@@ -1081,7 +1114,8 @@ describe('Workgroup 优化（T-WGO*）', () => {
       receivers: ['orchestrator'],
     });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+    expect(await SessionQueuedPrompt.countDocuments({ status: 'PENDING' })).toBe(pendingBefore);
   });
 
   it('T-WGO8: 同一接收者连续消息按落库序注入', async () => {
@@ -1107,6 +1141,8 @@ describe('Workgroup 优化（T-WGO*）', () => {
       body: 'b',
       receivers: ['orchestrator'],
     });
+    await vi.waitFor(() => expect(order.filter((item) => item !== 'other')).toHaveLength(1));
+    sessionQueueDispatcher.releaseGate('507f1f77bcf86cd7994390a1');
     await workgroupService.sendMessage(USER_ID, workgroupId, 'dev', {
       slug: 'order-2',
       subject: 'second',
@@ -2949,4 +2985,876 @@ describe('Workgroup 前端交互与兜底（T-WGFB1~7）', () => {
       workgroupService.markAllMessagesReadForHuman(new mongoose.Types.ObjectId().toString(), view.id),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+});
+
+describe('稳定性加固：成员状态机与投递字段（T-WGSTB9~12）', () => {
+  async function createStabilityGroup(name = 'Stability') {
+    const callerSessionId = await seedCallerSession();
+    return workgroupService.create(USER_ID, callerSessionId, { name, goal: 'goal' });
+  }
+
+  it('T-WGSTB9: 激活前会话已终态 → 关闭会话并 CREATING→FAILED（保留本次 sessionId）', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    await Session.updateOne(
+      { _id: '507f1f77bcf86cd7994390a1' },
+      { $set: { status: 'ended' } },
+    );
+
+    await expect(
+      workgroupService.createMember(USER_ID, workgroupId, {
+        slug: 'dead',
+        subject: '死会话',
+        initialPrompt: '实现',
+      }),
+    ).rejects.toMatchObject({ code: 'WORKGROUP_MEMBER_START_FAILED' });
+
+    const member = await WorkgroupMember.findOne({ workgroupId, slug: 'dead' }).lean();
+    expect(member?.state).toBe('FAILED');
+    expect(String(member?.sessionId)).toBe('507f1f77bcf86cd7994390a1');
+    expect(member?.failReason).toBeTruthy();
+    expect(member?.state).not.toBe('ACTIVE');
+  });
+
+  it('T-WGSTB10: FAILED→CREATING 重试清空旧 sessionId 与 failReason，最终绑定新会话', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    const failed = await WorkgroupMember.create({
+      userId: USER_ID,
+      workgroupId,
+      slug: 'retry',
+      kind: 'MEMBER',
+      subject: '重试',
+      initialPrompt: '',
+      state: 'FAILED',
+      sessionId: '507f1f77bcf86cd7994390a9',
+      failReason: '旧失败',
+    });
+
+    await workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'retry',
+      subject: '重试',
+      initialPrompt: '再试一次',
+    });
+
+    const row = await WorkgroupMember.findById(failed._id).lean();
+    expect(row).toMatchObject({ state: 'ACTIVE', failReason: null });
+    expect(String(row?.sessionId)).toBe('507f1f77bcf86cd7994390a1');
+    expect(String(row?.sessionId)).not.toBe('507f1f77bcf86cd7994390a9');
+  });
+
+  it('T-WGSTB11: 归档与启动并发最终唯一态——归档后不存在 ACTIVE 成员，且拒绝再建会话', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    await workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'dev',
+      subject: '开发',
+      initialPrompt: '实现',
+    });
+    vi.mocked(sessionService.create).mockClear();
+
+    await workgroupService.archive(USER_ID, workgroupId, { destroyWorktrees: false });
+
+    const members = await WorkgroupMember.find({ workgroupId }).lean();
+    expect(members.filter((member) => member.kind !== 'HUMAN').every((member) => member.state === 'DESTROYED')).toBe(true);
+    expect(members.some((member) => member.state === 'ACTIVE' && member.kind !== 'HUMAN')).toBe(false);
+
+    await expect(
+      workgroupService.createMember(USER_ID, workgroupId, {
+        slug: 'late',
+        subject: '迟到',
+        initialPrompt: '实现',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(sessionService.create).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSTB11b: 启动进行中并发归档——归档等待成员锁后收敛 DESTROYED，无 ACTIVE 残留', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(sessionService.create).mockImplementationOnce(async () => {
+      await gate;
+      return { id: '507f1f77bcf86cd7994390a1' } as never;
+    });
+
+    const creating = workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'race',
+      subject: '并发',
+      initialPrompt: '实现',
+    });
+    // 等待 createMember 进入成员锁并阻塞在 sessionService.create
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const archiving = workgroupService.archive(USER_ID, workgroupId, { destroyWorktrees: false });
+    release();
+    await Promise.allSettled([creating, archiving]);
+
+    const group = await Workgroup.findById(workgroupId).lean();
+    expect(group?.status).toBe('ARCHIVED');
+    const members = await WorkgroupMember.find({ workgroupId }).lean();
+    expect(members.filter((member) => member.kind !== 'HUMAN').every((member) => member.state === 'DESTROYED')).toBe(true);
+  });
+
+  it('T-WGSTB12: 投递 best-effort 不影响落库与返回，且投递不复位停滞周期', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    const member = await WorkgroupMember.findOne({ workgroupId, slug: 'orchestrator' }).lean();
+    await WorkgroupMember.updateOne(
+      { _id: member!._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    // 注入失败（dispatcher 回退 PENDING）不影响发送返回
+    vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('send boom'));
+    await expect(
+      workgroupService.sendMessage(USER_ID, workgroupId, HUMAN_SLUG, {
+        slug: 'best-effort',
+        subject: 's',
+        description: 'd',
+        body: 'b',
+        receivers: ['orchestrator'],
+      }),
+    ).resolves.toMatchObject({ slug: 'best-effort' });
+
+    // 投递不复位停滞周期（复位入口只有自报/发消息/催促/恢复）
+    const after = await WorkgroupMember.findById(member!._id).lean();
+    expect(after?.idleActionCount).toBe(2);
+  });
+
+  it('T-WGSTB12b: 投递方式缺省 QUEUE / 显式 INTERRUPT / 非法值；MCP 读投影不含 delivery', async () => {
+    const { workgroupId } = await createStabilityGroup();
+
+    const created = await workgroupService.sendMessage(USER_ID, workgroupId, 'orchestrator', {
+      slug: 'default-queue',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      receivers: ['orchestrator'],
+    });
+    const defaultRow = await WorkgroupMessage.findById(created.messageId).lean();
+    expect(defaultRow?.delivery).toBe('QUEUE');
+
+    const interrupted = await workgroupService.sendMessage(USER_ID, workgroupId, 'orchestrator', {
+      slug: 'explicit-interrupt',
+      subject: 's',
+      description: 'd',
+      body: 'b',
+      receivers: ['orchestrator'],
+      delivery: 'INTERRUPT',
+    });
+    expect((await WorkgroupMessage.findById(interrupted.messageId).lean())?.delivery).toBe(
+      'INTERRUPT',
+    );
+
+    await expect(
+      workgroupService.sendMessage(USER_ID, workgroupId, 'orchestrator', {
+        slug: 'invalid',
+        subject: 's',
+        description: 'd',
+        body: 'b',
+        delivery: 'steer',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await WorkgroupMessage.countDocuments({ slug: 'invalid' })).toBe(0);
+
+    // 人类视图（get）带 delivery；MCP 读投影（listMessages/listUnread）不含 delivery
+    const view = await workgroupService.get(USER_ID, workgroupId);
+    expect(view?.messages.find((message) => message.slug === 'default-queue')?.delivery).toBe(
+      'QUEUE',
+    );
+    const listed = await workgroupService.listMessages(workgroupId);
+    expect(listed.every((message) => !('delivery' in message))).toBe(true);
+    const unread = await workgroupService.listUnread(USER_ID, workgroupId, 'orchestrator');
+    expect(unread.every((message) => !('delivery' in message))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 成员运行期更换模型（T-WGSM1~14，#762）
+// ---------------------------------------------------------------------------
+
+describe('WorkgroupService.switchMemberModel（T-WGSM1~14）', () => {
+  const MODEL_OPTIONS = [
+    { id: 'mimo', name: 'MiMo' },
+    { id: 'gpt', name: 'GPT', provider: 'openai' },
+  ];
+  const MODE_OPTIONS = [
+    { id: 'build', name: 'Build' },
+    { id: 'plan', name: 'Plan', description: '规划' },
+  ];
+
+  async function seedSwitchFixture(options: {
+    status?: 'idling' | 'running';
+    memberKind?: 'MEMBER' | 'HUMAN';
+    memberState?: string;
+    snapshot?: { acpServerType: string; modeId: string; modelId: string } | null;
+    session?: boolean;
+    currentModelId?: string | null;
+    currentModeId?: string | null;
+    availableModels?: unknown[];
+    modes?: unknown[];
+    idleActionCount?: number;
+    sessionWorkgroupId?: string;
+    sessionMemberId?: string;
+  } = {}) {
+    const group = await createGroup();
+    // 建组会拉起编排者会话并注入初始提示：清掉调用记录，断言只看换模型本身
+    for (const fn of [
+      sessionService.addMessage,
+      sessionService.cancelGeneration,
+      sessionService.setMode,
+      sessionService.setModel,
+      sessionService.assertSessionWritable,
+      sessionService.awaitSessionIdle,
+    ]) {
+      vi.mocked(fn).mockClear();
+    }
+    const workgroupId = String(group.workgroupId);
+    const memberId = new mongoose.Types.ObjectId();
+    const sessionId = new mongoose.Types.ObjectId();
+    const status = options.status ?? 'idling';
+    const memberKind = options.memberKind ?? 'MEMBER';
+    const sessionExists = options.session !== false;
+
+    await WorkgroupMember.create({
+      _id: memberId,
+      userId: USER_ID,
+      workgroupId,
+      slug: 'dev',
+      kind: memberKind,
+      subject: '开发',
+      initialPrompt: '实现',
+      state: (options.memberState ?? 'ACTIVE') as never,
+      sessionId: sessionExists ? sessionId : null,
+      agentConfig: options.snapshot ?? undefined,
+      idleActionCount: options.idleActionCount ?? 0,
+      idleActionAt: options.idleActionCount ? new Date('2026-12-12T08:00:00.000Z') : null,
+    });
+
+    if (sessionExists) {
+      await Session.create({
+        _id: sessionId,
+        userId: USER_ID,
+        controllerId: CONTROLLER_ID,
+        controllerName: 'ctrl',
+        acpServerType: 'opencode',
+        workspaceId: WORKSPACE_ID,
+        controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+        status,
+        currentModelId: options.currentModelId === undefined ? 'mimo' : options.currentModelId,
+        currentModeId: options.currentModeId === undefined ? 'build' : options.currentModeId,
+        availableModels: options.availableModels ?? MODEL_OPTIONS,
+        modes: options.modes ?? MODE_OPTIONS,
+        workgroupInstanceId: options.sessionWorkgroupId ?? workgroupId,
+        workgroupMemberId: options.sessionMemberId ?? String(memberId),
+      });
+    }
+
+    return {
+      workgroupId,
+      memberId: String(memberId),
+      sessionId: String(sessionId),
+      group,
+    };
+  }
+
+  it('T-WGSM1: 参数矩阵与 memberId / memberSlug 双定位', async () => {
+    const fx = await seedSwitchFixture();
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: '  ',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+        continuePrompt: 'x'.repeat(501),
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: 'not-an-object-id',
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // memberId 定位
+    vi.mocked(sessionService.setModel).mockImplementationOnce(async (_s, _u, modelId) => {
+      await Session.updateOne({ _id: fx.sessionId }, { $set: { currentModelId: modelId } });
+      return true;
+    });
+    const byId = await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+    });
+    expect(byId.member.slug).toBe('dev');
+
+    // memberSlug 定位（MCP 入口）
+    const fxSlug = await seedSwitchFixture();
+    vi.mocked(sessionService.setModel).mockImplementationOnce(async (_s, _u, modelId) => {
+      await Session.updateOne({ _id: fxSlug.sessionId }, { $set: { currentModelId: modelId } });
+      return true;
+    });
+    const bySlug = await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fxSlug.workgroupId,
+      memberSlug: 'dev',
+      modelId: 'gpt',
+    });
+    expect(bySlug.member.slug).toBe('dev');
+  });
+
+  it('T-WGSM2: 会话归属三元校验（跨组/跨成员一律 INVALID_STATE）', async () => {
+    const crossGroup = await seedSwitchFixture({ sessionWorkgroupId: '507f1f77bcf86cd799439099' });
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: crossGroup.workgroupId,
+        memberId: crossGroup.memberId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    const crossMember = await seedSwitchFixture({ sessionMemberId: '507f1f77bcf86cd7994390aa' });
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: crossMember.workgroupId,
+        memberId: crossMember.memberId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
+  it('T-WGSM3: 目标模型与模式都未变 → INVALID_PARAMS（不停止、不续跑）', async () => {
+    const fx = await seedSwitchFixture({ status: 'running' });
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'mimo',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    // 显式传入当前模式（与 effectiveModeId 相同）同样视为「未改模式」
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'mimo',
+        modeId: 'build',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+
+    expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.setMode).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSM4: 执行中成员严格按序 停止 → 等空闲 → 切模式 → 切模型 → 续跑', async () => {
+    const fx = await seedSwitchFixture({ status: 'running' });
+    const order: string[] = [];
+    vi.mocked(sessionService.cancelGeneration).mockImplementationOnce(async () => {
+      order.push('cancel');
+      return true;
+    });
+    vi.mocked(sessionService.awaitSessionIdle).mockImplementationOnce(async () => {
+      order.push('await-idle');
+      return 'idling';
+    });
+    vi.mocked(sessionService.setMode).mockImplementationOnce(async (_s, _u, modeId) => {
+      order.push('set-mode');
+      await Session.updateOne({ _id: fx.sessionId }, { $set: { currentModeId: modeId } });
+      return true;
+    });
+    vi.mocked(sessionService.setModel).mockImplementationOnce(async (_s, _u, modelId) => {
+      order.push('set-model');
+      await Session.updateOne({ _id: fx.sessionId }, { $set: { currentModelId: modelId } });
+      return true;
+    });
+    vi.mocked(sessionService.addMessage).mockImplementationOnce(async () => {
+      order.push('add-message');
+      return {} as never;
+    });
+
+    const result = await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+      modeId: 'plan',
+      continuePrompt: '重点：\n先补测试',
+    });
+
+    expect(order).toEqual(['cancel', 'await-idle', 'set-mode', 'set-model', 'add-message']);
+    expect(sessionService.setMode).toHaveBeenCalledWith(fx.sessionId, USER_ID, 'plan');
+    expect(sessionService.setModel).toHaveBeenCalledWith(fx.sessionId, USER_ID, 'gpt');
+
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig).toMatchObject({
+      acpServerType: 'opencode',
+      modeId: 'plan',
+      modelId: 'gpt',
+    });
+    expect(result).toMatchObject({
+      previousModelId: 'mimo',
+      modelId: 'gpt',
+      modeId: 'plan',
+      member: {
+        slug: 'dev',
+        effectiveModelId: 'gpt',
+        effectiveModeId: 'plan',
+      },
+    });
+    const prompt = vi.mocked(sessionService.addMessage).mock.calls[0][1].content as string;
+    expect(prompt).toContain('模型已切换');
+    expect(prompt).toContain('附加指令：重点： 先补测试');
+  });
+
+  it('T-WGSM5: 锁内 assertSessionWritable 的普通 Error 转译 INVALID_STATE（idling 路径也校验）', async () => {
+    const fx = await seedSwitchFixture({ status: 'idling' });
+    vi.mocked(sessionService.assertSessionWritable).mockRejectedValueOnce(
+      new Error('session is ended'),
+    );
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: '会话不可写' });
+
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.setMode).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSM5b: cancelGeneration 抛普通 Error（控制器/工作区在锁内校验后消失）→ INVALID_STATE', async () => {
+    const fx = await seedSwitchFixture({ status: 'running' });
+    vi.mocked(sessionService.cancelGeneration).mockRejectedValueOnce(
+      new Error('session is ended'),
+    );
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: '会话不可写' });
+
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSM6: 状态矩阵（connecting / disconnected / ended / 无会话 / HUMAN / 非 ACTIVE）零副作用', async () => {
+    const cases: Array<{ name: string; options: Parameters<typeof seedSwitchFixture>[0] }> = [
+      { name: 'connecting', options: { status: 'connecting' as never } },
+      { name: 'disconnected', options: { status: 'disconnected' as never } },
+      { name: 'ended', options: { status: 'ended' as never } },
+      { name: 'no-session', options: { session: false } },
+      { name: 'human', options: { memberKind: 'HUMAN' } },
+      { name: 'failed', options: { memberState: 'FAILED' } },
+      { name: 'destroyed', options: { memberState: 'DESTROYED' } },
+    ];
+    for (const entry of cases) {
+      const fx = await seedSwitchFixture(entry.options);
+      await expect(
+        workgroupService.switchMemberModel(USER_ID, {
+          workgroupId: fx.workgroupId,
+          memberId: fx.memberId,
+          modelId: 'gpt',
+        }),
+        entry.name,
+      ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      const member = await WorkgroupMember.findById(fx.memberId).lean();
+      expect(member!.agentConfig ?? null, entry.name).toBeNull();
+      expect(sessionService.addMessage, entry.name).not.toHaveBeenCalled();
+    }
+  });
+
+  it('T-WGSM7: 权威清单校验 MODEL_NOT_AVAILABLE / MODE_NOT_AVAILABLE（带 details）', async () => {
+    const fx = await seedSwitchFixture();
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'not-exist',
+      }),
+    ).rejects.toMatchObject({
+      code: 'MODEL_NOT_AVAILABLE',
+      details: { availableModels: MODEL_OPTIONS },
+    });
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+        modeId: 'not-exist',
+      }),
+    ).rejects.toMatchObject({
+      code: 'MODE_NOT_AVAILABLE',
+      details: { availableModes: MODE_OPTIONS },
+    });
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.cancelGeneration).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSM8b: 真正继承成员（agentConfig=null）首次更换后物化三项（acpServerType 取自会话）', async () => {
+    const fx = await seedSwitchFixture({
+      snapshot: null,
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+    });
+    await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+    });
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig).toEqual({
+      acpServerType: 'opencode',
+      modeId: 'build',
+      modelId: 'gpt',
+    });
+  });
+
+  it('T-WGSM8: 已有快照的成员 acpServerType 保持冻结（不随会话漂移）', async () => {
+    const fx = await seedSwitchFixture({
+      snapshot: { acpServerType: 'kimi_code', modeId: 'build', modelId: 'mimo' },
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+    });
+    await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+    });
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig).toEqual({
+      acpServerType: 'kimi_code',
+      modeId: 'build',
+      modelId: 'gpt',
+    });
+  });
+
+  it('T-WGSM9: setMode false 不继续 setModel；setModel false 回滚模式且不落库/不续跑', async () => {
+    const fx = await seedSwitchFixture();
+    vi.mocked(sessionService.setMode).mockResolvedValueOnce(false);
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+        modeId: 'plan',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+
+    vi.mocked(sessionService.setModel).mockResolvedValueOnce(false);
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+        modeId: 'plan',
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    // 模式 best-effort 回滚到切换前模式（build）
+    expect(sessionService.setMode).toHaveBeenLastCalledWith(fx.sessionId, USER_ID, 'build');
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig ?? null).toBeNull();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSM11: 换模型与群消息投递不交错（群消息仅入队，续跑后 idle 边沿派发）', async () => {
+    const fx = await seedSwitchFixture({ status: 'running' });
+    // 投递编排按会话文档还原工作区：补齐工作区与成员关系（否则派发被判 workspace-inaccessible）
+    await Workspace.updateOne(
+      { _id: WORKSPACE_ID },
+      { $set: { tenantId: USER_ID, name: '全局工作区', type: 'global' } },
+      { upsert: true },
+    );
+    await TenantMember.updateOne(
+      { tenantId: USER_ID, userId: USER_ID },
+      { $set: { role: 'admin' } },
+      { upsert: true },
+    );
+    let releaseIdle!: (value: 'idling') => void;
+    vi.mocked(sessionService.awaitSessionIdle).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        releaseIdle = resolve;
+      }),
+    );
+
+    const switching = workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+    });
+    // 等换模型进入等待空闲（已进入成员级串行段）
+    await vi.waitFor(() => expect(sessionService.awaitSessionIdle).toHaveBeenCalledTimes(1));
+    const cancelsAfterStop = vi.mocked(sessionService.cancelGeneration).mock.calls.length;
+
+    await workgroupService.sendMessage(USER_ID, fx.workgroupId, 'orchestrator', {
+      slug: 'note-1',
+      subject: '通知',
+      description: '群消息',
+      body: '正文',
+      receivers: ['dev'],
+    });
+    // Issue #763：普通群消息只入队，不打断、不直注（与换模型的停止/续跑不交错）
+    await vi.waitFor(async () => {
+      expect(
+        await SessionQueuedPrompt.countDocuments({ sessionId: fx.sessionId, status: 'PENDING' }),
+      ).toBe(1);
+    });
+    expect(vi.mocked(sessionService.cancelGeneration).mock.calls).toHaveLength(cancelsAfterStop);
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+
+    releaseIdle('idling');
+    await switching;
+    // 第一条注入是换模型续跑提示
+    await vi.waitFor(() => expect(sessionService.addMessage).toHaveBeenCalledTimes(1));
+    const first = vi.mocked(sessionService.addMessage).mock.calls[0][1].content as string;
+    expect(first).toContain('模型已切换');
+
+    // 续跑完成后到达 idle 边沿，群消息才被派发（第二条），严格不交错
+    await Session.updateOne({ _id: fx.sessionId }, { $set: { status: 'idling' } });
+    await sessionQueueDispatcher.onIdleEdge(fx.sessionId);
+    await vi.waitFor(() => expect(sessionService.addMessage).toHaveBeenCalledTimes(2));
+    const second = vi.mocked(sessionService.addMessage).mock.calls[1][1].content as string;
+    expect(second).toContain('工作组新消息');
+  });
+
+  it('T-WGSM12: 续跑成功后复位停滞周期（第 5 入口）', async () => {
+    const fx = await seedSwitchFixture({ idleActionCount: 2 });
+    await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'gpt',
+    });
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.idleActionCount).toBe(0);
+    expect(member!.idleActionAt).toBeNull();
+  });
+
+  it('T-WGSM13: 模型已切换但续跑失败 → CONTINUE_PROMPT_FAILED 且不复位停滞周期', async () => {
+    const fx = await seedSwitchFixture({ idleActionCount: 2 });
+    vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('inject down'));
+
+    await expect(
+      workgroupService.switchMemberModel(USER_ID, {
+        workgroupId: fx.workgroupId,
+        memberId: fx.memberId,
+        modelId: 'gpt',
+      }),
+    ).rejects.toMatchObject({ code: 'CONTINUE_PROMPT_FAILED', message: expect.stringContaining('模型已切换') });
+
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig).toMatchObject({ modelId: 'gpt' });
+    expect(member!.idleActionCount).toBe(2);
+    expect(member!.idleActionAt).toBeTruthy();
+  });
+
+  it('T-WGSM14: 仅切模式（模型相同）跳过 setModel，只下发 set-mode', async () => {
+    const fx = await seedSwitchFixture();
+    vi.mocked(sessionService.setMode).mockImplementationOnce(async (_s, _u, modeId) => {
+      await Session.updateOne({ _id: fx.sessionId }, { $set: { currentModeId: modeId } });
+      return true;
+    });
+    const result = await workgroupService.switchMemberModel(USER_ID, {
+      workgroupId: fx.workgroupId,
+      memberId: fx.memberId,
+      modelId: 'mimo',
+      modeId: 'plan',
+    });
+    expect(sessionService.setModel).not.toHaveBeenCalled();
+    expect(sessionService.setMode).toHaveBeenCalledWith(fx.sessionId, USER_ID, 'plan');
+    expect(result.member.effectiveModeId).toBe('plan');
+    const member = await WorkgroupMember.findById(fx.memberId).lean();
+    expect(member!.agentConfig).toMatchObject({ modeId: 'plan', modelId: 'mimo' });
+  });
+});
+
+describe('WorkgroupService 模型读模型装配（T-WGSM15~16，#762）', () => {
+  it('T-WGSM15: effective* 回退顺序 会话 → 成员快照 → 组默认；清单原样透出', async () => {
+    const group = await createGroup();
+    const workgroupId = String(group.workgroupId);
+    const memberId = new mongoose.Types.ObjectId();
+    const sessionId = new mongoose.Types.ObjectId();
+    await WorkgroupMember.create({
+      _id: memberId,
+      userId: USER_ID,
+      workgroupId,
+      slug: 'dev',
+      kind: 'MEMBER',
+      subject: '开发',
+      state: 'ACTIVE',
+      sessionId,
+      agentConfig: { acpServerType: 'opencode', modeId: 'plan', modelId: 'gpt' },
+    });
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: 'idling',
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+      availableModels: [{ id: 'mimo', name: 'MiMo' }, { id: 'gpt', name: 'GPT' }],
+      modes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }],
+      workgroupInstanceId: workgroupId,
+      workgroupMemberId: String(memberId),
+    });
+
+    const view = await workgroupService.get(USER_ID, workgroupId, { withRuntime: true });
+    const dev = view!.members.find((member) => member.slug === 'dev')!;
+    expect(dev.effectiveModelId).toBe('mimo');
+    expect(dev.effectiveModeId).toBe('build');
+    expect(dev.availableModels).toEqual([{ id: 'mimo', name: 'MiMo' }, { id: 'gpt', name: 'GPT' }]);
+    expect(dev.availableModes).toEqual([{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }]);
+    expect(dev.acpServerType).toBe('opencode');
+
+    // 会话当前值缺失 → 回退成员快照
+    await Session.updateOne({ _id: sessionId }, { $set: { currentModelId: null, currentModeId: null } });
+    const bySnapshot = await workgroupService.get(USER_ID, workgroupId, { withRuntime: true });
+    const devSnapshot = bySnapshot!.members.find((member) => member.slug === 'dev')!;
+    expect(devSnapshot.effectiveModelId).toBe('gpt');
+    expect(devSnapshot.effectiveModeId).toBe('plan');
+
+    // 成员快照缺失（继承）→ 回退组默认（createGroup 的调用会话快照 mode-1/model-1）
+    await WorkgroupMember.updateOne({ _id: memberId }, { $unset: { agentConfig: 1 } });
+    const byGroup = await workgroupService.get(USER_ID, workgroupId, { withRuntime: true });
+    const devGroup = byGroup!.members.find((member) => member.slug === 'dev')!;
+    expect(devGroup.effectiveModelId).toBe('model-1');
+    expect(devGroup.effectiveModeId).toBe('mode-1');
+    expect(devGroup.agentConfig).toBeNull();
+  });
+
+  it('T-WGSM15c: 继承 + 会话 current 为空 + 组默认字段缺失 → effective* 为 null（不归一为 \'\'）', async () => {
+    const group = await createGroup();
+    const workgroupId = String(group.workgroupId);
+    const memberId = new mongoose.Types.ObjectId();
+    const sessionId = new mongoose.Types.ObjectId();
+    await WorkgroupMember.create({
+      _id: memberId,
+      userId: USER_ID,
+      workgroupId,
+      slug: 'dev',
+      kind: 'MEMBER',
+      subject: '开发',
+      state: 'ACTIVE',
+      sessionId,
+    });
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: 'idling',
+      currentModelId: null,
+      currentModeId: null,
+      availableModels: [],
+      modes: [],
+      workgroupInstanceId: workgroupId,
+      workgroupMemberId: String(memberId),
+    });
+    // 组默认缺失 modeId/modelId（字段不存在，而非显式 ''）
+    await Workgroup.updateOne(
+      { _id: workgroupId },
+      { $unset: { 'agentConfig.modeId': 1, 'agentConfig.modelId': 1 } },
+    );
+
+    const view = await workgroupService.get(USER_ID, workgroupId, { withRuntime: true });
+    const dev = view!.members.find((member) => member.slug === 'dev')!;
+    expect(dev.agentConfig).toBeNull();
+    expect(dev.effectiveModelId).toBeNull();
+    expect(dev.effectiveModeId).toBeNull();
+  });
+
+  it('T-WGSM15b: HUMAN / 无会话成员模型字段为 null（不误回退组默认）', async () => {
+    const group = await createGroup();
+    const view = await workgroupService.get(USER_ID, String(group.workgroupId), { withRuntime: true });
+    const human = view!.members.find((member) => member.kind === 'HUMAN')!;
+    expect(human.effectiveModelId).toBeNull();
+    expect(human.effectiveModeId).toBeNull();
+    expect(human.availableModels).toBeNull();
+    expect(human.availableModes).toBeNull();
+    // acpServerType 口径不同：会话 → 成员快照 → 组默认（HUMAN 无会话 → 组默认）
+    expect(human.acpServerType).toBe('opencode');
+  });
+
+  it('T-WGSM16: listMembersForOrchestrator 一次组查询，返回模型字段与 acpServerType 回退', async () => {
+    const fx = await seedSwitchFixtureForOrchestrator();
+    const summary = await workgroupService.listMembersForOrchestrator(fx.workgroupId);
+    expect(summary!.group).toMatchObject({ id: fx.workgroupId, name: 'Alpha', status: 'ACTIVE' });
+    const dev = summary!.members.find((member) => member.slug === 'dev')!;
+    expect(dev.acpServerType).toBe('opencode');
+    expect(dev.effectiveModelId).toBe('mimo');
+    expect(dev.effectiveModeId).toBe('build');
+    expect(dev.availableModels).toHaveLength(2);
+    // HUMAN 无会话：模型字段为 null（acpServerType 也不回退组默认，避免误判可操作）
+    const human = summary!.members.find((member) => member.kind === 'HUMAN')!;
+    expect(human.effectiveModelId).toBeNull();
+    expect(human.acpServerType).toBe('opencode');
+
+    // 会话行缺失 → acpServerType 回退组默认
+    await Session.deleteOne({ _id: fx.sessionId });
+    const fallback = await workgroupService.listMembersForOrchestrator(fx.workgroupId);
+    const devFallback = fallback!.members.find((member) => member.slug === 'dev')!;
+    expect(devFallback.acpServerType).toBe('opencode');
+    expect(devFallback.effectiveModelId).toBeNull();
+  });
+
+  async function seedSwitchFixtureForOrchestrator() {
+    const group = await createGroup();
+    const workgroupId = String(group.workgroupId);
+    const memberId = new mongoose.Types.ObjectId();
+    const sessionId = new mongoose.Types.ObjectId();
+    await WorkgroupMember.create({
+      _id: memberId,
+      userId: USER_ID,
+      workgroupId,
+      slug: 'dev',
+      kind: 'MEMBER',
+      subject: '开发',
+      state: 'ACTIVE',
+      sessionId,
+    });
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      workspaceId: WORKSPACE_ID,
+      controllerWorkspaceId: CONTROLLER_WORKSPACE_ID,
+      status: 'idling',
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+      availableModels: [{ id: 'mimo', name: 'MiMo' }, { id: 'gpt', name: 'GPT' }],
+      modes: [{ id: 'build', name: 'Build' }],
+      workgroupInstanceId: workgroupId,
+      workgroupMemberId: String(memberId),
+    });
+    return { workgroupId, memberId: String(memberId), sessionId: String(sessionId) };
+  }
 });

@@ -32,8 +32,8 @@ const COLLABORATION_RULES = [
   '消息协作纪律：',
   '- 所有消息仅元数据可先查看（`messages_list`），正文用 `message_body(messageId)` 按需读取；',
   '- 发送消息用 `message_send`，`receivers` 省略、传空数组或传 `@all` 均表示全员广播；`@all` 不能与具体接收者混用；定向消息请显式列出接收者 slug；',
-  '- 广播会立即打断全部接收者（先停后发），请谨慎使用；',
-  '- 收到工作组消息会打断当前回合，收到通知后请先评估优先级，必要时恢复之前未完成的工作；',
+  '- 投递纪律（重要）：默认使用 `delivery=queue`（普通，接收者正在执行时排队、回合结束后送达，不打断）；仅当「阻塞性纠偏 / 紧急叫停」才使用 `delivery=interrupt`（紧急，先中断当前回合并等待停下再送达）；不要习惯性打断他人；',
+  '- 消息抵达方式取决于接收者当前状态，`delivery` 只表达发送意图，不代表已读或已被处理；',
   '- `messages_unread` 返回未读消息并立即标记为已读，请定期调用来感知组内进展；',
   '- 群内含 `@人类`（用户本人），向其发消息即可向用户同步进展或求助；',
   '- 消息追加后不可修改，发送前请确认 slug（消息标识）在工作组内唯一。',
@@ -128,7 +128,7 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区）；缺省 INHERIT。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
-    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `harness_list` / `harness_options` / `members_list`。',
+    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `role_switch_model` / `harness_list` / `harness_options` / `members_list`。',
     '',
     STATUS_RULES,
     '',
@@ -153,7 +153,7 @@ export function buildMemberPrompt(input: MemberPromptInput): string {
     '可用工具（agent-workgroup-member-tools）：',
     '- `messages_list`：查看组内消息元数据（不含正文）；',
     '- `message_body(messageId)`：查看指定消息正文（同时记为已读）；',
-    '- `message_send(slug, subject, description, body, receivers?)`：发送消息，receivers 省略/空/@all = 全员广播；',
+    '- `message_send(slug, subject, description, body, receivers?, delivery?)`：发送消息，receivers 省略/空/@all = 全员广播；delivery 缺省 `queue`（普通排队，不打断），仅紧急纠偏用 `interrupt`；',
     '- `status_update(subject, description)`：更新自己的当前状态；',
     '- `messages_unread`：获取未读消息（返回即标记已读）。',
     '',
@@ -250,6 +250,36 @@ export function buildHumanNudgeMessage(note?: string | null): string {
   ];
   const normalized = typeof note === 'string' ? singleLine(note) : '';
   if (normalized) lines.push(`备注：${normalized}`);
+  return lines.join('\n');
+}
+
+export interface ModelSwitchedPromptInput {
+  /** 切换前生效模型（null = 未知，文案不展开上一模型） */
+  previousModelId: string | null;
+  /** 切换后目标模型 */
+  modelId: string;
+  /** 生效模式（null = 保持当前模式） */
+  modeId: string | null;
+  /** 用户附加指令（可选；单行化后追加，空不加行） */
+  continuePrompt?: string | null;
+}
+
+/**
+ * 运行期更换模型后的续跑提示（Issue #762 / 提案 D8，单一来源）。
+ *
+ * 语义与「系统催促」不同：说明模型已切换，指引用 `messages_unread` 查收未读、继续未完成工作，
+ * 完成后汇报；受阻需明确说明。自定义指令单行化后以「附加指令」追加。
+ */
+export function buildModelSwitchedPrompt(input: ModelSwitchedPromptInput): string {
+  const modeText = input.modeId ? `，模式 ${input.modeId}` : '';
+  const previousText = input.previousModelId ? `（上一模型 ${input.previousModelId}）` : '';
+  const lines = [
+    `[模型已切换] 你的模型已切换为 ${input.modelId}${previousText}${modeText}。`,
+    '请先调用 `messages_unread` 检查未读群消息（返回即标记已读），再按当前任务进度继续未完成的工作。',
+    '完成或告一段落后，请用 `status_update` 或 `message_send` 向 @orchestrator 汇报；若受阻请明确说明原因。',
+  ];
+  const normalized = typeof input.continuePrompt === 'string' ? singleLine(input.continuePrompt) : '';
+  if (normalized) lines.push(`附加指令：${normalized}`);
   return lines.join('\n');
 }
 

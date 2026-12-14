@@ -39,6 +39,7 @@ const memberRow: WorkgroupWorktreeData = {
   cleanupError: null,
   cleanupAttemptedAt: null,
   removedAt: null,
+  cleanupRetryable: true,
 };
 
 const sharedRow: WorkgroupSharedWorktreeData = {
@@ -49,6 +50,7 @@ const sharedRow: WorkgroupSharedWorktreeData = {
   cleanupError: null,
   cleanupAttemptedAt: null,
   removedAt: null,
+  cleanupRetryable: true,
 };
 
 const members: WorkgroupMemberData[] = [

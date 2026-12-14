@@ -1,6 +1,6 @@
 import type {
+  WorkgroupMemberKind,
   WorkgroupMemberWorktreeMode,
-  WorkgroupSharedWorktreeData,
   WorkgroupSharedWorktreeDestroyResultData,
   WorkgroupWorktreeCleanupState,
   WorkgroupWorktreeDestroyResultData,
@@ -53,21 +53,61 @@ export function worktreeScopeLabel(scope?: WorkgroupWorktreeScope | string | nul
   }
 }
 
-/** 可清理口径：仅 NONE / FAILED；REMOVED 终态与 PENDING 在飞排除 */
-export function isDestroyableCleanupState(state?: WorkgroupWorktreeCleanupState | string | null): boolean {
-  return state === 'NONE' || state === 'FAILED';
+/**
+ * 清理状态行（成员级 / 组共享级通用）。
+ * `cleanupRetryable` 由服务端派生（`NONE` + `FAILED` + 超租约 `PENDING`），
+ * 前端**不做时间比较、不复制租约常量**；缺省视为不可销毁，避免误判。
+ */
+export interface CleanupStateRow {
+  cleanupState: WorkgroupWorktreeCleanupState;
+  cleanupRetryable?: boolean | null;
+}
+
+export interface DestroyableMemberRow extends CleanupStateRow {
+  /** 成员类型；批量入口按 kind 排除编排者副本（不依赖 slug 规则） */
+  kind?: WorkgroupMemberKind | null;
 }
 
 /**
- * 待销毁数量 = 成员独立行（NONE / FAILED）+ 组共享行（同口径）。
- * 默认不传共享行；调用方按组是否仍协作决定是否计入（ACTIVE 组批量会跳过共享项）。
+ * 「在飞清理中」判据（**专供轮询**）：`PENDING` 且租约未过期。
+ * 与 `isPendingRetryable` 互斥，禁止互相取反复用。
+ */
+export function hasInFlightPending(
+  rows: ReadonlyArray<CleanupStateRow>,
+  shared?: CleanupStateRow | null,
+): boolean {
+  // 必须显式 === false（租约未过期）；缺字段按「非在飞」处理，
+  // 避免服务端漏字段时退化为无限轮询（D19）。
+  const isInFlight = (row: CleanupStateRow) =>
+    row.cleanupState === 'PENDING' && row.cleanupRetryable === false;
+  return rows.some(isInFlight) || (shared != null && isInFlight(shared));
+}
+
+/**
+ * 「可重试」判据（**专供渲染**）：`PENDING` 且租约已过期（中断遗留）。
+ * 与 `hasInFlightPending` 互斥。
+ */
+export function isPendingRetryable(item?: CleanupStateRow | null): boolean {
+  return item != null && item.cleanupState === 'PENDING' && item.cleanupRetryable === true;
+}
+
+/**
+ * 待销毁数量 = 成员独立行 + 组共享行，统一按服务端 `cleanupRetryable === true` 统计。
+ * `opts.excludeKinds` 用于 Worktrees 页签在 `!archived` 时排除编排者独立副本
+ * （`ACTIVE` 工作组禁止销毁编排者副本，避免确认数字虚高）；归档/删除弹窗不排除。
+ * 编排者判定与行内保护同用 `kind === 'ORCHESTRATOR'`，不复制 slug 规则。
  */
 export function countDestroyableWorktrees(
-  members: ReadonlyArray<{ cleanupState: WorkgroupWorktreeCleanupState }>,
-  shared?: WorkgroupSharedWorktreeData | null,
+  members: ReadonlyArray<DestroyableMemberRow>,
+  shared?: CleanupStateRow | null,
+  opts?: { excludeKinds?: ReadonlyArray<WorkgroupMemberKind> },
 ): number {
-  const memberCount = members.filter((row) => isDestroyableCleanupState(row.cleanupState)).length;
-  const sharedCount = shared && isDestroyableCleanupState(shared.cleanupState) ? 1 : 0;
+  const excluded = new Set(opts?.excludeKinds ?? []);
+  const memberCount = members.filter((row) => {
+    if (row.kind && excluded.has(row.kind)) return false;
+    return row.cleanupRetryable === true;
+  }).length;
+  const sharedCount = shared && shared.cleanupRetryable === true ? 1 : 0;
   return memberCount + sharedCount;
 }
 
