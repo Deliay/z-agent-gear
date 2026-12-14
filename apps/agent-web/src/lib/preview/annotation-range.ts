@@ -111,4 +111,3 @@ export function unionStartLineRange<T extends Pick<ReviewComment, 'anchor'>>(
   }
   return found ? { startLine: minStart, endLine: Math.max(maxEnd, minStart) } : { startLine, endLine: startLine };
 }
-
