@@ -1857,3 +1857,149 @@ describe('AcpSessionBridge - 跨 Harness 会话接力注入裁决（T-HOFB1，Is
     expect((initialized.mock.calls[0][0] as Record<string, unknown>).contextDelivery).toBeUndefined();
   });
 });
+
+describe('AcpSessionBridge - 运行期配置应用门（T-AGCFG1~5，#762）', () => {
+  let mockSocket: ReturnType<typeof createMockSocket>;
+  let mockSpawner: MockAcpSpawner;
+
+  function modelConfigOption(currentValue: string) {
+    return {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue,
+      options: [
+        { value: 'gpt-4', name: 'GPT-4' },
+        { value: 'gpt-5', name: 'GPT-5' },
+      ],
+    };
+  }
+
+  function createBridge() {
+    return new AcpSessionBridge(
+      mockSocket as never,
+      { sessionId: 'sess-gate', cwd: '/home/user', logger: testLog.logger },
+      mockSpawner as never,
+    );
+  }
+
+  function connectionPrompt(): ReturnType<typeof vi.fn> {
+    const last = mockClientSideConnection.mock.results.at(-1)?.value as {
+      prompt: ReturnType<typeof vi.fn>;
+    };
+    return last.prompt;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockNewSession.mockResolvedValue({
+      sessionId: 'acp-sess-abc',
+      configOptions: [modelConfigOption('gpt-4')],
+    });
+    mockSetSessionConfigOption.mockReset().mockResolvedValue({
+      configOptions: [modelConfigOption('gpt-5')],
+    });
+    mockSocket = createMockSocket();
+    mockSpawner = new MockAcpSpawner();
+    testLog = createTestLogger('acp-bridge-gate');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    mockNewSession.mockResolvedValue({ sessionId: 'acp-sess-abc' });
+  });
+
+  it('T-AGCFG1: setModel 在途时同会话 prompt 排队，配置应用后才投递', async () => {
+    const bridge = createBridge();
+    await bridge.start();
+    const prompt = connectionPrompt();
+
+    let resolveApply!: (value: unknown) => void;
+    mockSetSessionConfigOption.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveApply = resolve; }),
+    );
+
+    const applying = bridge.setModel('gpt-5');
+    bridge.sendInput({ type: 'text', content: 'continue' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(prompt).not.toHaveBeenCalled();
+
+    resolveApply({ configOptions: [modelConfigOption('gpt-5')] });
+    await applying;
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+    expect(prompt.mock.calls[0][0].prompt).toEqual([{ type: 'text', text: 'continue' }]);
+  });
+
+  it('T-AGCFG2: 配置应用失败不阻断投递（失败只上抛给调用方，门照常放行）', async () => {
+    const bridge = createBridge();
+    await bridge.start();
+    const prompt = connectionPrompt();
+    mockSetSessionConfigOption.mockRejectedValueOnce(new Error('model apply failed'));
+
+    const applying = bridge.setModel('gpt-5').catch((err: unknown) => err);
+    bridge.sendInput({ type: 'text', content: 'after-failure' });
+
+    await expect(applying).resolves.toBeInstanceOf(Error);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+    expect(prompt.mock.calls[0][0].prompt).toEqual([{ type: 'text', text: 'after-failure' }]);
+  });
+
+  it('T-AGCFG3: 配置永不收敛时 5s 超时后照常投递并记录告警', async () => {
+    const bridge = createBridge();
+    await bridge.start();
+    const prompt = connectionPrompt();
+    vi.useFakeTimers();
+    mockSetSessionConfigOption.mockImplementationOnce(() => new Promise(() => {}));
+
+    void bridge.setModel('gpt-5');
+    bridge.sendInput({ type: 'text', content: 'timeout-delivery' });
+    expect(prompt).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(prompt.mock.calls[0][0].prompt).toEqual([{ type: 'text', text: 'timeout-delivery' }]);
+    expect(
+      testLog.records.some((record) => record.msg === 'acp config apply gate timeout'),
+    ).toBe(true);
+  });
+
+  it('T-AGCFG4: running 期间行为不变（排队，回合结束补发，不触发配置门）', async () => {
+    const bridge = createBridge();
+    await bridge.start();
+    const prompt = connectionPrompt();
+    const internal = bridge as unknown as {
+      handleStateUpdate: (update: { state: 'running' | 'idle'; stopReason?: string }) => void;
+    };
+
+    internal.handleStateUpdate({ state: 'running' });
+    bridge.sendInput({ type: 'text', content: 'queued-while-running' });
+    expect(prompt).not.toHaveBeenCalled();
+
+    internal.handleStateUpdate({ state: 'idle', stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+    expect(prompt.mock.calls[0][0].prompt).toEqual([
+      { type: 'text', text: 'queued-while-running' },
+    ]);
+  });
+
+  it('T-AGCFG5: stop() 清理配置门与待补发队列，不再投递、无定时器残留', async () => {
+    const bridge = createBridge();
+    await bridge.start();
+    const prompt = connectionPrompt();
+    vi.useFakeTimers();
+    mockSetSessionConfigOption.mockImplementationOnce(() => new Promise(() => {}));
+
+    void bridge.setModel('gpt-5');
+    bridge.sendInput({ type: 'text', content: 'dropped-on-stop' });
+    expect(prompt).not.toHaveBeenCalled();
+
+    await bridge.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(prompt).not.toHaveBeenCalled();
+    const internal = bridge as unknown as { configGateTimer: unknown; inputQueue: unknown[] };
+    expect(internal.configGateTimer).toBeNull();
+    expect(internal.inputQueue).toEqual([]);
+  });
+});

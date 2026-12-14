@@ -180,8 +180,30 @@ export const WORKGROUP_ORCHESTRATOR_TOOL_DEFINITIONS: WorkgroupToolDefinition[] 
   {
     name: 'members_list',
     description:
-      '查询全组成员运行态与进展（仅 @orchestrator）：成员状态、会话运行态、最后活动时间、自我申报状态与停滞标记',
+      '查询全组成员运行态与进展（仅 @orchestrator）：成员状态、会话运行态、最后活动时间、自我申报状态与停滞标记，以及当前生效 Harness / 模型 / 模式与可选模型清单',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'role_switch_model',
+    description:
+      '为组内成员更换模型并续跑：先停止当前回合，等待其空闲后切换模型（可选模式），再注入续跑提示。仅在同一 Harness 内更换；适用于成员模型配额耗尽或能力不足。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        member: { type: 'string', description: '成员 slug（由 members_list 获得）' },
+        model_id: {
+          type: 'string',
+          description: '目标模型 id（须在成员当前 Harness 的可用模型清单内）',
+        },
+        mode_id: {
+          type: 'string',
+          description:
+            '可选模式 id；缺省 / 空串 = 保持当前模式（要切模式须传成员当前 Harness 的模式清单中的非空 id）',
+        },
+        continue_prompt: { type: 'string', description: '可选续跑附加指令（≤500 字符）' },
+      },
+      required: ['member', 'model_id'],
+    },
   },
 ];
 

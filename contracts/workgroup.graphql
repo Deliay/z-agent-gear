@@ -5,6 +5,24 @@
 # 关联 PRD: docs/product/draft/20261201-workgroup-optimization.md（Issue #686）
 # 关联提案: docs/engineering/proposals/20261201-feat-workgroup-optimization.md
 #
+# 本期（#762）增量（成员运行期更换模型：停止 → 等空闲 → 切换 → 续跑）：
+# - WorkgroupMember 追加 4 个只读装配字段（effectiveModelId / effectiveModeId /
+#   availableModels / availableModes）：读时 join sessions（currentModelId / currentModeId /
+#   availableModels / modes），按「会话 → 成员快照 → 组默认」回退，零迁移、不落库；
+# - 新增轻量类型 WorkgroupMemberModelOption / WorkgroupMemberModeOption（不复用 AgentModelInfo）；
+# - 新增 switchWorkgroupMemberModel(workgroupId, memberId, modelId, modeId, continuePrompt)
+#   （人类入口；与平台 MCP agent-workgroup-orchestrator-tools.role_switch_model 共用同一服务实现）；
+# - 运行期 modeId 语义与创建期快照语义区分：缺省 / null / '' 一律「保持当前模式」且不下发
+#   acp:set-mode；要切模式必须传该成员当前 Harness 权威清单内的非空 modeId；
+# - WorkgroupMember.agentConfig 注释修正：acpServerType 创建后冻结；modeId/modelId 可经运行期
+#   更换模型更新（继承成员首次更换后物化为覆盖，不回退继承）。
+#
+# 错误信封（GraphQL）：resolver wrap() 对 WorkgroupError 透传
+# `extensions: { code, details? }`（message 仍逐字透传）；非业务错误仍收敛 `internal error`（不带 code）。
+# 错误码：INVALID_PARAMS / NOT_FOUND / INVALID_STATE / MODEL_NOT_AVAILABLE /
+# MODE_NOT_AVAILABLE / HARNESS_OPTIONS_UNAVAILABLE / SESSION_STOP_TIMEOUT /
+# CONTINUE_PROMPT_FAILED。
+#
 # 本期（#761）增量（成员运行态可见性与非预期空闲催促闭环）：
 # - WorkgroupMember 追加 6 个只读运行态字段（statusUpdatedAt / sessionStatus /
 #   lastSessionActivityAt / idleActionCount / idleActionAt / idleStalled），
@@ -151,6 +169,16 @@ type WorkgroupMember {
   failReason: String
   # 成员级 harness/模式/模型快照；null = 完整继承工作组组默认（前端标注「继承」）
   agentConfig: WorkgroupMemberAgentConfig
+  # 当前生效模型 id（读时装配：Session.currentModelId ?? 成员快照 modelId ?? 组默认 modelId ?? null）
+  effectiveModelId: String
+  # 当前生效模式 id（同口径；'' 仅表示「该 harness 默认模式」快照值，不是运行期可写值）
+  effectiveModeId: String
+  # 该成员当前 Harness 的可选模型清单（读时取成员会话 availableModels，不落库；
+  # 无会话为 null，会话存在但清单为空返回空数组）
+  availableModels: [WorkgroupMemberModelOption!]
+  # 该成员当前 Harness 的可选模式清单（读时取成员会话 modes，不落库；
+  # 无会话为 null，会话存在但清单为空返回空数组）
+  availableModes: [WorkgroupMemberModeOption!]
   # 成员级 Worktree 覆盖请求（缺省 INHERIT）
   worktreeMode: WorkgroupMemberWorktreeMode!
   # 生效范围；null = 不持有 Worktree（直接使用项目工作区目录）
@@ -163,15 +191,32 @@ type WorkgroupMember {
   destroyedAt: String
 }
 
-# 成员级 harness/模式/模型快照（创建时冻结，三项全有或全无；
-# 整体缺失 = 完整继承 Workgroup 组默认）
+# 成员级 harness/模式/模型快照：
+# - acpServerType 创建后冻结（运行期不支持更换 Harness）；
+# - modeId/modelId 可经运行期更换模型更新：继承成员（agentConfig = null）首次更换后物化三项，
+#   之后恒为「覆盖」，不回退继承；运行期不接受 '' 承载「重置为 harness 默认」语义。
+# 整体缺失 = 完整继承 Workgroup 组默认
 type WorkgroupMemberAgentConfig {
-  # Harness / ACP 类型（快照）
+  # Harness / ACP 类型（快照，创建后冻结）
   acpServerType: String!
-  # 模式快照；'' = 沿用该 harness 默认模式（不覆盖）
+  # 模式快照；'' = 沿用该 harness 默认模式（仅创建期语义）
   modeId: String
-  # 模型快照；'' = 沿用该 harness 默认模型（不覆盖）
+  # 模型快照；'' = 沿用该 harness 默认模型（仅创建期语义）
   modelId: String
+}
+
+# 成员当前 Harness 的可选模型（读时取自会话 ACP 协商快照，不落库）
+type WorkgroupMemberModelOption {
+  id: String!
+  name: String!
+  provider: String
+}
+
+# 成员当前 Harness 的可选模式（读时取成员会话 modes，不落库）
+type WorkgroupMemberModeOption {
+  id: String!
+  name: String!
+  description: String
 }
 
 # 成员 worktree 清理状态机（Issue #648）：
@@ -372,4 +417,21 @@ extend type Mutation {
   # 目标须为本组成员且 state=ACTIVE、sessionStatus=idling；HUMAN / 已销毁 / 已归档 / 已删除拒绝。
   # 复用 sendWorkgroupMessage 的落库与未读语义；会话已空闲，注入不再下发 acp:cancel。
   nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
+  # 工作组成员运行期更换模型（人类入口）。
+  # 严格按序：只读校验 → 停止（running 时）→ 等待 idling（15s 上限）→ 切换模型（可选模式）
+  # → 回写成员配置快照 → 注入续跑提示 → 续跑成功后复位停滞周期。任一硬失败即整体中止（不发送续跑提示）。
+  # modeId：缺省 / null / '' 一律表示「保持当前模式」，不下发 set-mode；
+  #         需要切换模式时必须传权威清单内的非空 modeId。
+  # 无变更：目标模型等于当前生效模型且未指定有效不同模式 → INVALID_PARAMS，不停止、不续跑。
+  # 错误：INVALID_PARAMS / NOT_FOUND / INVALID_STATE / MODEL_NOT_AVAILABLE /
+  #      MODE_NOT_AVAILABLE / HARNESS_OPTIONS_UNAVAILABLE / SESSION_STOP_TIMEOUT /
+  #      CONTINUE_PROMPT_FAILED（语义见提案 §3.3）。
+  # 返回成员视图（携带 effectiveModelId/effectiveModeId/availableModels/availableModes）。
+  switchWorkgroupMemberModel(
+    workgroupId: ID!
+    memberId: ID!
+    modelId: String!
+    modeId: String
+    continuePrompt: String
+  ): WorkgroupMember!
 }

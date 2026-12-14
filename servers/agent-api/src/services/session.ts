@@ -122,6 +122,14 @@ export function normalizeSystemPrompt(value: unknown): string | null {
  */
 const RESUME_GATE_TTL_MS = 45_000;
 
+/**
+ * 等待会话空闲的上限（#762）：停止后最多等 15s 收敛为 idling；
+ * 超时由调用方映射 `SESSION_STOP_TIMEOUT`（原模型不变，可重试）。
+ */
+const AWAIT_SESSION_IDLE_TIMEOUT_MS = 15_000;
+/** 等待空闲的 DB 轮询兜底间隔：订阅时序/进程重启时仍能收敛 */
+const AWAIT_SESSION_IDLE_POLL_MS = 500;
+
 export interface ControllerDefaultMcpSnapshot {
   useAllEnabled?: boolean | null;
   /** Mongo lean 后可能是 ObjectId（schema 为 ObjectId[]），必须允许 toString */
@@ -295,6 +303,65 @@ export class SessionService {
   async getSessionStatusRaw(sessionId: string): Promise<string | null> {
     const session = await Session.findById(sessionId).select('status').lean();
     return (session as { status?: string } | null)?.status ?? null;
+  }
+
+  /**
+   * 停止后等待会话真正空闲（Issue #762 / 提案 §5.2、D3）。
+   *
+   * - **先订阅后读取**：避免「事件在初读与订阅之间到达」的丢失窗口；
+   * - `session:status` 多监听通道（不占用 `onSessionIdled` 单槽位，避免与工作流编排冲突）
+   *   + 500ms DB 轮询兜底；收到事件后二次核读 DB，以 DB 为准；
+   * - 终态 `ended` / `disconnected`（含会话行缺失）立即返回，不空等；
+   * - 超时返回 `'timeout'` 而不抛错：错误码映射由调用方统一裁决（D3）。
+   */
+  async awaitSessionIdle(
+    sessionId: string,
+    timeoutMs = AWAIT_SESSION_IDLE_TIMEOUT_MS,
+  ): Promise<'idling' | 'ended' | 'disconnected' | 'timeout'> {
+    let releaseGate: (() => void) | null = null;
+    let gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const signal = (): void => {
+      const release = releaseGate;
+      releaseGate = null;
+      release?.();
+    };
+
+    const unsubscribe = this.onSessionStatus((event) => {
+      if (event.sessionId === sessionId) signal();
+    });
+    const pollTimer = setInterval(signal, AWAIT_SESSION_IDLE_POLL_MS);
+    pollTimer.unref?.();
+    const deadline = Date.now() + timeoutMs;
+
+    try {
+      for (;;) {
+        const status = await this.getSessionStatusRaw(sessionId);
+        if (status === 'idling') return 'idling';
+        if (status === 'ended') return 'ended';
+        if (status === 'disconnected') return 'disconnected';
+        // 会话行缺失 = 会话不可用（按终态提前返回，避免等满上限）
+        if (status === null) return 'ended';
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return 'timeout';
+
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, remaining);
+          timer.unref?.();
+          gate.then(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        gate = new Promise<void>((resolve) => {
+          releaseGate = resolve;
+        });
+      }
+    } finally {
+      clearInterval(pollTimer);
+      unsubscribe();
+    }
   }
 
   /** controller-api 清理失败会话（publish removed）后由 SSE 订阅层触发 */
