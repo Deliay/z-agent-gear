@@ -109,7 +109,7 @@ export const dispatch = async (input: DispatchInput): Promise<DispatchResult> =>
     jsonrpc?: string;
     method?: string;
     id?: unknown;
-    params?: { serverName?: string; name?: string; arguments?: Record<string, unknown> };
+    params?: { serverName?: string; name?: string; arguments?: Record<string, unknown>; requestId?: unknown };
   };
   if (!request?.jsonrpc || !request.method) {
     return {
