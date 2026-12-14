@@ -199,4 +199,40 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
     expect(screen.getByTestId('create-workgroup-dialog')).toBeInTheDocument();
     expect(navigateMock).not.toHaveBeenCalled();
   });
+
+  it('T-WGFB-WEB9: 目标上限 32,000，展示字数计数与接近/达到上限提示，超限错误保留对话框', async () => {
+    renderDialog();
+    const goal = screen.getByLabelText('工作组目标') as HTMLTextAreaElement;
+    expect(goal).toHaveAttribute('maxLength', '32000');
+    expect(screen.getByTestId('create-workgroup-goal-counter')).toHaveTextContent('0 / 32000');
+    expect(screen.getByTestId('create-workgroup-goal-limit')).toHaveTextContent('最长 32000 字符');
+
+    // 接近上限：warning 语义提示
+    fireEvent.change(goal, { target: { value: 'x'.repeat(31_000) } });
+    expect(screen.getByTestId('create-workgroup-goal-counter')).toHaveTextContent(
+      '31000 / 32000',
+    );
+    expect(screen.getByTestId('create-workgroup-goal-limit')).toHaveTextContent('接近上限');
+    expect(screen.getByTestId('create-workgroup-goal-limit').className).toContain(
+      'text-warning-text',
+    );
+
+    fireEvent.change(goal, { target: { value: 'x'.repeat(32_000) } });
+    expect(screen.getByTestId('create-workgroup-goal-limit')).toHaveTextContent('已达上限');
+
+    // 服务端超限拒绝：错误就地展示，对话框保持打开
+    createWorkgroupMock.mockRejectedValueOnce(
+      new Error('工作组目标不能超过 32000 字符（当前 32001）'),
+    );
+    fireEvent.change(screen.getByLabelText('工作组名称'), { target: { value: '长目标组' } });
+    fireEvent.change(goal, { target: { value: 'x'.repeat(32_001) } });
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: 'c-local' } });
+    fireEvent.click(screen.getByText('创建工作组'));
+
+    expect(await screen.findByTestId('create-workgroup-error')).toHaveTextContent(
+      '工作组目标不能超过 32000 字符',
+    );
+    expect(screen.getByTestId('create-workgroup-dialog')).toBeInTheDocument();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
 });

@@ -1,0 +1,193 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  expectNoHorizontalOverflow,
+  renderWithProviders,
+  setViewport,
+} from '@/test/browser';
+import type {
+  WorkgroupData,
+  WorkgroupMemberData,
+  WorkgroupMessageData,
+} from '@/graphql/workgroup';
+import WorkgroupEnvironmentSummary from '../WorkgroupEnvironmentSummary';
+import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
+import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
+import WorkgroupGraphTab from '../WorkgroupGraphTab';
+
+const LONG_GOAL = `超长目标${'目'.repeat(600)}`;
+const LONG_PATH = `/home/worker/workspace/${'very-long-directory-name/'.repeat(12)}repo`;
+
+const members: WorkgroupMemberData[] = [
+  {
+    id: 'm-1',
+    slug: 'orchestrator',
+    kind: 'ORCHESTRATOR',
+    subject: '编排者',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'ACTIVE',
+    sessionId: 's-1',
+    agentConfig: null,
+    worktreeMode: 'INHERIT',
+    worktreeScope: 'MEMBER_ISOLATED',
+    worktreePath: '/w/orchestrator',
+    worktreeBranch: 'wg/orchestrator',
+    createdAt: '2026-12-13T00:00:00.000Z',
+    destroyedAt: null,
+  },
+  {
+    id: 'm-2',
+    slug: 'backend',
+    kind: 'MEMBER',
+    subject: '后端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'FAILED',
+    sessionId: null,
+    failReason: '控制器离线',
+    agentConfig: null,
+    worktreeMode: 'INHERIT',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    createdAt: '2026-12-13T00:01:00.000Z',
+    destroyedAt: null,
+  },
+  {
+    id: 'm-3',
+    slug: 'frontend',
+    kind: 'MEMBER',
+    subject: '前端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'DESTROYED',
+    sessionId: 's-3',
+    agentConfig: null,
+    worktreeMode: 'INHERIT',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    createdAt: '2026-12-13T00:02:00.000Z',
+    destroyedAt: '2026-12-13T01:00:00.000Z',
+  },
+];
+
+const messages: WorkgroupMessageData[] = [
+  {
+    id: 'msg-1',
+    slug: 'm1',
+    subject: `超长主题${'b'.repeat(120)}`,
+    description: `超长摘要${'c'.repeat(120)}`,
+    sender: 'orchestrator',
+    receivers: ['backend', 'frontend'],
+    unreadForHuman: true,
+    delivery: 'QUEUE',
+    createdAt: '2026-12-13T00:10:00.000Z',
+  },
+];
+
+function workgroup(): WorkgroupData {
+  return {
+    id: 'wg-1',
+    name: '窄视口协作组',
+    status: 'ACTIVE',
+    controllerId: 'ctrl-1',
+    workspaceId: 'ws-1',
+    worktreeMode: 'GROUP_SHARED',
+    initNewWorktree: false,
+    worktreePath: LONG_PATH,
+    worktreeBranch: 'wg/narrow',
+    worktreeCleanupState: 'NONE',
+    worktreeCleanupError: null,
+    worktreeCleanupAttemptedAt: null,
+    worktreeRemovedAt: null,
+    unreadForHuman: 1,
+    createdAt: '2026-12-13T00:00:00.000Z',
+    members,
+    messages,
+    goal: LONG_GOAL,
+    agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null },
+    projectWorkspace: {
+      id: 'ws-1',
+      name: `超长项目名${'名'.repeat(120)}`,
+      path: LONG_PATH,
+      controllerName: '本机',
+    },
+  };
+}
+
+const VIEWPORT_WIDTHS = [320, 375];
+
+describe('工作组 #765 窄视口布局（T-WGFB-WEB-B1）', () => {
+  it.each(VIEWPORT_WIDTHS)('%ipx 环境摘要展开后长目标/长路径无横向溢出', async (width) => {
+    await setViewport({ width, height: 812 });
+    const screen = await renderWithProviders(
+      <div data-testid="env-shell" className="w-full max-w-full" style={{ width }}>
+        <WorkgroupEnvironmentSummary workgroup={workgroup()} />
+      </div>,
+      { withToaster: false },
+    );
+
+    await screen.getByTestId('workgroup-environment-toggle').click();
+    await expect.element(screen.getByTestId('workgroup-environment-goal')).toBeVisible();
+    await expect
+      .element(screen.getByTestId('workgroup-environment-workspace'))
+      .toHaveTextContent(LONG_PATH.slice(0, 24));
+
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(screen.getByTestId('env-shell').element() as HTMLElement);
+  });
+
+  it.each(VIEWPORT_WIDTHS)('%ipx 群消息接收者面板与工具栏无横向溢出', async (width) => {
+    await setViewport({ width, height: 812 });
+    const screen = await renderWithProviders(
+      <div data-testid="messages-shell" className="w-full max-w-full" style={{ width }}>
+        <WorkgroupMessagesTab
+          messages={messages}
+          workgroupId="wg-1"
+          members={members}
+          unreadForHuman={1}
+        />
+      </div>,
+      { withToaster: false },
+    );
+
+    await screen.getByTestId('workgroup-receiver-toggle').click();
+    await screen.getByTestId('workgroup-receiver-inactive-toggle').click();
+    await expect
+      .element(screen.getByTestId('workgroup-receiver-inactive-frontend'))
+      .toHaveTextContent('已销毁');
+
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(screen.getByTestId('messages-shell').element() as HTMLElement);
+  });
+
+  it.each(VIEWPORT_WIDTHS)('%ipx 成员兜底按钮与拓扑节点不撑破容器', async (width) => {
+    await setViewport({ width, height: 812 });
+    const onSelectMember = vi.fn();
+    const screen = await renderWithProviders(
+      <div data-testid="fallback-shell" className="w-full max-w-full" style={{ width }}>
+        <WorkgroupDashboardTab
+          members={members}
+          onSelectMember={vi.fn()}
+          onRetryMember={vi.fn(async () => undefined)}
+          onDestroyMember={vi.fn(async () => undefined)}
+        />
+        <div className="h-[420px]" data-testid="graph-shell">
+          <WorkgroupGraphTab members={members} messages={messages} onSelectMember={onSelectMember} />
+        </div>
+      </div>,
+      { withToaster: false },
+    );
+
+    await expect.element(screen.getByTestId('workgroup-member-retry-backend')).toBeVisible();
+    const backendNode = screen.getByTestId('workgroup-graph-node-backend');
+    await expect.element(backendNode).toBeVisible();
+    // React Flow 的 fitView 过渡会让 locator 稳定性等待超时，直接派发 DOM 点击验证联动
+    (backendNode.element() as HTMLElement).click();
+    expect(onSelectMember).toHaveBeenCalledWith(expect.objectContaining({ slug: 'backend' }));
+
+    expectNoHorizontalOverflow(document.documentElement);
+    expectNoHorizontalOverflow(screen.getByTestId('fallback-shell').element() as HTMLElement);
+  });
+});

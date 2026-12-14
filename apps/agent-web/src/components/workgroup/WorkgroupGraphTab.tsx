@@ -17,32 +17,72 @@ import { Network, Users } from 'lucide-react';
 import type { WorkgroupMemberData, WorkgroupMessageData } from '@/graphql/workgroup';
 import {
   buildWorkgroupGraph,
+  buildWorkgroupLayoutEdges,
+  computeWorkgroupRanks,
   type WorkgroupGraphNode,
 } from '@/lib/workgroup-graph';
 import { layoutGraphNodes } from '@/components/workflow/graph/graph-layout';
 import { workgroupMemberRuntimeVisual } from '@/lib/status-matrix';
 import { EmptyState } from '@/components/ui/empty-state';
+import { cn } from '@/lib/utils';
 
 export interface WorkgroupGraphTabProps {
   members: WorkgroupMemberData[];
   messages: WorkgroupMessageData[];
+  /** 当前左侧会话展示的成员 slug（拓扑节点高亮） */
+  selectedSlug?: string | null;
+  /**
+   * 点击角色节点：成员切左侧会话；人类参与者由页面切到群消息
+   * （页面 `handleSelectMember` 内部按 `kind === 'HUMAN'` 分流）。
+   */
+  onSelectMember?: (member: WorkgroupMemberData) => void;
 }
 
 /** 卡片高度（与 dagre 布局测量一致） */
 const MEMBER_NODE_HEIGHT = 104;
 const MEMBER_NODE_WIDTH = 280;
 
-type WorkgroupMemberGraphNodeData = WorkgroupGraphNode & { [key: string]: unknown };
+type WorkgroupMemberGraphNodeData = WorkgroupGraphNode & {
+  [key: string]: unknown;
+  /** 当前节点是否对应当前左侧会话成员 */
+  selected?: boolean;
+  /** 节点点击（成员切换会话；人类切群消息） */
+  onSelect?: () => void;
+};
+
 type WorkgroupMemberGraphNode = Node<WorkgroupMemberGraphNodeData, 'workgroupMember'>;
 
-/** 角色节点卡片：slug + 状态 + 入/出边徽标 */
+/** 角色节点卡片：slug + 状态 + 入/出边徽标；整卡可点击并带选中描边 */
 function WorkgroupMemberNodeCard({ data }: NodeProps<WorkgroupMemberGraphNode>) {
   const visual = workgroupMemberRuntimeVisual(data);
+  const onSelect = data.onSelect;
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!onSelect) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onSelect();
+    }
+  };
 
   return (
     <div
       data-testid={`workgroup-graph-node-${data.id}`}
-      className="w-[280px] rounded-[10px] border border-border bg-card p-3 text-card-foreground shadow-sm"
+      data-selected={data.selected ? 'true' : 'false'}
+      role={onSelect ? 'button' : undefined}
+      tabIndex={onSelect ? 0 : undefined}
+      aria-label={
+        onSelect
+          ? `${data.kind === 'HUMAN' ? '查看群消息' : '查看'} @${data.id} ${data.label}`
+          : undefined
+      }
+      aria-pressed={onSelect ? Boolean(data.selected) : undefined}
+      onClick={onSelect}
+      onKeyDown={handleKeyDown}
+      className={cn(
+        'w-[280px] rounded-[10px] border bg-card p-3 text-card-foreground shadow-sm transition-colors',
+        onSelect && 'cursor-pointer hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        data.selected ? 'border-primary/60 ring-2 ring-primary/30' : 'border-border',
+      )}
     >
       <Handle
         type="target"
@@ -80,29 +120,54 @@ const NODE_TYPES: NodeTypes = { workgroupMember: WorkgroupMemberNodeCard };
 /**
  * Graph 页签：消息依赖图（节点 = 角色，边 = Sender → Receiver，广播展开为多条边）。
  *
- * 同向边由 `buildWorkgroupGraph` 聚合为一条并以 `主题 ×次数` 标注（D10），
- * 布局复用工作流的 dagre 实现（`layoutGraphNodes`）。
+ * #765 分层与联动：
+ * - 初始层级「人类 → 编排者 → 成员」，按主导消息方向单趟松弛并压缩空层；
+ * - 布局依赖只取 rank 递增边，孤立成员锚定最近非空更低层，dagre 不再一字排开；
+ * - 点击角色节点联动左侧会话（人类参与者切群消息），当前选中成员高亮。
+ * 同向边由 `buildWorkgroupGraph` 聚合为一条并以 `主题 ×次数` 标注（D10）。
  */
-export default function WorkgroupGraphTab({ members, messages }: WorkgroupGraphTabProps) {
+export default function WorkgroupGraphTab({
+  members,
+  messages,
+  selectedSlug = null,
+  onSelectMember,
+}: WorkgroupGraphTabProps) {
   const graph = useMemo(() => buildWorkgroupGraph(members, messages), [members, messages]);
+  const memberBySlug = useMemo(
+    () => new Map(members.map((member) => [member.slug, member])),
+    [members],
+  );
 
   const { nodes, edges } = useMemo(() => {
+    const { ranks } = computeWorkgroupRanks(graph);
+    const layoutDependencies = buildWorkgroupLayoutEdges(graph, ranks);
     const positions = layoutGraphNodes(
       graph.nodes.map((node) => ({
         id: node.id,
-        // 成员之间没有工作流式的依赖语义：全部作为根节点交给 dagre 排布
-        dependsOn: [],
+        dependsOn: layoutDependencies.get(node.id) ?? [],
         height: MEMBER_NODE_HEIGHT,
       })),
     );
 
     const flowNodes: WorkgroupMemberGraphNode[] = graph.nodes.map((node) => {
       const position = positions.get(node.id) ?? { x: 0, y: 0, height: MEMBER_NODE_HEIGHT };
+      const member = memberBySlug.get(node.id);
+      const selected = !selectedSlug ? false : node.id === selectedSlug;
+      const onSelect =
+        member && onSelectMember
+          ? () => {
+              onSelectMember(member);
+            }
+          : undefined;
       return {
         id: node.id,
         type: 'workgroupMember',
         position: { x: position.x, y: position.y },
-        data: node as WorkgroupMemberGraphNodeData,
+        data: {
+          ...(node as WorkgroupMemberGraphNodeData),
+          selected,
+          onSelect,
+        },
         width: MEMBER_NODE_WIDTH,
         style: { width: MEMBER_NODE_WIDTH },
       };
@@ -132,7 +197,7 @@ export default function WorkgroupGraphTab({ members, messages }: WorkgroupGraphT
     });
 
     return { nodes: flowNodes, edges: flowEdges };
-  }, [graph]);
+  }, [graph, memberBySlug, onSelectMember, selectedSlug]);
 
   if (members.length === 0) {
     return (
@@ -149,7 +214,7 @@ export default function WorkgroupGraphTab({ members, messages }: WorkgroupGraphT
       {graph.edges.length === 0 ? (
         <p className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <Network className="size-3.5 shrink-0" />
-          暂无消息依赖：成员发送消息后，将按发送者 → 接收者生成有向边。
+          暂无消息关系：仍按「人类 → 编排者 → 成员」展示层级；成员发送消息后生成有向边。
         </p>
       ) : (
         <p className="text-xs text-muted-foreground">

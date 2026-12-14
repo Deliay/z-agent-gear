@@ -17,6 +17,8 @@ const {
   deleteMock,
   nudgeMock,
   switchMock,
+  destroyMemberMock,
+  retryMemberMock,
   refetchMock,
   toastSuccess,
   toastError,
@@ -29,6 +31,8 @@ const {
   deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
   nudgeMock: vi.fn(async () => ({ data: {} })),
   switchMock: vi.fn(async () => ({ data: {} })),
+  destroyMemberMock: vi.fn(async () => ({ data: {} })),
+  retryMemberMock: vi.fn(async () => ({ data: {} })),
   refetchMock: vi.fn(async () => ({})),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
@@ -51,8 +55,20 @@ vi.mock('sonner', () => ({
 }));
 
 vi.mock('@/components/session/SessionView', () => ({
-  default: ({ sessionId }: { sessionId: string }) => (
-    <div data-testid="session-view-mock">{sessionId}</div>
+  default: ({
+    sessionId,
+    readOnlySyncToken,
+  }: {
+    sessionId: string;
+    readOnlySyncToken?: string;
+  }) => (
+    <div
+      data-testid="session-view-mock"
+      data-session-id={sessionId}
+      data-readonly-sync-token={readOnlySyncToken ?? ''}
+    >
+      {sessionId}
+    </div>
   ),
 }));
 
@@ -80,7 +96,24 @@ vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>();
   return {
     ...actual,
-    ReactFlow: () => <div data-testid="react-flow-mock" />,
+    ReactFlow: ({
+      nodes,
+    }: {
+      nodes: Array<{ id: string; data: { label: string; onSelect?: () => void } }>;
+    }) => (
+      <div data-testid="react-flow-mock">
+        {nodes.map((node) => (
+          <button
+            key={node.id}
+            type="button"
+            data-testid={`graph-node-${node.id}`}
+            onClick={() => node.data.onSelect?.()}
+          >
+            {node.data.label}
+          </button>
+        ))}
+      </div>
+    ),
     Background: () => null,
     Controls: () => null,
   };
@@ -293,6 +326,8 @@ describe('WorkgroupPage', () => {
         if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
         if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
         if (name === 'SwitchWorkgroupMemberModel') return [switchMock, { loading: false }];
+        if (name === 'DestroyWorkgroupMember') return [destroyMemberMock, { loading: false }];
+        if (name === 'RetryWorkgroupMember') return [retryMemberMock, { loading: false }];
         return [deleteMock, { loading: false }];
       },
     );
@@ -658,5 +693,147 @@ describe('WorkgroupPage', () => {
     );
     expect(screen.getByTestId('workgroup-switch-model-dialog')).toBeInTheDocument();
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('T-WGFB-WEB3: SessionView key 仅 sessionId；readOnlySyncToken 随运行态变化且不重挂载，切换成员加载目标会话', () => {
+    const orchestrator = makeWorkgroup().members[0];
+    const human = makeWorkgroup().members[1];
+    const backend = makeSwitchableMember();
+    const renderTree = () => (
+      <MemoryRouter initialEntries={['/workgroups/wg-1']}>
+        <Routes>
+          <Route path="/workgroups/:id" element={<WorkgroupPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    installQueries({ pageData: makeWorkgroup({ members: [orchestrator, human, backend] }) });
+    const { rerender } = render(renderTree());
+
+    const node = screen.getByTestId('session-view-mock');
+    expect(node).toHaveAttribute('data-session-id', 'sess-1');
+    expect(node).toHaveAttribute('data-readonly-sync-token', 'ACTIVE::ACTIVE');
+
+    // 成员状态变化：key 不变（不重挂载），token 就地更新触发服务端只读态重拉
+    installQueries({
+      pageData: makeWorkgroup({
+        members: [
+          { ...orchestrator, state: 'FAILED', sessionStatus: 'ended' },
+          human,
+          backend,
+        ],
+      }),
+    });
+    rerender(renderTree());
+
+    const updated = screen.getByTestId('session-view-mock');
+    expect(updated).toBe(node);
+    expect(updated).toHaveAttribute('data-readonly-sync-token', 'FAILED:ended:ACTIVE');
+
+    // 切换成员仍按会话正常切换
+    fireEvent.click(screen.getByTestId('workgroup-member-row-backend'));
+    const switched = screen.getByTestId('session-view-mock');
+    expect(switched).not.toBe(node);
+    expect(switched).toHaveAttribute('data-session-id', 'sess-2');
+  });
+
+  it('T-WGFB-WEB1: 详情页头部挂载目标与环境摘要，继承成员展示组默认生效配置', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        goal: '长目标第一行\n第二行完整说明',
+        agentConfig: { acpServerType: 'codex', modeId: 'plan', modelId: 'gpt-5' },
+        projectWorkspace: {
+          id: 'ws-1',
+          name: '主仓库',
+          path: '/home/worker/workspace/repo',
+          controllerName: '本机',
+        },
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('workgroup-environment-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-environment-goal-summary')).toHaveTextContent(
+      '长目标第一行',
+    );
+    const config = screen.getByTestId('workgroup-member-config-orchestrator');
+    expect(config).toHaveTextContent('继承');
+    expect(config).toHaveTextContent('Codex · plan · gpt-5');
+
+    fireEvent.click(screen.getByTestId('workgroup-environment-toggle'));
+    expect(screen.getByTestId('workgroup-environment-goal')).toHaveTextContent(
+      '长目标第一行 第二行完整说明',
+    );
+    expect(screen.getByTestId('workgroup-environment-workspace')).toHaveTextContent('主仓库');
+  });
+
+  it('T-WGFB-WEB8: 拓扑点击成员切换左侧会话，点击人类参与者切群消息', () => {
+    const human = makeWorkgroup().members[1];
+    const backend = makeSwitchableMember();
+    installQueries({
+      pageData: makeWorkgroup({ members: [...makeWorkgroup().members, backend] }),
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-graph'));
+    fireEvent.click(screen.getByTestId('graph-node-backend'));
+    expect(screen.getByTestId('session-view-mock')).toHaveAttribute('data-session-id', 'sess-2');
+
+    fireEvent.click(screen.getByTestId('graph-node-human'));
+    expect(screen.getByTestId('workgroup-tab-messages')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('workgroup-message-composer')).toBeInTheDocument();
+    expect(human.kind).toBe('HUMAN');
+  });
+
+  it('T-WGFB-WEB6: 成员「重试拉起」调用 retryWorkgroupMember 并刷新详情', async () => {
+    retryMemberMock.mockClear();
+    refetchMock.mockClear();
+    const failed = makeSwitchableMember({
+      id: 'm-3',
+      slug: 'frontend',
+      state: 'FAILED',
+      sessionId: null,
+      sessionStatus: null,
+      failReason: '控制器离线',
+    });
+    installQueries({ pageData: makeWorkgroup({ members: [...makeWorkgroup().members, failed] }) });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-retry-frontend'));
+
+    await waitFor(() =>
+      expect(retryMemberMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', memberId: 'm-3' },
+      }),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('已重新拉起该成员，正在创建会话');
+  });
+
+  it('T-WGFB-WEB6b: 成员销毁经二次确认后调用 destroyWorkgroupMember 并刷新详情', async () => {
+    destroyMemberMock.mockClear();
+    refetchMock.mockClear();
+    const backend = makeSwitchableMember();
+    installQueries({ pageData: makeWorkgroup({ members: [...makeWorkgroup().members, backend] }) });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-backend'));
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-submit'));
+
+    await waitFor(() =>
+      expect(destroyMemberMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', memberId: 'm-2' },
+      }),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('成员已销毁，会话转为只读回看');
+  });
+
+  it('T-WGFB-WEB5b: 群消息页签消费详情未读数驱动「全部标为已读」', () => {
+    installQueries({ pageData: makeWorkgroup({ unreadForHuman: 3 }) });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-messages'));
+    expect(screen.getByTestId('workgroup-mark-all-read')).toBeEnabled();
   });
 });
