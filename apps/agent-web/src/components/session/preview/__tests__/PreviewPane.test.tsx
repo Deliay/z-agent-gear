@@ -220,4 +220,18 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     expect(await screen.findByTestId('preview-terminal-unavailable')).toBeTruthy();
     expect(screen.queryByTestId('mock-interactive-terminal')).toBeNull();
   });
+
+  it('T-RXP-WEB20 移动端不再宣称评审仅桌面端，给出移动评审视图指引', () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+    try {
+      render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+      const pane = screen.getByTestId('preview-pane');
+      expect(pane.textContent).toContain('移动评审视图');
+      expect(pane.textContent).not.toContain('评审仅在桌面端');
+      expect(pane.textContent).not.toContain('桌面端专属功能');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+    }
+  });
 });

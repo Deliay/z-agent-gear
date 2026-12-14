@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 
 const submitReview = vi.fn().mockResolvedValue({ data: {} });
+const cancelReview = vi.fn().mockResolvedValue({ data: {} });
+const refetchReview = vi.fn();
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 let reviewRow: Record<string, unknown> | null = null;
 let commentSeq = 0;
+const reviewQueryOptions: Array<Record<string, unknown>> = [];
 
 const fileQuery = vi.hoisted(() => ({
   data: {
@@ -17,21 +21,49 @@ const fileQuery = vi.hoisted(() => ({
   refetch: vi.fn(),
 }));
 
+vi.mock('sonner', () => ({ toast }));
+
 vi.mock('@apollo/client/react', () => ({
-  useQuery: (query: unknown) => {
+  useQuery: (query: unknown, options: Record<string, unknown> = {}) => {
     const label = String((query as { loc?: { source?: { body?: string } } })?.loc?.source?.body ?? '');
     if (label.includes('SessionFileContent')) {
       return { data: fileQuery.data, loading: fileQuery.loading, error: fileQuery.error, refetch: fileQuery.refetch };
     }
-    return { data: { sessionReview: reviewRow }, loading: false };
+    reviewQueryOptions.push(options);
+    return { data: { sessionReview: reviewRow }, loading: false, refetch: refetchReview };
   },
-  useMutation: () => [submitReview, { loading: false }],
+  useMutation: (document: unknown) => {
+    const label = String((document as { loc?: { source?: { body?: string } } })?.loc?.source?.body ?? '');
+    if (label.includes('CancelSessionReview')) return [cancelReview, { loading: false }];
+    return [submitReview, { loading: false }];
+  },
+}));
+
+vi.mock('../../../ui/confirm-dialog', () => ({
+  ConfirmDialog: (props: {
+    open: boolean;
+    title: string;
+    description: string;
+    onConfirm: () => void;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    props.open ? (
+      <div data-testid="mock-confirm-dialog">
+        <p>{props.description}</p>
+        <button type="button" data-testid="mock-confirm-ok" onClick={() => props.onConfirm()}>
+          确认
+        </button>
+        <button type="button" data-testid="mock-confirm-cancel" onClick={() => props.onOpenChange(false)}>
+          返回
+        </button>
+      </div>
+    ) : null,
 }));
 
 // 内容组件 seam：可注入批注（锚定自身 filePath，用于 A2 隔离断言）
 vi.mock('../CodePreview', () => ({
-  CodePreview: (props: { filePath: string; onConfirm: (batch: unknown) => void }) => (
-    <div data-testid={`mock-code-${props.filePath}`}>
+  CodePreview: (props: { filePath: string; truncated?: boolean; onConfirm: (batch: unknown) => void }) => (
+    <div data-testid={`mock-code-${props.filePath}`} data-truncated={String(props.truncated)}>
       <button
         type="button"
         data-testid="mock-annotate"
@@ -54,16 +86,22 @@ vi.mock('../CodePreview', () => ({
     </div>
   ),
 }));
-vi.mock('../HtmlPreview', () => ({ HtmlPreview: () => <div data-testid="mock-html" /> }));
-vi.mock('../MarkdownPreview', () => ({ MarkdownPreview: () => <div data-testid="mock-md" /> }));
+vi.mock('../HtmlPreview', () => ({
+  HtmlPreview: (props: { truncated?: boolean }) => <div data-testid="mock-html" data-truncated={String(props.truncated)} />,
+}));
+vi.mock('../MarkdownPreview', () => ({
+  MarkdownPreview: (props: { truncated?: boolean }) => <div data-testid="mock-md" data-truncated={String(props.truncated)} />,
+}));
 
 import { ReviewPanel } from '../ReviewPanel';
+import { emitSessionReviewRefresh } from '../../../sidebar/review-refresh';
 
 function pendingReview() {
   return {
     id: 'rev-1',
     sessionId: 'sess-1',
     files: ['src/a.ts', 'src/b.ts'],
+    summary: null,
     status: 'PENDING',
     fileReviews: null,
     comment: null,
@@ -77,6 +115,11 @@ describe('ReviewPanel（B4 提交三态/只读化；A2 跨文件批注隔离）'
   beforeEach(() => {
     cleanup();
     submitReview.mockClear();
+    cancelReview.mockClear();
+    refetchReview.mockClear();
+    toast.success.mockClear();
+    toast.error.mockClear();
+    reviewQueryOptions.length = 0;
     reviewRow = pendingReview();
     fileQuery.data = {
       sessionFileContent: { path: 'src/a.ts', content: 'line1\nline2\n', truncated: false, sizeBytes: 11 },
@@ -199,3 +242,144 @@ describe('ReviewPanel（B4 提交三态/只读化；A2 跨文件批注隔离）'
     expect(screen.getByTestId('review-file-error')).toBeTruthy();
   });
 });
+
+describe('ReviewPanel · Review 体验打磨（T-RXP-WEB4~9）', () => {
+  beforeEach(() => {
+    cleanup();
+    submitReview.mockClear();
+    cancelReview.mockClear();
+    refetchReview.mockClear();
+    toast.success.mockClear();
+    toast.error.mockClear();
+    reviewQueryOptions.length = 0;
+    reviewRow = pendingReview();
+    fileQuery.data = {
+      sessionFileContent: { path: 'src/a.ts', content: 'line1\nline2\n', truncated: false, sizeBytes: 11 },
+    };
+    fileQuery.loading = false;
+    fileQuery.error = undefined;
+    fileQuery.refetch.mockClear();
+  });
+
+  it('T-RXP-WEB4 评审背景默认展开、完整展示、可折叠；空白不渲染', () => {
+    const summary = '本次修改了鉴权中间件与错误码，\n请重点看 token 刷新路径。<b>纯文本</b>';
+    reviewRow = { ...pendingReview(), summary };
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    expect(screen.getByTestId('review-background-content').textContent).toBe(summary);
+    expect(screen.getByTestId('review-background-toggle').getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByTestId('review-background-toggle'));
+    expect(screen.queryByTestId('review-background-content')).toBeNull();
+    expect(screen.getByTestId('review-background-toggle').getAttribute('aria-expanded')).toBe('false');
+
+    reviewRow = { ...pendingReview(), summary: '   \n  ' };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.queryByTestId('review-background')).toBeNull();
+  });
+
+  it('T-RXP-WEB5 空反馈防呆 + 批注汇总实时更新；通过不受限', () => {
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+
+    expect(screen.getByTestId('review-reject')).toBeDisabled();
+    expect(screen.getByTestId('review-comment')).toBeDisabled();
+    expect(screen.getByTestId('review-approve')).not.toBeDisabled();
+    expect(screen.getByTestId('review-empty-feedback-hint').textContent).toContain('请至少添加一条批注或填写总体评审意见');
+    expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 0 个文件 · 共 0 条批注');
+
+    // 填写总体意见后恢复
+    fireEvent.change(screen.getByTestId('review-summary'), { target: { value: 'ok' } });
+    expect(screen.getByTestId('review-reject')).not.toBeDisabled();
+    expect(screen.getByTestId('review-comment')).not.toBeDisabled();
+    expect(screen.queryByTestId('review-empty-feedback-hint')).toBeNull();
+
+    // 清空意见 + 添加一条批注后仍可用，汇总 N/M 与 fileReviews 一致
+    fireEvent.change(screen.getByTestId('review-summary'), { target: { value: '   ' } });
+    fireEvent.click(screen.getByTestId('mock-annotate'));
+    expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 1 个文件 · 共 1 条批注');
+    expect(screen.getByTestId('review-reject')).not.toBeDisabled();
+  });
+
+  it('T-RXP-WEB6 取消评审：PENDING 展示入口，确认后调用 mutation；终态无入口且中文原因', async () => {
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    fireEvent.click(screen.getByTestId('review-cancel'));
+    expect(screen.getByTestId('mock-confirm-dialog').textContent).toContain('本次批注不会提交');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mock-confirm-ok'));
+    });
+    await waitFor(() => expect(cancelReview).toHaveBeenCalledWith({ variables: { id: 'rev-1' } }));
+    expect(refetchReview).toHaveBeenCalled();
+
+    reviewRow = {
+      ...pendingReview(),
+      status: 'CANCELLED',
+      cancelReason: 'user_cancelled',
+      resolvedAt: '2026-11-06T02:00:00Z',
+    };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.queryByTestId('review-cancel')).toBeNull();
+    expect(screen.getByTestId('review-resolved').textContent).toContain('用户取消');
+  });
+
+  it('T-RXP-WEB6 取消失败提示可重试并刷新，状态保持原状', async () => {
+    cancelReview.mockRejectedValueOnce(new Error('Review not found or already resolved'));
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    fireEvent.click(screen.getByTestId('review-cancel'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mock-confirm-ok'));
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(String(toast.error.mock.calls[0][0])).toContain('请重试');
+    expect(refetchReview).toHaveBeenCalled();
+    expect(screen.getByTestId('review-status-badge').textContent).toBe('待审查');
+  });
+
+  it('T-RXP-WEB7 PENDING 轮询 15s，终态停止轮询；按 reviewId 精准刷新', async () => {
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(reviewQueryOptions[reviewQueryOptions.length - 1]?.pollInterval).toBe(15000);
+
+    reviewRow = { ...pendingReview(), status: 'APPROVED', resolvedAt: '2026-11-06T02:00:00Z' };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    await waitFor(() =>
+      expect(reviewQueryOptions[reviewQueryOptions.length - 1]?.pollInterval).toBe(0),
+    );
+
+    refetchReview.mockClear();
+    act(() => emitSessionReviewRefresh({ reviewId: 'rev-other', status: 'PENDING' }));
+    expect(refetchReview).not.toHaveBeenCalled();
+    act(() => emitSessionReviewRefresh({ reviewId: 'rev-1', status: 'APPROVED' }));
+    expect(refetchReview).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-RXP-WEB8 Markdown/HTML/Code 三态均透传截断并渲染提示', () => {
+    reviewRow = { ...pendingReview(), files: ['src/a.md'] };
+    fileQuery.data = {
+      sessionFileContent: { path: 'src/a.md', content: '# t', truncated: true, sizeBytes: 99 },
+    };
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('mock-md').getAttribute('data-truncated')).toBe('true');
+
+    reviewRow = { ...pendingReview(), files: ['a.html'] };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('mock-html').getAttribute('data-truncated')).toBe('true');
+
+    reviewRow = { ...pendingReview(), files: ['src/a.ts'] };
+    rerender(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    expect(screen.getByTestId('mock-code-src/a.ts').getAttribute('data-truncated')).toBe('true');
+  });
+
+  it('T-RXP-WEB9 文件树可折叠/恢复，文件项 title 为完整路径', () => {
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    const firstFile = screen.getAllByTestId('review-file-item')[0];
+    expect(firstFile.getAttribute('title')).toBe('src/a.ts');
+
+    fireEvent.click(screen.getByTestId('review-file-tree-toggle'));
+    expect(screen.queryByTestId('review-file-tree')).toBeNull();
+    expect(screen.getByTestId('review-file-tree-expand').getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(screen.getByTestId('review-file-tree-expand'));
+    expect(screen.getByTestId('review-file-tree')).toBeTruthy();
+    expect(screen.getAllByTestId('review-file-item')).toHaveLength(2);
+  });
+});
+

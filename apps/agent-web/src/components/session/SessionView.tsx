@@ -107,7 +107,10 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
 import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
-import { useUserEventStream } from '../../hooks/useUserEventStream';
+import { subscribeUserEvent } from '../../lib/user-event-bus';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { ReviewNudgeBar } from './preview/ReviewNudgeBar';
+import { MobileReviewView } from './preview/MobileReviewView';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
 import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
 import { TerminalStreamContext } from './terminal-stream-context';
@@ -398,22 +401,73 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     toast.success('批注已回传到输入区');
   }, [id]);
 
-  // A2：Review 标签状态色（session_review_* SSE 即时 + sessionReviews 15s 轮询兜底）
-  const [reviewStatuses, setReviewStatuses] = useState<Record<string, SessionReviewData['status']>>({});
-  type ReviewStatusRow = { id: string; status: SessionReviewData['status'] };
-  const { refetch: refetchReviewStatuses } = useQuery<{ sessionReviews: ReviewStatusRow[] }>(
-    GET_SESSION_REVIEWS as never,
+  // A2：Review 标签状态色 + 当前会话触达数据源
+  // （session_review_* SSE 即时 + sessionReviews 15s 轮询兜底；Apollo v4 无 onCompleted，改由 data + useEffect 同步）
+  type ReviewStatusRow = {
+    id: string;
+    sessionId?: string;
+    files?: string[];
+    summary?: string | null;
+    status: SessionReviewData['status'];
+  };
+  const [reviewRows, setReviewRows] = useState<ReviewStatusRow[]>([]);
+  const { data: reviewsData, refetch: refetchReviewStatuses } = useQuery<{ sessionReviews: ReviewStatusRow[] }>(
+    GET_SESSION_REVIEWS,
     {
       variables: { sessionId: id },
       pollInterval: 15000,
       fetchPolicy: 'cache-and-network',
-      onCompleted: (data: { sessionReviews: ReviewStatusRow[] }) => {
-        const map: Record<string, SessionReviewData['status']> = {};
-        for (const review of data?.sessionReviews ?? []) map[review.id] = review.status;
-        setReviewStatuses(map);
-      },
-    } as never,
+      // 轮询不中断已渲染内容（不卸载表单/标签）
+      notifyOnNetworkStatusChange: false,
+    },
   );
+  useEffect(() => {
+    const rows = reviewsData?.sessionReviews;
+    if (!rows) return;
+    setReviewRows((prev) => {
+      const merged = new Map(prev.map((row) => [row.id, row]));
+      let changed = false;
+      for (const row of rows) {
+        const current = merged.get(row.id);
+        if (
+          !current ||
+          current.status !== row.status ||
+          current.sessionId !== row.sessionId ||
+          current.files !== row.files ||
+          current.summary !== row.summary
+        ) {
+          merged.set(row.id, current ? { ...current, ...row } : row);
+          changed = true;
+        }
+      }
+      // 引用相等时返回原 state，避免轮询/测试 mock 每次返回新对象触发无限重渲染
+      return changed ? [...merged.values()] : prev;
+    });
+  }, [reviewsData]);
+  // 标签状态色单一投影（reviewId → status）
+  const reviewStatuses = useMemo(() => {
+    const map: Record<string, SessionReviewData['status']> = {};
+    for (const row of reviewRows) map[row.id] = row.status;
+    return map;
+  }, [reviewRows]);
+
+  const isMobile = useIsMobile();
+  // 移动端单屏评审接管（?review= 深链 / 引导条「查看评审」）；null = 正常会话视图
+  const [mobileReviewId, setMobileReviewId] = useState<string | null>(null);
+  // 引导条单条 dismiss（仅隐藏当前条；重入会话仍可从兜底查询恢复）
+  const [dismissedReviewId, setDismissedReviewId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDismissedReviewId(null);
+    setMobileReviewId(null);
+  }, [id]);
+
+  // 当前会话待评审引导条：取最新一条未 dismiss 的 PENDING（兜底查询重入恢复，但不自动打开）
+  const pendingForSession = useMemo(
+    () => reviewRows.filter((row) => row.status === 'PENDING' && (!row.sessionId || row.sessionId === id)),
+    [reviewRows, id],
+  );
+  const nudgeReview = pendingForSession.find((row) => row.id !== dismissedReviewId) ?? null;
 
   // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
   // loading 判断统一用 `loading && !data`，避免轮询卸载面板与输入。
@@ -440,22 +494,57 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [refetchGitStatus]);
-  useUserEventStream({
-    enabled: true,
-    onSessionInteraction: (event: SessionInteractionEventPayload) => {
-      if (event?.sessionId === id) void refetchInteractions();
-    },
-    onSessionReview: (event) => {
-      const review = (event as { review?: ReviewStatusRow }).review;
-      if (review?.id) {
-        setReviewStatuses((prev) => ({ ...prev, [review.id]: review.status }));
-        void refetchReviewStatuses?.();
+
+  // 深链 / SSE 触达的临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
+  const [tempSplit, setTempSplit] = useState(false);
+
+  // 用户级 SSE 收口后只订阅事件总线（MainLayout 唯一连接）：
+  // - session-review：更新状态色；当前会话新 PENDING → 桌面自动开标签，移动端仅引导条
+  // - session-interaction：命中当前会话则刷新交互卡片
+  useEffect(() => {
+    const unsubscribeReview = subscribeUserEvent('session-review', (payload) => {
+      if (!payload?.reviewId || !payload.status) return;
+      const { reviewId, sessionId, status, files, summary } = payload;
+      setReviewRows((prev) => {
+        const existing = prev.find((row) => row.id === reviewId);
+        const row: ReviewStatusRow = {
+          id: reviewId,
+          sessionId: sessionId ?? existing?.sessionId,
+          files: files ?? existing?.files,
+          summary: summary ?? existing?.summary,
+          status,
+        };
+        return [row, ...prev.filter((item) => item.id !== reviewId)];
+      });
+      if (status === 'PENDING' && (!sessionId || sessionId === id)) {
+        // 新 PENDING：取消该条的「稍后处理」，使引导条重新可见
+        setDismissedReviewId((prev) => (prev === reviewId ? null : prev));
+        if (!isMobile) {
+          const store = getPreviewStore(id);
+          const alreadyOpen = store
+            .getSnapshot()
+            .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId);
+          store.openReview(reviewId);
+          // chat 态按宽度临时分屏（不改写用户布局偏好）
+          if (!alreadyOpen && getSplitMode(id) === 'chat') {
+            setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+            setTempSplit(true);
+          }
+        }
       }
-    },
-  });
+      // 列表兜底同步（漏事件/跨端状态漂移）
+      void refetchReviewStatuses?.();
+    });
+    const unsubscribeInteraction = subscribeUserEvent('session-interaction', (event) => {
+      if ((event as SessionInteractionEventPayload)?.sessionId === id) void refetchInteractions();
+    });
+    return () => {
+      unsubscribeReview();
+      unsubscribeInteraction();
+    };
+  }, [id, isMobile, wideEnoughForHorizontal, refetchReviewStatuses, refetchInteractions]);
 
   // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
-  const [tempSplit, setTempSplit] = useState(false);
   const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
     const store = getPreviewStore(id);
@@ -498,31 +587,55 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Review 深链（裁决 13）：chat 时按宽度临时分屏（不写偏好），消费后清参防重复打开
+  // Review 深链（裁决 13 / D14）：
+  // - 桌面：chat 时按宽度临时分屏（不写偏好），消费后清参防重复打开；
+  // - 移动端：直接全屏 MobileReviewView 接管，不落入 3:7 分屏。
   useEffect(() => {
     const reviewId = reviewDeepLink;
     if (!reviewId) return;
-    const store = getPreviewStore(id);
-    if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
-      // 已打开（重复深链）：仅清参
+
+    const clearParam = (): void => {
       const url = new URL(window.location.href);
       if (url.searchParams.get('review') === reviewId) {
         url.searchParams.delete('review');
         window.history.replaceState(window.history.state, '', url.toString());
       }
+    };
+
+    if (isMobile) {
+      setMobileReviewId(reviewId);
+      clearParam();
       return;
     }
-    getPreviewStore(id).openReview(reviewId);
+
+    const store = getPreviewStore(id);
+    if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
+      // 已打开（重复深链）：仅清参
+      clearParam();
+      return;
+    }
+    store.openReview(reviewId);
     if (getSplitMode(id) === 'chat') {
       setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
       setTempSplit(true);
     }
-    // 消费后清参（replaceState 防重复打开）
-    const url = new URL(window.location.href);
-    url.searchParams.delete('review');
-    window.history.replaceState(window.history.state, '', url.toString());
+    clearParam();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, reviewDeepLink]);
+  }, [id, reviewDeepLink, isMobile]);
+
+  // 引导条「查看评审」：桌面打开/激活标签（chat 态临时分屏），移动端进入单屏评审
+  const handleViewNudge = useCallback(() => {
+    if (!nudgeReview) return;
+    if (isMobile) {
+      setMobileReviewId(nudgeReview.id);
+      return;
+    }
+    getPreviewStore(id).openReview(nudgeReview.id);
+    if (getSplitMode(id) === 'chat') {
+      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+      setTempSplit(true);
+    }
+  }, [id, isMobile, nudgeReview, wideEnoughForHorizontal]);
 
   const handleSplitModeChange = useCallback((mode: SplitMode) => {
     setTempSplit(false);
@@ -1970,7 +2083,24 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           )}
         </div>
       )}
-      {/* 内容行：对话一栏 + 预览一栏（chat 模式仅对话） */}
+      {/* 当前会话评审引导条（桌面/移动共用；单条 dismiss 不丢入口） */}
+      {nudgeReview && (
+        <ReviewNudgeBar
+          fileCount={nudgeReview.files?.length ?? 0}
+          onView={handleViewNudge}
+          onDismiss={() => setDismissedReviewId(nudgeReview.id)}
+        />
+      )}
+      {/* 移动端评审全屏接管：不落入 3:7 分屏，返回会话恢复对话与输入 */}
+      {isMobile && mobileReviewId ? (
+        <div className="min-h-0 min-w-0 flex-1" data-testid="mobile-review-takeover">
+          <MobileReviewView
+            reviewId={mobileReviewId}
+            sessionId={id}
+            onBack={() => setMobileReviewId(null)}
+          />
+        </div>
+      ) : (
       <div
         className={`grid min-h-0 min-w-0 flex-1 ${
           effectiveSplitMode === 'chat'
@@ -2077,6 +2207,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           />
         </div>
       </div>
+      )}
       <SubagentDrilldownPanel
         sessionId={id}
         nodes={subagents}

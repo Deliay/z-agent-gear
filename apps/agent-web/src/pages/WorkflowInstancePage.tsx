@@ -24,7 +24,7 @@ import SessionSidePanel from '@/components/workflow/SessionSidePanel'
 import NodeDetailDrawer, { type NodeDetailTarget } from '@/components/workflow/NodeDetailDrawer'
 import ContinueWorkflowDialog from '@/components/workflow/ContinueWorkflowDialog'
 import { pendingApprovalSummary } from '@/components/workflow/pending-approval'
-import { useUserEventStream } from '@/hooks/useUserEventStream'
+import { subscribeUserEvent } from '@/lib/user-event-bus'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -81,13 +81,12 @@ export default function WorkflowInstancePage() {
     notifyOnNetworkStatusChange: false,
   })
 
-  // 待审批感叹号近实时刷新：任意 session_interaction 事件触发实例查询 refetch（5s 轮询兜底）
-  useUserEventStream({
-    enabled: true,
-    onSessionInteraction: () => {
-      void refetch();
-    },
-  })
+  // 待审批感叹号近实时刷新：MainLayout 唯一用户级 SSE 广播 session-interaction 后 refetch（5s 轮询兜底）
+  useEffect(() => {
+    return subscribeUserEvent('session-interaction', () => {
+      void refetch()
+    })
+  }, [refetch])
 
   const instance = data?.workflowInstance
   const nodes = instance?.nodes

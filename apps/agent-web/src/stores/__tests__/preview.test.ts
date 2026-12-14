@@ -152,6 +152,58 @@ describe('preview store 工厂（裁决 1）', () => {
   });
 });
 
+describe('reduceTabs · Review 稳定序号（T-RXP-WEB2）', () => {
+  it('nextReviewOrdinal 单调递增；幂等打开不新增；关闭最大序号后新 id 继续递增（不回落 #1）', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openReview', reviewId: 'rev-1' });
+    expect(state.tabs[0]).toMatchObject({ kind: 'review', reviewId: 'rev-1', reviewOrdinal: 1 });
+    expect(state.nextReviewOrdinal).toBe(2);
+
+    // 幂等打开不新增、不消耗序号
+    state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-1' });
+    expect(state.tabs.filter((tab) => tab.kind === 'review')).toHaveLength(1);
+    expect(state.nextReviewOrdinal).toBe(2);
+
+    state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-2' });
+    expect(state.tabs.find((tab) => tab.kind === 'review' && tab.reviewId === 'rev-2')).toMatchObject({
+      reviewOrdinal: 2,
+    });
+    expect(state.nextReviewOrdinal).toBe(3);
+
+    // 关闭最大序号后新 id 继续递增（禁止 max(ordinal)+1 回落）
+    state = reduceTabs(state, { type: 'closeTab', id: state.tabs[1].id });
+    state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-3' });
+    expect(state.tabs.find((tab) => tab.kind === 'review' && tab.reviewId === 'rev-3')).toMatchObject({
+      reviewOrdinal: 3,
+    });
+    expect(state.nextReviewOrdinal).toBe(4);
+  });
+
+  it('关闭后重开同一 reviewId 复用原号且不消耗新序号', () => {
+    let state = reduceTabs(emptyPreviewState, { type: 'openReview', reviewId: 'rev-1' });
+    const firstId = state.tabs[0].id;
+    state = reduceTabs(state, { type: 'closeTab', id: firstId });
+    expect(state.reviewOrdinals['rev-1']).toBe(1);
+    expect(state.nextReviewOrdinal).toBe(2);
+
+    state = reduceTabs(state, { type: 'openReview', reviewId: 'rev-1' });
+    expect(state.tabs[0]).toMatchObject({ reviewId: 'rev-1', reviewOrdinal: 1 });
+    expect(state.nextReviewOrdinal).toBe(2);
+  });
+
+  it('按 session store 隔离序号', () => {
+    const a = getPreviewStore('sess-ord-a');
+    const b = getPreviewStore('sess-ord-b');
+    a.openReview('rev-a1');
+    a.openReview('rev-a2');
+    b.openReview('rev-b1');
+    expect(a.getSnapshot().nextReviewOrdinal).toBe(3);
+    expect(b.getSnapshot().nextReviewOrdinal).toBe(2);
+    expect(b.getSnapshot().tabs[0]).toMatchObject({ reviewOrdinal: 1 });
+    destroyPreviewStore('sess-ord-a');
+    destroyPreviewStore('sess-ord-b');
+  });
+});
+
 describe('reduceTabs · Git 变更页签（T-GDCW1）', () => {
   it('openGit 打开单例页签并激活', () => {
     const state = reduceTabs(emptyPreviewState, { type: 'openGit' });

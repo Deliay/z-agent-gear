@@ -32,10 +32,20 @@ export const REVIEW_STATUS_LABELS: Record<SessionReviewStatus, string> = {
   CANCELLED: '已取消',
 };
 
-/** 取消原因中文标注（契约 `cancelReason`: timeout | session_closed） */
+/** Review 状态徽标底色/文字（ReviewPanel 与移动评审共用，禁止第二套映射） */
+export const REVIEW_STATUS_BADGE_CLASSES: Record<SessionReviewStatus, string> = {
+  PENDING: 'bg-warning/15 text-warning-text',
+  APPROVED: 'bg-success/15 text-success-text',
+  REJECTED: 'bg-destructive/15 text-destructive-text',
+  COMMENTED: 'bg-muted text-muted-foreground',
+  CANCELLED: 'bg-muted text-muted-foreground italic',
+};
+
+/** 取消原因中文标注（契约 `cancelReason`: timeout | session_closed | user_cancelled） */
 export const REVIEW_CANCEL_REASON_LABELS: Record<string, string> = {
   timeout: '等待超时',
   session_closed: '会话已关闭',
+  user_cancelled: '用户取消',
 };
 
 export function reviewStatusLabel(status: SessionReviewStatus): string {

@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
+import SessionView from '../SessionView';
+import { GET_SESSION, GET_CONTROLLERS } from '../../../graphql/queries';
+import { GET_SESSION_REVIEWS } from '../../../graphql/preview';
+import { getPreviewStore, destroyPreviewStore } from '../../../stores/preview';
+import { emitUserEvent } from '../../../lib/user-event-bus';
+
+const mockUseQuery = vi.fn();
+
+vi.mock('@apollo/client/react', () => ({
+  useQuery: (...args: unknown[]) => mockUseQuery(...args),
+  useMutation: () => [vi.fn().mockResolvedValue({ data: {} }), { loading: false }],
+  useApolloClient: () => ({ query: vi.fn() }),
+}));
+
+vi.mock('../MessageList', () => ({ default: () => <div data-testid="message-list" /> }));
+vi.mock('../InputBox', () => ({ default: () => <textarea data-testid="input-box" /> }));
+vi.mock('../ResumeConfirmDialog', () => ({ default: () => null }));
+vi.mock('../../MobileBackButton', () => ({ default: () => <div data-testid="mock-mobile-back" /> }));
+vi.mock('../preview/MobileReviewView', () => ({
+  MobileReviewView: (props: { reviewId: string; onBack: () => void }) => (
+    <div data-testid="mock-mobile-review" data-review-id={props.reviewId}>
+      <button type="button" data-testid="mock-mobile-review-back" onClick={props.onBack}>
+        返回会话
+      </button>
+    </div>
+  ),
+}));
+
+class MockEventSource {
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
+  close = vi.fn();
+  url: string;
+  constructor(url: string) {
+    this.url = url;
+  }
+}
+vi.stubGlobal('EventSource', MockEventSource);
+
+function sessionData(id: string) {
+  return {
+    id,
+    userId: 'u1',
+    controllerId: 'c1',
+    controllerName: 'ctrl',
+    acpServerType: 'opencode',
+    status: 'idling',
+    title: 's',
+    externalSessionId: null,
+    cwd: '/ws',
+    worktreePath: null,
+    worktreeBranch: null,
+    archived: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    endedAt: null,
+    promptCapabilities: null,
+  };
+}
+
+let reviewRows: Array<Record<string, unknown>> = [];
+
+function installQueryMock(sessionId: string) {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 测试 mock 复用任意 Apollo 选项
+  mockUseQuery.mockImplementation((query: unknown, _options: Record<string, any> = {}) => {
+    if (query === GET_SESSION) {
+      return { data: { session: sessionData(sessionId) }, loading: false, error: undefined };
+    }
+    if (query === GET_CONTROLLERS) {
+      return { data: { controllers: [] }, loading: false };
+    }
+    if (query === GET_SESSION_REVIEWS) {
+      return { data: { sessionReviews: reviewRows }, loading: false, refetch: vi.fn() };
+    }
+    return { data: undefined, loading: false };
+  });
+}
+
+function setViewport(width: number) {
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  Object.defineProperty(window, 'matchMedia', {
+    value: (query: string) => {
+      const minWidth = /min-width:\s*(\d+)px/.exec(query);
+      return {
+        matches: minWidth ? width >= Number(minWidth[1]) : false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+    },
+    configurable: true,
+  });
+}
+
+describe('SessionView · Review 触达与移动端接管（T-RXP-WEB11/12）', () => {
+  beforeEach(() => {
+    cleanup();
+    localStorage.clear();
+    reviewRows = [];
+    window.history.replaceState({}, '', '/sessions/sess-a');
+    destroyPreviewStore('sess-a');
+  });
+
+  it('T-RXP-WEB11 当前会话 PENDING：桌面自动开标签 + 引导条；非当前会话不打开；稍后处理不丢入口', async () => {
+    setViewport(1280);
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+
+    act(() => {
+      emitUserEvent('session-review', {
+        reviewId: 'rev-new',
+        sessionId: 'sess-a',
+        status: 'PENDING',
+        files: ['src/a.ts', 'src/b.ts'],
+      });
+    });
+
+    await waitFor(() => expect(screen.getByTestId('review-nudge-bar')).toBeTruthy());
+    expect(screen.getByTestId('review-nudge-text').textContent).toContain('2 个文件');
+    expect(screen.getByTestId('session-split-root').getAttribute('data-split-mode')).not.toBe('chat');
+    expect(
+      getPreviewStore('sess-a')
+        .getSnapshot()
+        .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === 'rev-new'),
+    ).toBe(true);
+
+    // 稍后处理：仅隐藏当前条
+    fireEvent.click(screen.getByTestId('review-nudge-dismiss'));
+    expect(screen.queryByTestId('review-nudge-bar')).toBeNull();
+
+    // 再次触达同一 PENDING：入口恢复可见
+    act(() => {
+      emitUserEvent('session-review', {
+        reviewId: 'rev-new',
+        sessionId: 'sess-a',
+        status: 'PENDING',
+        files: ['src/a.ts', 'src/b.ts'],
+      });
+    });
+    await waitFor(() => expect(screen.getByTestId('review-nudge-bar')).toBeTruthy());
+
+    // 非当前会话：不打开标签
+    act(() => {
+      emitUserEvent('session-review', {
+        reviewId: 'rev-other',
+        sessionId: 'sess-b',
+        status: 'PENDING',
+        files: ['src/x.ts'],
+      });
+    });
+    expect(
+      getPreviewStore('sess-a')
+        .getSnapshot()
+        .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === 'rev-other'),
+    ).toBe(false);
+  });
+
+  it('T-RXP-WEB12 移动端当前会话仅引导条、不自动分屏；查看进入单屏并返回恢复对话', async () => {
+    setViewport(375);
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+
+    act(() => {
+      emitUserEvent('session-review', {
+        reviewId: 'rev-mobile',
+        sessionId: 'sess-a',
+        status: 'PENDING',
+        files: ['src/a.ts'],
+      });
+    });
+
+    await waitFor(() => expect(screen.getByTestId('review-nudge-bar')).toBeTruthy());
+    expect(screen.getByTestId('session-split-root').getAttribute('data-split-mode')).toBe('chat');
+    expect(screen.queryByTestId('mobile-review-takeover')).toBeNull();
+    expect(
+      getPreviewStore('sess-a')
+        .getSnapshot()
+        .tabs.some((tab) => tab.kind === 'review'),
+    ).toBe(false);
+
+    fireEvent.click(screen.getByTestId('review-nudge-view'));
+    expect(screen.getByTestId('mobile-review-takeover')).toBeTruthy();
+    expect(screen.getByTestId('mock-mobile-review').getAttribute('data-review-id')).toBe('rev-mobile');
+    expect(screen.queryByTestId('session-split-body')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('mock-mobile-review-back'));
+    expect(screen.queryByTestId('mobile-review-takeover')).toBeNull();
+    expect(screen.getByTestId('session-split-body')).toBeTruthy();
+    expect(screen.getByTestId('input-box')).toBeTruthy();
+  });
+
+  it('T-RXP-WEB12 移动端 ?review= 深链直接单屏，不产生 3:7 分屏；消费后清参', async () => {
+    setViewport(375);
+    window.history.replaceState({}, '', '/sessions/sess-a?review=rev-dl');
+    installQueryMock('sess-a');
+    render(<SessionView sessionId="sess-a" />);
+
+    await waitFor(() => expect(screen.getByTestId('mobile-review-takeover')).toBeTruthy());
+    expect(screen.getByTestId('mock-mobile-review').getAttribute('data-review-id')).toBe('rev-dl');
+    expect(screen.queryByTestId('session-split-body')).toBeNull();
+    expect(window.location.search).toBe('');
+
+    fireEvent.click(screen.getByTestId('mock-mobile-review-back'));
+    expect(screen.getByTestId('session-split-body')).toBeTruthy();
+    expect(screen.getByTestId('session-split-root').getAttribute('data-split-mode')).toBe('chat');
+  });
+});
