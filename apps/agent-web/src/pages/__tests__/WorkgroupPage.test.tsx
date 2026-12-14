@@ -1,11 +1,12 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import type {
-  WorkgroupData,
-  WorkgroupMemberData,
-  WorkgroupSharedWorktreeData,
-  WorkgroupWorktreeData,
+import {
+  GET_WORKGROUP_SUMMARIES,
+  type WorkgroupData,
+  type WorkgroupMemberData,
+  type WorkgroupSharedWorktreeData,
+  type WorkgroupWorktreeData,
 } from '@/graphql/workgroup';
 
 const {
@@ -19,6 +20,7 @@ const {
   refetchMock,
   toastSuccess,
   toastError,
+  mutationConfigs,
 } = vi.hoisted(() => ({
   mockUseQuery: vi.fn(),
   mockUseMutation: vi.fn(),
@@ -30,6 +32,7 @@ const {
   refetchMock: vi.fn(async () => ({})),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  mutationConfigs: [] as Array<{ name: string; options: Record<string, unknown> | undefined }>,
 }));
 
 vi.mock('@apollo/client/react', () => ({
@@ -143,7 +146,12 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
   };
 }
 
+function defaultRetryable(state: WorkgroupWorktreeData['cleanupState']): boolean {
+  return state === 'NONE' || state === 'FAILED';
+}
+
 function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): WorkgroupWorktreeData {
+  const cleanupState = overrides.cleanupState ?? 'NONE';
   return {
     id: 'm-1',
     memberSlug: 'orchestrator',
@@ -156,10 +164,11 @@ function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): Workgroup
     worktreeBranch: 'wg/orchestrator',
     worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
     activeSessionCount: 1,
-    cleanupState: 'NONE',
+    cleanupState,
     cleanupError: null,
     cleanupAttemptedAt: null,
     removedAt: null,
+    cleanupRetryable: defaultRetryable(cleanupState),
     ...overrides,
   };
 }
@@ -167,14 +176,16 @@ function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): Workgroup
 function makeSharedWorktree(
   overrides: Partial<WorkgroupSharedWorktreeData> = {},
 ): WorkgroupSharedWorktreeData {
+  const cleanupState = overrides.cleanupState ?? 'NONE';
   return {
     worktreePath: '/home/worker/.zag/worktrees/ws/group-shared',
     worktreeBranch: 'wg/group-shared',
     activeSessionCount: 2,
-    cleanupState: 'NONE',
+    cleanupState,
     cleanupError: null,
     cleanupAttemptedAt: null,
     removedAt: null,
+    cleanupRetryable: defaultRetryable(cleanupState),
     ...overrides,
   };
 }
@@ -271,9 +282,14 @@ describe('WorkgroupPage', () => {
     vi.clearAllMocks();
     mockUseIsMobile.mockReturnValue(false);
     installQueries();
+    mutationConfigs.length = 0;
     mockUseMutation.mockImplementation(
-      (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
+      (
+        doc: { definitions?: Array<{ name?: { value?: string } }> },
+        options?: Record<string, unknown>,
+      ) => {
         const name = doc?.definitions?.[0]?.name?.value ?? '';
+        mutationConfigs.push({ name, options });
         if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
         if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
         if (name === 'SwitchWorkgroupMemberModel') return [switchMock, { loading: false }];
@@ -528,10 +544,24 @@ describe('WorkgroupPage', () => {
     await waitFor(() =>
       expect(deleteMock).toHaveBeenCalledWith({
         variables: { id: 'wg-1', destroyWorktrees: true },
-        refetchQueries: [expect.anything()],
+        refetchQueries: [GET_WORKGROUP_SUMMARIES],
       }),
     );
     await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+  });
+
+  it('T-WGSTB-WEB4a: 归档 mutation 以 DocumentNode 配置摘要刷新（真实请求行为见 WorkgroupsPanel.summariesRefetch.test.tsx）', async () => {
+    installQueries({ worktrees: [makeWorktree()] });
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    await screen.findByTestId('workgroup-destroy-worktrees');
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+
+    await waitFor(() => expect(archiveMock).toHaveBeenCalled());
+    const archiveConfig = mutationConfigs.find((config) => config.name === 'ArchiveWorkgroup');
+    // DocumentNode 直传、不显式给 variables：Apollo 按活跃/已展开的归档查询各自变量重取
+    expect(archiveConfig?.options?.refetchQueries).toEqual([GET_WORKGROUP_SUMMARIES]);
   });
 
   it('T-WGWEB16: 更换模型提交 mutation 入参、成功后 toast 与 refetch 刷新成员行', async () => {

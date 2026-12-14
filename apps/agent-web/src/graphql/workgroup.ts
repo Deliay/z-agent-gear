@@ -12,6 +12,12 @@ import { gql } from '@apollo/client';
 export type WorkgroupStatus = 'ACTIVE' | 'ARCHIVED';
 export type WorkgroupMemberKind = 'ORCHESTRATOR' | 'MEMBER' | 'HUMAN';
 export type WorkgroupMemberState = 'CREATING' | 'ACTIVE' | 'DESTROYED' | 'FAILED';
+/**
+ * 群消息投递方式（发送期意图，不是投递结果）：
+ * - `QUEUE`（默认）：排队，接收者当前回合结束后送达，不打断；
+ * - `INTERRUPT`（紧急）：允许打断，等待接收者真正停下后再送达。
+ */
+export type WorkgroupMessageDelivery = 'QUEUE' | 'INTERRUPT';
 /** 成员 worktree 清理状态机（#648）：NONE → PENDING → REMOVED | FAILED（可重试） */
 export type WorkgroupWorktreeCleanupState = 'NONE' | 'PENDING' | 'FAILED' | 'REMOVED';
 /** 组级 Worktree 三态策略（#760，创建时冻结）：不建 / 组共享 / 每成员独立 */
@@ -118,7 +124,24 @@ export interface WorkgroupMessageData {
   receivers: string[];
   /** 该消息对 @人类 未读（含广播，排除 @人类 自己发送） */
   unreadForHuman: boolean;
+  /** 投递方式（只读；历史消息缺字段按 QUEUE 展示） */
+  delivery: WorkgroupMessageDelivery;
   createdAt: string;
+}
+
+/**
+ * 侧边栏工作组列表最小信息（#763）：只含列表所需字段，
+ * 不含成员与消息明细，避免请求体随数据量放大。
+ */
+export interface WorkgroupSummaryData {
+  id: string;
+  name: string;
+  status: WorkgroupStatus;
+  createdAt: string;
+  /** 发给 @人类（含广播）且未读的消息数（与 Workgroup.unreadForHuman 同口径） */
+  unreadForHuman: number;
+  /** 非 HUMAN 的 Agent 成员数（与详情页「N 名成员」同口径） */
+  memberCount: number;
 }
 
 export interface WorkgroupData {
@@ -171,6 +194,12 @@ export interface WorkgroupWorktreeData {
   cleanupError: string | null;
   cleanupAttemptedAt: string | null;
   removedAt: string | null;
+  /**
+   * 派生字段（服务端判定，非持久化）：现在是否允许发起/重试销毁。
+   * `NONE` / `FAILED` / 超租约 `PENDING` → true；`REMOVED` / 租约内 `PENDING` → false。
+   * 前端不做时间比较、不复制租约常量。
+   */
+  cleanupRetryable: boolean;
 }
 
 /** 组级共享 Worktree 读模型（仅 GROUP_SHARED 的组有值；无记录返回 null） */
@@ -183,6 +212,8 @@ export interface WorkgroupSharedWorktreeData {
   cleanupError: string | null;
   cleanupAttemptedAt: string | null;
   removedAt: string | null;
+  /** 派生字段：与成员级 cleanupRetryable 逐字同口径 */
+  cleanupRetryable: boolean;
 }
 
 /** 组共享副本销毁结果（单行语义） */
@@ -287,7 +318,20 @@ const WORKGROUP_MESSAGE_FIELDS = gql`
     sender
     receivers
     unreadForHuman
+    delivery
     createdAt
+  }
+`;
+
+/** 侧边栏汇总读模型最小字段集（#763）：禁止在此追加 members/messages 明细 */
+const WORKGROUP_SUMMARY_FIELDS = gql`
+  fragment WorkgroupSummaryFields on WorkgroupSummary {
+    id
+    name
+    status
+    createdAt
+    unreadForHuman
+    memberCount
   }
 `;
 
@@ -353,6 +397,7 @@ const WORKTREE_FIELDS = gql`
     cleanupError
     cleanupAttemptedAt
     removedAt
+    cleanupRetryable
   }
 `;
 
@@ -365,6 +410,7 @@ const SHARED_WORKTREE_FIELDS = gql`
     cleanupError
     cleanupAttemptedAt
     removedAt
+    cleanupRetryable
   }
 `;
 
@@ -399,8 +445,12 @@ const WORKTREE_DESTROY_RESULT_FIELDS = gql`
 `;
 
 /**
- * 当前用户可见工作组。
+ * 当前用户可见工作组（全量装配）。
  * `archived` 省略 = 全部（兼容现状）；false = 仅活跃；true = 仅已归档。
+ *
+ * 注意：这是**非列表推荐路径**（会装配成员与消息明细）。侧边栏列表与
+ * 「归档/删除、新建工作组、阅读未读消息」三处主动刷新统一使用
+ * `GET_WORKGROUP_SUMMARIES`（#763），仅详情 / 旧客户端兼容场景保留本查询。
  */
 export const GET_WORKGROUPS = gql`
   query GetWorkgroups($archived: Boolean) {
@@ -409,6 +459,21 @@ export const GET_WORKGROUPS = gql`
     }
   }
   ${WORKGROUP_FIELDS}
+`;
+
+/**
+ * 侧边栏工作组列表（#763 汇总读模型）：
+ * - 活跃段与归档段专用，响应只含列表所需信息，不含成员/消息明细；
+ * - `archived` 语义与 `workgroups(archived)` 逐字一致（省略=全部、true=仅已归档、false=仅活跃）；
+ * - 排序由服务端保证 `createdAt desc + id asc`，前端仍保留本地稳定排序。
+ */
+export const GET_WORKGROUP_SUMMARIES = gql`
+  query GetWorkgroupSummaries($archived: Boolean) {
+    workgroupSummaries(archived: $archived) {
+      ...WorkgroupSummaryFields
+    }
+  }
+  ${WORKGROUP_SUMMARY_FIELDS}
 `;
 
 export const GET_WORKGROUP = gql`
@@ -514,6 +579,14 @@ export interface GetWorkgroupsVariables {
   archived?: boolean;
 }
 
+export interface GetWorkgroupSummariesQuery {
+  workgroupSummaries: WorkgroupSummaryData[];
+}
+
+export interface GetWorkgroupSummariesVariables {
+  archived?: boolean;
+}
+
 export interface GetWorkgroupQuery {
   workgroup: WorkgroupData | null;
 }
@@ -598,6 +671,8 @@ export interface WorkgroupMessageInputData {
   description?: string | null;
   body: string;
   receivers?: string[] | null;
+  /** 投递方式；缺省（省略）= QUEUE（普通，不打断接收者当前回合） */
+  delivery?: WorkgroupMessageDelivery | null;
 }
 
 export const CREATE_WORKGROUP = gql`

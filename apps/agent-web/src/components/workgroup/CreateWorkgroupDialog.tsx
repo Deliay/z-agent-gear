@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { GET_ACP_CAPABILITIES, GET_ACP_SERVER_OPTIONS, GET_CONTROLLER_WORKSPACES_ENABLED, GET_CONTROLLERS } from '@/graphql/queries';
 import {
   CREATE_WORKGROUP,
-  GET_WORKGROUPS,
+  GET_WORKGROUP_SUMMARIES,
   type CreateWorkgroupMutation,
   type WorktreeMode,
 } from '@/graphql/workgroup';
@@ -138,9 +138,11 @@ export default function CreateWorkgroupDialog({
     }
   }, [workspaces, controllerWorkspaceId]);
 
+  // 新建后立即刷新侧边栏摘要（#763）：DocumentNode 直传，不显式给 variables，
+  // 由 Apollo 按活跃/已展开的归档查询各自变量重取；不再拉取全量 workgroups。
   const [createWorkgroup, { loading: submitting }] = useMutation<CreateWorkgroupMutation>(
     CREATE_WORKGROUP,
-    { refetchQueries: [{ query: GET_WORKGROUPS }] },
+    { refetchQueries: [GET_WORKGROUP_SUMMARIES] },
   );
 
   const canSubmit =

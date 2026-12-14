@@ -164,6 +164,12 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
       ...STATUS_FALLBACK,
       label: 'UNKNOWN',
     })
+
+    // 超租约 PENDING 展示「清理中断」且不使用脉冲动效（前端已停轮询）
+    const retryablePending = workgroupWorktreeCleanupVisual('PENDING', { retryablePending: true })
+    expect(retryablePending.label).toBe('清理中断')
+    expect(retryablePending.dot).not.toContain('animate-pulse')
+    expect(workgroupWorktreeCleanupVisual('PENDING').label).toBe('清理中')
   })
 
   it('T-WGTW3: 工作组成员状态词表对齐 PRD（工作中 / 异常 / 已销毁）', () => {
