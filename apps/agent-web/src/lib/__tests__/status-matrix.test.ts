@@ -11,6 +11,7 @@ import {
   WORKGROUP_MEMBER_RUNTIME_MATRIX,
   cloudHostStatusVisual,
   isWorkgroupMemberNudgeable,
+  isWorkgroupMemberSwitchable,
   sessionStatusVisual,
   workflowNodeStatusLabel,
   workflowNodeStatusVisual,
@@ -273,5 +274,29 @@ describe('工作组成员运行态矩阵（#761 / T-WGWEB1）', () => {
     expect(isWorkgroupMemberNudgeable({ ...base, sessionStatus: 'running' })).toBe(false)
     expect(isWorkgroupMemberNudgeable({ ...base, sessionStatus: 'disconnected' })).toBe(false)
     expect(isWorkgroupMemberNudgeable({ ...base, sessionStatus: null })).toBe(false)
+  })
+
+  it('可更换模型判定：未归档 + 非 HUMAN + ACTIVE + 有会话 + 执行中 / 空闲中', () => {
+    const base = {
+      kind: 'MEMBER',
+      state: 'ACTIVE',
+      sessionId: 's-1',
+      sessionStatus: 'idling',
+    }
+    expect(isWorkgroupMemberSwitchable(base)).toBe(true)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'running' })).toBe(true)
+    expect(isWorkgroupMemberSwitchable({ ...base, kind: 'ORCHESTRATOR' })).toBe(true)
+
+    // 归档 / 状态不可操作 / 人类 / 无会话 / 非运行两态一律关闭
+    expect(isWorkgroupMemberSwitchable(base, true)).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, kind: 'HUMAN' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, state: 'FAILED' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, state: 'DESTROYED' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, state: 'CREATING' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionId: null })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: null })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'connecting' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'disconnected' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'ended' })).toBe(false)
   })
 })

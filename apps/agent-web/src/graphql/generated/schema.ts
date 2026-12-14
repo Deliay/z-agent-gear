@@ -1802,6 +1802,7 @@ export type Mutation = {
   steerSession: QueuedPrompt;
   stopCloudHost: CloudHost;
   submitSessionReview: SessionReview;
+  switchWorkgroupMemberModel: WorkgroupMember;
   /** 向本人全部有效订阅发送测试推送 */
   testPushNotification: Scalars['Boolean']['output'];
   /** 发送测试事件（即时验证连通性与验签载荷） */
@@ -2613,6 +2614,15 @@ export type MutationStopCloudHostArgs = {
 export type MutationSubmitSessionReviewArgs = {
   id: Scalars['ID']['input'];
   input: SubmitSessionReviewInput;
+};
+
+
+export type MutationSwitchWorkgroupMemberModelArgs = {
+  continuePrompt?: InputMaybe<Scalars['String']['input']>;
+  memberId: Scalars['ID']['input'];
+  modeId?: InputMaybe<Scalars['String']['input']>;
+  modelId: Scalars['String']['input'];
+  workgroupId: Scalars['ID']['input'];
 };
 
 
@@ -4443,8 +4453,12 @@ export type Workgroup = {
 export type WorkgroupMember = {
   __typename?: 'WorkgroupMember';
   agentConfig?: Maybe<WorkgroupMemberAgentConfig>;
+  availableModels?: Maybe<Array<WorkgroupMemberModelOption>>;
+  availableModes?: Maybe<Array<WorkgroupMemberModeOption>>;
   createdAt: Scalars['String']['output'];
   destroyedAt?: Maybe<Scalars['String']['output']>;
+  effectiveModeId?: Maybe<Scalars['String']['output']>;
+  effectiveModelId?: Maybe<Scalars['String']['output']>;
   failReason?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   idleActionAt?: Maybe<Scalars['String']['output']>;
@@ -4477,6 +4491,20 @@ export type WorkgroupMemberKind =
   | 'HUMAN'
   | 'MEMBER'
   | 'ORCHESTRATOR';
+
+export type WorkgroupMemberModeOption = {
+  __typename?: 'WorkgroupMemberModeOption';
+  description?: Maybe<Scalars['String']['output']>;
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+};
+
+export type WorkgroupMemberModelOption = {
+  __typename?: 'WorkgroupMemberModelOption';
+  id: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  provider?: Maybe<Scalars['String']['output']>;
+};
 
 export type WorkgroupMemberState =
   | 'ACTIVE'

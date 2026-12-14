@@ -14,8 +14,10 @@ const {
   archiveMock,
   deleteMock,
   nudgeMock,
+  switchMock,
   refetchMock,
   toastSuccess,
+  toastError,
 } = vi.hoisted(() => ({
   mockUseQuery: vi.fn(),
   mockUseMutation: vi.fn(),
@@ -23,8 +25,10 @@ const {
   archiveMock: vi.fn(async () => ({ data: {} })),
   deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
   nudgeMock: vi.fn(async () => ({ data: {} })),
+  switchMock: vi.fn(async () => ({ data: {} })),
   refetchMock: vi.fn(async () => ({})),
   toastSuccess: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 vi.mock('@apollo/client/react', () => ({
@@ -39,7 +43,7 @@ vi.mock('@/hooks/useIsMobile', () => ({
 }));
 
 vi.mock('sonner', () => ({
-  toast: { success: toastSuccess, error: vi.fn() },
+  toast: { success: toastSuccess, error: toastError },
 }));
 
 vi.mock('@/components/session/SessionView', () => ({
@@ -233,6 +237,7 @@ describe('WorkgroupPage', () => {
         const name = doc?.definitions?.[0]?.name?.value ?? '';
         if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
         if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
+        if (name === 'SwitchWorkgroupMemberModel') return [switchMock, { loading: false }];
         return [deleteMock, { loading: false }];
       },
     );
@@ -488,5 +493,108 @@ describe('WorkgroupPage', () => {
       }),
     );
     await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+  });
+
+  it('T-WGWEB16: 更换模型提交 mutation 入参、成功后 toast 与 refetch 刷新成员行', async () => {
+    const switchable = {
+      ...makeWorkgroup().members[0],
+      id: 'm-2',
+      slug: 'backend',
+      kind: 'MEMBER' as const,
+      subject: '后端开发',
+      state: 'ACTIVE' as const,
+      sessionId: 'sess-2',
+      sessionStatus: 'idling',
+      idleActionCount: 0,
+      idleActionAt: null,
+      idleStalled: false,
+      agentConfig: {
+        acpServerType: 'opencode',
+        modeId: 'build',
+        modelId: 'claude-sonnet-4',
+      },
+      effectiveModelId: 'claude-sonnet-4',
+      effectiveModeId: 'build',
+      availableModels: [
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+        { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
+      ],
+      availableModes: [{ id: 'build', name: 'Build', description: '实现模式' }],
+    };
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.change(screen.getByTestId('workgroup-switch-model-prompt'), {
+      target: { value: '重点补齐测试' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(switchMock).toHaveBeenCalledWith({
+        variables: {
+          id: 'wg-1',
+          memberId: 'm-2',
+          modelId: 'claude-opus-4',
+          modeId: null,
+          continuePrompt: '重点补齐测试',
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith('已更换为 Claude Opus 4，成员将继续当前任务'),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('T-WGWEB17: 更换失败逐字透传原因给弹窗，不重复 toast 且弹窗保持打开', async () => {
+    switchMock.mockRejectedValueOnce(
+      Object.assign(new Error('模型已切换，但续跑提示发送失败，请手动让成员继续'), {
+        graphQLErrors: [
+          {
+            message: '模型已切换，但续跑提示发送失败，请手动让成员继续',
+            extensions: { code: 'CONTINUE_PROMPT_FAILED' },
+          },
+        ],
+      }),
+    );
+    const switchable = {
+      ...makeWorkgroup().members[0],
+      id: 'm-2',
+      slug: 'backend',
+      kind: 'MEMBER' as const,
+      subject: '后端开发',
+      state: 'ACTIVE' as const,
+      sessionId: 'sess-2',
+      sessionStatus: 'running',
+      agentConfig: null,
+      effectiveModelId: 'claude-sonnet-4',
+      effectiveModeId: null,
+      availableModels: [
+        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+        { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
+      ],
+      availableModes: [],
+    };
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    expect(await screen.findByTestId('workgroup-switch-model-error')).toHaveTextContent(
+      '模型已切换',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-step-continue')).toHaveAttribute(
+      'data-state',
+      'failed',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-dialog')).toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
   });
 });

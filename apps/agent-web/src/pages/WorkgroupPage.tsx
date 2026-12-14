@@ -9,10 +9,12 @@ import {
   GET_WORKGROUP,
   GET_WORKGROUPS,
   NUDGE_WORKGROUP_MEMBER,
+  SWITCH_WORKGROUP_MEMBER_MODEL,
   type ArchiveWorkgroupMutation,
   type DeleteWorkgroupMutation,
   type GetWorkgroupQuery,
   type NudgeWorkgroupMemberMutation,
+  type SwitchWorkgroupMemberModelMutation,
   type WorkgroupMemberData,
 } from '@/graphql/workgroup';
 import { RESUME_SESSION } from '@/graphql/mutations';
@@ -29,6 +31,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/format';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
+import type { WorkgroupModelSwitchInput } from '@/lib/workgroup-model-switch';
 import { worktreeModeLabel } from '@/lib/workgroup-worktree';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/useIsMobile';
@@ -62,6 +65,7 @@ export default function WorkgroupPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
 
   const { data, loading, refetch } = useQuery<GetWorkgroupQuery>(GET_WORKGROUP, {
     variables: { id: id ?? '' },
@@ -77,6 +81,9 @@ export default function WorkgroupPage() {
   const [resumeSession] = useMutation<ResumeSessionMutation>(RESUME_SESSION);
   const [nudgeWorkgroupMember] = useMutation<NudgeWorkgroupMemberMutation>(
     NUDGE_WORKGROUP_MEMBER,
+  );
+  const [switchWorkgroupMemberModel] = useMutation<SwitchWorkgroupMemberModelMutation>(
+    SWITCH_WORKGROUP_MEMBER_MODEL,
   );
 
   const workgroup = data?.workgroup;
@@ -171,6 +178,39 @@ export default function WorkgroupPage() {
     } catch (err) {
       // 失败由弹窗内联展示（便于就地修正备注）；这里不再重复 toast
       throw err instanceof Error ? err : new Error('催促失败，请稍后重试');
+    }
+  };
+
+  /**
+   * 运行期更换成员模型（#762 / PRD 功能点 2 / 3 / 4）：
+   * 服务端原子完成「停止 → 等待空闲 → 切换模型 / 模式 → 续跑」；
+   * 成功后 toast + refetch 刷新成员行与会话页模型；失败抛回弹窗就地展示，不重复 toast。
+   */
+  const handleSwitchMemberModel = async (
+    member: WorkgroupMemberData,
+    input: WorkgroupModelSwitchInput,
+  ) => {
+    if (!workgroup) return;
+    setSwitchingSlug(member.slug);
+    try {
+      await switchWorkgroupMemberModel({
+        variables: {
+          id: workgroup.id,
+          memberId: member.id,
+          modelId: input.modelId,
+          modeId: input.modeId ?? null,
+          continuePrompt: input.continuePrompt ?? null,
+        },
+      });
+      const modelName =
+        member.availableModels?.find((option) => option.id === input.modelId)?.name ??
+        input.modelId;
+      toast.success(`已更换为 ${modelName}，成员将继续当前任务`);
+      await refetch();
+    } catch (err) {
+      throw err instanceof Error ? err : new Error('更换模型失败，请稍后重试');
+    } finally {
+      setSwitchingSlug(null);
     }
   };
 
@@ -334,6 +374,8 @@ export default function WorkgroupPage() {
                 archived={archived}
                 onResumeMember={handleResumeMember}
                 onNudgeMember={handleNudgeMember}
+                onSwitchMemberModel={handleSwitchMemberModel}
+                switchingSlug={switchingSlug}
               />
             )}
             {activeTab === 'messages' && (
