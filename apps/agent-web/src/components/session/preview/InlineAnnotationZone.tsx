@@ -70,19 +70,25 @@ export function InlineAnnotationZone({
     input?.focus();
   }, [editable, editingCommentId, focusSignal]);
 
-  // 高度上报：ResizeObserver 优先；无 ResizeObserver 时用 offsetHeight 兜底
+  // 高度上报：必须使用 border-box 高度（含 padding 8px*2 + border 1px*2），
+  // 否则 ViewZone 占位会比面板实际渲染高度少 18px，导致面板遮挡下一行代码。
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const report = (observedHeight?: number): void => {
-      const fallback = el.offsetHeight || el.getBoundingClientRect?.().height || 96;
-      const measured = observedHeight && observedHeight > 0 ? observedHeight : fallback;
-      onHeightChangeRef.current?.(Math.max(96, Math.round(measured)));
+    const report = (observedBorderBoxHeight?: number): void => {
+      const rect = el.getBoundingClientRect?.();
+      const fallback = rect && rect.height > 0 ? rect.height : el.offsetHeight || 0;
+      const measured = observedBorderBoxHeight && observedBorderBoxHeight > 0
+        ? observedBorderBoxHeight
+        : fallback || 96;
+      onHeightChangeRef.current?.(Math.max(96, Math.ceil(measured)));
     };
     report();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
-      report(entries[0]?.contentRect?.height);
+      const entry = entries[0];
+      const borderBoxHeight = entry?.borderBoxSize?.[0]?.blockSize;
+      report(typeof borderBoxHeight === 'number' && borderBoxHeight > 0 ? borderBoxHeight : undefined);
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -91,8 +97,9 @@ export function InlineAnnotationZone({
   useEffect(() => {
     const el = rootRef.current;
     if (!el || typeof ResizeObserver !== 'undefined') return;
-    const measured = el.offsetHeight || el.getBoundingClientRect?.().height || 96;
-    onHeightChangeRef.current?.(Math.max(96, Math.round(measured)));
+    const rect = el.getBoundingClientRect?.();
+    const measured = rect && rect.height > 0 ? rect.height : el.offsetHeight || 96;
+    onHeightChangeRef.current?.(Math.max(96, Math.ceil(measured)));
   }, [draft, editBody, editingCommentId, intersecting.length]);
 
   const submitDraft = (): void => {

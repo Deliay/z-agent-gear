@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
@@ -79,6 +80,7 @@ const state = vi.hoisted(() => ({
   zoneSeq: 0,
   modelSeq: 0,
   nextTarget: null as number | null,
+  loadGate: null as Promise<void> | null,
 }));
 
 vi.mock('../../../../lib/preview/monaco-loader', () => {
@@ -180,7 +182,7 @@ vi.mock('../../../../lib/preview/monaco-loader', () => {
       revealLine: vi.fn(),
       getScrollTop: vi.fn(() => 0),
       getLayoutInfo: vi.fn(() => ({ width: 600, height: 400, contentLeft: 50, contentWidth: 500 })),
-      getTopForLineNumber: vi.fn((line: number) => line * 20),
+      getTopForLineNumber: vi.fn((line: number) => line * 19),
       getTargetAtClientPoint: vi.fn(() => (
         state.nextTarget !== null ? { type: 6, position: { lineNumber: state.nextTarget } } : null
       )),
@@ -190,7 +192,7 @@ vi.mock('../../../../lib/preview/monaco-loader', () => {
       focus: vi.fn(),
       saveViewState: vi.fn(() => ({ view: label })),
       restoreViewState: vi.fn(),
-      getOption: vi.fn(() => 20),
+      getOption: vi.fn((id: number) => (id === 75 ? 19 : undefined)),
       getDomNode: vi.fn(() => container),
       dispose: vi.fn(() => {
         state.events.push(`disposeEditor:${label}`);
@@ -200,7 +202,9 @@ vi.mock('../../../../lib/preview/monaco-loader', () => {
   };
 
   return {
-    loadMonaco: vi.fn(async () => ({
+    loadMonaco: vi.fn(async () => {
+      if (state.loadGate) await state.loadGate;
+      return {
       Uri: {
         parse: (value: string) => {
           state.uriParses.push(value);
@@ -209,6 +213,7 @@ vi.mock('../../../../lib/preview/monaco-loader', () => {
       },
       Range: class {},
       editor: {
+        EditorOption: { lineHeight: 75 },
         setTheme: state.setTheme,
         getModel: (uri: string) => modelsByUri.get(uri) ?? null,
         createModel: makeModel,
@@ -269,7 +274,8 @@ vi.mock('../../../../lib/preview/monaco-loader', () => {
           return diff;
         },
       },
-    })),
+      };
+    }),
   };
 });
 
@@ -313,6 +319,7 @@ function resetMocks(): void {
   state.failViewZones = false;
   state.failOverlay = false;
   state.nextTarget = null;
+  state.loadGate = null;
   state.zoneSeq = 0;
   state.modelSeq = 0;
   state.setTheme.mockClear();
@@ -680,6 +687,13 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     const calls = hoverCollection.set.mock.calls.length;
     act(() => hoverListener({ target: { type: 3, position: { lineNumber: 2 } } }));
     expect(hoverCollection.set.mock.calls.length).toBe(calls);
+    // 正文（CONTENT_TEXT=6）悬停不显示「+」入口
+    act(() => hoverListener({ target: { type: 6, position: { lineNumber: 3 } } }));
+    expect(hoverCollection.set).toHaveBeenLastCalledWith([]);
+    act(() => hoverListener({ target: { type: 3, position: { lineNumber: 2 } } }));
+    expect(hoverCollection.set).toHaveBeenLastCalledWith([
+      expect.objectContaining({ options: expect.objectContaining({ glyphMarginClassName: 'zag-annotation-add-glyph' }) }),
+    ]);
     const leaveListener = editor.onMouseLeave.mock.calls.at(-1)?.[0] as () => void;
     act(() => leaveListener());
     expect(hoverCollection.set).toHaveBeenLastCalledWith([]);
@@ -740,6 +754,28 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     expect(screen.getByTestId('inline-zone-range').textContent).toBe('L3-L5');
   });
 
+  it('T-MIA-WEB3 拖拽指针移出浏览器窗口时结束 Selecting 并保留已选范围', async () => {
+    render(<CodePreview filePath="src/a.ts" content={'1\n2\n3\n4\n5\n6'} onConfirm={vi.fn()} />);
+    const editor = await waitForEditor();
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    mousedown(editor, 2, 3);
+    state.nextTarget = 4;
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 10, clientY: 10, bubbles: true }));
+    });
+    act(() => {
+      document.documentElement.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+    });
+    await screen.findByTestId('inline-annotation-zone');
+    expect(screen.getByTestId('inline-zone-range').textContent).toBe('L2-L4');
+    // 已清理拖拽监听：后续 mousemove 不再改变范围
+    state.nextTarget = 6;
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 10, clientY: 10, bubbles: true }));
+    });
+    expect(screen.getByTestId('inline-zone-range').textContent).toBe('L2-L4');
+  });
+
   it('T-MIA-WEB4 ViewZone 占位 + Overlay 宿主几何；切换目标复用同一 zone/host', async () => {
     render(<CodePreview filePath="src/a.ts" content={'1\n2\n3\n4\n5'} onConfirm={vi.fn()} />);
     const editor = await waitForEditor();
@@ -755,6 +791,13 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     expect(host.style.top).toBe('123px');
     expect(host.style.left).toBe('50px');
     expect(host.style.width).toBe('500px');
+
+    // 滚动/无 onDomNodeTop 时兜底公式使用真实 lineHeight（EditorOption.lineHeight=75 → 19px），
+    // afterLine 2 → 2*19 + 19 - scrollTop(0) = 57px，而不是固定 20px 的 58px
+    const scrollListener = editor.onDidScrollChange.mock.calls.at(-1)?.[0] as () => void;
+    act(() => scrollListener());
+    expect(editor.getOption).toHaveBeenCalledWith(75);
+    expect(host.style.top).toBe('57px');
 
     // 清空草稿状态下切换目标行：复用同一 zone / overlay host
     const addZoneCount = () => state.events.filter((event) => event.startsWith('addZone:')).length;
@@ -893,6 +936,41 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     await waitFor(() => expect(screen.queryByTestId('inline-annotation-zone')).toBeNull());
     expect(onActivateComment).toHaveBeenCalledWith(null);
     expect(editor.focus).toHaveBeenCalled();
+  });
+
+  it('T-MIA-WEB7 焦点在编辑器正文时 Esc 收起面板并回焦编辑器；编辑态两级 Esc 一致', async () => {
+    const onActivateComment = vi.fn();
+    render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'1\n2\n3\n4'}
+        mode="review"
+        comments={[codeComment('c1', 1, 1, 'editable')]}
+        editable
+        onActivateComment={onActivateComment}
+      />,
+    );
+    const editor = await waitForEditor();
+    mousedown(editor, 1, 3);
+    mouseup();
+    await screen.findByTestId('inline-annotation-zone');
+
+    // 第一次 Esc（焦点在编辑器，编辑态）：退出编辑，面板保持展开
+    fireEvent.click(screen.getByTestId('inline-comment-edit'));
+    expect(screen.getByTestId('inline-edit-input')).toBeTruthy();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(screen.getByTestId('inline-annotation-zone')).toBeTruthy();
+    expect(screen.queryByTestId('inline-edit-input')).toBeNull();
+
+    // 第二次 Esc：收起面板并回焦编辑器
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(screen.queryByTestId('inline-annotation-zone')).toBeNull());
+    expect(editor.focus).toHaveBeenCalled();
+    expect(onActivateComment).toHaveBeenCalledWith(null);
   });
 
   it('T-MIA-WEB8 非空草稿切换目标行 / 关闭批注模式弹确认；取消保留，确认丢弃；Esc 直接丢弃', async () => {
@@ -1066,6 +1144,88 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     await screen.findByTestId('inline-annotation-zone');
     expect(screen.getByTestId('inline-zone-range').textContent).toBe('L2');
     expect(screen.getByTestId('inline-comment-item').textContent).toContain('listed');
+  });
+
+  it('T-MIA-WEB5/6 评审行内点击已有批注仅同步选中态：不弹草稿确认、不改目标范围、不丢草稿', async () => {
+    const comments = [
+      codeComment('c1', 10, 12, 'thread A'),
+      codeComment('c2', 14, 15, 'thread B'),
+    ];
+    function Harness() {
+      const [active, setActive] = useState<string | null>(null);
+      const [drafts, setDrafts] = useState(0);
+      return (
+        <div>
+          <button type="button" data-testid="draft-count" onClick={() => setDrafts((v) => v + 1)}>
+            {drafts}
+          </button>
+          <CodePreview
+            filePath="src/a.ts"
+            content={Array.from({ length: 20 }, (_, i) => `line ${i + 1}`).join('\n')}
+            mode="review"
+            comments={comments}
+            editable
+            activeCommentId={active}
+            onActivateComment={setActive}
+          />
+        </div>
+      );
+    }
+    render(<Harness />);
+    const editor = await waitForEditor();
+    state.selection = { startLineNumber: 10, startColumn: 1, endLineNumber: 15, endColumn: 1 };
+    fireEvent.click(screen.getByTestId('code-add-annotation'));
+    await screen.findByTestId('inline-annotation-zone');
+    expect(screen.getByTestId('inline-zone-range').textContent).toBe('L10-L15');
+    fireEvent.change(screen.getByTestId('inline-annotation-input'), { target: { value: 'keep draft' } });
+
+    // 点击行内 L10-L12 批注：应仅同步 activeCommentId，不触发外部定位/确认弹窗
+    const activateButtons = screen.getAllByTestId('inline-comment-activate');
+    fireEvent.click(activateButtons[0]);
+    await waitFor(() => {
+      const item = screen.getAllByTestId('inline-comment-item')[0];
+      expect(item.className).toContain('border-warning');
+    });
+    expect(screen.queryByTestId('mock-confirm-dialog')).toBeNull();
+    expect(screen.getByTestId('inline-zone-range').textContent).toBe('L10-L15');
+    expect((screen.getByTestId('inline-annotation-input') as HTMLTextAreaElement).value).toBe('keep draft');
+    expect(screen.getAllByTestId('inline-comment-item')).toHaveLength(2);
+    expect(editor.revealLineInCenter).not.toHaveBeenCalledWith(10);
+  });
+
+  it('T-MIA-WEB19 activeCommentId 在编辑器 ready 前不误报 not-found；就绪后合法批注仅 located 且无提示条', async () => {
+    let releaseLoad: () => void = () => {};
+    state.loadGate = new Promise<void>((resolve) => {
+      releaseLoad = resolve;
+    });
+    const onLocateResult = vi.fn();
+    render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'1\n2\n3\n4\n5'}
+        mode="review"
+        comments={[codeComment('c1', 3, 4)]}
+        editable
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(state.createdEditors).toHaveLength(0);
+    expect(onLocateResult).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('code-locate-notice')).toBeNull();
+
+    await act(async () => {
+      releaseLoad();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'located'));
+    expect(onLocateResult).not.toHaveBeenCalledWith('c1', 'not-found');
+    expect(screen.queryByTestId('code-locate-notice')).toBeNull();
+    await screen.findByTestId('inline-annotation-zone');
   });
 
   it('只读预览 readOnly 下批注入口仍可用（B2），且 truncated 提示条保留', async () => {

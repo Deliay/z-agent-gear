@@ -41,6 +41,8 @@ export interface EditorLayoutInfoLike {
   contentLeft?: number;
   contentWidth?: number;
   verticalScrollbarWidth?: number;
+  /** 部分版本/桩提供 lineHeight；真实 Monaco 从 getOption(EditorOption.lineHeight) 读取 */
+  lineHeight?: number;
 }
 
 export interface TextModelLike {
@@ -118,7 +120,7 @@ export interface MonacoEditorLike {
   focus?: () => void;
   saveViewState?: () => unknown;
   restoreViewState?: (state: unknown) => void;
-  getOption?: (id: unknown) => unknown;
+  getOption?: (id: number) => unknown;
   getDomNode?: () => HTMLElement | null;
   dispose?: () => void;
 }

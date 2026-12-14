@@ -249,9 +249,7 @@ export function useAnnotationSelection({
         scheduleAutoScroll();
       };
 
-      const handleMouseUp = (mouseEvent: MouseEvent): void => {
-        const resolved = moved ? resolveLineAt(mouseEvent.clientX, mouseEvent.clientY) : null;
-        const finalLine = resolved ?? dragLineRef.current ?? clamped;
+      const finishSelection = (finalLine: number): void => {
         stopDrag();
         if (
           previousOpenStateRef.current &&
@@ -271,6 +269,22 @@ export function useAnnotationSelection({
         dispatch({ type: 'drag-end', line: finalLine, lineCount: currentLineCount });
         previousOpenStateRef.current = null;
         onOpenRef.current?.(clampLineRange(normalizeLineRange(anchor, finalLine), currentLineCount), 'gutter');
+      };
+
+      const handleMouseUp = (mouseEvent: MouseEvent): void => {
+        const resolved = moved ? resolveLineAt(mouseEvent.clientX, mouseEvent.clientY) : null;
+        const finalLine = resolved ?? dragLineRef.current ?? clamped;
+        finishSelection(finalLine);
+      };
+
+      const handleWindowLeave = (): void => {
+        if (!dragCleanupRef.current) return;
+        const finalLine = dragLineRef.current ?? clamped;
+        finishSelection(finalLine);
+      };
+
+      const handleMouseOut = (mouseEvent: MouseEvent): void => {
+        if (mouseEvent.relatedTarget === null) handleWindowLeave();
       };
 
       const handleBlur = (): void => {
@@ -297,13 +311,17 @@ export function useAnnotationSelection({
 
       window.addEventListener('mousemove', handleMouseMove, true);
       window.addEventListener('mouseup', handleMouseUp, true);
+      window.addEventListener('mouseout', handleMouseOut, true);
       window.addEventListener('blur', handleBlur);
       window.addEventListener('keydown', handleKeyDown, true);
+      document.documentElement.addEventListener('mouseleave', handleWindowLeave);
       dragCleanupRef.current = () => {
         window.removeEventListener('mousemove', handleMouseMove, true);
         window.removeEventListener('mouseup', handleMouseUp, true);
+        window.removeEventListener('mouseout', handleMouseOut, true);
         window.removeEventListener('blur', handleBlur);
         window.removeEventListener('keydown', handleKeyDown, true);
+        document.documentElement.removeEventListener('mouseleave', handleWindowLeave);
       };
     };
 

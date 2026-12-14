@@ -87,30 +87,63 @@ describe('CodePreview · 真实 Monaco 浏览器回归（T-MIA-WEB-B1~B4）', ()
     await setViewport('DESKTOP');
   });
 
-  it('T-MIA-WEB-B1 行内面板位于目标行下方、容器尺寸不变、随滚动贴合', async () => {
-    const host = await mountPreview(codeContent(70), 760, 420);
+  it('T-MIA-WEB-B1 面板位于目标行下方且不遮挡下一行；容器尺寸不变；高度随长文本增长；随滚动贴合；横向滚动不漂移', async () => {
+    const longLine = `export const longLine = "${'x'.repeat(220)}";`;
+    const content = [longLine, ...Array.from({ length: 69 }, (_, index) => `export const line${index + 2} = ${index + 2};`)].join('\n');
+    const host = await mountPreview(content, 760, 420);
     await page.getByTestId('code-annotate-toggle').click();
     const hostRectBefore = host.getBoundingClientRect();
-    clickLineGutter(host, 12);
+    clickLineGutter(host, 6);
     await expect.element(page.getByTestId('inline-annotation-zone')).toBeVisible();
 
     const hostRectAfter = host.getBoundingClientRect();
-    expect(Math.abs(hostRectAfter.height - hostRectBefore.height)).toBeLessThanOrEqual(2);
+    expect(Math.abs(hostRectAfter.height - hostRectBefore.height)).toBeLessThanOrEqual(1);
 
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    const lineRectBefore = lineNumberElement(host, 12).getBoundingClientRect();
-    const panelBefore = page.getByTestId('inline-annotation-zone').element().getBoundingClientRect();
-    expect(panelBefore.top).toBeGreaterThanOrEqual(lineRectBefore.bottom - 2);
+    // 面板 border-box 高度与 ViewZone 占位一致：面板底边不得遮挡下一行 L7
+    const assertPanelAboveNextLine = async (): Promise<void> => {
+      await vi.waitFor(() => {
+        const panel = page.getByTestId('inline-annotation-zone').element().getBoundingClientRect();
+        const lineRect = lineNumberElement(host, 6).getBoundingClientRect();
+        const nextLineRect = lineNumberElement(host, 7).getBoundingClientRect();
+        expect(panel.top).toBeGreaterThanOrEqual(lineRect.bottom - 1);
+        expect(panel.bottom).toBeLessThanOrEqual(nextLineRect.top + 1);
+      });
+    };
+    await assertPanelAboveNextLine();
 
+    // 多行输入使面板高度增长后仍不遮挡下一行
+    await page.getByTestId('inline-annotation-input').fill('第一行\n第二行\n第三行\n第四行');
+    await assertPanelAboveNextLine();
+
+    // 横向滚动：代码横向移动但面板 left 不变（以横向滚动条滑块位置变化确认确实发生了横向滚动）
     const editorEl = host.querySelector('.monaco-editor') as HTMLElement;
+    const horizontalSlider = host.querySelector('.scrollbar.horizontal .slider') as HTMLElement | null;
+    const horizontalBefore = horizontalSlider
+      ? `${horizontalSlider.style.left}|${horizontalSlider.getAttribute('aria-valuenow')}`
+      : '';
+    const panelLeftBefore = page.getByTestId('inline-annotation-zone').element().getBoundingClientRect().left;
+    await userEvent.wheel(editorEl, { delta: { x: 120 } });
+    await vi.waitFor(() => {
+      const slider = host.querySelector('.scrollbar.horizontal .slider') as HTMLElement | null;
+      const horizontalAfter = slider
+        ? `${slider.style.left}|${slider.getAttribute('aria-valuenow')}`
+        : '';
+      expect(horizontalAfter).not.toBe(horizontalBefore);
+    });
+    const panelLeftAfter = page.getByTestId('inline-annotation-zone').element().getBoundingClientRect().left;
+    expect(Math.abs(panelLeftAfter - panelLeftBefore)).toBeLessThanOrEqual(1);
+
+    // 纵向滚动：面板与目标行同步移动（精确 1px 容差）
+    const lineRectBefore = lineNumberElement(host, 6).getBoundingClientRect();
+    const panelBefore = page.getByTestId('inline-annotation-zone').element().getBoundingClientRect();
     await userEvent.wheel(editorEl, { delta: { y: 40 } });
     await vi.waitFor(() => {
-      const lineRectAfter = lineNumberElement(host, 12).getBoundingClientRect();
+      const lineRectAfter = lineNumberElement(host, 6).getBoundingClientRect();
       expect(lineRectAfter.top).toBeLessThan(lineRectBefore.top - 10);
     });
-    const lineDelta = lineNumberElement(host, 12).getBoundingClientRect().top - lineRectBefore.top;
+    const lineDelta = lineNumberElement(host, 6).getBoundingClientRect().top - lineRectBefore.top;
     const panelDelta = page.getByTestId('inline-annotation-zone').element().getBoundingClientRect().top - panelBefore.top;
-    expect(Math.abs(panelDelta - lineDelta)).toBeLessThanOrEqual(3);
+    expect(Math.abs(panelDelta - lineDelta)).toBeLessThanOrEqual(1);
   });
 
   it('T-MIA-WEB-B2 正文点击/划选不触发批注，Gutter 点击展开行内面板', async () => {
@@ -127,7 +160,34 @@ describe('CodePreview · 真实 Monaco 浏览器回归（T-MIA-WEB-B1~B4）', ()
     expect(document.activeElement).toBe(page.getByTestId('inline-annotation-input').element());
   });
 
-  it('T-MIA-WEB-B3 主题即时切换；面板输入 / 快捷键不被 Monaco 劫持；主题切换保留草稿', async () => {
+  it('T-MIA-WEB-B2 拖拽指针移出浏览器窗口结束 Selecting 并保留已选范围', async () => {
+    const host = await mountPreview(codeContent(20), 760, 380);
+    await page.getByTestId('code-annotate-toggle').click();
+    const startLine = lineNumberElement(host, 3).getBoundingClientRect();
+    lineNumberElement(host, 3).dispatchEvent(new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      clientX: startLine.left + 4,
+      clientY: startLine.top + startLine.height / 2,
+    }));
+    const endLine = lineNumberElement(host, 5);
+    const endRect = endLine.getBoundingClientRect();
+    window.dispatchEvent(new MouseEvent('mousemove', {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: endRect.left + 4,
+      clientY: endRect.top + endRect.height / 2,
+    }));
+    document.documentElement.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+    await expect.element(page.getByTestId('inline-annotation-zone')).toBeVisible();
+    await expect.element(page.getByTestId('inline-zone-range')).toHaveTextContent('L3-L5');
+  });
+
+  it('T-MIA-WEB-B3 主题即时切换；面板输入/快捷键不被劫持；点击面板不移动代码光标；编辑器聚焦时 Esc 收起', async () => {
     const host = await mountPreview(codeContent(20), 760, 380);
     const background = host.querySelector('.monaco-editor-background') as HTMLElement;
     const lightBg = getComputedStyle(background).backgroundColor;
@@ -159,8 +219,21 @@ describe('CodePreview · 真实 Monaco 浏览器回归（T-MIA-WEB-B1~B4）', ()
     await expect.element(page.getByTestId('inline-comment-item')).toHaveTextContent('行内输入不被劫持');
     expect(page.getByTestId('inline-annotation-zone').element()).toBeTruthy();
 
-    fireEscape(input);
+    // 点击正文聚焦编辑器并放置光标；再点击面板，代码光标位置不得移动
+    const viewLine = host.querySelector('.view-lines .view-line') as HTMLElement;
+    await page.elementLocator(viewLine).click();
+    await vi.waitFor(() => expect(host.querySelector('.cursors-layer .cursor')).toBeTruthy());
+    const cursorBefore = (host.querySelector('.cursors-layer .cursor') as HTMLElement).getBoundingClientRect();
+    await page.getByTestId('inline-zone-range').click();
+    const cursorAfter = (host.querySelector('.cursors-layer .cursor') as HTMLElement).getBoundingClientRect();
+    expect(Math.abs(cursorAfter.left - cursorBefore.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(cursorAfter.top - cursorBefore.top)).toBeLessThanOrEqual(1);
+
+    // 编辑器聚焦时按 Esc 收起面板并回焦编辑器
+    await page.elementLocator(viewLine).click();
+    await userEvent.keyboard('{Escape}');
     await vi.waitFor(() => expect(screenQuery('inline-annotation-zone')).toBeNull());
+    expect(host.contains(document.activeElement)).toBe(true);
   });
 
   it('T-MIA-WEB-B4 375px 窄容器 + 超长无空格批注正文不横向溢出', async () => {
@@ -182,12 +255,4 @@ describe('CodePreview · 真实 Monaco 浏览器回归（T-MIA-WEB-B1~B4）', ()
 
 function screenQuery(testId: string): Element | null {
   return document.querySelector(`[data-testid="${testId}"]`);
-}
-
-function fireEscape(target: HTMLElement): void {
-  target.dispatchEvent(new KeyboardEvent('keydown', {
-    key: 'Escape',
-    bubbles: true,
-    cancelable: true,
-  }));
 }

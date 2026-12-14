@@ -115,6 +115,9 @@ export function CodePreview({
   const lastOpenRangeRef = useRef<LineRange | null>(null);
   const onActivateCommentRef = useRef(onActivateComment);
   const onLocateResultRef = useRef(onLocateResult);
+  const escapeOpenRef = useRef<() => void>(() => {});
+  const internalActivationRef = useRef<string | null>(null);
+  const lastLocateRequestRef = useRef<{ id: string; handle: unknown } | null>(null);
 
   const discardDraft = useCallback(() => {
     setDraft('');
@@ -172,6 +175,9 @@ export function CodePreview({
       setPreviewActiveId(null);
       onActivateCommentRef.current?.(null);
     },
+    // 焦点不在行内面板内（例如点击正文聚焦编辑器）时，Esc 也应收起面板；
+    // 编辑态语义由 escapeOpenRef 统一处理：第一次退出编辑，第二次收起。
+    onEscapeOpen: () => escapeOpenRef.current(),
   });
 
   useAnnotationDecorations({
@@ -192,6 +198,7 @@ export function CodePreview({
   const panelOpen = selection.state.phase !== 'idle' && panelRange !== null;
   const layer = useAnnotationLayer({
     editor,
+    monaco: handle?.monaco ?? null,
     sessionId,
     filePath,
     active: panelOpen,
@@ -342,11 +349,31 @@ export function CodePreview({
     locateCommentRef.current = locateComment;
   });
 
-  // 受控 activeCommentId → 精确定位并展开行内面板
+  // 受控 activeCommentId → 精确定位并展开行内面板。
+  // - 必须等待编辑器 handle ready 且批注已出现在 comments 中，避免未就绪先回执 not-found；
+  // - 行内点击批注触发的内部激活只同步列表选中态/高亮，不重新定位或弹草稿确认；
+  // - comments 更新（编辑/新增）不重复定位已处理过的同一 activeCommentId。
   useEffect(() => {
-    if (!controlled || !activeCommentId) return;
+    if (!controlled) return;
+    if (!activeCommentId) {
+      internalActivationRef.current = null;
+      lastLocateRequestRef.current = null;
+      return;
+    }
+    if (!handle) return;
+    const commentExists = effectiveComments.some((item) => item.id === activeCommentId);
+    if (!commentExists) return;
+    if (internalActivationRef.current === activeCommentId) {
+      internalActivationRef.current = null;
+      lastLocateRequestRef.current = { id: activeCommentId, handle };
+      return;
+    }
+    if (lastLocateRequestRef.current?.id === activeCommentId && lastLocateRequestRef.current.handle === handle) {
+      return;
+    }
+    lastLocateRequestRef.current = { id: activeCommentId, handle };
     locateCommentRef.current(activeCommentId);
-  }, [controlled, activeCommentId, handle]);
+  }, [controlled, activeCommentId, handle, effectiveComments]);
 
   const handleToolbarAdd = (): void => {
     if (!panelEditable) return;
@@ -435,6 +462,17 @@ export function CodePreview({
     handle?.focus();
   };
 
+  // 编辑器聚焦时的 Esc：编辑态先退出编辑（保持面板），否则直接取消并收起
+  useEffect(() => {
+    escapeOpenRef.current = () => {
+      if (editingCommentId) {
+        handleCancelEdit();
+        return;
+      }
+      handleCancelPanel();
+    };
+  });
+
   const handleToggleAnnotate = (): void => {
     if (annotate) {
       if (selection.state.phase === 'open' && hasUnsavedDraft()) {
@@ -494,6 +532,16 @@ export function CodePreview({
     setPreviewActiveId(null);
   };
 
+  const handleZoneActivateComment = useCallback((commentId: string) => {
+    if (controlled) {
+      // 标记为内部激活：ReviewPanel 回写 activeCommentId 后仅同步高亮，不触发重新定位
+      internalActivationRef.current = commentId;
+      onActivateComment?.(commentId);
+    } else {
+      setPreviewActiveId(commentId);
+    }
+  }, [controlled, onActivateComment]);
+
   const renderZone = () => {
     if (!panelRange) return null;
     return (
@@ -512,10 +560,7 @@ export function CodePreview({
         onRemoveComment={handleRemoveComment}
         onCommit={handleConfirmNew}
         onCancel={handleCancelPanel}
-        onActivateComment={(commentId) => {
-          if (controlled) onActivateComment?.(commentId);
-          else setPreviewActiveId(commentId);
-        }}
+        onActivateComment={handleZoneActivateComment}
         activeCommentId={effectiveActiveId}
         onHeightChange={setZoneHeight}
         focusSignal={focusSignal}

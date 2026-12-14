@@ -18,6 +18,8 @@ export interface DecorationOptions {
   className?: string;
   linesDecorationsClassName?: string;
   glyphMarginClassName?: string;
+  /** 仅包含条数的安全提示（不写入批注正文） */
+  glyphMarginHoverMessage?: { value: string };
 }
 
 export interface DecorationSpec {
@@ -148,12 +150,13 @@ export function buildCommentGlyphDecorations(
   const glyphs = aggregateGlyphs(comments, activeCommentId, lineCount);
   return [...glyphs.entries()]
     .sort(([a], [b]) => a - b)
-    .map(([line, { active }]) => ({
+    .map(([line, { active, count }]) => ({
       range: wholeLineRange(line, line),
       options: {
         glyphMarginClassName: active
           ? 'zag-annotation-glyph zag-annotation-glyph-active'
           : 'zag-annotation-glyph',
+        glyphMarginHoverMessage: { value: `${count} 条批注` },
       },
     }));
 }

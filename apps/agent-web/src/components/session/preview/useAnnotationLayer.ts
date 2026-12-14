@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { MonacoEditorLike, OverlayWidgetLike, ViewZoneLike } from '../../../lib/preview/monaco-types';
 import type { LineRange } from '../../../lib/preview/types';
+import type { MonacoModule } from '../../../lib/preview/monaco-loader';
 import { logger } from '../../../lib/logger';
 
 export interface UseAnnotationLayerOptions {
   editor: MonacoEditorLike | null;
+  /** 用于读取 monaco.editor.EditorOption.lineHeight 等真实配置 */
+  monaco?: MonacoModule | null;
   sessionId?: string;
   filePath: string;
   /** 行内面板是否展开 */
@@ -35,6 +38,7 @@ function clampLine(line: number, lineCount: number): number {
 
 export function useAnnotationLayer({
   editor,
+  monaco,
   sessionId,
   filePath,
   active,
@@ -58,12 +62,14 @@ export function useAnnotationLayer({
   const lineCountRef = useRef(lineCount);
   const panelHeightRef = useRef(panelHeight);
   const editorRef = useRef(editor);
+  const monacoRef = useRef(monaco);
   const rangeRef = useRef<LineRange | null>(range);
 
   useEffect(() => {
     lineCountRef.current = lineCount;
     panelHeightRef.current = panelHeight;
     editorRef.current = editor;
+    monacoRef.current = monaco;
     rangeRef.current = range;
   });
 
@@ -82,13 +88,24 @@ export function useAnnotationLayer({
     if (top === null) {
       const afterLine = afterLineRef.current;
       const lineTop = ed.getTopForLineNumber?.(afterLine) ?? 0;
-      let lineHeight = 20;
-      try {
-        const byName = ed.getOption?.('lineHeight' as unknown);
-        if (typeof byName === 'number' && byName > 0) lineHeight = byName;
-      } catch {
-        lineHeight = 20;
+      let lineHeight = 0;
+      if (typeof layout.lineHeight === 'number' && layout.lineHeight > 0) {
+        lineHeight = layout.lineHeight;
       }
+      if (lineHeight <= 0) {
+        const editorNamespace = monacoRef.current?.editor as unknown as
+          | { EditorOption?: { lineHeight?: number } }
+          | undefined;
+        // monaco.d.ts: EditorOption.lineHeight = 75（未知/降级环境仅作 id 兜底）
+        const lineHeightOptionId = editorNamespace?.EditorOption?.lineHeight ?? 75;
+        try {
+          const optionValue = ed.getOption?.(lineHeightOptionId);
+          if (typeof optionValue === 'number' && optionValue > 0) lineHeight = optionValue;
+        } catch {
+          // 降级环境忽略
+        }
+      }
+      if (lineHeight <= 0) lineHeight = 20;
       const scrollTop = ed.getScrollTop?.() ?? 0;
       top = lineTop + lineHeight - scrollTop;
     }

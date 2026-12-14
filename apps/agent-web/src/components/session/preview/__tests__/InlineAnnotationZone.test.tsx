@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReviewComment } from '../../../../lib/preview/types';
 import { InlineAnnotationZone, type InlineAnnotationZoneProps } from '../InlineAnnotationZone';
 import { MAX_ANNOTATION_BODY_LENGTH } from '../../../../lib/preview/annotation-limits';
@@ -161,6 +161,42 @@ describe('InlineAnnotationZone (T-MIA-WEB5/6/7/13)', () => {
     );
     expect(screen.getByTestId('inline-edit-limit-error')).toBeTruthy();
     expect((screen.getByTestId('inline-edit-save') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('高度上报使用 border-box 高度（含 padding/border），不使用缺少内边距的 contentRect', () => {
+    const callbacks: Array<(entries: ResizeObserverEntry[]) => void> = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+        callbacks.push(callback);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    Object.defineProperty(globalThis, 'ResizeObserver', {
+      configurable: true,
+      writable: true,
+      value: MockResizeObserver,
+    });
+    try {
+      const onHeightChange = vi.fn();
+      render(<InlineAnnotationZone {...baseProps({ onHeightChange })} />);
+      expect(callbacks.length).toBeGreaterThan(0);
+      act(() => {
+        callbacks[0]([{
+          contentRect: { height: 122 },
+          borderBoxSize: [{ blockSize: 140 }],
+        } as unknown as ResizeObserverEntry]);
+      });
+      expect(onHeightChange).toHaveBeenLastCalledWith(140);
+    } finally {
+      Object.defineProperty(globalThis, 'ResizeObserver', {
+        configurable: true,
+        writable: true,
+        value: OriginalResizeObserver,
+      });
+    }
   });
 
   it('根节点阻断 mousedown / pointerdown / keydown / keyup 冒泡但不 preventDefault', () => {

@@ -65,6 +65,8 @@ describe('annotation-decorations (T-MIA6)', () => {
     expect(decorations[0].options.glyphMarginClassName).toContain('zag-annotation-glyph');
     expect(decorations[0].options.glyphMarginClassName).toContain('zag-annotation-glyph-active');
     expect(decorations[1].options.glyphMarginClassName).toBe('zag-annotation-glyph');
+    expect(decorations[0].options.glyphMarginHoverMessage).toEqual({ value: '2 条批注' });
+    expect(decorations[1].options.glyphMarginHoverMessage).toEqual({ value: '1 条批注' });
     expect(decorations[0].options).not.toHaveProperty('hoverMessage');
   });
 

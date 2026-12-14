@@ -117,8 +117,13 @@ export function useAnnotationDecorations({
       return;
     }
     const onMove = (event: EditorMouseEventLike): void => {
+      const targetType = event?.target?.type;
+      // 仅行号槽 / Glyph Margin / 行装饰区悬停显示「+」；正文（CONTENT_TEXT=6）不显示
+      const isGutter = targetType === 2 || targetType === 3 || targetType === 4;
       const line = event?.target?.position?.lineNumber;
-      const next = typeof line === 'number' && Number.isFinite(line) && line >= 1 ? Math.floor(line) : null;
+      const next = isGutter && typeof line === 'number' && Number.isFinite(line) && line >= 1
+        ? Math.floor(line)
+        : null;
       if (next === hoverLineRef.current) return;
       hoverLineRef.current = next;
       setHoverLine(next);
