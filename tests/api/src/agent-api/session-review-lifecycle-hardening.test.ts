@@ -11,6 +11,7 @@ import {
   deleteControllerWorkspaceDoc,
   deleteReviewsByMarker,
   gqlJson,
+  listReviewIds,
   openUserStream,
   parseToolResult,
   readReview,
@@ -69,6 +70,8 @@ async function newPending(
 }> {
   const value = marker(label);
   const sessionId = options.sessionId ?? sessionA;
+  // SessionReview 契约不暴露 summary，用「发起前已有 id」差集定位本次新建评审。
+  const knownIds = await listReviewIds(tokenA, sessionId);
   const handle = startPreviewTool(
     controller.socket,
     sessionId,
@@ -77,7 +80,7 @@ async function newPending(
     { jsonRpcId: options.jsonRpcId },
   );
   handle.response.catch(() => undefined);
-  const review = await waitPendingReview(tokenA, sessionId, value);
+  const review = await waitPendingReview(tokenA, sessionId, value, knownIds);
   return { marker: value, review, handle };
 }
 
@@ -524,6 +527,12 @@ describe('API-RLH26~28 停止生成联动', () => {
       const result = await cancelGeneration(tokenA, sessionA);
       expect(result.errors).toBeUndefined();
       expect(result.data.cancelGeneration).toBe(true);
+      // Redis → controller-api → controller socket 异步中转，等待命令到达后再判定。
+      await waitFor(
+        () => controller.cancelledCommands.length > before,
+        5_000,
+        'acp:cancel delivered',
+      );
       expect(controller.cancelledCommands.length).toBeGreaterThanOrEqual(before + 1);
 
       for (const review of [first.review, second.review]) {
@@ -863,6 +872,8 @@ describe('API-RLH39~42 鉴权与隔离', () => {
     const result = await cancelGeneration(tokenB, sessionA);
     expect(result.errors).toBeUndefined();
     expect(result.data.cancelGeneration).toBe(false);
+    // 留出一个中转窗口：若越权请求仍下发了命令，应在此窗口内到达 controller socket。
+    await sleep(800);
     expect(controller.cancelledCommands.length).toBe(before);
     expect(await readReviewDoc(review.id)).toMatchObject({ status: 'PENDING' });
     expect(userBId).toBeTruthy();

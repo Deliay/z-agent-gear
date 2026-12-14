@@ -87,7 +87,7 @@ export const CREATE_SESSION = `
 export const REVIEWS_LIST = `
   query SessionReviews($status: SessionReviewStatus, $sessionId: ID) {
     sessionReviews(status: $status, sessionId: $sessionId) {
-      id sessionId files summary status fileReviews comment cancelReason createdAt resolvedAt
+      id sessionId files status fileReviews comment cancelReason createdAt resolvedAt
     }
   }
 `;
@@ -150,6 +150,11 @@ export async function createFakeController(
     auth: { token: `test-controller-key-${Date.now()}-${tag}` },
   });
   const cancelledCommands: Array<Record<string, unknown>> = [];
+  // controller-api 对 `acp:cancel` 走 acp-session-manager 专用事件（不是 `session:command` 透传）；
+  // 同时保留 session:command 形态，兼容未来直发。
+  socket.on('acp:cancel', (payload: Record<string, unknown>) => {
+    cancelledCommands.push({ type: 'acp:cancel', ...payload });
+  });
   socket.on('session:command', (command: Record<string, unknown>) => {
     if (command?.type === 'acp:cancel') cancelledCommands.push(command);
   });
@@ -321,17 +326,29 @@ export function parseToolResult(body: Record<string, any>): Record<string, any> 
   return JSON.parse(text);
 }
 
+/**
+ * `SessionReview` 契约不暴露创建时的 `summary`（仅 MCP 入参、落库字段），
+ * 因此按「发起前已有 id 集合」差集定位本次新建的 PENDING 评审。
+ */
+export async function listReviewIds(token: string, sessionId: string): Promise<Set<string>> {
+  const json = await gqlJson(REVIEWS_LIST, { status: 'PENDING', sessionId }, token);
+  if (json.errors) throw new Error(`sessionReviews failed: ${JSON.stringify(json.errors)}`);
+  const list = json.data.sessionReviews as Array<{ id: string }>;
+  return new Set(list.map((review) => review.id));
+}
+
 export async function waitPendingReview(
   token: string,
   sessionId: string,
   marker: string,
+  excludeIds: Set<string> = new Set(),
   timeoutMs = 20_000,
 ): Promise<Record<string, any>> {
   return waitFor(async () => {
     const json = await gqlJson(REVIEWS_LIST, { status: 'PENDING', sessionId }, token);
     if (json.errors) throw new Error(`sessionReviews failed: ${JSON.stringify(json.errors)}`);
     const list = json.data.sessionReviews as Array<Record<string, any>>;
-    return list.find((review) => review.summary === marker) ?? null;
+    return list.find((review) => !excludeIds.has(review.id)) ?? null;
   }, timeoutMs, `pending review ${marker}`);
 }
 
