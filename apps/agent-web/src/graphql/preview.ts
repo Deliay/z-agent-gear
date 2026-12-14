@@ -32,6 +32,8 @@ export interface SessionReviewData {
   /** 所属会话标题（查询派生，会话已删除时为 null） */
   sessionTitle?: string | null;
   files: string[];
+  /** 评审背景说明（Agent 经 MCP review 传入；纯文本，仅展示；未提供/纯空白为 null） */
+  summary?: string | null;
   status: SessionReviewStatus;
   fileReviews: Record<string, SessionReviewCommentData[]> | null;
   comment: string | null;
@@ -64,6 +66,7 @@ export const GET_SESSION_REVIEW = gql`
       id
       sessionId
       files
+      summary
       status
       fileReviews
       comment
@@ -78,6 +81,9 @@ export const GET_SESSION_REVIEWS = gql`
   query GetSessionReviews($sessionId: ID) {
     sessionReviews(sessionId: $sessionId) {
       id
+      sessionId
+      files
+      summary
       status
     }
   }
@@ -108,6 +114,45 @@ export interface SidebarSessionReviewsData {
   /** 已审查终态（APPROVED/REJECTED/COMMENTED/CANCELLED） */
   history: SidebarSessionReviewItem[];
 }
+
+/** 会话「评审记录」弹层条目（含结论与时间字段） */
+export interface SessionReviewRecordItem extends SidebarSessionReviewItem {
+  resolvedAt?: string | null;
+}
+
+export interface SessionReviewRecordsData {
+  pending: SessionReviewRecordItem[];
+  history: SessionReviewRecordItem[];
+}
+
+/**
+ * 会话内「评审记录」弹层查询（#757 D7）：会话维度别名双查询，一次取回待审与历史。
+ * 待审 `statuses: [PENDING]`（上限 50）；历史用四终态 `statuses`（上限 50）；
+ * `skip: !open` 懒加载，零契约变更（复用既有 SessionReview 字段与过滤参数）。
+ */
+export const GET_SESSION_REVIEW_RECORDS = gql`
+  query GetSessionReviewRecords($sessionId: ID!) {
+    pending: sessionReviews(statuses: [PENDING], sessionId: $sessionId) {
+      id
+      sessionId
+      sessionTitle
+      files
+      status
+      createdAt
+    }
+    history: sessionReviews(statuses: [APPROVED, REJECTED, COMMENTED, CANCELLED], sessionId: $sessionId) {
+      id
+      sessionId
+      sessionTitle
+      files
+      status
+      createdAt
+      resolvedAt
+      cancelReason
+    }
+  }
+`;
+
 
 /**
  * 侧边栏 Review 收纳行展开按需查询（contract D6）：
@@ -142,6 +187,24 @@ export const SUBMIT_SESSION_REVIEW = gql`
       id
       sessionId
       files
+      summary
+      status
+      fileReviews
+      comment
+      cancelReason
+      createdAt
+      resolvedAt
+    }
+  }
+`;
+
+export const CANCEL_SESSION_REVIEW = gql`
+  mutation CancelSessionReview($id: ID!) {
+    cancelSessionReview(id: $id) {
+      id
+      sessionId
+      files
+      summary
       status
       fileReviews
       comment

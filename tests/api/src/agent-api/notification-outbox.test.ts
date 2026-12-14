@@ -198,7 +198,8 @@ describe.skipIf(!HAS_ENV)('通知入站与可靠性（API-NT1~9）', () => {
       });
       const envelope = await watcher.waitFor(
         (event) => event.sessionId === sessionId && event.status === 'idling' && event.promptCompleted === true,
-        20_000,
+        // 串行全量套件下 Redis 回环与真实 controller-api 迁移排队可能超过 20s，与 PERMISSION_TIMEOUT_MS 对齐
+        PERMISSION_TIMEOUT_MS,
       );
       expect(typeof envelope.statusSeq).toBe('number');
       expect(envelope.statusSeq).toBeGreaterThan(seqBefore);

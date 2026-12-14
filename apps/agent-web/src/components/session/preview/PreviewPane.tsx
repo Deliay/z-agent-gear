@@ -7,7 +7,7 @@ import { CodePreview } from './CodePreview';
 import { HtmlPreview } from './HtmlPreview';
 import { MarkdownPreview } from './MarkdownPreview';
 import { useSessionFileContent } from './useSessionFileContent';
-import { type SessionReviewData } from '../../../graphql/preview';
+import { type SessionReviewData, type SessionReviewStatus } from '../../../graphql/preview';
 import { type SessionPtyTokenData } from '../../../graphql/types';
 import type { AnnotationBatch } from '../../../lib/preview/types';
 import type { SessionGitStatusQuery } from '../../../graphql/generated/operations';
@@ -25,8 +25,15 @@ export interface PreviewPaneProps {
   onAnnotation: (batch: AnnotationBatch) => void;
   /** Review 状态数据源（session_review_updated SSE + 轮询兜底由上层提供） */
   reviewStatuses?: Record<string, SessionReviewData['status']>;
+  /** 单条评审状态回写（透传到 ReviewPanel，纠正列表窗口外的旧标签状态） */
+  onReviewStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  /** 评审不存在/不可见时「返回会话」（收起预览分屏） */
+  onBackToSession?: () => void;
   /** Review 面板（注入以避免环依赖；缺省动态加载） */
-  renderReview?: (reviewId: string) => React.ReactNode;
+  renderReview?: (
+    reviewId: string,
+    onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void,
+  ) => React.ReactNode;
   /** 会话只读：Git 面板保留查看、禁用写操作 */
   readOnly?: boolean;
   /** 会话 Git 状态（父级 SessionView 统一查询，角标与面板同源） */
@@ -78,6 +85,8 @@ export function PreviewPane({
   sessionId,
   onAnnotation,
   reviewStatuses = {},
+  onReviewStatusChange,
+  onBackToSession,
   renderReview,
   readOnly,
   gitStatus,
@@ -100,9 +109,9 @@ export function PreviewPane({
         <div className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground">
           <Monitor className="size-5" strokeWidth={1.75} aria-hidden />
         </div>
-        <p className="text-sm font-medium text-foreground">桌面端专属功能</p>
+        <p className="text-sm font-medium text-foreground">分屏预览请在桌面端使用</p>
         <p className="max-w-xs text-xs text-muted-foreground">
-          分屏代码预览、DOM 元素拾取与逐行代码评审仅在桌面端提供，请前往桌面端进行完整操作。
+          分屏代码预览、页面元素拾取与逐行批注仅桌面端提供；评审阅读与总体结论请在移动评审视图完成。
         </p>
       </div>
     );
@@ -137,7 +146,19 @@ export function PreviewPane({
         )}
         {active && active.kind === 'review' && (
           <div className="h-full min-h-0" data-testid="preview-review-tab">
-            {renderReview ? renderReview(active.reviewId) : <ReviewPanelLazy reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />}
+            {renderReview ? (
+              <div key={active.reviewId} className="h-full min-h-0">
+                {renderReview(active.reviewId, onReviewStatusChange)}
+              </div>
+            ) : (
+              <ReviewPanelLazy
+                key={active.reviewId}
+                reviewId={active.reviewId}
+                sessionId={sessionId}
+                onStatusChange={onReviewStatusChange}
+                onBackToSession={onBackToSession}
+              />
+            )}
           </div>
         )}
         {active && active.kind === 'git' && (
@@ -263,11 +284,17 @@ function FileTabContent({
 type ReviewPanelComponent = React.ComponentType<{
   reviewId: string;
   sessionId: string;
-  onAnnotation?: (batch: AnnotationBatch) => void;
+  onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  onBackToSession?: () => void;
 }>;
 
 /** Review 面板动态懒加载（monaco/Mermaid 同型 seam） */
-function ReviewPanelLazy(props: { reviewId: string; sessionId: string; onAnnotation: (batch: AnnotationBatch) => void }) {
+function ReviewPanelLazy(props: {
+  reviewId: string;
+  sessionId: string;
+  onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  onBackToSession?: () => void;
+}) {
   const [Component, setComponent] = useState<ReviewPanelComponent | null>(null);
   useEffect(() => {
     let disposed = false;

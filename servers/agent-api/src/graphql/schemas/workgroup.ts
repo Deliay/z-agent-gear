@@ -6,6 +6,23 @@ export const workgroupTypeDefs = `#graphql
     ARCHIVED
   }
 
+  enum WorktreeMode {
+    NONE
+    GROUP_SHARED
+    PER_MEMBER
+  }
+
+  enum WorkgroupMemberWorktreeMode {
+    INHERIT
+    ISOLATED
+    WORKSPACE
+  }
+
+  enum WorkgroupWorktreeScope {
+    GROUP_SHARED
+    MEMBER_ISOLATED
+  }
+
   enum WorkgroupMemberKind {
     ORCHESTRATOR
     MEMBER
@@ -25,7 +42,17 @@ export const workgroupTypeDefs = `#graphql
     status: WorkgroupStatus!
     controllerId: ID!
     workspaceId: ID!
+    goal: String!
+    agentConfig: WorkgroupAgentConfig
+    projectWorkspace: WorkgroupProjectWorkspace
+    worktreeMode: WorktreeMode!
     initNewWorktree: Boolean!
+    worktreePath: String
+    worktreeBranch: String
+    worktreeCleanupState: WorkgroupWorktreeCleanupState!
+    worktreeCleanupError: String
+    worktreeCleanupAttemptedAt: String
+    worktreeRemovedAt: String
     createdAt: String!
     unreadForHuman: Int!
     members: [WorkgroupMember!]!
@@ -39,10 +66,24 @@ export const workgroupTypeDefs = `#graphql
     subject: String!
     statusSubject: String
     statusDescription: String
+    statusUpdatedAt: String
+    sessionStatus: String
+    lastSessionActivityAt: String
+    idleActionCount: Int!
+    idleActionAt: String
+    idleStalled: Boolean!
     state: WorkgroupMemberState!
     sessionId: ID
     failReason: String
     agentConfig: WorkgroupMemberAgentConfig
+    effectiveModelId: String
+    effectiveModeId: String
+    availableModels: [WorkgroupMemberModelOption!]
+    availableModes: [WorkgroupMemberModeOption!]
+    worktreeMode: WorkgroupMemberWorktreeMode!
+    worktreeScope: WorkgroupWorktreeScope
+    worktreePath: String
+    worktreeBranch: String
     createdAt: String!
     destroyedAt: String
   }
@@ -51,6 +92,36 @@ export const workgroupTypeDefs = `#graphql
     acpServerType: String!
     modeId: String
     modelId: String
+  }
+
+  type WorkgroupAgentConfig {
+    acpServerType: String!
+    modeId: String
+    modelId: String
+  }
+
+  type WorkgroupProjectWorkspace {
+    id: ID!
+    name: String!
+    path: String!
+    controllerName: String
+  }
+
+  type WorkgroupMessagesReadResult {
+    markedCount: Int!
+    unreadForHuman: Int!
+  }
+
+  type WorkgroupMemberModelOption {
+    id: String!
+    name: String!
+    provider: String
+  }
+
+  type WorkgroupMemberModeOption {
+    id: String!
+    name: String!
+    description: String
   }
 
   enum WorkgroupWorktreeCleanupState {
@@ -71,10 +142,30 @@ export const workgroupTypeDefs = `#graphql
     acpServerType: String!
     worktreeBranch: String
     worktreePath: String
+    activeSessionCount: Int!
     cleanupState: WorkgroupWorktreeCleanupState!
     cleanupError: String
     cleanupAttemptedAt: String
     removedAt: String
+    cleanupRetryable: Boolean!
+  }
+
+  type WorkgroupSharedWorktree {
+    worktreePath: String
+    worktreeBranch: String
+    activeSessionCount: Int!
+    cleanupState: WorkgroupWorktreeCleanupState!
+    cleanupError: String
+    cleanupAttemptedAt: String
+    removedAt: String
+    cleanupRetryable: Boolean!
+  }
+
+  type WorkgroupSharedWorktreeDestroyResult {
+    success: Boolean!
+    skipped: Boolean!
+    rejected: Boolean!
+    error: String
   }
 
   type WorkgroupWorktreeItemResult {
@@ -92,6 +183,12 @@ export const workgroupTypeDefs = `#graphql
     skipped: Int!
     rejected: Int!
     results: [WorkgroupWorktreeItemResult!]!
+    shared: WorkgroupSharedWorktreeDestroyResult
+  }
+
+  enum WorkgroupMessageDelivery {
+    QUEUE
+    INTERRUPT
   }
 
   type WorkgroupMessage {
@@ -102,7 +199,17 @@ export const workgroupTypeDefs = `#graphql
     sender: String!
     receivers: [String!]!
     unreadForHuman: Boolean!
+    delivery: WorkgroupMessageDelivery!
     createdAt: String!
+  }
+
+  type WorkgroupSummary {
+    id: ID!
+    name: String!
+    status: WorkgroupStatus!
+    createdAt: String!
+    unreadForHuman: Int!
+    memberCount: Int!
   }
 
   type WorkgroupMessageBody {
@@ -118,7 +225,8 @@ export const workgroupTypeDefs = `#graphql
     controllerWorkspaceId: ID!
     modeId: String
     modelId: String
-    initNewWorktree: Boolean = true
+    worktreeMode: WorktreeMode
+    initNewWorktree: Boolean
   }
 
   input WorkgroupMessageInput {
@@ -127,13 +235,16 @@ export const workgroupTypeDefs = `#graphql
     description: String
     body: String!
     receivers: [String!]
+    delivery: WorkgroupMessageDelivery
   }
 
   extend type Query {
     workgroups(archived: Boolean): [Workgroup!]!
+    workgroupSummaries(archived: Boolean): [WorkgroupSummary!]!
     workgroup(id: ID!): Workgroup
     workgroupMessageBody(id: ID!): WorkgroupMessageBody
     workgroupWorktrees(id: ID!): [WorkgroupWorktree!]!
+    workgroupSharedWorktree(id: ID!): WorkgroupSharedWorktree
   }
 
   extend type Mutation {
@@ -143,5 +254,17 @@ export const workgroupTypeDefs = `#graphql
     deleteWorkgroup(id: ID!, destroyWorktrees: Boolean = true): Boolean!
     destroyWorkgroupWorktree(id: ID!, memberId: ID!): WorkgroupWorktreeDestroyResult!
     destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
+    destroyWorkgroupSharedWorktree(id: ID!): WorkgroupSharedWorktreeDestroyResult!
+    nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
+    destroyWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
+    retryWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
+    markWorkgroupMessagesRead(id: ID!): WorkgroupMessagesReadResult!
+    switchWorkgroupMemberModel(
+      workgroupId: ID!
+      memberId: ID!
+      modelId: String!
+      modeId: String
+      continuePrompt: String
+    ): WorkgroupMember!
   }
 `;

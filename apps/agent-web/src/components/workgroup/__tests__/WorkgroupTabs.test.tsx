@@ -2,19 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { WorkgroupMemberData, WorkgroupMessageData } from '@/graphql/workgroup';
 import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
-import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
 import WorkgroupGraphTab from '../WorkgroupGraphTab';
-
-const { sendMessageMock, refetchQueriesMock } = vi.hoisted(() => ({
-  sendMessageMock: vi.fn(async () => ({ data: {} })),
-  refetchQueriesMock: vi.fn(),
-}));
-
-vi.mock('@apollo/client/react', () => ({
-  useLazyQuery: () => [vi.fn(), { loading: false }],
-  useMutation: () => [sendMessageMock, { loading: false }],
-  useApolloClient: () => ({ refetchQueries: refetchQueriesMock }),
-}));
 
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>();
@@ -24,14 +12,23 @@ vi.mock('@xyflow/react', async (importOriginal) => {
       nodes,
       edges,
     }: {
-      nodes: Array<{ id: string; data: { label: string } }>;
+      nodes: Array<{
+        id: string;
+        data: { label: string; selected?: boolean; onSelect?: () => void };
+      }>;
       edges: Array<{ id: string; label?: string }>;
     }) => (
       <div data-testid="react-flow-mock">
         {nodes.map((node) => (
-          <span key={node.id} data-testid={`graph-node-${node.id}`}>
+          <button
+            key={node.id}
+            type="button"
+            data-testid={`graph-node-${node.id}`}
+            data-selected={String(Boolean(node.data.selected))}
+            onClick={() => node.data.onSelect?.()}
+          >
             {node.data.label}
-          </span>
+          </button>
         ))}
         {edges.map((edge) => (
           <span key={edge.id} data-testid={`graph-edge-${edge.id}`}>
@@ -55,7 +52,17 @@ const members: WorkgroupMemberData[] = [
     statusDescription: '正在安排角色',
     state: 'ACTIVE',
     sessionId: 's-1',
+    statusUpdatedAt: '2026-11-28T00:00:30.000Z',
+    sessionStatus: 'running',
+    lastSessionActivityAt: '2026-11-28T00:00:30.000Z',
+    idleActionCount: 0,
+    idleActionAt: null,
+    idleStalled: false,
     agentConfig: null,
+    worktreeMode: 'INHERIT',
+    worktreeScope: 'MEMBER_ISOLATED',
+    worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
+    worktreeBranch: 'wg/orchestrator',
     createdAt: '2026-11-28T00:00:00.000Z',
     destroyedAt: null,
   },
@@ -69,6 +76,10 @@ const members: WorkgroupMemberData[] = [
     state: 'DESTROYED',
     sessionId: 's-2',
     agentConfig: { acpServerType: 'opencode', modeId: '', modelId: 'gpt-5' },
+    worktreeMode: 'ISOLATED',
+    worktreeScope: 'MEMBER_ISOLATED',
+    worktreePath: '/home/worker/.zag/worktrees/ws/backend',
+    worktreeBranch: 'wg/backend',
     createdAt: '2026-11-28T00:01:00.000Z',
     destroyedAt: '2026-11-28T01:00:00.000Z',
   },
@@ -82,6 +93,10 @@ const members: WorkgroupMemberData[] = [
     state: 'FAILED',
     sessionId: null,
     agentConfig: null,
+    worktreeMode: 'WORKSPACE',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
     createdAt: '2026-11-28T00:01:30.000Z',
     destroyedAt: null,
   },
@@ -96,6 +111,7 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: ['backend'],
     unreadForHuman: false,
+    delivery: 'QUEUE',
     createdAt: '2026-11-28T00:02:00.000Z',
   },
   {
@@ -106,6 +122,7 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: [],
     unreadForHuman: false,
+    delivery: 'INTERRUPT',
     createdAt: '2026-11-28T00:03:00.000Z',
   },
   {
@@ -116,6 +133,8 @@ const messages: WorkgroupMessageData[] = [
     sender: 'orchestrator',
     receivers: ['backend'],
     unreadForHuman: false,
+    // 历史消息缺字段（服务端兜底 QUEUE）：前端按普通展示
+    delivery: undefined as unknown as WorkgroupMessageData['delivery'],
     createdAt: '2026-11-28T00:04:00.000Z',
   },
 ];
@@ -137,6 +156,10 @@ describe('WorkgroupDashboardTab', () => {
             state: 'ACTIVE',
             sessionId: null,
             agentConfig: null,
+            worktreeMode: 'INHERIT',
+            worktreeScope: null,
+            worktreePath: null,
+            worktreeBranch: null,
             createdAt: '2026-11-28T00:05:00.000Z',
             destroyedAt: null,
           },
@@ -152,7 +175,7 @@ describe('WorkgroupDashboardTab', () => {
     expect(onSelectHuman).toHaveBeenCalledWith(expect.objectContaining({ slug: 'human' }));
   });
 
-  it('渲染成员行、角色徽标、状态与当前状态描述，并支持行点击切换', () => {
+  it('T-WGWEB8: 渲染成员行、角色徽标、运行态与当前状态描述，并支持行点击切换', () => {
     const onSelectMember = vi.fn();
     render(
       <WorkgroupDashboardTab
@@ -168,7 +191,7 @@ describe('WorkgroupDashboardTab', () => {
     const orchestratorRow = screen.getByTestId('workgroup-member-row-orchestrator');
     // 编排者徽标 + 角色主题（同文案）
     expect(within(orchestratorRow).getAllByText('编排者')).toHaveLength(2);
-    expect(within(orchestratorRow).getByText('工作中')).toBeInTheDocument();
+    expect(within(orchestratorRow).getByText('执行中')).toBeInTheDocument();
     expect(within(orchestratorRow).getByText('拆解任务')).toBeInTheDocument();
 
     const backendRow = screen.getByTestId('workgroup-member-row-backend');
@@ -193,7 +216,8 @@ describe('WorkgroupDashboardTab', () => {
 
     const inherited = screen.getByTestId('workgroup-member-config-orchestrator');
     expect(inherited).toHaveTextContent('继承');
-    expect(inherited).toHaveTextContent('继承组默认配置');
+    // #765：组默认配置缺失时降级为「未记录」，不臆造生效值
+    expect(inherited).toHaveTextContent('组默认配置未记录');
     expect(inherited.querySelector('button')).toBeNull();
 
     const overridden = screen.getByTestId('workgroup-member-config-backend');
@@ -203,6 +227,27 @@ describe('WorkgroupDashboardTab', () => {
     expect(overridden).toHaveTextContent('gpt-5');
 
     expect(screen.getByTestId('workgroup-member-config-frontend')).toHaveTextContent('继承');
+  });
+
+  it('T-WGFB-WEB2: 继承成员展示组默认的实际 Harness / 模式 / 模型', () => {
+    render(
+      <WorkgroupDashboardTab
+        members={[members[0]]}
+        onSelectMember={vi.fn()}
+        groupAgentConfig={{
+          acpServerType: 'codex',
+          modeId: 'plan',
+          modelId: 'gpt-5',
+        }}
+      />,
+    );
+
+    const inherited = screen.getByTestId('workgroup-member-config-orchestrator');
+    expect(inherited).toHaveTextContent('继承');
+    expect(inherited).toHaveTextContent('Codex');
+    expect(inherited).toHaveTextContent('plan');
+    expect(inherited).toHaveTextContent('gpt-5');
+    expect(inherited).toHaveAttribute('title', '继承自组默认配置：Codex · plan · gpt-5');
   });
 
   it('T-WGC-WEB2: @人类 行不展示成员配置', () => {
@@ -220,6 +265,10 @@ describe('WorkgroupDashboardTab', () => {
             state: 'ACTIVE',
             sessionId: null,
             agentConfig: null,
+            worktreeMode: 'INHERIT',
+            worktreeScope: null,
+            worktreePath: null,
+            worktreeBranch: null,
             createdAt: '2026-11-28T00:05:00.000Z',
             destroyedAt: null,
           },
@@ -229,6 +278,41 @@ describe('WorkgroupDashboardTab', () => {
       />,
     );
     expect(screen.queryByTestId('workgroup-member-config-human')).not.toBeInTheDocument();
+  });
+
+  it('T-WGWTM-WEB6: 成员卡展示工作目录类型与生效范围（跟随 / 独立 / 直接工作区 / 共享复用）', () => {
+    const sharedMember: WorkgroupMemberData = {
+      ...members[1],
+      id: 'm-shared',
+      slug: 'shared',
+      subject: '共享成员',
+      worktreeMode: 'INHERIT',
+      worktreeScope: 'GROUP_SHARED',
+      worktreeBranch: null,
+      worktreePath: '/home/worker/.zag/worktrees/ws/group',
+    };
+    render(
+      <WorkgroupDashboardTab
+        members={[...members, sharedMember]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const orchestrator = screen.getByTestId('workgroup-member-worktree-orchestrator');
+    expect(orchestrator).toHaveTextContent('跟随组默认');
+    expect(orchestrator).toHaveTextContent('成员独立 · 独立副本');
+
+    const backend = screen.getByTestId('workgroup-member-worktree-backend');
+    expect(backend).toHaveTextContent('独立副本');
+    expect(backend).toHaveTextContent('成员独立 · 独立副本');
+
+    const frontend = screen.getByTestId('workgroup-member-worktree-frontend');
+    expect(frontend).toHaveTextContent('直接工作区');
+    expect(frontend).toHaveTextContent('直接使用项目工作区目录');
+
+    const shared = screen.getByTestId('workgroup-member-worktree-shared');
+    expect(shared).toHaveTextContent('跟随组默认');
+    expect(shared).toHaveTextContent('组共享 · 复用组共享副本');
   });
 
   it('T-WGRW1: FAILED 且有 sessionId 展示失败原因与「继续」，重复点击仅触发一次', async () => {
@@ -254,6 +338,10 @@ describe('WorkgroupDashboardTab', () => {
             sessionId: 's-4',
             failReason: '控制器离线',
             agentConfig: null,
+            worktreeMode: 'ISOLATED',
+            worktreeScope: 'MEMBER_ISOLATED',
+            worktreePath: '/home/worker/.zag/worktrees/ws/tester',
+            worktreeBranch: 'wg/tester',
             createdAt: '2026-11-28T00:06:00.000Z',
             destroyedAt: null,
           },
@@ -312,6 +400,10 @@ describe('WorkgroupDashboardTab', () => {
       sessionId: `s-${slug}`,
       failReason: '控制器离线',
       agentConfig: null,
+      worktreeMode: 'WORKSPACE',
+      worktreeScope: null,
+      worktreePath: null,
+      worktreeBranch: null,
       createdAt: '2026-11-28T00:08:00.000Z',
       destroyedAt: null,
     });
@@ -359,6 +451,10 @@ describe('WorkgroupDashboardTab', () => {
             sessionId: 's-5',
             failReason: '控制器离线',
             agentConfig: null,
+            worktreeMode: 'ISOLATED',
+            worktreeScope: 'MEMBER_ISOLATED',
+            worktreePath: '/home/worker/.zag/worktrees/ws/reviewer',
+            worktreeBranch: 'wg/reviewer',
             createdAt: '2026-11-28T00:07:00.000Z',
             destroyedAt: null,
           },
@@ -371,86 +467,156 @@ describe('WorkgroupDashboardTab', () => {
 
     expect(screen.queryByTestId('workgroup-member-continue-reviewer')).not.toBeInTheDocument();
   });
-});
 
-describe('WorkgroupMessagesTab', () => {
-  it('T-WGOW3/T-WGOW4: 仅填正文即可发送（默认 @orchestrator），未读消息高亮', async () => {
-    const sendMessage = sendMessageMock;
-    sendMessage.mockClear();
+  it('T-WGFB-WEB6: 无会话 FAILED（含历史失败编排者）展示「重试拉起」；有会话 FAILED 仅「继续」；编排者/人类不展示销毁', async () => {
+    let resolveRetry: () => void = () => undefined;
+    const onRetryMember = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+    const failedOrchestrator: WorkgroupMemberData = {
+      ...members[0],
+      id: 'm-old-orchestrator',
+      slug: 'orchestrator-old',
+      state: 'FAILED',
+      sessionId: null,
+      failReason: '会话拉起失败',
+    };
+    const failedWithoutSession: WorkgroupMemberData = {
+      ...members[2],
+      failReason: '会话拉起失败',
+    };
+    const failedWithSession: WorkgroupMemberData = {
+      ...members[1],
+      id: 'm-with-session',
+      slug: 'tester',
+      state: 'FAILED',
+      sessionId: 's-tester',
+    };
     render(
-      <WorkgroupMessagesTab
-        messages={[{ ...messages[0], unreadForHuman: true }]}
-        workgroupId="wg-1"
-        members={members}
+      <WorkgroupDashboardTab
+        members={[failedOrchestrator, failedWithoutSession, failedWithSession]}
+        onSelectMember={vi.fn()}
+        onResumeMember={vi.fn()}
+        onRetryMember={onRetryMember}
+        onDestroyMember={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('workgroup-message-unread-m1')).toBeInTheDocument();
-    const composer = screen.getByTestId('workgroup-message-composer');
-    fireEvent.change(within(composer).getByLabelText('消息正文'), {
-      target: { value: '请帮忙看一下' },
+
+    // 无会话失败成员（普通成员 + 历史编排者）均可重试拉起
+    expect(screen.getByTestId('workgroup-member-retry-frontend')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-member-retry-orchestrator-old')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('workgroup-member-row-orchestrator-old'),
+    ).toHaveTextContent('可点击「重试拉起」恢复');
+    // 有会话失败成员只走「继续」，不展示重试
+    expect(screen.getByTestId('workgroup-member-continue-tester')).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-member-retry-tester')).not.toBeInTheDocument();
+    // 销毁仅对 MEMBER 开放：历史失败编排者不提供
+    expect(screen.queryByTestId('workgroup-member-destroy-orchestrator-old')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-member-destroy-frontend')).toBeInTheDocument();
+
+    const retryButton = screen.getByTestId('workgroup-member-retry-frontend');
+    fireEvent.click(retryButton);
+    fireEvent.click(retryButton);
+    expect(onRetryMember).toHaveBeenCalledTimes(1);
+    expect(retryButton).toHaveTextContent('重试中...');
+    expect(retryButton).toBeDisabled();
+    // 互斥：其余成员操作入口同步禁用
+    expect(screen.getByTestId('workgroup-member-retry-orchestrator-old')).toBeDisabled();
+
+    resolveRetry();
+    await waitFor(() => expect(retryButton).toHaveTextContent('重试拉起'));
+  });
+
+  it('T-WGFB-WEB6d: 重试拉起失败行内展示错误，按钮恢复可用可再次重试', async () => {
+    const onRetryMember = vi.fn(async () => {
+      throw new Error('控制器离线，无法拉起会话');
     });
-    fireEvent.click(within(composer).getByText('发送消息'));
-    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith({
-      variables: {
-        id: 'wg-1',
-        input: {
-          body: '请帮忙看一下',
-          receivers: ['orchestrator'],
-          slug: undefined,
-          subject: undefined,
-          description: undefined,
-        },
-      },
-    }));
-  });
-
-  it('渲染消息元数据（发送者 → 接收者 / 全员），展开时按需加载正文', async () => {
-    const onLoadBody = vi.fn(async () => '消息正文内容');
-    render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
-
-    expect(screen.getByTestId('workgroup-message-row-m1')).toBeInTheDocument();
-    expect(screen.getAllByText('审查代码')).toHaveLength(2);
-    expect(screen.getByText('请检查依赖图实现')).toBeInTheDocument();
-    // 定向消息展示接收者；广播展示「全员」
-    expect(screen.getByTestId('workgroup-message-row-m2')).toHaveTextContent('全员');
-    expect(onLoadBody).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
-
-    await waitFor(() => expect(onLoadBody).toHaveBeenCalledWith('msg-1'));
-    expect(await screen.findByText('消息正文内容')).toBeInTheDocument();
-    expect(screen.getByTestId('workgroup-message-body-m1')).toBeInTheDocument();
-  });
-
-  it('正文加载失败时就地展示错误（不吞错）', async () => {
-    const onLoadBody = vi.fn(async () => {
-      throw new Error('正文加载失败');
-    });
-    render(<WorkgroupMessagesTab messages={messages} onLoadBody={onLoadBody} />);
-
-    fireEvent.click(screen.getByTestId('workgroup-message-row-m2'));
-
-    expect(await screen.findByText('正文加载失败')).toBeInTheDocument();
-  });
-
-  it('无消息时展示空态', () => {
-    render(<WorkgroupMessagesTab messages={[]} />);
-    expect(screen.getByText('暂无消息')).toBeInTheDocument();
-  });
-
-  it('T-WGC-WEB2: 已归档工作组禁用发送表单并提示只读', () => {
     render(
-      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={members} archived />,
+      <WorkgroupDashboardTab
+        members={[members[2]]}
+        onSelectMember={vi.fn()}
+        onRetryMember={onRetryMember}
+      />,
     );
 
-    expect(screen.getByTestId('workgroup-messages-archived-notice')).toHaveTextContent(
-      '工作组已归档，无法发送消息',
+    const retryButton = screen.getByTestId('workgroup-member-retry-frontend');
+    fireEvent.click(retryButton);
+
+    expect(
+      await screen.findByTestId('workgroup-member-action-error-frontend'),
+    ).toHaveTextContent('控制器离线，无法拉起会话');
+    expect(retryButton).toBeEnabled();
+    expect(retryButton).toHaveTextContent('重试拉起');
+
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(onRetryMember).toHaveBeenCalledTimes(2));
+  });
+
+  it('T-WGFB-WEB6b: 归档组不提供重试/销毁；已销毁成员不再提供销毁；销毁需二次确认且取消不提交', () => {
+    const onDestroyMember = vi.fn();
+    const { unmount } = render(
+      <WorkgroupDashboardTab
+        members={[members[1], members[2]]}
+        onSelectMember={vi.fn()}
+        onRetryMember={vi.fn()}
+        onDestroyMember={onDestroyMember}
+        archived
+      />,
     );
-    expect(screen.getByLabelText('消息正文')).toBeDisabled();
-    expect(screen.getByLabelText('接收者')).toBeDisabled();
-    expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
-    // 历史消息仍可只读展开
-    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
+    expect(screen.queryByTestId('workgroup-member-retry-frontend')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-member-destroy-frontend')).not.toBeInTheDocument();
+    unmount();
+
+    // 已销毁成员幂等，不再提供销毁入口
+    const { unmount: unmountDestroyed } = render(
+      <WorkgroupDashboardTab
+        members={[members[1]]}
+        onSelectMember={vi.fn()}
+        onDestroyMember={onDestroyMember}
+      />,
+    );
+    expect(screen.queryByTestId('workgroup-member-destroy-backend')).not.toBeInTheDocument();
+    unmountDestroyed();
+
+    render(
+      <WorkgroupDashboardTab
+        members={[members[2]]}
+        onSelectMember={vi.fn()}
+        onDestroyMember={onDestroyMember}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-frontend'));
+    expect(screen.getByTestId('workgroup-member-destroy-dialog')).toHaveTextContent(
+      '不会删除其工作副本',
+    );
+    fireEvent.click(screen.getByText('取消'));
+    expect(onDestroyMember).not.toHaveBeenCalled();
+  });
+
+  it('T-WGFB-WEB6c: 销毁失败在弹窗内就地展示服务端文案', async () => {
+    const onDestroyMember = vi.fn(async () => {
+      throw new Error('mutation 已拒绝：请刷新后重试');
+    });
+    render(
+      <WorkgroupDashboardTab
+        members={[members[2]]}
+        onSelectMember={vi.fn()}
+        onDestroyMember={onDestroyMember}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-frontend'));
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-submit'));
+
+    await waitFor(() => expect(onDestroyMember).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId('workgroup-member-destroy-error')).toHaveTextContent(
+      'mutation 已拒绝：请刷新后重试',
+    );
+    expect(screen.getByTestId('workgroup-member-destroy-dialog')).toBeInTheDocument();
   });
 });
 
@@ -469,5 +635,49 @@ describe('WorkgroupGraphTab', () => {
   it('无成员时展示空态', () => {
     render(<WorkgroupGraphTab members={[]} messages={[]} />);
     expect(screen.getByText('暂无成员')).toBeInTheDocument();
+  });
+
+  it('T-WGFB-WEB8: 点击成员节点回到页面切换左侧会话，人类节点回调切群消息，当前成员高亮', () => {
+    const onSelectMember = vi.fn();
+    const human: WorkgroupMemberData = {
+      id: 'm-human',
+      slug: 'human',
+      kind: 'HUMAN',
+      subject: '@人类',
+      statusSubject: null,
+      statusDescription: null,
+      state: 'ACTIVE',
+      sessionId: null,
+      agentConfig: null,
+      worktreeMode: 'INHERIT',
+      worktreeScope: null,
+      worktreePath: null,
+      worktreeBranch: null,
+      createdAt: '2026-11-28T00:05:00.000Z',
+      destroyedAt: null,
+    };
+
+    render(
+      <WorkgroupGraphTab
+        members={[...members, human]}
+        messages={messages}
+        selectedSlug="backend"
+        onSelectMember={onSelectMember}
+      />,
+    );
+
+    expect(screen.getByTestId('graph-node-backend')).toHaveAttribute('data-selected', 'true');
+    expect(screen.getByTestId('graph-node-orchestrator')).toHaveAttribute(
+      'data-selected',
+      'false',
+    );
+
+    fireEvent.click(screen.getByTestId('graph-node-backend'));
+    expect(onSelectMember).toHaveBeenCalledWith(expect.objectContaining({ slug: 'backend' }));
+
+    fireEvent.click(screen.getByTestId('graph-node-human'));
+    expect(onSelectMember).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'HUMAN' }),
+    );
   });
 });

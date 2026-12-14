@@ -6,6 +6,9 @@ import { applyTenantScope } from '../services/tenant-scope.js';
  *
  * `receiverSlugs` 空数组 = 全员广播；Graph 依赖边以其为唯一来源。
  */
+export const WORKGROUP_MESSAGE_DELIVERIES = ['QUEUE', 'INTERRUPT'] as const;
+export type WorkgroupMessageDelivery = (typeof WORKGROUP_MESSAGE_DELIVERIES)[number];
+
 const workgroupMessageSchema = new mongoose.Schema(
   {
     // 内部集合的归属人统一为工作组创建人（D6）
@@ -26,6 +29,9 @@ const workgroupMessageSchema = new mongoose.Schema(
     senderSlug: { type: String, required: true },
     // 接收者角色 slug；空 = 全员广播
     receiverSlugs: { type: [String], default: [] },
+    // 投递方式（发送期意图，随消息冻结；历史行缺字段读取时按 QUEUE 兜底）。
+    // 不参与查询条件，因此不新增索引。
+    delivery: { type: String, enum: WORKGROUP_MESSAGE_DELIVERIES, default: 'QUEUE' },
   },
   { timestamps: true },
 );

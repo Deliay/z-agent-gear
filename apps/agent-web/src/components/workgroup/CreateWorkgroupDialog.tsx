@@ -5,8 +5,9 @@ import { toast } from 'sonner';
 import { GET_ACP_CAPABILITIES, GET_ACP_SERVER_OPTIONS, GET_CONTROLLER_WORKSPACES_ENABLED, GET_CONTROLLERS } from '@/graphql/queries';
 import {
   CREATE_WORKGROUP,
-  GET_WORKGROUPS,
+  GET_WORKGROUP_SUMMARIES,
   type CreateWorkgroupMutation,
+  type WorktreeMode,
 } from '@/graphql/workgroup';
 import type {
   AcpServerOptionsData,
@@ -15,6 +16,7 @@ import type {
   GetAcpServerOptionsQuery,
 } from '@/graphql/types';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 export interface CreateWorkgroupDialogProps {
   onClose: () => void;
@@ -29,7 +31,38 @@ interface AcpCapability {
 
 const DEFAULT_OPTION_VALUE = '__default__';
 const NAME_MAX_LENGTH = 64;
-const GOAL_MAX_LENGTH = 2000;
+/**
+ * 工作组目标上限（#765）：与服务端 `WORKGROUP_GOAL_MAX_LENGTH` 对齐。
+ * 超限以服务端校验为准，前端只做提示与字数计数。
+ */
+const GOAL_MAX_LENGTH = 32000;
+/** 接近上限时用 warning 语义色提示（剩余 < 2000 字） */
+const GOAL_WARNING_THRESHOLD = GOAL_MAX_LENGTH - 2000;
+
+const WORKTREE_MODE_OPTIONS: Array<{
+  value: WorktreeMode;
+  title: string;
+  description: string;
+}> = [
+  {
+    value: 'NONE',
+    title: '不建 Worktree（直接使用项目工作区目录）',
+    description:
+      '全部角色直接在所选项目工作区目录工作：不产生额外副本与分支，但会占用主目录当前分支与未提交改动，并行改动可能互相干扰。',
+  },
+  {
+    value: 'GROUP_SHARED',
+    title: '工作组共享一个 Worktree',
+    description:
+      '建组时创建一份工作组级副本，编排者与默认成员共享：隔离主仓库且只需维护一份目录，适合串行接力；组内并行改动会相互可见。',
+  },
+  {
+    value: 'PER_MEMBER',
+    title: '每个成员独立 Worktree',
+    description:
+      '默认：每个角色在自己的独立工作副本中工作，互不干扰；成员越多产生的分支与目录越多，收尾需逐个清理。',
+  },
+];
 
 /**
  * 用户主动创建工作组的对话框（PRD 功能点 1）。
@@ -49,7 +82,7 @@ export default function CreateWorkgroupDialog({
   const [controllerWorkspaceId, setControllerWorkspaceId] = useState('');
   const [modeId, setModeId] = useState('');
   const [modelId, setModelId] = useState('');
-  const [initNewWorktree, setInitNewWorktree] = useState(true);
+  const [worktreeMode, setWorktreeMode] = useState<WorktreeMode>('PER_MEMBER');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -111,9 +144,11 @@ export default function CreateWorkgroupDialog({
     }
   }, [workspaces, controllerWorkspaceId]);
 
+  // 新建后立即刷新侧边栏摘要（#763）：DocumentNode 直传，不显式给 variables，
+  // 由 Apollo 按活跃/已展开的归档查询各自变量重取；不再拉取全量 workgroups。
   const [createWorkgroup, { loading: submitting }] = useMutation<CreateWorkgroupMutation>(
     CREATE_WORKGROUP,
-    { refetchQueries: [{ query: GET_WORKGROUPS }] },
+    { refetchQueries: [GET_WORKGROUP_SUMMARIES] },
   );
 
   const canSubmit =
@@ -139,7 +174,7 @@ export default function CreateWorkgroupDialog({
             controllerWorkspaceId,
             modeId: modeId || null,
             modelId: modelId || null,
-            initNewWorktree,
+            worktreeMode,
           },
         },
       });
@@ -196,6 +231,30 @@ export default function CreateWorkgroupDialog({
               className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
               required
             />
+            <div className="mt-1 flex min-w-0 items-center justify-between gap-2 text-xs">
+              <span
+                data-testid="create-workgroup-goal-limit"
+                className={cn(
+                  'min-w-0 text-muted-foreground',
+                  goal.length >= GOAL_WARNING_THRESHOLD && 'text-warning-text',
+                )}
+              >
+                最长 {GOAL_MAX_LENGTH} 字符
+                {goal.length >= GOAL_WARNING_THRESHOLD &&
+                  (goal.length >= GOAL_MAX_LENGTH ? ' · 已达上限' : ' · 接近上限')}
+              </span>
+              <span
+                data-testid="create-workgroup-goal-counter"
+                className={cn(
+                  'shrink-0 tabular-nums',
+                  goal.length >= GOAL_WARNING_THRESHOLD
+                    ? 'text-warning-text'
+                    : 'text-muted-foreground',
+                )}
+              >
+                {goal.length} / {GOAL_MAX_LENGTH}
+              </span>
+            </div>
           </div>
 
           <div>
@@ -326,23 +385,43 @@ export default function CreateWorkgroupDialog({
             </div>
           </div>
 
-          <label className="flex min-w-0 items-start gap-2 rounded-md border border-border p-3 text-sm text-card-foreground">
-            <input
-              type="checkbox"
-              aria-label="每个成员独立 Worktree"
-              data-testid="create-workgroup-init-new-worktree"
-              className="mt-0.5 size-4 shrink-0 rounded border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              checked={initNewWorktree}
-              onChange={(event) => setInitNewWorktree(event.target.checked)}
-            />
-            <span className="min-w-0">
-              <span className="block font-medium">每个成员独立 Worktree</span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                默认每个成员在自己的独立工作副本中工作。取消勾选后全部成员直接使用所选项目工作区目录，
-                成员并行改动可能相互干扰；该选项仅创建时生效，创建后不可修改。
-              </span>
-            </span>
-          </label>
+          <fieldset className="min-w-0 rounded-md border border-border p-3" data-testid="create-workgroup-worktree-mode">
+            <legend className="px-1 text-sm font-medium text-card-foreground">工作目录策略</legend>
+            <div role="radiogroup" aria-label="工作目录策略" className="mt-1 space-y-2">
+              {WORKTREE_MODE_OPTIONS.map((option) => {
+                const checked = worktreeMode === option.value;
+                return (
+                  <label
+                    key={option.value}
+                    className={cn(
+                      'flex min-w-0 cursor-pointer items-start gap-2 rounded-md border p-2.5 text-sm text-card-foreground transition-colors',
+                      checked ? 'border-primary/50 bg-primary/5' : 'border-border hover:bg-accent/40',
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="worktree-mode"
+                      value={option.value}
+                      aria-label={option.title}
+                      data-testid={`create-workgroup-worktree-mode-${option.value.toLowerCase()}`}
+                      className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      checked={checked}
+                      onChange={() => setWorktreeMode(option.value)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium break-words">{option.title}</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground break-words">
+                        {option.description}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-muted-foreground">
+              工作目录策略仅创建时生效，创建后不可修改。
+            </p>
+          </fieldset>
 
           {error && (
             <p role="alert" data-testid="create-workgroup-error" className="text-sm text-destructive-text">

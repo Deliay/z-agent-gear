@@ -5,6 +5,10 @@ import { userOwnedFilter } from './workspace-context.js';
 import { logger } from '../observability/logger.js';
 import { notificationEventPublisher } from './notification/event-publisher.js';
 import { resolveSessionScope } from './notification/session-scope.js';
+import {
+  ReviewValidationError,
+  validateReviewSubmission,
+} from './session-review-validation.js';
 
 const log = logger.child({ component: 'session-review-service' });
 
@@ -23,14 +27,30 @@ export interface SessionReviewFileInput {
 }
 
 export interface SessionReviewSubmitInput {
-  fileReviews: Record<string, unknown>;
+  /** 校验前不假定为对象（GraphQL JSON! 仍可能传入数组/字符串/畸形结构） */
+  fileReviews: unknown;
   comment?: string | null;
   status: 'approve' | 'reject' | 'comment';
 }
 
+export type ReviewCancelReason =
+  | 'timeout'
+  | 'session_closed'
+  | 'user_cancelled'
+  | 'generation_cancelled';
+
+/** 取消来源（结构化日志 review.cancel.source，供监控区分链路）。 */
+export type ReviewCancelSource =
+  | 'timer'
+  | 'sweeper'
+  | 'session'
+  | 'generation'
+  | 'mcp'
+  | 'user';
+
 export type ReviewWaitResult =
   | { kind: 'resolved'; review: Record<string, unknown> }
-  | { kind: 'cancelled'; reason: 'timeout' | 'session_closed' };
+  | { kind: 'cancelled'; reason: ReviewCancelReason };
 
 const ACTION_TO_STATUS: Record<SessionReviewSubmitInput['status'], string> = {
   approve: 'APPROVED',
@@ -58,6 +78,9 @@ export class SessionReviewService {
       id,
       sessionId: String(doc.sessionId),
       files: ((doc.files ?? []) as Array<{ path: string }>).map((file) => file.path),
+      // 背景为纯文本，未提供/纯空白统一为 null（不改写原文、不截断）
+      summary:
+        typeof doc.summary === 'string' && doc.summary.trim() !== '' ? doc.summary : null,
       status: doc.status,
       fileReviews: doc.fileReviews ?? null,
       comment: doc.comment ?? null,
@@ -181,13 +204,40 @@ export class SessionReviewService {
   }
 
   /**
-   * 提交评审结论：PENDING→终态 CAS（防重复提交 / 与取消竞争），唤醒等待器并发
-   * `session_review_updated` SSE；CAS 未命中抛 `Review not found or already resolved`。
+   * 提交评审结论：先按归属 + PENDING 读取声明的文件，再做载荷校验，最后 CAS
+   * PENDING→终态（防重复提交 / 与取消竞争），唤醒等待器并推 `session_review_updated`。
+   *
+   * 归属/终态未命中直接抛既有文案（无扩展码，不泄露存在性，也不暴露载荷差异）；
+   * 载荷非法抛 `ReviewValidationError`（`BAD_USER_INPUT`），不写库。
    */
   async submit(userId: string, id: string, input: SessionReviewSubmitInput): Promise<Record<string, unknown>> {
     if (!mongoose.isValidObjectId(id)) {
       throw new Error('Review not found or already resolved');
     }
+    const pending = await SessionReview.findOne({
+      _id: id,
+      status: 'PENDING',
+      ...userOwnedFilter(userId),
+    })
+      .select('files')
+      .lean();
+    if (!pending) {
+      throw new Error('Review not found or already resolved');
+    }
+
+    const allowedFiles = ((pending as { files?: Array<{ path?: string }> }).files ?? [])
+      .map((file) => String(file.path ?? ''))
+      .filter((filePath) => filePath.length > 0);
+    const validated = validateReviewSubmission({
+      fileReviews: input.fileReviews,
+      comment: input.comment ?? null,
+      allowedFiles,
+    });
+    if (!validated.ok) {
+      log.warn({ reviewId: id, reason: validated.code }, 'review.submit.rejected');
+      throw new ReviewValidationError(validated.message);
+    }
+
     const doc = await SessionReview.findOneAndUpdate(
       {
         _id: id,
@@ -197,8 +247,8 @@ export class SessionReviewService {
       {
         $set: {
           status: ACTION_TO_STATUS[input.status] ?? 'COMMENTED',
-          fileReviews: input.fileReviews ?? {},
-          comment: input.comment ?? undefined,
+          fileReviews: validated.value.fileReviews,
+          comment: validated.value.comment ?? undefined,
           resolvedAt: new Date(),
         },
       },
@@ -213,22 +263,96 @@ export class SessionReviewService {
     return mapped;
   }
 
-  /** 会话关闭/结束收敛：PENDING 批量 CAS → CANCELLED 并按 session_closed 唤醒 */
-  async cancelBySession(sessionId: string, reason: 'session_closed' | 'timeout' = 'session_closed'): Promise<number> {
-    if (!mongoose.isValidObjectId(sessionId)) return 0;
-    const pending = await SessionReview.find({ sessionId, status: 'PENDING' }).lean();
-    if (pending.length === 0) return 0;
-    const ids = pending.map((doc) => doc._id);
-    await SessionReview.updateMany(
-      { _id: { $in: ids }, status: 'PENDING' },
+  /**
+   * 终态迁移唯一出口：逐条 CAS `PENDING → CANCELLED(cancelReason)`。
+   * 只有 CAS 命中才推送 SSE / 唤醒等待方；未命中（已被提交/取消）返回 `null`。
+   * 用户主动取消传 `userId` 复用同一归属 CAS（workspace 上下文下自动补 tenantId）。
+   */
+  async cancelPendingReview(
+    reviewId: string,
+    reason: ReviewCancelReason,
+    options: { sessionId?: string; userId?: string; source?: ReviewCancelSource } = {},
+  ): Promise<Record<string, unknown> | null> {
+    if (!mongoose.isValidObjectId(reviewId)) return null;
+    const filter: Record<string, unknown> = { _id: reviewId, status: 'PENDING' };
+    if (options.sessionId) filter.sessionId = options.sessionId;
+    if (options.userId) Object.assign(filter, userOwnedFilter(options.userId));
+    const doc = await SessionReview.findOneAndUpdate(
+      filter,
       { $set: { status: 'CANCELLED', cancelReason: reason, resolvedAt: new Date() } },
-    );
-    for (const doc of pending) {
-      const mapped = this.mapReview({ ...(doc as unknown as Record<string, unknown>), status: 'CANCELLED', cancelReason: reason, resolvedAt: new Date() });
-      this.wakeWaiter(String(doc._id), { kind: 'cancelled', reason });
-      this.notify(String(doc.userId), 'session_review_updated', mapped);
+      { new: true },
+    ).lean();
+    if (!doc) return null;
+
+    const mapped = this.mapReview(doc as unknown as Record<string, unknown>);
+    log.info({ reviewId, source: options.source ?? 'session', reason }, 'review.cancel');
+    this.notify(String(doc.userId), 'session_review_updated', mapped);
+    this.wakeWaiter(reviewId, { kind: 'cancelled', reason });
+    return mapped;
+  }
+
+  /**
+   * 用户主动取消：与提交共享同一 `PENDING + 归属` CAS。
+   * CAS 未命中（终态/不存在/非法 id/他人/跨租户）统一文案；成功方负责唤醒等待器与推送 SSE。
+   */
+  async cancel(userId: string, id: string): Promise<Record<string, unknown>> {
+    if (!mongoose.isValidObjectId(id)) {
+      throw new Error('Review not found or already resolved');
     }
-    return pending.length;
+    const mapped = await this.cancelPendingReview(id, 'user_cancelled', {
+      userId,
+      source: 'user',
+    });
+    if (!mapped) {
+      log.debug({ reviewId: id }, 'session-review-cancel-cas-miss');
+      throw new Error('Review not found or already resolved');
+    }
+    log.info(
+      { reviewId: id, sessionId: String(mapped.sessionId), reason: 'user_cancelled' },
+      'session-review-cancelled',
+    );
+    return mapped;
+  }
+
+  /** 会话关闭/结束收敛：候选仅取 `_id`，逐条 CAS，返回实际迁移条数。 */
+  async cancelBySession(sessionId: string, reason: ReviewCancelReason = 'session_closed'): Promise<number> {
+    if (!mongoose.isValidObjectId(sessionId)) return 0;
+    const pending = await SessionReview.find({ sessionId, status: 'PENDING' })
+      .select('_id')
+      .lean();
+    const source: ReviewCancelSource = reason === 'generation_cancelled' ? 'generation' : 'session';
+    let cancelled = 0;
+    for (const doc of pending as Array<{ _id: unknown }>) {
+      const mapped = await this.cancelPendingReview(String(doc._id), reason, { source });
+      if (mapped) cancelled += 1;
+    }
+    return cancelled;
+  }
+
+  /**
+   * 后台兜底扫描：收敛 `status=PENDING && createdAt < cutoff` 的过期评审。
+   * 单轮仅取 `_id`（跨用户全量，不返回内容），逐条复用 `cancelPendingReview` 保证幂等推送。
+   */
+  async sweepExpiredReviews(input: {
+    cutoff: Date;
+    limit: number;
+  }): Promise<{ scanned: number; cancelled: number }> {
+    const pending = await SessionReview.find({
+      status: 'PENDING',
+      createdAt: { $lt: input.cutoff },
+    })
+      .sort({ createdAt: 1 })
+      .limit(input.limit)
+      .select('_id')
+      .lean();
+    let cancelled = 0;
+    for (const doc of pending as Array<{ _id: unknown }>) {
+      const mapped = await this.cancelPendingReview(String(doc._id), 'timeout', {
+        source: 'sweeper',
+      });
+      if (mapped) cancelled += 1;
+    }
+    return { scanned: pending.length, cancelled };
   }
 
   /**
@@ -256,21 +380,37 @@ export class SessionReviewService {
     });
   }
 
+  /** 供入口/中断链路在已注册等待器后按终态唤醒（不另建等待表）。 */
+  settleRegisteredWaiter(reviewId: string, result: ReviewWaitResult): void {
+    this.wakeWaiter(reviewId, result);
+  }
+
   private async timeoutReview(reviewId: string): Promise<void> {
     try {
-      const doc = await SessionReview.findOneAndUpdate(
-        { _id: reviewId, status: 'PENDING' },
-        { $set: { status: 'CANCELLED', cancelReason: 'timeout', resolvedAt: new Date() } },
-        { new: true },
-      ).lean();
-      if (doc) {
-        const mapped = this.mapReview(doc as unknown as Record<string, unknown>);
-        this.notify(String(doc.userId), 'session_review_updated', mapped);
+      const mapped = await this.cancelPendingReview(reviewId, 'timeout', { source: 'timer' });
+      if (mapped) return;
+
+      // CAS 未命中：可能已被用户取消 / 提交 / 会话关闭抢先写入终态。
+      // 必须回读真实终态并按真实原因/结论唤醒，避免把等待器错误解析为 timeout。
+      const current = await SessionReview.findById(reviewId).lean();
+      if (current) {
+        log.warn({ reviewId, status: current.status }, 'session-review-terminal-cas-miss');
+        const currentMapped = this.mapReview(current as unknown as Record<string, unknown>);
+        if (current.status === 'CANCELLED') {
+          const reason = (current.cancelReason as ReviewCancelReason | null | undefined) ?? 'timeout';
+          this.wakeWaiter(reviewId, { kind: 'cancelled', reason });
+        } else if (current.status !== 'PENDING') {
+          this.wakeWaiter(reviewId, { kind: 'resolved', review: currentMapped });
+        } else {
+          this.wakeWaiter(reviewId, { kind: 'cancelled', reason: 'timeout' });
+        }
       }
     } catch (err) {
       log.warn({ err, reviewId }, 'review timeout CAS failed');
+    } finally {
+      // DB 瞬时异常时也不让本地 waiter 悬挂（CAS 命中时已由 cancelPendingReview 唤醒，此处为幂等兜底）
+      this.settleRegisteredWaiter(reviewId, { kind: 'cancelled', reason: 'timeout' });
     }
-    this.wakeWaiter(reviewId, { kind: 'cancelled', reason: 'timeout' });
   }
 
   private wakeWaiter(reviewId: string, result: ReviewWaitResult): void {

@@ -173,6 +173,12 @@ vi.mock('./workgroup/platform-servers.js', () => ({
   ensureOrchestratorToolsServer: vi.fn(async () => 'mcp-workgroup-orchestrator-tools'),
 }));
 
+vi.mock('./session-review-service.js', () => ({
+  sessionReviewService: {
+    cancelBySession: vi.fn().mockResolvedValue(0),
+  },
+}));
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
 }));
@@ -222,6 +228,7 @@ import { CustomMcpServer } from '../models/custom-mcp-server.js';
 import { getRedisClient } from '../middleware/redis.js';
 import { mcpEndpointService } from './mcp-endpoint.js';
 import { commitSettingsService } from './commit-settings-service.js';
+import { sessionReviewService } from './session-review-service.js';
 import { runWithWorkspace } from './workspace-context.js';
 
 const mockRedis = {
@@ -1465,6 +1472,39 @@ describe('SessionService', () => {
         'session:command',
         expect.stringContaining('"type":"acp:stop"'),
       );
+    });
+
+    it('waitForStopAck=true 时先清陈旧 ack、发 stop 后等待控制器回执（先停后删）', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({ status: 'idling' })),
+      } as never);
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+        mockSessionDoc({ status: 'ended' }) as never,
+      );
+      mockRedis.get.mockResolvedValue(JSON.stringify({ stopped: true }));
+
+      const result = await sessionService.close('sess-1', 'user-1', { waitForStopAck: true });
+
+      expect(result).toBe(true);
+      expect(mockRedis.del).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:command',
+        expect.stringContaining('"type":"acp:stop"'),
+      );
+      expect(mockRedis.get).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+    });
+
+    it('waitForStopAck=true 但会话已结束时不等待回执（无在途 ACP 进程）', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(mockSessionDoc({ status: 'ended' })),
+      } as never);
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+        mockSessionDoc({ status: 'ended' }) as never,
+      );
+
+      await sessionService.close('sess-1', 'user-1', { waitForStopAck: true });
+
+      expect(mockRedis.get).not.toHaveBeenCalledWith('acp:stop:ack:sess-1');
     });
 
     it('should NOT revoke MCP endpoint on close for workflow node session (validity follows workflow)', async () => {
@@ -4938,5 +4978,160 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
 
     expect(mcpEndpointService.revokeEndpoint).toHaveBeenCalledWith('sess-1');
     expect(Session.deleteOne).toHaveBeenCalledWith({ _id: expect.anything() });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// awaitSessionIdle（T-WGSIDLE1~6，#762）：停止后等待会话真正空闲
+// ---------------------------------------------------------------------------
+
+describe('SessionService.awaitSessionIdle（T-WGSIDLE1~6）', () => {
+  function mockStatus(getStatus: () => string | null) {
+    vi.mocked(Session.findById).mockImplementation(
+      () =>
+        ({
+          select: vi.fn(() => ({ lean: vi.fn(async () => {
+            const status = getStatus();
+            return status === null ? null : { status };
+          }) })),
+        }) as never,
+    );
+  }
+
+  it('T-WGSIDLE1: 初读即 idling 立即返回，且 finally 注销监听', async () => {
+    mockStatus(() => 'idling');
+    const unsubscribe = vi.fn();
+    const spy = vi.spyOn(sessionService, 'onSessionStatus').mockReturnValue(unsubscribe);
+
+    await expect(sessionService.awaitSessionIdle('sess-1')).resolves.toBe('idling');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it('T-WGSIDLE2: 事件收敛（DB 二次核读为 idling 才返回）', async () => {
+    let status: string | null = 'running';
+    mockStatus(() => status);
+    setTimeout(() => {
+      status = 'idling';
+      void sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'idling' });
+    }, 10);
+
+    await expect(sessionService.awaitSessionIdle('sess-1', 2_000)).resolves.toBe('idling');
+  });
+
+  it('T-WGSIDLE3: 无事件时 500ms 轮询兜底收敛', async () => {
+    let reads = 0;
+    vi.mocked(Session.findById).mockImplementation(
+      () =>
+        ({
+          select: vi.fn(() => ({ lean: vi.fn(async () => {
+            reads += 1;
+            return { status: reads >= 2 ? 'idling' : 'running' };
+          }) })),
+        }) as never,
+    );
+
+    await expect(sessionService.awaitSessionIdle('sess-1', 3_000)).resolves.toBe('idling');
+  });
+
+  it('T-WGSIDLE4: ended / disconnected / 会话行缺失提前返回（不空等）', async () => {
+    mockStatus(() => 'ended');
+    await expect(sessionService.awaitSessionIdle('sess-1', 5_000)).resolves.toBe('ended');
+    mockStatus(() => 'disconnected');
+    await expect(sessionService.awaitSessionIdle('sess-1', 5_000)).resolves.toBe('disconnected');
+    mockStatus(() => null);
+    await expect(sessionService.awaitSessionIdle('sess-1', 5_000)).resolves.toBe('ended');
+  });
+
+  it('T-WGSIDLE5: 超时返回 timeout（不抛错，映射交调用方）', async () => {
+    mockStatus(() => 'running');
+    const started = Date.now();
+    await expect(sessionService.awaitSessionIdle('sess-1', 40)).resolves.toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('T-WGSIDLE6: 无关会话/其他状态事件不提前结束等待；结束后无残留监听', async () => {
+    mockStatus(() => 'running');
+    const noisy = setInterval(() => {
+      void sessionService.notifySessionStatus({ sessionId: 'other', status: 'idling' });
+    }, 10);
+
+    try {
+      await expect(sessionService.awaitSessionIdle('sess-1', 60)).resolves.toBe('timeout');
+    } finally {
+      clearInterval(noisy);
+    }
+
+    // 结束后已注销：后续 idling 事件不会让已结束的等待继续（再次等待仍按 DB 超时）
+    await expect(sessionService.awaitSessionIdle('sess-1', 20)).resolves.toBe('timeout');
+  });
+});
+
+describe('SessionService.cancelGeneration 评审联动（T-RLH29）', () => {
+  function writableSession() {
+    return mockSessionDoc({
+      status: 'running',
+      controllerWorkspaceId: oid('ws-1'),
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(writableSession()));
+    vi.mocked(Controller.findOne).mockReturnValue(
+      leanQuery({ _id: oid('ctrl-1'), type: 'local', platform: null }),
+    );
+    vi.mocked(ControllerWorkspace.exists).mockResolvedValue({ _id: oid('ws-1') } as never);
+  });
+
+  it('先下发 acp:cancel，再收敛本会话 generation_cancelled', async () => {
+    const order: string[] = [];
+    mockRedis.publish.mockImplementation(async () => {
+      order.push('publish');
+      return 1;
+    });
+    vi.mocked(sessionReviewService.cancelBySession).mockImplementation(async () => {
+      order.push('cancelBySession');
+      return 2;
+    });
+
+    await expect(sessionService.cancelGeneration('sess-1', 'user-1')).resolves.toBe(true);
+
+    expect(order).toEqual(['publish', 'cancelBySession']);
+    expect(mockRedis.publish).toHaveBeenCalledWith(
+      'session:command',
+      expect.stringContaining('"type":"acp:cancel"'),
+    );
+    expect(sessionReviewService.cancelBySession).toHaveBeenCalledWith(
+      'sess-1',
+      'generation_cancelled',
+    );
+  });
+
+  it('评审收敛失败仍返回 true（best-effort，命令已下发）', async () => {
+    mockRedis.publish.mockResolvedValue(1 as never);
+    vi.mocked(sessionReviewService.cancelBySession).mockRejectedValueOnce(
+      new Error('mongo blip'),
+    );
+
+    await expect(sessionService.cancelGeneration('sess-1', 'user-1')).resolves.toBe(true);
+    expect(mockRedis.publish).toHaveBeenCalled();
+  });
+
+  it('归属失败 / 只读守卫失败不触发评审收敛与命令', async () => {
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(null));
+    await expect(sessionService.cancelGeneration('sess-1', 'user-1')).resolves.toBe(false);
+    expect(sessionReviewService.cancelBySession).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
+
+    vi.mocked(Session.findOne).mockReturnValue(leanQuery(writableSession()));
+    vi.mocked(Controller.findOne).mockReturnValue(leanQuery(null));
+    await expect(sessionService.cancelGeneration('sess-1', 'user-1')).rejects.toThrow(
+      'session is ended',
+    );
+    expect(sessionReviewService.cancelBySession).not.toHaveBeenCalled();
+    expect(mockRedis.publish).not.toHaveBeenCalled();
   });
 });

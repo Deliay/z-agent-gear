@@ -3,22 +3,20 @@ import { NavLink } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Archive, ChevronDown, ChevronRight, Plus, Users } from 'lucide-react';
 import {
-  GET_WORKGROUPS,
-  type GetWorkgroupsQuery,
-  type GetWorkgroupsVariables,
-  type WorkgroupData,
+  GET_WORKGROUP_SUMMARIES,
+  type GetWorkgroupSummariesQuery,
+  type GetWorkgroupSummariesVariables,
+  type WorkgroupSummaryData,
 } from '@/graphql/workgroup';
 import CreateWorkgroupDialog from '@/components/workgroup/CreateWorkgroupDialog';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
 import { cn } from '@/lib/utils';
 
-/** 成员数展示排除 @人类（D10：仅统计 Agent 成员） */
-function agentMemberCount(workgroup: WorkgroupData): number {
-  return workgroup.members.filter((member) => member.kind !== 'HUMAN').length;
-}
-
-/** 列表排序：createdAt 倒序 + id tie-break（防轮询跳动） */
-function sortWorkgroups(items: WorkgroupData[]): WorkgroupData[] {
+/**
+ * 列表排序：createdAt 倒序 + id tie-break（防轮询跳动）。
+ * 服务端已按同口径排序，前端保留本地稳定排序作为防御。
+ */
+function sortWorkgroups(items: WorkgroupSummaryData[]): WorkgroupSummaryData[] {
   return [...items].sort((a, b) => {
     const diff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     if (diff !== 0 && Number.isFinite(diff)) return diff;
@@ -27,7 +25,7 @@ function sortWorkgroups(items: WorkgroupData[]): WorkgroupData[] {
 }
 
 interface WorkgroupEntryProps {
-  workgroup: WorkgroupData;
+  workgroup: WorkgroupSummaryData;
   /** 已归档条目：置灰且不展示未读徽标 */
   dimmed?: boolean;
 }
@@ -73,7 +71,7 @@ function WorkgroupEntry({ workgroup, dimmed = false }: WorkgroupEntryProps) {
           </span>
         </span>
         <span className="pl-5 text-xs tabular-nums text-muted-foreground">
-          {agentMemberCount(workgroup)} 名成员
+          {workgroup.memberCount} 名成员
         </span>
       </NavLink>
     </li>
@@ -81,33 +79,86 @@ function WorkgroupEntry({ workgroup, dimmed = false }: WorkgroupEntryProps) {
 }
 
 /**
+ * 已归档列表查询（首次展开后才挂载）：
+ * - 挂载前**不创建任何 Apollo observable**，保证「未展开归档段」不会被
+ *   `refetchQueries({ include: [GET_WORKGROUP_SUMMARIES] })` 误触发请求；
+ * - 首次加载后保持挂载（折叠只控制渲染），因此「展开 → 收起 → 再展开」
+ *   不会重复请求，归档 mutation 的 `refetchQueries` 也能刷新已展开过的归档段。
+ */
+function ArchivedWorkgroupList({ open }: { open: boolean }) {
+  const { data, loading, error, refetch } = useQuery<
+    GetWorkgroupSummariesQuery,
+    GetWorkgroupSummariesVariables
+  >(GET_WORKGROUP_SUMMARIES, {
+    variables: { archived: true },
+    fetchPolicy: 'cache-and-network',
+    notifyOnNetworkStatusChange: false,
+  });
+
+  const workgroups = useMemo(
+    () => sortWorkgroups(data?.workgroupSummaries ?? []),
+    [data],
+  );
+
+  if (!open) return null;
+
+  return (
+    <div className="mt-1 max-h-60 overflow-y-auto pl-2">
+      {loading && !data ? (
+        <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
+      ) : error && !data ? (
+        <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
+          加载失败
+          <button
+            type="button"
+            className="ml-2 underline hover:text-foreground"
+            onClick={() => void refetch()}
+          >
+            重试
+          </button>
+        </div>
+      ) : workgroups.length === 0 ? (
+        <p className="px-2.5 py-1.5 text-xs text-muted-foreground">暂无归档</p>
+      ) : (
+        <ul className="space-y-0.5" data-testid="sidebar-archived-workgroup-list">
+          {workgroups.map((workgroup) => (
+            <WorkgroupEntry key={workgroup.id} workgroup={workgroup} dimmed />
+          ))}
+        </ul>
+      )}
+      {/* 已有数据时刷新失败：保留列表，就地提示重试（不清空） */}
+      {error && data && (
+        <div
+          data-testid="workgroup-archived-refresh-error"
+          className="px-2.5 py-1.5 text-xs text-muted-foreground"
+        >
+          刷新失败
+          <button
+            type="button"
+            className="ml-2 underline hover:text-foreground"
+            onClick={() => void refetch()}
+          >
+            重试
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * 已归档工作组：常驻折叠行（默认收起、无计数、无未读徽标），
- * 首次展开才按需查询 `workgroups(archived: true)`，三态就地呈现（对齐工作流归档体验）。
- *
- * `skip` 只在首次展开前为 true：一旦加载过即保持查询订阅（折叠只控制渲染），
- * 因此「展开 → 收起 → 再展开」不会重复请求（Apollo 缓存），且归档 mutation 的
- * `refetchQueries: [GET_WORKGROUPS]` 仍能命中该查询并刷新已归档段。
+ * 首次展开才挂载查询，三态就地呈现（对齐工作流归档体验）。
  */
 function ArchivedWorkgroupGroup() {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [archivedLoaded, setArchivedLoaded] = useState(false);
-  const { data, loading, error, refetch } = useQuery<
-    GetWorkgroupsQuery,
-    GetWorkgroupsVariables
-  >(GET_WORKGROUPS, {
-    variables: { archived: true },
-    skip: !archivedLoaded,
-    fetchPolicy: 'cache-and-network',
-    notifyOnNetworkStatusChange: false,
-  });
 
   const handleToggle = () => {
     const next = !archivedOpen;
     setArchivedOpen(next);
     if (next) setArchivedLoaded(true);
   };
-
-  const workgroups = useMemo(() => sortWorkgroups(data?.workgroups ?? []), [data]);
 
   return (
     <div className="shrink-0 border-t border-sidebar-border px-2 py-1.5">
@@ -125,54 +176,34 @@ function ArchivedWorkgroupGroup() {
         <Archive className="size-3.5 shrink-0" />
         <span>已归档</span>
       </button>
-      {archivedOpen && (
-        <div className="mt-1 max-h-60 overflow-y-auto pl-2">
-          {loading && !data ? (
-            <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
-          ) : error ? (
-            <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
-              加载失败
-              <button
-                type="button"
-                className="ml-2 underline hover:text-foreground"
-                onClick={() => void refetch()}
-              >
-                重试
-              </button>
-            </div>
-          ) : workgroups.length === 0 ? (
-            <p className="px-2.5 py-1.5 text-xs text-muted-foreground">暂无归档</p>
-          ) : (
-            <ul className="space-y-0.5" data-testid="sidebar-archived-workgroup-list">
-              {workgroups.map((workgroup) => (
-                <WorkgroupEntry key={workgroup.id} workgroup={workgroup} dimmed />
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
+      {archivedLoaded && <ArchivedWorkgroupList open={archivedOpen} />}
     </div>
   );
 }
 
 /**
  * 工作组领域专视图（侧边栏第五领域）：
- * 两段式「活跃列表 + 底部已归档折叠区」；独立 `workgroups` 查询（不并入 HOME_OVERVIEW，
- * 知识库树先例 D11），活跃列表保持 15s 轮询与就地错误重试；条目点击进入 `/workgroups/:id`。
+ * 两段式「活跃列表 + 底部已归档折叠区」；独立 `workgroupSummaries` 汇总查询
+ * （#763；不并入 HOME_OVERVIEW，知识库树先例 D11）。响应只含列表所需信息，
+ * 请求体不随成员与消息数量放大；活跃列表保持 15s 轮询与就地错误重试；
+ * 条目点击进入 `/workgroups/:id`。
  */
 export default function WorkgroupsPanel() {
   const [createOpen, setCreateOpen] = useState(false);
   const { data, loading, error, refetch } = useQuery<
-    GetWorkgroupsQuery,
-    GetWorkgroupsVariables
-  >(GET_WORKGROUPS, {
+    GetWorkgroupSummariesQuery,
+    GetWorkgroupSummariesVariables
+  >(GET_WORKGROUP_SUMMARIES, {
     variables: { archived: false },
     fetchPolicy: 'cache-and-network',
     pollInterval: 15000,
     notifyOnNetworkStatusChange: false,
   });
 
-  const workgroups = useMemo(() => sortWorkgroups(data?.workgroups ?? []), [data]);
+  const workgroups = useMemo(
+    () => sortWorkgroups(data?.workgroupSummaries ?? []),
+    [data],
+  );
 
   return (
     <div
@@ -195,7 +226,7 @@ export default function WorkgroupsPanel() {
         </div>
         {loading && !data ? (
           <p className="px-2.5 py-1.5 text-xs text-muted-foreground">加载中…</p>
-        ) : error ? (
+        ) : error && !data ? (
           <div className="px-2.5 py-1.5 text-xs text-muted-foreground">
             加载失败
             <button
@@ -224,6 +255,22 @@ export default function WorkgroupsPanel() {
               <WorkgroupEntry key={workgroup.id} workgroup={workgroup} />
             ))}
           </ul>
+        )}
+        {/* 已有数据时刷新失败：保留列表，就地提示重试（不清空） */}
+        {error && data && (
+          <div
+            data-testid="workgroup-active-refresh-error"
+            className="px-2.5 py-1 text-xs text-muted-foreground"
+          >
+            刷新失败
+            <button
+              type="button"
+              className="ml-2 underline hover:text-foreground"
+              onClick={() => void refetch()}
+            >
+              重试
+            </button>
+          </div>
         )}
       </div>
 

@@ -73,6 +73,8 @@ describe('NotificationEventPublisher', () => {
       todoId: 'todo-1',
       interactionId: 'req-1',
       reviewId: null,
+      workgroupId: null,
+      memberSlug: null,
     });
 
     expect(redis.xadd).toHaveBeenCalledWith(
@@ -105,6 +107,56 @@ describe('NotificationEventPublisher', () => {
   it('T-NTS2：写库异常被吞掉（主流程零影响）', async () => {
     vi.mocked(NotificationOutbox.create).mockRejectedValueOnce(new Error('mongo down'));
     await expect(publisher.enqueueTodoCreated(todo(), { tenantId: 'tenant-1' })).resolves.toBeUndefined();
+  });
+
+  it('T-NTESC1：workgroup.idle.escalated 信封（事件/类别/深链/元数据/幂等键）', async () => {
+    await publisher.enqueueWorkgroupIdleEscalated({
+      eventId: 'workgroup-idle:m-1:1765526400000',
+      workgroupId: 'wg-1',
+      workgroupName: 'Alpha',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      workspaceId: 'ws-1',
+      memberSlug: 'dev',
+      title: '工作组需要人工介入',
+      summary: '工作组「Alpha」成员 dev 连续未汇报',
+    });
+
+    const created = vi.mocked(NotificationOutbox.create).mock.calls[0]![0] as Record<string, unknown>;
+    expect(created).toMatchObject({
+      eventId: 'workgroup-idle:m-1:1765526400000',
+      tenantId: 'tenant-1',
+      workspaceId: 'ws-1',
+      userId: 'user-1',
+      eventType: 'workgroup.idle.escalated',
+      category: 'WORKGROUP_INTERVENTION',
+    });
+    const payload = created.payload as Record<string, any>;
+    expect(payload.deepLink).toBe('http://localhost:5173/workgroups/wg-1');
+    expect(payload.data).toMatchObject({
+      workgroupId: 'wg-1',
+      memberSlug: 'dev',
+      sessionId: null,
+    });
+    expect(payload.summary).toContain('Alpha');
+    expect(payload.summary).not.toContain('等待补充测试');
+    expect(redis.xadd).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-NTESC1：同 eventId 撞唯一索引 → 幂等忽略', async () => {
+    vi.mocked(NotificationOutbox.create).mockRejectedValueOnce(
+      Object.assign(new Error('duplicate'), { code: 11000 }) as never,
+    );
+    await publisher.enqueueWorkgroupIdleEscalated({
+      eventId: 'workgroup-idle:m-1:1765526400000',
+      workgroupId: 'wg-1',
+      workgroupName: 'Alpha',
+      userId: 'user-1',
+      memberSlug: 'dev',
+      title: 't',
+      summary: 's',
+    });
+    expect(redis.xadd).not.toHaveBeenCalled();
   });
 
   it('review 入站：eventId=review:<id>，深链带 ?review=', async () => {

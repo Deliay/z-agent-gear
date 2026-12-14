@@ -1,21 +1,43 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import type {
-  WorkgroupData,
-  WorkgroupWorktreeData,
+import {
+  GET_WORKGROUP_SUMMARIES,
+  type WorkgroupData,
+  type WorkgroupMemberData,
+  type WorkgroupSharedWorktreeData,
+  type WorkgroupWorktreeData,
 } from '@/graphql/workgroup';
 
-const { mockUseQuery, mockUseMutation, mockUseIsMobile, archiveMock, deleteMock, refetchMock, toastSuccess } =
-  vi.hoisted(() => ({
-    mockUseQuery: vi.fn(),
-    mockUseMutation: vi.fn(),
-    mockUseIsMobile: vi.fn(() => false),
-    archiveMock: vi.fn(async () => ({ data: {} })),
-    deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
-    refetchMock: vi.fn(async () => ({})),
-    toastSuccess: vi.fn(),
-  }));
+const {
+  mockUseQuery,
+  mockUseMutation,
+  mockUseIsMobile,
+  archiveMock,
+  deleteMock,
+  nudgeMock,
+  switchMock,
+  destroyMemberMock,
+  retryMemberMock,
+  refetchMock,
+  toastSuccess,
+  toastError,
+  mutationConfigs,
+} = vi.hoisted(() => ({
+  mockUseQuery: vi.fn(),
+  mockUseMutation: vi.fn(),
+  mockUseIsMobile: vi.fn(() => false),
+  archiveMock: vi.fn(async () => ({ data: {} })),
+  deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
+  nudgeMock: vi.fn(async () => ({ data: {} })),
+  switchMock: vi.fn(async () => ({ data: {} })),
+  destroyMemberMock: vi.fn(async () => ({ data: {} })),
+  retryMemberMock: vi.fn(async () => ({ data: {} })),
+  refetchMock: vi.fn(async () => ({})),
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  mutationConfigs: [] as Array<{ name: string; options: Record<string, unknown> | undefined }>,
+}));
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
@@ -29,18 +51,42 @@ vi.mock('@/hooks/useIsMobile', () => ({
 }));
 
 vi.mock('sonner', () => ({
-  toast: { success: toastSuccess, error: vi.fn() },
+  toast: { success: toastSuccess, error: toastError },
 }));
 
 vi.mock('@/components/session/SessionView', () => ({
-  default: ({ sessionId }: { sessionId: string }) => (
-    <div data-testid="session-view-mock">{sessionId}</div>
+  default: ({
+    sessionId,
+    readOnlySyncToken,
+  }: {
+    sessionId: string;
+    readOnlySyncToken?: string;
+  }) => (
+    <div
+      data-testid="session-view-mock"
+      data-session-id={sessionId}
+      data-readonly-sync-token={readOnlySyncToken ?? ''}
+    >
+      {sessionId}
+    </div>
   ),
 }));
 
 vi.mock('@/components/workgroup/WorkgroupWorktreesTab', () => ({
-  default: ({ workgroupId, archived }: { workgroupId: string; archived?: boolean }) => (
-    <div data-testid="workgroup-worktrees-mock" data-archived={String(Boolean(archived))}>
+  default: ({
+    workgroupId,
+    archived,
+    worktreeMode,
+  }: {
+    workgroupId: string;
+    archived?: boolean;
+    worktreeMode?: string;
+  }) => (
+    <div
+      data-testid="workgroup-worktrees-mock"
+      data-archived={String(Boolean(archived))}
+      data-worktree-mode={worktreeMode ?? ''}
+    >
       {workgroupId}
     </div>
   ),
@@ -50,7 +96,24 @@ vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>();
   return {
     ...actual,
-    ReactFlow: () => <div data-testid="react-flow-mock" />,
+    ReactFlow: ({
+      nodes,
+    }: {
+      nodes: Array<{ id: string; data: { label: string; onSelect?: () => void } }>;
+    }) => (
+      <div data-testid="react-flow-mock">
+        {nodes.map((node) => (
+          <button
+            key={node.id}
+            type="button"
+            data-testid={`graph-node-${node.id}`}
+            onClick={() => node.data.onSelect?.()}
+          >
+            {node.data.label}
+          </button>
+        ))}
+      </div>
+    ),
     Background: () => null,
     Controls: () => null,
   };
@@ -65,7 +128,14 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
     controllerId: 'ctrl-1',
     workspaceId: 'ws-1',
     status: 'ACTIVE',
+    worktreeMode: 'PER_MEMBER',
     initNewWorktree: true,
+    worktreePath: null,
+    worktreeBranch: null,
+    worktreeCleanupState: 'NONE',
+    worktreeCleanupError: null,
+    worktreeCleanupAttemptedAt: null,
+    worktreeRemovedAt: null,
     unreadForHuman: 0,
     createdAt: '2026-11-30T00:00:00.000Z',
     members: [
@@ -79,6 +149,10 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
         state: 'ACTIVE',
         sessionId: 'sess-1',
         agentConfig: null,
+        worktreeMode: 'INHERIT',
+        worktreeScope: 'MEMBER_ISOLATED',
+        worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
+        worktreeBranch: 'wg/orchestrator',
         createdAt: '2026-11-30T00:00:00.000Z',
         destroyedAt: null,
       },
@@ -92,6 +166,10 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
         state: 'ACTIVE',
         sessionId: null,
         agentConfig: null,
+        worktreeMode: 'INHERIT',
+        worktreeScope: null,
+        worktreePath: null,
+        worktreeBranch: null,
         createdAt: '2026-11-30T00:00:00.000Z',
         destroyedAt: null,
       },
@@ -101,7 +179,12 @@ function makeWorkgroup(overrides: Partial<WorkgroupData> = {}): WorkgroupData {
   };
 }
 
+function defaultRetryable(state: WorkgroupWorktreeData['cleanupState']): boolean {
+  return state === 'NONE' || state === 'FAILED';
+}
+
 function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): WorkgroupWorktreeData {
+  const cleanupState = overrides.cleanupState ?? 'NONE';
   return {
     id: 'm-1',
     memberSlug: 'orchestrator',
@@ -113,10 +196,67 @@ function makeWorktree(overrides: Partial<WorkgroupWorktreeData> = {}): Workgroup
     acpServerType: 'opencode',
     worktreeBranch: 'wg/orchestrator',
     worktreePath: '/home/worker/.zag/worktrees/ws/orchestrator',
-    cleanupState: 'NONE',
+    activeSessionCount: 1,
+    cleanupState,
     cleanupError: null,
     cleanupAttemptedAt: null,
     removedAt: null,
+    cleanupRetryable: defaultRetryable(cleanupState),
+    ...overrides,
+  };
+}
+
+function makeSharedWorktree(
+  overrides: Partial<WorkgroupSharedWorktreeData> = {},
+): WorkgroupSharedWorktreeData {
+  const cleanupState = overrides.cleanupState ?? 'NONE';
+  return {
+    worktreePath: '/home/worker/.zag/worktrees/ws/group-shared',
+    worktreeBranch: 'wg/group-shared',
+    activeSessionCount: 2,
+    cleanupState,
+    cleanupError: null,
+    cleanupAttemptedAt: null,
+    removedAt: null,
+    cleanupRetryable: defaultRetryable(cleanupState),
+    ...overrides,
+  };
+}
+
+function makeSwitchableMember(
+  overrides: Partial<WorkgroupMemberData> = {},
+): WorkgroupMemberData {
+  return {
+    id: 'm-2',
+    slug: 'backend',
+    kind: 'MEMBER',
+    subject: '后端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'ACTIVE',
+    sessionId: 'sess-2',
+    sessionStatus: 'idling',
+    idleActionCount: 0,
+    idleActionAt: null,
+    idleStalled: false,
+    agentConfig: {
+      acpServerType: 'opencode',
+      modeId: 'build',
+      modelId: 'claude-sonnet-4',
+    },
+    effectiveModelId: 'claude-sonnet-4',
+    effectiveModeId: 'build',
+    availableModels: [
+      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+      { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
+    ],
+    availableModes: [{ id: 'build', name: 'Build', description: '实现模式' }],
+    worktreeMode: 'INHERIT',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    destroyedAt: null,
     ...overrides,
   };
 }
@@ -125,6 +265,7 @@ interface PageState {
   pageData?: WorkgroupData;
   pageLoading?: boolean;
   worktrees?: WorkgroupWorktreeData[];
+  sharedWorktree?: WorkgroupSharedWorktreeData | null;
   worktreesLoading?: boolean;
   worktreesError?: boolean;
 }
@@ -133,11 +274,14 @@ function installQueries(state: PageState = {}) {
   mockUseQuery.mockImplementation(
     (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
       const name = doc?.definitions?.[0]?.name?.value ?? '';
-      if (name === 'GetWorkgroupWorktrees') {
+      if (name === 'GetWorkgroupWorktreesOverview') {
         return {
           data: state.worktreesLoading || state.worktreesError
             ? undefined
-            : { workgroupWorktrees: state.worktrees ?? [makeWorktree()] },
+            : {
+                workgroupWorktrees: state.worktrees ?? [makeWorktree()],
+                workgroupSharedWorktree: state.sharedWorktree ?? null,
+              },
           loading: state.worktreesLoading ?? false,
           error: state.worktreesError ? new Error('worktrees unavailable') : undefined,
           refetch: refetchMock,
@@ -171,12 +315,20 @@ describe('WorkgroupPage', () => {
     vi.clearAllMocks();
     mockUseIsMobile.mockReturnValue(false);
     installQueries();
+    mutationConfigs.length = 0;
     mockUseMutation.mockImplementation(
-      (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
+      (
+        doc: { definitions?: Array<{ name?: { value?: string } }> },
+        options?: Record<string, unknown>,
+      ) => {
         const name = doc?.definitions?.[0]?.name?.value ?? '';
-        return name === 'ArchiveWorkgroup'
-          ? [archiveMock, { loading: false }]
-          : [deleteMock, { loading: false }];
+        mutationConfigs.push({ name, options });
+        if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
+        if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
+        if (name === 'SwitchWorkgroupMemberModel') return [switchMock, { loading: false }];
+        if (name === 'DestroyWorkgroupMember') return [destroyMemberMock, { loading: false }];
+        if (name === 'RetryWorkgroupMember') return [retryMemberMock, { loading: false }];
+        return [deleteMock, { loading: false }];
       },
     );
   });
@@ -197,6 +349,51 @@ describe('WorkgroupPage', () => {
 
     fireEvent.click(screen.getByTestId('workgroup-tab-worktrees'));
     expect(screen.getByTestId('workgroup-worktrees-mock')).toHaveTextContent('wg-1');
+  });
+
+  it('T-WGWTM-WEB7: 头部展示策略徽标；GROUP_SHARED 展示共享分支/路径并传给 Worktrees 页签', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        worktreeMode: 'GROUP_SHARED',
+        initNewWorktree: false,
+        worktreeBranch: 'wg/group-shared',
+        worktreePath: '/home/worker/.zag/worktrees/ws/group-shared',
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('workgroup-worktree-mode-badge')).toHaveTextContent(
+      '工作组共享 Worktree',
+    );
+    expect(screen.getByTestId('workgroup-shared-worktree-summary')).toHaveTextContent(
+      'wg/group-shared',
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-worktrees'));
+    expect(screen.getByTestId('workgroup-worktrees-mock')).toHaveAttribute(
+      'data-worktree-mode',
+      'GROUP_SHARED',
+    );
+  });
+
+  it('T-WGWTM-WEB7b: 共享副本已清理给空态说明；PER_MEMBER 不展示共享路径', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        worktreeMode: 'GROUP_SHARED',
+        initNewWorktree: false,
+        worktreeCleanupState: 'REMOVED',
+      }),
+    });
+    const { unmount } = renderPage();
+    expect(screen.getByTestId('workgroup-shared-worktree-summary')).toHaveTextContent('共享副本已清理');
+    unmount();
+
+    installQueries({ pageData: makeWorkgroup({ worktreeMode: 'PER_MEMBER' }) });
+    renderPage();
+    expect(screen.getByTestId('workgroup-worktree-mode-badge')).toHaveTextContent(
+      '每个成员独立 Worktree',
+    );
+    expect(screen.queryByTestId('workgroup-shared-worktree-summary')).not.toBeInTheDocument();
   });
 
   it('移动端（<768px）隐藏协作拓扑页签，保留成员概览 / 群消息 / Worktrees', () => {
@@ -253,8 +450,11 @@ describe('WorkgroupPage', () => {
     );
   });
 
-  it('归档弹窗展示 worktree 数量并默认勾选强制销毁，提交显式 destroyWorktrees', async () => {
-    installQueries({ worktrees: [makeWorktree(), makeWorktree({ id: 'm-2', memberSlug: 'backend' })] });
+  it('归档弹窗展示 worktree 数量（含共享行）并默认勾选强制销毁，提交显式 destroyWorktrees', async () => {
+    installQueries({
+      worktrees: [makeWorktree()],
+      sharedWorktree: makeSharedWorktree(),
+    });
 
     renderPage();
 
@@ -326,6 +526,44 @@ describe('WorkgroupPage', () => {
     );
   });
 
+  it('T-WGWEB7: 空闲成员一键催促提交 note、成功后 refetch 刷新', async () => {
+    const idleMember = {
+      ...makeWorkgroup().members[0],
+      id: 'm-2',
+      slug: 'backend',
+      kind: 'MEMBER' as const,
+      subject: '后端开发',
+      state: 'ACTIVE' as const,
+      sessionStatus: 'idling',
+      lastSessionActivityAt: '2026-12-01T00:00:00.000Z',
+      idleActionCount: 1,
+      idleActionAt: '2026-12-01T00:01:00.000Z',
+      idleStalled: false,
+      agentConfig: null,
+    };
+    installQueries({ pageData: makeWorkgroup({ members: [idleMember] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-nudge-backend'));
+    fireEvent.change(await screen.findByTestId('workgroup-nudge-note'), {
+      target: { value: '请继续补充测试' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-nudge-submit'));
+
+    await waitFor(() =>
+      expect(nudgeMock).toHaveBeenCalledWith({
+        variables: {
+          id: 'wg-1',
+          memberId: 'm-2',
+          note: '请继续补充测试',
+        },
+      }),
+    );
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+    expect(refetchMock).toHaveBeenCalled();
+  });
+
   it('删除弹窗同样联动 worktree 清理并导航回首页', async () => {
     installQueries({ worktrees: [makeWorktree()] });
 
@@ -341,9 +579,261 @@ describe('WorkgroupPage', () => {
     await waitFor(() =>
       expect(deleteMock).toHaveBeenCalledWith({
         variables: { id: 'wg-1', destroyWorktrees: true },
-        refetchQueries: [expect.anything()],
+        refetchQueries: [GET_WORKGROUP_SUMMARIES],
       }),
     );
     await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+  });
+
+  it('T-WGSTB-WEB4a: 归档 mutation 以 DocumentNode 配置摘要刷新（真实请求行为见 WorkgroupsPanel.summariesRefetch.test.tsx）', async () => {
+    installQueries({ worktrees: [makeWorktree()] });
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    await screen.findByTestId('workgroup-destroy-worktrees');
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+
+    await waitFor(() => expect(archiveMock).toHaveBeenCalled());
+    const archiveConfig = mutationConfigs.find((config) => config.name === 'ArchiveWorkgroup');
+    // DocumentNode 直传、不显式给 variables：Apollo 按活跃/已展开的归档查询各自变量重取
+    expect(archiveConfig?.options?.refetchQueries).toEqual([GET_WORKGROUP_SUMMARIES]);
+  });
+
+  it('T-WGWEB16: 更换模型提交 mutation 入参、成功后 toast 与 refetch 刷新成员行', async () => {
+    const switchable = makeSwitchableMember();
+    // mutation 返回成员视图：toast 模型名优先取服务端返回清单
+    switchMock.mockResolvedValueOnce({
+      data: {
+        switchWorkgroupMemberModel: {
+          ...switchable,
+          effectiveModelId: 'claude-opus-4',
+          availableModels: [
+            { id: 'claude-opus-4', name: 'Claude Opus 4（服务端清单）', provider: 'anthropic' },
+          ],
+        },
+      },
+    });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.change(screen.getByTestId('workgroup-switch-model-prompt'), {
+      target: { value: '重点补齐测试' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(switchMock).toHaveBeenCalledWith({
+        variables: {
+          id: 'wg-1',
+          memberId: 'm-2',
+          modelId: 'claude-opus-4',
+          modeId: null,
+          continuePrompt: '重点补齐测试',
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith(
+        '已更换为 Claude Opus 4（服务端清单），成员将继续当前任务',
+      ),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('T-WGWEB16b: mutation 未返回清单时 toast 回退成员快照模型名', async () => {
+    const switchable = makeSwitchableMember();
+    switchMock.mockResolvedValueOnce({ data: {} });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith('已更换为 Claude Opus 4，成员将继续当前任务'),
+    );
+  });
+
+  it('T-WGWEB17: 更换失败逐字透传原因给弹窗，不重复 toast 且弹窗保持打开', async () => {
+    switchMock.mockRejectedValueOnce(
+      Object.assign(new Error('模型已切换，但续跑提示发送失败，请手动让成员继续'), {
+        graphQLErrors: [
+          {
+            message: '模型已切换，但续跑提示发送失败，请手动让成员继续',
+            extensions: { code: 'CONTINUE_PROMPT_FAILED' },
+          },
+        ],
+      }),
+    );
+    const switchable = makeSwitchableMember({
+      sessionStatus: 'running',
+      agentConfig: null,
+      availableModes: [],
+    });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    expect(await screen.findByTestId('workgroup-switch-model-error')).toHaveTextContent(
+      '模型已切换',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-step-continue')).toHaveAttribute(
+      'data-state',
+      'failed',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-dialog')).toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('T-WGFB-WEB3: SessionView key 仅 sessionId；readOnlySyncToken 随运行态变化且不重挂载，切换成员加载目标会话', () => {
+    const orchestrator = makeWorkgroup().members[0];
+    const human = makeWorkgroup().members[1];
+    const backend = makeSwitchableMember();
+    const renderTree = () => (
+      <MemoryRouter initialEntries={['/workgroups/wg-1']}>
+        <Routes>
+          <Route path="/workgroups/:id" element={<WorkgroupPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    installQueries({ pageData: makeWorkgroup({ members: [orchestrator, human, backend] }) });
+    const { rerender } = render(renderTree());
+
+    const node = screen.getByTestId('session-view-mock');
+    expect(node).toHaveAttribute('data-session-id', 'sess-1');
+    expect(node).toHaveAttribute('data-readonly-sync-token', 'ACTIVE::ACTIVE');
+
+    // 成员状态变化：key 不变（不重挂载），token 就地更新触发服务端只读态重拉
+    installQueries({
+      pageData: makeWorkgroup({
+        members: [
+          { ...orchestrator, state: 'FAILED', sessionStatus: 'ended' },
+          human,
+          backend,
+        ],
+      }),
+    });
+    rerender(renderTree());
+
+    const updated = screen.getByTestId('session-view-mock');
+    expect(updated).toBe(node);
+    expect(updated).toHaveAttribute('data-readonly-sync-token', 'FAILED:ended:ACTIVE');
+
+    // 切换成员仍按会话正常切换
+    fireEvent.click(screen.getByTestId('workgroup-member-row-backend'));
+    const switched = screen.getByTestId('session-view-mock');
+    expect(switched).not.toBe(node);
+    expect(switched).toHaveAttribute('data-session-id', 'sess-2');
+  });
+
+  it('T-WGFB-WEB1: 详情页头部挂载目标与环境摘要，继承成员展示组默认生效配置', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        goal: '长目标第一行\n第二行完整说明',
+        agentConfig: { acpServerType: 'codex', modeId: 'plan', modelId: 'gpt-5' },
+        projectWorkspace: {
+          id: 'ws-1',
+          name: '主仓库',
+          path: '/home/worker/workspace/repo',
+          controllerName: '本机',
+        },
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('workgroup-environment-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-environment-goal-summary')).toHaveTextContent(
+      '长目标第一行',
+    );
+    const config = screen.getByTestId('workgroup-member-config-orchestrator');
+    expect(config).toHaveTextContent('继承');
+    expect(config).toHaveTextContent('Codex · plan · gpt-5');
+
+    fireEvent.click(screen.getByTestId('workgroup-environment-toggle'));
+    expect(screen.getByTestId('workgroup-environment-goal')).toHaveTextContent(
+      '长目标第一行 第二行完整说明',
+    );
+    expect(screen.getByTestId('workgroup-environment-workspace')).toHaveTextContent('主仓库');
+  });
+
+  it('T-WGFB-WEB8: 拓扑点击成员切换左侧会话，点击人类参与者切群消息', () => {
+    const human = makeWorkgroup().members[1];
+    const backend = makeSwitchableMember();
+    installQueries({
+      pageData: makeWorkgroup({ members: [...makeWorkgroup().members, backend] }),
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-graph'));
+    fireEvent.click(screen.getByTestId('graph-node-backend'));
+    expect(screen.getByTestId('session-view-mock')).toHaveAttribute('data-session-id', 'sess-2');
+
+    fireEvent.click(screen.getByTestId('graph-node-human'));
+    expect(screen.getByTestId('workgroup-tab-messages')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('workgroup-message-composer')).toBeInTheDocument();
+    expect(human.kind).toBe('HUMAN');
+  });
+
+  it('T-WGFB-WEB6: 成员「重试拉起」调用 retryWorkgroupMember 并刷新详情', async () => {
+    retryMemberMock.mockClear();
+    refetchMock.mockClear();
+    const failed = makeSwitchableMember({
+      id: 'm-3',
+      slug: 'frontend',
+      state: 'FAILED',
+      sessionId: null,
+      sessionStatus: null,
+      failReason: '控制器离线',
+    });
+    installQueries({ pageData: makeWorkgroup({ members: [...makeWorkgroup().members, failed] }) });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-retry-frontend'));
+
+    await waitFor(() =>
+      expect(retryMemberMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', memberId: 'm-3' },
+      }),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('已重新拉起该成员，正在创建会话');
+  });
+
+  it('T-WGFB-WEB6b: 成员销毁经二次确认后调用 destroyWorkgroupMember 并刷新详情', async () => {
+    destroyMemberMock.mockClear();
+    refetchMock.mockClear();
+    const backend = makeSwitchableMember();
+    installQueries({ pageData: makeWorkgroup({ members: [...makeWorkgroup().members, backend] }) });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-backend'));
+    fireEvent.click(screen.getByTestId('workgroup-member-destroy-submit'));
+
+    await waitFor(() =>
+      expect(destroyMemberMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', memberId: 'm-2' },
+      }),
+    );
+    expect(refetchMock).toHaveBeenCalled();
+    expect(toastSuccess).toHaveBeenCalledWith('成员已销毁，会话转为只读回看');
+  });
+
+  it('T-WGFB-WEB5b: 群消息页签消费详情未读数驱动「全部标为已读」', () => {
+    installQueries({ pageData: makeWorkgroup({ unreadForHuman: 3 }) });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-tab-messages'));
+    expect(screen.getByTestId('workgroup-mark-all-read')).toBeEnabled();
   });
 });

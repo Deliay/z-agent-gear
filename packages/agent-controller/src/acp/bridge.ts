@@ -41,6 +41,11 @@ const PERMISSION_FALLBACK_TIMEOUT_MS = 905_000;
 
 /** 初始 mode/model 应用后回读确认失败时的重试间隔 */
 const INITIAL_CONFIG_RETRY_DELAY_MS = 300;
+/**
+ * 配置应用门上限（Issue #762 / 提案 D6/D14）：同会话 setMode/setModel 在途时，
+ * 空闲态首条 prompt 最多等这么久，超时告警后照常投递（永不阻塞用户输入）。
+ */
+const CONFIG_APPLY_GATE_TIMEOUT_MS = 5_000;
 /** 终端输出合并：50ms 时间窗 / 16KiB 字节窗先到先发；单批 ≤64KiB；缓冲硬上限 512KiB。 */
 const TERMINAL_MERGE_WINDOW_MS = 50;
 const TERMINAL_MERGE_BYTES = 16 * 1024;
@@ -292,6 +297,10 @@ export class AcpSessionBridge extends EventEmitter {
   private lastRunState: AcpSessionRunState = 'idle';
   private promptDispatching = false;
   private inputQueue: QueuedInput[] = [];
+  /** 运行期配置应用串行链（#762）：setMode/setModel 依序执行，且作为空闲态首条 prompt 的前置门 */
+  private configApplyChain: Promise<void> = Promise.resolve();
+  private configApplyInFlight = 0;
+  private configGateTimer: ReturnType<typeof setTimeout> | null = null;
   private textChunkBuffer = '';
   private textChunkMessageId: string | null | undefined;
   /** 文本缓冲所属通知级 scope（子会话流）；避免跨主/子会话合并成同一条消息。 */
@@ -543,6 +552,7 @@ export class AcpSessionBridge extends EventEmitter {
   async stop(options: { silent?: boolean } = {}): Promise<void> {    if (options.silent) this.silentStop = true;
     this.promptDispatching = false;
     this.inputQueue = [];
+    this.clearConfigApplyGate();
     // 会话关闭：所有在途问询/授权必须先同步收敛（在 cancel/closeSession 的 5s race 之前），
     // 否则 race 窗口内 1805s/905s timer 仍可能迟到发 timeout。
     this.settlePendingRequests('session stopped by user');
@@ -627,27 +637,89 @@ export class AcpSessionBridge extends EventEmitter {
   }
 
   async setMode(modeId: string): Promise<void> {
-    if (!this.adapter || !this.acpSessionId) return;
-    const modeConfig = findConfigByCategory(this.configOptions, 'mode');
-    if (modeConfig) {
-      // 配置项通道：Agent 提供 configOptions 时以配置项为准；复用 setConfigOption
-      // 以获得响应快照刷新 + acp:config-options 回发（与 acp:set-config-option 行为一致）
-      await this.setConfigOption(modeConfig.id, modeId);
-      return;
-    }
-    await this.adapter.setMode(this.acpSessionId, modeId);
+    return this.trackConfigApply(async () => {
+      if (!this.adapter || !this.acpSessionId) return;
+      const modeConfig = findConfigByCategory(this.configOptions, 'mode');
+      if (modeConfig) {
+        // 配置项通道：Agent 提供 configOptions 时以配置项为准；复用 setConfigOption
+        // 以获得响应快照刷新 + acp:config-options 回发（与 acp:set-config-option 行为一致）
+        await this.setConfigOption(modeConfig.id, modeId);
+        return;
+      }
+      await this.adapter.setMode(this.acpSessionId, modeId);
+    });
   }
 
   async setModel(modelId: string): Promise<void> {
-    if (!this.adapter || !this.acpSessionId) return;
-    const modelConfig = findConfigByCategory(this.configOptions, 'model');
-    if (modelConfig) {
-      await this.setConfigOption(modelConfig.id, modelId);
-      return;
+    return this.trackConfigApply(async () => {
+      if (!this.adapter || !this.acpSessionId) return;
+      const modelConfig = findConfigByCategory(this.configOptions, 'model');
+      if (modelConfig) {
+        await this.setConfigOption(modelConfig.id, modelId);
+        return;
+      }
+      // SDK 1.x 已移除 unstable_setSessionModel：无 configOptions 的旧 Agent 无法走配置项通道。
+      // 模型切换暂不支持，由上层提示（不保留 unstable 调用）。
+      throw new Error('Model switching is not supported: agent does not expose a model config option');
+    });
+  }
+
+  /**
+   * 把运行期配置应用串到同一链上（#762）：
+   * - 返回真实 promise 给调用方（保留既有 `acp_set_model_failed` 日志语义）；
+   * - 链本身吞掉异常（`then(fn, fn)`），保证「后一个配置应用不会被前一个失败打断」。
+   */
+  private trackConfigApply<T>(fn: () => Promise<T>): Promise<T> {
+    this.configApplyInFlight += 1;
+    const run = this.configApplyChain.then(fn, fn);
+    this.configApplyChain = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        this.configApplyInFlight -= 1;
+      });
+    return run;
+  }
+
+  /**
+   * 配置应用门（#762）：同会话 setMode/setModel 在途时，空闲态首条 prompt 先排队，
+   * 待配置链收敛（或 5s 上限）后再投递；超时只告警，**永远不阻塞用户输入**。
+   */
+  private drainAfterConfigApply(): void {
+    if (this.stopped || this.configGateTimer) return;
+    const timer = setTimeout(() => {
+      this.configGateTimer = null;
+      this.log.warn(
+        { event: 'acp_config_apply_gate_timeout', sessionId: this.sessionId },
+        'acp config apply gate timeout',
+      );
+      this.deliverQueuedAfterConfigApply();
+    }, CONFIG_APPLY_GATE_TIMEOUT_MS);
+    timer.unref?.();
+    this.configGateTimer = timer;
+    void this.configApplyChain.then(() => {
+      if (this.configGateTimer === timer) {
+        clearTimeout(timer);
+        this.configGateTimer = null;
+      }
+      this.deliverQueuedAfterConfigApply();
+    });
+  }
+
+  private deliverQueuedAfterConfigApply(): void {
+    if (this.stopped) return;
+    if (this.lastRunState !== 'idle' || this.promptDispatching) return;
+    if (this.inputQueue.length === 0) return;
+    void this.processPrompt(this.inputQueue.shift()!);
+  }
+
+  private clearConfigApplyGate(): void {
+    if (this.configGateTimer) {
+      clearTimeout(this.configGateTimer);
+      this.configGateTimer = null;
     }
-    // SDK 1.x 已移除 unstable_setSessionModel：无 configOptions 的旧 Agent 无法走配置项通道。
-    // 模型切换暂不支持，由上层提示（不保留 unstable 调用）。
-    throw new Error('Model switching is not supported: agent does not expose a model config option');
   }
 
   /**
@@ -859,6 +931,12 @@ export class AcpSessionBridge extends EventEmitter {
   sendInput(message: { type: string; content: string; attachments?: Array<Record<string, unknown>>; parts?: AcpPromptPart[]; checkpointTurnId?: string }): void {
     if (this.lastRunState !== 'idle' || this.promptDispatching) {
       this.inputQueue.push(message);
+      return;
+    }
+    // 同会话模型/模式应用在途：把续跑首条 prompt 排到配置应用之后（有界，永不阻塞）
+    if (this.configApplyInFlight > 0) {
+      this.inputQueue.push(message);
+      this.drainAfterConfigApply();
       return;
     }
     void this.processPrompt(message);
@@ -1799,6 +1877,8 @@ export class AcpSessionBridge extends EventEmitter {
       'acp session stopped',
     );
     this.stopped = true;
+    this.clearConfigApplyGate();
+    this.inputQueue = [];
     if (this.textChunkTimer) {
       clearTimeout(this.textChunkTimer);
       this.textChunkTimer = null;
@@ -1819,6 +1899,8 @@ export class AcpSessionBridge extends EventEmitter {
     );
     const wasStopped = this.stopped || this.silentStop;
     this.stopped = true;
+    this.clearConfigApplyGate();
+    this.inputQueue = [];
     this.flushAllTerminalOutputs();
     this.terminals.clear();
     // 进程崩溃同样必须收敛 pending：否则 1805s timer 泄漏且迟发 timeout 事件

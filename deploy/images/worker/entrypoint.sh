@@ -78,8 +78,12 @@ PNPM_BIN_DIR="$PNPM_HOME/bin"
 # /etc/profile.d 写入目标（登录 shell 全局生效）；仅测试可用环境变量改写到临时目录。
 NVM_PROFILE_FILE="${ZAG_NVM_PROFILE_FILE:-/etc/profile.d/nvm.sh}"
 PNPM_PROFILE_FILE="${ZAG_PNPM_PROFILE_FILE:-/etc/profile.d/pnpm.sh}"
-# 既有顺序不变，仅在 nvm bin 之后追加 pnpm 全局 bin。
-WORKER_PATH="$WORKER_NVM_DIR/current/bin:$PNPM_BIN_DIR:$PNPM_HOME:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# 既有顺序不变：nvm bin → pnpm 全局 bin → 用户级 bin → 系统目录。
+# 用户级 bin 必须进入运行期 PATH：#800 中自定义 Harness 的安装器按 XDG 惯例把 CLI 装到
+# $HOME/.local/bin，并把 PATH 写进 ~/.bashrc/~/.profile（仅登录/交互 shell 生效）；而 agent-gear
+# 的 Harness 探测（exec → sh -c）与 ACP 拉起（spawn 继承 process.env）都只看这里的 PATH。
+# 位置在 nvm/pnpm 之后、系统目录之前：不抢占平台工具链，与登录 shell 的优先序一致。
+WORKER_PATH="$WORKER_NVM_DIR/current/bin:$PNPM_BIN_DIR:$PNPM_HOME:$WORKER_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 CHILD_PID=""
 SCAN_PID=""

@@ -147,6 +147,11 @@ var agentApiPublicUrl = builder.AddParameter("agent-api-public-url", value: "htt
 var acpProvidersSyncEnabled = builder.AddParameter(
     "acp-providers-sync-enabled",
     value: builder.Configuration["Parameters:acp-providers-sync-enabled"] ?? "false");
+// Review 过期单后台扫描周期（ms；0 = 仅启动扫一次）。QA 扫描轮次经
+// `Parameters__session-review-sweep-interval-ms=1500` 覆盖，生产保持 60s 默认。
+var sessionReviewSweepIntervalMs = builder.AddParameter(
+    "session-review-sweep-interval-ms",
+    value: builder.Configuration["Parameters:session-review-sweep-interval-ms"] ?? "60000");
 // AddParameter 的显式 value 不读取配置，QA/本地需用 `Parameters__vapid-public-key` /
 // `Parameters__vapid-private-key` 注入真实密钥跑 API-NT10~13，故此处显式回读配置。
 var vapidPublicKey = builder.AddParameter(
@@ -287,6 +292,7 @@ agentApi
         "CLOUD_HOST_MODEL_BASE_URL",
         string.IsNullOrWhiteSpace(cloudHostModelBaseUrl) ? $"{adminApi.GetEndpoint("http")}/v1" : cloudHostModelBaseUrl!)
     .WithEnvironment("ACP_PROVIDERS_SYNC_ENABLED", acpProvidersSyncEnabled)
+    .WithEnvironment("SESSION_REVIEW_SWEEP_INTERVAL_MS", sessionReviewSweepIntervalMs)
     .WithEnvironment("CLOUD_HOST_DEFAULT_WORKSPACE", "/home/worker/workspace")
     .WithEnvironment("HARNESS_CONTAINER_TTL_SECONDS", "86400");
 

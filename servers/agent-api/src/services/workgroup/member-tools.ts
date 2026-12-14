@@ -53,6 +53,7 @@ export async function callWorkgroupMemberTool(
         description: args.description,
         body: args.body,
         receivers: args.receivers,
+        delivery: args.delivery,
       });
 
     case 'status_update':

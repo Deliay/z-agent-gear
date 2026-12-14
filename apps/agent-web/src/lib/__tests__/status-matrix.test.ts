@@ -7,10 +7,16 @@ import {
   WORKFLOW_NODE_STATUS_MATRIX,
   WORKGROUP_WORKTREE_CLEANUP_MATRIX,
   WORKGROUP_MEMBER_STATE_MATRIX,
+  WORKGROUP_MEMBER_STALLED_VISUAL,
+  WORKGROUP_MEMBER_RUNTIME_MATRIX,
   cloudHostStatusVisual,
+  isWorkgroupMemberNudgeable,
+  isWorkgroupMemberSwitchable,
   sessionStatusVisual,
   workflowNodeStatusLabel,
   workflowNodeStatusVisual,
+  workgroupMemberRuntimeLabel,
+  workgroupMemberRuntimeVisual,
   workgroupMemberStateVisual,
   workgroupWorktreeCleanupVisual,
 } from '../status-matrix'
@@ -158,6 +164,12 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
       ...STATUS_FALLBACK,
       label: 'UNKNOWN',
     })
+
+    // 超租约 PENDING 展示「清理中断」且不使用脉冲动效（前端已停轮询）
+    const retryablePending = workgroupWorktreeCleanupVisual('PENDING', { retryablePending: true })
+    expect(retryablePending.label).toBe('清理中断')
+    expect(retryablePending.dot).not.toContain('animate-pulse')
+    expect(workgroupWorktreeCleanupVisual('PENDING').label).toBe('清理中')
   })
 
   it('T-WGTW3: 工作组成员状态词表对齐 PRD（工作中 / 异常 / 已销毁）', () => {
@@ -165,5 +177,132 @@ describe('跨领域状态色矩阵（规范 §2.4，D2）', () => {
     expect(workgroupMemberStateVisual('FAILED').label).toBe('异常')
     expect(workgroupMemberStateVisual('DESTROYED').label).toBe('已销毁')
     expect(Object.keys(WORKGROUP_MEMBER_STATE_MATRIX)).toHaveLength(4)
+  })
+})
+
+describe('工作组成员运行态矩阵（#761 / T-WGWEB1）', () => {
+  it('运行态五态文案与语义色唯一来源', () => {
+    expect(WORKGROUP_MEMBER_RUNTIME_MATRIX).toEqual({
+      running: {
+        dot: 'bg-info animate-pulse',
+        badge: 'bg-info/15 text-info-text animate-pulse',
+        label: '执行中',
+      },
+      idling: {
+        dot: 'bg-muted-foreground',
+        badge: 'bg-muted text-muted-foreground',
+        label: '空闲中',
+      },
+      connecting: {
+        dot: 'bg-warning animate-pulse',
+        badge: 'bg-warning/15 text-warning-text',
+        label: '连接中',
+      },
+      disconnected: {
+        dot: 'bg-destructive',
+        badge: 'bg-destructive/15 text-destructive-text',
+        label: '断连',
+      },
+      ended: {
+        dot: 'bg-muted-foreground',
+        badge: 'bg-muted text-muted-foreground',
+        label: '已结束',
+      },
+    })
+    expect(WORKGROUP_MEMBER_STALLED_VISUAL.label).toBe('停滞')
+    expect(WORKGROUP_MEMBER_STALLED_VISUAL.badge).toContain('warning')
+
+    for (const visual of [
+      ...Object.values(WORKGROUP_MEMBER_RUNTIME_MATRIX),
+      WORKGROUP_MEMBER_STALLED_VISUAL,
+    ]) {
+      expect(visual.dot).not.toMatch(PALETTE_REGEX)
+      expect(visual.badge).not.toMatch(PALETTE_REGEX)
+    }
+  })
+
+  it('派生优先级：HUMAN → null；异常/已销毁/创建中优先；停滞优先于空闲中', () => {
+    expect(workgroupMemberRuntimeVisual({ kind: 'HUMAN', state: 'ACTIVE' })).toBeNull()
+    expect(workgroupMemberRuntimeLabel({ kind: 'HUMAN', state: 'ACTIVE' })).toBeNull()
+
+    expect(
+      workgroupMemberRuntimeVisual({
+        kind: 'MEMBER',
+        state: 'FAILED',
+        sessionStatus: 'idling',
+        idleStalled: true,
+      })?.label,
+    ).toBe('异常')
+    expect(
+      workgroupMemberRuntimeVisual({ kind: 'MEMBER', state: 'DESTROYED', sessionStatus: 'ended' })
+        ?.label,
+    ).toBe('已销毁')
+    expect(workgroupMemberRuntimeVisual({ kind: 'MEMBER', state: 'CREATING' })?.label).toBe('创建中')
+
+    expect(
+      workgroupMemberRuntimeVisual({
+        kind: 'MEMBER',
+        state: 'ACTIVE',
+        sessionStatus: 'idling',
+        idleStalled: true,
+      })?.label,
+    ).toBe('停滞')
+    expect(
+      workgroupMemberRuntimeVisual({ kind: 'MEMBER', state: 'ACTIVE', sessionStatus: 'idling' })
+        ?.label,
+    ).toBe('空闲中')
+    expect(
+      workgroupMemberRuntimeVisual({ kind: 'MEMBER', state: 'ACTIVE', sessionStatus: 'running' })
+        ?.label,
+    ).toBe('执行中')
+  })
+
+  it('ACTIVE 但运行态缺失 → 中性「已就绪」，不冒用「工作中」', () => {
+    for (const member of [
+      { kind: 'MEMBER', state: 'ACTIVE' },
+      { kind: 'MEMBER', state: 'ACTIVE', sessionStatus: null },
+      { kind: 'MEMBER', state: 'ACTIVE', sessionStatus: 'unknown-status' },
+    ]) {
+      const visual = workgroupMemberRuntimeVisual(member)
+      expect(visual?.label).toBe('已就绪')
+      expect(visual?.badge).toContain('muted')
+    }
+  })
+
+  it('可催促判定：未归档 + 非 HUMAN + ACTIVE + idling 才开放', () => {
+    const base = { kind: 'MEMBER', state: 'ACTIVE', sessionStatus: 'idling' }
+    expect(isWorkgroupMemberNudgeable(base)).toBe(true)
+    expect(isWorkgroupMemberNudgeable(base, true)).toBe(false)
+    expect(isWorkgroupMemberNudgeable({ ...base, kind: 'HUMAN' })).toBe(false)
+    expect(isWorkgroupMemberNudgeable({ ...base, kind: 'ORCHESTRATOR' })).toBe(true)
+    expect(isWorkgroupMemberNudgeable({ ...base, state: 'FAILED' })).toBe(false)
+    expect(isWorkgroupMemberNudgeable({ ...base, state: 'DESTROYED' })).toBe(false)
+    expect(isWorkgroupMemberNudgeable({ ...base, sessionStatus: 'running' })).toBe(false)
+    expect(isWorkgroupMemberNudgeable({ ...base, sessionStatus: 'disconnected' })).toBe(false)
+    expect(isWorkgroupMemberNudgeable({ ...base, sessionStatus: null })).toBe(false)
+  })
+
+  it('可更换模型判定：未归档 + 非 HUMAN + ACTIVE + 有会话 + 执行中 / 空闲中', () => {
+    const base = {
+      kind: 'MEMBER',
+      state: 'ACTIVE',
+      sessionId: 's-1',
+      sessionStatus: 'idling',
+    }
+    expect(isWorkgroupMemberSwitchable(base)).toBe(true)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'running' })).toBe(true)
+    expect(isWorkgroupMemberSwitchable({ ...base, kind: 'ORCHESTRATOR' })).toBe(true)
+
+    // 归档 / 状态不可操作 / 人类 / 无会话 / 非运行两态一律关闭
+    expect(isWorkgroupMemberSwitchable(base, true)).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, kind: 'HUMAN' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, state: 'FAILED' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, state: 'DESTROYED' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, state: 'CREATING' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionId: null })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: null })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'connecting' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'disconnected' })).toBe(false)
+    expect(isWorkgroupMemberSwitchable({ ...base, sessionStatus: 'ended' })).toBe(false)
   })
 })

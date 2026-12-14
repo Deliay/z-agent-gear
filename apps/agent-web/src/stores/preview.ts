@@ -26,6 +26,8 @@ export interface PreviewReviewTab {
   id: string;
   kind: 'review';
   reviewId: string;
+  /** 会话内稳定序号（`变更审查 #N`）；关闭后重开复用原号，不重排 */
+  reviewOrdinal: number;
 }
 
 export interface PreviewGitTab {
@@ -47,6 +49,10 @@ export type PreviewTab = PreviewFileTab | PreviewReviewTab | PreviewGitTab | Pre
 export interface PreviewState {
   tabs: PreviewTab[];
   activeTabId: string | null;
+  /** 会话级下一个 Review 序号（初值 1，单调递增，不因关闭回落） */
+  nextReviewOrdinal: number;
+  /** reviewId → 会话内稳定序号（关闭不删；重开同一 reviewId 复用原号） */
+  reviewOrdinals: Record<string, number>;
 }
 
 export interface OpenFileInput {
@@ -66,7 +72,12 @@ export type PreviewAction =
   | { type: 'closeTab'; id: string }
   | { type: 'setActive'; id: string };
 
-export const emptyPreviewState: PreviewState = { tabs: [], activeTabId: null };
+export const emptyPreviewState: PreviewState = {
+  tabs: [],
+  activeTabId: null,
+  nextReviewOrdinal: 1,
+  reviewOrdinals: {},
+};
 
 let tabSeq = 0;
 function nextTabId(): string {
@@ -106,6 +117,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
             nonce: (existing.nonce ?? 0) + 1,
           };
           return {
+            ...state,
             tabs: state.tabs.map((tab) => (tab.id === existing.id ? updated : tab)),
             activeTabId: activate ? existing.id : state.activeTabId,
           };
@@ -118,7 +130,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
           focusLine: input.focusLine,
           diff: input.diff,
         };
-        return { tabs: [...state.tabs, tab], activeTabId: activate ? tab.id : state.activeTabId };
+        return { ...state, tabs: [...state.tabs, tab], activeTabId: activate ? tab.id : state.activeTabId };
       }
       // 读文件：至多一个共享预览 tab（VSCode 预览语义），已存在则替换并激活
       const preview = state.tabs.find((tab): tab is PreviewFileTab => tab.kind === 'file' && !tab.pinned);
@@ -131,6 +143,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
           nonce: (preview.nonce ?? 0) + 1,
         };
         return {
+          ...state,
           tabs: state.tabs.map((tab) => (tab.id === preview.id ? updated : tab)),
           activeTabId: activate ? preview.id : state.activeTabId,
         };
@@ -143,7 +156,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
         focusLine: input.focusLine,
         diff: input.diff,
       };
-      return { tabs: [...state.tabs, tab], activeTabId: activate ? tab.id : state.activeTabId };
+      return { ...state, tabs: [...state.tabs, tab], activeTabId: activate ? tab.id : state.activeTabId };
     }
     case 'openReview': {
       const existing = state.tabs.find(
@@ -152,8 +165,24 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       if (existing) {
         return { ...state, activeTabId: existing.id };
       }
-      const tab: PreviewReviewTab = { id: nextTabId(), kind: 'review', reviewId: action.reviewId };
-      return { tabs: [...state.tabs, tab], activeTabId: tab.id };
+      // 关闭后重开同一 reviewId 复用原号；新 reviewId 取当前游标并递增（禁止 max(ordinal)+1）
+      const reusedOrdinal = state.reviewOrdinals[action.reviewId];
+      const reviewOrdinal = reusedOrdinal ?? state.nextReviewOrdinal;
+      const tab: PreviewReviewTab = {
+        id: nextTabId(),
+        kind: 'review',
+        reviewId: action.reviewId,
+        reviewOrdinal,
+      };
+      return {
+        ...state,
+        tabs: [...state.tabs, tab],
+        activeTabId: tab.id,
+        nextReviewOrdinal: reusedOrdinal ? state.nextReviewOrdinal : state.nextReviewOrdinal + 1,
+        reviewOrdinals: reusedOrdinal
+          ? state.reviewOrdinals
+          : { ...state.reviewOrdinals, [action.reviewId]: reviewOrdinal },
+      };
     }
     case 'openGit': {
       // Git 变更面板为单例页签（固定 id），重复打开仅激活
@@ -162,7 +191,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
         return { ...state, activeTabId: existing.id };
       }
       const tab: PreviewGitTab = { id: 'tab-git', kind: 'git' };
-      return { tabs: [...state.tabs, tab], activeTabId: tab.id };
+      return { ...state, tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
     case 'openTerminal': {
       // 每个终端 Tab 独立 ptyId/连接；标题按最小未占用序号生成（终端 1 / 终端 2）
@@ -172,7 +201,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
         ptyId: action.ptyId,
         title: action.title ?? nextTerminalTitle(state.tabs),
       };
-      return { tabs: [...state.tabs, tab], activeTabId: tab.id };
+      return { ...state, tabs: [...state.tabs, tab], activeTabId: tab.id };
     }
     case 'updateTerminalPtyId': {
       // 令牌自动补签/重开后回写 ptyId，保持 tab 身份与实际连接单源
@@ -192,7 +221,7 @@ export function reduceTabs(state: PreviewState, action: PreviewAction): PreviewS
       }
       // 关闭激活 tab：回退邻近（右侧优先，否则左侧）
       const neighbor = tabs[index] ?? tabs[index - 1] ?? null;
-      return { tabs, activeTabId: neighbor ? neighbor.id : null };
+      return { ...state, tabs, activeTabId: neighbor ? neighbor.id : null };
     }
     case 'setActive': {
       if (!state.tabs.some((tab) => tab.id === action.id)) return state;

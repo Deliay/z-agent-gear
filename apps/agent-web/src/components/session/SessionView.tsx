@@ -107,7 +107,12 @@ import type { AnnotationBatch } from '../../lib/preview/types';
 import type { PromptPartInput } from '../../graphql/generated/schema';
 import type { CheckpointRevertMode, CreateSessionPtyTokenMutation, SessionGitStatusQuery } from '../../graphql/generated/operations';
 import { GET_SESSION_REVIEWS, type SessionReviewData } from '../../graphql/preview';
-import { useUserEventStream } from '../../hooks/useUserEventStream';
+import { nextReviewStatus } from './preview/review-status';
+import { subscribeUserEvent } from '../../lib/user-event-bus';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { ReviewNudgeBar } from './preview/ReviewNudgeBar';
+import { MobileReviewView } from './preview/MobileReviewView';
+import ReviewRecordsDialog from './ReviewRecordsDialog';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
 import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
 import { TerminalStreamContext } from './terminal-stream-context';
@@ -225,9 +230,15 @@ interface SessionViewProps {
   onHandedOff?: (sessionId: string) => void;
   /** 点击「接力自 …」徽章打开源会话（缺省整页跳转 /sessions/<id>） */
   onOpenSession?: (sessionId: string) => void;
+  /**
+   * 只读态同步信号（#765，工作组页面传入）：
+   * 由成员状态 / 会话状态 / 工作组状态组合的稳定字符串。变化时以 network-only
+   * 重拉 `GET_SESSION` 刷新服务端 `readOnlyReason`，**不重建 EventSource**、不重挂载。
+   */
+  readOnlySyncToken?: string;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken }: SessionViewProps) {
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
@@ -398,21 +409,117 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     toast.success('批注已回传到输入区');
   }, [id]);
 
-  // A2：Review 标签状态色（session_review_* SSE 即时 + sessionReviews 15s 轮询兜底）
-  const [reviewStatuses, setReviewStatuses] = useState<Record<string, SessionReviewData['status']>>({});
-  type ReviewStatusRow = { id: string; status: SessionReviewData['status'] };
-  const { refetch: refetchReviewStatuses } = useQuery<{ sessionReviews: ReviewStatusRow[] }>(
-    GET_SESSION_REVIEWS as never,
+  // A2：Review 标签状态色 + 当前会话触达数据源
+  // （session_review_* SSE 即时 + sessionReviews 15s 轮询兜底；Apollo v4 无 onCompleted，改由 data + useEffect 同步）
+  // 单条评审面板（ReviewPanel）为权威源，经 onReviewStatusChange 回写本表（§5.6）。
+  type ReviewStatusRow = {
+    id: string;
+    sessionId?: string;
+    files?: string[];
+    summary?: string | null;
+    status: SessionReviewData['status'];
+  };
+  const [reviewRows, setReviewRows] = useState<ReviewStatusRow[]>([]);
+
+  // 会话切换（含重挂载）重置状态表：避免跨会话键累积与同名 reviewId 串色
+  useEffect(() => {
+    setReviewRows([]);
+  }, [id]);
+
+  const { data: reviewsData, refetch: refetchReviewStatuses } = useQuery<{ sessionReviews: ReviewStatusRow[] }>(
+    GET_SESSION_REVIEWS,
     {
       variables: { sessionId: id },
       pollInterval: 15000,
       fetchPolicy: 'cache-and-network',
-      onCompleted: (data: { sessionReviews: ReviewStatusRow[] }) => {
-        const map: Record<string, SessionReviewData['status']> = {};
-        for (const review of data?.sessionReviews ?? []) map[review.id] = review.status;
-        setReviewStatuses(map);
-      },
-    } as never,
+      // 轮询不中断已渲染内容（不卸载表单/标签）
+      notifyOnNetworkStatusChange: false,
+    },
+  );
+  // 列表兜底合并：窗口内以列表为准、窗口外保留已知状态；终态不被迟到 PENDING 回退（§5.6）
+  useEffect(() => {
+    const rows = reviewsData?.sessionReviews;
+    if (!rows) return;
+    setReviewRows((prev) => {
+      const merged = new Map(prev.map((row) => [row.id, row]));
+      let changed = false;
+      for (const row of rows) {
+        const current = merged.get(row.id);
+        // 列表行缺失的附加字段回落到已知值：避免把 SSE 已补全的 sessionId/files/summary 丢掉，
+        // 也避免「字段缺失 vs 已知值」永远判为变化导致逐帧 setState
+        const next: ReviewStatusRow = {
+          ...current,
+          ...row,
+          sessionId: row.sessionId ?? current?.sessionId,
+          files: row.files ?? current?.files,
+          summary: row.summary ?? current?.summary,
+          status: nextReviewStatus(current?.status, row.status),
+        };
+        if (
+          !current ||
+          current.status !== next.status ||
+          current.sessionId !== next.sessionId ||
+          current.files !== next.files ||
+          current.summary !== next.summary
+        ) {
+          merged.set(row.id, next);
+          changed = true;
+        }
+      }
+      // 引用相等时返回原 state，避免轮询/测试 mock 每次返回新对象触发无限重渲染
+      return changed ? [...merged.values()] : prev;
+    });
+  }, [reviewsData]);
+  // 标签状态色单一投影（reviewId → status）
+  const reviewStatuses = useMemo(() => {
+    const map: Record<string, SessionReviewData['status']> = {};
+    for (const row of reviewRows) map[row.id] = row.status;
+    return map;
+  }, [reviewRows]);
+  // SSE 处理需要同步判定「已知终态」（异步 setState 内不可读），故镜像一份最新投影
+  const reviewStatusesRef = useRef(reviewStatuses);
+  useEffect(() => {
+    reviewStatusesRef.current = reviewStatuses;
+  }, [reviewStatuses]);
+
+  // 会话「评审记录」入口（#757 D13）：复用同一轻量投影，不新增第二事实源。
+  // 仅统计本会话（SSE 可能带来他会话事件；无 sessionId 的旧载荷按当前会话兼容）。
+  const reviewRecords = useMemo(() => {
+    const sessionRows = reviewRows.filter((row) => !row.sessionId || row.sessionId === id);
+    return {
+      pending: sessionRows.filter((row) => row.status === 'PENDING').length,
+      hasAny: sessionRows.length > 0,
+    };
+  }, [reviewRows, id]);
+  const [reviewRecordsOpen, setReviewRecordsOpen] = useState(false);
+
+  const isMobile = useIsMobile();
+  // 移动端单屏评审接管（?review= 深链 / 引导条「查看评审」）；null = 正常会话视图
+  const [mobileReviewId, setMobileReviewId] = useState<string | null>(null);
+  // 引导条单条 dismiss（仅隐藏当前条；重入会话仍可从兜底查询恢复）
+  const [dismissedReviewId, setDismissedReviewId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDismissedReviewId(null);
+    setMobileReviewId(null);
+  }, [id]);
+
+  // 当前会话待评审引导条候选：取最新一条未 dismiss 且当前未打开的 PENDING（兜底查询重入恢复）
+  // 计算移动到「预览 store 订阅」之后（需排除已打开的 reviewId）。
+
+  // ReviewPanel 单条状态回写：面板为单条权威源（§5.6），稳定回调避免面板每次渲染触发 effect。
+  // 窗口内行仅更新状态（保留 files/summary 供引导条使用）；窗口外评审插入一行以纠正标签状态。
+  const handleReviewStatusChange = useCallback(
+    (reviewId: string, status: SessionReviewData['status']) => {
+      setReviewRows((prev) => {
+        const existing = prev.find((row) => row.id === reviewId);
+        if (!existing) return [...prev, { id: reviewId, sessionId: id, status }];
+        const next = nextReviewStatus(existing.status, status);
+        if (next === existing.status) return prev;
+        return prev.map((row) => (row.id === reviewId ? { ...row, status: next } : row));
+      });
+    },
+    [id],
   );
 
   // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
@@ -440,22 +547,61 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [refetchGitStatus]);
-  useUserEventStream({
-    enabled: true,
-    onSessionInteraction: (event: SessionInteractionEventPayload) => {
-      if (event?.sessionId === id) void refetchInteractions();
-    },
-    onSessionReview: (event) => {
-      const review = (event as { review?: ReviewStatusRow }).review;
-      if (review?.id) {
-        setReviewStatuses((prev) => ({ ...prev, [review.id]: review.status }));
-        void refetchReviewStatuses?.();
+
+  // 深链 / SSE 触达的临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
+  const [tempSplit, setTempSplit] = useState(false);
+
+  // 用户级 SSE 收口后只订阅事件总线（MainLayout 唯一连接）：
+  // - session-review：合并状态色（终态不被迟到 PENDING 回退）；当前会话新 PENDING → 桌面自动开标签，移动端仅引导条
+  // - session-interaction：命中当前会话则刷新交互卡片
+  useEffect(() => {
+    const unsubscribeReview = subscribeUserEvent('session-review', (payload) => {
+      if (!payload?.reviewId || !payload.status) return;
+      const { reviewId, sessionId, status, files, summary } = payload;
+      // 用户级总线广播所有会话：非本会话事件忽略，避免跨会话状态串色与无界累积
+      if (sessionId && sessionId !== id) return;
+      // 同步判定生效状态：已知终态不被迟到的 PENDING 回退（§5.6 权威优先级 单条 > 列表 > SSE）
+      const effectiveStatus = nextReviewStatus(reviewStatusesRef.current[reviewId], status);
+      setReviewRows((prev) => {
+        const existing = prev.find((row) => row.id === reviewId);
+        const row: ReviewStatusRow = {
+          id: reviewId,
+          sessionId: sessionId ?? existing?.sessionId,
+          files: files ?? existing?.files,
+          summary: summary ?? existing?.summary,
+          status: effectiveStatus,
+        };
+        return [row, ...prev.filter((item) => item.id !== reviewId)];
+      });
+      if (effectiveStatus === 'PENDING' && (!sessionId || sessionId === id)) {
+        // 新 PENDING：取消该条的「稍后处理」，使引导条重新可见
+        setDismissedReviewId((prev) => (prev === reviewId ? null : prev));
+        if (!isMobile) {
+          const store = getPreviewStore(id);
+          const alreadyOpen = store
+            .getSnapshot()
+            .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId);
+          store.openReview(reviewId);
+          // chat 态按宽度临时分屏（不改写用户布局偏好）
+          if (!alreadyOpen && getSplitMode(id) === 'chat') {
+            setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+            setTempSplit(true);
+          }
+        }
       }
-    },
-  });
+      // 列表兜底同步（漏事件/跨端状态漂移）
+      void refetchReviewStatuses?.();
+    });
+    const unsubscribeInteraction = subscribeUserEvent('session-interaction', (event) => {
+      if ((event as SessionInteractionEventPayload)?.sessionId === id) void refetchInteractions();
+    });
+    return () => {
+      unsubscribeReview();
+      unsubscribeInteraction();
+    };
+  }, [id, isMobile, wideEnoughForHorizontal, refetchReviewStatuses, refetchInteractions]);
 
   // 深链临时分屏标记（不写偏好）：关闭最后一个 Review / Git 变更标签后回退 chat
-  const [tempSplit, setTempSplit] = useState(false);
   const [hasPreviewTab, setHasPreviewTab] = useState(false);
   useEffect(() => {
     const store = getPreviewStore(id);
@@ -466,6 +612,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setHasPreviewTab(hasTransientTab());
     });
   }, [id]);
+
+  const pendingForSession = useMemo(
+    () => reviewRows.filter((row) => row.status === 'PENDING' && (!row.sessionId || row.sessionId === id)),
+    [reviewRows, id],
+  );
+  // 已「稍后处理」或已进入移动单屏的评审不再展示引导条（桌面打开标签由 handleViewNudge/深链隐藏）
+  const nudgeReview =
+    pendingForSession.find((row) => row.id !== dismissedReviewId && row.id !== mobileReviewId) ?? null;
 
   // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
@@ -498,31 +652,60 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Review 深链（裁决 13）：chat 时按宽度临时分屏（不写偏好），消费后清参防重复打开
+  // Review 深链（裁决 13 / D14）：
+  // - 桌面：chat 时按宽度临时分屏（不写偏好），消费后清参防重复打开；
+  // - 移动端：直接全屏 MobileReviewView 接管，不落入 3:7 分屏。
   useEffect(() => {
     const reviewId = reviewDeepLink;
     if (!reviewId) return;
-    const store = getPreviewStore(id);
-    if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
-      // 已打开（重复深链）：仅清参
+
+    const clearParam = (): void => {
       const url = new URL(window.location.href);
       if (url.searchParams.get('review') === reviewId) {
         url.searchParams.delete('review');
         window.history.replaceState(window.history.state, '', url.toString());
       }
+    };
+
+    if (isMobile) {
+      setMobileReviewId(reviewId);
+      setDismissedReviewId(reviewId);
+      clearParam();
       return;
     }
-    getPreviewStore(id).openReview(reviewId);
+
+    const store = getPreviewStore(id);
+    if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
+      // 已打开（重复深链）：仅清参
+      setDismissedReviewId(reviewId);
+      clearParam();
+      return;
+    }
+    store.openReview(reviewId);
+    setDismissedReviewId(reviewId);
     if (getSplitMode(id) === 'chat') {
       setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
       setTempSplit(true);
     }
-    // 消费后清参（replaceState 防重复打开）
-    const url = new URL(window.location.href);
-    url.searchParams.delete('review');
-    window.history.replaceState(window.history.state, '', url.toString());
+    clearParam();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, reviewDeepLink]);
+  }, [id, reviewDeepLink, isMobile]);
+
+  // 引导条「查看评审」：桌面打开/激活标签（chat 态临时分屏），移动端进入单屏评审
+  const handleViewNudge = useCallback(() => {
+    if (!nudgeReview) return;
+    // 用户打开评审即隐藏该条引导（「稍后处理」仍为单条隐藏语义）
+    setDismissedReviewId(nudgeReview.id);
+    if (isMobile) {
+      setMobileReviewId(nudgeReview.id);
+      return;
+    }
+    getPreviewStore(id).openReview(nudgeReview.id);
+    if (getSplitMode(id) === 'chat') {
+      setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+      setTempSplit(true);
+    }
+  }, [id, isMobile, nudgeReview, wideEnoughForHorizontal]);
 
   const handleSplitModeChange = useCallback((mode: SplitMode) => {
     setTempSplit(false);
@@ -541,6 +724,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setTempSplit(true);
     }
   }, [id, splitMode, wideEnoughForHorizontal]);
+
+  // 「评审记录」弹层内点击记录：复用深链分屏逻辑（桌面临时分屏 / 移动单屏接管），关闭后回原布局
+  const handleOpenReviewFromRecords = useCallback(
+    (reviewId: string) => {
+      if (isMobile) {
+        setMobileReviewId(reviewId);
+        setDismissedReviewId(reviewId);
+        return;
+      }
+      const store = getPreviewStore(id);
+      // 幂等打开/激活；即使标签已存在，chat 态也按宽度临时分屏，保证「打开记录即看到评审区域」
+      store.openReview(reviewId);
+      setDismissedReviewId(reviewId);
+      if (splitMode === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+    },
+    [id, isMobile, splitMode, wideEnoughForHorizontal],
+  );
+
+  const handleBackToSessionFromReview = useCallback(() => {
+    handleSplitModeChange('chat');
+  }, [handleSplitModeChange]);
 
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
@@ -579,6 +786,32 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   useEffect(() => {
     refetchSessionRef.current = () => refetchSession();
   }, [refetchSession]);
+
+  // 只读态同步（#765）：key 收敛为 sessionId 后，运行态变化不再重挂载，
+  // 需以非 key 的 token 变化显式重拉服务端 readOnlyReason（不重建 SSE）。
+  const lastReadOnlySyncTokenRef = useRef<string | undefined>(undefined);
+  // SSE 终态/恢复边沿去重键：同一 token（独立会话为 'standalone'）+ 边沿只重拉一次
+  const lastReadOnlyEdgeRef = useRef<string | null>(null);
+  // SSE 回调闭包不随 token 重建（避免 EventSource 重连）：以 ref 读取最新 token
+  const readOnlySyncTokenRef = useRef<string | undefined>(readOnlySyncToken);
+  useEffect(() => {
+    readOnlySyncTokenRef.current = readOnlySyncToken;
+  }, [readOnlySyncToken]);
+
+  // 切换会话时重置只读态同步基线（必须在 token effect 之前执行）
+  useEffect(() => {
+    lastReadOnlySyncTokenRef.current = undefined;
+    lastReadOnlyEdgeRef.current = null;
+  }, [id]);
+
+  useEffect(() => {
+    if (readOnlySyncToken === undefined) return;
+    const previous = lastReadOnlySyncTokenRef.current;
+    lastReadOnlySyncTokenRef.current = readOnlySyncToken;
+    // 首次挂载交给 GET_SESSION 的 cache-and-network 首拉，不重复请求
+    if (previous === undefined || previous === readOnlySyncToken) return;
+    void refetchSessionRef.current().catch(() => undefined);
+  }, [readOnlySyncToken]);
 
   // 同会话不重挂载的路由切换（/sessions/:id → 另一个 id）重置本地恢复放行标记
   useEffect(() => {
@@ -1228,11 +1461,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         }
         // 本次恢复链路的状态推进 = 会话已重新可用：立即放行只读并重拉服务端权威值，
         // 避免恢复成功后仍隐藏输入框、只读提示与「继续」入口不消失（PRD 功能点 3）。
+        let resumeEdgeHandled = false;
         if (
           resumeRequestedRef.current &&
           (nextStatus === 'connecting' || nextStatus === 'idling' || nextStatus === 'running')
         ) {
           resumeRequestedRef.current = false;
+          resumeEdgeHandled = true;
           updateResumeClearedReadOnly(true);
           void refetchSessionRef.current().catch(() => undefined);
         }
@@ -1247,6 +1482,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         ) {
           resumeRequestedRef.current = false;
           updateResumeClearedReadOnly(false);
+        }
+        // #765：SSE 终态进入 / 从终态恢复两条边沿兜底重拉服务端 readOnlyReason
+        // （覆盖外部归档、成员销毁/失效与 Dashboard 恢复），不重建 EventSource。
+        // 去重键 = readOnlySyncToken（独立会话 'standalone'）+ 边沿 + 状态。
+        if (!resumeEdgeHandled) {
+          const terminalStatuses = ['ended', 'error', 'disconnected'];
+          const activeStatuses = ['connecting', 'running', 'idling'];
+          const wasActive = previousStatus !== null && activeStatuses.includes(previousStatus);
+          const wasTerminal = previousStatus !== null && terminalStatuses.includes(previousStatus);
+          const enteredTerminal = terminalStatuses.includes(nextStatus) && (previousStatus === null || wasActive);
+          const leftTerminal = activeStatuses.includes(nextStatus) && wasTerminal;
+          if (enteredTerminal || leftTerminal) {
+            const syncToken = readOnlySyncTokenRef.current;
+            // 工作组页（有 token）按 token + 边沿去重，避免与 GraphQL 轮询的 token 变化重复；
+            // 独立会话（无 token）不参与去重，每条边沿都按需重拉。
+            const edgeKey =
+              syncToken === undefined
+                ? null
+                : `${syncToken}:${enteredTerminal ? `terminal:${nextStatus}` : `resume:${nextStatus}`}`;
+            if (edgeKey === null || lastReadOnlyEdgeRef.current !== edgeKey) {
+              lastReadOnlyEdgeRef.current = edgeKey;
+              void refetchSessionRef.current().catch(() => undefined);
+            }
+          }
         }
         if (data.data.status === 'ended' && data.data.error) {
           setResuming(false);
@@ -1934,9 +2193,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         wideEnoughForHorizontal={wideEnoughForHorizontal}
         gitChanges={gitStatus}
         onOpenGitChanges={handleOpenGitChanges}
+        reviewRecords={reviewRecords}
+        onOpenReviewRecords={() => setReviewRecordsOpen(true)}
         ptyAvailable={ptyAvailable}
         onOpenTerminal={handleOpenTerminal}
         terminalOpening={openingTerminal}
+      />
+      <ReviewRecordsDialog
+        open={reviewRecordsOpen}
+        onOpenChange={setReviewRecordsOpen}
+        sessionId={id}
+        onOpenReview={handleOpenReviewFromRecords}
       />
       {handoffOpen && sessionData?.session && (
         <HandoffSessionDialog
@@ -1970,7 +2237,24 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           )}
         </div>
       )}
-      {/* 内容行：对话一栏 + 预览一栏（chat 模式仅对话） */}
+      {/* 当前会话评审引导条（桌面/移动共用；单条 dismiss 不丢入口） */}
+      {nudgeReview && (
+        <ReviewNudgeBar
+          fileCount={nudgeReview.files?.length ?? 0}
+          onView={handleViewNudge}
+          onDismiss={() => setDismissedReviewId(nudgeReview.id)}
+        />
+      )}
+      {/* 移动端评审全屏接管：不落入 3:7 分屏，返回会话恢复对话与输入 */}
+      {isMobile && mobileReviewId ? (
+        <div className="min-h-0 min-w-0 flex-1" data-testid="mobile-review-takeover">
+          <MobileReviewView
+            reviewId={mobileReviewId}
+            sessionId={id}
+            onBack={() => setMobileReviewId(null)}
+          />
+        </div>
+      ) : (
       <div
         className={`grid min-h-0 min-w-0 flex-1 ${
           effectiveSplitMode === 'chat'
@@ -2063,6 +2347,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             sessionId={id}
             onAnnotation={handleAnnotation}
             reviewStatuses={reviewStatuses}
+            onReviewStatusChange={handleReviewStatusChange}
+            onBackToSession={handleBackToSessionFromReview}
             readOnly={isGitWriteDisabled(readOnly, status)}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}
@@ -2077,6 +2363,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
           />
         </div>
       </div>
+      )}
       <SubagentDrilldownPanel
         sessionId={id}
         nodes={subagents}

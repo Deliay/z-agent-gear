@@ -16,6 +16,7 @@ function makePreferences(): NotificationPreferencesData {
       { category: 'ELICITATION_REQUEST', enabled: true },
       { category: 'HARNESS_LOGIN_REQUEST', enabled: true },
       { category: 'WORKFLOW_INTERVENTION', enabled: true },
+      { category: 'WORKGROUP_INTERVENTION', enabled: true },
       { category: 'SESSION_COMPLETED', enabled: true },
       { category: 'SESSION_FAILED', enabled: true },
       { category: 'SESSION_DISCONNECTED', enabled: true },

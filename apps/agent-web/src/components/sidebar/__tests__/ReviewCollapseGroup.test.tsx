@@ -68,6 +68,8 @@ beforeEach(() => {
         makeItem({ id: 'rev-r', sessionId: 'sess-33333333', sessionTitle: '样式修复', files: ['c.ts'], status: 'REJECTED', resolvedAt: '2026-11-30T02:00:00Z' }),
         makeItem({ id: 'rev-c', sessionId: 'sess-44444444', sessionTitle: '批注会话', files: ['d.ts'], status: 'COMMENTED', resolvedAt: '2026-11-30T03:00:00Z' }),
         makeItem({ id: 'rev-x', sessionId: 'sess-55555555', sessionTitle: '取消会话', files: ['e.ts'], status: 'CANCELLED', cancelReason: 'timeout', resolvedAt: '2026-11-30T04:00:00Z' }),
+        makeItem({ id: 'rev-g', sessionId: 'sess-66666666', sessionTitle: '停止生成会话', files: ['f.ts'], status: 'CANCELLED', cancelReason: 'generation_cancelled', resolvedAt: '2026-11-30T05:00:00Z' }),
+        makeItem({ id: 'rev-u', sessionId: 'sess-77777777', sessionTitle: '历史数据会话', files: ['g.ts'], status: 'CANCELLED', cancelReason: 'legacy_reason', resolvedAt: '2026-11-30T06:00:00Z' }),
       ],
     },
     loading: false,
@@ -77,11 +79,12 @@ beforeEach(() => {
 });
 
 describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
-  it("T-RSEC1' 待审查存在时渲染收纳行且默认收起、无数量徽标", () => {
+  it("T-RSEC1' 待审查存在时渲染收纳行且默认收起、展示待审数量徽标", () => {
     render(<ReviewCollapseGroup sessionReviews={[makeReview()]} />);
 
     const row = screen.getByTestId('review-collapse-row');
-    expect(row.textContent).toBe('Review');
+    expect(row.textContent).toContain('Review');
+    expect(screen.getByTestId('review-pending-badge').textContent).toBe('1');
     expect(row.getAttribute('aria-expanded')).toBe('false');
 
     // 默认收起：不渲染展开面板
@@ -122,7 +125,7 @@ describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
     const pendingList = screen.getByTestId('review-pending-list');
     expect(pendingList.textContent).toContain('待审查');
     expect(pendingList.textContent).toContain('重构会话列表');
-    expect(pendingList.textContent).toContain('等待审查 · 1 个文件');
+    expect(pendingList.textContent).toContain('待审查 · 1 个文件');
 
     // 已审查内层折叠默认收起且无计数
     const historyToggle = screen.getByTestId('review-history-toggle');
@@ -145,6 +148,37 @@ describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
     expect(statusOf('rev-x').className).toContain('italic');
     // 取消原因中文标注
     expect(statusOf('rev-x').textContent).toContain('等待超时');
+    // 停止生成取消原因中文化
+    expect(statusOf('rev-g').textContent).toContain('已停止生成');
+    // 未知历史原因降级为仅「已取消」徽标，不透出原始英文枚举
+    expect(statusOf('rev-u').textContent).toContain('已取消');
+    expect(statusOf('rev-u').textContent).not.toContain('legacy_reason');
+  });
+
+  it('T-RVDP35 未映射取消原因在侧边栏收纳行降级「其他原因」（单一来源）', () => {
+    queryResult = {
+      data: {
+        pending: [makeItem()],
+        history: [
+          makeItem({
+            id: 'rev-legacy',
+            sessionId: 'sess-66666666',
+            sessionTitle: '未知原因',
+            files: ['f.ts'],
+            status: 'CANCELLED',
+            cancelReason: 'legacy_reason',
+            resolvedAt: '2026-11-30T05:00:00Z',
+          }),
+        ],
+      },
+      loading: false,
+      refetch: vi.fn().mockResolvedValue({}),
+    };
+    render(<ReviewCollapseGroup sessionReviews={[makeReview()]} />);
+    fireEvent.click(screen.getByTestId('review-collapse-row'));
+    fireEvent.click(screen.getByTestId('review-history-toggle'));
+    expect(screen.getByTestId('review-collapse-item-rev-legacy').textContent).toContain('其他原因');
+    expect(screen.getByTestId('review-collapse-item-rev-legacy').textContent).not.toContain('legacy_reason');
   });
 
   it("T-RSEC4' 点击条目深链 ?review=（待审查/已审查两态）", () => {
@@ -243,5 +277,33 @@ describe('ReviewCollapseGroup（T-RSEC1\'~6\'）', () => {
     expect(historyToggle.getAttribute('aria-expanded')).toBe('false');
     expect(historyToggle.getAttribute('aria-controls')).toBeNull();
     expect(screen.queryByTestId('review-history-list')).toBeNull();
+  });
+});
+
+describe('ReviewCollapseGroup · 待审数量徽标（T-RXP-WEB14）', () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    queryResult = { data: { pending: [makeItem()], history: [] }, loading: false, refetch: vi.fn().mockResolvedValue({}) };
+    mockUseQuery.mockImplementation(() => queryResult);
+  });
+
+  it('PENDING 数量徽标；达到服务端上限 20 展示 20+ 且 aria-label 说明上限', () => {
+    const twenty = Array.from({ length: 20 }, (_, index) => makeReview({ id: `rev-${index}` }));
+    render(<ReviewCollapseGroup sessionReviews={twenty} />);
+    const badge = screen.getByTestId('review-pending-badge');
+    expect(badge.textContent).toBe('20+');
+    expect(badge.getAttribute('aria-label')).toContain('最多展示 20 条');
+
+    cleanup();
+    const three = Array.from({ length: 3 }, (_, index) => makeReview({ id: `rev-${index}` }));
+    render(<ReviewCollapseGroup sessionReviews={three} />);
+    expect(screen.getByTestId('review-pending-badge').textContent).toBe('3');
+  });
+
+  it('PENDING 副标题统一「待审查」', () => {
+    render(<ReviewCollapseGroup sessionReviews={[makeReview()]} />);
+    fireEvent.click(screen.getByTestId('review-collapse-row'));
+    expect(screen.getByTestId('review-pending-list').textContent).toContain('待审查 · 1 个文件');
   });
 });

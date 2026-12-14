@@ -8,14 +8,18 @@ import type { ControllerData, SessionData, SessionReadOnlyReason } from '../../.
 const mockUseQuery = vi.fn();
 const mockRefetchSession = vi.fn();
 const resumeMutationMock = vi.fn();
+// 其余 mutation 使用稳定引用：避免 mock 每次渲染新建函数导致 SSE effect 重跑
+const stableMutationMock = vi.fn(async () => ({ data: {} }));
+// Apollo client 使用稳定引用（真实环境为单例；mock 每次新建会连带 SSE effect 重跑）
+const apolloClientMock = { query: vi.fn() };
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
-  // 仅拦截 resumeSession（「继续」链路），其余 mutation 保持空成功
+  // 仅拦截 resumeSession（「继续」链路），其余 mutation 保持稳定成功函数
   useMutation: (mutation: unknown) => [
-    mutation === RESUME_SESSION ? resumeMutationMock : vi.fn().mockResolvedValue({ data: {} }),
+    mutation === RESUME_SESSION ? resumeMutationMock : stableMutationMock,
   ],
-  useApolloClient: () => ({ query: vi.fn() }),
+  useApolloClient: () => apolloClientMock,
 }));
 
 vi.mock('../MessageList', () => ({
@@ -118,6 +122,11 @@ const READ_ONLY_CASES: Array<{
   { reason: 'WORKGROUP_ARCHIVED', notice: '工作组已归档，会话记录仅供只读回看。' },
 ];
 
+/**
+ * 只读提示与输入区收起由本文件既有 T-WEB3/T-WGRW* 用例覆盖；
+ * 草稿保留/恢复写后还原由 InputBox 按 `sessionId` 的 localStorage 既有用例覆盖，
+ * 本文件聚焦 `readOnlySyncToken` / SSE 边沿驱动的服务端只读态重拉与连接稳定性。
+ */
 describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -260,5 +269,75 @@ describe('SessionView 只读收敛 readOnlyReason（T-WEB3）', () => {
     expect(screen.queryByTestId('cloud-host-readonly-notice')).not.toBeInTheDocument();
     expect(screen.getByTestId('input-box')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '继续' })).toBeInTheDocument();
+  });
+
+  it('T-WGFB-SESS1: readOnlySyncToken 变化触发一次 network 重拉，首次挂载不重复且不重建 EventSource', async () => {
+    mockQueries(makeSession({ readOnlyReason: null, status: 'running' }), [makeController()]);
+
+    const { rerender } = render(
+      <SessionView sessionId="session-1" readOnlySyncToken="ACTIVE:running:ACTIVE" />,
+    );
+
+    // 首次挂载交给 GET_SESSION 的 cache-and-network 首拉
+    expect(mockRefetchSession).not.toHaveBeenCalled();
+    const initialSourceCount = MockEventSource.instances.length;
+    expect(initialSourceCount).toBeGreaterThan(0);
+
+    // 同 props 重渲染不得重建连接（基线）
+    rerender(<SessionView sessionId="session-1" readOnlySyncToken="ACTIVE:running:ACTIVE" />);
+    expect(MockEventSource.instances).toHaveLength(initialSourceCount);
+
+    rerender(<SessionView sessionId="session-1" readOnlySyncToken="FAILED:ended:ACTIVE" />);
+
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(1));
+    // 仅 token 变化：不得新增任何 SSE 连接（PRD「不重新建立实时连接」）
+    expect(MockEventSource.instances).toHaveLength(initialSourceCount);
+
+    // 同一 token 再次渲染不产生重复请求
+    rerender(<SessionView sessionId="session-1" readOnlySyncToken="FAILED:ended:ACTIVE" />);
+    expect(mockRefetchSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-WGFB-SESS2: SSE 进入终态与从终态恢复均重拉；工作组 token 下同一 token 边沿去重', async () => {
+    mockQueries(makeSession({ readOnlyReason: null, status: 'running' }), [makeController()]);
+
+    const { rerender } = render(
+      <SessionView sessionId="session-1" readOnlySyncToken="ACTIVE:running:ACTIVE" />,
+    );
+
+    // 建立活跃基线（首次 status 不算边沿）
+    emitStatus('running');
+    expect(mockRefetchSession).not.toHaveBeenCalled();
+
+    emitStatus('ended');
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(1));
+
+    // 同一 token + 同一终态边沿去重
+    emitStatus('ended');
+    expect(mockRefetchSession).toHaveBeenCalledTimes(1);
+
+    // 从终态恢复：同样重拉
+    emitStatus('idling');
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(2));
+
+    // token 变化（GraphQL 轮询驱动）→ 再次重拉，仍不重建 EventSource
+    const sourceCount = MockEventSource.instances.length;
+    rerender(<SessionView sessionId="session-1" readOnlySyncToken="ACTIVE:idling:ACTIVE" />);
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(3));
+    expect(MockEventSource.instances).toHaveLength(sourceCount);
+  });
+
+  it('T-WGFB-SESS2b: 独立会话（无 token）不参与 token 去重，每条终态边沿都重拉', async () => {
+    mockQueries(makeSession({ readOnlyReason: null, status: 'running' }), [makeController()]);
+
+    render(<SessionView sessionId="session-1" />);
+
+    emitStatus('running');
+    emitStatus('ended');
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(1));
+    emitStatus('running');
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(2));
+    emitStatus('ended');
+    await waitFor(() => expect(mockRefetchSession).toHaveBeenCalledTimes(3));
   });
 });

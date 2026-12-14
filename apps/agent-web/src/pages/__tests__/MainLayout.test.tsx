@@ -3,18 +3,23 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import MainLayout from '../MainLayout';
 import { HOME_OVERVIEW } from '../../graphql/home';
 import { persistWorkspaceId, readPersistedWorkspaceId } from '../../stores/workspace';
+import { subscribeSessionReviewRefresh } from '../../components/sidebar/review-refresh';
+import { subscribeUserEvent } from '../../lib/user-event-bus';
 
 const mockUseQuery = vi.fn();
 const mockRefetch = vi.fn();
 const mockNavigate = vi.fn();
 
-const { sseOptions, mockToast, mockOpenHarnessLogin } = vi.hoisted(() => ({
+const { sseOptions, sseCallCount, mockToast, mockOpenHarnessLogin } = vi.hoisted(() => ({
   sseOptions: {} as {
     enabled?: boolean;
     onHarnessLoginRequired?: (data: unknown) => void;
     onHarnessLoginResolved?: (data: unknown) => void;
     onConnectionChange?: (state: 'open' | 'closed') => void;
+    onSessionReview?: (data: unknown) => void;
+    onSessionInteraction?: (data: unknown) => void;
   },
+  sseCallCount: { value: 0 },
   mockToast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
   mockOpenHarnessLogin: vi.fn(),
 }));
@@ -23,6 +28,7 @@ vi.mock('sonner', () => ({ toast: mockToast }));
 
 vi.mock('../../hooks/useUserEventStream', () => ({
   useUserEventStream: (options: typeof sseOptions) => {
+    sseCallCount.value += 1;
     Object.assign(sseOptions, options);
   },
 }));
@@ -445,5 +451,71 @@ describe('MainLayout 首页聚合查询', () => {
 
       expect(mockNavigate).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('MainLayout · 用户级 SSE 收口（T-RXP-WEB17）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    mockIsMobile.value = false;
+    mockPathname.value = '/';
+    sseCallCount.value = 0;
+    mockUseQuery.mockReturnValue({
+      data: homeData,
+      loading: false,
+      error: undefined,
+      refetch: mockRefetch,
+    });
+  });
+
+  it('仅调用一次 useUserEventStream；review 事件广播 + refetch；interaction 事件广播', () => {
+    const reviewEvents: unknown[] = [];
+    const interactionEvents: unknown[] = [];
+    const unsubReview = subscribeSessionReviewRefresh((payload) => reviewEvents.push(payload));
+    const unsubInteraction = subscribeUserEvent('session-interaction', (payload) => interactionEvents.push(payload));
+
+    render(<MainLayout />);
+    expect(sseCallCount.value).toBe(1);
+    expect(typeof sseOptions.onSessionReview).toBe('function');
+    expect(typeof sseOptions.onSessionInteraction).toBe('function');
+
+    act(() => {
+      sseOptions.onSessionReview?.({
+        review: {
+          id: 'rev-1',
+          sessionId: 'sess-1',
+          status: 'PENDING',
+          files: ['src/a.ts'],
+          summary: '背景',
+        },
+      });
+    });
+    expect(mockRefetch).toHaveBeenCalled();
+    expect(reviewEvents[0]).toMatchObject({
+      reviewId: 'rev-1',
+      sessionId: 'sess-1',
+      status: 'PENDING',
+      files: ['src/a.ts'],
+      summary: '背景',
+    });
+
+    act(() => {
+      sseOptions.onSessionInteraction?.({
+        sessionId: 'sess-1',
+        interactionId: 'req-1',
+        kind: 'PERMISSION',
+        status: 'PENDING',
+      });
+    });
+    expect(interactionEvents[0]).toMatchObject({ sessionId: 'sess-1', interactionId: 'req-1' });
+
+    // 缺 review 载荷不抛错，仍广播兜底刷新
+    reviewEvents.length = 0;
+    expect(() => act(() => sseOptions.onSessionReview?.({}))).not.toThrow();
+    expect(reviewEvents).toHaveLength(1);
+
+    unsubReview();
+    unsubInteraction();
   });
 });

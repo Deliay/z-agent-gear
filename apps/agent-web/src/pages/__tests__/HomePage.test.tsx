@@ -128,7 +128,7 @@ describe('HomePage（场景 B：概览与多租户）', () => {
 
     expect(screen.getByTestId('home-dynamic-workflow')).toHaveTextContent('UI 重构工作流');
     expect(screen.getByTestId('home-dynamic-collab')).toHaveTextContent('2 项');
-    expect(screen.getByTestId('home-dynamic-collab')).toHaveTextContent('待评审：重构会话');
+    expect(screen.getByTestId('home-dynamic-collab')).toHaveTextContent('待审查：重构会话');
     expect(screen.getByTestId('home-dynamic-collab')).toHaveTextContent('确认实现范围');
   });
 
@@ -138,5 +138,12 @@ describe('HomePage（场景 B：概览与多租户）', () => {
 
     expect(screen.getByTestId('home-dynamic-workflow')).toHaveTextContent('暂无进行中的工作流');
     expect(screen.getByTestId('home-dynamic-collab')).toHaveTextContent('暂无待处理的提问、审批与评审');
+  });
+
+  it('T-RXP-WEB15 待审查条目点击进入 ?review= 深链', () => {
+    homeState.data = makeHome();
+    render(<HomePage />);
+    fireEvent.click(screen.getByText(/待审查：重构会话/));
+    expect(navigateMock).toHaveBeenCalledWith('/sessions/sess-1?review=review-1');
   });
 });

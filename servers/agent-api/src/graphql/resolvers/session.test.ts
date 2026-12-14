@@ -123,7 +123,7 @@ vi.mock('../../models/session.js', () => ({
 }));
 
 vi.mock('../../services/session-review-service.js', () => ({
-  sessionReviewService: { findById: vi.fn(), listByUser: vi.fn() },
+  sessionReviewService: { findById: vi.fn(), listByUser: vi.fn(), submit: vi.fn(), cancel: vi.fn() },
 }));
 
 vi.mock('../../services/session-queue.js', () => ({
@@ -163,6 +163,7 @@ import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
+import { ReviewValidationError } from '../../services/session-review-validation.js';
 import { sessionQueueService } from '../../services/session-queue.js';
 import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
@@ -837,6 +838,48 @@ describe('Query.sessionReviews / sessionReview（契约 §3.2 增量）', () => 
   });
 });
 
+describe('Mutation.cancelSessionReview（T-RXP9）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('未认证拒绝，不调用服务层', async () => {
+    await expect(
+      sessionResolvers.Mutation.cancelSessionReview(
+        {},
+        { id: 'r1' },
+        { currentUser: null } as never,
+      ),
+    ).rejects.toThrow('Not authenticated');
+    expect(sessionReviewService.cancel).not.toHaveBeenCalled();
+  });
+
+  it('透传 currentUser.id 与 id，成功返回终态 SessionReview', async () => {
+    const cancelled = {
+      id: 'r1',
+      sessionId: 's1',
+      status: 'CANCELLED',
+      cancelReason: 'user_cancelled',
+      resolvedAt: '2026-12-14T01:00:00.000Z',
+    };
+    vi.mocked(sessionReviewService.cancel).mockResolvedValue(cancelled as never);
+
+    await expect(
+      sessionResolvers.Mutation.cancelSessionReview({}, { id: 'r1' }, context),
+    ).resolves.toEqual(cancelled);
+    expect(sessionReviewService.cancel).toHaveBeenCalledWith('user-1', 'r1');
+  });
+
+  it('CAS 失败文案原样透传（Review not found or already resolved）', async () => {
+    vi.mocked(sessionReviewService.cancel).mockRejectedValue(
+      new Error('Review not found or already resolved'),
+    );
+    await expect(
+      sessionResolvers.Mutation.cancelSessionReview({}, { id: 'r1' }, context),
+    ).rejects.toThrow('Review not found or already resolved');
+  });
+});
+
 describe('sessionResolvers 待发队列（T-PQG1~3，Issue #720）', () => {
   const ctx = { currentUser: { id: 'user-1' } } as never;
   const item = {
@@ -1205,5 +1248,37 @@ describe('交互式 PTY 令牌签发（T-PTYG）', () => {
     await expect(
       sessionResolvers.Session.ptyAvailable({ controllerId: 'ctrl-1' }, {}, createContext()),
     ).resolves.toBe(false);
+  });
+});
+
+describe('submitSessionReview 错误映射（T-RLH30）', () => {
+  it('校验错误映射 BAD_USER_INPUT + 逐字文案；不存在/已终态无扩展码', async () => {
+    vi.mocked(sessionReviewService.submit).mockRejectedValueOnce(
+      new ReviewValidationError('fileReviews must be a plain object'),
+    );
+
+    const validationError = await sessionResolvers.Mutation.submitSessionReview(
+      {},
+      { id: 'r1', input: { fileReviews: [], status: 'approve' } },
+      context,
+    ).catch((err: GraphQLError) => err);
+    expect(validationError).toBeInstanceOf(GraphQLError);
+    expect((validationError as GraphQLError).message).toBe(
+      'fileReviews must be a plain object',
+    );
+    expect((validationError as GraphQLError).extensions.code).toBe('BAD_USER_INPUT');
+
+    vi.mocked(sessionReviewService.submit).mockRejectedValueOnce(
+      new Error('Review not found or already resolved'),
+    );
+    const notFoundError = await sessionResolvers.Mutation.submitSessionReview(
+      {},
+      { id: 'r1', input: { fileReviews: {}, status: 'approve' } },
+      context,
+    ).catch((err: GraphQLError) => err);
+    expect((notFoundError as GraphQLError).message).toBe(
+      'Review not found or already resolved',
+    );
+    expect((notFoundError as GraphQLError).extensions?.code).toBeUndefined();
   });
 });

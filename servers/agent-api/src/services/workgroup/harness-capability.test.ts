@@ -23,6 +23,7 @@ const {
   resolveMemberAgentConfig,
   listAvailableHarnesses,
   getHarnessOptions,
+  resolveSwitchOptions,
 } = await import('./harness-capability.js');
 const { WorkgroupError } = await import('./errors.js');
 
@@ -209,5 +210,122 @@ describe('resolveMemberAgentConfig（落库前校验，D-B7）', () => {
       modeId: 'unknown',
       modelId: 'unknown',
     });
+  });
+});
+
+describe('resolveSwitchOptions（T-WGSOPT1~4，#762 写路径权威清单）', () => {
+  const sessionWithOptions = {
+    acpServerType: 'opencode',
+    availableModels: [{ id: 'mimo', name: 'MiMo' }, { id: 'gpt', name: 'GPT', provider: 'openai' }],
+    modes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan', description: '规划' }],
+  };
+  const groupDefault = { acpServerType: 'opencode', modeId: 'build', modelId: 'mimo' };
+  const probedOptions = {
+    harness: 'opencode',
+    modes: [{ id: 'probe-mode', name: 'Probe' }],
+    models: [{ id: 'probe-model', name: 'Probe Model' }],
+    defaultModeId: 'probe-mode',
+    defaultModelId: 'probe-model',
+  };
+
+  it('T-WGSOPT1: 会话清单优先，且不触发探测', async () => {
+    const probe = vi.fn(async () => probedOptions);
+    const options = await resolveSwitchOptions({
+      session: sessionWithOptions,
+      memberSnapshot: { acpServerType: 'kimi_code', modeId: '', modelId: '' },
+      groupDefault,
+      probe,
+    });
+    expect(options).toEqual({
+      acpServerType: 'opencode',
+      models: [
+        { id: 'mimo', name: 'MiMo' },
+        { id: 'gpt', name: 'GPT', provider: 'openai' },
+      ],
+      modes: [
+        { id: 'build', name: 'Build' },
+        { id: 'plan', name: 'Plan', description: '规划' },
+      ],
+    });
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('T-WGSOPT2: 未请求切模式时，不因空 modes 触发探测（按需触发）', async () => {
+    const probe = vi.fn(async () => probedOptions);
+    const options = await resolveSwitchOptions({
+      session: {
+        acpServerType: 'opencode',
+        availableModels: [{ id: 'mimo', name: 'MiMo' }],
+        modes: [],
+      },
+      memberSnapshot: null,
+      groupDefault,
+      probe,
+    });
+    expect(options.modes).toEqual([]);
+    expect(probe).not.toHaveBeenCalled();
+
+    const withMode = vi.fn(async () => probedOptions);
+    const switched = await resolveSwitchOptions({
+      session: {
+        acpServerType: 'opencode',
+        availableModels: [{ id: 'mimo', name: 'MiMo' }],
+        modes: [],
+      },
+      memberSnapshot: null,
+      groupDefault,
+      requestedModeId: 'probe-mode',
+      probe: withMode,
+    });
+    expect(withMode).toHaveBeenCalledTimes(1);
+    expect(switched.modes).toEqual([{ id: 'probe-mode', name: 'Probe' }]);
+  });
+
+  it('T-WGSOPT3: 会话模型清单为空 → 探测兜底；harness 回退顺序 会话 → 快照 → 组默认', async () => {
+    const probe = vi.fn(async () => probedOptions);
+    const options = await resolveSwitchOptions({
+      session: { acpServerType: null, availableModels: [], modes: [] },
+      memberSnapshot: { acpServerType: 'kimi_code', modeId: '', modelId: '' },
+      groupDefault,
+      probe,
+    });
+    expect(probe).toHaveBeenCalledWith('kimi_code');
+    expect(options.acpServerType).toBe('kimi_code');
+    expect(options.models).toEqual([{ id: 'probe-model', name: 'Probe Model' }]);
+
+    const groupProbe = vi.fn(async () => probedOptions);
+    const fallback = await resolveSwitchOptions({
+      session: null,
+      memberSnapshot: null,
+      groupDefault,
+      probe: groupProbe,
+    });
+    expect(groupProbe).toHaveBeenCalledWith('opencode');
+    expect(fallback.acpServerType).toBe('opencode');
+  });
+
+  it('T-WGSOPT4: 探测失败或返回空清单 → HARNESS_OPTIONS_UNAVAILABLE（硬失败，不静默放行）', async () => {
+    await expect(
+      resolveSwitchOptions({
+        session: { acpServerType: 'opencode', availableModels: [], modes: [] },
+        memberSnapshot: null,
+        groupDefault,
+        probe: async () => {
+          throw new WorkgroupError('HARNESS_NOT_AVAILABLE', 'probe failed', { a: 1 });
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: 'HARNESS_OPTIONS_UNAVAILABLE',
+      details: { a: 1 },
+    });
+
+    await expect(
+      resolveSwitchOptions({
+        session: { acpServerType: 'opencode', availableModels: [], modes: [] },
+        memberSnapshot: null,
+        groupDefault,
+        probe: async () => ({ ...probedOptions, models: [] }),
+      }),
+    ).rejects.toMatchObject({ code: 'HARNESS_OPTIONS_UNAVAILABLE' });
   });
 });

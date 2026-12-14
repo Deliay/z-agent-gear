@@ -52,16 +52,75 @@ export async function callWorkgroupOrchestratorTool(
         acpServerType: args.acp_server_type,
         modeId: args.mode_id,
         modelId: args.model_id,
+        worktreeMode: args.worktree_mode,
       });
-      // 契约 §3.2.3：成员视图新增回显 agent_config（三项快照或 null），MCP wire 为 snake_case
+      // 契约 §3.2.3：成员视图回显 agent_config（三项快照或 null）与生效范围，MCP wire 为 snake_case
       return {
         slug: created.slug,
         agent_config: created.agentConfig ?? null,
+        worktree_mode: created.worktreeMode,
+        worktree_scope: created.worktreeScope ?? null,
       };
     }
     case 'role_destroy': {
       const slug = requireStringParam(args, 'slug', '角色 slug 可从 Dashboard 或消息中获得。');
       return workgroupService.destroyMember(caller.userId, workgroupId, slug);
+    }
+    case 'members_list': {
+      const summary = await workgroupService.listMembersForOrchestrator(workgroupId);
+      if (!summary) {
+        throw new WorkgroupError('NOT_FOUND', '工作组不存在或无权限');
+      }
+      // 只暴露运行态元数据（与详情页读模型同源），不含消息/会话正文。
+      // 含当前生效 Harness / 模型 / 模式与可选模型清单，编排者可「查清 → 决定 → 切换」闭环。
+      return {
+        group: summary.group,
+        members: summary.members.map((member) => ({
+          slug: member.slug,
+          kind: member.kind,
+          subject: member.subject,
+          state: member.state,
+          sessionStatus: member.sessionStatus,
+          lastSessionActivityAt: member.lastSessionActivityAt,
+          statusSubject: member.statusSubject,
+          statusDescription: member.statusDescription,
+          statusUpdatedAt: member.statusUpdatedAt,
+          idleActionCount: member.idleActionCount,
+          idleActionAt: member.idleActionAt,
+          idleStalled: member.idleStalled,
+          failReason: member.failReason,
+          acpServerType: member.acpServerType,
+          effectiveModelId: member.effectiveModelId,
+          effectiveModeId: member.effectiveModeId,
+          availableModels: member.availableModels,
+        })),
+      };
+    }
+    case 'role_switch_model': {
+      const memberSlug = requireStringParam(args, 'member', '成员 slug 可由 members_list 获得。');
+      const modelId = requireStringParam(args, 'model_id', '目标模型须在成员当前 Harness 的可用模型清单内。');
+      const modeId = typeof args.mode_id === 'string' ? args.mode_id : undefined;
+      const continuePrompt =
+        typeof args.continue_prompt === 'string' ? args.continue_prompt : undefined;
+      const result = await workgroupService.switchMemberModel(caller.userId, {
+        workgroupId,
+        memberSlug,
+        modelId,
+        modeId,
+        continuePrompt,
+      });
+      return {
+        member: {
+          slug: result.member.slug,
+          state: result.member.state,
+          sessionStatus: result.member.sessionStatus,
+          acpServerType: result.member.acpServerType,
+        },
+        previousModelId: result.previousModelId,
+        modelId: result.modelId,
+        modeId: result.modeId,
+        continued: true,
+      };
     }
     case 'harness_list': {
       const controllerId = await workgroupService.getGroupControllerId(caller.userId, workgroupId);

@@ -7,7 +7,7 @@ import type { PreviewTab } from '../../../../stores/preview';
 const tabs: PreviewTab[] = [
   { id: 't1', kind: 'file', filePath: 'src/a.ts', pinned: true },
   { id: 't2', kind: 'file', filePath: 'src/b.ts', pinned: false },
-  { id: 't3', kind: 'review', reviewId: 'rev-1' },
+  { id: 't3', kind: 'review', reviewId: 'rev-1', reviewOrdinal: 1 },
 ];
 
 describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
@@ -60,7 +60,25 @@ describe('PreviewTabBar（T-TABBAR / 返工 A2 状态色）', () => {
     expect(items[0].textContent).toContain('a.ts');
     expect(items[0].textContent).toContain('常开');
     expect(items[1].textContent).toContain('预览');
-    expect(items[2].textContent).toContain('变更审查');
+    expect(items[2].textContent).toContain('变更审查 #1');
+  });
+
+  it('T-RXP-WEB3 多评审标签按稳定序号区分，关闭 #1 后 #2 仍为 #2', () => {
+    const reviewTabs: PreviewTab[] = [
+      { id: 'r1', kind: 'review', reviewId: 'rev-1', reviewOrdinal: 1 },
+      { id: 'r2', kind: 'review', reviewId: 'rev-2', reviewOrdinal: 2 },
+    ];
+    const { rerender } = render(
+      <PreviewTabBar tabs={reviewTabs} activeTabId="r1" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.getAllByTestId('preview-tab')[0].textContent).toContain('变更审查 #1');
+    expect(screen.getAllByTestId('preview-tab')[1].textContent).toContain('变更审查 #2');
+
+    rerender(
+      <PreviewTabBar tabs={reviewTabs.slice(1)} activeTabId="r2" reviewStatuses={{}} onActivate={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.getAllByTestId('preview-tab')).toHaveLength(1);
+    expect(screen.getAllByTestId('preview-tab')[0].textContent).toContain('变更审查 #2');
   });
 
   it('空标签不渲染', () => {

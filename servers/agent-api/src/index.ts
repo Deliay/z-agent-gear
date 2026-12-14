@@ -72,6 +72,8 @@ import * as migration039NotificationCollections from './migrations/039-notificat
 import * as migration040AcpMessageUsageIndex from './migrations/040-acp-message-usage-index.js';
 import * as migration041WorkflowInstancePageIndexes from './migrations/041-workflow-instance-page-indexes.js';
 import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-cloud-host-harness-keys-backfill.js';
+import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
+import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044-session-review-status-created-at-index.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -80,6 +82,7 @@ import { enterWithWorkspace, getRequestAuth, runWithRequestAuth } from './servic
 import { scheduleTenantSelfCheck } from './services/tenant-self-check.js';
 import { scheduleCloudStorageReconcile } from './services/cloud-storage-service.js';
 import { startAgentGearVersionRefresh } from './services/agent-gear-version.js';
+import { startSessionReviewSweeper } from './services/session-review-sweeper.js';
 import { valutService } from './services/valut-service.js';
 import { permissionSubscriberService } from './services/permission-subscriber.js';
 import { elicitationSubscriberService } from './services/elicitation-subscriber.js';
@@ -101,6 +104,7 @@ import { prCheckRunSubscriber } from './services/workflow/pr-check-run-subscribe
 import { seedBuiltinWorkflowTemplate } from './services/workflow/seed.js';
 import { startWorkgroupMemberStatusSync } from './services/workgroup/member-status-sync.js';
 import { startWorkgroupSessionResumeHook } from './services/workgroup/service.js';
+import { startWorkgroupIdleDetector } from './services/workgroup/member-idle-detector.js';
 
 const app = express();
 
@@ -282,6 +286,8 @@ async function start() {
       migration040AcpMessageUsageIndex,
       migration041WorkflowInstancePageIndexes,
       migration042CloudHostHarnessKeysBackfill,
+      migration043WorkgroupWorktreeModes,
+      migration044SessionReviewStatusCreatedAtIndex,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -374,7 +380,10 @@ async function start() {
     sessionService.onSessionStatus((event) => {
       if (event.status === 'ended' || event.status === 'removed') {
         void sessionReviewService.cancelBySession(event.sessionId, 'session_closed').catch((err: unknown) => {
-          logger.warn({ err, sessionId: event.sessionId }, 'cancel session reviews failed');
+          logger.warn(
+            { err, sessionId: event.sessionId, source: 'session' },
+            'review.cancel.failed',
+          );
         });
       }
     });
@@ -386,6 +395,10 @@ async function start() {
     // 失效成员手动「继续」恢复：acp:resume 受理成功 → CAS FAILED→ACTIVE + 恢复提示（#686）
     startWorkgroupSessionResumeHook();
     logger.info({ component: 'workgroup-session-resume-hook' }, 'workgroup session resume hook started');
+
+    // 成员非预期停滞检测：onSessionStatus 多监听（不占工作流 onSessionIdled 单槽位）
+    startWorkgroupIdleDetector();
+    logger.info({ component: 'workgroup-idle-detector' }, 'workgroup idle detector started');
 
     // Workflow todo panel → check-run 子项同步
     prCheckRunSubscriber.start();
@@ -402,6 +415,11 @@ async function start() {
     scheduleCloudStorageReconcile(config.cloudStorageReconcileMs);
     // agent-gear 最新版本刷新（启动即抓一次 + 周期刷新；interval=0 时仅启动一次）
     startAgentGearVersionRefresh();
+    // Review 过期单后台兜底扫描（重启后遗留 PENDING 的权威收敛通道；interval=0 仅启动扫一次）
+    startSessionReviewSweeper({
+      intervalMs: config.sessionReviewSweepIntervalMs,
+      batchSize: config.sessionReviewSweepBatchSize,
+    });
   });
 }
 

@@ -1975,7 +1975,15 @@ describe('Session SSE API', () => {
 
       const client = createClient();
       const registered = waitForEvent<{ controllerId: string }>(client, 'registered');
-      client.emit('register', { key: freshRawKey, hostname: 'wt-test-host', version: '2.0.0' });
+      // 现代控制器上报 homeDir（契约 §2.1 注册载荷）：agent-api 供给 Worktree 时会把
+      // `~` 形态路径绝对化（#760 D6），未上报 homeDir 且仍含 `~` 会显式拒绝。
+      client.emit('register', {
+        key: freshRawKey,
+        hostname: 'wt-test-host',
+        version: '2.0.0',
+        homeDir: '/home/fake',
+        platform: 'linux',
+      });
       const regData = await registered;
       const freshControllerId = regData.controllerId;
 
@@ -2019,10 +2027,12 @@ describe('Session SSE API', () => {
       expect(wtData.worktreePath).toContain('worktrees');
       expect(wtData.branch).toContain('feat/new-feature');
 
+      // 控制器按自身 homeDir 展开 `~` 后回传绝对路径（与真实 agent-controller 一致）
+      const absoluteWorktreePath = wtData.worktreePath.replace(/^~\//, '/home/fake/');
       client.emit('git:worktree:add:result', {
         requestId: wtData.requestId,
         success: true,
-        path: wtData.worktreePath,
+        path: absoluteWorktreePath,
         branch: wtData.branch,
       });
 
@@ -2039,7 +2049,7 @@ describe('Session SSE API', () => {
         authToken,
       );
       const sessionBody = await sessionRes.json();
-      expect(sessionBody.data.session.worktreePath).toBe(wtData.worktreePath);
+      expect(sessionBody.data.session.worktreePath).toBe(absoluteWorktreePath);
       expect(sessionBody.data.session.worktreeBranch).toBe(wtData.branch);
 
       client.disconnect();

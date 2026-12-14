@@ -114,7 +114,31 @@ export class SessionSSEService {
     // 注册即挂 cleanup：后续任一 await 抛错也不会遗留 heartbeat / connections 条目
     res.on('close', cleanup);
 
+    // 快照与订阅之间的「事件丢失窗口」：先订阅并把窗口期内的事件入缓冲，
+    // 待 history→status→subagents 三段快照写出后按到达顺序回放（保持首屏顺序契约）。
+    const pendingEvents: Array<{ channel: string; message: string }> = [];
+    let subscriberReady = false;
+
     try {
+      // Subscribe 必须先于快照读取：否则「快照写出 → 订阅建立」之间发布的
+      // session:message / session:subagent 等事件会永久丢失（首屏后首个增量消息缺失）。
+      const redis = getRedisClient();
+      subscriber = redis.duplicate();
+      await subscriber.subscribe('session:message', 'session:subagent');
+      await subscriber.subscribe('session:plan');
+      await subscriber.subscribe('session:terminal');
+      // 待发队列事件（agent-api → agent-api 回环；全量快照/独立错误事件）
+      await subscriber.subscribe('session:queue');
+      // 轮次快照与回滚结果（仅 agent-api 发布；created 仅转发已落库信封）
+      await subscriber.subscribe('session:checkpoint');
+      subscriber.on('message', (channel, message) => {
+        if (!subscriberReady) {
+          pendingEvents.push({ channel, message });
+          return;
+        }
+        handleMessage(channel, message);
+      });
+
       // 读取快照（history + 最新 session）后再连续写出：两次 write 之间不得有 await，
       // 否则被拆成多个 TCP chunk，客户端首次 read 可能只拿到 history（API 契约/用例依赖）。
       const history = await sessionService.getMessages(sessionId, userId, { limit: 25 });
@@ -145,18 +169,14 @@ export class SessionSSEService {
         this.broadcastTitleChanged(sessionId, afterTitle);
       }
 
-      // Subscribe to global message channel and filter by sessionId
-      const redis = getRedisClient();
-      subscriber = redis.duplicate();
-      await subscriber.subscribe('session:message', 'session:subagent');
-      await subscriber.subscribe('session:plan');
-      await subscriber.subscribe('session:terminal');
-      // 待发队列事件（agent-api → agent-api 回环；全量快照/独立错误事件）
-      await subscriber.subscribe('session:queue');
-      // 轮次快照与回滚结果（仅 agent-api 发布；created 仅转发已落库信封）
-      await subscriber.subscribe('session:checkpoint');
+      // 快照已写出：回放订阅窗口期内积压的事件，随后进入直通模式。
+      subscriberReady = true;
+      for (const event of pendingEvents.splice(0)) {
+        handleMessage(event.channel, event.message);
+      }
 
-      subscriber.on('message', (channel, message) => {
+      /** 事件分发（快照窗口期先入缓冲，就绪后直通） */
+      function handleMessage(channel: string, message: string): void {
         try {
           if (channel === 'session:message') {
             const data = JSON.parse(message) as { sessionId: string; message: Record<string, unknown> };
@@ -303,7 +323,7 @@ export class SessionSSEService {
         } catch {
           // ignore parse errors
         }
-      });
+      }
 
       // Ensure global status subscriber is running
       this.ensureGlobalStatusSubscriber();

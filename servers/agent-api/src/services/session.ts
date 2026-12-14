@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import path from 'path';
 import { GraphQLError } from 'graphql';
 import { Session } from '../models/session.js';
 import { SessionPlan } from '../models/session-plan.js';
@@ -44,12 +43,13 @@ import {
   type PromptPartInput,
 } from './prompt-content.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
-import { sanitizeWorkspaceName, generateWorktreeSuffix, resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare } from './workflow/worktree-utils.js';
+import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
 import {
   commitSettingsService,
   type ResolvedWorktreeCommitter,
 } from './commit-settings-service.js';
 import { featuresFromSnapshot } from './agent-capabilities.js';
+import { provisionWorktree } from './worktree-provisioner.js';
 
 const logger = rootLogger.child({ component: 'session' });
 
@@ -121,6 +121,14 @@ export function normalizeSystemPrompt(value: unknown): string | null {
  * 门槛保留 45s 兜底（控制器/控制器服务异常时也允许用户稍后重试）。
  */
 const RESUME_GATE_TTL_MS = 45_000;
+
+/**
+ * 等待会话空闲的上限（#762）：停止后最多等 15s 收敛为 idling；
+ * 超时由调用方映射 `SESSION_STOP_TIMEOUT`（原模型不变，可重试）。
+ */
+const AWAIT_SESSION_IDLE_TIMEOUT_MS = 15_000;
+/** 等待空闲的 DB 轮询兜底间隔：订阅时序/进程重启时仍能收敛 */
+const AWAIT_SESSION_IDLE_POLL_MS = 500;
 
 export interface ControllerDefaultMcpSnapshot {
   useAllEnabled?: boolean | null;
@@ -295,6 +303,65 @@ export class SessionService {
   async getSessionStatusRaw(sessionId: string): Promise<string | null> {
     const session = await Session.findById(sessionId).select('status').lean();
     return (session as { status?: string } | null)?.status ?? null;
+  }
+
+  /**
+   * 停止后等待会话真正空闲（Issue #762 / 提案 §5.2、D3）。
+   *
+   * - **先订阅后读取**：避免「事件在初读与订阅之间到达」的丢失窗口；
+   * - `session:status` 多监听通道（不占用 `onSessionIdled` 单槽位，避免与工作流编排冲突）
+   *   + 500ms DB 轮询兜底；收到事件后二次核读 DB，以 DB 为准；
+   * - 终态 `ended` / `disconnected`（含会话行缺失）立即返回，不空等；
+   * - 超时返回 `'timeout'` 而不抛错：错误码映射由调用方统一裁决（D3）。
+   */
+  async awaitSessionIdle(
+    sessionId: string,
+    timeoutMs = AWAIT_SESSION_IDLE_TIMEOUT_MS,
+  ): Promise<'idling' | 'ended' | 'disconnected' | 'timeout'> {
+    let releaseGate: (() => void) | null = null;
+    let gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const signal = (): void => {
+      const release = releaseGate;
+      releaseGate = null;
+      release?.();
+    };
+
+    const unsubscribe = this.onSessionStatus((event) => {
+      if (event.sessionId === sessionId) signal();
+    });
+    const pollTimer = setInterval(signal, AWAIT_SESSION_IDLE_POLL_MS);
+    pollTimer.unref?.();
+    const deadline = Date.now() + timeoutMs;
+
+    try {
+      for (;;) {
+        const status = await this.getSessionStatusRaw(sessionId);
+        if (status === 'idling') return 'idling';
+        if (status === 'ended') return 'ended';
+        if (status === 'disconnected') return 'disconnected';
+        // 会话行缺失 = 会话不可用（按终态提前返回，避免等满上限）
+        if (status === null) return 'ended';
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return 'timeout';
+
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, remaining);
+          timer.unref?.();
+          gate.then(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        gate = new Promise<void>((resolve) => {
+          releaseGate = resolve;
+        });
+      }
+    } finally {
+      clearInterval(pollTimer);
+      unsubscribe();
+    }
   }
 
   /** controller-api 清理失败会话（publish removed）后由 SSE 订阅层触发 */
@@ -727,7 +794,6 @@ export class SessionService {
     let cwd = workspace.path;
     let worktreePath: string | undefined;
     let worktreeBranch: string | undefined;
-    const redis = getRedisClient();
 
     if (input.existingWorktreePath) {
       // Reuse an existing worktree (no git:worktree:add needed).
@@ -747,7 +813,12 @@ export class SessionService {
         worktreeScopePrefix(effectiveDir, workspace.name, (controller as any).homeDir),
         (controller as any).platform,
       );
-      if (!normalizeForCompare(input.existingWorktreePath, (controller as any).platform).startsWith(scopePrefix)) {
+      if (
+        !normalizeForCompare(
+          expandTildeWith(input.existingWorktreePath, (controller as any).homeDir),
+          (controller as any).platform,
+        ).startsWith(scopePrefix)
+      ) {
         throw new GraphQLError('existingWorktreePath does not belong to this workspace', {
           extensions: { code: 'BAD_USER_INPUT' },
         });
@@ -766,55 +837,23 @@ export class SessionService {
         await this.syncWorktreeCoAuthor(input.controllerId, worktreePath, existingCommitter);
       }
     } else if (input.enableWorktree && input.worktreeBranchSuffix && workspace.name) {
-      // Create a new worktree via controller git:worktree:add
-      // 使用随机后缀天然去重，避免多实例/多节点并发碰撞
-      const worktreeDir = resolveEffectiveWorktreeDir(controller as { worktreeDir?: string | null } | null);
-      const safeName = sanitizeWorkspaceName(workspace.name);
-      const uniqueSuffix = generateWorktreeSuffix();
-      const branch = `${safeName}/${input.worktreeBranchSuffix}-${uniqueSuffix}`;
-      const wtPath = path.join(worktreeDir, safeName, `${input.worktreeBranchSuffix}-${uniqueSuffix}`);
-
-      const requestId = `wt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      // Create a new worktree via shared provisioner (same command/naming contract as group-shared).
       // Worktree 提交人：调用方显式传入优先（工作流节点复用实例快照）；
       // 未传时按会话创建者实时解析；解析失败降级 null（沿用容器级 bot）。
       const worktreeCommitter =
         input.worktreeCommitter !== undefined
           ? input.worktreeCommitter
           : await this.resolveWorktreeCommitter(userId);
-      await publish('session:command', {
-        type: 'git:worktree:add',
-        requestId,
+      const provisioned = await provisionWorktree({
         controllerId: input.controllerId,
-        repoPath: workspace.path,
-        worktreePath: wtPath,
-        branch,
-        ...(worktreeCommitter ? { committer: worktreeCommitter } : {}),
+        controller: controller as { worktreeDir?: string | null; homeDir?: string | null } | null,
+        workspace: { name: String(workspace.name), path: String(workspace.path) },
+        branchSuffix: input.worktreeBranchSuffix,
+        worktreeCommitter,
       });
-
-      let added = false;
-      for (let i = 0; i < 30; i++) {
-        const result = await redis.get(`git:worktree:add:${requestId}`);
-        if (result) {
-          const parsed = JSON.parse(result);
-          await redis.del(`git:worktree:add:${requestId}`);
-
-          if (!parsed.success) {
-            throw new Error(`WORKTREE_ADD_FAILED: ${parsed.error}`);
-          }
-
-          const resolvedPath = parsed.worktreePath || wtPath;
-          cwd = resolvedPath;
-          worktreePath = resolvedPath;
-          worktreeBranch = branch;
-          added = true;
-          break;
-        }
-        await new Promise(r => setTimeout(r, 1000));
-      }
-
-      if (!added) {
-        throw new Error('WORKTREE_ADD_FAILED: 等待 git worktree add 超时');
-      }
+      cwd = provisioned.worktreePath;
+      worktreePath = provisioned.worktreePath;
+      worktreeBranch = provisioned.worktreeBranch;
     }
 
     // 交接：非 Worktree 源按源 cwd 覆盖（仅未走 existingWorktreePath / enableWorktree 时生效；
@@ -1523,6 +1562,13 @@ export class SessionService {
       type: 'acp:cancel',
       sessionId,
     });
+    // 停止生成联动：命令已下发后 best-effort 收敛该会话进行中的 PENDING Review；
+    // 失败只告警（展示层可能短暂残留待审单），不影响停止语义。
+    try {
+      await sessionReviewService.cancelBySession(sessionId, 'generation_cancelled');
+    } catch (err) {
+      logger.warn({ err, sessionId, source: 'generation' }, 'review.cancel.failed');
+    }
     return true;
   }
 
@@ -1643,13 +1689,21 @@ export class SessionService {
    * `suppressFallback`：主动/受控关闭（工作流节点完成、重启、复工替换会话）时置 true，
    * 跳过 `sessionEndedCallback`，避免在引擎转移尚未落库时把「人为关闭」误判为会话意外终止，
    * 也避免在同一实例锁内同步嵌套 `workflowEngine.transition`（N-1）。
+   *
+   * `waitForStopAck`：置 true 时在活跃会话上等待控制器停止回执（`acp:stop:ack:*`），
+   * 供「先停后删」等需要严格顺序的调用方使用；回执超时仅告警、不阻断后续清理。
    */
   async close(
     id: string,
     userId: string,
-    opts?: { suppressFallback?: boolean; reason?: string },
+    opts?: { suppressFallback?: boolean; reason?: string; waitForStopAck?: boolean },
   ): Promise<boolean> {
     const session = await Session.findOne({ _id: id, ...actorFilter(userId) }).lean();
+    const wasActive =
+      session?.status === 'creating' ||
+      session?.status === 'connecting' ||
+      session?.status === 'running' ||
+      session?.status === 'idling';
     const result = await Session.findOneAndUpdate(
       { _id: id, ...actorFilter(userId) },
       { status: 'ended', endedAt: new Date() },
@@ -1668,12 +1722,26 @@ export class SessionService {
       });
       // 会话关闭：best-effort 清理控制器侧私有引用（保留撤销窗口内 pre-revert）
       if (session) this.pruneSessionCheckpoints(session, 50);
+      // 需要「先停后删」顺序保证时（如销毁成员 Worktree）：先丢弃陈旧 ack，
+      // 再发 acp:stop 并等待控制器回执，确保删除命令不会抢在会话停止之前到达。
+      if (opts?.waitForStopAck && wasActive) {
+        await redis.del(`acp:stop:ack:${id}`);
+      }
       // Notify controller-api to stop ACP session
       await publish('session:command', {
         type: 'acp:stop',
         sessionId: id,
         reason: opts?.reason ?? 'user_close',
       });
+      if (opts?.waitForStopAck && wasActive) {
+        const acked = await this.waitForStopAck(redis, id);
+        if (!acked) {
+          logger.warn(
+            { event: 'stop-ack-timeout', sessionId: id, reason: opts?.reason },
+            'ACP stop ack timeout, proceeding with cleanup',
+          );
+        }
+      }
       // 工作流兜底检查：受控关闭（节点完成/重启/复工）不触发
       if (!opts?.suppressFallback) {
         await this.sessionEndedCallback?.(id);
