@@ -163,6 +163,7 @@ import { Controller } from '../../models/controller.js';
 import { CloudHost } from '../../models/cloud-host.js';
 import { Session } from '../../models/session.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
+import { ReviewValidationError } from '../../services/session-review-validation.js';
 import { sessionQueueService } from '../../services/session-queue.js';
 import { sessionQueueDispatcher } from '../../services/session-queue-dispatcher.js';
 import { sessionQueueSteeringService } from '../../services/session-queue-steering.js';
@@ -1247,5 +1248,37 @@ describe('交互式 PTY 令牌签发（T-PTYG）', () => {
     await expect(
       sessionResolvers.Session.ptyAvailable({ controllerId: 'ctrl-1' }, {}, createContext()),
     ).resolves.toBe(false);
+  });
+});
+
+describe('submitSessionReview 错误映射（T-RLH30）', () => {
+  it('校验错误映射 BAD_USER_INPUT + 逐字文案；不存在/已终态无扩展码', async () => {
+    vi.mocked(sessionReviewService.submit).mockRejectedValueOnce(
+      new ReviewValidationError('fileReviews must be a plain object'),
+    );
+
+    const validationError = await sessionResolvers.Mutation.submitSessionReview(
+      {},
+      { id: 'r1', input: { fileReviews: [], status: 'approve' } },
+      context,
+    ).catch((err: GraphQLError) => err);
+    expect(validationError).toBeInstanceOf(GraphQLError);
+    expect((validationError as GraphQLError).message).toBe(
+      'fileReviews must be a plain object',
+    );
+    expect((validationError as GraphQLError).extensions.code).toBe('BAD_USER_INPUT');
+
+    vi.mocked(sessionReviewService.submit).mockRejectedValueOnce(
+      new Error('Review not found or already resolved'),
+    );
+    const notFoundError = await sessionResolvers.Mutation.submitSessionReview(
+      {},
+      { id: 'r1', input: { fileReviews: {}, status: 'approve' } },
+      context,
+    ).catch((err: GraphQLError) => err);
+    expect((notFoundError as GraphQLError).message).toBe(
+      'Review not found or already resolved',
+    );
+    expect((notFoundError as GraphQLError).extensions?.code).toBeUndefined();
   });
 });

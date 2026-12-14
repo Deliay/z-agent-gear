@@ -9,6 +9,7 @@ import { featuresFromSnapshot } from '../../services/agent-capabilities.js';
 import { inferModelSource } from '../../services/model-source.js';
 import { cloudHostService } from '../../services/cloud-host-service.js';
 import { sessionReviewService } from '../../services/session-review-service.js';
+import { ReviewValidationError } from '../../services/session-review-validation.js';
 import { enrichSessionTitles } from '../../services/session-title.js';
 import { sessionInteractionService } from '../../services/session-interaction-service.js';
 import { sessionAuthService } from '../../services/session-auth-service.js';
@@ -997,7 +998,7 @@ export const sessionResolvers = {
       _parent: unknown,
       args: {
         id: string;
-        input: { fileReviews: Record<string, unknown>; comment?: string; status: 'approve' | 'reject' | 'comment' };
+        input: { fileReviews: unknown; comment?: string; status: 'approve' | 'reject' | 'comment' };
       },
       context: AuthContext,
     ) => {
@@ -1011,7 +1012,10 @@ export const sessionResolvers = {
           status: args.input.status,
         });
       } catch (err) {
-        // wrap() 同口径：错误文案原样透传（Review not found or already resolved）
+        if (err instanceof ReviewValidationError) {
+          throw new GraphQLError(err.message, { extensions: { code: 'BAD_USER_INPUT' } });
+        }
+        // wrap() 同口径：错误文案原样透传（Review not found or already resolved，无扩展码）
         throw new GraphQLError((err as Error).message);
       }
     },

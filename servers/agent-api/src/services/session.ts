@@ -1562,6 +1562,13 @@ export class SessionService {
       type: 'acp:cancel',
       sessionId,
     });
+    // 停止生成联动：命令已下发后 best-effort 收敛该会话进行中的 PENDING Review；
+    // 失败只告警（展示层可能短暂残留待审单），不影响停止语义。
+    try {
+      await sessionReviewService.cancelBySession(sessionId, 'generation_cancelled');
+    } catch (err) {
+      logger.warn({ err, sessionId, source: 'generation' }, 'review.cancel.failed');
+    }
     return true;
   }
 
