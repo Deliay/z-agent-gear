@@ -191,7 +191,7 @@ pnpm --dir tests/api test review-draft-persistence
 **API-RVDP8 `status` 与 `statuses` 互斥逐字报错**
 
 - 断言：`sessionReviews(status:'PENDING', statuses:['APPROVED'])` → `errors[0].message === 'Provide either status or statuses, not both'`、`extensions.code === 'BAD_USER_INPUT'`。
-- 附加：`statuses: []` 等价无过滤（返回按默认 20 上限），不报错。
+- 附加：**独立会话 `S8`** seed 25 条终态；`statuses: []` 与无过滤均返回**恰好 20 条**（默认上限）且结果 id 集合一致、无重复、`resolvedAt` 倒序，不报错。
 
 **API-RVDP9 上限口径：`statuses` 50 / 无过滤 20，且 PENDING 在前**
 
@@ -208,10 +208,12 @@ pnpm --dir tests/api test review-draft-persistence
 
 **10a 独立个人租户**
 
+- 准备：用例内新建一条 PENDING 评审（`rvdp-owner-guard.ts`），使「归属拦截」可独立于 CAS 终态命中，并保留归属人正控制。
 - 断言（用户 B）：
   - `sessionReviews(sessionId:S1)` → `[]`（不因知道 sessionId 而可见）。
   - `sessionReview(id)` → `null`。
-  - `submitSessionReview(id, …)` → `errors[0].message === 'Review not found or already resolved'`，且用户 A 再查该评审状态未变。
+  - `submitSessionReview(id, …)` → `errors[0].message === 'Review not found or already resolved'`。
+- 断言（用户 A）：越权提交后该评审仍为 `PENDING`（未被改写）；随后 A 提交成功转 `APPROVED`（未误伤归属人）。
 
 **10b 同团队租户 + `x-workspace-id`（对齐 `T-API-SR16`）**
 
@@ -261,7 +263,7 @@ pnpm --dir tests/api test review-draft-persistence
 
 - 准备：测试内用 `readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf8')` 读取并做**正则/轻量解析**（不引入 GraphQL parser 依赖）。
 - 断言：
-  - `type SessionReview { ... }` 的字段集合 = {`id`,`sessionId`,`files`,`sessionTitle`,`status`,`fileReviews`,`comment`,`cancelReason`,`createdAt`,`resolvedAt`}，本需求未新增字段。
+  - `type SessionReview { ... }` 的字段集合 = {`id`,`sessionId`,`files`,`sessionTitle`,`status`,`fileReviews`,`comment`,`cancelReason`,`createdAt`,`resolvedAt`,`summary`}：其中 `summary` 由并行需求 #759 在 main 增加，本需求（#757）**未新增字段**；按当前契约全集钉住集合以防后续误增/误删。
   - `type Query` 中 `sessionReviews(` 的参数集合 = {`status`,`statuses`,`sessionId`}，未新增参数。
   - `input SubmitSessionReviewInput` 字段集合 = {`fileReviews`,`comment`,`status`}。
 - 说明：`graphql:check` 属 L1 门禁（`apps/agent-web` 构建期），**不在本 API 套件内 `exec` 前端 CLI**，避免运行期与前端工具链耦合。

@@ -67,7 +67,6 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
   let workspacePath = '';
   let sessionId = '';
   let socket: ClientSocket | undefined;
-  let approvedReviewId = '';
 
   beforeAll(async () => {
     if (!process.env.INTERNAL_API_TOKEN) {
@@ -164,8 +163,6 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
     expect(snapshot.files).toEqual(files);
     expect(snapshot.fileReviews).toEqual(fileReviews);
     expect(snapshot.comment).toBe('  整体 OK  ');
-
-    approvedReviewId = pending.id;
   }, 60_000);
 
   it('API-RVDP2 PENDING 详情：fileReviews 与 comment 为空', async () => {
@@ -326,7 +323,8 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
             path: 'rvdp-s7-cancelled.ts',
             status: 'CANCELLED',
             cancelReason: 'session_closed',
-            resolvedAt: new Date(Date.now() + 5_000),
+            // 未来偏移放宽到 60s：提交路径的 resolvedAt 取 now，避免高负载下抖动打乱倒序断言。
+            resolvedAt: new Date(Date.now() + 60_000),
             fileReviews: null,
           },
         ],
@@ -357,7 +355,7 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
     expect(list.filter((review) => review.id !== cancelledId).every((review) => review.cancelReason === null)).toBe(true);
   }, 120_000);
 
-  it('API-RVDP8 status 与 statuses 互斥逐字报错；statuses:[] 等价无过滤', async () => {
+  it('API-RVDP8 status 与 statuses 互斥逐字报错；statuses:[] 等价无过滤（默认 20 上限）', async () => {
     const conflict = await gql(
       SESSION_REVIEWS,
       { status: 'PENDING', statuses: ['APPROVED'], sessionId },
@@ -366,10 +364,35 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
     expect(conflict.json.errors?.[0]?.message).toBe('Provide either status or statuses, not both');
     expect(conflict.json.errors?.[0]?.extensions?.code).toBe('BAD_USER_INPUT');
 
-    const noArg = await listReviews(userA.token, { sessionId });
-    const empty = await listReviews(userA.token, { statuses: [], sessionId });
+    // 独立会话造 25 条终态：无过滤 / statuses:[] 都必须收敛到默认 20 上限（不吃 statuses 的 50 上限）。
+    const sessionS8 = await createSession();
+    const now = Date.now();
+    await withDb(async (db) => {
+      await seedSessionWithReviews(db, {
+        userId: userA.userId,
+        tenantId: userA.tenantId,
+        sessionId: sessionS8,
+        controllerId,
+        specs: Array.from({ length: 25 }, (_, index) => ({
+          path: `rvdp-s8-${index}.ts`,
+          status: 'APPROVED',
+          createdAt: new Date(now - (index + 1) * 1000),
+          resolvedAt: new Date(now - (index + 1) * 1000),
+        })),
+      });
+    });
+
+    const empty = await listReviews(userA.token, { statuses: [], sessionId: sessionS8 });
+    const noArg = await listReviews(userA.token, { sessionId: sessionS8 });
+    expect(empty).toHaveLength(20);
+    expect(noArg).toHaveLength(20);
     expect(empty.map((review) => review.id)).toEqual(noArg.map((review) => review.id));
-  }, 60_000);
+    expect(new Set(empty.map((review) => review.id)).size).toBe(20);
+    assertDescending(
+      empty.map((review) => String(review.resolvedAt)),
+      '默认上限 resolvedAt',
+    );
+  }, 90_000);
 
   it('API-RVDP9 上限口径：statuses 50 / 无过滤 20，且 PENDING 在前', async () => {
     const sessionS9 = await createSession();
@@ -422,23 +445,37 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
 
   // ---------------------------------------------------------------- 鉴权、归属与文件读取
 
-  it('API-RVDP10a 独立个人租户：跨用户不可见 / 不可提交', async () => {
+  it('API-RVDP10a 独立个人租户：跨用户不可见 / 不可提交且不误伤归属人', async () => {
+    // 用例内新建 PENDING 评审：让「归属拦截」可独立于 CAS 终态命中（已 APPROVED 的评审
+    // 被拒可能仅由状态解释），并保留「归属人随后仍可提交」的正控制。
+    const pending = await createPendingReview('rvdp-owner-guard.ts', 'owner guard');
+
     const list = await listReviews(userB.token, { sessionId });
     expect(list).toEqual([]);
+    expect(list.some((review) => review.id === pending.id)).toBe(false);
 
-    const detail = await getReviewDetail(userB.token, approvedReviewId);
+    const detail = await getReviewDetail(userB.token, pending.id);
     expect(detail.json.data?.sessionReview).toBeNull();
 
-    const submit = await submitReview(userB.token, approvedReviewId, {
+    const submit = await submitReview(userB.token, pending.id, {
       fileReviews: {},
       comment: 'hijack',
       status: 'reject',
     });
     expect(submit.json.errors?.[0]?.message).toBe('Review not found or already resolved');
 
-    const ownerDetail = await getReviewDetail(userA.token, approvedReviewId);
-    expect(ownerDetail.json.data!.sessionReview.status).toBe('APPROVED');
-  }, 60_000);
+    // 负控制后确认：越权提交未改写终态（仍 PENDING），且归属人 A 仍可正常提交。
+    const afterHijack = await getReviewDetail(userA.token, pending.id);
+    expect(afterHijack.json.data!.sessionReview.status).toBe('PENDING');
+
+    const ownerSubmit = await submitReview(userA.token, pending.id, {
+      fileReviews: {},
+      comment: 'owner ok',
+      status: 'approve',
+    });
+    expect(ownerSubmit.json.errors).toBeUndefined();
+    expect(ownerSubmit.json.data!.submitSessionReview.status).toBe('APPROVED');
+  }, 90_000);
 
   it('API-RVDP10b 同团队租户 + x-workspace-id：同租户跨用户隔离', async () => {
     const team = await internalApi('/internal/tenants', 'POST', {
@@ -496,18 +533,30 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
   }, 90_000);
 
   it('API-RVDP11 未认证：详情 / 列表 / 提交统一 Not authenticated', async () => {
-    const detail = await getReviewDetail(undefined, approvedReviewId);
+    // 用例内自建评审，避免依赖前序用例产生的 id（用例数据独立）。
+    const pending = await createPendingReview('rvdp-unauth.ts', 'unauth');
+
+    const detail = await getReviewDetail(undefined, pending.id);
     expect(detail.json.errors?.[0]?.message).toBe('Not authenticated');
 
     const list = await gql(SESSION_REVIEWS, { sessionId });
     expect(list.json.errors?.[0]?.message).toBe('Not authenticated');
 
     const submit = await gql(SUBMIT_REVIEW, {
-      id: approvedReviewId,
+      id: pending.id,
       input: { fileReviews: {}, status: 'comment' },
     });
     expect(submit.json.errors?.[0]?.message).toBe('Not authenticated');
-  }, 60_000);
+
+    // 未认证请求不得改动状态：归属人仍可正常提交。
+    const ownerSubmit = await submitReview(userA.token, pending.id, {
+      fileReviews: {},
+      comment: null,
+      status: 'comment',
+    });
+    expect(ownerSubmit.json.errors).toBeUndefined();
+    expect(ownerSubmit.json.data!.submitSessionReview.status).toBe('COMMENTED');
+  }, 90_000);
 
   it('API-RVDP12 文件内容读取：会话归属与只读会话', async () => {
     const absolutePath = `${workspacePath}/rvdp-file.ts`;
@@ -664,6 +713,9 @@ describe('Review 草稿持久化消费面回归 (API-RVDP1~15)', () => {
         'cancelReason',
         'createdAt',
         'resolvedAt',
+        // #759（评审背景透传）已在 main 增加 summary；本需求（#757）未新增字段，
+        // 此处按当前契约全集钉住字段集合，防止后续误增/误删。
+        'summary',
       ].sort(),
     );
 
