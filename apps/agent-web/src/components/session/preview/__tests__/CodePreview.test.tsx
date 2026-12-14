@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 
 // seam mock：记录 monaco 交互注册（A5 批注行选、B1 高亮装饰类）
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 测试记录 monaco 桩对象的任意字段
@@ -44,6 +44,7 @@ vi.mock('../../../../lib/preview/monaco-loader', () => ({
           onMouseDown: vi.fn(),
           revealLineInCenter: vi.fn(),
           deltaDecorations: vi.fn(() => ['dec-1']),
+          getModel: vi.fn(() => ({ getLineCount: () => 2 })),
           dispose: vi.fn(),
         };
         const original = { dispose: vi.fn() };
@@ -347,6 +348,65 @@ describe('CodePreview · 共享弹层与列表（T-CODE1~4）', () => {
     fireEvent.click(screen.getByTestId('annotation-save'));
     expect(screen.getByText('修改后的批注')).toBeTruthy();
     expect(screen.queryByTestId('annotation-edit-input')).toBeNull();
+  });
+
+  it('T-CODE4 diff 模式定位：lineCount 越界反查 + 行高亮装饰 + 越界 not-found', async () => {
+    const onLocateResult = vi.fn();
+    const comments = [
+      { id: 'c1', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 1, endLine: 1 }, body: 'x', createdAt: '' },
+    ];
+    const { rerender } = render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        oldText="old"
+        mode="review"
+        comments={comments}
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(diffEditors.length).toBe(1));
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'located'));
+    expect(diffEditors[0].modified.revealLineInCenter).toHaveBeenCalledWith(1);
+    expect(diffEditors[0].modified.deltaDecorations).toHaveBeenCalled();
+
+    const outOfRange = [
+      { id: 'c2', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 12, endLine: 12 }, body: 'y', createdAt: '' },
+    ];
+    rerender(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        oldText="old"
+        mode="review"
+        comments={outOfRange}
+        activeCommentId="c2"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c2', 'not-found'));
+  });
+
+  it('T-CODE4 预览态列表定位装饰 2s 后自动清除', async () => {
+    render(<CodePreview filePath="a.ts" content={'line1\nline2\n'} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await addPreviewComment(1, '短暂高亮');
+    createdEditors[0].deltaDecorations.mockClear();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByTestId('annotation-locate'));
+      expect(createdEditors[0].deltaDecorations).toHaveBeenCalled();
+      const firstCall = createdEditors[0].deltaDecorations.mock.calls.at(-1);
+      expect(firstCall?.[1]).toHaveLength(1);
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      const lastCall = createdEditors[0].deltaDecorations.mock.calls.at(-1);
+      expect(lastCall?.[1]).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('T-CODE4 预览态列表定位：合法行 revealLineInCenter；越界显示「位置已变化」', async () => {

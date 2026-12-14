@@ -171,6 +171,7 @@ export function CodePreview({
   const [summary, setSummary] = useState('');
   const anchorLineRef = useRef<number | null>(null);
   const highlightRef = useRef<string[]>([]);
+  const locateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commentsRef = useRef<ReviewComment[]>([]);
 
   const effectiveComments = useMemo(
@@ -187,6 +188,21 @@ export function CodePreview({
     effectiveComments.map((comment) => comment.id),
     `${filePath}:${content}`,
   );
+
+  const clearLocateHighlight = useCallback(() => {
+    if (locateTimerRef.current !== null) {
+      clearTimeout(locateTimerRef.current);
+      locateTimerRef.current = null;
+    }
+    const currentEditor = editorRef.current;
+    if (currentEditor?.deltaDecorations && highlightRef.current.length > 0) {
+      try {
+        highlightRef.current = currentEditor.deltaDecorations(highlightRef.current, []);
+      } catch {
+        highlightRef.current = [];
+      }
+    }
+  }, []);
 
   const isDiff = oldText !== undefined && oldText !== null;
 
@@ -273,6 +289,14 @@ export function CodePreview({
           },
           revealLineInCenter: (line: number) => modifiedEditor.revealLineInCenter(line),
           getLineChanges: () => (diffEditor.getLineChanges?.() ?? []) as Array<{ modifiedStartLineNumber: number }>,
+          getModel: () => (modifiedEditor.getModel?.() as { getLineCount?: () => number } | null) ?? null,
+          deltaDecorations: modifiedEditor.deltaDecorations
+            ? (old, next) =>
+                (modifiedEditor.deltaDecorations as unknown as (
+                  oldDecorations: string[],
+                  nextDecorations: Array<Record<string, unknown>>,
+                ) => string[])(old, next)
+            : undefined,
           getScrolledVisiblePosition: modifiedEditor.getScrolledVisiblePosition
             ? (position) => modifiedEditor.getScrolledVisiblePosition(position)
             : undefined,
@@ -342,6 +366,11 @@ export function CodePreview({
         clearTimeout(focusTimer);
         focusTimer = null;
       }
+      if (locateTimerRef.current !== null) {
+        clearTimeout(locateTimerRef.current);
+        locateTimerRef.current = null;
+      }
+      highlightRef.current = [];
       if (editor && editor.saveViewState) savedState = editor.saveViewState();
       if (savedState) viewStates.set(filePath, savedState);
       editorRef.current?.dispose();
@@ -377,23 +406,39 @@ export function CodePreview({
     const editor = editorRef.current;
     if (!editor) return 'not-found';
     const line = comment.anchor.startLine;
-    const lineCount = editor.getModel?.()?.getLineCount?.();
-    if (!Number.isFinite(line) || line < 1 || (typeof lineCount === 'number' && line > lineCount)) {
+    const lineCount = editor.getModel?.()?.getLineCount?.() ?? content.split('\n').length;
+    if (!Number.isFinite(line) || line < 1 || line > lineCount) {
       return 'not-found';
     }
     // 按行范围高亮（PRD §3.4.2）；endLine 超出当前文件行数时收敛到最后一行
     const requestedEnd = Math.max(line, comment.anchor.endLine);
-    const endLine = typeof lineCount === 'number' ? Math.min(requestedEnd, lineCount) : requestedEnd;
+    const endLine = Math.min(requestedEnd, lineCount);
     editor.revealLineInCenter?.(line);
     const monaco = monacoRef.current;
+    if (locateTimerRef.current !== null) {
+      clearTimeout(locateTimerRef.current);
+      locateTimerRef.current = null;
+    }
     if (editor.deltaDecorations && monaco) {
       const rangeRef = new monaco.Range(line, 1, endLine, 1);
       highlightRef.current = editor.deltaDecorations(highlightRef.current, [
         { range: rangeRef, options: { isWholeLine: true, className: 'zag-focus-highlight' } },
       ]);
+      const currentEditor = editor;
+      locateTimerRef.current = setTimeout(() => {
+        locateTimerRef.current = null;
+        if (editorRef.current !== currentEditor) return;
+        try {
+          highlightRef.current = currentEditor.deltaDecorations
+            ? currentEditor.deltaDecorations(highlightRef.current, [])
+            : [];
+        } catch {
+          highlightRef.current = [];
+        }
+      }, 2000);
     }
     return 'located';
-  }, []);
+  }, [content]);
 
   // 受控态：activeCommentId 变化 → 共用入口定位并回执（不阻断编辑/提交）
   useEffect(() => {
@@ -409,11 +454,8 @@ export function CodePreview({
   useEffect(() => {
     if (!controlled) return;
     if (activeCommentId) return;
-    const editor = editorRef.current;
-    if (editor?.deltaDecorations && highlightRef.current.length > 0) {
-      highlightRef.current = editor.deltaDecorations(highlightRef.current, []);
-    }
-  }, [controlled, activeCommentId]);
+    clearLocateHighlight();
+  }, [clearLocateHighlight, controlled, activeCommentId]);
 
   const confirm = useCallback(() => {
     onConfirm?.({
@@ -425,8 +467,9 @@ export function CodePreview({
     setLocalComments([]);
     setSummary('');
     setRange(null);
+    clearLocateHighlight();
     resetLocateFeedback();
-  }, [filePath, localComments, onConfirm, resetLocateFeedback, summary]);
+  }, [clearLocateHighlight, filePath, localComments, onConfirm, resetLocateFeedback, summary]);
 
   const handleListLocate = useCallback((id: string) => {
     const outcome = locateComment(id);

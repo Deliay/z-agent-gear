@@ -57,6 +57,14 @@ function rectToPlain(rect: DOMRect): PopupRectLike {
   };
 }
 
+function generateContentToken(html: string): string {
+  let hash = 7;
+  for (let i = 0; i < html.length; i++) {
+    hash = (hash * 31 + html.charCodeAt(i)) >>> 0;
+  }
+  return `${generateToken()}-${hash.toString(36)}`;
+}
+
 function annotatedSelectorsOf(comments: ReviewComment[]): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
@@ -90,10 +98,13 @@ export function HtmlPreview({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerButtonRef = useRef<HTMLButtonElement>(null);
+  const toggleButtonRef = useRef<HTMLButtonElement>(null);
 
-  const [contentVersion, setContentVersion] = useState(0);
-  const [token, setToken] = useState(() => generateToken());
-  const prevHtmlRef = useRef(html);
+  // 渲染期即派生当前内容版本的 token，避免新 html 首帧以旧 token 提交/触发旧 iframe 加载
+  const contentToken = useMemo(() => generateContentToken(html), [html]);
+  const token = contentToken;
+  const contentVersion = contentToken;
+  const prevTokenRef = useRef(token);
   const [annotate, setAnnotate] = useState(false);
   const [selection, setSelection] = useState<HtmlSelectionEntry[]>([]);
   const selectionRef = useRef<HtmlSelectionEntry[]>([]);
@@ -152,16 +163,18 @@ export function HtmlPreview({
   }, []);
 
   const clearPendingLocates = useCallback(() => {
-    for (const entry of pendingLocatesRef.current.values()) {
-      clearTimeout(entry.timer);
-    }
+    const entries = Array.from(pendingLocatesRef.current.values());
     pendingLocatesRef.current.clear();
+    for (const entry of entries) {
+      clearTimeout(entry.timer);
+      entry.resolve('not-found');
+    }
   }, []);
 
-  // 内容变更：版本 +1、令牌换新、清空旧会话状态（iframe 仅随内容版本重建）
+  // 内容变更：清空旧会话状态（新 token/key 已在同一渲染提交生效）
   useEffect(() => {
-    if (prevHtmlRef.current === html) return;
-    prevHtmlRef.current = html;
+    if (prevTokenRef.current === token) return;
+    prevTokenRef.current = token;
     clearReadyTimer();
     clearPendingLocates();
     iframeLoadedRef.current = false;
@@ -169,8 +182,6 @@ export function HtmlPreview({
     queueRef.current = [];
     setNotReady(false);
     notReadyRef.current = false;
-    setContentVersion((value) => value + 1);
-    setToken(generateToken());
     selectionRef.current = [];
     setSelection([]);
     setPopupOpen(false);
@@ -178,7 +189,7 @@ export function HtmlPreview({
     setPopupContainerRect(null);
     recentRectRef.current = null;
     resetLocateFeedback();
-  }, [clearPendingLocates, clearReadyTimer, html, resetLocateFeedback]);
+  }, [clearPendingLocates, clearReadyTimer, resetLocateFeedback, token]);
 
   const postCommand = useCallback((type: ZagPreviewEnvelope['type'], payload?: unknown, requestId?: string) => {
     const envelope = buildEnvelope(refs.current.token, type, payload, requestId);
@@ -315,6 +326,18 @@ export function HtmlPreview({
         setNotReady(false);
         notReadyRef.current = false;
         childReadyRef.current = true;
+        // 先下发当前模式，确保队列中的 locate 等命令在正确 MODE 下执行
+        try {
+          win.postMessage(
+            buildEnvelope(refs.current.token, 'zag:setMode', {
+              annotate: refs.current.selectEnabled,
+              locate: refs.current.locateEnabled,
+            }),
+            '*',
+          );
+        } catch {
+          // ignore
+        }
         const queued = queueRef.current;
         queueRef.current = [];
         for (const envelope of queued) {
@@ -326,13 +349,6 @@ export function HtmlPreview({
         }
         try {
           win.postMessage(
-            buildEnvelope(refs.current.token, 'zag:setMode', {
-              annotate: refs.current.selectEnabled,
-              locate: refs.current.locateEnabled,
-            }),
-            '*',
-          );
-          win.postMessage(
             buildEnvelope(refs.current.token, 'zag:syncHighlights', {
               selected: selectionRef.current.map((entry) => entry.selector),
               annotated: annotatedRef.current,
@@ -342,6 +358,11 @@ export function HtmlPreview({
         } catch {
           // ignore
         }
+        return;
+      }
+
+      if (data.type === 'zag:scroll') {
+        recentRectRef.current = null;
         return;
       }
 
@@ -371,7 +392,14 @@ export function HtmlPreview({
         if (next.length === 0) {
           recentRectRef.current = null;
         } else if (!exists) {
-          recentRectRef.current = { selector: entry.selector, rect: payload.rect };
+          if (payload.rect) {
+            recentRectRef.current = { selector: entry.selector, rect: payload.rect };
+          } else if (
+            recentRectRef.current &&
+            !next.some((item) => item.selector === recentRectRef.current!.selector)
+          ) {
+            recentRectRef.current = null;
+          }
         }
         postCommand('zag:syncHighlights', {
           selected: next.map((item) => item.selector),
@@ -405,9 +433,13 @@ export function HtmlPreview({
     return () => window.removeEventListener('message', onMessage);
   }, [clearReadyTimer, logSelectorInvalid, postCommand, sendCurrentSync, token]);
 
-  // 受控态 activeCommentId 变化 → 共用 locateComment 入口回执
+  // 受控态 activeCommentId 变化 → 共用 locateComment 入口回执；内容刷新后重放当前定位
   useEffect(() => {
-    if (!controlled || !activeCommentId) return;
+    if (!controlled) return;
+    if (!activeCommentId) {
+      postCommand('zag:clearLocate', {});
+      return;
+    }
     const comment = commentsRef.current.find((item) => item.id === activeCommentId);
     if (!comment || comment.anchor.kind !== 'html') return;
     let cancelled = false;
@@ -417,7 +449,7 @@ export function HtmlPreview({
     return () => {
       cancelled = true;
     };
-  }, [activeCommentId, controlled, locateComment, onLocateResult]);
+  }, [activeCommentId, controlled, locateComment, onLocateResult, postCommand, token]);
 
   const handleIframeLoad = (): void => {
     iframeLoadedRef.current = true;
@@ -441,25 +473,27 @@ export function HtmlPreview({
   };
 
   const openPopup = (): void => {
-    const triggerRect = triggerButtonRef.current?.getBoundingClientRect();
+    // 优先级：触发按钮（批注已选 N）→ 最近有效选中元素矩形 → toggle 缺省回退 → 预览容器
     let anchor: PopupRectLike | null = null;
+    const triggerRect = triggerButtonRef.current?.getBoundingClientRect();
     if (triggerRect && (triggerRect.width > 0 || triggerRect.height > 0)) {
       anchor = rectToPlain(triggerRect);
-    } else {
+    }
+    if (!anchor) {
       const recent = recentRectRef.current;
       const iframe = iframeRef.current;
       if (recent && iframe && selectionRef.current.some((entry) => entry.selector === recent.selector)) {
         const iframeRect = iframe.getBoundingClientRect();
         const iframeWidth = iframe.clientWidth;
         const iframeHeight = iframe.clientHeight;
-        const inViewport = iframeWidth <= 0 || iframeHeight <= 0 || (
+        const inIframeViewport = iframeWidth <= 0 || iframeHeight <= 0 || (
           recent.rect.x >= 0 &&
           recent.rect.y >= 0 &&
           recent.rect.x + recent.rect.width <= iframeWidth + 1 &&
           recent.rect.y + recent.rect.height <= iframeHeight + 1
         );
-        if (inViewport) {
-          anchor = {
+        if (inIframeViewport) {
+          const candidate: PopupRectLike = {
             left: iframeRect.left + recent.rect.x,
             top: iframeRect.top + recent.rect.y,
             right: iframeRect.left + recent.rect.x + recent.rect.width,
@@ -467,7 +501,18 @@ export function HtmlPreview({
             width: recent.rect.width,
             height: recent.rect.height,
           };
+          const intersectsParentViewport = (candidate.bottom ?? 0) > 0 &&
+            (candidate.top ?? 0) < window.innerHeight &&
+            (candidate.right ?? 0) > 0 &&
+            (candidate.left ?? 0) < window.innerWidth;
+          if (intersectsParentViewport) anchor = candidate;
         }
+      }
+    }
+    if (!anchor) {
+      const toggleRect = toggleButtonRef.current?.getBoundingClientRect();
+      if (toggleRect && (toggleRect.width > 0 || toggleRect.height > 0)) {
+        anchor = rectToPlain(toggleRect);
       }
     }
     const container = containerRef.current;
@@ -531,6 +576,7 @@ export function HtmlPreview({
     clearPendingLocates();
     resetLocateFeedback();
     postCommand('zag:clearSelection', {});
+    postCommand('zag:clearLocate', {});
     postCommand('zag:syncHighlights', { selected: [], annotated: [] });
   };
 
@@ -581,7 +627,7 @@ export function HtmlPreview({
       {!controlled && (
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-2 py-1">
           <button
-            ref={triggerButtonRef}
+            ref={toggleButtonRef}
             type="button"
             className={`rounded-sm px-2 py-1 text-xs disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${annotate ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
             onClick={handleToggleAnnotate}
@@ -592,6 +638,7 @@ export function HtmlPreview({
           </button>
           {annotate && selection.length > 0 && (
             <button
+              ref={triggerButtonRef}
               type="button"
               className="rounded-sm bg-primary px-2 py-1 text-xs text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={openPopup}
@@ -633,6 +680,9 @@ export function HtmlPreview({
         sandbox="allow-scripts"
         srcDoc={srcDoc}
         onLoad={handleIframeLoad}
+        onScroll={() => {
+          recentRectRef.current = null;
+        }}
         className="min-h-64 w-full min-w-0 flex-1 border-0"
         data-testid="html-preview-frame"
       />

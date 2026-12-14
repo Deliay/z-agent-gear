@@ -37,6 +37,7 @@ export function buildSelectionScript(
 ${SELECTOR_RUNTIME_SOURCE}
   })();
   var selected = {};
+  var locateTimer = null;
 
   function post(type, payload, requestId) {
     var message = { zagPreview: true, v: VERSION, token: TOKEN, type: type, payload: payload };
@@ -73,6 +74,14 @@ ${SELECTOR_RUNTIME_SOURCE}
     clearAttr('data-zag-selected');
   }
 
+  function clearLocateHighlight() {
+    if (locateTimer !== null) {
+      clearTimeout(locateTimer);
+      locateTimer = null;
+    }
+    clearAttr('data-zag-highlight');
+  }
+
   function onMouseOver(e) {
     if (!MODE.annotate) return;
     var el = e.target;
@@ -102,7 +111,7 @@ ${SELECTOR_RUNTIME_SOURCE}
       post('zag:selector-invalid', { reason: 'round-trip-mismatch' });
       return;
     }
-    if (selector.length > MAX_SELECTOR_LENGTH) {
+    if (Array.from(selector).length > MAX_SELECTOR_LENGTH) {
       post('zag:selector-invalid', { reason: 'too-long' });
       return;
     }
@@ -151,11 +160,16 @@ ${SELECTOR_RUNTIME_SOURCE}
       var payload = data.payload || {};
       MODE.annotate = !!payload.annotate;
       MODE.locate = !!payload.locate;
+      if (!MODE.locate) clearLocateHighlight();
       syncAnnotateListeners();
       return;
     }
     if (data.type === 'zag:clearSelection') {
       clearSelectionState();
+      return;
+    }
+    if (data.type === 'zag:clearLocate') {
+      clearLocateHighlight();
       return;
     }
     if (data.type === 'zag:syncHighlights') {
@@ -175,24 +189,33 @@ ${SELECTOR_RUNTIME_SOURCE}
       return;
     }
     if (data.type === 'zag:locate') {
-      if (!MODE.locate) return;
       var lp = data.payload || {};
       var requestId = lp.requestId || data.requestId || '';
       var selector = lp.selector;
       var target = null;
       try { target = selector ? document.querySelector(selector) : null; } catch (err) { target = null; }
-      clearAttr('data-zag-highlight');
+      clearLocateHighlight();
       if (!target) {
         post('zag:locate-result', { requestId: requestId, status: 'not-found' }, requestId);
         return;
       }
       target.setAttribute('data-zag-highlight', '1');
+      locateTimer = setTimeout(function () {
+        locateTimer = null;
+        clearAttr('data-zag-highlight');
+      }, 2000);
       if (target.scrollIntoView) {
         try { target.scrollIntoView({ block: 'center' }); } catch (err) { target.scrollIntoView(); }
       }
       post('zag:locate-result', { requestId: requestId, status: 'located' }, requestId);
     }
   });
+
+  window.addEventListener('scroll', function () {
+    if (Object.keys(selected).length > 0 || document.querySelector('[data-zag-highlight]')) {
+      post('zag:scroll', {});
+    }
+  }, true);
 
   postReady();
 })();

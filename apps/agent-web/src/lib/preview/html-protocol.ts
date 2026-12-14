@@ -9,6 +9,7 @@ export const INNER_HTML_MAX_LENGTH = 4000;
 export type ZagPreviewCommandType =
   | 'zag:setMode'
   | 'zag:clearSelection'
+  | 'zag:clearLocate'
   | 'zag:syncHighlights'
   | 'zag:locate'
   | 'zag:ping';
@@ -16,6 +17,7 @@ export type ZagPreviewCommandType =
 export type ZagPreviewEventType =
   | 'zag:ready'
   | 'zag:select'
+  | 'zag:scroll'
   | 'zag:locate-result'
   | 'zag:selector-invalid';
 
@@ -58,7 +60,8 @@ export interface ZagSelectPayload {
   innerHtml: string;
   truncated: boolean;
   selected: boolean;
-  rect: ZagRect;
+  /** 非法矩形丢弃为 null（仍接受该次选择，弹层回退到按钮/容器锚定） */
+  rect: ZagRect | null;
 }
 
 export interface ZagLocateResultPayload {
@@ -84,6 +87,7 @@ export interface ZagPreviewEnvelope<T = unknown> {
 const COMMAND_TYPES = new Set<string>([
   'zag:setMode',
   'zag:clearSelection',
+  'zag:clearLocate',
   'zag:syncHighlights',
   'zag:locate',
   'zag:ping',
@@ -92,6 +96,7 @@ const COMMAND_TYPES = new Set<string>([
 const EVENT_TYPES = new Set<string>([
   'zag:ready',
   'zag:select',
+  'zag:scroll',
   'zag:locate-result',
   'zag:selector-invalid',
 ]);
@@ -158,6 +163,11 @@ export function isAllowedRect(value: unknown): value is ZagRect {
   return normalizeRect(value) !== null;
 }
 
+/** 码点长度（与 sanitizeInnerHtml 的 Array.from 截断口径一致） */
+export function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
 export type SelectPayloadValidation =
   | { ok: true; payload: ZagSelectPayload }
   | { ok: false; reason: ZagSelectorInvalidReason };
@@ -168,14 +178,14 @@ export function validateSelectPayload(value: unknown): SelectPayloadValidation {
   if (typeof selector !== 'string' || selector.length === 0) {
     return { ok: false, reason: 'syntax-error' };
   }
-  if (selector.length > SELECTOR_MAX_LENGTH) return { ok: false, reason: 'too-long' };
+  if (codePointLength(selector) > SELECTOR_MAX_LENGTH) return { ok: false, reason: 'too-long' };
   if (typeof innerHtml !== 'string') return { ok: false, reason: 'syntax-error' };
-  if (innerHtml.length > INNER_HTML_MAX_LENGTH) return { ok: false, reason: 'too-long' };
+  if (codePointLength(innerHtml) > INNER_HTML_MAX_LENGTH) return { ok: false, reason: 'too-long' };
   if (typeof truncated !== 'boolean' || typeof selected !== 'boolean') {
     return { ok: false, reason: 'syntax-error' };
   }
+  // 非法 rect 只丢弃矩形，不拒绝选择
   const normalized = normalizeRect(rect);
-  if (!normalized) return { ok: false, reason: 'syntax-error' };
   return {
     ok: true,
     payload: {

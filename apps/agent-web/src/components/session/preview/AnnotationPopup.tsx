@@ -112,7 +112,7 @@ export function AnnotationPopup({
       <div className="min-h-0 flex-1 overflow-y-auto">
         <textarea
           ref={inputRef}
-          className="min-h-16 w-full resize-y rounded-md border border-input bg-background p-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-h-16 w-full resize-none rounded-md border border-input bg-background p-2 text-sm text-foreground [field-sizing:content] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           value={body}
           onChange={(event) => setBody(event.target.value)}
           onKeyDown={handleKeyDown}

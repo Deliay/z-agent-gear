@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildSelectionScript, injectSelectionScript } from '../html-inject';
 
 const html = '<html><body><button id="go">Go</button></body></html>';
@@ -125,6 +125,51 @@ describe('html-inject · 协议 v1（T-INJ1~8）', () => {
     });
     expect(posted.filter((m) => m.type === 'zag:locate-result').at(-1)?.payload).toEqual({ requestId: 'r2', status: 'located' });
     expect(document.getElementById('go')!.hasAttribute('data-zag-highlight')).toBe(true);
+  });
+
+  it('T-INJ7b 定位高亮 2s 自动移除；重复 locate 重建定时器；clearLocate 立即清理', () => {
+    vi.useFakeTimers();
+    try {
+      document.body.innerHTML = '<div id="go">Go</div>';
+      const out = injectSelectionScript(html, { token: 'tok', initial: { annotate: false, locate: true } });
+      const messageHandlers: Array<(e: MessageEvent) => void> = [];
+      const fakeWindow = {
+        parent: { postMessage: () => {} },
+        addEventListener: (type: string, handler: (e: MessageEvent) => void) => {
+          if (type === 'message') messageHandlers.push(handler);
+        },
+      };
+      const script = /<script data-zag-preview="1">([\s\S]*)<\/script>/.exec(out)![1];
+      new Function('window', 'document', script)(fakeWindow, document);
+      const send = (data: unknown) => messageHandlers.forEach((h) => h({ data } as MessageEvent));
+      const locate = () => send({
+        zagPreview: true,
+        v: 1,
+        token: 'tok',
+        type: 'zag:locate',
+        requestId: 'r',
+        payload: { selector: '#go', requestId: 'r' },
+      });
+      const target = document.getElementById('go')!;
+
+      locate();
+      expect(target.hasAttribute('data-zag-highlight')).toBe(true);
+      vi.advanceTimersByTime(1999);
+      expect(target.hasAttribute('data-zag-highlight')).toBe(true);
+      // 重复 locate 重建 2s 计时
+      locate();
+      vi.advanceTimersByTime(1500);
+      expect(target.hasAttribute('data-zag-highlight')).toBe(true);
+      vi.advanceTimersByTime(500);
+      expect(target.hasAttribute('data-zag-highlight')).toBe(false);
+
+      locate();
+      expect(target.hasAttribute('data-zag-highlight')).toBe(true);
+      send({ zagPreview: true, v: 1, token: 'tok', type: 'zag:clearLocate', payload: {} });
+      expect(target.hasAttribute('data-zag-highlight')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('T-INJ8 选择器生成失败回执 selector-invalid 且不携带正文', () => {

@@ -68,18 +68,14 @@ function extractVisibleChars(source: string): VisibleChar[] {
   const len = source.length;
   let i = 0;
   let atLineStart = true;
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLength = 0;
 
   const skipBlockPrefix = (): void => {
     if (!atLineStart) return;
     let j = i;
-    // 围栏代码块边界行整体跳过
     const rest = source.slice(i);
-    if (/^(?:```|~~~)/.test(rest)) {
-      const nl = source.indexOf('\n', i);
-      i = nl >= 0 ? nl + 1 : len;
-      atLineStart = true;
-      return;
-    }
     // 标题 #
     const heading = /^#{1,6}\s+/.exec(rest);
     if (heading) {
@@ -120,11 +116,44 @@ function extractVisibleChars(source: string): VisibleChar[] {
 
   while (i < len) {
     if (atLineStart) {
-      skipBlockPrefix();
-      if (i >= len) break;
-      atLineStart = false;
+      const nl = source.indexOf('\n', i);
+      const lineEnd = nl >= 0 ? nl : len;
+      const nextLineStart = nl >= 0 ? nl + 1 : len;
+      const line = source.slice(i, lineEnd);
+      if (inFence) {
+        const trimmed = line.replace(/^ {0,3}/, '');
+        const closing = /^(`{3,}|~{3,})\s*$/.exec(trimmed);
+        if (closing && closing[1][0] === fenceChar && closing[1].length >= fenceLength) {
+          i = nextLineStart;
+          inFence = false;
+          atLineStart = true;
+          continue;
+        }
+        // 围栏内部按字面量处理（#、*、_ 等都不是 Markdown 语法）
+        atLineStart = false;
+      } else {
+        const opening = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+        if (opening) {
+          fenceChar = opening[1][0];
+          fenceLength = opening[1].length;
+          inFence = true;
+          i = nextLineStart;
+          atLineStart = true;
+          continue;
+        }
+        skipBlockPrefix();
+        if (i >= len) break;
+        atLineStart = false;
+      }
     }
     const ch = source[i];
+
+    if (inFence) {
+      visible.push({ char: ch, start: i, end: i + 1 });
+      i += 1;
+      if (ch === '\n') atLineStart = true;
+      continue;
+    }
 
     if (ch === '\n') {
       visible.push({ char: '\n', start: i, end: i + 1 });
@@ -320,17 +349,46 @@ export function buildRenderedIndex(blockEl: Element, blockSource: string): Rende
     }
   }
 
+  const isTextBeforePoint = (text: Text, node: Node, pointOffset: number): boolean => {
+    if (node.nodeType === 3) {
+      // 同一文本节点由调用方单独处理；其余文本节点按文档顺序比较
+      return Boolean(text.compareDocumentPosition(node) & 4 /* DOCUMENT_POSITION_FOLLOWING */);
+    }
+    if (node.nodeType === 1) {
+      const pointElement = node as Element;
+      if (pointElement.contains(text)) {
+        const boundary = pointOffset < pointElement.childNodes.length
+          ? pointElement.childNodes[pointOffset]
+          : null;
+        if (!boundary) return true;
+        if (boundary === text || boundary.contains(text)) return false;
+        return Boolean(text.compareDocumentPosition(boundary) & 4 /* DOCUMENT_POSITION_FOLLOWING */);
+      }
+      return Boolean(text.compareDocumentPosition(pointElement) & 4 /* DOCUMENT_POSITION_FOLLOWING */);
+    }
+    return false;
+  };
+
   const domPointToRenderedOffset = (node: Node, offset: number): number | null => {
-    const doc = blockEl.ownerDocument;
-    if (!doc) return null;
-    try {
-      const range = doc.createRange();
-      range.selectNodeContents(blockEl);
-      range.setEnd(node, offset);
-      return range.toString().length;
-    } catch {
+    let renderedOffset = 0;
+    for (const text of textNodes) {
+      if (node.nodeType === 3 && text === node) {
+        return renderedOffset + Math.max(0, Math.min(offset, text.data.length));
+      }
+      if (isTextBeforePoint(text, node, offset)) {
+        renderedOffset += text.data.length;
+      } else if (node.nodeType === 1 && (node === text || (node as Element).contains(text))) {
+        // 到达元素边界后的第一个可见文本节点，停止累加
+        break;
+      } else if (node.nodeType === 3) {
+        // 文本节点不在可见集合中（被跳过的 chrome 节点）或已越过目标
+        if (!isTextBeforePoint(text, node, offset)) break;
+      }
+    }
+    if (node.nodeType === 3 && !textNodes.includes(node as Text)) {
       return null;
     }
+    return renderedOffset;
   };
 
   const renderedOffsetToSource = (renderedOffset: number, edge: 'start' | 'end'): number | null => {
@@ -563,7 +621,45 @@ function sourceOffsetToDomPoint(
   return last ? { node: last, offset: last.data.length } : null;
 }
 
-/** 源文区间 → DOM Range（供高亮与点击定位；跨块取首尾） */
+function renderedOffsetToDomPoint(
+  textNodes: Text[],
+  renderedOffset: number,
+  edge: 'start' | 'end',
+): OffsetNodePoint | null {
+  if (textNodes.length === 0) return null;
+  let accumulated = 0;
+  const total = textNodes.reduce((sum, node) => sum + node.data.length, 0);
+  const target = Math.max(0, Math.min(renderedOffset, total));
+  for (let i = 0; i < textNodes.length; i++) {
+    const node = textNodes[i];
+    const len = node.data.length;
+    if (target <= accumulated + len) {
+      const local = target - accumulated;
+      if (edge === 'end' && local === 0 && i > 0) {
+        const previous = textNodes[i - 1];
+        return { node: previous, offset: previous.data.length };
+      }
+      return { node, offset: local };
+    }
+    accumulated += len;
+  }
+  const last = textNodes[textNodes.length - 1];
+  return { node: last, offset: last.data.length };
+}
+
+function tryCreateRange(doc: Document, start: OffsetNodePoint, end: OffsetNodePoint): Range | null {
+  try {
+    const range = doc.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    if (range.collapsed) return null;
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+/** 源文区间 → DOM Range（供高亮与点击定位；跨块取首尾；search/block 降级锚点亦可还原） */
 export function buildRangeFromOffsets(
   root: Element | null,
   source: string,
@@ -594,7 +690,6 @@ export function buildRangeFromOffsets(
     if (!offsets) continue;
     const blockSource = source.slice(offsets.startOffset, offsets.endOffset);
     const index = buildRenderedIndex(element, blockSource);
-    if (!index.exact) continue;
     blocks.push({ element, start: offsets.startOffset, end: offsets.endOffset, index });
   }
   blocks.sort((a, b) => a.start - b.start);
@@ -602,25 +697,50 @@ export function buildRangeFromOffsets(
   const overlapping = blocks.filter((block) => block.end > startOffset && block.start < endOffset);
   if (overlapping.length === 0) return null;
 
+  // 1) 精确块：按源文偏移直接映射到 DOM 点
+  const exactOverlapping = overlapping.filter((block) => block.index.exact);
   let startPoint: OffsetNodePoint | null = null;
-  for (const block of overlapping) {
+  for (const block of exactOverlapping) {
     startPoint = sourceOffsetToDomPoint(block.element, block.index, block.start, Math.max(startOffset, block.start), 'start');
     if (startPoint) break;
   }
   let endPoint: OffsetNodePoint | null = null;
-  for (let i = overlapping.length - 1; i >= 0; i--) {
-    const block = overlapping[i];
+  for (let i = exactOverlapping.length - 1; i >= 0; i--) {
+    const block = exactOverlapping[i];
     endPoint = sourceOffsetToDomPoint(block.element, block.index, block.start, Math.min(endOffset, block.end), 'end');
     if (endPoint) break;
   }
-  if (!startPoint || !endPoint) return null;
-  try {
-    const range = doc.createRange();
-    range.setStart(startPoint.node, startPoint.offset);
-    range.setEnd(endPoint.node, endPoint.offset);
-    if (range.collapsed) return null;
-    return range;
-  } catch {
-    return null;
+  if (startPoint && endPoint) {
+    const range = tryCreateRange(doc, startPoint, endPoint);
+    if (range) return range;
   }
+
+  // 2) search/block 降级锚点：在非 exact 块的渲染文本中回查目标片段
+  const targetText = source.slice(startOffset, endOffset);
+  if (targetText.trim() !== '') {
+    for (const block of overlapping) {
+      const renderedText = block.index.renderedText;
+      if (!renderedText) continue;
+      const matchIndex = renderedText.indexOf(targetText);
+      if (matchIndex < 0) continue;
+      const secondIndex = renderedText.indexOf(targetText, matchIndex + 1);
+      if (secondIndex >= 0) continue;
+      const textNodes = collectTextNodes(block.element);
+      const rangeStart = renderedOffsetToDomPoint(textNodes, matchIndex, 'start');
+      const rangeEnd = renderedOffsetToDomPoint(textNodes, matchIndex + targetText.length, 'end');
+      if (rangeStart && rangeEnd) {
+        const range = tryCreateRange(doc, rangeStart, rangeEnd);
+        if (range) return range;
+      }
+    }
+  }
+
+  // 3) 块级兜底：高亮所在块的全部渲染文本
+  const fallbackBlock = overlapping.find((block) => startOffset >= block.start && startOffset < block.end)
+    ?? overlapping[0];
+  const textNodes = collectTextNodes(fallbackBlock.element);
+  if (textNodes.length === 0) return null;
+  const first = textNodes[0];
+  const last = textNodes[textNodes.length - 1];
+  return tryCreateRange(doc, { node: first, offset: 0 }, { node: last, offset: last.data.length });
 }

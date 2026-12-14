@@ -4,22 +4,57 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 vi.mock('../../MarkdownContent', () => ({
   default: ({ content, annotate }: { content: string; annotate?: boolean }) => {
     const lines = content.split('\n');
-    const lineIndex = lines.findIndex((line) => line.includes('**'));
-    if (lineIndex < 0) return <div>{content}</div>;
-    const line = lines[lineIndex];
-    const start = line.indexOf('**');
-    const closing = line.lastIndexOf('**');
-    const before = line.slice(0, start);
-    const word = line.slice(start + 2, closing);
-    const lineNo = lineIndex + 1;
-    const endCol = line.length + 1;
+    const boldIndex = lines.findIndex((line) => line.includes('**'));
+    if (boldIndex >= 0) {
+      const line = lines[boldIndex];
+      const start = line.indexOf('**');
+      const closing = line.lastIndexOf('**');
+      const before = line.slice(0, start);
+      const word = line.slice(start + 2, closing);
+      const lineNo = boldIndex + 1;
+      const endCol = line.length + 1;
+      return (
+        <p data-sourcepos={annotate ? `${lineNo}:1-${lineNo}:${endCol}` : undefined}>
+          {before}
+          <strong data-sourcepos={annotate ? `${lineNo}:${start + 1}-${lineNo}:${endCol}` : undefined}>
+            {word}
+          </strong>
+        </p>
+      );
+    }
+    const tableStart = lines.findIndex((line) => line.trim().startsWith('|'));
+    if (tableStart >= 0) {
+      let tableEnd = tableStart;
+      while (tableEnd + 1 < lines.length && lines[tableEnd + 1].trim().startsWith('|')) tableEnd += 1;
+      const rows = lines.slice(tableStart, tableEnd + 1)
+        .map((line, index) => ({ line, lineNo: tableStart + index + 1 }))
+        .filter(({ line }) => !/^\s*\|?\s*:?-{2,}/.test(line));
+      return (
+        <table
+          data-sourcepos={annotate ? `${tableStart + 1}:1-${tableEnd + 1}:${lines[tableEnd].length + 1}` : undefined}
+        >
+          <tbody>
+            {rows.map(({ line, lineNo }) => (
+              <tr key={lineNo}>
+                {line.split('|').slice(1, -1).map((cell, cellIndex) => (
+                  <td key={cellIndex}>{cell.trim()}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      );
+    }
     return (
-      <p data-sourcepos={annotate ? `${lineNo}:1-${lineNo}:${endCol}` : undefined}>
-        {before}
-        <strong data-sourcepos={annotate ? `${lineNo}:${start + 1}-${lineNo}:${endCol}` : undefined}>
-          {word}
-        </strong>
-      </p>
+      <div>
+        {lines.map((line, index) => (
+          line.trim() === '' || line.startsWith('#') ? null : (
+            <p key={index} data-sourcepos={annotate ? `${index + 1}:1-${index + 1}:${line.length + 1}` : undefined}>
+              {line}
+            </p>
+          )
+        ))}
+      </div>
     );
   },
 }));
@@ -288,6 +323,55 @@ describe('MarkdownPreview · 预览模式（T-MDP1~10）', () => {
 
     rerender(<MarkdownPreview source={'# Title\n\nHello **changed**\n'} onConfirm={vi.fn()} />);
     await waitFor(() => expect(screen.queryByTestId('annotation-locate-failed')).toBeNull());
+  });
+
+  it.each([
+    {
+      name: 'snake_case 搜索级锚点',
+      source: 'use foo_bar in code\n',
+      target: 'foo_bar',
+      select: (host: HTMLElement) => {
+        const text = host.querySelector('p')!.firstChild as Text;
+        const start = text.data.indexOf('foo_bar');
+        selectNode(text, start, start + 'foo_bar'.length);
+      },
+    },
+    {
+      name: '字面量符号搜索级锚点',
+      source: 'a * b * c\n',
+      target: 'a * b',
+      select: (host: HTMLElement) => {
+        const text = host.querySelector('p')!.firstChild as Text;
+        selectNode(text, 0, 'a * b'.length);
+      },
+    },
+    {
+      name: 'GFM 表格单元格块级兜底锚点',
+      source: '| 名称 | 值 |\n| --- | --- |\n| foo | bar |\n',
+      target: 'foo',
+      select: (host: HTMLElement) => {
+        const cells = Array.from(host.querySelectorAll('td'));
+        const target = cells.find((cell) => cell.textContent === 'foo')!;
+        selectNode(target.firstChild!, 0, 3);
+      },
+    },
+  ])('T-MAP 降级锚点：$name 添加→高亮→点击定位成功', async ({ source, select }) => {
+    const { registry } = installCssThenRender(
+      <MarkdownPreview source={source} onConfirm={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByTestId('md-annotate-toggle'));
+    const content = screen.getByTestId('md-content');
+    select(content);
+    fireEvent.mouseUp(content);
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: '降级定位' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+    await waitFor(() => expect(registry.get('zag-md-comment')!.ranges.size).toBe(1));
+    expect(content.querySelector('mark')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('annotation-locate'));
+    await waitFor(() => expect(registry.get('zag-md-locate')!.ranges.size).toBe(1));
+    expect(screen.queryByTestId('annotation-locate-failed')).toBeNull();
   });
 
   it('预览模式不注入 sourcepos（annotate=false）', () => {

@@ -215,6 +215,39 @@ describe('HtmlPreview · 协议 v1 预览链路（T-HTML1~6 / T-HTP1~8）', () =
     expect(sync2?.payload).toEqual({ selected: [], annotated: ['#go'] });
   });
 
+  it('T-PROTO2/码点：非法 rect 仍接受选择；4000 个 emoji innerHtml 合法，4001 拒绝', async () => {
+    const { handlers } = setupMessageCapture();
+    const toastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const { fakeWindow, token } = attachFrame();
+
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', {
+      selector: '#go',
+      innerHtml: '😀'.repeat(4000),
+      truncated: true,
+      selected: true,
+      rect: { x: 'bad', y: NaN, width: -1, height: 10 },
+    });
+    expect(toastSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('html-annotate-selected').textContent).toContain('已选 1');
+
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: 'emoji 批注' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+    expect(screen.getByTestId('annotation-item')).toBeTruthy();
+
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', {
+      selector: '#go',
+      innerHtml: '😀'.repeat(4001),
+      truncated: false,
+      selected: true,
+      rect: { x: 0, y: 0, width: 10, height: 10 },
+    });
+    expect(toastSpy).toHaveBeenCalledWith('该元素暂不支持批注');
+  });
+
   it('T-HTP5 selector-invalid 与超限 select → toast + warn，不入选中集', () => {
     const { handlers } = setupMessageCapture();
     const toastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
@@ -261,6 +294,97 @@ describe('HtmlPreview · 协议 v1 预览链路（T-HTML1~6 / T-HTP1~8）', () =
       .filter((env) => env.type === 'zag:syncHighlights')
       .at(-1);
     expect(afterRemove?.payload).toEqual({ selected: [], annotated: [] });
+  });
+
+  it('T-HTP 内容变化后 ready 前点击列表定位：先 setMode 再冲刷队列，最终 located', async () => {
+    const { handlers } = setupMessageCapture();
+    const { rerender } = render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const first = attachFrame();
+    ready(handlers, first.fakeWindow, first.token);
+    sendEnvelope(handlers, first.fakeWindow, first.token, 'zag:select', {
+      selector: '#go', innerHtml: 'Go', truncated: false, selected: true, rect: { x: 0, y: 0, width: 10, height: 10 },
+    });
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: '待定位' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+
+    rerender(<HtmlPreview html={'<html><body><button id="go">Go2</button></body></html>'} onConfirm={vi.fn()} />);
+    const second = attachFrame();
+    second.postMessage.mockClear();
+    // 新 iframe 尚未 ready 时点击列表定位 → 命令入队
+    fireEvent.click(screen.getByTestId('annotation-locate'));
+    expect(second.postMessage).not.toHaveBeenCalled();
+
+    ready(handlers, second.fakeWindow, second.token);
+    const envelopes = second.postMessage.mock.calls.map((call) => call[0] as {
+      type: string;
+      payload?: { selector?: string; requestId?: string; locate?: boolean; annotate?: boolean };
+    });
+    const setModeIndex = envelopes.findIndex((env) => env.type === 'zag:setMode' && env.payload?.locate === true);
+    const locateIndex = envelopes.findIndex((env) => env.type === 'zag:locate');
+    expect(setModeIndex).toBeGreaterThanOrEqual(0);
+    expect(locateIndex).toBeGreaterThan(setModeIndex);
+    const locate = envelopes[locateIndex];
+    expect(locate.payload?.selector).toBe('#go');
+
+    sendEnvelope(handlers, second.fakeWindow, second.token, 'zag:locate-result', {
+      requestId: locate.payload!.requestId!,
+      status: 'located',
+    });
+    await waitFor(() => expect(screen.queryByTestId('annotation-locate-failed')).toBeNull());
+  });
+
+  it('T-HTP 弹层锚定使用最近选中元素矩形；iframe 内滚动事件后失效回退', async () => {
+    const { handlers } = setupMessageCapture();
+    render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const { frame, fakeWindow, token } = attachFrame();
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue({
+      left: 100, top: 50, right: 500, bottom: 350, width: 400, height: 300, x: 100, y: 50, toJSON: () => ({}),
+    } as DOMRect);
+    Object.defineProperty(frame, 'clientWidth', { value: 400, configurable: true });
+    Object.defineProperty(frame, 'clientHeight', { value: 300, configurable: true });
+    ready(handlers, fakeWindow, token);
+
+    const rect = (left: number, top: number, width: number, height: number) => ({
+      left, top, right: left + width, bottom: top + height, width, height, x: left, y: top, toJSON: () => ({}),
+    }) as DOMRect;
+    const toggleButton = screen.getByTestId('html-annotate-toggle');
+    vi.spyOn(toggleButton, 'getBoundingClientRect').mockReturnValue(rect(10, 10, 50, 20));
+
+    sendEnvelope(handlers, fakeWindow, token, 'zag:select', {
+      selector: '#go',
+      innerHtml: 'Go',
+      truncated: false,
+      selected: true,
+      rect: { x: 20, y: 30, width: 100, height: 20 },
+    });
+    const selectedButton = screen.getByTestId('html-annotate-selected');
+    const selectedRectSpy = vi.spyOn(selectedButton, 'getBoundingClientRect').mockReturnValue(rect(300, 200, 80, 30));
+    // 优先级 1：触发按钮（批注已选 N）矩形，而非 toggle 按钮
+    fireEvent.click(selectedButton);
+    const firstPopup = await screen.findByTestId('annotation-popup');
+    expect(firstPopup.style.left).toBe('300px');
+    expect(firstPopup.style.top).toBe('238px');
+    fireEvent.click(screen.getByTestId('annotation-cancel'));
+
+    // 优先级 2：触发按钮矩形不可用时使用最近有效选中元素矩形
+    selectedRectSpy.mockReturnValue(rect(0, 0, 0, 0));
+    fireEvent.click(selectedButton);
+    const secondPopup = await screen.findByTestId('annotation-popup');
+    expect(secondPopup.style.left).toBe('120px');
+    expect(secondPopup.style.top).toBe('108px');
+    fireEvent.click(screen.getByTestId('annotation-cancel'));
+
+    // 子文档内滚动 → 过期矩形失效，回退 toggle 缺省矩形
+    sendEnvelope(handlers, fakeWindow, token, 'zag:scroll', {});
+    fireEvent.click(selectedButton);
+    const thirdPopup = await screen.findByTestId('annotation-popup');
+    expect(thirdPopup.style.left).toBe('10px');
+    expect(thirdPopup.style.top).toBe('38px');
+    fireEvent.click(screen.getByTestId('annotation-cancel'));
   });
 
   it('T-HTP8 就绪超时仅交互需求启动；超时提示并禁用批注，迟到 ready 自动恢复', () => {
@@ -314,6 +438,26 @@ describe('HtmlPreview · 协议 v1 预览链路（T-HTML1~6 / T-HTP1~8）', () =
     await waitFor(() => expect(screen.queryByTestId('annotation-locate-failed')).toBeNull());
   });
 
+  it('T-HTP10 在途定位在内容变化时被解析为 not-found，不永久挂起', async () => {
+    const { handlers } = setupMessageCapture();
+    const view = render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const first = attachFrame();
+    ready(handlers, first.fakeWindow, first.token);
+    sendEnvelope(handlers, first.fakeWindow, first.token, 'zag:select', {
+      selector: '#go', innerHtml: 'Go', truncated: false, selected: true, rect: { x: 0, y: 0, width: 10, height: 10 },
+    });
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: '在途' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+    fireEvent.click(screen.getByTestId('annotation-locate'));
+    expect(screen.queryByTestId('annotation-locate-failed')).toBeNull();
+
+    view.rerender(<HtmlPreview html={'<html><body><button id="go">Go2</button></body></html>'} onConfirm={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('annotation-locate-failed').textContent).toContain('位置已变化'));
+  });
+
   it('T-HTP10 定位回执 not-found / 超时 → 条目标记「位置已变化」，删除后清理', async () => {
     const { handlers } = setupMessageCapture();
     render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
@@ -352,6 +496,49 @@ describe('HtmlPreview · 评审受控模式与只读定位（T-RVDP25 回归）'
     expect(screen.queryByTestId('html-annotate-toggle')).toBeNull();
     expect(screen.queryByTestId('html-confirm')).toBeNull();
     expect(screen.queryByTestId('html-summary')).toBeNull();
+  });
+
+  it('受控 activeCommentId 在内容刷新后自动重放定位，并在新回执后收敛', async () => {
+    const { handlers } = setupMessageCapture();
+    const onLocateResult = vi.fn();
+    const comments = [
+      { id: 'c1', anchor: { kind: 'html' as const, selector: '#go', innerHtml: 'Go' }, body: 'x', createdAt: '' },
+    ];
+    const { rerender } = render(
+      <HtmlPreview html={html} mode="review" comments={comments} activeCommentId="c1" onLocateResult={onLocateResult} />,
+    );
+    const first = attachFrame();
+    ready(handlers, first.fakeWindow, first.token);
+    const firstLocate = first.postMessage.mock.calls
+      .map((call) => call[0] as { type: string; payload?: { requestId: string } })
+      .find((env) => env.type === 'zag:locate');
+    expect(firstLocate).toBeTruthy();
+    sendEnvelope(handlers, first.fakeWindow, first.token, 'zag:locate-result', {
+      requestId: firstLocate!.payload!.requestId,
+      status: 'located',
+    });
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'located'));
+
+    rerender(
+      <HtmlPreview
+        html={'<html><body><button id="go">Go2</button></body></html>'}
+        mode="review"
+        comments={comments}
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    const second = attachFrame();
+    ready(handlers, second.fakeWindow, second.token);
+    const secondLocate = second.postMessage.mock.calls
+      .map((call) => call[0] as { type: string; payload?: { requestId: string; selector: string } })
+      .find((env) => env.type === 'zag:locate');
+    expect(secondLocate?.payload?.selector).toBe('#go');
+    sendEnvelope(handlers, second.fakeWindow, second.token, 'zag:locate-result', {
+      requestId: secondLocate!.payload!.requestId,
+      status: 'located',
+    });
+    await waitFor(() => expect(onLocateResult).toHaveBeenLastCalledWith('c1', 'located'));
   });
 
   it('activeCommentId → postMessage zag:locate；locate-result 回执 located / not-found', async () => {

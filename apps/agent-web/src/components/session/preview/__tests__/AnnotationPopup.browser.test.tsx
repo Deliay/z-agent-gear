@@ -41,12 +41,15 @@ describe('AnnotationPopup · 真实浏览器视口避让（T-POP-B1/B2）', () =
     );
     await expect.element(screen.getByTestId('annotation-popup')).toBeVisible();
     const popup = screen.getByTestId('annotation-popup').element() as HTMLElement;
-    const input = screen.getByTestId('annotation-input').element() as HTMLTextAreaElement;
-    input.value = '很长的批注内容'.repeat(200);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await screen.getByTestId('annotation-input').fill('很长的批注内容'.repeat(200));
+    const scrollArea = popup.querySelector('.overflow-y-auto') as HTMLElement;
+    await expect.poll(() => scrollArea.scrollHeight).toBeGreaterThan(scrollArea.clientHeight);
     expectElementWithinViewport(popup);
     await expect.element(screen.getByTestId('annotation-confirm')).toBeVisible();
     await expect.element(screen.getByTestId('annotation-cancel')).toBeVisible();
+    const confirmRect = screen.getByTestId('annotation-confirm').element().getBoundingClientRect();
+    expect(confirmRect.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
+    expect(confirmRect.top).toBeGreaterThanOrEqual(0);
     expectNoHorizontalOverflow(document.documentElement);
   });
 });
