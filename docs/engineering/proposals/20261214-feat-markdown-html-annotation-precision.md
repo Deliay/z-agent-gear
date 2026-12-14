@@ -46,6 +46,7 @@ type: Permanent
 
 - `apps/agent-web` 预览批注链路：Markdown 选区映射与 `data-sourcepos` 覆写补全、Markdown 高亮注册表、HTML iframe 消息协议与注入脚本、回传内容净化与选择器算法、批注弹层锚定与快捷键、批注列表编辑/折叠/定位，以及预览模式与评审模式共用同一套能力。
 - 前端内部契约：iframe 消息信封与命令/事件集合、批注锚点语义与降级等级、前端错误与降级事件口径。
+- 代码预览复用共享批注弹层（快捷键/视口锚定）与批注列表能力（折叠/编辑/删除/按行号定位），不改变其逐行选择模型与批注语义。
 - 领域模型：`50-会话与交互` 上下文补充批注锚点口径（`00-上下文概览.md`、`01-聚合与实体.md`）。
 
 **不在范围内**
@@ -134,11 +135,11 @@ graph LR
 | 模块 | 职责 | 关键技术点 |
 |------|------|-----------|
 | 选择映射模块 | Markdown 选区 → 源文偏移；产出精确区间或降级等级 | 块内「渲染文本 ↔ 源文偏移」映射、字符串检索消歧、块级兜底；跨块取首尾；反向选区取 min/max；纯空白视为无效 |
-| 高亮渲染模块 | 将 pending / 已批注 / 临时定位三类区间投影为高亮，并与批注集合对账 | 实例作用域命名 highlight、按 comment id 增量对账、卸载/内容变更清理、能力探测降级 |
-| 锚点生成与净化模块 | 生成稳定元素选择器、净化回传内容、维护锚点语义 | `CSS.escape` 优先 + 属性选择器兜底、round-trip 校验、`data-zag-*` 递归剥离、长度截断 |
-| 沙箱消息协议模块 | 父↔子消息信封、能力协商、内容版本化、命令排队 | token + `event.source` 双校验、`v` 版本字段、未知类型忽略、ready 前命令排队、超时降级 |
-| 弹层锚定模块 | 依据锚点矩形放置弹层并做视口避让 | Markdown 用选区矩形；HTML 用子侧上报矩形换算；上下翻转 + 水平钳制 + 最大高度内部滚动 |
-| 列表交互模块 | 批注列表展示、折叠、限高滚动、就地编辑、点击定位 | 与评审受控列表共享锚点摘要与定位形态；定位回执驱动临时高亮与「位置已变化」 |
+| 高亮渲染模块 | 将 pending / 已批注 / 临时定位三类区间投影为高亮，并与批注集合对账 | 3 个固定静态高亮名（`zag-md-*`）+ 注册表按实例/批注分桶、按 comment id 增量对账、卸载/内容变更只清本实例 Range、能力探测降级 |
+| 锚点生成与净化模块 | 生成稳定元素选择器、净化回传内容、维护锚点语义 | `CSS.escape` 优先 + 属性选择器兜底；`id`/`testid` 仅在文档内唯一时短路，否则继续结构路径；round-trip 唯一命中校验；失败上报 `selector-invalid`；`data-zag-*` 递归剥离、长度截断 |
+| 沙箱消息协议模块 | 父↔子消息信封、能力协商、内容版本化、命令排队 | token + `event.source` 双校验、`v` 版本字段、未知类型忽略、ready 前命令排队、选择器校验失败上报、超时提示与迟到就绪自动恢复 |
+| 弹层锚定模块 | 依据锚点矩形放置弹层并做视口避让 | 锚定优先级：触发按钮矩形 → 最近一次有效选中元素矩形（子侧上报并换算，超出 iframe 视口即弃用）→ 预览容器；上下翻转 + 水平钳制 + 最大高度内部滚动；未提供矩形的场景（代码预览）锚定触发按钮并同样钳制视口 |
+| 列表交互模块 | 批注列表展示、折叠、限高滚动、就地编辑、点击定位 | 三类预览统一接入（编辑/删除/定位）；Markdown/HTML 按锚点定位，代码预览按行号滚动；与评审受控列表共享锚点摘要与定位形态，定位回执驱动临时高亮与「位置已变化」 |
 | 降级与观测模块 | 映射降级、协议异常、能力缺失的统一出口 | 用户提示与日志事件分离；不打印正文；能力缺失仅提示一次 |
 
 ## 3. API 契约设计
@@ -186,14 +187,17 @@ interface ZagPreviewEnvelope<T = unknown> {
 | `zag:ready` | `{ capabilities: { annotate: boolean; locate: boolean; highlight: boolean } }` | 脚本实例就绪；父级据此下发 `setMode` 与 `syncHighlights` |
 | `zag:select` | `{ selector: string; innerHtml: string; truncated: boolean; selected: boolean; rect: { x: number; y: number; width: number; height: number } }` | 元素点击（加入/移出本次选择）。`selected` 为子侧乐观值；`rect` 为相对 iframe 视口的元素矩形，供弹层锚定 |
 | `zag:locate-result` | `{ requestId: string; status: 'located' \| 'not-found' }` | 定位回执；`not-found` 用于「位置已变化」提示 |
+| `zag:selector-invalid` | `{ reason: 'round-trip-mismatch' \| 'syntax-error' \| 'too-long' }` | 子侧选择器生成/round-trip 校验失败；父级提示「该元素暂不支持批注」并记 `preview.html.selector-invalid`（warn），不产生选中项。仅上报原因码，不携带页面正文 |
 
 口径：
 
 - **权威单一**：子级点击只上报「意图」（`selected` 为本地乐观值），父级基于自身「本次选择集合 + 已批注集合」重算并回发 `syncHighlights`；子级不得自行成为状态源，从而消除反向 toggle 失步。已批注元素再次点击只影响「本次选择集合」，其批注高亮由 `annotated` 集合维持，避免「点一下批注高亮就消失」的语义分叉。
+- **选择器校验链路**：选择器生成与 round-trip 校验必须在子文档内完成（隔离模型下只有子文档能访问自有 DOM）；失败经 `zag:selector-invalid` 上报，由父页负责用户提示与结构化日志，父页始终不直接接触 iframe DOM。父级收到 `zag:select` 时仍独立校验 `selector` 类型、长度（≤2 KB）与 `innerHtml` 长度，超限同样按 `selector-invalid` 语义处理（提示 + warn，不入选中集）。
 - **生命周期**：`srcDoc` 只在 `html` 内容变化时重建；`token` 与内容版本同步更换，旧文档的迟到消息因 token 不匹配被丢弃。iframe `key` 仅由内容版本决定，模式切换不再影响 `key`。
-- **命令排队**：父级维护 `childReady`；未就绪时命令入队，`zag:ready`（或 `load` 后的 `ping` 回执）后按序冲刷。就绪超时（1.5s）→ 禁用批注模式并提示「预览未就绪，请重新打开」。
+- **命令排队与就绪**：父级维护 `childReady`；未就绪时命令入队，`zag:ready`（或 `load` 后的 `ping` 回执）后按序冲刷。就绪超时计时只在 `iframe` `load` 之后或用户尝试进入批注模式时启动（纯只读预览不启动、不提示），1.5s 未就绪则禁用批注模式并提示「预览未就绪，请重新打开」；超时后若收到 token 匹配的迟到 `zag:ready`，自动恢复批注能力、清除提示并冲刷排队命令，无需用户重新打开。
 - **校验与裁剪**：父级只接受 `event.source === iframe.contentWindow`、`token` 匹配、`v === 1`、`type` 在白名单内的消息；`selector` 长度上限 2 KB，`innerHtml` 上限 4000 字符（沿用既有截断上限），`rect` 只取数值字段。
 - **`targetOrigin`**：`sandbox="allow-scripts"`（无 `allow-same-origin`）下 iframe 为不透明源，父发子只能使用 `'*'`；安全性由 `token` + `event.source` + payload 白名单保证，子发父同样忽略非本协议消息。
+- **多选弹层锚定**：HTML 元素选择是多次点击累积，弹层在点击「批注（已选 N）」时才打开。锚定优先级为「触发按钮矩形 → 最近一次有效选中元素矩形（父级按 iframe 位置换算，并校验仍在 iframe 视口内）→ 预览容器」，滚动或取消末次选中后过期矩形自动弃用，弹层始终钳制在视口内；`AnnotationPopup` 未收到 `anchorRect`（代码预览等场景）时锚定触发按钮与容器边界。
 - 未知 `type`、字段缺失、`v` 不匹配一律静默忽略，保证后续版本可平滑扩展。
 
 **时序（元素批注与高亮收敛）**
@@ -234,18 +238,19 @@ type ReviewAnchor =
 
 | 锚点 | 口径 |
 |---|---|
-| `markdown` | `startOffset/endOffset` 为源文 0-based 半开区间；`text` 恒等于 `source.slice(startOffset, endOffset)`（仍可能包含行内标记符号，与既有提示词格式一致）。精确映射不可用时按降级等级扩大到块区间，并在映射结果中标注等级以便观测 |
-| `html` | `selector` 为在预览文档内可 `querySelector` 命中且 round-trip 唯一命中目标元素的 CSS 选择器；`innerHtml` 已剔除全部 `data-zag-*` 属性与注入节点，≤4000 字符 |
+| `markdown` | `startOffset/endOffset` 为源文 0-based 半开区间；`text` 恒等于 `source.slice(startOffset, endOffset)`（仍可能包含行内标记符号，与既有提示词格式一致）。精确映射不可用时按降级等级扩大到块区间，并在映射结果中标注等级以便观测。**高亮投影与点击定位前必须做锚点有效性校验**：`0 <= startOffset < endOffset <= source.length` 且 `source.slice(startOffset, endOffset) === anchor.text`；任一不满足即视为失效——跳过该条高亮、定位回执 `locate-not-found`（展示「位置已变化」），禁止仅凭「offset 落在某个块区间内」就静默高亮或滚动，避免内容变更后指向错误文本 |
+| `html` | `selector` 为在预览文档内可 `querySelector` 命中且 round-trip **唯一命中目标元素**的 CSS 选择器；`id` / `data-testid` 仅在文档内唯一（`querySelectorAll(...).length === 1`）时短路终止，否则继续向上拼装 `tag:nth-of-type(n)` 结构路径，全路径仍不能唯一命中才判定失败。`innerHtml` 已剔除全部 `data-zag-*` 属性与注入节点，≤4000 字符 |
 | `code` | 不变（按行） |
 
 **高亮契约**
 
-- 命名空间：高亮名带实例作用域（`zag:<instanceId>:pending` / `:comment:<commentId>` / `:locate`），避免同一页面同时挂载预览面板与评审面板时互相覆盖。
-- 三类高亮互斥关系：`pending` 至多一条；`comment` 与批注集合按 id 一一对应；`locate` 至多一条且 2s 后自动移除。
+- **固定名称（3 个）**：`CSS.highlights` 只注册 `zag-md-pending`（当前选区）、`zag-md-comment`（已批注）、`zag-md-locate`（临时定位）三个静态名称，全局样式以 `::highlight(zag-md-pending)` / `::highlight(zag-md-comment)` / `::highlight(zag-md-locate)` 三条静态规则一一对应。高亮名必须是合法 `<custom-ident>`（仅字母、数字、连字符），**不得包含 `:`、实例 ID 或 comment ID**——`::highlight()` 不支持前缀/通配匹配，动态命名会导致静态规则永不命中（此前的动态命名方案作废）。
+- **实例分桶**：多实例隔离与按 `commentId` 的增量对账由模块级高亮注册表管理器承担，内部按 `instanceId → commentId → Range` 分桶；每次变更只把本实例的 Range 集合投影（add/delete）到共享的 3 个 `Highlight` 实例。预览面板与评审面板同时挂载时互不覆盖；实例卸载、内容变更、关闭批注时只移除本实例名下的 Range，不清空其他实例。
+- 三类高亮的数量与生命周期：`pending` 每实例至多一条；`comment` 与批注集合按 id 一一对应（`commentId` 仅用于注册表分桶，不进入高亮名）；`locate` 每实例至多一条且 2s 后自动移除。
 - 对账规则：任一状态变化后以「期望集合」为输入做增量对账（新增 id 建 Range、删除 id 移除、区间变化重建），不做累加式写入；实例卸载、内容变更、模式关闭时清空本实例全部高亮。
 - HTML 子文档内的表达：`data-zag-selected`（本次选择）与 `data-zag-annotated`（已有批注）两组属性，均由父级集合同步投影；子文档不自行推导、不持权威状态，`zag:clearSelection` 只清前者。
 - 能力探测：`CSS.highlights` 与 `Highlight` 均存在才启用；否则 `highlightSupported=false`，仅在列表与定位层给出反馈。
-- 样式通过全局 `::highlight()` 定义，使用语义 token（warning 语义），保持亮/暗主题可读。
+- 样式通过上述三条全局静态 `::highlight()` 规则定义，使用语义 token（warning 语义），保持亮/暗主题可读。
 
 ### 3.4 错误与降级语义
 
@@ -253,13 +258,14 @@ type ReviewAnchor =
 
 | 代码 | 触发 | 用户可见行为 | 日志事件（级别） |
 |---|---|---|---|
-| `selection-unmappable` | 选区锚点/焦点无 `data-sourcepos` 祖先且不在容器内 | 提示「该选择无法映射到原文」，不产生批注 | `preview.markdown.unmappable`（debug） |
+| `selection-unmappable` | 选区**位于预览正文容器内**，但锚点/焦点无可用 `data-sourcepos` 祖先，或 sourcepos 换算失败 | 提示「该选择无法映射到原文」，不产生批注 | `preview.markdown.unmappable`（debug） |
+| `selection-outside` | 选区**不在预览正文容器内**（批注输入框、面板其他区域、页面外等） | 静默忽略：无提示、不产生批注、不影响已有输入 | 无 |
 | `selection-coarse` | 只能降级到块级 / 字符串检索命中 | 无阻断提示；批注按降级区间生成 | `preview.markdown.fallback`（debug，带等级与块长度分级） |
 | `highlight-unsupported` | 浏览器缺少高亮能力 | 不显示内联高亮；列表、编辑、删除、提交、定位（滚动）仍可用 | `preview.highlight.unsupported`（info，每实例一次） |
-| `selector-invalid` | 生成的选择器 round-trip 不命中目标元素 | 该元素不可批注，提示「该元素暂不支持批注」 | `preview.html.selector-invalid`（warn） |
-| `iframe-not-ready` | 1.5s 内未收到 `zag:ready`/`ping` 回执 | 批注模式开关不可用并提示重新打开预览 | `preview.html.not-ready`（warn） |
+| `selector-invalid` | 子侧 `zag:selector-invalid` 上报（round-trip 不唯一命中 / 语法错误 / 超长），或父侧字段校验超限 | 该元素不可批注，提示「该元素暂不支持批注」，不进入选中集 | `preview.html.selector-invalid`（warn） |
+| `iframe-not-ready` | `load` 后或进入批注模式时 1.5s 内未收到 `zag:ready`/`ping` 回执 | 批注模式开关不可用并提示重新打开预览；迟到就绪自动恢复 | `preview.html.not-ready`（warn） |
 | `iframe-message-invalid` | 来源/token/版本/字段不合法 | 无用户提示（静默丢弃） | `preview.html.message-dropped`（debug，带原因码） |
-| `locate-not-found` | 锚点失效或内容已变化 | 列表项提示「位置已变化」，编辑/删除/提交不受阻 | `preview.locate.not-found`（debug） |
+| `locate-not-found` | 锚点失效：区间越界、`source.slice` 与 `anchor.text` 不一致、选择器不命中或内容已变化 | 列表项提示「位置已变化」，编辑/删除/提交不受阻 | `preview.locate.not-found`（debug） |
 | `selection-empty` | 空选区/纯空白 | 无提示，不产生批注 | 无 |
 
 ### 3.5 鉴权、沙箱与多租户边界
@@ -297,6 +303,7 @@ type ReviewAnchor =
 | 决策 | 选项 A | 选项 B | 最终选择 | 原因 |
 |---|---|---|---|---|
 | Markdown 高亮表达 | `range.surroundContents(<mark>)` 改 DOM | CSS Custom Highlight API 外部投影 | **B** | 零 DOM 污染，不干扰 React 托管树；删即消；避免重渲染崩溃 |
+| 高亮命名 | 含实例/批注 ID 的动态命名空间 | 3 个固定静态名称 + 注册表按实例/批注分桶 | **B** | `::highlight()` 仅支持精确 `<custom-ident>` 匹配，动态名无法被静态规则命中；分桶后多实例互不覆盖 |
 | 高亮能力缺失 | 放弃高亮并阻断批注 | 降级为无内联高亮，其余能力保留 | **B** | 批注可用性优先于视觉增强，避免浏览器差异阻断主链路 |
 | 精确映射策略 | 仅 `selection.toString()` 在块内检索 | DOM 文本节点 → 源文偏移映射为主，字符串检索与块级兜底 | **B（三级）** | 行内加粗/链接/行内代码会打断原文连续性，纯字符串检索易失败或歧义；DOM 映射才真正精确，兜底保证不阻断 |
 | 围栏代码块可批注 | 仅为段落注入 sourcepos | 为 `pre`/`code`（含高亮容器）外层透传 sourcepos | **B** | 代码块本身可映射到源文区间，无法逐字映射时仍可整块批注 |
@@ -305,8 +312,9 @@ type ReviewAnchor =
 | iframe 状态权威 | 子级自持选中集 | 父级权威 + 子级乐观上报 + `syncHighlights` 收敛 | **B** | 消除父子失步与反向 toggle；批注集合的唯一真相在父级；「本次选择」与「已批注」分组，避免点击已批注元素误清其高亮 |
 | 回传内容净化 | 正则替换 innerHTML 字符串 | 克隆节点递归剥离 `data-zag-*` 后取 innerHTML | **B** | 字符串替换可能破坏正文内容；渲染器与选择器算法无关，更安全 |
 | 选择器转义 | 继续手写正则转义 | `CSS.escape` 优先，属性选择器兜底，round-trip 校验 | **B** | 手写正则已漏 `]` 且不处理数字开头；以「能否命中」为验收标准而非字符白名单 |
+| 选择器唯一性 | `#id` / `[data-testid]` 直接短路 | 唯一命中才短路，否则继续 `tag:nth-of-type` 结构路径 | **B** | 同 `id`/`testid` 重复时短路必然 round-trip 失败；结构路径可覆盖重复标识场景，全路径失败才上报 `selector-invalid` |
 | `</body>` 插入点 | 首个匹配 | 最后一个匹配（大小写不敏感） | **B** | 规避脚本字符串中的 `</body>` 误导注入位置 |
-| 弹层定位 | 底部容器内 `absolute` 向下展开 | 固定层 + 锚点矩形 + 视口翻转/钳制 | **B** | 彻底解决裁切；Markdown 有选区矩形，HTML 由子侧上报矩形 |
+| 弹层定位 | 底部容器内 `absolute` 向下展开 | 固定层 + 锚点矩形按优先级选择 + 视口翻转/钳制 | **B** | 彻底解决裁切；Markdown 有选区矩形，HTML 由子侧上报矩形；多选后矩形的时序问题用「触发按钮 → 最近有效选中元素 → 容器」优先级与视口钳制兜底 |
 | 弹层自动聚焦 | 取消自动聚焦以保留原生选区 | 保留自动聚焦，使用高亮表达选区 | **B** | 键盘输入效率优先；选区可见性由高亮保证，不依赖浏览器原生选区 |
 | 列表实现 | 另建一套（预览）与评审列表并存各写交互 | 保留两个组件，共享锚点摘要、定位与高亮能力 | **B** | 两者数据来源与提交语义不同，强行合并会引入受控/非受控分叉；共享能力即可 |
 
@@ -367,12 +375,17 @@ type ReviewAnchor =
 - [ ] 围栏代码块（含语言标注与无标注）可批注；内容映射失败时至少可整块批注，不出现「无法映射」阻断。
 - [ ] 划选后弹层打开期间选区高亮可见；提交/取消后临时高亮消失。
 - [ ] 删除批注、确认回传、内容变更、组件卸载后高亮均被清理；无 `<mark>` 注入 React 托管 DOM；无重渲染异常。
+- [ ] `CSS.highlights` 仅注册 3 个固定静态名称，全局 `::highlight()` 规则可命中；预览面板与评审面板同时挂载时高亮互不覆盖，卸载只清理本实例 Range。
+- [ ] 正文容器外的选区静默忽略（无提示、不产生批注）；容器内但无法映射时提示且不产生批注。
+- [ ] Markdown 内容变更后，`source.slice(startOffset, endOffset) !== anchor.text` 或区间越界的锚点不再高亮，定位回执 `locate-not-found` 并提示「位置已变化」，不静默指向错误文本。
 - [ ] HTML 预览切换批注模式不重建文档，滚动与页面内交互态保持；`srcDoc` 仅随内容变化重建。
 - [ ] 确认追加、取消选择、删除批注、清空后，iframe 的「本次选择」与「已批注」两组状态与父级集合一致；重复点击同一元素不产生反向状态，已批注高亮不被误清。
-- [ ] 回传 `innerHtml` 不含任何 `data-zag-*` 属性与注入节点；数字开头、含特殊字符的 ID 生成选择器可 round-trip 命中；不可命中时拒绝并提示。
+- [ ] 回传 `innerHtml` 不含任何 `data-zag-*` 属性与注入节点；数字开头、含特殊字符的 ID 生成选择器可 round-trip 命中；同 `id` / 同 `data-testid` 重复时走结构路径且唯一命中；全路径失败经 `zag:selector-invalid` 上报并提示「该元素暂不支持批注」，不产生错误锚点。
+- [ ] 就绪超时只在 `load` 后或尝试进入批注模式时提示；迟到 `zag:ready` 自动恢复批注能力并冲刷排队命令。
 - [ ] `</body>` 注入点取最后一个匹配；脚本字符串中的 `</body>` 不影响注入位置。
 - [ ] `AnnotationPopup` 支持 `Cmd/Ctrl+Enter` 与 `Esc`，输入法组合输入不误提交；弹层在视口底部向上避让、内容过长内部滚动。
 - [ ] `AnnotationList` 限高滚动、可折叠并显示条数，支持就地编辑（空内容不可保存）与点击定位；定位失败提示「位置已变化」且不阻断后续操作。
+- [ ] 代码预览接入共享弹层与列表能力（快捷键、限高、折叠、编辑、按行号定位），不改变逐行选择模型。
 - [ ] 预览模式与评审模式行为一致；评审受控接口（增/改/删/定位）零回归。
 - [ ] 无 GraphQL/OpenAPI/SSE/数据库变更；领域模型（`docs/knowledges/domain/50-会话与交互/**`）已同步。
 - [ ] 技术方案与契约（内部协议）评审通过；实现、测试矩阵与上线单由下游节点完成。
