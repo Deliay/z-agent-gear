@@ -748,16 +748,30 @@ describe.skipIf(!HAS_ENV)('Workgroup 稳定性加固 API（#763 / API-WGSTB*）'
       } finally {
         fake.flags.startDelayMs = 0;
       }
-      await waitFor(
+      const converged = await waitFor(
         async () => {
           const view = await queryWorkgroup(user.token, wg.id);
           if (!view || view.status !== 'ARCHIVED') return undefined;
           const members = view.members.filter((entry: any) => entry.kind !== 'HUMAN');
-          return members.every((entry: any) => entry.state === 'DESTROYED') ? true : undefined;
+          return members.every((entry: any) => entry.state === 'DESTROYED') ? view : undefined;
         },
         20_000,
         'archive convergence',
       );
+      // 归档后成员会话不可写：readOnlyReason 非空或已进入终态（spec §4.5 API-WGSTB26）
+      for (const entry of converged.members.filter((item: any) => item.kind !== 'HUMAN')) {
+        expect(entry.sessionId).toBeTruthy();
+        const session = await waitFor(
+          async () => {
+            const row = await querySession(user.token, String(entry.sessionId));
+            if (!row) return undefined;
+            return row.readOnlyReason || ['ended', 'removed'].includes(String(row.status)) ? row : undefined;
+          },
+          15_000,
+          `member ${entry.slug} session immutable`,
+        );
+        expect(Boolean(session.readOnlyReason) || ['ended', 'removed'].includes(String(session.status))).toBe(true);
+      }
     },
     180_000,
   );
@@ -907,7 +921,12 @@ describe.skipIf(!HAS_ENV)('Workgroup 稳定性加固 API（#763 / API-WGSTB*）'
       const single = await destroyMember(user.token, wg.id, member.member.id);
       expect(single.skipped).toBe(1);
       const batch = await destroyWorktrees(user.token, wg.id);
-      expect(batch.skipped).toBeGreaterThanOrEqual(1);
+      // ACTIVE 组的编排者副本（保护跳过）+ 已 REMOVED 成员副本 = 2 项 skipped
+      expect(batch.skipped).toBe(2);
+      expect(batch.destroyed).toBe(0);
+      expect(batch.failed).toBe(0);
+      expect(batch.results.find((item: any) => item.memberSlug === 'orchestrator')?.skipped).toBe(true);
+      expect(batch.results.find((item: any) => item.memberSlug === 'worker-idem33')?.skipped).toBe(true);
       expect(fake.events).toHaveLength(0);
     },
     180_000,
@@ -1076,6 +1095,8 @@ describe.skipIf(!HAS_ENV)('Workgroup 稳定性加固 API（#763 / API-WGSTB*）'
 
       const before = await queryWorkgroup(user.token, wg.id);
       const summaryBefore = (await querySummaries(user.token)).find((entry) => entry.id === wg.id);
+      // 广播 1 + 定向含 human 1；定向不含 human（orchestrator）与自己发送不计
+      expect(before.unreadForHuman).toBe(2);
       expect(summaryBefore.unreadForHuman).toBe(before.unreadForHuman);
 
       // 人类读掉广播消息 → 两处同步减少
