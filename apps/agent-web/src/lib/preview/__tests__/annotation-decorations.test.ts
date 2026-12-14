@@ -70,6 +70,25 @@ describe('annotation-decorations (T-MIA6)', () => {
     expect(decorations[0].options).not.toHaveProperty('hoverMessage');
   });
 
+  it('完全越界锚点不生成行/Glyph 装饰（不会被钳制到最后一行）；部分相交锚点收敛到合法范围', () => {
+    const outOfBounds = [comment('ghost', 12, 12)];
+    expect(aggregateCommentLines(outOfBounds, null, 2).size).toBe(0);
+    expect(aggregateGlyphs(outOfBounds, null, 2).size).toBe(0);
+    expect(buildCommentLineDecorations(outOfBounds, null, 2)).toEqual([]);
+    expect(buildCommentGlyphDecorations(outOfBounds, null, 2)).toEqual([]);
+
+    const partial = [comment('tail', 2, 12), comment('head', -2, 1)];
+    expect([...aggregateCommentLines(partial, null, 2).entries()]).toEqual([
+      [2, { count: 1, active: false }],
+      [1, { count: 1, active: false }],
+    ]);
+    expect([...aggregateGlyphs(partial, null, 2).entries()]).toEqual([
+      [2, { count: 1, active: false }],
+      [1, { count: 1, active: false }],
+    ]);
+    expect(buildCommentGlyphDecorations(partial, null, 2).map((item) => item.range.startLineNumber)).toEqual([1, 2]);
+  });
+
   it('选区 / 悬停 / 焦点独立装饰形状正确', () => {
     const selection = buildSelectionDecorations({ startLine: 2, endLine: 4 }, 10);
     expect(selection[0].range).toEqual({ startLineNumber: 2, startColumn: 1, endLineNumber: 4, endColumn: 1 });

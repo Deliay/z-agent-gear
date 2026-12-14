@@ -1,5 +1,5 @@
 import type { LineRange, ReviewComment } from './types';
-import { clampLineRange } from './annotation-range';
+import { clampCodeAnchorRange, clampLineRange } from './annotation-range';
 
 /**
  * 装饰聚合纯逻辑（提案 §5.4）：输出与 Monaco `IModelDeltaDecoration` 同构的普通对象，
@@ -60,11 +60,10 @@ export function aggregateCommentLines(
   const lineMap = new Map<number, { count: number; active: boolean }>();
   for (const comment of comments) {
     if (!isCodeAnchorComment(comment)) continue;
-    let start = clampPositive(comment.anchor.startLine, lineCount);
-    let end = clampPositive(comment.anchor.endLine, lineCount);
-    if (start > end) [start, end] = [end, start];
+    const clamped = clampCodeAnchorRange(comment.anchor, lineCount);
+    if (!clamped) continue;
     const isActive = activeCommentId !== null && comment.id === activeCommentId;
-    for (let line = start; line <= end; line += 1) {
+    for (let line = clamped.startLine; line <= clamped.endLine; line += 1) {
       const current = lineMap.get(line);
       if (current) {
         current.count += 1;
@@ -86,7 +85,9 @@ export function aggregateGlyphs(
   const glyphMap = new Map<number, { count: number; active: boolean }>();
   for (const comment of comments) {
     if (!isCodeAnchorComment(comment)) continue;
-    const start = clampPositive(comment.anchor.startLine, lineCount);
+    const clamped = clampCodeAnchorRange(comment.anchor, lineCount);
+    if (!clamped) continue;
+    const start = clamped.startLine;
     const isActive = activeCommentId !== null && comment.id === activeCommentId;
     const current = glyphMap.get(start);
     if (current) {

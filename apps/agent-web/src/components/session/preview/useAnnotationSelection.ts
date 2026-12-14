@@ -7,7 +7,7 @@ import {
   selectionRange,
   type AnnotationSelectionState,
 } from '../../../lib/preview/annotation-selection';
-import { clampLineRange, normalizeLineRange, unionStartLineRange } from '../../../lib/preview/annotation-range';
+import { clampCodeAnchorRange, clampLineRange, normalizeLineRange, unionStartLineRange } from '../../../lib/preview/annotation-range';
 
 const GUTTER_LINE_NUMBERS = 3;
 const GUTTER_LINE_DECORATIONS = 4;
@@ -149,17 +149,21 @@ export function useAnnotationSelection({
       if (targetType === undefined || !GUTTER_TARGET_TYPES.has(targetType)) return;
       const line = eventLine(event);
       if (line === null) return;
-      const currentLineCount = Math.max(1, lineCountRef.current || 1);
+      const liveLineCount = editor.getModel?.()?.getLineCount?.() ?? lineCountRef.current;
+      const currentLineCount = Math.max(1, liveLineCount || 1);
       const current = stateRef.current;
       if (current.phase === 'open') previousOpenStateRef.current = current;
 
-      const hasGlyphComments = commentsRef.current.some(
-        (comment) => comment.anchor.kind === 'code' && comment.anchor.startLine === line,
-      );
+      // 与装饰聚合使用同一锚点收敛口径：完全越界锚点不渲染 Glyph，也不参与点击匹配
+      const hasGlyphComments = commentsRef.current.some((comment) => {
+        if (comment.anchor.kind !== 'code') return false;
+        const clamped = clampCodeAnchorRange(comment.anchor, currentLineCount);
+        return clamped !== null && clamped.startLine === line;
+      });
 
       // 点击已有批注 Glyph（只读态也可打开）
       if (targetType === GUTTER_GLYPH_MARGIN && hasGlyphComments) {
-        const range = unionStartLineRange(commentsRef.current, line);
+        const range = unionStartLineRange(commentsRef.current, line, currentLineCount);
         if (beforeOpenRef.current && !beforeOpenRef.current(clampLineRange(range, currentLineCount), 'glyph')) {
           if (current.phase === 'open') dispatch({ type: 'restore', state: current });
           previousOpenStateRef.current = null;

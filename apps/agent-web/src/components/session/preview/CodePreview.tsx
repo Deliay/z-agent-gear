@@ -213,13 +213,21 @@ export function CodePreview({
     if (!handle) return;
     const nextLineCount = Math.max(1, handle.getLineCount());
     setLineCount(nextLineCount);
+    // 同一 effect 内同一 activeCommentId 至多回执一次 not-found：
+    // 面板目标越界与激活锚点越界可能同时命中，不能重复回调。
+    const reportedNotFoundIds = new Set<string>();
+    const reportLocateNotFoundOnce = (commentId: string): void => {
+      if (reportedNotFoundIds.has(commentId)) return;
+      reportedNotFoundIds.add(commentId);
+      onLocateResultRef.current?.(commentId, 'not-found');
+    };
     if (selection.state.phase === 'open' && selection.range) {
       const clamped = clampLineRange(selection.range, nextLineCount);
       const outOfBounds =
         clamped.startLine !== selection.range.startLine || clamped.endLine !== selection.range.endLine;
       if (outOfBounds) {
         setLocateNotice('位置已变化，批注仍保留');
-        if (controlled && activeCommentId) onLocateResultRef.current?.(activeCommentId, 'not-found');
+        if (controlled && activeCommentId) reportLocateNotFoundOnce(activeCommentId);
         selection.close();
       }
     }
@@ -233,7 +241,7 @@ export function CodePreview({
           || activeComment.anchor.endLine < activeComment.anchor.startLine)
       ) {
         setLocateNotice('位置已变化，批注仍保留');
-        onLocateResultRef.current?.(activeCommentId, 'not-found');
+        reportLocateNotFoundOnce(activeCommentId);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

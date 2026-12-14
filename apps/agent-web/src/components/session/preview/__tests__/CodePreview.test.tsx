@@ -973,6 +973,126 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     expect(onActivateComment).toHaveBeenCalledWith(null);
   });
 
+  it('T-MIA-WEB9/19 内容缩短后越界锚点不渲染幽灵装饰/Glyph；只读态点击该行 Glyph 不打开面板；定位回执 not-found', async () => {
+    const onLocateResult = vi.fn();
+    const comments = [codeComment('c1', 12, 12)];
+    const { rerender } = render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n')}
+        mode="review"
+        comments={comments}
+        editable
+        activeCommentId={null}
+        onLocateResult={onLocateResult}
+      />,
+    );
+    const editor = await waitForEditor();
+    // 12 行时正常渲染 L12 的批注行与 Glyph
+    await waitFor(() => expect(editor.collections[2].last.length).toBe(1));
+
+    // 内容缩短到 2 行：完全越界的 L12 锚点不得被钳制成 L2 幽灵 Glyph/行背景
+    rerender(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line 1\nline 2'}
+        mode="review"
+        comments={comments}
+        editable
+        activeCommentId={null}
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(editor.collections[2].last).toEqual([]));
+    expect(editor.collections[1].last).toEqual([]);
+
+    cleanup();
+    state.createdEditors.length = 0;
+    state.createdModels.length = 0;
+    resetCodePreviewModels();
+    render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line 1\nline 2'}
+        mode="review"
+        comments={comments}
+        editable={false}
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    const readonlyEditor = await waitForEditor();
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'not-found'));
+    expect(readonlyEditor.collections[2].last).toEqual([]);
+    expect(screen.getByTestId('code-locate-notice').textContent).toContain('位置已变化');
+    mousedown(readonlyEditor, 2, 2);
+    mouseup();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByTestId('inline-annotation-zone')).toBeNull();
+  });
+
+  it('T-MIA-WEB6/19 截断文件部分相交锚点：Glyph 收敛到合法行，点击后展开并列出该批注', async () => {
+    const comments = [codeComment('c1', 2, 12, 'truncated tail')];
+    render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line 1\nline 2'}
+        mode="review"
+        comments={comments}
+        editable
+      />,
+    );
+    const editor = await waitForEditor();
+    await waitFor(() => expect(editor.collections[2].last.length).toBe(1));
+    expect(editor.collections[2].last[0]).toMatchObject({
+      range: { startLineNumber: 2, endLineNumber: 2 },
+      options: { glyphMarginClassName: 'zag-annotation-glyph' },
+    });
+    mousedown(editor, 2, 2);
+    await screen.findByTestId('inline-annotation-zone');
+    expect(screen.getByTestId('inline-zone-range').textContent).toBe('L2');
+    expect(screen.getByTestId('inline-comment-item').textContent).toContain('truncated tail');
+  });
+
+  it('T-MIA-WEB9 内容缩短时活动面板目标与 activeCommentId 同时越界仅回执一次 not-found', async () => {
+    const onLocateResult = vi.fn();
+    const comments = [codeComment('c1', 8, 10)];
+    const { rerender } = render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join('\n')}
+        mode="review"
+        comments={comments}
+        editable
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitForEditor();
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'located'));
+    await screen.findByTestId('inline-annotation-zone');
+    expect(screen.getByTestId('inline-zone-range').textContent).toBe('L8-L10');
+    onLocateResult.mockClear();
+
+    rerender(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line 1\nline 2'}
+        mode="review"
+        comments={comments}
+        editable
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(screen.queryByTestId('inline-annotation-zone')).toBeNull());
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'not-found'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const notFoundCalls = onLocateResult.mock.calls.filter(([, status]) => status === 'not-found');
+    expect(notFoundCalls).toHaveLength(1);
+    expect(screen.getByTestId('code-locate-notice').textContent).toContain('位置已变化');
+  });
+
   it('T-MIA-WEB8 非空草稿切换目标行 / 关闭批注模式弹确认；取消保留，确认丢弃；Esc 直接丢弃', async () => {
     render(<CodePreview filePath="src/a.ts" content={'1\n2\n3\n4\n5'} onConfirm={vi.fn()} />);
     const editor = await waitForEditor();

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReviewComment } from '../types';
 import {
+  clampCodeAnchorRange,
   clampLineRange,
   normalizeLineRange,
   rangesIntersect,
@@ -55,6 +56,29 @@ describe('annotation-range (T-MIA1)', () => {
     ];
     const result = sortIntersectingComments(comments, { startLine: 10, endLine: 13 });
     expect(result.map((item) => item.id)).toEqual(['earlier', 'same-start-2', 'same-start', 'late']);
+  });
+
+  it('锚点收敛：完全越界返回 null，相交锚点收敛到合法行范围；无 lineCount 仅保证 >=1', () => {
+    expect(clampCodeAnchorRange({ startLine: 12, endLine: 12 }, 2)).toBeNull();
+    expect(clampCodeAnchorRange({ startLine: 3, endLine: 5 }, 2)).toBeNull();
+    expect(clampCodeAnchorRange({ startLine: -5, endLine: 0 }, 2)).toBeNull();
+    expect(clampCodeAnchorRange({ startLine: 2, endLine: 12 }, 2)).toEqual({ startLine: 2, endLine: 2 });
+    expect(clampCodeAnchorRange({ startLine: -2, endLine: 1 }, 2)).toEqual({ startLine: 1, endLine: 1 });
+    expect(clampCodeAnchorRange({ startLine: -2, endLine: 9 }, 4)).toEqual({ startLine: 1, endLine: 4 });
+    expect(clampCodeAnchorRange({ startLine: -2, endLine: 3 })).toEqual({ startLine: 1, endLine: 3 });
+    expect(clampCodeAnchorRange({ startLine: 5, endLine: 3 })).toEqual({ startLine: 3, endLine: 5 });
+  });
+
+  it('带 lineCount 的 Glyph 并集与装饰口径一致：忽略完全越界、收敛部分越界', () => {
+    const comments = [
+      makeComment('out', 12, 12),
+      makeComment('partial-end', 2, 12),
+      makeComment('partial-start', -2, 2),
+    ];
+    expect(unionStartLineRange(comments, 2, 2)).toEqual({ startLine: 2, endLine: 2 });
+    expect(unionStartLineRange(comments, 12, 2)).toEqual({ startLine: 12, endLine: 12 });
+    const onlyNegativeStart = [makeComment('neg', -2, 2)];
+    expect(unionStartLineRange(onlyNegativeStart, 1, 2)).toEqual({ startLine: 1, endLine: 2 });
   });
 
   it('同起点 Glyph 并集；无批注退化为单行', () => {
