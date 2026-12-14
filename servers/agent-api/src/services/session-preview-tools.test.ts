@@ -166,6 +166,39 @@ describe('session-preview-tools', () => {
     expect(JSON.parse(text)).toEqual({ cancelled: true, reason: 'timeout' });
   });
 
+  it('T-RXP8 用户取消回包：{cancelled:true, reason:user_cancelled}（isError 缺省 false）', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'cancelled',
+      reason: 'user_cancelled',
+    });
+
+    const outcome = await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+
+    expect(outcome.error).toBeUndefined();
+    expect((outcome.result as { isError?: boolean }).isError).toBeUndefined();
+    const text = (outcome.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(JSON.parse(text)).toEqual({ cancelled: true, reason: 'user_cancelled' });
+
+    // 会话关闭原因不回归
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'cancelled',
+      reason: 'session_closed',
+    });
+    const closed = await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+    expect(JSON.parse((closed.result as { content: Array<{ text: string }> }).content[0].text)).toEqual({
+      cancelled: true,
+      reason: 'session_closed',
+    });
+  });
+
   it('T-SPT6 装配：ensureSessionPreviewToolsServer 幂等 upsert（platform transport、唯一工具 review）', async () => {
     const id = await ensureSessionPreviewToolsServer('user-1');
     expect(id).toBe('preview-tools-id');
