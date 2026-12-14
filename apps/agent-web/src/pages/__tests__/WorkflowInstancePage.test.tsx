@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import WorkflowInstancePage from '../WorkflowInstancePage';
 import { toast } from 'sonner';
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow';
+import { emitUserEvent } from '@/lib/user-event-bus';
 
 const mockUseQuery = vi.fn();
 const mockDelete = vi.fn().mockResolvedValue({});
@@ -803,5 +804,37 @@ describe('WorkflowInstancePage 查询三态与实例维度重置（T-WFUX10）',
     fireEvent.click(screen.getByRole('button', { name: '评审 详情' }));
     fireEvent.click(screen.getByRole('button', { name: '抽屉编辑' }));
     expect(screen.getByTestId('edit-node-dialog')).toHaveAttribute('data-restart', 'false');
+  });
+});
+
+describe('WorkflowInstancePage · 用户级 SSE 收口（T-RXP-WEB18）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
+    paramsRef.current = { id: 'inst-1' };
+    searchParamsRef.current = new URLSearchParams('');
+  });
+
+  it('不再直接建 SSE；订阅 session-interaction 后 refetch，卸载取消订阅', () => {
+    const refetch = vi.fn();
+    mockUseQuery.mockReturnValue({ data: { workflowInstance: makeInstance() }, loading: false, refetch });
+
+    const { unmount } = render(<WorkflowInstancePage />);
+    emitUserEvent('session-interaction', {
+      sessionId: 'sess-1',
+      interactionId: 'req-1',
+      kind: 'PERMISSION',
+      status: 'PENDING',
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
+
+    unmount();
+    emitUserEvent('session-interaction', {
+      sessionId: 'sess-1',
+      interactionId: 'req-2',
+      kind: 'PERMISSION',
+      status: 'PENDING',
+    });
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -2093,14 +2093,14 @@ export type GetSessionReviewQueryVariables = Exact<{
 }>;
 
 
-export type GetSessionReviewQuery = { sessionReview: { id: string, sessionId: string, files: Array<string>, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null } | null };
+export type GetSessionReviewQuery = { sessionReview: { id: string, sessionId: string, files: Array<string>, summary: string | null, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null } | null };
 
 export type GetSessionReviewsQueryVariables = Exact<{
   sessionId?: string | number | null | undefined;
 }>;
 
 
-export type GetSessionReviewsQuery = { sessionReviews: Array<{ id: string, status: SessionReviewStatus }> };
+export type GetSessionReviewsQuery = { sessionReviews: Array<{ id: string, sessionId: string, files: Array<string>, summary: string | null, status: SessionReviewStatus }> };
 
 export type GetSidebarSessionReviewsQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -2113,7 +2113,14 @@ export type SubmitSessionReviewMutationVariables = Exact<{
 }>;
 
 
-export type SubmitSessionReviewMutation = { submitSessionReview: { id: string, sessionId: string, files: Array<string>, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null } };
+export type SubmitSessionReviewMutation = { submitSessionReview: { id: string, sessionId: string, files: Array<string>, summary: string | null, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null } };
+
+export type CancelSessionReviewMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type CancelSessionReviewMutation = { cancelSessionReview: { id: string, sessionId: string, files: Array<string>, summary: string | null, status: SessionReviewStatus, fileReviews: unknown, comment: string | null, cancelReason: string | null, createdAt: string, resolvedAt: string | null } };
 
 export type GetProvidersQueryVariables = Exact<{ [key: string]: never; }>;
 

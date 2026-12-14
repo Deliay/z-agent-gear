@@ -32,6 +32,8 @@ export interface SessionReviewData {
   /** 所属会话标题（查询派生，会话已删除时为 null） */
   sessionTitle?: string | null;
   files: string[];
+  /** 评审背景说明（Agent 经 MCP review 传入；纯文本，仅展示；未提供/纯空白为 null） */
+  summary?: string | null;
   status: SessionReviewStatus;
   fileReviews: Record<string, SessionReviewCommentData[]> | null;
   comment: string | null;
@@ -64,6 +66,7 @@ export const GET_SESSION_REVIEW = gql`
       id
       sessionId
       files
+      summary
       status
       fileReviews
       comment
@@ -78,6 +81,9 @@ export const GET_SESSION_REVIEWS = gql`
   query GetSessionReviews($sessionId: ID) {
     sessionReviews(sessionId: $sessionId) {
       id
+      sessionId
+      files
+      summary
       status
     }
   }
@@ -142,6 +148,24 @@ export const SUBMIT_SESSION_REVIEW = gql`
       id
       sessionId
       files
+      summary
+      status
+      fileReviews
+      comment
+      cancelReason
+      createdAt
+      resolvedAt
+    }
+  }
+`;
+
+export const CANCEL_SESSION_REVIEW = gql`
+  mutation CancelSessionReview($id: ID!) {
+    cancelSessionReview(id: $id) {
+      id
+      sessionId
+      files
+      summary
       status
       fileReviews
       comment

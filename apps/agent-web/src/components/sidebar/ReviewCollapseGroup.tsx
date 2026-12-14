@@ -23,7 +23,7 @@ export interface ReviewCollapseGroupProps {
 
 /**
  * 会话侧边栏 Review 收纳行（Issue #649 / 契约冻结后的前端实现）：
- * - 与「已归档」同款形态：`ClipboardCheck` +「Review」+ 展开箭头，默认收起、无数量徽标；
+ * - 与「已归档」同款形态：`ClipboardCheck` +「Review」+ 展开箭头，默认收起、展示待审数量徽标（服务端上限 20，达到上限显示 20+）；
  * - 仅有待审查时渲染，清零即隐藏、来单即出现（SSE → HOME_OVERVIEW refetch 驱动）；
  *   挂载由父级 `ContextPanelFooter` 条件渲染负责，清零即卸载 → 展开态与查询/订阅自然复位；
  * - 展开后才按需查询 `GET_SIDEBAR_SESSION_REVIEWS`（`skip: !open || !hasPending`），
@@ -37,7 +37,10 @@ export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewColla
   const historyListId = useId();
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const hasPending = sessionReviews.some((review) => review.status === 'PENDING');
+  const pendingReviews = sessionReviews.filter((review) => review.status === 'PENDING');
+  const hasPending = pendingReviews.length > 0;
+  // 服务端 homeOverview.sessionReviews 上限 20：达到上限展示「20+」，避免误报真实总数
+  const pendingBadge = pendingReviews.length >= 20 ? '20+' : String(pendingReviews.length);
 
   // 防御性复位：即使调用方无条件渲染（不卸载），待审查清零也会收起收纳行与内层「已审查」
   useEffect(() => {
@@ -82,6 +85,13 @@ export default function ReviewCollapseGroup({ sessionReviews = [] }: ReviewColla
         <span className="flex items-center gap-2">
           <ClipboardCheck className="size-3.5 shrink-0" strokeWidth={1.75} />
           <span>Review</span>
+          <span
+            className="rounded-full bg-warning/20 px-1.5 text-xs font-medium tabular-nums text-warning-text"
+            aria-label={`待审查 ${pendingBadge} 条（最多展示 20 条）`}
+            data-testid="review-pending-badge"
+          >
+            {pendingBadge}
+          </span>
         </span>
         {open ? (
           <ChevronDown className="size-3.5 shrink-0" strokeWidth={1.75} />
@@ -214,7 +224,7 @@ function ReviewItem({
             {review.sessionTitle || review.sessionId.slice(-8)}
           </span>
           <span className="mt-0.5 block truncate text-muted-foreground">
-            {showStatus ? reviewStatusLabel(review.status) : '等待审查'} ·{' '}
+            {showStatus ? reviewStatusLabel(review.status) : reviewStatusLabel('PENDING')} ·{' '}
             <span className="tabular-nums">{review.files.length}</span> 个文件
             {cancelReason ? `（${cancelReason}）` : ''}
           </span>
