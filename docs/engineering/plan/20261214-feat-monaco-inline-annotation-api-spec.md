@@ -10,7 +10,7 @@ type: Permanent
 **关联实现计划**：[[20261214-feat-monaco-inline-annotation.md]]
 **关联技术提案**：[[../proposals/20261214-feat-monaco-inline-annotation.md]]
 **关联契约**：[[../../../contracts/agent-session.graphql]]（**本 spec 不引入契约变更**）
-**Spec 版本**：v1.0
+**Spec 版本**：v1.1（返工修订：`sizeBytes` 夹具、`inputFields` introspection、DB `null/undefined` 口径、独立 PENDING 顺序）
 **创建日期**：2026-12-14
 **作者**：ZeroAsh Agent
 **feat-branch**：`feature/20261214-monaco-inline-annotation`
@@ -99,7 +99,7 @@ pnpm --dir tests/api test monaco-inline-annotation
 |---|---|---|
 | `createFrontUser(prefix)` | 复用 `../support/front-users.js` | 用户 A/B |
 | `openFakeController(rawKey)` / `startSessionWithRelay(socket, controllerId, workspaceId, token)` | 复用 `review-draft-persistence-support.js`；等待 `acp:start`、记录 MCP token、回执成功 | 全部 |
-| `respondFileReads(socket, files)` | 复用；键为**绝对路径**，值为 `string \| {content, truncated?}` | API-MIA1/2/4/8/9 |
+| `respondFileReadsWithSize(socket, files)` | 复用既有语义并扩展：`files` 值支持 `{content, truncated?, sizeBytes?}`，缺省 `sizeBytes = Buffer.byteLength(content,'utf8')`；底层协议与既有 `respondFileReads` 一致 | API-MIA1/2/4/8/9 |
 | `recordFsReadRequests(socket)` | 新增：监听 `fs:read-file` 并记录 `{requestId,path}`，不解包内容 | API-MIA3 负向断言 |
 | `triggerReview(socket, sessionId, token, files, summary?)` | 复用；fire-and-forget 创建 PENDING | 全部提交用例 |
 | `waitForPendingReview(token, sessionId, file, timeoutMs=15000)` | 复用；按文件命中 PENDING | 全部提交用例 |
@@ -107,7 +107,7 @@ pnpm --dir tests/api test monaco-inline-annotation
 | `queryFileContent(token, sessionId, path)` | 新增：`sessionFileContent` 包装，返回 `{status, json}` | API-MIA1~3/9 |
 | `gql(query, variables, token?)` | 复用 `review-draft-persistence-support.js` | API-MIA10 |
 | `readReviewDoc(id)` | 复用 `withDb` 读取 `sessionreviews` | API-MIA4~9 |
-| `introspectType(name)` | 新增：`__type(name){ fields { name type { kind name ofType { name } } } }` | API-MIA10 |
+| `introspectType(name)` | 新增：`__type(name){ kind fields { name type { kind name ofType { name } } } inputFields { name type { kind name ofType { name } } } }`；对象类型读 `fields`，输入类型读 `inputFields` | API-MIA10 |
 | `sleep(ms)` | 仅用于「不应发布命令」的短等待（≤1s），不用固定 sleep 替代事件等待 | API-MIA3 |
 | `openUserStream` | 可选复用；本 spec 不断言 SSE（SSE 载荷不变由既有 `T-API-SR*` 覆盖） | — |
 
@@ -117,7 +117,7 @@ pnpm --dir tests/api test monaco-inline-annotation
 |---|---|---|---|
 | F1 | 用户 A / B | `createFrontUser('miau-<ts>')` / `createFrontUser('miao-<ts>')`，独立 token | 全部；API-MIA9 越权对照 |
 | F2 | fake controller + 工作区 + 会话 | `createControllerKey(type:'local')` → `openFakeController` → `createWorkspace(path=/tmp/mia-ws-<ts>)` → `startSessionWithRelay` | 全部 |
-| F3 | 文件内容矩阵（绝对路径键） | `respondFileReads(socket, { '/tmp/mia-ws-<ts>/src/inline.ts': {content: 20 行代码}, '/tmp/mia-ws-<ts>/src/large.ts': {content:'x', truncated:true}, '/tmp/mia-ws-<ts>/notes.md': '# notes', '/tmp/mia-ws-<ts>/page.html': '<p>x</p>', '/tmp/mia-ws-<ts>/src/empty.ts': '' })` | API-MIA1/2/4/8 |
+| F3 | 文件内容矩阵（绝对路径键） | `respondFileReadsWithSize(socket, { '/tmp/mia-ws-<ts>/src/inline.ts': {content: 20 行代码}, '/tmp/mia-ws-<ts>/src/large.ts': {content:'x', truncated:true, sizeBytes:1024}, '/tmp/mia-ws-<ts>/notes.md': '# notes', '/tmp/mia-ws-<ts>/page.html': '<p>x</p>', '/tmp/mia-ws-<ts>/src/empty.ts': '' })` | API-MIA1/2/4/8 |
 | F4 | PENDING Review（每条用例独立） | `triggerReview(socket, sessionId, token, ['src/mia4.ts'], 'inline')` → `waitForPendingReview(token, sessionId, 'src/mia4.ts')`；文件内容由 F3 同型按需补充 | API-MIA4~9 |
 | F5 | DB 直读 | `readReviewDoc(id)`（复用 `withDb`）；仅在 `MONGODB_URI` 存在时断言 | API-MIA4~9 |
 
@@ -132,7 +132,7 @@ pnpm --dir tests/api test monaco-inline-annotation
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
 | API-MIA1 | 多行代码内容与路径归一 | `queryFileContent(A, sessionId, 'src/inline.ts')` | `data.sessionFileContent.path === 'src/inline.ts'`（工作区相对、正斜杠）；`content` 与 F3 逐字一致（含换行与 Unicode）；`truncated === false`；`sizeBytes === Buffer.byteLength(content,'utf8')` |
-| API-MIA2 | 截断标记透传 | `queryFileContent(A, sessionId, 'src/large.ts')` | `truncated === true`、`sizeBytes > content` 的字节数（fake 下发值原样保留）；`content` 不被二次截断；无 `file too large` 错误 |
+| API-MIA2 | 截断标记与原始大小透传 | `queryFileContent(A, sessionId, 'src/large.ts')` | `truncated === true`；`content === 'x'`；`sizeBytes === 1024`（fake 下发的原始文件大小原样保留，且大于截断后 `content` 的 UTF-8 字节数 1）；无 `file too large` 错误 |
 | API-MIA3 | 工作区路径守卫 | 依次查询 `'../outside.ts'`、`'/etc/passwd'`、`'src/../../outside.ts'`；同时挂 `recordFsReadRequests` | 三次均 `errors[0].message === 'path out of session workspace'`、`extensions.code === 'BAD_USER_INPUT'`；等待 1s 后记录的 `fs:read-file` 请求数为 **0**（未下发命令）；无 DB 写入 |
 
 ### 4.2 代码锚点提交（API-MIA4~5）
@@ -146,8 +146,8 @@ pnpm --dir tests/api test monaco-inline-annotation
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-MIA6 | 10,000 字符边界 | 两轮独立 PENDING：①`body='字'.repeat(10_000)`；②`body='字'.repeat(10_001)` | ①提交成功，响应/DB 的 `body` 长度（码点）为 10,000，内容未被截断/归一；②`errors[0].message === 'comment body too long (max 10000 characters)'`、`extensions.code === 'BAD_USER_INPUT'`；DB 仍 `PENDING`、`fileReviews === null` |
-| API-MIA7 | 单文件 100 / 总计 500 / 总载荷 256 KiB | 三轮独立 PENDING：①单文件 100 条通过、101 条失败；②6 文件共 501 条（5×100 + 1）失败；③27 条 × 10,000 字符（≈264 KB）失败 | ①`101` 条错误逐字 `too many comments for file: src/mia7a.ts (max 100)`；②错误逐字 `too many comments (max 500)`；③错误逐字 `review payload too large (max 262144 bytes)`；三次失败 DB 均保持 `PENDING`、零写入 |
+| API-MIA6 | 10,000 字符边界 | 两轮**独立** PENDING：①`body='字'.repeat(10_000)`；②`body='字'.repeat(10_001)` | ①提交成功，响应/DB 的 `body` 长度（码点）为 10,000，内容未被截断/归一；②`errors[0].message === 'comment body too long (max 10000 characters)'`、`extensions.code === 'BAD_USER_INPUT'`；DB 仍 `PENDING`，且 `doc.fileReviews == null`（Mongoose 未写入时直读为 `undefined`，不能做严格 `=== null`），GraphQL `sessionReview(id).fileReviews === null` |
+| API-MIA7 | 单文件 100 / 总计 500 / 总载荷 256 KiB | 四轮**独立** PENDING：①单文件 101 条失败；②单文件 100 条成功；③6 文件共 501 条（5×100 + 1）失败；④27 条 × 10,000 个单字节 ASCII（`'a'.repeat(10_000)`，≈270 KB）失败 | ①错误逐字 `too many comments for file: src/mia7a.ts (max 100)`，DB 保持 `PENDING`；②提交成功且 100 条完整回读；③错误逐字 `too many comments (max 500)`，DB 保持 `PENDING`；④错误逐字 `review payload too large (max 262144 bytes)`，DB 保持 `PENDING`；四个 PENDING 互不复用，避免 ② 终态后 ① 误报 `Review not found or already resolved` |
 
 ### 4.4 混合锚点与归属（API-MIA8~9）
 
@@ -160,14 +160,14 @@ pnpm --dir tests/api test monaco-inline-annotation
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-MIA10 | 契约字段集合与未知字段 | `introspectType('SessionFileContent')`、`introspectType('SubmitSessionReviewInput')`、`introspectType('SessionReview')`；并查询 `sessionFileContent(...){ inlineAnnotations }` | `SessionFileContent` 字段名集合恰为 `{path,content,truncated,sizeBytes}`；`SubmitSessionReviewInput` 恰为 `{fileReviews,comment,status}`；`SessionReview` 含 `files/fileReviews/status/comment/cancelReason/resolvedAt/summary` 且无行内批注字段；`inlineAnnotations` 查询返回 `Cannot query field "inlineAnnotations"`；证明契约无新增、无删除 |
+| API-MIA10 | 契约字段集合与未知字段 | `introspectType('SessionFileContent')`、`introspectType('SubmitSessionReviewInput')`、`introspectType('SessionReview')`；并查询 `sessionFileContent(...){ inlineAnnotations }` | `SessionFileContent.kind === 'OBJECT'` 且 `fields` 字段名集合恰为 `{path,content,truncated,sizeBytes}`；`SubmitSessionReviewInput.kind === 'INPUT_OBJECT'` 且 **`inputFields`** 字段名集合恰为 `{fileReviews,comment,status}`（`fields` 对输入类型为 `null`，不得据此断言）；`SessionReview.fields` 含 `files/fileReviews/status/comment/cancelReason/resolvedAt/summary` 且无行内批注字段；`inlineAnnotations` 查询返回 `Cannot query field "inlineAnnotations"`；证明契约无新增、无删除 |
 
 ## 5. 失败判定
 
 任一条件成立即判失败：
 
 1. GraphQL 返回非空 `errors`（错误用例除外），或 `data` 缺失/字段形状与契约不符。
-2. `content` 与 fake controller 下发不一致、`truncated` 被改写、`sizeBytes` 不是 UTF-8 字节数。
+2. 未截断文件的 `content` 与 fake controller 下发不一致、`truncated` 被改写，或未截断文件 `sizeBytes !== Buffer.byteLength(content,'utf8')`；截断文件未原样保留 fake 下发的 `sizeBytes`（允许大于截断后 `content` 字节数）。
 3. 工作区外路径未被拒绝，或拒绝文案/错误码不是 `path out of session workspace` / `BAD_USER_INPUT`，或仍向控制器发布了 `fs:read-file`。
 4. 代码锚点被裁剪、改名、补默认值、重排；多行/同起点/重叠用例任一锚点与提交不一致。
 5. 删除后提交仍出现已删除批注（墓碑），或空数组文件键丢失。
