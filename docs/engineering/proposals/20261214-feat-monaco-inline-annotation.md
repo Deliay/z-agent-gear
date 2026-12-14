@@ -253,7 +253,7 @@ stateDiagram-v2
 - 触发判定：`onMouseDown` 的 `target.type ∈ {GUTTER_GLYPH_MARGIN, GUTTER_LINE_NUMBERS, GUTTER_LINE_DECORATIONS}`，且当前允许批注。
 - 正文区域不做任何批注拦截：点击、划选、复制、双击选词全部交还 Monaco 默认行为。
 - `Shift+点击` 以最近一次锚点（单选/拖拽起点）为基准；无锚点时按单行选择处理。
-- 拖拽期间通过 `onMouseMove` + `event.buttons === 1` 更新 `focusLine`；指针移出可视区时使用 Monaco 的 `revealLineIfHidden` / 自动滚动能力延伸选择。
+- 拖拽期间通过 `onMouseMove` 与浏览器鼠标事件（`browserEvent.buttons === 1`）更新 `focusLine`；指针移出可视区时调用编辑器滚动能力（`revealLineInCenterIfOutsideViewport` 等）将指针所在行保持在视口内。
 - Glyph Margin 需显式开启 `glyphMargin: true`；悬停「+」由「当前悬停行」单条装饰驱动（行号变化才更新），避免为每行常驻装饰。
 
 ### 5.3 ViewZone 行内面板
@@ -284,7 +284,7 @@ sequenceDiagram
 - **交互隔离**：`suppressMouseDown: true` 并在面板根节点阻止 mousedown 冒泡，避免点输入框时 Monaco 抢焦点或移动光标。
 - **唯一性**：同一编辑器最多一个活动 zone；切换目标行时先移除旧 zone 再添加新 zone（或复用 zone 并更新 `afterLineNumber`/内容，二者以不闪烁为准）。
 - **降级**：若 `changeViewZones` 抛错（浏览器/编辑器版本差异），记录 `preview.annotation.zone.fallback` 并在编辑器下方渲染同内容的非浮动区块，保留全部批注能力；不回退到右上角浮窗。
-- **卸载顺序**：先卸载 Portal（React 状态置空）→ `removeZone` → 销毁编辑器；避免 React 在已销毁 DOM 上更新。
+- **卸载顺序**：先将 zone 内容标记为关闭并卸载 Portal → `removeZone` → 销毁编辑器；避免 React 在已移除的 DOM 上继续更新。
 
 ### 5.4 装饰集合
 
