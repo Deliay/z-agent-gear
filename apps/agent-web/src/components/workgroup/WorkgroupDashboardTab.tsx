@@ -3,14 +3,17 @@ import type { WorkgroupMemberData } from '@/graphql/workgroup';
 import { cn } from '@/lib/utils';
 import {
   isWorkgroupMemberNudgeable,
+  isWorkgroupMemberSwitchable,
   workgroupMemberRuntimeVisual,
 } from '@/lib/status-matrix';
 import { formatRelativeTimeText, formatShortDateTime } from '@/lib/format';
 import { harnessLabel } from '@/lib/harness-labels';
 import { useNowTick } from '@/hooks/useNowTick';
 import { memberWorktreeModeLabel, worktreeScopeLabel } from '@/lib/workgroup-worktree';
+import type { WorkgroupModelSwitchInput } from '@/lib/workgroup-model-switch';
 import { EmptyState } from '@/components/ui/empty-state';
 import WorkgroupNudgeDialog from '@/components/workgroup/WorkgroupNudgeDialog';
+import WorkgroupSwitchModelDialog from '@/components/workgroup/WorkgroupSwitchModelDialog';
 import { Users } from 'lucide-react';
 
 export interface WorkgroupDashboardTabProps {
@@ -33,6 +36,16 @@ export interface WorkgroupDashboardTabProps {
    * 仅 `ACTIVE + idling` 成员渲染入口，可选备注随 mutation 提交。
    */
   onNudgeMember?: (member: WorkgroupMemberData, note?: string) => Promise<void>;
+  /**
+   * 运行期更换成员模型（#762）：仅执行中 / 空闲中成员渲染入口；
+   * 失败时抛出错误，由弹窗就地展示。
+   */
+  onSwitchMemberModel?: (
+    member: WorkgroupMemberData,
+    input: WorkgroupModelSwitchInput,
+  ) => Promise<void>;
+  /** 页面级更换中成员 slug（防误触：进行中时全部成员操作入口禁用） */
+  switchingSlug?: string | null;
 }
 
 const KIND_LABELS: Record<WorkgroupMemberData['kind'], string> = {
@@ -48,32 +61,34 @@ const KIND_CLASSES: Record<WorkgroupMemberData['kind'], string> = {
 };
 
 /**
- * 成员级 harness / 模式 / 模型只读展示（#648 功能点 2）：
- * - `agentConfig == null` → 「继承」徽标 + 继承组默认配置文案（契约未暴露组默认快照，故不复述值）；
- * - 有快照 → 「覆盖」徽标 + harness 展示名 · 模式 / 模型（空值显示「默认模式 / 默认模型」）。
- * 无任何编辑入口（创建后只读）。
+ * 成员当前生效 harness / 模式 / 模型展示（#648 只读胶囊 → #762 当前生效看板）：
+ * - 模型 / 模式取 `effectiveModelId` / `effectiveModeId`（会话 ?? 快照 ?? 组默认），
+ *   名称优先从会话协商清单反查，回退 id；
+ * - 来源徽标：`agentConfig == null` → 「继承」，否则「覆盖」；
+ * - harness 仅在成员快照存在时可读（契约未暴露组默认 Harness）。
+ * 无任何编辑入口（更换模型走独立入口与弹窗）。
  */
 function MemberConfigCapsule({ member }: { member: WorkgroupMemberData }) {
   if (member.kind === 'HUMAN') return null;
 
-  if (!member.agentConfig) {
-    return (
-      <p
-        data-testid={`workgroup-member-config-${member.slug}`}
-        className="mt-1 flex min-w-0 items-center gap-1.5"
-      >
-        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
-          继承
-        </span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">继承组默认配置</span>
-      </p>
-    );
-  }
-
-  const config = member.agentConfig;
-  const mode = config.modeId?.trim() ? config.modeId : '默认模式';
-  const model = config.modelId?.trim() ? config.modelId : '默认模型';
-  const summary = `${harnessLabel(config.acpServerType)} · ${mode} · ${model}`;
+  const inherited = !member.agentConfig;
+  // 当前生效值优先（会话 ?? 快照 ?? 组默认）；读模型未就绪时回退成员快照
+  const modelId = member.effectiveModelId ?? member.agentConfig?.modelId ?? null;
+  const modeId = member.effectiveModeId ?? member.agentConfig?.modeId ?? null;
+  const modelName = modelId
+    ? (member.availableModels?.find((option) => option.id === modelId)?.name ?? modelId)
+    : '默认模型';
+  const modeName = modeId?.trim()
+    ? (member.availableModes?.find((option) => option.id === modeId)?.name ?? modeId)
+    : '默认模式';
+  const harness = member.agentConfig
+    ? harnessLabel(member.agentConfig.acpServerType)
+    : null;
+  // 完全继承且读模型未提供时，不臆造组默认值（契约未暴露组默认快照）
+  const hasKnownConfig = Boolean(modelId || modeId || harness);
+  const summary = hasKnownConfig
+    ? [harness, modeName, modelName].filter(Boolean).join(' · ')
+    : '继承组默认配置';
 
   return (
     <p
@@ -81,8 +96,13 @@ function MemberConfigCapsule({ member }: { member: WorkgroupMemberData }) {
       className="mt-1 flex min-w-0 items-center gap-1.5"
       title={summary}
     >
-      <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-        覆盖
+      <span
+        className={cn(
+          'shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium',
+          inherited ? 'bg-muted text-muted-foreground' : 'bg-primary/10 text-primary',
+        )}
+      >
+        {inherited ? '继承' : '覆盖'}
       </span>
       <span className="min-w-0 truncate text-xs text-muted-foreground">{summary}</span>
     </p>
@@ -138,17 +158,20 @@ export default function WorkgroupDashboardTab({
   archived = false,
   onResumeMember,
   onNudgeMember,
+  onSwitchMemberModel,
+  switchingSlug = null,
 }: WorkgroupDashboardTabProps) {
   const [resumingSlug, setResumingSlug] = useState<string | null>(null);
   const [nudgingSlug, setNudgingSlug] = useState<string | null>(null);
   const [nudgeTarget, setNudgeTarget] = useState<WorkgroupMemberData | null>(null);
+  const [switchTarget, setSwitchTarget] = useState<WorkgroupMemberData | null>(null);
   const busyRef = useRef(false);
   // 本地 30s 心跳：不依赖 Apollo 轮询重渲染，静止页面也推进「最后活动于 X」
   const nowTick = useNowTick();
   const now = new Date(nowTick);
 
-  // 恢复与催促共享一把互斥锁：任一操作进行中，全部成员操作入口禁用
-  const busySlug = resumingSlug ?? nudgingSlug;
+  // 恢复 / 催促 / 更换模型共享一把互斥锁：任一操作进行中，全部成员操作入口禁用
+  const busySlug = resumingSlug ?? nudgingSlug ?? switchingSlug;
 
   const handleResume = async (member: WorkgroupMemberData) => {
     // 互斥：恢复期间其余成员入口一律禁用（PRD「重复点击 / 并发触发仅一次生效」）
@@ -175,6 +198,13 @@ export default function WorkgroupDashboardTab({
       busyRef.current = false;
       setNudgingSlug(null);
     }
+  };
+
+  /** 更换模型：失败抛出由弹窗就地展示；成功后关闭并由父级 refetch 刷新成员行 */
+  const handleConfirmSwitch = async (input: WorkgroupModelSwitchInput) => {
+    if (!switchTarget || !onSwitchMemberModel) return;
+    await onSwitchMemberModel(switchTarget, input);
+    setSwitchTarget(null);
   };
 
   if (members.length === 0) {
@@ -211,9 +241,14 @@ export default function WorkgroupDashboardTab({
             Boolean(onResumeMember);
           const canNudge =
             !isHuman && isWorkgroupMemberNudgeable(member, archived) && Boolean(onNudgeMember);
+          const canSwitch =
+            !isHuman &&
+            isWorkgroupMemberSwitchable(member, archived) &&
+            Boolean(onSwitchMemberModel);
           const resuming = resumingSlug === member.slug;
           const nudging = nudgingSlug === member.slug;
-          // 恢复 / 催促期间禁用全部成员操作入口（含其他成员），避免并发被静默丢弃
+          const switching = switchingSlug === member.slug;
+          // 恢复 / 催促 / 更换模型期间禁用全部成员操作入口（含其他成员），避免并发被静默丢弃
           const actionInFlight = busySlug !== null;
           const actionBlockedByOther = actionInFlight && busySlug !== member.slug;
           const resumeBlockedByOther = actionInFlight && !resuming;
@@ -365,6 +400,20 @@ export default function WorkgroupDashboardTab({
                     {nudging ? '催促中...' : '催促继续'}
                   </button>
                 )}
+                {canSwitch && (
+                  <button
+                    type="button"
+                    data-testid={`workgroup-member-switch-model-${member.slug}`}
+                    aria-label={`更换 ${member.slug} 的模型`}
+                    aria-busy={switching}
+                    disabled={actionInFlight}
+                    title={actionBlockedByOther ? '正在处理其他成员，请稍候' : undefined}
+                    onClick={() => setSwitchTarget(member)}
+                    className="shrink-0 self-stretch rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {switching ? '更换中...' : '更换模型'}
+                  </button>
+                )}
               </div>
             </li>
           );
@@ -377,6 +426,14 @@ export default function WorkgroupDashboardTab({
           if (!open && !busyRef.current) setNudgeTarget(null);
         }}
         onConfirm={handleConfirmNudge}
+      />
+      <WorkgroupSwitchModelDialog
+        open={switchTarget !== null}
+        member={switchTarget}
+        onOpenChange={(open) => {
+          if (!open && switchingSlug === null) setSwitchTarget(null);
+        }}
+        onConfirm={handleConfirmSwitch}
       />
     </div>
   );

@@ -267,6 +267,8 @@ export interface WorkgroupMemberRuntimeInput {
   kind?: WorkgroupMemberKind | string | null
   state?: WorkgroupMemberState | string | null
   sessionStatus?: string | null
+  /** 成员是否会话（换模型入口要求存在会话） */
+  sessionId?: string | null
   idleStalled?: boolean
 }
 
@@ -313,6 +315,24 @@ export function isWorkgroupMemberNudgeable(
     member.kind !== 'HUMAN' &&
     member.state === 'ACTIVE' &&
     member.sessionStatus === 'idling'
+  )
+}
+
+/**
+ * 是否可运行期更换模型（#762 / PRD 功能点 1）：
+ * 仅未归档、非 HUMAN、ACTIVE、存在会话，且会话处于执行中或空闲中。
+ * CREATING / FAILED / DESTROYED / 会话断连或已结束均不展示入口（服务端仍会权威校验）。
+ */
+export function isWorkgroupMemberSwitchable(
+  member: WorkgroupMemberRuntimeInput,
+  archived = false,
+): boolean {
+  return (
+    !archived &&
+    member.kind !== 'HUMAN' &&
+    member.state === 'ACTIVE' &&
+    Boolean(member.sessionId) &&
+    (member.sessionStatus === 'running' || member.sessionStatus === 'idling')
   )
 }
 

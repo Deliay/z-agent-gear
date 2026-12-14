@@ -34,6 +34,20 @@ export interface WorkgroupMemberAgentConfigData {
   modelId: string | null;
 }
 
+/** 成员当前 Harness 的可选模型（读时取自会话 ACP 协商快照，不落库） */
+export interface WorkgroupMemberModelOptionData {
+  id: string;
+  name: string;
+  provider: string | null;
+}
+
+/** 成员当前 Harness 的可选模式（读时取成员会话 modes，不落库） */
+export interface WorkgroupMemberModeOptionData {
+  id: string;
+  name: string;
+  description: string | null;
+}
+
 export interface WorkgroupMemberData {
   id: string;
   /** 工作组内唯一；orchestrator 恒为 "orchestrator" */
@@ -68,6 +82,18 @@ export interface WorkgroupMemberData {
   failReason?: string | null;
   /** 成员级配置快照；null = 完整继承组默认 */
   agentConfig: WorkgroupMemberAgentConfigData | null;
+  /**
+   * 以下模型读模型字段（#762）只在详情查询（`GET_WORKGROUP`）与 switch mutation 请求，
+   * 侧边栏基础列表不请求，因此类型统一按「可能缺失」处理。
+   */
+  /** 当前生效模型 id（会话 ?? 成员快照 ?? 组默认） */
+  effectiveModelId?: string | null;
+  /** 当前生效模式 id（同口径；'' 仅表示该 harness 默认模式快照值） */
+  effectiveModeId?: string | null;
+  /** 该成员当前 Harness 的可选模型清单；无会话为 null */
+  availableModels?: WorkgroupMemberModelOptionData[] | null;
+  /** 该成员当前 Harness 的可选模式清单；无会话为 null，空数组 = 无模式清单 */
+  availableModes?: WorkgroupMemberModeOptionData[] | null;
   /** 成员级 Worktree 覆盖请求（缺省 INHERIT） */
   worktreeMode: WorkgroupMemberWorktreeMode;
   /** 生效范围；null = 不持有副本（直接使用项目工作区目录） */
@@ -230,6 +256,28 @@ const WORKGROUP_MEMBER_RUNTIME_FIELDS = gql`
   }
 `;
 
+/**
+ * 成员模型读模型 fragment（Issue #762）：
+ * 契约仅 4 个只读装配字段（不含 `acpServerType`，harness 展示仍取 `agentConfig`）；
+ * 只在详情查询与 switch mutation 请求，侧边栏保持零额外装配。
+ */
+const WORKGROUP_MEMBER_MODEL_FIELDS = gql`
+  fragment WorkgroupMemberModelFields on WorkgroupMember {
+    effectiveModelId
+    effectiveModeId
+    availableModels {
+      id
+      name
+      provider
+    }
+    availableModes {
+      id
+      name
+      description
+    }
+  }
+`;
+
 const WORKGROUP_MESSAGE_FIELDS = gql`
   fragment WorkgroupMessageFields on WorkgroupMessage {
     id
@@ -280,10 +328,12 @@ const WORKGROUP_DETAIL_FIELDS = gql`
     ...WorkgroupFields
     members {
       ...WorkgroupMemberRuntimeFields
+      ...WorkgroupMemberModelFields
     }
   }
   ${WORKGROUP_FIELDS}
   ${WORKGROUP_MEMBER_RUNTIME_FIELDS}
+  ${WORKGROUP_MEMBER_MODEL_FIELDS}
 `;
 
 const WORKTREE_FIELDS = gql`
@@ -593,4 +643,46 @@ export interface NudgeWorkgroupMemberVariables {
   id: string;
   memberId: string;
   note?: string | null;
+}
+
+/**
+ * 工作组成员运行期更换模型（#762）：
+ * 服务端原子完成「停止 → 等待空闲 → 切换模型（可选模式）→ 续跑」；
+ * `modeId` 缺省 / null / '' 一律表示保持当前模式。
+ */
+export const SWITCH_WORKGROUP_MEMBER_MODEL = gql`
+  mutation SwitchWorkgroupMemberModel(
+    $id: ID!
+    $memberId: ID!
+    $modelId: String!
+    $modeId: String
+    $continuePrompt: String
+  ) {
+    switchWorkgroupMemberModel(
+      workgroupId: $id
+      memberId: $memberId
+      modelId: $modelId
+      modeId: $modeId
+      continuePrompt: $continuePrompt
+    ) {
+      ...WorkgroupMemberFields
+      ...WorkgroupMemberRuntimeFields
+      ...WorkgroupMemberModelFields
+    }
+  }
+  ${WORKGROUP_MEMBER_FIELDS}
+  ${WORKGROUP_MEMBER_RUNTIME_FIELDS}
+  ${WORKGROUP_MEMBER_MODEL_FIELDS}
+`;
+
+export interface SwitchWorkgroupMemberModelMutation {
+  switchWorkgroupMemberModel: WorkgroupMemberData;
+}
+
+export interface SwitchWorkgroupMemberModelVariables {
+  id: string;
+  memberId: string;
+  modelId: string;
+  modeId?: string | null;
+  continuePrompt?: string | null;
 }
