@@ -73,6 +73,10 @@ export const workgroupTypeDefs = `#graphql
     sessionId: ID
     failReason: String
     agentConfig: WorkgroupMemberAgentConfig
+    effectiveModelId: String
+    effectiveModeId: String
+    availableModels: [WorkgroupMemberModelOption!]
+    availableModes: [WorkgroupMemberModeOption!]
     worktreeMode: WorkgroupMemberWorktreeMode!
     worktreeScope: WorkgroupWorktreeScope
     worktreePath: String
@@ -85,6 +89,18 @@ export const workgroupTypeDefs = `#graphql
     acpServerType: String!
     modeId: String
     modelId: String
+  }
+
+  type WorkgroupMemberModelOption {
+    id: String!
+    name: String!
+    provider: String
+  }
+
+  type WorkgroupMemberModeOption {
+    id: String!
+    name: String!
+    description: String
   }
 
   enum WorkgroupWorktreeCleanupState {
@@ -219,5 +235,12 @@ export const workgroupTypeDefs = `#graphql
     destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
     destroyWorkgroupSharedWorktree(id: ID!): WorkgroupSharedWorktreeDestroyResult!
     nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
+    switchWorkgroupMemberModel(
+      workgroupId: ID!
+      memberId: ID!
+      modelId: String!
+      modeId: String
+      continuePrompt: String
+    ): WorkgroupMember!
   }
 `;

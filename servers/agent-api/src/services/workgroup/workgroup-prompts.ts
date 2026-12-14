@@ -128,7 +128,7 @@ export function buildOrchestratorPrompt(input: OrchestratorPromptInput): string 
     '6. 工作目录策略：可为角色指定 `worktree_mode`（INHERIT 跟随组默认 / ISOLATED 独立副本 / WORKSPACE 直接工作区）；缺省 INHERIT。',
     '',
     '可用工具（agent-workgroup-member-tools）：`messages_list` / `message_body` / `message_send` / `status_update` / `messages_unread`。',
-    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `harness_list` / `harness_options` / `members_list`。',
+    '可用工具（agent-workgroup-orchestrator-tools）：`role_create` / `role_destroy` / `role_switch_model` / `harness_list` / `harness_options` / `members_list`。',
     '',
     STATUS_RULES,
     '',
@@ -250,6 +250,36 @@ export function buildHumanNudgeMessage(note?: string | null): string {
   ];
   const normalized = typeof note === 'string' ? singleLine(note) : '';
   if (normalized) lines.push(`备注：${normalized}`);
+  return lines.join('\n');
+}
+
+export interface ModelSwitchedPromptInput {
+  /** 切换前生效模型（null = 未知，文案不展开上一模型） */
+  previousModelId: string | null;
+  /** 切换后目标模型 */
+  modelId: string;
+  /** 生效模式（null = 保持当前模式） */
+  modeId: string | null;
+  /** 用户附加指令（可选；单行化后追加，空不加行） */
+  continuePrompt?: string | null;
+}
+
+/**
+ * 运行期更换模型后的续跑提示（Issue #762 / 提案 D8，单一来源）。
+ *
+ * 语义与「系统催促」不同：说明模型已切换，指引用 `messages_unread` 查收未读、继续未完成工作，
+ * 完成后汇报；受阻需明确说明。自定义指令单行化后以「附加指令」追加。
+ */
+export function buildModelSwitchedPrompt(input: ModelSwitchedPromptInput): string {
+  const modeText = input.modeId ? `，模式 ${input.modeId}` : '';
+  const previousText = input.previousModelId ? `（上一模型 ${input.previousModelId}）` : '';
+  const lines = [
+    `[模型已切换] 你的模型已切换为 ${input.modelId}${previousText}${modeText}。`,
+    '请先调用 `messages_unread` 检查未读群消息（返回即标记已读），再按当前任务进度继续未完成的工作。',
+    '完成或告一段落后，请用 `status_update` 或 `message_send` 向 @orchestrator 汇报；若受阻请明确说明原因。',
+  ];
+  const normalized = typeof input.continuePrompt === 'string' ? singleLine(input.continuePrompt) : '';
+  if (normalized) lines.push(`附加指令：${normalized}`);
   return lines.join('\n');
 }
 

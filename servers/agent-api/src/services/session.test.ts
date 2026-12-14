@@ -4973,3 +4973,90 @@ describe('sessionService.createHandoff（T-HOFS2 拉起形态，Issue #726）', 
     expect(Session.deleteOne).toHaveBeenCalledWith({ _id: expect.anything() });
   });
 });
+
+// ---------------------------------------------------------------------------
+// awaitSessionIdle（T-WGSIDLE1~6，#762）：停止后等待会话真正空闲
+// ---------------------------------------------------------------------------
+
+describe('SessionService.awaitSessionIdle（T-WGSIDLE1~6）', () => {
+  function mockStatus(getStatus: () => string | null) {
+    vi.mocked(Session.findById).mockImplementation(
+      () =>
+        ({
+          select: vi.fn(() => ({ lean: vi.fn(async () => {
+            const status = getStatus();
+            return status === null ? null : { status };
+          }) })),
+        }) as never,
+    );
+  }
+
+  it('T-WGSIDLE1: 初读即 idling 立即返回，且 finally 注销监听', async () => {
+    mockStatus(() => 'idling');
+    const unsubscribe = vi.fn();
+    const spy = vi.spyOn(sessionService, 'onSessionStatus').mockReturnValue(unsubscribe);
+
+    await expect(sessionService.awaitSessionIdle('sess-1')).resolves.toBe('idling');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it('T-WGSIDLE2: 事件收敛（DB 二次核读为 idling 才返回）', async () => {
+    let status: string | null = 'running';
+    mockStatus(() => status);
+    setTimeout(() => {
+      status = 'idling';
+      void sessionService.notifySessionStatus({ sessionId: 'sess-1', status: 'idling' });
+    }, 10);
+
+    await expect(sessionService.awaitSessionIdle('sess-1', 2_000)).resolves.toBe('idling');
+  });
+
+  it('T-WGSIDLE3: 无事件时 500ms 轮询兜底收敛', async () => {
+    let reads = 0;
+    vi.mocked(Session.findById).mockImplementation(
+      () =>
+        ({
+          select: vi.fn(() => ({ lean: vi.fn(async () => {
+            reads += 1;
+            return { status: reads >= 2 ? 'idling' : 'running' };
+          }) })),
+        }) as never,
+    );
+
+    await expect(sessionService.awaitSessionIdle('sess-1', 3_000)).resolves.toBe('idling');
+  });
+
+  it('T-WGSIDLE4: ended / disconnected / 会话行缺失提前返回（不空等）', async () => {
+    mockStatus(() => 'ended');
+    await expect(sessionService.awaitSessionIdle('sess-1', 5_000)).resolves.toBe('ended');
+    mockStatus(() => 'disconnected');
+    await expect(sessionService.awaitSessionIdle('sess-1', 5_000)).resolves.toBe('disconnected');
+    mockStatus(() => null);
+    await expect(sessionService.awaitSessionIdle('sess-1', 5_000)).resolves.toBe('ended');
+  });
+
+  it('T-WGSIDLE5: 超时返回 timeout（不抛错，映射交调用方）', async () => {
+    mockStatus(() => 'running');
+    const started = Date.now();
+    await expect(sessionService.awaitSessionIdle('sess-1', 40)).resolves.toBe('timeout');
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('T-WGSIDLE6: 无关会话/其他状态事件不提前结束等待；结束后无残留监听', async () => {
+    mockStatus(() => 'running');
+    const noisy = setInterval(() => {
+      void sessionService.notifySessionStatus({ sessionId: 'other', status: 'idling' });
+    }, 10);
+
+    try {
+      await expect(sessionService.awaitSessionIdle('sess-1', 60)).resolves.toBe('timeout');
+    } finally {
+      clearInterval(noisy);
+    }
+
+    // 结束后已注销：后续 idling 事件不会让已结束的等待继续（再次等待仍按 DB 超时）
+    await expect(sessionService.awaitSessionIdle('sess-1', 20)).resolves.toBe('timeout');
+  });
+});

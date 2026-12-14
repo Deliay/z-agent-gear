@@ -19,6 +19,7 @@ vi.mock('../../services/workgroup/service.js', async (importOriginal) => {
       listSummaries: vi.fn(),
       get: vi.fn(),
       nudgeMember: vi.fn(),
+      switchMemberModel: vi.fn(),
       getMessageBodyForUser: vi.fn(),
       archive: vi.fn(),
       delete: vi.fn(),
@@ -236,6 +237,7 @@ describe('workgroup resolvers（Phase 3）', () => {
     expect(fields.destroyWorkgroupWorktree.resolve).toEqual(expect.any(Function));
     expect(fields.destroyWorkgroupWorktrees.resolve).toEqual(expect.any(Function));
     expect(fields.nudgeWorkgroupMember.resolve).toEqual(expect.any(Function));
+    expect(fields.switchWorkgroupMemberModel.resolve).toEqual(expect.any(Function));
     const workgroup = schema.getType('Workgroup') as GraphQLObjectType;
     expect(workgroup.getFields().unreadForHuman).toBeDefined();
     const message = schema.getType('WorkgroupMessage') as GraphQLObjectType;
@@ -249,6 +251,10 @@ describe('workgroup resolvers（Phase 3）', () => {
       'idleActionCount',
       'idleActionAt',
       'idleStalled',
+      'effectiveModelId',
+      'effectiveModeId',
+      'availableModels',
+      'availableModes',
     ]) {
       expect(member.getFields()[field], field).toBeDefined();
     }
@@ -430,5 +436,99 @@ describe('workgroup resolvers（Phase 3）', () => {
         agentConfig: { acpServerType: 'kimi_code', modeId: '', modelId: '' },
       }),
     ).toEqual({ acpServerType: 'kimi_code', modeId: '', modelId: '' });
+  });
+});
+
+describe('workgroup resolvers 错误信封与换模型（T-WGERR1~3、#762）', () => {
+  it('T-WGERR1: WorkgroupError 透传 extensions.code / details，message 逐字不变', async () => {
+    vi.mocked(workgroupService.switchMemberModel).mockRejectedValueOnce(
+      new WorkgroupError('MODEL_NOT_AVAILABLE', '模型不可用', {
+        availableModels: [{ id: 'gpt', name: 'GPT' }],
+      }),
+    );
+    const error = await workgroupResolvers.Mutation.switchWorkgroupMemberModel(
+      {},
+      { workgroupId: 'wg-1', memberId: 'm-1', modelId: 'nope' },
+      context,
+    ).catch((err: unknown) => err as GraphQLError);
+
+    expect(error).toBeInstanceOf(GraphQLError);
+    expect((error as GraphQLError).message).toBe('模型不可用');
+    expect((error as GraphQLError).extensions).toMatchObject({
+      code: 'MODEL_NOT_AVAILABLE',
+      details: { availableModels: [{ id: 'gpt', name: 'GPT' }] },
+    });
+  });
+
+  it('T-WGERR2: 非业务错误仍收敛 internal error（不带 code）', async () => {
+    vi.mocked(workgroupService.switchMemberModel).mockRejectedValueOnce(new Error('boom'));
+    const error = await workgroupResolvers.Mutation.switchWorkgroupMemberModel(
+      {},
+      { workgroupId: 'wg-1', memberId: 'm-1', modelId: 'gpt' },
+      context,
+    ).catch((err: unknown) => err as GraphQLError);
+    expect((error as GraphQLError).message).toBe('internal error');
+    expect((error as GraphQLError).extensions).toEqual({});
+  });
+
+  it('T-WGERR3: 选择集命中 4 个模型字段即触发运行态装配', () => {
+    for (const field of [
+      'effectiveModelId',
+      'effectiveModeId',
+      'availableModels { id }',
+      'availableModes { id }',
+    ]) {
+      expect(
+        wantsMemberRuntime(
+          infoFor(`query { workgroup(id: "x") { members { ${field} } } }`),
+        ),
+        field,
+      ).toBe(true);
+    }
+    expect(
+      wantsMemberRuntime(infoFor(`query { workgroup(id: "x") { members { slug } } }`)),
+    ).toBe(false);
+  });
+
+  it('switchWorkgroupMemberModel 归一可空参数并只返回成员视图', async () => {
+    vi.mocked(workgroupService.switchMemberModel).mockResolvedValueOnce({
+      member: { id: 'm-1', slug: 'dev' },
+      previousModelId: 'mimo',
+      modelId: 'gpt',
+      modeId: null,
+    } as never);
+
+    const view = await workgroupResolvers.Mutation.switchWorkgroupMemberModel(
+      {},
+      { workgroupId: 'wg-1', memberId: 'm-1', modelId: 'gpt', modeId: '', continuePrompt: ' ' },
+      context,
+    );
+    expect(view).toEqual({ id: 'm-1', slug: 'dev' });
+    expect(workgroupService.switchMemberModel).toHaveBeenCalledWith('user-1', {
+      workgroupId: 'wg-1',
+      memberId: 'm-1',
+      modelId: 'gpt',
+      modeId: '',
+      continuePrompt: ' ',
+    });
+
+    vi.mocked(workgroupService.switchMemberModel).mockResolvedValueOnce({
+      member: { id: 'm-1', slug: 'dev' },
+      previousModelId: 'mimo',
+      modelId: 'gpt',
+      modeId: null,
+    } as never);
+    await workgroupResolvers.Mutation.switchWorkgroupMemberModel(
+      {},
+      { workgroupId: 'wg-1', memberId: 'm-1', modelId: 'gpt' },
+      context,
+    );
+    expect(workgroupService.switchMemberModel).toHaveBeenLastCalledWith('user-1', {
+      workgroupId: 'wg-1',
+      memberId: 'm-1',
+      modelId: 'gpt',
+      modeId: undefined,
+      continuePrompt: undefined,
+    });
   });
 });

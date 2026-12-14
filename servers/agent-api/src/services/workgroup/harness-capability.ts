@@ -251,6 +251,74 @@ async function loadHarnessOptionsOrThrow(
 }
 
 /**
+ * 运行期换模型的权威清单解析（Issue #762 / 提案 D4、D4a、D18）。
+ *
+ * - harness 取值顺序：会话 `acpServerType` → 成员快照 → 组默认；
+ * - **写路径**优先取会话协商快照（`availableModels` / `modes`）；
+ * - `availableModels` 为空才探测；`modes` 仅在请求了有效非空模式且为空时探测（按需触发，
+ *   不为补模式清单单独付重 IO）；
+ * - 探测失败 / 探测后仍无模型清单 → `HARNESS_OPTIONS_UNAVAILABLE`（硬失败，保留原 message/details）。
+ */
+export interface SwitchOptionSession {
+  acpServerType?: string | null;
+  availableModels?: unknown;
+  modes?: unknown;
+}
+
+export interface SwitchOptionsInput {
+  session: SwitchOptionSession | null;
+  memberSnapshot: ResolvedMemberAgentConfig | null;
+  groupDefault: ResolvedMemberAgentConfig;
+  /** 请求切换的模式（缺省 / null / '' = 保持当前模式，不触发模式探测） */
+  requestedModeId?: string | null;
+  /** 受控探测（锁定本工作组控制器；由调用方注入以便单测） */
+  probe: (harness: string) => Promise<HarnessOptions>;
+}
+
+export interface SwitchOptions {
+  acpServerType: string;
+  models: Array<{ id: string; name: string; provider?: string }>;
+  modes: Array<{ id: string; name: string; description?: string }>;
+}
+
+export async function resolveSwitchOptions(input: SwitchOptionsInput): Promise<SwitchOptions> {
+  const harness =
+    input.session?.acpServerType ??
+    input.memberSnapshot?.acpServerType ??
+    input.groupDefault.acpServerType;
+
+  let models = toModelList(input.session?.availableModels);
+  let modes = toModeList(input.session?.modes);
+  const requestedModeId =
+    typeof input.requestedModeId === 'string' && input.requestedModeId !== ''
+      ? input.requestedModeId
+      : null;
+  const needsProbe = models.length === 0 || (requestedModeId !== null && modes.length === 0);
+
+  if (needsProbe) {
+    let probed: HarnessOptions;
+    try {
+      probed = await input.probe(harness);
+    } catch (err) {
+      if (err instanceof WorkgroupError) {
+        throw new WorkgroupError('HARNESS_OPTIONS_UNAVAILABLE', err.message, err.details);
+      }
+      throw harnessUnavailable(
+        `harness「${harness}」选项探测失败（${err instanceof Error ? err.message : String(err)}）`,
+      );
+    }
+    if (models.length === 0) models = probed.models;
+    if (requestedModeId !== null && modes.length === 0) modes = probed.modes;
+  }
+
+  if (models.length === 0) {
+    throw harnessUnavailable(`harness「${harness}」未能提供可选模型清单`);
+  }
+
+  return { acpServerType: harness, models, modes };
+}
+
+/**
  * `role_create` 快照校验（落库前，D-B7）：不产生半成品成员。
  *
  * - 三项全不传 → `null`（完整继承组默认，不触发任何探测）；
