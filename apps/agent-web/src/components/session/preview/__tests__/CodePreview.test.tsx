@@ -1354,3 +1354,42 @@ describe('CodePreview · Gutter 选择 / 行内面板 / 草稿（T-MIA-WEB2~8,13
     expect(screen.getByTestId('code-truncated')).toBeTruthy();
   });
 });
+
+describe('CodePreview · #767 合并后的批注列表能力', () => {
+  beforeEach(resetMocks);
+
+  it('预览模式底部批注列表就地编辑写回 AnnotationBatch', async () => {
+    const onConfirm = vi.fn();
+    render(<CodePreview filePath="src/a.ts" content={'1\n2\n3'} onConfirm={onConfirm} />);
+    const editor = await waitForEditor();
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await openGutter(editor, 2);
+    fireEvent.change(screen.getByTestId('inline-annotation-input'), { target: { value: 'original' } });
+    fireEvent.click(screen.getByTestId('inline-annotation-submit'));
+
+    fireEvent.click(screen.getByTestId('annotation-edit'));
+    fireEvent.change(screen.getByTestId('annotation-edit-input'), { target: { value: 'edited' } });
+    fireEvent.click(screen.getByTestId('annotation-save'));
+    expect(screen.getByTestId('annotation-item').textContent).toContain('edited');
+
+    fireEvent.click(screen.getByTestId('code-confirm'));
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({
+      comments: [expect.objectContaining({ body: 'edited' })],
+    }));
+  });
+
+  it('预览模式底部批注列表点击越界批注显示位置已变化', async () => {
+    const { rerender } = render(<CodePreview filePath="src/a.ts" content={'1\n2\n3\n4\n5'} onConfirm={vi.fn()} />);
+    const editor = await waitForEditor();
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await openGutter(editor, 5);
+    fireEvent.change(screen.getByTestId('inline-annotation-input'), { target: { value: 'out of range' } });
+    fireEvent.click(screen.getByTestId('inline-annotation-submit'));
+    fireEvent.click(screen.getByTestId('inline-annotation-close'));
+
+    rerender(<CodePreview filePath="src/a.ts" content={'1\n2'} onConfirm={vi.fn()} />);
+    await waitFor(() => expect(state.createdModels[0]?.value).toBe('1\n2'));
+    fireEvent.click(screen.getByTestId('annotation-activate'));
+    await waitFor(() => expect(screen.getByTestId('annotation-locate-failed').textContent).toContain('位置已变化'));
+  });
+});

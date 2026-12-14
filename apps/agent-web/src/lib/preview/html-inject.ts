@@ -1,51 +1,124 @@
-/**
- * HtmlPreview srcDoc 注入模板（提案 §5.2 实现点 2；#757 D5 只读定位协议）。
- *
- * 在原始 HTML 的 `</body>` 前（不存在则尾部追加）注入选择脚本；
- * 脚本携带每次挂载的随机令牌，postMessage 回传时父级校验令牌与来源。
- *
- * - `annotate=true`：注入选择能力（hover 高亮 + 点击选择回传 `select`）；
- * - `locate=true`：注入定位能力（`zag:locate` 命令 → 滚动 + 高亮 + `locate-result` 回执），
- *   终态只读回看时 `annotate=false && locate=true`，不绑定选择事件。
- */
+import { SELECTOR_RUNTIME_SOURCE } from './html-selector';
+import { SELECTOR_MAX_LENGTH, ZAG_PREVIEW_VERSION } from './html-protocol';
 
+/**
+ * HtmlPreview srcDoc 注入模板（协议 v1，提案 §3.2 / 实现计划 FE-6）。
+ *
+ * 始终注入样式与空闲运行时（不重建文档），批注/定位交互经 zag:setMode 运行时切换；
+ * 子级 click 仅上报意图，父级 syncHighlights 收敛权威状态。
+ */
 export interface HtmlInjectOptions {
-  /** 批注模式：注入选择脚本 */
-  annotate: boolean;
-  /** 定位模式：注入 zag:locate 处理（终态只读回看） */
-  locate?: boolean;
-  /** 每次挂载的随机令牌 */
+  /** 每次内容版本绑定的随机令牌 */
   token: string;
+  /** 初始交互模式（HtmlPreview 固定 { annotate: false, locate: false }，就绪后 setMode） */
+  initial?: { annotate: boolean; locate: boolean };
 }
 
-/**
- * 选择/定位高亮样式（B1 返工）：必须注入 iframe 文档内部——父文档 index.css
- * 不作用于 srcDoc 文档，脚本设置的 data-zag-* 属性需要随附 <style> 才有视觉反馈。
- */
 export const SELECTION_STYLE = `<style data-zag-preview-style="1">
 [data-zag-hover] { outline: 2px solid #3b82f6; outline-offset: -1px; }
 [data-zag-selected] { outline: 2px solid #f59e0b; outline-offset: -1px; background-color: rgba(245, 158, 11, 0.12); }
+[data-zag-annotated] { outline: 2px solid #f59e0b; outline-offset: -1px; background-color: rgba(245, 158, 11, 0.16); }
 [data-zag-highlight] { outline: 2px solid #f59e0b; outline-offset: -1px; background-color: rgba(245, 158, 11, 0.12); }
 </style>`;
 
-/** 生成注入用选择脚本（与 html-selector.ts 的 computeSelector 同源算法） */
-export function buildSelectionScript(token: string, annotate = true): string {
-  const annotationListeners = annotate
-    ? `
-  document.addEventListener('mouseover', function (e) {
+export function buildSelectionScript(
+  token: string,
+  initial: { annotate: boolean; locate: boolean } = { annotate: false, locate: false },
+): string {
+  const initialAnnotate = initial.annotate ? 'true' : 'false';
+  const initialLocate = initial.locate ? 'true' : 'false';
+  return `${SELECTION_STYLE}<script data-zag-preview="1">
+(function () {
+  var TOKEN = ${JSON.stringify(token)};
+  var VERSION = ${ZAG_PREVIEW_VERSION};
+  var MAX_SELECTOR_LENGTH = ${SELECTOR_MAX_LENGTH};
+  var MODE = { annotate: ${initialAnnotate}, locate: ${initialLocate} };
+  var SELECTOR = (function () {
+${SELECTOR_RUNTIME_SOURCE}
+  })();
+  var selected = {};
+  var locateTimer = null;
+
+  function post(type, payload, requestId) {
+    var message = { zagPreview: true, v: VERSION, token: TOKEN, type: type, payload: payload };
+    if (requestId !== undefined) message.requestId = requestId;
+    window.parent.postMessage(message, '*');
+  }
+
+  function postReady() {
+    var highlightSupported = typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight !== 'undefined';
+    post('zag:ready', {
+      capabilities: { annotate: true, locate: true, highlight: highlightSupported }
+    });
+  }
+
+  function clearAttr(attr) {
+    var nodes = document.querySelectorAll('[' + attr + ']');
+    for (var i = 0; i < nodes.length; i++) nodes[i].removeAttribute(attr);
+  }
+
+  function applySet(attr, selectors) {
+    clearAttr(attr);
+    for (var i = 0; i < selectors.length; i++) {
+      var sel = selectors[i];
+      if (typeof sel !== 'string' || !sel) continue;
+      try {
+        var matches = document.querySelectorAll(sel);
+        for (var j = 0; j < matches.length; j++) matches[j].setAttribute(attr, '1');
+      } catch (err) { /* ignore invalid selector */ }
+    }
+  }
+
+  function clearSelectionState() {
+    selected = {};
+    clearAttr('data-zag-selected');
+  }
+
+  function clearLocateHighlight() {
+    if (locateTimer !== null) {
+      clearTimeout(locateTimer);
+      locateTimer = null;
+    }
+    clearAttr('data-zag-highlight');
+  }
+
+  function onMouseOver(e) {
+    if (!MODE.annotate) return;
     var el = e.target;
-    if (!el || el === document.body || !el.tagName) return;
+    if (!el || el === document.body || el === document.documentElement || !el.tagName) return;
     el.setAttribute('data-zag-hover', '1');
-  }, true);
-  document.addEventListener('mouseout', function (e) {
+  }
+  function onMouseOut(e) {
     if (e.target && e.target.removeAttribute) e.target.removeAttribute('data-zag-hover');
-  }, true);
-  document.addEventListener('click', function (e) {
+  }
+  function clearHover() {
+    clearAttr('data-zag-hover');
+  }
+  function onClick(e) {
+    if (!MODE.annotate) return;
     var el = e.target;
-    if (!el || el === document.body || !el.tagName) return;
+    if (!el || el === document.body || el === document.documentElement || !el.tagName) return;
     e.preventDefault();
     e.stopPropagation();
-    var selector = selectorOf(el);
+    var selector = '';
+    try {
+      selector = SELECTOR.computeSelector(el, document.body);
+    } catch (err) {
+      post('zag:selector-invalid', { reason: 'syntax-error' });
+      return;
+    }
+    if (!selector) {
+      post('zag:selector-invalid', { reason: 'round-trip-mismatch' });
+      return;
+    }
+    if (Array.from(selector).length > MAX_SELECTOR_LENGTH) {
+      post('zag:selector-invalid', { reason: 'too-long' });
+      return;
+    }
+    if (!SELECTOR.isSelectorRoundTripUnique(document, selector, el)) {
+      post('zag:selector-invalid', { reason: 'round-trip-mismatch' });
+      return;
+    }
     if (selected[selector]) {
       delete selected[selector];
       el.removeAttribute('data-zag-selected');
@@ -53,79 +126,127 @@ export function buildSelectionScript(token: string, annotate = true): string {
       selected[selector] = true;
       el.setAttribute('data-zag-selected', '1');
     }
-    var innerHtml = el.innerHTML || '';
-    var truncated = false;
-    if (innerHtml.length > 4000) { innerHtml = innerHtml.slice(0, 4000); truncated = true; }
-    window.parent.postMessage({
-      zagPreview: true,
-      token: TOKEN,
-      type: 'select',
-      payload: { selector: selector, innerHtml: innerHtml, truncated: truncated, selected: !!selected[selector] }
-    }, '*');
-  }, true);`
-    : '';
-
-  return `${SELECTION_STYLE}<script data-zag-preview="1">
-(function () {
-  var TOKEN = ${JSON.stringify(token)};
-  function esc(v) { return String(v).replace(/([ !"#$%&'()*+,./:;<=>?@[\\\\^\`{|}~])/g, '\\\\$1'); }
-  function selectorOf(el) {
-    var parts = [];
-    var current = el;
-    while (current && current.tagName !== 'BODY' && current.parentElement) {
-      if (current.id) { parts.unshift('#' + esc(current.id)); break; }
-      var testId = current.getAttribute('data-testid');
-      if (testId) { parts.unshift('[data-testid="' + testId.replace(/"/g, '\\\\"') + '"]'); break; }
-      var parent = current.parentElement;
-      var siblings = Array.prototype.filter.call(parent.children, function (c) { return c.tagName === current.tagName; });
-      if (siblings.length === 1) {
-        parts.unshift(current.tagName.toLowerCase());
-      } else {
-        parts.unshift(current.tagName.toLowerCase() + ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')');
-      }
-      current = parent;
-    }
-    return parts.join(' > ');
+    var clean = SELECTOR.sanitizeInnerHtml(el, 4000);
+    var rect = el.getBoundingClientRect();
+    post('zag:select', {
+      selector: selector,
+      innerHtml: clean.innerHtml,
+      truncated: clean.truncated,
+      selected: !!selected[selector],
+      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    });
   }
-  var selected = {};
-${annotationListeners}
+
+  function bind(type, fn) { document.addEventListener(type, fn, true); }
+  function unbind(type, fn) { document.removeEventListener(type, fn, true); }
+  function syncAnnotateListeners() {
+    if (MODE.annotate) {
+      bind('mouseover', onMouseOver);
+      bind('mouseout', onMouseOut);
+      bind('click', onClick);
+    } else {
+      unbind('mouseover', onMouseOver);
+      unbind('mouseout', onMouseOut);
+      unbind('click', onClick);
+      clearHover();
+    }
+  }
+  syncAnnotateListeners();
+
   window.addEventListener('message', function (e) {
     var data = e.data;
-    if (!data || !data.zagPreview || data.token !== TOKEN || data.type !== 'zag:locate') return;
-    var selector = data.payload && data.payload.selector;
-    var target = null;
-    try { target = selector ? document.querySelector(selector) : null; } catch (err) { target = null; }
-    var highlighted = document.querySelectorAll('[data-zag-highlight]');
-    for (var i = 0; i < highlighted.length; i++) highlighted[i].removeAttribute('data-zag-highlight');
-    if (!target) {
-      window.parent.postMessage({ zagPreview: true, token: TOKEN, type: 'locate-result', payload: { status: 'not-found' } }, '*');
+    if (!data || data.zagPreview !== true || data.v !== VERSION || data.token !== TOKEN) return;
+    if (data.type === 'zag:setMode') {
+      var payload = data.payload || {};
+      MODE.annotate = !!payload.annotate;
+      MODE.locate = !!payload.locate;
+      if (!MODE.locate) clearLocateHighlight();
+      syncAnnotateListeners();
       return;
     }
-    target.setAttribute('data-zag-highlight', '1');
-    if (target.scrollIntoView) target.scrollIntoView({ block: 'center' });
-    window.parent.postMessage({ zagPreview: true, token: TOKEN, type: 'locate-result', payload: { status: 'located' } }, '*');
+    if (data.type === 'zag:clearSelection') {
+      clearSelectionState();
+      return;
+    }
+    if (data.type === 'zag:clearLocate') {
+      clearLocateHighlight();
+      return;
+    }
+    if (data.type === 'zag:syncHighlights') {
+      var p = data.payload || {};
+      var selectedList = Array.isArray(p.selected) ? p.selected : [];
+      var annotatedList = Array.isArray(p.annotated) ? p.annotated : [];
+      selected = {};
+      for (var si = 0; si < selectedList.length; si++) {
+        if (typeof selectedList[si] === 'string') selected[selectedList[si]] = true;
+      }
+      applySet('data-zag-selected', selectedList);
+      applySet('data-zag-annotated', annotatedList);
+      return;
+    }
+    if (data.type === 'zag:ping') {
+      postReady();
+      return;
+    }
+    if (data.type === 'zag:locate') {
+      var lp = data.payload || {};
+      var requestId = lp.requestId || data.requestId || '';
+      var selector = lp.selector;
+      var target = null;
+      try { target = selector ? document.querySelector(selector) : null; } catch (err) { target = null; }
+      clearLocateHighlight();
+      if (!target) {
+        post('zag:locate-result', { requestId: requestId, status: 'not-found' }, requestId);
+        return;
+      }
+      target.setAttribute('data-zag-highlight', '1');
+      locateTimer = setTimeout(function () {
+        locateTimer = null;
+        clearAttr('data-zag-highlight');
+      }, 2000);
+      if (target.scrollIntoView) {
+        try { target.scrollIntoView({ block: 'center' }); } catch (err) { target.scrollIntoView(); }
+      }
+      post('zag:locate-result', { requestId: requestId, status: 'located' }, requestId);
+    }
   });
+
+  window.addEventListener('scroll', function () {
+    if (Object.keys(selected).length > 0 || document.querySelector('[data-zag-highlight]')) {
+      post('zag:scroll', {});
+    }
+  }, true);
+
+  postReady();
 })();
 </script>`;
 }
 
+function findLastBodyClose(html: string): { index: number; length: number } {
+  const regex = /<\/body\s*>/gi;
+  let match: RegExpExecArray | null;
+  let last: { index: number; length: number } | null = null;
+  while ((match = regex.exec(html)) !== null) {
+    last = { index: match.index, length: match[0].length };
+  }
+  return last ?? { index: -1, length: 0 };
+}
+
 /**
- * 构造 srcDoc：存在 `</body>`（不区分大小写）时前置插入脚本，否则尾部追加。
- * 批注与定位均关闭时原样返回（预览零开销）。
+ * 构造 srcDoc：始终注入空闲运行时与样式；
+ * 存在 `</body>` 时在最后一个 `</body>` 前插入（大小写不敏感），否则尾部追加。
  */
 export function injectSelectionScript(html: string, options: HtmlInjectOptions): string {
-  const annotate = options.annotate;
-  const locate = options.locate === true;
-  if (!annotate && !locate) return html;
-  const script = buildSelectionScript(options.token, annotate);
-  const closeIndex = html.search(/<\/body\s*>/i);
-  if (closeIndex >= 0) {
-    return html.slice(0, closeIndex) + script + html.slice(closeIndex);
+  const initial = options.initial ?? { annotate: false, locate: false };
+  const script = buildSelectionScript(options.token, initial);
+  const close = findLastBodyClose(html);
+  if (close.index >= 0) {
+    return html.slice(0, close.index) + script + html.slice(close.index);
   }
   return html + script;
 }
 
-/** 每次挂载的随机令牌 */
+/** 每次内容版本绑定的随机令牌 */
 export function generateToken(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }

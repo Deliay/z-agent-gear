@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnnotationList } from './AnnotationList';
+import { useLocateFeedback } from './useLocateFeedback';
 import { ConfirmDialog } from '../../ui/confirm-dialog';
 import { InlineAnnotationZone } from './InlineAnnotationZone';
 import { useMonacoEditor } from './useMonacoEditor';
@@ -106,6 +107,11 @@ export function CodePreview({
     [controlled, comments, localComments],
   );
   const effectiveCommentsRef = useRef(effectiveComments);
+  const { locateFailedIds, markLocated, markFailed, reset: resetLocateFeedback } = useLocateFeedback(
+    effectiveComments.map((comment) => comment.id),
+    `${filePath}:${content}`,
+  );
+  const locatePreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const annotateEnabled = controlled ? true : annotate;
   const panelEditable = controlled ? editableProp : annotateEnabled;
   const canAddAnnotation = panelEditable;
@@ -320,12 +326,12 @@ export function CodePreview({
     return true;
   };
 
-  const locateComment = (commentId: string): void => {
+  const locateComment = (commentId: string): 'located' | 'not-found' => {
     const comment = effectiveCommentsRef.current.find((item) => item.id === commentId);
     if (!comment || comment.anchor.kind !== 'code') {
       onLocateResultRef.current?.(commentId, 'not-found');
       setLocateNotice('位置已变化，批注仍保留');
-      return;
+      return 'not-found';
     }
     const currentLineCount = Math.max(1, handle?.getLineCount() ?? effectiveLineCount);
     const { startLine, endLine } = comment.anchor;
@@ -337,7 +343,7 @@ export function CodePreview({
     ) {
       onLocateResultRef.current?.(commentId, 'not-found');
       setLocateNotice('位置已变化，批注仍保留');
-      return;
+      return 'not-found';
     }
     handle?.revealLineInCenter(startLine);
     const range = { startLine, endLine };
@@ -348,8 +354,9 @@ export function CodePreview({
     });
     if (!opened) {
       // 等待确认弹窗确认后执行定位
-      return;
+      return 'located';
     }
+    return 'located';
   };
   const locateCommentRef = useRef(locateComment);
 
@@ -538,6 +545,34 @@ export function CodePreview({
     discardDraft();
     selection.close();
     setPreviewActiveId(null);
+    resetLocateFeedback();
+    if (locatePreviewTimerRef.current !== null) {
+      clearTimeout(locatePreviewTimerRef.current);
+      locatePreviewTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => {
+    if (locatePreviewTimerRef.current !== null) {
+      clearTimeout(locatePreviewTimerRef.current);
+      locatePreviewTimerRef.current = null;
+    }
+  }, []);
+
+  const handleListActivate = (comment: ReviewComment): void => {
+    const outcome = locateComment(comment.id);
+    if (outcome === 'located') {
+      markLocated(comment.id);
+      if (!controlled) {
+        if (locatePreviewTimerRef.current !== null) clearTimeout(locatePreviewTimerRef.current);
+        locatePreviewTimerRef.current = setTimeout(() => {
+          locatePreviewTimerRef.current = null;
+          setPreviewActiveId(null);
+        }, 2000);
+      }
+    } else {
+      markFailed(comment.id);
+    }
   };
 
   const handleZoneActivateComment = useCallback((commentId: string) => {
@@ -642,9 +677,9 @@ export function CodePreview({
           <AnnotationList
             comments={localComments}
             onRemove={handleRemoveComment}
-            onActivate={(comment) => {
-              locateComment(comment.id);
-            }}
+            onUpdate={(commentId, body) => handleSaveEdit(commentId, body)}
+            onActivate={handleListActivate}
+            locateFailedIds={locateFailedIds}
           />
           <div className="mt-2">
             <input

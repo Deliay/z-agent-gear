@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronRight, Pencil, Trash2 } from 'lucide-react';
 import type { ReviewComment } from '../../../lib/preview/types';
 import { annotationAnchorLabel, annotationAnchorTitle } from '../../../lib/preview/annotation-label';
@@ -53,6 +53,11 @@ export function ReviewCommentList({
     setDraft(comment.body);
   };
 
+  const cancelEditing = (): void => {
+    setEditingId(null);
+    setDraft('');
+  };
+
   const save = (): void => {
     if (!editingId) return;
     const body = draft.trim();
@@ -60,6 +65,20 @@ export function ReviewCommentList({
     onUpdate?.(editingId, body);
     setEditingId(null);
     setDraft('');
+  };
+
+  const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    const native = event.nativeEvent;
+    if (native.isComposing || native.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEditing();
+      return;
+    }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      save();
+    }
   };
 
   return (
@@ -115,16 +134,14 @@ export function ReviewCommentList({
                           aria-label="编辑批注正文"
                           value={draft}
                           onChange={(event) => setDraft(event.target.value)}
+                          onKeyDown={handleEditKeyDown}
                           data-testid="review-comment-input"
                         />
                         <div className="flex justify-end gap-1">
                           <button
                             type="button"
                             className="rounded-sm border border-input px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted"
-                            onClick={() => {
-                              setEditingId(null);
-                              setDraft('');
-                            }}
+                            onClick={cancelEditing}
                             data-testid="review-comment-cancel"
                           >
                             取消

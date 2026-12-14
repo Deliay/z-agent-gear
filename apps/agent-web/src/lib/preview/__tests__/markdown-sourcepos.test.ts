@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import {
+  blockRangeAtOffset,
   buildLineOffsets,
   parseSourcePos,
   sourcePosToOffsets,
@@ -47,6 +48,15 @@ describe('markdown-sourcepos（T-SPOS1~6）', () => {
     const range = mapSelectionToSource('2:1-2:1', '5:1-5:7', SOURCE);
     expect(range).toEqual({ startOffset: 8, endOffset: 32 });
     expect(SOURCE.slice(range!.startOffset, range!.endOffset)).toBe('\nHello **world**\n\n- item');
+  });
+
+  it('blockRangeAtOffset 返回包含目标 offset 的最小段落块区间', () => {
+    const source = '# Title\n\nHello world\n\n- item\n';
+    const lineOffsets = buildLineOffsets(source);
+    const range = blockRangeAtOffset(source, lineOffsets, 11);
+    expect(range).toEqual({ startOffset: 9, endOffset: 20 });
+    expect(source.slice(range!.startOffset, range!.endOffset)).toBe('Hello world');
+    expect(blockRangeAtOffset(source, lineOffsets, 999)).toBeNull();
   });
 
   it('T-SPOS6 offset 换算精确（含空行与行尾）', () => {
