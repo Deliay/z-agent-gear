@@ -101,7 +101,7 @@ pnpm --dir tests/api test -- run src/agent-api/session-review-lifecycle-hardenin
 | `waitPendingReview(token, sessionId, marker)` | 轮询 `sessionReviews(status:PENDING,sessionId)` 直到 `files` 含 marker（summary 作为唯一标记） | 全部创建类用例 |
 | `submitReview(token, id, input)` / `closeSession(token, id)` / `cancelGeneration(token, id)` | 对应 GraphQL Mutation | 提交/关闭/停止 |
 | `openUserStream(agentApiBase, token)` | 复用 `tests/api/src/support/user-stream.ts`，按谓词取 `session_review_requested/updated` | SSE 断言 |
-| `readReviewDoc(id)` / `countReviews(filter)` / `seedPendingReview(overrides)` | `mongoose.connection.db.collection('sessionreviews')` 直读/直写（直写仅用于扫描与历史原因） | API-RLH32~38 |
+| `readReviewDoc(id)` / `countReviews(filter)` / `seedPendingReview(overrides)` / `readSessionDoc(id)` / `deleteControllerWorkspaceDoc(sessionId)` | `mongoose.connection.db.collection(...)` 直读/直写（直写仅用于扫描、历史原因与只读工作区模拟） | API-RLH32~38 / API-RLH42 |
 | `waitFor(fn, timeoutMs, label)` | 轮询收敛；**超时即失败**，不用固定 `sleep` 替代 | 全部 |
 
 > 通用约定：GraphQL 先断言 `errors` 为空再取 `data`；错误用例断言 `errors[0].extensions.code` 与 `errors[0].message`；DB 为事实源，GraphQL 为被测输出；MCP 回执从 `body.result.content[0].text` 解析 JSON，错误从 `body.error.code/message` 读取。
@@ -145,7 +145,7 @@ pnpm --dir tests/api test -- run src/agent-api/session-review-lifecycle-hardenin
 | API-RLH6 | 顶层为数组 | `fileReviews: []` | `errors[0].extensions.code='BAD_USER_INPUT'`；message=`fileReviews must be a plain object`；DB 仍 `PENDING`、`fileReviews` 为空 |
 | API-RLH7 | 顶层为字符串 | `fileReviews: 'x'` | 同 RLH6 文案与状态 |
 | API-RLH8 | 未知文件键 | `fileReviews:{'src/unknown.ts':[]}` | code `BAD_USER_INPUT`；message=`fileReviews contains unknown file path: src/unknown.ts`；状态不变 |
-| API-RLH9 | 键归一可接受 | 提交 `fileReviews:{'./src/a.ts':[]}`（另用 `{'src\\\\a.ts':[]}` 覆盖反斜杠归一）并 `status:'comment'` | 提交成功（不被误判未知键）；落库键归一为 `src/a.ts`；`status='COMMENTED'` |
+| API-RLH9 | 键归一与冲突 | ① 提交 `fileReviews:{'./src/a.ts':[]}` 并 `status:'comment'`；② 另建评审提交 `{'./src/a.ts':[],'src/a.ts':[]}` | ① 提交成功（不被误判未知键），落库键归一为 `src/a.ts`，`status='COMMENTED'`；② 拒绝且 `extensions.code='BAD_USER_INPUT'`、message=`duplicate file path after normalization: src/a.ts`，状态仍 `PENDING` |
 | API-RLH10 | 值非数组 | `fileReviews:{'src/a.ts':'x'}` | code `BAD_USER_INPUT`；message=`fileReviews value must be an array: src/a.ts` |
 | API-RLH11 | 元素非 plain object | `fileReviews:{'src/a.ts':['x']}` | message=`comment must be a plain object: src/a.ts` |
 | API-RLH12 | `body` 非字符串 | `fileReviews:{'src/a.ts':[{id:'c1',body:1}]}` | message=`comment body must be a string: src/a.ts` |
@@ -184,7 +184,7 @@ pnpm --dir tests/api test -- run src/agent-api/session-review-lifecycle-hardenin
 
 | ID | 场景 | 步骤 | 断言 |
 |---|---|---|---|
-| API-RLH29 | 并发提交 + 关闭 | 同一评审上并行 `submitReview(approve)` 与 `closeSession`；`Promise.allSettled` | 不变量：若提交成功 → 最终 `APPROVED`、`cancelReason=null`、`resolvedAt` 非空，且**无**该评审的 CANCELLED SSE；若提交失败（`Review not found or already resolved`）→ 最终 `CANCELLED(session_closed)`。任一分支均不得出现「提交返回成功但最终 CANCELLED」 |
+| API-RLH29 | 并发提交 + 关闭（多轮） | ① 同一评审上并行 `submitReview(approve)` 与 `closeSession`，重复 3 轮（每轮新评审）；② 另建评审先 `closeSession`、再 `submitReview`，确定性命中取消侧先赢 | ① 每轮不变量：若提交成功 → 最终 `APPROVED`、`cancelReason=null`、`resolvedAt` 非空，且**无**该评审的 CANCELLED SSE；若提交失败（`Review not found or already resolved`）→ 最终 `CANCELLED(session_closed)`；任一分支均不得出现「提交返回成功但最终 CANCELLED」；② 先关闭场景：提交返回 `Review not found or already resolved`，最终 `CANCELLED(session_closed)` |
 | API-RLH30 | 关闭只取消未提交 | 3 个评审：1 个先提交为 `APPROVED`、2 个保持 PENDING → `closeSession` | 已提交仍 `APPROVED` 且无 CANCELLED SSE；2 个 PENDING 变 `CANCELLED(session_closed)`；SSE 仅这 2 条 CANCELLED；`sessionReviews` 终态可读 |
 | API-RLH31 | 关闭幂等 | 重复 `closeSession`（或 publish 两次 `ended`） | 评审状态不二次变化；CANCELLED SSE 不重复；`cancelReason`/`resolvedAt` 保持首次值 |
 
@@ -214,7 +214,7 @@ pnpm --dir tests/api test -- run src/agent-api/session-review-lifecycle-hardenin
 | API-RLH39 | 越权 + 畸形载荷不泄露存在性 | 用户 B 对 A 的评审提交 `fileReviews:[]` | `errors[0].message='Review not found or already resolved'`，**无** `BAD_USER_INPUT` 扩展码；A 的评审状态不变 |
 | API-RLH40 | 越权停止生成 | 用户 B `cancelGeneration(sessionId=A)` | 返回 `false`；A 的 PENDING 评审不变；无 `acp:cancel` |
 | API-RLH41 | 未登录 | 无 token 调 `submitSessionReview` / `cancelGeneration` | `errors[0].message='Not authenticated'`；零副作用 |
-| API-RLH42 | 只读/已结束会话守卫 | 新建会话并 `closeSession` 后再调 `cancelGeneration` | `errors[0].message='session is ended'`（逐字）；零评审写、无 `acp:cancel` |
+| API-RLH42 | 只读会话守卫 | 用例内新建专用工作区 + 会话（并创建一个 PENDING 评审）→ 直写删除该会话 `controllerWorkspaceId` 对应的 `controllerworkspaces` 文档（模拟工作区缺失）→ `cancelGeneration(sessionId)` | `errors[0].message='session is ended'`（逐字）；评审仍 `PENDING`、无 `acp:cancel`；用 `session.readOnlyReason` 复核为 `WORKSPACE_MISSING` |
 
 ## 5. 失败判定与执行纪律
 
@@ -238,7 +238,7 @@ pnpm --dir tests/api test -- run src/agent-api/session-review-lifecycle-hardenin
 
 - **用例顺序依赖**：任一用例单独运行必须通过（共享会话时每用例自建 Review；扫描用例自建 seed）。
 - **共享状态污染**：用户/控制器/会话未按用例隔离，或 SSE 流未在用例结束关闭导致串事件。
-- **直写越界**：除「过期 `createdAt`、历史 `cancelReason`、会话终态」外，直写业务字段（文件、批注、归属、状态机中间态）视为越界。
+- **直写越界**：除「过期 `createdAt`、历史 `cancelReason`、会话终态、`controllerworkspaces` 文档删除（模拟工作区缺失）」外，直写业务字段（文件、批注、归属、状态机中间态）视为越界。
 - **事件观测缺失**：未订阅用户 SSE 或未记录 fake controller `acp:cancel`，导致「只对迁移推送」「命令先发」不可判定。
 - **前置缺失**：`MONGODB_URI` 缺失时依赖 DB 的用例必须显式 skip 并标注；`SESSION_REVIEW_SWEEP_INTERVAL_MS` 缺失时扫描用例必须显式 skip。
 - **时间阈值滥用**：用固定 `sleep` 替代 `waitFor`；或把扫描等待阈值设为恰好一个周期（应留 ≥2 个周期余量）。
