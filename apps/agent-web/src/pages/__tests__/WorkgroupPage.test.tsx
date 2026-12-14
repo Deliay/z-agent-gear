@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type {
   WorkgroupData,
+  WorkgroupMemberData,
   WorkgroupSharedWorktreeData,
   WorkgroupWorktreeData,
 } from '@/graphql/workgroup';
@@ -174,6 +175,44 @@ function makeSharedWorktree(
     cleanupError: null,
     cleanupAttemptedAt: null,
     removedAt: null,
+    ...overrides,
+  };
+}
+
+function makeSwitchableMember(
+  overrides: Partial<WorkgroupMemberData> = {},
+): WorkgroupMemberData {
+  return {
+    id: 'm-2',
+    slug: 'backend',
+    kind: 'MEMBER',
+    subject: '后端开发',
+    statusSubject: null,
+    statusDescription: null,
+    state: 'ACTIVE',
+    sessionId: 'sess-2',
+    sessionStatus: 'idling',
+    idleActionCount: 0,
+    idleActionAt: null,
+    idleStalled: false,
+    agentConfig: {
+      acpServerType: 'opencode',
+      modeId: 'build',
+      modelId: 'claude-sonnet-4',
+    },
+    effectiveModelId: 'claude-sonnet-4',
+    effectiveModeId: 'build',
+    availableModels: [
+      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+      { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
+    ],
+    availableModes: [{ id: 'build', name: 'Build', description: '实现模式' }],
+    worktreeMode: 'INHERIT',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    destroyedAt: null,
     ...overrides,
   };
 }
@@ -496,31 +535,19 @@ describe('WorkgroupPage', () => {
   });
 
   it('T-WGWEB16: 更换模型提交 mutation 入参、成功后 toast 与 refetch 刷新成员行', async () => {
-    const switchable = {
-      ...makeWorkgroup().members[0],
-      id: 'm-2',
-      slug: 'backend',
-      kind: 'MEMBER' as const,
-      subject: '后端开发',
-      state: 'ACTIVE' as const,
-      sessionId: 'sess-2',
-      sessionStatus: 'idling',
-      idleActionCount: 0,
-      idleActionAt: null,
-      idleStalled: false,
-      agentConfig: {
-        acpServerType: 'opencode',
-        modeId: 'build',
-        modelId: 'claude-sonnet-4',
+    const switchable = makeSwitchableMember();
+    // mutation 返回成员视图：toast 模型名优先取服务端返回清单
+    switchMock.mockResolvedValueOnce({
+      data: {
+        switchWorkgroupMemberModel: {
+          ...switchable,
+          effectiveModelId: 'claude-opus-4',
+          availableModels: [
+            { id: 'claude-opus-4', name: 'Claude Opus 4（服务端清单）', provider: 'anthropic' },
+          ],
+        },
       },
-      effectiveModelId: 'claude-sonnet-4',
-      effectiveModeId: 'build',
-      availableModels: [
-        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
-        { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
-      ],
-      availableModes: [{ id: 'build', name: 'Build', description: '实现模式' }],
-    };
+    });
     installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
 
     renderPage();
@@ -544,10 +571,28 @@ describe('WorkgroupPage', () => {
       }),
     );
     await waitFor(() =>
-      expect(toastSuccess).toHaveBeenCalledWith('已更换为 Claude Opus 4，成员将继续当前任务'),
+      expect(toastSuccess).toHaveBeenCalledWith(
+        '已更换为 Claude Opus 4（服务端清单），成员将继续当前任务',
+      ),
     );
     expect(refetchMock).toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('T-WGWEB16b: mutation 未返回清单时 toast 回退成员快照模型名', async () => {
+    const switchable = makeSwitchableMember();
+    switchMock.mockResolvedValueOnce({ data: {} });
+    installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
+
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('workgroup-member-switch-model-backend'));
+    fireEvent.click(await screen.findByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await waitFor(() =>
+      expect(toastSuccess).toHaveBeenCalledWith('已更换为 Claude Opus 4，成员将继续当前任务'),
+    );
   });
 
   it('T-WGWEB17: 更换失败逐字透传原因给弹窗，不重复 toast 且弹窗保持打开', async () => {
@@ -561,24 +606,11 @@ describe('WorkgroupPage', () => {
         ],
       }),
     );
-    const switchable = {
-      ...makeWorkgroup().members[0],
-      id: 'm-2',
-      slug: 'backend',
-      kind: 'MEMBER' as const,
-      subject: '后端开发',
-      state: 'ACTIVE' as const,
-      sessionId: 'sess-2',
+    const switchable = makeSwitchableMember({
       sessionStatus: 'running',
       agentConfig: null,
-      effectiveModelId: 'claude-sonnet-4',
-      effectiveModeId: null,
-      availableModels: [
-        { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
-        { id: 'claude-opus-4', name: 'Claude Opus 4', provider: 'anthropic' },
-      ],
       availableModes: [],
-    };
+    });
     installQueries({ pageData: makeWorkgroup({ members: [switchable] }) });
 
     renderPage();

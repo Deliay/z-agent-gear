@@ -77,13 +77,12 @@ describe('WorkgroupSwitchModelDialog（#762 / T-WGWEB14）', () => {
     expect(current).toHaveTextContent('Claude Sonnet 4');
     expect(current).toHaveTextContent('Build');
 
-    expect(screen.getByTestId('workgroup-switch-model-option-claude-sonnet-4')).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    expect(screen.getByTestId('workgroup-switch-model-option-claude-opus-4')).toHaveTextContent(
-      'anthropic',
-    );
+    expect(
+      screen.getByTestId('workgroup-switch-model-option-claude-sonnet-4'),
+    ).toBeChecked();
+    expect(
+      screen.getByTestId('workgroup-switch-model-option-claude-opus-4').closest('label'),
+    ).toHaveTextContent('anthropic');
 
     expect(screen.getByTestId('workgroup-switch-model-noop')).toHaveTextContent('与当前模型相同');
     expect(screen.getByTestId('workgroup-switch-model-submit')).toBeDisabled();
@@ -186,7 +185,12 @@ describe('WorkgroupSwitchModelDialog（#762 / T-WGWEB14）', () => {
     const onConfirm = vi.fn(async () => {
       throw apolloError('目标模型不在可选清单', {
         code: 'MODEL_NOT_AVAILABLE',
-        details: { availableModels: [{ id: 'claude-sonnet-4', name: 'Claude Sonnet 4' }] },
+        details: {
+          availableModels: [
+            { id: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+            { id: 'claude-opus-4', name: 'Claude Opus 4' },
+          ],
+        },
       });
     });
     const { onOpenChange } = renderDialog({ onConfirm });
@@ -289,6 +293,136 @@ describe('WorkgroupSwitchModelDialog（#762 / T-WGWEB14）', () => {
     renderDialog();
     expect(screen.getByTestId('workgroup-switch-model-dialog')).toHaveTextContent(
       '仅支持在同一 Harness 内更换模型',
+    );
+  });
+
+  it('T-WGWEB14d: MODEL_NOT_AVAILABLE 回带 details → 就地刷新清单并清空失效选中，可直接改选新模型提交', async () => {
+    const onConfirm = vi
+      .fn()
+      .mockRejectedValueOnce(
+        apolloError('目标模型不在可选清单', {
+          code: 'MODEL_NOT_AVAILABLE',
+          details: {
+            availableModels: [
+              { id: 'gpt-5', name: 'GPT-5', provider: 'openai' },
+              { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+    renderDialog({ onConfirm });
+
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    const error = await screen.findByTestId('workgroup-switch-model-error');
+    expect(error).toHaveTextContent('目标模型不在可选清单');
+    expect(screen.getByTestId('workgroup-switch-model-step-switch')).toHaveAttribute(
+      'data-state',
+      'failed',
+    );
+
+    // 权威清单就地替换：新模型出现、已失效的选中项消失
+    expect(screen.getByTestId('workgroup-switch-model-option-gpt-5')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('workgroup-switch-model-option-claude-opus-4'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-switch-model-refreshed')).toHaveTextContent(
+      '最新清单',
+    );
+
+    // 原选中（claude-opus-4）已不在新清单 → 清空，禁止提交，且不自动提交
+    expect(screen.getByTestId('workgroup-switch-model-submit')).toBeDisabled();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-option-gpt-5'));
+    // 改选后清空上一次失败文案与失败步骤
+    expect(screen.queryByTestId('workgroup-switch-model-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-switch-model-step-switch')).toHaveAttribute(
+      'data-state',
+      'active',
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+    await waitFor(() =>
+      expect(onConfirm).toHaveBeenLastCalledWith({
+        modelId: 'gpt-5',
+        modeId: undefined,
+        continuePrompt: undefined,
+      }),
+    );
+  });
+
+  it('T-WGWEB14e: MODE_NOT_AVAILABLE 回带 details → 刷新模式清单并清空失效模式选中', async () => {
+    const onConfirm = vi.fn(async () => {
+      throw apolloError('目标模式不在可选清单', {
+        code: 'MODE_NOT_AVAILABLE',
+        details: {
+          availableModes: [{ id: 'review', name: 'Review', description: '评审模式' }],
+        },
+      });
+    });
+    renderDialog({ onConfirm });
+
+    fireEvent.change(screen.getByTestId('workgroup-switch-model-mode'), {
+      target: { value: 'plan' },
+    });
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    await screen.findByTestId('workgroup-switch-model-error');
+    const select = screen.getByTestId('workgroup-switch-model-mode') as HTMLSelectElement;
+    expect(within(select).queryByText('Plan')).not.toBeInTheDocument();
+    expect(within(select).getByText('Review')).toBeInTheDocument();
+    expect(select.value).toBe('');
+    // 模型选中保持不变，仅模式被清空
+    expect(screen.getByTestId('workgroup-switch-model-option-claude-sonnet-4')).toBeChecked();
+    expect(screen.getByTestId('workgroup-switch-model-submit')).toBeDisabled();
+  });
+
+  it('T-WGWEB14f: 失败无 details 时保持原清单与选中（行为不变）', async () => {
+    const onConfirm = vi.fn(async () => {
+      throw apolloError('成员状态已变化，请重试', { code: 'INVALID_STATE' });
+    });
+    renderDialog({ onConfirm });
+
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-option-claude-opus-4'));
+    fireEvent.click(screen.getByTestId('workgroup-switch-model-submit'));
+
+    expect(await screen.findByTestId('workgroup-switch-model-error')).toHaveTextContent(
+      '成员状态已变化',
+    );
+    expect(screen.queryByTestId('workgroup-switch-model-refreshed')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-switch-model-option-claude-opus-4')).toBeChecked();
+    expect(screen.getByTestId('workgroup-switch-model-option-claude-sonnet-4')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-switch-model-submit')).toBeEnabled();
+  });
+
+  it('T-WGWEB14g: 当前生效模型不在清单内时不预选并提示重新选择', () => {
+    renderDialog({
+      member: member({ effectiveModelId: 'retired-model-9' }),
+    });
+
+    expect(screen.getByTestId('workgroup-switch-model-stale-selection')).toHaveTextContent(
+      '当前模型不在清单内',
+    );
+    expect(screen.getByTestId('workgroup-switch-model-option-claude-sonnet-4')).not.toBeChecked();
+    expect(screen.getByTestId('workgroup-switch-model-option-claude-opus-4')).not.toBeChecked();
+    expect(screen.getByTestId('workgroup-switch-model-submit')).toBeDisabled();
+  });
+
+  it('T-WGWEB14h: 清单为空时不展示「与当前模型相同」提示，仅展示无清单说明', () => {
+    renderDialog({ member: member({ availableModels: [], effectiveModelId: null }) });
+
+    expect(screen.getByTestId('workgroup-switch-model-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-switch-model-noop')).not.toBeInTheDocument();
+  });
+
+  it('T-WGWEB14i: 进度区声明 aria-live，阶段变化可被读屏播报', () => {
+    renderDialog();
+    expect(screen.getByTestId('workgroup-switch-model-progress')).toHaveAttribute(
+      'aria-live',
+      'polite',
     );
   });
 });

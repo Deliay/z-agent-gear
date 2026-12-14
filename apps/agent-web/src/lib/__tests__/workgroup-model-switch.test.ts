@@ -6,6 +6,8 @@ import {
   extractWorkgroupError,
   initialSwitchStep,
   modelSwitchStepStates,
+  parseAvailableModes,
+  parseAvailableModels,
   switchFailureStage,
 } from '../workgroup-model-switch';
 
@@ -109,5 +111,49 @@ describe('extractWorkgroupError（#762 / T-WGWEB13）', () => {
       code: null,
       details: null,
     });
+  });
+});
+
+describe('extensions.details 权威清单解析（#762 / T-WGWEB14d-f）', () => {
+  it('availableModels 合法条目映射为选项，非法条目忽略', () => {
+    expect(
+      parseAvailableModels({
+        availableModels: [
+          { id: 'gpt-5', name: 'GPT-5', provider: 'openai' },
+          { id: 'no-name' },
+          { name: 'no-id' },
+          'not-an-object',
+          { id: 'claude-opus-4', name: 'Claude Opus 4' },
+        ],
+      }),
+    ).toEqual([
+      { id: 'gpt-5', name: 'GPT-5', provider: 'openai' },
+      { id: 'claude-opus-4', name: 'Claude Opus 4', provider: null },
+    ]);
+  });
+
+  it('availableModes 合法条目映射为选项，description 缺省为 null', () => {
+    expect(
+      parseAvailableModes({
+        availableModes: [
+          { id: 'build', name: 'Build', description: '实现模式' },
+          { id: 'review', name: 'Review' },
+          { id: '', name: '空 id' },
+        ],
+      }),
+    ).toEqual([
+      { id: 'build', name: 'Build', description: '实现模式' },
+      { id: 'review', name: 'Review', description: null },
+    ]);
+  });
+
+  it('结构非法 / 无有效条目 / 缺字段时返回 null（调用方保持原清单）', () => {
+    expect(parseAvailableModels(null)).toBeNull();
+    expect(parseAvailableModels({})).toBeNull();
+    expect(parseAvailableModels({ availableModels: 'nope' })).toBeNull();
+    expect(parseAvailableModels({ availableModels: [{}] })).toBeNull();
+    expect(parseAvailableModes(undefined)).toBeNull();
+    expect(parseAvailableModes({ availableModes: [] })).toBeNull();
+    expect(parseAvailableModes({ availableModes: [{ id: 1, name: 2 }] })).toBeNull();
   });
 });

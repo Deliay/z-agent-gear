@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import {
   expectNoHorizontalOverflow,
   renderWithProviders,
@@ -83,6 +83,45 @@ describe('T-WGWEB-B3 更换模型弹窗窄视口布局', () => {
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(
       page.getByTestId('workgroup-switch-model-dialog').element() as HTMLElement,
+    );
+  });
+
+  it('模型单选组支持键盘方向键切换选中，Enter 提交（原生 radio 语义）', async () => {
+    await setViewport(VIEWPORTS.DESKTOP);
+    const onConfirm = vi.fn(async () => undefined);
+    await renderWithProviders(
+      <WorkgroupSwitchModelDialog
+        open
+        member={longMember}
+        onOpenChange={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const firstOption = page
+      .getByTestId(`workgroup-switch-model-option-${LONG_MODEL_ID}`)
+      .element() as HTMLInputElement;
+    expect(firstOption.checked).toBe(true);
+    firstOption.focus();
+
+    await userEvent.keyboard('{ArrowDown}');
+
+    const secondId = 'another/very-long-model-id-0123456789abcdefghijklmnopqrstuvwxyz';
+    const secondOption = page
+      .getByTestId(`workgroup-switch-model-option-${secondId}`)
+      .element() as HTMLInputElement;
+    await vi.waitFor(() => expect(secondOption.checked).toBe(true));
+
+    const submit = page
+      .getByTestId('workgroup-switch-model-submit')
+      .element() as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    submit.focus();
+    await userEvent.keyboard('{Enter}');
+
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: secondId }),
     );
   });
 });

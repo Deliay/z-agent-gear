@@ -1,3 +1,8 @@
+import type {
+  WorkgroupMemberModeOptionData,
+  WorkgroupMemberModelOptionData,
+} from '@/graphql/workgroup';
+
 /**
  * 工作组成员运行期更换模型（#762）三阶段词表与错误映射。
  *
@@ -134,4 +139,48 @@ export function extractWorkgroupError(err: unknown): WorkgroupErrorInfo {
   }
 
   return { message: SWITCH_MODEL_FALLBACK_ERROR, code: null, details: null };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * 解析服务端 `extensions.details.availableModels`（权威清单）：
+ * 非法结构 / 缺字段的条目直接忽略；无有效条目时返回 null（调用方保持原清单）。
+ */
+export function parseAvailableModels(
+  details: Record<string, unknown> | null | undefined,
+): WorkgroupMemberModelOptionData[] | null {
+  const raw = details?.availableModels;
+  if (!Array.isArray(raw)) return null;
+
+  const options = raw.flatMap<WorkgroupMemberModelOptionData>((item) => {
+    if (!isRecord(item)) return [];
+    const { id, name, provider } = item;
+    if (typeof id !== 'string' || !id || typeof name !== 'string' || !name) return [];
+    return [{ id, name, provider: typeof provider === 'string' ? provider : null }];
+  });
+
+  return options.length > 0 ? options : null;
+}
+
+/**
+ * 解析服务端 `extensions.details.availableModes`（权威清单）：
+ * 非法结构 / 缺字段的条目直接忽略；无有效条目时返回 null（调用方保持原清单）。
+ */
+export function parseAvailableModes(
+  details: Record<string, unknown> | null | undefined,
+): WorkgroupMemberModeOptionData[] | null {
+  const raw = details?.availableModes;
+  if (!Array.isArray(raw)) return null;
+
+  const options = raw.flatMap<WorkgroupMemberModeOptionData>((item) => {
+    if (!isRecord(item)) return [];
+    const { id, name, description } = item;
+    if (typeof id !== 'string' || !id || typeof name !== 'string' || !name) return [];
+    return [{ id, name, description: typeof description === 'string' ? description : null }];
+  });
+
+  return options.length > 0 ? options : null;
 }

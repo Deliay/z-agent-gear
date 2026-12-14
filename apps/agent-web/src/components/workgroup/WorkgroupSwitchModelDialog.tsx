@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
-import type { WorkgroupMemberData } from '@/graphql/workgroup';
+import type {
+  WorkgroupMemberData,
+  WorkgroupMemberModeOptionData,
+  WorkgroupMemberModelOptionData,
+} from '@/graphql/workgroup';
 import {
   Dialog,
   DialogContent,
@@ -22,6 +25,8 @@ import {
   extractWorkgroupError,
   initialSwitchStep,
   modelSwitchStepStates,
+  parseAvailableModes,
+  parseAvailableModels,
   switchFailureStage,
 } from '@/lib/workgroup-model-switch';
 
@@ -46,25 +51,32 @@ export interface WorkgroupSwitchModelDialogProps {
   onConfirm: (input: WorkgroupModelSwitchInput) => Promise<void>;
 }
 
-function modelOptionName(member: WorkgroupMemberData | null, modelId: string | null): string {
+function modelOptionName(
+  options: WorkgroupMemberModelOptionData[],
+  modelId: string | null,
+): string {
   if (!modelId) return '默认模型';
-  const option = member?.availableModels?.find((item) => item.id === modelId);
+  const option = options.find((item) => item.id === modelId);
   return option?.name ?? modelId;
 }
 
-function modeOptionName(member: WorkgroupMemberData | null, modeId: string | null): string {
+function modeOptionName(
+  options: WorkgroupMemberModeOptionData[],
+  modeId: string | null,
+): string {
   if (!modeId) return '默认模式';
-  const option = member?.availableModes?.find((item) => item.id === modeId);
+  const option = options.find((item) => item.id === modeId);
   return option?.name ?? modeId;
 }
 
 /**
  * 工作组成员运行期更换模型弹窗（#762 / PRD 功能点 1 / 2 / 4）。
  *
- * - 模型：当前 Harness 可选清单，默认选中当前生效模型；清单为空时禁用提交；
+ * - 模型：当前 Harness 可选清单，默认选中当前生效模型（不在清单内时不预选）；清单为空时禁用提交；
  * - 模式：清单为空不渲染模式区；未选择 = 保持当前模式；
  * - 续跑指令：可选、单行化、≤500 字，留空使用服务端默认文案；
  * - 三阶段进度：起始步骤由成员运行态决定，失败步骤由 `extensions.code` 映射；
+ * - 失败按 `extensions.details` 就地刷新权威清单（失效选中清空，需用户重新选择）；
  * - 提交互斥（重复点击只提交一次），失败就地展示且弹窗保留供重试。
  */
 export default function WorkgroupSwitchModelDialog({
@@ -75,21 +87,28 @@ export default function WorkgroupSwitchModelDialog({
 }: WorkgroupSwitchModelDialogProps) {
   const [selectedModelId, setSelectedModelId] = useState('');
   const [selectedModeId, setSelectedModeId] = useState('');
+  const [modelOptions, setModelOptions] = useState<WorkgroupMemberModelOptionData[]>([]);
+  const [modeOptions, setModeOptions] = useState<WorkgroupMemberModeOptionData[]>([]);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [failedStep, setFailedStep] = useState<ModelSwitchStep | null>(null);
+  /** 权威清单因 extensions.details 就地刷新（仅用于提示，不自动提交） */
+  const [optionsRefreshed, setOptionsRefreshed] = useState(false);
   const [completed, setCompleted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   /** 已为哪个成员初始化过草稿：轮询刷新（member 对象重建）不得重置用户输入 */
   const initializedMemberRef = useRef<string | null>(null);
 
-  const models = member?.availableModels ?? [];
-  const modes = member?.availableModes ?? [];
   const currentModelId = member?.effectiveModelId ?? null;
   const currentModeId = member?.effectiveModeId ?? null;
+  // 首帧（effect 尚未执行）回退成员快照，避免弹窗打开瞬间闪现「无清单」空态
+  const visibleModelOptions =
+    modelOptions.length > 0 ? modelOptions : (member?.availableModels ?? []);
+  const visibleModeOptions =
+    modeOptions.length > 0 ? modeOptions : (member?.availableModes ?? []);
 
-  // 每次打开（或切换成员）重置草稿、错误与选中项：默认选中当前生效模型；
+  // 每次打开（或切换成员）重置草稿、错误与候选清单：默认选中当前生效模型；
   // 依赖里带上模型清单只是为了「首次拿到清单后补选中」，同一成员轮询刷新不重置草稿。
   useEffect(() => {
     if (!open) {
@@ -101,34 +120,56 @@ export default function WorkgroupSwitchModelDialog({
     initializedMemberRef.current = memberKey;
     const available = member?.availableModels ?? [];
     const effective = member?.effectiveModelId ?? '';
-    const initialModelId = available.some((item) => item.id === effective)
-      ? effective
-      : (available[0]?.id ?? '');
+    // 当前生效模型不在权威清单内时不预选，避免把「清单第一项」当成当前模型误提交
+    const initialModelId = available.some((item) => item.id === effective) ? effective : '';
+    setModelOptions(available);
+    setModeOptions(member?.availableModes ?? []);
     setSelectedModelId(initialModelId);
     setSelectedModeId('');
     setPrompt('');
     setError(null);
     setFailedStep(null);
+    setOptionsRefreshed(false);
     setCompleted(false);
     setSubmitting(false);
     submittingRef.current = false;
-  }, [open, member?.id, member?.effectiveModelId, member?.availableModels]);
+  }, [open, member?.id, member?.effectiveModelId, member?.availableModels, member?.availableModes]);
 
-  const hasModels = models.length > 0;
+  const hasModels = visibleModelOptions.length > 0;
+  const hasModes = visibleModeOptions.length > 0;
   const modeChanged = Boolean(selectedModeId) && selectedModeId !== (currentModeId ?? '');
   const isNoChange = selectedModelId === (currentModelId ?? '') && !modeChanged;
+  const currentModelMissing =
+    Boolean(currentModelId) &&
+    hasModels &&
+    !visibleModelOptions.some((item) => item.id === currentModelId);
   const canSubmit = !submitting && hasModels && Boolean(selectedModelId) && !isNoChange;
 
   const initialStep = initialSwitchStep(member?.sessionStatus);
   const stepStates = modelSwitchStepStates(initialStep, failedStep, completed);
 
+  /** 改选目标时清掉上一次的失败文案与失败步骤（避免与实际选择不符） */
+  const clearFailure = () => {
+    setError(null);
+    setFailedStep(null);
+    setCompleted(false);
+  };
+
+  const handleSelectModel = (modelId: string) => {
+    setSelectedModelId(modelId);
+    clearFailure();
+  };
+
+  const handleSelectMode = (modeId: string) => {
+    setSelectedModeId(modeId);
+    clearFailure();
+  };
+
   const handleSubmit = async () => {
     if (submittingRef.current || !canSubmit) return;
     submittingRef.current = true;
     setSubmitting(true);
-    setError(null);
-    setFailedStep(null);
-    setCompleted(false);
+    clearFailure();
     try {
       await onConfirm({
         modelId: selectedModelId,
@@ -142,6 +183,24 @@ export default function WorkgroupSwitchModelDialog({
       const info = extractWorkgroupError(err);
       setError(info.message);
       setFailedStep(switchFailureStage(info.code));
+
+      // 权威清单失败：按 details 就地刷新候选清单；失效选中清空，需用户重新选择（不自动提交）
+      const nextModels = parseAvailableModels(info.details);
+      const nextModes = parseAvailableModes(info.details);
+      if (nextModels) {
+        setModelOptions(nextModels);
+        setOptionsRefreshed(true);
+        setSelectedModelId((previous) =>
+          nextModels.some((item) => item.id === previous) ? previous : '',
+        );
+      }
+      if (nextModes) {
+        setModeOptions(nextModes);
+        setOptionsRefreshed(true);
+        setSelectedModeId((previous) =>
+          previous && nextModes.some((item) => item.id === previous) ? previous : '',
+        );
+      }
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -169,11 +228,9 @@ export default function WorkgroupSwitchModelDialog({
           className="min-w-0 break-words rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
         >
           当前生效：
-          <span className="text-foreground">
-            {modelOptionName(member, currentModelId)}
-          </span>
+          <span className="text-foreground">{modelOptionName(visibleModelOptions, currentModelId)}</span>
           {' · '}
-          <span className="text-foreground">{modeOptionName(member, currentModeId)}</span>
+          <span className="text-foreground">{modeOptionName(visibleModeOptions, currentModeId)}</span>
         </p>
 
         <div className="min-w-0 space-y-1.5">
@@ -184,24 +241,29 @@ export default function WorkgroupSwitchModelDialog({
               aria-label="目标模型"
               className="grid max-h-56 grid-cols-1 gap-1.5 overflow-y-auto"
             >
-              {models.map((option) => {
+              {visibleModelOptions.map((option) => {
                 const checked = option.id === selectedModelId;
                 return (
-                  <button
+                  <label
                     key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={checked}
-                    data-testid={`workgroup-switch-model-option-${option.id}`}
-                    onClick={() => setSelectedModelId(option.id)}
-                    disabled={submitting}
                     className={cn(
-                      'flex w-full min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60',
+                      'flex min-w-0 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors',
                       checked
                         ? 'border-primary bg-primary/5'
                         : 'border-border bg-card hover:bg-accent/40',
+                      submitting && 'cursor-not-allowed opacity-60',
                     )}
                   >
+                    <input
+                      type="radio"
+                      name="workgroup-switch-model"
+                      value={option.id}
+                      data-testid={`workgroup-switch-model-option-${option.id}`}
+                      className="size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      checked={checked}
+                      disabled={submitting}
+                      onChange={() => handleSelectModel(option.id)}
+                    />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium text-foreground">
                         {option.name}
@@ -210,8 +272,7 @@ export default function WorkgroupSwitchModelDialog({
                         {option.provider ?? '未知提供方'}
                       </span>
                     </span>
-                    {checked && <Check className="size-4 shrink-0 text-primary" />}
-                  </button>
+                  </label>
                 );
               })}
             </div>
@@ -223,23 +284,31 @@ export default function WorkgroupSwitchModelDialog({
               暂未获得可选模型清单，请稍后重试（可关闭弹窗后重新打开以刷新清单），或到会话页确认 Harness 状态。
             </p>
           )}
+          {currentModelMissing && (
+            <p
+              data-testid="workgroup-switch-model-stale-selection"
+              className="text-xs text-warning-text"
+            >
+              当前模型不在清单内，请重新选择目标模型。
+            </p>
+          )}
         </div>
 
-        {modes.length > 0 && (
+        {hasModes && (
           <div className="space-y-1.5">
             <Label htmlFor="workgroup-switch-model-mode">模式（可选）</Label>
             <select
               id="workgroup-switch-model-mode"
               data-testid="workgroup-switch-model-mode"
               value={selectedModeId}
-              onChange={(event) => setSelectedModeId(event.target.value)}
+              onChange={(event) => handleSelectMode(event.target.value)}
               disabled={submitting}
               className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-sm text-foreground transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             >
               <option value="">
-                保持当前模式（{modeOptionName(member, currentModeId)}）
+                保持当前模式（{modeOptionName(visibleModeOptions, currentModeId)}）
               </option>
-              {modes.map((option) => (
+              {visibleModeOptions.map((option) => (
                 <option key={option.id} value={option.id}>
                   {option.name}
                 </option>
@@ -273,6 +342,7 @@ export default function WorkgroupSwitchModelDialog({
           <ol
             data-testid="workgroup-switch-model-progress"
             aria-label="更换模型进度"
+            aria-live="polite"
             className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs"
           >
             {MODEL_SWITCH_STEPS.map((step) => (
@@ -292,9 +362,18 @@ export default function WorkgroupSwitchModelDialog({
           </ol>
         </div>
 
-        {isNoChange && (
+        {hasModels && isNoChange && (
           <p data-testid="workgroup-switch-model-noop" className="text-xs text-muted-foreground">
             与当前模型相同，请选择其它模型或模式。
+          </p>
+        )}
+
+        {optionsRefreshed && (
+          <p
+            data-testid="workgroup-switch-model-refreshed"
+            className="text-xs text-muted-foreground"
+          >
+            已按服务端返回的最新清单刷新候选项，请重新选择目标模型或模式。
           </p>
         )}
 

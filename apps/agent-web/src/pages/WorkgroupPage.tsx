@@ -193,7 +193,7 @@ export default function WorkgroupPage() {
     if (!workgroup) return;
     setSwitchingSlug(member.slug);
     try {
-      await switchWorkgroupMemberModel({
+      const { data: switchData } = await switchWorkgroupMemberModel({
         variables: {
           id: workgroup.id,
           memberId: member.id,
@@ -202,7 +202,13 @@ export default function WorkgroupPage() {
           continuePrompt: input.continuePrompt ?? null,
         },
       });
+      // 模型展示名优先取 mutation 返回成员的最新清单（避免快照缺清单时 toast 显示原始 id）
+      const returned = switchData?.switchWorkgroupMemberModel;
       const modelName =
+        returned?.availableModels?.find(
+          (option) => option.id === (returned.effectiveModelId ?? input.modelId),
+        )?.name ??
+        returned?.availableModels?.find((option) => option.id === input.modelId)?.name ??
         member.availableModels?.find((option) => option.id === input.modelId)?.name ??
         input.modelId;
       toast.success(`已更换为 ${modelName}，成员将继续当前任务`);
