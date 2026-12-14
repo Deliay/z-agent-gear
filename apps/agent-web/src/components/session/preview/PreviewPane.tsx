@@ -271,6 +271,7 @@ function FileTabContent({
   }
   return (
     <CodePreview
+      sessionId={sessionId}
       filePath={filePath}
       content={renderedContent}
       oldText={diff ? diff.oldText : undefined}

@@ -4,15 +4,18 @@ import type { ReviewComment } from '../../../lib/preview/types';
 import { annotationAnchorLabel, annotationAnchorTitle } from '../../../lib/preview/annotation-label';
 
 /**
- * 批注列表（实现计划 FE-11）：
+ * 批注列表（实现计划 FE-11 / #766 T-MIA-WEB18）：
  * 限高内部滚动、可折叠计数、就地编辑（快捷键/空内容禁用）、删除、点击定位与
  * 「位置已变化」失败提示；与评审态 ReviewCommentList 共享锚点摘要形态。
+ * 传入 `onActivate` 时点击正文/锚点回调 `onActivate(comment)`（CodePreview 行内面板），
+ * 否则传入 `onLocate` 时回调 `onLocate(id)`（预览模式定位）。
  */
 export interface AnnotationListProps {
   comments: ReviewComment[];
   onRemove: (id: string) => void;
   onUpdate?: (id: string, body: string) => void;
   onLocate?: (id: string) => void;
+  onActivate?: (comment: ReviewComment) => void;
   locateFailedIds?: ReadonlySet<string>;
   collapsible?: boolean;
   emptyText?: string;
@@ -23,6 +26,7 @@ export function AnnotationList({
   onRemove,
   onUpdate,
   onLocate,
+  onActivate,
   locateFailedIds,
   collapsible = true,
   emptyText = '暂无批注',
@@ -117,6 +121,27 @@ export function AnnotationList({
               {comments.map((comment) => {
                 const editing = editingId === comment.id;
                 const locateFailed = locateFailedIds?.has(comment.id) ?? false;
+                const clickable = Boolean(onActivate || onLocate);
+                const content = (
+                  <>
+                    <span
+                      className="mr-1 inline-block max-w-full truncate align-bottom rounded-sm bg-muted px-1 font-mono"
+                      title={annotationAnchorTitle(comment.anchor)}
+                    >
+                      {annotationAnchorLabel(comment.anchor)}
+                    </span>
+                    {locateFailed && (
+                      <span className="mr-1 text-xs text-warning-text" data-testid="annotation-locate-failed">
+                        位置已变化
+                      </span>
+                    )}
+                    <span className="break-words">{comment.body}</span>
+                  </>
+                );
+                const activate = (): void => {
+                  if (onActivate) onActivate(comment);
+                  else onLocate?.(comment.id);
+                };
                 return (
                   <li
                     key={comment.id}
@@ -155,26 +180,21 @@ export function AnnotationList({
                       </div>
                     ) : (
                       <>
-                        <button
-                          type="button"
-                          className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          onClick={() => onLocate?.(comment.id)}
-                          title="定位到原文"
-                          data-testid="annotation-locate"
-                        >
-                          <span
-                            className="mr-1 inline-block max-w-full truncate align-bottom rounded-sm bg-muted px-1 font-mono"
-                            title={annotationAnchorTitle(comment.anchor)}
+                        {clickable ? (
+                          <button
+                            type="button"
+                            className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={activate}
+                            title={onActivate ? undefined : '定位到原文'}
+                            data-testid={onActivate ? 'annotation-activate' : 'annotation-locate'}
                           >
-                            {annotationAnchorLabel(comment.anchor)}
-                          </span>
-                          {locateFailed && (
-                            <span className="mr-1 text-xs text-warning-text" data-testid="annotation-locate-failed">
-                              位置已变化
-                            </span>
-                          )}
-                          <span className="break-words">{comment.body}</span>
-                        </button>
+                            {content}
+                          </button>
+                        ) : (
+                          <div className="min-w-0 flex-1" data-testid="annotation-content">
+                            {content}
+                          </div>
+                        )}
                         <div className="flex shrink-0 items-center gap-1">
                           {onUpdate && (
                             <button
