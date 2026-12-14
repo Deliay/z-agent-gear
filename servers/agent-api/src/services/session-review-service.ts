@@ -35,6 +35,9 @@ export interface SessionReviewSubmitInput {
 
 export type ReviewCancelReason = 'timeout' | 'session_closed' | 'generation_cancelled';
 
+/** 取消来源（结构化日志 review.cancel.source，供监控区分链路）。 */
+export type ReviewCancelSource = 'timer' | 'sweeper' | 'session' | 'generation' | 'mcp';
+
 export type ReviewWaitResult =
   | { kind: 'resolved'; review: Record<string, unknown> }
   | { kind: 'cancelled'; reason: ReviewCancelReason };
@@ -218,7 +221,7 @@ export class SessionReviewService {
       allowedFiles,
     });
     if (!validated.ok) {
-      log.warn({ reviewId: id, reason: validated.message }, 'review.submit.rejected');
+      log.warn({ reviewId: id, reason: validated.code }, 'review.submit.rejected');
       throw new ReviewValidationError(validated.message);
     }
 
@@ -254,7 +257,7 @@ export class SessionReviewService {
   async cancelPendingReview(
     reviewId: string,
     reason: ReviewCancelReason,
-    options: { sessionId?: string } = {},
+    options: { sessionId?: string; source?: ReviewCancelSource } = {},
   ): Promise<Record<string, unknown> | null> {
     if (!mongoose.isValidObjectId(reviewId)) return null;
     const filter: Record<string, unknown> = { _id: reviewId, status: 'PENDING' };
@@ -267,7 +270,7 @@ export class SessionReviewService {
     if (!doc) return null;
 
     const mapped = this.mapReview(doc as unknown as Record<string, unknown>);
-    log.info({ reviewId, reason }, 'review.cancel');
+    log.info({ reviewId, source: options.source ?? 'session', reason }, 'review.cancel');
     this.notify(String(doc.userId), 'session_review_updated', mapped);
     this.wakeWaiter(reviewId, { kind: 'cancelled', reason });
     return mapped;
@@ -279,9 +282,10 @@ export class SessionReviewService {
     const pending = await SessionReview.find({ sessionId, status: 'PENDING' })
       .select('_id')
       .lean();
+    const source: ReviewCancelSource = reason === 'generation_cancelled' ? 'generation' : 'session';
     let cancelled = 0;
     for (const doc of pending as Array<{ _id: unknown }>) {
-      const mapped = await this.cancelPendingReview(String(doc._id), reason);
+      const mapped = await this.cancelPendingReview(String(doc._id), reason, { source });
       if (mapped) cancelled += 1;
     }
     return cancelled;
@@ -305,7 +309,9 @@ export class SessionReviewService {
       .lean();
     let cancelled = 0;
     for (const doc of pending as Array<{ _id: unknown }>) {
-      const mapped = await this.cancelPendingReview(String(doc._id), 'timeout');
+      const mapped = await this.cancelPendingReview(String(doc._id), 'timeout', {
+        source: 'sweeper',
+      });
       if (mapped) cancelled += 1;
     }
     return { scanned: pending.length, cancelled };
@@ -343,7 +349,7 @@ export class SessionReviewService {
 
   private async timeoutReview(reviewId: string): Promise<void> {
     try {
-      await this.cancelPendingReview(reviewId, 'timeout');
+      await this.cancelPendingReview(reviewId, 'timeout', { source: 'timer' });
     } catch (err) {
       log.warn({ err, reviewId }, 'review timeout CAS failed');
     } finally {

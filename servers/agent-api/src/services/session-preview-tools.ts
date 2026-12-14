@@ -227,12 +227,13 @@ export async function handleSessionPreviewToolRequest(
         try {
           await sessionReviewService.cancelPendingReview(entry.reviewId, 'generation_cancelled', {
             sessionId: caller.sessionId,
+            source: 'mcp',
           });
         } catch (err) {
           // 通知方不承担业务错误：仅告警
           log.warn(
-            { err, sessionId: caller.sessionId, reviewId: entry.reviewId },
-            'review.mcp.cancel failed',
+            { err, sessionId: caller.sessionId, reviewId: entry.reviewId, source: 'mcp' },
+            'review.cancel.failed',
           );
         }
       }
@@ -296,7 +297,7 @@ export async function handleSessionPreviewToolRequest(
           const cancelled = await sessionReviewService.cancelPendingReview(
             reviewId,
             'generation_cancelled',
-            { sessionId: caller.sessionId },
+            { sessionId: caller.sessionId, source: 'mcp' },
           );
           if (!cancelled) {
             const terminal = await sessionReviewService.findById(caller.userId, reviewId);

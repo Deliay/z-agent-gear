@@ -288,7 +288,7 @@ describe('session-preview-tools', () => {
     expect(sessionReviewService.cancelPendingReview).toHaveBeenCalledWith(
       'rev-1',
       'generation_cancelled',
-      { sessionId: 'sess-1' },
+      { sessionId: 'sess-1', source: 'mcp' },
     );
 
     releaseWait({ kind: 'cancelled', reason: 'generation_cancelled' });
@@ -331,10 +331,52 @@ describe('session-preview-tools', () => {
     expect(sessionReviewService.cancelPendingReview).toHaveBeenCalledWith(
       'rev-1',
       'generation_cancelled',
-      { sessionId: 'sess-1' },
+      { sessionId: 'sess-1', source: 'mcp' },
     );
     const text = (outcome.result as { content: Array<{ text: string }> }).content[0].text;
     expect(JSON.parse(text)).toEqual({ cancelled: true, reason: 'generation_cancelled' });
+  });
+
+  it('T-RLH23b tombstone 取消但 CAS 未命中（已提交）→ 回读终态并唤醒为 resolved', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    let releaseCreate: (value: unknown) => void = () => undefined;
+    vi.mocked(sessionReviewService.createForMcp).mockReturnValue(
+      new Promise((resolve) => {
+        releaseCreate = resolve as (value: unknown) => void;
+      }) as never,
+    );
+    vi.mocked(sessionReviewService.cancelPendingReview).mockResolvedValue(null);
+    const terminal = {
+      id: 'rev-1',
+      status: 'APPROVED',
+      fileReviews: { 'src/a.ts': [] },
+      comment: 'ok',
+    };
+    vi.mocked(sessionReviewService.findById).mockResolvedValue(terminal);
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'resolved',
+      review: terminal,
+    });
+
+    const call = handleSessionPreviewToolRequest(caller, {
+      id: 80002,
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+      params: { requestId: 80002 },
+    });
+    releaseCreate({ id: 'rev-1', status: 'PENDING' });
+
+    const outcome = await call;
+    expect(sessionReviewService.settleRegisteredWaiter).toHaveBeenCalledWith('rev-1', {
+      kind: 'resolved',
+      review: terminal,
+    });
+    const text = (outcome.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(JSON.parse(text).status).toBe('Approve');
   });
 
   it('T-RLH24 未命中 / 缺号：未知 requestId、缺 params 均 no-op 不报错', async () => {

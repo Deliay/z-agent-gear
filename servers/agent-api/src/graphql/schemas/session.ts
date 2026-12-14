@@ -969,7 +969,6 @@ export const sessionTypeDefs = `#graphql
     # 控制器 ptyAvailable=false 抛 pty is not available；部署缺 CONTROLLER_API_PUBLIC_WS_ENDPOINT
     # 抛 pty endpoint is not configured。cwd 服务端锁定 worktreePath ?? cwd。
     createSessionPtyToken(sessionId: ID!): SessionPtyToken!
-    # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）。
     # 载荷校验失败抛 BAD_USER_INPUT（结构 / 键域 / 数量 / 正文长度 / 总字节），且不改变评审状态。
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!

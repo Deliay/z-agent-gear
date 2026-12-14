@@ -52,6 +52,10 @@ export function startSessionReviewSweeper(options: SessionReviewSweeperOptions):
     intervalMs: options.intervalMs,
     batchSize: options.batchSize ?? 200,
   };
+  log.info(
+    { intervalMs: activeOptions.intervalMs, batchSize: activeOptions.batchSize },
+    'session review sweeper started',
+  );
   void sweepOnce();
   if (options.intervalMs > 0) {
     timer = setInterval(() => {

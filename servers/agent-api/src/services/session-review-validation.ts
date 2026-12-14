@@ -41,8 +41,12 @@ export interface ReviewValidationSuccess {
   };
 }
 
+export type ReviewValidationReason = 'structure' | 'path' | 'value' | 'count' | 'text' | 'size';
+
 export interface ReviewValidationFailure {
   ok: false;
+  /** 结构化日志归类（review.submit.rejected.reason），不对外暴露 */
+  code: ReviewValidationReason;
   message: string;
 }
 
@@ -93,7 +97,7 @@ export function validateReviewSubmission(input: {
 
   // ① 顶层结构
   if (!isPlainObject(fileReviews)) {
-    return { ok: false, message: 'fileReviews must be a plain object' };
+    return { ok: false, code: 'structure', message: 'fileReviews must be a plain object' };
   }
 
   // ② 总字节上限（先挡住超大畸形载荷，避免逐条遍历消耗 CPU）
@@ -101,11 +105,12 @@ export function validateReviewSubmission(input: {
   try {
     payloadBytes = Buffer.byteLength(JSON.stringify(fileReviews) ?? '', 'utf8');
   } catch {
-    return { ok: false, message: 'fileReviews must be a plain object' };
+    return { ok: false, code: 'structure', message: 'fileReviews must be a plain object' };
   }
   if (payloadBytes > SESSION_REVIEW_MAX_PAYLOAD_BYTES) {
     return {
       ok: false,
+      code: 'size',
       message: `review payload too large (max ${SESSION_REVIEW_MAX_PAYLOAD_BYTES} bytes)`,
     };
   }
@@ -118,12 +123,13 @@ export function validateReviewSubmission(input: {
   for (const rawKey of Object.keys(fileReviews)) {
     const normalized = normalizeFileKey(rawKey);
     if (seen.has(normalized)) {
-      return { ok: false, message: `duplicate file path after normalization: ${boundedKey(normalized)}` };
+      return { ok: false, code: 'path', message: `duplicate file path after normalization: ${boundedKey(normalized)}` };
     }
     seen.add(normalized);
     if (isOutOfRootPath(normalized) || !allowed.has(normalized)) {
       return {
         ok: false,
+        code: 'path',
         message: `fileReviews contains unknown file path: ${boundedKey(normalized)}`,
       };
     }
@@ -131,23 +137,24 @@ export function validateReviewSubmission(input: {
   }
 
   // ④ 值 / 元素 / 正文
-  const sanitized: SanitizedFileReviews = {};
+  const sanitizedEntries: Array<[string, SanitizedReviewComment[]]> = [];
   const perFileCounts: number[] = [];
   for (const [path, value] of normalizedEntries) {
     if (!Array.isArray(value)) {
-      return { ok: false, message: `fileReviews value must be an array: ${boundedKey(path)}` };
+      return { ok: false, code: 'value', message: `fileReviews value must be an array: ${boundedKey(path)}` };
     }
     const sanitizedComments: SanitizedReviewComment[] = [];
     for (const element of value) {
       if (!isPlainObject(element)) {
-        return { ok: false, message: `comment must be a plain object: ${boundedKey(path)}` };
+        return { ok: false, code: 'value', message: `comment must be a plain object: ${boundedKey(path)}` };
       }
       if (typeof element.body !== 'string') {
-        return { ok: false, message: `comment body must be a string: ${boundedKey(path)}` };
+        return { ok: false, code: 'value', message: `comment body must be a string: ${boundedKey(path)}` };
       }
       if (codepointLength(element.body) > SESSION_REVIEW_MAX_TEXT_CHARS) {
         return {
           ok: false,
+          code: 'text',
           message: `comment body too long (max ${SESSION_REVIEW_MAX_TEXT_CHARS} characters)`,
         };
       }
@@ -157,15 +164,20 @@ export function validateReviewSubmission(input: {
       if ('createdAt' in element) copy.createdAt = element.createdAt;
       sanitizedComments.push(copy);
     }
-    sanitized[path] = sanitizedComments;
+    // 键来自用户声明文件路径：用 entries 构造，避免 `__proto__` 等键触发原型 setter 丢键。
+    sanitizedEntries.push([path, sanitizedComments]);
     perFileCounts.push(sanitizedComments.length);
   }
 
   if (typeof comment === 'string' && codepointLength(comment) > SESSION_REVIEW_MAX_TEXT_CHARS) {
-    return { ok: false, message: `comment too long (max ${SESSION_REVIEW_MAX_TEXT_CHARS} characters)` };
+    return {
+      ok: false,
+      code: 'text',
+      message: `comment too long (max ${SESSION_REVIEW_MAX_TEXT_CHARS} characters)`,
+    };
   }
   if (comment !== undefined && comment !== null && typeof comment !== 'string') {
-    return { ok: false, message: 'comment must be a string' };
+    return { ok: false, code: 'value', message: 'comment must be a string' };
   }
 
   // ⑤ 单文件 / 总数量
@@ -173,14 +185,25 @@ export function validateReviewSubmission(input: {
     if (perFileCounts[index] > SESSION_REVIEW_MAX_COMMENTS_PER_FILE) {
       return {
         ok: false,
+        code: 'count',
         message: `too many comments for file: ${boundedKey(normalizedEntries[index][0])} (max ${SESSION_REVIEW_MAX_COMMENTS_PER_FILE})`,
       };
     }
   }
   const total = perFileCounts.reduce((sum, count) => sum + count, 0);
   if (total > SESSION_REVIEW_MAX_COMMENTS_TOTAL) {
-    return { ok: false, message: `too many comments (max ${SESSION_REVIEW_MAX_COMMENTS_TOTAL})` };
+    return {
+      ok: false,
+      code: 'count',
+      message: `too many comments (max ${SESSION_REVIEW_MAX_COMMENTS_TOTAL})`,
+    };
   }
 
-  return { ok: true, value: { fileReviews: sanitized, comment } };
+  return {
+    ok: true,
+    value: {
+      fileReviews: Object.fromEntries(sanitizedEntries) as SanitizedFileReviews,
+      comment,
+    },
+  };
 }

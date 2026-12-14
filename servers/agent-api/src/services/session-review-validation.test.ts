@@ -240,4 +240,38 @@ describe('validateReviewSubmission（T-RLH1~10）', () => {
     expect(err.code).toBe('BAD_USER_INPUT');
     expect(err.message).toBe('boom');
   });
+
+  it('T-RLH10b 失败 code 归类（structure/path/value/count/text/size）', () => {
+    const codeOf = (fileReviews: unknown, comment?: string | null) => {
+      const result = validateReviewSubmission({ fileReviews, comment, allowedFiles });
+      return result.ok ? 'ok' : result.code;
+    };
+    expect(codeOf([])).toBe('structure');
+    expect(
+      codeOf({ 'src/a.ts': 'x'.repeat(SESSION_REVIEW_MAX_PAYLOAD_BYTES + 32) }),
+    ).toBe('size');
+    expect(codeOf({ 'src/unknown.ts': [] })).toBe('path');
+    expect(codeOf({ 'src/a.ts': 'x' })).toBe('value');
+    expect(codeOf({ 'src/a.ts': comments(101) })).toBe('count');
+    expect(codeOf({ 'src/a.ts': [{ id: 'c1', body: 'x'.repeat(10_001) }] })).toBe('text');
+  });
+
+  it('T-RLH10c 原型键（__proto__/constructor）不被静默丢弃', () => {
+    const fileReviews = Object.fromEntries([
+      ['__proto__', []],
+      ['constructor', []],
+      ['src/a.ts', []],
+    ]);
+    const result = validateReviewSubmission({
+      fileReviews,
+      allowedFiles: ['__proto__', 'constructor', 'src/a.ts'],
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      for (const key of ['__proto__', 'constructor', 'src/a.ts']) {
+        expect(Object.prototype.hasOwnProperty.call(result.value.fileReviews, key)).toBe(true);
+        expect(result.value.fileReviews[key]).toEqual([]);
+      }
+    }
+  });
 });

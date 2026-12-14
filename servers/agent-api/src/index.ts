@@ -380,7 +380,10 @@ async function start() {
     sessionService.onSessionStatus((event) => {
       if (event.status === 'ended' || event.status === 'removed') {
         void sessionReviewService.cancelBySession(event.sessionId, 'session_closed').catch((err: unknown) => {
-          logger.warn({ err, sessionId: event.sessionId }, 'cancel session reviews failed');
+          logger.warn(
+            { err, sessionId: event.sessionId, source: 'session' },
+            'review.cancel.failed',
+          );
         });
       }
     });
