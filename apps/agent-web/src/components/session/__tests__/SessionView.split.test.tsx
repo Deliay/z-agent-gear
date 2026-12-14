@@ -202,6 +202,13 @@ describe('SessionView 分屏 / Review 状态 / 会话切换（T-SVIEW / 返工 A
     await waitFor(() =>
       expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED'),
     );
+
+    // T-RLH-WEB9：轮询窗口内迟到的 PENDING 不得把已终态回退为黄色
+    reviewStatusRows = [{ id: 'rev-1', status: 'PENDING' }];
+    rerender(<SessionView sessionId="sess-a" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('review-tab-status')).toHaveAttribute('data-review-status', 'APPROVED'),
+    );
   });
 
   it('T-DLINK/A4：?review= 深链消费并清参；会话切换（重挂载）重新读取偏好与深链', async () => {
