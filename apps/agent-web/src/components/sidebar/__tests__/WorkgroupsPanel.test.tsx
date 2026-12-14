@@ -111,11 +111,11 @@ describe('WorkgroupsPanel 已归档折叠区（T-WGAR-WEB1~3）', () => {
     expect(screen.queryByText('已归档组')).not.toBeInTheDocument();
 
     const calls = mockUseQuery.mock.calls as Array<
-      [unknown, { variables?: { archived?: boolean }; skip?: boolean }]
+      [unknown, { variables?: { archived?: boolean } }]
     >;
     expect(calls.some(([, options]) => options.variables?.archived === false)).toBe(true);
-    const archivedCall = calls.find(([, options]) => options.variables?.archived === true);
-    expect(archivedCall?.[1].skip).toBe(true);
+    // 未展开前不挂载归档查询（不创建 observable，避免 refetchQueries 误触发）
+    expect(calls.some(([, options]) => options.variables?.archived === true)).toBe(false);
   });
 
   it('T-WGAR-WEB2: 首次展开才加载归档，已归档条目置灰且不显示未读徽标', () => {
@@ -131,24 +131,19 @@ describe('WorkgroupsPanel 已归档折叠区（T-WGAR-WEB1~3）', () => {
     expect(screen.queryByTestId('workgroup-unread-wg-archived')).not.toBeInTheDocument();
 
     const calls = mockUseQuery.mock.calls as Array<
-      [unknown, { variables?: { archived?: boolean }; skip?: boolean }]
+      [unknown, { variables?: { archived?: boolean } }]
     >;
-    expect(
-      calls.some(
-        ([, options]) => options.variables?.archived === true && options.skip === false,
-      ),
-    ).toBe(true);
+    // 首次展开后才挂载归档查询
+    expect(calls.some(([, options]) => options.variables?.archived === true)).toBe(true);
 
     // 展开 / 收起不丢当前选中（活跃列表与路由选中态仍在）
     fireEvent.click(archivedToggle());
     expect(screen.getByText('Alpha')).toBeInTheDocument();
     expect(screen.getByTestId('workgroup-link-wg-1')).toHaveAttribute('aria-current', 'page');
 
-    // 收起后归档查询保持订阅（skip 不回退为 true），因此不会重复请求
-    const lastArchivedCall = calls
-      .filter(([, options]) => options.variables?.archived === true)
-      .at(-1);
-    expect(lastArchivedCall?.[1].skip).toBe(false);
+    // 收起后归档查询保持挂载（折叠只控制渲染），再展开不会重复请求；
+    // 「不重复请求」的真实请求次数守卫见 WorkgroupsPanel.archivedRequests.test.tsx
+    expect(screen.queryByText('已归档组')).not.toBeInTheDocument();
   });
 
   it('T-WGAR-WEB3: 归档区就地展示加载中 / 失败重试 / 暂无归档三态', () => {

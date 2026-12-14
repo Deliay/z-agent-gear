@@ -1,4 +1,5 @@
 import type {
+  WorkgroupMemberKind,
   WorkgroupMemberWorktreeMode,
   WorkgroupSharedWorktreeDestroyResultData,
   WorkgroupWorktreeCleanupState,
@@ -63,8 +64,8 @@ export interface CleanupStateRow {
 }
 
 export interface DestroyableMemberRow extends CleanupStateRow {
-  /** 成员 slug；用于批量入口排除编排者副本 */
-  memberSlug?: string | null;
+  /** 成员类型；批量入口按 kind 排除编排者副本（不依赖 slug 规则） */
+  kind?: WorkgroupMemberKind | null;
 }
 
 /**
@@ -75,8 +76,10 @@ export function hasInFlightPending(
   rows: ReadonlyArray<CleanupStateRow>,
   shared?: CleanupStateRow | null,
 ): boolean {
+  // 必须显式 === false（租约未过期）；缺字段按「非在飞」处理，
+  // 避免服务端漏字段时退化为无限轮询（D19）。
   const isInFlight = (row: CleanupStateRow) =>
-    row.cleanupState === 'PENDING' && row.cleanupRetryable !== true;
+    row.cleanupState === 'PENDING' && row.cleanupRetryable === false;
   return rows.some(isInFlight) || (shared != null && isInFlight(shared));
 }
 
@@ -90,17 +93,18 @@ export function isPendingRetryable(item?: CleanupStateRow | null): boolean {
 
 /**
  * 待销毁数量 = 成员独立行 + 组共享行，统一按服务端 `cleanupRetryable === true` 统计。
- * `opts.excludeSlugs` 用于 Worktrees 页签在 `!archived` 时排除 `@orchestrator` 独立副本
+ * `opts.excludeKinds` 用于 Worktrees 页签在 `!archived` 时排除编排者独立副本
  * （`ACTIVE` 工作组禁止销毁编排者副本，避免确认数字虚高）；归档/删除弹窗不排除。
+ * 编排者判定与行内保护同用 `kind === 'ORCHESTRATOR'`，不复制 slug 规则。
  */
 export function countDestroyableWorktrees(
   members: ReadonlyArray<DestroyableMemberRow>,
   shared?: CleanupStateRow | null,
-  opts?: { excludeSlugs?: ReadonlyArray<string> },
+  opts?: { excludeKinds?: ReadonlyArray<WorkgroupMemberKind> },
 ): number {
-  const excluded = new Set(opts?.excludeSlugs ?? []);
+  const excluded = new Set(opts?.excludeKinds ?? []);
   const memberCount = members.filter((row) => {
-    if (row.memberSlug && excluded.has(row.memberSlug)) return false;
+    if (row.kind && excluded.has(row.kind)) return false;
     return row.cleanupRetryable === true;
   }).length;
   const sharedCount = shared && shared.cleanupRetryable === true ? 1 : 0;

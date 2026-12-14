@@ -329,7 +329,10 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7 + T-WGWTM-WEB3~5）', () => {
           resolveAll = resolve;
         }),
     );
-    installQuery([worktree(), worktree({ id: 'm-2', memberSlug: 'backend' })]);
+    installQuery([
+      worktree(),
+      worktree({ id: 'm-2', memberSlug: 'backend', kind: 'MEMBER' }),
+    ]);
 
     render(<WorkgroupWorktreesTab workgroupId="wg-1" />);
 
@@ -471,6 +474,8 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7 + T-WGWTM-WEB3~5）', () => {
     expect(mocks.startPolling).toHaveBeenCalledWith(5000);
     const pendingRow = screen.getByTestId('workgroup-worktree-row-backend');
     expect(within(pendingRow).getByRole('button', { name: '清理中' })).toBeDisabled();
+    // 徽标 + 按钮各一处「清理中」
+    expect(within(pendingRow).getAllByText('清理中')).toHaveLength(2);
     expect(within(pendingRow).queryByText('可重试')).not.toBeInTheDocument();
     first.unmount();
 
@@ -494,6 +499,8 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7 + T-WGWTM-WEB3~5）', () => {
     expect(mocks.startPolling).not.toHaveBeenCalled();
     expect(mocks.stopPolling).toHaveBeenCalled();
     expect(screen.getAllByText('可重试')).toHaveLength(2);
+    // 超租约 PENDING 的徽标改为「清理中断」，不再显示脉冲「清理中」
+    expect(screen.getAllByText('清理中断')).toHaveLength(2);
     expect(
       screen.getByRole('button', { name: '重试 backend 的 worktree 清理' }),
     ).toBeEnabled();
@@ -517,6 +524,14 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7 + T-WGWTM-WEB3~5）', () => {
       'title',
       '工作组仍在协作中，不能销毁编排者的 Worktree；请先归档或删除工作组',
     );
+    // 可见提示 + aria-describedby：移动端 / 键盘 / 读屏可达（disabled 按钮的 title 不可依赖）
+    expect(
+      screen.getByTestId('workgroup-worktree-orchestrator-hint-orchestrator'),
+    ).toHaveTextContent('编排者副本需先归档或删除工作组');
+    expect(orchestratorButton).toHaveAttribute(
+      'aria-describedby',
+      'workgroup-worktree-orchestrator-hint-m-1',
+    );
 
     fireEvent.click(screen.getByRole('button', { name: '全部强制销毁' }));
     expect(screen.getByText(/将强制销毁 1 个 worktree/)).toBeInTheDocument();
@@ -530,6 +545,9 @@ describe('WorkgroupWorktreesTab（T-WGWT-WEB1~7 + T-WGWTM-WEB3~5）', () => {
     expect(
       screen.getByRole('button', { name: '销毁 orchestrator 的 worktree' }),
     ).toBeEnabled();
+    expect(
+      screen.queryByTestId('workgroup-worktree-orchestrator-hint-orchestrator'),
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '全部强制销毁' }));
     expect(screen.getByText(/将强制销毁 2 个 worktree/)).toBeInTheDocument();
   });

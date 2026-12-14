@@ -14,6 +14,7 @@ import {
 } from '@/graphql/workgroup';
 import { formatDateTime } from '@/lib/format';
 import {
+  DELIVERY_OPTIONS,
   deliveryHint,
   deliveryLabel,
   normalizeDeliveryDraft,
@@ -21,15 +22,6 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-
-const DELIVERY_OPTIONS: ReadonlyArray<{
-  value: WorkgroupMessageDelivery;
-  label: string;
-  hint: string;
-}> = [
-  { value: 'QUEUE', label: '普通', hint: '回合结束后送达，不打断当前任务' },
-  { value: 'INTERRUPT', label: '紧急', hint: '立即打断并等待成员停下' },
-];
 
 export interface WorkgroupMessagesTabProps {
   messages: WorkgroupMessageData[];

@@ -174,7 +174,7 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
     await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/workgroups/wg-1'));
   });
 
-  it('T-WGSTB-WEB5: 建组 after-mutation 以 DocumentNode 刷新侧边栏摘要（不再拉全量列表）', async () => {
+  it('T-WGSTB-WEB5a: 建组 after-mutation 以 DocumentNode 配置摘要刷新（真实请求行为见 WorkgroupsPanel.summariesRefetch.test.tsx）', async () => {
     renderDialog();
     fireEvent.change(screen.getByLabelText('工作组名称'), { target: { value: '新组' } });
     fireEvent.change(screen.getByLabelText('工作组目标'), { target: { value: '目标' } });

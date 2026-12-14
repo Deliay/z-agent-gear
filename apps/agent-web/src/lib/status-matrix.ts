@@ -476,8 +476,18 @@ export function workgroupMemberStateVisual(
 
 export function workgroupWorktreeCleanupVisual(
   state?: WorkgroupWorktreeCleanupState | string | null,
+  opts?: { retryablePending?: boolean },
 ): StatusVisual {
   if (!state) return STATUS_FALLBACK
+  // 租约已过期（可重试）的 PENDING 是「清理中断」而非「仍在清理」：
+  // 去掉脉冲动效并改用警示语义，避免前端已停轮询却仍显示「还在跑」。
+  if (state === 'PENDING' && opts?.retryablePending) {
+    return {
+      dot: 'bg-warning',
+      badge: 'bg-warning/15 text-warning-text',
+      label: '清理中断',
+    }
+  }
   return (
     WORKGROUP_WORKTREE_CLEANUP_MATRIX[state as WorkgroupWorktreeCleanupState] ?? {
       ...STATUS_FALLBACK,

@@ -68,6 +68,9 @@ describe('workgroup worktree labels（T-WGWTM-WEB1）', () => {
     expect(worktreeScopeLabel(null)).toBe('直接工作区');
   });
 
+});
+
+describe('cleanupRetryable 与双判据（T-WGSTB-WEB2）', () => {
   it('可销毁计数按 cleanupRetryable：NONE / FAILED / 超租约 PENDING 计入，租约内 PENDING / REMOVED 排除', () => {
     const rows = [
       { cleanupState: 'NONE' as const, cleanupRetryable: true },
@@ -97,14 +100,21 @@ describe('workgroup worktree labels（T-WGWTM-WEB1）', () => {
     ).toBe(0);
   });
 
-  it('excludeSlugs 排除编排者独立副本（ACTIVE 组批量入口）', () => {
+  it('excludeKinds 按成员类型排除编排者独立副本（ACTIVE 组批量入口）', () => {
     const rows = [
-      { memberSlug: 'orchestrator', cleanupState: 'NONE' as const, cleanupRetryable: true },
-      { memberSlug: 'backend', cleanupState: 'NONE' as const, cleanupRetryable: true },
+      { kind: 'ORCHESTRATOR' as const, cleanupState: 'NONE' as const, cleanupRetryable: true },
+      { kind: 'MEMBER' as const, cleanupState: 'NONE' as const, cleanupRetryable: true },
     ];
     expect(countDestroyableWorktrees(rows)).toBe(2);
-    expect(countDestroyableWorktrees(rows, null, { excludeSlugs: ['orchestrator'] })).toBe(1);
-    expect(countDestroyableWorktrees(rows, null, { excludeSlugs: [] })).toBe(2);
+    expect(countDestroyableWorktrees(rows, null, { excludeKinds: ['ORCHESTRATOR'] })).toBe(1);
+    expect(countDestroyableWorktrees(rows, null, { excludeKinds: [] })).toBe(2);
+  });
+
+  it('cleanupRetryable 缺字段时按不可销毁 / 非在飞处理（避免无限轮询）', () => {
+    const legacyRow = { cleanupState: 'PENDING' as const };
+    expect(hasInFlightPending([legacyRow])).toBe(false);
+    expect(isPendingRetryable(legacyRow)).toBe(false);
+    expect(countDestroyableWorktrees([legacyRow])).toBe(0);
   });
 
   it('双判据互斥：在飞 PENDING 只触发轮询，超租约 PENDING 只展示可重试', () => {

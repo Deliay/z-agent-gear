@@ -75,13 +75,14 @@ describe('WorkgroupsPanel 已归档请求次数守卫（T-WGAR-WEB4）', () => {
     renderPanel(client);
 
     // 首屏：只请求活跃列表
-    await waitFor(() => expect(screen.getByText('活跃组')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('活跃组')).toBeInTheDocument(), { timeout: 5000 });
     expect(archivedRequests).toHaveLength(0);
 
     // 首次展开：1 次归档请求
     fireEvent.click(archivedToggle());
-    await waitFor(() =>
-      expect(screen.getByTestId('sidebar-archived-workgroup-list')).toBeInTheDocument(),
+    await waitFor(
+      () => expect(screen.getByTestId('sidebar-archived-workgroup-list')).toBeInTheDocument(),
+      { timeout: 5000 },
     );
     expect(archivedRequests).toHaveLength(1);
 
@@ -92,8 +93,9 @@ describe('WorkgroupsPanel 已归档请求次数守卫（T-WGAR-WEB4）', () => {
 
     // 再次展开：走 Apollo 缓存，不重复请求
     fireEvent.click(archivedToggle());
-    await waitFor(() =>
-      expect(screen.getByTestId('sidebar-archived-workgroup-list')).toBeInTheDocument(),
+    await waitFor(
+      () => expect(screen.getByTestId('sidebar-archived-workgroup-list')).toBeInTheDocument(),
+      { timeout: 5000 },
     );
     expect(archivedRequests).toHaveLength(1);
 

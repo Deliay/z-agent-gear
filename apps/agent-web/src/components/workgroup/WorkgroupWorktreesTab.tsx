@@ -138,9 +138,9 @@ export default function WorkgroupWorktreesTab({
    */
   const hasPending = hasInFlightPending(rows, shared);
   // 可销毁口径统一由服务端派生 `cleanupRetryable` 决定；ACTIVE 组的批量入口
-  // 会跳过共享项与编排者副本，故仅在归档后计入共享行，且始终排除编排者副本。
+  // 会跳过共享项与编排者副本，故仅在归档后计入共享行，且仅在 ACTIVE 组排除编排者副本。
   const destroyableCount = countDestroyableWorktrees(rows, archived ? shared : null, {
-    excludeSlugs: archived ? [] : ['orchestrator'],
+    excludeKinds: archived ? [] : ['ORCHESTRATOR'],
   });
 
   // 仅「清理中且未超时」项存在时轮询；租约过期（可重试）即停，避免无边界轮询
@@ -200,7 +200,9 @@ export default function WorkgroupWorktreesTab({
   }
 
   const sharedCleanupVisual = shared
-    ? workgroupWorktreeCleanupVisual(shared.cleanupState)
+    ? workgroupWorktreeCleanupVisual(shared.cleanupState, {
+        retryablePending: isPendingRetryable(shared),
+      })
     : null;
   const sharedRemoved = shared?.cleanupState === 'REMOVED';
   const sharedPending = shared?.cleanupState === 'PENDING';
@@ -353,13 +355,16 @@ export default function WorkgroupWorktreesTab({
               const sessionVisual = row.sessionStatus
                 ? sessionStatusVisual(row.sessionStatus)
                 : null;
-              const cleanupVisual = workgroupWorktreeCleanupVisual(row.cleanupState);
               const failed = row.cleanupState === 'FAILED';
               const pending = row.cleanupState === 'PENDING';
               const removed = row.cleanupState === 'REMOVED';
               const retryable = isPendingRetryable(row);
+              const cleanupVisual = workgroupWorktreeCleanupVisual(row.cleanupState, {
+                retryablePending: retryable,
+              });
               // ACTIVE 工作组禁止单独销毁编排者独立副本（需先归档或删除工作组）
               const orchestratorBlocked = !archived && row.kind === 'ORCHESTRATOR';
+              const orchestratorHintId = `workgroup-worktree-orchestrator-hint-${row.id}`;
 
               return (
                 <li
@@ -426,51 +431,65 @@ export default function WorkgroupWorktreesTab({
                   </Cell>
 
                   <Cell label="操作" className="md:justify-self-end">
-                    {removed ? (
-                      <span className="text-xs text-muted-foreground">已清理</span>
-                    ) : pending && retryable ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={orchestratorBlocked}
-                        aria-label={`重试 ${row.memberSlug} 的 worktree 清理`}
-                        title={
-                          orchestratorBlocked
-                            ? '工作组仍在协作中，请先归档或删除工作组'
-                            : undefined
-                        }
-                        onClick={() => setAction({ kind: 'single', row })}
-                      >
-                        可重试
-                      </Button>
-                    ) : pending ? (
-                      <Button variant="outline" size="sm" disabled>
-                        清理中
-                      </Button>
-                    ) : orchestratorBlocked ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled
-                        aria-label={`销毁 ${row.memberSlug} 的 worktree`}
-                        title="工作组仍在协作中，不能销毁编排者的 Worktree；请先归档或删除工作组"
-                      >
-                        销毁
-                      </Button>
-                    ) : (
-                      <Button
-                        variant={failed ? 'outline' : 'destructive'}
-                        size="sm"
-                        aria-label={
-                          failed
-                            ? `重试 ${row.memberSlug} 的 worktree 清理`
-                            : `销毁 ${row.memberSlug} 的 worktree`
-                        }
-                        onClick={() => setAction({ kind: 'single', row })}
-                      >
-                        {failed ? '重试' : '销毁'}
-                      </Button>
-                    )}
+                    <div className="flex min-w-0 flex-col items-start gap-1">
+                      {removed ? (
+                        <span className="text-xs text-muted-foreground">已清理</span>
+                      ) : pending && retryable ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={orchestratorBlocked}
+                          aria-label={`重试 ${row.memberSlug} 的 worktree 清理`}
+                          aria-describedby={orchestratorBlocked ? orchestratorHintId : undefined}
+                          title={
+                            orchestratorBlocked
+                              ? '工作组仍在协作中，请先归档或删除工作组'
+                              : undefined
+                          }
+                          onClick={() => setAction({ kind: 'single', row })}
+                        >
+                          可重试
+                        </Button>
+                      ) : pending ? (
+                        <Button variant="outline" size="sm" disabled>
+                          清理中
+                        </Button>
+                      ) : orchestratorBlocked ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled
+                          aria-label={`销毁 ${row.memberSlug} 的 worktree`}
+                          aria-describedby={orchestratorHintId}
+                          title="工作组仍在协作中，不能销毁编排者的 Worktree；请先归档或删除工作组"
+                        >
+                          销毁
+                        </Button>
+                      ) : (
+                        <Button
+                          variant={failed ? 'outline' : 'destructive'}
+                          size="sm"
+                          aria-label={
+                            failed
+                              ? `重试 ${row.memberSlug} 的 worktree 清理`
+                              : `销毁 ${row.memberSlug} 的 worktree`
+                          }
+                          onClick={() => setAction({ kind: 'single', row })}
+                        >
+                          {failed ? '重试' : '销毁'}
+                        </Button>
+                      )}
+                      {/* 可见提示（移动端/键盘/读屏可达），title 仅作补充 */}
+                      {orchestratorBlocked && !removed && (
+                        <p
+                          id={orchestratorHintId}
+                          data-testid={`workgroup-worktree-orchestrator-hint-${row.memberSlug}`}
+                          className="max-w-40 text-xs text-muted-foreground"
+                        >
+                          编排者副本需先归档或删除工作组
+                        </p>
+                      )}
+                    </div>
                   </Cell>
                 </li>
               );

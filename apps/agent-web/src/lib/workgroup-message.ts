@@ -14,10 +14,25 @@ export function deliveryLabel(delivery?: WorkgroupMessageDelivery | string | nul
   return delivery === 'INTERRUPT' ? '紧急' : '普通';
 }
 
-/** 投递方式说明：回合结束后送达 / 立即打断并等待成员停下 */
+/** 投递方式说明：回合结束后送达（不打断） / 立即打断并等待成员停下 */
 export function deliveryHint(delivery?: WorkgroupMessageDelivery | string | null): string {
-  return delivery === 'INTERRUPT' ? '立即打断并等待成员停下' : '回合结束后送达';
+  return delivery === 'INTERRUPT'
+    ? '立即打断并等待成员停下'
+    : '回合结束后送达，不打断当前任务';
 }
+
+/**
+ * 发送表单的投递方式选项（label / hint 全部由本模块派生，
+ * 禁止在组件内硬编码第二套文案）。
+ */
+export const DELIVERY_OPTIONS: ReadonlyArray<{
+  value: WorkgroupMessageDelivery;
+  label: string;
+  hint: string;
+}> = [
+  { value: 'QUEUE', label: deliveryLabel('QUEUE'), hint: deliveryHint('QUEUE') },
+  { value: 'INTERRUPT', label: deliveryLabel('INTERRUPT'), hint: deliveryHint('INTERRUPT') },
+];
 
 /**
  * 表单草稿 → 契约枚举：缺省 / 非法值一律回落 `QUEUE`（安全默认）。
