@@ -29,6 +29,15 @@ function receiverSlugsOf(message: HumanUnreadMessageLike): string[] {
   return Array.isArray(raw) ? raw.map(String) : [];
 }
 
+/** 人类未读候选消息的 Mongo 过滤条件（读取/全部已读共用，单一来源） */
+export function humanUnreadMessageFilter(workgroupId: unknown): Record<string, unknown> {
+  return {
+    workgroupId,
+    senderSlug: { $ne: HUMAN_SLUG },
+    $or: [{ receiverSlugs: { $size: 0 } }, { receiverSlugs: HUMAN_SLUG }],
+  };
+}
+
 /** 单条消息对 @人类 是否未读 */
 export function isHumanUnread(
   message: HumanUnreadMessageLike,

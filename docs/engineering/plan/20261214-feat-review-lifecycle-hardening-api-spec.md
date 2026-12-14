@@ -98,7 +98,7 @@ pnpm --dir tests/api test -- run src/agent-api/session-review-lifecycle-hardenin
 | `createWorkspace(token, controllerId, path)` / `createSession(token, input)` / `awaitAcpStart(socket, sessionId)` | 建工作区/会话并完成 `acp:start` 回执，缓存 MCP token | 全部 |
 | `startPreviewTool(socket, sessionId, serverToken, args, opts?)` | 发起 `tools/call review`：**JSON-RPC `id` 可显式指定**（默认随机大整数，避免跨用例碰撞），返回 `{ relayRequestId, jsonRpcId, response }`；`response` 在评审终态/取消后 resolve | API-RLH1~28 |
 | `sendMcpNotification(socket, sessionId, serverToken, method, params)` | 发送无 `id` 的 JSON-RPC 通知（`notifications/cancelled`），返回 relay `mcp:response`（期望 202） | API-RLH20~24 |
-| `waitPendingReview(token, sessionId, marker, excludeIds)` | 轮询 `sessionReviews(status:PENDING,sessionId)`，取 id 不在 `excludeIds`（发起前已有 id 集合）中的新评审作为本次结果；`SessionReview` 契约不暴露 `summary`（仅 MCP 入参与落库字段），故不以 summary 匹配 | 全部创建类用例 |
+| `waitPendingReview(token, sessionId, marker)` | 轮询 `sessionReviews(status:PENDING,sessionId)` 直到 `files` 含 marker（`summary` 为 MCP `review` 入参透传的唯一标记，经 `SessionReview.summary` 读取） | 全部创建类用例 |
 | `submitReview(token, id, input)` / `closeSession(token, id)` / `cancelGeneration(token, id)` | 对应 GraphQL Mutation | 提交/关闭/停止 |
 | `openUserStream(agentApiBase, token)` | 复用 `tests/api/src/support/user-stream.ts`，按谓词取 `session_review_requested/updated` | SSE 断言 |
 | `readReviewDoc(id)` / `countReviews(filter)` / `seedPendingReview(overrides)` / `readSessionDoc(id)` / `deleteControllerWorkspaceDoc(sessionId)` | `mongoose.connection.db.collection(...)` 直读/直写（直写仅用于扫描、历史原因与只读工作区模拟） | API-RLH32~38 / API-RLH42 |

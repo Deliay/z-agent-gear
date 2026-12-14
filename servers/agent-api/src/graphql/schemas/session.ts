@@ -229,7 +229,7 @@ export const sessionTypeDefs = `#graphql
     updatedAt: String!
   }
 
-  # Review 状态：PENDING 待评审；APPROVED 通过；REJECTED 驳回；COMMENTED 仅评论；CANCELLED 已取消（超时/会话结束）
+  # Review 状态：PENDING 待评审；APPROVED 通过；REJECTED 驳回；COMMENTED 仅评论；CANCELLED 已取消（超时/会话结束/用户取消）
   enum SessionReviewStatus {
     PENDING
     APPROVED
@@ -254,14 +254,17 @@ export const sessionTypeDefs = `#graphql
     # 所属会话标题（查询派生，不落库）：homeOverview.sessionReviews / sessionReview(id) / sessionReviews 查询统一补齐，
     # 会话已删除或不可见时为 null；MCP 回执与 SSE 载荷不含该字段
     sessionTitle: String
+    # 评审背景说明（Agent 经 MCP review 工具传入；纯文本，仅展示；未提供/纯空白为 null）
+    summary: String
     status: SessionReviewStatus!
     # 按文件聚合的批注：{ [file: string]: ReviewComment[] }；PENDING/CANCELLED 为 null
     fileReviews: JSON
     # 总体评审意见
     comment: String
-    # 取消原因（status=CANCELLED 时）：timeout | session_closed | generation_cancelled
+    # 取消原因（status=CANCELLED 时）：timeout | session_closed | user_cancelled | generation_cancelled
     # - timeout：超时（进程定时器或重启后后台兜底扫描收敛）
     # - session_closed：会话 ended/removed 收敛
+    # - user_cancelled：用户在面板主动取消
     # - generation_cancelled：用户停止生成 / MCP 请求取消联动收敛
     cancelReason: String
     createdAt: String!
@@ -972,6 +975,9 @@ export const sessionTypeDefs = `#graphql
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）。
     # 载荷校验失败抛 BAD_USER_INPUT（结构 / 键域 / 数量 / 正文长度 / 总字节），且不改变评审状态。
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
+    # 用户主动取消进行中的评审（仅 PENDING 可取消，CAS 失败统一 Review not found or already resolved；
+    # 成功写 status=CANCELLED、cancelReason=user_cancelled，唤醒 MCP 等待器并推送 SSE）
+    cancelSessionReview(id: ID!): SessionReview!
     # 停止生成：先下发 acp:cancel，再 best-effort 收敛该会话进行中的 PENDING Review
     # （CANCELLED / cancelReason=generation_cancelled）；无可取消评审时无副作用。
     cancelGeneration(sessionId: ID!): Boolean!

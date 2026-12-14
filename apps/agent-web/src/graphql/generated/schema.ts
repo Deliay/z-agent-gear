@@ -1677,6 +1677,7 @@ export type Mutation = {
   bindExternalLoginWithPassword: AuthPayload;
   bindRemoteMcpServer: BindRemoteMcpServerResult;
   cancelGeneration: Scalars['Boolean']['output'];
+  cancelSessionReview: SessionReview;
   cancelSessionTerminal: CancelSessionTerminalPayload;
   changeTenantMemberRole: WorkspaceMember;
   cleanupCloudHostIssuesLabels: CloudHostIssuesLabelCleanupResult;
@@ -1734,6 +1735,7 @@ export type Mutation = {
   deleteWorkspace: Scalars['Boolean']['output'];
   deleteWorktree: DeleteWorktreeResult;
   destroyCloudStorage: CloudStorage;
+  destroyWorkgroupMember: WorkgroupMember;
   destroyWorkgroupSharedWorktree: WorkgroupSharedWorktreeDestroyResult;
   destroyWorkgroupWorktree: WorkgroupWorktreeDestroyResult;
   destroyWorkgroupWorktrees: WorkgroupWorktreeDestroyResult;
@@ -1754,6 +1756,7 @@ export type Mutation = {
   logoutHarness: LogoutHarnessPayload;
   markAllTodoRead: Scalars['Boolean']['output'];
   markTodoRead: Scalars['Boolean']['output'];
+  markWorkgroupMessagesRead: WorkgroupMessagesReadResult;
   nudgeWorkgroupMember: WorkgroupMessage;
   provisionExternalLogin: AuthPayload;
   pushSessionBranch: PushBranchPayload;
@@ -1782,6 +1785,7 @@ export type Mutation = {
   resumeSession: ResumeSessionPayload;
   retryCloudHostSetupOperation: CloudHostSetupOperation;
   retryCloudStorageArchive: CloudStorage;
+  retryWorkgroupMember: WorkgroupMember;
   revertSessionToCheckpoint: RevertCheckpointPayload;
   revokeMcpProxyKey: Scalars['Boolean']['output'];
   revokeMyBillingApiKey: BillingApiKey;
@@ -1917,6 +1921,11 @@ export type MutationBindRemoteMcpServerArgs = {
 
 export type MutationCancelGenerationArgs = {
   sessionId: Scalars['ID']['input'];
+};
+
+
+export type MutationCancelSessionReviewArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2225,6 +2234,12 @@ export type MutationDestroyCloudStorageArgs = {
 };
 
 
+export type MutationDestroyWorkgroupMemberArgs = {
+  id: Scalars['ID']['input'];
+  memberId: Scalars['ID']['input'];
+};
+
+
 export type MutationDestroyWorkgroupSharedWorktreeArgs = {
   id: Scalars['ID']['input'];
 };
@@ -2331,6 +2346,11 @@ export type MutationLogoutHarnessArgs = {
 
 export type MutationMarkTodoReadArgs = {
   todoId: Scalars['ID']['input'];
+};
+
+
+export type MutationMarkWorkgroupMessagesReadArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2486,6 +2506,12 @@ export type MutationRetryCloudHostSetupOperationArgs = {
 
 export type MutationRetryCloudStorageArchiveArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationRetryWorkgroupMemberArgs = {
+  id: Scalars['ID']['input'];
+  memberId: Scalars['ID']['input'];
 };
 
 
@@ -3912,6 +3938,7 @@ export type SessionReview = {
   sessionId: Scalars['ID']['output'];
   sessionTitle?: Maybe<Scalars['String']['output']>;
   status: SessionReviewStatus;
+  summary?: Maybe<Scalars['String']['output']>;
 };
 
 export type SessionReviewAction =
@@ -4437,13 +4464,16 @@ export type WorkflowTemplateNodeInput = {
 
 export type Workgroup = {
   __typename?: 'Workgroup';
+  agentConfig?: Maybe<WorkgroupAgentConfig>;
   controllerId: Scalars['ID']['output'];
   createdAt: Scalars['String']['output'];
+  goal: Scalars['String']['output'];
   id: Scalars['ID']['output'];
   initNewWorktree: Scalars['Boolean']['output'];
   members: Array<WorkgroupMember>;
   messages: Array<WorkgroupMessage>;
   name: Scalars['String']['output'];
+  projectWorkspace?: Maybe<WorkgroupProjectWorkspace>;
   status: WorkgroupStatus;
   unreadForHuman: Scalars['Int']['output'];
   workspaceId: Scalars['ID']['output'];
@@ -4454,6 +4484,13 @@ export type Workgroup = {
   worktreeMode: WorktreeMode;
   worktreePath?: Maybe<Scalars['String']['output']>;
   worktreeRemovedAt?: Maybe<Scalars['String']['output']>;
+};
+
+export type WorkgroupAgentConfig = {
+  __typename?: 'WorkgroupAgentConfig';
+  acpServerType: Scalars['String']['output'];
+  modeId?: Maybe<Scalars['String']['output']>;
+  modelId?: Maybe<Scalars['String']['output']>;
 };
 
 export type WorkgroupMember = {
@@ -4553,6 +4590,20 @@ export type WorkgroupMessageInput = {
   receivers?: InputMaybe<Array<Scalars['String']['input']>>;
   slug?: InputMaybe<Scalars['String']['input']>;
   subject?: InputMaybe<Scalars['String']['input']>;
+};
+
+export type WorkgroupMessagesReadResult = {
+  __typename?: 'WorkgroupMessagesReadResult';
+  markedCount: Scalars['Int']['output'];
+  unreadForHuman: Scalars['Int']['output'];
+};
+
+export type WorkgroupProjectWorkspace = {
+  __typename?: 'WorkgroupProjectWorkspace';
+  controllerName?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  path: Scalars['String']['output'];
 };
 
 export type WorkgroupSharedWorktree = {

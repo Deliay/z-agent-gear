@@ -2,6 +2,7 @@ import { GraphQLError, type GraphQLResolveInfo, type SelectionSetNode } from 'gr
 import {
   WorkgroupError,
   workgroupService,
+  normalizeGroupAgentConfig,
   normalizeMemberAgentConfig,
   type WorkgroupMemberView,
   type WorkgroupMessageView,
@@ -117,6 +118,71 @@ export function wantsMemberRuntime(info: GraphQLResolveInfo): boolean {
   );
 }
 
+function selectionHasField(
+  selectionSet: SelectionSetNode | undefined,
+  fragments: GraphQLResolveInfo['fragments'],
+  fieldName: string,
+  depth = 0,
+): boolean {
+  if (!selectionSet || depth > 20) return false;
+  for (const selection of selectionSet.selections) {
+    if (selection.kind === 'Field') {
+      if (selection.name.value === fieldName) return true;
+      if (selectionHasField(selection.selectionSet, fragments, fieldName, depth + 1)) return true;
+    } else if (selection.kind === 'InlineFragment') {
+      if (selectionHasField(selection.selectionSet, fragments, fieldName, depth + 1)) return true;
+    } else if (selection.kind === 'FragmentSpread') {
+      const fragment = fragments[selection.name.value];
+      if (fragment && selectionHasField(fragment.selectionSet, fragments, fieldName, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 本请求是否请求了 `Workgroup.projectWorkspace`（含 inline fragment / fragment spread）。
+ * false → 服务端零额外查询；true → 固定 +2 次批量 join。
+ */
+export function wantsWorkgroupEnvironment(info: GraphQLResolveInfo): boolean {
+  return info.fieldNodes.some((fieldNode) =>
+    selectionHasField(fieldNode.selectionSet, info.fragments, 'projectWorkspace'),
+  );
+}
+
+function selectionHasRuntimeField(
+  selectionSet: SelectionSetNode | undefined,
+  fragments: GraphQLResolveInfo['fragments'],
+  depth = 0,
+): boolean {
+  if (!selectionSet || depth > 20) return false;
+  for (const selection of selectionSet.selections) {
+    if (selection.kind === 'Field') {
+      if (MEMBER_RUNTIME_FIELDS.has(selection.name.value)) return true;
+      if (selectionHasRuntimeField(selection.selectionSet, fragments, depth + 1)) return true;
+    } else if (selection.kind === 'InlineFragment') {
+      if (selectionHasRuntimeField(selection.selectionSet, fragments, depth + 1)) return true;
+    } else if (selection.kind === 'FragmentSpread') {
+      const fragment = fragments[selection.name.value];
+      if (
+        fragment &&
+        selectionHasRuntimeField(fragment.selectionSet, fragments, depth + 1)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 根节点即成员对象（销毁/重试返回 `WorkgroupMember!`）时的运行态字段判定 */
+export function wantsMemberRuntimeOnObject(info: GraphQLResolveInfo): boolean {
+  return info.fieldNodes.some((fieldNode) =>
+    selectionHasRuntimeField(fieldNode.selectionSet, info.fragments),
+  );
+}
+
 export const workgroupResolvers = {
   Query: {
     workgroups: async (
@@ -129,6 +195,7 @@ export const workgroupResolvers = {
       return wrap(() =>
         workgroupService.listViews(userId, args.archived ?? undefined, {
           withRuntime: wantsMemberRuntime(info),
+          withEnvironment: wantsWorkgroupEnvironment(info),
         }),
       );
     },
@@ -150,6 +217,7 @@ export const workgroupResolvers = {
       return wrap(() =>
         workgroupService.get(userId, args.id, {
           withRuntime: wantsMemberRuntime(info),
+          withEnvironment: wantsWorkgroupEnvironment(info),
         }),
       );
     },
@@ -195,16 +263,24 @@ export const workgroupResolvers = {
         };
       },
       context: AuthContext,
+      info: GraphQLResolveInfo,
     ): Promise<WorkgroupView> => {
       const userId = requireUser(context);
       return wrap(() =>
-        workgroupService.createByUser(userId, {
-          ...args.input,
-          modeId: args.input.modeId ?? undefined,
-          modelId: args.input.modelId ?? undefined,
-          worktreeMode: args.input.worktreeMode ?? undefined,
-          initNewWorktree: args.input.initNewWorktree ?? undefined,
-        }),
+        workgroupService.createByUser(
+          userId,
+          {
+            ...args.input,
+            modeId: args.input.modeId ?? undefined,
+            modelId: args.input.modelId ?? undefined,
+            worktreeMode: args.input.worktreeMode ?? undefined,
+            initNewWorktree: args.input.initNewWorktree ?? undefined,
+          },
+          {
+            withRuntime: wantsMemberRuntime(info),
+            withEnvironment: wantsWorkgroupEnvironment(info),
+          },
+        ),
       );
     },
     sendWorkgroupMessage: async (
@@ -272,11 +348,14 @@ export const workgroupResolvers = {
       _parent: unknown,
       args: { id: string; destroyWorktrees?: boolean | null },
       context: AuthContext,
+      info: GraphQLResolveInfo,
     ): Promise<WorkgroupView> => {
       const userId = requireUser(context);
       return wrap(() =>
         workgroupService.archive(userId, args.id, {
           destroyWorktrees: args.destroyWorktrees === true,
+          withRuntime: wantsMemberRuntime(info),
+          withEnvironment: wantsWorkgroupEnvironment(info),
         }),
       );
     },
@@ -291,6 +370,40 @@ export const workgroupResolvers = {
           destroyWorktrees: args.destroyWorktrees !== false,
         }),
       );
+    },
+    destroyWorkgroupMember: async (
+      _parent: unknown,
+      args: { id: string; memberId: string },
+      context: AuthContext,
+      info: GraphQLResolveInfo,
+    ) => {
+      const userId = requireUser(context);
+      return wrap(() =>
+        workgroupService.destroyMemberForUser(userId, args.id, args.memberId, {
+          withRuntime: wantsMemberRuntimeOnObject(info),
+        }),
+      );
+    },
+    retryWorkgroupMember: async (
+      _parent: unknown,
+      args: { id: string; memberId: string },
+      context: AuthContext,
+      info: GraphQLResolveInfo,
+    ) => {
+      const userId = requireUser(context);
+      return wrap(() =>
+        workgroupService.retryMember(userId, args.id, args.memberId, {
+          withRuntime: wantsMemberRuntimeOnObject(info),
+        }),
+      );
+    },
+    markWorkgroupMessagesRead: async (
+      _parent: unknown,
+      args: { id: string },
+      context: AuthContext,
+    ): Promise<{ markedCount: number; unreadForHuman: number }> => {
+      const userId = requireUser(context);
+      return wrap(() => workgroupService.markAllMessagesReadForHuman(userId, args.id));
     },
     destroyWorkgroupWorktree: async (
       _parent: unknown,
@@ -316,6 +429,14 @@ export const workgroupResolvers = {
       const userId = requireUser(context);
       return wrap(() => destroySharedWorktree(userId, args.id));
     },
+  },
+  /**
+   * 组默认配置空对象物化归一（backend-rules）：与 assembleViews 双归一，
+   * 防历史 `{}` 在非空 `acpServerType` 字段上崩查询。
+   */
+  Workgroup: {
+    agentConfig: (parent: { agentConfig?: unknown }) =>
+      normalizeGroupAgentConfig(parent?.agentConfig),
   },
   /** Mongoose 嵌套子文档空对象物化归一（backend-rules）：缺 acpServerType → null（继承） */
   WorkgroupMember: {

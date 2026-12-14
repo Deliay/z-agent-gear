@@ -144,7 +144,11 @@ export function resolveReviewFiles(
 }
 
 function toCancelReason(value: unknown): ReviewCancelReason {
-  return value === 'session_closed' || value === 'generation_cancelled' ? value : 'timeout';
+  return value === 'session_closed' ||
+    value === 'generation_cancelled' ||
+    value === 'user_cancelled'
+    ? value
+    : 'timeout';
 }
 
 /** 已终态评审 → 唤醒等待器的统一结果（与 submit/cancel 的等待结果同源）。 */

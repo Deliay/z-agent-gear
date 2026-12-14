@@ -123,7 +123,7 @@ vi.mock('../../models/session.js', () => ({
 }));
 
 vi.mock('../../services/session-review-service.js', () => ({
-  sessionReviewService: { findById: vi.fn(), listByUser: vi.fn(), submit: vi.fn() },
+  sessionReviewService: { findById: vi.fn(), listByUser: vi.fn(), submit: vi.fn(), cancel: vi.fn() },
 }));
 
 vi.mock('../../services/session-queue.js', () => ({
@@ -835,6 +835,48 @@ describe('Query.sessionReviews / sessionReview（契约 §3.2 增量）', () => 
     await expect(
       sessionResolvers.Query.sessionReview({}, { id: 'r1' }, emptyCtx),
     ).rejects.toThrow('Not authenticated');
+  });
+});
+
+describe('Mutation.cancelSessionReview（T-RXP9）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('未认证拒绝，不调用服务层', async () => {
+    await expect(
+      sessionResolvers.Mutation.cancelSessionReview(
+        {},
+        { id: 'r1' },
+        { currentUser: null } as never,
+      ),
+    ).rejects.toThrow('Not authenticated');
+    expect(sessionReviewService.cancel).not.toHaveBeenCalled();
+  });
+
+  it('透传 currentUser.id 与 id，成功返回终态 SessionReview', async () => {
+    const cancelled = {
+      id: 'r1',
+      sessionId: 's1',
+      status: 'CANCELLED',
+      cancelReason: 'user_cancelled',
+      resolvedAt: '2026-12-14T01:00:00.000Z',
+    };
+    vi.mocked(sessionReviewService.cancel).mockResolvedValue(cancelled as never);
+
+    await expect(
+      sessionResolvers.Mutation.cancelSessionReview({}, { id: 'r1' }, context),
+    ).resolves.toEqual(cancelled);
+    expect(sessionReviewService.cancel).toHaveBeenCalledWith('user-1', 'r1');
+  });
+
+  it('CAS 失败文案原样透传（Review not found or already resolved）', async () => {
+    vi.mocked(sessionReviewService.cancel).mockRejectedValue(
+      new Error('Review not found or already resolved'),
+    );
+    await expect(
+      sessionResolvers.Mutation.cancelSessionReview({}, { id: 'r1' }, context),
+    ).rejects.toThrow('Review not found or already resolved');
   });
 });
 

@@ -31,7 +31,13 @@ interface AcpCapability {
 
 const DEFAULT_OPTION_VALUE = '__default__';
 const NAME_MAX_LENGTH = 64;
-const GOAL_MAX_LENGTH = 2000;
+/**
+ * 工作组目标上限（#765）：与服务端 `WORKGROUP_GOAL_MAX_LENGTH` 对齐。
+ * 超限以服务端校验为准，前端只做提示与字数计数。
+ */
+const GOAL_MAX_LENGTH = 32000;
+/** 接近上限时用 warning 语义色提示（剩余 < 2000 字） */
+const GOAL_WARNING_THRESHOLD = GOAL_MAX_LENGTH - 2000;
 
 const WORKTREE_MODE_OPTIONS: Array<{
   value: WorktreeMode;
@@ -225,6 +231,30 @@ export default function CreateWorkgroupDialog({
               className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
               required
             />
+            <div className="mt-1 flex min-w-0 items-center justify-between gap-2 text-xs">
+              <span
+                data-testid="create-workgroup-goal-limit"
+                className={cn(
+                  'min-w-0 text-muted-foreground',
+                  goal.length >= GOAL_WARNING_THRESHOLD && 'text-warning-text',
+                )}
+              >
+                最长 {GOAL_MAX_LENGTH} 字符
+                {goal.length >= GOAL_WARNING_THRESHOLD &&
+                  (goal.length >= GOAL_MAX_LENGTH ? ' · 已达上限' : ' · 接近上限')}
+              </span>
+              <span
+                data-testid="create-workgroup-goal-counter"
+                className={cn(
+                  'shrink-0 tabular-nums',
+                  goal.length >= GOAL_WARNING_THRESHOLD
+                    ? 'text-warning-text'
+                    : 'text-muted-foreground',
+                )}
+              >
+                {goal.length} / {GOAL_MAX_LENGTH}
+              </span>
+            </div>
           </div>
 
           <div>

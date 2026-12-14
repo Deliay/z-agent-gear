@@ -11,7 +11,6 @@ import {
   deleteControllerWorkspaceDoc,
   deleteReviewsByMarker,
   gqlJson,
-  listReviewIds,
   openUserStream,
   parseToolResult,
   readReview,
@@ -70,8 +69,6 @@ async function newPending(
 }> {
   const value = marker(label);
   const sessionId = options.sessionId ?? sessionA;
-  // SessionReview 契约不暴露 summary，用「发起前已有 id」差集定位本次新建评审。
-  const knownIds = await listReviewIds(tokenA, sessionId);
   const handle = startPreviewTool(
     controller.socket,
     sessionId,
@@ -80,7 +77,7 @@ async function newPending(
     { jsonRpcId: options.jsonRpcId },
   );
   handle.response.catch(() => undefined);
-  const review = await waitPendingReview(tokenA, sessionId, value, knownIds);
+  const review = await waitPendingReview(tokenA, sessionId, value);
   return { marker: value, review, handle };
 }
 

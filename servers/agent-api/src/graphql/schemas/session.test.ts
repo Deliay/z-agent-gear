@@ -319,6 +319,79 @@ describe('Review 查询口径契约对齐（T-SR11 双写守卫）', () => {
   });
 });
 
+describe('Review 背景与用户取消契约对齐（T-RXP7 双写守卫）', () => {
+  function objectFields(document: ReturnType<typeof parse>, typeName: string) {
+    const definition = document.definitions.find(
+      (item) => item.kind === Kind.OBJECT_TYPE_DEFINITION && item.name.value === typeName,
+    );
+    expect(definition).toBeDefined();
+    const fields =
+      (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+        .fields ?? [];
+    return new Map(fields.map((field) => [field.name.value, field]));
+  }
+
+  function mutationFields(document: ReturnType<typeof parse>) {
+    const merged = new Map<string, { name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }>();
+    for (const definition of document.definitions) {
+      const isMutation =
+        (definition.kind === Kind.OBJECT_TYPE_DEFINITION ||
+          definition.kind === Kind.OBJECT_TYPE_EXTENSION) &&
+        (definition as { name?: { value: string } }).name?.value === 'Mutation';
+      if (!isMutation) continue;
+      const fields =
+        (definition as { fields?: Array<{ name: { value: string }; type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }> })
+          .fields ?? [];
+      for (const field of fields) merged.set(field.name.value, field);
+    }
+    return merged;
+  }
+
+  function describeField(field: { type: unknown; arguments?: Array<{ name: { value: string }; type: unknown }> }) {
+    const args = (field.arguments ?? [])
+      .map((argument) => `${argument.name.value}: ${print(argument.type as never)}`)
+      .join(', ');
+    return `${print(field.type as never)}(${args})`;
+  }
+
+  it('SessionReview.summary 在契约与手写 schema 双写同现且可空', () => {
+    const contract = parse(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+    const contractFields = objectFields(contract, 'SessionReview');
+    const schemaFields = objectFields(parse(sessionTypeDefs), 'SessionReview');
+
+    expect(contractFields.has('summary')).toBe(true);
+    expect(schemaFields.has('summary')).toBe(true);
+    expect(print(contractFields.get('summary')!.type as never)).toBe('String');
+    expect(print(schemaFields.get('summary')!.type as never)).toBe('String');
+  });
+
+  it('cancelSessionReview 签名在契约与手写 schema 逐项一致', () => {
+    const contract = parse(
+      readFileSync(resolve(process.cwd(), '../../contracts/agent-session.graphql'), 'utf-8'),
+    );
+    const contractMutation = mutationFields(contract).get('cancelSessionReview');
+    const schemaMutation = mutationFields(parse(sessionTypeDefs)).get('cancelSessionReview');
+
+    expect(contractMutation).toBeDefined();
+    expect(schemaMutation).toBeDefined();
+    expect(describeField(contractMutation!)).toBe('SessionReview!(id: ID!)');
+    expect(describeField(schemaMutation!)).toBe(describeField(contractMutation!));
+  });
+
+  it('user_cancelled 取消原因与终态注释在契约与手写 schema 同现', () => {
+    const contract = readFileSync(
+      resolve(process.cwd(), '../../contracts/agent-session.graphql'),
+      'utf-8',
+    );
+    for (const sdl of [contract, sessionTypeDefs]) {
+      expect(sdl).toContain('timeout | session_closed | user_cancelled');
+      expect(sdl).toContain('用户取消');
+    }
+  });
+});
+
 describe('CreateSessionInput.additionalDirectories 契约对齐（T-ADIR schema 双写守卫）', () => {
   it('契约与 agent-api GraphQL schema 均声明 additionalDirectories: [String!]', () => {
     const contract = readFileSync(

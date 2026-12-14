@@ -16,8 +16,8 @@ const sessionReviewFileSchema = new Schema(
  * 会话内建 Review（Agent 经平台 MCP `agent-session-preview-tools.review` 发起）。
  *
  * 状态机：PENDING →（submit CAS）APPROVED / REJECTED / COMMENTED
- *                    →（超时 / 会话结束 / 停止生成 / MCP 取消 CAS）CANCELLED
- *                      cancelReason: timeout | session_closed | generation_cancelled。
+ *                    →（超时 / 会话结束 / 用户取消 / 停止生成 / MCP 取消 CAS）CANCELLED
+ *                      cancelReason: timeout | session_closed | user_cancelled | generation_cancelled。
  * 终态迁移统一走 `SessionReviewService.cancelPendingReview`（只对 CAS 命中记录推送/唤醒）。
  *
  * 提交载荷约束（GraphQL `submitSessionReview`，服务层校验）：fileReviews 为 plain object、
@@ -44,7 +44,7 @@ const sessionReviewSchema = new Schema({
   /** { [file: string]: ReviewComment[] }，提交时写入；PENDING/CANCELLED 为 null */
   fileReviews: { type: Schema.Types.Mixed },
   comment: { type: String },
-  /** timeout | session_closed | generation_cancelled（status=CANCELLED 时；无枚举约束，兼容历史值） */
+  /** timeout | session_closed | user_cancelled | generation_cancelled（status=CANCELLED 时；无枚举约束，兼容历史值） */
   cancelReason: { type: String },
   createdAt: { type: Date, default: Date.now },
   resolvedAt: { type: Date },

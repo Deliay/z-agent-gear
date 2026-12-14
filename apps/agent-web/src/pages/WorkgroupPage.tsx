@@ -6,14 +6,18 @@ import { Archive, MessageSquare, Network, Trash2, Users } from 'lucide-react';
 import {
   ARCHIVE_WORKGROUP,
   DELETE_WORKGROUP,
+  DESTROY_WORKGROUP_MEMBER,
   GET_WORKGROUP,
   GET_WORKGROUP_SUMMARIES,
   NUDGE_WORKGROUP_MEMBER,
+  RETRY_WORKGROUP_MEMBER,
   SWITCH_WORKGROUP_MEMBER_MODEL,
   type ArchiveWorkgroupMutation,
   type DeleteWorkgroupMutation,
+  type DestroyWorkgroupMemberMutation,
   type GetWorkgroupQuery,
   type NudgeWorkgroupMemberMutation,
+  type RetryWorkgroupMemberMutation,
   type SwitchWorkgroupMemberModelMutation,
   type WorkgroupMemberData,
 } from '@/graphql/workgroup';
@@ -26,6 +30,7 @@ import WorkgroupMessagesTab from '@/components/workgroup/WorkgroupMessagesTab';
 import WorkgroupGraphTab from '@/components/workgroup/WorkgroupGraphTab';
 import WorkgroupWorktreesTab from '@/components/workgroup/WorkgroupWorktreesTab';
 import WorkgroupArchiveDialog from '@/components/workgroup/WorkgroupArchiveDialog';
+import WorkgroupEnvironmentSummary from '@/components/workgroup/WorkgroupEnvironmentSummary';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -90,6 +95,12 @@ export default function WorkgroupPage() {
   const [switchWorkgroupMemberModel] = useMutation<SwitchWorkgroupMemberModelMutation>(
     SWITCH_WORKGROUP_MEMBER_MODEL,
   );
+  const [destroyWorkgroupMember] = useMutation<DestroyWorkgroupMemberMutation>(
+    DESTROY_WORKGROUP_MEMBER,
+  );
+  const [retryWorkgroupMember] = useMutation<RetryWorkgroupMemberMutation>(
+    RETRY_WORKGROUP_MEMBER,
+  );
 
   const workgroup = data?.workgroup;
   const members = workgroup?.members ?? [];
@@ -102,6 +113,13 @@ export default function WorkgroupPage() {
     members.find((member) => member.slug === selectedSlug) ?? orchestrator;
   const selectedSessionId = selectedMember?.sessionId ?? null;
   const archived = workgroup?.status === 'ARCHIVED';
+  /**
+   * 只读态同步信号（#765）：`SessionView` 的 key 只保留 sessionId，运行态变化
+   * 不再重挂载；页面以成员状态 / 会话状态 / 组状态组合 token 触发服务端只读态重拉。
+   */
+  const readOnlySyncToken = selectedMember
+    ? `${selectedMember.state}:${selectedMember.sessionStatus ?? ''}:${workgroup?.status ?? ''}`
+    : undefined;
 
   const handleSelectMember = (member: WorkgroupMemberData) => {
     if (member.kind === 'HUMAN') {
@@ -225,6 +243,37 @@ export default function WorkgroupPage() {
     }
   };
 
+  /**
+   * 用户侧重试拉起（#765 / PRD 功能点 7）：
+   * 仅无会话的 FAILED 成员（含历史失败编排者）可用；失败抛出由成员行就地展示。
+   */
+  const handleRetryMember = async (member: WorkgroupMemberData) => {
+    if (!workgroup) return;
+    try {
+      await retryWorkgroupMember({ variables: { id: workgroup.id, memberId: member.id } });
+      toast.success('已重新拉起该成员，正在创建会话');
+      await refetch();
+    } catch (err) {
+      throw err instanceof Error ? err : new Error('重试拉起失败，请稍后重试');
+    }
+  };
+
+  /**
+   * 用户侧销毁成员（#765 / PRD 功能点 7）：
+   * 立即停止工作并关闭会话（保留只读回看），不删除工作副本；
+   * 失败抛出由二次确认弹窗就地展示。
+   */
+  const handleDestroyMember = async (member: WorkgroupMemberData) => {
+    if (!workgroup) return;
+    try {
+      await destroyWorkgroupMember({ variables: { id: workgroup.id, memberId: member.id } });
+      toast.success('成员已销毁，会话转为只读回看');
+      await refetch();
+    } catch (err) {
+      throw err instanceof Error ? err : new Error('销毁失败，请稍后重试');
+    }
+  };
+
   if (loading && !workgroup) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -258,8 +307,9 @@ export default function WorkgroupPage() {
         >
           {selectedMember && selectedSessionId ? (
             <SessionView
-              key={`${selectedMember.sessionId}:${selectedMember.state}:${workgroup.status}`}
+              key={selectedMember.sessionId}
               sessionId={selectedSessionId}
+              readOnlySyncToken={readOnlySyncToken}
               onDeleted={() => navigate('/')}
               onForked={(forkedSessionId) => navigate(`/sessions/${forkedSessionId}`)}
             />
@@ -271,7 +321,7 @@ export default function WorkgroupPage() {
                 description={
                   selectedMember
                     ? selectedMember.state === 'FAILED'
-                      ? '成员会话拉起失败，需编排者重建角色。'
+                      ? '成员会话拉起失败，可在成员列表点击「重试拉起」恢复。'
                       : selectedMember.state === 'DESTROYED'
                         ? '成员已销毁，历史会话不可用。'
                         : '成员会话仍在创建中，请稍后刷新。'
@@ -347,6 +397,7 @@ export default function WorkgroupPage() {
               )}
               {archived && <span>已归档，成员会话仅只读回看</span>}
             </div>
+            <WorkgroupEnvironmentSummary workgroup={workgroup} />
           </header>
 
           <div
@@ -387,6 +438,9 @@ export default function WorkgroupPage() {
                 onNudgeMember={handleNudgeMember}
                 onSwitchMemberModel={handleSwitchMemberModel}
                 switchingSlug={switchingSlug}
+                groupAgentConfig={workgroup.agentConfig ?? null}
+                onRetryMember={handleRetryMember}
+                onDestroyMember={handleDestroyMember}
               />
             )}
             {activeTab === 'messages' && (
@@ -395,11 +449,17 @@ export default function WorkgroupPage() {
                 workgroupId={workgroup.id}
                 members={members}
                 archived={archived}
+                unreadForHuman={workgroup.unreadForHuman}
                 onSent={() => void refetch()}
               />
             )}
             {activeTab === 'graph' && (
-              <WorkgroupGraphTab members={members} messages={workgroup.messages} />
+              <WorkgroupGraphTab
+                members={members}
+                messages={workgroup.messages}
+                selectedSlug={selectedMember?.slug ?? null}
+                onSelectMember={handleSelectMember}
+              />
             )}
             {activeTab === 'worktrees' && (
               <WorkgroupWorktreesTab

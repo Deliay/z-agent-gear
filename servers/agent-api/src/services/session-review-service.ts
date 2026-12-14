@@ -33,10 +33,20 @@ export interface SessionReviewSubmitInput {
   status: 'approve' | 'reject' | 'comment';
 }
 
-export type ReviewCancelReason = 'timeout' | 'session_closed' | 'generation_cancelled';
+export type ReviewCancelReason =
+  | 'timeout'
+  | 'session_closed'
+  | 'user_cancelled'
+  | 'generation_cancelled';
 
 /** 取消来源（结构化日志 review.cancel.source，供监控区分链路）。 */
-export type ReviewCancelSource = 'timer' | 'sweeper' | 'session' | 'generation' | 'mcp';
+export type ReviewCancelSource =
+  | 'timer'
+  | 'sweeper'
+  | 'session'
+  | 'generation'
+  | 'mcp'
+  | 'user';
 
 export type ReviewWaitResult =
   | { kind: 'resolved'; review: Record<string, unknown> }
@@ -68,6 +78,9 @@ export class SessionReviewService {
       id,
       sessionId: String(doc.sessionId),
       files: ((doc.files ?? []) as Array<{ path: string }>).map((file) => file.path),
+      // 背景为纯文本，未提供/纯空白统一为 null（不改写原文、不截断）
+      summary:
+        typeof doc.summary === 'string' && doc.summary.trim() !== '' ? doc.summary : null,
       status: doc.status,
       fileReviews: doc.fileReviews ?? null,
       comment: doc.comment ?? null,
@@ -253,15 +266,17 @@ export class SessionReviewService {
   /**
    * 终态迁移唯一出口：逐条 CAS `PENDING → CANCELLED(cancelReason)`。
    * 只有 CAS 命中才推送 SSE / 唤醒等待方；未命中（已被提交/取消）返回 `null`。
+   * 用户主动取消传 `userId` 复用同一归属 CAS（workspace 上下文下自动补 tenantId）。
    */
   async cancelPendingReview(
     reviewId: string,
     reason: ReviewCancelReason,
-    options: { sessionId?: string; source?: ReviewCancelSource } = {},
+    options: { sessionId?: string; userId?: string; source?: ReviewCancelSource } = {},
   ): Promise<Record<string, unknown> | null> {
     if (!mongoose.isValidObjectId(reviewId)) return null;
     const filter: Record<string, unknown> = { _id: reviewId, status: 'PENDING' };
     if (options.sessionId) filter.sessionId = options.sessionId;
+    if (options.userId) Object.assign(filter, userOwnedFilter(options.userId));
     const doc = await SessionReview.findOneAndUpdate(
       filter,
       { $set: { status: 'CANCELLED', cancelReason: reason, resolvedAt: new Date() } },
@@ -273,6 +288,29 @@ export class SessionReviewService {
     log.info({ reviewId, source: options.source ?? 'session', reason }, 'review.cancel');
     this.notify(String(doc.userId), 'session_review_updated', mapped);
     this.wakeWaiter(reviewId, { kind: 'cancelled', reason });
+    return mapped;
+  }
+
+  /**
+   * 用户主动取消：与提交共享同一 `PENDING + 归属` CAS。
+   * CAS 未命中（终态/不存在/非法 id/他人/跨租户）统一文案；成功方负责唤醒等待器与推送 SSE。
+   */
+  async cancel(userId: string, id: string): Promise<Record<string, unknown>> {
+    if (!mongoose.isValidObjectId(id)) {
+      throw new Error('Review not found or already resolved');
+    }
+    const mapped = await this.cancelPendingReview(id, 'user_cancelled', {
+      userId,
+      source: 'user',
+    });
+    if (!mapped) {
+      log.debug({ reviewId: id }, 'session-review-cancel-cas-miss');
+      throw new Error('Review not found or already resolved');
+    }
+    log.info(
+      { reviewId: id, sessionId: String(mapped.sessionId), reason: 'user_cancelled' },
+      'session-review-cancelled',
+    );
     return mapped;
   }
 
@@ -349,7 +387,24 @@ export class SessionReviewService {
 
   private async timeoutReview(reviewId: string): Promise<void> {
     try {
-      await this.cancelPendingReview(reviewId, 'timeout', { source: 'timer' });
+      const mapped = await this.cancelPendingReview(reviewId, 'timeout', { source: 'timer' });
+      if (mapped) return;
+
+      // CAS 未命中：可能已被用户取消 / 提交 / 会话关闭抢先写入终态。
+      // 必须回读真实终态并按真实原因/结论唤醒，避免把等待器错误解析为 timeout。
+      const current = await SessionReview.findById(reviewId).lean();
+      if (current) {
+        log.warn({ reviewId, status: current.status }, 'session-review-terminal-cas-miss');
+        const currentMapped = this.mapReview(current as unknown as Record<string, unknown>);
+        if (current.status === 'CANCELLED') {
+          const reason = (current.cancelReason as ReviewCancelReason | null | undefined) ?? 'timeout';
+          this.wakeWaiter(reviewId, { kind: 'cancelled', reason });
+        } else if (current.status !== 'PENDING') {
+          this.wakeWaiter(reviewId, { kind: 'resolved', review: currentMapped });
+        } else {
+          this.wakeWaiter(reviewId, { kind: 'cancelled', reason: 'timeout' });
+        }
+      }
     } catch (err) {
       log.warn({ err, reviewId }, 'review timeout CAS failed');
     } finally {
