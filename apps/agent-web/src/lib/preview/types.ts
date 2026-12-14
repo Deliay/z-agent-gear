@@ -10,6 +10,18 @@
  * 的既有预览行为（预览模式零回归）。
  */
 
+export type MarkdownResolutionLevel = 'dom-exact' | 'search' | 'block';
+
+export interface MarkdownSelectionResolution {
+  anchor: Extract<ReviewAnchor, { kind: 'markdown' }>;
+  level: MarkdownResolutionLevel;
+}
+
+export interface HtmlSelectionEntry {
+  selector: string;
+  innerHtml: string;
+}
+
 export type ReviewAnchor =
   | { kind: 'code'; filePath: string; startLine: number; endLine: number }
   | { kind: 'html'; selector: string; innerHtml: string }

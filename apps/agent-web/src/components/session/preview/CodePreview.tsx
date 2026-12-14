@@ -4,6 +4,8 @@ import { loadMonaco, type MonacoModule } from '../../../lib/preview/monaco-loade
 import { languageFromPath } from '../../../lib/language-from-path';
 import { AnnotationPopup } from './AnnotationPopup';
 import { AnnotationList } from './AnnotationList';
+import { useLocateFeedback } from './useLocateFeedback';
+import type { PopupRectLike } from '../../../lib/preview/popup-position';
 import type {
   AnnotationBatch,
   ReviewAnnotationBinding,
@@ -89,9 +91,56 @@ type EditorHandle = {
   getLineChanges?: () => Array<{ modifiedStartLineNumber: number }>;
   deltaDecorations?: (old: string[], next: Array<Record<string, unknown>>) => string[];
   getModel?: () => { getLineCount?: () => number } | null;
+  getScrolledVisiblePosition?: (position: { lineNumber: number; column: number }) => {
+    top: number;
+    left: number;
+    height: number;
+    width?: number;
+  } | null;
   saveViewState?: () => unknown;
   restoreViewState?: (state: unknown) => void;
 };
+
+type ScrolledPositionProvider = {
+  getScrolledVisiblePosition?: EditorHandle['getScrolledVisiblePosition'];
+};
+
+function computeCodeAnchorRect(
+  editor: ScrolledPositionProvider | null,
+  host: HTMLElement | null,
+  line: number,
+): PopupRectLike | null {
+  if (!host) return null;
+  const hostRect = host.getBoundingClientRect();
+  if (editor?.getScrolledVisiblePosition) {
+    try {
+      const pos = editor.getScrolledVisiblePosition({ lineNumber: line, column: 1 });
+      if (pos && Number.isFinite(pos.top) && Number.isFinite(pos.left)) {
+        const height = pos.height > 0 ? pos.height : 18;
+        const width = pos.width ?? 0;
+        return {
+          left: hostRect.left + pos.left,
+          top: hostRect.top + pos.top,
+          right: hostRect.left + pos.left + width,
+          bottom: hostRect.top + pos.top + height,
+          width,
+          height,
+        };
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  // D2：无行位置 API 时锚定宿主右上安全区
+  return {
+    left: hostRect.right,
+    top: hostRect.top + 8,
+    right: hostRect.right,
+    bottom: hostRect.top + 8,
+    width: 0,
+    height: 0,
+  };
+}
 
 export function CodePreview({
   filePath,
@@ -116,6 +165,8 @@ export function CodePreview({
   const [annotate, setAnnotate] = useState(false);
   const [range, setRange] = useState<LineRange | null>(null);
   const [popupOpen, setPopupOpen] = useState(false);
+  const [popupAnchorRect, setPopupAnchorRect] = useState<PopupRectLike | null>(null);
+  const [popupContainerRect, setPopupContainerRect] = useState<PopupRectLike | null>(null);
   const [localComments, setLocalComments] = useState<ReviewComment[]>([]);
   const [summary, setSummary] = useState('');
   const anchorLineRef = useRef<number | null>(null);
@@ -126,25 +177,28 @@ export function CodePreview({
     () => (controlled ? comments ?? [] : localComments),
     [controlled, comments, localComments],
   );
-  // 评审模式批注恒开；终态只读（editable=false）时仅保留定位能力
-  const annotateEnabled = controlled ? true : annotate;
-  const selectionEnabled = annotateEnabled && (!controlled || editable);
-
-  const isDiff = oldText !== undefined && oldText !== null;
-
-  // 定位逻辑只在 activeCommentId 变化时读一次批注（避免每次输入新数组触发重复定位）
   useEffect(() => {
     commentsRef.current = effectiveComments;
   }, [effectiveComments]);
+  // 评审模式批注恒开；终态只读（editable=false）时仅保留定位能力
+  const annotateEnabled = controlled ? true : annotate;
+  const selectionEnabled = annotateEnabled && (!controlled || editable);
+  const { locateFailedIds, markLocated, markFailed, reset: resetLocateFeedback } = useLocateFeedback(
+    effectiveComments.map((comment) => comment.id),
+    `${filePath}:${content}`,
+  );
+
+  const isDiff = oldText !== undefined && oldText !== null;
 
   // 编辑器（或 diff 编辑器）创建/销毁
   useEffect(() => {
     let disposed = false;
     let savedState: unknown = viewStates.get(filePath);
     let editor: EditorHandle | null = null;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
 
     // A5：行选（点击/Shift 连选）对普通编辑器与 diff 的 modified 编辑器同源绑定
-    const bindLineSelection = (ed: MouseDownHost): void => {
+    const bindLineSelection = (ed: MouseDownHost & ScrolledPositionProvider): void => {
       if (!selectionEnabled || !ed.onMouseDown) return;
       ed.onMouseDown((event) => {
         const line = event.target.position?.lineNumber;
@@ -154,10 +208,27 @@ export function CodePreview({
             startLine: Math.min(anchorLineRef.current, line),
             endLine: Math.max(anchorLineRef.current, line),
           });
+          const host = containerRef.current;
+          if (host) {
+            setPopupAnchorRect(computeCodeAnchorRect(ed, host, Math.min(anchorLineRef.current, line)));
+          }
         } else {
           anchorLineRef.current = line;
           setRange({ startLine: line, endLine: line });
           setPopupOpen(true);
+          const host = containerRef.current;
+          if (host) {
+            setPopupAnchorRect(computeCodeAnchorRect(ed, host, line));
+            const rect = host.getBoundingClientRect();
+            setPopupContainerRect({
+              left: rect.left,
+              top: rect.top,
+              right: rect.right,
+              bottom: rect.bottom,
+              width: rect.width,
+              height: rect.height,
+            });
+          }
         }
       });
     };
@@ -191,7 +262,8 @@ export function CodePreview({
         revealDiffFocus();
         const diffUpdateSubscription = diffEditor.onDidUpdateDiff?.(revealDiffFocus);
         // A5：diff 模式批注——行选绑定到 modified 编辑器（PRD 主场景：行内审查改动）
-        bindLineSelection(diffEditor.getModifiedEditor() as unknown as MouseDownHost);
+        bindLineSelection(diffEditor.getModifiedEditor() as unknown as MouseDownHost & ScrolledPositionProvider);
+        const modifiedEditor = diffEditor.getModifiedEditor();
         editorRef.current = {
           dispose: () => {
             diffUpdateSubscription?.dispose();
@@ -199,8 +271,11 @@ export function CodePreview({
             modified.dispose();
             diffEditor.dispose();
           },
-          revealLineInCenter: (line: number) => diffEditor.getModifiedEditor().revealLineInCenter(line),
+          revealLineInCenter: (line: number) => modifiedEditor.revealLineInCenter(line),
           getLineChanges: () => (diffEditor.getLineChanges?.() ?? []) as Array<{ modifiedStartLineNumber: number }>,
+          getScrolledVisiblePosition: modifiedEditor.getScrolledVisiblePosition
+            ? (position) => modifiedEditor.getScrolledVisiblePosition(position)
+            : undefined,
         };
         setEditorReady((value) => value + 1);
         return;
@@ -220,7 +295,7 @@ export function CodePreview({
         created.restoreViewState(savedState as never);
       }
       // A5：行选绑定（与 diff 的 modified 编辑器同源逻辑）
-      bindLineSelection(created as unknown as MouseDownHost);
+      bindLineSelection(created as unknown as MouseDownHost & ScrolledPositionProvider);
       editorRef.current = {
         dispose: () => {
           if (created.saveViewState) viewStates.set(filePath, created.saveViewState());
@@ -235,6 +310,9 @@ export function CodePreview({
               ) => string[])(old, next)
           : undefined,
         getModel: () => (created.getModel?.() as { getLineCount?: () => number } | null) ?? null,
+        getScrolledVisiblePosition: created.getScrolledVisiblePosition
+          ? (position) => created.getScrolledVisiblePosition(position)
+          : undefined,
       };
       if (focusLine && created.revealLineInCenter) {
         created.revealLineInCenter(focusLine);
@@ -244,7 +322,8 @@ export function CodePreview({
             range: new monaco.Range(focusLine, 1, focusLine, 1),
             options: { isWholeLine: true, className: 'zag-focus-highlight' },
           }]);
-          setTimeout(() => {
+          focusTimer = setTimeout(() => {
+            focusTimer = null;
             if (!disposed) {
               created.deltaDecorations?.(highlight, [{
                 range: new monaco.Range(focusLine, 1, focusLine, 1),
@@ -259,6 +338,10 @@ export function CodePreview({
 
     return () => {
       disposed = true;
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
       if (editor && editor.saveViewState) savedState = editor.saveViewState();
       if (savedState) viewStates.set(filePath, savedState);
       editorRef.current?.dispose();
@@ -287,18 +370,16 @@ export function CodePreview({
     setPopupOpen(false);
   }, [controlled, effectiveComments.length, filePath, onAddComment, range]);
 
-  // 定位：activeCommentId → 行号定位 + 高亮；无法定位回执 not-found（不阻断编辑/提交）
-  useEffect(() => {
-    if (!controlled || !activeCommentId) return;
+  // 双模式共用定位入口（D19）：受控态 activeCommentId effect 与预览态列表点击共用
+  const locateComment = useCallback((commentId: string): 'located' | 'not-found' => {
+    const comment = commentsRef.current.find((item) => item.id === commentId);
+    if (!comment || comment.anchor.kind !== 'code') return 'not-found';
     const editor = editorRef.current;
-    if (!editor) return;
-    const comment = commentsRef.current.find((item) => item.id === activeCommentId);
-    if (!comment || comment.anchor.kind !== 'code') return;
+    if (!editor) return 'not-found';
     const line = comment.anchor.startLine;
     const lineCount = editor.getModel?.()?.getLineCount?.();
-    if (line < 1 || (typeof lineCount === 'number' && line > lineCount)) {
-      onLocateResult?.(activeCommentId, 'not-found');
-      return;
+    if (!Number.isFinite(line) || line < 1 || (typeof lineCount === 'number' && line > lineCount)) {
+      return 'not-found';
     }
     // 按行范围高亮（PRD §3.4.2）；endLine 超出当前文件行数时收敛到最后一行
     const requestedEnd = Math.max(line, comment.anchor.endLine);
@@ -311,9 +392,18 @@ export function CodePreview({
         { range: rangeRef, options: { isWholeLine: true, className: 'zag-focus-highlight' } },
       ]);
     }
-    onLocateResult?.(activeCommentId, 'located');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlled, activeCommentId, editorReady]);
+    return 'located';
+  }, []);
+
+  // 受控态：activeCommentId 变化 → 共用入口定位并回执（不阻断编辑/提交）
+  useEffect(() => {
+    if (!controlled || !activeCommentId) return;
+    const comment = commentsRef.current.find((item) => item.id === activeCommentId);
+    if (!comment || comment.anchor.kind !== 'code') return;
+    if (!editorRef.current) return;
+    const outcome = locateComment(activeCommentId);
+    onLocateResult?.(activeCommentId, outcome);
+  }, [controlled, activeCommentId, editorReady, locateComment, onLocateResult]);
 
   // 清除定位高亮（切换批注 / 关闭定位）
   useEffect(() => {
@@ -335,7 +425,20 @@ export function CodePreview({
     setLocalComments([]);
     setSummary('');
     setRange(null);
-  }, [filePath, localComments, onConfirm, summary]);
+    resetLocateFeedback();
+  }, [filePath, localComments, onConfirm, resetLocateFeedback, summary]);
+
+  const handleListLocate = useCallback((id: string) => {
+    const outcome = locateComment(id);
+    if (outcome === 'located') markLocated(id);
+    else markFailed(id);
+  }, [locateComment, markFailed, markLocated]);
+
+  const updateLocalComment = useCallback((id: string, body: string) => {
+    setLocalComments((prev) => prev.map((comment) => (
+      comment.id === id ? { ...comment, body } : comment
+    )));
+  }, []);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="code-preview">
@@ -371,18 +474,24 @@ export function CodePreview({
       <div className="relative min-h-0 flex-1">
         <div ref={containerRef} className="absolute inset-0 min-w-0" data-testid="code-editor-host" />
         {selectionEnabled && popupOpen && range && (
-          <div className="absolute right-2 top-2 z-20">
-            <AnnotationPopup
-              anchorLabel={range.startLine === range.endLine ? `L${range.startLine}` : `L${range.startLine}-L${range.endLine}`}
-              onConfirm={addComment}
-              onCancel={() => { setPopupOpen(false); setRange(null); }}
-            />
-          </div>
+          <AnnotationPopup
+            anchorLabel={range.startLine === range.endLine ? `L${range.startLine}` : `L${range.startLine}-L${range.endLine}`}
+            anchorRect={popupAnchorRect}
+            containerRect={popupContainerRect}
+            onConfirm={addComment}
+            onCancel={() => { setPopupOpen(false); setRange(null); }}
+          />
         )}
       </div>
       {!controlled && annotate && (
         <div className="border-t border-border p-2">
-          <AnnotationList comments={localComments} onRemove={(id) => setLocalComments((prev) => prev.filter((c) => c.id !== id))} />
+          <AnnotationList
+            comments={localComments}
+            onRemove={(id) => setLocalComments((prev) => prev.filter((c) => c.id !== id))}
+            onUpdate={updateLocalComment}
+            onLocate={handleListLocate}
+            locateFailedIds={locateFailedIds}
+          />
           <div className="mt-2">
             <input
               className="w-full rounded-sm border border-input bg-background px-2 py-1 text-xs"

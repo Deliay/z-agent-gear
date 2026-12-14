@@ -81,4 +81,45 @@ describe('ReviewCommentList（T-RVDP27）', () => {
     render(<ReviewCommentList comments={[]} editable />);
     expect(screen.getByTestId('review-comment-empty').textContent).toContain('本文件暂无批注');
   });
+
+  it('T-REV3 编辑快捷键：Cmd/Ctrl+Enter 非空保存、Esc 取消、IME 组合中忽略', () => {
+    const onUpdate = vi.fn();
+    render(<ReviewCommentList comments={comments} editable onUpdate={onUpdate} />);
+    fireEvent.click(screen.getAllByTestId('review-comment-edit')[0]);
+    const input = screen.getByTestId('review-comment-input');
+    fireEvent.change(input, { target: { value: '快捷键修改' } });
+
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(onUpdate).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, keyCode: 229 });
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(onUpdate).toHaveBeenCalledWith('c1', '快捷键修改');
+    expect(screen.queryByTestId('review-comment-input')).toBeNull();
+
+    onUpdate.mockClear();
+    fireEvent.click(screen.getAllByTestId('review-comment-edit')[0]);
+    const input2 = screen.getByTestId('review-comment-input');
+    fireEvent.change(input2, { target: { value: '不应保存' } });
+    fireEvent.keyDown(input2, { key: 'Escape' });
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('review-comment-input')).toBeNull();
+
+    fireEvent.click(screen.getAllByTestId('review-comment-edit')[0]);
+    const input3 = screen.getByTestId('review-comment-input');
+    fireEvent.change(input3, { target: { value: '   ' } });
+    fireEvent.keyDown(input3, { key: 'Enter', metaKey: true });
+    expect(onUpdate).not.toHaveBeenCalled();
+  });
+
+  it('T-REV4 删除正在编辑的评审批注：退出编辑态并清空 draft', () => {
+    const onRemove = vi.fn();
+    const { rerender } = render(<ReviewCommentList comments={comments} editable onRemove={onRemove} />);
+    fireEvent.click(screen.getAllByTestId('review-comment-edit')[0]);
+    fireEvent.change(screen.getByTestId('review-comment-input'), { target: { value: '半途内容' } });
+    rerender(<ReviewCommentList comments={comments.slice(1)} editable onRemove={onRemove} />);
+    expect(screen.queryByTestId('review-comment-input')).toBeNull();
+    expect(screen.getAllByTestId('review-comment-item')).toHaveLength(1);
+  });
 });

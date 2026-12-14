@@ -27,28 +27,42 @@ type CompProps = Record<string, unknown> & { node?: SourceposNode };
 const BASE_COMPONENTS = {
   // 围栏代码块统一由 pre 覆写承接：mermaid 分流到 MermaidBlock，其余（含无语言）走 CodeBlock。
   // 这样避免 code 覆写里再嵌套 pre/高亮容器导致双层横向滚动。
-  pre({ children }: { children?: ReactNode }) {
+  pre(props: CompProps) {
+    // 只消费 withSourcepos 注入的 data-sourcepos；node 等 hast 字段不透传 DOM
+    const { children, node: _node, ...rest } = props;
+    const sourcepos = rest['data-sourcepos'];
+    const { className: _className, ...preRest } = rest;
     const child = Array.isArray(children) ? children[0] : children;
     const codeElement = child as ReactElement<CodeElementProps> | undefined;
     if (!codeElement || typeof codeElement !== 'object' || !codeElement.props) {
-      return <pre className="!my-0 overflow-x-auto">{children}</pre>;
+      return (
+        <pre className="!my-0 overflow-x-auto" {...preRest}>
+          {children as ReactNode}
+        </pre>
+      );
     }
     const className = codeElement.props.className ?? '';
     // 语言名可含 c++ / c# 等符号，不能用 \w 截断（M-4）
     const language = /language-([^\s]+)/.exec(className)?.[1];
     const code = String(codeElement.props.children ?? '').replace(/\n$/, '');
-    if (language?.toLowerCase() === 'mermaid') {
-      return <MermaidBlock code={code} />;
+    const content = language?.toLowerCase() === 'mermaid'
+      ? <MermaidBlock code={code} />
+      : <CodeBlock code={code} language={language} />;
+    if (typeof sourcepos === 'string' && sourcepos.length > 0) {
+      return <div data-sourcepos={sourcepos}>{content}</div>;
     }
-    return <CodeBlock code={code} language={language} />;
+    return content;
   },
-  code({ children, className }: { children?: ReactNode; className?: string }) {
+  code(props: CompProps) {
     // 保留 language-* class 供 pre 覆写识别；块级代码最终由 pre 覆写消费
+    const { children, className, node: _node, ...rest } = props;
+    const classNameValue = typeof className === 'string' ? className : '';
     return (
       <code
-        className={`${className ? `${className} ` : ''}rounded border border-code-border bg-code px-1.5 py-0.5 font-mono text-[0.875em] break-all`}
+        className={`${classNameValue ? `${classNameValue} ` : ''}rounded border border-code-border bg-code px-1.5 py-0.5 font-mono text-[0.875em] break-all`}
+        {...rest}
       >
-        {children}
+        {children as ReactNode}
       </code>
     );
   },

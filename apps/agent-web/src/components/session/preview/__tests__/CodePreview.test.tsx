@@ -25,6 +25,7 @@ vi.mock('../../../../lib/preview/monaco-loader', () => ({
           options,
           onMouseDown: vi.fn(),
           revealLineInCenter: vi.fn(),
+          getScrolledVisiblePosition: vi.fn(() => ({ top: 20, left: 10, height: 18 })),
           getModel: vi.fn(() => ({ getLineCount: () => 2 })),
           deltaDecorations: vi.fn(() => ['dec-1']),
           saveViewState: vi.fn(() => ({ v: 1 })),
@@ -299,5 +300,67 @@ describe('CodePreview · 评审受控模式（T-RVDP23）', () => {
     );
     await waitFor(() => expect(createdEditors.length).toBe(1));
     expect(createdEditors[0].onMouseDown).not.toHaveBeenCalled();
+  });
+});
+
+describe('CodePreview · 共享弹层与列表（T-CODE1~4）', () => {
+  beforeEach(() => {
+    cleanup();
+    createdEditors.length = 0;
+    diffEditors.length = 0;
+    uriParses.length = 0;
+    resetCodePreviewModels();
+    vi.clearAllMocks();
+  });
+
+  async function addPreviewComment(line: number, body: string) {
+    await waitFor(() => expect(createdEditors.length).toBe(1));
+    const handler = createdEditors[0].onMouseDown.mock.calls[0][0];
+    handler({ target: { position: { lineNumber: line } }, event: { shiftKey: false } });
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: body } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+  }
+
+  it('T-CODE1 弹层锚定：使用 Monaco 行位置矩形 + 宿主偏移并做视口定位', async () => {
+    render(<CodePreview filePath="src/a.ts" content={'line1\nline2\n'} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await addPreviewComment(1, '锚定');
+    fireEvent.click(screen.getAllByTestId('annotation-locate')[0]);
+    // 再加一条触发弹层，检查 portal fixed 定位
+    const handler = createdEditors[0].onMouseDown.mock.calls[0][0];
+    handler({ target: { position: { lineNumber: 2 } }, event: { shiftKey: false } });
+    const popup = await screen.findByTestId('annotation-popup');
+    expect(createdEditors[0].getScrolledVisiblePosition).toHaveBeenCalled();
+    expect(popup.style.position).toBe('fixed');
+    expect(popup.style.left).toBe('10px');
+    expect(Number.parseFloat(popup.style.top)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('T-CODE2 列表就地编辑上抛并保留行锚点语义', async () => {
+    render(<CodePreview filePath="src/a.ts" content={'line1\nline2\n'} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await addPreviewComment(1, '原始批注');
+    fireEvent.click(screen.getByTestId('annotation-edit'));
+    const input = screen.getByTestId('annotation-edit-input');
+    fireEvent.change(input, { target: { value: '修改后的批注' } });
+    fireEvent.click(screen.getByTestId('annotation-save'));
+    expect(screen.getByText('修改后的批注')).toBeTruthy();
+    expect(screen.queryByTestId('annotation-edit-input')).toBeNull();
+  });
+
+  it('T-CODE4 预览态列表定位：合法行 revealLineInCenter；越界显示「位置已变化」', async () => {
+    render(<CodePreview filePath="src/a.ts" content={'line1\nline2\n'} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('code-annotate-toggle'));
+    await addPreviewComment(1, '合法行');
+    await addPreviewComment(12, '越界行');
+    createdEditors[0].revealLineInCenter.mockClear();
+
+    fireEvent.click(screen.getAllByTestId('annotation-locate')[0]);
+    expect(createdEditors[0].revealLineInCenter).toHaveBeenCalledWith(1);
+    expect(screen.queryByTestId('annotation-locate-failed')).toBeNull();
+
+    fireEvent.click(screen.getAllByTestId('annotation-locate')[1]);
+    expect(screen.getByTestId('annotation-locate-failed').textContent).toContain('位置已变化');
   });
 });

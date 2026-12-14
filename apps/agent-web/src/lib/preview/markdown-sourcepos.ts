@@ -60,9 +60,83 @@ export function unionOffsets(
   };
 }
 
+export interface SourceRange {
+  startOffset: number;
+  endOffset: number;
+}
+
+/**
+ * 按源文段落块边界返回包含指定 offset / 区间的最小块范围。
+ * 块以空行分隔；用于 DOM 索引不可用且字符串检索失败时的块级兜底。
+ */
+export function blockRangeAtOffset(
+  source: string,
+  lineOffsets: number[],
+  offsetOrRange: number | SourceRange,
+): SourceRange | null {
+  if (!source || lineOffsets.length === 0) return null;
+  const target = typeof offsetOrRange === 'number'
+    ? { startOffset: offsetOrRange, endOffset: offsetOrRange }
+    : offsetOrRange;
+  if (
+    !Number.isFinite(target.startOffset) ||
+    !Number.isFinite(target.endOffset) ||
+    target.startOffset < 0 ||
+    target.endOffset > source.length ||
+    target.endOffset < target.startOffset
+  ) {
+    return null;
+  }
+
+  let startLine = 0;
+  for (let i = 0; i < lineOffsets.length; i++) {
+    if (lineOffsets[i] <= target.startOffset) startLine = i;
+    else break;
+  }
+
+  const lineBounds = (index: number): SourceRange => {
+    const start = lineOffsets[index];
+    const next = index + 1 < lineOffsets.length ? lineOffsets[index + 1] : source.length;
+    let end = next;
+    if (end > start && source[end - 1] === '\n') end -= 1;
+    return { startOffset: start, endOffset: end };
+  };
+  const isBlank = (index: number): boolean => {
+    const { startOffset, endOffset } = lineBounds(index);
+    return source.slice(startOffset, endOffset).trim() === '';
+  };
+
+  let firstLine = Math.min(startLine, lineOffsets.length - 1);
+  // 若起点落在空行，尽量向相邻非空块靠拢
+  if (isBlank(firstLine)) {
+    let left = firstLine;
+    let right = firstLine;
+    while (left > 0 && isBlank(left)) left -= 1;
+    while (right < lineOffsets.length - 1 && isBlank(right)) right += 1;
+    firstLine = !isBlank(left) ? left : !isBlank(right) ? right : firstLine;
+  }
+  let lastLine = firstLine;
+  while (lastLine < lineOffsets.length - 1 && lineOffsets[lastLine + 1] <= target.endOffset) {
+    lastLine += 1;
+  }
+
+  let top = firstLine;
+  while (top > 0 && !isBlank(top - 1)) top -= 1;
+  let bottom = lastLine;
+  while (bottom < lineOffsets.length - 1 && !isBlank(bottom + 1)) bottom += 1;
+  if (isBlank(firstLine) && isBlank(lastLine)) {
+    top = firstLine;
+    bottom = lastLine;
+  }
+  const startOffset = lineBounds(top).startOffset;
+  const endOffset = lineBounds(bottom).endOffset;
+  if (startOffset >= endOffset) return null;
+  return { startOffset, endOffset };
+}
+
 /**
  * 判定选择是否可映射到原文：两个锚点均能解析出 sourcepos 且换算成功。
- * 代码块/表格/图片等无 sourcepos 的节点、跨越 Mermaid 图形的选择返回 null。
+ * @deprecated 生产路径改用 `markdown-selection.ts` 的 `resolveMarkdownSelection`。
  */
 export function mapSelectionToSource(
   anchorRaw: string | null | undefined,

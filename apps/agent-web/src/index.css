@@ -249,9 +249,15 @@
   outline-offset: -1px;
   background-color: rgb(245 158 11 / 0.12);
 }
-.md-annotation-highlight {
-  background-color: rgb(250 204 21 / 0.3);
-  border-radius: 2px;
+/* Markdown 无侵入高亮（CSS Custom Highlight API，3 个固定静态名称） */
+::highlight(zag-md-pending) {
+  background-color: color-mix(in oklch, var(--warning) 24%, transparent);
+}
+::highlight(zag-md-comment) {
+  background-color: color-mix(in oklch, var(--warning) 32%, transparent);
+}
+::highlight(zag-md-locate) {
+  background-color: color-mix(in oklch, var(--warning) 45%, transparent);
 }
 /* Markdown 批注锚点定位临时高亮（#757 FE-23）：亮/暗主题均可见，复用 warning 语义 token */
 .md-annotation-locate {
