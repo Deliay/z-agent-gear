@@ -2102,6 +2102,13 @@ export type GetSessionReviewsQueryVariables = Exact<{
 
 export type GetSessionReviewsQuery = { sessionReviews: Array<{ id: string, sessionId: string, files: Array<string>, summary: string | null, status: SessionReviewStatus }> };
 
+export type GetSessionReviewRecordsQueryVariables = Exact<{
+  sessionId: string | number;
+}>;
+
+
+export type GetSessionReviewRecordsQuery = { pending: Array<{ id: string, sessionId: string, sessionTitle: string | null, files: Array<string>, status: SessionReviewStatus, createdAt: string }>, history: Array<{ id: string, sessionId: string, sessionTitle: string | null, files: Array<string>, status: SessionReviewStatus, createdAt: string, resolvedAt: string | null, cancelReason: string | null }> };
+
 export type GetSidebarSessionReviewsQueryVariables = Exact<{ [key: string]: never; }>;
 
 

@@ -13,7 +13,10 @@ vi.mock('../../../../lib/preview/monaco-loader', () => ({
   loadMonaco: vi.fn(async () => ({
     Uri: { parse: (value: string) => { uriParses.push(value); return value; } },
     Range: class {
-      constructor(_a: number, _b: number, _c: number, _d: number) {}
+      args: number[];
+      constructor(a: number, b: number, c: number, d: number) {
+        this.args = [a, b, c, d];
+      }
     },
     editor: {
       getModel: vi.fn(() => null),
@@ -22,6 +25,7 @@ vi.mock('../../../../lib/preview/monaco-loader', () => ({
           options,
           onMouseDown: vi.fn(),
           revealLineInCenter: vi.fn(),
+          getModel: vi.fn(() => ({ getLineCount: () => 2 })),
           deltaDecorations: vi.fn(() => ['dec-1']),
           saveViewState: vi.fn(() => ({ v: 1 })),
           restoreViewState: vi.fn(),
@@ -184,5 +188,116 @@ describe('CodePreview（T-CP / 返工 A1/A5/B1/B2）', () => {
   it('truncated 顶部提示条', () => {
     render(<CodePreview filePath="a.ts" content="x" truncated onConfirm={vi.fn()} />);
     expect(screen.getByTestId('code-truncated')).toBeTruthy();
+  });
+});
+
+describe('CodePreview · 评审受控模式（T-RVDP23）', () => {
+  beforeEach(() => {
+    cleanup();
+    createdEditors.length = 0;
+    diffEditors.length = 0;
+    uriParses.length = 0;
+    resetCodePreviewModels();
+    vi.clearAllMocks();
+  });
+
+  it('review 模式无批注开关 / 确认回传 / 单文件总体意见；添加即上抛', async () => {
+    const onAddComment = vi.fn();
+    render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        mode="review"
+        comments={[]}
+        onAddComment={onAddComment}
+      />,
+    );
+    expect(screen.queryByTestId('code-annotate-toggle')).toBeNull();
+    expect(screen.queryByTestId('code-confirm')).toBeNull();
+    expect(screen.queryByTestId('code-summary')).toBeNull();
+
+    await waitFor(() => expect(createdEditors.length).toBe(1));
+    const handler = createdEditors[0].onMouseDown.mock.calls[0][0];
+    handler({ target: { position: { lineNumber: 1 } }, event: { shiftKey: false } });
+    await screen.findByTestId('annotation-popup');
+    fireEvent.change(screen.getByTestId('annotation-input'), { target: { value: 'review comment' } });
+    fireEvent.click(screen.getByTestId('annotation-confirm'));
+    expect(onAddComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        anchor: { kind: 'code', filePath: 'src/a.ts', startLine: 1, endLine: 1 },
+        body: 'review comment',
+      }),
+    );
+    // 受控：不渲染内部批注列表
+    expect(screen.queryByTestId('annotation-list')).toBeNull();
+  });
+
+  it('activeCommentId 定位高亮并回执 located；行号越界回执 not-found', async () => {
+    const onLocateResult = vi.fn();
+    const comments = [
+      { id: 'c1', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 1, endLine: 1 }, body: 'x', createdAt: '' },
+    ];
+    const { rerender } = render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        mode="review"
+        comments={comments}
+        activeCommentId="c1"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'located'));
+    expect(createdEditors[0].revealLineInCenter).toHaveBeenCalledWith(1);
+    expect(createdEditors[0].deltaDecorations).toHaveBeenCalled();
+
+    // 多行范围：高亮 Range(startLine,1,endLine,1)
+    const multiLine = [
+      { id: 'c3', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 1, endLine: 2 }, body: 'z', createdAt: '' },
+    ];
+    rerender(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        mode="review"
+        comments={multiLine}
+        activeCommentId="c3"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c3', 'located'));
+    const decoration = createdEditors[0].deltaDecorations.mock.calls.at(-1)?.[1]?.[0] as { range: { args: number[] } };
+    expect(decoration.range.args).toEqual([1, 1, 2, 1]);
+
+    const outOfRange = [
+      { id: 'c2', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 12, endLine: 12 }, body: 'y', createdAt: '' },
+    ];
+    rerender(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        mode="review"
+        comments={outOfRange}
+        activeCommentId="c2"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c2', 'not-found'));
+  });
+
+  it('editable=false 终态只读：不绑定行选，点击行不产生批注', async () => {
+    const onAddComment = vi.fn();
+    render(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        mode="review"
+        editable={false}
+        comments={[]}
+        onAddComment={onAddComment}
+      />,
+    );
+    await waitFor(() => expect(createdEditors.length).toBe(1));
+    expect(createdEditors[0].onMouseDown).not.toHaveBeenCalled();
   });
 });

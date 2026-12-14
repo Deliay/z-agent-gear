@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { AuthContext, type User } from './auth';
 import { resetWorkspaceStore } from './workspace';
+import { clearAllReviewDrafts } from './review-draft';
 import { unsubscribePush } from '../lib/pwa';
 import { getApiBase } from '../lib/api-base';
 import { logger } from '../lib/logger';
@@ -78,6 +79,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (token) revokeBrowserPushSubscription(token);
     // 切换账号：先清空上一个账号的工作区上下文，随后由 myWorkspaces 同步重建
     resetWorkspaceStore();
+    // #757 D3：同时清空评审草稿（内存 store + 本地前缀键），避免 SPA 切号后旧草稿复活
+    clearAllReviewDrafts();
     localStorage.setItem('auth_token', newToken);
     localStorage.setItem('auth_user', JSON.stringify(newUser));
     setTokenCookie(newToken);
@@ -89,6 +92,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // 撤销当前浏览器的推送订阅（本地立即止血 + 服务端按旧 token 注销），失败静默
     if (token) revokeBrowserPushSubscription(token);
     resetWorkspaceStore();
+    // #757 D3：登出不刷新页面，必须同时清空内存 store 与本地草稿
+    clearAllReviewDrafts();
     localStorage.removeItem('auth_token');
     localStorage.removeItem('auth_user');
     clearTokenCookie();

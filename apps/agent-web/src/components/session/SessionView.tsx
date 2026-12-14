@@ -112,6 +112,7 @@ import { subscribeUserEvent } from '../../lib/user-event-bus';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { ReviewNudgeBar } from './preview/ReviewNudgeBar';
 import { MobileReviewView } from './preview/MobileReviewView';
+import ReviewRecordsDialog from './ReviewRecordsDialog';
 import { useUrlSearch } from '../../hooks/useUrlSearch';
 import { useSessionTerminals, type SessionTerminalOutputPayload } from '../../hooks/useSessionTerminals';
 import { TerminalStreamContext } from './terminal-stream-context';
@@ -481,6 +482,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     reviewStatusesRef.current = reviewStatuses;
   }, [reviewStatuses]);
 
+  // 会话「评审记录」入口（#757 D13）：复用同一轻量投影，不新增第二事实源。
+  // 仅统计本会话（SSE 可能带来他会话事件；无 sessionId 的旧载荷按当前会话兼容）。
+  const reviewRecords = useMemo(() => {
+    const sessionRows = reviewRows.filter((row) => !row.sessionId || row.sessionId === id);
+    return {
+      pending: sessionRows.filter((row) => row.status === 'PENDING').length,
+      hasAny: sessionRows.length > 0,
+    };
+  }, [reviewRows, id]);
+  const [reviewRecordsOpen, setReviewRecordsOpen] = useState(false);
+
   const isMobile = useIsMobile();
   // 移动端单屏评审接管（?review= 深链 / 引导条「查看评审」）；null = 正常会话视图
   const [mobileReviewId, setMobileReviewId] = useState<string | null>(null);
@@ -712,6 +724,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
       setTempSplit(true);
     }
   }, [id, splitMode, wideEnoughForHorizontal]);
+
+  // 「评审记录」弹层内点击记录：复用深链分屏逻辑（桌面临时分屏 / 移动单屏接管），关闭后回原布局
+  const handleOpenReviewFromRecords = useCallback(
+    (reviewId: string) => {
+      if (isMobile) {
+        setMobileReviewId(reviewId);
+        setDismissedReviewId(reviewId);
+        return;
+      }
+      const store = getPreviewStore(id);
+      // 幂等打开/激活；即使标签已存在，chat 态也按宽度临时分屏，保证「打开记录即看到评审区域」
+      store.openReview(reviewId);
+      setDismissedReviewId(reviewId);
+      if (splitMode === 'chat') {
+        setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
+        setTempSplit(true);
+      }
+    },
+    [id, isMobile, splitMode, wideEnoughForHorizontal],
+  );
+
+  const handleBackToSessionFromReview = useCallback(() => {
+    handleSplitModeChange('chat');
+  }, [handleSplitModeChange]);
 
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
@@ -2157,9 +2193,17 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         wideEnoughForHorizontal={wideEnoughForHorizontal}
         gitChanges={gitStatus}
         onOpenGitChanges={handleOpenGitChanges}
+        reviewRecords={reviewRecords}
+        onOpenReviewRecords={() => setReviewRecordsOpen(true)}
         ptyAvailable={ptyAvailable}
         onOpenTerminal={handleOpenTerminal}
         terminalOpening={openingTerminal}
+      />
+      <ReviewRecordsDialog
+        open={reviewRecordsOpen}
+        onOpenChange={setReviewRecordsOpen}
+        sessionId={id}
+        onOpenReview={handleOpenReviewFromRecords}
       />
       {handoffOpen && sessionData?.session && (
         <HandoffSessionDialog
@@ -2304,6 +2348,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             onAnnotation={handleAnnotation}
             reviewStatuses={reviewStatuses}
             onReviewStatusChange={handleReviewStatusChange}
+            onBackToSession={handleBackToSessionFromReview}
             readOnly={isGitWriteDisabled(readOnly, status)}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}

@@ -6,6 +6,7 @@ import {
   mergeReviewStatus,
   mergeReviewStatuses,
   reviewCancelReasonLabel,
+  reviewCancelReasonTitle,
   reviewStatusLabel,
   TERMINAL_REVIEW_STATUSES,
 } from '../review-status';
@@ -21,14 +22,17 @@ describe('review-status 单一来源（T-RXP-WEB1）', () => {
     expect(Object.keys(REVIEW_STATUS_LABELS)).toHaveLength(5);
   });
 
-  it('取消原因含 user_cancelled 中文，未知原因返回 null 不泄露英文枚举', () => {
+  it('取消原因含 user_cancelled 中文，未知原因降级「其他原因」并保留原值 title', () => {
     expect(REVIEW_CANCEL_REASON_LABELS.user_cancelled).toBe('用户取消');
     expect(reviewCancelReasonLabel('user_cancelled')).toBe('用户取消');
     expect(reviewCancelReasonLabel('timeout')).toBe('等待超时');
     expect(reviewCancelReasonLabel('session_closed')).toBe('会话已关闭');
-    expect(reviewCancelReasonLabel('legacy_reason')).toBeNull();
+    expect(reviewCancelReasonLabel('generation_cancelled')).toBe('已停止生成');
+    expect(reviewCancelReasonLabel('legacy_reason')).toBe('其他原因');
+    expect(reviewCancelReasonTitle('legacy_reason')).toBe('legacy_reason');
     expect(reviewCancelReasonLabel(null)).toBeNull();
     expect(reviewCancelReasonLabel(undefined)).toBeNull();
+    expect(reviewCancelReasonTitle(null)).toBeNull();
   });
 
   it('状态徽标 classes 覆盖五态且 PENDING 使用 warning 语义色', () => {
@@ -40,12 +44,13 @@ describe('review-status 单一来源（T-RXP-WEB1）', () => {
 });
 
 describe('review-status（T-RLH-WEB1~4 取消原因与状态合并单一来源）', () => {
-  it('T-RLH-WEB1 取消原因中文映射；未知原因返回 null 不泄露英文枚举', () => {
+  it('T-RLH-WEB1 取消原因中文映射；未知原因降级「其他原因」且 title 保留原值', () => {
     expect(reviewCancelReasonLabel('timeout')).toBe('等待超时');
     expect(reviewCancelReasonLabel('session_closed')).toBe('会话已关闭');
     expect(reviewCancelReasonLabel('generation_cancelled')).toBe('已停止生成');
     expect(reviewCancelReasonLabel('user_cancelled')).toBe('用户取消');
-    expect(reviewCancelReasonLabel('legacy_reason')).toBeNull();
+    expect(reviewCancelReasonLabel('legacy_reason')).toBe('其他原因');
+    expect(reviewCancelReasonTitle('legacy_reason')).toBe('legacy_reason');
     expect(reviewCancelReasonLabel(null)).toBeNull();
     expect(reviewCancelReasonLabel(undefined)).toBeNull();
   });

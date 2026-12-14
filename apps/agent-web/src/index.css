@@ -253,6 +253,14 @@
   background-color: rgb(250 204 21 / 0.3);
   border-radius: 2px;
 }
+/* Markdown 批注锚点定位临时高亮（#757 FE-23）：亮/暗主题均可见，复用 warning 语义 token */
+.md-annotation-locate {
+  background-color: color-mix(in oklch, var(--warning) 22%, transparent);
+  outline: 2px solid color-mix(in oklch, var(--warning) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+  transition: background-color 120ms ease-out;
+}
 
 /* 动效：尊重 prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {

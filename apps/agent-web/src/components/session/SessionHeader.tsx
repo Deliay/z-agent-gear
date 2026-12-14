@@ -129,11 +129,18 @@ interface SessionHeaderProps {
   gitChanges?: { isGitRepo: boolean; totalCount: number } | null;
   /** 打开/激活「Git 变更」预览页签 */
   onOpenGitChanges?: () => void;
+  /**
+   * 会话评审记录入口（#757）：`hasAny=false` 不渲染；`pending` 为待审查数徽标。
+   * 待审清零后入口仍在（历史评审始终可达）。
+   */
+  reviewRecords?: { pending: number; hasAny: boolean } | null;
+  /** 打开「评审记录」弹层 */
+  onOpenReviewRecords?: () => void;
 }
 
 const TITLE_MAX_LENGTH = 200;
 
-export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
+export default function SessionHeader({ session, status, onClose, onDelete, onContinue, resuming, closing, deleting, controllerOnline, capabilities, capabilitySession, readOnly, readOnlyReason, onExport, onArchiveToggle, archiving, onLogout, loggingOut, authRequired, authMethods, authSubmittingMethodId, authError, onAuthenticate, splitMode, onSplitModeChange, live, onLiveChange, wideEnoughForHorizontal, onRenameTitle, onFork, forking, forkedFromSessionId, forkedFromTitle, onHandoff, handoffing, handedOffFromSessionId, handedOffFromTitle, onOpenHandedOffFrom, gitChanges, onOpenGitChanges, reviewRecords, onOpenReviewRecords, ptyAvailable, onOpenTerminal, terminalOpening }: SessionHeaderProps) {
   const isMobile = useIsMobile();
   const [capabilityOpen, setCapabilityOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -181,6 +188,8 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
     ? AGENT_FEATURE_ORDER.filter((featureId) => capabilities.status(featureId) !== 'unsupported').length
     : 0;
   const showGitChanges = Boolean(onOpenGitChanges) && Boolean(gitChanges?.isGitRepo);
+  const showReviewRecords = Boolean(onOpenReviewRecords) && Boolean(reviewRecords?.hasAny);
+  const reviewPendingCount = reviewRecords?.pending ?? 0;
   const gitChangeCount = gitChanges?.totalCount ?? 0;
 
   const startTitleEdit = () => {
@@ -442,6 +451,17 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 )}
               </DropdownMenuItem>
             )}
+            {showReviewRecords && (
+              <DropdownMenuItem data-testid="overflow-review-records" onClick={onOpenReviewRecords}>
+                <MessageSquare className="size-4" />
+                评审记录
+                {reviewPendingCount > 0 && (
+                  <span className="ml-auto rounded-full bg-primary/12 px-1.5 text-xs tabular-nums text-primary">
+                    {reviewPendingCount}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )}
             {showFork && (
               <DropdownMenuItem
                 data-testid="overflow-fork"
@@ -638,6 +658,30 @@ export default function SessionHeader({ session, status, onClose, onDelete, onCo
                 data-testid="session-git-changes-badge"
               >
                 {gitChangeCount}
+              </span>
+            )}
+          </Button>
+        )}
+        {showReviewRecords && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={
+              reviewPendingCount > 0 ? `评审记录，${reviewPendingCount} 条待审查` : '评审记录'
+            }
+            title="评审记录"
+            onClick={onOpenReviewRecords}
+            data-testid="session-review-records"
+            className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <MessageSquare className="size-3.5" />
+            <span>评审记录</span>
+            {reviewPendingCount > 0 && (
+              <span
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium tabular-nums text-primary-foreground"
+                data-testid="session-review-records-badge"
+              >
+                {reviewPendingCount}
               </span>
             )}
           </Button>
