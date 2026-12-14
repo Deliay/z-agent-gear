@@ -5,8 +5,8 @@ vi.mock('../models/session-review.js', () => ({
     create: vi.fn(),
     find: vi.fn(),
     findOne: vi.fn(),
+    findById: vi.fn(),
     findOneAndUpdate: vi.fn(),
-    updateMany: vi.fn(),
   },
 }));
 
@@ -88,6 +88,7 @@ describe('SessionReviewService', () => {
     }));
     expect(review.status).toBe('PENDING');
     expect(review.files).toEqual(['src/a.ts']);
+    expect(review.summary).toBe('please review');
     expect(sessionSSEService.pushToUser).toHaveBeenCalledWith('user-1', {
       type: 'session_review_requested',
       data: { review: expect.objectContaining({ id: '64b000000000000000000001', status: 'PENDING' }) },
@@ -164,25 +165,228 @@ describe('SessionReviewService', () => {
     );
   });
 
-  it('T-SR5 cancelBySession：会话 close/ended → PENDING 批量 CANCELLED(session_closed)', async () => {
+  it('T-SR5 cancelBySession：会话 close/ended → 逐条 CAS CANCELLED(session_closed)', async () => {
     vi.mocked(SessionReview.find).mockReturnValue({
       lean: vi.fn().mockResolvedValue([reviewDoc()]),
     } as never);
-    vi.mocked(SessionReview.updateMany).mockResolvedValue({ modifiedCount: 1 } as never);
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(
+        reviewDoc({ status: 'CANCELLED', cancelReason: 'session_closed', resolvedAt: new Date() }),
+      ),
+    } as never);
 
     const waiter = service.waitForResolution('64b000000000000000000001', 60_000);
     const count = await service.cancelBySession('64b000000000000000000002', 'session_closed');
 
     expect(count).toBe(1);
-    expect(SessionReview.updateMany).toHaveBeenCalledWith(
-      { _id: { $in: [expect.anything()] }, status: 'PENDING' },
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: '64b000000000000000000001', status: 'PENDING' },
       { $set: { status: 'CANCELLED', cancelReason: 'session_closed', resolvedAt: expect.any(Date) } },
+      { new: true },
     );
     await expect(waiter).resolves.toEqual({ kind: 'cancelled', reason: 'session_closed' });
     expect(sessionSSEService.pushToUser).toHaveBeenCalledWith('user-1', {
       type: 'session_review_updated',
       data: { review: expect.objectContaining({ status: 'CANCELLED', cancelReason: 'session_closed' }) },
     });
+  });
+
+  it('T-RXP1/T-RXP2 mapReview.summary：正常字符串原样保留（含多行），缺省/空串/纯空白 → null', async () => {
+    const cases: Array<{ input: unknown; expected: string | null }> = [
+      { input: '本次修改了鉴权中间件\n请重点看 token 刷新路径', expected: '本次修改了鉴权中间件\n请重点看 token 刷新路径' },
+      { input: undefined, expected: null },
+      { input: null, expected: null },
+      { input: '', expected: null },
+      { input: '   ', expected: null },
+      { input: '\n\t ', expected: null },
+    ];
+
+    for (const item of cases) {
+      vi.mocked(SessionReview.create).mockResolvedValue({
+        toObject: () => reviewDoc({ summary: item.input }),
+      } as never);
+      const review = await service.createForMcp({
+        userId: 'user-1',
+        sessionId: '64b000000000000000000002',
+        controllerId: '64b000000000000000000003',
+        files: [{ path: 'src/a.ts', absPath: '/ws/src/a.ts' }],
+        summary: item.input as string | null | undefined,
+      });
+      expect(review.summary).toBe(item.expected);
+    }
+
+    // SSE 载荷与 GraphQL 共用同一映射：空白背景同样为 null
+    expect(sessionSSEService.pushToUser).toHaveBeenLastCalledWith('user-1', {
+      type: 'session_review_requested',
+      data: { review: expect.objectContaining({ summary: null }) },
+    });
+  });
+
+  it('T-RXP3 用户取消：CAS PENDING+归属 → CANCELLED/user_cancelled、唤醒等待器、推送终态 SSE', async () => {
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(
+        reviewDoc({ status: 'CANCELLED', cancelReason: 'user_cancelled', resolvedAt: new Date('2026-12-14T01:00:00Z') }),
+      ),
+    } as never);
+
+    const waiter = service.waitForResolution('64b000000000000000000001', 60_000);
+    const review = await service.cancel('user-1', '64b000000000000000000001');
+
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: '64b000000000000000000001', status: 'PENDING', userId: 'user-1' },
+      { $set: { status: 'CANCELLED', cancelReason: 'user_cancelled', resolvedAt: expect.any(Date) } },
+      { new: true },
+    );
+    expect(review).toMatchObject({ status: 'CANCELLED', cancelReason: 'user_cancelled' });
+    expect(review.resolvedAt).toBe('2026-12-14T01:00:00.000Z');
+    await expect(waiter).resolves.toEqual({ kind: 'cancelled', reason: 'user_cancelled' });
+    expect(sessionSSEService.pushToUser).toHaveBeenCalledWith('user-1', {
+      type: 'session_review_updated',
+      data: { review: expect.objectContaining({ status: 'CANCELLED', cancelReason: 'user_cancelled' }) },
+    });
+  });
+
+  it('T-RXP4 取消 CAS 未命中：终态/不存在/非法 id 统一文案，零 SSE', async () => {
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+
+    for (const id of ['64b000000000000000000001', '64b000000000000000000009']) {
+      await expect(service.cancel('user-1', id)).rejects.toThrow(
+        'Review not found or already resolved',
+      );
+    }
+    await expect(service.cancel('user-1', 'not-an-object-id')).rejects.toThrow(
+      'Review not found or already resolved',
+    );
+    // 非法 id 不触达数据库
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(sessionSSEService.pushToUser).not.toHaveBeenCalled();
+  });
+
+  it('T-RXP5 超时 CAS 未命中：回读 user_cancelled 终态并按该原因唤醒，不得返回 timeout', async () => {
+    vi.useFakeTimers();
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+    vi.mocked(SessionReview.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(
+        reviewDoc({ status: 'CANCELLED', cancelReason: 'user_cancelled', resolvedAt: new Date() }),
+      ),
+    } as never);
+
+    const waiter = service.waitForResolution('64b000000000000000000001', 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(waiter).resolves.toEqual({ kind: 'cancelled', reason: 'user_cancelled' });
+    expect(SessionReview.findById).toHaveBeenCalledWith('64b000000000000000000001');
+    // 终态已由获胜方写入并推送：超时路径不得重复推送
+    expect(sessionSSEService.pushToUser).not.toHaveBeenCalled();
+  });
+
+  it('T-RXP5b 超时 CAS 未命中且已被提交：按真实终态唤醒为 resolved', async () => {
+    vi.useFakeTimers();
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+    vi.mocked(SessionReview.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(
+        reviewDoc({ status: 'APPROVED', fileReviews: { 'src/a.ts': [] }, resolvedAt: new Date() }),
+      ),
+    } as never);
+
+    const waiter = service.waitForResolution('64b000000000000000000001', 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await expect(waiter).resolves.toEqual({
+      kind: 'resolved',
+      review: expect.objectContaining({ status: 'APPROVED' }),
+    });
+  });
+
+  it('T-RXP6 会话关闭逐条 CAS：仅成功行写 session_closed/唤醒/推送，失败行零副作用', async () => {
+    const first = reviewDoc({ _id: '64b000000000000000000001' });
+    const second = reviewDoc({ _id: '64b000000000000000000002' });
+    vi.mocked(SessionReview.find).mockReturnValue({
+      lean: vi.fn().mockResolvedValue([first, second]),
+    } as never);
+    let updateCalls = 0;
+    vi.mocked(SessionReview.findOneAndUpdate).mockImplementation((() => {
+      updateCalls += 1;
+      if (updateCalls === 1) {
+        return {
+          lean: vi.fn().mockResolvedValue(
+            reviewDoc({ _id: first._id, status: 'CANCELLED', cancelReason: 'session_closed', resolvedAt: new Date() }),
+          ),
+        };
+      }
+      // 第二行已被用户取消/提交：CAS 未命中
+      return { lean: vi.fn().mockResolvedValue(null) };
+    }) as never);
+
+    const firstWaiter = service.waitForResolution(String(first._id), 60_000);
+    const secondWaiter = service.waitForResolution(String(second._id), 60_000);
+
+    const count = await service.cancelBySession('64b000000000000000000002', 'session_closed');
+
+    expect(count).toBe(1);
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(SessionReview.findOneAndUpdate).toHaveBeenNthCalledWith(
+      2,
+      { _id: second._id, status: 'PENDING' },
+      { $set: { status: 'CANCELLED', cancelReason: 'session_closed', resolvedAt: expect.any(Date) } },
+      { new: true },
+    );
+    await expect(firstWaiter).resolves.toEqual({ kind: 'cancelled', reason: 'session_closed' });
+    // 失败行由获胜方负责唤醒：本路径不得越权唤醒
+    await expect(
+      Promise.race([
+        secondWaiter.then(() => 'settled'),
+        new Promise((resolve) => setTimeout(() => resolve('pending'), 10)),
+      ]),
+    ).resolves.toBe('pending');
+
+    expect(sessionSSEService.pushToUser).toHaveBeenCalledTimes(1);
+    expect(sessionSSEService.pushToUser).toHaveBeenCalledWith('user-1', {
+      type: 'session_review_updated',
+      data: { review: expect.objectContaining({ id: first._id, status: 'CANCELLED' }) },
+    });
+  });
+
+  it('T-RXP10 工作区上下文下取消 CAS 含 userId + tenantId：他人/跨租户零写入', async () => {
+    const context = {
+      id: 'W1',
+      tenantId: 'T',
+      type: 'normal' as const,
+      role: 'developer' as const,
+      readOnly: false,
+      globalWorkspaceId: 'GW',
+    };
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null),
+    } as never);
+
+    await expect(
+      runWithWorkspace(context, () => service.cancel('user-2', '64b000000000000000000001')),
+    ).rejects.toThrow('Review not found or already resolved');
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: '64b000000000000000000001', status: 'PENDING', userId: 'user-2', tenantId: 'T' },
+      expect.objectContaining({ $set: expect.objectContaining({ cancelReason: 'user_cancelled' }) }),
+      { new: true },
+    );
+
+    vi.mocked(SessionReview.findOneAndUpdate).mockClear();
+    vi.mocked(SessionReview.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(
+        reviewDoc({ status: 'CANCELLED', cancelReason: 'user_cancelled', resolvedAt: new Date() }),
+      ),
+    } as never);
+    await runWithWorkspace(context, () => service.cancel('user-1', '64b000000000000000000001'));
+    expect(SessionReview.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: '64b000000000000000000001', status: 'PENDING', userId: 'user-1', tenantId: 'T' },
+      expect.anything(),
+      { new: true },
+    );
   });
 
   it('T-SR6 listByUser：PENDING 在前、终态 resolvedAt 倒序、上限 20', async () => {

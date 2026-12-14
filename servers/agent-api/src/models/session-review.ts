@@ -16,6 +16,7 @@ const sessionReviewFileSchema = new Schema(
  * 会话内建 Review（Agent 经平台 MCP `agent-session-preview-tools.review` 发起）。
  *
  * 状态机：PENDING →（submit CAS）APPROVED / REJECTED / COMMENTED
+ *                    →（用户取消 CAS）CANCELLED（cancelReason: user_cancelled）
  *                    →（超时 / 会话结束 CAS）CANCELLED（cancelReason: timeout | session_closed）。
  *
  * 多租户：`tenantId` 声明 + `applyTenantScope`（裁决 11）；归属查询一律以 `userId` 为主键
@@ -37,7 +38,7 @@ const sessionReviewSchema = new Schema({
   /** { [file: string]: ReviewComment[] }，提交时写入；PENDING/CANCELLED 为 null */
   fileReviews: { type: Schema.Types.Mixed },
   comment: { type: String },
-  /** timeout | session_closed（status=CANCELLED 时） */
+  /** timeout | session_closed | user_cancelled（status=CANCELLED 时） */
   cancelReason: { type: String },
   createdAt: { type: Date, default: Date.now },
   resolvedAt: { type: Date },
