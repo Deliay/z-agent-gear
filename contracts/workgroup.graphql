@@ -1,4 +1,14 @@
 # Workgroup（工作组）契约
+# 本期（#765）增量（工作组前端交互与兜底管理优化）：
+# - Workgroup 追加只读投影 goal / 组默认 agentConfig / 项目工作区摘要 projectWorkspace
+#   （agentConfig 可空，缺失或空对象归一 null；goal 缺失归一空串，保持非空契约）；
+# - 追加用户侧兜底写入口 destroyWorkgroupMember / retryWorkgroupMember 与查看语义的
+#   markWorkgroupMessagesRead（均为增量，无 Breaking Change）；
+# - destroyWorkgroupMember 归档判定先于「已销毁幂等」：归档组一律 INVALID_STATE；
+#   retryWorkgroupMember 仅允许 FAILED && sessionId == null，GROUP_SHARED 副本不可用时
+#   在 CAS 前拒绝且零副作用；
+# - goal 与 initial_prompt 服务端上限统一 32,000 字符（短文本上限不变）。
+#
 # 关联 PRD: docs/product/draft/20261130-workgroup-optimization.md（Issue #648）
 # 关联提案: docs/engineering/proposals/20261130-feat-workgroup-optimization/proposal-workgroup-optimization-contract.md
 #
@@ -98,6 +108,12 @@ type Workgroup {
   status: WorkgroupStatus!
   controllerId: ID!
   workspaceId: ID!
+  # 工作组目标（创建时写入，只读）；历史行缺失/空值由服务端归一为空串 ''
+  goal: String!
+  # 组默认 Agent 配置快照（只读）；历史行缺失或缺 acpServerType 时归一为 null
+  agentConfig: WorkgroupAgentConfig
+  # 项目工作区摘要（按请求字段惰性装配；关联行缺失/控制器不匹配为 null，不泄露存在性）
+  projectWorkspace: WorkgroupProjectWorkspace
   # 组级 Worktree 三态策略（创建时冻结；权威事实源）
   worktreeMode: WorktreeMode!
   # 兼容字段：恒等于 worktreeMode === PER_MEMBER；保留供旧客户端读取
@@ -172,6 +188,32 @@ type WorkgroupMemberAgentConfig {
   modeId: String
   # 模型快照；'' = 沿用该 harness 默认模型（不覆盖）
   modelId: String
+}
+
+# 组默认 Agent 配置（创建时冻结；只读投影，成员无快照时回退此值）
+type WorkgroupAgentConfig {
+  acpServerType: String!
+  # '' 或 null = 沿用该 harness 默认模式（不覆盖）
+  modeId: String
+  # '' 或 null = 沿用该 harness 默认模型（不覆盖）
+  modelId: String
+}
+
+# 项目工作区摘要（非持久化读投影；controllerWorkspaceId 关联行缺失或控制器不匹配时为 null）
+type WorkgroupProjectWorkspace {
+  id: ID!
+  name: String!
+  path: String!
+  # 控制器展示名；控制器行缺失/不可见时为 null
+  controllerName: String
+}
+
+# 一键全部已读结果
+type WorkgroupMessagesReadResult {
+  # 本次新标记为已读的消息数（幂等；重复调用为 0）
+  markedCount: Int!
+  # 标记后 @人类 剩余未读（正常为 0；并发新增消息时可能 > 0）
+  unreadForHuman: Int!
 }
 
 # 成员 worktree 清理状态机（Issue #648）：
@@ -293,7 +335,7 @@ type WorkgroupMessageBody {
 input CreateWorkgroupInput {
   # 工作组名称（trim 后 1~64 字符）
   name: String!
-  # 工作组目标（必填，≤2000 字符；写入 @orchestrator 初始提示词）
+  # 工作组目标（必填，≤32000 字符；写入 @orchestrator 初始提示词）
   goal: String!
   controllerId: ID!
   # Harness / ACP 类型
@@ -372,4 +414,15 @@ extend type Mutation {
   # 目标须为本组成员且 state=ACTIVE、sessionStatus=idling；HUMAN / 已销毁 / 已归档 / 已删除拒绝。
   # 复用 sendWorkgroupMessage 的落库与未读语义；会话已空闲，注入不再下发 acp:cancel。
   nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
+  # 用户侧销毁成员：立即停止工作并关闭会话（记录保留只读回看），不删除工作副本。
+  # memberId 必须是本组成员（否则 NOT_FOUND）；HUMAN / ORCHESTRATOR → INVALID_PARAMS；
+  # 归档判定先于「已销毁幂等」：组 ARCHIVED 一律 INVALID_STATE；非归档组内 DESTROYED 幂等返回该行。
+  destroyWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
+  # 用户侧重试拉起：仅 state=FAILED 且 sessionId=null（创建阶段失败，无可恢复会话）。
+  # 有 sessionId 的 FAILED 走既有 resumeSession（「继续」）；GROUP_SHARED 副本不可用在 CAS 前拒绝。
+  # 成功后 CAS CREATING → ACTIVE 并写 sessionId；编排者成功且组引用为空时补齐 orchestratorMemberId。
+  retryWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
+  # 一键全部已读：把当前对 @人类 未读的消息批量标为已读（幂等）。
+  # ACTIVE / ARCHIVED 均可；不改变其他成员未读；不触发消息调度。
+  markWorkgroupMessagesRead(id: ID!): WorkgroupMessagesReadResult!
 }

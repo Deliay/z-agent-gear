@@ -25,6 +25,9 @@ const COMPARED_DEFINITIONS = [
   'Workgroup',
   'WorkgroupMember',
   'WorkgroupMemberAgentConfig',
+  'WorkgroupAgentConfig',
+  'WorkgroupProjectWorkspace',
+  'WorkgroupMessagesReadResult',
   'WorkgroupWorktreeCleanupState',
   'WorkgroupWorktree',
   'WorkgroupSharedWorktree',
@@ -133,6 +136,46 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
     const mutation = definitionPrint(contract, 'Mutation');
     expect(mutation).toContain('nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!');
     expect(definitionPrint(workgroupTypeDefs, 'Mutation')).toBe(mutation);
+  });
+
+  it('T-WGFB9: 目标/组默认配置/项目工作区与三个新变更契约↔手写 schema 双向同现', () => {
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    for (const source of [contract, workgroupTypeDefs]) {
+      const workgroup = definitionPrint(source, 'Workgroup');
+      const mutation = definitionPrint(source, 'Mutation');
+      const createInput = definitionPrint(source, 'CreateWorkgroupInput');
+      const agentConfig = definitionPrint(source, 'WorkgroupAgentConfig');
+      const projectWorkspace = definitionPrint(source, 'WorkgroupProjectWorkspace');
+      const readResult = definitionPrint(source, 'WorkgroupMessagesReadResult');
+
+      // 只读投影：goal 非空，组默认配置与项目工作区摘要可空
+      expect(workgroup).toContain('goal: String!');
+      expect(workgroup).toContain('agentConfig: WorkgroupAgentConfig\n');
+      expect(workgroup).toContain('projectWorkspace: WorkgroupProjectWorkspace\n');
+      expect(agentConfig).toContain('acpServerType: String!');
+      expect(agentConfig).toContain('modeId: String');
+      expect(agentConfig).toContain('modelId: String');
+      expect(projectWorkspace).toContain('id: ID!');
+      expect(projectWorkspace).toContain('name: String!');
+      expect(projectWorkspace).toContain('path: String!');
+      expect(projectWorkspace).toContain('controllerName: String');
+      expect(readResult).toContain('markedCount: Int!');
+      expect(readResult).toContain('unreadForHuman: Int!');
+
+      // 三个受控写入口
+      expect(mutation).toContain(
+        'destroyWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!',
+      );
+      expect(mutation).toContain(
+        'retryWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!',
+      );
+      expect(mutation).toContain(
+        'markWorkgroupMessagesRead(id: ID!): WorkgroupMessagesReadResult!',
+      );
+
+      // 目标上限注释口径（类型不变）
+      expect(createInput).toContain('goal: String!');
+    }
   });
 
   it('Session 输出含 workgroupInstanceId / workgroupMemberId 且契约双向同现', () => {

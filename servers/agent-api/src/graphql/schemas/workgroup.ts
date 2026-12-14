@@ -42,6 +42,9 @@ export const workgroupTypeDefs = `#graphql
     status: WorkgroupStatus!
     controllerId: ID!
     workspaceId: ID!
+    goal: String!
+    agentConfig: WorkgroupAgentConfig
+    projectWorkspace: WorkgroupProjectWorkspace
     worktreeMode: WorktreeMode!
     initNewWorktree: Boolean!
     worktreePath: String
@@ -85,6 +88,24 @@ export const workgroupTypeDefs = `#graphql
     acpServerType: String!
     modeId: String
     modelId: String
+  }
+
+  type WorkgroupAgentConfig {
+    acpServerType: String!
+    modeId: String
+    modelId: String
+  }
+
+  type WorkgroupProjectWorkspace {
+    id: ID!
+    name: String!
+    path: String!
+    controllerName: String
+  }
+
+  type WorkgroupMessagesReadResult {
+    markedCount: Int!
+    unreadForHuman: Int!
   }
 
   enum WorkgroupWorktreeCleanupState {
@@ -200,5 +221,8 @@ export const workgroupTypeDefs = `#graphql
     destroyWorkgroupWorktrees(id: ID!): WorkgroupWorktreeDestroyResult!
     destroyWorkgroupSharedWorktree(id: ID!): WorkgroupSharedWorktreeDestroyResult!
     nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!
+    destroyWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
+    retryWorkgroupMember(id: ID!, memberId: ID!): WorkgroupMember!
+    markWorkgroupMessagesRead(id: ID!): WorkgroupMessagesReadResult!
   }
 `;
