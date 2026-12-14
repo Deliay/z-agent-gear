@@ -98,6 +98,12 @@ export const config = {
     process.env.AGENT_GEAR_AUTO_UPDATE_INTERVAL_MINUTES,
     10,
   ),
+  // Review 过期单后台兜底扫描：周期（ms；0 = 仅启动扫一次，非法回退 60s）与单轮批量
+  sessionReviewSweepIntervalMs: toNonNegativeInt(
+    process.env.SESSION_REVIEW_SWEEP_INTERVAL_MS,
+    60_000,
+  ),
+  sessionReviewSweepBatchSize: toPositiveInt(process.env.SESSION_REVIEW_SWEEP_BATCH_SIZE, 200),
   // 云主机操作单步超时（等待工作负载执行完成，默认 10 分钟）
   cloudHostSetupStepTimeoutMs: toPositiveInt(
     process.env.CLOUD_HOST_SETUP_STEP_TIMEOUT_MS,

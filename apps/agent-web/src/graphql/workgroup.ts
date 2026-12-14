@@ -112,6 +112,33 @@ export interface WorkgroupMemberData {
   destroyedAt: string | null;
 }
 
+/**
+ * 组默认 Agent 配置（#765 只读投影，创建时冻结）：
+ * `modeId` / `modelId` 为空串或 null = 沿用该 harness 的默认模式/模型。
+ */
+export interface WorkgroupAgentConfigData {
+  acpServerType: string;
+  modeId: string | null;
+  modelId: string | null;
+}
+
+/**
+ * 项目工作区摘要（#765 非持久化读投影）：
+ * 关联工作区行缺失时为 null；`controllerName` 控制器行缺失时为 null。
+ */
+export interface WorkgroupProjectWorkspaceData {
+  id: string;
+  name: string;
+  path: string;
+  controllerName: string | null;
+}
+
+/** 一键全部已读结果（#765）：`markedCount` 为本次新标记条数（幂等） */
+export interface WorkgroupMessagesReadResultData {
+  markedCount: number;
+  unreadForHuman: number;
+}
+
 export interface WorkgroupMessageData {
   id: string;
   /** 工作组内唯一（消息标识） */
@@ -150,6 +177,16 @@ export interface WorkgroupData {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
+  /**
+   * 以下三个只读投影字段只在详情查询（`GET_WORKGROUP`）请求；
+   * 侧边栏基础列表不请求，因此类型按「可能缺失」处理。
+   */
+  /** 工作组目标（创建时冻结；历史缺失由服务端归一为 ''） */
+  goal?: string;
+  /** 组默认 Agent 配置；历史缺失/空对象由服务端归一为 null */
+  agentConfig?: WorkgroupAgentConfigData | null;
+  /** 项目工作区摘要；关联行缺失为 null */
+  projectWorkspace?: WorkgroupProjectWorkspaceData | null;
   /** 组级 Worktree 三态策略（权威事实源，创建时冻结） */
   worktreeMode: WorktreeMode;
   /** 兼容镜像字段：恒等于 worktreeMode === PER_MEMBER */
@@ -364,12 +401,24 @@ const WORKGROUP_FIELDS = gql`
 `;
 
 /**
- * 详情页专用 fragment：在基础字段上追加成员运行态。
+ * 详情页专用 fragment：在基础字段上追加成员运行态与工作组只读投影（#765）。
  * 侧边栏继续使用 `WORKGROUP_FIELDS`（基础 fragment），保持 15s 轮询零额外聚合。
  */
 const WORKGROUP_DETAIL_FIELDS = gql`
   fragment WorkgroupDetailFields on Workgroup {
     ...WorkgroupFields
+    goal
+    agentConfig {
+      acpServerType
+      modeId
+      modelId
+    }
+    projectWorkspace {
+      id
+      name
+      path
+      controllerName
+    }
     members {
       ...WorkgroupMemberRuntimeFields
       ...WorkgroupMemberModelFields
@@ -760,4 +809,73 @@ export interface SwitchWorkgroupMemberModelVariables {
   modelId: string;
   modeId?: string | null;
   continuePrompt?: string | null;
+}
+
+/**
+ * 一键全部已读（#765）：把当前对 @人类 未读的消息批量标为已读（幂等）。
+ * 归档组同样可用（查看语义，不受全局工作区只读拦截）。
+ */
+export const MARK_WORKGROUP_MESSAGES_READ = gql`
+  mutation MarkWorkgroupMessagesRead($id: ID!) {
+    markWorkgroupMessagesRead(id: $id) {
+      markedCount
+      unreadForHuman
+    }
+  }
+`;
+
+/**
+ * 用户侧销毁成员（#765）：立即停止工作并关闭会话（保留只读回看），不删除工作副本。
+ * HUMAN / ORCHESTRATOR → INVALID_PARAMS；归档组 → INVALID_STATE；已销毁幂等。
+ */
+export const DESTROY_WORKGROUP_MEMBER = gql`
+  mutation DestroyWorkgroupMember($id: ID!, $memberId: ID!) {
+    destroyWorkgroupMember(id: $id, memberId: $memberId) {
+      ...WorkgroupMemberFields
+    }
+  }
+  ${WORKGROUP_MEMBER_FIELDS}
+`;
+
+/**
+ * 用户侧重试拉起（#765）：仅 `state=FAILED && sessionId=null`（创建阶段失败）。
+ * 有可恢复会话的失败成员走既有「继续」（resumeSession）。
+ */
+export const RETRY_WORKGROUP_MEMBER = gql`
+  mutation RetryWorkgroupMember($id: ID!, $memberId: ID!) {
+    retryWorkgroupMember(id: $id, memberId: $memberId) {
+      ...WorkgroupMemberFields
+      ...WorkgroupMemberRuntimeFields
+      ...WorkgroupMemberModelFields
+    }
+  }
+  ${WORKGROUP_MEMBER_FIELDS}
+  ${WORKGROUP_MEMBER_RUNTIME_FIELDS}
+  ${WORKGROUP_MEMBER_MODEL_FIELDS}
+`;
+
+export interface MarkWorkgroupMessagesReadMutation {
+  markWorkgroupMessagesRead: WorkgroupMessagesReadResultData;
+}
+
+export interface MarkWorkgroupMessagesReadVariables {
+  id: string;
+}
+
+export interface DestroyWorkgroupMemberMutation {
+  destroyWorkgroupMember: WorkgroupMemberData;
+}
+
+export interface DestroyWorkgroupMemberVariables {
+  id: string;
+  memberId: string;
+}
+
+export interface RetryWorkgroupMemberMutation {
+  retryWorkgroupMember: WorkgroupMemberData;
+}
+
+export interface RetryWorkgroupMemberVariables {
+  id: string;
+  memberId: string;
 }

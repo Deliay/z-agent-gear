@@ -82,6 +82,11 @@ vi.mock('./gateway-tools.js', () => ({
   GATEWAY_TOOLS_SERVER_NAME: 'agent-gateway-tools',
 }));
 
+vi.mock('./session-preview-tools.js', () => ({
+  handleSessionPreviewToolRequest: vi.fn(),
+  SESSION_PREVIEW_TOOLS_SERVER_NAME: 'agent-session-preview-tools',
+}));
+
 vi.mock('./workspace-service.js', () => ({
   workspaceService: {
     buildSessionWorkspaceContext: vi.fn(),
@@ -100,6 +105,7 @@ import { handleValutToolsMcpRequest } from './valut-tools.js';
 import { handleCustomToolsMcpRequest } from './custom-tools-mcp.js';
 import { handleKnowledgeBaseToolsMcpRequest } from './knowledge-base-tools.js';
 import { handleGatewayToolsMcpRequest } from './gateway-tools.js';
+import { handleSessionPreviewToolRequest } from './session-preview-tools.js';
 import { workspaceService } from './workspace-service.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { dispatch } from './mcp-dispatch.js';
@@ -803,6 +809,45 @@ describe('MCP Dispatch', () => {
       expect(handleGatewayToolsMcpRequest).toHaveBeenCalledWith(
         { userId: 'user-1', sessionId: 'session-1' },
         expect.objectContaining({ method: 'tools/list' }),
+      );
+    });
+  });
+
+  describe('platform server (agent-session-preview-tools)', () => {
+    it('T-RLH28 notifications/cancelled 的 params.requestId 透传到 handler 且返回 202', async () => {
+      vi.mocked(jwt.verify).mockReturnValue({
+        ...VALID_PAYLOAD,
+        serverNames: ['agent-session-preview-tools'],
+      } as never);
+      vi.mocked(mcpEndpointService.getStatus).mockResolvedValue('active');
+      vi.mocked(McpServer.findOne).mockResolvedValue(
+        mockServerDoc({
+          name: 'agent-session-preview-tools',
+          transport: 'platform',
+          source: 'platform',
+        }) as never,
+      );
+      vi.mocked(handleSessionPreviewToolRequest).mockResolvedValue({ result: {} });
+
+      const result = await dispatch({
+        sessionId: 'session-1',
+        serverName: 'agent-session-preview-tools',
+        token: 'valid-token',
+        body: {
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: 90001 },
+        },
+      });
+
+      expect(result.status).toBe(202);
+      expect(result.body).toBeUndefined();
+      expect(handleSessionPreviewToolRequest).toHaveBeenCalledWith(
+        { userId: 'user-1', sessionId: 'session-1' },
+        expect.objectContaining({
+          method: 'notifications/cancelled',
+          params: { requestId: 90001 },
+        }),
       );
     });
   });

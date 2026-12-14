@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   GET_WORKGROUP,
@@ -8,20 +8,34 @@ import {
 } from '@/graphql/workgroup';
 import WorkgroupMessagesTab from '../WorkgroupMessagesTab';
 
-const { sendMessageMock, refetchQueriesMock, loadBodyMock } = vi.hoisted(() => ({
-  sendMessageMock: vi.fn(async () => ({ data: {} })),
-  refetchQueriesMock: vi.fn(),
-  loadBodyMock: vi.fn(async (options?: { variables?: { id?: string } }) => ({
-    data: {
-      workgroupMessageBody: { id: options?.variables?.id ?? 'msg-1', body: '消息正文内容' },
-    },
-  })),
-}));
+const { sendMessageMock, markAllReadMock, refetchQueriesMock, loadBodyMock, toastSuccess, toastError } =
+  vi.hoisted(() => ({
+    sendMessageMock: vi.fn(async () => ({ data: {} })),
+    markAllReadMock: vi.fn(async () => ({
+      data: { markWorkgroupMessagesRead: { markedCount: 2, unreadForHuman: 0 } },
+    })),
+    refetchQueriesMock: vi.fn(),
+    loadBodyMock: vi.fn(async (options?: { variables?: { id?: string } }) => ({
+      data: {
+        workgroupMessageBody: { id: options?.variables?.id ?? 'msg-1', body: '消息正文内容' },
+      },
+    })),
+    toastSuccess: vi.fn(),
+    toastError: vi.fn(),
+  }));
 
 vi.mock('@apollo/client/react', () => ({
   useLazyQuery: () => [loadBodyMock, { loading: false }],
-  useMutation: () => [sendMessageMock, { loading: false }],
+  useMutation: (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
+    const name = doc?.definitions?.[0]?.name?.value ?? '';
+    if (name === 'MarkWorkgroupMessagesRead') return [markAllReadMock, { loading: false }];
+    return [sendMessageMock, { loading: false }];
+  },
   useApolloClient: () => ({ refetchQueries: refetchQueriesMock }),
+}));
+
+vi.mock('sonner', () => ({
+  toast: { success: toastSuccess, error: toastError },
 }));
 
 const members: WorkgroupMemberData[] = [
@@ -260,5 +274,371 @@ describe('WorkgroupMessagesTab 消息与投递（T-WGSTB-WEB6~8 / T-WGC-WEB2）'
     expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
     // 历史消息仍可只读展开
     fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
+  });
+});
+
+/* ------------------------------------------------------------------------- */
+/* #765 群消息面板交互（T-WGFB-WEB4/5）                                       */
+/* ------------------------------------------------------------------------- */
+
+function receiverMember(
+  overrides: Partial<WorkgroupMemberData> & { id: string; slug: string },
+): WorkgroupMemberData {
+  return {
+    kind: 'MEMBER',
+    subject: overrides.slug,
+    statusSubject: null,
+    statusDescription: null,
+    state: 'ACTIVE',
+    sessionId: `s-${overrides.slug}`,
+    agentConfig: null,
+    worktreeMode: 'INHERIT',
+    worktreeScope: null,
+    worktreePath: null,
+    worktreeBranch: null,
+    createdAt: '2026-11-28T00:00:00.000Z',
+    destroyedAt: null,
+    ...overrides,
+  };
+}
+
+const receiverMembers: WorkgroupMemberData[] = [
+  { ...receiverMember({ id: 'm-1', slug: 'orchestrator' }), kind: 'ORCHESTRATOR' },
+  receiverMember({ id: 'm-2', slug: 'backend' }),
+  receiverMember({ id: 'm-3', slug: 'frontend', state: 'CREATING', sessionId: null }),
+  receiverMember({ id: 'm-4', slug: 'qa', state: 'DESTROYED' }),
+  receiverMember({ id: 'm-5', slug: 'ops', state: 'FAILED', sessionId: null }),
+  receiverMember({ id: 'm-human', slug: 'human', kind: 'HUMAN', sessionId: null }),
+];
+
+describe('WorkgroupMessagesTab #765 交互', () => {
+  beforeEach(() => {
+    sendMessageMock.mockClear();
+    markAllReadMock.mockClear();
+    refetchQueriesMock.mockClear();
+    toastSuccess.mockClear();
+    toastError.mockClear();
+  });
+
+  it('T-WGFB-WEB4: 接收者多选、@all 互斥、创建中/失效不可选且失效默认折叠', async () => {
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,
+    );
+
+    // 默认接收者 @orchestrator
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@orchestrator');
+    fireEvent.click(screen.getByTestId('workgroup-receiver-toggle'));
+
+    // 失效成员默认折叠、不可选；创建中展示但禁用
+    expect(screen.queryByTestId('workgroup-receiver-inactive-qa')).not.toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-receiver-creating-frontend')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('workgroup-receiver-creating-frontend')).getByRole('checkbox'),
+    ).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('workgroup-receiver-inactive-toggle'));
+    expect(
+      within(screen.getByTestId('workgroup-receiver-inactive-qa')).getByText('已销毁'),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('workgroup-receiver-inactive-ops')).getByText('拉起失败'),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('workgroup-receiver-inactive-ops')).getByRole('checkbox'),
+    ).toBeDisabled();
+
+    // 多选具体成员
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-backend'));
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@orchestrator');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@backend');
+
+    // 全部取消且存在可选成员时回退默认接收者（不产生空数组广播歧义）
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-orchestrator'));
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-backend'));
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@orchestrator');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).not.toHaveTextContent('@backend');
+
+    // 选择广播清空具体成员（互斥）
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-@all'));
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@all（全员广播）');
+    expect(
+      (screen.getByTestId('workgroup-receiver-option-backend') as HTMLInputElement).checked,
+    ).toBe(false);
+
+    // 选择具体成员又清空广播
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-backend'));
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@backend');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).not.toHaveTextContent('@all');
+
+    fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '只看后端' } });
+    fireEvent.click(screen.getByRole('button', { name: /发送消息/ }));
+
+    await waitFor(() =>
+      expect(sendMessageMock).toHaveBeenLastCalledWith({
+        variables: {
+          id: 'wg-1',
+          input: {
+            body: '只看后端',
+            receivers: ['backend'],
+            slug: undefined,
+            subject: undefined,
+            description: undefined,
+            delivery: 'QUEUE',
+          },
+        },
+      }),
+    );
+    // 发送成功恢复默认接收者
+    await waitFor(() =>
+      expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@orchestrator'),
+    );
+  });
+
+  it('T-WGFB-WEB4b: 无活跃成员时禁止发送并提示暂无可用接收者', () => {
+    render(
+      <WorkgroupMessagesTab
+        messages={messages}
+        workgroupId="wg-1"
+        members={receiverMembers.filter(
+          (member) => member.state === 'DESTROYED' || member.kind === 'HUMAN',
+        )}
+      />,
+    );
+
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('选择接收者');
+    expect(screen.getByText('暂无可用接收者，无法发送')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '没人可收' } });
+    expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
+  });
+
+  it('T-WGFB-WEB4c: 成员状态变化后接收者实时收敛：剔除失效成员，全部失效时禁止发送', async () => {
+    const opsActive = receiverMember({ id: 'm-6', slug: 'ops-active', subject: '运维' });
+    const { rerender } = render(
+      <WorkgroupMessagesTab
+        messages={messages}
+        workgroupId="wg-1"
+        members={[...receiverMembers, opsActive]}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workgroup-receiver-toggle'));
+    fireEvent.click(screen.getByTestId('workgroup-receiver-option-backend'));
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@orchestrator');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@backend');
+
+    // 编排者 + backend 失效、仍有活跃 ops-active：显式选择过滤后回退默认活跃成员
+    const degraded = [...receiverMembers, opsActive].map((member) =>
+      member.slug === 'orchestrator' || member.slug === 'backend'
+        ? { ...member, state: 'FAILED' as const, sessionId: null }
+        : member,
+    );
+    rerender(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={degraded} />,
+    );
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('@ops-active');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).not.toHaveTextContent('@backend');
+
+    fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '收敛后发送' } });
+    fireEvent.click(screen.getByRole('button', { name: /发送消息/ }));
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalled());
+    expect(sendMessageMock).toHaveBeenLastCalledWith({
+      variables: expect.objectContaining({
+        input: expect.objectContaining({ receivers: ['ops-active'] }),
+      }),
+    });
+
+    // 全部 Agent 成员失效：接收者为空并禁止发送，提示暂无可用接收者
+    const allFailed = degraded.map((member) =>
+      member.kind === 'HUMAN'
+        ? member
+        : { ...member, state: 'FAILED' as const, sessionId: null },
+    );
+    rerender(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={allFailed} />,
+    );
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('选择接收者');
+    expect(screen.getByText('暂无可用接收者，无法发送')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
+  });
+
+  it('T-WGFB-WEB4d: 接收者浮层支持 Escape 与点击外部关闭', () => {
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,
+    );
+    const toggle = screen.getByTestId('workgroup-receiver-toggle');
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('workgroup-receiver-panel')).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('workgroup-receiver-panel')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('workgroup-receiver-panel')).toBeInTheDocument();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId('workgroup-receiver-panel')).not.toBeInTheDocument();
+  });
+
+  it('T-WGFB-WEB5a: Ctrl/Cmd+Enter 发送；空正文/归档短路', async () => {
+    const { unmount } = render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,
+    );
+
+    const textarea = screen.getByLabelText('消息正文');
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+
+    fireEvent.change(textarea, { target: { value: '快捷发送' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledTimes(1));
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: expect.objectContaining({
+          input: expect.objectContaining({ body: '快捷发送' }),
+        }),
+      }),
+    );
+    unmount();
+
+    render(
+      <WorkgroupMessagesTab
+        messages={messages}
+        workgroupId="wg-1"
+        members={receiverMembers}
+        archived
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '归档不发' } });
+    fireEvent.keyDown(screen.getByLabelText('消息正文'), { key: 'Enter', ctrlKey: true });
+    expect(sendMessageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-WGFB-WEB5e: IME 组合态下 Ctrl/Cmd+Enter 不误发送', async () => {
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,
+    );
+
+    const textarea = screen.getByLabelText('消息正文');
+    fireEvent.change(textarea, { target: { value: '组合输入中' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledTimes(1));
+  });
+
+  it('T-WGFB-WEB5b: 全部标为已读按未读数启用，成功后刷新详情与侧边栏', async () => {
+    const { unmount } = render(
+      <WorkgroupMessagesTab
+        messages={[{ ...messages[0], unreadForHuman: true }]}
+        workgroupId="wg-1"
+        members={receiverMembers}
+        unreadForHuman={1}
+      />,
+    );
+
+    const button = screen.getByTestId('workgroup-mark-all-read');
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+
+    await waitFor(() =>
+      expect(markAllReadMock).toHaveBeenCalledWith({ variables: { id: 'wg-1' } }),
+    );
+    expect(toastSuccess).toHaveBeenCalledWith('已标记 2 条为已读');
+    expect(refetchQueriesMock).toHaveBeenCalledWith({
+      include: [GET_WORKGROUP, GET_WORKGROUP_SUMMARIES],
+    });
+    unmount();
+
+    render(
+      <WorkgroupMessagesTab
+        messages={messages}
+        workgroupId="wg-1"
+        members={receiverMembers}
+        unreadForHuman={0}
+      />,
+    );
+    expect(screen.getByTestId('workgroup-mark-all-read')).toBeDisabled();
+  });
+
+  it('T-WGFB-WEB5c: 默认最新在前，可切换最早在前；仅看未读与按成员筛选（广播命中）', () => {
+    const sortable: WorkgroupMessageData[] = [
+      {
+        ...messages[0],
+        id: 'msg-a',
+        slug: 'a',
+        createdAt: '2026-11-28T00:00:00.000Z',
+        unreadForHuman: true,
+        receivers: ['backend'],
+      },
+      {
+        ...messages[1],
+        id: 'msg-b',
+        slug: 'b',
+        createdAt: '2026-11-28T00:01:00.000Z',
+        unreadForHuman: false,
+        receivers: [],
+      },
+      {
+        ...messages[2],
+        id: 'msg-c',
+        slug: 'c',
+        createdAt: '2026-11-28T00:02:00.000Z',
+        unreadForHuman: false,
+        receivers: ['qa'],
+      },
+    ];
+
+    render(
+      <WorkgroupMessagesTab messages={sortable} workgroupId="wg-1" members={receiverMembers} />,
+    );
+
+    const rowIds = () =>
+      screen
+        .getAllByTestId(/^workgroup-message-row-/)
+        .map((element) => element.getAttribute('data-testid'));
+    expect(rowIds()).toEqual([
+      'workgroup-message-row-c',
+      'workgroup-message-row-b',
+      'workgroup-message-row-a',
+    ]);
+
+    fireEvent.click(screen.getByTestId('workgroup-message-order-toggle'));
+    expect(screen.getByTestId('workgroup-message-order-toggle')).toHaveTextContent('最早在前');
+    expect(rowIds()).toEqual([
+      'workgroup-message-row-a',
+      'workgroup-message-row-b',
+      'workgroup-message-row-c',
+    ]);
+
+    fireEvent.click(screen.getByTestId('workgroup-message-filter-unread'));
+    expect(rowIds()).toEqual(['workgroup-message-row-a']);
+
+    fireEvent.change(screen.getByTestId('workgroup-message-filter-member'), {
+      target: { value: 'backend' },
+    });
+    expect(rowIds()).toEqual(['workgroup-message-row-a']);
+  });
+
+  it('T-WGFB-WEB5d: 切换排序/筛选不卸载发送框、不清空已加载正文', async () => {
+    const onLoadBody = vi.fn(async () => '消息正文内容');
+    render(
+      <WorkgroupMessagesTab
+        messages={messages}
+        workgroupId="wg-1"
+        members={receiverMembers}
+        onLoadBody={onLoadBody}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '草稿保留' } });
+    fireEvent.click(screen.getByTestId('workgroup-message-row-m1'));
+    await waitFor(() => expect(onLoadBody).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('workgroup-message-order-toggle'));
+    expect((screen.getByLabelText('消息正文') as HTMLTextAreaElement).value).toBe('草稿保留');
+    expect(screen.getByText('消息正文内容')).toBeInTheDocument();
   });
 });

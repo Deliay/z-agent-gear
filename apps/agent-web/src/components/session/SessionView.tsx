@@ -228,9 +228,15 @@ interface SessionViewProps {
   onHandedOff?: (sessionId: string) => void;
   /** 点击「接力自 …」徽章打开源会话（缺省整页跳转 /sessions/<id>） */
   onOpenSession?: (sessionId: string) => void;
+  /**
+   * 只读态同步信号（#765，工作组页面传入）：
+   * 由成员状态 / 会话状态 / 工作组状态组合的稳定字符串。变化时以 network-only
+   * 重拉 `GET_SESSION` 刷新服务端 `readOnlyReason`，**不重建 EventSource**、不重挂载。
+   */
+  readOnlySyncToken?: string;
 }
 
-export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession }: SessionViewProps) {
+export default function SessionView({ sessionId: id, onDeleted, onForked, onHandedOff, onOpenSession, readOnlySyncToken }: SessionViewProps) {
   const [messages, setMessages] = useState<AcpMessage[]>([]);
   // 计划集合（Session.plans 直读 + SSE plan:changed/plan:removed 增量；不依赖历史消息）
   const [plans, setPlans] = useState<SessionPlanData[]>([]);
@@ -701,6 +707,32 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   useEffect(() => {
     refetchSessionRef.current = () => refetchSession();
   }, [refetchSession]);
+
+  // 只读态同步（#765）：key 收敛为 sessionId 后，运行态变化不再重挂载，
+  // 需以非 key 的 token 变化显式重拉服务端 readOnlyReason（不重建 SSE）。
+  const lastReadOnlySyncTokenRef = useRef<string | undefined>(undefined);
+  // SSE 终态/恢复边沿去重键：同一 token（独立会话为 'standalone'）+ 边沿只重拉一次
+  const lastReadOnlyEdgeRef = useRef<string | null>(null);
+  // SSE 回调闭包不随 token 重建（避免 EventSource 重连）：以 ref 读取最新 token
+  const readOnlySyncTokenRef = useRef<string | undefined>(readOnlySyncToken);
+  useEffect(() => {
+    readOnlySyncTokenRef.current = readOnlySyncToken;
+  }, [readOnlySyncToken]);
+
+  // 切换会话时重置只读态同步基线（必须在 token effect 之前执行）
+  useEffect(() => {
+    lastReadOnlySyncTokenRef.current = undefined;
+    lastReadOnlyEdgeRef.current = null;
+  }, [id]);
+
+  useEffect(() => {
+    if (readOnlySyncToken === undefined) return;
+    const previous = lastReadOnlySyncTokenRef.current;
+    lastReadOnlySyncTokenRef.current = readOnlySyncToken;
+    // 首次挂载交给 GET_SESSION 的 cache-and-network 首拉，不重复请求
+    if (previous === undefined || previous === readOnlySyncToken) return;
+    void refetchSessionRef.current().catch(() => undefined);
+  }, [readOnlySyncToken]);
 
   // 同会话不重挂载的路由切换（/sessions/:id → 另一个 id）重置本地恢复放行标记
   useEffect(() => {
@@ -1350,11 +1382,13 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         }
         // 本次恢复链路的状态推进 = 会话已重新可用：立即放行只读并重拉服务端权威值，
         // 避免恢复成功后仍隐藏输入框、只读提示与「继续」入口不消失（PRD 功能点 3）。
+        let resumeEdgeHandled = false;
         if (
           resumeRequestedRef.current &&
           (nextStatus === 'connecting' || nextStatus === 'idling' || nextStatus === 'running')
         ) {
           resumeRequestedRef.current = false;
+          resumeEdgeHandled = true;
           updateResumeClearedReadOnly(true);
           void refetchSessionRef.current().catch(() => undefined);
         }
@@ -1369,6 +1403,30 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         ) {
           resumeRequestedRef.current = false;
           updateResumeClearedReadOnly(false);
+        }
+        // #765：SSE 终态进入 / 从终态恢复两条边沿兜底重拉服务端 readOnlyReason
+        // （覆盖外部归档、成员销毁/失效与 Dashboard 恢复），不重建 EventSource。
+        // 去重键 = readOnlySyncToken（独立会话 'standalone'）+ 边沿 + 状态。
+        if (!resumeEdgeHandled) {
+          const terminalStatuses = ['ended', 'error', 'disconnected'];
+          const activeStatuses = ['connecting', 'running', 'idling'];
+          const wasActive = previousStatus !== null && activeStatuses.includes(previousStatus);
+          const wasTerminal = previousStatus !== null && terminalStatuses.includes(previousStatus);
+          const enteredTerminal = terminalStatuses.includes(nextStatus) && (previousStatus === null || wasActive);
+          const leftTerminal = activeStatuses.includes(nextStatus) && wasTerminal;
+          if (enteredTerminal || leftTerminal) {
+            const syncToken = readOnlySyncTokenRef.current;
+            // 工作组页（有 token）按 token + 边沿去重，避免与 GraphQL 轮询的 token 变化重复；
+            // 独立会话（无 token）不参与去重，每条边沿都按需重拉。
+            const edgeKey =
+              syncToken === undefined
+                ? null
+                : `${syncToken}:${enteredTerminal ? `terminal:${nextStatus}` : `resume:${nextStatus}`}`;
+            if (edgeKey === null || lastReadOnlyEdgeRef.current !== edgeKey) {
+              lastReadOnlyEdgeRef.current = edgeKey;
+              void refetchSessionRef.current().catch(() => undefined);
+            }
+          }
         }
         if (data.data.status === 'ended' && data.data.error) {
           setResuming(false);

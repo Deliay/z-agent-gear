@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { WorkgroupMemberData } from '@/graphql/workgroup';
+import type { WorkgroupAgentConfigData, WorkgroupMemberData } from '@/graphql/workgroup';
 import { cn } from '@/lib/utils';
 import {
   isWorkgroupMemberNudgeable,
@@ -10,10 +10,17 @@ import { formatRelativeTimeText, formatShortDateTime } from '@/lib/format';
 import { harnessLabel } from '@/lib/harness-labels';
 import { useNowTick } from '@/hooks/useNowTick';
 import { memberWorktreeModeLabel, worktreeScopeLabel } from '@/lib/workgroup-worktree';
+import {
+  effectiveModeLabel,
+  effectiveModelLabel,
+  memberConfigSource,
+  resolveEffectiveMemberAgentConfig,
+} from '@/lib/workgroup-config';
 import type { WorkgroupModelSwitchInput } from '@/lib/workgroup-model-switch';
 import { EmptyState } from '@/components/ui/empty-state';
 import WorkgroupNudgeDialog from '@/components/workgroup/WorkgroupNudgeDialog';
 import WorkgroupSwitchModelDialog from '@/components/workgroup/WorkgroupSwitchModelDialog';
+import WorkgroupMemberDestroyDialog from '@/components/workgroup/WorkgroupMemberDestroyDialog';
 import { Users } from 'lucide-react';
 
 export interface WorkgroupDashboardTabProps {
@@ -46,6 +53,21 @@ export interface WorkgroupDashboardTabProps {
   ) => Promise<void>;
   /** 页面级更换中成员 slug（防误触：进行中时全部成员操作入口禁用） */
   switchingSlug?: string | null;
+  /**
+   * 组默认 Agent 配置（#765 详情只读投影）：
+   * 继承成员的胶囊展示实际生效值，而不是只显示「继承」。
+   */
+  groupAgentConfig?: WorkgroupAgentConfigData | null;
+  /**
+   * 用户侧重试拉起（#765）：仅无会话的 FAILED 成员（含历史失败编排者）渲染入口。
+   * 失败时抛出错误，由成员行就地展示。
+   */
+  onRetryMember?: (member: WorkgroupMemberData) => Promise<void>;
+  /**
+   * 用户侧销毁成员（#765）：仅非人类、非编排者、未归档成员渲染入口；
+   * 失败时抛出错误，由二次确认弹窗就地展示。
+   */
+  onDestroyMember?: (member: WorkgroupMemberData) => Promise<void>;
 }
 
 const KIND_LABELS: Record<WorkgroupMemberData['kind'], string> = {
@@ -61,40 +83,45 @@ const KIND_CLASSES: Record<WorkgroupMemberData['kind'], string> = {
 };
 
 /**
- * 成员当前生效 harness / 模式 / 模型展示（#648 只读胶囊 → #762 当前生效看板）：
- * - 模型 / 模式取 `effectiveModelId` / `effectiveModeId`（会话 ?? 快照 ?? 组默认），
- *   名称优先从会话协商清单反查，回退 id；
- * - 来源徽标：`agentConfig == null` → 「继承」，否则「覆盖」；
- * - harness 仅在成员快照存在时可读（契约未暴露组默认 Harness）。
+ * 成员当前生效 harness / 模式 / 模型展示（#648 只读胶囊 → #762 当前生效看板 → #765 继承生效值）：
+ * - 模型 / 模式优先取会话协商清单反查，回退快照 / 组默认，空值显示「默认模型/默认模式」；
+ * - 来源徽标：`agentConfig == null` → 「继承」（回退组默认），否则「覆盖」；
+ * - 继承成员展示从组默认继承的实际 Harness / 模式 / 模型（#765 契约首次暴露组默认快照）。
  * 无任何编辑入口（更换模型走独立入口与弹窗）。
  */
-function MemberConfigCapsule({ member }: { member: WorkgroupMemberData }) {
+function MemberConfigCapsule({
+  member,
+  groupAgentConfig,
+}: {
+  member: WorkgroupMemberData;
+  groupAgentConfig?: WorkgroupAgentConfigData | null;
+}) {
   if (member.kind === 'HUMAN') return null;
 
-  const inherited = !member.agentConfig;
-  // 当前生效值优先（会话 ?? 快照 ?? 组默认）；读模型未就绪时回退成员快照
-  const modelId = member.effectiveModelId ?? member.agentConfig?.modelId ?? null;
-  const modeId = member.effectiveModeId ?? member.agentConfig?.modeId ?? null;
-  const modelName = modelId
-    ? (member.availableModels?.find((option) => option.id === modelId)?.name ?? modelId)
-    : '默认模型';
-  const modeName = modeId?.trim()
-    ? (member.availableModes?.find((option) => option.id === modeId)?.name ?? modeId)
-    : '默认模式';
-  const harness = member.agentConfig
-    ? harnessLabel(member.agentConfig.acpServerType)
-    : null;
-  // 完全继承且读模型未提供时，不臆造组默认值（契约未暴露组默认快照）
-  const hasKnownConfig = Boolean(modelId || modeId || harness);
+  const source = memberConfigSource(member);
+  const inherited = source === 'inherit';
+  const effective = resolveEffectiveMemberAgentConfig(member, groupAgentConfig);
+  // 当前生效值优先（会话 ?? 快照 ?? 组默认）；读模型未就绪时回退生效配置
+  const modelId = member.effectiveModelId?.trim() || effective.modelId;
+  const modeId = member.effectiveModeId?.trim() || effective.modeId;
+  const modelName = effectiveModelLabel({ modelId }, member.availableModels);
+  const modeName = effectiveModeLabel({ modeId }, member.availableModes);
+  const harness = effective.acpServerType ? harnessLabel(effective.acpServerType) : null;
+  const hasKnownConfig = Boolean(
+    harness || modelId || modeId || member.effectiveModelId || member.effectiveModeId,
+  );
   const summary = hasKnownConfig
     ? [harness, modeName, modelName].filter(Boolean).join(' · ')
-    : '继承组默认配置';
+    : inherited
+      ? '继承 · 组默认配置未记录'
+      : '组默认配置未记录';
+  const title = inherited ? `继承自组默认配置：${summary}` : summary;
 
   return (
     <p
       data-testid={`workgroup-member-config-${member.slug}`}
       className="mt-1 flex min-w-0 items-center gap-1.5"
-      title={summary}
+      title={title}
     >
       <span
         className={cn(
@@ -160,9 +187,16 @@ export default function WorkgroupDashboardTab({
   onNudgeMember,
   onSwitchMemberModel,
   switchingSlug = null,
+  groupAgentConfig = null,
+  onRetryMember,
+  onDestroyMember,
 }: WorkgroupDashboardTabProps) {
   const [resumingSlug, setResumingSlug] = useState<string | null>(null);
   const [nudgingSlug, setNudgingSlug] = useState<string | null>(null);
+  const [retryingSlug, setRetryingSlug] = useState<string | null>(null);
+  const [destroyingSlug, setDestroyingSlug] = useState<string | null>(null);
+  const [destroyTarget, setDestroyTarget] = useState<WorkgroupMemberData | null>(null);
+  const [actionError, setActionError] = useState<{ slug: string; message: string } | null>(null);
   const [nudgeTarget, setNudgeTarget] = useState<WorkgroupMemberData | null>(null);
   const [switchTarget, setSwitchTarget] = useState<WorkgroupMemberData | null>(null);
   const busyRef = useRef(false);
@@ -170,8 +204,8 @@ export default function WorkgroupDashboardTab({
   const nowTick = useNowTick();
   const now = new Date(nowTick);
 
-  // 恢复 / 催促 / 更换模型共享一把互斥锁：任一操作进行中，全部成员操作入口禁用
-  const busySlug = resumingSlug ?? nudgingSlug ?? switchingSlug;
+  // 恢复 / 催促 / 更换模型 / 重试 / 销毁共享一把互斥锁：任一操作进行中，全部成员操作入口禁用
+  const busySlug = resumingSlug ?? nudgingSlug ?? switchingSlug ?? retryingSlug ?? destroyingSlug;
 
   const handleResume = async (member: WorkgroupMemberData) => {
     // 互斥：恢复期间其余成员入口一律禁用（PRD「重复点击 / 并发触发仅一次生效」）
@@ -183,6 +217,38 @@ export default function WorkgroupDashboardTab({
     } finally {
       busyRef.current = false;
       setResumingSlug(null);
+    }
+  };
+
+  const handleRetry = async (member: WorkgroupMemberData) => {
+    if (busyRef.current || !onRetryMember) return;
+    busyRef.current = true;
+    setRetryingSlug(member.slug);
+    setActionError(null);
+    try {
+      await onRetryMember(member);
+    } catch (err) {
+      setActionError({
+        slug: member.slug,
+        message: err instanceof Error ? err.message : '重试拉起失败，请稍后重试',
+      });
+    } finally {
+      busyRef.current = false;
+      setRetryingSlug(null);
+    }
+  };
+
+  const handleConfirmDestroy = async () => {
+    if (!destroyTarget || !onDestroyMember) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setDestroyingSlug(destroyTarget.slug);
+    setActionError(null);
+    try {
+      await onDestroyMember(destroyTarget);
+    } finally {
+      busyRef.current = false;
+      setDestroyingSlug(null);
     }
   };
 
@@ -239,6 +305,17 @@ export default function WorkgroupDashboardTab({
             member.state === 'FAILED' &&
             Boolean(member.sessionId) &&
             Boolean(onResumeMember);
+          const canRetry =
+            !archived &&
+            !isHuman &&
+            member.state === 'FAILED' &&
+            !member.sessionId &&
+            Boolean(onRetryMember);
+          const canDestroy =
+            !archived &&
+            member.kind === 'MEMBER' &&
+            member.state !== 'DESTROYED' &&
+            Boolean(onDestroyMember);
           const canNudge =
             !isHuman && isWorkgroupMemberNudgeable(member, archived) && Boolean(onNudgeMember);
           const canSwitch =
@@ -248,10 +325,13 @@ export default function WorkgroupDashboardTab({
           const resuming = resumingSlug === member.slug;
           const nudging = nudgingSlug === member.slug;
           const switching = switchingSlug === member.slug;
-          // 恢复 / 催促 / 更换模型期间禁用全部成员操作入口（含其他成员），避免并发被静默丢弃
+          const retrying = retryingSlug === member.slug;
+          const destroying = destroyingSlug === member.slug;
+          // 恢复 / 催促 / 更换模型 / 重试 / 销毁期间禁用全部成员操作入口（含其他成员），避免并发被静默丢弃
           const actionInFlight = busySlug !== null;
           const actionBlockedByOther = actionInFlight && busySlug !== member.slug;
           const resumeBlockedByOther = actionInFlight && !resuming;
+          const memberActionError = actionError?.slug === member.slug ? actionError.message : null;
           const idleActionCount = member.idleActionCount ?? 0;
           const lastActivity = formatRelativeTimeText(member.lastSessionActivityAt, now);
           const statusUpdated = formatShortDateTime(member.statusUpdatedAt);
@@ -264,7 +344,11 @@ export default function WorkgroupDashboardTab({
           const failureHint =
             !isHuman && member.state === 'FAILED'
               ? `${member.failReason ? `失败原因：${member.failReason}` : '会话异常结束或拉起失败。'}${
-                  canContinue ? '可点击「继续」恢复。' : '需编排者重建角色。'
+                  canContinue
+                    ? '可点击「继续」恢复。'
+                    : canRetry
+                      ? '可点击「重试拉起」恢复。'
+                      : '需编排者重建角色。'
                 }`
               : null;
 
@@ -311,7 +395,7 @@ export default function WorkgroupDashboardTab({
                   <p className="mt-1 min-w-0 truncate text-sm font-medium text-foreground">
                     {member.subject || member.slug}
                   </p>
-                  <MemberConfigCapsule member={member} />
+                  <MemberConfigCapsule member={member} groupAgentConfig={groupAgentConfig} />
                   <MemberWorktreeCapsule member={member} />
                   {isHuman ? (
                     <p className="mt-0.5 text-xs text-muted-foreground">
@@ -371,6 +455,15 @@ export default function WorkgroupDashboardTab({
                   ) : !member.sessionId ? (
                     <p className="mt-1 text-xs text-muted-foreground">会话创建中…</p>
                   ) : null}
+                  {memberActionError && (
+                    <p
+                      role="alert"
+                      data-testid={`workgroup-member-action-error-${member.slug}`}
+                      className="mt-1 break-all text-xs text-destructive-text"
+                    >
+                      {memberActionError}
+                    </p>
+                  )}
                 </button>
                 {canContinue && (
                   <button
@@ -414,6 +507,34 @@ export default function WorkgroupDashboardTab({
                     {switching ? '更换中...' : '更换模型'}
                   </button>
                 )}
+                {canRetry && (
+                  <button
+                    type="button"
+                    data-testid={`workgroup-member-retry-${member.slug}`}
+                    aria-label={`重试拉起 ${member.slug}`}
+                    aria-busy={retrying}
+                    disabled={actionInFlight}
+                    title={actionBlockedByOther ? '正在处理其他成员，请稍候' : undefined}
+                    onClick={() => void handleRetry(member)}
+                    className="shrink-0 self-stretch rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {retrying ? '重试中...' : '重试拉起'}
+                  </button>
+                )}
+                {canDestroy && (
+                  <button
+                    type="button"
+                    data-testid={`workgroup-member-destroy-${member.slug}`}
+                    aria-label={`销毁 ${member.slug}`}
+                    aria-busy={destroying}
+                    disabled={actionInFlight}
+                    title={actionBlockedByOther ? '正在处理其他成员，请稍候' : undefined}
+                    onClick={() => setDestroyTarget(member)}
+                    className="shrink-0 self-stretch rounded-lg border border-destructive/30 bg-card px-3 text-xs font-medium text-destructive-text transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {destroying ? '销毁中...' : '销毁'}
+                  </button>
+                )}
               </div>
             </li>
           );
@@ -434,6 +555,14 @@ export default function WorkgroupDashboardTab({
           if (!open && switchingSlug === null) setSwitchTarget(null);
         }}
         onConfirm={handleConfirmSwitch}
+      />
+      <WorkgroupMemberDestroyDialog
+        open={destroyTarget !== null}
+        member={destroyTarget}
+        onOpenChange={(open) => {
+          if (!open && destroyingSlug === null) setDestroyTarget(null);
+        }}
+        onConfirm={handleConfirmDestroy}
       />
     </div>
   );

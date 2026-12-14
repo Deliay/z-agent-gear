@@ -6,8 +6,16 @@ import { actorFilter } from './workspace-context.js';
 import {
   sessionReviewService,
   getMcpReviewTimeoutMs,
+  type ReviewCancelReason,
+  type ReviewWaitResult,
   type SessionReviewFileInput,
 } from './session-review-service.js';
+import {
+  attachReviewId,
+  beginReviewRequest,
+  endReviewRequest,
+  markReviewCancelled,
+} from './session-review-request-registry.js';
 import { logger } from '../observability/logger.js';
 
 const log = logger.child({ component: 'session-preview-tools' });
@@ -122,19 +130,87 @@ export function resolveReviewFiles(
   if (files.length > SESSION_REVIEW_MAX_FILES) {
     return { ok: false, message: `too many files (max ${SESSION_REVIEW_MAX_FILES})` };
   }
+  if (files.length === 0) {
+    const listed = skipped
+      .slice(0, 5)
+      .map((item) => [...item.replace(/[\r\n]+/g, ' ')].slice(0, 80).join(''))
+      .join(', ');
+    return {
+      ok: false,
+      message: `no valid files (skipped ${skipped.length}${listed ? `: ${listed}` : ''})`,
+    };
+  }
   return { ok: true, value: { files, skipped } };
 }
 
+function toCancelReason(value: unknown): ReviewCancelReason {
+  return value === 'session_closed' ||
+    value === 'generation_cancelled' ||
+    value === 'user_cancelled'
+    ? value
+    : 'timeout';
+}
+
+/** 已终态评审 → 唤醒等待器的统一结果（与 submit/cancel 的等待结果同源）。 */
+function settleWithTerminalReview(reviewId: string, review: Record<string, unknown>): void {
+  if (review.status === 'CANCELLED') {
+    sessionReviewService.settleRegisteredWaiter(reviewId, {
+      kind: 'cancelled',
+      reason: toCancelReason(review.cancelReason),
+    });
+    return;
+  }
+  sessionReviewService.settleRegisteredWaiter(reviewId, { kind: 'resolved', review });
+}
+
+/** 终态/取消回执统一构造（禁止三处各自拼接）。 */
+export function buildReviewToolResult(
+  outcome: ReviewWaitResult,
+  skipped: string[],
+): { result: unknown } {
+  if (outcome.kind === 'cancelled') {
+    return {
+      result: {
+        content: [
+          { type: 'text', text: JSON.stringify({ cancelled: true, reason: outcome.reason }) },
+        ],
+      },
+    };
+  }
+  const finalReview = outcome.review;
+  const statusText =
+    finalReview.status === 'APPROVED' ? 'Approve' : finalReview.status === 'REJECTED' ? 'Reject' : 'Comment';
+  return {
+    result: {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            file_reviews: finalReview.fileReviews ?? {},
+            comment: finalReview.comment ?? '',
+            status: statusText,
+            ...(skipped.length > 0 ? { skipped } : {}),
+          }),
+        },
+      ],
+    },
+  };
+}
+
 /**
- * 平台 MCP 工具处理：`review`。
- * 归属校验（actorFilter）→ 文件解析 → createForMcp → waitForResolution（30min 超时自动取消）
- * → 按终态组装结构化结果 / 取消 JSON。
+ * 平台 MCP 工具处理：`review` / `notifications/cancelled`。
+ *
+ * `tools/call`：请求登记（tombstone）→ 归属校验 → 文件解析 → createForMcp →
+ * **先同步注册等待器**再 attach/回读终态（消除提交/取消早于等待登记的悬挂窗口）
+ * → 按终态组装结构化结果 / 取消 JSON；`finally` 注销登记。
+ * `notifications/cancelled`：按 `sessionId + requestId` 命中进行中评审并立即收敛。
  */
 export async function handleSessionPreviewToolRequest(
   caller: SessionPreviewToolCaller,
   request: {
+    id?: unknown;
     method?: string;
-    params?: { name?: string; arguments?: Record<string, unknown> };
+    params?: { name?: string; arguments?: Record<string, unknown>; requestId?: unknown };
   },
 ): Promise<{ result?: unknown; error?: { code: string; message: string } }> {
   switch (request.method) {
@@ -147,8 +223,30 @@ export async function handleSessionPreviewToolRequest(
         },
       };
     case 'notifications/initialized':
-    case 'notifications/cancelled':
       return { result: {} };
+    case 'notifications/cancelled': {
+      const requestId = request.params?.requestId;
+      const entry = markReviewCancelled(caller.sessionId, requestId);
+      if (entry?.reviewId) {
+        try {
+          await sessionReviewService.cancelPendingReview(entry.reviewId, 'generation_cancelled', {
+            sessionId: caller.sessionId,
+            source: 'mcp',
+          });
+        } catch (err) {
+          // 通知方不承担业务错误：仅告警
+          log.warn(
+            { err, sessionId: caller.sessionId, reviewId: entry.reviewId, source: 'mcp' },
+            'review.cancel.failed',
+          );
+        }
+      }
+      log.debug(
+        { sessionId: caller.sessionId, requestId: requestId ?? null, matched: Boolean(entry) },
+        'review.mcp.cancel',
+      );
+      return { result: {} };
+    }
     case 'ping':
       return { result: {} };
     case 'tools/list':
@@ -161,6 +259,7 @@ export async function handleSessionPreviewToolRequest(
       if (toolName !== 'review') {
         return { error: { code: 'METHOD_NOT_FOUND', message: `未知工具：${toolName}` } };
       }
+      const entry = beginReviewRequest(caller.sessionId, request.id);
       try {
         // 归属校验：非本会话/非本人拒绝（T-SPT2）
         const session = await Session.findOne({
@@ -190,47 +289,40 @@ export async function handleSessionPreviewToolRequest(
           files: resolved.value.files,
           summary,
         });
-        const outcome = await sessionReviewService.waitForResolution(
-          String(review.id),
+        const reviewId = String(review.id);
+        // 先同步占住 waiters 槽位，再做 attach / 终态回读：提交或取消早于登记时也能唤醒。
+        const waitPromise = sessionReviewService.waitForResolution(
+          reviewId,
           getMcpReviewTimeoutMs(),
         );
-        if (outcome.kind === 'cancelled') {
-          // 取消（超时/会话结束/用户主动取消）回包 isError=false，便于 Agent 继续；
-          // 统一 { cancelled: true, reason }，reason=user_cancelled 为新增取值、向后兼容。
-          return {
-            result: {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({ cancelled: true, reason: outcome.reason }),
-                },
-              ],
-            },
-          };
+        if (entry) attachReviewId(entry, reviewId);
+
+        if (entry?.cancelled) {
+          const cancelled = await sessionReviewService.cancelPendingReview(
+            reviewId,
+            'generation_cancelled',
+            { sessionId: caller.sessionId, source: 'mcp' },
+          );
+          if (!cancelled) {
+            const terminal = await sessionReviewService.findById(caller.userId, reviewId);
+            if (terminal) settleWithTerminalReview(reviewId, terminal);
+          }
+        } else {
+          const existing = await sessionReviewService.findById(caller.userId, reviewId);
+          if (existing && existing.status !== 'PENDING') {
+            settleWithTerminalReview(reviewId, existing);
+          }
         }
-        const finalReview = outcome.review;
-        const statusText =
-          finalReview.status === 'APPROVED' ? 'Approve' : finalReview.status === 'REJECTED' ? 'Reject' : 'Comment';
-        return {
-          result: {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  file_reviews: finalReview.fileReviews ?? {},
-                  comment: finalReview.comment ?? '',
-                  status: statusText,
-                  ...(resolved.value.skipped.length > 0 ? { skipped: resolved.value.skipped } : {}),
-                }),
-              },
-            ],
-          },
-        };
+
+        const outcome = await waitPromise;
+        return buildReviewToolResult(outcome, resolved.value.skipped);
       } catch (err) {
         log.warn({ err, sessionId: caller.sessionId }, 'review tool call failed');
         return {
           error: { code: 'INTERNAL_ERROR', message: (err as Error).message || 'internal error' },
         };
+      } finally {
+        if (entry) endReviewRequest(entry);
       }
     }
     default:

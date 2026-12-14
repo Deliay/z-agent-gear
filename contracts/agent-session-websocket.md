@@ -595,6 +595,10 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
   JSON-RPC 通知（无 `id`）形态立即 `202` fire-and-forget；
 - `agent-valut-tools` / `agent-custom-tools` 的返回值**不含 Valut 明文**（`valut_list` 仅名称、
   不含 id/值/refs；custom-tools 的 prompt 渲染结果是唯一合法出口）。
+- **Review 生命周期（Issue #764）**：`review` 工具的有效文件集合为空时返回 `INVALID_PARAMS`（不建单）；
+  同步等待中的评审在收到 `notifications/cancelled`（`params.requestId` = 原 `tools/call.id`）时按请求号关联收敛为
+  `CANCELLED(generation_cancelled)`，原调用返回 `{cancelled:true, reason:"generation_cancelled"}`；超时与会话结束分别收敛为
+  `timeout` / `session_closed`。重启后遗留的过期 `PENDING` 由 agent-api 后台扫描 CAS 兜底收敛为 `timeout`，不依赖进程内定时器。
 
 ### 2.12.2 `mcp:response`（Server → Controller）
 
