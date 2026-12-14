@@ -58,3 +58,25 @@ export interface ReviewAnnotationBinding {
   onActivateComment?: (id: string | null) => void;
   onLocateResult?: (commentId: string, result: LocateResult['status']) => void;
 }
+
+/** 行范围（1-based，闭区间） */
+export interface LineRange {
+  startLine: number;
+  endLine: number;
+}
+
+/** 行内批注目标来源 */
+export type AnnotationTargetSource = 'gutter' | 'glyph' | 'locate' | 'toolbar';
+
+/** 行内批注当前目标（供图层与面板共享） */
+export interface AnnotationTarget {
+  range: LineRange;
+  source: AnnotationTargetSource;
+}
+
+/** 行内批注草稿状态（由 CodePreview 单实例持有，D6） */
+export interface AnnotationDraft {
+  range: LineRange | null;
+  body: string;
+  editingCommentId: string | null;
+}

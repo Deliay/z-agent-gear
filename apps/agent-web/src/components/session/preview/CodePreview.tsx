@@ -1,42 +1,28 @@
 /* eslint-disable react-refresh/only-export-components -- 同时导出测试/调用方复用的 model 缓存清理辅助 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loadMonaco, type MonacoModule } from '../../../lib/preview/monaco-loader';
-import { languageFromPath } from '../../../lib/language-from-path';
-import { AnnotationPopup } from './AnnotationPopup';
+import { createPortal } from 'react-dom';
 import { AnnotationList } from './AnnotationList';
+import { ConfirmDialog } from '../../ui/confirm-dialog';
+import { InlineAnnotationZone } from './InlineAnnotationZone';
+import { useMonacoEditor } from './useMonacoEditor';
+import { useAnnotationSelection } from './useAnnotationSelection';
+import { useAnnotationDecorations } from './useAnnotationDecorations';
+import { useAnnotationLayer } from './useAnnotationLayer';
+import { resetMonacoModelStore } from '../../../lib/preview/monaco-model-store';
+import { clampLineRange, normalizeLineRange } from '../../../lib/preview/annotation-range';
+import { validateAnnotationBody } from '../../../lib/preview/annotation-limits';
+import { logger } from '../../../lib/logger';
 import type {
   AnnotationBatch,
+  AnnotationTargetSource,
+  LineRange,
   ReviewAnnotationBinding,
   ReviewComment,
 } from '../../../lib/preview/types';
 
-/**
- * 代码组件（提案 §5.2 实现点 1）：Monaco editor core（裁决 7，动态 import 懒加载）。
- *
- * 预览模式（缺省）：行定位（revealLineInCenter + 高亮装饰 3s 淡出保留常驻标记）、
- * 差异展示、批注模式（点击选行 / Shift 连选、React overlay 批注编辑器、批注列表、
- * 总体意见、「确认回传」输出 `AnnotationBatch{target:{source:'code',filePath}}`）、
- * readOnly、truncated 顶部提示条、model 按 filePath 复用保留 viewState。
- *
- * 评审模式（`mode='review'`，受控）：批注恒开、无「批注模式」开关 / 「确认回传」/
- * 单文件总体意见；`onAddComment` 实时上抛；`activeCommentId` 按行定位并高亮，
- * 行号越界回执 `not-found`（`editable=false` 时仅定位，不可新增）。
- */
-
-/** Prism 语言名 → monaco 语言 id 的少量差异映射 */
-function monacoLanguage(filePath: string): string {
-  const lang = languageFromPath(filePath);
-  if (lang === 'markup') return 'html';
-  if (lang === 'tsx' || lang === 'jsx') return 'typescript';
-  return lang;
-}
-
-interface LineRange {
-  startLine: number;
-  endLine: number;
-}
-
 export interface CodePreviewProps extends ReviewAnnotationBinding {
+  /** 会话标识：用于 model/viewState 会话级隔离（缺省由 store 统一使用 preview 命名空间） */
+  sessionId?: string;
   filePath: string;
   content: string;
   /** 传入字符串进入差异模式；null = 新建文件（仅 modified）；缺省 = 普通查看 */
@@ -47,53 +33,29 @@ export interface CodePreviewProps extends ReviewAnnotationBinding {
   onConfirm?: (batch: AnnotationBatch) => void;
 }
 
-// model / viewState 按 filePath 复用（切 tab 保留滚动与光标位置）。
-// model 以 uri 为键 getOrCreate（B2 返工：内容更新不再隐式建 model 导致泄漏）。
-const viewStates = new Map<string, unknown>();
-const modelCache = new Map<string, unknown>();
-
-function getOrCreateModel(
-  monaco: MonacoModule,
-  filePath: string,
-  content: string,
-  language: string,
-): { setValue: (value: string) => void } {
-  // filePath 可能是绝对路径（真实 ACP 工具调用的 locations.path）或相对路径；
-  // 绝对路径直接拼 `file:///` 会得到 `file:////...`，Monaco Uri.parse 抛
-  // 「path cannot begin with two slash characters」。统一压成一个前导斜杠。
-  const uri = monaco.Uri.parse(`file:///${filePath.replace(/^\/+/, '')}`);
-  let model = modelCache.get(filePath) as { setValue: (value: string) => void } | undefined;
-  if (!model) {
-    const existing = monaco.editor.getModel(uri) as { setValue: (value: string) => void } | null;
-    model = existing ?? (monaco.editor.createModel(content, language, uri) as unknown as { setValue: (value: string) => void });
-    modelCache.set(filePath, model);
-  } else {
-    model.setValue(content);
-  }
-  return model;
-}
-
-/** 测试辅助：清空 model 缓存 */
+/** 测试辅助：清空 model / viewState 缓存 */
 export function resetCodePreviewModels(): void {
-  modelCache.clear();
-  viewStates.clear();
+  resetMonacoModelStore();
 }
 
-type MouseDownHost = {
-  onMouseDown?: (fn: (e: { target: { position?: { lineNumber: number } }; event: { shiftKey: boolean } }) => void) => void;
-};
+type PendingAction =
+  | {
+      kind: 'open';
+      range: LineRange;
+      source: AnnotationTargetSource;
+      activateId?: string;
+      locateCommentId?: string;
+    }
+  | { kind: 'disable-annotate' };
 
-type EditorHandle = {
-  dispose: () => void;
-  revealLineInCenter?: (line: number) => void;
-  getLineChanges?: () => Array<{ modifiedStartLineNumber: number }>;
-  deltaDecorations?: (old: string[], next: Array<Record<string, unknown>>) => string[];
-  getModel?: () => { getLineCount?: () => number } | null;
-  saveViewState?: () => unknown;
-  restoreViewState?: (state: unknown) => void;
-};
+const DEFAULT_PANEL_HEIGHT = 96;
+
+function sameRange(a: LineRange | null, b: LineRange): boolean {
+  return Boolean(a && a.startLine === b.startLine && a.endLine === b.endLine);
+}
 
 export function CodePreview({
+  sessionId,
   filePath,
   content,
   oldText,
@@ -103,239 +65,463 @@ export function CodePreview({
   onConfirm,
   mode = 'preview',
   comments,
-  editable = true,
+  editable: editableProp = true,
   activeCommentId = null,
   onAddComment,
+  onUpdateComment,
+  onRemoveComment,
+  onActivateComment,
   onLocateResult,
 }: CodePreviewProps) {
   const controlled = mode === 'review';
-  const containerRef = useRef<HTMLDivElement>(null);
-  const editorRef = useRef<EditorHandle | null>(null);
-  const monacoRef = useRef<MonacoModule | null>(null);
-  const [editorReady, setEditorReady] = useState(0);
+  const layerCleanupRef = useRef<(() => void) | null>(null);
+  const { containerRef, handle } = useMonacoEditor({
+    sessionId,
+    filePath,
+    content,
+    oldText,
+    readOnly,
+    focusLine,
+    beforeDisposeRef: layerCleanupRef,
+  });
+  const editor = handle?.editor ?? null;
+
   const [annotate, setAnnotate] = useState(false);
-  const [range, setRange] = useState<LineRange | null>(null);
-  const [popupOpen, setPopupOpen] = useState(false);
   const [localComments, setLocalComments] = useState<ReviewComment[]>([]);
   const [summary, setSummary] = useState('');
-  const anchorLineRef = useRef<number | null>(null);
-  const highlightRef = useRef<string[]>([]);
-  const commentsRef = useRef<ReviewComment[]>([]);
+  const [draft, setDraft] = useState('');
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [previewActiveId, setPreviewActiveId] = useState<string | null>(null);
+  const [zoneHeight, setZoneHeight] = useState(DEFAULT_PANEL_HEIGHT);
+  const [focusSignal, setFocusSignal] = useState(0);
+  const [locateNotice, setLocateNotice] = useState<string | null>(null);
+  const [lineCount, setLineCount] = useState(1);
+  const [lastOpenRange, setLastOpenRange] = useState<LineRange | null>(null);
+  const effectiveLineCount = Math.max(1, handle?.getLineCount() ?? lineCount);
 
   const effectiveComments = useMemo(
     () => (controlled ? comments ?? [] : localComments),
     [controlled, comments, localComments],
   );
-  // 评审模式批注恒开；终态只读（editable=false）时仅保留定位能力
+  const effectiveCommentsRef = useRef(effectiveComments);
   const annotateEnabled = controlled ? true : annotate;
-  const selectionEnabled = annotateEnabled && (!controlled || editable);
+  const panelEditable = controlled ? editableProp : annotateEnabled;
+  const canAddAnnotation = panelEditable;
+  const effectiveActiveId = controlled ? activeCommentId : previewActiveId;
 
-  const isDiff = oldText !== undefined && oldText !== null;
+  const suppressBeforeOpenRef = useRef(false);
+  const lastOpenRangeRef = useRef<LineRange | null>(null);
+  const onActivateCommentRef = useRef(onActivateComment);
+  const onLocateResultRef = useRef(onLocateResult);
 
-  // 定位逻辑只在 activeCommentId 变化时读一次批注（避免每次输入新数组触发重复定位）
-  useEffect(() => {
-    commentsRef.current = effectiveComments;
-  }, [effectiveComments]);
+  const discardDraft = useCallback(() => {
+    setDraft('');
+    setEditingCommentId(null);
+    setEditDraft('');
+  }, []);
 
-  // 编辑器（或 diff 编辑器）创建/销毁
-  useEffect(() => {
-    let disposed = false;
-    let savedState: unknown = viewStates.get(filePath);
-    let editor: EditorHandle | null = null;
-
-    // A5：行选（点击/Shift 连选）对普通编辑器与 diff 的 modified 编辑器同源绑定
-    const bindLineSelection = (ed: MouseDownHost): void => {
-      if (!selectionEnabled || !ed.onMouseDown) return;
-      ed.onMouseDown((event) => {
-        const line = event.target.position?.lineNumber;
-        if (!line) return;
-        if (event.event.shiftKey && anchorLineRef.current) {
-          setRange({
-            startLine: Math.min(anchorLineRef.current, line),
-            endLine: Math.max(anchorLineRef.current, line),
-          });
-        } else {
-          anchorLineRef.current = line;
-          setRange({ startLine: line, endLine: line });
-          setPopupOpen(true);
-        }
-      });
-    };
-
-    void loadMonaco().then((monaco) => {
-      if (disposed || !containerRef.current) return;
-      monacoRef.current = monaco;
-      const language = monacoLanguage(filePath);
-      const theme = document.documentElement.classList.contains('dark') ? 'vs-dark' : 'vs';
-      if (isDiff) {
-        const diffEditor = monaco.editor.createDiffEditor(containerRef.current, {
-          readOnly: true,
-          renderSideBySide: true,
-          theme,
-          automaticLayout: true,
-        });
-        const original = monaco.editor.createModel(oldText ?? '', language);
-        const modified = monaco.editor.createModel(content, language);
-        diffEditor.setModel({ original, modified });
-        editor = diffEditor.getModifiedEditor() as unknown as EditorHandle;
-        // 首个差异块聚焦（#481）：Monaco 的 diff 由 worker 异步计算，
-        // `setModel` 之后立刻 `getLineChanges()` 返回 null（实测 ~200ms 后才有值），
-        // 因此必须在 `onDidUpdateDiff` 之后再 reveal，否则视口停在文件首行。
-        // 调用方给定 focusLine 时以其为准（即时可定位，差异块计算完成后不回退到首块）。
-        const revealDiffFocus = (): void => {
-          const changes = diffEditor.getLineChanges?.() ?? [];
-          const target = focusLine ?? changes[0]?.modifiedStartLineNumber;
-          if (typeof target !== 'number' || target < 1) return;
-          diffEditor.getModifiedEditor().revealLineInCenter(target);
-        };
-        revealDiffFocus();
-        const diffUpdateSubscription = diffEditor.onDidUpdateDiff?.(revealDiffFocus);
-        // A5：diff 模式批注——行选绑定到 modified 编辑器（PRD 主场景：行内审查改动）
-        bindLineSelection(diffEditor.getModifiedEditor() as unknown as MouseDownHost);
-        editorRef.current = {
-          dispose: () => {
-            diffUpdateSubscription?.dispose();
-            original.dispose();
-            modified.dispose();
-            diffEditor.dispose();
-          },
-          revealLineInCenter: (line: number) => diffEditor.getModifiedEditor().revealLineInCenter(line),
-          getLineChanges: () => (diffEditor.getLineChanges?.() ?? []) as Array<{ modifiedStartLineNumber: number }>,
-        };
-        setEditorReady((value) => value + 1);
-        return;
-      }
-      const model = getOrCreateModel(monaco, filePath, content, language);
-      const created = monaco.editor.create(containerRef.current, {
-        model: model as never,
-        language,
-        readOnly,
-        theme,
-        automaticLayout: true,
-        wordBasedSuggestions: 'currentDocument',
-        minimap: { enabled: false },
-      });
-      editor = created as unknown as EditorHandle;
-      if (savedState && created.restoreViewState) {
-        created.restoreViewState(savedState as never);
-      }
-      // A5：行选绑定（与 diff 的 modified 编辑器同源逻辑）
-      bindLineSelection(created as unknown as MouseDownHost);
-      editorRef.current = {
-        dispose: () => {
-          if (created.saveViewState) viewStates.set(filePath, created.saveViewState());
-          created.dispose();
-        },
-        revealLineInCenter: (line: number) => created.revealLineInCenter(line),
-        deltaDecorations: created.deltaDecorations
-          ? (old, next) =>
-              (created.deltaDecorations as unknown as (
-                oldDecorations: string[],
-                nextDecorations: Array<Record<string, unknown>>,
-              ) => string[])(old, next)
-          : undefined,
-        getModel: () => (created.getModel?.() as { getLineCount?: () => number } | null) ?? null,
-      };
-      if (focusLine && created.revealLineInCenter) {
-        created.revealLineInCenter(focusLine);
-        if (created.deltaDecorations) {
-          // 高亮装饰 3s 淡出，保留常驻标记
-          const highlight = created.deltaDecorations([], [{
-            range: new monaco.Range(focusLine, 1, focusLine, 1),
-            options: { isWholeLine: true, className: 'zag-focus-highlight' },
-          }]);
-          setTimeout(() => {
-            if (!disposed) {
-              created.deltaDecorations?.(highlight, [{
-                range: new monaco.Range(focusLine, 1, focusLine, 1),
-                options: { isWholeLine: true, className: 'zag-focus-marker' },
-              }]);
-            }
-          }, 3000);
-        }
-      }
-      setEditorReady((value) => value + 1);
-    });
-
-    return () => {
-      disposed = true;
-      if (editor && editor.saveViewState) savedState = editor.saveViewState();
-      if (savedState) viewStates.set(filePath, savedState);
-      editorRef.current?.dispose();
-      editorRef.current = null;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, content, oldText, readOnly, annotateEnabled, selectionEnabled]);
-
-  useEffect(() => {
-    if (focusLine && editorRef.current?.revealLineInCenter) {
-      editorRef.current.revealLineInCenter(focusLine);
+  const hasUnsavedDraft = useCallback((): boolean => {
+    if (draft.trim() !== '') return true;
+    if (editingCommentId) {
+      const original = effectiveCommentsRef.current.find((item) => item.id === editingCommentId)?.body ?? '';
+      if (editDraft !== original) return true;
     }
-  }, [focusLine]);
+    return false;
+  }, [draft, editingCommentId, editDraft]);
+  const hasUnsavedDraftRef = useRef(hasUnsavedDraft);
 
-  const addComment = useCallback((body: string) => {
-    if (body === '' || !range) return;
+  const selection = useAnnotationSelection({
+    editor,
+    annotateEnabled,
+    editable: panelEditable,
+    comments: effectiveComments,
+    lineCount: effectiveLineCount,
+    beforeOpen: (range, source) => {
+      if (suppressBeforeOpenRef.current) return true;
+      const currentOpenRange = lastOpenRangeRef.current;
+      if (!currentOpenRange) return true;
+      if (!hasUnsavedDraftRef.current()) return true;
+      if (sameRange(currentOpenRange, range)) return true;
+      // 推迟到确认弹窗确认后由 CodePreview 执行目标切换
+      setPendingAction({ kind: 'open', range, source });
+      return false;
+    },
+    onOpen: (_range, source) => {
+      setLocateNotice(null);
+      setFocusSignal((value) => value + 1);
+      const currentLineCount = handle?.getLineCount() ?? lineCount;
+      logger.debug(
+        {
+          event: 'preview.annotation.zone.open',
+          sessionId,
+          filePath,
+          lineCount: currentLineCount,
+          commentCount: effectiveCommentsRef.current.length,
+        },
+        'preview.annotation.zone.open',
+      );
+      if (source !== 'locate') {
+        setPreviewActiveId(null);
+        if (controlled) onActivateCommentRef.current?.(null);
+      }
+    },
+    onClose: () => {
+      discardDraft();
+      setPreviewActiveId(null);
+      onActivateCommentRef.current?.(null);
+    },
+  });
+
+  useAnnotationDecorations({
+    editor,
+    selectionRange: selection.state.phase === 'idle' ? null : selection.range,
+    comments: effectiveComments,
+    activeCommentId: effectiveActiveId,
+    lineCount: effectiveLineCount,
+    showAddGlyph: annotateEnabled && panelEditable,
+    focusLine,
+  });
+
+  const panelRange = selection.state.phase === 'open'
+    ? selection.range
+    : selection.state.phase === 'selecting'
+      ? lastOpenRange
+      : null;
+  const panelOpen = selection.state.phase !== 'idle' && panelRange !== null;
+  const layer = useAnnotationLayer({
+    editor,
+    sessionId,
+    filePath,
+    active: panelOpen,
+    range: panelRange,
+    lineCount: effectiveLineCount,
+    panelHeight: zoneHeight,
+    registerCleanup: layerCleanupRef,
+  });
+
+  // 内容 / oldText 同步后刷新行数并复核目标与激活锚点（D13：越界收起面板并提示，不删除批注）
+  useEffect(() => {
+    if (!handle) return;
+    const nextLineCount = Math.max(1, handle.getLineCount());
+    setLineCount(nextLineCount);
+    if (selection.state.phase === 'open' && selection.range) {
+      const clamped = clampLineRange(selection.range, nextLineCount);
+      const outOfBounds =
+        clamped.startLine !== selection.range.startLine || clamped.endLine !== selection.range.endLine;
+      if (outOfBounds) {
+        setLocateNotice('位置已变化，批注仍保留');
+        if (controlled && activeCommentId) onLocateResultRef.current?.(activeCommentId, 'not-found');
+        selection.close();
+      }
+    }
+    if (controlled && activeCommentId) {
+      const activeComment = effectiveCommentsRef.current.find((item) => item.id === activeCommentId);
+      if (
+        activeComment
+        && activeComment.anchor.kind === 'code'
+        && (activeComment.anchor.startLine < 1
+          || activeComment.anchor.endLine > nextLineCount
+          || activeComment.anchor.endLine < activeComment.anchor.startLine)
+      ) {
+        setLocateNotice('位置已变化，批注仍保留');
+        onLocateResultRef.current?.(activeCommentId, 'not-found');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [content, oldText, handle]);
+
+  // focusLine：普通/差异均滚动居中（差异异步定位由 useMonacoEditor 处理；装饰由独立焦点集合）
+  useEffect(() => {
+    if (!focusLine || !handle) return;
+    handle.revealLineInCenter(focusLine);
+  }, [focusLine, handle]);
+
+  // 同步最新回调/草稿判断到 ref，供事件与受控定位 effect 读取（避免渲染期写 ref）
+  useEffect(() => {
+    effectiveCommentsRef.current = effectiveComments;
+    onActivateCommentRef.current = onActivateComment;
+    onLocateResultRef.current = onLocateResult;
+    hasUnsavedDraftRef.current = hasUnsavedDraft;
+  });
+
+  const selectionStart = selection.range?.startLine ?? null;
+  const selectionEnd = selection.range?.endLine ?? null;
+  useEffect(() => {
+    if (selection.state.phase === 'open' && selectionStart !== null && selectionEnd !== null) {
+      const nextRange = { startLine: selectionStart, endLine: selectionEnd };
+      lastOpenRangeRef.current = nextRange;
+      setLastOpenRange((prev) => (
+        prev && prev.startLine === selectionStart && prev.endLine === selectionEnd ? prev : nextRange
+      ));
+    } else if (selection.state.phase === 'idle') {
+      lastOpenRangeRef.current = null;
+      setLastOpenRange((prev) => (prev === null ? prev : null));
+    }
+  }, [selection.state.phase, selectionStart, selectionEnd]);
+
+  const applyOpened = (
+    range: LineRange,
+    source: AnnotationTargetSource,
+    extra?: { activateId?: string; locateCommentId?: string; locateStatus?: boolean },
+  ): void => {
+    if (extra?.activateId !== undefined) {
+      if (controlled) {
+        // 父级通常已设置 activeCommentId；避免重复设置
+      } else {
+        setPreviewActiveId(extra.activateId);
+      }
+    }
+    if (extra?.locateStatus) {
+      const id = extra.locateCommentId ?? (controlled ? activeCommentId ?? undefined : extra.activateId);
+      if (id) onLocateResultRef.current?.(id, 'located');
+    }
+    setLocateNotice(null);
+    if (source === 'locate') {
+      setFocusSignal((value) => value + 1);
+    }
+    void range;
+  };
+
+  const openDirect = (
+    rawRange: LineRange,
+    source: AnnotationTargetSource,
+    extra?: { activateId?: string; locateCommentId?: string; locateStatus?: boolean },
+  ): boolean => {
+    const currentLineCount = Math.max(1, handle?.getLineCount() ?? effectiveLineCount);
+    const range = clampLineRange(normalizeLineRange(rawRange.startLine, rawRange.endLine), currentLineCount);
+    const currentOpen = selection.state.phase === 'open';
+    const sameTarget = sameRange(lastOpenRangeRef.current, range);
+    if (currentOpen && !sameTarget && hasUnsavedDraftRef.current()) {
+      setPendingAction({ kind: 'open', range, source, ...extra });
+      return false;
+    }
+    if (!sameTarget) discardDraft();
+    suppressBeforeOpenRef.current = true;
+    selection.openTarget(range, source);
+    suppressBeforeOpenRef.current = false;
+    applyOpened(range, source, extra);
+    return true;
+  };
+
+  const locateComment = (commentId: string): void => {
+    const comment = effectiveCommentsRef.current.find((item) => item.id === commentId);
+    if (!comment || comment.anchor.kind !== 'code') {
+      onLocateResultRef.current?.(commentId, 'not-found');
+      setLocateNotice('位置已变化，批注仍保留');
+      return;
+    }
+    const currentLineCount = Math.max(1, handle?.getLineCount() ?? effectiveLineCount);
+    const { startLine, endLine } = comment.anchor;
+    if (
+      startLine < 1
+      || startLine > currentLineCount
+      || endLine < startLine
+      || endLine > currentLineCount
+    ) {
+      onLocateResultRef.current?.(commentId, 'not-found');
+      setLocateNotice('位置已变化，批注仍保留');
+      return;
+    }
+    handle?.revealLineInCenter(startLine);
+    const range = { startLine, endLine };
+    const opened = openDirect(range, 'locate', {
+      activateId: controlled ? undefined : commentId,
+      locateCommentId: commentId,
+      locateStatus: true,
+    });
+    if (!opened) {
+      // 等待确认弹窗确认后执行定位
+      return;
+    }
+  };
+  const locateCommentRef = useRef(locateComment);
+
+  useEffect(() => {
+    locateCommentRef.current = locateComment;
+  });
+
+  // 受控 activeCommentId → 精确定位并展开行内面板
+  useEffect(() => {
+    if (!controlled || !activeCommentId) return;
+    locateCommentRef.current(activeCommentId);
+  }, [controlled, activeCommentId, handle]);
+
+  const handleToolbarAdd = (): void => {
+    if (!panelEditable) return;
+    const currentLineCount = Math.max(1, handle?.getLineCount() ?? effectiveLineCount);
+    const editorSelection = editor?.getSelection?.();
+    let range: LineRange;
+    if (editorSelection) {
+      range = normalizeLineRange(editorSelection.startLineNumber, editorSelection.endLineNumber);
+    } else {
+      const line = editor?.getPosition?.()?.lineNumber ?? 1;
+      range = { startLine: line, endLine: line };
+    }
+    range = clampLineRange(range, currentLineCount);
+    openDirect(range, 'toolbar');
+  };
+
+  const handleConfirmNew = (body: string): void => {
+    const validation = validateAnnotationBody(body);
+    if (!validation.ok || !selection.range) return;
+    const range = selection.range;
     const comment: ReviewComment = {
       id: `code-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${effectiveComments.length}`,
       anchor: { kind: 'code', filePath, startLine: range.startLine, endLine: range.endLine },
-      body,
+      body: body.trim(),
       createdAt: new Date().toISOString(),
     };
     if (controlled) onAddComment?.(comment);
     else setLocalComments((prev) => [...prev, comment]);
-    setRange(null);
-    setPopupOpen(false);
-  }, [controlled, effectiveComments.length, filePath, onAddComment, range]);
+    setDraft('');
+    logger.debug(
+      {
+        event: 'preview.annotation.zone.commit',
+        sessionId,
+        filePath,
+        mode: 'new',
+        bodyLength: body.trim().length,
+      },
+      'preview.annotation.zone.commit',
+    );
+  };
 
-  // 定位：activeCommentId → 行号定位 + 高亮；无法定位回执 not-found（不阻断编辑/提交）
-  useEffect(() => {
-    if (!controlled || !activeCommentId) return;
-    const editor = editorRef.current;
-    if (!editor) return;
-    const comment = commentsRef.current.find((item) => item.id === activeCommentId);
-    if (!comment || comment.anchor.kind !== 'code') return;
-    const line = comment.anchor.startLine;
-    const lineCount = editor.getModel?.()?.getLineCount?.();
-    if (line < 1 || (typeof lineCount === 'number' && line > lineCount)) {
-      onLocateResult?.(activeCommentId, 'not-found');
+  const handleStartEdit = (comment: ReviewComment): void => {
+    if (!panelEditable) return;
+    setEditingCommentId(comment.id);
+    setEditDraft(comment.body);
+  };
+
+  const handleCancelEdit = (): void => {
+    setEditingCommentId(null);
+    setEditDraft('');
+    setFocusSignal((value) => value + 1);
+  };
+
+  const handleSaveEdit = (commentId: string, body: string): void => {
+    const validation = validateAnnotationBody(body);
+    if (!validation.ok) return;
+    const trimmed = body.trim();
+    if (controlled) onUpdateComment?.({ id: commentId, body: trimmed });
+    else setLocalComments((prev) => prev.map((item) => (item.id === commentId ? { ...item, body: trimmed } : item)));
+    setEditingCommentId(null);
+    setEditDraft('');
+    logger.debug(
+      {
+        event: 'preview.annotation.zone.commit',
+        sessionId,
+        filePath,
+        mode: 'edit',
+        bodyLength: trimmed.length,
+      },
+      'preview.annotation.zone.commit',
+    );
+  };
+
+  const handleRemoveComment = (commentId: string): void => {
+    if (controlled) onRemoveComment?.(commentId);
+    else setLocalComments((prev) => prev.filter((item) => item.id !== commentId));
+    if (editingCommentId === commentId) {
+      setEditingCommentId(null);
+      setEditDraft('');
+    }
+  };
+
+  const handleCancelPanel = (): void => {
+    discardDraft();
+    selection.close();
+    handle?.focus();
+  };
+
+  const handleToggleAnnotate = (): void => {
+    if (annotate) {
+      if (selection.state.phase === 'open' && hasUnsavedDraft()) {
+        setPendingAction({ kind: 'disable-annotate' });
+        return;
+      }
+      discardDraft();
+      selection.close();
+      setAnnotate(false);
+      setPreviewActiveId(null);
       return;
     }
-    // 按行范围高亮（PRD §3.4.2）；endLine 超出当前文件行数时收敛到最后一行
-    const requestedEnd = Math.max(line, comment.anchor.endLine);
-    const endLine = typeof lineCount === 'number' ? Math.min(requestedEnd, lineCount) : requestedEnd;
-    editor.revealLineInCenter?.(line);
-    const monaco = monacoRef.current;
-    if (editor.deltaDecorations && monaco) {
-      const rangeRef = new monaco.Range(line, 1, endLine, 1);
-      highlightRef.current = editor.deltaDecorations(highlightRef.current, [
-        { range: rangeRef, options: { isWholeLine: true, className: 'zag-focus-highlight' } },
-      ]);
-    }
-    onLocateResult?.(activeCommentId, 'located');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlled, activeCommentId, editorReady]);
+    setAnnotate(true);
+  };
 
-  // 清除定位高亮（切换批注 / 关闭定位）
-  useEffect(() => {
-    if (!controlled) return;
-    if (activeCommentId) return;
-    const editor = editorRef.current;
-    if (editor?.deltaDecorations && highlightRef.current.length > 0) {
-      highlightRef.current = editor.deltaDecorations(highlightRef.current, []);
+  const confirmDiscardPending = (): void => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (!action) return;
+    if (action.kind === 'disable-annotate') {
+      discardDraft();
+      selection.close();
+      setAnnotate(false);
+      setPreviewActiveId(null);
+      handle?.focus();
+      return;
     }
-  }, [controlled, activeCommentId]);
+    discardDraft();
+    const currentLineCount = Math.max(1, handle?.getLineCount() ?? effectiveLineCount);
+    const range = clampLineRange(normalizeLineRange(action.range.startLine, action.range.endLine), currentLineCount);
+    suppressBeforeOpenRef.current = true;
+    selection.openTarget(range, action.source);
+    suppressBeforeOpenRef.current = false;
+    applyOpened(range, action.source, {
+      activateId: action.activateId,
+      locateCommentId: action.locateCommentId,
+      locateStatus: action.source === 'locate' && Boolean(action.locateCommentId),
+    });
+  };
 
-  const confirm = useCallback(() => {
+  const cancelPending = (): void => {
+    setPendingAction(null);
+    if (selection.state.phase === 'open') setFocusSignal((value) => value + 1);
+    else handle?.focus();
+  };
+
+  const confirmPreview = (): void => {
     onConfirm?.({
       target: { source: 'code', filePath },
       comments: localComments,
       ...(summary.trim() !== '' ? { summary: summary.trim() } : {}),
     });
-    // A2：确认回传后清空批注状态（防止同一批注重复回传/跨文件残留）
     setLocalComments([]);
     setSummary('');
-    setRange(null);
-  }, [filePath, localComments, onConfirm, summary]);
+    discardDraft();
+    selection.close();
+    setPreviewActiveId(null);
+  };
+
+  const renderZone = () => {
+    if (!panelRange) return null;
+    return (
+      <InlineAnnotationZone
+        range={panelRange}
+        comments={effectiveComments}
+        editable={panelEditable}
+        draft={draft}
+        onDraftChange={setDraft}
+        editingCommentId={editingCommentId}
+        editBody={editDraft}
+        onEditBodyChange={setEditDraft}
+        onStartEdit={handleStartEdit}
+        onCancelEdit={handleCancelEdit}
+        onSaveEdit={handleSaveEdit}
+        onRemoveComment={handleRemoveComment}
+        onCommit={handleConfirmNew}
+        onCancel={handleCancelPanel}
+        onActivateComment={(commentId) => {
+          if (controlled) onActivateComment?.(commentId);
+          else setPreviewActiveId(commentId);
+        }}
+        activeCommentId={effectiveActiveId}
+        onHeightChange={setZoneHeight}
+        focusSignal={focusSignal}
+      />
+    );
+  };
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col" data-testid="code-preview">
@@ -344,22 +530,35 @@ export function CodePreview({
           文件过大，内容已截断展示
         </div>
       )}
-      {!controlled && (
-        <div className="flex items-center gap-2 border-b border-border px-2 py-1">
-          {/* B2：批注入口与 readOnly 解耦（内容只读、批注恒可用） */}
-          <button
-            type="button"
-            className={`rounded-sm px-2 py-1 text-xs ${annotate ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-            onClick={() => { setAnnotate((value) => !value); setRange(null); setPopupOpen(false); }}
-            data-testid="code-annotate-toggle"
-          >
-            批注模式
-          </button>
-          {annotate && (
+      {(!controlled || canAddAnnotation) && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border px-2 py-1">
+          {!controlled && (
             <button
               type="button"
-              className="rounded-sm bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-50"
-              onClick={confirm}
+              className={`rounded-sm px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                annotate ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'
+              }`}
+              onClick={handleToggleAnnotate}
+              data-testid="code-annotate-toggle"
+            >
+              批注模式
+            </button>
+          )}
+          {canAddAnnotation && (
+            <button
+              type="button"
+              className="rounded-sm border border-input px-2 py-1 text-xs text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={handleToolbarAdd}
+              data-testid="code-add-annotation"
+            >
+              为所选行添加批注
+            </button>
+          )}
+          {!controlled && annotate && (
+            <button
+              type="button"
+              className="rounded-sm bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={confirmPreview}
               disabled={localComments.length === 0}
               data-testid="code-confirm"
             >
@@ -368,21 +567,32 @@ export function CodePreview({
           )}
         </div>
       )}
+      {locateNotice && (
+        <div
+          className="border-b border-warning/40 bg-warning/10 px-2 py-1 text-xs text-warning-text"
+          data-testid="code-locate-notice"
+        >
+          {locateNotice}
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         <div ref={containerRef} className="absolute inset-0 min-w-0" data-testid="code-editor-host" />
-        {selectionEnabled && popupOpen && range && (
-          <div className="absolute right-2 top-2 z-20">
-            <AnnotationPopup
-              anchorLabel={range.startLine === range.endLine ? `L${range.startLine}` : `L${range.startLine}-L${range.endLine}`}
-              onConfirm={addComment}
-              onCancel={() => { setPopupOpen(false); setRange(null); }}
-            />
-          </div>
-        )}
       </div>
+      {panelOpen && layer.fallback && (
+        <div className="shrink-0 border-t border-border" data-testid="code-annotation-fallback">
+          {renderZone()}
+        </div>
+      )}
+      {panelOpen && !layer.fallback && layer.overlayHost && createPortal(renderZone(), layer.overlayHost)}
       {!controlled && annotate && (
         <div className="border-t border-border p-2">
-          <AnnotationList comments={localComments} onRemove={(id) => setLocalComments((prev) => prev.filter((c) => c.id !== id))} />
+          <AnnotationList
+            comments={localComments}
+            onRemove={handleRemoveComment}
+            onActivate={(comment) => {
+              locateComment(comment.id);
+            }}
+          />
           <div className="mt-2">
             <input
               className="w-full rounded-sm border border-input bg-background px-2 py-1 text-xs"
@@ -394,6 +604,20 @@ export function CodePreview({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open) cancelPending();
+        }}
+        title="放弃未提交的批注？"
+        description={
+          pendingAction?.kind === 'disable-annotate'
+            ? '关闭批注模式将丢弃当前未提交的批注内容。'
+            : '切换目标行将丢弃当前未提交的批注内容。'
+        }
+        confirmLabel="确认放弃"
+        onConfirm={confirmDiscardPending}
+      />
     </div>
   );
 }
