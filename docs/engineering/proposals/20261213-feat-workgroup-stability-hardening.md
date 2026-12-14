@@ -7,7 +7,7 @@ type: Permanent
 
 **功能名称**: 工作组稳定性与耐用性加固（Issue #763）
 **关联 PRD**: [[../../product/draft/20261213-workgroup-stability-hardening.md]]
-**技术提案版本**: v1.0
+**技术提案版本**: v1.1（返工修订）
 **创建日期**: 2026-12-13
 **作者**: ZeroAsh Agent
 **feat-branch**: `feature/20261213-workgroup-stability-hardening`

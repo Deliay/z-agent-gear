@@ -421,10 +421,11 @@ export class WorkgroupService {
         type: 'text',
         content: prompt,
       });
-      // 激活前重读会话存活态：创建瞬间崩溃/已结束不得留下僵尸 ACTIVE（D12）
+      // 激活前重读会话存活态：创建瞬间崩溃/已结束不得留下僵尸 ACTIVE（D12）。
+      // 注：`Session.status` 枚举无 `removed`（removed 仅事件态），故只判 `ended` 与文档缺失。
       const live = await Session.findById(sessionId).select('status').lean();
       const liveStatus = (live as { status?: string } | null)?.status;
-      if (!live || liveStatus === 'ended' || liveStatus === 'removed') {
+      if (!live || liveStatus === 'ended') {
         closed = true;
         await this.closeMemberSession(userId, sessionId, 'workgroup_member_start_failed');
         logger.warn(

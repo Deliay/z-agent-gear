@@ -1,7 +1,7 @@
 # 工作组稳定性与耐用性加固（消息投递 · 成员状态 · Worktree 清理 · 列表性能）
 
 **功能名称**: 工作组稳定性与耐用性加固
-**PRD 版本**: v1.0
+**PRD 版本**: v1.1（返工修订）
 **创建日期**: 2026-12-13
 **作者**: ZeroAsh Agent
 **关联 Issue**: [Deliay/z-agent-gear#763](https://github.com/Deliay/z-agent-gear/issues/763)（工作组优化 4/5）

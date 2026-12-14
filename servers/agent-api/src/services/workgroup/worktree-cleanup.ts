@@ -245,6 +245,22 @@ export function cleanupRetryable(
   return true;
 }
 
+/**
+ * 超租约 PENDING 的重新认领条件（与 `cleanupRetryable` 单一口径对齐）：
+ * - `attemptedAt` 早于 cutoff（正常过期）；
+ * - `attemptedAt` 为 null / 缺失（中断遗留，无法判定在飞 → 允许重试）；
+ * - `attemptedAt` 在未来（时钟回拨，按中断遗留处理）。
+ * Mongoose `$lt` 不匹配 null/缺失，因此必须显式 `$or`，否则派生字段显示「可重试」但认领恒失败。
+ */
+function pendingReclaimConditions(cutoff: Date): Array<Record<string, unknown>> {
+  return [
+    { worktreeCleanupAttemptedAt: { $lt: cutoff } },
+    { worktreeCleanupAttemptedAt: null },
+    { worktreeCleanupAttemptedAt: { $exists: false } },
+    { worktreeCleanupAttemptedAt: { $gt: new Date() } },
+  ];
+}
+
 function normalizePath(context: CleanupContext, worktreePath: unknown): string | null {
   if (typeof worktreePath !== 'string' || worktreePath === '') return null;
   const platform = (context.controller?.platform as string | null | undefined) ?? null;
@@ -559,6 +575,7 @@ async function destroyOne(
   if (currentState === 'PENDING' && !isPendingLeaseActive(member.worktreeCleanupAttemptedAt)) {
     logger.warn(
       {
+        event: 'workgroup-worktree-cleanup-lease-expired',
         ...logContext,
         attemptedAt: iso(member.worktreeCleanupAttemptedAt),
         leaseMs: CLEANUP_PENDING_LEASE_MS,
@@ -577,9 +594,9 @@ async function destroyOne(
     ];
   } else if (currentState === 'PENDING') {
     casFilter.worktreeCleanupState = 'PENDING';
-    casFilter.worktreeCleanupAttemptedAt = {
-      $lt: new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
-    };
+    casFilter.$or = pendingReclaimConditions(
+      new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
+    );
   } else {
     casFilter.worktreeCleanupState = currentState;
   }
@@ -780,9 +797,9 @@ export async function destroySharedWorktree(
     ];
   } else if (currentState === 'PENDING') {
     casFilter.worktreeCleanupState = 'PENDING';
-    casFilter.worktreeCleanupAttemptedAt = {
-      $lt: new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
-    };
+    casFilter.$or = pendingReclaimConditions(
+      new Date(Date.now() - CLEANUP_PENDING_LEASE_MS),
+    );
   } else {
     casFilter.worktreeCleanupState = currentState;
   }

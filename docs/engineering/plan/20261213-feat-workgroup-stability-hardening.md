@@ -275,12 +275,12 @@ flowchart TD
 | unit（agent-api） | T-WGSTB8 | 旧会话迟到事件 | `member-status-sync` CAS 带 `sessionId`：失配零写入；匹配置 `FAILED` |
 | unit（agent-api） | T-WGSTB9 | 激活前存活校验 | 会话 `ended/removed`/缺失 → 关闭会话 + `CREATING → FAILED`，且成员 `sessionId` **等于本次新建会话 id**（F42/D12 保留本次 id）；不写 `ACTIVE` |
 | unit（agent-api） | T-WGSTB10 | 重试复位清作用域 | `FAILED → CREATING` 后 `sessionId=null`、`failReason=null`；旧会话事件无副作用 |
-| unit（agent-api） | T-WGSTB11 | 互斥顺序 | 归档并发启动：先归档 → 激活 CAS 失败并清理会话；先激活 → 归档随后 `DESTROYED`；不存在「ARCHIVED 组 + ACTIVE 成员」 |
-| unit（agent-api） | T-WGSTB12 | 投递 best-effort | 入队/注入失败不影响消息落库与 `sendMessage` 返回；`resetIdleCycle` 不被投递触发 |
+| unit（agent-api） | T-WGSTB11 | 互斥顺序 | 归档并发启动：先归档 → 再建员被拒；启动持锁期间归档（`T-WGSTB11b`）→ 归档等待成员锁后收敛 `DESTROYED`；两种顺序均不存在「ARCHIVED 组 + ACTIVE 成员」 |
+| unit（agent-api） | T-WGSTB12 | 投递 best-effort | 入队/注入失败不影响消息落库与 `sendMessage` 返回；`resetIdleCycle` 不被投递触发（`T-WGSTB12b` 另覆盖 delivery 缺省/显式/非法与 MCP 读投影） |
 | unit（agent-api） | T-WGSTB13 | 销毁终态先行 | `destroyOne` 先 CAS `DESTROYED`（含 `destroyedAt`）再 `acp:stop` → `git:worktree:remove`/`fs:remove-dir`；已 `DESTROYED` 幂等 |
 | unit（agent-api） | T-WGSTB14 | 失败不回滚终态 | 控制器离线/移除失败 → 成员仍 `DESTROYED`、清理 `FAILED` + 原因；重试成功 → `REMOVED` |
-| unit（agent-api） | T-WGSTB15 | 编排者保护与跳过时机 | `ACTIVE` 组单行 → `INVALID_STATE`，会话未关、清理状态不变、无命令；批量在 `candidates` 过滤**之后**计 `skipped`（不计 `failed`、无 remove 命令）；`NONE`/`GROUP_SHARED` 组不出现幻影 `skipped`；归档后放行 |
-| unit（agent-api） | T-WGSTB16 | `cleanupRetryable` 派生 | `NONE`/`FAILED`/超租约 `PENDING` → true；租约内 `PENDING`/`REMOVED` → false；成员级与组级同口径；边界（恰好 2 分钟）按未过期处理 |
+| unit（agent-api） | T-WGSTB15 | 编排者保护与跳过时机 | `ACTIVE` 组单行 → `INVALID_STATE`，会话未关、清理状态不变、无命令；批量在 `candidates` 过滤**之后**计 `skipped`（不计 `failed`、无 remove 命令）；`NONE`/`GROUP_SHARED` 组（`T-WGSTB15b`）不出现编排者幻影 `skipped`；归档后放行 |
+| unit（agent-api） | T-WGSTB16 | `cleanupRetryable` 派生 | `NONE`/`FAILED`/超租约 `PENDING` → true；租约内 `PENDING`/`REMOVED` → false；成员级与组级同口径；边界（恰好 2 分钟）按未过期处理；`attemptedAt` 缺失/未来按中断遗留可重试，且认领 CAS 同步支持（`T-WGSTB16b`） |
 | unit（agent-api） | T-WGSTB17 | 越界与认领失败 | 越界 → `WORKTREE_PATH_INVALID` 且成员状态/清理状态不变；租约内 `PENDING` → `skipped` |
 | unit（agent-api） | T-WGSTB18 | 租约过期日志 | 超租约重新认领时 `workgroup-worktree-cleanup-lease-expired` warn（含 `attemptedAt`） |
 | unit（agent-api） | T-WGSTB19 | 汇总形状与成本 | 响应仅 6 字段；无 members/messages；空列表只发 1 次查询；非空固定 3 次 |

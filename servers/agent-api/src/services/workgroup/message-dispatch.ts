@@ -11,6 +11,7 @@ import {
 } from '../session-workspace.js';
 import { runWithWorkspace, type WorkspaceContext } from '../workspace-context.js';
 import { CheckpointError } from '../checkpoint-service.js';
+import { trace } from '@opentelemetry/api';
 import { buildMessageNotification } from './workgroup-prompts.js';
 import { planDelivery, type DeliveryAction } from './message-delivery.js';
 import type { WorkgroupMessageDelivery } from '../../models/workgroup-message.js';
@@ -147,6 +148,11 @@ export async function dispatchWorkgroupMessage(
     senderSlug,
     receiverSlugs: message.receiverSlugs,
   });
+  // 链路属性（proposal §3.3 / plan §3.4）：判决模式与目标数，不新增 span
+  trace.getActiveSpan()?.setAttributes({
+    'workgroup.dispatch.mode': delivery,
+    'workgroup.dispatch.targets': targets.length,
+  });
   if (targets.length === 0) return [];
 
   const notification = (deps.buildNotification ?? buildMessageNotification)({
@@ -162,7 +168,15 @@ export async function dispatchWorkgroupMessage(
       // 同一接收者串行保序；不同接收者并行（KeyedMutex 非可重入，不嵌套）
       return dispatchMutex.runExclusive(
         `workgroup-dispatch:${workgroupId}:${target.memberSlug}`,
-        () => dispatchToTarget({ deps, target, notification, delivery, workgroupId }),
+        () =>
+          dispatchToTarget({
+            deps,
+            target,
+            notification,
+            delivery,
+            workgroupId,
+            messageId: message.messageId,
+          }),
       );
     }),
   );
@@ -174,14 +188,24 @@ async function dispatchToTarget(input: {
   notification: string;
   delivery: WorkgroupMessageDelivery;
   workgroupId: string;
+  messageId: string;
 }): Promise<WorkgroupDispatchResult> {
-  const { deps, target, notification, delivery, workgroupId } = input;
+  const { deps, target, notification, delivery, workgroupId, messageId } = input;
   const { memberSlug, sessionId } = target;
-  const base = { memberSlug, sessionId, delivery, workgroupId } as const;
+  const base = { memberSlug, sessionId, delivery, workgroupId, messageId } as const;
 
   const session = await deps.findSession(sessionId);
   if (!session) {
-    logger.debug({ ...base, action: 'SKIP', reason: 'session-missing' }, 'workgroup message dispatch skipped');
+    logger.debug(
+      {
+        event: 'workgroup-message-dispatch-skipped',
+        ...base,
+        action: 'SKIP',
+        reason: 'session-missing',
+        sessionStatus: null,
+      },
+      'workgroup message dispatch skipped',
+    );
     return { memberSlug, sessionId, action: 'SKIP', outcome: 'skipped', reason: 'session-missing' };
   }
 
@@ -191,7 +215,13 @@ async function dispatchToTarget(input: {
   });
   if (plan.action === 'SKIP') {
     logger.debug(
-      { ...base, action: plan.action, reason: plan.reason },
+      {
+        event: 'workgroup-message-dispatch-skipped',
+        ...base,
+        action: plan.action,
+        reason: plan.reason,
+        sessionStatus: session.status ?? null,
+      },
       'workgroup message dispatch skipped',
     );
     return { memberSlug, sessionId, action: plan.action, outcome: 'skipped', reason: plan.reason };
@@ -201,7 +231,13 @@ async function dispatchToTarget(input: {
   const workspace = await deps.resolveWorkspace(session);
   if (workspace === null) {
     logger.warn(
-      { ...base, action: plan.action, reason: 'workspace-inaccessible' },
+      {
+        event: 'workgroup-message-dispatch-skipped',
+        ...base,
+        action: plan.action,
+        reason: 'workspace-inaccessible',
+        sessionStatus: session.status ?? null,
+      },
       'workgroup message dispatch skipped: workspace inaccessible',
     );
     return {
@@ -215,7 +251,13 @@ async function dispatchToTarget(input: {
   const ownerId = String(session.userId ?? '');
   if (!ownerId) {
     logger.warn(
-      { ...base, action: plan.action, reason: 'session-owner-missing' },
+      {
+        event: 'workgroup-message-dispatch-skipped',
+        ...base,
+        action: plan.action,
+        reason: 'session-owner-missing',
+        sessionStatus: session.status ?? null,
+      },
       'workgroup message dispatch skipped: session owner missing',
     );
     return {
@@ -242,7 +284,13 @@ async function dispatchToTarget(input: {
     if (isRevertInProgress(err)) {
       // 已入队、回滚持锁延迟派发：info，不计 dispatch-failed（D24）
       logger.info(
-        { ...base, action: plan.action, reason: 'revert-in-progress' },
+        {
+          event: 'workgroup-message-dispatch-deferred-revert',
+          ...base,
+          action: plan.action,
+          reason: 'revert-in-progress',
+          sessionStatus: session.status ?? null,
+        },
         'workgroup message dispatch deferred: revert in progress',
       );
       return {
@@ -255,7 +303,20 @@ async function dispatchToTarget(input: {
     }
     const error = errorMessage(err);
     logger.warn(
-      { ...base, action: plan.action, err },
+      {
+        event: 'workgroup-message-dispatch-failed',
+        ...base,
+        action: plan.action,
+        sessionStatus: session.status ?? null,
+        code:
+          err && typeof err === 'object'
+            ? ((err as { code?: unknown }).code as string | undefined) ??
+              ((err as { extensions?: { code?: unknown } }).extensions?.code as
+                | string
+                | undefined)
+            : undefined,
+        err,
+      },
       'workgroup message dispatch failed',
     );
     return { memberSlug, sessionId, action: plan.action, outcome: 'failed', error };
@@ -263,6 +324,17 @@ async function dispatchToTarget(input: {
 
   const outcome: WorkgroupDispatchOutcome =
     plan.action === 'STEER' ? 'interrupted' : 'queued';
-  logger.info({ ...base, action: plan.action }, 'workgroup message delivered');
+  logger.info(
+    {
+      event:
+        plan.action === 'STEER'
+          ? 'workgroup-message-dispatch-interrupted'
+          : 'workgroup-message-dispatch-queued',
+      ...base,
+      action: plan.action,
+      sessionStatus: session.status ?? null,
+    },
+    'workgroup message delivered',
+  );
   return { memberSlug, sessionId, action: plan.action, outcome };
 }

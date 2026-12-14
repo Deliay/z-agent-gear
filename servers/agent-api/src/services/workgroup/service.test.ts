@@ -64,7 +64,9 @@ const { workgroupService, WorkgroupError, startWorkgroupSessionResumeHook } = aw
   './service.js'
 );
 const { Workgroup } = await import('../../models/workgroup.js');
-const { WorkgroupMember, ORCHESTRATOR_SLUG } = await import('../../models/workgroup-member.js');
+const { WorkgroupMember, ORCHESTRATOR_SLUG, HUMAN_SLUG } = await import(
+  '../../models/workgroup-member.js',
+);
 const { WorkgroupMessage } = await import('../../models/workgroup-message.js');
 const { WorkgroupMessageRead } = await import('../../models/workgroup-message-read.js');
 const { SessionQueuedPrompt } = await import('../../models/session-queued-prompt.js');
@@ -2323,7 +2325,59 @@ describe('稳定性加固：成员状态机与投递字段（T-WGSTB9~12）', ()
     expect(sessionService.create).not.toHaveBeenCalled();
   });
 
-  it('T-WGSTB12: 投递方式缺省 QUEUE / 显式 INTERRUPT / 非法值；MCP 读投影不含 delivery', async () => {
+  it('T-WGSTB11b: 启动进行中并发归档——归档等待成员锁后收敛 DESTROYED，无 ACTIVE 残留', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(sessionService.create).mockImplementationOnce(async () => {
+      await gate;
+      return { id: '507f1f77bcf86cd7994390a1' } as never;
+    });
+
+    const creating = workgroupService.createMember(USER_ID, workgroupId, {
+      slug: 'race',
+      subject: '并发',
+      initialPrompt: '实现',
+    });
+    // 等待 createMember 进入成员锁并阻塞在 sessionService.create
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const archiving = workgroupService.archive(USER_ID, workgroupId, { destroyWorktrees: false });
+    release();
+    await Promise.allSettled([creating, archiving]);
+
+    const group = await Workgroup.findById(workgroupId).lean();
+    expect(group?.status).toBe('ARCHIVED');
+    const members = await WorkgroupMember.find({ workgroupId }).lean();
+    expect(members.filter((member) => member.kind !== 'HUMAN').every((member) => member.state === 'DESTROYED')).toBe(true);
+  });
+
+  it('T-WGSTB12: 投递 best-effort 不影响落库与返回，且投递不复位停滞周期', async () => {
+    const { workgroupId } = await createStabilityGroup();
+    const member = await WorkgroupMember.findOne({ workgroupId, slug: 'orchestrator' }).lean();
+    await WorkgroupMember.updateOne(
+      { _id: member!._id },
+      { $set: { idleActionCount: 2, idleActionAt: new Date() } },
+    );
+    // 注入失败（dispatcher 回退 PENDING）不影响发送返回
+    vi.mocked(sessionService.addMessage).mockRejectedValueOnce(new Error('send boom'));
+    await expect(
+      workgroupService.sendMessage(USER_ID, workgroupId, HUMAN_SLUG, {
+        slug: 'best-effort',
+        subject: 's',
+        description: 'd',
+        body: 'b',
+        receivers: ['orchestrator'],
+      }),
+    ).resolves.toMatchObject({ slug: 'best-effort' });
+
+    // 投递不复位停滞周期（复位入口只有自报/发消息/催促/恢复）
+    const after = await WorkgroupMember.findById(member!._id).lean();
+    expect(after?.idleActionCount).toBe(2);
+  });
+
+  it('T-WGSTB12b: 投递方式缺省 QUEUE / 显式 INTERRUPT / 非法值；MCP 读投影不含 delivery', async () => {
     const { workgroupId } = await createStabilityGroup();
 
     const created = await workgroupService.sendMessage(USER_ID, workgroupId, 'orchestrator', {

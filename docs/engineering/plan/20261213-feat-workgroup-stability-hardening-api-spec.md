@@ -130,7 +130,7 @@ pnpm --dir tests/api test -- run src/agent-api/workgroup-stability-hardening.tes
 | API-WGSTB1 | 人类省略 `delivery` | 以 @人类 调 `sendMessage({ body })` | 返回 `delivery='QUEUE'`；DB `workgroupmessages.delivery='QUEUE'`；`workgroup.messages` 该项 `delivery='QUEUE'` |
 | API-WGSTB2 | 人类显式 `INTERRUPT` | `sendMessage({ body, delivery:'INTERRUPT' })`（接收者 `idling`） | 返回 `delivery='INTERRUPT'`；DB 持久化 `INTERRUPT`；通知即时送达（`acp:message`）；`events` 不含 `acp:cancel`（空闲不打断）；若捕获到 `session:queue` 事件，该项 `mode='STEER'`（允许在断言前已消费，不作为必选断言） |
 | API-WGSTB3 | 历史消息无 `delivery` 字段 | F9 直写一条无 `delivery` 消息 → `workgroup(id)` 查询 | 该消息 `delivery='QUEUE'`；查询不报错（非空字段有兜底）；其它消息字段不变 |
-| API-WGSTB4 | GraphQL 非法枚举值 | `sendMessage({ body, delivery:'STEER' })` | `errors[0].message` 为 GraphQL 枚举校验错误（提示允许值 `QUEUE`/`INTERRUPT`）；无新消息落库（按 slug 计数不变） |
+| API-WGSTB4 | GraphQL 非法枚举值 | `sendMessage({ body, delivery:'STEER' })` | `errors[0].message` 为 GraphQL 枚举校验错误（实际文案 `Value "STEER" does not exist in "WorkgroupMessageDelivery" enum.`，与框架行为一致；不承诺列出允许值）；无新消息落库（按 slug 计数不变） |
 
 ### 4.2 QUEUE 投递矩阵（API-WGSTB5~11）
 

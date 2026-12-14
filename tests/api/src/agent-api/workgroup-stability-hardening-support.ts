@@ -249,8 +249,14 @@ export interface FakeController {
   starts: StartEvent[];
   /** controller 收到的命令时序（acp:cancel / acp:stop / git:worktree:* / fs:remove-dir） */
   events: string[];
-  /** controller 收到的注入消息（acp:message） */
-  messages: Array<{ sessionId: string; message: { content?: unknown; parts?: unknown } }>;
+  /** controller 收到的注入消息（acp:message），at 用于与 cancel 判先后 */
+  messages: Array<{
+    sessionId: string;
+    message: { content?: unknown; parts?: unknown };
+    at: number;
+  }>;
+  /** 命令/消息时序（at 为到达 controller 的时间） */
+  timeline: Array<{ event: string; at: number }>;
   flags: {
     respondAcpCheck: boolean;
     gitRemoveSuccess: boolean;
@@ -312,10 +318,12 @@ function attachFakeHandlers(fake: FakeController, client: ClientSocket): void {
     });
   });
   client.on('acp:message', (payload: { sessionId: string; message: { content?: unknown } }) => {
-    fake.messages.push(payload);
+    fake.messages.push({ ...payload, at: Date.now() });
+    fake.timeline.push({ event: 'acp:message', at: Date.now() });
   });
   client.on('acp:cancel', (payload: { sessionId: string }) => {
     fake.events.push('acp:cancel');
+    fake.timeline.push({ event: 'acp:cancel', at: Date.now() });
     if (fake.flags.ignoreCancel) return;
     // 模拟安全中断：当前回合结束（触发 idle 边沿）
     client.emit('acp:prompt:complete', { sessionId: payload.sessionId, stopReason: 'cancelled' });
@@ -341,24 +349,36 @@ function attachFakeHandlers(fake: FakeController, client: ClientSocket): void {
   client.on('disconnect', () => clearInterval(heartbeat));
 }
 
+/** 在指定工作区上下文创建控制器 key（团队工作区夹具） */
+export async function createControllerKeyRaw(
+  token: string,
+  workspaceId?: string,
+): Promise<string> {
+  const key = await gql<{ createControllerKey: { rawKey: string } }>(
+    CREATE_KEY,
+    { input: { name: `wgstb-key-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, type: 'local' } },
+    token,
+    workspaceId,
+  );
+  return key.createControllerKey.rawKey;
+}
+
 export async function registerFakeController(
   token: string,
   tag: string,
   overrides: Partial<FakeController['flags']> = {},
+  opts: { rawKey?: string } = {},
 ): Promise<FakeController> {
-  const key = await gql<{ createControllerKey: { rawKey: string } }>(
-    CREATE_KEY,
-    { input: { name: `wgstb-${tag}-${Date.now()}`, type: 'local' } },
-    token,
-  );
+  const rawKey = opts.rawKey ?? (await createControllerKeyRaw(token));
   const fake: FakeController = {
     client: undefined as unknown as ClientSocket,
     controllerId: '',
-    rawKey: key.createControllerKey.rawKey,
+    rawKey,
     tag,
     starts: [],
     events: [],
     messages: [],
+    timeline: [],
     flags: {
       respondAcpCheck: true,
       gitRemoveSuccess: true,
@@ -438,16 +458,22 @@ export function sessionToken(fake: FakeController, sessionId: string): string {
 
 const workspaceIdByController = new Map<string, string>();
 
-export async function ensureWorkspace(token: string, fake: FakeController): Promise<string> {
-  const cached = workspaceIdByController.get(fake.controllerId);
+export async function ensureWorkspace(
+  token: string,
+  fake: FakeController,
+  workspaceHeaderId?: string,
+): Promise<string> {
+  const cacheKey = `${fake.controllerId}:${workspaceHeaderId ?? 'personal'}`;
+  const cached = workspaceIdByController.get(cacheKey);
   if (cached) return cached;
   const name = `ws-${fake.controllerId.slice(-6)}-${Date.now().toString(36)}`;
   const created = await gql<{ createWorkspace: { id: string } }>(
     CREATE_WORKSPACE,
     { input: { controllerId: fake.controllerId, path: `${HOME_DIR}/${name}` } },
     token,
+    workspaceHeaderId,
   );
-  workspaceIdByController.set(fake.controllerId, created.createWorkspace.id);
+  workspaceIdByController.set(cacheKey, created.createWorkspace.id);
   return created.createWorkspace.id;
 }
 
@@ -466,9 +492,10 @@ export async function createWorkgroup(
   token: string,
   fake: FakeController,
   input: Record<string, unknown> = {},
+  workspaceHeaderId?: string,
 ): Promise<WorkgroupFixture> {
   const name = `wg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const workspaceId = await ensureWorkspace(token, fake);
+  const workspaceId = await ensureWorkspace(token, fake, workspaceHeaderId);
   const data = await gql<any>(
     CREATE_WORKGROUP,
     {
@@ -482,6 +509,7 @@ export async function createWorkgroup(
       },
     },
     token,
+    workspaceHeaderId,
   );
   const view = data.createWorkgroup;
   const orchestrator = memberBySlug(view, 'orchestrator');
@@ -535,8 +563,80 @@ export async function sendMessage(
   token: string,
   id: string,
   input: Record<string, unknown>,
+  workspaceId?: string,
 ): Promise<any> {
-  return (await gql<any>(SEND_MESSAGE, { id, input }, token)).sendWorkgroupMessage;
+  return (await gql<any>(SEND_MESSAGE, { id, input }, token, workspaceId)).sendWorkgroupMessage;
+}
+
+/** MCP tools/list（读工具参数面断言） */
+export async function mcpToolsList(
+  fake: FakeController,
+  token: string,
+  sessionId: string,
+  serverName: string,
+): Promise<Array<{ name: string; inputSchema?: { properties?: Record<string, unknown> } }>> {
+  const requestId = `wgstb_tools_${++callSeq}`;
+  const response = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`MCP tools/list timeout: ${requestId}`)), 30_000);
+    const onResponse = (payload: { requestId: string; status: number; body: any }) => {
+      if (payload.requestId !== requestId) return;
+      clearTimeout(timer);
+      fake.client.off('mcp:response', onResponse);
+      resolve(payload);
+    };
+    fake.client.on('mcp:response', onResponse);
+    fake.client.emit('mcp:request', {
+      requestId,
+      sessionId,
+      serverName,
+      token,
+      body: { jsonrpc: '2.0', id: ++callSeq, method: 'tools/list' },
+    });
+  });
+  expect(response.status).toBe(200);
+  return response.body?.result?.tools ?? [];
+}
+
+/**
+ * 逐轮驱动队列消费：idle 边沿每次至多派发一条，因此按「运行 → 结束」循环推进，
+ * 直到目标条数送达（禁止固定 sleep 断言）。
+ */
+export async function drainQueuedMessages(
+  fake: FakeController,
+  token: string,
+  sessionId: string,
+  expectedTotal: number,
+  timeoutMs = 45_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (injectedMessages(fake, sessionId).length >= expectedTotal) return;
+    const status = (await querySession(token, sessionId))?.status;
+    if (status !== 'running') {
+      await runPrompt(fake, sessionId);
+      await waitFor(
+        async () => ((await querySession(token, sessionId))?.status === 'running' ? true : undefined),
+        10_000,
+        'session running while draining queue',
+      );
+    }
+    const before = injectedMessages(fake, sessionId).length;
+    await completePrompt(fake, sessionId);
+    try {
+      await waitFor(
+        () => (injectedMessages(fake, sessionId).length > before ? true : undefined),
+        6_000,
+        'queue dispatch progress',
+      );
+    } catch {
+      // 该轮未消费（门控/在途）：继续下一轮
+    }
+  }
+  if (injectedMessages(fake, sessionId).length < expectedTotal) {
+    throw new Error(
+      `queue drain timeout: expected ${expectedTotal}, got ${injectedMessages(fake, sessionId).length}`,
+    );
+  }
 }
 
 export async function createMemberViaMcp(

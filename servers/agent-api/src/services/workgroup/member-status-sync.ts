@@ -32,7 +32,7 @@ async function handleStatusEvent(event: SessionStatusEvent): Promise<void> {
   const memberId = (session as { workgroupMemberId?: unknown } | null)?.workgroupMemberId;
   if (!memberId) return;
 
-  const member = await WorkgroupMember.findById(memberId).select('kind').lean();
+  const member = await WorkgroupMember.findById(memberId).select('kind workgroupId').lean();
   // @人类 无会话（防御性跳过，正常不会携带 workgroupMemberId）
   if (member?.kind === 'HUMAN') return;
 
@@ -49,13 +49,17 @@ async function handleStatusEvent(event: SessionStatusEvent): Promise<void> {
       { $set: { state: 'FAILED', failReason: reason } },
     );
     if (updated.modifiedCount === 0) {
-      logger.debug(
+      logger.warn(
         {
           event: 'workgroup-member-state-cas-conflict',
           sessionId: event.sessionId,
           memberId: String(memberId),
+          workgroupId: (member as { workgroupId?: unknown } | null)?.workgroupId
+            ? String((member as { workgroupId: unknown }).workgroupId)
+            : null,
           from: 'ACTIVE',
           to: 'FAILED',
+          reason,
         },
         'workgroup member status sync skipped: state or session scope changed',
       );
