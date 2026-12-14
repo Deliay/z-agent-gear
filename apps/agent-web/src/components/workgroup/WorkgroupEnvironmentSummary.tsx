@@ -85,13 +85,13 @@ export default function WorkgroupEnvironmentSummary({
       {expanded && (
         <dl
           data-testid="workgroup-environment-details"
-          className="grid grid-cols-1 gap-2 border-t border-border pt-2 text-xs"
+          className="grid max-h-[min(45vh,320px)] grid-cols-1 gap-2 overflow-y-auto overscroll-contain border-t border-border pt-2 pr-1 text-xs"
         >
           <div className="min-w-0">
             <dt className="text-muted-foreground">工作组目标</dt>
             <dd
               data-testid="workgroup-environment-goal"
-              className="mt-0.5 min-w-0 whitespace-pre-wrap break-words text-foreground"
+              className="mt-0.5 max-h-56 min-w-0 overflow-auto whitespace-pre-wrap break-words text-foreground"
             >
               {goal.trim() ? goal : '未记录'}
             </dd>

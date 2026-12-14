@@ -97,9 +97,9 @@ export function filterAndSortMessages(
   return filtered.map(({ message }) => message);
 }
 
-/** 接收者展示文案：广播优先；空数组（无可用接收者）单独提示 */
+/** 接收者展示文案：广播优先；空数组（无可用接收者）用中性占位，告警由调用方单独展示 */
 export function receiversSummary(receivers: string[]): string {
-  if (receivers.length === 0) return '暂无可用接收者';
+  if (receivers.length === 0) return '选择接收者';
   if (receivers.includes('@all')) return '@all（全员广播）';
   return receivers.map((slug) => `@${slug}`).join('、');
 }

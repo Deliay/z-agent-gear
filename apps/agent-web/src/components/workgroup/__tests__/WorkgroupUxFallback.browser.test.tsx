@@ -15,6 +15,8 @@ import WorkgroupDashboardTab from '../WorkgroupDashboardTab';
 import WorkgroupGraphTab from '../WorkgroupGraphTab';
 
 const LONG_GOAL = `超长目标${'目'.repeat(600)}`;
+/** 契约允许的最大目标长度：用于验证展开后不挤占页签/内容区 */
+const MAX_LENGTH_GOAL = '目'.repeat(32_000);
 const LONG_PATH = `/home/worker/workspace/${'very-long-directory-name/'.repeat(12)}repo`;
 
 const members: WorkgroupMemberData[] = [
@@ -189,5 +191,67 @@ describe('工作组 #765 窄视口布局（T-WGFB-WEB-B1）', () => {
 
     expectNoHorizontalOverflow(document.documentElement);
     expectNoHorizontalOverflow(screen.getByTestId('fallback-shell').element() as HTMLElement);
+  });
+
+  it('T-WGFB-WEB-B1b: 1280×900 展开 32,000 字目标后页签与内容区仍可达，目标内部滚动', async () => {
+    await setViewport({ width: 1280, height: 900 });
+    const screen = await renderWithProviders(
+      <div
+        data-testid="page-shell"
+        className="flex h-[900px] min-h-0 flex-col overflow-hidden bg-background"
+      >
+        <div className="grid grid-cols-1 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_420px]">
+          <section
+            data-testid="session-pane"
+            className="min-h-[50vh] min-w-0 border-b border-border lg:min-h-0 lg:border-b-0 lg:border-r"
+          />
+          <aside className="flex min-h-0 min-w-0 flex-col">
+            <header className="shrink-0 space-y-2 border-b border-border bg-card px-4 py-3">
+              <h1 className="min-w-0 max-w-full truncate text-base font-semibold text-foreground">
+                窄视口协作组
+              </h1>
+              <WorkgroupEnvironmentSummary
+                workgroup={{ ...workgroup(), goal: MAX_LENGTH_GOAL }}
+              />
+            </header>
+            <div
+              role="tablist"
+              data-testid="shell-tablist"
+              className="flex shrink-0 items-center gap-1 border-b border-border px-3"
+            >
+              <button type="button" role="tab" className="h-10 px-3 text-sm">
+                成员概览
+              </button>
+              <button type="button" role="tab" className="h-10 px-3 text-sm">
+                群消息
+              </button>
+            </div>
+            <div
+              data-testid="shell-tab-content"
+              className="min-h-0 flex-1 overflow-y-auto p-4 text-sm"
+            >
+              页签内容区
+            </div>
+          </aside>
+        </div>
+      </div>,
+      { withToaster: false },
+    );
+
+    await screen.getByTestId('workgroup-environment-toggle').click();
+
+    const shell = screen.getByTestId('page-shell').element() as HTMLElement;
+    const tablist = screen.getByTestId('shell-tablist').element() as HTMLElement;
+    const content = screen.getByTestId('shell-tab-content').element() as HTMLElement;
+    const goal = screen.getByTestId('workgroup-environment-goal').element() as HTMLElement;
+
+    // 页签仍在视口内，且页签内容区保有可用高度
+    expect(tablist.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      shell.getBoundingClientRect().bottom,
+    );
+    expect(content.getBoundingClientRect().height).toBeGreaterThan(200);
+    // 目标区域内部滚动：完整文本可读但不会撑破 header
+    expect(goal.scrollHeight).toBeGreaterThan(goal.clientHeight);
+    expectNoHorizontalOverflow(shell);
   });
 });

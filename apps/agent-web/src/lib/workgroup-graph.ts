@@ -264,15 +264,16 @@ export function computeWorkgroupRanks(graph: WorkgroupGraph): WorkgroupRankResul
  * - 无递增入边的节点锚定「最近非空更低层」的首个节点（而非固定 `rank - 1`），
  *   避免孤立成员被 dagre 当作顶层根节点一字排开；
  * - 层级最小且无更低层的节点作为根。
+ * - 传入 `dominantEdges`（`computeWorkgroupRanks` 的返回值）可复用同一次聚合结果。
  */
 export function buildWorkgroupLayoutEdges(
   graph: WorkgroupGraph,
   ranks: Map<string, number>,
+  dominantEdges: WorkgroupDominantEdge[] = collectDominantEdges(graph),
 ): Map<string, string[]> {
   const dependencies = new Map<string, string[]>();
   for (const node of graph.nodes) dependencies.set(node.id, []);
 
-  const dominantEdges = collectDominantEdges(graph);
   for (const edge of dominantEdges) {
     const sourceRank = ranks.get(edge.source);
     const targetRank = ranks.get(edge.target);

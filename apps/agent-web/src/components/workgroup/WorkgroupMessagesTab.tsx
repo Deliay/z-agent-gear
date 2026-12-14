@@ -276,6 +276,8 @@ export default function WorkgroupMessagesTab({
   };
 
   const handleComposerKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // IME 组合态优先：中文输入法候选期间 Ctrl/Cmd+Enter 不得误发送
+    if (event.nativeEvent.isComposing) return;
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
       event.preventDefault();
       void handleSend();

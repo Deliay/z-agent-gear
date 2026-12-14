@@ -139,8 +139,9 @@ export default function WorkgroupGraphTab({
   );
 
   const { nodes, edges } = useMemo(() => {
-    const { ranks } = computeWorkgroupRanks(graph);
-    const layoutDependencies = buildWorkgroupLayoutEdges(graph, ranks);
+    const { ranks, dominantEdges } = computeWorkgroupRanks(graph);
+    // 复用同一次推导的主导边，避免轮询时重复聚合
+    const layoutDependencies = buildWorkgroupLayoutEdges(graph, ranks, dominantEdges);
     const positions = layoutGraphNodes(
       graph.nodes.map((node) => ({
         id: node.id,

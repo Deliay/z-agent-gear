@@ -405,7 +405,7 @@ describe('WorkgroupMessagesTab #765 交互', () => {
       />,
     );
 
-    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('暂无可用接收者');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('选择接收者');
     expect(screen.getByText('暂无可用接收者，无法发送')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '没人可收' } });
     expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
@@ -456,7 +456,7 @@ describe('WorkgroupMessagesTab #765 交互', () => {
     rerender(
       <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={allFailed} />,
     );
-    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('暂无可用接收者');
+    expect(screen.getByTestId('workgroup-receiver-toggle')).toHaveTextContent('选择接收者');
     expect(screen.getByText('暂无可用接收者，无法发送')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /发送消息/ })).toBeDisabled();
   });
@@ -513,6 +513,20 @@ describe('WorkgroupMessagesTab #765 交互', () => {
     fireEvent.change(screen.getByLabelText('消息正文'), { target: { value: '归档不发' } });
     fireEvent.keyDown(screen.getByLabelText('消息正文'), { key: 'Enter', ctrlKey: true });
     expect(sendMessageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('T-WGFB-WEB5e: IME 组合态下 Ctrl/Cmd+Enter 不误发送', async () => {
+    render(
+      <WorkgroupMessagesTab messages={messages} workgroupId="wg-1" members={receiverMembers} />,
+    );
+
+    const textarea = screen.getByLabelText('消息正文');
+    fireEvent.change(textarea, { target: { value: '组合输入中' } });
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(sendMessageMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(sendMessageMock).toHaveBeenCalledTimes(1));
   });
 
   it('T-WGFB-WEB5b: 全部标为已读按未读数启用，成功后刷新详情与侧边栏', async () => {

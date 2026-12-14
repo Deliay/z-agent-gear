@@ -118,7 +118,7 @@ describe('workgroup-messages（接收者与展示派生纯函数，T-WGFB-WEB4/5
       ]),
     ).toEqual(['backend']);
     expect(resolveDefaultReceivers([human, destroyedQa])).toEqual([]);
-    expect(receiversSummary([])).toBe('暂无可用接收者');
+    expect(receiversSummary([])).toBe('选择接收者');
   });
 
   it('接收者文案：广播互斥展示，具体成员逐个列出', () => {
