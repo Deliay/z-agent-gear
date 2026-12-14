@@ -310,7 +310,7 @@ type QueuedPrompt {
   updatedAt: String!
 }
 
-# Review 状态：PENDING 待评审；APPROVED 通过；REJECTED 驳回；COMMENTED 仅评论；CANCELLED 已取消（超时/会话结束）
+# Review 状态：PENDING 待评审；APPROVED 通过；REJECTED 驳回；COMMENTED 仅评论；CANCELLED 已取消（超时/会话结束/用户取消）
 enum SessionReviewStatus {
   PENDING
   APPROVED
@@ -335,12 +335,14 @@ type SessionReview {
   # 所属会话标题（查询派生，不落库）：homeOverview.sessionReviews / sessionReview(id) / sessionReviews 查询统一补齐，
   # 会话已删除或不可见时为 null；MCP 回执与 SSE 载荷不含该字段
   sessionTitle: String
+  # 评审背景说明（Agent 经 MCP review 工具传入；纯文本，仅展示；未提供/纯空白为 null）
+  summary: String
   status: SessionReviewStatus!
   # 按文件聚合的批注：{ [file: string]: ReviewComment[] }；PENDING/CANCELLED 为 null
   fileReviews: JSON
   # 总体评审意见
   comment: String
-  # 取消原因（status=CANCELLED 时）：timeout | session_closed
+  # 取消原因（status=CANCELLED 时）：timeout | session_closed | user_cancelled
   cancelReason: String
   createdAt: String!
   resolvedAt: String
@@ -1195,6 +1197,9 @@ type Mutation {
   createSessionPtyToken(sessionId: ID!): SessionPtyToken!
   # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
   submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
+  # 用户主动取消进行中的评审（仅 PENDING 可取消，CAS 失败统一 Review not found or already resolved；
+  # 成功写 status=CANCELLED、cancelReason=user_cancelled，唤醒 MCP 等待器并推送 SSE）
+  cancelSessionReview(id: ID!): SessionReview!
   cancelGeneration(sessionId: ID!): Boolean!
   # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
   cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!

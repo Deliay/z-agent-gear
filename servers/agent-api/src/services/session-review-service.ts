@@ -28,9 +28,12 @@ export interface SessionReviewSubmitInput {
   status: 'approve' | 'reject' | 'comment';
 }
 
+/** 取消原因：超时 / 会话关闭 / 用户主动取消（MCP 回执与 SSE 共用该取值） */
+export type ReviewCancelReason = 'timeout' | 'session_closed' | 'user_cancelled';
+
 export type ReviewWaitResult =
   | { kind: 'resolved'; review: Record<string, unknown> }
-  | { kind: 'cancelled'; reason: 'timeout' | 'session_closed' };
+  | { kind: 'cancelled'; reason: ReviewCancelReason };
 
 const ACTION_TO_STATUS: Record<SessionReviewSubmitInput['status'], string> = {
   approve: 'APPROVED',
@@ -58,6 +61,9 @@ export class SessionReviewService {
       id,
       sessionId: String(doc.sessionId),
       files: ((doc.files ?? []) as Array<{ path: string }>).map((file) => file.path),
+      // 背景为纯文本，未提供/纯空白统一为 null（不改写原文、不截断）
+      summary:
+        typeof doc.summary === 'string' && doc.summary.trim() !== '' ? doc.summary : null,
       status: doc.status,
       fileReviews: doc.fileReviews ?? null,
       comment: doc.comment ?? null,
@@ -213,22 +219,66 @@ export class SessionReviewService {
     return mapped;
   }
 
-  /** 会话关闭/结束收敛：PENDING 批量 CAS → CANCELLED 并按 session_closed 唤醒 */
+  /**
+   * 用户主动取消：与提交共享同一 `PENDING + 归属` CAS。
+   * CAS 未命中（终态/不存在/非法 id/他人/跨租户）统一文案；成功方负责唤醒等待器与推送 SSE。
+   */
+  async cancel(userId: string, id: string): Promise<Record<string, unknown>> {
+    if (!mongoose.isValidObjectId(id)) {
+      throw new Error('Review not found or already resolved');
+    }
+    const doc = await SessionReview.findOneAndUpdate(
+      {
+        _id: id,
+        status: 'PENDING',
+        ...userOwnedFilter(userId),
+      },
+      {
+        $set: {
+          status: 'CANCELLED',
+          cancelReason: 'user_cancelled',
+          resolvedAt: new Date(),
+        },
+      },
+      { new: true },
+    ).lean();
+    if (!doc) {
+      log.debug({ reviewId: id }, 'session-review-cancel-cas-miss');
+      throw new Error('Review not found or already resolved');
+    }
+    const mapped = this.mapReview(doc as unknown as Record<string, unknown>);
+    this.wakeWaiter(String(doc._id), { kind: 'cancelled', reason: 'user_cancelled' });
+    this.notify(String(doc.userId), 'session_review_updated', mapped);
+    log.info(
+      { reviewId: String(doc._id), sessionId: String(doc.sessionId), reason: 'user_cancelled' },
+      'session-review-cancelled',
+    );
+    return mapped;
+  }
+
+  /**
+   * 会话关闭/结束收敛：逐条 CAS 仅收敛仍 PENDING 的行。
+   * CAS 失败行已被提交/用户取消/超时抢先写入终态，由获胜方负责唤醒与推送（本路径零副作用），
+   * 避免「文档已 user_cancelled、SSE/等待器却说自己 session_closed」。
+   */
   async cancelBySession(sessionId: string, reason: 'session_closed' | 'timeout' = 'session_closed'): Promise<number> {
     if (!mongoose.isValidObjectId(sessionId)) return 0;
     const pending = await SessionReview.find({ sessionId, status: 'PENDING' }).lean();
     if (pending.length === 0) return 0;
-    const ids = pending.map((doc) => doc._id);
-    await SessionReview.updateMany(
-      { _id: { $in: ids }, status: 'PENDING' },
-      { $set: { status: 'CANCELLED', cancelReason: reason, resolvedAt: new Date() } },
-    );
-    for (const doc of pending) {
-      const mapped = this.mapReview({ ...(doc as unknown as Record<string, unknown>), status: 'CANCELLED', cancelReason: reason, resolvedAt: new Date() });
+    let cancelled = 0;
+    for (const row of pending) {
+      const doc = await SessionReview.findOneAndUpdate(
+        { _id: row._id, status: 'PENDING' },
+        { $set: { status: 'CANCELLED', cancelReason: reason, resolvedAt: new Date() } },
+        { new: true },
+      ).lean();
+      if (!doc) continue;
+      cancelled += 1;
+      const mapped = this.mapReview(doc as unknown as Record<string, unknown>);
       this.wakeWaiter(String(doc._id), { kind: 'cancelled', reason });
       this.notify(String(doc.userId), 'session_review_updated', mapped);
     }
-    return pending.length;
+    return cancelled;
   }
 
   /**
@@ -266,6 +316,25 @@ export class SessionReviewService {
       if (doc) {
         const mapped = this.mapReview(doc as unknown as Record<string, unknown>);
         this.notify(String(doc.userId), 'session_review_updated', mapped);
+        this.wakeWaiter(reviewId, { kind: 'cancelled', reason: 'timeout' });
+        return;
+      }
+
+      // CAS 未命中：可能已被用户取消 / 提交 / 会话关闭抢先写入终态。
+      // 必须回读真实终态并按真实原因/结论唤醒，避免把等待器错误解析为 timeout。
+      const current = await SessionReview.findById(reviewId).lean();
+      if (current) {
+        log.warn({ reviewId, status: current.status }, 'session-review-terminal-cas-miss');
+        const mapped = this.mapReview(current as unknown as Record<string, unknown>);
+        if (current.status === 'CANCELLED') {
+          const reason = (current.cancelReason as ReviewCancelReason | null | undefined) ?? 'timeout';
+          this.wakeWaiter(reviewId, { kind: 'cancelled', reason });
+        } else if (current.status !== 'PENDING') {
+          this.wakeWaiter(reviewId, { kind: 'resolved', review: mapped });
+        } else {
+          this.wakeWaiter(reviewId, { kind: 'cancelled', reason: 'timeout' });
+        }
+        return;
       }
     } catch (err) {
       log.warn({ err, reviewId }, 'review timeout CAS failed');

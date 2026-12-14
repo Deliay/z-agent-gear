@@ -1015,6 +1015,21 @@ export const sessionResolvers = {
         throw new GraphQLError((err as Error).message);
       }
     },
+    cancelSessionReview: async (
+      _parent: unknown,
+      args: { id: string },
+      context: AuthContext,
+    ) => {
+      if (!context.currentUser) {
+        throw new GraphQLError('Not authenticated');
+      }
+      try {
+        return await sessionReviewService.cancel(context.currentUser.id, args.id);
+      } catch (err) {
+        // 与 submitSessionReview 同口径：CAS 失败文案原样透传
+        throw new GraphQLError((err as Error).message);
+      }
+    },
     cancelGeneration: async (
       _parent: unknown,
       args: { sessionId: string },

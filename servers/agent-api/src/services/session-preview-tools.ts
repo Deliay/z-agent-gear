@@ -195,7 +195,8 @@ export async function handleSessionPreviewToolRequest(
           getMcpReviewTimeoutMs(),
         );
         if (outcome.kind === 'cancelled') {
-          // 取消（超时/会话结束）回包 isError=false，便于 Agent 继续
+          // 取消（超时/会话结束/用户主动取消）回包 isError=false，便于 Agent 继续；
+          // 统一 { cancelled: true, reason }，reason=user_cancelled 为新增取值、向后兼容。
           return {
             result: {
               content: [
