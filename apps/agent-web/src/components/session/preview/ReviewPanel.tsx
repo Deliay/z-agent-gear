@@ -82,6 +82,13 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
   const resolved = review ? review.status !== 'PENDING' : false;
 
   useEffect(() => {
+    // 切换 reviewId 时清空全部本地评审态，避免跨评审串用批注/选中文件/总体意见
+    setCurrentFile(null);
+    setFileReviews({});
+    setOverallComment('');
+    setBackgroundOpen(true);
+    setFileTreeOpen(true);
+    setCancelOpen(false);
     setPollStopped(false);
   }, [reviewId]);
 
@@ -163,9 +170,11 @@ export function ReviewPanel({ reviewId, sessionId }: ReviewPanelProps) {
         toast.success('评审已提交');
       } catch (error) {
         toast.error(`评审提交失败：${(error as Error).message}，可重试`);
+        // 提交时评审可能已被超时/用户取消收敛：以服务端终态为准，避免停留在可重复提交的表单
+        void refetchReview();
       }
     },
-    [emptyFeedback, fileReviews, overallComment, reviewId, submitReview],
+    [emptyFeedback, fileReviews, overallComment, refetchReview, reviewId, submitReview],
   );
 
   const handleCancel = useCallback(async () => {

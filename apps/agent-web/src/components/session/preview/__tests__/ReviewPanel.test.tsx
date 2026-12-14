@@ -381,5 +381,43 @@ describe('ReviewPanel · Review 体验打磨（T-RXP-WEB4~9）', () => {
     expect(screen.getByTestId('review-file-tree')).toBeTruthy();
     expect(screen.getAllByTestId('review-file-item')).toHaveLength(2);
   });
+
+  it('P1 切换 reviewId 时清空批注/选中文件/总体意见，提交负载不串评审', async () => {
+    const { rerender } = render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    fireEvent.click(screen.getByTestId('mock-annotate'));
+    expect(screen.getByTestId('review-annotation-count').textContent).toContain('共 1 条批注');
+
+    // 切到 rev-2（文件完全不同）：本地批注态必须重置
+    reviewRow = {
+      ...pendingReview(),
+      id: 'rev-2',
+      files: ['docs/other.md'],
+      summary: '另一个评审',
+    };
+    rerender(<ReviewPanel reviewId="rev-2" sessionId="sess-1" />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('review-annotation-count').textContent).toContain('已批注 0 个文件 · 共 0 条批注'),
+    );
+    expect(screen.queryByTestId('review-file-count')).toBeNull();
+    expect(screen.getByTestId('review-reject')).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('review-approve'));
+    await waitFor(() => expect(submitReview).toHaveBeenCalledTimes(1));
+    expect(submitReview.mock.calls[0][0].variables).toMatchObject({
+      id: 'rev-2',
+      input: { fileReviews: {} },
+    });
+  });
+
+  it('P2 提交失败后刷新服务端终态（评审已被超时/取消收敛）', async () => {
+    submitReview.mockRejectedValueOnce(new Error('Review not found or already resolved'));
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('review-approve'));
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(refetchReview).toHaveBeenCalled();
+  });
 });
 

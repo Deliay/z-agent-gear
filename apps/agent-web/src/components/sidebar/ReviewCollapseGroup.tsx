@@ -23,7 +23,7 @@ export interface ReviewCollapseGroupProps {
 
 /**
  * 会话侧边栏 Review 收纳行（Issue #649 / 契约冻结后的前端实现）：
- * - 与「已归档」同款形态：`ClipboardCheck` +「Review」+ 展开箭头，默认收起、无数量徽标；
+ * - 与「已归档」同款形态：`ClipboardCheck` +「Review」+ 展开箭头，默认收起、展示待审数量徽标（服务端上限 20，达到上限显示 20+）；
  * - 仅有待审查时渲染，清零即隐藏、来单即出现（SSE → HOME_OVERVIEW refetch 驱动）；
  *   挂载由父级 `ContextPanelFooter` 条件渲染负责，清零即卸载 → 展开态与查询/订阅自然复位；
  * - 展开后才按需查询 `GET_SIDEBAR_SESSION_REVIEWS`（`skip: !open || !hasPending`），

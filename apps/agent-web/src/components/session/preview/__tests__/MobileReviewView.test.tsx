@@ -176,4 +176,14 @@ describe('MobileReviewView（T-RXP-WEB13）', () => {
     rerender(<MobileReviewView reviewId="rev-1" sessionId="sess-1" onBack={vi.fn()} />);
     await waitFor(() => expect(reviewQueryOptions[reviewQueryOptions.length - 1]?.pollInterval).toBe(0));
   });
+
+  it('P2 提交失败后刷新服务端终态', async () => {
+    submitReview.mockRejectedValueOnce(new Error('Review not found or already resolved'));
+    render(<MobileReviewView reviewId="rev-1" sessionId="sess-1" onBack={vi.fn()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-review-approve'));
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(refetchReview).toHaveBeenCalled();
+  });
 });

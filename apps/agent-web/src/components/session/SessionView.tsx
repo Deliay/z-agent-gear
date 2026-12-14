@@ -462,12 +462,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     setMobileReviewId(null);
   }, [id]);
 
-  // 当前会话待评审引导条：取最新一条未 dismiss 的 PENDING（兜底查询重入恢复，但不自动打开）
-  const pendingForSession = useMemo(
-    () => reviewRows.filter((row) => row.status === 'PENDING' && (!row.sessionId || row.sessionId === id)),
-    [reviewRows, id],
-  );
-  const nudgeReview = pendingForSession.find((row) => row.id !== dismissedReviewId) ?? null;
+  // 当前会话待评审引导条候选：取最新一条未 dismiss 且当前未打开的 PENDING（兜底查询重入恢复）
+  // 计算移动到「预览 store 订阅」之后（需排除已打开的 reviewId）。
 
   // 会话 Git 状态（入口角标 + Git 变更面板同源）：30s 低频轮询 + 窗口聚焦/操作后刷新。
   // loading 判断统一用 `loading && !data`，避免轮询卸载面板与输入。
@@ -556,6 +552,14 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     });
   }, [id]);
 
+  const pendingForSession = useMemo(
+    () => reviewRows.filter((row) => row.status === 'PENDING' && (!row.sessionId || row.sessionId === id)),
+    [reviewRows, id],
+  );
+  // 已「稍后处理」或已进入移动单屏的评审不再展示引导条（桌面打开标签由 handleViewNudge/深链隐藏）
+  const nudgeReview =
+    pendingForSession.find((row) => row.id !== dismissedReviewId && row.id !== mobileReviewId) ?? null;
+
   // 终端 Tab 计数：驱动新建入口上限置灰（单会话 2 个）与临时分屏回落；同时回收已关闭 Tab 的令牌
   useEffect(() => {
     const store = getPreviewStore(id);
@@ -604,6 +608,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
 
     if (isMobile) {
       setMobileReviewId(reviewId);
+      setDismissedReviewId(reviewId);
       clearParam();
       return;
     }
@@ -611,10 +616,12 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
     const store = getPreviewStore(id);
     if (store.getSnapshot().tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId)) {
       // 已打开（重复深链）：仅清参
+      setDismissedReviewId(reviewId);
       clearParam();
       return;
     }
     store.openReview(reviewId);
+    setDismissedReviewId(reviewId);
     if (getSplitMode(id) === 'chat') {
       setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
       setTempSplit(true);
@@ -626,6 +633,8 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
   // 引导条「查看评审」：桌面打开/激活标签（chat 态临时分屏），移动端进入单屏评审
   const handleViewNudge = useCallback(() => {
     if (!nudgeReview) return;
+    // 用户打开评审即隐藏该条引导（「稍后处理」仍为单条隐藏语义）
+    setDismissedReviewId(nudgeReview.id);
     if (isMobile) {
       setMobileReviewId(nudgeReview.id);
       return;

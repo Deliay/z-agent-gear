@@ -107,6 +107,8 @@ export function MobileReviewView({ reviewId, sessionId, onBack }: MobileReviewVi
         void refetch();
       } catch (submitError) {
         toast.error(`评审提交失败：${(submitError as Error).message}，可重试`);
+        // 评审可能已被超时/取消收敛：刷新为服务端终态，避免重复提交
+        void refetch();
       }
     },
     [emptyFeedback, overallComment, refetch, reviewId, submitReview],

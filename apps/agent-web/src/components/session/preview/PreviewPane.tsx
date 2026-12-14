@@ -137,7 +137,13 @@ export function PreviewPane({
         )}
         {active && active.kind === 'review' && (
           <div className="h-full min-h-0" data-testid="preview-review-tab">
-            {renderReview ? renderReview(active.reviewId) : <ReviewPanelLazy reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />}
+            {renderReview ? (
+              <div key={active.reviewId} className="h-full min-h-0">
+                {renderReview(active.reviewId)}
+              </div>
+            ) : (
+              <ReviewPanelLazy key={active.reviewId} reviewId={active.reviewId} sessionId={sessionId} onAnnotation={onAnnotation} />
+            )}
           </div>
         )}
         {active && active.kind === 'git' && (

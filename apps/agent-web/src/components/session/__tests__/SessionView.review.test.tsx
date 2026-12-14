@@ -185,6 +185,8 @@ describe('SessionView · Review 触达与移动端接管（T-RXP-WEB11/12）', (
     expect(screen.getByTestId('mobile-review-takeover')).toBeTruthy();
     expect(screen.getByTestId('mock-mobile-review').getAttribute('data-review-id')).toBe('rev-mobile');
     expect(screen.queryByTestId('session-split-body')).toBeNull();
+    // 打开评审后引导条隐藏（PRD 功能点 1）
+    expect(screen.queryByTestId('review-nudge-bar')).toBeNull();
 
     fireEvent.click(screen.getByTestId('mock-mobile-review-back'));
     expect(screen.queryByTestId('mobile-review-takeover')).toBeNull();
