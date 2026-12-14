@@ -121,8 +121,10 @@ import {
   addReviewComment,
   clearReviewDraft,
   resetReviewDraftStore,
+  setReviewDraftSummary,
 } from '../../../../stores/review-draft';
 import { reviewDraftKey } from '../../../../lib/review-draft';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 
 function pendingReview() {
   return {
@@ -345,8 +347,9 @@ describe('ReviewPanel · 终态与保护态（T-RVDP29/30/35）', () => {
     expect(reason.getAttribute('title')).toBe('legacy_reason');
   });
 
-  it('T-RVDP30 终态 + 草稿非空 → 保护态（提示 + 复制 + 丢弃），不自动提交', async () => {
+  it('T-RVDP30 终态 + 草稿非空 → 保护态（提示 + 未提交总体意见 + 复制 + 丢弃），不自动提交', async () => {
     seedComment('rev-1', 'src/a.ts', 'unsubmitted');
+    setReviewDraftSummary('rev-1', ['src/a.ts', 'src/b.ts'], '未提交的总体意见');
     reviewRow = {
       ...pendingReview(),
       status: 'CANCELLED',
@@ -357,6 +360,7 @@ describe('ReviewPanel · 终态与保护态（T-RVDP29/30/35）', () => {
 
     await waitFor(() => expect(screen.getByTestId('review-protection')).toBeTruthy());
     expect(screen.getByTestId('review-protection').textContent).toContain('评审已结束，以下批注未提交');
+    expect(screen.getByTestId('review-protection-summary').textContent).toContain('未提交的总体意见');
     expect(screen.queryByTestId('review-approve')).toBeNull();
     expect(submitReview).not.toHaveBeenCalled();
 
@@ -399,13 +403,24 @@ describe('ReviewPanel · 加载/轮询/错误分流（T-RVDP31/32/33）', () => 
     expect(String(toast.error.mock.calls[0][0])).toContain('评审已结束');
     expect(refetchReview).toHaveBeenCalled();
 
-    submitReview.mockRejectedValueOnce(Object.assign(new Error('批注数量超过上限'), {
-      graphQLErrors: [{ message: '批注数量超过上限', extensions: { code: 'BAD_USER_INPUT' } }],
-    }));
+    submitReview.mockRejectedValueOnce(
+      new CombinedGraphQLErrors({
+        errors: [{ message: '批注数量超过上限', extensions: { code: 'BAD_USER_INPUT' } }],
+      } as never),
+    );
     fireEvent.click(screen.getByTestId('review-approve'));
     await waitFor(() => expect(screen.getByTestId('review-submit-error')).toBeTruthy());
     expect(screen.getByTestId('review-submit-error').textContent).toContain('批注数量超过上限');
+    expect(String(toast.error.mock.calls[toast.error.mock.calls.length - 1][0])).toContain('批注数量超过上限');
     expect(screen.getByTestId('review-submit-area')).toBeTruthy();
+  });
+
+  it('评审不存在时提供「返回会话」动作（PRD §3.4.5）', () => {
+    const onBack = vi.fn();
+    reviewRow = null;
+    render(<ReviewPanel reviewId="rev-1" sessionId="sess-1" onBackToSession={onBack} />);
+    fireEvent.click(screen.getByTestId('review-back-to-session'));
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 
   it('T-RVDP33 空态：无文件 / 本文件无批注 / 评审不存在', () => {

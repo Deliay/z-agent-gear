@@ -189,6 +189,66 @@ describe('HtmlPreview · 评审受控模式与只读定位（T-RVDP25）', () =>
     expect(onLocateResult).toHaveBeenCalledWith('c1', 'not-found');
   });
 
+  it('评审 editable true→false（转终态）：已打开弹层立即收起，选择被忽略', () => {
+    const handlers = captureMessages();
+    const onAddComment = vi.fn();
+    const comments: ReviewComment[] = [];
+    const { rerender } = render(
+      <HtmlPreview html={html} mode="review" comments={comments} onAddComment={onAddComment} />,
+    );
+    const frame = screen.getByTestId('html-preview-frame') as HTMLIFrameElement;
+    const fakeWindow = {} as Window;
+    Object.defineProperty(frame, 'contentWindow', { value: fakeWindow });
+    const token = /var TOKEN = "([^"]+)"/.exec(frame.getAttribute('srcdoc') ?? '')?.[1] ?? '';
+    const onMessage = handlers[handlers.length - 1];
+    act(() => {
+      onMessage({
+        source: fakeWindow,
+        data: { zagPreview: true, token, type: 'select', payload: { selector: '#go', innerHtml: 'Go', selected: true } },
+      } as MessageEvent);
+    });
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    expect(screen.getByTestId('annotation-popup')).toBeTruthy();
+
+    rerender(
+      <HtmlPreview html={html} mode="review" editable={false} comments={comments} onAddComment={onAddComment} />,
+    );
+    expect(screen.queryByTestId('annotation-popup')).toBeNull();
+    expect(screen.queryByTestId('html-annotate-selected')).toBeNull();
+    // 终态到达后旧选择消息不应再进入选择集
+    act(() => {
+      onMessage({
+        source: fakeWindow,
+        data: { zagPreview: true, token, type: 'select', payload: { selector: '#go', innerHtml: 'Go', selected: true } },
+      } as MessageEvent);
+    });
+    expect(screen.queryByTestId('html-annotate-selected')).toBeNull();
+    expect(onAddComment).not.toHaveBeenCalled();
+  });
+
+  it('预览模式关闭「批注模式」后弹层与选择一并收起（T-RVDP26 零回归）', () => {
+    const handlers = captureMessages();
+    render(<HtmlPreview html={html} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    const frame = screen.getByTestId('html-preview-frame') as HTMLIFrameElement;
+    const fakeWindow = {} as Window;
+    Object.defineProperty(frame, 'contentWindow', { value: fakeWindow });
+    const token = /var TOKEN = "([^"]+)"/.exec(screen.getByTestId('html-preview-frame').getAttribute('srcdoc') ?? '')?.[1] ?? '';
+    const onMessage = handlers[handlers.length - 1];
+    act(() => {
+      onMessage({
+        source: fakeWindow,
+        data: { zagPreview: true, token, type: 'select', payload: { selector: '#go', innerHtml: 'Go', selected: true } },
+      } as MessageEvent);
+    });
+    fireEvent.click(screen.getByTestId('html-annotate-selected'));
+    expect(screen.getByTestId('annotation-popup')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('html-annotate-toggle'));
+    expect(screen.queryByTestId('annotation-popup')).toBeNull();
+    expect(screen.queryByTestId('html-annotate-selected')).toBeNull();
+  });
+
   it('review 可编辑：select 消息上抛 onAddComment；错令牌丢弃', () => {
     const handlers = captureMessages();
     const onAddComment = vi.fn();

@@ -1,3 +1,4 @@
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import type { ReviewComment } from './preview/types';
 import { annotationAnchorLabel } from './preview/annotation-label';
 import type { ReviewDraftState, ReviewFileReviews } from './review-draft';
@@ -49,7 +50,10 @@ interface GraphQLErrorLike {
 
 interface ErrorLike {
   message?: string;
+  /** Apollo Client v3 旧形状 / 测试桩 */
   graphQLErrors?: GraphQLErrorLike[];
+  /** Apollo Client v4 `CombinedGraphQLErrors` 形状 */
+  errors?: GraphQLErrorLike[];
   networkError?: { message?: string } | null;
   cause?: { message?: string } | null;
 }
@@ -58,22 +62,42 @@ const ALREADY_RESOLVED_MESSAGE = 'Review not found or already resolved';
 const NOT_AUTHENTICATED_MESSAGE = 'Not authenticated';
 const VALIDATION_CODE = 'BAD_USER_INPUT';
 
+function pushGraphQLErrors(
+  list: GraphQLErrorLike[] | ReadonlyArray<GraphQLErrorLike> | undefined,
+  messages: string[],
+  codes: string[],
+): void {
+  if (!Array.isArray(list)) return;
+  for (const item of list) {
+    if (typeof item?.message === 'string') messages.push(item.message);
+    const code = item?.extensions?.code;
+    if (typeof code === 'string') codes.push(code);
+  }
+}
+
 function collectMessages(error: unknown): { messages: string[]; codes: string[] } {
   const messages: string[] = [];
   const codes: string[] = [];
   if (!error || typeof error !== 'object') return { messages, codes };
+  // Apollo Client v4：GraphQL 错误是 CombinedGraphQLErrors，仅暴露 `.errors`（无 `.graphQLErrors`）
+  if (CombinedGraphQLErrors.is(error)) {
+    pushGraphQLErrors(error.errors, messages, codes);
+  }
   const candidate = error as ErrorLike;
   if (typeof candidate.message === 'string') messages.push(candidate.message);
-  if (Array.isArray(candidate.graphQLErrors)) {
-    for (const item of candidate.graphQLErrors) {
-      if (typeof item?.message === 'string') messages.push(item.message);
-      const code = item?.extensions?.code;
-      if (typeof code === 'string') codes.push(code);
-    }
-  }
+  pushGraphQLErrors(candidate.graphQLErrors, messages, codes);
+  pushGraphQLErrors(candidate.errors, messages, codes);
   if (typeof candidate.networkError?.message === 'string') messages.push(candidate.networkError.message);
   if (typeof candidate.cause?.message === 'string') messages.push(candidate.cause.message);
   return { messages, codes };
+}
+
+/** 错误码（用于结构化日志，不包含正文）：GraphQL extensions.code 或网络/未知 */
+export function reviewSubmitErrorCode(error: unknown): string {
+  const { codes } = collectMessages(error);
+  if (codes.length > 0) return codes[0];
+  if (error && typeof error === 'object' && (error as ErrorLike).networkError) return 'NETWORK_ERROR';
+  return 'UNKNOWN';
 }
 
 /**

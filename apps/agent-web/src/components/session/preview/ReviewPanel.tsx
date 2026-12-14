@@ -40,8 +40,10 @@ import {
   classifyReviewSubmitError,
   formatReviewDraftAsText,
   hasReviewDraftContent,
+  reviewSubmitErrorCode,
   reviewSubmitErrorMessage,
 } from '../../../lib/review-submission';
+import { logger } from '../../../lib/logger';
 import { flushReviewDraftState } from '../../../stores/review-draft';
 import { sanitizeReviewDraft, subscribeReviewDraftPersistError } from '../../../lib/review-draft';
 import { formatDateTime } from '../../../lib/format';
@@ -61,6 +63,8 @@ export interface ReviewPanelProps {
   sessionId: string;
   /** 单条评审状态回写（§5.6：面板为单条权威源，终态/取消变化即时通知上层标签状态表） */
   onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  /** 评审不存在/不可见时的「返回会话」动作 */
+  onBackToSession?: () => void;
 }
 
 type FileReviews = Record<string, ReviewComment[]>;
@@ -118,7 +122,7 @@ function mergeFileReviews(server: FileReviews, draft: FileReviews): FileReviews 
   return merged;
 }
 
-export function ReviewPanel({ reviewId, sessionId, onStatusChange }: ReviewPanelProps) {
+export function ReviewPanel({ reviewId, sessionId, onStatusChange, onBackToSession }: ReviewPanelProps) {
   const [backgroundOpen, setBackgroundOpen] = useState(true);
   const [fileTreeOpen, setFileTreeOpen] = useState(true);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -292,10 +296,16 @@ export function ReviewPanel({ reviewId, sessionId, onStatusChange }: ReviewPanel
         if (returned) setSubmitted(returned);
         toast.success('评审已提交');
       } catch (error) {
+        const kind = classifyReviewSubmitError(error);
+        // 结构化日志：错误类型/状态/错误码，不含批注正文与总体意见
+        logger.error(
+          { reviewId, reason: kind, status: review.status, code: reviewSubmitErrorCode(error) },
+          '[review-submit-failed]',
+        );
         const message = reviewSubmitErrorMessage(error);
         setSubmitError(message);
         toast.error(message);
-        if (classifyReviewSubmitError(error) === 'already-resolved') {
+        if (kind === 'already-resolved') {
           // 评审可能已被超时/用户取消收敛：以服务端终态为准
           void refetchReview();
         }
@@ -343,7 +353,21 @@ export function ReviewPanel({ reviewId, sessionId, onStatusChange }: ReviewPanel
     return <div className="animate-pulse p-4 text-sm text-muted-foreground" data-testid="review-skeleton">加载中…</div>;
   }
   if (!review) {
-    return <div className="p-4 text-sm text-muted-foreground" data-testid="review-not-found">Review 不存在或已删除</div>;
+    return (
+      <div className="flex flex-col gap-2 p-4 text-sm text-muted-foreground" data-testid="review-not-found">
+        <div>Review 不存在或已删除</div>
+        {onBackToSession && (
+          <button
+            type="button"
+            className="self-start rounded-sm border border-input px-2 py-1 text-xs hover:bg-muted"
+            onClick={onBackToSession}
+            data-testid="review-back-to-session"
+          >
+            返回会话
+          </button>
+        )}
+      </div>
+    );
   }
 
   const background = review.summary?.trim() ? review.summary : null;
@@ -408,6 +432,14 @@ export function ReviewPanel({ reviewId, sessionId, onStatusChange }: ReviewPanel
       {draft.protection && (
         <div className="border-b border-warning/40 bg-warning/10 px-2 py-1.5 text-xs" data-testid="review-protection">
           <div className="text-warning-text">评审已结束，以下批注未提交</div>
+          {draft.summary.trim() !== '' && (
+            <p
+              className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground"
+              data-testid="review-protection-summary"
+            >
+              总体意见：{draft.summary}
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <button
               type="button"

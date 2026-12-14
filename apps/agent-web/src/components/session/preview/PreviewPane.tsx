@@ -27,6 +27,8 @@ export interface PreviewPaneProps {
   reviewStatuses?: Record<string, SessionReviewData['status']>;
   /** 单条评审状态回写（透传到 ReviewPanel，纠正列表窗口外的旧标签状态） */
   onReviewStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  /** 评审不存在/不可见时「返回会话」（收起预览分屏） */
+  onBackToSession?: () => void;
   /** Review 面板（注入以避免环依赖；缺省动态加载） */
   renderReview?: (
     reviewId: string,
@@ -84,6 +86,7 @@ export function PreviewPane({
   onAnnotation,
   reviewStatuses = {},
   onReviewStatusChange,
+  onBackToSession,
   renderReview,
   readOnly,
   gitStatus,
@@ -153,6 +156,7 @@ export function PreviewPane({
                 reviewId={active.reviewId}
                 sessionId={sessionId}
                 onStatusChange={onReviewStatusChange}
+                onBackToSession={onBackToSession}
               />
             )}
           </div>
@@ -281,6 +285,7 @@ type ReviewPanelComponent = React.ComponentType<{
   reviewId: string;
   sessionId: string;
   onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  onBackToSession?: () => void;
 }>;
 
 /** Review 面板动态懒加载（monaco/Mermaid 同型 seam） */
@@ -288,6 +293,7 @@ function ReviewPanelLazy(props: {
   reviewId: string;
   sessionId: string;
   onStatusChange?: (reviewId: string, status: SessionReviewStatus) => void;
+  onBackToSession?: () => void;
 }) {
   const [Component, setComponent] = useState<ReviewPanelComponent | null>(null);
   useEffect(() => {

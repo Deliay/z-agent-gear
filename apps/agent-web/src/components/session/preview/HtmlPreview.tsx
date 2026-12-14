@@ -75,6 +75,13 @@ export function HtmlPreview({
     setSelection([]);
   }, [html]);
 
+  // 只读 / 关闭批注后立即收起弹层，防止终态或预览关闭开关后仍能确认批注
+  useEffect(() => {
+    if (selectEnabled) return;
+    setPopupOpen(false);
+    setSelection([]);
+  }, [selectEnabled]);
+
   // 定位逻辑只在 activeCommentId 变化时读一次批注
   useEffect(() => {
     commentsRef.current = effectiveComments;
@@ -133,7 +140,8 @@ export function HtmlPreview({
   }, [controlled, activeCommentId, token, onLocateResult]);
 
   const addComment = (body: string): void => {
-    if (body === '') return;
+    // 终态（editable=false）/ 预览关闭批注模式的兜底拒绝：即使弹层在状态切换瞬间仍可见也不写草稿
+    if (!selectEnabled || body === '') return;
     const now = new Date().toISOString();
     const created = selection.map((entry, index) => ({
       id: `html-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${index}`,
@@ -174,7 +182,11 @@ export function HtmlPreview({
           <button
             type="button"
             className={`rounded-sm px-2 py-1 text-xs ${annotate ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-            onClick={() => setAnnotate((value) => !value)}
+            onClick={() => {
+              setAnnotate((value) => !value);
+              setPopupOpen(false);
+              setSelection([]);
+            }}
             data-testid="html-annotate-toggle"
           >
             批注模式
@@ -223,7 +235,7 @@ export function HtmlPreview({
         className="min-h-64 w-full flex-1 border-0"
         data-testid="html-preview-frame"
       />
-      {popupOpen && (
+      {selectEnabled && popupOpen && (
         <div className="relative border-t border-border p-2">
           <AnnotationPopup
             anchorLabel={`已选 ${selection.length} 个元素`}

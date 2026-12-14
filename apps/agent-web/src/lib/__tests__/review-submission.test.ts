@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import {
   buildReviewSubmission,
   classifyReviewSubmitError,
   formatReviewDraftAsText,
   hasReviewDraftContent,
+  reviewSubmitErrorCode,
   reviewSubmitErrorMessage,
 } from '../review-submission';
 import type { ReviewComment } from '../preview/types';
@@ -41,6 +43,14 @@ describe('review-submission（T-RVDP19~21）', () => {
 
   it('T-RVDP20 错误分类逐字：already-resolved / validation / auth / retryable', () => {
     expect(classifyReviewSubmitError(new Error('Review not found or already resolved'))).toBe('already-resolved');
+    // Apollo Client v4 真实错误形状：CombinedGraphQLErrors 仅暴露 .errors（无 graphQLErrors）
+    const apolloV4Error = new CombinedGraphQLErrors({
+      errors: [{ message: '批注数量超过上限', extensions: { code: 'BAD_USER_INPUT' } }],
+    } as never);
+    expect((apolloV4Error as unknown as { graphQLErrors?: unknown }).graphQLErrors).toBeUndefined();
+    expect(classifyReviewSubmitError(apolloV4Error)).toBe('validation');
+    expect(reviewSubmitErrorMessage(apolloV4Error)).toContain('批注数量超过上限');
+    // 旧形状兜底
     expect(
       classifyReviewSubmitError(
         Object.assign(new Error('bad'), {
@@ -56,6 +66,15 @@ describe('review-submission（T-RVDP19~21）', () => {
   it('T-RVDP20 错误提示面向用户：保留草稿 / 已结束可复制', () => {
     expect(reviewSubmitErrorMessage(new Error('Review not found or already resolved'))).toContain('已保留');
     expect(reviewSubmitErrorMessage(new Error('Network request failed'))).toContain('可重试');
+  });
+
+  it('reviewSubmitErrorCode：优先 GraphQL extensions.code，网络错误降级 NETWORK_ERROR', () => {
+    const apolloV4Error = new CombinedGraphQLErrors({
+      errors: [{ message: 'bad', extensions: { code: 'BAD_USER_INPUT' } }],
+    } as never);
+    expect(reviewSubmitErrorCode(apolloV4Error)).toBe('BAD_USER_INPUT');
+    expect(reviewSubmitErrorCode({ networkError: { message: 'offline' } })).toBe('NETWORK_ERROR');
+    expect(reviewSubmitErrorCode(new Error('unknown'))).toBe('UNKNOWN');
   });
 
   it('T-RVDP21 复制清单：纯文本含文件、锚点摘要、正文；空草稿返回空串', () => {

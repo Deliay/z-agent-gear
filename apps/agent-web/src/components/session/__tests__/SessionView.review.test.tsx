@@ -305,6 +305,22 @@ describe('SessionView · 评审记录入口与接线（T-RVDP39）', () => {
     await waitFor(() => expect(screen.getByTestId('session-review-records-badge').textContent).toBe('1'));
   });
 
+  it('评审标签已打开但处于 chat 态：从记录弹层打开仍会临时分屏展示评审区域', async () => {
+    setViewport(1280);
+    reviewRows = [{ id: 'rev-hist', sessionId: 'sess-a', files: ['b.ts'], status: 'APPROVED' }];
+    installQueryMock('sess-a');
+    getPreviewStore('sess-a').openReview('rev-hist');
+    render(<SessionView sessionId="sess-a" />);
+    expect(screen.getByTestId('session-preview-column').getAttribute('data-collapsed')).toBe('true');
+
+    fireEvent.click(screen.getByTestId('session-review-records'));
+    await screen.findByTestId('mock-records-dialog');
+    fireEvent.click(screen.getByTestId('mock-records-open'));
+    await waitFor(() =>
+      expect(screen.getByTestId('session-preview-column').getAttribute('data-collapsed')).toBe('false'),
+    );
+  });
+
   it('从记录弹层打开评审：打开评审标签并临时分屏；关闭评审回到原布局', async () => {
     setViewport(1280);
     reviewRows = [{ id: 'rev-h', sessionId: 'sess-a', files: ['b.ts'], status: 'APPROVED' }];

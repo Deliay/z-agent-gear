@@ -13,7 +13,10 @@ vi.mock('../../../../lib/preview/monaco-loader', () => ({
   loadMonaco: vi.fn(async () => ({
     Uri: { parse: (value: string) => { uriParses.push(value); return value; } },
     Range: class {
-      constructor(_a: number, _b: number, _c: number, _d: number) {}
+      args: number[];
+      constructor(a: number, b: number, c: number, d: number) {
+        this.args = [a, b, c, d];
+      }
     },
     editor: {
       getModel: vi.fn(() => null),
@@ -247,6 +250,24 @@ describe('CodePreview · 评审受控模式（T-RVDP23）', () => {
     await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c1', 'located'));
     expect(createdEditors[0].revealLineInCenter).toHaveBeenCalledWith(1);
     expect(createdEditors[0].deltaDecorations).toHaveBeenCalled();
+
+    // 多行范围：高亮 Range(startLine,1,endLine,1)
+    const multiLine = [
+      { id: 'c3', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 1, endLine: 2 }, body: 'z', createdAt: '' },
+    ];
+    rerender(
+      <CodePreview
+        filePath="src/a.ts"
+        content={'line1\nline2\n'}
+        mode="review"
+        comments={multiLine}
+        activeCommentId="c3"
+        onLocateResult={onLocateResult}
+      />,
+    );
+    await waitFor(() => expect(onLocateResult).toHaveBeenCalledWith('c3', 'located'));
+    const decoration = createdEditors[0].deltaDecorations.mock.calls.at(-1)?.[1]?.[0] as { range: { args: number[] } };
+    expect(decoration.range.args).toEqual([1, 1, 2, 1]);
 
     const outOfRange = [
       { id: 'c2', anchor: { kind: 'code' as const, filePath: 'src/a.ts', startLine: 12, endLine: 12 }, body: 'y', createdAt: '' },

@@ -1,4 +1,5 @@
 import type { ReviewComment } from './preview/types';
+import { logger } from './logger';
 
 /**
  * 评审草稿本地持久化适配（#757 提案 §4.2 / 实现计划 FE-01）。
@@ -230,6 +231,8 @@ export function subscribeReviewDraftPersistError(listener: ReviewDraftPersistErr
 function emitPersistError(result: Exclude<ReviewDraftWriteResult, 'ok'>, reviewId: string): void {
   if (notifiedPersistErrors.has(reviewId)) return;
   notifiedPersistErrors.add(reviewId);
+  // 结构化日志：仅标识/原因，禁止批注正文（PRD §4.3）
+  logger.warn({ reviewId, reason: result }, '[review-draft] persist degraded');
   for (const listener of [...persistErrorListeners]) listener(result, reviewId);
 }
 

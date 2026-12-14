@@ -300,10 +300,13 @@ export function CodePreview({
       onLocateResult?.(activeCommentId, 'not-found');
       return;
     }
+    // 按行范围高亮（PRD §3.4.2）；endLine 超出当前文件行数时收敛到最后一行
+    const requestedEnd = Math.max(line, comment.anchor.endLine);
+    const endLine = typeof lineCount === 'number' ? Math.min(requestedEnd, lineCount) : requestedEnd;
     editor.revealLineInCenter?.(line);
     const monaco = monacoRef.current;
     if (editor.deltaDecorations && monaco) {
-      const rangeRef = new monaco.Range(line, 1, line, 1);
+      const rangeRef = new monaco.Range(line, 1, endLine, 1);
       highlightRef.current = editor.deltaDecorations(highlightRef.current, [
         { range: rangeRef, options: { isWholeLine: true, className: 'zag-focus-highlight' } },
       ]);

@@ -734,18 +734,20 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
         return;
       }
       const store = getPreviewStore(id);
-      const alreadyOpen = store
-        .getSnapshot()
-        .tabs.some((tab) => tab.kind === 'review' && tab.reviewId === reviewId);
+      // 幂等打开/激活；即使标签已存在，chat 态也按宽度临时分屏，保证「打开记录即看到评审区域」
       store.openReview(reviewId);
       setDismissedReviewId(reviewId);
-      if (!alreadyOpen && splitMode === 'chat') {
+      if (splitMode === 'chat') {
         setSplitModeState(wideEnoughForHorizontal ? 'horizontal' : 'vertical');
         setTempSplit(true);
       }
     },
     [id, isMobile, splitMode, wideEnoughForHorizontal],
   );
+
+  const handleBackToSessionFromReview = useCallback(() => {
+    handleSplitModeChange('chat');
+  }, [handleSplitModeChange]);
 
   // 偏好 horizontal 但宽度不足：渲染 vertical 且不改写偏好（拉宽后自动恢复）
   const effectiveSplitMode: SplitMode =
@@ -2346,6 +2348,7 @@ export default function SessionView({ sessionId: id, onDeleted, onForked, onHand
             onAnnotation={handleAnnotation}
             reviewStatuses={reviewStatuses}
             onReviewStatusChange={handleReviewStatusChange}
+            onBackToSession={handleBackToSessionFromReview}
             readOnly={isGitWriteDisabled(readOnly, status)}
             gitStatus={gitStatus}
             gitStatusLoading={gitStatusLoading && !gitStatus}
