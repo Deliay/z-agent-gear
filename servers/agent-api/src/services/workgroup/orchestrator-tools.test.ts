@@ -15,24 +15,43 @@ vi.mock('./service.js', async (importOriginal) => {
       destroyMember: vi.fn(async () => ({ ok: true })),
       getGroupControllerId: vi.fn(async () => 'ctrl-1'),
       getGroupSummary: vi.fn(async () => ({ id: 'wg-1', name: 'Alpha', status: 'ACTIVE' })),
-      listMemberRuntime: vi.fn(async () => [
-        {
-          id: 'm-1',
+      listMemberRuntime: vi.fn(async () => []),
+      listMembersForOrchestrator: vi.fn(async () => ({
+        group: { id: 'wg-1', name: 'Alpha', status: 'ACTIVE' },
+        members: [
+          {
+            id: 'm-1',
+            slug: 'dev',
+            kind: 'MEMBER',
+            subject: '开发',
+            state: 'ACTIVE',
+            sessionStatus: 'idling',
+            lastSessionActivityAt: '2026-12-12T08:00:00.000Z',
+            statusSubject: '进行中',
+            statusDescription: '实现 API',
+            statusUpdatedAt: '2026-12-12T07:58:00.000Z',
+            idleActionCount: 1,
+            idleActionAt: '2026-12-12T08:01:20.000Z',
+            idleStalled: false,
+            failReason: null,
+            acpServerType: 'opencode',
+            effectiveModelId: 'mimo',
+            effectiveModeId: 'build',
+            availableModels: [{ id: 'mimo', name: 'MiMo' }, { id: 'gpt', name: 'GPT', provider: 'openai' }],
+          },
+        ],
+      })),
+      switchMemberModel: vi.fn(async () => ({
+        member: {
           slug: 'dev',
-          kind: 'MEMBER',
-          subject: '开发',
           state: 'ACTIVE',
           sessionStatus: 'idling',
-          lastSessionActivityAt: '2026-12-12T08:00:00.000Z',
-          statusSubject: '进行中',
-          statusDescription: '实现 API',
-          statusUpdatedAt: '2026-12-12T07:58:00.000Z',
-          idleActionCount: 1,
-          idleActionAt: '2026-12-12T08:01:20.000Z',
-          idleStalled: false,
-          failReason: null,
+          acpServerType: 'opencode',
         },
-      ]),
+        previousModelId: 'mimo',
+        modelId: 'gpt',
+        modeId: 'plan',
+      })),
     },
   };
 });
@@ -84,7 +103,20 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
       'harness_list',
       'harness_options',
       'members_list',
+      'role_switch_model',
     ]);
+    const switchModel = tools.find((tool) => tool.name === 'role_switch_model')!;
+    const switchSchema = switchModel.inputSchema as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(Object.keys(switchSchema.properties)).toEqual([
+      'member',
+      'model_id',
+      'mode_id',
+      'continue_prompt',
+    ]);
+    expect(switchSchema.required).toEqual(['member', 'model_id']);
     const roleCreate = tools.find((tool) => tool.name === 'role_create')!;
     const schema = roleCreate.inputSchema as {
       properties: Record<string, unknown>;
@@ -104,9 +136,12 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
     expect((harnessOptions.inputSchema as { required: string[] }).required).toEqual(['harness']);
   });
 
-  it('T-WGMCP1~3: members_list 返回 group + 运行态成员（与详情读模型同源、不含消息正文）', async () => {
+  it('T-WGMCP1~3: members_list 单次装配返回 group + 运行态与模型字段（不含消息正文）', async () => {
     const result = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'members_list', {});
-    expect(workgroupService.listMemberRuntime).toHaveBeenCalledWith('wg-1');
+    // 单次装配：组只查 1 次、无逐成员查询（T-WGMCP6）
+    expect(workgroupService.listMembersForOrchestrator).toHaveBeenCalledWith('wg-1');
+    expect(workgroupService.getGroupSummary).not.toHaveBeenCalled();
+    expect(workgroupService.listMemberRuntime).not.toHaveBeenCalled();
     expect(result).toEqual({
       group: { id: 'wg-1', name: 'Alpha', status: 'ACTIVE' },
       members: [
@@ -124,12 +159,69 @@ describe('agent-workgroup-orchestrator-tools 契约（T-WGMCP12~16）', () => {
           idleActionAt: '2026-12-12T08:01:20.000Z',
           idleStalled: false,
           failReason: null,
+          acpServerType: 'opencode',
+          effectiveModelId: 'mimo',
+          effectiveModeId: 'build',
+          availableModels: [
+            { id: 'mimo', name: 'MiMo' },
+            { id: 'gpt', name: 'GPT', provider: 'openai' },
+          ],
         },
       ],
     });
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain('body');
     expect(serialized).not.toContain('messages');
+  });
+
+  it('T-WGMCP4~5: role_switch_model 以 slug 定位、映射 snake_case 并返回 previousModelId', async () => {
+    const result = await callWorkgroupOrchestratorTool(ORCHESTRATOR_CALLER, 'role_switch_model', {
+      member: 'dev',
+      model_id: 'gpt',
+      mode_id: 'plan',
+      continue_prompt: '先补测试',
+    });
+    expect(workgroupService.switchMemberModel).toHaveBeenCalledWith('user-1', {
+      workgroupId: 'wg-1',
+      memberSlug: 'dev',
+      modelId: 'gpt',
+      modeId: 'plan',
+      continuePrompt: '先补测试',
+    });
+    expect(result).toEqual({
+      member: { slug: 'dev', state: 'ACTIVE', sessionStatus: 'idling', acpServerType: 'opencode' },
+      previousModelId: 'mimo',
+      modelId: 'gpt',
+      modeId: 'plan',
+      continued: true,
+    });
+
+    // 缺 member / model_id → INVALID_PARAMS（isError）
+    const outcome = await handleWorkgroupOrchestratorToolsMcpRequest(ORCHESTRATOR_CALLER, {
+      method: 'tools/call',
+      params: { name: 'role_switch_model', arguments: { member: 'dev' } },
+    });
+    expect(parse(outcome.result)).toMatchObject({
+      isError: true,
+      text: { code: 'INVALID_PARAMS' },
+    });
+  });
+
+  it('T-WGMCP6: role_switch_model 权限沿用编排者作用域（SCOPE_REQUIRED / FORBIDDEN）', async () => {
+    await expect(
+      callWorkgroupOrchestratorTool(
+        { ...ORCHESTRATOR_CALLER, workgroup: { workgroupId: 'wg-1', memberSlug: 'dev' } },
+        'role_switch_model',
+        { member: 'dev', model_id: 'gpt' },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      callWorkgroupOrchestratorTool(
+        { userId: 'user-1', sessionId: 'sess-1' },
+        'role_switch_model',
+        { member: 'dev', model_id: 'gpt' },
+      ),
+    ).rejects.toMatchObject({ code: 'SCOPE_REQUIRED' });
   });
 
   it('harness_list 仅作用于本工作组控制器', async () => {

@@ -153,3 +153,82 @@ describe('member runtime 读模型（T-WGMR1~5）', () => {
     aggregate.mockRestore();
   });
 });
+
+describe('member runtime 模型/模式读模型（T-WGMR6~9，#762）', () => {
+  it('T-WGMR6: 扩展字段随同一批 sessions 查询返回，批量查询仍固定 2 次', async () => {
+    const sessionId = new mongoose.Types.ObjectId();
+    await Session.create({
+      _id: sessionId,
+      userId: USER_ID,
+      tenantId: TENANT_ID,
+      controllerId: CONTROLLER_ID,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      status: 'idling',
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+      availableModels: [{ id: 'mimo', name: 'MiMo' }, { id: 'gpt', name: 'GPT', provider: 'openai' }],
+      modes: [{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan', description: '规划' }],
+    });
+
+    const sessionFind = vi.spyOn(Session, 'find');
+    const aggregate = vi.spyOn(AcpMessage, 'aggregate');
+    const runtime = await loadMemberRuntime([String(sessionId)]);
+    expect(sessionFind).toHaveBeenCalledTimes(1);
+    expect(aggregate).toHaveBeenCalledTimes(1);
+
+    expect(runtime.get(String(sessionId))).toMatchObject({
+      sessionStatus: 'idling',
+      hasSession: true,
+      currentModelId: 'mimo',
+      currentModeId: 'build',
+      acpServerType: 'opencode',
+      availableModels: [
+        { id: 'mimo', name: 'MiMo' },
+        { id: 'gpt', name: 'GPT', provider: 'openai' },
+      ],
+      modes: [
+        { id: 'build', name: 'Build' },
+        { id: 'plan', name: 'Plan', description: '规划' },
+      ],
+    });
+    sessionFind.mockRestore();
+    aggregate.mockRestore();
+  });
+
+  it('T-WGMR7: 会话行缺失 → hasSession=false 且模型/模式字段为 null', async () => {
+    const missing = new mongoose.Types.ObjectId().toString();
+    const runtime = await loadMemberRuntime([missing]);
+    const snapshot = runtime.get(missing);
+    expect(snapshot).toMatchObject({
+      sessionStatus: null,
+      hasSession: false,
+      currentModelId: null,
+      currentModeId: null,
+      availableModels: null,
+      modes: null,
+      acpServerType: null,
+    });
+  });
+
+  it('T-WGMR8: 会话存在但协商清单为空 → 空数组（不是 null）', async () => {
+    const sessionId = await seedSession(new mongoose.Types.ObjectId(), 'idling');
+    await Session.updateOne(
+      { _id: sessionId },
+      { $set: { availableModels: [], modes: [], currentModelId: null, currentModeId: null } },
+    );
+    const runtime = await loadMemberRuntime([String(sessionId)]);
+    expect(runtime.get(String(sessionId))).toMatchObject({
+      hasSession: true,
+      availableModels: [],
+      modes: [],
+    });
+  });
+
+  it('T-WGMR9: acpServerType 取会话事实（供服务层回退到成员快照/组默认）', async () => {
+    const sessionId = await seedSession(new mongoose.Types.ObjectId(), 'idling');
+    await Session.updateOne({ _id: sessionId }, { $set: { acpServerType: 'kimi_code' } });
+    const runtime = await loadMemberRuntime([String(sessionId)]);
+    expect(runtime.get(String(sessionId))?.acpServerType).toBe('kimi_code');
+  });
+});

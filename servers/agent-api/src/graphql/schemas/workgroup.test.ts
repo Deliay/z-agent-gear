@@ -25,6 +25,8 @@ const COMPARED_DEFINITIONS = [
   'Workgroup',
   'WorkgroupMember',
   'WorkgroupMemberAgentConfig',
+  'WorkgroupMemberModelOption',
+  'WorkgroupMemberModeOption',
   'WorkgroupWorktreeCleanupState',
   'WorkgroupWorktree',
   'WorkgroupSharedWorktree',
@@ -133,6 +135,35 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
     const mutation = definitionPrint(contract, 'Mutation');
     expect(mutation).toContain('nudgeWorkgroupMember(id: ID!, memberId: ID!, note: String): WorkgroupMessage!');
     expect(definitionPrint(workgroupTypeDefs, 'Mutation')).toBe(mutation);
+  });
+
+  it('T-WGSCHEMA1(#762): 成员模型读模型 4 字段 + 2 类型 + 换模型 mutation 双向同现', () => {
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    for (const source of [contract, workgroupTypeDefs]) {
+      const member = definitionPrint(source, 'WorkgroupMember');
+      expect(member).toContain('effectiveModelId: String');
+      expect(member).toContain('effectiveModeId: String');
+      expect(member).toContain('availableModels: [WorkgroupMemberModelOption!]');
+      expect(member).toContain('availableModes: [WorkgroupMemberModeOption!]');
+      // 契约边界：GraphQL WorkgroupMember 不含 acpServerType
+      expect(member).not.toContain('acpServerType');
+
+      const modelOption = definitionPrint(source, 'WorkgroupMemberModelOption');
+      expect(modelOption).toContain('id: String!');
+      expect(modelOption).toContain('name: String!');
+      expect(modelOption).toContain('provider: String');
+      expect(modelOption).not.toContain('provider: String!');
+
+      const modeOption = definitionPrint(source, 'WorkgroupMemberModeOption');
+      expect(modeOption).toContain('id: String!');
+      expect(modeOption).toContain('name: String!');
+      expect(modeOption).toContain('description: String');
+
+      const mutation = definitionPrint(source, 'Mutation');
+      expect(mutation).toContain(
+        'switchWorkgroupMemberModel(workgroupId: ID!, memberId: ID!, modelId: String!, modeId: String, continuePrompt: String): WorkgroupMember!',
+      );
+    }
   });
 
   it('Session 输出含 workgroupInstanceId / workgroupMemberId 且契约双向同现', () => {
