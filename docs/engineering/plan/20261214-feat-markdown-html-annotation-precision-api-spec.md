@@ -66,9 +66,10 @@ cd tests/api
 API_URL=http://localhost:10001/graphql \
 CONTROLLER_API_URL=http://localhost:35273 \
 INTERNAL_API_TOKEN=<aspire internal-api-token> \
-pnpm test -- markdown-html-annotation-precision
+pnpm test markdown-html-annotation-precision
 ```
 
+- **过滤命令不要带 `--`**：`pnpm test markdown-html-annotation-precision` 直接跟过滤串；写成 `test -- markdown-html-annotation-precision` 时 pnpm 12 会把 `--` 透传给 vitest，导致按全量套件执行（实现期已踩坑并修正）。
 - 与 `tests/api` 既有套件同进程**串行**（`vitest.config.ts` 已 `fileParallelism: false`），不与 `tests/e2e` 并行跑同一套服务。
 - 用例间不共享评审文档：每个用例自建 review 或使用独立文件键，避免顺序耦合。
 
