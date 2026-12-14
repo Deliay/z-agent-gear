@@ -35,6 +35,8 @@ const COMPARED_DEFINITIONS = [
   'WorkgroupWorktreeDestroyResult',
   'WorkgroupMessage',
   'WorkgroupMessageBody',
+  'WorkgroupMessageDelivery',
+  'WorkgroupSummary',
   'CreateWorkgroupInput',
   'WorkgroupMessageInput',
   'Query',
@@ -66,6 +68,28 @@ describe('workgroup schema 契约对齐（T-WGSCHEMA1）', () => {
   it.each(COMPARED_DEFINITIONS)('%s 与契约逐字段一致', (name) => {
     const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
     expect(definitionPrint(workgroupTypeDefs, name)).toBe(definitionPrint(contract, name));
+  });
+
+  it('T-WGSTB22: delivery / WorkgroupSummary / workgroupSummaries / cleanupRetryable 契约↔手写 schema 双向同现', () => {
+    const contract = readFileSync(WORKGROUP_CONTRACT, 'utf-8');
+    for (const source of [contract, workgroupTypeDefs]) {
+      const message = definitionPrint(source, 'WorkgroupMessage');
+      const input = definitionPrint(source, 'WorkgroupMessageInput');
+      const summary = definitionPrint(source, 'WorkgroupSummary');
+      const query = definitionPrint(source, 'Query');
+      const worktree = definitionPrint(source, 'WorkgroupWorktree');
+      const shared = definitionPrint(source, 'WorkgroupSharedWorktree');
+      expect(definitionPrint(source, 'WorkgroupMessageDelivery')).toContain('QUEUE');
+      expect(definitionPrint(source, 'WorkgroupMessageDelivery')).toContain('INTERRUPT');
+      expect(message).toContain('delivery: WorkgroupMessageDelivery!');
+      expect(input).toContain('delivery: WorkgroupMessageDelivery');
+      expect(summary).toContain('id: ID!');
+      expect(summary).toContain('unreadForHuman: Int!');
+      expect(summary).toContain('memberCount: Int!');
+      expect(query).toContain('workgroupSummaries(archived: Boolean): [WorkgroupSummary!]!');
+      expect(worktree).toContain('cleanupRetryable: Boolean!');
+      expect(shared).toContain('cleanupRetryable: Boolean!');
+    }
   });
 
   it('T-WGSCHEMA1: 建组 Worktree 三态契约↔手写 schema 双向同现', () => {

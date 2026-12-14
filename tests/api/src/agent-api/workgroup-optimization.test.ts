@@ -1111,7 +1111,7 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
       expect(message).toContain('@人类');
       fake.events.length = 0;
       const batch = await gql<any>(DESTROY_ALL, { id: wg.id }, user.token);
-      // orchestrator 有 worktree，会被清理；human 永不出现在候选
+      // orchestrator 有独立 worktree，但 ACTIVE 组批量中按编排者保护计 skipped；human 永不出现在候选
       expect(batch.destroyWorkgroupWorktrees.results.every((row: any) => row.memberSlug !== 'human'))
         .toBe(true);
     }, 90_000);
@@ -1139,21 +1139,28 @@ describe.skipIf(!process.env.INTERNAL_API_TOKEN || !MONGODB_URI)(
           { $set: { worktreePath: '/tmp/evil-batch' } },
         );
       const batch = await gql<any>(DESTROY_ALL, { id: wg.id }, user.token);
+      // ACTIVE 组：orchestrator 在 candidates 之后按编排者保护计 skipped；
+      // dev 越界计 rejected（不冒充可重试的 failed）
       expect(batch.destroyWorkgroupWorktrees).toMatchObject({
         destroyed: 0,
         failed: 0,
-        skipped: 0,
-        rejected: 2,
+        skipped: 1,
+        rejected: 1,
       });
-      expect(
-        batch.destroyWorkgroupWorktrees.results.every(
-          (entry: any) =>
-            entry.rejected === true &&
-            entry.success === false &&
-            entry.skipped === false &&
-            entry.error === 'worktree path is not managed by this workspace',
-        ),
-      ).toBe(true);
+      const orchestratorEntry = batch.destroyWorkgroupWorktrees.results.find(
+        (entry: any) => entry.memberSlug === 'orchestrator',
+      );
+      expect(orchestratorEntry).toMatchObject({ skipped: true, rejected: false, success: false });
+      const rejectedEntries = batch.destroyWorkgroupWorktrees.results.filter(
+        (entry: any) => entry.memberSlug !== 'orchestrator',
+      );
+      expect(rejectedEntries).toHaveLength(1);
+      expect(rejectedEntries[0]).toMatchObject({
+        rejected: true,
+        success: false,
+        skipped: false,
+        error: 'worktree path is not managed by this workspace',
+      });
       expect(fake.events).toHaveLength(0);
       const rowsAfter = await memberRows(wg.id);
       expect(
