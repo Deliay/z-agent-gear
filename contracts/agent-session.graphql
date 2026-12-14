@@ -1196,8 +1196,13 @@ type Mutation {
   # 控制器 ptyAvailable=false 抛 `pty is not available`；部署缺 CONTROLLER_API_PUBLIC_WS_ENDPOINT
   # 抛 `pty endpoint is not configured`。cwd 服务端锁定 worktreePath ?? cwd。
   createSessionPtyToken(sessionId: ID!): SessionPtyToken!
-  # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
+  # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）。
+  # 载荷校验失败抛 BAD_USER_INPUT：顶层非 plain object / 未知文件键 / 批注结构 / 数量
+  # （单文件 ≤100、总计 ≤500）/ 正文与总体意见长度（≤10000 字符）/ 总载荷（≤262144 字节）；
+  # 校验失败不改变评审状态。
   submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
+  # 停止生成：先下发 acp:cancel，再 best-effort 收敛该会话进行中的 PENDING Review
+  # （CANCELLED / cancelReason=generation_cancelled）；无可取消评审时无副作用，收敛失败仍返回 true。
   cancelGeneration(sessionId: ID!): Boolean!
   # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
   cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!

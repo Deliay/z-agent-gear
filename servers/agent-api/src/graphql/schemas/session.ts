@@ -259,7 +259,10 @@ export const sessionTypeDefs = `#graphql
     fileReviews: JSON
     # 总体评审意见
     comment: String
-    # 取消原因（status=CANCELLED 时）：timeout | session_closed
+    # 取消原因（status=CANCELLED 时）：timeout | session_closed | generation_cancelled
+    # - timeout：超时（进程定时器或重启后后台兜底扫描收敛）
+    # - session_closed：会话 ended/removed 收敛
+    # - generation_cancelled：用户停止生成 / MCP 请求取消联动收敛
     cancelReason: String
     createdAt: String!
     resolvedAt: String
@@ -967,7 +970,11 @@ export const sessionTypeDefs = `#graphql
     # 抛 pty endpoint is not configured。cwd 服务端锁定 worktreePath ?? cwd。
     createSessionPtyToken(sessionId: ID!): SessionPtyToken!
     # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）
+    # 提交 Review 结论（PENDING→终态 CAS，重复提交抛 Review not found or already resolved）。
+    # 载荷校验失败抛 BAD_USER_INPUT（结构 / 键域 / 数量 / 正文长度 / 总字节），且不改变评审状态。
     submitSessionReview(id: ID!, input: SubmitSessionReviewInput!): SessionReview!
+    # 停止生成：先下发 acp:cancel，再 best-effort 收敛该会话进行中的 PENDING Review
+    # （CANCELLED / cancelReason=generation_cancelled）；无可取消评审时无副作用。
     cancelGeneration(sessionId: ID!): Boolean!
     # 中止指定终端进程（触发 ACP terminal/cancel）；写路径权限校验同 cancelGeneration
     cancelSessionTerminal(sessionId: ID!, terminalId: String!): CancelSessionTerminalPayload!

@@ -22,6 +22,9 @@ vi.mock('./session-review-service.js', () => ({
   sessionReviewService: {
     createForMcp: vi.fn(),
     waitForResolution: vi.fn(),
+    findById: vi.fn(),
+    cancelPendingReview: vi.fn(),
+    settleRegisteredWaiter: vi.fn(),
   },
   getMcpReviewTimeoutMs: vi.fn(() => 1_800_000),
 }));
@@ -38,6 +41,7 @@ import {
   SESSION_PREVIEW_TOOL_DEFINITIONS,
 } from './session-preview-tools.js';
 import { sessionReviewService } from './session-review-service.js';
+import { resetReviewRequestRegistryForTest } from './session-review-request-registry.js';
 import { Session } from '../models/session.js';
 import { McpServer } from '../models/mcp-server.js';
 
@@ -55,6 +59,9 @@ function sessionDoc(root = '/ws/project') {
 describe('session-preview-tools', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetReviewRequestRegistryForTest();
+    vi.mocked(sessionReviewService.findById).mockResolvedValue(null);
+    vi.mocked(sessionReviewService.cancelPendingReview).mockResolvedValue(null);
   });
 
   it('T-SPT1 initialize / tools/list：唯一工具 review，schema 与提案一致', async () => {
@@ -201,6 +208,223 @@ describe('session-preview-tools', () => {
     expect(sessionReviewService.createForMcp).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-1', tenantId: 'team-tenant-1' }),
     );
+  });
+
+  it('T-RLH19 空有效集合拒绝：INVALID_PARAMS + no valid files/skipped，零创建/零等待', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+
+    const outcome = await handleSessionPreviewToolRequest(caller, {
+      id: 70001,
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['../outside.ts', '   '] } },
+    });
+
+    expect(outcome.error?.code).toBe('INVALID_PARAMS');
+    expect(outcome.error?.message).toContain('no valid files');
+    expect(outcome.error?.message).toContain('skipped 2');
+    expect(sessionReviewService.createForMcp).not.toHaveBeenCalled();
+    expect(sessionReviewService.waitForResolution).not.toHaveBeenCalled();
+  });
+
+  it('T-RLH20 部分无效：正常创建并回带 skipped', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'resolved',
+      review: { id: 'rev-1', status: 'APPROVED', fileReviews: {}, comment: null },
+    });
+
+    const outcome = await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts', '../x'] } },
+    });
+
+    const text = (outcome.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(JSON.parse(text).skipped).toEqual(['../x']);
+    expect(sessionReviewService.createForMcp).toHaveBeenCalledWith(
+      expect.objectContaining({ files: [{ path: 'src/a.ts', absPath: '/ws/project/src/a.ts' }] }),
+    );
+  });
+
+  it('T-RLH21 去重 / 上限：重复路径只保留一个；51 个拒绝', async () => {
+    const deduped = resolveReviewFiles('/ws/project', ['src/a.ts', './src/a.ts', 'src/a.ts']);
+    expect(deduped.ok).toBe(true);
+    if (deduped.ok) expect(deduped.value.files.map((file) => file.path)).toEqual(['src/a.ts']);
+
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    const many = Array.from({ length: 51 }, (_, index) => `src/f${index}.ts`);
+    const outcome = await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: many } },
+    });
+    expect(outcome.error?.code).toBe('INVALID_PARAMS');
+    expect(outcome.error?.message).toBe('too many files (max 50)');
+    expect(sessionReviewService.createForMcp).not.toHaveBeenCalled();
+  });
+
+  it('T-RLH22 登记后取消：通知命中 entry 且有 reviewId → CAS generation_cancelled 并唤醒', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    let releaseWait: (value: unknown) => void = () => undefined;
+    vi.mocked(sessionReviewService.waitForResolution).mockReturnValue(
+      new Promise((resolve) => {
+        releaseWait = resolve as (value: unknown) => void;
+      }) as never,
+    );
+    vi.mocked(sessionReviewService.cancelPendingReview).mockResolvedValue({ status: 'CANCELLED' });
+
+    const call = handleSessionPreviewToolRequest(caller, {
+      id: 90001,
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const notification = await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+      params: { requestId: 90001 },
+    });
+    expect(notification.result).toEqual({});
+    expect(sessionReviewService.cancelPendingReview).toHaveBeenCalledWith(
+      'rev-1',
+      'generation_cancelled',
+      { sessionId: 'sess-1' },
+    );
+
+    releaseWait({ kind: 'cancelled', reason: 'generation_cancelled' });
+    const outcome = await call;
+    const text = (outcome.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(JSON.parse(text)).toEqual({ cancelled: true, reason: 'generation_cancelled' });
+  });
+
+  it('T-RLH23 创建前取消（tombstone）：创建完成即收敛，不进入等待', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    let releaseCreate: (value: unknown) => void = () => undefined;
+    vi.mocked(sessionReviewService.createForMcp).mockReturnValue(
+      new Promise((resolve) => {
+        releaseCreate = resolve as (value: unknown) => void;
+      }) as never,
+    );
+    vi.mocked(sessionReviewService.cancelPendingReview).mockResolvedValue({ status: 'CANCELLED' });
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'cancelled',
+      reason: 'generation_cancelled',
+    });
+
+    const call = handleSessionPreviewToolRequest(caller, {
+      id: 80001,
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 创建尚未完成：entry 已存在但无 reviewId，通知只打 tombstone
+    await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+      params: { requestId: 80001 },
+    });
+    expect(sessionReviewService.cancelPendingReview).not.toHaveBeenCalled();
+
+    releaseCreate({ id: 'rev-1', status: 'PENDING' });
+    const outcome = await call;
+
+    expect(sessionReviewService.cancelPendingReview).toHaveBeenCalledWith(
+      'rev-1',
+      'generation_cancelled',
+      { sessionId: 'sess-1' },
+    );
+    const text = (outcome.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(JSON.parse(text)).toEqual({ cancelled: true, reason: 'generation_cancelled' });
+  });
+
+  it('T-RLH24 未命中 / 缺号：未知 requestId、缺 params 均 no-op 不报错', async () => {
+    const unknown = await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+      params: { requestId: 123456 },
+    });
+    expect(unknown.result).toEqual({});
+
+    const missing = await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+    });
+    expect(missing.result).toEqual({});
+    expect(sessionReviewService.cancelPendingReview).not.toHaveBeenCalled();
+  });
+
+  it('T-RLH25 请求号归一：数字 1 与字符串 "1" 命中同一 entry', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    let releaseWait: (value: unknown) => void = () => undefined;
+    vi.mocked(sessionReviewService.waitForResolution).mockReturnValue(
+      new Promise((resolve) => {
+        releaseWait = resolve as (value: unknown) => void;
+      }) as never,
+    );
+    vi.mocked(sessionReviewService.cancelPendingReview).mockResolvedValue({ status: 'CANCELLED' });
+
+    const call = handleSessionPreviewToolRequest(caller, {
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+      params: { requestId: '1' },
+    });
+    expect(sessionReviewService.cancelPendingReview).toHaveBeenCalledTimes(1);
+
+    releaseWait({ kind: 'cancelled', reason: 'generation_cancelled' });
+    await call;
+  });
+
+  it('T-RLH26 finally 注销：请求完成后同号通知不再是命中', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'resolved',
+      review: { id: 'rev-1', status: 'APPROVED', fileReviews: {}, comment: null },
+    });
+
+    await handleSessionPreviewToolRequest(caller, {
+      id: 90005,
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+    await handleSessionPreviewToolRequest(caller, {
+      method: 'notifications/cancelled',
+      params: { requestId: 90005 },
+    });
+    expect(sessionReviewService.cancelPendingReview).not.toHaveBeenCalled();
+  });
+
+  it('T-RLH27 先注册等待器再回读终态：提交早于回读时唤醒，已终态直接回执', async () => {
+    vi.mocked(Session.findOne).mockReturnValue({ lean: vi.fn().mockResolvedValue(sessionDoc()) } as never);
+    vi.mocked(sessionReviewService.createForMcp).mockResolvedValue({ id: 'rev-1', status: 'PENDING' });
+    vi.mocked(sessionReviewService.waitForResolution).mockResolvedValue({
+      kind: 'resolved',
+      review: { id: 'rev-1', status: 'APPROVED', fileReviews: {}, comment: null },
+    });
+    vi.mocked(sessionReviewService.findById).mockResolvedValue({
+      id: 'rev-1',
+      status: 'APPROVED',
+      fileReviews: {},
+      comment: null,
+    });
+
+    await handleSessionPreviewToolRequest(caller, {
+      method: 'tools/call',
+      params: { name: 'review', arguments: { files: ['src/a.ts'] } },
+    });
+
+    const waitOrder = vi.mocked(sessionReviewService.waitForResolution).mock.invocationCallOrder[0];
+    const readOrder = vi.mocked(sessionReviewService.findById).mock.invocationCallOrder[0];
+    expect(waitOrder).toBeLessThan(readOrder);
+    expect(sessionReviewService.settleRegisteredWaiter).toHaveBeenCalledWith('rev-1', {
+      kind: 'resolved',
+      review: expect.objectContaining({ id: 'rev-1', status: 'APPROVED' }),
+    });
   });
 
   it('未知工具 / 未知方法报 METHOD_NOT_FOUND', async () => {
