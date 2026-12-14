@@ -126,6 +126,9 @@ export const resolvers = {
   Workspace: {
     ...workspaceResolvers.Workspace,
   },
+  Workgroup: {
+    ...workgroupResolvers.Workgroup,
+  },
   WorkgroupMember: {
     ...workgroupResolvers.WorkgroupMember,
   },
