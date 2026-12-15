@@ -305,6 +305,9 @@ async function openSse(token: string, sessionId: string) {
     }
     return null;
   };
+  // 服务端先写 SSE 响应头、再异步建立 Redis 订阅并回放 history/status/subagents 快照；
+  // 等初态快照到达后再返回，避免调用方立即触发的事件早于订阅建立而丢失。
+  await readUntil((event) => event.type === 'subagents', 10_000);
   return { controller, readUntil, events, rawLines };
 }
 
