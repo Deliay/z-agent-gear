@@ -86,6 +86,9 @@ import {
 } from './workflow-resource-scope-support.js';
 import { createPat, futureIso, McpTestClient, personalWorkspaceId } from '../support/control-plane.js';
 
+// spec §2.2：API_URL / CONTROLLER_API_URL / INTERNAL_API_TOKEN 缺失整套显式失败
+assertRequiredEnv();
+
 beforeAll(async () => {
   assertRequiredEnv();
   if (HAS_MONGO) await connectMongoIfNeeded();
