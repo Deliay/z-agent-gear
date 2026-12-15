@@ -12,6 +12,7 @@ vi.mock('../session.js', () => ({
     onSessionRemoved: vi.fn(),
     onSessionIdled: vi.fn(),
     onSessionStatus: vi.fn(),
+    isControlledStop: vi.fn().mockReturnValue(false),
   },
 }));
 
@@ -50,6 +51,7 @@ vi.mock('./admin-tools.js', () => ({
 // 中断自动重试核心：orchestrator 只负责识别中断并排期，管线由 interrupt-retry 单测覆盖
 vi.mock('./interrupt-retry.js', () => ({
   scheduleInterruptionRetry: vi.fn().mockResolvedValue('scheduled'),
+  cancelInterruptionRetry: vi.fn().mockResolvedValue(undefined),
 }));
 
 // 压缩管线：编排层只编排顺序与降级，管线内部由 compact.test.ts 覆盖
@@ -78,7 +80,7 @@ import { todoService } from '../todo-service.js';
 import { ConfiguredWorkflow } from '../../models/configured-workflow.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { McpServer } from '../../models/mcp-server.js';
-import { scheduleInterruptionRetry } from './interrupt-retry.js';
+import { scheduleInterruptionRetry, cancelInterruptionRetry } from './interrupt-retry.js';
 import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
 import { RESUME_CONTINUE_PROMPT } from './prompts.js';
 import { workflowStageBranchSuffix } from './worktree-utils.js';
@@ -167,6 +169,9 @@ function lastInputMessage(): string {
 describe('WorkflowOrchestrator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
+    vi.mocked(cancelInterruptionRetry).mockResolvedValue(undefined);
+    workflowEngine.clearHooks();
     vi.mocked(ConfiguredWorkflow.findById).mockReturnValue(leanQuery(makeConfigured()));
     vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
     vi.mocked(McpServer.findOneAndUpdate).mockResolvedValue({ _id: oid('mcp-platform-1') } as never);
@@ -1063,11 +1068,13 @@ describe('assemblePrompt 追加提示词', () => {
 // ---------------------------------------------------------------------------
 
 describe('WorkflowOrchestrator 通用状态通道 ended', () => {
-  type StatusEvent = { sessionId: string; status: string; promptCompleted?: boolean; error?: string };
+  type StatusEvent = { sessionId: string; status: string; promptCompleted?: boolean; error?: string; reason?: string };
   let listeners: Array<(event: StatusEvent) => void | Promise<void>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
+    vi.mocked(cancelInterruptionRetry).mockResolvedValue(undefined);
     listeners = [];
     vi.mocked(sessionService.onSessionStatus).mockImplementation(((cb: (event: StatusEvent) => void | Promise<void>) => {
       listeners.push(cb);
@@ -1130,6 +1137,41 @@ describe('WorkflowOrchestrator 通用状态通道 ended', () => {
 
     // 编排器不做状态记忆，幂等由 interrupt-retry 的 retryCount 快照 + retryPhase CAS 保证（见 T-RETRY4）
     expect(scheduleInterruptionRetry).toHaveBeenCalledTimes(2);
+  });
+
+  it('O15: 受控关闭抑制中连续两次 ended → 不排期且取消已有排期', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+
+    await emit({ sessionId: 'sess-2', status: 'ended' });
+    await emit({ sessionId: 'sess-2', status: 'ended' });
+
+    expect(scheduleInterruptionRetry).not.toHaveBeenCalled();
+    expect(cancelInterruptionRetry).toHaveBeenCalledTimes(2);
+    expect(cancelInterruptionRetry).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      nodeId: 'n2',
+      sessionId: 'sess-2',
+    });
+  });
+
+  it('O16: ended 事件 reason=resource_scope_release → 双保险抑制排期', async () => {
+    const instance = makeInstance([
+      makeNode({ nodeId: 'n2', nodeKey: 'design', type: 'AI', name: '技术方案', stage: 'design', status: 'RUNNING', dependsOn: [], sessionId: 'sess-2' }),
+    ]);
+    vi.mocked(WorkflowInstance.findOne).mockResolvedValue(instance as never);
+
+    await emit({ sessionId: 'sess-2', status: 'ended', reason: 'resource_scope_release' });
+
+    expect(scheduleInterruptionRetry).not.toHaveBeenCalled();
+    expect(cancelInterruptionRetry).toHaveBeenCalledWith({
+      instanceId: 'inst-1',
+      nodeId: 'n2',
+      sessionId: 'sess-2',
+    });
   });
 });
 

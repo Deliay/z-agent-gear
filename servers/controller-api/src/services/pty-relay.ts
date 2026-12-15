@@ -25,6 +25,8 @@ export interface PtyTokenClaims {
   controllerId: string;
   cwd: string;
   ptyId: string;
+  /** 资源进程域 ID（可选；仅 agent-api 双重门控满足时签发，旧令牌缺省） */
+  resourceScopeId?: string;
 }
 
 interface PtyOpenPayload {
@@ -108,6 +110,8 @@ function parseClaims(raw: string): PtyTokenClaims | null {
     ) {
       return null;
     }
+    // 可选 resourceScopeId：旧令牌缺失兼容；存在时必须是字符串（非 string 视为非法 claims）
+    if (parsed.resourceScopeId !== undefined && typeof parsed.resourceScopeId !== 'string') return null;
     // claims 自洽校验：ptyId 必须由 sessionId 预分配（防篡改 sessionId 后仍复用合法 ptyId）
     if (!parsed.ptyId.startsWith(`${parsed.sessionId}:`)) return null;
     return parsed as PtyTokenClaims;
@@ -274,13 +278,18 @@ export class PtyRelay {
       return;
     }
     const { cols, rows } = clampResize(payload?.cols, payload?.rows);
-    controller.emit('pty:open', {
+    const openPayload: Record<string, unknown> = {
       ptyId,
       sessionId: binding.claims.sessionId,
       cwd: binding.claims.cwd,
       cols,
       rows,
-    });
+    };
+    const resourceScopeId = asNonEmptyString(binding.claims.resourceScopeId);
+    if (resourceScopeId) {
+      openPayload.resourceScopeId = resourceScopeId;
+    }
+    controller.emit('pty:open', openPayload);
   }
 
   private handleData(binding: PtyBinding, payload: PtyEventPayload): void {

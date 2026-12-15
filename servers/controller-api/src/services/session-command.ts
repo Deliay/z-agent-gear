@@ -7,6 +7,7 @@ import { logger as rootLogger, type ObservationLogger } from '../observability/l
 import { runWithLogContext } from '../observability/log-context.js';
 import { extractTraceparent, withSpan } from '../observability/trace.js';
 import { acpSessionManager } from './acp-session-manager.js';
+import { resourceScopeRelayService } from './resource-scope-relay.js';
 import { nextStatusSeq } from './session-status-seq.js';
 import { acpCapabilityDetector } from './acp-capability-detector.js';
 import { acpOptionsProber } from './acp-options-prober.js';
@@ -24,6 +25,10 @@ import { isValidTerminalCancelCommand } from './terminal-payload.js';
 const SESSION_COMMAND_CHANNEL = 'session:command';
 const SESSION_MESSAGE_CHANNEL = 'session:message';
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 interface SessionCommandPayload {
   type: string;
   requestId?: string;
@@ -38,6 +43,14 @@ interface SessionCommandPayload {
   input?: Record<string, unknown>;
   externalSessionId?: string;
   acpSessionId?: string;
+  /** 资源进程域：acp:start/resume/fork/rebuild 可选透传（仅非空字符串） */
+  resourceScopeId?: string;
+  /** scope:init / scope:release 命令字段（白名单，由 relay 校验 scopeId ObjectId hex） */
+  scopeId?: string;
+  /** scope:init / scope:release 命令字段（代） */
+  generation?: number;
+  /** scope:reconcile 命令期望清单（由 relay 校验白名单） */
+  desired?: unknown;
   /** 终端取消：会话内终端 ID（acp:terminal:cancel 白名单字段） */
   terminalId?: string;
   /** 历史导入：agent-api 预生成的平台会话 ID（acp:load-session 终端回放落库用） */
@@ -204,16 +217,21 @@ export class SessionCommandService {
   }
 
   private async dispatchCommand(command: SessionCommandPayload): Promise<void> {
+    if (command.type === 'scope:init' || command.type === 'scope:release' || command.type === 'scope:reconcile') {
+      await resourceScopeRelayService.handleCommand(command as unknown as Record<string, unknown>);
+      return;
+    }
     if (command.type === 'acp:start' && command.sessionId && command.controllerId && command.serverType) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }; requestId?: string; context?: { handoffPack?: string } }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpStart(command as { sessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> }; requestId?: string; context?: { handoffPack?: string }; resourceScopeId?: string }));
     } else if (command.type === 'acp:fork' && command.sessionId && command.controllerId && command.serverType && command.sourceSessionId) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpFork(command as { sessionId: string; sourceSessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpFork(command as { sessionId: string; sourceSessionId: string; controllerId: string; serverType: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; resourceScopeId?: string }));
     } else if (command.type === 'acp:set-title' && command.sessionId && command.title) {
       await this.handleAcpSetTitle(command.sessionId as string, command.title as string);
     } else if (command.type === 'acp:resume' && command.sessionId && command.controllerId && command.externalSessionId) {
-      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> } }));
+      await this.enqueueSessionLifecycle(command.sessionId, () => this.handleAcpResume(command as { sessionId: string; controllerId: string; externalSessionId: string; cwd?: string; mcpEndpoint?: { token: string; serverNames: string[] }; modeId?: string; modelId?: string; additionalDirectories?: string[]; providersSync?: { enabled: boolean; spec?: Record<string, unknown> }; resourceScopeId?: string }));
     } else if (command.type === 'acp:rebuild' && command.sessionId && command.controllerId) {
       await this.enqueueSessionLifecycle(command.sessionId, async () => {
+        const resourceScopeId = nonEmptyString(command.resourceScopeId);
         await acpSessionManager.rebuildSession(command.sessionId as string, {
           serverType: command.serverType,
           cwd: command.cwd,
@@ -225,6 +243,7 @@ export class SessionCommandService {
           providersSync: command.providersSync as never,
           systemPrompt: command.systemPrompt,
           context: command.context,
+          ...(resourceScopeId ? { resourceScopeId } : {}),
         }, command.requestId);
       });
     } else if (command.type === 'acp:providers:sync' && command.requestId && command.sessionId && command.controllerId) {
@@ -400,6 +419,7 @@ export class SessionCommandService {
     systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
     requestId?: string;
     context?: { handoffPack?: string };
+    resourceScopeId?: string;
   }): Promise<void> {
     if (!this.io) return;
 
@@ -427,16 +447,15 @@ export class SessionCommandService {
     // Get user ID from controller
     const userId = controller.userId.toString();
 
-    // 仅交接链路携带第 11 参（requestId/context）；create 链路调用形态零变化（既有测试基线）
-    const handoffOpts =
-      command.requestId || command.context
-        ? [
-            {
-              ...(command.requestId ? { requestId: command.requestId } : {}),
-              ...(command.context ? { context: command.context } : {}),
-            },
-          ]
-        : [];
+    // 仅交接链路携带第 11 参（requestId/context）或作用域链路携带 resourceScopeId；
+    // 普通 create 链路调用形态零变化（既有测试基线）
+    const resourceScopeId = nonEmptyString(command.resourceScopeId);
+    const startOpts = {
+      ...(command.requestId ? { requestId: command.requestId } : {}),
+      ...(command.context ? { context: command.context } : {}),
+      ...(resourceScopeId ? { resourceScopeId } : {}),
+    };
+    const handoffOpts = Object.keys(startOpts).length > 0 ? [startOpts] : [];
 
     // Start ACP session
     const result = await acpSessionManager.startSession(
@@ -470,6 +489,7 @@ export class SessionCommandService {
     modelId?: string;
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+    resourceScopeId?: string;
   }): Promise<void> {
     if (!this.io) return;
 
@@ -489,6 +509,7 @@ export class SessionCommandService {
       return;
     }
 
+    const resourceScopeId = nonEmptyString(command.resourceScopeId);
     const result = await acpSessionManager.forkSession(
       socket,
       command.sessionId,
@@ -501,6 +522,7 @@ export class SessionCommandService {
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
       command.providersSync,
+      ...(resourceScopeId ? [resourceScopeId] : []),
     );
     if (!result.success) {
       this.logger.error(
@@ -593,6 +615,7 @@ export class SessionCommandService {
     modelId?: string;
     additionalDirectories?: string[];
     providersSync?: { enabled: boolean; spec?: Record<string, unknown> };
+    resourceScopeId?: string;
   }): Promise<void> {
     if (!this.io) return;
 
@@ -619,6 +642,7 @@ export class SessionCommandService {
     }
 
     const userId = controller.userId.toString();
+    const resourceScopeId = nonEmptyString(command.resourceScopeId);
     const result = await acpSessionManager.resumeSession(
       socket,
       command.sessionId,
@@ -630,6 +654,7 @@ export class SessionCommandService {
       command.modeId || command.modelId ? { modeId: command.modeId, modelId: command.modelId } : undefined,
       command.additionalDirectories,
       command.providersSync,
+      ...(resourceScopeId ? [resourceScopeId] : []),
     );
 
     if (!result.success) {

@@ -23,6 +23,7 @@ import {
   resolveShutdownExitCode,
 } from '../exit-codes.js';
 import { logger as rootLogger } from '../observability/logger.js';
+import { ScopeManager } from '../scope/scope-manager.js';
 
 // 既有导入路径（`cloud-host/supervisor.js`）继续可用；实现统一在 `exit-codes.ts`。
 export {
@@ -149,6 +150,8 @@ export interface CloudHostSupervisorDeps {
   credentialManager?: CredentialManagerLike;
   /** 注入提交身份管理器（测试用）；缺省按容器 env 创建，与凭据管理器完全独立。 */
   commitIdentityManager?: CommitIdentityManagerLike;
+  /** 注入资源进程域管理器（测试用）；仅注入 controller-api 标准连接，/worker 永不启用。 */
+  scopeManager?: ScopeManager;
 }
 
 export interface CloudHostSupervisorHandle {
@@ -194,6 +197,9 @@ export async function startCloudHostSupervisor(
   // 管理器等子组件从 base 派生自己的 component child（避免同键嵌套绑定产生重复键）
   const baseLog = deps.log ?? rootLogger;
   const log = baseLog.child({ component: 'cloud-host-supervisor' });
+  // 云电脑双连接：仅标准 controller-api 连接注入 ScopeManager，/worker 连接不处理 scope。
+  const scopeManager =
+    deps.scopeManager ?? new ScopeManager({ logger: baseLog.child({ component: 'scope-manager' }) });
 
   // 初始化脚本/工作负载需要在工作区落地前执行，先幂等创建工作区。
   await makeDir(env.workspace);
@@ -245,6 +251,15 @@ export async function startCloudHostSupervisor(
     log.info({ event: 'shutdown', reason, exitCode }, 'cloud host shutting down');
     credentialManager.stop();
     commitIdentityManager.stop();
+    // 仅停止本地代理监听，不调用 scope:release（进程退出不杀域）。
+    void Promise.resolve()
+      .then(() => scopeManager.shutdown())
+      .catch((error: unknown) => {
+        log.warn(
+          { event: 'scope_shutdown_failed', err: error instanceof Error ? error : new Error(String(error)) },
+          'failed to stop scope listeners during cloud host shutdown',
+        );
+      });
     try {
       workerSocket.disconnect();
     } catch {
@@ -274,6 +289,7 @@ export async function startCloudHostSupervisor(
       handleWorkload: false,
       skipLocalMcpStart: false,
       persistConfig: false,
+      scopeManager,
       onShutdown: (payload) => shutdown(`controller-api shutdown: ${payload.reason}`),
     });
   };

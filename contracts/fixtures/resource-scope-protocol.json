@@ -1,0 +1,285 @@
+{
+  "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+  "otherScopeId": "64f1a2b3c4d5e6f7a8b9c0d4",
+  "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+  "otherControllerId": "64f1a2b3c4d5e6f7a8b9c0d3",
+  "requestIds": {
+    "init": "req_scope_init_1",
+    "release": "req_scope_release_1",
+    "reconcile": "req_scope_reconcile_1",
+    "invalid": "req_scope_invalid_1",
+    "offline": "req_scope_offline_1"
+  },
+  "register": {
+    "capabilities": {
+      "supported": true,
+      "cgroupV2": true,
+      "dockerProxy": true,
+      "platform": "linux"
+    },
+    "capabilitiesSupportedNoDocker": {
+      "supported": true,
+      "cgroupV2": true,
+      "dockerProxy": false,
+      "platform": "linux"
+    },
+    "capabilitiesUnsupported": {
+      "supported": false,
+      "cgroupV2": false,
+      "dockerProxy": false,
+      "platform": "darwin"
+    }
+  },
+  "commands": {
+    "scopeInit": {
+      "type": "scope:init",
+      "requestId": "req_scope_init_1",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "generation": 1
+    },
+    "scopeRelease": {
+      "type": "scope:release",
+      "requestId": "req_scope_release_1",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "generation": 1
+    },
+    "scopeReleaseWithoutGeneration": {
+      "type": "scope:release",
+      "requestId": "req_scope_release_1",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    },
+    "scopeReconcile": {
+      "type": "scope:reconcile",
+      "requestId": "req_scope_reconcile_1",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "desired": [
+        {
+          "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+          "generation": 1,
+          "action": "KEEP"
+        },
+        {
+          "scopeId": "64f1a2b3c4d5e6f7a8b9c0d4",
+          "generation": 2,
+          "action": "RELEASE"
+        }
+      ]
+    }
+  },
+  "events": {
+    "scopeAdopted": {
+      "scopes": [
+        {
+          "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+          "generation": 1,
+          "active": true,
+          "dockerProxyEnabled": true
+        }
+      ]
+    },
+    "scopeAdoptedEmpty": {
+      "scopes": []
+    },
+    "scopeInitResult": {
+      "requestId": "req_scope_init_1",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "success": true,
+      "runtime": {
+        "cgroupV2": true,
+        "dockerProxy": true,
+        "tmpPath": "/home/worker/.zag/workflow-scopes/64f1a2b3c4d5e6f7a8b9c0d1/tmp",
+        "proxySocket": "/home/worker/.zag/workflow-scopes/64f1a2b3c4d5e6f7a8b9c0d1/docker.sock"
+      }
+    },
+    "scopeInitResultFailure": {
+      "requestId": "req_scope_init_1",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "success": false,
+      "error": "CGROUP_UNAVAILABLE"
+    },
+    "scopeReleaseResult": {
+      "requestId": "req_scope_release_1",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "success": true,
+      "details": {
+        "cgroupKilled": true,
+        "containersRemoved": 0,
+        "networksRemoved": 0,
+        "volumesRemoved": 0,
+        "proxyStopped": true,
+        "tmpRemoved": true
+      }
+    },
+    "scopeReleaseResultNotFound": {
+      "requestId": "req_scope_release_1",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "success": false,
+      "error": "SCOPE_NOT_FOUND"
+    },
+    "scopeReleaseResultPartialFailure": {
+      "requestId": "req_scope_release_1",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "success": false,
+      "error": "SCOPE_RELEASE_FAILED",
+      "details": {
+        "cgroupKilled": true,
+        "containersRemoved": 1,
+        "networksRemoved": 0,
+        "volumesRemoved": 0,
+        "proxyStopped": false,
+        "tmpRemoved": false
+      }
+    },
+    "scopeReconcileResult": {
+      "requestId": "req_scope_reconcile_1",
+      "scopes": [
+        {
+          "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+          "generation": 1,
+          "active": true,
+          "released": false
+        },
+        {
+          "scopeId": "64f1a2b3c4d5e6f7a8b9c0d4",
+          "generation": 2,
+          "active": false,
+          "released": true
+        }
+      ]
+    }
+  },
+  "result": {
+    "keyPrefix": "scope:result:",
+    "ttlSeconds": 60,
+    "initSuccess": {
+      "requestId": "req_scope_init_1",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "success": true,
+      "runtime": {
+        "cgroupV2": true,
+        "dockerProxy": true,
+        "tmpPath": "/home/worker/.zag/workflow-scopes/64f1a2b3c4d5e6f7a8b9c0d1/tmp",
+        "proxySocket": "/home/worker/.zag/workflow-scopes/64f1a2b3c4d5e6f7a8b9c0d1/docker.sock"
+      }
+    }
+  },
+  "status": {
+    "channel": "scope:status",
+    "initSuccessEnvelope": {
+      "event": "scope:init:result",
+      "type": "scope:init:result",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "requestId": "req_scope_init_1",
+      "success": true,
+      "runtime": {
+        "cgroupV2": true,
+        "dockerProxy": true,
+        "tmpPath": "/home/worker/.zag/workflow-scopes/64f1a2b3c4d5e6f7a8b9c0d1/tmp",
+        "proxySocket": "/home/worker/.zag/workflow-scopes/64f1a2b3c4d5e6f7a8b9c0d1/docker.sock"
+      }
+    },
+    "releaseSuccessEnvelope": {
+      "event": "scope:release:result",
+      "type": "scope:release:result",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+      "requestId": "req_scope_release_1",
+      "success": true,
+      "details": {
+        "cgroupKilled": true,
+        "containersRemoved": 0,
+        "networksRemoved": 0,
+        "volumesRemoved": 0,
+        "proxyStopped": true,
+        "tmpRemoved": true
+      }
+    },
+    "adoptedEnvelope": {
+      "event": "scope:adopted",
+      "type": "scope:adopted",
+      "controllerId": "64f1a2b3c4d5e6f7a8b9c0d2",
+      "success": true,
+      "scopes": [
+        {
+          "scopeId": "64f1a2b3c4d5e6f7a8b9c0d1",
+          "generation": 1,
+          "active": true,
+          "dockerProxyEnabled": true
+        }
+      ]
+    }
+  },
+  "acp": {
+    "start": {
+      "requestId": "req_acp_start_1",
+      "sessionId": "64f1a2b3c4d5e6f7a8b9c0e1",
+      "serverType": "opencode",
+      "cwd": "/home/worker/project",
+      "resourceScopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    },
+    "resume": {
+      "requestId": "req_acp_resume_1",
+      "sessionId": "64f1a2b3c4d5e6f7a8b9c0e1",
+      "externalSessionId": "ext_acp_resume_1",
+      "serverType": "opencode",
+      "cwd": "/home/worker/project",
+      "resourceScopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    },
+    "fork": {
+      "requestId": "req_acp_fork_1",
+      "sessionId": "64f1a2b3c4d5e6f7a8b9c0e2",
+      "sourceSessionId": "64f1a2b3c4d5e6f7a8b9c0e1",
+      "forkFromExternalSessionId": "ext_acp_fork_source_1",
+      "serverType": "opencode",
+      "cwd": "/home/worker/project",
+      "resourceScopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    },
+    "rebuild": {
+      "requestId": "req_acp_rebuild_1",
+      "sessionId": "64f1a2b3c4d5e6f7a8b9c0e1",
+      "serverType": "opencode",
+      "cwd": "/home/worker/project",
+      "resourceScopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    }
+  },
+  "pty": {
+    "tokenClaimsLegacy": {
+      "userId": "user-1",
+      "tenantId": "tenant-1",
+      "workspaceId": "workspace-1",
+      "sessionId": "session-1",
+      "controllerId": "controller-1",
+      "cwd": "/home/worker/project",
+      "ptyId": "session-1:pty-1"
+    },
+    "tokenClaimsWithScope": {
+      "userId": "user-1",
+      "tenantId": "tenant-1",
+      "workspaceId": "workspace-1",
+      "sessionId": "session-1",
+      "controllerId": "controller-1",
+      "cwd": "/home/worker/project",
+      "ptyId": "session-1:pty-1",
+      "resourceScopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    },
+    "openLegacy": {
+      "ptyId": "session-1:pty-1",
+      "sessionId": "session-1",
+      "cwd": "/home/worker/project",
+      "cols": 120,
+      "rows": 40
+    },
+    "openWithScope": {
+      "ptyId": "session-1:pty-1",
+      "sessionId": "session-1",
+      "cwd": "/home/worker/project",
+      "cols": 120,
+      "rows": 40,
+      "resourceScopeId": "64f1a2b3c4d5e6f7a8b9c0d1"
+    }
+  }
+}

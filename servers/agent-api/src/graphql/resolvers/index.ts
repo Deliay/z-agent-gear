@@ -23,6 +23,7 @@ import { knowledgeBaseResolvers } from './knowledge-base.js';
 import { workgroupResolvers } from './workgroup.js';
 import { notificationResolvers } from './notification.js';
 import { patResolvers } from './pat.js';
+import { resourceScopeResolvers } from './resource-scope.js';
 
 export const resolvers = {
   JSON: GraphQLJSON,
@@ -75,6 +76,7 @@ export const resolvers = {
     ...workgroupResolvers.Mutation,
     ...notificationResolvers.Mutation,
     ...patResolvers.Mutation,
+    ...resourceScopeResolvers.Mutation,
   },
   User: {
     ...authResolvers.User,
@@ -131,6 +133,9 @@ export const resolvers = {
   },
   WorkgroupMember: {
     ...workgroupResolvers.WorkgroupMember,
+  },
+  WorkgroupSummary: {
+    ...workgroupResolvers.WorkgroupSummary,
   },
   WorkspaceMember: {
     ...workspaceResolvers.WorkspaceMember,

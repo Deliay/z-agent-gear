@@ -34,6 +34,15 @@
 | Server → Controller | `shutdown` | 服务器强制断开连接 |
 | Server → Controller | `acp:reconcile` | 重连后下发权威存活 sessionId 列表 |
 | 双向 | `pty:*` | 交互式 PTY 定向中继（`pty:open` / `pty:data` / `pty:resize` / `pty:close` / `pty:started` / `pty:exit` / `pty:error`；详见 `contracts/pty-websocket.md` §3） |
+| Server → Controller | `scope:init` | 初始化资源进程域（`session:command` 中继，payload `{ type, requestId, controllerId, scopeId, generation }`） |
+| Server → Controller | `scope:release` | 释放资源进程域（payload `{ type, requestId, controllerId, scopeId, generation? }`，幂等） |
+| Server → Controller | `scope:reconcile` | 对账存量域（payload `{ type, requestId, controllerId, desired: [{ scopeId, generation, action: 'KEEP' \| 'RELEASE' }] }`） |
+| Controller → Server | `scope:adopted` | 启动/重连上报本地已接管域：`{ scopes: [{ scopeId, generation, active, dockerProxyEnabled }] }`（无存活域也必须发送 `{ scopes: [] }`） |
+| Controller → Server | `scope:init:result` | 初始化回执：`{ requestId, scopeId, success, error?, runtime?: { cgroupV2, dockerProxy, tmpPath, proxySocket } }` |
+| Controller → Server | `scope:release:result` | 释放回执：`{ requestId, scopeId, success, error?, details?: { cgroupKilled, containersRemoved, networksRemoved, volumesRemoved, proxyStopped, tmpRemoved } }` |
+| Controller → Server | `scope:reconcile:result` | 对账回执：`{ requestId, scopes: [{ scopeId, generation, active, released }] }` |
+
+**scope 协议语义**：`scopeId` 仅接受 MongoDB ObjectId hex（`^[a-f0-9]{24}$`），非法直接拒绝并写错误结果；controller-api 收到 `scope:*:result` 后写入 Redis 结果键 `scope:result:{requestId}`（JSON，`EX 60`）并向 `scope:status` 发布事件信封（`controllerId/scopeId/requestId/success/error/runtime/details` 及 `_meta.traceparent`）；`scope:release` 宿主找不到域（`SCOPE_NOT_FOUND`）视为幂等成功；同一 scopeId 的 init/release 串行执行，释放后拒绝迟到 init（`SCOPE_RELEASING`）。
 
 ### 2.2 `register`（Controller → Server）
 
@@ -49,6 +58,7 @@
 | `homeDir` | `string` | 否 | 控制器本机 `os.homedir()`（用于 `~` 展开与路径归属校验；旧版本控制器可不上报） |
 | `platform` | `string` | 否 | 控制器本机 `os.platform()`（`linux`/`darwin`/`win32`，用于路径归一化比较；旧版本控制器可不上报） |
 | `ptyAvailable` | `boolean` | 否 | 交互式 PTY 终端能力（agent-gear 动态 import `node-pty` 探测结果；严格布尔归一化写入 `controllers.ptyAvailable`，未上报/旧版本缺省 false） |
+| `resourceScopeCapabilities` | `object` | 否 | 资源进程域能力上报：`{ supported: boolean, cgroupV2: boolean, dockerProxy: boolean, platform?: 'linux' \| 'darwin' \| 'win32' }`；controller-api 白名单归一化（布尔严格 `=== true`、platform 仅枚举三值，非法/缺省/旧版归一 `null`）写入 `controllers.resourceScopeCapabilities`，不破坏既有握手 |
 
 > 注：`homeDir`/`platform` 为可选字段，旧版本控制器不上报时服务端按字段缺失处理，不破坏既有握手。GraphQL 契约（`CreateSessionInput.existingWorktreePath`、错误码 `BAD_USER_INPUT`）不变。
 >
@@ -101,7 +111,7 @@ controller-api 复用本默认命名空间向 agent-gear 定向下发交互式 P
 
 | 方向 | 事件名 | 载荷 |
 |------|--------|------|
-| Server → Controller | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows }`（cwd 为令牌锁定值） |
+| Server → Controller | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows, resourceScopeId? }`（cwd 为令牌锁定值；`resourceScopeId` 仅 ACTIVE && controller 匹配时携带） |
 | Server → Controller | `pty:data` / `pty:resize` / `pty:close` | 同浏览器侧（`pty:data` 为 base64 字节块） |
 | Controller → Server | `pty:started` / `pty:data` / `pty:exit` / `pty:error` | 同浏览器侧（`ptyId` 关联） |
 

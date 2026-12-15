@@ -19,7 +19,7 @@ import {
 import { resolveInstanceUnavailableReason, loadControllerStatus } from './unavailable.js';
 import { prHandlerRegistry } from './pr-handler-registry.js';
 import { GITHUB_PR_PROMPT, GITHUB_PR_PROMPT_KEY, SYSTEM_PROMPT_KEYS } from './pr-prompts.js';
-import { actorFilter } from '../workspace-context.js';
+import { actorFilter, assertWorkspaceWritable, getWorkspaceContext as getWorkspaceContextForWrite } from '../workspace-context.js';
 import { resolveWorkspaceDefaultBranch } from '../workspace-default-branch.js';
 import { getWorkspaceContext } from '../workspace-context.js';
 import {
@@ -126,6 +126,12 @@ export interface InstantiateWorkflowInput {
    * 显式 `null` = 不下发（沿用容器级 bot，Issue 触发人无法识别时使用）。
    */
   worktreeCommitter?: ResolvedWorktreeCommitter | null;
+  /** 创建来源（内部参数，不暴露 GraphQL 入参）：仅 USER 可建根进程域；默认 AUTOMATION 安全缺省 */
+  creationOrigin?: 'USER' | 'SESSION' | 'AUTOMATION';
+  /** SESSION 派生调用会话 id（用于继承所属进程域） */
+  callerSessionId?: string | null;
+  /** 执行模式（仅 USER 生效；缺省由服务端按控制器环境解析） */
+  isolationMode?: 'SUB_WORKER' | 'SHARED' | null;
 }
 
 /** 工作流实例服务：统一实例化入口 + 实例节点编辑 + 人类节点操作。 */
@@ -195,6 +201,8 @@ class WorkflowInstanceService {
    * 校验：controller/workspace 归属、完整图校验 + agentConfig 校验、requiresWorktree git 校验。
    */
   async instantiate(userId: string, input: InstantiateWorkflowInput) {
+    // 只读工作区（全局 workspace developer）写操作一律拒绝且零副作用（先于任何 Worktree/DB 写入）
+    assertWorkspaceWritable(getWorkspaceContextForWrite());
     // 1. 三来源必填校验
     if (input.source === 'CONFIGURED' && !input.configuredWorkflowId) {
       throw new Error('来源为已配置工作流时必须提供 configuredWorkflowId');
@@ -295,6 +303,7 @@ class WorkflowInstanceService {
       first.status = 'READY';
     }
 
+    let createdScopeIdToRollback: string | null = null;
     try {
       const anyLink = nodes.some((n) => n.type === 'HUMAN' && n.linkUpstreamPullRequest);
       // CONFIGURED 来源：校验已配置工作流存在且归属当前 actor（工作区上下文内由 scope 插件隔离）
@@ -311,12 +320,38 @@ class WorkflowInstanceService {
           ? String(configured.resourceWorkspaceId)
           : undefined;
       }
-      return await WorkflowInstance.create({
+      const resourceWorkspaceId = inheritedWorkspaceId ?? getWorkspaceContext()?.id ?? null;
+      const creationOrigin = input.creationOrigin ?? 'AUTOMATION';
+      const rootId = new mongoose.Types.ObjectId();
+      let scopeResolution: {
+        resourceScopeId: string | null;
+        resourceScopeRelation: 'OWNED' | 'INHERITED' | null;
+        isolationMode: 'SUB_WORKER' | 'SHARED';
+      } = { resourceScopeId: null, resourceScopeRelation: null, isolationMode: 'SHARED' };
+      if (creationOrigin !== 'AUTOMATION') {
+        const { resourceScopeService } = await import('../resource-scope/service.js');
+        scopeResolution = await resourceScopeService.resolveRootForCreation({
+          origin: creationOrigin,
+          userId,
+          tenantId: getWorkspaceContext()?.tenantId ?? null,
+          resourceWorkspaceId,
+          rootKind: 'WORKFLOW',
+          rootId: rootId.toString(),
+          rootName: input.name,
+          controllerId: input.controllerId,
+          isolationMode: input.isolationMode ?? null,
+          callerSessionId: input.callerSessionId ?? null,
+        });
+        if (scopeResolution.resourceScopeRelation === 'OWNED' && scopeResolution.resourceScopeId) {
+          createdScopeIdToRollback = scopeResolution.resourceScopeId;
+        }
+      }
+      const created = await WorkflowInstance.create({
+        ...(creationOrigin !== 'AUTOMATION' ? { _id: rootId } : {}),
         userId,
         controllerId: input.controllerId,
         workspaceId: input.workspaceId,
-        resourceWorkspaceId:
-          inheritedWorkspaceId ?? getWorkspaceContext()?.id ?? undefined,
+        resourceWorkspaceId: resourceWorkspaceId ?? undefined,
         configuredWorkflowId: input.source === 'CONFIGURED' ? input.configuredWorkflowId : null,
         name: input.name,
         nodes,
@@ -330,8 +365,21 @@ class WorkflowInstanceService {
         worktreeCommitterEmail: worktreeCommitter?.email ?? null,
         worktreeCoAuthorName: worktreeCommitter?.coAuthorName ?? null,
         worktreeCoAuthorEmail: worktreeCommitter?.coAuthorEmail ?? null,
+        resourceScopeId: scopeResolution.resourceScopeId,
+        resourceScopeRelation: scopeResolution.resourceScopeRelation,
+        isolationMode: scopeResolution.isolationMode,
       });
+      createdScopeIdToRollback = null;
+      return created;
     } catch (err) {
+      if (createdScopeIdToRollback) {
+        try {
+          const { resourceScopeService } = await import('../resource-scope/service.js');
+          await resourceScopeService.deleteScope(createdScopeIdToRollback);
+        } catch (scopeErr) {
+          logger.warn({ event: 'rollback-resource-scope-failed', err: scopeErr }, 'rollback resource scope failed');
+        }
+      }
       // 如果创建实例失败且已创建 Worktree，回滚 Worktree
       if (workflowWorktreePath) {
         try {
@@ -989,6 +1037,25 @@ class WorkflowInstanceService {
       await WorkflowInstance.updateOne({ _id: id }, { $set: { deletedAt: new Date() } });
       // 删除即解除 PR 联动
       await this.unregisterPrHandlers(id, 'DELETED');
+      // 根进程域释放（平台侧递归收尾 + 控制器 scope:release），先于会话删除与 Worktree 清理；
+      // 释放失败不阻塞软删（保留 RELEASE_FAILED 待重试/对账）。
+      const scopeDoc = instance as unknown as {
+        resourceScopeId?: unknown;
+        resourceScopeRelation?: string | null;
+        isolationMode?: string | null;
+      };
+      if (
+        scopeDoc.resourceScopeId &&
+        scopeDoc.resourceScopeRelation === 'OWNED' &&
+        scopeDoc.isolationMode === 'SUB_WORKER'
+      ) {
+        try {
+          const { resourceScopeService } = await import('../resource-scope/service.js');
+          await resourceScopeService.releaseForOwner('WORKFLOW', id, 'WORKFLOW_DELETED');
+        } catch (err) {
+          logger.warn({ event: 'delete-instance-scope-release-failed', instanceId: id, err }, 'release root scope failed');
+        }
+      }
       // 删除流程下全部会话（停止 ACP 会话、清理 worktree 与消息记录）
       const sessions = await Session.find({ workflowInstanceId: id }).select('_id').lean();
       for (const session of sessions) {

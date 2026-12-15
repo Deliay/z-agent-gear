@@ -26,6 +26,7 @@ import { isCloudHostMode, startCloudHostSupervisor } from './cloud-host/supervis
 import { processRegistry, isProcessAlive } from './acp/process-registry.js';
 import { ptyManager } from './pty-manager.js';
 import { logger as rootLogger } from './observability/logger.js';
+import { ScopeManager } from './scope/scope-manager.js';
 import { withStartupSpan } from './startup-span.js';
 export {
   EXIT_SERVER_SHUTDOWN,
@@ -41,6 +42,8 @@ const { version: CLI_VERSION } = createRequire(import.meta.url)('../package.json
 };
 
 const log = rootLogger.child({ component: 'index' });
+// 进程级单例 ScopeManager（仅注入标准 controller-api 连接；云电脑 /worker 连接不启用）。
+const scopeManager = new ScopeManager({ logger: rootLogger.child({ component: 'scope-manager' }) });
 
 const program = new Command();
 
@@ -112,6 +115,7 @@ program
 
         const socket = connectToServer(endpoint, key, {
           serverName: resolveControllerName(options.name, hostname()),
+          scopeManager,
           ...(serviceManaged
             ? { onConnectionStatus: createDaemonStatusRecorder({ endpoint }) }
             : {}),
@@ -119,6 +123,13 @@ program
 
         const shutdown = async () => {
           log.info('shutting down');
+          // 只停止本地代理监听，不调用 scope:release（升级/重启保留进程域供接管）。
+          await scopeManager.shutdown().catch((error: unknown) => {
+            log.warn(
+              { err: error instanceof Error ? error : new Error(String(error)) },
+              'failed to stop scope listeners during shutdown',
+            );
+          });
           // 交互式 PTY 进程组全量回收（Windows taskkill /T /F / POSIX SIGTERM→SIGKILL）
           ptyManager.closeAll('shutdown');
           // Kill all registered ACP processes before exiting, using the same

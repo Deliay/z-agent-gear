@@ -1,4 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const fixturePath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../contracts/fixtures/resource-scope-protocol.json',
+);
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
+  scopeId: string;
+  acp: Record<string, Record<string, unknown>>;
+};
 
 vi.mock('../models/session.js', () => ({
   Session: {
@@ -1086,6 +1098,17 @@ describe('ACPSessionManager', () => {
         expect.objectContaining({ status: 'ended' }),
       );
       expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"ended"'));
+    });
+
+    it('受控关闭原因透传到 session:status ended 信封', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+
+      await manager.handleControllerStopped('sess-1', 'resource_scope_release', 0);
+
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"reason":"resource_scope_release"'),
+      );
     });
 
     it('会话处于 connecting（start/resume 进行中）时不落 ended，避免 stop 后立即 resume 的状态抖动', async () => {
@@ -2710,5 +2733,238 @@ describe('ACPSessionManager.rebuildSession（T-CKC1~2）', () => {
       'EX',
       60,
     );
+  });
+});
+
+describe('ACPSessionManager resourceScopeId 透传（T-WFRS-CTL3）', () => {
+  let manager: ACPSessionManager;
+  let testLog: TestLogger;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    mockRedis.set.mockResolvedValue('OK');
+    mockRedis.get.mockResolvedValue(null);
+    testLog = createTestLogger();
+    manager = new ACPSessionManager(undefined, testLog.logger);
+  });
+
+  it('startSession 仅非空字符串 resourceScopeId 透传到 acp:start（与 fixture 同形）', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+    const start = fixture.acp.start;
+    const resultPromise = manager.startSession(
+      socket as never,
+      'sess-1',
+      'ctrl-1',
+      'user-1',
+      'opencode',
+      '/home/worker/project',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { requestId: start.requestId as string, resourceScopeId: start.resourceScopeId as string },
+    );
+
+    await vi.waitFor(() => {
+      expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.objectContaining({
+        requestId: start.requestId,
+        sessionId: 'sess-1',
+        serverType: 'opencode',
+        cwd: '/home/worker/project',
+        resourceScopeId: fixture.scopeId,
+      }));
+    });
+    socket._trigger('acp:start:result', {
+      requestId: start.requestId,
+      sessionId: 'sess-1',
+      success: true,
+      externalSessionId: 'ext-1',
+    });
+    await expect(resultPromise).resolves.toMatchObject({ success: true });
+  });
+
+  it('startSession resourceScopeId 为空字符串时不进入 payload', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'creating' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+    const resultPromise = manager.startSession(
+      socket as never, 'sess-1', 'ctrl-1', 'user-1', 'opencode', '/tmp',
+      undefined, undefined, undefined, undefined, undefined,
+      { requestId: 'req-no-scope', resourceScopeId: '' },
+    );
+    await vi.waitFor(() => {
+      expect(socket.emit).toHaveBeenCalledWith('acp:start', expect.objectContaining({ requestId: 'req-no-scope' }));
+    });
+    const [, emitted] = socket.emit.mock.calls.find((call) => call[0] === 'acp:start')! as [string, Record<string, unknown>];
+    expect(emitted).not.toHaveProperty('resourceScopeId');
+    socket._trigger('acp:start:result', {
+      requestId: 'req-no-scope',
+      sessionId: 'sess-1',
+      success: true,
+    });
+    await resultPromise;
+  });
+
+  it('resumeSession 非空字符串 resourceScopeId 透传到 acp:resume，缺失时旧行为不变', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+    const resume = fixture.acp.resume;
+    const resultPromise = manager.resumeSession(
+      socket as never,
+      'sess-1',
+      resume.externalSessionId as string,
+      'ctrl-1',
+      'user-1',
+      '/home/worker/project',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      resume.resourceScopeId as string,
+    );
+    await vi.waitFor(() => {
+      expect(socket.emit).toHaveBeenCalledWith('acp:resume', expect.objectContaining({
+        sessionId: 'sess-1',
+        externalSessionId: resume.externalSessionId,
+        serverType: 'opencode',
+        cwd: '/home/worker/project',
+        resourceScopeId: fixture.scopeId,
+      }));
+    });
+    const [, emitted] = socket.emit.mock.calls.find((call) => call[0] === 'acp:resume')! as [string, Record<string, unknown>];
+    socket._trigger('acp:resume:result', {
+      requestId: emitted.requestId as string,
+      sessionId: 'sess-1',
+      success: true,
+    });
+    await expect(resultPromise).resolves.toMatchObject({ success: true });
+
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue(null) } as never);
+    const secondPromise = manager.resumeSession(
+      socket as never, 'sess-2', 'ext-2', 'ctrl-1', 'user-1', '/tmp',
+      undefined, undefined, undefined, undefined, '',
+    );
+    await vi.waitFor(() => {
+      expect(socket.emit.mock.calls.some((call) => call[0] === 'acp:resume' && (call[1] as Record<string, unknown>).sessionId === 'sess-2')).toBe(true);
+    });
+    const second = socket.emit.mock.calls.find((call) => call[0] === 'acp:resume' && (call[1] as Record<string, unknown>).sessionId === 'sess-2')![1] as Record<string, unknown>;
+    expect(second).not.toHaveProperty('resourceScopeId');
+    socket._trigger('acp:resume:result', {
+      requestId: second.requestId as string,
+      sessionId: 'sess-2',
+      success: true,
+    });
+    await secondPromise;
+  });
+
+  it('forkSession 非空字符串 resourceScopeId 透传到 acp:fork（与 fixture 同形）', async () => {
+    const socket = createMockSocket();
+    vi.mocked(Session.findById).mockReturnValue({ lean: vi.fn().mockResolvedValue({ status: 'idling' }) } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+    mockRedis.get.mockResolvedValue('ext-source');
+
+    const fork = fixture.acp.fork;
+    const resultPromise = manager.forkSession(
+      socket as never,
+      'sess-fork',
+      fork.sourceSessionId as string,
+      'ctrl-1',
+      'user-1',
+      'opencode',
+      '/home/worker/project',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      fork.resourceScopeId as string,
+    );
+    await vi.waitFor(() => {
+      expect(socket.emit).toHaveBeenCalledWith('acp:fork', expect.objectContaining({
+        sessionId: 'sess-fork',
+        sourceSessionId: fork.sourceSessionId,
+        forkFromExternalSessionId: 'ext-source',
+        serverType: 'opencode',
+        cwd: '/home/worker/project',
+        resourceScopeId: fixture.scopeId,
+      }));
+    });
+    const [, emitted] = socket.emit.mock.calls.find((call) => call[0] === 'acp:fork')! as [string, Record<string, unknown>];
+    socket._trigger('acp:fork:result', {
+      requestId: emitted.requestId as string,
+      sessionId: 'sess-fork',
+      success: true,
+      externalSessionId: 'ext-forked',
+    });
+    await expect(resultPromise).resolves.toMatchObject({ success: true });
+  });
+
+  it('rebuildSession payload.resourceScopeId 透传到 acp:rebuild，空字符串省略', async () => {
+    const socket = createMockSocket();
+    (manager as unknown as { sessions: Map<string, Record<string, unknown>> }).sessions.set('sess-1', {
+      controllerSocket: socket,
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      userId: 'user-1',
+      externalSessionId: 'ext_old',
+    });
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ acpServerType: 'opencode', cwd: '/home/worker/project' }),
+    } as never);
+    vi.mocked(Session.findByIdAndUpdate).mockResolvedValue({} as never);
+
+    const pending = manager.rebuildSession('sess-1', {
+      serverType: 'opencode',
+      cwd: '/home/worker/project',
+      resourceScopeId: fixture.scopeId,
+    }, 'req-rebuild-scope');
+
+    await vi.waitFor(() => {
+      expect(socket.emit.mock.calls.some((call) => call[0] === 'acp:rebuild')).toBe(true);
+    });
+    const payload = (socket.emit.mock.calls.find((call) => call[0] === 'acp:rebuild')![1]) as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      requestId: 'req-rebuild-scope',
+      sessionId: 'sess-1',
+      serverType: 'opencode',
+      cwd: '/home/worker/project',
+      resourceScopeId: fixture.scopeId,
+    });
+    socket._trigger('acp:rebuild:result', {
+      requestId: 'req-rebuild-scope',
+      sessionId: 'sess-1',
+      success: true,
+      acpSessionId: 'ext_new',
+    });
+    await expect(pending).resolves.toMatchObject({ success: true });
+
+    vi.mocked(Session.findOneAndUpdate).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ acpServerType: 'opencode', cwd: '/repo' }),
+    } as never);
+    const pendingNoScope = manager.rebuildSession('sess-1', {
+      serverType: 'opencode',
+      cwd: '/repo',
+      resourceScopeId: '',
+    }, 'req-rebuild-no-scope');
+    await vi.waitFor(() => {
+      expect(socket.emit.mock.calls.some((call) => call[0] === 'acp:rebuild' && (call[1] as Record<string, unknown>).requestId === 'req-rebuild-no-scope')).toBe(true);
+    });
+    const payloadNoScope = socket.emit.mock.calls.find(
+      (call) => call[0] === 'acp:rebuild' && (call[1] as Record<string, unknown>).requestId === 'req-rebuild-no-scope',
+    )![1] as Record<string, unknown>;
+    expect(payloadNoScope).not.toHaveProperty('resourceScopeId');
+    socket._trigger('acp:rebuild:result', {
+      requestId: 'req-rebuild-no-scope',
+      sessionId: 'sess-1',
+      success: true,
+    });
+    await pendingNoScope;
   });
 });

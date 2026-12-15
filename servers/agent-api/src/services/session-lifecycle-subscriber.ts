@@ -34,7 +34,7 @@ export class SessionLifecycleSubscriber {
     });
 
     this.subscriber.on('message', async (_channel: string, message: string) => {
-      let parsed: { sessionId?: string; status?: string; statusSeq?: number; promptCompleted?: boolean; requiresAction?: boolean; error?: string; _meta?: unknown };
+      let parsed: { sessionId?: string; status?: string; statusSeq?: number; promptCompleted?: boolean; requiresAction?: boolean; error?: string; reason?: string; _meta?: unknown };
       try {
         parsed = JSON.parse(message);
       } catch {
@@ -52,6 +52,7 @@ export class SessionLifecycleSubscriber {
           error: parsed.error,
           ...(typeof parsed.statusSeq === 'number' ? { statusSeq: parsed.statusSeq } : {}),
           ...(typeof parsed.requiresAction === 'boolean' ? { requiresAction: parsed.requiresAction } : {}),
+          ...(typeof parsed.reason === 'string' && parsed.reason ? { reason: parsed.reason } : {}),
         });
       } catch (err) {
         logger.error({ err, sessionId: parsed.sessionId, status: parsed.status }, 'failed to dispatch session status event');

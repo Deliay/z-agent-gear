@@ -28,7 +28,7 @@
    - `GETDEL` 返回 `null`（不存在/已过期/已消费/伪造）→ **统一拒绝 `TOKEN_INVALID`**（不区分三态，不泄露令牌存在性；服务端结构化日志以 `reason: 'missing' | 'not_found_or_consumed'` 保留监控口径）；
    - claims 非法/缺字段 → 拒绝 `TOKEN_INVALID`；
    - 失败统一通过 `connect_error` 返回，`message` 即错误码。
-4. 成功后连接终身绑定令牌 claims：`{userId, tenantId, workspaceId, sessionId, controllerId, cwd, ptyId}`。**一连接一令牌一 `ptyId`**，令牌不可复用、不可多路复用；多终端 = 每 Tab 各自申请令牌并建立独立连接。
+4. 成功后连接终身绑定令牌 claims：`{userId, tenantId, workspaceId, sessionId, controllerId, cwd, ptyId, resourceScopeId?}`。**一连接一令牌一 `ptyId`**，令牌不可复用、不可多路复用；多终端 = 每 Tab 各自申请令牌并建立独立连接。`resourceScopeId` 可选：仅当 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时签发/下发；缺失或旧令牌按非域 PTY 兼容。
 
 ### 2.2 事件表
 
@@ -56,7 +56,7 @@
 
 | 方向 | 事件名 | 载荷 | 说明 |
 |------|--------|------|------|
-| S→C | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows }` | cwd 为令牌锁定值（平台口径下发） |
+| S→C | `pty:open` | `{ ptyId, sessionId, cwd, cols, rows, resourceScopeId? }` | cwd 为令牌锁定值（平台口径下发）；`resourceScopeId` 仅双重门控满足时携带 |
 | S→C | `pty:data` | `{ ptyId, data }` | 透明转发（输入限速在 controller-api 执行） |
 | S→C | `pty:resize` | `{ ptyId, cols, rows }` | 钳制后值 |
 | S→C | `pty:close` | `{ ptyId }` | 主动关闭 / 会话结束 / 断连回收 |

@@ -1,7 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
+}));
+
+vi.mock('./resource-scope-relay.js', () => ({
+  resourceScopeRelayService: {
+    registerControllerSocket: vi.fn(),
+    unregisterControllerSocket: vi.fn(),
+    handleControllerEvent: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 
 const mockRedis = {
@@ -74,6 +86,19 @@ import { acpAuthService } from './acp-auth-service.js';
 import { getRedisClient } from '../middleware/redis.js';
 import bcrypt from 'bcryptjs';
 import { createTestLogger } from '../observability/testing.js';
+import { resourceScopeRelayService } from './resource-scope-relay.js';
+
+const fixturePath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../contracts/fixtures/resource-scope-protocol.json',
+);
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
+  controllerId: string;
+  scopeId: string;
+  requestIds: Record<string, string>;
+  register: Record<string, Record<string, unknown>>;
+  events: Record<string, Record<string, unknown>>;
+};
 
 function createMockSocket() {
   const handlers: Record<string, (...args: unknown[]) => void> = {};
@@ -1084,5 +1109,102 @@ describe('register.ptyAvailable 归一化（T-PTYC6）', () => {
     expect((await registerWith('true')).ptyAvailable).toBe(false);
     expect((await registerWith({}, false)).ptyAvailable).toBe(false);
     expect((await registerWith({ enabled: true })).ptyAvailable).toBe(false);
+  });
+});
+
+describe('register.resourceScopeCapabilities 归一化与 scope 中继接线（T-WFRS-CTL1/CTL2）', () => {
+  async function registerWithCapabilities(capabilities: unknown, include = true) {
+    const mockSocket = createMockSocket();
+    const mockIO = createMockIO();
+    vi.mocked(lookupKey).mockResolvedValue({
+      keyId: 'key123',
+      keyHash: 'hashed-key',
+      userId: 'user1',
+      status: 'active',
+      type: 'local',
+    } as never);
+    vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
+    vi.mocked(sessionService.takeoverSession).mockResolvedValue(null);
+    vi.mocked(Controller.findOneAndUpdate).mockResolvedValue({
+      _id: { toString: () => 'ctrl123' },
+    } as never);
+    vi.mocked(ControllerKey.updateOne).mockResolvedValue({} as never);
+
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(mockSocket);
+    mockSocket._trigger('register', {
+      key: 'zag_k_1_abc123',
+      hostname: 'dev-machine',
+      version: '2.0.0',
+      ...(include ? { resourceScopeCapabilities: capabilities } : {}),
+    });
+    await vi.waitFor(() => {
+      expect(Controller.findOneAndUpdate).toHaveBeenCalled();
+    });
+    const update = vi.mocked(Controller.findOneAndUpdate).mock.calls[0]![1] as Record<string, unknown>;
+    return { update, mockSocket };
+  }
+
+  it('合法能力按白名单归一写入 controllers 镜像字段', async () => {
+    const { update, mockSocket } = await registerWithCapabilities(fixture.register.capabilities);
+    expect(update.resourceScopeCapabilities).toEqual(fixture.register.capabilities);
+    await vi.waitFor(() => {
+      expect(resourceScopeRelayService.registerControllerSocket).toHaveBeenCalledWith('ctrl123', mockSocket);
+    });
+  });
+
+  it('非法/畸形能力整体归一 null，缺省/旧版为 null；不破坏注册握手', async () => {
+    const invalid = await registerWithCapabilities({
+      supported: 'true',
+      cgroupV2: 1,
+      dockerProxy: true,
+      platform: 'evil-platform-too-long',
+    });
+    expect(invalid.update.resourceScopeCapabilities).toBeNull();
+    expect(invalid.mockSocket.emit).toHaveBeenCalledWith('registered', expect.objectContaining({ controllerId: 'ctrl123' }));
+
+    const missing = await registerWithCapabilities(undefined, false);
+    expect(missing.update.resourceScopeCapabilities).toBeNull();
+  });
+
+  it('scope:adopted / scope:*:result 上行认证后转发 relay；未认证忽略', async () => {
+    const { mockSocket } = await registerWithCapabilities(fixture.register.capabilities);
+    await vi.waitFor(() => {
+      expect(resourceScopeRelayService.registerControllerSocket).toHaveBeenCalled();
+    });
+
+    mockSocket._trigger('scope:adopted', fixture.events.scopeAdopted);
+    mockSocket._trigger('scope:init:result', fixture.events.scopeInitResult);
+    mockSocket._trigger('scope:release:result', fixture.events.scopeReleaseResult);
+    mockSocket._trigger('scope:reconcile:result', fixture.events.scopeReconcileResult);
+
+    await vi.waitFor(() => {
+      expect(resourceScopeRelayService.handleControllerEvent).toHaveBeenCalledWith('ctrl123', 'scope:adopted', fixture.events.scopeAdopted);
+      expect(resourceScopeRelayService.handleControllerEvent).toHaveBeenCalledWith('ctrl123', 'scope:init:result', fixture.events.scopeInitResult);
+      expect(resourceScopeRelayService.handleControllerEvent).toHaveBeenCalledWith('ctrl123', 'scope:release:result', fixture.events.scopeReleaseResult);
+      expect(resourceScopeRelayService.handleControllerEvent).toHaveBeenCalledWith('ctrl123', 'scope:reconcile:result', fixture.events.scopeReconcileResult);
+    });
+
+    vi.mocked(resourceScopeRelayService.handleControllerEvent).mockClear();
+    const anonymous = createMockSocket();
+    const mockIO = createMockIO();
+    createSocketIOServer(mockIO as never);
+    const connectionHandler = mockIO._connectionHandler.mock.calls[0][0];
+    connectionHandler(anonymous);
+    anonymous._trigger('scope:adopted', fixture.events.scopeAdopted);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resourceScopeRelayService.handleControllerEvent).not.toHaveBeenCalled();
+  });
+
+  it('断连时注销 relay 控制器 socket（带 socket 所有权判定）', async () => {
+    const { mockSocket } = await registerWithCapabilities(fixture.register.capabilities);
+    await vi.waitFor(() => {
+      expect(resourceScopeRelayService.registerControllerSocket).toHaveBeenCalled();
+    });
+    mockSocket._trigger('disconnect', 'transport close');
+    await vi.waitFor(() => {
+      expect(resourceScopeRelayService.unregisterControllerSocket).toHaveBeenCalledWith('ctrl123', mockSocket);
+    });
   });
 });

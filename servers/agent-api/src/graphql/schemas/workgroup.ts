@@ -39,6 +39,12 @@ export const workgroupTypeDefs = `#graphql
   type Workgroup {
     id: ID!
     name: String!
+    # 资源进程域（仅 OWNED 根与 INHERITED 子组有值；共享模式为 null）
+    resourceScope: ResourceScope
+    resourceScopeRelation: ResourceScopeRelation
+    isolationMode: ResourceScopeIsolationMode
+    # 派生布尔（不落库）：是否仍持有未释放资源（仅 OWNED 根派生）
+    resourceUnreleased: Boolean!
     status: WorkgroupStatus!
     controllerId: ID!
     workspaceId: ID!
@@ -210,6 +216,8 @@ export const workgroupTypeDefs = `#graphql
     createdAt: String!
     unreadForHuman: Int!
     memberCount: Int!
+    # 派生布尔（不落库）：是否仍持有未释放资源（仅 OWNED 根派生）
+    resourceUnreleased: Boolean!
   }
 
   type WorkgroupMessageBody {
@@ -227,6 +235,8 @@ export const workgroupTypeDefs = `#graphql
     modelId: String
     worktreeMode: WorktreeMode
     initNewWorktree: Boolean
+    # 执行模式（仅用户手动创建生效；缺省由服务端按控制器环境解析）
+    isolationMode: ResourceScopeIsolationMode
   }
 
   input WorkgroupMessageInput {
