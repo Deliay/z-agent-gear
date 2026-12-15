@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import type { ResourceScopeData } from '@/graphql/workflow';
 
 const mocks = vi.hoisted(() => ({
@@ -7,11 +8,16 @@ const mocks = vi.hoisted(() => ({
   retry: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  mutationOptions: [] as Array<{ name: string; options?: Record<string, unknown> }>,
 }));
 
 vi.mock('@apollo/client/react', () => ({
-  useMutation: (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
-    const name = doc?.definitions?.[0]?.name?.value;
+  useMutation: (
+    doc: { definitions?: Array<{ name?: { value?: string } }> },
+    options?: Record<string, unknown>,
+  ) => {
+    const name = doc?.definitions?.[0]?.name?.value ?? '';
+    mocks.mutationOptions.push({ name, options });
     if (name === 'ReleaseResourceScope') return [mocks.release];
     return [mocks.retry];
   },
@@ -62,12 +68,15 @@ function makeScope(overrides: Partial<ResourceScopeData> = {}): ResourceScopeDat
 
 function renderPanel(scope: ResourceScopeData | null, props: Partial<Parameters<typeof ResourceScopePanel>[0]> = {}) {
   return render(
-    <ResourceScopePanel rootKind="WORKFLOW" rootId="wf-1" scope={scope} {...props} />,
+    <MemoryRouter>
+      <ResourceScopePanel rootKind="WORKFLOW" rootId="wf-1" scope={scope} {...props} />
+    </MemoryRouter>,
   );
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.mutationOptions.length = 0;
 });
 
 describe('ResourceScopePanel（T-WFRS-WEB5）', () => {
@@ -282,5 +291,21 @@ describe('ResourceScopePanel（T-WFRS-WEB5）', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('global workspace is read-only');
     expect(screen.getByTestId('resource-scope-release-button')).toBeEnabled();
     expect(screen.getByTestId('resource-scope-panel')).toHaveTextContent('生效中');
+  });
+});
+
+describe('ResourceScopePanel 列表/摘要缓存刷新配置（T-WFRS-WEB7/8）', () => {
+  it('refetchQueries 透传到释放与重试 mutation，确保列表/归档摘要同步收敛', () => {
+    const refetchQuery = { kind: 'Document', definitions: [] };
+    renderPanel(makeScope(), {
+      refetchQueries: [refetchQuery as never],
+    });
+    const options = mocks.mutationOptions.filter(
+      (item) => item.name === 'ReleaseResourceScope' || item.name === 'RetryReleaseResourceScope',
+    );
+    expect(options).toHaveLength(2);
+    for (const item of options) {
+      expect(item.options?.refetchQueries).toEqual([refetchQuery]);
+    }
   });
 });

@@ -71,10 +71,12 @@ export default function WorkgroupArchiveDialog({
 
   const archive = mode === 'archive';
   const countReady = !countLoading || Boolean(data) || countFailed;
+  // 资源未释放提醒仅归档场景生效（PRD 功能点 6 / D7：删除等其他操作不触发归档提醒）
+  const showResourceReminder = archive && resourceUnreleased;
 
   const baseDescription = archive
     ? '归档将结束全部成员会话（历史会话可只读回看），并把工作组置为已归档。此操作可重复执行。'
-    : '删除将先归档（结束全部成员会话）再软删除工作组；删除后不再出现在列表中，且不可恢复。';
+    : '删除将先归档（结束全部成员会话）再软删除工作组；若该工作组为根进程域所有者，删除时会自动释放其进程域资源；删除后不再出现在列表中，且不可恢复。';
 
   // 统计失败按 N=0 降级，但保留明确警示（区别于「确实没有 worktree」）
   const countHint = countFailed
@@ -84,7 +86,7 @@ export default function WorkgroupArchiveDialog({
       : '当前没有可销毁的 worktree。';
 
   const description = countReady
-    ? `${baseDescription}${resourceUnreleased ? '该工作组仍有未释放资源，归档/删除不会自动释放进程域。' : ''}${countHint}`
+    ? `${baseDescription}${showResourceReminder ? '该工作组仍有未释放资源，归档不会自动释放进程域。' : ''}${countHint}`
     : `${baseDescription}正在统计 worktree…`;
 
   const handleQuickRelease = async () => {
@@ -105,12 +107,22 @@ export default function WorkgroupArchiveDialog({
       onOpenChange={onOpenChange}
       title={`${archive ? '归档' : '删除'}工作组「${workgroupName}」？`}
       description={description}
-      confirmLabel={loading ? (archive ? '归档中…' : '删除中…') : archive ? '确认归档' : '确认删除'}
+      confirmLabel={
+        loading
+          ? archive
+            ? '归档中…'
+            : '删除中…'
+          : archive
+            ? showResourceReminder
+              ? '仍要归档'
+              : '确认归档'
+            : '确认删除'
+      }
       loading={loading}
       confirmDisabled={!countReady || releasing}
       onConfirm={() => onConfirm(destroyChecked)}
     >
-      {resourceUnreleased && (
+      {showResourceReminder && (
         <div
           data-testid="workgroup-archive-resource-reminder"
           className="min-w-0 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
@@ -146,7 +158,7 @@ export default function WorkgroupArchiveDialog({
           </span>
         </label>
       )}
-      {destroyChecked && resourceUnreleased && (
+      {destroyChecked && showResourceReminder && (
         <p
           data-testid="workgroup-archive-worktree-resource-hint"
           className="min-w-0 wrap-anywhere rounded-md bg-warning/10 p-2 text-xs text-warning-text"

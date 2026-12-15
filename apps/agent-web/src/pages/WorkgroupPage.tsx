@@ -124,6 +124,7 @@ export default function WorkgroupPage() {
   );
   const [releaseResourceScope] = useMutation<ReleaseResourceScopeMutation>(
     RELEASE_RESOURCE_SCOPE,
+    { refetchQueries: [GET_WORKGROUP_SUMMARIES] },
   );
 
   const workgroup = data?.workgroup;
@@ -461,6 +462,7 @@ export default function WorkgroupPage() {
                 rootId={workgroup.id}
                 scope={workgroup.resourceScope}
                 resourceUnreleased={workgroup.resourceUnreleased}
+                refetchQueries={[GET_WORKGROUP_SUMMARIES]}
                 onScopeUpdated={() => {
                   void refetch();
                 }}
@@ -559,8 +561,6 @@ export default function WorkgroupPage() {
         workgroupId={workgroup.id}
         workgroupName={workgroup.name}
         loading={deleting}
-        resourceUnreleased={shouldShowUnreleasedBadge(workgroup.resourceUnreleased)}
-        onReleaseResource={handleReleaseResource}
         onConfirm={handleDelete}
       />
     </div>

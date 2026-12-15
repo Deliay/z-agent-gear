@@ -963,7 +963,7 @@ describe('WorkgroupPage 资源进程域面板与归档提醒（T-WFRS-WEB5/6/7/8
     );
     expect(archiveMock).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    fireEvent.click(screen.getByRole('button', { name: '仍要归档' }));
     await waitFor(() =>
       expect(archiveMock).toHaveBeenCalledWith({
         variables: { id: 'wg-1', destroyWorktrees: true },
@@ -971,7 +971,26 @@ describe('WorkgroupPage 资源进程域面板与归档提醒（T-WFRS-WEB5/6/7/8
     );
   });
 
-  it('资源面板释放 mutation 成功后刷新工作组详情', async () => {
+  it('删除仍有未释放资源的工作组不展示归档提醒与快捷释放，文案说明删除会自动释放', async () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        resourceScopeRelation: 'OWNED',
+        resourceUnreleased: true,
+        resourceScope: makeScope() as never,
+      }),
+      worktrees: [makeWorktree()],
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    await screen.findByTestId('workgroup-destroy-worktrees');
+    expect(screen.queryByTestId('workgroup-archive-resource-reminder')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-archive-quick-release')).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('不会自动释放');
+    expect(document.body.textContent).toContain('自动释放其进程域资源');
+  });
+
+  it('资源面板释放 mutation 成功后刷新工作组详情与归档/活跃摘要查询', async () => {
     const updated = makeScope({
       status: 'RELEASED',
       canRelease: false,
@@ -997,5 +1016,11 @@ describe('WorkgroupPage 资源进程域面板与归档提醒（T-WFRS-WEB5/6/7/8
       }),
     );
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('已提交资源释放'));
+    await waitFor(() => expect(refetchMock).toHaveBeenCalled());
+    const releaseConfigs = mutationConfigs.filter((config) => config.name === 'ReleaseResourceScope');
+    expect(releaseConfigs.length).toBeGreaterThan(0);
+    for (const config of releaseConfigs) {
+      expect(config.options?.refetchQueries).toEqual([GET_WORKGROUP_SUMMARIES]);
+    }
   });
 });

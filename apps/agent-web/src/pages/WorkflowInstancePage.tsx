@@ -3,6 +3,7 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
 import {
+  GET_WORKFLOW_INSTANCES,
   GET_WORKFLOW_INSTANCE,
   DELETE_WORKFLOW_INSTANCE,
   ARCHIVE_WORKFLOW_INSTANCE,
@@ -12,6 +13,8 @@ import {
   type ReleaseResourceScopeMutation,
   type WorkflowNodeData,
 } from '@/graphql/workflow'
+import { HOME_OVERVIEW } from '@/graphql/home'
+import { useHomeOverview } from '@/stores/homeOverview'
 import { GET_ACP_CAPABILITIES } from '@/graphql/queries'
 import type { GetAcpCapabilitiesQuery } from '@/graphql/types'
 import { useIsMobile } from '@/hooks/useIsMobile'
@@ -68,7 +71,10 @@ export default function WorkflowInstancePage() {
   const [deleteWorkflowInstance] = useMutation(DELETE_WORKFLOW_INSTANCE)
   const [archiveWorkflowInstance] = useMutation(ARCHIVE_WORKFLOW_INSTANCE)
   const [renameWorkflowInstance] = useMutation(RENAME_WORKFLOW_INSTANCE)
-  const [releaseResourceScope] = useMutation<ReleaseResourceScopeMutation>(RELEASE_RESOURCE_SCOPE)
+  const [releaseResourceScope] = useMutation<ReleaseResourceScopeMutation>(RELEASE_RESOURCE_SCOPE, {
+    refetchQueries: [{ query: HOME_OVERVIEW }, GET_WORKFLOW_INSTANCES],
+  })
+  const { refetch: refetchHomeOverview } = useHomeOverview()
   // 改名对话框：名称草稿 + 服务端错误文案（前端校验只提示不替代服务端）
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
@@ -266,6 +272,17 @@ export default function WorkflowInstancePage() {
     if (ok) setArchiveConfirmOpen(false)
   }
 
+  /**
+   * 释放/重试成功后同步刷新详情、侧边栏活跃列表（HOME_OVERVIEW）与归档列表（GET_WORKFLOW_INSTANCES），
+   * 确保归档列表无轮询时「资源未释放」标识也能立即收敛。
+   */
+  const refreshResourceScopeRelated = async () => {
+    await Promise.allSettled([
+      Promise.resolve(refetch?.()),
+      Promise.resolve(refetchHomeOverview?.()),
+    ])
+  }
+
   /** 归档提醒弹窗内快捷「立即释放资源」：不自动归档 */
   const handleQuickReleaseResource = async () => {
     try {
@@ -273,7 +290,7 @@ export default function WorkflowInstancePage() {
         variables: { rootKind: 'WORKFLOW', rootId: instance.id },
       })
       toast.success('已提交资源释放')
-      await Promise.resolve(refetch?.())
+      await refreshResourceScopeRelated()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '释放失败，请重试')
     }
@@ -364,8 +381,9 @@ export default function WorkflowInstancePage() {
             rootId={instance.id}
             scope={instance.resourceScope}
             resourceUnreleased={instance.resourceUnreleased}
+            refetchQueries={[HOME_OVERVIEW, GET_WORKFLOW_INSTANCES]}
             onScopeUpdated={() => {
-              void refetch?.()
+              void refreshResourceScopeRelated()
             }}
           />
         </div>

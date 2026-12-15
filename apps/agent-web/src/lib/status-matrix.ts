@@ -366,15 +366,6 @@ export const WORKGROUP_WORKTREE_CLEANUP_MATRIX: Record<
   },
 }
 
-/**
- * 工作流节点 8 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
- * - `REJECT` 并入 warning（静态琥珀，与 REWORK 的脉冲区分）
- * - `RETRY_FAILED` 并入 destructive
- * - `INITIALIZING` 并入 muted-foreground（等待中）
- * - `READY`（主语义词）：人类节点待办 = Signal Amber「待审批」；
- *   非人类节点复用 READY 表示「等待上游」时，经 `workflowNodeStatusVisual(status, type)`
- *   降级为中性「待开始」（不误报待人工审批）。
- */
 /** 资源进程域 7 态（PRD 功能点 5）：统一使用语义 Token，禁止组件硬编码色值 */
 export const RESOURCE_SCOPE_STATUS_MATRIX: Record<ResourceScopeStatus, StatusVisual> = {
   NONE: {
@@ -424,6 +415,15 @@ export function resourceScopeStatusVisual(status?: ResourceScopeStatus | string 
   )
 }
 
+/**
+ * 工作流节点 8 态（规范 §2.4 的 6 个语义态 + D2 扩展态）：
+ * - `REJECT` 并入 warning（静态琥珀，与 REWORK 的脉冲区分）
+ * - `RETRY_FAILED` 并入 destructive
+ * - `INITIALIZING` 并入 muted-foreground（等待中）
+ * - `READY`（主语义词）：人类节点待办 = Signal Amber「待审批」；
+ *   非人类节点复用 READY 表示「等待上游」时，经 `workflowNodeStatusVisual(status, type)`
+ *   降级为中性「待开始」（不误报待人工审批）。
+ */
 export const WORKFLOW_NODE_STATUS_MATRIX: Record<WorkflowNodeStatus, WorkflowNodeStatusVisual> = {
   INITIALIZING: {
     dot: 'bg-muted-foreground/40',

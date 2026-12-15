@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import {
   expectElementWithinViewport,
   expectNoHorizontalOverflow,
@@ -136,8 +136,14 @@ describe('资源进程域与归档提醒 L2 真实浏览器（T-WFRS-WEB-B1）',
     expectNoHorizontalOverflow(dialog);
 
     const quick = page.getByTestId('archive-quick-release');
-    expectElementWithinViewport(quick.element() as HTMLElement);
-    await quick.click();
+    const quickElement = quick.element() as HTMLElement;
+    expectElementWithinViewport(quickElement);
+    quickElement.focus();
+    expect(document.activeElement).toBe(quickElement);
+    await userEvent.keyboard('{Tab}');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    quickElement.focus();
+    await userEvent.keyboard('{Enter}');
     expect(quickRelease).toHaveBeenCalledTimes(1);
   });
 
@@ -165,8 +171,14 @@ describe('资源进程域与归档提醒 L2 真实浏览器（T-WFRS-WEB-B1）',
     expectNoHorizontalOverflow(dialog);
 
     const quick = page.getByTestId('workgroup-archive-quick-release');
-    expectElementWithinViewport(quick.element() as HTMLElement);
-    await quick.click();
+    const quickElement = quick.element() as HTMLElement;
+    expectElementWithinViewport(quickElement);
+    quickElement.focus();
+    expect(document.activeElement).toBe(quickElement);
+    await userEvent.keyboard('{Tab}');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    quickElement.focus();
+    await userEvent.keyboard('{Enter}');
     expect(quickRelease).toHaveBeenCalledTimes(1);
   });
 });

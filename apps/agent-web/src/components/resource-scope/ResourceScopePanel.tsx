@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import type { DocumentNode } from 'graphql';
 import { useMutation } from '@apollo/client/react';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -37,6 +39,8 @@ export interface ResourceScopePanelProps {
   resourceUnreleased?: boolean | null;
   /** mutation 返回最新 ResourceScope 后回调（页面可 refetch 列表/详情） */
   onScopeUpdated?: (scope: ResourceScopeData) => void;
+  /** 释放/重试成功后需要一并刷新的列表/摘要查询（如 HOME_OVERVIEW / GET_WORKFLOW_INSTANCES / GET_WORKGROUP_SUMMARIES） */
+  refetchQueries?: DocumentNode[];
 }
 
 type ScopeAction = 'release' | 'retry' | 'retry-stale';
@@ -53,6 +57,7 @@ export default function ResourceScopePanel({
   scope,
   resourceUnreleased,
   onScopeUpdated,
+  refetchQueries,
 }: ResourceScopePanelProps) {
   const [currentScope, setCurrentScope] = useState<ResourceScopeData | null>(scope ?? null);
   const [resultOverride, setResultOverride] = useState(false);
@@ -61,9 +66,11 @@ export default function ResourceScopePanel({
 
   const [releaseResourceScope] = useMutation<ReleaseResourceScopeMutation>(
     RELEASE_RESOURCE_SCOPE,
+    refetchQueries && refetchQueries.length > 0 ? { refetchQueries } : undefined,
   );
   const [retryReleaseResourceScope] = useMutation<RetryReleaseResourceScopeMutation>(
     RETRY_RELEASE_RESOURCE_SCOPE,
+    refetchQueries && refetchQueries.length > 0 ? { refetchQueries } : undefined,
   );
 
   // 外部轮询/refetch 返回新对象时同步；未返回前保留 mutation 返回的最新结果，避免回退旧状态
@@ -203,12 +210,12 @@ export default function ResourceScopePanel({
                 <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-muted-foreground">
                   {childKindLabel(child.kind)}
                 </span>
-                <a
-                  href={rootPathForScope(child.kind, child.id)}
+                <Link
+                  to={rootPathForScope(child.kind, child.id)}
                   className="min-w-0 max-w-full wrap-anywhere text-foreground underline decoration-border underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {child.name}
-                </a>
+                </Link>
               </li>
             ))}
           </ul>

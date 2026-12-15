@@ -182,6 +182,7 @@ describe('WorkgroupArchiveDialog 可销毁口径按 cleanupRetryable（T-WGSTB-W
     fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
     expect(onConfirm).toHaveBeenCalledWith(false);
   });
+
 });
 
 describe('WorkgroupArchiveDialog 资源未释放提醒（T-WFRS-WEB7）', () => {
@@ -218,7 +219,7 @@ describe('WorkgroupArchiveDialog 资源未释放提醒（T-WFRS-WEB7）', () => 
     expect(onReleaseResource).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(quick).not.toBeDisabled());
 
-    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    fireEvent.click(screen.getByRole('button', { name: '仍要归档' }));
     expect(onConfirm).toHaveBeenCalledWith(true);
   });
 
@@ -240,7 +241,41 @@ describe('WorkgroupArchiveDialog 资源未释放提醒（T-WFRS-WEB7）', () => 
     expect(
       screen.queryByTestId('workgroup-archive-worktree-resource-hint'),
     ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    fireEvent.click(screen.getByRole('button', { name: '仍要归档' }));
     expect(onConfirm).toHaveBeenCalledWith(false);
+  });
+
+  it('删除模式即使传入 resourceUnreleased=true 也不展示归档提醒与快捷释放，文案说明真实自动释放行为', () => {
+    installQuery({ rows: [row('NONE')] });
+    const onConfirm = vi.fn();
+    const onReleaseResource = vi.fn();
+    render(
+      <WorkgroupArchiveDialog
+        open
+        onOpenChange={vi.fn()}
+        mode="delete"
+        workgroupId="wg-1"
+        workgroupName="发布组"
+        resourceUnreleased
+        onReleaseResource={onReleaseResource}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    expect(screen.queryByTestId('workgroup-archive-resource-reminder')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-archive-quick-release')).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('不会自动释放');
+    expect(document.body.textContent).toContain('自动释放其进程域资源');
+    expect(onReleaseResource).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    expect(onConfirm).toHaveBeenCalledWith(true);
+  });
+
+  it('归档模式 resourceUnreleased=true 时确认文案统一为「仍要归档」', () => {
+    renderWithResource({ resourceUnreleased: true });
+    expect(screen.getByText(/归档不会自动释放进程域/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '仍要归档' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '确认归档' })).not.toBeInTheDocument();
   });
 });
