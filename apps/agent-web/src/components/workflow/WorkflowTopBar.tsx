@@ -25,6 +25,7 @@ import {
   resolveLastNodeSemanticType,
 } from './WorkflowNodeTreeConstants';
 import type { WorkflowInstanceData } from '@/graphql/workflow';
+import { shouldShowUnreleasedBadge } from '@/lib/resource-scope';
 
 export interface WorkflowTopBarProps {
   instance: WorkflowInstanceData;
@@ -36,6 +37,8 @@ export interface WorkflowTopBarProps {
   onOpenPendingApproval?: () => void;
   onArchive: () => void;
   onOpenDelete: () => void;
+  /** 点击「资源未释放」标识跳转到详情资源面板 */
+  onOpenResourceScope?: () => void;
 }
 
 /**
@@ -53,6 +56,7 @@ export default function WorkflowTopBar({
   onOpenPendingApproval,
   onArchive,
   onOpenDelete,
+  onOpenResourceScope,
 }: WorkflowTopBarProps) {
   const isMobile = useIsMobile();
   const doneCount = instance.nodes.filter((node) => node.status === 'DONE').length;
@@ -126,6 +130,19 @@ export default function WorkflowTopBar({
         >
           {instance.lastNodeName} · {nodeStatusLabel(lastNodeStatus, lastNodeType)}
         </span>
+      )}
+
+      {shouldShowUnreleasedBadge(instance.resourceUnreleased) && (
+        <button
+          type="button"
+          data-testid="workflow-topbar-resource-unreleased"
+          onClick={onOpenResourceScope}
+          title="查看资源进程域"
+          className="hidden shrink-0 items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2.5 py-0.5 text-xs font-medium text-warning-text transition-colors hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex"
+        >
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
+          资源未释放
+        </button>
       )}
 
       {envLabel && (

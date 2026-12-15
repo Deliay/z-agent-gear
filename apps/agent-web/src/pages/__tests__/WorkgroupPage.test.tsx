@@ -15,6 +15,7 @@ const {
   mockUseIsMobile,
   archiveMock,
   deleteMock,
+  releaseMock,
   nudgeMock,
   switchMock,
   destroyMemberMock,
@@ -29,6 +30,7 @@ const {
   mockUseIsMobile: vi.fn(() => false),
   archiveMock: vi.fn(async () => ({ data: {} })),
   deleteMock: vi.fn(async () => ({ data: { deleteWorkgroup: true } })),
+  releaseMock: vi.fn(async () => ({ data: {} })),
   nudgeMock: vi.fn(async () => ({ data: {} })),
   switchMock: vi.fn(async () => ({ data: {} })),
   destroyMemberMock: vi.fn(async () => ({ data: {} })),
@@ -324,6 +326,7 @@ describe('WorkgroupPage', () => {
         const name = doc?.definitions?.[0]?.name?.value ?? '';
         mutationConfigs.push({ name, options });
         if (name === 'ArchiveWorkgroup') return [archiveMock, { loading: false }];
+        if (name === 'ReleaseResourceScope') return [releaseMock, { loading: false }];
         if (name === 'NudgeWorkgroupMember') return [nudgeMock, { loading: false }];
         if (name === 'SwitchWorkgroupMemberModel') return [switchMock, { loading: false }];
         if (name === 'DestroyWorkgroupMember') return [destroyMemberMock, { loading: false }];
@@ -835,5 +838,164 @@ describe('WorkgroupPage', () => {
 
     fireEvent.click(screen.getByTestId('workgroup-tab-messages'));
     expect(screen.getByTestId('workgroup-mark-all-read')).toBeEnabled();
+  });
+});
+
+describe('WorkgroupPage 资源进程域面板与归档提醒（T-WFRS-WEB5/6/7/8）', () => {
+  function makeScope(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'scope-wg-1',
+      rootKind: 'WORKGROUP',
+      rootId: 'wg-1',
+      rootName: '发布协作组',
+      controllerId: 'ctrl-1',
+      isolationMode: 'SUB_WORKER',
+      status: 'ACTIVE',
+      degradeReason: null,
+      releaseError: null,
+      activeSessionCount: 2,
+      children: [{ kind: 'WORKFLOW', id: 'wf-child', name: '子流程' }],
+      gateways: [
+        {
+          id: 'gw-1',
+          controllerId: 'ctrl-1',
+          name: 'api',
+          port: 8080,
+          status: 'active',
+          createdAt: '',
+          endpoint: 'https://host/api/gateway/ctrl-1/api/',
+          resourceScopeId: 'scope-wg-1',
+        },
+      ],
+      staleBindings: [],
+      canRelease: true,
+      canRetryRelease: false,
+      resourceUnreleased: true,
+      runtime: { cgroupV2: true, dockerProxy: true },
+      releasedAt: null,
+      createdAt: '',
+      updatedAt: '',
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseIsMobile.mockReturnValue(false);
+    mutationConfigs.length = 0;
+    releaseMock.mockResolvedValue({ data: {} });
+  });
+
+  it('根工作组 OWNED 展示资源面板、头部未释放标识与释放入口', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        resourceScopeRelation: 'OWNED',
+        resourceUnreleased: true,
+        resourceScope: makeScope() as never,
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('workgroup-resource-scope-section')).toBeInTheDocument();
+    expect(screen.getByTestId('workgroup-resource-unreleased-badge')).toHaveTextContent('资源未释放');
+    expect(screen.getByTestId('resource-scope-active-sessions')).toHaveTextContent('2');
+    expect(screen.getByTestId('resource-scope-release-button')).toBeInTheDocument();
+  });
+
+  it('子工作组 INHERITED 展示继承标识且无独立释放按钮', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        resourceScopeRelation: 'INHERITED',
+        resourceUnreleased: false,
+        resourceScope: makeScope({ rootId: 'root-wg', rootName: '根工作组' }) as never,
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('inherited-scope-badge')).toHaveTextContent('继承自根流程进程域');
+    expect(screen.getByTestId('inherited-scope-badge')).toHaveTextContent('根工作组');
+    expect(screen.queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('resource-scope-release-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-resource-unreleased-badge')).not.toBeInTheDocument();
+  });
+
+  it('已归档工作组保留未释放标识与资源面板，仍可手动释放/重试', () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        status: 'ARCHIVED',
+        resourceScopeRelation: 'OWNED',
+        resourceUnreleased: true,
+        resourceScope: makeScope({
+          status: 'RELEASE_FAILED',
+          releaseError: '控制器离线',
+          canRelease: false,
+          canRetryRelease: true,
+        }) as never,
+      }),
+    });
+    renderPage();
+
+    expect(screen.getByTestId('workgroup-resource-unreleased-badge')).toHaveTextContent('资源未释放');
+    expect(screen.getByTestId('resource-scope-release-error')).toHaveTextContent('控制器离线');
+    expect(screen.getByTestId('resource-scope-retry-button')).toBeInTheDocument();
+  });
+
+  it('归档仍有未释放资源的工作组：弹窗展示提醒与快捷释放，不自动归档；仍归档提交', async () => {
+    installQueries({
+      pageData: makeWorkgroup({
+        resourceScopeRelation: 'OWNED',
+        resourceUnreleased: true,
+        resourceScope: makeScope() as never,
+      }),
+      worktrees: [makeWorktree()],
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    expect(screen.getByTestId('workgroup-archive-resource-reminder')).toHaveTextContent(
+      '该工作组仍有未释放的后台进程/服务、子流程或网关资源',
+    );
+    fireEvent.click(screen.getByTestId('workgroup-archive-quick-release'));
+    await waitFor(() =>
+      expect(releaseMock).toHaveBeenCalledWith({
+        variables: { rootKind: 'WORKGROUP', rootId: 'wg-1' },
+      }),
+    );
+    expect(archiveMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    await waitFor(() =>
+      expect(archiveMock).toHaveBeenCalledWith({
+        variables: { id: 'wg-1', destroyWorktrees: true },
+      }),
+    );
+  });
+
+  it('资源面板释放 mutation 成功后刷新工作组详情', async () => {
+    const updated = makeScope({
+      status: 'RELEASED',
+      canRelease: false,
+      resourceUnreleased: false,
+      children: [],
+      gateways: [],
+      activeSessionCount: 0,
+    });
+    releaseMock.mockResolvedValueOnce({ data: { releaseResourceScope: updated } });
+    installQueries({
+      pageData: makeWorkgroup({
+        resourceScopeRelation: 'OWNED',
+        resourceUnreleased: true,
+        resourceScope: makeScope() as never,
+      }),
+    });
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resource-scope-release-button'));
+    await waitFor(() =>
+      expect(releaseMock).toHaveBeenCalledWith({
+        variables: { rootKind: 'WORKGROUP', rootId: 'wg-1' },
+      }),
+    );
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('已提交资源释放'));
   });
 });

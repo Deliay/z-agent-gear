@@ -66,7 +66,7 @@ function makeInstance(overrides: Partial<WorkflowInstanceData> = {}): WorkflowIn
 
 function renderTopBar(instance: WorkflowInstanceData, viewMode: 'list' | 'graph' = 'graph') {
   const onViewModeChange = vi.fn();
-  render(
+  const view = render(
     <WorkflowTopBar
       instance={instance}
       viewMode={viewMode}
@@ -77,7 +77,7 @@ function renderTopBar(instance: WorkflowInstanceData, viewMode: 'list' | 'graph'
       onOpenDelete={vi.fn()}
     />,
   );
-  return { onViewModeChange };
+  return { ...view, onViewModeChange };
 }
 
 describe('WorkflowTopBar 待人工审批胶囊（D-06）', () => {
@@ -143,5 +143,16 @@ describe('WorkflowTopBar 视图切换（D-07）', () => {
     expect(graphRadio).toHaveAttribute('aria-checked', 'true');
     expect(listRadio).toHaveAttribute('aria-checked', 'false');
     expect(screen.queryByRole('radio', { name: '拓扑图' })).not.toBeInTheDocument();
+  });
+});
+
+describe('WorkflowTopBar 资源未释放标识（T-WFRS-WEB8）', () => {
+  it('resourceUnreleased=true 顶栏展示标识，false 不展示', () => {
+    const { unmount } = renderTopBar(makeInstance({ resourceUnreleased: true }));
+    expect(screen.getByTestId('workflow-topbar-resource-unreleased')).toHaveTextContent('资源未释放');
+    unmount();
+
+    renderTopBar(makeInstance({ resourceUnreleased: false }));
+    expect(screen.queryByTestId('workflow-topbar-resource-unreleased')).not.toBeInTheDocument();
   });
 });

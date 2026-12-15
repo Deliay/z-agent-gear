@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type {
   WorkgroupSharedWorktreeData,
   WorkgroupWorktreeData,
@@ -179,6 +179,67 @@ describe('WorkgroupArchiveDialog 可销毁口径按 cleanupRetryable（T-WGSTB-W
     });
     const { onConfirm } = renderDialog();
     expect(screen.queryByTestId('workgroup-destroy-worktrees')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    expect(onConfirm).toHaveBeenCalledWith(false);
+  });
+});
+
+describe('WorkgroupArchiveDialog 资源未释放提醒（T-WFRS-WEB7）', () => {
+  function renderWithResource(options: {
+    resourceUnreleased?: boolean;
+    onReleaseResource?: () => void | Promise<void>;
+  } = {}) {
+    installQuery({ rows: [row('NONE')] });
+    const onConfirm = vi.fn();
+    const onReleaseResource = options.onReleaseResource ?? vi.fn();
+    const view = render(
+      <WorkgroupArchiveDialog
+        open
+        onOpenChange={vi.fn()}
+        mode="archive"
+        workgroupId="wg-1"
+        workgroupName="发布组"
+        resourceUnreleased={options.resourceUnreleased}
+        onReleaseResource={onReleaseResource}
+        onConfirm={onConfirm}
+      />,
+    );
+    return { ...view, onConfirm, onReleaseResource };
+  }
+
+  it('resourceUnreleased=true 展示提醒与快捷释放入口；仍归档不自动释放', async () => {
+    const { onConfirm, onReleaseResource } = renderWithResource({ resourceUnreleased: true });
+    expect(screen.getByTestId('workgroup-archive-resource-reminder')).toHaveTextContent(
+      '该工作组仍有未释放的后台进程/服务、子流程或网关资源',
+    );
+    const quick = screen.getByTestId('workgroup-archive-quick-release');
+    expect(quick).toHaveTextContent('立即释放资源');
+    fireEvent.click(quick);
+    expect(onReleaseResource).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(quick).not.toBeDisabled());
+
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    expect(onConfirm).toHaveBeenCalledWith(true);
+  });
+
+  it('resourceUnreleased=false 不展示提醒', () => {
+    renderWithResource({ resourceUnreleased: false });
+    expect(screen.queryByTestId('workgroup-archive-resource-reminder')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workgroup-archive-quick-release')).not.toBeInTheDocument();
+  });
+
+  it('勾选销毁 Worktree 且资源未释放时展示次级提示但不阻断提交', () => {
+    const { onConfirm } = renderWithResource({ resourceUnreleased: true });
+    const checkbox = screen.getByTestId('workgroup-destroy-worktrees');
+    expect(checkbox).toBeChecked();
+    expect(screen.getByTestId('workgroup-archive-worktree-resource-hint')).toHaveTextContent(
+      '域内活跃进程可能占用目录句柄导致 Worktree 清理失败，建议先释放进程域',
+    );
+
+    fireEvent.click(checkbox);
+    expect(
+      screen.queryByTestId('workgroup-archive-worktree-resource-hint'),
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
     expect(onConfirm).toHaveBeenCalledWith(false);
   });

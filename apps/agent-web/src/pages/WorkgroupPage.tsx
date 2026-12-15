@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
@@ -21,6 +21,10 @@ import {
   type SwitchWorkgroupMemberModelMutation,
   type WorkgroupMemberData,
 } from '@/graphql/workgroup';
+import {
+  RELEASE_RESOURCE_SCOPE,
+  type ReleaseResourceScopeMutation,
+} from '@/graphql/workflow';
 import { RESUME_SESSION } from '@/graphql/mutations';
 import type { ResumeSessionMutation } from '@/graphql/types';
 import SessionView from '@/components/session/SessionView';
@@ -31,11 +35,19 @@ import WorkgroupGraphTab from '@/components/workgroup/WorkgroupGraphTab';
 import WorkgroupWorktreesTab from '@/components/workgroup/WorkgroupWorktreesTab';
 import WorkgroupArchiveDialog from '@/components/workgroup/WorkgroupArchiveDialog';
 import WorkgroupEnvironmentSummary from '@/components/workgroup/WorkgroupEnvironmentSummary';
+import ResourceScopePanel from '@/components/resource-scope/ResourceScopePanel';
+import InheritedScopeBadge from '@/components/resource-scope/InheritedScopeBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/format';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
+import {
+  RESOURCE_SCOPE_POLL_INTERVAL_FAST,
+  RESOURCE_SCOPE_POLL_INTERVAL_NORMAL,
+  shouldPollScope,
+  shouldShowUnreleasedBadge,
+} from '@/lib/resource-scope';
 import type { WorkgroupModelSwitchInput } from '@/lib/workgroup-model-switch';
 import { worktreeModeLabel } from '@/lib/workgroup-worktree';
 import { cn } from '@/lib/utils';
@@ -71,13 +83,22 @@ export default function WorkgroupPage() {
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [switchingSlug, setSwitchingSlug] = useState<string | null>(null);
+  const [scopePollFast, setScopePollFast] = useState(false);
 
   const { data, loading, refetch } = useQuery<GetWorkgroupQuery>(GET_WORKGROUP, {
     variables: { id: id ?? '' },
     skip: !id,
-    pollInterval: 5000,
+    pollInterval: scopePollFast
+      ? RESOURCE_SCOPE_POLL_INTERVAL_FAST
+      : RESOURCE_SCOPE_POLL_INTERVAL_NORMAL,
     notifyOnNetworkStatusChange: false,
   });
+
+  // RELEASING / PROVISIONING 短间隔轮询至终态；其余状态按页面常规 5s 轮询
+  const scopeStatus = data?.workgroup?.resourceScope?.status;
+  useEffect(() => {
+    setScopePollFast(shouldPollScope(scopeStatus));
+  }, [scopeStatus]);
 
   /**
    * 归档/删除后刷新侧边栏摘要（#763）：直接传 DocumentNode、不显式给 variables，
@@ -100,6 +121,9 @@ export default function WorkgroupPage() {
   );
   const [retryWorkgroupMember] = useMutation<RetryWorkgroupMemberMutation>(
     RETRY_WORKGROUP_MEMBER,
+  );
+  const [releaseResourceScope] = useMutation<ReleaseResourceScopeMutation>(
+    RELEASE_RESOURCE_SCOPE,
   );
 
   const workgroup = data?.workgroup;
@@ -142,6 +166,19 @@ export default function WorkgroupPage() {
       toast.error(err instanceof Error ? err.message : '归档失败，请重试');
     } finally {
       setArchiving(false);
+    }
+  };
+
+  const handleReleaseResource = async () => {
+    if (!workgroup) return;
+    try {
+      await releaseResourceScope({
+        variables: { rootKind: 'WORKGROUP', rootId: workgroup.id },
+      });
+      toast.success('已提交资源释放');
+      await refetch();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '释放失败，请重试');
     }
   };
 
@@ -343,6 +380,14 @@ export default function WorkgroupPage() {
               <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-xs font-medium', statusVisual.badge)}>
                 {statusVisual.label}
               </span>
+              {shouldShowUnreleasedBadge(workgroup.resourceUnreleased) && (
+                <span
+                  data-testid="workgroup-resource-unreleased-badge"
+                  className="shrink-0 rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text"
+                >
+                  资源未释放
+                </span>
+              )}
               <span
                 data-testid="workgroup-worktree-mode-badge"
                 className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
@@ -399,6 +444,29 @@ export default function WorkgroupPage() {
             </div>
             <WorkgroupEnvironmentSummary workgroup={workgroup} />
           </header>
+
+          {workgroup.resourceScopeRelation === 'INHERITED' ? (
+            workgroup.resourceScope && (
+              <div className="shrink-0 border-b border-border px-4 py-3">
+                <InheritedScopeBadge scope={workgroup.resourceScope} />
+              </div>
+            )
+          ) : workgroup.resourceScope ? (
+            <div
+              data-testid="workgroup-resource-scope-section"
+              className="shrink-0 border-b border-border px-4 py-3"
+            >
+              <ResourceScopePanel
+                rootKind="WORKGROUP"
+                rootId={workgroup.id}
+                scope={workgroup.resourceScope}
+                resourceUnreleased={workgroup.resourceUnreleased}
+                onScopeUpdated={() => {
+                  void refetch();
+                }}
+              />
+            </div>
+          ) : null}
 
           <div
             role="tablist"
@@ -479,6 +547,8 @@ export default function WorkgroupPage() {
         workgroupId={workgroup.id}
         workgroupName={workgroup.name}
         loading={archiving}
+        resourceUnreleased={shouldShowUnreleasedBadge(workgroup.resourceUnreleased)}
+        onReleaseResource={handleReleaseResource}
         onConfirm={handleArchive}
       />
 
@@ -489,6 +559,8 @@ export default function WorkgroupPage() {
         workgroupId={workgroup.id}
         workgroupName={workgroup.name}
         loading={deleting}
+        resourceUnreleased={shouldShowUnreleasedBadge(workgroup.resourceUnreleased)}
+        onReleaseResource={handleReleaseResource}
         onConfirm={handleDelete}
       />
     </div>

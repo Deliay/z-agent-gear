@@ -5,6 +5,7 @@ import {
   type GetWorkgroupWorktreesOverviewQuery,
 } from '@/graphql/workgroup';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { Button } from '@/components/ui/button';
 import { countDestroyableWorktrees } from '@/lib/workgroup-worktree';
 
 export type WorkgroupArchiveDialogMode = 'archive' | 'delete';
@@ -18,6 +19,10 @@ export interface WorkgroupArchiveDialogProps {
   loading?: boolean;
   /** 显式提交 destroyWorktrees（取消勾选 = 保留 Worktree，可后续在 Worktrees 页签清理） */
   onConfirm: (destroyWorktrees: boolean) => void | Promise<void>;
+  /** 服务端派生布尔：是否仍持有未释放资源（仅 OWNED 根派生） */
+  resourceUnreleased?: boolean;
+  /** 归档确认内快捷「立即释放资源」（不自动归档、不改变其他操作无提醒规则） */
+  onReleaseResource?: () => void | Promise<void>;
 }
 
 /**
@@ -35,8 +40,11 @@ export default function WorkgroupArchiveDialog({
   workgroupName,
   loading = false,
   onConfirm,
+  resourceUnreleased = false,
+  onReleaseResource,
 }: WorkgroupArchiveDialogProps) {
   const [destroyChecked, setDestroyChecked] = useState(false);
+  const [releasing, setReleasing] = useState(false);
 
   const { data, loading: countLoading, error } = useQuery<GetWorkgroupWorktreesOverviewQuery>(
     GET_WORKGROUP_WORKTREES_OVERVIEW,
@@ -76,8 +84,20 @@ export default function WorkgroupArchiveDialog({
       : '当前没有可销毁的 worktree。';
 
   const description = countReady
-    ? `${baseDescription}${countHint}`
+    ? `${baseDescription}${resourceUnreleased ? '该工作组仍有未释放资源，归档/删除不会自动释放进程域。' : ''}${countHint}`
     : `${baseDescription}正在统计 worktree…`;
+
+  const handleQuickRelease = async () => {
+    if (releasing || !onReleaseResource) return;
+    setReleasing(true);
+    try {
+      await onReleaseResource();
+    } catch {
+      // 错误由页面 toast 提示；弹窗保持打开以继续确认流程
+    } finally {
+      setReleasing(false);
+    }
+  };
 
   return (
     <ConfirmDialog
@@ -87,9 +107,31 @@ export default function WorkgroupArchiveDialog({
       description={description}
       confirmLabel={loading ? (archive ? '归档中…' : '删除中…') : archive ? '确认归档' : '确认删除'}
       loading={loading}
-      confirmDisabled={!countReady}
+      confirmDisabled={!countReady || releasing}
       onConfirm={() => onConfirm(destroyChecked)}
     >
+      {resourceUnreleased && (
+        <div
+          data-testid="workgroup-archive-resource-reminder"
+          className="min-w-0 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning-text"
+        >
+          <p className="min-w-0 wrap-anywhere font-medium">
+            该工作组仍有未释放的后台进程/服务、子流程或网关资源
+          </p>
+          <div className="mt-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="workgroup-archive-quick-release"
+              disabled={releasing || loading || !onReleaseResource}
+              onClick={() => void handleQuickRelease()}
+            >
+              {releasing ? '释放中…' : '立即释放资源'}
+            </Button>
+          </div>
+        </div>
+      )}
       {worktreeCount > 0 && (
         <label className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-foreground">
           <input
@@ -103,6 +145,14 @@ export default function WorkgroupArchiveDialog({
             同时强制销毁 {worktreeCount} 个 worktree（未提交改动将丢失）
           </span>
         </label>
+      )}
+      {destroyChecked && resourceUnreleased && (
+        <p
+          data-testid="workgroup-archive-worktree-resource-hint"
+          className="min-w-0 wrap-anywhere rounded-md bg-warning/10 p-2 text-xs text-warning-text"
+        >
+          域内活跃进程可能占用目录句柄导致 Worktree 清理失败，建议先释放进程域
+        </p>
       )}
     </ConfirmDialog>
   );

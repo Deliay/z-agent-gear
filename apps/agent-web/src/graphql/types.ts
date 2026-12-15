@@ -514,6 +514,13 @@ export interface ControllerDefaultMcpData {
   customMcpServerIds?: string[]
 }
 
+export interface ControllerResourceScopeCapabilitiesData {
+  supported: boolean
+  cgroupV2: boolean
+  dockerProxy: boolean
+  platform: string | null
+}
+
 export interface ControllerData {
   id: string
   name: string
@@ -529,6 +536,8 @@ export interface ControllerData {
   defaultMcp?: ControllerDefaultMcpData | null
   /** cloud 类型主机返回其云电脑；local/github 为 null */
   cloudHost?: CloudHostData | null
+  /** 进程域隔离能力（旧版/未上报为 null，视为不支持） */
+  resourceScopeCapabilities?: ControllerResourceScopeCapabilitiesData | null
   /** agent-gear 版本信息：仅 type=local 求值（云主机走 CloudHost.agentGearVersion） */
   agentGearVersion?: AgentGearVersionData | null
 }

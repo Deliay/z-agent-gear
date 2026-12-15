@@ -1,5 +1,5 @@
 import type { CloudHostStatus } from '@/graphql/types'
-import type { WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
+import type { ResourceScopeStatus, WorkflowNodeStatus, WorkflowNodeType } from '@/graphql/workflow'
 import type {
   WorkgroupMemberKind,
   WorkgroupMemberState,
@@ -375,6 +375,55 @@ export const WORKGROUP_WORKTREE_CLEANUP_MATRIX: Record<
  *   非人类节点复用 READY 表示「等待上游」时，经 `workflowNodeStatusVisual(status, type)`
  *   降级为中性「待开始」（不误报待人工审批）。
  */
+/** 资源进程域 7 态（PRD 功能点 5）：统一使用语义 Token，禁止组件硬编码色值 */
+export const RESOURCE_SCOPE_STATUS_MATRIX: Record<ResourceScopeStatus, StatusVisual> = {
+  NONE: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '未启用',
+  },
+  PROVISIONING: {
+    dot: 'bg-warning animate-pulse',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '创建中',
+  },
+  ACTIVE: {
+    dot: 'bg-success',
+    badge: 'bg-success/15 text-success-text',
+    label: '生效中',
+  },
+  DEGRADED: {
+    dot: 'bg-warning',
+    badge: 'bg-warning/15 text-warning-text',
+    label: '已降级',
+  },
+  RELEASING: {
+    dot: 'bg-info animate-pulse',
+    badge: 'bg-info/15 text-info-text animate-pulse',
+    label: '释放中',
+  },
+  RELEASED: {
+    dot: 'bg-muted-foreground',
+    badge: 'bg-muted text-muted-foreground',
+    label: '已释放',
+  },
+  RELEASE_FAILED: {
+    dot: 'bg-destructive',
+    badge: 'bg-destructive/15 text-destructive-text',
+    label: '释放失败',
+  },
+}
+
+export function resourceScopeStatusVisual(status?: ResourceScopeStatus | string | null): StatusVisual {
+  if (!status) return STATUS_FALLBACK
+  return (
+    RESOURCE_SCOPE_STATUS_MATRIX[status as ResourceScopeStatus] ?? {
+      ...STATUS_FALLBACK,
+      label: status,
+    }
+  )
+}
+
 export const WORKFLOW_NODE_STATUS_MATRIX: Record<WorkflowNodeStatus, WorkflowNodeStatusVisual> = {
   INITIALIZING: {
     dot: 'bg-muted-foreground/40',
