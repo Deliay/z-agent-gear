@@ -2008,7 +2008,12 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
       {
         const { user, fake, workspaceId } = await base('w42d');
         const root = await setupActiveWorkflow(user.token, fake, workspaceId);
+        // 直写变体：scope 释放前先把 DB 状态置 ended，使平台清理跳过 acp:stop，
+        // 保留 controller-api 侧活跃会话映射；释放后再置回 idling，构造
+        // 「scope 已 RELEASED + 本地会话 idling」以覆盖 checkpoint acp:rebuild 重激活路径。
+        await setSessionStatus(root.aiSessionId, 'ended');
         await releaseResourceScope(user.token, 'WORKFLOW', root.instanceId);
+        expect((await readScopeDoc(root.scopeId))?.status).toBe('RELEASED');
         await setSessionStatus(root.aiSessionId, 'idling');
         const cpId = await createCheckpointForSession(user.token, fake, root.aiSessionId, 1);
         const reverted = await gql<any>(
