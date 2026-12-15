@@ -1,4 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+vi.mock('./resource-scope-relay.js', () => ({
+  resourceScopeRelayService: {
+    handleCommand: vi.fn(),
+  },
+}));
 
 vi.mock('../middleware/redis.js', () => ({
   getRedisClient: vi.fn(),
@@ -23,6 +32,7 @@ vi.mock('./acp-session-manager.js', () => ({
     startSession: vi.fn().mockResolvedValue({ success: true }),
     resumeSession: vi.fn().mockResolvedValue({ success: true }),
     forkSession: vi.fn().mockResolvedValue({ success: true }),
+    rebuildSession: vi.fn().mockResolvedValue({ success: true }),
     setSessionTitle: vi.fn().mockResolvedValue(true),
     cancelGeneration: vi.fn(),
     stopSession: vi.fn(),
@@ -124,6 +134,17 @@ import { workflowTemplatesService } from './workflow-templates-service.js';
 import { knowledgeBasesService } from './knowledge-bases-service.js';
 import { acpAuthService } from './acp-auth-service.js';
 import { createTestLogger } from '../observability/testing.js';
+import { resourceScopeRelayService } from './resource-scope-relay.js';
+
+const fixturePath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../contracts/fixtures/resource-scope-protocol.json',
+);
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
+  scopeId: string;
+  commands: Record<string, Record<string, unknown>>;
+  acp: Record<string, Record<string, unknown>>;
+};
 
 function createMockRedis() {
   const messageHandlers: ((channel: string, message: string) => void)[] = [];
@@ -1815,5 +1836,209 @@ describe('acp:fork / acp:set-title 白名单分发（T-SXPCMD1~2）', () => {
 
     await new Promise((r) => setTimeout(r, 50));
     expect(acpSessionManager.forkSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('scope:* 命令分派与 acp resourceScopeId 透传（T-WFRS-CTL2/CTL3）', () => {
+  function seed() {
+    const mockRedis = createMockRedis();
+    vi.mocked(getRedisClient).mockReturnValue(mockRedis as never);
+    vi.mocked(Controller.findById).mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: 'ctrl-1',
+        keyId: { toString: () => 'key-1' },
+        userId: { toString: () => 'user-1' },
+      }),
+    } as never);
+    return mockRedis;
+  }
+
+  async function seedSocket() {
+    const { sessionService } = await import('./session.js');
+    vi.mocked(sessionService.getSocketId).mockResolvedValue('socket-1');
+    const io = createMockIO();
+    const socket = { id: 'socket-1', emit: vi.fn() };
+    io.sockets.sockets.set('socket-1', socket as never);
+    return { io, socket };
+  }
+
+  it('scope:init / scope:release / scope:reconcile 在同一 session:command 订阅回调分派到 relay', async () => {
+    const mockRedis = seed();
+    const service = new SessionCommandService();
+    service.start(createMockIO() as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify(fixture.commands.scopeInit));
+    mockRedis._emitMessage('session:command', JSON.stringify(fixture.commands.scopeRelease));
+    mockRedis._emitMessage('session:command', JSON.stringify(fixture.commands.scopeReconcile));
+
+    await vi.waitFor(() => {
+      expect(resourceScopeRelayService.handleCommand).toHaveBeenCalledTimes(3);
+    });
+    const calls = vi.mocked(resourceScopeRelayService.handleCommand).mock.calls.map(
+      (call) => call[0] as Record<string, unknown>,
+    );
+    expect(calls[0]).toMatchObject(fixture.commands.scopeInit);
+    expect(calls[1]).toMatchObject(fixture.commands.scopeRelease);
+    expect(calls[2]).toMatchObject(fixture.commands.scopeReconcile);
+  });
+
+  it('acp:start 仅透传非空字符串 resourceScopeId（第 12 参 opts）', async () => {
+    const mockRedis = seed();
+    const { io, socket } = await seedSocket();
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:start',
+      ...fixture.acp.start,
+      controllerId: 'ctrl-1',
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.startSession).toHaveBeenCalledWith(
+        socket,
+        fixture.acp.start.sessionId,
+        'ctrl-1',
+        'user-1',
+        'opencode',
+        '/home/worker/project',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { requestId: fixture.acp.start.requestId, resourceScopeId: fixture.scopeId },
+      );
+    });
+  });
+
+  it('acp:start 空/非字符串 resourceScopeId 不下发（旧调用形态不变）', async () => {
+    const mockRedis = seed();
+    const { io, socket } = await seedSocket();
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:start',
+      ...fixture.acp.start,
+      controllerId: 'ctrl-1',
+      resourceScopeId: '',
+    }));
+
+    await vi.waitFor(() => {
+      expect(acpSessionManager.startSession).toHaveBeenCalledWith(
+        socket,
+        fixture.acp.start.sessionId,
+        'ctrl-1',
+        'user-1',
+        'opencode',
+        '/home/worker/project',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { requestId: fixture.acp.start.requestId },
+      );
+    });
+  });
+
+  it('acp:resume / acp:fork 透传 resourceScopeId 为尾部参数；rebuild 写入 payload', async () => {
+    const mockRedis = seed();
+    const { io, socket } = await seedSocket();
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:resume',
+      ...fixture.acp.resume,
+      controllerId: 'ctrl-1',
+    }));
+    await vi.waitFor(() => {
+      expect(acpSessionManager.resumeSession).toHaveBeenCalledWith(
+        socket,
+        fixture.acp.resume.sessionId,
+        fixture.acp.resume.externalSessionId,
+        'ctrl-1',
+        'user-1',
+        '/home/worker/project',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        fixture.scopeId,
+      );
+    });
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:fork',
+      ...fixture.acp.fork,
+      controllerId: 'ctrl-1',
+    }));
+    await vi.waitFor(() => {
+      expect(acpSessionManager.forkSession).toHaveBeenCalledWith(
+        socket,
+        fixture.acp.fork.sessionId,
+        fixture.acp.fork.sourceSessionId,
+        'ctrl-1',
+        'user-1',
+        'opencode',
+        '/home/worker/project',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        fixture.scopeId,
+      );
+    });
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:rebuild',
+      sessionId: fixture.acp.rebuild.sessionId,
+      controllerId: 'ctrl-1',
+      serverType: 'opencode',
+      cwd: '/home/worker/project',
+      requestId: fixture.acp.rebuild.requestId,
+      resourceScopeId: fixture.scopeId,
+    }));
+    await vi.waitFor(() => {
+      expect(acpSessionManager.rebuildSession).toHaveBeenCalledWith(
+        fixture.acp.rebuild.sessionId,
+        expect.objectContaining({
+          serverType: 'opencode',
+          cwd: '/home/worker/project',
+          resourceScopeId: fixture.scopeId,
+        }),
+        fixture.acp.rebuild.requestId,
+      );
+    });
+  });
+
+  it('acp:resume 空字符串 resourceScopeId 不透传', async () => {
+    const mockRedis = seed();
+    const { io, socket } = await seedSocket();
+    const service = new SessionCommandService();
+    service.start(io as never);
+
+    mockRedis._emitMessage('session:command', JSON.stringify({
+      type: 'acp:resume',
+      ...fixture.acp.resume,
+      controllerId: 'ctrl-1',
+      resourceScopeId: '',
+    }));
+    await vi.waitFor(() => {
+      expect(acpSessionManager.resumeSession).toHaveBeenCalledWith(
+        socket,
+        fixture.acp.resume.sessionId,
+        fixture.acp.resume.externalSessionId,
+        'ctrl-1',
+        'user-1',
+        '/home/worker/project',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      );
+    });
   });
 });

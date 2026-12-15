@@ -91,4 +91,19 @@ describe('pty-token（T-PTYT）', () => {
     expect(payload.ptyId).toBe(CLAIMS.ptyId);
     expect(JSON.stringify(payload)).not.toContain(issued.token);
   });
+
+  it('T-WFRS12: resourceScopeId claims 可选（旧令牌兼容）且非字符串视为非法', async () => {
+    const legacy = { ...CLAIMS } as Record<string, unknown>;
+    h.redis.getdel.mockResolvedValueOnce(JSON.stringify(legacy));
+    await expect(consumePtyToken('legacy-token')).resolves.toEqual(CLAIMS);
+
+    const scoped = { ...CLAIMS, resourceScopeId: 'a'.repeat(24) };
+    h.redis.getdel.mockResolvedValueOnce(JSON.stringify(scoped));
+    await expect(consumePtyToken('scoped-token')).resolves.toEqual(scoped);
+
+    h.redis.getdel.mockResolvedValueOnce(
+      JSON.stringify({ ...CLAIMS, resourceScopeId: 123 }),
+    );
+    await expect(consumePtyToken('bad-scope-token')).resolves.toBeNull();
+  });
 });

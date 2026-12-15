@@ -37,6 +37,10 @@ import { logger as rootLogger, type ObservationLogger } from './observability/lo
 import { injectTraceparent, withSpan } from './observability/trace.js';
 import { CONTROLLER_VERSION } from './version.js';
 import type { DaemonConnectionStatus } from './service/status-file.js';
+import { scopeErrorCode } from './scope/errors.js';
+import { isValidScopeId } from './scope/metadata.js';
+import { wrapScopedCommand } from './scope/spawn-wrapper.js';
+import type { ResourceScopeCapabilities, ScopeManager, ScopeReconcileDesired } from './scope/scope-manager.js';
 
 // 版本号唯一事实源为 package.json（register 上报的完整版本；服务端按 MIN_WORKER_VERSION=2.2.0 门禁）。
 // 2.23.0 起仓库知识库扫描新增第三来源 `docs-root`（docs 一层文件夹，跳过 knowledges 容器）；
@@ -71,9 +75,27 @@ function safeStringify(value: unknown): string {
   }
 }
 
-function createSpawner(serverType: string, sessionId: string, cwd: string): AcpSpawner {
+function createSpawner(
+  serverType: string,
+  sessionId: string,
+  cwd: string,
+  scopeManager?: ScopeManager,
+  resourceScopeId?: string,
+): AcpSpawner {
   const config = acpDetector.getSpawnerConfig(serverType);
-  return new AcpSpawner({ sessionId, cwd, command: config.command, args: config.args });
+  return new AcpSpawner({
+    sessionId,
+    cwd,
+    command: config.command,
+    args: config.args,
+    ...(resourceScopeId ? { resourceScopeId } : {}),
+    ...(scopeManager ? { scopeManager } : {}),
+  });
+}
+
+/** 不可信下行载荷里的 resourceScopeId 白名单校验：仅接受 ObjectId hex 字符串，其余忽略。 */
+function parsePayloadScopeId(value: unknown): string | undefined {
+  return typeof value === 'string' && isValidScopeId(value) ? value : undefined;
 }
 
 /**
@@ -180,6 +202,11 @@ export interface ConnectToServerOptions {
    * 清理本地 Key、关闭 socket、退出进程。
    */
   onShutdown?: (payload: ShutdownPayload) => void;
+  /**
+   * 资源进程域管理器：仅标准 controller-api 连接注入（云电脑 `/worker` 连接不注入）。
+   * 未注入时保持旧行为：register 不上报能力、不注册 scope:* 处理器、不发送 scope:adopted。
+   */
+  scopeManager?: ScopeManager;
   /** 注入 logger（测试用）；缺省进程级单例，统一 `component: 'socketio-client'`。 */
   logger?: ObservationLogger;
   /**
@@ -229,6 +256,8 @@ interface AcpStartPayload {
   };
   /** 系统提示词（canonical；能力门控在 bridge：未声明 session.systemPrompt 则忽略） */
   systemPrompt?: import('./acp/adapters/types.js').AcpSystemPrompt;
+  /** 资源进程域 ID（双重门控由平台保证；可选） */
+  resourceScopeId?: string;
   /** 跨 Harness 会话接力交接包（Issue #726；仅 acp:start 携带） */
   context?: {
     handoffPack?: string;
@@ -335,6 +364,8 @@ interface AcpResumePayload {
     enabled: boolean;
     spec?: import('./acp/adapters/types.js').GatewayProviderSpec;
   };
+  /** 资源进程域 ID（双重门控由平台保证；可选） */
+  resourceScopeId?: string;
 }
 
 interface AcpListSessionsPayload {
@@ -606,6 +637,18 @@ export function connectToServer(
   const connectEndpoint = stripTokenFromEndpoint(endpoint);
   // 日志：缺省进程级单例；测试可注入（断言 records）。
   const log = options?.logger ?? rootLogger.child({ component: 'socketio-client' });
+  // 仅注入 ScopeManager 的标准控制器连接启用资源进程域能力/处理器。
+  const scopeManager = options?.scopeManager;
+  if (scopeManager) {
+    ptyManager.setScopeHooks?.({
+      resolveScopeEnv: (scopeId, baseEnv) => scopeManager.buildScopeEnv(scopeId, baseEnv),
+      wrapCommand: (scopeId, file, args) => {
+        const cgroupPath = scopeManager.getCgroupPath(scopeId);
+        const wrapped = wrapScopedCommand(file, args, { platform: platform(), cgroupPath });
+        return { file: wrapped.command, args: wrapped.args };
+      },
+    });
+  }
 
   // T-OBS13：握手 auth 注入当前活跃 span 的 traceparent（无活跃 span 不注入无效值）。
   // auth 用函数形态：每次连接尝试（含自动/手动重连）重新求值 → 重连时重新注入。
@@ -725,7 +768,7 @@ export function connectToServer(
     // node-pty 能力探测一次并缓存；缺失/异常降级 ptyAvailable=false，不阻塞注册。
     await ptyManager.probeAvailability();
     const resumeToken = persistConfig ? getResumeTokenFromConfig() : undefined;
-    socket.emit('register', {
+    const registerPayload: Record<string, unknown> = {
       key,
       hostname: controllerName,
       version: CONTROLLER_VERSION,
@@ -733,7 +776,28 @@ export function connectToServer(
       homeDir: homedir(),
       platform: platform(),
       ptyAvailable: ptyManager.isAvailable(),
-    });
+    };
+    if (scopeManager) {
+      try {
+        registerPayload.resourceScopeCapabilities = await scopeManager.getCapabilities();
+      } catch (error) {
+        log.warn(
+          {
+            event: 'scope_capabilities_failed',
+            err: error instanceof Error ? error : new Error(String(error)),
+          },
+          'failed to detect resource scope capabilities',
+        );
+        const capabilities: ResourceScopeCapabilities = {
+          supported: false,
+          cgroupV2: false,
+          dockerProxy: false,
+          platform: platform(),
+        };
+        registerPayload.resourceScopeCapabilities = capabilities;
+      }
+    }
+    socket.emit('register', registerPayload);
     // 重连重放：将未确认的工作负载执行结果重新上报；服务端按终态幂等忽略（契约 §2.9）。
     // controller-api 标准连接不处理工作负载事件（handleWorkload=false），避免结果被重放到非 worker 侧。
     if (handleWorkload) {
@@ -753,7 +817,174 @@ export function connectToServer(
     }
     heartbeat.start(() => socket.emit('heartbeat'));
     options?.onRegistered?.(data);
+    if (scopeManager) {
+      // 重连/启动后总是上报 scope:adopted（无本地域也必须发 { scopes: [] } 驱动平台对账）。
+      void (async () => {
+        let scopes: Array<{
+          scopeId: string;
+          generation: number;
+          active: boolean;
+          dockerProxyEnabled: boolean;
+        }> = [];
+        try {
+          const adopted = await scopeManager.adopt();
+          scopes = adopted.map((item) => ({
+            scopeId: item.scopeId,
+            generation: item.generation,
+            active: item.active,
+            dockerProxyEnabled: item.dockerProxyEnabled,
+          }));
+        } catch (error) {
+          log.error(
+            {
+              event: 'scope_adopt_failed',
+              err: error instanceof Error ? error : new Error(String(error)),
+            },
+            'scope adopt failed; reporting empty adopted list',
+          );
+        }
+        socket.emit('scope:adopted', { scopes });
+      })();
+    }
   });
+
+  if (scopeManager) {
+    // scope 命令白名单校验 + 串行化由 ScopeManager 保证。
+    socket.on('scope:init', async (raw: unknown) => {
+      const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+      const scopeId = typeof data.scopeId === 'string' ? data.scopeId : '';
+      const generation =
+        typeof data.generation === 'number' && Number.isInteger(data.generation) && data.generation >= 0
+          ? data.generation
+          : null;
+      if (!requestId || !isValidScopeId(scopeId) || generation === null) {
+        log.warn({ event: 'scope_init_invalid_payload', requestId, scopeId }, 'scope:init ignored: invalid payload');
+        socket.emit('scope:init:result', { requestId, scopeId, success: false, error: 'INVALID_PAYLOAD' });
+        return;
+      }
+      log.info({ event: 'scope_init_command', requestId, scopeId, generation }, 'scope:init received');
+      try {
+        const runtime = await scopeManager.init(scopeId, generation);
+        socket.emit('scope:init:result', { requestId, scopeId, success: true, runtime });
+      } catch (error) {
+        const code = scopeErrorCode(error, 'CGROUP_UNAVAILABLE');
+        log.warn(
+          { event: 'scope_init_failed', requestId, scopeId, generation, errorCode: code },
+          'scope:init failed',
+        );
+        socket.emit('scope:init:result', { requestId, scopeId, success: false, error: code });
+      }
+    });
+
+    socket.on('scope:release', async (raw: unknown) => {
+      const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+      const scopeId = typeof data.scopeId === 'string' ? data.scopeId : '';
+      let generation: number | undefined;
+      let generationValid = true;
+      if (data.generation !== undefined) {
+        if (
+          typeof data.generation === 'number' &&
+          Number.isInteger(data.generation) &&
+          data.generation >= 0
+        ) {
+          generation = data.generation;
+        } else {
+          generationValid = false;
+        }
+      }
+      if (!requestId || !isValidScopeId(scopeId) || !generationValid) {
+        log.warn({ event: 'scope_release_invalid_payload', requestId, scopeId }, 'scope:release ignored: invalid payload');
+        socket.emit('scope:release:result', { requestId, scopeId, success: false, error: 'INVALID_PAYLOAD' });
+        return;
+      }
+      log.info(
+        { event: 'scope_release_command', requestId, scopeId, ...(generation !== undefined ? { generation } : {}) },
+        'scope:release received',
+      );
+      try {
+        const result = await scopeManager.release(scopeId, generation);
+        socket.emit('scope:release:result', {
+          requestId,
+          scopeId,
+          success: result.success,
+          ...(result.error ? { error: result.error } : {}),
+          ...(result.details ? { details: result.details } : {}),
+        });
+      } catch (error) {
+        const code = scopeErrorCode(error, 'SCOPE_RELEASE_FAILED');
+        log.warn(
+          { event: 'scope_release_failed', requestId, scopeId, errorCode: code },
+          'scope:release failed',
+        );
+        socket.emit('scope:release:result', { requestId, scopeId, success: false, error: code });
+      }
+    });
+
+    socket.on('scope:reconcile', async (raw: unknown) => {
+      const data = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+      const rawDesired = data.desired;
+      const desired: ScopeReconcileDesired[] = [];
+      let valid = Boolean(requestId) && Array.isArray(rawDesired);
+      if (Array.isArray(rawDesired)) {
+        for (const item of rawDesired) {
+          if (!item || typeof item !== 'object') {
+            valid = false;
+            break;
+          }
+          const record = item as Record<string, unknown>;
+          if (
+            typeof record.scopeId !== 'string' ||
+            !isValidScopeId(record.scopeId) ||
+            typeof record.generation !== 'number' ||
+            !Number.isInteger(record.generation) ||
+            record.generation < 0 ||
+            (record.action !== 'KEEP' && record.action !== 'RELEASE')
+          ) {
+            valid = false;
+            break;
+          }
+          desired.push({
+            scopeId: record.scopeId,
+            generation: record.generation,
+            action: record.action,
+          });
+        }
+      }
+      if (!valid) {
+        log.warn({ event: 'scope_reconcile_invalid_payload', requestId }, 'scope:reconcile ignored: invalid payload');
+        socket.emit('scope:reconcile:result', {
+          requestId,
+          success: false,
+          error: 'INVALID_PAYLOAD',
+          scopes: [],
+        });
+        return;
+      }
+      log.info(
+        { event: 'scope_reconcile_command', requestId, count: desired.length },
+        'scope:reconcile received',
+      );
+      try {
+        const scopes = await scopeManager.reconcile(desired);
+        socket.emit('scope:reconcile:result', { requestId, scopes });
+      } catch (error) {
+        const code = scopeErrorCode(error, 'SCOPE_RELEASE_FAILED');
+        log.warn(
+          { event: 'scope_reconcile_failed', requestId, errorCode: code },
+          'scope:reconcile failed',
+        );
+        socket.emit('scope:reconcile:result', {
+          requestId,
+          success: false,
+          error: code,
+          scopes: [],
+        });
+      }
+    });
+  }
 
   socket.on('error', (data: ErrorPayload) => {
     // 先落盘终态再走既有分支（`process.exit` 之前）；`error` 为终态，后续 disconnect 不覆盖。
@@ -1028,7 +1259,14 @@ export function connectToServer(
         // silent：同 sessionId 重建时旧 bridge 不得向服务端发 stopped（会删除新会话映射）
         await existingBridge.stop({ silent: true }).catch(() => {});
       }
-      const spawner = createSpawner(data.serverType, data.sessionId, data.cwd);
+      const resourceScopeId = parsePayloadScopeId(data.resourceScopeId);
+      const spawner = createSpawner(
+        data.serverType,
+        data.sessionId,
+        data.cwd,
+        scopeManager,
+        resourceScopeId,
+      );
       if (data.mcpEndpoint) {
         // 确保回环服务已 listening 后再读取 port 并注入（启动失败时 fail loudly，不静默注入端口 0）
         await mcpServerReady;
@@ -1068,6 +1306,8 @@ export function connectToServer(
         ...(options.context?.prependBlocks?.length
           ? { prependContextBlocks: options.context.prependBlocks }
           : {}),
+        ...(resourceScopeId ? { resourceScopeId } : {}),
+        ...(scopeManager ? { scopeManager } : {}),
       }, spawner);
 
       acpBridges.set(data.sessionId, bridge);
@@ -1271,7 +1511,14 @@ export function connectToServer(
         // silent：同 sessionId 重建时旧 bridge 不得向服务端发 stopped（会删除新会话映射）
         await existingBridge.stop({ silent: true }).catch(() => {});
       }
-      const spawner = createSpawner(data.serverType, data.sessionId, data.cwd);
+      const resourceScopeId = parsePayloadScopeId(data.resourceScopeId);
+      const spawner = createSpawner(
+        data.serverType,
+        data.sessionId,
+        data.cwd,
+        scopeManager,
+        resourceScopeId,
+      );
       if (data.mcpEndpoint) {
         // 确保回环服务已 listening 后再读取 port 并注入（启动失败时 fail loudly，不静默注入端口 0）
         await mcpServerReady;
@@ -1296,6 +1543,8 @@ export function connectToServer(
         initialModeId: data.modeId,
         initialModelId: data.modelId,
         providersSync: data.providersSync,
+        ...(resourceScopeId ? { resourceScopeId } : {}),
+        ...(scopeManager ? { scopeManager } : {}),
         checkpointHandler,
         checkpointPath: data.cwd,
         onCheckpointCreated: (payload: CheckpointCreatedPayload) => {
@@ -2387,7 +2636,11 @@ export function connectToServer(
       socket.emit('pty:error', { ptyId, code: 'SPAWN_FAILED', message: 'SPAWN_FAILED' });
       return;
     }
-    log.info({ event: 'pty_open', ptyId, sessionId }, 'pty open requested');
+    const resourceScopeId = scopeManager ? parsePayloadScopeId(data?.resourceScopeId) : undefined;
+    log.info(
+      { event: 'pty_open', ptyId, sessionId, ...(resourceScopeId ? { resourceScopeId } : {}) },
+      'pty open requested',
+    );
     await ptyManager.open(
       {
         ptyId,
@@ -2395,6 +2648,7 @@ export function connectToServer(
         cwd,
         cols: typeof data?.cols === 'number' ? data.cols : undefined,
         rows: typeof data?.rows === 'number' ? data.rows : undefined,
+        ...(resourceScopeId ? { resourceScopeId } : {}),
       },
       ptySink,
     );

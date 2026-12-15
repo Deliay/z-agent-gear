@@ -30,16 +30,21 @@ const FALLBACK_RETRY_MAX = 3;
 const FALLBACK_RETRY_BASE_MS = 100;
 
 class WorkflowOrchestrator {
+  private engineHooks?: Parameters<typeof workflowEngine.registerHooks>[0];
+
   /** 注册为引擎 hook + 会话结束兜底回调（服务启动时调用一次） */
   register(): void {
-    workflowEngine.registerHooks({
-      onNodeStart: (instance, node) => this.startNodeSession(instance, node),
-      onNodeRework: (instance, node, payload) => this.reworkNodeSession(instance, node, payload),
-      onNodeResume: (instance, node) => this.resumeNodeSession(instance, node),
-      onNodeDone: (instance, node) => this.endNodeSession(instance, node),
-      onNodeRestart: (instance, node, payload) => this.restartNodeSession(instance, node, payload),
-      onNodeSessionOrphaned: (instance, sessionIds) => this.closeOrphanedSessions(instance, sessionIds),
-    });
+    if (!this.engineHooks) {
+      this.engineHooks = {
+        onNodeStart: (instance, node) => this.startNodeSession(instance, node),
+        onNodeRework: (instance, node, payload) => this.reworkNodeSession(instance, node, payload),
+        onNodeResume: (instance, node) => this.resumeNodeSession(instance, node),
+        onNodeDone: (instance, node) => this.endNodeSession(instance, node),
+        onNodeRestart: (instance, node, payload) => this.restartNodeSession(instance, node, payload),
+        onNodeSessionOrphaned: (instance, sessionIds) => this.closeOrphanedSessions(instance, sessionIds),
+      };
+    }
+    workflowEngine.registerHooks(this.engineHooks);
     sessionService.onSessionEnded((sessionId) => this.handleSessionEnded(sessionId));
     sessionService.onSessionRemoved((sessionId) => this.handleSessionRemoved(sessionId));
     sessionService.onSessionIdled((sessionId) => this.handleSessionIdled(sessionId));
@@ -189,6 +194,9 @@ class WorkflowOrchestrator {
       worktreeCommitter,
       workflowInstanceId: instance._id.toString(),
       workflowNodeId: node.nodeId,
+      ...(instance.resourceScopeId
+        ? { resourceScopeId: instance.resourceScopeId.toString() }
+        : {}),
       resourceWorkspaceId: instance.resourceWorkspaceId
         ? instance.resourceWorkspaceId.toString()
         : undefined,

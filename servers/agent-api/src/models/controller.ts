@@ -20,6 +20,19 @@ const controllerSchema = new mongoose.Schema({
   platform: { type: String },
   // 交互式 PTY 终端能力（agent-gear register 上报，controller-api 白名单归一化写入；缺省 false）
   ptyAvailable: { type: Boolean, default: false },
+  // 资源进程域能力（agent-gear register 上报，controller-api 白名单归一化写入；旧版/缺省 null）
+  resourceScopeCapabilities: {
+    type: new mongoose.Schema(
+      {
+        supported: { type: Boolean, default: false },
+        cgroupV2: { type: Boolean, default: false },
+        dockerProxy: { type: Boolean, default: false },
+        platform: { type: String, default: null },
+      },
+      { _id: false },
+    ),
+    default: null,
+  },
   // 新建会话默认注入的 MCP；历史行缺失该字段时由 resolver 归一为
   // { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }
   defaultMcp: {

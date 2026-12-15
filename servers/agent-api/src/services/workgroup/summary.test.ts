@@ -117,7 +117,7 @@ describe('summary（T-WGSTB19~21）', () => {
     const summaries = await listWorkgroupSummaries(USER_ID);
     expect(summaries).toHaveLength(1);
     expect(Object.keys(summaries[0]).sort()).toEqual(
-      ['createdAt', 'id', 'memberCount', 'name', 'status', 'unreadForHuman'].sort(),
+      ['createdAt', 'id', 'memberCount', 'name', 'status', 'unreadForHuman', 'resourceUnreleased'].sort(),
     );
     expect(summaries[0]).toMatchObject({ id: String(groupId), name: 'Alpha', status: 'ACTIVE' });
     expect(aggregateMember).toHaveBeenCalledTimes(1);

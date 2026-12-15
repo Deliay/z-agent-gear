@@ -18,7 +18,14 @@ export class GatewayService {
     };
   }
 
-  async create(controllerId: string, userId: string, name: string, port: number, maxPerController: number): Promise<Record<string, unknown>> {
+  async create(
+    controllerId: string,
+    userId: string,
+    name: string,
+    port: number,
+    maxPerController: number,
+    resourceScopeId?: string | null,
+  ): Promise<Record<string, unknown>> {
     const controller = await Controller.findOne({ _id: controllerId, ...actorFilter(userId) }).lean();
     if (!controller) {
       throw new Error('Controller not found');
@@ -44,7 +51,14 @@ export class GatewayService {
       throw new Error('Gateway name already exists');
     }
 
-    const doc = await Gateway.create({ controllerId, userId, name, port, status: 'active' });
+    const doc = await Gateway.create({
+      controllerId,
+      userId,
+      name,
+      port,
+      status: 'active',
+      ...(resourceScopeId ? { resourceScopeId } : {}),
+    });
 
     await publish(COMMAND_CHANNEL, {
       type: 'tunnel:create',
@@ -53,6 +67,49 @@ export class GatewayService {
     });
 
     return this.mapGateway(doc.toObject());
+  }
+
+  /** 根进程域释放：按 resourceScopeId + tenantId 精确删除并逐条发送 tunnel:close。 */
+  async deleteByScope(scope: {
+    _id: string;
+    tenantId: string;
+  }): Promise<{ deleted: number; failed: number; errors: string[] }> {
+    const errors: string[] = [];
+    let deleted = 0;
+    let failed = 0;
+    const rows = await Gateway.find({
+      resourceScopeId: scope._id,
+      tenantId: scope.tenantId,
+    }).lean();
+    for (const row of rows) {
+      try {
+        const removed = await Gateway.findOneAndDelete({
+          _id: row._id,
+          resourceScopeId: scope._id,
+          tenantId: scope.tenantId,
+        }).lean();
+        if (!removed) continue;
+        deleted += 1;
+        try {
+          await publish(COMMAND_CHANNEL, {
+            type: 'tunnel:close',
+            controllerId: String(row.controllerId),
+            port: row.port,
+          });
+        } catch (err) {
+          failed += 1;
+          errors.push(
+            `gateway ${String(row._id)} tunnel close: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } catch (err) {
+        failed += 1;
+        errors.push(
+          `gateway ${String(row._id)} delete: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return { deleted, failed, errors };
   }
 
   async delete(controllerId: string, userId: string, name: string): Promise<boolean> {
@@ -81,6 +138,7 @@ export class GatewayService {
       createdAt: (doc.createdAt as Date).toISOString(),
       // 派生只读字段：与代理路由同源的完整外网地址（不落库，PUBLIC_BASE_URL 单一来源）
       endpoint: buildGatewayEndpoint(config.publicBaseUrl, controllerId, name),
+      resourceScopeId: doc.resourceScopeId ? String(doc.resourceScopeId) : null,
     };
   }
 }

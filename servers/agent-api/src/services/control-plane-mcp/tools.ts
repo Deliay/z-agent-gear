@@ -532,6 +532,7 @@ async function triggerWorkflow(
       workspaceId: projectWorkspaceId,
       name: name ?? String(configured.name),
       nodes,
+      creationOrigin: 'AUTOMATION',
       ...(createWorkflowWorktree !== undefined ? { createWorkflowWorktree } : {}),
     })) as unknown as Record<string, unknown>;
     const instanceNodes = (instance.nodes as Array<Record<string, unknown>>) ?? [];

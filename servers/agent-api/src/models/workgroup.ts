@@ -72,12 +72,29 @@ const workgroupSchema = new mongoose.Schema(
     },
     archivedAt: { type: Date, default: null },
     deletedAt: { type: Date, default: null },
+    // 资源进程域绑定（Issue #829；普通共享/历史数据为 null）
+    resourceScopeId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ResourceScope',
+      default: null,
+    },
+    resourceScopeRelation: {
+      type: String,
+      enum: ['OWNED', 'INHERITED'],
+      default: null,
+    },
+    isolationMode: {
+      type: String,
+      enum: ['SUB_WORKER', 'SHARED'],
+      default: null,
+    },
   },
   { timestamps: true },
 );
 
 // 列表口径（生产 autoIndex=false：由迁移 030 幂等创建）
 workgroupSchema.index({ tenantId: 1, createdAt: -1 });
+workgroupSchema.index({ resourceScopeId: 1 }, { name: 'workgroup_resource_scope' });
 
 applyTenantScope(workgroupSchema);
 applyWorkspaceScope(workgroupSchema);

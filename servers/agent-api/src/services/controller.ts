@@ -281,6 +281,24 @@ export class ControllerService {
       worktreeDir: (controller as any).worktreeDir || null,
       // 交互式 PTY 终端能力（存量文档缺字段归一 false，非空 GraphQL 字段防崩）
       ptyAvailable: controller.ptyAvailable === true,
+      resourceScopeCapabilities:
+        controller.resourceScopeCapabilities &&
+        typeof controller.resourceScopeCapabilities === 'object'
+          ? {
+              supported:
+                (controller.resourceScopeCapabilities as { supported?: unknown }).supported === true,
+              cgroupV2:
+                (controller.resourceScopeCapabilities as { cgroupV2?: unknown }).cgroupV2 === true,
+              dockerProxy:
+                (controller.resourceScopeCapabilities as { dockerProxy?: unknown }).dockerProxy ===
+                true,
+              platform:
+                typeof (controller.resourceScopeCapabilities as { platform?: unknown }).platform ===
+                'string'
+                  ? String((controller.resourceScopeCapabilities as { platform: string }).platform)
+                  : null,
+            }
+          : null,
       lastHeartbeatAt: controller.lastHeartbeatAt ? (controller.lastHeartbeatAt as Date).toISOString() : null,
       createdAt: (controller.createdAt as Date).toISOString(),
       updatedAt: (controller.updatedAt as Date).toISOString(),

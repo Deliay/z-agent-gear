@@ -111,6 +111,10 @@ function sameStringArray(a: string[], b: string[]): boolean {
   return a.every((item, index) => item === b[index]);
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 function toDateMillis(value: unknown): number {
   if (value instanceof Date) return value.getTime();
   if (typeof value === 'string') {
@@ -360,6 +364,8 @@ export class ACPSessionManager {
       requestId?: string;
       /** 跨 Harness 会话接力交接包（`acp:start.context.handoffPack`） */
       context?: { handoffPack?: string };
+      /** 资源进程域 ID（仅非空字符串时下发；旧控制器忽略） */
+      resourceScopeId?: string;
     },
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
     let statusAtStart = 'creating';
@@ -404,6 +410,10 @@ export class ACPSessionManager {
       }
       if (opts?.context?.handoffPack) {
         startPayload.context = { handoffPack: opts.context.handoffPack };
+      }
+      const resourceScopeId = nonEmptyString(opts?.resourceScopeId);
+      if (resourceScopeId) {
+        startPayload.resourceScopeId = resourceScopeId;
       }
       controllerSocket.emit('acp:start', withTraceMeta(startPayload));
       // 发出即登记 MCP 归属：真实 agent 会在 session/new 期间发起 MCP initialize，
@@ -1981,6 +1991,7 @@ export class ACPSessionManager {
         systemPrompt?: { mode: 'append'; content: Array<{ type: 'text'; text: string }> };
         prependBlocks?: Array<{ type: 'text'; text: string }>;
       };
+      resourceScopeId?: string;
     },
     requestIdParam?: string,
   ): Promise<{ success: boolean; error?: string; acpSessionId?: string }> {
@@ -2012,6 +2023,10 @@ export class ACPSessionManager {
     for (const key of ['mcpEndpoint', 'mcpServers', 'additionalDirectories', 'modeId', 'modelId', 'providersSync', 'systemPrompt', 'context'] as const) {
       const value = payload[key];
       if (value !== undefined) rebuildPayload[key] = value;
+    }
+    const resourceScopeId = nonEmptyString(payload.resourceScopeId);
+    if (resourceScopeId) {
+      rebuildPayload.resourceScopeId = resourceScopeId;
     }
 
     const controllerSocket = active.controllerSocket;
@@ -2089,6 +2104,7 @@ export class ACPSessionManager {
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
     providersSync?: ProvidersSyncPayload,
+    resourceScopeId?: string,
   ): Promise<{ success: boolean; error?: string }> {
     const settleStarting = this.trackStarting(sessionId);
     try {
@@ -2121,6 +2137,10 @@ export class ACPSessionManager {
       }
       if (providersSync) {
         resumePayload.providersSync = providersSync;
+      }
+      const scopeId = nonEmptyString(resourceScopeId);
+      if (scopeId) {
+        resumePayload.resourceScopeId = scopeId;
       }
       controllerSocket.emit('acp:resume', withTraceMeta(resumePayload));
       // 同 acp:start：发出即登记 MCP 归属，覆盖 resume 启动窗口内的 MCP 握手
@@ -2215,6 +2235,7 @@ export class ACPSessionManager {
     initial?: { modeId?: string; modelId?: string },
     additionalDirectories?: string[],
     providersSync?: ProvidersSyncPayload,
+    resourceScopeId?: string,
   ): Promise<{ success: boolean; error?: string; externalSessionId?: string }> {
     let statusAtStart = 'creating';
     const settleStarting = this.trackStarting(sessionId);
@@ -2251,6 +2272,8 @@ export class ACPSessionManager {
         forkPayload.additionalDirectories = additionalDirectories;
       }
       if (providersSync) forkPayload.providersSync = providersSync;
+      const scopeId = nonEmptyString(resourceScopeId);
+      if (scopeId) forkPayload.resourceScopeId = scopeId;
 
       this.logger.info(
         { event: 'fork.started', sessionId, sourceSessionId, controllerId },

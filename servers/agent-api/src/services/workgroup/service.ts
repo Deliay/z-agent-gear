@@ -103,6 +103,10 @@ export interface WorkgroupView {
   status: WorkgroupStatus;
   controllerId: string;
   workspaceId: string;
+  /** 资源进程域绑定（普通共享/历史数据为 null） */
+  resourceScopeId: string | null;
+  resourceScopeRelation: 'OWNED' | 'INHERITED' | null;
+  isolationMode: 'SUB_WORKER' | 'SHARED' | null;
   /** 工作组目标（只读投影；历史缺失归一空串） */
   goal: string;
   /** 组默认 Agent 配置（只读投影；历史缺失/空对象归一 null） */
@@ -240,6 +244,7 @@ interface CallerSessionSnapshot {
   acpServerType: string;
   modeId?: string;
   modelId?: string;
+  resourceScopeId?: string | null;
 }
 
 function iso(value: unknown): string | null {
@@ -459,6 +464,9 @@ export class WorkgroupService {
       acpServerType: String(session.acpServerType),
       modeId: session.currentModeId ? String(session.currentModeId) : undefined,
       modelId: session.currentModelId ? String(session.currentModelId) : undefined,
+      resourceScopeId: (session as unknown as { resourceScopeId?: unknown }).resourceScopeId
+        ? String((session as unknown as { resourceScopeId: unknown }).resourceScopeId)
+        : null,
     };
   }
 
@@ -485,6 +493,7 @@ export class WorkgroupService {
       workspaceId: unknown;
       controllerId: unknown;
       controllerWorkspaceId: unknown;
+      resourceScopeId?: unknown;
       worktreeMode?: unknown;
       worktreePath?: string | null;
       worktreeBranch?: string | null;
@@ -541,6 +550,7 @@ export class WorkgroupService {
           ? { enableWorktree: true, worktreeBranchSuffix }
           : {}),
         resourceWorkspaceId: String(group.workspaceId),
+        ...(group.resourceScopeId ? { resourceScopeId: String(group.resourceScopeId) } : {}),
         workgroupInstanceId: String(group._id),
         workgroupMemberId: String(member._id),
         workgroupMemberSlug: member.slug,
@@ -651,6 +661,9 @@ export class WorkgroupService {
         modeId?: string;
         modelId?: string;
       };
+      creationOrigin?: 'USER' | 'SESSION' | 'AUTOMATION';
+      callerSessionId?: string | null;
+      isolationMode?: 'SUB_WORKER' | 'SHARED' | null;
     },
   ): Promise<{ workgroupId: string; name: string }> {
     const { name, goal, worktreeMode } = params;
@@ -700,9 +713,44 @@ export class WorkgroupService {
       }
     }
 
+    const rootId = new mongoose.Types.ObjectId();
+    const creationOrigin = params.creationOrigin ?? 'AUTOMATION';
+    let scopeResolution: {
+      resourceScopeId: string | null;
+      resourceScopeRelation: 'OWNED' | 'INHERITED' | null;
+      isolationMode: 'SUB_WORKER' | 'SHARED';
+    } = { resourceScopeId: null, resourceScopeRelation: null, isolationMode: 'SHARED' };
+    if (creationOrigin !== 'AUTOMATION') {
+      try {
+        const { resourceScopeService } = await import('../resource-scope/service.js');
+        scopeResolution = await resourceScopeService.resolveRootForCreation({
+          origin: creationOrigin,
+          userId,
+          tenantId: getWorkspaceContext()?.tenantId ?? null,
+          resourceWorkspaceId: params.workspaceId,
+          rootKind: 'WORKGROUP',
+          rootId: rootId.toString(),
+          rootName: name,
+          controllerId: params.controllerId,
+          isolationMode: params.isolationMode ?? null,
+          callerSessionId: params.callerSessionId ?? null,
+        });
+      } catch (err) {
+        if (provisioned) {
+          await rollbackProvisionedWorktree({
+            controllerId: params.controllerId,
+            repoPath: provisionRepoPath,
+            worktreePath: provisioned.worktreePath,
+          });
+        }
+        throw err;
+      }
+    }
+
     let group: { _id: mongoose.Types.ObjectId } & Record<string, unknown>;
     try {
       group = (await Workgroup.create({
+        _id: rootId,
         userId,
         workspaceId: params.workspaceId,
         controllerWorkspaceId: params.controllerWorkspaceId,
@@ -714,6 +762,9 @@ export class WorkgroupService {
           initNewWorktree: mirrorInitNewWorktree(worktreeMode),
         },
         worktreeMode,
+        resourceScopeId: scopeResolution.resourceScopeId,
+        resourceScopeRelation: scopeResolution.resourceScopeRelation,
+        isolationMode: scopeResolution.isolationMode,
         ...(provisioned
           ? {
               worktreePath: provisioned.worktreePath,
@@ -724,6 +775,14 @@ export class WorkgroupService {
         status: 'ACTIVE',
       })) as never;
     } catch (err) {
+      if (scopeResolution.resourceScopeRelation === 'OWNED' && scopeResolution.resourceScopeId) {
+        try {
+          const { resourceScopeService } = await import('../resource-scope/service.js');
+          await resourceScopeService.deleteScope(scopeResolution.resourceScopeId);
+        } catch (scopeErr) {
+          logger.warn({ event: 'workgroup-create-rollback-scope-failed', err: scopeErr }, 'rollback scope failed');
+        }
+      }
       if (provisioned) {
         await rollbackProvisionedWorktree({
           controllerId: params.controllerId,
@@ -773,6 +832,8 @@ export class WorkgroupService {
         orchestratorMemberId,
         provisioned,
         provisionRepoPath,
+        resourceScopeId: scopeResolution.resourceScopeId,
+        resourceScopeRelation: scopeResolution.resourceScopeRelation,
       });
       const reason = err instanceof Error ? err.message : String(err);
       throw err instanceof WorkgroupError
@@ -808,6 +869,8 @@ export class WorkgroupService {
         orchestratorMemberId,
         provisioned,
         provisionRepoPath,
+        resourceScopeId: scopeResolution.resourceScopeId,
+        resourceScopeRelation: scopeResolution.resourceScopeRelation,
       });
       throw err instanceof WorkgroupError
         ? err
@@ -851,6 +914,8 @@ export class WorkgroupService {
     orchestratorMemberId: string | null;
     provisioned: { worktreePath: string; worktreeBranch: string } | null;
     provisionRepoPath: string | null;
+    resourceScopeId?: string | null;
+    resourceScopeRelation?: string | null;
   }): Promise<void> {
     const workgroupId = String(input.group._id);
     const controllerId = String(input.group.controllerId);
@@ -891,6 +956,18 @@ export class WorkgroupService {
         { event: 'workgroup create rollback failed', workgroupId, err },
         'workgroup create rollback failed',
       );
+    }
+
+    if (input.resourceScopeRelation === 'OWNED' && input.resourceScopeId) {
+      try {
+        const { resourceScopeService } = await import('../resource-scope/service.js');
+        await resourceScopeService.deleteScope(input.resourceScopeId);
+      } catch (err) {
+        logger.warn(
+          { event: 'workgroup create rollback scope failed', workgroupId, err },
+          'workgroup create rollback scope failed',
+        );
+      }
     }
 
     if (input.provisioned) {
@@ -986,6 +1063,9 @@ export class WorkgroupService {
         modeId: snapshot.modeId,
         modelId: snapshot.modelId,
       },
+      creationOrigin: 'SESSION',
+      callerSessionId,
+      isolationMode: null,
     });
   }
 
@@ -1004,6 +1084,8 @@ export class WorkgroupService {
       worktreeMode?: unknown;
       /** 兼容入参：true = PER_MEMBER、false = NONE（缺省按组策略解析） */
       initNewWorktree?: unknown;
+      /** 执行模式（仅用户手动建组生效；缺省由服务端按控制器环境解析） */
+      isolationMode?: unknown;
     },
     opts: { withRuntime?: boolean; withEnvironment?: boolean } = {},
   ): Promise<WorkgroupView> {
@@ -1049,6 +1131,11 @@ export class WorkgroupService {
         ...(typeof input.modeId === 'string' ? { modeId: input.modeId } : {}),
         ...(typeof input.modelId === 'string' ? { modelId: input.modelId } : {}),
       },
+      creationOrigin: 'USER',
+      isolationMode:
+        input.isolationMode === 'SUB_WORKER' || input.isolationMode === 'SHARED'
+          ? input.isolationMode
+          : null,
     });
 
     const view = await this.get(userId, group.workgroupId, opts);
@@ -2744,6 +2831,31 @@ export class WorkgroupService {
     this.assertWritable();
     const group = await this.loadGroup(userId, workgroupId, true);
     await this.archiveGroup(userId, group as Record<string, unknown>);
+    // 根进程域释放顺序：平台侧收尾（归档已关闭成员会话）→ 控制器 scope:release → Worktree 清理
+    const scopedGroup = group as unknown as {
+      resourceScopeId?: unknown;
+      resourceScopeRelation?: string | null;
+      isolationMode?: string | null;
+    };
+    if (
+      scopedGroup.resourceScopeId &&
+      scopedGroup.resourceScopeRelation === 'OWNED' &&
+      scopedGroup.isolationMode === 'SUB_WORKER'
+    ) {
+      try {
+        const { resourceScopeService } = await import('../resource-scope/service.js');
+        await resourceScopeService.releaseForOwner(
+          'WORKGROUP',
+          String(group._id),
+          'WORKGROUP_DELETED',
+        );
+      } catch (err) {
+        logger.warn(
+          { event: 'delete-workgroup-scope-release-failed', workgroupId, err },
+          'release workgroup root scope failed',
+        );
+      }
+    }
     if (opts?.destroyWorktrees !== false) {
       // 缺省 true：软删前清理，避免磁盘孤儿（D-C7）
       await cleanupGroupWorktreesBestEffort(userId, workgroupId);
@@ -2877,6 +2989,15 @@ export class WorkgroupService {
         status: group.status as WorkgroupStatus,
         controllerId: String(group.controllerId),
         workspaceId: String(group.workspaceId),
+        resourceScopeId: group.resourceScopeId ? String(group.resourceScopeId) : null,
+        resourceScopeRelation:
+          group.resourceScopeRelation === 'OWNED' || group.resourceScopeRelation === 'INHERITED'
+            ? group.resourceScopeRelation
+            : null,
+        isolationMode:
+          group.isolationMode === 'SUB_WORKER' || group.isolationMode === 'SHARED'
+            ? group.isolationMode
+            : null,
         goal: typeof group.goal === 'string' ? group.goal : '',
         agentConfig: normalizeGroupAgentConfig(group.agentConfig),
         projectWorkspace,

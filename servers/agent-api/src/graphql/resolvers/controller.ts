@@ -36,6 +36,19 @@ export const controllerResolvers = {
      * 交互式终端能力（Issue #725）：存量文档缺字段时归一为 false，避免非空字段崩查询。
      */
     ptyAvailable: (parent: Doc) => parent.ptyAvailable === true,
+    resourceScopeCapabilities: (parent: Doc) => {
+      const raw = parent.resourceScopeCapabilities as
+        | { supported?: unknown; cgroupV2?: unknown; dockerProxy?: unknown; platform?: unknown }
+        | null
+        | undefined;
+      if (!raw || typeof raw !== 'object') return null;
+      return {
+        supported: raw.supported === true,
+        cgroupV2: raw.cgroupV2 === true,
+        dockerProxy: raw.dockerProxy === true,
+        platform: typeof raw.platform === 'string' ? raw.platform : null,
+      };
+    },
     /**
      * 默认 MCP 归一：历史行缺失 → { useAllEnabled: true, serverIds: [], customMcpServerIds: [] }；
      * serverIds / customMcpServerIds 输出为字符串数组，并过滤已被删除的服务

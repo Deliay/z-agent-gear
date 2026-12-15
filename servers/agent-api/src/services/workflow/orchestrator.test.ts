@@ -167,6 +167,7 @@ function lastInputMessage(): string {
 describe('WorkflowOrchestrator', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    workflowEngine.clearHooks();
     vi.mocked(ConfiguredWorkflow.findById).mockReturnValue(leanQuery(makeConfigured()));
     vi.mocked(sessionService.create).mockResolvedValue({ id: 'sess-new' } as never);
     vi.mocked(McpServer.findOneAndUpdate).mockResolvedValue({ _id: oid('mcp-platform-1') } as never);

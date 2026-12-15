@@ -65,11 +65,21 @@ const sessionSchema = new mongoose.Schema({
   handedOffFromSessionId: { type: mongoose.Schema.Types.ObjectId, ref: 'Session', default: null },
   // 创建时系统提示词快照（≤32,000 字符；内容禁入日志明文，仅记长度）
   systemPrompt: { type: String, default: null },
+  // 资源进程域绑定（工作流节点/工作组成员会话继承；普通/分叉/接力会话 null）
+  resourceScopeId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'ResourceScope',
+    default: null,
+  },
 }, { timestamps: true });
 
 sessionSchema.index({ userId: 1, createdAt: -1 });
 sessionSchema.index({ controllerId: 1, status: 1 });
 sessionSchema.index({ tenantId: 1, workspaceId: 1 });
+sessionSchema.index(
+  { resourceScopeId: 1, status: 1 },
+  { name: 'session_resource_scope_status' },
+);
 // 会话归档列表（活跃/已归档双口径）
 sessionSchema.index({ userId: 1, archivedAt: 1, createdAt: -1 });
 // 删除工作区连带归档的精确匹配
