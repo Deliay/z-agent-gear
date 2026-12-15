@@ -3,11 +3,49 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { GET_WORKGROUP_SUMMARIES } from '@/graphql/workgroup';
 
-const { createWorkgroupMock, navigateMock, mutationOptions } = vi.hoisted(() => ({
+const { createWorkgroupMock, navigateMock, mutationOptions, controllerOverrides } = vi.hoisted(() => ({
   createWorkgroupMock: vi.fn(),
   navigateMock: vi.fn(),
   mutationOptions: [] as Array<Record<string, unknown> | undefined>,
+  controllerOverrides: { current: null as Array<Record<string, unknown>> | null },
 }));
+
+const DEFAULT_CONTROLLERS = [
+  {
+    id: 'c-local',
+    name: '本地主机',
+    status: 'online',
+    type: 'local',
+    cloudHost: null,
+    resourceScopeCapabilities: {
+      supported: true,
+      cgroupV2: true,
+      dockerProxy: false,
+      platform: 'linux',
+    },
+  },
+  {
+    id: 'c-cloud',
+    name: '云电脑可用',
+    status: 'online',
+    type: 'cloud',
+    cloudHost: { status: 'RUNNING', deletedAt: null },
+    resourceScopeCapabilities: {
+      supported: true,
+      cgroupV2: true,
+      dockerProxy: true,
+      platform: 'linux',
+    },
+  },
+  {
+    id: 'c-cloud-stopped',
+    name: '云电脑已停止',
+    status: 'online',
+    type: 'cloud',
+    cloudHost: { status: 'STOPPED', deletedAt: null },
+  },
+  { id: 'c-offline', name: '离线主机', status: 'offline', type: 'local' },
+];
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
@@ -22,30 +60,7 @@ vi.mock('@apollo/client/react', () => ({
     if (name.includes('GetControllers')) {
       return {
         data: {
-          controllers: [
-            {
-              id: 'c-local',
-              name: '本地主机',
-              status: 'online',
-              type: 'local',
-              cloudHost: null,
-            },
-            {
-              id: 'c-cloud',
-              name: '云电脑可用',
-              status: 'online',
-              type: 'cloud',
-              cloudHost: { status: 'RUNNING', deletedAt: null },
-            },
-            {
-              id: 'c-cloud-stopped',
-              name: '云电脑已停止',
-              status: 'online',
-              type: 'cloud',
-              cloudHost: { status: 'STOPPED', deletedAt: null },
-            },
-            { id: 'c-offline', name: '离线主机', status: 'offline', type: 'local' },
-          ],
+          controllers: controllerOverrides.current ?? DEFAULT_CONTROLLERS,
         },
         loading: false,
       };
@@ -87,6 +102,7 @@ const { default: CreateWorkgroupDialog } = await import('../CreateWorkgroupDialo
 beforeEach(() => {
   vi.clearAllMocks();
   mutationOptions.length = 0;
+  controllerOverrides.current = null;
   createWorkgroupMock.mockResolvedValue({ data: { createWorkgroup: { id: 'wg-1' } } });
 });
 
@@ -167,6 +183,7 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
             modeId: 'mode-1',
             modelId: null,
             worktreeMode: 'PER_MEMBER',
+            isolationMode: 'SHARED',
           },
         },
       }),
@@ -234,5 +251,78 @@ describe('CreateWorkgroupDialog（T-WGOW1）', () => {
     );
     expect(screen.getByTestId('create-workgroup-dialog')).toBeInTheDocument();
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CreateWorkgroupDialog 执行模式选择与能力降级（T-WFRS-WEB4）', () => {
+  async function fillRequired(controllerId: string) {
+    fireEvent.change(screen.getByLabelText('工作组名称'), { target: { value: '模式组' } });
+    fireEvent.change(screen.getByLabelText('工作组目标'), { target: { value: '验证执行模式' } });
+    fireEvent.change(screen.getByLabelText('控制器'), { target: { value: controllerId } });
+  }
+
+  it('云电脑默认子工作隔离模式并可切换普通共享提交', async () => {
+    renderDialog();
+    await fillRequired('c-cloud');
+
+    const isolated = screen.getByRole('radio', { name: '子工作隔离模式' });
+    await waitFor(() => expect(isolated).toBeChecked());
+
+    fireEvent.click(screen.getByText('创建工作组'));
+    await waitFor(() => expect(createWorkgroupMock).toHaveBeenCalledTimes(1));
+    expect(createWorkgroupMock.mock.calls[0][0].variables.input.isolationMode).toBe('SUB_WORKER');
+
+    createWorkgroupMock.mockClear();
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }));
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked();
+    fireEvent.click(screen.getByText('创建工作组'));
+    await waitFor(() => expect(createWorkgroupMock).toHaveBeenCalledTimes(1));
+    expect(createWorkgroupMock.mock.calls[0][0].variables.input.isolationMode).toBe('SHARED');
+  });
+
+  it('本地控制器默认普通共享模式', async () => {
+    renderDialog();
+    await fillRequired('c-local');
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked(),
+    );
+  });
+
+  it('控制器不支持或能力缺失时展示降级提示但不阻断提交', async () => {
+    controllerOverrides.current = [
+      {
+        id: 'c-cloud-unsupported',
+        name: '云电脑不支持',
+        status: 'online',
+        type: 'cloud',
+        cloudHost: { status: 'RUNNING', deletedAt: null },
+        resourceScopeCapabilities: {
+          supported: false,
+          cgroupV2: false,
+          dockerProxy: false,
+          platform: 'linux',
+        },
+      },
+      {
+        id: 'c-cloud-nocap',
+        name: '云电脑未上报能力',
+        status: 'online',
+        type: 'cloud',
+        cloudHost: { status: 'RUNNING', deletedAt: null },
+      },
+    ];
+    renderDialog();
+    await fillRequired('c-cloud-unsupported');
+    expect(screen.getByTestId('create-workgroup-resource-scope-degrade-hint')).toHaveTextContent(
+      '当前控制器不支持进程域隔离，仅回收平台侧资源（会话 / 端口映射）',
+    );
+
+    fireEvent.change(screen.getByLabelText('控制器'), {
+      target: { value: 'c-cloud-nocap' },
+    });
+    expect(screen.getByTestId('create-workgroup-resource-scope-degrade-hint')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('创建工作组'));
+    await waitFor(() => expect(createWorkgroupMock).toHaveBeenCalledTimes(1));
+    expect(createWorkgroupMock.mock.calls[0][0].variables.input.isolationMode).toBe('SUB_WORKER');
   });
 });

@@ -27,6 +27,79 @@ export interface WorkflowNodeSessionBehaviorFields {
 
 export type InstantiateSource = 'CONFIGURED' | 'TEMPLATE' | 'BLANK'
 
+/** 资源进程域状态（contracts/resource-scope.graphql） */
+export type ResourceScopeStatus =
+  | 'NONE'
+  | 'PROVISIONING'
+  | 'ACTIVE'
+  | 'DEGRADED'
+  | 'RELEASING'
+  | 'RELEASED'
+  | 'RELEASE_FAILED'
+
+/** 执行模式：子工作隔离模式 / 普通共享模式 */
+export type ResourceScopeIsolationMode = 'SUB_WORKER' | 'SHARED'
+
+/** 根所有者关系：OWNED = 根所有者；INHERITED = 递归继承父级进程域 */
+export type ResourceScopeRelation = 'OWNED' | 'INHERITED'
+
+export type ResourceScopeRootKind = 'WORKFLOW' | 'WORKGROUP'
+
+export type ResourceScopeStaleBindingStatus = 'RELEASE_FAILED' | 'RELEASED'
+
+export interface ResourceScopeStaleBindingData {
+  controllerId: string
+  controllerName: string | null
+  status: ResourceScopeStaleBindingStatus
+  error: string | null
+  recordedAt: string
+}
+
+export interface ResourceScopeChildData {
+  kind: ResourceScopeRootKind
+  id: string
+  name: string
+}
+
+export interface ResourceScopeRuntimeData {
+  cgroupV2: boolean
+  dockerProxy: boolean
+}
+
+export interface ResourceScopeGatewayData {
+  id: string
+  controllerId: string
+  name: string
+  port: number
+  status: string
+  createdAt: string
+  endpoint: string
+  resourceScopeId?: string | null
+}
+
+export interface ResourceScopeData {
+  id: string
+  rootKind: ResourceScopeRootKind
+  rootId: string
+  rootName: string
+  controllerId: string
+  isolationMode: ResourceScopeIsolationMode
+  status: ResourceScopeStatus
+  degradeReason: string | null
+  releaseError: string | null
+  activeSessionCount: number
+  children: ResourceScopeChildData[]
+  gateways: ResourceScopeGatewayData[]
+  staleBindings: ResourceScopeStaleBindingData[]
+  canRelease: boolean
+  canRetryRelease: boolean
+  resourceUnreleased: boolean
+  runtime: ResourceScopeRuntimeData | null
+  releasedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
 /** 已配置工作流来源：PLATFORM（平台模板/空白创建，默认）/ REPO（项目仓库模板） */
 export type ConfiguredWorkflowSourceKind = 'PLATFORM' | 'REPO'
 
@@ -123,7 +196,7 @@ export interface WorkflowNodeFailInfoData {
   /**
    * SESSION_STUCK（提醒后仍会停止）/ LLM_REPORTED（LLM 调用 failCurrentNode）/
    * SESSION_START_FAILED（节点会话启动失败或被移除）/ RETRY_EXHAUSTED（中断自动重试 10 次用尽）/
-   * CONTROLLER_UNAVAILABLE（实例接续时收敛）/ MANUAL（人工「立即失败」）
+   * CONTROLLER_UNAVAILABLE（实例接续时收敛）/ RESOURCE_SCOPE_RELEASED（根进程域释放时收敛）/ MANUAL（人工「立即失败」）
    */
   source: string
   at: string
@@ -226,6 +299,12 @@ export interface WorkflowInstanceSummaryData {
   nodes?: WorkflowNodeSummaryData[]
   /** 实例不可用原因；null = 可用（字段级实时判定） */
   unavailableReason?: WorkflowInstanceUnavailableReason
+  /** 进程域关系：OWNED 根 / INHERITED 派生 / null 共享模式或旧数据 */
+  resourceScopeRelation?: ResourceScopeRelation | null
+  /** 执行模式：SUB_WORKER / SHARED / null 旧数据 */
+  isolationMode?: ResourceScopeIsolationMode | null
+  /** 派生布尔（服务端单一来源）：是否仍持有未释放资源；列表不装配完整 resourceScope */
+  resourceUnreleased?: boolean | null
   // 归属对象（集中列表展示所属工作区/控制器）；可能已被删除，消费方须判空
   workspace: { id: string; name: string } | null
   controller: { id: string; name: string } | null
@@ -245,6 +324,8 @@ export interface WorkflowInstanceData extends WorkflowInstanceSummaryData {
   pullRequestLinks: WorkflowPullRequestLinkData[]
   /** 接续历史（时间升序） */
   continuationHistory?: WorkflowContinuationData[]
+  /** 进程域详情（仅详情请求装配；共享模式/旧数据为 null） */
+  resourceScope?: ResourceScopeData | null
 }
 
 export interface WorkflowTemplateNodeInput extends WorkflowNodeSessionBehaviorFields {
@@ -317,6 +398,8 @@ export interface InstantiateWorkflowInput {
   nodes: ConfiguredWorkflowNodeInput[]
   // 是否为工作流创建独立 Worktree（默认 false）
   createWorkflowWorktree?: boolean | null
+  /** 执行模式；缺省由服务端按控制器环境解析（云电脑默认 SUB_WORKER，非云电脑默认 SHARED） */
+  isolationMode?: ResourceScopeIsolationMode | null
 }
 
 export interface NodeHarnessMappingInput {
@@ -347,6 +430,74 @@ export interface WorkflowNodeUpdateInput extends WorkflowNodeSessionBehaviorFiel
   linkUpstreamPullRequest?: boolean | null
   sortOrder?: number | null
 }
+
+// ---------- 资源进程域 fragment / mutation ----------
+
+/** 进程域完整只读字段（不暴露宿主路径）；仅详情查询与释放/重试 mutation 使用 */
+export const RESOURCE_SCOPE_FIELDS = gql`
+  fragment ResourceScopeFields on ResourceScope {
+    id
+    rootKind
+    rootId
+    rootName
+    controllerId
+    isolationMode
+    status
+    degradeReason
+    releaseError
+    activeSessionCount
+    children {
+      kind
+      id
+      name
+    }
+    gateways {
+      id
+      controllerId
+      name
+      port
+      status
+      createdAt
+      endpoint
+      resourceScopeId
+    }
+    staleBindings {
+      controllerId
+      controllerName
+      status
+      error
+      recordedAt
+    }
+    canRelease
+    canRetryRelease
+    resourceUnreleased
+    runtime {
+      cgroupV2
+      dockerProxy
+    }
+    releasedAt
+    createdAt
+    updatedAt
+  }
+`
+
+export const RELEASE_RESOURCE_SCOPE = gql`
+  mutation ReleaseResourceScope($rootKind: ResourceScopeRootKind!, $rootId: ID!) {
+    releaseResourceScope(rootKind: $rootKind, rootId: $rootId) {
+      ...ResourceScopeFields
+    }
+  }
+  ${RESOURCE_SCOPE_FIELDS}
+`
+
+export const RETRY_RELEASE_RESOURCE_SCOPE = gql`
+  mutation RetryReleaseResourceScope($rootKind: ResourceScopeRootKind!, $rootId: ID!) {
+    retryReleaseResourceScope(rootKind: $rootKind, rootId: $rootId) {
+      ...ResourceScopeFields
+    }
+  }
+  ${RESOURCE_SCOPE_FIELDS}
+`
 
 // ---------- Query ----------
 
@@ -477,6 +628,9 @@ export const WORKFLOW_INSTANCE_LIST_FIELDS = gql`
     lastNodeStatus
     archived
     unavailableReason
+    resourceScopeRelation
+    isolationMode
+    resourceUnreleased
     workspace { id name }
     controller { id name }
     nodes { id type status }
@@ -524,6 +678,12 @@ export const GET_WORKFLOW_INSTANCE = gql`
       lastNodeStatus
       archived
       unavailableReason
+      resourceScopeRelation
+      isolationMode
+      resourceUnreleased
+      resourceScope {
+        ...ResourceScopeFields
+      }
       workspace { id name }
       controller { id name }
       workflowWorktreePath
@@ -608,6 +768,7 @@ export const GET_WORKFLOW_INSTANCE = gql`
       updatedAt
     }
   }
+  ${RESOURCE_SCOPE_FIELDS}
 `
 
 // ---------- Mutation ----------
@@ -818,4 +979,22 @@ export interface GetWorkflowInstancesQuery {
 
 export interface GetWorkflowInstanceQuery {
   workflowInstance: WorkflowInstanceData | null
+}
+
+export interface ReleaseResourceScopeMutation {
+  releaseResourceScope: ResourceScopeData
+}
+
+export interface ReleaseResourceScopeVariables {
+  rootKind: ResourceScopeRootKind
+  rootId: string
+}
+
+export interface RetryReleaseResourceScopeMutation {
+  retryReleaseResourceScope: ResourceScopeData
+}
+
+export interface RetryReleaseResourceScopeVariables {
+  rootKind: ResourceScopeRootKind
+  rootId: string
 }

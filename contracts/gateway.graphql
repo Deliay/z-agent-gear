@@ -9,6 +9,8 @@ type Gateway {
   # 形如 `https://host/api/gateway/{controllerId}/{name}/`；与平台 MCP agent-gateway-tools
   # 返回的 endpoint、前端展示地址逐字一致。
   endpoint: String!
+  # 创建该端点的会话若归属进程域则关联；无进程域为 null（只读）
+  resourceScopeId: ID
 }
 
 type GatewayList {

@@ -30,6 +30,8 @@ import { harnessLoginManager } from './harness-login-manager.js';
 import { mcpRelayService } from './mcp-relay.js';
 import { connectionFields, disconnectFields } from './socket-diagnostics.js';
 import { ptyRelayService } from './pty-relay.js';
+import { normalizeResourceScopeCapabilities } from './resource-scope-capabilities.js';
+import { resourceScopeRelayService } from './resource-scope-relay.js';
 
 const CURRENT_MAJOR_VERSION = '2';
 
@@ -42,6 +44,8 @@ interface RegisterPayload {
   platform?: string;
   /** 交互式 PTY 能力（agent-gear 探测上报；缺省/非 true 归一为 false）。 */
   ptyAvailable?: unknown;
+  /** 资源进程域能力（不可信载荷，白名单归一化；缺省/非法为 null）。 */
+  resourceScopeCapabilities?: unknown;
 }
 
 /** 事件报文顶层 `sessionId`（string）提取（A2 日志上下文）；缺失/非字符串返回 undefined。 */
@@ -252,6 +256,8 @@ export function createSocketIOServer(
             platform: payload.platform,
             // 不可信载荷白名单：严格 === true 才落 true；缺省/字符串/对象一律 false
             ptyAvailable: payload.ptyAvailable === true,
+            // 资源进程域能力：白名单归一化；缺省/旧版/非法归一 null
+            resourceScopeCapabilities: normalizeResourceScopeCapabilities(payload.resourceScopeCapabilities),
             lastIp: socket.handshake.address,
             lastHeartbeatAt: new Date(),
             $setOnInsert: { name: hostname },
@@ -292,6 +298,8 @@ export function createSocketIOServer(
 
         // 交互式 PTY 定向中继：登记控制器 socket（pty:* 上行按 controllerId 路由）
         ptyRelayService.registerControllerSocket(controller._id.toString(), socket);
+        // 资源进程域中继：登记控制器 socket（scope:* 下行定向 emit；scope:* 上行按 controllerId 路由）
+        resourceScopeRelayService.registerControllerSocket(controller._id.toString(), socket);
 
         // 重连对账：下发权威活跃会话与待清理会话，controller 据此收割孤儿进程（内部容错，不影响注册）
         await acpSessionManager.reconcileOnRegister(socket, controller._id.toString());
@@ -1143,6 +1151,31 @@ export function createSocketIOServer(
       ptyRelayService.handleControllerEvent(socket.data.controllerId, 'pty:error', payload);
     });
 
+    // 资源进程域上行事件（认证后转 relay；只记录元数据，不打印 payload 细节）
+    const scopeControllerEvents = [
+      'scope:adopted',
+      'scope:init:result',
+      'scope:release:result',
+      'scope:reconcile:result',
+    ] as const;
+    for (const scopeEvent of scopeControllerEvents) {
+      onEvent(socket, scopeEvent, async (payload: unknown) => {
+        if (!authenticated || !socket.data.controllerId) return;
+        try {
+          await resourceScopeRelayService.handleControllerEvent(
+            socket.data.controllerId,
+            scopeEvent,
+            payload,
+          );
+        } catch (err) {
+          logger.error(
+            { event: scopeEvent, err, controllerId: socket.data.controllerId },
+            'scope controller event error',
+          );
+        }
+      });
+    }
+
     socket.on('disconnect', async (reason: string, description?: unknown) => {
       await runWithLogContext({ userId: socket.data.userId, controllerId: socket.data.controllerId }, async () => {
       await withSpan('socket.disconnect', { socketId: socket.id, reason }, async () => {
@@ -1151,6 +1184,10 @@ export function createSocketIOServer(
       try {
         // 交互式 PTY：断连即回收（关闭该控制器全部 /pty 绑定连接 + 审计收口）
         ptyRelayService.handleControllerDisconnect(socket.id, socket.data.controllerId);
+        // 资源进程域 socket map 注销（仅当映射仍指向本连接；被接管的旧连接不得删除新连接映射）
+        if (socket.data.controllerId) {
+          resourceScopeRelayService.unregisterControllerSocket(socket.data.controllerId, socket);
+        }
         mcpRelayService.handleSocketDisconnect(socket.id);
         acpSessionSyncService.cleanupSocket(socket);
         // 失联 controller 的 pending 问询无法再收到响应：清 timer，避免 1800s（提问）/900s（权限审批）后误发 timeout

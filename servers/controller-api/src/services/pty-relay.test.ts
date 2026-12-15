@@ -1,10 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PtyRelay,
   PTY_MAX_CHUNK_BYTES,
   type PtyTokenClaims,
 } from './pty-relay.js';
 import { createTestLogger, type TestLogger } from '../observability/testing.js';
+
+const fixturePath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../contracts/fixtures/resource-scope-protocol.json',
+);
+const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
+  pty: {
+    tokenClaimsLegacy: Record<string, unknown>;
+    tokenClaimsWithScope: Record<string, unknown>;
+    openLegacy: Record<string, unknown>;
+    openWithScope: Record<string, unknown>;
+  };
+};
 
 const CLAIMS: PtyTokenClaims = {
   userId: 'user-1',
@@ -337,5 +353,59 @@ describe('pty-relay（T-PTYC）', () => {
       signal: null,
       reason: 'controller_disconnected',
     });
+  });
+});
+
+describe('pty-relay resourceScopeId claims 与透传（T-WFRS-CTL4）', () => {
+  let h: ReturnType<typeof createHarness>;
+
+  beforeEach(() => {
+    h = createHarness();
+  });
+
+  it('旧格式 claims 无 resourceScopeId 可解析，pty:open 不带 resourceScopeId（兼容旧客户端）', async () => {
+    h.redis.getdel.mockResolvedValueOnce(JSON.stringify(fixture.pty.tokenClaimsLegacy));
+    const socket = createFakeSocket('b1', 'token');
+    await expect(h.authenticate(socket)).resolves.toBeUndefined();
+    expect(socket.data.pty).toEqual(fixture.pty.tokenClaimsLegacy);
+
+    h.connect(socket);
+    socket._trigger('pty:open', { ptyId: 'session-1:pty-1', cols: 120, rows: 40 });
+    expect(h.controllerSocket.emit).toHaveBeenCalledWith('pty:open', fixture.pty.openLegacy);
+  });
+
+  it('新格式 claims 带 string resourceScopeId 透传到 pty:open', async () => {
+    h.redis.getdel.mockResolvedValueOnce(JSON.stringify(fixture.pty.tokenClaimsWithScope));
+    const socket = createFakeSocket('b1', 'token');
+    await expect(h.authenticate(socket)).resolves.toBeUndefined();
+    expect(socket.data.pty).toEqual(fixture.pty.tokenClaimsWithScope);
+
+    h.connect(socket);
+    socket._trigger('pty:open', { ptyId: 'session-1:pty-1', cols: 120, rows: 40 });
+    expect(h.controllerSocket.emit).toHaveBeenCalledWith('pty:open', fixture.pty.openWithScope);
+  });
+
+  it('claims.resourceScopeId 存在但非 string 视为非法 claims（统一 TOKEN_INVALID）', async () => {
+    for (const invalid of [123, null, { id: fixture.pty.tokenClaimsWithScope.resourceScopeId }, true]) {
+      h.redis.getdel.mockResolvedValueOnce(JSON.stringify({
+        ...fixture.pty.tokenClaimsLegacy,
+        resourceScopeId: invalid,
+      }));
+      const socket = createFakeSocket('b1', 'token');
+      await expect(h.authenticate(socket)).resolves.toMatchObject({ message: 'TOKEN_INVALID' });
+      expect(socket.data.pty).toBeUndefined();
+    }
+  });
+
+  it('claims.resourceScopeId 为空字符串时解析成功但 pty:open 不携带', async () => {
+    h.redis.getdel.mockResolvedValueOnce(JSON.stringify({
+      ...fixture.pty.tokenClaimsLegacy,
+      resourceScopeId: '',
+    }));
+    const socket = createFakeSocket('b1', 'token');
+    await expect(h.authenticate(socket)).resolves.toBeUndefined();
+    h.connect(socket);
+    socket._trigger('pty:open', { ptyId: 'session-1:pty-1', cols: 120, rows: 40 });
+    expect(h.controllerSocket.emit).toHaveBeenCalledWith('pty:open', fixture.pty.openLegacy);
   });
 });

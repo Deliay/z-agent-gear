@@ -29,6 +29,7 @@ import { Session } from '../../models/session.js';
 import { SessionPlan } from '../../models/session-plan.js';
 import { actorFilter } from '../../services/workspace-context.js';
 import { allocatePtyId, issuePtyToken } from '../../services/pty-token.js';
+import { resolveSessionScopeForPty } from '../../services/resource-scope/session-gate.js';
 import { config } from '../../config/index.js';
 import { getRedisClient } from '../../middleware/redis.js';
 import { publish } from '../../middleware/publish.js';
@@ -969,6 +970,11 @@ export const sessionResolvers = {
         throw new GraphQLError('pty is not available');
       }
       try {
+        const scopeGate = await resolveSessionScopeForPty({
+          _id: raw._id,
+          controllerId: raw.controllerId,
+          resourceScopeId: (raw as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+        });
         const issued = await issuePtyToken({
           userId,
           tenantId: String(
@@ -979,6 +985,7 @@ export const sessionResolvers = {
           controllerId: String(raw.controllerId),
           cwd,
           ptyId: allocatePtyId(String(raw._id)),
+          ...(scopeGate.resourceScopeId ? { resourceScopeId: scopeGate.resourceScopeId } : {}),
         });
         return {
           token: issued.token,

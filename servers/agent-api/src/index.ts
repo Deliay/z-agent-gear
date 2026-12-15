@@ -74,6 +74,7 @@ import * as migration041WorkflowInstancePageIndexes from './migrations/041-workf
 import * as migration042CloudHostHarnessKeysBackfill from './migrations/042-cloud-host-harness-keys-backfill.js';
 import * as migration043WorkgroupWorktreeModes from './migrations/043-workgroup-worktree-modes.js';
 import * as migration044SessionReviewStatusCreatedAtIndex from './migrations/044-session-review-status-created-at-index.js';
+import * as migration045ResourceScopeIndexes from './migrations/045-resource-scope-indexes.js';
 import { internalUsersRouter } from './routes/internal-users.js';
 import { internalTenantsRouter } from './routes/internal-tenants.js';
 import { controlPlaneMcpRouter } from './routes/control-plane-mcp.js';
@@ -97,6 +98,8 @@ import { sessionService } from './services/session.js';
 import { sessionReviewService } from './services/session-review-service.js';
 import { workflowOrchestrator } from './services/workflow/orchestrator.js';
 import { prHandlerRegistry } from './services/workflow/pr-handler-registry.js';
+import { registerResourceScopeWorkflowHooks } from './services/resource-scope/workflow-hooks.js';
+import { scopeStatusSubscriber } from './services/resource-scope/scope-status-subscriber.js';
 import { issuesTriggerRunner } from './services/workflow/issues-event-handler.js';
 import { interruptRetryScheduler } from './services/workflow/interrupt-retry-scheduler.js';
 import { registerPrCheckRunSyncHooks } from './services/workflow/pr-check-run-sync.js';
@@ -223,8 +226,11 @@ async function start() {
   workflowOrchestrator.register();
   // 工作流完成时注销 PR 联动登记
   prHandlerRegistry.registerPrHandlerLifecycleHooks();
+  // 根工作流全部 DONE 时触发资源进程域整体释放（与 PR 注销监听并存）
+  registerResourceScopeWorkflowHooks();
   // 节点状态变化投影到 GitHub Check Runs（先于注销 hook 触发）
   registerPrCheckRunSyncHooks();
+
 
   try {
     await mongoose.connect(config.mongodbUri);
@@ -288,6 +294,7 @@ async function start() {
       migration042CloudHostHarnessKeysBackfill,
       migration043WorkgroupWorktreeModes,
       migration044SessionReviewStatusCreatedAtIndex,
+      migration045ResourceScopeIndexes,
     ]);
   } catch (err) {
     logger.warn({ component: 'migration', err }, 'migration runner failed');
@@ -369,6 +376,12 @@ async function start() {
     // Workflow session lifecycle events (removed / prompt-completed idling)
     sessionLifecycleSubscriber.start();
     logger.info({ component: 'session-lifecycle-subscriber' }, 'session lifecycle subscriber started');
+
+    // 控制器资源进程域接管对账 / 状态事件（scope:status）
+    void scopeStatusSubscriber.start().catch((err: unknown) => {
+      logger.warn({ err }, 'scope status subscriber start failed');
+    });
+    logger.info({ component: 'scope-status-subscriber' }, 'scope status subscriber started');
 
     // 统一通知底座：Redis Stream 唤醒 + 30s Mongo 兜底扫描（认领租约，多副本安全）
     void notificationWorker.start().catch((err: unknown) => {

@@ -3,6 +3,7 @@ import { actorFilter } from '../workspace-context.js';
 import { workflowTemplateService } from './template.js';
 import { configuredWorkflowService } from './configured.js';
 import { workflowInstanceService, type InstantiateSource } from './instance.js';
+import { ResourceScopeError } from '../resource-scope/errors.js';
 import {
   ADMIN_PROMPT_RESOURCES,
   getAdminPromptResource,
@@ -423,17 +424,17 @@ export async function callAdminTool(
     // ---- 实例化 ----
     case 'instantiateWorkflowFromTemplate': {
       requireArgs(args, ['templateId', 'controllerId', 'workspaceId', 'name', 'nodes'], name);
-      return instantiateFromSource(userId, 'TEMPLATE', args);
+      return instantiateFromSource(userId, 'TEMPLATE', args, sessionId);
     }
 
     case 'instantiateWorkflowFromConfigured': {
       requireArgs(args, ['configuredWorkflowId', 'controllerId', 'workspaceId', 'name', 'nodes'], name);
-      return instantiateFromSource(userId, 'CONFIGURED', args);
+      return instantiateFromSource(userId, 'CONFIGURED', args, sessionId);
     }
 
     case 'instantiateWorkflowFromContent': {
       requireArgs(args, ['controllerId', 'workspaceId', 'name', 'nodes'], name);
-      return instantiateFromSource(userId, 'BLANK', args);
+      return instantiateFromSource(userId, 'BLANK', args, sessionId);
     }
 
     // ---- 入参 schema 查询 ----
@@ -458,17 +459,27 @@ async function instantiateFromSource(
   userId: string,
   source: InstantiateSource,
   args: Record<string, unknown>,
+  sessionId?: string,
 ) {
-  const inst = await workflowInstanceService.instantiate(userId, {
-    source,
-    configuredWorkflowId: source === 'CONFIGURED' ? requireString(args, 'configuredWorkflowId') : null,
-    templateId: source === 'TEMPLATE' ? requireString(args, 'templateId') : null,
-    controllerId: requireString(args, 'controllerId'),
-    workspaceId: requireString(args, 'workspaceId'),
-    name: requireString(args, 'name'),
-    nodes: args.nodes as never,
-  });
-  return { id: toId((inst as unknown as { _id: unknown })._id), name: (inst as unknown as { name: string }).name, nodes: (inst as unknown as { nodes: unknown }).nodes };
+  try {
+    const inst = await workflowInstanceService.instantiate(userId, {
+      source,
+      configuredWorkflowId: source === 'CONFIGURED' ? requireString(args, 'configuredWorkflowId') : null,
+      templateId: source === 'TEMPLATE' ? requireString(args, 'templateId') : null,
+      controllerId: requireString(args, 'controllerId'),
+      workspaceId: requireString(args, 'workspaceId'),
+      name: requireString(args, 'name'),
+      nodes: args.nodes as never,
+      creationOrigin: 'SESSION',
+      callerSessionId: sessionId ?? null,
+    });
+    return { id: toId((inst as unknown as { _id: unknown })._id), name: (inst as unknown as { name: string }).name, nodes: (inst as unknown as { nodes: unknown }).nodes };
+  } catch (err) {
+    if (err instanceof ResourceScopeError) {
+      throw new AdminToolError(err.code, err.message);
+    }
+    throw err;
+  }
 }
 
 /**

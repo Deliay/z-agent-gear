@@ -348,3 +348,22 @@ describe('WorkflowsIndexPage 实例列表分页（T-WCLP-LIST1~4）', () => {
     expect(screen.getByRole('button', { name: '重试加载更多' })).toBeInTheDocument()
   })
 })
+
+describe('WorkflowsIndexPage 资源未释放标识（T-WFRS-WEB8）', () => {
+  it('列表卡片展示 resourceUnreleased 标识且不新增请求', () => {
+    setupHome({
+      controllers: [{ id: 'ctrl-online', name: '在线主机', status: 'online' }],
+      workflowInstances: [
+        makeInstance({ id: 'wf-unreleased', name: '仍有资源实例', resourceUnreleased: true }),
+        makeInstance({ id: 'wf-clean', name: '已释放实例', resourceUnreleased: false }),
+      ],
+    });
+    h.useQuery.mockClear();
+    render(<WorkflowsIndexPage />);
+
+    expect(screen.getAllByTestId('workflow-index-resource-unreleased')).toHaveLength(1);
+    expect(screen.getByTestId('workflow-index-resource-unreleased')).toHaveTextContent('资源未释放');
+    // 列表只依赖既有 list 查询，不新增首屏请求
+    expect(h.useQuery).toHaveBeenCalledTimes(1);
+  });
+});

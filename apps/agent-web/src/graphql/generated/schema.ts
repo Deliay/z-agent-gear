@@ -806,6 +806,7 @@ export type Controller = {
   lastHeartbeatAt?: Maybe<Scalars['String']['output']>;
   name: Scalars['String']['output'];
   ptyAvailable: Scalars['Boolean']['output'];
+  resourceScopeCapabilities?: Maybe<ControllerResourceScopeCapabilities>;
   status: ControllerStatus;
   type: ControllerType;
   updatedAt: Scalars['String']['output'];
@@ -837,6 +838,14 @@ export type ControllerKeyStatus =
   | 'active'
   | 'expired'
   | 'revoked';
+
+export type ControllerResourceScopeCapabilities = {
+  __typename?: 'ControllerResourceScopeCapabilities';
+  cgroupV2: Scalars['Boolean']['output'];
+  dockerProxy: Scalars['Boolean']['output'];
+  platform?: Maybe<Scalars['String']['output']>;
+  supported: Scalars['Boolean']['output'];
+};
 
 export type ControllerStatus =
   | 'offline'
@@ -976,6 +985,7 @@ export type CreateWorkgroupInput = {
   controllerWorkspaceId: Scalars['ID']['input'];
   goal: Scalars['String']['input'];
   initNewWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  isolationMode?: InputMaybe<ResourceScopeIsolationMode>;
   modeId?: InputMaybe<Scalars['String']['input']>;
   modelId?: InputMaybe<Scalars['String']['input']>;
   name: Scalars['String']['input'];
@@ -1228,6 +1238,7 @@ export type Gateway = {
   id: Scalars['ID']['output'];
   name: Scalars['String']['output'];
   port: Scalars['Int']['output'];
+  resourceScopeId?: Maybe<Scalars['ID']['output']>;
   status: Scalars['String']['output'];
 };
 
@@ -1457,6 +1468,7 @@ export type InstantiateWorkflowInput = {
   configuredWorkflowId?: InputMaybe<Scalars['ID']['input']>;
   controllerId: Scalars['ID']['input'];
   createWorkflowWorktree?: InputMaybe<Scalars['Boolean']['input']>;
+  isolationMode?: InputMaybe<ResourceScopeIsolationMode>;
   name: Scalars['String']['input'];
   nodes: Array<ConfiguredWorkflowNodeInput>;
   source: InstantiateSource;
@@ -1768,6 +1780,7 @@ export type Mutation = {
   /** 注册/更新浏览器推送订阅（endpoint 唯一；重复注册幂等覆盖；endpoint 已归属他人时归属迁移——同一浏览器端点仅属于当前登录并显式开启推送的用户） */
   registerPushSubscription: PushSubscriptionInfo;
   rejectNode: WorkflowNode;
+  releaseResourceScope: ResourceScope;
   removeQueuedPrompt: Scalars['Boolean']['output'];
   removeTenantMember: Scalars['Boolean']['output'];
   removeTenantWorkspaceMember: Workspace;
@@ -1785,6 +1798,7 @@ export type Mutation = {
   resumeSession: ResumeSessionPayload;
   retryCloudHostSetupOperation: CloudHostSetupOperation;
   retryCloudStorageArchive: CloudStorage;
+  retryReleaseResourceScope: ResourceScope;
   retryWorkgroupMember: WorkgroupMember;
   revertSessionToCheckpoint: RevertCheckpointPayload;
   revokeMcpProxyKey: Scalars['Boolean']['output'];
@@ -2409,6 +2423,12 @@ export type MutationRejectNodeArgs = {
 };
 
 
+export type MutationReleaseResourceScopeArgs = {
+  rootId: Scalars['ID']['input'];
+  rootKind: ResourceScopeRootKind;
+};
+
+
 export type MutationRemoveQueuedPromptArgs = {
   queuedPromptId: Scalars['ID']['input'];
   sessionId: Scalars['ID']['input'];
@@ -2506,6 +2526,12 @@ export type MutationRetryCloudHostSetupOperationArgs = {
 
 export type MutationRetryCloudStorageArchiveArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationRetryReleaseResourceScopeArgs = {
+  rootId: Scalars['ID']['input'];
+  rootKind: ResourceScopeRootKind;
 };
 
 
@@ -3683,6 +3709,77 @@ export type ResourceCreatedBy =
   | 'AI'
   | 'HUMAN';
 
+export type ResourceScope = {
+  __typename?: 'ResourceScope';
+  activeSessionCount: Scalars['Int']['output'];
+  canRelease: Scalars['Boolean']['output'];
+  canRetryRelease: Scalars['Boolean']['output'];
+  children: Array<ResourceScopeChild>;
+  controllerId: Scalars['ID']['output'];
+  createdAt: Scalars['String']['output'];
+  degradeReason?: Maybe<Scalars['String']['output']>;
+  gateways: Array<Gateway>;
+  id: Scalars['ID']['output'];
+  isolationMode: ResourceScopeIsolationMode;
+  releaseError?: Maybe<Scalars['String']['output']>;
+  releasedAt?: Maybe<Scalars['String']['output']>;
+  resourceUnreleased: Scalars['Boolean']['output'];
+  rootId: Scalars['ID']['output'];
+  rootKind: ResourceScopeRootKind;
+  rootName: Scalars['String']['output'];
+  runtime?: Maybe<ResourceScopeRuntime>;
+  staleBindings: Array<ResourceScopeStaleBinding>;
+  status: ResourceScopeStatus;
+  updatedAt: Scalars['String']['output'];
+};
+
+export type ResourceScopeChild = {
+  __typename?: 'ResourceScopeChild';
+  id: Scalars['ID']['output'];
+  kind: ResourceScopeRootKind;
+  name: Scalars['String']['output'];
+};
+
+export type ResourceScopeIsolationMode =
+  | 'SHARED'
+  | 'SUB_WORKER';
+
+export type ResourceScopeRelation =
+  | 'INHERITED'
+  | 'OWNED';
+
+export type ResourceScopeRootKind =
+  | 'WORKFLOW'
+  | 'WORKGROUP';
+
+export type ResourceScopeRuntime = {
+  __typename?: 'ResourceScopeRuntime';
+  cgroupV2: Scalars['Boolean']['output'];
+  dockerProxy: Scalars['Boolean']['output'];
+};
+
+export type ResourceScopeStaleBinding = {
+  __typename?: 'ResourceScopeStaleBinding';
+  controllerId: Scalars['ID']['output'];
+  controllerName?: Maybe<Scalars['String']['output']>;
+  error?: Maybe<Scalars['String']['output']>;
+  recordedAt: Scalars['String']['output'];
+  status: ResourceScopeStaleBindingStatus;
+};
+
+export type ResourceScopeStaleBindingStatus =
+  | 'RELEASED'
+  | 'RELEASE_FAILED';
+
+export type ResourceScopeStatus =
+  | 'ACTIVE'
+  | 'DEGRADED'
+  | 'NONE'
+  | 'PROVISIONING'
+  | 'RELEASED'
+  | 'RELEASE_FAILED'
+  | 'RELEASING';
+
 export type ResumeSessionPayload = {
   __typename?: 'ResumeSessionPayload';
   error?: Maybe<Scalars['String']['output']>;
@@ -4285,12 +4382,16 @@ export type WorkflowInstance = {
   createdAt: Scalars['String']['output'];
   currentNodeNames: Array<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
+  isolationMode?: Maybe<ResourceScopeIsolationMode>;
   lastNodeName?: Maybe<Scalars['String']['output']>;
   lastNodeStatus?: Maybe<Scalars['String']['output']>;
   name: Scalars['String']['output'];
   nodes: Array<WorkflowNode>;
   pendingInteractionSessionIds: Array<Scalars['ID']['output']>;
   pullRequestLinks: Array<WorkflowPullRequestLink>;
+  resourceScope?: Maybe<ResourceScope>;
+  resourceScopeRelation?: Maybe<ResourceScopeRelation>;
+  resourceUnreleased: Scalars['Boolean']['output'];
   resourceWorkspaceId: Scalars['ID']['output'];
   unavailableReason?: Maybe<WorkflowInstanceUnavailableReason>;
   updatedAt: Scalars['String']['output'];
@@ -4470,10 +4571,14 @@ export type Workgroup = {
   goal: Scalars['String']['output'];
   id: Scalars['ID']['output'];
   initNewWorktree: Scalars['Boolean']['output'];
+  isolationMode?: Maybe<ResourceScopeIsolationMode>;
   members: Array<WorkgroupMember>;
   messages: Array<WorkgroupMessage>;
   name: Scalars['String']['output'];
   projectWorkspace?: Maybe<WorkgroupProjectWorkspace>;
+  resourceScope?: Maybe<ResourceScope>;
+  resourceScopeRelation?: Maybe<ResourceScopeRelation>;
+  resourceUnreleased: Scalars['Boolean']['output'];
   status: WorkgroupStatus;
   unreadForHuman: Scalars['Int']['output'];
   workspaceId: Scalars['ID']['output'];
@@ -4636,6 +4741,7 @@ export type WorkgroupSummary = {
   id: Scalars['ID']['output'];
   memberCount: Scalars['Int']['output'];
   name: Scalars['String']['output'];
+  resourceUnreleased: Scalars['Boolean']['output'];
   status: WorkgroupStatus;
   unreadForHuman: Scalars['Int']['output'];
 };

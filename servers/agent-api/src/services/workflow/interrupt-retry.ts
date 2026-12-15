@@ -163,6 +163,15 @@ export async function executeScheduledRetry(instanceId: string, nodeId: string):
   const sessionId = node.sessionId?.toString() ?? null;
   const trigger = triggerOf(node);
 
+  if (sessionId && sessionService.isControlledStop?.(sessionId) === true) {
+    await cancelInterruptionRetry({ instanceId, nodeId, sessionId });
+    logger.info(
+      { event: 'retry-abandoned-controlled-stop', instanceId, nodeId, sessionId },
+      'interrupt retry abandoned: session is under controlled stop',
+    );
+    return;
+  }
+
   let outcome: RetryOutcome = 'retry';
   if (!sessionId) {
     // 会话已丢失：按实现计划 §5.5 步骤 2 计为本次失败（消耗一次重试预算；重排不需要会话 id）
@@ -183,6 +192,9 @@ export async function executeScheduledRetry(instanceId: string, nodeId: string):
   }
   if (outcome === 'abandon') {
     // 人工 restart/rework/删除/节点已推进：不得误发，也不重排
+    if (sessionId && sessionService.isControlledStop?.(sessionId) === true) {
+      await cancelInterruptionRetry({ instanceId, nodeId, sessionId });
+    }
     logger.info({ event: 'retry-abandoned', instanceId, nodeId, sessionId }, 'interrupt retry abandoned after pre-send check');
     return;
   }
@@ -211,6 +223,12 @@ async function runRetryPipeline(
   trigger: InterruptionTrigger,
 ): Promise<RetryOutcome> {
   const userId = instance.userId.toString();
+
+  // 受控关闭期间（资源进程域释放/子组收敛）：不得自动 resume 复活会话
+  if (sessionService.isControlledStop?.(sessionId) === true) {
+    logger.info({ event: 'retry-step', step: 'controlled-stop', sessionId }, 'interrupt retry abandoned: controlled stop');
+    return 'abandon';
+  }
 
   // 会话文档缺失 → 本次重试失败
   const status = await sessionService.getSessionStatusRaw(sessionId);
@@ -299,6 +317,34 @@ async function clearRetrySchedule(instanceId: string, nodeId: string, sessionId:
     },
   );
   // 保留 retryCount（D1：成功发送提示词不复位，防止「提示词无效→再次中断→计数归零」死循环）
+}
+
+/** 清除指定节点/会话的中断自动重试排期并复位 retryCount（受控关闭抑制专用）。 */
+export async function cancelInterruptionRetry(args: {
+  instanceId: string;
+  nodeId: string;
+  sessionId: string | null;
+}): Promise<void> {
+  await WorkflowInstance.updateOne(
+    {
+      _id: args.instanceId,
+      nodes: {
+        $elemMatch: {
+          nodeId: args.nodeId,
+          sessionId: args.sessionId ?? null,
+        },
+      },
+    },
+    {
+      $set: {
+        'nodes.$.retryCount': 0,
+        'nodes.$.nextRetryAt': null,
+        'nodes.$.retryPhase': null,
+        'nodes.$.retryDeadlineAt': null,
+        'nodes.$.retryTrigger': null,
+      },
+    },
+  );
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery } from '@apollo/client/react';
 import { toast } from 'sonner';
@@ -9,6 +9,14 @@ import {
   type CreateWorkgroupMutation,
   type WorktreeMode,
 } from '@/graphql/workgroup';
+import type { ResourceScopeIsolationMode } from '@/graphql/workflow';
+import {
+  degradeHint,
+  isolationModeDescription,
+  isolationModeLabel,
+  resolveDefaultIsolationMode,
+  shouldShowResourceScopeDegradeHint,
+} from '@/lib/resource-scope';
 import type {
   AcpServerOptionsData,
   ControllerData,
@@ -83,6 +91,8 @@ export default function CreateWorkgroupDialog({
   const [modeId, setModeId] = useState('');
   const [modelId, setModelId] = useState('');
   const [worktreeMode, setWorktreeMode] = useState<WorktreeMode>('PER_MEMBER');
+  const [isolationMode, setIsolationMode] = useState<ResourceScopeIsolationMode>('SHARED');
+  const userTouchedIsolationRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -110,6 +120,15 @@ export default function CreateWorkgroupDialog({
       ),
     [controllerData],
   );
+  const selectedController = useMemo(
+    () => (controllerData?.controllers ?? []).find((controller) => controller.id === controllerId) ?? null,
+    [controllerData, controllerId],
+  );
+
+  useEffect(() => {
+    if (!controllerId || userTouchedIsolationRef.current) return;
+    setIsolationMode(resolveDefaultIsolationMode(selectedController));
+  }, [controllerId, selectedController]);
 
   const { data: acpData, loading: acpLoading } = useQuery<{ acpCapabilities: AcpCapability[] }>(
     GET_ACP_CAPABILITIES,
@@ -175,6 +194,7 @@ export default function CreateWorkgroupDialog({
             modeId: modeId || null,
             modelId: modelId || null,
             worktreeMode,
+            isolationMode,
           },
         },
       });
@@ -272,6 +292,7 @@ export default function CreateWorkgroupDialog({
                 setControllerWorkspaceId('');
                 setModeId('');
                 setModelId('');
+                userTouchedIsolationRef.current = false;
               }}
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
               required
@@ -384,6 +405,59 @@ export default function CreateWorkgroupDialog({
               </select>
             </div>
           </div>
+
+          <fieldset
+            className="min-w-0 rounded-md border border-border p-3"
+            data-testid="create-workgroup-isolation-mode"
+          >
+            <legend className="px-1 text-sm font-medium text-card-foreground">执行模式</legend>
+            <div role="radiogroup" aria-label="执行模式" className="mt-1 space-y-2">
+              {(['SUB_WORKER', 'SHARED'] as ResourceScopeIsolationMode[]).map((mode) => {
+                const checked = isolationMode === mode;
+                return (
+                  <label
+                    key={mode}
+                    className={cn(
+                      'flex min-w-0 cursor-pointer items-start gap-2 rounded-md border p-2.5 text-sm text-card-foreground transition-colors',
+                      checked
+                        ? 'border-primary/50 bg-primary/5'
+                        : 'border-border hover:bg-accent/40',
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="workgroup-isolation-mode"
+                      value={mode}
+                      aria-label={isolationModeLabel(mode)}
+                      data-testid={`create-workgroup-isolation-mode-${mode.toLowerCase()}`}
+                      className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      checked={checked}
+                      onChange={() => {
+                        userTouchedIsolationRef.current = true;
+                        setIsolationMode(mode);
+                      }}
+                    />
+                    <span className="min-w-0">
+                      <span className="block font-medium break-words">
+                        {isolationModeLabel(mode)}
+                      </span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground break-words">
+                        {isolationModeDescription(mode)}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            {shouldShowResourceScopeDegradeHint(selectedController) && (
+              <p
+                data-testid="create-workgroup-resource-scope-degrade-hint"
+                className="mt-2 min-w-0 break-words rounded-md bg-warning/10 p-2 text-xs text-warning-text"
+              >
+                {degradeHint}
+              </p>
+            )}
+          </fieldset>
 
           <fieldset className="min-w-0 rounded-md border border-border p-3" data-testid="create-workgroup-worktree-mode">
             <legend className="px-1 text-sm font-medium text-card-foreground">工作目录策略</legend>

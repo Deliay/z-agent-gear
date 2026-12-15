@@ -19,6 +19,9 @@ const HOME_WORKFLOW_INSTANCE_FIELDS = gql`
     lastNodeStatus
     archived
     unavailableReason
+    resourceScopeRelation
+    isolationMode
+    resourceUnreleased
     # 内嵌子文档，零额外 DB 查询；索引页四档互斥筛选与类型感知状态文案依赖节点类型/状态
     nodes {
       id
@@ -55,6 +58,12 @@ export const HOME_OVERVIEW = gql`
         lastHeartbeatAt
         createdAt
         updatedAt
+        resourceScopeCapabilities {
+          supported
+          cgroupV2
+          dockerProxy
+          platform
+        }
         defaultMcp {
           useAllEnabled
           serverIds

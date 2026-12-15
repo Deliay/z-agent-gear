@@ -135,6 +135,7 @@
 | `systemPrompt` | `SystemPrompt` | 否 | 系统提示词（canonical `{ mode: 'append', content: [{ type: 'text', text }] }`；仅 Agent 声明 `session.systemPrompt` 时携带） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（能力命中且灰度与门开启时携带，见 §2.42） |
 | `context` | `{ handoffPack?: string }` | 否 | 跨 Harness 会话接力交接包（Issue #726）。agent-api 不预判能力位：agent-gear 在 `initialize` 后按 `session.systemPrompt` 实际能力裁决注入形态（`system_prompt` / `first_message` / `failed`），并经 `acp:start:result.contextDelivery` 回执。非交接启动不携带 |
+| `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略；已声明但本地无元数据时返回 `SPAWN_FAILED` 不静默脱离） |
 
 **ProvidersSyncPayload 结构：**
 
@@ -502,6 +503,7 @@ ACP `subagent_update` 为**子会话元事件**，不是对话消息（对齐 §
 | `modeId` | `string` | 否 | 初始工作模式 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `modelId` | `string` | 否 | 初始模型 ID（工作流节点配置；不提供则使用 harness 默认） |
 | `providersSync` | `ProvidersSyncPayload` | 否 | 平台模型网关 Provider 注入载荷（结构同 §2.4） |
+| `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 `ResourceScope.status === 'ACTIVE'` 且 `session.controllerId === scope.controllerId` 时下发；旧控制器忽略） |
 
 **客户端行为：**
 
@@ -1430,6 +1432,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `mcpEndpoint` | `McpEndpoint` | 否 | MCP 转发端点 |
 | `additionalDirectories` | `string[]` | 否 | 附加工作目录 |
 | `modeId` / `modelId` | `string` | 否 | 初始模式/模型 |
+| `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控：仅 ACTIVE 且 controller 匹配时下发；fork 会话不继承源会话作用域） |
 
 **客户端行为：** 为新会话拉起专属 ACP 进程 → `initialize` → `session/fork { sessionId: forkFromExternalSessionId, cwd, mcpServers }`（替代 `session/new`）→ 以 fork 返回的 `sessionId` 作为新会话 `externalSessionId` → 回复 `acp:fork:result`（与 `acp:start:result` 同形状）。本期 fork **默认不透传** `systemPrompt`。
 
@@ -1529,7 +1532,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 
 同会话热重建 ACP 运行时（`CODE_AND_CONVERSATION` 回滚专用）。**不写 `ended`、不广播终止态、不吊销 MCP endpoint**；重建期间会话置瞬态 `running`，成功收敛 `idling`。载荷与 `acp:start` / `acp:resume` 同构全量运行时配置（评审阻塞项 1）。
 
-**`acp:rebuild` Payload：**
+**`acp:rebuild` Payload：**（字段同 `acp:start`，含可选 `resourceScopeId?: string`，双重门控同 §2.4）
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -1542,6 +1545,7 @@ v1/v2 双栈统一的会话运行时状态通知。v2 由 Agent 的 `session/upd
 | `additionalDirectories` | `string[]` | 否 | 附加工作目录 |
 | `modeId` / `modelId` | `string` | 否 | 会话当前模式/模型 |
 | `providersSync` | `ProvidersSyncPayload` | 否 | Provider 注入载荷（重下发） |
+| `resourceScopeId` | `string` | 否 | 资源进程域 ID（双重门控同 §2.4；`acp:rebuild` 前按需 `ensureProvisioned`） |
 | `systemPrompt` | `AcpSystemPrompt` | 否 | 会话**原始**系统提示词（与 `context.systemPrompt` 拼接而非覆盖，原在前） |
 | `context` | `{ systemPrompt?: AcpSystemPrompt; prependBlocks?: AcpPromptPart[] }` | 否 | 回滚点前上下文（双路径：能力位命中走 `systemPrompt`，未命中走首轮 prompt 前置注入） |
 

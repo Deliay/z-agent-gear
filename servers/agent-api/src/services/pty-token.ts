@@ -17,6 +17,8 @@ export interface PtyTokenClaims {
   cwd: string;
   /** 平台预分配 PTY 标识：`{sessionId}:{uuid}`（一连接一令牌一 ptyId）。 */
   ptyId: string;
+  /** 资源进程域（仅 ACTIVE && controller 匹配双门控满足时签发；旧 claims 可缺失）。 */
+  resourceScopeId?: string;
 }
 
 export interface IssuedPtyToken {
@@ -93,11 +95,16 @@ export async function consumePtyToken(token: string): Promise<PtyTokenClaims | n
       typeof parsed.sessionId !== 'string' ||
       typeof parsed.controllerId !== 'string' ||
       typeof parsed.cwd !== 'string' ||
-      typeof parsed.ptyId !== 'string'
+      typeof parsed.ptyId !== 'string' ||
+      (parsed.resourceScopeId !== undefined &&
+        parsed.resourceScopeId !== null &&
+        typeof parsed.resourceScopeId !== 'string')
     ) {
       return null;
     }
-    return parsed as PtyTokenClaims;
+    const claims: PtyTokenClaims = parsed as PtyTokenClaims;
+    if (!claims.resourceScopeId) delete claims.resourceScopeId;
+    return claims;
   } catch {
     return null;
   }

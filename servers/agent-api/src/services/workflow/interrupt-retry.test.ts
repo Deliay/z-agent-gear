@@ -13,6 +13,7 @@ vi.mock('../session.js', () => ({
     close: vi.fn(),
     resume: vi.fn(),
     addMessage: vi.fn(),
+    isControlledStop: vi.fn().mockReturnValue(false),
   },
 }));
 
@@ -254,6 +255,7 @@ describe('scheduleInterruptionRetry', () => {
 describe('executeScheduledRetry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
     vi.mocked(sessionService.getSessionStatusRaw).mockResolvedValue('idling');
     vi.mocked(sessionService.close).mockResolvedValue(true);
     vi.mocked(sessionService.resume).mockResolvedValue({ success: true, status: 'connecting' });
@@ -296,6 +298,35 @@ describe('executeScheduledRetry', () => {
         'nodes.$.retryTrigger': null,
       },
     });
+  });
+
+  it('T-RETRY15: 受控关闭抑制中 → 不 close/resume/addMessage，并取消排期、复位 retryCount', async () => {
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(true);
+    stubInstance(makeInstance({ retryPhase: 'RECONNECTING', retryCount: 1, retryTrigger: 'ENDED' }));
+    stubClaim(1);
+
+    await executeScheduledRetry(INSTANCE_ID, NODE_ID);
+
+    expect(sessionService.close).not.toHaveBeenCalled();
+    expect(sessionService.resume).not.toHaveBeenCalled();
+    expect(sessionService.addMessage).not.toHaveBeenCalled();
+    expect(WorkflowInstance.updateOne).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        _id: INSTANCE_ID,
+        nodes: { $elemMatch: expect.objectContaining({ nodeId: NODE_ID, sessionId: SESSION_ID }) },
+      }),
+      {
+        $set: expect.objectContaining({
+          'nodes.$.retryCount': 0,
+          'nodes.$.nextRetryAt': null,
+          'nodes.$.retryPhase': null,
+          'nodes.$.retryDeadlineAt': null,
+          'nodes.$.retryTrigger': null,
+        }),
+      },
+    );
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
   });
 
   it('T-RETRY7: 会话已 ended → 跳过 close，直接 resume', async () => {
@@ -445,6 +476,7 @@ describe('executeScheduledRetry 会话已丢失', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(workflowEngine.runOutsideTransitionLock).mockImplementation(((_id: string, task: () => Promise<unknown>) => task()) as never);
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
   });
 
   it('T-RETRY14: sessionId 缺失 → 不直接失败，重排（retryCount+1、SCHEDULED）并在用尽时 retryExhausted', async () => {
@@ -482,6 +514,7 @@ describe('executeScheduledRetry 会话已丢失', () => {
 describe('中断重试短路：节点已人工立即失败（T-MNF7）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(sessionService.isControlledStop).mockReturnValue(false);
     vi.mocked(sessionService.getSessionStatusRaw).mockResolvedValue('idling');
     vi.mocked(sessionService.close).mockResolvedValue(true);
     vi.mocked(sessionService.resume).mockResolvedValue({ success: true, status: 'connecting' });

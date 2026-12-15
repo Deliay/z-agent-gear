@@ -41,7 +41,7 @@ const failInfoSchema = new mongoose.Schema(
     reason: { type: String, required: true },
     // 失败来源：SESSION_STUCK / LLM_REPORTED / SESSION_START_FAILED / RETRY_EXHAUSTED（中断自动重试用尽）/
     // CONTROLLER_UNAVAILABLE（实例接续时收敛原控制器上不可达的进行中节点）/
-    // MANUAL（人工「立即失败」）
+    // MANUAL（人工「立即失败」）/ RESOURCE_SCOPE_RELEASED（根进程域释放时收敛运行中子流程节点）
     source: { type: String, required: true },
     at: { type: Date, required: true },
   },
@@ -169,8 +169,29 @@ const workflowInstanceSchema = new mongoose.Schema(
     worktreeCleanupFailed: { type: Boolean, default: false },
     // 实例接续历史（时间升序；零迁移：缺省空数组）
     continuationHistory: { type: [workflowContinuationSchema], default: [] },
+    // 资源进程域绑定（Issue #829；普通共享/历史数据为 null）
+    resourceScopeId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'ResourceScope',
+      default: null,
+    },
+    resourceScopeRelation: {
+      type: String,
+      enum: ['OWNED', 'INHERITED'],
+      default: null,
+    },
+    isolationMode: {
+      type: String,
+      enum: ['SUB_WORKER', 'SHARED'],
+      default: null,
+    },
   },
   { timestamps: true },
+);
+
+workflowInstanceSchema.index(
+  { resourceScopeId: 1 },
+  { name: 'workflow_instance_resource_scope' },
 );
 
 // 列表游标分页（createdAt DESC, _id DESC）：索引必须包含 _id 尾部键，避免内存 SORT（迁移 041）

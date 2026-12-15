@@ -121,12 +121,19 @@ export interface GatewayToolCaller {
 export type GatewayToolResult =
   | { result?: unknown; error?: { code: string; message: string } };
 
-/** 会话所在控制器（不接受外部 controllerId，提案 D8 / 计划 D2）。 */
-async function resolveSessionControllerId(sessionId: string): Promise<string | null> {
+/** 会话所在控制器与资源进程域（不接受外部 controllerId，提案 D8 / 计划 D2）。 */
+async function resolveSessionContext(
+  sessionId: string,
+): Promise<{ controllerId: string; resourceScopeId: string | null } | null> {
   if (!sessionId) return null;
-  const session = await Session.findById(sessionId).select('controllerId').lean();
+  const session = await Session.findById(sessionId).select('controllerId resourceScopeId').lean();
   if (!session || !session.controllerId) return null;
-  return String(session.controllerId);
+  return {
+    controllerId: String(session.controllerId),
+    resourceScopeId: (session as unknown as { resourceScopeId?: unknown }).resourceScopeId
+      ? String((session as unknown as { resourceScopeId: unknown }).resourceScopeId)
+      : null,
+  };
 }
 
 function ok(payload: unknown): GatewayToolResult {
@@ -256,10 +263,11 @@ export async function handleGatewayToolsMcpRequest(
         return { error: { code: 'METHOD_NOT_FOUND', message: `未知工具：${toolName}` } };
       }
       try {
-        const controllerId = await resolveSessionControllerId(caller.sessionId);
-        if (!controllerId) {
+        const sessionContext = await resolveSessionContext(caller.sessionId);
+        if (!sessionContext) {
           return toolError('NOT_FOUND', 'Controller not found');
         }
+        const controllerId = sessionContext.controllerId;
         switch (toolName) {
           case 'gateway_list': {
             const result = await gatewayService.findAllByController(
@@ -288,6 +296,7 @@ export async function handleGatewayToolsMcpRequest(
               name,
               port,
               config.gatewayMaxPerController,
+              ...(sessionContext.resourceScopeId ? [sessionContext.resourceScopeId] : []),
             );
             return ok(gatewaySummary(controllerId, created));
           }

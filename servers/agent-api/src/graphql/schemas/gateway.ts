@@ -7,6 +7,8 @@ export const gatewayTypeDefs = `#graphql
     status: String!
     createdAt: String!
     endpoint: String!
+    # 创建该端点的会话若归属进程域则关联；无进程域为 null（只读）
+    resourceScopeId: ID
   }
 
   type GatewayList {

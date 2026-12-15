@@ -43,6 +43,7 @@ import {
   type PromptPartInput,
 } from './prompt-content.js';
 import { actorFilter, getWorkspaceContext } from './workspace-context.js';
+import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { resolveEffectiveWorktreeDir, worktreeScopePrefix, normalizeForCompare, expandTildeWith } from './workflow/worktree-utils.js';
 import {
   commitSettingsService,
@@ -78,6 +79,8 @@ export function decodeSessionCursor(
 
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
+/** 受控关闭抑制窗口：覆盖 stopSessionWithAck 与 acp:stopped 两次 ended 发布窗口 */
+const CONTROLLED_STOP_TTL_MS = 60_000;
 /** 终端取消回执等待：200ms × 50 = 10s（D5/D3）。 */
 const TERMINAL_CANCEL_POLL_INTERVAL_MS = 200;
 const TERMINAL_CANCEL_POLL_ATTEMPTS = 50;
@@ -148,6 +151,8 @@ export interface SessionStatusEvent {
   statusSeq?: number;
   /** 会话意外结束的错误码（CONTROLLER_OFFLINE / ACP_RESUME_FAILED 等） */
   error?: string;
+  /** 受控关闭原因透传（如 resource_scope_release）；旧信封缺失 */
+  reason?: string;
 }
 
 export type { PromptPartInput, MessageAttachmentInput } from './prompt-content.js';
@@ -265,6 +270,32 @@ export class SessionService {
    * 事件始终不到达时按 TTL 兜底，避免永久拒绝重试。
    */
   private readonly resumingSessions = new Map<string, number>();
+  /**
+   * 受控关闭抑制会话：sessionId → 抑制截止时间戳。
+   * closeByResourceScope 关闭会话后会经 controller-api 最多产生两次 `session:status ended`
+   * （stopSessionWithAck / handleAcpStopped 回执），此处保留 TTL（60s）抑制窗口，避免
+   * WorkflowOrchestrator 将其误判为意外中断并自动重试/复活会话；显式 resume 时清除。
+   */
+  private readonly controlledStopSessions = new Map<string, number>();
+
+  markControlledStop(sessionId: string, ttlMs = CONTROLLED_STOP_TTL_MS): void {
+    this.controlledStopSessions.set(sessionId, Date.now() + ttlMs);
+  }
+
+  clearControlledStop(sessionId: string): void {
+    this.controlledStopSessions.delete(sessionId);
+  }
+
+  /** 是否处于受控关闭抑制窗口（只读不消费，覆盖两次 ended 事件）。 */
+  isControlledStop(sessionId: string): boolean {
+    const expiresAt = this.controlledStopSessions.get(sessionId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      this.controlledStopSessions.delete(sessionId);
+      return false;
+    }
+    return true;
+  }
 
   onSessionEnded(callback: (sessionId: string) => void | Promise<void>): void {
     this.sessionEndedCallback = callback;
@@ -612,6 +643,8 @@ export class SessionService {
     workgroupMemberSlug?: string;
     /** 租户工作区归属（引擎内部链路显式传值；GraphQL 链路由 workspace-scope 插件写入） */
     resourceWorkspaceId?: string;
+    /** 资源进程域绑定（工作流节点/工作组成员会话继承；GraphQL CreateSessionInput 不暴露） */
+    resourceScopeId?: string;
     /** 初始工作模式/模型（工作流节点配置，harness 会话启动时应用） */
     modeId?: string;
     modelId?: string;
@@ -939,6 +972,7 @@ export class SessionService {
       ...(input.workflowNodeId ? { workflowNodeId: input.workflowNodeId } : {}),
       ...(input.workgroupInstanceId ? { workgroupInstanceId: input.workgroupInstanceId } : {}),
       ...(input.workgroupMemberId ? { workgroupMemberId: input.workgroupMemberId } : {}),
+      ...(input.resourceScopeId ? { resourceScopeId: input.resourceScopeId } : {}),
       ...(systemPrompt ? { systemPrompt } : {}),
       ...(input.additionalDirectories && input.additionalDirectories.length > 0
         ? { additionalDirectories: input.additionalDirectories }
@@ -1017,6 +1051,14 @@ export class SessionService {
       }
     }
 
+    // 作用域初始化与双重门控：仅 NONE/RELEASED 且控制器一致时按需 ensureProvisioned，
+    // 仅 ACTIVE 且控制器一致时下发 resourceScopeId。
+    const scopeDispatch = await prepareSessionScopeDispatch({
+      _id: session._id,
+      controllerId: session.controllerId,
+      resourceScopeId: (session as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+    });
+
     // Notify controller-api to start ACP session via Redis Pub/Sub
     // 原子性：publish 失败（Redis 抖动）必须回收刚签发的 MCP endpoint 并删除刚建会话，
     // 否则留下 status=creating 的脏会话（create 与 handoff 同一链路统一处理）。
@@ -1029,6 +1071,9 @@ export class SessionService {
         serverType: input.acpServerType,
         cwd,
         mcpEndpoint,
+        ...(scopeDispatch.resourceScopeId
+          ? { resourceScopeId: scopeDispatch.resourceScopeId }
+          : {}),
         ...(providersSync ? { providersSync } : {}),
         ...(input.modeId ? { modeId: input.modeId } : {}),
         ...(input.modelId ? { modelId: input.modelId } : {}),
@@ -1621,6 +1666,8 @@ export class SessionService {
     if (resumeInFlight) {
       return { success: true, status: 'connecting' };
     }
+    // 显式 resume 恢复会话：清除受控关闭抑制，保证后续真实异常中断仍能正常识别
+    this.clearControlledStop(id);
 
     // Re-issue a fresh MCP endpoint (do not reuse the revoked token)
     let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
@@ -1650,6 +1697,12 @@ export class SessionService {
       }
     }
 
+    const scopeDispatch = await prepareSessionScopeDispatch({
+      _id: session._id,
+      controllerId: session.controllerId,
+      resourceScopeId: (session as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+    });
+
     // 占位先于 publish：并发调用在锁内看到门槛后直接幂等返回
     this.resumingSessions.set(id, Date.now() + RESUME_GATE_TTL_MS);
     try {
@@ -1660,6 +1713,9 @@ export class SessionService {
         externalSessionId: session.externalSessionId || '',
         cwd: session.cwd || '',
         mcpEndpoint,
+        ...(scopeDispatch.resourceScopeId
+          ? { resourceScopeId: scopeDispatch.resourceScopeId }
+          : {}),
         ...(providersSync ? { providersSync } : {}),
         // 初始 mode/model 带内下发（bridge 在首条 prompt 前应用）；
         // setMode/setModel 的 idling 守卫在 resume 阶段恒丢弃，不能作为应用通道
@@ -1749,6 +1805,76 @@ export class SessionService {
       return true;
     }
     return false;
+  }
+
+  /**
+   * 受控内部清理入口（后台资源进程域释放/子组收敛专用）：
+   * 显式按 `{ _id, resourceScopeId, tenantId, workspaceId }` 过滤，不依赖 actorFilter/ALS/
+   * 成员在职态；执行与 close 等价的副作用（撤销 endpoint / revokeApiKeys / pruneCheckpoints /
+   * acp:stop），不触发节点中断重试兜底（不调用 sessionEndedCallback）。
+   */
+  async closeByResourceScope(
+    sessionDoc: Record<string, unknown>,
+    opts: {
+      tenantId: string;
+      workspaceId: string | null;
+      reason: string;
+      waitForStopAck?: boolean;
+    },
+  ): Promise<boolean> {
+    const id = String(sessionDoc._id ?? '');
+    const scopeId = sessionDoc.resourceScopeId;
+    if (!id || !scopeId) return false;
+    const wasActive = ['creating', 'connecting', 'running', 'idling'].includes(
+      String(sessionDoc.status ?? ''),
+    );
+    const filter: Record<string, unknown> = {
+      _id: id,
+      resourceScopeId: scopeId,
+      tenantId: opts.tenantId,
+      workspaceId: opts.workspaceId ?? null,
+      status: { $ne: 'ended' },
+    };
+    // 先登记受控关闭抑制：覆盖后续 controller-api 两次 `session:status ended`
+    this.markControlledStop(id);
+    const redis = getRedisClient();
+    const updated = await Session.findOneAndUpdate(
+      filter,
+      { $set: { status: 'ended', endedAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+    if (!updated) {
+      return false;
+    }
+    await redis.del(`session:${id}:status`);
+    if (!sessionDoc.workflowInstanceId) {
+      await mcpEndpointService.revokeEndpoint(id).catch((err: unknown) => {
+        logger.warn({ event: 'scope-close-revoke-endpoint-failed', sessionId: id, err }, 'revoke endpoint failed');
+      });
+    }
+    billingClient.revokeApiKeysBySession(id).catch((err: unknown) => {
+      logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
+    });
+    this.pruneSessionCheckpoints(updated as unknown as Record<string, unknown>, 50);
+    if (opts.waitForStopAck && wasActive) {
+      // 丢弃陈旧回执，确保等待的是本次 acp:stop 的 ack（平台收尾严格先于 scope:release）
+      await redis.del(`acp:stop:ack:${id}`);
+    }
+    await publish('session:command', {
+      type: 'acp:stop',
+      sessionId: id,
+      reason: opts.reason,
+    });
+    if (opts.waitForStopAck && wasActive) {
+      const acked = await this.waitForStopAck(redis, id);
+      if (!acked) {
+        logger.warn(
+          { event: 'stop-ack-timeout', sessionId: id, reason: opts.reason },
+          'ACP stop ack timeout, proceeding with scope cleanup',
+        );
+      }
+    }
+    return true;
   }
 
   /**
@@ -2484,6 +2610,9 @@ export class SessionService {
         : null,
       workgroupMemberId: (session as any).workgroupMemberId
         ? (session as any).workgroupMemberId.toString()
+        : null,
+      resourceScopeId: (session as any).resourceScopeId
+        ? (session as any).resourceScopeId.toString()
         : null,
       // 归档状态（契约 `Session.archived`；不透出 archivedAt 原文）
       archived: Boolean(session.archivedAt),
