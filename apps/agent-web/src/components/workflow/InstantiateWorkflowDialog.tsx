@@ -24,11 +24,22 @@ import {
 } from '@/components/ui/select'
 import { DETECT_GIT_REPO, GET_ACP_CAPABILITIES, GET_WORKSPACES } from '@/graphql/queries'
 import type { DetectGitRepoQuery, GetAcpCapabilitiesQuery, GetWorkspacesQuery } from '@/graphql/types'
-import { INSTANTIATE_WORKFLOW, type InstantiateSource } from '@/graphql/workflow'
+import {
+  INSTANTIATE_WORKFLOW,
+  type InstantiateSource,
+  type ResourceScopeIsolationMode,
+} from '@/graphql/workflow'
 import { useHomeOverview } from '@/stores/homeOverview'
 import { HOME_OVERVIEW } from '@/graphql/home'
 import { validateWorkflowName } from '@/lib/workflow-name'
 import { cn } from '@/lib/utils'
+import {
+  degradeHint,
+  isolationModeDescription,
+  isolationModeLabel,
+  resolveDefaultIsolationMode,
+  shouldShowResourceScopeDegradeHint,
+} from '@/lib/resource-scope'
 import {
   applyAgentConfigBatch,
   configuredNodeToEditable,
@@ -80,6 +91,8 @@ export default function InstantiateWorkflowDialog({
   const [step, setStep] = useState<1 | 2>(1)
   const [createWorkflowWorktree, setCreateWorkflowWorktree] = useState(false)
   const userTouchedWorktreeRef = useRef(false)
+  const [isolationMode, setIsolationMode] = useState<ResourceScopeIsolationMode>('SHARED')
+  const userTouchedIsolationRef = useRef(false)
   const autoFilledNameRef = useRef('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -103,6 +116,10 @@ export default function InstantiateWorkflowDialog({
   })
   const [instantiateWorkflow] = useMutation<InstantiateWorkflowMutation>(INSTANTIATE_WORKFLOW)
 
+  const selectedController =
+    (homeData?.controllers ?? []).find((controller) => controller.id === controllerId) ?? null
+  const selectedControllerId = selectedController?.id ?? null
+  const selectedControllerType = selectedController?.type ?? null
   const configuredWorkflows = (homeData?.configuredWorkflows ?? []).filter(
     (workflow) => workflow.controllerId === controllerId,
   )
@@ -164,9 +181,11 @@ export default function InstantiateWorkflowDialog({
     setAdvancedOpen(false)
     // 设置默认工作区：优先使用传入值，否则使用第一个 enabled 工作区
     setSelectedWorkspaceId(workspaceId || enabledWorkspaces[0]?.id || '')
-    // 每次打开都重新计算默认值：不继承上一次打开时的取消勾选
+    // 每次打开都重新计算默认值：不继承上一次打开时的取消勾选 / 执行模式选择
     userTouchedWorktreeRef.current = false
     setCreateWorkflowWorktree(isGitRepo)
+    userTouchedIsolationRef.current = false
+    setIsolationMode(resolveDefaultIsolationMode(selectedController))
     setError(null)
     setSubmitting(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,6 +203,14 @@ export default function InstantiateWorkflowDialog({
     if (!open || userTouchedWorktreeRef.current) return
     setCreateWorkflowWorktree(isGitRepo)
   }, [isGitRepo, open])
+
+  // 控制器能力/类型随首页聚合延迟到达时，用户未手动切换则按控制器环境更新默认执行模式
+  useEffect(() => {
+    if (!open || userTouchedIsolationRef.current) return
+    setIsolationMode(
+      resolveDefaultIsolationMode(selectedControllerType ? { type: selectedControllerType } : null),
+    )
+  }, [open, selectedControllerId, selectedControllerType])
 
   // 来源变化（source/sourceId）时按需重建草稿；同一来源内保持用户修改
   useEffect(() => {
@@ -299,6 +326,7 @@ export default function InstantiateWorkflowDialog({
         name: name.trim(),
         nodes: nodesToSubmit.map(toConfiguredNodeInput),
         createWorkflowWorktree: isGitRepo ? createWorkflowWorktree : false,
+        isolationMode,
       }
       const { data } = await instantiateWorkflow({
         variables: { input },
@@ -342,6 +370,57 @@ export default function InstantiateWorkflowDialog({
       )}
     </>
   )
+
+  const executionModeControl = (
+    <fieldset
+      className="min-w-0 rounded-md border border-border p-3"
+      data-testid="instantiate-isolation-mode"
+    >
+      <legend className="px-1 text-sm font-medium text-card-foreground">执行模式</legend>
+      <div role="radiogroup" aria-label="执行模式" className="space-y-2">
+        {(['SUB_WORKER', 'SHARED'] as ResourceScopeIsolationMode[]).map((mode) => {
+          const checked = isolationMode === mode;
+          return (
+            <label
+              key={mode}
+              className={cn(
+                'flex min-w-0 cursor-pointer items-start gap-2 rounded-md border p-2.5 text-sm text-card-foreground transition-colors',
+                checked ? 'border-primary/50 bg-primary/5' : 'border-border hover:bg-accent/40',
+              )}
+            >
+              <input
+                type="radio"
+                name="workflow-isolation-mode"
+                value={mode}
+                aria-label={isolationModeLabel(mode)}
+                data-testid={`instantiate-isolation-mode-${mode.toLowerCase()}`}
+                className="mt-0.5 size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                checked={checked}
+                onChange={() => {
+                  userTouchedIsolationRef.current = true;
+                  setIsolationMode(mode);
+                }}
+              />
+              <span className="min-w-0">
+                <span className="block font-medium break-words">{isolationModeLabel(mode)}</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground break-words">
+                  {isolationModeDescription(mode)}
+                </span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      {shouldShowResourceScopeDegradeHint(selectedController) && (
+        <p
+          data-testid="instantiate-resource-scope-degrade-hint"
+          className="mt-2 min-w-0 break-words rounded-md bg-warning/10 p-2 text-xs text-warning-text"
+        >
+          {degradeHint}
+        </p>
+      )}
+    </fieldset>
+  );
 
   const summaryCard = (
     <div
@@ -516,6 +595,8 @@ export default function InstantiateWorkflowDialog({
                 </Select>
               </div>
 
+              {executionModeControl}
+
               {isConfigured && selectedWorkflow && (
                 <>
                   {summaryCard}
@@ -576,6 +657,7 @@ export default function InstantiateWorkflowDialog({
                 {source === 'TEMPLATE' && selectedTemplate
                   ? ` · ${selectedTemplate.name}`
                   : ''}
+                {' · '}执行模式：{isolationModeLabel(isolationMode)}
               </div>
 
               <WorkflowGraphEditor

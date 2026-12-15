@@ -31,6 +31,7 @@ import { createMcpProxyRouter } from './routes/mcp-proxy.js';
 import { McpProxyRegistry } from './services/mcp-proxy-registry.js';
 import { McpForwardConsumer } from './services/mcp-forward-consumer.js';
 import { setupPtyRelay } from './services/pty-relay.js';
+import { resourceScopeRelayService } from './services/resource-scope-relay.js';
 
 const logger = rootLogger.child({ component: 'controller-api' });
 
@@ -109,6 +110,7 @@ async function start() {
 async function gracefulShutdown() {
   logger.info('shutting down');
   ptyRelay.shutdown();
+  resourceScopeRelayService.shutdown();
   heartbeatService.stop();
   permissionManager.stop();
   elicitationManager.stop();

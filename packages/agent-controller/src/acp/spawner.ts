@@ -4,6 +4,9 @@ import { existsSync, mkdirSync } from 'fs';
 import { platform } from 'os';
 import { logger as rootLogger, type ObservationLogger } from '../observability/logger.js';
 import { collectSecretValues, redactSecrets, REDACTED } from '../workload-executor.js';
+import { ScopeError } from '../scope/errors.js';
+import type { ScopeManager } from '../scope/scope-manager.js';
+import { wrapScopedCommand } from '../scope/spawn-wrapper.js';
 
 /** B4：ACP 子进程 stderr 单条入日志前的截断上限（脱敏后截断，原文长段不进日志）。 */
 export const STDERR_LOG_MAX_CHARS = 500;
@@ -47,11 +50,23 @@ export function redactStderrText(text: string, env: NodeJS.ProcessEnv = process.
   return out;
 }
 
+/** 测试可注入的 scope 解析钩子（与 ScopeManager 解耦，避免拉起真实 cgroup/fs）。 */
+export interface AcpSpawnerScopeHooks {
+  resolveEnv(scopeId: string, baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  getCgroupPath(scopeId: string): string;
+}
+
 export interface AcpProcessOptions {
   sessionId: string;
   cwd: string;
   command?: string;
   args?: string[];
+  /** 资源进程域 ID：声明后必须解析到本机存活域，否则启动失败（不静默脱离）。 */
+  resourceScopeId?: string;
+  /** 资源进程域管理器（生产由标准连接注入 ScopeManager）。 */
+  scopeManager?: Pick<ScopeManager, 'buildScopeEnv' | 'getCgroupPath' | 'getRuntime'>;
+  /** 测试注入的 scope 钩子（优先于 scopeManager）。 */
+  scopeHooks?: AcpSpawnerScopeHooks;
   /** 注入 logger（测试用）；缺省进程级单例，`component: 'acp-spawner'` + `sessionId` 字段化。 */
   logger?: ObservationLogger;
 }
@@ -62,6 +77,9 @@ export class AcpSpawner {
   private cwd: string;
   private command: string;
   private args: string[];
+  private resourceScopeId?: string;
+  private scopeManager?: AcpProcessOptions['scopeManager'];
+  private scopeHooks?: AcpSpawnerScopeHooks;
   private log: ObservationLogger;
   private resolveClosed: (() => void) | null = null;
   private _closed: Promise<void>;
@@ -71,14 +89,57 @@ export class AcpSpawner {
     this.cwd = options.cwd;
     this.command = options.command ?? 'opencode';
     this.args = options.args ?? ['acp'];
+    this.resourceScopeId = options.resourceScopeId;
+    this.scopeManager = options.scopeManager;
+    this.scopeHooks = options.scopeHooks;
     this.log = options.logger ?? rootLogger.child({ component: 'acp-spawner', sessionId: options.sessionId });
     this._closed = new Promise((resolve) => { this.resolveClosed = resolve; });
   }
 
-  start(): void {
+  private resolveScopeSpawn(): {
+    env?: NodeJS.ProcessEnv;
+    command: string;
+    args: string[];
+  } {
+    const scopeId = this.resourceScopeId;
+    if (!scopeId) {
+      return { command: this.resolveCommand(), args: this.args };
+    }
     const cmd = this.resolveCommand();
+    let env: NodeJS.ProcessEnv;
+    let cgroupPath: string;
+    if (this.scopeHooks) {
+      env = this.scopeHooks.resolveEnv(scopeId, process.env);
+      cgroupPath = this.scopeHooks.getCgroupPath(scopeId);
+    } else if (this.scopeManager) {
+      const runtime = this.scopeManager.getRuntime(scopeId);
+      if (!runtime) {
+        throw new ScopeError('SCOPE_NOT_FOUND', 'resource scope runtime unavailable on this controller');
+      }
+      env = this.scopeManager.buildScopeEnv(scopeId, process.env);
+      cgroupPath = this.scopeManager.getCgroupPath(scopeId);
+    } else {
+      throw new ScopeError('SCOPE_NOT_FOUND', 'resource scope manager unavailable');
+    }
+    const wrapped = wrapScopedCommand(cmd, this.args, {
+      platform: platform(),
+      cgroupPath,
+    });
+    return { env, command: wrapped.command, args: wrapped.args };
+  }
+
+  start(): void {
+    const resolved = this.resolveScopeSpawn();
+    const cmd = resolved.command;
+    const args = resolved.args;
     this.log.info(
-      { event: 'acp_spawn', command: cmd, args: this.args, cwd: this.cwd },
+      {
+        event: 'acp_spawn',
+        command: this.resolveCommand(),
+        args: this.args,
+        cwd: this.cwd,
+        ...(this.resourceScopeId ? { resourceScopeId: this.resourceScopeId } : {}),
+      },
       'starting ACP server',
     );
     mkdirSync(this.cwd, { recursive: true });
@@ -87,6 +148,9 @@ export class AcpSpawner {
       cwd: this.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
     };
+    if (resolved.env) {
+      spawnOptions.env = resolved.env;
+    }
     if (platform() === 'win32') {
       // .cmd/.bat cannot be spawned without a shell since Node 18.20.2/20.12.2
       // (CVE-2024-27980, spawn throws EINVAL); real executables spawn directly
@@ -98,7 +162,7 @@ export class AcpSpawner {
       spawnOptions.detached = true;
     }
 
-    this.process = spawn(cmd, this.args, spawnOptions);
+    this.process = spawn(cmd, args, spawnOptions);
 
     this.process.stderr?.on('data', (data: Buffer) => {
       // B4：子进程 stderr 不得原文入 info/error —— 先脱敏（secret 值 + 键值对 + 形似凭据串）再截断。

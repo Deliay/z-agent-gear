@@ -166,6 +166,9 @@ importers:
 
   .:
     dependencies:
+      graphql:
+        specifier: ^16.15.0
+        version: 16.15.0
       ioredis:
         specifier: ^6.0.0
         version: 6.0.0
@@ -428,6 +431,10 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  graphql@16.15.0:
+    resolution: {integrity: sha512-32kz9FecohDiC/tgcViwnRXM7HFBVTPiW7pHO+DikKOI5KjhU/jNULOReXsrFqt2WAYbE9xFXsTffJw6iTO8qw==}
+    engines: {node: ^12.22.0 || ^14.16.0 || ^16.0.0 || >=17.0.0}
 
   ioredis@6.0.0:
     resolution: {integrity: sha512-f+Dtubxfpf6KYFq7WVXJoOLn0bk4TJrMrN9SzeE+jrWrCWj7XX3fA6vkryafhADX+GMymRxgDJDOI33COkJc0w==}
@@ -963,6 +970,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  graphql@16.15.0: {}
 
   ioredis@6.0.0:
     dependencies:

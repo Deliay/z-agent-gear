@@ -3,24 +3,46 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import WorkflowInstancePage from '../WorkflowInstancePage';
 import { toast } from 'sonner';
 import type { WorkflowInstanceData, WorkflowNodeData } from '@/graphql/workflow';
+import { GET_WORKFLOW_INSTANCES } from '@/graphql/workflow';
+import { HOME_OVERVIEW } from '@/graphql/home';
 import { emitUserEvent } from '@/lib/user-event-bus';
 
 const mockUseQuery = vi.fn();
 const mockDelete = vi.fn().mockResolvedValue({});
 const mockRename = vi.fn().mockResolvedValue({});
+const mockRelease = vi.fn().mockResolvedValue({ data: {} });
 const mockNavigate = vi.fn();
-const { searchParamsRef, setSearchParamsMock, paramsRef } = vi.hoisted(() => ({
+const {
+  searchParamsRef,
+  setSearchParamsMock,
+  paramsRef,
+  releaseMutationConfigs,
+  mockHomeRefetch,
+} = vi.hoisted(() => ({
   searchParamsRef: { current: new URLSearchParams('') },
   setSearchParamsMock: vi.fn(),
   paramsRef: { current: { id: 'inst-1' } },
+  releaseMutationConfigs: [] as Array<Record<string, unknown> | undefined>,
+  mockHomeRefetch: vi.fn().mockResolvedValue({}),
+}));
+
+vi.mock('@/stores/homeOverview', () => ({
+  useHomeOverview: () => ({ refetch: mockHomeRefetch }),
 }));
 
 vi.mock('@apollo/client/react', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
   // 按 mutation 文档名区分：改名用独立 mock，其余沿用 mockDelete（删除/归档）
-  useMutation: (doc: { definitions?: Array<{ name?: { value?: string } }> }) => {
+  useMutation: (
+    doc: { definitions?: Array<{ name?: { value?: string } }> },
+    options?: Record<string, unknown>,
+  ) => {
     const name = doc?.definitions?.[0]?.name?.value;
     if (name === 'RenameWorkflowInstance') return [mockRename];
+    if (name === 'ReleaseResourceScope' || name === 'RetryReleaseResourceScope') {
+      releaseMutationConfigs.push(options);
+      return [mockRelease];
+    }
     return [mockDelete];
   },
 }));
@@ -29,6 +51,11 @@ vi.mock('react-router-dom', () => ({
   useParams: () => paramsRef.current,
   useNavigate: () => mockNavigate,
   useSearchParams: () => [searchParamsRef.current, setSearchParamsMock],
+  Link: ({ to, children, ...rest }: { to: string; children: React.ReactNode }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
 }));
 
 vi.mock('@/components/workflow/ContinueWorkflowDialog', () => ({
@@ -836,5 +863,295 @@ describe('WorkflowInstancePage · 用户级 SSE 收口（T-RXP-WEB18）', () => 
       status: 'PENDING',
     });
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WorkflowInstancePage 资源进程域面板与归档提醒（T-WFRS-WEB5/7/8/9）', () => {
+  function makeScope(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'scope-1',
+      rootKind: 'WORKFLOW',
+      rootId: 'inst-1',
+      rootName: '测试实例',
+      controllerId: 'ctrl-1',
+      isolationMode: 'SUB_WORKER',
+      status: 'ACTIVE',
+      degradeReason: null,
+      releaseError: null,
+      activeSessionCount: 2,
+      children: [{ kind: 'WORKGROUP', id: 'wg-1', name: '子组' }],
+      gateways: [
+        {
+          id: 'gw-1',
+          controllerId: 'ctrl-1',
+          name: 'web',
+          port: 3000,
+          status: 'active',
+          createdAt: '',
+          endpoint: 'https://host/api/gateway/ctrl-1/web/',
+          resourceScopeId: 'scope-1',
+        },
+      ],
+      staleBindings: [],
+      canRelease: true,
+      canRetryRelease: false,
+      resourceUnreleased: true,
+      runtime: { cgroupV2: true, dockerProxy: false },
+      releasedAt: null,
+      createdAt: '',
+      updatedAt: '',
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.setItem('workflow-view-mode', 'list');
+    paramsRef.current = { id: 'inst-1' };
+    searchParamsRef.current = new URLSearchParams('');
+    mockDelete.mockResolvedValue({});
+    mockRelease.mockResolvedValue({ data: {} });
+    mockHomeRefetch.mockResolvedValue({});
+    releaseMutationConfigs.length = 0;
+  });
+
+  function expectReleaseCachesConfigured() {
+    const configs = releaseMutationConfigs.filter(Boolean);
+    expect(configs.length).toBeGreaterThan(0);
+    for (const config of configs) {
+      const queries = config?.refetchQueries as Array<unknown> | undefined;
+      expect(Array.isArray(queries)).toBe(true);
+      expect(queries).toHaveLength(2);
+      const includesHome = queries!.some(
+        (item) => item === HOME_OVERVIEW || (item as { query?: unknown })?.query === HOME_OVERVIEW,
+      );
+      const includesList = queries!.some(
+        (item) =>
+          item === GET_WORKFLOW_INSTANCES ||
+          (item as { query?: unknown })?.query === GET_WORKFLOW_INSTANCES,
+      );
+      expect(includesHome).toBe(true);
+      expect(includesList).toBe(true);
+    }
+  }
+
+  it('根 OWNED 实例展示资源面板、顶栏未释放标识与释放入口', () => {
+    const scope = makeScope();
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: 'OWNED',
+          isolationMode: 'SUB_WORKER',
+          resourceUnreleased: true,
+          resourceScope: scope,
+        },
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('workflow-resource-scope-section')).toBeInTheDocument();
+    expect(screen.getByTestId('resource-scope-status-badge')).toHaveTextContent('生效中');
+    expect(screen.getByTestId('resource-scope-active-sessions')).toHaveTextContent('2');
+    expect(screen.getByTestId('workflow-topbar-resource-unreleased')).toHaveTextContent('资源未释放');
+    expect(screen.getByTestId('resource-scope-release-button')).toBeInTheDocument();
+  });
+
+  it('子流程 INHERITED 展示继承标识且无独立释放/销毁按钮', () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: 'INHERITED',
+          isolationMode: 'SUB_WORKER',
+          resourceUnreleased: false,
+          resourceScope: makeScope({ rootId: 'root-1', rootName: '根流程' }),
+        },
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('inherited-scope-badge')).toHaveTextContent('继承自根流程进程域');
+    expect(screen.getByTestId('inherited-scope-badge')).toHaveTextContent('根流程');
+    expect(screen.queryByTestId('resource-scope-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('resource-scope-release-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('workflow-topbar-resource-unreleased')).not.toBeInTheDocument();
+  });
+
+  it('普通共享模式无 scope 不渲染资源面板也不展示降级误报', () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: null,
+          isolationMode: 'SHARED',
+          resourceUnreleased: false,
+          resourceScope: null,
+        },
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.queryByTestId('workflow-resource-scope-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('inherited-scope-badge')).not.toBeInTheDocument();
+    expect(screen.queryByText(/已降级/)).not.toBeInTheDocument();
+  });
+
+  it('归档仍有未释放资源的实例：弹出提醒、快捷释放不归档，仍要归档提交', async () => {
+    const updatedScope = makeScope({
+      status: 'RELEASED',
+      canRelease: false,
+      canRetryRelease: false,
+      resourceUnreleased: false,
+    });
+    mockRelease.mockResolvedValueOnce({ data: { releaseResourceScope: updatedScope } });
+    const refetch = vi.fn().mockResolvedValue({});
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: 'OWNED',
+          resourceUnreleased: true,
+          resourceScope: makeScope(),
+        },
+      },
+      loading: false,
+      refetch,
+    });
+    render(<WorkflowInstancePage />);
+
+    fireEvent.click(screen.getByTestId('workflow-more-actions'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /归档/ }));
+
+    expect(screen.getByTestId('archive-resource-unreleased-reminder')).toHaveTextContent(
+      '该工作流仍有未释放的后台进程/服务、子流程或网关资源',
+    );
+    expect(mockDelete).not.toHaveBeenCalled();
+
+    expectReleaseCachesConfigured();
+
+    fireEvent.click(screen.getByTestId('archive-quick-release'));
+    await waitFor(() =>
+      expect(mockRelease).toHaveBeenCalledWith({
+        variables: { rootKind: 'WORKFLOW', rootId: 'inst-1' },
+      }),
+    );
+    await waitFor(() => expect(mockHomeRefetch).toHaveBeenCalled());
+    expect(refetch).toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '仍要归档' }));
+    await waitFor(() =>
+      expect(mockDelete).toHaveBeenCalledWith(
+        expect.objectContaining({ variables: { id: 'inst-1', archived: true } }),
+      ),
+    );
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workflows'));
+  });
+
+  it('已归档实例仍展示资源面板、未释放标识与释放入口', () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          archived: true,
+          resourceScopeRelation: 'OWNED',
+          resourceUnreleased: true,
+          resourceScope: makeScope({ status: 'RELEASE_FAILED', releaseError: 'offline', canRelease: false, canRetryRelease: true }),
+        },
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkflowInstancePage />);
+
+    expect(screen.getByTestId('workflow-topbar-resource-unreleased')).toHaveTextContent('资源未释放');
+    expect(screen.getByTestId('resource-scope-release-error')).toHaveTextContent('offline');
+    expect(screen.getByTestId('resource-scope-retry-button')).toHaveTextContent('重试释放');
+  });
+
+  it('资源面板释放/重试成功后刷新详情、HOME_OVERVIEW 与工作流列表查询', async () => {
+    const updatedScope = makeScope({
+      status: 'RELEASED',
+      canRelease: false,
+      canRetryRelease: false,
+      resourceUnreleased: false,
+      activeSessionCount: 0,
+      children: [],
+      gateways: [],
+    });
+    mockRelease.mockResolvedValueOnce({ data: { releaseResourceScope: updatedScope } });
+    const refetch = vi.fn().mockResolvedValue({});
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: 'OWNED',
+          resourceUnreleased: true,
+          resourceScope: makeScope(),
+        },
+      },
+      loading: false,
+      refetch,
+    });
+    render(<WorkflowInstancePage />);
+
+    expectReleaseCachesConfigured();
+
+    fireEvent.click(screen.getByTestId('resource-scope-release-button'));
+    await waitFor(() =>
+      expect(mockRelease).toHaveBeenCalledWith({
+        variables: { rootKind: 'WORKFLOW', rootId: 'inst-1' },
+      }),
+    );
+    await waitFor(() => expect(refetch).toHaveBeenCalled());
+    await waitFor(() => expect(mockHomeRefetch).toHaveBeenCalled());
+  });
+
+  it('RELEASING 状态短间隔轮询（2000ms），回到终态恢复 5000ms', async () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: 'OWNED',
+          resourceUnreleased: true,
+          resourceScope: makeScope({ status: 'RELEASING', canRelease: false }),
+        },
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    const view = render(<WorkflowInstancePage />);
+
+    const getInstancePollIntervals = () =>
+      mockUseQuery.mock.calls
+        .filter(([doc]) => {
+          const defs = (doc as { definitions?: Array<{ name?: { value?: string } }> }).definitions ?? [];
+          return defs[0]?.name?.value === 'GetWorkflowInstance';
+        })
+        .map(([, options]) => (options as { pollInterval?: number }).pollInterval);
+
+    await waitFor(() => expect(getInstancePollIntervals().at(-1)).toBe(2000));
+
+    mockUseQuery.mockReturnValue({
+      data: {
+        workflowInstance: {
+          ...makeInstance(),
+          resourceScopeRelation: 'OWNED',
+          resourceUnreleased: false,
+          resourceScope: makeScope({ status: 'RELEASED', canRelease: false, resourceUnreleased: false }),
+        },
+      },
+      loading: false,
+      refetch: vi.fn(),
+    });
+    view.rerender(<WorkflowInstancePage />);
+    await waitFor(() => expect(getInstancePollIntervals().at(-1)).toBe(5000));
   });
 });

@@ -1,0 +1,111 @@
+# 工作流资源进程域契约（Workflow Resource Scope）
+# 关联 PRD: docs/product/draft/20261214-workflow-resource-scope.md
+# 关联提案: docs/engineering/proposals/20261214-feat-workflow-resource-scope.md
+
+enum ResourceScopeStatus {
+  # 子工作隔离模式已选定但尚未初始化进程域
+  NONE
+  PROVISIONING
+  ACTIVE
+  # 控制器不支持/初始化不可用，降级为普通共享模式（仅回收平台侧资源）
+  DEGRADED
+  RELEASING
+  RELEASED
+  RELEASE_FAILED
+}
+
+enum ResourceScopeIsolationMode {
+  SUB_WORKER
+  SHARED
+}
+
+# 根所有者关系：OWNED = 进程域根所有者；INHERITED = 递归继承父级进程域
+enum ResourceScopeRelation {
+  OWNED
+  INHERITED
+}
+
+enum ResourceScopeRootKind {
+  WORKFLOW
+  WORKGROUP
+}
+
+# 旧控制器残留进程域绑定状态（接续换绑后旧控制器清理结果，不暴露宿主路径）
+enum ResourceScopeStaleBindingStatus {
+  RELEASE_FAILED
+  RELEASED
+}
+
+type ResourceScopeStaleBinding {
+  controllerId: ID!
+  # 控制器展示名（读时批量 join controllers；行缺失为 null）
+  controllerName: String
+  status: ResourceScopeStaleBindingStatus!
+  # RELEASE_FAILED 时的失败原因
+  error: String
+  recordedAt: String!
+}
+
+# 关联子流程摘要（根进程域内的派生子流程）
+type ResourceScopeChild {
+  kind: ResourceScopeRootKind!
+  id: ID!
+  name: String!
+}
+
+# 进程域当前控制器的运行能力摘要（不暴露宿主敏感路径）
+type ResourceScopeRuntime {
+  cgroupV2: Boolean!
+  dockerProxy: Boolean!
+}
+
+type ResourceScope {
+  id: ID!
+  rootKind: ResourceScopeRootKind!
+  rootId: ID!
+  # 读侧优先回查当前根所有者名称，缺失时回退创建时快照，改名后子流程展示不陈旧
+  rootName: String!
+  controllerId: ID!
+  isolationMode: ResourceScopeIsolationMode!
+  status: ResourceScopeStatus!
+  # DEGRADED 时的降级原因
+  degradeReason: String
+  # RELEASE_FAILED 时的失败原因（含控制器离线/部分清理失败）
+  releaseError: String
+  # 当前归属该进程域且未结束的会话数
+  activeSessionCount: Int!
+  # 关联的派生子流程（含子工作流与子工作组）
+  children: [ResourceScopeChild!]!
+  # 关联的 Gateway 端口映射列表
+  gateways: [Gateway!]!
+  # 接续换绑到新控制器后遗留的旧控制器绑定（按 recordedAt 升序；含成功与失败记录，失败不可静默忽略）
+  staleBindings: [ResourceScopeStaleBinding!]!
+  # 派生操作可用性（服务端单一来源，前端不自行拼接状态判断）
+  canRelease: Boolean!
+  # status === RELEASE_FAILED，或 status ∈ {ACTIVE, DEGRADED} 且存在 RELEASE_FAILED 的 staleBindings
+  canRetryRelease: Boolean!
+  # 派生布尔（不落库）：是否仍持有未释放资源 = status ∈ {PROVISIONING, ACTIVE, DEGRADED, RELEASING, RELEASE_FAILED}
+  # 或 staleBindings 存在 RELEASE_FAILED（与 WorkflowInstance/Workgroup.resourceUnreleased 同口径）
+  resourceUnreleased: Boolean!
+  # 当前控制器进程域运行摘要；未初始化/DEGRADED/已释放为 null
+  runtime: ResourceScopeRuntime
+  releasedAt: String
+  createdAt: String!
+  updatedAt: String!
+}
+
+type ControllerResourceScopeCapabilities {
+  supported: Boolean!
+  cgroupV2: Boolean!
+  dockerProxy: Boolean!
+  platform: String
+}
+
+extend type Mutation {
+  # 立即释放资源：仅根所有者（OWNED）可调用；仅 ACTIVE / DEGRADED 状态有效（幂等返回当前状态）；
+  # 同时重试清理全部未释放的 staleBindings，任一失败即整体落 RELEASE_FAILED
+  releaseResourceScope(rootKind: ResourceScopeRootKind!, rootId: ID!): ResourceScope!
+  # 重试释放：仅根所有者；允许 status === RELEASE_FAILED（重跑完整平台侧幂等收尾 + 当前与旧控制器清理），
+  # 或 status ∈ {ACTIVE, DEGRADED} 且存在 RELEASE_FAILED 的 staleBindings（仅重试旧控制器残留清理，不影响当前 ACTIVE 进程域）
+  retryReleaseResourceScope(rootKind: ResourceScopeRootKind!, rootId: ID!): ResourceScope!
+}

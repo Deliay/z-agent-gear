@@ -21,6 +21,7 @@ import {
 } from '../../services/workgroup/worktree-cleanup.js';
 import type { AuthContext } from './auth.js';
 import type { WorkgroupSummaryView } from '../../services/workgroup/summary.js';
+import { resourceScopeService } from '../../services/resource-scope/service.js';
 
 /**
  * 工作组 GraphQL resolvers（契约 `contracts/workgroup.graphql`）。
@@ -260,6 +261,7 @@ export const workgroupResolvers = {
           modelId?: string | null;
           worktreeMode?: string | null;
           initNewWorktree?: boolean | null;
+          isolationMode?: 'SUB_WORKER' | 'SHARED' | null;
         };
       },
       context: AuthContext,
@@ -275,6 +277,7 @@ export const workgroupResolvers = {
             modelId: args.input.modelId ?? undefined,
             worktreeMode: args.input.worktreeMode ?? undefined,
             initNewWorktree: args.input.initNewWorktree ?? undefined,
+            isolationMode: args.input.isolationMode ?? undefined,
           },
           {
             withRuntime: wantsMemberRuntime(info),
@@ -437,6 +440,42 @@ export const workgroupResolvers = {
   Workgroup: {
     agentConfig: (parent: { agentConfig?: unknown }) =>
       normalizeGroupAgentConfig(parent?.agentConfig),
+    resourceScope: async (
+      parent: { resourceScopeId?: unknown },
+      _args: unknown,
+      context: AuthContext,
+    ) => {
+      const scopeId = parent?.resourceScopeId ? String(parent.resourceScopeId) : '';
+      if (!scopeId) return null;
+      if (context.loaders?.resourceScopeById) {
+        return context.loaders.resourceScopeById.load(scopeId);
+      }
+      return resourceScopeService.getReadModel(scopeId);
+    },
+    resourceUnreleased: async (
+      parent: { id?: unknown; resourceScopeId?: unknown; resourceScopeRelation?: string | null },
+      _args: unknown,
+      context: AuthContext,
+    ) => {
+      if (parent?.resourceScopeRelation !== 'OWNED' || !parent?.resourceScopeId) return false;
+      const rootId = parent.id ? String(parent.id) : '';
+      if (!rootId) return false;
+      if (context.loaders?.resourceUnreleasedByOwnedRoot) {
+        return context.loaders.resourceUnreleasedByOwnedRoot.load(rootId);
+      }
+      const map = await resourceScopeService.loadResourceUnreleasedForOwned('WORKGROUP', [
+        {
+          id: rootId,
+          resourceScopeId: parent.resourceScopeId,
+          resourceScopeRelation: parent.resourceScopeRelation,
+        },
+      ]);
+      return map.get(rootId) ?? false;
+    },
+  },
+  WorkgroupSummary: {
+    resourceUnreleased: (parent: { resourceUnreleased?: unknown }) =>
+      parent?.resourceUnreleased === true,
   },
   /** Mongoose 嵌套子文档空对象物化归一（backend-rules）：缺 acpServerType → null（继承） */
   WorkgroupMember: {

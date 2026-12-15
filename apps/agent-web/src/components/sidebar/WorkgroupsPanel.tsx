@@ -10,6 +10,7 @@ import {
 } from '@/graphql/workgroup';
 import CreateWorkgroupDialog from '@/components/workgroup/CreateWorkgroupDialog';
 import { workgroupStatusVisual } from '@/lib/status-matrix';
+import { shouldShowUnreleasedBadge } from '@/lib/resource-scope';
 import { cn } from '@/lib/utils';
 
 /**
@@ -70,8 +71,16 @@ function WorkgroupEntry({ workgroup, dimmed = false }: WorkgroupEntryProps) {
             {statusVisual.label}
           </span>
         </span>
-        <span className="pl-5 text-xs tabular-nums text-muted-foreground">
-          {workgroup.memberCount} 名成员
+        <span className="flex min-w-0 items-center gap-1.5 pl-5 text-xs text-muted-foreground">
+          <span className="shrink-0 tabular-nums">{workgroup.memberCount} 名成员</span>
+          {shouldShowUnreleasedBadge(workgroup.resourceUnreleased) && (
+            <span
+              data-testid={`workgroup-resource-unreleased-${workgroup.id}`}
+              className="shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-text"
+            >
+              资源未释放
+            </span>
+          )}
         </span>
       </NavLink>
     </li>

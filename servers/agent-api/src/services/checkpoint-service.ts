@@ -11,6 +11,7 @@ import { publish } from '../middleware/publish.js';
 import { logger as rootLogger } from '../observability/logger.js';
 import { assembleCheckpointContext, extractMessageText } from './checkpoint-context.js';
 import { actorFilter } from './workspace-context.js';
+import { prepareSessionScopeDispatch } from './resource-scope/session-gate.js';
 import { isGitWriteTargetShared } from './git-root.js';
 
 const logger = rootLogger.child({ component: 'git-checkpoint' });
@@ -47,6 +48,7 @@ interface SessionDoc {
   additionalDirectories?: string[];
   tenantId?: mongoose.Types.ObjectId | string;
   workspaceId?: mongoose.Types.ObjectId | string | null;
+  resourceScopeId?: mongoose.Types.ObjectId | string | null;
 }
 
 interface RevertRpcResult {
@@ -416,6 +418,11 @@ export class CheckpointService {
       }
     }
     const requestId = this.requestId('ckrebuild');
+    const scopeDispatch = await prepareSessionScopeDispatch({
+      _id: session._id,
+      controllerId: session.controllerId,
+      resourceScopeId: session.resourceScopeId,
+    });
     const originalSystemPrompt = session.systemPrompt
       ? { mode: 'append' as const, content: [{ type: 'text' as const, text: session.systemPrompt }] }
       : undefined;
@@ -429,6 +436,7 @@ export class CheckpointService {
       controllerId: String(session.controllerId),
       serverType: session.acpServerType ?? 'opencode',
       cwd: session.worktreePath ?? session.cwd ?? '',
+      ...(scopeDispatch.resourceScopeId ? { resourceScopeId: scopeDispatch.resourceScopeId } : {}),
       ...(mcpEndpoint ? { mcpEndpoint } : {}),
       ...(providersSync ? { providersSync } : {}),
       ...(session.currentModeId ? { modeId: session.currentModeId } : {}),

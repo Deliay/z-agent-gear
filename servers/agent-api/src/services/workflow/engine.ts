@@ -46,6 +46,10 @@ export interface WorkflowInstanceDoc {
   workspaceId: { toString(): string };
   /** 租户工作区 id（多租户二期；引擎建节点会话继承，显式传值绕过 ALS） */
   resourceWorkspaceId?: { toString(): string } | null;
+  /** 资源进程域绑定（节点会话继承；普通共享/历史数据可缺省/null） */
+  resourceScopeId?: { toString(): string } | null;
+  resourceScopeRelation?: string | null;
+  isolationMode?: string | null;
   configuredWorkflowId: { toString(): string };
   name: string;
   nodes: WorkflowNodeDoc[];
@@ -179,11 +183,40 @@ const EVENT_LABEL: Record<WorkflowEvent, string> = {
 const transitionMutex = new KeyedMutex();
 
 class WorkflowEngine {
-  private hooks: EngineHooks = {};
+  /** 按 hook 名追加监听列表（保持注册顺序；不再覆盖式浅合并） */
+  private hookListeners: Record<string, Array<(...args: any[]) => unknown>> = {};
 
-  /** 注册副作用 hook（Orchestrator 在服务启动时调用） */
+  /** 注册副作用 hook（追加监听，同 hook 多次注册按序全部调用） */
   registerHooks(hooks: EngineHooks): void {
-    this.hooks = { ...this.hooks, ...hooks };
+    for (const [key, fn] of Object.entries(hooks)) {
+      if (typeof fn !== 'function') continue;
+      const list = (this.hookListeners[key] ??= []);
+      const listener = fn as (...args: any[]) => unknown;
+      if (!list.includes(listener)) list.push(listener);
+    }
+  }
+
+  /** 清空全部 hook 监听（仅供测试隔离；生产不调用） */
+  clearHooks(): void {
+    this.hookListeners = {};
+  }
+
+  private async runHookSequential(
+    key: keyof EngineHooks,
+    args: unknown[],
+    swallowErrors = false,
+  ): Promise<void> {
+    const listeners = this.hookListeners[String(key)] ?? [];
+    let firstError: unknown;
+    for (const listener of listeners) {
+      try {
+        await listener(...args);
+      } catch (err) {
+        if (firstError === undefined) firstError = err;
+        rootLogger.warn({ component: 'workflow-engine', hook: String(key), err }, 'workflow hook failed');
+      }
+    }
+    if (firstError !== undefined && !swallowErrors) throw firstError;
   }
 
   /**
@@ -305,18 +338,20 @@ class WorkflowEngine {
       // 这里同步发起 hook，但快照捕获实际发生在 syncNodeStatus 的首个 await（findByNode）之后；
       // 保证来自「findOne 查询先于 onWorkflowFinished 的 deleteMany 发出」——旧登记行仍能被读到。
       // 随后 fire-and-forget：不 await、不进 transitionMutex，失败只告警，绝不回流工作流流转。
-      try {
-        const pending = this.hooks.onNodesTransitioned?.(instance, changes);
-        void Promise.resolve(pending).catch((err: unknown) => {
+      for (const listener of this.hookListeners.onNodesTransitioned ?? []) {
+        try {
+          const pending = listener(instance, changes);
+          void Promise.resolve(pending).catch((err: unknown) => {
+            rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+          });
+        } catch (err) {
           rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
-        });
-      } catch (err) {
-        rootLogger.warn({ component: 'workflow-engine', err }, 'onNodesTransitioned failed');
+        }
       }
     }
 
     if (finishedNow) {
-      await this.hooks.onWorkflowFinished?.(instance);
+      await this.runHookSequential('onWorkflowFinished', [instance], true);
     }
     return node;
   }
@@ -343,7 +378,7 @@ class WorkflowEngine {
       }
       const orphans = created.filter((id) => !persisted.has(id));
       if (orphans.length === 0) return;
-      await this.hooks.onNodeSessionOrphaned?.(instance, orphans);
+      await this.runHookSequential('onNodeSessionOrphaned', [instance, orphans], true);
       rootLogger.warn(
         { component: 'workflow-engine', instanceId: instance._id.toString(), sessionIds: orphans },
         'orphan sessions cleaned after failed transition',
@@ -399,7 +434,7 @@ class WorkflowEngine {
         this.markFinishedIfNeeded(instance);
         await instance.save();
         try {
-          await this.hooks.onNodeDone?.(instance, node);
+          await this.runHookSequential('onNodeDone', [instance, node], true);
         } catch (err) {
           rootLogger.warn(
             { component: 'workflow-engine', instanceId: instance._id.toString(), nodeId: node.nodeId, err },
@@ -457,7 +492,7 @@ class WorkflowEngine {
         this.resetRetryState(node);
         node.reworkCount = (node.reworkCount ?? 0) + 1;
         node.reworkedAt = new Date();
-        await this.hooks.onNodeRework?.(instance, node, payload);
+        await this.runHookSequential('onNodeRework', [instance, node, payload]);
         break;
       }
       case 'completeRework': {
@@ -477,7 +512,7 @@ class WorkflowEngine {
         this.markFinishedIfNeeded(instance);
         await instance.save();
         try {
-          await this.hooks.onNodeDone?.(instance, node);
+          await this.runHookSequential('onNodeDone', [instance, node], true);
         } catch (err) {
           rootLogger.warn(
             { component: 'workflow-engine', instanceId: instance._id.toString(), nodeId: node.nodeId, err },
@@ -490,7 +525,7 @@ class WorkflowEngine {
         node.status = 'RUNNING';
         this.markLastNode(instance, node);
         this.resetRetryState(node);
-        await this.hooks.onNodeResume?.(instance, node);
+        await this.runHookSequential('onNodeResume', [instance, node]);
         break;
       }
       case 'fail': {
@@ -542,7 +577,7 @@ class WorkflowEngine {
           node.agentConfig = payload.agentConfig;
         }
         this.markLastNode(instance, node);
-        await this.hooks.onNodeRestart?.(instance, node, payload);
+        await this.runHookSequential('onNodeRestart', [instance, node, payload]);
         break;
       }
     }
@@ -590,7 +625,7 @@ class WorkflowEngine {
     }
 
     if (node.type === 'AI') {
-      await this.hooks.onNodeStart?.(instance, node);
+      await this.runHookSequential('onNodeStart', [instance, node]);
     }
     node.status = 'RUNNING';
     node.startedAt = node.startedAt ?? new Date();

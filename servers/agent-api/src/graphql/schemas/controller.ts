@@ -42,6 +42,8 @@ export const controllerTypeDefs = `#graphql
     lastHeartbeatAt: String
     # 交互式终端能力（agent-gear register 上报，白名单归一化写入；未上报/旧版本缺省 false）
     ptyAvailable: Boolean!
+    # 资源进程域能力（agent-gear register 上报，白名单归一化写入；旧版未上报为 null）
+    resourceScopeCapabilities: ControllerResourceScopeCapabilities
     createdAt: String!
     updatedAt: String!
   }

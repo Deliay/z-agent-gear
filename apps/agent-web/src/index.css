@@ -249,9 +249,15 @@
   outline-offset: -1px;
   background-color: rgb(245 158 11 / 0.12);
 }
-.md-annotation-highlight {
-  background-color: rgb(250 204 21 / 0.3);
-  border-radius: 2px;
+/* Markdown 无侵入高亮（CSS Custom Highlight API，3 个固定静态名称） */
+::highlight(zag-md-pending) {
+  background-color: color-mix(in oklch, var(--warning) 24%, transparent);
+}
+::highlight(zag-md-comment) {
+  background-color: color-mix(in oklch, var(--warning) 32%, transparent);
+}
+::highlight(zag-md-locate) {
+  background-color: color-mix(in oklch, var(--warning) 45%, transparent);
 }
 /* Markdown 批注锚点定位临时高亮（#757 FE-23）：亮/暗主题均可见，复用 warning 语义 token */
 .md-annotation-locate {
@@ -269,4 +275,86 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* 代码编辑器内联批注（#766）：选区、已批注行、Glyph 标记、Overlay 宿主与行内面板 */
+.zag-annotation-selection {
+  background-color: color-mix(in oklch, var(--primary) 16%, transparent);
+}
+.zag-annotation-selection-gutter {
+  border-left: 3px solid var(--primary);
+}
+.zag-annotation-line {
+  background-color: color-mix(in oklch, var(--warning) 10%, transparent);
+}
+.zag-annotation-line-active {
+  background-color: color-mix(in oklch, var(--warning) 22%, transparent);
+  outline: 1px solid color-mix(in oklch, var(--warning) 55%, transparent);
+  outline-offset: -1px;
+}
+.monaco-editor .margin-view-overlays .cgmr.zag-annotation-glyph {
+  position: relative;
+}
+.monaco-editor .margin-view-overlays .cgmr.zag-annotation-glyph::after,
+.zag-annotation-glyph::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  transform: translate(-50%, -50%);
+  background-color: var(--warning);
+  pointer-events: none;
+}
+.monaco-editor .margin-view-overlays .cgmr.zag-annotation-glyph-active::after,
+.zag-annotation-glyph-active::after {
+  background-color: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--primary) 30%, transparent);
+}
+.monaco-editor .margin-view-overlays .cgmr.zag-annotation-add-glyph,
+.zag-annotation-add-glyph {
+  position: relative;
+}
+.monaco-editor .margin-view-overlays .cgmr.zag-annotation-add-glyph::after,
+.zag-annotation-add-glyph::after {
+  content: '+';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: translate(-50%, -50%);
+  border-radius: 4px;
+  border: 1px solid color-mix(in oklch, var(--primary) 45%, transparent);
+  background-color: color-mix(in oklch, var(--primary) 14%, var(--card));
+  color: var(--primary);
+  font-size: 12px;
+  line-height: 1;
+  font-weight: 600;
+  pointer-events: none;
+}
+.zag-annotation-zone-placeholder {
+  pointer-events: none;
+}
+.zag-annotation-overlay-host {
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.zag-annotation-zone {
+  box-sizing: border-box;
+  max-height: var(--zag-annotation-max-height, 400px);
+  min-height: 96px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.zag-annotation-zone * {
+  overflow-wrap: anywhere;
 }

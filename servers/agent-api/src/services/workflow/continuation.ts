@@ -361,6 +361,32 @@ async function continueWorkflowInstanceLocked(
     }
   }
 
+  // 9.1 根进程域接续换绑：尽力释放旧控制器域并记录 staleBindings（失败不阻断接续）
+  const scopeDoc = instance as unknown as {
+    resourceScopeId?: unknown;
+    resourceScopeRelation?: string | null;
+    isolationMode?: string | null;
+  };
+  if (
+    scopeDoc.resourceScopeId &&
+    scopeDoc.resourceScopeRelation === 'OWNED' &&
+    scopeDoc.isolationMode === 'SUB_WORKER'
+  ) {
+    try {
+      const { resourceScopeService } = await import('../resource-scope/service.js');
+      await resourceScopeService.handleContinuation(
+        scopeDoc,
+        String(instance.controllerId),
+        input.controllerId,
+      );
+    } catch (err) {
+      logger.warn(
+        { event: 'continuation-scope-release-failed', instanceId, err },
+        'resource scope continuation handling failed',
+      );
+    }
+  }
+
   // 10. 缓存失效并返回更新后实例
   await invalidateWorkflowInstanceCache(instanceId);
   const updated = await WorkflowInstance.findById(instanceId).lean();

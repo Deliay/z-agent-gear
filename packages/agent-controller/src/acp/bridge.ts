@@ -31,6 +31,7 @@ import { logger as rootLogger, type ObservationLogger } from '../observability/l
 import { withSpan } from '../observability/trace.js';
 import { CONTROLLER_VERSION } from '../version.js';
 import type { CheckpointCreatedPayload, CheckpointHandler } from '../checkpoint-handler.js';
+import type { ScopeManager } from '../scope/scope-manager.js';
 
 export type { SessionConfigOptionData, AcpAuthMethodData, AcpSessionRunState };
 export { extractConfigOptions };
@@ -96,6 +97,10 @@ export interface AcpBridgeOptions {
   rollbackContextPrompt?: AcpSystemPrompt;
   /** 回滚上下文首轮前置注入块（wire 级，一次性清空，不产生消息）。 */
   prependContextBlocks?: Array<{ type: 'text'; text: string }>;
+  /** 资源进程域 ID（acp:start/resume/fork/rebuild 可选透传）。 */
+  resourceScopeId?: string;
+  /** 资源进程域管理器（默认 spawner 路径透传；测试可注入 fake）。 */
+  scopeManager?: Pick<ScopeManager, 'buildScopeEnv' | 'getCgroupPath' | 'getRuntime'>;
 }
 
 interface QueuedInput {
@@ -377,7 +382,45 @@ export class AcpSessionBridge extends EventEmitter {
     this.onCheckpointCreated = options.onCheckpointCreated;
     this.rollbackContextPrompt = options.rollbackContextPrompt;
     this.prependContextBlocks = [...(options.prependContextBlocks ?? [])];
-    this.spawner = spawner ?? new AcpSpawner({ sessionId: options.sessionId, cwd: options.cwd });
+    this.resourceScopeId = options.resourceScopeId;
+    this.scopeManager = options.scopeManager;
+    this.spawner =
+      spawner ??
+      new AcpSpawner({
+        sessionId: options.sessionId,
+        cwd: options.cwd,
+        ...(options.resourceScopeId ? { resourceScopeId: options.resourceScopeId } : {}),
+        ...(options.scopeManager ? { scopeManager: options.scopeManager } : {}),
+      });
+  }
+
+  private resourceScopeId: string | undefined;
+  private scopeManager: AcpBridgeOptions['scopeManager'];
+
+  /**
+   * 同步启动子进程；scope 声明但本地无 runtime 等启动失败归一为 SPAWN_FAILED
+   * （经 handleError → acp:stopped/error 回执，不静默以普通共享模式脱离）。
+   */
+  private startSpawnerProcess(): boolean {
+    try {
+      // acp child spawn：一次 spawn 一个 span（进程事件不逐条开 span）
+      withSpan('acp.child.spawn', { sessionId: this.sessionId, cwd: this.cwd }, () => {
+        this.spawner.start();
+      });
+      return true;
+    } catch (error) {
+      this.initializing = false;
+      this.log.error(
+        {
+          event: 'acp_spawn_failed',
+          ...(this.resourceScopeId ? { resourceScopeId: this.resourceScopeId } : {}),
+          err: error instanceof Error ? error : new Error(String(error)),
+        },
+        'acp spawner start failed',
+      );
+      this.handleError(new Error('SPAWN_FAILED'));
+      return false;
+    }
   }
 
   private resolveMcpServers(): acp.McpServer[] {
@@ -413,10 +456,7 @@ export class AcpSessionBridge extends EventEmitter {
     if (this.initializing) return;
     this.initializing = true;
 
-    // acp child spawn：一次 spawn 一个 span（进程事件不逐条开 span）
-    withSpan('acp.child.spawn', { sessionId: this.sessionId, cwd: this.cwd }, () => {
-      this.spawner.start();
-    });
+    if (!this.startSpawnerProcess()) return;
     this.subscribeToProcessExit();
     try {
       await this.initConnection();
@@ -452,10 +492,7 @@ export class AcpSessionBridge extends EventEmitter {
     if (this.initializing) return;
     this.initializing = true;
 
-    // acp child spawn：一次 spawn 一个 span（进程事件不逐条开 span）
-    withSpan('acp.child.spawn', { sessionId: this.sessionId, cwd: this.cwd }, () => {
-      this.spawner.start();
-    });
+    if (!this.startSpawnerProcess()) return;
     this.subscribeToProcessExit();
     try {
       await this.initConnection();
@@ -513,9 +550,7 @@ export class AcpSessionBridge extends EventEmitter {
     if (this.initializing) return;
     this.initializing = true;
 
-    withSpan('acp.child.spawn', { sessionId: this.sessionId, cwd: this.cwd }, () => {
-      this.spawner.start();
-    });
+    if (!this.startSpawnerProcess()) return;
     this.subscribeToProcessExit();
     try {
       await this.initConnection();

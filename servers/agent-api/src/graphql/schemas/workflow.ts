@@ -161,7 +161,8 @@ export const workflowTypeDefs = `#graphql
     reason: String!
     # 失败来源：SESSION_STUCK / LLM_REPORTED / SESSION_START_FAILED /
     # RETRY_EXHAUSTED / CONTROLLER_UNAVAILABLE（实例接续时收敛）/
-    # MANUAL（人工「立即失败」）
+    # MANUAL（人工「立即失败」）/
+    # RESOURCE_SCOPE_RELEASED（根进程域释放时收敛运行中子流程节点）
     source: String!
     at: String!
   }
@@ -259,6 +260,12 @@ export const workflowTypeDefs = `#graphql
   }
 
   type WorkflowInstance {
+    # 资源进程域（仅 OWNED 根与 INHERITED 子流程有值；共享模式为 null）
+    resourceScope: ResourceScope
+    resourceScopeRelation: ResourceScopeRelation
+    isolationMode: ResourceScopeIsolationMode
+    # 派生布尔（不落库）：是否仍持有未释放资源
+    resourceUnreleased: Boolean!
     id: ID!
     # 统一实例化三来源（CONFIGURED/TEMPLATE/BLANK）中仅 CONFIGURED 来源保证存在，故可空
     configuredWorkflowId: ID
@@ -391,6 +398,8 @@ export const workflowTypeDefs = `#graphql
     nodes: [ConfiguredWorkflowNodeInput!]!
     # 是否为工作流创建独立 Worktree（默认 false）
     createWorkflowWorktree: Boolean
+    # 执行模式（仅用户手动实例化生效；缺省由服务端按控制器环境解析）
+    isolationMode: ResourceScopeIsolationMode
   }
 
   # ---------- 已实例化工作流接续 ----------

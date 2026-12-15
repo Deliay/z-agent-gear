@@ -525,6 +525,12 @@ export const GET_CONTROLLERS = gql`
       lastHeartbeatAt
       createdAt
       updatedAt
+      resourceScopeCapabilities {
+        supported
+        cgroupV2
+        dockerProxy
+        platform
+      }
       defaultMcp {
         useAllEnabled
         serverIds

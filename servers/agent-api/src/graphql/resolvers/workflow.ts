@@ -9,6 +9,7 @@ import { continueWorkflowInstance } from '../../services/workflow/continuation.j
 import { normalizeNodeSessionBehavior } from '../../services/workflow/node-config.js';
 import { decodeBlackboardKey } from '../../services/workflow/blackboard.js';
 import { resolveInstanceUnavailableReason } from '../../services/workflow/unavailable.js';
+import { resourceScopeService } from '../../services/resource-scope/service.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
 
@@ -176,6 +177,9 @@ export function mapInstance(doc: Doc) {
     controllerId: toId(doc.controllerId),
     workspaceId: toId(doc.workspaceId),
     resourceWorkspaceId: toId(doc.resourceWorkspaceId),
+    resourceScopeId: toId(doc.resourceScopeId),
+    resourceScopeRelation: doc.resourceScopeRelation ?? null,
+    isolationMode: doc.isolationMode ?? null,
     name: doc.name,
     currentNodeNames: doc.currentNodeNames ?? [],
     lastNodeName: doc.lastNodeName ?? null,
@@ -358,13 +362,18 @@ export const workflowResolvers = {
     },
     instantiateWorkflow: async (
       _parent: unknown,
-      args: { input: never },
+      args: { input: { isolationMode?: 'SUB_WORKER' | 'SHARED' | null } & Record<string, unknown> },
       context: AuthContext,
     ) => {
       const userId = requireUser(context);
       return wrap(async () =>
         mapInstance(
-          (await workflowInstanceService.instantiate(userId, args.input as never)) as unknown as Doc,
+          (await workflowInstanceService.instantiate(userId, {
+            ...(args.input as never as Record<string, unknown>),
+            creationOrigin: 'USER',
+            callerSessionId: null,
+            isolationMode: args.input?.isolationMode ?? null,
+          } as never)) as unknown as Doc,
         ),
       );
     },
@@ -497,6 +506,30 @@ export const workflowResolvers = {
     },
   },
   WorkflowInstance: {
+    resourceScope: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      const scopeId = parent.resourceScopeId ? String(parent.resourceScopeId) : '';
+      if (!scopeId) return null;
+      if (context.loaders?.resourceScopeById) {
+        return context.loaders.resourceScopeById.load(scopeId);
+      }
+      return resourceScopeService.getReadModel(scopeId);
+    },
+    resourceUnreleased: async (parent: Doc, _args: unknown, context: AuthContext) => {
+      if (parent.resourceScopeRelation !== 'OWNED' || !parent.resourceScopeId) return false;
+      const rootId = parent.id ? String(parent.id) : '';
+      if (!rootId) return false;
+      if (context.loaders?.resourceUnreleasedByOwnedRoot) {
+        return context.loaders.resourceUnreleasedByOwnedRoot.load(rootId);
+      }
+      const map = await resourceScopeService.loadResourceUnreleasedForOwned('WORKFLOW', [
+        {
+          id: rootId,
+          resourceScopeId: parent.resourceScopeId,
+          resourceScopeRelation: String(parent.resourceScopeRelation),
+        },
+      ]);
+      return map.get(rootId) ?? false;
+    },
     // 关联 Pull Request：节点名从父对象节点快照映射；批量读取走请求级 Loader（不逐实例查库）
     pullRequestLinks: async (parent: Doc, _args: unknown, context: AuthContext) => {
       if (!parent.id) return [];

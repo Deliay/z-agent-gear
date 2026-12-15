@@ -252,12 +252,13 @@ async function locateMarkdownAndAssertHighlight(theme: 'light' | 'dark'): Promis
   await screen.getByTestId('review-comment-locate').click();
 
   await vi.waitFor(() => {
-    const target = document.querySelector<HTMLElement>('.md-annotation-locate');
-    expect(target, `${theme}: markdown locate highlight should be applied`).not.toBeNull();
-    const style = getComputedStyle(target!);
-    expect(style.backgroundColor, `${theme}: locate highlight background`).not.toBe('rgba(0, 0, 0, 0)');
-    expect(style.backgroundColor, `${theme}: locate highlight background`).not.toBe('transparent');
-    expect(Number.parseFloat(style.outlineWidth), `${theme}: locate highlight outline width`).toBeGreaterThanOrEqual(2);
+    const highlight = CSS.highlights.get('zag-md-locate');
+    expect(highlight, `${theme}: markdown locate highlight should be registered`).toBeTruthy();
+    expect(highlight!.size, `${theme}: locate highlight range count`).toBeGreaterThanOrEqual(1);
+    const ranges = Array.from(highlight as unknown as Iterable<Range>);
+    expect(ranges.some((range) => range.toString() === 'Hello'), `${theme}: locate highlight should cover selected text`).toBe(true);
+    // 无 DOM 污染：不再注入或标记 .md-annotation-locate
+    expect(document.querySelector('.md-annotation-locate')).toBeNull();
   });
   await screen.unmount();
 }

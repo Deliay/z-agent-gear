@@ -45,6 +45,17 @@ export interface PtyOpenInput {
   cwd: string;
   cols?: number;
   rows?: number;
+  /** 资源进程域 ID：入域并注入域环境（缺失/不可用按普通 PTY 启动语义处理）。 */
+  resourceScopeId?: string;
+}
+
+export interface PtyScopeHooks {
+  resolveScopeEnv?: (scopeId: string, baseEnv: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+  wrapCommand?: (
+    scopeId: string,
+    file: string,
+    args: string[],
+  ) => { file: string; args: string[] };
 }
 
 export interface PtySink {
@@ -78,6 +89,10 @@ export interface PtyManagerOptions {
   idleSweepIntervalMs?: number;
   cwdExists?: (cwd: string) => Promise<boolean>;
   killTree?: (pid: number) => void;
+  /** 资源进程域环境注入（测试/连接注入）。 */
+  resolveScopeEnv?: (scopeId: string, baseEnv: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+  /** 资源进程域启动命令包装（先入 cgroup 后 exec）。 */
+  wrapCommand?: (scopeId: string, file: string, args: string[]) => { file: string; args: string[] };
 }
 
 interface PtyEntry {
@@ -209,6 +224,9 @@ export class PtyManager {
   private readonly idleSweepIntervalMs: number;
   private readonly cwdExists: (cwd: string) => Promise<boolean>;
   private readonly killTree: (pid: number) => void;
+  private readonly resolveScopeEnvOption?: PtyScopeHooks['resolveScopeEnv'];
+  private readonly wrapCommandOption?: PtyScopeHooks['wrapCommand'];
+  private scopeHooks: PtyScopeHooks | null = null;
   private readonly entries = new Map<string, PtyEntry>();
   private probeResult: boolean | null = null;
   private probing: Promise<boolean> | null = null;
@@ -229,6 +247,13 @@ export class PtyManager {
     this.idleSweepIntervalMs = options.idleSweepIntervalMs ?? PTY_IDLE_SWEEP_INTERVAL_MS;
     this.cwdExists = options.cwdExists ?? defaultCwdExists;
     this.killTree = options.killTree ?? ((pid) => killProcessTree(pid, { platform: this.platform }));
+    this.resolveScopeEnvOption = options.resolveScopeEnv;
+    this.wrapCommandOption = options.wrapCommand;
+  }
+
+  /** 连接层绑定资源进程域解析钩子（仅注入 ScopeManager 的标准连接调用）。 */
+  setScopeHooks(hooks: PtyScopeHooks | null): void {
+    this.scopeHooks = hooks;
   }
 
   /** 动态 import 探测一次并缓存；失败/异常不阻塞启动。 */
@@ -284,16 +309,43 @@ export class PtyManager {
     }
 
     const { cols, rows } = clampPtySize(input.cols, input.rows);
+    let shellFile = this.shell.file;
+    let shellArgs = this.shell.args;
+    let env = buildPtyEnv();
+    if (input.resourceScopeId) {
+      const resolveScopeEnv = this.scopeHooks?.resolveScopeEnv ?? this.resolveScopeEnvOption;
+      const wrapCommand = this.scopeHooks?.wrapCommand ?? this.wrapCommandOption;
+      try {
+        if (resolveScopeEnv) env = resolveScopeEnv(input.resourceScopeId, env);
+        if (wrapCommand) {
+          const wrapped = wrapCommand(input.resourceScopeId, shellFile, shellArgs);
+          shellFile = wrapped.file;
+          shellArgs = wrapped.args;
+        }
+      } catch (err) {
+        this.log.error(
+          {
+            event: 'pty_scope_resolve_failed',
+            ptyId: input.ptyId,
+            resourceScopeId: input.resourceScopeId,
+            err: err instanceof Error ? err : new Error(String(err)),
+          },
+          'failed to resolve resource scope for pty',
+        );
+        sink.error({ ptyId: input.ptyId, code: 'SPAWN_FAILED', message: 'SPAWN_FAILED' });
+        return false;
+      }
+    }
     let ptyProcess: PtyProcess;
     try {
       const mod = await this.loadPty();
       if (!mod) throw new Error('node-pty unavailable');
-      ptyProcess = mod.spawn(this.shell.file, this.shell.args, {
+      ptyProcess = mod.spawn(shellFile, shellArgs, {
         name: 'xterm-256color',
         cols,
         rows,
         cwd: input.cwd,
-        env: buildPtyEnv(),
+        env,
       });
     } catch (err) {
       this.log.error({ event: 'pty_spawn_failed', ptyId: input.ptyId, err }, 'failed to spawn pty');
@@ -328,7 +380,7 @@ export class PtyManager {
 
     sink.started({
       ptyId: entry.ptyId,
-      shell: this.shell.file,
+      shell: shellFile,
       cwd: entry.cwd,
       cols,
       rows,

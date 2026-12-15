@@ -1,4 +1,10 @@
 import { gql } from '@apollo/client';
+import {
+  RESOURCE_SCOPE_FIELDS,
+  type ResourceScopeData,
+  type ResourceScopeIsolationMode,
+  type ResourceScopeRelation,
+} from './workflow';
 
 /**
  * 工作组 GraphQL 域文件（契约 `contracts/workgroup.graphql`，提案 §3.1 / 计划 Phase 5）。
@@ -169,12 +175,19 @@ export interface WorkgroupSummaryData {
   unreadForHuman: number;
   /** 非 HUMAN 的 Agent 成员数（与详情页「N 名成员」同口径） */
   memberCount: number;
+  /** 派生布尔（服务端单一来源）：是否仍持有未释放资源（仅 OWNED 根派生） */
+  resourceUnreleased?: boolean;
 }
 
 export interface WorkgroupData {
   id: string;
   name: string;
   status: WorkgroupStatus;
+  resourceScope?: ResourceScopeData | null;
+  resourceScopeRelation?: ResourceScopeRelation | null;
+  isolationMode?: ResourceScopeIsolationMode | null;
+  /** 派生布尔（服务端单一来源）：是否仍持有未释放资源 */
+  resourceUnreleased?: boolean;
   controllerId: string;
   workspaceId: string;
   /**
@@ -369,6 +382,7 @@ const WORKGROUP_SUMMARY_FIELDS = gql`
     createdAt
     unreadForHuman
     memberCount
+    resourceUnreleased
   }
 `;
 
@@ -377,6 +391,9 @@ const WORKGROUP_FIELDS = gql`
     id
     name
     status
+    resourceScopeRelation
+    isolationMode
+    resourceUnreleased
     controllerId
     workspaceId
     worktreeMode
@@ -407,6 +424,9 @@ const WORKGROUP_FIELDS = gql`
 const WORKGROUP_DETAIL_FIELDS = gql`
   fragment WorkgroupDetailFields on Workgroup {
     ...WorkgroupFields
+    resourceScope {
+      ...ResourceScopeFields
+    }
     goal
     agentConfig {
       acpServerType
@@ -425,6 +445,7 @@ const WORKGROUP_DETAIL_FIELDS = gql`
     }
   }
   ${WORKGROUP_FIELDS}
+  ${RESOURCE_SCOPE_FIELDS}
   ${WORKGROUP_MEMBER_RUNTIME_FIELDS}
   ${WORKGROUP_MEMBER_MODEL_FIELDS}
 `;
@@ -710,6 +731,8 @@ export interface CreateWorkgroupInputData {
   modelId?: string | null;
   /** 组级 Worktree 三态策略（缺省 PER_MEMBER；仅创建时生效，创建后不可修改） */
   worktreeMode?: WorktreeMode | null;
+  /** 执行模式（仅用户手动创建生效；缺省由服务端按控制器环境解析） */
+  isolationMode?: ResourceScopeIsolationMode | null;
   /** 兼容入参（新前端不再发送）：true = PER_MEMBER、false = NONE */
   initNewWorktree?: boolean | null;
 }

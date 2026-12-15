@@ -710,6 +710,9 @@ describe('workflow resolvers', () => {
         name: '需求A开发',
         controllerId: 'ctrl-1',
         nodes: [],
+        creationOrigin: 'USER',
+        callerSessionId: null,
+        isolationMode: null,
       });
       expect(result).toMatchObject({ id: 'inst-1', name: '需求A开发' });
     });

@@ -23,7 +23,9 @@ vi.mock('@apollo/client/react', () => ({
 }));
 
 vi.mock('../CodePreview', () => ({
-  CodePreview: (props: { filePath: string }) => <div data-testid="mock-code-preview">{props.filePath}</div>,
+  CodePreview: (props: { filePath: string; sessionId?: string }) => (
+    <div data-testid="mock-code-preview" data-session-id={props.sessionId ?? ''}>{props.filePath}</div>
+  ),
 }));
 vi.mock('../HtmlPreview', () => ({
   HtmlPreview: (props: { filePath?: string }) => <div data-testid="mock-html-preview">{props.filePath}</div>,
@@ -80,6 +82,12 @@ describe('PreviewPane（T-PANE / 返工 A1）', () => {
     getPreviewStore('pane-sess').openFile({ filePath: 'src/a.ts', pinned: true });
     render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
     expect(screen.getByTestId('mock-code-preview')).toBeTruthy();
+  });
+
+  it('T-MIA-WEB16 CodePreview 收到当前 sessionId 透传', () => {
+    getPreviewStore('pane-sess').openFile({ filePath: 'src/a.ts', pinned: true });
+    render(<PreviewPane sessionId="pane-sess" onAnnotation={vi.fn()} />);
+    expect(screen.getByTestId('mock-code-preview').getAttribute('data-session-id')).toBe('pane-sess');
   });
 
   it('关闭 tab / 激活切换', async () => {

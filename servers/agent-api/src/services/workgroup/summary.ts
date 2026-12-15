@@ -3,6 +3,7 @@ import { WorkgroupMember, HUMAN_SLUG } from '../../models/workgroup-member.js';
 import { WorkgroupMessage } from '../../models/workgroup-message.js';
 import { actorFilter } from '../workspace-context.js';
 import { logger as rootLogger } from '../../observability/logger.js';
+import { loadResourceUnreleasedForOwned } from '../resource-scope/read-model.js';
 
 const logger = rootLogger.child({ component: 'workgroup-summary' });
 
@@ -24,6 +25,7 @@ export interface WorkgroupSummaryView {
   createdAt: string;
   unreadForHuman: number;
   memberCount: number;
+  resourceUnreleased: boolean;
 }
 
 interface CountRow {
@@ -46,7 +48,7 @@ export async function listWorkgroupSummaries(
     ...(archived === undefined ? {} : { status: archived ? 'ARCHIVED' : 'ACTIVE' }),
   })
     .sort({ createdAt: -1, _id: 1 })
-    .select('_id name status tenantId createdAt')
+    .select('_id name status tenantId createdAt resourceScopeId resourceScopeRelation')
     .lean();
 
   if (groups.length === 0) {
@@ -117,6 +119,20 @@ export async function listWorkgroupSummaries(
     unreadCounts.map((row) => [String(row._id), Number(row.count) || 0]),
   );
 
+  const rootRows = groups.map((group) => ({
+    id: String(group._id),
+    _id: group._id,
+    resourceScopeId: (group as unknown as { resourceScopeId?: unknown }).resourceScopeId,
+    resourceScopeRelation:
+      (group as unknown as { resourceScopeRelation?: string | null }).resourceScopeRelation ?? null,
+  }));
+  let unreleasedByRoot = new Map<string, boolean>();
+  try {
+    unreleasedByRoot = await loadResourceUnreleasedForOwned('WORKGROUP', rootRows);
+  } catch (err) {
+    logger.warn({ err } , 'workgroup summary resourceUnreleased degraded');
+  }
+
   const summaries = groups.map((group) => {
     const id = String(group._id);
     return {
@@ -126,6 +142,7 @@ export async function listWorkgroupSummaries(
       createdAt: iso(group.createdAt),
       unreadForHuman: unreadByGroup.get(id) ?? 0,
       memberCount: memberCountByGroup.get(id) ?? 0,
+      resourceUnreleased: unreleasedByRoot.get(id) ?? false,
     };
   });
 
@@ -133,7 +150,7 @@ export async function listWorkgroupSummaries(
     {
       event: 'workgroup-summary-list',
       count: summaries.length,
-      queryCount: 3,
+      queryCount: 4,
       durationMs: Date.now() - startedAt,
     },
     'workgroup summaries listed',

@@ -15,7 +15,7 @@ import {
   type SessionReviewCommentData,
   type SessionReviewStatus,
 } from '../../../graphql/preview';
-import type { ReviewComment } from '../../../lib/preview/types';
+import type { ReviewComment, ReviewCommentPatch } from '../../../lib/preview/types';
 import {
   REVIEW_STATUS_BADGE_CLASSES,
   reviewCancelReasonLabel,
@@ -543,6 +543,7 @@ export function ReviewPanel({ reviewId, sessionId, onStatusChange, onBackToSessi
             {activeFile && fileStatus === 'ready' && (
               <ReviewFileContent
                 key={activeFile}
+                sessionId={sessionId}
                 filePath={activeFile}
                 content={fileContent}
                 truncated={fileTruncated}
@@ -552,6 +553,9 @@ export function ReviewPanel({ reviewId, sessionId, onStatusChange, onBackToSessi
                 editable={editable}
                 activeCommentId={activeCommentId}
                 onAddComment={handleAddComment}
+                onUpdateComment={(patch) => updateReviewComment(reviewId, files, activeFile, patch.id, patch.body)}
+                onRemoveComment={(commentId) => removeReviewComment(reviewId, files, activeFile, commentId)}
+                onActivateComment={setActiveCommentId}
                 onLocateResult={handleLocateResult}
               />
             )}
@@ -660,6 +664,7 @@ export function ReviewPanel({ reviewId, sessionId, onStatusChange, onBackToSessi
 }
 
 interface ReviewFileContentProps {
+  sessionId: string;
   filePath: string;
   content: string;
   truncated: boolean;
@@ -669,10 +674,14 @@ interface ReviewFileContentProps {
   editable: boolean;
   activeCommentId: string | null;
   onAddComment: (comment: ReviewComment) => void;
+  onUpdateComment: (patch: ReviewCommentPatch) => void;
+  onRemoveComment: (commentId: string) => void;
+  onActivateComment: (commentId: string | null) => void;
   onLocateResult: (commentId: string, status: 'located' | 'not-found') => void;
 }
 
 function ReviewFileContent({
+  sessionId,
   filePath,
   content,
   truncated,
@@ -682,6 +691,9 @@ function ReviewFileContent({
   editable,
   activeCommentId,
   onAddComment,
+  onUpdateComment,
+  onRemoveComment,
+  onActivateComment,
   onLocateResult,
 }: ReviewFileContentProps) {
   const kind = componentKind(filePath);
@@ -719,6 +731,7 @@ function ReviewFileContent({
   }
   return (
     <CodePreview
+      sessionId={sessionId}
       filePath={filePath}
       content={content}
       truncated={truncated}
@@ -728,6 +741,9 @@ function ReviewFileContent({
       editable={editable}
       activeCommentId={activeCommentId}
       onAddComment={onAddComment}
+      onUpdateComment={onUpdateComment}
+      onRemoveComment={onRemoveComment}
+      onActivateComment={onActivateComment}
       onLocateResult={onLocateResult}
     />
   );

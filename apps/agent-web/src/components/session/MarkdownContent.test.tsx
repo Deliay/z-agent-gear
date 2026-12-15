@@ -84,6 +84,40 @@ describe('MarkdownContent 窄面板溢出防护', () => {
     expect(screen.getByTestId('code-block-language').textContent).toBe('c++');
   });
 
+  it('T-MDC1/T-MDC5 annotate 段落注入 data-sourcepos，预览模式零输出且无 node 泄漏', () => {
+    const { container, rerender } = render(<MarkdownContent content={'Hello **world**'} annotate />);
+    const p = container.querySelector('p[data-sourcepos]');
+    expect(p).toBeTruthy();
+    expect(container.querySelector('[node]')).toBeNull();
+    expect(container.querySelector('strong[data-sourcepos]')).toBeTruthy();
+
+    rerender(<MarkdownContent content={'Hello **world**'} />);
+    expect(container.querySelector('[data-sourcepos]')).toBeNull();
+    expect(container.querySelector('[node]')).toBeNull();
+  });
+
+  it('T-MDC2/T-MDC3 围栏代码块（有/无语言）外层包装带 data-sourcepos', () => {
+    const { container, rerender } = render(
+      <MarkdownContent content={'```typescript\nconst a = 1;\n```'} annotate />,
+    );
+    const wrapper = container.querySelector('div[data-sourcepos]');
+    expect(wrapper).toBeTruthy();
+    expect(wrapper!.querySelector('[data-testid="code-block"]')).toBeTruthy();
+    expect(screen.queryByText('typescript')).toBeTruthy();
+    expect(container.querySelector('[node]')).toBeNull();
+
+    rerender(<MarkdownContent content={'```\nplain code\n```'} annotate />);
+    expect(container.querySelector('div[data-sourcepos] [data-testid="code-block"]')).toBeTruthy();
+    expect(screen.getByTestId('code-block-language').textContent).toBe('text');
+  });
+
+  it('T-MDC4 mermaid 源码块外层带 data-sourcepos', async () => {
+    render(<MarkdownContent content={'```mermaid\ngraph TD; A-->B;\n```'} annotate />);
+    await waitFor(() => expect(screen.getByTestId('mermaid-block')).toBeDefined());
+    const wrapper = screen.getByTestId('mermaid-block').closest('[data-sourcepos]');
+    expect(wrapper).toBeTruthy();
+  });
+
   it('渲染编辑级 Markdown 元素（h1-h6、blockquote、hr、del、GFM checkbox）', () => {
     const md = [
       '# 一级标题',

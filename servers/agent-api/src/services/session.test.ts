@@ -1525,6 +1525,75 @@ describe('SessionService', () => {
     });
   });
 
+  describe('closeByResourceScope（资源域释放受控关闭）', () => {
+    it('登记受控关闭抑制（连续两次读取仍生效），并在 waitForStopAck 时先清旧 ack → 发 acp:stop → 等回执', async () => {
+      const scopeId = oid('scope-1');
+      const sessionDoc = mockSessionDoc({
+        resourceScopeId: scopeId,
+        status: 'running',
+        workflowInstanceId: oid('inst-1'),
+      });
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+        mockSessionDoc({ status: 'ended', resourceScopeId: scopeId }) as never,
+      );
+      mockRedis.get.mockResolvedValue(JSON.stringify({ reason: 'resource_scope_release' }));
+
+      const result = await sessionService.closeByResourceScope(sessionDoc as never, {
+        tenantId: 'tenant-1',
+        workspaceId: 'ws-1',
+        reason: 'resource_scope_release',
+        waitForStopAck: true,
+      });
+
+      expect(result).toBe(true);
+      // TTL 抑制非一次性消费：覆盖 stopSessionWithAck + handleControllerStopped 两次 ended
+      expect(sessionService.isControlledStop('sess-1')).toBe(true);
+      expect(sessionService.isControlledStop('sess-1')).toBe(true);
+      expect(mockRedis.del).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+      expect(mockRedis.get).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+      const delAckIndex = mockRedis.del.mock.calls.findIndex((c) => c[0] === 'acp:stop:ack:sess-1');
+      const publishIndex = mockRedis.publish.mock.calls.findIndex((c) =>
+        String(c[1]).includes('"type":"acp:stop"'),
+      );
+      const getIndex = mockRedis.get.mock.calls.findIndex((c) => c[0] === 'acp:stop:ack:sess-1');
+      const delAckOrder = mockRedis.del.mock.invocationCallOrder[delAckIndex];
+      const publishOrder = mockRedis.publish.mock.invocationCallOrder[publishIndex];
+      const getOrder = mockRedis.get.mock.invocationCallOrder[getIndex];
+      expect(delAckOrder).toBeLessThan(publishOrder);
+      expect(publishOrder).toBeLessThan(getOrder);
+      sessionService.clearControlledStop('sess-1');
+    });
+
+    it('waitForStopAck 超时仅告警，不抛出阻断后续回收', async () => {
+      vi.useFakeTimers();
+      try {
+        const scopeId = oid('scope-1');
+        const sessionDoc = mockSessionDoc({
+          resourceScopeId: scopeId,
+          status: 'idling',
+          workflowInstanceId: oid('inst-1'),
+        });
+        vi.mocked(Session.findOneAndUpdate).mockResolvedValue(
+          mockSessionDoc({ status: 'ended', resourceScopeId: scopeId }) as never,
+        );
+        mockRedis.get.mockResolvedValue(null);
+
+        const promise = sessionService.closeByResourceScope(sessionDoc as never, {
+          tenantId: 'tenant-1',
+          workspaceId: 'ws-1',
+          reason: 'resource_scope_release',
+          waitForStopAck: true,
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        await expect(promise).resolves.toBe(true);
+        expect(mockRedis.get).toHaveBeenCalledWith('acp:stop:ack:sess-1');
+        sessionService.clearControlledStop('sess-1');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('delete', () => {
     it('should delete session, messages, and Redis cache', async () => {
       vi.mocked(Session.findOne).mockReturnValue({
@@ -2251,6 +2320,21 @@ describe('SessionService', () => {
       const result = await sessionService.resume('sess-1', 'user-1');
 
       expect(result).toEqual({ success: false, status: 'creating', error: 'Session is not ended' });
+    });
+
+    it('显式 resume 成功后清除受控关闭抑制（后续真实异常中断可正常识别）', async () => {
+      vi.mocked(Session.findOne).mockReturnValue({
+        lean: vi.fn().mockResolvedValue(
+          mockSessionDoc({ status: 'ended', externalSessionId: 'ext-123' }),
+        ),
+      } as never);
+      sessionService.markControlledStop('sess-1');
+      expect(sessionService.isControlledStop('sess-1')).toBe(true);
+
+      const result = await sessionService.resume('sess-1', 'user-1');
+
+      expect(result).toEqual({ success: true, status: 'connecting' });
+      expect(sessionService.isControlledStop('sess-1')).toBe(false);
     });
 
     it('should publish acp:resume and return connecting for disconnected session', async () => {
