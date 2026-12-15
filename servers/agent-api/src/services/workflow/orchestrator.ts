@@ -14,7 +14,7 @@ import { getArtifactKeys, getValue } from './blackboard.js';
 import { PLATFORM_SERVER_NAME } from './tool-handlers.js';
 import { ADMIN_PLATFORM_SERVER_NAME, ensureAdminToolsServer } from './admin-tools.js';
 import { initialModeModel, loadNodeConfig } from './node-config.js';
-import { scheduleInterruptionRetry } from './interrupt-retry.js';
+import { cancelInterruptionRetry, scheduleInterruptionRetry } from './interrupt-retry.js';
 import { consumeCompactInFlight, runCompactPipeline } from './compact.js';
 import { isReentrantLockError } from '../keyed-mutex.js';
 import { workflowStageBranchSuffix } from './worktree-utils.js';
@@ -55,11 +55,41 @@ class WorkflowOrchestrator {
     sessionService.onSessionStatus((event) => this.handleSessionStatusEvent(event));
   }
 
-  /** 通用状态通道分流：ended → 中断自动重试排期（其余状态不处理） */
-  private handleSessionStatusEvent(event: { sessionId: string; status: string }): void {
+  /** 通用状态通道分流：ended → 中断自动重试排期（其余状态不处理）；受控关闭 ended 直接抑制并清理排期 */
+  private async handleSessionStatusEvent(event: { sessionId: string; status: string; reason?: string }): Promise<void> {
     if (event.status !== 'ended') return;
+    const controlled =
+      event.reason === 'resource_scope_release' ||
+      sessionService.isControlledStop?.(event.sessionId) === true;
+    if (controlled) {
+      try {
+        await this.cancelControlledSessionRetry(event.sessionId);
+      } catch (err) {
+        logger.warn(
+          { event: 'controlled-session-ended-handle-failed', sessionId: event.sessionId, err },
+          'handle controlled session ended failed',
+        );
+      }
+      return;
+    }
     void this.handleSessionEnded(event.sessionId).catch((err) => {
       logger.warn({ event: 'session-ended-handle-failed', sessionId: event.sessionId, err }, 'handle ended session failed');
+    });
+  }
+
+  /** 受控关闭（资源域释放/子组收敛）引起的 ended：清除该会话绑定的自动重试排期并复位 retryCount。 */
+  private async cancelControlledSessionRetry(sessionId: string): Promise<void> {
+    const instance = (await WorkflowInstance.findOne({
+      'nodes.sessionId': sessionId,
+      deletedAt: null,
+    })) as unknown as WorkflowInstanceDoc | null;
+    if (!instance) return;
+    const node = instance.nodes.find((n) => n.sessionId?.toString() === sessionId);
+    if (!node) return;
+    await cancelInterruptionRetry({
+      instanceId: instance._id.toString(),
+      nodeId: node.nodeId,
+      sessionId,
     });
   }
 
@@ -69,6 +99,10 @@ class WorkflowOrchestrator {
    * 统一走中断自动重试排期（10 次预算 + 指数退避），超限后由 retryExhausted 转 RETRY_FAILED。
    */
   async handleSessionIdled(sessionId: string, _attempt = 0): Promise<void> {
+    if (sessionService.isControlledStop?.(sessionId) === true) {
+      await this.cancelControlledSessionRetry(sessionId);
+      return;
+    }
     const instance = (await WorkflowInstance.findOne({
       'nodes.sessionId': sessionId,
       deletedAt: null,
@@ -551,6 +585,10 @@ class WorkflowOrchestrator {
    * 第 N 次失败按退避重排；10 次用尽 → retryExhausted（RETRY_FAILED）+ 人工介入待办。
    */
   async handleSessionEnded(sessionId: string, _attempt = 0): Promise<void> {
+    if (sessionService.isControlledStop?.(sessionId) === true) {
+      await this.cancelControlledSessionRetry(sessionId);
+      return;
+    }
     const instance = (await WorkflowInstance.findOne({
       'nodes.sessionId': sessionId,
       deletedAt: null,

@@ -875,21 +875,25 @@ class ResourceScopeService {
           // 终态根但平台状态仍非终态：走完整幂等释放收敛
           await this.releaseWithinLock(scopeId, 'RECONCILE');
         });
-      } else if (String(scope.controllerId) === controllerId) {
-        if (scope.status === 'ACTIVE') {
-          await ResourceScope.updateOne(
-            { _id: scope._id, status: 'ACTIVE' },
-            {
-              $set: {
-                'runtime.generation': entry.generation ?? scope.runtime?.generation ?? scope.generation ?? 0,
-                'runtime.dockerProxy':
-                  entry.dockerProxyEnabled === true || scope.runtime?.dockerProxy === true,
-                'runtime.cgroupV2': scope.runtime?.cgroupV2 ?? true,
-                'runtime.boundAt': scope.runtime?.boundAt ?? new Date(),
-              },
-            },
-          );
-        }
+      } else if (
+        String(scope.controllerId) === controllerId &&
+        entry.active !== false &&
+        scope.status === 'ACTIVE'
+      ) {
+        const prev = scope.runtime ?? null;
+        const runtime = {
+          generation: entry.generation ?? prev?.generation ?? scope.generation ?? 0,
+          cgroupV2: prev?.cgroupV2 ?? true,
+          dockerProxy: entry.dockerProxyEnabled === true || prev?.dockerProxy === true,
+          proxySocket: prev?.proxySocket ?? null,
+          tmpPath: prev?.tmpPath ?? null,
+          boundAt: prev?.boundAt ?? new Date(),
+        };
+        // 整体赋值 runtime：文档 runtime 为 null 时点路径 $set 会触发 Mongo "Cannot create field"
+        await ResourceScope.updateOne(
+          { _id: scope._id, status: 'ACTIVE' },
+          { $set: { runtime } },
+        );
       }
     }
 

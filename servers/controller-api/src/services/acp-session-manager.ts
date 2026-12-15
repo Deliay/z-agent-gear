@@ -1706,7 +1706,7 @@ export class ACPSessionManager {
       { status: 'ended', endedAt: new Date() },
     );
     if (result) {
-      await this.publishStatus(sessionId, 'ended');
+      await this.publishStatus(sessionId, 'ended', undefined, { reason });
     }
     const redis = getRedisClient();
     await redis.set(`acp:stop:ack:${sessionId}`, JSON.stringify({ reason, exitCode }), 'EX', STOP_ACK_TTL_SECONDS);
@@ -2850,6 +2850,7 @@ export class ACPSessionManager {
       if (typeof extra.title === 'string' && extra.title) payload.title = extra.title;
       if (extra.configOptionError) payload.configOptionError = extra.configOptionError;
       if (typeof extra.providerAccessMode === 'string') payload.providerAccessMode = extra.providerAccessMode;
+      if (typeof extra.reason === 'string' && extra.reason) payload.reason = extra.reason;
     }
     await publish('session:status', payload);
   }
@@ -3067,7 +3068,7 @@ export class ACPSessionManager {
       status: 'ended',
       endedAt: new Date(),
     });
-    await this.publishStatus(sessionId, 'ended');
+    await this.publishStatus(sessionId, 'ended', undefined, { reason });
 
     // Send acp:stop with ackRequired and wait for ack
     let ackReceived = false;

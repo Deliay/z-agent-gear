@@ -1100,6 +1100,17 @@ describe('ACPSessionManager', () => {
       expect(mockRedis.publish).toHaveBeenCalledWith('session:status', expect.stringContaining('"status":"ended"'));
     });
 
+    it('受控关闭原因透传到 session:status ended 信封', async () => {
+      vi.mocked(Session.findOneAndUpdate).mockResolvedValue({ _id: 'sess-1' } as never);
+
+      await manager.handleControllerStopped('sess-1', 'resource_scope_release', 0);
+
+      expect(mockRedis.publish).toHaveBeenCalledWith(
+        'session:status',
+        expect.stringContaining('"reason":"resource_scope_release"'),
+      );
+    });
+
     it('会话处于 connecting（start/resume 进行中）时不落 ended，避免 stop 后立即 resume 的状态抖动', async () => {
       // 状态为 connecting 时条件更新不命中
       vi.mocked(Session.findOneAndUpdate).mockResolvedValue(null);

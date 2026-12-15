@@ -23,6 +23,7 @@ import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Workgroup } from '../../models/workgroup.js';
 import { WorkgroupMember } from '../../models/workgroup-member.js';
 import { Gateway } from '../../models/gateway.js';
+import { Controller } from '../../models/controller.js';
 import { cleanupPlatformResources } from './platform-cleanup.js';
 import type { ScopeLike } from './state-machine.js';
 
@@ -59,6 +60,7 @@ beforeEach(async () => {
     Workgroup.deleteMany({}),
     WorkgroupMember.deleteMany({}),
     Gateway.deleteMany({}),
+    Controller.deleteMany({}),
   ]);
 });
 
@@ -291,5 +293,68 @@ describe('平台侧递归清理（T-WFRS6）', () => {
     const third = await cleanupPlatformResources(scope);
     expect(third.success).toBe(true);
     expect(mocks.closeByResourceScope).not.toHaveBeenCalled();
+  });
+
+  it('控制器在线时 closeByResourceScope 启用 waitForStopAck；离线时跳过等待', async () => {
+    const controllerId = new mongoose.Types.ObjectId();
+    await Controller.create({
+      _id: controllerId,
+      userId: ownerId,
+      tenantId,
+      hostname: 'host',
+      type: 'cloud',
+      status: 'online',
+      keyId: new mongoose.Types.ObjectId(),
+      version: '2.32.0',
+      resourceScopeCapabilities: { supported: true, cgroupV2: true, dockerProxy: true, platform: 'linux' },
+    } as any);
+    const scopeId = new mongoose.Types.ObjectId();
+    const scope: ScopeLike = {
+      _id: scopeId,
+      tenantId,
+      resourceWorkspaceId,
+      rootKind: 'WORKFLOW',
+      rootId: new mongoose.Types.ObjectId(),
+      rootName: 'root',
+      controllerId,
+      isolationMode: 'SUB_WORKER',
+      status: 'RELEASING',
+      staleBindings: [],
+    };
+    const session = await Session.create({
+      controllerId,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      userId: ownerId,
+      tenantId,
+      workspaceId: resourceWorkspaceId,
+      status: 'running',
+      resourceScopeId: scopeId,
+    });
+    await cleanupPlatformResources(scope);
+    expect(mocks.closeByResourceScope).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: session._id }),
+      expect.objectContaining({ reason: 'resource_scope_release', waitForStopAck: true }),
+    );
+
+    // 控制器离线：跳过等待，避免离线删除被 ack 超时阻塞
+    mocks.closeByResourceScope.mockClear();
+    await Controller.updateOne({ _id: controllerId }, { $set: { status: 'offline' } });
+    const offlineScopeId = new mongoose.Types.ObjectId();
+    const offlineSession = await Session.create({
+      controllerId,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      userId: ownerId,
+      tenantId,
+      workspaceId: resourceWorkspaceId,
+      status: 'running',
+      resourceScopeId: offlineScopeId,
+    });
+    await cleanupPlatformResources({ ...scope, _id: offlineScopeId });
+    expect(mocks.closeByResourceScope).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: offlineSession._id }),
+      expect.objectContaining({ reason: 'resource_scope_release', waitForStopAck: false }),
+    );
   });
 });

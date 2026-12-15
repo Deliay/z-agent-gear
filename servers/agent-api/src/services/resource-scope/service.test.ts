@@ -564,6 +564,67 @@ describe('ResourceScopeService 接续与对账（T-WFRS14）', () => {
     expect(String(degraded?.degradeReason)).toContain('LOCAL_MISSING');
   });
 
+  it('onControllerAdopted：ACTIVE 且 runtime=null 时收到 scope:adopted 整体写入完整 runtime（不触发点路径 Mongo 报错）', async () => {
+    const controller = await createController();
+    const root: any = await WorkflowInstance.create({
+      userId,
+      tenantId: userId,
+      controllerId: controller._id,
+      workspaceId: oid(),
+      name: 'root',
+      nodes: [],
+    } as any);
+    const scope = await createScope({
+      controllerId: controller._id,
+      rootId: root._id,
+      status: 'ACTIVE',
+      runtime: null,
+      generation: 1,
+    });
+
+    await resourceScopeService.onControllerAdopted(controller._id.toString(), [
+      { scopeId: scope._id.toString(), generation: 3, active: true, dockerProxyEnabled: true },
+    ]);
+
+    const fresh = await ResourceScope.findById(scope._id).lean();
+    expect(fresh?.status).toBe('ACTIVE');
+    expect(fresh?.runtime).toMatchObject({
+      generation: 3,
+      cgroupV2: true,
+      dockerProxy: true,
+      proxySocket: null,
+      tmpPath: null,
+    });
+    expect(fresh?.runtime?.boundAt).toBeTruthy();
+  });
+
+  it('onControllerAdopted：本地上报 active:false 不写 runtime 且收敛 DEGRADED', async () => {
+    const controller = await createController();
+    const root: any = await WorkflowInstance.create({
+      userId,
+      tenantId: userId,
+      controllerId: controller._id,
+      workspaceId: oid(),
+      name: 'root',
+      nodes: [],
+    } as any);
+    const scope = await createScope({
+      controllerId: controller._id,
+      rootId: root._id,
+      status: 'ACTIVE',
+      runtime: null,
+      generation: 1,
+    });
+
+    await resourceScopeService.onControllerAdopted(controller._id.toString(), [
+      { scopeId: scope._id.toString(), generation: 3, active: false, dockerProxyEnabled: true },
+    ]);
+
+    const fresh = await ResourceScope.findById(scope._id).lean();
+    expect(fresh?.status).toBe('DEGRADED');
+    expect(fresh?.runtime).toBeNull();
+  });
+
   it('onControllerAdopted：当前控制器 RELEASE_FAILED 域自动补清', async () => {
     const controller = await createController();
     const scope = await createScope({

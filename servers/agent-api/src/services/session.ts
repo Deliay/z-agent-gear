@@ -79,6 +79,8 @@ export function decodeSessionCursor(
 
 
 const ACP_STOP_ACK_TIMEOUT_MS = 10_000;
+/** 受控关闭抑制窗口：覆盖 stopSessionWithAck 与 acp:stopped 两次 ended 发布窗口 */
+const CONTROLLED_STOP_TTL_MS = 60_000;
 /** 终端取消回执等待：200ms × 50 = 10s（D5/D3）。 */
 const TERMINAL_CANCEL_POLL_INTERVAL_MS = 200;
 const TERMINAL_CANCEL_POLL_ATTEMPTS = 50;
@@ -149,6 +151,8 @@ export interface SessionStatusEvent {
   statusSeq?: number;
   /** 会话意外结束的错误码（CONTROLLER_OFFLINE / ACP_RESUME_FAILED 等） */
   error?: string;
+  /** 受控关闭原因透传（如 resource_scope_release）；旧信封缺失 */
+  reason?: string;
 }
 
 export type { PromptPartInput, MessageAttachmentInput } from './prompt-content.js';
@@ -266,6 +270,32 @@ export class SessionService {
    * 事件始终不到达时按 TTL 兜底，避免永久拒绝重试。
    */
   private readonly resumingSessions = new Map<string, number>();
+  /**
+   * 受控关闭抑制会话：sessionId → 抑制截止时间戳。
+   * closeByResourceScope 关闭会话后会经 controller-api 最多产生两次 `session:status ended`
+   * （stopSessionWithAck / handleAcpStopped 回执），此处保留 TTL（60s）抑制窗口，避免
+   * WorkflowOrchestrator 将其误判为意外中断并自动重试/复活会话；显式 resume 时清除。
+   */
+  private readonly controlledStopSessions = new Map<string, number>();
+
+  markControlledStop(sessionId: string, ttlMs = CONTROLLED_STOP_TTL_MS): void {
+    this.controlledStopSessions.set(sessionId, Date.now() + ttlMs);
+  }
+
+  clearControlledStop(sessionId: string): void {
+    this.controlledStopSessions.delete(sessionId);
+  }
+
+  /** 是否处于受控关闭抑制窗口（只读不消费，覆盖两次 ended 事件）。 */
+  isControlledStop(sessionId: string): boolean {
+    const expiresAt = this.controlledStopSessions.get(sessionId);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      this.controlledStopSessions.delete(sessionId);
+      return false;
+    }
+    return true;
+  }
 
   onSessionEnded(callback: (sessionId: string) => void | Promise<void>): void {
     this.sessionEndedCallback = callback;
@@ -1636,6 +1666,8 @@ export class SessionService {
     if (resumeInFlight) {
       return { success: true, status: 'connecting' };
     }
+    // 显式 resume 恢复会话：清除受控关闭抑制，保证后续真实异常中断仍能正常识别
+    this.clearControlledStop(id);
 
     // Re-issue a fresh MCP endpoint (do not reuse the revoked token)
     let mcpEndpoint: { token: string; serverNames: string[] } | undefined;
@@ -1783,11 +1815,19 @@ export class SessionService {
    */
   async closeByResourceScope(
     sessionDoc: Record<string, unknown>,
-    opts: { tenantId: string; workspaceId: string | null; reason: string },
+    opts: {
+      tenantId: string;
+      workspaceId: string | null;
+      reason: string;
+      waitForStopAck?: boolean;
+    },
   ): Promise<boolean> {
     const id = String(sessionDoc._id ?? '');
     const scopeId = sessionDoc.resourceScopeId;
     if (!id || !scopeId) return false;
+    const wasActive = ['creating', 'connecting', 'running', 'idling'].includes(
+      String(sessionDoc.status ?? ''),
+    );
     const filter: Record<string, unknown> = {
       _id: id,
       resourceScopeId: scopeId,
@@ -1795,13 +1835,17 @@ export class SessionService {
       workspaceId: opts.workspaceId ?? null,
       status: { $ne: 'ended' },
     };
+    // 先登记受控关闭抑制：覆盖后续 controller-api 两次 `session:status ended`
+    this.markControlledStop(id);
+    const redis = getRedisClient();
     const updated = await Session.findOneAndUpdate(
       filter,
       { $set: { status: 'ended', endedAt: new Date() } },
       { returnDocument: 'after' },
-    ).lean();
-    if (!updated) return false;
-    const redis = getRedisClient();
+    );
+    if (!updated) {
+      return false;
+    }
     await redis.del(`session:${id}:status`);
     if (!sessionDoc.workflowInstanceId) {
       await mcpEndpointService.revokeEndpoint(id).catch((err: unknown) => {
@@ -1812,11 +1856,24 @@ export class SessionService {
       logger.warn({ event: 'providers-token-revoke-failed', sessionId: id, err }, 'revoke session api keys failed');
     });
     this.pruneSessionCheckpoints(updated as unknown as Record<string, unknown>, 50);
+    if (opts.waitForStopAck && wasActive) {
+      // 丢弃陈旧回执，确保等待的是本次 acp:stop 的 ack（平台收尾严格先于 scope:release）
+      await redis.del(`acp:stop:ack:${id}`);
+    }
     await publish('session:command', {
       type: 'acp:stop',
       sessionId: id,
       reason: opts.reason,
     });
+    if (opts.waitForStopAck && wasActive) {
+      const acked = await this.waitForStopAck(redis, id);
+      if (!acked) {
+        logger.warn(
+          { event: 'stop-ack-timeout', sessionId: id, reason: opts.reason },
+          'ACP stop ack timeout, proceeding with scope cleanup',
+        );
+      }
+    }
     return true;
   }
 

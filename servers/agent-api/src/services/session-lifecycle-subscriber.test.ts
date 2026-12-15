@@ -182,6 +182,28 @@ describe('SessionLifecycleSubscriber 通用状态通道', () => {
     expect(sessionService.notifySessionRemoved).not.toHaveBeenCalled();
   });
 
+  it('T-SES3c: ended reason（受控关闭原因）透传到 notifySessionStatus 双保险', async () => {
+    const { mockRedis } = startSubscriber();
+
+    mockRedis._emitMessage(
+      'session:status',
+      JSON.stringify({
+        sessionId: 'sess-1',
+        status: 'ended',
+        reason: 'resource_scope_release',
+      }),
+    );
+    await new Promise((r) => setImmediate(r));
+
+    expect(sessionService.notifySessionStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'sess-1',
+        status: 'ended',
+        reason: 'resource_scope_release',
+      }),
+    );
+  });
+
   it('forwards optional requiresAction metadata without breaking promptCompleted stall detection', async () => {
     const { mockRedis } = startSubscriber();
 

@@ -1,7 +1,9 @@
+import mongoose from 'mongoose';
 import { Session } from '../../models/session.js';
 import { WorkflowInstance } from '../../models/workflow-instance.js';
 import { Workgroup } from '../../models/workgroup.js';
 import { WorkgroupMember } from '../../models/workgroup-member.js';
+import { Controller } from '../../models/controller.js';
 import { workflowEngine } from '../workflow/engine.js';
 import { sessionService } from '../session.js';
 import { gatewayService } from '../gateway.js';
@@ -47,6 +49,23 @@ export async function cleanupPlatformResources(scope: ScopeLike): Promise<Platfo
   const scopeIdStr = String(scope._id);
   const tenantIdStr = String(scope.tenantId);
   const workspaceIdStr = scope.resourceWorkspaceId ? String(scope.resourceWorkspaceId) : null;
+  // 控制器在线才等待 acp:stop 回执（保证平台收尾严格先于 scope:release）；离线跳过等待避免阻塞删除
+  let controllerOnline = false;
+  try {
+    let controller = (await Controller.findById(scope.controllerId)
+      .select('status')
+      .lean()) as { status?: string } | null;
+    // 请求工作区上下文与 controller.workspaceId 不一致时，模型查询可能被工作区插件过滤；回退直查集合
+    if (!controller && Controller.collection && mongoose.isValidObjectId(String(scope.controllerId))) {
+      controller = (await Controller.collection.findOne(
+        { _id: new mongoose.Types.ObjectId(String(scope.controllerId)) },
+        { projection: { status: 1 } },
+      )) as { status?: string } | null;
+    }
+    controllerOnline = controller?.status === 'online';
+  } catch {
+    controllerOnline = false;
+  }
 
   let convergedWorkflows = 0;
   let convergedWorkgroups = 0;
@@ -131,6 +150,7 @@ export async function cleanupPlatformResources(scope: ScopeLike): Promise<Platfo
                   tenantId: tenantIdStr,
                   workspaceId: workspaceIdStr,
                   reason: 'resource_scope_release',
+                  waitForStopAck: controllerOnline,
                 });
               }
             }
@@ -177,6 +197,7 @@ export async function cleanupPlatformResources(scope: ScopeLike): Promise<Platfo
             tenantId: tenantIdStr,
             workspaceId: workspaceIdStr,
             reason: 'resource_scope_release',
+            waitForStopAck: controllerOnline,
           },
         );
         if (closed) closedSessions += 1;
