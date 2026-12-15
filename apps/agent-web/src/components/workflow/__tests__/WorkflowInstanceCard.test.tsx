@@ -121,3 +121,15 @@ describe('WorkflowInstanceCard 不可用与接续入口（T-WEB1）', () => {
     expect(screen.queryByRole('button', { name: '接续工作流' })).not.toBeInTheDocument()
   })
 })
+
+describe('WorkflowInstanceCard 资源未释放标识（T-WFRS-WEB8）', () => {
+  it('resourceUnreleased=true 展示标识（两行卡片内）', () => {
+    render(<ul><WorkflowInstanceCard instance={makeInstance({ resourceUnreleased: true })} /></ul>);
+    expect(screen.getByTestId('workflow-instance-resource-unreleased')).toHaveTextContent('资源未释放');
+  });
+
+  it('resourceUnreleased=false/缺失不展示', () => {
+    render(<ul><WorkflowInstanceCard instance={makeInstance({ resourceUnreleased: false })} /></ul>);
+    expect(screen.queryByTestId('workflow-instance-resource-unreleased')).not.toBeInTheDocument();
+  });
+});

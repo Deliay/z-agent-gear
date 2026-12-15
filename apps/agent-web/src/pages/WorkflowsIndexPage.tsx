@@ -23,6 +23,7 @@ import {
   type WorkflowInstanceUnavailableReason,
 } from '../graphql/workflow';
 import { formatDateTime, formatRelativeTime } from '../lib/format';
+import { shouldShowUnreleasedBadge } from '../lib/resource-scope';
 import {
   WORKFLOW_INSTANCE_FILTERS,
   instanceFilterBucket,
@@ -232,6 +233,14 @@ export default function WorkflowsIndexPage() {
                         {wf.name}
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5">
+                        {shouldShowUnreleasedBadge(wf.resourceUnreleased) && (
+                          <span
+                            data-testid="workflow-index-resource-unreleased"
+                            className="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-text"
+                          >
+                            资源未释放
+                          </span>
+                        )}
                         {unavailable && (
                           <span
                             data-testid="workflow-index-unavailable"

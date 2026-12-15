@@ -3,13 +3,18 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation } from '@apollo/client/react'
 import { toast } from 'sonner'
 import {
+  GET_WORKFLOW_INSTANCES,
   GET_WORKFLOW_INSTANCE,
   DELETE_WORKFLOW_INSTANCE,
   ARCHIVE_WORKFLOW_INSTANCE,
   RENAME_WORKFLOW_INSTANCE,
+  RELEASE_RESOURCE_SCOPE,
   type GetWorkflowInstanceQuery,
+  type ReleaseResourceScopeMutation,
   type WorkflowNodeData,
 } from '@/graphql/workflow'
+import { HOME_OVERVIEW } from '@/graphql/home'
+import { useHomeOverview } from '@/stores/homeOverview'
 import { GET_ACP_CAPABILITIES } from '@/graphql/queries'
 import type { GetAcpCapabilitiesQuery } from '@/graphql/types'
 import { useIsMobile } from '@/hooks/useIsMobile'
@@ -24,7 +29,16 @@ import SessionSidePanel from '@/components/workflow/SessionSidePanel'
 import NodeDetailDrawer, { type NodeDetailTarget } from '@/components/workflow/NodeDetailDrawer'
 import ContinueWorkflowDialog from '@/components/workflow/ContinueWorkflowDialog'
 import { pendingApprovalSummary } from '@/components/workflow/pending-approval'
+import ResourceScopePanel from '@/components/resource-scope/ResourceScopePanel'
+import InheritedScopeBadge from '@/components/resource-scope/InheritedScopeBadge'
+import ReleaseResourceScopeDialog from '@/components/resource-scope/ReleaseResourceScopeDialog'
 import { subscribeUserEvent } from '@/lib/user-event-bus'
+import {
+  RESOURCE_SCOPE_POLL_INTERVAL_FAST,
+  RESOURCE_SCOPE_POLL_INTERVAL_NORMAL,
+  shouldPollScope,
+  shouldShowUnreleasedBadge,
+} from '@/lib/resource-scope'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -52,9 +66,15 @@ export default function WorkflowInstancePage() {
   const [continueOpen, setContinueOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false)
+  const [scopePollFast, setScopePollFast] = useState(false)
   const [deleteWorkflowInstance] = useMutation(DELETE_WORKFLOW_INSTANCE)
   const [archiveWorkflowInstance] = useMutation(ARCHIVE_WORKFLOW_INSTANCE)
   const [renameWorkflowInstance] = useMutation(RENAME_WORKFLOW_INSTANCE)
+  const [releaseResourceScope] = useMutation<ReleaseResourceScopeMutation>(RELEASE_RESOURCE_SCOPE, {
+    refetchQueries: [{ query: HOME_OVERVIEW }, GET_WORKFLOW_INSTANCES],
+  })
+  const { refetch: refetchHomeOverview } = useHomeOverview()
   // 改名对话框：名称草稿 + 服务端错误文案（前端校验只提示不替代服务端）
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
@@ -75,11 +95,19 @@ export default function WorkflowInstancePage() {
   const { data, loading, error, refetch } = useQuery<GetWorkflowInstanceQuery>(GET_WORKFLOW_INSTANCE, {
     variables: { id: id ?? '' },
     skip: !id,
-    pollInterval: 5000,
+    pollInterval: scopePollFast
+      ? RESOURCE_SCOPE_POLL_INTERVAL_FAST
+      : RESOURCE_SCOPE_POLL_INTERVAL_NORMAL,
     // Apollo v4 默认 notifyOnNetworkStatusChange=true：轮询会反复置 loading，
     // 导致整页卸载成 spinner、打断用户输入；轮询期间保持渲染现有内容。
     notifyOnNetworkStatusChange: false,
   })
+
+  // RELEASING / PROVISIONING 短间隔轮询至终态；其余状态按页面常规 5s 轮询
+  const scopeStatus = data?.workflowInstance?.resourceScope?.status
+  useEffect(() => {
+    setScopePollFast(shouldPollScope(scopeStatus))
+  }, [scopeStatus])
 
   // 待审批感叹号近实时刷新：MainLayout 唯一用户级 SSE 广播 session-interaction 后 refetch（5s 轮询兜底）
   useEffect(() => {
@@ -106,6 +134,7 @@ export default function WorkflowInstancePage() {
     setRenameDraft('')
     setRenameError(null)
     setDeleteOpen(false)
+    setArchiveConfirmOpen(false)
     toastedFailedRef.current.clear()
   }, [id])
 
@@ -209,7 +238,7 @@ export default function WorkflowInstancePage() {
     }
   }
 
-  const handleArchive = async () => {
+  const handleArchive = async (): Promise<boolean> => {
     try {
       await archiveWorkflowInstance({ variables: { id: instance.id, archived: !instance.archived } })
       if (instance.archived) {
@@ -218,8 +247,52 @@ export default function WorkflowInstancePage() {
         toast.success('工作流实例已归档')
         navigate('/workflows')
       }
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败，请重试')
+      return false
+    }
+  }
+
+  /** 归档入口：取消归档直接执行；归档且仍有未释放资源时先展示提醒弹窗 */
+  const handleArchiveRequest = () => {
+    if (instance.archived) {
+      void handleArchive()
+      return
+    }
+    if (shouldShowUnreleasedBadge(instance.resourceUnreleased)) {
+      setArchiveConfirmOpen(true)
+      return
+    }
+    void handleArchive()
+  }
+
+  const handleConfirmArchive = async () => {
+    const ok = await handleArchive()
+    if (ok) setArchiveConfirmOpen(false)
+  }
+
+  /**
+   * 释放/重试成功后同步刷新详情、侧边栏活跃列表（HOME_OVERVIEW）与归档列表（GET_WORKFLOW_INSTANCES），
+   * 确保归档列表无轮询时「资源未释放」标识也能立即收敛。
+   */
+  const refreshResourceScopeRelated = async () => {
+    await Promise.allSettled([
+      Promise.resolve(refetch?.()),
+      Promise.resolve(refetchHomeOverview?.()),
+    ])
+  }
+
+  /** 归档提醒弹窗内快捷「立即释放资源」：不自动归档 */
+  const handleQuickReleaseResource = async () => {
+    try {
+      await releaseResourceScope({
+        variables: { rootKind: 'WORKFLOW', rootId: instance.id },
+      })
+      toast.success('已提交资源释放')
+      await refreshResourceScopeRelated()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '释放失败，请重试')
     }
   }
 
@@ -271,8 +344,13 @@ export default function WorkflowInstancePage() {
         onOpenRename={handleOpenRename}
         onOpenInspector={() => setInspectorOpen(true)}
         onOpenPendingApproval={handleOpenPendingApproval}
-        onArchive={handleArchive}
+        onArchive={handleArchiveRequest}
         onOpenDelete={() => setDeleteOpen(true)}
+        onOpenResourceScope={() => {
+          document
+            .getElementById('workflow-resource-scope-anchor')
+            ?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        }}
       />
 
       <WorkflowAlertBanners
@@ -285,6 +363,31 @@ export default function WorkflowInstancePage() {
         }}
         onRestartNode={unavailable ? undefined : (node) => setEditTarget({ node, restartMode: true })}
       />
+
+      {instance.resourceScopeRelation === 'INHERITED' ? (
+        instance.resourceScope && (
+          <div className="shrink-0 px-4 pt-3 md:px-6">
+            <InheritedScopeBadge scope={instance.resourceScope} />
+          </div>
+        )
+      ) : instance.resourceScope ? (
+        <div
+          id="workflow-resource-scope-anchor"
+          data-testid="workflow-resource-scope-section"
+          className="shrink-0 scroll-mt-2 px-4 pt-3 md:px-6"
+        >
+          <ResourceScopePanel
+            rootKind="WORKFLOW"
+            rootId={instance.id}
+            scope={instance.resourceScope}
+            resourceUnreleased={instance.resourceUnreleased}
+            refetchQueries={[HOME_OVERVIEW, GET_WORKFLOW_INSTANCES]}
+            onScopeUpdated={() => {
+              void refreshResourceScopeRelated()
+            }}
+          />
+        </div>
+      ) : null}
 
       {viewMode === 'graph' && !isMobile ? (
         <div className="min-h-0 min-w-0 flex-1 p-4 md:p-6">
@@ -406,12 +509,24 @@ export default function WorkflowInstancePage() {
         </DialogContent>
       </Dialog>
 
+      <ReleaseResourceScopeDialog
+        open={archiveConfirmOpen}
+        onOpenChange={setArchiveConfirmOpen}
+        resourceLabel="工作流"
+        resourceName={instance.name}
+        resourceUnreleased={shouldShowUnreleasedBadge(instance.resourceUnreleased)}
+        onReleaseResource={handleQuickReleaseResource}
+        onConfirm={handleConfirmArchive}
+      />
+
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>删除工作流实例「{instance.name}」？</DialogTitle>
             <DialogDescription>
               删除将停止流程运转，并删除全部节点会话（含进行中的 AI 会话与 worktree）。
+              若该实例为根进程域所有者，删除时还会自动触发整体资源释放（平台侧会话/端口映射与控制器进程域），
+              释放失败不阻塞删除并保留可重试状态。
               实例数据会保留为已删除标记，不再出现在列表中，且无法继续流转。此操作不可撤销。
             </DialogDescription>
           </DialogHeader>

@@ -1,6 +1,7 @@
 import { NavLink, useNavigate } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import type { WorkflowInstanceSummaryData, WorkflowInstanceUnavailableReason } from '@/graphql/workflow'
+import { shouldShowUnreleasedBadge } from '@/lib/resource-scope'
 import {
   instanceStatusText,
   nodeStatusLabel,
@@ -86,11 +87,21 @@ export default function WorkflowInstanceCard({ instance }: WorkflowInstanceCardP
               {nodeStatusLabel(status, statusType)}
             </span>
           </div>
-          <div
-            data-testid="workflow-instance-workspace"
-            className="truncate text-xs text-muted-foreground"
-          >
-            {workspaceName ?? <span className="text-muted-foreground/50">未知工作区</span>}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <div
+              data-testid="workflow-instance-workspace"
+              className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            >
+              {workspaceName ?? <span className="text-muted-foreground/50">未知工作区</span>}
+            </div>
+            {shouldShowUnreleasedBadge(instance.resourceUnreleased) && (
+              <span
+                data-testid="workflow-instance-resource-unreleased"
+                className="shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-text"
+              >
+                资源未释放
+              </span>
+            )}
           </div>
         </div>
       </NavLink>

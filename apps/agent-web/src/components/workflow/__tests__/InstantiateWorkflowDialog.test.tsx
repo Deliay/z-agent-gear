@@ -159,6 +159,7 @@ function setup(options: {
   capabilities?: Array<{ type: string; available: boolean }>
   workspaces?: typeof WORKSPACES
   templates?: typeof TEMPLATES
+  controllers?: Array<Record<string, unknown>>
 } = {}) {
   const {
     gitIsRepo = true,
@@ -169,12 +170,13 @@ function setup(options: {
     ],
     workspaces = WORKSPACES,
     templates = TEMPLATES,
+    controllers = [],
   } = options
   h.home.mockReturnValue({
     data: {
       configuredWorkflows,
       workflowTemplates: templates,
-      controllers: [],
+      controllers,
       workspaces: [],
     },
     loading: false,
@@ -551,5 +553,99 @@ describe('InstantiateWorkflowDialog 模板第二步阻断原因可见（T-WFI12�
 
     await waitFor(() => expect(screen.getByRole('button', { name: '确认实例化' })).toBeEnabled())
     expect(screen.queryByTestId('instantiate-blocked-reason')).not.toBeInTheDocument()
+  })
+})
+
+describe('InstantiateWorkflowDialog 执行模式选择与能力降级（T-WFRS-WEB3）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.useMutation.mockReturnValue([h.instantiate, { loading: false }])
+    h.instantiate.mockResolvedValue({ data: { instantiateWorkflow: { id: 'inst-1' } } })
+  })
+
+  const cloudSupported = {
+    id: 'ctrl-1',
+    name: '云电脑',
+    type: 'cloud',
+    status: 'online',
+    resourceScopeCapabilities: {
+      supported: true,
+      cgroupV2: true,
+      dockerProxy: true,
+      platform: 'linux',
+    },
+  }
+
+  it('云电脑默认子工作隔离模式并随实例化提交 isolationMode', async () => {
+    setup({ controllers: [cloudSupported] })
+    renderDialog()
+    await selectConfigured('工作流一')
+
+    expect(screen.getByRole('radio', { name: '子工作隔离模式' })).toBeChecked()
+    expect(screen.queryByTestId('instantiate-resource-scope-degrade-hint')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+    expect(h.instantiate.mock.calls[0][0].variables.input.isolationMode).toBe('SUB_WORKER')
+  })
+
+  it('可切换普通共享模式并提交 SHARED', async () => {
+    setup({ controllers: [cloudSupported] })
+    renderDialog()
+    await selectConfigured('工作流一')
+
+    fireEvent.click(screen.getByRole('radio', { name: '普通共享模式' }))
+    expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+    expect(h.instantiate.mock.calls[0][0].variables.input.isolationMode).toBe('SHARED')
+  })
+
+  it('本地控制器默认普通共享模式', async () => {
+    setup({
+      controllers: [
+        {
+          ...cloudSupported,
+          type: 'local',
+          name: '本地主机',
+        },
+      ],
+    })
+    renderDialog()
+    await waitFor(() =>
+      expect(screen.getByRole('radio', { name: '普通共享模式' })).toBeChecked(),
+    )
+  })
+
+  it('控制器不支持或能力缺失时展示降级提示但不阻断提交', async () => {
+    setup({
+      controllers: [
+        {
+          ...cloudSupported,
+          resourceScopeCapabilities: {
+            supported: false,
+            cgroupV2: false,
+            dockerProxy: false,
+            platform: 'linux',
+          },
+        },
+      ],
+    })
+    const { unmount } = renderDialog()
+    await selectConfigured('工作流一')
+    expect(screen.getByTestId('instantiate-resource-scope-degrade-hint')).toHaveTextContent(
+      '当前控制器不支持进程域隔离，仅回收平台侧资源（会话 / 端口映射）',
+    )
+    fireEvent.click(screen.getByRole('button', { name: '立即实例化' }))
+    await waitFor(() => expect(h.instantiate).toHaveBeenCalledTimes(1))
+    unmount()
+
+    h.instantiate.mockClear()
+    setup({ controllers: [{ ...cloudSupported, resourceScopeCapabilities: undefined }] })
+    renderDialog()
+    await selectConfigured('工作流一')
+    expect(screen.getByTestId('instantiate-resource-scope-degrade-hint')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '立即实例化' })).toBeEnabled()
   })
 })
