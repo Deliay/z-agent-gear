@@ -1764,7 +1764,29 @@ export async function setControllerStatus(controllerId: string, status: string):
   );
 }
 
-export async function seedLegacyWorkflow(overrides: Record<string, unknown> = {}): Promise<string> {
+function normalizeSeedObjectIdOverrides(input: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = { ...input };
+  for (const key of [
+    'userId',
+    'tenantId',
+    'controllerId',
+    'workspaceId',
+    'resourceWorkspaceId',
+    'controllerWorkspaceId',
+    'resourceScopeId',
+    'workflowInstanceId',
+    'workgroupInstanceId',
+  ]) {
+    const value = normalized[key];
+    if (typeof value === 'string' && mongoose.isValidObjectId(value)) {
+      normalized[key] = oid(value);
+    }
+  }
+  return normalized;
+}
+
+export async function seedLegacyWorkflow(rawOverrides: Record<string, unknown> = {}): Promise<string> {
+  const overrides = normalizeSeedObjectIdOverrides(rawOverrides);
   const db = await getDb();
   const id = oid();
   const now = new Date();
@@ -1811,7 +1833,8 @@ export async function seedLegacyWorkflow(overrides: Record<string, unknown> = {}
   return id.toString();
 }
 
-export async function seedLegacyWorkgroup(overrides: Record<string, unknown> = {}): Promise<string> {
+export async function seedLegacyWorkgroup(rawOverrides: Record<string, unknown> = {}): Promise<string> {
+  const overrides = normalizeSeedObjectIdOverrides(rawOverrides);
   const db = await getDb();
   const id = oid();
   const now = new Date();

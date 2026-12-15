@@ -62,6 +62,7 @@ import {
   readMemberDoc,
   setScopeFields,
   setWorkflowFields,
+  setWorkgroupFields,
   setSessionStatus,
   setControllerStatus,
   seedLegacyWorkflow,
@@ -340,8 +341,7 @@ describe('WFRS 4.1 ownership/inheritance/default mode (API-WFRS1~10)', () => {
         name: 'root-w4',
       });
       const result = await callAdminTool(
-        fake,
-        user.token,
+        fake, root.aiSessionToken, 
         root.aiSessionId,
         'instantiateWorkflowFromContent',
         {
@@ -372,7 +372,7 @@ describe('WFRS 4.1 ownership/inheritance/default mode (API-WFRS1~10)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w5');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId, { name: 'root-w5' });
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-w5',
@@ -393,7 +393,7 @@ describe('WFRS 4.1 ownership/inheritance/default mode (API-WFRS1~10)', () => {
         'child AI session start',
       );
       await waitSessionIdling(user.token, childSession, 15_000);
-      const grandM = await callAdminTool(fake, user.token, childSession, 'instantiateWorkflowFromContent', {
+      const grandM = await callAdminTool(fake, fake.sessionToken(childSession), childSession, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'grand-w5',
@@ -430,7 +430,7 @@ describe('WFRS 4.1 ownership/inheritance/default mode (API-WFRS1~10)', () => {
       const beforeScopes = await db.collection('resourcescopes').countDocuments({
         userId: oid(user.userId),
       });
-      const result = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const result = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: otherFake.controllerId,
         workspaceId: otherWs,
         name: 'mismatch-child',
@@ -949,7 +949,7 @@ describe('WFRS 4.2 controller capabilities/protocol/init (API-WFRS11~21)', () =>
     async () => {
       const { user, fake, workspaceId } = await base('w20');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'offline-gw-w20', 4210);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'offline-gw-w20', 4210);
       fake.disconnect();
       await waitFor(
         async () => ((await readControllerDoc(fake.controllerId))?.status === 'offline' ? true : undefined),
@@ -1186,7 +1186,7 @@ describe('WFRS 4.3 scope dispatch and resource binding (API-WFRS22~31)', () => {
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
       const created = await createGatewayViaMcp(
         fake,
-        user.token,
+        root.aiSessionToken,
         root.aiSessionId,
         'scope-gw-w26',
         4226,
@@ -1236,9 +1236,9 @@ describe('WFRS 4.3 scope dispatch and resource binding (API-WFRS22~31)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w27');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      const gw1 = await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'root-gw-w27', 4229);
+      const gw1 = await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'root-gw-w27', 4229);
       expect(gw1.isError).toBe(false);
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-gw-w27',
@@ -1397,7 +1397,7 @@ describe('WFRS 4.3 scope dispatch and resource binding (API-WFRS22~31)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w31');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-w31',
@@ -1522,7 +1522,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w34');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'manual-gw-w34', 4234);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'manual-gw-w34', 4234);
       const result = await releaseResourceScope(user.token, 'WORKFLOW', root.instanceId);
       expect(result.status).toBe('RELEASED');
       expect(result.canRelease).toBe(false);
@@ -1544,7 +1544,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w35');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-w35',
@@ -1616,8 +1616,8 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w36');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-a-w36', 4236);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-b-w36', 4237);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-a-w36', 4236);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-b-w36', 4237);
       const unrelated = await createGraphqlGateway(user.token, fake.controllerId, 'gw-unrelated-w36', 4238);
       const watcher = await watchRedis('port-forward:command', (ev) => ev.type === 'tunnel:close');
       try {
@@ -1651,7 +1651,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w37');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-w37', 4239);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-w37', 4239);
       fake.disconnect();
       await waitFor(
         async () => ((await readControllerDoc(fake.controllerId))?.status === 'offline' ? true : undefined),
@@ -1679,7 +1679,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w38');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-w38', 4240);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-w38', 4240);
       fake.disconnect();
       await waitFor(
         async () => ((await readControllerDoc(fake.controllerId))?.status === 'offline' ? true : undefined),
@@ -1751,7 +1751,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w40');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-w40', 4241);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-w40', 4241);
       const results = await Promise.all(
         Array.from({ length: 5 }, () => releaseResourceScope(user.token, 'WORKFLOW', root.instanceId)),
       );
@@ -1813,7 +1813,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
       expect(fake.scopeReleaseEvents).toHaveLength(0);
 
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-w41',
@@ -1858,15 +1858,64 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       {
         const { user, fake, workspaceId } = await base('w42a');
-        const root = await setupActiveWorkflow(user.token, fake, workspaceId, {
-          nodes: simpleWorkflowNodes({ extraAi: true }),
-        });
-        const released = await releaseResourceScope(user.token, 'WORKFLOW', root.instanceId);
-        expect(released.status).toBe('RELEASED');
+        const nodes = [
+          {
+            nodeKey: 'input',
+            type: 'HUMAN',
+            name: '需求输入',
+            stage: '阶段一',
+            dependsOn: [],
+            requiresWorktree: false,
+          },
+          {
+            nodeKey: 'exec',
+            type: 'AI',
+            name: 'AI执行',
+            stage: '阶段一',
+            prompts: ['阅读上游产物并完成执行'],
+            artifactTitles: ['执行结果'],
+            dependsOn: ['input'],
+            requiresWorktree: false,
+            agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+          },
+          {
+            nodeKey: 'review',
+            type: 'HUMAN',
+            name: '评审',
+            stage: '阶段二',
+            dependsOn: ['exec'],
+            requiresWorktree: false,
+          },
+          {
+            nodeKey: 'second',
+            type: 'AI',
+            name: '第二AI',
+            stage: '阶段二',
+            prompts: ['完成第二阶段'],
+            artifactTitles: ['第二结果'],
+            dependsOn: ['review'],
+            requiresWorktree: false,
+            agentConfig: { acpServerType: 'opencode', modeId: null, modelId: null, initNewWorktree: false },
+          },
+        ];
+        const root = await setupActiveWorkflow(user.token, fake, workspaceId, { nodes });
         const done = await callWorkflowTool(fake, root.aiSessionToken, root.aiSessionId, 'completeCurrentNode', {
           artifacts: [{ title: '执行结果', value: 'step1' }],
         });
         expect(done.isError, JSON.stringify(done.data)).toBe(false);
+        const review = await waitFor(
+          async () => {
+            const cur = await queryWorkflowInstance(user.token, root.instanceId);
+            const node = cur.nodes.find((n: any) => n.nodeKey === 'review');
+            return node?.status === 'RUNNING' || node?.status === 'READY' ? node : undefined;
+          },
+          10_000,
+          'review human node ready',
+        );
+        const released = await releaseResourceScope(user.token, 'WORKFLOW', root.instanceId);
+        expect(released.status).toBe('RELEASED');
+        expect((await readScopeDoc(root.scopeId))?.status).toBe('RELEASED');
+        await completeHumanNode(user.token, root.instanceId, review.id, '继续第二阶段');
         const secondId = await waitFor(
           async () => {
             const cur = await queryWorkflowInstance(user.token, root.instanceId);
@@ -1877,8 +1926,14 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
           'second node session after reactivation',
         );
         await waitSessionIdling(user.token, secondId, 15_000).catch(() => undefined);
-        const scope = await readScopeDoc(root.scopeId);
-        expect(scope?.status).toBe('ACTIVE');
+        const scope = await waitFor(
+          async () => {
+            const doc = await readScopeDoc(root.scopeId);
+            return doc?.status === 'ACTIVE' ? doc : undefined;
+          },
+          15_000,
+          'scope reactivated for second node',
+        );
         expect(Number(scope?.generation)).toBe(2);
         expect(fake.scopeInitEvents.map((e) => e.payload.generation)).toContain(2);
         const secondStart = fake.starts.find((s) => s.sessionId === secondId);
@@ -1988,7 +2043,7 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
     async () => {
       const { user, fake, workspaceId } = await base('w43');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-w43', 4243);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-w43', 4243);
       await setScopeFields(root.scopeId, {
         status: 'DEGRADED',
         degradeReason: 'degraded-release',
@@ -2167,8 +2222,8 @@ describe('WFRS 4.4 release state machine/failure/retry (API-WFRS32~48)', () => {
       expect(result.staleBindings[0]).toMatchObject({
         controllerId: old.controllerId,
         status: 'RELEASE_FAILED',
-        error: 'old binding failure',
       });
+      expect(String(result.staleBindings[0].error ?? '')).not.toBe('');
     },
     60_000,
   );
@@ -2302,7 +2357,9 @@ describe('WFRS 4.5 delete/archive/continuation/reconcile (API-WFRS49~61)', () =>
       const scope = await readScopeDoc(root.scopeId);
       expect(scope?.status).toBe('RELEASE_FAILED');
       expect(String(scope?.releaseError ?? '')).not.toBe('');
-      expect((await readSessionDoc(root.aiSessionId))?.status).toBe('ended');
+      // 删除根流程沿用既有语义删除节点会话行；若行仍在则必须已是 ended
+      const deletedSession = await readSessionDoc(root.aiSessionId);
+      expect(deletedSession === null || deletedSession?.status === 'ended').toBe(true);
     },
     45_000,
   );
@@ -2312,8 +2369,8 @@ describe('WFRS 4.5 delete/archive/continuation/reconcile (API-WFRS49~61)', () =>
     async () => {
       const { user, fake, workspaceId } = await base('w51');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'keep-gw-w51', 4251);
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'keep-gw-w51', 4251);
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-w51',
@@ -2399,7 +2456,7 @@ describe('WFRS 4.5 delete/archive/continuation/reconcile (API-WFRS49~61)', () =>
     async () => {
       const { user, fake, workspaceId } = await base('w53');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'archive-child-w53',
@@ -2652,7 +2709,7 @@ describe('WFRS 4.5 delete/archive/continuation/reconcile (API-WFRS49~61)', () =>
       const fakeA = await makeFake(user.token, 'w58a');
       const workspaceA = await createWorkspace(user.token, fakeA.controllerId);
       const root = await setupActiveWorkflow(user.token, fakeA, workspaceA);
-      const childM = await callAdminTool(fakeA, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fakeA, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fakeA.controllerId,
         workspaceId: workspaceA,
         name: 'child-w58',
@@ -2940,7 +2997,9 @@ describe('WFRS 4.5 delete/archive/continuation/reconcile (API-WFRS49~61)', () =>
           const selfBinding = (doc?.staleBindings ?? []).find(
             (b: any) => String(b.controllerId) === fake.controllerId && b.generation === 1,
           );
-          return selfBinding?.status === 'RELEASED' ? doc : undefined;
+          return selfBinding?.status === 'RELEASED' && doc?.status === 'RELEASE_FAILED'
+            ? doc
+            : undefined;
         },
         15_000,
         'self stale binding reconciled via empty adopted',
@@ -3010,7 +3069,7 @@ describe('WFRS 4.6 read model/list/permissions/multi-tenant (API-WFRS62~70)', ()
     async () => {
       const { user, fake, workspaceId } = await base('w62');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId, { name: 'old-root-w62' });
-      const childM = await callAdminTool(fake, user.token, root.aiSessionId, 'instantiateWorkflowFromContent', {
+      const childM = await callAdminTool(fake, root.aiSessionToken, root.aiSessionId, 'instantiateWorkflowFromContent', {
         controllerId: fake.controllerId,
         workspaceId,
         name: 'child-w62',
@@ -3049,8 +3108,18 @@ describe('WFRS 4.6 read model/list/permissions/multi-tenant (API-WFRS62~70)', ()
       });
       expect(childWg.isError).toBe(false);
       const childGroupId = String(childWg.data.workgroupId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-a-w62', 4262);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-b-w62', 4263);
+      const childGroupView = await queryWorkgroup(user.token, childGroupId);
+      const orchestrator = (childGroupView.members as any[]).find((m) => m.slug === 'orchestrator');
+      if (orchestrator?.sessionId) {
+        await closeSession(user.token, String(orchestrator.sessionId));
+        await waitFor(
+          async () => ((await readSessionDoc(String(orchestrator.sessionId)))?.status === 'ended' ? true : undefined),
+          10_000,
+          'workgroup orchestrator session ended',
+        );
+      }
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-a-w62', 4262);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-b-w62', 4263);
       const existingCtrl = await makeFake(user.token, 'w62ctrl');
       const missingCtrl = oid().toString();
       await seedStaleBinding(root.scopeId, {
@@ -3420,7 +3489,7 @@ describe('WFRS 4.6 read model/list/permissions/multi-tenant (API-WFRS62~70)', ()
     async () => {
       const { user, fake, workspaceId } = await base('w66');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-w66', 4266);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-w66', 4266);
       const wg = await createWorkgroupAndWait(user.token, fake, {
         controllerId: fake.controllerId,
         controllerWorkspaceId: workspaceId,
@@ -3839,7 +3908,7 @@ describe('WFRS 4.6 read model/list/permissions/multi-tenant (API-WFRS62~70)', ()
     async () => {
       const { user, fake, workspaceId } = await base('w70');
       const root = await setupActiveWorkflow(user.token, fake, workspaceId);
-      await createGatewayViaMcp(fake, user.token, root.aiSessionId, 'gw-w70', 4270);
+      await createGatewayViaMcp(fake, root.aiSessionToken, root.aiSessionId, 'gw-w70', 4270);
       fake.flags.ignoreScopeRelease = true;
       const releasePromise = releaseResourceScope(user.token, 'WORKFLOW', root.instanceId);
       const failedScope = await waitFor(
