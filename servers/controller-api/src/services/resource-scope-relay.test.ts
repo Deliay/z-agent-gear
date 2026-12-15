@@ -460,4 +460,76 @@ describe('resource-scope-relay（T-WFRS-CTL2）', () => {
     expect(serialized).not.toContain('secret');
     expect(testLog.records.some((r) => r.event === 'scope.result' && r.success === false)).toBe(true);
   });
+
+  it('scope:*:result 透传原命令 _meta.traceparent（无 OTel SDK 时保留 _meta）', async () => {
+    const socket = createSocket();
+    relay.registerControllerSocket(fixture.controllerId, socket as never);
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    await relay.handleCommand({
+      ...fixture.commands.scopeInit,
+      _meta: { traceparent },
+    });
+    mockRedis.publish.mockClear();
+
+    await relay.handleControllerEvent(
+      fixture.controllerId,
+      'scope:init:result',
+      fixture.events.scopeInitResult,
+    );
+    const envelope = parsePublished(RESOURCE_SCOPE_STATUS_CHANNEL);
+    expect((envelope?._meta as Record<string, unknown>)?.traceparent).toBe(traceparent);
+  });
+
+  it('命令 traceparent 消费即删且 TTL 过期后不再透传', async () => {
+    vi.useFakeTimers();
+    try {
+      const socket = createSocket();
+      relay.registerControllerSocket(fixture.controllerId, socket as never);
+      const traceparent = `00-${'c'.repeat(32)}-${'d'.repeat(16)}-01`;
+      await relay.handleCommand({
+        ...fixture.commands.scopeRelease,
+        _meta: { traceparent },
+      });
+      mockRedis.publish.mockClear();
+      await relay.handleControllerEvent(
+        fixture.controllerId,
+        'scope:release:result',
+        fixture.events.scopeReleaseResult,
+      );
+      expect(
+        (parsePublished(RESOURCE_SCOPE_STATUS_CHANNEL)?._meta as Record<string, unknown>)?.traceparent,
+      ).toBe(traceparent);
+
+      // 同 requestId 第二次结果不再沿用已消费的 traceparent
+      mockRedis.publish.mockClear();
+      await relay.handleControllerEvent(
+        fixture.controllerId,
+        'scope:release:result',
+        fixture.events.scopeReleaseResult,
+      );
+      expect(
+        (parsePublished(RESOURCE_SCOPE_STATUS_CHANNEL)?._meta as Record<string, unknown>)?.traceparent,
+      ).toBeUndefined();
+
+      // TTL 过期清理
+      await relay.handleCommand({
+        ...fixture.commands.scopeInit,
+        requestId: fixture.requestIds.offline,
+        controllerId: fixture.controllerId,
+        _meta: { traceparent },
+      });
+      mockRedis.publish.mockClear();
+      vi.advanceTimersByTime(61_000);
+      await relay.handleControllerEvent(
+        fixture.controllerId,
+        'scope:init:result',
+        { ...fixture.events.scopeInitResult, requestId: fixture.requestIds.offline },
+      );
+      expect(
+        (parsePublished(RESOURCE_SCOPE_STATUS_CHANNEL)?._meta as Record<string, unknown>)?.traceparent,
+      ).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

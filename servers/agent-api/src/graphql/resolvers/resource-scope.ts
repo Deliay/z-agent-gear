@@ -5,7 +5,6 @@ import { Workgroup } from '../../models/workgroup.js';
 import { actorFilter } from '../../services/workspace-context.js';
 import { ResourceScopeError } from '../../services/resource-scope/errors.js';
 import { resourceScopeService } from '../../services/resource-scope/service.js';
-import { resolveRetryMode } from '../../services/resource-scope/state-machine.js';
 import { logger as rootLogger } from '../../observability/logger.js';
 import type { AuthContext } from './auth.js';
 
@@ -93,16 +92,8 @@ export const resourceScopeResolvers = {
       assertWritable(context);
       try {
         const { scopeId } = await resolveOwnedRoot(args.rootKind, args.rootId, userId);
-        const scope = await resourceScopeService.getScope(scopeId);
-        if (!scope) throw new ResourceScopeError('NOT_FOUND', '资源进程域不存在');
-        const status = String((scope as { status?: string }).status ?? '');
-        if (status === 'RELEASED' || status === 'RELEASING') {
-          return await resourceScopeService.getReadModel(scopeId);
-        }
-        if (status !== 'ACTIVE' && status !== 'DEGRADED') {
-          throw new ResourceScopeError('INVALID_STATE', '当前状态不允许释放');
-        }
-        const updated = await resourceScopeService.releaseScope(scopeId, 'MANUAL');
+        // 状态校验与 CAS 统一在 service 的 scopeMutex 内执行（避免锁外预检 TOCTOU）
+        const updated = await resourceScopeService.manualReleaseScope(scopeId, 'MANUAL');
         const view = await resourceScopeService.getReadModel(scopeId);
         auditLog.info(
           {
@@ -130,14 +121,7 @@ export const resourceScopeResolvers = {
       assertWritable(context);
       try {
         const { scopeId } = await resolveOwnedRoot(args.rootKind, args.rootId, userId);
-        const scope = await resourceScopeService.getScope(scopeId);
-        if (!scope) throw new ResourceScopeError('NOT_FOUND', '资源进程域不存在');
-        const status = String((scope as { status?: string }).status ?? '') as never;
-        const staleBindings = ((scope as { staleBindings?: unknown[] }).staleBindings ?? []) as never;
-        const mode = resolveRetryMode(status, staleBindings);
-        if (mode === 'INVALID') {
-          throw new ResourceScopeError('INVALID_STATE', '当前状态不允许重试释放');
-        }
+        // 状态校验与幂等重试统一在 service 的 scopeMutex 内执行（避免锁外预检 TOCTOU）
         const updated = await resourceScopeService.retryRelease(scopeId);
         const view = await resourceScopeService.getReadModel(scopeId);
         auditLog.info(

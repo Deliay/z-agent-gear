@@ -5,11 +5,20 @@ import { ScopeError } from './errors.js';
 const SCOPE = 'a'.repeat(24);
 const ROOT = '/sys/fs/cgroup';
 
-function createFakeCgroupFs(options: { killUnsupported?: boolean; procs?: string[] } = {}) {
+function createFakeCgroupFs(options: {
+  killUnsupported?: boolean;
+  procs?: string[];
+  controllers?: string;
+  subtreeControl?: string;
+  subtreeWriteErrors?: Record<string, string>;
+} = {}) {
   const files = new Map<string, string>();
   const dirs = new Set<string>([ROOT]);
-  files.set(`${ROOT}/cgroup.controllers`, 'cpu memory pids\n');
-  files.set(`${ROOT}/cgroup.subtree_control`, 'cpu memory pids\n');
+  files.set(`${ROOT}/cgroup.controllers`, options.controllers ?? 'cpu memory pids\n');
+  files.set(
+    `${ROOT}/cgroup.subtree_control`,
+    options.subtreeControl ?? 'cpu memory pids\n',
+  );
   let procs = options.procs ?? ['4242\n'];
   const fs: CgroupFs & { files: Map<string, string>; dirs: Set<string> } = {
     files,
@@ -20,6 +29,13 @@ function createFakeCgroupFs(options: { killUnsupported?: boolean; procs?: string
       return files.get(path) as string;
     },
     async writeFile(path, data) {
+      if (path.endsWith('/cgroup.subtree_control') && data.startsWith('+')) {
+        const controller = data.slice(1);
+        const code = options.subtreeWriteErrors?.[controller];
+        if (code) {
+          throw Object.assign(new Error(code), { code });
+        }
+      }
       if (path.endsWith('/cgroup.kill')) {
         if (options.killUnsupported) {
           throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -92,5 +108,32 @@ describe('CgroupV2 (T-WFRS-GEAR2)', () => {
     const cg = new CgroupV2({ root: ROOT, platform: 'linux', fs: createFakeCgroupFs().fs });
     expect(() => cg.getCgroupPath('../escape')).toThrow(ScopeError);
     expect(() => cg.getCgroupPath(`${SCOPE}/../x`)).toThrow(ScopeError);
+  });
+
+  it('probe 接受仅委托进程层级的空 cgroup.controllers（Sysbox/非特权容器）', async () => {
+    const fake = createFakeCgroupFs({ controllers: '' });
+    const cg = new CgroupV2({ root: ROOT, platform: 'linux', fs: fake.fs });
+    await expect(cg.probe()).resolves.toBe(true);
+    const path = await cg.create(SCOPE);
+    expect(fake.fs.dirs.has(path)).toBe(true);
+  });
+
+  it('create 的 subtree_control 启用为 best-effort（EPERM/EINVAL/EOPNOTSUPP/EROFS 不阻断 mkdir）', async () => {
+    const fake = createFakeCgroupFs({
+      controllers: 'cpu memory rdma hugetlb cpuset\n',
+      subtreeControl: 'cpu\n',
+      subtreeWriteErrors: {
+        memory: 'EPERM',
+        rdma: 'EOPNOTSUPP',
+        hugetlb: 'EINVAL',
+        cpuset: 'EROFS',
+      },
+    });
+    const cg = new CgroupV2({ root: ROOT, platform: 'linux', fs: fake.fs });
+    const path = await cg.create(SCOPE);
+    expect(path).toBe(`${ROOT}/zag-scope-${SCOPE}`);
+    expect(fake.fs.dirs.has(path)).toBe(true);
+    await cg.attachPid(SCOPE, 42);
+    await cg.kill(SCOPE);
   });
 });

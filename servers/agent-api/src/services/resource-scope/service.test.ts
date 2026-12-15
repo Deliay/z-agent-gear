@@ -8,6 +8,9 @@ const commandState = vi.hoisted(() => ({
 const cleanupState = vi.hoisted(() => ({
   cleanup: vi.fn(),
 }));
+const traceState = vi.hoisted(() => ({
+  spans: [] as Array<{ name: string; attrs: Record<string, unknown> }>,
+}));
 
 vi.mock('./command-client.js', () => ({
   SCOPE_INIT_TIMEOUT_MS: 30_000,
@@ -18,6 +21,18 @@ vi.mock('./command-client.js', () => ({
 vi.mock('./platform-cleanup.js', () => ({
   cleanupPlatformResources: cleanupState.cleanup,
 }));
+vi.mock('../../observability/trace.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../observability/trace.js')>();
+  return {
+    ...actual,
+    withSpan: vi.fn(
+      async (name: string, attrs: Record<string, unknown>, fn: () => Promise<unknown>) => {
+        traceState.spans.push({ name, attrs });
+        return fn();
+      },
+    ),
+  };
+});
 
 import { ResourceScope } from '../../models/resource-scope.js';
 import { Controller } from '../../models/controller.js';
@@ -93,6 +108,7 @@ const successCleanup = {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  traceState.spans.length = 0;
   commandState.send.mockResolvedValue({
     success: true,
     requestId: 'req',
@@ -594,5 +610,222 @@ describe('ResourceScopeService 接续与对账（T-WFRS14）', () => {
       expect.objectContaining({ controllerId: controller._id.toString(), generation: 1 }),
       60_000,
     );
+  });
+
+  it('跨控制器旧绑定补清后 RELEASE_FAILED 域自动收敛 RELEASED（A→B 接续、根软删）', async () => {
+    const controllerA = await createController();
+    const controllerB = await createController();
+    const root: any = await WorkflowInstance.create({
+      userId,
+      tenantId: userId,
+      controllerId: controllerB._id,
+      workspaceId: oid(),
+      name: 'deleted-root',
+      nodes: [],
+      deletedAt: new Date(),
+      resourceScopeRelation: 'OWNED',
+      isolationMode: 'SUB_WORKER',
+    } as any);
+    const scope = await createScope({
+      controllerId: controllerB._id,
+      rootId: root._id,
+      status: 'RELEASE_FAILED',
+      degradeReason: null,
+      releaseError: 'stale controller offline',
+      generation: 2,
+      runtime: null,
+      staleBindings: [
+        {
+          controllerId: controllerA._id,
+          generation: 2,
+          status: 'RELEASE_FAILED',
+          error: 'A offline',
+          recordedAt: new Date(),
+        },
+      ],
+    });
+    commandState.send.mockResolvedValue({ success: true, requestId: 'r' });
+    // 旧控制器 A 重连空清单对账：当前 controllerId 是 B，旧绑定 A 成功补清后须触发完整收敛
+    await resourceScopeService.onControllerAdopted(controllerA._id.toString(), []);
+    const fresh = await ResourceScope.findById(scope._id).lean();
+    expect(fresh?.status).toBe('RELEASED');
+    expect(fresh?.releaseError).toBeNull();
+    expect(fresh?.staleBindings[0]).toMatchObject({ status: 'RELEASED', error: null });
+    const commandControllers = commandState.send.mock.calls.map(
+      (call) => (call[0] as { controllerId: string }).controllerId,
+    );
+    expect(commandControllers).toContain(controllerA._id.toString());
+    expect(commandControllers).toContain(controllerB._id.toString());
+  });
+
+  it('RELEASE_FAILED 当前控制器不支持隔离/无宿主域时不误发 scope:release（避免 60s 超时）', async () => {
+    const unsupportedController = await createController({ resourceScopeCapabilities: null });
+    const oldControllerId = oid();
+    const scope = await createScope({
+      controllerId: unsupportedController._id,
+      status: 'RELEASE_FAILED',
+      degradeReason: 'RESOURCE_SCOPE_UNSUPPORTED: 控制器不支持进程域隔离',
+      runtime: null,
+      generation: 0,
+      releaseError: 'old binding offline',
+      staleBindings: [
+        {
+          controllerId: oldControllerId,
+          generation: 1,
+          status: 'RELEASE_FAILED',
+          error: 'offline',
+          recordedAt: new Date(),
+        },
+      ],
+    });
+    commandState.send.mockResolvedValueOnce({ success: true, requestId: 'r' });
+    const result = await resourceScopeService.retryRelease(scope._id.toString());
+    expect(result?.status).toBe('RELEASED');
+    expect(commandState.send).toHaveBeenCalledTimes(1);
+    expect(commandState.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'scope:release',
+        controllerId: oldControllerId.toString(),
+        scopeId: scope._id.toString(),
+      }),
+      60_000,
+    );
+    expect(commandState.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ controllerId: unsupportedController._id.toString() }),
+      60_000,
+    );
+  });
+});
+
+describe('ResourceScopeService 手动释放与并发收敛（Review P1）', () => {
+  it('manualReleaseScope 状态校验在锁内：非法状态 INVALID_STATE，RELEASING/RELEASED 幂等', async () => {
+    const controller = await createController();
+    const noneScope = await createScope({ controllerId: controller._id, status: 'NONE' });
+    await expect(
+      resourceScopeService.manualReleaseScope(noneScope._id.toString(), 'MANUAL'),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    const provisioningScope = await createScope({
+      controllerId: controller._id,
+      status: 'PROVISIONING',
+    });
+    await expect(
+      resourceScopeService.manualReleaseScope(provisioningScope._id.toString(), 'MANUAL'),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+
+    const releasingScope = await createScope({
+      controllerId: controller._id,
+      status: 'RELEASING',
+    });
+    const releasing = await resourceScopeService.manualReleaseScope(
+      releasingScope._id.toString(),
+      'MANUAL',
+    );
+    expect(releasing?.status).toBe('RELEASING');
+    const releasedScope = await createScope({
+      controllerId: controller._id,
+      status: 'RELEASED',
+    });
+    const released = await resourceScopeService.manualReleaseScope(
+      releasedScope._id.toString(),
+      'MANUAL',
+    );
+    expect(released?.status).toBe('RELEASED');
+    expect(commandState.send).not.toHaveBeenCalled();
+    expect(cleanupState.cleanup).not.toHaveBeenCalled();
+
+    await expect(
+      resourceScopeService.manualReleaseScope(oid().toString(), 'MANUAL'),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('并发 manualReleaseScope 幂等只执行一次清理与命令', async () => {
+    const controller = await createController();
+    const scope = await createScope({ controllerId: controller._id, status: 'ACTIVE' });
+    const results = await Promise.all([
+      resourceScopeService.manualReleaseScope(scope._id.toString(), 'MANUAL'),
+      resourceScopeService.manualReleaseScope(scope._id.toString(), 'MANUAL'),
+      resourceScopeService.manualReleaseScope(scope._id.toString(), 'MANUAL'),
+    ]);
+    expect(results.every((r) => r?.status === 'RELEASED')).toBe(true);
+    expect(cleanupState.cleanup).toHaveBeenCalledTimes(1);
+    expect(commandState.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('并发 retryRelease stale-only 幂等（后到请求不误抛 INVALID_STATE）', async () => {
+    const controller = await createController();
+    const oldControllerId = oid();
+    const scope = await createScope({
+      controllerId: controller._id,
+      status: 'ACTIVE',
+      staleBindings: [
+        {
+          controllerId: oldControllerId,
+          generation: 1,
+          status: 'RELEASE_FAILED',
+          error: 'offline',
+          recordedAt: new Date(),
+        },
+      ],
+    });
+    commandState.send.mockResolvedValue({ success: true, requestId: 'r' });
+    const results = await Promise.all([
+      resourceScopeService.retryRelease(scope._id.toString()),
+      resourceScopeService.retryRelease(scope._id.toString()),
+      resourceScopeService.retryRelease(scope._id.toString()),
+    ]);
+    expect(results.every((r) => r?.status === 'ACTIVE')).toBe(true);
+    expect(commandState.send).toHaveBeenCalledTimes(1);
+    const fresh = await ResourceScope.findById(scope._id).lean();
+    expect(fresh?.staleBindings[0].status).toBe('RELEASED');
+  });
+
+  it('withSpan 覆盖 init/release/reconcile/continuation 四条链路', async () => {
+    const controllerA = await createController();
+    const controllerB = await createController();
+    const initScope = await createScope({
+      controllerId: controllerA._id,
+      status: 'NONE',
+    });
+    commandState.send.mockResolvedValue({
+      success: true,
+      requestId: 'r',
+      runtime: { cgroupV2: true, dockerProxy: true },
+    });
+    await resourceScopeService.ensureProvisioned(initScope._id.toString());
+    const releaseScopeDoc = await createScope({
+      controllerId: controllerA._id,
+      status: 'ACTIVE',
+    });
+    await resourceScopeService.manualReleaseScope(releaseScopeDoc._id.toString(), 'MANUAL');
+    const continuationScope = await createScope({
+      controllerId: controllerA._id,
+      status: 'ACTIVE',
+      generation: 1,
+    });
+    await resourceScopeService.handleContinuation(
+      {
+        resourceScopeId: continuationScope._id,
+        resourceScopeRelation: 'OWNED',
+        isolationMode: 'SUB_WORKER',
+      },
+      controllerA._id.toString(),
+      controllerB._id.toString(),
+    );
+    await resourceScopeService.onControllerAdopted(controllerA._id.toString(), []);
+    const names = traceState.spans.map((span) => span.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'resource-scope.init',
+        'resource-scope.release',
+        'resource-scope.reconcile',
+        'resource-scope.continuation',
+      ]),
+    );
+    const releaseSpan = traceState.spans.find((span) => span.name === 'resource-scope.release');
+    expect(releaseSpan?.attrs).toMatchObject({
+      resourceScopeId: releaseScopeDoc._id.toString(),
+      releaseReason: 'MANUAL',
+      rootKind: 'WORKFLOW',
+    });
   });
 });

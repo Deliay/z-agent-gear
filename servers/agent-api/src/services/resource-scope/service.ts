@@ -13,6 +13,7 @@ import { Workgroup } from '../../models/workgroup.js';
 import { KeyedMutex } from '../keyed-mutex.js';
 import { getWorkspaceContext } from '../workspace-context.js';
 import { logger as rootLogger } from '../../observability/logger.js';
+import { withSpan } from '../../observability/trace.js';
 import { ResourceScopeError } from './errors.js';
 import {
   PROVISIONING_SOURCES,
@@ -203,7 +204,23 @@ class ResourceScopeService {
       if (!PROVISIONING_SOURCES.includes(scope.status)) {
         return scope as unknown as Record<string, unknown>;
       }
+      return withSpan(
+        'resource-scope.init',
+        {
+          resourceScopeId: scopeId,
+          rootKind: scope.rootKind,
+          status: scope.status,
+          controllerId: String(scope.controllerId),
+        },
+        () => this.ensureProvisionedInternal(scope, options),
+      );
+    });
+  }
 
+  private async ensureProvisionedInternal(
+    scope: ScopeLike,
+    options: EnsureProvisionedOptions = {},
+  ): Promise<Record<string, unknown> | null> {
       const controller = await Controller.findById(scope.controllerId)
         .select('type resourceScopeCapabilities')
         .lean();
@@ -311,7 +328,6 @@ class ResourceScopeService {
         'resource-scope-init-degraded',
       );
       return (degraded ?? (await ResourceScope.findById(claimed._id).lean())) as unknown as Record<string, unknown>;
-    });
   }
 
   private async forceCompensateRelease(input: {
@@ -398,6 +414,25 @@ class ResourceScopeService {
     if (existing.status === 'RELEASED' || existing.status === 'RELEASING') {
       return existing as unknown as Record<string, unknown>;
     }
+    return withSpan(
+      'resource-scope.release',
+      {
+        resourceScopeId: scopeId,
+        rootKind: existing.rootKind,
+        rootId: String(existing.rootId),
+        controllerId: String(existing.controllerId),
+        releaseReason: reason,
+        status: existing.status,
+      },
+      () => this.releaseWithinLockSpan(scopeId, reason, existing),
+    );
+  }
+
+  private async releaseWithinLockSpan(
+    scopeId: string,
+    reason: string,
+    existing: ScopeLike,
+  ): Promise<Record<string, unknown>> {
     const preStatus = existing.status;
     const claimed = (await ResourceScope.findOneAndUpdate(
       { _id: existing._id, status: { $in: [...RELEASE_TRANSITION_SOURCES] } },
@@ -436,11 +471,16 @@ class ResourceScopeService {
       log.warn({ err, resourceScopeId: scopeId }, 'resource-scope-platform-cleanup-failed');
     }
 
+    const retryCurrentCapable =
+      preStatus === 'RELEASE_FAILED' &&
+      !claimed.degradeReason &&
+      (claimed.generation ?? 0) > 0 &&
+      (await this.hasScopeCapability(String(claimed.controllerId)));
     const needsCurrentRelease =
       preStatus === 'PROVISIONING' ||
       preStatus === 'ACTIVE' ||
-      preStatus === 'RELEASE_FAILED' ||
-      Boolean(claimed.runtime);
+      Boolean(claimed.runtime) ||
+      retryCurrentCapable;
     if (needsCurrentRelease) {
       const result = await this.sendRelease(
         scopeId,
@@ -516,6 +556,31 @@ class ResourceScopeService {
       (released as unknown as Record<string, unknown>) ??
       ((await ResourceScope.findById(scopeId).lean()) as Record<string, unknown>)
     );
+  }
+
+  /**
+   * 手动释放入口（状态校验与 CAS 统一在 scopeMutex 内执行，避免锁外预检 TOCTOU）：
+   * - RELEASED/RELEASING 幂等返回当前状态（不重复清理/下发）；
+   * - 仅 ACTIVE/DEGRADED 允许，其余状态抛 INVALID_STATE。
+   */
+  async manualReleaseScope(
+    scopeId: string,
+    reason = 'MANUAL',
+  ): Promise<Record<string, unknown> | null> {
+    if (!mongoose.isValidObjectId(scopeId)) {
+      throw new ResourceScopeError('NOT_FOUND', '资源进程域不存在');
+    }
+    return scopeMutex.runExclusive(scopeId, async () => {
+      const scope = (await ResourceScope.findById(scopeId).lean()) as unknown as ScopeLike | null;
+      if (!scope) throw new ResourceScopeError('NOT_FOUND', '资源进程域不存在');
+      if (scope.status === 'RELEASED' || scope.status === 'RELEASING') {
+        return scope as unknown as Record<string, unknown>;
+      }
+      if (scope.status !== 'ACTIVE' && scope.status !== 'DEGRADED') {
+        throw new ResourceScopeError('INVALID_STATE', '当前状态不允许释放');
+      }
+      return this.releaseWithinLock(scopeId, reason);
+    });
   }
 
   /** 重试释放：RELEASE_FAILED 全量重跑；ACTIVE/DEGRADED + 失败旧绑定仅重试旧绑定。 */
@@ -650,7 +715,25 @@ class ResourceScopeService {
       return;
     }
     const scopeId = String(instance.resourceScopeId);
-    await scopeMutex.runExclusive(scopeId, async () => {
+    await scopeMutex.runExclusive(scopeId, () =>
+      withSpan(
+        'resource-scope.continuation',
+        {
+          resourceScopeId: scopeId,
+          oldControllerId,
+          controllerId: newControllerId,
+          releaseReason: 'CONTROLLER_CONTINUATION',
+        },
+        () => this.handleContinuationWithinLock(scopeId, oldControllerId, newControllerId),
+      ),
+    );
+  }
+
+  private async handleContinuationWithinLock(
+    scopeId: string,
+    oldControllerId: string,
+    newControllerId: string,
+  ): Promise<void> {
       const scope = await ResourceScope.findById(scopeId).lean();
       if (!scope) return;
       const oldGeneration = scope.generation ?? 0;
@@ -690,7 +773,6 @@ class ResourceScopeService {
         },
         'resource-scope-continuation',
       );
-    });
   }
 
   /**
@@ -711,6 +793,25 @@ class ResourceScopeService {
     }>,
   ): Promise<void> {
     if (!mongoose.isValidObjectId(controllerId)) return;
+    return withSpan(
+      'resource-scope.reconcile',
+      {
+        controllerId,
+        scopeCount: Array.isArray(scopes) ? scopes.length : 0,
+      },
+      () => this.onControllerAdoptedInternal(controllerId, scopes),
+    );
+  }
+
+  private async onControllerAdoptedInternal(
+    controllerId: string,
+    scopes: Array<{
+      scopeId: string;
+      generation?: number;
+      active?: boolean;
+      dockerProxyEnabled?: boolean;
+    }>,
+  ): Promise<void> {
     const adopted = new Map<string, { generation?: number; active?: boolean; dockerProxyEnabled?: boolean }>();
     for (const entry of scopes ?? []) {
       if (typeof entry.scopeId === 'string' && mongoose.isValidObjectId(entry.scopeId)) {
@@ -893,10 +994,9 @@ class ResourceScopeService {
           if (!result.success) errors.push(error ?? 'SCOPE_RELEASE_FAILED');
         }
         if (errors.length === 0 && fresh.status === 'RELEASE_FAILED') {
-          // 当前域已在上面补清/再次幂等确认
-          if (fresh.controllerId && String(fresh.controllerId) === controllerId) {
-            await this.releaseWithinLock(id, 'RECONCILE');
-          }
+          // 本控制器旧绑定已全部补清（含跨控制器接续换绑后当前 controllerId 不同）：
+          // 触发幂等完整收敛（内部会再校验当前域与其余旧绑定），不限定 controllerId === 本控制器。
+          await this.releaseWithinLock(id, 'RECONCILE');
         }
         log.info(
           {

@@ -112,8 +112,8 @@ export class CgroupV2 {
   async probe(): Promise<boolean> {
     if (this.platform !== 'linux') return false;
     try {
-      const controllers = await this.fs.readFile(join(this.root, 'cgroup.controllers'), 'utf8');
-      if (!controllers) return false;
+      // 仅要求 cgroup.controllers 文件可读且根目录可写：仅委托进程层级的挂载上 controllers 可为空串
+      await this.fs.readFile(join(this.root, 'cgroup.controllers'), 'utf8');
       await this.fs.access(this.root, nodeFsConstants.W_OK);
       return true;
     } catch {
@@ -140,7 +140,9 @@ export class CgroupV2 {
     if (!available) {
       throw new ScopeError('CGROUP_UNAVAILABLE', 'cgroup v2 is not available or not writable');
     }
-    // 按需启用 subtree_control（父 cgroup 支持的 controllers 尚未启用的补写 +controller）。
+    // subtree_control 为可选资源控制器（cpu/memory/rdma 等）的 best-effort 启用：
+    // cgroup.procs / cgroup.kill 不依赖这些控制器；Sysbox/非特权容器可能返回
+    // EPERM/EINVAL/EOPNOTSUPP/EROFS 等错误，不得阻断子树 mkdir 与进程域初始化。
     try {
       const controllers = (
         await this.fs.readFile(join(this.root, 'cgroup.controllers'), 'utf8')
@@ -151,8 +153,8 @@ export class CgroupV2 {
       let subtree = '';
       try {
         subtree = await this.fs.readFile(join(this.root, 'cgroup.subtree_control'), 'utf8');
-      } catch (error) {
-        if (!isMissing(error)) throw error;
+      } catch {
+        subtree = '';
       }
       const enabled = new Set(
         subtree
@@ -165,18 +167,12 @@ export class CgroupV2 {
         if (enabled.has(controller)) continue;
         try {
           await this.fs.writeFile(join(this.root, 'cgroup.subtree_control'), `+${controller}`);
-        } catch (error) {
-          // 单个控制器不可启用不阻断（Sysbox 委托环境可能仅开放部分控制器）。
-          const code = errnoCode(error);
-          if (!code || (code !== 'ENOENT' && code !== 'EBUSY' && code !== 'EACCES')) {
-            throw error;
-          }
+        } catch {
+          // 单个控制器不可启用不阻断；继续后续控制器与 mkdir。
         }
       }
-    } catch (error) {
-      throw new ScopeError('CGROUP_UNAVAILABLE', 'failed to enable cgroup subtree_control', {
-        cause: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      // 读取 controllers 失败等不阻断进程层级 cgroup 创建。
     }
     try {
       await this.fs.mkdir(path);

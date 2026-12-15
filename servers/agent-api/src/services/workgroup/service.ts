@@ -53,6 +53,7 @@ import { cleanupGroupWorktreesBestEffort } from './worktree-cleanup.js';
 import { workgroupMemberStateMutex } from './member-state-lock.js';
 import { memberCommandKey, memberCommandMutex } from './member-command-mutex.js';
 import { WorkgroupError } from './errors.js';
+import { ResourceScopeError } from '../resource-scope/errors.js';
 import { normalizeMessageDelivery } from './message-delivery.js';
 import { dispatchWorkgroupMessage } from './message-dispatch.js';
 import { listWorkgroupSummaries, type WorkgroupSummaryView } from './summary.js';
@@ -742,6 +743,9 @@ export class WorkgroupService {
             repoPath: provisionRepoPath,
             worktreePath: provisioned.worktreePath,
           });
+        }
+        if (err instanceof ResourceScopeError) {
+          throw new WorkgroupError(err.code, err.message, err.details);
         }
         throw err;
       }

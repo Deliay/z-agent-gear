@@ -8,6 +8,7 @@ import { logger as rootLogger, type ObservationLogger } from '../observability/l
 export const RESOURCE_SCOPE_STATUS_CHANNEL = 'scope:status';
 export const RESOURCE_SCOPE_RESULT_PREFIX = 'scope:result:';
 export const RESOURCE_SCOPE_RESULT_TTL_SECONDS = 60;
+const PENDING_TRACEPARENT_TTL_MS = 60_000;
 export const RESOURCE_SCOPE_ID_PATTERN = /^[a-f0-9]{24}$/;
 export const RESOURCE_SCOPE_COMMAND_TYPES = ['scope:init', 'scope:release', 'scope:reconcile'] as const;
 export const RESOURCE_SCOPE_CONTROLLER_EVENTS = [
@@ -163,6 +164,8 @@ function safeErrorCodeForLog(error: string | undefined): string | undefined {
 export class ResourceScopeRelayService {
   private readonly logger: ObservationLogger;
   private readonly controllerSockets = new Map<string, Socket>();
+  /** requestId → 原命令 traceparent（用于结果事件透传，消费即删 + TTL 清理） */
+  private readonly pendingTraceparents = new Map<string, { traceparent: string; expiresAt: number }>();
 
   constructor(logger: ObservationLogger = rootLogger.child({ component: 'resource-scope-relay' })) {
     this.logger = logger;
@@ -182,6 +185,25 @@ export class ResourceScopeRelayService {
 
   shutdown(): void {
     this.controllerSockets.clear();
+    this.pendingTraceparents.clear();
+  }
+
+  private rememberTraceparent(requestId: string, traceparent: string): void {
+    const now = Date.now();
+    for (const [key, entry] of this.pendingTraceparents.entries()) {
+      if (entry.expiresAt <= now) this.pendingTraceparents.delete(key);
+    }
+    this.pendingTraceparents.set(requestId, {
+      traceparent,
+      expiresAt: now + PENDING_TRACEPARENT_TTL_MS,
+    });
+  }
+
+  private takeTraceparent(requestId: string): string | undefined {
+    const entry = this.pendingTraceparents.get(requestId);
+    if (!entry) return undefined;
+    this.pendingTraceparents.delete(requestId);
+    return entry.expiresAt > Date.now() ? entry.traceparent : undefined;
   }
 
   async handleCommand(command: unknown): Promise<void> {
@@ -292,6 +314,7 @@ export class ResourceScopeRelayService {
       return;
     }
 
+    if (traceparent) this.rememberTraceparent(requestId, traceparent);
     const emitted = withTraceMeta({
       ...payload,
       ...(traceparent ? { _meta: { traceparent } } : {}),
@@ -323,6 +346,7 @@ export class ResourceScopeRelayService {
         this.logger.warn({ event: 'scope.adopted_invalid', controllerId }, 'scope adopted payload invalid');
         return;
       }
+      const traceparent = extractTraceparent(payload._meta);
       this.logger.info(
         { event: 'scope.adopted', controllerId, scopeCount: scopes.length },
         'scope adopted received',
@@ -333,6 +357,7 @@ export class ResourceScopeRelayService {
         controllerId,
         success: true,
         scopes,
+        ...(traceparent ? { _meta: { traceparent } } : {}),
       });
       return;
     }
@@ -342,6 +367,9 @@ export class ResourceScopeRelayService {
       this.logger.warn({ event: 'scope.result_invalid', controllerId, name: event }, 'scope result missing requestId');
       return;
     }
+    const storedTraceparent = this.takeTraceparent(requestId);
+    const resultTraceparent = extractTraceparent(payload._meta) ?? storedTraceparent;
+    const traceMeta = resultTraceparent ? { _meta: { traceparent: resultTraceparent } } : {};
 
     if (event === 'scope:init:result') {
       const scopeId = isValidScopeId(payload.scopeId) ? payload.scopeId : undefined;
@@ -370,6 +398,7 @@ export class ResourceScopeRelayService {
         success,
         ...(error ? { error } : {}),
         ...(runtime ? { runtime } : {}),
+        ...traceMeta,
       };
       await this.writeResult(requestId, result);
       await this.publishStatus(envelope);
@@ -409,6 +438,7 @@ export class ResourceScopeRelayService {
         success,
         ...(error ? { error } : {}),
         ...(details ? { details } : {}),
+        ...traceMeta,
       };
       await this.writeResult(requestId, result);
       await this.publishStatus(envelope);
@@ -442,6 +472,7 @@ export class ResourceScopeRelayService {
       success,
       scopes,
       ...(error ? { error } : {}),
+      ...traceMeta,
     };
     await this.writeResult(requestId, result);
     await this.publishStatus(envelope);

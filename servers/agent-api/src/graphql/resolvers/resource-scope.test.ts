@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ResourceScopeError } from '../../services/resource-scope/errors.js';
 
 const state = vi.hoisted(() => ({
   root: null as Record<string, unknown> | null,
   scope: null as Record<string, unknown> | null,
   view: { id: 'scope-1', status: 'RELEASED' } as Record<string, unknown> | null,
-  releaseScope: vi.fn(),
+  manualReleaseScope: vi.fn(),
   retryRelease: vi.fn(),
 }));
 
@@ -25,7 +26,7 @@ vi.mock('../../models/workgroup.js', () => ({
 vi.mock('../../services/resource-scope/service.js', () => ({
   resourceScopeService: {
     getScope: vi.fn(async () => state.scope),
-    releaseScope: (...args: unknown[]) => state.releaseScope(...args),
+    manualReleaseScope: (...args: unknown[]) => state.manualReleaseScope(...args),
     retryRelease: (...args: unknown[]) => state.retryRelease(...args),
     getReadModel: vi.fn(async () => state.view),
   },
@@ -44,7 +45,7 @@ beforeEach(() => {
   state.root = { name: 'root', resourceScopeId: 'a'.repeat(24), resourceScopeRelation: 'OWNED' };
   state.scope = { _id: 'a'.repeat(24), status: 'ACTIVE', staleBindings: [] };
   state.view = { id: 'a'.repeat(24), status: 'RELEASED' };
-  state.releaseScope.mockResolvedValue({ status: 'RELEASED' });
+  state.manualReleaseScope.mockResolvedValue({ status: 'RELEASED' });
   state.retryRelease.mockResolvedValue({ status: 'RELEASED' });
 });
 
@@ -66,7 +67,7 @@ describe('resource scope GraphQL resolver（T-WFRS15）', () => {
         { ...baseCtx, workspaceAccess: { ...baseCtx.workspaceAccess, readOnly: true } },
       ),
     ).rejects.toThrow('global workspace is read-only');
-    expect(state.releaseScope).not.toHaveBeenCalled();
+    expect(state.manualReleaseScope).not.toHaveBeenCalled();
   });
 
   it('非根所有者返回 RESOURCE_SCOPE_NOT_ROOT', async () => {
@@ -83,38 +84,36 @@ describe('resource scope GraphQL resolver（T-WFRS15）', () => {
     ).rejects.toMatchObject({ extensions: { code: 'NOT_FOUND' } });
   });
 
-  it('ACTIVE 根调用 releaseScope(MANUAL) 并返回最新读模型', async () => {
+  it('ACTIVE 根调用 manualReleaseScope(MANUAL) 并返回最新读模型', async () => {
     const result = await release({}, { rootKind: 'WORKFLOW', rootId: 'b'.repeat(24) }, baseCtx);
-    expect(state.releaseScope).toHaveBeenCalledWith('a'.repeat(24), 'MANUAL');
+    expect(state.manualReleaseScope).toHaveBeenCalledWith('a'.repeat(24), 'MANUAL');
     expect(result).toEqual({ id: 'a'.repeat(24), status: 'RELEASED' });
   });
 
-  it('RELEASED 重复释放幂等返回当前 scope 不重复下发', async () => {
-    state.scope = { _id: 'a'.repeat(24), status: 'RELEASED', staleBindings: [] };
+  it('RELEASED/RELEASING 幂等由 service 锁内判定并返回当前读模型', async () => {
+    state.manualReleaseScope.mockResolvedValue({ _id: 'a'.repeat(24), status: 'RELEASED' });
+    state.view = { id: 'a'.repeat(24), status: 'RELEASED', canRelease: false };
     const result = await release({}, { rootKind: 'WORKFLOW', rootId: 'b'.repeat(24) }, baseCtx);
-    expect(state.releaseScope).not.toHaveBeenCalled();
+    expect(state.manualReleaseScope).toHaveBeenCalledWith('a'.repeat(24), 'MANUAL');
     expect(result).toEqual(state.view);
   });
 
-  it('NONE/PROVISIONING 释放返回 INVALID_STATE', async () => {
-    state.scope = { _id: 'a'.repeat(24), status: 'NONE', staleBindings: [] };
+  it('service 状态校验错误映射 INVALID_STATE', async () => {
+    state.manualReleaseScope.mockRejectedValue(
+      new ResourceScopeError('INVALID_STATE', '当前状态不允许释放'),
+    );
     await expect(
       release({}, { rootKind: 'WORKFLOW', rootId: 'b'.repeat(24) }, baseCtx),
     ).rejects.toMatchObject({ extensions: { code: 'INVALID_STATE' } });
   });
 
-  it('retryRelease 仅允许 RELEASE_FAILED 或 ACTIVE/DEGRADED+失败旧绑定', async () => {
-    state.scope = {
-      _id: 'a'.repeat(24),
-      status: 'ACTIVE',
-      staleBindings: [
-        { controllerId: 'c'.repeat(24), generation: 1, status: 'RELEASE_FAILED' },
-      ],
-    };
+  it('retryRelease 委托 service 锁内校验并映射 INVALID_STATE', async () => {
     await retry({}, { rootKind: 'WORKFLOW', rootId: 'b'.repeat(24) }, baseCtx);
     expect(state.retryRelease).toHaveBeenCalledWith('a'.repeat(24));
 
-    state.scope = { _id: 'a'.repeat(24), status: 'ACTIVE', staleBindings: [] };
+    state.retryRelease.mockRejectedValue(
+      new ResourceScopeError('INVALID_STATE', '当前状态不允许重试释放'),
+    );
     await expect(
       retry({}, { rootKind: 'WORKFLOW', rootId: 'b'.repeat(24) }, baseCtx),
     ).rejects.toMatchObject({ extensions: { code: 'INVALID_STATE' } });

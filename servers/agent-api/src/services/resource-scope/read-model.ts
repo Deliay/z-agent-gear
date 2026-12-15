@@ -134,6 +134,9 @@ export async function loadScopeSummaries(
   if (scopes.length === 0) return result;
 
   const loadedIds = scopes.map((scope) => scope._id);
+  const tenantIds = Array.from(
+    new Map(scopes.map((scope) => [String(scope.tenantId), scope.tenantId])).values(),
+  );
   const workflowRootIds = scopes
     .filter((scope) => scope.rootKind === 'WORKFLOW')
     .map((scope) => scope.rootId);
@@ -161,30 +164,51 @@ export async function loadScopeSummaries(
       {
         $match: {
           resourceScopeId: { $in: loadedIds },
+          tenantId: { $in: tenantIds },
           status: { $nin: ['ended'] },
         },
       },
       { $group: { _id: '$resourceScopeId', count: { $sum: 1 } } },
     ]).catch(() => [] as Array<{ _id: unknown; count: number }>),
-    WorkflowInstance.find({ resourceScopeId: { $in: loadedIds }, deletedAt: null })
+    WorkflowInstance.find({
+      resourceScopeId: { $in: loadedIds },
+      tenantId: { $in: tenantIds },
+      deletedAt: null,
+    })
       .select('_id name resourceScopeId')
       .lean(),
-    Workgroup.find({ resourceScopeId: { $in: loadedIds }, deletedAt: null })
+    Workgroup.find({
+      resourceScopeId: { $in: loadedIds },
+      tenantId: { $in: tenantIds },
+      deletedAt: null,
+    })
       .select('_id name resourceScopeId')
       .lean(),
-    Gateway.find({ resourceScopeId: { $in: loadedIds } }).lean(),
+    Gateway.find({
+      resourceScopeId: { $in: loadedIds },
+      tenantId: { $in: tenantIds },
+    }).lean(),
     workflowRootIds.length
-      ? WorkflowInstance.find({ _id: { $in: workflowRootIds } })
+      ? WorkflowInstance.find({
+          _id: { $in: workflowRootIds },
+          tenantId: { $in: tenantIds },
+        })
           .select('_id name')
           .lean()
       : Promise.resolve([]),
     workgroupRootIds.length
-      ? Workgroup.find({ _id: { $in: workgroupRootIds } })
+      ? Workgroup.find({
+          _id: { $in: workgroupRootIds },
+          tenantId: { $in: tenantIds },
+        })
           .select('_id name')
           .lean()
       : Promise.resolve([]),
     controllerIds.length
-      ? Controller.find({ _id: { $in: controllerIds } })
+      ? Controller.find({
+          _id: { $in: controllerIds },
+          tenantId: { $in: tenantIds },
+        })
           .select('_id name')
           .lean()
       : Promise.resolve([]),

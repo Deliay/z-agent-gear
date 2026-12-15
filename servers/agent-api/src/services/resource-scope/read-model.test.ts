@@ -245,4 +245,49 @@ describe('ResourceScope 读模型（T-WFRS8）', () => {
     expect(deriveResourceUnreleased(released.status, released.staleBindings)).toBe(false);
     expect(deriveCanRetryRelease(released.status, released.staleBindings)).toBe(false);
   });
+
+  it('纵深多租户隔离：同 scopeId 异租户会话/Gateway 不计入读模型', async () => {
+    const otherTenant = new mongoose.Types.ObjectId();
+    const controllerId = new mongoose.Types.ObjectId();
+    const scope = await ResourceScope.create({
+      userId,
+      tenantId,
+      resourceWorkspaceId: null,
+      rootKind: 'WORKFLOW',
+      rootId: new mongoose.Types.ObjectId(),
+      rootName: 'root',
+      controllerId,
+      isolationMode: 'SUB_WORKER',
+      status: 'ACTIVE',
+    });
+    const base = {
+      controllerId,
+      controllerName: 'ctrl',
+      acpServerType: 'opencode',
+      userId,
+      workspaceId: new mongoose.Types.ObjectId(),
+      resourceScopeId: scope._id,
+    };
+    await Session.create({ ...base, tenantId, status: 'running' });
+    await Session.create({ ...base, tenantId: otherTenant, status: 'running' });
+    await Gateway.create({
+      controllerId,
+      userId,
+      tenantId,
+      name: 'same-tenant',
+      port: 4100,
+      resourceScopeId: scope._id,
+    });
+    await Gateway.create({
+      controllerId,
+      userId,
+      tenantId: otherTenant,
+      name: 'other-tenant',
+      port: 4101,
+      resourceScopeId: scope._id,
+    });
+    const view = (await loadScopeSummaries([scope._id.toString()])).get(scope._id.toString())!;
+    expect(view.activeSessionCount).toBe(1);
+    expect(view.gateways.map((g) => g.name)).toEqual(['same-tenant']);
+  });
 });
