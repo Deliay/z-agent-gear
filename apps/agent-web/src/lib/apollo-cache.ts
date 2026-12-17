@@ -11,7 +11,7 @@ import type { FieldPolicy } from '@apollo/client/cache';
  * 这样 `HOME_OVERVIEW` 轮询更新已加载实例实体时，连接读取不会丢失 fetchMore 追加的页。
  */
 const workflowInstancesFieldPolicy: FieldPolicy = {
-  keyArgs: ['workspaceId', 'controllerId', 'archived'],
+  keyArgs: ['workingDirectoryId', 'controllerId', 'archived'],
   merge(existing, incoming, { args }) {
     if (!incoming) return existing;
     if (!existing || !args?.after) return incoming;

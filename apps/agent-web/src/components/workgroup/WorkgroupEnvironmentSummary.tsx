@@ -119,6 +119,7 @@ export default function WorkgroupEnvironmentSummary({
 
           <div className="min-w-0">
             <dt className="text-muted-foreground">工作目录</dt>
+            {/* data-testid 保留旧值以兼容既有组件/E2E 断言 */}
             <dd
               data-testid="workgroup-environment-workspace"
               className="mt-0.5 min-w-0 text-foreground"

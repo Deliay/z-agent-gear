@@ -88,6 +88,7 @@ export default function WorkflowInstanceCard({ instance }: WorkflowInstanceCardP
             </span>
           </div>
           <div className="flex min-w-0 items-center gap-1.5">
+            {/* data-testid 保留旧值以兼容既有组件/E2E 断言 */}
             <div
               data-testid="workflow-instance-workspace"
               className="min-w-0 flex-1 truncate text-xs text-muted-foreground"

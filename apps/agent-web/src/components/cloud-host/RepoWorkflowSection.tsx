@@ -73,7 +73,7 @@ export default function RepoWorkflowSection({
   )
   // 本地控制器只允许选/扫启用工作目录（云容器保持现状口径：#613 Phase 2）
   const selectableWorkingDirectories = useMemo(
-    () => (isCloud ? workingDirectories : workingDirectories.filter((ws) => ws.isEnabled !== false)),
+    () => (isCloud ? workingDirectories : workingDirectories.filter((workingDirectory) => workingDirectory.isEnabled !== false)),
     [workingDirectories, isCloud],
   )
 
@@ -83,9 +83,9 @@ export default function RepoWorkflowSection({
       setWorkingDirectoryId('')
       return
     }
-    if (workingDirectoryId && selectableWorkingDirectories.some((ws) => ws.id === workingDirectoryId)) return
+    if (workingDirectoryId && selectableWorkingDirectories.some((workingDirectory) => workingDirectory.id === workingDirectoryId)) return
     const preferred = cloudHost?.defaultWorkingDirectory
-      ? selectableWorkingDirectories.find((ws) => ws.path === cloudHost.defaultWorkingDirectory)
+      ? selectableWorkingDirectories.find((workingDirectory) => workingDirectory.path === cloudHost.defaultWorkingDirectory)
       : undefined
     setWorkingDirectoryId((preferred ?? selectableWorkingDirectories[0]).id)
   }, [selectableWorkingDirectories, workingDirectoryId, cloudHost?.defaultWorkingDirectory])
@@ -152,11 +152,11 @@ export default function RepoWorkflowSection({
       </div>
 
       <div className="space-y-1.5">
-        <label className="text-xs text-muted-foreground" htmlFor="repo-workflow-workspace">
+        <label className="text-xs text-muted-foreground" htmlFor="repo-workflow-working-directory">
           工作目录
         </label>
         <select
-          id="repo-workflow-workspace"
+          id="repo-workflow-working-directory"
           aria-label="工作目录"
           className="w-full rounded-md border bg-background px-3 py-2 text-sm"
           value={workingDirectoryId}
@@ -166,9 +166,9 @@ export default function RepoWorkflowSection({
           {selectableWorkingDirectories.length === 0 ? (
             <option value="">暂无工作目录</option>
           ) : (
-            selectableWorkingDirectories.map((ws: WorkingDirectoryData) => (
-              <option key={ws.id} value={ws.id}>
-                {ws.name}（{ws.path}）
+            selectableWorkingDirectories.map((workingDirectory: WorkingDirectoryData) => (
+              <option key={workingDirectory.id} value={workingDirectory.id}>
+                {workingDirectory.name}（{workingDirectory.path}）
               </option>
             ))
           )}

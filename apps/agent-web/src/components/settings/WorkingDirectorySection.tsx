@@ -198,32 +198,32 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
     await refetch();
   };
 
-  const handleExpand = async (wsId: string) => {
-    if (expandedId === wsId) {
+  const handleExpand = async (workingDirectoryId: string) => {
+    if (expandedId === workingDirectoryId) {
       setExpandedId(null);
       return;
     }
-    setExpandedId(wsId);
+    setExpandedId(workingDirectoryId);
 
-    if (!gitStates[wsId]) {
-      setGitStates((prev) => ({ ...prev, [wsId]: { loading: true } }));
+    if (!gitStates[workingDirectoryId]) {
+      setGitStates((prev) => ({ ...prev, [workingDirectoryId]: { loading: true } }));
 
       try {
-        const gitData = await refetchGitState(wsId);
+        const gitData = await refetchGitState(workingDirectoryId);
         setGitStates((prev) => ({
           ...prev,
-          [wsId]: { loading: false, data: gitData },
+          [workingDirectoryId]: { loading: false, data: gitData },
         }));
       } catch (err) {
         setGitStates((prev) => ({
           ...prev,
-          [wsId]: { loading: false, error: (err as Error).message },
+          [workingDirectoryId]: { loading: false, error: (err as Error).message },
         }));
       }
     }
   };
 
-  const refetchGitState = async (wsId: string) => {
+  const refetchGitState = async (workingDirectoryId: string) => {
     const apiBase = getApiBase();
     const token = localStorage.getItem('auth_token');
     const result = await fetch(`${apiBase}/graphql`, {
@@ -238,7 +238,7 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
             defaultBranch
           }
         }`,
-        variables: { controllerId, workingDirectoryId: wsId },
+        variables: { controllerId, workingDirectoryId: workingDirectoryId },
       }),
     });
     const json = await result.json();
@@ -246,41 +246,41 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
     return json.data.detectGitRepo;
   };
 
-  const handleInitGit = async (ws: WorkingDirectoryData) => {
+  const handleInitGit = async (workingDirectory: WorkingDirectoryData) => {
     setGitStates((prev) => ({
       ...prev,
-      [ws.id]: { loading: true },
+      [workingDirectory.id]: { loading: true },
     }));
 
     try {
       await initGitRepo({
-        variables: { controllerId, workingDirectoryId: ws.id },
+        variables: { controllerId, workingDirectoryId: workingDirectory.id },
       });
 
-      const gitData = await refetchGitState(ws.id);
+      const gitData = await refetchGitState(workingDirectory.id);
       setGitStates((prev) => ({
         ...prev,
-        [ws.id]: { loading: false, data: gitData },
+        [workingDirectory.id]: { loading: false, data: gitData },
       }));
     } catch (err) {
       setGitStates((prev) => ({
         ...prev,
-        [ws.id]: { loading: false, error: (err as Error).message },
+        [workingDirectory.id]: { loading: false, error: (err as Error).message },
       }));
     }
   };
 
-  const handleDefaultBranchChange = async (wsId: string, defaultBranch: string | null) => {
+  const handleDefaultBranchChange = async (workingDirectoryId: string, defaultBranch: string | null) => {
     await setWorkingDirectoryDefaultBranch({
-      variables: { id: wsId, defaultBranch },
+      variables: { id: workingDirectoryId, defaultBranch },
     });
 
     setGitStates((prev) => {
-      const current = prev[wsId];
+      const current = prev[workingDirectoryId];
       if (!current?.data) return prev;
       return {
         ...prev,
-        [wsId]: {
+        [workingDirectoryId]: {
           ...current,
           data: { ...current.data, defaultBranch },
         },
@@ -336,15 +336,15 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
         </div>
       ) : (
         <ul className="space-y-2">
-          {workingDirectories.map((ws: WorkingDirectoryData) => (
-            <li key={ws.id} className="rounded-lg border">
+          {workingDirectories.map((workingDirectory: WorkingDirectoryData) => (
+            <li key={workingDirectory.id} className="rounded-lg border">
               <div className="flex items-center gap-2 p-3">
                 <button
                   type="button"
                   className="shrink-0 text-muted-foreground hover:text-foreground"
-                  onClick={() => handleExpand(ws.id)}
+                  onClick={() => handleExpand(workingDirectory.id)}
                 >
-                  {expandedId === ws.id ? (
+                  {expandedId === workingDirectory.id ? (
                     <ChevronDownIcon className="size-4" />
                   ) : (
                     <ChevronRightIcon className="size-4" />
@@ -352,25 +352,25 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
                 </button>
                 <button
                   type="button"
-                  className={`h-4 w-4 rounded shrink-0 ${ws.isEnabled ? 'bg-success' : 'bg-muted-foreground'}`}
-                  onClick={() => handleToggle(ws.id)}
+                  className={`h-4 w-4 rounded shrink-0 ${workingDirectory.isEnabled ? 'bg-success' : 'bg-muted-foreground'}`}
+                  onClick={() => handleToggle(workingDirectory.id)}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="truncate font-medium">{ws.name}</div>
-                  <div className="truncate text-xs text-muted-foreground">{ws.path}</div>
+                  <div className="truncate font-medium">{workingDirectory.name}</div>
+                  <div className="truncate text-xs text-muted-foreground">{workingDirectory.path}</div>
                 </div>
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={!controllerOnline || !ws.isEnabled}
+                  disabled={!controllerOnline || !workingDirectory.isEnabled}
                   title={
                     !controllerOnline
                       ? 'Controller 离线，无法获取历史会话'
-                      : !ws.isEnabled
+                      : !workingDirectory.isEnabled
                         ? '工作目录未启用'
                         : ''
                   }
-                  onClick={() => setHistoryWorkingDirectory({ id: ws.id, name: ws.name })}
+                  onClick={() => setHistoryWorkingDirectory({ id: workingDirectory.id, name: workingDirectory.name })}
                 >
                   历史会话
                 </Button>
@@ -378,42 +378,42 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
                   variant="ghost"
                   size="sm"
                   className="text-destructive-text shrink-0"
-                  onClick={() => handleDeleteClick(ws.id)}
+                  onClick={() => handleDeleteClick(workingDirectory.id)}
                 >
                   删除
                 </Button>
               </div>
 
-              {expandedId === ws.id && (
+              {expandedId === workingDirectory.id && (
                 <div className="border-t px-3 py-3">
-                  {gitStates[ws.id]?.loading ? (
+                  {gitStates[workingDirectory.id]?.loading ? (
                     <div className="flex items-center gap-2 text-sm text-muted-foreground">
                       <LoaderIcon className="size-4 animate-spin" />
                       检测 Git 状态中...
                     </div>
-                  ) : gitStates[ws.id]?.error ? (
+                  ) : gitStates[workingDirectory.id]?.error ? (
                     <div className="text-sm text-destructive-text">
-                      {gitStates[ws.id].error}
+                      {gitStates[workingDirectory.id].error}
                     </div>
-                  ) : gitStates[ws.id]?.data?.isGitRepo ? (
+                  ) : gitStates[workingDirectory.id]?.data?.isGitRepo ? (
                     <div className="space-y-3">
                       <div className="flex items-center gap-2 text-sm">
                         <GitBranchIcon className="size-4 text-muted-foreground" />
                         <span className="text-muted-foreground">当前分支:</span>
-                        <span className="font-medium">{gitStates[ws.id].data?.currentBranch}</span>
+                        <span className="font-medium">{gitStates[workingDirectory.id].data?.currentBranch}</span>
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-muted-foreground">默认分支</span>
                         <Select
-                          value={gitStates[ws.id]?.data?.defaultBranch}
-                          onValueChange={(value) => handleDefaultBranchChange(ws.id, value)}
+                          value={gitStates[workingDirectory.id]?.data?.defaultBranch}
+                          onValueChange={(value) => handleDefaultBranchChange(workingDirectory.id, value)}
                         >
                           <SelectTrigger>
                             <SelectValue placeholder="选择分支..." />
                             <SelectIcon />
                           </SelectTrigger>
                           <SelectPopup>
-                            {(gitStates[ws.id]?.data?.branches ?? []).map((branch) => (
+                            {(gitStates[workingDirectory.id]?.data?.branches ?? []).map((branch) => (
                               <SelectItem key={branch} value={branch}>
                                 <SelectItemText>{branch}</SelectItemText>
                               </SelectItem>
@@ -422,13 +422,13 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
                         </Select>
                       </div>
                     </div>
-                  ) : gitStates[ws.id]?.data ? (
+                  ) : gitStates[workingDirectory.id]?.data ? (
                     <div className="flex flex-col gap-2">
                       <p className="text-sm text-muted-foreground">该目录不是 Git 仓库</p>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => handleInitGit(ws)}
+                        onClick={() => handleInitGit(workingDirectory)}
                         disabled={!controllerOnline}
                         className="self-start"
                       >
@@ -463,10 +463,10 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
       )}
 
       {/* 清空确认的连带归档数量探针：逐工作目录取数，任一失败降级为不展示数量（不阻断确认） */}
-      {confirmClear && workingDirectories.map((ws) => (
+      {confirmClear && workingDirectories.map((workingDirectory) => (
         <WorkingDirectoryArchiveImpactProbe
-          key={ws.id}
-          workingDirectoryId={ws.id}
+          key={workingDirectory.id}
+          workingDirectoryId={workingDirectory.id}
           onResult={handleClearImpactResult}
         />
       ))}

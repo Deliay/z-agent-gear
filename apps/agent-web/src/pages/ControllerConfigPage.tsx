@@ -555,6 +555,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
       className="shrink-0"
     >
       <TabsList className="max-w-full overflow-x-auto" aria-label="控制器配置分区">
+        {/* data-testid 保留旧值以兼容既有 E2E 选择器 */}
         <TabsTrigger value="working-directory" data-testid="config-tab-workspace">工作目录</TabsTrigger>
         <TabsTrigger value="harness" data-testid="config-tab-harness">Harness 工具</TabsTrigger>
         <TabsTrigger value="mcp" data-testid="config-tab-mcp">默认 MCP</TabsTrigger>

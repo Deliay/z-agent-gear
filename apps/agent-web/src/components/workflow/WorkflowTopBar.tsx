@@ -149,6 +149,7 @@ export default function WorkflowTopBar({
         <EnvCapsulePopover
           hostName={envLabel}
           cwd={instance.controller?.name && instance.workingDirectory?.name ? instance.workingDirectory.name : null}
+          cwdLabel="工作目录"
           worktreePath={instance.workflowWorktreePath}
           branch={instance.workflowWorktreeBranch}
           className="hidden max-w-48 sm:inline-flex"

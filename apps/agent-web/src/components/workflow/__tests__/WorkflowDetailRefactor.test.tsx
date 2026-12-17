@@ -140,6 +140,9 @@ describe('工作流实例详情重构（T-WF-DETAIL-1~6）', () => {
     const capsuleContent = screen.getByTestId('env-capsule-content');
     expect(capsuleContent).toBeInTheDocument();
     expect(within(capsuleContent).getByText('cloud-dev-01')).toBeInTheDocument();
+    expect(within(capsuleContent).getByText('工作目录')).toBeInTheDocument();
+    expect(within(capsuleContent).getByText('z-agent-gear')).toBeInTheDocument();
+    expect(within(capsuleContent).queryByText('运行目录')).not.toBeInTheDocument();
     expect(within(capsuleContent).getByText('feat/ui-refactor')).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: '画布' })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: '列表' })).toBeInTheDocument();

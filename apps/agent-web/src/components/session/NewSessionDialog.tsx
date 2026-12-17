@@ -226,7 +226,7 @@ export default function NewSessionDialog({
     }
   }, [acpServers, selectedAcpServer]);
 
-  // Auto-select first enabled workspace (skip if preselected)
+  // Auto-select first enabled working directory (skip if preselected)
   useEffect(() => {
     if (!isPreselected && workingDirectories.length > 0 && !selectedWorkingDirectory) {
       setSelectedWorkingDirectory(workingDirectories[0].id);
@@ -329,7 +329,7 @@ export default function NewSessionDialog({
   const selectedControllerUsesAllEnabledMcp =
     controllers.find((c) => c.id === selectedController)?.defaultMcp?.useAllEnabled !== false;
 
-  // Detect Git repo when workspace is selected
+  // Detect Git repo when working directory is selected
   useEffect(() => {
     if (isPreselected) {
       setIsGitRepo(true);
@@ -604,18 +604,18 @@ export default function NewSessionDialog({
                   >
                     <SelectValue>
                       {selectedWorkingDirectory
-                        ? workingDirectories.find((w) => w.id === selectedWorkingDirectory)?.name || selectedWorkingDirectory
+                        ? workingDirectories.find((workingDirectory) => workingDirectory.id === selectedWorkingDirectory)?.name || selectedWorkingDirectory
                         : '选择工作目录'}
                     </SelectValue>
                     <SelectIcon />
                   </SelectTrigger>
                   <SelectPopup>
-                    {workingDirectories.map((ws) => (
-                      <SelectItem key={ws.id} value={ws.id}>
+                    {workingDirectories.map((workingDirectory) => (
+                      <SelectItem key={workingDirectory.id} value={workingDirectory.id}>
                         <SelectItemText>
                           <div className="flex flex-col">
-                            <span className="text-sm font-medium">{ws.name}</span>
-                            <span className="text-xs text-muted-foreground">{ws.path}</span>
+                            <span className="text-sm font-medium">{workingDirectory.name}</span>
+                            <span className="text-xs text-muted-foreground">{workingDirectory.path}</span>
                           </div>
                         </SelectItemText>
                       </SelectItem>
@@ -658,7 +658,7 @@ export default function NewSessionDialog({
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">分支名称</label>
                   <div className="mb-1 text-sm text-muted-foreground">
-                    {workingDirectories.find((w) => w.id === selectedWorkingDirectory)?.name || ''}/
+                    {workingDirectories.find((workingDirectory) => workingDirectory.id === selectedWorkingDirectory)?.name || ''}/
                   </div>
                   <input
                     type="text"

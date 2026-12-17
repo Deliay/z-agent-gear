@@ -185,7 +185,7 @@ export default function GithubSetupProgressDialog({
     if (operation.status !== 'SUCCEEDED' || !operation.sessionId) return
     if (navigatedRef.current) return
     navigatedRef.current = true
-    // Git 项目设置成功后工作区列表新增条目：刷新首页与工作目录查询
+    // Git 项目设置成功后工作目录列表新增条目：刷新首页与工作目录查询
     void Promise.resolve(client.refetchQueries({ include: [GET_ENABLED_WORKING_DIRECTORIES] }))
       .catch(() => undefined)
       .then(() => Promise.resolve(refetchHome()).catch(() => undefined))

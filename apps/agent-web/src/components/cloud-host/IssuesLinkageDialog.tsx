@@ -82,7 +82,7 @@ export default function IssuesLinkageDialog({
     { variables: { controllerId }, skip: !open || !isLocal },
   )
   const workingDirectories = useMemo(
-    () => (workingDirectoriesData?.workingDirectories ?? []).filter((ws) => ws.isEnabled !== false),
+    () => (workingDirectoriesData?.workingDirectories ?? []).filter((workingDirectory) => workingDirectory.isEnabled !== false),
     [workingDirectoriesData],
   )
 
@@ -238,9 +238,9 @@ export default function IssuesLinkageDialog({
                   value={workingDirectoryId}
                   onChange={(event) => setWorkingDirectoryId(event.target.value)}
                 >
-                  {workingDirectories.map((ws) => (
-                    <option key={ws.id} value={ws.id}>
-                      {ws.name}（{ws.path}）
+                  {workingDirectories.map((workingDirectory) => (
+                    <option key={workingDirectory.id} value={workingDirectory.id}>
+                      {workingDirectory.name}（{workingDirectory.path}）
                     </option>
                   ))}
                 </select>

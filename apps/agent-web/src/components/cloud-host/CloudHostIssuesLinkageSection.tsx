@@ -50,7 +50,7 @@ export default function CloudHostIssuesLinkageSection({
 
   const linkages = data?.cloudHostIssuesLinkages ?? []
   const workingDirectoryNameById = new Map(
-    (workingDirectoriesData?.workingDirectories ?? []).map((ws) => [ws.id, ws.name]),
+    (workingDirectoriesData?.workingDirectories ?? []).map((workingDirectory) => [workingDirectory.id, workingDirectory.name]),
   )
 
   const handleDelete = async (id: string) => {
