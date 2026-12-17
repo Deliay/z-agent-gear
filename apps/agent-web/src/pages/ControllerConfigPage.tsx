@@ -577,7 +577,7 @@ export default function ControllerConfigPage({ controllerId, onBack, onOpenStora
         <WorkingDirectorySection
           controllerId={controllerId}
           controllerOnline={controller?.status === 'online'}
-          onWorkingDirectoryCreated={(workspace) => void detectRepoWorkflow(workspace.id)}
+          onWorkingDirectoryCreated={(workingDirectory) => void detectRepoWorkflow(workingDirectory.id)}
         />
       )}
       {activeSection === 'harness' && <HarnessToolsSection controllerId={controllerId} />}

@@ -117,7 +117,7 @@ export default function RevertConfirmDialog({
           className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive-text"
           data-testid="revert-destructive-notice"
         >
-          回滚会覆盖当前工作区中未提交的改动，已暂存内容也会被一并覆盖。回滚前会自动记录保护快照，仅回滚代码模式可撤销。
+          回滚会覆盖当前运行目录中未提交的改动，已暂存内容也会被一并覆盖。回滚前会自动记录保护快照，仅回滚代码模式可撤销。
         </div>
 
         {loading && !preview ? (
@@ -194,7 +194,7 @@ export default function RevertConfirmDialog({
               </div>
             ) : (
               <div className="text-sm text-muted-foreground" data-testid="revert-preview-empty">
-                当前工作区与该轮快照无文件差异。
+                当前运行目录与该轮快照无文件差异。
               </div>
             )}
 

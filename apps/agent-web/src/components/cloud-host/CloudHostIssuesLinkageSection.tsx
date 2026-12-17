@@ -35,7 +35,7 @@ export default function CloudHostIssuesLinkageSection({
     CLOUD_HOST_ISSUES_LINKAGES,
     { variables: { controllerId }, fetchPolicy: 'cache-and-network' },
   )
-  const { data: workspacesData } = useQuery<GetWorkingDirectoriesQuery>(
+  const { data: workingDirectoriesData } = useQuery<GetWorkingDirectoriesQuery>(
     GET_WORKING_DIRECTORIES,
     { variables: { controllerId }, skip: !isLocal },
   )
@@ -50,7 +50,7 @@ export default function CloudHostIssuesLinkageSection({
 
   const linkages = data?.cloudHostIssuesLinkages ?? []
   const workingDirectoryNameById = new Map(
-    (workspacesData?.workingDirectories ?? []).map((ws) => [ws.id, ws.name]),
+    (workingDirectoriesData?.workingDirectories ?? []).map((ws) => [ws.id, ws.name]),
   )
 
   const handleDelete = async (id: string) => {

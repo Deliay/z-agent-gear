@@ -28,8 +28,13 @@ export type WorkgroupMessageDelivery = 'QUEUE' | 'INTERRUPT';
 export type WorkgroupWorktreeCleanupState = 'NONE' | 'PENDING' | 'FAILED' | 'REMOVED';
 /** 组级 Worktree 三态策略（#760，创建时冻结）：不建 / 组共享 / 每成员独立 */
 export type WorktreeMode = 'NONE' | 'GROUP_SHARED' | 'PER_MEMBER';
-/** 成员级覆盖请求（#760，创建角色时冻结）：跟随组 / 独立副本 / 直接工作目录 */
-export type WorkgroupMemberWorktreeMode = 'INHERIT' | 'ISOLATED' | 'WORKING_DIRECTORY';
+/** 成员级覆盖请求（#760，创建角色时冻结）：跟随组 / 独立副本 / 直接工作目录（WORKSPACE 为兼容窗口 deprecated 值） */
+export type WorkgroupMemberWorktreeMode =
+  | 'INHERIT'
+  | 'ISOLATED'
+  | 'WORKING_DIRECTORY'
+  /** @deprecated 使用 WORKING_DIRECTORY */
+  | 'WORKSPACE';
 /** 成员 Worktree 生效范围（物化口径）：组共享 / 成员独立；null = 不持有副本 */
 export type WorkgroupWorktreeScope = 'GROUP_SHARED' | 'MEMBER_ISOLATED';
 

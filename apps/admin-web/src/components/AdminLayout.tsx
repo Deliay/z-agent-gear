@@ -41,7 +41,7 @@ const NAV_GROUPS: NavGroup[] = [
     title: '云资源管理',
     items: [
       { to: '/cloud-containers', label: '容器运行时实例', icon: Cloud },
-      { to: '/cloud-host-specs', label: '容器规格', icon: Cpu },
+      { to: '/cloud-host-specs', label: '云容器规格', icon: Cpu },
       { to: '/cloud-workloads', label: '工作负载', icon: Package },
       { to: '/base-images', label: '基础镜像', icon: Boxes },
     ],

@@ -63,32 +63,32 @@ export default function RepoWorkflowSection({
     : controllerStatus === 'online'
   const versionSupported = isRepoTemplateScanSupported(controllerVersion)
 
-  const { data: workspacesData, loading: workspacesLoading } = useQuery<GetWorkingDirectoriesQuery>(
+  const { data: workingDirectoriesData, loading: workingDirectoriesLoading } = useQuery<GetWorkingDirectoriesQuery>(
     GET_WORKING_DIRECTORIES,
     { variables: { controllerId } },
   )
-  const workspaces = useMemo(
-    () => workspacesData?.workingDirectories ?? [],
-    [workspacesData],
+  const workingDirectories = useMemo(
+    () => workingDirectoriesData?.workingDirectories ?? [],
+    [workingDirectoriesData],
   )
   // 本地控制器只允许选/扫启用工作目录（云容器保持现状口径：#613 Phase 2）
-  const selectableWorkspaces = useMemo(
-    () => (isCloud ? workspaces : workspaces.filter((ws) => ws.isEnabled !== false)),
-    [workspaces, isCloud],
+  const selectableWorkingDirectories = useMemo(
+    () => (isCloud ? workingDirectories : workingDirectories.filter((ws) => ws.isEnabled !== false)),
+    [workingDirectories, isCloud],
   )
 
   // 默认匹配云容器 defaultWorkingDirectory；未命中回退第一个启用工作目录（本地按启用过滤）
   useEffect(() => {
-    if (selectableWorkspaces.length === 0) {
+    if (selectableWorkingDirectories.length === 0) {
       setWorkingDirectoryId('')
       return
     }
-    if (workingDirectoryId && selectableWorkspaces.some((ws) => ws.id === workingDirectoryId)) return
+    if (workingDirectoryId && selectableWorkingDirectories.some((ws) => ws.id === workingDirectoryId)) return
     const preferred = cloudHost?.defaultWorkingDirectory
-      ? selectableWorkspaces.find((ws) => ws.path === cloudHost.defaultWorkingDirectory)
+      ? selectableWorkingDirectories.find((ws) => ws.path === cloudHost.defaultWorkingDirectory)
       : undefined
-    setWorkingDirectoryId((preferred ?? selectableWorkspaces[0]).id)
-  }, [selectableWorkspaces, workingDirectoryId, cloudHost?.defaultWorkingDirectory])
+    setWorkingDirectoryId((preferred ?? selectableWorkingDirectories[0]).id)
+  }, [selectableWorkingDirectories, workingDirectoryId, cloudHost?.defaultWorkingDirectory])
 
   const scanEnabled = running && versionSupported && Boolean(workingDirectoryId)
   const {
@@ -161,12 +161,12 @@ export default function RepoWorkflowSection({
           className="w-full rounded-md border bg-background px-3 py-2 text-sm"
           value={workingDirectoryId}
           onChange={(e) => setWorkingDirectoryId(e.target.value)}
-          disabled={selectableWorkspaces.length === 0}
+          disabled={selectableWorkingDirectories.length === 0}
         >
-          {selectableWorkspaces.length === 0 ? (
+          {selectableWorkingDirectories.length === 0 ? (
             <option value="">暂无工作目录</option>
           ) : (
-            selectableWorkspaces.map((ws: WorkingDirectoryData) => (
+            selectableWorkingDirectories.map((ws: WorkingDirectoryData) => (
               <option key={ws.id} value={ws.id}>
                 {ws.name}（{ws.path}）
               </option>
@@ -185,7 +185,7 @@ export default function RepoWorkflowSection({
         </div>
       ) : (
         <div className="space-y-2" data-testid="repo-workflow-templates">
-          {workspacesLoading || templatesLoading ? (
+          {workingDirectoriesLoading || templatesLoading ? (
             <div className="text-sm text-muted-foreground">检测中...</div>
           ) : templates.length === 0 ? (
             <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">

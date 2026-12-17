@@ -63,6 +63,7 @@ describe('workgroup worktree labels（T-WGWTM-WEB1）', () => {
     expect(memberWorktreeModeLabel('INHERIT')).toBe('跟随组默认');
     expect(memberWorktreeModeLabel('ISOLATED')).toBe('独立副本');
     expect(memberWorktreeModeLabel('WORKING_DIRECTORY')).toBe('直接工作目录');
+    expect(memberWorktreeModeLabel('WORKSPACE')).toBe('直接工作目录');
     expect(worktreeScopeLabel('GROUP_SHARED')).toBe('组共享');
     expect(worktreeScopeLabel('MEMBER_ISOLATED')).toBe('成员独立');
     expect(worktreeScopeLabel(null)).toBe('直接工作目录');

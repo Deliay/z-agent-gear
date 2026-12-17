@@ -119,6 +119,8 @@ describe('NewCloudHostDialog（browser）', () => {
       />,
     )
 
+    await expect.element(page.getByText('新建云容器')).toBeVisible()
+    await expect.element(page.getByText('云容器创建后立即启动，使用所选 Harness 工具。')).toBeVisible()
     await expect.element(page.getByText(LONG_NAME)).toBeVisible()
     await expect.element(page.getByText('不可用')).toBeVisible()
     await expect.element(page.getByText('自定义')).toBeVisible()

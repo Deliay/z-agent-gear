@@ -68,7 +68,7 @@ export default function IssuesLinkageDialog({
   const [workflowId, setWorkflowId] = useState('')
   const [labelName, setLabelName] = useState('')
   const [labelDirty, setLabelDirty] = useState(false)
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [workingDirectoryId, setWorkingDirectoryId] = useState('')
   const [selectedRepos, setSelectedRepos] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -77,13 +77,13 @@ export default function IssuesLinkageDialog({
   const { data: accountsData } = useQuery<GetGithubAccountsQuery>(GET_GITHUB_ACCOUNTS, {
     skip: !open,
   })
-  const { data: workspacesData } = useQuery<GetWorkingDirectoriesQuery>(
+  const { data: workingDirectoriesData } = useQuery<GetWorkingDirectoriesQuery>(
     GET_WORKING_DIRECTORIES,
     { variables: { controllerId }, skip: !open || !isLocal },
   )
-  const workspaces = useMemo(
-    () => (workspacesData?.workingDirectories ?? []).filter((ws) => ws.isEnabled !== false),
-    [workspacesData],
+  const workingDirectories = useMemo(
+    () => (workingDirectoriesData?.workingDirectories ?? []).filter((ws) => ws.isEnabled !== false),
+    [workingDirectoriesData],
   )
 
   const workflows = useMemo(
@@ -113,15 +113,15 @@ export default function IssuesLinkageDialog({
     setWorkflowId(linkage?.configuredWorkflowId ?? '')
     setLabelName(linkage?.labelName ?? '')
     setLabelDirty(Boolean(linkage))
-    setWorkspaceId(linkage?.workingDirectoryId ?? '')
+    setWorkingDirectoryId(linkage?.workingDirectoryId ?? '')
     setSelectedRepos(linkage?.repoFullNames ?? [])
   }, [open, linkage, refetchHome])
 
   // 本地：默认选中首个启用工作目录（编辑态已回填）
   useEffect(() => {
-    if (!open || !isLocal || workspaceId) return
-    if (workspaces.length > 0) setWorkspaceId(workspaces[0].id)
-  }, [open, isLocal, workspaceId, workspaces])
+    if (!open || !isLocal || workingDirectoryId) return
+    if (workingDirectories.length > 0) setWorkingDirectoryId(workingDirectories[0].id)
+  }, [open, isLocal, workingDirectoryId, workingDirectories])
 
   const selectedWorkflow = workflows.find((workflow) => workflow.id === workflowId)
 
@@ -137,13 +137,13 @@ export default function IssuesLinkageDialog({
 
   const labelError = validateLinkageLabel(labelName)
   const repoError = isLocal && selectedRepos.length !== 1 ? '本地控制器需且仅需选择 1 个仓库' : null
-  const workspaceError = isLocal && !workspaceId ? '请选择工作目录' : null
+  const workingDirectoryError = isLocal && !workingDirectoryId ? '请选择工作目录' : null
   const canSubmit =
     !submitting &&
     Boolean(workflowId) &&
     !labelError &&
     !repoError &&
-    !workspaceError &&
+    !workingDirectoryError &&
     selectedRepos.length > 0 &&
     workflows.length > 0
 
@@ -166,7 +166,7 @@ export default function IssuesLinkageDialog({
     setError(null)
     const input = {
       controllerId,
-      ...(isLocal ? { workingDirectoryId: workspaceId } : {}),
+      ...(isLocal ? { workingDirectoryId: workingDirectoryId } : {}),
       configuredWorkflowId: workflowId,
       labelName: labelName.trim(),
       repoFullNames: selectedRepos,
@@ -223,30 +223,30 @@ export default function IssuesLinkageDialog({
 
           {isLocal && (
             <div>
-              <label htmlFor="issue-linkage-workspace" className="text-sm font-medium">
+              <label htmlFor="issue-linkage-working-directory" className="text-sm font-medium">
                 工作目录
               </label>
-              {workspaces.length === 0 ? (
+              {workingDirectories.length === 0 ? (
                 <p className="mt-1 text-sm text-muted-foreground">
                   暂无可用工作目录，请先在「工作目录」页签创建或绑定工作目录。
                 </p>
               ) : (
                 <select
-                  id="issue-linkage-workspace"
+                  id="issue-linkage-working-directory"
                   aria-label="工作目录"
                   className="mt-1 flex h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
-                  value={workspaceId}
-                  onChange={(event) => setWorkspaceId(event.target.value)}
+                  value={workingDirectoryId}
+                  onChange={(event) => setWorkingDirectoryId(event.target.value)}
                 >
-                  {workspaces.map((ws) => (
+                  {workingDirectories.map((ws) => (
                     <option key={ws.id} value={ws.id}>
                       {ws.name}（{ws.path}）
                     </option>
                   ))}
                 </select>
               )}
-              {workspaceError && (
-                <p className="mt-1 text-xs text-destructive-text">{workspaceError}</p>
+              {workingDirectoryError && (
+                <p className="mt-1 text-xs text-destructive-text">{workingDirectoryError}</p>
               )}
             </div>
           )}

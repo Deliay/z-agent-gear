@@ -620,7 +620,7 @@ export interface AdminCloudSpecData {
   memoryGi: number;
   /** 临时存储 GiB；不限制规格恒 0 */
   ephemeralStorageGi: number;
-  /** 派生：三项全 0（不限制容器） */
+  /** 派生：三项全 0（不限制云容器） */
   unlimited: boolean;
   /** true 时仅 allowedTenantIds 内租户可见；空名单 = 无租户可见 */
   whitelistEnabled: boolean;

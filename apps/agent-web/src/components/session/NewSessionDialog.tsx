@@ -104,7 +104,7 @@ export default function NewSessionDialog({
   const isPreselected = Boolean(existingWorktreePath && existingControllerId && existingWorkingDirectoryId);
   const [selectedController, setSelectedController] = useState<string>(existingControllerId ?? '');
   const [selectedAcpServer, setSelectedAcpServer] = useState<string>('');
-  const [selectedWorkspace, setSelectedWorkspace] = useState<string>(existingWorkingDirectoryId ?? '');
+  const [selectedWorkingDirectory, setSelectedWorkingDirectory] = useState<string>(existingWorkingDirectoryId ?? '');
   const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>([]);
   // #669：自定义 MCP 支持控制器默认注入；两组勾选独立（与个人级 MCP 正交）
   const [selectedCustomMcpIds, setSelectedCustomMcpIds] = useState<string[]>([]);
@@ -115,7 +115,7 @@ export default function NewSessionDialog({
   const [systemPromptError, setSystemPromptError] = useState<string | null>(null);
   const [optionsOverride, setOptionsOverride] = useState<AcpServerOptionsData | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
-  const [workspacesRefreshError, setWorkspacesRefreshError] = useState(false);
+  const [workingDirectoriesRefreshError, setWorkingDirectoriesRefreshError] = useState(false);
   const [isGitRepo, setIsGitRepo] = useState(false);
   const [enableWorktree, setEnableWorktree] = useState(false);
   const [branchSuffix, setBranchSuffix] = useState('');
@@ -192,9 +192,9 @@ export default function NewSessionDialog({
   );
 
   const {
-    data: wsData,
-    loading: wsLoading,
-    refetch: refetchWorkspaces,
+    data: workingDirectoriesData,
+    loading: workingDirectoriesLoading,
+    refetch: refetchWorkingDirectories,
   } = useQuery<{ workingDirectories: WorkingDirectoryData[] }>(
     GET_ENABLED_WORKING_DIRECTORIES,
     {
@@ -206,15 +206,15 @@ export default function NewSessionDialog({
   );
 
   const acpServers = acpData?.acpCapabilities?.filter((s) => s.available) ?? [];
-  const workspaces = wsData?.workingDirectories ?? [];
+  const workingDirectories = workingDirectoriesData?.workingDirectories ?? [];
 
   // 「+」打开 / 切换控制器时刷新工作目录列表；失败保留旧列表并提示，不阻断提交
   useEffect(() => {
     if (!selectedController) return;
-    setWorkspacesRefreshError(false);
-    Promise.resolve(refetchWorkspaces?.())
-      .then(() => setWorkspacesRefreshError(false))
-      .catch(() => setWorkspacesRefreshError(true));
+    setWorkingDirectoriesRefreshError(false);
+    Promise.resolve(refetchWorkingDirectories?.())
+      .then(() => setWorkingDirectoriesRefreshError(false))
+      .catch(() => setWorkingDirectoriesRefreshError(true));
     // refetch 引用在 Apollo 中稳定；仅在控制器变化时刷新一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedController]);
@@ -228,10 +228,10 @@ export default function NewSessionDialog({
 
   // Auto-select first enabled workspace (skip if preselected)
   useEffect(() => {
-    if (!isPreselected && workspaces.length > 0 && !selectedWorkspace) {
-      setSelectedWorkspace(workspaces[0].id);
+    if (!isPreselected && workingDirectories.length > 0 && !selectedWorkingDirectory) {
+      setSelectedWorkingDirectory(workingDirectories[0].id);
     }
-  }, [workspaces, selectedWorkspace, isPreselected]);
+  }, [workingDirectories, selectedWorkingDirectory, isPreselected]);
 
   // 模式/模型：选定 ACP 服务后探测可选值（与工作流节点同源 acpServerOptions）
   const {
@@ -335,22 +335,22 @@ export default function NewSessionDialog({
       setIsGitRepo(true);
       return;
     }
-    if (selectedWorkspace && selectedController) {
+    if (selectedWorkingDirectory && selectedController) {
       setIsGitRepo(false);
       setEnableWorktree(false);
       detectGitRepo({
-        variables: { controllerId: selectedController, workingDirectoryId: selectedWorkspace },
+        variables: { controllerId: selectedController, workingDirectoryId: selectedWorkingDirectory },
       }).then((res) => {
         if (res.data?.detectGitRepo?.isGitRepo) {
           setIsGitRepo(true);
           const defaultSuffix = `feat-${Math.random().toString(36).slice(2, 8)}`;
-          // C-16：后台workspaces 刷新不得覆盖用户已编辑的分支后缀
+          // C-16：后台工作目录列表刷新不得覆盖用户已编辑的分支后缀
           setBranchSuffix((prev) => prev || defaultSuffix);
         }
       });
     }
     // workingDirectories 仅用于旧逻辑查找工作目录名；不在依赖中，避免列表 refetch 重置 Worktree 开关
-  }, [selectedWorkspace, selectedController, detectGitRepo, isPreselected]);
+  }, [selectedWorkingDirectory, selectedController, detectGitRepo, isPreselected]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -360,11 +360,11 @@ export default function NewSessionDialog({
       return;
     }
     setSystemPromptError(null);
-    if (selectedController && selectedAcpServer && selectedWorkspace) {
+    if (selectedController && selectedAcpServer && selectedWorkingDirectory) {
       onCreate(
         selectedController,
         selectedAcpServer,
-        selectedWorkspace,
+        selectedWorkingDirectory,
         enableWorktree,
         enableWorktree ? branchSuffix : undefined,
         // 显式传数组：空数组 = 不注入（undefined 才走控制器默认）
@@ -401,7 +401,7 @@ export default function NewSessionDialog({
               onChange={(e) => {
                 setSelectedController(e.target.value);
                 setSelectedAcpServer('');
-                setSelectedWorkspace('');
+                setSelectedWorkingDirectory('');
               }}
               disabled={isPreselected}
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50 disabled:cursor-not-allowed"
@@ -586,16 +586,16 @@ export default function NewSessionDialog({
               <label className="mb-2 block text-sm font-medium text-card-foreground">
                 工作目录
               </label>
-              {wsLoading && !wsData ? (
+              {workingDirectoriesLoading && !workingDirectoriesData ? (
                 <p className="text-sm text-muted-foreground">加载工作目录中...</p>
-              ) : workspaces.length === 0 ? (
+              ) : workingDirectories.length === 0 ? (
                 <div className="rounded-md border border-dashed border-border p-4 text-center text-sm text-muted-foreground">
                   暂无工作目录，请先在设置中管理工作目录
                 </div>
               ) : (
                 <SelectRoot
-                  value={selectedWorkspace}
-                  onValueChange={(value) => setSelectedWorkspace(value || '')}
+                  value={selectedWorkingDirectory}
+                  onValueChange={(value) => setSelectedWorkingDirectory(value || '')}
                   disabled={isPreselected}
                 >
                   <SelectTrigger
@@ -603,14 +603,14 @@ export default function NewSessionDialog({
                     className={`w-full${isPreselected ? ' opacity-50 cursor-not-allowed' : ''}`}
                   >
                     <SelectValue>
-                      {selectedWorkspace
-                        ? workspaces.find((w) => w.id === selectedWorkspace)?.name || selectedWorkspace
+                      {selectedWorkingDirectory
+                        ? workingDirectories.find((w) => w.id === selectedWorkingDirectory)?.name || selectedWorkingDirectory
                         : '选择工作目录'}
                     </SelectValue>
                     <SelectIcon />
                   </SelectTrigger>
                   <SelectPopup>
-                    {workspaces.map((ws) => (
+                    {workingDirectories.map((ws) => (
                       <SelectItem key={ws.id} value={ws.id}>
                         <SelectItemText>
                           <div className="flex flex-col">
@@ -623,7 +623,7 @@ export default function NewSessionDialog({
                   </SelectPopup>
                 </SelectRoot>
               )}
-              {workspacesRefreshError && (
+              {workingDirectoriesRefreshError && (
                 <p className="mt-1 text-xs text-muted-foreground">刷新失败，可重试</p>
               )}
             </div>
@@ -658,7 +658,7 @@ export default function NewSessionDialog({
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">分支名称</label>
                   <div className="mb-1 text-sm text-muted-foreground">
-                    {workspaces.find((w) => w.id === selectedWorkspace)?.name || ''}/
+                    {workingDirectories.find((w) => w.id === selectedWorkingDirectory)?.name || ''}/
                   </div>
                   <input
                     type="text"
@@ -803,7 +803,7 @@ export default function NewSessionDialog({
             </button>
             <button
               type="submit"
-              disabled={!selectedController || !selectedAcpServer || !selectedWorkspace || !selectedControllerSelectable}
+              disabled={!selectedController || !selectedAcpServer || !selectedWorkingDirectory || !selectedControllerSelectable}
               className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
               创建会话

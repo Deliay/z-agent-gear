@@ -1,5 +1,5 @@
 /**
- * 容器规格（Cloud Host Spec）前端预校验与错误映射。
+ * 云容器规格（Cloud Host Spec）前端预校验与错误映射。
  *
  * 口径与 `contracts/admin-cloud-spec.graphql` 一致（服务端仍是唯一事实源）：
  * - 名称 trim 后 1..64；
@@ -14,7 +14,7 @@ export const SPEC_NAME_MAX_LENGTH = 64;
 export const SPEC_MAX_CPU = 64;
 export const SPEC_MAX_MEMORY_GI = 256;
 export const SPEC_MAX_EPHEMERAL_STORAGE_GI = 512;
-/** 兼容旧命名：容器规格白名单与工作负载可见租户共用同一上限。 */
+/** 兼容旧命名：云容器规格白名单与工作负载可见租户共用同一上限。 */
 export const SPEC_WHITELIST_MAX_TENANTS = MAX_VISIBLE_TENANTS;
 
 /** 表单原始输入（数字以字符串承载，便于就地校验与逐字符键入）。 */
@@ -30,7 +30,7 @@ export interface SpecFormErrors {
   resources?: string;
 }
 
-/** 三项全 0 = 不限制容器（随时可能被系统销毁）。 */
+/** 三项全 0 = 不限制云容器（随时可能被系统销毁）。 */
 export function isUnlimitedResources(
   cpu: number,
   memoryGi: number,

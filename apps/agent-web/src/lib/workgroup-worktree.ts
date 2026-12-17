@@ -34,6 +34,9 @@ export function memberWorktreeModeLabel(mode?: WorkgroupMemberWorktreeMode | str
       return '独立副本';
     case 'WORKING_DIRECTORY':
       return '直接工作目录';
+    case 'WORKSPACE':
+      // deprecated 兼容值：兼容窗口内旧值/旧缓存仍归一为 canonical 标签
+      return '直接工作目录';
     case 'INHERIT':
       return '跟随组默认';
     default:

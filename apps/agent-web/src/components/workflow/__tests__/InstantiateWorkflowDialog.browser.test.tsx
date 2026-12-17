@@ -169,6 +169,8 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
 
     await view.getByRole('button', { name: '工作流一' }).click()
     await expect.element(view.getByTestId('instantiate-summary')).toBeVisible()
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toBeVisible()
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toHaveTextContent('研发工作区')
     expectNoHorizontalOverflow()
 
     await view.getByRole('button', { name: '高级：微调节点配置' }).click()
@@ -178,6 +180,28 @@ describe('InstantiateWorkflowDialog 真实浏览器布局（T-WFB2）', () => {
 
     await view.getByRole('button', { name: '高级：微调节点配置' }).click()
     await expect.element(view.getByRole('button', { name: '立即实例化' })).toBeVisible()
+    expectNoHorizontalOverflow()
+  })
+})
+
+describe('InstantiateWorkflowDialog 工作目录空态（T-WFB2c）', () => {
+  it('无可用工作目录时摘要提示选择工作目录且窄视口无横向溢出', async () => {
+    await setViewport({ width: 375, height: 800 })
+    const emptyMocks = mocks.map((mock) =>
+      mock.request.query === GET_VISIBLE_WORKING_DIRECTORIES
+        ? { ...mock, result: { data: { visibleWorkingDirectories: [] } } }
+        : mock,
+    )
+    const view = await renderWithProviders(
+      <HomeOverviewContext.Provider value={homeValue as never}>
+        <InstantiateWorkflowDialog open onOpenChange={() => {}} controllerId="ctrl-1" />
+      </HomeOverviewContext.Provider>,
+      { mocks: emptyMocks },
+    )
+
+    await view.getByRole('button', { name: '工作流一' }).click()
+    await expect.element(view.getByTestId('instantiate-summary')).toHaveTextContent('请选择一个工作目录')
+    await expect.element(view.getByRole('combobox', { name: '工作目录' })).toBeVisible()
     expectNoHorizontalOverflow()
   })
 })

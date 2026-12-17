@@ -34,7 +34,7 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [historyWorkspace, setHistoryWorkspace] = useState<{ id: string; name: string } | null>(null);
+  const [historyWorkingDirectory, setHistoryWorkingDirectory] = useState<{ id: string; name: string } | null>(null);
   /** 单删前置 impact 进行中标记（防重复点击）；结果分流 N>0 确认 / N=0 或取数失败直接删除 */
   const impactPendingRef = useRef(false);
   /** N>0 时的删除确认框（含连带归档会话数量） */
@@ -370,7 +370,7 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
                         ? '工作目录未启用'
                         : ''
                   }
-                  onClick={() => setHistoryWorkspace({ id: ws.id, name: ws.name })}
+                  onClick={() => setHistoryWorkingDirectory({ id: ws.id, name: ws.name })}
                 >
                   历史会话
                 </Button>
@@ -520,11 +520,11 @@ export default function WorkingDirectorySection({ controllerId, controllerOnline
       />
 
       <HistorySessionDialog
-        open={!!historyWorkspace}
-        onOpenChange={() => setHistoryWorkspace(null)}
+        open={!!historyWorkingDirectory}
+        onOpenChange={() => setHistoryWorkingDirectory(null)}
         controllerId={controllerId}
-        workingDirectoryId={historyWorkspace?.id ?? ''}
-        workingDirectoryName={historyWorkspace?.name ?? ''}
+        workingDirectoryId={historyWorkingDirectory?.id ?? ''}
+        workingDirectoryName={historyWorkingDirectory?.name ?? ''}
         availableAcpServers={availableAcpServers}
       />
     </>

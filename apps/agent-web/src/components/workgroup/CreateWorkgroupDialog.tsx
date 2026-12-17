@@ -136,14 +136,14 @@ export default function CreateWorkgroupDialog({
   );
   const harnesses = (acpData?.acpCapabilities ?? []).filter((item) => item.available);
 
-  const { data: workspaceData, loading: workspacesLoading } = useQuery<{
+  const { data: workingDirectoryData, loading: workingDirectoriesLoading } = useQuery<{
     workingDirectories: WorkingDirectoryData[];
   }>(GET_ENABLED_WORKING_DIRECTORIES, {
     variables: { controllerId },
     skip: !controllerId,
     fetchPolicy: 'cache-and-network',
   });
-  const workspaces = workspaceData?.workingDirectories ?? [];
+  const workingDirectories = workingDirectoryData?.workingDirectories ?? [];
 
   const { data: optionsData } = useQuery<GetAcpServerOptionsQuery>(GET_ACP_SERVER_OPTIONS, {
     variables: { controllerId, acpServerType },
@@ -158,10 +158,10 @@ export default function CreateWorkgroupDialog({
   }, [harnesses, acpServerType]);
 
   useEffect(() => {
-    if (workspaces.length > 0 && !workspaces.some((workspace) => workspace.id === workingDirectoryId)) {
-      setWorkingDirectoryId(workspaces[0].id);
+    if (workingDirectories.length > 0 && !workingDirectories.some((workingDirectory) => workingDirectory.id === workingDirectoryId)) {
+      setWorkingDirectoryId(workingDirectories[0].id);
     }
-  }, [workspaces, workingDirectoryId]);
+  }, [workingDirectories, workingDirectoryId]);
 
   // 新建后立即刷新侧边栏摘要（#763）：DocumentNode 直传，不显式给 variables，
   // 由 Apollo 按活跃/已展开的归档查询各自变量重取；不再拉取全量 workgroups。
@@ -336,26 +336,26 @@ export default function CreateWorkgroupDialog({
           </div>
 
           <div>
-            <label htmlFor="wg-workspace" className="mb-1 block text-sm font-medium text-card-foreground">
+            <label htmlFor="wg-working-directory" className="mb-1 block text-sm font-medium text-card-foreground">
               工作目录
             </label>
             <select
-              id="wg-workspace"
+              id="wg-working-directory"
               aria-label="工作目录"
               value={workingDirectoryId}
-              disabled={!controllerId || workspacesLoading}
+              disabled={!controllerId || workingDirectoriesLoading}
               onChange={(event) => setWorkingDirectoryId(event.target.value)}
               className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
               required
             >
               <option value="">选择工作目录</option>
-              {workspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}（{workspace.path}）
+              {workingDirectories.map((workingDirectory) => (
+                <option key={workingDirectory.id} value={workingDirectory.id}>
+                  {workingDirectory.name}（{workingDirectory.path}）
                 </option>
               ))}
             </select>
-            {!workspacesLoading && controllerId && workspaces.length === 0 && (
+            {!workingDirectoriesLoading && controllerId && workingDirectories.length === 0 && (
               <p className="mt-1 text-xs text-muted-foreground">该控制器暂无可用工作目录</p>
             )}
           </div>

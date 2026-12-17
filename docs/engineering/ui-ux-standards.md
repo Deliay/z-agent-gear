@@ -130,7 +130,7 @@ flowchart LR
      - 底部输入区（Prompt Composer）采用一体化浮岛卡片设计：模型切换器、模式切换器、图片上传与片段标签（Prompt Parts）整合在输入框内底栏，发送/停止按钮采用明确中文标识（「发送 `⌘↵`」/「停止生成」）。
    - **设置中心（Settings Stage，对齐 #584 / PR #585 `settingsOverview`）**：
      - 打开设置页时通过 `SETTINGS_OVERVIEW`（14 分支）与 `SettingsOverviewContext` **单次聚合请求**加载全部设置区块只读数据（进入 `?controllerId=xxx` 控制器配置子页时 `skip: Boolean(controllerId)` 避免无谓签发 OAuth state），复用 `homeOverview.controllers` 实时状态，不在设置页内启动独立轮询。
-     - 左侧二级分类导航支持分类切换或锚点高亮联动；当进入某个控制器/云容器详情（`?controllerId=xxx`）时，在顶部展示清晰的 **面包屑返回栏（`设置中心 / 控制器管理 / <主机名>`）**。
+     - 左侧二级分类导航支持分类切换或锚点高亮联动；当进入某个控制器/云容器详情（`?controllerId=xxx`）时，在顶部展示清晰的 **面包屑返回栏（`设置中心 / 控制器与云容器 / <主机名>`）**。
 
 4. **响应式与移动端极简核心（Responsive Breakpoints，详见 [[design/20261130-mobile-minimal-core-spec.md]]）**：
    - `< 768px`（移动端）：隐藏桌面端 Activity Rail，采用唯一 **4 项底部导航栏（`概览 / 会话 / 工作流 / 设置`）**，消除重复底部链接与多级顶栏冲突；聚焦核心对话、权限审批与工作流列表，重度 IDE/画布/基础设施配置优雅引导至桌面端。

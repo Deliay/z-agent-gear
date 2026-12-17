@@ -315,6 +315,29 @@ describe('WorkgroupDashboardTab', () => {
     expect(shared).toHaveTextContent('组共享 · 复用组共享副本');
   });
 
+  it('T-WGWTM-WEB6b: 旧枚举 WORKSPACE 兼容读回退为「直接工作目录」', () => {
+    const legacyMember: WorkgroupMemberData = {
+      ...members[2],
+      id: 'm-legacy',
+      slug: 'legacy',
+      subject: '旧值成员',
+      worktreeMode: 'WORKSPACE',
+      worktreeScope: null,
+      worktreePath: null,
+      worktreeBranch: null,
+    };
+    render(
+      <WorkgroupDashboardTab
+        members={[legacyMember]}
+        onSelectMember={vi.fn()}
+      />,
+    );
+
+    const capsule = screen.getByTestId('workgroup-member-worktree-legacy');
+    expect(capsule).toHaveTextContent('直接工作目录');
+    expect(capsule).toHaveTextContent('直接使用工作目录');
+  });
+
   it('T-WGRW1: FAILED 且有 sessionId 展示失败原因与「继续」，重复点击仅触发一次', async () => {
     let resolveResume: () => void = () => undefined;
     const onResumeMember = vi.fn(

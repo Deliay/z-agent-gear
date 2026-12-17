@@ -83,7 +83,7 @@ export default function DeleteWorktreeConfirmDialog({
         <DialogHeader>
           <DialogTitle>确认删除 Worktree</DialogTitle>
           <DialogDescription>
-            确定要删除{workingDirectoryName ? <> Working Directory <span className="font-medium text-foreground">{workingDirectoryName}</span> 下的</> : ''} worktree <span className="font-medium text-foreground">{branchName}</span> 吗？此操作将
+            确定要删除{workingDirectoryName ? <> 工作目录 <span className="font-medium text-foreground">{workingDirectoryName}</span> 下的</> : ''} worktree <span className="font-medium text-foreground">{branchName}</span> 吗？此操作将
             <span className="text-destructive-text font-medium"> 彻底删除 </span>
             worktree 及其关联数据，且
             <span className="text-destructive-text font-medium"> 不可恢复</span>。

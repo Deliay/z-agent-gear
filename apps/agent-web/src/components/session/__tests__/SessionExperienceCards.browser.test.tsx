@@ -187,6 +187,9 @@ describe('计划/改名/系统提示词（T-SXPW-OVF 扩展）', () => {
       },
     );
 
+    const workingDirectorySelect = screen.getByRole('combobox', { name: '工作目录' });
+    await expect.element(workingDirectorySelect).toBeVisible();
+    await expect.element(workingDirectorySelect).toHaveTextContent('repo');
     const textarea = screen.getByTestId('system-prompt-input').element() as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: longText } });
 

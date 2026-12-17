@@ -62,6 +62,26 @@ describe('RevertConfirmDialog（回滚影响预览与模式选择）', () => {
     // PRD 3.5：破坏性操作明确告知暂存区/未提交改动会被覆盖
     expect(screen.getByTestId('revert-destructive-notice').textContent).toContain('未提交的改动');
     expect(screen.getByTestId('revert-destructive-notice').textContent).toContain('已暂存内容也会被一并覆盖');
+    expect(screen.getByTestId('revert-destructive-notice').textContent).toContain('当前运行目录');
+  });
+
+  it('无文件差异时使用「当前运行目录」文案', () => {
+    mockUseQuery.mockReturnValue({
+      data: {
+        previewCheckpointRevert: {
+          ...preview,
+          files: [],
+          modifiedCount: 0,
+          addedCount: 0,
+          deletedCount: 0,
+        },
+      },
+      loading: false,
+      error: undefined,
+    });
+    renderDialog();
+
+    expect(screen.getByTestId('revert-preview-empty').textContent).toContain('当前运行目录与该轮快照无文件差异');
   });
 
   it('T-CKW4 默认仅回滚代码，切换模式后确认文案与回调随之变化', () => {

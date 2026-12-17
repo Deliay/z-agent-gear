@@ -574,7 +574,7 @@ export default function InstantiateWorkflowDialog({
                   value={selectedWorkingDirectoryId}
                   onValueChange={(value) => setSelectedWorkingDirectoryId(value || '')}
                 >
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger className="w-full" aria-label="工作目录">
                     <SelectValue>
                       {selectedWorkingDirectoryId
                         ? enabledWorkingDirectories.find((ws) => ws.id === selectedWorkingDirectoryId)?.name || selectedWorkingDirectoryId
